@@ -182,13 +182,6 @@ pub record CodegenCtx {
   tokSingleToStringInv: Int    // Single.ToString(IFormatProvider): string  instance HASTHIS (D155)
   trIFormattable: Int          // System.IFormattable (#7902)
   tokIFormattableToString: Int // IFormattable.ToString(string, IFormatProvider): string  instance HASTHIS (#7902)
-  // Reverse lookup: simple field name → FieldDef token.  Populated by
-  // addPackageTokens for IRecord and IExposedRec fields so EMember can emit
-  // ldfld on an MObject receiver when the static type is unknown.
-  fieldTokensByName: Map[String, Int]
-  // Parallel to fieldTokensByName: declaring class FQN for each field, so the
-  // MObject-receiver fallback path can emit MCastclassByName before ldfld (#1868).
-  fieldDeclaringClassByName: Map[String, String]
   // Dictionary<object,object> via TypeSpec (for newMap() and map operations)
   tokDictObjCtor: Int  // Dictionary<object,object>::.ctor()  newobj
   tokDictObjAdd: Int  // Dictionary<object,object>::Add(object,object): void  callvirt
@@ -262,91 +255,14 @@ pub record CodegenCtx {
   //                  (`case Some(x)` instead of `case Some(value)`).
   fieldSigBytes: Map[String, List[Byte]]
   fieldDeclaredNames: Map[String, String]
-  // Default value expressions for record fields with `= expr` initialisers.
-  // Keyed `<className>/field<pos>` (matching fieldDeclaredNames).  Populated by
-  // addPackageTokens when a FieldDecl carries a dflt.  fillCtorDefaultArgs uses
-  // these to complete a partial named-arg constructor call (e.g. `R(a = 1)` when
-  // field `b` has a default) so the newobj stack arity matches the .ctor signature.
-  ctorDefaultExprs: Map[String, Expr]
-  /// The declaring package of each default in `ctorDefaultExprs` and
-  /// `funcDefaultExprs` that has no source in this bundle (a restored
-  /// dependency or a stdlib package), under the same key: its calls mean that
-  /// package's names (`qualifyInDeclScopeMsil`).
-  defaultDeclPkg: Map[String, String]
   fieldVarIndices: Map[String, Int]
   // MSIL type for in-package record/union-case fields.  Key = "FQClassName/fieldName".
   // Populated by addPackageTokens so EMember returns the actual ldfld type (MBool,
   // MInt, etc.) rather than always MObject — prevents StackUnexpected / IPE when
   // value-type fields are compared with ceq vs. Object.Equals (#1442).
   fieldMsilTypes: Map[String, MsilType]
-  // Marks a record/exposed-record field whose DECLARED Lyric type is literally
-  // `Byte` (docs/59 §3.2 F7; #5520).  A Byte field's MSIL storage stays int32
-  // (`fieldMsilTypes` erases it to MInt), so a compound store (`h.value +=
-  // 100.toByte()`) never re-narrowed the arithmetic result — mirrors
-  // `FuncCtx.byteSlots`, but keyed "FQClassName/fieldName" (the exact key
-  // format the compound-write sites in `lowerAssignExprMsil` look up) since
-  // fields have no per-call-frame slot.  Keyed presence only (values are
-  // always `true`); populated by addPackageTokens.
-  byteFields: Map[String, Bool]
-  // Declared return/param MsilTypes of a function-typed record field ("a
-  // `f: (A,...) -> R` field"), keyed "FQClassName/fieldName" — the field
-  // counterpart of `funcValRetTypes`/`funcValParamTypes` (#5511). Consulted by
-  // `recordFieldFuncKeyMsil` so `val fld = h.f` (an INFERRED local binding
-  // from a record-field read, with no literal `(A,...) -> R` annotation of
-  // its own) still registers `fctx.funcValRetTypes`/`funcValParamTypes` for
-  // `fld`, so a later `fld()` unboxes its result instead of leaving a boxed
-  // `object` that only "works" for `.toString()` and corrupts arithmetic
-  // (the general gap tracked in #5366; this targets its record-field-read
-  // manifestation specifically).
-  fieldFuncRetTypes: Map[String, MsilType]
-  fieldFuncParamTypes: Map[String, List[MsilType]]
-  // The OPEN result type of a generic record's function-typed field, in
-  // terms of the record's own type parameters (`MTypeVar`), keyed like
-  // `fieldFuncRetTypes`.  `recordFuncFieldCallMsil` substitutes the
-  // receiver's type arguments into it (D-progress-952); `fieldFuncRetTypes`
-  // itself keeps the instantiation-independent `object` form for consumers
-  // that have no receiver instantiation (D-progress-951).
-  fieldFuncRetTypesOpen: Map[String, MsilType]
-  // Declaring arity (`decl.params.count`) of whichever same-name overload's
-  // registration first claimed a bare "func:<fqn>" key in fieldFuncRetTypes
-  // (#5795): a mixed-arity overload set only has ONE arity-qualified key per
-  // overload, but the bare key is a single first-registration-wins fallback
-  // shared by every arity. Recording the claiming arity here lets
-  // `recordFieldFuncKeyMsil`'s bare-key fallback verify the call site's own
-  // arity matches before trusting the bare key's metadata — otherwise a call
-  // to a DIFFERENT, non-function-returning overload at another arity could
-  // silently inherit the wrong overload's return/param types.
-  fieldFuncBareKeyArity: Map[String, Int]
   funcTokens: Map[String, Int]  // funcName → MethodDef token
-  // Existence-only marker set: "pkgName.funcName" for EVERY function declared
-  // anywhere in the bundle, pre-seeded bundle-wide (preSeedBundleAsyncRetTypesMsil)
-  // before any package's own addPackageTokens pass runs. funcTokens itself
-  // can't serve this role — it isn't populated for a package until that
-  // package's OWN addPackageTokens pass runs, so findImportedFqn's existence
-  // check would reject a real cross-package call to a function declared in a
-  // LATER package purely because that package hasn't been visited yet (#5177).
-  // Never used for the token's numeric VALUE — only checked via containsKey.
-  bundleFuncFqns: Map[String, Bool]
-  // Bundle-stable declared-type registries for the async-SM await pre-scan
-  // (#5606 sibling fix, the lyric-docker `emitPhaseBAwait` count crash).
-  // `inferCallReturnTypePB` types method-call receivers through these maps;
-  // they are seeded ONCE, before any per-package `addPackageTokens` pass
-  // (bundle-wide via `preSeedBundleAsyncRetTypesMsil`, per stdlib package
-  // via `registerStdlibArtifactTokens`, per compiled package at the top of
-  // `addPackageTokens`), so the Pass-1 `countSmFieldsMsil` run and the
-  // Phase-B `collectAwaitTypesPhaseBMsil` run observe IDENTICAL contents —
-  // the live `methodRetTypes`/`funcTokens` maps grow during the package
-  // loop, and depending on them would let the two runs disagree on the SM
-  // FieldDef budget, silently corrupting every later token.
-  //   pbFieldTypes:     "pkg.Type/field"          → declared field type
-  //   pbMethodRetTypes: "pkg.Type/method/arity"   → declared return (also
-  //                     bare "pkg.Type/method"; arity excludes `self`)
-  //   pbFuncRetTypes:   "pkg.funcName" (incl. dotted UFCS names, also
-  //                     arity-qualified) → declared return
-  pbFieldTypes: Map[String, MsilType]
-  pbMethodRetTypes: Map[String, MsilType]
   pbFuncRetTypes: Map[String, MsilType]
-  pbGenerics: List[String]
   funcRetTypes: Map[String, MsilType]  // funcName → MsilType of declared return
   // funcName → declared parameter MsilTypes (same arity-qualified + bare keys
   // as funcTokens).  Used to thread a call argument's expected type into
@@ -354,87 +270,9 @@ pub record CodegenCtx {
   // rather than erasing to `<object>` (keeps the canonical nullary-case
   // representation consistent across construction positions).
   funcParamTypes: Map[String, List[MsilType]]
-  // Cross-package enum case-name collision fix (#5995).  Same keys as
-  // `funcParamTypes` (arity-qualified + bare FQN); each entry is the
-  // corresponding parameter's declared enum type SIMPLE NAME, or "" when that
-  // parameter isn't a (resolvable) enum.  `typeExprToMsilCtx` erases every
-  // enum to a bare `MInt`, so `funcParamTypes` alone can never tell a call
-  // site which enum a bare-case argument (`serializeResponseHead(Http11, …)`)
-  // is meant to construct — this side map keeps the Lyric-level enum name
-  // alive from `addPackageTokens` through to the call-argument lowering loop,
-  // which pushes it onto the callee's `enumHint` stack.
-  funcParamEnumTypeNames: Map[String, List[String]]
-  // Declared parameter MODES per function (same keys as funcParamTypes:
-  // arity-qualified + bare-FQN alias).  Lets a call site pass `out`/`inout`
-  // arguments by managed pointer (address-load) instead of by value.  See #1761.
-  funcParamModes: Map[String, List[ParamMode]]
-  // Declared parameter names per function, flat-encoded as "/param<i>" keys.
-  // Avoids nested-map allocation; simplifies key lookup for named-arg reordering (#2988, #1503).
-  funcParamNames: Map[String, String]
-  // Default value expressions for function parameters with `= expr` defaults.
-  // Keyed `<fqn>/param<i>` and `<arityKey>/param<i>` (same key space as
-  // funcParamNames).  Populated by addPackageTokens.  Lets funcArgsWithDefaultsMsil
-  // fill an omitted defaulted argument from the declared default (#1503).
-  funcDefaultExprs: Map[String, Expr]
-  // Inner parameter MsilTypes of a function-typed parameter (`(A,B) -> R` ⇒
-  // [MsilType(A), MsilType(B)]), keyed `"<fqn>#<paramIdx>"` (both the
-  // arity-qualified and bare-FQN aliases).  Only function-typed parameters have
-  // an entry.  Lets a call site propagate the expected parameter types of a
-  // lambda passed directly as an argument into that lambda's body so its boxed
-  // params unbox correctly (#1939).  Flat (not nested) to sidestep the stage-0
-  // emitter's List[List[_]] indexing inference.
-  funcParamFnInner: Map[String, List[MsilType]]
-  // Real (non-erased) return MsilType of a function-typed parameter, parallel
-  // to funcParamFnInner (same "<fqn>#<paramIdx>" keys).  Only populated for
-  // function-typed parameters; used to build the delegate's real closed
-  // instantiation for `@externTarget` targets (see funcParamIsExternTargetDelegate).
-  funcParamFnRetType: Map[String, MsilType]
-  // True when the parameter at this "<fqn>#<paramIdx>" key belongs to an
-  // `@externTarget`-annotated function (hasExternTargetMsil).  Distinguishes
-  // "this lambda argument must bridge to a real closed System.Func/Action for
-  // an FFI call" from "this is a Lyric-native HOF parameter, keep the uniform
-  // boxed ABI" — the trigger for the bounded typed-delegate-bridging path
-  // (Epic #1877/#3923's FFI-boundary slice; see docs/50). Deliberately does
-  // NOT touch typeExprToMsilCtx's shared TFunction default: every existing
-  // native HOF/lambda call site is unaffected because this flag is only ever
-  // true for `@externTarget` functions' own function-typed parameters.
-  funcParamIsExternTargetDelegate: Map[String, Bool]
-  // For an `@externTarget` function-typed parameter whose BCL delegate type
-  // mentions the generic-declaring type's own type arguments while the call
-  // erases them to `object` (`List<object>.ForEach(Action<!0>)`): one flag per
-  // delegate type argument (parameters then return), true where the BCL
-  // signature has a `!N` witness.  Those positions are built as `object` in the
-  // delegate, the wrapper's parameter and the lifted lambda, so the delegate
-  // matches the erased receiver and the lambda unboxes its own arguments
-  // (#5525, #5800).  Same "<fqn>#<paramIdx>" keys as funcParamFnInner; absent
-  // when the call does not erase.
-  funcParamErasedDelegateMask: Map[String, List[Bool]]
-  // For an `@externTarget` function-typed parameter whose BCL type is a named
-  // delegate (not `Func`/`Action`): that closed delegate type, same keys as
-  // funcParamFnInner.  The lambda passed there is built as an instance of it
-  // (`ldftn` + `newobj <Delegate>::.ctor`) and the wrapper's parameter has its
-  // type (#5947).
-  funcParamNamedDelegate: Map[String, MsilType]
-  // The same for a function-typed parameter of a function-typed parameter of
-  // a non-generic function, keyed "<fqn>#<paramIdx>#<innerParamIdx>"; copied
-  // into `lambdaParamFnRetTypes` when a lambda literal is passed there.
-  funcParamFnInnerFnRets: Map[String, MsilType]
-  // `<owner>/<method>#<i>` for every method whose receiver-less parameter
-  // `i` is an `out`/`inout` `Self`, `<owner>` being the declaring class or
-  // interface FQN without its arity suffix, and `*` standing for any owner
-  // (a receiver of unknown type); `<owner>/<method>` without a position for
-  // named arguments.  That parameter keeps the interface slot's erased
-  // `object&` ABI (#7783), which only an `object[]` cell can alias (#8204).
-  // Filled by `registerMethodParamModes`.
-  erasedSelfByrefMethods: Map[String, Bool]
   // Parallel list of closure records in synthesis order (for emission to module).
   // Maintained in sync with lambdaClosureClasses.add() calls.
   lambdaClosureRecordList: List[MRecord]
-  // Each lambda hosted by a generic closure class (#8284), keyed like
-  // `lambdaClosureClasses`, with the type parameters the class declares
-  // (`closureHostGenericsMsil`).  Such a lambda is an instance method of its
-  // closure class, instantiated at the enclosing `!0..!n` where it is built.
-  lambdaHostGenerics: Map[String, List[String]]
   // Counter (length-as-value, mirroring nextFieldDefRow/nextMethodDefRow):
   // how many entries of lambdaClosureRecordList have already been drained
   // by drainLambdaClosureRecordsMsil.  Guards against draining the same
@@ -467,44 +305,13 @@ pub record CodegenCtx {
   // CLASS-flavored signature/TypeRef to the enum TypeDef (a value type
   // extending System.Enum) is rejected by the loader (#3196).
   enumTypeNames: Map[String, Int]  // enum simple name → case count
-  enumCaseOrdinals: Map[String, Int]  // case name (simple + pkg-qualified) → ordinal
-  // `<EnumTypeSimpleName>.<Case>` → every package that declares a *distinct*
-  // enum type with that SIMPLE name and this case (in registration order).
-  // Exists because the bare `tn` tier folded into `enumCaseOrdinals` above
-  // is first-registered-wins, keyed by the enum type's simple name alone —
-  // sound only as long as no two in-bundle packages declare a same-named
-  // enum type. That assumption is false in practice: EVERY single-package
-  // build links the full stdlib source tree (`registerEnumDeclMsil` runs
-  // over it unconditionally, regardless of import), so a user package
-  // naming its own enum `HttpVersion` collides with `Std.Http.HttpVersion`
-  // and silently resolves bare/type-qualified case references against
-  // WHICHEVER of the two was registered first (#5995's own literal
-  // "second HttpVersion enum" repro, still live after the scrutinee-hint
-  // fix below — the hint only carries a bare type name, so it inherits
-  // this same-name collision). `resolveEnumCaseOrdinalByScope` consults
-  // this list to disambiguate by package scope when it has more than one
-  // entry; a single-entry (or absent) list keeps the original fast path.
-  enumTypeCaseDeclarers: Map[String, List[String]]
-  // `<Case>` → every `<pkgName>::<EnumTypeSimpleName>` declaring a case with
-  // that name, in registration order.  `resolveBareEnumCaseOrdinalByScope`
-  // uses it for a bare case reference with no expected enum type in scope,
-  // so the case resolves to an enum the current package can see rather than
-  // to whichever enum registered first (#8648).
-  enumCaseDeclarers: Map[String, List[String]]
   // `<pkgName>::<EnumTypeSimpleName>.<Case>` → ordinal. Always unambiguous
   // (a package cannot declare the same enum type twice), used by
   // `resolveEnumCaseOrdinalByScope` once it has picked the right package.
   enumCaseOrdinalsByPkgType: Map[String, Int]
   // `<EnumTypeSimpleName>` → every package that declares a *distinct* enum
-  // type with that SIMPLE name (in registration order) — the TYPE-level
-  // analog of `enumTypeCaseDeclarers` (which is keyed per case name).
-  // `resolveEnumTypeDeclPkg` (#6688) consults this so a call-argument's
-  // enum-type hint can be recorded as the CALLEE's own declaring package
-  // (resolved from the callee's home package/imports at registration time,
-  // when `pkgName` is the callee) instead of the ambiguous bare type name
-  // that a later CALLER-side lookup would otherwise have to re-disambiguate
-  // against the caller's own scope — silently picking the wrong same-named
-  // enum when caller and callee packages each declare one (#6688).
+  // type with that SIMPLE name (in registration order).
+  // Read by `isExternEnumMsil`.
   enumTypeDeclarers: Map[String, List[String]]
   // User type-alias targets (`alias Sid = String`).  Key = alias simple name and
   // its pkg-qualified form; value = the alias RHS TypeExpr.  `typeExprToMsilCtx`
@@ -702,17 +509,6 @@ pub record CodegenCtx {
   // key on the separator — once the separator is `_` (matching F#), splitting is
   // ambiguous (`_` is a valid identifier char), so the parent is looked up here.
   caseParentUnion: Map[String, String]
-  // Cross-package type name lookup (#1183 codegen port).  Maps a type's
-  // simple name (e.g. "Maybe", "Point") to its FQN
-  // (e.g. "XPkgUnion.Lib.Maybe").  First-processed wins on collisions,
-  // mirroring `unionCaseCtorByName`.  LEGACY: kept only for the
-  // record-ctor call-resolution sites (`lowerBuiltinOrStaticCallMsil`'s
-  // cross-package ctor lookup and the EMember receiver fallback), which
-  // predate scope-tier resolution and have their own disambiguation
-  // story.  TYPE-POSITION resolution must NOT consult this map directly —
-  // use `resolveTypeFqn`, which walks the ordered `typeFqnCandidates`
-  // multimap below with the type checker's scope tiers (#3085).
-  typeFqnByName: Map[String, String]
   // Every FQN registered for a simple type name, in registration order
   // (#3085).  `resolveTypeFqn` walks this with the same scope tiers the
   // type checker's `symTableTryFindOne` uses — own package, then an
@@ -848,6 +644,8 @@ pub record CodegenCtx {
   /// The classes of the package's `record` and exposed record declarations, as the AST lowering registered them: not an opaque or
   /// protected type, which register a constructor token too.
   plainRecordClasses: Map[String, Bool] = newMap()
+  // The classes of the opaque types of the build with a body: the targets of `impl` blocks whose members are called on them (#9038).
+  opaqueClasses: Map[String, Bool] = newMap()
   /// The classes of the package's non-generic `protected` types: the targets of `impl` blocks whose members the AST lowering moved into the
   /// type as entries, called on the class (D1440).
   protectedClasses: Map[String, Bool] = newMap()
@@ -2385,46 +2183,20 @@ pub func newCodegenCtx(
     unsafeFieldLockNames = newMap(),
     fieldSigBytes = newMap(),
     fieldDeclaredNames = newMap(),
-    ctorDefaultExprs = newMap(),
-    defaultDeclPkg = newMap(),
     fieldVarIndices = newMap(),
     fieldMsilTypes = newMap(),
-    byteFields = newMap(),
-    fieldFuncRetTypes = newMap(),
-    fieldFuncParamTypes = newMap(),
-    fieldFuncRetTypesOpen = newMap(),
-    fieldFuncBareKeyArity = newMap(),
     funcTokens = funcToks,
-    bundleFuncFqns = newMap(),
-    pbFieldTypes = newMap(),
-    pbMethodRetTypes = newMap(),
     pbFuncRetTypes = newMap(),
-    pbGenerics = newList(),
     funcRetTypes = newMap(),
     funcParamTypes = newMap(),
-    funcParamEnumTypeNames = newMap(),
-    funcParamModes = newMap(),
-    funcParamNames = newMap(),
-    funcDefaultExprs = newMap(),
     // flat "fqn/paramN" → name
-    funcParamFnInner = newMap(),
-    funcParamFnRetType = newMap(),
-    funcParamIsExternTargetDelegate = newMap(),
-    funcParamErasedDelegateMask = newMap(),
-    funcParamNamedDelegate = newMap(),
-    funcParamFnInnerFnRets = newMap(),
-    erasedSelfByrefMethods = newMap(),
     lambdaClosureRecordList = newList(),
-    lambdaHostGenerics = newMap(),
     lambdaClosureEmittedCount = newList(),
     constValues = newMap(),
     constValueTypes = newMap(),
     constBareClaimed = newMap(),
     enumTypeNames = newMap(),
     aliasTargets = newMap(),
-    enumCaseOrdinals = newMap(),
-    enumTypeCaseDeclarers = newMap(),
-    enumCaseDeclarers = newMap(),
     enumCaseOrdinalsByPkgType = newMap(),
     enumTypeDeclarers = newMap(),
     ffiAsmRefs = newMap(),
@@ -2465,8 +2237,6 @@ pub func newCodegenCtx(
     trTask = trTask,
     trTask1 = trTask1,
     tokTaskWait = tokTaskWait,
-    fieldTokensByName = newMap(),
-    fieldDeclaringClassByName = newMap(),
     actionTypeRefs = newMap(),
     externTypeNames = newMap(),
     methodTokens = newMap(),
@@ -2493,7 +2263,6 @@ pub func newCodegenCtx(
     pkgWholeClosure = newMap(),
     unionCaseCtorByName = newMap(),
     caseParentUnion = newMap(),
-    typeFqnByName = newMap(),
     typeFqnCandidates = newMap(),
     typeScopeOrigin = newList(),
     caseTypeParamCount = newMap(),
@@ -2593,35 +2362,6 @@ pub func newCodegenCtx(
 // `lowerMethodCallMsil` can emit a byref (managed pointer) load for `out`/
 // `inout` arguments — paralleling `registerMethodParamTypes` (#1955).
 func registerMethodParamModes(cctx: in CodegenCtx, key: in String, params: in List[Param]): Unit {
-  val slash = String.indexOfRaw(key, "/")
-  if slash >= 0 {
-    val rest = key.substring(slash + 1, key.length - slash - 1)
-    val slash2 = String.indexOfRaw(rest, "/")
-    val methodName = if slash2 >= 0 { rest.substring(0, slash2) } else { rest }
-    val ownerKey = stripGenericArity(key.substring(0, slash))
-    var pi = 0
-    while pi < params.count {
-      if isByrefMode(params[pi].mode) and isSelfTypeExprMsil(params[pi].ty) {
-        // The owner-qualified key decides a call whose receiver type the
-        // pre-pass knows; the `*` key, by method name alone, one whose
-        // receiver type it does not (`markErasedSelfByrefArgsMsil`).  The
-        // keys without a position serve named arguments.
-        val keys: List[String] = newList()
-        keys.add(ownerKey + "/" + methodName + "#" + toString(pi))
-        keys.add("*/" + methodName + "#" + toString(pi))
-        keys.add(ownerKey + "/" + methodName)
-        keys.add("*/" + methodName)
-        var ki = 0
-        while ki < keys.count {
-          if not cctx.erasedSelfByrefMethods.containsKey(keys[ki]) {
-            cctx.erasedSelfByrefMethods.add(keys[ki], true)
-          }
-          ki = ki + 1
-        }
-      }
-      pi = pi + 1
-    }
-  }
   if not cctx.methodParamModes.containsKey(key) {
     cctx.methodParamModes.add(key, paramModesOf(params))
   }
@@ -2715,7 +2455,7 @@ pub func registerEnumDeclMsil(cctx: in CodegenCtx, pkgName: in String, decl: in 
     cctx.enumTypeNames.add(decl.name, decl.cases.count)
   }
   // #6688: type-level declarer list (once per registration, not per case) —
-  // see `enumTypeDeclarers`'s doc and `resolveEnumTypeDeclPkg` below.
+  // see `enumTypeDeclarers`'s doc.
   val typeDeclarers = match mapGet(cctx.enumTypeDeclarers, decl.name) {
     case Some(existing) -> existing
     case None -> {
@@ -2730,59 +2470,9 @@ pub func registerEnumDeclMsil(cctx: in CodegenCtx, pkgName: in String, decl: in 
   var ei = 0
   while ei < decl.cases.count {
     val cn = decl.cases[ei].name
-    if not cctx.enumCaseOrdinals.containsKey(cn) {
-      cctx.enumCaseOrdinals.add(cn, ei)
-    }
-    val caseDeclarer = pkgName + "::" + decl.name
-    match mapGet(cctx.enumCaseDeclarers, cn) {
-      case Some(existing) -> if not existing.contains(caseDeclarer) { existing.add(caseDeclarer) }
-      case None -> {
-        val fresh: List[String] = newList()
-        fresh.add(caseDeclarer)
-        cctx.enumCaseDeclarers.add(cn, fresh)
-      }
-    }
-    val qn = pkgName + "." + cn
-    if not cctx.enumCaseOrdinals.containsKey(qn) {
-      cctx.enumCaseOrdinals.add(qn, ei)
-    }
-    // Type-scoped key `<EnumType>.<Case>` so a qualified `Enum.Case` reference
-    // resolves the ordinal of the *named* enum even when two in-bundle enums
-    // share a case name with different ordinals (#3346).
+    // Type-scoped key `<EnumType>.<Case>`: two in-bundle enums may share a case
+    // name with different ordinals (#3346).
     val tn = decl.name + "." + cn
-    if not cctx.enumCaseOrdinals.containsKey(tn) {
-      cctx.enumCaseOrdinals.add(tn, ei)
-    }
-    // Package-scoped disambiguation for the SAME `tn` key (#5995): the bare
-    // `tn` entry above is first-registered-wins across the whole bundle, so
-    // it silently mis-resolves when a SECOND package declares an enum with
-    // the identical simple type name (e.g. a user package's own
-    // `HttpVersion` colliding with `Std.Http.HttpVersion` — always in scope,
-    // since a single-package build links the full stdlib source tree).
-    // Every declaring package is recorded here (in registration order) so
-    // `resolveEnumCaseOrdinalByScope` can pick the one actually visible to
-    // the current call site instead of whichever happened to register
-    // first; the fully-qualified ordinal map below is keyed per package so
-    // there is never a collision to resolve there.
-    val declarers = match mapGet(cctx.enumTypeCaseDeclarers, tn) {
-      case Some(existing) -> existing
-      case None -> {
-        val fresh: List[String] = newList()
-        cctx.enumTypeCaseDeclarers.add(tn, fresh)
-        fresh
-      }
-    }
-    var already = false
-    var di = 0
-    while di < declarers.count {
-      if declarers[di] == pkgName {
-        already = true
-      }
-      di = di + 1
-    }
-    if not already {
-      declarers.add(pkgName)
-    }
     // #6638: guard against a re-visit of the SAME (package, enum) pair — e.g.
     // a restored artifact resolved twice into `cctx.restoredArtifacts` (a
     // diamond `[dependencies] path` graph the resolver didn't collapse) feeds
@@ -2791,74 +2481,12 @@ pub func registerEnumDeclMsil(cctx: in CodegenCtx, pkgName: in String, decl: in 
     // throws `ArgumentException` on a duplicate key, so an unguarded `.add`
     // here crashed the compiler outright on the SECOND registration instead
     // of no-oping — the re-visit computes the identical ordinal (same `decl`,
-    // same case index), so first-wins is not just safe but a pure no-op,
-    // exactly like every other write in this function (`already` above,
-    // `enumTypeNames`/`enumCaseOrdinals` guards).
+    // same case index), so first-wins is not just safe but a pure no-op.
     val pkgTypeKey = pkgName + "::" + tn
     if not cctx.enumCaseOrdinalsByPkgType.containsKey(pkgTypeKey) {
       cctx.enumCaseOrdinalsByPkgType.add(pkgTypeKey, ei)
     }
     ei = ei + 1
-  }
-}
-
-// The package among `declarers` that `pkg` reaches enum `typeName` through:
-// the imports that make the name visible bare first (docs/01 §9.2), then any
-// other import, aliased ones included, since an enum reached through
-// `import P as Q` is still named by a `Q.Enum` annotation; "" when none is.
-func enumDeclarerViaImportsMsil(
-  cctx: in CodegenCtx, pkg: in String, typeName: in String, declarers: in List[String]
-): String {
-  for imp in bareImportListForNameMsil(cctx, pkg, typeName) {
-    if listContains(declarers, imp) {
-      return imp
-    }
-  }
-  match mapGet(cctx.pkgImports, pkg) {
-    case Some(imps) -> {
-      for imp in imps {
-        if listContains(declarers, imp) {
-          return imp
-        }
-      }
-    }
-    case None -> ()
-  }
-  ""
-}
-
-// Resolve which package's enum type `typeName` is visible from `fromPkg`
-// (#6688). Same three-tier scope order as `resolveEnumCaseOrdinalByScope`
-// (own declaration, then an imported declarer, then the first-registered
-// declarer as a last resort) but at the TYPE level via `enumTypeDeclarers`,
-// so it can run at FUNCTION-REGISTRATION time — when `fromPkg` is a
-// function's OWN declaring package, not a call site's caller package — to
-// record a call argument's enum-type hint against the CALLEE's declaring
-// package rather than leaving it for a later caller-scoped lookup to
-// re-guess (see the `funcParamEnumTypeNames` call site in `registerParamsMsil`
-// and the `argEnumHint` consumer in `lowerExprMsil`'s call-argument loop).
-// Returns "" when `typeName` was never registered as an enum (never hit in
-// practice — callers only invoke this for a name `enumSimpleNameOfTypeExprMsil`
-// already confirmed is a registered enum).
-func resolveEnumTypeDeclPkg(cctx: in CodegenCtx, fromPkg: in String, typeName: in String): String {
-  match mapGet(cctx.enumTypeDeclarers, typeName) {
-    case None -> ""
-    case Some(declarers) -> {
-      if declarers.count == 0 {
-        ""
-      } else if declarers.count == 1 {
-        declarers[0]
-      } else if listContains(declarers, fromPkg) {
-        fromPkg
-      } else {
-        val viaImport = enumDeclarerViaImportsMsil(cctx, fromPkg, typeName, declarers)
-        if viaImport.length > 0 {
-          viaImport
-        } else {
-          declarers[0]
-        }
-      }
-    }
   }
 }
 
@@ -2907,28 +2535,6 @@ pub func registerTypeAliasMsil(cctx: in CodegenCtx, pkgName: in String, decl: in
   if not cctx.aliasTargets.containsKey(qn) {
     cctx.aliasTargets.add(qn, decl.rhs)
   }
-}
-
-// Follow a `TFunction` OR a chain of `alias X = ...` (`cctx.aliasTargets`,
-// registered by `registerTypeAliasMsil` above) down to an underlying literal
-// `TFunction` shape (params, return).  Used at every site that tracks a
-// function-typed annotation/return's real param/return types
-// (`funcValRetTypes`/`funcValParamTypes`, `fieldFuncRetTypes`/
-// `fieldFuncParamTypes`) so an ALIASED function type
-// (`alias Handler = (Int) -> Int`) registers exactly like a literal
-// `(Int) -> Int` annotation already does (#5366).  Without this, `te.kind`
-// for an alias annotation is `TRef(["Handler"])`, never `TFunction`, so
-// every one of those registration sites silently no-oped — the bound
-// local's call result was never unboxed, corrupting any arithmetic
-// performed on it with no exception.  Returns `None` for any other shape,
-// or for an alias chain that never bottoms out in `TFunction` (the type
-// checker already rejects cyclic aliases, so this always terminates).
-//
-// Thin wrapper over the shared `Lyric.BareFuncRef.resolveFuncTypeAlias`
-// (#6393): the recursive alias-chain-to-`TFunction` logic is identical to
-// the JVM backend's own need, factored out so neither carries a second copy.
-func resolveFuncTypeExprMsil(cctx: in CodegenCtx, te: in TypeExpr): Option[TypeExpr] {
-  BareFuncRef.resolveFuncTypeAlias(cctx.aliasTargets, te)
 }
 
 // An in-body method's `decl.params[0]` is the injected `self: in Type`
@@ -3058,9 +2664,6 @@ pub func preSeedBundleAsyncRetTypesMsil(
       match file.items[ii].kind {
         case IFunc(decl) -> {
           val fqn = pkgName + "." + decl.name
-          if not cctx.bundleFuncFqns.containsKey(fqn) {
-            cctx.bundleFuncFqns.add(fqn, true)
-          }
           seedAsyncFuncRetTypePlaceholderMsil(cctx, pkgName, decl)
         }
         case _ -> {
@@ -3074,8 +2677,7 @@ pub func preSeedBundleAsyncRetTypesMsil(
 }
 
 // ── Bundle-stable pre-scan type registries (#5606 sibling fix) ───────────────
-// Seed `pbFieldTypes` / `pbMethodRetTypes` / `pbFuncRetTypes` from one
-// package's items.  First registration wins, so calling this both bundle-wide
+// Seed `pbFuncRetTypes` from one package's items.  First registration wins, so calling this both bundle-wide
 // (before the package loop) and per-package (top of `addPackageTokens`) is
 // idempotent.  These maps let the await pre-scan type method-call receivers
 // (`await response.bodyText()`) without consulting the live token maps, whose
@@ -3112,82 +2714,10 @@ pub func pbSeedTypeInfoItemsMsil(cctx: in CodegenCtx, pkgName: in String, items:
         pbSeedRetTy(cctx, fqn + "/" + toString(decl.params.count), decl.ret, pkgName, cctx.pbFuncRetTypes)
         pbSeedRetTy(cctx, fqn, decl.ret, pkgName, cctx.pbFuncRetTypes)
       }
-      case IRecord(decl) -> pbSeedTypeInfoRecordMsil(cctx, pkgName, decl)
-      case IExposedRec(decl) -> pbSeedTypeInfoRecordMsil(cctx, pkgName, decl)
-      // Opaque types carry fields too (`DockerClient.handle`,
-      // `HttpResponse.handle`); a receiver chain through one must type the
-      // same way a record field does.
-      case IOpaque(decl) -> {
-        val opFqn = pkgName + "." + decl.name
-        var omi = 0
-        while omi < decl.members.count {
-          match decl.members[omi] {
-            case OMField(f) -> {
-              val okey = opFqn + "/" + f.name
-              if not cctx.pbFieldTypes.containsKey(okey) {
-                cctx.pbFieldTypes.add(okey, typeExprToMsilCtx(cctx, f.ty, pkgName))
-              }
-            }
-            case OMInvariant(_) -> {
-            }
-          }
-          omi = omi + 1
-        }
-      }
-      case IInterface(decl) -> {
-        val ifaceFqn = pkgName + "." + decl.name
-        var mi = 0
-        while mi < decl.members.count {
-          match decl.members[mi] {
-            case IMSig(sig) -> {
-              val realParams = stripExplicitSelfParamMsil(sig.params)
-              pbSeedRetTy(
-                cctx,
-                ifaceFqn + "/" + sig.name + "/" + toString(realParams.count),
-                sig.ret,
-                pkgName,
-                cctx.pbMethodRetTypes
-              )
-              pbSeedRetTy(cctx, ifaceFqn + "/" + sig.name, sig.ret, pkgName, cctx.pbMethodRetTypes)
-            }
-            case IMFunc(fn) -> {
-              val realParams = stripExplicitSelfParamMsil(fn.params)
-              pbSeedRetTy(cctx, ifaceFqn + "/" + fn.name + "/" + toString(realParams.count), fn.ret, pkgName, cctx.pbMethodRetTypes)
-              pbSeedRetTy(cctx, ifaceFqn + "/" + fn.name, fn.ret, pkgName, cctx.pbMethodRetTypes)
-            }
-            case IMAssoc(_) -> {
-            }
-          }
-          mi = mi + 1
-        }
-      }
       case _ -> {
       }
     }
     ii = ii + 1
-  }
-}
-
-func pbSeedTypeInfoRecordMsil(cctx: in CodegenCtx, pkgName: in String, decl: in RecordDecl): Unit {
-  val recFqn = pkgName + "." + decl.name
-  var mi = 0
-  while mi < decl.members.count {
-    match decl.members[mi] {
-      case RMField(f) -> {
-        val fkey = recFqn + "/" + f.name
-        if not cctx.pbFieldTypes.containsKey(fkey) {
-          cctx.pbFieldTypes.add(fkey, typeExprToMsilCtx(cctx, f.ty, pkgName))
-        }
-      }
-      case RMFunc(fn) -> {
-        val realParams = stripExplicitSelfParamMsil(fn.params)
-        pbSeedRetTy(cctx, recFqn + "/" + fn.name + "/" + toString(realParams.count), fn.ret, pkgName, cctx.pbMethodRetTypes)
-        pbSeedRetTy(cctx, recFqn + "/" + fn.name, fn.ret, pkgName, cctx.pbMethodRetTypes)
-      }
-      case RMInvariant(_) -> {
-      }
-    }
-    mi = mi + 1
   }
 }
 
@@ -3301,9 +2831,6 @@ func registerWireStaticMsil(
     if not cctx.funcParamTypes.containsKey(k) {
       cctx.funcParamTypes.add(k, paramTys)
     }
-    if not cctx.funcParamModes.containsKey(k) {
-      cctx.funcParamModes.add(k, paramModes)
-    }
     i = i + 1
   }
 }
@@ -3392,92 +2919,11 @@ pub func preRegisterPackageTypeNames(cctx: in CodegenCtx, file0: in SourceFile, 
   }
 }
 
-// Records, for each function-typed parameter among `fnParams` (the parameters
-// of a function-typed parameter), its declared return type under
-// "<key>#<innerIdx>" for both key aliases.  A return type that mentions one of
-// the declaring function's type parameters (`generics`) is skipped: resolving
-// a bare type variable outside a generics-aware context pollutes shared
-// codegen state (#5334), and such a lambda's result is erased anyway.
-func recordFnInnerFnRetsMsil(
-  cctx: in CodegenCtx,
-  fnParams: in List[TypeExpr],
-  aKey: in String,
-  fKey: in String,
-  pkgName: in String,
-  generics: in List[String],
-): Unit {
-  var i = 0
-  while i < fnParams.count {
-    match resolveFuncTypeExprMsil(cctx, fnParams[i]) {
-      case Some(te) -> match te.kind {
-        case TFunction(_, retTe) -> if not typeExprMentionsNamesMsil(retTe, generics) {
-          val rt = typeExprToMsilCtx(cctx, retTe, pkgName)
-          val ak = aKey + "#" + toString(i)
-          val fk = fKey + "#" + toString(i)
-          if not cctx.funcParamFnInnerFnRets.containsKey(ak) {
-            cctx.funcParamFnInnerFnRets.add(ak, rt)
-          }
-          if not cctx.funcParamFnInnerFnRets.containsKey(fk) {
-            cctx.funcParamFnInnerFnRets.add(fk, rt)
-          }
-        }
-        case _ -> ()
-      }
-      case None -> ()
-    }
-    i = i + 1
-  }
-}
-
 func preRegisterGenericTypeName(cctx: in CodegenCtx, name: in String, pkgName: in String, arity: in Int): Unit {
   val fqn = pkgName + "." + name
   registerTypeFqnCandidate(cctx, name, fqn)
   if arity > 0 and not cctx.genericTypeArity.containsKey(fqn) {
     cctx.genericTypeArity.add(fqn, arity)
-  }
-}
-
-// The call-site type of a generic record's function-typed field's parameter
-// or result.  A type that mentions one of the record's own type parameters
-// depends on the instantiation (`Program[E, Msg]`'s `(E) ->
-// Option[UiEffect[Msg]]`), which is not known where the record is
-// registered; resolving it here would name the type parameter as a class in
-// the record's package and give the call result a closed generic type that
-// no real instance has.  Such a type is registered as `object`, so the call
-// result takes the erased-value paths that test the runtime type.
-// A function-typed union case field's return type, keyed like its
-// `fieldMsilTypes` entry, so a pattern binding the field records it for the
-// bound name (`bindCaseFieldFuncRetMsil`, D-progress-969).
-func registerCaseFieldFuncRetMsil(
-  cctx: in CodegenCtx,
-  key: in String,
-  fieldTe: in TypeExpr,
-  pkgName: in String,
-  uGenerics: in List[String],
-): Unit {
-  match resolveFuncTypeExprMsil(cctx, fieldTe) {
-    case Some(funcTe) -> match funcTe.kind {
-      case TFunction(_, fRetTe) -> {
-        if not cctx.fieldFuncRetTypes.containsKey(key) {
-          cctx.fieldFuncRetTypes.add(key, recordFieldFuncTypeMsil(cctx, fRetTe, pkgName, uGenerics))
-        }
-        if uGenerics.count > 0 and not cctx.fieldFuncRetTypesOpen.containsKey(key) {
-          cctx.fieldFuncRetTypesOpen.add(key, typeExprToMsilG(cctx, fRetTe, pkgName, uGenerics))
-        }
-      }
-      case _ -> ()
-    }
-    case None -> ()
-  }
-}
-
-func recordFieldFuncTypeMsil(
-  cctx: in CodegenCtx, te: in TypeExpr, pkgName: in String, recGenerics: in List[String]
-): MsilType {
-  if recGenerics.count > 0 and typeExprMentionsNamesMsil(te, recGenerics) {
-    MObject
-  } else {
-    typeExprToMsilCtx(cctx, te, pkgName)
   }
 }
 
@@ -3809,10 +3255,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
             case RMField(f) -> {
               val tok = 0x04000000 + fieldDefRow
               cctx.fieldTokens.add(className + "/" + f.name, tok)
-              if not cctx.fieldTokensByName.containsKey(pkgName + "/" + f.name) {
-                cctx.fieldTokensByName.add(pkgName + "/" + f.name, tok)
-                cctx.fieldDeclaringClassByName.add(pkgName + "/" + f.name, className)
-              }
               // For a generic record, a field whose declared type is one of the
               // record's parameters lowers to the VAR form (MTypeVar); `ftyG`
               // exactly mirrors what `lowerMRecord` records as the field type and
@@ -3833,50 +3275,11 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
               if not cctx.fieldMsilTypes.containsKey(className + "/" + f.name) {
                 cctx.fieldMsilTypes.add(className + "/" + f.name, unitStorageSlotType(fty))
               }
-              // Also register under the short key used by the fieldTokensByName
-              // lookup path so that field accesses on MObject (list elements)
-              // return the correct MSIL type rather than falling back to MObject.
+              // Also register under the short `<pkg>/<field>` key so that field accesses
+              // on MObject (list elements) return the correct MSIL type rather than
+              // falling back to MObject.
               if not cctx.fieldMsilTypes.containsKey(pkgName + "/" + f.name) {
                 cctx.fieldMsilTypes.add(pkgName + "/" + f.name, unitStorageSlotType(fty))
-              }
-              // #5520: a field DECLARED `Byte` (not a generic type-param
-              // substitution) needs its compound-store re-narrowing tracked —
-              // see `CodegenCtx.byteFields`.
-              if isByteAnnotationMsil(Some(f.ty)) {
-                if not cctx.byteFields.containsKey(className + "/" + f.name) {
-                  cctx.byteFields.add(className + "/" + f.name, true)
-                }
-              }
-              // Function-typed field (#5511): record the real return/param
-              // types so a LATER inferred local binding (`val fld = h.f`) can
-              // still register `funcValRetTypes`/`funcValParamTypes` for
-              // `fld` via `recordFieldFuncKeyMsil`, even though the binding
-              // itself carries no literal `(A,...) -> R` annotation.
-              // #5366: resolve through a type alias (`h: Handler`) too, not
-              // just a literal `(A,...) -> R` field annotation — see
-              // `resolveFuncTypeExprMsil`.
-              match resolveFuncTypeExprMsil(cctx, f.ty) {
-                case Some(funcTe) -> {
-                  match funcTe.kind {
-                    case TFunction(fParamTes, fRetTe) -> {
-                      if not cctx.fieldFuncRetTypes.containsKey(className + "/" + f.name) {
-                        cctx.fieldFuncRetTypes.add(className + "/" + f.name, recordFieldFuncTypeMsil(cctx, fRetTe, pkgName, recGenerics))
-                        if recGenerics.count > 0 and not cctx.fieldFuncRetTypesOpen.containsKey(className + "/" + f.name) {
-                          cctx.fieldFuncRetTypesOpen.add(className + "/" + f.name, typeExprToMsilG(cctx, fRetTe, pkgName, recGenerics))
-                        }
-                        val fParamMsilTys: List[MsilType] = newList()
-                        var ffpi = 0
-                        while ffpi < fParamTes.count {
-                          fParamMsilTys.add(recordFieldFuncTypeMsil(cctx, fParamTes[ffpi], pkgName, recGenerics))
-                          ffpi = ffpi + 1
-                        }
-                        cctx.fieldFuncParamTypes.add(className + "/" + f.name, fParamMsilTys)
-                      }
-                    }
-                    case _ -> ()
-                  }
-                }
-                case None -> ()
               }
               if recGenerics.count > 0 {
                 // For a generic record, EMember reads a field through a closed
@@ -3900,15 +3303,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
               val byPosKey = className + "/field" + toString(fpos)
               if not cctx.fieldDeclaredNames.containsKey(byPosKey) {
                 cctx.fieldDeclaredNames.add(byPosKey, f.name)
-              }
-              match f.dflt {
-                case Some(dfltExpr) -> {
-                  if not cctx.ctorDefaultExprs.containsKey(byPosKey) {
-                    cctx.ctorDefaultExprs.add(byPosKey, qualifyDefaultCalleesMsil(cctx, pkgName, dfltExpr))
-                    cctx.defaultDeclPkg.add(byPosKey, pkgName)
-                  }
-                }
-                case None -> ()
               }
               fpos = fpos + 1
               fieldDefRow = fieldDefRow + 1
@@ -4021,10 +3415,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
             case RMField(f) -> {
               val tok = 0x04000000 + fieldDefRow
               cctx.fieldTokens.add(className + "/" + f.name, tok)
-              if not cctx.fieldTokensByName.containsKey(pkgName + "/" + f.name) {
-                cctx.fieldTokensByName.add(pkgName + "/" + f.name, tok)
-                cctx.fieldDeclaringClassByName.add(pkgName + "/" + f.name, className)
-              }
               val ftyG = typeExprToMsilG(cctx, f.ty, pkgName, recGenerics)
               val gIdx = match ftyG { case MTypeVar(ix) -> ix; case _ -> -1 }
               recCtorParams.add(ftyG)
@@ -4034,35 +3424,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
               }
               if not cctx.fieldMsilTypes.containsKey(pkgName + "/" + f.name) {
                 cctx.fieldMsilTypes.add(pkgName + "/" + f.name, unitStorageSlotType(fty))
-              }
-              // #5520: see the IRecord field-registration site above.
-              if isByteAnnotationMsil(Some(f.ty)) {
-                if not cctx.byteFields.containsKey(className + "/" + f.name) {
-                  cctx.byteFields.add(className + "/" + f.name, true)
-                }
-              }
-              match resolveFuncTypeExprMsil(cctx, f.ty) {
-                case Some(funcTe) -> {
-                  match funcTe.kind {
-                    case TFunction(fParamTes, fRetTe) -> {
-                      if not cctx.fieldFuncRetTypes.containsKey(className + "/" + f.name) {
-                        cctx.fieldFuncRetTypes.add(className + "/" + f.name, recordFieldFuncTypeMsil(cctx, fRetTe, pkgName, recGenerics))
-                        if recGenerics.count > 0 and not cctx.fieldFuncRetTypesOpen.containsKey(className + "/" + f.name) {
-                          cctx.fieldFuncRetTypesOpen.add(className + "/" + f.name, typeExprToMsilG(cctx, fRetTe, pkgName, recGenerics))
-                        }
-                        val fParamMsilTys: List[MsilType] = newList()
-                        var ffpi = 0
-                        while ffpi < fParamTes.count {
-                          fParamMsilTys.add(recordFieldFuncTypeMsil(cctx, fParamTes[ffpi], pkgName, recGenerics))
-                          ffpi = ffpi + 1
-                        }
-                        cctx.fieldFuncParamTypes.add(className + "/" + f.name, fParamMsilTys)
-                      }
-                    }
-                    case _ -> ()
-                  }
-                }
-                case None -> ()
               }
               if recGenerics.count > 0 {
                 val fSig = if gIdx >= 0 { buildGenericParamFieldSig(gIdx) } else { buildFieldSig(fty) }
@@ -4075,15 +3436,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
               val byPosKey = className + "/field" + toString(fpos)
               if not cctx.fieldDeclaredNames.containsKey(byPosKey) {
                 cctx.fieldDeclaredNames.add(byPosKey, f.name)
-              }
-              match f.dflt {
-                case Some(dfltExpr) -> {
-                  if not cctx.ctorDefaultExprs.containsKey(byPosKey) {
-                    cctx.ctorDefaultExprs.add(byPosKey, qualifyDefaultCalleesMsil(cctx, pkgName, dfltExpr))
-                    cctx.defaultDeclPkg.add(byPosKey, pkgName)
-                  }
-                }
-                case None -> ()
               }
               fpos = fpos + 1
               fieldDefRow = fieldDefRow + 1
@@ -4227,8 +3579,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
                 if not cctx.fieldMsilTypes.containsKey(caseName + "/field" + toString(fi)) {
                   cctx.fieldMsilTypes.add(caseName + "/field" + toString(fi), unitStorageSlotType(ufTyMsil))
                 }
-                registerCaseFieldFuncRetMsil(cctx, caseName + "/" + name, ufTy, pkgName, uGenerics)
-                registerCaseFieldFuncRetMsil(cctx, caseName + "/field" + toString(fi), ufTy, pkgName, uGenerics)
                 if uArity > 0 {
                   // FIELD VAR(n) for a type-parameter field, the concrete FIELD sig
                   // otherwise; consumed by the generic pattern-match field reads.
@@ -4256,7 +3606,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
                 if not cctx.fieldMsilTypes.containsKey(caseName + "/field" + toString(fi)) {
                   cctx.fieldMsilTypes.add(caseName + "/field" + toString(fi), unitStorageSlotType(ufPosTyMsil))
                 }
-                registerCaseFieldFuncRetMsil(cctx, caseName + "/field" + toString(fi), ufPosTy, pkgName, uGenerics)
                 if uArity > 0 {
                   val fSigP = if gIdxP >= 0 { buildGenericParamFieldSig(gIdxP) } else { buildFieldSig(ufPosTyMsil) }
                   cctx.fieldVarIndices.add(caseName + "/field" + toString(fi), gIdxP)
@@ -4408,12 +3757,8 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
                 }
                 // Also register under the package-level reverse-lookup key so that
                 // MObject-typed receivers (e.g. a match binding on `tryInto()`'s Ok
-                // result) can emit ldfld via the fieldTokensByName fallback path.
+                // result) resolve the field's MSIL type.
                 val ofByNameKey = pkgName + "/" + f2.name
-                if not cctx.fieldTokensByName.containsKey(ofByNameKey) {
-                  cctx.fieldTokensByName.add(ofByNameKey, ofTok)
-                  cctx.fieldDeclaringClassByName.add(ofByNameKey, className)
-                }
                 if not cctx.fieldMsilTypes.containsKey(ofByNameKey) {
                   cctx.fieldMsilTypes.add(ofByNameKey, unitStorageSlotType(ofTy))
                 }
@@ -4441,6 +3786,17 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           }
           cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
           methodDefRow = methodDefRow + 1  // opaque .ctor
+          cctx.opaqueClasses.add(className, true)
+          // The methods of every `impl` for the opaque type follow its constructor, as a record's follow its own members (#878, #9038).
+          var oni = 0
+          while oni < implImplTargets.count {
+            if implImplTargets[oni] == className {
+              cctx.methodTokens.add(className + "/" + implImplNames[oni], 0x06000000 + methodDefRow)
+              registerMethodRetTyMsil(cctx, className + "/" + implImplNames[oni], implImplRetTys[oni], implImplRetIsSelf[oni])
+              methodDefRow = methodDefRow + 1
+            }
+            oni = oni + 1
+          }
         }
       }
       case IProtected(decl) -> {
@@ -4471,56 +3827,24 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
               val fieldTok = 0x04000000 + fieldDefRow
               val byPosKey = className + "/field" + toString(fpos)
               match pf {
-                case PFVar(fname, fty, initOpt, _, _, _) -> {
+                case PFVar(fname, fty, _, _, _, _) -> {
                   val fKey = className + "/" + fname
                   if not cctx.fieldTokens.containsKey(fKey) {
                     cctx.fieldTokens.add(fKey, fieldTok)
                     cctx.fieldMsilTypes.add(fKey, unitStorageSlotType(typeExprToMsilG(cctx, fty, pkgName, protGenerics)))
                   }
-                  // A lambda written for a function-typed field returns the
-                  // field's declared result type (`seedLambdaLiteralFieldRetMsil`).
-                  registerCaseFieldFuncRetMsil(cctx, fKey, fty, pkgName, protGenerics)
-                  if not cctx.fieldTokensByName.containsKey(pkgName + "/" + fname) {
-                    cctx.fieldTokensByName.add(pkgName + "/" + fname, fieldTok)
-                    cctx.fieldDeclaringClassByName.add(pkgName + "/" + fname, className)
-                  }
                   if not cctx.fieldDeclaredNames.containsKey(byPosKey) {
                     cctx.fieldDeclaredNames.add(byPosKey, fname)
-                  }
-                  match initOpt {
-                    case Some(dfltExpr) -> {
-                      if not cctx.ctorDefaultExprs.containsKey(byPosKey) {
-                        cctx.ctorDefaultExprs.add(byPosKey, qualifyDefaultCalleesMsil(cctx, pkgName, dfltExpr))
-                        cctx.defaultDeclPkg.add(byPosKey, pkgName)
-                      }
-                    }
-                    case None -> ()
                   }
                 }
-                case PFLet(fname, fty, initOpt, _, _, _) -> {
+                case PFLet(fname, fty, _, _, _, _) -> {
                   val fKey = className + "/" + fname
                   if not cctx.fieldTokens.containsKey(fKey) {
                     cctx.fieldTokens.add(fKey, fieldTok)
                     cctx.fieldMsilTypes.add(fKey, unitStorageSlotType(typeExprToMsilG(cctx, fty, pkgName, protGenerics)))
                   }
-                  // A lambda written for a function-typed field returns the
-                  // field's declared result type (`seedLambdaLiteralFieldRetMsil`).
-                  registerCaseFieldFuncRetMsil(cctx, fKey, fty, pkgName, protGenerics)
-                  if not cctx.fieldTokensByName.containsKey(pkgName + "/" + fname) {
-                    cctx.fieldTokensByName.add(pkgName + "/" + fname, fieldTok)
-                    cctx.fieldDeclaringClassByName.add(pkgName + "/" + fname, className)
-                  }
                   if not cctx.fieldDeclaredNames.containsKey(byPosKey) {
                     cctx.fieldDeclaredNames.add(byPosKey, fname)
-                  }
-                  match initOpt {
-                    case Some(dfltExpr) -> {
-                      if not cctx.ctorDefaultExprs.containsKey(byPosKey) {
-                        cctx.ctorDefaultExprs.add(byPosKey, qualifyDefaultCalleesMsil(cctx, pkgName, dfltExpr))
-                        cctx.defaultDeclPkg.add(byPosKey, pkgName)
-                      }
-                    }
-                    case None -> ()
                   }
                 }
                 case PFImmutable(f) -> {
@@ -4528,10 +3852,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
                   if not cctx.fieldTokens.containsKey(fKey) {
                     cctx.fieldTokens.add(fKey, fieldTok)
                     cctx.fieldMsilTypes.add(fKey, unitStorageSlotType(typeExprToMsilG(cctx, f.ty, pkgName, protGenerics)))
-                  }
-                  if not cctx.fieldTokensByName.containsKey(pkgName + "/" + f.name) {
-                    cctx.fieldTokensByName.add(pkgName + "/" + f.name, fieldTok)
-                    cctx.fieldDeclaringClassByName.add(pkgName + "/" + f.name, className)
                   }
                   if not cctx.fieldDeclaredNames.containsKey(byPosKey) {
                     cctx.fieldDeclaredNames.add(byPosKey, f.name)
@@ -4849,9 +4169,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         // A lambda hosted by a generic closure class (#8284) is a method of
         // that class, not of the package class: it takes no row here.
         val closureHost = closureHostGenericsMsil(decl.annotations)
-        if closureHost.count > 0 {
-          cctx.lambdaHostGenerics.add(fqn, closureHost)
-        } else {
+        if closureHost.count == 0 {
           if not cctx.funcTokens.containsKey(arityKey) {
             cctx.funcTokens.add(arityKey, funcTok)
           }
@@ -4954,74 +4272,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           }
           cctx.funcRetTypes.add(fqn, retTy)
         }
-        // #5774: a plain top-level function whose OWN declared return type is
-        // itself function-shaped (`func makeAdder(x: Int): (Int) -> Int`) is
-        // registered the same way a function-typed RECORD FIELD already is
-        // (#5511, `cctx.fieldFuncRetTypes`/`fieldFuncParamTypes`) — reusing
-        // that registry under a `"func:" + fqn` key (a `/`-free prefix that
-        // can never collide with a `className/fieldName` field key) lets
-        // `recordFieldFuncKeyMsil` recognise `val f = makeAdder(5)` (no type
-        // annotation on the binding) as a function-value source, so
-        // `registerFieldFuncValTypesMsil` can populate `f`'s real return type
-        // in `fctx.funcValRetTypes` at the LOCAL-BINDING site.  Without this,
-        // an un-annotated local bound from such a call keeps no return-type
-        // tracking at all, so invoking it later (`f(10)`) leaves the boxed
-        // `object` un-unboxed — verified by `ilverify` as invalid IL
-        // (`StackUnexpected: found object, expected Int32`) when that boxed
-        // value is then used somewhere requiring the real value type (e.g.
-        // returned directly as a function's own typed result).  Scoped to the
-        // plain (non-async, non-generator, non-generic) case only, mirroring
-        // the `else` arm above that computed `retTy` for `decl.ret`.
-        // #5790 (review finding on the original #5774 fix): keyed by BOTH the
-        // arity-qualified name (`"func:" + fqn + "/" + arity`, first-choice at
-        // the lookup site) and the bare name (fallback only) — mirroring the
-        // `arityKey`/`fqn` dual registration for `funcRetTypes` two blocks
-        // above.  A bare-only key would let a same-name overload (D-progress-
-        // 324/#1536: overloading by arity is a shipped, tested feature) whose
-        // OTHER arity also returns a function type silently steal this one's
-        // registration — reproducing the exact miscompile class this fix
-        // exists to close.
-        if not isGen and not isSm and declGenerics.count == 0 {
-          match decl.ret {
-            case Some(te) -> {
-              // #5366: resolve through a type alias (`func adder(n: in Int):
-              // Handler`) too, not just a literal `(A,...) -> R` return
-              // annotation — see `resolveFuncTypeExprMsil`.
-              match resolveFuncTypeExprMsil(cctx, te) {
-                case Some(funcTe) -> {
-                  match funcTe.kind {
-                    case TFunction(fParamTes, fRetTe) -> {
-                      val funcValRetTy = typeExprToMsilCtx(cctx, fRetTe, pkgName)
-                      val fParamMsilTys: List[MsilType] = newList()
-                      var fvpi = 0
-                      while fvpi < fParamTes.count {
-                        fParamMsilTys.add(typeExprToMsilCtx(cctx, fParamTes[fvpi], pkgName))
-                        fvpi = fvpi + 1
-                      }
-                      val funcValArityKey = "func:" + fqn + "/" + toString(decl.params.count)
-                      if not cctx.fieldFuncRetTypes.containsKey(funcValArityKey) {
-                        cctx.fieldFuncRetTypes.add(funcValArityKey, funcValRetTy)
-                        cctx.fieldFuncParamTypes.add(funcValArityKey, fParamMsilTys)
-                      }
-                      val funcValBareKey = "func:" + fqn
-                      if not cctx.fieldFuncRetTypes.containsKey(funcValBareKey) {
-                        cctx.fieldFuncRetTypes.add(funcValBareKey, funcValRetTy)
-                        cctx.fieldFuncParamTypes.add(funcValBareKey, fParamMsilTys)
-                        // #5795: record which overload's arity claimed the bare
-                        // key, so a later call-site lookup can refuse to trust it
-                        // for a DIFFERENT arity's (non-function-returning) overload.
-                        cctx.fieldFuncBareKeyArity.add(funcValBareKey, decl.params.count)
-                      }
-                    }
-                    case _ -> ()
-                  }
-                }
-                case None -> ()
-              }
-            }
-            case None -> ()
-          }
-        }
         // Record the declared parameter MsilTypes so call sites can thread an
         // argument's expected type into `contextHintTyArgs` (see funcParamTypes).
         // A generic function's `slice[T]` / bare-`T` parameter is recorded in the
@@ -5031,15 +4281,8 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         // so we reuse it here (#2597: no need for a separate declGenericsP).
         val isExternTargetFn = hasExternTargetMsil(decl.annotations)
         val paramTys: List[MsilType] = newList()
-        // #5995/#6688: parallel per-position declared enum type name ("" when
-        // the param isn't a resolvable enum), package-qualified via
-        // `paramEnumHintMsil` so the call-argument consumer resolves the
-        // ordinal against THIS function's (the callee's) own declaring
-        // package — see `funcParamEnumTypeNames`'s doc.
-        val paramEnumTys: List[String] = newList()
         var ppi = 0
         while ppi < decl.params.count {
-          paramEnumTys.add(paramEnumHintMsil(cctx, pkgName, decl.params[ppi].ty))
           // Whether this parameter is the specific bounded case that needs the
           // real closed System.Func/Action instead of the shared (erasing)
           // typeExprToMsilCtx TFunction default (Epic #1877/#3923 FFI-boundary
@@ -5105,151 +4348,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         }
         if not cctx.funcParamTypes.containsKey(fqn) {
           cctx.funcParamTypes.add(fqn, paramTys)
-        }
-        if not cctx.funcParamEnumTypeNames.containsKey(arityKey) {
-          cctx.funcParamEnumTypeNames.add(arityKey, paramEnumTys)
-        }
-        if not cctx.funcParamEnumTypeNames.containsKey(fqn) {
-          cctx.funcParamEnumTypeNames.add(fqn, paramEnumTys)
-        }
-        // Inner parameter types of each function-typed parameter (#1939), so a
-        // call site can propagate them into a lambda passed directly as an arg.
-        // Keyed "<fqn>#<paramIdx>" (flat List value) for both fqn aliases.
-        // Also records the real return type and, when this function carries
-        // `@externTarget`, marks the slot as an FFI delegate-bridging target
-        // (Epic #1877/#3923 FFI-boundary slice — see docs/50 and the
-        // funcParamIsExternTargetDelegate field doc for why this is scoped to
-        // `@externTarget` functions only).
-        var pfi = 0
-        while pfi < decl.params.count {
-          match decl.params[pfi].ty.kind {
-            case TFunction(fnParams, fnRetTe) -> {
-              val inner: List[MsilType] = newList()
-              var ipfi = 0
-              while ipfi < fnParams.count {
-                inner.add(typeExprToMsilCtx(cctx, fnParams[ipfi], pkgName))
-                ipfi = ipfi + 1
-              }
-              val aKey = arityKey + "#" + toString(pfi)
-              val fKey = fqn + "#" + toString(pfi)
-              if not cctx.funcParamFnInner.containsKey(aKey) {
-                cctx.funcParamFnInner.add(aKey, inner)
-              }
-              if not cctx.funcParamFnInner.containsKey(fKey) {
-                cctx.funcParamFnInner.add(fKey, inner)
-              }
-              // The real (non-erased) return-type resolution below — including
-              // resolveValueTaskGenericMsilType's ValueTask-shaped-extern-type
-              // check and the typeExprToMsilCtx fallback — is only meaningful
-              // for `@externTarget` functions (Epic #1877/#3923 FFI-boundary
-              // slice). Every other TFunction param (the overwhelming common
-              // case — an ordinary native Lyric HOF's callback parameter) must
-              // NOT run this: `fnRetTe` there is frequently a bare generic type
-              // variable (e.g. `T` in `map[T](f: (A) -> T): List[T]`), and
-              // calling typeExprToMsilCtx on it outside a generics-aware
-              // context/call site pollutes shared per-package codegen state
-              // (observed as spurious `List<object>` vs `List<T>` CLR-cast
-              // failures in unrelated packages, e.g. lyric-proto/lyric-search,
-              // #5334) — gate the computation itself, not just the
-              // funcParamIsExternTargetDelegate marker, so non-FFI functions
-              // never touch this path at all.
-              if isExternTargetFn {
-                val fnRetMsil = match resolveValueTaskGenericMsilType(cctx, fnRetTe, pkgName) {
-                  case Some(rt) -> rt
-                  case None -> typeExprToMsilCtx(cctx, fnRetTe, pkgName)
-                }
-                if not cctx.funcParamFnRetType.containsKey(aKey) {
-                  cctx.funcParamFnRetType.add(aKey, fnRetMsil)
-                }
-                if not cctx.funcParamFnRetType.containsKey(fKey) {
-                  cctx.funcParamFnRetType.add(fKey, fnRetMsil)
-                }
-                if not cctx.funcParamIsExternTargetDelegate.containsKey(aKey) {
-                  cctx.funcParamIsExternTargetDelegate.add(aKey, true)
-                  match externDelegateSlotMsil(cctx, decl, pkgName, pfi) {
-                    case Some(slot) -> {
-                      if slot.mask.count > 0 {
-                        cctx.funcParamErasedDelegateMask.add(aKey, slot.mask)
-                        cctx.funcParamErasedDelegateMask.add(fKey, slot.mask)
-                      }
-                      if slot.named {
-                        cctx.funcParamNamedDelegate.add(aKey, slot.delegateTy)
-                        cctx.funcParamNamedDelegate.add(fKey, slot.delegateTy)
-                      }
-                    }
-                    case None -> ()
-                  }
-                }
-                if not cctx.funcParamIsExternTargetDelegate.containsKey(fKey) {
-                  cctx.funcParamIsExternTargetDelegate.add(fKey, true)
-                }
-              } else {
-                // Ordinary (non-FFI) HOF: record the callback's declared return
-                // type too, but ONLY for a non-generic declaring function —
-                // the #5334 pollution the gate above guards against is
-                // `typeExprToMsilCtx` on a bare generic type variable, which a
-                // non-generic function's signature cannot contain.  Consumed
-                // by the ELambda call-site (#6511) to seed the lambda body's
-                // logical return type so union-case constructions in the body
-                // instantiate against the declared `Result[T, E]`/class shape
-                // instead of the fully-erased `<object,object>` form — which
-                // an enclosing concretely-typed `ret` then cannot satisfy.
-                val declIsGenericFn = match decl.generics { case Some(_) -> true; case None -> false }
-                // A callback parameter's own function-typed parameters: safe for
-                // generic declarations too, because only return types that do
-                // not mention the declaration's type parameters are recorded.
-                recordFnInnerFnRetsMsil(cctx, fnParams, aKey, fKey, pkgName, genericNamesOf(decl.generics))
-                if not declIsGenericFn {
-                  val plainFnRetMsil = typeExprToMsilCtx(cctx, fnRetTe, pkgName)
-                  if not cctx.funcParamFnRetType.containsKey(aKey) {
-                    cctx.funcParamFnRetType.add(aKey, plainFnRetMsil)
-                  }
-                  if not cctx.funcParamFnRetType.containsKey(fKey) {
-                    cctx.funcParamFnRetType.add(fKey, plainFnRetMsil)
-                  }
-                }
-              }
-            }
-            case _ -> {
-            }
-          }
-          pfi = pfi + 1
-        }
-        val paramModes: List[ParamMode] = newList()
-        var pmi = 0
-        while pmi < decl.params.count {
-          paramModes.add(decl.params[pmi].mode)
-          // Flat-encode parameter names to allow both FQN and arity-suffix lookups.
-          // Key: "<fqn>/param<i>" and "<arityKey>/param<i>".
-          val pnKey = fqn + "/param" + toString(pmi)
-          val pnKeyA = arityKey + "/param" + toString(pmi)
-          if not cctx.funcParamNames.containsKey(pnKey) {
-            cctx.funcParamNames.add(pnKey, decl.params[pmi].name)
-          }
-          if not cctx.funcParamNames.containsKey(pnKeyA) {
-            cctx.funcParamNames.add(pnKeyA, decl.params[pmi].name)
-          }
-          match decl.params[pmi].dflt {
-            case Some(dfltExprRaw) -> {
-              val dfltExpr = qualifyDefaultCalleesMsil(cctx, pkgName, dfltExprRaw)
-              if not cctx.funcDefaultExprs.containsKey(pnKey) {
-                cctx.funcDefaultExprs.add(pnKey, dfltExpr)
-                cctx.defaultDeclPkg.add(pnKey, pkgName)
-              }
-              if not cctx.funcDefaultExprs.containsKey(pnKeyA) {
-                cctx.funcDefaultExprs.add(pnKeyA, dfltExpr)
-                cctx.defaultDeclPkg.add(pnKeyA, pkgName)
-              }
-            }
-            case None -> ()
-          }
-          pmi = pmi + 1
-        }
-        if not cctx.funcParamModes.containsKey(arityKey) {
-          cctx.funcParamModes.add(arityKey, paramModes)
-        }
-        if not cctx.funcParamModes.containsKey(fqn) {
-          cctx.funcParamModes.add(fqn, paramModes)
         }
         exitTypeScopeOriginMsil(cctx)
         if closureHost.count == 0 {
@@ -6092,21 +5190,6 @@ pub record ScopeUndoMsil {
   priorEnumTy: Option[String]
 }
 
-// True when the binding annotation is literally `Byte` — see
-// `FuncCtx.byteSlots` (a Byte local's MsilType erases to MInt, so byteness
-// must be recorded from the source annotation).
-func isByteAnnotationMsil(tyOpt: in Option[TypeExpr]): Bool {
-  match tyOpt {
-    case Some(te) -> {
-      match te.kind {
-        case TRef(path) -> lastSegmentMsil(path) == "Byte"
-        case _ -> false
-      }
-    }
-    case None -> false
-  }
-}
-
 // Record `name`'s current slot/type binding on the scope undo log BEFORE
 // `allocSlotMsil` rebinds it, so `exitBlockScopeMsil` can restore the enclosing
 // binding (or drop the name if it was newly introduced in the block).
@@ -6604,9 +5687,6 @@ func joinSegsMsil(segs: in List[String], sep: in String): String {
 // ordered `typeFqnCandidates` multimap that `resolveTypeFqn` walks with
 // scope tiers (#3085).
 pub func registerTypeFqnCandidate(cctx: in CodegenCtx, typeName: in String, typeFqn: in String): Unit {
-  if not cctx.typeFqnByName.containsKey(typeName) {
-    cctx.typeFqnByName.add(typeName, typeFqn)
-  }
   match mapGet(cctx.typeFqnCandidates, typeName) {
     case Some(lst) -> {
       if not lst.contains(typeFqn) {
@@ -6988,9 +6068,6 @@ pub func typeExprToMsilCtx(cctx: in CodegenCtx, te0: in TypeExpr, pkgName: in St
       // name happens to collide with an active generic parameter (e.g.
       // `Std.CollectionsHost.V` colliding with a `func f[V](...)`) from
       // being erased to `MObject` too (#5771).
-      if path.segments.count == 1 and nameListContains(cctx.pbGenerics, seg) {
-        return MObject
-      }
       if seg == "Int" {
         MInt
       } else if seg == "Long" {
@@ -7117,9 +6194,6 @@ pub func typeExprToMsilCtx(cctx: in CodegenCtx, te0: in TypeExpr, pkgName: in St
             // An erased type-parameter result has no usable `Task<X>`
             // instantiation (CLR generics are invariant), so it lowers to the
             // base `Task` every `Task<X>` converts to.
-            if typeExprMentionsNamesMsil(inner, cctx.pbGenerics) {
-              return baseTaskMsil(cctx)
-            }
             return taskOfResultMsil(cctx, typeExprToMsilCtx(cctx, inner, pkgName))
           }
           case TAValue(_) -> return MObject
@@ -7725,97 +6799,6 @@ func collElemConcrete(t: in MsilType): Bool {
   }
 }
 
-func enumSimpleNameOfTypeExprMsil(cctx: in CodegenCtx, te: in TypeExpr): String {
-  match te.kind {
-    case TRef(path) -> {
-      val seg = lastSegmentMsil(path)
-      if cctx.enumTypeNames.containsKey(seg) {
-        seg
-      } else if cctx.aliasTargets.containsKey(seg) {
-        match mapGet(cctx.aliasTargets, seg) {
-          case Some(rhs) -> enumSimpleNameOfTypeExprMsil(cctx, rhs)
-          case None -> ""
-        }
-      } else {
-        ""
-      }
-    }
-    case _ -> ""
-  }
-}
-
-// #6688: a function's declared-parameter enum-type hint, encoded as
-// `<declPkg>::<EnumSimpleName>` when `pkgName` (the DECLARING function's own
-// package — this runs at function-registration time, not at a call site) can
-// resolve which package owns that enum type; falls back to the bare simple
-// name when it can't (never hit in practice, since `enumSimpleNameOfTypeExprMsil`
-// only returns a non-empty name for an already-registered enum type, which
-// `resolveEnumTypeDeclPkg` can therefore always attribute to at least one
-// declarer). Consumed by `lowerExprMsil`'s call-argument loop via
-// `funcParamEnumTypeNames`/`pushEnumHintMsil`, and unpacked by `currentEnumHintMsil`'s
-// EPath-arm consumer so a call-argument's ordinal resolves against the
-// CALLEE's declaring package instead of the caller's own (the #6688 bug:
-// `resolveEnumCaseOrdinalByScope` alone has no way to tell the two apart,
-// since it only ever sees the reading FuncCtx's `fctx.pkgName`, i.e. the
-// CALLER).
-func paramEnumHintMsil(cctx: in CodegenCtx, pkgName: in String, te: in TypeExpr): String {
-  // #6735: a QUALIFIED type reference (`B.Level`, already flattened to the
-  // real declaring package's FQN by `Lyric.AliasRewriter` by the time
-  // codegen runs) names its declaring package explicitly — use it directly
-  // rather than falling through to `resolveEnumTypeDeclPkg`'s bare-name
-  // heuristic below. That heuristic's self-preference branch
-  // (`declarers.count >= 2 and listContains(declarers, fromPkg) -> fromPkg`)
-  // exists for the genuinely bare-name case (an unqualified `Level`
-  // resolves to its OWN declaring package's `Level` when that package is
-  // itself a declarer), but wrongly wins here too: `pkgName` (the
-  // enclosing function's OWN package, e.g. `CrossHintA2`) can ALSO declare
-  // a same-named enum, so the heuristic silently redirects an explicitly
-  // qualified `B.Level` return-type annotation back to `CrossHintA2`'s own
-  // `Level` instead of the named `CrossHintB`.
-  match te.kind {
-    case TRef(path) -> {
-      if path.segments.count >= 2 {
-        val simple = path.segments[path.segments.count - 1]
-        if cctx.enumTypeNames.containsKey(simple) {
-          val qualSegs: List[String] = newList()
-          var qi = 0
-          while qi < path.segments.count - 1 {
-            qualSegs.add(path.segments[qi])
-            qi = qi + 1
-          }
-          modulePathJoin(qualSegs) + "::" + simple
-        } else {
-          ""
-        }
-      } else {
-        paramEnumHintBareMsil(cctx, pkgName, te)
-      }
-    }
-    case _ -> paramEnumHintBareMsil(cctx, pkgName, te)
-  }
-}
-
-// The pre-#6735 bare-name heuristic: resolves an UNQUALIFIED type
-// reference's declaring package by preferring `pkgName` itself when it's
-// among the declarers, else an imported declarer, else the first
-// registered one. Correct only for a genuinely unqualified reference (a
-// call-argument parameter type declared inside its own package, #6688) —
-// see `paramEnumHintMsil`'s doc comment for why a qualified reference must
-// bypass this entirely.
-func paramEnumHintBareMsil(cctx: in CodegenCtx, pkgName: in String, te: in TypeExpr): String {
-  val simple = enumSimpleNameOfTypeExprMsil(cctx, te)
-  if simple.length == 0 {
-    ""
-  } else {
-    val declPkg = resolveEnumTypeDeclPkg(cctx, pkgName, simple)
-    if declPkg.length > 0 {
-      declPkg + "::" + simple
-    } else {
-      simple
-    }
-  }
-}
-
 // The head FQN of a generic instantiation, arity suffix stripped.
 func msilHeadFqnMsil(t: in MsilType): String {
   match t {
@@ -8164,56 +7147,6 @@ func siteCalleeCandidatesInMsil(
     }
   }
   cands
-}
-
-// A function's default expressions are lowered in whichever package calls it,
-// but mean the names of the package that declares it.  Qualify each bare call
-// in `e` with the declaring package's own resolution, recorded in the sites of
-// the package being registered (D336).
-func qualifyDefaultCalleesMsil(cctx: in CodegenCtx, pkgName: in String, e: in Expr): Expr {
-  CE.mapExpr(
-    e,
-    { x: Expr ->
-      match x.kind {
-        case ECall(fn, args) -> match fn.kind {
-          case EPath(p) -> if p.segments.count == 1 {
-            val cands = siteCalleeCandidatesMsil(cctx, "", recordCopySiteKey(p.span), p.segments[0])
-            if cands.count > 0 and calleeIsOwnFunctionMsil(cands[0], pkgName) {
-              val parts = String.split(cands[0], ".")
-              val segs: List[String] = newList()
-              var qi = 0
-              while qi < parts.length {
-                segs.add(parts[qi])
-                qi = qi + 1
-              }
-              x.copy(kind = ECall(fn = fn.copy(kind = EPath(path = p.copy(segments = segs))), args = args))
-            } else {
-              x
-            }
-          } else {
-            x
-          }
-          case _ -> x
-        }
-        case _ -> x
-      }
-    }
-  )
-}
-
-// Whether `fqn` names a function declared directly in package `pkg` (not in a
-// sub-package such as `A.B` when `pkg` is `A`).  A dot-named function
-// (`Type.f`) is `pkg.Type.f`, so one further segment is allowed only when it
-// starts with an uppercase letter.
-func calleeIsOwnFunctionMsil(fqn: in String, pkg: in String): Bool {
-  if not String.startsWith(fqn, pkg + ".") {
-    return false
-  }
-  val rest = fqn.substring(pkg.length + 1, fqn.length - pkg.length - 1)
-  match rest.indexOf(".") {
-    case None -> true
-    case Some(i) -> i > 0 and rest[0] >= 'A' and rest[0] <= 'Z'
-  }
 }
 
 // The dotted qualifier of a qualified path (every segment but the last), or
@@ -17568,7 +16501,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       for f in unit.pkg.funcs {
         match mapGet(unit.names, f.sym.id) {
           case Some(key) -> match TirLower.tirImplMethodKey(key) {
-            case Some(mn) -> if mn.pkg == pkgName and (recordClasses.containsKey(pkgName + "." + mn.owner) or unionClassNames.containsKey(pkgName + "." + mn.owner) or cctx.protectedClasses.containsKey(pkgName + "." + mn.owner)) {
+            case Some(mn) -> if mn.pkg == pkgName and (recordClasses.containsKey(pkgName + "." + mn.owner) or unionClassNames.containsKey(pkgName + "." + mn.owner) or cctx.protectedClasses.containsKey(pkgName + "." + mn.owner) or cctx.opaqueClasses.containsKey(pkgName + "." + mn.owner)) {
               val reg = pkgName + "." + mn.owner + "/" + mn.name
               val own = match mapGet(implCounts, reg) { case Some(c) -> c; case None -> 0 }
               // The key lists the receiver only where the member writes `self` (an `impl` member usually leaves it implicit):
@@ -25432,13 +24365,21 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
             }
             fi = fi + 1
           }
+          val oMethods: List[MFunc] = newList()
+          for implEntry in cctx.implEntries {
+            if implEntry.targetTypeName == pkgName + "." + decl.name {
+              for m in implEntry.methods {
+                oMethods.add(m)
+              }
+            }
+          }
           items.add(
             MPOpaque(
               opaqueData = MOpaque(
                 className = pkgName + "." + decl.name,
                 namespace = pkgName,
                 fields = oFields,
-                methods = newList()
+                methods = oMethods
               )
             )
           )
@@ -26130,53 +25071,10 @@ func registerRestoredRecordFields(cctx: in CodegenCtx, packageName: in String, r
             cctx.fieldVarIndices.add(key, gIdx)
           }
         }
-        // A function-typed field registers its parameter and result types, as
-        // an in-bundle record's does (#5511), so `r.f(args)` on a restored
-        // record invokes the field (D-progress-966).
-        match resolveFuncTypeExprMsil(cctx, f.ty) {
-          case Some(funcTe) -> match funcTe.kind {
-            case TFunction(fParamTes, fRetTe) -> if not cctx.fieldFuncRetTypes.containsKey(key) {
-              cctx.fieldFuncRetTypes.add(key, recordFieldFuncTypeMsil(cctx, fRetTe, packageName, recGenerics))
-              if recGenerics.count > 0 and not cctx.fieldFuncRetTypesOpen.containsKey(key) {
-                cctx.fieldFuncRetTypesOpen.add(key, typeExprToMsilG(cctx, fRetTe, packageName, recGenerics))
-              }
-              val fParamMsilTys: List[MsilType] = newList()
-              var ffpi = 0
-              while ffpi < fParamTes.count {
-                fParamMsilTys.add(recordFieldFuncTypeMsil(cctx, fParamTes[ffpi], packageName, recGenerics))
-                ffpi = ffpi + 1
-              }
-              if not cctx.fieldFuncParamTypes.containsKey(key) {
-                cctx.fieldFuncParamTypes.add(key, fParamMsilTys)
-              }
-            }
-            case _ -> ()
-          }
-          case None -> ()
-        }
         // Positional name map: mirrors in-bundle record registration so construction sites resolve concrete field types (avoids List<object> + InvalidCastException — #1730/#2592).
         val byPosKey = className + "/field" + toString(fpos)
         if not cctx.fieldDeclaredNames.containsKey(byPosKey) {
           cctx.fieldDeclaredNames.add(byPosKey, f.name)
-        }
-        // Default-value expr, mirroring the in-bundle registration above
-        // (~line 2843): `rec` here is the RESTORED artifact's resynthesised
-        // `RecordDecl` (`Lyric.RestoredPackages.synthesiseSource` re-parses
-        // the contract's `repr` string), so this only carries a real
-        // `Some(expr)` once the repr itself preserves the field's `= expr`
-        // (`Lyric.ContractMeta.reprForRecord`) — without both halves, a
-        // cross-package construction call site that omits this field finds
-        // no default to splice in (`fillCtorDefaultArgs` bails), emitting a
-        // `newobj` with fewer arguments than the ctor's declared param
-        // count — an invalid MSIL program (#5920).
-        match f.dflt {
-          case Some(dfltExpr) -> {
-            if not cctx.ctorDefaultExprs.containsKey(byPosKey) {
-              cctx.ctorDefaultExprs.add(byPosKey, dfltExpr)
-              cctx.defaultDeclPkg.add(byPosKey, packageName)
-            }
-          }
-          case None -> ()
         }
         // Also mirror fieldSigBytes / fieldVarIndices at the positional key so
         // MLdfldGeneric and pattern field-binding can resolve by position.
@@ -26268,28 +25166,6 @@ func registerRestoredFunc(
     paramTypes.add(typeExprToMsilCtx(cctx, fn.params[pi].ty, packageName))
     pi = pi + 1
   }
-  // Each parameter's enum type, as an in-bundle function records it
-  // (#5995/#6688), so a bare enum case passed to this function resolves
-  // against the callee's enum.  Without it the case falls back to the
-  // first-registered enum with that case name: `categoryName(Other)` read
-  // `Std.File.EntryKind.Other`'s ordinal instead of the restored
-  // `Category.Other`'s (#8648).
-  val paramEnumTys: List[String] = newList()
-  for p in fn.params {
-    paramEnumTys.add(paramEnumHintMsil(cctx, packageName, p.ty))
-  }
-  val enumArityKey = fqn + "/" + toString(fn.params.count)
-  if not cctx.funcParamEnumTypeNames.containsKey(enumArityKey) {
-    cctx.funcParamEnumTypeNames.add(enumArityKey, paramEnumTys)
-  }
-  if not cctx.funcParamEnumTypeNames.containsKey(fqn) {
-    cctx.funcParamEnumTypeNames.add(fqn, paramEnumTys)
-  }
-  // NOTE: a restored function's `TFunction`-typed params get their
-  // `funcParamFnInner`/`funcParamFnRetType` entries populated below by the
-  // pre-existing "#3273 item 4" block (bare-`fqn`-keyed, same as stdlib's
-  // fallback lookup) — no separate population is needed here for #5329;
-  // see that block's doc comment.
   val declRetType = match fn.ret { case Some(te) -> typeExprToMsilCtx(cctx, te, packageName); case None -> MVoid }
   // Contract-metadata reprs do not carry asyncness (`reprForFunc` renders a
   // bodyless `pub func` head), so `fn.isAsync` is always false here — and
@@ -26315,30 +25191,6 @@ func registerRestoredFunc(
   // Record the return type so SExpr call sites don't emit a spurious
   // `pop` after void cross-assembly calls → InvalidProgramException.
   cctx.funcRetTypes.add(fqn, retType)
-  cctx.funcParamModes.add(fqn, paramModesOf(fn.params))
-  // Parameter names and defaults, as `addPackageTokens` records them for an
-  // in-bundle function, so a call pairs named arguments and fills an
-  // omitted default: the contract renders a default as a call to the thunk
-  // the producer compiled it into (#7827).
-  var rni = 0
-  while rni < fn.params.count {
-    val rnKeys: List[String] = newList()
-    rnKeys.add(fqn + "/param" + toString(rni))
-    rnKeys.add(fqn + "/" + toString(fn.params.count) + "/param" + toString(rni))
-    for rk in rnKeys {
-      if not cctx.funcParamNames.containsKey(rk) {
-        cctx.funcParamNames.add(rk, fn.params[rni].name)
-      }
-      match fn.params[rni].dflt {
-        case Some(rd) -> if not cctx.funcDefaultExprs.containsKey(rk) {
-          cctx.funcDefaultExprs.add(rk, rd)
-          cctx.defaultDeclPkg.add(rk, packageName)
-        }
-        case None -> ()
-      }
-    }
-    rni = rni + 1
-  }
   // Record the declared parameter MsilTypes so a cross-package call site can
   // push each parameter's expected type onto `collExpect` (lowerCallMsil),
   // exactly as the same-package path does (see funcParamTypes above).  Without
@@ -26369,60 +25221,6 @@ func registerRestoredFunc(
   }
   if not cctx.restoredFuncParamTypes.containsKey(fqn) {
     cctx.restoredFuncParamTypes.add(fqn, paramTypes)
-  }
-  // #3273 item 4: mirror addPackageTokens' `funcParamFnInner`/`funcParamFnRetType`
-  // registration (in-bundle only, previously) for a RESTORED function's
-  // function-typed parameters too. Without this, a lambda literal passed
-  // *directly* to a restored function's `(...) -> T`-typed parameter never
-  // gets its declared inner/return types propagated (the #1939/#6511 call-site
-  // logic keys off these two maps, populated ONLY here and in addPackageTokens)
-  // — so the lifted lambda body falls back to the Uniform Func ABI's
-  // `declaredRetTy = Object`, and a bare union-case construction whose OTHER
-  // type-parameter slot isn't pinned by an argument (e.g. `E` in a bare
-  // `Ok(v)` closure body returning `Result[T, E]`) silently erases that slot
-  // to `object` — a mismatched TypeSpec instantiation that a later `match`
-  // inside the restored library rejects as "match not exhaustive" (or
-  // dispatches to the wrong arm). Unlike addPackageTokens, a restored
-  // function's `@externTarget`-ness is NOT resolvable here: the contract
-  // metadata that reconstructs `fn` (`Lyric.ContractMeta.reprForFunc` /
-  // `Lyric.RestoredPackages.renderDecl`) never round-trips annotations, so
-  // `fn.annotations` is always empty and `hasExternTargetMsil` can never
-  // return true for a restored function. Every TFunction param therefore
-  // always takes the plain declared-return-type path below (never the FFI
-  // delegate-bridging `resolveValueTaskGenericMsilType` resolution
-  // addPackageTokens applies for a same-package `@externTarget` function) —
-  // tracked as a known gap, #7063.
-  val arityKey = fqn + "/" + toString(fn.params.count)
-  var rpfi = 0
-  while rpfi < fn.params.count {
-    match fn.params[rpfi].ty.kind {
-      case TFunction(rFnParams, rFnRetTe) -> {
-        val rInner: List[MsilType] = newList()
-        var ripfi = 0
-        while ripfi < rFnParams.count {
-          rInner.add(typeExprToMsilCtx(cctx, rFnParams[ripfi], packageName))
-          ripfi = ripfi + 1
-        }
-        val raKey = arityKey + "#" + toString(rpfi)
-        val rfKey = fqn + "#" + toString(rpfi)
-        if not cctx.funcParamFnInner.containsKey(raKey) {
-          cctx.funcParamFnInner.add(raKey, rInner)
-        }
-        if not cctx.funcParamFnInner.containsKey(rfKey) {
-          cctx.funcParamFnInner.add(rfKey, rInner)
-        }
-        val rPlainFnRetMsil = typeExprToMsilCtx(cctx, rFnRetTe, packageName)
-        if not cctx.funcParamFnRetType.containsKey(raKey) {
-          cctx.funcParamFnRetType.add(raKey, rPlainFnRetMsil)
-        }
-        if not cctx.funcParamFnRetType.containsKey(rfKey) {
-          cctx.funcParamFnRetType.add(rfKey, rPlainFnRetMsil)
-        }
-      }
-      case _ -> {
-      }
-    }
-    rpfi = rpfi + 1
   }
 }
 
@@ -26509,7 +25307,6 @@ func registerRestoredUnionCase(
     val gIdx = match fty { case MTypeVar(idx) -> idx; case _ -> -1 }
     val fSig = if gIdx >= 0 { buildGenericParamFieldSig(gIdx) } else { buildFieldSigWithCtx(fty, cctx.lctx) }
     ctorParams.add(fty)
-    registerCaseFieldFuncRetMsil(cctx, caseFqn + "/field" + toString(fi), rawTy, packageName, uGenerics)
     // Register field MemberRef under declared name + positional alias; seeds fieldSigBytes/fieldVarIndices for MLdfldGeneric Phase 5 path (#3099).
     match uf {
       case UFNamed(fname, _, _) -> {
@@ -27734,7 +26531,9 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
           }
         }
         case IVal(decl) -> match decl.pattern.kind {
-          case PBinding(name, _) -> {
+          case PBinding(name, _) -> if isRestoredRuntimeValMsil(decl.init) {
+            registerRestoredRuntimeVal(cctx, art.packageName, name, decl)
+          } else {
             val vVal = foldConstInitToInt(cctx, art.packageName, decl.init)
             if not cctx.constValues.containsKey(name) {
               cctx.constValues.add(name, vVal)
@@ -27752,6 +26551,39 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
     }
     ac = ac + 1
   }
+}
+
+/// Whether the initialiser of a restored package's `val` is the contract's placeholder (`panic("restored")`) for a value the
+/// producer computes at run time (D1534); the literal forms are inlined.
+func isRestoredRuntimeValMsil(init: in Expr): Bool {
+  match init.kind {
+    case ECall(fn, _) -> match fn.kind {
+      case EPath(path) -> path.segments.count == 1 and path.segments[0] == "panic"
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// A restored package's runtime `val` is the public static field of the same name on its host class, read through a MemberRef.
+func registerRestoredRuntimeVal(cctx: in CodegenCtx, packageName: in String, name: in String, decl: in ValDecl): Unit {
+  val te = match decl.ty { case Some(t) -> t; case None -> return }
+  val key = packageName + "." + name
+  if cctx.staticValTokens.containsKey(key) or String.startsWith(packageName, "Std.") {
+    return
+  }
+  val asmRefRow = ensureAssemblyRefForArtifact(cctx, packageName)
+  val hostRefRow = ensureHostClassTypeRefRow(cctx, packageName, asmRefRow)
+  val fty = typeExprToMsilCtx(cctx, te, packageName)
+  val memberRow = ctxAddMemberRef(
+    cctx.lctx,
+    hostRefRow,
+    name,
+    "restored_val_" + key,
+    buildFieldSigWithCtx(fty, cctx.lctx)
+  )
+  cctx.staticValTokens.add(key, 0x0A000000 + memberRow)
+  cctx.staticValMsilTypes.add(key, fty)
 }
 
 /// Per-package stdlib payload consumed by
@@ -28707,33 +27539,9 @@ func registerStdlibRecordLikeType(
               cctx.fieldVarIndices.add(key, ftyVarIdx)
             }
           }
-          // A function-typed field's result type, so a lambda literal
-          // passed for it at construction returns the right closed type
-          // (`seedLambdaLiteralFieldRetMsil`).
-          registerCaseFieldFuncRetMsil(cctx, key, f.ty, packageName, genericNamesOf(decl.generics))
           val byPosKey = typeFqn + "/field" + toString(fpos)
           if not cctx.fieldDeclaredNames.containsKey(byPosKey) {
             cctx.fieldDeclaredNames.add(byPosKey, f.name)
-          }
-          // Default-value expr (#5920): unlike a genuinely restored
-          // `[dependencies]` DLL, `decl` here is parsed straight from the
-          // stdlib package's own `.l` source (`collectStdlibPackages`
-          // parses `stdlibSources` text directly, no contract-repr
-          // round-trip), so `f.dflt` is already the real AST — this
-          // registration was simply missing, the same gap
-          // `registerRestoredRecordFields` had.  Without it, a consumer
-          // constructing a stdlib record (e.g. `Std.Tls.TlsServerConfig`)
-          // while omitting a defaulted field finds no default to splice
-          // in (`fillCtorDefaultArgs` bails), emitting a `newobj` with
-          // fewer arguments than the ctor's declared param count.
-          match f.dflt {
-            case Some(dfltExpr) -> {
-              if not cctx.ctorDefaultExprs.containsKey(byPosKey) {
-                cctx.ctorDefaultExprs.add(byPosKey, dfltExpr)
-                cctx.defaultDeclPkg.add(byPosKey, packageName)
-              }
-            }
-            case None -> ()
           }
           // Populate positional fieldVarIndices for generic-param fields.
           if ftyVarIdx >= 0 and not cctx.fieldVarIndices.containsKey(byPosKey) {
@@ -28914,57 +27722,6 @@ func registerStdlibFunc(cctx: in CodegenCtx, packageName: in String, hostRefRow:
     paramTypes.add(typeExprToMsilCtx(cctx, fn.params[pi].ty, packageName))
     pi = pi + 1
   }
-  // #5329 (bug 1): mirror `addPackageTokens`'s in-bundle "ordinary (non-FFI)
-  // HOF" `TFunction`-param registration (`funcParamFnInner`/
-  // `funcParamFnRetType`, keyed "<key>#<paramIdx>") for STDLIB functions too.
-  // Without this, a lambda literal passed directly to a stdlib function's
-  // `() -> Unit`-typed parameter (e.g. `Std.Task.scopeSpawn(s, action)`) had
-  // NO entry in either map — `registerStdlibFunc` never populated them, only
-  // the in-bundle pre-scan did — so the ELambda call-site codegen's
-  // `cctx.lambdaRetTypes` lookup (added for the in-bundle case, see the
-  // `returnsVoid` doc comment above) never fired either, and the call site
-  // built a `Func<object>` where the stdlib function's OWN parameter type
-  // (`paramTypes` above, correctly `System.Action` via `typeExprToMsilCtx`'s
-  // unconditional `TFunction` rule) expects a real `System.Action`. Runtime
-  // symptom: `Task.Run(Action, CancellationToken)` pattern-matches the
-  // mismatched `Func<object>` value against `Action` internally, fails the
-  // match silently (no exception — raw IL delegate construction never
-  // verifies the constructed delegate's runtime type against the receiving
-  // parameter's static type), and never invokes the spawned closure at all,
-  // while the returned `Task` still completes `RanToCompletion` immediately.
-  // `fnIsGeneric` already returned early above, so every stdlib function
-  // reaching here is non-generic — no `#5334`-style bare-type-variable risk,
-  // mirroring the in-bundle path's own `declIsGenericFn` guard.
-  var tfPi = 0
-  while tfPi < fn.params.count {
-    match fn.params[tfPi].ty.kind {
-      case TFunction(fnInnerParams, fnInnerRetTe) -> {
-        val innerParamTys: List[MsilType] = newList()
-        var tfIpi = 0
-        while tfIpi < fnInnerParams.count {
-          innerParamTys.add(typeExprToMsilCtx(cctx, fnInnerParams[tfIpi], packageName))
-          tfIpi = tfIpi + 1
-        }
-        val aKey = arityKey + "#" + toString(tfPi)
-        val fKey = fqn + "#" + toString(tfPi)
-        if not cctx.funcParamFnInner.containsKey(aKey) {
-          cctx.funcParamFnInner.add(aKey, innerParamTys)
-        }
-        if not cctx.funcParamFnInner.containsKey(fKey) {
-          cctx.funcParamFnInner.add(fKey, innerParamTys)
-        }
-        val innerRetMsil = typeExprToMsilCtx(cctx, fnInnerRetTe, packageName)
-        if not cctx.funcParamFnRetType.containsKey(aKey) {
-          cctx.funcParamFnRetType.add(aKey, innerRetMsil)
-        }
-        if not cctx.funcParamFnRetType.containsKey(fKey) {
-          cctx.funcParamFnRetType.add(fKey, innerRetMsil)
-        }
-      }
-      case _ -> ()
-    }
-    tfPi = tfPi + 1
-  }
   val declRetType = match fn.ret { case Some(te) -> typeExprToMsilCtx(cctx, te, packageName); case None -> MVoid }
   // An `async func` (no @externTarget, no yield) is emitted as a
   // state-machine kickoff returning Task / Task`1<T>, never the bare T —
@@ -28979,7 +27736,6 @@ func registerStdlibFunc(cctx: in CodegenCtx, packageName: in String, hostRefRow:
   val isSm = fn.isAsync and not isGen and not hasExternTargetMsil(fn.annotations)
   val retType = if isSm { asyncKickoffReturnMsil(cctx, declRetType) } else { declRetType }
   val funcSig = buildStaticMethodSigWithCtx(byrefWrapSigTypes(fn.params, paramTypes), retType, cctx.lctx)
-  val fnModes = paramModesOf(fn.params)
   // Register with an arity-specific key so overloaded stdlib functions
   // (e.g. Str.substring/2 vs Str.substring/3) each get a distinct
   // MemberRef with the correct parameter count.  The plain FQN key is
@@ -28998,38 +27754,10 @@ func registerStdlibFunc(cctx: in CodegenCtx, packageName: in String, hostRefRow:
     cctx.funcTokens.add(arityKey, tok)
     cctx.funcRetTypes.add(arityKey, retType)
     cctx.funcParamTypes.add(arityKey, paramTypes)
-    cctx.funcParamModes.add(arityKey, fnModes)
-    registerStdlibFuncParamNames(cctx, packageName, arityKey, fn)
     if not cctx.funcTokens.containsKey(fqn) {
       cctx.funcTokens.add(fqn, tok)
       cctx.funcRetTypes.add(fqn, retType)
       cctx.funcParamTypes.add(fqn, paramTypes)
-      cctx.funcParamModes.add(fqn, fnModes)
-      registerStdlibFuncParamNames(cctx, packageName, fqn, fn)
     }
-  }
-}
-
-// The parameter names and defaults of a stdlib function under `key`, as
-// `addPackageTokens` and `registerRestoredFunc` record them, so a call naming
-// its arguments out of parameter order passes each to its own parameter
-// (`funcArgsWithDefaultsMsil`, #8158).
-func registerStdlibFuncParamNames(
-  cctx: in CodegenCtx, packageName: in String, key: in String, fn: in FunctionDecl
-): Unit {
-  var pi = 0
-  while pi < fn.params.count {
-    val pk = key + "/param" + toString(pi)
-    if not cctx.funcParamNames.containsKey(pk) {
-      cctx.funcParamNames.add(pk, fn.params[pi].name)
-    }
-    match fn.params[pi].dflt {
-      case Some(d) -> if not cctx.funcDefaultExprs.containsKey(pk) {
-        cctx.funcDefaultExprs.add(pk, d)
-        cctx.defaultDeclPkg.add(pk, packageName)
-      }
-      case None -> ()
-    }
-    pi = pi + 1
   }
 }

@@ -111,6 +111,10 @@ ref record Call {
   // Posted once by `runCall` when the call is over, so `watchDeadline` wakes
   // at once instead of polling. Separate from `signal`, which `next` consumes.
   ended: Semaphore
+  // Tasks that still use `signal` and `ended`: `runCall`, plus `watchDeadline`
+  // when one was started. Guarded by the connection mutex; whoever drops it to
+  // zero (`releaseCall`) destroys both semaphores, which native allocates.
+  var holders: Int
   var reqError: Option[GrpcStatus]
 }
 
@@ -558,6 +562,9 @@ func runBidi(
 /// Ends the call with `DeadlineExceeded` when its deadline passes before the
 /// handler has answered, and cancels it so a streaming handler stops emitting.
 func watchDeadline(cs: in ConnState, call: in Call): Unit {
+  defer {
+    releaseCall(cs, call)
+  }
   while not call.finished {
     val left = call.deadlineAt - Std.Time.nowEpochMillis()
     if left <= 0i64 {
@@ -573,6 +580,20 @@ func watchDeadline(cs: in ConnState, call: in Call): Unit {
   }
 }
 
+/// Drop one hold on the call's semaphores and destroy them when it was the
+/// last. The call must already be out of `cs.calls`, so nothing posts to them
+/// any more (every poster takes the connection mutex and finds calls there).
+func releaseCall(cs: in ConnState, call: in Call): Unit {
+  lock(cs.guard)
+  call.holders = call.holders - 1
+  val last = call.holders == 0
+  unlock(cs.guard)
+  if last {
+    releaseSem(call.signal)
+    releaseSem(call.ended)
+  }
+}
+
 func dispatch(cs: in ConnState, call: in Call, handler: in GrpcHandler, request: in slice[Byte]): Unit {
   var meta = handlerMetadata(call, 1i64)
   if call.timeoutText != "" {
@@ -582,6 +603,9 @@ func dispatch(cs: in ConnState, call: in Call, handler: in GrpcHandler, request:
       return
     }
     meta = handlerMetadata(call, left)
+    lock(cs.guard)
+    call.holders = call.holders + 1
+    unlock(cs.guard)
     startTask({ -> watchDeadline(cs, call) })
   }
   match handler {
@@ -706,6 +730,7 @@ func runCall(server: in ServerState, cs: in ConnState, call: in Call): Unit {
     server.inflight = server.inflight - 1
     unlock(server.guard)
     removeCall(cs, call)
+    releaseCall(cs, call)
   }
   runGuarded(
     { -> execute(server, cs, call) },
@@ -783,6 +808,7 @@ func onHeaders(
         inboxEnded = endStream,
         deadlineHit = false,
         ended = newSem(0),
+        holders = 1,
         reqError = None
       )
       cs.calls.add(call)
@@ -875,6 +901,10 @@ func dropUndispatched(cs: in ConnState, call: in Call): Unit {
     val c: Call = cs.calls[i]
     if c.streamId == call.streamId {
       cs.calls.removeAt(i)
+      // No task will run or watch it, and the connection thread (the caller)
+      // is its only poster, so the semaphores go now.
+      releaseSem(call.signal)
+      releaseSem(call.ended)
       break
     }
     i = i + 1
@@ -980,7 +1010,18 @@ func serveConnection(server: in ServerState, conn: in Conn): Unit {
     c.cancelled = true
     semPost(c.signal)
   }
+  // Calls that never reached `runCall` (their stream was still open when the
+  // connection ended) have no task to destroy their semaphores.
+  val orphans: List[Call] = newList()
+  for c in cs.calls {
+    if not c.dispatched {
+      orphans.add(c)
+    }
+  }
   unlock(cs.guard)
+  for c in orphans {
+    releaseCall(cs, c)
+  }
   hostClose(conn)
   forgetConnection(server, cs)
 }

@@ -189,6 +189,12 @@ check_fixture owner_instances "10 of 10" '41\n7\nhi\n2\nhi\nx\nexit 0\n'
 # a reified `Box[UInt]` cannot tell the erased member's value was unsigned; `Tir.Mono` makes an instance at the closed argument, typed `UInt`,
 # and the erased member is not emitted when nothing erased calls it (docs/70 phase 4c, D1520, #10179).
 check_fixture layoutmember "10 of 10" '<x>\n<7>\n<3000000000>\n<200>\n<18446744073709551615>\n[<3000000000>]\n4\n3000000000/5\nplain\na/9\nexit 0\n'
+# A `slice[Float]` passed for a host `Single[]` (`Marshal.Copy(float[], int, IntPtr, int)`): the resolver accepts the CLR's `System.Single` element for a `Float`
+# and the crossing is the `float32[]` the slice is, read back through unmanaged memory (D1533, #10219).
+check_fixture slice_float_host "6 of 6" '1069547520\n1074790400\n-1069547520\nexit 0\n'
+# An `impl` of an interface for an `opaque type` of the build: the opaque class carries the impl methods and the interface, a direct call and a call through
+# the interface reach the same method (#9038).
+check_fixture opaque_impl "4 of 4" 'x\nx\nexit 0\n'
 # A method of an interface with type parameters of its own: the slot erases them to `object`, the call boxes a value-typed argument and narrows the result, and the
 # `impl` member is lowered with its parameters as `object` (docs/70 phase 4c part 24, D1426).
 check_fixture iface_generic_methods "16 of 16" '5\n8\ntrue\n7\ns\n11\n15\nexit 0\n'
@@ -647,6 +653,9 @@ check_fixture generic_map_field "7 of 7" '2\n10\ntrue\nexit 0\n'
 
 # `a == b` at a type parameter instantiated at a record calls the builder's `__lyric_eq_P`, emitted from the typed IR (docs/70 phase 4c part 25, D1448).
 check_fixture eq_helper "3 of 3" 'true\nfalse\nexit 0\n'
+# `a == b` at a type parameter instantiated at a generic record whose argument is a `Double`, a `List` or a record of them: the instantiated equality function, with the `NaN` rule on a
+# `Float`/`Double` leaf (D172) and a `List` compared by contents (docs/70 phase 3c, #9500).
+check_fixture recordeqargs "14 of 14" 'true\ntrue\nfalse\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\nexit 0\n'
 # An `out` or `inout` local ahead of an argument that returns (`?`) or awaits (docs/70 phase 4c part 25, D1441).
 check_fixture byref_before_exit "11 of 11" 'ok 7\nok 4\nerr bad\n8\nexit 0\n'
 

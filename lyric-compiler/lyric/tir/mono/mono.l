@@ -107,6 +107,8 @@ func newMCtx(interner: in DefPathInterner, pkgs: in List[PackageBuild], function
     functionsOnly = functionsOnly
   )
   c.nextNode.add(firstInstanceNodeId())
+  c.nextLocal.add(firstMonoLocalId())
+  c.inEqFn.add(false)
   c.cur.add(0)
   c.workDone.add(0)
   for pb in pkgs {

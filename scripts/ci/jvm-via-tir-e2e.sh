@@ -217,6 +217,8 @@ check_fixture opaqueinout "5 of 5" 'c=3\n'
 check_fixture recordeq "3 of 3" 'true\nfalse\n'
 # `==` at a type parameter met at an instance of a generic record is the built-in comparison, not an equality function (D1264).
 check_fixture recordeqgeneric "2 of 2" 'true\nfalse\n'
+# The same comparison at a generic record with a `Double`, a `List` or a record of them as its argument (#9500).
+check_fixture recordeqargs "9 of 9" 'true\ntrue\nfalse\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\n'
 # A function that returns `Never` and calls of one in a branch (D1114).
 check_fixture nevers "4 of 4" '42\nok5\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).

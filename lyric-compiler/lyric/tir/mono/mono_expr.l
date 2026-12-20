@@ -413,16 +413,19 @@ func instanceInfoOf(c: in MCtx, inst: in SymbolId): Option[InstanceInfo] {
   None
 }
 
-/// Whether `==` at `t` is the plain comparison wherever a generic record's structural `==` meets it as a field of a
-/// type argument (D889): a scalar other than `Float`/`Double` (whose `NaN` rule, D172, the record's own site states), a
-/// record with an `__lyric_eq_` function, or an instance of a generic record whose arguments are all such.  An array, a
-/// tuple, a union or a distinct type holding one is compared by shape, so those keep the built-in `IoEq`.
+/// Whether a generic record's structural `==` can compare a field of type `t` once a type argument is bound to it
+/// (D889): a scalar (a `Float`/`Double` leaf is given the `NaN` rule of D172 by `floatLeafEq`), a `List` or a slice (the
+/// backends compare it by contents, at the type, as they do where it is written), a record with an `__lyric_eq_`
+/// function, or an instance of a generic record whose arguments are all such.  An array, a tuple, a union or a distinct
+/// type is compared by shape, so those keep the built-in `IoEq`.
 func eqPlainAt(c: in MCtx, t: in Ty): Bool {
   match t {
-    case TPrim(k) -> match k { case TPFloat -> false; case TPDouble -> false; case _ -> true }
+    case TPrim(_) -> true
+    case TSlice(_) -> true
+    case TExtern(h) -> isSome(collectionNameOfHost(h.name))
     case TNamed(sym, targs) -> {
       if targs.count > 0 {
-        return false
+        return isSome(eqAppliedTemplate(c, sym, targs))
       }
       match mapGet(c.eqFns, sym.id) {
         case Some(fd) -> return fd.typeParams.count == 0
@@ -448,6 +451,46 @@ func eqPlainAt(c: in MCtx, t: in Ty): Bool {
     }
     case _ -> false
   }
+}
+
+/// The equality template of the generic record `rec` applied to `targs`, when the application is closed and every argument compares
+/// plainly: under the functions-only policies a generic record stays one type (`Box[Int]` is `TNamed(Box, [Int])`), so no instance
+/// symbol names it.
+func eqAppliedTemplate(c: in MCtx, rec: in SymbolId, targs: in List[Ty]): Option[TFnDecl] {
+  // The JVM's lowering compares an application of a generic record by its own structural rules, and has no class for the function.
+  if c.functionsOnly and not c.ownParamInstances {
+    return None
+  }
+  val tmpl = match mapGet(c.eqFns, rec.id) { case Some(t) -> t; case None -> return None }
+  if tmpl.typeParams.count != targs.count or anyParam(targs) {
+    return None
+  }
+  for a in targs {
+    if not eqPlainAt(c, a) {
+      return None
+    }
+  }
+  Some(value = tmpl)
+}
+
+/// The equality function of `rec` applied to `targs` (functions-only policies): the template instantiated at them, named by the
+/// arguments and a number per distinct application so two applications that spell alike stay apart (D889).
+func eqFnOfApplied(c: in MCtx, rec: in SymbolId, targs: in List[Ty]): Option[SymbolId] {
+  val tmpl = match eqAppliedTemplate(c, rec, targs) { case Some(t) -> t; case None -> return None }
+  val appKey = symKey(c, rec) + "|" + tyKeys(c, targs)
+  val num = match mapGet(c.eqApplied, appKey) {
+    case Some(n) -> n
+    case None -> {
+      val n = c.eqApplied.count + 1
+      c.eqApplied.add(appKey, n)
+      n
+    }
+  }
+  val fsym = match eqInstSym(c, tmpl, targs, SymbolId(id = num)) { case Some(f) -> f; case None -> return None }
+  if not c.eqUsed.containsKey(fsym.id) {
+    addEqFn(c, fsym, Subst(owner = tmpl.sym, args = targs, fresh = true), tmpl)
+  }
+  Some(value = fsym)
 }
 
 /// `key` with every character that is not a letter or a digit replaced by `_`.
@@ -495,7 +538,10 @@ func addEqFn(c: in MCtx, sym: in SymbolId, s: in Subst, d: in TFnDecl): Unit {
   // `cur` is the symbol whose body is being rewritten; writing this function changes it, and an unresolved generic met
   // after this call must still be charged to the function the call is in.
   val here = c.cur[0]
+  val wasEq = c.inEqFn[0]
+  c.inEqFn[0] = true
   val emitted = mFnDecl(c, s, sym, d)
+  c.inEqFn[0] = wasEq
   c.cur[0] = here
   val ps: List[TParamTy] = newList()
   for p in emitted.params {
@@ -547,11 +593,7 @@ func eqFnOf(c: in MCtx, rec: in SymbolId): Option[SymbolId] {
 /// `__lyric_eq_` function, so the function is added to the output here, as a call of it would have.
 func noteArrayEqRecords(c: in MCtx, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
-    case Intrinsic(op) -> match op {
-      case IoEq -> ()
-      case IoNeq -> ()
-      case _ -> return
-    }
+    case Intrinsic(op) -> match op { case IoEq -> (); case IoNeq -> (); case _ -> return }
     case _ -> return
   }
   if args.count != 2 {
@@ -579,6 +621,86 @@ func noteArrayElemEq(c: in MCtx, t: in Ty): Unit {
   }
 }
 
+func freshMonoLocal(c: in MCtx, name: in String, ty: in Ty): LocalDecl {
+  val n = c.nextLocal[0]
+  c.nextLocal[0] = n + 1
+  LocalDecl(id = LocalId(id = n), name = name, ty = ty, mutable = false)
+}
+
+func eqCall(c: in MCtx, a: in TExpr, b: in TExpr, sp: in Span): TExpr {
+  val two: List[TArg] = newList()
+  two.add(TArgIn(value = a))
+  two.add(TArgIn(value = b))
+  TExpr(id = freshNode(c), ty = tyBool(), span = sp, kind = XCall(callee = Intrinsic(op = IoEq), args = two))
+}
+
+func notCall(c: in MCtx, x: in TExpr, sp: in Span): TExpr {
+  val one: List[TArg] = newList()
+  one.add(TArgIn(value = x))
+  TExpr(id = freshNode(c), ty = tyBool(), span = sp, kind = XCall(callee = Intrinsic(op = IoNot), args = one))
+}
+
+func localRead(c: in MCtx, d: in LocalDecl, sp: in Span): TExpr {
+  TExpr(id = freshNode(c), ty = d.ty, span = sp, kind = XLocal(local = d.id))
+}
+
+func letLocal(c: in MCtx, d: in LocalDecl, init: in TExpr): TStmt {
+  val pat = TPat(id = freshNode(c), ty = d.ty, span = init.span, kind = TpBind(decl = d, inner = None))
+  TStmt(id = freshNode(c), span = init.span, kind = TsLet(pat = pat, init = init))
+}
+
+/// A leaf of a record's structural `==` written at a type parameter (the builder wrote one `IoEq` at `T`), where `T` is now
+/// a `Float` or `Double`: equal when `==` holds or both are `NaN` (D172), as `Lyric.Tir.Build.floatEqCore` writes a leaf
+/// declared `Float`.  Only inside an instance of the record's equality function: a user's `a == b` at `T` keeps the IEEE rule.
+func floatLeafEq(
+  c: in MCtx, e: in TExpr, callee: in Callee, args: in List[TArg], mc: in Callee, mapped: in List[TArg]
+): Option[TExprKind] {
+  if not c.inEqFn[0] {
+    return None
+  }
+  val negate = match mc {
+    case Intrinsic(op) -> match op { case IoEq -> false; case IoNeq -> true; case _ -> return None }
+    case _ -> return None
+  }
+  if args.count != 2 or mapped.count != 2 {
+    return None
+  }
+  val orig = match args[0] { case TArgIn(v) -> v; case _ -> return None }
+  match orig.ty {
+    case TParam(_, _) -> ()
+    case _ -> return None
+  }
+  val a = match mapped[0] { case TArgIn(v) -> v; case _ -> return None }
+  val b = match mapped[1] { case TArgIn(v) -> v; case _ -> return None }
+  match a.ty {
+    case TPrim(k) -> match k { case TPFloat -> (); case TPDouble -> (); case _ -> return None }
+    case _ -> return None
+  }
+  val sp = e.span
+  val ad = freshMonoLocal(c, "__feq_a", a.ty)
+  val bd = freshMonoLocal(c, "__feq_b", b.ty)
+  val stmts: List[TStmt] = newList()
+  stmts.add(letLocal(c, ad, a))
+  stmts.add(letLocal(c, bd, b))
+  val same = eqCall(c, localRead(c, ad, sp), localRead(c, bd, sp), sp)
+  val aNan = notCall(c, eqCall(c, localRead(c, ad, sp), localRead(c, ad, sp), sp), sp)
+  val bNan = notCall(c, eqCall(c, localRead(c, bd, sp), localRead(c, bd, sp), sp), sp)
+  val bothNan = TExpr(id = freshNode(c), ty = tyBool(), span = sp, kind = XShort(op = ShAnd, lhs = aNan, rhs = bNan))
+  val res = TExpr(id = freshNode(c), ty = tyBool(), span = sp, kind = XShort(op = ShOr, lhs = same, rhs = bothNan))
+  val blk = TExpr(id = freshNode(c), ty = tyBool(), span = sp, kind = XBlock(stmts = stmts, tail = Some(value = res)))
+  if negate {
+    Some(value = XCall(callee = Intrinsic(op = IoNot), args = singleArgIn(blk)))
+  } else {
+    Some(value = blk.kind)
+  }
+}
+
+func singleArgIn(x: in TExpr): List[TArg] {
+  val one: List[TArg] = newList()
+  one.add(TArgIn(value = x))
+  one
+}
+
 /// `a == b` or `a != b` whose operands, once a type parameter is replaced, are a record with a structural
 /// `__lyric_eq_` function (`Lyric.Tir.Build.buildRecordEqFn`, D888, D889): a call of that function, negated for `!=`.
 /// The builder expanded the comparison where the operands were a record already, so a generic body is the one place an
@@ -594,11 +716,23 @@ func eqAtRecord(c: in MCtx, e: in TExpr, callee: in Callee, args: in List[TArg])
   }
   val a = match args[0] { case TArgIn(v) -> v; case _ -> return None }
   val b = match args[1] { case TArgIn(v) -> v; case _ -> return None }
-  val rec = match a.ty {
-    case TNamed(sym, targs) -> if targs.count == 0 and tyEq(a.ty, b.ty) { sym } else { return None }
+  if not tyEq(a.ty, b.ty) {
+    return None
+  }
+  val fsym = match a.ty {
+    case TNamed(sym, targs) -> if targs.count == 0 {
+      match eqFnOf(c, sym) {
+        case Some(f) -> f
+        case None -> return None
+      }
+    } else {
+      match eqFnOfApplied(c, sym, targs) {
+        case Some(f) -> f
+        case None -> return None
+      }
+    }
     case _ -> return None
   }
-  val fsym = match eqFnOf(c, rec) { case Some(f) -> f; case None -> return None }
   val call = XCall(callee = Direct(sym = fsym, typeArgs = newList()), args = args)
   if not negate {
     return Some(value = call)
@@ -888,7 +1022,10 @@ func arrayFillZero(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Option[TEx
               span = sp,
               kind = XCall(
                 callee = Intrinsic(op = IoBuiltin(name = "arrayFill")),
-                args = [TArgIn(value = zeroLit(c, tyInt(), sp, TLInt(value = n.toLong()))), TArgIn(value = z)]
+                args = [
+                  TArgIn(value = zeroLit(c, tyInt(), sp, TLInt(value = n.toLong()))),
+                  TArgIn(value = z)
+                ]
               )
             )
           )
@@ -983,11 +1120,14 @@ func mExprCore(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
       noteIfaceCallee(c, mc)
       match showAtInstance(c, s, callee, args, argList, e.span) {
         case Some(shown) -> shown
-        case None -> match eqAtRecord(c, e, mc, argList) {
+        case None -> match floatLeafEq(c, e, callee, args, mc, argList) {
           case Some(rewritten) -> rewritten
-          case None -> {
-            noteArrayEqRecords(c, mc, argList)
-            XCall(callee = mc, args = argList)
+          case None -> match eqAtRecord(c, e, mc, argList) {
+            case Some(rewritten) -> rewritten
+            case None -> {
+              noteArrayEqRecords(c, mc, argList)
+              XCall(callee = mc, args = argList)
+            }
           }
         }
       }

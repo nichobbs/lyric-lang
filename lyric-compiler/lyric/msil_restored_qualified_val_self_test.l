@@ -12,14 +12,13 @@
 //! correctly inlined the value. A restored dependency's NON-literal `pub val`
 //! (no contract-metadata repr at all, #5258's documented residual gap) hit
 //! the exact same silent-null fallback with no compile-time diagnostic
-//! whatsoever, in either qualified or unqualified form.
+//! whatsoever, in either qualified or unqualified form (D1534 later made the
+//! contract carry it, and the consumer reads the producer's static field).
 //!
-//! This fixes the qualified-literal case for real (a package-qualified
-//! `constValues` key, mirroring `staticValTokens`'s existing convention) and
-//! converts the non-literal case into a loud compile-time `error[T0115]`
-//! instead of a silent wrong-value read (the sanctioned fail-loudly stopgap
-//! — see #6133's triage comment; a full fix needs a contract-metadata schema
-//! change, tracked in docs/45 and gated on #2580).
+//! This fixes the qualified-literal case (a package-qualified `constValues`
+//! key, mirroring `staticValTokens`'s existing convention); the non-literal
+//! case was a loud `error[T0115]` until D1534, and is now read from the
+//! producer's static field.
 //!
 //! Each test builds a PRODUCER DLL in-process via `Lyric.Emitter.emitProject`,
 //! then a CONSUMER that imports the producer as a restored dep — the same
@@ -44,7 +43,6 @@ import Std.Testing
 import Std.Uuid
 import Std.Environment as Environment
 import Lyric.Emitter as Emitter
-import Lyric.DiagnosticUtil as DiagUtil
 import Lyric.DotnetTarget as DT
 
 // ─── Helpers (same shape as restored_async_self_test.l) ──────────────────────
@@ -120,7 +118,7 @@ func buildDll(tmpDir: in String, pkgName: in String, source: in String, asmName:
 
 // Build a consumer DLL whose restoredDllPaths contains producerDllPath.
 // Does NOT panic on a compile failure — returns the raw EmitResult so
-// callers can assert on failure diagnostics (the #6133 stopgap case).
+// callers can assert on a failed build.
 func buildConsumerResult(
   tmpDir: in String,
   consumerPkgName: in String,
@@ -131,23 +129,6 @@ func buildConsumerResult(
 ): Emitter.EmitResult {
   Emitter.emitProject(
     consumerRequest(tmpDir, consumerPkgName, consumerSource, consumerAsmName, producerPkgName, producerDllPath)
-  )
-}
-
-// The build's structured diagnostics (what an editor sees), collected as they are reported: a refusal of the typed IR is an ordinary coded
-// diagnostic, not a panic the emitter boundary turns into one, so `EmitResult.diagnostics` holds only the generic B0001 for it.
-func buildConsumerCollecting(
-  tmpDir: in String,
-  consumerPkgName: in String,
-  consumerSource: in String,
-  consumerAsmName: in String,
-  producerPkgName: in String,
-  producerDllPath: in String,
-  located: in List[DiagUtil.LocatedDiagnostic],
-): Emitter.EmitResult {
-  Emitter.emitProjectCollecting(
-    consumerRequest(tmpDir, consumerPkgName, consumerSource, consumerAsmName, producerPkgName, producerDllPath),
-    located
   )
 }
 
@@ -229,63 +210,26 @@ test "qualified reference to a restored literal-foldable pub val inlines correct
   assertEqual(Str.trim(captured.stdout), "42", "qual-literal: stdout = 42, not null/0 (#6133)")
 }
 
-// The stopgap: a QUALIFIED reference to a restored dep's NON-literal
-// `pub val` must fail to compile with the T0115 diagnostic, not silently
-// compile to a null/0 read.
-//
-// D1515: the typed IR is the only lowering of `main`, so its refusal of the read is the coded diagnostic T0115 (the typed IR's
-// refusal carries the code, as T0167 does) reported with the build's other diagnostics, no longer a codegen panic the emitter boundary
-// contained (#6449/#6459/#6462).  The test asserts the same things as before: no throw, no artifact, and the exact T0115 code and
-// symbol, now read from the collected diagnostics (`emitProjectCollecting`).
-test "qualified reference to a restored non-literal pub val fails the build cleanly under T0115, not a silent null read" {
+// A QUALIFIED reference to a restored dep's NON-literal `pub val` reads the producer's static field (D1534).  It was a loud T0115
+// refusal while the contract carried only the literal forms (#6133/#5275 stopgap), never a silent null/0 read.
+test "qualified reference to a restored non-literal pub val reads the producer's static field" {
   val tmpDir = freshTempDir("qual-nonliteral")
   val producerDll = buildDll(tmpDir, "MsilQVal.NlLib", producerSource("MsilQVal.NlLib"), "MsilQVal.NlLib")
   val consumerSrc = "package MsilQVal.NlApp\n" + "\n" + "import MsilQVal.NlLib\n" + "\n" + "func main(): Unit {\n" +
     "  println(MsilQVal.NlLib.nonLiteralAnswer)\n" +
+    "  println(nonLiteralAnswer)\n" +
     "}\n"
-  var threw = false
-  var produced = false
-  var diagText = ""
-  try {
-    val located: List[DiagUtil.LocatedDiagnostic] = newList()
-    val res = buildConsumerCollecting(
-      tmpDir,
-      "MsilQVal.NlApp",
-      consumerSrc,
-      "MsilQVal.NlApp",
-      "MsilQVal.NlLib",
-      producerDll,
-      located
-    )
-    match res.outputPath {
-      case Some(_) -> {
-        produced = true
-      }
-      case None -> ()
-    }
-    var di = 0
-    while di < located.count {
-      diagText = diagText + located[di].diagnostic.code + ": " + located[di].diagnostic.message + "\n"
-      di = di + 1
-    }
-  } catch Bug as b {
-    threw = true
-  }
+  val captured = buildAndRunConsumer(
+    tmpDir,
+    "MsilQVal.NlApp",
+    consumerSrc,
+    "MsilQVal.NlApp",
+    "MsilQVal.NlLib",
+    producerDll
+  )
   cleanup(tmpDir)
-  assertFalse(threw, "qual-nonliteral: the T0115 refusal must be reported by the build, never thrown to the caller")
-  assertFalse(
-    produced,
-    "qual-nonliteral: compilation must fail (no output artifact) instead of silently compiling a null/0 read (#6133/#5275)"
-  )
-  // The refusal keeps its own code and names the symbol.
-  assertTrue(
-    Str.contains(diagText, "T0115"),
-    "qual-nonliteral: the build's diagnostics carry the T0115 code (got: " + diagText + ")"
-  )
-  assertTrue(
-    Str.contains(diagText, "MsilQVal.NlLib.nonLiteralAnswer"),
-    "qual-nonliteral: the diagnostic names the unresolved qualified reference (got: " + diagText + ")"
-  )
+  assertEqualInt(captured.exitCode, 0, "qual-nonliteral: exit 0 (stderr=" + captured.stderr + ")")
+  assertEqual(Str.trim(captured.stdout), "-1\n-1", "qual-nonliteral: both spellings read the producer's value")
 }
 
 // Regression guard: further field/method access chained on TOP of a
