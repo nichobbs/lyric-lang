@@ -743,6 +743,28 @@ test "stop: with no drain time a call in flight is cut off, and the port is rele
   Grpc.closeChannel(ch)
 }
 
+test "stop: a second stop that overlaps the first returns only once the server is stopped" {
+  val server = startPlain()
+  val ch = openOk(addressOf(server, "http"))
+  val outcome: Probe = Probe(slowDone = false, ticks = 0, sawCancel = false, lastLength = -1)
+  startTask(
+    { ->
+      runGuarded(
+        { -> val _ = Grpc.callUnary(ch, "t", "Drain", bytesOf([4, 5]), Grpc.defaultOptions()); outcome.slowDone = true },
+        { _ -> outcome.slowDone = true }
+      )
+    }
+  )
+  sleepMillis(200)
+  startTask({ -> runGuarded({ -> Grpc.stop(server, 5000) }, { _ -> () }) })
+  sleepMillis(50)
+  Grpc.stop(server, 5000)
+  assertEqualInt(Grpc.serverPort(server), 0, "the second stop waited for the first to finish")
+  assertTrue(outcome.slowDone, "the call in flight had been drained by then")
+  Grpc.stop(server, 0)
+  Grpc.closeChannel(ch)
+}
+
 test "concurrency: calls on one connection run in parallel" {
   val server = startPlain()
   val ch = openOk(addressOf(server, "http"))
