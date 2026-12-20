@@ -37,6 +37,10 @@ protected type Tally {
     n = bump(n)
     return n
   }
+  func peek(k: in Int): Int {
+    val f = { x: Int -> x * k }
+    f(n)
+  }
 }
 
 func main(): Int {
@@ -47,5 +51,6 @@ func main(): Int {
   Console.println(toString(s.area()))
   Console.println(toString(s.scaledBy(2)))
   Console.println(toString(t.add(5)))
+  Console.println(toString(t.peek(3)))
   0
 }
