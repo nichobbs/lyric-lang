@@ -1,0 +1,30 @@
+# D1517: an MSIL async function or generator the typed IR holds has no AST body lowered, scanned or prepared, and the dead-body machinery is deleted (docs/70 phase 4c part 36)
+
+**Status:** accepted; implemented. Step 4b-4 of the MSIL AST deletion (docs/70 section 13), the last of step 4. Follows D1516, D1515, D1087, D1091, D1298, D1490.
+
+## Context
+
+After D1515 and D1516 every function and member the typed IR holds is built as a header. `async` functions and generators were left out: their state machine class (`synthesizeAsyncSmPhaseBMsil`, `synthesizeGeneratorMsil`) still scanned the AST body for awaiters and yields, ran the closure-capture pre-pass over it, and kept the AST lowering of the body as the path taken when the typed IR refused it. The machinery that made an AST body harmless (`deadAstBodies`, `deadBodyOrPanicMsil`, `dropAstDiagnosticsOfTirBodyMsil`, `tirTakenOwners`, `tirAsyncTaken`, the `ownerDead` stub of `lowerFuncMsilScoped` and the `__lyric_lambda_owner` annotation) existed only because the AST bodies were lowered and then discarded.
+
+## Decision
+
+- **Async functions and generators are owned.** `tirOwnsFunctionMsil` no longer excludes `async`: a function the typed IR holds exactly once is owned whether or not it awaits or yields, so no lambda is lifted out of it (`liftLambdasMsil`, `computeLambdaBasesMsil`) and no stub or predicted row exists for one. The lambdas of an owned `async` function are built from the typed IR as closure classes of their own, as before (D1104).
+- **No AST body is read to build the class.** For an owned function `synthesizeAsyncSmPhaseBMsil` does not scan the body for awaiter types (`collectAwaitTypesPhaseBMsil`), run the closure-capture pre-pass or lower the body, and `synthesizeGeneratorMsil` does not count its yields, run the pre-pass or lower the body; both read the declaration's header (parameter and result types) and the typed IR's state machine (`tirTryAsyncMsil`, `tirTryGeneratorMsil`). A state machine the typed IR refuses (no body, an overload, more fields than Pass 1 predicted with no rerun left) is a census fallback, which strict mode reports as I0004; the class is then built with no body, since the build fails.
+- **The dead-body machinery is deleted.** `deadAstBodies`, `tirTakenOwners`, `tirAsyncTaken` (and `markAsyncTakenMsil`, `markItemOwnerTakenMsil` and the body counters), `dropAstDiagnosticsOfTirBodyMsil`, the `ownerDead` stub and the lambda-owner annotation are gone. `deadBodyOrPanicMsil` becomes `astLoweringErrorMsil`: a name or call the AST lowering cannot resolve in what it still lowers (below) is a diagnostic that fails the build, as it was in every strict build, never a panic.
+- **What stays.** Pass 1's prediction of the state machine's and generator's field counts (`countSmFieldsMsil`, `countGeneratorFieldsMsil`, with `collectAwaitTypesPhaseBMsil` and `countYieldsInFuncBody` behind them) still reads the AST body: it is a count the rows after the class depend on, not a lowering, and the rerun of D1490 corrects it. Replacing it needs the class placed after the last method (as the classes of instances are, D1391) or a count taken from the typed IR; it is step 5.
+
+## The AST-only residue step 5 must still handle
+
+What the AST lowering (`lowerExprMsil` and its statement and pattern walks) still lowers, with file:line in `lyric-compiler/msil/` on the tree this entry landed on:
+
+- **Extern stubs.** `emitExternStubBody` (codegen.l:31987), called for an `@externTarget` instance at codegen.l:40944, and the extern bodies of `lowerFuncMsilScoped` (codegen.l:41973).
+- **Module-value initialisers.** `moduleValInitFuncsMsil` (bridge.l:363) and `lowerCctorInitMsil` (codegen.l:40190); `noteAstOnlyBodyMsil` (codegen.l:40297) records each one it lowers from the AST (the call at codegen.l:40215).
+- **Wire member initialisers.** The AST member loop of `lowerWireMsil` (codegen.l:46712) runs when `TirLower.tirWireBootstrap` (called at codegen.l:46762) returns `None`.
+- **P/Invoke and callback trampolines.** `pinvokeFuncMsil` (codegen.l:37800) and `cbTrampolineFuncMsil` (codegen.l:37978).
+- **The AST fallbacks for a member the typed IR does not hold.** `lowerImplMethodMsil` (codegen.l:42786), `lowerMethodBodyTailMsil` (codegen.l:42953), `lowerRecordMethodMsil` (codegen.l:43025) and `lowerProtectedEntryAstMsil` (codegen.l:45929). After the build refuses every function the typed IR lacks (I0004), these run only for members that are elided (D1520) or whose body is replaced by the seam, so step 5 can delete them once the header builders take the elided case.
+- **The lambdas of the items above**, lifted from AST bodies.
+- **Pass 1's field-count prediction for state machines and generators.** `countSmFieldsMsil` (codegen.l:35267), `countGeneratorFieldsMsil` (codegen.l:35015), `collectAwaitTypesPhaseBMsil` (codegen.l:34414) and `countYieldsInFuncBody` (codegen.l:32988), with the rerun of D1490 (`smHints`, `smRerunOk`, codegen.l:949-954). **Recommendation: place the state-machine and generator classes after the last method, as instances already are (D1391), not TIR-derived counts.** The prediction exists only so the rows after the class (the methods that follow it in the MethodDef table) stay stable; placing the class last makes the count irrelevant, removes the rerun, and avoids a second source of truth for the field list that must agree with the typed IR lowering. TIR-derived counts would keep the prediction and need the typed IR before Pass 1 reserves rows, which the lift ordering (D1515) avoids on purpose.
+
+## Verification
+
+`msil-via-tir-e2e.sh` checks that the assembly of `async_lambdas.l` holds no lifted lambda; the other msil-via-tir, restored and consumer-project scripts, `jvm-via-tir-e2e.sh`, `ilverify-selfhosted.sh` (0 errors), `verify-reproducible-emit.sh` (manifest and closure) and the compiler self-test shards pass. The stdlib bundle and the `scripts/ci/msil-via-tir` fixtures built before and after hold the same methods, fields, member references and type references except for the removed lifted lambdas, their closure classes and the user strings and type specifications only they used.

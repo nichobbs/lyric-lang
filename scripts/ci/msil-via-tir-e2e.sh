@@ -468,6 +468,12 @@ check_tir_only asyncs_defer_await "9 of 9" 'deferred await 8\n3\ndeferred await 
 # Lambdas in `async func`s (D1298): captures kept across an `await`, a captured `var`, a nested lambda, a `Unit` lambda, a
 # lambda passed on and one in an async generator; the AST lowering's lifted bodies of a function the TIR took are stubs.
 check_fixture async_lambdas "9 of 9" '14\n7\n22\n15\n> one\n> two1\n5\n10\nexit 0\n'
+# An async function the typed IR holds has no AST body lowered, scanned or prepared (D1517): no lambda stub is lifted out of one.
+if grep -aq "__lambda_" "$work/tir/async_lambdas.dll"; then
+  echo "::error::async_lambdas: the assembly holds a lifted lambda for an async function the typed IR lowers"
+  exit 1
+fi
+echo "async_lambdas: no lifted lambda stub for an async function the typed IR lowers"
 # Generic interfaces and their impls (D1299): a closed interface type as a parameter, calls through it, an `impl` of a generic
 # interface for a non-generic record, and a generic `impl` over a generic record and a generic union called on a closed receiver;
 # a strict program has no AST copy of `readAny` (D1489).
