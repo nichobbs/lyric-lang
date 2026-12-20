@@ -1193,14 +1193,21 @@ func compileToMsilWithVersionPass(
   val liftedWithErased = pipeCBindingsToFuncs(
     liftLambdasMsil(
       if strictNoAstMono { fnRefFile } else { hoistLambdaDefaults(fnRefFile) },
-      tirOwnedItemMsil(cctx, pkgName)
+      tirOwnedItemMsil(cctx, pkgName),
+      tirOwnedMemberMsil(cctx, pkgName)
     )
   )
   // A strict program builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
   // The members the file drops are dropped before the lambdas are lifted, so the `__lambda_<n>` numbers the lowering counts are the lift's.
   val liftedFile = if strictNoAstMono {
     pipeDropRangeHelpers(
-      pipeCBindingsToFuncs(liftLambdasMsil(pipeDropErasedOwnMembers(fnRefFile), tirOwnedItemMsil(cctx, pkgName)))
+      pipeCBindingsToFuncs(
+        liftLambdasMsil(
+          pipeDropErasedOwnMembers(fnRefFile),
+          tirOwnedItemMsil(cctx, pkgName),
+          tirOwnedMemberMsil(cctx, pkgName)
+        )
+      )
     )
   } else {
     liftedWithErased
@@ -2238,7 +2245,8 @@ func compileProjectToMsilPass(
     val liftedWithErased = pipeCBindingsToFuncs(
       liftLambdasMsil(
         if strictPkgNoAstMono { fnRefPkgFile } else { hoistLambdaDefaults(fnRefPkgFile) },
-        tirOwnedItemMsil(cctx, segmentsToString(weaved.packageDecl.path.segments))
+        tirOwnedItemMsil(cctx, segmentsToString(weaved.packageDecl.path.segments)),
+        tirOwnedMemberMsil(cctx, segmentsToString(weaved.packageDecl.path.segments))
       )
     )
     // A strict package builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
@@ -2247,7 +2255,8 @@ func compileProjectToMsilPass(
         pipeCBindingsToFuncs(
           liftLambdasMsil(
             pipeDropErasedOwnMembers(fnRefPkgFile),
-            tirOwnedItemMsil(cctx, segmentsToString(weaved.packageDecl.path.segments))
+            tirOwnedItemMsil(cctx, segmentsToString(weaved.packageDecl.path.segments)),
+            tirOwnedMemberMsil(cctx, segmentsToString(weaved.packageDecl.path.segments))
           )
         )
       )
