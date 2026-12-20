@@ -1,0 +1,3 @@
+# A union case constructed as `Facade.Union.Case(...)` through a `pub use` facade (#10229)
+
+`symTableQualifiedCase` answered a qualified case name only when the resolver consumed every segment, which covers `L.Dot` (alias or facade, then the case) but not `L.Mark.Tally(n = 4)`: the resolver stops after the union. A second pass now resolves the path up to the union and takes the case among that union's own cases. `scripts/ci/facade-pattern-e2e.sh` covers the constructor call on dotnet and the JVM. It is the shape of `Lambda.LambdaError.TimeoutError(...)` in lyric-ecosystem's `aws-lambda` aspect templates once `Lambda` became a facade over `Lambda.Types`. The nullary value form `L.Mark.Dash` (no call) is still not typed; that stays open in #10229.
