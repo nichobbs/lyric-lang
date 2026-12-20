@@ -321,13 +321,24 @@ func connectUnixSocket(socketPath: in String): NetworkStream {
 // that completes when `t` does and never faults, and only then reads the
 // outcome with a plain, non-suspending `try` around `Task<T>.Result`.
 // ---------------------------------------------------------------------------
+// `HttpClient.DefaultRequestVersion`/`DefaultVersionPolicy` apply only to the
+// convenience methods (`GetAsync`, `PostAsync`); `SendAsync` uses the request's
+// own `Version`, which defaults to 1.1. Stamp the client's version and policy
+// on the request so `send` negotiates exactly as `get` and `post` do.
+func applyClientVersion(client: in HttpClientHandle, request: in HttpRequestMessage): Unit {
+  request.Version = client.DefaultRequestVersion
+  request.VersionPolicy = client.DefaultVersionPolicy
+}
+
 func clientSendTask(client: in HttpClientHandle, request: in HttpRequestMessage): Task[HttpResponseMessage] {
+  applyClientVersion(client, request)
   client.SendAsync(request)
 }
 
 func clientSendTaskCancel(
   client: in HttpClientHandle, request: in HttpRequestMessage, token: in CancellationToken
 ): Task[HttpResponseMessage] {
+  applyClientVersion(client, request)
   client.SendAsync(request, token)
 }
 

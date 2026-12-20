@@ -16,6 +16,7 @@ import Lyric.Lexer as Lex
 import Jvm.Classfile
 import Jvm.Lowering
 import Jvm.AutoFfi
+import Jvm.TirLower as TirLower
 import Jvm.ClassReader.{ClassMethod}
 
 // A module-level `val NAME = init` lowered once, up front (#2853).  The init is
@@ -112,428 +113,6 @@ func makeFuncCtx(
   )
 }
 
-// A closure body (a lambda's `invoke`, a spawned expression's `call`) is a
-// fresh `FuncCtx`, but a type annotation inside it still names the ENCLOSING
-// method's type parameters (`val z: T = …` in a lambda inside a `Box[T]`
-// method), which erase to `Object` there too (#7705).  Carry them over.
-func inheritTypeParams(bodyCtx: in FuncCtx, enclosing: in FuncCtx): Unit {
-  var i = 0
-  while i < enclosing.typeParams.count {
-    bodyCtx.typeParams.add(enclosing.typeParams[i])
-    i = i + 1
-  }
-}
-
-// Derive a wire-binding-init `FuncCtx` from a freshly-made one (#5013): every
-// field is carried through unchanged except `wireClassName`/`wireBindingTypes`,
-// so a bare-name reference anywhere inside the binding's init expression tree
-// (not just as the whole top-level init) can resolve to `getstatic` on the
-// wire class instead of falling through to the module-val / null fallback.
-func withWireBinding(ctx: in FuncCtx, wireClassName: in String, wireBindingTypes: in Map[String, JvmType]): FuncCtx {
-  FuncCtx(
-    pkgName = ctx.pkgName,
-    className = ctx.className,
-    slots = ctx.slots,
-    types = ctx.types,
-    slotTicker = ctx.slotTicker,
-    labelTicker = ctx.labelTicker,
-    loopBreak = ctx.loopBreak,
-    loopCont = ctx.loopCont,
-    genClass = ctx.genClass,
-    genElemTy = ctx.genElemTy,
-    funcSigs = ctx.funcSigs,
-    caseFields = ctx.caseFields,
-    ctors = ctx.ctors,
-    externTypes = ctx.externTypes,
-    autoFfi = ctx.autoFfi,
-    retTy = ctx.retTy,
-    deferStack = ctx.deferStack,
-    loopDeferDepth = ctx.loopDeferDepth,
-    loopLabelIndex = ctx.loopLabelIndex,
-    deferRanSlots = ctx.deferRanSlots,
-    selfClass = ctx.selfClass,
-    bareSelfFields = ctx.bareSelfFields,
-    bindingPattern = false,
-    moduleVals = ctx.moduleVals,
-    configFieldTypes = ctx.configFieldTypes,
-    opaqueTypes = ctx.opaqueTypes,
-    closureAcc = ctx.closureAcc,
-    usedRuntimeHelpers = ctx.usedRuntimeHelpers,
-    importsStdString = ctx.importsStdString,
-    refParamSlot = ctx.refParamSlot,
-    refParamElemType = ctx.refParamElemType,
-    hoistedVarNames = ctx.hoistedVarNames,
-    hoistedCellSlot = ctx.hoistedCellSlot,
-    hoistedCellType = ctx.hoistedCellType,
-    varGenericArgs = ctx.varGenericArgs,
-    funcValRetTypes = ctx.funcValRetTypes,
-    callSiteRetGenericArgs = ctx.callSiteRetGenericArgs,
-    wireClassName = wireClassName,
-    wireBindingTypes = wireBindingTypes,
-    scopeExecSlots = ctx.scopeExecSlots,
-    spawnResultTypes = ctx.spawnResultTypes,
-    scopeBase = ctx.scopeBase,
-    scopeUndo = ctx.scopeUndo,
-    ctorExpectStack = ctx.ctorExpectStack,
-    ctorExpectClassStack = ctx.ctorExpectClassStack,
-    aliasTargets = ctx.aliasTargets,
-    varGenericArgsUndo = ctx.varGenericArgsUndo,
-    typeParams = ctx.typeParams
-  )
-}
-
-// Create a FuncCtx for lowering a generator body (runBody instance method).
-// Slot 0 = `this` (reserved); params start at slot 1.
-func makeFuncCtxForGenerator(
-  pkgName: in String,
-  genClass: in String,
-  genElemTy: in JvmType,
-  funcSigs: in Map[String, JvmFuncSig],
-  caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
-  externTypes: in Map[String, String],
-  autoFfi: in AutoFfiCtx,
-  moduleVals: in Map[String, JvmType],
-  configFieldTypes: in Map[String, JvmType],
-  opaqueTypes: in Map[String, Bool],
-  closureAcc: in List[LClosure],
-  usedRuntimeHelpers: in List[String],
-  importsStdString: in Bool,
-): FuncCtx {
-  val slots: Map[String, Int] = newMap()
-  val types: Map[String, JvmType] = newMap()
-  val slotTicker: List[Int] = newList()
-  slotTicker.add(0)  // reserve slot 0 for `this`
-  val labelTicker: List[Int] = newList()
-  val loopBreak: List[String] = newList()
-  val loopCont: List[String] = newList()
-  val deferStack: List[DeferEntryJvm] = newList()
-  val loopDeferDepth: List[Int] = newList()
-  val deferRanSlots: List[Int] = newList()
-  FuncCtx(
-    pkgName = pkgName,
-    className = genClass,
-    slots = slots,
-    types = types,
-    slotTicker = slotTicker,
-    labelTicker = labelTicker,
-    loopBreak = loopBreak,
-    loopCont = loopCont,
-    genClass = Some(value = genClass),
-    genElemTy = genElemTy,
-    funcSigs = funcSigs,
-    caseFields = caseFields,
-    ctors = ctors,
-    externTypes = externTypes,
-    autoFfi = autoFfi,
-    retTy = JVoid,
-    deferStack = deferStack,
-    loopDeferDepth = loopDeferDepth,
-    loopLabelIndex = newMap(),
-    deferRanSlots = deferRanSlots,
-    selfClass = None,
-    bareSelfFields = true,
-    bindingPattern = false,
-    moduleVals = moduleVals,
-    configFieldTypes = configFieldTypes,
-    opaqueTypes = opaqueTypes,
-    closureAcc = closureAcc,
-    usedRuntimeHelpers = usedRuntimeHelpers,
-    importsStdString = importsStdString,
-    refParamSlot = newMap(),
-    refParamElemType = newMap(),
-    hoistedVarNames = newList(),
-    hoistedCellSlot = newMap(),
-    hoistedCellType = newMap(),
-    varGenericArgs = newMap(),
-    funcValRetTypes = newMap(),
-    callSiteRetGenericArgs = newMap(),
-    wireClassName = "",
-    wireBindingTypes = newMap(),
-    scopeExecSlots = newList(),
-    spawnResultTypes = newMap(),
-    scopeBase = 0,
-    scopeUndo = newList(),
-    ctorExpectStack = newList(),
-    ctorExpectClassStack = newList(),
-    // #6393: a generator body has no reachable file-scoped alias table at
-    // this call site — out of scope for now (see `FuncCtx.aliasTargets`).
-    aliasTargets = newMap(),
-    varGenericArgsUndo = newList(),
-    typeParams = newList()
-  )
-}
-
-// Create a FuncCtx for a protected-type entry / helper instance method.
-// Slot 0 is reserved for `this`; `selfClass = Some(className)` so bare field
-// references resolve to `getfield`/`putfield` on the receiver.
-func makeFuncCtxInstance(
-  pkgName: in String,
-  className: in String,
-  funcSigs: in Map[String, JvmFuncSig],
-  caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
-  externTypes: in Map[String, String],
-  autoFfi: in AutoFfiCtx,
-  retTy: in JvmType,
-  moduleVals: in Map[String, JvmType],
-  configFieldTypes: in Map[String, JvmType],
-  opaqueTypes: in Map[String, Bool],
-  closureAcc: in List[LClosure],
-  usedRuntimeHelpers: in List[String],
-  importsStdString: in Bool,
-  // #7695: the enclosing generic type's own type-parameter names, threaded
-  // through to `FuncCtx.typeParams` — see that field's doc comment. Empty
-  // (`newList()`) for a non-generic-method call site.
-  typeParams: in List[String],
-): FuncCtx {
-  val slots: Map[String, Int] = newMap()
-  val types: Map[String, JvmType] = newMap()
-  val slotTicker: List[Int] = newList()
-  slotTicker.add(0)  // reserve slot 0 for `this`
-  val labelTicker: List[Int] = newList()
-  val loopBreak: List[String] = newList()
-  val loopCont: List[String] = newList()
-  val deferStack: List[DeferEntryJvm] = newList()
-  val loopDeferDepth: List[Int] = newList()
-  val deferRanSlots: List[Int] = newList()
-  FuncCtx(
-    pkgName = pkgName,
-    className = className,
-    slots = slots,
-    types = types,
-    slotTicker = slotTicker,
-    labelTicker = labelTicker,
-    loopBreak = loopBreak,
-    loopCont = loopCont,
-    genClass = None,
-    genElemTy = JVoid,
-    funcSigs = funcSigs,
-    caseFields = caseFields,
-    ctors = ctors,
-    externTypes = externTypes,
-    autoFfi = autoFfi,
-    retTy = retTy,
-    deferStack = deferStack,
-    loopDeferDepth = loopDeferDepth,
-    loopLabelIndex = newMap(),
-    deferRanSlots = deferRanSlots,
-    selfClass = Some(value = className),
-    bareSelfFields = true,
-    bindingPattern = false,
-    moduleVals = moduleVals,
-    configFieldTypes = configFieldTypes,
-    opaqueTypes = opaqueTypes,
-    closureAcc = closureAcc,
-    usedRuntimeHelpers = usedRuntimeHelpers,
-    importsStdString = importsStdString,
-    refParamSlot = newMap(),
-    refParamElemType = newMap(),
-    hoistedVarNames = newList(),
-    hoistedCellSlot = newMap(),
-    hoistedCellType = newMap(),
-    varGenericArgs = newMap(),
-    funcValRetTypes = newMap(),
-    callSiteRetGenericArgs = newMap(),
-    wireClassName = "",
-    wireBindingTypes = newMap(),
-    scopeExecSlots = newList(),
-    spawnResultTypes = newMap(),
-    scopeBase = 0,
-    scopeUndo = newList(),
-    ctorExpectStack = newList(),
-    ctorExpectClassStack = newList(),
-    // #6393: an instance-method body (protected-type entry / record method /
-    // impl method) has no reachable file-scoped alias table at this call
-    // site — out of scope for now (see `FuncCtx.aliasTargets`).
-    aliasTargets = newMap(),
-    varGenericArgsUndo = newList(),
-    typeParams = typeParams
-  )
-}
-
-// Emit a return, boxing a primitive array (`JArray(primitiveElem)`) into a
-// `java.lang.Object[]` of the matching boxed wrapper type when the declared
-// return type is the erased Lyric slice representation (`JArray(JRef
-// Object)`).  This is the return-side counterpart of `emitFfiCoerce`'s
-// generalized `[Ljava/lang/Object; -> primitive[]` arg coercion: it lets a
-// `_kernel_jvm` host declare `slice[T]` while internally producing a raw JDK
-// primitive array (e.g. a `MessageDigest.digest` `byte[]`, or an `int[]` /
-// `double[]` / etc. from any other JDK API), so the value crossing the
-// function boundary actually matches the method's `[Ljava/lang/Object;`
-// descriptor.
-func emitReturnArrayCoerced(ctx: in FuncCtx, insns: in List[LInsn], tailTy: in JvmType, retTy: in JvmType): Unit {
-  // A `Unit` function whose tail still produced the unit value (`func f():
-  // Unit = x` for a `Unit` parameter): nothing observes it, so drop it before
-  // the void return.
-  if retTy == JVoid and tailTy != JVoid {
-    discardValue(insns, tailTy)
-    emitReturn(insns, retTy)
-    return ()
-  }
-  coerceValueTo(ctx, insns, tailTy, retTy)
-  emitReturn(insns, retTy)
-}
-
-// Ctx-aware value coercion for binding sites: the coercion half of
-// `emitReturnArrayCoerced`, split out so the explicit `return` statement path
-// (`SReturn` in `05_stmts.l`) applies the same primitive-array boxing this
-// function does for an implicit tail-expression return, instead of skipping
-// it: only the tail-position path applied this coercion, so `return
-// someIntArray` on a `slice[Int]` function crashed at runtime while an
-// equivalent tail expression worked.  Constructor arguments and annotated
-// local bindings route through here too (#5572): a raw JDK primitive array
-// (`s.getBytes()` → `[B`) flowing into a declared `slice[T]` field or local
-// (`[Ljava/lang/Object;`) previously kept its primitive representation while
-// the slot/field descriptor claimed the erased shape — a VerifyError at class
-// load (plain form: "Bad type on operand stack" at the ctor invokespecial;
-// inside a try/catch: "Stack map does not match the one at exception
-// handler").  NOTE: `emitBoxPrimitiveArray` emits a back-branching loop, and
-// the StackMapTable generator assumes an empty operand stack at branch
-// targets — call this only where the value being coerced is the only thing
-// on the operand stack (statement-position bindings, or the
-// args-stashed-to-locals constructor/call patterns).
-func coerceValueTo(ctx: in FuncCtx, insns: in List[LInsn], tailTy: in JvmType, retTy: in JvmType): Unit {
-  if isPrimitiveArrayToObjectArray(tailTy, retTy) {
-    match tailTy {
-      case JArray(elemTy) -> emitBoxPrimitiveArray(ctx, insns, elemTy)
-      case _ -> ()
-    }
-  } else {
-    // Numeric / reference coercion so the tail value matches the declared
-    // return descriptor (e.g. a plain `1.5` Double tail in a `: Float`
-    // function narrows with d2f before `freturn`).  Ctx-aware so an
-    // extern-interface impl's narrowed slice[ExternType] return/binding
-    // (#7004) gets the same ArrayList/Object[] -> real-array narrowing the
-    // tail-position path in `lowerInstanceMethodBody` already applies via
-    // `coerceArgToCtx` directly — an explicit `return` (routed here via
-    // `SReturn`) previously fell through to the ctx-less `coerceArgTo` and
-    // reproduced the same VerifyError this file's D-progress-886/887/888
-    // fixed for the implicit-tail case.
-    coerceArgToCtx(ctx, insns, tailTy, retTy)
-  }
-}
-
-// As `coerceValueTo`, but for `putfield` shapes where a receiver is already
-// on the operand stack beneath the value.  `emitBoxPrimitiveArray`
-// back-branches and the StackMapTable generator types every branch-target
-// frame with an EMPTY operand stack, so the stacked receiver must be
-// spilled to a local around the boxing loop and restored after (#5609
-// item 2 — a `[B` assigned into a `slice[Byte]`-typed field either kept
-// its primitive representation (putfield VerifyError "Bad type on operand
-// stack") or, boxed in place, tripped the empty-stack frame invariant).
-// The single-instruction coercions keep the direct `coerceArgTo` path.
-func coerceValueToUnderReceiver(
-  ctx: in FuncCtx,
-  insns: in List[LInsn],
-  recvTy: in JvmType,
-  vTy: in JvmType,
-  fty: in JvmType,
-): Unit {
-  if isPrimitiveArrayToObjectArray(vTy, fty) {
-    val vSlot = allocSlot(ctx, "__pfv_" + freshLabel(ctx), vTy)
-    emitStore(insns, vSlot, vTy)
-    val rSlot = allocSlot(ctx, "__pfr_" + freshLabel(ctx), recvTy)
-    emitStore(insns, rSlot, recvTy)
-    emitLoad(insns, vSlot, vTy)
-    coerceValueTo(ctx, insns, vTy, fty)
-    val bSlot = allocSlot(ctx, "__pfb_" + freshLabel(ctx), fty)
-    emitStore(insns, bSlot, fty)
-    emitLoad(insns, rSlot, recvTy)
-    emitLoad(insns, bSlot, fty)
-  } else {
-    coerceArgTo(insns, vTy, fty)
-  }
-}
-
-// True when `fromTy` is a JVM primitive array (`boolean[]`/`char[]`/
-// `float[]`/`double[]`/`byte[]`/`short[]`/`int[]`/`long[]`) and `toTy` is the
-// erased Lyric slice representation `java.lang.Object[]` (`JArray(JRef
-// ...)`).
-func isPrimitiveArrayToObjectArray(fromTy: in JvmType, toTy: in JvmType): Bool {
-  match fromTy {
-    case JArray(fe) -> {
-      if isJvmPrimitiveElemType(fe) {
-        match toTy {
-          case JArray(te) -> {
-            match te {
-              case JRef(_) -> true
-              case _ -> false
-            }
-          }
-          case _ -> false
-        }
-      } else {
-        false
-      }
-    }
-    case _ -> false
-  }
-}
-
-// Replace a primitive array on top of the operand stack with a freshly built
-// `java.lang.Object[]` of the boxed wrapper type matching `elemTy` (the
-// erased Lyric `slice[T]` representation).  The inverse of `emitFfiCoerce`'s
-// generalized `[Ljava/lang/Object; -> primitive[]` arg coercion.  Generated
-// bytecode mirrors the element-copy loop documented there.
-func emitBoxPrimitiveArray(ctx: in FuncCtx, insns: in List[LInsn], elemTy: in JvmType): Unit {
-  val srcSlot = allocSlot(ctx, "__box_arr_src_" + freshLabel(ctx), JArray(elem = elemTy))
-  val dstSlot = allocSlot(ctx, "__box_arr_dst_" + freshLabel(ctx), JArray(elem = JRef(className = "java/lang/Object")))
-  val idxSlot = allocSlot(ctx, "__box_arr_idx_" + freshLabel(ctx), JInt)
-  val lenSlot = allocSlot(ctx, "__box_arr_len_" + freshLabel(ctx), JInt)
-  val loopL = freshLabel(ctx)
-  val endL = freshLabel(ctx)
-  // `LAstoreAs` carries the array descriptor so the StackMapTable types the
-  // slot as the primitive array / `[Ljava/lang/Object;` rather than the
-  // plain-Object default — a primitive `Txaload` / `aastore` on an
-  // Object-typed local is a VerifyError.
-  insns.add(LAstoreAs(slot = srcSlot, className = jvmTypeToDescStr(JArray(elem = elemTy))))
-  insns.add(LAload(slot = srcSlot))
-  insns.add(LArraylength)
-  // The destination is `Object[]` populated with boxed wrapper instances —
-  // `new <Wrapper>[len]`, NOT `newarray <primitive>` (that would allocate
-  // another primitive array, the wrong direction for this function).
-  insns.add(LAnewarray(className = wrapperClassNameFor(elemTy)))
-  insns.add(LAstoreAs(slot = dstSlot, className = "[Ljava/lang/Object;"))
-  // Hoist arraylength out of the loop condition — avoids re-fetching the
-  // array header on every iteration (#2752).
-  insns.add(LAload(slot = srcSlot))
-  insns.add(LArraylength)
-  insns.add(LIstore(slot = lenSlot))
-  insns.add(LIconst(v = 0))
-  insns.add(LIstore(slot = idxSlot))
-  insns.add(LLabel(name = loopL))
-  insns.add(LIload(slot = idxSlot))
-  insns.add(LIload(slot = lenSlot))
-  insns.add(LIfIcmpge(label = endL))
-  insns.add(LAload(slot = dstSlot))
-  insns.add(LIload(slot = idxSlot))
-  insns.add(LAload(slot = srcSlot))
-  insns.add(LIload(slot = idxSlot))
-  insns.add(primitiveArrayLoadInsn(elemTy))
-  boxIfNeeded(insns, elemTy)
-  insns.add(LAastore)
-  insns.add(LIinc(slot = idxSlot, delta = 1))
-  insns.add(LGoto(label = loopL))
-  insns.add(LLabel(name = endL))
-  insns.add(LAload(slot = dstSlot))
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// §6b. `out` / `inout` parameter prologue + descriptor (#1763).
-// ─────────────────────────────────────────────────────────────────────────────
-// True when any of `params` declares an `out`/`inout` mode.
-func anyHolderParam(params: in List[Param]): Bool {
-  var i = 0
-  while i < params.count {
-    if isHolderMode(params[i].mode) {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 // Build the JVM descriptor parameter types for a function/method, honouring
 // `out`/`inout` modes: such a parameter, whose place has type T, is declared
 // as the place reference `Lyric$Ref$<K>` (`holderParamType`, D183), while
@@ -626,6 +205,32 @@ func resolveParamsFuncAlias(aliasTargets: in Map[String, TypeExpr], params: in L
   resolved
 }
 
+// A by-reference parameter typed as a constructible generic record (`c: inout Cell[String]`) is read from its place
+// as the erased `Object`, so a field access through it named `java/lang/Object` (#9466).  Narrow the value to the
+// record's class and rebind the name to a fresh slot of it, carrying the reference bookkeeping, as
+// `emitSelfParamChecksJvm` does for `Self` and pass 3 does for an `in` parameter (#6691).
+func narrowHolderRecordParam(
+  ctx: in FuncCtx,
+  insns: in List[LInsn],
+  p: in Param,
+  valueSlot: in Int,
+  refSlot: in Int,
+  elemTy: in JvmType,
+): Unit {
+  match recordParamClassOf(p.ty, ctx) {
+    case Some(cls) -> {
+      val narrowedTy = JRef(className = cls)
+      insns.add(LAload(slot = valueSlot))
+      insns.add(LCheckcast(className = cls))
+      val narrowed = allocSlot(ctx, p.name, narrowedTy)
+      emitStore(insns, narrowed, narrowedTy)
+      ctx.refParamSlot.add(narrowed, refSlot)
+      ctx.refParamElemType.add(narrowed, elemTy)
+    }
+    case None -> ()
+  }
+}
+
 // Allocate JVM local slots for a static (free) function's parameters, set up
 // `out`/`inout` parameter bindings, and emit the entry-prologue read of each
 // (#1763, D183).  Parameter slots are allocated first, in declaration order,
@@ -691,6 +296,7 @@ pub func setupStaticParamSlotsAndHolders(
     insns.add(LAload(slot = hs))
     emitRefGet(ctx, insns, elemTy)
     emitStore(insns, valueSlot, elemTy)
+    narrowHolderRecordParam(ctx, insns, params[holderIdx[hi]], valueSlot, hs, elemTy)
     hi = hi + 1
   }
   // Pass 3 (#6691): for every plain `in`-mode parameter whose declared type
@@ -720,104 +326,6 @@ pub func setupStaticParamSlotsAndHolders(
       case None -> ()
     }
     npi = npi + 1
-  }
-}
-
-// Allocate JVM local slots for an instance method's parameters (slot 0 = `this`
-// is already reserved), set up `out`/`inout` parameter bindings, and emit the
-// entry-prologue read of each (#1763, D183).  Identical in structure
-// to `setupStaticParamSlotsAndHolders` but uses `typeExprToJvmErasedExtern` with
-// the caller-supplied `typeParams` list so generic record methods erase type
-// variables to `Object`, matching the descriptor emitted for the method.  For
-// non-generic methods pass `newList()` for `typeParams`.  Resolves through
-// `externTypes` so a parameter typed with an imported extern type OR another
-// package's record/interface (seeded as a dotted FQN by
-// `collectFileDeclaredTypeFqns`) registers its slot under the real JVM class —
-// the plain `typeExprToJvmErased` this used before fell to the declaring file's
-// in-package `<pkg>/<Name>` guess, so `req.body` on a `Web.Request`-typed impl
-// param panicked with "receiver of type 'Web/JvmServerSmoke/Request' has no
-// known field or member" in a bundled multi-package compile (#5610); the slot
-// type and the `holderAwareParamTypes` descriptor now stay in lockstep.
-pub func setupInstanceParamSlotsAndHolders(
-  ctx: in FuncCtx,
-  insns: in List[LInsn],
-  params: in List[Param],
-  pkgName: in String,
-  typeParams: in List[String],
-  externTypes: in Map[String, String],
-): Unit {
-  val holderIdx: List[Int] = newList()
-  val holderSlots: List[Int] = newList()
-  val holderElems: List[JvmType] = newList()
-  // #6691: see `setupStaticParamSlotsAndHolders`'s matching pass 3 — same
-  // index-aligned bookkeeping so the narrow-and-rebind prologue runs strictly
-  // after every parameter's real ABI slot is allocated.
-  val rawSlots: List[Int] = newList()
-  val rawTypes: List[JvmType] = newList()
-  val narrowCls: List[Option[String]] = newList()
-  var pi = 0
-  while pi < params.count {
-    val p = params[pi]
-    val elemTy = unitStorageType(typeExprToJvmErasedExtern(p.ty, pkgName, typeParams, externTypes))
-    if isHolderMode(p.mode) {
-      val hs = allocSlot(ctx, "__ref$" + p.name, holderParamType(elemTy))
-      holderIdx.add(pi)
-      holderSlots.add(hs)
-      holderElems.add(elemTy)
-      rawSlots.add(-1)
-      rawTypes.add(elemTy)
-      narrowCls.add(None)
-    } else {
-      val slot = allocSlot(ctx, p.name, elemTy)
-      rawSlots.add(slot)
-      rawTypes.add(elemTy)
-      narrowCls.add(recordParamClassOf(p.ty, ctx))
-      recordAnnotatedFuncValRetType(ctx, p.name, Some(value = p.ty))
-    }
-    pi = pi + 1
-  }
-  var hi = 0
-  while hi < holderIdx.count {
-    val name = params[holderIdx[hi]].name
-    val elemTy = holderElems[hi]
-    val hs = holderSlots[hi]
-    val valueSlot = allocSlot(ctx, name, elemTy)
-    ctx.refParamSlot.add(valueSlot, hs)
-    ctx.refParamElemType.add(valueSlot, elemTy)
-    insns.add(LAload(slot = hs))
-    emitRefGet(ctx, insns, elemTy)
-    emitStore(insns, valueSlot, elemTy)
-    hi = hi + 1
-  }
-  // #6691: see `setupStaticParamSlotsAndHolders`'s matching pass 3 — a
-  // generic-record-typed `in` parameter on an instance method/impl gets the
-  // identical narrow-and-rebind treatment as a free function's.
-  var npi = 0
-  while npi < params.count {
-    match narrowCls[npi] {
-      case Some(cls) -> {
-        emitLoad(insns, rawSlots[npi], rawTypes[npi])
-        insns.add(LCheckcast(className = cls))
-        val freshSlot = allocSlot(ctx, params[npi].name, JRef(className = cls))
-        emitStore(insns, freshSlot, JRef(className = cls))
-      }
-      case None -> ()
-    }
-    npi = npi + 1
-  }
-  // Record each parameter's declared slice/List element type so an indexed
-  // element read narrows to its concrete class (docs/59 §4.3 #5439 class);
-  // the receiver type's own generic params are filtered — they erase to Object.
-  var rdi = 0
-  while rdi < params.count {
-    recordDeclaredElemType(ctx, params[rdi].name, params[rdi].ty, typeParams)
-    // #5956: see `lowerFunc`'s matching call — an instance method's own
-    // generic-instantiation-typed parameter needs the same registration.
-    // #6660: `typeParams` (this method's own generic-parameter names) is
-    // threaded through so `recordParamGenericArgs` can bail on an arg that
-    // names an unresolved type parameter instead of guessing a phantom class.
-    recordParamGenericArgs(ctx, params[rdi].name, params[rdi].ty, typeParams)
-    rdi = rdi + 1
   }
 }
 
@@ -921,275 +429,473 @@ func bareCalleeName(key: in String): String {
   key.substring(start, stop - start)
 }
 
-// True when some registered function or method named `name` has an
-// `out`/`inout` parameter (`indexByRefCallees`).
-func isByRefCalleeName(ctx: in FuncCtx, name: in String): Bool {
-  ctx.funcSigs.containsKey("~byref~" + name)
+/// An absent host member, built where its type is known: a `None` written in the arm of a `match` over another `Option` is the
+/// scrutinee's own value to the stage-0 emitter, which then fails the cast to this `Option` at run time (#9621).  The emitter
+/// is fixed (D951), but this compiler is built in stage 1 by the last released compiler, so the workaround goes once a release
+/// carrying D951 is the stage-0 seed (#9630).
+func noHostMember(): Option[TirLower.TirHostMember] {
+  None
 }
 
-// The bare name an argument expression names, when it is a single-segment
-// path.
-func bareArgName(e: in Expr): String {
-  match e.kind {
-    case EPath(p) -> if p.segments.count == 1 { p.segments[0] } else { "" }
-    case EParen(inner) -> bareArgName(inner)
-    case _ -> ""
-  }
-}
-
-func addBareArgName(acc: in List[String], e: in Expr): Unit {
-  val nm = bareArgName(e)
-  if nm.length > 0 {
-    addNameOnceJvm(acc, nm)
-  }
-}
-
-// D183: a `var` passed to an `out`/`inout` parameter is hoisted to a heap
-// cell, so the callee's place reference (`emitPlaceRef`) refers to the
-// local's one location — the place the caller, the callee and any closure
-// read and write while the call runs.  Every block, in every context that
-// lowers one (a function or lambda body, a module `val` initialiser, a field
-// default or default argument lowered at its use, a wire binding), runs this
-// on entry over its own statements, before any of them is lowered, so each
-// `var` it declares is known to be passed by reference before its slot is
-// chosen; a block nested inside runs it again for its own.  Which calls pass
-// by reference is decided by callee name alone (`~byref~<name>`,
-// `indexByRefCallees`), before any call is resolved, so a local passed to a
-// same-named by-value function is hoisted too; that costs only the cell.
-// `hoistedVarNames` only ever affects a `var` declaration.
-pub func noteByRefLocals(ctx: in FuncCtx, stmts: in List[Statement], start: in Int): Unit {
-  val names: List[String] = newList()
-  var i = start
-  while i < stmts.count {
-    collectByRefArgNamesStmt(ctx, stmts[i], names)
-    i = i + 1
-  }
-  var ni = 0
-  while ni < names.count {
-    if not nameInList(ctx.hoistedVarNames, names[ni]) {
-      ctx.hoistedVarNames.add(names[ni])
+/// A public field of the host class `fqn` as the JDK metadata gives it, looked up on the class and its superclasses.
+func tirHostField(autoFfi: in AutoFfiCtx, fqn: in String, name: in String): Option[TirLower.TirHostField] {
+  match loadClass(autoFfi, fqn) {
+    case None -> None
+    case Some(ci) -> match findHostField(autoFfi, ci, name) {
+      case None -> None
+      case Some(f) -> Some(
+        value = TirLower.TirHostField(
+          owner = ci.binaryName,
+          ty = descStrToJvmType(f.descriptor),
+          isStatic = f.isStatic
+        )
+      )
     }
-    ni = ni + 1
   }
 }
 
-// Collect into `acc` every bare name that a call to a by-reference callee
-// (`isByRefCalleeName`) passes as an argument or as its receiver, in `e`.
-// Every expression kind is listed, so a new one cannot be skipped silently.
-// A lambda body is not entered: a local of the enclosing function it names
-// is captured, and so already hoisted, and its own blocks run
-// `noteByRefLocals` when they are lowered.
-func collectByRefArgNamesExpr(ctx: in FuncCtx, e: in Expr, acc: in List[String]): Unit {
-  match e.kind {
-    case ECall(fn, args) -> {
-      val calleeName = byRefCalleeNameOf(fn)
-      val byRef = calleeName.length > 0 and isByRefCalleeName(ctx, calleeName)
-      if byRef {
-        match fn.kind {
-          case EMember(recv, _) -> addBareArgName(acc, recv)
-          case _ -> ()
+/// The TIR lowering's view of the package's callable functions (docs/70 phase 4b, D930): each function the package's
+/// TIR declares, found in the code generator's signature registry under `<owner>/<name>`.
+func tirEnvOfPackage(
+  tir: in List[TirLower.TirUnitInput],
+  pkgPath: in String,
+  funcSigs: in Map[String, JvmFuncSig],
+  caseFields: in Map[String, List[JvmCaseField]],
+  opaqueTypes: in Map[String, Bool],
+  moduleVals: in Map[String, JvmType],
+  configFieldTypes: in Map[String, JvmType],
+  enumClasses: in Map[String, Bool],
+  ifaceClasses: in Map[String, Bool],
+  autoFfi: in AutoFfiCtx,
+): TirLower.TirLowerEnv {
+  if tir.count == 0 {
+    return TirLower.emptyTirLowerEnv()
+  }
+  val lookups = TirLower.TirLookups(
+    callee = { key: String ->
+      match mapGet(funcSigs, key) {
+        case Some(sig) -> Some(
+          value = TirLower.TirCallee(
+            owner = sig.owner,
+            name = if sig.jvmMethodName != "" {
+              sig.jvmMethodName
+            } else {
+              jvmDotMethodNameFromDeclName(lastSegOfRegistryKey(key))
+            },
+            params = sig.params,
+            ret = sig.ret
+          )
+        )
+        case None -> None
+      }
+    },
+    method = { key: String ->
+      match mapGet(funcSigs, key) {
+        case Some(sig) -> Some(
+          value = TirLower.TirCallee(
+            owner = sig.owner,
+            name = sig.jvmMethodName,
+            params = sig.params,
+            ret = sig.ret,
+            isInstance = true,
+            isInterface = sig.isIface
+          )
+        )
+        case None -> None
+      }
+    },
+    layout = { cls: String ->
+      match mapGet(caseFields, cls) {
+        case Some(fields) -> {
+          val res: List[TirLower.TirField] = newList()
+          for f in fields {
+            res.add(TirLower.TirField(name = f.name, ty = f.ty))
+          }
+          Some(value = res)
         }
+        case None -> None
       }
-      collectByRefArgNamesExpr(ctx, fn, acc)
-      var ai = 0
-      while ai < args.count {
-        val ae = match args[ai] { case CAPositional(ex) -> ex; case CANamed(_, ex, _) -> ex }
-        if byRef {
-          addBareArgName(acc, ae)
-        }
-        collectByRefArgNamesExpr(ctx, ae, acc)
-        ai = ai + 1
+    },
+    isOpaque = { cls: String -> opaqueTypes.containsKey(cls) },
+    global = { name: String -> mapGet(moduleVals, name) },
+    importedVal = { key: String ->
+      match mapGet(funcSigs, key) {
+        case Some(vsig) -> Some(value = TirLower.TirImportedVal(owner = vsig.owner, ty = vsig.ret))
+        case None -> None
       }
-    }
-    case EIf(cond, thenBranch, elseBranch, _) -> {
-      collectByRefArgNamesExpr(ctx, cond, acc)
-      collectByRefArgNamesEob(ctx, thenBranch, acc)
-      match elseBranch {
-        case Some(eb) -> collectByRefArgNamesEob(ctx, eb, acc)
-        case None -> ()
+    },
+    enumCaseOwner = { key: String ->
+      match mapGet(funcSigs, key) {
+        case Some(sig) -> Some(value = sig.owner)
+        case None -> None
       }
-    }
-    case EMatch(scr, arms) -> {
-      collectByRefArgNamesExpr(ctx, scr, acc)
-      var ai = 0
-      while ai < arms.count {
-        match arms[ai].guard {
-          case Some(g) -> collectByRefArgNamesExpr(ctx, g, acc)
-          case None -> ()
-        }
-        collectByRefArgNamesEob(ctx, arms[ai].body, acc)
-        ai = ai + 1
-      }
-    }
-    case EBlock(blk) -> collectByRefArgNamesBlock(ctx, blk, acc)
-    case EUnsafe(blk) -> collectByRefArgNamesBlock(ctx, blk, acc)
-    case EBinop(_, lhs, rhs) -> {
-      collectByRefArgNamesExpr(ctx, lhs, acc)
-      collectByRefArgNamesExpr(ctx, rhs, acc)
-    }
-    case EPrefix(_, operand) -> collectByRefArgNamesExpr(ctx, operand, acc)
-    case EParen(inner) -> collectByRefArgNamesExpr(ctx, inner, acc)
-    case EMember(recv, _) -> collectByRefArgNamesExpr(ctx, recv, acc)
-    case EList(exprs) -> collectByRefArgNamesList(ctx, exprs, acc)
-    case ETuple(exprs) -> collectByRefArgNamesList(ctx, exprs, acc)
-    case EIndex(recv, indices) -> {
-      collectByRefArgNamesExpr(ctx, recv, acc)
-      collectByRefArgNamesList(ctx, indices, acc)
-    }
-    case EAwait(inner) -> collectByRefArgNamesExpr(ctx, inner, acc)
-    case EYield(inner) -> collectByRefArgNamesExpr(ctx, inner, acc)
-    case ESpawn(inner) -> collectByRefArgNamesExpr(ctx, inner, acc)
-    case ETry(inner) -> collectByRefArgNamesExpr(ctx, inner, acc)
-    case EOld(inner) -> collectByRefArgNamesExpr(ctx, inner, acc)
-    case EPropagate(inner) -> collectByRefArgNamesExpr(ctx, inner, acc)
-    case EForall(_, whereExpr, body, _) -> {
-      match whereExpr {
-        case Some(w) -> collectByRefArgNamesExpr(ctx, w, acc)
-        case None -> ()
-      }
-      collectByRefArgNamesExpr(ctx, body, acc)
-    }
-    case EExists(_, whereExpr, body, _) -> {
-      match whereExpr {
-        case Some(w) -> collectByRefArgNamesExpr(ctx, w, acc)
-        case None -> ()
-      }
-      collectByRefArgNamesExpr(ctx, body, acc)
-    }
-    case ERange(bound) -> {
-      match bound {
-        case RBClosed(lo, hi) -> {
-          collectByRefArgNamesExpr(ctx, lo, acc)
-          collectByRefArgNamesExpr(ctx, hi, acc)
-        }
-        case RBHalfOpen(lo, hi, _) -> {
-          collectByRefArgNamesExpr(ctx, lo, acc)
-          collectByRefArgNamesExpr(ctx, hi, acc)
-        }
-        case RBLowerOpen(hi) -> collectByRefArgNamesExpr(ctx, hi, acc)
-        case RBUpperOpen(lo) -> collectByRefArgNamesExpr(ctx, lo, acc)
-      }
-    }
-    case EAssign(target, _, v) -> {
-      collectByRefArgNamesExpr(ctx, target, acc)
-      collectByRefArgNamesExpr(ctx, v, acc)
-    }
-    case EInterpolated(segs) -> {
-      var si = 0
-      while si < segs.count {
-        match segs[si] {
-          case ISExpr(ex) -> collectByRefArgNamesExpr(ctx, ex, acc)
-          case ISText(_, _) -> ()
-        }
-        si = si + 1
-      }
-    }
-    case ETypeApp(fn, _) -> collectByRefArgNamesExpr(ctx, fn, acc)
-    case ELambda(_, _) -> ()
-    case ELiteral(_) -> ()
-    case EPath(_) -> ()
-    case ESelf -> ()
-    case EResult -> ()
-    case EError -> ()
-  }
-}
-
-// The name a call's callee expression calls, as `indexByRefCallees` indexes
-// it: a path's last segment, a method's name, or either under a type
-// application; "" for anything else, which cannot name a declared function.
-func byRefCalleeNameOf(fn: in Expr): String {
-  match fn.kind {
-    case EPath(p) -> if p.segments.count > 0 { p.segments[p.segments.count - 1] } else { "" }
-    case EMember(_, m) -> m
-    case ETypeApp(inner, _) -> byRefCalleeNameOf(inner)
-    case EParen(inner) -> byRefCalleeNameOf(inner)
-    case _ -> ""
-  }
-}
-
-func collectByRefArgNamesList(ctx: in FuncCtx, es: in List[Expr], acc: in List[String]): Unit {
-  var i = 0
-  while i < es.count {
-    collectByRefArgNamesExpr(ctx, es[i], acc)
-    i = i + 1
-  }
-}
-
-func collectByRefArgNamesEob(ctx: in FuncCtx, eob: in ExprOrBlock, acc: in List[String]): Unit {
-  match eob {
-    case EOBExpr(ex) -> collectByRefArgNamesExpr(ctx, ex, acc)
-    case EOBBlock(blk) -> collectByRefArgNamesBlock(ctx, blk, acc)
-  }
-}
-
-func collectByRefArgNamesBlock(ctx: in FuncCtx, b: in Block, acc: in List[String]): Unit {
-  var i = 0
-  while i < b.statements.count {
-    collectByRefArgNamesStmt(ctx, b.statements[i], acc)
-    i = i + 1
-  }
-}
-
-// Every statement kind is listed, as in `collectByRefArgNamesExpr`.  A nested
-// item declares its own functions, lowered with their own blocks.
-func collectByRefArgNamesStmt(ctx: in FuncCtx, st: in Statement, acc: in List[String]): Unit {
-  match st.kind {
-    case SLocal(binding) -> {
-      match binding {
-        case LBVar(_, _, initOpt) -> {
-          match initOpt {
-            case Some(init) -> collectByRefArgNamesExpr(ctx, init, acc)
-            case None -> ()
+    },
+    isEnum = { cls: String -> enumClasses.containsKey(cls) },
+    isInterface = { cls: String -> ifaceClasses.containsKey(cls) },
+    hostMember = { fqn: String, name: String, kind: Int, argTys: List[JvmType] ->
+      match loadClass(autoFfi, fqn) {
+        case None -> noHostMember()
+        case Some(ci) -> {
+          val descs: List[String] = newList()
+          for t in argTys {
+            descs.add(jvmTypeToDescStr(t))
+          }
+          val noFlags: List[Bool] = newList()
+          val found = if kind == 2 {
+            findBestConstructor(autoFfi, ci, descs, noFlags)
+          } else if kind == 0 {
+            findBestMethod(autoFfi, ci, name, descs, true, noFlags)
+          } else {
+            findBestInstanceMethod(autoFfi, ci, name, descs, noFlags)
+          }
+          match found {
+            case None -> noHostMember()
+            case Some(mm) -> {
+              val ps: List[JvmType] = newList()
+              for d in parseDescriptorParams(mm.descriptor) {
+                ps.add(descStrToJvmType(d))
+              }
+              Some(
+                value = TirLower.TirHostMember(
+                  owner = ci.binaryName,
+                  name = name,
+                  params = ps,
+                  ret = descStrToJvmType(returnDescFromMethodDesc(mm.descriptor)),
+                  isStatic = mm.isStatic,
+                  isInterface = ci.isInterface
+                )
+              )
+            }
           }
         }
-        case LBVal(_, _, init) -> collectByRefArgNamesExpr(ctx, init, acc)
-        case LBLet(_, _, init) -> collectByRefArgNamesExpr(ctx, init, acc)
+      }
+    },
+    wireMember = { key: String, argc: Int ->
+      val found = match mapGet(funcSigs, pkgPath + "::" + key + "@" + toString(argc)) {
+        case Some(sg) -> Some(value = sg)
+        case None -> match mapGet(funcSigs, pkgPath + "::" + key) {
+          case Some(sg) -> Some(value = sg)
+          case None -> match mapGet(funcSigs, key + "@" + toString(argc)) {
+            case Some(sg) -> Some(value = sg)
+            case None -> mapGet(funcSigs, key)
+          }
+        }
+      }
+      match found {
+        case Some(sig) -> Some(
+          value = TirLower.TirCallee(
+            owner = sig.owner,
+            name = if sig.jvmMethodName != "" {
+              sig.jvmMethodName
+            } else {
+              jvmDotMethodNameFromDeclName(key)
+            },
+            params = sig.params,
+            ret = sig.ret
+          )
+        )
+        case None -> None
+      }
+    },
+    configField = { key: String -> mapGet(configFieldTypes, key) },
+    hostField = { fqn: String, name: String -> tirHostField(autoFfi, fqn, name) },
+    hostSamAdapter = { ifaceBin: String ->
+      match findSamMethod(autoFfi, ifaceBin) {
+        case Some(sam) -> Some(value = buildSamAdapterClosure(pkgPath, ifaceBin, sam))
+        case None -> None
       }
     }
-    case SAssign(target, _, value) -> {
-      collectByRefArgNamesExpr(ctx, target, acc)
-      collectByRefArgNamesExpr(ctx, value, acc)
-    }
-    case SReturn(valueOpt) -> {
-      match valueOpt {
-        case Some(v) -> collectByRefArgNamesExpr(ctx, v, acc)
-        case None -> ()
+  )
+  TirLower.buildTirLowerEnv(tir[0], pkgPath, lookups)
+}
+
+/// Takes the classes and helpers the TIR lowering synthesised for the function it just lowered: the place references of
+/// its by-reference arguments join the package's closure classes, once per class name.
+func drainTirEmitted(
+  env: in TirLower.TirLowerEnv, closureAcc: in List[LClosure], usedRuntimeHelpers: in List[String]
+): Unit {
+  val pending = env.emitted
+  for cl in pending.closures.toArray() {
+    var have = false
+    for known in closureAcc.toArray() {
+      if known.closureClass == cl.closureClass {
+        have = true
       }
     }
-    case SThrow(e) -> collectByRefArgNamesExpr(ctx, e, acc)
-    case SExpr(e) -> collectByRefArgNamesExpr(ctx, e, acc)
-    case SInvariant(e) -> collectByRefArgNamesExpr(ctx, e, acc)
-    case SRule(lhs, rhs) -> {
-      collectByRefArgNamesExpr(ctx, lhs, acc)
-      collectByRefArgNamesExpr(ctx, rhs, acc)
+    if not have {
+      closureAcc.add(cl)
     }
-    case SWhile(_, cond, body) -> {
-      collectByRefArgNamesExpr(ctx, cond, acc)
-      collectByRefArgNamesBlock(ctx, body, acc)
-    }
-    case SLoop(_, body) -> collectByRefArgNamesBlock(ctx, body, acc)
-    case SFor(_, _, iter, body) -> {
-      collectByRefArgNamesExpr(ctx, iter, acc)
-      collectByRefArgNamesBlock(ctx, body, acc)
-    }
-    case STry(body, catches, finally_) -> {
-      collectByRefArgNamesBlock(ctx, body, acc)
-      var ci = 0
-      while ci < catches.count {
-        collectByRefArgNamesBlock(ctx, catches[ci].body, acc)
-        ci = ci + 1
-      }
-      match finally_ {
-        case Some(fb) -> collectByRefArgNamesBlock(ctx, fb, acc)
-        case None -> ()
-      }
-    }
-    case SDefer(body) -> collectByRefArgNamesBlock(ctx, body, acc)
-    case SScope(_, body) -> collectByRefArgNamesBlock(ctx, body, acc)
-    case SBreak(_) -> ()
-    case SContinue(_) -> ()
-    case SItem(_) -> ()
   }
+  while pending.closures.count > 0 {
+    pending.closures.removeAt(pending.closures.count - 1)
+  }
+  for h in pending.helpers.toArray() {
+    if not runtimeHelperUsed(usedRuntimeHelpers, h) {
+      usedRuntimeHelpers.add(h)
+    }
+  }
+  while pending.helpers.count > 0 {
+    pending.helpers.removeAt(pending.helpers.count - 1)
+  }
+}
+
+/// The instance method `fn` of the record `recordName` lowered from the typed IR, tried BEFORE the AST lowering (docs/70 phase 4b part 21,
+/// D1125): the descriptor is `lowerRecordMethod`'s own derivation, made without lowering the body, so a body the typed IR takes is never lowered
+/// from the AST (whose generic calls have no specialised copy once the AST monomorphiser is skipped).  None when the AST lowering is to run.
+func tirFirstRecordMethod(
+  tir: in List[TirLower.TirUnitInput],
+  env: in TirLower.TirLowerEnv,
+  recordName: in String,
+  fn: in FunctionDecl,
+  pkgName: in String,
+  recordTypeParams: in List[String],
+  externTypes: in Map[String, String],
+): Option[LFunc] {
+  if tir.count == 0 {
+    return None
+  }
+  val typeParams = withOwnGenericsJvm(recordTypeParams, fn.generics)
+  val retTy = match fn.ret {
+    case Some(te) -> typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
+    case None -> JVoid
+  }
+  val paramTypes = holderAwareParamTypes(stripLeadingSelfParam(fn.params), pkgName, true, typeParams, externTypes)
+  TirLower.tirTryMethod(tir[0], env, recordName, fn.name, fn.name, paramTypes, retTy, false)
+}
+
+/// The owner an `impl` member is labelled with in the typed-IR census: the target class without its package.
+func implOwnerName(pkgName: in String, targetClass: in String): String {
+  if startsWith(targetClass, pkgName + "/") {
+    substring(targetClass, pkgName.length + 1)
+  } else {
+    targetClass
+  }
+}
+
+/// The `impl` member `fn` of the target class `targetClass` lowered from the typed IR, tried BEFORE the AST lowering (D1125) when the target is a
+/// type of this package and the typed IR covers it with the AST lowering's descriptor (which, for an `impl` of an extern interface, comes from the
+/// class metadata).  None when the AST lowering is to run.  A member of an extern interface that takes or returns a primitive array
+/// (`Checksum.update(byte[], ..)`) declares the host's array and converts it from or to the boxed slice the typed IR holds (D1433, D1435).
+func tirFirstImplMethod(
+  tir: in List[TirLower.TirUnitInput],
+  env: in TirLower.TirLowerEnv,
+  pkgName: in String,
+  targetClass: in String,
+  fn: in FunctionDecl,
+  isExternIface: in Bool,
+  implTypeParams: in List[String],
+  externTypes: in Map[String, String],
+): Option[LFunc] {
+  if tir.count == 0 or not startsWith(targetClass, pkgName + "/") {
+    return None
+  }
+  val typeParams = withOwnGenericsJvm(implTypeParams, fn.generics)
+  val retTy = match fn.ret {
+    case Some(te) -> if isExternIface {
+      implTypeExprToJvm(te, pkgName, externTypes)
+    } else {
+      typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
+    }
+    case None -> JVoid
+  }
+  val realParams = stripLeadingSelfParam(fn.params)
+  val paramTypes = if isExternIface {
+    implParamTypesToJvm(realParams, pkgName, externTypes)
+  } else {
+    holderAwareParamTypes(realParams, pkgName, true, typeParams, externTypes)
+  }
+  val owner = implOwnerName(pkgName, targetClass)
+  if isExternIface {
+    TirLower.tirTryExternImplMethod(tir[0], env, owner, fn.name, paramTypes, retTy)
+  } else {
+    TirLower.tirTryMethod(tir[0], env, owner, fn.name, fn.name, paramTypes, retTy, true)
+  }
+}
+
+/// The default method `fn` of the (generic or not) interface `ifaceName`, lowered from the typed IR as the interface's own
+/// instance method (docs/70 phase 4b part 22, D1419): the descriptor is the AST lowering's (the interface's type parameters erase to
+/// `Object`), and the receiver is the interface.  None when the AST lowering is to run.
+func tirFirstInterfaceDefault(
+  tir: in List[TirLower.TirUnitInput],
+  env: in TirLower.TirLowerEnv,
+  pkgName: in String,
+  ifaceName: in String,
+  fn: in FunctionDecl,
+  ifaceTypeParams: in List[String],
+  externTypes: in Map[String, String],
+): Option[LFunc] {
+  if tir.count == 0 {
+    return None
+  }
+  val typeParams = withOwnGenericsJvm(ifaceTypeParams, fn.generics)
+  val retTy = match fn.ret {
+    case Some(te) -> typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
+    case None -> JVoid
+  }
+  val paramTypes = holderAwareParamTypes(stripLeadingSelfParam(fn.params), pkgName, true, typeParams, externTypes)
+  TirLower.tirTryMethod(tir[0], env, ifaceName, fn.name, fn.name, paramTypes, retTy, false)
+}
+
+/// A member or function the typed IR did not lower is counted in the unit's census when it was not already, so the build ends in `J0010` for it
+/// (D1438): there is no AST lowering to fall back to.
+///
+/// `owner` is the type a member belongs to, spelt as the lowering labels it, and "" for a function of the package: a member is
+/// counted by `owner.name`, so a lowered member of another type with the same name does not hide this one.
+func noteNoTirLowering(tir: in List[TirLower.TirUnitInput], owner: in String, name: in String): Unit {
+  if tir.count == 0 {
+    panic("internal error: '" + name + "' reached the JVM backend with no typed IR")
+  }
+  TirLower.tirNoteMissing(tir[0], owner, name)
+}
+
+/// An `out` or `inout` parameter of an `impl` member of a host interface (docs/70 phase 4b part 23, D1436): a host method has no by-reference
+/// parameters, so there is no slot to implement (J014).  Raised before the member is lowered, so neither lowering reaches a class that throws
+/// at run time.  The `short[]` slot is J015, raised where the slot is read (`externIfaceSlotJvm`).
+func validateExternImplMemberJvm(targetClass: in String, fn: in FunctionDecl): Unit {
+  val realParams = stripLeadingSelfParam(fn.params)
+  for p in realParams {
+    match p.mode {
+      case PMIn -> ()
+      case _ -> panic(
+        "error[J014]: `impl` member '" + fn.name + "' of " + targetClass + " has an out or inout parameter '" +
+          p.name +
+          "': a host interface method has no by-reference parameters, so it cannot be implemented with one; pass the value in and return the result"
+      )
+    }
+  }
+}
+
+func isShortArrayJvm(t: in JvmType): Bool {
+  match t {
+    case JArray(el) -> match el { case JShort -> true; case _ -> false }
+    case _ -> false
+  }
+}
+
+func lastSegOfRegistryKey(key: in String): String {
+  var lastSlash = -1
+  var i = 0
+  while i < key.length {
+    if key[i] == '/' {
+      lastSlash = i
+    }
+    i = i + 1
+  }
+  if lastSlash < 0 {
+    key
+  } else {
+    key.substring(lastSlash + 1, key.length - lastSlash - 1)
+  }
+}
+
+/// The JVM classes of the interfaces the file declares.
+func ownInterfaceClasses(file: in SourceFile, pkgName: in String): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IInterface(decl) -> res.add(pkgName + "/" + decl.name, true)
+      case _ -> ()
+    }
+  }
+  res
+}
+
+/// The JVM classes of the enums the file declares.
+func ownEnumClasses(file: in SourceFile, pkgName: in String): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IEnum(decl) -> res.add(pkgName + "/" + decl.name, true)
+      case _ -> ()
+    }
+  }
+  res
+}
+
+/// A top-level function without `pub` is a hidden export (docs/70 section 9.4, D1222): it stays `public static` so a consumer's
+/// specialisation of a carried generic body can call it by its normal name, and carries `ACC_SYNTHETIC` (0x1000) so Java source never
+/// binds to it (javac refuses a synthetic member).  The entry point, the synthesised helpers (`__`), and an annotated function (one
+/// the runtime or a host may look up by name) keep their flags.
+func markHiddenExport(decl: in FunctionDecl, lf: in LFunc): LFunc {
+  val isPub = match decl.visibility { case Some(_) -> true; case None -> false }
+  if isPub or isMainFunc(decl) or decl.name.startsWith("__") or decl.annotations.count > 0 or (lf.flags / 4096) % 2 == 1 {
+    return lf
+  }
+  LFunc(
+    flags = lf.flags + 4096,
+    name = lf.name,
+    params = lf.params,
+    ret = lf.ret,
+    insns = lf.insns,
+    maxStack = lf.maxStack,
+    maxLocals = lf.maxLocals
+  )
+}
+
+/// The name, parameter and result descriptor `lowerFuncScoped` gives `decl`, without lowering its body: the part of the AST lowering the
+/// typed IR's own lowering must agree with (`TirLower.tirTryFunction`).  Everything here repeats `lowerFuncScoped`'s own derivation.
+func astFuncDescriptor(
+  decl: in FunctionDecl,
+  pkgName: in String,
+  externTypes: in Map[String, String],
+  aliasTargets: in Map[String, TypeExpr],
+): LFunc {
+  val resolvedRet = match decl.ret {
+    case Some(te) -> Some(value = BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, te))
+    case None -> None
+  }
+  val retTy = match resolvedRet { case Some(te) -> typeExprToJvmExtern(te, pkgName, externTypes); case None -> JVoid }
+  val resolvedParams = resolveParamsFuncAlias(aliasTargets, decl.params)
+  val noTypeParams: List[String] = newList()
+  val paramTypes = holderAwareParamTypes(resolvedParams, pkgName, false, noTypeParams, externTypes)
+  LFunc(
+    flags = 0x0009,
+    name = jvmDotMethodNameFromDeclName(decl.name),
+    params = paramTypes,
+    ret = retTy,
+    insns = newList(),
+    maxStack = 0,
+    maxLocals = 0
+  )
+}
+
+func hasNoBodyJvm(decl: in FunctionDecl): Bool {
+  match decl.body {
+    case None -> true
+    case Some(_) -> false
+  }
+}
+
+/// The function `decl` lowered from the typed IR when that lowering covers it and agrees with the AST lowering's descriptor, tried BEFORE
+/// the AST lowering so a body the typed IR takes is never lowered from the AST (docs/70 phase 4b part 20, D1395): the AST body of a
+/// function whose generics are not specialised (`skipAstMono`) would otherwise fail to lower for nothing.  None when the AST lowering is
+/// to run; the function is counted in the unit's census either way.
+func tirFirstFunc(
+  tir: in List[TirLower.TirUnitInput],
+  env: in TirLower.TirLowerEnv,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  externTypes: in Map[String, String],
+  aliasTargets: in Map[String, TypeExpr],
+): Option[LFunc] {
+  if tir.count == 0 {
+    return None
+  }
+  // An `@externTarget` wrapper names a host member and has no expression to lower, whatever stub body it is written with.
+  match findExternTarget(decl) {
+    case Some(_) -> {
+      TirLower.tirNoteExtern(tir[0], decl.name)
+      return None
+    }
+    case None -> ()
+  }
+  // A declaration with no body (an `@axiom` function) has no expression to lower: it is emitted as the default-return stub.
+  if hasNoBodyJvm(decl) {
+    TirLower.tirNoteExtern(tir[0], decl.name)
+    return None
+  }
+  val d = astFuncDescriptor(decl, pkgName, originScopedExternTypes(decl, pkgName, externTypes), aliasTargets)
+  TirLower.tirTryFunction(tir[0], env, decl.name, decl.params.count, d.name, d.params, d.ret)
 }
 
 pub func lowerFunc(
@@ -1315,95 +1021,9 @@ func lowerFuncScoped(
       lowerExternTargetBody(decl, ctx, insns, target);
       ()
     }
-    case None -> {
-      match decl.body {
-        case Some(body) -> {
-          match body {
-            case FBBlock(block) -> {
-              match retTy {
-                case JVoid -> {
-                  // Void function: every statement (including a trailing
-                  // expression) is lowered in statement position and its value
-                  // discarded; a bare `return` closes the method.
-                  lowerBlock(ctx, insns, block)
-                }
-                case _ -> {
-                  // Non-void function: the block's trailing expression IS the
-                  // return value, so lower it in expression position (leaving its
-                  // value on the stack) rather than popping it.  Using statement-
-                  // mode `lowerBlock` here popped the tail, leaving the stack empty
-                  // for the synthesised `ireturn` (VerifyError: operand stack
-                  // underflow).
-                  // #6735: seed the enum-hint expect-stack from this
-                  // function's own declared return type before lowering
-                  // the implicit tail-return expression, exactly like
-                  // `SReturn` already does (05_stmts.l) — an implicit
-                  // bare-case tail return (`func mk(): T.Level { Debug }`)
-                  // is otherwise resolved with no expectation hint at all,
-                  // falling through to the current-package/bare tiers and
-                  // risking the same wrong-same-name-case resolution the
-                  // #6728 CrossHintA/CrossHintB fix closed for the
-                  // call-argument and pattern-match positions.
-                  pushCtorExpect(ctx, retTy)
-                  val tailTy = lowerBlockExpr(ctx, insns, block)
-                  popCtorExpect(ctx)
-                  // `try { … } finally { … }` in tail position now correctly
-                  // propagates the try/catch result through the finally block
-                  // via `lowerTryCatchFinallyExpr` (#2043; previously fell back
-                  // to statement-mode lowering and silently discarded the
-                  // value, returning `retTy`'s zero/default instead of the
-                  // real result — a genuine miscompile, not just an unhandled
-                  // shape).  A bare tail-position call to a `: Never`-declared
-                  // function still reports `JVoid`, since `Never` erases to
-                  // `JVoid` just like `Unit` (#5378): nothing is left on the
-                  // operand stack there, so `emitNeverTailReturn` pushes
-                  // `retTy`'s zero/default value before returning instead of
-                  // emitting a value-less `return` that fails class-load
-                  // verification ("Method expects a return value") against
-                  // this non-void method's descriptor.
-                  //
-                  // `blockTerminates(block)` covers the case where the tail is an
-                  // `if`/`else` (or `match`) whose arms all `return`: the lowering
-                  // leaves the unreachable join label as the last instruction, so
-                  // `endsWithReturn` cannot see the termination and would otherwise
-                  // append a stray void `return` (#2870).
-                  if not endsWithReturn(insns) and not blockTerminates(block) {
-                    match tailTy {
-                      case JVoid -> emitNeverTailReturn(insns, retTy)
-                      case _ -> emitReturnArrayCoerced(ctx, insns, tailTy, retTy)
-                    }
-                  }
-                }
-              }
-              // For the void path the inner `lowerBlock` did not leave a value on
-              // the stack; close the method with `return` if it didn't already end
-              // in one.  The non-void path returned above.
-              if retTy == JVoid and not endsWithReturn(insns) and not blockTerminates(block) {
-                emitReturn(insns, retTy)
-              }
-            }
-            case FBExpr(e) -> {
-              // #6735: same enum-hint seeding as the FBBlock tail-return
-              // path above, for the `func f(): T = <expr>` body form.
-              pushCtorExpect(ctx, retTy)
-              val ty = lowerExpr(ctx, insns, e)
-              popCtorExpect(ctx)
-              // A `func f(): T = <Never-typed call>` body reports `JVoid`
-              // (`Never` erases to `JVoid` same as `Unit`, #5378/#5651) with
-              // nothing left on the operand stack; `emitReturnArrayCoerced`
-              // has no `JVoid`->primitive-`toTy` coercion and would emit a
-              // value-less `return` against this non-void method's real
-              // descriptor otherwise ("Operand stack underflow").
-              match ty {
-                case JVoid -> emitNeverTailReturn(insns, retTy)
-                case _ -> emitReturnArrayCoerced(ctx, insns, ty, retTy)
-              }
-            }
-          }
-        }
-        case None -> emitReturn(insns, retTy)
-      }
-    }
+    // A function with no body (an `@axiom` function) is the default-return stub: the typed IR lowers every function that has one
+    // (D1125, D1438).
+    case None -> emitReturn(insns, retTy)
   }
 
   // Determine param types for the LFunc descriptor.  An `out`/`inout`
@@ -1432,128 +1052,6 @@ func lowerFuncScoped(
     maxStack = 16,
     maxLocals = ctx.slotTicker.count
   )
-}
-
-// Check whether the last meaningful instruction in a list is a return.
-func endsWithReturn(insns: in List[LInsn]): Bool {
-  var i = insns.count - 1
-  while i >= 0 {
-    match insns[i] {
-      case LReturn -> {
-        return true
-      }
-      case LIreturn -> {
-        return true
-      }
-      case LLreturn -> {
-        return true
-      }
-      case LFreturn -> {
-        return true
-      }
-      case LDreturn -> {
-        return true
-      }
-      case LAreturn -> {
-        return true
-      }
-      case LAthrow -> {
-        return true
-      }
-      case LNop -> {
-        i = i - 1
-      }
-      // `LTryCatch` is a zero-width meta-instruction (an exception-table entry)
-      // emitted after a defer/try region's rethrowing handler; skip past it to
-      // find the real terminal instruction (the handler's `athrow`).
-      case LTryCatch(_, _, _, _) -> {
-        i = i - 1
-      }
-      // A label may be a branch target from code above (e.g. the after-label
-      // of a match expression), so we cannot treat instructions before it as
-      // the effective end of the method.  Stop scanning and report "no terminal".
-      case LLabel(_) -> {
-        return false
-      }
-      case _ -> {
-        return false
-      }
-    }
-  }
-  false
-}
-
-// AST-level terminator analysis (mirrors the MSIL backend's intent: a body that
-// unconditionally transfers control on every path must NOT have an implicit
-// trailing `return` appended after it).  `endsWithReturn` inspects the emitted
-// instruction stream and stops at a label, so it cannot see that an `if`/`else`
-// (or `match`) whose arms all `return` is terminating — the lowering leaves the
-// (unreachable) join label as the last instruction.  Appending a void `return`
-// there produces a stray, wrong-typed return that fails JVM verification (#2870).
-// These predicates close that gap by reasoning over the source AST instead.
-// True when executing `block` always transfers control away (every path ends in
-// `return` / `throw`), so the fall-off point after it is unreachable.
-pub func blockTerminates(block: in Block): Bool {
-  val n = block.statements.count
-  if n == 0 {
-    return false
-  }
-  stmtTerminates(block.statements[n - 1])
-}
-
-// True when executing `stmt` always transfers control away on every path.
-func stmtTerminates(stmt: in Statement): Bool {
-  match stmt.kind {
-    case SReturn(_) -> true
-    case SThrow(_) -> true
-    case SBreak(_) -> true
-    case SContinue(_) -> true
-    case SExpr(e) -> exprTerminates(e)
-    // A `scope { body }` transfers control away exactly when its body does — e.g.
-    // a `scope` whose only exit is a `return` inside it (the `loadParallel`
-    // shape).  Without this, a trailing `scope { … return … }` in a non-void
-    // function looks non-terminating and the epilogue appends a stray void
-    // `return`, which fails verification in a value-returning method.
-    case SScope(_, body) -> blockTerminates(body)
-    case _ -> false
-  }
-}
-
-// True when evaluating `e` always transfers control away on every path.  Covers
-// the `if`/`else` and `match` expression forms whose every arm terminates; an
-// `if` with no `else` is NOT terminating (the false path falls through).
-func exprTerminates(e: in Expr): Bool {
-  match e.kind {
-    case EBlock(block) -> blockTerminates(block)
-    case EIf(_, thenBranch, elseBranchOpt, _) -> {
-      match elseBranchOpt {
-        case None -> false
-        case Some(elseBranch) -> exprOrBlockTerminates(thenBranch) and exprOrBlockTerminates(elseBranch)
-      }
-    }
-    case EMatch(_, arms) -> {
-      if arms.count == 0 {
-        return false
-      }
-      var i = 0
-      while i < arms.count {
-        if not exprOrBlockTerminates(arms[i].body) {
-          return false
-        }
-        i = i + 1
-      }
-      true
-    }
-    case _ -> false
-  }
-}
-
-// True when the `then`/`else`/match-arm body always transfers control away.
-func exprOrBlockTerminates(eob: in ExprOrBlock): Bool {
-  match eob {
-    case EOBExpr(e) -> exprTerminates(e)
-    case EOBBlock(block) -> blockTerminates(block)
-  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1659,6 +1157,9 @@ pub func lowerRecord(
   // registered field type and the real field descriptor disagree
   // (`NoSuchFieldError` at the getfield the registry drives).
   localTypeNames: in Map[String, Bool],
+  // The unit's typed IR and its lowering environment (zero or one of each): a method the typed IR takes is not lowered from the AST (D1125).
+  tir: in List[TirLower.TirUnitInput] = newList(),
+  tirEnvs: in List[TirLower.TirLowerEnv] = newList(),
 ): LRecord {
   val className = pkgName + "/" + decl.name
   // Generic type params erase to `Object` (docs/44 M-1 / Q-J001) so a `T`-typed
@@ -1729,26 +1230,17 @@ pub func lowerRecord(
       case RMFunc(fn) -> {
         match fn.body {
           case Some(b) -> {
-            methods.add(
-              lowerRecordMethod(
-                className,
-                fn,
-                b,
-                pkgName,
-                tps,
-                funcSigs,
-                caseFields,
-                ctors,
-                externTypes,
-                autoFfi,
-                moduleVals,
-                configFieldTypes,
-                opaqueTypes,
-                closureAcc,
-                usedRuntimeHelpers,
-                importsStdString
-              )
-            )
+            val taken = if tirEnvs.count > 0 {
+              tirFirstRecordMethod(tir, tirEnvs[0], decl.name, fn, pkgName, tps, externTypes)
+            } else {
+              None
+            }
+            match taken {
+              case Some(f) -> methods.add(f)
+              case None -> if not (tirEnvs.count > 0 and TirLower.tirMemberElided(tir[0], tirEnvs[0], decl.name, fn.name, stripLeadingSelfParam(fn.params).count + 1)) {
+                noteNoTirLowering(tir, decl.name, fn.name)
+              }
+            }
           }
           case None -> ()
         }
@@ -1831,142 +1323,6 @@ pub func lowerUnion(
   LSealedUnion(baseName = baseName, cases = cases)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// §10b. Protected-type and wire-block lowering (J3 M-3).
-// ─────────────────────────────────────────────────────────────────────────────
-// Build an instance method (slot 0 = `this`) for a protected-type entry/helper.
-// `selfClass` is set so bare field references resolve to `getfield`/`putfield`
-// on the receiver.  Parameters start at slot 1; the body is lowered with normal
-// return semantics (an entry's early `return e` emits the typed return opcode).
-// Shared body-lowering tail for non-static instance methods (protected-type
-// entries and record `RMFunc` methods).  Emits `body` into `insns` given the
-// already-configured `ctx` and `retTy`, appending a trailing `return` only
-// when the block does not already terminate via `endsWithReturn` /
-// `blockTerminates` (#2870, #2874).  Extracted to prevent the two call-sites
-// (`lowerProtectedMethod`, `lowerRecordMethod`) from drifting.
-func lowerInstanceMethodBody(ctx: in FuncCtx, insns: in List[LInsn], body: in FunctionBody, retTy: in JvmType): Unit {
-  match body {
-    case FBBlock(block) -> {
-      match retTy {
-        case JVoid -> {
-          lowerBlock(ctx, insns, block)
-          if not endsWithReturn(insns) and not blockTerminates(block) {
-            emitReturn(insns, JVoid)
-          }
-        }
-        case _ -> {
-          val tailTy = lowerBlockExpr(ctx, insns, block)
-          // Same `Never`-tail gap as `lowerFunc` (#5378): a bare tail-position
-          // call to a `: Never`-declared method/function reports `JVoid`
-          // (Never erases to JVoid, same as Unit), leaving nothing on the
-          // operand stack.  `emitNeverTailReturn` pushes `retTy`'s
-          // zero/default value before returning instead of a value-less
-          // `return` that fails class-load verification.
-          if not endsWithReturn(insns) and not blockTerminates(block) {
-            match tailTy {
-              case JVoid -> emitNeverTailReturn(insns, retTy)
-              case _ -> {
-                coerceArgToCtx(ctx, insns, tailTy, retTy)
-                emitReturn(insns, retTy)
-              }
-            }
-          }
-        }
-      }
-    }
-    case FBExpr(e) -> {
-      val ty = lowerExpr(ctx, insns, e)
-      // Same `Never`-tail gap as `lowerFunc`'s `FBExpr` arm (#5378/#5651):
-      // `coerceArgTo` has no `JVoid`->primitive-`toTy` handling, so a bare
-      // `: Never`-declared call here (erased to `JVoid`, nothing left on the
-      // operand stack) would fail class-load verification.
-      match ty {
-        case JVoid -> emitNeverTailReturn(insns, retTy)
-        case _ -> {
-          coerceArgToCtx(ctx, insns, ty, retTy)
-          emitReturn(insns, retTy)
-        }
-      }
-    }
-  }
-}
-
-func lowerProtectedMethod(
-  className: in String,
-  flags: in Int,
-  name: in String,
-  params: in List[Param],
-  retOpt: in Option[TypeExpr],
-  body: in FunctionBody,
-  anns: in List[Annotation],
-  pkgName: in String,
-  funcSigs: in Map[String, JvmFuncSig],
-  caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
-  externTypes: in Map[String, String],
-  autoFfi: in AutoFfiCtx,
-  moduleVals: in Map[String, JvmType],
-  configFieldTypes: in Map[String, JvmType],
-  opaqueTypes: in Map[String, Bool],
-  closureAcc: in List[LClosure],
-  usedRuntimeHelpers: in List[String],
-  importsStdString: in Bool,
-  typeParams: in List[String],
-): LFunc {
-  // A generic protected type's parameters erase to `Object` in descriptors,
-  // as a generic record's do (`lowerRecordMethod`, #7830).
-  val retTy = match retOpt {
-    case Some(te) -> typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
-    case None -> JVoid
-  }
-  // Lambdas inside a protected-type entry/helper register their synthesised
-  // closure inner class into the package-shared accumulator (#2864), so an
-  // `ELambda` here emits `<pkg>$Lambda$<n>` into the package output and works
-  // end-to-end — exactly as in a top-level `func` body.
-  val ctxSelf = makeFuncCtxInstance(
-    pkgName,
-    className,
-    funcSigs,
-    caseFields,
-    ctors,
-    externTypes,
-    autoFfi,
-    retTy,
-    moduleVals,
-    configFieldTypes,
-    opaqueTypes,
-    closureAcc,
-    usedRuntimeHelpers,
-    importsStdString,
-    typeParams
-  )
-  ctxSelf.bareSelfFields = bareSelfFieldsJvm(anns)
-  val insns: List[LInsn] = newList()
-  // An explicit `self: in <ProtectedType>` receiver param (D037 spelling)
-  // maps to the implicit `this` at slot 0 — it must not consume a real JVM
-  // parameter slot or appear in the method descriptor, mirroring
-  // `lowerRecordMethod` / `lowerImplMethod` above.  Without this strip, the
-  // registered call-site descriptor (`registerInstanceSigErased`, which
-  // already strips) diverges from the emitted method's descriptor, and the
-  // JVM rejects the call with `NoSuchMethodError` (#6407).
-  val realParams = stripLeadingSelfParam(params)
-  val paramTypes = holderAwareParamTypes(realParams, pkgName, true, typeParams, externTypes)
-  setupInstanceParamSlotsAndHolders(ctxSelf, insns, realParams, pkgName, typeParams, externTypes)
-  // #7550: a non-receiver `other: in Self` parameter of a moved impl method
-  // (now one of `className`'s own entries) refers to `className` itself —
-  // narrow it with a real `checkcast` so field/method access through it
-  // resolves, mirroring `lowerRecordMethod`/`lowerImplMethod` (#6426). The
-  // JVM verifier is a mandatory load-time gate (unlike MSIL's bookkeeping-
-  // only fix), so this real bytecode is required, not optional.
-  emitSelfParamChecksJvm(ctxSelf, insns, realParams, className)
-  // #7690: see `runClosureCapturePrePassJvm` — `makeFuncCtxInstance` never
-  // populates `hoistedVarNames`, so a closure here that mutates a captured
-  // `var` must have this pre-pass run explicitly before body lowering.
-  runClosureCapturePrePassJvm(ctxSelf, Some(value = body))
-  lowerInstanceMethodBody(ctxSelf, insns, body, retTy)
-  LFunc(flags = flags, name = name, params = paramTypes, ret = retTy, insns = insns, maxStack = 0, maxLocals = 0)
-}
-
 func stripLeadingSelfParam(params: in List[Param]): List[Param] {
   val res: List[Param] = newList()
   var i = 0
@@ -2008,72 +1364,6 @@ func withOwnGenericsJvm(typeParams: in List[String], own: in Option[GenericParam
   all
 }
 
-func lowerRecordMethod(
-  className: in String,
-  fn: in FunctionDecl,
-  body: in FunctionBody,
-  pkgName: in String,
-  recordTypeParams: in List[String],
-  funcSigs: in Map[String, JvmFuncSig],
-  caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
-  externTypes: in Map[String, String],
-  autoFfi: in AutoFfiCtx,
-  moduleVals: in Map[String, JvmType],
-  configFieldTypes: in Map[String, JvmType],
-  opaqueTypes: in Map[String, Bool],
-  closureAcc: in List[LClosure],
-  usedRuntimeHelpers: in List[String],
-  importsStdString: in Bool,
-): LFunc {
-  // The method's own type parameters (`func map[U]`) erase to `Object` like
-  // the record's (`withOwnGenericsJvm`).
-  val typeParams = withOwnGenericsJvm(recordTypeParams, fn.generics)
-  // Extern/import-resolving on ret + params (#5610): the registered
-  // `<class>#<method>` sig (`registerInstanceSigErased`, #5051) resolves
-  // through the declaring file's `externTypes`, so the EMITTED descriptor must
-  // too or an extern-typed / imported-record-typed param diverges from the
-  // registration and the call site's `invokevirtual` targets a descriptor the
-  // class never carries.
-  val retTy = match fn.ret {
-    case Some(te) -> typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
-    case None -> JVoid
-  }
-  val ctxSelf = makeFuncCtxInstance(
-    pkgName,
-    className,
-    funcSigs,
-    caseFields,
-    ctors,
-    externTypes,
-    autoFfi,
-    retTy,
-    moduleVals,
-    configFieldTypes,
-    opaqueTypes,
-    closureAcc,
-    usedRuntimeHelpers,
-    importsStdString,
-    typeParams
-  )
-  ctxSelf.bareSelfFields = bareSelfFieldsJvm(fn.annotations)
-  val insns: List[LInsn] = newList()
-  val filteredParams = stripLeadingSelfParam(fn.params)
-  val paramTypes = holderAwareParamTypes(filteredParams, pkgName, true, typeParams, externTypes)
-  setupInstanceParamSlotsAndHolders(ctxSelf, insns, filteredParams, pkgName, typeParams, externTypes)
-  // #6426: a non-receiver `Self`-typed parameter (`other: in Self`) refers to
-  // THIS record's own type — narrow it with a real `checkcast` so field/method
-  // access through it resolves instead of hitting the erased-`Object`
-  // fallback.
-  emitSelfParamChecksJvm(ctxSelf, insns, filteredParams, className)
-  // #7690: see `runClosureCapturePrePassJvm` — `makeFuncCtxInstance` never
-  // populates `hoistedVarNames`, so a closure here that mutates a captured
-  // `var` must have this pre-pass run explicitly before body lowering.
-  runClosureCapturePrePassJvm(ctxSelf, Some(value = body))
-  lowerInstanceMethodBody(ctxSelf, insns, body, retTy)
-  LFunc(flags = 0x0001, name = fn.name, params = paramTypes, ret = retTy, insns = insns, maxStack = 0, maxLocals = 0)
-}
-
 // Unwrap parens to see whether a param's declared type is (or wraps) the
 // bare `Self` type expression — mirrors MSIL's `isSelfTypeExprMsil`
 // (`msil/codegen.l`).  Used by `emitSelfParamChecksJvm` to find every
@@ -2083,103 +1373,6 @@ func isSelfTypeExprJvm(te: in TypeExpr): Bool {
     case TSelf -> true
     case TParen(inner) -> isSelfTypeExprJvm(inner)
     case _ -> false
-  }
-}
-
-// JVM analog of MSIL's `registerParamsMsil` Self-narrowing (D-progress-753,
-// #6421) — but where MSIL's fix is bookkeeping-only (the CLR JIT never
-// verifies CIL type-safety at load time, so recording a concrete
-// `MClass(selfTypeName)` as a parameter's internal static type is sound with
-// no bytecode change), the JVM's classfile verifier IS a mandatory load-time
-// gate: a `getfield`/`invokevirtual`/`putfield` against a local whose REAL
-// slot descriptor is `Ljava/lang/Object;` (the signature stays erased to
-// match the interface slot) fails `VerifyError` unless the local is narrowed
-// by a real `checkcast` first (#6426).
-//
-// For each parameter in `params` whose declared type is (or paren-wraps)
-// bare `Self`, this emits ONE entry-prologue `aload <slot>; checkcast
-// <selfTypeName>; astore <local>` (via `emitStore`, which emits `LAstoreAs`
-// for a `JRef` — the SAME instruction the if/match/try result-local and
-// pattern-bind cast sites already use so the StackMapTable frames the slot
-// with its real class rather than `Object`, #3307).  A by-value parameter
-// is stored into a FRESH local the name is rebound to (the builder frames a
-// parameter's own slot from the descriptor); an `inout`-mode param's value
-// already lives in a non-parameter local, and the fresh local it is rebound
-// to inherits that local's reference bookkeeping (`ctx.refParamSlot`/
-// `ctx.refParamElemType`, keyed by slot number).  Either way `ctx.types[p.name]` becomes
-// the concrete `JRef(selfTypeName)` so every later read of the parameter (field access,
-// method-call receiver, byref reassignment) resolves through the existing
-// type-directed lookups instead of ever falling into the erased-`Object`
-// fallback (`02_exprs.l`'s `error[J007]` refusal).  Must run AFTER
-// `setupInstanceParamSlotsAndHolders` has already allocated the parameter's
-// slot (and, for an `out`/`inout` param, already appended its prologue read
-// of the place to `insns` — the cast instructions appended here run
-// immediately after, narrowing the value that read produced).
-//
-// Sound because `checkImplConformance` (D-progress-751/#6417) only accepts a
-// `Self`-typed argument at this parameter position when it resolves to
-// EXACTLY this impl/record's own target type, so the `checkcast` can never
-// throw for a checker-accepted program. The emitted METHOD DESCRIPTOR is
-// untouched — still erased `Ljava/lang/Object;`, still matching the
-// interface slot; only the slot's post-prologue verifier type (and this
-// function's own `ctx.types` bookkeeping) changes, mirroring MSIL's
-// "signature untouched, internal bookkeeping only" property even though the
-// JVM side additionally needs real bytecode. `selfTypeName` is the enclosing
-// impl/record method's own concrete target class (`<pkg>/<Name>`, matching
-// `ctx.caseFields`'/`ctx.ctors`' key format) — always non-empty at all three
-// call sites (`lowerProtectedMethod`, `lowerRecordMethod`, `lowerImplMethod`;
-// #7550 added the first).
-func emitSelfParamChecksJvm(
-  ctx: in FuncCtx, insns: in List[LInsn], params: in List[Param], selfTypeName: in String
-): Unit {
-  var pi = 0
-  while pi < params.count {
-    val p = params[pi]
-    if isSelfTypeExprJvm(p.ty) {
-      match lookupSlot(ctx, p.name) {
-        case Some(slot) -> {
-          val selfTy = JRef(className = selfTypeName)
-          insns.add(LAload(slot = slot))
-          insns.add(LCheckcast(className = selfTypeName))
-          if isHolderMode(p.mode) {
-            // The StackMapTable builder types a slot by its FIRST store (the
-            // prologue's erased `Object` read of the place), so narrowing
-            // that slot in place is invisible at every later branch-target
-            // frame (an overflow-checked `other.n = other.n + self.n` joins
-            // after the check's `if`).  Rebind the name to a fresh slot of the
-            // concrete class and carry the reference bookkeeping to it.
-            val narrowedHolder = allocSlot(ctx, p.name, selfTy)
-            emitStore(insns, narrowedHolder, selfTy)
-            match mapGet(ctx.refParamSlot, slot) {
-              case Some(refSlot) -> {
-                ctx.refParamSlot.add(narrowedHolder, refSlot)
-                match mapGet(ctx.refParamElemType, slot) {
-                  case Some(et) -> ctx.refParamElemType.add(narrowedHolder, et)
-                  case None -> ()
-                }
-              }
-              case None -> ()
-            }
-            ctx.types.remove(p.name)
-            ctx.types.add(p.name, selfTy)
-          } else {
-            // A by-value parameter's own slot is framed from the method
-            // descriptor (`Object`) by the StackMapTable builder, which honours
-            // an `LAstoreAs` only for a non-parameter local — so a store back
-            // into it left every later branch-target frame typing the value
-            // `Object`, and a field read after an `if` failed verification
-            // (#7755's `Self` regression case).  Bind the name to a fresh local
-            // of the concrete class instead, as MSIL's `narrowSelfParamsMsil`
-            // does.
-            val narrowed = allocSlot(ctx, p.name, selfTy)
-            emitStore(insns, narrowed, selfTy)
-          }
-        }
-        case None -> {
-        }
-      }
-    }
-    pi = pi + 1
   }
 }
 
@@ -2247,97 +1440,6 @@ func implParamRefElems(params: in List[Param], pkgName: in String, externTypes: 
     i = i + 1
   }
   acc
-}
-
-func lowerImplMethod(
-  targetClass: in String,
-  fn: in FunctionDecl,
-  pkgName: in String,
-  funcSigs: in Map[String, JvmFuncSig],
-  caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
-  externTypes: in Map[String, String],
-  autoFfi: in AutoFfiCtx,
-  moduleVals: in Map[String, JvmType],
-  configFieldTypes: in Map[String, JvmType],
-  opaqueTypes: in Map[String, Bool],
-  closureAcc: in List[LClosure],
-  usedRuntimeHelpers: in List[String],
-  importsStdString: in Bool,
-  isExternIface: in Bool,
-  // The impl's own type parameters for a generic target (`impl[T] I for
-  // Box[T]`, #7704): they erase to `Object` in the descriptor and in body
-  // annotations (`FuncCtx.typeParams`) exactly as in `lowerRecordMethod`.
-  // Empty for a non-generic target; an interface default method passes its interface's parameters.
-  implTypeParams: in List[String],
-): LFunc {
-  // The method's own type parameters erase too (`withOwnGenericsJvm`).
-  val typeParams = withOwnGenericsJvm(implTypeParams, fn.generics)
-  val body = match fn.body {
-    case Some(b) -> b
-    case None -> panic(
-      "lowerImplMethod: impl method has no body — interface-only declaration reached codegen"
-    )
-  }
-  // extern-resolving: an `impl <ExternInterface> for X` method returning an
-  // extern-typed value (e.g. `Bool` from a JDK interface method, or another
-  // extern type) must match the real JVM descriptor, not the in-package
-  // `<pkg>/<Name>` guess plain `typeExprToJvm` would produce.  For an EXTERN
-  // interface, `implTypeExprToJvm` additionally resolves a `slice[Elem]`
-  // return to the real array type (#5931) — see its doc comment.
-  val retTy = match fn.ret {
-    case Some(te) -> {
-      if isExternIface {
-        implTypeExprToJvm(te, pkgName, externTypes)
-      } else {
-        typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
-      }
-    }
-    case None -> JVoid
-  }
-  val ctxSelf = makeFuncCtxInstance(
-    pkgName,
-    targetClass,
-    funcSigs,
-    caseFields,
-    ctors,
-    externTypes,
-    autoFfi,
-    retTy,
-    moduleVals,
-    configFieldTypes,
-    opaqueTypes,
-    closureAcc,
-    usedRuntimeHelpers,
-    importsStdString,
-    typeParams
-  )
-  ctxSelf.bareSelfFields = bareSelfFieldsJvm(fn.annotations)
-  val insns: List[LInsn] = newList()
-  // An explicit `self: in <Target>` receiver (D037) must not become a real
-  // JVM parameter: slot 0 is already `this` (the body's `self` lowers via
-  // `ESelf` → aload_0), and the registration side
-  // (`registerInstanceSigErased`) strips it — an unstripped emission here
-  // disagreed with every registered descriptor (#5607).
-  val implRealParams = stripLeadingSelfParam(fn.params)
-  val paramTypes = if isExternIface {
-    implParamTypesToJvm(implRealParams, pkgName, externTypes)
-  } else {
-    holderAwareParamTypes(implRealParams, pkgName, true, typeParams, externTypes)
-  }
-  setupInstanceParamSlotsAndHolders(ctxSelf, insns, implRealParams, pkgName, typeParams, externTypes)
-  // #6426: a non-receiver `Self`-typed parameter (`other: in Self`) is
-  // guaranteed by the type checker (D-progress-751/#6417) to be exactly
-  // `targetClass` — narrow it with a real `checkcast` so field/method access
-  // through it resolves instead of hitting the erased-`Object` fallback
-  // (`error[J007]`).
-  emitSelfParamChecksJvm(ctxSelf, insns, implRealParams, targetClass)
-  // #7690: see `runClosureCapturePrePassJvm` — `makeFuncCtxInstance` never
-  // populates `hoistedVarNames`, so a closure here that mutates a captured
-  // `var` must have this pre-pass run explicitly before body lowering.
-  runClosureCapturePrePassJvm(ctxSelf, Some(value = body))
-  lowerInstanceMethodBody(ctxSelf, insns, body, retTy)
-  LFunc(flags = 0x0001, name = fn.name, params = paramTypes, ret = retTy, insns = insns, maxStack = 0, maxLocals = 0)
 }
 
 // The load opcode for a parameter of JVM type `t` read from local `slot`.
@@ -2478,7 +1580,23 @@ func externIfaceSlotJvm(autoFfi: in AutoFfiCtx, javaFqn: in String, target: in L
       for pd in parseDescriptorParams(m.descriptor) {
         params.add(descStrToJvmType(pd))
       }
-      Some(value = ExternSlotJvm(params = params, ret = descStrToJvmType(returnDescFromMethodDesc(m.descriptor))))
+      val slotRet = descStrToJvmType(returnDescFromMethodDesc(m.descriptor))
+      var hasShortArray = isShortArrayJvm(slotRet)
+      for sp in params {
+        if isShortArrayJvm(sp) {
+          hasShortArray = true
+        }
+      }
+      if hasShortArray {
+        // Lyric has no `Short` element, so the member cannot read or build the host's `short[]`; the bridge to the slot would cast an `int[]`
+        // to a `short[]` and fail at run time (D1436).
+        panic(
+          "error[J015]: `impl " + javaFqn + "` method '" + target.name + "' takes or returns a `short[]` (slot descriptor " +
+            m.descriptor +
+            "), which Lyric has no element type for; declare the interface's own types and convert in an ordinary function"
+        )
+      }
+      Some(value = ExternSlotJvm(params = params, ret = slotRet))
     }
   }
 }
@@ -2548,6 +1666,87 @@ func implBridgeFromSlotJvm(
   )
 }
 
+/// The type and the value a per-value class names (`Ring__V3`: `Ring` over 3); the value is -1 for any other name and for a class over
+/// more than one value, which the AST lowering keeps.
+record PerValueClass {
+  base: String
+  value: Int
+}
+
+func perValueClass(owner: in String): PerValueClass {
+  val none = PerValueClass(base = owner, value = -1)
+  match owner.indexOf("__V") {
+    case None -> none
+    case Some(cut) -> {
+      val digits = owner.substring(cut + 3, owner.length - cut - 3)
+      if cut == 0 or digits.length == 0 or contains(digits, "__V") {
+        return none
+      }
+      var i = 0
+      var n = 0
+      while i < digits.length {
+        val ch = digits[i]
+        if ch < '0' or ch > '9' {
+          return none
+        }
+        n = n * 10 + (ch.toInt() - '0'.toInt())
+        i = i + 1
+      }
+      PerValueClass(base = owner.substring(0, cut), value = n)
+    }
+  }
+}
+
+/// The member `name` of the protected type `owner` lowered from the typed IR, tried before the AST lowering (docs/70 phase 4b part 21,
+/// D1125): the descriptor is the AST lowering's, derived without the body (`lowerProtectedMethod`'s own derivation), and the member
+/// holds the instance monitor (`ACC_SYNCHRONIZED`, #7363) as the AST path's does.  None when the AST lowering is to run.
+func tirFirstProtectedMember(
+  tir: in List[TirLower.TirUnitInput],
+  env: in TirLower.TirLowerEnv,
+  owner: in String,
+  name: in String,
+  params: in List[Param],
+  retOpt: in Option[TypeExpr],
+  pkgName: in String,
+  typeParams: in List[String],
+  externTypes: in Map[String, String],
+): Option[LFunc] {
+  // A protected type over a value is a class per value (`Ring__V3`), whose members the AST lowering emits; the typed IR has the one generic
+  // member (`Ring.push`), which the calls of a class per value are linked to (`TirLower`, D1262).
+  if tir.count == 0 {
+    return None
+  }
+  val perValue = perValueClass(owner)
+  if perValue.value < 0 and contains(owner, "__V") {
+    return None
+  }
+  val retTy = match retOpt {
+    case Some(te) -> typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
+    case None -> JVoid
+  }
+  val realParams = stripLeadingSelfParam(params)
+  val paramTypes = holderAwareParamTypes(realParams, pkgName, true, typeParams, externTypes)
+  val lowered = if perValue.value >= 0 {
+    TirLower.tirTryProtectedMemberAt(tir[0], env, perValue.base, name, paramTypes, retTy, perValue.value)
+  } else {
+    TirLower.tirTryProtectedMember(tir[0], env, owner, name, paramTypes, retTy)
+  }
+  match lowered {
+    case Some(f) -> Some(
+      value = LFunc(
+        flags = 0x0021,
+        name = f.name,
+        params = f.params,
+        ret = f.ret,
+        insns = f.insns,
+        maxStack = f.maxStack,
+        maxLocals = f.maxLocals
+      )
+    )
+    case None -> None
+  }
+}
+
 // Build a protected-type class as a record-shaped `LPRecord`: data fields plus
 // the entry / helper methods as instance methods.  This mirrors the MSIL
 // backend (`lowerProtectedMsil`), which also emits protected types as records.
@@ -2571,6 +1770,8 @@ func buildProtected(
   usedRuntimeHelpers: in List[String],
   importsStdString: in Bool,
   implementsIfaces: in List[String],
+  tir: in List[TirLower.TirUnitInput],
+  tirEnv: in TirLower.TirLowerEnv,
 ): LPackageItem {
   val className = pkgName + "/" + decl.name
   val typeParams = genericParamNames(decl.generics)
@@ -2625,58 +1826,18 @@ func buildProtected(
         // instance monitor for its whole body (reentrant, released on an
         // exception), the JVM counterpart of MSIL's Monitor.Enter/Exit
         // wrapper.  Without it concurrent entries lost updates (#7363).
-        methods.add(
-          lowerProtectedMethod(
-            className,
-            0x0021,
-            ed.name,
-            ed.params,
-            ed.ret,
-            ed.body,
-            ed.annotations,
-            pkgName,
-            funcSigs,
-            caseFields,
-            ctors,
-            externTypes,
-            autoFfi,
-            moduleVals,
-            configFieldTypes,
-            opaqueTypes,
-            closureAcc,
-            usedRuntimeHelpers,
-            importsStdString,
-            typeParams
-          )
-        )
+        match tirFirstProtectedMember(tir, tirEnv, decl.name, ed.name, ed.params, ed.ret, pkgName, typeParams, externTypes) {
+          case Some(f) -> methods.add(f)
+          case None -> noteNoTirLowering(tir, decl.name, ed.name)
+        }
       }
       case PMFunc(fn) -> {
         match fn.body {
           case Some(b) -> {
-            methods.add(
-              lowerProtectedMethod(
-                className,
-                0x0021,
-                fn.name,
-                fn.params,
-                fn.ret,
-                b,
-                fn.annotations,
-                pkgName,
-                funcSigs,
-                caseFields,
-                ctors,
-                externTypes,
-                autoFfi,
-                moduleVals,
-                configFieldTypes,
-                opaqueTypes,
-                closureAcc,
-                usedRuntimeHelpers,
-                importsStdString,
-                typeParams
-              )
-            )
+            match tirFirstProtectedMember(tir, tirEnv, decl.name, fn.name, fn.params, fn.ret, pkgName, typeParams, externTypes) {
+              case Some(f) -> methods.add(f)
+              case None -> noteNoTirLowering(tir, decl.name, fn.name)
+            }
           }
           case None -> ()
         }
@@ -2699,352 +1860,49 @@ union WireTopoResult {
   case WTRCycle(path: List[String])
 }
 
-// Extract the set of wire member names that an expression directly references.
-func wireExprDepsJvm(e: in Expr, knownNames: in Map[String, Bool], acc: in List[String]): Unit {
-  match e.kind {
-    case EPath(path) -> {
-      if path.segments.count == 1 {
-        val name = path.segments[0]
-        if knownNames.containsKey(name) {
-          acc.add(name)
-        }
-      }
+// The wire `decl` as `LWire` from its typed-IR initialisers (`tirWireInits`, which has already agreed the field types with the AST's).
+func wireFromTir(
+  decl: in WireDecl, className: in String, tw: in TirLower.TirWireInits, unit: in TirLower.TirUnitInput
+): LWire {
+  val exposes: List[String] = newList()
+  for m in decl.members {
+    match m {
+      case WMExpose(n, _) -> exposes.add(n)
+      case _ -> ()
     }
-    case ECall(fn, args) -> {
-      // A call head that names a List-typed wire member (knownNames value
-      // false) is really the element TYPE's constructor — the common
-      // `contributes[Route] home = Route(path = "/")` shape, where the
-      // synthesised collection shares the type's name.  Counting it as a
-      // dependency manufactures a false entry→collection→entry cycle
-      // (spurious W0001).  Mirrors wireExprDepsMsil.
-      val skipFn = match fn.kind {
-        case EPath(p) -> {
-          if p.segments.count == 1 {
-            match mapGet(knownNames, p.segments[0]) {
-              case Some(callable) -> not callable
-              case None -> false
-            }
-          } else {
-            false
-          }
-        }
-        case _ -> false
-      }
-      if not skipFn {
-        wireExprDepsJvm(fn, knownNames, acc)
-      }
-      var ai = 0
-      while ai < args.count {
-        match args[ai] {
-          case CAPositional(expr) -> wireExprDepsJvm(expr, knownNames, acc)
-          case CANamed(_, value, _) -> wireExprDepsJvm(value, knownNames, acc)
-        }
-        ai = ai + 1
-      }
-    }
-    case EMember(receiver, _) -> wireExprDepsJvm(receiver, knownNames, acc)
-    case EList(exprs) -> {
-      var li = 0
-      while li < exprs.count {
-        wireExprDepsJvm(exprs[li], knownNames, acc)
-        li = li + 1
-      }
-    }
-    case ETuple(exprs) -> {
-      var ti = 0
-      while ti < exprs.count {
-        wireExprDepsJvm(exprs[ti], knownNames, acc)
-        ti = ti + 1
-      }
-    }
-    case EBlock(block) -> wireBlockDepsJvm(block, knownNames, acc)
-    case EIf(cond, thenBranch, elseBranch, _) -> {
-      wireExprDepsJvm(cond, knownNames, acc)
-      wireExprOrBlockDepsJvm(thenBranch, knownNames, acc)
-      match elseBranch {
-        case Some(eb) -> wireExprOrBlockDepsJvm(eb, knownNames, acc)
-        case None -> ()
-      }
-    }
-    case EParen(inner) -> wireExprDepsJvm(inner, knownNames, acc)
-    case EBinop(_, lhs, rhs) -> {
-      wireExprDepsJvm(lhs, knownNames, acc)
-      wireExprDepsJvm(rhs, knownNames, acc)
-    }
-    case EPrefix(_, operand) -> wireExprDepsJvm(operand, knownNames, acc)
-    case _ -> ()
   }
+  val providedParams: List[LWireParam] = newList()
+  for p in tw.provided {
+    providedParams.add(LWireParam(name = p.name, valType = p.valTy))
+  }
+  val bindings: List[LWireBinding] = newList()
+  for b in tw.bindings {
+    bindings.add(
+      LWireBinding(name = b.name, valType = b.valTy, insns = newList(), tempSlots = 0, lowered = Some(value = b.fn))
+    )
+  }
+  unit.census.wiresLowered.add(decl.name)
+  LWire(className = className, providedParams = providedParams, bindings = bindings, exposes = exposes)
 }
 
-func wireExprOrBlockDepsJvm(eob: in ExprOrBlock, knownNames: in Map[String, Bool], acc: in List[String]): Unit {
-  match eob {
-    case EOBExpr(expr) -> wireExprDepsJvm(expr, knownNames, acc)
-    case EOBBlock(block) -> wireBlockDepsJvm(block, knownNames, acc)
-  }
-}
-
-func wireBlockDepsJvm(block: in Block, knownNames: in Map[String, Bool], acc: in List[String]): Unit {
-  var si = 0
-  while si < block.statements.count {
-    wireStmtDepsJvm(block.statements[si], knownNames, acc)
-    si = si + 1
-  }
-}
-
-func wireStmtDepsJvm(s: in Statement, knownNames: in Map[String, Bool], acc: in List[String]): Unit {
-  match s.kind {
-    case SExpr(expr) -> wireExprDepsJvm(expr, knownNames, acc)
-    case SLocal(binding) -> {
-      match binding {
-        case LBVal(_, _, init) -> wireExprDepsJvm(init, knownNames, acc)
-        case LBLet(_, _, init) -> wireExprDepsJvm(init, knownNames, acc)
-        case LBVar(_, _, initOpt) -> match initOpt {
-          case Some(init) -> wireExprDepsJvm(init, knownNames, acc)
-          case None -> ()
-        }
+// The JVM type of each member of `decl` the AST gives a declared type, by the member's name (a `bind` by its interface's simple name): the
+// types the registered accessor signatures and the call sites use, which the typed IR's field types must agree with (`tirWireInits`).  A member
+// the AST gives no declared type (an unannotated `val`) has no entry: its field is private to the wire class and nothing outside it reads it.
+func wireAstTypes(decl: in WireDecl, pkgName: in String): Map[String, JvmType] {
+  val astTys: Map[String, JvmType] = newMap()
+  for m in decl.members {
+    match m {
+      case WMProvided(n, te, _) -> astTys.add(n, typeExprToJvm(te, pkgName))
+      case WMSingleton(n, te, _, _) -> astTys.add(n, typeExprToJvm(te, pkgName))
+      case WMLocal(n, Some(te), _, _) -> astTys.add(n, typeExprToJvm(te, pkgName))
+      case WMBind(iface, _, _) -> {
+        val bindName = match iface.kind { case TRef(path) -> lastSegment(path); case _ -> "__bind" }
+        astTys.add(bindName, typeExprToJvm(iface, pkgName))
       }
+      case _ -> ()
     }
-    case SAssign(target, _, value) -> {
-      wireExprDepsJvm(target, knownNames, acc)
-      wireExprDepsJvm(value, knownNames, acc)
-    }
-    case SReturn(valOpt) -> match valOpt { case Some(e) -> wireExprDepsJvm(e, knownNames, acc); case None -> () }
-    case _ -> ()
   }
-}
-
-// Extract the init expression from a WireMember (None for members with no init).
-func wireMemberInitJvm(m: in WireMember): Option[Expr] {
-  match m {
-    case WMSingleton(_, _, init, _) -> Some(value = init)
-    case WMLocal(_, _, init, _) -> Some(value = init)
-    case WMScoped(_, _, _, init, _) -> Some(value = init)
-    case WMBind(_, provider, _) -> Some(value = provider)
-    case WMProvided(_, _, _) -> None
-    case WMExpose(_, _) -> None
-    // docs/58 (D121) members are rewritten away by Lyric.WireExpand before
-    // codegen; they carry no init at this stage.
-    case _ -> None
-  }
-}
-
-// True when the member's declared type is List[…] — i.e. it can hold a
-// synthesised contributes collection and can never be a call head.
-// Mirrors wireMemberIsListTypedMsil.
-func wireMemberIsListTypedJvm(m: in WireMember): Bool {
-  val tyOpt: Option[TypeExpr] = match m {
-    case WMSingleton(_, ty, _, _) -> Some(value = ty)
-    case WMLocal(_, ty, _, _) -> ty
-    case WMScoped(_, _, ty, _, _) -> Some(value = ty)
-    case _ -> None
-  }
-  match tyOpt {
-    case Some(t) -> match t.kind { case TGenericApp(head, _) -> lastSegment(head) == "List"; case _ -> false }
-    case None -> false
-  }
-}
-
-// Name of a WireMember, or "" for unnamed members.
-func wireMemberNameJvm(m: in WireMember): String {
-  match m {
-    case WMSingleton(name, _, _, _) -> name
-    case WMLocal(name, _, _, _) -> name
-    case WMScoped(_, name, _, _, _) -> name
-    case WMBind(iface, _, _) -> match iface.kind { case TRef(path) -> lastSegment(path); case _ -> "__bind" }
-    case WMProvided(name, _, _) -> name
-    case WMExpose(name, _) -> name
-    case WMContributes(_, name, _, _, _, _, _) -> name
-    case _ -> ""
-  }
-}
-
-// Topologically sort wire members using Kahn's BFS algorithm.  Returns
-// WTRSorted with members in dependency order, or WTRCycle when a cycle exists.
-// WMExpose members share names with the WMSingleton/WMLocal they expose and
-// have no init expression, so they are excluded from the graph and appended
-// after sorting to avoid duplicate-key crashes and false cycle detection.
-func wireTopoSortJvm(members: in List[WireMember]): WireTopoResult {
-  val sortable: List[WireMember] = newList()
-  val exposeMembers: List[WireMember] = newList()
-  var sep = 0
-  while sep < members.count {
-    match members[sep] {
-      case WMExpose(_, _) -> exposeMembers.add(members[sep])
-      case _ -> sortable.add(members[sep])
-    }
-    sep = sep + 1
-  }
-
-  // knownNames value is false for List-typed members (synthesised
-  // contributes collections): wireExprDepsJvm uses it to skip call-head
-  // "references" to them (the element type's constructor).
-  val nameToIdx: Map[String, Int] = newMap()
-  val knownNames: Map[String, Bool] = newMap()
-  var i = 0
-  while i < sortable.count {
-    val n = wireMemberNameJvm(sortable[i])
-    if n.length > 0 and not nameToIdx.containsKey(n) {
-      nameToIdx.add(n, i)
-      knownNames.add(n, not wireMemberIsListTypedJvm(sortable[i]))
-    }
-    i = i + 1
-  }
-
-  val depsOf: Map[String, List[String]] = newMap()
-  var j = 0
-  while j < sortable.count {
-    val n = wireMemberNameJvm(sortable[j])
-    val initDeps: List[String] = newList()
-    match wireMemberInitJvm(sortable[j]) {
-      case Some(e) -> {
-        val raw: List[String] = newList()
-        wireExprDepsJvm(e, knownNames, raw)
-        var di = 0
-        while di < raw.count {
-          if raw[di] != n {
-            initDeps.add(raw[di])
-          }
-          di = di + 1
-        }
-      }
-      case None -> ()
-    }
-    if not depsOf.containsKey(n) {
-      depsOf.add(n, initDeps)
-    }
-    j = j + 1
-  }
-
-  val inDegree: Map[String, Int] = newMap()
-  var k = 0
-  while k < sortable.count {
-    val n = wireMemberNameJvm(sortable[k])
-    if not inDegree.containsKey(n) {
-      inDegree.add(n, 0)
-    }
-    k = k + 1
-  }
-  var m2 = 0
-  while m2 < sortable.count {
-    match wireMemberInitJvm(sortable[m2]) {
-      case None -> ()
-      case Some(_) -> {
-        val n = wireMemberNameJvm(sortable[m2])
-        match mapGet(depsOf, n) {
-          case Some(dList) -> {
-            val seen: Map[String, Bool] = newMap()
-            var di = 0
-            while di < dList.count {
-              val dep = dList[di]
-              if not seen.containsKey(dep) {
-                seen.add(dep, true)
-                match mapGet(inDegree, n) {
-                  case Some(cur) -> {
-                    inDegree.remove(n)
-                    inDegree.add(n, cur + 1)
-                  }
-                  case None -> inDegree.add(n, 1)
-                }
-              }
-              di = di + 1
-            }
-          }
-          case None -> ()
-        }
-      }
-    }
-    m2 = m2 + 1
-  }
-
-  val queue: List[String] = newList()
-  var qi = 0
-  while qi < sortable.count {
-    val n = wireMemberNameJvm(sortable[qi])
-    match mapGet(inDegree, n) {
-      case Some(deg) -> {
-        if deg == 0 {
-          queue.add(n)
-        }
-      }
-      case None -> queue.add(n)
-    }
-    qi = qi + 1
-  }
-
-  val sortedNames: List[String] = newList()
-  var head = 0
-  while head < queue.count {
-    val current = queue[head]
-    sortedNames.add(current)
-    var ri = 0
-    while ri < sortable.count {
-      val rn = wireMemberNameJvm(sortable[ri])
-      match mapGet(depsOf, rn) {
-        case Some(dList) -> {
-          var found = false
-          var dj = 0
-          while dj < dList.count {
-            if dList[dj] == current {
-              found = true
-            }
-            dj = dj + 1
-          }
-          if found {
-            match mapGet(inDegree, rn) {
-              case Some(deg) -> {
-                val newDeg = deg - 1
-                inDegree.remove(rn)
-                inDegree.add(rn, newDeg)
-                if newDeg == 0 {
-                  queue.add(rn)
-                }
-              }
-              case None -> ()
-            }
-          }
-        }
-        case None -> ()
-      }
-      ri = ri + 1
-    }
-    head = head + 1
-  }
-
-  if sortedNames.count < sortable.count {
-    val sortedSet: Map[String, Bool] = newMap()
-    var si = 0
-    while si < sortedNames.count {
-      sortedSet.add(sortedNames[si], true)
-      si = si + 1
-    }
-    val cyclePath: List[String] = newList()
-    var ci = 0
-    while ci < sortable.count {
-      val cn = wireMemberNameJvm(sortable[ci])
-      if not sortedSet.containsKey(cn) {
-        cyclePath.add(cn)
-      }
-      ci = ci + 1
-    }
-    return WTRCycle(path = cyclePath)
-  }
-
-  val sorted: List[WireMember] = newList()
-  var sni = 0
-  while sni < sortedNames.count {
-    val sn = sortedNames[sni]
-    match mapGet(nameToIdx, sn) {
-      case Some(idx) -> sorted.add(sortable[idx])
-      case None -> ()
-    }
-    sni = sni + 1
-  }
-  var ei = 0
-  while ei < exposeMembers.count {
-    sorted.add(exposeMembers[ei])
-    ei = ei + 1
-  }
-  WTRSorted(members = sorted)
+  astTys
 }
 
 // Build a wire-block DI factory class.  Each `singleton` / `local` binding's
@@ -3070,228 +1928,19 @@ func buildWire(
   closureAcc: in List[LClosure],
   usedRuntimeHelpers: in List[String],
   importsStdString: in Bool,
+  tir: in List[TirLower.TirUnitInput],
+  tirEnv: in TirLower.TirLowerEnv,
 ): LWire {
   val className = pkgName + "/" + decl.name
-  val bindings: List[LWireBinding] = newList()
-  val exposes: List[String] = newList()
-  val providedParams: List[LWireParam] = newList()
-  // Track binding name → static-field type so a later binding referencing an
-  // earlier one resolves to `getstatic <wire>.<name>`.
-  val bindingTypes: Map[String, JvmType] = newMap()
-
-  // Topologically sort members so init-expression dependencies always refer to
-  // fields that have already been stored (mirrors `wireTopoSortMsil` in the MSIL
-  // backend).  A cycle produces W0001.
-  val sortedMembers: List[WireMember] = match wireTopoSortJvm(decl.members) {
-    case WTRSorted(sm) -> sm
-    case WTRCycle(path) -> {
-      val cycleStr = if path.count > 0 { path[0] } else { "<unknown>" }
-      panic("W0001: wire '" + decl.name + "' has a dependency cycle involving: " + cycleStr)
-    }
+  if tir.count == 0 {
+    panic("internal error: wire '" + decl.name + "' reached the JVM backend with no typed IR")
   }
-
-  // Pre-pass: collect @provided members so their types are in bindingTypes before
-  // the main loop processes bindings that may reference them.
-  // Iterate `decl.members` (declaration order), not the topo-sorted list: the
-  // bootstrap-descriptor registration elsewhere scans declaration order, so
-  // both passes share one source of truth for the param order (#5287).
-  var ppi = 0
-  while ppi < decl.members.count {
-    match decl.members[ppi] {
-      case WMProvided(pname, pty, _) -> {
-        val bty = typeExprToJvm(pty, pkgName)
-        providedParams.add(LWireParam(name = pname, valType = bty))
-        // Register in bindingTypes so later init expressions that reference `pname`
-        // resolve to `getstatic <wire>.<pname>` (the field that bootstrap() stores to).
-        if not bindingTypes.containsKey(pname) {
-          bindingTypes.add(pname, bty)
-        }
-      }
-      case _ -> ()
-    }
-    ppi = ppi + 1
-  }
-
-  var mi = 0
-  while mi < sortedMembers.count {
-    match sortedMembers[mi] {
-      case WMProvided(_, _, _) -> {
-        // Already captured into providedParams in the pre-pass.  No binding insns
-        // needed — lowerWire stores the bootstrap param to the field directly.
-      }
-      case WMSingleton(name, ty, init, _) -> {
-        val bty = typeExprToJvm(ty, pkgName)
-        val initInsns: List[LInsn] = newList()
-        val tempSlots = lowerWireBindingInit(
-          className,
-          bindingTypes,
-          pkgName,
-          funcSigs,
-          caseFields,
-          ctors,
-          externTypes,
-          autoFfi,
-          moduleVals,
-          configFieldTypes,
-          opaqueTypes,
-          closureAcc,
-          usedRuntimeHelpers,
-          importsStdString,
-          initInsns,
-          init,
-          bty
-        )
-        bindings.add(LWireBinding(name = name, valType = bty, insns = initInsns, tempSlots = tempSlots))
-        if not bindingTypes.containsKey(name) {
-          bindingTypes.add(name, bty)
-        }
-      }
-      case WMLocal(name, tyOpt, init, _) -> {
-        val bty = match tyOpt { case Some(t) -> typeExprToJvm(t, pkgName); case None -> JRef(className = "java/lang/Object") }
-        val initInsns: List[LInsn] = newList()
-        val tempSlots = lowerWireBindingInit(
-          className,
-          bindingTypes,
-          pkgName,
-          funcSigs,
-          caseFields,
-          ctors,
-          externTypes,
-          autoFfi,
-          moduleVals,
-          configFieldTypes,
-          opaqueTypes,
-          closureAcc,
-          usedRuntimeHelpers,
-          importsStdString,
-          initInsns,
-          init,
-          bty
-        )
-        bindings.add(LWireBinding(name = name, valType = bty, insns = initInsns, tempSlots = tempSlots))
-        if not bindingTypes.containsKey(name) {
-          bindingTypes.add(name, bty)
-        }
-      }
-      case WMBind(iface, provider, _) -> {
-        // WMBind registers the provider expression as the resolution of the interface.
-        // The binding is stored under the interface's simple name as a static field.
-        val ifaceName = match iface.kind { case TRef(path) -> lastSegment(path); case _ -> "__bind" }
-        val bty = typeExprToJvm(iface, pkgName)
-        val initInsns: List[LInsn] = newList()
-        val tempSlots = lowerWireBindingInit(
-          className,
-          bindingTypes,
-          pkgName,
-          funcSigs,
-          caseFields,
-          ctors,
-          externTypes,
-          autoFfi,
-          moduleVals,
-          configFieldTypes,
-          opaqueTypes,
-          closureAcc,
-          usedRuntimeHelpers,
-          importsStdString,
-          initInsns,
-          provider,
-          bty
-        )
-        bindings.add(LWireBinding(name = ifaceName, valType = bty, insns = initInsns, tempSlots = tempSlots))
-        if not bindingTypes.containsKey(ifaceName) {
-          bindingTypes.add(ifaceName, bty)
-        }
-      }
-      case WMExpose(name, _) -> exposes.add(name)
-      case WMScoped(_, _, _, _, _) -> {
-        // ThreadLocal-backed scoping deferred to #2972; not lowered until then.
-      }
-      case _ -> {
-        // WMContributes / WMInclude / WMOverridable / WMConfigInst (docs/58,
-        // D121) are rewritten into plain members by Lyric.WireExpand before
-        // codegen.  Seeing one here means the expander did not run.
-        panic(
-          "Jvm.Codegen: wire '" + decl.name + "' still contains a docs/58 template member at codegen time; " +
-            "Lyric.WireExpand.expandFile must run before lowering."
-        )
-      }
-    }
-    mi = mi + 1
-  }
-  LWire(className = className, providedParams = providedParams, bindings = bindings, exposes = exposes)
-}
-
-// Lower a wire-binding initialiser so it pushes the constructed value (no return
-// instruction).  Binding cross-references resolve to `getstatic` on the wire
-// class via `bindingTypes`; everything else lowers through the normal expression
-// path.
-func lowerWireBindingInit(
-  className: in String,
-  bindingTypes: in Map[String, JvmType],
-  pkgName: in String,
-  funcSigs: in Map[String, JvmFuncSig],
-  caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
-  externTypes: in Map[String, String],
-  autoFfi: in AutoFfiCtx,
-  moduleVals: in Map[String, JvmType],
-  configFieldTypes: in Map[String, JvmType],
-  opaqueTypes: in Map[String, Bool],
-  closureAcc: in List[LClosure],
-  usedRuntimeHelpers: in List[String],
-  importsStdString: in Bool,
-  insns: in List[LInsn],
-  init: in Expr,
-  expectedTy: in JvmType,
-): Int {
-  // A bare reference to an already-declared binding resolves to a `getstatic`
-  // on the wire class; everything else lowers through the normal expression
-  // path.
-  var refName = ""
-  match init.kind {
-    case EPath(path) -> {
-      refName = lastSegment(path)
-    }
-    case _ -> ()
-  }
-  if refName != "" and bindingTypes.containsKey(refName) {
-    val fty = match mapGet(bindingTypes, refName) { case Some(t) -> t; case None -> JRef(className = "java/lang/Object") }
-    insns.add(LGetstatic(owner = className, name = refName, t = fty))
-    0
-  } else {
-    // A lambda in a wire-binding initialiser registers its synthesised closure
-    // inner class into the package-shared accumulator (#2864), so it emits
-    // `<pkg>$Lambda$<n>` into the package output and works end-to-end.
-    // #6393: a wire-binding init has no reachable file-scoped alias table at
-    // this call site — out of scope for now (see `FuncCtx.aliasTargets`).
-    val noAliasTargets: Map[String, TypeExpr] = newMap()
-    val ctx0 = makeFuncCtx(
-      pkgName,
-      className,
-      funcSigs,
-      caseFields,
-      ctors,
-      externTypes,
-      autoFfi,
-      expectedTy,
-      moduleVals,
-      configFieldTypes,
-      opaqueTypes,
-      closureAcc,
-      usedRuntimeHelpers,
-      importsStdString,
-      noAliasTargets
-    )
-    // #5013: an earlier binding referenced from a *nested* expression position
-    // (e.g. `contents = widget` as a named constructor argument, not the bare
-    // top-level init handled above) must also resolve to `getstatic` on the
-    // wire class — otherwise it falls through to the module-val / null
-    // fallback in `lowerExpr`'s `EPath` handling.
-    val ctx = withWireBinding(ctx0, className, bindingTypes)
-    val ty = lowerExpr(ctx, insns, init)
-    coerceArgTo(insns, ty, expectedTy)
-    ctx.slotTicker.count
+  // The typed IR's initialisers (D1444) are the only ones.  `tirWireInits` counts a wire it does not lower in the unit's census
+  // (`wireFallbacks`, with the reason), so the build ends in `J0010` naming it, as for a function (D1125, D1438); the placeholder returned
+  // for it is never written.
+  match TirLower.tirWireInits(tir[0], tirEnv, decl.name, wireAstTypes(decl, pkgName)) {
+    case Some(tw) -> wireFromTir(decl, className, tw, tir[0])
+    case None -> LWire(className = className, providedParams = newList(), bindings = newList(), exposes = newList())
   }
 }
 
@@ -3569,109 +2218,6 @@ func generatorElemJvmType(decl: in FunctionDecl, pkgName: in String): JvmType {
     case Some(te) -> typeExprToJvm(te, pkgName)
     case None -> JRef(className = "java/lang/Object")
   }
-}
-
-func lowerGeneratorBody(
-  decl: in FunctionDecl,
-  pkgName: in String,
-  genClass: in String,
-  funcSigs: in Map[String, JvmFuncSig],
-  caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
-  externTypes: in Map[String, String],
-  autoFfi: in AutoFfiCtx,
-  moduleVals: in Map[String, JvmType],
-  configFieldTypes: in Map[String, JvmType],
-  opaqueTypes: in Map[String, Bool],
-  closureAcc: in List[LClosure],
-  usedRuntimeHelpers: in List[String],
-  importsStdString: in Bool,
-): List[LInsn] {
-  val insns: List[LInsn] = newList()
-  // #2856: thread the real `moduleVals` / `opaqueTypes` maps into the generator
-  // ctx so a generator body that reads a module-`val` (bare `getstatic`) or an
-  // opaque-type field resolves it, instead of silently lowering to `null`.
-  val ctx = makeFuncCtxForGenerator(
-    pkgName,
-    genClass,
-    generatorElemJvmType(decl, pkgName),
-    funcSigs,
-    caseFields,
-    ctors,
-    externTypes,
-    autoFfi,
-    moduleVals,
-    configFieldTypes,
-    opaqueTypes,
-    closureAcc,
-    usedRuntimeHelpers,
-    importsStdString
-  )
-  // #7715: see `runClosureCapturePrePassJvm` — `makeFuncCtxForGenerator`
-  // starts `hoistedVarNames` empty, so a generator-body `var` that a nested
-  // closure mutated got a plain slot and the closure wrote a by-value copy.
-  // The body runs on its own producer thread (parked, not unwound, at each
-  // `yield`), so the cell's local slot stays live across every `yield` with
-  // no extra handling.
-  runClosureCapturePrePassJvm(ctx, decl.body)
-
-  // `out`/`inout` parameters on an async generator are not supported on the
-  // JVM target (the place reference would be captured into a generator field
-  // and written after the call that passed it has returned) — reject rather
-  // than silently pass by value (#1763).
-  var gpi = 0
-  while gpi < decl.params.count {
-    if isHolderMode(decl.params[gpi].mode) {
-      panic(
-        "Jvm.Codegen: `out`/`inout` parameter '" + decl.params[gpi].name + "' on async generator " + genClass +
-          " is not supported on the JVM target (#1763); use a return value instead."
-      )
-    }
-    gpi = gpi + 1
-  }
-  // Preamble: load each param from this.<field> into a local slot.
-  // Extern/import-resolving (#5610): must match the LGenParam field descriptor
-  // and the factory ctor, which resolve the same way.
-  var pi = 0
-  while pi < decl.params.count {
-    val p = decl.params[pi]
-    val paramTy = typeExprToJvmExtern(p.ty, pkgName, externTypes)
-    val slot = allocSlot(ctx, p.name, paramTy)
-    // load this (slot 0), then getfield, then store into slot
-    insns.add(LAload(slot = 0))
-    insns.add(LGetfield(owner = genClass, name = p.name, t = paramTy))
-    emitStore(insns, slot, paramTy)
-    pi = pi + 1
-  }
-  // Record each parameter's declared element / generic-instantiation /
-  // unsigned-ness metadata exactly as `lowerFuncScoped` does for an ordinary
-  // function (#7718).  Without it a `for x in items` over a `List[Int]`
-  // parameter bound `x` as erased `Object` — the loop's
-  // `indexedElemTypeOverride` narrowing had nothing to resolve against.
-  val genElemTps = genericParamNames(decl.generics)
-  var rdi = 0
-  while rdi < decl.params.count {
-    recordDeclaredElemType(ctx, decl.params[rdi].name, decl.params[rdi].ty, genElemTps)
-    recordParamGenericArgs(ctx, decl.params[rdi].name, decl.params[rdi].ty, genElemTps)
-    rdi = rdi + 1
-  }
-
-  // Lower the body.
-  match decl.body {
-    case Some(body) -> {
-      match body {
-        case FBBlock(block) -> lowerBlock(ctx, insns, block)
-        case FBExpr(e) -> {
-          lowerExpr(ctx, insns, e);
-          ()
-        }
-      }
-    }
-    case None -> {
-    }
-  }
-
-  insns
 }
 
 // Synthesise the static factory LFunc that constructs a generator instance.
@@ -4346,18 +2892,28 @@ func makeGeneratorFactory(
   pkgName: in String,
   externTypes: in Map[String, String],
 ): LFunc {
-  val insns: List[LInsn] = newList()
-  insns.add(LNew(className = genClass))
-  insns.add(LDup)
-
   val ctorParams: List[JvmType] = newList()
-  var slot = 0
   var pi = 0
   while pi < decl.params.count {
     // Extern/import-resolving (#5610): the generator ctor descriptor derives
     // from LGenParam, which resolves the same way — keep them in lockstep.
-    val pty = typeExprToJvmExtern(decl.params[pi].ty, pkgName, externTypes)
-    ctorParams.add(pty)
+    ctorParams.add(typeExprToJvmExtern(decl.params[pi].ty, pkgName, externTypes))
+    pi = pi + 1
+  }
+  makeGeneratorFactoryOf(decl.name, genClass, ctorParams)
+}
+
+/// The static factory `name` of the generator class `genClass`, whose constructor takes `ctorParams`: it loads its arguments, constructs the
+/// generator and answers it as an `Object` (an `Iterable`).
+func makeGeneratorFactoryOf(name: in String, genClass: in String, ctorParams: in List[JvmType]): LFunc {
+  val insns: List[LInsn] = newList()
+  insns.add(LNew(className = genClass))
+  insns.add(LDup)
+
+  var slot = 0
+  var pi = 0
+  while pi < ctorParams.count {
+    val pty = ctorParams[pi]
     match pty {
       case JLong -> {
         insns.add(LLload(slot = slot))
@@ -4391,7 +2947,7 @@ func makeGeneratorFactory(
   LFunc(
     flags = 0x0009,
     // ACC_PUBLIC | ACC_STATIC
-    name = decl.name,
+    name = name,
     params = ctorParams,
     ret = JRef(className = "java/lang/Object"),
     insns = insns,
@@ -4472,6 +3028,40 @@ func constraintRefToJvmClass(cr: in ConstraintRef, pkgName: in String, externTyp
   }
 }
 
+// A qualified interface name of an `impl` that names no declared interface but whose qualifier is a package the file imports is a name that
+// package re-exports (`impl Web.Worker`, declared by `Web.Jobs` and re-exported by `Web` with `pub use`, D1461): the interface is the one
+// of that simple name the imported packages declare.  A declared interface's own FQN (`~ifaceK~`), a host class and a qualifier that is not
+// an imported package are left as `named` resolved them.
+func reexportedIfaceClassJvm(
+  cr: in ConstraintRef,
+  imports: in List[ImportDecl],
+  externTypes: in Map[String, String],
+  named: in String,
+): String {
+  val segs = cr.head.segments
+  if segs.count < 2 {
+    return named
+  }
+  val joined = joinSegments(segs, ".")
+  if externTypes.containsKey("~ifaceK~" + joined) {
+    return named
+  }
+  val qual = modulePathQualifier(segs)
+  var qualifierImported = false
+  for imp in imports {
+    if joinSegments(imp.path.segments, ".") == qual {
+      qualifierImported = true
+    }
+  }
+  if not qualifierImported {
+    return named
+  }
+  match mapGet(externTypes, "~lyriciface~" + segs[segs.count - 1]) {
+    case Some(javaFqn) -> javaFqn.replace(".", "/")
+    case None -> named
+  }
+}
+
 // True iff `cr` (an `impl <cr> for …` interface reference) resolves through
 // `externTypes` to a real JDK type — i.e. it is a single-segment name that
 // was declared via `extern type` / `import extern`.  A multi-segment path is
@@ -4480,7 +3070,14 @@ func constraintRefToJvmClass(cr: in ConstraintRef, pkgName: in String, externTyp
 // `implIfaceIsExternalClr` on the MSIL side (`msil/codegen.l`).
 func implIfaceExternDottedFqn(cr: in ConstraintRef, externTypes: in Map[String, String]): Option[String] {
   if cr.head.segments.count == 1 {
-    mapGet(externTypes, cr.head.segments[0])
+    // `externTypes` also maps the Lyric types of the imported packages, so a bare name an
+    // imported package declares as a Lyric interface (`collectFileDeclaredTypeFqns`
+    // marks it) is not a JDK interface (#9069).
+    if externTypes.containsKey("~lyriciface~" + cr.head.segments[0]) {
+      None
+    } else {
+      mapGet(externTypes, cr.head.segments[0])
+    }
   } else {
     None
   }
@@ -5863,6 +4460,18 @@ pub func collectFileSigsSeeded(
                 registerStaticWireSig(into, decl.name, wireClass, bname, newList(), rt)
               }
             }
+            // An exposed `@provided` member or `bind` has an accessor too (`lowerWire`, D1447).
+            case WMProvided(pname, pty, _) -> {
+              if wireExposes(decl, pname) {
+                registerStaticWireSig(into, decl.name, wireClass, pname, newList(), typeExprToJvm(pty, owner))
+              }
+            }
+            case WMBind(iface, _, _) -> {
+              val bindName = match iface.kind { case TRef(path) -> lastSegment(path); case _ -> "__bind" }
+              if wireExposes(decl, bindName) {
+                registerStaticWireSig(into, decl.name, wireClass, bindName, newList(), typeExprToJvm(iface, owner))
+              }
+            }
             case _ -> ()
           }
           mi = mi + 1
@@ -5995,21 +4604,7 @@ pub func collectFileSigsSeeded(
           }
           val ebkey = "enumcase:" + ecn
           match mapGet(into, ebkey) {
-            case Some(firstSig) -> {
-              // A second, different enum declaring this bare case name: the
-              // bare key keeps the first-registered enum, which is only a
-              // sound answer where the file sees the first one.  Record the
-              // collision (its `owner` lists every declaring enum class,
-              // comma-separated) so a bare reference with no visible declarer
-              // is T0222, not a pick by registration order
-              // (`enumCaseClassBareScoped`).
-              val ambigBareKey = "enumcaseambig:" + ecn
-              val declaring = match mapGet(into, ambigBareKey) { case Some(prior) -> prior.owner; case None -> firstSig.owner }
-              if not listContainsStr(split(declaring, ",").toList(), enumCls) {
-                into.remove(ambigBareKey)
-                into.add(ambigBareKey, esig.copy(owner = declaring + "," + enumCls))
-              }
-            }
+            case Some(_) -> ()
             case None -> into.add(ebkey, esig)
           }
           val eqkey = owner + "/enumcase:" + ecn
@@ -6133,22 +4728,6 @@ pub func registerMonoMemberSigsJvm(
       case _ -> ()
     }
   }
-}
-
-// Register an instance method's signature under the `<class>#<method>` key used
-// by `lowerMethodCall` to emit a precisely-typed `invokevirtual` for in-package
-// receivers (records / protected types) instead of the `()Object` guess.
-func registerInstanceSig(
-  into: in Map[String, JvmFuncSig],
-  className: in String,
-  methodName: in String,
-  params: in List[Param],
-  retOpt: in Option[TypeExpr],
-  owner: in String,
-  externTypes: in Map[String, String],
-): Unit {
-  // Non-generic receiver: no type params to erase.
-  registerInstanceSigErased(into, className, methodName, params, retOpt, owner, newList(), externTypes)
 }
 
 // As `registerInstanceSig`, but a param/return whose type names one of
@@ -6763,15 +5342,6 @@ func wireExposes(decl: in WireDecl, name: in String): Bool {
   false
 }
 
-// Collect every `union` case class's field list from `file` into `into`,
-// keyed by the case class JVM name (e.g. "Pkg/Union$Case").  Mirrors the
-// case-class field generation in lowerUnion so the binding-site field names
-// and types agree.  See JvmCaseField.
-pub func collectFileCases(file: in SourceFile, into: in Map[String, List[JvmCaseField]]): Unit {
-  val noExternCfc: Map[String, String] = newMap()
-  collectFileCasesExtern(file, into, noExternCfc)
-}
-
 // As `collectFileCases`, but resolving field types through the file's
 // extern-type table (own declarations + imported seed) so a field typed by
 // an imported extern type registers the real JVM class.
@@ -7367,9 +5937,17 @@ pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, S
         }
       }
       case IInterface(decl) -> {
+        if not into.containsKey("~lyriciface~" + decl.name) {
+          into.add("~lyriciface~" + decl.name, pkgDotted + "." + decl.name)
+        }
         // Interfaces are emitted as real JVM interfaces; a consumer's
         // interface-typed binding (`bucket: StorageBucket` in a test module)
         // otherwise carries the in-package guess.
+        // Keyed by the package as well, so the TIR lowering can tell that a class is an interface (D993); a generic interface is
+        // one too (a parameter of type `Holder[Int]` and a call through it, which the descriptor spells `Object`, docs/70 phase 5b).
+        if not into.containsKey("~ifaceK~" + pkgDotted + "." + decl.name) {
+          into.add("~ifaceK~" + pkgDotted + "." + decl.name, pkgDotted + "." + decl.name)
+        }
         match decl.generics {
           case None -> {
             if not into.containsKey(decl.name) {
@@ -7410,6 +5988,10 @@ pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, S
         // cross-package, but the TYPE name itself never resolved).
         if not into.containsKey(decl.name) {
           into.add(decl.name, pkgDotted + "." + decl.name)
+        }
+        // Synthetic keys (`~enumK~`, `~ifaceK~`, `~opaque~`) share this map with the type names: the `~` cannot start an identifier.
+        if not into.containsKey("~enumK~" + pkgDotted + "." + decl.name) {
+          into.add("~enumK~" + pkgDotted + "." + decl.name, pkgDotted + "." + decl.name)
         }
       }
       case _ -> {
@@ -7766,16 +6348,6 @@ pub func mkJvmDistinctTypeIR(
   }
 }
 
-// Collect every module-level `val NAME [: T] = expr` binding from `file` into
-// `into`, keyed by `NAME` with its JVM field type.  Drives bare-name reads of
-// module-level vals (lowered to `getstatic <hostClass>.<name>`).  Only the
-// simple `PBinding` form participates; destructuring module-level vals emit no
-// host field and so are not registered (m-2).
-pub func collectFileVals(file: in SourceFile, owner: in String, into: in Map[String, JvmType]): Unit {
-  val noExtern: Map[String, String] = newMap()
-  collectFileValsExtern(file, owner, into, noExtern)
-}
-
 // As `collectFileVals`, but resolving a module val's declared type through the
 // file's extern-type table so `val rdr: JBufferedReader = …` carries the real
 // JVM class (`java/io/BufferedReader`) instead of the in-package
@@ -7826,6 +6398,26 @@ func addSeededOpaqueClasses(externTypes: in Map[String, String], into: in Map[St
       }
     }
   }
+}
+
+// The classes of the interfaces or enums of other packages of the bundle (`~ifaceK~` / `~enumK~` keys of
+// `collectFileDeclaredTypeFqns`), as the JVM class names the TIR lowering asks about (D993).
+func seededKindClasses(
+  externTypes: in Map[String, String], marker: in String, own: in Map[String, Bool]
+): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for k in mapKeys(own) {
+    res.add(k, true)
+  }
+  for k in mapKeys(externTypes) {
+    if String.indexOfRaw(k, marker) == 0 {
+      match mapGet(externTypes, k) {
+        case Some(fqn) -> res.add(fqn.replace(".", "/"), true)
+        case None -> ()
+      }
+    }
+  }
+  res
 }
 
 // Collect every `opaque type` declaration's JVM class name into `into` (value
@@ -7967,20 +6559,6 @@ func emitConfigDefaultLiteralJvm(fieldTy: in JvmType, lit: in Literal, neg: in B
   }
 }
 
-// True when the annotation list carries `@<headName>` (first path segment
-// match).  Mirrors the MSIL backend's `hasAnnotationMsil`.
-pub func hasAnnotationJvm(anns: in List[Annotation], headName: in String): Bool {
-  var i = 0
-  while i < anns.count {
-    val segs = anns[i].name.segments
-    if segs.count > 0 and segs[0] == headName {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 // Best-effort static type of a module-level `val` initialiser without a
 // declared annotation: literals map to their JVM type; everything else falls
 // back to a `java/lang/Object` reference.  The field type only needs to be the
@@ -8018,6 +6596,9 @@ func prelowerModuleVals(
   pkgName: in String,
   valInitCtx: in FuncCtx,
   moduleVals: in Map[String, JvmType],
+  tir: in List[TirLower.TirUnitInput],
+  tirEnv: in TirLower.TirLowerEnv,
+  tirInits: in List[LFunc],
 ): List[LoweredModuleVal] {
   val lowered: List[LoweredModuleVal] = newList()
   var i = 0
@@ -8026,24 +6607,24 @@ func prelowerModuleVals(
       case IVal(decl) -> {
         match decl.pattern.kind {
           case PBinding(name, _) -> {
-            val initInsns: List[LInsn] = newList()
-            val valTy = lowerExpr(valInitCtx, initInsns, decl.init)
-            // Resolve the declared type through the extern-type table so a
-            // module val of extern type (`val rdr: JBufferedReader = …`)
-            // carries the real JVM class, not the in-package guess
-            // (NoClassDefFoundError at <clinit>).
-            val fieldTy = match decl.ty {
-              case Some(te) -> typeExprToJvmExtern(te, pkgName, valInitCtx.externTypes)
-              case None -> valTy
+            // The initialiser is lowered from the typed IR (D1395): the class initialiser calls `__val_init_<name>`.  One it does not lower is a
+            // `J0010` (D1438).
+            val tirInit = if tir.count > 0 { TirLower.tirModuleValInit(tir[0], tirEnv, name) } else { None }
+            match tirInit {
+              case Some(f) -> {
+                val callInsns: List[LInsn] = newList()
+                callInsns.add(LInvokestatic(owner = valInitCtx.className, name = f.name, params = newList(), ret = f.ret))
+                if moduleVals.containsKey(name) {
+                  moduleVals.remove(name)
+                }
+                moduleVals.add(name, f.ret)
+                tirInits.add(f)
+                lowered.add(LoweredModuleVal(name = name, field = f.ret, insns = callInsns))
+                i = i + 1
+                continue
+              }
+              case None -> noteNoTirLowering(tir, "", name)
             }
-            coerceArgTo(initInsns, valTy, fieldTy)
-            // Overwrite the `collectFileVals`/`inferValType` guess with the real
-            // field type so bare reads emit the matching `getstatic` descriptor.
-            if moduleVals.containsKey(name) {
-              moduleVals.remove(name)
-            }
-            moduleVals.add(name, fieldTy)
-            lowered.add(LoweredModuleVal(name = name, field = fieldTy, insns = initInsns))
           }
           case _ -> ()
         }
@@ -8097,6 +6678,540 @@ func emitJvmThrowWithMessage(insns: in List[LInsn], cls: in String, msg: in Stri
   ps.add(JRef(className = "java/lang/String"))
   insns.add(LInvokespecial(owner = cls, name = "<init>", params = ps, ret = JVoid))
   insns.add(LAthrow)
+}
+
+// `static Object[] __lyricRefArray(Object[] src, Object[] proto)`: `src` copied into an array of `proto`'s class (D1422): the boxed array a Lyric
+// `slice[T]` is, as the `T[]` of an `impl` member of a host interface that returns one.
+func makeRefArrayHelperFunc(): LFunc {
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  insns.add(LAload(slot = 1))
+  insns.add(
+    LInvokevirtual(
+      owner = "java/lang/Object",
+      name = "getClass",
+      params = newList(),
+      ret = JRef(className = "java/lang/Class")
+    )
+  )
+  val cp: List[JvmType] = newList()
+  cp.add(JArray(elem = JRef(className = "java/lang/Object")))
+  cp.add(JInt)
+  cp.add(JRef(className = "java/lang/Class"))
+  insns.add(
+    LInvokestatic(
+      owner = "java/util/Arrays",
+      name = "copyOf",
+      params = cp,
+      ret = JArray(elem = JRef(className = "java/lang/Object"))
+    )
+  )
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(JArray(elem = JRef(className = "java/lang/Object")))
+  ps.add(JArray(elem = JRef(className = "java/lang/Object")))
+  LFunc(
+    flags = 0x0009,
+    name = "__lyricRefArray",
+    params = ps,
+    ret = JArray(elem = JRef(className = "java/lang/Object")),
+    insns = insns,
+    maxStack = 4,
+    maxLocals = 2
+  )
+}
+
+// `static Object[] __lyricBoxBytes(byte[] src)`: the `byte[]` a host passes to an `impl` member as the boxed `Byte`s of a Lyric `slice[Byte]` (D1433).
+func makeBoxBytesHelperFunc(): LFunc {
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  insns.add(LAnewarray(className = "java/lang/Object"))
+  insns.add(LAstoreAs(slot = 1, className = "[Ljava/lang/Object;"))
+  insns.add(LIconst(v = 0))
+  insns.add(LIstore(slot = 2))
+  insns.add(LLabel(name = "__bb_top"))
+  insns.add(LIload(slot = 2))
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  insns.add(LIfIcmpge(label = "__bb_done"))
+  insns.add(LAload(slot = 1))
+  insns.add(LIload(slot = 2))
+  insns.add(LAload(slot = 0))
+  insns.add(LIload(slot = 2))
+  insns.add(LBaload)
+  val vp: List[JvmType] = newList()
+  vp.add(JByte)
+  insns.add(
+    LInvokestatic(owner = "java/lang/Byte", name = "valueOf", params = vp, ret = JRef(className = "java/lang/Byte"))
+  )
+  insns.add(LAastore)
+  insns.add(LIload(slot = 2))
+  insns.add(LIconst(v = 1))
+  insns.add(LIadd)
+  insns.add(LIstore(slot = 2))
+  insns.add(LGoto(label = "__bb_top"))
+  insns.add(LLabel(name = "__bb_done"))
+  insns.add(LAload(slot = 1))
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(JArray(elem = JByte))
+  LFunc(
+    flags = 0x0009,
+    name = "__lyricBoxBytes",
+    params = ps,
+    ret = JArray(elem = JRef(className = "java/lang/Object")),
+    insns = insns,
+    maxStack = 5,
+    maxLocals = 3
+  )
+}
+
+// `static Object[] __lyricBoxArr_<X>(<X>[] src)`: the primitive array a host passes to an `impl` member as the boxed elements of a Lyric
+// `slice[T]` (D1435; `__lyricBoxBytes` is the `byte[]` one, D1433).
+pub func boxArrHelperName(elem: in JvmType): String = "__lyricBoxArr_" + jvmTypeToDescStr(elem)
+
+func makeBoxArrHelperFunc(elem: in JvmType): LFunc {
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  insns.add(LAnewarray(className = "java/lang/Object"))
+  insns.add(LAstoreAs(slot = 1, className = "[Ljava/lang/Object;"))
+  insns.add(LIconst(v = 0))
+  insns.add(LIstore(slot = 2))
+  insns.add(LLabel(name = "__ba_top"))
+  insns.add(LIload(slot = 2))
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  insns.add(LIfIcmpge(label = "__ba_done"))
+  insns.add(LAload(slot = 1))
+  insns.add(LIload(slot = 2))
+  insns.add(LAload(slot = 0))
+  insns.add(LIload(slot = 2))
+  emitArrayLoad(insns, elem)
+  boxIfNeeded(insns, elem)
+  insns.add(LAastore)
+  insns.add(LIinc(slot = 2, delta = 1))
+  insns.add(LGoto(label = "__ba_top"))
+  insns.add(LLabel(name = "__ba_done"))
+  insns.add(LAload(slot = 1))
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(JArray(elem = elem))
+  LFunc(
+    flags = 0x0009,
+    name = boxArrHelperName(elem),
+    params = ps,
+    ret = JArray(elem = JRef(className = "java/lang/Object")),
+    insns = insns,
+    maxStack = 5,
+    maxLocals = 3
+  )
+}
+
+// `static <X>[] __lyricUnboxArr_<X>(Object[] src)`: the boxed elements of a Lyric `slice[T]` as the primitive array a host interface method
+// returns (D1435; `__lyricToByteArray` is the `byte[]` one, D1422).
+pub func unboxArrHelperName(elem: in JvmType): String = "__lyricUnboxArr_" + jvmTypeToDescStr(elem)
+
+func makeUnboxArrHelperFunc(elem: in JvmType): LFunc {
+  val arrTy = JArray(elem = elem)
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  emitNewarray(insns, elem)
+  insns.add(LAstoreAs(slot = 1, className = typeDescriptor(arrTy)))
+  insns.add(LIconst(v = 0))
+  insns.add(LIstore(slot = 2))
+  insns.add(LLabel(name = "__ua_top"))
+  insns.add(LIload(slot = 2))
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  insns.add(LIfIcmpge(label = "__ua_done"))
+  insns.add(LAload(slot = 1))
+  insns.add(LIload(slot = 2))
+  insns.add(LAload(slot = 0))
+  insns.add(LIload(slot = 2))
+  insns.add(LAaload)
+  coerceArgTo(insns, JRef(className = "java/lang/Object"), elem)
+  emitArrayStore(insns, elem)
+  insns.add(LIinc(slot = 2, delta = 1))
+  insns.add(LGoto(label = "__ua_top"))
+  insns.add(LLabel(name = "__ua_done"))
+  insns.add(LAload(slot = 1))
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(JArray(elem = JRef(className = "java/lang/Object")))
+  LFunc(
+    flags = 0x0009,
+    name = unboxArrHelperName(elem),
+    params = ps,
+    ret = arrTy,
+    insns = insns,
+    maxStack = 6,
+    maxLocals = 3
+  )
+}
+
+// `static byte[] __lyricToByteArray(Object[] src)`: the boxed `Byte`s of a Lyric `slice[Byte]` as the `byte[]` a host interface method returns (D1422).
+func makeToByteArrayHelperFunc(): LFunc {
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  insns.add(LNewarray(typeCode = 8))
+  insns.add(LAstoreAs(slot = 1, className = "[B"))
+  insns.add(LIconst(v = 0))
+  insns.add(LIstore(slot = 2))
+  insns.add(LLabel(name = "__tb_top"))
+  insns.add(LIload(slot = 2))
+  insns.add(LAload(slot = 0))
+  insns.add(LArraylength)
+  insns.add(LIfIcmpge(label = "__tb_done"))
+  insns.add(LAload(slot = 1))
+  insns.add(LIload(slot = 2))
+  insns.add(LAload(slot = 0))
+  insns.add(LIload(slot = 2))
+  insns.add(LAaload)
+  insns.add(LCheckcast(className = "java/lang/Byte"))
+  insns.add(LInvokevirtual(owner = "java/lang/Byte", name = "byteValue", params = newList(), ret = JByte))
+  insns.add(LBastore)
+  insns.add(LIload(slot = 2))
+  insns.add(LIconst(v = 1))
+  insns.add(LIadd)
+  insns.add(LIstore(slot = 2))
+  insns.add(LGoto(label = "__tb_top"))
+  insns.add(LLabel(name = "__tb_done"))
+  insns.add(LAload(slot = 1))
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(JArray(elem = JRef(className = "java/lang/Object")))
+  LFunc(
+    flags = 0x0009,
+    name = "__lyricToByteArray",
+    params = ps,
+    ret = JArray(elem = JByte),
+    insns = insns,
+    maxStack = 5,
+    maxLocals = 3
+  )
+}
+
+// The scalar element types a `slice[T]` is a primitive array of (D1521, D1524): the elements `Jvm.TirLower.slicePrimElemOf` gives.
+pub func slicePrimHelperElems(): List[JvmType] {
+  val es: List[JvmType] = newList()
+  es.add(JInt)
+  es.add(JLong)
+  es.add(JFloat)
+  es.add(JDouble)
+  es.add(JBoolean)
+  es.add(JByte)
+  es.add(JChar)
+  es
+}
+
+// The helper that boxes a primitive array of element `elem` into the `Object[]` of a slice: `__lyricBoxBytes` for `byte[]` (D1433), else
+// `__lyricBoxArr_<X>`.
+func boxHelperNameOf(elem: in JvmType): String {
+  match elem {
+    case JByte -> "__lyricBoxBytes"
+    case _ -> boxArrHelperName(elem)
+  }
+}
+
+// The helper that unboxes the `Object[]` of a slice into a primitive array of element `elem`: `__lyricToByteArray` for `byte[]` (D1422), else
+// `__lyricUnboxArr_<X>`.
+func unboxHelperNameOf(elem: in JvmType): String {
+  match elem {
+    case JByte -> "__lyricToByteArray"
+    case _ -> unboxArrHelperName(elem)
+  }
+}
+
+func isByteElem(elem: in JvmType): Bool {
+  match elem {
+    case JByte -> true
+    case _ -> false
+  }
+}
+
+func isSlicePrimHelperElem(elem: in JvmType): Bool {
+  typeDescriptor(elem) != "S"
+}
+
+pub func asPrimHelperName(elem: in JvmType): String = "__lyricAsPrim_" + jvmTypeToDescStr(elem)
+
+// `static <X>[] __lyricAsPrim_<X>(Object o)`: a `slice[<elem>]` read out of an erased slot (D1521, D1524).  The value is the `<X>[]` itself, or an
+// `Object[]` of boxed elements (a slice code that sees only `slice[T]` made), or the `List` an AST-built bracket literal is.
+func makeAsPrimHelperFunc(elem: in JvmType, funcsClass: in String): LFunc {
+  val arrTy = JArray(elem = elem)
+  val arrDesc = typeDescriptor(arrTy)
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LInstanceof(className = arrDesc))
+  insns.add(LIfeq(label = "__ab_notprim"))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = arrDesc))
+  insns.add(LAreturn)
+  insns.add(LLabel(name = "__ab_notprim"))
+  val objArr = JArray(elem = JRef(className = "java/lang/Object"))
+  val toPs: List[JvmType] = newList()
+  toPs.add(objArr)
+  insns.add(LAload(slot = 0))
+  insns.add(LInstanceof(className = "java/util/List"))
+  insns.add(LIfeq(label = "__ab_notlist"))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "java/util/List"))
+  insns.add(
+    LInvokeinterface(owner = "java/util/List", name = "toArray", params = newList(), ret = objArr, argCount = 1)
+  )
+  insns.add(LInvokestatic(owner = funcsClass, name = unboxHelperNameOf(elem), params = toPs, ret = arrTy))
+  insns.add(LAreturn)
+  insns.add(LLabel(name = "__ab_notlist"))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "[Ljava/lang/Object;"))
+  insns.add(LInvokestatic(owner = funcsClass, name = unboxHelperNameOf(elem), params = toPs, ret = arrTy))
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(JRef(className = "java/lang/Object"))
+  LFunc(
+    flags = 0x0009,
+    name = asPrimHelperName(elem),
+    params = ps,
+    ret = arrTy,
+    insns = insns,
+    maxStack = 2,
+    maxLocals = 1
+  )
+}
+
+// `static Object[] __lyricAsObjs(Object o)`: a `slice[T]` that is erased or a slice of a scalar read as the `Object[]` of boxed elements the
+// element operations use (D1521, D1524): a primitive array is boxed (a copy), a `List` is copied to an array, an `Object[]` is itself.
+func makeAsObjsHelperFunc(funcsClass: in String): LFunc {
+  val insns: List[LInsn] = newList()
+  val objArr = JArray(elem = JRef(className = "java/lang/Object"))
+  val elems = slicePrimHelperElems()
+  var k = 0
+  while k < elems.count {
+    val arrDesc = typeDescriptor(JArray(elem = elems[k]))
+    val boxPs: List[JvmType] = newList()
+    boxPs.add(JArray(elem = elems[k]))
+    insns.add(LLabel(name = "__ao_prim" + toString(k)))
+    insns.add(LAload(slot = 0))
+    insns.add(LInstanceof(className = arrDesc))
+    insns.add(LIfeq(label = "__ao_prim" + toString(k + 1)))
+    insns.add(LAload(slot = 0))
+    insns.add(LCheckcast(className = arrDesc))
+    insns.add(LInvokestatic(owner = funcsClass, name = boxHelperNameOf(elems[k]), params = boxPs, ret = objArr))
+    insns.add(LAreturn)
+    k = k + 1
+  }
+  insns.add(LLabel(name = "__ao_prim" + toString(elems.count)))
+  insns.add(LAload(slot = 0))
+  insns.add(LInstanceof(className = "java/util/List"))
+  insns.add(LIfeq(label = "__ao_notlist"))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "java/util/List"))
+  insns.add(
+    LInvokeinterface(owner = "java/util/List", name = "toArray", params = newList(), ret = objArr, argCount = 1)
+  )
+  insns.add(LAreturn)
+  insns.add(LLabel(name = "__ao_notlist"))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "[Ljava/lang/Object;"))
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(JRef(className = "java/lang/Object"))
+  LFunc(flags = 0x0009, name = "__lyricAsObjs", params = ps, ret = objArr, insns = insns, maxStack = 2, maxLocals = 1)
+}
+
+// `static <X>[] __lyricBufPrim_<X>(ArrayList handle)`: the primitive storage of a `buffer[<X>]` (D1523).  A handle an erased member built holds
+// the `ArrayList` `Std.Buffer` made (the member cannot know its element type); that list is converted once and written back as slot 0.
+pub func bufPrimHelperName(elem: in JvmType): String = "__lyricBufPrim_" + jvmTypeToDescStr(elem)
+
+func makeBufPrimHelperFunc(elem: in JvmType, funcsClass: in String): LFunc {
+  val listCls = "java/util/ArrayList"
+  val arrTy = JArray(elem = elem)
+  val arrDesc = typeDescriptor(arrTy)
+  val objTy = JRef(className = "java/lang/Object")
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LIconst(v = 0))
+  insns.add(LInvokevirtual(owner = listCls, name = "get", params = [JInt], ret = objTy))
+  insns.add(LAstoreAs(slot = 1, className = "java/lang/Object"))
+  insns.add(LAload(slot = 1))
+  insns.add(LInstanceof(className = arrDesc))
+  insns.add(LIfeq(label = "__bp_conv"))
+  insns.add(LAload(slot = 1))
+  insns.add(LCheckcast(className = arrDesc))
+  insns.add(LAreturn)
+  insns.add(LLabel(name = "__bp_conv"))
+  insns.add(LAload(slot = 1))
+  insns.add(LCheckcast(className = listCls))
+  insns.add(
+    LInvokestatic(
+      owner = funcsClass,
+      name = listToArrHelperName(elem),
+      params = [JRef(className = listCls)],
+      ret = arrTy
+    )
+  )
+  insns.add(LAstoreAs(slot = 2, className = arrDesc))
+  insns.add(LAload(slot = 0))
+  insns.add(LIconst(v = 0))
+  insns.add(LAload(slot = 2))
+  insns.add(LInvokevirtual(owner = listCls, name = "set", params = [JInt, objTy], ret = objTy))
+  insns.add(LPop)
+  insns.add(LAload(slot = 2))
+  insns.add(LAreturn)
+  LFunc(
+    flags = 0x0009,
+    name = bufPrimHelperName(elem),
+    params = [JRef(className = listCls)],
+    ret = arrTy,
+    insns = insns,
+    maxStack = 4,
+    maxLocals = 3
+  )
+}
+
+// `static int __lyricBufLen(Object s)`: the length of the storage of a `buffer[T]` whose element type is erased: an `ArrayList` or a primitive array.
+func makeBufLenHelperFunc(): LFunc {
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LInstanceof(className = "java/util/List"))
+  insns.add(LIfeq(label = "__bl_arr"))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "java/util/List"))
+  insns.add(LInvokeinterface(owner = "java/util/List", name = "size", params = newList(), ret = JInt, argCount = 1))
+  insns.add(LIreturn)
+  insns.add(LLabel(name = "__bl_arr"))
+  insns.add(LAload(slot = 0))
+  insns.add(
+    LInvokestatic(
+      owner = "java/lang/reflect/Array",
+      name = "getLength",
+      params = [JRef(className = "java/lang/Object")],
+      ret = JInt
+    )
+  )
+  insns.add(LIreturn)
+  LFunc(
+    flags = 0x0009,
+    name = "__lyricBufLen",
+    params = [JRef(className = "java/lang/Object")],
+    ret = JInt,
+    insns = insns,
+    maxStack = 2,
+    maxLocals = 1
+  )
+}
+
+// `static Object __lyricBufCopy(Object s)`: a private copy of the storage of a `buffer[T]` whose element type is erased.
+func makeBufCopyHelperFunc(): LFunc {
+  val objTy = JRef(className = "java/lang/Object")
+  val clsTy = JRef(className = "java/lang/Class")
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LInstanceof(className = "java/util/List"))
+  insns.add(LIfeq(label = "__bc_arr"))
+  insns.add(LNew(className = "java/util/ArrayList"))
+  insns.add(LDup)
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "java/util/Collection"))
+  insns.add(
+    LInvokespecial(
+      owner = "java/util/ArrayList",
+      name = "<init>",
+      params = [JRef(className = "java/util/Collection")],
+      ret = JVoid
+    )
+  )
+  insns.add(LAreturn)
+  insns.add(LLabel(name = "__bc_arr"))
+  insns.add(LAload(slot = 0))
+  insns.add(LInvokestatic(owner = "java/lang/reflect/Array", name = "getLength", params = [objTy], ret = JInt))
+  insns.add(LIstore(slot = 1))
+  insns.add(LAload(slot = 0))
+  insns.add(LInvokevirtual(owner = "java/lang/Object", name = "getClass", params = newList(), ret = clsTy))
+  insns.add(LInvokevirtual(owner = "java/lang/Class", name = "getComponentType", params = newList(), ret = clsTy))
+  insns.add(LIload(slot = 1))
+  insns.add(LInvokestatic(owner = "java/lang/reflect/Array", name = "newInstance", params = [clsTy, JInt], ret = objTy))
+  insns.add(LAstoreAs(slot = 2, className = "java/lang/Object"))
+  insns.add(LAload(slot = 0))
+  insns.add(LIconst(v = 0))
+  insns.add(LAload(slot = 2))
+  insns.add(LIconst(v = 0))
+  insns.add(LIload(slot = 1))
+  insns.add(
+    LInvokestatic(
+      owner = "java/lang/System",
+      name = "arraycopy",
+      params = [objTy, JInt, objTy, JInt, JInt],
+      ret = JVoid
+    )
+  )
+  insns.add(LAload(slot = 2))
+  insns.add(LAreturn)
+  LFunc(
+    flags = 0x0009,
+    name = "__lyricBufCopy",
+    params = [objTy],
+    ret = objTy,
+    insns = insns,
+    maxStack = 5,
+    maxLocals = 3
+  )
+}
+
+// `static Object[] __lyricBufToObjs(Object s)`: the elements of the storage of a `buffer[T]` whose element type is erased, boxed into the
+// `Object[]` a `slice[T]` is.
+func makeBufToObjsHelperFunc(): LFunc {
+  val objTy = JRef(className = "java/lang/Object")
+  val objArr = JArray(elem = objTy)
+  val insns: List[LInsn] = newList()
+  insns.add(LAload(slot = 0))
+  insns.add(LInstanceof(className = "java/util/List"))
+  insns.add(LIfeq(label = "__bo_arr"))
+  insns.add(LAload(slot = 0))
+  insns.add(LCheckcast(className = "java/util/List"))
+  insns.add(
+    LInvokeinterface(owner = "java/util/List", name = "toArray", params = newList(), ret = objArr, argCount = 1)
+  )
+  insns.add(LAreturn)
+  insns.add(LLabel(name = "__bo_arr"))
+  insns.add(LAload(slot = 0))
+  insns.add(LInvokestatic(owner = "java/lang/reflect/Array", name = "getLength", params = [objTy], ret = JInt))
+  insns.add(LIstore(slot = 1))
+  insns.add(LIload(slot = 1))
+  insns.add(LAnewarray(className = "java/lang/Object"))
+  insns.add(LAstoreAs(slot = 2, className = "[Ljava/lang/Object;"))
+  insns.add(LIconst(v = 0))
+  insns.add(LIstore(slot = 3))
+  insns.add(LLabel(name = "__bo_top"))
+  insns.add(LIload(slot = 3))
+  insns.add(LIload(slot = 1))
+  insns.add(LIfIcmpge(label = "__bo_done"))
+  insns.add(LAload(slot = 2))
+  insns.add(LIload(slot = 3))
+  insns.add(LAload(slot = 0))
+  insns.add(LIload(slot = 3))
+  insns.add(LInvokestatic(owner = "java/lang/reflect/Array", name = "get", params = [objTy, JInt], ret = objTy))
+  insns.add(LAastore)
+  insns.add(LIinc(slot = 3, delta = 1))
+  insns.add(LGoto(label = "__bo_top"))
+  insns.add(LLabel(name = "__bo_done"))
+  insns.add(LAload(slot = 2))
+  insns.add(LAreturn)
+  LFunc(
+    flags = 0x0009,
+    name = "__lyricBufToObjs",
+    params = [objTy],
+    ret = objArr,
+    insns = insns,
+    maxStack = 4,
+    maxLocals = 4
+  )
 }
 
 // `static char __lyricCharAt(String s, int i)`: `s.charAt(i)`, throwing
@@ -9212,6 +8327,129 @@ func makeToCharDoubleHelperFunc(pkgName: in String): LFunc {
   LFunc(flags = 0x0009, name = "__lyricToCharD", params = ps, ret = JChar, insns = insns, maxStack = 4, maxLocals = 2)
 }
 
+// `static String __lyricDStr(double)` and `__lyricFStr(float)`: the text of a `Double` or `Float` as .NET renders it
+// (`String.valueOf` and the normalisation of #4688), as a method the TIR lowering calls where the AST lowering emits the
+// sequence inline.
+func makeFloatingStringHelperFunc(
+  pkgName: in String,
+  funcSigs: in Map[String, JvmFuncSig],
+  caseFields: in Map[String, List[JvmCaseField]],
+  ctors: in Map[String, String],
+  externTypes: in Map[String, String],
+  autoFfi: in AutoFfiCtx,
+  moduleVals: in Map[String, JvmType],
+  configFieldTypes: in Map[String, JvmType],
+  opaqueTypes: in Map[String, Bool],
+  closureAcc: in List[LClosure],
+  usedRuntimeHelpers: in List[String],
+  importsStdString: in Bool,
+  aliasTargets: in Map[String, TypeExpr],
+  isFloat: in Bool,
+): LFunc {
+  val strTy = JRef(className = "java/lang/String")
+  val vTy = if isFloat { JFloat } else { JDouble }
+  val ctx = makeFuncCtx(
+    pkgName,
+    pkgName,
+    funcSigs,
+    caseFields,
+    ctors,
+    externTypes,
+    autoFfi,
+    strTy,
+    moduleVals,
+    configFieldTypes,
+    opaqueTypes,
+    closureAcc,
+    usedRuntimeHelpers,
+    importsStdString,
+    aliasTargets
+  )
+  allocSlot(ctx, "__fs_v", vTy)
+  val insns: List[LInsn] = newList()
+  emitLoad(insns, 0, vTy)
+  val voPs: List[JvmType] = newList()
+  voPs.add(vTy)
+  insns.add(LInvokestatic(owner = "java/lang/String", name = "valueOf", params = voPs, ret = strTy))
+  if isFloat {
+    emitNormalizeFloatString(ctx, insns)
+  } else {
+    emitNormalizeDoubleString(ctx, insns)
+  }
+  insns.add(LAreturn)
+  val ps: List[JvmType] = newList()
+  ps.add(vTy)
+  LFunc(
+    flags = 0x0009,
+    name = if isFloat { "__lyricFStr" } else { "__lyricDStr" },
+    params = ps,
+    ret = strTy,
+    insns = insns,
+    maxStack = 32,
+    maxLocals = ctx.slotTicker.count
+  )
+}
+
+// The `Double` and `Float` text helpers (D985), each only when a lowered function called it.  A function of their own: the
+// package function that calls this is too large for the stage-0 emitter to add to without an invalid stack (ilverify).
+func addFloatingStringHelpers(
+  fns: in List[LFunc],
+  pkgName: in String,
+  funcSigs: in Map[String, JvmFuncSig],
+  caseFields: in Map[String, List[JvmCaseField]],
+  ctors: in Map[String, String],
+  externTypes: in Map[String, String],
+  autoFfi: in AutoFfiCtx,
+  moduleVals: in Map[String, JvmType],
+  configFieldTypes: in Map[String, JvmType],
+  opaqueTypes: in Map[String, Bool],
+  closureAcc: in List[LClosure],
+  usedRuntimeHelpers: in List[String],
+  importsStdString: in Bool,
+  aliasTargets: in Map[String, TypeExpr],
+): Unit {
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricDStr") {
+    fns.add(
+      makeFloatingStringHelperFunc(
+        pkgName,
+        funcSigs,
+        caseFields,
+        ctors,
+        externTypes,
+        autoFfi,
+        moduleVals,
+        configFieldTypes,
+        opaqueTypes,
+        closureAcc,
+        usedRuntimeHelpers,
+        importsStdString,
+        aliasTargets,
+        false
+      )
+    )
+  }
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricFStr") {
+    fns.add(
+      makeFloatingStringHelperFunc(
+        pkgName,
+        funcSigs,
+        caseFields,
+        ctors,
+        externTypes,
+        autoFfi,
+        moduleVals,
+        configFieldTypes,
+        opaqueTypes,
+        closureAcc,
+        usedRuntimeHelpers,
+        importsStdString,
+        aliasTargets,
+        true
+      )
+    )
+  }
+}
+
 func makeAwaitHelperFunc(): LFunc {
   val objTy = JRef(className = "java/lang/Object")
   val insns: List[LInsn] = newList()
@@ -9662,42 +8900,6 @@ func fileNeedsLambdaIface(file: in SourceFile): Bool {
   false
 }
 
-// Backward-compatible single-package entry: the registry carries only this
-// file's own functions (enough to resolve intra-package calls — including
-// void-returning ones the legacy guess mis-resolved).
-pub func codegenPackage(file: in SourceFile, externSeed: in Map[String, String]): LPackage {
-  val sigs: Map[String, JvmFuncSig] = newMap()
-  collectFileSigs(file, sigs)
-  val cases: Map[String, List[JvmCaseField]] = newMap()
-  collectFileCases(file, cases)
-  val ctors: Map[String, String] = newMap()
-  collectFileCtors(file, ctors)
-  val autoFfi = buildAutoFfiCtx()
-  // #6596: single-file entry point, so its "whole build" is just this file —
-  // see `Lyric.ModeChecker.computeFieldLockSafetyForBuild`'s doc comment.
-  val singleFileForAudit: List[SourceFile] = newList()
-  singleFileForAudit.add(file)
-  val unsafeFieldLockNames: Map[String, Bool] = newMap()
-  computeFieldLockSafetyForBuild(singleFileForAudit, unsafeFieldLockNames)
-  codegenPackageWithSigsSeeded(file, sigs, cases, ctors, autoFfi, externSeed, unsafeFieldLockNames)
-}
-
-// Codegen a package against a pre-built call registry `funcSigs` spanning the
-// whole compilation (this file's funcs plus every imported / stdlib package's).
-// The multi-package bridge builds one global registry from all files and hands
-// the same map to each package, so cross-package calls resolve owner + descriptor.
-pub func codegenPackageWithSigs(
-  file: in SourceFile,
-  funcSigs: in Map[String, JvmFuncSig],
-  caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
-  autoFfi: in AutoFfiCtx,
-  unsafeFieldLockNames: in Map[String, Bool],
-): LPackage {
-  val emptySeed: Map[String, String] = newMap()
-  codegenPackageWithSigsSeeded(file, funcSigs, caseFields, ctors, autoFfi, emptySeed, unsafeFieldLockNames)
-}
-
 // As `codegenPackageWithSigs`, but resolving extern-type aliases against the
 // file's own declarations UNION `externSeed` (imported packages' extern
 // types; own declarations win) — see `collectFileSigsSeeded`.
@@ -9712,6 +8914,8 @@ pub func codegenPackageWithSigsSeeded(
   // an empty map at every existing caller below except the ones this fix
   // updates to pass a real, whole-build-computed set.
   unsafeFieldLockNames: in Map[String, Bool],
+  // docs/70 phase 4b (D930): the package's built TIR, empty unless `--via-tir` asked for it.
+  tir: in List[TirLower.TirUnitInput] = newList(),
 ): LPackage {
   val pkgName = segmentsToJvmPath(file.packageDecl.path.segments)
   val funcsClass = pkgName
@@ -9754,6 +8958,18 @@ pub func codegenPackageWithSigsSeeded(
   val opaqueTypes: Map[String, Bool] = newMap()
   collectFileOpaque(file, pkgName, opaqueTypes)
   addSeededOpaqueClasses(externTypes, opaqueTypes)
+  val tirEnv = tirEnvOfPackage(
+    tir,
+    pkgName,
+    funcSigs,
+    caseFields,
+    opaqueTypes,
+    moduleVals,
+    configFieldTypes,
+    seededKindClasses(externTypes, "~enumK~", ownEnumClasses(file, pkgName)),
+    seededKindClasses(externTypes, "~ifaceK~", ownInterfaceClasses(file, pkgName)),
+    autoFfi
+  )
 
   val fns: List[LFunc] = newList()
   val items: List[LPackageItem] = newList()
@@ -9795,7 +9011,12 @@ pub func codegenPackageWithSigsSeeded(
   // with the real field type before any function (or the `<clinit>` itself) is
   // lowered — so a bare reference's `getstatic` descriptor matches the emitted
   // field.  The IVal item loop below reuses these cached insns / types.
-  val loweredVals = prelowerModuleVals(file, pkgName, valInitCtx, moduleVals)
+  val tirValInits: List[LFunc] = newList()
+  val loweredVals = prelowerModuleVals(file, pkgName, valInitCtx, moduleVals, tir, tirEnv, tirValInits)
+  for f in tirValInits {
+    fns.add(f)
+  }
+  drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
   var hasMain = false
   // Captured return type of the Lyric `main(): T` so the JVM wrapper can
   // emit a correctly-typed invokestatic.  `JVoid` until / unless a main is
@@ -9818,7 +9039,12 @@ pub func codegenPackageWithSigsSeeded(
       case IImpl(decl) -> {
         validateImplTargetIsInterfaceJvm(decl, pkgName, externTypes, autoFfi)
         val targetClass = typeExprToJvmClass(decl.target, pkgName)
-        val ifaceClass = constraintRefToJvmClass(decl.iface, pkgName, externTypes)
+        val ifaceClass = reexportedIfaceClassJvm(
+          decl.iface,
+          file.imports,
+          externTypes,
+          constraintRefToJvmClass(decl.iface, pkgName, externTypes)
+        )
         // #5931: see `implTypeExprToJvm`'s doc comment — only an EXTERN
         // interface impl needs the slice-narrowing type resolution.
         val isExternIfaceHere = match implIfaceExternDottedFqn(decl.iface, externTypes) {
@@ -9836,44 +9062,35 @@ pub func codegenPackageWithSigsSeeded(
               // inside the body dispatch as `invokevirtual`.  `out`/`inout` params
               // are fully supported via `setupInstanceParamSlotsAndHolders` and
               // `lowerVirtualCallWithHolders` at the call site (#1763).
-              val loweredImpl = lowerImplMethod(
-                targetClass,
-                fn,
-                pkgName,
-                funcSigs,
-                caseFields,
-                ctors,
-                externTypes,
-                autoFfi,
-                moduleVals,
-                configFieldTypes,
-                opaqueTypes,
-                closureAcc,
-                usedRuntimeHelpers,
-                importsStdString,
-                isExternIfaceHere,
-                genericParamNames(decl.generics)
-              )
-              implFuncs.add(loweredImpl)
-              if not isExternIfaceHere {
-                match implBridgeJvm(targetClass, ifaceClass, loweredImpl, funcSigs) {
-                  case Some(bridge) -> implFuncs.add(bridge)
-                  case None -> ()
-                }
-              } else {
-                // The slot of an extern interface comes from its class
-                // metadata: a generic one (`Marshaller<T>`) erases `T` to
-                // `Object`, so an impl method spelling the concrete type
-                // needs the same synthetic bridge a Lyric interface gets.
-                match implIfaceExternDottedFqn(decl.iface, externTypes) {
-                  case Some(javaFqn) -> match externIfaceSlotJvm(autoFfi, javaFqn, loweredImpl) {
-                    case Some(slotSig) -> match implBridgeFromSlotJvm(targetClass, loweredImpl, slotSig.params, slotSig.ret) {
+              if isExternIfaceHere {
+                validateExternImplMemberJvm(targetClass, fn)
+              }
+              match tirFirstImplMethod(tir, tirEnv, pkgName, targetClass, fn, isExternIfaceHere, genericParamNames(decl.generics), externTypes) {
+                case None -> noteNoTirLowering(tir, implOwnerName(pkgName, targetClass), fn.name)
+                case Some(tirImpl) -> {
+                  drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
+                  implFuncs.add(tirImpl)
+                  if not isExternIfaceHere {
+                    match implBridgeJvm(targetClass, ifaceClass, tirImpl, funcSigs) {
                       case Some(bridge) -> implFuncs.add(bridge)
                       case None -> ()
                     }
-                    case None -> ()
+                  } else {
+                    // The slot of an extern interface comes from its class
+                    // metadata: a generic one (`Marshaller<T>`) erases `T` to
+                    // `Object`, so an impl method spelling the concrete type
+                    // needs the same synthetic bridge a Lyric interface gets.
+                    match implIfaceExternDottedFqn(decl.iface, externTypes) {
+                      case Some(javaFqn) -> match externIfaceSlotJvm(autoFfi, javaFqn, tirImpl) {
+                        case Some(slotSig) -> match implBridgeFromSlotJvm(targetClass, tirImpl, slotSig.params, slotSig.ret) {
+                          case Some(bridge) -> implFuncs.add(bridge)
+                          case None -> ()
+                        }
+                        case None -> ()
+                      }
+                      case None -> ()
+                    }
                   }
-                  case None -> ()
                 }
               }
             }
@@ -9922,22 +9139,6 @@ pub func codegenPackageWithSigsSeeded(
         } else if decl.isAsync and funcBodyContainsYield(decl) {
           // Async generator: synthesise Iterable+Iterator class via lowerAsyncGenerator.
           val genClass = pkgName + "$" + decl.name + "$Gen"
-          val bodyInsns = lowerGeneratorBody(
-            decl,
-            pkgName,
-            genClass,
-            funcSigs,
-            caseFields,
-            ctors,
-            externTypes,
-            autoFfi,
-            moduleVals,
-            configFieldTypes,
-            opaqueTypes,
-            closureAcc,
-            usedRuntimeHelpers,
-            importsStdString
-          )
           val genParams: List[LGenParam] = newList()
           var pi = 0
           while pi < decl.params.count {
@@ -9946,38 +9147,68 @@ pub func codegenPackageWithSigsSeeded(
             pi = pi + 1
           }
           val elemTy = generatorElemJvmType(decl, pkgName)
-          val genFunc = LGenFunc(
-            generatorClass = genClass,
-            hostClass = "",
-            // pipeline adds factory to LPFuncs instead
-            methodName = decl.name,
-            elemType = elemTy,
-            params = genParams,
-            bodyInsns = bodyInsns
-          )
-          items.add(LPAsyncGenerator(g = genFunc))
-          // Factory method lives alongside main() in the functions class.
-          fns.add(makeGeneratorFactory(decl, genClass, pkgName, externTypes))
+          // The producer's body is lowered from TIR when it covers it (docs/70 phase 4b); the generator class, its fields and its
+          // factory are the AST lowering's either way, so the TIR lowering must agree with their types.
+          val tirBody: Option[List[LInsn]] = if tir.count > 0 {
+            val gpTys: List[JvmType] = newList()
+            for gp in genParams {
+              gpTys.add(gp.paramType)
+            }
+            TirLower.tirTryGenerator(tir[0], tirEnv, decl.name, decl.params.count, genClass, gpTys, elemTy)
+          } else {
+            None
+          }
+          match tirBody {
+            case None -> noteNoTirLowering(tir, "", decl.name)
+            case Some(bodyInsns) -> {
+              drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
+              val genFunc = LGenFunc(
+                generatorClass = genClass,
+                hostClass = "",
+                // pipeline adds factory to LPFuncs instead
+                methodName = decl.name,
+                elemType = elemTy,
+                params = genParams,
+                bodyInsns = bodyInsns
+              )
+              items.add(LPAsyncGenerator(g = genFunc))
+              // Factory method lives alongside main() in the functions class.
+              fns.add(makeGeneratorFactory(decl, genClass, pkgName, externTypes))
+            }
+          }
         } else {
-          fns.add(
-            lowerFunc(
-              decl,
-              pkgName,
-              funcsClass,
-              funcSigs,
-              caseFields,
-              ctors,
-              externTypes,
-              autoFfi,
-              moduleVals,
-              configFieldTypes,
-              opaqueTypes,
-              closureAcc,
-              usedRuntimeHelpers,
-              importsStdString,
-              aliasTargets
-            )
-          )
+          match tirFirstFunc(tir, tirEnv, decl, pkgName, externTypes, aliasTargets) {
+            case Some(f) -> fns.add(markHiddenExport(decl, f))
+            case None -> match (if hasNoBodyJvm(decl) { Some("") } else { findExternTarget(decl) }) {
+              // A wrapper of a host member, or a function with no body, is emitted from its declaration: it has no expression to lower.
+              case Some(_) -> fns.add(
+                markHiddenExport(
+                  decl,
+                  lowerFunc(
+                    decl,
+                    pkgName,
+                    funcsClass,
+                    funcSigs,
+                    caseFields,
+                    ctors,
+                    externTypes,
+                    autoFfi,
+                    moduleVals,
+                    configFieldTypes,
+                    opaqueTypes,
+                    closureAcc,
+                    usedRuntimeHelpers,
+                    importsStdString,
+                    aliasTargets
+                  )
+                )
+              )
+              // The functions the checker appends to the AST after the typed IR is built (structural `toString`, covariance and range
+              // checks) are nodes of the typed IR, so no function is emitted for them.
+              case None -> if not TirLower.isAstOnlyHelper(decl.name) { noteNoTirLowering(tir, "", decl.name) }
+            }
+          }
+          drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
           if isMainFunc(decl) {
             hasMain = true
             mainHasArgs = decl.params.count == 1
@@ -10021,12 +9252,15 @@ pub func codegenPackageWithSigsSeeded(
           importsStdString,
           aliasTargets,
           unsafeFieldLockNames,
-          localTypeNames
+          localTypeNames,
+          tir,
+          [tirEnv]
         )
         val mergedMethods: List[LFunc] = newList()
         for fn in baseRec.methods.toArray() {
           mergedMethods.add(fn)
         }
+        drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
         for fn in implFuncs.toArray() {
           mergedMethods.add(fn)
         }
@@ -10081,12 +9315,15 @@ pub func codegenPackageWithSigsSeeded(
           importsStdString,
           aliasTargets,
           unsafeFieldLockNames,
-          localTypeNames
+          localTypeNames,
+          tir,
+          [tirEnv]
         )
         val mergedMethods: List[LFunc] = newList()
         for fn in baseRec.methods.toArray() {
           mergedMethods.add(fn)
         }
+        drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
         for fn in implFuncs.toArray() {
           mergedMethods.add(fn)
         }
@@ -10236,9 +9473,12 @@ pub func codegenPackageWithSigsSeeded(
             closureAcc,
             usedRuntimeHelpers,
             importsStdString,
-            protIfaces
+            protIfaces,
+            tir,
+            tirEnv
           )
         )
+        drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
       }
       case IInterface(decl) -> {
         // Emit a JVM interface ClassFile: one abstract method per IMSig member.
@@ -10290,32 +9530,12 @@ pub func codegenPackageWithSigsSeeded(
               // `stripLeadingSelfParam` discipline `registerIfaceSig` already
               // applies (#5607) — so the emitted descriptor stays in lockstep
               // with the registered call-site descriptor.
-              concreteFuncs.add(
-                lowerImplMethod(
-                  ifClassName,
-                  fn,
-                  pkgName,
-                  funcSigs,
-                  caseFields,
-                  ctors,
-                  externTypes,
-                  autoFfi,
-                  moduleVals,
-                  configFieldTypes,
-                  opaqueTypes,
-                  closureAcc,
-                  usedRuntimeHelpers,
-                  importsStdString,
-                  // A Lyric `interface`'s own default-method body is never an
-                  // extern-interface impl (#5931's `implTypeExprToJvm`
-                  // narrowing only applies to a real `impl <Extern> for X`).
-                  false,
-                  // The interface's own type parameters erase to `Object` in
-                  // the default method's descriptor exactly as the abstract
-                  // methods' do (`ifaceEmitTps`, #9441).
-                  ifaceEmitTps
-                )
-              )
+              val tirDefault = tirFirstInterfaceDefault(tir, tirEnv, pkgName, decl.name, fn, ifaceEmitTps, externTypes)
+              drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
+              match tirDefault {
+                case Some(f) -> concreteFuncs.add(f)
+                case None -> noteNoTirLowering(tir, decl.name, fn.name)
+              }
             }
             case IMAssoc(_) -> {
             }
@@ -10351,7 +9571,9 @@ pub func codegenPackageWithSigsSeeded(
               opaqueTypes,
               closureAcc,
               usedRuntimeHelpers,
-              importsStdString
+              importsStdString,
+              tir,
+              tirEnv
             )
           )
         )
@@ -10568,6 +9790,34 @@ pub func codegenPackageWithSigsSeeded(
     items.add(LPRuntimeArgsHolder(className = "__LyricJvmRuntime", fieldName = "commandLineArgs"))
   }
 
+  // The functions only the TIR has (the equality functions of records) are lowered from it: the item loop above walks the AST.  They are lowered before the helper functions below are emitted, since a body may call a helper
+  // (`__lyricListToArr_*`, ...) only it asks for.
+  if tir.count > 0 {
+    for tf in TirLower.tirOnlyFunctions(tir[0], tirEnv) {
+      fns.add(tf)
+    }
+    for gi in tirEnv.generatorInstances {
+      val ctorTys: List[JvmType] = newList()
+      for gp in gi.params {
+        ctorTys.add(gp.paramType)
+      }
+      items.add(
+        LPAsyncGenerator(
+          g = LGenFunc(
+            generatorClass = gi.genClass,
+            hostClass = "",
+            methodName = gi.method,
+            elemType = gi.elem,
+            params = gi.params,
+            bodyInsns = gi.insns
+          )
+        )
+      )
+      fns.add(makeGeneratorFactoryOf(gi.method, gi.genClass, ctorTys))
+    }
+    drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
+  }
+
   // `__lyricCount(Object)I` — the erased-receiver `.count`/`.length`
   // dispatch as a synthesised static helper.  Emitting the runtime-class
   // branches INLINE at the member-access site broke verification whenever
@@ -10632,6 +9882,36 @@ pub func codegenPackageWithSigsSeeded(
     )
   }
 
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricRefArray") {
+    fns.add(makeRefArrayHelperFunc())
+  }
+  // The slice helpers (D1521, D1524): `__lyricAsObjs` boxes any slice primitive array and so needs each of their box helpers, and
+  // `__lyricAsPrim_<X>` unboxes an `Object[]` into one and needs its unbox helper.
+  val usesAsObjs = runtimeHelperUsed(usedRuntimeHelpers, "__lyricAsObjs")
+  if usesAsObjs or runtimeHelperUsed(usedRuntimeHelpers, "__lyricBoxBytes") {
+    fns.add(makeBoxBytesHelperFunc())
+  }
+  if runtimeHelperUsed(usedRuntimeHelpers, asPrimHelperName(JByte)) or runtimeHelperUsed(usedRuntimeHelpers, "__lyricToByteArray") {
+    fns.add(makeToByteArrayHelperFunc())
+  }
+  for pe in slicePrimHelperElems() {
+    if runtimeHelperUsed(usedRuntimeHelpers, asPrimHelperName(pe)) {
+      fns.add(makeAsPrimHelperFunc(pe, funcsClass))
+    }
+  }
+  if usesAsObjs {
+    fns.add(makeAsObjsHelperFunc(funcsClass))
+  }
+  // `buffer[T]` storage helpers (D1523), each only when called.
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricBufLen") {
+    fns.add(makeBufLenHelperFunc())
+  }
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricBufCopy") {
+    fns.add(makeBufCopyHelperFunc())
+  }
+  if runtimeHelperUsed(usedRuntimeHelpers, "__lyricBufToObjs") {
+    fns.add(makeBufToObjsHelperFunc())
+  }
   // Checked `Char` helpers (D-progress-1006), each only when called.
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricCharAt") {
     fns.add(makeCharAtHelperFunc())
@@ -10642,6 +9922,22 @@ pub func codegenPackageWithSigsSeeded(
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricToCharD") {
     fns.add(makeToCharDoubleHelperFunc(funcsClass))
   }
+  addFloatingStringHelpers(
+    fns,
+    pkgName,
+    funcSigs,
+    caseFields,
+    ctors,
+    externTypes,
+    autoFfi,
+    moduleVals,
+    configFieldTypes,
+    opaqueTypes,
+    closureAcc,
+    usedRuntimeHelpers,
+    importsStdString,
+    aliasTargets
+  )
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricFfiChar") {
     fns.add(makeFfiCharHelperFunc())
   }
@@ -10673,8 +9969,17 @@ pub func codegenPackageWithSigsSeeded(
     if runtimeHelperUsed(usedRuntimeHelpers, arrToListHelperName(pe)) {
       fns.add(makeArrToListHelperFunc(pe))
     }
+    if runtimeHelperUsed(usedRuntimeHelpers, boxArrHelperName(pe)) or (usesAsObjs and isSlicePrimHelperElem(pe) and not isByteElem(pe)) {
+      fns.add(makeBoxArrHelperFunc(pe))
+    }
+    if runtimeHelperUsed(usedRuntimeHelpers, unboxArrHelperName(pe)) or (runtimeHelperUsed(usedRuntimeHelpers, asPrimHelperName(pe)) and not isByteElem(pe)) {
+      fns.add(makeUnboxArrHelperFunc(pe))
+    }
     if runtimeHelperUsed(usedRuntimeHelpers, listToArrHelperName(pe)) {
       fns.add(makeListToArrHelperFunc(pe))
+    }
+    if runtimeHelperUsed(usedRuntimeHelpers, bufPrimHelperName(pe)) {
+      fns.add(makeBufPrimHelperFunc(pe, funcsClass))
     }
   }
 

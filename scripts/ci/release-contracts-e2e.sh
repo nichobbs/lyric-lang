@@ -329,6 +329,108 @@ for target in "${targets[@]}"; do
   check "$target" protected-invariant "$work/protected_invariant.l" "invariant" $'before' --release "${shape[@]}"
 done
 
+# A generic of a restored library, specialised in the consuming package, follows the CONSUMER's contract policy
+# (docs/70 phase 4c part 15): the instance lives in the consumer, so a release build of the consumer does not check the
+# library's `ensures:`, and a debug build does.  The library is built once (debug); the consumer is built both ways.
+mkdir -p "$work/carried/lib/src" "$work/carried/app/src"
+cat > "$work/carried/lib/lyric.toml" <<'EOF2'
+[package]
+name = "Rel.Lib"
+version = "0.1.0"
+
+[project]
+name = "Rel.Lib"
+output = "single"
+output_assembly = "RelLib.dll"
+
+[project.packages]
+"RelLib" = "src/lib.l"
+EOF2
+cat > "$work/carried/lib/src/lib.l" <<'EOF2'
+package RelLib
+
+pub func checked[T](x: in T, n: in Int): Int
+  ensures: result > 1000
+{
+  n
+}
+
+pub func gated[T](x: in T, n: in Int): Int
+  requires: n > 1000
+{
+  n
+}
+EOF2
+cat > "$work/carried/app/lyric.toml" <<'EOF2'
+[package]
+name = "Rel.App"
+version = "0.1.0"
+
+[project]
+name = "Rel.App"
+output = "single"
+output_assembly = "RelApp.dll"
+
+[project.packages]
+"RelApp" = "src/app.l"
+
+[dependencies]
+"Rel.Lib" = { path = "../lib" }
+EOF2
+cat > "$work/carried/app/src/app.l" <<'EOF2'
+package RelApp
+
+import RelLib
+
+func main(): Int {
+  println("checked ${checked("x", 5)}")
+  println("gated ${gated("x", 5)}")
+  return 0
+}
+EOF2
+for target in "${targets[@]}"; do
+  if [[ "$target" == native ]]; then
+    continue
+  fi
+  "$lyric_bin" build --manifest "$work/carried/lib/lyric.toml" --target "$target" >"$work/build.log" 2>&1 || {
+    echo "::error::carried lib build failed on --target $target" >&2
+    cat "$work/build.log" >&2
+    fail=1
+    continue
+  }
+  for profile in debug release; do
+    flags=()
+    [[ $profile == release ]] && flags=(--release --shape portable)
+    if ! "$lyric_bin" build --manifest "$work/carried/app/lyric.toml" --target "$target" "${flags[@]}" >"$work/build.log" 2>&1; then
+      echo "::error::carried app ($profile) build failed on --target $target" >&2
+      cat "$work/build.log" >&2
+      fail=1
+      continue
+    fi
+    set +e
+    if [[ "$target" == dotnet ]]; then
+      (cd "$work/carried/app/bin" && dotnet exec RelApp.dll) >"$work/run.log" 2>&1
+    else
+      (cd "$work/carried/app/bin" && java -jar RelApp.dll) >"$work/run.log" 2>&1
+    fi
+    status=$?
+    set -e
+    if [[ $profile == debug ]]; then
+      if [[ $status -eq 0 ]] || ! grep -q "PostconditionViolated: RelLib.checked" "$work/run.log"; then
+        echo "::error::carried generic (debug) on --target $target: the library's ensures: must be checked (exit $status)" >&2
+        cat "$work/run.log" >&2
+        fail=1
+      fi
+    else
+      # The `ensures:` is elided; the `requires:` of a `pub` generic is not, so the program stops at `gated`.
+      if [[ $status -eq 0 ]] || ! grep -qx "checked 5" "$work/run.log" || ! grep -q "PreconditionViolated: RelLib.gated" "$work/run.log"; then
+        echo "::error::carried generic (release) on --target $target: expected 'checked 5' then a panic in gated (exit $status)" >&2
+        cat "$work/run.log" >&2
+        fail=1
+      fi
+    fi
+  done
+done
 if [[ $fail -ne 0 ]]; then
   exit 1
 fi

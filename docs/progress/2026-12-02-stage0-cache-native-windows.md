@@ -1,0 +1,3 @@
+# The native-platforms and windows-build `managed` jobs cache the stage-0 release (D998)
+
+D998 added `.github/actions/stage0-cache` to the `ci.yml` build jobs, `stage2-self-test.yml` and `bench.yml`, but not to the two other workflows that run `scripts/bootstrap.sh`: the `managed` job of `native-platforms.yml` (only on a miss of its own stage-2 cache) and the `managed` job of `windows-build.yml`. Both now restore the stage-0 release by version before bootstrapping, so neither downloads it from GitHub unless a release was cut since the last run. The macOS, arm64 and Windows jobs download no stage-0 release (they link the `managed` artifact). See D998 and docs/34 §8.

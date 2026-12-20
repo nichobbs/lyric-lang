@@ -5,7 +5,7 @@ package Web.Kernel.Runtime
 import Std.Console
 import Std.Core
 import Std.Collections
-import Web
+import Web.Jobs
 
 // ─── Crash isolation (#5261, #6222, #6935) ──────────────────────────────────
 // A failure in one request, one worker tick or the accept call must not stop
@@ -14,7 +14,7 @@ import Web
 // directly and a panic ends the process.
 
 /// Run `job`; on a `Bug`, report it and make a best-effort 500 response.
-func runJobGuarded(job: in Web.RequestJob): Unit {
+func runJobGuarded(job: in RequestJob): Unit {
   try {
     job.run()
   } catch Bug as e {
@@ -30,7 +30,7 @@ func runJobGuarded(job: in Web.RequestJob): Unit {
 }
 
 /// One worker tick; a failing tick is logged and the loop carries on.
-func tickGuarded(worker: in Web.Worker): Unit {
+func tickGuarded(worker: in Worker): Unit {
   try {
     worker.tick()
   } catch Bug as e {
@@ -40,7 +40,7 @@ func tickGuarded(worker: in Web.Worker): Unit {
 
 /// One accept step. A failure of the listener itself is reported through the
 /// loop's `fail`, which logs it, stops the listener and sets the exit code.
-pub func runAcceptStep(loop: in Web.AcceptLoop): Unit {
+pub func runAcceptStep(loop: in AcceptLoop): Unit {
   try {
     loop.step()
   } catch Bug as e {

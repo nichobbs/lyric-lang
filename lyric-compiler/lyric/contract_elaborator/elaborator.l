@@ -3380,6 +3380,20 @@ func inheritedClauses(sig: in FunctionSig, fn: in FunctionDecl): List[ContractCl
   acc
 }
 
+/// The text of the inherited clause `x` with the interface method's parameter names replaced by the implementing
+/// method's, as a violation message states it (D1032).
+pub func renamedClauseText(x: in Expr, from: in List[String], to: in List[String]): String {
+  val renames: Map[String, String] = newMap()
+  var i = 0
+  while i < from.count and i < to.count {
+    if from[i] != to[i] {
+      renames.add(from[i], to[i])
+    }
+    i = i + 1
+  }
+  Fmt.exprInline(0, substResult(x, "", renames))
+}
+
 // True when `contracts` already holds the clause `e` written at `sp` — the
 // same source position and the same text, so a coincidental offset match
 // between clauses in two different files is not mistaken for a copy.
@@ -3617,6 +3631,10 @@ pub func hasReleaseElide(anns: in List[Annotation]): Bool {
   }
   false
 }
+
+/// Whether a build's contracts follow the release policy for `anns`' file: marked by `Lyric.Pipeline`, and not a
+/// `@proof_required` package (whose contracts are always checked).
+pub func releaseElides(anns: in List[Annotation]): Bool = hasReleaseElide(anns) and not isProofRequired(anns)
 
 // The clauses of a function, method or protected-type member that the release
 // policy still checks: every `ensures:` goes, and `requires:` goes unless the

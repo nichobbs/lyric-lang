@@ -1,0 +1,7 @@
+[package]
+name = "reject-wire-dependency-cycle"
+version = "0.1.0"
+[project]
+name = "RejectWireDependencyCycle"
+[project.packages]
+"App" = "app"

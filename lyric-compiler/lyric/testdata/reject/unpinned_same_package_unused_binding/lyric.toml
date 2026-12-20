@@ -1,0 +1,7 @@
+[package]
+name = "reject-unpinned-same-package-unused-binding"
+version = "0.1.0"
+[project]
+name = "RejectUnpinnedSamePackageUnusedBinding"
+[project.packages]
+"App" = "app"

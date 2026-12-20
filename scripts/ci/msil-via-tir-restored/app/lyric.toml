@@ -1,0 +1,14 @@
+[package]
+name = "RestoredApp"
+version = "0.1.0"
+
+[project]
+name = "RestoredApp"
+output = "single"
+output_assembly = "RestoredApp.dll"
+
+[project.packages]
+"RestoredApp" = "src/app.l"
+
+[dependencies]
+"RestoredLib" = { path = "../lib" }

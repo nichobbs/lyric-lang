@@ -173,6 +173,13 @@ pub union ConvKind {
   /// no range check and no rounding, so it is the identity on the value's representation (D508).  The operand
   /// and the node are `Int`/`UInt` or `Long`/`ULong`, one each.
   case CvReinterpret
+  /// A value written to an erased slot: the JVM's `Object` slot of a generic type, whose declared type is a bare
+  /// type parameter (`Lyric.Tir.Erase`, docs/70 section 7.3, D930).  The node has its operand's type; the backend
+  /// boxes a primitive and leaves a reference as it is.
+  case CvErase
+  /// A value read from an erased slot, at the type the use gives it: the backend casts (or unboxes) the `Object` it
+  /// finds there to the class of that type's erasure.  The node has its operand's type.
+  case CvUnerase
 }
 
 pub union ShortOp {
@@ -221,6 +228,10 @@ pub union TLit {
 pub record TPlace {
   ty: Ty
   kind: TPlaceKind
+  /// The source span of the place as written (the argument of an `out`/`inout` parameter, the target of an
+  /// assignment); no source for a place the builder or a pass makes.  A backend reports a diagnostic about the place
+  /// (native N0024) here (docs/70 phase 4a, #9605).
+  span: Span = noSourceSpan()
 }
 
 pub union TPlaceKind {
@@ -398,6 +409,12 @@ pub record TFnDecl {
   /// An `async func` whose body yields: `ret` is the type of each yielded value and the body is the
   /// generator's code, a `Unit` block, not a value of `ret`.
   isGenerator: Bool = false
+  /// The `"Type.Member"` of an `@externTarget` function, which has no body: what a backend that emits the function as a stub
+  /// over the host member reads it from (D1095).  Empty for every other function.
+  externTarget: String = ""
+  /// `"static"` or `"instance"` when the function carries `@externStatic` or `@externInstance` (both: `"static"`, as the MSIL
+  /// resolver reads them), the choice between overloads of one target a backend makes; empty otherwise (D1097).
+  externHint: String = ""
   /// The source text of each `requires:` and `ensures:` clause as the formatter renders it, parallel to `preconds` and
   /// `postconds`: what a contract violation message prints (`PreconditionViolated: Owner.f requires x > 0`).  TIR has no
   /// source text of its own; the builder records it from the clause.  Empty for a declaration read from an interface.
@@ -406,11 +423,30 @@ pub record TFnDecl {
   /// Declared `pub`: a public function is an invariant boundary (docs/08 §7.1), where a value of a type
   /// that declares `invariant:` clauses is checked as it crosses (D507).
   isPublic: Bool = false
+  /// Declared `internal`: visible to the whole package and the hidden-export rule does not mark it (D1345); `isPublic` stays false, so it is
+  /// not an invariant boundary.
+  isInternal: Bool = false
+  /// The declaration carries at least one annotation.  With `isPublic` and the name this is all the hidden-export rule of the
+  /// JVM and MSIL backends reads (a non-`pub` function other than `main`, a `__` helper or an annotated one, D1222), so a backend
+  /// without the AST can decide it from the TIR declaration alone (D1233).
+  annotated: Bool = false
   /// The `invariant:` clauses of the protected type a member belongs to, built in the member's scope (a bare field
   /// name is a field of the receiver), and their formatter-rendered text: asserted after the member's own
   /// postconditions at every way out of it (docs/08 §7.1, D509).
   invariants: List[TExpr] = newList()
   invariantTexts: List[String] = newList()
+  /// Whether the member's `requires:` clauses are part of a public boundary: a `pub` function, a member of a `pub` type, an
+  /// `impl` member (reached through its interface).  The release contract policy (book chapter 17, section 17.4) keeps
+  /// exactly these `requires:` clauses and drops every `ensures:` (#9763).
+  requiresPublic: Bool = false
+  /// How many leading statements of the body, once `Tir.Contracts` has elaborated it, are the entry checks (the `old(..)` snapshots, the
+  /// boundary checks and the `requires:` asserts): the body proper starts after them.  A protected member's `when:` barrier is waited on
+  /// between the two (docs/08 §8.2: `requires:` first, then the barrier).  0 when the pass did not elaborate the function.
+  entryChecks: Int = 0
+  /// False for an `impl` member of an interface of another package whose contract the build could not read: the
+  /// clauses the member must assert are not all in `preconds`/`postconds`, and a backend that lowers it without
+  /// them keeps what the AST path asserts (D1170).
+  inheritsKnown: Bool = true
 }
 
 /// A callable's signature, as a call checks against it.
@@ -419,6 +455,8 @@ pub record TSig {
   params: List[TParamTy]
   ret: Ty
   isAsync: Bool
+  /// An `async func` whose body yields (`TFnDecl.isGenerator`): a call of it is the iterable of a `for` and nothing else (D1038).
+  isGenerator: Bool = false
 }
 
 pub record TFieldSig {
@@ -480,10 +518,141 @@ pub record TImplDecl {
   span: Span
 }
 
+/// A module-level `val` or `const` (D1035): its symbol (the DefPath `Pkg::name` a read `XGlobal` names), its type and
+/// its initialiser as a typed expression of that type.  A value is initialised once, in the order the package
+/// declares them (an initialiser may read an earlier value of the package), and a package's values are initialised after
+/// those of the packages it imports.  The initialiser is built where no function is, so it has no parameters and no
+/// receiver; a `@build_const` value is the literal the build substituted for its fallback.  A binding the builder cannot
+/// express (a destructuring `val`) is not listed and is counted as uncovered.
+pub record TModuleVal {
+  sym: SymbolId
+  name: String
+  ty: Ty
+  /// True for a `const`, false for a `val`.
+  isConst: Bool
+  /// True for a `pub` declaration: another package reads it.
+  isPub: Bool
+  init: TExpr
+  span: Span
+}
+
+/// How a wire member is provided (docs/01 wire blocks): `@provided` is a parameter of the generated `bootstrap`; `singleton`, a
+/// `local` and a `bind` are built once by `bootstrap`, in dependency order (a `bind` is stored under the simple name of its
+/// interface).  A `scoped` binding is carried too, though no backend lowers it yet (#2972).
+pub union TWireKind {
+  case TwProvided
+  case TwSingleton
+  case TwLocal
+  case TwBind
+  /// `scoped[S] name = init`: one per scope of type `S` (docs/01).  No backend lowers it yet (#2972): the declaration is carried so
+  /// that no member is outside the TIR, and a backend reports it by name.
+  case TwScoped(scopeName: String)
+}
+
+/// One member of a wire: a symbol (the DefPath `Pkg::Wire::name`, which a read of the member inside a later initialiser names as
+/// `XGlobal`), its declared type and, for every kind but `TwProvided`, the initialiser as a typed expression of that type.  An
+/// initialiser reads an earlier or later member of the same wire through `XGlobal` of the member's symbol: a backend orders the
+/// members by those reads.
+pub record TWireMember {
+  sym: SymbolId
+  name: String
+  kind: TWireKind
+  ty: Ty
+  init: Option[TExpr]
+  span: Span
+}
+
+/// A `wire { ... }` block (docs/58 templates are already expanded away by `Lyric.WireExpand`): its members in declaration order
+/// and the names of the exposed bindings.  The backends emit a class with a `bootstrap(provided...)` factory and an accessor per
+/// exposed binding; a call of either is `IoWire` (D684).
+pub record TWireDecl {
+  sym: SymbolId
+  name: String
+  members: List[TWireMember]
+  exposes: List[String]
+  isPub: Bool
+  span: Span
+}
+
+/// A member's initialiser as the body of a function with no parameters that returns the member's type, as `moduleValAsFn` does for a
+/// module value: a pass written over functions rewrites it.  A `@provided` member has no initialiser and is returned as it is.
+pub func wireMemberAsFn(m: in TWireMember): TFnDecl {
+  TFnDecl(
+    sym = m.sym,
+    typeParams = newList(),
+    params = newList(),
+    ret = m.ty,
+    isAsync = false,
+    preconds = newList(),
+    postconds = newList(),
+    body = m.init,
+    span = m.span
+  )
+}
+
+pub func wireMemberWithBody(m: in TWireMember, f: in TFnDecl): TWireMember {
+  match m.init {
+    case Some(_) -> m.copy(init = f.body)
+    case None -> m
+  }
+}
+
+/// `wires` with `f` applied to each member's initialiser as the body of a function.
+pub func mapWires(wires: in List[TWireDecl], f: in (TFnDecl) -> TFnDecl): List[TWireDecl] {
+  val res: List[TWireDecl] = newList()
+  for w in wires {
+    val ms: List[TWireMember] = newList()
+    for m in w.members {
+      match m.init {
+        case Some(_) -> ms.add(wireMemberWithBody(m, f(wireMemberAsFn(m))))
+        case None -> ms.add(m)
+      }
+    }
+    res.add(w.copy(members = ms))
+  }
+  res
+}
+
 pub record TPackage {
   name: String
   symbols: List[TSymEntry]
   funcs: List[TFnDecl]
   /// The package's `impl` blocks (D860).  A pass that rebuilds the package keeps them.
   impls: List[TImplDecl] = newList()
+  /// The package's module-level values, in declaration order (D1035).  A pass that rebuilds the package keeps them.
+  vals: List[TModuleVal] = newList()
+  /// The package's `wire` blocks (D1443).  A pass that rebuilds the package keeps them.
+  wires: List[TWireDecl] = newList()
+}
+
+/// A module value's initialiser as the body of a function with no parameters (D1035): a pass written over functions
+/// rewrites it, and `moduleValWithBody` puts the rewritten body back.
+pub func moduleValAsFn(v: in TModuleVal): TFnDecl {
+  TFnDecl(
+    sym = v.sym,
+    typeParams = newList(),
+    params = newList(),
+    ret = v.ty,
+    isAsync = false,
+    preconds = newList(),
+    postconds = newList(),
+    body = Some(value = v.init),
+    span = v.span
+  )
+}
+
+pub func moduleValWithBody(v: in TModuleVal, f: in TFnDecl): TModuleVal {
+  match f.body {
+    case Some(b) -> v.copy(init = b)
+    case None -> v
+  }
+}
+
+/// `vals` with `f` applied to each initialiser as the body of a function.
+pub func mapModuleVals(vals: in List[TModuleVal], f: in (TFnDecl) -> TFnDecl): List[TModuleVal] {
+  val res: List[TModuleVal] = newList()
+  for v in vals {
+    res.add(moduleValWithBody(v, f(moduleValAsFn(v))))
+  }
+  res
 }

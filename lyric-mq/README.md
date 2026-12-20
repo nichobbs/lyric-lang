@@ -7,13 +7,14 @@ Transport-agnostic message queue with pluggable broker backends.
 ## Backends
 
 The package ships one backend, the in-process broker (`Mq.InMemory`). It is
-pure Lyric (protected types), thread-safe, and identical on `dotnet` and `jvm`.
+pure Lyric (protected types), thread-safe, and identical on `dotnet` and `jvm`; it also passes its conformance suite on `native`.
 `Mq.connect()` / `Mq.connectTo()` open an independent in-process queue.
 
 Networked brokers (RabbitMQ, Azure Service Bus, SQS, Kafka) are not part of
-this package (D552). They belong in their own packages, which implement
+this package (D552). They are their own packages in `nichobbs/lyric-ecosystem`
+(`Lyric.Mq.ActiveMq`, `Lyric.Mq.RabbitMq`, `Lyric.Mq.Sqs`), which implement
 `MessageQueue` and `QueueConsumer` and run the conformance suite
-`Testing.Conformance.Mq` from `lyric-testing`.
+`Testing.Conformance.Mq` from `lyric-conformance`.
 
 ### Migration note
 

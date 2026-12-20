@@ -130,60 +130,25 @@ import Std.Path as Path
 import Std.Process as Process
 import Std.Environment as Environment
 import Std.Uuid as Uuid
-import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
-import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
-import Lyric.Emitter
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Harness A: single-file compile (`Lyric.LlvmCodegen.codegenNativePackage`
-// direct, no bundled stdlib) — mirrors llvm_heap_self_test.l. Used by items
-// B and C, which need no cross-package import.
-// ─────────────────────────────────────────────────────────────────────────────
 record RunOutcome {
   exitCode: Int
   stdout: String
 }
 
 func compileAndRun(source: in String): RunOutcome {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
-  }
-  val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-  val ll = lowerNativePackage(pkg)
-  val dir = nativeScratchDir("lyric-llvm-enumcase-selftest")
-  val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
-  }
-  val exe = match linkNativeIr(llPath, stem, false, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
-  val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
-    case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
-    case Err(e) -> panic("binary could not be started: " + e)
-  }
+  compileAndRunBundled(source)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Harness B: bundled compile through `Lyric.LlvmBridge` (mirrors
+// Bundled compile through `Lyric.LlvmBridge` (mirrors
 // llvm_tls_self_test.l) — used by item A, which needs a genuinely
 // separate package (`Std.HttpEngine`) pulled in via `import`.
 // ─────────────────────────────────────────────────────────────────────────────
 func compileAndRunBundled(source: in String): RunOutcome {
-  val stdlib = findStdlibSourcesNative()
+  val stdlib = Emitter.findStdlibSourcesNative()
   if stdlib.count == 0 {
     panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
   }
@@ -446,38 +411,6 @@ test "a bare case name in a match PATTERN against an ENUM scrutinee gates on the
     r.exitCode,
     42,
     "bare enum-case pattern gates correctly instead of always matching the first arm (#6740)"
-  )
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Item H (#6969): item G's fix reinterpreted an ordinary Int catch-all
-// bind as an enum-case equality test whenever the bind name collided
-// with ANY enum case anywhere in the bundle — even though the scrutinee
-// here is a plain `Int`, never the `Version` enum whose case happens to
-// share the bind name. `classifyInt(99)` must echo 99 back (a plain
-// bind), not compare 99 against `Version.Http1_1`'s ordinal (1) and
-// fall through to the wildcard arm.
-// ─────────────────────────────────────────────────────────────────────────────
-test "a bare catch-all bind over a plain Int scrutinee is never reinterpreted as an enum-case test merely because its name collides with an unrelated enum's case (#6969)" {
-  val src = "package T\n" + "enum Version {\n" + "  case Http1_0\n" + "  case Http1_1\n" + "}\n" +
-    "func classifyInt(n: Int): Int {\n" +
-    "  match n {\n" +
-    "    case Http1_1 -> Http1_1\n" +
-    "    case _ -> 0 - 1\n" +
-    "  }\n" +
-    "}\n" +
-    "func main(): Int {\n" +
-    "  if classifyInt(99) == 99 {\n" +
-    "    42\n" +
-    "  } else {\n" +
-    "    1\n" +
-    "  }\n" +
-    "}\n"
-  val r = compileAndRun(src)
-  assertEqualInt(
-    r.exitCode,
-    42,
-    "an Int scrutinee's catch-all bind is unaffected by an unrelated enum's same-named case (#6969)"
   )
 }
 

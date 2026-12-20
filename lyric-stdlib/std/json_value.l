@@ -24,7 +24,9 @@
 //!
 //! Numbers: an integral literal in the i64 range is `JInt`; anything else
 //! (a fraction, an exponent, or an integer outside i64) is `JFloat`, the
-//! same classification as `Std.Yaml`.  Parsing is depth-limited (default
+//! same classification as `Std.Yaml`.  `writeValue` keeps the case: a
+//! whole-number `JFloat` is written with a fraction (`2.0`, never `2`), so it
+//! reads back as `JFloat` (D1063).  Parsing is depth-limited (default
 //! 128) so a hostile document cannot exhaust the stack.
 @runtime_checked
 @pure
@@ -581,7 +583,14 @@ func writeDouble(f: in Double): String {
       "Std.JsonValue.writeValue: cannot represent a NaN or Infinity Double as a JSON number (RFC 8259 has no such literal)"
     )
   }
-  f.toString()
+  val text = f.toString()
+  // A whole-number double prints as `2` on some targets and `2.0` on others; `parseValue`
+  // reads `2` back as `JInt`, so the writer always keeps a fraction or an exponent.
+  if Str.contains(text, ".") or Str.contains(text, "e") or Str.contains(text, "E") {
+    text
+  } else {
+    text + ".0"
+  }
 }
 
 func writeArrayItems(items: in List[JsonValue]): String {

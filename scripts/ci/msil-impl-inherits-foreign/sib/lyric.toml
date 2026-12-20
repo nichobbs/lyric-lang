@@ -1,0 +1,10 @@
+[package]
+name = "QSib"
+version = "0.1.0"
+[project]
+name = "QSib"
+output = "single"
+output_assembly = "QSib.dll"
+[project.packages]
+"QMq" = "src/q.l"
+"QImpl" = "src/i.l"

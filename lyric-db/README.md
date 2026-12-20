@@ -420,3 +420,13 @@ Handles are real ADO.NET object references (`Db.Kernel.Net.DbConn` /
 ## Decision log
 
 See `docs/03-decision-log.md` D056.
+
+## Conformance
+
+`Testing.Conformance.Db` (in `lyric-testing`, `dotnet` and the JVM) holds the
+`DbConnection` and `DbTransaction` contract: `runTransactions` (the transaction
+state machine and `PARAM_COUNT_MISMATCH`, which `MockDbConnection` also
+passes) and `runSql` (DDL, affected-row counts, typed reads, NULL, commit and
+rollback visibility). `lyric-testing`'s tests run both against SQLite
+(`sqlite::memory:`) on both targets. A new backend runs the same two suites from
+its own tests; see `lyric-conformance/README.md`.

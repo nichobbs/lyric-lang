@@ -54,7 +54,8 @@ echo "OK: native AOT binary produced and executed correctly (hello-aot + build_p
 # a developer's `./bin/lyric` are), overwriting the wrapper script in place.
 # The stage-1 DLLs this job already has (checked above) make this a
 # ~1-2s relink, no NuGet/ILCompiler work.
-dotnet build bootstrap/src/Lyric.Cli.Aot --configuration "$BUILD_CONFIG" --no-incremental
+# From bootstrap/, where global.json pins the SDK (it is read from the working directory, not the project).
+(cd bootstrap && dotnet build src/Lyric.Cli.Aot --configuration "$BUILD_CONFIG" --no-incremental)
 if head -c 2 "$lyric_bin" | grep -q '#!'; then
   echo "::error::$lyric_bin is still a shell wrapper after rebuild; #7514 regression guard would not exercise the real AOT apphost"
   exit 1

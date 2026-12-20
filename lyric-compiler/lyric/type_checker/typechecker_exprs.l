@@ -364,22 +364,22 @@ func hasDerive(tbl: in SymbolTable, marker: in String, t: in Type): Bool {
         match sym.kind {
           case DKDistinctType(did, dt) -> {
             if symbolIdEq(did, tid) {
-              return listContainsStr(dt.derives, marker)
+              return listContains(dt.derives, marker)
             }
           }
           case DKRecord(rid, _) -> {
             if symbolIdEq(rid, tid) {
-              return listContainsStr(sym.derives, marker)
+              return listContains(sym.derives, marker)
             }
           }
           case DKExposedRec(rid, _) -> {
             if symbolIdEq(rid, tid) {
-              return listContainsStr(sym.derives, marker)
+              return listContains(sym.derives, marker)
             }
           }
           case DKUnion(uid, _) -> {
             if symbolIdEq(uid, tid) {
-              return listContainsStr(sym.derives, marker)
+              return listContains(sym.derives, marker)
             }
           }
           case _ -> {
@@ -391,17 +391,6 @@ func hasDerive(tbl: in SymbolTable, marker: in String, t: in Type): Bool {
     }
     case _ -> false
   }
-}
-
-func listContainsStr(xs: in List[String], s: in String): Bool {
-  var i = 0
-  while i < xs.count {
-    if xs[i] == s {
-      return true
-    }
-    i = i + 1
-  }
-  false
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -461,7 +450,7 @@ func patternIsCatchAll(p: in Pattern, caseNames: in List[String]): Bool {
     case PWildcard -> true
     case PBinding(name, inner) -> match inner {
       case Some(ip) -> patternIsCatchAll(ip, caseNames)
-      case None -> not listContainsStr(caseNames, name)
+      case None -> not listContains(caseNames, name)
     }
     case PParen(ip) -> patternIsCatchAll(ip, caseNames)
     case POr(ps) -> {
@@ -484,14 +473,14 @@ func collectCoveredCases(p: in Pattern, caseNames: in List[String], covered: in 
   match p.kind {
     case PBinding(name, inner) -> match inner {
       case Some(ip) -> collectCoveredCases(ip, caseNames, covered)
-      case None -> if listContainsStr(caseNames, name) and not listContainsStr(covered, name) {
+      case None -> if listContains(caseNames, name) and not listContains(covered, name) {
         covered.add(name)
       }
     }
     case PConstructor(head, _) -> {
       if head.segments.count > 0 {
         val nm = head.segments[head.segments.count - 1]
-        if listContainsStr(caseNames, nm) and not listContainsStr(covered, nm) {
+        if listContains(caseNames, nm) and not listContains(covered, nm) {
           covered.add(nm)
         }
       }
@@ -499,7 +488,7 @@ func collectCoveredCases(p: in Pattern, caseNames: in List[String], covered: in 
     case PRecord(head, _, _) -> {
       if head.segments.count > 0 {
         val nm = head.segments[head.segments.count - 1]
-        if listContainsStr(caseNames, nm) and not listContainsStr(covered, nm) {
+        if listContains(caseNames, nm) and not listContains(covered, nm) {
           covered.add(nm)
         }
       }
@@ -1043,7 +1032,7 @@ func matchProvedExhaustive(tbl: in SymbolTable, st: in Type, arms: in List[Match
       }
       var allCovered = true
       for c in caseNames {
-        if not listContainsStr(covered, c) {
+        if not listContains(covered, c) {
           allCovered = false
         }
       }
@@ -1163,7 +1152,7 @@ func checkMatchExhaustive(
           val missing: List[String] = newList()
           var c = 0
           while c < caseNames.count {
-            if not listContainsStr(covered, caseNames[c]) {
+            if not listContains(covered, caseNames[c]) {
               missing.add(caseNames[c])
             }
             c = c + 1
@@ -1195,7 +1184,7 @@ func patternSurelyIrrefutable(p: in Pattern, caseNames: in List[String]): Bool {
     case PWildcard -> true
     case PBinding(name, inner) -> match inner {
       case Some(ip) -> patternSurelyIrrefutable(ip, caseNames)
-      case None -> name.length > 0 and not listContainsStr(caseNames, name) and
+      case None -> name.length > 0 and not listContains(caseNames, name) and
         isLowerAsciiStart(name)
     }
     case PParen(ip) -> patternSurelyIrrefutable(ip, caseNames)
@@ -1225,18 +1214,14 @@ func caseFullyCoveredBy(p: in Pattern, caseNames: in List[String]): Option[Strin
     case PParen(ip) -> caseFullyCoveredBy(ip, caseNames)
     case PBinding(name, inner) -> match inner {
       case Some(ip) -> caseFullyCoveredBy(ip, caseNames)
-      case None -> if listContainsStr(caseNames, name) {
-        Some(value = name)
-      } else {
-        None
-      }
+      case None -> if listContains(caseNames, name) { Some(value = name) } else { None }
     }
     case PConstructor(head, args) -> {
       if head.segments.count == 0 {
         return None
       }
       val nm = head.segments[head.segments.count - 1]
-      if not listContainsStr(caseNames, nm) {
+      if not listContains(caseNames, nm) {
         return None
       }
       for a in args {
@@ -1284,7 +1269,7 @@ func checkUnreachableArms(tbl: in SymbolTable, diag: in List[Diagnostic], st0: i
       val orAlts: List[Pattern] = match arm.pattern.kind { case POr(ps) -> ps; case _ -> newList() }
       if orAlts.count == 0 {
         match caseFullyCoveredBy(arm.pattern, caseNames) {
-          case Some(nm) -> if listContainsStr(covered, nm) {
+          case Some(nm) -> if listContains(covered, nm) {
             diag.add(
               errorDiagnostic(
                 "T0196",
@@ -1305,13 +1290,13 @@ func checkUnreachableArms(tbl: in SymbolTable, diag: in List[Diagnostic], st0: i
           if orAlts.count > 0 {
             for alt in orAlts {
               match caseFullyCoveredBy(alt, caseNames) {
-                case Some(nm) -> if not listContainsStr(covered, nm) { covered.add(nm) }
+                case Some(nm) -> if not listContains(covered, nm) { covered.add(nm) }
                 case None -> ()
               }
             }
           } else {
             match caseFullyCoveredBy(arm.pattern, caseNames) {
-              case Some(nm) -> if not listContainsStr(covered, nm) { covered.add(nm) }
+              case Some(nm) -> if not listContains(covered, nm) { covered.add(nm) }
               case None -> ()
             }
           }
@@ -1789,6 +1774,14 @@ func importedPackageMissing(
     return false
   }
   if symTablePackageHasAnySymbol(tbl, pkg) or symTablePackageHasAnyExternBlockMember(tbl, pkg) or symTableIsExternPathPackage(tbl, pkg) {
+    return false
+  }
+  val qualified: List[String] = newList()
+  for seg in pkg.split(".") {
+    qualified.add(seg)
+  }
+  qualified.add(name)
+  if symTableQualifiedNameResolves(tbl, qualified) {
     return false
   }
   for c in gatherOverloadCandidates(sigs, byNameSigKey(name)) {
@@ -2398,6 +2391,13 @@ func wireFactoryType(
               case None -> ()
             }
           }
+          // An exposed `@provided` member is read back as the value given to `bootstrap`; an exposed `bind` is named by its interface (D1447).
+          case WMProvided(pn, te, _) -> if pn == name {
+            result = Some(value = resolveType(tbl, newGenericContext(), scratch, te))
+          }
+          case WMBind(iface, _, _) -> if wireBindName(iface) == name {
+            result = Some(value = resolveType(tbl, newGenericContext(), scratch, iface))
+          }
           case _ -> ()
         }
       }
@@ -2697,7 +2697,7 @@ func collectEqLeaves(
       // no finite value; its repeated occurrence is compared as a leaf, and so
       // is any expansion nested deeper than `maxEqExpansionDepth`.
       val key = renderType(u)
-      if isStructuralEqRecord(tbl, u) and not listContainsStr(visiting, key) and visiting.count < maxEqExpansionDepth() {
+      if isStructuralEqRecord(tbl, u) and not listContains(visiting, key) and visiting.count < maxEqExpansionDepth() {
         visiting.add(key)
         if prefix.count > 0 {
           match typeExprForRef(tbl, u, span) {
@@ -2856,7 +2856,7 @@ func tyVarBoundedBy(sc: in Scope, t: in Type, marker: in String): Bool {
   match t {
     case TyParam(name, _) -> {
       for b in sc.bounds {
-        if b.name == name and listContainsStr(b.constraints, marker) {
+        if b.name == name and listContains(b.constraints, marker) {
           return true
         }
       }
@@ -2883,6 +2883,15 @@ func boundedOperandsClash(sc: in Scope, op: in BinOp, lhs: in Type, rhs: in Type
     case TyParam(ln, _) -> match rhs { case TyParam(rn, _) -> ln != rn; case TyError(_) -> false; case _ -> true }
     case TyError(_) -> false
     case _ -> match rhs { case TyError(_) -> false; case _ -> true }
+  }
+}
+
+// An operand left unchecked because the host, not Lyric, types it: a member of an extern type
+// (`tyErrorHost`), or one no checker rule resolves although the backends do.
+func isUncheckedHostOperand(t: in Type): Bool {
+  match t {
+    case TyError(d) -> d.index == 0 or d.index == -1 or d.index == -3
+    case _ -> false
   }
 }
 
@@ -2917,6 +2926,15 @@ func inferBinop(
       match lhs {
         case TyPrim(pt) -> match pt { case PtString -> return TyPrim(pt = PtString); case _ -> {  } }
         case _ -> {
+        }
+      }
+      // An operand the host's metadata types (an extern property read, `Env.MachineName`) has no type here; beside a
+      // `String` the `+` is a concatenation, so a chain of them stays a `String` (#9603).
+      if isUncheckedHostOperand(lhs) {
+        match rhs {
+          case TyPrim(pt) -> match pt { case PtString -> return TyPrim(pt = PtString); case _ -> {  } }
+          case _ -> {
+          }
         }
       }
       val lhsOk = isNumericType(lhs) or hasDerive(tbl, "Add", lhs) or tyVarBoundedBy(sc, lhs, "Add")
@@ -3427,6 +3445,14 @@ func builtinMember(tbl: in SymbolTable, recvRaw: in Type, name: in String): Opti
           val noParams: List[Type] = newList()
           return Some(value = TyFunction(params = noParams, ret = TySlice(element = targs[0]), isAsync = false))
         }
+        // `xs.toList()` is a shallow copy: a `List` of the same element type (docs/01, the collection
+        // members), recorded as the built-in `List.toList` (#9541).
+        if name == "toList" {
+          val noParams: List[Type] = newList()
+          return Some(
+            value = TyFunction(params = noParams, ret = TyUser(id = tid, name = "List", args = targs), isAsync = false)
+          )
+        }
         if name == "count" {
           return Some(value = TyPrim(pt = PtInt))
         }
@@ -3873,11 +3899,15 @@ func checkNonVarFieldWrite(
 
 pub func fieldsOfRecord(tbl: in SymbolTable, tid: in SymbolId): List[FieldEntry] {
   val result: List[FieldEntry] = newList()
+  // A record has one declaration.  A package restored once for each of its packages from one assembly puts the same declaration
+  // in the table more than once, and its fields must not be read twice (D1401).
+  var found = false
   var i = 0
   while i < tbl.symbols.count {
     match tbl.symbols[i].kind {
       case DKRecord(did, rd) -> {
-        if symbolIdEq(did, tid) {
+        if not found and symbolIdEq(did, tid) {
+          found = true
           // Field types name the declaring package's own types, resolved in
           // its scope whatever the reading file imports (docs/01 §9.2).
           val saved = enterDeclaringScopeIfForeign(tbl, tbl.symbols[i])
@@ -3886,7 +3916,8 @@ pub func fieldsOfRecord(tbl: in SymbolTable, tid: in SymbolId): List[FieldEntry]
         }
       }
       case DKExposedRec(did, rd) -> {
-        if symbolIdEq(did, tid) {
+        if not found and symbolIdEq(did, tid) {
+          found = true
           // Field types name the declaring package's own types, resolved in
           // its scope whatever the reading file imports (docs/01 §9.2).
           val saved = enterDeclaringScopeIfForeign(tbl, tbl.symbols[i])
@@ -4603,7 +4634,7 @@ func stringIndexOfMember(tbl: in SymbolTable, name: in String): Option[Type] {
   }
   val ps: List[Type] = newList()
   ps.add(TyPrim(pt = PtString))
-  if listContainsStr(tbl.scopeImports, "Std.String") {
+  if listContains(tbl.scopeImports, "Std.String") {
     // #7737: the Std.String functions return `Std.Core.Option`; resolve it by
     // owning package so a package's own `union Option` never types the call.
     match symTableTryFindInPackage(tbl, "Std.Core", "Option") {
@@ -4696,6 +4727,19 @@ func stringHostMethodType(name: in String): Option[Type] {
     return Some(value = TyFunction(params = ps, ret = TySlice(element = strT), isAsync = false))
   }
   None
+}
+
+/// The type of the `String` built-in member `name`: `length` and `isEmpty` as the field-style reads the checker gives
+/// them, and the documented host-method surface (`stringHostMethodType`) as the function type it has.  The TIR builder
+/// uses it for a member of a host value the checker left unchecked, which the code puts to use as a `String` (D1155).
+pub func stringBuiltinMemberType(name: in String): Option[Type] {
+  if name == "length" {
+    return Some(value = TyPrim(pt = PtInt))
+  }
+  if name == "isEmpty" {
+    return Some(value = TyPrim(pt = PtBool))
+  }
+  stringHostMethodType(name)
 }
 
 // #7737: is `tid` the stdlib `Std.CollectionsHost` type called `name`
@@ -5100,20 +5144,32 @@ func isHostClassElem(e: in ExternIterElem): Bool {
 // (the boundary's dynamic type, which the backends convert to whatever the Lyric
 // side declares, `e.Current` read as a `String`), the host string (it may be
 // null, and an `extern type` alias of it is Lyric's `String`), and the
-// primitives Lyric has no type for (`Int16`, `UInt32`, `Single`, ...), which
-// the backends widen by sign.
+// primitives Lyric has no type for (`UInt64`, `Single`, ...), which the
+// backends widen by sign.
 func isHostObjectElem(e: in ExternIterElem): Bool {
   match e {
     case EIEHost(h, _) -> h == "System.Object" or h == "java.lang.Object" or isHostStringTypeName(h) or
-      h == "System.SByte" or
-      h == "System.Int16" or
-      h == "System.UInt16" or
-      h == "System.UInt32" or
       h == "System.UInt64" or
       h == "System.Single" or
       h == "System.IntPtr" or
       h == "System.UIntPtr"
     case _ -> false
+  }
+}
+
+// The Lyric type a host `SByte`, `Int16`, `UInt16` (`Int`) or `UInt32` (`Long`) result widens to.
+func widenedHostIntElem(e: in ExternIterElem): Option[Type] {
+  match e {
+    case EIEHost(h, _) -> {
+      if h == "System.SByte" or h == "System.Int16" or h == "System.UInt16" {
+        Some(value = TyPrim(pt = PtInt))
+      } else if h == "System.UInt32" {
+        Some(value = TyPrim(pt = PtLong))
+      } else {
+        None
+      }
+    }
+    case _ -> None
   }
 }
 
@@ -5124,15 +5180,34 @@ func isHostObjectElem(e: in ExternIterElem): Bool {
 // bridge cannot read, disagreeing overloads, a host result no `extern type`
 // names) is left unchecked, explicitly (`tyErrorHost`), never guessed.
 func externMemberResult(
-  tbl: in SymbolTable, er: in ExternReceiver, member: in String, argc: in Int, isProperty: in Bool
+  tbl: in SymbolTable,
+  er0: in ExternReceiver,
+  member: in String,
+  argc: in Int,
+  isProperty: in Bool,
 ): Type {
   if tbl.externIterResolver.count == 0 {
     return tyErrorHost()
+  }
+  // An `extern type` that spells its instantiation (`ValueTask`1[System.Int32]`) is the open host type applied to the arguments in its brackets.
+  var er = er0
+  if externDeclIsInstantiation(er0.decl) {
+    val bracketArgs = match bracketedExternArgs(tbl, er0.decl.clrName) {
+      case Some(a) -> a
+      case None -> return tyErrorHost()
+    }
+    er = ExternReceiver(decl = er0.decl.copy(clrName = beforeBracket(er0.decl.clrName)), targs = bracketArgs)
   }
   match tbl.externIterResolver[0].resolveMember(er.decl.clrName, member, argc, isProperty) {
     case None -> tyErrorHost()
     case Some(EMTVoid) -> TyPrim(pt = PtUnit)
     case Some(EMTType(elem)) -> {
+      // A CLR integer Lyric has no type for is the nearest Lyric type it widens to (docs/01, the extern members of a host type): `SByte`, `Int16` and `UInt16` are
+      // `Int`, `UInt32` is `Long`.  The backends widen the host's result where it is read.
+      match widenedHostIntElem(elem) {
+        case Some(t) -> return t
+        case None -> ()
+      }
       if isHostObjectElem(elem) or isHostClassElem(elem) {
         return tyErrorHost()
       }
@@ -5142,6 +5217,77 @@ func externMemberResult(
         case None -> tyErrorHost()
       }
     }
+  }
+}
+
+// The host name up to its instantiation brackets.
+func beforeBracket(clrName: in String): String {
+  var i = 0
+  while i < clrName.length {
+    if clrName.substring(i, 1) == "[" {
+      return clrName.substring(0, i)
+    }
+    i = i + 1
+  }
+  clrName
+}
+
+// The type arguments written in the brackets of an instantiated host name (`ValueTask`1[System.Int32]`): a host primitive is the Lyric
+// primitive, any other the `extern type` bound to it.  None for a nested instantiation or an argument with no type to name it.
+func bracketedExternArgs(tbl: in SymbolTable, clrName: in String): Option[List[Type]] {
+  var open = -1
+  var i = 0
+  while i < clrName.length and open < 0 {
+    if clrName.substring(i, 1) == "[" {
+      open = i
+    }
+    i = i + 1
+  }
+  if open < 0 or not clrName.endsWith("]") {
+    return None
+  }
+  val body = clrName.substring(open + 1, clrName.length - open - 2)
+  val found: List[Type] = newList()
+  var start = 0
+  var k = 0
+  while k <= body.length {
+    if k == body.length or body.substring(k, 1) == "," {
+      val part = body.substring(start, k - start)
+      start = k + 1
+      val prim = hostPrimitiveTypeOfName(part)
+      match prim {
+        case Some(t) -> found.add(t)
+        case None -> {
+          if part.length == 0 or externHostBase(part) != beforeBracket(part) {
+            return None
+          }
+          match findExternTypeForHost(tbl, externHostBase(part), newList()) {
+            case Some(t) -> found.add(t)
+            case None -> return None
+          }
+        }
+      }
+    }
+    k = k + 1
+  }
+  Some(value = found)
+}
+
+func hostPrimitiveTypeOfName(n: in String): Option[Type] {
+  if n == "System.Int32" {
+    Some(value = TyPrim(pt = PtInt))
+  } else if n == "System.Int64" {
+    Some(value = TyPrim(pt = PtLong))
+  } else if n == "System.String" {
+    Some(value = TyPrim(pt = PtString))
+  } else if n == "System.Boolean" {
+    Some(value = TyPrim(pt = PtBool))
+  } else if n == "System.Double" {
+    Some(value = TyPrim(pt = PtDouble))
+  } else if n == "System.Byte" {
+    Some(value = TyPrim(pt = PtByte))
+  } else {
+    None
   }
 }
 
@@ -5213,6 +5359,7 @@ func reportInoutSelfThroughInterface(
   diag: in List[Diagnostic],
   recv: in Type,
   name: in String,
+  args: in List[CallArg],
   argTypes: in List[Type],
   span: in Span,
 ): Unit {
@@ -5222,11 +5369,20 @@ func reportInoutSelfThroughInterface(
         case DKInterface(_, _) -> {
           for entry in symTableMethodSigs(tbl, tid, name) {
             val offset = if entry.sig.params.count > 0 and entry.sig.params[0].name == "self" { 1 } else { 0 }
+            // An argument is paired with its parameter by name when it is named (#9531).
+            val paramNames: List[String] = newList()
+            var pn = offset
+            while pn < entry.sig.params.count {
+              paramNames.add(entry.sig.params[pn].name)
+              pn = pn + 1
+            }
+            val srcIdx = argIndicesInParamOrder(args, paramNames)
             var j = 0
             while j < entry.sig.params.count {
               val p = entry.sig.params[j]
               val byRef = match p.mode { case PMIn -> false; case _ -> true }
-              val ai = j - offset
+              val pi = j - offset
+              val ai = if pi >= 0 and pi < srcIdx.count { srcIdx[pi] } else { -1 }
               if byRef and tyMentionsSelf(p.ty) and ai >= 0 and ai < argTypes.count {
                 val ofInterface = match unrefine(argTypes[ai]) {
                   case TyUser(aid, _, _) -> symbolIdEq(aid, tid)
@@ -6170,7 +6326,8 @@ func recordUntypedBuiltinMember(
 ): Unit {
   match recvTy {
     case Some(rt) -> {
-      val monadAccessor = argCount == 0 and isReservedMonadAccessorName(memberName) and not isSilentTyError(resultTy)
+      val monadAccessor = argCount == 0 and isReservedMonadAccessorName(memberName) and not isSilentTyError(resultTy) and
+        monadAccessorType(tbl, rt, memberName).isSome()
       if monadAccessor {
         recordBuiltinCallee(tbl, callNode, builtinRecvHead(rt) + "." + memberName)
       }
@@ -7533,20 +7690,20 @@ func refTypePath(segs: in List[String], sp: in Span): ModulePath {
 // the annotation names the same type in the calling package; `None` for a
 // type with no source spelling here (a type variable, `Self`, an error).
 func typeExprForRef(tbl: in SymbolTable, t: in Type, sp: in Span): Option[TypeExpr] {
-  typeExprForRefV(tbl, t, sp, false)
+  typeExprForRefV(tbl, t, sp, false, false)
 }
 
 func typeExprsForRef(tbl: in SymbolTable, ts: in List[Type], sp: in Span): Option[List[TypeExpr]] {
-  typeExprsForRefV(tbl, ts, sp, false)
+  typeExprsForRefV(tbl, ts, sp, false, false)
 }
 
 /// `typeExprForRef` that spells a type variable by its name, for the array
 /// lowering's copy and fill intrinsics inside a generic body (D167).
 func typeExprForRefWithVars(tbl: in SymbolTable, t: in Type, sp: in Span): Option[TypeExpr] {
-  typeExprForRefV(tbl, t, sp, true)
+  typeExprForRefV(tbl, t, sp, true, false)
 }
 
-func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool): Option[TypeExpr] {
+func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool, whole: in Bool): Option[TypeExpr] {
   match t {
     case TyPrim(pt) -> match pt {
       case PtUnit -> Some(value = TypeExpr(kind = TUnit, span = sp))
@@ -7557,17 +7714,17 @@ func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool
         Some(value = TypeExpr(kind = TRef(path = refTypePath(segs, sp)), span = sp))
       }
     }
-    case TyRefined(u, _, _, _, _) -> typeExprForRefV(tbl, u, sp, vars)
-    case TyNullable(inner) -> match typeExprForRefV(tbl, inner, sp, vars) {
+    case TyRefined(u, _, _, _, _) -> typeExprForRefV(tbl, u, sp, vars, whole)
+    case TyNullable(inner) -> match typeExprForRefV(tbl, inner, sp, vars, whole) {
       case Some(te) -> Some(value = TypeExpr(kind = TNullable(inner = te), span = sp))
       case None -> None
     }
-    case TySlice(e) -> match typeExprForRefV(tbl, e, sp, vars) {
+    case TySlice(e) -> match typeExprForRefV(tbl, e, sp, vars, whole) {
       case Some(te) -> Some(value = TypeExpr(kind = TSlice(element = te), span = sp))
       case None -> None
     }
     case TyArray(sz, e, sv) -> match sz {
-      case Some(n) -> match typeExprForRefV(tbl, e, sp, vars) {
+      case Some(n) -> match typeExprForRefV(tbl, e, sp, vars, whole) {
         case Some(te) -> {
           val lenLit = mkExpr(ELiteral(lit = LInt(value = n.toLong(), suffix = I32, raw = "")), sp)
           Some(value = TypeExpr(kind = TArray(size = TAValue(expr = lenLit), element = te), span = sp))
@@ -7577,7 +7734,7 @@ func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool
       // A length that is a value generic parameter is spelled by its name;
       // each specialisation substitutes the bound length (D169).
       case None -> if hasSizeVar(sv) {
-        match typeExprForRefV(tbl, e, sp, vars) {
+        match typeExprForRefV(tbl, e, sp, vars, whole) {
           case Some(te) -> {
             val nsegs: List[String] = newList()
             nsegs.add(sizeVarName(sv))
@@ -7590,15 +7747,15 @@ func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool
         None
       }
     }
-    case TyTuple(elems) -> match typeExprsForRefV(tbl, elems, sp, vars) {
+    case TyTuple(elems) -> match typeExprsForRefV(tbl, elems, sp, vars, whole) {
       case Some(tes) -> Some(value = TypeExpr(kind = TTuple(types = tes), span = sp))
       case None -> None
     }
     case TyFunction(ps, r, isAsync) -> if isAsync {
       None
     } else {
-      match typeExprsForRefV(tbl, ps, sp, vars) {
-        case Some(ptes) -> match typeExprForRefV(tbl, r, sp, vars) {
+      match typeExprsForRefV(tbl, ps, sp, vars, whole) {
+        case Some(ptes) -> match typeExprForRefV(tbl, r, sp, vars, whole) {
           case Some(rte) -> Some(
             value = TypeExpr(
               kind = TFunction(parameters = ptes, retTy = rte),
@@ -7611,7 +7768,7 @@ func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool
       }
     }
     case TyUser(tid, nm, args) -> if symbolIdEq(tid, builtinBufferTypeId()) and args.count == 1 {
-      match typeExprForRefV(tbl, args[0], sp, vars) {
+      match typeExprForRefV(tbl, args[0], sp, vars, whole) {
         case Some(ate) -> {
           val bsegs: List[String] = newList()
           bsegs.add("buffer")
@@ -7622,7 +7779,7 @@ func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool
         case None -> None
       }
     } else {
-      typeExprForUserType(tbl, tid, args, sp, vars)
+      typeExprForUserType(tbl, tid, args, sp, vars, whole)
     }
     case TyParam(nm, _) -> if vars {
       val vsegs: List[String] = newList()
@@ -7636,7 +7793,12 @@ func typeExprForRefV(tbl: in SymbolTable, t: in Type, sp: in Span, vars: in Bool
 }
 
 func typeExprForUserType(
-  tbl: in SymbolTable, tid: in SymbolId, args: in List[Type], sp: in Span, vars: in Bool
+  tbl: in SymbolTable,
+  tid: in SymbolId,
+  args: in List[Type],
+  sp: in Span,
+  vars: in Bool,
+  whole: in Bool,
 ): Option[TypeExpr] {
   match symTableTypeSymbolOf(tbl, tid) {
     case Some(sym) -> {
@@ -7657,7 +7819,11 @@ func typeExprForUserType(
       if not bareOk and (origin.length == 0 or isExtern) {
         return None
       }
-      if not bareOk and origin != symTableScopePkg(tbl) {
+      // A call's type argument names a specialisation, which must not be shared by two types of one
+      // short name: a type of another package is spelled by its whole package path whether or not its bare
+      // name is in scope (#9879).  A type of the call's own package keeps its bare name: the path of a
+      // package-private type cannot be written to refer to it, and the copy lives in that package.
+      if origin != symTableScopePkg(tbl) and (not bareOk or (whole and origin.length > 0 and not isExtern)) {
         val pkgSegs = dottedSegsTc(origin)
         var k = 0
         while k < pkgSegs.count {
@@ -7676,7 +7842,7 @@ func typeExprForUserType(
             case TyLen(n) -> targs.add(
               TAValue(expr = mkExpr(ELiteral(lit = LInt(value = n.toLong(), suffix = I32, raw = "")), sp))
             )
-            case _ -> match typeExprForRefV(tbl, a, sp, vars) {
+            case _ -> match typeExprForRefV(tbl, a, sp, vars, whole) {
               case Some(ate) -> targs.add(TAType(ty = ate))
               case None -> return None
             }
@@ -7689,11 +7855,13 @@ func typeExprForUserType(
   }
 }
 
-func typeExprsForRefV(tbl: in SymbolTable, ts: in List[Type], sp: in Span, vars: in Bool): Option[List[TypeExpr]] {
+func typeExprsForRefV(
+  tbl: in SymbolTable, ts: in List[Type], sp: in Span, vars: in Bool, whole: in Bool
+): Option[List[TypeExpr]] {
   val acc: List[TypeExpr] = newList()
   var i = 0
   while i < ts.count {
-    match typeExprForRefV(tbl, ts[i], sp, vars) {
+    match typeExprForRefV(tbl, ts[i], sp, vars, whole) {
       case Some(te) -> acc.add(te)
       case None -> return None
     }
@@ -8720,6 +8888,14 @@ func resolveExprPath(
       }
       case None -> ()
     }
+    // A union case read through an alias, or a package that re-exports the declaring one (`pub use`, #9141).
+    match symTableQualifiedCase(tbl, path.segments) {
+      case Some(csym) -> {
+        recordRefNode(tbl, node, csym)
+        return inferUnionCaseConstruction(tbl, diag, csym, newList(), newList(), span, false)
+      }
+      case None -> ()
+    }
     return tyErrorSilent()
   }
   val name = path.segments[0]
@@ -8855,7 +9031,15 @@ func resolveExprPath(
       checkImportedVisibility(tbl, sym, span, diag)
       symTableNoteBareUse(tbl, sym, span)
       match sym.kind {
-        case DKUnionCase(_, _) -> {
+        case DKUnionCase(_, ucase) -> {
+          // A payload-less case name an enum of the same package also declares is
+          // told apart by the expected type, like a name two enums share (#9544).
+          if ucase.fields.count == 0 {
+            val mixed = mixedEnumUnionCaseOwners(tbl, name, sym.originPackage)
+            if mixed.count > 0 {
+              return tyErrorSharedCase(tbl, mixed)
+            }
+          }
           // A bare constructor reference like `Some` without call args infers as the
           // parent union with TyError type-args (uninferable without arguments).
           // The enclosing ECall arm re-infers with actual arg types and wins.
@@ -8883,6 +9067,12 @@ func resolveExprPath(
         // two enums sharing a case name are told apart by the scrutinee or the
         // expected type, which this site cannot see.
         case DKEnumCase(pid, _) -> {
+          // An enum case and a payload-less union case of the package share the name:
+          // the expected type decides (#9544).
+          val mixedOwners = mixedEnumUnionCaseOwners(tbl, name, sym.originPackage)
+          if mixedOwners.count > 0 {
+            return tyErrorSharedCase(tbl, mixedOwners)
+          }
           var unshared = true
           var onlyEnums = true
           val sharedOwners: List[SymbolId] = newList()
@@ -8926,10 +9116,52 @@ func resolveExprPath(
       }
     }
     case None -> {
-      diag.add(errorDiagnostic("T0020", "unknown name '" + name + "'" + symTableHiddenImportHint(tbl, name), span))
+      val declarers = hiddenEnumCaseDeclarers(tbl, name)
+      if declarers.count >= 2 {
+        diag.add(errorDiagnostic("T0222", ambiguousBareEnumCaseMessage(name, symTableScopePkg(tbl), declarers), span))
+      } else {
+        diag.add(errorDiagnostic("T0020", "unknown name '" + name + "'" + symTableHiddenImportHint(tbl, name), span))
+      }
     }
   }
   tyErrorSilent()
+}
+
+// The `<package>.<Enum>` of every enum, in registration order, that declares a
+// case `name` which the file cannot see: the enums a bare `name` with no
+// expected type could mean were one of them visible (T0222).
+func hiddenEnumCaseDeclarers(tbl: in SymbolTable, name: in String): List[String] {
+  val seen: List[String] = newList()
+  for other in symTableTryFindAllNamed(tbl, name) {
+    match other.kind {
+      case DKEnumCase(opid, _) -> {
+        val owner = other.originPackage + "." + typeNameOfId(tbl, opid)
+        if not listContains(seen, owner) {
+          seen.add(owner)
+        }
+      }
+      case _ -> ()
+    }
+  }
+  seen
+}
+
+// T0222: a bare enum case two or more enums declare, none of them the current
+// package's or imported by it, with no expected enum type to say which is
+// meant.
+func ambiguousBareEnumCaseMessage(caseName: in String, currentPkg: in String, declarers: in List[String]): String {
+  var names = ""
+  for d in declarers {
+    if names.length > 0 {
+      names = names + ", "
+    }
+    names = names + d
+  }
+  "ambiguous enum case '" + caseName + "' in package '" + currentPkg + "': it is declared by " + names +
+    ", and none of those enums is declared in this package or imported by it, so the compiler cannot tell which one is meant.  " +
+    "Qualify the case with its enum (`Enum." +
+    caseName +
+    "`) or import the package that declares the enum you mean."
 }
 
 // The enum a qualified case value `Color.Red` / `Pkg.Color.Red` is a value of
@@ -9006,6 +9238,32 @@ func qualifiedEnumCaseType(sc: in Scope, tbl: in SymbolTable, recv: in Expr, nam
   }
 }
 
+// The types of `pkg` that declare a case named `name` when an enum and a union of the
+// package both do (the union's case payload-less): their symbol ids, enums first; empty
+// otherwise, so two enums sharing a name, and a union case another package's enum
+// shares, keep their own rules (#9544).
+func mixedEnumUnionCaseOwners(tbl: in SymbolTable, name: in String, pkg: in String): List[SymbolId] {
+  val owners: List[SymbolId] = newList()
+  var enums = 0
+  var unions = 0
+  for cand in symTableTryFindAllNamed(tbl, name) {
+    if cand.originPackage == pkg {
+      match cand.kind {
+        case DKEnumCase(pid, _) -> {
+          owners.add(pid)
+          enums = enums + 1
+        }
+        case DKUnionCase(pid, ucase) -> if ucase.fields.count == 0 { owners.add(pid); unions = unions + 1 }
+        case _ -> ()
+      }
+    }
+  }
+  if enums == 0 or unions == 0 {
+    owners.clear()
+  }
+  owners
+}
+
 // Record the case `Enum.Case` read as a value names, under the member expression's
 // `NodeId` (`refByNode`, D477): the typed IR builds the member as the case, not as a
 // read of a field of the type's name.
@@ -9014,11 +9272,72 @@ func recordQualifiedEnumCaseRef(tbl: in SymbolTable, node: in Int, enumTy: in Ty
     case TyUser(eid, _, _) -> {
       for cand in symTableTryFindAllNamed(tbl, name) {
         match cand.kind {
-          case DKEnumCase(pid, _) -> if symbolIdEq(pid, eid) { recordRefNode(tbl, node, cand); return }
+          case DKEnumCase(pid, _) -> if symbolIdEq(pid, eid) {
+            recordRefNode(tbl, node, cand)
+            noteQualifiedCaseRead(tbl, node, cand, eid, name)
+            return
+          }
+          case DKUnionCase(pid, _) -> if symbolIdEq(pid, eid) {
+            recordRefNode(tbl, node, cand)
+            noteQualifiedCaseRead(tbl, node, cand, eid, name)
+            return
+          }
           case _ -> ()
         }
       }
     }
+    case _ -> ()
+  }
+}
+
+// A case name an enum and a union of the case's package share, read as `eid`'s case at `node`
+// (#9544): recorded so the pipeline writes the read as `Type.Case`.
+func noteQualifiedCaseRead(tbl: in SymbolTable, node: in Int, cand: in Symbol, eid: in SymbolId, name: in String): Unit {
+  if node <= 0 or mixedEnumUnionCaseOwners(tbl, name, cand.originPackage).count == 0 {
+    return
+  }
+  if tbl.qualifiedCaseReads.containsKey(node) {
+    tbl.qualifiedCaseReads.remove(node)
+  }
+  tbl.qualifiedCaseReads.add(node, typeNameOfId(tbl, eid))
+}
+
+// A bare name read as a case of the type `t` where an enum and a union of one package share the name
+// (#9544): the expected type settled it without the shared-case marker, so it is noted here.
+func noteMixedBareCaseRead(tbl: in SymbolTable, e: in Expr, t: in Type): Unit {
+  match e.kind {
+    case EPath(p) -> if p.segments.count == 1 {
+      match unrefine(t) {
+        case TyUser(eid, _, _) -> {
+          for cand in symTableTryFindAllNamed(tbl, p.segments[0]) {
+            match cand.kind {
+              case DKEnumCase(pid, _) -> if symbolIdEq(pid, eid) {
+                noteQualifiedCaseRead(tbl, e.nodeId, cand, eid, p.segments[0])
+                return
+              }
+              case DKUnionCase(pid, _) -> if symbolIdEq(pid, eid) {
+                noteQualifiedCaseRead(tbl, e.nodeId, cand, eid, p.segments[0])
+                return
+              }
+              case _ -> ()
+            }
+          }
+        }
+        case _ -> ()
+      }
+    }
+    case _ -> ()
+  }
+}
+
+// An argument that is a shared case read, against the parameter it meets: the read is that type's case.
+func noteSharedCaseArg(tbl: in SymbolTable, arg: in Expr, argTy: in Type, paramTy: in Type): Unit {
+  if sharedCaseOwnersOf(tbl, argTy).count == 0 {
+    return
+  }
+  val t = sharedEnumCaseAgainstExpected(tbl, argTy, paramTy)
+  match arg.kind {
+    case EPath(p) -> if p.segments.count == 1 { recordQualifiedEnumCaseRef(tbl, arg.nodeId, t, p.segments[0]) }
     case _ -> ()
   }
 }
@@ -11024,23 +11343,19 @@ func invariantCheckerPath(tbl: in SymbolTable, sym: in Symbol): Option[String] {
   )
 }
 
-func symbolIsNonGenericInvariantType(sym: in Symbol): Bool {
+/// A record, exposed record or opaque type, generic or not: the kinds that can carry `invariant:` clauses (whether
+/// one does is whether its checker exists).
+func symbolIsInvariantCandidate(sym: in Symbol): Bool {
   match sym.kind {
-    case DKRecord(_, rd) -> genericsAbsent(rd.generics)
-    case DKExposedRec(_, rd) -> genericsAbsent(rd.generics)
-    case DKOpaque(_, od) -> genericsAbsent(od.generics)
+    case DKRecord(_, _) -> true
+    case DKExposedRec(_, _) -> true
+    case DKOpaque(_, _) -> true
     case _ -> false
   }
 }
 
-func genericsAbsent(g: in Option[GenericParams]): Bool {
-  match g {
-    case None -> true
-    case Some(_) -> false
-  }
-}
-
-/// The non-generic invariant-bearing types a public function's signature can
+/// The invariant-bearing types, generic ones included (the checker of a generic type takes its type arguments
+/// from the value it is given), a public function's signature can
 /// name, keyed by the name a signature spells (`Url`, `Std.Http.Url`), valued
 /// by the dotted path of the type's checker.  `imported` selects the types
 /// declared in another package (the public-boundary parameter and result
@@ -11063,7 +11378,7 @@ pub func invariantBoundaryTypes(tbl: in SymbolTable, imported: in Bool): Map[Str
       i = i + 1
       continue
     }
-    if sym.isImported == imported and symbolIsNonGenericInvariantType(sym) {
+    if sym.isImported == imported and symbolIsInvariantCandidate(sym) {
       match invariantCheckerPath(tbl, sym) {
         case Some(path) -> {
           if not found.containsKey(sym.name) {
@@ -11495,7 +11810,7 @@ func memberOfImportedPackage(tbl: in SymbolTable, e: in Expr): Bool {
     prefix.add(segs[k])
     val pkg = modulePathJoin(prefix)
     if pkg != own {
-      if listContainsStr(tbl.scopeImports, pkg) {
+      if listContains(tbl.scopeImports, pkg) {
         return true
       }
       for sym in tbl.symbols {
@@ -11577,7 +11892,7 @@ func shadowedQualifiedCallee(
           // The package must be reachable: the one being checked, or one the
           // file imports (a local does not make an unimported one visible).
           val wantPkg = qualifierOfSegs(segs)
-          if wantPkg != symTableScopePkg(tbl) and not listContainsStr(tbl.scopeImports, wantPkg) {
+          if wantPkg != symTableScopePkg(tbl) and not listContains(tbl.scopeImports, wantPkg) {
             return false
           }
           match constructorSymbolOf(tbl, fn) {
@@ -11645,6 +11960,10 @@ func constructorSymbolOf(tbl: in SymbolTable, fn: in Expr): Option[Symbol] {
         case DKExposedRec(_, _) -> return Some(value = pkgSym)
         case DKOpaque(_, _) -> return Some(value = pkgSym)
         case DKProtected(_, _) -> return Some(value = pkgSym)
+        case DKTypeAlias(_) -> match aliasTargetRecord(tbl, flatSegs) {
+          case Some(target) -> return Some(value = target)
+          case None -> ()
+        }
         case _ -> ()
       }
       case None -> ()
@@ -11658,6 +11977,10 @@ func constructorSymbolOf(tbl: in SymbolTable, fn: in Expr): Option[Symbol] {
         case DKExposedRec(_, _) -> return Some(value = qs)
         case DKOpaque(_, _) -> return Some(value = qs)
         case DKProtected(_, _) -> return Some(value = qs)
+        case DKTypeAlias(_) -> match aliasTargetRecord(tbl, flatSegs) {
+          case Some(target) -> return Some(value = target)
+          case None -> ()
+        }
         case _ -> ()
       }
       case None -> ()
@@ -11675,9 +11998,20 @@ func constructorSymbolOf(tbl: in SymbolTable, fn: in Expr): Option[Symbol] {
       // An enum case takes no arguments, so `Info(text = "t")` in a package declaring both a case `Info` and a
       // record `Info` constructs the record.
       case DKEnumCase(_, _) -> ownRecordNamed(tbl, ctorName)
+      case DKTypeAlias(_) -> aliasTargetRecord(tbl, flatSegs)
       case _ -> None
     }
     case None -> ownRecordNamed(tbl, ctorName)
+  }
+}
+
+// The record an alias of one names, through a chain of aliases, so `Alias(f = 1)` constructs it (#9602).
+func aliasTargetRecord(tbl: in SymbolTable, segs: in List[String]): Option[Symbol] {
+  val scratch: List[Diagnostic] = newList()
+  val sp = noSourceSpan()
+  match unrefine(resolveType(tbl, newGenericContext(), scratch, TypeExpr(kind = TRef(path = ModulePath(segments = segs, span = sp)), span = sp))) {
+    case TyUser(id, _, _) -> recordSymbolOfTid(tbl, id)
+    case _ -> None
   }
 }
 
@@ -12076,7 +12410,13 @@ func unionCaseSymbolForScrutinee(
                   val pkgPrefix = modulePathJoin(pkgSegs)
                   val actualUnionName = match parentUnionDeclOf(tbl, scrParent) { case Some(pu) -> pu.name; case None -> scrCaseName }
                   val tierB = actualUnionName == unionName and (pkgPrefix.length == 0 or scrCands[sci].originPackage == pkgPrefix)
-                  if not (tierA or tierB) {
+                  // (c) the qualifier is an alias, or a package that re-exports the declaring one (`pub use`), as the
+                  // resolver answers it (#9141): `case L.Dot` with `import Lib as L` and `pub use Lib.Client`.
+                  val tierC = match symTableQualifiedCase(tbl, flatSegs) {
+                    case Some(qc) -> match qc.kind { case DKUnionCase(qp, _) -> symbolIdEq(qp, sid); case _ -> false }
+                    case None -> false
+                  }
+                  if not (tierA or tierB or tierC) {
                     diag.add(
                       errorDiagnostic(
                         "T0122",
@@ -12118,7 +12458,11 @@ func unionCaseSymbolForScrutinee(
                   // through the scrutinee's own type whatever the imports,
                   // so its package is reachable by construction once it is
                   // not private.
-                  if reportUnimportedQualifiedPackage(tbl, symTableScopePkg(tbl), scrCands[sci].originPackage, scrCaseName, fn.span, diag) {
+                  val viaFacade = match symTableQualifiedCase(tbl, flatSegs) {
+                    case Some(qc) -> match qc.kind { case DKUnionCase(qp, _) -> symbolIdEq(qp, sid); case _ -> false }
+                    case None -> false
+                  }
+                  if not viaFacade and reportUnimportedQualifiedPackage(tbl, symTableScopePkg(tbl), scrCands[sci].originPackage, scrCaseName, fn.span, diag) {
                     return None
                   }
                 }
@@ -14084,6 +14428,67 @@ func recordBranchWidening(tbl: in SymbolTable, target: in Type, bt: in Type, b: 
   }
 }
 
+// The case names a pattern tests at its top level: a bare name the checker read as a case (not
+// one it bound as a local), a constructor or record pattern's head, through parentheses, `|` and
+// `name @ pattern`.
+func patternCaseNames(tbl: in SymbolTable, p: in Pattern, acc: in List[String]): Unit {
+  match p.kind {
+    case PParen(inner) -> patternCaseNames(tbl, inner, acc)
+    case POr(ps) -> {
+      for q in ps {
+        patternCaseNames(tbl, q, acc)
+      }
+    }
+    case PBinding(name, inner) -> match inner {
+      case Some(ip) -> patternCaseNames(tbl, ip, acc)
+      case None -> if name != "_" and not tbl.patBindingNodes.containsKey(p.nodeId) {
+        acc.add(name)
+      }
+    }
+    case PConstructor(head, _) -> if head.segments.count > 0 { acc.add(head.segments[head.segments.count - 1]) }
+    case PRecord(head, _, _) -> if head.segments.count > 0 { acc.add(head.segments[head.segments.count - 1]) }
+    case _ -> ()
+  }
+}
+
+// A scrutinee that is a bare case name several enums share (`match Green` with `Green` in two enums)
+// has no type of its own: a shared case is told apart by the expected type, and a scrutinee has none.
+// For the exhaustiveness proof it takes the first owner (the enum the name resolves to where it is
+// read, as `sharedCaseTypeAgainst` takes it for an expected type that does not own the case) whose
+// cases include every case the arms test; any other type, and an arm set naming no case, stay as
+// they are.
+func settleSharedCaseScrutinee(tbl: in SymbolTable, t: in Type, arms: in List[MatchArm]): Type {
+  val owners = sharedCaseOwnersOf(tbl, t)
+  if owners.count == 0 {
+    return t
+  }
+  val names: List[String] = newList()
+  for arm in arms {
+    patternCaseNames(tbl, arm.pattern, names)
+  }
+  if names.count == 0 {
+    return t
+  }
+  for o in owners {
+    val ty = TyUser(id = o, name = typeNameOfId(tbl, o), args = newList())
+    match finiteCaseNames(tbl, ty) {
+      case Some(caseNames) -> {
+        var all = true
+        for n in names {
+          if not listContains(caseNames, n) {
+            all = false
+          }
+        }
+        if all {
+          return ty
+        }
+      }
+      case None -> ()
+    }
+  }
+  t
+}
+
 // #3362: extracted from `inferExpr`'s `EMatch` case for the same reason as
 // `inferIfExpr` above — `checkBlock` needs to pass the real value-position
 // for a statement-position `match`.
@@ -14113,7 +14518,8 @@ func inferMatchExpr(
     }
     di = di + 1
   }
-  val scrutTy = match mapGet(tbl.exprTypes, scrutinee.nodeId) { case Some(x) -> x; case None -> tyErrorSilent() }
+  val scrutTy0 = match mapGet(tbl.exprTypes, scrutinee.nodeId) { case Some(x) -> x; case None -> tyErrorSilent() }
+  val scrutTy = settleSharedCaseScrutinee(tbl, scrutTy0, arms)
   recordMatchExhaustive(tbl, e, not missing and matchProvedExhaustive(tbl, scrutTy, arms))
   // Typed here without passing through `inferExpr`, so the node's type is
   // recorded here (D366).
@@ -17445,6 +17851,7 @@ func pickAtClosedReceiver(
   if not typeMentionsGenericInst(closed) or not typeIsClosedOver(closed, sc.genericNames) {
     return pick
   }
+  recordReceiverCallSolution(tbl, fn, closed)
   val again = resolveMethodCallPick(tbl, sigs, closed, memberName, args, argTypes, ambiguous)
   if again.isSome() {
     again
@@ -19518,7 +19925,7 @@ func recordGenericTypeArgsSite(
       }
     }
   }
-  match typeExprsForRefV(tbl, targs, sp, mentionsVars) {
+  match typeExprsForRefV(tbl, targs, sp, mentionsVars, true) {
     case Some(tes) -> {
       val key = recordCopySiteKey(sp)
       val renderedArgs: List[String] = newList()
@@ -19782,9 +20189,11 @@ func noteUnsolvedCallNamed(
   callSpan: in Span,
 ): Unit {
   val sig = pick.sig
-  // A generic of the package itself is specialised from its own declaration
-  // (the monomorphiser reports what it cannot); an extern one has none (D356).
-  if sig.generics.count == 0 or (not sig.hostBound and (sig.originPackage.length == 0 or sig.originPackage == symTableScopePkg(tbl))) {
+  // An extern generic of no package has no declaration to specialise from (D356).  A generic of the package itself is
+  // recorded like an imported one (D381): a type parameter nothing fixes, whether the result mentions it or not, is
+  // T0224 once the enclosing body is checked, and not an untyped node the TIR builder meets (D1381).  What fixes it
+  // later (an expected type, a method call on the result) records its solution against the site first.
+  if sig.generics.count == 0 or (not sig.hostBound and sig.originPackage.length == 0) {
     return
   }
   if isNoSourceSpan(fn.span) or fn.span.endPos.offset <= fn.span.startPos.offset or args.count > sig.params.count {
@@ -20113,32 +20522,51 @@ func recordExpectedSolution(tbl: in SymbolTable, key: in String, site: in Unsolv
   if tbl.genericCallTypeArgSites.containsKey(key) or tbl.openBindingSites.containsKey(site.callKey) {
     return
   }
+  match effectiveCallExpected(tbl, site.callKey, 0) {
+    case Some(expected) -> recordSolutionFrom(tbl, site, expected)
+    case None -> ()
+  }
+}
+
+// The type arguments `site`'s unsolved parameters take when its result is `expected`, recorded like the ones its arguments
+// bound.  Nothing is recorded when `expected` leaves one open.
+func recordSolutionFrom(tbl: in SymbolTable, site: in UnsolvedCallSite, expected: in Type): Unit {
   if site.argTargs.count != site.generics.count {
     return
   }
-  match effectiveCallExpected(tbl, site.callKey, 0) {
-    case Some(expected) -> {
-      val retTys: List[Type] = newList()
-      retTys.add(site.returnTy)
-      val expTys: List[Type] = newList()
-      expTys.add(expected)
-      val solved = inferGenericArgsDeep(site.generics, retTys, expTys)
-      val all: List[Type] = newList()
-      var gi = 0
-      while gi < site.generics.count {
-        val g = site.generics[gi]
-        if site.unsolved.contains(g) {
-          if gi >= solved.count or not typeIsSolution(solved[gi], site.callerGenerics) {
-            return
-          }
-          all.add(solved[gi])
-        } else {
-          all.add(site.argTargs[gi])
-        }
-        gi = gi + 1
+  val retTys: List[Type] = newList()
+  retTys.add(site.returnTy)
+  val expTys: List[Type] = newList()
+  expTys.add(expected)
+  val solved = inferGenericArgsDeep(site.generics, retTys, expTys)
+  val all: List[Type] = newList()
+  var gi = 0
+  while gi < site.generics.count {
+    val g = site.generics[gi]
+    if site.unsolved.contains(g) {
+      if gi >= solved.count or not typeIsSolution(solved[gi], site.callerGenerics) {
+        return
       }
-      recordGenericTypeArgsSite(tbl, site.callerGenerics, site.generics, site.valueGenerics, all, site.span)
+      all.add(solved[gi])
+    } else {
+      all.add(site.argTargs[gi])
     }
+    gi = gi + 1
+  }
+  recordGenericTypeArgsSite(tbl, site.callerGenerics, site.generics, site.valueGenerics, all, site.span)
+}
+
+// A method call on the result of a generic call (`emptyBox().orDefault(5)`) fixes the receiver's type arguments from its own
+// arguments; the call that made the receiver is then solved, as if its expected type had been the closed receiver (D1381).
+func recordReceiverCallSolution(tbl: in SymbolTable, fn: in Expr, closedRecv: in Type): Unit {
+  val recv = match fn.kind { case EMember(r, _) -> r; case _ -> return }
+  val rfn = match recv.kind { case ECall(f, _) -> f; case _ -> return }
+  val key = recordCopySiteKey(rfn.span)
+  if tbl.genericCallTypeArgSites.containsKey(key) {
+    return
+  }
+  match mapGet(tbl.unsolvedCallSites, key) {
+    case Some(site) -> if not site.ctor and not site.indeterminate { recordSolutionFrom(tbl, site, closedRecv) }
     case None -> ()
   }
 }
@@ -20361,7 +20789,7 @@ func moduleValSymbolOfSegs(sc: in Scope, tbl: in SymbolTable, segs: in List[Stri
   var fallback: Option[Symbol] = None
   for sym in symTableTryFindAllNamed(tbl, name) {
     match sym.kind {
-      case DKVal(_) -> if pkgMatchesQualifier(sym.originPackage, qual) {
+      case DKVal(_) -> if pkgMatchesQualifier(sym.originPackage, qual) or pkgReexportsFrom(tbl, qual, sym.originPackage) {
         if sym.originPackage == scopePkg or symTableScopeAllows(tbl, sym.originPackage) {
           return Some(value = sym)
         }
@@ -21089,14 +21517,21 @@ func inferExprCore(
       var isMemberCallee = false
       // A package-qualified module-level `val` (`Pkg.handler(x)`) is a
       // function value called through its type, not a member (#8283).
-      val calleeIsQualifiedVal = match fn.kind {
-        case EMember(_, _) -> match moduleValSymbolOfExpr(sc, tbl, fn) {
+      // `m.map[Int](5)`: the explicit type arguments wrap the member callee; the
+      // member is resolved as in the inferred form (#9517).
+      val calleeCore: Expr = match fn.kind {
+        case EIndex(ti, _) -> match ti.kind { case EMember(_, _) -> ti; case _ -> fn }
+        case ETypeApp(ti, _) -> match ti.kind { case EMember(_, _) -> ti; case _ -> fn }
+        case _ -> fn
+      }
+      val calleeIsQualifiedVal = match calleeCore.kind {
+        case EMember(_, _) -> match moduleValSymbolOfExpr(sc, tbl, calleeCore) {
           case Some(_) -> true
           case None -> false
         }
         case _ -> false
       }
-      match fn.kind {
+      match calleeCore.kind {
         case EMember(recvE2, mname2) -> if not calleeIsQualifiedVal {
           isMemberCallee = true
           memberName = mname2
@@ -21243,7 +21678,8 @@ func inferExprCore(
       checkExplicitTypeArgCall(sc, tbl, sigs, diag, fn, args, argTypes, e.span, e.nodeId)
       // Try direct-sig lookup first.
       val ambiguousPick: List[ResolvedSignature] = newList()
-      val directSig = findDirectSigPick(sc, tbl, sigs, fn, args, argTypes, ambiguousPick)
+      val directSig0 = findDirectSigPick(sc, tbl, sigs, fn, args, argTypes, ambiguousPick)
+      val directSig = if isMemberCallee { siblingMethodOverFreeFunction(sc, tbl, fn, directSig0) } else { directSig0 }
       match directSig {
         case Some(ds) -> {
           noteBareCalleeFunc(tbl, fn, ds.originPackage)
@@ -21288,8 +21724,27 @@ func inferExprCore(
                 )
                 recordMethodCalleeNode(tbl, e.nodeId, methodPick, rt3, memberName)
                 recordGenericIfaceResult(tbl, e.span, methodPick, rt3)
+                // The type arguments written on a method call are its instantiation
+                // (`m.map[Int](5)`, #9517).
+                match methodPick {
+                  case Some(mpExplicit) -> match explicitCallTypeArgs(sc, tbl, fn, mpExplicit.sig) {
+                    case Some(given) -> {
+                      recordGenericArgsNode(tbl, sc.genericNames, newList(), given, e.nodeId)
+                      // The callee names a method, not a value the call indexes, so a
+                      // later pass keeps it in the call (`Int` is no value, #8279).
+                      if not isNoSourceSpan(fn.span) {
+                        val taKey = recordCopySiteKey(fn.span)
+                        if not tbl.typeArgCalleeSites.containsKey(taKey) {
+                          tbl.typeArgCalleeSites.add(taKey, true)
+                        }
+                      }
+                    }
+                    case None -> ()
+                  }
+                  case None -> ()
+                }
                 if methodPick.isSome() {
-                  reportInoutSelfThroughInterface(tbl, diag, rt3, memberName, argTypes, e.span)
+                  reportInoutSelfThroughInterface(tbl, diag, rt3, memberName, args, argTypes, e.span)
                 }
               }
               case None -> {
@@ -22459,7 +22914,7 @@ func inferExprCore(
               // (`firstOf[T](...)` inside `func g[T]`, #8280), unless a local
               // of the same name shadows it.
               val shadowedByLocal = match scopeTryFind(sc, ip.segments[0]) { case Some(_) -> true; case None -> false }
-              if not shadowedByLocal and listContainsStr(sc.genericNames, ip.segments[0]) {
+              if not shadowedByLocal and listContains(sc.genericNames, ip.segments[0]) {
                 true
               } else {
                 match primFromString(ip.segments[0]) {
@@ -23817,6 +24272,7 @@ pub func inferExprExpected(
       case _ -> ()
     }
   }
+  noteMixedBareCaseRead(tbl, e, t)
   noteValueUnionCaseExpected(sc, tbl, e, t, expected)
   // Some kinds are typed against the expected type without passing through
   // `inferExpr`; the type settled on is the node's type (D366).  An expression with
@@ -24671,6 +25127,20 @@ func instantiateSigOrdered(sig: in ResolvedSignature, ordered: in List[Type]): R
 
 // Check each argument against the parameter `srcIdx` pairs it with
 // (`srcIdx[k]` is the argument for parameter k, or -1).
+// True when the numeric argument type differs from the numeric parameter type of an
+// `out`/`inout` parameter, so the call would need a width conversion through a place.
+func byRefNeedsWidening(paramTy: in Type, argTy: in Type): Bool {
+  val pt = unrefine(paramTy)
+  val at = unrefine(argTy)
+  match pt {
+    case TyPrim(pp) -> match at {
+      case TyPrim(ap) -> not primEq(pp, ap) and isNumericType(pt) and isNumericType(at)
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
 func checkPairedCallArgs(
   sc: in Scope,
   tbl: in SymbolTable,
@@ -24690,6 +25160,7 @@ func checkPairedCallArgs(
     if ai >= 0 {
       val argTy = if ai < argTypes.count { argTypes[ai] } else { tyErrorSilent() }
       noteExpectedFlow(sc, tbl, callArgExpr(args[ai]), p.ty)
+      noteSharedCaseArg(tbl, callArgExpr(args[ai]), argTy, p.ty)
       if (match p.mode { case PMIn -> true; case _ -> false }) {
         recordUnsignedWidening(tbl, p.ty, argTy, callArgExpr(args[ai]))
       }
@@ -24704,11 +25175,23 @@ func checkPairedCallArgs(
         checkManagedCallbackCrossPackage(tbl, diag, sig, p.ty, argTy, callArgExpr(args[ai]).span)
       }
       val rigidClash = not sig.isExternFunc and rigidVarClash(tbl, p.ty, argTy, sc.genericNames)
-      if (not satisfied and not literalArgSatisfiesParam(tbl, p.ty, argTy, callArgExpr(args[ai]))) or rigidClash {
+      // An `out`/`inout` argument is a place the callee writes through, so a numeric
+      // width conversion cannot apply to it: the callee would write a `Long` through
+      // an `Int` slot (#9530).
+      val widenedByRef = not sig.isExternFunc and modeNeedsLValue(p.mode) and byRefNeedsWidening(p.ty, argTy)
+      if (not satisfied and not literalArgSatisfiesParam(tbl, p.ty, argTy, callArgExpr(args[ai]))) or rigidClash or widenedByRef {
         diag.add(
           errorDiagnostic(
             "T0043",
             argTypeMismatchSubject(argTy, args, ai) + " does not match parameter type " + renderOptTypeExpr(p.tyExpr, p.ty) +
+              (
+                if widenedByRef {
+                  "; an `" + (match p.mode { case PMOut -> "out"; case _ -> "inout" }) +
+                    "` argument must have the parameter's exact type, as a numeric conversion cannot be written back"
+                } else {
+                  ""
+                }
+              ) +
               externCallbackHint(tbl, sig, p.ty) +
               typeMismatchHint(tbl, p.ty, argTy),
             span
@@ -25421,6 +25904,16 @@ func externAssignable(tbl: in SymbolTable, expected: in Type, actual: in Type): 
   }
   val ed = match externDeclOfAnyType(tbl, expected) { case Some(d) -> d; case None -> return false }
   val ad = match externDeclOfAnyType(tbl, actual) { case Some(d) -> d; case None -> return false }
+  // One declaration used at other type arguments (`Map[String, Int]` for `Map[String, String]`) is
+  // another type: the callers have already found the arguments not equivalent, and the host class
+  // being the same says nothing of them.
+  match unrefine(expected) {
+    case TyUser(eid, _, _) -> match unrefine(actual) {
+      case TyUser(aid, _, _) -> if symbolIdEq(eid, aid) { return false }
+      case _ -> ()
+    }
+    case _ -> ()
+  }
   // Two spellings of one host class (`extern type JSet = "java.util.Set"` and
   // `extern type KeyView[K, V] = "java.util.Set"`) are the same host type: a
   // member result is typed by host name and may meet a differently named
@@ -26785,6 +27278,26 @@ func reportAmbiguousDefaultCall(
       span
     )
   )
+}
+
+/// A bare call `m(x)` inside a body of type `T` where `T` declares a method `m` and the package a free function `m`:
+/// the method wins (#6489), but the by-name pick found the free function.  No pick is returned then, so the call is
+/// the method call the member path records (#9577); every other pick is left as it was.
+func siblingMethodOverFreeFunction(
+  sc: in Scope, tbl: in SymbolTable, fn: in Expr, picked: in Option[ResolvedSignature]
+): Option[ResolvedSignature] {
+  val name = match fn.kind {
+    case EPath(p) -> if p.segments.count == 1 { p.segments[0] } else { return picked }
+    case _ -> return picked
+  }
+  val selfTid = match typeIdOfType(sc.selfType) { case Some(t) -> t; case None -> return picked }
+  if symTableMethodSigs(tbl, selfTid, name).count == 0 {
+    return picked
+  }
+  match picked {
+    case Some(ps) -> match symTableFuncDefPathKey(tbl, ps, name, true) { case Some(_) -> None; case None -> picked }
+    case None -> None
+  }
 }
 
 // Record the function a call through `fn` resolved to (`calleeSites`, D336),

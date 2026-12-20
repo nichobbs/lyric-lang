@@ -32,8 +32,9 @@ func tsigOf(
   sig: in ResolvedSignature,
   recv: in Option[Type],
   recvMode: in Option[ParamMode],
+  outer: in TyConvCtx,
 ): Result[TSig, String] {
-  val ctx = newTyConvCtx(tbl)
+  val ctx = forkBinders(tbl, outer)
   if sig.genericOwners.count > 0 {
     for o in sig.genericOwners {
       tyConvBind(ctx, o, sym, sig.generics)
@@ -57,9 +58,37 @@ func tsigOf(
     }
   }
   match tyOfType(ctx, sig.returnTy) {
-    case Ok(r) -> Ok(value = TSig(typeParamCount = sig.generics.count, params = ps, ret = r, isAsync = sig.isAsync))
+    case Ok(r) -> Ok(
+      value = TSig(
+        typeParamCount = sig.generics.count,
+        params = ps,
+        ret = r,
+        isAsync = sig.isAsync,
+        isGenerator = sig.isGenerator
+      )
+    )
     case Err(msg) -> Err(error = msg)
   }
+}
+
+/// A conversion context for `tbl` that knows the binders `outer` holds: the signature of a call made inside a generic
+/// function can name that function's own type parameters (`x.pk(y)` on a `T` bounded by the interface has the
+/// receiver's `T` for each `Self`).  The binders are copied, so binding the callee's own owners leaves `outer` alone.
+func forkBinders(tbl: in SymbolTable, outer: in TyConvCtx): TyConvCtx {
+  val ctx = newTyConvCtx(tbl)
+  for k in mapKeys(outer.ownerSyms) {
+    match mapGet(outer.ownerSyms, k) {
+      case Some(s) -> ctx.ownerSyms.add(k, s)
+      case None -> ()
+    }
+  }
+  for k in mapKeys(outer.ownerParams) {
+    match mapGet(outer.ownerParams, k) {
+      case Some(ps) -> ctx.ownerParams.add(k, ps)
+      case None -> ()
+    }
+  }
+  ctx
 }
 
 /// The signature of a method of a generic type with the owner's type parameters in front of the method's own, as
@@ -125,7 +154,7 @@ func noteFuncSymN(
   if env.syms.containsKey(sym.id) {
     return
   }
-  match tsigOf(env.ctx.tbl, sym, withOwnerGenerics(env.ctx.tbl, sig, recv, typeParamCount), recv, recvMode) {
+  match tsigOf(env.ctx.tbl, sym, withOwnerGenerics(env.ctx.tbl, sig, recv, typeParamCount), recv, recvMode, env.ctx) {
     case Ok(ts) -> env.syms.add(
       sym.id,
       TSymEntry(
@@ -152,9 +181,9 @@ func noteGenericIfaceMethodSym(
   ifaceId: in SymbolId,
   memberName: in String,
   site: in MethodCallSite,
-): Unit {
+): Bool {
   if env.syms.containsKey(sym.id) {
-    return
+    return true
   }
   val tbl = env.ctx.tbl
   var found: Option[MethodEntry] = None
@@ -163,8 +192,10 @@ func noteGenericIfaceMethodSym(
       found = Some(value = en)
     }
   }
-  val entry = match found { case Some(en) -> en; case None -> return }
-  val ctx = newTyConvCtx(tbl)
+  val entry = match found { case Some(en) -> en; case None -> return false }
+  // `Self` in a declared parameter is the interface's own (`TParam(iface, -1)`), not the receiver type of the first call that
+  // recorded the entry (a bound call's `T`), which a later instance of the caller does not reach (#9981).
+  val ctx = newTyConvCtx(tbl).copy(selfIface = Some(value = ifaceId))
   tyConvBind(ctx, entry.ownerName, ifaceId, entry.ownerGenerics)
   for o in entry.sig.genericOwners {
     tyConvBind(ctx, o, sym, entry.sig.generics)
@@ -183,7 +214,7 @@ func noteGenericIfaceMethodSym(
     )
     case Err(msg) -> {
       env.errors.add(msg)
-      return
+      return true
     }
   }
   for p in entry.sig.params {
@@ -191,7 +222,7 @@ func noteGenericIfaceMethodSym(
       case Ok(t) -> ps.add(TParamTy(mode = modeOfParam(p.mode), ty = t))
       case Err(msg) -> {
         env.errors.add(msg)
-        return
+        return true
       }
     }
   }
@@ -207,7 +238,8 @@ func noteGenericIfaceMethodSym(
             typeParamCount = entry.sig.generics.count,
             params = ps,
             ret = r,
-            isAsync = entry.sig.isAsync
+            isAsync = entry.sig.isAsync,
+            isGenerator = entry.sig.isGenerator
           )
         ),
         fields = newList(),
@@ -217,6 +249,50 @@ func noteGenericIfaceMethodSym(
     )
     case Err(msg) -> env.errors.add(msg)
   }
+  true
+}
+
+/// Record the member `sym` of the generic type `ownerId` that a call on a `Box[Int]` value resolves to, from the member's declaration:
+/// its signature over the owner's parameters (owned by `sym`, as the calls' type arguments are laid out, D579) and its own.  `site.sig`
+/// is already instantiated at the receiver's arguments and would make the first call's arguments the member's declared signature,
+/// which every later call at other arguments then fails to verify against (#9952).  A member the declaration lookup does not find
+/// leaves no entry, and the caller records it from the call as before.
+func noteGenericOwnerMethodSym(
+  env: in BuildEnv,
+  sym: in SymbolId,
+  ownerId: in SymbolId,
+  memberName: in String,
+  site: in MethodCallSite,
+  recvMode: in Option[ParamMode],
+  kind: in TSymKind,
+): Unit {
+  if env.syms.containsKey(sym.id) {
+    return
+  }
+  var found: Option[MethodEntry] = None
+  for en in symTableMethodSigs(env.ctx.tbl, ownerId, memberName) {
+    if sameSpan(en.sig.span, site.sig.span) {
+      found = Some(value = en)
+    }
+  }
+  val entry = match found { case Some(en) -> en; case None -> return }
+  if entry.ownerGenerics.count == 0 {
+    return
+  }
+  val ownerArgs: List[Type] = newList()
+  for g in entry.ownerGenerics {
+    ownerArgs.add(TyParam(name = g, owner = entry.ownerName))
+  }
+  val openRecv: Type = TyUser(id = ownerId, name = entry.ownerName, args = ownerArgs)
+  noteFuncSymN(
+    env,
+    sym,
+    entry.sig,
+    Some(value = openRecv),
+    recvMode,
+    kind,
+    entry.ownerGenerics.count + entry.sig.generics.count
+  )
 }
 
 /// The names of the `var` fields of the record or non-generic protected type `sid` (a plain field is
@@ -441,7 +517,15 @@ func ownFnEntry(f: in TFnDecl): TSymEntry {
     sym = f.sym,
     kind = TSkFunc,
     typeParamCount = f.typeParams.count,
-    sig = Some(value = TSig(typeParamCount = f.typeParams.count, params = ps, ret = f.ret, isAsync = f.isAsync)),
+    sig = Some(
+      value = TSig(
+        typeParamCount = f.typeParams.count,
+        params = ps,
+        ret = f.ret,
+        isAsync = f.isAsync,
+        isGenerator = f.isGenerator
+      )
+    ),
     fields = newList(),
     ty = None,
     mutable = false
@@ -828,6 +912,25 @@ pub func typeEntries(tbl: in SymbolTable): List[TSymEntry] {
     }
   }
   res
+}
+
+/// The entry of a module value the package declares: its kind says `val` or `const` (a read of it noted `TSkVal`).
+func noteModuleValSym(env: in BuildEnv, sym: in SymbolId, ty: in Ty, isConst: in Bool): Unit {
+  if env.syms.containsKey(sym.id) {
+    env.syms.remove(sym.id)
+  }
+  env.syms.add(
+    sym.id,
+    TSymEntry(
+      sym = sym,
+      kind = if isConst { TSkConst } else { TSkVal },
+      typeParamCount = 0,
+      sig = None,
+      fields = newList(),
+      ty = Some(value = ty),
+      mutable = false
+    )
+  )
 }
 
 /// Record the module value or function value `sym` a body reads, with the type the checker

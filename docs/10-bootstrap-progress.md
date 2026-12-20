@@ -155,6 +155,7 @@ deferred to Phase 3 by design.
 | Supply-chain integrity — `lyric.lock` SHA-512 populated + verified (`--locked`): `Std.HashHost` (`SHA512.HashData` + `Convert.ToHexString`) + `Std.Hash` (`sha512OfBytes`, `sha512OfFile`); CLI restore writes digest for every dep (path/workspace/git on `lyric.toml`, registry on `.nupkg` post `dotnet restore` honouring `NUGET_PACKAGES`); four-way mismatch matrix in `--locked` mode | **Shipped** (PR #804) | #738 |
 | M5.1 stage 1 — self-hosted lexer (subset; co-resident with self-test) | **Shipped** | D-progress-093 |
 | M5.1 stage 2a — multi-file packages | **Shipped**; assembled from the files' parses since #8234 (B0013 / B0014); imports per file (T0219, docs/70 phase 2a, D300) | D-progress-094, D180, D300 |
+| Typed-IR lowering on dotnet (docs/70 phase 4c) | **The only body lowering since D1510** (a function it does not lower is `I0004`; `--no-via-tir` is an error for dotnet); `@externTarget` stubs and instances of generic ones are emitted from their TIR types (D1163, D1164, D1166); the census over dotnet CI is `LYRIC_MSIL_TIR_CENSUS_FILE` (D1165). Remaining: `buffer[T]`/`array[N, T]`, headers and declarations from TIR, strict mode, deletion of the AST lowering | D961, D1163-D1167, D1425, D1426, D1428, D1429, D1430, D1431 |
 | M5.1 stage 2a' — B0010 / B0011 / B0012 multi-file conflict diagnostics | **Shipped** in the removed F# emitter. The self-hosted compiler raises B0012 (#8234), until #8690; a duplicate across files is T0001; B0010 cannot arise (docs/19 §3) | D-progress-095, D180 |
 | M5.1 stage 2b — split lexer into reusable `Lyric.Lexer` library | **Shipped** (PR #127) | D-progress-095 |
 | M5.1 stage 2b' — codegen polish: EIf merge-balance + tuple/field TypeBuilder paths | **Shipped** (PR #127) | D-progress-095 |
@@ -12541,7 +12542,7 @@ Implements the `lyric bench <source.l> [--runs N] [--warmup N] [--filter s]` com
 
 ---
 
-### D-progress-249: Std.Jvm.catch fully implemented as inline try-catch intrinsic (B127)
+### D-progress-249: Std.Jvm.catch fully implemented as inline try-catch intrinsic (B127) — removed in D1504
 
 `Std.Jvm.catch` was previously a stub with `@experimental` + `@externTarget("lyric.runtime.jvm.ExceptionHelper.catch")`.  It is now a fully implemented JVM codegen intrinsic.
 

@@ -20,6 +20,7 @@ import Std.File as File
 import Std.Path as Path
 import Std.String as Str
 import Std.Environment as Environment
+import Std.ProcessCapture as ProcessCapture
 import Std.Errors
 import Lyric.Manifest as Mf
 import Lyric.Discovery as Disc
@@ -69,16 +70,9 @@ pub func buildWorkspaceDeps(
   val result: List[String] = newList()
   var hadError = false
 
-  // Find the workspace root. If we're not in a workspace, return empty.
+  // The workspace root, if any: a workspace dependency needs one, a git
+  // dependency does not.
   val wsCtxOpt = Ws.findWorkspaceRoot(Path.dirname(mfPath))
-  val wsCtx = match wsCtxOpt {
-    case Some(ctx) -> ctx
-    case None -> {
-      // No workspace found; workspace dependencies cannot be resolved.
-      // Return the already-typed wsCtxOpt, not a fresh None (#4925).
-      return (result, false, wsCtxOpt)
-    }
-  }
 
   // The JVM bundled compile consumes cross-package code from SOURCE
   // (`depTemplateSrcs` + the stdlib-closure bundling model); nothing this
@@ -116,38 +110,55 @@ pub func buildWorkspaceDeps(
   val buildStack: List[String] = newList()
   val seen: List[String] = newList()
   val mfDir = Path.dirname(mfPath)
+  val lf = lockFileOf(mfDir, wsCtxOpt)
   var di = 0
   while di < manifest.deps.count {
     val dep = manifest.deps[di]
-    match dep.source {
-      case Mf.DepSource.Workspace(versionOpt) -> {
-        // Resolve the dependency name to its directory within the workspace.
-        match Ws.resolveDep(dep.name, wsCtx) {
-          // A source generator is built and run by `resolveGenerators`, not
-          // linked (D150).
-          case Some(depDir) -> if not isGeneratorDep(depDir) {
-            val buildResult = buildWorkspaceDep(dep.name, depDir, target, cliFeatures, noDefaultFeatures, versionOpt, buildStack)
-            match buildResult {
-              case Ok(dllPath) -> {
-                if not stringListContains(seen, dep.name) {
-                  result.add(dep.name + "\t" + dllPath)
-                  seen.add(dep.name)
-                  collectTransitiveDepDlls(depDir, wsCtxOpt, seen, result)
-                }
-              }
-              case Err(msg) -> {
-                printErr("build: workspace dep '" + dep.name + "': " + msg)
-                hadError = true
+    // A workspace dependency is a member of the workspace; a git dependency is
+    // the checkout `lyric restore` recorded.  Both are built here like any
+    // other local package, so a consumer links their DLLs (#9037).
+    val isBuilt = match dep.source {
+      case Mf.DepSource.Workspace(_) -> true
+      case Mf.DepSource.Git(_, _, _, _) -> true
+      case _ -> false
+    }
+    if isBuilt {
+      val versionOpt: Option[String] = match dep.source { case Mf.DepSource.Workspace(v) -> v; case _ -> None }
+      match linkedDepDir(dep, mfDir, wsCtxOpt, lf) {
+        // A source generator is built and run by `resolveGenerators`, not
+        // linked (D150).
+        case Some(depDir) -> if not isGeneratorDep(depDir) {
+          val buildResult = buildWorkspaceDep(dep.name, depDir, target, cliFeatures, noDefaultFeatures, versionOpt, buildStack)
+          match buildResult {
+            case Ok(dllPath) -> {
+              if not stringListContains(seen, dep.name) {
+                result.add(dep.name + "\t" + dllPath)
+                seen.add(dep.name)
+                collectTransitiveDepDlls(depDir, wsCtxOpt, lf, seen, result)
               }
             }
+            case Err(msg) -> {
+              printErr("build: dep '" + dep.name + "': " + msg)
+              hadError = true
+            }
           }
-          case None -> {
-            printErr("build: workspace dep '" + dep.name + "' not found; check workspace root and member list")
+        }
+        case None -> match dep.source {
+          case Mf.DepSource.Git(_, _, _, _) -> {
+            printErr("build: git dep '" + dep.name + "' is not restored; run `lyric restore`")
             hadError = true
+          }
+          // Outside a workspace there is nothing to resolve a workspace
+          // dependency against; the build reports it where it is used.
+          case _ -> match wsCtxOpt {
+            case Some(_) -> {
+              printErr("build: workspace dep '" + dep.name + "' not found; check workspace root and member list")
+              hadError = true
+            }
+            case None -> ()
           }
         }
       }
-      case _ -> ()
     }
     di += 1
   };
@@ -180,6 +191,7 @@ func addTransitiveDepFromDir(
   tDepDir: in String,
   depName: in String,
   wsCtxOpt: in Option[Ws.WorkspaceContext],
+  lf: in LF.LockFile,
   seen: in List[String],
   result: in List[String],
 ): Unit {
@@ -202,7 +214,7 @@ func addTransitiveDepFromDir(
             if File.fileExists(tDllPath) {
               result.add(depName + "\t" + tDllPath)
               seen.add(depName)
-              collectTransitiveDepDlls(tDepDir, wsCtxOpt, seen, result)
+              collectTransitiveDepDlls(tDepDir, wsCtxOpt, lf, seen, result)
             }
           }
         }
@@ -218,6 +230,7 @@ func addTransitiveDepFromDir(
 pub func collectTransitiveDepDlls(
   depDir: in String,
   wsCtxOpt: in Option[Ws.WorkspaceContext],
+  lf: in LF.LockFile,
   seen: in List[String],
   result: in List[String],
 ): Unit {
@@ -235,23 +248,9 @@ pub func collectTransitiveDepDlls(
           while ti < mf.deps.count {
             val tdep = mf.deps[ti]
             if not stringListContains(seen, tdep.name) {
-              match tdep.source {
-                case Mf.DepSource.Workspace(_) -> {
-                  match wsCtxOpt {
-                    case None -> ()
-                    case Some(wsCtx) -> {
-                      match Ws.resolveDep(tdep.name, wsCtx) {
-                        case None -> ()
-                        case Some(tDepDir) -> addTransitiveDepFromDir(tDepDir, tdep.name, wsCtxOpt, seen, result)
-                      }
-                    }
-                  }
-                }
-                case Mf.DepSource.Path(dir) -> {
-                  val tDepDir = if Path.isAbsolute(dir) { dir } else { Path.join(depDir, dir) }
-                  addTransitiveDepFromDir(tDepDir, tdep.name, wsCtxOpt, seen, result)
-                }
-                case _ -> ()
+              match linkedDepDir(tdep, depDir, wsCtxOpt, lf) {
+                case Some(tDepDir) -> addTransitiveDepFromDir(tDepDir, tdep.name, wsCtxOpt, lf, seen, result)
+                case None -> ()
               }
             }
             ti += 1
@@ -267,6 +266,7 @@ pub func collectTransitiveDepDlls(
 func collectDepNativeLibs(
   depDir: in String,
   wsCtxOpt: in Option[Ws.WorkspaceContext],
+  lf: in LF.LockFile,
   seenDirs: in List[String],
   decls: in List[NativeLibDecl],
 ): Unit {
@@ -287,24 +287,9 @@ func collectDepNativeLibs(
           decls.add(d)
         }
         for tdep in mf.deps {
-          match tdep.source {
-            case Mf.DepSource.Path(dir) -> {
-              val subDir = if Path.isAbsolute(dir) { dir } else { Path.join(depDir, dir) }
-              collectDepNativeLibs(subDir, wsCtxOpt, seenDirs, decls)
-            }
-            case Mf.DepSource.Workspace(_) -> match wsCtxOpt {
-              case None -> ()
-              case Some(wsCtx) -> match Ws.resolveDep(tdep.name, wsCtx) {
-                case None -> ()
-                case Some(wsDir) -> collectDepNativeLibs(
-                  wsDir,
-                  wsCtxOpt,
-                  seenDirs,
-                  decls
-                )
-              }
-            }
-            case _ -> ()
+          match linkedDepDir(tdep, depDir, wsCtxOpt, lf) {
+            case Some(subDir) -> collectDepNativeLibs(subDir, wsCtxOpt, lf, seenDirs, decls)
+            case None -> ()
           }
         }
       }
@@ -457,10 +442,11 @@ func collectTransitiveDepSources(
 ): Bool {
   var unsupported = false
   val wsCtx: Option[Ws.WorkspaceContext] = Ws.findWorkspaceRoot(mfDir)
+  val lf = lockFileOf(mfDir, wsCtx)
   val visited: List[String] = newList()
   visited.add(canonicalDir(mfDir))
   val queue: List[String] = newList()
-  enqueueLocalDeps(manifest, mfDir, wsCtx, visited, queue)
+  enqueueLocalDeps(manifest, mfDir, wsCtx, lf, visited, queue)
   var qi = 0
   while qi < queue.count {
     val depDir = queue[qi]
@@ -494,10 +480,10 @@ func collectTransitiveDepSources(
             collectDepTemplateSources(depDir, depMf.packageSection.name, pkgs)
             collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, features)
           }
-          if targetIsNative(target) and nativeUnsupportedDeps(depMf) {
+          if targetIsNative(target) and nativeUnsupportedDeps(depMf, lf) {
             unsupported = true
           }
-          enqueueLocalDeps(depMf, depDir, wsCtx, visited, queue)
+          enqueueLocalDeps(depMf, depDir, wsCtx, lf, visited, queue)
         }
       }
     }
@@ -527,9 +513,10 @@ func warnNativeIgnoresHostTables(mf: in Mf.Manifest): Unit {
   }
 }
 
-// Reports each registry or git dependency `mf` declares, which
-// `--target native` cannot compile; true if there was one.
-func nativeUnsupportedDeps(mf: in Mf.Manifest): Bool {
+// Reports each registry dependency, and each git dependency not restored,
+// that `mf` declares, which `--target native` cannot compile; true if there
+// was one.
+func nativeUnsupportedDeps(mf: in Mf.Manifest, lf: in LF.LockFile): Bool {
   var any = false
   for dep in mf.deps {
     // `Std` is the standard library, which a native build always compiles
@@ -542,9 +529,14 @@ func nativeUnsupportedDeps(mf: in Mf.Manifest): Bool {
         printErr(nativeUnsupportedDepMessage(dep.name, "registry"))
         any = true
       }
-      case Mf.DepSource.Git(_, _, _, _) -> {
-        printErr(nativeUnsupportedDepMessage(dep.name, "git"))
-        any = true
+      // A restored git dependency is a source checkout, compiled like a path
+      // dependency; an unrestored one has nothing to compile.
+      case Mf.DepSource.Git(_, _, _, _) -> match restoredDepDir(dep, lf) {
+        case Some(_) -> ()
+        case None -> {
+          printErr(nativeUnsupportedDepMessage(dep.name, "git"))
+          any = true
+        }
       }
       case _ -> ()
     }
@@ -946,6 +938,33 @@ func localDepDir(dep: in Mf.DependencyEntry, mfDir: in String, wsCtx: in Option[
   }
 }
 
+// The source directory of `dep`, declared by the manifest in `declDir`, for
+// every dependency form that has one on disk: a path dependency relative to
+// `declDir`; a workspace dependency against the consumer's workspace (its
+// members and `[workspace.overrides]`) and, when that has no such member,
+// against the workspace `declDir` itself belongs to, so a package of another
+// workspace keeps its own `{ workspace = true }` dependencies; a git
+// dependency at the checkout `lyric.lock` records.  A registry dependency has
+// none.
+func linkedDepDir(
+  dep: in Mf.DependencyEntry,
+  declDir: in String,
+  consumerWs: in Option[Ws.WorkspaceContext],
+  lf: in LF.LockFile,
+): Option[String] {
+  match dep.source {
+    case Mf.DepSource.Git(_, _, _, _) -> restoredDepDir(dep, lf)
+    case Mf.DepSource.Workspace(_) -> {
+      val viaConsumer = localDepDir(dep, declDir, consumerWs)
+      match viaConsumer {
+        case Some(_) -> viaConsumer
+        case None -> localDepDir(dep, declDir, Ws.findWorkspaceRoot(declDir))
+      }
+    }
+    case _ -> localDepDir(dep, declDir, consumerWs)
+  }
+}
+
 // Whether the generator in `depDir` declares a `@plugin` record and an
 // `impl SourceGenerator` (docs/40 §3.2, D207): the plugin form the compiler
 // runs.  The record's own `implements(...)` is checked by Lyric.PluginExpand
@@ -1187,26 +1206,12 @@ pub func nativeUnsupportedDepMessage(depName: in String, kind: in String): Strin
 func depNativeLibDecls(manifest: in Mf.Manifest, mfDir: in String): List[NativeLibDecl] {
   val decls: List[NativeLibDecl] = newList()
   val wsCtxOpt = Ws.findWorkspaceRoot(mfDir)
+  val lf = lockFileOf(mfDir, wsCtxOpt)
   val seenDirs: List[String] = newList()
   for dep in manifest.deps {
-    match dep.source {
-      case Mf.DepSource.Path(dir) -> {
-        val depDir = if Path.isAbsolute(dir) { dir } else { Path.join(mfDir, dir) }
-        collectDepNativeLibs(depDir, wsCtxOpt, seenDirs, decls)
-      }
-      case Mf.DepSource.Workspace(_) -> match wsCtxOpt {
-        case None -> ()
-        case Some(wsCtx) -> match Ws.resolveDep(dep.name, wsCtx) {
-          case None -> ()
-          case Some(wsDir) -> collectDepNativeLibs(
-            wsDir,
-            wsCtxOpt,
-            seenDirs,
-            decls
-          )
-        }
-      }
-      case _ -> ()
+    match linkedDepDir(dep, mfDir, wsCtxOpt, lf) {
+      case Some(depDir) -> collectDepNativeLibs(depDir, wsCtxOpt, lf, seenDirs, decls)
+      case None -> ()
     }
   }
   decls
@@ -1333,7 +1338,7 @@ pub func resolveManifestDependenciesAs(
                     if dllMatters and not stringListContains(seenDeps, dep.name) {
                       restoredDlls.add(dep.name + "\t" + dllPath)
                       seenDeps.add(dep.name)
-                      collectTransitiveDepDlls(depDir, wsCtxOpt, seenDeps, restoredDlls)
+                      collectTransitiveDepDlls(depDir, wsCtxOpt, lockFileOf(mfDir, wsCtxOpt), seenDeps, restoredDlls)
                     }
                   } else if dllMatters {
                     printErr(cmd + ": " + Release.localDepNotBuiltMessage(dep.name, dllPath, depToml))
@@ -1407,16 +1412,22 @@ pub func resolveManifestDependenciesAs(
         // ANY target, so a `--target jvm` build/test of a workspace-dep consumer
         // saw every cross-package symbol as unknown even though the identical
         // `--target dotnet` build passed via the restored-DLL path (#6136).
-        match wsCtxOpt {
+        match linkedDepDir(dep, mfDir, wsCtxOpt, lockFileOf(mfDir, wsCtxOpt)) {
           case None -> ()
-          case Some(wsCtx) -> {
-            match Ws.resolveDep(dep.name, wsCtx) {
-              case None -> ()
-              case Some(depDir) -> if not isGeneratorDep(depDir) {
-                collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
-                collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, depPackageFeatures)
-              }
-            }
+          case Some(depDir) -> if not isGeneratorDep(depDir) {
+            collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
+            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, depPackageFeatures)
+          }
+        }
+      }
+      // A restored git dependency is a source checkout, handled like a
+      // workspace dependency (#9037).
+      case Mf.DepSource.Git(_, _, _, _) -> {
+        match linkedDepDir(dep, mfDir, wsCtxOpt, lockFileOf(mfDir, wsCtxOpt)) {
+          case None -> ()
+          case Some(depDir) -> if not isGeneratorDep(depDir) {
+            collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
+            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, depPackageFeatures)
           }
         }
       }
@@ -1424,7 +1435,7 @@ pub func resolveManifestDependenciesAs(
     }
     di += 1
   }
-  if targetIsNative(target) and nativeUnsupportedDeps(manifest) {
+  if targetIsNative(target) and nativeUnsupportedDeps(manifest, lockFileOf(mfDir, wsCtxOpt)) {
     hadUnsupportedDep = true
   }
 
@@ -1749,7 +1760,7 @@ pub func resolveWorkspaceImportDeps(
               if File.fileExists(dllPath) {
                 restored.add(member.name + "\t" + dllPath)
                 seen.add(member.name)
-                collectTransitiveDepDlls(member.dir, Some(value = ctx), seen, restored)
+                collectTransitiveDepDlls(member.dir, Some(value = ctx), lockFileOf(member.dir, Some(value = ctx)), seen, restored)
                 collectDepTemplateSources(member.dir, member.name, templates)
               } else {
                 printErr(
@@ -1802,13 +1813,126 @@ func unsupportedDependencyTargetMessage(dep: in Mf.PackageSection, chain: in Str
     ")"
 }
 
-func targetErrorInDeps(
+/// F0055 for a package whose `.nuspec` tags exclude `targetName`; `chain` ends
+/// with the package.  A package with no target tags predates the field and
+/// supports every target.
+pub func nuspecTargetError(nuspec: in String, name: in String, chain: in String, targetName: in String): Option[String] {
+  val tags = Mf.nuspecTags(nuspec)
+  if Mf.tagsSupportTarget(tags, targetName) {
+    return None
+  }
+  val declared = match Mf.targetsFromTags(tags) { case Some(ts) -> Mf.joinNames(ts); case None -> "all" }
+  Some(
+    value = "error[F0055]: dependency '" + name + "' supports targets [" + declared +
+      "] and cannot be linked into a --target " +
+      targetName +
+      " build (" +
+      chain +
+      ")"
+  )
+}
+
+func nugetIdIsPlain(s: in String): Bool {
+  if s.length == 0 {
+    return false
+  }
+  var i = 0
+  while i < s.length {
+    val c = Str.charAtOrReplacement(s, i)
+    if not ((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '.' or c == '-' or c == '_') {
+      return false
+    }
+    i += 1
+  }
+  true
+}
+
+/// The `.nuspec` of a package from nuget.org's flat container, read before the
+/// package is downloaded.  `None` when the package is not on nuget.org (a
+/// private feed), the host is unreachable or the name is not a plain package id.
+func fetchRegistryNuspec(name: in String, version: in String): Option[String] {
+  if not (nugetIdIsPlain(name) and nugetIdIsPlain(version)) {
+    return None
+  }
+  val id = name.toLower()
+  val args: List[String] = newList()
+  args.add("-fsSL")
+  args.add("--max-time")
+  args.add("20")
+  args.add("https://api.nuget.org/v3-flatcontainer/" + id + "/" + version.toLower() + "/" + id + ".nuspec")
+  val raw = ProcessCapture.runCapture("curl", args, "")
+  if Str.contains(raw, "<package") {
+    Some(value = raw)
+  } else {
+    None
+  }
+}
+
+func registryNuspec(name: in String, version: in String, remote: in Bool): Option[String] {
+  if remote {
+    return fetchRegistryNuspec(name, version)
+  }
+  match nugetPackageDir(name, version) {
+    case Some(dir) -> if File.dirExists(dir) { restoredNuspecText(dir) } else { None }
+    case None -> None
+  }
+}
+
+/// A registry package, then the packages its `.nuspec` depends on, each read
+/// from the restored package folder or, with `remote`, from nuget.org.
+func registryTargetError(
+  name: in String,
+  version: in String,
+  chain: in String,
+  targetName: in String,
+  seen: in List[String],
+  remote: in Bool,
+): Option[String] {
+  val nuspec = match registryNuspec(name, version, remote) { case Some(t) -> t; case None -> return None }
+  match nuspecTargetError(nuspec, name, chain, targetName) {
+    case Some(msg) -> return Some(value = msg)
+    case None -> ()
+  }
+  val deps = Mf.nuspecDependencies(nuspec)
+  var i = 0
+  while i < deps.count {
+    val d = deps[i]
+    i += 1
+    if stringListContains(seen, d.id) {
+      continue
+    }
+    seen.add(d.id)
+    match registryTargetError(d.id, d.version, chain + " -> " + d.id, targetName, seen, remote) {
+      case Some(msg) -> return Some(value = msg)
+      case None -> ()
+    }
+  }
+  None
+}
+
+func manifestAt(dir: in String): Option[Mf.Manifest] {
+  val tomlPath = Path.join(dir, "lyric.toml")
+  match File.readText(tomlPath) {
+    case Err(_) -> None
+    case Ok(text) -> match Mf.parseManifest(text, tomlPath) { case Ok(m) -> Some(value = m); case Err(_) -> None }
+  }
+}
+
+/// F0055 for the dependencies of `mf`, transitively: path and workspace
+/// dependencies from their manifests, restored git checkouts from theirs,
+/// registry packages from their `.nuspec` tags and `.nuspec` dependencies.
+/// With `remote`, registry packages are read from nuget.org instead of the
+/// restored folders and git dependencies are skipped (nothing is checked out
+/// yet), so the answer can come before anything is downloaded.
+func depsTargetError(
   mf: in Mf.Manifest,
   mfDir: in String,
   wsCtxOpt: in Option[Ws.WorkspaceContext],
+  lf: in LF.LockFile,
   targetName: in String,
   chain: in String,
   seen: in List[String],
+  remote: in Bool,
 ): Option[String] {
   var i = 0
   while i < mf.deps.count {
@@ -1818,26 +1942,33 @@ func targetErrorInDeps(
       continue
     }
     seen.add(dep.name)
-    match localDepDir(dep, mfDir, wsCtxOpt) {
+    val depChain = chain + " -> " + dep.name
+    val depDir: Option[String] = match dep.source {
+      case Mf.DepSource.Registry(version) -> {
+        match registryTargetError(dep.name, version, depChain, targetName, seen, remote) {
+          case Some(msg) -> return Some(value = msg)
+          case None -> ()
+        }
+        None
+      }
+      case Mf.DepSource.Git(_, _, _, _) -> if remote {
+        None
+      } else {
+        restoredDepDir(dep, lf)
+      }
+      case _ -> linkedDepDir(dep, mfDir, wsCtxOpt, lf)
+    }
+    match depDir {
       case None -> ()
-      case Some(depDir) -> {
-        val tomlPath = Path.join(depDir, "lyric.toml")
-        if File.fileExists(tomlPath) {
-          match File.readText(tomlPath) {
-            case Err(_) -> ()
-            case Ok(text) -> match Mf.parseManifest(text, tomlPath) {
-              case Err(_) -> ()
-              case Ok(depMf) -> {
-                val depChain = chain + " -> " + dep.name
-                if not Mf.packageSupportsTarget(depMf.packageSection, targetName) {
-                  return Some(value = unsupportedDependencyTargetMessage(depMf.packageSection, depChain, targetName))
-                }
-                match targetErrorInDeps(depMf, depDir, wsCtxOpt, targetName, depChain, seen) {
-                  case Some(msg) -> return Some(value = msg)
-                  case None -> ()
-                }
-              }
-            }
+      case Some(dir) -> match manifestAt(dir) {
+        case None -> ()
+        case Some(depMf) -> {
+          if not Mf.packageSupportsTarget(depMf.packageSection, targetName) {
+            return Some(value = unsupportedDependencyTargetMessage(depMf.packageSection, depChain, targetName))
+          }
+          match depsTargetError(depMf, dir, wsCtxOpt, lf, targetName, depChain, seen, remote) {
+            case Some(msg) -> return Some(value = msg)
+            case None -> ()
           }
         }
       }
@@ -1848,19 +1979,32 @@ func targetErrorInDeps(
 
 /// Checks `[package] targets` for a build, test or run of the manifest at
 /// `mfPath` for backend `targetName` ("dotnet", "jvm" or "native"): the package
-/// itself (F0054), then every path and workspace dependency, transitively
-/// (F0055), then the registry and git dependencies that are already restored
-/// (`restoredTargetSupportError`).
+/// itself (F0054), then every dependency, transitively (F0055): path and
+/// workspace dependencies, and the registry and git dependencies that are
+/// already restored (`restoredTargetSupportError`).
 pub func targetSupportError(mfPath: in String, manifest: in Mf.Manifest, targetName: in String): Option[String] {
   if not Mf.packageSupportsTarget(manifest.packageSection, targetName) {
     return Some(value = unsupportedTargetMessage(manifest.packageSection, mfPath, targetName))
   }
+  restoredTargetSupportError(mfPath, manifest, targetName)
+}
+
+func targetErrorOfManifest(
+  mfPath: in String, manifest: in Mf.Manifest, targetName: in String, remote: in Bool
+): Option[String] {
   val mfDir = Path.dirname(mfPath)
+  val wsCtxOpt = Ws.findWorkspaceRoot(mfDir)
   val seen: List[String] = newList()
-  match targetErrorInDeps(manifest, mfDir, Ws.findWorkspaceRoot(mfDir), targetName, manifest.packageSection.name, seen) {
-    case Some(msg) -> Some(value = msg)
-    case None -> restoredTargetSupportError(mfPath, manifest, targetName)
-  }
+  depsTargetError(
+    manifest,
+    mfDir,
+    wsCtxOpt,
+    lockFileOf(mfDir, wsCtxOpt),
+    targetName,
+    manifest.packageSection.name,
+    seen,
+    remote
+  )
 }
 
 // ── Target support of restored dependencies (issue #9031) ─────────────────────
@@ -1879,66 +2023,20 @@ func restoredNuspecText(pkgDir: in String): Option[String] {
   None
 }
 
-pub func restoredDepTargetError(
-  dep: in Mf.DependencyEntry, pkgDir: in String, owner: in String, targetName: in String
-): Option[String] {
-  val chain = owner + " -> " + dep.name
-  match dep.source {
-    case Mf.DepSource.Registry(_) -> match restoredNuspecText(pkgDir) {
-      case None -> None
-      case Some(nuspec) -> {
-        val tags = Mf.nuspecTags(nuspec)
-        if Mf.tagsSupportTarget(tags, targetName) {
-          return None
-        }
-        val declared = match Mf.targetsFromTags(tags) { case Some(ts) -> Mf.joinNames(ts); case None -> "all" }
-        Some(
-          value = "error[F0055]: dependency '" + dep.name + "' supports targets [" + declared +
-            "] and cannot be linked into a --target " +
-            targetName +
-            " build (" +
-            chain +
-            ")"
-        )
-      }
-    }
-    case Mf.DepSource.Git(_, _, _, _) -> {
-      val tomlPath = Path.join(pkgDir, "lyric.toml")
-      match File.readText(tomlPath) {
-        case Err(_) -> None
-        case Ok(text) -> match Mf.parseManifest(text, tomlPath) {
-          case Err(_) -> None
-          case Ok(depMf) -> if Mf.packageSupportsTarget(depMf.packageSection, targetName) {
-            None
-          } else {
-            Some(value = unsupportedDependencyTargetMessage(depMf.packageSection, chain, targetName))
-          }
-        }
-      }
-    }
-    case _ -> None
-  }
+/// F0055 for the dependencies of `manifest`, once restored, transitively: a
+/// registry package is read from the `lyric-target-<t>` tags `lyric publish`
+/// wrote into its `.nuspec` (and so are the packages that `.nuspec` depends
+/// on), a git checkout from its `lyric.toml`.  A package with no target tags
+/// predates the field and supports every target, as does a dependency that is
+/// not restored yet.  Call after `lyric restore`.
+pub func restoredTargetSupportError(mfPath: in String, manifest: in Mf.Manifest, targetName: in String): Option[String] {
+  targetErrorOfManifest(mfPath, manifest, targetName, false)
 }
 
-/// F0055 for the registry and git dependencies of `manifest`, once restored: a
-/// registry package is read from the `lyric-target-<t>` tags `lyric publish`
-/// wrote into its `.nuspec`, a git checkout from its `lyric.toml`.  A package
-/// with no target tags predates the field and supports every target, as does
-/// a dependency that is not restored yet.  Call after `lyric restore`.
-pub func restoredTargetSupportError(mfPath: in String, manifest: in Mf.Manifest, targetName: in String): Option[String] {
-  val mfDir = Path.dirname(mfPath)
-  val lf = lockFileOf(mfDir, Ws.findWorkspaceRoot(mfDir))
-  var i = 0
-  while i < manifest.deps.count {
-    val dep = manifest.deps[i]
-    i += 1
-    match restoredDepDir(dep, lf) {
-      case None -> ()
-      case Some(pkgDir) -> match restoredDepTargetError(dep, pkgDir, manifest.packageSection.name, targetName) {
-        case Some(msg) -> return Some(value = msg)
-        case None -> ()
-      }
-    }
-  }
-  None
+/// F0055 for the registry dependencies of `manifest`, transitively, from the
+/// `.nuspec` files nuget.org serves, so `lyric restore --target` can stop
+/// before it downloads a package the target cannot link.  Best effort: a
+/// package nuget.org does not serve is left to `restoredTargetSupportError`.
+pub func preRestoreTargetError(mfPath: in String, manifest: in Mf.Manifest, targetName: in String): Option[String] {
+  targetErrorOfManifest(mfPath, manifest, targetName, true)
 }

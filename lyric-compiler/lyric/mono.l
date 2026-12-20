@@ -307,6 +307,9 @@ record MonoState {
   /// type parameter that appears only in the return type (`stay[M, E](m)`,
   /// `heading[Msg](...)`) is inferred from context.
   expectedAt: Map[String, TypeExpr]
+  /// The keys added to `expectedAt`, in order: a specialisation of a generic body drops the ones its own rewrite added once it is
+  /// done, since every specialisation of the body shares its source spans.
+  expectedKeys: List[String]
   /// Declared return type of each enclosing function/lambda being
   /// rewritten, innermost last (`None` for an unannotated lambda).
   returnTEs: List[Option[TypeExpr]]
@@ -456,6 +459,7 @@ func newMonoState(
     ctorCandidates = ctorCandidates,
     qualifiedGenNames = qualifiedGenNames,
     expectedAt = newMap(),
+    expectedKeys = newList(),
     returnTEs = newList(),
     originScope = singletonStrMono(""),
     copySites = copySites,
@@ -1524,7 +1528,7 @@ func unifyTE(
     case TRef(path) -> {
       if path.segments.count == 1 {
         val name = path.segments[0]
-        if listContainsStr(typeParams, name) {
+        if listContains(typeParams, name) {
           if not subst.containsKey(name) {
             subst.add(name, argTE)
           }
@@ -1680,17 +1684,6 @@ func funcRefTEMono(state: in MonoState, name: in String, sp: in Span): Option[Ty
   }
 }
 
-func listContainsStr(xs: in List[String], s: in String): Bool {
-  var i = 0
-  while i < xs.count {
-    if xs[i] == s {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 // The subset of `typeParams` `subst` has NOT yet bound, in declaration
 // order (#5970). Fed into `hasOpaqueErasureUnsafeGenericParam` right before
 // the call rewriter's erased-default fallback would otherwise fill them.
@@ -1796,7 +1789,7 @@ func typeExprUnsafeUnderErasure(te: in TypeExpr, unpinned: in List[String]): Boo
 // argument-list walk.
 func typeArgOccursUnsafely(te: in TypeExpr, unpinned: in List[String]): Bool {
   match te.kind {
-    case TRef(path) -> path.segments.count == 1 and listContainsStr(unpinned, path.segments[0])
+    case TRef(path) -> path.segments.count == 1 and listContains(unpinned, path.segments[0])
     case TSlice(elem) -> typeArgOccursUnsafely(elem, unpinned)
     case TArray(_, elem) -> typeArgOccursUnsafely(elem, unpinned)
     case TNullable(inner) -> typeArgOccursUnsafely(inner, unpinned)
@@ -2833,7 +2826,7 @@ func inferRecordCtorTE(
 // fully concrete type under the current substitution).
 func teMentionsTypeParam(typeParams: in List[String], te: in TypeExpr): Bool {
   match te.kind {
-    case TRef(path) -> path.segments.count == 1 and listContainsStr(typeParams, path.segments[0])
+    case TRef(path) -> path.segments.count == 1 and listContains(typeParams, path.segments[0])
     case TGenericApp(_, args) -> {
       var i = 0
       while i < args.count {
@@ -3208,6 +3201,47 @@ func candidateArgsCompatible(
   (not conflict) and matchCount > 0
 }
 
+// True iff `cand` is generic and can take the call: no argument whose type is inferable contradicts a
+// parameter written without the candidate's own type parameters, and at least one inferable argument
+// meets a parameter written with one (`gen("a")` against `gen[T](x: T, y: Int = 1)`, #9444).
+// `candidateArgsCompatible` reads such a parameter as a conflict, so a call only a generic overload takes
+// finds no compatible candidate; this is its fallback, tried only when there is none.
+func genericCandidateTakesCall(
+  state: in MonoState,
+  env: in Map[String, TypeExpr],
+  cand: in FunctionDecl,
+  args: in List[CallArg],
+): Bool {
+  val ownGenerics: List[String] = newList()
+  for gi in extractAllParamInfo(cand.generics) {
+    ownGenerics.add(gi.name)
+  }
+  if ownGenerics.count == 0 {
+    return false
+  }
+  var genericHits = 0
+  val slots = argSlotsMono(cand.params, args)
+  var i = 0
+  while i < slots.count {
+    val ai = slots[i]
+    if ai >= 0 {
+      match argTEForParamMono(state, env, callArgExpr(args[ai]), cand.params[i].ty) {
+        case Some(argTE) -> {
+          if teMentionsTypeParam(ownGenerics, cand.params[i].ty) {
+            genericHits = genericHits + 1
+          } else if not teKeysEqual(argTE, cand.params[i].ty) {
+            return false
+          }
+        }
+        case None -> {
+        }
+      }
+    }
+    i = i + 1
+  }
+  genericHits > 0
+}
+
 // How many parameters of `decl` a call writing `args` leaves to their
 // defaults, or -1 when the call does not fit it (`callDefaultsFilled`).
 func declDefaultsFilledMono(decl: in FunctionDecl, args: in List[CallArg]): Int {
@@ -3254,6 +3288,16 @@ func resolveAmbiguousOverload(
       if fitting.count > 1 {
         for c in fitting {
           if candidateArgsCompatible(state, env, c, args) {
+            typeFit.add(c)
+          }
+        }
+      }
+      // No candidate is a type fit: a call only a generic overload can take reads its generic
+      // parameters as conflicts above, so a generic candidate that takes the call is tried before the
+      // fewest-defaults rule picks among every fitting candidate (#9444).
+      if typeFit.count == 0 and fitting.count > 1 {
+        for c in fitting {
+          if genericCandidateTakesCall(state, env, c, args) {
             typeFit.add(c)
           }
         }
@@ -3536,6 +3580,9 @@ func inferReturnFromName(
       // A type parameter nothing pins is left open: the checker reports it as
       // T0224 (D339, D381), so no `Object` fill stands in for it here and a call
       // whose parameters stay open is not typed (docs/70 section 5.2).
+      if typeParams.count > 0 {
+        adoptCheckedTypeArgsMono(state, typeParams, subst, calleeSpan)
+      }
       if typeParams.count > 0 and not substIsComplete(typeParams, subst) {
         fillCheckedTypeArgsMono(state, typeParams, subst, calleeSpan)
       }
@@ -6541,6 +6588,47 @@ func fillCheckedTypeArgsMono(
   }
 }
 
+// Replace each of `typeParams` this pass bound by the type argument the type checker
+// resolved for the call at `calleeSpan`, when the checker recorded a closed one (#9879).  This
+// pass infers an argument's type from its expression and spells a record constructed through
+// an import alias (`A.Msg(...)`) by its last segment, so `A.Msg` and `B.Msg` both bound `Msg`
+// and one specialisation served both; the checker spells a type by its whole package path
+// whenever the bare name does not denote it at the call.  A binding the checker did not
+// record, or recorded as conflicting, is kept.
+func adoptCheckedTypeArgsMono(
+  state: in MonoState,
+  typeParams: in List[String],
+  subst: in Map[String, TypeExpr],
+  calleeSpan: in Span,
+): Unit {
+  if state.genericCallTypeArgSites.count == 0 or not checkerSitesApplyMono(state) {
+    return
+  }
+  match mapGet(state.genericCallTypeArgSites, recordCopySiteKey(calleeSpan)) {
+    case Some(site) -> {
+      if site.conflicting or site.mentionsVars or site.typeParams.count != typeParams.count {
+        return
+      }
+      var i = 0
+      while i < typeParams.count {
+        if site.typeParams[i] != typeParams[i] {
+          return
+        }
+        i = i + 1
+      }
+      var j = 0
+      while j < typeParams.count {
+        if subst.containsKey(typeParams[j]) {
+          subst.remove(typeParams[j])
+        }
+        subst.add(typeParams[j], site.typeArgs[j])
+        j = j + 1
+      }
+    }
+    case None -> ()
+  }
+}
+
 func singletonStrMono(v: in String): List[String] {
   val xs: List[String] = newList()
   xs.add(v)
@@ -6556,6 +6644,7 @@ func markExpectedMono(state: in MonoState, e: in Expr, te: in TypeExpr): Unit {
       val k = spanKeyMono(state, e.span)
       if k.length > 0 and not state.expectedAt.containsKey(k) {
         state.expectedAt.add(k, te)
+        state.expectedKeys.add(k)
       }
     }
     case EParen(inner) -> markExpectedMono(state, inner, te)
@@ -8379,8 +8468,12 @@ func rewriteExprInner(state: in MonoState, env: in Map[String, TypeExpr], expr: 
                         case None -> ()
                       }
                     }
-                    // The type checker's resolved type arguments fill what the
-                    // arguments and the context leave unbound (#7865).
+                    // The type checker's resolved type arguments name the types
+                    // this pass inferred (#9879), and fill what the arguments and
+                    // the context leave unbound (#7865).
+                    if typeParams.count > 0 {
+                      adoptCheckedTypeArgsMono(state, typeParams, subst, fn.span)
+                    }
                     if not substIsComplete(typeParams, subst) {
                       fillCheckedTypeArgsMono(state, typeParams, subst, fn.span)
                     }
@@ -10577,7 +10670,15 @@ pub func monoFileWithLambdaTypes(
     state.activeSpecSites.add(
       match mapGet(state.specSites, req.specName) { case Some(sites) -> copySitesMono(sites); case None -> newMap() }
     )
+    // The expected types this body records are keyed by source spans, which every specialisation of the generic shares: they are this
+    // specialisation's alone, so they go once it is rewritten (`dialogButton` in `dialogView[Edit.Msg]` took `dialogView[List.Msg]`'s
+    // type).  Only the keys the rewrite added are visited.
+    val expectedStart = state.expectedKeys.count
     val newBody = rewriteFuncBodyWithRet(state, env, substitutedBody, req.baseDecl.ret)
+    while state.expectedKeys.count > expectedStart {
+      state.expectedAt.remove(state.expectedKeys[state.expectedKeys.count - 1])
+      state.expectedKeys.removeAt(state.expectedKeys.count - 1)
+    }
     state.activeSpecSites.removeAt(state.activeSpecSites.count - 1)
     state.originScope.removeAt(state.originScope.count - 1)
     val finalDecl = FunctionDecl(

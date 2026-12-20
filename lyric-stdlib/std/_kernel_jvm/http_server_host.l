@@ -26,6 +26,8 @@ pub extern type Mutex = "java.util.concurrent.locks.ReentrantLock"
 
 pub extern type Semaphore = "java.util.concurrent.Semaphore"
 
+extern type SemTimeUnit = "java.util.concurrent.TimeUnit"
+
 record StartJob {
   work: () -> Unit
 }
@@ -93,6 +95,23 @@ pub func acceptOutcome(e: in TcpError): AcceptOutcome {
   }
 }
 
+val lifetimeGate: Mutex = Mutex.new()
+
+/// A process-wide lock that is never created or freed by anyone, for the one
+/// decision a shared object cannot make about itself: whether it is still
+/// there. `Std.HttpServer` holds it while it checks a listener's `released`
+/// flag and registers a caller, and while it frees the listener's lock, so a
+/// call that begins after a stop returned never locks a freed lock (#9349).
+/// Not reentrant; hold it only for a short critical section that does not
+/// block.
+pub func lifetimeGateLock(): Unit {
+  lifetimeGate.lock()
+}
+
+pub func lifetimeGateUnlock(): Unit {
+  lifetimeGate.unlock()
+}
+
 /// A reentrant mutual-exclusion lock, held per thread.
 pub func newMutex(): Mutex {
   Mutex.new()
@@ -126,6 +145,16 @@ pub func semTryWait(s: in Semaphore): Bool {
   s.tryAcquire()
 }
 
+/// Wait at most `timeoutMs` milliseconds for a credit: take one and return
+/// `true`, or return `false` once the time has passed with none posted. A
+/// `timeoutMs` of zero tries once, like `semTryWait`; a negative one is a
+/// contract violation.
+pub func semWaitFor(s: in Semaphore, timeoutMs: in Int): Bool
+  requires: timeoutMs >= 0
+{
+  s.tryAcquire(timeoutMs.toLong(), SemTimeUnit.MILLISECONDS)
+}
+
 /// Add one credit and wake one waiter.
 pub func semPost(s: in Semaphore): Unit {
   s.release()
@@ -147,15 +176,37 @@ pub func runGuarded(work: in () -> Unit, onFailure: in (String) -> Unit): Unit {
 }
 
 /// A set of tasks that can be waited for together. `pending` counts tasks
-/// started and not yet joined; each finished task posts one credit to `done`.
+/// started and not yet finished; a finishing task posts to `idle` only for the
+/// `workerJoinAll` callers (`joiners`) waiting at that moment, so a set that is
+/// never joined holds no credits and no per-task state.
 pub ref record WorkerSet {
   guard: Mutex
-  done: Semaphore
+  idle: Semaphore
   var pending: Int
+  var joiners: Int
 }
 
 pub func newWorkerSet(): WorkerSet {
-  WorkerSet(guard = newMutex(), done = newSem(0), pending = 0)
+  WorkerSet(guard = newMutex(), idle = newSem(0), pending = 0, joiners = 0)
+}
+
+// A task of `set` has ended: one fewer live task, and when none is left every
+// `workerJoinAll` caller that is waiting is woken. Credits are posted only for
+// registered joiners, so a set nobody joins accumulates nothing.
+func workerFinished(set: in WorkerSet): Unit {
+  lock(set.guard)
+  set.pending = set.pending - 1
+  var wake = 0
+  if set.pending == 0 {
+    wake = set.joiners
+    set.joiners = 0
+  }
+  unlock(set.guard)
+  var i = 0
+  while i < wake {
+    semPost(set.idle)
+    i = i + 1
+  }
 }
 
 /// Start `work` on its own virtual thread as a member of `set`. `true` when
@@ -164,27 +215,26 @@ pub func workerAdd(set: in WorkerSet, work: in () -> Unit): Bool {
   lock(set.guard)
   set.pending = set.pending + 1
   unlock(set.guard)
-  startTask({ -> defer { semPost(set.done) }; work() })
-  true
+  val started = tryStartTask({ -> defer { workerFinished(set) }; work() })
+  if not started {
+    workerFinished(set)
+  }
+  started
 }
 
 /// Block until every task added to `set` has finished, including tasks those
 /// tasks add while this call waits. The set is empty afterwards.
 pub func workerJoinAll(set: in WorkerSet): Unit {
-  var more = true
-  while more {
+  var waiting = true
+  while waiting {
     lock(set.guard)
-    val n = set.pending
-    set.pending = 0
-    unlock(set.guard)
-    if n == 0 {
-      more = false
+    if set.pending == 0 {
+      unlock(set.guard)
+      waiting = false
     } else {
-      var i = 0
-      while i < n {
-        semWait(set.done)
-        i = i + 1
-      }
+      set.joiners = set.joiners + 1
+      unlock(set.guard)
+      semWait(set.idle)
     }
   }
 }

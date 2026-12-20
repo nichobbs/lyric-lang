@@ -44,6 +44,32 @@ class ClassScannerTest {
     }
 
     @Test
+    void scanReadsAJava25ClassFile() {
+        // A Maven dependency built for Java 25 (class file major version 69)
+        // must be scanned whichever JDK runs the resolver: ASM 9.7 rejected it.
+        org.objectweb.asm.ClassWriter cw = new org.objectweb.asm.ClassWriter(0);
+        cw.visit(org.objectweb.asm.Opcodes.V25, org.objectweb.asm.Opcodes.ACC_PUBLIC,
+            "demo/Twice", null, "java/lang/Object", null);
+        org.objectweb.asm.MethodVisitor mv = cw.visitMethod(
+            org.objectweb.asm.Opcodes.ACC_PUBLIC | org.objectweb.asm.Opcodes.ACC_STATIC,
+            "twice", "(I)I", null, null);
+        mv.visitCode();
+        mv.visitVarInsn(org.objectweb.asm.Opcodes.ILOAD, 0);
+        mv.visitInsn(org.objectweb.asm.Opcodes.ICONST_2);
+        mv.visitInsn(org.objectweb.asm.Opcodes.IMUL);
+        mv.visitInsn(org.objectweb.asm.Opcodes.IRETURN);
+        mv.visitMaxs(2, 1);
+        mv.visitEnd();
+        cw.visitEnd();
+
+        MavenResolver.ClassInfo ci = ClassScanner.scan(cw.toByteArray());
+        assertNotNull(ci);
+        assertEquals("demo.Twice", ci.className);
+        assertEquals(1, ci.methods.size());
+        assertEquals("twice", ci.methods.get(0).name);
+    }
+
+    @Test
     void javaTypeNamesRoundTrip() {
         // Verify the static helper classes compose correctly by calling scan
         // on a tiny synthetic class (Integer, which is public, non-generic,

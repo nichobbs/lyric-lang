@@ -1116,9 +1116,9 @@ func wireDoc(visStr: in String, wd: in WireDecl, ctx: inout FmtCtx): List[String
       case WMProvided(n, ty, _) -> mLines.add("@provided " + n + ": " + typeStr(ty))
       case WMSingleton(n, ty, init, _) -> mLines.add("singleton " + n + ": " + typeStr(ty) + " = " + exprInline(0, init))
       case WMScoped(sk, n, ty, init, _) -> mLines.add(
-        "scoped " + sk + " " + n + ": " + typeStr(ty) + " = " + exprInline(0, init)
+        "scoped[" + sk + "] " + n + ": " + typeStr(ty) + " = " + exprInline(0, init)
       )
-      case WMBind(iface, prov, _) -> mLines.add("bind " + typeStr(iface) + " = " + exprInline(0, prov))
+      case WMBind(iface, prov, _) -> mLines.add("bind " + typeStr(iface) + " -> " + exprInline(0, prov))
       case WMExpose(n, _) -> mLines.add("expose " + n)
       case WMLocal(n, ty, init, _) -> {
         val tyStr = match ty { case Some(t) -> ": " + typeStr(t); case None -> "" }

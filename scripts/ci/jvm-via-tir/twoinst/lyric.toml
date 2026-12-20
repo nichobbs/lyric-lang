@@ -1,0 +1,12 @@
+[package]
+name = "TwoInst"
+version = "0.1.0"
+
+[project]
+name = "TwoInst"
+output = "single"
+output_assembly = "TwoInst.jar"
+
+[project.packages]
+"Ti.Lib" = "lib.l"
+"Ti.App" = "app.l"

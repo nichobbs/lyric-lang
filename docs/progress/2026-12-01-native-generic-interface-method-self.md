@@ -1,0 +1,3 @@
+# Native: a generic interface method may take and return the bare Self (D912)
+
+A call through an interface of a method with type parameters of its own that takes or returns the receiver's own interface (`func pair[U](self: in Self, other: in Self, tag: in U): Int`, `func echo[U](self: in Self, tag: in U): Self`) lowers on `--target native` instead of failing with N0007 (#9551). The slot facts are read from the method signature; by-value implementers get thunks that unbox `Self` parameters and rebox a `Self` result. `llvm_self_test_n3.l` runs heap and by-value implementers under ASan. `out`/`inout Self` on such a method stays refused. Dotnet and JVM status is recorded on #7791.

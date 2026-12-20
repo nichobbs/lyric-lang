@@ -133,7 +133,14 @@ pub func goalsForFileInScope(
   )
   val bufferBuiltin = not monadNameShadowed(file, "buffer") and siblingsKnown and
     not siblingTypeNames.contains("buffer")
-  registerImportedFunctions(file, pscope.imports, pscope.siblings.functions, bufferBuiltin, callees)
+  registerImportedFunctions(
+    file,
+    pscope.imports,
+    pscope.siblings.functions,
+    bufferBuiltin,
+    vlIsProofRequired(fileLevelOf(file)),
+    callees
+  )
   var i = 0
   while i < file.items.count {
     match file.items[i].kind {

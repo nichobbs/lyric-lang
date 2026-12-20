@@ -1,0 +1,3 @@
+# Stage-0 and installer downloads retry transient failures; CI caches the stage-0 release (D998)
+
+`scripts/bootstrap.sh` downloads the stage-0 archive and `SHASUMS256.txt` through `download_with_retry` (`scripts/lib/download-retry.sh`): bounded exponential backoff on HTTP 429/5xx and dropped connections, `Retry-After` honoured, an immediate failure on 404, and the SHA-256 check unchanged (a mismatch is never retried). `install.sh` and `install.ps1` retry the same way. `scripts/ci/download-retry-test.sh` covers it against a stub server and runs in `ci.yml`. `.github/actions/stage0-cache` caches the stage-0 release by version in the `build`, `build-stage2`, stage2-self-test and bench jobs. See D998 and docs/34 §8.

@@ -1,0 +1,3 @@
+# MSIL on TIR: the async instance join is found once and counted when it fails (docs/70 phase 4c part 20, D1378 follow-up)
+
+The AST copy an async instance is joined to (`asyncInstJoinedMsil`) is found on first use and kept, so a package with many async functions no longer rescans the registered function tokens for each one; an instance with no unique copy is counted in the census ("an async instance with no unique AST copy") instead of silently staying on the AST path. The doc comment of `TirInstCand` is back above it, and the `externOf` match the join wraps is indented as the formatter writes it. From the review of #9996.

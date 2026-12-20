@@ -1,0 +1,11 @@
+[package]
+name = "ImplLambdaStrict"
+version = "0.1.0"
+
+[project]
+name = "ImplLambdaStrict"
+output = "single"
+output_assembly = "ImplLambdaStrict.dll"
+
+[project.packages]
+"ImplLambdaStrict.App" = "app"

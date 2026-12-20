@@ -55,6 +55,7 @@ package Grpc.Server
 import Grpc.Types
 import Grpc.Wire
 import Std.Core
+import Std.Console
 import Std.Collections
 import Std.String as Str
 import Std.Time
@@ -107,6 +108,9 @@ ref record Call {
   var inboxHead: Int
   var inboxEnded: Bool
   var deadlineHit: Bool
+  // Posted once by `runCall` when the call is over, so `watchDeadline` wakes
+  // at once instead of polling. Separate from `signal`, which `next` consumes.
+  ended: Semaphore
   var reqError: Option[GrpcStatus]
 }
 
@@ -434,7 +438,8 @@ func failRequest(call: in Call, status: in GrpcStatus): Result[Option[slice[Byte
 /// A fresh copy of `bytes`. On the JVM a decompressed message is a primitive
 /// `byte[]` that a handler's pattern-bound `slice[Byte]` cannot take (the
 /// checker's `[B` versus `Object[]` cast fails at run time); copying yields the
-/// representation `readerPoll` produces.
+/// representation `readerPoll` produces (a compiler bug, #9398, since fixed:
+/// with the fix the copy can go).
 func rebuilt(bytes: in slice[Byte]): slice[Byte] {
   val acc: List[Byte] = newListWithCapacity(bytes.length)
   var i = 0
@@ -559,7 +564,7 @@ func watchDeadline(cs: in ConnState, call: in Call): Unit {
       semPost(call.signal)
       return
     }
-    sleepMillis(if left < 10i64 { left.toInt() } else { 10 })
+    val _ = semWaitFor(call.ended, if left < 60000i64 { left.toInt() } else { 60000 })
   }
 }
 
@@ -691,6 +696,7 @@ func runCall(server: in ServerState, cs: in ConnState, call: in Call): Unit {
   unlock(server.guard)
   defer {
     call.finished = true
+    semPost(call.ended)
     lock(server.guard)
     server.inflight = server.inflight - 1
     unlock(server.guard)
@@ -771,6 +777,7 @@ func onHeaders(
         inboxHead = 0,
         inboxEnded = endStream,
         deadlineHit = false,
+        ended = newSem(0),
         reqError = None
       )
       cs.calls.add(call)
@@ -903,6 +910,9 @@ func process(cs: in ConnState, bytes: in slice[Byte]): List[Call] {
   }
   val r = H2.feed(cs.h2, bytes)
   writeLocked(cs, r.outbound)
+  if cs.open {
+    H2.outboundDrained(cs.h2)
+  }
   for ev in r.events {
     onEvent(cs, ev, ready)
   }
@@ -1222,8 +1232,20 @@ pub func openCalls(handle: in GrpcServerHandle): Int {
   }
 }
 
+// How long `stopServer` waits for the connection threads it shut down to close
+// their descriptors before it reports the server stopped.
+val connectionCloseWaitMs: Int = 5000
+
+func openConnections(server: in ServerState): Int {
+  lock(server.guard)
+  defer {
+    unlock(server.guard)
+  }
+  server.conns.count
+}
+
 /// Stop accepting connections and calls, wait up to `drainTimeoutMs` for the
-/// calls in flight, then close every connection. A second stop is a no-op.
+/// calls in flight, then shut every connection down and wait for its thread to close it. A second stop is a no-op.
 pub func stopServer(handle: in GrpcServerHandle, drainTimeoutMs: in Int): Unit {
   match lookup(handle) {
     case None -> ()
@@ -1255,7 +1277,23 @@ pub func stopServer(handle: in GrpcServerHandle, drainTimeoutMs: in Int): Unit {
           lock(cs.guard)
           cs.open = false
           unlock(cs.guard)
-          hostClose(cs.conn)
+          // A socket shutdown wakes the connection's blocked read from here;
+          // the connection's own thread then ends its calls and closes the
+          // descriptor, so it is closed exactly once. Closing it here instead
+          // would not interrupt that read on native, and the owner's later
+          // close could hit a reused descriptor.
+          hostShutdown(cs.conn)
+        }
+        val closeBy = Std.Time.nowEpochMillis() + connectionCloseWaitMs.toLong()
+        while openConnections(server) > 0 and Std.Time.nowEpochMillis() < closeBy {
+          sleepMillis(10)
+        }
+        val stuck = openConnections(server)
+        if stuck > 0 {
+          Std.Console.error(
+            "gRPC server stop: " + stuck.toString() + " connection(s) did not close within " + connectionCloseWaitMs.toString() +
+              " ms and are abandoned"
+          )
         }
         lock(server.guard)
         server.conns.clear()

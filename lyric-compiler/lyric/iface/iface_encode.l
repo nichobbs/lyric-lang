@@ -51,12 +51,13 @@ pub func canonicalIface(i: in Iface): Iface {
   }
   Iface(
     header = IfHeader(
-      formatVersion = ifaceFormatVersion,
+      formatVersion = i.header.formatVersion,
       pkg = i.header.pkg,
       builtAgainst = outAgainst,
       verification = i.header.verification,
       consumerAnnotations = sortedStrings(i.header.consumerAnnotations),
-      targets = sortedStrings(i.header.targets)
+      targets = sortedStrings(i.header.targets),
+      verifier = i.header.verifier
     ),
     decls = outDecls,
     reexports = sortedStrings(i.reexports)
@@ -134,7 +135,7 @@ func readFields(r: in IfaceReader, it: in DefPathInterner): List[IfField] {
 func putDetail(w: in IfaceWriter, it: in DefPathInterner, d: in IfDetail) {
   match d {
     case IfDNone -> putU(w, 0)
-    case IfDFunc(tps, ps, ret, isAsync, isAxiom, isPure) -> {
+    case IfDFunc(tps, ps, ret, isAsync, isAxiom, isPure, isGenerator) -> {
       putU(w, 1)
       putTypeParams(w, it, tps)
       putU(w, ps.count)
@@ -156,6 +157,7 @@ func putDetail(w: in IfaceWriter, it: in DefPathInterner, d: in IfDetail) {
       putBool(w, isAsync)
       putBool(w, isAxiom)
       putBool(w, isPure)
+      putBool(w, isGenerator)
     }
     case IfDRecord(tps, fs) -> {
       putU(w, 2)
@@ -191,6 +193,12 @@ func putDetail(w: in IfaceWriter, it: in DefPathInterner, d: in IfDetail) {
       putU(w, 7)
       putTypeParams(w, it, tps)
       putStr(w, host)
+    }
+    case IfDImpl(tps, iface, target) -> {
+      putU(w, 8)
+      putTypeParams(w, it, tps)
+      putTy(w, it, iface)
+      putTy(w, it, target)
     }
   }
 }
@@ -230,7 +238,16 @@ func readDetail(r: in IfaceReader, it: in DefPathInterner): IfDetail {
       val isAsync = readBool(r)
       val isAxiom = readBool(r)
       val isPure = readBool(r)
-      IfDFunc(typeParams = tps, params = ps, ret = ret, isAsync = isAsync, isAxiom = isAxiom, isPure = isPure)
+      val isGenerator = readBool(r)
+      IfDFunc(
+        typeParams = tps,
+        params = ps,
+        ret = ret,
+        isAsync = isAsync,
+        isAxiom = isAxiom,
+        isPure = isPure,
+        isGenerator = isGenerator
+      )
     }
     case 2 -> {
       val tps = readTypeParams(r, it)
@@ -252,6 +269,11 @@ func readDetail(r: in IfaceReader, it: in DefPathInterner): IfDetail {
       val tps = readTypeParams(r, it)
       IfDExtern(typeParams = tps, host = readStr(r))
     }
+    case 8 -> {
+      val tps = readTypeParams(r, it)
+      val iface = readTy(r, it)
+      IfDImpl(typeParams = tps, iface = iface, target = readTy(r, it))
+    }
     case _ -> {
       readFail(r, "unknown declaration detail tag " + toString(tag))
       IfDNone
@@ -259,11 +281,147 @@ func readDetail(r: in IfaceReader, it: in DefPathInterner): IfDetail {
   }
 }
 
+// The bits of the attribute flags byte (docs/70 section 5): all eight are taken, so a ninth attribute needs a
+// second byte and a format version.
+val attrFlagRef: Int = 1
+
+val attrFlagForeign: Int = 2
+
+val attrFlagSendable: Int = 4
+
+val attrFlagIo: Int = 8
+
+val attrFlagInBody: Int = 16
+
+val attrFlagClrQuoted: Int = 32
+
+val attrFlagArityAppended: Int = 64
+
+val attrFlagEntry: Int = 128
+
+func flagBit(on: in Bool, bit: in Int): Int {
+  if on {
+    bit
+  } else {
+    0
+  }
+}
+
+func putAttrs(w: in IfaceWriter, a: in IfAttrs) {
+  putU(w, a.position)
+  putU(
+    w,
+    flagBit(a.isRef, attrFlagRef) + flagBit(a.isForeign, attrFlagForeign) + flagBit(a.sendable, attrFlagSendable) +
+      flagBit(a.isIo, attrFlagIo) +
+      flagBit(a.inBody, attrFlagInBody) +
+      flagBit(a.clrQuoted, attrFlagClrQuoted) +
+      flagBit(a.arityAppended, attrFlagArityAppended) +
+      flagBit(a.isEntry, attrFlagEntry)
+  )
+  putStrList(w, a.derives)
+  putStr(w, a.externTarget)
+  putStr(w, a.externHint)
+  putStr(w, a.declName)
+  putStr(w, a.symbol)
+}
+
+func readAttrs(r: in IfaceReader): IfAttrs {
+  if r.version < 10 {
+    return notCarriedAttrs()
+  }
+  val position = readU(r)
+  val flags = readU(r)
+  val derives = readStrList(r)
+  val externTarget = readStr(r)
+  val externHint = readStr(r)
+  val declName = readStr(r)
+  val symbol = readStr(r)
+  IfAttrs(
+    carried = true,
+    position = position,
+    isRef = flags.and(attrFlagRef) != 0,
+    isForeign = flags.and(attrFlagForeign) != 0,
+    derives = derives,
+    sendable = flags.and(attrFlagSendable) != 0,
+    isIo = flags.and(attrFlagIo) != 0,
+    inBody = flags.and(attrFlagInBody) != 0,
+    isEntry = flags.and(attrFlagEntry) != 0,
+    externTarget = externTarget,
+    externHint = externHint,
+    declName = declName,
+    clrQuoted = flags.and(attrFlagClrQuoted) != 0,
+    arityAppended = flags.and(attrFlagArityAppended) != 0,
+    symbol = symbol
+  )
+}
+
+/// A function's verification level, proof status and contract (format version 9); nothing for another kind.
+func putFuncExtras(w: in IfaceWriter, it: in DefPathInterner, d: in IfDecl) {
+  match d.detail {
+    case IfDFunc(_, _, _, _, _, _, _) -> {
+      putU(w, ifVerifCode(d.level))
+      match d.proof {
+        case IfPNone -> putU(w, 0)
+        case IfPProven(verifier, goalHash) -> {
+          putU(w, 1)
+          putStr(w, verifier)
+          putStr(w, goalHash)
+        }
+        case IfPAxiom -> putU(w, 2)
+      }
+      match d.contracts {
+        case Some(c) -> {
+          putBool(w, true)
+          putContracts(w, it, c)
+        }
+        case None -> putBool(w, false)
+      }
+    }
+    case _ -> ()
+  }
+}
+
+/// Reads what `putFuncExtras` wrote for a declaration with `detail`: version 8 files have none.
+func readFuncExtras(r: in IfaceReader, it: in DefPathInterner, detail: in IfDetail): IfDecl {
+  val base = IfDecl(path = DefPath(pkg = "", segments = newList()), kind = IfKFunc, vis = IfPrivate, detail = detail)
+  if r.version < 9 {
+    return base
+  }
+  match detail {
+    case IfDFunc(_, _, _, _, _, _, _) -> {
+      val lc = readU(r)
+      val level = match ifVerifOfCode(lc) {
+        case Some(v) -> v
+        case None -> {
+          readFail(r, "unknown function verification level " + toString(lc))
+          IfRuntimeChecked
+        }
+      }
+      val pc = readU(r)
+      var proof: IfProof = IfPNone
+      if pc == 1 {
+        val verifier = readStr(r)
+        proof = IfPProven(verifier = verifier, goalHash = readStr(r))
+      } else if pc == 2 {
+        proof = IfPAxiom
+      } else if pc != 0 {
+        readFail(r, "unknown proof status " + toString(pc))
+      }
+      val contracts = if readBool(r) then Some(value = readContracts(r, it)) else None
+      base.copy(level = level, proof = proof, contracts = contracts)
+    }
+    case _ -> base
+  }
+}
+
 /// The canonical bytes of `i`, or the reason it cannot be written: a type
 /// that names a declaration `it` has no DefPath for.
 pub func encodeIface(i: in Iface, it: in DefPathInterner): Result[slice[Byte], String] {
   val c = canonicalIface(i)
-  val w = newIfaceWriter()
+  if c.header.formatVersion < ifaceMinFormatVersion or c.header.formatVersion > ifaceFormatVersion {
+    return Err(error = "cannot write interface format version " + toString(c.header.formatVersion))
+  }
+  val w = newIfaceWriterAt(c.header.formatVersion)
   putStr(w, c.header.pkg)
   putU(w, c.header.builtAgainst.count)
   for b in c.header.builtAgainst {
@@ -274,6 +432,9 @@ pub func encodeIface(i: in Iface, it: in DefPathInterner): Result[slice[Byte], S
   putU(w, ifVerifCode(c.header.verification))
   putStrList(w, c.header.consumerAnnotations)
   putStrList(w, c.header.targets)
+  if w.version >= 11 {
+    putStr(w, c.header.verifier)
+  }
   putStrList(w, c.reexports)
   putU(w, c.decls.count)
   for d in c.decls {
@@ -281,6 +442,30 @@ pub func encodeIface(i: in Iface, it: in DefPathInterner): Result[slice[Byte], S
     putU(w, ifKindCode(d.kind))
     putU(w, ifVisCode(d.vis))
     putDetail(w, it, d.detail)
+    // A version 8 image has no level, proof status or contract (deliberately: the format predates them), so an
+    // interface written at 8 reads back with their defaults.
+    if w.version >= 9 {
+      putFuncExtras(w, it, d)
+    }
+    if w.version >= 10 {
+      putAttrs(w, d.attrs)
+      match d.body {
+        case Some(b) -> {
+          putBool(w, true)
+          putBody(w, it, b)
+        }
+        case None -> putBool(w, false)
+      }
+    }
+    if w.version >= 11 {
+      match d.invariants {
+        case Some(v) -> {
+          putBool(w, true)
+          putInvariants(w, it, v)
+        }
+        case None -> putBool(w, false)
+      }
+    }
   }
   if w.err.length > 0 {
     Err(error = w.err)
@@ -337,6 +522,7 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
   val verifCode = readU(r)
   val annotations = readStrList(r)
   val targets = readStrList(r)
+  val verifier = if r.version >= 11 then readStr(r) else ""
   val reexports = readStrList(r)
   val nDecls = readCount(r)
   val decls: List[IfDecl] = newList()
@@ -346,12 +532,17 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
     val kindCode = readU(r)
     val visCode = readU(r)
     val detail = readDetail(r, it)
+    val extras0 = readFuncExtras(r, it, detail)
+    val attrs = readAttrs(r)
+    val body = if r.version >= 10 and readBool(r) then Some(value = readBody(r, it)) else None
+    val invariants = if r.version >= 11 and readBool(r) then Some(value = readInvariants(r, it)) else None
+    val extras = extras0.copy(attrs = attrs, body = body, invariants = invariants)
     if not r.failed {
       match ifKindOfCode(kindCode) {
         case None -> readFail(r, "unknown declaration kind " + toString(kindCode))
         case Some(kind) -> match ifVisOfCode(visCode) {
           case None -> readFail(r, "unknown visibility " + toString(visCode))
-          case Some(vis) -> decls.add(IfDecl(path = path, kind = kind, vis = vis, detail = detail))
+          case Some(vis) -> decls.add(extras.copy(path = path, kind = kind, vis = vis))
         }
       }
     }
@@ -368,12 +559,13 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
     case Some(verification) -> {
       val iface = Iface(
         header = IfHeader(
-          formatVersion = ifaceFormatVersion,
+          formatVersion = r.version,
           pkg = pkg,
           builtAgainst = against,
           verification = verification,
           consumerAnnotations = annotations,
-          targets = targets
+          targets = targets,
+          verifier = verifier
         ),
         decls = decls,
         reexports = reexports

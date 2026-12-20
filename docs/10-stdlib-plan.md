@@ -276,7 +276,7 @@ The BCL serves as runtime implementation support only; the stdlib's surface API 
 1. **Environment and process**
    - `Environment.getVar(key: in String): Result[String, IOError]` ✅
    - `Environment.getVarOrDefault(key: in String, default: in String): String` ✅
-   - `Environment.args(): slice[String]` ✅
+   - `Environment.args(): slice[String]` ✅ (the program's own arguments on every target, no entry for its path, D1500)
    - `Environment.exitCode(code: in Int): Never` ✅
    - `Environment.isWindows(): Bool` ✅ (`@experimental`): platform check for choosing platform-specific behaviour
 

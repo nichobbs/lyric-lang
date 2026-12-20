@@ -1,0 +1,3 @@
+# Project front ends check packages in dependency order (#10025, D1459)
+
+The MSIL project front end now checks each package after the project packages it imports, through `Lyric.Pipeline.pipeDependencyOrder` (moved from the native bridge; the JVM bridge already ordered its packages), and restores the per-package results to the manifest's order, so a package listed before its dependency reads the defaults the dependency's interface carries and entry-point selection stays positional. `lyric test` no longer special-cases a library that declares `main`. `test-package-order-e2e.sh` covers a misordered manifest on dotnet, the JVM and native. Import cycles between project packages are still accepted until `B0020` is implemented (#10104).

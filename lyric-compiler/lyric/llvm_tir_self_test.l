@@ -17,6 +17,7 @@ import Std.String as Str
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
+import Lyric.Tir.Mono as TirMono
 import Lyric.LlvmTypes
 import Lyric.LlvmIr
 import Lyric.LlvmTir
@@ -441,7 +442,7 @@ test "continue in a for over an exclusive range jumps to the step" {
   assertFalse(Str.contains(ir, "for.inc"), "an exclusive range has no inclusive guard: " + ir)
 }
 
-test "an or-pattern that binds falls back" {
+test "an or-pattern that binds shares one slot between its alternatives" {
   val x = local(1, "x", intT(), false)
   val b = local(2, "b", intT(), false)
   val ps: List[TParamDecl] = newList()
@@ -456,7 +457,10 @@ test "an or-pattern that binds falls back" {
   val names: List[String] = newList()
   names.add("P.o")
   val ir = render(lowerTirFunction(envOf(names), fnDecl(100, ps, intT(), m)))
-  assertTrue(Str.startsWith(ir, "FALLBACK: "), ir)
+  assertTrue(not Str.startsWith(ir, "FALLBACK: "), ir)
+  val withoutSlot = Str.replace(ir, "%s2.b = alloca i32", "")
+  assertEqualInt(ir.length - withoutSlot.length, "%s2.b = alloca i32".length, "the bound local has one slot: " + ir)
+  assertTrue(Str.contains(ir, "or.bind"), ir)
 }
 
 func strT(): Ty {
@@ -1293,5 +1297,63 @@ test "an impl member of a generic interface instance is named by the interface's
   match tirImplMember("P::IntBox::$impl(Shape)::area(IntBox)") {
     case Some(m) -> assertEqual(m.iface, "Shape", "a plain interface is unchanged")
     case None -> assertTrue(false, "an impl member key of a plain interface is read")
+  }
+}
+
+// D1076: a literal module-level value's typed initialiser lowers to a constant, at its declared width.
+test "lowerConstInit: a typed literal is a constant and anything needing an instruction is not" {
+  match lowerConstInit("P", intLit(1, 5)) {
+    case Some(cv) -> {
+      assertEqual(nTypeToIrString(cv.ty), "i32", "an Int literal is i32")
+      match cv.value {
+        case NLitInt(v, _) -> assertTrue(v == 5i64, "the value")
+        case _ -> assertTrue(false, "an Int literal is an integer constant")
+      }
+    }
+    case None -> assertTrue(false, "an Int literal is a constant")
+  }
+  val longLit = ex(2, TPrim(TPLong), XLit(lit = TLInt(value = 7)))
+  match lowerConstInit("P", longLit) {
+    case Some(cv) -> assertEqual(nTypeToIrString(cv.ty), "i64", "a Long literal is i64")
+    case None -> assertTrue(false, "a Long literal is a constant")
+  }
+  val dbl = ex(3, TPrim(TPDouble), XLit(lit = TLFloat(value = 2.5)))
+  match lowerConstInit("P", dbl) {
+    case Some(cv) -> assertEqual(nTypeToIrString(cv.ty), "double", "a Double literal is double")
+    case None -> assertTrue(false, "a Double literal is a constant")
+  }
+  match lowerConstInit("P", strLit(4, "lit")) {
+    case Some(cv) -> {
+      assertTrue(cv.hasText, "a String literal is its text")
+      assertEqual(cv.text, "lit", "the text")
+    }
+    case None -> assertTrue(false, "a String literal is a constant")
+  }
+  val sum = plus(7, intLit(5, 1), intLit(6, 2))
+  match lowerConstInit("P", sum) {
+    case Some(_) -> assertTrue(false, "an addition needs an instruction, so it is no constant")
+    case None -> ()
+  }
+}
+
+// D1280: an AST copy's type argument of a package other than the one the copy is made in is named by its whole package path, one of the
+// copy's own package by its bare name, and an empty `home` spells every type bare (the spelling `Lyric.Mono` keeps for a call the checker
+// recorded no type arguments for).  A caller that passes `""` by mistake would give two types of one short name one copy name.
+test "tirAstTypeKey spells a type of another package by its whole path and an empty home bare" {
+  val names: Map[Int, String] = newMap()
+  names.add(7, "Same.A.Logic::Msg")
+  val byInst: Map[Int, TirMono.InstanceInfo] = newMap()
+  val msg = TNamed(sym = sym(7), args = newList())
+  match tirAstTypeKey(names, byInst, "Same.App", msg) {
+    case Some(k) -> assertEqual(k, "Same_A_Logic_Msg", "another package: the whole path")
+    case None -> assertTrue(false, "a package type has a spelling")
+  }
+  match tirAstTypeKey(names, byInst, "Same.A.Logic", msg) {
+    case Some(k) -> assertEqual(k, "Msg", "the copy's own package: bare")
+    case None -> assertTrue(false, "a package type has a spelling")
+  }
+  match tirAstTypeKey(names, byInst, "", msg) {
+    case Some(k) -> assertEqual(k, "Msg", "an empty home: bare")
+    case None -> assertTrue(false, "a package type has a spelling")
   }
 }

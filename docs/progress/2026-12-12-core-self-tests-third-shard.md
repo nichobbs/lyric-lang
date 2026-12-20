@@ -1,0 +1,3 @@
+# compiler-self-tests-core runs as three shards (docs/70 phase 4b part 20)
+
+Two shards of `compiler-self-tests-core` could not stay under the 60 minute job limit: CI run 49013665589 had 1/2 at 40 minutes and 2/2 cancelled at 60, about 100 minutes of work between them (a runner's speed moves single entries by up to a half, so the balanced split of #9998 plans about 51 minutes each). The matrix is now `1/3, 2/3, 3/3`; `compiler-self-tests-batch.sh` already assigns by weight for any shard count (about 34 minutes each planned). The job name changes with the shard, and no ruleset requires it (`build-and-test`, `claude-review` and `library-tyerr-census` are the required checks). Approved by the repository owner.

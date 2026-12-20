@@ -123,8 +123,18 @@ for phase in dotnet jvm native; do
       rc=0
       if [[ "$target" == "jvm" ]]; then
         restore_log="$(mktemp)"
-        if ! timeout 900 "$LYRIC" restore --manifest "$manifest" --target jvm >"$restore_log" 2>&1; then
-          echo "$manifest (jvm): the Maven restore failed: $(grep -m1 -iE 'error|failed' "$restore_log" | cut -c1-140)" >>"$unchecked_file"
+        restore_rc=0
+        timeout 900 "$LYRIC" restore --manifest "$manifest" --target jvm >"$restore_log" 2>&1 || restore_rc=$?
+        if [[ "$restore_rc" -ne 0 ]]; then
+          # A Maven download that fails under load is retried like a build that cannot load a restored dependency; only
+          # the last round reports, with the exit code and the log's tail (an empty message hides a timeout, 124).
+          if [[ "$round" -lt 3 ]]; then
+            retry+=("$job")
+          else
+            why="exit $restore_rc"
+            [[ "$restore_rc" -eq 124 ]] && why="timed out after 900 s"
+            echo "$manifest (jvm): the Maven restore failed ($why): $(tail -n 5 "$restore_log" | tr '\n' ' ' | cut -c1-300)" >>"$unchecked_file"
+          fi
           rm -f "$restore_log" "$log"
           continue
         fi

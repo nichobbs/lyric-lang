@@ -1,0 +1,14 @@
+[package]
+name = "VgenApp"
+version = "0.1.0"
+
+[project]
+name = "VgenApp"
+output = "single"
+output_assembly = "VgenApp.dll"
+
+[project.packages]
+"VgenApp" = "src/app.l"
+
+[dependencies]
+"VgenLib" = { path = "../lib" }

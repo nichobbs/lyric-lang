@@ -1,0 +1,3 @@
+# Native: one N0007 text for interface-method refusals; a generic method's inout argument is refused by name (D920)
+
+A call through an interface value of a method with type parameters of its own that passes an `out` or `inout` argument is refused with `error[N0007]: ... interface method '.<m>' on '<I>' is not yet lowerable for --target native: a method with type parameters of its own that takes an out or inout argument is deferred (#9551)`, from the TIR lowering (before, D912's check never ran and the AST path's slot panic was reported). `ifaceNotLowerableMessage` is the one spelling of these refusals. Test in `llvm_self_test_async.l`.

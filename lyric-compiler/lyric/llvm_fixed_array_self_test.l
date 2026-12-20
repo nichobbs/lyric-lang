@@ -10,8 +10,9 @@
 //! behind the `__lyric_unchecked` marker where the index's range proves the
 //! access; the backend checks only an access nothing has settled.
 //!
-//! The IR cases lower source directly (no shared lowering) and inspect the
-//! emitted `.ll`; the runtime cases compile with `-fsanitize=address`
+//! The IR cases build through the whole bridge pipeline (shared lowering
+//! included, so a settled access is a literal index) and inspect the kept
+//! `.ll`; the runtime cases compile with `-fsanitize=address`
 //! (LeakSanitizer is on by default on Linux), so a leaked slot or element, a
 //! premature release, or a double release exits non-zero and `exit 0` is a real
 //! ARC check.  The full-pipeline cases go through `compileToNativeWithFlags`.
@@ -32,11 +33,8 @@ import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
 import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
 import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
-import Lyric.Emitter
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -62,25 +60,24 @@ func parseOrPanic(source: in String): SourceFile {
   pr.file
 }
 
-/// The `.ll` text a program lowers to.
+/// The `.ll` text a program lowers to, through the whole pipeline.
 func lowerToLl(source: in String): String {
-  val pkg = codegenNativePackage(parseOrPanic(source), "")
-  lowerNativePackage(pkg)
+  fullPipelineLl(source)
 }
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val ll = lowerToLl(source)
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-fixedarray-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for:\n" + source)
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout, stderr = res.stderr)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -88,42 +85,6 @@ func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
 
 func compileAndRunAsan(source: in String): RunOutcome {
   compileAndRunWith(source, true)
-}
-
-func printlnShim(): String {
-  "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n"
-}
-
-/// The `.ll` text a multi-package bundle lowers to (`sources[0]` is the entry package).
-func lowerBundleToLl(sources: in List[String]): String {
-  val units: List[CodegenUnit] = newList()
-  for src in sources {
-    val file = parseOrPanic(src)
-    units.add(unitOfFile(dottedPkgName(file), file))
-  }
-  lowerNativePackage(codegenNativeBundle(units, nativeHostCodegenTriple()))
-}
-
-func runLl(ll: in String): RunOutcome {
-  val dir = nativeScratchDir("lyric-llvm-fixedarray-selftest")
-  val stem = Path.join(dir, "b_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
-  }
-  val exe = match linkNativeIr(llPath, stem, true, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
-  val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
-    case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout, stderr = res.stderr)
-    case Err(e) -> panic("binary could not be started: " + e)
-  }
 }
 
 /// The text of the function `@name` in `ll`: from its `define` line to the
@@ -144,7 +105,7 @@ func functionBody(ll: in String, name: in String): String {
 /// Builds `source` through the whole pipeline (type check, `lowerArrays`, ...)
 /// with AddressSanitizer and runs it.
 func compileFullAndRunAsan(source: in String): RunOutcome {
-  val stdlib = findStdlibSourcesNative()
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-fixedarray-selftest")
   val stem = Path.join(dir, "f_" + Uuid.uuidToString(Uuid.newUuid()))
   val flags: List[String] = newList()
@@ -164,7 +125,7 @@ func compileFullAndRunAsan(source: in String): RunOutcome {
 /// after a successful clang run and keeps it after a failed one, so the build
 /// is given a clang argument that cannot succeed.
 func fullPipelineLl(source: in String): String {
-  val stdlib = findStdlibSourcesNative()
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-fixedarray-selftest")
   val stem = Path.join(dir, "ir_" + Uuid.uuidToString(Uuid.newUuid()))
   val flags: List[String] = newList()
@@ -182,9 +143,9 @@ func fullPipelineLl(source: in String): String {
 // ─────────────────────────────────────────────────────────────────────────────
 test "an array of Floats is the inline LLVM array [N x float] and never allocates" {
   val src = "package T\n" + "func main(): Int {\n" + "  var a: array[4, Float] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]\n" +
-    "  a[__lyric_unchecked(2)] = 10.0f32\n" +
-    "  a[__lyric_unchecked(1)] += 5.0f32\n" +
-    "  (a[__lyric_unchecked(0)] + a[__lyric_unchecked(1)] + a[__lyric_unchecked(2)] + a[__lyric_unchecked(3)]).toInt()\n" +
+    "  a[2] = 10.0f32\n" +
+    "  a[1] += 5.0f32\n" +
+    "  (a[0] + a[1] + a[2] + a[3]).toInt()\n" +
     "}\n"
   val ll = lowerToLl(src)
   val body = functionBody(ll, "T.main")
@@ -238,7 +199,7 @@ test "the whole pipeline: a compound assignment through an impure index writes t
 
 test "a by-value record can hold an array and stays by-value" {
   val src = "package T\n" + "record Mesh {\n  cells: array[3, Float]\n  n: Int\n}\n" + "func total(m: in Mesh): Int {\n" +
-    "  (m.cells[__lyric_unchecked(0)] + m.cells[__lyric_unchecked(1)] + m.cells[__lyric_unchecked(2)]).toInt() + m.n\n" +
+    "  (m.cells[0] + m.cells[1] + m.cells[2]).toInt() + m.n\n" +
     "}\n" +
     "func main(): Int {\n" +
     "  val m = Mesh(cells = [1.0f32, 2.0f32, 3.0f32], n = 4)\n" +
@@ -256,8 +217,8 @@ test "a by-value record can hold an array and stays by-value" {
 test "an array of by-value records is inline" {
   val src = "package T\n" + "record Vec3 {\n  x: Float\n  y: Float\n  z: Float\n}\n" + "func main(): Int {\n" +
     "  var vs: array[2, Vec3] = [Vec3(x = 1.0f32, y = 2.0f32, z = 3.0f32), Vec3(x = 4.0f32, y = 5.0f32, z = 6.0f32)]\n" +
-    "  vs[__lyric_unchecked(1)] = Vec3(x = 7.0f32, y = 8.0f32, z = 9.0f32)\n" +
-    "  (vs[__lyric_unchecked(0)].y + vs[__lyric_unchecked(1)].z).toInt()\n" +
+    "  vs[1] = Vec3(x = 7.0f32, y = 8.0f32, z = 9.0f32)\n" +
+    "  (vs[0].y + vs[1].z).toInt()\n" +
     "}\n"
   val ll = lowerToLl(src)
   assertTrue(Str.contains(functionBody(ll, "T.main"), "[2 x %T.Vec3]"), "the array of structs is inline")
@@ -270,10 +231,10 @@ test "an array var field of a heap record is written in place" {
   val src = "package T\n" + "ref record Counter {\n  var hits: array[3, Int]\n  var name: Int\n}\n" +
     "func main(): Int {\n" +
     "  val c = Counter(hits = [0, 0, 0], name = 1)\n" +
-    "  c.hits[__lyric_unchecked(1)] = 5\n" +
-    "  c.hits[__lyric_unchecked(1)] += 2\n" +
-    "  c.hits[__lyric_unchecked(2)] = 9\n" +
-    "  c.hits[__lyric_unchecked(1)] + c.hits[__lyric_unchecked(2)] + c.hits[__lyric_unchecked(0)]\n" +
+    "  c.hits[1] = 5\n" +
+    "  c.hits[1] += 2\n" +
+    "  c.hits[2] = 9\n" +
+    "  c.hits[1] + c.hits[2] + c.hits[0]\n" +
     "}\n"
   val r = compileAndRunAsan(src)
   assertEqualInt(r.exitCode, 16, "7 + 9 + 0")
@@ -281,9 +242,9 @@ test "an array var field of a heap record is written in place" {
 
 test "an array of arrays is inline and nested element writes address in place" {
   val src = "package T\n" + "func main(): Int {\n" + "  var g: array[2, array[3, Int]] = [[1, 2, 3], [4, 5, 6]]\n" +
-    "  g[__lyric_unchecked(1)][__lyric_unchecked(0)] = 40\n" +
-    "  g[__lyric_unchecked(0)][__lyric_unchecked(2)] += 7\n" +
-    "  g[__lyric_unchecked(1)][__lyric_unchecked(0)] + g[__lyric_unchecked(0)][__lyric_unchecked(2)]\n" +
+    "  g[1][0] = 40\n" +
+    "  g[0][2] += 7\n" +
+    "  g[1][0] + g[0][2]\n" +
     "}\n"
   val ll = lowerToLl(src)
   assertTrue(Str.contains(functionBody(ll, "T.main"), "[2 x [3 x i32]]"), "an inline array of inline arrays")

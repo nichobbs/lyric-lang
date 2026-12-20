@@ -1,0 +1,7 @@
+# D1098 - A JVM instance at an extern type is found under the alias the program declares
+
+**Status:** shipped
+
+The TIR names a host type by the host's name: the instance of `keepFirst[T]` at `JObj` (`extern type JObj = "java.lang.Object"`) has the key `Main::keepFirst[extern java.lang.Object](List[T])`. The AST lowering names an instance by the type as the call wrote it, `keepFirst__JObj`, and the JVM lowering finds the TIR of a function by that name (D947, D1039). The key's argument has a space in it, which `astInstanceName` does not mangle, so the instance and every call of it stayed on the AST path ("no TIR body", "a call of a function the code generator does not know"): the instances of `Ws.Kernel.Net`, `Web` and `Std.TlsClientContext` in the JVM census (`newConcurrentDict__String__RateEntry`, `makeTypedArray1__JTrustManager`).
+
+`Jvm.Bridge` collects the program's `extern type` declarations (its own package and every bundled one) as a map from the host name to the alias, and `jvmBundleTirUnits` rewrites each `extern <host>` argument of a unit's keys to its alias (`TirLower.aliasExternArgs`) before the lowering reads them, so `astInstanceName` gives `keepFirst__JObj`. A host with two aliases is read as the first one declared (the copy under the other stays on the AST path); a generic extern type, a host applied to arguments and a host with no alias are left as they are. Pinned by `tir_lower_names_jvm_self_test.l` and the `externinst` fixture of `jvm-via-tir-e2e.sh` (3 of 3 functions lowered from TIR, 0 of 3 before).

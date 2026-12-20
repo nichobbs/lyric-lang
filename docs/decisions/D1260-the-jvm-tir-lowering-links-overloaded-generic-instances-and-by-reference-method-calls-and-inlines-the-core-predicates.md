@@ -1,0 +1,14 @@
+# D1260 - The JVM TIR lowering links overloaded generic instances and by-reference method calls, and inlines Std.Core's predicates
+
+**Status:** shipped
+
+Extends D1124 (strict mode), D1252 and D1255 (the census of the 67 functions strict mode refuses). Four of its families, "a call of a function the code generator does not know", are cleared:
+
+- **Instances of an overloaded generic.** `Lyric.Mono` names the instance of the second and later same-package overloads `two__o1__String` after the overload's position in the set (`specBaseNameMono`); the TIR key, `B::two[String](T,T)`, carries no position. `TirFnName` now keeps the generic's `base` name, and `overloadInstanceCallee` looks the registry up under the plain instance name and under `<base>__o<i>__<type arguments>` for each position, in the declaring package and in the package of the call, taking the only candidate of the call's argument count or, among several, the one whose parameter types are exactly the argument types. The AST function carrying such a name is matched to its TIR instance by `isOverloadOrdinalName`, so the instance has a TIR body instead of staying a `no TIR body` fallback.
+- **Methods overloaded by parameter count.** The code generator registers a method under `Class#name` and `Class#name/<count>`. The TIR side refused any name declared twice in a type; it now refuses only two of the same count (`dupMethods` also records `name/<count>`) and links the others through the counted key.
+- **Methods and `impl` members with `inout` or `out` parameters.** The `method` lookup returned `None` for any signature with a by-reference mode, which D1252's call lowering no longer needs: `lowerCall` already passes a place as the reference object the descriptor names. The refusal and its helper `anyByRefMode` are deleted.
+- **`Std.Core`'s `isOk`, `isErr`, `isSome`, `isNone` and `unwrapOr`.** These generic functions are no JVM methods (the AST lowering inlines them), so a TIR call of an instance of one had no callee. They lower as `instanceof` of the runtime case class and as the package class's `__lyricUnwrapOr(Object, Object)Object` helper, as the AST lowering does.
+
+Not cleared and recorded for the next slices: a call whose argument always diverges (`pass(Err(error = x)?)`, where the AST lowering emits no instance because the call is dead), calls of a generic function at the enclosing record's own type parameter (the AST lowering copies the function into the record as `__spec_<Record>_<name>__T`; the TIR has the generic call uninstantiated), and the by-reference arguments of an erased generic parameter.
+
+`scripts/ci/jvm-via-tir/overloads.l` runs each of the four through `jvm-via-tir-e2e.sh` against the AST path's output. Census of `overloads.l` before: 6 of 14 functions from TIR; after: 14 of 14.

@@ -12,6 +12,8 @@ package Lyric.Tir.Mono
 
 import Std.Core
 import Std.Collections
+import Std.String as Str
+import Std.Math as Math
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -29,6 +31,8 @@ pub record MonoDiag {
   code: String
   message: String
   sym: Option[SymbolId]
+  /// The expression being rewritten when the pass met the problem: the call that asked for an instance.
+  span: Option[Span] = None
 }
 
 /// One instantiation: the generic's symbol, the concrete arguments, the instance's symbol.
@@ -36,6 +40,12 @@ pub record InstanceInfo {
   origin: SymbolId
   args: List[Ty]
   inst: SymbolId
+  /// The generic type whose parameters the instance's arguments name (docs/70 phase 4c part 24, D1425): the instance is a member of
+  /// that type's class, a call of a free generic made inside a member of `Box[T]` at `T` (`ident[param(Box,0)]`).  `None` for
+  /// every other instance.
+  ownerOf: Option[SymbolId] = None
+  /// The number of type parameters of `ownerOf`'s type.
+  ownerArity: Int = 0
 }
 
 /// One row of the table of impl methods that have type parameters of their own (D901): the call `x.m[T1..Tn](..)`
@@ -84,6 +94,19 @@ pub record MonoResult {
   /// The functions of `pkgs` (by symbol id) that call a generic function whose declaration is not in
   /// the bundle: its signature stays generic, so the verifier cannot accept the rewritten call.
   tainted: Map[Int, Bool]
+  /// The builtin `toString` calls an instance body holds at a structured type its generic body names by a parameter
+  /// (D1093): the type and its key, in the order met.  The pipeline writes each one's renderer and runs the pass again
+  /// with `showFns`.
+  showRequests: List[ShowRequest] = newList()
+  /// The package whose function first called each generic that came from a carried body, by the generic's symbol id: the
+  /// package its instances live in (docs/70 §9.4), the consumer's, as no package of the bundle declares the generic.
+  carriedHome: Map[Int, String] = newMap()
+}
+
+/// A builtin `toString` of a value whose type, in an instance, is `ty`: its `tyKey` is the name a renderer is found by.
+pub record ShowRequest {
+  key: String
+  ty: Ty
 }
 
 record Pending {
@@ -106,6 +129,8 @@ record MCtx {
   outCases: Map[Int, List[SymbolId]]
   work: List[Pending]
   diags: List[MonoDiag]
+  /// The span of the expression `mExpr` is rewriting (empty or one entry), the position of a diagnostic.
+  curSpan: List[Span] = newList()
   unresolved: Map[String, Int]
   nextNode: List[Int]
   /// The symbol of the function being rewritten, in slot 0.
@@ -139,6 +164,63 @@ record MCtx {
   outImplMethods: List[ImplMethodInst] = newList()
   /// How many entries of `work` have been produced, in slot 0.
   workDone: List[Int] = newList()
+  /// The span of the call that first demanded each instance, by the instance's symbol id (M0007 names it).
+  demandSpans: Map[Int, Span] = newMap()
+  /// `MonoFunctionsOnly` (D947): generic functions are instantiated, generic types, their members and the impls and
+  /// interfaces over them stay as declared with their applications intact.
+  functionsOnly: Bool = false
+  /// Under `functionsOnly`, a call of a member with type parameters of its own, at closed owner and own arguments, gets a
+  /// monomorphised instance (D1320): a closed generic such as `Box[U]` is its own class on MSIL, so the member's erased body
+  /// cannot serve it.  The member itself stays for the interface dispatch that needs an erased one.
+  var ownParamInstances: Bool = false
+  /// Under the JVM's policy (`functionsOnly` without `ownParamInstances`), the zero value of a small `array[N, T]` of records or
+  /// distinct types is written as a list of `N` ordinary zero expressions (D1338): the JVM holds such an array as a list
+  /// and has no element zero of its own.  MSIL and native lower the zero value as it is.
+  var expandArrayZeros: Bool = false
+  /// Under the JVM's policy, a call of a free generic function from a member of a generic type (one erased member whose `T` is the
+  /// owner's parameter) has an instance at those parameters, `ident[param(Box,0)]`: the JVM erases a `TParam` to `Object`, so the instance
+  /// is the erased copy the member's body calls (D1360).  Off for MSIL and native, which have no erased member bodies to call from.
+  var erasedArgInstances: Bool = false
+  /// Under the functions-only policies (the JVM's and MSIL's), a call of a layout member of a generic type (`isLayoutMember`: its body
+  /// renders a parameter-typed value) at closed owner arguments has an instance, a static function whose receiver is typed at those
+  /// arguments (D1512, D1520).  Off for native, which instantiates every generic.
+  var memberInstances: Bool = false
+  /// The scan of each function's body (`scanBody`) and whether its erased body needs a parameter's layout (`needsLayout`), by symbol id.
+  bodyScans: Map[Int, BodyScan] = newMap()
+  layoutNeeds: Map[Int, Bool] = newMap()
+  layoutBusy: Map[Int, Bool] = newMap()
+  /// The owner instances (D1425): the owner's symbol and arity of each instance of a free generic made at the parameters of the
+  /// generic type its caller belongs to, by the instance's symbol id.  Under MSIL's policy (`ownParamInstances`) such a call has an
+  /// instance that is a static method of the owner's class, where `TParam(Box, 0)` is the class's `!0`.
+  ownerInstOf: Map[Int, SymbolId] = newMap()
+  ownerInstArity: Map[Int, Int] = newMap()
+  /// The elements the zero values being expanded may still write (D1359): one budget for a whole zero value, however many arrays and
+  /// records it passes through.
+  zeroBudget: List[Int] = [0]
+  /// The renderer of each structured type a builtin `toString` is asked for in an instance, by `tyKey` (D1093): the
+  /// pipeline's input to the pass.
+  showFns: Map[String, SymbolId] = newMap()
+  showSeen: Map[String, Bool] = newMap()
+  showRequests: List[ShowRequest] = newList()
+  /// The provider of a generic function's carried body (docs/70 §9.4): asked for a generic callee the bundle has no
+  /// declaration of, it answers with the body its package's interface carries.  At most one.
+  carried: List[(SymbolId, String) -> Option[CarriedBody]] = newList()
+  /// The generics the provider has no body for, by symbol id: it is asked once.
+  carriedMissing: Map[Int, Bool] = newMap()
+  /// The package of each function of the bundle, by symbol id.
+  fnPkg: Map[Int, String] = newMap()
+  /// The package of the first caller of each generic taken from a carried body, by the generic's symbol id.
+  carriedHome: Map[Int, String] = newMap()
+  /// The declarations the carried bodies name that no package of the bundle declares, in the order met (D1237): the output holds
+  /// the non-generic ones, so the verifier and a backend find the callee a carried body calls.
+  carriedEntries: List[TSymEntry] = newList()
+  /// The functions a carried body asks the consumer to add (the construction checkers its boundary calls, D1238), in the order met,
+  /// and which are already in the list; each is emitted once, in the package of the first generic that needed it.
+  carriedFns: List[TFnDecl] = newList()
+  /// The declaration whose type parameters a generic function is written over, by the function's symbol id, where that is not
+  /// the function itself (a carried generic type's construction checker, D1239).
+  paramOwner: Map[Int, SymbolId] = newMap()
+  carriedFnSeen: Map[Int, Bool] = newMap()
 }
 
 /// What a body is read under: the declaration whose parameters are replaced (`owner`) by `args`.
@@ -147,6 +229,14 @@ record Subst {
   owner: SymbolId
   args: List[Ty]
   fresh: Bool
+}
+
+/// The declaration whose `TParam`s an instance of `d` replaces.
+func substOwnerOf(c: in MCtx, d: in TFnDecl): SymbolId {
+  match mapGet(c.paramOwner, d.sym.id) {
+    case Some(o) -> o
+    case None -> d.sym
+  }
 }
 
 /// The first node id of an instance body: above every id `renumberNodeIds` and the builder hand out.
@@ -158,8 +248,22 @@ func noSubst(): Subst {
   Subst(owner = SymbolId(id = 0), args = newList(), fresh = false)
 }
 
+/// The start of the key of the instance that ran away, which shows the shape the type arguments grew into.
+func runawayShape(key: in String): String {
+  if key.length > 100 {
+    key.substring(0, 100) + "..."
+  } else {
+    key
+  }
+}
+
 func addDiag(c: in MCtx, code: in String, message: in String, sym: in Option[SymbolId]): Unit {
-  c.diags.add(MonoDiag(code = code, message = message, sym = sym))
+  val at: Option[Span] = if c.curSpan.count > 0 { Some(value = c.curSpan[0]) } else { None }
+  c.diags.add(MonoDiag(code = code, message = message, sym = sym, span = at))
+}
+
+func addDiagAt(c: in MCtx, code: in String, message: in String, sym: in Option[SymbolId], span: in Span): Unit {
+  c.diags.add(MonoDiag(code = code, message = message, sym = sym, span = Some(value = span)))
 }
 
 func noteUnresolved(c: in MCtx, kind: in String): Unit {
@@ -188,6 +292,29 @@ func symKey(c: in MCtx, sym: in SymbolId): String {
   match defPathKeyOf(c.interner, sym) {
     case Some(k) -> k
     case None -> "#" + toString(sym.id)
+  }
+}
+
+/// Whether `d` is a member of a type or an `impl` (`Pkg::Type::name(..)`, `Pkg::Type::$impl(Iface)::name(..)`) and not a function of
+/// its package (`Pkg::name(..)`): the DefPath key has a `::` between the package's and the head's end, where a type argument's
+/// `::` sits inside `[...]` and a parameter's inside `(...)`.
+func isMemberFn(c: in MCtx, d: in TFnDecl): Bool {
+  val key = symKey(c, d.sym)
+  match Str.indexOf(key, "::") {
+    case None -> false
+    case Some(sep) -> {
+      val rest = Str.substring(key, sep + 2)
+      var headEnd = rest.length
+      match Str.indexOf(rest, "[") {
+        case Some(b) -> if b < headEnd { headEnd = b }
+        case None -> ()
+      }
+      match Str.indexOf(rest, "(") {
+        case Some(p) -> if p < headEnd { headEnd = p }
+        case None -> ()
+      }
+      Str.contains(Str.substring(rest, 0, headEnd), "::")
+    }
   }
 }
 
@@ -239,10 +366,26 @@ func tyKey(c: in MCtx, t: in Ty): String {
     case TSlice(e) -> "slice[" + tyKey(c, e) + "]"
     case TNamed(s, args) -> if args.count == 0 { symKey(c, s) } else { symKey(c, s) + "[" + tyKeys(c, args) + "]" }
     case TParam(o, i) -> "param(" + symKey(c, o) + "," + toString(i) + ")"
-    case TRefined(u, lo, hi, inc) -> tyKey(c, u) + " range " +
-      (match lo { case Some(v) -> toString(v); case None -> "MIN" }) +
+    case TRefined(u, lo, hi, inc, lf, hf) -> tyKey(c, u) + " range " +
+      (
+        match lf {
+          case Some(v) -> "bits:" + toString(Math.doubleToBits(v))
+          case None -> match lo {
+            case Some(v) -> toString(v)
+            case None -> "MIN"
+          }
+        }
+      ) +
       (if inc { "..=" } else { ".." }) +
-      (match hi { case Some(v) -> toString(v); case None -> "MAX" })
+      (
+        match hf {
+          case Some(v) -> "bits:" + toString(Math.doubleToBits(v))
+          case None -> match hi {
+            case Some(v) -> toString(v)
+            case None -> "MAX"
+          }
+        }
+      )
     case TLen(n) -> toString(n)
     case TNever -> "Never"
     case TException -> "Exception"
@@ -281,7 +424,7 @@ func hasParam(t: in Ty): Bool {
     case TSlice(e) -> hasParam(e)
     case TNamed(_, args) -> anyParam(args)
     case TParam(_, _) -> true
-    case TRefined(u, _, _, _) -> hasParam(u)
+    case TRefined(u, _, _, _, _, _) -> hasParam(u)
     case TLen(_) -> false
     case TNever -> false
     case TException -> false
@@ -340,7 +483,14 @@ func sTy(s: in Subst, t: in Ty): Ty {
     case TSlice(e) -> TSlice(element = sTy(s, e))
     case TNamed(sym, args) -> TNamed(sym = sym, args = sTys(s, args))
     case TParam(o, i) -> if symbolIdEq(o, s.owner) and i >= 0 and i < s.args.count { s.args[i] } else { t }
-    case TRefined(u, lo, hi, inc) -> TRefined(underlying = sTy(s, u), lo = lo, hi = hi, hiInclusive = inc)
+    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
+      underlying = sTy(s, u),
+      lo = lo,
+      hi = hi,
+      hiInclusive = inc,
+      loF = lf,
+      hiF = hf
+    )
     case TLen(_) -> t
     case TNever -> t
     case TException -> t
@@ -383,12 +533,71 @@ func iTy(c: in MCtx, t: in Ty): Ty {
       }
     }
     case TParam(_, _) -> t
-    case TRefined(u, lo, hi, inc) -> TRefined(underlying = iTy(c, u), lo = lo, hi = hi, hiInclusive = inc)
+    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
+      underlying = iTy(c, u),
+      lo = lo,
+      hi = hi,
+      hiInclusive = inc,
+      loF = lf,
+      hiF = hf
+    )
     case TLen(_) -> t
     case TNever -> t
     case TException -> t
     case TExtern(h) -> TExtern(host = HostTypeRef(name = h.name, args = iTys(c, h.args)))
   }
+}
+
+/// `t` with every instance written as the generic application it stands for: the inverse of `iTy`.  A type argument of an
+/// instance is already instantiated, so the types an instance stringifies are read back through this before a renderer
+/// is written for them (D1093).
+func uTy(c: in MCtx, t: in Ty): Ty {
+  match t {
+    case TPrim(_) -> t
+    case TTuple(xs) -> TTuple(elems = uTys(c, xs))
+    case TNullable(i) -> TNullable(inner = uTy(c, i))
+    case TFunc(ps, r, asy) -> {
+      val res: List[TParamTy] = newList()
+      for p in ps {
+        res.add(TParamTy(mode = p.mode, ty = uTy(c, p.ty)))
+      }
+      TFunc(params = res, ret = uTy(c, r), isAsync = asy)
+    }
+    case TArray(len, e) -> TArray(len = len, element = uTy(c, e))
+    case TSlice(e) -> TSlice(element = uTy(c, e))
+    case TNamed(sym, args) -> {
+      if args.count == 0 {
+        for info in c.instList {
+          if symbolIdEq(info.inst, sym) {
+            return TNamed(sym = info.origin, args = uTys(c, info.args))
+          }
+        }
+        return t
+      }
+      TNamed(sym = sym, args = uTys(c, args))
+    }
+    case TParam(_, _) -> t
+    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
+      underlying = uTy(c, u),
+      lo = lo,
+      hi = hi,
+      hiInclusive = inc,
+      loF = lf,
+      hiF = hf
+    )
+    case TLen(_) -> t
+    case TNever -> t
+    case TException -> t
+    case TExtern(h) -> TExtern(host = HostTypeRef(name = h.name, args = uTys(c, h.args)))
+  }
+}
+
+func uTys(c: in MCtx, xs: in List[Ty]): List[Ty] {
+  val res: List[Ty] = newList()
+  for x in xs {
+    res.add(uTy(c, x))
+  }
+  res
 }
 
 /// `t` as the pass leaves it: parameters substituted, generic applications instantiated.
@@ -414,7 +623,7 @@ func maxKeyLength(): Int {
 /// `None` when `sym` is not a generic declaration of the bundle (a built-in, an interface, a
 /// distinct type, a type whose declaration the bundle lacks) or `args` is not closed.
 func instType(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolId] {
-  if sym.id <= 0 or args.count == 0 or anyParam(args) {
+  if c.functionsOnly or sym.id <= 0 or args.count == 0 or anyParam(args) {
     return None
   }
   val en = match mapGet(c.entries, sym.id) { case Some(e) -> e; case None -> return None }
@@ -431,7 +640,9 @@ func instType(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolId]
     addDiag(
       c,
       "M0010",
-      "polymorphic recursion: the instances of " + symKey(c, sym) + " need ever larger type arguments",
+      "polymorphic recursion: the instances of " + symKey(c, sym) + " need ever larger type arguments (reached " +
+        runawayShape(key) +
+        ")",
       Some(value = sym)
     )
     return None
@@ -561,6 +772,69 @@ func fnInstKey(key: in String, argKeys: in String): String {
   key + "[" + argKeys + "]"
 }
 
+/// `M0001`: an instance binds a type parameter that a `where T: Marker` clause bounds by a derive marker to a primitive
+/// type the marker does not hold for.  Only a primitive is judged (a user type may derive the marker, which the type checker's
+/// T0108 owns), as `Lyric.Mono.validateWhereBounds` does; the message is the same.
+func checkMarkerBounds(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Unit {
+  var i = 0
+  while i < d.typeParams.count and i < args.count {
+    val tp = d.typeParams[i]
+    for b in tp.bounds {
+      val m = match markerNameOf(c.interner, b) { case Some(n) -> n; case None -> "" }
+      if m.length > 0 {
+        match args[i] {
+          case TPrim(k) -> {
+            val nm = primKindName(k)
+            if not primitiveHoldsMarker(nm, m) {
+              addDiag(
+                c,
+                "M0001",
+                "generic call '" + bareName(symKey(c, d.sym)) + "': type argument '" + tp.name + " = " + nm +
+                  "' does not satisfy 'where " +
+                  tp.name +
+                  ": " +
+                  m +
+                  "'",
+                Some(value = d.sym)
+              )
+            }
+          }
+          case _ -> ()
+        }
+      }
+    }
+    i = i + 1
+  }
+}
+
+/// The name a function is declared with: the last segment of its key without the signature (`sub2` of `App::sub2(T,T)`).
+func bareName(key: in String): String {
+  val last = lastSegment(key)
+  var i = 0
+  while i < last.length {
+    if last.substring(i, 1) == "(" {
+      return last.substring(0, i)
+    }
+    i = i + 1
+  }
+  last
+}
+
+/// Equality, hashing, ordering and defaults hold for every primitive; the arithmetic markers for numerics, `Add` also for
+/// `String` (concatenation).
+func primitiveHoldsMarker(name: in String, marker: in String): Bool {
+  if marker == "Equals" or marker == "Hash" or marker == "Compare" or marker == "Default" {
+    return true
+  }
+  val numeric = name == "Int" or name == "Long" or name == "Byte" or name == "UInt" or name == "ULong" or
+    name == "Float" or
+    name == "Double"
+  if marker == "Add" {
+    return numeric or name == "String"
+  }
+  numeric
+}
+
 /// The instance of the generic function or member `d` at the closed `args`, made on first use; its
 /// body is produced when the work list is drained.
 func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
@@ -573,18 +847,33 @@ func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
     addDiag(
       c,
       "M0010",
-      "polymorphic recursion: the instances of " + symKey(c, d.sym) + " need ever larger type arguments",
+      "polymorphic recursion: the instances of " + symKey(c, d.sym) + " need ever larger type arguments (reached " +
+        runawayShape(key) +
+        ")",
       Some(value = d.sym)
     )
     return None
   }
+  checkMarkerBounds(c, d, args)
   val inst = internDefPathKey(c.interner, key)
   c.insts.add(key, inst)
   c.outNames.add(inst.id, key)
   c.instList.add(InstanceInfo(origin = d.sym, args = args, inst = inst))
+  if c.curSpan.count > 0 {
+    c.demandSpans.add(inst.id, c.curSpan[0])
+  }
+  // A generic the body of this instance reaches from a restored package is asked for on behalf of the package the instance lives in:
+  // the consumer that first asked for a carried generic, else the package that declares the generic (D1349).
+  val homeOfOrigin = match mapGet(c.carriedHome, d.sym.id) {
+    case Some(h) -> h
+    case None -> match mapGet(c.fnPkg, d.sym.id) { case Some(p) -> p; case None -> "" }
+  }
+  if homeOfOrigin != "" {
+    c.fnPkg.add(inst.id, homeOfOrigin)
+  }
   val pend = Pending(origin = d, args = args, inst = inst)
   c.work.add(pend)
-  val sub = Subst(owner = d.sym, args = args, fresh = false)
+  val sub = Subst(owner = substOwnerOf(c, d), args = args, fresh = false)
   val ps: List[TParamTy] = newList()
   for p in d.params {
     ps.add(TParamTy(mode = p.mode, ty = mTy(c, sub, p.local.ty)))
@@ -595,13 +884,153 @@ func instFn(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Option[SymbolId] {
       sym = inst,
       kind = kind,
       typeParamCount = 0,
-      sig = Some(value = TSig(typeParamCount = 0, params = ps, ret = mTy(c, sub, d.ret), isAsync = d.isAsync)),
+      sig = Some(
+        value = TSig(
+          typeParamCount = 0,
+          params = ps,
+          ret = mTy(c, sub, d.ret),
+          isAsync = d.isAsync,
+          isGenerator = d.isGenerator
+        )
+      ),
       fields = newList(),
       ty = None,
       mutable = false
     )
   )
   Some(value = inst)
+}
+
+/// The declaration of the generic function `sym`: the bundle's, else the body its package's interface carries (docs/70
+/// §9.4), registered with the declarations that body names so the instance is made like one of a function of the bundle.
+func declOfGeneric(c: in MCtx, sym: in SymbolId): Option[TFnDecl] {
+  match mapGet(c.decls, sym.id) {
+    case Some(d) -> return Some(value = d)
+    case None -> ()
+  }
+  if c.carried.count == 0 {
+    return None
+  }
+  if c.carriedMissing.containsKey(sym.id) {
+    return None
+  }
+  val provide = c.carried[0]
+  val consumer = match mapGet(c.fnPkg, c.cur[0]) { case Some(p) -> p; case None -> "" }
+  match provide(sym, consumer) {
+    case Some(b) -> {
+      c.decls.add(sym.id, b.fn)
+      match mapGet(c.fnPkg, c.cur[0]) {
+        case Some(home) -> c.carriedHome.add(sym.id, home)
+        case None -> ()
+      }
+      for en in b.entries {
+        if not c.entries.containsKey(en.sym.id) {
+          c.entries.add(en.sym.id, en)
+          c.carriedEntries.add(en)
+        }
+      }
+      for en in b.extraEntries {
+        if not c.entries.containsKey(en.sym.id) {
+          c.entries.add(en.sym.id, en)
+          c.carriedEntries.add(en)
+        }
+      }
+      for po in b.extraOwners {
+        c.paramOwner.add(po.fn.id, po.owner)
+      }
+      for f in b.extraFns {
+        if not c.carriedFnSeen.containsKey(f.sym.id) {
+          c.carriedFnSeen.add(f.sym.id, true)
+          // A generic one is specialised per call like the generic that asked for it; a non-generic one is emitted as it is.
+          if f.typeParams.count > 0 {
+            c.decls.add(f.sym.id, f)
+          } else {
+            c.carriedFns.add(f)
+          }
+          match mapGet(c.carriedHome, sym.id) {
+            case Some(home) -> c.carriedHome.add(f.sym.id, home)
+            case None -> ()
+          }
+        }
+      }
+      Some(value = b.fn)
+    }
+    case None -> {
+      c.carriedMissing.add(sym.id, true)
+      None
+    }
+  }
+}
+
+/// The generic type the function being rewritten belongs to: its owner symbol and parameter count.  A member of a generic type is
+/// asked of its declaration; an owner instance is the one the pass recorded.
+record OwnerContext {
+  owner: SymbolId
+  arity: Int
+}
+
+func ownerContextOf(c: in MCtx): Option[OwnerContext] {
+  val cur = c.cur[0]
+  match mapGet(c.ownerInstOf, cur) {
+    case Some(o) -> {
+      val ar = match mapGet(c.ownerInstArity, cur) { case Some(a) -> a; case None -> 0 }
+      return Some(value = OwnerContext(owner = o, arity = ar))
+    }
+    case None -> ()
+  }
+  match mapGet(c.decls, cur) {
+    case Some(d) -> if d.ownerParamCount > 0 {
+      Some(value = OwnerContext(owner = substOwnerOf(c, d), arity = d.ownerParamCount))
+    } else {
+      None
+    }
+    case None -> None
+  }
+}
+
+/// Whether every parameter `t` mentions is a parameter of the type `owner`.
+func onlyOwnerParams1(t: in Ty, owner: in SymbolId): Bool {
+  match t {
+    case TPrim(_) -> true
+    case TTuple(xs) -> onlyOwnerParams(xs, owner)
+    case TNullable(i) -> onlyOwnerParams1(i, owner)
+    case TFunc(ps, r, _) -> {
+      var ok = onlyOwnerParams1(r, owner)
+      for p in ps {
+        if not onlyOwnerParams1(p.ty, owner) {
+          ok = false
+        }
+      }
+      ok
+    }
+    case TArray(len, e) -> (match len { case ALParam(o, _) -> symbolIdEq(o, owner); case _ -> true }) and
+      onlyOwnerParams1(e, owner)
+    case TSlice(e) -> onlyOwnerParams1(e, owner)
+    case TNamed(_, args) -> onlyOwnerParams(args, owner)
+    case TParam(o, _) -> symbolIdEq(o, owner)
+    case TRefined(u, _, _, _, _, _) -> onlyOwnerParams1(u, owner)
+    case TLen(_) -> true
+    case TNever -> true
+    case TException -> true
+    case TExtern(h) -> onlyOwnerParams(h.args, owner)
+  }
+}
+
+func onlyOwnerParams(xs: in List[Ty], owner: in SymbolId): Bool {
+  for x in xs {
+    if not onlyOwnerParams1(x, owner) {
+      return false
+    }
+  }
+  true
+}
+
+/// Whether the call of the member `d` at `args` is instantiated although the policy keeps members erased (D1320): the mode is
+/// on, `d` has type parameters of its own beside its owner's, and every argument is closed.
+func instancesOwnParams(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Bool {
+  c.ownParamInstances and d.typeParams.count > d.ownerParamCount and d.typeParams.count == args.count and
+    (d.ownerParamCount > 0 or isMemberFn(c, d)) and
+    not anyParam(args)
 }
 
 /// The instance a call of `sym` at `args` names, or `None` when the call stays as written: no type
@@ -611,8 +1040,37 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
   if args.count == 0 {
     return None
   }
-  match mapGet(c.decls, sym.id) {
+  match declOfGeneric(c, sym) {
     case Some(d) -> {
+      // A call of a free generic made inside a member of a generic type (or inside such an instance) at that type's own parameters
+      // has an owner instance (D1425).
+      if c.ownParamInstances and d.ownerParamCount == 0 and not isMemberFn(c, d) and d.typeParams.count == args.count and anyParam(args) {
+        match ownerContextOf(c) {
+          case Some(oc) -> if onlyOwnerParams(args, oc.owner) {
+            match instFn(c, d, args) {
+              case Some(inst) -> {
+                if not c.ownerInstOf.containsKey(inst.id) {
+                  c.ownerInstOf.add(inst.id, oc.owner)
+                  c.ownerInstArity.add(inst.id, oc.arity)
+                }
+                return Some(value = inst)
+              }
+              case None -> return None
+            }
+          }
+          case None -> ()
+        }
+      }
+      // `MonoFunctionsOnly`: a member of a generic type stays one erased member of its class, and a call whose arguments
+      // mention the caller's own parameters stays generic (the caller is one erased body too).
+      val erasedOk = c.erasedArgInstances and d.ownerParamCount == 0 and not isMemberFn(c, d)
+      val layoutInst = c.memberInstances and instancesLayoutMember(c, d, args)
+      if c.functionsOnly and not instancesOwnParams(c, d, args) and not layoutInst and (d.ownerParamCount > 0 or isMemberFn(c, d) or (anyParam(args) and not erasedOk)) {
+        if not c.tainted.containsKey(c.cur[0]) {
+          c.tainted.add(c.cur[0], true)
+        }
+        return None
+      }
       if d.typeParams.count != args.count {
         addDiag(
           c,
@@ -624,7 +1082,7 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
         )
         return None
       }
-      if anyParam(args) {
+      if anyParam(args) and not erasedOk {
         addDiag(c, "I0007", "a call of " + symKey(c, sym) + " has type arguments that are not closed", Some(value = sym))
         return None
       }
@@ -734,7 +1192,8 @@ func instIfaceMethod(c: in MCtx, iface: in SymbolId, args: in List[Ty], method: 
           typeParamCount = sg.typeParamCount,
           params = mParamTys(c, sub, sg.params),
           ret = mTy(c, sub, sg.ret),
-          isAsync = sg.isAsync
+          isAsync = sg.isAsync,
+          isGenerator = sg.isGenerator
         )
       ),
       fields = newList(),

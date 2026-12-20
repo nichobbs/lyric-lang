@@ -322,6 +322,10 @@ void lyric_mutex_destroy(void* m) {
     (void)m;
 }
 
+void lyric_gate_lock(void) {}
+
+void lyric_gate_unlock(void) {}
+
 void lyric_mutex_wait(void* m) {
     (void)m;
     lyric_panic_msg("a `when:` barrier is false and no other thread can make it true", "lyric_posix.c", __LINE__);
@@ -357,6 +361,19 @@ int32_t lyric_sem_trywait(void* s) {
     if (sem->count <= 0) return 0;
     sem->count -= 1;
     return 1;
+}
+
+int32_t lyric_sem_timedwait(void* s, int64_t timeout_ns) {
+    /* One thread: nothing can post while this waits, so it takes a credit if
+     * one is there and otherwise sleeps out the timeout (a caller that paces
+     * itself with this call does not spin) and reports a timeout. */
+    if (lyric_sem_trywait(s)) {
+        return 1;
+    }
+    if (timeout_ns > 0) {
+        lyric_sleep_nanos(timeout_ns);
+    }
+    return 0;
 }
 
 void lyric_sem_post(void* s) {
@@ -455,6 +472,7 @@ void lyric_mutex_lock(void* m) {
     if (lyric_monitor_held_by_me(mon)) {
         atomic_store_explicit(&mon->depth, atomic_load_explicit(&mon->depth, memory_order_relaxed) + 1,
                               memory_order_relaxed);
+        lyric_guard_note_lock(m);
         return;
     }
     if (pthread_mutex_lock(&mon->mutex) != 0) {
@@ -462,6 +480,7 @@ void lyric_mutex_lock(void* m) {
     }
     atomic_store_explicit(&mon->owner, pthread_self(), memory_order_relaxed);
     atomic_store_explicit(&mon->depth, 1, memory_order_release);
+    lyric_guard_note_lock(m);
 }
 
 void lyric_mutex_unlock(void* m) {
@@ -469,6 +488,7 @@ void lyric_mutex_unlock(void* m) {
     if (!lyric_monitor_held_by_me(mon)) {
         lyric_panic_msg("unlock of a lock that is not held", "lyric_posix.c", __LINE__);
     }
+    lyric_guard_note_unlock(m);
     int32_t depth = atomic_load_explicit(&mon->depth, memory_order_relaxed);
     if (depth > 1) {
         atomic_store_explicit(&mon->depth, depth - 1, memory_order_relaxed);
@@ -484,6 +504,22 @@ void lyric_mutex_destroy(void* m) {
     lyric_monitor_t* mon = (lyric_monitor_t*)m;
     pthread_cond_destroy(&mon->cond);
     pthread_mutex_destroy(&mon->mutex);
+}
+
+static pthread_mutex_t lyric_gate_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+void lyric_gate_lock(void) {
+    if (pthread_mutex_lock(&lyric_gate_mutex) != 0) {
+        lyric_panic_msg("pthread_mutex_lock (gate) failed", "lyric_posix.c", __LINE__);
+    }
+    lyric_guard_note_gate_lock();
+}
+
+void lyric_gate_unlock(void) {
+    lyric_guard_note_gate_unlock();
+    if (pthread_mutex_unlock(&lyric_gate_mutex) != 0) {
+        lyric_panic_msg("pthread_mutex_unlock (gate) failed", "lyric_posix.c", __LINE__);
+    }
 }
 
 /* Release every level, wait, and take them all back.  The wait is the single
@@ -517,6 +553,9 @@ void lyric_mutex_notify_all(void* m) {
  * sem_init (unnamed process-private semaphores are not implemented on
  * macOS — sem_init there always fails with ENOSYS). Mirrors the
  * lyric_mutex_* shape above. */
+static void lyric_cond_init_raw(pthread_cond_t* cv);
+static int32_t lyric_cond_timedwait_raw(pthread_cond_t* cv, pthread_mutex_t* mu, int64_t timeout_ns);
+
 typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t cond;
@@ -532,9 +571,7 @@ void lyric_sem_init(void* s, int32_t initial) {
     if (pthread_mutex_init(&sem->mutex, 0) != 0) {
         lyric_panic_msg("pthread_mutex_init (sem) failed", "lyric_posix.c", __LINE__);
     }
-    if (pthread_cond_init(&sem->cond, 0) != 0) {
-        lyric_panic_msg("pthread_cond_init (sem) failed", "lyric_posix.c", __LINE__);
-    }
+    lyric_cond_init_raw(&sem->cond);
     sem->count = initial;
 }
 
@@ -552,6 +589,34 @@ void lyric_sem_wait(void* s) {
     if (pthread_mutex_unlock(&sem->mutex) != 0) {
         lyric_panic_msg("pthread_mutex_unlock (sem) failed", "lyric_posix.c", __LINE__);
     }
+}
+
+/* Timed variant of lyric_sem_wait: takes a credit and returns 1, or returns 0
+ * once `timeout_ns` has passed with none posted. The wait is measured on the
+ * monotonic clock and survives spurious wakeups and credits another waiter
+ * wins. A timeout of zero or less behaves like lyric_sem_trywait. */
+int32_t lyric_sem_timedwait(void* s, int64_t timeout_ns) {
+    lyric_sem_t* sem = (lyric_sem_t*)s;
+    int64_t deadline = lyric_monotonic_nanos() + timeout_ns;
+    if (pthread_mutex_lock(&sem->mutex) != 0) {
+        lyric_panic_msg("pthread_mutex_lock (sem) failed", "lyric_posix.c", __LINE__);
+    }
+    while (sem->count <= 0) {
+        int64_t left = deadline - lyric_monotonic_nanos();
+        if (left <= 0) {
+            break;
+        }
+        (void)lyric_cond_timedwait_raw(&sem->cond, &sem->mutex, left);
+    }
+    int32_t acquired = 0;
+    if (sem->count > 0) {
+        sem->count -= 1;
+        acquired = 1;
+    }
+    if (pthread_mutex_unlock(&sem->mutex) != 0) {
+        lyric_panic_msg("pthread_mutex_unlock (sem) failed", "lyric_posix.c", __LINE__);
+    }
+    return acquired;
 }
 
 /* Non-blocking variant of lyric_sem_wait: decrements and returns 1 only

@@ -1,0 +1,3 @@
+# The workflow steps that build the AOT entry point run from `bootstrap/`, and `check-dotnet-version.sh` checks the workflows too
+
+`dotnet` reads `global.json` from the working directory, not from the project it is given (#10137). The three workflow steps that built the entry point from the repository root (the macOS rebuild in `ci.yml`, `bench.yml` and `seed-candidacy.yml`) now run from `bootstrap/`, where `global.json` pins the SDK, so a runner image with a newer SDK no longer builds the AOT entry point under it. `scripts/ci/check-dotnet-version.sh` scans `.github/workflows` and `.github/actions` for a `dotnet build|publish|restore|test|pack|msbuild|run` of `bootstrap/` and fails the check on one.

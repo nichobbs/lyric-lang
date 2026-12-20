@@ -1,0 +1,3 @@
+# A parse error in a native stdlib source is reported, not an I0001 cascade (#10190)
+
+`Lyric.LlvmBridge.parseNativeStdlib` dropped the parse diagnostics of the stdlib sources the native build compiles ("advisory"), so a reserved word used as a name in a stdlib package (`var out`) was P0051 on the JVM but a cascade of I0001 on native. The error-severity parse diagnostics are now kept per package and reported, labelled with the file, when the package is bundled (`checkBundledStdlibPackage`), so a package the build does not reach cannot block it, as on the JVM. `scripts/ci/stdlib-parse-error-e2e.sh` copies the stdlib, adds a package with `var out`, and builds a program importing it on the JVM and native.

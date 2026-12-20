@@ -1,0 +1,3 @@
+# 2026-12-16: JVM `externAsObject` lowers from the typed IR
+
+`Jvm.TirLower` lowers the `externAsObject(x)` builtin (D212): every JVM extern type is a reference, so the upcast to the root object is the operand itself, and a primitive operand is boxed. It was a census fallback ("builtin externAsObject(extern java.lang.ClassLoader): extern java.lang.Object", in `Std.Tls.Client` context's trust manager). `scripts/ci/jvm-via-tir/externobject.l` pins it (2 of 2 functions from TIR, output equal to the AST path's). Census over 120 compiler self-tests on main after D1255: the rest of the fallbacks are the families D1255 lists (a call of a function the code generator does not know, a match on `Byte`, a field assignment of a projectable record, and the phase-5 `no TIR body`).

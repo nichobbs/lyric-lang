@@ -1,0 +1,3 @@
+# JVM census: the `__in__` alias copies and the shared expected types (docs/70 phase 3c part 14, D1282)
+
+`examples/ui-customers` lowers entirely from TIR on the JVM (no fallback in `Customers.*`, `Ui.*`, `Forms.*`): the JVM matching and linking know the `__in__<Package>` alias of a copy of another package's generic, and `Lyric.Mono` no longer lets a second specialisation of a generic body read the first's expected types (which gave the AST copy of `dialogView` at one message type the `dialogButton` of another). Pinned by `jvm-via-tir-project-e2e.sh`, `expectedspec.l` and `tir_lower_names_jvm_self_test.l`.

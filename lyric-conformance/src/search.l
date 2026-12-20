@@ -11,7 +11,16 @@
 //!
 //! Text queries are matched as whole, case-insensitive words, which is what
 //! every engine's default analyzer does for plain words; the suite uses only
-//! plain lowercase words in its documents and queries.
+//! plain lowercase words in its documents and queries.  Sorting is by `color`,
+//! whose values are single words: an engine that analyses text cannot order
+//! documents by a multi-word `name` in any way the contract could state.
+//!
+//! The suite creates its index with an empty mapping.  An engine that needs
+//! declarations before it will filter or sort (Meilisearch's
+//! `filterableAttributes` and `sortableAttributes`, Elasticsearch's `keyword`
+//! fields) gets them from the factory, which wraps `createIndex` and supplies
+//! them through the `mappingJson` argument the interface documents; no case is
+//! skipped or relaxed for it.
 @runtime_checked
 @io
 package Testing.Conformance.Search
@@ -216,22 +225,22 @@ async func eqFilter(c: in Checks, client: in SearchLib.SearchClient): Unit {
 
 async func paging(c: in Checks, client: in SearchLib.SearchClient): Unit {
   await seeded(c, client)
-  val sortByName = [SearchLib.makeSort("name", false)]
-  val first = await searchOk(c, client, query("", [], 0, 2, sortByName))
+  val sortByColor = [SearchLib.makeSort("color", false)]
+  val first = await searchOk(c, client, query("", [], 0, 2, sortByColor))
   expectEqualLong(c, first.total, 3i64, "total counts every match, not just the page")
   expectEqualInt(c, first.hits.length, 2, "the first page holds size hits")
-  val second = await searchOk(c, client, query("", [], 2, 2, sortByName))
+  val second = await searchOk(c, client, query("", [], 2, 2, sortByColor))
   expectEqualLong(c, second.total, 3i64, "total on the second page")
   expectEqualInt(c, second.hits.length, 1, "the last page holds the remainder")
-  expectEqual(c, hitIds(first) + "," + hitIds(second), "p2,p3,p1", "the pages are consecutive in name order")
+  expectEqual(c, hitIds(first) + "," + hitIds(second), "p2,p3,p1", "the pages are consecutive in color order")
 }
 
 async func sorting(c: in Checks, client: in SearchLib.SearchClient): Unit {
   await seeded(c, client)
-  val asc = await searchOk(c, client, query("", [], 0, 10, [SearchLib.makeSort("name", false)]))
-  expectEqual(c, hitIds(asc), "p2,p3,p1", "ascending by name (blue, green, red)")
-  val desc = await searchOk(c, client, query("", [], 0, 10, [SearchLib.makeSort("name", true)]))
-  expectEqual(c, hitIds(desc), "p1,p3,p2", "descending by name")
+  val asc = await searchOk(c, client, query("", [], 0, 10, [SearchLib.makeSort("color", false)]))
+  expectEqual(c, hitIds(asc), "p2,p3,p1", "ascending by color (blue, green, red)")
+  val desc = await searchOk(c, client, query("", [], 0, 10, [SearchLib.makeSort("color", true)]))
+  expectEqual(c, hitIds(desc), "p1,p3,p2", "descending by color")
 }
 
 async func hitSource(c: in Checks, client: in SearchLib.SearchClient): Unit {

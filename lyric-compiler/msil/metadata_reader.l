@@ -2942,17 +2942,6 @@ pub func scoreParams(argTypes: in List[SigType], params: in List[SigType]): Int 
   total
 }
 
-func listContainsString(xs: in List[String], v: in String): Bool {
-  var i = 0
-  while i < xs.count {
-    if xs[i] == v {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 // Like `scoreSigType`, but additionally accepts a NAMED reference argument
 // into a NAMED reference parameter that appears in the argument's Extends
 // chain (`bases`, computed by `externBaseChain`) — a VERIFIED implicit upcast
@@ -2973,7 +2962,7 @@ func scoreSigTypeWithBases(arg: in SigType, param: in SigType, bases: in List[St
         return -1
       }
       match arg {
-        case STNamed(_, avt) -> if not avt and listContainsString(bases, pfqn) { 2 } else { -1 }
+        case STNamed(_, avt) -> if not avt and listContains(bases, pfqn) { 2 } else { -1 }
         case _ -> -1
       }
     }
@@ -4265,7 +4254,7 @@ pub func externChainReaches(
   typeFqn: in String,
   targetFqn: in String,
 ): Bool {
-  listContainsString(externBaseChain(typeIndex, pathIndex, typeFqn), targetFqn)
+  listContains(externBaseChain(typeIndex, pathIndex, typeFqn), targetFqn)
 }
 
 // Build an assembly-simple-name → full-DLL-path index over the given
@@ -4308,6 +4297,7 @@ func resolveExternWalk(
   member: in String,
   argTypes: in List[SigType],
   argBases: in List[List[String]],
+  throughValueBases: in Bool,
 ): Option[ResolvedExtern] {
   // Walk the TypeDef Extends chain (#5562): a member inherited from a base
   // type (e.g. `Process.Dispose()` declared on
@@ -4318,9 +4308,10 @@ func resolveExternWalk(
   // so the emitter parents the MemberRef there (as C# does).  Guards:
   //   - `.ctor` never walks: a base-class ctor constructs the BASE type, so
   //     inheriting it through `newobj` would silently build the wrong object;
-  //   - the walk stops at System.ValueType / System.Enum: a struct or enum
-  //     receiver would need `constrained.` dispatch for the System.Object
-  //     members above them, which the auto-FFI emitter does not produce;
+  //   - the walk stops at System.ValueType / System.Enum unless `throughValueBases`:
+  //     the AST lowering's struct receiver is an address called with `call`, which is
+  //     invalid for a member a reference base declares; the typed-IR lowering boxes
+  //     the receiver for such a member (D1465) and walks on;
   //   - a depth cap bounds the loop against malformed cyclic metadata.
   var curFqn = typeFqn
   var depth = 0
@@ -4334,7 +4325,7 @@ func resolveExternWalk(
           match step.found {
             case Some(m) -> return Some(value = ResolvedExtern(assemblyName = asmName, declaringFqn = curFqn, sig = m))
             case None -> {
-              if member == ".ctor" or step.baseFqn.length == 0 or step.baseFqn == "System.ValueType" or step.baseFqn == "System.Enum" {
+              if member == ".ctor" or step.baseFqn.length == 0 or (not throughValueBases and (step.baseFqn == "System.ValueType" or step.baseFqn == "System.Enum")) {
                 return None
               }
               curFqn = step.baseFqn
@@ -4361,6 +4352,19 @@ func resolveExternWalk(
 // same-arity base-typed overload has not been observed to misresolve a real
 // BCL call; if it ever does, the fix is to score both passes together
 // instead of committing to the first pass's winner.
+/// `resolveExtern` for an instance member of a struct or enum receiver that a reference base declares (`Enum.GetHashCode`, `ValueType.ToString`,
+/// `Object.GetType`): the walk goes on past `System.ValueType` and `System.Enum`.  The caller boxes the receiver and calls `callvirt` (D1465).
+pub func resolveExternThroughValueBases(
+  typeIndex: in Map[String, String],
+  pathIndex: in Map[String, String],
+  typeFqn: in String,
+  member: in String,
+  argTypes: in List[SigType],
+): Option[ResolvedExtern] {
+  val noBases: List[List[String]] = newList()
+  resolveExternWalk(typeIndex, pathIndex, typeFqn, member, argTypes, noBases, true)
+}
+
 pub func resolveExtern(
   typeIndex: in Map[String, String],
   pathIndex: in Map[String, String],
@@ -4369,7 +4373,7 @@ pub func resolveExtern(
   argTypes: in List[SigType],
 ): Option[ResolvedExtern] {
   val noBases: List[List[String]] = newList()
-  match resolveExternWalk(typeIndex, pathIndex, typeFqn, member, argTypes, noBases) {
+  match resolveExternWalk(typeIndex, pathIndex, typeFqn, member, argTypes, noBases, false) {
     case Some(r) -> Some(value = r)
     case None -> {
       // Second-chance pass (#5605): the exact/widening scoring found nothing,
@@ -4394,7 +4398,7 @@ pub func resolveExtern(
         i = i + 1
       }
       if anyChain {
-        resolveExternWalk(typeIndex, pathIndex, typeFqn, member, argTypes, bases)
+        resolveExternWalk(typeIndex, pathIndex, typeFqn, member, argTypes, bases, false)
       } else {
         None
       }
@@ -4814,15 +4818,62 @@ pub func hostSupertypesOfExtern(
   pathIndex: in Map[String, String],
   fqn: in String,
 ): Option[List[String]] {
-  val acc: List[String] = newList()
+  match hostSupertypeChain(cachePaths, cacheParsed, typeIndex, pathIndex, fqn) {
+    case Some(chain) -> {
+      val names: List[String] = newList()
+      for link in chain {
+        names.add(link.name)
+      }
+      Some(value = names)
+    }
+    case None -> None
+  }
+}
+
+/// A supertype and the path of the assembly that declares it.  The type index holds public types only, so a
+/// non-public supertype (an internal interface of the assembly being walked) is found in the assembly whose type
+/// referenced it, not through the index.
+pub record HostSuperLink {
+  name: String
+  asmPath: String
+}
+
+/// The assembly path `name` is declared in: the type index's answer, or `referencedFrom` for a type it does not hold.
+func declaringAssemblyPath(
+  typeIndex: in Map[String, String],
+  pathIndex: in Map[String, String],
+  name: in String,
+  referencedFrom: in String,
+): Option[String] {
+  match assemblyForType(typeIndex, name) {
+    case Some(asmName) -> mapGet(pathIndex, asmName)
+    case None -> if referencedFrom.length > 0 { Some(value = referencedFrom) } else { None }
+  }
+}
+
+/// `hostSupertypesOfExtern` with the assembly each supertype is declared in.
+pub func hostSupertypeChain(
+  cachePaths: in List[String],
+  cacheParsed: in List[MdrParsedAssembly],
+  typeIndex: in Map[String, String],
+  pathIndex: in Map[String, String],
+  fqn: in String,
+): Option[List[HostSuperLink]] {
+  val acc: List[HostSuperLink] = newList()
+  val seen: List[String] = newList()
   val queue: List[String] = newList()
+  val queueFrom: List[String] = newList()
   queue.add(fqn)
+  queueFrom.add("")
   var qi = 0
   while qi < queue.count and qi < 256 {
     val cur = queue[qi]
+    val referencedFrom = queueFrom[qi]
     qi = qi + 1
-    val asmName = match assemblyForType(typeIndex, cur) { case Some(n) -> n; case None -> return None }
-    val asmPath = match mapGet(pathIndex, asmName) { case Some(pp) -> pp; case None -> return None }
+    val asmPath = match declaringAssemblyPath(typeIndex, pathIndex, cur, referencedFrom) {
+      case Some(pp) -> pp
+      case None -> return None
+    }
     val parsed = match loadParsedAssemblyCached(cachePaths, cacheParsed, asmPath) {
       case Some(pa) -> pa
       case None -> return None
@@ -4838,9 +4889,14 @@ pub func hostSupertypesOfExtern(
         case None -> return None
         case Some(sig) -> {
           val f = match sig { case STNamed(n, _) -> n; case STNamedGenericInst(n, _, _) -> n; case _ -> "" }
-          if f.length > 0 and not listContainsString(acc, f) {
-            acc.add(f)
+          if f.length > 0 and not listContains(seen, f) {
+            seen.add(f)
             queue.add(f)
+            queueFrom.add(asmPath)
+            match declaringAssemblyPath(typeIndex, pathIndex, f, asmPath) {
+              case Some(pp) -> acc.add(HostSuperLink(name = f, asmPath = pp))
+              case None -> return None
+            }
           }
         }
       }
@@ -4848,6 +4904,31 @@ pub func hostSupertypesOfExtern(
     }
   }
   Some(value = acc)
+}
+
+/// `fqn` itself and, when `withSupers`, every supertype, each with its declaring assembly: the types a member lookup searches.
+func hostMemberChain(
+  cachePaths: in List[String],
+  cacheParsed: in List[MdrParsedAssembly],
+  typeIndex: in Map[String, String],
+  pathIndex: in Map[String, String],
+  fqn: in String,
+  withSupers: in Bool,
+): Option[List[HostSuperLink]] {
+  val own = match declaringAssemblyPath(typeIndex, pathIndex, fqn, "") { case Some(pp) -> pp; case None -> return None }
+  val chain: List[HostSuperLink] = newList()
+  chain.add(HostSuperLink(name = fqn, asmPath = own))
+  if withSupers {
+    match hostSupertypeChain(cachePaths, cacheParsed, typeIndex, pathIndex, fqn) {
+      case Some(supers) -> {
+        for sup in supers {
+          chain.add(sup)
+        }
+      }
+      case None -> return None
+    }
+  }
+  Some(value = chain)
 }
 
 // The result types of the members of `fqn` named `member`, looked up on the
@@ -4867,21 +4948,15 @@ pub func hostMemberReturnsOfExtern(
   argc: in Int,
   isProperty: in Bool,
 ): Option[List[SigType]] {
-  val chain: List[String] = newList()
-  chain.add(fqn)
-  match hostSupertypesOfExtern(cachePaths, cacheParsed, typeIndex, pathIndex, fqn) {
-    case Some(supers) -> {
-      for sup in supers {
-        chain.add(sup)
-      }
-    }
+  val chain: List[HostSuperLink] = match hostMemberChain(cachePaths, cacheParsed, typeIndex, pathIndex, fqn, true) {
+    case Some(c) -> c
     case None -> return None
   }
   val getter = "get_" + member
   val found: List[SigType] = newList()
-  for cur in chain {
-    val asmName = match assemblyForType(typeIndex, cur) { case Some(n) -> n; case None -> return None }
-    val asmPath = match mapGet(pathIndex, asmName) { case Some(pp) -> pp; case None -> return None }
+  for link in chain {
+    val cur = link.name
+    val asmPath = link.asmPath
     val parsed = match loadParsedAssemblyCached(cachePaths, cacheParsed, asmPath) {
       case Some(pa) -> pa
       case None -> return None
@@ -4941,24 +5016,16 @@ pub func hostMemberSigsOfExtern(
   argc: in Int,
   isProperty: in Bool,
 ): Option[List[HostMemberSigInfo]] {
-  val chain: List[String] = newList()
-  chain.add(fqn)
   val isCtor = member == "new" and not isProperty
-  if not isCtor {
-    match hostSupertypesOfExtern(cachePaths, cacheParsed, typeIndex, pathIndex, fqn) {
-      case Some(supers) -> {
-        for sup in supers {
-          chain.add(sup)
-        }
-      }
-      case None -> return None
-    }
+  val chain: List[HostSuperLink] = match hostMemberChain(cachePaths, cacheParsed, typeIndex, pathIndex, fqn, not isCtor) {
+    case Some(c) -> c
+    case None -> return None
   }
   val getter = "get_" + member
   val found: List[HostMemberSigInfo] = newList()
-  for cur in chain {
-    val asmName = match assemblyForType(typeIndex, cur) { case Some(n) -> n; case None -> return None }
-    val asmPath = match mapGet(pathIndex, asmName) { case Some(pp) -> pp; case None -> return None }
+  for link in chain {
+    val cur = link.name
+    val asmPath = link.asmPath
     val parsed = match loadParsedAssemblyCached(cachePaths, cacheParsed, asmPath) {
       case Some(pa) -> pa
       case None -> return None

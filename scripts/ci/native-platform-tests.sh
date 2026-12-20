@@ -196,6 +196,7 @@ for t in \
   run_suite "$t" "$lyric_bin" test --target native "$t"
 done
 run_suite "parse_tests" "$lyric_bin" run --target native lyric-stdlib/tests/parse_tests.l
+run_suite "xml_tests" "$lyric_bin" run --target native lyric-stdlib/tests/xml_tests.l
 
 echo "=== compiler-hosted native suites ==="
 default_suite_timeout="$suite_timeout"

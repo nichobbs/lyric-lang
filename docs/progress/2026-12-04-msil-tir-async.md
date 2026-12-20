@@ -1,0 +1,3 @@
+# MSIL via-TIR lowers async state machine bodies (D1087)
+
+`Msil.TirLower` lowers the MoveNext body of an `async func` from TIR (docs/70 phase 4c part 3): `await` of a call with the awaiter protocol of the AST path, locals that live across a suspension saved in state-machine fields (found by a first lowering pass), parameters reloaded on resume, and the field count checked against Pass 1's prediction before the TIR body is accepted. `Msil.Bridge` now runs the await-hoisting pass. A `try`/`defer` in an async function, `spawn` and generators stay on the AST path (#9502 is next). See D1087 and `scripts/ci/msil-via-tir/asyncs.l`.

@@ -1,0 +1,9 @@
+# D1186: the interface carries a wire or config template, and a scope declaration, as the template's TIR with its parameters, expanded by `Lyric.WireExpand` in the consumer (docs/70 §9.2, §15; docs/58)
+
+Status: accepted (design ruling only). Owner ruling of 2026-12-08, recorded on issue #8613 (issuecomment-7502462199); resolves Q-TIR-006.
+
+- Question (docs/70 §15, Q-TIR-006): does the package interface carry a wire or config template (docs/58) and a `scope` declaration as the TIR of the expanded form, or as the TIR of the template with its parameters?
+- Ruling (option A): the template with its parameters. The interface records a `pub config` template, a `pub wire` template and a `scope` declaration as the template's typed TIR together with its parameters (the `@provided` inputs and the `expose`d outputs of docs/58), never an expansion for one consumer. `Lyric.WireExpand` expands it in the consumer, as it expands a template from source today, once `Lyric.WireExpand` consumes TIR. This matches aspect templates, which §9.2 already carries as TIR bodies for the weaver to instantiate in the consumer, and docs/58's rule that a template is a parameterized function from inputs to outputs spliced by the consumer, never a runtime container.
+- Why not the expanded form: an expansion depends on the consumer's `include` arguments, overrides and `contributes[T]` contributions, so a recorded expansion would be either wrong for a second consumer or a cache of one.
+- Not in scope: implementing it. It waits on `Lyric.WireExpand` consuming TIR. Until then the contract metadata stays the source of wire, config and scope content and the interface records none (D1175). The codec and a format version for it are a later decision when that work starts.
+- Q-TIR-006 moves from open to resolved in docs/70 §15.

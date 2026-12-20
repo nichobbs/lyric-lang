@@ -6,6 +6,8 @@
  * formatting helpers never release their inputs (the caller keeps its
  * ownership; ARC Rule 5 — arguments are borrows).
  */
+/* Panics here are raised with no lock held: they may recover in a guarded call. */
+#define LYRIC_PANIC_RECOVERABLE
 #include "lyric_rt.h"
 
 #include <inttypes.h>

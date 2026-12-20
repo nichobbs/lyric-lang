@@ -1,0 +1,9 @@
+# D1346 - a module value whose initialiser is a call is a static method lowered from the typed IR (docs/70 phase 4c part 19, P-a)
+
+**Status:** shipped
+
+The `.cctor` of a package ran the initialiser of each module-level `val` from the AST lowering only. `TModuleVal` and `Tir.Mono`'s instances of its calls exist (D1035), but `tir_lower.l` did not lower initialisers, so a package that stops running AST `Lyric.Mono` (D1309) could not give `val registry: ConcurrentDict[String, Entry] = newConcurrentDict()` the generic it calls.
+
+`Msil.Bridge.moduleValInitFuncsMsil` rewrites, before lambda lifting, each `val` with a declared type and a call as its initialiser (not an `@asyncLocal` value, not a pattern binding) into a static method `__val_init_<name>(): T` holding the initialiser and a `val` whose initialiser calls it, in the value's own position, so the `.cctor` runs the initialisers in source order as before. The method is an ordinary function to everything after: it has a predicted row (a `__` helper is not a hidden export), a header, a body the typed IR lowers (`msilBundleTir` adds a `TFnDecl` from each `TModuleVal` under `<declared package>::__val_init_<name>()`), and the AST lowering as its fallback. A value whose checked declaration carries no type, or with a literal initialiser, keeps its `.cctor` initialiser (the checked file carries the inferred type of an unannotated value, so an unannotated `val plain = note(...)` is covered too). The values that remain AST-initialised are the ones with a non-call initialiser and the pattern bindings.
+
+Tests: `scripts/ci/msil-via-tir/module_vals.l` (a value reads an earlier one, a side-effecting initialiser keeps source order, an unannotated value, which the checked file types), run both lowerings by `msil-via-tir-e2e.sh`, 8 of 8 functions from TIR (2 of 8 before).

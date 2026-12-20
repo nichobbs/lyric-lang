@@ -482,6 +482,56 @@ pub func incompletePublishMessage(name: in String, mfPath: in String): String {
     " from the public API and set stability to \"experimental\" or \"stable\" (D552)"
 }
 
+/// The F0059 refusal: a package that declares `backend_of` must depend on each
+/// interface package named there through a bounded range (D1514, Q-ECO-002).
+/// Returns `None` when every interface is declared properly.
+pub func backendRangeMessage(manifest: in Mf.Manifest, mfPath: in String): Option[String] {
+  val pkg = manifest.packageSection
+  var i = 0
+  while i < pkg.backendOf.count {
+    val iface = pkg.backendOf[i]
+    var found = false
+    var version = ""
+    var d = 0
+    while d < manifest.deps.count {
+      if manifest.deps[d].name == iface {
+        found = true
+        match manifest.deps[d].source {
+          case Registry(v) -> {
+            version = v
+          }
+          case _ -> {
+            version = "<not a registry version>"
+          }
+        }
+      }
+      d += 1
+    }
+    if not found {
+      return Some(
+        value = "error[F0059]: publish: package '" + pkg.name + "' is a backend of '" + iface + "' (backend_of in " +
+          mfPath +
+          ") but does not depend on it; add '" +
+          iface +
+          "' to [dependencies] with a range such as \"[1.2.0,2.0.0)\" (D1514)"
+      )
+    }
+    if not Mf.isBoundedVersionRange(version) {
+      return Some(
+        value = "error[F0059]: publish: package '" + pkg.name + "' is a backend of '" + iface +
+          "' but declares version '" +
+          version +
+          "' for it in " +
+          mfPath +
+          "; a backend must name the interface versions it supports with a" +
+          " bounded range, lower bound inclusive and upper bound exclusive, such as \"[1.2.0,2.0.0)\" (D1514)"
+      )
+    }
+    i += 1
+  }
+  None
+}
+
 func cmdPublish(argv: in slice[String]): Int {
   var manifestArg: Option[String] = None
   var dllOverride: Option[String] = None
@@ -636,6 +686,13 @@ func cmdPublish(argv: in slice[String]): Int {
       return 1
     }
     case _ -> ()
+  }
+  match backendRangeMessage(manifest, mfPath) {
+    case Some(msg) -> {
+      printErr(msg)
+      return 1
+    }
+    case None -> ()
   }
   val effectiveVersion = match packageVersionArg { case Some(v) -> v; case None -> pkg.version }
   val mfDir = Path.dirname(mfPath)
@@ -1043,6 +1100,33 @@ pub func searchResultTags(entry: in String): String {
   }
 }
 
+/// How many results `lyric search --target` asks the registry for: the target
+/// is filtered client side, so it reads more than the default page.
+func searchFilteredTake(): Int {
+  100
+}
+
+/// The `"totalHits"` of a NuGet search response, 0 when absent.
+pub func searchTotalHits(raw: in String): Int {
+  val needle = "\"totalHits\":"
+  match Str.indexOf(raw, needle) {
+    case None -> 0
+    case Some(at) -> {
+      var i = at + needle.length
+      var n = 0
+      while i < raw.length {
+        val c = Str.charAtOrReplacement(raw, i)
+        if c < '0' or c > '9' {
+          break
+        }
+        n = n * 10 + (Ch.toInt(c) - Ch.toInt('0'))
+        i += 1
+      }
+      n
+    }
+  }
+}
+
 func cmdSearch(argv: in slice[String]): Int {
   val positional: List[String] = newList()
   var allMode = false
@@ -1099,7 +1183,7 @@ func cmdSearch(argv: in slice[String]): Int {
 
   // Query the NuGet.org search API, filtered by the lyric-package tag.
   val searchUrl = "https://azuresearch-usnc.nuget.org/query?q=" + encodedQuery + "&packageType=lyric-package&take=" +
-    (if Str.isEmpty(targetFilter) { "20" } else { "100" })
+    (if Str.isEmpty(targetFilter) { "20" } else { searchFilteredTake().toString() })
   val curlArgs: List[String] = newList()
   curlArgs.add("-fsSL")
   curlArgs.add(searchUrl)
@@ -1130,23 +1214,25 @@ func cmdSearch(argv: in slice[String]): Int {
         if idVal == "" {
           pos = pos + rel + 1
         } else {
-          // Look for "version" and "description" in the remainder of this entry.
+          // The entry ends where the next package's "id" starts.
           val rest = Str.substring(raw, afterId, raw.length - afterId)
-          val versionVal = match Str.indexOf(rest, verNeedle) {
+          val entryLen = match Str.indexOf(rest, idNeedle) { case Some(n) -> n; case None -> rest.length }
+          val entry = Str.substring(rest, 0, entryLen)
+          val versionVal = match Str.indexOf(entry, verNeedle) {
             case None -> ""
             case Some(rv) -> {
               val (v, _) = jsonStringAt(raw, afterId + rv + verNeedle.length)
               v
             }
           }
-          val descVal = match Str.indexOf(rest, descNeedle) {
+          val descVal = match Str.indexOf(entry, descNeedle) {
             case None -> ""
             case Some(rd) -> {
               val (d, _) = jsonStringAt(raw, afterId + rd + descNeedle.length)
               d
             }
           }
-          val supported = Str.isEmpty(targetFilter) or Mf.tagsSupportTarget(searchResultTags(rest), targetFilter)
+          val supported = Str.isEmpty(targetFilter) or Mf.tagsSupportTarget(searchResultTags(entry), targetFilter)
           if versionVal != "" and supported {
             results.add(idVal + "\t" + versionVal + "\t" + descVal)
           }
@@ -1154,6 +1240,15 @@ func cmdSearch(argv: in slice[String]): Int {
         }
       }
     }
+  }
+
+  val totalHits = searchTotalHits(raw)
+  if not Str.isEmpty(targetFilter) and totalHits > searchFilteredTake() {
+    printErr(
+      "search: --target " + targetFilter + " filtered only the first " + searchFilteredTake().toString() + " of " +
+        totalHits.toString() +
+        " matches; narrow the search term to see the rest"
+    )
   }
 
   if results.count == 0 {

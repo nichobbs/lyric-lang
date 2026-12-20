@@ -198,6 +198,14 @@ dependencies are resolved recursively.
 commit, so repeated builds do not re-clone. `lyric update` refreshes mutable
 refs (`branch`) and updates the lock file.
 
+**Linking.** A restored git dependency is a source checkout that builds like a
+path dependency: `lyric build`, `lyric run` and `lyric test` build its DLL on
+`dotnet` and compile it from the checkout on `jvm` and `native`, together with
+its own dependencies (#9037). A `{ workspace = true }` dependency resolves
+against the consumer's workspace first and then against the workspace of the
+manifest that declares it, so a path or git dependency that lives in another
+workspace keeps its own workspace dependencies.
+
 ### 3.4 Workspace overrides
 
 When developing against a fork of an external package, adding a dep entry to

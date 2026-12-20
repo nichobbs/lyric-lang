@@ -34,6 +34,7 @@ output_assembly = "Ws.dll"
 "Ws.WsHandshakeTests"              = "tests/ws_handshake_tests.l"
 "Ws.WsE2eTests"                    = "tests/ws_e2e_tests.l"
 "Ws.WsHardeningTests"               = "tests/ws_hardening_tests.l"
+"Ws.WsCompressionJvmTests"          = "tests/ws_compression_jvm_tests.l"
 "Ws.WsSecurityAspectWeavingTests"  = "tests/ws_security_aspect_weaving_tests.l"
 
 [features]

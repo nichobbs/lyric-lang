@@ -862,7 +862,7 @@ Y0006 unknown layer/preset, Y0007 mutable module-level state, Y0008 protected
 | `Std.App` | Application entry and config | `run(main: func Unit): Int`, `withConfig`, `Config` (opaque), `Config.path`, `Config.rawText` |
 | `Std.Console` | Console I/O | `print`, `println`, `error`, `readLine`, `readAll`, `openStdinReader`, `readStdin`, `readStdinWithin`, `writeStdoutBytes` |
 | `Std.Directory` | Directory operations | `exists`, `create`, `createRecursive`, `enumerate`, `enumerateFiles`, `enumerateDirectories`, `delete`, `deleteRecursive` |
-| `Std.Environment` | Process environment | `getVar`, `getVarOrDefault`, `args`, `exitCode`, `isWindows` |
+| `Std.Environment` | Process environment | `getVar`, `getVarOrDefault`, `args` (the program's own arguments, not its path), `exitCode`, `isWindows` |
 | `Std.Log` | Structured logging | `LogLevel` enum, `Logger` interface, `LogField`, `log`, `debug`, `info`, `warn`, `error`, `field` |
 | `Std.Path` | Pure path manipulation | `join`, `extension`, `basename`, `dirname`, `isAbsolute`, `isRelative` |
 | `Std.BuildInfo` | Build metadata (docs/60) | `BuildInfo` record; the compiler synthesizes `buildInfo(): BuildInfo` into any file that imports it |
@@ -973,6 +973,8 @@ lyric --help                           # grouped command list (also -h / help); 
 
 # Build
 lyric build <file.l>                   # compile to .dll + .runtimeconfig.json
+lyric build --prove                    # project build: prove each package first and record Proven per function
+                                       # in its package interface ([build] prove = true does the same; needs z3 or cvc5)
                                        # prints elapsed time on success: "built foo.dll in 342ms"
                                        # project mode: "built foo.dll (3 package(s), 1204ms)"
 lyric build --force <file.l>           # rebuild unconditionally (bypass incremental check)
@@ -1052,7 +1054,8 @@ lyric build --target native --triple x86_64-pc-windows-msvc <file.l>  # Windows 
                                        # closure-as-C-callback trampolines) only in @unsafe_ffi
                                        # functions / _kernel_native packages (N0100).
                                        # Not yet lowered (build fails naming the construct):
-                                       # interface default/generic methods, generic protected
+                                       # interface methods with type parameters of their own
+                                       # on a by-value or protected implementer, generic protected
                                        # types, when: barriers, invariant re-checking,
                                        # async generators (yield in async func), a defer that
                                        # must run during a panic
@@ -1093,16 +1096,39 @@ lyric build --verify-ir <file.l>       # after the check, print the typed-IR cen
                                        # verifier rule, sample sites; docs/70 §6.4); LYRIC_VERIFY_IR=1 does
                                        # the same. The build itself always builds and verifies every body
                                        # as typed IR and stops on I0002 or I0003 (D347)
-lyric build --target native --via-tir <file.l>  # the native backend lowers the functions the typed IR covers
-                                       # from the typed IR (docs/70 phase 4a); this is the default, each
-                                       # function it does not cover staying on the AST path. --via-tir
+lyric build --target native --via-tir <file.l>  # the native backend lowers every function from the typed IR
+                                       # (docs/70 phase 4a, D1073); a function the lowering refuses fails
+                                       # the build (N0007) with its reason. --via-tir
                                        # (LYRIC_NATIVE_VIA_TIR=1) also prints how many functions were
-                                       # lowered that way, with each fallback and its reason; the bundled
-                                       # standard library slice is counted separately;
-                                       # --no-via-tir (LYRIC_NATIVE_VIA_TIR=0) keeps every function on the
-                                       # AST path, the baseline of the typed-IR tests;
-                                       # LYRIC_NATIVE_TIR_TRACE=1 also lists the lowered functions and
-                                       # LYRIC_NATIVE_TIR_SKIP=a,b keeps the named functions on the AST path
+                                       # lowered, per package and for the bundled standard library;
+                                       # --no-via-tir is accepted and ignored for native (and refused for jvm and dotnet);
+                                       # LYRIC_NATIVE_TIR_TRACE=1 also lists the lowered functions
+lyric build --target jvm --via-tir <file.l>    # the JVM backend lowers every function from the typed IR
+                                       # (docs/70 phase 4b, D1125): it is the only lowering, so a function it
+                                       # does not lower fails the build (J0010) with its reason. --via-tir
+                                       # (LYRIC_JVM_TIR_REPORT=1) also prints how many functions were
+                                       # lowered, per package. --no-via-tir is an error with --target jvm.
+                                       # LYRIC_JVM_TIR_CENSUS_FILE=<path> writes that report to
+                                       # <path>.<millis>-<nanos>.<tag> instead of stderr (with the per-function
+                                       # trace), and scripts/ci/jvm-fallback-census.sh <path> aggregates
+                                       # the files of every build a job ran (D1122);
+                                       # LYRIC_JVM_VIA_TIR_SKIP=<name|pkg.name|pkg.>,... makes the lowering
+                                       # refuse the named functions, a test hook for J0010
+lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers every function from the typed IR
+                                       # (docs/70 phase 4c, D1510): it is the only body lowering, so a
+                                       # function it does not lower fails the build (I0004) with its reason.
+                                       # --via-tir (LYRIC_MSIL_VIA_TIR=1) only adds the report: how many
+                                       # functions were lowered, with each fallback and its reason.
+                                       # --no-via-tir is an error with --target dotnet.
+                                       # LYRIC_MSIL_TIR_CENSUS_FILE=<path> writes that report (with the
+                                       # per-function lines) to <path>.<millis>-<nanos>.<tag> instead of
+                                       # stderr, and scripts/ci/msil-fallback-census.sh <path> aggregates
+                                       # the files of every build a job ran (D1165);
+                                       # A function the typed IR refuses is the error I0004 (D1510), in every
+                                       # package. No package runs the AST monomorphiser (D1383):
+                                       # `Tir.Mono` makes every instance.
+                                       # (a compound assignment to a range-refined variable or field is range-checked
+                                       # after the operation and lowered from the typed IR, D1411)
 lyric build --define KEY=VALUE <file.l>  # inject a compile-time String into a @build_const("KEY")
                                        # module-level val (docs/60). Repeatable. Substituted before
                                        # type-check as a String literal (no source re-parse). An
@@ -1293,6 +1319,7 @@ lyric fmt --diff --write               # show diff then apply changes in place
 lyric lint <file.l>                    # report style/quality diagnostics (AST-only; fast)
 lyric lint --error-on-warning <file.l> # treat warnings as errors (CI gate)
 lyric interface dump <file.lyri|lib.dll|lib.jar> # print the package interfaces of a .lyri file, a .NET library or a JVM library JAR, with hashes
+lyric interface census [--verbose] [--with lib]... <lib.dll|lib.jar>  # per-package diff of contract metadata and interface declarations
 lyric lint                             # project mode: lint every [project.packages] source file;
                                        # prints summary: "N error(s), M warning(s) in K file(s)"
                                        # or "K file(s) clean"
@@ -1301,6 +1328,11 @@ lyric lint --manifest <lyric.toml>     # project mode: override manifest discove
 #        L004 TODO/FIXME in doc, L005 pub func without contracts,
 #        L007 package-private type in a pub signature
 # Exit codes: 0 = clean, 1 = errors (or warnings with --error-on-warning)
+
+# Internal compiler errors
+# An exception that escapes the compiler prints "lyric: internal compiler error" with the
+# exception type, message, inner chain and stack trace to stderr and exits 70 (EX_SOFTWARE).
+# That is a compiler bug: report it with the command line and the output.
 
 # Documentation
 lyric doc <file.l>                     # generate Markdown docs from doc comments + contracts
@@ -1431,6 +1463,8 @@ lyric remove Pkg --nuget               # remove a [nuget] entry instead
 lyric remove Foo --no-restore          # remove from manifest without restoring
 lyric publish                          # publish package to the configured registry
                                        # (refused, F0052, when [package] stability = "incomplete")
+                                       # (refused, F0059, when [package] backend_of names an interface
+                                       #  without a bounded version range such as "[1.2.0,2.0.0)")
 lyric publish --registry <url>         # publish to a specific registry feed URL
 lyric publish --api-key <key>          # supply an API key (NuGet push token / GitHub PAT)
 lyric publish --skip-duplicate         # silently succeed if this version already exists on the registry
@@ -1452,6 +1486,9 @@ lyric repl --verbose                   # REPL with diagnostic output on each eva
 # Tooling
 lyric --sdk-info                       # print SDK root, stdlib DLL path, and version information
 lyric public-api-diff <old.dll> <new.dll>  # diff pub surfaces, per package for multi-package DLLs; exits 0 (compatible) or 2 (breaking)
+lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers every function from
+                                       # it and prints `msil via-TIR: N of M functions lowered from TIR` with each
+                                       # fallback's reason; a fallback fails the build (I0004)
 ```
 
 ### CLI environment variables
@@ -1501,6 +1538,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | Code | Severity | Meaning |
 |---|---|---|
 | `P0347` | error | An operator or postfix (`and`, `or`, `implies`, a comparison, arithmetic, a range, `.`, `?`, a call or an index) follows the closing brace of a braced `implies` body, `a implies { b } and c` or `forall (k: T) implies { e } and c`. The brace ends the expression; parenthesise the `implies` to continue it: `(a implies { b }) and c` |
+| `P0350` | error | A line begins with a binary-only operator (`+ * / % == != < <= > >= ?? .. ..= ..< and or xor`). A newline ends a statement and only a line that begins with `.` continues the previous one, so move the operator to the end of the previous line (D1501, #9376). A line that begins with `-` is a new statement, a unary negation. |
 
 ### Type checker (T-series)
 
@@ -1572,8 +1610,8 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `T0113` | Unknown member: `x.name` or `x.name(...)` names no field, method, or impl method of the receiver's user-defined type, or of a distinct type (a distinct type does not expose its underlying type's members; read them through `.value`). Also when the only dot-named functions of that name are extensions declared by packages the file's imports do not reach; the message names them, and the call through a package imported under an alias or selectively (#8219). Also a method call on a `String` that its target cannot lower (#7204): any name outside the built-in `String` methods and the `Std.String` functions on `--target dotnet`, any name that is not a `java.lang.String` method on `--target jvm`. Also a method call on a primitive other than `String`, or on a distinct type, that names none of its built-in methods or dot-named functions (`a.twice()` for `type Age = Int` is written `a.value.twice()`) A bare member of a `Std.Core` `Result`/`Option` that is not one of their accessors and names no function in scope (`r.mapErr { ... }`; there is no trailing-lambda call syntax, write `r.mapErr(fn)`). Also a plain member read (`n.bogus` on an `Int`, `xs.bogus` on a slice) that names none of the receiver's built-in members (D359). Also a method call on a `List`, `Map` or `Set` that names none of its built-in members (`xs.insert(0, v)`, `m.get(k)`; the message lists them) and no function binding by its first argument (D-progress-1054). |
 | `T0114` | A function declares a non-`Unit` return type but has no body that produces a value (only `@axiom` functions, externs, and interface method signatures may omit the body) |
 | `T0115` | A qualified reference (`Pkg.name`) does not resolve to anything the compiler can verify — most commonly a `pub val` in a workspace/restored dependency whose initializer isn't a literal (only literal-foldable `pub val`/`pub const` values round-trip across a restored-dependency boundary today, docs/45); the fix is to wrap the value in a `pub func` in the producing package and call that instead. Raised at MSIL codegen time (`Msil.Codegen`), not by the type checker proper — the check catches the reference just before it would otherwise fall through to a silent `null`/uninitialized read. |
-| `T0222` | A bare enum case (`Error`, no `Enum.` prefix, no expected enum type) is declared by two or more enums and none of them is in the current package or a package it imports, so the compiler cannot tell which one is meant. Raised by code generation on every target as a backstop behind the type checker (T0020, T0123); qualify the case (`Sev.Error`) or import the package that declares the enum you mean. |
-| `T0224` | A call to a generic function, or a union-case construction (`val r = Ok(value = 7)`), whose type argument(s) neither its arguments nor its expected type fix (`isNone(None)`). Write the type arguments (`isNone[Int](None)`) or give the call an expected type (D335). |
+| `T0222` | A bare enum case (`Error`, no `Enum.` prefix, no expected enum type) is declared by two or more enums and none of them is in the current package or a package it imports, so the compiler cannot tell which one is meant. Raised by the type checker, on every target, in place of the generic T0020; qualify the case (`Sev.Error`) or import the package that declares the enum you mean. |
+| `T0224` | A call to a generic function, or a union-case construction (`val r = Ok(value = 7)`), whose type argument(s) neither its arguments nor its expected type fix (`isNone(None)`). Write the type arguments (`isNone[Int](None)`) or give the call an expected type (D335). Also for a generic of the same package: `val b = newBag()` never used again is T0224 ("type annotations needed"), fixed by `val b: Bag[Int] = newBag()` or by a later method call's argument (D1381). |
 | `T0228` | `.count` on a `slice[T]`. Only `List`, `Map` and `Set` have `.count`; a slice sizes with `.length`, as the JVM always required. The read is still typed `Int` so one mistake is reported once. |
 | `T0229` | A constructor pattern whose sub-pattern count differs from its case's field count. Write one sub-pattern per field, `_` for a field not used (D480). |
 | `T0230` | A `for` loop over a value whose type is a type parameter. A type parameter is rigid and no bound promises iteration: take `slice[T]` or `array[N, T]` (D682). |
@@ -1657,6 +1695,9 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `T0216` | An `impl` of a generic interface that gives a different number of type arguments than the interface declares (`impl Holder[Int, Int] for IntBox` for `interface Holder[T]`). |
 | `T0217` | An `impl` of a generic interface (`impl Holder[Int] for IntBox`, `interface Holder[T]`) on a target whose code generator does not lay out generic interfaces. `--target dotnet`, `--target jvm` and `--target native` all do (#7791), so a build reports it on none of them. |
 | `T0233` | A `where` bound names a generic interface (`where T: Holder[Int]`). A type parameter bounded by one is not supported (#7791); take the interface as the parameter's type. |
+| `T0234` | A `return` (or postfix `?`) inside a `defer` block or a `finally` block, at any depth. The block runs while the function is already being left, and a `return` in it would replace that exit (swallowing a panic in flight or discarding another `return`'s value). Compute the value before the `defer` or `try` and return it after. A postfix `?` in such a block is rejected for the same reason (it is an early return in operator form). A `return` or `?` in a lambda declared inside the block is allowed. |
+| `T0235` | The bindings of a `wire` read each other in a cycle (`a -> b -> a`), so `bootstrap` has no order to build them in. Break the cycle by passing one of the values in as a `@provided` member or by constructing it from a function. Reported at the first binding of the cycle. |
+| `T0236` | An interface method's parameter or result names `Self` inside a type argument (`List[Self]`, `Map[String, Self]`, `Option[Self]`, a function or tuple over `Self`), at any depth. Through an interface value `Self` is the interface, so no one type describes the collection in the slot and in each impl. Reported once, at the interface method; a bare `Self` is accepted. Write the interface or the implementing type explicitly instead. |
 | `T0218` | A call to a function or method of a restored package leaves out a parameter whose default the package could not export, because its type names a type parameter or `Self`. Pass the argument explicitly (#8076). |
 | `T0219` | A file of a package uses a name (bare, qualified, a type, an alias or a renamed import) that only a sibling file's import makes visible. Imports are per file (docs/70 §4.1); the message names the sibling file and the import. Fix: add that import to this file (D300). |
 | `T0221` | A field of a `protected type` is read or written by name outside the type's own members (`entry`, `func`, invariant, `impl` method), in the declaring package or an importing one: `c.total` or `c.total = 5` would bypass the instance lock. Fix: add an `entry` or `func` that does the access and call that (D305). |
@@ -1683,6 +1724,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `W0040` | warning | A `pub func` is left out of the `--shape module` JS glue because a parameter or its result is a type the module shape cannot carry (a record, list or option), or it is generic, overloaded, or takes an `out`/`inout` parameter. The function is still compiled; it just has no JS wrapper. |
 | `W0041` | retired | Formerly: a `pub async func` exported from a `--shape component` build was a blocking WIT function. Since D184 it is a WIT `async func`, so the warning is no longer issued. |
 | `W0042` | retired | Formerly: `.count` on a `slice[T]`. Since D358 it is the error `T0228`. |
+| `W0043` | warning | The interface of a dependency cannot be read, so its functions are not checked against V0002 on the typed IR (docs/70 §10.3, D1185) |
 
 ### Emitter (E-series)
 
@@ -1726,11 +1768,31 @@ profile/shape codes); see those docs for their own F-series ranges.
 | `F0025` | `try`/`catch` used as an expression, where a catch arm yields `Unit` while the try body (or an earlier catch arm) already established a value-producing result type — the MSIL backend cannot route an absent value through the shared result slot (type-checker gap #2042; the JVM backend rejects the same shape at check time with `J004`). |
 | `F0034` | External-interface `impl` block: the target resolves through `extern type` / `import extern`, but its .NET metadata is not an interface (e.g. `impl Math for Foo` against the class `System.Math`). Numbered `F0034`, not `F0020`, to avoid colliding with `propagate.l`'s pre-existing `F0020` (`?` used in a function returning neither `Result` nor `Option`) — see issue #6648. |
 | `F0046` | A direct call to an `async func` inside a `try`/`catch`/`finally` of another `async func`, on `--target dotnet`: the call awaits in place, and a suspend point inside a protected region cannot be lowered. Await the call explicitly before or after the `try` block (#7838). |
-| `F0047` | An untyped module-level `val` whose initializer's type (e.g. a call or numeric conversion) disagrees with the type the rest of the package was compiled against, on `--target dotnet`. Add an explicit annotation, `val x: Long = ...`. |
+| `F0047` | An untyped module-level `val` whose initializer is a host value the checker leaves unchecked (a host class or `Object` result, a `UInt64` or `Single`), read by a function, on `--target dotnet`. Add an explicit annotation, `val x: Long = ...`. A host `SByte`, `Int16`, `UInt16` or `UInt32` result is typed `Int` or `Long` and needs none. |
 | `F0051` | `[package] stability` in a `lyric.toml` is not a string, or is not one of `"stable"`, `"experimental"`, `"incomplete"`. The message names the bad value and the accepted ones (D552). |
+| `F0058` | `[package] backend_of` in a `lyric.toml` is not an array of distinct, non-empty package names (D1514). |
+| `F0059` | `lyric publish` of a package whose `backend_of` names an interface package it does not depend on, or depends on without a bounded version range (`"[1.2.0,2.0.0)"`: bare, `*`, exact and open-ended versions are refused). Raised before any DLL lookup or network access (D1514). |
 | `F0052` | `lyric publish` of a package whose manifest says `stability = "incomplete"`: a headline backend is not implemented, so the package is not published. Raised before any DLL lookup or network access (D552). |
 | `F0050` | `--features` names a feature the governing manifest's `[features]` table does not declare (a manifest with no `[features]` table declares none), from `lyric build`, `run`, `test` or `prove`, in project mode and for a single file. Without the check a misspelt name selects nothing and the build silently lacks the feature; the message names the undeclared features and lists the declared ones (#8362). |
 | `F0049` | `--features` on a single source file no manifest applies to (no `--manifest`, and no `lyric.toml` with a `[package]` section in its directory or any parent), from `lyric build`, `run`, `test` or `prove`. Features are declared in a manifest's `[features]` table, so there is nothing to select; declare them in a `lyric.toml` or pass `--manifest` (D182). |
+
+### Project build diagnostics (B-series)
+
+| Code | Meaning |
+|---|---|
+| `B0020` | Packages of one project import each other (a cycle, or a package that imports itself), D1460. Reported before any package is checked, on every target and by `build`, `run`, `test`, `check` and `prove`, naming every package of the cycle once. Move what they share into a package both import. |
+
+### JVM codegen diagnostics (J-series)
+
+Compile-time errors raised by the self-hosted JVM backend while it lowers a package. The ones about the host interface boundary:
+
+| Code | Meaning |
+|---|---|
+| `J0010` | A function or module value has no typed-IR lowering (D1125, D1438): the typed IR is the JVM backend's only lowering, so the build fails with one line per function naming it and the reason. File the construct named. |
+| `J013` | `impl <ExternInterface>`: the interface has several abstract overloads of the member's name and arity and the member's own descriptor matches none of them, so there is no slot to bridge to. Spell the parameter and return types of one overload exactly. |
+| `J014` | `impl <ExternInterface>`: a member has an `out` or `inout` parameter (array or scalar). A host method has no by-reference parameters, so it cannot be implemented with one; pass the value in and return the result. |
+| `J015` | `impl <ExternInterface>`: a member takes or returns a `short[]`. Lyric has no `Short` element to read or build it with; declare the interface's own types and convert in an ordinary function. |
+| `J016` | A `LYRIC_FFI_JARS` entry names a path that does not exist, is not a file, or is not a readable jar. The error names the path; it is reported when the list is read, before any lowering. |
 
 ### Native codegen / build diagnostics (N-series)
 
@@ -1740,9 +1802,7 @@ and a non-zero exit — never an unhandled exception. `N0001`-`N0005` are
 toolchain/environment failures with no meaningful source span (`line:col`
 is omitted for these; they print as a bare `error[N0XXX]: message` line
 instead, mirroring the `B0001` project-build-failure line), reported by
-`Lyric.LlvmBridge` (`llvm_bridge.l`). `N0006` is a real source diagnostic
-with a span, reported by a pre-pass over the file's interface
-declarations that runs BEFORE codegen. `N0007` (#7452) is a codegen-time
+`Lyric.LlvmBridge` (`llvm_bridge.l`). `N0007` (#7452) is a codegen-time
 type-mismatch `Bug` raised by `Lyric.LlvmCodegen`'s `coerceTo`
 (`llvm_codegen.l`) and CONTAINED — never thrown to the CLI — by
 `Lyric.Emitter`'s `emitNativeInProcess`/`emitNativeProject`
@@ -1762,7 +1822,7 @@ span, exactly like `T0120`/`J008`.
 | `N0003` | `lyric_rt.a` (the native runtime archive) was not found; set `LYRIC_RT_PATH` or run `make -C lyric-rt` (for `--triple x86_64-pc-windows-msvc`: set `LYRIC_RT_WINDOWS_PATH` or run `make -C lyric-rt windows`). |
 | `N0004` | `clang` failed while compiling/linking the generated `.ll` file; its own stderr is included. |
 | `N0005` | A native project build received no packages to compile. |
-| `N0006` | An interface method's parameter or return type mentions `Self` NESTED inside a generic type argument (e.g. `List[Self]`, `Option[Self]`) — accepted on `--target dotnet`/`--target jvm`, but native's generic types monomorphize per concrete type argument and there is no call site to infer one from at an interface declaration. A BARE `Self` (a parameter, a return, or the implicit receiver's own type) is accepted on native too, since #7585 — only the nested shape is `N0006`. |
+| `N0006` | Retired: `Self` nested in a generic type argument of an interface method is now T0236, reported by the type checker on every target (D1488). |
 | `N0007` | A value flows into a codegen slot whose type it cannot be coerced to — most commonly a call argument against an extern generic collection method (`List[T].add`/`Map[K, V].add`, …) that the type checker admits with NO argument validation at all (an unresolved generic parameter is satisfied by any argument type on every target), so a genuinely incompatible argument (not a numeric narrowing — `coerceTo` narrows a wider `Int`/`Long` argument to a declared-narrower `Byte`/`Int` slot on its own, matching MSIL's implicit `List<byte>.Add` narrowing and JVM's `i2b`) reaches native codegen with no LLVM-IR-level conversion available. |
 | `N0008` | Retired: generic protected types now build on `--target native` (D176). |
 | `N0009` | A `--triple wasm32-wasi` build found no wasi-sdk; set `WASI_SDK_PATH` to its install directory. |
@@ -1859,8 +1919,8 @@ At load time a `PluginLoadIssue` carries `K0102` (a grant wider than the request
 
 | Code | Severity | Meaning |
 |---|---|---|
-| `V0001` | error | `@proof_required` package imports a `@runtime_checked` package |
-| `V0002` | error | `@proof_required` function calls a non-`@pure` / non-`@proof_required` callee |
+| `V0001` | error | `@proof_required` package imports a `@runtime_checked` package (for a package known by its interface: one whose public functions it may call none of) |
+| `V0002` | error | `@proof_required` function calls a non-`@pure` / non-`@proof_required` / non-`@axiom` callee (decided per function from the dependency's interface, at `lyric build` and `lyric prove`, by name and, for a call through a value, by the callee the checker resolved) |
 | `V0003` | error | `unsafe { }` block exits without an explicit `assert` |
 | `V0004` | error | `@axiom` annotation on a function that has a non-empty body |
 | `V0005` | error | `@proof_required` loop has no `invariant:` clause |

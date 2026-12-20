@@ -292,10 +292,13 @@ func usageText(): String {
     "Project:\n" +
     "  lyric init    [<dir>] [--name <Name>] [--lib] [--force]\n" +
     "                (scaffold a new app (or --lib library) package: lyric.toml + src + .gitignore)\n" +
-    "  lyric build   [<source.l>] [-o <output>] [--force] [--manifest <lyric.toml>] [--target dotnet|jvm|native] [--triple <llvm-triple>] [--opt 0|1|2|3|s] [--no-restore] [--watch] [--define KEY=VALUE] [--verify-ir] [--via-tir | --no-via-tir]\n" +
+    "  lyric build   [<source.l>] [-o <output>] [--force] [--manifest <lyric.toml>] [--target dotnet|jvm|native] [--triple <llvm-triple>] [--opt 0|1|2|3|s] [--no-restore] [--watch] [--define KEY=VALUE] [--verify-ir] [--via-tir]\n" +
     "                 (--define injects a compile-time String into a @build_const val, docs/60)\n" +
     "                (no source: builds the discovered project's [project.packages] into one DLL;\n" +
     "                 auto-restores deps when lyric.lock is missing or stale unless --no-restore)\n" +
+    "  lyric build   --prove [--manifest <lyric.toml>]\n" +
+    "                (project build: prove each package as `lyric prove` does and record `Proven` per function in\n" +
+    "                 its package interface; [build] prove = true in lyric.toml does the same; needs z3 or cvc5)\n" +
     "  lyric build   [--debug | --release] [--shape portable|standalone|aot]\n" +
     "                (two independent axes, both orthogonal to --target -- docs/63:\n" +
     "                 PROFILE  --debug (default) unoptimized, debug info kept\n" +
@@ -1043,7 +1046,7 @@ pub func isDotnetStdlibSource(path: in String): Bool {
   if Emitter.isTargetOnlyKernelPath(path) {
     return false
   }
-  // Any `jvm*.l` file in the shared `_kernel/` dir (today `jvm.l` /
+  // Any `jvm*.l` file in the shared `_kernel/` dir (today
   // `jvm_exception.l`) is JVM-only — mirror the loader's `startsWith("jvm")`
   // prefix skip (`emitter.l`) so a future `jvm_*.l` kernel is excluded too.
   not Str.startsWith(Path.basename(path), "jvm")

@@ -1,0 +1,11 @@
+[package]
+name = "RestoredIfaceLib"
+version = "0.1.0"
+
+[project]
+name = "RestoredIfaceLib"
+output = "single"
+output_assembly = "RestoredIfaceLib.dll"
+
+[project.packages]
+"RLib" = "src/lib.l"

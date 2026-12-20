@@ -31,9 +31,33 @@ package Grpc.Interop.Net
 
 import Grpc.Types
 import Std.Core
+import Std.TlsHost
+import Std.Encoding
 
 // ─── Opaque .NET types ────────────────────────────────────────────────────────
 extern type NetGrpcChannel = "Grpc.Net.Client.GrpcChannel"
+
+extern type NetGrpcChannelOptions = "Grpc.Net.Client.GrpcChannelOptions"
+
+extern type NetHttpClientHandler = "System.Net.Http.HttpClientHandler"
+
+extern type NetHttpRequestMessage = "System.Net.Http.HttpRequestMessage"
+
+extern type NetHttpMessageHandler = "System.Net.Http.HttpMessageHandler"
+
+extern type NetX509CertificateCollection = "System.Security.Cryptography.X509Certificates.X509CertificateCollection"
+
+extern type NetX509Certificate2Collection = "System.Security.Cryptography.X509Certificates.X509Certificate2Collection"
+
+extern type NetX509Chain = "System.Security.Cryptography.X509Certificates.X509Chain"
+
+extern type NetX509ChainPolicy = "System.Security.Cryptography.X509Certificates.X509ChainPolicy"
+
+extern type NetX509ChainTrustMode = "System.Security.Cryptography.X509Certificates.X509ChainTrustMode"
+
+extern type NetX509RevocationMode = "System.Security.Cryptography.X509Certificates.X509RevocationMode"
+
+extern type NetSslPolicyErrors = "System.Net.Security.SslPolicyErrors"
 
 extern type NetGrpcStream = "System.Collections.Generic.IAsyncEnumerator`1[System.Byte[]]"
 
@@ -123,6 +147,156 @@ func nextChannelHandleId(): Int {
 pub func netOpenChannel(address: in String): Result[Int, String] {
   try {
     val ch = grpcChannelForAddress(address)
+    val id = nextChannelHandleId()
+    val _ = channelDictTryAdd(channelRegistry, id, ch)
+    Std.Core.Ok(id)
+  } catch Bug as b {
+    Err(b.message)
+  }
+}
+
+// ─── Client: TLS channels ─────────────────────────────────────────────────────
+// `GrpcChannelOptions.HttpHandler` carries the TLS configuration. The handler
+// is an `HttpClientHandler`, not a `SocketsHttpHandler`: its validation
+// callback is a plain `Func`, which the delegate bridge can build
+// (`Std.HttpHost` documents why `SslClientAuthenticationOptions` cannot be used).
+@externTarget("Grpc.Net.Client.GrpcChannelOptions..ctor")
+func newChannelOptions(): NetGrpcChannelOptions = ()
+
+@externInstance
+@externTarget("Grpc.Net.Client.GrpcChannelOptions.set_HttpHandler")
+func channelOptionsSetHandler(o: in NetGrpcChannelOptions, h: in NetHttpMessageHandler): Unit = ()
+
+@externTarget("System.Net.Http.HttpClientHandler..ctor")
+func newHandler(): NetHttpClientHandler = ()
+
+@externInstance
+@externTarget("System.Net.Http.HttpClientHandler.set_ServerCertificateCustomValidationCallback")
+func handlerSetValidationCallback(
+  h: in NetHttpClientHandler,
+  cb: in (NetHttpRequestMessage, Std.TlsHost.CertHandle, NetX509Chain, NetSslPolicyErrors) -> Bool,
+): Unit = ()
+
+@axiom("Grpc.Net.Client.GrpcChannel.ForAddress(string, GrpcChannelOptions) conforms to its documented NuGet contract")
+@externStatic
+@externTarget("Grpc.Net.Client.GrpcChannel.ForAddress")
+func grpcChannelForAddressWith(address: in String, o: in NetGrpcChannelOptions): NetGrpcChannel = ()
+
+func handlerClientCertificates(h: in NetHttpClientHandler): NetX509CertificateCollection {
+  h.ClientCertificates
+}
+
+func certCollectionAdd(c: in NetX509CertificateCollection, cert: in Std.TlsHost.CertHandle): Int {
+  c.Add(cert)
+}
+
+func x2CollectionAdd(c: in NetX509Certificate2Collection, cert: in Std.TlsHost.CertHandle): Int {
+  c.Add(cert)
+}
+
+func newX509Chain(): NetX509Chain {
+  NetX509Chain.new()
+}
+
+func chainPolicyOf(c: in NetX509Chain): NetX509ChainPolicy {
+  c.ChainPolicy
+}
+
+func chainPolicySetTrustMode(p: in NetX509ChainPolicy, m: in NetX509ChainTrustMode): Unit {
+  p.TrustMode = m
+}
+
+func chainPolicySetRevocationMode(p: in NetX509ChainPolicy, m: in NetX509RevocationMode): Unit {
+  p.RevocationMode = m
+}
+
+func chainPolicyCustomTrustStoreOf(p: in NetX509ChainPolicy): NetX509Certificate2Collection {
+  p.CustomTrustStore
+}
+
+func chainBuild(c: in NetX509Chain, cert: in Std.TlsHost.CertHandle): Bool {
+  c.Build(cert)
+}
+
+func chainDispose(c: in NetX509Chain): Unit {
+  c.Dispose()
+}
+
+func sslPolicyErrorsNone(): NetSslPolicyErrors {
+  NetSslPolicyErrors.None
+}
+
+func sslPolicyErrorsChainErrorsOnly(): NetSslPolicyErrors {
+  NetSslPolicyErrors.RemoteCertificateChainErrors
+}
+
+/// Is `cert` valid against ONLY `ca` (the platform trust store is not consulted)?
+func chainsToCa(cert: in Std.TlsHost.CertHandle, ca: in Std.TlsHost.CertHandle): Bool {
+  val chain = newX509Chain()
+  defer {
+    chainDispose(chain)
+  }
+  val policy = chainPolicyOf(chain)
+  chainPolicySetTrustMode(policy, NetX509ChainTrustMode.CustomRootTrust)
+  chainPolicySetRevocationMode(policy, NetX509RevocationMode.NoCheck)
+  val _ = x2CollectionAdd(chainPolicyCustomTrustStoreOf(policy), ca)
+  chainBuild(chain, cert)
+}
+
+func loadErrorMessage(e: in Std.TlsHost.HostLoadError): String {
+  match e {
+    case Std.TlsHost.HostMalformed(message) -> message
+    case Std.TlsHost.HostMismatch(message) -> message
+  }
+}
+
+func loadCert(pem: in String): Std.TlsHost.CertHandle {
+  match Std.TlsHost.hostCertFromPemBytes(encodeUtf8(pem)) {
+    case Std.Core.Ok(c) -> c
+    case Std.Core.Err(e) -> panic("test CA: " + loadErrorMessage(e))
+  }
+}
+
+/// Open a TLS channel to an `https://host:port` address, the Grpc.Net.Client
+/// counterpart of `Grpc.openChannelWith` with `TlsTrustExclusive(caPem)` and an
+/// optional client identity. `caPem` pins the only trusted CA, and the hostname
+/// check stays on: a certificate that chains to the CA but names another host
+/// is refused. An empty `caPem` keeps the platform trust store.
+pub func netOpenChannelTls(
+  address: in String, caPem: in String, clientCertPem: in String, clientKeyPem: in String
+): Result[Int, String] {
+  try {
+    val handler = newHandler()
+    if clientCertPem.length > 0 {
+      match Std.TlsHost.hostIdentityFromPemBytes(encodeUtf8(clientCertPem), encodeUtf8(clientKeyPem)) {
+        case Std.Core.Ok(id) -> {
+          val _ = certCollectionAdd(handlerClientCertificates(handler), id)
+        }
+        case Std.Core.Err(e) -> {
+          return Err("client identity: " + loadErrorMessage(e))
+        }
+      }
+    }
+    if caPem.length > 0 {
+      val ca = loadCert(caPem)
+      handlerSetValidationCallback(
+        handler,
+        { request: NetHttpRequestMessage, cert: Std.TlsHost.CertHandle, chain: NetX509Chain, errors: NetSslPolicyErrors ->
+          if errors == sslPolicyErrorsNone() {
+            true
+          } else {
+            if errors == sslPolicyErrorsChainErrorsOnly() {
+              chainsToCa(cert, ca)
+            } else {
+              false
+            }
+          }
+        }
+      )
+    }
+    val options = newChannelOptions()
+    channelOptionsSetHandler(options, handler)
+    val ch = grpcChannelForAddressWith(address, options)
     val id = nextChannelHandleId()
     val _ = channelDictTryAdd(channelRegistry, id, ch)
     Std.Core.Ok(id)

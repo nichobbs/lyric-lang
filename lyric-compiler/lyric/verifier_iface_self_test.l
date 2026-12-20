@@ -1,0 +1,592 @@
+//! verifier_iface_self_test.l - the verifier applies the contracts of an imported package read from its
+//! interface (docs/70 §10.3, D1181): the precondition is a goal at the call, the postcondition is assumed
+//! after it, and a `@proof_required` caller assumes it only of a proven or axiom callee (the Q-TIR-002
+//! policy point, `postconditionAssumed`).
+@test_module
+package Lyric.VerifierIfaceSelfTest
+
+import Std.Core
+import Std.Collections
+import Std.Testing
+import Lyric.Lexer
+import Lyric.Parser
+import Lyric.Resolve.{renumberNodeIds}
+import Lyric.Symbols
+import Lyric.Iface
+import Lyric.IfaceBuild
+import Lyric.TypeChecker
+import Lyric.Verifier
+import Lyric.VerifierIface.{verifierVersion, trustedProof, proofIsStale, calleeTrustOfDecl, resolveProven, ProvenCandidate, OwnFnInfo, CalleeTrust, CTTrusted, CTNothingAssumed, CTUntrusted, postconditionAssumed, crossPackageDiagnostics, mergeCallDiagnostics, callerKeyOf}
+import Lyric.Tir
+import Lyric.ModeChecker.{VerificationLevel, VLProofRequired, VLRuntimeChecked}
+
+func libSource(): String {
+  "@proof_required\npackage Lib\n\npub func sub(a: Int, b: Int): Int\n  requires: a >= b\n  ensures: result >= 0\n  ensures: result == a - b\n{\n  a - b\n}\n\npub func plain(a: Int): Int {\n  a\n}\n"
+}
+
+func builtInterface(src: in String): Iface {
+  val res = check(renumberNodeIds(parse(src).file).file)
+  val targets: List[String] = newList()
+  targets.add("dotnet")
+  match buildIface(res, newList(), targets) {
+    case Err(errs) -> {
+      assertTrue(false, "the library builds an interface: " + toString(errs.count))
+      Iface(
+        header = IfHeader(
+          formatVersion = ifaceFormatVersion,
+          pkg = "",
+          builtAgainst = newList(),
+          verification = IfRuntimeChecked,
+          consumerAnnotations = newList(),
+          targets = newList()
+        ),
+        decls = newList(),
+        reexports = newList()
+      )
+    }
+    case Ok(i) -> {
+      // As a consumer reads it: through the bytes, with an interner of its own.
+      match encodeIface(i, res.symbols.interner) {
+        case Err(e) -> {
+          assertTrue(false, e)
+          i
+        }
+        case Ok(bytes) -> match decodeIface(bytes, newDefPathInterner()) {
+          case Ok(back) -> back
+          case Err(e) -> {
+            assertTrue(false, e)
+            i
+          }
+        }
+      }
+    }
+  }
+}
+
+func withProof(i: in Iface, proof: in IfProof): Iface {
+  val ds: List[IfDecl] = newList()
+  for d in i.decls {
+    ds.add(d.copy(proof = proof))
+  }
+  Iface(header = i.header, decls = ds, reexports = i.reexports)
+}
+
+func scopeOf(i: in Iface): PackageScope {
+  val noSiblings: List[String] = newList()
+  withImportScope(packageScopeOf(noSiblings), importScopeWithInterface(emptyImportScope(), i))
+}
+
+func proveWith(i: in Iface, header: in String, body: in String): ProofSummary {
+  proveSourceInScope(header + "package U\nimport Lib\n" + body, false, scopeOf(i))
+}
+
+func caller(call: in String): String {
+  "func f(x: in Int): Int\n  requires: x >= 3\n  ensures: result >= 1\n{\n  " + call + "\n}\n"
+}
+
+test "the contract of an imported function is read from its interface" {
+  val i = builtInterface(libSource())
+  val ic = importScopeWithInterface(emptyImportScope(), i).interfaces[0]
+  assertEqualInt(ic.callees.count, 1, "only a function with a contract is applied")
+  assertEqual(ic.callees[0].name, "sub", "its name is the declaration's, without the signature key")
+  assertEqualInt(ic.callees[0].contracts.count, 3, "one requires and two ensures")
+  assertEqualInt(ic.functions.count, 2, "both functions count towards a bare name")
+}
+
+test "the policy: a caller that is not proof-required assumes every postcondition, a proof-required one only of a proven or axiom callee" {
+  assertTrue(postconditionAssumed(false, IfRuntimeChecked, IfPNone), "a runtime-checked caller assumes any callee's")
+  assertTrue(
+    postconditionAssumed(true, IfRuntimeChecked, IfPProven(verifier = verifierVersion(), goalHash = "h")),
+    "proven"
+  )
+  assertTrue(postconditionAssumed(true, IfRuntimeChecked, IfPAxiom), "axiom")
+  assertTrue(postconditionAssumed(true, IfAxiom, IfPNone), "an axiom level")
+  assertFalse(
+    postconditionAssumed(true, IfRuntimeChecked, IfPNone),
+    "a runtime-checked callee is not assumed (Q-TIR-002)"
+  )
+  assertFalse(postconditionAssumed(true, IfProofRequired, IfPNone), "an unproven proof-required callee is not assumed")
+}
+
+test "the precondition of an imported function is a goal at the call" {
+  val i = builtInterface(libSource())
+  val ok = proveWith(i, "@proof_required\n", "func g(x: in Int): Int\n  requires: x >= 7\n{\n  Lib.sub(x, 2)\n}\n")
+  assertTrue(summaryTotalCount(ok) > 0, "goals are generated")
+  assertTrue(not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveWith(i, "@proof_required\n", "func g(): Int {\n  Lib.sub(1, 5)\n}\n")
+  assertTrue(summaryHasCounterexample(bad), "the precondition fails at the call")
+}
+
+test "a proof-required caller assumes the postcondition of a proven callee only" {
+  val unproven = builtInterface(libSource())
+  val withheld = proveWith(unproven, "@proof_required\n", caller("Lib.sub(x, 2)"))
+  assertTrue(
+    summaryHasFailure(withheld),
+    "an unproven callee's ensures is not assumed, so the caller's ensures is not proved"
+  )
+  val proven = withProof(unproven, IfPProven(verifier = verifierVersion(), goalHash = "00"))
+  val assumed = proveWith(proven, "@proof_required\n", caller("Lib.sub(x, 2)"))
+  assertTrue(
+    not summaryHasErrorDiag(assumed) and not summaryHasFailure(assumed),
+    "a proven callee's ensures is assumed"
+  )
+  val axiom = withProof(unproven, IfPAxiom)
+  val trusted = proveWith(axiom, "@proof_required\n", caller("Lib.sub(x, 2)"))
+  assertTrue(not summaryHasErrorDiag(trusted) and not summaryHasFailure(trusted), "an axiom's ensures is assumed")
+}
+
+test "the precondition is a goal whatever the callee's status" {
+  val unproven = builtInterface(libSource())
+  val s = proveWith(unproven, "@proof_required\n", "func g(): Int {\n  Lib.sub(1, 5)\n}\n")
+  assertTrue(summaryHasCounterexample(s), "an unproven callee's requires is still checked")
+}
+
+test "a package read from its interface is not resolved for bare patterns" {
+  val i = builtInterface(libSource())
+  val sc = importScopeWithInterface(emptyImportScope(), i)
+  assertEqualInt(sc.packages.count, 0, "no package is claimed resolved")
+  assertEqualInt(sc.interfaces.count, 1, "the interface is recorded")
+  val again = importScopeWithInterface(sc, i)
+  assertEqualInt(again.interfaces.count, 1, "a package is added once")
+}
+
+test "an interface whose contract is incomplete applies nothing" {
+  val i = builtInterface(libSource())
+  val ds: List[IfDecl] = newList()
+  for d in i.decls {
+    match d.contracts {
+      case Some(c) -> ds.add(d.copy(contracts = Some(value = c.copy(complete = false))))
+      case None -> ds.add(d)
+    }
+  }
+  val broken = Iface(header = i.header, decls = ds, reexports = i.reexports)
+  assertEqualInt(
+    importScopeWithInterface(emptyImportScope(), broken).interfaces[0].callees.count,
+    0,
+    "an unknown precondition is never absent"
+  )
+}
+
+func rtLibSource(): String {
+  "package Lib\n\npub func sub(a: Int, b: Int): Int\n  requires: a >= b\n  ensures: result >= 0\n{\n  a - b\n}\n\n@pure\npub func twice(a: Int): Int {\n  a + a\n}\n\n@axiom\npub func trusted(a: Int): Int\n  ensures: result == a\n"
+}
+
+func summaryHasErrorCode(s: in ProofSummary, code: in String): Bool {
+  for d in s.diagnostics.toArray() {
+    if d.code == code {
+      return true
+    }
+  }
+  false
+}
+
+func v0002Count(s: in ProofSummary): Int {
+  var n = 0
+  for d in s.diagnostics.toArray() {
+    if d.code == "V0002" {
+      n = n + 1
+    }
+  }
+  n
+}
+
+func proveCaller(i: in Iface, imp: in String, body: in String): ProofSummary {
+  proveSourceInScope("@proof_required\npackage U\n" + imp + "\n" + body, false, scopeOf(i))
+}
+
+test "a proof-required caller may not call a runtime-checked function of an imported package (V0002)" {
+  val i = builtInterface(rtLibSource())
+  val s = proveCaller(i, "import Lib", "func f(x: in Int): Int {\n  Lib.sub(x, 1)\n}\n")
+  assertEqualInt(v0002Count(s), 1, "the call is refused")
+  assertTrue(summaryHasErrorCode(s, "V0002"), "as V0002")
+}
+
+test "the rule is per function: an axiom and a pure function of the same runtime-checked package are callable" {
+  val i = builtInterface(rtLibSource())
+  val ax = proveCaller(i, "import Lib", "func f(x: in Int): Int\n  ensures: result == x\n{\n  Lib.trusted(x)\n}\n")
+  assertEqualInt(v0002Count(ax), 0, "an axiom function is admitted")
+  val pure = proveCaller(i, "import Lib", "func f(x: in Int): Int {\n  Lib.twice(x)\n}\n")
+  assertEqualInt(v0002Count(pure), 0, "a pure function is admitted")
+  assertFalse(summaryHasErrorCode(ax, "V0001"), "the import offers something callable")
+}
+
+test "an alias and a selector name the same callee" {
+  val i = builtInterface(rtLibSource())
+  val aliased = proveCaller(i, "import Lib as L", "func f(x: in Int): Int {\n  L.sub(x, 1)\n}\n")
+  assertEqualInt(v0002Count(aliased), 1, "through an alias")
+  val bare = proveCaller(i, "import Lib.{sub}", "func f(x: in Int): Int {\n  sub(x, 1)\n}\n")
+  assertEqualInt(v0002Count(bare), 1, "through a selector")
+  val renamed = proveCaller(i, "import Lib.{sub as minus}", "func f(x: in Int): Int {\n  minus(x, 1)\n}\n")
+  assertEqualInt(v0002Count(renamed), 1, "through a renamed selector")
+}
+
+test "V0001: a proof-required package imports nothing that offers it a callable function" {
+  val onlyRuntime = builtInterface("package Lib\n\npub func a(x: Int): Int {\n  x\n}\n")
+  val s = proveCaller(onlyRuntime, "import Lib", "func f(x: in Int): Int {\n  x\n}\n")
+  assertTrue(summaryHasErrorCode(s, "V0001"), "no callable function")
+  val offers = builtInterface(rtLibSource())
+  assertFalse(
+    summaryHasErrorCode(proveCaller(offers, "import Lib", "func f(x: in Int): Int {\n  x\n}\n"), "V0001"),
+    "an axiom function is offered"
+  )
+}
+
+// ── Calls through the typed IR (D1185, D1178) ────────────────────────────────
+func emptyBytes(): slice[Byte] {
+  val none: List[Byte] = newList()
+  none.toArray()
+}
+
+func builtBytes(src: in String): slice[Byte] {
+  val res = check(renumberNodeIds(parse(src).file).file)
+  val targets: List[String] = newList()
+  targets.add("dotnet")
+  match buildIface(res, newList(), targets) {
+    case Err(_) -> {
+      assertTrue(false, "the library builds an interface")
+      emptyBytes()
+    }
+    case Ok(i) -> match encodeIface(i, res.symbols.interner) {
+      case Ok(bytes) -> bytes
+      case Err(e) -> {
+        assertTrue(false, e)
+        emptyBytes()
+      }
+    }
+  }
+}
+
+func ifaceMap(bytes: in slice[Byte]): Map[String, slice[Byte]] {
+  val m: Map[String, slice[Byte]] = newMap()
+  m.add("Lib", bytes)
+  m
+}
+
+func keyWithPrefix(bytes: in slice[Byte], prefix: in String): String {
+  match decodeIface(bytes, newDefPathInterner()) {
+    case Ok(i) -> {
+      for d in i.decls {
+        val k = defPathKey(d.path)
+        if k.startsWith(prefix) {
+          return k
+        }
+      }
+      ""
+    }
+    case Err(_) -> ""
+  }
+}
+
+func atPos(file: in Int, line: in Int, col: in Int): Span {
+  val p = Position(offset = line * 100 + col, line = line, column = col, fileId = file)
+  Span(startPos = p, endPos = p)
+}
+
+/// A function `U::<name>` whose body is the expression `body`, at `at`.
+func fnWithBody(it: in DefPathInterner, name: in String, body: in TExpr, at: in Span): TFnDecl {
+  TFnDecl(
+    sym = internDefPathKey(it, "U::" + name),
+    typeParams = newList(),
+    params = newList(),
+    ret = tyUnit(),
+    isAsync = false,
+    preconds = newList(),
+    postconds = newList(),
+    body = Some(value = body),
+    span = at
+  )
+}
+
+/// A caller function `U::<name>` whose body is one call of `callee`.
+func callerOf(it: in DefPathInterner, name: in String, callee: Callee, at: in Span): TFnDecl {
+  fnWithBody(
+    it,
+    name,
+    TExpr(id = NodeId(id = 1), ty = tyUnit(), span = at, kind = XCall(callee = callee, args = newList())),
+    at
+  )
+}
+
+func countCode(ds: in List[Diagnostic], code: in String): Int {
+  var n = 0
+  for d in ds {
+    if d.code == code {
+      n = n + 1
+    }
+  }
+  n
+}
+
+func levelsOf(keys: in List[String]): Map[String, VerificationLevel] {
+  val m: Map[String, VerificationLevel] = newMap()
+  for k in keys {
+    m.add(k, VLProofRequired)
+  }
+  m
+}
+
+test "a call through an interface method of a runtime-checked package is refused (V0002)" {
+  val bytes = builtBytes("package Lib\n\npub interface Shape {\n  func area(self: in Self): Int\n}\n")
+  val method = keyWithPrefix(bytes, "Lib::Shape::area(")
+  assertTrue(method != "", "the interface method is declared")
+  val it = newDefPathInterner()
+  val iface = internDefPathKey(it, "Lib::Shape")
+  val callee = Interface(
+    iface = iface,
+    ifaceArgs = newList(),
+    method = internDefPathKey(it, method),
+    typeArgs = newList()
+  )
+  val funcs: List[TFnDecl] = newList()
+  funcs.add(callerOf(it, "f(Int)", callee, atPos(0, 4, 3)))
+  val diags = crossPackageDiagnostics(funcs, "U", it, ifaceMap(bytes), levelsOf(newList()), VLProofRequired)
+  assertEqualInt(countCode(diags, "V0002"), 1, "the dispatch is refused")
+  assertTrue(diags[0].message.contains("area"), "it names the method")
+}
+
+test "an interface that cannot be read is W0043 and its callee is not checked" {
+  val bytes = builtBytes("package Lib\n\npub func sub(a: Int, b: Int): Int {\n  a - b\n}\n")
+  val key = keyWithPrefix(bytes, "Lib::sub(")
+  val it = newDefPathInterner()
+  val funcs: List[TFnDecl] = newList()
+  funcs.add(callerOf(it, "f(Int)", Direct(sym = internDefPathKey(it, key), typeArgs = newList()), atPos(0, 4, 3)))
+  val broken = ifaceMap(bytes.slice(0, 3))
+  val diags = crossPackageDiagnostics(funcs, "U", it, broken, levelsOf(newList()), VLProofRequired)
+  assertEqualInt(countCode(diags, "W0043"), 1, "the unreadable interface is a warning")
+  assertEqualInt(countCode(diags, "V0002"), 0, "and nothing is judged against it")
+}
+
+test "the caller's level is its own: two overloads of one name are keyed apart (D1178)" {
+  val bytes = builtBytes("package Lib\n\npub func sub(a: Int, b: Int): Int {\n  a - b\n}\n")
+  val key = keyWithPrefix(bytes, "Lib::sub(")
+  val it = newDefPathInterner()
+  val callee = Direct(sym = internDefPathKey(it, key), typeArgs = newList())
+  val funcs: List[TFnDecl] = newList()
+  funcs.add(callerOf(it, "f(Int)", callee, atPos(0, 4, 3)))
+  funcs.add(callerOf(it, "f(String)", callee, atPos(0, 9, 3)))
+  val only: List[String] = newList()
+  only.add("U::f(Int)")
+  val diags = crossPackageDiagnostics(funcs, "U", it, ifaceMap(bytes), levelsOf(only), VLRuntimeChecked)
+  assertEqualInt(countCode(diags, "V0002"), 1, "only the proof-required overload is judged")
+  assertEqualInt(diags[0].span.startPos.line, 4, "the one at line 4")
+}
+
+test "callerKeyOf names a function and a method of a type as the resolver does" {
+  val pr = parse("package U\n\nfunc f(x: in Int): Int {\n  x\n}\n\nfunc f(x: in String): String {\n  x\n}\n")
+  var keys: List[String] = newList()
+  for it in pr.file.items {
+    match it.kind {
+      case IFunc(fn) -> keys.add(callerKeyOf("U", fn))
+      case _ -> ()
+    }
+  }
+  assertEqualInt(keys.count, 2, "two functions")
+  assertTrue(keys[0] != keys[1], "the overloads have their own keys")
+  assertTrue(keys[0].startsWith("U::f("), "a package function")
+}
+
+test "a typed-IR refusal at the position of a mode-check refusal is dropped only in the same file (D1178)" {
+  val modeDiags: List[Diagnostic] = newList()
+  modeDiags.add(errorDiagnostic("V0002", "name-based", atPos(0, 4, 3)))
+  val tirDiags: List[Diagnostic] = newList()
+  tirDiags.add(errorDiagnostic("V0002", "same file", atPos(0, 4, 3)))
+  tirDiags.add(errorDiagnostic("V0002", "other file, same line and column", atPos(1, 4, 3)))
+  tirDiags.add(errorDiagnostic("V0002", "elsewhere", atPos(0, 9, 3)))
+  val merged = mergeCallDiagnostics(modeDiags, tirDiags)
+  assertEqualInt(merged.count, 3, "the duplicate in the same file is dropped")
+  assertEqual(merged[0].message, "name-based", "the mode check's first")
+  assertEqual(merged[1].message, "other file, same line and column", "a position in another file is a different call")
+  assertEqual(merged[2].message, "elsewhere", "and another position")
+}
+
+/// A function `U::<name>` whose body reads the declaration at `key` as a value.
+func globalOf(it: in DefPathInterner, name: in String, key: in String, at: in Span): TFnDecl {
+  fnWithBody(
+    it,
+    name,
+    TExpr(
+      id = NodeId(id = 1),
+      ty = tyUnit(),
+      span = at,
+      kind = XGlobal(sym = internDefPathKey(it, key), typeArgs = newList())
+    ),
+    at
+  )
+}
+
+test "a function of a runtime-checked package used as a value is refused like a call of it (D1179)" {
+  val bytes = builtBytes("package Lib\n\npub func sub(a: Int, b: Int): Int {\n  a - b\n}\n\npub val limit: Int = 3\n")
+  val fnKey = keyWithPrefix(bytes, "Lib::sub(")
+  val valKey = keyWithPrefix(bytes, "Lib::limit")
+  assertTrue(fnKey != "" and valKey != "", "both are declared")
+  val it = newDefPathInterner()
+  val funcs: List[TFnDecl] = newList()
+  funcs.add(globalOf(it, "f(Int)", fnKey, atPos(0, 4, 3)))
+  val diags = crossPackageDiagnostics(funcs, "U", it, ifaceMap(bytes), levelsOf(newList()), VLProofRequired)
+  assertEqualInt(countCode(diags, "V0002"), 1, "the value is refused")
+  assertTrue(diags[0].message.contains("through a function value"), "and says why")
+  val values: List[TFnDecl] = newList()
+  values.add(globalOf(it, "g(Int)", valKey, atPos(0, 6, 3)))
+  assertEqualInt(
+    crossPackageDiagnostics(values, "U", it, ifaceMap(bytes), levelsOf(newList()), VLProofRequired).count,
+    0,
+    "a val of the package is not a function"
+  )
+}
+
+test "an axiom or pure function of another package may be used as a value (D1179)" {
+  val bytes = builtBytes(
+    "package Lib\n\n@axiom\npub func trusted(a: Int): Int {\n  a\n}\n\n@pure\npub func twice(a: Int): Int {\n  a + a\n}\n"
+  )
+  val it = newDefPathInterner()
+  val funcs: List[TFnDecl] = newList()
+  funcs.add(globalOf(it, "f(Int)", keyWithPrefix(bytes, "Lib::trusted("), atPos(0, 4, 3)))
+  funcs.add(globalOf(it, "g(Int)", keyWithPrefix(bytes, "Lib::twice("), atPos(0, 8, 3)))
+  val diags = crossPackageDiagnostics(funcs, "U", it, ifaceMap(bytes), levelsOf(newList()), VLProofRequired)
+  assertEqualInt(countCode(diags, "V0002"), 0, "both are callable from a proof-required function")
+}
+
+test "callerKeyOf names a dotted function as a method of its type (D1178)" {
+  val pr = parse("package U\n\nrecord Box {\n  n: Int\n}\n\nfunc Box.get(self: in Box): Int {\n  self.n\n}\n")
+  var key = ""
+  for it in pr.file.items {
+    match it.kind {
+      case IFunc(fn) -> {
+        key = callerKeyOf("U", fn)
+      }
+      case _ -> ()
+    }
+  }
+  assertTrue(key.startsWith("U::Box::get("), "a method of Box, not a function named Box.get: " + key)
+}
+
+test "a Proven recorded at another verifier version is not a proof (D1188)" {
+  val other = IfPProven(verifier = "lyric-verifier/0", goalHash = "h")
+  assertTrue(proofIsStale(other), "stale")
+  assertFalse(proofIsStale(IfPProven(verifier = verifierVersion(), goalHash = "h")), "current")
+  assertFalse(
+    postconditionAssumed(true, IfProofRequired, other),
+    "a stale Proven assumes nothing for a proof-required caller"
+  )
+  assertTrue(
+    postconditionAssumed(false, IfProofRequired, other),
+    "a caller that is not proof-required still assumes it"
+  )
+  match trustedProof(other) {
+    case IfPNone -> ()
+    case _ -> assertTrue(false, "read as not proven")
+  }
+}
+
+func cand(key: in String, hash: in String, calls: in List[String]): ProvenCandidate {
+  ProvenCandidate(key = key, goalHash = hash, calls = calls)
+}
+
+func noImports(k: in String): Option[CalleeTrust] {
+  None
+}
+
+func ownInfo(): Map[String, OwnFnInfo] {
+  val m: Map[String, OwnFnInfo] = newMap()
+  m.add("a", OwnFnInfo(assumesPost = true, isAxiom = false))
+  m.add("b", OwnFnInfo(assumesPost = true, isAxiom = false))
+  m.add("c", OwnFnInfo(assumesPost = false, isAxiom = false))
+  m.add("ax", OwnFnInfo(assumesPost = true, isAxiom = true))
+  m
+}
+
+func proofHash(m: in Map[String, IfProof], k: in String): String {
+  match mapGet(m, k) {
+    case Some(IfPProven(_, h)) -> h
+    case _ -> ""
+  }
+}
+
+test "a function is Proven when its goals discharge and each callee it assumes is Proven or an axiom (D1187)" {
+  val cs: List[ProvenCandidate] = newList()
+  cs.add(cand("a", "ha", ["b", "ax", "c"]))
+  cs.add(cand("b", "hb", newList()))
+  val r = resolveProven(cs, ownInfo(), noImports)
+  assertTrue(proofHash(r, "a") != "", "a is proven")
+  assertTrue(proofHash(r, "b") != "", "b is proven")
+}
+
+test "a caller of a callee that is not proven is not proven, transitively (D1187)" {
+  val cs: List[ProvenCandidate] = newList()
+  cs.add(cand("a", "ha", ["b"]))
+  cs.add(cand("c", "hc", ["a"]))
+  val r = resolveProven(cs, ownInfo(), noImports)
+  assertEqual(proofHash(r, "a"), "", "b is not a candidate, so a is not proven")
+  assertEqual(
+    proofHash(r, "c"),
+    "",
+    "c calls a, which is dropped; c assumes nothing of a only if a has no postcondition"
+  )
+}
+
+test "a callee with no postcondition needs no proof, and recursion is allowed (D1187)" {
+  val cs: List[ProvenCandidate] = newList()
+  cs.add(cand("a", "ha", ["a", "c"]))
+  val r = resolveProven(cs, ownInfo(), noImports)
+  assertTrue(proofHash(r, "a") != "", "a calls itself and a callee that assumes nothing")
+}
+
+test "the goal hash covers the callees' goals, so a changed callee invalidates its caller (D1187)" {
+  val one: List[ProvenCandidate] = newList()
+  one.add(cand("a", "ha", ["b"]))
+  one.add(cand("b", "hb", newList()))
+  val two: List[ProvenCandidate] = newList()
+  two.add(cand("a", "ha", ["b"]))
+  two.add(cand("b", "hb2", newList()))
+  val r1 = resolveProven(one, ownInfo(), noImports)
+  val r2 = resolveProven(two, ownInfo(), noImports)
+  assertTrue(proofHash(r1, "a") != proofHash(r2, "a"), "a's hash moves with b's goals")
+  assertTrue(proofHash(r1, "a") != proofHash(r1, "b"), "different functions, different hashes")
+}
+
+func importedTrust(k: in String): Option[CalleeTrust] {
+  if k == "Lib::f" {
+    Some(value = CTTrusted(hash = "lf"))
+  } else if k == "Lib::g" {
+    Some(value = CTUntrusted)
+  } else {
+    Some(value = CTNothingAssumed)
+  }
+}
+
+func importedTrustChanged(k: in String): Option[CalleeTrust] {
+  if k == "Lib::f" {
+    Some(value = CTTrusted(hash = "lf2"))
+  } else {
+    importedTrust(k)
+  }
+}
+
+test "an imported callee must be Proven or an axiom, and its hash is part of the caller's (D1187, D1188)" {
+  val trusted: List[ProvenCandidate] = newList()
+  trusted.add(cand("a", "ha", ["Lib::f"]))
+  val untrusted: List[ProvenCandidate] = newList()
+  untrusted.add(cand("a", "ha", ["Lib::g"]))
+  val nothing: List[ProvenCandidate] = newList()
+  nothing.add(cand("a", "ha", ["Lib::h"]))
+  assertTrue(proofHash(resolveProven(trusted, ownInfo(), importedTrust), "a") != "", "a Proven callee")
+  assertEqual(proofHash(resolveProven(untrusted, ownInfo(), importedTrust), "a"), "", "an unproven callee")
+  assertTrue(proofHash(resolveProven(nothing, ownInfo(), importedTrust), "a") != "", "a callee that assumes nothing")
+  assertTrue(
+    proofHash(resolveProven(trusted, ownInfo(), importedTrust), "a") !=
+      proofHash(resolveProven(trusted, ownInfo(), importedTrustChanged), "a"),
+    "the imported callee's hash changed"
+  )
+}
+
+test "a direct call of a function of another package is reported once, not also as a value (D1179)" {
+  val bytes = builtBytes("package Lib\n\npub func sub(a: Int, b: Int): Int {\n  a - b\n}\n")
+  val fnKey = keyWithPrefix(bytes, "Lib::sub(")
+  assertTrue(fnKey != "", "the function is declared")
+  val it = newDefPathInterner()
+  val funcs: List[TFnDecl] = newList()
+  funcs.add(callerOf(it, "f(Int)", Direct(sym = internDefPathKey(it, fnKey), typeArgs = newList()), atPos(0, 4, 3)))
+  val diags = crossPackageDiagnostics(funcs, "U", it, ifaceMap(bytes), levelsOf(newList()), VLProofRequired)
+  assertEqualInt(countCode(diags, "V0002"), 1, "one refusal for one call")
+  assertFalse(diags[0].message.contains("through a function value"), "and it is the call's, not a value's")
+}

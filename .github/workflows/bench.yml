@@ -78,13 +78,17 @@ jobs:
       # self-hosted compiler became the sole toolchain. Download the stage-0
       # seed and build stage 1 from source, then build the AOT entry-point
       # project — the resulting `lyric` binary is what `lyric bench` runs through.
+      - uses: ./.github/actions/stage0-cache
+
       - name: Bootstrap stage 1 (download stage-0 release → self-hosted packages)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/bootstrap.sh --stage 1
 
       - name: Build AOT entry-point
-        run: dotnet build bootstrap/src/Lyric.Cli.Aot --configuration $BUILD_CONFIG
+        # From bootstrap/, where global.json pins the SDK (dotnet reads it from the working directory).
+        working-directory: bootstrap
+        run: dotnet build src/Lyric.Cli.Aot --configuration $BUILD_CONFIG
 
       - name: Stage stdlib bundle beside the binary
         # `lyric bench` synthesizes and compiles the @bench_module source, so

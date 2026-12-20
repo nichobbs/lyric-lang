@@ -70,11 +70,13 @@ func substOwnerTy(t: in Ty, owner: in SymbolId, args: in List[Ty]): Ty {
     case TSlice(e) -> TSlice(element = substOwnerTy(e, owner, args))
     case TNamed(sym, xs) -> TNamed(sym = sym, args = substOwnerTys(xs, owner, args))
     case TParam(o, i) -> if symbolIdEq(o, owner) and i >= 0 and i < args.count { args[i] } else { t }
-    case TRefined(u, lo, hi, inc) -> TRefined(
+    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
       underlying = substOwnerTy(u, owner, args),
       lo = lo,
       hi = hi,
-      hiInclusive = inc
+      hiInclusive = inc,
+      loF = lf,
+      hiF = hf
     )
     case TLen(_) -> t
     case TNever -> t

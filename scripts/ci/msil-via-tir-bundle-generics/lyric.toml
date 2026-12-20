@@ -1,0 +1,12 @@
+[package]
+name = "BundleGenerics"
+version = "0.1.0"
+
+[project]
+name = "BundleGenerics"
+output = "single"
+output_assembly = "BundleGenerics.dll"
+
+[project.packages]
+"Bg.Lib" = "lib/lib.l"
+"Bg.App" = "app/app.l"

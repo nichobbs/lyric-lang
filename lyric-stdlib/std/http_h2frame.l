@@ -750,15 +750,23 @@ func finishPushPromiseFrame(h: in H2FrameHeader, body: in slice[Byte]): Result[H
     )
   } else {
     val promised = read31(body, 0)
-    val fragment = body.slice(4, body.length)
-    Ok(
-      value = PushPromiseFrame(
-        streamId = h.streamId,
-        promisedStreamId = promised,
-        headerBlockFragment = fragment,
-        endHeaders = flagEndHeaders(h.flags)
+    if promised == 0 {
+      // §6.6: the promised stream id must be a valid stream id for the
+      // sender to initiate, and stream 0 is the connection, never a stream
+      // (§5.1.1), so it is a connection PROTOCOL_ERROR like the other
+      // stream-0 frames.
+      Err(error = mkConnErr(H2ProtocolError, "PUSH_PROMISE with promised stream id 0 (RFC 9113 section 6.6)"))
+    } else {
+      val fragment = body.slice(4, body.length)
+      Ok(
+        value = PushPromiseFrame(
+          streamId = h.streamId,
+          promisedStreamId = promised,
+          headerBlockFragment = fragment,
+          endHeaders = flagEndHeaders(h.flags)
+        )
       )
-    )
+    }
   }
 }
 

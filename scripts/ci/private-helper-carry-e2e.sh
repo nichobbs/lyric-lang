@@ -11,7 +11,7 @@
 #   - self-contained private non-generic helpers (D273).
 # A private non-generic helper that reads module-level state is not copied (a
 # copy would hold its own instance of the state) and stays T0123, which the
-# negative leg pins.
+# negative leg pins (on the JVM; dotnet calls it through its host class, D1208).
 #
 # Usage: BUILD_CONFIG=Release scripts/ci/private-helper-carry-e2e.sh
 # ---------------------------------------------------------------------------
@@ -125,6 +125,127 @@ for target in dotnet jvm; do
   "$lyric_bin" test --target "$target" --manifest "$work/ok/app/lyric.toml"
 done
 
+# --- positive: a carried generic keeps the invariant checks of its boundary (D1238) and reaches a private helper (D1208) ---
+mkdir -p "$work/inv"
+write_lib "$work/inv/lib"
+cat > "$work/inv/lib/src/lib.l" <<'EOF2'
+package CarryLib
+
+pub record Wallet {
+  balance: Int
+  invariant: balance >= 0
+}
+
+pub func newWallet(b: in Int): Wallet {
+  Wallet(balance = b)
+}
+
+pub func balanceOf(w: in Wallet): Int {
+  w.balance
+}
+
+func take(w: in Wallet, n: in Int): Wallet {
+  w.copy(balance = w.balance - n)
+}
+
+pub func spend[T](w: in Wallet, n: in Int, tag: in T): Wallet {
+  take(w, n)
+}
+EOF2
+write_app "$work/inv/app"
+cat > "$work/inv/app/src/app.l" <<'EOF2'
+package CarryApp
+
+import CarryLib
+
+pub func run(): Int {
+  CarryLib.balanceOf(CarryLib.spend(CarryLib.newWallet(10), 4, "x"))
+}
+EOF2
+cat > "$work/inv/app/tests/app_tests.l" <<'EOF2'
+@test_module
+package CarryApp.Tests
+
+import Std.Testing
+import CarryApp
+import CarryLib
+
+test "a carried generic returns a wallet within its invariant" {
+  assertEqualInt(CarryApp.run(), 6, "10 - 4")
+}
+
+test "a carried generic checks the invariant of its result" {
+  val w = CarryLib.newWallet(10)
+  assertPanicsWith("overdraft", "invariant", { -> val _ = CarryLib.spend(w, 99, "x"); () })
+}
+EOF2
+"$lyric_bin" build --manifest "$work/inv/lib/lyric.toml"
+for target in dotnet jvm; do
+  echo "=== --target $target (invariant boundary)"
+  "$lyric_bin" test --target "$target" --manifest "$work/inv/app/lyric.toml"
+done
+
+# --- positive: a carried generic over a generic invariant type keeps the boundary checks (D1239) ---
+mkdir -p "$work/ginv"
+write_lib "$work/ginv/lib"
+cat > "$work/ginv/lib/src/lib.l" <<'EOF2'
+package CarryLib
+
+pub record Tank[T] {
+  label: T
+  level: Int
+  invariant: level >= 0
+}
+
+pub func newTank[T](label: in T, level: in Int): Tank[T] {
+  Tank(label = label, level = level)
+}
+
+pub func levelOf[T](t: in Tank[T]): Int {
+  t.level
+}
+
+func drain[T](t: in Tank[T], n: in Int): Tank[T] {
+  t.copy(level = t.level - n)
+}
+
+pub func consume[T](t: in Tank[T], n: in Int): Tank[T] {
+  drain(t, n)
+}
+EOF2
+write_app "$work/ginv/app"
+cat > "$work/ginv/app/src/app.l" <<'EOF2'
+package CarryApp
+
+import CarryLib
+
+pub func run(): Int {
+  CarryLib.levelOf(CarryLib.consume(CarryLib.newTank("t", 10), 4))
+}
+EOF2
+cat > "$work/ginv/app/tests/app_tests.l" <<'EOF2'
+@test_module
+package CarryApp.Tests
+
+import Std.Testing
+import CarryApp
+import CarryLib
+
+test "a carried generic over a generic invariant type returns a tank within its invariant" {
+  assertEqualInt(CarryApp.run(), 6, "10 - 4")
+}
+
+test "a carried generic over a generic invariant type checks the invariant of its result" {
+  val t = CarryLib.newTank("t", 10)
+  assertPanicsWith("overdrawn", "invariant", { -> val _ = CarryLib.consume(t, 99); () })
+}
+EOF2
+"$lyric_bin" build --manifest "$work/ginv/lib/lyric.toml"
+for target in dotnet jvm; do
+  echo "=== --target $target (generic invariant boundary)"
+  "$lyric_bin" test --target "$target" --manifest "$work/ginv/app/lyric.toml"
+done
+
 # --- negative: a helper that reads module state is not copied ---
 mkdir -p "$work/state"
 write_lib "$work/state/lib"
@@ -153,24 +274,24 @@ package CarryApp.Tests
 import Std.Testing
 import CarryApp
 
-test "unreachable" {
-  assertEqualInt(CarryApp.run(), 42, "unreachable")
+test "a helper that reads module state" {
+  assertEqualInt(CarryApp.run(), 42, "state")
 }
 EOF
 "$lyric_bin" build --manifest "$work/state/lib/lyric.toml"
-for target in dotnet jvm; do
-  echo "=== --target $target (negative)"
-  if out="$("$lyric_bin" test --target "$target" --manifest "$work/state/app/lyric.toml" 2>&1)"; then
-    echo "::error::a helper that reads module state was copied on --target $target"
-    exit 1
-  fi
-  case "$out" in
-    *T0123*readsState*) ;;
-    *)
-      echo "::error::expected T0123 naming 'readsState' on --target $target, got:"
-      echo "$out"
-      exit 1
-      ;;
-  esac
-done
+# dotnet emits every private function public in its host class (D1205), so the carried body calls `readsState` there and shares its
+# module state (D1208): the build succeeds and the test passes.  The JVM does too since its typed IR body of the carried instance is taken before the AST copy, which
+# is where T0123 was raised (D1395).
+echo "=== --target dotnet (state helper called through its host class)"
+"$lyric_bin" test --target dotnet --manifest "$work/state/app/lyric.toml" 2>&1 | tee "$work/state.out" || true
+if ! grep -q "^# fail  0" "$work/state.out" || ! grep -q "^# pass  1" "$work/state.out"; then
+  echo "::error::a helper that reads module state was not called through its host class on --target dotnet"
+  exit 1
+fi
+echo "=== --target jvm (state helper called through its host class)"
+"$lyric_bin" test --target jvm --manifest "$work/state/app/lyric.toml" 2>&1 | tee "$work/state.jvm.out" || true
+if ! grep -q "^# fail  0" "$work/state.jvm.out" || ! grep -q "^# pass  1" "$work/state.jvm.out"; then
+  echo "::error::a helper that reads module state was not called through its host class on --target jvm"
+  exit 1
+fi
 echo "private helpers of a pub generic cross the package boundary on both targets"

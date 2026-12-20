@@ -1,0 +1,3 @@
+# JVM: `scope`, `spawn` and `await` of a handle lower from TIR (D995)
+
+A function with a `scope` block, a `spawn` or an `await` of a task handle no longer stays on the AST path under `--via-tir`. A `scope` opens a virtual-thread executor and closes it through the D994 finalizer stack on every way out; `spawn e` submits a `Callable` closure that captures the locals `e` reads by value; `await` calls the package's `__lyric_await` and unerases the result; `Task[T]` is an `Object`. `scripts/ci/jvm-via-tir/spawns.l` (11 of 11 lowered, same output as the AST path) covers joins by `return` and by fall-off, `String` and `Unit` tasks and a task failure. A spawn that captures an `out`, `inout` or by-reference local still falls back.

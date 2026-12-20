@@ -393,6 +393,16 @@ test "ULong-backed range subtype: construction and bounds (#6756)" {
   assertEqualLong(BigId.from(42u64).toLong(), 42i64, "from(42).toLong() round-trips")
 }
 
+type HighHalf = ULong range 9223372036854775808u64 ..= 18446744073709551615u64
+
+// D1279: `toLong()` called on the range subtype is the 64-bit reinterpretation; on its explicit `.value`, a plain `ULong`, it is the checked
+// conversion and panics above Long.MaxValue. Both on every target, as on the AST path.
+test "toLong on a ULong range subtype keeps the bit pattern, on its .value it panics above Long.MaxValue (D1279)" {
+  val h = HighHalf.from(18446744073709551615u64)
+  assertEqualLong(h.toLong(), -1i64, "the subtype's toLong keeps the 64-bit pattern")
+  assertPanics("h.value.toLong() does not fit in a Long", { -> val _ = h.value.toLong() })
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // #6913 — a BARE (not range-/distinct-type-wrapped) `UInt`/`ULong` scalar's
 // comparison (`<`/`>`/`<=`/`>=`), division/remainder (`/`/`%`), and

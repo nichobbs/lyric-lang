@@ -1,0 +1,3 @@
+# MSIL: an opt-in switch skips the AST monomorphiser for strict packages (docs/70 phase 4c part 19, D1382)
+
+`LYRIC_MSIL_SKIP_AST_MONO=1` (default off) makes `pipeCheckAndMono` skip the AST monomorphiser for strict packages (`pipeSkipsAstMono`); the AST lowering of the bodies the typed IR replaces is made harmless (diagnostics dropped, lifted lambdas stubbed, no panic on a missing copy). 35 of 38 `lyric-*` manifests build strict with it (15 before this change); the remaining three are named in D1382. Next: lower the remaining AST-only members from the typed IR, then make the switch the default (tightening the `M0003|M0010` corpus expectation).

@@ -36,10 +36,13 @@ pub ref record BuildCtx {
   /// The built default of each parameter that declares one, by the function's DefPath key and then the
   /// parameter's name (`Lyric.Tir.Build.buildPackageDefaults`).
   var defaults: Map[String, Map[String, IfDefault]]
+  /// The names of the types the package declares `pub` (and its extern types): an `impl` of one of them
+  /// is recorded (the contract metadata's rule, docs/70 §9.2).
+  var pubTypes: List[String]
 }
 
 pub func newBuildCtx(tbl: in SymbolTable, pkg: in String): BuildCtx {
-  BuildCtx(tbl = tbl, pkg = pkg, errs = newList(), owners = newMap(), defaults = newMap())
+  BuildCtx(tbl = tbl, pkg = pkg, errs = newList(), owners = newMap(), defaults = newMap(), pubTypes = newList())
 }
 
 pub func buildFail(bc: in BuildCtx, msg: in String) {
@@ -130,12 +133,23 @@ pub func tyOf(bc: in BuildCtx, frames: in List[ConvFrame], selfTy: in Option[Ty]
     }
     case TySlice(element) -> TSlice(element = tyOf(bc, frames, selfTy, element, what))
     case TyUser(id, name, args) -> userTy(bc, frames, selfTy, id, name, args, what)
-    case TyRefined(underlying, lo, hi, hiInclusive, _) -> TRefined(
-      underlying = tyOf(bc, frames, selfTy, underlying, what),
-      lo = lo,
-      hi = hi,
-      hiInclusive = hiInclusive
-    )
+    case TyRefined(underlying, lo, hi, hiInclusive, src) -> {
+      val base = tyOf(bc, frames, selfTy, underlying, what)
+      val isFloat = match base { case TPrim(TPDouble) -> true; case TPrim(TPFloat) -> true; case _ -> false }
+      val isSingle = match base { case TPrim(TPFloat) -> true; case _ -> false }
+      if isFloat {
+        TRefined(
+          underlying = base,
+          lo = None,
+          hi = None,
+          hiInclusive = hiInclusive,
+          loF = refinedLoDouble(src, isSingle),
+          hiF = refinedHiDouble(src, isSingle)
+        )
+      } else {
+        TRefined(underlying = base, lo = lo, hi = hi, hiInclusive = hiInclusive, loF = None, hiF = None)
+      }
+    }
     case TySelf -> match selfTy {
       case Some(t) -> t
       case None -> {
@@ -203,6 +217,9 @@ pub func boundTy(bc: in BuildCtx, written: in String, targs: in List[Ty]): Ty {
 }
 
 func markerTy(bc: in BuildCtx, name: in String, targs: in List[Ty]): Ty {
+  if isMarkerName(name) and targs.count == 0 {
+    return TNamed(sym = markerSymbolOf(bc.tbl.interner, name), args = targs)
+  }
   TNamed(sym = internDefPath(bc.tbl.interner, topDefPath("marker", name)), args = targs)
 }
 
@@ -235,7 +252,29 @@ pub func tyIntValue(): Ty {
 
 /// A range subtype's underlying type with its bounds: `TRefined` over `base`.
 pub func mkRefined(base: in Ty, lo: in Option[Long], hi: in Option[Long], hiInclusive: in Bool): Ty {
-  TRefined(underlying = base, lo = lo, hi = hi, hiInclusive = hiInclusive)
+  TRefined(underlying = base, lo = lo, hi = hi, hiInclusive = hiInclusive, loF = None, hiF = None)
+}
+
+/// Whether `t` is `Double` or `Float`: the underlying types whose range bounds are floating.
+pub func tyIsFloatValue(t: in Ty): Bool {
+  match t {
+    case TPrim(TPDouble) -> true
+    case TPrim(TPFloat) -> true
+    case _ -> false
+  }
+}
+
+/// Whether `t` is `Float`, whose range bounds are rounded to binary32.
+pub func tyIsSingleValue(t: in Ty): Bool {
+  match t {
+    case TPrim(TPFloat) -> true
+    case _ -> false
+  }
+}
+
+/// A range subtype over `Double` or `Float`: `TRefined` with floating bounds.
+pub func mkRefinedFloat(base: in Ty, lo: in Option[Double], hi: in Option[Double], hiInclusive: in Bool): Ty {
+  TRefined(underlying = base, lo = None, hi = None, hiInclusive = hiInclusive, loF = lo, hiF = hi)
 }
 
 pub func mkLitInt(v: in Long): TLit {

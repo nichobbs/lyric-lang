@@ -103,6 +103,12 @@ func recordShowOperand(tbl: in SymbolTable, t: in Type, e: in Expr): Unit {
   }
 }
 
+/// `showHelperName` for the pipeline (D1093): the function rendering `t`, which a monomorphised instance
+/// stringifies at a type the checker saw only as a parameter.
+pub func showHelperFor(tbl: in SymbolTable, t: in Type): Option[String] {
+  showHelperName(tbl, t)
+}
+
 // The name of the synthesized function rendering a `t`, creating it (and the
 // functions it calls) on first use; None when `t` cannot be spelled.
 func showHelperName(tbl: in SymbolTable, t: in Type): Option[String] {

@@ -55,6 +55,7 @@ import Lyric.ContractMeta as Meta
 import Lyric.RestoredPackages as RP
 import Lyric.DiagnosticUtil as DiagUtil
 import Lyric.Pipeline as Pipe
+import Lyric.VerifierIface as VerifierIface
 import Lyric.PackageMerge as PM
 import Msil.Bridge as MsilBridge
 import Jvm.Bridge as JvmBridge
@@ -139,6 +140,9 @@ pub record ProjectPackage {
   /// (docs/65 §5, D149), e.g. "layer 'logic'"; "" when it may.  Passed to
   /// `Lyric.Pipeline.MiddleEndOptions.ioForbiddenReason` by every backend.
   ioForbiddenReason: String = ""
+  /// The proofs `lyric build --prove` holds for this package (docs/70 §10.3, D1187): each backend records them
+  /// in the package's interface (`Lyric.Pipeline.MiddleEndOptions.proofs`).  None when the build does not prove.
+  proofs: Option[VerifierIface.PackageProofs] = None
   /// Whether `name` is a manifest entry's key, so even a one-file package is
   /// held to it (B0013); false when the caller took the name from the
   /// source itself.
@@ -544,17 +548,16 @@ pub func findStdlibSourcesJvm(): List[String] {
 // Target-aware stdlib source loader (J6 M-10).
 //
 // `.NET` (forJvm == false): load `_kernel/` (the .NET host boundary),
-// skipping the two JVM-only files (`jvm.l`, `jvm_exception.l`) so
-// `Std.Jvm.catch` / `JvmException` don't leak into the .NET symbol
-// table.
+// skipping the JVM-only file (`jvm_exception.l`) so `JvmException` doesn't
+// leak into the .NET symbol table.
 //
 // JVM (forJvm == true): prefer `_kernel_jvm/<module>_host.l`; fall back
 // to `_kernel/<module>_host.l` only when no JVM-specific host file with
 // the same basename exists.  This is the linchpin that lets a JVM build
 // pick up the JVM-specific kernel hosts (e.g. `_kernel_jvm/hash_host.l`)
 // instead of always resolving the .NET kernel.  The JVM-only `_kernel/`
-// files (`jvm.l`, `jvm_exception.l`) are loaded (not skipped) on JVM so
-// `Std.Jvm`'s extern surface is visible.
+// file (`jvm_exception.l`) is loaded (not skipped) on JVM so
+// `JvmException` is visible.
 func findStdlibSourcesForTarget(forJvm: in Bool): List[String] {
   val sources: List[String] = newList()
   // 1. Explicit override.
@@ -742,7 +745,7 @@ pub func findStdlibSourcesNativeForShape(shape: in String): List[LlvmBridge.Nati
 // basename for deterministic order, and append their contents to
 // `sources`.  When `skipJvmKernel` is true, files whose basename starts
 // with `jvm` are skipped — used for `_kernel/` to drop the JVM-only
-// `jvm.l` and `jvm_exception.l` files on MSIL builds.
+// `jvm_exception.l` file on MSIL builds.
 //
 // Within-batch sorting matters: `File.listFiles` returns whatever order
 // the host filesystem hands back (`Directory.GetFiles` is documented as
@@ -777,7 +780,7 @@ func collectLyricFileTexts(
     if Str.endsWith(f, ".l") {
       val base = Path.basename(f)
       val skipJvm = skipJvmKernel and Str.startsWith(base, "jvm")
-      val skipExcl = listContainsStr(excludeList, base)
+      val skipExcl = listContains(excludeList, base)
       if not skipJvm and not skipExcl {
         keep.add(f)
       }
@@ -843,18 +846,6 @@ func appendLyricFilesExcluding(sources: in List[String], dir: in String, exclude
     sources.add(texts[i])
     i = i + 1
   }
-}
-
-// True when `xs` contains the string `target`.
-func listContainsStr(xs: in List[String], target: in String): Bool {
-  var i = 0
-  while i < xs.count {
-    if xs[i] == target {
-      return true
-    }
-    i = i + 1
-  }
-  false
 }
 
 // Return a fresh list with `paths` arranged in ascending basename
@@ -2261,7 +2252,8 @@ func msilPayloads(
         paths = pkg.paths,
         nameFromManifest = pkg.nameFromManifest,
         features = depPackageFeaturesFor(packageFeatures, pkg.name),
-        ioForbiddenReason = pkg.ioForbiddenReason
+        ioForbiddenReason = pkg.ioForbiddenReason,
+        proofs = pkg.proofs
       )
     )
   }
@@ -2790,6 +2782,18 @@ func ioForbiddenByPackage(pkgs: in List[ProjectPackage]): Map[String, String] {
   m
 }
 
+// Package name -> `ProjectPackage.proofs`, for the packages that have them.
+func proofsByPackage(pkgs: in List[ProjectPackage]): Map[String, VerifierIface.PackageProofs] {
+  val m: Map[String, VerifierIface.PackageProofs] = newMap()
+  for p in pkgs {
+    match p.proofs {
+      case Some(pp) -> if not m.containsKey(p.name) { m[p.name] = pp }
+      case None -> ()
+    }
+  }
+  m
+}
+
 // What a JVM build hands `Jvm.Bridge.compileProjectToJarBundledWithRestored`:
 // `emitProjectJvmInProcess`'s, and `typeCheckProjectJvm`'s, so the check is
 // given the project the build is.
@@ -2797,6 +2801,7 @@ record JvmProjectInputs {
   pkgs: List[Pipe.PackageFiles]
   pkgFeatures: List[Pipe.PackageFeatureSet]
   ioForbiddenByPkg: Map[String, String]
+  proofsByPkg: Map[String, VerifierIface.PackageProofs]
   depTemplates: List[Pipe.PackageFiles]
   defines: List[String]
   restored: List[RP.SynthesisedArtifact]
@@ -2838,6 +2843,7 @@ func jvmProjectInputs(req: in EmitProjectRequest): Result[JvmProjectInputs, Stri
       pkgs = pkgs,
       pkgFeatures = if single { newList() } else { pkgFeatures },
       ioForbiddenByPkg = if single { newMap() } else { ioForbiddenByPackage(packages) },
+      proofsByPkg = proofsByPackage(packages),
       depTemplates = depTemplates,
       defines = BD.withWellKnownDefines(req.packageVersion, req.defines),
       restored = restored
@@ -2916,7 +2922,8 @@ func emitProjectJvmInProcessTo(req: in EmitProjectRequest, sink: in Pipe.DiagSin
       inputs.pkgFeatures,
       inputs.ioForbiddenByPkg,
       req.contractsEnabled,
-      sink
+      sink,
+      inputs.proofsByPkg
     )
   } catch Bug as b {
     if sink.collect {
@@ -3180,6 +3187,7 @@ func nativeProjectInputs(
         paths = pkg.paths,
         nameFromManifest = pkg.nameFromManifest,
         ioForbiddenReason = pkg.ioForbiddenReason,
+        proofs = pkg.proofs,
         features = depPackageFeaturesFor(packageFeatures, pkg.name)
       )
     )

@@ -1341,7 +1341,12 @@ static void run_one(LyricTask* t) {
     int prev_busy = tl_busy;
     tl_current = t;
     tl_busy = 1;
+    /* A task the scheduler resumes is not the frame a guarded call guards (this
+     * thread may be a handler blocked in lyric_task_block_on): a panic in it
+     * must abort, not longjmp over the scheduler (D1509). */
+    void* guard = lyric_guard_shadow_enter();
     lyric_coro_resume(t->coro_handle);
+    lyric_guard_shadow_leave(guard);
     tl_busy = prev_busy;
     tl_current = prev;
     if (mt()) {

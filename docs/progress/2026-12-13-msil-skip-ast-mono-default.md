@@ -1,0 +1,3 @@
+# MSIL: strict packages skip the AST monomorphiser by default (docs/70 phase 4c part 19, D1383)
+
+The opt-in switch of D1382 is removed. The builder's inherited contract clauses let the typed IR lower the members of an `impl` of an interface with contracts (`lyric-testing`), lifted lambdas carry their owner for every function (`lyric-ui`), and the #1939 un-annotated-lambda refusal is a diagnostic while an AST body is dead (`lyric-conformance`). A file declaring a `protected` type or an `async` generic function keeps the AST monomorphiser until its members lower from the typed IR (`astOnlyShapesMsil`). Strict mode (the toolchain's packages by default) is the one switch.

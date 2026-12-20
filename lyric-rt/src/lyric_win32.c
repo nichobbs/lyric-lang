@@ -679,11 +679,13 @@ void lyric_mutex_lock(void* m) {
     if (lyric_monitor_held_by_me(mon)) {
         atomic_store_explicit(&mon->depth, atomic_load_explicit(&mon->depth, memory_order_relaxed) + 1,
                               memory_order_relaxed);
+        lyric_guard_note_lock(m);
         return;
     }
     AcquireSRWLockExclusive(&mon->lock);
     atomic_store_explicit(&mon->owner, GetCurrentThreadId(), memory_order_relaxed);
     atomic_store_explicit(&mon->depth, 1, memory_order_release);
+    lyric_guard_note_lock(m);
 }
 
 void lyric_mutex_unlock(void* m) {
@@ -691,6 +693,7 @@ void lyric_mutex_unlock(void* m) {
     if (!lyric_monitor_held_by_me(mon)) {
         lyric_panic_msg("unlock of a lock that is not held", "lyric_win32.c", __LINE__);
     }
+    lyric_guard_note_unlock(m);
     int32_t depth = atomic_load_explicit(&mon->depth, memory_order_relaxed);
     if (depth > 1) {
         atomic_store_explicit(&mon->depth, depth - 1, memory_order_relaxed);
@@ -702,6 +705,18 @@ void lyric_mutex_unlock(void* m) {
 
 void lyric_mutex_destroy(void* m) {
     (void)m;
+}
+
+static SRWLOCK lyric_gate_lock_word = SRWLOCK_INIT;
+
+void lyric_gate_lock(void) {
+    AcquireSRWLockExclusive(&lyric_gate_lock_word);
+    lyric_guard_note_gate_lock();
+}
+
+void lyric_gate_unlock(void) {
+    lyric_guard_note_gate_unlock();
+    ReleaseSRWLockExclusive(&lyric_gate_lock_word);
 }
 
 /* Waits on `cv` with the monitor's lock, releasing every nesting level and
@@ -776,6 +791,29 @@ void lyric_sem_wait(void* s) {
     }
     sem->count -= 1;
     ReleaseSRWLockExclusive(&sem->lock);
+}
+
+int32_t lyric_sem_timedwait(void* s, int64_t timeout_ns) {
+    lyric_sem_t* sem = (lyric_sem_t*)s;
+    int64_t deadline = lyric_monotonic_nanos() + timeout_ns;
+    int32_t acquired = 0;
+    AcquireSRWLockExclusive(&sem->lock);
+    while (sem->count <= 0) {
+        int64_t left = deadline - lyric_monotonic_nanos();
+        if (left <= 0) {
+            break;
+        }
+        DWORD ms = (DWORD)((left + 999999) / 1000000);
+        if (!SleepConditionVariableSRW(&sem->cond, &sem->lock, ms, 0) && GetLastError() != ERROR_TIMEOUT) {
+            lyric_panic_msg("SleepConditionVariableSRW (sem) failed", "lyric_win32.c", __LINE__);
+        }
+    }
+    if (sem->count > 0) {
+        sem->count -= 1;
+        acquired = 1;
+    }
+    ReleaseSRWLockExclusive(&sem->lock);
+    return acquired;
 }
 
 int32_t lyric_sem_trywait(void* s) {

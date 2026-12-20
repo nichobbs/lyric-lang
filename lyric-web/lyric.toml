@@ -1,6 +1,6 @@
 # lyric-web — HTTP web service library for Lyric.
 #
-# Ships four packages:
+# Ships five packages:
 #   Web                — Router/Request/Response/Middleware, static file
 #                        serving, the HTTP server entry points, and runtime
 #                        config blocks.  Built on Std.HttpServer, the shared
@@ -10,6 +10,9 @@
 #                        spec-builder.
 #   Web.Aspects        — pub aspect templates: RequiresAuth, RequiresRole,
 #                        ApiKey, RateLimit, HttpCircuitBreaker.
+#   Web.Jobs           — the Worker, RequestJob and AcceptLoop interfaces the
+#                        server and its kernel share (a leaf package; Web
+#                        re-exports them).
 #   Web.Kernel.Runtime — the per-target kernel: rate limiter, background
 #                        workers and request jobs, crash isolation, the
 #                        WebSocket hand-over.  No HTTP server code.
@@ -54,6 +57,8 @@ output_assembly = "Web.dll"
 "Web.OpenApi"     = "src/openapi.l"
 # Pub aspect templates for cross-cutting handler concerns.
 "Web.Aspects"     = "src/aspects.l"
+# The interfaces the server and its kernel share, a leaf so the kernel does not import Web.
+"Web.Jobs"        = "src/jobs.l"
 # Per-target kernel.  The rate limiter, worker loop, request jobs and the
 # WebSocket hand-over are shared (web_kernel.l); exactly one prims file is
 # compiled per build, selected by feature: net/ for dotnet and jvm (try/catch

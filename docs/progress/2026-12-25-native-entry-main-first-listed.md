@@ -1,0 +1,3 @@
+# Native project entry `main` is the first listed package that declares one (D1467, #10026)
+
+`compileProjectToNativeWithShape` chose the C-entry package as the first package in dependency order declaring `main`, so a library `main` replaced the synthesised test runner under `lyric test --target native`. The entry is now the declaring package with the lowest manifest position, matching dotnet and the JVM; other packages' `main` functions stay callable, package-qualified. `test-package-order-e2e.sh` runs the library-declares-main variants on native (no skip) and calls the library's `main` from the entry's test.

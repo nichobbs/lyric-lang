@@ -14,6 +14,9 @@
 #   PR_BASE_SHA       github.event.pull_request.base.sha
 #   PR_HEAD_SHA       github.event.pull_request.head.sha
 #   PUSH_BEFORE_SHA   github.event.before
+#   FULL_SUITE        'true' to run the whole suite on a pull_request (the
+#                     `full-ci` label); ignored for every other event, which
+#                     always runs the whole suite. Unset means 'false'.
 # GITHUB_SHA (== github.sha) and GITHUB_OUTPUT are default Actions env vars.
 #
 # Extracted from ci.yml's "Detect code changes" step (#6387/
@@ -68,12 +71,12 @@ declare -A ECO_DEPS=(
   [mq]="cache"
   [grpc]="auth resilience"
   [db]="logging"
-  [search]="resilience"
+  [search]="resilience conformance"
   [web]="auth resilience ws"
   [ws]="auth"
   [forms]="generator-sdk"
   [ui]="generator-sdk forms auth resilience web ws"
-  [testing]="conformance cache mail storage feature-flags mq session jobs search"
+  [testing]="conformance cache mail storage feature-flags mq session jobs search db i18n ws auth resilience"
   [game]=""
   [unicode]=""
 )
@@ -248,6 +251,19 @@ JVM_ONLY_PATTERN='lyric-compiler/jvm/|lyric-stdlib/std/_kernel_jvm/'
 NATIVE_ONLY_PATTERN='lyric-compiler/lyric/llvm_[^/]*\.l$|lyric-stdlib/std/_kernel_native/|lyric-stdlib/std/_kernel_wasm_module/|lyric-rt/'
 BACKEND_ONLY_PATTERN="${MSIL_ONLY_PATTERN}|${JVM_ONLY_PATTERN}|${NATIVE_ONLY_PATTERN}"
 
+# A backend's own CI fixtures and drivers (scripts/ci/jvm-via-tir/, scripts/ci/jvm-via-tir-e2e.sh,
+# scripts/ci/native-via-tir/, ...) are under scripts/, so they are SHARED paths above, which on a pull
+# request runs the MSIL suites and defers the JVM and native ones to the push to main.  A change to a
+# backend's own fixtures or drivers is a change to that backend's tests: it must run that backend's
+# suites before merge, or a wrong expectation lands and turns main red (#9974: hostshortop's census
+# count was wrong and the JVM jobs were skipped on the PR, main ac14e344 failed).  These add the
+# backend's flag ON TOP of the shared classification, they do not carve the files out of it: some
+# fixtures serve more than one backend (scripts/ci/jvm-via-tir/samename is also built for dotnet by
+# msil-via-tir-e2e.sh), so the other backends keep running exactly as before.  The MSIL side needs no
+# pattern: a scripts/ path is shared, and shared always sets has_msil_changes.
+JVM_CI_PATTERN='scripts/ci/jvm-'
+NATIVE_CI_PATTERN='scripts/ci/native-'
+
 backend_files=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" 2>/dev/null) && backend_ok=1 || backend_ok=0
 
 if [ "$backend_ok" -eq 1 ]; then
@@ -258,15 +274,34 @@ if [ "$backend_ok" -eq 1 ]; then
   msil_changed=$(printf '%s\n' "$backend_files" \
     | { grep -E "^(${MSIL_ONLY_PATTERN})" || true; } | head -1)
   jvm_changed=$(printf '%s\n' "$backend_files" \
-    | { grep -E "^(${JVM_ONLY_PATTERN}|lyric-web/|lyric-storage/|lyric-resilience/|lyric-auth/)" || true; } | head -1)
+    | { grep -E "^(${JVM_ONLY_PATTERN}|${JVM_CI_PATTERN}|lyric-web/|lyric-storage/|lyric-resilience/|lyric-auth/)" || true; } | head -1)
   native_changed=$(printf '%s\n' "$backend_files" \
-    | { grep -E "^(${NATIVE_ONLY_PATTERN})" || true; } | head -1)
+    | { grep -E "^(${NATIVE_ONLY_PATTERN}|${NATIVE_CI_PATTERN})" || true; } | head -1)
 else
   shared_changed="yes"
   msil_changed="yes"
   jvm_changed="yes"
   native_changed="yes"
 fi
+
+# PR / main split. A pull_request runs the fast tier: everything for the MSIL
+# target (the default one) plus the JVM and native suites only when the diff
+# touches that backend's OWN tree. A shared front-end change (the case that
+# sets all three flags above) defers the JVM and native suites, and the
+# whole-repository jobs gated on full_suite in ci.yml, to the push to main,
+# which always runs everything. Adding the `full-ci` label to a PR opts it
+# back into the full suite. Same conservative direction as the rest of this
+# script for ambiguity: a failed `git diff` still sets every flag (the
+# *_changed variables are "yes" above).
+if [ "$EVENT_NAME" = "pull_request" ] && [ "${FULL_SUITE:-false}" != "true" ]; then
+  full_suite=false
+  defer_shared=1
+else
+  full_suite=true
+  defer_shared=0
+fi
+echo "full_suite=${full_suite}" >> "$GITHUB_OUTPUT"
+echo "Full suite: ${full_suite}"
 
 if [ -n "$shared_changed" ] || [ -n "$msil_changed" ]; then
   echo "has_msil_changes=true" >> "$GITHUB_OUTPUT"
@@ -276,7 +311,7 @@ else
   echo "No MSIL-relevant changes — MSIL-specific test jobs skipped."
 fi
 
-if [ -n "$shared_changed" ] || [ -n "$jvm_changed" ]; then
+if { [ -n "$shared_changed" ] && [ "$defer_shared" -eq 0 ]; } || [ -n "$jvm_changed" ]; then
   echo "has_jvm_changes=true" >> "$GITHUB_OUTPUT"
   echo "JVM-relevant changes detected — JVM-specific test jobs will run."
 else
@@ -284,7 +319,7 @@ else
   echo "No JVM-relevant changes — JVM-specific test jobs skipped."
 fi
 
-if [ -n "$shared_changed" ] || [ -n "$native_changed" ]; then
+if { [ -n "$shared_changed" ] && [ "$defer_shared" -eq 0 ]; } || [ -n "$native_changed" ]; then
   echo "has_native_changes=true" >> "$GITHUB_OUTPUT"
   echo "Native-backend-relevant changes detected — native test jobs will run."
 else

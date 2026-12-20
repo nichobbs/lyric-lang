@@ -1,0 +1,9 @@
+[package]
+name = "carrylib"
+version = "0.1.0"
+[project]
+name = "CarryLib"
+output = "single"
+output_assembly = "CarryLib.dll"
+[project.packages]
+"CarryLib" = "src/lib.l"

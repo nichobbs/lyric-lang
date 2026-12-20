@@ -1997,7 +1997,7 @@ func cmdTestManifest(
                 if dllMatters and not stringListContains(seenDeps, dep.name) {
                   restoredDlls.add(dep.name + "\t" + info.dllPath)
                   seenDeps.add(dep.name)
-                  collectTransitiveDepDlls(depDir, wsCtxOpt, seenDeps, restoredDlls)
+                  collectTransitiveDepDlls(depDir, wsCtxOpt, lockFileOf(mfDir, wsCtxOpt), seenDeps, restoredDlls)
                 }
                 // Collect unique dep bin directories for runtime probing.
                 var alreadyHave = false
@@ -2069,16 +2069,22 @@ func cmdTestManifest(
         // = true }` dep's own `.dll` is never a JVM-compatible restored-dep
         // JAR (#6750, mirroring the Path branch above), so its SOURCE is the
         // only way Jvm sees the workspace dependency's symbols (#6136).
-        match wsCtxOpt {
+        match linkedDepDir(dep, mfDir, wsCtxOpt, lockFileOf(mfDir, wsCtxOpt)) {
           case None -> ()
-          case Some(wsCtx) -> {
-            match Ws.resolveDep(dep.name, wsCtx) {
-              case None -> ()
-              case Some(depDir) -> if not isGeneratorDep(depDir) {
-                collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
-                collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, testTarget, depPackageFeatures)
-              }
-            }
+          case Some(depDir) -> if not isGeneratorDep(depDir) {
+            collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
+            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, testTarget, depPackageFeatures)
+          }
+        }
+      }
+      // A restored git dependency is a source checkout, handled like a
+      // workspace dependency (#9037).
+      case Git(_, _, _, _) -> {
+        match linkedDepDir(dep, mfDir, wsCtxOpt, lockFileOf(mfDir, wsCtxOpt)) {
+          case None -> ()
+          case Some(depDir) -> if not isGeneratorDep(depDir) {
+            collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
+            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, testTarget, depPackageFeatures)
           }
         }
       }
@@ -2121,7 +2127,7 @@ func cmdTestManifest(
       depTemplatePkgsList,
       depPackageFeatures
     )
-    if targetNative and (nativeUnsupportedDeps(manifest) or transitiveUnsupported) {
+    if targetNative and (nativeUnsupportedDeps(manifest, lockFileOf(mfDir, wsCtxOpt)) or transitiveUnsupported) {
       return 1
     }
     var jdpi = 0
@@ -2396,8 +2402,9 @@ func cmdTestManifest(
     // via emitProject so each package declaration is a separate compilation
     // unit — concatenating sources into a single-file emit is invalid when
     // the project contains more than one `package` declaration.
-    // Add the test package FIRST so its synthesized main() is recorded as the
-    // entry point by the first-wins semantics in addPackageTokens (#2885).
+    // The test package is first in `allPkgs` so its synthesized main() is recorded as the entry point by the
+    // first-wins semantics in addPackageTokens (#2885); the fallback build below orders the library packages
+    // before it unless one of them declares a `main`.
     val allPkgs: List[Emitter.ProjectPackage] = newList()
     // A `@test_module` that declares the package of a `[project.packages]`
     // entry is merged into that package (#678, D245): its tests reach the
@@ -2521,16 +2528,22 @@ func cmdTestManifest(
     val result = match linkedResult {
       case Some(r) -> r
       case None -> {
-        var si = 0
-        while si < libPkgs.count {
-          if si != mergeIdx {
-            allPkgs.add(libPkgs[si])
+        // The entry's package first, then the library packages (or the one it merges into is the entry itself): entry-point
+        // selection is positional (the first package declaring `main` wins, #2885), so a library's own `main` stays ignored.  Each
+        // front end checks a package after the packages it imports whatever the order they are listed in, so a call that leaves
+        // out an argument a dependency declares reads the default that package's interface carries (D482, D1400, #10025).
+        val ordered: List[Emitter.ProjectPackage] = newList()
+        ordered.add(allPkgs[0])
+        var oi = 0
+        while oi < libPkgs.count {
+          if oi != mergeIdx {
+            ordered.add(libPkgs[oi])
           }
-          si += 1
+          oi += 1
         }
         if targetNative {
           Emitter.emitNativeProject(
-            allPkgs,
+            ordered,
             outPath,
             "",
             nativeOpt,
@@ -2543,7 +2556,7 @@ func cmdTestManifest(
             depPackageFeatures
           )
         } else {
-          Emitter.emitProject(testBuildRequest(buildSettings, allPkgs, asmStem, outPath, restoredDlls, depTemplatePkgsList))
+          Emitter.emitProject(testBuildRequest(buildSettings, ordered, asmStem, outPath, restoredDlls, depTemplatePkgsList))
         }
       }
     }

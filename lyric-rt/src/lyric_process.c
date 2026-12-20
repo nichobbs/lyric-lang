@@ -77,6 +77,22 @@ static void procbuf_append(ProcBuf* b, const uint8_t* chunk, int64_t n) {
  * cause is unknown). */
 static _Thread_local int32_t last_spawn_errno = 0;
 
+/* Child-side only (between fork and exec, async-signal-safe calls only):
+ * report a failure that happened before exec through the spawn's
+ * exec-failure pipe, with the errno that caused it, then _exit(126).  The
+ * parent reads those bytes exactly as it reads an execvp failure and reports
+ * a spawn failure.  A bare _exit(126) would only close the pipe, which the
+ * parent reads as EOF -- the success signal -- and hand back a handle to a
+ * child that is already dead. */
+static void child_fail(int report_fd) {
+    int e = errno != 0 ? errno : EIO;
+    ssize_t wr;
+    do {
+        wr = write(report_fd, &e, sizeof e);
+    } while (wr < 0 && errno == EINTR);
+    _exit(126);
+}
+
 /* Shared fork/exec: spawn `path` with `args`, wiring fresh capture pipes
  * to the child's stdin/stdout/stderr.  stdin is ALWAYS piped — matching
  * the managed twin, which always redirects it: the parent writes the
@@ -190,7 +206,12 @@ static pid_t spawn_capture(const char* path, LyricList* args, int* out_rd, int* 
          * whole descendant tree with one kill(-pid) — the managed
          * twin's Kill(entireProcessTree: true) semantics, without the
          * walk-the-tree races (D-N-025).  A fresh fork child cannot be
-         * a session leader, so setpgid(0, 0) cannot legitimately fail.
+         * a session leader, so setpgid(0, 0) cannot legitimately fail
+         * -- except on macOS, where it intermittently fails with EPERM
+         * while the parent's own setpgid(pid, pid) (below) is in flight
+         * (seen at about 1 run in 100 on arm64 CI, #9583).  The parent's
+         * call is the same idiom, so the child ignores a failure here; if
+         * both ever fail, the kill paths fall back to the direct pid.
          *
          * Trade-off, documented in D-N-025: a group-isolated child no
          * longer receives terminal-generated signals (Ctrl+C) with the
@@ -206,7 +227,7 @@ static pid_t spawn_capture(const char* path, LyricList* args, int* out_rd, int* 
          * dup2 calls cannot clobber one another.  dup2 leaves CLOEXEC
          * clear on the target, so 0/1/2 survive the exec; the lifted
          * sources are closed explicitly. */
-        if (setpgid(0, 0) < 0) _exit(126);
+        (void)setpgid(0, 0);
         close(out_pipe[0]);
         close(err_pipe[0]);
         close(in_pipe[1]);
@@ -215,22 +236,22 @@ static pid_t spawn_capture(const char* path, LyricList* args, int* out_rd, int* 
         int err_src = err_pipe[1];
         if (in_src < 3) {
             in_src = fcntl(in_src, F_DUPFD, 3);
-            if (in_src < 0) _exit(126);
+            if (in_src < 0) child_fail(exec_pipe[1]);
             close(in_pipe[0]);
         }
         if (out_src < 3) {
             out_src = fcntl(out_src, F_DUPFD, 3);
-            if (out_src < 0) _exit(126);
+            if (out_src < 0) child_fail(exec_pipe[1]);
             close(out_pipe[1]);
         }
         if (err_src < 3) {
             err_src = fcntl(err_src, F_DUPFD, 3);
-            if (err_src < 0) _exit(126);
+            if (err_src < 0) child_fail(exec_pipe[1]);
             close(err_pipe[1]);
         }
-        if (dup2(in_src, STDIN_FILENO) < 0) _exit(126);
-        if (dup2(out_src, STDOUT_FILENO) < 0) _exit(126);
-        if (dup2(err_src, STDERR_FILENO) < 0) _exit(126);
+        if (dup2(in_src, STDIN_FILENO) < 0) child_fail(exec_pipe[1]);
+        if (dup2(out_src, STDOUT_FILENO) < 0) child_fail(exec_pipe[1]);
+        if (dup2(err_src, STDERR_FILENO) < 0) child_fail(exec_pipe[1]);
         close(in_src);
         close(out_src);
         close(err_src);
@@ -894,30 +915,30 @@ static pid_t spawn_piped(const char* path, LyricList* args, int* out_rd, int* in
          * with a dup2 TARGET (0/1) above the target range first -- the
          * same guard spawn_capture documents at length -- so the two
          * dup2 calls below cannot clobber one another. */
-        if (setpgid(0, 0) < 0) _exit(126);
+        (void)setpgid(0, 0); /* see spawn_capture: EPERM races the parent's call on macOS */
         close(out_pipe[0]);
         close(in_pipe[1]);
         close(err_pipe[0]);
         int err_wr = err_pipe[1];
         if (err_wr < 3) {
             err_wr = fcntl(err_wr, F_DUPFD_CLOEXEC, 3);
-            if (err_wr < 0) _exit(126);
+            if (err_wr < 0) child_fail(err_pipe[1]);
             close(err_pipe[1]);
         }
         int in_src = in_pipe[0];
         int out_src = out_pipe[1];
         if (in_src < 3) {
             in_src = fcntl(in_src, F_DUPFD, 3);
-            if (in_src < 0) _exit(126);
+            if (in_src < 0) child_fail(err_wr);
             close(in_pipe[0]);
         }
         if (out_src < 3) {
             out_src = fcntl(out_src, F_DUPFD, 3);
-            if (out_src < 0) _exit(126);
+            if (out_src < 0) child_fail(err_wr);
             close(out_pipe[1]);
         }
-        if (dup2(in_src, STDIN_FILENO) < 0) _exit(126);
-        if (dup2(out_src, STDOUT_FILENO) < 0) _exit(126);
+        if (dup2(in_src, STDIN_FILENO) < 0) child_fail(err_wr);
+        if (dup2(out_src, STDOUT_FILENO) < 0) child_fail(err_wr);
         close(in_src);
         close(out_src);
         execvp(path, argv);

@@ -1,0 +1,3 @@
+# MSIL typed-IR lowering: `for` over enumerators in async functions (docs/70 phase 4c part 25, D1439)
+
+A `for` over an async generator or a host collection inside an `async func` lowers from TIR: the enumerator and unwinding flag are saved across a suspension of the body, and the loop's dispose handler runs only when the state is negative. An `object`-registered parameter of an async function (a `List` of tuples) is narrowed when read, and a program record passed to a host parameter of an extern interface it implements lowers. Fixture `scripts/ci/msil-via-tir/async_for_enumerators.l`; `async_for_loop_suspend_self_test.l` passes under strict mode.

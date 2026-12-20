@@ -147,6 +147,32 @@ static int utimes(const char* path, const struct timeval times[2]) {
         }                                                                  \
     } while (0)
 
+/* Like CHECK, but a failure ends the calling test: a later statement that
+ * would dereference what the failed one should have produced (a NULL line, a
+ * NULL handle) cannot run, so the first failure is the last output instead of
+ * a segfault that hides it. */
+#define REQUIRE(cond)                                                      \
+    do {                                                                   \
+        if (!(cond)) {                                                     \
+            fprintf(stderr, "FAIL %s:%d: %s (test stopped)\n", __FILE__, __LINE__, #cond); \
+            failures++;                                                    \
+            return;                                                        \
+        }                                                                  \
+    } while (0)
+
+/* A spawn that returned NULL: stops the test and names the errno the spawn
+ * recorded (lyric_process_last_spawn_errno). */
+#define REQUIRE_SPAWNED(handle)                                            \
+    do {                                                                   \
+        if ((handle) == NULL) {                                            \
+            fprintf(stderr, "FAIL %s:%d: %s == NULL, spawn errno %d (%s) (test stopped)\n", \
+                    __FILE__, __LINE__, #handle, (int)lyric_process_last_spawn_errno(), \
+                    strerror((int)lyric_process_last_spawn_errno()));       \
+            failures++;                                                    \
+            return;                                                        \
+        }                                                                  \
+    } while (0)
+
 /* Counting destructor used by the ARC tests. */
 static int dtor_calls = 0;
 static void counting_dtor(void* obj) {
@@ -1915,6 +1941,39 @@ static void test_map_string_keys(void) {
     lyric_release(v1);
 }
 
+/* Map.clear releases keys and ref-typed values and leaves a usable empty map;
+ * containsValue compares a scalar slot, or a String by text. */
+static void test_map_clear_and_contains_value(void) {
+    LyricMap* m = lyric_map_new(1, 1);
+    LyricString* k = lyric_string_from_literal((const uint8_t*)"alpha", 5);
+    LyricString* v = lyric_string_from_literal((const uint8_t*)"one", 3);
+    LyricString* probe = lyric_string_from_literal((const uint8_t*)"one", 3);
+    lyric_map_set(m, (int64_t)(intptr_t)k, (int64_t)(intptr_t)v);
+    CHECK(lyric_map_contains_string_value(m, (int64_t)(intptr_t)probe));
+    lyric_map_clear(m);
+    CHECK(lyric_map_len(m) == 0);
+    CHECK(atomic_load(&k->rc) == 1);
+    CHECK(atomic_load(&v->rc) == 1);
+    CHECK(!lyric_map_contains_string_value(m, (int64_t)(intptr_t)probe));
+    lyric_map_set(m, (int64_t)(intptr_t)k, (int64_t)(intptr_t)v);
+    CHECK(lyric_map_len(m) == 1);
+    lyric_release(m);
+    lyric_release(k);
+    lyric_release(v);
+    lyric_release(probe);
+
+    LyricMap* n = lyric_map_new(0, 0);
+    for (int64_t i = 0; i < 100; i++) lyric_map_set(n, i, i * 3);
+    CHECK(lyric_map_contains_value(n, 297));
+    CHECK(!lyric_map_contains_value(n, 298));
+    lyric_map_clear(n);
+    CHECK(lyric_map_len(n) == 0);
+    CHECK(!lyric_map_contains_value(n, 297));
+    lyric_map_set(n, 5, 6);
+    CHECK(lyric_map_contains_value(n, 6));
+    lyric_release(n);
+}
+
 static void test_posix(void) {
     CHECK(lyric_o_rdonly() == O_RDONLY);
     CHECK(lyric_mutex_size() > 0);
@@ -2035,6 +2094,20 @@ static void test_semaphore(void) {
     CHECK(lyric_sem_trywait(sem_buf3) == 1);
     CHECK(lyric_sem_trywait(sem_buf3) == 0); /* both credits already drained */
     lyric_sem_destroy(sem_buf3);
+
+    /* lyric_sem_timedwait: takes a posted credit at once, times out against an
+     * empty semaphore only after the interval, and a zero timeout is trywait. */
+    char sem_buf4[256];
+    CHECK(lyric_sem_size() <= (int32_t)sizeof(sem_buf4));
+    lyric_sem_init(sem_buf4, 1);
+    CHECK(lyric_sem_timedwait(sem_buf4, 1000000000LL) == 1);
+    int64_t t0 = lyric_monotonic_nanos();
+    CHECK(lyric_sem_timedwait(sem_buf4, 30000000LL) == 0);
+    CHECK(lyric_monotonic_nanos() - t0 >= 29000000LL);
+    CHECK(lyric_sem_timedwait(sem_buf4, 0) == 0);
+    lyric_sem_post(sem_buf4);
+    CHECK(lyric_sem_timedwait(sem_buf4, 0) == 1);
+    lyric_sem_destroy(sem_buf4);
 }
 #endif /* !__wasi__ */
 
@@ -2119,6 +2192,40 @@ static void test_condition_variable(void) {
 
     lyric_cond_destroy(cv);
     lyric_mutex_destroy(mu);
+}
+
+/* The process-wide gate (#9349): statically allocated, so there is nothing to
+ * create or free, and a critical section under it excludes other threads. */
+typedef struct {
+    int64_t counter;
+    int rounds;
+} gate_ctx_t;
+
+static void* gate_worker(void* arg) {
+    gate_ctx_t* ctx = (gate_ctx_t*)arg;
+    for (int i = 0; i < ctx->rounds; i++) {
+        lyric_gate_lock();
+        int64_t seen = ctx->counter;
+        sleep_ms(0);
+        ctx->counter = seen + 1;
+        lyric_gate_unlock();
+    }
+    return NULL;
+}
+
+static void test_gate(void) {
+    gate_ctx_t ctx = {0, 200};
+    int64_t tids[4];
+    for (int i = 0; i < 4; i++) {
+        tids[i] = test_spawn(gate_worker, &ctx);
+    }
+    for (int i = 0; i < 4; i++) {
+        CHECK(test_join(tids[i]) == 0);
+    }
+    CHECK(ctx.counter == 4 * 200);
+    /* Usable again from the main thread once every worker has left. */
+    lyric_gate_lock();
+    lyric_gate_unlock();
 }
 
 /* The mutex slot is a reentrant monitor: a protected type's `when:` barrier
@@ -3197,15 +3304,20 @@ static void test_process_piped_line_roundtrip(void) {
     /* `cat` echoes each written line back on stdout — the direct
      * line-oriented round trip the MCP stdio transport needs. */
     void* p = lyric_process_piped_spawn("/bin/cat", NULL);
-    CHECK(p != NULL);
-    CHECK(lyric_process_piped_is_alive(p) == 1);
+    REQUIRE_SPAWNED(p);
+    if (lyric_process_piped_is_alive(p) != 1) {
+        fprintf(stderr, "FAIL %s:%d: the child exited right after a successful spawn, exit code %d (test stopped)\n",
+                __FILE__, __LINE__, (int)lyric_process_piped_exit_code(p));
+        failures++;
+        return;
+    }
 
     LyricString* l1 = mk_str("hello");
     CHECK(lyric_process_piped_write_line(p, l1) == 0);
     lyric_release(l1);
     LyricString* got1 = NULL;
-    CHECK(lyric_process_piped_read_line(p, &got1) == 1);
-    CHECK(got1 != NULL);
+    REQUIRE(lyric_process_piped_read_line(p, &got1) == 1);
+    REQUIRE(got1 != NULL);
     CHECK(lyric_string_len(got1) == 5);
     CHECK(memcmp(LYRIC_STRING_DATA(got1), "hello", 5) == 0);
     lyric_release(got1);
@@ -3214,7 +3326,7 @@ static void test_process_piped_line_roundtrip(void) {
     CHECK(lyric_process_piped_write_line(p, l2) == 0);
     lyric_release(l2);
     LyricString* got2 = NULL;
-    CHECK(lyric_process_piped_read_line(p, &got2) == 1);
+    REQUIRE(lyric_process_piped_read_line(p, &got2) == 1);
     CHECK(lyric_string_len(got2) == 11);
     CHECK(memcmp(LYRIC_STRING_DATA(got2), "world again", 11) == 0);
     lyric_release(got2);
@@ -3250,10 +3362,10 @@ static void test_process_piped_final_line_without_newline(void) {
 
     void* p = lyric_process_piped_spawn("/usr/bin/printf", args);
     lyric_release(args);
-    CHECK(p != NULL);
+    REQUIRE_SPAWNED(p);
 
     LyricString* got = NULL;
-    CHECK(lyric_process_piped_read_line(p, &got) == 1);
+    REQUIRE(lyric_process_piped_read_line(p, &got) == 1);
     CHECK(lyric_string_len(got) == 8);
     CHECK(memcmp(LYRIC_STRING_DATA(got), "trailing", 8) == 0);
     lyric_release(got);
@@ -3271,7 +3383,7 @@ static void test_process_piped_read_line_within(void) {
     /* Issue #7451: a silent child times out (2) instead of blocking; a
      * line that arrives after the deadline is returned by the next read. */
     void* p = lyric_process_piped_spawn("/bin/cat", NULL);
-    CHECK(p != NULL);
+    REQUIRE_SPAWNED(p);
     LyricString* none = NULL;
     int64_t t0 = lyric_monotonic_nanos();
     CHECK(lyric_process_piped_read_line_within(p, &none, 100) == 2);
@@ -3284,7 +3396,7 @@ static void test_process_piped_read_line_within(void) {
     CHECK(lyric_process_piped_write_line(p, late) == 0);
     lyric_release(late);
     LyricString* got = NULL;
-    CHECK(lyric_process_piped_read_line_within(p, &got, 5000) == 1);
+    REQUIRE(lyric_process_piped_read_line_within(p, &got, 5000) == 1);
     CHECK(lyric_string_len(got) == 4);
     CHECK(memcmp(LYRIC_STRING_DATA(got), "late", 4) == 0);
     lyric_release(got);
@@ -3306,11 +3418,11 @@ static void test_process_piped_read_line_within(void) {
     lyric_release(script);
     void* q = lyric_process_piped_spawn("/bin/sh", args);
     lyric_release(args);
-    CHECK(q != NULL);
+    REQUIRE_SPAWNED(q);
     LyricString* partial = NULL;
     CHECK(lyric_process_piped_read_line_within(q, &partial, 300) == 2);
     LyricString* whole = NULL;
-    CHECK(lyric_process_piped_read_line_within(q, &whole, 10000) == 1);
+    REQUIRE(lyric_process_piped_read_line_within(q, &whole, 10000) == 1);
     CHECK(lyric_string_len(whole) == 6);
     CHECK(memcmp(LYRIC_STRING_DATA(whole), "abcdef", 6) == 0);
     lyric_release(whole);
@@ -3358,7 +3470,7 @@ static void test_process_piped_burst_in_order(void) {
 
     void* p = lyric_process_piped_spawn("seq", args);
     lyric_release(args);
-    CHECK(p != NULL);
+    REQUIRE_SPAWNED(p);
 
     char expect[16];
     int ok = 1;
@@ -3393,16 +3505,16 @@ static void test_process_piped_crlf_stripped(void) {
 
     void* p = lyric_process_piped_spawn("/usr/bin/printf", args);
     lyric_release(args);
-    CHECK(p != NULL);
+    REQUIRE_SPAWNED(p);
 
     LyricString* got1 = NULL;
-    CHECK(lyric_process_piped_read_line(p, &got1) == 1);
+    REQUIRE(lyric_process_piped_read_line(p, &got1) == 1);
     CHECK(lyric_string_len(got1) == 1);
     CHECK(memcmp(LYRIC_STRING_DATA(got1), "a", 1) == 0);
     lyric_release(got1);
 
     LyricString* got2 = NULL;
-    CHECK(lyric_process_piped_read_line(p, &got2) == 1);
+    REQUIRE(lyric_process_piped_read_line(p, &got2) == 1);
     CHECK(lyric_string_len(got2) == 1);
     CHECK(memcmp(LYRIC_STRING_DATA(got2), "b", 1) == 0);
     lyric_release(got2);
@@ -3430,8 +3542,13 @@ static void test_process_piped_kill(void) {
 
     void* p = lyric_process_piped_spawn("/bin/sh", argv);
     lyric_release(argv);
-    CHECK(p != NULL);
-    CHECK(lyric_process_piped_is_alive(p) == 1);
+    REQUIRE_SPAWNED(p);
+    if (lyric_process_piped_is_alive(p) != 1) {
+        fprintf(stderr, "FAIL %s:%d: the child exited right after a successful spawn, exit code %d (test stopped)\n",
+                __FILE__, __LINE__, (int)lyric_process_piped_exit_code(p));
+        failures++;
+        return;
+    }
     /* Not yet exited: a short wait must time out, not block forever. */
     CHECK(lyric_process_piped_wait_exit(p, 50) == 0);
 
@@ -3480,7 +3597,7 @@ static void test_process_piped_stderr_inherited(void) {
     lyric_release(script);
     void* p = lyric_process_piped_spawn("/bin/sh", argv);
     lyric_release(argv);
-    CHECK(p != NULL);
+    REQUIRE_SPAWNED(p);
     CHECK(lyric_process_piped_wait_exit(p, 5000) == 1);
     CHECK(lyric_process_piped_exit_code(p) == 0);
     /* Nothing was ever written to the piped stdout. */
@@ -3512,7 +3629,7 @@ static void test_process_piped_double_close(void) {
      * no-op the second time, verified under ASan (no heap corruption, no
      * crash). */
     void* p = lyric_process_piped_spawn("/bin/cat", NULL);
-    CHECK(p != NULL);
+    REQUIRE_SPAWNED(p);
     lyric_process_piped_close(p);
     lyric_process_piped_close(p);
 }
@@ -3540,10 +3657,10 @@ static void test_process_piped_read_after_close_with_buffered_line(void) {
 
     void* p = lyric_process_piped_spawn("/usr/bin/printf", args);
     lyric_release(args);
-    CHECK(p != NULL);
+    REQUIRE_SPAWNED(p);
 
     LyricString* got1 = NULL;
-    CHECK(lyric_process_piped_read_line(p, &got1) == 1);
+    REQUIRE(lyric_process_piped_read_line(p, &got1) == 1);
     CHECK(lyric_string_len(got1) == 1);
     CHECK(memcmp(LYRIC_STRING_DATA(got1), "a", 1) == 0);
     lyric_release(got1);
@@ -3596,7 +3713,7 @@ static void test_process_piped_bytes_roundtrip(void) {
      * body without a trailing newline comes back intact, multibyte UTF-8
      * included. */
     void* p = lyric_process_piped_spawn("/bin/cat", NULL);
-    CHECK(p != NULL);
+    REQUIRE_SPAWNED(p);
     const char body[] = "Content-Length: 7\r\n\r\n{\"\xc3\xa9\"}";
     int64_t body_len = (int64_t)sizeof(body) - 1;
     LyricList* out = mk_bytes(body, body_len);
@@ -3634,7 +3751,7 @@ static void test_process_piped_bytes_timeout_resumes(void) {
      * written afterwards are returned by the next read, and a zero budget
      * still returns bytes already in the pipe. */
     void* p = lyric_process_piped_spawn("/bin/cat", NULL);
-    CHECK(p != NULL);
+    REQUIRE_SPAWNED(p);
     int32_t status = -1;
     int64_t t0 = lyric_monotonic_nanos();
     LyricList* none = lyric_process_piped_read_bytes_within(p, 100, &status);
@@ -3679,10 +3796,10 @@ static void test_process_piped_bytes_mixed_with_lines(void) {
     lyric_release(body);
     void* p = lyric_process_piped_spawn("/usr/bin/printf", args);
     lyric_release(args);
-    CHECK(p != NULL);
+    REQUIRE_SPAWNED(p);
     CHECK(lyric_process_piped_wait_exit(p, 5000) == 1);
     LyricString* line = NULL;
-    CHECK(lyric_process_piped_read_line(p, &line) == 1);
+    REQUIRE(lyric_process_piped_read_line(p, &line) == 1);
     CHECK(lyric_string_len(line) == 5);
     CHECK(memcmp(LYRIC_STRING_DATA(line), "first", 5) == 0);
     lyric_release(line);
@@ -4280,6 +4397,7 @@ int main(void) {
     test_list_refs();
     test_map_int_keys();
     test_map_tombstone_churn();
+    test_map_clear_and_contains_value();
     test_map_shrinks_on_removal();
     test_map_set_purge_shrinks();
     test_list_append_all();
@@ -4327,6 +4445,7 @@ int main(void) {
     test_semaphore();
     test_condition_variable();
     test_monitor();
+    test_gate();
     test_global_condition();
 #endif
     test_ok_variants();

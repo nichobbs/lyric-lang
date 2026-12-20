@@ -1,0 +1,3 @@
+# The Maven resolver falls back to a mirror of Central and verifies checksums strictly (D1012)
+
+After Central's transient failures outlast the retries, `resolver/` resolves again against `fallbackRepositories` (default Google's Maven Central mirror) under the repository id `central`, so the local repository treats the artifacts as Central's. Central and the mirrors now use the checksum policy `fail` (the library default `warn` accepted a mismatch): a mismatch is never accepted, retried or sent to the mirror. `MavenResolverFallbackTest` covers it against two stub repositories; `StubRepository` is shared with the retry tests. See D1012 and docs/31 §3.

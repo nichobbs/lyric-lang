@@ -7,7 +7,8 @@ if [ "$arch" = "x86_64" ]; then
 else
   rid="osx-arm64"
 fi
-dotnet publish bootstrap/src/Lyric.Cli.Aot -c Release -r "$rid" -o "$publish_dir"
+# From bootstrap/, where global.json pins the SDK (it is read from the working directory, not the project).
+(cd bootstrap && dotnet publish src/Lyric.Cli.Aot -c Release -r "$rid" -o "$publish_dir")
 native_cli="$publish_dir/lyric"
 if [ ! -x "$native_cli" ]; then
   echo "::error::native lyric CLI not produced at $native_cli"

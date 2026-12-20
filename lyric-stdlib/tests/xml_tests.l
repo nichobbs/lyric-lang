@@ -142,7 +142,7 @@ func testAstralNumericEntities(): Unit {
   }
   match parseXml("<e>&#9;&#xA;&#13;&#x20;&#xFFFD;</e>") {
     case Err(e) -> assertTrue(false, "TAB/LF/CR/space/U+FFFD entities: " + XmlError.message(e))
-    case Ok(doc) -> assertTrue(textContent(documentRoot(doc)).length == 5, "the five allowed references decode")
+    case Ok(doc) -> assertTrue(textContent(documentRoot(doc)) == "\t\n\r �", "the five allowed references decode")
   }
 }
 

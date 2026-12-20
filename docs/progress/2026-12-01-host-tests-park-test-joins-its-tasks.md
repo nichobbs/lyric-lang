@@ -1,0 +1,7 @@
+# The parked-task case in http_server_host_tests.l joins its tasks before freeing its semaphores (#9569)
+
+D954's new case "ensureThreadCapacity(1) lets 150 parked tasks all start promptly" (#9561) posted its `release` semaphore 150 times and then freed `started` and `release` at once. On `--target native` `releaseSem` destroys the condition variable, and tasks still waking from `semWait(release)` then called `pthread_cond_wait` on it: the macOS native job (arm64-apple-darwin) printed `lyric panic at lyric_posix.c:548: pthread_cond_wait (sem) failed` from the detached tasks, ending the test binary (exit 134) at test 2, so test 1 showed `ok` and the module stopped. Linux native happened to pass. #9561's own PR never ran that macOS job, which is why it first showed on #9569.
+
+This was a bug in the test, not in the kernel change: each task now posts a `finished` semaphore after its wait returns, and the test waits for all 150 before it frees any semaphore. The case's assertion and its 10 s bound are unchanged, and `Std.HttpServerHost` and `ensureThreadCapacity` are untouched, so no decision record is needed.
+
+Verification: `http_server_host_tests.l` 16 of 16 on native (Linux), dotnet and the JVM. The macOS panic itself was not reproduced here (no macOS machine); the diagnosis rests on the tasks' own `cond_wait` panics appearing only after test 1 returns and on the semaphores being freed with waiters inside.

@@ -1,0 +1,3 @@
+# TIR builder: the implicit await of an async call is an `XAwait` (docs/70 phase 4c part 20, D1377)
+
+An unawaited call of an `async func` inside an `async func` is built as `XAwait(XCall ...)` from the checker's `asyncCallSites`, so `Lyric.Tir.AwaitHoist` moves the operands ahead of it off the evaluation stack and the MSIL lowering no longer refuses "an await while operands are on the evaluation stack" (`Lyric.AsyncImplicitAwaitSelfTest::asyncCases`). Pinned by `scripts/ci/msil-via-tir/implicit_await_operand.l`; the builder, verifier, await-hoist and async self-tests and the MSIL and JVM e2e scripts are unchanged.

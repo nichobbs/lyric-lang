@@ -1,0 +1,3 @@
+# .NET: a host `short` result builds and lowers from TIR (docs/70 phase 5b part 4, D1390, #9977)
+
+`System.Int16.Parse(s) + 1`, `Int16.Parse(s) < 100` and `3 * Int16.Parse(s)` on `--target dotnet` ended in `I0002 ... <error>`: the checker leaves a host `Int16` result unchecked on purpose and the builder's host-call typing knew the JVM's boxed classes but not `System.Int16`. `hostChainResult` now types it as the host's own `System.Int16` (D1390), the MSIL host-call lowering accepts it against the plan's `int32` (`isInt16ForInt`), and the D1373 operand widening does the rest. `scripts/ci/msil-via-tir/host_short_op.l` (6 of 6 lowered from TIR, with a `val` binding and a direct `Int` return) in `msil-via-tir-e2e.sh`.

@@ -537,7 +537,7 @@ test "a closure cannot capture a local whose block has ended" {
 test "a for-loop binding is not usable after the loop" {
   val x = local(1, "x", tyInt(), false)
   val i = local(5, "i", tyInt(), false)
-  val range = ex(20, tyInt(), XLocal(local = x.id))
+  val range = ex(20, tyInt(), XRange(lo = lit(26, 0i64), hi = ex(27, tyInt(), XLocal(local = x.id)), inclusive = false))
   val loop = stmt(
     21,
     TsFor(
@@ -876,4 +876,99 @@ test "an impl whose members are declared verifies; a missing member and an unclo
   open.add(implOf(30, 20, ok, TParam(owner = sym(31), index = 0)))
   val pkgOpen = TPackage(name = "P", symbols = es, funcs = fns, impls = open)
   assertEqual(rulesOf(verifyPackage(pkgOpen, newList())), "closed-type", "an argument over another owner's parameter")
+}
+
+func moduleValOf(s: in Int, ty: in Ty, init: in TExpr): TModuleVal {
+  TModuleVal(sym = sym(s), name = "V", ty = ty, isConst = false, isPub = false, init = init, span = noSourceSpan())
+}
+
+test "a module value's initialiser is verified as a body of the value's type (D1035)" {
+  val es: List[TSymEntry] = newList()
+  es.add(
+    TSymEntry(
+      sym = sym(40),
+      kind = TSkVal,
+      typeParamCount = 0,
+      sig = None,
+      fields = newList(),
+      ty = Some(tyInt()),
+      mutable = false
+    )
+  )
+  val fns: List[TFnDecl] = newList()
+  val good: List[TModuleVal] = newList()
+  good.add(moduleValOf(40, tyInt(), lit(1, 7i64)))
+  val pkgOk = TPackage(name = "P", symbols = es, funcs = fns, vals = good)
+  assertEqualInt(verifyPackage(pkgOk, newList()).count, 0, "an Int initialiser of an Int value")
+  val bad: List[TModuleVal] = newList()
+  bad.add(moduleValOf(40, tyString(), lit(1, 7i64)))
+  val pkgBad = TPackage(name = "P", symbols = es, funcs = fns, vals = bad)
+  assertTrue(verifyPackage(pkgBad, newList()).count > 0, "an Int initialiser of a String value is rejected")
+  val unknown: List[TModuleVal] = newList()
+  unknown.add(moduleValOf(41, tyInt(), lit(1, 7i64)))
+  val pkgUnknown = TPackage(name = "P", symbols = es, funcs = fns, vals = unknown)
+  assertTrue(verifyPackage(pkgUnknown, newList()).count > 0, "a value with no symbol entry is rejected")
+}
+
+func generatorEntries(): List[TSymEntry] {
+  val es = entries()
+  es.add(funcEntry(13, TSig(typeParamCount = 0, params = newList(), ret = tyInt(), isAsync = true, isGenerator = true)))
+  es
+}
+
+func genCall(n: in Int): TExpr {
+  call(n, tyInt(), Direct(sym = sym(13), typeArgs = newList()), newList())
+}
+
+func forOver(iter: in TExpr, id: in Int): TFnDecl {
+  val body = ex(
+    id,
+    tyUnit(),
+    XBlock(
+      stmts = stmts1(
+        stmt(
+          id + 1,
+          TsFor(
+            label = None,
+            pat = pat(id + 2, tyInt(), TpWild),
+            iter = iter,
+            body = ex(id + 3, tyUnit(), XBlock(stmts = newList(), tail = None))
+          )
+        )
+      ),
+      tail = None
+    )
+  )
+  fnDecl(10, 0, newList(), tyUnit(), body)
+}
+
+test "a generator's call is the iterable of a for and stands nowhere else (D1038)" {
+  assertEqualInt(oneFn(generatorEntries(), forOver(genCall(20), 30)).count, 0, "a for over a generator's call")
+  val outside = fnDecl(10, 0, newList(), tyInt(), genCall(40))
+  assertEqual(rulesOf(oneFn(generatorEntries(), outside)), "generator-call", "a generator's call as a value")
+  assertEqual(
+    rulesOf(oneFn(generatorEntries(), forOver(lit(50, 3i64), 60))),
+    "for-iterable",
+    "a for over an Int that is not a generator's call"
+  )
+}
+
+func markerBound(): Ty {
+  TNamed(sym = sym(900), args = newList())
+}
+
+test "a marker bound (a symbol with no declaration) is accepted in a type parameter's bounds and nowhere else (D1310)" {
+  val x = local(1, "x", tyInt(), false)
+  val base = fnDecl(10, 1, params1(x), tyInt(), ex(2, tyInt(), XLocal(local = x.id)))
+  val tp = TTypeParam(name = "T", bounds = tys(markerBound()), valueTy = None)
+  val tps: List[TTypeParam] = newList()
+  tps.add(tp)
+  assertEqual(
+    rulesOf(oneFn(entries(), base.copy(typeParams = tps))),
+    "",
+    "a bound is a symbol the bundle need not declare"
+  )
+  val y = local(1, "y", markerBound(), false)
+  val leaked = fnDecl(10, 0, params1(y), markerBound(), ex(2, markerBound(), XLocal(local = y.id)))
+  assertTrue(rulesOf(oneFn(entries(), leaked)).contains("symbol-defined"), "a parameter of a marker type is reported")
 }

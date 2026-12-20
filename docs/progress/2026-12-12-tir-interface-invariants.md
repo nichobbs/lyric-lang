@@ -1,0 +1,3 @@
+# TIR: an interface records an empty invariant set (docs/70 phase 5b part 4, D1379)
+
+A generic of a restored package whose signature names an interface (`Ui.Host.instance`, with `Outbox`) was held back as "does not record its invariants" and stayed on the AST specialisation on MSIL, with every function that called it. The package interface now records an empty, complete invariant set for each interface (`buildPackageInvariants`), as D1256 does for unions, enums and distinct types. `examples/ui-customers` lowers 108 of 212 functions from TIR with no fallback beyond the AST copies; `msil-via-tir-project-e2e.sh` pins it, `msil-via-tir-restored` pins the interface-parameter generic and `iface_build_self_test.l` the record.

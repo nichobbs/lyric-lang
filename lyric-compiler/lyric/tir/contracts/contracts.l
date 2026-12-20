@@ -14,6 +14,7 @@ import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Build
+import Lyric.Tir.Walk
 
 /// The traversal's state.  `fresh` renumbers every node it produces (a postcondition cloned per exit needs unique
 /// node ids); `collectOld` makes the traversal gather each `old(e)` operand instead of rewriting; `oldLocals` and
@@ -26,6 +27,9 @@ record CCtx {
   olds: List[TExpr]
   oldLocals: List[LocalDecl]
   oldIdx: List[Int]
+  /// The binders a fresh clone renumbered (old local id to new), so a clause cloned per exit keeps each local defined once.
+  /// Never cleared: a context serves the clauses of one function, whose local ids are unique, so a context must not be reused across functions.
+  renames: Map[Int, Int]
   resultLocal: Option[LocalDecl]
   exits: Option[ExitPlan]
 }
@@ -61,6 +65,12 @@ func firstContractNodeId(): Int {
   700000000
 }
 
+/// The first node id the contract pass makes up: the counter a caller that elaborates declarations outside a bundle (a carried
+/// generic's, D1237) starts from.
+pub func firstElaboratedNodeId(): Int {
+  firstContractNodeId()
+}
+
 func firstContractLocalId(): Int {
   1500000000
 }
@@ -78,6 +88,7 @@ func newCCtx(nn: in List[Int]): CCtx {
     olds = newList(),
     oldLocals = newList(),
     oldIdx = oi,
+    renames = newMap(),
     resultLocal = None,
     exits = None
   )
@@ -105,6 +116,32 @@ func newLocal(c: in CCtx, name: in String, ty: in Ty): LocalDecl {
   LocalDecl(id = LocalId(id = n), name = name, ty = ty, mutable = false)
 }
 
+/// A binder of a cloned clause: renumbered when the clone is fresh, so the original and each copy define distinct locals.
+func cBinder(c: in CCtx, d: in LocalDecl): LocalDecl {
+  if c.fresh {
+    val nd = newLocal(c, d.name, d.ty)
+    c.renames.add(d.id.id, nd.id.id)
+    LocalDecl(id = nd.id, name = d.name, ty = d.ty, mutable = d.mutable)
+  } else {
+    d
+  }
+}
+
+func cBinders(c: in CCtx, ds: in List[LocalDecl]): List[LocalDecl] {
+  val res: List[LocalDecl] = newList()
+  for d in ds {
+    res.add(cBinder(c, d))
+  }
+  res
+}
+
+func cLocalId(c: in CCtx, l: in LocalId): LocalId {
+  match mapGet(c.renames, l.id) {
+    case Some(n) -> LocalId(id = n)
+    case None -> l
+  }
+}
+
 func cOptExpr(c: in CCtx, o: in Option[TExpr]): Option[TExpr] {
   match o {
     case Some(e) -> Some(value = cExpr(c, e))
@@ -130,12 +167,12 @@ func cArg(c: in CCtx, a: in TArg): TArg {
 
 func cPlace(c: in CCtx, p: in TPlace): TPlace {
   val k: TPlaceKind = match p.kind {
-    case PlLocal(_) -> p.kind
+    case PlLocal(l) -> PlLocal(local = cLocalId(c, l))
     case PlGlobal(_) -> p.kind
     case PlField(recv, f) -> PlField(recv = cExpr(c, recv), field = f)
     case PlIndex(recv, idx, how) -> PlIndex(recv = cExpr(c, recv), idx = cExpr(c, idx), how = how)
   }
-  TPlace(ty = p.ty, kind = k)
+  TPlace(ty = p.ty, kind = k, span = p.span)
 }
 
 func cCallee(c: in CCtx, callee: in Callee): Callee {
@@ -148,7 +185,7 @@ func cCallee(c: in CCtx, callee: in Callee): Callee {
 func cPat(c: in CCtx, p: in TPat): TPat {
   val k: TPatKind = match p.kind {
     case TpBind(d, inner) -> TpBind(
-      decl = d,
+      decl = cBinder(c, d),
       inner = match inner {
         case Some(i) -> Some(value = cPat(c, i))
         case None -> None
@@ -257,7 +294,8 @@ func cStmt(c: in CCtx, st: in TStmt): List[TStmt] {
       body = cExpr(c, body)
     )
     case TsLoop(label, body) -> TsLoop(label = label, body = cExpr(c, body))
-    case TsInvariant(e, t) -> TsInvariant(expr = cExpr(c, e), text = t)
+    // A quantified conjunct of a loop invariant has no runtime meaning either (docs/08 section 6.3): the invariant is checked without it.
+    case TsInvariant(e, t) -> TsInvariant(expr = runtimeCheckable(c, cExpr(c, e)), text = t)
   }
   emitted.add(TStmt(id = cNid(c, st.id), span = st.span, kind = k))
   emitted
@@ -282,7 +320,7 @@ func cExpr(c: in CCtx, e: in TExpr): TExpr {
   }
   val k: TExprKind = match e.kind {
     case XLit(_) -> e.kind
-    case XLocal(_) -> e.kind
+    case XLocal(l) -> XLocal(local = cLocalId(c, l))
     case XGlobal(_, _) -> e.kind
     case XValueParam(_, _) -> e.kind
     case XCall(callee, args) -> {
@@ -333,11 +371,14 @@ func cExpr(c: in CCtx, e: in TExpr): TExpr {
     case XLambda(ps, caps, body) -> match c.exits {
       // A `return` inside a lambda leaves the lambda, not the function.
       case Some(_) -> e.kind
-      case None -> XLambda(
-        params = ps,
-        captures = caps,
-        body = cExpr(c, body)
-      )
+      case None -> {
+        val nps = cBinders(c, ps)
+        val ncaps: List[Capture] = newList()
+        for cp in caps {
+          ncaps.add(Capture(local = cLocalId(c, cp.local), mode = cp.mode))
+        }
+        XLambda(params = nps, captures = ncaps, body = cExpr(c, body))
+      }
     }
     case XAwait(i) -> XAwait(inner = cExpr(c, i))
     case XSpawn(i) -> XSpawn(inner = cExpr(c, i))
@@ -345,16 +386,14 @@ func cExpr(c: in CCtx, e: in TExpr): TExpr {
     case XPropagate(i) -> XPropagate(inner = cExpr(c, i))
     case XOld(i) -> XOld(inner = cExpr(c, i))
     case XResult -> e.kind
-    case XForall(bs, w, body) -> XForall(
-      binders = bs,
-      whereExpr = cOptExpr(c, w),
-      body = cExpr(c, body)
-    )
-    case XExists(bs, w, body) -> XExists(
-      binders = bs,
-      whereExpr = cOptExpr(c, w),
-      body = cExpr(c, body)
-    )
+    case XForall(bs, w, body) -> {
+      val nbs = cBinders(c, bs)
+      XForall(binders = nbs, whereExpr = cOptExpr(c, w), body = cExpr(c, body))
+    }
+    case XExists(bs, w, body) -> {
+      val nbs = cBinders(c, bs)
+      XExists(binders = nbs, whereExpr = cOptExpr(c, w), body = cExpr(c, body))
+    }
     case XAssign(p, op, v) -> XAssign(place = cPlace(c, p), op = op, value = cExpr(c, v))
   }
   TExpr(id = cNid(c, e.id), ty = e.ty, span = e.span, kind = k)
@@ -370,6 +409,20 @@ func bindStmt(c: in CCtx, l: in LocalDecl, init: in TExpr, sp: in Span): TStmt {
 }
 
 /// `assert(cond, message)` as a statement.
+/// `e` with each top-level `and` conjunct that holds a quantifier dropped, as `Lyric.ContractElaborator` does (#7228): a quantifier has no
+/// runtime meaning (docs/08 section 6.3), so a clause is checked without its quantified conjuncts; `true` when none is left.
+func runtimeCheckable(c: in CCtx, e: in TExpr): TExpr {
+  dropQuantifiedConjuncts(e, { -> newNode(c) })
+}
+
+func runtimeCheckableClauses(c: in CCtx, clauses: in List[TExpr]): List[TExpr] {
+  val kept: List[TExpr] = newList()
+  for cl in clauses {
+    kept.add(runtimeCheckable(c, cl))
+  }
+  kept
+}
+
 func assertStmt(c: in CCtx, cond: in TExpr, message: in String, sp: in Span): TStmt {
   val msg = TExpr(id = newNode(c), ty = tyString(), span = sp, kind = XLit(lit = TLString(text = message)))
   val args: List[TArg] = newList()
@@ -400,6 +453,7 @@ func postAsserts(c: in CCtx, plan: in ExitPlan, result: in Option[LocalDecl]): L
       olds = newList(),
       oldLocals = plan.oldLocals,
       oldIdx = oldIdx,
+      renames = newMap(),
       resultLocal = result,
       exits = None
     )
@@ -421,8 +475,39 @@ func violation(kind: in String, owner: in String, keyword: in String, text: in S
   kind + ": " + owner + " " + keyword + " " + text
 }
 
+/// `key` without the `$impl(Interface)` segment of an `impl` member's path: the AST path names the member by its
+/// target type and name (`App.Impl.div`), and the segment's own parenthesis must not cut the name short (D1033).
+func withoutImplSegment(key: in String): String {
+  val marker = "::$impl("
+  var at = -1
+  var i = 0
+  while i + marker.length <= key.length {
+    if key.substring(i, marker.length) == marker {
+      at = i
+      i = key.length
+    }
+    i = i + 1
+  }
+  if at < 0 {
+    return key
+  }
+  var depth = 1
+  var j = at + marker.length
+  while j < key.length and depth > 0 {
+    val ch = key.substring(j, 1)
+    if ch == "(" {
+      depth = depth + 1
+    } else if ch == ")" {
+      depth = depth - 1
+    }
+    j = j + 1
+  }
+  key.substring(0, at) + key.substring(j, key.length - j)
+}
+
 /// `owner` as the contract messages name a function: its DefPath key without the parameter list, `::` as `.`.
-pub func ownerNameOf(key: in String): String {
+pub func ownerNameOf(key0: in String): String {
+  val key = withoutImplSegment(key0)
   var cut = key.length
   var i = 0
   while i < key.length {
@@ -461,20 +546,23 @@ func clauseText(texts: in List[String], i: in Int): String {
 pub func elaborateFn(d: in TFnDecl, owner: in String, enabled: in Bool): TFnDecl {
   val nn: List[Int] = newList()
   nn.add(firstContractNodeId())
-  elaborateFnWith(d, owner, enabled, nn, None)
+  elaborateFnWith(d, owner, enabled, nn, None, false)
 }
 
 /// `elaborateFn` drawing its made-up node ids from `nextNode`, shared by every function of a package: node ids
 /// are unique within a package.  `boundary` adds the public-boundary invariant checks of D507: each `in` or
 /// `inout` parameter of another package's invariant-carrying type is checked on entry, and each `inout`/`out`
 /// parameter and the result at every exit.  Those are system checks like the AST pass's, so they run when
-/// `enabled` is false too (only the source `requires:`/`ensures:` clauses are gated).
+/// `enabled` is false too (only the source `requires:`/`ensures:` clauses are gated).  `release` applies the release
+/// policy of book chapter 17, section 17.4 (#9763): every `ensures:` and the `requires:` of a member that is not part of a
+/// public boundary (`requiresPublic`) are dropped; the system checks and a protected type's `invariant:` clauses stay.
 pub func elaborateFnWith(
   d: in TFnDecl,
   owner: in String,
   enabled: in Bool,
   nextNode: in List[Int],
   boundary: in Option[BoundaryCtx],
+  release: in Bool,
 ): TFnDecl {
   val body = match d.body { case Some(b) -> b; case None -> return d }
   if d.isGenerator {
@@ -482,10 +570,12 @@ pub func elaborateFnWith(
   }
   val c = newCCtx(nextNode)
   val sp = body.span
-  val userPre: List[TExpr] = if enabled { d.preconds } else { newList() }
-  val userPost: List[TExpr] = if enabled { d.postconds } else { newList() }
-  val userPreTexts: List[String] = if enabled { d.precondTexts } else { newList() }
-  val userPostTexts: List[String] = if enabled { d.postcondTexts } else { newList() }
+  val keepPre = enabled and (not release or d.requiresPublic)
+  val keepPost = enabled and not release
+  val userPre: List[TExpr] = if keepPre { runtimeCheckableClauses(c, d.preconds) } else { newList() }
+  val userPost: List[TExpr] = if keepPost { runtimeCheckableClauses(c, d.postconds) } else { newList() }
+  val userPreTexts: List[String] = if keepPre { d.precondTexts } else { newList() }
+  val userPostTexts: List[String] = if keepPost { d.postcondTexts } else { newList() }
   val entryChecks: List[TStmt] = newList()
   val exitPosts: List[TExpr] = newList()
   val exitMessages: List[String] = newList()
@@ -508,6 +598,7 @@ pub func elaborateFnWith(
     olds = newList(),
     oldLocals = newList(),
     oldIdx = newOldIdx(),
+    renames = newMap(),
     resultLocal = None,
     exits = None
   )
@@ -528,6 +619,7 @@ pub func elaborateFnWith(
       olds = newList(),
       oldLocals = newList(),
       oldIdx = newOldIdx(),
+      renames = newMap(),
       resultLocal = None,
       exits = None
     )
@@ -548,6 +640,7 @@ pub func elaborateFnWith(
       olds = newList(),
       oldLocals = newList(),
       oldIdx = newOldIdx(),
+      renames = newMap(),
       resultLocal = None,
       exits = None
     )
@@ -561,6 +654,7 @@ pub func elaborateFnWith(
     )
     pi = pi + 1
   }
+  val entryCheckCount = stmts.count
   val messages: List[String] = newList()
   var mi = 0
   while mi < userPost.count {
@@ -593,6 +687,7 @@ pub func elaborateFnWith(
     olds = newList(),
     oldLocals = newList(),
     oldIdx = newOldIdx(),
+    renames = newMap(),
     resultLocal = None,
     exits = Some(value = plan)
   )
@@ -638,11 +733,17 @@ pub func elaborateFnWith(
     barrier = d.barrier,
     ownerParamCount = d.ownerParamCount,
     isGenerator = d.isGenerator,
+    externTarget = d.externTarget,
+    externHint = d.externHint,
     precondTexts = d.precondTexts,
     postcondTexts = d.postcondTexts,
     isPublic = d.isPublic,
+    isInternal = d.isInternal,
+    annotated = d.annotated,
     invariants = d.invariants,
-    invariantTexts = d.invariantTexts
+    invariantTexts = d.invariantTexts,
+    requiresPublic = d.requiresPublic,
+    entryChecks = entryCheckCount
   )
 }
 
@@ -779,17 +880,19 @@ func simpleNameOf(key: in String): String {
 pub func elaborateBundle(
   interner: in DefPathInterner, bundle: in List[PackageBuild], enabled: in Bool
 ): List[PackageBuild] {
-  elaborateBundleWith(interner, bundle, enabled, newList())
+  elaborateBundleWith(interner, bundle, enabled, newList(), newMap())
 }
 
 /// `elaborateBundle` with the public-boundary invariant checks of D507: the construction checkers come from
 /// `bundle` and from `visible`, the other packages of the build the bundle's functions may cross into (the native
-/// bridge elaborates its own packages and the standard library's separately).
+/// bridge elaborates its own packages and the standard library's separately).  `releaseElided` names the packages (by
+/// name) that follow the release policy of book chapter 17, section 17.4 (#9763).
 pub func elaborateBundleWith(
   interner: in DefPathInterner,
   bundle: in List[PackageBuild],
   enabled: in Bool,
   visible: in List[PackageBuild],
+  releaseElided: in Map[String, Bool],
 ): List[PackageBuild] {
   val all: List[PackageBuild] = newList()
   for pb in visible {
@@ -805,9 +908,10 @@ pub func elaborateBundleWith(
     val nextNode: List[Int] = newList()
     nextNode.add(firstContractNodeId())
     val ctx = BoundaryCtx(checkers = checkers, pkg = pb.pkg.name, used = newMap())
+    val release = match mapGet(releaseElided, pb.pkg.name) { case Some(b) -> b; case None -> false }
     for f in pb.pkg.funcs {
       val key = match defPathKeyOf(interner, f.sym) { case Some(k) -> k; case None -> "" }
-      fns.add(elaborateFnWith(f, ownerNameOf(key), enabled, nextNode, Some(value = ctx)))
+      fns.add(elaborateFnWith(f, ownerNameOf(key), enabled, nextNode, Some(value = ctx), release))
     }
     val syms: List[TSymEntry] = newList()
     val have: Map[Int, Bool] = newMap()
@@ -823,9 +927,23 @@ pub func elaborateBundleWith(
         }
       }
     }
+    val vals = mapModuleVals(
+      pb.pkg.vals,
+      { f: TFnDecl ->
+        val key = match defPathKeyOf(interner, f.sym) { case Some(k) -> k; case None -> "" }
+        elaborateFnWith(f, ownerNameOf(key), enabled, nextNode, Some(value = ctx), release)
+      }
+    )
+    val wires = mapWires(
+      pb.pkg.wires,
+      { f: TFnDecl ->
+        val key = match defPathKeyOf(interner, f.sym) { case Some(k) -> k; case None -> "" }
+        elaborateFnWith(f, ownerNameOf(key), enabled, nextNode, Some(value = ctx), release)
+      }
+    )
     res.add(
       PackageBuild(
-        pkg = TPackage(name = pb.pkg.name, symbols = syms, funcs = fns, impls = pb.pkg.impls),
+        pkg = TPackage(name = pb.pkg.name, symbols = syms, funcs = fns, impls = pb.pkg.impls, vals = vals, wires = wires),
         failed = pb.failed,
         total = pb.total,
         built = pb.built,

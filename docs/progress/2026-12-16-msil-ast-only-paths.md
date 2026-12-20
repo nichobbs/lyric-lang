@@ -1,0 +1,3 @@
+# MSIL: interface defaults, extern interface impls and module-value initialisers from the typed IR (D1473)
+
+Step 1 of the plan to delete the MSIL AST body lowering: the default methods of an interface, the members of an `impl` of an extern CLR interface and the initialisers of module-level values are lowered from the typed IR and counted in the census, so strict mode sees them. Protected `func` members and generic-closure-hosted lambdas turned out to have no separate AST path; `weaveAspectsMsil` is dead. The diagnostics at risk under D1382 (T0120, T0121, T0222, F0026) are dispositioned in the decision.

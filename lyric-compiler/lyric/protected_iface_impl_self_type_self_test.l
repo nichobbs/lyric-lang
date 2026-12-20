@@ -19,14 +19,8 @@
 //! `Lyric.Pipeline` (contract elaborator + weaver) that
 //! `llvm_self_test_self_iface.l`'s narrower harness bypasses.
 //!
-//! `Self` NESTED inside a generic type argument (`List[Self]`) is a
-//! SEPARATE, still-unsupported native shape (`protected_iface_impl_self_type_nested_self_test.l`,
-//! dotnet/JVM only) — native's generic types monomorphize per concrete type
-//! argument, and there is no call site to infer `T = Self` from at an
-//! interface declaration, so that shape stays a proper `N0006` diagnostic
-//! reported by `Lyric.LlvmBridge` before codegen runs rather than a silent
-//! lowering or an internal panic; splitting it into its own file keeps
-//! THIS file's bare-`Self` cases runnable on native.
+//! `Self` NESTED inside a generic type argument (`List[Self]`) is rejected for every target by the type checker (T0236, D1488; the
+//! `reject/self_nested_in_type_argument` case), so this file keeps only the bare-`Self` cases.
 @test_module
 package ProtectedIfaceImplSelfTypeSelfTest
 

@@ -7,8 +7,10 @@
 //! `semWait` is woken by a later `semPost` from another thread and a post made
 //! before the wait is not lost; `WorkerSet` joins every task, including tasks
 //! added by tasks, and can be reused; `runGuarded` passes a clean run through
-//! and, on dotnet and the JVM, reports a panic to `onFailure` (native has no
-//! unwinding, D-N-003, so that case is compiled out there). The stress cases
+//! and reports a panic to `onFailure` on every target (on native through the
+//! `setjmp` recovery point of `lyric_guarded_call`, D1509; the nesting, the
+//! release of a lock the body held and recovery on many threads are checked
+//! too, and a bare `lock` with no `defer` is released on native alone). The stress cases
 //! hand closures to threads from a function that returns at once, the shape
 //! behind the native closure-lifetime fix of #6797.
 //!
@@ -90,26 +92,95 @@ func spawnNested(set: in WorkerSet, c: in Counter, m: in Mutex): Unit {
   ()
 }
 
-@cfg(target = "dotnet")
 func checkGuardCatches(): Unit {
-  checkGuardCatchesBody()
-}
-
-@cfg(target = "jvm")
-func checkGuardCatches(): Unit {
-  checkGuardCatchesBody()
-}
-
-@cfg(target = "native")
-func checkGuardCatches(): Unit {
-}
-
-func checkGuardCatchesBody(): Unit {
   val c = newCounter()
   runGuarded({ -> panic("boom from work") }, { msg -> c.text = msg })
   assertTrue(c.text.contains("boom from work"), "runGuarded hands the panic message to onFailure")
   runGuarded({ -> c.n = 5 }, { msg -> c.n = 99 })
   assertEqualInt(c.n, 5, "a clean run does not call onFailure")
+}
+
+func lockedPanic(m: in Mutex, c: in Counter): Unit {
+  lock(m)
+  defer {
+    unlock(m)
+  }
+  c.n = c.n + 1
+  panic("panic with the lock held")
+}
+
+// A thread other than the guarded one takes `m` within two seconds.
+func otherThreadCanLock(m: in Mutex): Bool {
+  val done = newSem(0)
+  val got = newCounter()
+  startTask({ -> lock(m); got.n = 1; unlock(m); semPost(done) })
+  val ok = semWaitFor(done, 2000)
+  releaseSem(done)
+  ok and got.n == 1
+}
+
+func checkGuardReleasesLock(): Unit {
+  val m = newMutex()
+  val c = newCounter()
+  var i = 0
+  while i < 3 {
+    runGuarded({ -> lockedPanic(m, c) }, { msg -> c.text = msg })
+    i = i + 1
+  }
+  assertEqualInt(c.n, 3, "each guarded call ran the body")
+  assertTrue(c.text.contains("panic with the lock held"), "the message arrived")
+  assertTrue(otherThreadCanLock(m), "the lock is free after the guarded panics")
+  releaseMutex(m)
+}
+
+@cfg(target = "native")
+func checkGuardReleasesBareLock(): Unit {
+  val m = newMutex()
+  val c = newCounter()
+  runGuarded({ -> lock(m); lock(m); panic("bare lock") }, { msg -> c.text = msg })
+  assertTrue(c.text.contains("bare lock"), "the message arrived")
+  assertTrue(otherThreadCanLock(m), "every level of a lock taken without a defer is released")
+  releaseMutex(m)
+}
+
+@cfg(not(target = "native"))
+func checkGuardReleasesBareLock(): Unit {
+}
+
+func checkGuardNests(): Unit {
+  val c = newCounter()
+  runGuarded(
+    { ->
+      runGuarded({ -> panic("inner") }, { msg -> c.text = c.text + "[" + msg + "]" })
+      c.n = c.n + 1
+      panic("outer")
+    },
+    { msg -> c.text = c.text + "[" + msg + "]" }
+  )
+  assertEqualInt(c.n, 1, "the outer body went on after the inner panic was recovered")
+  assertTrue(c.text.contains("[inner") and c.text.contains("[outer"), "both panics were reported, inner first")
+}
+
+func checkGuardOnOtherThreads(): Unit {
+  val done = newSem(0)
+  val c = newCounter()
+  var i = 0
+  while i < 8 {
+    startTask({ -> runGuarded({ -> panic("worker panic") }, { msg -> bumpIfPanic(c, msg) }); semPost(done) })
+    i = i + 1
+  }
+  var got = 0
+  while got < 8 and semWaitFor(done, 5000) {
+    got = got + 1
+  }
+  releaseSem(done)
+  assertEqualInt(got, 8, "every task came back from its guarded panic")
+}
+
+func bumpIfPanic(c: in Counter, msg: in String): Unit {
+  if msg.contains("worker panic") {
+    c.n = c.n + 1
+  }
 }
 
 @cfg(target = "dotnet")
@@ -132,6 +203,53 @@ func checkPanickingTaskStillJoinsBody(): Unit {
   workerJoinAll(set)
   releaseWorkerSet(set)
   assertTrue(true, "workerJoinAll returned although a worker panicked")
+}
+
+// Tasks that park a thread (a server connection, a client's reader) must all
+// start promptly once capacity is asked for. On a default dotnet pool the
+// tasks past the core count start one per second or so, which left a gRPC
+// client's reader task waiting for a server's and a connection's parked
+// threads (#9514). This is the file's first test so the pool is still at its
+// default when it runs; 150 is under the 200-thread floor of the smallest
+// request and over any core count.
+test "ensureThreadCapacity(1) lets 150 parked tasks all start promptly" {
+  ensureThreadCapacity(1)
+  val started = newSem(0)
+  val release = newSem(0)
+  val finished = newSem(0)
+  val count = 150
+  var i = 0
+  while i < count {
+    startTask({ -> semPost(started); semWait(release); semPost(finished) })
+    i = i + 1
+  }
+  var seen = 0
+  var waited = 0
+  while seen < count and waited < 10000 {
+    if semTryWait(started) {
+      seen = seen + 1
+    } else {
+      Time.sleepMillis(5)
+      waited = waited + 5
+    }
+  }
+  i = 0
+  while i < count {
+    semPost(release)
+    i = i + 1
+  }
+  // Every task must be out of its wait before the semaphores are freed: on
+  // native `releaseSem` destroys the condition variable a task still waking
+  // from `semWait` would use (a `pthread_cond_wait` panic on macOS, #9569).
+  i = 0
+  while i < count {
+    semWait(finished)
+    i = i + 1
+  }
+  assertEqualInt(seen, count, "every parked task started within 10 s")
+  releaseSem(started)
+  releaseSem(release)
+  releaseSem(finished)
 }
 
 test "startTask runs its work on another thread" {
@@ -206,6 +324,31 @@ test "a semaphore wait is woken by a later post from another thread" {
   releaseSem(s)
 }
 
+test "semWaitFor takes a posted credit at once and times out against an empty semaphore" {
+  val s = newSem(1)
+  assertTrue(semWaitFor(s, 5000), "the initial credit is taken without waiting")
+  val started = Time.monotonicNanos()
+  assertFalse(semWaitFor(s, 60), "nothing was posted")
+  val elapsedMs = (Time.monotonicNanos() - started) / 1000000i64
+  assertTrue(elapsedMs >= 55i64, "it waited out the interval: " + elapsedMs.toString())
+  assertTrue(elapsedMs < 2000i64, "and no longer: " + elapsedMs.toString())
+  assertFalse(semWaitFor(s, 0), "a zero timeout tries once")
+  semPost(s)
+  assertTrue(semWaitFor(s, 0), "a zero timeout still takes a posted credit")
+  releaseSem(s)
+}
+
+test "semWaitFor is woken by a post from another thread well before its timeout" {
+  val s = newSem(0)
+  val started = Time.monotonicNanos()
+  postAfter(s, 80)
+  assertTrue(semWaitFor(s, 10000), "the post arrived inside the timeout")
+  val elapsedMs = (Time.monotonicNanos() - started) / 1000000i64
+  assertTrue(elapsedMs >= 60i64, "it blocked until the post: " + elapsedMs.toString())
+  assertTrue(elapsedMs < 5000i64, "and returned at the post, not at the timeout: " + elapsedMs.toString())
+  releaseSem(s)
+}
+
 test "a post made before the wait is not lost" {
   val s = newSem(0)
   semPost(s)
@@ -248,8 +391,24 @@ test "runGuarded runs the work and ensureThreadCapacity is harmless" {
   assertEqualInt(c.n, 7, "the work ran")
 }
 
-test "runGuarded reports a panic to onFailure where the target can catch one" {
+test "runGuarded reports a panic to onFailure" {
   checkGuardCatches()
+}
+
+test "runGuarded releases a lock the panicking body held" {
+  checkGuardReleasesLock()
+}
+
+test "runGuarded on native also releases a lock taken without a defer" {
+  checkGuardReleasesBareLock()
+}
+
+test "runGuarded calls nest" {
+  checkGuardNests()
+}
+
+test "runGuarded recovers on many threads at once" {
+  checkGuardOnOtherThreads()
 }
 
 test "a worker that panicked still counts as joined" {
@@ -300,4 +459,29 @@ test "acceptOutcome ends the loop on a dead listener and retries a failure of on
     "one bad connection is retried"
   )
   assertEqualInt(outcomeCode(acceptOutcome(TransportFailed(message = "reset"))), 1, "a transport failure is retried")
+}
+
+// #9341: a set whose tasks are never joined must not accumulate completion
+// credits (the dotnet semaphore overflowed after 2^31 tasks) or per-task state
+// (native kept a tid and a closure per task).
+test "a set nobody joins holds no credit and no pending count once its tasks end" {
+  val set = newWorkerSet()
+  val c = newCounter()
+  val m = newMutex()
+  var i = 0
+  while i < 200 {
+    val _ = workerAdd(set, { -> addOne(c, m) })
+    i = i + 1
+  }
+  var waited = 0
+  while waited < 400 and set.pending > 0 {
+    Time.sleepMillis(25)
+    waited = waited + 1
+  }
+  assertEqualInt(set.pending, 0, "every finished task left the pending count")
+  assertEqualInt(c.n, 200, "all 200 tasks ran")
+  assertFalse(semTryWait(set.idle), "no completion credit was posted for a set nobody joined")
+  workerJoinAll(set)
+  releaseWorkerSet(set)
+  releaseMutex(m)
 }

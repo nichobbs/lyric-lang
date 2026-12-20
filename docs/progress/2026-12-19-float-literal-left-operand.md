@@ -1,0 +1,3 @@
+# A `Double` literal beside a `Float` operand is a `Float` literal (#10220)
+
+`unifyPrimOperands` converted the right operand to the left one's type before it tried the other direction, so in `1.0 / zero` with `zero: Float` the `Float` operand was widened to `Double` and the division was a `Double` one whose result the JVM then stored with `fstore` (`VerifyError: Bad type on operand stack`). A `Double` literal operand is now retyped to the other operand's type first, as the checker accepts it and as the right-hand literal case already was. `float32_self_test.l` pins `1.0 / zero`, `zero / zero` and a literal numerator, factor and minuend, and passes on dotnet and the JVM.

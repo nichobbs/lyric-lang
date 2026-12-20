@@ -17,6 +17,18 @@ trap 'rm -rf "$WORK"' EXIT
 export NuGetAudit=false
 fail=0
 
+# Runs the program a case built.  A build that failed leaves no jar, and `java -jar` on a missing file exits 1, which reads as the
+# program's own exit code: say that the build produced nothing and print the build log's first errors (exit status 125).
+run_built_jar() {
+  local name="$1"
+  if [[ ! -f "$WORK/$name.jar" ]]; then
+    echo "FAIL ($name): the build produced no jar; the build log's first errors:" >&2
+    grep -m3 -E "error" "$WORK/$name.log" >&2 || true
+    return 125
+  fi
+  (cd "$WORK" && java -jar "$name.jar" >/dev/null 2>&1)
+}
+
 # check NAME EXIT_CODE <<< source
 check() {
   local name="$1" want="$2" src="$WORK/$1.l" log="$WORK/$1.log"
@@ -54,6 +66,58 @@ check_counted() {
   fi
   echo "ok   $name"
 }
+
+# A generic function over `array[N, Int]` that stores its argument in a `var` and returns it: the typed IR copies the read at
+# the generic span (D1231), so the instance does not write into its caller's array.
+check value_generic_array_copy 0 <<'LYRIC'
+package ValueGenericCopy
+func doubledOf[N: Nat](a: in array[N, Int]): array[N, Int] {
+  var r = a
+  for i in 0 ..< N {
+    r[i] = a[i] * 2
+  }
+  r
+}
+func main(): Int {
+  val a: array[3, Int] = [1, 2, 3]
+  val d = doubledOf(a)
+  if a[0] == 1 and d[0] == 2 { 0 } else { 1 }
+}
+LYRIC
+
+# A bound call of an interface method that takes and returns `Self`: the method's signature names `Self`, which the
+# builder converted without the interface and so left the callee with no symbol entry (I0003, D1230).
+check self_typed_bound_call 0 <<'LYRIC'
+package SelfBound
+interface Pick { func pk(self: in Self, other: in Self, c: in Bool): Self }
+record Acc { n: Int }
+impl Pick for Acc {
+  func pk(self: in Self, other: in Self, c: in Bool): Self {
+    if c { self } else { Acc(n = other.n + self.n) }
+  }
+}
+func viaBound[T](x: in T, y: in T, c: in Bool): T where T: Pick = x.pk(y, c)
+func main(): Int {
+  val r = viaBound(Acc(n = 5), Acc(n = 6), false)
+  if r.n == 11 { 0 } else { 1 }
+}
+LYRIC
+
+# A value-generic `var r: array[N, Int]` with no initializer starts as its zero value in the instance (D1235), as in the AST path.
+check value_generic_array_zero 0 <<'LYRIC'
+package ValueGenericZero
+func filledWith[N: Nat](v: in Int): array[N, Int] {
+  var r: array[N, Int]
+  for i in 0 ..< N {
+    r[i] = v + i
+  }
+  r
+}
+func main(): Int {
+  val a = filledWith[3](10)
+  if a[0] == 10 and a[1] == 11 and a[2] == 12 { 0 } else { 1 }
+}
+LYRIC
 
 # A function with a doc comment, passed by name as a value before its declaration: the item's span
 # starts at the doc comment, the signature's at `func`, and the reference must still resolve to the
@@ -926,7 +990,7 @@ if [[ -z "$jline" || "$(sed -E 's/.*: ([0-9]+) of ([0-9]+) function.*/\1/' <<<"$
 elif ! grep -q "^I0003 census .*: 0 diagnostic" "$WORK/jvm_host_chain.log"; then
   echo "FAIL (jvm_host_chain): the verifier rejected a built body"; fail=1
 else
-  (cd "$WORK" && java -jar jvm_host_chain.jar >/dev/null 2>&1); got=$?
+  run_built_jar jvm_host_chain; got=$?
   if [[ "$got" != "0" ]]; then echo "FAIL (jvm_host_chain): exit code $got, want 0"; fail=1; else echo "ok   jvm_host_chain"; fi
 fi
 # A host array result (`readAllBytes()`) is the checker's slice, not a plain host class, so a chain on a
@@ -1050,7 +1114,7 @@ if [[ -z "$sline" || "$(sed -E 's/.*: ([0-9]+) of ([0-9]+) function.*/\1/' <<<"$
 elif ! grep -q "^I0003 census \[.*jvm_host_static_shapes.l\]: 0 diagnostic" "$WORK/jvm_host_static_shapes.log"; then
   echo "FAIL (jvm_host_static_shapes): the verifier rejected a built body"; fail=1
 else
-  (cd "$WORK" && java -jar jvm_host_static_shapes.jar >/dev/null 2>&1); got=$?
+  run_built_jar jvm_host_static_shapes; got=$?
   if [[ "$got" != "0" ]]; then echo "FAIL (jvm_host_static_shapes): exit code $got, want 0"; fail=1; else echo "ok   jvm_host_static_shapes"; fi
 fi
 # Host overloads of one arity that differ in their result, chosen by the argument types where the checker
@@ -1144,7 +1208,7 @@ if [[ -z "$oline" || "$(sed -E 's/.*: ([0-9]+) of ([0-9]+) function.*/\1/' <<<"$
 elif ! grep -q "^I0003 census \[.*jvm_host_overload_shapes.l\]: 0 diagnostic" "$WORK/jvm_host_overload_shapes.log"; then
   echo "FAIL (jvm_host_overload_shapes): the verifier rejected a built body"; fail=1
 else
-  (cd "$WORK" && java -jar jvm_host_overload_shapes.jar >/dev/null 2>&1); got=$?
+  run_built_jar jvm_host_overload_shapes; got=$?
   if [[ "$got" != "0" ]]; then echo "FAIL (jvm_host_overload_shapes): exit code $got, want 0"; fail=1; else echo "ok   jvm_host_overload_shapes"; fi
 fi
 # A call on a restored package's concrete type takes the default of the `impl` method it resolves to,
@@ -1402,7 +1466,7 @@ if [[ -z "$jline" || "$(sed -E 's/.*: ([0-9]+) of ([0-9]+) function.*/\1/' <<<"$
 elif ! grep -q "^I0003 census \[.*jvm_host_local_receiver.l\]: 0 diagnostic" "$WORK/jvm_host_local_receiver.log"; then
   echo "FAIL (jvm_host_local_receiver): the verifier rejected a built body"; fail=1
 else
-  (cd "$WORK" && java -jar jvm_host_local_receiver.jar >/dev/null 2>&1); got=$?
+  run_built_jar jvm_host_local_receiver; got=$?
   if [[ "$got" != "0" ]]; then echo "FAIL (jvm_host_local_receiver): exit code $got, want 0"; fail=1; else echo "ok   jvm_host_local_receiver"; fi
 fi
 # A `Std.*` package sees the `internal` functions of another `Std.*` package (`Std.Tls`'s `rawHandle`
@@ -1748,7 +1812,7 @@ if [[ -z "$kline" || "$(sed -E 's/.*: ([0-9]+) of ([0-9]+) function.*/\1/' <<<"$
    ! grep -q "^I0003 census \[.*jvm_host_kernel_shapes.l\]: 0 diagnostic" "$WORK/jvm_host_kernel_shapes.log"; then
   echo "FAIL (jvm_host_kernel_shapes): not every body built, or the verifier rejected one"; grep -E "first error|I0003" "$WORK/jvm_host_kernel_shapes.log" | head -4; fail=1
 else
-  (cd "$WORK" && java -jar jvm_host_kernel_shapes.jar >/dev/null 2>&1); got=$?
+  run_built_jar jvm_host_kernel_shapes; got=$?
   if [[ "$got" != "0" ]]; then echo "FAIL (jvm_host_kernel_shapes): exit code $got, want 0"; fail=1; else echo "ok   jvm_host_kernel_shapes"; fi
 fi
 # `format1`-`format4` take their arguments of any type, as `println` does (the checker types their
@@ -2283,6 +2347,22 @@ func main(): Int {
 }
 LYRIC
 
+# A binary operator between an Int and a Long operand, on either side (#9078): the builder states the
+# widening on the narrower operand, so a backend never sees two operand types.
+check mixed_width_binary 0 <<'LYRIC'
+package Shapes13
+
+func main(): Int {
+  val i: Int = 2147483647
+  val l: Long = 1i64
+  val a = i + l
+  val b = l + i
+  val c = l < i
+  if a == 2147483648i64 and b == 2147483648i64 and c == true { return 0 }
+  return 1
+}
+LYRIC
+
 # A match arm of a type from a package the file does not import joined with an open `newList()` (D769): the
 # checker spells the join's type by its package (`Rep.A.Prop`), which the builder resolves without the
 # file's import rule, as a spelling the checker made and no source of the file's.
@@ -2347,5 +2427,261 @@ if grep -q "TIR build census \[.*src/main.l\]: 2 of 2 function bodies built" "$W
 else
   echo "FAIL (unimported_type_in_open_join)"; grep -E "first error" "$WORK/unimp.log" | head -3; fail=1
 fi
+
+# A `for` over an async generator's call (D1038): the iterable is the direct call, typed by the yielded type, which the
+# verifier accepts only as a `for` iterable; the generator may be declared in another package of the build.
+check generator_for "" <<'LYRIC'
+package Shapes18
+
+async func three(): Int {
+  yield 1
+  yield 2
+  yield 3
+}
+
+func total(): Int {
+  var s = 0
+  for x in three() {
+    s = s + x
+  }
+  s
+}
+LYRIC
+mkdir -p "$WORK/genproj/src/lib" "$WORK/genproj/src/app"
+cat > "$WORK/genproj/lyric.toml" <<'TOML'
+[package]
+name = "GenShapes"
+version = "0.1.0"
+
+[project]
+name = "GenShapes"
+output = "single"
+output_assembly = "GenShapes.dll"
+
+[project.packages]
+"GenShapes.Lib" = "src/lib"
+"GenShapes.App" = "src/app"
+TOML
+cat > "$WORK/genproj/src/lib/lib.l" <<'LYRIC'
+package GenShapes.Lib
+
+pub async func three(): Int {
+  yield 1
+  yield 2
+  yield 3
+}
+LYRIC
+cat > "$WORK/genproj/src/app/app.l" <<'LYRIC'
+package GenShapes.App
+
+import GenShapes.Lib
+
+func total(): Int {
+  var s = 0
+  for x in three() {
+    s = s + x
+  }
+  s
+}
+LYRIC
+(cd "$WORK/genproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target dotnet >"$WORK/genproj.log" 2>&1)
+if grep -q "TIR build census \[.*src/app/app.l\]: 1 of 1 function bodies built" "$WORK/genproj.log" && \
+   grep -q "I0003 census \[.*src/app/app.l\]: 0 diagnostic" "$WORK/genproj.log"; then
+  echo "ok   generator_for_other_package"
+else
+  echo "FAIL (generator_for_other_package)"; grep -E "first error|I0003" "$WORK/genproj.log" | head -3; fail=1
+fi
+
+# A generic of a restored package is taken from its interface's carried body unless the body reaches a private helper nothing
+# emits yet (docs/70 section 9.4, D1232): `ident` is specialised, `viaHidden` is held back.
+mkdir -p "$WORK/carriedproj/src/lib" "$WORK/carriedproj/src/app"
+cat > "$WORK/carriedproj/lyric.toml" <<'TOML'
+[package]
+name = "CarriedShapes"
+version = "0.1.0"
+
+[project]
+name = "CarriedShapes"
+output = "single"
+output_assembly = "CarriedShapes.dll"
+
+[project.packages]
+"CarriedShapes.Lib" = "src/lib"
+"CarriedShapes.App" = "src/app"
+TOML
+cat > "$WORK/carriedproj/src/lib/lib.l" <<'LYRIC'
+package CarriedShapes.Lib
+
+func hidden(n: in Int): Int {
+  n + 1
+}
+
+pub func ident[T](x: in T): T {
+  x
+}
+
+pub func viaHidden[T](x: in T): T {
+  val k = hidden(1)
+  x
+}
+LYRIC
+cat > "$WORK/carriedproj/src/app/app.l" <<'LYRIC'
+package CarriedShapes.App
+
+import CarriedShapes.Lib
+
+func main(): Int {
+  val a = ident(3)
+  val b = viaHidden(4)
+  a + b - 7
+}
+LYRIC
+(cd "$WORK/carriedproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target dotnet >"$WORK/carriedproj.log" 2>&1)
+# dotnet emits every private function public in its host class (D1205) and adopts the carried-body provider (D1208), so `viaHidden`'s body that
+# reaches the hidden `hidden` is complete: both generics are specialised from a carried body and none is held back.
+if grep -q "mono carried census \[.*src/app/app.l\]: 2 generic(s) specialised from a carried body, 0 held back, 0 verifier diagnostic" "$WORK/carriedproj.log"; then
+  echo "ok   carried_generic_census"
+else
+  echo "FAIL (carried_generic_census)"; grep -E "carried census|held back" "$WORK/carriedproj.log" | head -3; fail=1
+fi
+
+# A carried generic over a generic invariant type gets the type's boundary checks through a generic checker written in the
+# consumer, so it is no longer held back (D1239); a violated invariant panics with the AST path's text and a satisfied one runs.
+mkdir -p "$WORK/geninvproj/src/lib" "$WORK/geninvproj/src/app"
+sed -e 's/CarriedShapes/GenInvShapes/g' "$WORK/carriedproj/lyric.toml" > "$WORK/geninvproj/lyric.toml"
+cat > "$WORK/geninvproj/src/lib/lib.l" <<'LYRIC'
+package GenInvShapes.Lib
+
+pub record Box[U] {
+  v: U
+  n: Int
+  invariant: n >= 0
+}
+
+pub func make[T](v: in T, n: in Int): Box[T] {
+  Box(v = v, n = n)
+}
+LYRIC
+for want in ok bad; do
+  n=5
+  if [ "$want" = bad ]; then n=-1; fi
+  cat > "$WORK/geninvproj/src/app/app.l" <<LYRIC
+package GenInvShapes.App
+
+import GenInvShapes.Lib
+
+func main(): Int {
+  val b = make(1, $n)
+  b.n - 5
+}
+LYRIC
+  # The native cases of this fixture are in native-via-tir-e2e.sh: this script runs in the census job, which has no native toolchain.
+  targets="dotnet"
+  for target in $targets; do
+    if [ "$want" = ok ] && [ "$target" = dotnet ]; then
+      (cd "$WORK/geninvproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target dotnet >"$WORK/geninv_census.log" 2>&1)
+    fi
+    (cd "$WORK/geninvproj" && "$LYRIC" run --manifest lyric.toml --target "$target" >"$WORK/geninv_${want}_$target.log" 2>&1)
+    rc=$?
+    if [ "$want" = ok ]; then
+      if [ "$rc" -eq 0 ]; then
+        echo "ok   carried_generic_invariant_satisfied_$target"
+      else
+        echo "FAIL (carried_generic_invariant_satisfied_$target)"; tail -3 "$WORK/geninv_${want}_$target.log"; fail=1
+      fi
+    elif grep -q 'InvariantViolated: GenInvShapes.Lib.Box invariant n >= 0' "$WORK/geninv_${want}_$target.log"; then
+      echo "ok   carried_generic_invariant_violated_$target"
+    else
+      echo "FAIL (carried_generic_invariant_violated_$target)"; tail -3 "$WORK/geninv_${want}_$target.log"; fail=1
+    fi
+  done
+  if [ "$want" = ok ]; then
+    if grep -q "mono carried census \\[.*src/app/app.l\\]: .* 0 held back, 0 verifier diagnostic" "$WORK/geninv_census.log"; then
+      echo "ok   carried_generic_invariant_census"
+    else
+      echo "FAIL (carried_generic_invariant_census)"; grep -E "carried census|held back" "$WORK/geninv_census.log" | head -3; fail=1
+    fi
+  fi
+done
+
+# The same on the JVM: every private function is `public static` in its package's class (D1222), so the declaring package emits its hidden
+# exports and `viaHidden`'s carried body is complete: both generics are specialised, nothing is held back (D1248).
+(cd "$WORK/carriedproj" && "$LYRIC" build --verify-ir --manifest lyric.toml --target jvm >"$WORK/carriedproj_jvm.log" 2>&1)
+if grep -q "mono carried census \[.*src/app/app.l\]: 2 generic(s) specialised from a carried body, 0 held back, 0 verifier diagnostic" "$WORK/carriedproj_jvm.log"; then
+  echo "ok   carried_generic_census_jvm"
+else
+  echo "FAIL (carried_generic_census_jvm)"; grep -E "carried census|held back" "$WORK/carriedproj_jvm.log" | head -3; fail=1
+fi
+
+# A generic union, an enum and a distinct type declare no invariants, and the interface says so (D1256): a carried generic over
+# `Box[T]` of a restored dependency is specialised in the consumer, not held back, so the MSIL census finds a Tir.Mono instance
+# for each of the AST's specialisation copies.
+mkdir -p "$WORK/unionlib/lib/src" "$WORK/unionlib/app/src"
+cat > "$WORK/unionlib/lib/lyric.toml" <<'TOML'
+[package]
+name = "UnionLib"
+version = "0.1.0"
+
+[project]
+name = "UnionLib"
+output = "single"
+output_assembly = "UnionLib.dll"
+
+[project.packages]
+"Un.Lib" = "src"
+TOML
+cat > "$WORK/unionlib/lib/src/lib.l" <<'LYRIC'
+package Un.Lib
+
+pub union Box[T] {
+  case Full(value: T)
+  case Empty
+}
+
+pub func makeFull[T](v: in T): Box[T] {
+  Full(value = v)
+}
+
+pub func unwrapOrBox[T](b: in Box[T], default: in T): T {
+  match b {
+    case Full(v) -> v
+    case Empty -> default
+  }
+}
+LYRIC
+cat > "$WORK/unionlib/app/lyric.toml" <<'TOML'
+[package]
+name = "UnionApp"
+version = "0.1.0"
+
+[project]
+name = "UnionApp"
+output = "single"
+output_assembly = "UnionApp.dll"
+
+[project.packages]
+"Un.App" = "src"
+
+[dependencies]
+"UnionLib" = { path = "../lib" }
+TOML
+cat > "$WORK/unionlib/app/src/app.l" <<'LYRIC'
+package Un.App
+
+import Un.Lib
+
+func main(): Int {
+  unwrapOrBox(makeFull(42), 0) - 42
+}
+LYRIC
+(cd "$WORK/unionlib/lib" && "$LYRIC" build --manifest lyric.toml --target dotnet >"$WORK/unionlib_lib.log" 2>&1)
+(cd "$WORK/unionlib/app" && "$LYRIC" build --verify-ir --via-tir --manifest lyric.toml --target dotnet >"$WORK/unionlib_app.log" 2>&1)
+if grep -q "mono carried census \\[.*src/app.l\\]: .* 0 held back, 0 verifier diagnostic" "$WORK/unionlib_app.log" &&
+  ! grep -q "AST specialisation copies\|^  fallback:" "$WORK/unionlib_app.log"; then
+  echo "ok   carried_generic_union_not_held_back"
+else
+  echo "FAIL (carried_generic_union_not_held_back)"; grep -E "carried census|held back|specialisation" "$WORK/unionlib_app.log" | head -4; fail=1
+fi
+(cd "$WORK/unionlib/app" && dotnet bin/UnionApp.dll >/dev/null 2>&1) || { echo "FAIL (carried_generic_union_runs)"; fail=1; }
 
 exit $fail

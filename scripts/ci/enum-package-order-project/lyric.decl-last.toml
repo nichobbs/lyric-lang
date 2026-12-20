@@ -1,0 +1,13 @@
+[package]
+name = "EnumPackageOrder"
+version = "0.1.0"
+
+[project]
+name = "EnumPackageOrder"
+output = "single"
+output_assembly = "EnumPackageOrder.dll"
+
+[project.packages]
+"EApp" = "app"
+"EModel" = "model"
+"EKinds" = "kinds"

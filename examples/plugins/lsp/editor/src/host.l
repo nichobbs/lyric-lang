@@ -368,8 +368,8 @@ func run(pluginsDir: in String): Int {
 }
 
 func main(): Int {
-  // `args()` follows the host's convention on argv0, so the directory is the
-  // last argument.
+  // `args()` holds the program's arguments only (D1500); the directory is the
+  // last one.
   val argv = args()
   if argv.length == 0 {
     println("usage: Editor.Host <plugins-directory>")

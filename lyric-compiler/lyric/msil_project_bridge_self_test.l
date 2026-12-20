@@ -2132,27 +2132,17 @@ test "stdlib types reconstruct from compiled bundle contract metadata" {
   assertTrue(foundResult, "stdlib_from_compiled_bundle: Std.Core.Result reconstructed")
 }
 
-// Regression for #5809/#5825 (D-progress-686): `emitGenericExternMember`
-// declines an INSTANCE-method call on a value-type generic-declaring
-// extern receiver (e.g. `ValueTask`1.get_IsCompletedSuccessfully()`) with
-// an explicit build-time `panic`, rather than emitting an invalid
-// `castclass` against a VALUETYPE-tagged TypeSpec that would compile clean
-// and only fault at runtime/verification.
-//
-// #6449/#6459 (D-progress-762): `Msil.Bridge` keeps its throw-on-refusal
-// LIBRARY contract — the panic deliberately escapes `compileProjectToMsil`
-// so this test can assert the exact refusal message (the `Jvm.Bridge`
-// convention; the jvm_* bridge suites do the same for J-codes).
-// Containment into a T0119/T0120 diagnostic happens one layer up, in
-// `Lyric.Emitter`'s `msilBridgePanicDiagnostic` boundary — asserted by
-// `generic_extern_valuetype_instance_self_test.l` (this exact refusal,
-// through `emitProject`, from `EmitResult.diagnostics`).
-test "instance call on a value-type generic-declaring extern panics at build time, not silently" {
+// #5809/#5825 (D-progress-686), lifted by D1465: an INSTANCE-method call on a value-type generic-declaring extern receiver (e.g.
+// `ValueTask`1.get_IsCompletedSuccessfully()`) used to be declined with a build-time `panic`, because the receiver-loading code emitted a
+// `castclass` against a VALUETYPE-tagged TypeSpec.  A receiver declared through the closed alias of the struct (`ValueTaskOfObj`) is now passed by
+// address (`ldarga`) and the member is reached with `call`, so the build succeeds; the runtime result is pinned in
+// `host_generic_value_self_test.l`.  A receiver erased to `object` is still declined, pinned by `generic_extern_valuetype_instance_self_test.l`.
+test "instance call on a closed value-type generic extern receiver compiles (D1465)" {
   val packages: List[ProjectPackagePayload] = newList()
   packages.add(
     mkPkg(
-      "ValueTypeInstanceCall.Bad",
-      "package ValueTypeInstanceCall.Bad\n" +
+      "ValueTypeInstanceCall.Good",
+      "package ValueTypeInstanceCall.Good\n" +
         "extern type ValueTaskOfObj = \"System.Threading.Tasks.ValueTask`1[System.Object]\"\n" +
         "@externInstance\n" +
         "@externTarget(\"System.Threading.Tasks.ValueTask`1.get_IsCompletedSuccessfully\")\n" +
@@ -2173,12 +2163,10 @@ test "instance call on a value-type generic-declaring extern panics at build tim
     panicked = true
     panicMsg = b.message
   }
+  val built = File.fileExists(dllPath)
   cleanup(dir)
-  assertTrue(panicked, "value-type instance-call extern: compileProjectToMsil panics instead of returning")
-  assertTrue(
-    Str.contains(panicMsg, "INSTANCE call on a value-type generic-declaring type"),
-    "value-type instance-call extern: panic message names the unsupported shape (got: " + panicMsg + ")"
-  )
+  assertFalse(panicked, "value-type instance-call extern: compileProjectToMsil builds (got: " + panicMsg + ")")
+  assertTrue(built, "value-type instance-call extern: the assembly is written")
 }
 
 // #6462: end-to-end identity pin for T0119 — the extern static-member

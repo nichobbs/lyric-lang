@@ -1,0 +1,5 @@
+# JVM on TIR: generic interfaces and opaque types of other packages (docs/70 phase 5b part 4, D1347)
+
+The two tolerated families of #9933 and #9934 are gone. A parameter, argument or local of a generic interface of another package (`Holder[Int]`) and a call through it (a default method included) lower from TIR: the code generator's interface-class registry now holds the generic interfaces of the bundle's other packages, not only the non-generic ones. A consumer's instance of a generic member of an opaque type of another package (`Win.sum[2]` reading `self.cells`) lowers from TIR through the declaring package's public `$name()` accessors. `strictTolerated` loses the prefixes `a parameter of type `, `an argument of type `, `a local of type `, `a field read of ` and `a call through an interface the code generator does not emit`.
+
+Pinned by `scripts/ci/jvm-via-tir/restoredgeneric/` in `jvm-via-tir-e2e.sh` (every function lowered from TIR, output equal to the AST build's and to the specified output); the generic-interface restored-package and default-method cross-package self-tests and `value-generic-record-e2e.sh` report no JVM fallback.

@@ -122,6 +122,34 @@ Maven support extends the same command for JVM targets:
    the surface that will be in scope; the generator is idempotent and
    deterministic (sorted by name, locked to the version).
 
+**Transient download failures (D997).** Maven Central rate-limits (HTTP 429)
+and occasionally answers 5xx; a restore must not fail a build for that. The
+resolver retries a transient failure (HTTP 429, 500, 502, 503, 504, and
+connections that reset or time out) on two layers: the transport's own short
+retry (two attempts, honouring `Retry-After` up to 60 s) and an outer
+exponential backoff (up to five attempts, 2 s doubling to a 60 s cap), each
+outer attempt re-resolving on a fresh session so only the artifacts the local
+repository does not hold yet are fetched again. A permanent failure (404, 401,
+403, a checksum mismatch, a malformed POM) fails at once without a retry.
+The message names the coordinate, the repository and the status, for example
+`lyric-resolver: cannot download io.grpc:grpc-core:jar:1.65.0 from central
+(https://repo1.maven.org/maven2/): HTTP 429 Too Many Requests (after 5
+attempts)`. The request JSON accepts an optional `"retry"` object
+(`maxAttempts`, `baseDelayMs`, `maxDelayMs`) so the tests run against a local
+stub repository without waiting. When Central's transient failures outlast
+those retries the resolver resolves again against `"fallbackRepositories"`
+(default Google's mirror,
+`https://maven-central.storage-download.googleapis.com/maven2/`; `[]` disables
+it), keeping the repository id `central` so cached artifacts serve either
+location; `"centralUrl"` names the URL `central` stands for. Central and the
+mirrors verify checksums strictly (policy `fail`): a mismatch or a missing
+checksum is a permanent failure, never retried or sent to a mirror (D1012). CI caches `~/.m2/repository`, keyed on
+`resolver/pom.xml`, the `[maven]` tables and `lyric.lock` files
+(`scripts/ci/maven-cache-key.sh`, `.github/actions/maven-cache`), one key for
+every runner OS. One job, `maven-warm` in `ci.yml`, resolves every manifest
+with a `[maven]` table (`scripts/ci/warm-maven-cache.sh`) and is the only
+writer; every other job restores (D1011).
+
 Only direct `[maven]` dependencies receive auto-shims. Transitive
 dependencies are resolved and materialised for the runtime classpath but
 do not get shims unless the user declares them explicitly (keeps the
@@ -217,8 +245,7 @@ Shim generator policy:
 
 Unchecked exceptions (`RuntimeException` and `Error` subclasses) propagate
 as unhandled bugs — the same as a contract violation — and are not wrapped.
-The caller can convert them to `JvmException` via the `Std.Jvm.catch`
-intrinsic (Q-J012, shipped — see below).
+There is no `Std.Jvm.catch`: it was removed in D1504 (see Q-J012).
 
 `JvmException` is a single opaque wrapper over `java.lang.Exception`.
 Callers that need to distinguish exception types call `typeName` and match
@@ -405,18 +432,12 @@ subclasses thrown by Java code (e.g. `NullPointerException` escaping a
 poorly-written library). Today there is no Lyric-level way to intercept
 unchecked exceptions without crashing the thread.
 
-**RESOLVED (shipped, D-progress-249):** `Std.Jvm.catch[T](action: func(): T):
-Result[T, JvmException]` in `lyric-stdlib/std/_kernel/jvm.l` is
-`@stable(since="1.0")` and is a real JVM codegen intrinsic —
-`lowerCatchIntrinsic` (`lyric-compiler/jvm/codegen/04_calls.l`) macro-expands
-a literal-lambda `catch({ -> body })` call to an inline try-catch: the lambda
-body lowers as the try region, success wraps the result in `Result$Ok`, and
-any `java.lang.Exception` is caught and wrapped in `Result$Err`. No separate
-`ExceptionHelper.catch` Java helper or `invokedynamic` path is needed. `Error`
-subclasses are NOT caught (they propagate as unrecoverable JVM errors) per
-the conservative bootstrap default. Known limitation: a non-literal lambda
-argument falls through to the general call path, which fails at JVM load
-time. Verified by stage B127 (`lyric-compiler/jvm/self_test_b127.l`).
+**RESOLVED (withdrawn, D1504):** `Std.Jvm.catch[T](action: func(): T): Result[T, JvmException]`
+shipped as a codegen intrinsic in D-progress-249, but its declaration never
+parsed (`func(): T` is not a type), the intrinsic left the JVM backend with the
+AST lowering, and no program called it, so it was removed (#10209). Unchecked
+exceptions still propagate as bugs; a Java API that declares a checked
+exception is wrapped by Q-J013's call-site lowering.
 
 ### Q-J013: JVM emitter call-site try-catch for checked-exception methods
 
@@ -426,8 +447,7 @@ Lyric return type is `Result[T, JvmException]`, rather than a plain
 `invokestatic` / `invokevirtual`. `lowerExternTargetBody`
 (`lyric-compiler/jvm/codegen/04_calls.l`) detects the `@externTarget`
 annotation, resolves `isResultJvmException(ret)`, and when true wraps the
-invoke in the same `Result$Ok`/`Result$Err` try-catch pattern
-`lowerCatchIntrinsic` (Q-J012) uses. Direct (non-wrapped) return otherwise.
+invoke in a `Result$Ok`/`Result$Err` try-catch. Direct (non-wrapped) return otherwise.
 Verified by stage B128 (`lyric-compiler/jvm/self_test_b128.l`): a
 `ParseWrapper.tryParseInt(String): Object` externTarget wrapping
 `Integer.parseInt` returns `ok:42` for `"42"` and `err:NumberFormatException`

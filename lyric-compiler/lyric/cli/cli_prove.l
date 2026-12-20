@@ -14,6 +14,9 @@ import Lyric.Lexer
 import Lyric.Parser as Parser
 import Lyric.ModeChecker as MC
 import Lyric.Verifier as Verifier
+import Lyric.Iface.{decodeIface}
+import Lyric.VerifierIface.{PackageProofs}
+import Lyric.Symbols.{newDefPathInterner}
 import Lyric.Discovery as Disc
 import Lyric.DiagnosticUtil as DiagUtil
 import Lyric.BuildDefines as BD
@@ -269,7 +272,11 @@ func cmdProve(argv: in slice[String]): Int {
     // pattern may name (#8230, #8231).
     val projectManifests: List[String] = newList()
     projectManifests.add(projectMfPath)
-    val projectImports = proveImportScope(buildSettings.target, projectManifests)
+    val projectImports = proveImportScopeWithDependencies(
+      proveImportScope(buildSettings.target, projectManifests),
+      projectManifests,
+      buildSettings
+    )
     var totalGoals = 0
     var totalDischarged = 0
     var anyError = false
@@ -371,14 +378,32 @@ func cmdProve(argv: in slice[String]): Int {
 
   // The file's package is the build's: its manifest entry's files, or its
   // directory tree (#8108).
-  val fileScope = match Disc.packageFileSetForSource(sourcePath) {
-    case Some(fs) -> Verifier.scopeFromPackageFiles(
-      Some(value = fs.files),
-      fs.fromManifest,
-      Disc.normalizePath(sourcePath),
-      source
-    )
-    case None -> Verifier.unknownPackageScope()
+  val outOfTree = Disc.outOfTreeListing(sourcePath)
+  match outOfTree {
+    case Some(l) -> {
+      printErr(
+        "prove: warning: " + l.manifestPath + " lists " + sourcePath + " in package '" + l.entryName +
+          "' from outside its own tree, so the package this file is built in cannot be known from the file alone; " +
+          "a sibling there may declare its own Result or Option, so the proof treats the package as unknown.  " +
+          "Prove that package with `lyric prove --manifest " +
+          l.manifestPath +
+          "`."
+      )
+    }
+    case None -> ()
+  }
+  val fileScope = if isSome(outOfTree) {
+    Verifier.unknownPackageScope()
+  } else {
+    match Disc.packageFileSetForSource(sourcePath) {
+      case Some(fs) -> Verifier.scopeFromPackageFiles(
+        Some(value = fs.files),
+        fs.fromManifest,
+        Disc.normalizePath(sourcePath),
+        source
+      )
+      case None -> Verifier.unknownPackageScope()
+    }
   }
   val fileBuilds = proveBuildConfigsForFile(sourcePath, buildSettings, manifestArg)
   val summary = Verifier.proveSourceForBuilds(
@@ -386,7 +411,11 @@ func cmdProve(argv: in slice[String]): Int {
     allowUnverified,
     Verifier.withImportScope(
       fileScope,
-      proveImportScope(buildSettings.target, Disc.manifestsListingSource(sourcePath))
+      proveImportScopeWithDependencies(
+        proveImportScope(buildSettings.target, Disc.manifestsListingSource(sourcePath)),
+        Disc.manifestsListingSource(sourcePath),
+        buildSettings
+      )
     ),
     fileBuilds
   )
@@ -850,6 +879,55 @@ func proveImportScope(target: in Emitter.CompileTarget, manifests: in List[Strin
   Verifier.importScopeWithManifests(Verifier.importScopeWithSources(Verifier.emptyImportScope(), stdlib), manifests)
 }
 
+// `sc` with the package interfaces of the restored dependencies of the manifests at `manifestPaths` added
+// (docs/70 §10.3, D1183): a proof reads the contracts of an imported function from the dependency's
+// interface, a `.NET` assembly's `Lyric.Interface.<Pkg>` resources or a JAR's `META-INF/lyric/<Pkg>.lyri`
+// entries.  A manifest with no dependency, whose lock is missing or stale, or whose dependencies cannot
+// all be used adds nothing (the type check reports the unbuilt dependency); an assembly or JAR without an
+// interface adds nothing, so a package it declares stays unknown and its calls are not checked against a
+// contract.
+func proveImportScopeWithDependencies(
+  sc: in Verifier.ImportScope, manifestPaths: in List[String], build: in ProveBuild
+): Verifier.ImportScope {
+  var acc = sc
+  for mfPath in manifestPaths {
+    val mfText = match File.readText(mfPath) { case Ok(t) -> t; case Err(_) -> continue }
+    val manifest = match Mf.parseManifest(mfText, mfPath) { case Ok(m) -> m; case Err(_) -> continue }
+    if manifest.deps.count == 0 or lockNeedsRestore(mfPath, manifest) {
+      continue
+    }
+    val resolved = resolveManifestDependenciesAs(
+      "prove",
+      manifest,
+      mfPath,
+      build.target,
+      build.cliFeatures,
+      build.noDefaultFeatures
+    )
+    if resolved.hadWorkspaceError or resolved.hadUnsupportedDep or resolved.hadUnbuiltLocalDep {
+      continue
+    }
+    for entry in resolved.restoredDlls {
+      val tab = Str.indexOfRaw(entry, "\t")
+      val dllPath = if tab >= 0 { entry.substring(tab + 1, entry.length - tab - 1) } else { entry }
+      match interfacesOfAs(dllPath, true) {
+        case Some(found) -> {
+          for f in found {
+            match decodeIface(f.bytes, newDefPathInterner()) {
+              case Ok(iface) -> {
+                acc = Verifier.importScopeWithInterface(acc, iface)
+              }
+              case Err(_) -> ()
+            }
+          }
+        }
+        case None -> ()
+      }
+    }
+  }
+  acc
+}
+
 // The builds a proof of the source file at `sourcePath` is of, as its type
 // check (`typeCheckForProveFile`) takes them: one per manifest whose entries
 // list the file, with that manifest's features for `build`, or, when none
@@ -1303,4 +1381,68 @@ func projectFileScopes(mfPath: in String): Map[String, Verifier.PackageScope] {
     scopes.add(k, if known { Verifier.scopeOfPackageTypes(pts) } else { Verifier.unknownPackageScope() })
   }
   scopes
+}
+
+// `lyric build --prove` (docs/70 §10.3, D1187): each package of `pkgs` proved as `lyric prove` proves it, for the
+// build `build` makes, and the functions whose goals all discharged recorded on the package (`ProjectPackage.proofs`),
+// for its interface.  An obligation the solver refutes or leaves undecided is reported as `lyric prove` reports it
+// and fails the build, as does a missing solver (F0056): None, after printing why.
+func proveProjectForBuild(
+  mfPath: in String, pkgs: in List[Emitter.ProjectPackage], build: in ProveBuild
+): Option[List[Emitter.ProjectPackage]] {
+  if isNone(Verifier.findZ3()) and isNone(Verifier.findCvc5()) {
+    printErr(
+      "error[F0056]: --prove (or [build] prove = true) needs an SMT solver and none was found: install z3 or cvc5, " +
+        "or set LYRIC_Z3 or LYRIC_CVC5 to its path"
+    )
+    return None
+  }
+  val builds: List[Verifier.ProveBuildConfig] = newList()
+  match manifestProveBuildConfig(mfPath, build) {
+    case Some(c) -> builds.add(c)
+    case None -> builds.add(noManifestProveBuildConfig(build))
+  }
+  val manifests: List[String] = newList()
+  manifests.add(mfPath)
+  val imports = proveImportScopeWithDependencies(proveImportScope(build.target, manifests), manifests, build)
+  val proofPkgs: List[Emitter.ProjectPackage] = newList()
+  var failed = false
+  for p in pkgs {
+    val proved: List[Verifier.ProvedFile] = newList()
+    val pkgName = if p.sources.count > 0 and Verifier.headerPackageName(p.sources[0]).length > 0 {
+      Verifier.headerPackageName(p.sources[0])
+    } else {
+      p.name
+    }
+    var si = 0
+    while si < p.sources.count {
+      val src = p.sources[si]
+      val others: List[String] = newList()
+      var oi = 0
+      while oi < p.sources.count {
+        if oi != si {
+          others.add(p.sources[oi])
+        }
+        oi += 1
+      }
+      val pkgScope = Verifier.withImportScope(Verifier.scopeOfSources(others, pkgName), imports)
+      val summary = Verifier.proveSourceForBuilds(src, false, pkgScope, builds)
+      for d in summary.diagnostics.toArray() {
+        printDiag(d)
+      }
+      if Verifier.summaryHasErrorDiag(summary) or Verifier.summaryHasCounterexample(summary) {
+        failed = true
+      }
+      proved.add(Verifier.ProvedFile(file = Parser.parse(src).file, summary = summary))
+      si += 1
+    }
+    proofPkgs.add(
+      p.copy(proofs = Some(value = PackageProofs(discharged = Verifier.dischargedFunctions(pkgName, proved))))
+    )
+  }
+  if failed {
+    printErr("build: --prove: the proofs of the project do not all hold (see above)")
+    return None
+  }
+  Some(value = proofPkgs)
 }

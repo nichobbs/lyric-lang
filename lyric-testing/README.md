@@ -43,9 +43,67 @@ caller.
 `MockJobScheduler` (records submissions; `completeJob`/`failJob` drive the
 outcome), `MockQueueConsumer` (scripted deliveries, records ack/nack),
 `MockSearchClient` (in-memory engine with the real clients' validation) and
-`MockTranslationStore` (marks missing keys as `[locale:key]`, records
-requests). The Db mock (`MockDbConnection`) already existed. A `Ws` mock is
-tracked in #8968.
+`MockTranslationStore`. The Db mock (`MockDbConnection`) already existed.
+
+`MockTranslationStore` looks keys up, falls back from a regional locale to its
+language, and substitutes placeholders as `I18n.InProcessTranslationStore` does
+(it delegates to it). One deliberate difference, on by default: a missing key
+comes back as `[locale:key]` so a test can see it, where the interface returns
+the key. `Testing.markMissingKeys(store, false)` turns the marker off. Every
+requested key is recorded (`requestedKeys`).
+
+`MockDbConnection` and its transactions keep no data (`query` returns no rows,
+`execute` reports 0), but follow the `DbTransaction` contract: a finished
+transaction answers `TX_FINISHED`, `rollback` is idempotent, and a statement
+whose placeholders do not match its parameters is `PARAM_COUNT_MISMATCH`.
+
+## Ws mocks
+
+`Testing.Ws` (`import Testing.Ws as TWs`, `src/ws_mock.l`) mocks the
+`lyric-ws` interfaces. It is a separate package from `Testing`, so `import
+Testing` does not pull `lyric-ws` into code that does not use it, and it is not
+a field of `TestContext`: adding one to that `@stable` record would break every
+program that builds a `TestContext` by hand.
+
+- `MockWsRegistry` is the `Ws.WsRegistry` a component that pushes frames is
+  given. It starts with no connections (`addConnection`, or `connect` below).
+  `send` and `close` to an unknown connection answer `SEND_FAILED` and
+  `CLOSE_FAILED`, `close` refuses a code that may not be sent
+  (`INVALID_CLOSE_CODE`), and `broadcast` delivers to every connection. Assert
+  with `sentFrames`, `framesTo`, `textTo`, `broadcastFrames` and `closeRequests`.
+- `MockWsHandler` is a `Ws.WsHandler` that records `onOpen`, `onMessage`,
+  `onClose` and `onError` (`openedIds`, `receivedMessages`, `receivedText`,
+  `closedIds`, `closeCodesSeen`, `errorsSeen`) and can be told to answer `Err`
+  (`failOpens`, `failMessages`).
+- The drivers play the client: `connect` (or `connectSimple`) registers a
+  connection and calls `onOpen`, `receive` (or `receiveText`) calls `onMessage`,
+  `disconnect` removes the connection and calls `onClose`, `transportError`
+  calls `onError`. They take any `Ws.WsHandler`, so the handler under test
+  can be passed in with the registry it pushes through. A handler that answers
+  `Err` has the error passed to its own `onError` and the connection stays
+  open, as `Ws.createEndpoint` does.
+
+```lyric
+import Testing.Ws as TWs
+
+val registry = TWs.newMockWsRegistry()
+val handler = ChatHandler(registry = registry)        // your Ws.WsHandler
+val _ = TWs.connectSimple(registry, handler, "alice")
+val _ = TWs.connectSimple(registry, handler, "bob")
+val _ = TWs.receiveText(registry, handler, "alice", "hello")
+// bob received the broadcast of alice's message
+val seen = TWs.textTo(registry, "bob")
+```
+
+## Conformance suites hosted here
+
+`Testing.Conformance.Db` (`runTransactions`, `runSql`) is in this package and not
+in `lyric-conformance`, because `lyric-db` has no native build. Its tests run the
+transaction suite against `MockDbConnection` and both suites against SQLite
+(`sqlite::memory:`), on dotnet and the JVM. The dotnet run needs the NuGet
+drivers (`lyric restore --manifest lyric-testing/lyric.toml`, declared in this
+manifest's `[nuget]`) and the SQLite native asset on `LD_LIBRARY_PATH`;
+`scripts/ci/testing-tests.sh` does both. See `lyric-conformance/README.md`.
 
 ## Quick start
 

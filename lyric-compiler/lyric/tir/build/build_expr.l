@@ -15,6 +15,7 @@ import Std.Core
 import Std.Collections
 import Std.String as Str
 import Lyric.Lexer
+import Lyric.ContractElaborator.{renamedClauseText}
 import Lyric.Symbols
 import Lyric.Parser
 import Lyric.Parser as Px
@@ -72,15 +73,33 @@ pub record BuildEnv {
   retTy: List[Ty] = newList()
   /// The type a generator yields (its declared result type), empty outside a generator.
   yieldTy: List[Ty] = newList()
+  /// Holds `true` while the body of an `async func` is built (D1377): an unawaited call of an async callee in it awaits in place.
+  asyncFn: List[Bool] = newList()
+  /// The span keys (`recordCopySiteKey`, as the checker keys `asyncCallSites`) of the calls that are the operand of an `await` or `spawn`: not awaited a second time.
+  awaitedCalls: List[String] = newList()
   /// While a default argument is being built and refreshed (empty or one entry): the highest local
   /// number declared before it began.  A local numbered above it was declared by the default itself (a
   /// lambda's parameter), so the refresh keeps a read of it; a read of any other local is the caller's.
   defaultFloor: List[Int] = newList()
   /// The `invariant:` clauses of the protected type the member being built belongs to (D509).
   memberInvs: List[InvariantClause] = newList()
+  /// The clauses an `impl` member inherits from its interface's method and that method's parameter names (D1032).
+  inheritedClauses: List[ContractClause] = newList()
+  inheritedNames: List[String] = newList()
+  /// The contract of the interface method of another package an `impl` member implements, with that method's
+  /// parameter names (empty or one entry, D1170).
+  foreignClauses: List[IfContracts] = newList()
+  foreignNames: List[String] = newList()
+  /// Holds `true` for a member whose inherited clauses are not all known (D1170).
+  contractsOpen: List[Bool] = newList()
   /// Holds `true` while a member whose owner makes it part of the public boundary is built (D512): a method of a
   /// `pub` record, or an `impl` member.
   memberPublic: List[Bool] = newList()
+  /// Holds `true` while a member of a `pub` protected type is built: its `requires:` stays under the release policy.
+  memberTypePublic: List[Bool] = newList()
+  /// While a `wire` member's initialiser is built: the wire's members by name, each a symbol a read of the name is built as
+  /// `XGlobal` of (D1443).
+  wireMembers: Map[String, SymbolId] = newMap()
 }
 
 /// A value-generic parameter a body may read by name: its position among the member's type
@@ -162,6 +181,157 @@ pub func declareLocal(env: in BuildEnv, name: in String, ty: in Ty, mutable: in 
   }
   top.add(name, d)
   d
+}
+
+/// The text of a clause in a violation message: an inherited clause names the member's own parameters (D1032).
+func clauseText(env: in BuildEnv, fn: in FunctionDecl, x: in Expr, inherited: in Bool): String {
+  if not inherited {
+    return Fmt.exprInline(0, x)
+  }
+  val to: List[String] = newList()
+  for p in fn.params {
+    to.add(p.name)
+  }
+  renamedClauseText(x, env.inheritedNames, to)
+}
+
+func isIdentChar(c: in Int): Bool {
+  (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or c == 95 or (c >= 97 and c <= 122)
+}
+
+/// `text` with each identifier in `from` replaced by the name at the same position in `to`, all at once: a name after
+/// a `.` is a member and a name inside a string literal is text, and neither is renamed.
+pub func renameIdentsInText(text: in String, from: in List[String], to: in List[String]): String {
+  var acc = ""
+  var i = 0
+  var inStr = false
+  while i < text.length {
+    val ch = text[i]
+    val code = ch.toInt()
+    if inStr {
+      acc = acc + toString(ch)
+      if code == 92 and i + 1 < text.length {
+        acc = acc + toString(text[i + 1])
+        i = i + 2
+      } else {
+        if code == 34 {
+          inStr = false
+        }
+        i = i + 1
+      }
+    } else if code == 34 {
+      inStr = true
+      acc = acc + toString(ch)
+      i = i + 1
+    } else if isIdentChar(code) and not (code >= 48 and code <= 57) {
+      var j = i
+      while j < text.length and isIdentChar(text[j].toInt()) {
+        j = j + 1
+      }
+      val word = text.substring(i, j - i)
+      val afterDot = i > 0 and text[i - 1].toInt() == 46
+      var rep = word
+      if not afterDot {
+        var k = 0
+        while k < from.count and k < to.count {
+          if from[k] == word {
+            rep = to[k]
+          }
+          k = k + 1
+        }
+      }
+      acc = acc + rep
+      i = j
+    } else {
+      acc = acc + toString(ch)
+      i = i + 1
+    }
+  }
+  acc
+}
+
+/// The local `slot` of a carried clause: a parameter's position is the member's parameter, a higher slot is a quantifier
+/// variable and takes a local of its own.
+func foreignLocal(
+  nextLocal: in List[Int], params: in List[TParamDecl], fresh: in Map[Int, LocalId], slot: in Int
+): LocalId {
+  if slot < params.count {
+    return params[slot].local.id
+  }
+  match mapGet(fresh, slot) {
+    case Some(id) -> id
+    case None -> {
+      val n = nextLocal[0] + 1
+      nextLocal[0] = n
+      val id = LocalId(id = n)
+      fresh.add(slot, id)
+      id
+    }
+  }
+}
+
+func foreignBinders(
+  nextLocal: in List[Int],
+  params: in List[TParamDecl],
+  fresh: in Map[Int, LocalId],
+  bs: in List[LocalDecl],
+): List[LocalDecl] {
+  val res: List[LocalDecl] = newList()
+  for b in bs {
+    res.add(
+      LocalDecl(id = foreignLocal(nextLocal, params, fresh, b.id.id), name = b.name, ty = b.ty, mutable = b.mutable)
+    )
+  }
+  res
+}
+
+/// A clause an interface of another package carried (D1170), placed in the member being built: the interface method's
+/// parameters (slots) become the member's, quantifier variables take locals of the member's own, and every node takes
+/// an id of its own, as an inherited clause of the same file does (D1032).
+func placeForeignClause(env: in BuildEnv, params: in List[TParamDecl], x: in TExpr): TExpr {
+  placeClause(env.nextLocal, env.nextNode, params, x)
+}
+
+/// `placeForeignClause` drawing its made-up locals and nodes from the counters `nextLocal` and `nextNode`, so a clause can
+/// be placed without a build environment (a carried generic's, D1237).
+pub func placeClause(nextLocal: in List[Int], nextNode: in List[Int], params: in List[TParamDecl], x: in TExpr): TExpr {
+  val fresh: Map[Int, LocalId] = newMap()
+  val w = newWalker(
+    { e: TExpr -> None },
+    { e: TExpr ->
+      val kind: TExprKind = match e.kind {
+        case XLocal(l) -> XLocal(local = foreignLocal(nextLocal, params, fresh, l.id))
+        case XForall(bs, wh, body) -> XForall(
+          binders = foreignBinders(nextLocal, params, fresh, bs),
+          whereExpr = wh,
+          body = body
+        )
+        case XExists(bs, wh, body) -> XExists(
+          binders = foreignBinders(nextLocal, params, fresh, bs),
+          whereExpr = wh,
+          body = body
+        )
+        case _ -> e.kind
+      }
+      val n = nextNode[0]
+      nextNode[0] = n + 1
+      TExpr(id = NodeId(id = n), ty = e.ty, span = e.span, kind = kind)
+    }
+  )
+  walkExpr(w, x)
+}
+
+/// A contract clause built in the member's scope; an inherited one is renumbered (D1032).
+func buildClauseExpr(env: in BuildEnv, x: in Expr, inherited: in Bool): Option[TExpr] {
+  match buildExpr(env, x) {
+    case Some(t) -> if inherited {
+      val w = newWalker({ y: TExpr -> None }, { y: TExpr -> renumberNode(env, y) })
+      Some(value = walkExpr(w, t))
+    } else {
+      Some(value = t)
+    }
+    case None -> None
+  }
 }
 
 /// A protected type's invariant clause is about the type's fields: it is built with only the receiver in scope, so a
@@ -493,7 +663,17 @@ func uncoveredArgs(env: in BuildEnv, e: in Expr, what: in String): Option[List[T
 }
 
 func mkExpr(e: in Expr, ty: in Ty, kind: in TExprKind): TExpr {
-  TExpr(id = NodeId(id = e.nodeId), ty = ty, span = e.span, kind = kind)
+  TExpr(id = NodeId(id = e.nodeId), ty = ty, span = sourceSpanOf(e.span), kind = kind)
+}
+
+/// `sp`, or the no-source span for the distinct span `Lyric.Pipeline.distinctSynthSpans` gave a synthesised node so that
+/// the checker records what it resolves there (D1034): a node nobody wrote has no position to report.
+func sourceSpanOf(sp: in Span): Span {
+  if sp.startPos.offset >= synthSpanOffsetBase() {
+    noSourceSpan()
+  } else {
+    sp
+  }
 }
 
 func litOf(l: in Literal): TLit {
@@ -551,6 +731,54 @@ func rangeBoundValue(env: in BuildEnv, e: in Expr): Option[TLit] {
       }
       case _ -> None
     }
+  }
+}
+
+/// Whether `iop` is one of the six comparison operators.
+func isCompareIntrinsic(iop: in IntrinsicOp): Bool {
+  match iop {
+    case IoEq -> true
+    case IoNeq -> true
+    case IoLt -> true
+    case IoLte -> true
+    case IoGt -> true
+    case IoGte -> true
+    case _ -> false
+  }
+}
+
+/// Whether `iop` is one of the arithmetic operators whose result on a range-typed operand is of the underlying type.
+func isArithIntrinsic(iop: in IntrinsicOp): Bool {
+  match iop {
+    case IoAdd -> true
+    case IoSub -> true
+    case IoMul -> true
+    case IoDiv -> true
+    case IoMod -> true
+    case _ -> false
+  }
+}
+
+func isRefinedTy(t: in Ty): Bool {
+  match t {
+    case TRefined(_, _, _, _, _, _) -> true
+    case _ -> false
+  }
+}
+
+/// The underlying type of a range type (through nested refinements); any other type as it is.
+func underlyingOfRefined(t: in Ty): Ty {
+  match t {
+    case TRefined(u, _, _, _, _, _) -> underlyingOfRefined(u)
+    case _ -> t
+  }
+}
+
+/// `t` read as its underlying type when it is range-typed.
+func unrefineOperand(env: in BuildEnv, t: in TExpr): TExpr {
+  match t.ty {
+    case TRefined(u, _, _, _, _, _) -> unrefineOperand(env, convertNode(env, t, u, CvUnrefine))
+    case _ -> t
   }
 }
 
@@ -1229,6 +1457,27 @@ func buildDeclaredBinary(
   }
 }
 
+/// `t` converted to the primitive type of `other` when it is a host value that stands for a numeric primitive (an `extern
+/// java.lang.Short` or `System.Int16`, the type of a host `short` result) and `other` is a primitive; `t` otherwise.
+func widenHostBoxOperand(env: in BuildEnv, t: in TExpr, other: in TExpr): TExpr {
+  val isBox = match t.ty {
+    case TExtern(h) -> h.args.count == 0 and (h.name == "java.lang.Short" or h.name == "System.Int16")
+    case _ -> false
+  }
+  if not isBox or not isPrimTy(other.ty) {
+    return t
+  }
+  match other.ty {
+    case TPrim(TPInt) -> TExpr(
+      id = freshNodeId(env),
+      ty = other.ty,
+      span = t.span,
+      kind = XConvert(kind = CvFromHost, inner = t)
+    )
+    case _ -> t
+  }
+}
+
 /// The operands of a primitive binary operator at one type: the checker accepts `SCALE + 1` with
 /// `SCALE: Long` and `x < 2.0` with `x: Float`, an operand of a narrower numeric type that widens to the
 /// other's, and the TIR states that widening on the narrower one so a backend never sees two types.
@@ -1239,6 +1488,18 @@ func unifyPrimOperands(env: in BuildEnv, lt: in TExpr, rt: in TExpr): List[TExpr
     res.add(lt)
     res.add(rt)
     return res
+  }
+  // A `Double` literal beside a non-literal operand takes that operand's type (`1.0 / f` with `f: Float` is a `Float`
+  // division): converting the operand to the literal's type would widen it and leave a `Double` result.
+  if isDoubleLiteral(lt) and not isDoubleLiteral(rt) {
+    match convertValue(env, lt, rt.ty) {
+      case Some(l2) -> {
+        res.add(l2)
+        res.add(rt)
+        return res
+      }
+      case None -> ()
+    }
   }
   match convertValue(env, rt, lt.ty) {
     case Some(r2) -> {
@@ -1362,6 +1623,10 @@ func buildRefPath(env: in BuildEnv, e: in Expr, ty: in Ty): Option[TExpr] {
       }
     }
     case None -> {
+      match wireMemberRead(env, e, ty) {
+        case Some(w) -> return Some(value = w)
+        case None -> ()
+      }
       // A protected member names a field of its receiver without `self.`.
       val bare = match e.kind {
         case EPath(p) -> if p.segments.count == 1 { bareSelfField(env, e, p.segments[0]) } else { None }
@@ -1758,7 +2023,16 @@ func openHoleTy(env: in BuildEnv, e: in Expr): Option[Ty] {
       case BGte -> return Some(value = tyBool())
       // An arithmetic operator on operands of one primitive type is that type; the left operand's own type
       // is what the checker could not give (`answer + 1` where `answer` is a `val` of another package).
-      case BAdd -> return arithOperandTy(env, e)
+      case BAdd -> {
+        match arithOperandTy(env, e) {
+          case Some(t) -> return Some(value = t)
+          case None -> return uncheckedConcatTy(env, e)
+        }
+      }
+      case BCoalesce -> match uncheckedCoalesceTy(env, e) {
+        case Some(t) -> return Some(value = t)
+        case None -> ()
+      }
       case BSub -> return arithOperandTy(env, e)
       case BMul -> return arithOperandTy(env, e)
       case BDiv -> return arithOperandTy(env, e)
@@ -1768,6 +2042,10 @@ func openHoleTy(env: in BuildEnv, e: in Expr): Option[Ty] {
     case _ -> ()
   }
   match openLocalTy(env, e) {
+    case Some(t) -> return Some(value = t)
+    case None -> ()
+  }
+  match uncheckedStringMemberTy(env, e) {
     case Some(t) -> return Some(value = t)
     case None -> ()
   }
@@ -1812,6 +2090,105 @@ func openHoleTy(env: in BuildEnv, e: in Expr): Option[Ty] {
     case None -> ()
   }
   openHoistedTy(env, e)
+}
+
+/// Whether `x` is a host call or member read whose result the host metadata says is a `String` and the checker left
+/// unchecked on purpose (docs/01 section 2.11: a host string may be null, `tyErrorHost`, not a reported error).  Such a
+/// value flows to the type its use gives it (D1155).  A value of another host type (an array, a class) is not one: a
+/// `chunk.length` on a host byte array is an array read.
+func isUncheckedHostValue(env: in BuildEnv, x: in Expr): Bool {
+  val unchecked = match mapGet(env.ctx.tbl.exprTypes, x.nodeId) {
+    case Some(t) -> match t { case TyError(d) -> d.index == -1; case _ -> false }
+    case None -> false
+  }
+  if not unchecked {
+    return false
+  }
+  match openHostChainTy(env, x) {
+    case Some(t) -> tyEq(t, TNullable(inner = TPrim(kind = TPString)))
+    case None -> false
+  }
+}
+
+/// `host() ?? d`: the left operand is the nullable of the default's type and the coalesce has the default's type.
+/// The left operand takes `T?` (`CvLiftNullable` over the host call, as for a host string the checker types `String?`).
+func uncheckedCoalesceTy(env: in BuildEnv, e: in Expr): Option[Ty] {
+  match e.kind {
+    case EBinop(BCoalesce, lhs, rhs) -> if isUncheckedHostValue(env, lhs) {
+      match exprOrOpenTy(env, rhs) {
+        case Some(rt) -> {
+          settleHole(env, lhs, TNullable(inner = rt))
+          Some(value = rt)
+        }
+        case None -> None
+      }
+    } else {
+      None
+    }
+    case _ -> None
+  }
+}
+
+/// `host() + "y"` and `"x" + host()`: an unchecked operand next to a `String` is a `String`, and so is the sum.
+func uncheckedConcatTy(env: in BuildEnv, e: in Expr): Option[Ty] {
+  match e.kind {
+    case EBinop(BAdd, lhs, rhs) -> {
+      val strTy = TPrim(kind = TPString)
+      if isUncheckedHostValue(env, lhs) {
+        match exprOrOpenTy(env, rhs) {
+          case Some(rt) -> if tyEq(rt, strTy) { settleHole(env, lhs, strTy); return Some(value = strTy) }
+          case None -> ()
+        }
+      }
+      if isUncheckedHostValue(env, rhs) {
+        match exprOrOpenTy(env, lhs) {
+          case Some(lt) -> if tyEq(lt, strTy) { settleHole(env, rhs, strTy); return Some(value = strTy) }
+          case None -> ()
+        }
+      }
+      None
+    }
+    case _ -> None
+  }
+}
+
+/// `host().length`, `host().trim()`: a member of the `String` built-ins read off an unchecked value takes the value as a
+/// `String`, and has the type the checker gives that member (`stringBuiltinMemberType`).
+func uncheckedStringMemberTy(env: in BuildEnv, e: in Expr): Option[Ty] {
+  var recv: Option[Expr] = None
+  var name = ""
+  var isCall = false
+  match e.kind {
+    case EMember(r, n) -> {
+      recv = Some(value = r)
+      name = n
+    }
+    case ECall(fn, _) -> match fn.kind {
+      case EMember(r, n) -> {
+        recv = Some(value = r)
+        name = n
+        isCall = true
+      }
+      case _ -> ()
+    }
+    case _ -> ()
+  }
+  val r = match recv { case Some(x) -> x; case None -> return None }
+  if not isUncheckedHostValue(env, r) {
+    return None
+  }
+  val member = match stringBuiltinMemberType(name) { case Some(t) -> t; case None -> return None }
+  val result = match member {
+    case TyFunction(_, ret, _) -> if isCall { ret } else { return None }
+    case t -> if isCall { return None } else { t }
+  }
+  match tyOfType(env.ctx, result) {
+    case Ok(t) -> {
+      settleHole(env, r, TPrim(kind = TPString))
+      Some(value = t)
+    }
+    case Err(_) -> None
+  }
 }
 
 /// Whether the host type is a value type (a .NET struct or enum): `System.ValueType` is among its bases.
@@ -1928,7 +2305,7 @@ func openConvMethodTy(env: in BuildEnv, e: in Expr): Option[Ty] {
   match exprOrOpenTy(env, recv) {
     case Some(rt) -> match rt {
       case TPrim(p) -> if isNumericPrimKind(p) { Some(value = TPrim(kind = k)) } else { None }
-      case TRefined(_, _, _, _) -> Some(value = TPrim(kind = k))
+      case TRefined(_, _, _, _, _, _) -> Some(value = TPrim(kind = k))
       case TNamed(did, targs) -> if targs.count == 0 and isDistinctSym(env, did) {
         Some(value = TPrim(kind = k))
       } else {
@@ -2484,11 +2861,20 @@ func ctorListJoinTy(env: in BuildEnv, xs: in List[Expr]): Option[Ty] {
   None
 }
 
-/// An operand `lhs` of `==` or `!=` the checker left untyped takes the type of `rhs` when that is typed.
+/// An operand `lhs` of `==` or `!=` the checker left untyped takes the type of `rhs` when that is typed, unless it is a numeric
+/// conversion method, whose type the builder works out itself (`id.toLong() == 7`: the `Long` the conversion names, not the
+/// literal's `Int`).  A host value's own open type is not kept: the host boundary widens it by sign to the type the other
+/// side has (`UInt32T.MaxValue == 4294967295i64`).
 func settleLeftFromRight(env: in BuildEnv, lhs: in Expr, rhs: in Expr): Unit {
   match exprTy(env.ctx, lhs.nodeId) {
     case Ok(_) -> ()
-    case Err(_) -> match exprOrOpenTy(env, rhs) { case Some(rt) -> settleHole(env, lhs, rt); case None -> () }
+    case Err(_) -> match openConvMethodTy(env, lhs) {
+      case Some(_) -> ()
+      case None -> match exprOrOpenTy(env, rhs) {
+        case Some(rt) -> settleHole(env, lhs, rt)
+        case None -> ()
+      }
+    }
   }
 }
 
@@ -2812,7 +3198,7 @@ record WireCall {
 
 /// `W.bootstrap(provided...)` or `W.binding()` where `W` is a wire declared in the package and no local
 /// shadows the name.  `bootstrap` takes the wire's `@provided` members in declaration order and yields `Unit`;
-/// an exposed `singleton` or annotated `val` binding is a zero-argument accessor of its declared type
+/// an exposed `singleton`, annotated `val`, `bind` or `@provided` member is a zero-argument accessor of its declared type
 /// (the signatures the backends register).  The checker records neither a type nor a callee for these.
 func wireCallOf(env: in BuildEnv, e: in Expr): Option[WireCall] {
   val fn = match e.kind { case ECall(f, _) -> f; case _ -> return None }
@@ -2864,6 +3250,19 @@ func wireCallOf(env: in BuildEnv, e: in Expr): Option[WireCall] {
             case None -> None
           }
           case None -> return None
+        }
+      }
+      // An exposed `@provided` member reads back the value given to `bootstrap`; an exposed `bind` is named by its interface (D1447).
+      case WMProvided(pn, te, _) -> if pn == name {
+        return match annotatedTy(env, te) {
+          case Some(t) -> Some(value = WireCall(key = key, member = name, params = params, ret = t))
+          case None -> None
+        }
+      }
+      case WMBind(iface, _, _) -> if wireBindingName(iface) == name {
+        return match annotatedTy(env, iface) {
+          case Some(t) -> Some(value = WireCall(key = key, member = name, params = params, ret = t))
+          case None -> None
         }
       }
       case _ -> ()
@@ -3057,7 +3456,10 @@ func hostChainResult(
             // (`ExecutorService.submit`, overloaded on `Runnable` and `Callable`) is the host's own class.
             // A boxed `Boolean` the checker left untyped (`JBoolean.TRUE` as the `T` of a generic host method) is
             // the host's own class too.
-            val unmappedFuture = rname == "java.util.concurrent.Future" or isJvmBoxedName(rname) or rname == "System.Char"
+            // A host `short` result (`Int16.Parse(s)` on .NET) is the host's `System.Int16`, as the JVM's is `java.lang.Short`
+            // (D1324): an operand beside an `Int` widens (D1373), the checker leaves it unchecked on purpose (D1390).
+            val unmappedFuture = rname == "java.util.concurrent.Future" or isJvmBoxedName(rname) or rname == "System.Char" or
+              rname == "System.Int16"
             if not unmappedFuture and not isPlainHostResult(rname) and not (isHostObject(rname) and (host.args.count == 0 or allTypeParams(host.args))) {
               return None
             }
@@ -3204,16 +3606,49 @@ pub func buildExpr(env: in BuildEnv, e: in Expr): Option[TExpr] {
   stampErrorPositions(env, errorsBefore, e.span)
   match built {
     case Some(t) -> {
-      if env.ctx.tbl.arrayCopySites.containsKey(recordCopySiteKey(e.span)) {
+      val copyKey = recordCopySiteKey(e.span)
+      if env.ctx.tbl.arrayCopySites.containsKey(copyKey) or env.ctx.tbl.arrayCopyGenericSites.containsKey(copyKey) {
         match t.ty {
           case TArray(_, _) -> return Some(value = TExpr(id = freshNodeId(env), ty = t.ty, span = t.span, kind = XArrayCopy(inner = t)))
+          // A `buffer[T]` is shared by a copy (copy on write): a backend whose buffer is a handle needs the site (D1246), native's is
+          // reference counted and takes the node as the value itself.
+          case TNamed(sym, args) -> if sym.id == -2 and args.count == 1 {
+            return Some(value = TExpr(id = freshNodeId(env), ty = t.ty, span = t.span, kind = XArrayCopy(inner = t)))
+          }
           case _ -> ()
         }
       }
-      wrapInvariantConstruction(env, e, t)
+      match wrapInvariantConstruction(env, e, t) {
+        case Some(w) -> Some(value = wrapImplicitAwait(env, e, w))
+        case None -> None
+      }
     }
     case None -> None
   }
+}
+
+/// The operand of an `await` or `spawn`: built as it is written, its call (if it is one) not awaited again by `wrapImplicitAwait`.
+func buildAwaitOperand(env: in BuildEnv, inner: in Expr): Option[TExpr] {
+  env.awaitedCalls.add(recordCopySiteKey(inner.span))
+  buildExpr(env, inner)
+}
+
+/// An unawaited call of an `async func` inside an `async func` awaits in place (docs/01 section 7.1): the checker recorded the call
+/// (`asyncCallSites`, keyed by its span, #7838), and the typed IR makes the await explicit, as `Lyric.Propagate.implicitAwaitCall` does on
+/// the AST, so that a pass or a backend never rediscovers it from the callee (D1377).  A lambda's body is not the function's: its calls
+/// block, as before.
+func wrapImplicitAwait(env: in BuildEnv, e: in Expr, built: in TExpr): TExpr {
+  match e.kind {
+    case ECall(_, _) -> ()
+    case _ -> return built
+  }
+  if env.asyncFn.count == 0 or env.lambdas.count > 0 or env.awaitedCalls.contains(recordCopySiteKey(e.span)) {
+    return built
+  }
+  if not env.ctx.tbl.asyncCallSites.containsKey(recordCopySiteKey(e.span)) {
+    return built
+  }
+  TExpr(id = freshNodeId(env), ty = built.ty, span = built.span, kind = XAwait(inner = built))
 }
 
 /// A construction of a record or opaque type that declares `invariant:` clauses, as the checker recorded it
@@ -3354,7 +3789,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
         case _ -> ()
       }
       match buildAll(env, xs) {
-        case Some(ts) -> Some(value = mkExpr(e, ty, XListLit(elems = rangeCheckedElems(env, ts, ty))))
+        case Some(ts) -> Some(value = mkExpr(e, ty, XListLit(elems = literalElems(env, ts, ty))))
         case None -> None
       }
     }
@@ -3410,6 +3845,24 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
               val inner = TExpr(id = freshNodeId(env), ty = d.ty, span = e.span, kind = XLocal(local = d.id))
               return Some(value = mkExpr(e, ty, XConvert(kind = CvFromHost, inner = inner)))
             }
+            // A local bound to the result of arithmetic on a range-typed operand holds the underlying type (D1281), where the
+            // checker types its reads as the range: the read is of the type the local holds, checked into the range where
+            // it is passed or assigned.
+            if isRefinedTy(ty) and not isRefinedTy(d.ty) and tyEq(underlyingOfRefined(ty), d.ty) {
+              return Some(value = mkExpr(e, d.ty, XLocal(local = d.id)))
+            }
+            // A local bound to a host result the checker leaves unchecked has the host's own result type; read where a
+            // host supertype is wanted (`val b = CronScheduleBuilder.CronSchedule(x)`, then `b` returned as an
+            // `IScheduleBuilder`), the read is the host upcast, as the call's own would be.
+            if not tyEq(d.ty, ty) {
+              match hostUpcastKind(env, d.ty, ty) {
+                case Some(k) -> {
+                  val inner = TExpr(id = freshNodeId(env), ty = d.ty, span = e.span, kind = XLocal(local = d.id))
+                  return Some(value = mkExpr(e, ty, XConvert(kind = k, inner = inner)))
+                }
+                case None -> ()
+              }
+            }
             return Some(value = mkExpr(e, ty, XLocal(local = d.id)))
           }
           case None -> ()
@@ -3427,11 +3880,11 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
       }
       buildRefPath(env, e, ty)
     }
-    case EAwait(inner) -> match buildExpr(env, inner) {
+    case EAwait(inner) -> match buildAwaitOperand(env, inner) {
       case Some(t) -> Some(value = mkExpr(e, ty, XAwait(inner = t)))
       case None -> None
     }
-    case ESpawn(inner) -> match buildExpr(env, inner) {
+    case ESpawn(inner) -> match buildAwaitOperand(env, inner) {
       case Some(t) -> Some(value = mkExpr(e, ty, XSpawn(inner = t)))
       case None -> None
     }
@@ -3465,13 +3918,14 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
       match iop {
         case None -> uncoveredExpr(env, e, "a reference prefix")
         case Some(o) -> match buildExpr(env, operand) {
-          case Some(t0) -> if isPrimTy(t0.ty) {
+          case Some(t0) -> if isPrimTy(t0.ty) or (isRefinedTy(t0.ty) and isPrimTy(underlyingOfRefined(t0.ty))) {
             // `val n: Float = -0.1`: the checker types the negation as `Float` and the unsuffixed literal under
             // it as `Double`, so the literal takes the type of the negation it is the operand of.
-            val t = literalAtType(t0, ty)
+            val neg = (match o { case IoNeg -> true; case _ -> false }) and isRefinedTy(t0.ty)
+            val t = if neg { unrefineOperand(env, t0) } else { literalAtType(t0, ty) }
             val one: List[TExpr] = newList()
             one.add(t)
-            Some(value = mkExpr(e, ty, intrinsicCall(o, one)))
+            Some(value = mkExpr(e, if neg { underlyingOfRefined(ty) } else { ty }, intrinsicCall(o, one)))
           } else {
             uncoveredExpr(env, e, "a prefix operator on a declared type")
           }
@@ -3515,29 +3969,43 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
       }
       val r = buildExpr(env, rhs)
       match l {
-        case Some(lt) -> match r {
-          case Some(rt) -> match shortOfBinop(op) {
-            case Some(sop) -> Some(
-              value = mkExpr(
-                e,
-                ty,
-                XShort(op = sop, lhs = lt, rhs = rt)
-              )
-            )
-            case None -> match intrinsicOfBinop(op) {
-              case Some(iop) -> if isPrimTy(lt.ty) {
-                val two: List[TExpr] = newList()
-                val pair = unifyPrimOperands(env, lt, rt)
-                two.add(pair[0])
-                two.add(pair[1])
-                Some(value = mkExpr(e, ty, intrinsicCall(iop, two)))
-              } else {
-                match structuralEqSiteAt(env, e, iop, lt) {
-                  case Some(site) -> buildRecordEqOf(env, e, ty, site, lt, rt)
-                  case None -> buildDeclaredBinary(env, e, ty, iop, lt, rt)
+        case Some(lt0) -> match r {
+          case Some(rt0) -> {
+            // A host method that answers a `short` is an `extern java.lang.Short` that widens to the other operand's `Int`.
+            val lt = widenHostBoxOperand(env, lt0, rt0)
+            val rt = widenHostBoxOperand(env, rt0, lt0)
+            match shortOfBinop(op) {
+              case Some(sop) -> Some(value = mkExpr(e, ty, XShort(op = sop, lhs = lt, rhs = rt)))
+              case None -> match intrinsicOfBinop(op) {
+                case Some(iop) -> if isCompareIntrinsic(iop) and (isRefinedTy(lt.ty) or isRefinedTy(rt.ty)) and isPrimTy(underlyingOfRefined(lt.ty)) and isPrimTy(underlyingOfRefined(rt.ty)) {
+                  // A comparison of a range-typed operand compares the underlying values and checks nothing: the other operand
+                  // (`f(two()) == 4`) is not converted into the range, which would panic on a value outside it (D1307).
+                  val two: List[TExpr] = newList()
+                  val pair = unifyPrimOperands(env, unrefineOperand(env, lt), unrefineOperand(env, rt))
+                  two.add(pair[0])
+                  two.add(pair[1])
+                  Some(value = mkExpr(e, ty, intrinsicCall(iop, two)))
+                } else if isPrimTy(lt.ty) or (isArithIntrinsic(iop) and isRefinedTy(lt.ty) and isPrimTy(underlyingOfRefined(lt.ty))) {
+                  val two: List[TExpr] = newList()
+                  // Arithmetic on a range-typed operand is arithmetic on its underlying type: the result is not
+                  // in the range until it is checked into one, where it is assigned, returned or passed (D1281).
+                  val arith = isArithIntrinsic(iop) and (isRefinedTy(lt.ty) or isRefinedTy(rt.ty))
+                  val pair = if arith {
+                    unifyPrimOperands(env, unrefineOperand(env, lt), unrefineOperand(env, rt))
+                  } else {
+                    unifyPrimOperands(env, lt, rt)
+                  }
+                  two.add(pair[0])
+                  two.add(pair[1])
+                  Some(value = mkExpr(e, if arith { underlyingOfRefined(ty) } else { ty }, intrinsicCall(iop, two)))
+                } else {
+                  match structuralEqSiteAt(env, e, iop, lt) {
+                    case Some(site) -> buildRecordEqOf(env, e, ty, site, lt, rt)
+                    case None -> buildDeclaredBinary(env, e, ty, iop, lt, rt)
+                  }
                 }
+                case None -> uncoveredExpr(env, e, "a bitwise operator")
               }
-              case None -> uncoveredExpr(env, e, "a bitwise operator")
             }
           }
           case None -> None
@@ -4433,7 +4901,10 @@ func buildStmt(env: in BuildEnv, s: in Statement): Option[TStmt] {
         case None -> None
       }
     }
-    case SThrow(_) -> uncoveredStmt(env, s, "a throw")
+    case SThrow(x) -> match buildExpr(env, x) {
+      case Some(te) -> Some(value = stmtOf(s, TsThrow(expr = te)))
+      case None -> None
+    }
     case STry(body, catches, fin) -> {
       val tb = match loopBody(env, body) { case Some(x) -> x; case None -> return None }
       val tcs: List[TCatch] = newList()
@@ -4555,8 +5026,10 @@ func buildForIter(env: in BuildEnv, iter: in Expr): Option[TExpr] {
       match parts {
         case None -> uncoveredExpr(env, iter, "an open-ended range")
         case Some((lo, hi, inclusive)) -> {
-          val l = match buildExpr(env, lo) { case Some(x) -> x; case None -> return None }
-          val h = match buildExpr(env, hi) { case Some(x) -> x; case None -> return None }
+          // A bound of a range type is read as its underlying type, so a range of a refined and a plain bound has one element type (the
+          // loop variable's) and the verifier's bounds check holds.
+          val l = match buildExpr(env, lo) { case Some(x) -> unrefineOperand(env, x); case None -> return None }
+          val h = match buildExpr(env, hi) { case Some(x) -> unrefineOperand(env, x); case None -> return None }
           Some(value = mkExpr(iter, l.ty, XRange(lo = l, hi = h, inclusive = inclusive)))
         }
       }
@@ -4669,7 +5142,7 @@ func buildLocalCore(env: in BuildEnv, s: in Statement, binding: in Px.LocalBindi
             val d = declareLocal(env, name, want, true)
             // An array has no uninitialised state: the checker records its zero value (D167).
             val zero: Option[TExpr] = match want {
-              case TArray(_, _) -> if env.ctx.tbl.arrayZeroSites.containsKey(recordCopySiteKey(s.span)) {
+              case TArray(_, _) -> if env.ctx.tbl.arrayZeroSites.containsKey(recordCopySiteKey(s.span)) or env.ctx.tbl.arrayZeroGenericSites.containsKey(recordCopySiteKey(s.span)) {
                 Some(value = TExpr(id = freshNodeId(env), ty = want, span = s.span, kind = XZeroValue(ty = want)))
               } else {
                 None
@@ -4725,6 +5198,10 @@ func annotatedTy(env: in BuildEnv, te: in TypeExpr): Option[Ty] {
 /// The initializer of a binding as a value of the annotated type, or as built when
 /// there is no annotation.
 func buildInit(env: in BuildEnv, s: in Statement, ann0: in Option[TypeExpr], init: in Expr): Option[TExpr] {
+  buildInitAt(env, s.span, ann0, init)
+}
+
+func buildInitAt(env: in BuildEnv, sp: in Span, ann0: in Option[TypeExpr], init: in Expr): Option[TExpr] {
   // A binding with no annotation whose initializer leaves a type argument open (`val o = None`)
   // has the type the checker resolved from the uses of the name (`resolveOpenBindingSites`).
   val ann: Option[TypeExpr] = match ann0 {
@@ -4751,6 +5228,11 @@ func buildInit(env: in BuildEnv, s: in Statement, ann0: in Option[TypeExpr], ini
       match convertValue(env, t, want) {
         case Some(c) -> Some(value = c)
         case None -> {
+          // A numeric literal takes the numeric type it is written for (`val d: Double = 1`).
+          val retyped = literalAtType(t, want)
+          if not tyEq(retyped.ty, t.ty) and tyEq(retyped.ty, want) {
+            return Some(value = retyped)
+          }
           // An annotation the checker spelled from the initializer's own type (`localBindingTypeSites`) names
           // no range, so a function value over a range subtype keeps the type it was built at.
           if ann0.isNone() {
@@ -4764,9 +5246,9 @@ func buildInit(env: in BuildEnv, s: in Statement, ann0: in Option[TypeExpr], ini
             "I0002: the builder has no case for an annotated binding conversion from " + renderTyNamed(env, t.ty) + " to " +
               renderTyNamed(env, want) +
               " at " +
-              toString(s.span.startPos.line) +
+              toString(sp.startPos.line) +
               ":" +
-              toString(s.span.startPos.column)
+              toString(sp.startPos.column)
           )
           None
         }
@@ -4832,7 +5314,13 @@ func buildFnCore(
   val sigOnly = mode != 0
   val gc = GenericContext(params = newList(), owners = newList(), stackDepths = newList())
   val names = extractGenericNames(fn.generics)
-  val sym = if env.symOverride.count > 0 { Some(value = env.symOverride[0]) } else { symTableFuncSymOf(tbl, fn) }
+  val sym = if env.symOverride.count > 0 {
+    Some(value = env.symOverride[0])
+  } else if env.ctx.curPkg.count > 0 {
+    symTableFuncSymOfIn(tbl, env.ctx.curPkg[0], fn)
+  } else {
+    symTableFuncSymOf(tbl, fn)
+  }
   // A member of a generic type or `impl` has the owner's parameters first and its own after, all
   // indexed under the member's symbol.  The checker keys the owner's by the owner and the member's
   // own by `Owner.fn`; both are bound to the member here.
@@ -4955,6 +5443,10 @@ func buildFnCore(
   }
   env.retTy.clear()
   env.yieldTy.clear()
+  env.asyncFn.clear()
+  if fn.isAsync {
+    env.asyncFn.add(true)
+  }
   if not functionIsGenerator(fn) {
     env.retTy.add(ret)
   } else {
@@ -4967,25 +5459,60 @@ func buildFnCore(
   val invs: List[TExpr] = newList()
   val invTexts: List[String] = newList()
   var barrier: Option[TExpr] = None
-  if ok and not sigOnly {
+  if ok and (not sigOnly or mode == 3) {
+    // The interface's clauses name the interface method's parameters: they are bound to the member's, by
+    // position, for the clauses only (the member's own names are the ones its body reads).
+    val aliased: List[String] = newList()
+    var ai = 0
+    while ai < env.inheritedNames.count and ai < fn.params.count {
+      val nm = env.inheritedNames[ai]
+      if nm != fn.params[ai].name {
+        match lookupLocal(env, fn.params[ai].name) {
+          case Some(d) -> {
+            env.scopes[env.scopes.count - 1].add(nm, d)
+            aliased.add(nm)
+          }
+          case None -> ()
+        }
+      }
+      ai = ai + 1
+    }
+    // The inherited clauses come first: `inheritedHere` below counts them off the front.
+    val ownThenInherited: List[ContractClause] = newList()
+    for c in env.inheritedClauses {
+      ownThenInherited.add(c)
+    }
     for c in fn.contracts {
+      ownThenInherited.add(c)
+    }
+    var clauseIx = 0
+    for c in ownThenInherited {
+      // An inherited clause is one AST node tree built in every `impl` of the interface: each copy takes node ids
+      // of its own.
+      val inheritedHere = clauseIx < env.inheritedClauses.count
+      clauseIx = clauseIx + 1
       match c {
-        case CCRequires(x, _) -> match buildExpr(env, x) {
+        case CCRequires(x, _) -> match buildClauseExpr(env, x, inheritedHere) {
           case Some(t) -> {
             pre.add(t)
-            preTexts.add(Fmt.exprInline(0, x))
+            preTexts.add(clauseText(env, fn, x, inheritedHere))
           }
           case None -> {
-            ok = false
+            // A package interface keeps the clauses that build (mode 3): the caller counts the ones that did not.
+            if mode != 3 {
+              ok = false
+            }
           }
         }
-        case CCEnsures(x, _) -> match buildExpr(env, x) {
+        case CCEnsures(x, _) -> match buildClauseExpr(env, x, inheritedHere) {
           case Some(t) -> {
             post.add(t)
-            postTexts.add(Fmt.exprInline(0, x))
+            postTexts.add(clauseText(env, fn, x, inheritedHere))
           }
           case None -> {
-            ok = false
+            if mode != 3 {
+              ok = false
+            }
           }
         }
         case CCWhen(x, _) -> match buildExpr(env, x) {
@@ -4998,6 +5525,34 @@ func buildFnCore(
         }
         case _ -> ()
       }
+    }
+    // The clauses of an interface method of another package come from that package's interface (D1170).
+    for fc in env.foreignClauses {
+      if fc.paramLocals.count != params.count {
+        ok = false
+      } else {
+        val mine: List[String] = newList()
+        for p in params {
+          mine.add(p.local.name)
+        }
+        for en in fc.entries {
+          if not env.syms.containsKey(en.sym.id) {
+            env.syms.add(en.sym.id, en)
+          }
+        }
+        for cl in fc.pre {
+          pre.add(placeForeignClause(env, params, cl.expr))
+          preTexts.add(renameIdentsInText(cl.text, env.foreignNames, mine))
+        }
+        for cl in fc.post {
+          post.add(placeForeignClause(env, params, cl.expr))
+          postTexts.add(renameIdentsInText(cl.text, env.foreignNames, mine))
+        }
+      }
+    }
+    val top = env.scopes[env.scopes.count - 1]
+    for nm in aliased {
+      top.remove(nm)
     }
     // The protected type's invariants, in the member's scope (D509).
     for inv in env.memberInvs {
@@ -5091,7 +5646,9 @@ func buildFnCore(
         body = None,
         barrier = None,
         preTexts = preTexts,
-        postTexts = postTexts
+        postTexts = postTexts,
+        invs = invs,
+        invTexts = invTexts
       )
     )
   }
@@ -5167,10 +5724,39 @@ pub func buildFnSigDecl(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTab
   buildFnDeclWith(env, fn, tbl, 1)
 }
 
+/// A function's signature with its `requires:` and `ensures:` clauses, as a body-less `TFnDecl`: the contract a package
+/// interface carries (docs/70 §10.1).  A clause that does not build is left out, not an error of the declaration: the
+/// caller counts the clauses the function declares against `preconds` and `postconds`.
+pub func buildFnContractsDecl(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable): Option[TFnDecl] {
+  buildFnDeclWith(env, fn, tbl, 3)
+}
+
 /// A function's signature with the defaults of its parameters, as a body-less `TFnDecl`: the defaults a
 /// package interface carries.  A default that does not build is `None` on its own parameter.
 pub func buildFnDefaultsDecl(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable): Option[TFnDecl] {
   buildFnDeclWith(env, fn, tbl, 2)
+}
+
+/// The well-known derive markers a `where` clause bounds the type parameter `name` by (`where T: Add`), as the `TNamed` of
+/// the declarationless symbol `Lyric.Marker.<Name>` with no arguments, in declaration order.  Other bounds are not converted
+/// yet.  `Lyric.Tir.Mono` reads them to report M0001 for an instance whose primitive argument lacks the marker.
+func markerBoundsOf(tbl: in SymbolTable, fn: in FunctionDecl, name: in String): List[Ty] {
+  val found: List[Ty] = newList()
+  match fn.whereClause {
+    case Some(wc) -> {
+      for b in wc.bounds {
+        if b.name == name {
+          for cref in b.constraints {
+            if cref.head.segments.count == 1 and isMarkerName(cref.head.segments[0]) {
+              found.add(TNamed(sym = markerSymbolOf(tbl.interner, cref.head.segments[0]), args = newList()))
+            }
+          }
+        }
+      }
+    }
+    case None -> ()
+  }
+  found
 }
 
 func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable, mode: in Int): Option[TFnDecl] {
@@ -5185,7 +5771,11 @@ func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable,
       }
       for n in c.typeNames {
         tps.add(
-          TTypeParam(name = n, bounds = newList(), valueTy = if values.contains(n) { Some(value = tyInt()) } else { None })
+          TTypeParam(
+            name = n,
+            bounds = markerBoundsOf(tbl, fn, n),
+            valueTy = if values.contains(n) { Some(value = tyInt()) } else { None }
+          )
         )
       }
       val sym = match c.sym { case Some(x) -> x; case None -> SymbolId(id = 0) }
@@ -5204,17 +5794,64 @@ func buildFnDeclWith(env: in BuildEnv, fn: in FunctionDecl, tbl: in SymbolTable,
           barrier = c.barrier,
           ownerParamCount = ownerCount,
           isGenerator = functionIsGenerator(fn),
+          externTarget = externTargetStringOf(fn.annotations),
+          externHint = externHintOf(fn.annotations),
           precondTexts = c.preTexts,
           postcondTexts = c.postTexts,
           isPublic = env.memberPublic.count > 0 or
             (match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }),
+          isInternal = match fn.visibility { case Some(VisInternal(_)) -> true; case _ -> false },
+          annotated = fn.annotations.count > 0,
           invariants = c.invs,
-          invariantTexts = c.invTexts
+          invariantTexts = c.invTexts,
+          requiresPublic = env.memberPublic.count > 0 or env.memberTypePublic.count > 0 or
+            (match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }),
+          inheritsKnown = env.contractsOpen.count == 0
         )
       )
     }
     case None -> None
   }
+}
+
+/// The `"Type.Member"` string of an `@externTarget(...)` annotation, or "" when the function has none.
+func externTargetStringOf(anns: in List[Annotation]): String {
+  for a in anns {
+    if a.name.segments.count == 1 and a.name.segments[0] == "externTarget" {
+      for arg in a.args {
+        match arg {
+          case ALiteral(v, _) -> match v { case AVString(s, _) -> { return s }; case _ -> () }
+          case AAName(_, v, _) -> match v { case AVString(s, _) -> { return s }; case _ -> () }
+          case _ -> ()
+        }
+      }
+    }
+  }
+  ""
+}
+
+/// `"static"` for `@externStatic` (also when `@externInstance` is written too, which the MSIL resolver reads as static),
+/// `"instance"` for `@externInstance` alone, "" for neither.
+func externHintOf(anns: in List[Annotation]): String {
+  var isStatic = false
+  var isInstance = false
+  for a in anns {
+    if a.name.segments.count == 1 {
+      if a.name.segments[0] == "externStatic" {
+        isStatic = true
+      }
+      if a.name.segments[0] == "externInstance" {
+        isInstance = true
+      }
+    }
+  }
+  if isStatic {
+    return "static"
+  }
+  if isInstance {
+    return "instance"
+  }
+  ""
 }
 
 /// How many function bodies of a file the builder covers, and what it has no
@@ -5336,7 +5973,7 @@ func inArgs(ts: in List[TExpr]): List[TArg] {
 /// (docs/01 §4.1: `Byte < Int < Long`, `Byte < UInt < ULong`, `Float < Double`), and `Nat` to
 /// `Long` (a `Nat` is a non-negative `Long`, docs/01 §2.1), which a conversion method on a
 /// `Nat`-backed subtype yields.
-func widenKind(from: in Ty, to: in Ty): Option[ConvKind] {
+pub func widenKind(from: in Ty, to: in Ty): Option[ConvKind] {
   match from {
     case TPrim(f) -> match to {
       case TPrim(t) -> {
@@ -5541,7 +6178,16 @@ func buildCall(env: in BuildEnv, e: in Expr, ty: in Ty, fn: in Expr, args: in Li
   }
   match mapGet(tbl.methodCallByNode, e.nodeId) {
     case Some(site) -> match mapGet(tbl.calleeByNode, e.nodeId) {
-      case Some(sym) -> return buildMethodCall(env, e, ty, sym, site, fn, args)
+      case Some(sym) -> {
+        // `m.map[Int](5)`: the type arguments are read from the checker's record of the call
+        // (`genericArgsByNode`), so the member is the callee (#9517).
+        val member: Expr = match fn.kind {
+          case EIndex(inner, _) -> if isMemberExpr(inner) { inner } else { fn }
+          case ETypeApp(inner, _) -> if isMemberExpr(inner) { inner } else { fn }
+          case _ -> fn
+        }
+        return buildMethodCall(env, e, ty, sym, site, member, args)
+      }
       case None -> ()
     }
     case None -> ()
@@ -5615,7 +6261,7 @@ func buildCall(env: in BuildEnv, e: in Expr, ty: in Ty, fn: in Expr, args: in Li
     case Some(r) -> return r
     case None -> ()
   }
-  uncoveredExpr(env, e, "a call the checker did not resolve")
+  uncoveredExpr(env, e, "a call the checker did not resolve (" + Fmt.exprInline(0, fn) + ")")
 }
 
 /// `T.default()` in a generic body, `T` a type parameter bounded by `Default`: the zero value of the
@@ -5781,7 +6427,15 @@ func buildHostMethodOnString(
         case TPrim(TPString) -> Some(value = name)
         case _ -> None
       }
-      case Err(_) -> None
+      // An unchecked host value the builder settled as a `String` (D1155).
+      case Err(_) -> match mapGet(env.settled, recv.nodeId) {
+        case Some(st) -> if tyEq(st, TPrim(kind = TPString)) {
+          Some(value = name)
+        } else {
+          None
+        }
+        case None -> None
+      }
     }
     case _ -> None
   }
@@ -5925,7 +6579,7 @@ func buildUnderlyingConversion(
   }
   val recv = match buildExpr(env, recvE) { case Some(t) -> t; case None -> return Some(value = None) }
   val unwrapped: TExpr = match recv.ty {
-    case TRefined(u, _, _, _) -> TExpr(
+    case TRefined(u, _, _, _, _, _) -> TExpr(
       id = freshNodeId(env),
       ty = u,
       span = recv.span,
@@ -5957,6 +6611,14 @@ func buildUnderlyingConversion(
       )
     }
     case _ -> return None
+  }
+  // `toLong()` called on a range subtype or distinct type over `ULong` keeps the 64-bit pattern (`from(2^64-1).toLong()` is -1), where
+  // the plain `ULong.toLong` of an explicit `.value` is checked: the TIR names the first `ULong.toLongBits` (D1279).
+  val isMethodToLong = match fn.kind { case EMember(_, m) -> m == "toLong"; case _ -> false }
+  if isMethodToLong and tyEq(unwrapped.ty, TPrim(kind = TPULong)) and tyEq(ty, TPrim(kind = TPLong)) {
+    val one: List[TExpr] = newList()
+    one.add(unwrapped)
+    return Some(value = Some(value = mkExpr(e, ty, intrinsicCall(IoBuiltin(name = "ULong.toLongBits"), one))))
   }
   Some(value = convertValueAs(env, e, unwrapped, ty))
 }
@@ -6000,15 +6662,29 @@ func buildToStringMethod(
 }
 
 /// The value of a `return` of the function being built (not of a lambda) at the function's declared result type when
-/// that is an interface the value's type implements: the upcast is written, so the postcondition pass binds the
-/// returned value at the declared type (`return StaticFileMiddleware(...)` from a function returning `Middleware`).
-/// Any other value is returned as built.
+/// that is an interface the value's type implements (the upcast is written, so the postcondition pass binds the
+/// returned value at the declared type: `return StaticFileMiddleware(...)` from a function returning `Middleware`)
+/// or a wider number (`return 7` from a function returning `Long`: the widening is a node, as for the tail, and an
+/// integer literal that fits is the literal at the declared type, #9559).  Any other value is returned as built.
 func returnedAsDeclared(env: in BuildEnv, t: in TExpr): TExpr {
-  if env.lambdas.count > 0 or env.retTy.count == 0 or tyEq(t.ty, env.retTy[0]) {
+  // A `return` in a lambda returns from the lambda, so the destination is the innermost lambda's result type (D1321).
+  val dest: Ty = if env.lambdas.count > 0 {
+    env.lambdas[env.lambdas.count - 1].ret
+  } else if env.retTy.count > 0 {
+    env.retTy[0]
+  } else {
     return t
   }
-  match convertValue(env, t, env.retTy[0]) {
-    case Some(c) -> match c.kind { case XConvert(CvUpcast(_), _) -> c; case _ -> t }
+  if tyEq(t.ty, dest) {
+    return t
+  }
+  match convertValue(env, t, dest) {
+    case Some(c) -> match c.kind {
+      case XConvert(CvUpcast(_), _) -> c
+      case XConvert(CvWiden(_), _) -> c
+      case XConvert(_, _) -> t
+      case _ -> if tyEq(c.ty, dest) { c } else { t }
+    }
     case None -> t
   }
 }
@@ -6133,7 +6809,7 @@ func buildDistinctFactory(
   val tbl = env.ctx.tbl
   var distinctId: Option[SymbolId] = None
   val uty = match target {
-    case TRefined(u, _, _, _) -> u
+    case TRefined(u, _, _, _, _, _) -> u
     case TNamed(did, targs) -> {
       if targs.count != 0 {
         return None
@@ -6330,6 +7006,27 @@ pub func hostResultIsCallType(host: in Ty, callTy: in Ty): Bool {
   }
 }
 
+/// Whether the host parameter is the JVM's `float` (the signature names it `java.lang.Float`) and the argument is a Lyric
+/// `Float`: the JVM's `Float` is 32 bits, so the argument is the parameter and ranks as an exact fit, above the
+/// widening to the `double` overload (`Math.abs(x)` over a `Float`, #9970).
+func isJvmFloatParamFor(elem: in ExternIterElem, arg: in Ty): Bool {
+  val isFloatArg = match arg { case TPrim(TPFloat) -> true; case _ -> false }
+  match elem {
+    case EIEHost(h, _) -> isFloatArg and h == "java.lang.Float"
+    case _ -> false
+  }
+}
+
+/// Whether a Lyric `Float` is passed for the CLR's `Single` parameter: the narrowing is the representation, so it ranks as an
+/// exact fit, above the widening to the `double` overload (`Math.Abs(x)` over a `Float`, #9970).
+func isFloatForHostSingle(arg: in Ty, p: in Ty): Bool {
+  val isFloatArg = match arg { case TPrim(TPFloat) -> true; case _ -> false }
+  match p {
+    case TExtern(h) -> isFloatArg and h.name == "System.Single"
+    case _ -> false
+  }
+}
+
 /// An overload that fits the argument types: its parameters and how well.
 /// The score below every overload fit (a fit scores `matches * 256 - omitted`, which is negative for a
 /// zero-argument call to an all-optional overload).
@@ -6474,7 +7171,8 @@ func scoreOverload(
     }
   }
   while i < argTys.count {
-    val p = match hostElemTyM(sig.params[i], targs, margs, argTys[i]) { case Some(t) -> t; case None -> return None }
+    val p0 = match hostElemTyM(sig.params[i], targs, margs, argTys[i]) { case Some(t) -> t; case None -> return None }
+    val p = if isJvmFloatParamFor(sig.params[i], argTys[i]) { argTys[i] } else { p0 }
     if tyEq(p, argTys[i]) {
       score = score + 2
     } else {
@@ -6493,7 +7191,11 @@ func scoreOverload(
               score = score + 1
             }
             case None -> match hostBoxKind(argTys[i], p) {
-              case Some(_) -> if ownElementArray(argTys[i], p) { score = score + 1 }
+              case Some(_) -> if ownElementArray(argTys[i], p) {
+                score = score + 1
+              } else if isFloatForHostSingle(argTys[i], p) {
+                score = score + 2
+              }
               case None -> return None
             }
           }
@@ -6913,11 +7615,22 @@ func hostOf(env: in BuildEnv, t: in Ty): Option[HostTypeRef] {
   }
 }
 
+/// `h` named as the metadata names its open type: an `extern type` that spells its instantiation in brackets
+/// (`ValueTask`1[System.Int32]`) is the host name without the arity suffix applied to its arguments, and the members of
+/// the open type are read under the suffixed name (`ValueTask`1`).
+func hostWithArity(h: in HostTypeRef): HostTypeRef {
+  if h.args.count > 0 and not Str.contains(h.name, "`") {
+    HostTypeRef(name = h.name + "`" + toString(h.args.count), args = h.args)
+  } else {
+    h
+  }
+}
+
 /// `recv.name` where `recv` is a host value and `name` one of its properties or public fields: a call of the
 /// getter (or a read of the field) with the receiver first.  None, counting nothing, when the host metadata has
 /// no such instance member or its result is not one the checker's type fits.
 func buildHostPropertyRead(env: in BuildEnv, e: in Expr, ty: in Ty, rt: in TExpr, name: in String): Option[TExpr] {
-  val host = match hostOf(env, rt.ty) { case Some(h) -> h; case None -> return None }
+  val host = match hostOf(env, rt.ty) { case Some(h) -> hostWithArity(h); case None -> return None }
   val cands = match env.ctx.tbl.externIterResolver[0].resolveMemberSigs(host.name, name, 0, true) {
     case Some(c) -> c
     case None -> return None
@@ -7457,16 +8170,22 @@ func buildFieldRead(env: in BuildEnv, e: in Expr, ty: in Ty, recv: in Expr, name
     case None -> match buildHostPropertyRead(env, e, ty, rt, name) {
       case Some(x) -> Some(value = x)
       case None -> match builtinPropertyName(env, recv, name) {
-        case Some(bn) -> Some(
-          value = mkExpr(
-            e,
-            ty,
-            XCall(
-              callee = Intrinsic(op = IoBuiltin(name = bn)),
-              args = inArgs(singleTExpr(rt))
-            )
+        // `s.isEmpty` is `s.length == 0`, from the nodes a length read and a comparison already have (#9780).
+        case Some(bn) -> if bn == "String.isEmpty" {
+          val len = TExpr(
+            id = freshNodeId(env),
+            ty = tyInt(),
+            span = e.span,
+            kind = XCall(callee = Intrinsic(op = IoBuiltin(name = "String.length")), args = inArgs(singleTExpr(rt)))
           )
-        )
+          val zero = TExpr(id = freshNodeId(env), ty = tyInt(), span = e.span, kind = XLit(lit = TLInt(value = 0i64)))
+          val two: List[TExpr] = newList()
+          two.add(len)
+          two.add(zero)
+          Some(value = mkExpr(e, ty, intrinsicCall(IoEq, two)))
+        } else {
+          Some(value = mkExpr(e, ty, XCall(callee = Intrinsic(op = IoBuiltin(name = bn)), args = inArgs(singleTExpr(rt)))))
+        }
         case None -> match buildAccessorCall(env, e, ty, rt, name) {
           case Some(x) -> Some(value = x)
           case None -> uncoveredExprDetail(
@@ -7549,6 +8268,9 @@ func stdCoreProjection(env: in BuildEnv, id: in SymbolId, hd: in String, name: i
 /// `length` of a local the checker left untyped at the read (`var chunk = fis.readNBytes(n)`: a host
 /// array result), by the type the local was declared at.
 func openLocalBuiltinProperty(env: in BuildEnv, recv: in Expr, name: in String): Option[String] {
+  if name == "isEmpty" {
+    return match openLocalTy(env, recv) { case Some(TPrim(TPString)) -> Some(value = "String.isEmpty"); case _ -> None }
+  }
   if name != "length" and name != "count" {
     return None
   }
@@ -7573,12 +8295,25 @@ func openLocalBuiltinProperty(env: in BuildEnv, recv: in Expr, name: in String):
 /// `length`, as the checker names the built-in members (`List.count`).  A user type
 /// that happens to be named `List` is not the stdlib's.
 func builtinPropertyName(env: in BuildEnv, recv: in Expr, name: in String): Option[String] {
+  // A receiver the checker left unchecked and the builder settled as a `String` (D1155).
+  if name == "length" or name == "isEmpty" {
+    match mapGet(env.settled, recv.nodeId) {
+      case Some(t) -> if tyEq(t, TPrim(kind = TPString)) {
+        return Some(value = if name == "length" { "String.length" } else { "String.isEmpty" })
+      }
+      case None -> ()
+    }
+  }
   val rty = match mapGet(env.ctx.tbl.exprTypes, recv.nodeId) {
     case Some(t) -> t
     case None -> return openLocalBuiltinProperty(env, recv, name)
   }
   match rty {
-    case TyPrim(PtString) -> if name == "length" { return Some(value = "String.length") }
+    case TyPrim(PtString) -> if name == "length" {
+      return Some(value = "String.length")
+    } else if name == "isEmpty" {
+      return Some(value = "String.isEmpty")
+    }
     case TySlice(_) -> if name == "length" { return Some(value = "slice.length") }
     case TyArray(_, _, _) -> if name == "length" { return Some(value = "array.length") }
     case TyException -> if name == "message" {
@@ -7665,7 +8400,7 @@ func isIntPrimTy(t: in Ty): Bool {
 /// when it is neither.
 func unwrapIndexOperand(env: in BuildEnv, t: in TExpr): TExpr {
   match t.ty {
-    case TRefined(u, _, _, _) -> unwrapIndexOperand(env, convertNode(env, t, u, CvUnrefine))
+    case TRefined(u, _, _, _, _, _) -> unwrapIndexOperand(env, convertNode(env, t, u, CvUnrefine))
     case TNamed(did, targs) -> {
       if targs.count != 0 {
         return t
@@ -7782,8 +8517,36 @@ func buildLambda(
   env.lambdas.removeAt(env.lambdas.count - 1)
   popScope(env)
   val b = match built { case Some(x) -> x; case None -> return None }
-  val conv = match coerceBranch(env, b, ls.ret) { case Some(c) -> c; case None -> return None }
+  // A lambda's result is not range-checked (the AST path checks bindings, arguments and returns of declared functions, not what a lambda
+  // yields): the checker gives the inferred result of `{ k: Int range 0 ..= 3 -> k * 2 }` the range type of `k`, and the body is the
+  // underlying `Int`, which a `CvRangeCheck` would panic on (D1285).
+  val conv = if isRefinedTy(ls.ret) and tyEq(b.ty, underlyingOfRefined(ls.ret)) {
+    retypeResult(b, ls.ret)
+  } else {
+    match coerceBranch(env, b, ls.ret) {
+      case Some(c) -> c
+      case None -> return None
+    }
+  }
   Some(value = mkExpr(e, ty, XLambda(params = decls, captures = frame.caps, body = conv)))
+}
+
+/// `b` read as of type `ty`, a representation-equal range type of its own type, with no check: a block and its tail are retyped so the
+/// verifier finds them of one type.
+func retypeResult(b: in TExpr, ty: in Ty): TExpr {
+  match b.kind {
+    case XBlock(stmts, tail) -> match tail {
+      case Some(t) -> b.copy(
+        ty = ty,
+        kind = XBlock(
+          stmts = stmts,
+          tail = Some(value = retypeResult(t, ty))
+        )
+      )
+      case None -> b.copy(ty = ty)
+    }
+    case _ -> b.copy(ty = ty)
+  }
 }
 
 record LambdaSig {
@@ -7794,6 +8557,13 @@ record LambdaSig {
 /// The place an assignment writes: a local, a record field or an element.  An assignment
 /// to a global, or through `self` or a host member, is counted.
 func buildPlace(env: in BuildEnv, target: in Expr): Option[TPlace] {
+  match buildPlaceAt(env, target) {
+    case Some(p) -> Some(value = p.copy(span = target.span))
+    case None -> None
+  }
+}
+
+func buildPlaceAt(env: in BuildEnv, target: in Expr): Option[TPlace] {
   // A local is assigned at the type it was declared at, whether or not the checker recorded a type
   // for the target (a local bound to an unchecked host result, `chunk = s.readNBytes(4)`).  Where the checker did
   // record a type for the target it agrees with the declared one (an assignment of another type is rejected by the
@@ -7935,7 +8705,13 @@ func buildAssign(env: in BuildEnv, e: in Expr, target: in Expr, op: in AssignOp,
     case AssPlus -> match place.ty { case TPrim(TPString) -> stringPart(env, vt); case _ -> vt }
     case _ -> vt
   }
-  val v = match coerceArg(env, appended, place.ty) { case Some(c) -> c; case None -> return None }
+  // A compound assignment checks its result against a range type, not its right-hand side, which the
+  // operator applies to the place's underlying type.
+  val operandTy = match op {
+    case AssEq -> place.ty
+    case _ -> match place.ty { case TRefined(u, _, _, _, _, _) -> u; case t -> t }
+  }
+  val v = match coerceArg(env, appended, operandTy) { case Some(c) -> c; case None -> return None }
   Some(value = mkExpr(e, tyUnit(), XAssign(place = place, op = assignKindOf(op), value = v)))
 }
 
@@ -7956,11 +8732,11 @@ pub func convKindOf(from: in Ty, to: in Ty): Option[ConvKind] {
   }
   match to {
     case TNullable(inner) -> if tyEq(from, inner) { return Some(value = CvLiftNullable) }
-    case TRefined(u, _, _, _) -> if tyEq(from, u) { return Some(value = CvRangeCheck) }
+    case TRefined(u, _, _, _, _, _) -> if tyEq(from, u) { return Some(value = CvRangeCheck) }
     case _ -> ()
   }
   match from {
-    case TRefined(u, _, _, _) -> if tyEq(u, to) { return Some(value = CvUnrefine) }
+    case TRefined(u, _, _, _, _, _) -> if tyEq(u, to) { return Some(value = CvUnrefine) }
     case _ -> ()
   }
   None
@@ -8004,6 +8780,17 @@ func convertValue(env: in BuildEnv, t: in TExpr, ty: in Ty): Option[TExpr] {
   match retypeNegatedFloatLiteral(t, ty) {
     case Some(c) -> return Some(value = c)
     case None -> ()
+  }
+  // A float literal (or its negation) where a `Float range` is expected is a `Float` literal, range-checked
+  // (`probability(0.75)`): the literal retyped as above, then the check the underlying `Float` takes.
+  match ty {
+    case TRefined(TPrim(TPFloat), _, _, _, _, _) -> if isDoubleLiteral(t) {
+      match convertValue(env, t, TPrim(kind = TPFloat)) {
+        case Some(c) -> return Some(value = convertNode(env, c, ty, CvRangeCheck))
+        case None -> ()
+      }
+    }
+    case _ -> ()
   }
   // An integer literal where another integer type is expected and its value is in that type's range
   // (`takeList(b, 3)` with `b: Byte` fixing `T`) is a literal of that type, as the checker accepts it.
@@ -8250,16 +9037,16 @@ func retypeTupleLiteral(env: in BuildEnv, t: in TExpr, ty: in Ty): Option[TExpr]
   Some(value = TExpr(id = t.id, ty = ty, span = t.span, kind = XTuple(elems = converted)))
 }
 
-/// The elements of a list literal the checker typed as a `List` of a range type (`val xs: List[Int range 0 ..= 3] =
-/// [n]`): each converted to the element type, so the range check applies to it as it does to an element added or
-/// assigned later (#8031).  A literal of any other type keeps its elements.
-func rangeCheckedElems(env: in BuildEnv, ts: in List[TExpr], ty: in Ty): List[TExpr] {
+/// The elements of a list, slice or array literal, each as a value of the literal's element type: an integer literal
+/// where another integer type is wanted is a literal of that type (`val xs: slice[Long] = [5000000000, 1]` holds a
+/// `Long` `1`), any other element of another type is converted by a node of its own, and an element of a range type
+/// is range-checked as one added or assigned later is (`val xs: List[Int range 0 ..= 3] = [n]`, #8031).  An element
+/// that cannot be converted is kept, uncounted, as it was.
+func literalElems(env: in BuildEnv, ts: in List[TExpr], ty: in Ty): List[TExpr] {
   val el = match ty {
+    case TSlice(e) -> e
+    case TArray(_, e) -> e
     case TExtern(h) -> if h.args.count == 1 and isListHostName(h.name) { h.args[0] } else { return ts }
-    case _ -> return ts
-  }
-  match el {
-    case TRefined(_, _, _, _) -> ()
     case _ -> return ts
   }
   val converted: List[TExpr] = newList()
@@ -8303,6 +9090,26 @@ func retypeListLiteral(env: in BuildEnv, t: in TExpr, ty: in Ty): Option[TExpr] 
   Some(value = TExpr(id = t.id, ty = ty, span = t.span, kind = XListLit(elems = converted)))
 }
 
+/// The declared field types of the generic record `parent`, over the record's own type parameters, in declaration order.
+func recordFieldTysOf(env: in BuildEnv, parent: in SymbolId): Option[List[Ty]] {
+  val sym = match symbolOfDefId(env.ctx.tbl, parent) { case Some(x) -> x; case None -> return None }
+  match sym.kind {
+    case DKRecord(_, _) -> ()
+    case _ -> return None
+  }
+  val names = recordGenericNamesOf(env.ctx.tbl, parent)
+  val ctx = newTyConvCtx(env.ctx.tbl)
+  tyConvBind(ctx, sym.name, parent, names)
+  val res: List[Ty] = newList()
+  for f in fieldsOfRecord(env.ctx.tbl, parent) {
+    match tyOfType(ctx, f.ty) {
+      case Ok(ft) -> res.add(ft)
+      case Err(_) -> return None
+    }
+  }
+  Some(value = res)
+}
+
 /// A union-case construction used at the same union with other type arguments (`Some(value = x)`
 /// of an `Option[Sub]` where an `Option[Iface]` is expected, `None` of any `Option`): the case
 /// is built again at the arguments of `ty`, each field converted to its type there.  None for a
@@ -8317,15 +9124,32 @@ func retypeConstruct(env: in BuildEnv, t: in TExpr, ty: in Ty): Option[TExpr] {
       if parent.id != wantParent.id or haveArgs.count != want.count or want.count == 0 {
         return None
       }
-      val en = match mapGet(env.syms, sym.id) { case Some(e) -> e; case None -> return None }
-      val sig = match en.sig { case Some(s) -> s; case None -> return None }
-      if sig.params.count != fields.count {
+      // A case's payload types, or a record's own field types: a record built here is built fresh, so building it again at the other
+      // instance (`Box(v = 3)` where a `Box[Int range 0 ..= 10]` is wanted, whatever its `var` fields) has no alias to disturb.
+      val paramTys: List[Ty] = newList()
+      if sym.id == parent.id {
+        match recordFieldTysOf(env, parent) {
+          case Some(tys) -> {
+            for t0 in tys {
+              paramTys.add(t0)
+            }
+          }
+          case None -> return None
+        }
+      } else {
+        val en = match mapGet(env.syms, sym.id) { case Some(e) -> e; case None -> return None }
+        val sig = match en.sig { case Some(s0) -> s0; case None -> return None }
+        for p in sig.params {
+          paramTys.add(p.ty)
+        }
+      }
+      if paramTys.count != fields.count {
         return None
       }
       val nf: List[TExpr] = newList()
       var i = 0
       while i < fields.count {
-        val target = substOwnerArgs(sig.params[i].ty, parent, want)
+        val target = substOwnerArgs(paramTys[i], parent, want)
         match convertValue(env, fields[i], target) {
           case Some(c) -> nf.add(c)
           case None -> return None
@@ -8593,6 +9417,26 @@ func coerceArg(env: in BuildEnv, t: in TExpr, pty: in Ty): Option[TExpr] {
   }
 }
 
+/// Whether `t` is a `Double` literal or the negation of one.
+func isDoubleLiteral(t: in TExpr): Bool {
+  match t.ty {
+    case TPrim(TPDouble) -> ()
+    case _ -> return false
+  }
+  match t.kind {
+    case XLit(TLFloat(_)) -> true
+    case XCall(Intrinsic(IoNeg), cargs) -> if cargs.count == 1 {
+      match cargs[0] {
+        case TArgIn(inner) -> match inner.kind { case XLit(TLFloat(_)) -> true; case _ -> false }
+        case _ -> false
+      }
+    } else {
+      false
+    }
+    case _ -> false
+  }
+}
+
 /// `-1.0` (a negated `Double` literal) retyped as a negated `Float` literal when `ty` is `Float`.
 func retypeNegatedFloatLiteral(t: in TExpr, ty: in Ty): Option[TExpr] {
   match ty {
@@ -8831,7 +9675,7 @@ func isWidenablePrim(t: in Ty): Bool {
       case TPFloat -> true
       case _ -> false
     }
-    case TRefined(_, _, _, _) -> true
+    case TRefined(_, _, _, _, _, _) -> true
     case _ -> false
   }
 }
@@ -9038,7 +9882,7 @@ func buildStdFormatCall(env: in BuildEnv, e: in Expr, ty: in Ty, args: in List[T
   val sliceTy = TirT.TSlice(element = tyString())
   match symTableTryFindInPackage(tbl, "Std.String", "formatArgs") {
     case Some(s) -> match s.kind {
-      case DKFunc(decl) -> match symTableFuncSymOf(tbl, decl) {
+      case DKFunc(decl) -> match symTableFuncSymOfIn(tbl, "Std.String", decl) {
         case Some(id) -> {
           if not env.syms.containsKey(id.id) {
             val ps: List[TParamTy] = newList()
@@ -9089,7 +9933,7 @@ func buildStdSplitCall(env: in BuildEnv, e: in Expr, ty: in Ty, args: in List[TE
   }
   match symTableTryFindInPackage(tbl, "Std.String", "split") {
     case Some(s) -> match s.kind {
-      case DKFunc(decl) -> match symTableFuncSymOf(tbl, decl) {
+      case DKFunc(decl) -> match symTableFuncSymOfIn(tbl, "Std.String", decl) {
         case Some(id) -> {
           if not env.syms.containsKey(id.id) {
             val ps: List[TParamTy] = newList()
@@ -9248,12 +10092,12 @@ func placeInSourceOrder(env: in BuildEnv, pl: in TPlace, order: in Int, hoisted:
     case PlField(recv, f) -> if isPlaceLike(recv) {
       pl
     } else {
-      TPlace(ty = pl.ty, kind = PlField(recv = hoistOperand(env, recv, order, hoisted), field = f))
+      TPlace(ty = pl.ty, kind = PlField(recv = hoistOperand(env, recv, order, hoisted), field = f), span = pl.span)
     }
     case PlIndex(recv, idx, how) -> {
       val r = if isPlaceLike(recv) { recv } else { hoistOperand(env, recv, order, hoisted) }
       val i = if isPlaceLike(idx) { idx } else { hoistOperand(env, idx, order, hoisted) }
-      TPlace(ty = pl.ty, kind = PlIndex(recv = r, idx = i, how = how))
+      TPlace(ty = pl.ty, kind = PlIndex(recv = r, idx = i, how = how), span = pl.span)
     }
     case _ -> pl
   }
@@ -9782,7 +10626,9 @@ func buildMethodCall(
     }
     case _ -> ()
   }
-  val rest = match buildCallArgs(env, e, sym, inst.sig, openPtys, args, pre) {
+  // The defaults come from the member the call resolved to (`sym0`, an `impl` member's own defaults), not from the
+  // interface method the call is dispatched through (`sym`).
+  val rest = match buildCallArgs(env, e, sym0, inst.sig, openPtys, args, pre) {
     case Some(a) -> a
     case None -> return None
   }
@@ -9819,29 +10665,54 @@ func buildMethodCall(
     case None -> Direct(sym = sym, typeArgs = inst.tyArgs)
   }
   val genericIface: Option[SymbolId] = if ifaceArgs.count > 0 { ifaceSym } else { None }
+  // A method of a non-generic interface is recorded from its declaration when the table has it, so `Self` stays the interface's.
+  val declaredIface = match ifaceSym {
+    case Some(i) -> if ifaceArgs.count == 0 {
+      noteGenericIfaceMethodSym(env, sym, i, callMemberName(fn), site)
+    } else {
+      false
+    }
+    case None -> false
+  }
   match genericIface {
-    case Some(gi) -> noteGenericIfaceMethodSym(
-      env,
-      sym,
-      gi,
-      match fn.kind { case EMember(_, mname) -> mname; case _ -> "" },
-      site
-    )
-    case None -> noteFuncSymN(
-      env,
-      sym,
-      site.sig,
-      Some(value = recvTyDecl),
-      if isEntry or isImplMember or (isSome(ifaceSym) and not isSome(site.sig.recvMode)) {
+    case Some(gi) -> {
+      noteGenericIfaceMethodSym(env, sym, gi, callMemberName(fn), site)
+    }
+    case None -> if not declaredIface {
+      val noteMode: Option[ParamMode] = if isEntry or isImplMember or (isSome(ifaceSym) and not isSome(site.sig.recvMode)) {
         Some(value = PMIn)
       } else {
         site.sig.recvMode
-      },
-      if isEntry { TSkEntry } else if isSome(ifaceSym) { TSkInterfaceMethod } else { TSkFunc },
-      inst.tyArgs.count
-    )
+      }
+      val noteKind: TSymKind = if isEntry { TSkEntry } else if isSome(ifaceSym) { TSkInterfaceMethod } else { TSkFunc }
+      // A member of a generic type is recorded from its declaration, not from this call's instantiation (#9952).
+      if not isSome(ifaceSym) and inst.tyArgs.count > site.sig.generics.count {
+        match recvTyDecl {
+          case TyUser(oid, _, _) -> noteGenericOwnerMethodSym(
+            env,
+            sym,
+            oid,
+            match fn.kind { case EMember(_, mname) -> mname; case _ -> "" },
+            site,
+            noteMode,
+            noteKind
+          )
+          case _ -> ()
+        }
+      }
+      noteFuncSymN(env, sym, site.sig, Some(value = recvTyDecl), noteMode, noteKind, inst.tyArgs.count)
+    }
   }
   Some(value = withPrelude(env, e, stmts, mkExpr(e, ty, XCall(callee = callee, args = all))))
+}
+
+/// The member a call names: `m` of `recv.m(..)`, or the bare name of a call inside a member (`next()` for `self.next()`, D1421).
+func callMemberName(fn: in Expr): String {
+  match fn.kind {
+    case EMember(_, mname) -> mname
+    case EPath(p) -> if p.segments.count == 1 { p.segments[0] } else { "" }
+    case _ -> ""
+  }
 }
 
 /// `forall` and `exists`: the binders are locals of the quantifier's own scope, typed by their

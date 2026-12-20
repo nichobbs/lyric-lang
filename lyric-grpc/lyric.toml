@@ -15,8 +15,8 @@
 #
 # Grpc.Net.Client (dotnet) and grpc-java (JVM) are not dependencies. They are
 # the independent peers the interop tests drive, and live in interop/ with their
-# own manifest (docs/72 slice 10, D806). Builds for dotnet, jvm and native (the
-# client; the server and its tests are off on native, D-N-003).
+# own manifest (docs/72 slice 10, D806). Builds for dotnet, jvm and native (D1509:
+# the native server isolates a handler panic with a setjmp recovery point).
 #
 # Client usage (unary call):
 #   val ch = Grpc.openChannel("https://collector:4317").unwrap()

@@ -734,6 +734,8 @@ pub func checkStatement(
 
     case SDefer(body) -> {
       checkNoYieldInHandler(diag, body, "a `defer` block", stmt.span)
+      checkNoReturnInCleanup(diag, body, "a `defer` block", stmt.span)
+      checkNoPropagateInCleanup(diag, body, "a `defer` block", stmt.span)
       val _ = checkBlock(sc, tbl, sigs, genericNames, returnTy, returnTyExpr, diag, body, false, tyErrorSilent())
     }
 
@@ -852,6 +854,8 @@ pub func checkStatement(
         }
         case Some(fb) -> {
           checkNoYieldInHandler(diag, fb, "a `finally` block", fb.span)
+          checkNoReturnInCleanup(diag, fb, "a `finally` block", fb.span)
+          checkNoPropagateInCleanup(diag, fb, "a `finally` block", fb.span)
           val _ = checkBlock(sc, tbl, sigs, genericNames, returnTy, returnTyExpr, diag, fb, false, tyErrorSilent())
         }
       }
@@ -876,6 +880,42 @@ func checkNoYieldInHandler(diag: in List[Diagnostic], body: in Block, what: in S
         "`yield` cannot appear inside " + what +
           ": a generator cannot suspend while a handler or deferred block is running. Move the `yield` " +
           "into the `try` body, or record the value and yield it after the `try`",
+        sp
+      )
+    )
+  }
+}
+
+// T0234: a `defer` or `finally` body runs while the function is already leaving, by a `return`, a `break`, a `continue`
+// or an exception, and a `return` inside it would replace that exit: it would swallow a panic in flight and discard the
+// value another `return` was about to produce, differently on each target.  Compute the value before the `defer` or `try`
+// and return it after.  A `return` inside a lambda declared in the body returns from that lambda and is fine.
+func checkNoReturnInCleanup(diag: in List[Diagnostic], body: in Block, what: in String, sp: in Span): Unit {
+  if blockContainsReturn(body) {
+    diag.add(
+      errorDiagnostic(
+        "T0234",
+        "`return` cannot appear inside " + what +
+          ": the block runs while the function is already being left (by a `return`, `break`, `continue` or an exception), " +
+          "and a `return` here would replace that exit. Compute the value before the `defer` or `try` and return it after",
+        sp
+      )
+    )
+  }
+}
+
+// T0234 (D1190): `e?` is an early return in the form of an operator: on `Err` or `None` it leaves the function from
+// inside a `defer` or `finally` body, replacing the exit already in flight exactly as a `return` does.  A `?` inside a
+// lambda declared in the body returns from that lambda and is fine, as a lambda's `return` is.
+func checkNoPropagateInCleanup(diag: in List[Diagnostic], body: in Block, what: in String, sp: in Span): Unit {
+  if blockContainsPropagate(body) {
+    diag.add(
+      errorDiagnostic(
+        "T0234",
+        "`?` cannot be used inside " + what +
+          ": it would return from the function. The block runs while the function is already being left (by a `return`, " +
+          "`break`, `continue` or an exception), and a `?` here would replace that exit. Match the `Result` or `Option` " +
+          "explicitly in the block, or compute it before the `defer` or `try` and use `?` after",
         sp
       )
     )
@@ -1381,6 +1421,8 @@ pub func checkBlock(
           case Some(fb) -> {
             // The `finally` block's value is always discarded.
             checkNoYieldInHandler(diag, fb, "a `finally` block", fb.span)
+            checkNoReturnInCleanup(diag, fb, "a `finally` block", fb.span)
+            checkNoPropagateInCleanup(diag, fb, "a `finally` block", fb.span)
             val _ = checkBlock(sc, tbl, sigs, genericNames, returnTy, returnTyExpr, diag, fb, false, tyErrorSilent())
           }
         }
@@ -1706,7 +1748,7 @@ func checkOutDefiniteAssignment(diag: in List[Diagnostic], fn: in FunctionDecl, 
   while k < sig.params.count {
     val p = sig.params[k]
     match p.mode {
-      case PMOut -> if not listContainsStr(assigned, p.name) {
+      case PMOut -> if not listContains(assigned, p.name) {
         diag.add(
           errorDiagnostic("T0086", "`out` parameter '" + p.name + "' is never assigned before the function returns", fn.span)
         )

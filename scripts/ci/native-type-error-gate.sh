@@ -252,4 +252,109 @@ else
   echo "native type-error gate (clean lyric run): OK"
 fi
 
+# A name declared twice in two files of one package is T0001 at the second declaration, not a native lowering error (#9337).
+mkdir -p "$work/dup/p"
+cat > "$work/dup/lyric.toml" <<'LYR'
+[package]
+name = "Dup"
+version = "0.1.0"
+
+[project]
+name = "Dup"
+output = "single"
+output_assembly = "Dup.dll"
+
+[project.packages]
+"DupP" = "p"
+LYR
+cat > "$work/dup/p/a.l" <<'LYR'
+package DupP
+
+import Std.Core
+import Std.Console as Console
+
+pub record Listener {
+  port: Int
+}
+
+func spikePort(): Int {
+  1
+}
+
+func main(): Unit {
+  Console.println(toString(spikePort()))
+}
+LYR
+cat > "$work/dup/p/b.l" <<'LYR'
+package DupP
+
+pub record Listener {
+  port: Int
+}
+
+func spikePort(): Int {
+  2
+}
+LYR
+set +e
+"$lyric_bin" build --manifest "$work/dup/lyric.toml" --target native -o "$work/dup/out" >"$work/dup.log" 2>&1
+rc=$?
+set -e
+if [ "$rc" -eq 0 ] || ! grep -q "error\[T0001\].*duplicate name 'spikePort'" "$work/dup.log" ||
+  ! grep -q "error\[T0001\].*duplicate name 'Listener'" "$work/dup.log" || grep -q 'N0007' "$work/dup.log"; then
+  echo "::error::a duplicate declaration across two files must be T0001 on native (exit $rc):" >&2
+  cat "$work/dup.log" >&2
+  fail=1
+else
+  echo "native type-error gate (duplicate declaration across files, T0001): OK"
+fi
+
+# An impl of the interface of a restored dependency asserts the interface's clause (a method written without `self`, #9043).
+rm -rf "$work/r"
+cp -r scripts/ci/tir-impl-inherits-restored "$work/r"
+set +e
+"$lyric_bin" build --manifest "$work/r/app/lyric.toml" --target native -o "$work/r/rapp" >"$work/rapp.log" 2>&1
+rc=$?
+if [ "$rc" -eq 0 ]; then
+  "$work/r/rapp" >"$work/rapp.out" 2>"$work/rapp.err"
+  rc=$?
+fi
+set -e
+if [ "$rc" -eq 0 ] || [ "$(head -1 "$work/rapp.out" 2>/dev/null)" != 6 ] || ! grep -qF 'requires positive(v)' "$work/rapp.err" 2>/dev/null; then
+  echo "::error::the inherited requires: of a restored interface was not asserted on native (exit $rc):" >&2
+  cat "$work/rapp.log" "$work/rapp.out" "$work/rapp.err" >&2 2>/dev/null
+  fail=1
+else
+  echo "native type-error gate (restored interface clause asserted by the impl): OK"
+fi
+
+# An impl in another package of the same project asserts the clauses its interface carries, with and without `self` (#9043, #8983).
+cases=("run(Doubler(n = 1), 2)|ok:4" "run(Doubler(n = 1), 0)|panic:requires by > 0" "run(Faulty(n = 1), 3)|panic:ensures result >= 0" "runSink(Plain(n = 1), 2)|ok:6" "runSink(Plain(n = 1), 0)|panic:requires v > 0")
+for c in "${cases[@]}"; do
+  expr="${c%%|*}"
+  want="${c##*|}"
+  rm -rf "$work/p"
+  cp -r scripts/ci/tir-impl-inherits-project "$work/p"
+  sed -i "s|CASE|$expr|" "$work/p/app/app.l"
+  set +e
+  "$lyric_bin" build --manifest "$work/p/lyric.toml" --target native -o "$work/p/out" >"$work/p.log" 2>&1
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    "$work/p/out" >"$work/p.out" 2>"$work/p.err"
+    rc=$?
+  fi
+  set -e
+  case "$want" in
+    ok:*) ok=0; [ "$rc" = "${want#ok:}" ] || ok=1 ;;
+    panic:*) ok=0; if [ "$rc" = 0 ] || ! grep -qF -- "${want#panic:}" "$work/p.err" "$work/p.out" 2>/dev/null; then ok=1; fi ;;
+  esac
+  if [ "$ok" -ne 0 ]; then
+    echo "::error::inherited clauses on native: $expr gave exit $rc, want $want:" >&2
+    cat "$work/p.log" "$work/p.err" >&2 2>/dev/null
+    fail=1
+  else
+    echo "native type-error gate (inherited clauses, $expr -> $want): OK"
+  fi
+done
+
 exit "$fail"

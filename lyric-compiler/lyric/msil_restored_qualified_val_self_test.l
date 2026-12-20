@@ -44,6 +44,7 @@ import Std.Testing
 import Std.Uuid
 import Std.Environment as Environment
 import Lyric.Emitter as Emitter
+import Lyric.DiagnosticUtil as DiagUtil
 import Lyric.DotnetTarget as DT
 
 // ─── Helpers (same shape as restored_async_self_test.l) ──────────────────────
@@ -128,12 +129,42 @@ func buildConsumerResult(
   producerPkgName: in String,
   producerDllPath: in String,
 ): Emitter.EmitResult {
+  Emitter.emitProject(
+    consumerRequest(tmpDir, consumerPkgName, consumerSource, consumerAsmName, producerPkgName, producerDllPath)
+  )
+}
+
+// The build's structured diagnostics (what an editor sees), collected as they are reported: a refusal of the typed IR is an ordinary coded
+// diagnostic, not a panic the emitter boundary turns into one, so `EmitResult.diagnostics` holds only the generic B0001 for it.
+func buildConsumerCollecting(
+  tmpDir: in String,
+  consumerPkgName: in String,
+  consumerSource: in String,
+  consumerAsmName: in String,
+  producerPkgName: in String,
+  producerDllPath: in String,
+  located: in List[DiagUtil.LocatedDiagnostic],
+): Emitter.EmitResult {
+  Emitter.emitProjectCollecting(
+    consumerRequest(tmpDir, consumerPkgName, consumerSource, consumerAsmName, producerPkgName, producerDllPath),
+    located
+  )
+}
+
+func consumerRequest(
+  tmpDir: in String,
+  consumerPkgName: in String,
+  consumerSource: in String,
+  consumerAsmName: in String,
+  producerPkgName: in String,
+  producerDllPath: in String,
+): Emitter.EmitProjectRequest {
   val dllPath = Path.join(tmpDir, consumerAsmName + ".dll")
   val pkgs: List[Emitter.ProjectPackage] = newList()
   pkgs.add(mkPkg(consumerPkgName, consumerSource))
   val restored: List[String] = newList()
   restored.add(producerPkgName + "\t" + producerDllPath)
-  val req = Emitter.EmitProjectRequest(
+  Emitter.EmitProjectRequest(
     packages = pkgs,
     assemblyName = consumerAsmName,
     outputPath = dllPath,
@@ -148,7 +179,6 @@ func buildConsumerResult(
     packageFeatures = Emitter.noPackageFeatures(),
     contractsEnabled = true
   )
-  Emitter.emitProject(req)
 }
 
 func buildAndRunConsumer(
@@ -203,13 +233,10 @@ test "qualified reference to a restored literal-foldable pub val inlines correct
 // `pub val` must fail to compile with the T0115 diagnostic, not silently
 // compile to a null/0 read.
 //
-// #6449/#6459/#6462 (D-progress-762): `Lyric.Emitter`'s
-// `msilBridgePanicDiagnostic` boundary contains the codegen panic (the
-// `Jvm.Bridge` layering convention) as a printed diagnostic, a failed
-// build, AND a structured entry in `EmitResult.diagnostics` — so this
-// asserts the contained-failure contract (no throw, no artifact) plus the
-// exact T0115 code and symbol from the result, the same specificity the
-// old escaping-panic assertions had.
+// D1515: the typed IR is the only lowering of `main`, so its refusal of the read is the coded diagnostic T0115 (the typed IR's
+// refusal carries the code, as T0167 does) reported with the build's other diagnostics, no longer a codegen panic the emitter boundary
+// contained (#6449/#6459/#6462).  The test asserts the same things as before: no throw, no artifact, and the exact T0115 code and
+// symbol, now read from the collected diagnostics (`emitProjectCollecting`).
 test "qualified reference to a restored non-literal pub val fails the build cleanly under T0115, not a silent null read" {
   val tmpDir = freshTempDir("qual-nonliteral")
   val producerDll = buildDll(tmpDir, "MsilQVal.NlLib", producerSource("MsilQVal.NlLib"), "MsilQVal.NlLib")
@@ -220,7 +247,16 @@ test "qualified reference to a restored non-literal pub val fails the build clea
   var produced = false
   var diagText = ""
   try {
-    val res = buildConsumerResult(tmpDir, "MsilQVal.NlApp", consumerSrc, "MsilQVal.NlApp", "MsilQVal.NlLib", producerDll)
+    val located: List[DiagUtil.LocatedDiagnostic] = newList()
+    val res = buildConsumerCollecting(
+      tmpDir,
+      "MsilQVal.NlApp",
+      consumerSrc,
+      "MsilQVal.NlApp",
+      "MsilQVal.NlLib",
+      producerDll,
+      located
+    )
     match res.outputPath {
       case Some(_) -> {
         produced = true
@@ -228,29 +264,23 @@ test "qualified reference to a restored non-literal pub val fails the build clea
       case None -> ()
     }
     var di = 0
-    while di < res.diagnostics.count {
-      diagText = diagText + res.diagnostics[di].code + ": " + res.diagnostics[di].message + "\n"
+    while di < located.count {
+      diagText = diagText + located[di].diagnostic.code + ": " + located[di].diagnostic.message + "\n"
       di = di + 1
     }
   } catch Bug as b {
     threw = true
   }
   cleanup(tmpDir)
-  assertFalse(
-    threw,
-    "qual-nonliteral: the T0115 refusal must be contained inside emitProject, never thrown to the caller"
-  )
+  assertFalse(threw, "qual-nonliteral: the T0115 refusal must be reported by the build, never thrown to the caller")
   assertFalse(
     produced,
     "qual-nonliteral: compilation must fail (no output artifact) instead of silently compiling a null/0 read (#6133/#5275)"
   )
-  // #6462: the contained refusal keeps its own code — the emitter boundary
-  // passes `error[T0NNN]`-prefixed panics through verbatim into
-  // `EmitResult.diagnostics`, restoring the exact-message specificity the
-  // old escaping-panic assertions had.
+  // The refusal keeps its own code and names the symbol.
   assertTrue(
     Str.contains(diagText, "T0115"),
-    "qual-nonliteral: EmitResult.diagnostics carries the T0115 code (got: " + diagText + ")"
+    "qual-nonliteral: the build's diagnostics carry the T0115 code (got: " + diagText + ")"
   )
   assertTrue(
     Str.contains(diagText, "MsilQVal.NlLib.nonLiteralAnswer"),

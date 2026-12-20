@@ -307,6 +307,38 @@ test "a puller parked in tryNextContext is woken by stop (#6802)" {
   }
 }
 
+// A pull or a second stop that begins at the instant the first stop returns
+// used to read `released` bare and then lock a guard the stop had just freed
+// (a panic in `pthread_mutex_lock`/`unlock` on native, seen on aarch64 and macOS
+// CI, #9349). Pulls and stops start with no sleep before the stop, so some land
+// before, during and after the release; each must answer.
+test "pulls and stops that begin as the stop returns never touch freed state (#9349)" {
+  var round = 0
+  while round < 40 {
+    val l = startListener("http://127.0.0.1:19612/")
+    val code = newTally()
+    val ended = newSem(0)
+    var i = 0
+    while i < 4 {
+      startTask({ -> pullOnce(l, code, ended) })
+      i = i + 1
+    }
+    var j = 0
+    while j < 3 {
+      startTask({ -> stopListener(l); semPost(ended) })
+      j = j + 1
+    }
+    stopListener(l)
+    var k = 0
+    while k < 7 {
+      semWait(ended)
+      k = k + 1
+    }
+    assertEqualInt(tallyGet(code), 400, "every puller got None")
+    round = round + 1
+  }
+}
+
 test "several parked pullers are all woken by one stop" {
   val l = startListener("http://127.0.0.1:19606/")
   val code = newTally()

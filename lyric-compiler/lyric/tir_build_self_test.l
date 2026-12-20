@@ -24,6 +24,8 @@ import Lyric.Tir.Build
 import Lyric.Tir.Verify
 import Lyric.Tir.Walk
 import Msil.Bridge as Mb
+import Jvm.Bridge as Jb
+import Jvm.AutoFfi as Jaf
 
 func checkNumbered(src: in String): CheckResult {
   check(renumberNodeIds(parse(src).file).file)
@@ -387,6 +389,77 @@ func isWidenTo(t: in TExpr, want: in Ty): Bool {
     case XConvert(CvWiden(_), inner) -> tyEq(t.ty, want) and t.id.id != inner.id.id
     case _ -> false
   }
+}
+
+func firstReturnValue(b: in Option[TExpr]): Option[TExpr] {
+  match b {
+    case Some(body) -> match body.kind {
+      case XBlock(stmts, _) -> {
+        for st in stmts {
+          match st.kind {
+            case TsReturn(v) -> return v
+            case _ -> ()
+          }
+        }
+        None
+      }
+      case _ -> None
+    }
+    case None -> None
+  }
+}
+
+test "a returned Int in a function returning Long is a widening node, as the tail is (#9559)" {
+  val r = buildFirstFn("package App\nfunc m(x: Int): Long { return x }\n")
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertEqualInt(r.env.errors.count, 0, "no I0002")
+  match firstReturnValue(r.body) {
+    case Some(v) -> assertTrue(isWidenTo(v, TirT.TPrim(kind = TPLong)), "a widening to Long")
+    case None -> assertTrue(false, "a returned value")
+  }
+}
+
+test "a returned integer literal in a function returning Long has the declared type (#9559)" {
+  val r = buildFirstFn("package App\nfunc m(): Long { return 7 }\n")
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertEqualInt(r.env.errors.count, 0, "no I0002")
+  match firstReturnValue(r.body) {
+    case Some(v) -> assertTrue(tyEq(v.ty, TirT.TPrim(kind = TPLong)), "typed Long")
+    case None -> assertTrue(false, "a returned value")
+  }
+}
+
+func listLitElemTys(v: in Option[TExpr]): List[TirT.Ty] {
+  val tys: List[TirT.Ty] = newList()
+  match v {
+    case Some(e) -> match e.kind { case XListLit(es) -> { for x in es { tys.add(x.ty) } }; case _ -> () }
+    case None -> ()
+  }
+  tys
+}
+
+test "an integer literal in a slice literal of Longs is a Long (4b, JVM sweep)" {
+  val long = TirT.TPrim(kind = TPLong)
+  val s = buildFirstFn("package App\nfunc m(): slice[Long] { return [5000000000, 1] }\n")
+  assertEqualInt(s.diagnostics, 0, "slice: checks clean")
+  assertEqualInt(s.env.errors.count, 0, "slice: no I0002")
+  val st = listLitElemTys(firstReturnValue(s.body))
+  assertEqualInt(st.count, 2, "slice: two elements")
+  assertTrue(tyEq(st[0], long) and tyEq(st[1], long), "slice: every element is a Long")
+  val w = buildFirstFn("package App\nfunc m(x: Int): slice[Long] { return [5000000000, x] }\n")
+  assertEqualInt(w.env.errors.count, 0, "widened variable: no I0002")
+  val wt = listLitElemTys(firstReturnValue(w.body))
+  assertTrue(wt.count == 2 and tyEq(wt[1], long), "an Int variable element is widened to Long")
+}
+
+test "an integer literal in an array literal of Longs is a Long" {
+  val long = TirT.TPrim(kind = TPLong)
+  val a = buildFirstFn("package App\nfunc m(): array[2, Long] { return [5000000000, 1] }\n")
+  assertEqualInt(a.diagnostics, 0, "array: checks clean")
+  assertEqualInt(a.env.errors.count, 0, "array: no I0002")
+  val at = listLitElemTys(firstReturnValue(a.body))
+  assertEqualInt(at.count, 2, "array: two elements")
+  assertTrue(tyEq(at[0], long) and tyEq(at[1], long), "array: every element is a Long")
 }
 
 test "a named argument keeps its slot and a positional one takes the free slot" {
@@ -1167,6 +1240,10 @@ func fakeHost(): FakeHost {
   both.add(fhSigOptional(true, fhParams2(fhPrim("String"), fhPrim("Int")), EMTType(elem = fhPrim("Long")), 1))
   both.add(fhSig(true, fhParams1(fhPrim("String")), EMTType(elem = fhPrim("Int"))))
   sigs.add(fhKey("System.Math", "Both", 1), both)
+  // `static string Banner { get; }`: a property whose host type is `System.String`.
+  val banner: List[ExternMemberSig] = newList()
+  banner.add(fhSig(true, newList(), EMTType(elem = fhHost("System.String"))))
+  sigs.add(fhKey("System.Math", "Banner", 0), banner)
   FakeHost(sigs = sigs)
 }
 
@@ -1625,6 +1702,35 @@ test "an @externTarget function is a declaration with no TIR body, its placehold
   assertBuildsAndVerifies(pb, 2, "hostAbs and f")
 }
 
+test "an @externTarget function carries its target string and no other function does (D1095)" {
+  val pb = packageOf(
+    "package App\n@externTarget(\"System.Math.Abs\")\nfunc hostAbs(x: in Int): Int = ()\nfunc f(n: in Int): Int {\n  hostAbs(n)\n}\n"
+  )
+  var targets = 0
+  var plain = 0
+  for fd in pb.pkg.funcs {
+    if fd.externTarget == "System.Math.Abs" {
+      targets = targets + 1
+      assertTrue(not isSome(fd.body), "the extern has no body")
+    } else if fd.externTarget == "" {
+      plain = plain + 1
+    }
+  }
+  assertEqualInt(targets, 1, "hostAbs names its target")
+  assertEqualInt(plain, 1, "f names none")
+}
+
+test "an @externStatic or @externInstance function carries the hint, an unhinted one none (D1097)" {
+  val pb = packageOf(
+    "package App\n@externTarget(\"System.Math.Abs\")\n@externStatic\nfunc a(x: in Int): Int = ()\n@externTarget(\"System.String.Length\")\n@externInstance\nfunc b(x: in String): Int = ()\n@externTarget(\"System.Math.Max\")\nfunc c(x: in Int, y: in Int): Int = ()\n"
+  )
+  var hints = ""
+  for fd in pb.pkg.funcs {
+    hints = hints + "[" + fd.externHint + "]"
+  }
+  assertEqual(hints, "[static][instance][]", "hints in declaration order")
+}
+
 test "a field of an opaque type is readable in its own package (D592)" {
   val pb = packageOf(
     "package App\nopaque type Id {\n  n: Int\n  label: String\n}\nfunc f(i: in Id): String {\n  i.label\n}\n"
@@ -1782,6 +1888,39 @@ test "an annotated binding widens its initializer to the annotation" {
   assertTrue(convShape(firstLetInit(r.body)) == "widen", convShape(firstLetInit(r.body)))
 }
 
+func binaryOperandShapes(e: in Option[TExpr]): String {
+  match e {
+    case Some(x) -> match x.kind {
+      case XCall(_, args) -> {
+        var shapes = ""
+        for a in args {
+          match a {
+            case TArgIn(v) -> {
+              shapes = shapes + convShape(Some(value = v)) + " "
+            }
+            case _ -> {
+              shapes = shapes + "place "
+            }
+          }
+        }
+        shapes
+      }
+      case _ -> "not a call"
+    }
+    case None -> "absent"
+  }
+}
+
+test "a mixed-width binary operator widens the narrower operand on whichever side it is (#9078, D1031)" {
+  val l = buildFirstFn("package App\nfunc f(n: Int, m: Long): Long {\n  val s = n + m\n  s\n}\n")
+  assertTrue(l.env.errors.count == 0, if l.env.errors.count > 0 { l.env.errors[0] } else { "no I0002" })
+  assertEqual(binaryOperandShapes(firstLetInit(l.body)), "widen none ", "the Int on the left widens")
+  val r = buildFirstFn("package App\nfunc f(n: Int, m: Long): Long {\n  val s = m + n\n  s\n}\n")
+  assertEqual(binaryOperandShapes(firstLetInit(r.body)), "none widen ", "the Int on the right widens")
+  val same = buildFirstFn("package App\nfunc f(n: Int, m: Int): Int {\n  val s = n + m\n  s\n}\n")
+  assertEqual(binaryOperandShapes(firstLetInit(same.body)), "none none ", "operands of one type are left as they are")
+}
+
 test "an annotated binding that needs no conversion has none" {
   val r = buildFirstFn("package App\nfunc f(n: Int): Int {\n  val a: Int = n\n  a\n}\n")
   assertTrue(r.env.errors.count == 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
@@ -1801,7 +1940,14 @@ test "a binding annotated with the enclosing type parameter builds" {
 }
 
 test "conversions are derived from the two types alone" {
-  val age = TirT.TRefined(underlying = tyInt(), lo = Some(value = 0i64), hi = Some(value = 150i64), hiInclusive = true)
+  val age = TirT.TRefined(
+    underlying = tyInt(),
+    lo = Some(value = 0i64),
+    hi = Some(value = 150i64),
+    hiInclusive = true,
+    loF = None,
+    hiF = None
+  )
   assertTrue(
     match convKindOf(tyInt(), age) { case Some(CvRangeCheck) -> true; case _ -> false },
     "an Int into a range subtype is checked"
@@ -2052,6 +2198,81 @@ test "a function builds as a TFnDecl with modes, contracts and its own entry" {
     }
   }
   assertTrue(own, "an entry for the declared function")
+}
+
+test "module values are typed declarations in declaration order (D1035)" {
+  val c = censusOf(
+    "package App\nval LIMIT: Int = 7\npub val BASE: Long = 5i64\nval NEXT = LIMIT + 1\nfunc f(): Int { NEXT }\n"
+  )
+  assertEqualInt(c.pkg.vals.count, 3, "three module values: " + Str.joinList("; ", mapKeys(c.uncovered)))
+  assertEqual(c.pkg.vals[0].name, "LIMIT", "declaration order")
+  assertFalse(c.pkg.vals[0].isConst, "a val")
+  assertTrue(c.pkg.vals[1].isPub, "pub")
+  assertFalse(c.pkg.vals[2].isPub, "not pub")
+  assertTrue(tyEq(c.pkg.vals[1].ty, TPrim(kind = TPLong)), "the declared type")
+  assertTrue(tyEq(c.pkg.vals[2].ty, tyInt()), "the type of the initialiser")
+  assertTrue(tyEq(c.pkg.vals[2].init.ty, tyInt()), "the initialiser has the value's type")
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("t", ds[0]) } else { "verifies" })
+}
+
+func isLitAt(e: in TExpr, ty: in Ty, want: in Long): Bool {
+  tyEq(e.ty, ty) and (match e.kind { case XLit(TLInt(n)) -> n == want; case _ -> false })
+}
+
+test "a literal module value is one literal of the declared type (D1035)" {
+  val c = censusOf(
+    "package App\nval N: Long = 5\nval M: Int = -3\nval B: Byte = 200u8\nval D: Double = 1\nval X = -7i64\nval P: Int = (4)\nval W: Long = -9\nfunc f(): Int { 0 }\n"
+  )
+  assertEqualInt(c.pkg.vals.count, 7, "all seven: " + Str.joinList("; ", mapKeys(c.uncovered)))
+  assertTrue(isLitAt(c.pkg.vals[0].init, TPrim(kind = TPLong), 5), "5 as a Long literal")
+  assertTrue(isLitAt(c.pkg.vals[1].init, tyInt(), -3), "-3 folded")
+  assertTrue(isLitAt(c.pkg.vals[2].init, TPrim(kind = TPByte), 200), "200u8 a Byte literal")
+  assertTrue(tyEq(c.pkg.vals[3].init.ty, TPrim(kind = TPDouble)), "1 at Double")
+  assertTrue(isLitAt(c.pkg.vals[4].init, TPrim(kind = TPLong), -7), "-7i64 folded")
+  assertTrue(isLitAt(c.pkg.vals[5].init, tyInt(), 4), "a parenthesised literal")
+  assertTrue(isLitAt(c.pkg.vals[6].init, TPrim(kind = TPLong), -9), "a negated literal widened to Long")
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("t", ds[0]) } else { "verifies" })
+}
+
+test "a negated zero float literal keeps its sign (D1035)" {
+  val c = censusOf("package App\nval Z: Double = -0.0\nfunc f(): Int { 0 }\n")
+  assertEqualInt(c.pkg.vals.count, 1, "listed")
+  match c.pkg.vals[0].init.kind {
+    case XLit(TLFloat(x)) -> assertTrue(1.0 / x < 0.0, "the literal is negative zero")
+    case _ -> assertTrue(false, "a float literal")
+  }
+}
+
+test "a destructuring module val is counted, not listed (D1035)" {
+  val c = censusOf("package App\nval (a, b) = (1, 2)\nval c = 3\nfunc f(): Int { c }\n")
+  assertEqualInt(c.pkg.vals.count, 1, "only the single-name val")
+  assertEqual(c.pkg.vals[0].name, "c", "the one listed")
+  assertTrue(c.uncovered.containsKey("a module value that is not one name"), "the pattern is counted")
+}
+
+test "an impl member of a same-file interface builds with the interface's clauses over its own parameter names (D1032)" {
+  val c = censusOf(
+    "package App\ninterface Div {\n  func div(self: in Self, a: in Int, b: in Int): Int\n    requires: b != 0\n    ensures: result >= a\n}\nrecord Impl { k: Int }\nimpl Div for Impl {\n  func div(self: in Impl, x: in Int, y: in Int): Int\n    requires: x >= 0\n  { x / y + x }\n}\n"
+  )
+  assertEqualInt(c.built, c.total, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
+  var seen = false
+  for f in c.pkg.funcs {
+    if f.params.count == 3 {
+      seen = true
+      assertEqualInt(f.preconds.count, 2, "the inherited requires and the member's own")
+      assertEqualInt(f.postconds.count, 1, "the inherited ensures")
+    }
+  }
+  assertTrue(seen, "the impl member is a declaration")
+}
+
+test "an impl member whose parameter takes another parameter's interface name stays uncovered (D1032)" {
+  val c = censusOf(
+    "package App\ninterface Div {\n  func div(self: in Self, a: in Int, b: in Int): Int\n    requires: b != 0\n}\nrecord Impl { k: Int }\nimpl Div for Impl {\n  func div(self: in Impl, b: in Int, a: in Int): Int { b / a }\n}\n"
+  )
+  assertTrue(c.built < c.total, "the member is not built, the AST path renames its clauses")
 }
 
 test "a return in a lambda takes the lambda's result type where the checker left it open (D768)" {
@@ -2960,6 +3181,109 @@ test "a bare call of a sibling method is called on the enclosing method's self" 
   assertBuildsAndVerifies(pb, 2, "Acc.m and viaSibling")
 }
 
+/// The arguments of the first call among the statements of the block `e`.
+func firstCallArgsOfBlock(e: in TExpr): Option[List[TArg]] {
+  match e.kind {
+    case XBlock(stmts, _) -> {
+      for st in stmts {
+        match st.kind {
+          case TsExpr(x) -> match x.kind { case XCall(_, args) -> return Some(value = args); case _ -> () }
+          case _ -> ()
+        }
+      }
+      None
+    }
+    case _ -> None
+  }
+}
+
+test "an inout argument's place carries the argument's source span (#9605)" {
+  val pb = packageOf(
+    "package App\nfunc bump(x: inout Int): Unit { x = x + 1 }\nfunc f(): Int {\n  var n = 1\n  bump(n)\n  n\n}\n"
+  )
+  assertEqualInt(pb.built, pb.total, "builds")
+  var seen = false
+  for f in pb.pkg.funcs {
+    match f.body {
+      case Some(b) -> match firstCallArgsOfBlock(b) {
+        case Some(args) -> match args[0] {
+          case TArgInout(pl) -> {
+            seen = true
+            assertEqualInt(pl.span.startPos.line, 5, "on the call's line")
+            assertEqualInt(pl.span.startPos.column, 8, "at the argument's column")
+          }
+          case _ -> assertTrue(false, "an inout argument")
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  assertTrue(seen, "the call was found")
+}
+
+test "a throw statement builds as a throw of its operand (#9606)" {
+  val pb = packageOf("package App\nfunc f(n: Int): Int {\n  if n < 0 {\n    throw \"negative\"\n  }\n  n\n}\n")
+  assertEqualInt(
+    pb.built,
+    pb.total,
+    if pb.failed.count > 0 and pb.failed[0].messages.count > 0 { pb.failed[0].messages[0] } else { "built" }
+  )
+  val ds = verifyPackage(pb.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+}
+
+/// The symbol of the first call in `e`, anywhere in its blocks and tails.
+func firstDirectCallee(e: in TExpr): Option[SymbolId] {
+  match e.kind {
+    case XCall(callee, _) -> match callee { case Direct(sym, _) -> Some(value = sym); case _ -> None }
+    case XBlock(stmts, tail) -> {
+      for st in stmts {
+        match st.kind {
+          case TsExpr(x) -> match firstDirectCallee(x) { case Some(s) -> return Some(value = s); case None -> () }
+          case _ -> ()
+        }
+      }
+      match tail {
+        case Some(t) -> firstDirectCallee(t)
+        case None -> None
+      }
+    }
+    case _ -> None
+  }
+}
+
+test "a bare call shadowed by a sibling method is a call of the method (#9577)" {
+  val pb = packageOf(
+    "package App\nfunc probe(): Int { 1 }\nrecord H {\n  n: Int\n  func probe(self: in H): Int { 2 }\n  func viaBare(self: in H): Int {\n    probe()\n  }\n}\n"
+  )
+  assertEqualInt(
+    pb.built,
+    pb.total,
+    if pb.failed.count > 0 and pb.failed[0].messages.count > 0 { pb.failed[0].messages[0] } else { "built" }
+  )
+  var checked = false
+  for f in pb.pkg.funcs {
+    if f.params.count == 1 and f.span.startPos.line == 6 {
+      match f.body {
+        case Some(b) -> match firstDirectCallee(b) {
+          case Some(callee) -> {
+            checked = true
+            for g in pb.pkg.funcs {
+              if symbolIdEq(g.sym, callee) {
+                assertEqualInt(g.params.count, 1, "the callee is the method, which takes self")
+              }
+            }
+          }
+          case None -> assertTrue(false, "a direct call")
+        }
+        case None -> assertTrue(false, "a body")
+      }
+    }
+  }
+  assertTrue(checked, "the calling method was found")
+}
+
 test "a value passed to a host object parameter is boxed, an Int to a small host integer narrows (D597)" {
   val head = "package App\nextern type Obj = \"System.Object\"\nextern type Conv = \"System.Convert\"\n"
   val st = buildFirstFnMsil(head + "func f(): Bool {\n  Obj.Equals(42, 42)\n}\n")
@@ -3149,6 +3473,141 @@ test "a call of a wire's bootstrap and of an exposed binding's accessor build as
   assertTrue(pb.env.errors.count == 0, if pb.env.errors.count > 0 { pb.env.errors[0] } else { "no I0002" })
   assertTrue(pb.body.isSome(), "the body builds")
   assertTrue(wireCallShape(pb.body) == "App::Shop|bootstrap|1", wireCallShape(pb.body))
+}
+
+/// How many `XGlobal` reads of a member of the wire `w` the expression holds, by the member's name.
+func wireReads(w: in TWireDecl, e: in TExpr, name: in String): Int {
+  val n: List[Int] = newList()
+  n.add(0)
+  val walker = newWalker(
+    pre = { x: TExpr -> None },
+    post = { x: TExpr ->
+      match x.kind {
+        case XGlobal(sym, _) -> {
+          for m in w.members {
+            if m.name == name and symbolIdEq(m.sym, sym) {
+              n[0] = n[0] + 1
+            }
+          }
+        }
+        case _ -> ()
+      }
+      x
+    }
+  )
+  val _ = walkExpr(walker, e)
+  n[0]
+}
+
+test "a wire's members build as typed initialisers that read each other as XGlobal of the member symbol (D1443)" {
+  val src = "package App\ninterface Port {\n  func n(self: in Self): Int\n}\nrecord Cfg { n: Int }\nrecord Adapter { n: Int }\nrecord Svc { a: Adapter, n: Int }\n" +
+    "impl Port for Adapter {\n  func n(self: in Adapter): Int { self.n }\n}\n" +
+    "wire Shop {\n  @provided cfg: Cfg\n  singleton svc: Svc = Svc(a = adapter, n = cfg.n)\n" +
+    "  singleton adapter: Adapter = Adapter(n = cfg.n)\n  bind Port -> adapter\n  val tag = \"x\"\n  expose svc\n}\n"
+  val c = censusOf(src)
+  var why = "one wire"
+  for k in mapKeys(c.uncovered) {
+    why = why + " | " + k
+  }
+  assertEqualInt(c.pkg.wires.count, 1, if c.firstErrors.count > 0 { c.firstErrors[0] } else { why })
+  val w = c.pkg.wires[0]
+  assertTrue(w.name == "Shop", "the wire's name")
+  assertEqualInt(w.members.count, 5, "cfg, svc, adapter, the bind and tag")
+  assertTrue(w.members[0].name == "cfg" and w.members[0].init.isNone(), "a @provided member has no initialiser")
+  assertTrue(w.members[3].name == "Port", "a bind is stored under its interface")
+  assertEqualInt(w.exposes.count, 1, "one exposed name")
+  match w.members[1].init {
+    case Some(i) -> {
+      assertEqualInt(wireReads(w, i, "adapter"), 1, "svc reads the later member adapter")
+      assertEqualInt(wireReads(w, i, "cfg"), 1, "svc reads the provided member cfg")
+    }
+    case None -> assertTrue(false, "svc has an initialiser")
+  }
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+  // A function that reads a wire member is rejected: the member's symbol belongs to its wire's initialisers.
+  val m0 = w.members[0]
+  val read = TExpr(
+    id = NodeId(id = 900000001),
+    ty = m0.ty,
+    span = w.span,
+    kind = XGlobal(sym = m0.sym, typeArgs = newList())
+  )
+  val probe = c.pkg.funcs[0].copy(ret = m0.ty, params = newList(), body = Some(value = read))
+  val bad = c.pkg.copy(funcs = [probe])
+  var escaped = 0
+  for d in verifyPackage(bad, newList()) {
+    if d.rule == "wire-member-read" {
+      escaped = escaped + 1
+    }
+  }
+  assertEqualInt(escaped, 1, "a function's read of a wire member is wire-member-read")
+}
+
+/// The names of `w`'s members in the order `wireBuildOrder` gives, joined by commas, or `cycle:` and the members left in one.
+func wireOrderShape(w: in TWireDecl): String {
+  match wireBuildOrder(w) {
+    case Ok(order) -> {
+      var names = ""
+      for i in order {
+        names = names + (if names.length > 0 { "," } else { "" }) + w.members[i].name
+      }
+      names
+    }
+    case Err(stuck) -> {
+      var names = "cycle:"
+      for n in stuck {
+        names = names + n + ";"
+      }
+      names
+    }
+  }
+}
+
+test "a wire's build order puts a member after the members its initialiser reads, ties in declaration order (D1444)" {
+  val recs = "record Node { n: Int }\n"
+  // `a` reads `b`, declared after it; `c` reads nothing and keeps its place.
+  val fwd = censusOf(
+    "package App\n" + recs +
+      "wire W {\n  singleton a: Node = Node(n = b.n)\n  singleton c: Node = Node(n = 1)\n  singleton b: Node = Node(n = 2)\n  expose a\n}\n"
+  )
+  assertEqualInt(fwd.pkg.wires.count, 1, "one wire")
+  assertTrue(wireOrderShape(fwd.pkg.wires[0]) == "c,b,a", wireOrderShape(fwd.pkg.wires[0]))
+  // A read inside a lambda is not a dependency: `a` is built first and the lambda reads `b` when it runs.
+  val lam = censusOf(
+    "package App\nrecord H { f: (Int) -> Int }\nrecord Node { n: Int }\n" +
+      "wire W {\n  singleton a: H = H(f = { x: Int -> x + b.n })\n  singleton b: Node = Node(n = 2)\n  expose a\n}\n"
+  )
+  assertEqualInt(lam.pkg.wires.count, 1, if lam.firstErrors.count > 0 { lam.firstErrors[0] } else { "one wire" })
+  assertTrue(wireOrderShape(lam.pkg.wires[0]) == "a,b", wireOrderShape(lam.pkg.wires[0]))
+  // Eager reads in a cycle leave both members stuck (the checker reports T0235 first).
+  val cyc = censusOf(
+    "package App\n" + recs +
+      "wire W {\n  singleton a: Node = Node(n = b.n)\n  singleton b: Node = Node(n = a.n)\n  expose a\n}\n"
+  )
+  assertEqualInt(cyc.pkg.wires.count, 1, "one wire")
+  assertTrue(wireOrderShape(cyc.pkg.wires[0]) == "cycle:a;b;", wireOrderShape(cyc.pkg.wires[0]))
+}
+
+test "a wire may expose a @provided member, and the package still verifies (D1445)" {
+  val c = censusOf(
+    "package App\nrecord Cfg { n: Int }\nwire W {\n  @provided cfg: Cfg\n  singleton twice: Int = cfg.n + cfg.n\n  expose cfg\n  expose twice\n}\n"
+  )
+  assertEqualInt(c.pkg.wires.count, 1, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "one wire" })
+  assertEqualInt(c.pkg.wires[0].exposes.count, 2, "both names are exposed")
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+}
+
+test "the accessor of an exposed @provided member and of an exposed bind builds as a wire intrinsic of the member's type (D1447)" {
+  val src = "package App\ninterface Port {\n  func n(self: in Self): Int\n}\nrecord Cfg { n: Int }\nrecord Impl { n: Int }\n" +
+    "impl Port for Impl {\n  func n(self: in Impl): Int { self.n }\n}\n" +
+    "wire W {\n  @provided cfg: Cfg\n  singleton inst: Impl = Impl(n = cfg.n)\n  bind Port -> inst\n  expose cfg\n  expose Port\n}\n" +
+    "func run(): Int {\n  W.bootstrap(Cfg(n = 3))\n  val c = W.cfg()\n  val p = W.Port()\n  c.n + p.n()\n}\n"
+  val pb = buildFirstFn(src)
+  assertEqualInt(pb.diagnostics, 0, "checks clean")
+  assertTrue(pb.env.errors.count == 0, if pb.env.errors.count > 0 { pb.env.errors[0] } else { "no I0002" })
+  assertTrue(pb.body.isSome(), "the body builds")
 }
 
 test "a method call on a value of a bounded type parameter is a call through the bound's interface member (D686)" {
@@ -4586,4 +5045,567 @@ test "== at a record in a body the AST monomorphiser copied is built as the stru
     }
   }
   assertEqualInt(acc.count, 1, "only the identity record's comparison is an IoEq at a record type")
+}
+
+func hasForOverCall(pkg: in TPackage): Bool {
+  var found = false
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr -> e },
+    preStmt = { st: TStmt ->
+      match st.kind {
+        case TsFor(_, _, iter, _) -> match iter.kind { case XCall(Direct(_, _), _) -> { found = true }; case _ -> () }
+        case _ -> ()
+      }
+      None
+    }
+  )
+  for f in pkg.funcs {
+    match f.body {
+      case Some(b) -> {
+        walkExpr(w, b)
+      }
+      case None -> ()
+    }
+  }
+  found
+}
+
+test "a for over an async generator's call builds, is typed by the yielded type and verifies (D1038)" {
+  val c = censusOf(
+    "package App\nasync func three(): Int {\n  yield 1\n  yield 2\n}\nfunc total(): Int {\n  var s = 0\n  for x in three() {\n    s = s + x\n  }\n  s\n}\n"
+  )
+  assertEqualInt(c.built, 2, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "both build" })
+  assertTrue(hasForOverCall(c.pkg), "the iterable is a direct call")
+  var generators = 0
+  for f in c.pkg.funcs {
+    if f.isGenerator {
+      generators = generators + 1
+    }
+  }
+  assertEqualInt(generators, 1, "one generator")
+  var entryIsGenerator = false
+  for en in c.pkg.symbols {
+    match en.sig {
+      case Some(sg) -> if sg.isGenerator { entryIsGenerator = true }
+      case None -> ()
+    }
+  }
+  assertTrue(entryIsGenerator, "the generator's symbol entry says so, as a callee of another package is read")
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+}
+
+func buildFirstFnJvm(src: in String): FnBuilt {
+  val file = renumberNodeIds(parse(src).file).file
+  val noPkgs: List[ImportedPackage] = newList()
+  val iter: Map[String, ExternIterInfo] = newMap()
+  val rs = Jb.jvmIterResolver(Jb.newJvmHostIterIndex(Jaf.buildAutoFfiCtx()))
+  val cr = checkWithImportedPackagesExternIter(file, noPkgs, false, iter, rs)
+  val env = newBuildEnv(newTyConvCtx(cr.symbols))
+  var body: Option[TExpr] = None
+  var found = false
+  for it in file.items {
+    match it.kind {
+      case IFunc(decl) -> if not found { found = true; body = buildFnBody(env, decl, cr.symbols) }
+      case _ -> ()
+    }
+  }
+  FnBuilt(env = env, body = body, diagnostics = cr.diagnostics.count, symbols = cr.symbols)
+}
+
+func jvmHostStringHead(): String {
+  "package App\nextern type JSystem = \"java.lang.System\"\n"
+}
+
+func builtCleanly(st: in FnBuilt, what: in String): Unit {
+  assertEqualInt(st.diagnostics, 0, what + ": checks clean")
+  assertTrue(
+    st.env.errors.count == 0,
+    what + ": " + (if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  )
+  assertTrue(st.body.isSome(), what + ": the body builds")
+}
+
+test "an unchecked host String result is the nullable the coalesce wants, and the coalesce has its default's type (D1155)" {
+  val st = buildFirstFnJvm(
+    jvmHostStringHead() + "func f(): Unit {\n  val a = JSystem.getenv(\"X\") ?? \"d\"\n  val b = a\n}\n"
+  )
+  builtCleanly(st, "a coalesce of an unchecked host String")
+}
+
+test "an unchecked host String result is a String where an operator wants one (D1155)" {
+  val st = buildFirstFnJvm(
+    jvmHostStringHead() + "func f(): Unit {\n  val a = JSystem.getenv(\"X\") + \"y\"\n  val b = a\n}\n"
+  )
+  builtCleanly(st, "a concatenation with an unchecked host String")
+}
+
+test "a member call on an unchecked host String result is typed through the String (D1155)" {
+  val st = buildFirstFnJvm(
+    jvmHostStringHead() + "func f(): Unit {\n  val a = JSystem.getenv(\"X\").length\n  val b = a\n}\n"
+  )
+  builtCleanly(st, "a member of an unchecked host String")
+}
+
+test "an unchecked host String result takes a String built-in method (D1155)" {
+  val st = buildFirstFnJvm(
+    jvmHostStringHead() + "func f(): Unit {\n  val a = JSystem.getenv(\"X\").trim()\n  val b = a\n}\n"
+  )
+  builtCleanly(st, "a String built-in off an unchecked host String")
+}
+
+func names(a: in String, b: in String): List[String] {
+  val r: List[String] = newList()
+  r.add(a)
+  r.add(b)
+  r
+}
+
+test "a carried clause's text is renamed to the member's parameter names, all at once (D1170)" {
+  assertEqual(renameIdentsInText("k > 0", names("k", "x"), names("by", "y")), "by > 0", "one rename")
+  assertEqual(
+    renameIdentsInText("a < b", names("a", "b"), names("b", "a")),
+    "b < a",
+    "a swap is simultaneous, not applied twice"
+  )
+  assertEqual(
+    renameIdentsInText("self.n == k", names("n", "k"), names("m", "j")),
+    "self.n == j",
+    "a name after a dot is a member and stays"
+  )
+  assertEqual(
+    renameIdentsInText("s == \"k\" and k > 0", names("k", "z"), names("by", "w")),
+    "s == \"k\" and by > 0",
+    "a string literal is text and stays"
+  )
+  assertEqual(renameIdentsInText("kk > k1", names("k", "z"), names("by", "w")), "kk > k1", "only whole identifiers")
+}
+
+test "a length read off a host byte array local stays an array read, not a String's (D1155)" {
+  val src = "package App\nextern type JBais = \"java.io.ByteArrayInputStream\"\nfunc f(b: in slice[Byte]): Int {\n  val fis = JBais.new(b)\n  var chunk = fis.readNBytes(8)\n  while chunk.length > 0 {\n    chunk = fis.readNBytes(8)\n  }\n  0\n}\n"
+  val st = buildFirstFnJvm(src)
+  builtCleanly(st, "a host byte array's length")
+}
+
+func countIsEmptyShapes(b: in TExpr, eqs: in List[Int], builtins: in List[Int]): Unit {
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr -> noteIsEmptyShape(e, eqs, builtins) },
+    preStmt = { st: TStmt -> None }
+  )
+  val _ = walkExpr(w, b)
+}
+
+func noteIsEmptyShape(e: in TExpr, eqs: in List[Int], builtins: in List[Int]): TExpr {
+  match e.kind {
+    case XCall(Intrinsic(IoEq), _) -> {
+      eqs[0] = eqs[0] + 1
+    }
+    case XCall(Intrinsic(IoBuiltin(n)), _) -> {
+      if n == "String.isEmpty" {
+        builtins[0] = builtins[0] + 1
+      }
+    }
+    case _ -> ()
+  }
+  e
+}
+
+test "s.isEmpty on a String is its length compared with zero, built from existing nodes (#9780)" {
+  val st = buildFirstFn("package App\nfunc f(s: in String): Bool {\n  s.isEmpty\n}\n")
+  assertEqualInt(st.diagnostics, 0, "checks clean")
+  assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  val eqs: List[Int] = newList()
+  eqs.add(0)
+  val builtins: List[Int] = newList()
+  builtins.add(0)
+  match st.body {
+    case Some(b) -> countIsEmptyShapes(b, eqs, builtins)
+    case None -> assertTrue(false, "the body builds")
+  }
+  assertEqualInt(eqs[0], 1, "one comparison")
+  assertEqualInt(builtins[0], 0, "no String.isEmpty built-in for a backend to lower")
+}
+
+func eqOperandTys(b: in TExpr, acc: in List[String]): Unit {
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr -> noteEqOperands(e, acc) },
+    preStmt = { st: TStmt -> None }
+  )
+  val _ = walkExpr(w, b)
+}
+
+func noteEqOperands(e: in TExpr, acc: in List[String]): TExpr {
+  match e.kind {
+    case XCall(Intrinsic(IoEq), args) -> {
+      for a in args {
+        match a {
+          case TArgIn(v) -> acc.add(renderTy(v.ty))
+          case _ -> ()
+        }
+      }
+    }
+    case _ -> ()
+  }
+  e
+}
+
+test "a comparison of a range subtype's toLong() with an Int literal has Long operands (D1158)" {
+  val src = "package App\ntype CustomerId = Long range 1 ..= 9999999\nfunc eq7(id: in CustomerId): Bool {\n  id.toLong() == 7\n}\n"
+  val st = buildFirstFn(src)
+  assertEqualInt(st.diagnostics, 0, "checks clean")
+  assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  val tys: List[String] = newList()
+  match st.body {
+    case Some(b) -> eqOperandTys(b, tys)
+    case None -> assertTrue(false, "the body builds")
+  }
+  assertEqualInt(tys.count, 2, "one comparison of two operands")
+  assertEqual(tys[0], "Long", "the left operand is the Long the conversion produces")
+  assertEqual(tys[1], "Long", "and the literal is widened to match")
+}
+
+test "a function records whether it declares annotations, the input of the hidden-export rule (D1233)" {
+  val pb = packageOf(
+    "package App\n\nfunc plain(n: in Int): Int {\n  n\n}\n\n@pure\nfunc marked(n: in Int): Int {\n  n\n}\n\npub func shown(n: in Int): Int {\n  n\n}\n"
+  )
+  assertEqualInt(pb.pkg.funcs.count, 3, "three functions")
+  var annotated = 0
+  var public = 0
+  for f in pb.pkg.funcs {
+    if f.annotated {
+      annotated = annotated + 1
+    }
+    if f.isPublic {
+      public = public + 1
+    }
+  }
+  assertEqualInt(annotated, 1, "exactly the `@pure` function is annotated")
+  assertEqualInt(public, 1, "exactly the `pub` function is public")
+}
+
+func countBuiltinCalls(b: in TExpr, name: in String): Int {
+  val n: List[Int] = newList()
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr ->
+      match e.kind {
+        case XCall(Intrinsic(IoBuiltin(nm)), _) -> {
+          if nm == name {
+            n.add(1)
+          }
+        }
+        case _ -> ()
+      }
+      e
+    },
+    preStmt = { st: TStmt -> None }
+  )
+  val _ = walkExpr(w, b)
+  n.count
+}
+
+func countArrayCopies(b: in TExpr): Int {
+  val n: List[Int] = newList()
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr -> match e.kind { case XArrayCopy(_) -> n.add(1); case _ -> () }; e },
+    preStmt = { st: TStmt -> None }
+  )
+  val _ = walkExpr(w, b)
+  n.count
+}
+
+test "a value-generic array local and its returned read are copies, so an instance cannot write into its caller's array (D1231)" {
+  val st = buildFirstFn(
+    "package App\nfunc doubledOf[N: Nat](a: in array[N, Int]): array[N, Int] {\n  var r = a\n  for i in 0 ..< N {\n    r[i] = a[i] * 2\n  }\n  r\n}\n"
+  )
+  assertEqualInt(st.diagnostics, 0, "checks clean")
+  assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  match st.body {
+    case Some(b) -> assertEqualInt(
+      countArrayCopies(b),
+      2,
+      "`var r = a` and the returned `r` copy, as the AST path's do"
+    )
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+test "a buffer stored into a var local is a copy, as an array is (D1246)" {
+  val st = buildFirstFn(
+    "package App\nimport Std.Buffer\nfunc f(a: in buffer[Int]): Int {\n  var b = a\n  b[0] = 9\n  b[0]\n}\n"
+  )
+  assertEqualInt(st.diagnostics, 0, "checks clean")
+  assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  match st.body {
+    case Some(b) -> assertTrue(countArrayCopies(b) > 0, "`var b = a` copies the buffer")
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+test "a buffer read out of a var local and stored into another is a copy (D1246)" {
+  val st = buildFirstFn(
+    "package App\nimport Std.Buffer\nfunc f(p: in buffer[Int]): Int {\n  var a = p\n  var b = a\n  b[0] = 9\n  a[0]\n}\n"
+  )
+  assertEqualInt(st.diagnostics, 0, "checks clean")
+  assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  match st.body {
+    case Some(b) -> assertEqualInt(countArrayCopies(b), 2, "`var a = p` and `var b = a` each copy the buffer")
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+test "toLong on a range subtype over ULong is the bit-pattern conversion, on a plain ULong the checked one (D1279)" {
+  val st = buildFirstFn(
+    "package App\ntype High = ULong range 9223372036854775808u64 ..= 18446744073709551615u64\nfunc f(h: in High): Long {\n  h.toLong()\n}\n"
+  )
+  assertEqualInt(st.diagnostics, 0, "checks clean")
+  assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  match st.body {
+    case Some(b) -> assertTrue(
+      countBuiltinCalls(b, "ULong.toLongBits") == 1,
+      "the range subtype's toLong keeps the bit pattern"
+    )
+    case None -> assertTrue(false, "the body builds")
+  }
+  val plain = buildFirstFn("package App\nfunc g(u: in ULong): Long {\n  u.toLong()\n}\n")
+  match plain.body {
+    case Some(b) -> assertTrue(
+      countBuiltinCalls(b, "ULong.toLongBits") == 0,
+      "a plain ULong's toLong stays the checked conversion"
+    )
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+test "a value-generic array read that is only indexed is not a copy (D1231)" {
+  val st = buildFirstFn("package App\nfunc first[N: Nat](a: in array[N, Int]): Int {\n  a[0]\n}\n")
+  match st.body {
+    case Some(b) -> assertEqualInt(countArrayCopies(b), 0, "an index receiver is inspected, not stored")
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+test "a bound call of an interface method that takes and returns Self builds and verifies (D1230)" {
+  val c = censusOf(
+    "package App\ninterface Pick {\n  func pk(self: in Self, other: in Self, c: in Bool): Self\n}\nrecord Acc {\n  n: Int\n}\nimpl Pick for Acc {\n  func pk(self: in Self, other: in Self, c: in Bool): Self {\n    if c { self } else { Acc(n = other.n + self.n) }\n  }\n}\nfunc viaBound[T](x: in T, y: in T, c: in Bool): T where T: Pick = x.pk(y, c)\n"
+  )
+  assertTrue(c.total > 0, "the program has bodies")
+  assertEqualInt(c.built, c.total, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+}
+
+test "a bound call of a Self-typed interface method records no conversion error (D1230)" {
+  val r = buildFirstFn(
+    "package App\nfunc viaBound[T](x: in T, y: in T, c: in Bool): T where T: Pick = x.pk(y, c)\ninterface Pick {\n  func pk(self: in Self, other: in Self, c: in Bool): Self\n}\nrecord Acc {\n  n: Int\n}\n"
+  )
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertEqualInt(r.env.errors.count, 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
+}
+
+func countZeroValues(b: in TExpr): Int {
+  val n: List[Int] = newList()
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr -> match e.kind { case XZeroValue(_) -> n.add(1); case _ -> () }; e },
+    preStmt = { st: TStmt -> None }
+  )
+  val _ = walkExpr(w, b)
+  n.count
+}
+
+test "a value-generic array declared without an initializer is filled with its zero value (D1235)" {
+  val st = buildFirstFn(
+    "package App\nfunc filledWith[N: Nat](v: in Int): array[N, Int] {\n  var r: array[N, Int]\n  for i in 0 ..< N {\n    r[i] = v + i\n  }\n  r\n}\n"
+  )
+  assertEqualInt(st.diagnostics, 0, "checks clean")
+  assertTrue(st.env.errors.count == 0, if st.env.errors.count > 0 { st.env.errors[0] } else { "no I0002" })
+  match st.body {
+    case Some(b) -> assertEqualInt(countZeroValues(b), 1, "the `var r: array[N, Int]` has its zero value")
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+func hasRangeCheck(e: in TExpr): Bool {
+  val found: List[Bool] = newList()
+  val w = newWalker(
+    { x: TExpr -> None },
+    { x: TExpr -> match x.kind { case XConvert(CvRangeCheck, _) -> { found.add(true); x }; case _ -> x } }
+  )
+  walkExpr(w, e)
+  found.count > 0
+}
+
+test "the inferred result of a lambda over a range-typed parameter is not range-checked (D1285)" {
+  val c = censusOf(
+    "package App\nfunc f(): Int {\n  val g = { k: Int range 0 ..= 3 -> k * 2 }\n  val n: Int range 0 ..= 3 = 2\n  g(n)\n}\n"
+  )
+  assertEqualInt(c.built, 1, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+  var lambdaChecked = false
+  var lambdas = 0
+  val w = newWalker(
+    { x: TExpr ->
+      match x.kind {
+        case XLambda(_, _, body) -> {
+          lambdas = lambdas + 1
+          if hasRangeCheck(body) {
+            lambdaChecked = true
+          }
+          None
+        }
+        case _ -> None
+      }
+    },
+    { x: TExpr -> x }
+  )
+  match c.pkg.funcs[0].body {
+    case Some(b) -> {
+      walkExpr(w, b)
+    }
+    case None -> assertTrue(false, "a body")
+  }
+  assertEqualInt(lambdas, 1, "one lambda")
+  assertTrue(not lambdaChecked, "the lambda's result carries no range check")
+}
+
+test "a comparison of a range-typed operand does not check the other operand into the range (D1307)" {
+  val c = censusOf(
+    "package App\nfunc two(): Int range 0 ..= 3 { 2 }\nfunc f(): Bool {\n  val g = { k: Int range 0 ..= 3 -> k * 2 }\n  g(two()) == 4\n}\nfunc h(n: Int range 0 ..= 3): Bool { n < 9 }\nfunc r(n: Int range 0 ..= 3): Bool { 4 == n }\nfunc w(n: Int range 0 ..= 3, m: Long): Bool { m > n.toLong() }\n"
+  )
+  assertEqualInt(c.built, 5, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+  var checked = 0
+  var i = 1
+  while i < c.pkg.funcs.count {
+    match c.pkg.funcs[i].body {
+      case Some(b) -> if hasRangeCheck(b) { checked = checked + 1 }
+      case None -> ()
+    }
+    i = i + 1
+  }
+  assertEqualInt(checked, 0, "no comparison carries a range check")
+}
+
+test "a return in a lambda widens its operand to the lambda's result type (D1321)" {
+  val c = censusOf(
+    "package App\nfunc f(): Long {\n  val g: (Int) -> Long = { n -> if n > 0 { return n }; return 0 }\n  g(3)\n}\n"
+  )
+  assertEqualInt(c.built, 1, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+  var widenedReturns = 0
+  match c.pkg.funcs[0].body {
+    case Some(b) -> {
+      val ws = newWalker(
+        { x: TExpr -> None },
+        { x: TExpr ->
+          match x.kind {
+            case XConvert(CvWiden(_), _) -> {
+              widenedReturns = widenedReturns + 1
+              x
+            }
+            case _ -> x
+          }
+        }
+      )
+      walkExpr(ws, b)
+    }
+    case None -> assertTrue(false, "a body")
+  }
+  assertTrue(widenedReturns >= 1, "the returned Int is widened to the lambda's Long")
+}
+
+// ─── Floating range bounds (docs/70 §6.2, D1327) ─────────────────────────────
+/// The `Double`/`Float` range checks of `e`: the rendering of the type each `CvRangeCheck` node produces.
+func rangeCheckTypes(e: in TExpr): List[String] {
+  val found: List[String] = newList()
+  val w = newWalker(
+    { x: TExpr -> None },
+    { x: TExpr ->
+      match x.kind {
+        case XConvert(CvRangeCheck, _) -> {
+          found.add(renderTy(x.ty))
+          x
+        }
+        case _ -> x
+      }
+    }
+  )
+  walkExpr(w, e)
+  found
+}
+
+test "a range over Double carries floating bounds, a negated and an open end among them (D1327)" {
+  val r = buildFirstFn(
+    "package App\nfunc f(x: Double): Double {\n  val a: Double range 0.0 ..= 1.0 = x\n  val b: Double range -1.5 .. 2.5 = x\n  val c: Double range 0.5 .. = x\n  a + b + c\n}\n"
+  )
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertTrue(r.env.errors.count == 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
+  match r.body {
+    case Some(b) -> {
+      val tys = rangeCheckTypes(b)
+      assertEqualInt(tys.count, 3, "one check per binding")
+      assertEqual(tys[0], "Double range 0.0 ..= 1.0", "closed")
+      assertEqual(tys[1], "Double range -1.5 .. 2.5", "negated lower bound, half-open")
+      assertEqual(tys[2], "Double range 0.5 ..= MAX", "open upper end")
+    }
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+test "an integer range keeps its Long bounds and a Float range is rounded to binary32 (D1327)" {
+  val r = buildFirstFn(
+    "package App\nfunc f(x: Int, y: Float): Int {\n  val a: Int range 0 ..= 9 = x\n  val b: Float range 0.0 ..= 0.1 = y\n  a\n}\n"
+  )
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertTrue(r.env.errors.count == 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
+  match r.body {
+    case Some(b) -> {
+      val tys = rangeCheckTypes(b)
+      assertEqualInt(tys.count, 2, "one check per binding")
+      assertEqual(tys[0], "Int range 0 ..= 9", "the integer range")
+      assertEqual(tys[1], "Float range 0.0 ..= 0.10000000149011612", "0.1 as a binary32 value")
+    }
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+test "a range bound written as a named constant is folded into the range type, not dropped (D1335)" {
+  val r = buildFirstFn(
+    "package App\nval maxSteps: Int = 3\nfunc f(x: Int): Int {\n  val a: Int range 0 ..= maxSteps = x\n  a\n}\n"
+  )
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertTrue(r.env.errors.count == 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
+  match r.body {
+    case Some(b) -> {
+      val tys = rangeCheckTypes(b)
+      assertEqualInt(tys.count, 1, "one check")
+      assertEqual(tys[0], "Int range 0 ..= 3", "the named bound is 3")
+    }
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+test "a chain of + over an unannotated extern String property stays a String (#9603)" {
+  val r = buildFirstFnHost(externHead() + "func f(): String {\n  val m = Math.Banner\n  m + \"-\" + \"x\"\n}\n")
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertTrue(r.env.errors.count == 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
+  match r.body {
+    case Some(b) -> assertTrue(tyEq(b.ty, tyString()), "the block is a String")
+    case None -> assertTrue(false, "the body builds")
+  }
+}
+
+test "a record is constructed through a type alias of it (#9602)" {
+  val r = buildFirstFn("package App\nrecord R { pub a: Int }\nalias A = R\nfunc f(): R {\n  A(a = 1)\n}\n")
+  assertEqualInt(r.diagnostics, 0, "checks clean")
+  assertTrue(r.env.errors.count == 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
+  assertTrue(r.body.isSome(), "the body builds")
 }

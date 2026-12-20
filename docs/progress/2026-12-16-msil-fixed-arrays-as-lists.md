@@ -1,0 +1,3 @@
+# MSIL via-TIR: `array[N, T]` as a `List[T]` (D1241)
+
+docs/70 phase 4c, part 12, item 4 slice 1. `Msil.TirLower` lowers `array[N, T]` of scalar, enum, `String` and record elements: reads, writes and compound assignment with the AST lowering's bounds-check panic, `length`, `toSlice`, a stored array's copy (`GetRange`), a record `.copy` that copies its array fields, the zero value (a loop), `==`/`!=` of scalar arrays, an element as an `out`/`inout` argument (copy-in, write-back after the call), `Long` indexes and `for`. Fixture `fixed_arrays.l`. Still on the AST path: arrays of arrays, zero values of record elements, `buffer[T]` (after #9842), generic instances with `out` parameters.

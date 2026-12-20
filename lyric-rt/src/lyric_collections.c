@@ -10,6 +10,8 @@
  * is for distribution, not DoS resistance — Lyric maps are in-process
  * only); integer keys use Fibonacci multiplicative hashing.
  */
+/* Panics here are raised with no lock held: they may recover in a guarded call. */
+#define LYRIC_PANIC_RECOVERABLE
 #include "lyric_rt.h"
 
 #include <stdlib.h>
@@ -573,6 +575,39 @@ int32_t lyric_map_remove(LyricMap* map, int64_t key) {
 
 int64_t lyric_map_len(LyricMap* map) {
     return map->len;
+}
+
+/* Removes every entry: keys and ref-typed values are released and the table
+ * returns to its never-populated state (cap 0), as after `lyric_map_new`. */
+void lyric_map_clear(LyricMap* map) {
+    for (int64_t i = 0; i < map->cap; i++) {
+        if (map->slots[i].state == 1) {
+            if (map->keys_are_strings) lyric_release((void*)(intptr_t)map->slots[i].key);
+            elem_release(map->vals_are_refs, map->slots[i].val);
+        }
+    }
+    free(map->slots);
+    map->slots = 0;
+    map->cap = 0;
+    map->len = 0;
+    map->used = 0;
+}
+
+/* Whether some entry holds `val` (a scalar slot, compared as the slot's bits). */
+int32_t lyric_map_contains_value(LyricMap* map, int64_t val) {
+    for (int64_t i = 0; i < map->cap; i++) {
+        if (map->slots[i].state == 1 && map->slots[i].val == val) return 1;
+    }
+    return 0;
+}
+
+/* Whether some entry holds the String `val`, compared by text. */
+int32_t lyric_map_contains_string_value(LyricMap* map, int64_t val) {
+    for (int64_t i = 0; i < map->cap; i++) {
+        if (map->slots[i].state == 1 &&
+            lyric_string_eq((LyricString*)(intptr_t)map->slots[i].val, (LyricString*)(intptr_t)val)) return 1;
+    }
+    return 0;
 }
 
 /* Allocated slot capacity (power of two, or 0 when never populated).

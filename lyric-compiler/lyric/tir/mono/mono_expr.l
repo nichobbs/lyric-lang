@@ -170,7 +170,7 @@ func mPlace(c: in MCtx, s: in Subst, p: in TPlace): TPlace {
       how = mIndexKind(c, s, recv.ty, how)
     )
   }
-  TPlace(ty = mTy(c, s, p.ty), kind = k)
+  TPlace(ty = mTy(c, s, p.ty), kind = k, span = p.span)
 }
 
 func mConv(c: in MCtx, s: in Subst, k: in ConvKind): ConvKind {
@@ -205,6 +205,11 @@ func mLit(c: in MCtx, s: in Subst, e: in TExpr, owner: in SymbolId, index: in In
       case TLen(n) -> return XLit(lit = TLInt(value = n.toLong()))
       case _ -> ()
     }
+  }
+  // A member of a generic type that the JVM policy keeps as declared (`MonoFunctionsOnly`, one erased member of its class) is rewritten
+  // under no substitution, so its value parameter keeps its reference: no instance exists for it to have a length in.
+  if c.functionsOnly and s.owner.id <= 0 {
+    return e.kind
   }
   addDiag(
     c,
@@ -269,12 +274,94 @@ func mPat(c: in MCtx, s: in Subst, p: in TPat): TPat {
   TPat(id = nid(c, s, p.id), ty = mTy(c, s, p.ty), span = p.span, kind = k)
 }
 
+/// Whether `t` was written as a type parameter.
+func isTyParamTy(t: in Ty): Bool {
+  match t {
+    case TParam(_, _) -> true
+    case _ -> false
+  }
+}
+
+/// Whether `e` reads an array out of a place that a later write could change.
+func isArrayPlaceRead(e: in TExpr): Bool {
+  match e.ty {
+    case TArray(_, _) -> match e.kind {
+      case XLocal(_) -> true
+      case XField(_, _) -> true
+      case XIndex(_, _, _) -> true
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// The mapped expression `m` as the value of a store: an array read of a place is copied, and a `{ }` block, an `if` or a
+/// `match` yielding one is copied at each branch's value.
+func copyStored(c: in MCtx, m: in TExpr): TExpr {
+  if isArrayPlaceRead(m) {
+    return TExpr(id = freshNode(c), ty = m.ty, span = m.span, kind = XArrayCopy(inner = m))
+  }
+  match m.kind {
+    case XBlock(stmts, tail) -> match tail {
+      case Some(t) -> m.copy(
+        kind = XBlock(stmts = stmts, tail = Some(value = copyStored(c, t)))
+      )
+      case None -> m
+    }
+    case XIf(cond, t, f) -> m.copy(
+      kind = XIf(
+        cond = cond,
+        thenBranch = copyStored(c, t),
+        elseBranch = match f {
+          case Some(x) -> Some(value = copyStored(c, x))
+          case None -> None
+        }
+      )
+    )
+    case XMatch(scrut, arms, exh) -> {
+      val copied: List[TArm] = newList()
+      for a in arms {
+        copied.add(TArm(pat = a.pat, guard = a.guard, body = copyStored(c, a.body)))
+      }
+      m.copy(kind = XMatch(scrutinee = scrut, arms = copied, exhaustive = exh))
+    }
+    case _ -> m
+  }
+}
+
+/// `v` copied the value of a store (an initialiser, an assignment, a field of a record, a returned value).  The checker marks
+/// the array copy sites (D167) of a body it sees at an array type; a generic body is checked at `T`, where nothing is
+/// marked, so an instance at `T = array[N, E]` whose stored value is a read of a place copies it here, as the AST path's
+/// re-check of the specialisation does, and the stored array never shares storage with its source.
+func mStored(c: in MCtx, s: in Subst, v: in TExpr): TExpr {
+  val m = mExpr(c, s, v)
+  match m.ty {
+    case TArray(_, _) -> if isTyParamTy(v.ty) { copyStored(c, m) } else { m }
+    case _ -> m
+  }
+}
+
+func mStoredOpt(c: in MCtx, s: in Subst, o: in Option[TExpr]): Option[TExpr] {
+  match o {
+    case Some(e) -> Some(value = mStored(c, s, e))
+    case None -> None
+  }
+}
+
+func mStoredList(c: in MCtx, s: in Subst, xs: in List[TExpr]): List[TExpr] {
+  val res: List[TExpr] = newList()
+  for x in xs {
+    res.add(mStored(c, s, x))
+  }
+  res
+}
+
 func mStmt(c: in MCtx, s: in Subst, st: in TStmt): TStmt {
   val k: TStmtKind = match st.kind {
-    case TsLet(pat, init) -> TsLet(pat = mPat(c, s, pat), init = mExpr(c, s, init))
-    case TsVar(d, init) -> TsVar(decl = mLocal(c, s, d), init = mOptExpr(c, s, init))
+    case TsLet(pat, init) -> TsLet(pat = mPat(c, s, pat), init = mStored(c, s, init))
+    case TsVar(d, init) -> TsVar(decl = mLocal(c, s, d), init = mStoredOpt(c, s, init))
     case TsExpr(e) -> TsExpr(expr = mExpr(c, s, e))
-    case TsReturn(v) -> TsReturn(value = mOptExpr(c, s, v))
+    case TsReturn(v) -> TsReturn(value = mStoredOpt(c, s, v))
     case TsBreak(_) -> st.kind
     case TsContinue(_) -> st.kind
     case TsThrow(e) -> TsThrow(expr = mExpr(c, s, e))
@@ -456,6 +543,42 @@ func eqFnOf(c: in MCtx, rec: in SymbolId): Option[SymbolId] {
   Some(value = fsym)
 }
 
+/// `a == b` on two arrays whose elements are records (or arrays of them): a backend compares the elements through each record's own
+/// `__lyric_eq_` function, so the function is added to the output here, as a call of it would have.
+func noteArrayEqRecords(c: in MCtx, callee: in Callee, args: in List[TArg]): Unit {
+  match callee {
+    case Intrinsic(op) -> match op {
+      case IoEq -> ()
+      case IoNeq -> ()
+      case _ -> return
+    }
+    case _ -> return
+  }
+  if args.count != 2 {
+    return
+  }
+  match args[0] {
+    case TArgIn(v) -> noteArrayElemEq(c, v.ty)
+    case _ -> ()
+  }
+}
+
+func noteArrayElemEq(c: in MCtx, t: in Ty): Unit {
+  match t {
+    case TArray(_, el) -> match el {
+      case TNamed(sym, targs) -> if targs.count == 0 {
+        match eqFnOf(c, sym) {
+          case Some(_) -> ()
+          case None -> ()
+        }
+      }
+      case TArray(_, _) -> noteArrayElemEq(c, el)
+      case _ -> ()
+    }
+    case _ -> ()
+  }
+}
+
 /// `a == b` or `a != b` whose operands, once a type parameter is replaced, are a record with a structural
 /// `__lyric_eq_` function (`Lyric.Tir.Build.buildRecordEqFn`, D888, D889): a call of that function, negated for `!=`.
 /// The builder expanded the comparison where the operands were a record already, so a generic body is the one place an
@@ -486,6 +609,62 @@ func eqAtRecord(c: in MCtx, e: in TExpr, callee: in Callee, args: in List[TArg])
   Some(value = XCall(callee = Intrinsic(op = IoNot), args = one))
 }
 
+/// Whether `t`, an instance's type, is one a structural renderer is written for: a record, a union, an enum, a collection, a
+/// tuple or a slice.  A scalar, a `String`, an extern, a function or an array is rendered by the host.
+func isShowable(t: in Ty): Bool {
+  match t {
+    case TTuple(_) -> true
+    case TSlice(_) -> true
+    case TNamed(sym, _) -> not isBuiltinSymbol(sym)
+    case TExtern(h) -> isSome(collectionNameOfHost(h.name))
+    case _ -> false
+  }
+}
+
+/// `toString(x)` in a generic body, where `x` has a type that is a parameter or mentions one (D1093): the checker recorded
+/// no renderer for it, because it saw no concrete type.  In an instance the type is concrete, so the call is noted for the
+/// pipeline (`MonoResult.showRequests`), and when the pipeline has written the renderer (`MCtx.showFns`) it becomes
+/// `__lyric_str_N(x, 0)`, as the checker spells a concrete site.  A type with no renderer keeps the built-in.
+func showAtInstance(
+  c: in MCtx, s: in Subst, callee: in Callee, args: in List[TArg], mapped: in List[TArg], sp: in Span
+): Option[TExprKind] {
+  match callee {
+    case Intrinsic(op) -> match op {
+      case IoBuiltin(name) -> if name != "toString" and not name.endsWith(".toString") {
+        return None
+      }
+      case _ -> return None
+    }
+    case _ -> return None
+  }
+  if args.count != 1 or mapped.count != 1 {
+    return None
+  }
+  val a = match args[0] { case TArgIn(v) -> v; case _ -> return None }
+  if not hasParam(a.ty) {
+    return None
+  }
+  val st = uTy(c, sTy(s, a.ty))
+  if hasParam(st) or not isShowable(st) {
+    return None
+  }
+  val key = tyKey(c, st)
+  if not c.showSeen.containsKey(key) {
+    c.showSeen.add(key, true)
+    c.showRequests.add(ShowRequest(key = key, ty = st))
+  }
+  match mapGet(c.showFns, key) {
+    case Some(helper) -> {
+      val zero = TExpr(id = freshNode(c), ty = tyInt(), span = sp, kind = XLit(lit = TLInt(value = 0i64)))
+      val callArgs: List[TArg] = newList()
+      callArgs.add(mapped[0])
+      callArgs.add(TArgIn(value = zero))
+      Some(value = XCall(callee = Direct(sym = helper, typeArgs = newList()), args = callArgs))
+    }
+    case None -> None
+  }
+}
+
 /// A literal node of type `ty`.
 func zeroLit(c: in MCtx, ty: in Ty, sp: in Span, lit: in TLit): TExpr {
   TExpr(id = freshNode(c), ty = ty, span = sp, kind = XLit(lit = lit))
@@ -497,6 +676,9 @@ func zeroLit(c: in MCtx, ty: in Ty, sp: in Span, lit: in TLit): TExpr {
 func zeroExpr(c: in MCtx, ty: in Ty, sp: in Span, depth: in Int): Option[TExpr] {
   if depth > 8 {
     return None
+  }
+  if depth == 0 {
+    c.zeroBudget[0] = maxExpandedArrayNodes()
   }
   match ty {
     case TPrim(k) -> match k {
@@ -530,6 +712,10 @@ func zeroExpr(c: in MCtx, ty: in Ty, sp: in Span, depth: in Int): Option[TExpr] 
             case None -> None
           }
           case None -> {
+            match enumZeroCase(c, sym, en) {
+              case Some(first) -> return Some(value = TExpr(id = freshNode(c), ty = ty, span = sp, kind = XConstruct(sym = first, fields = newList())))
+              case None -> ()
+            }
             // A record with a field whose default is an expression is not marked `isRecord`; its built defaults
             // are in `fieldDefaults` (D902).
             val defs = mapGet(c.fieldDefaults, sym.id)
@@ -571,6 +757,22 @@ func zeroExpr(c: in MCtx, ty: in Ty, sp: in Span, depth: in Int): Option[TExpr] 
         }
       }
     }
+    // An array field of a record, or the array a distinct type wraps, under the policy that expands zero arrays: the zero array as a node
+    // of its own (a primitive element keeps `XZeroValue`, which the backend makes as a typed array; any other is written out).
+    case TArray(len, el) -> {
+      if not c.expandArrayZeros {
+        return None
+      }
+      match el {
+        case TPrim(k) -> match k {
+          case TPString -> ()
+          case TPUnit -> return None
+          case _ -> return Some(value = TExpr(id = freshNode(c), ty = ty, span = sp, kind = XZeroValue(ty = ty)))
+        }
+        case _ -> ()
+      }
+      wholeArrayZero(c, ty, sp, depth + 1)
+    }
     case _ -> None
   }
 }
@@ -598,7 +800,165 @@ func paramDefaultAt(c: in MCtx, s: in Subst, e: in TExpr): Option[TExpr] {
   }
 }
 
+/// The first case of the enum `sym`, its zero value (D1362), under the policy that expands zero arrays: the JVM holds an array of enums as a
+/// list and has no zero element of its own.  A union or enum with a payload, or a generic one, has no zero here.
+/// The flag is the JVM policy's switch for every zero value written as nodes (it is not specific to arrays): on MSIL and native `T.default()` at an
+/// enum stays the built-in, which those backends lower themselves.
+func enumZeroCase(c: in MCtx, sym: in SymbolId, en: in TSymEntry): Option[SymbolId] {
+  if not c.expandArrayZeros or en.typeParamCount > 0 or en.isRecord {
+    return None
+  }
+  match mapGet(c.cases, sym.id) {
+    case None -> None
+    case Some(cs) -> {
+      if cs.count == 0 {
+        return None
+      }
+      for cx in cs {
+        match mapGet(c.entries, cx.id) {
+          case Some(ce) -> {
+            if ce.fields.count > 0 {
+              return None
+            }
+            match ce.sig {
+              case Some(sg) -> if sg.params.count > 0 { return None }
+              case None -> ()
+            }
+          }
+          case None -> return None
+        }
+      }
+      Some(value = cs[0])
+    }
+  }
+}
+
+/// The longest `array[N, T]` whose zero is written out as `N` nodes, and the most nodes a nested one may write (one row of a 256 by 256
+/// array is already as large as the former limit).
+func maxExpandedArrayLen(): Int = 256
+
+func maxExpandedArrayNodes(): Int = 4096
+
+/// The `N` zero elements of the `array[N, T]` `t` when the policy expands them (`MCtx.expandArrayZeros`): `T` a record or a distinct
+/// type whose zero `zeroExpr` writes as ordinary nodes, or an array of such written the same way (`array[2, array[3, Cell]]`, each
+/// row a list literal of its own), and `N` small enough to write out.  None leaves the zero value as it is.
+func expandedArrayZero(c: in MCtx, t: in Ty, sp: in Span): Option[List[TExpr]] {
+  if not c.expandArrayZeros {
+    return None
+  }
+  c.zeroBudget[0] = maxExpandedArrayNodes()
+  expandedArrayZeroAt(c, t, sp, 0)
+}
+
+/// The zero of the `array[N, T]` `t` as one expression: written out when `expandedArrayZeroAt` can (a list literal), else the loop of `arrayFillZero`.
+func wholeArrayZero(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Option[TExpr] {
+  match expandedArrayZeroAt(c, t, sp, depth) {
+    case Some(row) -> Some(value = TExpr(id = freshNode(c), ty = t, span = sp, kind = XListLit(elems = row)))
+    case None -> arrayFillZero(c, t, sp, depth)
+  }
+}
+
+/// The zero value of an `array[N, T]` too long or too wide to write out element by element (D1370): the builtin `arrayFill(N, zero)`, whose second
+/// operand is the zero of ONE element and which the JVM lowering evaluates `N` times in a loop, so each element is a fresh value.  `T` is a
+/// record, distinct type or enum (`zeroExpr`), or an array of such; an array of primitives stays `XZeroValue` (a typed Java array).
+/// The element zero is evaluated once per element at run time, so it is not charged to `MCtx.zeroBudget`, which bounds only the nodes written out.
+func arrayFillZero(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Option[TExpr] {
+  if not c.expandArrayZeros or depth > 8 {
+    return None
+  }
+  match t {
+    case TArray(len, el) -> match len {
+      case ALKnown(n) -> {
+        if n <= 0 {
+          return None
+        }
+        val elemZero: Option[TExpr] = match el {
+          case TNamed(_, _) -> zeroExpr(c, el, sp, depth + 1)
+          case TArray(_, inner) -> match inner {
+            case TPrim(_) -> None
+            case _ -> wholeArrayZero(c, el, sp, depth + 1)
+          }
+          case _ -> None
+        }
+        match elemZero {
+          case Some(z) -> Some(
+            value = TExpr(
+              id = freshNode(c),
+              ty = t,
+              span = sp,
+              kind = XCall(
+                callee = Intrinsic(op = IoBuiltin(name = "arrayFill")),
+                args = [TArgIn(value = zeroLit(c, tyInt(), sp, TLInt(value = n.toLong()))), TArgIn(value = z)]
+              )
+            )
+          )
+          case None -> None
+        }
+      }
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
+/// `depth` is how many arrays and records the zero value is already inside (a record whose array field holds the record again
+/// stops at `zeroExpr`'s limit), and `MCtx.zeroBudget` the elements all of them together may still write: each array takes its `N`
+/// from it before writing its elements, so nested arrays and record fields share one `maxExpandedArrayNodes`.
+func expandedArrayZeroAt(c: in MCtx, t: in Ty, sp: in Span, depth: in Int): Option[List[TExpr]] {
+  if depth > 8 {
+    return None
+  }
+  match t {
+    case TArray(len, el) -> match len {
+      case ALKnown(n) -> {
+        if n <= 0 or n > maxExpandedArrayLen() or n > c.zeroBudget[0] {
+          return None
+        }
+        c.zeroBudget[0] = c.zeroBudget[0] - n
+        val elems: List[TExpr] = newList()
+        var i = 0
+        while i < n {
+          match el {
+            case TNamed(_, _) -> match zeroExpr(c, el, sp, depth + 1) { case Some(z) -> elems.add(z); case None -> return None }
+            case TArray(_, _) -> match expandedArrayZeroAt(c, el, sp, depth + 1) {
+              case Some(row) -> elems.add(
+                TExpr(
+                  id = freshNode(c),
+                  ty = el,
+                  span = sp,
+                  kind = XListLit(elems = row)
+                )
+              )
+              case None -> return None
+            }
+            case _ -> return None
+          }
+          i = i + 1
+        }
+        Some(value = elems)
+      }
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
 func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
+  val outer: List[Span] = newList()
+  for sp in c.curSpan {
+    outer.add(sp)
+  }
+  c.curSpan.clear()
+  c.curSpan.add(e.span)
+  val r = mExprCore(c, s, e)
+  c.curSpan.clear()
+  for sp in outer {
+    c.curSpan.add(sp)
+  }
+  r
+}
+
+func mExprCore(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
   match paramDefaultAt(c, s, e) {
     case Some(z) -> return z
     case None -> ()
@@ -621,25 +981,40 @@ func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
       }
       val mc = mCallee(c, s, callee)
       noteIfaceCallee(c, mc)
-      match eqAtRecord(c, e, mc, argList) {
-        case Some(rewritten) -> rewritten
-        case None -> XCall(callee = mc, args = argList)
+      match showAtInstance(c, s, callee, args, argList, e.span) {
+        case Some(shown) -> shown
+        case None -> match eqAtRecord(c, e, mc, argList) {
+          case Some(rewritten) -> rewritten
+          case None -> {
+            noteArrayEqRecords(c, mc, argList)
+            XCall(callee = mc, args = argList)
+          }
+        }
       }
     }
     case XConstruct(sym, fields) -> XConstruct(
       sym = instCtorSym(c, s, sym, e.ty),
-      fields = mExprs(c, s, fields)
+      fields = mStoredList(c, s, fields)
     )
     case XField(recv, f) -> XField(recv = mExpr(c, s, recv), field = mField(c, s, recv.ty, f))
     case XCopy(base, updates) -> {
       val us: List[TFieldUpdate] = newList()
       for u in updates {
-        us.add(TFieldUpdate(field = mField(c, s, base.ty, u.field), value = mExpr(c, s, u.value)))
+        us.add(TFieldUpdate(field = mField(c, s, base.ty, u.field), value = mStored(c, s, u.value)))
       }
       XCopy(base = mExpr(c, s, base), updates = us)
     }
     case XArrayCopy(inner) -> XArrayCopy(inner = mExpr(c, s, inner))
-    case XZeroValue(ty) -> XZeroValue(ty = mTy(c, s, ty))
+    case XZeroValue(ty) -> {
+      val zt = mTy(c, s, ty)
+      match expandedArrayZero(c, zt, e.span) {
+        case Some(elems) -> XListLit(elems = elems)
+        case None -> match arrayFillZero(c, zt, e.span, 0) {
+          case Some(fill) -> fill.kind
+          case None -> XZeroValue(ty = zt)
+        }
+      }
+    }
     case XIndex(recv, idx, how) -> XIndex(
       recv = mExpr(c, s, recv),
       idx = mExpr(c, s, idx),
@@ -657,8 +1032,8 @@ func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
       }
       XConvert(kind = mUpcastIface(c, s, kind, e.ty), inner = mi)
     }
-    case XTuple(elems) -> XTuple(elems = mExprs(c, s, elems))
-    case XListLit(elems) -> XListLit(elems = mExprs(c, s, elems))
+    case XTuple(elems) -> XTuple(elems = mStoredList(c, s, elems))
+    case XListLit(elems) -> XListLit(elems = mStoredList(c, s, elems))
     case XInterp(parts) -> XInterp(parts = mExprs(c, s, parts))
     case XRange(lo, hi, inc) -> XRange(lo = mExpr(c, s, lo), hi = mExpr(c, s, hi), inclusive = inc)
     case XShort(op, l, r) -> XShort(op = op, lhs = mExpr(c, s, l), rhs = mExpr(c, s, r))
@@ -701,13 +1076,25 @@ func mExpr(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
       whereExpr = mOptExpr(c, s, w),
       body = mExpr(c, s, body)
     )
-    case XAssign(p, op, v) -> XAssign(place = mPlace(c, s, p), op = op, value = mExpr(c, s, v))
+    case XAssign(p, op, v) -> XAssign(
+      place = mPlace(c, s, p),
+      op = op,
+      value = if op == AkSet { mStored(c, s, v) } else { mExpr(c, s, v) }
+    )
   }
   TExpr(id = nid(c, s, e.id), ty = mTy(c, s, e.ty), span = e.span, kind = k)
 }
 
 func mParamDecl(c: in MCtx, s: in Subst, p: in TParamDecl): TParamDecl {
   TParamDecl(local = mLocal(c, s, p.local), mode = p.mode, dflt = mOptExpr(c, s, p.dflt))
+}
+
+/// The body of `d`; where `d` returns a type parameter, its value is a stored value (`mStored`).
+func mBody(c: in MCtx, s: in Subst, d: in TFnDecl): Option[TExpr] {
+  match d.body {
+    case None -> None
+    case Some(b) -> if isTyParamTy(d.ret) { Some(value = mStored(c, s, b)) } else { Some(value = mExpr(c, s, b)) }
+  }
 }
 
 /// `d` read at `s` and named `sym`: the declaration of an instance (generic parameters substituted,
@@ -726,13 +1113,19 @@ func mFnDecl(c: in MCtx, s: in Subst, sym: in SymbolId, d: in TFnDecl): TFnDecl 
     isAsync = d.isAsync,
     preconds = mExprs(c, s, d.preconds),
     postconds = mExprs(c, s, d.postconds),
-    body = mOptExpr(c, s, d.body),
+    body = mBody(c, s, d),
     span = d.span,
     barrier = mOptExpr(c, s, d.barrier),
     ownerParamCount = 0,
     isGenerator = d.isGenerator,
+    externTarget = d.externTarget,
+    externHint = d.externHint,
     isPublic = d.isPublic,
+    isInternal = d.isInternal,
+    annotated = d.annotated,
     invariants = mExprs(c, s, d.invariants),
-    invariantTexts = d.invariantTexts
+    invariantTexts = d.invariantTexts,
+    requiresPublic = d.requiresPublic,
+    entryChecks = d.entryChecks
   )
 }

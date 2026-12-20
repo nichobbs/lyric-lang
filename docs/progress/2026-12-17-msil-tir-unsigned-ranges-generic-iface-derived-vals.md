@@ -1,0 +1,3 @@
+# MSIL typed-IR lowering: unsigned and byte ranges, default methods of generic interfaces, module values derived from module values (D1482, D1483, D1484)
+
+Three more refusals of the strict census no longer fall back to the AST lowering. An inline range over `UInt`, `ULong` and `Byte` lowers with the type's own ordering (the AST lowering's `UInt` check is signed and wrong above 2^31, so its fixture runs from the typed IR only). A default method of a generic interface lowers because every generic interface of the unit is a type of it. A module value initialised from another module value is hoisted into its `__val_init_` method. Fixtures: `msil-via-tir/unsigned_range.l`, `msil-via-tir/module_val_derived.l`.

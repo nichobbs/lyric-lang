@@ -1,0 +1,11 @@
+[package]
+name = "QImpl"
+version = "0.1.0"
+[project]
+name = "QImpl"
+output = "single"
+output_assembly = "QImpl.dll"
+[project.packages]
+"QImpl" = "src/i.l"
+[dependencies]
+"QMq" = { path = "../lib" }

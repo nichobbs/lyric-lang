@@ -48,7 +48,7 @@ fi
 LYRIC_BIN="${1:-$REPO_ROOT/bootstrap/src/Lyric.Cli.Aot/bin/$BUILD_CONFIG/lyric}"
 if [[ ! -x "$LYRIC_BIN" ]]; then
   echo "FATAL: self-hosted lyric binary not found at $LYRIC_BIN" >&2
-  echo "  build it first: ./scripts/bootstrap.sh --stage 1 && dotnet build bootstrap/src/Lyric.Cli.Aot -c $BUILD_CONFIG" >&2
+  echo "  build it first: ./scripts/bootstrap.sh --stage 1 && (cd bootstrap && dotnet build src/Lyric.Cli.Aot -c $BUILD_CONFIG)" >&2
   exit 2
 fi
 

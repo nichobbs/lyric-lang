@@ -1809,6 +1809,26 @@ test "config from clause round trips" {
   assertTrue(Str.contains(acc, "config Assets from Web.StaticFiles {"), "config-from: header preserved")
 }
 
+// #10122: every member form of a wire formats into text that parses back to the same wire (`bind` was written with `=`, `scoped[S]` without
+// its brackets).
+test "every wire member form round trips" {
+  val src = "package P\n\nwire W {\n" + "  @provided config: Config\n" +
+    "  singleton polite: Polite = Polite(tries = 1)\n" +
+    "  bind Greeter -> polite\n" +
+    "  bind Port? -> polite\n" +
+    "  val count = 2\n" +
+    "  val label: String = \"x\"\n" +
+    "  scoped[Request] conn: Conn = open()\n" +
+    "  expose polite\n" +
+    "}\n"
+  val c = formatSourceChecked(src)
+  assertTrue(fmtCheckIsOk(c), "wire members: round-trips")
+  val acc = format(parse(src))
+  assertTrue(Str.contains(acc, "bind Greeter -> polite"), "wire members: bind keeps its arrow")
+  assertTrue(Str.contains(acc, "scoped[Request] conn: Conn = open()"), "wire members: scoped keeps its brackets")
+  assertTrue(isFormatted(acc, parse(acc)), "wire members: idempotent")
+}
+
 test "contributes entries with ordering clauses round trip" {
   val src = "package P\n\nwire W {\n" + "  contributes[Mw] cors = make()\n" + "  sealed contributes[Mw] auth = make()\n" +
     "    inside: cors\n" +
@@ -2701,6 +2721,25 @@ test "a brace lambda's empty parenthesised parameter list formats as the bare ar
   assertTrue(Str.contains(inBlockOut, "() -> 2"), "the else block's paren-arrow lambda keeps its parentheses")
 }
 
+test "a parameterless brace lambda written without an arrow formats as the bare arrow (#9622)" {
+  // `{ n = n + 1 }` and `{ -> n = n + 1 }` parse to the same parameterless lambda; the
+  // formatter writes the arrow, which the loss-check used to refuse as a changed token.
+  val src = "package P\n\nfunc main(): Int {\n  var n = 0\n  val bump = { n = n + 1 }\n  bump()\n  n\n}\n"
+  val c = formatSourceChecked(src)
+  assertTrue(fmtCheckIsOk(c), "arrowless lambda: round-trips, not refused")
+  val once = format(parse(src))
+  assertTrue(Str.contains(once, "val bump = { -> n = n + 1 }"), "arrowless lambda: canonical bare arrow")
+  assertEqual(once, format(parse(once)), "arrowless lambda: idempotent")
+  val arg = "package P\n\nval r = orElse(Some(value = 42), { Some(value = 99) })\n"
+  assertTrue(fmtCheckIsOk(formatSourceChecked(arg)), "arrowless lambda in a call argument: round-trips")
+}
+
+test "the loss-check still refuses a changed arrow outside a brace lambda head" {
+  assertTrue(structuralSequenceDiff("f({ n = 1 })", "f({ -> n = 1 })") == "", "a brace lambda head")
+  assertTrue(structuralSequenceDiff("f({ a -> 5 })", "f({ a 5 })") != "", "a parameter list's arrow stays")
+  assertTrue(structuralSequenceDiff("val h = () -> 5", "val h = () 5") != "", "a paren-arrow lambda's arrow stays")
+}
+
 test "the loss-check still refuses a dropped empty parameter list outside a brace lambda" {
   assertTrue(structuralSequenceDiff("val h = () -> 5", "val h = -> 5") != "", "paren-arrow lambda")
   assertTrue(structuralSequenceDiff("f({ () -> 5 })", "f({ -> 5 })") == "", "brace lambda")
@@ -2915,4 +2954,30 @@ test "plain comment between doc comment and an interface method does not enter i
   assertTrue(Str.contains(once, "  func m(a: in Int, b: in Int): Int"), "interface method: signature stays on one line")
   assertTrue(Str.contains(once, "// plain"), "interface method: comment preserved")
   assertEqual(once, format(parse(once)), "interface method: idempotent")
+}
+
+// D1501: a line that starts with `-` is its own statement, and a multi-line `.` chain stays one.
+test "a leading-minus statement and a member chain round trip" {
+  val src = "package P\n\nfunc f(): Int {\n  println(\"x\")\n  -1\n}\n\nfunc g(): Int {\n  val x = make()\n    .a(1)\n    .b(2)\n  x.n\n}\n"
+  val c = formatSourceChecked(src)
+  assertTrue(fmtCheckIsOk(c), "leading minus and chain: round-trips")
+  val once = format(parse(src))
+  assertEqual(format(parse(once)), once, "leading minus and chain: idempotent")
+  assertTrue(Str.contains(once, "println(\"x\")\n  -1"), "the negation stays a statement of its own: " + once)
+}
+
+// #2280: a same-line comment after a call argument, a list element, or the
+// last of them stays on that line instead of moving to the next one.
+test "trailing comments on call arguments and list elements stay on their lines (#2280)" {
+  val src = "package P\n\nfunc f(): Int {\n  val x = g(\n    1, // one\n    2 // two\n  )\n  val ys = [\n    1, // a\n    2 // b\n  ]\n  x\n}\n\nfunc g(a: in Int, b: in Int): Int {\n  a + b\n}\n"
+  val once = format(parse(src))
+  assertEqual(once, src, "arguments and elements keep their trailing comments")
+  assertTrue(fmtCheckIsOk(formatSourceChecked(src)), "round-trips")
+}
+
+test "a comment after a binary operator stays on the operator's line (#2280)" {
+  val src = "package P\n\nfunc f(a: in Int): Int {\n  val x = a + // plus\n    1\n  x\n}\n"
+  val once = format(parse(src))
+  assertEqual(once, src, "the comment stays after the operator")
+  assertTrue(fmtCheckIsOk(formatSourceChecked(src)), "round-trips")
 }

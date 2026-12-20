@@ -60,6 +60,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.ModeChecker
+import Lyric.VerifierIface.{importedMetasOfBytes, crossPackageDiagnostics, callerKeyOf, mergeCallDiagnostics, PackageProofs, ProofInput, callsOfFunctions, importedTrustFrom}
 import Lyric.ContractElaborator
 import Lyric.Propagate
 import Lyric.Cfg as Cfg
@@ -88,8 +89,11 @@ import Lyric.Tir.Loops as TirLoops
 import Lyric.Tir.Unsigned as TirUnsigned
 import Lyric.Tir.AwaitHoist as TirAwaitHoist
 import Lyric.Tir.Contracts as TirContracts
+import Lyric.Tir.Erase as TirErase
 import Lyric.Resolve as Resolve
 import Lyric.IfaceBuild as IfaceBuild
+import Lyric.IfaceItems as IfaceItems
+import Lyric.Iface.{Iface}
 
 /// Per-file middle-end knobs.  `tcFatal` gates the build on type-check
 /// diagnostics (every target's own packages, and the native target's path
@@ -128,6 +132,15 @@ pub record ForeignValueRecord {
 }
 
 pub record MiddleEndOptions {
+  /// Do not run the AST monomorphiser (docs/70 phase 4c part 19): the file keeps every call of a generic function as written, its
+  /// generic function items are dropped (as mono drops them), and no specialisation copy, foreign-body rewrite or specialisation
+  /// re-check is made.  Only a package whose every function a backend lowers from the typed IR may set it, where
+  /// `Lyric.Tir.Mono` makes the instances: `pipeSkipsAstMono` is the predicate.
+  skipAstMono: Bool = false
+  /// With `skipAstMono`: keep the generic functions that are `@externTarget` wrappers (docs/70 phase 4b part 21).  A backend whose typed-IR
+  /// call of an instance of one is a call of the generic's own wrapper, emitted once as an erased method, needs the declaration; the others
+  /// drop it with the rest of the generic functions.
+  keepGenericExternWrappers: Bool = false
   /// Build the checked file as TIR (docs/70 phase 4a): the file is numbered, the checker
   /// records its per-node tables, and the built package is appended to `tirOut` when the
   /// check has no errors.
@@ -143,6 +156,11 @@ pub record MiddleEndOptions {
   /// registers its restored dependencies' too.  A build shares one store among the options of its
   /// packages.
   depDefaults: TirBuild.DepDefaults = TirBuild.newDepDefaults()
+  /// The target's declaring packages emit their hidden exports (docs/70 section 9.4, D1222 on the JVM), so a carried body that reaches
+  /// a private function is complete: the carried-body census holds nothing back (D1248).
+  carriedHiddenEmitted: Bool = false
+  /// The target monomorphises functions only (the JVM's policy, D947), which the carried-body census follows.
+  carriedFunctionsOnly: Bool = false
   tcFatal: Bool
   tcReport: Bool
   pkgLabel: String
@@ -199,6 +217,12 @@ pub record MiddleEndOptions {
   /// for a call the checker did not resolve to a declaration, which keeps the
   /// backend's own lookup.
   calleeSitesOut: Map[String, String] = newMap()
+  /// Receives, for every value the checker found flowing into an inline range type at a position the
+  /// elaborator's own checks do not cover (`SymbolTable.rangeCheckSites`, #8031), the text a failed check names
+  /// (`Slot field i`), keyed by `recordCopySiteKey` of the value's span; a compound assignment's entry
+  /// (`rangeCompoundSites`) is keyed by the assignment's span.  A backend that lowers from TIR, where the
+  /// conversion node carries no subject, reads it to word the `RangeViolated` panic as the managed targets do.
+  rangeSubjectsOut: Map[String, String] = newMap()
   /// Receives the type checker's `typeArgCalleeSites` for the file: the
   /// callees written as a generic function under explicit type arguments
   /// (`f[Int](...)`), which the `?` and `await` hoists leave in their calls
@@ -233,6 +257,10 @@ pub record MiddleEndOptions {
   buildInterface: Bool = false
   /// The backends the interface header lists as the build's target set.
   interfaceTargets: List[String] = newList()
+  /// The proofs a `lyric build --prove` build holds for this package (docs/70 §10.3, D1187): with them the
+  /// interface records `IfPProven` per function and the verifier version in its header.  None for a build
+  /// that did not prove.
+  proofs: Option[PackageProofs] = None
   /// Receives the outcome of building the package's interface (its bytes, or
   /// why it could not be recorded) when `buildInterface` is set.
   interfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
@@ -1690,6 +1718,21 @@ pub record DiagSink {
   /// declaration that caused it (D370): a diagnostic in generated code is
   /// reported there, and only when it is an error.
   origins: Map[String, Span] = newMap()
+  /// The package each key of `origins` was generated in, set when that package's diagnostics are first
+  /// gated (#9271): a real span of another package can equal a generated key, as `spanKey` has no file.
+  originPkgs: Map[String, String] = newMap()
+}
+
+// Tag the keys of `sink.origins` that no package owns yet with `pkgLabel`, the package being gated: a
+// package generates its spans before it gates, and packages run one after another, so the untagged keys
+// are its own.  Then `diags` with those of generated code relocated.
+func relocateFor(sink: in DiagSink, pkgLabel: in String, diags: in List[Diagnostic]): List[Diagnostic] {
+  for k in mapKeys(sink.origins) {
+    if not sink.originPkgs.containsKey(k) {
+      sink.originPkgs.add(k, pkgLabel)
+    }
+  }
+  Expand.relocateDiagnostics(pkgLabel, sink.origins, sink.originPkgs, diags)
 }
 
 /// A sink that prints.
@@ -1704,7 +1747,7 @@ pub func collectDiagnostics(located: in List[DiagUtil.LocatedDiagnostic]): DiagS
 
 // `gate` into `sink`: whether any of `diags` is an error.
 func gateTo(sink: in DiagSink, pkgLabel: in String, files: in List[String], diags0: in List[Diagnostic]): Bool {
-  val diags = Expand.relocateDiagnostics(sink.origins, diags0)
+  val diags = relocateFor(sink, pkgLabel, diags0)
   if sink.collect {
     return DiagUtil.diagLocateAll(pkgLabel, files, diags, sink.located)
   }
@@ -1787,7 +1830,7 @@ func withoutWarningsIf(quiet: in Bool, diags: in List[Diagnostic]): List[Diagnos
 
 // Report `diags` into `sink` without their deciding anything.
 func reportTo(sink: in DiagSink, pkgLabel: in String, files: in List[String], diags0: in List[Diagnostic]): Unit {
-  val diags = Expand.relocateDiagnostics(sink.origins, diags0)
+  val diags = relocateFor(sink, pkgLabel, diags0)
   if sink.collect {
     val _ = DiagUtil.diagLocateAll(pkgLabel, files, diags, sink.located)
   } else {
@@ -2365,6 +2408,239 @@ pub func pipeMonoTir(interner: in DefPathInterner, bundle: in List[TirBuild.Pack
   TirMono.monoBundle(interner, bundle)
 }
 
+/// The diagnostics of a monomorphisation as errors (docs/70 section 7.2, D1387): each is a build error on every backend, so an instance the
+/// pass cannot make (`M0010` polymorphic recursion, `M0007` a substituted body the verifier rejects) stops the build with its code and does not
+/// reach a backend.  A diagnostic with no span of its own is at the start of the build's first file.
+pub func pipeMonoDiagnostics(r: in TirMono.MonoResult): List[Diagnostic] {
+  val res: List[Diagnostic] = newList()
+  val p = Position(line = 0, column = 0, offset = 0)
+  val none = Span(startPos = p, endPos = p)
+  for d in r.diags {
+    res.add(errorDiagnostic(d.code, d.message, unwrapOr(d.span, none)))
+  }
+  res
+}
+
+/// `pipeMonoTir` given the structural renderers `pipeShowHelpersTir` wrote (D1093).
+pub func pipeMonoTirShown(
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
+): TirMono.MonoResult {
+  TirMono.monoBundleShown(interner, bundle, showFns)
+}
+
+/// `pipeMonoTirFunctionsOnlyShown` given a provider of the carried bodies of generics no package of the bundle declares
+/// (`pipeCarriedProvider`, D1232): the JVM's monomorphisation of a bundle that depends on restored packages (D1248).
+pub func pipeMonoTirFunctionsOnlyCarried(
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
+  carried: in (SymbolId, String) -> Option[TirBuild.CarriedBody],
+): TirMono.MonoResult {
+  TirMono.monoBundleCarried(interner, bundle, true, showFns, carried)
+}
+
+/// MSIL's monomorphised TIR (D1320): `pipeMonoTirFunctionsOnlyShown` / `pipeMonoTirFunctionsOnlyCarried` (when `carried` is
+/// given) with an instance for each call of a member that has type parameters of its own at closed arguments.
+pub func pipeMonoTirOwnParams(
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
+  carried: in Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]],
+): TirMono.MonoResult {
+  TirMono.monoBundleFunctionsOnlyOwnParams(interner, bundle, showFns, carried)
+}
+
+/// `pipeMonoTirFunctionsOnly` given the structural renderers, as `pipeMonoTirShown`.
+pub func pipeMonoTirFunctionsOnlyShown(
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
+): TirMono.MonoResult {
+  TirMono.monoBundleFunctionsOnlyShown(interner, bundle, showFns)
+}
+
+/// The bundle with the structural renderers its instances ask for, and where they are (D1093).  `fns` is by the type's
+/// `tyKey`, the input of `pipeMonoTirShown`.
+pub record ShowHelpers {
+  builds: List[TirBuild.PackageBuild]
+  fns: Map[String, SymbolId]
+}
+
+/// A generic function's `toString` of a parameter-typed value reaches TIR as the built-in; in an instance it stringifies a
+/// record, a union, a collection or a tuple, which the checker wrote a renderer for only where it saw the type (D282,
+/// D1034).  Run before the passes of docs/70 §7.2 (the renderers' bodies hold loops and unsigned conversions they lower):
+/// one monomorphisation finds the types asked for, the checker's own rules (`showHelperFor`) write a renderer for each in
+/// the first package that can name the type (the project's packages before the bundled ones), that package is checked
+/// again with the renderers added and built again, and the renderers' symbols are returned by type key.  A type no package
+/// can spell, or whose package does not check with the renderers, keeps the built-in (and so the AST path for that
+/// function).
+pub func pipeShowHelpersTir(interner: in DefPathInterner, builds: in List[TirBuild.PackageBuild]): ShowHelpers {
+  val fns: Map[String, SymbolId] = newMap()
+  if not TirMono.holdsGenericToString(builds) {
+    return ShowHelpers(builds = builds, fns = fns)
+  }
+  val requests = TirMono.monoBundle(interner, builds).showRequests
+  if requests.count == 0 {
+    return ShowHelpers(builds = builds, fns = fns)
+  }
+  val current: List[TirBuild.PackageBuild] = newList()
+  for pb in builds {
+    current.add(pb)
+  }
+  var open: List[TirMono.ShowRequest] = newList()
+  for r in requests {
+    open.add(r)
+  }
+  var pi = 0
+  while pi < current.count and open.count > 0 {
+    match current[pi].host {
+      case Some(host) -> {
+        val done = showHelpersIn(current[pi], host, open)
+        match done.build {
+          case Some(rebuilt) -> {
+            current[pi] = rebuilt
+            val rest: List[TirMono.ShowRequest] = newList()
+            for r in open {
+              match mapGet(done.fns, r.key) {
+                case Some(sym) -> fns.add(r.key, sym)
+                case None -> rest.add(r)
+              }
+            }
+            open = rest
+          }
+          case None -> ()
+        }
+      }
+      case None -> ()
+    }
+    pi = pi + 1
+  }
+  if tirVerifyIrEnabled() {
+    for r in open {
+      Console.error("TIR show helpers: no package renders " + r.key)
+    }
+    Console.error(
+      "TIR show helpers: " + toString(fns.count) + " of " + toString(requests.count) + " requested renderer(s) written"
+    )
+  }
+  ShowHelpers(builds = current, fns = fns)
+}
+
+record ShowHostOutcome {
+  build: Option[TirBuild.PackageBuild]
+  fns: Map[String, SymbolId]
+}
+
+/// The renderers of `requests` that `pb`, built from `host`, can name, written into its file: the package built again, and
+/// the renderer's symbol by type key.  None when the check of the extended file reports an error.
+func showHelpersIn(
+  pb: in TirBuild.PackageBuild, host: in TirBuild.ShowHost, requests: in List[TirMono.ShowRequest]
+): ShowHostOutcome {
+  val none = ShowHostOutcome(build = None, fns = newMap())
+  val tbl = host.symbols
+  val have: Map[String, Bool] = newMap()
+  for it in host.file.items {
+    match it.kind {
+      case IFunc(fd) -> have.add(fd.name, true)
+      case _ -> ()
+    }
+  }
+  val byKey: Map[String, String] = newMap()
+  for r in requests {
+    match TirBuild.checkerTypeOf(tbl, r.ty) {
+      case Some(t) -> match showHelperFor(tbl, t) {
+        case Some(name) -> byKey.add(r.key, name)
+        case None -> {
+          if tirVerifyIrEnabled() {
+            Console.error("TIR show helpers: " + pb.pkg.name + " has no renderer function for " + r.key)
+          }
+        }
+      }
+      case None -> {
+        if tirVerifyIrEnabled() {
+          Console.error("TIR show helpers: " + pb.pkg.name + " cannot name " + r.key)
+        }
+      }
+    }
+  }
+  if tirVerifyIrEnabled() {
+    Console.error(
+      "TIR show helpers: " + pb.pkg.name + " can write " + toString(byKey.count) + " of " + toString(requests.count)
+    )
+  }
+  if byKey.count == 0 {
+    return none
+  }
+  val items: List[Item] = newList()
+  for it in host.file.items {
+    items.add(it)
+  }
+  for h in tbl.showHelpers {
+    if not have.containsKey(h.name) {
+      have.add(h.name, true)
+      items.add(funcItem(h))
+    }
+  }
+  val extended = Resolve.renumberNodeIds(distinctSynthSpans(withShowImports(host.file.copy(items = items)))).file
+  val c2 = host.recheck(extended)
+  if errorCount(c2.diagnostics) > 0 {
+    if tirVerifyIrEnabled() {
+      for d in c2.diagnostics {
+        if d.severity == DiagError {
+          Console.error("TIR show helpers: " + pb.pkg.name + " " + d.code + " " + d.message)
+        }
+      }
+    }
+    return none
+  }
+  val rebuilt0 = host.rebuild(c2, extended)
+  val rebuilt = rebuilt0.copy(
+    host = Some(
+      value = TirBuild.ShowHost(
+        file = extended,
+        symbols = c2.symbols,
+        recheck = host.recheck,
+        rebuild = host.rebuild
+      )
+    )
+  )
+  val fns: Map[String, SymbolId] = newMap()
+  for k in mapKeys(byKey) {
+    match mapGet(byKey, k) {
+      case Some(name) -> match findFnByName(rebuilt, name) {
+        case Some(sym) -> fns.add(k, sym)
+        case None -> {
+          if tirVerifyIrEnabled() {
+            Console.error("TIR show helpers: " + pb.pkg.name + " wrote " + name + " but the build has no such function")
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  ShowHostOutcome(build = Some(value = rebuilt), fns = fns)
+}
+
+/// The symbol of the top-level function `name` of a built package.
+func findFnByName(pb: in TirBuild.PackageBuild, name: in String): Option[SymbolId] {
+  for f in pb.pkg.funcs {
+    match mapGet(pb.names, f.sym.id) {
+      case Some(k) -> if Str.contains(k, "::" + name + "(") { return Some(value = f.sym) }
+      case None -> ()
+    }
+  }
+  None
+}
+
+/// The JVM's monomorphised TIR (docs/70 §7.3, D947): generic functions instantiated, generic types kept as declared.
+pub func pipeMonoTirFunctionsOnly(
+  interner: in DefPathInterner, bundle: in List[TirBuild.PackageBuild]
+): TirMono.MonoResult {
+  TirMono.monoBundleFunctionsOnly(interner, bundle)
+}
+
 /// The contract-elaboration census of one built package (docs/70 §12.2, D502): every function's contracts lowered
 /// into its body, then verified.
 func pipeReportContractsCensus(label: in String, tbl: in SymbolTable, pb: in TirBuild.PackageBuild): Unit {
@@ -2424,6 +2700,177 @@ func pipeReportMonoCensus(label: in String, tbl: in SymbolTable, pb: in TirBuild
   }
 }
 
+/// A carried generic with its contract clauses and the public-boundary invariant checks of D507 as asserts (D1237, D1238).  A public
+/// declaration whose parameters or result name a type with `invariant:` clauses gets a call of that type's construction checker,
+/// which the consumer writes from the clauses the type's package recorded (`TirBuild.planCarriedChecks`); a declaration whose types
+/// do not record their invariants whole is not carried (`heldBack`), so it stays on the AST path, which checks them.
+func elaborateCarried(
+  dep: in TirBuild.DepDefaults,
+  cache: in Map[String, Iface],
+  interner: in DefPathInterner,
+  key: in String,
+  b: in TirBuild.CarriedBody,
+  contracts: in Bool,
+  releaseElided: in Bool,
+  nextNode: in List[Int],
+  heldBack: in List[String],
+): Option[TirBuild.CarriedBody] {
+  val owner = TirContracts.ownerNameOf(key)
+  if not b.fn.isPublic {
+    return Some(
+      value = TirBuild.CarriedBody(
+        fn = TirContracts.elaborateFnWith(b.fn, owner, contracts, nextNode, None, releaseElided),
+        entries = b.entries
+      )
+    )
+  }
+  match TirBuild.planCarriedChecks(dep, cache, b.fn, interner) {
+    case TirBuild.ChecksHeldBack(why) -> {
+      heldBack.add(key + ": " + why)
+      None
+    }
+    case TirBuild.ChecksPlanned(checkers) -> {
+      val refs: Map[Int, TirContracts.CheckerRef] = newMap()
+      for ck in checkers {
+        refs.add(ck.typeSym.id, TirContracts.CheckerRef(sym = ck.fn.sym, symEntry = ck.decl, pkg = ck.typePkg))
+      }
+      val home = match Str.indexOf(key, "::") { case Some(k) -> Str.substring(key, 0, k); case None -> "" }
+      val ctx = TirContracts.BoundaryCtx(checkers = refs, pkg = home, used = newMap())
+      val fn = TirContracts.elaborateFnWith(b.fn, owner, contracts, nextNode, Some(value = ctx), releaseElided)
+      val extraFns: List[Tir.TFnDecl] = newList()
+      val extraEntries: List[Tir.TSymEntry] = newList()
+      val extraOwners: List[TirBuild.ParamOwner] = newList()
+      for ck in checkers {
+        if ctx.used.containsKey(ck.fn.sym.id) {
+          if ck.isGeneric {
+            extraOwners.add(TirBuild.ParamOwner(fn = ck.fn.sym, owner = ck.typeSym))
+          }
+          // The checker's violation message names the type, as the declaring package's own checker does (`Inv.Types.Cell invariant ..`).
+          val typeKey = match defPathKeyOf(interner, ck.typeSym) { case Some(k) -> k; case None -> "" }
+          extraFns.add(TirContracts.elaborateFnWith(ck.fn, TirContracts.ownerNameOf(typeKey), contracts, nextNode, None, false))
+          extraEntries.add(ck.decl)
+        }
+      }
+      Some(
+        value = TirBuild.CarriedBody(
+          fn = fn,
+          entries = b.entries,
+          extraFns = extraFns,
+          extraEntries = extraEntries,
+          extraOwners = extraOwners
+        )
+      )
+    }
+  }
+}
+
+/// The provider of a generic callee's carried body (docs/70 §9.4, D1232): asked at each call of a generic that no package
+/// of the bundle declares, it answers from the interfaces registered in `dep`, numbered with `interner`.  A body that
+/// reaches a hidden function the declaring package does not yet emit (`hiddenEmitted` false) is held back and its callee's
+/// key added to `heldBack`, so the call stays on `generic_carry.l`'s path.  An instance specialised from a carried body lives in
+/// the consumer that first asked for it (D1211), so it follows that consumer's contract policy, as the AST copy does: the clauses
+/// are elaborated with the release policy when `releaseElided` is set or `releaseByConsumer` says so for the asking package.
+pub func pipeCarriedProvider(
+  dep: in TirBuild.DepDefaults,
+  interner: in DefPathInterner,
+  hiddenEmitted: in Bool,
+  heldBack: in List[String],
+  contracts: in Bool = true,
+  releaseElided: in Bool = false,
+  releaseByConsumer: in Map[String, Bool] = newMap(),
+): (SymbolId, String) -> Option[TirBuild.CarriedBody] {
+  val cache = TirBuild.newIfaceCache()
+  val nextNode: List[Int] = newList()
+  nextNode.add(TirContracts.firstElaboratedNodeId())
+  { sym: SymbolId, consumer: String ->
+    val none: Option[TirBuild.CarriedBody] = None
+    val release = releaseElided or (match mapGet(releaseByConsumer, consumer) { case Some(r) -> r; case None -> false })
+    match defPathKeyOf(interner, sym) {
+      case Some(key) -> match TirBuild.readCarriedBodyForConsumer(dep, cache, key, hiddenEmitted, interner) {
+        // The clauses become asserts in the generic's body before it is specialised, as `pipeContractsTir` makes them in the
+        // bundle's own generics (D1237): the instances `Tir.Mono` makes from it carry them.
+        case TirBuild.CarriedFound(b) -> {
+          // The body is in the state the interface wrote it, before the passes a package's own functions go through ahead of
+          // monomorphisation (`?`, `ULong` conversions, loop invariants): an instance made from it must not carry them.
+          val unlowered: List[String] = newList()
+          val lowered = TirLoops.lowerLoopsCarried(
+            TirUnsigned.lowerUnsignedCarried(TirPropagate.lowerPropagateCarried(interner, b.fn, unlowered))
+          )
+          if unlowered.count > 0 {
+            heldBack.add(key + ": " + unlowered[0])
+            none
+          } else {
+            elaborateCarried(dep, cache, interner, key, b.copy(fn = lowered), contracts, release, nextNode, heldBack)
+          }
+        }
+        case TirBuild.CarriedHeldBack(callee) -> {
+          heldBack.add(key + " reaches " + callee)
+          none
+        }
+        case TirBuild.CarriedAbsent -> none
+      }
+      case None -> none
+    }
+  }
+}
+
+/// The census of generics of restored packages (docs/70 §12.2, D1232): the package alone is the bundle and every
+/// dependency's interface in `dep` is a provider of carried bodies, so `used` counts the generics specialised from one and
+/// `held back` those whose body reaches a private function nothing emits yet, which stay on the AST specialisation.
+/// Runs `monoBundleCarried` a second time beside `pipeReportMonoCensus`, which has no provider: the census is under `--verify-ir` only.
+func pipeReportCarriedCensus(
+  label: in String,
+  interner: in DefPathInterner,
+  dep: in TirBuild.DepDefaults,
+  pb: in TirBuild.PackageBuild,
+  hiddenEmitted: in Bool,
+  functionsOnly: in Bool,
+): Unit {
+  if dep.ifaces.count == 0 {
+    return
+  }
+  val bundle: List[TirBuild.PackageBuild] = newList()
+  bundle.add(pb)
+  val heldBack: List[String] = newList()
+  val r = TirMono.monoBundleCarried(
+    interner,
+    bundle,
+    functionsOnly,
+    newMap(),
+    pipeCarriedProvider(dep, interner, hiddenEmitted, heldBack)
+  )
+  // The census bundle is the package alone: a carried body that reaches a private function of its declaring package (complete when
+  // the target emits hidden exports) names a symbol that package declares, which no loaded package does here.
+  val bad: List[String] = newList()
+  for f in TirMono.verifyMonoBundle(r).failures {
+    if not (hiddenEmitted and Str.contains(f, "is not defined by any loaded package")) {
+      bad.add(f)
+    }
+  }
+  Console.error(
+    "mono carried census [" + label + "]: " + toString(r.carriedHome.count) +
+      " generic(s) specialised from a carried body, " +
+      toString(heldBack.count) +
+      " held back, " +
+      toString(bad.count) +
+      " verifier diagnostic(s)"
+  )
+  var shown = 0
+  for h in heldBack {
+    if shown < 3 {
+      Console.error("    held back: " + h)
+      shown = shown + 1
+    }
+  }
+  var shownBad = 0
+  for b in bad {
+    if shownBad < 3 {
+      Console.error("    verifier: " + b)
+      shownBad = shownBad + 1
+    }
+  }
+}
+
 /// `bundle` with every `?` lowered into a match and an early return (docs/70 §7.2, D503): the TIR counterpart of
 /// `Lyric.Propagate`, run before `pipeMonoTir`.
 pub func pipePropagateTir(interner: in DefPathInterner, bundle: in List[TirBuild.PackageBuild]): TirPropagate.PropResult {
@@ -2468,14 +2915,33 @@ pub func pipeContractsTir(
   bundle: in List[TirBuild.PackageBuild],
   enabled: in Bool,
   visible: in List[TirBuild.PackageBuild] = newList(),
+  releaseElided: in Map[String, Bool] = newMap(),
 ): List[TirBuild.PackageBuild] {
-  TirContracts.elaborateBundleWith(interner, bundle, enabled, visible)
+  TirContracts.elaborateBundleWith(interner, bundle, enabled, visible, releaseElided)
+}
+
+/// `bundle` with every crossing of an erased slot marked `CvErase` or `CvUnerase` (docs/70 section 7.3, D930): the JVM's
+/// pass, run on the output of `pipeMonoTir`.
+pub func pipeEraseTir(bundle: in List[TirBuild.PackageBuild]): List[TirBuild.PackageBuild] {
+  TirErase.eraseBundle(bundle)
 }
 
 /// `bundle` with every `await` evaluating on an empty stack (docs/70 §7.2, D504): the TIR counterpart of
 /// `Lyric.AwaitHoist`, the last middle-end pass.
 pub func pipeHoistAwaitsTir(bundle: in List[TirBuild.PackageBuild]): List[TirBuild.PackageBuild] {
   TirAwaitHoist.hoistAwaitsBundle(bundle)
+}
+
+/// `bundle` with every `await`, `try` expression and `return` evaluating on an empty stack: the MSIL backend, where a `ret` or
+/// a branch to the epilogue with operands of the enclosing expression on the stack is invalid IL (docs/70 phase 4c part 10).
+pub func pipeHoistAwaitsReturnsTir(bundle: in List[TirBuild.PackageBuild]): List[TirBuild.PackageBuild] {
+  TirAwaitHoist.hoistAwaitsReturnsBundle(bundle)
+}
+
+/// `bundle` with every `try` expression evaluating on an empty stack, for a backend that awaits in place (the JVM): a
+/// `try` empties the stack at its handler, so the operands ahead of it are bound to locals first (D1122).
+pub func pipeHoistTriesTir(bundle: in List[TirBuild.PackageBuild]): List[TirBuild.PackageBuild] {
+  TirAwaitHoist.hoistTriesBundle(bundle)
 }
 
 /// The await-hoisting census of one built package (docs/70 §12.2, D504): hoisted, then verified.
@@ -2494,8 +2960,239 @@ func pipeReportHoistCensus(label: in String, pb: in TirBuild.PackageBuild): Unit
   }
 }
 
+/// The non-generic private functions of the restored package `pkg` as public declarations under their own names, read from
+/// the interface registered in `dep` (docs/70 section 9.4, D1176): what a backend that emits every private function callable
+/// from another assembly binds a carried body's call of one by.  Empty when `pkg` registered no interface.
+pub func pipeHiddenFunctions(dep: in TirBuild.DepDefaults, pkg: in String): List[FunctionDecl] {
+  match mapGet(dep.ifaces, pkg) {
+    case Some(bytes) -> IfaceItems.hiddenFunctionDeclsOfBytes(bytes)
+    case None -> newList()
+  }
+}
+
 pub func pipeNewDepDefaults(): TirBuild.DepDefaults {
   TirBuild.newDepDefaults()
+}
+
+func pipePackageName(f: in SourceFile): String {
+  var acc = ""
+  var i = 0
+  while i < f.packageDecl.path.segments.count {
+    if i > 0 {
+      acc = acc + "."
+    }
+    acc = acc + f.packageDecl.path.segments[i]
+    i = i + 1
+  }
+  acc
+}
+
+func pipeImportedPackageNames(f: in SourceFile): List[String] {
+  val names: List[String] = newList()
+  for imp in f.imports {
+    var dep = ""
+    var si = 0
+    while si < imp.path.segments.count {
+      if si > 0 {
+        dep = dep + "."
+      }
+      dep = dep + imp.path.segments[si]
+      si = si + 1
+    }
+    names.add(dep)
+  }
+  names
+}
+
+/// The groups of project packages that import each other, as the names of the packages of each group in the manifest's order (a package that imports its own package, as a `@test_module` merged into it does, is not a cycle).  A package is in a group when it can reach itself through the imports among the project's own
+/// packages.  A package is one node however many files carry its name: the files with one package name are merged, their imports
+/// unioned, and the package is named once in its group.
+pub func pipeProjectPackageCycles(files: in List[SourceFile]): List[List[String]] {
+  val names: List[String] = newList()
+  val firstFile: List[Int] = newList()
+  var fi = 0
+  while fi < files.count {
+    val nm = pipePackageName(files[fi])
+    var seen = false
+    for have in names {
+      if have == nm {
+        seen = true
+      }
+    }
+    if not seen {
+      names.add(nm)
+      firstFile.add(fi)
+    }
+    fi = fi + 1
+  }
+  val n = names.count
+  // reach[i * n + j]: package i imports package j, directly or through other project packages.
+  val reach: List[Bool] = newList()
+  var k = 0
+  while k < n * n {
+    reach.add(false)
+    k = k + 1
+  }
+  for f in files {
+    val ownName = pipePackageName(f)
+    var i = 0
+    while i < n {
+      if names[i] == ownName {
+        for dep in pipeImportedPackageNames(f) {
+          var j = 0
+          while j < n {
+            if j != i and names[j] == dep {
+              reach[i * n + j] = true
+            }
+            j = j + 1
+          }
+        }
+      }
+      i = i + 1
+    }
+  }
+  var m = 0
+  while m < n {
+    var a = 0
+    while a < n {
+      if reach[a * n + m] {
+        var b = 0
+        while b < n {
+          if reach[m * n + b] {
+            reach[a * n + b] = true
+          }
+          b = b + 1
+        }
+      }
+      a = a + 1
+    }
+    m = m + 1
+  }
+  val groups: List[List[String]] = newList()
+  val placed: List[Bool] = newList()
+  for _nm in names {
+    placed.add(false)
+  }
+  var p = 0
+  while p < n {
+    if not placed[p] and reach[p * n + p] {
+      val group: List[String] = newList()
+      var q = 0
+      while q < n {
+        if reach[p * n + q] and reach[q * n + p] {
+          group.add(names[q])
+          placed[q] = true
+        }
+        q = q + 1
+      }
+      groups.add(group)
+    }
+    p = p + 1
+  }
+  groups
+}
+
+func pipeJoinNames(names: in List[String]): String {
+  var listed = ""
+  var gi = 0
+  while gi < names.count {
+    if gi > 0 {
+      listed = listed + ", "
+    }
+    listed = listed + names[gi]
+    gi = gi + 1
+  }
+  listed
+}
+
+/// B0020 (docs/20): packages of one project that import each other are an error, reported once per group naming every package in it,
+/// before any package is checked, into `sink` (printed by a build, collected for a check).  True when the project has no such group.
+/// The one check every project front end (dotnet, the JVM, native) runs, so a build, a test, a workspace member, a type check and the
+/// language server all refuse the same projects (D1479).  A single-file build has one package and cannot cycle.
+pub func pipeCheckPackageCycles(sink: in DiagSink, files: in List[SourceFile]): Bool {
+  val groups = pipeProjectPackageCycles(files)
+  for g in groups {
+    val message = "circular intra-project package dependency: " + pipeJoinNames(g) + " import each other" +
+      "; break the cycle by moving what they share into a package both import"
+    if sink.collect {
+      sink.located.add(
+        DiagUtil.LocatedDiagnostic(
+          path = g[0],
+          diagnostic = errorDiagnostic("B0020", message, makeSpan(initialPosition(), initialPosition()))
+        )
+      )
+    } else {
+      Console.error("error[B0020]: " + message)
+    }
+  }
+  groups.count == 0
+}
+
+/// The order a project's packages are checked in, as indices into `files`: each package after the project packages it imports, ties in
+/// input order, so a consumer reads the defaults its dependency's interface carries (D482, D617) whatever order the manifest lists
+/// them in.  The caller keeps its results indexed by the original position, so entry-point selection, which is positional (#2885), is
+/// unchanged.  Every front end has refused import cycles (B0020, `pipeCheckPackageCycles`) before it asks, so a package that cannot be
+/// placed is a hole in the compiler, not in the program: it is the internal error I0001 into `sink` and the result is None, never an
+/// order that checks a package before one it imports (D1479).
+pub func pipeDependencyOrder(sink: in DiagSink, files: in List[SourceFile]): Option[List[Int]] {
+  val names: List[String] = newList()
+  for f in files {
+    names.add(pipePackageName(f))
+  }
+  val order: List[Int] = newList()
+  val placed: List[Bool] = newList()
+  for _f in files {
+    placed.add(false)
+  }
+  var progress = true
+  while order.count < files.count and progress {
+    progress = false
+    var i = 0
+    while i < files.count {
+      if not placed[i] {
+        var ready = true
+        for dep in pipeImportedPackageNames(files[i]) {
+          var j = 0
+          while j < files.count {
+            if j != i and names[j] == dep and not placed[j] {
+              ready = false
+            }
+            j = j + 1
+          }
+        }
+        if ready {
+          order.add(i)
+          placed[i] = true
+          progress = true
+        }
+      }
+      i = i + 1
+    }
+  }
+  if order.count < files.count {
+    val stuck: List[String] = newList()
+    var k = 0
+    while k < files.count {
+      if not placed[k] {
+        stuck.add(names[k])
+      }
+      k = k + 1
+    }
+    val message = "internal compiler error: the packages " + pipeJoinNames(stuck) +
+      " could not be put in dependency order although no import cycle was reported (B0020)"
+    if sink.collect {
+      sink.located.add(
+        DiagUtil.LocatedDiagnostic(
+          path = stuck[0],
+          diagnostic = errorDiagnostic("I0001", message, makeSpan(initialPosition(), initialPosition()))
+        )
+      )
+    } else {
+      Console.error("error[I0001]: " + message)
+    }
+    return None
+  }
+  Some(value = order)
 }
 
 /// The position `line:column` a message ends in (`... at 5:3`, `(at 35:3)`), as a span within `within`'s
@@ -2620,6 +3317,141 @@ func pipeWithoutDiagCode(diags: in List[Diagnostic], code: in String): List[Diag
   kept
 }
 
+/// `file` with every node of the no-source span (the synthesised rendering functions are written with it) given a span of
+/// its own that reads as written (a line of 1, which the type check needs to record what it resolves there; the TIR builder maps it back to no position): the type check keys what it records for a call, a path and a pattern by
+/// span, so a body whose nodes share one span has all its calls answered by the last one checked.
+func distinctSynthSpans(file: in SourceFile): SourceFile {
+  val next: List[Int] = newList()
+  next.add(0)
+  val fresh = { sp: Span ->
+    if sp.startPos.line <= 0 and sp.startPos.offset == 0 and sp.endPos.offset == 0 {
+      next[0] = next[0] + 1
+      val p = Position(offset = TirBuild.synthSpanOffsetBase() + next[0], line = 1, column = 1, fileId = sp.startPos.fileId)
+      Span(startPos = p, endPos = p)
+    } else {
+      sp
+    }
+  }
+  mapFileNodes(
+    file,
+    { e: Expr ->
+      val kind = match e.kind {
+        case EPath(path) -> EPath(path = ModulePath(segments = path.segments, span = fresh(path.span)))
+        case other -> other
+      }
+      Expr(kind = kind, span = fresh(e.span), nodeId = e.nodeId)
+    },
+    { st: Statement -> Statement(kind = st.kind, span = fresh(st.span), nodeId = st.nodeId) },
+    { pt: Pattern -> Pattern(kind = pt.kind, span = fresh(pt.span), nodeId = pt.nodeId) }
+  )
+}
+
+/// `file` importing the packages the synthesised rendering functions name (`List`, `newList` and
+/// `Std.String.showSeq`), so they check as ordinary code; the backends resolve those names without an import.
+func withShowImports(file: in SourceFile): SourceFile {
+  val own = modulePathText(file.packageDecl.path)
+  val imports: List[ImportDecl] = newList()
+  for d in file.imports {
+    imports.add(d)
+  }
+  for dep in ["Std.Collections", "Std.String"] {
+    var have = own == dep
+    for d in file.imports {
+      if modulePathText(d.path) == dep and isNone(d.asAlias) and isNone(d.selector) {
+        have = true
+      }
+    }
+    if not have {
+      imports.add(wholeImportDecl(dep, file.span))
+    }
+  }
+  file.copy(imports = imports)
+}
+
+func modulePathText(p: in ModulePath): String {
+  var res = ""
+  var i = 0
+  while i < p.segments.count {
+    if i > 0 {
+      res = res + "."
+    }
+    res = res + p.segments[i]
+    i = i + 1
+  }
+  res
+}
+
+/// The file the TIR is built from and the check that goes with it (docs/70 phase 3c, D1034).
+pub record TirSource {
+  file: SourceFile
+  check: CheckResult
+}
+
+/// The source the TIR of `file0` is built from.  The type check records each stringified operand of a structured type
+/// (`showSites`, D282) and synthesises the function that renders it as untyped syntax, so a body built from the checked
+/// file alone has no function to call and no types for the helpers.  When the check recorded any, the operands are passed
+/// through their helpers and the helpers are added (`lowerShowSites`, as the AST path does) and the result is checked
+/// again over the same interner, so the helpers are ordinary typed functions every backend reads alike.  A file whose
+/// second check reports an error is built as it was, its structural `toString` staying on the AST path.  `covariant` is
+/// whether the target builds the declared instantiation of a value that flows into a generic type over a supertype
+/// (`bindListLiteralTypes`: not the JVM, which erases): the sites the check recorded for it (`covariantSites`, D211) are
+/// passed through the conversion functions the same way (D1037).
+pub func pipeTirSource(
+  file0: in SourceFile,
+  tcRes: in CheckResult,
+  covariant: in Bool,
+  recheck: in (SourceFile) -> CheckResult,
+): TirSource {
+  pipeTirSourceWithThunks(file0, tcRes, covariant, false, recheck)
+}
+
+/// `pipeTirSource` for a package whose public callables' parameter defaults are compiled into thunks (D168, #7827): with
+/// `thunks`, the functions `synthesizeDefaultThunks` writes are added to the source the TIR is built from, so they are
+/// ordinary typed functions of the TIR (D1096) and a backend lowers them as it lowers any function, not from the AST.
+pub func pipeTirSourceWithThunks(
+  file0: in SourceFile,
+  tcRes: in CheckResult,
+  covariant: in Bool,
+  thunks: in Bool,
+  recheck: in (SourceFile) -> CheckResult,
+): TirSource {
+  val withCovariant = covariant and tcRes.symbols.covariantSites.count > 0
+  val thunked = if thunks { synthesizeDefaultThunks(file0) } else { file0 }
+  val addsThunks = thunked.items.count > file0.items.count
+  if tcRes.symbols.showSites.count == 0 and not withCovariant and not addsThunks {
+    return TirSource(file = file0, check = tcRes)
+  }
+  val covered = if withCovariant { applyCovariantSites(thunked, tcRes.symbols) } else { thunked }
+  // The renderers and covariant helpers call `Std.Collections` and `Std.String` functions, so the file imports them for the recheck.  A file with
+  // neither keeps its own scope: a whole `import Std.String` makes `s.indexOf(x)` the `Option[Int]` function instead of the builtin the first check
+  // typed, the recheck then fails and the thunks it added are dropped from the TIR (D1489).
+  val rendered = lowerShowSites(covered, tcRes.symbols)
+  val withImports = if tcRes.symbols.showSites.count > 0 or withCovariant {
+    withShowImports(rendered)
+  } else {
+    rendered
+  }
+  val f1 = Resolve.renumberNodeIds(distinctSynthSpans(withImports)).file
+  val c2 = recheck(f1)
+  if tirVerifyIrEnabled() {
+    Console.error(
+      "TIR show recheck: " + toString(tcRes.symbols.showSites.count) + " site(s), " + toString(errorCount(c2.diagnostics)) +
+        " error(s)"
+    )
+  }
+  if errorCount(c2.diagnostics) > 0 {
+    if tirVerifyIrEnabled() {
+      for d in c2.diagnostics {
+        if d.severity == DiagError {
+          Console.error("TIR show recheck: " + d.code + " " + d.message)
+        }
+      }
+    }
+    return TirSource(file = file0, check = tcRes)
+  }
+  TirSource(file = f1, check = c2)
+}
+
 /// The front of `pipeCheckAndMono`: everything up to and including the mode
 /// check, with its diagnostics sent to `sink`.  None after an error.
 /// `lyric prove` runs exactly this, so it rejects what a build rejects up to
@@ -2665,24 +3497,86 @@ pub func pipeCheckFront(
   if verifyIr and errorCount(tcRes.diagnostics) == 0 {
     pipeReportTirCensus(opts.pkgLabel, file0, tcRes, opts.depDefaults)
   }
+  // V0002 found on the typed IR (D1185): the calls the checker resolved to a function of a dependency, whatever they were
+  // written as; reported with the mode check's diagnostics, below.
+  val tirCallDiags: List[Diagnostic] = newList()
+  // The calls of each function, for the `Proven` rule of a `--prove` build (D1187); filled by the TIR gate below.
+  val proofCalls: Map[String, List[String]] = newMap()
   if errorCount(tcRes.diagnostics) == 0 {
     // The TIR gate (docs/70 §12.2, D347): every function body builds as TIR and the verifier accepts it.
-    val pb = TirBuild.buildPackage(
-      TirBuild.newTyConvCtxWith(tcRes.symbols, opts.depDefaults),
-      tcRes.symbols,
-      file0,
+    val recheck = { f1: SourceFile ->
+      checkWithImportedPackagesForTargetIterShared(
+        f1,
+        importedPkgs,
+        opts.nativeIntrinsics,
+        opts.stringSurface,
+        noIterElems,
+        opts.externIterResolver,
+        tcRes.symbols.interner
+      )
+    }
+    val tirSrc = pipeTirSourceWithThunks(file0, tcRes, opts.bindListLiteralTypes, not opts.nativeIntrinsics, recheck)
+    val pb0 = TirBuild.buildPackage(
+      TirBuild.newTyConvCtxWith(tirSrc.check.symbols, opts.depDefaults),
+      tirSrc.check.symbols,
+      tirSrc.file,
       opts.pkgLabel
+    )
+    val pb = pb0.copy(
+      host = Some(
+        value = TirBuild.ShowHost(
+          file = tirSrc.file,
+          symbols = tirSrc.check.symbols,
+          recheck = recheck,
+          rebuild = { c2: CheckResult, f2: SourceFile ->
+            TirBuild.buildPackage(TirBuild.newTyConvCtxWith(c2.symbols, opts.depDefaults), c2.symbols, f2, opts.pkgLabel)
+          }
+        )
+      )
     )
     if opts.wantTir {
       opts.tirOut.add(pb)
     }
-    if verifyIr {
-      pipeReportMonoCensus(opts.pkgLabel, tcRes.symbols, pb)
-      pipeReportPropagateCensus(opts.pkgLabel, tcRes.symbols, pb)
-      pipeReportHoistCensus(opts.pkgLabel, pb)
-      pipeReportContractsCensus(opts.pkgLabel, tcRes.symbols, pb)
+    if isSome(opts.proofs) {
+      val calls = callsOfFunctions(pb.pkg.funcs, tirSrc.check.symbols.interner)
+      for ck in mapKeys(calls) {
+        match mapGet(calls, ck) {
+          case Some(cs) -> proofCalls.add(ck, cs)
+          case None -> ()
+        }
+      }
     }
-    if gateTo(sink, opts.pkgLabel, opts.filePaths, pipeTirDiagnostics(tcRes.symbols, pb)) {
+    val fileLevel0 = levelOfFile(file0, newList())
+    if vlIsProofRequired(fileLevel0) and opts.depDefaults.ifaces.count > 0 {
+      val callerLevels: Map[String, VerificationLevel] = newMap()
+      for item in file0.items {
+        match item.kind {
+          case IFunc(fn) -> callerLevels.add(
+            callerKeyOf(modulePathJoin(file0.packageDecl.path.segments), fn),
+            levelOfFunction(fileLevel0, fn)
+          )
+          case _ -> ()
+        }
+      }
+      for dg in crossPackageDiagnostics(pb.pkg.funcs, modulePathJoin(file0.packageDecl.path.segments), tirSrc.check.symbols.interner, opts.depDefaults.ifaces, callerLevels, fileLevel0) {
+        tirCallDiags.add(dg)
+      }
+    }
+    if verifyIr {
+      pipeReportMonoCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
+      pipeReportCarriedCensus(
+        opts.pkgLabel,
+        tirSrc.check.symbols.interner,
+        opts.depDefaults,
+        pb,
+        opts.carriedHiddenEmitted,
+        opts.carriedFunctionsOnly
+      )
+      pipeReportPropagateCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
+      pipeReportHoistCensus(opts.pkgLabel, pb)
+      pipeReportContractsCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
+    }
+    if gateTo(sink, opts.pkgLabel, opts.filePaths, pipeTirDiagnostics(tirSrc.check.symbols, pb)) {
       return None
     }
   }
@@ -2770,7 +3664,19 @@ pub func pipeCheckFront(
     // The interfaces this package was built against are empty until a
     // dependency ships its own interface (docs/70 phase 5b); the header field
     // exists so the format does not change when they do.
-    val outcome = IfaceBuild.buildIfaceOutcome(tcRes, newList(), opts.interfaceTargets)
+    val proofInput: Option[ProofInput] = match opts.proofs {
+      case Some(pp) -> Some(
+        value = ProofInput(
+          proofs = pp,
+          calls = proofCalls,
+          imported = importedTrustFrom(
+            opts.depDefaults.ifaces
+          )
+        )
+      )
+      case None -> None
+    }
+    val outcome = IfaceBuild.buildIfaceOutcomeWithProofs(tcRes, newList(), opts.interfaceTargets, proofInput)
     match outcome {
       case IfaceBuild.IOBuilt(b) -> {
         opts.interfaceOut.add(outcome)
@@ -2812,6 +3718,18 @@ pub func pipeCheckFront(
   for ak in mapKeys(tcRes.symbols.methodCallArities) {
     match mapGet(tcRes.symbols.methodCallArities, ak) {
       case Some(n) -> if not opts.methodCallAritiesOut.containsKey(ak) { opts.methodCallAritiesOut.add(ak, n) }
+      case None -> ()
+    }
+  }
+  for rk in mapKeys(tcRes.symbols.rangeCheckSites) {
+    match mapGet(tcRes.symbols.rangeCheckSites, rk) {
+      case Some(rs) -> if not opts.rangeSubjectsOut.containsKey(rk) { opts.rangeSubjectsOut.add(rk, rs.subject) }
+      case None -> ()
+    }
+  }
+  for rk in mapKeys(tcRes.symbols.rangeCompoundSites) {
+    match mapGet(tcRes.symbols.rangeCompoundSites, rk) {
+      case Some(rs) -> if not opts.rangeSubjectsOut.containsKey(rk) { opts.rangeSubjectsOut.add(rk, rs.subject) }
       case None -> ()
     }
   }
@@ -2869,8 +3787,22 @@ pub func pipeCheckFront(
   // overflow pass, which finds compound assignments by their own spans.
   val checked = insertRangeSiteChecks(overflowChecked, tcRes.symbols.rangeCheckSites, tcRes.symbols.rangeCompoundSites)
 
-  val mcRes = checkFileWithExtraItems(checked, pipeImportedModeItems(checked, importedPkgs))
-  if gateTo(sink, opts.pkgLabel, opts.filePaths, mcRes.diagnostics) {
+  // V0001 and V0002 for the packages this file imports that a build holds an interface of (a dependency, or a
+  // package built earlier in the same build) are decided per function, from the interface (docs/70 §10.3, D1184).
+  val importedNames: List[String] = newList()
+  for imp in checked.imports {
+    if not imp.isExtern and imp.path.segments.count > 0 {
+      importedNames.add(Str.joinList(".", imp.path.segments))
+    }
+  }
+  val mcRes = checkFileWithImportsAndExtra(
+    checked,
+    importedMetasOfBytes(importedNames, opts.depDefaults.ifaces),
+    pipeImportedModeItems(checked, importedPkgs)
+  )
+  // A call the mode check's name-based pass already refused is not reported twice.
+  val modeDiags = mergeCallDiagnostics(mcRes.diagnostics, tirCallDiags)
+  if gateTo(sink, opts.pkgLabel, opts.filePaths, modeDiags) {
     return None
   }
 
@@ -3097,15 +4029,86 @@ func pipeWeaveEarly(
   Some(value = res.file.copy(items = items))
 }
 
+func isGenericItemWithBody(it: in Item): Bool {
+  match it.kind {
+    case IFunc(gd) -> {
+      val isGen = match gd.generics { case Some(_) -> true; case None -> false }
+      val hasBody = match gd.body { case Some(_) -> true; case None -> false }
+      isGen and hasBody
+    }
+    case _ -> false
+  }
+}
+
+/// The generic functions another package specialises, for a target that specialises them from source (dotnet and the
+/// JVM; native instantiates the lowered ones itself): the checked source as it stood before the front's lowering, with
+/// the elaborator's contract and boundary checks in it (D928, D957).  The front lowers a body's array, buffer, record
+/// and overflow operations over the type parameters, and a consumer's check of the specialisation takes the unlowered
+/// form, as it does a function parsed from source: a buffer's `result.length` lowered to `result[0].count` failed it
+/// (#9571).  The checker functions the elaborator wrote for a generic invariant type have no checked form, so those
+/// come from the elaborated file.
+func exportGenericsBeforeLowering(
+  opts: in MiddleEndOptions,
+  elaboratedFile: in SourceFile,
+  ifaces: in List[InterfaceDecl],
+  records: in List[RecordDecl],
+  caseSites: in Map[String, Bool],
+  syms: in SymbolTable,
+): Unit {
+  if opts.checkedSourceOut.count > 0 {
+    val pre = opts.checkedSourceOut[opts.checkedSourceOut.count - 1]
+    val generics: List[Item] = newList()
+    for it in pre.items {
+      if isGenericItemWithBody(it) {
+        generics.add(it)
+      }
+    }
+    if generics.count > 0 {
+      val resolved = SelfFields.resolveSelfFieldsInFile(pre.copy(items = generics), records, caseSites)
+      val done = stripMethodTypeApps(
+        qualifySharedCaseReads(
+          elaborateFileWithTypes(
+            resolved,
+            ifaces,
+            records,
+            caseSites,
+            opts.contractsEnabled,
+            InvariantBoundary(
+              foreign = invariantBoundaryTypes(syms, true),
+              local = invariantBoundaryTypes(syms, false)
+            )
+          ),
+          syms.qualifiedCaseReads
+        ),
+        syms.typeArgCalleeSites
+      )
+      for gi in done.items {
+        if isGenericItemWithBody(gi) {
+          opts.genericItemsOut.add(gi)
+        }
+      }
+    }
+  }
+  for gi in elaboratedFile.items {
+    match gi.kind {
+      case IFunc(gd) -> if isGenericItemWithBody(gi) and Str.startsWith(gd.name, "__lyric_checked_") {
+        opts.genericItemsOut.add(gi)
+      }
+      case _ -> ()
+    }
+  }
+}
+
 pub func pipeCheckAndMono(
   fileIn: in SourceFile,
   importedPkgs: in List[ImportedPackage],
   deriveImports: in List[Item],
-  monoGenFuncs: in List[FunctionDecl],
+  monoGenFuncsIn: in List[FunctionDecl],
   monoIfaceDecls: in List[InterfaceDecl],
   monoRecordDecls: in List[RecordDecl],
   opts: in MiddleEndOptions,
 ): Option[SourceFile] {
+  val monoGenFuncs = elaborateImportedGenerics(monoGenFuncsIn, fileIn, opts)
   // Derives run first, so the checker sees (and checks) what they generate
   // like code the user wrote (D370).
   // `opts.sink` must be the sink every later gate of this build uses: the
@@ -3127,7 +4130,7 @@ pub func pipeCheckAndMono(
   // whose bare names no field may capture.
   val caseSites = tcRes.symbols.casePatternSites
   val selfResolved = SelfFields.resolveSelfFieldsInFile(checked, monoRecordDecls, caseSites)
-  val elaborated = elaborateFileWithTypes(
+  val elaborated0 = elaborateFileWithTypes(
     selfResolved,
     monoIfaceDecls,
     monoRecordDecls,
@@ -3137,6 +4140,11 @@ pub func pipeCheckAndMono(
       foreign = invariantBoundaryTypes(tcRes.symbols, true),
       local = invariantBoundaryTypes(tcRes.symbols, false)
     )
+  )
+
+  val elaborated = stripMethodTypeApps(
+    qualifySharedCaseReads(elaborated0, tcRes.symbols.qualifiedCaseReads),
+    tcRes.symbols.typeArgCalleeSites
   )
 
   // Lower `?` error-propagation into match-unwrap + early-return (#1475).
@@ -3196,16 +4204,19 @@ pub func pipeCheckAndMono(
   } else {
     derivedLens1
   }
-  for gi in derivedLens.items {
-    match gi.kind {
-      case IFunc(gd) -> {
-        val isGen = match gd.generics { case Some(_) -> true; case None -> false }
-        val hasBody = match gd.body { case Some(_) -> true; case None -> false }
-        if isGen and hasBody {
-          opts.genericItemsOut.add(gi)
-        }
+  if opts.nativeIntrinsics {
+    for gi in derivedLens.items {
+      if isGenericItemWithBody(gi) {
+        opts.genericItemsOut.add(gi)
       }
-      case _ -> ()
+    }
+  } else {
+    exportGenericsBeforeLowering(opts, derivedLens, monoIfaceDecls, monoRecordDecls, caseSites, tcRes.symbols)
+  }
+  if opts.skipAstMono {
+    return match finishValueRecords(dropGenericFunctionItems(derivedLens, opts.keepGenericExternWrappers), file0, importedPkgs, tcRes, opts) {
+      case Some(f) -> Some(value = finishMono(f, opts))
+      case None -> None
     }
   }
   val monoRes0 = monoFileWithLambdaTypes(
@@ -3360,6 +4371,254 @@ pub func pipeCheckAndMono(
     case Some(f) -> Some(value = finishMono(f, opts))
     case None -> None
   }
+}
+
+/// Whether a package skips the AST monomorphiser (`MiddleEndOptions.skipAstMono`): a package every function of which the backend
+/// lowers from the typed IR (`strict`), so nothing reads an AST specialisation.  One predicate for every backend, with no backend
+/// names; a package that must keep the AST pass for a reason of its own is listed in `astMonoStillNeeded`.
+pub func pipeSkipsAstMono(pkg: in String, strict: in Bool): Bool {
+  strict and not astMonoStillNeeded(pkg)
+}
+
+/// The packages that skip the AST monomorphiser only when this names them (none yet).
+func astMonoStillNeeded(pkg: in String): Bool {
+  false
+}
+
+func hasExternTargetAnnotation(anns: in List[Annotation]): Bool {
+  for a in anns {
+    if a.name.segments.count == 1 and a.name.segments[0] == "externTarget" {
+      return true
+    }
+  }
+  false
+}
+
+/// The file without its generic function items, the part of the AST monomorphiser's output that does not depend on the
+/// specialisations it makes.
+func dropGenericFunctionItems(file: in SourceFile, keepExternWrappers: in Bool): SourceFile {
+  val kept: List[Item] = newList()
+  for it in file.items {
+    val isGen = match it.kind {
+      case IFunc(decl) -> match decl.generics {
+        case Some(g) -> g.params.count > 0 and
+          not (keepExternWrappers and hasExternTargetAnnotation(decl.annotations))
+        case None -> false
+      }
+      case _ -> false
+    }
+    if not isGen {
+      kept.add(it)
+    }
+  }
+  SourceFile(
+    moduleDoc = file.moduleDoc,
+    files = file.files,
+    fileAnnotations = file.fileAnnotations,
+    packageDecl = file.packageDecl,
+    imports = file.imports,
+    items = kept,
+    span = file.span
+  )
+}
+
+/// Whether the member `m` of a record is an in-body method with type parameters of its own.
+func isOwnGenericMember(m: in RecordMember): Bool {
+  match m {
+    case RMFunc(fn) -> match fn.generics { case Some(g) -> g.params.count > 0; case None -> false }
+    case _ -> false
+  }
+}
+
+/// The file without the in-body members that have type parameters of their own of its generic records (D1485): the erased member of
+/// `Box[T].mapTo[U]` that D1320's instances stand beside.  `Box[U]` is a class of its own, so the member is one method of `Box`1` that cannot
+/// be built erased; a backend whose typed IR makes an instance of it at every closed call (`Tir.Mono`) and rewrites the call has no use for
+/// the method, and gives the class code generator the file without it.  The package's contract keeps the member (a consumer's instance is
+/// made from its body), so the backend takes the file after the contract is written.  A record that is not generic keeps its members
+/// (D1426 lowers them from the typed IR); the JVM dispatches through the erased member and does not call this.
+pub func pipeDropErasedOwnMembers(file: in SourceFile): SourceFile {
+  val kept: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IRecord(d) -> {
+        val isGenericOwner = match d.generics { case Some(g) -> g.params.count > 0; case None -> false }
+        var drops = false
+        if isGenericOwner {
+          for m in d.members {
+            if isOwnGenericMember(m) {
+              drops = true
+            }
+          }
+        }
+        if drops {
+          val members: List[RecordMember] = newList()
+          for m in d.members {
+            if not isOwnGenericMember(m) {
+              members.add(m)
+            }
+          }
+          kept.add(it.copy(kind = IRecord(decl = d.copy(members = members))))
+        } else {
+          kept.add(it)
+        }
+      }
+      case _ -> kept.add(it)
+    }
+  }
+  SourceFile(
+    moduleDoc = file.moduleDoc,
+    files = file.files,
+    fileAnnotations = file.fileAnnotations,
+    packageDecl = file.packageDecl,
+    imports = file.imports,
+    items = kept,
+    span = file.span
+  )
+}
+
+/// The file without the helpers the contract elaborator writes for range-typed assignment sites (`__lyric_range_<n>`, D1254): the AST lowering calls one
+/// where a compound assignment to a range-typed place needs a check.  A backend whose typed IR checks the range inline at the assignment (`CvRangeCheck`)
+/// calls none of them, so they have no typed body and no caller once the AST bodies are discarded (D1489).
+pub func pipeDropRangeHelpers(file: in SourceFile): SourceFile {
+  val kept: List[Item] = newList()
+  for it in file.items {
+    val isHelper = match it.kind { case IFunc(d) -> Str.startsWith(d.name, "__lyric_range_"); case _ -> false }
+    if not isHelper {
+      kept.add(it)
+    }
+  }
+  SourceFile(
+    moduleDoc = file.moduleDoc,
+    files = file.files,
+    fileAnnotations = file.fileAnnotations,
+    packageDecl = file.packageDecl,
+    imports = file.imports,
+    items = kept,
+    span = file.span
+  )
+}
+
+func elaboratedGenericKey(d: in FunctionDecl): String {
+  d.name + "@" + toString(d.span.startPos.fileId) + ":" + toString(d.span.startPos.offset)
+}
+
+/// `checked` with each of its generic functions replaced by its elaborated form (contract checks, public-boundary
+/// invariant checks) from `elaborated`, and the generic functions only the elaborator wrote (a generic invariant type's
+/// checker) appended: the source another package specialises (D928, #9466).  Elaboration runs per package before mono, so
+/// a consumer that specialised the checked source got no check in its copy.
+pub func pipeWithElaboratedGenerics(checked: in SourceFile, elaborated: in List[Item]): SourceFile {
+  if elaborated.count == 0 {
+    return checked
+  }
+  val byKey: Map[String, Item] = newMap()
+  for e in elaborated {
+    match e.kind {
+      case IFunc(d) -> if not byKey.containsKey(elaboratedGenericKey(d)) { byKey.add(elaboratedGenericKey(d), e) }
+      case _ -> ()
+    }
+  }
+  val used: Map[String, Bool] = newMap()
+  val items: List[Item] = newList()
+  for it in checked.items {
+    match it.kind {
+      case IFunc(d) -> {
+        val isGeneric = match d.generics { case Some(_) -> true; case None -> false }
+        if isGeneric and byKey.containsKey(elaboratedGenericKey(d)) {
+          used.add(elaboratedGenericKey(d), true)
+          items.add(unwrapOr(mapGet(byKey, elaboratedGenericKey(d)), it))
+        } else {
+          items.add(it)
+        }
+      }
+      case _ -> items.add(it)
+    }
+  }
+  for e in elaborated {
+    match e.kind {
+      case IFunc(d) -> if not used.containsKey(elaboratedGenericKey(d)) {
+        used.add(elaboratedGenericKey(d), true)
+        items.add(e)
+      }
+      case _ -> ()
+    }
+  }
+  checked.copy(items = items)
+}
+
+/// The generic functions of a package as another package's mono specialises them, with their elaborated bodies
+/// (`pipeWithElaboratedGenerics`).  The checks are in the body, so the carried copies keep no clauses of their own for
+/// `elaborateImportedGenerics` to assert a second time.
+pub func pipeAddElaboratedGenericFuncs(
+  checked: in SourceFile,
+  elaborated: in List[Item],
+  pkgName: in String,
+  pkgImports: in List[String],
+  dest: in List[FunctionDecl],
+): Unit {
+  val carried: List[FunctionDecl] = newList()
+  pipeAddGenericFuncs(pipeWithElaboratedGenerics(checked, elaborated).items, pkgName, pkgImports, true, false, carried)
+  for d in carried {
+    dest.add(d.copy(contracts = newList()))
+  }
+}
+
+/// `list` with the generic functions the package `pkgName` declared replaced by `replacements`, at the place the first
+/// of them held.  Mono merges the imported functions by name and the first wins, so the replacement keeps the order the
+/// raw copies had.
+pub func pipeReplacePackageGenerics(
+  list: in List[FunctionDecl], pkgName: in String, replacements: in List[FunctionDecl]
+): Unit {
+  val kept: List[FunctionDecl] = newList()
+  var placed = false
+  for d in list {
+    val isGeneric = match d.generics { case Some(_) -> true; case None -> false }
+    if isGeneric and originPkgOf(d.annotations) == pkgName {
+      if not placed {
+        placed = true
+        for r in replacements {
+          kept.add(r)
+        }
+      }
+    } else {
+      kept.add(d)
+    }
+  }
+  if not placed {
+    for r in replacements {
+      kept.add(r)
+    }
+  }
+  list.clear()
+  for k in kept {
+    list.add(k)
+  }
+}
+
+/// The contracts of another package's generic function, enforced in each of its specialisations
+/// (D928, #9484).  The contract elaborator runs on a package before mono, and a consumer specialises
+/// the generic from its source as parsed, so the specialised copy carried the `contracts` list but no
+/// check.  Each imported generic with clauses is elaborated before mono sees it, named for the package
+/// that declares it (`P.f`), so its checks are part of the body mono specialises (the clause's own
+/// calls included, `requires: isSome(o)`).  A target that instantiates generics itself (native)
+/// elaborates them with their package and is left alone.
+func elaborateImportedGenerics(
+  decls: in List[FunctionDecl], consumer: in SourceFile, opts: in MiddleEndOptions
+): List[FunctionDecl] {
+  val enabled = if ContractElaborator.isProofRequired(consumer.fileAnnotations) { true } else { opts.contractsEnabled }
+  if opts.nativeIntrinsics or not enabled {
+    return decls
+  }
+  val elaborated: List[FunctionDecl] = newList()
+  for d in decls {
+    val isGeneric = match d.generics { case Some(_) -> true; case None -> false }
+    val origin = originPkgOf(d.annotations)
+    if isGeneric and d.contracts.count > 0 and origin.length > 0 {
+      elaborated.add(ContractElaborator.elaborateFunctionOwned(d, origin + "." + d.name, enabled))
+    } else {
+      elaborated.add(d)
+    }
+  }
+  elaborated
 }
 
 // The monomorphised file as the backend receives it: negated integer
@@ -4692,7 +5951,7 @@ func recheckSpecRound(
   while ri < round.count {
     val sp = round[ri]
     val cd = checkDecls[ri]
-    val lo = bodySpanOffset(cd, true)
+    val lo = siteSpanStart(cd)
     val hi = bodySpanOffset(cd, false)
     var firstError = ""
     for d in res.diagnostics {
@@ -4945,6 +6204,66 @@ func lowerSpecArrays(
     imports = file.imports,
     items = items,
     span = file.span
+  )
+}
+
+// A bare case name an enum and a union of one package share (#9544) is the case of the type the
+// checker read it as, written `Type.Case`: the backends resolve a bare name by their own lookup,
+// which cannot see the expected type, and a qualified one is the same on every target.  The
+// node keeps its `NodeId`, so the case the checker recorded for it is still the node's.
+func qualifySharedCaseReads(file: in SourceFile, reads: in Map[Int, String]): SourceFile {
+  if reads.count == 0 {
+    return file
+  }
+  mapFileAndContracts(
+    file,
+    { e: Expr ->
+      match e.kind {
+        case EPath(p) -> match mapGet(reads, e.nodeId) {
+          case Some(typeName) -> if p.segments.count == 1 {
+            val recvSegs: List[String] = newList()
+            recvSegs.add(typeName)
+            val recv = Expr(kind = EPath(path = p.copy(segments = recvSegs)), span = e.span)
+            e.copy(kind = EMember(receiver = recv, memberName = p.segments[0]))
+          } else {
+            e
+          }
+          case None -> e
+        }
+        case _ -> e
+      }
+    },
+    { s: Statement -> s }
+  )
+}
+
+// A method call written with explicit type arguments (`m.map[Int](5)`) is the
+// member call `m.map(5)` once the type checker has resolved its method and
+// recorded the arguments under the call's node (`genericArgsByNode`, D903): the
+// backends lower a member callee, not an index of one.  The call's node is kept.
+func stripMethodTypeApps(file: in SourceFile, sites: in Map[String, Bool]): SourceFile {
+  if sites.count == 0 {
+    return file
+  }
+  mapFileAndContracts(
+    file,
+    { e: Expr ->
+      match e.kind {
+        case ECall(fn, args) -> match fn.kind {
+          case EIndex(inner, _) -> match inner.kind {
+            case EMember(_, _) -> if sites.containsKey(recordCopySiteKey(fn.span)) {
+              e.copy(kind = ECall(fn = inner, args = args))
+            } else {
+              e
+            }
+            case _ -> e
+          }
+          case _ -> e
+        }
+        case _ -> e
+      }
+    },
+    { s: Statement -> s }
   )
 }
 
@@ -6011,6 +7330,21 @@ func intListContainsPipe(xs: in List[Int], v: in Int): Bool {
     }
   }
   false
+}
+
+// Where the nodes a specialisation's check records sites for start: the function's own start, not its body's.  The
+// elaborator copies each contract clause's expressions into the body as the assertions that run, and those nodes keep
+// the clause's spans, which lie between the signature and the body.  A clause's lowering sites (a buffer's
+// `result.length`) were left out of the body range, so the assertion kept the unlowered `.length` (#9571).
+func siteSpanStart(fd: in FunctionDecl): Int {
+  val bodyStart = bodySpanOffset(fd, true)
+  // An offset of 0 means the declaration carries no span (a synthesised one), so its body's start is all there is.
+  val fnStart = fd.span.startPos.offset
+  if fnStart > 0 and fnStart < bodyStart {
+    fnStart
+  } else {
+    bodyStart
+  }
 }
 
 // Where a function's body starts (`start`) or ends in its source; 0 for none.
@@ -7811,4 +9145,91 @@ pub func pipeVerifyTir(pass: in String, pkg: in Tir.TPackage, deps: in List[Tir.
     res.add(TirVerify.renderVerifyDiag(pass, d))
   }
   res
+}
+
+/// What a target says about the package whose TIR `pipeBundledPackageTir` builds: the checker's intrinsics and string-method
+/// surface as the target's own packages are checked, whether list literals are bound to their declared type, the host
+/// metadata for `import extern` iteration, and the carried defaults of packages already built.
+pub record BundledTirOptions {
+  nativeIntrinsics: Bool
+  stringSurface: StringMethodSurface
+  bindListLiteralTypes: Bool
+  externIterResolver: List[ExternIterResolver]
+  depDefaults: TirBuild.DepDefaults
+  /// Print why a package is left out (`LYRIC_*_VIA_TIR_TRACE`); `traceLabel` names the target in the line.
+  trace: Bool
+  traceLabel: String
+}
+
+/// The TIR of a package of the bundle that is not a user package of the build (the standard library, a restored
+/// dependency's source), docs/70 phase 3c: the package is checked against `visible` with numbered nodes, its structural
+/// renderers and covariant helpers are written (`pipeTirSource`), and it is built, so its generic functions are declarations
+/// `Tir.Mono` can instantiate in a caller and its other functions can be lowered from TIR by a target that bundles them.
+/// None when the package does not check; a function that does not build is in the result's `failed`.
+pub func pipeBundledPackageTir(
+  pkg: in String,
+  f: in SourceFile,
+  visible: in List[ImportedPackage],
+  interner: in DefPathInterner,
+  opts: in BundledTirOptions,
+): Option[TirBuild.PackageBuild] {
+  val file0 = Resolve.renumberNodeIds(f).file
+  val noIterElems: Map[String, ExternIterInfo] = newMap()
+  val tcRes = checkWithImportedPackagesForTargetIterShared(
+    file0,
+    visible,
+    opts.nativeIntrinsics,
+    opts.stringSurface,
+    noIterElems,
+    opts.externIterResolver,
+    interner
+  )
+  for d in tcRes.diagnostics {
+    if d.severity == DiagError {
+      if opts.trace {
+        Console.error(
+          opts.traceLabel + ": bundled package " + pkg + " does not check, so none of its functions can be lowered"
+        )
+      }
+      return None
+    }
+  }
+  val recheck = { f1: SourceFile ->
+    checkWithImportedPackagesForTargetIterShared(
+      f1,
+      visible,
+      opts.nativeIntrinsics,
+      opts.stringSurface,
+      noIterElems,
+      opts.externIterResolver,
+      interner
+    )
+  }
+  val tirSrc = pipeTirSource(file0, tcRes, opts.bindListLiteralTypes, recheck)
+  val pb0 = TirBuild.buildPackage(
+    TirBuild.newTyConvCtxWith(tirSrc.check.symbols, opts.depDefaults),
+    tirSrc.check.symbols,
+    tirSrc.file,
+    pkg
+  )
+  val pb = pb0.copy(
+    host = Some(
+      value = TirBuild.ShowHost(
+        file = tirSrc.file,
+        symbols = tirSrc.check.symbols,
+        recheck = recheck,
+        rebuild = { c2: CheckResult, f2: SourceFile ->
+          TirBuild.buildPackage(TirBuild.newTyConvCtxWith(c2.symbols, opts.depDefaults), c2.symbols, f2, pkg)
+        }
+      )
+    )
+  )
+  if opts.trace {
+    for failed in pb.failed {
+      if failed.messages.count > 0 {
+        Console.error(opts.traceLabel + ": bundled " + pkg + " cannot build " + failed.name + ": " + failed.messages[0])
+      }
+    }
+  }
+  Some(value = pb)
 }

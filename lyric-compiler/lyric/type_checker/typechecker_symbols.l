@@ -621,6 +621,10 @@ pub record SymbolTable {
   /// of that type fits the parameters of the enums that own the case and no
   /// others (#8872).
   sharedCaseOwners: List[List[SymbolId]]
+  /// The type a bare case name an enum and a union of one package share was read as,
+  /// keyed by the node's `NodeId` (#9544): the pipeline writes the read as `Type.Case`, which
+  /// every backend resolves, where a bare name each would resolve by its own lookup.
+  qualifiedCaseReads: Map[Int, String]
   /// The function type the checker gave a built-in member call's callee (`s.substring`),
   /// keyed by the call's `NodeId`: its parameters are what the call's arguments meet.
   builtinFnTyByNode: Map[Int, Type]
@@ -996,6 +1000,14 @@ pub record SymbolTable {
   /// kept apart from `arrayCopySites` because an expression the checker
   /// infers again (a scratch inference of a receiver) is recorded again.
   arrayCopyExempt: Map[String, Bool]
+  /// The `var` declarations of array type with no initializer in a value-generic body whose length is the unresolved `N`, by span: the
+  /// AST path records their zero value again when it checks the specialisation that binds `N`, and the typed IR, which builds the
+  /// generic body itself, reads them to give the declaration an `XZeroValue` (D1235).
+  arrayZeroGenericSites: Map[String, Bool]
+  /// The place reads of array type in a value-generic body whose length is the unresolved `N`, by span: copy sites the AST
+  /// path records again when it checks the specialisation that binds `N`, which the typed IR builds from the generic body
+  /// itself and so needs at the generic span.  Removed like `arrayCopySites` when no consumer stores the read.
+  arrayCopyGenericSites: Map[String, Bool]
   /// The resolved length of each `array[N, T]` type expression of the file
   /// whose `N` is a constant or an expression rather than a literal, keyed by
   /// `recordCopySiteKey` of the type expression; the pipeline rewrites each to
@@ -1285,6 +1297,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     calleeByNode = newMap(),
     builtinByNode = newMap(),
     sharedCaseOwners = newList(),
+    qualifiedCaseReads = newMap(),
     builtinFnTyByNode = newMap(),
     indirectByNode = newMap(),
     callSigByNode = newMap(),
@@ -1367,6 +1380,8 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     arrayForSites = newMap(),
     arrayCopySites = newMap(),
     arrayCopyExempt = newMap(),
+    arrayZeroGenericSites = newMap(),
+    arrayCopyGenericSites = newMap(),
     arrayTypeLens = newMap(),
     arrayLenPkg = newList(),
     markCharOperands = newList(),
@@ -2108,6 +2123,26 @@ pub func symTableQualifiedType(tbl: in SymbolTable, segs: in List[String]): Opti
   None
 }
 
+// Whether the resolver binds the qualified name `segs` to a declaration, through an alias or a package that
+// re-exports the declaring one (`pub use`): a facade package with no declarations of its own still provides
+// what it re-exports (#9141).
+pub func symTableQualifiedNameResolves(tbl: in SymbolTable, segs: in List[String]): Bool {
+  val order = match resolverFileOrder(tbl) { case Some(o) -> o; case None -> return false }
+  val ctx = tbl.resolveCtx[0]
+  for fid in order {
+    for nu in [UseValue, UseType] {
+      val pr = resolvePath(ctx.tbl, scopeOfFile(ctx, fid), segs, nu)
+      if pr.consumed == segs.count {
+        match pr.res {
+          case RSymbol(_) -> return true
+          case _ -> ()
+        }
+      }
+    }
+  }
+  false
+}
+
 // The union case the qualified name `segs` (`L.Circle`) denotes, as the resolver answers it: through an
 // alias, and through a package that re-exports the declaring one (`pub use`).  None when it names no case.
 pub func symTableQualifiedCase(tbl: in SymbolTable, segs: in List[String]): Option[Symbol] {
@@ -2126,6 +2161,37 @@ pub func symTableQualifiedCase(tbl: in SymbolTable, segs: in List[String]): Opti
           case None -> ()
         }
         case _ -> ()
+      }
+    }
+  }
+  // `Facade.Union.Case`: the resolver consumes the package and the union, and the case is the union's own (#10229).
+  if segs.count >= 3 {
+    val unionSegs: List[String] = newList()
+    var k = 0
+    while k < segs.count - 1 {
+      unionSegs.add(segs[k])
+      k = k + 1
+    }
+    for fid in order {
+      val pr = resolvePath(ctx.tbl, scopeOfFile(ctx, fid), unionSegs, UseValue)
+      if pr.consumed == unionSegs.count {
+        match pr.res {
+          case RSymbol(id) -> match symbolOfDefIdNamed(tbl, id, unionSegs[unionSegs.count - 1]) {
+            case Some(usym) -> match usym.kind {
+              case DKUnion(uid, _) -> {
+                for cand in symTableTryFindAllNamed(tbl, name) {
+                  match cand.kind {
+                    case DKUnionCase(parentId, _) -> if parentId.id == uid.id { return Some(value = cand) }
+                    case _ -> ()
+                  }
+                }
+              }
+              case _ -> ()
+            }
+            case None -> ()
+          }
+          case _ -> ()
+        }
       }
     }
   }
@@ -2376,6 +2442,22 @@ pub func symTableFuncSymOf(tbl: in SymbolTable, fn: in FunctionDecl): Option[Sym
     }
   }
   None
+}
+
+/// `symTableFuncSymOf` for a function of the package `pkg`: when the table holds the items of other packages as well
+/// (a package built after its dependencies sees them), a function of another package with the same name and the same
+/// position in its file (two packages written alike) is not the function (D1036).  A `pkg` that declares no such
+/// function leaves the answer to `symTableFuncSymOf`.
+pub func symTableFuncSymOfIn(tbl: in SymbolTable, pkg: in String, fn: in FunctionDecl): Option[SymbolId] {
+  for s in symTableTryFindAllNamed(tbl, fn.name) {
+    match s.kind {
+      case DKFunc(decl) -> if s.originPackage == pkg and spanKey(decl.span) == spanKey(fn.span) {
+        return Some(value = internDefPath(tbl.interner, funcDefPath(s.originPackage, s.name, decl.params)))
+      }
+      case _ -> ()
+    }
+  }
+  symTableFuncSymOf(tbl, fn)
 }
 
 // The symbol named `name` when no scope judges the lookup (a synthesised

@@ -63,8 +63,17 @@ ref record Backoff {
   var lastError: String
 }
 
+// One queued caller. `sem` is its own wake-up: the caller ahead of it posts it
+// on leaving, and `closeChannel` posts every one.
+ref record Waiter {
+  ticket: Int
+  sem: Semaphore
+}
+
 ref record ChannelState {
   guard: Mutex
+  wake: Semaphore
+  closeSignal: Semaphore
   secure: Bool
   host: String
   port: Int
@@ -72,7 +81,7 @@ ref record ChannelState {
   opts: ChannelOptions
   conns: List[PooledConn]
   retired: List[H2ClientConnection]
-  waiters: List[Int]
+  waiters: List[Waiter]
   backoff: Backoff
   var closed: Bool
   var nextTicket: Int
@@ -214,6 +223,8 @@ pub func openChannel(address: in String, options: in ChannelOptions): Result[Grp
   val t: Target = match parseTarget(address) { case Ok(t) -> t; case Err(m) -> return Err(error = m) }
   val pool = ChannelState(
     guard = newMutex(),
+    wake = newSem(0),
+    closeSignal = newSem(0),
     secure = t.secure,
     host = t.host,
     port = t.port,
@@ -231,6 +242,7 @@ pub func openChannel(address: in String, options: in ChannelOptions): Result[Grp
   val id = registry.nextId
   registry.channels.add(id, pool)
   unlock(registry.guard)
+  ensureThreadCapacity(1)
   if pool.opts.idleTimeoutMs > 0 {
     startTask({ -> janitor(pool) })
   }
@@ -246,7 +258,8 @@ func lookupPool(channel: in GrpcChannel): Option[ChannelState] {
 
 // A pattern-bound `Option[ChannelState]` value loses its record type on the JVM
 // backend, so a field store through it fails at run time (a compiler bug, see
-// D802); the store happens on a parameter of the declared type instead.
+// D802 and #9399, since fixed); the store happens on a parameter of the
+// declared type instead. With the compiler fix this helper can be inlined.
 func detachConnections(pool: in ChannelState): List[H2ClientConnection] {
   val victims: List[H2ClientConnection] = newList()
   lock(pool.guard)
@@ -259,6 +272,11 @@ func detachConnections(pool: in ChannelState): List[H2ClientConnection] {
   }
   pool.conns.clear()
   pool.retired.clear()
+  semPost(pool.wake)
+  semPost(pool.closeSignal)
+  for w in pool.waiters {
+    semPost(w.sem)
+  }
   unlock(pool.guard)
   victims
 }
@@ -296,7 +314,7 @@ func janitor(pool: in ChannelState): Unit {
   val idleNanos = pool.opts.idleTimeoutMs.toLong() * 1000000i64
   var running = true
   while running {
-    sleepMillis(tick)
+    val closing = semWaitFor(pool.closeSignal, tick)
     val victims: List[H2ClientConnection] = newList()
     lock(pool.guard)
     if pool.closed {
@@ -341,6 +359,9 @@ func janitor(pool: in ChannelState): Unit {
     for c in victims {
       h2Close(c)
     }
+    if closing {
+      running = false
+    }
   }
 }
 
@@ -351,7 +372,6 @@ func clientOptions(o: in ChannelOptions): H2ClientOptions {
     connectTimeoutMs = o.connectTimeoutMs,
     handshakeTimeoutMs = if o.connectTimeoutMs > 0 { o.connectTimeoutMs } else { base.handshakeTimeoutMs },
     writeTimeoutMs = base.writeTimeoutMs,
-    pollIntervalMs = base.pollIntervalMs,
     keepAliveIntervalMs = o.keepAliveIntervalMs,
     keepAliveTimeoutMs = o.keepAliveTimeoutMs,
     keepAliveWithoutCalls = o.keepAliveWithoutCalls,
@@ -514,6 +534,7 @@ func headTurn(pool: in ChannelState, base: in List[HeaderField], deadlineNanos: 
       }
       pool.backoff.failures = 0
       pool.backoff.lastError = ""
+      h2ClientNotifyOnCapacity(c, pool.wake)
       pool.conns.add(PooledConn(conn = c, idleSinceNanos = 0i64))
       HeadRetry
     }
@@ -535,27 +556,77 @@ union Acquired {
   case AcquiredFail(status: GrpcStatus)
 }
 
+// Longest single wait: a day. A wait without a deadline or a backoff to honour
+// is ended by a post, never by this; the cap only keeps the timeout an `Int` of
+// milliseconds, and a waiter that reaches it re-checks once and waits again.
+val longWaitMs: Int = 86400000
+
+func millisUntil(deadlineNanos: in Long): Int {
+  val left = deadlineNanos - nowNanos()
+  if left <= 0i64 {
+    0
+  } else {
+    ((left + 999999i64) / 1000000i64).toInt()
+  }
+}
+
+func drainWake(wake: in Semaphore): Unit {
+  var more = true
+  while more {
+    more = semTryWait(wake)
+  }
+}
+
+// How long the queue head sleeps when every connection is full: until the call
+// deadline, or until a failed dial may be repeated, whichever is first. A post
+// on `pool.wake` (a call ended, SETTINGS arrived, a connection began draining
+// or closed, the channel closed) ends it sooner.
+func headWaitMs(pool: in ChannelState, deadlineNanos: in Long): Int {
+  var ms = longWaitMs
+  if deadlineNanos > 0i64 {
+    ms = millisUntil(deadlineNanos)
+  }
+  if pool.backoff.failures > 0 and pool.backoff.retryAtNanos > nowNanos() {
+    val b = millisUntil(pool.backoff.retryAtNanos)
+    if b < ms {
+      ms = b
+    }
+  }
+  if ms < 1 {
+    1
+  } else {
+    ms
+  }
+}
+
 func acquireCall(pool: in ChannelState, base: in List[HeaderField], deadlineNanos: in Long): Acquired {
+  val mine = newSem(0)
   lock(pool.guard)
   val ticket = pool.nextTicket
   pool.nextTicket = pool.nextTicket + 1
-  pool.waiters.add(ticket)
+  pool.waiters.add(Waiter(ticket = ticket, sem = mine))
   unlock(pool.guard)
   var result: Acquired = AcquiredFail(status = status(GrpcStatusCode.Internal, "no connection attempt was made"))
   var decided = false
   while not decided {
-    var pause = 2
+    // 0: try again at once; 1: the head waits for room; 2: wait for the turn.
+    var wait = 2
+    var waitMs = longWaitMs
     if deadlineNanos > 0i64 and nowNanos() >= deadlineNanos {
       result = AcquiredFail(
         status = status(GrpcStatusCode.DeadlineExceeded, "deadline exceeded while waiting for a connection")
       )
       decided = true
     } else {
+      if deadlineNanos > 0i64 {
+        waitMs = millisUntil(deadlineNanos)
+      }
       lock(pool.guard)
       if pool.closed {
         result = AcquiredFail(status = closedStatus())
         decided = true
-      } else if pool.waiters[0] == ticket {
+      } else if pool.waiters[0].ticket == ticket {
+        drainWake(pool.wake)
         match headTurn(pool, base, deadlineNanos) {
           case HeadCall(call) -> {
             result = AcquiredCall(call = call)
@@ -566,23 +637,40 @@ func acquireCall(pool: in ChannelState, base: in List[HeaderField], deadlineNano
             decided = true
           }
           case HeadRetry -> {
-            pause = 1
+            wait = 0
           }
-          case HeadWait -> ()
+          case HeadWait -> {
+            wait = 1
+            waitMs = headWaitMs(pool, deadlineNanos)
+          }
         }
       }
       unlock(pool.guard)
     }
-    if not decided {
-      sleepMillis(pause)
+    if not decided and wait == 1 {
+      val _ = semWaitFor(pool.wake, waitMs)
+    } else if not decided and wait == 2 {
+      val _ = semWaitFor(mine, waitMs)
     }
   }
+  // Tickets are unique, so the last (only) match is this call's own entry.
   lock(pool.guard)
-  val at = pool.waiters.indexOf(ticket)
+  var at = -1
+  var k = 0
+  while k < pool.waiters.count {
+    if pool.waiters[k].ticket == ticket {
+      at = k
+    }
+    k = k + 1
+  }
   if at >= 0 {
     pool.waiters.removeAt(at)
   }
+  if pool.waiters.count > 0 {
+    semPost(pool.waiters[0].sem)
+  }
   unlock(pool.guard)
+  releaseSem(mine)
   result
 }
 
@@ -598,7 +686,9 @@ func finishRpc(rpc: in Rpc, st: in GrpcStatus): Unit {
 
 // A server that enforces the deadline it was told (grpc-timeout) resets the
 // stream with CANCEL a hair before or after the client's own poll notices it, so
-// a CANCEL at or past the deadline is the deadline, not a cancellation.
+// a CANCEL at or past the deadline is the deadline, not a cancellation. Only a
+// call that has a deadline, and so sent grpc-timeout, is relabelled, and only
+// within 100 ms of it (documented on `callUnary`, #9404).
 func failRpc(rpc: in Rpc, f: in H2CallFailure): Unit {
   val rs = rpc.rs
   rs.done = true

@@ -1,0 +1,3 @@
+# JVM: interfaces and enums of other packages lower from TIR (D993)
+
+A parameter, result or local of an interface or enum declared in another package of the bundle (`Std.Http.HttpClient`, `Std.Http.HttpMethod`) no longer sends the function to the AST path under `--via-tir`. The code generator seeds the bundle with package-qualified `~ifaceK~` and `~enumK~` keys, and the TIR lookups add them to the unit's own interfaces and enums. `scripts/ci/jvm-via-tir/kinds.l` (3 of 3 lowered, both paths identical) covers it. Records and unions of other packages that are not opaque, and generic interfaces, are separate lookups still to do.

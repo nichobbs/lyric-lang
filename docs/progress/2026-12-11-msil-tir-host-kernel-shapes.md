@@ -1,0 +1,3 @@
+# MSIL on TIR: host-kernel shapes of the standard library (docs/70 phase 4c part 18, D1353, D1354)
+
+A slice of `System.Object` is a genuine `object[]` at a host call and `externAsObject` lowers from TIR (D1353): `Std.PluginTrustedHost.trustedHostNewServer` leaves the AST path. A lambda for a typed host delegate is built as that delegate and a host `ValueTask<T>` has a type (D1354): `newUnixSocketHandler` and `applyTlsOptions` of `Std.HttpHost` leave it. Pinned by `scripts/ci/msil-via-tir/host_object_slice.l`, `externdelegates.l` and `host_delegate_valuetask.l`. Remaining from #9923's host-kernel list: the C callback userdata conversion (`bindInstantiate`) and the `Std.Tls` `internal` accessors in a per-package build of a sibling kernel.

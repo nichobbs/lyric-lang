@@ -65,6 +65,14 @@ extern type JThrowable = "java.lang.Throwable"
 
 extern type JCollections = "java.util.Collections"
 
+extern type JNettyChannelBuilder = "io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder"
+
+extern type JGrpcSslContexts = "io.grpc.netty.shaded.io.grpc.netty.GrpcSslContexts"
+
+extern type JSslContextBuilder = "io.grpc.netty.shaded.io.netty.handler.ssl.SslContextBuilder"
+
+extern type JSslContext = "io.grpc.netty.shaded.io.netty.handler.ssl.SslContext"
+
 // ─── Pass-through marshaller ─────────────────────────────────────────────────
 // `MethodDescriptor.Marshaller<InputStream>`: the message type is the
 // serialized stream itself, so the marshaller moves no bytes. The library
@@ -184,6 +192,51 @@ pub func netOpenChannel(address: in String): Result[Int, String] {
         if not parsed.secure {
           val _ = builder.usePlaintext()
         }
+        val ch = builder.build()
+        val id = nextHandleId()
+        cdPut(channelRegistry, id.toString(), ch)
+        Std.Core.Ok(id)
+      } catch Bug as b {
+        Err(b.message)
+      }
+    }
+  }
+}
+
+@externStatic
+@externTarget("io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder.forTarget")
+func nettyChannelBuilderForTarget(target: in String): JNettyChannelBuilder = ()
+
+func pemStream(pem: in String): JInputStream {
+  JByteArrayInputStream.new(encodeUtf8(pem))
+}
+
+/// A client `SslContext`: `caPem` pins the trusted CA (empty: the JDK default
+/// trust store), `certPem` and `keyPem` are a client identity (both empty: none).
+func clientSslContext(caPem: in String, certPem: in String, keyPem: in String): JSslContext {
+  val b: JSslContextBuilder = JGrpcSslContexts.forClient()
+  if caPem.length > 0 {
+    val _ = b.trustManager(pemStream(caPem))
+  }
+  if certPem.length > 0 {
+    val _ = b.keyManager(pemStream(certPem), pemStream(keyPem))
+  }
+  b.build()
+}
+
+/// Open a TLS channel to an `https://host:port` address, grpc-java's counterpart
+/// of `Grpc.openChannelWith` with `TlsTrustExclusive(caPem)` and an optional
+/// client identity (the ALPN `h2` negotiation and the hostname check are
+/// grpc-netty's own). Lazy like `netOpenChannel`.
+pub func netOpenChannelTls(
+  address: in String, caPem: in String, clientCertPem: in String, clientKeyPem: in String
+): Result[Int, String] {
+  match Types.parseAddress(address) {
+    case Err(msg) -> Err(msg)
+    case Ok(parsed) -> {
+      try {
+        val builder = nettyChannelBuilderForTarget(parsed.authority)
+        val _ = builder.sslContext(clientSslContext(caPem, clientCertPem, clientKeyPem))
         val ch = builder.build()
         val id = nextHandleId()
         cdPut(channelRegistry, id.toString(), ch)

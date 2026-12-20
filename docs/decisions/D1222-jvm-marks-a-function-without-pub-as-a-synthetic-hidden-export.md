@@ -1,0 +1,9 @@
+# D1222 - The JVM backend marks a top-level function without `pub` as an `ACC_SYNTHETIC` hidden export
+
+**Status:** shipped
+
+docs/70 section 9.4 gives the JVM a hidden export: a private helper that a carried generic body reaches is callable from the consumer's specialisation (D1176, D1213: the instance lives in the consumer and calls the declaring package's helper by its `DefPath`-keyed callee) and is `ACC_SYNTHETIC`, so Java source cannot bind to it (`javac` refuses a synthetic member). The JVM backend already emitted every top-level function, `pub` or not, as `public static` on the package class under its normal name and descriptor, so the callability needed nothing; what was missing was the flag. `Jvm.Codegen.markHiddenExport` adds `ACC_SYNTHETIC` (0x1000) to the one `LFunc` of a top-level function without `pub`, after the TIR-or-AST choice, so the two lowerings flag a function identically. Not flagged: `main` (the entry point), a function whose name starts with `__` (the synthesised helpers and test functions), and an annotated function (one a runtime or host may look up by name); reflection (`getMethod`, `getDeclaredMethods`) still finds a synthetic member, and a flag test of the static bit (`flags / 8 % 2`) is unaffected. A record's or impl's methods are unchanged.
+
+Two files of one package cannot declare the same private name (declarations are package-scoped; only imports are per file, so the checker reports `T0001`), so the normal linkage name is unique per package and needs no `DefPath` derivation; if private functions ever become file-private, every JVM call site would change with the name.
+
+Pinned by `scripts/ci/jvm-via-tir/hidden.l` in `jvm-via-tir-e2e.sh` (3 of 3 functions lowered from TIR, and `javap -v` of both builds shows the private helper `ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC`, the `pub` function and `main` without the flag).

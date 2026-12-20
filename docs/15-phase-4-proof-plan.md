@@ -733,11 +733,16 @@ Calls the verifier cannot follow fail closed or are over-approximated
   file's directory up is read, and the files of every entry of any of them
   that contains the file are united; with none, every `.l` file under the
   file's directory, recursively (an over-approximation; a subdirectory with
-  its own `lyric.toml` is another project). A manifest that lists files
-  outside its own tree cannot be found from such a file: prove that
-  package with `--manifest` (D174). Paths are matched case-insensitively,
-  which only adds files; symbolic links are not resolved (Std has no
-  canonical-path call). The scope is unknown — both names counted as
+  its own `lyric.toml` is another project). A manifest outside the file's
+  own tree is found only through a workspace root above the file: when a
+  member of that workspace lists the file from outside the member's tree,
+  the scope is unknown (the single-file proof fails closed, D1502) and the
+  proof warns, naming the manifest and the package entry. Without such a
+  workspace, a manifest that lists files outside its own tree cannot be
+  found from the file: prove that package with `--manifest` (D174). Paths are matched case-insensitively,
+  which only adds files; symbolic links are resolved (`Std.File.realPath`) and
+  names compared in Unicode NFC, and the manifests above the file's real
+  location are read too (D1503). The scope is unknown — both names counted as
   declared — when any of those files cannot be read or parsed, a
   containing entry cannot be fully listed, an ancestor manifest is broken,
   any of them carries a custom `@generate(X.Y)` (whose output the build
@@ -1530,3 +1535,7 @@ frozen as of M4.3.  Future minor compiler releases may add new
 fields or new outcome / kind / code values, but never remove or
 rename existing ones.  Tooling that consumes this schema should
 ignore unknown keys.
+
+## Recording proofs in package interfaces (docs/70 §10.3, D1187-D1189)
+
+`lyric build --prove` (or `[build] prove = true`) runs this verifier over each of a project's own packages before it builds them and records, per function, whether it is Proven in the package interface (format 11). The VC generator and the solver bridge are unchanged: a function is Proven when every goal and vacuity check labelled with its name is discharged (`Lyric.Verifier.dischargedFunctions`), no error is reported inside its span, and the callee rule of `Lyric.VerifierIface.resolveProven` holds (each same-package callee that assumes a postcondition is itself Proven or `@axiom`; each imported one is Proven at this verifier's version or `@axiom`). The goal hash is the SHA-256 of `verifierVersion`, the function's goals' labels and implications as `prettyTerm` renders them, those of the same-package functions it reaches and the Proven hashes of imported callees. `verifierVersion` (`lyric-verifier/1`) is bumped whenever the VC translation or a decision procedure changes, which makes older recorded proofs untrusted (D1188).

@@ -259,6 +259,8 @@ func putConv(w: in IfaceWriter, it: in DefPathInterner, k: in ConvKind) {
     case CvNeverFn -> putU(w, 16)
     case CvUserdataSlot -> putU(w, 17)
     case CvReinterpret -> putU(w, 18)
+    case CvErase -> putU(w, 19)
+    case CvUnerase -> putU(w, 20)
   }
 }
 
@@ -293,11 +295,107 @@ func readConv(r: in IfaceReader, it: in DefPathInterner): ConvKind {
     case 16 -> CvNeverFn
     case 17 -> CvUserdataSlot
     case 18 -> CvReinterpret
+    case 19 -> CvErase
+    case 20 -> CvUnerase
     case _ -> {
       readFail(r, "unknown conversion tag " + toString(tag))
       CvRangeCheck
     }
   }
+}
+
+// ── Quantifiers, short-circuit operators and index kinds ─────────────────────
+func shortCode(op: in ShortOp): Int {
+  match op {
+    case ShAnd -> 0
+    case ShOr -> 1
+    case ShImplies -> 2
+    case ShCoalesce -> 3
+  }
+}
+
+func shortOfCode(c: in Int): Option[ShortOp] {
+  match c {
+    case 0 -> Some(value = ShAnd)
+    case 1 -> Some(value = ShOr)
+    case 2 -> Some(value = ShImplies)
+    case 3 -> Some(value = ShCoalesce)
+    case _ -> None
+  }
+}
+
+func indexKindCode(k: in IndexKind): Int {
+  match k {
+    case IkArray -> 0
+    case IkSlice -> 1
+    case IkString -> 2
+    case IkList -> 3
+    case IkMap -> 4
+    case _ -> {
+      -1
+    }
+  }
+}
+
+func indexKindOfCode(c: in Int): Option[IndexKind] {
+  match c {
+    case 0 -> Some(value = IkArray)
+    case 1 -> Some(value = IkSlice)
+    case 2 -> Some(value = IkString)
+    case 3 -> Some(value = IkList)
+    case 4 -> Some(value = IkMap)
+    case _ -> None
+  }
+}
+
+/// A quantifier as read: binders (with the slot each took as its id), the optional `where` and the body.
+record ReadQuantifier {
+  binders: List[LocalDecl]
+  whereExpr: Option[TExpr]
+  body: TExpr
+}
+
+func putQuantifier(
+  w: in IfaceWriter,
+  it: in DefPathInterner,
+  binders: in List[LocalDecl],
+  wh: in Option[TExpr],
+  body: in TExpr,
+) {
+  putU(w, binders.count)
+  for b in binders {
+    val slot = w.nextSlot
+    w.nextSlot = slot + 1
+    w.locals.add(b.id.id, slot)
+    putStr(w, b.name)
+    putTy(w, it, b.ty)
+  }
+  match wh {
+    case Some(x) -> {
+      putBool(w, true)
+      putExpr(w, it, x)
+    }
+    case None -> putBool(w, false)
+  }
+  putExpr(w, it, body)
+}
+
+func readQuantifier(r: in IfaceReader, it: in DefPathInterner): ReadQuantifier {
+  val n = readCount(r)
+  val binders: List[LocalDecl] = newList()
+  var k = 0
+  while k < n and not r.failed {
+    val name = readStr(r)
+    val ty = readTy(r, it)
+    // The slot of a binder is its order among the clause's binders, counted from the parameters: the
+    // reader numbers them as the writer did (`r.nextSlot`).
+    binders.add(LocalDecl(id = LocalId(id = r.nextSlot), name = name, ty = ty, mutable = false))
+    r.nextSlot = r.nextSlot + 1
+    k = k + 1
+  }
+  val wh = if readBool(r) then Some(value = readExpr(r, it)) else None
+  val body = readExpr(r, it)
+  ReadQuantifier(binders = binders, whereExpr = wh, body = body)
 }
 
 // ── Expressions ──────────────────────────────────────────────────────────────
@@ -321,7 +419,9 @@ pub func putExpr(w: in IfaceWriter, it: in DefPathInterner, e: in TExpr) {
       putSym(w, it, s)
       putTyList(w, it, targs)
     }
-    case XCall(callee, args) -> {
+    case XCall(callee, args) -> if not callIsSimple(callee, args) {
+      putExprMore(w, it, e)
+    } else {
       putU(w, 2)
       match callee {
         case Direct(s, targs) -> {
@@ -378,11 +478,63 @@ pub func putExpr(w: in IfaceWriter, it: in DefPathInterner, e: in TExpr) {
       putU(w, 6)
       putExprs(w, it, elems)
     }
-    case _ -> {
-      writeFail(w, "a default is an expression of a kind the interface cannot record")
-      putU(w, 0)
-      putLit(w, TLUnit)
+    case XLocal(l) -> {
+      putU(w, 7)
+      match mapGet(w.locals, l.id) {
+        case Some(slot) -> putU(w, slot)
+        case None -> {
+          writeFail(w, "a contract clause reads a local that is neither a parameter nor a quantifier variable")
+          putU(w, 0)
+        }
+      }
     }
+    case XResult -> putU(w, 8)
+    case XOld(inner) -> {
+      putU(w, 9)
+      putExpr(w, it, inner)
+    }
+    case XField(recv, f) -> {
+      putU(w, 10)
+      putExpr(w, it, recv)
+      putSym(w, it, f.owner)
+      putStr(w, f.name)
+      putU(w, f.index)
+    }
+    case XIf(c, t, e) -> {
+      putU(w, 11)
+      putExpr(w, it, c)
+      putExpr(w, it, t)
+      match e {
+        case Some(x) -> {
+          putBool(w, true)
+          putExpr(w, it, x)
+        }
+        case None -> putBool(w, false)
+      }
+    }
+    case XForall(binders, wh, body) -> {
+      putU(w, 12)
+      putQuantifier(w, it, binders, wh, body)
+    }
+    case XExists(binders, wh, body) -> {
+      putU(w, 13)
+      putQuantifier(w, it, binders, wh, body)
+    }
+    case XShort(op, lhs, rhs) -> {
+      putU(w, 14)
+      putU(w, shortCode(op))
+      putExpr(w, it, lhs)
+      putExpr(w, it, rhs)
+    }
+    case XIndex(recv, idx, how) -> if indexKindCode(how) < 0 {
+      putExprMore(w, it, e)
+    } else {
+      putU(w, 15)
+      putU(w, indexKindCode(how))
+      putExpr(w, it, recv)
+      putExpr(w, it, idx)
+    }
+    case _ -> putExprMore(w, it, e)
   }
 }
 
@@ -472,10 +624,55 @@ func readExprBody(r: in IfaceReader, it: in DefPathInterner): TExpr {
     }
     case 5 -> mkNode(ty, XListLit(elems = readExprs(r, it)))
     case 6 -> mkNode(ty, XTuple(elems = readExprs(r, it)))
-    case _ -> {
-      readFail(r, "unknown expression tag " + toString(tag))
-      unitExpr()
+    case 7 -> mkNode(ty, XLocal(local = LocalId(id = readU(r))))
+    case 8 -> mkNode(ty, XResult)
+    case 9 -> mkNode(ty, XOld(inner = readExpr(r, it)))
+    case 10 -> {
+      val recv = readExpr(r, it)
+      val owner = readSym(r, it)
+      val name = readStr(r)
+      val index = readU(r)
+      mkNode(ty, XField(recv = recv, field = FieldRef(owner = owner, name = name, index = index)))
     }
+    case 11 -> {
+      val c = readExpr(r, it)
+      val t = readExpr(r, it)
+      val e = if readBool(r) then Some(value = readExpr(r, it)) else None
+      mkNode(ty, XIf(cond = c, thenBranch = t, elseBranch = e))
+    }
+    case 12 -> {
+      val q = readQuantifier(r, it)
+      mkNode(ty, XForall(binders = q.binders, whereExpr = q.whereExpr, body = q.body))
+    }
+    case 13 -> {
+      val q = readQuantifier(r, it)
+      mkNode(ty, XExists(binders = q.binders, whereExpr = q.whereExpr, body = q.body))
+    }
+    case 14 -> {
+      val oc = readU(r)
+      val lhs = readExpr(r, it)
+      val rhs = readExpr(r, it)
+      match shortOfCode(oc) {
+        case Some(op) -> mkNode(ty, XShort(op = op, lhs = lhs, rhs = rhs))
+        case None -> {
+          readFail(r, "unknown short-circuit operator " + toString(oc))
+          unitExpr()
+        }
+      }
+    }
+    case 15 -> {
+      val kc = readU(r)
+      val recv = readExpr(r, it)
+      val idx = readExpr(r, it)
+      match indexKindOfCode(kc) {
+        case Some(how) -> mkNode(ty, XIndex(recv = recv, idx = idx, how = how))
+        case None -> {
+          readFail(r, "unknown index kind " + toString(kc))
+          unitExpr()
+        }
+      }
+    }
+    case _ -> readExprMore(r, it, ty, tag)
   }
 }
 
@@ -487,7 +684,7 @@ pub func paramDefaultOf(i: in Iface, fnKey: in String, name: in String): Option[
   for d in i.decls {
     if defPathKey(d.path) == fnKey {
       match d.detail {
-        case IfDFunc(_, ps, _, _, _, _) -> {
+        case IfDFunc(_, ps, _, _, _, _, _) -> {
           for p in ps {
             if p.name == name {
               return p.dflt
@@ -549,6 +746,7 @@ func putEntry(w: in IfaceWriter, it: in DefPathInterner, e: in TSymEntry) {
       }
       putTy(w, it, s.ret)
       putBool(w, s.isAsync)
+      putBool(w, s.isGenerator)
     }
     case None -> putBool(w, false)
   }
@@ -585,7 +783,11 @@ func readEntry(r: in IfaceReader, it: in DefPathInterner): TSymEntry {
       i = i + 1
     }
     val ret = readTy(r, it)
-    sig = Some(value = TSig(typeParamCount = stpc, params = ps, ret = ret, isAsync = readBool(r)))
+    val sIsAsync = readBool(r)
+    val sIsGenerator = readBool(r)
+    sig = Some(
+      value = TSig(typeParamCount = stpc, params = ps, ret = ret, isAsync = sIsAsync, isGenerator = sIsGenerator)
+    )
   }
   val nf = readCount(r)
   val fs: List[TFieldSig] = newList()
@@ -650,7 +852,7 @@ pub func paramDefaultWithEntries(i: in Iface, fnKey: in String, name: in String)
   for d in i.decls {
     if defPathKey(d.path) == fnKey {
       match d.detail {
-        case IfDFunc(_, ps, _, _, _, _) -> {
+        case IfDFunc(_, ps, _, _, _, _, _) -> {
           for p in ps {
             if p.name == name {
               match p.dflt {

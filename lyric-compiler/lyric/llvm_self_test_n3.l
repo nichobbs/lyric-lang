@@ -1,7 +1,7 @@
 //! llvm_self_test_n3.l — end-to-end self-test for N3.2 interface vtable
 //! dispatch on the native (LLVM) backend.  Parses small programs with
-//! `interface` / `impl` declarations, lowers them via `codegenNativePackage`
-//! + `lowerNativePackage`, clang-compiles against `lyric-rt/build/lyric_rt.a`,
+//! `interface` / `impl` declarations, builds them through the native bridge pipeline
+//! , clang-compiles against `lyric-rt/build/lyric_rt.a`,
 //! runs the binary, and asserts its exit code / stdout.  The ARC cases
 //! build with `-fsanitize=address` (LeakSanitizer on), so a leaked or
 //! double-released interface box or implementing object fails the run.
@@ -21,11 +21,7 @@ import Std.Process as Process
 import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
-import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
-import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -38,29 +34,18 @@ record RunOutcome {
 }
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
-  }
-  val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-  val ll = lowerNativePackage(pkg)
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-n3-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for:\n" + source)
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -72,15 +57,6 @@ func compileAndRun(source: in String): RunOutcome {
 
 func compileAndRunAsan(source: in String): RunOutcome {
   compileAndRunWith(source, true)
-}
-
-func printlnShim(): String {
-  "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n"
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -125,8 +101,7 @@ test "interface dispatch: upcast at a return position" {
 }
 
 test "interface dispatch: String-returning method prints" {
-  val src = "package T\n" + printlnShim() + "interface Named {\n  func label(): String\n}\n" +
-    "record Person {\n  name: String\n}\n" +
+  val src = "package T\n" + "interface Named {\n  func label(): String\n}\n" + "record Person {\n  name: String\n}\n" +
     "impl Named for Person {\n  func label(): String {\n    self.name\n  }\n}\n" +
     "func show(n: in Named): Unit {\n  println(n.label())\n}\n" +
     "func main(): Unit {\n  show(Person(name = \"ivy\"))\n}\n"
@@ -163,8 +138,7 @@ test "interface ARC: many upcasts in a loop stay leak-free under ASan" {
 // A Unit-returning interface method exercises the `void` ABI branch of
 // lowerIfaceDispatch (distinct from the value-returning path) (#4901).
 test "interface dispatch: Unit-returning method (void ABI)" {
-  val src = "package T\n" + printlnShim() + "interface Sink {\n  func emit(): Unit\n}\n" +
-    "record Logger {\n  tag: String\n}\n" +
+  val src = "package T\n" + "interface Sink {\n  func emit(): Unit\n}\n" + "record Logger {\n  tag: String\n}\n" +
     "impl Sink for Logger {\n  func emit(): Unit {\n    println(self.tag)\n  }\n}\n" +
     "func drive(s: in Sink): Unit {\n  s.emit()\n}\n" +
     "func main(): Unit {\n  drive(Logger(tag = \"tick\"))\n}\n"
@@ -261,4 +235,74 @@ test "by-value implementer: an interface value outlives the record it was made f
     "}\n"
   val r = compileAndRunAsan(src)
   assertEqualInt(r.exitCode, 0, "3 + 6 read through boxes held by a record")
+}
+
+test "an interface method with type parameters of its own, on by-value implementers (N0007, ASan)" {
+  val src = "package T\n" + "interface Mapper {\n" + "  func map[U](self: in Self, d: in U): U\n" +
+    "  func twice[U](self: in Self, a: in U, b: in U): Int\n" +
+    "  func plain(self: in Self): Int\n" +
+    "}\n" +
+    "record P {\n  n: Int\n}\n" +
+    "record Q {\n  a: Int\n  b: Int\n}\n" +
+    "impl Mapper for P {\n" +
+    "  func map[U](self: in P, d: in U): U = d\n" +
+    "  func twice[U](self: in P, a: in U, b: in U): Int = self.n * 2\n" +
+    "  func plain(self: in P): Int = self.n\n" +
+    "}\n" +
+    "impl Mapper for Q {\n" +
+    "  func map[U](self: in Q, d: in U): U = d\n" +
+    "  func twice[U](self: in Q, a: in U, b: in U): Int = self.a + self.b\n" +
+    "  func plain(self: in Q): Int = self.a\n" +
+    "}\n" +
+    "func viaInt(m: in Mapper): Int = m.map(5)\n" +
+    "func viaString(m: in Mapper): String = m.map[String](\"x\")\n" +
+    "func both(m: in Mapper): Int = m.twice(1, 2) + m.twice(\"a\", \"b\") + m.plain()\n" +
+    "func main(): Int {\n" +
+    "  viaInt(P(n = 1)) + viaInt(Q(a = 2, b = 3)) + both(P(n = 4)) + both(Q(a = 2, b = 3)) + viaString(P(n = 1)).length\n" +
+    "}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 43, "5 + 5 + 20 + 12 + 1, every slot reached through its thunk, leak-free")
+}
+
+test "a protected type upcast to an interface is called through the vtable, under its lock (ASan)" {
+  val src = "package T\n" + "interface Tally {\n" + "  func bump(self: in Self, by: in Int): Int\n" +
+    "  func total(self: in Self): Int\n" +
+    "}\n" +
+    "protected type Counter {\n  var n: Int = 0\n}\n" +
+    "impl Tally for Counter {\n" +
+    "  func bump(self: in Counter, by: in Int): Int {\n    n = n + by\n    n\n  }\n" +
+    "  func total(self: in Counter): Int = n\n" +
+    "}\n" +
+    "func drive(t: in Tally): Int {\n  val a = t.bump(3)\n  val b = t.bump(4)\n  a * 100 + b * 10 + t.total()\n}\n" +
+    "func main(): Int {\n  val c = Counter()\n  drive(c)\n}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, (3 * 100 + 7 * 10 + 7) % 256, "3, then 7, then total 7 through the interface, leak-free")
+}
+
+test "a generic interface method that takes and returns the bare Self, on heap and by-value implementers (#9551, ASan)" {
+  val src = "package T\n" + "interface Pairing {\n" + "  func pair[U](self: in Self, other: in Self, tag: in U): Int\n" +
+    "  func echo[U](self: in Self, tag: in U): Self\n" +
+    "  func weight(self: in Self): Int\n" +
+    "}\n" +
+    "ref record Cell {\n  var w: Int\n}\n" +
+    "record Val {\n  v: Int\n}\n" +
+    "impl Pairing for Cell {\n" +
+    "  func pair[U](self: in Cell, other: in Cell, tag: in U): Int = self.w * 10 + other.w\n" +
+    "  func echo[U](self: in Cell, tag: in U): Cell = Cell(w = self.w + 1)\n" +
+    "  func weight(self: in Cell): Int = self.w\n" +
+    "}\n" +
+    "impl Pairing for Val {\n" +
+    "  func pair[U](self: in Val, other: in Val, tag: in U): Int = self.v * 10 + other.v\n" +
+    "  func echo[U](self: in Val, tag: in U): Val = Val(v = self.v + 1)\n" +
+    "  func weight(self: in Val): Int = self.v\n" +
+    "}\n" +
+    "func run(p: in Pairing, q: in Pairing): Int = p.pair(q, 7) + p.pair(q, \"s\")\n" +
+    "func again(p: in Pairing): Int = p.echo(1).weight()\n" +
+    "func main(): Int {\n  run(Cell(w = 2), Cell(w = 3)) + run(Val(v = 1), Val(v = 4)) + again(Cell(w = 5)) + again(Val(v = 7))\n}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(
+    r.exitCode,
+    88,
+    "46 + 28 + 6 + 8, every Self argument unboxed and every Self result reboxed, leak-free"
+  )
 }

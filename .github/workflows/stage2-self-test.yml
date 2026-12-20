@@ -80,11 +80,11 @@ jobs:
         with:
           global-json-file: bootstrap/global.json
 
-      - name: Set up Java 22 (for JVM emitter tests — class files target major version 65)
+      - name: Set up Java 25 (for JVM emitter tests — class files target major version 65)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: temurin
-          java-version: '22'
+          java-version: '25'
 
       - name: Cache NuGet packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -93,6 +93,8 @@ jobs:
           key: ${{ runner.os }}-nuget-stage2-${{ hashFiles('bootstrap/**/*.fsproj', 'bootstrap/**/*.csproj', 'bootstrap/global.json') }}
           restore-keys: |
             ${{ runner.os }}-nuget-
+
+      - uses: ./.github/actions/stage0-cache
 
       # Same stage-0 acquisition ci.yml's build job uses (download from release).
       # This job's question is "can the self-hosted compiler correctly compile

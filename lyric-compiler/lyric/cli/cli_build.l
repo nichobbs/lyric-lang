@@ -1417,6 +1417,8 @@ func cmdBuild(argv: in slice[String]): Int {
   var shapeArg: String = ""
   var sawAotFlag: Bool = false
   var sawViaTir: Bool = false
+  var sawNoViaTir: Bool = false
+  var sawProve: Bool = false
   var sawStandaloneFlag: Bool = false
   var ridArg: Option[String] = None
   var noRestore: Bool = false
@@ -1497,18 +1499,26 @@ func cmdBuild(argv: in slice[String]): Int {
     } else if arg == "--standalone" {
       sawStandaloneFlag = true
       i += 1
+    } else if arg == "--prove" {
+      // Docs/70 §10.3 (D1187): prove each library package as `lyric prove` does and record `Proven` per function in
+      // its package interface.  Read by `buildProjectFromManifest` (`proveRequested`), beside `[build] prove`.
+      sawProve = true
+      Environment.setVar("LYRIC_BUILD_PROVE", "1")
+      i += 1
     } else if arg == "--via-tir" {
-      // docs/70 phase 4a (D520): the native backend lowers the functions TIR covers from
-      // TIR and reports every function that stays on the AST path; the backend reads the
-      // same switch from LYRIC_NATIVE_VIA_TIR.
+      // docs/70 phase 4a (D520): the native backend prints the census of the functions it lowered from
+      // TIR after the build; it reads the same switch from LYRIC_NATIVE_VIA_TIR.  The JVM backend lowers every
+      // function from TIR and reports its census on LYRIC_JVM_TIR_REPORT; the .NET backend reports it on LYRIC_MSIL_VIA_TIR.
       sawViaTir = true
       Environment.setVar("LYRIC_NATIVE_VIA_TIR", "1")
+      Environment.setVar("LYRIC_JVM_TIR_REPORT", "1")
+      Environment.setVar("LYRIC_MSIL_VIA_TIR", "1")
       i += 1
     } else if arg == "--no-via-tir" {
-      // The AST lowering for every function: the comparison baseline of the typed-IR tests and the way
-      // to bisect a miscompile of the typed-IR lowering; LYRIC_NATIVE_VIA_TIR=0 does the same.
+      // Every backend has only the typed-IR lowering: the flag does not change a native build and is refused for a JVM
+      // one (D1438) and for a .NET one (D1510).
       sawViaTir = true
-      Environment.setVar("LYRIC_NATIVE_VIA_TIR", "0")
+      sawNoViaTir = true
       i += 1
     } else if arg == "--verify-ir" {
       // docs/70 §6.4: number the nodes and report the TIR census (I0002, I0003) after
@@ -1664,10 +1674,27 @@ func cmdBuild(argv: in slice[String]): Int {
   if sawViaTir {
     match target {
       case Emitter.Native -> ()
+      case Emitter.Jvm -> ()
+      case Emitter.Dotnet -> ()
       case _ -> {
-        printErr("build: --via-tir and --no-via-tir apply to --target native")
+        printErr("build: --via-tir and --no-via-tir apply to --target native, --target jvm and --target dotnet")
         return 1
       }
+    }
+  }
+  if sawNoViaTir {
+    match target {
+      case Emitter.Jvm -> {
+        printErr("build: --no-via-tir does not apply to --target jvm: the JVM backend has only the typed-IR lowering")
+        return 1
+      }
+      case Emitter.Dotnet -> {
+        printErr(
+          "build: --no-via-tir does not apply to --target dotnet: the .NET backend has only the typed-IR lowering (D1510)"
+        )
+        return 1
+      }
+      case _ -> ()
     }
   }
   match shapeFlagConflictError(shapeArg, sawAotFlag, sawStandaloneFlag) {
@@ -1976,6 +2003,12 @@ func cmdBuild(argv: in slice[String]): Int {
   }
 
   if rejectExtraPositional("build", positional) {
+    return 1
+  }
+  if sawProve {
+    printErr(
+      "error[F0057]: --prove applies to a project build: build the project's lyric.toml (a single-file build records no proofs)"
+    )
     return 1
   }
   val sourcePath = positional[0]
@@ -2896,6 +2929,12 @@ pub func buildProjectWithNativeFlagsShaped(
 // the build-defines gate) and threads that single parse all the way through
 // via this entry point, instead of `buildProject`'s own redundant re-parse
 // — the manifest was being parsed 4-5x per project build before (#6193).
+// Whether this build proves its packages: `lyric build --prove` or the manifest's `[build] prove = true`.
+func proveRequested(manifest: in Mf.Manifest): Bool {
+  val fromManifest = match manifest.build { case Some(b) -> b.prove; case None -> false }
+  fromManifest or Environment.getVarOrDefault("LYRIC_BUILD_PROVE", "") == "1"
+}
+
 pub func buildProjectFromManifest(
   mfPath: in String,
   mfText: in String,
@@ -3093,6 +3132,22 @@ pub func buildProjectFromManifest(
   }
   for lp in layered {
     pkgs.add(lp)
+  }
+
+  // `--prove` / `[build] prove = true` (docs/70 §10.3, D1187): prove the project's own packages before they are
+  // built, so each package interface records which of its functions are Proven.
+  if proveRequested(manifest) {
+    match proveProjectForBuild(mfPath, pkgs, ProveBuild(target = target, cliFeatures = cliFeatures, noDefaultFeatures = noDefaultFeatures, allFeatures = allFeatures, defines = cliDefines)) {
+      case Some(proved) -> {
+        while pkgs.count > 0 {
+          pkgs.removeAt(pkgs.count - 1)
+        }
+        for pp in proved {
+          pkgs.add(pp)
+        }
+      }
+      case None -> return 1
+    }
   }
 
   // On Jvm, a workspace/path dependency's own packages must ride the same

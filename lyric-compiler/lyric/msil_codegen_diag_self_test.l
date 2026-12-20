@@ -427,18 +427,19 @@ test "@externTarget literal-constant field with a matching declared return type 
   assertTrue(compiles("F0015Good", src), "Math.PI declared as Double must still compile cleanly")
 }
 
-// ─── F0026: @externTarget typed-delegate parameter passed a non-literal ────
+// ─── F0026 retired (D1474): a function value for a typed-delegate parameter ──
 // A function-typed `@externTarget` parameter that binds to a real closed
-// `System.Action`N`/`System.Func`N`` delegate (docs/50/D122) only builds
-// that typed delegate for a lambda LITERAL passed directly at the call
-// site — any other argument shape (here, a `val`-bound lambda passed by
-// name) would still carry the pre-existing uniform boxed ABI value, which
-// no longer matches the callee's now-really-typed parameter. `Task.
-// ContinueWith(Action<Task>)` is a real, minimal BCL target for this: a
-// one-param, `Unit`-returning delegate is a genuinely *generic* `Action`1`
-// instantiation (not the always-safe zero-arg `System.Action` shape),
-// so it is at risk of the mismatch this check exists to catch.
-test "F0026: @externTarget typed-delegate parameter passed a val-bound lambda (not a literal) fails cleanly" {
+// `System.Action`N`/`System.Func`N`` delegate (docs/50/D122) takes the typed
+// delegate for a lambda LITERAL directly.  Any other function value (here a
+// `val`-bound function value passed by name, the erased `Func`/`Action` of
+// docs/52) used to be F0026, because it did not match the callee's
+// now-really-typed parameter.  The typed-IR lowering now re-wraps it as the
+// delegate (`{ p -> f(p) }` built as the host's delegate type), so the
+// program compiles, as it does on the JVM (D1126); `msil-via-tir/delegate_adapt.l`
+// runs the same shapes.  `Task.ContinueWith(Action<Task>)` is a real, minimal
+// BCL target: a one-param, `Unit`-returning delegate is a genuinely *generic*
+// `Action`1` instantiation, not the always-safe zero-arg `System.Action`.
+test "@externTarget typed-delegate parameter passed a val-bound function value compiles" {
   val src = "package F0026App\n" + "\n" + "extern type Task0026 = \"System.Threading.Tasks.Task\"\n" + "\n" +
     "@externStatic\n" +
     "@externTarget(\"System.Threading.Tasks.Task.Delay\")\n" +
@@ -457,21 +458,10 @@ test "F0026: @externTarget typed-delegate parameter passed a val-bound lambda (n
     "  val cb = makeAction0026()\n" +
     "  val _ = continueWith0026(t, cb)\n" +
     "}\n"
-  val diags: List[Diagnostic] = newList()
-  val ok = compileDiag("F0026Bad", src, diags)
   assertTrue(
-    not ok,
-    "an @externTarget typed-delegate parameter passed a val-bound (non-literal) lambda must be rejected, not panic"
+    compiles("F0026App", src),
+    "an @externTarget typed-delegate parameter passed a val-bound function value is re-wrapped as the delegate and compiles"
   )
-  var found = false
-  var i = 0
-  while i < diags.count {
-    if diags[i].code == "F0026" {
-      found = true
-    }
-    i = i + 1
-  }
-  assertTrue(found, "F0026: a val-bound lambda passed to a typed-delegate @externTarget parameter must raise F0026")
 }
 
 // Companion "good" case: the same target, called with a direct lambda
@@ -545,30 +535,9 @@ test "hint-less @externTarget instance method verified by metadata still compile
   )
 }
 
-// ─── F0047: untyped module-level val whose type could not be predicted ──────
-// The pre-scan cannot predict the type of a host result the checker leaves
-// unchecked (a primitive Lyric has no type for, such as `Int16`), so it types
-// readers of `big0047` as `object` while the field is really `int32`.  That
-// disagreement across a value type used to be silent IL corruption (an
-// uncatchable AccessViolationException at the first unbox); it must now be a
-// positioned build diagnostic on the initializer.  A host result the checker
-// does type (`Sb.Length`, an `int`) is predicted correctly and compiles.
-test "F0047: untyped module-level val with an unpredictable value-type initializer fails cleanly" {
-  val src = "package F0047App\n" + "\n" + "extern type Bc0047 = \"System.BitConverter\"\n" +
-    "val big0047 = Bc0047.ToInt16(Bc0047.GetBytes(1), 0)\n" +
-    "\n" +
-    "func main(): Unit {\n" +
-    "  println(toString(big0047 + 1))\n" +
-    "}\n"
-  val diags: List[Diagnostic] = newList()
-  val ok = compileDiag("F0047Bad", src, diags)
-  assertTrue(
-    not ok,
-    "an untyped module val whose initializer type cannot be predicted must be rejected, not compile to corrupt IL"
-  )
-  assertDiagAt(diags, "F0047", 4, 15, "F0047: chained-call initializer of an untyped module-level val")
-}
-
+// ─── F0047: untyped module-level val ────────────────────────────────────────
+// A host `Int16` result is typed `Int` by the checker, so an unannotated module-level val initialised from one compiles and reads as an
+// `Int` (`scripts/ci/msil-via-tir/host_short_val.l` runs it).
 test "an untyped module-level val initialised from a typed host property compiles (#8613)" {
   val src = "package F0047HostApp\n" + "\n" + "extern type Sb0047h = \"System.Text.StringBuilder\"\n" +
     "val big0047h = Sb0047h.new().Length\n" +

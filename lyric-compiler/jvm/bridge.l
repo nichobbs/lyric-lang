@@ -9,15 +9,20 @@ import Std.Core
 import Std.Collections
 import Std.String as Str
 import Std.Console as Console
+import Std.Environment as TirEnv
 import Std.Encoding as Encoding
 import Std.Path as Path
 import Std.File as File
 import Std.Zip as Zip
 import Lyric.Tir.Build as TirBuild
+import Lyric.Tir.{TSymEntry, TFnDecl, TImplDecl, TPackage}
+import Lyric.Tir.Mono.{instancesPackageName}
+import Lyric.Symbols
 import Lyric.BuildDefines as BD
 import Lyric.ContractMeta as Meta
 import Lyric.AnnotationMetaEmit as AnnotationMeta
 import Lyric.IfaceBuild as IfaceBuild
+import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
@@ -43,6 +48,7 @@ import Jvm.Lowering
 import Jvm.AutoFfi
 import Jvm.ClassReader as CR
 import Jvm.Codegen
+import Jvm.TirLower as TirLower
 import Jvm.Driver
 
 // Every TRUE reserved-keyword diagnostic in `diags` — "'<keyword>' is a
@@ -269,215 +275,9 @@ pub func compileToJar(
   stdlibSources: in List[String],
   packageVersion: in String,
 ): Bool {
-  // Parse + `@cfg` erasure with an empty active set (plus the `target.jvm`
-  // pseudo-feature, D-N-013) — the same semantics a manifest build with no
-  // `--features` applies via `compileProjectToJarBundledWithFeatures`
-  // (docs/59 §5.4; the declared set stays empty so the F0013 typo guard is
-  // off, matching a manifest with no `[features]` table).
-  val noFeatures: List[String] = newList()
-  val jvmDefines = BD.decodeDefines(newList())
-  val noLegacyFiles: List[String] = newList()
-  val cfgFile = match pipeParseAndErase(source, "jvm", noFeatures, noFeatures, jvmDefines, "", noLegacyFiles) {
-    case Some(f) -> f
-    case None -> return false
-  }
-
-  // Reject func main(): Long/Double before codegen: the JVM main wrapper emits
-  // a single-slot POP to discard the return value, which would corrupt the operand
-  // stack for 2-slot types (VerifyError at class load).  Surface the error here
-  // as a clean compiler diagnostic rather than a panic inside codegenPackage.
-  match mainReturns2SlotType(cfgFile) {
-    case Some(ty) -> {
-      Console.error("error[J001]: `func main(): " + ty + "` is not supported on the JVM target")
-      Console.error("  hint: use `func main(): Int` (exit code) or `func main(): Unit`")
-      return false
-    }
-    case None -> ()
-  }
-
-  // ── Middle-end (Band 1 + Band 6 of docs/41 §9) ─────────────────────────
-  // Run the self-hosted type checker with stdlib imports, mode checker, and
-  // contract elaborator before codegen.
-  //
-  // Band 6: collect each stdlib source's type declarations (functions are
-  // skipped — many share a name, e.g. toString), grouped by declaring package
-  // so same-named cross-package types (Std.Regex/Std.RegexSafe RegexError)
-  // resolve against their own package rather than colliding.
-  val importedPkgs: List[ImportedPackage] = newList()
-  // Parsed stdlib source files, retained so `collectStdlibGenericFuncsJvm`
-  // can feed the stdlib's pure-Lyric generic `pub func`s to the
-  // monomorphizer (M-5 cross-package specialisation; parity with the
-  // MSIL bridge's `collectStdlibGenericFuncs`).
-  val stdlibFiles: List[SourceFile] = newList()
-  var si = 0
-  while si < stdlibSources.count {
-    val stdPr = parse(stdlibSources[si])
-    // Invariant construction checkers (#7222): the compiled stdlib carries
-    // them, so code built against these sources must see them as well.
-    val stdPrInv = synthesizeInvariantCheckers(stdPr.file)
-    // Surface stdlib parse diagnostics — advisory, not fatal (#914).
-    // See the matching block in `lyric-compiler/msil/bridge.l` for the
-    // rationale: self-hosted `Lyric.Parser` has known gaps vs. the
-    // stdlib source files, so promoting these to fatal would break
-    // every user build until the parser reaches stdlib parity.
-    DiagUtil.diagReport(stdPr.diagnostics)
-    val pkgItems: List[Item] = newList()
-    var ii = 0
-    while ii < stdPrInv.items.count {
-      val it = stdPrInv.items[ii]
-      if pipeIsCrossPackageItemProject(it) {
-        pkgItems.add(it)
-      }
-      ii = ii + 1
-    }
-    importedPkgs.add(
-      ImportedPackage(
-        name = dottedPath(stdPrInv.packageDecl.path),
-        stdlib = true,
-        items = pkgItems,
-        imports = collectImportNames(stdPrInv.imports),
-        wholeImports = collectWholeImportNames(stdPrInv.imports),
-        importDecls = stdPrInv.imports,
-        reexports = collectReexportNames(stdPrInv.imports)
-      )
-    )
-    stdlibFiles.add(stdPrInv)
-    si = si + 1
-  }
-
-  // Pre-typecheck rewrite chain (`Lyric.Pipeline` owns the order): docs/58
-  // wire-template expansion, alias rewrite, `@stubbable` synthesis, then
-  // `injectWeaveImports` (JVM-only: ensures `import Std.Time` is present
-  // before any import-driven resolution when an aspect references
-  // `call.elapsed`, #1298 — the weave itself runs inside `pipeMiddleEnd`).
-  val weWires: Map[String, WireExpand.CollectedWireTemplate] = newMap()
-  val weConfigs: Map[String, WireExpand.CollectedConfigTemplate] = newMap()
-  WireExpand.collectWireTemplates(cfgFile.items, dottedPath(cfgFile.packageDecl.path), weWires, weConfigs)
-  val plugins: Map[String, PluginExpand.PluginPackage] = newMap()
-  PluginExpand.collectPluginPackage(cfgFile, plugins)
-  val file0 = resolveTypeAliases(
-    match pipeExpandAndRewriteFor("jvm", cfgFile, weWires, weConfigs, plugins, "", noLegacyFiles) {
-      case Some(f) -> f
-      case None -> return false
-    }
-  )
-
-  // Middle end.  Type-check errors on the user's own file gate fatally,
-  // matching the MSIL bridge — a build that prints error[T00xx] and still
-  // reports "built" ships a miscompiled program (#5609 item 1).  Mode
-  // check, `?`-propagation, mono, and weave gate as before.  Mono is fed
-  // the stdlib's pure-Lyric generic `pub func`s plus the imported
-  // interface / record decls (#3813), and the non-generic stdlib `pub
-  // func`s for inference only (parity with the MSIL bridge's
-  // `stdlibNonGenFuncs`, #5196/#5970 follow-up — see
-  // `collectStdlibNonGenericFuncsJvm`'s doc comment). This legacy path
-  // derives without imported items (`deriveImports` empty), matching its
-  // historical `deriveFile` call.
-  val stdlibGenFuncs = collectStdlibGenericFuncsJvm(stdlibFiles)
-  val stdlibNonGenFuncs = collectStdlibNonGenericFuncsJvm(stdlibFiles)
-  val allMonoFuncs: List[FunctionDecl] = newList()
-  var amgi = 0
-  while amgi < stdlibGenFuncs.count {
-    allMonoFuncs.add(stdlibGenFuncs[amgi])
-    amgi = amgi + 1
-  }
-  var amfi = 0
-  while amfi < stdlibNonGenFuncs.count {
-    allMonoFuncs.add(stdlibNonGenFuncs[amfi])
-    amfi = amfi + 1
-  }
-  // Inference-only union-case ctor decls and the `mapGet` intrinsic stub,
-  // appended AFTER real functions so a real function always wins the
-  // monomorphizer's first-wins name merge — matching
-  // `Msil.Bridge.collectStdlibGenericFuncs`'s exact ordering (#7123).
-  val stdlibUnionCtors = collectStdlibUnionCtorDeclsJvm(stdlibFiles)
-  var amuci = 0
-  while amuci < stdlibUnionCtors.count {
-    allMonoFuncs.add(stdlibUnionCtors[amuci])
-    amuci = amuci + 1
-  }
-  val stdlibInferenceOnlyFuncs = collectStdlibInferenceOnlyGenericFuncsJvm(stdlibFiles)
-  var amif = 0
-  while amif < stdlibInferenceOnlyFuncs.count {
-    allMonoFuncs.add(stdlibInferenceOnlyFuncs[amif])
-    amif = amif + 1
-  }
-  val importedItems = flattenImportedItems(importedPkgs)
-  val noDeriveImports: List[Item] = newList()
-  val noTemplates: Map[String, Weaver.CollectedTemplate] = newMap()
-  val noFiles: List[String] = newList()
-  val optsCheckedOut: List[SourceFile] = newList()
-  val recvClasses: Map[String, String] = newMap()
-  val callArities: Map[String, Int] = newMap()
-  val callees: Map[String, String] = newMap()
-  // The shared options (#7198: `awaitInTryIsHazard` is off on the JVM; see `jvmMiddleEndOptions`).
-  val opts = jvmMiddleEndOptions(
-    tcFatal = true,
-    pkgLabel = "",
-    files = noFiles,
-    checkedOut = optsCheckedOut,
-    recvClassesOut = recvClasses,
-    aritiesOut = callArities,
-    ioForbiddenReason = "",
-    contractsEnabled = true,
-    quietWarnings = false,
-    externIter = jvmIterResolver(newJvmHostIterIndex(buildAutoFfiCtx())),
-    calleesOut = callees
-  )
-  val file = match pipeMiddleEnd(file0, importedPkgs, noDeriveImports, allMonoFuncs, pipeInterfaceDecls(importedItems), pipeRecordDecls(importedItems), noTemplates, opts, None) {
-    case Some(f) -> pipeCBindingsToFuncs(f)
-    case None -> return false
-  }
-
-  val noSeed: Map[String, String] = newMap()
-  val pkg = codegenPackage(file, withRecvClasses(noSeed, recvClasses, callArities, callees))
-  val pool = poolNew()
-  val classFiles = lowerPackage(pkg, pool)
-
-  val classes: List[BuiltClass] = newList()
-  var j = 0
-  while j < classFiles.count {
-    val cf = classFiles[j]
-    classes.add(BuiltClass(binaryName = cf.thisClass, bytes = serializeClassWithPool(cf, pool)))
-    j = j + 1
-  }
-
-  // Derive the JVM `Main-Class` from the source's `package` declaration.
-  // ModulePath segments are joined with "." (JVM manifest convention).
-  // Falls back to the F#-supplied packageName when the file has no package
-  // declaration (only the synthetic stdlib bootstrap can hit that path).
-  // Use the post-mono `file` rather than the raw parse tree so that
-  // future package-renaming passes in the middle-end stay authoritative.
-  val segs = file.packageDecl.path.segments
-  var mainClassName: String = packageName
-  if segs.count > 0 {
-    var k = 0
-    var acc = ""
-    while k < segs.count {
-      if k > 0 {
-        acc = acc + "."
-      }
-      acc = acc + segs[k]
-      k = k + 1
-    }
-    mainClassName = acc
-  }
-
-  // Empty `packageVersion` (ad-hoc compiles with no manifest in scope, e.g.
-  // the internal self-tests) falls back to the JVM path's legacy "0.1.0"
-  // default, kept for backward compatibility with existing no-manifest
-  // callers. Note `Msil.Bridge` uses "0.0.0" for the same situation — the
-  // placeholder values intentionally differ per target (#5834).
-  val jarVersion = if packageVersion.length == 0 { "0.1.0" } else { packageVersion }
-  val req = BuildRequest(
-    packageName = packageName,
-    mainClass = mainClassName,
-    version = jarVersion,
-    outPath = outputPath,
-    classpathJars = newList()
-  )
-
-  writeJarFromClasses(req, classes)
+  // The typed IR is the only body lowering (D1125, D1438): the AST-only path this entry used to run has no lowering left, so it is the
+  // bundled build, which builds the typed IR of every package.
+  compileToJarBundled(source, outputPath, packageName, stdlibSources, packageVersion)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -825,6 +625,11 @@ func runMiddleEnd(
   buildInterface: in Bool = false,
   calleesOut: in Map[String, String] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
+  genericItemsOut: in List[Item] = newList(),
+  tirOut: in List[TirBuild.PackageBuild] = newList(),
+  tirInterner: in List[DefPathInterner] = newList(),
+  rangeSubjectsOut: in Map[String, String] = newMap(),
+  proofs: in Option[PackageProofs] = None,
 ): Option[SourceFile] {
   val importedItems = flattenImportedItems(importedPkgs)
   val opts = jvmMiddleEndOptions(
@@ -842,7 +647,13 @@ func runMiddleEnd(
     ifaceOut,
     buildInterface,
     calleesOut,
-    depDefaults
+    depDefaults,
+    genericItemsOut,
+    true,
+    tirOut,
+    tirInterner,
+    rangeSubjectsOut,
+    proofs
   )
   // `@library` extern funcs become foreign-function downcall methods (D158).
   match pipeMiddleEnd(file0, importedPkgs, importedItems, stdlibGenFuncs, pipeInterfaceDecls(importedItems), pipeRecordDecls(importedItems), templates, opts, typeIndex) {
@@ -889,6 +700,12 @@ func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtif
   }
 }
 
+/// Whether the package skips the AST monomorphiser (docs/70 phase 4b part 21, D1406): the JVM lowers every function from the typed IR, where
+/// `Lyric.Tir.Mono` makes the instances, so nothing reads an AST specialisation (the MSIL twin is D1383).  Every package skips it (D1438).
+func skipAstMonoJvm(label: in String): Bool {
+  pipeSkipsAstMono(label, true)
+}
+
 // The middle-end options a JVM project build checks and lowers a package
 // with: `runMiddleEnd`'s, and `checkProjectTypesJvm`'s for the passes up to
 // the mode check.
@@ -908,6 +725,12 @@ func jvmMiddleEndOptions(
   buildInterface: in Bool = false,
   calleesOut: in Map[String, String] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
+  genericItemsOut: in List[Item] = newList(),
+  wantTir: in Bool = false,
+  tirOut: in List[TirBuild.PackageBuild] = newList(),
+  sharedInterner: in List[DefPathInterner] = newList(),
+  rangeSubjectsOut: in Map[String, String] = newMap(),
+  proofs: in Option[PackageProofs] = None,
 ): MiddleEndOptions {
   // #7198: JVM's `async func` lowering is a synchronous stub with no suspend point, so F0045's
   // CLR-verifier-suspend-in-protected-region hazard (`awaitInTryIsHazard`) never fires on this target.
@@ -926,8 +749,9 @@ func jvmMiddleEndOptions(
     memberRecvClassesOut = recvClassesOut,
     methodCallAritiesOut = aritiesOut,
     calleeSitesOut = calleesOut,
+    rangeSubjectsOut = rangeSubjectsOut,
     typeArgCalleesOut = newMap(),
-    genericItemsOut = newList(),
+    genericItemsOut = genericItemsOut,
     foreignValueRecordsOut = newList(),
     arraysAsLists = true,
     primitiveArrays = true,
@@ -939,7 +763,15 @@ func jvmMiddleEndOptions(
     buildInterface = buildInterface,
     interfaceTargets = jvmInterfaceTarget(),
     interfaceOut = ifaceOut,
-    depDefaults = depDefaults
+    depDefaults = depDefaults,
+    carriedHiddenEmitted = true,
+    carriedFunctionsOnly = true,
+    skipAstMono = skipAstMonoJvm(pkgLabel),
+    keepGenericExternWrappers = true,
+    proofs = proofs,
+    wantTir = wantTir,
+    tirOut = tirOut,
+    sharedInterner = sharedInterner
   )
 }
 
@@ -1618,15 +1450,6 @@ func overlayOwnerNamesJvm(
             if not onlySelected or selectedBareKeyJvm(owner, bare, sig2, selectedNames) {
               overlay.remove(bare)
               overlay.add(bare, sig2)
-              // A bare enum case re-pointed at a package this file sees: the
-              // case is not ambiguous HERE even if other packages declare it
-              // too (`enumCaseClassBareScoped`).
-              if Str.startsWith(bare, "enumcase:") {
-                val visKey = "enumcasevis:" + bare.substring(9, bare.length - 9)
-                if not overlay.containsKey(visKey) {
-                  overlay.add(visKey, sig2)
-                }
-              }
             }
           }
           case None -> ()
@@ -1824,6 +1647,75 @@ func refreshCaseFieldDefaultsJvm(
   }
 }
 
+/// The first package of `built` with the functions, symbols and names of the instances package (the last, when `Tir.Mono`
+/// ran) added to it.
+func mergeInstances(built: in List[TirBuild.PackageBuild]): TirBuild.PackageBuild {
+  val first = built[0]
+  if built.count < 2 or built[built.count - 1].pkg.name != instancesPackageName() {
+    return first
+  }
+  val inst = built[built.count - 1]
+  val syms: List[TSymEntry] = newList()
+  for en in first.pkg.symbols {
+    syms.add(en)
+  }
+  for en in inst.pkg.symbols {
+    syms.add(en)
+  }
+  val fns: List[TFnDecl] = newList()
+  for f in first.pkg.funcs {
+    fns.add(f)
+  }
+  for f in inst.pkg.funcs {
+    fns.add(f)
+  }
+  val impls: List[TImplDecl] = newList()
+  for im in first.pkg.impls {
+    impls.add(im)
+  }
+  for im in inst.pkg.impls {
+    impls.add(im)
+  }
+  val names: Map[Int, String] = newMap()
+  for k in mapKeys(first.names) {
+    match mapGet(first.names, k) {
+      case Some(v) -> names.add(k, v)
+      case None -> ()
+    }
+  }
+  for k in mapKeys(inst.names) {
+    match mapGet(inst.names, k) {
+      case Some(v) -> if not names.containsKey(k) { names.add(k, v) }
+      case None -> ()
+    }
+  }
+  val cases: Map[Int, List[SymbolId]] = newMap()
+  for k in mapKeys(first.cases) {
+    match mapGet(first.cases, k) {
+      case Some(v) -> cases.add(k, v)
+      case None -> ()
+    }
+  }
+  for k in mapKeys(inst.cases) {
+    match mapGet(inst.cases, k) {
+      case Some(v) -> if not cases.containsKey(k) { cases.add(k, v) }
+      case None -> ()
+    }
+  }
+  first.copy(
+    pkg = TPackage(
+      name = first.pkg.name,
+      symbols = syms,
+      funcs = fns,
+      impls = impls,
+      vals = first.pkg.vals,
+      wires = first.pkg.wires
+    ),
+    names = names,
+    cases = cases
+  )
+}
+
 // Codegen one (already middle-ended) file against `registry` and append its
 // class files to `out`.  Uses an isolated constant pool per package.
 //
@@ -1842,6 +1734,142 @@ func refreshCaseFieldDefaultsJvm(
 // broke reproducible builds, and broke IDE stack-trace navigation (which
 // resolves SourceFile against configured source roots, never an absolute
 // path).
+/// What a bundled package's middle end leaves for its code generation (D990).
+record BundledMid {
+  index: Int
+  file: SourceFile
+  recvClasses: Map[String, String]
+  callArities: Map[String, Int]
+  callees: Map[String, String]
+  census: TirLower.TirCensus
+  tirName: String
+  reachable: Bool
+}
+
+/// The TIR every package of the bundle is lowered from (docs/70 phase 4b, D930, D990), by package name: the built TIR of
+/// all packages passed once through the passes of docs/70 section 7.2 that do not depend on the target, in the order native
+/// runs them (`?` becomes a match, the `ULong` conversions become blocks over a reinterpret, loop invariants become
+/// asserts, contract clauses become asserts), one monomorphisation under the JVM's policy (generic functions instantiated,
+/// generic types kept as declared, D947) and the JVM's erasure pass (section 7.3, D931).  The instances package the
+/// monomorphisation adds is merged into every package's unit, so an instance is lowered in the package that calls it.
+/// `checkedArith` has an entry for exactly the project's packages (the bundled standard library wraps).
+func jvmBundleTirUnits(
+  interner: in DefPathInterner,
+  builds: in List[TirBuild.PackageBuild],
+  censuses: in Map[String, TirLower.TirCensus],
+  checkedArith: in Map[String, Bool],
+  ownContracts: in Bool,
+  rangeSubjects: in Map[String, Map[String, String]] = newMap(),
+  externAliases: in Map[String, String] = newMap(),
+  releaseElided: in Map[String, Bool] = newMap(),
+  depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
+  monoDiagsOut: in List[Diagnostic] = newList(),
+): Map[String, TirLower.TirUnitInput] {
+  val res: Map[String, TirLower.TirUnitInput] = newMap()
+  if builds.count == 0 {
+    return res
+  }
+  val shown = pipeShowHelpersTir(interner, builds)
+  val propagated = pipePropagateTir(interner, shown.builds).pkgs
+  val looped = pipeLoopsTir(pipeUnsignedTir(propagated))
+  val ownPkgs: List[TirBuild.PackageBuild] = newList()
+  val stdPkgs: List[TirBuild.PackageBuild] = newList()
+  for pb in looped {
+    if checkedArith.containsKey(pb.pkg.name) {
+      ownPkgs.add(pb)
+    } else {
+      stdPkgs.add(pb)
+    }
+  }
+  // The bundled standard library's `requires:` and `ensures:` always run (#7748); the project's follow the manifest.
+  val ownDone = pipeContractsTir(interner, ownPkgs, ownContracts, stdPkgs, releaseElided)
+  val stdDone = pipeContractsTir(interner, stdPkgs, true, ownPkgs)
+  if ownDone.count != ownPkgs.count or stdDone.count != stdPkgs.count {
+    panic("Jvm.Bridge: the contract pass changed the number of packages of the bundle")
+  }
+  val elaborated: List[TirBuild.PackageBuild] = newList()
+  var oi = 0
+  var si = 0
+  for pb in looped {
+    if checkedArith.containsKey(pb.pkg.name) {
+      elaborated.add(ownDone[oi])
+      oi = oi + 1
+    } else {
+      elaborated.add(stdDone[si])
+      si = si + 1
+    }
+  }
+  // A `try` empties the evaluation stack at its handler, so the hoisting pass (docs/70 section 7.2) binds a `try`
+  // expression that has operands ahead of it to a local first (D1122); the JVM awaits in place, so an `await` stays.
+  // A generic of a restored package no package of the bundle declares is specialised from the body its interface carries (docs/70
+  // section 9.4, D1232); every private function is `public static` in its package's class (D1222), so no carried body is held back.
+  val heldBack: List[String] = newList()
+  val mono = if depDefaults.ifaces.count == 0 {
+    pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns)
+  } else {
+    pipeMonoTirFunctionsOnlyCarried(
+      interner,
+      elaborated,
+      shown.fns,
+      pipeCarriedProvider(depDefaults, interner, true, heldBack, ownContracts, false, releaseElided)
+    )
+  }
+  for d in pipeMonoDiagnostics(mono) {
+    monoDiagsOut.add(d)
+  }
+  if monoDiagsOut.count > 0 {
+    return res
+  }
+  val erased = pipeHoistTriesTir(pipeEraseTir(mono.pkgs))
+  if erased.count == 0 {
+    return res
+  }
+  val hasInstances = erased[erased.count - 1].pkg.name == instancesPackageName()
+  val own = if hasInstances { erased.count - 1 } else { erased.count }
+  var i = 0
+  while i < own {
+    val pair: List[TirBuild.PackageBuild] = newList()
+    pair.add(erased[i])
+    if hasInstances {
+      pair.add(erased[erased.count - 1])
+    }
+    val unit = mergeInstances(pair)
+    val unitNames: Map[Int, String] = newMap()
+    for id in mapKeys(unit.names) {
+      match mapGet(unit.names, id) {
+        case Some(k) -> unitNames.add(id, TirLower.aliasExternArgs(k, externAliases))
+        case None -> ()
+      }
+    }
+    val census = match mapGet(censuses, erased[i].pkg.name) { case Some(c) -> c; case None -> TirLower.newTirCensus() }
+    res.add(
+      erased[i].pkg.name,
+      TirLower.TirUnitInput(
+        pkg = unit.pkg,
+        names = unitNames,
+        census = census,
+        cases = unit.cases,
+        contractsElaborated = true,
+        checkedArith = match mapGet(checkedArith, erased[i].pkg.name) { case Some(b) -> b; case None -> false },
+        keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
+        rangeSubjects = match mapGet(rangeSubjects, erased[i].pkg.name) { case Some(m) -> m; case None -> newMap() }
+      )
+    )
+    i = i + 1
+  }
+  res
+}
+
+/// The unit of the package `name` as the one-element list `codegenPackageInto` takes, empty when the package has none.
+func tirUnitOf(units: in Map[String, TirLower.TirUnitInput], name: in String): List[TirLower.TirUnitInput] {
+  val res: List[TirLower.TirUnitInput] = newList()
+  match mapGet(units, name) {
+    case Some(u) -> res.add(u)
+    case None -> ()
+  }
+  res
+}
+
 func codegenPackageInto(
   file: in SourceFile,
   registry: in Map[String, JvmFuncSig],
@@ -1853,6 +1881,7 @@ func codegenPackageInto(
   fileName: in String,
   // #6596: see `Jvm.Codegen.lowerRecord`'s matching parameter doc comment.
   unsafeFieldLockNames: in Map[String, Bool],
+  tir: in List[TirLower.TirUnitInput] = newList(),
 ): Unit {
   // `file` here already has its `alias X = ...` references resolved — see
   // `runMiddleEnd`'s #6404 comment; every caller of `codegenPackageInto`
@@ -1865,7 +1894,8 @@ func codegenPackageInto(
     ctorReg,
     autoFfi,
     externSeed,
-    unsafeFieldLockNames
+    unsafeFieldLockNames,
+    tir
   )
   val pool = poolNew()
   val classFiles = lowerPackage(pkg, pool)
@@ -2772,6 +2802,25 @@ func collectMonoSpecializedSigs(
 // Back-compat forwarder: no feature flags, so no `@cfg` erasure runs.  Callers
 // that thread a manifest's `[features]` table (the in-process CLI path) use
 // `compileToJarBundledWithFeatures`.
+/// The coded abort for a builder rejection (`CODE: text at line:col`).  `J007` and `J009` carry the owning package ahead of
+/// `line:col`, the form the AST lowering raised them in (#6422, #6427); the other codes keep `error[CODE]: text`.
+func rejectionDiagnostic(pkg: in String, msg: in String): String {
+  val colon = Str.indexOfRaw(msg, ":")
+  if colon <= 0 {
+    return "error: " + msg
+  }
+  val code = msg.substring(0, colon)
+  val rest = msg.substring(colon + 1, msg.length - colon - 1)
+  if code == "J007" or code == "J009" {
+    val at = Str.lastIndexOfRaw(rest, " at ")
+    if at >= 0 {
+      val pos = rest.substring(at + 4, rest.length - at - 4)
+      return "error[" + code + "]: " + pkg.replace("/", ".") + ":" + pos + ":" + rest.substring(0, at)
+    }
+  }
+  "error[" + code + "]:" + rest
+}
+
 pub func compileToJarBundled(
   source: in String,
   outputPath: in String,
@@ -3131,6 +3180,10 @@ func jvmProjectFrontEnd(
   while cui < canonicalUser.count {
     userFiles[cui] = canonicalUser[cui]
     cui = cui + 1
+  }
+  // B0020 (D1460): packages of the project that import each other are an error, before any package is checked.
+  if not pipeCheckPackageCycles(sink, userFiles) {
+    return None
   }
 
   // docs/58 (D121): collect wire/config templates across every project
@@ -3852,6 +3905,9 @@ pub func compileProjectToJarBundledWithRestored(
   // Where the build's diagnostics go: printed, or collected for a caller
   // that decides what to show (`Lyric.Emitter.emitProjectCollecting`, #8667).
   sink: in DiagSink = printDiagnostics(),
+  // Package name -> the proofs `lyric build --prove` holds for it (docs/70 §10.3, D1187), recorded in its
+  // interface; packages absent from the map record none.
+  proofsByPkg: in Map[String, PackageProofs] = newMap(),
 ): Bool {
   val fe = match jvmProjectFrontEnd(pkgs, stdlibSources, activeFeatures, declaredFeatures, depTemplates, defines, restoredArtifacts, pkgFeatures, sink) {
     case Some(f) -> f
@@ -4372,7 +4428,14 @@ pub func compileProjectToJarBundledWithRestored(
   // core every JVM build (single-file `emitJvmInProcess` and true
   // multi-package project builds) funnels through, so this is the one place
   // that must feed both lists.
-  val stdlibGenFuncs = collectStdlibGenericFuncsJvm(stdlibFiles)
+  // A project package's generics come from its array-typed original: the list-typed copy has no `buffer[T]` left
+  // in a signature, so a consumer's check of the specialisation could neither find the buffer operations of the
+  // contract assertions the elaborator copied into the body nor lower them (#9571).
+  val genericSourceFiles: List[SourceFile] = newList()
+  for gf in stdlibFiles {
+    genericSourceFiles.add(arrayTypedOrSelf(arrayTypedByPkg, gf))
+  }
+  val stdlibGenFuncs = collectStdlibGenericFuncsJvm(genericSourceFiles)
   val stdlibNonGenFuncs = collectStdlibNonGenericFuncsJvm(stdlibFiles)
   val allMonoFuncs: List[FunctionDecl] = newList()
   var sgfj = 0
@@ -4536,122 +4599,99 @@ pub func compileProjectToJarBundledWithRestored(
   val userRecvClasses: Map[String, String] = newMap()
   val userCallArities: Map[String, Int] = newMap()
   val userCallees: Map[String, String] = newMap()
+  val userRangeSubjects: Map[String, String] = newMap()
   val userIface: List[IfaceBuild.IfaceOutcome] = newList()
-  match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, userFile), importedPkgs, allMonoFuncs, allTemplates, true, userPkgLabel, userPkgFiles, userChecked, userRecvClasses, userCallArities, Some(value = weaveTypeIndex), unwrapOr(mapGet(ioForbiddenByPkg, userEntryPkgName), ""), contractsEnabled, false, sink, jvmIterResolver(hostIterIx), userIface, true, calleesOut = userCallees, depDefaults = projDepDefaults) {
-    case Some(f) -> {
-      // Register sigs synthesised by `deriveFile` (inside `runMiddleEnd`) so
-      // that call-site resolution in `codegenPackageInto` can find them.  The
-      // `collectFileSigs(userFile, registry)` above ran on the pre-derive file
-      // and therefore missed free functions like `Point.equals` / `Color.show`,
-      // causing the call sites to fall through to the `invokevirtual Object`
-      // guess — a NoSuchMethodError at runtime (#3139).
-      // Use the narrow `collectDeriveFreeSigs` (only `.`-named items) rather
-      // than the full `collectFileSigs` to avoid the stage-0 bootstrap
-      // List[Option[Expr]] miscompile on paramDefaults.add().
-      collectDeriveFreeSigs(
-        f,
-        registry,
-        externSeedForFileCached(f, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
-      // Register aspect-weave-synthesised targets / wrappers (`__aspect_*`)
-      // from the post-weave file so the `proceed(args)` call resolves to the
-      // real descriptor instead of the `(…)Object` guess (#3402, JVM analogue).
-      collectAspectWovenSigs(
-        f,
-        registry,
-        externSeedForFileCached(f, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
-      // Register B'-mode shape-keyed specialised functions (`__lyric_bmode_*`,
-      // docs/55) from the post-weave file so a per-match wrapper's call to the
-      // shared specialised function resolves to the real descriptor (#4600).
-      collectBModeWovenSigs(
-        f,
-        registry,
-        externSeedForFileCached(f, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
-      // Register monomorphizer-specialised copies (`mapKeys__String__Int`, …)
-      // from the post-mono file so their call sites resolve to the real
-      // descriptor (#3229; the #3676 map-iteration symptom).
-      collectMonoSpecializedSigs(
-        f,
-        registry,
-        externSeedForFileCached(f, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-        ctorReg
-      )
-      // A protected type the middle end specialised per length (`Ring__V3`,
-      // #8149) is absent from the pre-middle-end registry: register the
-      // post-mono file's protected types so calls on them resolve.
-      collectFileSigsSeeded(
-        protectedTypesOnly(f),
-        registry,
-        externSeedForFileCached(f, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-        ctorReg
-      )
-      collectProtectedSpecFuncSigs(
-        f,
-        registry,
-        externSeedForFileCached(f, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-        ctorReg
-      )
-      // Register weaver-synthesised record fields (`__LyricBModeCallContext`,
-      // `__LyricBModeCfg_*`, `__LyricBModeArgs_*`, docs/55/56) from the
-      // post-weave file: `caseReg` above was built from the pre-weave
-      // `userFile`, so these types are absent and a `config.<field>` /
-      // row-typed `args.<field>` read inside the shared specialised function
-      // panics with "has no known field or member" (#4600).
-      // `collectFileCasesExtern` first-wins-guards on `into.containsKey`, so
-      // re-running it over the whole post-weave file is a safe additive scan.
-      collectFileCasesExtern(
-        f,
-        caseReg,
-        externSeedForFileCached(f, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
-      // Register the SAME weaver-synthesised records as constructable types
-      // (`new + invokespecial <init>` instead of the plain-function-call
-      // guess) — `ctorReg` above was ALSO built from the pre-weave `userFile`
-      // and misses `__LyricBModeCallContext(...)` construction at the B'-mode
-      // call site, producing a NoSuchMethodError for a phantom static method
-      // (#4600).  `collectFileCtors` first-wins-guards the same way.
-      collectFileCtors(f, ctorReg)
-      val (fContractName, fContractData) = contractZipEntry(
-        if userChecked.count > 0 { userChecked[0] } else { userFile },
-        f,
-        dottedPath(f.packageDecl.path),
-        jarVersion
-      )
-      contractEntryNames.add(fContractName)
-      contractEntryDatas.add(fContractData)
-      // #6866, D-progress-941: this package's config-block annotation
-      // metadata, alongside its contract.
-      val (fAnnoName, fAnnoData) = annotationMetaZipEntry(userFile, dottedPath(f.packageDecl.path))
-      contractEntryNames.add(fAnnoName)
-      contractEntryDatas.add(fAnnoData)
-      match interfaceZipBytes(userIface) {
-        case Some(ifData) -> {
-          contractEntryNames.add(interfaceZipName(dottedPath(f.packageDecl.path)))
-          contractEntryDatas.add(ifData)
-        }
-        case None -> ()
-      }
-      val userFileName = match mapGet(pkgPathByName, dottedPath(f.packageDecl.path)) { case Some(p) -> p; case None -> "" }
-      codegenPackageInto(
-        f,
-        registry,
-        caseReg,
-        ctorReg,
-        autoFfi,
-        allClasses,
-        withRecvClasses(
-          externSeedForFileCached(f, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-          userRecvClasses,
-          userCallArities,
-          userCallees
-        ),
-        userFileName,
-        unsafeFieldLockNames
-      )
+  val userGenerics: List[Item] = newList()
+  val userTirOut: List[TirBuild.PackageBuild] = newList()
+  val userTirCensus = TirLower.newTirCensus()
+  val userTirInterner: List[DefPathInterner] = newList()
+  userTirInterner.add(newDefPathInterner())
+  val userMid = runMiddleEnd(
+    arrayTypedOrSelf(arrayTypedByPkg, userFile),
+    importedPkgs,
+    allMonoFuncs,
+    allTemplates,
+    true,
+    userPkgLabel,
+    userPkgFiles,
+    userChecked,
+    userRecvClasses,
+    userCallArities,
+    Some(value = weaveTypeIndex),
+    unwrapOr(mapGet(ioForbiddenByPkg, userEntryPkgName), ""),
+    contractsEnabled,
+    false,
+    sink,
+    jvmIterResolver(hostIterIx),
+    userIface,
+    true,
+    calleesOut = userCallees,
+    rangeSubjectsOut = userRangeSubjects,
+    depDefaults = projDepDefaults,
+    tirOut = userTirOut,
+    tirInterner = userTirInterner,
+    genericItemsOut = userGenerics,
+    proofs = mapGet(proofsByPkg, userEntryPkgName)
+  )
+  var userOk = false
+  var uf = userFile
+  match userMid {
+    case Some(x) -> {
+      uf = x
+      userOk = true
     }
-    case None -> return false
+    case None -> ()
+  }
+  if not userOk {
+    return false
+  }
+  val userTirName = if userTirOut.count > 0 { userTirOut[0].pkg.name } else { "" }
+  // The package's generics carry its elaborated checks for the packages and the contract that specialise them
+  // (D928, #9466).
+  val userCheckedFile = if userChecked.count > 0 { userChecked[0] } else { userFile }
+  val userElaborated: List[FunctionDecl] = newList()
+  pipeAddElaboratedGenericFuncs(
+    userCheckedFile,
+    userGenerics,
+    dottedPath(userFile.packageDecl.path),
+    pipeOriginImportsOf(userFile.imports),
+    userElaborated
+  )
+  pipeReplacePackageGenerics(allMonoFuncs, dottedPath(userFile.packageDecl.path), userElaborated)
+  val (fContractName, fContractData) = contractZipEntry(
+    pipeWithElaboratedGenerics(userCheckedFile, userGenerics),
+    uf,
+    dottedPath(uf.packageDecl.path),
+    jarVersion
+  )
+  contractEntryNames.add(fContractName)
+  contractEntryDatas.add(fContractData)
+  // #6866, D-progress-941: this package's config-block annotation
+  // metadata, alongside its contract.
+  val (fAnnoName, fAnnoData) = annotationMetaZipEntry(userFile, dottedPath(uf.packageDecl.path))
+  contractEntryNames.add(fAnnoName)
+  contractEntryDatas.add(fAnnoData)
+  match interfaceZipBytes(userIface) {
+    case Some(ifData) -> {
+      contractEntryNames.add(interfaceZipName(dottedPath(uf.packageDecl.path)))
+      contractEntryDatas.add(ifData)
+    }
+    case None -> ()
+  }
+
+  // The project's packages' TIR, over one interner, in the order the middle ends ran; every package's unit is built once
+  // all of them have (D990).
+  val tirBuilds: List[TirBuild.PackageBuild] = newList()
+  val tirCensuses: Map[String, TirLower.TirCensus] = newMap()
+  val tirRangeSubjects: Map[String, Map[String, String]] = newMap()
+  val tirArith: Map[String, Bool] = newMap()
+  val tirReleaseElided: Map[String, Bool] = newMap()
+  for pb in userTirOut {
+    tirBuilds.add(pb)
+    tirCensuses.add(pb.pkg.name, userTirCensus)
+    tirRangeSubjects.add(pb.pkg.name, userRangeSubjects)
+    tirArith.add(pb.pkg.name, not hasWrappingArith(userFile))
+    tirReleaseElided.add(pb.pkg.name, releaseElides(userFile.fileAnnotations))
   }
 
   // For every bundled package, a codegen failure is **fatal** when the package
@@ -4668,9 +4708,13 @@ pub func compileProjectToJarBundledWithRestored(
   // successful build does not print self-hosted-coverage-gap noise from
   // unrelated stdlib code.  Real errors still surface — referenced-package
   // codegen panics are echoed via the fatal J002 path below.
-  var bi = 0
+  // The middle end of every bundled package runs before any code is generated, so the TIR of the whole bundle can be built
+  // over one interner (D990).  Signature registration and code generation, which depend on the signature registry, follow
+  // in a second loop.
+  val mids: List[BundledMid] = newList()
   var skippedCount = 0
   val skippedNames: List[String] = newList()
+  var bi = 0
   while bi < toBundle.count {
     val f = toBundle[bi]
     val pkgName = dottedPath(f.packageDecl.path)
@@ -4679,97 +4723,46 @@ pub func compileProjectToJarBundledWithRestored(
     // fatally, unlike bundled stdlib files.
     val isProjectPkg = projectOwners.containsKey(pkgJvmOwner(f.packageDecl.path))
     val reachable = referencedPkgs.containsKey(pkgJvmOwner(f.packageDecl.path)) or isProjectPkg
-    // A codegen panic for a REACHABLE package is always fatal (see the catch
-    // below) and aborts the whole build, so no rollback is ever needed for
-    // it — only take the snapshot for an unreached package, where a panic
-    // gets silently J003-skipped and must not leave this package's
-    // signatures/cases/ctors behind for a later package to resolve into
-    // (#6766).
-    var registryBefore: Map[String, Bool] = newMap()
-    var caseRegBefore: Map[String, Bool] = newMap()
-    var ctorRegBefore: Map[String, Bool] = newMap()
-    if not reachable {
-      registryBefore = snapshotKeySet(registry)
-      caseRegBefore = snapshotKeySet(caseReg)
-      ctorRegBefore = snapshotKeySet(ctorReg)
-    }
     // #6678: prefer the real on-disk path over the bare package name for
-    // this sibling project package's diagnostics gate too — the same
-    // `pkgPathByName` lookup `bundledFileName` below already performs for
-    // the `SourceFile` attribute, and the same "path when known, else
-    // name" fallback `Msil.Bridge` uses (#6610/#6643).
+    // this sibling project package's diagnostics gate too, and the same
+    // "path when known, else name" fallback `Msil.Bridge` uses (#6610/#6643).
     val siblingPkgLabel = match mapGet(pkgPathByName, pkgName) { case Some(p) -> p; case None -> pkgName }
     val siblingPkgFiles: List[String] = match mapGet(pkgFilesByName, pkgName) {
       case Some(o) -> o
       case None -> newList()
     }
-    val ok = try {
+    val midOk = try {
       val siblingChecked: List[SourceFile] = newList()
       val siblingRecvClasses: Map[String, String] = newMap()
       val siblingCallArities: Map[String, Int] = newMap()
       val siblingCallees: Map[String, String] = newMap()
+      val siblingRangeSubjects: Map[String, String] = newMap()
       val siblingIface: List[IfaceBuild.IfaceOutcome] = newList()
+      val siblingGenerics: List[Item] = newList()
+      val siblingTirOut: List[TirBuild.PackageBuild] = newList()
+      val siblingTirCensus = TirLower.newTirCensus()
       // Stdlib contracts are always enabled (#7748);
       // stdlib authors' contracts run in all cases. Project packages respect
       // the manifest [contracts] enabled setting.
       val pkgContractsEnabled = if isProjectPkg { contractsEnabled } else { true }
-      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allMonoFuncs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults) {
+      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allMonoFuncs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults, genericItemsOut = siblingGenerics, tirOut = siblingTirOut, tirInterner = userTirInterner, rangeSubjectsOut = siblingRangeSubjects, proofs = if isProjectPkg { mapGet(proofsByPkg, pkgName) } else { None }) {
         case Some(ff) -> {
-          // #7502: register THIS bundled/sibling package's own
-          // derive-synthesised free functions (`Point.fromJson`, `Point.
-          // equals`, …) too — `collectFileSigsSeeded` ran earlier on the
-          // PRE-derive `toBundle[bi]` source and therefore missed them
-          // (same #3139 rationale `collectDeriveFreeSigs`'s call for the
-          // user's own file, above, documents), so a call from a DIFFERENT
-          // package to one of this package's `@derive`/`@generate`
-          // functions fell through to the erased `(…)Object` auto-FFI
-          // guess (`auto-FFI: class '<pkg>.<Type>' not found`) instead of
-          // resolving through the registered static call.
-          collectDeriveFreeSigs(
-            ff,
-            registry,
-            externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-          )
-          collectAspectWovenSigs(
-            ff,
-            registry,
-            externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-          )
-          collectBModeWovenSigs(
-            ff,
-            registry,
-            externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-          )
-          collectMonoSpecializedSigs(
-            ff,
-            registry,
-            externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-            ctorReg
-          )
-          collectFileSigsSeeded(
-            protectedTypesOnly(ff),
-            registry,
-            externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-            ctorReg
-          )
-          collectProtectedSpecFuncSigs(
-            ff,
-            registry,
-            externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-            ctorReg
-          )
-          collectFileCasesExtern(
-            ff,
-            caseReg,
-            externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-          )
-          collectFileCtors(ff, ctorReg)
           // #4994: only the project's OWN packages get a contract resource —
           // a merely-referenced stdlib package (isProjectPkg == false) never
           // does, matching `Msil.Bridge`'s `embedLyricContract` scope.
           if isProjectPkg {
+            val siblingCheckedFile = if siblingChecked.count > 0 { siblingChecked[0] } else { f }
+            val siblingElaborated: List[FunctionDecl] = newList()
+            pipeAddElaboratedGenericFuncs(
+              siblingCheckedFile,
+              siblingGenerics,
+              pkgName,
+              pipeOriginImportsOf(f.imports),
+              siblingElaborated
+            )
+            pipeReplacePackageGenerics(allMonoFuncs, pkgName, siblingElaborated)
             val (ffContractName, ffContractData) = contractZipEntry(
-              if siblingChecked.count > 0 { siblingChecked[0] } else { f },
+              pipeWithElaboratedGenerics(siblingCheckedFile, siblingGenerics),
               ff,
               pkgName,
               jarVersion
@@ -4789,22 +4782,27 @@ pub func compileProjectToJarBundledWithRestored(
               case None -> ()
             }
           }
-          val bundledFileName = match mapGet(pkgPathByName, pkgName) { case Some(p) -> p; case None -> "" }
-          codegenPackageInto(
-            ff,
-            registry,
-            caseReg,
-            ctorReg,
-            autoFfi,
-            allClasses,
-            withRecvClasses(
-              externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-              siblingRecvClasses,
-              siblingCallArities,
-              siblingCallees
-            ),
-            bundledFileName,
-            unsafeFieldLockNames
+          val tirName = if siblingTirOut.count > 0 { siblingTirOut[0].pkg.name } else { "" }
+          for pb in siblingTirOut {
+            tirBuilds.add(pb)
+            tirCensuses.add(pb.pkg.name, siblingTirCensus)
+            tirRangeSubjects.add(pb.pkg.name, siblingRangeSubjects)
+            if isProjectPkg {
+              tirArith.add(pb.pkg.name, not hasWrappingArith(f))
+              tirReleaseElided.add(pb.pkg.name, releaseElides(f.fileAnnotations))
+            }
+          }
+          mids.add(
+            BundledMid(
+              index = bi,
+              file = ff,
+              recvClasses = siblingRecvClasses,
+              callArities = siblingCallArities,
+              callees = siblingCallees,
+              census = siblingTirCensus,
+              tirName = tirName,
+              reachable = reachable
+            )
           )
           true
         }
@@ -4814,6 +4812,285 @@ pub func compileProjectToJarBundledWithRestored(
         // the build as it does on `--target native` (#7933), reachable or not.
         case None -> false
       }
+    } catch Bug as b {
+      // Diagnostic code registry (J001-J003 are emitted directly in this file;
+      // J004 lives in `codegen/05_stmts.l` (`lowerTryCatchExpr`) and J005 in
+      // `codegen/04_calls.l` (`lowerAutoFfiConstructorCall`) — check both before
+      // reusing the next number (#3322).
+      if reachable {
+        // A codegen panic already carrying its own `error[J00N]:` code (e.g.
+        // J004/J005) is passed through untouched — re-prefixing it with J002
+        // produced nested "error[J002]: error[J004]: ..." output (#3311).
+        val failure = if b.message.startsWith("error[J0") {
+          b.message
+        } else {
+          "error[J002]: JVM codegen failed for referenced package '" + pkgName + "': " + b.message
+        }
+        jvmBuildReport(
+          sink,
+          DiagError,
+          failure,
+          "  this package's functions are called by the program, so it must compile; " +
+            "the failure above names the symbol or construct the JVM backend could not lower"
+        )
+        false
+      } else {
+        // Unreached package whose codegen failed: not a build error because its
+        // bytecode is never invoked, but counted (with the package name and the
+        // panic's own message) so the J003 note below names exactly what was
+        // dropped and why instead of an anonymous count.
+        //
+        // Roll back whatever this package's signature registration
+        // contributed to the bundle-wide registry/caseReg/ctorReg before it
+        // panicked — otherwise a LATER bundled package could still resolve a
+        // bare call into a class that was never written to the JAR, since
+        // those registrations happened unconditionally above regardless of
+        // whether codegen itself then succeeded (#6766).
+        skippedCount = skippedCount + 1
+        skippedNames.add(pkgName + " (" + b.message + ")")
+        true
+      }
+    }
+    if not midOk {
+      return false
+    }
+    bi = bi + 1
+  }
+
+  val monoDiags: List[Diagnostic] = newList()
+  val tirUnits: Map[String, TirLower.TirUnitInput] = if tirBuilds.count > 0 and userTirInterner.count > 0 {
+    // The host types the program names by an alias: an instance of a generic at one is named by the alias (`keepFirst__JObj`).
+    val externAliases: Map[String, String] = newMap()
+    val aliasFiles: List[SourceFile] = newList()
+    aliasFiles.add(userFile)
+    for m in mids {
+      aliasFiles.add(m.file)
+    }
+    for af in aliasFiles {
+      for it in af.items {
+        match it.kind {
+          case IExternType(decl) -> {
+            if isNone(decl.generics) and not externAliases.containsKey(decl.clrName) {
+              externAliases.add(decl.clrName, decl.name)
+            }
+          }
+          case _ -> ()
+        }
+      }
+    }
+    jvmBundleTirUnits(
+      userTirInterner[0],
+      tirBuilds,
+      tirCensuses,
+      tirArith,
+      contractsEnabled,
+      tirRangeSubjects,
+      externAliases,
+      tirReleaseElided,
+      projDepDefaults,
+      monoDiags
+    )
+  } else {
+    newMap()
+  }
+  if monoDiags.count > 0 {
+    val monoFiles: List[String] = newList()
+    val _ = pipeGateTo(sink, "", monoFiles, monoDiags)
+    return false
+  }
+
+  // The user package first (its codegen failing is always fatal), registering the signatures its middle end synthesised.
+  // Register sigs synthesised by `deriveFile` (inside `runMiddleEnd`) so
+  // that call-site resolution in `codegenPackageInto` can find them.  The
+  // `collectFileSigs(userFile, registry)` above ran on the pre-derive file
+  // and therefore missed free functions like `Point.equals` / `Color.show`,
+  // causing the call sites to fall through to the `invokevirtual Object`
+  // guess — a NoSuchMethodError at runtime (#3139).
+  // Use the narrow `collectDeriveFreeSigs` (only `.`-named items) rather
+  // than the full `collectFileSigs` to avoid the stage-0 bootstrap
+  // List[Option[Expr]] miscompile on paramDefaults.add().
+  collectDeriveFreeSigs(
+    uf,
+    registry,
+    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+  )
+  // Register aspect-weave-synthesised targets / wrappers (`__aspect_*`)
+  // from the post-weave file so the `proceed(args)` call resolves to the
+  // real descriptor instead of the `(…)Object` guess (#3402, JVM analogue).
+  collectAspectWovenSigs(
+    uf,
+    registry,
+    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+  )
+  // Register B'-mode shape-keyed specialised functions (`__lyric_bmode_*`,
+  // docs/55) from the post-weave file so a per-match wrapper's call to the
+  // shared specialised function resolves to the real descriptor (#4600).
+  collectBModeWovenSigs(
+    uf,
+    registry,
+    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+  )
+  // Register monomorphizer-specialised copies (`mapKeys__String__Int`, …)
+  // from the post-mono file so their call sites resolve to the real
+  // descriptor (#3229; the #3676 map-iteration symptom).
+  collectMonoSpecializedSigs(
+    uf,
+    registry,
+    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
+    ctorReg
+  )
+  // A protected type the middle end specialised per length (`Ring__V3`,
+  // #8149) is absent from the pre-middle-end registry: register the
+  // post-mono file's protected types so calls on them resolve.
+  collectFileSigsSeeded(
+    protectedTypesOnly(uf),
+    registry,
+    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
+    ctorReg
+  )
+  collectProtectedSpecFuncSigs(
+    uf,
+    registry,
+    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
+    ctorReg
+  )
+  // Register weaver-synthesised record fields (`__LyricBModeCallContext`,
+  // `__LyricBModeCfg_*`, `__LyricBModeArgs_*`, docs/55/56) from the
+  // post-weave file: `caseReg` above was built from the pre-weave
+  // `userFile`, so these types are absent and a `config.<field>` /
+  // row-typed `args.<field>` read inside the shared specialised function
+  // panics with "has no known field or member" (#4600).
+  // `collectFileCasesExtern` first-wins-guards on `into.containsKey`, so
+  // re-running it over the whole post-weave file is a safe additive scan.
+  collectFileCasesExtern(
+    uf,
+    caseReg,
+    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+  )
+  // Register the SAME weaver-synthesised records as constructable types
+  // (`new + invokespecial <init>` instead of the plain-function-call
+  // guess) — `ctorReg` above was ALSO built from the pre-weave `userFile`
+  // and misses `__LyricBModeCallContext(...)` construction at the B'-mode
+  // call site, producing a NoSuchMethodError for a phantom static method
+  // (#4600).  `collectFileCtors` first-wins-guards the same way.
+  collectFileCtors(uf, ctorReg)
+  val userFileName = match mapGet(pkgPathByName, dottedPath(uf.packageDecl.path)) { case Some(p) -> p; case None -> "" }
+  codegenPackageInto(
+    uf,
+    registry,
+    caseReg,
+    ctorReg,
+    autoFfi,
+    allClasses,
+    withRecvClasses(
+      externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
+      userRecvClasses,
+      userCallArities,
+      userCallees
+    ),
+    userFileName,
+    unsafeFieldLockNames,
+    tirUnitOf(tirUnits, userTirName)
+  )
+  if TirLower.tirCensusRequested() {
+    TirLower.reportCensus(userFileName, TirLower.tirCensusLines(userTirCensus))
+  }
+
+  // Every bundled package: its synthesised signatures, then its code.
+  var mi = 0
+  while mi < mids.count {
+    val m = mids[mi]
+    mi = mi + 1
+    val f = toBundle[m.index]
+    val ff = m.file
+    val pkgName = dottedPath(f.packageDecl.path)
+    val reachable = m.reachable
+    // A codegen panic for a REACHABLE package is always fatal (see the catch
+    // below) and aborts the whole build, so no rollback is ever needed for
+    // it - only take the snapshot for an unreached package, where a panic
+    // gets silently J003-skipped and must not leave this package's
+    // signatures/cases/ctors behind for a later package to resolve into
+    // (#6766).
+    var registryBefore: Map[String, Bool] = newMap()
+    var caseRegBefore: Map[String, Bool] = newMap()
+    var ctorRegBefore: Map[String, Bool] = newMap()
+    if not reachable {
+      registryBefore = snapshotKeySet(registry)
+      caseRegBefore = snapshotKeySet(caseReg)
+      ctorRegBefore = snapshotKeySet(ctorReg)
+    }
+    val ok = try {
+      // #7502: register THIS bundled/sibling package's own
+      // derive-synthesised free functions (`Point.fromJson`, `Point.
+      // equals`, …) too — `collectFileSigsSeeded` ran earlier on the
+      // PRE-derive `toBundle[bi]` source and therefore missed them
+      // (same #3139 rationale `collectDeriveFreeSigs`'s call for the
+      // user's own file, above, documents), so a call from a DIFFERENT
+      // package to one of this package's `@derive`/`@generate`
+      // functions fell through to the erased `(…)Object` auto-FFI
+      // guess (`auto-FFI: class '<pkg>.<Type>' not found`) instead of
+      // resolving through the registered static call.
+      collectDeriveFreeSigs(
+        ff,
+        registry,
+        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+      )
+      collectAspectWovenSigs(
+        ff,
+        registry,
+        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+      )
+      collectBModeWovenSigs(
+        ff,
+        registry,
+        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+      )
+      collectMonoSpecializedSigs(
+        ff,
+        registry,
+        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
+        ctorReg
+      )
+      collectFileSigsSeeded(
+        protectedTypesOnly(ff),
+        registry,
+        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
+        ctorReg
+      )
+      collectProtectedSpecFuncSigs(
+        ff,
+        registry,
+        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
+        ctorReg
+      )
+      collectFileCasesExtern(
+        ff,
+        caseReg,
+        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+      )
+      collectFileCtors(ff, ctorReg)
+      val bundledFileName = match mapGet(pkgPathByName, pkgName) { case Some(p) -> p; case None -> "" }
+      codegenPackageInto(
+        ff,
+        registry,
+        caseReg,
+        ctorReg,
+        autoFfi,
+        allClasses,
+        withRecvClasses(
+          externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
+          m.recvClasses,
+          m.callArities,
+          m.callees
+        ),
+        bundledFileName,
+        unsafeFieldLockNames,
+        tirUnitOf(tirUnits, m.tirName)
+      )
+      if TirLower.tirCensusRequested() and m.tirName != "" {
+        TirLower.reportCensus(userFileName, TirLower.tirBundledCensusLines(pkgName, m.census))
+      }
+      true
     } catch Bug as b {
       // Diagnostic code registry (J001-J003 are emitted directly in this file;
       // J004 lives in `codegen/05_stmts.l` (`lowerTryCatchExpr`) and J005 in
@@ -4859,7 +5136,6 @@ pub func compileProjectToJarBundledWithRestored(
     if not ok {
       return false
     }
-    bi = bi + 1
   }
   if skippedCount > 0 {
     var skippedLines = ""
@@ -4876,6 +5152,45 @@ pub func compileProjectToJarBundledWithRestored(
         "if that happens, please file an issue",
       skippedLines
     )
+  }
+
+  // A program the host's metadata or the backend's own rules show can never build or link (D616) is refused by the builder under the backend's
+  // code (`J005`, `J008`) and has no typed-IR body; the TIR gate leaves it to the backend, which reports it as the coded abort the AST lowering
+  // used to raise (D1438).
+  for pb in tirBuilds {
+    for f in pb.failed {
+      if f.rejected and f.messages.count > 0 {
+        panic(rejectionDiagnostic(pb.pkg.name, f.messages[0]))
+      }
+    }
+  }
+  // The typed IR is the only lowering (D1125, D1438): a function or module value it did not lower, and a reachable package it did not build,
+  // is a build error.
+  val strictBad = TirLower.tirStrictViolations(userFileName, userTirCensus)
+  var smi = 0
+  while smi < mids.count {
+    if mids[smi].reachable {
+      val pkgLabel = dottedPath(toBundle[mids[smi].index].packageDecl.path)
+      if mids[smi].tirName == "" {
+        strictBad.add(pkgLabel + ": the package has no typed IR")
+      } else {
+        for v in TirLower.tirStrictViolations(pkgLabel, mids[smi].census) {
+          strictBad.add(v)
+        }
+      }
+    }
+    smi = smi + 1
+  }
+  if strictBad.count > 0 {
+    for v in strictBad {
+      jvmBuildReport(
+        sink,
+        DiagError,
+        "error[J0010]: no typed-IR lowering: " + v,
+        "  the JVM backend lowers every function from the typed IR (docs/70 phase 4b); file the construct named above"
+      )
+    }
+    return false
   }
 
   // Main-Class from the user package declaration.

@@ -1,0 +1,7 @@
+[package]
+name = "reject-inout-widening"
+version = "0.1.0"
+[project]
+name = "RejectInoutWidening"
+[project.packages]
+"App" = "app"

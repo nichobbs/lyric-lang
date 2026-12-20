@@ -1,0 +1,3 @@
+# TIR builder: a comparison of a range-typed operand is built over the underlying values (docs/70 phase 4b part 16, D1307)
+
+`buildDeclaredBinary` converted the right operand of a comparison into the left operand's range type, so `f(two()) == 4` (a lambda whose inferred result is range-typed) range-checked `4` against `0 ..= 3` and panicked once a backend lowered it from TIR. Comparisons now read both operands as their underlying types, as arithmetic does (D1281). Pinned by a builder self-test and the `throughLambda` case of `scripts/ci/jvm-via-tir/rangecmp.l`; unblocks the JVM lowering of comparisons on range-typed operands (D1305).

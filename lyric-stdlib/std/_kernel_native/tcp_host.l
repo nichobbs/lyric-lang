@@ -412,6 +412,10 @@ extern func rtTlsReadBytesBoundedRaw(conn: NativePtr[Byte], fd: Int, maxBytes: L
 
 extern func rtTlsWriteBytesBoundedRaw(conn: NativePtr[Byte], fd: Int, bytes: slice[Byte], deadlineNanos: Long, wakeFd: Int): Int = "lyric_tls_write_bytes_bounded"
 
+// The listen queue length `hostListen` asks for; the operating system clamps it
+// to its own limit (`somaxconn`), as on dotnet and the JVM.
+val defaultListenBacklog: Int = 4096
+
 val boundedDone: Int = 1
 
 val boundedDeadline: Int = 2
@@ -443,11 +447,19 @@ val alpnPreference: String = "http/1.1"
 /// (issue #6806); a failure to allocate it closes the just-bound socket
 /// and reports `BindFailed` too, since a `Listener` this kernel cannot
 /// later interrupt is not safely usable.
-@unsafe_ffi
 @experimental
 pub func hostListen(host: in String, port: in Int): Result[Listener, TcpError] {
+  hostListenWithBacklog(host, port, defaultListenBacklog)
+}
+
+/// As `hostListen`, with an explicit listen queue length. The operating system
+/// clamps `backlog` to its own limit; a value below 1 asks for the default.
+@unsafe_ffi
+@experimental
+pub func hostListenWithBacklog(host: in String, port: in Int, backlog: in Int): Result[Listener, TcpError] {
   val c = toC(host)
-  val fd = rtSockListen(c, port, 128)
+  val queue = if backlog < 1 { defaultListenBacklog } else { backlog }
+  val fd = rtSockListen(c, port, queue)
   freeC(c)
   if fd >= 0 {
     var wakeRead: Int = -1
@@ -723,10 +735,15 @@ func buildServerCtx(cfg: in Tls.TlsServerConfig): Result[Long, TcpError] {
 /// before returning so a rejected peer never leaks a connection.
 @experimental
 pub func hostAcceptTls(l: in Listener, cfg: in Tls.TlsServerConfig): Result[Conn, TcpError] {
-  // No `validateServerConfig` call here: `hostUpgradeServerTls` below
-  // validates `cfg` itself, and it is the only other caller of
-  // `validateServerConfig`, so validating here too would just run the same
-  // check twice on every accept.
+  // A mutual-TLS misconfiguration (`requireClientCert` with no `clientCa`,
+  // #6042) is refused before any accept, as on dotnet and the JVM: waiting for
+  // a peer first would block the caller indefinitely on a configuration that
+  // can never serve one. `hostUpgradeServerTls` validates again, which is
+  // cheap against an accept.
+  match validateServerConfig(cfg) {
+    case Some(e) -> return Err(error = e)
+    case None -> ()
+  }
   match hostAccept(l) {
     case Err(e) -> Err(error = e)
     case Ok(plain) -> hostUpgradeServerTls(plain, cfg)

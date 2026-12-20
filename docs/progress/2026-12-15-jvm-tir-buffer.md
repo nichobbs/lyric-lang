@@ -1,0 +1,6 @@
+# 2026-12-15: JVM via-TIR lowers `buffer[T]` (D1246)
+
+docs/70 phase 4b, part 12, slice 2.
+
+- D1246: a `buffer[T]` is lowered as the copy-on-write handle the AST lowering has (an `ArrayList` whose first slot is the storage, a second slot marking shared storage): parameters, locals, results and record fields of buffer type, `b[i]` with the panic of the checked index, `b[i] = v` and `b[i] op= v` (the handle takes a private storage first), `b.length`, `b.toSlice()`, `Std.Buffer`'s two list bridges, a `for` over the buffer's value when the loop began, a copy as a fresh handle over shared storage, and a buffer captured by a `spawn` in a `scope`. The builder wraps a buffer copy site in `XArrayCopy` (as it did for arrays only), the verifier accepts the type, and native's `lowerArrayCopy` returns it unchanged. A write through an element of a buffer and a copy of an array of buffers stay on the AST path (D226).
+- Census (local, `--via-tir`): `buffer_self_test.l` 0 of 9 to 9 of 9, `buffer_spawn_self_test.l` 4 of 15 to 15 of 15, `buffer_panic_self_test.l` 2 of 6 to 6 of 6 (the 18 functions of the CI census). The three self-tests pass on the JVM with the lowering on (26, 7 and 5 cases), and `buffer_self_test.l` still passes on native (26 cases). New fixture `scripts/ci/jvm-via-tir/buffers.l` (14 of 14).

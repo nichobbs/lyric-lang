@@ -487,6 +487,7 @@ Core commands you will use constantly:
 | `lyric build --target native --triple wasm32-wasi --shape module\|component <file.l>` | Compile to WebAssembly: a module with JS glue, or a component with a WIT interface (Chapter 32) |
 | `lyric build --target native --shape plugin <file.l>` | Build a trusted plugin's shared library, which a native host loads into its own process (Linux, macOS; Chapter 33) |
 | `lyric build` | Build the discovered project (no source arg needed) |
+| `lyric build --prove` | Build the discovered project after proving each package as `lyric prove` does, recording `Proven` per function in the package interface (also `[build] prove = true`; needs z3 or cvc5; Chapter 18) |
 | `lyric run <file.l>` | Compile and immediately execute a single file |
 | `lyric run <file.l> --features a,b` | Run with features from the file's `lyric.toml` `[features]` (`--features` with no manifest is `F0049`) |
 | `lyric run` | Build and run the discovered project (no source arg needed) |
@@ -524,7 +525,8 @@ Core commands you will use constantly:
 | `lyric lint --error-on-warning` | Treat warnings as errors (CI gate) |
 | `lyric doc <file.l>` | Generate Markdown documentation from doc comments |
 | `lyric doc` | Generate docs for all packages in the discovered project |
-| `lyric interface dump <file.lyri\|assembly.dll\|library.jar>` | Print package interfaces as text, each followed by its hash (docs/70 §9.6); a .NET library embeds one per package, a JVM library one `META-INF/lyric/<Pkg>.lyri` entry per package, a native project build a `<Pkg>.lyri` beside its output |
+| `lyric interface dump <file.lyri\|assembly.dll\|library.jar>` | Print package interfaces as text, each followed by its hash (docs/70 §9.6); each function shows its verification level, proof status and `requires:`/`ensures:` clauses (format 9); a .NET library embeds one per package, a JVM library one `META-INF/lyric/<Pkg>.lyri` entry per package, a native project build a `<Pkg>.lyri` beside its output |
+| `lyric interface census [--verbose] [--with <library>]... <assembly.dll\|library.jar>` | Compare, per package, the declarations in the contract metadata with those built from the package interface and count the differences (docs/70 phase 5b) |
 | `lyric prove <file.l>` | Type-check, then run the SMT-backed verifier on `@proof_required` modules (an ill-typed program is not proved) |
 | `lyric prove` | Verify all packages in the discovered project |
 | `lyric prove --target <t> --features <f> --define K=V` | Type-check the program for that build before proving it |

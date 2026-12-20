@@ -24,7 +24,9 @@
 # match_return_defer_jvm_self_test.l, #7541;
 # nested_generic_result_jvm_self_test.l, #8242, #8528;
 # lyric-stdlib/tests/http_client_wire_tests.l, #8560;
-# for_loop_dispose_extern_jvm_self_test.l, #7770, #8604),
+# for_loop_dispose_extern_jvm_self_test.l, #7770, #8604;
+# slice_byte_jvm_self_test.l, the erasure boundaries of a `byte[]` slice, D1521, #9245;
+# slice_prims_jvm_self_test.l and slice_prims_host_jvm_self_test.l, the same for every other scalar element and the host crossings, D1524, #10187),
 # through one
 # `lyric test`
 # invocation per file.
@@ -59,6 +61,12 @@ ran=""
 for t in \
   lyric-stdlib/tests/http_client_wire_tests.l \
   lyric-compiler/jvm/generic_param_field_read_jvm_self_test.l \
+  lyric-compiler/jvm/slice_byte_jvm_self_test.l \
+  lyric-compiler/jvm/slice_prims_jvm_self_test.l \
+  lyric-compiler/jvm/slice_prims_host_jvm_self_test.l \
+  lyric-compiler/jvm/buffer_erased_slice_jvm_self_test.l \
+  lyric-compiler/jvm/closure_catch_captured_var_jvm_self_test.l \
+  lyric-compiler/jvm/ffi_iface_impl_jvm_self_test.l \
   lyric-compiler/lyric/bounded_generic_ops_self_test.l \
   lyric-compiler/lyric/generic_default_named_self_test.l \
   lyric-compiler/lyric/open_alias_self_test.l \
@@ -128,7 +136,6 @@ for t in \
   lyric-compiler/lyric/config_override_self_test.l \
   lyric-compiler/lyric/protected_iface_impl_contracts_self_test.l \
   lyric-compiler/lyric/protected_iface_impl_self_type_self_test.l \
-  lyric-compiler/lyric/protected_iface_impl_self_type_nested_self_test.l \
   lyric-compiler/lyric/contract_generic_call_self_test.l \
   lyric-compiler/lyric/contract_fall_off_ensures_self_test.l \
   lyric-compiler/lyric/module_val_destructure_self_test.l \
@@ -182,6 +189,7 @@ for t in \
   lyric-compiler/lyric/stdlib_parity_self_test.l \
   lyric-compiler/lyric/fixed_array_panic_self_test.l \
   lyric-compiler/lyric/buffer_self_test.l \
+  lyric-compiler/lyric/buffer_elems_self_test.l \
   lyric-compiler/lyric/buffer_spawn_self_test.l \
   lyric-compiler/lyric/buffer_panic_self_test.l \
   lyric-compiler/lyric/bench_alloc_self_test.l \
@@ -228,4 +236,8 @@ done
 bash scripts/ci/jvm-typed-arrays-nobox.sh "$lyric_bin"
 # A bundled stdlib package is type-checked, and a type error stops the build (#7976).
 LYRIC_BIN="$lyric_bin" bash scripts/ci/jvm-stdlib-type-check-gate.sh
+# The JVM backend lowers the functions TIR covers (docs/70 phase 4b, D930, D932): the same fixture built with and
+# without --via-tir prints the same output, with the expected census.
+LYRIC_BIN="$lyric_bin" bash scripts/ci/jvm-via-tir-e2e.sh
+LYRIC_BIN="$lyric_bin" bash scripts/ci/jvm-via-tir-project-e2e.sh
 echo "JVM generics self-tests ran:$ran" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

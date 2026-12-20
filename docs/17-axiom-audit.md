@@ -913,25 +913,6 @@ These entries are in `lyric-stdlib/std/_kernel/` and are JVM-target only.
 They count toward the shared extern cap (D038 Decision F) because they live
 in the same `_kernel/` directory as the .NET entries.
 
-### `Std.Jvm` — `lyric-stdlib/std/_kernel/jvm.l`
-
-```
-@axiom("Std.Jvm provides JVM-target escape hatches for interoperating with
-        Java exception semantics per docs/31-maven-linking.md Q-J012")
-```
-
-**BCL surface** (JVM): Java `try-catch` semantics via the JVM emitter's
-`tryCatch` codegen hook.
-
-**Gap**: Java checked-exception semantics are not part of the Lyric type
-system.  The JVM emitter inserts the `try-catch` at the bytecode level;
-the prover cannot reason about it.
-
-**Caller obligation**: Callers must handle both `Ok` and `Err` arms —
-`Error` subclasses propagate as unrecoverable JVM errors and are not caught.
-
-**Review**: Provisional (Phase 6).
-
 ### `Std.JvmExceptionHost` — `lyric-stdlib/std/_kernel/jvm_exception.l`
 
 ```
@@ -946,8 +927,7 @@ exceptions; `JvmException` is the Lyric opaque wrapper.
 **Gap**: Java exception hierarchies are a runtime property; the prover cannot
 model Java checked-exception resolution.
 
-**Caller obligation**: Use `Std.Jvm.tryCatch` to catch `JvmException`; do not
-use this module directly in application code.
+**Caller obligation**: Do not use this module directly in application code.
 
 **Review**: Provisional (Phase 6).
 
@@ -1064,16 +1044,15 @@ All are provisional pending weaver integration.
 | `Std.TlsHost`            | `tls_host.l`                 | 1      | 0           |
 | `Std.TcpHost`            | `tcp_host.l`                 | 1      | 0           |
 | `Std.HttpServerHost`     | `http_server_host.l`         | 1      | 0           |
-| `Std.Jvm`                | `jvm.l`                      | 0      | 1           |
 | `Std.JvmExceptionHost`   | `jvm_exception.l`            | 0      | 1           |
-| `Std.Task`               | `task.l`                     | 4      | 0           |
+| `Std.Task`               | `task.l`                     | 6      | 0           |
 | `Std.FfiHost`            | `ffi_host.l`                 | 1      | 0           |
 | `Std.BenchHost`          | `bench_host.l`               | 1      | 0           |
 | `Std.AnnotationMetaHost` | `annotation_meta_host.l`     | 1      | 0           |
 | `Std.ConfigOverrideHost` | `config_override_host.l`     | 1      | 0           |
 | `Std.PluginWasmBind`     | `plugin_wasm_bind.l`         | 1      | 0           |
 | `Std.PluginWasmLoad`     | `plugin_wasm_load.l`         | 1      | 0           |
-| **Total**                |                              | **40** | **2**       |
+| **Total**                |                              | **42** | **1**       |
 
 ### JVM kernel (`lyric-stdlib/std/_kernel_jvm/`)
 
@@ -1205,7 +1184,6 @@ spaces; consult the kernel file itself for the unfolded source.
 | `dotnet` | `Std.HttpHost` | `http_host.l` | System.Net.Http and System.Net.Security TLS configuration operations conform to their documented .NET contracts |
 | `dotnet` | `Std.HttpServerHost` | `http_server_host.l` | System.Threading.Tasks.Task.Run, System.Threading.Monitor, System.Threading.ThreadPool.SetMinThreads and System.Threading.SemaphoreSlim operations conform to their documented .NET contracts |
 | `dotnet` | `Std.JsonHost` | `json_host.l` | System.Text.Json operations conform to their documented .NET contracts |
-| `dotnet` | `Std.Jvm` | `jvm.l` | Std.Jvm provides JVM-target escape hatches for interoperating with Java exception semantics per docs/31-maven-linking.md Q-J012 |
 | `dotnet` | `Std.JvmExceptionHost` | `jvm_exception.l` | java.lang.Exception is the Java checked-exception root; \n JvmException wraps it for Lyric callers at the FFI boundary \n per docs/31-maven-linking.md §5 |
 | `dotnet` | `Std.MathHost` | `math_host.l` | System.Math and System.Double operations conform to their documented .NET / IEEE 754 contracts |
 | `dotnet` | `Std.ParseHost` | `parse_host.l` | System.Double/Boolean.TryParse conform to their documented .NET contracts |
@@ -1224,6 +1202,8 @@ spaces; consult the kernel file itself for the unfolded source.
 | `dotnet` | `Std.Task` | `task.l` | System.Threading.Tasks.Task is safe to use from several threads at once, as its .NET documentation states |
 | `dotnet` | `Std.Task` | `task.l` | System.Threading.CancellationToken is safe to use from several threads at once, as its .NET documentation states |
 | `dotnet` | `Std.Task` | `task.l` | System.Threading.CancellationTokenSource is safe to use from several threads at once, as its .NET documentation states |
+| `dotnet` | `Std.Task` | `task.l` | System.Threading.Tasks.TaskCompletionSource is safe to use from several threads at once, as its .NET documentation states |
+| `dotnet` | `Std.Task` | `task.l` | System.Threading.CancellationTokenRegistration is a plain value the BCL hands back from Register |
 | `dotnet` | `Std.Task` | `task.l` | System.Threading.Tasks.Task.Wait(int) — block the caller up to timeoutMs; returns false on timeout |
 | `dotnet` | `Std.TcpHost` | `tcp_host.l` | System.Net.Sockets and System.Net.Security operations conform to their documented .NET contracts |
 | `dotnet` | `Std.TimeHost` | `time_host.l` | System.DateTime / System.TimeSpan / System.DateTimeOffset / System.Threading.Thread conform to their documented .NET contracts |

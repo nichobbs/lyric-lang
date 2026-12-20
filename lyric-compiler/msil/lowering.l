@@ -822,6 +822,13 @@ pub union MInsn {
   // stdlib union case classes (e.g. `Option_Some<Keyword>`) where the type arg
   // is a TypeDef that isn't in the table during codegen Phase 3.
   case MCastclassGeneric(className: String, typeArgs: List[MsilType])
+  // `box !n` / `unbox.any !n` for the type parameter `n` of the enclosing generic class: the TypeSpec of the bare VAR is built at
+  // lowering time, so the TIR lowering (which holds no token for it) can pass a `T` value through an erased `object` slot (D1314).
+  case MBoxTypeVar(index: Int)
+  case MUnboxAnyTypeVar(index: Int)
+  // `initobj !n` over the address on the stack: the zero value of the enclosing generic class's type parameter `n`, whatever it is
+  // instantiated with (D1442).
+  case MInitobjTypeVar(index: Int)
   // ldfld on a field of a generic type instantiation.  TypeSpec, TypeSpec-
   // parented MemberRef, AND the FIELD signature blob itself are all built at
   // lowering time (Phase 5) so all TypeDefs are available.  `fieldMsilType`
@@ -865,6 +872,10 @@ pub union MInsn {
   // on the stack (the CLR resolves the exact per-instantiation
   // representation from `typeArgs` at JIT time).
   case MCallvirtGeneric(baseClassName: String, typeArgs: List[MsilType], methodName: String, paramTypes: List[MsilType], retType: MsilType)
+  // `call` of a STATIC method of an in-bundle generic class, through a MemberRef parented at the closed instantiation
+  // (docs/70 phase 4c part 24, D1425): the method-call analog of `MCallvirtGeneric` for a method with no receiver.  `paramTypes` and
+  // `retType` are the method's own VAR-form signature.
+  case MCallStaticGeneric(baseClassName: String, typeArgs: List[MsilType], methodName: String, paramTypes: List[MsilType], retType: MsilType)
   // newobj for a generic union case constructor.  TypeSpec and TypeSpec-parented
   // MemberRef are built at Phase 5 (lowering) so TypeDefs for in-bundle type
   // arguments (e.g. Lyric.Lexer.Keyword) are fully allocated before the
@@ -999,6 +1010,9 @@ pub union MInsn {
   // call RunBody() on the synthesised generator class before the MethodDef
   // table is fully populated (mirrors the MNewobjByName / MLdfldByName pattern).
   case MCallByName(className: String, methodName: String)
+  // `ldftn` of a method of an in-bundle class, resolved by name once the TypeDef and MethodDef tables are populated (a
+  // closure class's `Invoke`, whose row is not known where the delegate is built).
+  case MLdftnByName(className: String, methodName: String)
   // `call System.Runtime.CompilerServices.Unsafe.As<fromTy, toTy>(ref fromTy):
   // ref toTy`: reinterprets the managed pointer on the stack, a `fromTy&`, as
   // a `toTy&` (D183).  The MethodSpec is built at Phase 5, when an in-bundle
@@ -1026,6 +1040,9 @@ pub ref record MFunc {
   // Declared parameter names, index-aligned with `params`, for the Param
   // table.  Empty for a synthesised method with no source-level names.
   paramNames: List[String] = newList()
+  // A top-level function without `pub` that a carried generic body of another package may call (docs/70 section 9.4, D1176):
+  // emitted public under its normal name and marked `[LyricHidden]` so a host language does not bind to it.
+  isHidden: Bool = false
 }
 
 pub record MRecord {
@@ -1320,6 +1337,7 @@ pub union ListOp {
   case LoLastIndexOf // callvirt LastIndexOf(!0) -> int32
   case LoRemove      // callvirt Remove(!0) -> bool
   case LoInsert      // callvirt Insert(int32, !0)
+  case LoGetRange    // callvirt GetRange(int32, int32) -> List`1<!0>: a shallow copy of a slice of the list
 }
 
 pub union DictOp {
@@ -2591,6 +2609,7 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
         case LoLastIndexOf -> emitCallvirt(mb, listElemMethodTokenForLowering(ctx, elemTy, lt, "LastIndexOf", MInt))
         case LoRemove -> emitCallvirt(mb, listElemMethodTokenForLowering(ctx, elemTy, lt, "Remove", MBool))
         case LoInsert -> emitCallvirt(mb, listInsertTokenForLowering(ctx, elemTy, lt))
+        case LoGetRange -> emitCallvirt(mb, listGetRangeTokenForLowering(ctx, elemTy, lt))
       }
     }
     case MDictOp(op, keyTy, valTy) -> {
@@ -2700,6 +2719,24 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
       }
       emitIsinst(mb, tok)
     }
+    case MBoxTypeVar(idx) -> {
+      val w = bufNew()
+      bufU1(w, 0x13)  // ELEMENT_TYPE_VAR
+      bufU1(w, idx)
+      emitBox(mb, 0x1B000000 + ctxAddTypeSpec(ctx, "ts_box_if_needed_var_" + toString(idx), bufToList(w)))
+    }
+    case MUnboxAnyTypeVar(idx) -> {
+      val w = bufNew()
+      bufU1(w, 0x13)  // ELEMENT_TYPE_VAR
+      bufU1(w, idx)
+      emitUnbox_Any(mb, 0x1B000000 + ctxAddTypeSpec(ctx, "ts_cast_obj_var_" + toString(idx), bufToList(w)))
+    }
+    case MInitobjTypeVar(idx) -> {
+      val w = bufNew()
+      bufU1(w, 0x13)  // ELEMENT_TYPE_VAR
+      bufU1(w, idx)
+      emitInitobj(mb, 0x1B000000 + ctxAddTypeSpec(ctx, "ts_never_default_var_" + toString(idx), bufToList(w)))
+    }
     case MCastclassGeneric(name, typeArgs) -> {
       // Build a closed GENERICINST TypeSpec and emit `castclass TypeSpec`.
       // Mirrors MIsinstGeneric but emits castclass instead of isinst.
@@ -2807,6 +2844,25 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
         }
       }
       emitCallvirt(mb, tokM)
+    }
+    case MCallStaticGeneric(baseName, typeArgs, methodName, paramTypes, retType) -> {
+      val methodSig = buildStaticMethodSigWithCtx(paramTypes, retType, ctx)
+      var taKeyS = ""
+      for ta in typeArgs {
+        taKeyS = taKeyS + msilTypeKey(ta) + ","
+      }
+      val defRowS = findTypeDefRowByName(ctx, baseName)
+      if defRowS == 0 {
+        panic(
+          "Msil.Lowering: MCallStaticGeneric could not resolve the TypeDef for '" + baseName + "' (method '" + methodName +
+            "')"
+        )
+      }
+      val blobS = buildGenericInstBlobWithCtx(ctx, tdrTypeDef(defRowS), typeArgs)
+      val tsRowS = ctxAddTypeSpec(ctx, "typespec_callstatic_def_" + baseName + "_" + taKeyS, blobS)
+      val mrKeyS = "mr_callstatic_def_" + baseName + "_" + taKeyS + "_" + methodName + "@" + toString(paramTypes.count)
+      val mrRowS = ctxAddMemberRefForTypeSpec(ctx, tsRowS, methodName, mrKeyS, methodSig)
+      emitCall(mb, 0x0A000000 + mrRowS)
     }
     case MNewobjGenericCase(typeRefRow, typeArgs, ctorParams) -> {
       // Build a closed GENERICINST TypeSpec and a TypeSpec-parented .ctor
@@ -3016,6 +3072,15 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
         emitNewobj(mb, 0x06000000 + ctorRow)
       } else {
         panic("Msil.Lowering: MNewobjByName could not resolve .ctor for type '" + className + "'")
+      }
+    }
+    case MLdftnByName(className, methodName) -> {
+      val tdRow = findTypeDefRowByName(ctx, className)
+      val mdRow = findMethodDefRowOfType(ctx, tdRow, methodName, 0)
+      if mdRow > 0 {
+        emitLdftn(mb, 0x06000000 + mdRow)
+      } else {
+        panic("Msil.Lowering: MLdftnByName could not resolve '" + methodName + "' on type '" + className + "'")
       }
     }
     case MCallByName(className, methodName) -> {
@@ -3594,7 +3659,11 @@ pub func lowerMRecord(r: in MRecord, ctx: in LoweringCtx): Int {
     val rvasM = methodBodyRvas(ctx.bodies)
     val mRva = rvasM[ctx.bodies.count - 1]
     val sName2 = internString(sh, m.name)
-    val mSig = buildInstanceMethodSigWithCtx(m.params, m.ret, ctx)
+    val mSig = if m.flags.and(0x0010) != 0 {
+      buildStaticMethodSigWithCtx(m.params, m.ret, ctx)
+    } else {
+      buildInstanceMethodSigWithCtx(m.params, m.ret, ctx)
+    }
     // Arity-qualify the intern key (#1536) so same-name overloads don't collide in `internBlob`'s dedup.
     val bMSig = internBlob(bh, "meth_" + r.className + "_" + m.name + "/" + toString(m.params.count), mSig)
     val fp = t.params_.count + 1
@@ -5216,6 +5285,21 @@ func listInsertTokenForLowering(ctx: in LoweringCtx, elemTy: in MsilType, lt: in
     )
 }
 
+// `List`1<elemTy>::GetRange(int32 index, int32 count)`: a new list holding a shallow copy of `count` elements from `index`.
+func listGetRangeTokenForLowering(ctx: in LoweringCtx, elemTy: in MsilType, lt: in ListTokens): Int {
+  val ps: List[MsilType] = newList()
+  ps.add(MInt)
+  ps.add(MInt)
+  0x0A000000 +
+    ctxAddMemberRefForTypeSpec(
+      ctx,
+      lt.typeSpec - 0x1B000000,
+      "GetRange",
+      "list_GetRange_" + msilTypeKey(elemTy),
+      buildInstanceMethodSigWithCtx(ps, MConcreteList(elemTy = MTypeVar(index = 0)), ctx)
+    )
+}
+
 // Build (and cache) the concrete `Dictionary`2<keyTy,valTy>` operation tokens.
 pub func dictTokensForLowering(ctx: in LoweringCtx, keyTy: in MsilType, valTy: in MsilType): DictTokens {
   // `|` separates key/value: `msilTypeKey` emits commas (generics, maps) but
@@ -5717,6 +5801,35 @@ func addUnmanagedCallersOnlyAttr(ctx: in LoweringCtx, hostClass: in String, f: i
   }
 }
 
+/// `[LyricHidden]` on a hidden export (D1204's successor, D1205): the attribute class `<package>.LyricHiddenAttribute` the package
+/// emits ahead of its functions, applied with its no-argument constructor.
+func addLyricHiddenAttr(ctx: in LoweringCtx, hostClass: in String, f: in MFunc, methodRow: in Int): Unit {
+  if not f.isHidden {
+    return
+  }
+  val typeRow = findTypeDefRowByName(ctx, joinTypeFqn(hostClass, "LyricHiddenAttribute"))
+  if typeRow < 1 {
+    return
+  }
+  val ctorRow = findMethodDefRowOfType(ctx, typeRow, ".ctor", 0)
+  if ctorRow < 1 {
+    return
+  }
+  val w = bufNew()
+  bufU1(w, 0x01)
+  bufU1(w, 0x00)
+  bufU1(w, 0x00)
+  bufU1(w, 0x00)
+  val _ = addCustomAttr(
+    ctx.tables,
+    CustomAttrRow(
+      parent = hcaMethodDef(methodRow),
+      type_ = catMethodDef(ctorRow),
+      value = internBlob(ctx.blobs, "__lyric_hidden_ctor_call__", bufToList(w))
+    )
+  )
+}
+
 func addUnmanagedCallersOnlyRow(ctx: in LoweringCtx, ctorRow: in Int, methodRow: in Int): Unit {
   val w = bufNew()
   bufU1(w, 0x01)
@@ -5894,6 +6007,7 @@ pub func lowerMFuncsToHostClass(
     )
     if ctx.discovering.count == 0 {
       addUnmanagedCallersOnlyAttr(ctx, hostClass, f, mRow)
+      addLyricHiddenAttr(ctx, hostClass, f, mRow)
     }
     recordPredictedMethodRow(ctx, joinTypeFqn(hostClass, "Program"), f.name, f.params.count, mRow)
     fi = fi + 1
@@ -6518,3 +6632,54 @@ pub func lowerMPackagesWithCtx(pkgs: in List[MPackage], ctx: in LoweringCtx, ent
   val peBuf = assemblePe(inp)
   bufToList(peBuf)
 }
+
+/// Whether `slice[e]` has the `e[]` representation `sliceArraySpecTokenOpt` builds a type token for: a scalar or `String`
+/// element.  Any other element keeps the `List<object>` form behind a `T[]`-typed signature (docs/59, #2539), in both lowerings.
+pub func sliceElemHasArrayTokenMsil(e: in MsilType): Bool {
+  match e {
+    case MInt | MLong | MDouble | MFloat | MBool | MChar | MByte | MString -> true
+    case _ -> false
+  }
+}
+
+/// A call of a host member as the TIR lowering asks the code generator to plan it (docs/66, docs/70 phase 4c): `kind` is 0 for
+/// a static method, 1 for an instance method, 2 for a constructor, 3 for an instance property read, 4 for a static one, 5 and 6 for an assignment to an instance or a static property (the one argument is the value), 7 for a read of a static property, constant or field and 8 for a read of an instance field (`name` is the property's
+/// name; the getter is `get_<name>`); `recvTy` is the receiver's type for kinds 1 and 3; `argTys` are the types of the arguments
+/// after the receiver.
+pub record HostCallQuery {
+  clrFqn: String
+  name: String
+  kind: Int
+  recvTy: Option[MsilType]
+  argTys: List[MsilType]
+  /// The type arguments of a closed generic host owner (`List<int>`, `ValueTuple<int, int>`), empty for any other.
+  ownerArgs: List[MsilType] = newList()
+}
+
+/// How to emit a host call whose arguments the caller lowers in place: after argument `i` the instructions `coercions[i]` adapt
+/// it to the parameter (empty when it already is), after the last argument `tail` supplies the defaults of omitted trailing
+/// parameters, makes the call and adapts the result, and `ret` is the result's type.  The AST lowering emits the same plan around
+/// its pre-lowered argument buffers.
+pub record HostCallPlan {
+  coercions: List[List[MInsn]]
+  tail: List[MInsn]
+  ret: MsilType
+  /// For a `Char` result planned with no function context: the `OverflowException(string)` constructor and the user-string token of the
+  /// message the surrogate guard throws with (0 when the plan needs no guard); the lowering that owns the labels emits the guard.
+  charGuardCtor: Int = 0
+  charGuardMsg: Int = 0
+  /// The types of the scratch locals the tail needs (a struct default argument is built in one: `ldloca`, `initobj`, `ldloc`).  The tail
+  /// names scratch local `i` as slot `hostScratchSlotBase() + i`; the lowering that owns the locals allocates one per entry and rewrites those slots.
+  scratchTys: List[MsilType] = newList()
+  /// The method is declared by a reference type the struct receiver derives from (`Enum.GetHashCode`, `ValueType.ToString`): the receiver is boxed and the
+  /// call is `callvirt`, not the address of the struct and `call`.
+  boxReceiver: Bool = false
+  /// The token of the closed generic type an instance member's receiver is converted to when it arrives as `object` (a generic host type is held
+  /// erased): a class is cast to it, a struct (`recvLocalTy` is its type) is unboxed into a temporary whose address is the receiver.  0 when the
+  /// receiver already is the closed type.
+  recvTypeTok: Int = 0
+  recvLocalTy: Option[MsilType] = None
+}
+
+/// The slot number a host call plan's tail uses for its first scratch local (`HostCallPlan.scratchTys`): far above any real slot.
+pub func hostScratchSlotBase(): Int = 1073741824

@@ -59,7 +59,7 @@ func wPlace(w: in Walker, p: in TPlace): TPlace {
       how = how
     )
   }
-  TPlace(ty = p.ty, kind = k)
+  TPlace(ty = p.ty, kind = k, span = p.span)
 }
 
 func wPat(w: in Walker, p: in TPat): TPat {
@@ -228,4 +228,95 @@ pub func walkExpr(w: in Walker, e: in TExpr): TExpr {
     case XAssign(p, op, v) -> XAssign(place = wPlace(w, p), op = op, value = walkExpr(w, v))
   }
   w.post(TExpr(id = e.id, ty = e.ty, span = e.span, kind = k))
+}
+
+/// The name of every `var` and `val` a function body declares, by local id: a violation message of an assignment to a range-typed
+/// local names the variable (`<function> <variable> must be in <range>`), and `LocalId` carries no name.
+pub func declaredLocalNames(body: in TExpr): Map[Int, String] {
+  val names: Map[Int, String] = newMap()
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XBlock(stmts, _) -> {
+          for st in stmts {
+            match st.kind {
+              case TsVar(decl, _) -> names.add(decl.id.id, decl.name)
+              case _ -> ()
+            }
+          }
+          None
+        }
+        case _ -> None
+      }
+    },
+    { e: TExpr -> e }
+  )
+  walkExpr(w, body)
+  names
+}
+
+/// Whether `e` contains a `forall` or `exists`: a quantifier has no runtime meaning (docs/08 section 6.3).
+pub func hasQuantifier(e: in TExpr): Bool {
+  val found: List[Int] = newList()
+  val w = newWalker(
+    { x: TExpr ->
+      match x.kind {
+        case XForall(_, _, _) -> {
+          found.add(1)
+          Some(value = x)
+        }
+        case XExists(_, _, _) -> {
+          found.add(1)
+          Some(value = x)
+        }
+        case _ -> None
+      }
+    },
+    { x: TExpr -> x }
+  )
+  walkExpr(w, e)
+  found.count > 0
+}
+
+func collectAndConjuncts(e: in TExpr, acc: in List[TExpr]): Unit {
+  match e.kind {
+    case XShort(op, l, r) -> match op {
+      case ShAnd -> {
+        collectAndConjuncts(l, acc)
+        collectAndConjuncts(r, acc)
+      }
+      case _ -> acc.add(e)
+    }
+    case _ -> acc.add(e)
+  }
+}
+
+/// `e` with each top-level `and` conjunct that holds a quantifier dropped; `true` when none is left.  `fresh` supplies the id of each node the
+/// result adds, so the node ids stay unique in the caller's function.
+pub func dropQuantifiedConjuncts(e: in TExpr, fresh: in () -> NodeId): TExpr {
+  if not hasQuantifier(e) {
+    return e
+  }
+  val parts: List[TExpr] = newList()
+  collectAndConjuncts(e, parts)
+  var kept: Option[TExpr] = None
+  for part in parts {
+    if not hasQuantifier(part) {
+      kept = match kept {
+        case None -> Some(value = part)
+        case Some(acc) -> Some(
+          value = TExpr(
+            id = fresh(),
+            ty = tyBool(),
+            span = part.span,
+            kind = XShort(op = ShAnd, lhs = acc, rhs = part)
+          )
+        )
+      }
+    }
+  }
+  match kept {
+    case Some(k) -> k
+    case None -> TExpr(id = fresh(), ty = tyBool(), span = e.span, kind = XLit(lit = TLBool(value = true)))
+  }
 }

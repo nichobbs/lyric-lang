@@ -12,6 +12,7 @@ import Std.Core
 import Std.Collections
 import Lyric.Symbols
 import Lyric.Tir
+import Lyric.Tir.Walk
 
 /// One broken rule at one node.  `rule` is a short stable name (`closed-type`,
 /// `call-arg-type`, ...) so tests and tooling can match on it.
@@ -60,6 +61,8 @@ record Ctx {
   live: Map[Int, Bool]
   scopeIds: List[Int]
   frames: List[LambdaFrame]
+  /// The nodes of the calls of generators that are the iterable of a `for` (D1038): the one place a generator's call may stand.
+  genIters: Map[Int, Bool]
 }
 
 func report(c: in Ctx, id: in NodeId, rule: in String, msg: in String): Unit {
@@ -122,11 +125,13 @@ func substTy(t: in Ty, subs: in List[Subst], selfTy: in Option[Ty]): Ty {
       }
       t
     }
-    case TRefined(u, lo, hi, inc) -> TRefined(
+    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
       underlying = substTy(u, subs, selfTy),
       lo = lo,
       hi = hi,
-      hiInclusive = inc
+      hiInclusive = inc,
+      loF = lf,
+      hiF = hf
     )
     case TLen(_) -> t
     case TNever -> t
@@ -219,7 +224,7 @@ func checkTy(c: in Ctx, id: in NodeId, t: in Ty, what: in String): Unit {
     case TParam(o, i) -> if not paramInScope(c, o, i) {
       report(c, id, "closed-type", what + ": parameter " + toString(i) + " of #" + toString(o.id) + " is not in scope")
     }
-    case TRefined(u, _, _, _) -> checkTy(c, id, u, what)
+    case TRefined(u, _, _, _, _, _) -> checkTy(c, id, u, what)
     case TLen(_) -> {
     }
     case TNever -> {
@@ -261,10 +266,22 @@ func defineLocal(c: in Ctx, id: in NodeId, d: in LocalDecl): Unit {
   checkTy(c, id, d.ty, "local " + d.name)
 }
 
+/// Whether `entry` is a type whose fields the loaded packages do not tell: an opaque type of another package (the consumer reads it as a
+/// type with no fields, its representation being private to the declaring package, #8187) has an entry with none, so a read of one of its
+/// fields, which a carried generic body makes, is for the backend to place (T0167 on dotnet), not for the verifier to judge (D1492).
+func fieldsNotLoaded(entry: in TSymEntry): Bool {
+  match entry.kind {
+    case TSkCase -> false
+    case _ -> entry.fields.count == 0
+  }
+}
+
 /// A field reference names a field its owner declares, at that position.
 func checkFieldRef(c: in Ctx, id: in NodeId, f: in FieldRef): Unit {
   match lookupSym(c, f.owner) {
-    case Some(entry) -> if f.index < 0 or f.index >= entry.fields.count {
+    case Some(entry) -> if fieldsNotLoaded(entry) {
+      ()
+    } else if f.index < 0 or f.index >= entry.fields.count {
       report(
         c,
         id,
@@ -332,6 +349,18 @@ func argTy(a: in TArg): Ty {
     case TArgIn(v) -> v.ty
     case TArgOut(p) -> p.ty
     case TArgInout(p) -> p.ty
+  }
+}
+
+/// The type `Self` is in a call through an interface: the receiver's own type, which a bound call (`x.pk(y)` on a `T` bounded by the
+/// interface) upcasts to the interface to dispatch on it.
+func selfArgTy(a: in TArg): Ty {
+  match a {
+    case TArgIn(v) -> match v.kind {
+      case XConvert(k, inner) -> match k { case CvUpcast(_) -> inner.ty; case _ -> v.ty }
+      case _ -> v.ty
+    }
+    case _ -> argTy(a)
   }
 }
 
@@ -403,9 +432,49 @@ func checkArgs(
   expectTy(c, id, callTy, substTy(ret, subs, selfTy), "call-result-type", "result")
 }
 
+/// Whether `e` is a direct call of an `async func` that yields (`TSig.isGenerator`).
+func isGeneratorCall(c: in Ctx, e: in TExpr): Bool {
+  match e.kind {
+    case XCall(callee, _) -> match callee {
+      case Direct(sym, _) -> match lookupSym(c, sym) {
+        case Some(entry) -> match entry.sig {
+          case Some(sg) -> sg.isGenerator
+          case None -> false
+        }
+        case None -> false
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+/// The iterable of a `for` (D1038).  A generator's call has the type of the values it yields, so it cannot be told from a
+/// value by type: it is the iterable of a `for` and stands nowhere else (`checkCallee`), and an iterable whose type is a
+/// number, `Bool`, `Char` or `Unit` can only be one.
+func noteForIterable(c: in Ctx, id: in NodeId, iter: in TExpr): Unit {
+  if isGeneratorCall(c, iter) {
+    c.genIters.add(iter.id.id, true)
+    return
+  }
+  match iter.kind {
+    case XRange(_, _, _) -> {
+      return
+    }
+    case _ -> ()
+  }
+  val needsGenerator = match iter.ty { case TPrim(k) -> not primKindEq(k, TPString); case _ -> false }
+  if needsGenerator {
+    report(c, id, "for-iterable", "a for loop over " + renderTy(iter.ty) + " whose iterable is not a call of a generator")
+  }
+}
+
 func checkCallee(c: in Ctx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Direct(sym, targs) -> {
+      if isGeneratorCall(c, e) and not isTrue(c.genIters, e.id.id) {
+        report(c, e.id, "generator-call", "a call of a generator that is not the iterable of a for loop")
+      }
       for t in targs {
         checkTy(c, e.id, t, "type argument")
       }
@@ -448,7 +517,19 @@ func checkCallee(c: in Ctx, e: in TExpr, callee: in Callee, args: in List[TArg])
       match lookupSym(c, method) {
         case Some(entry) -> match entry.sig {
           case Some(sg) -> {
-            if targs.count != sg.typeParamCount {
+            // A method described by its declaration (a default method with a body of a generic interface) counts the interface's
+            // parameters before its own, as a member of a generic type does; one described by its signature counts its own only.
+            val ownerFirst = sg.typeParamCount != targs.count and iargs.count + targs.count == sg.typeParamCount
+            val callTargs: List[Ty] = newList()
+            if ownerFirst {
+              for t in iargs {
+                callTargs.add(t)
+              }
+            }
+            for t in targs {
+              callTargs.add(t)
+            }
+            if callTargs.count != sg.typeParamCount {
               report(
                 c,
                 e.id,
@@ -458,9 +539,9 @@ func checkCallee(c: in Ctx, e: in TExpr, callee: in Callee, args: in List[TArg])
               return
             }
             val subs: List[Subst] = newList()
-            subs.add(Subst(owner = method, args = targs))
+            subs.add(Subst(owner = method, args = callTargs))
             subs.add(Subst(owner = iface, args = iargs))
-            val selfTy: Option[Ty] = if args.count > 0 { Some(argTy(args[0])) } else { None }
+            val selfTy: Option[Ty] = if args.count > 0 { Some(selfArgTy(args[0])) } else { None }
             checkArgs(c, e.id, sg.params, args, subs, selfTy, e.ty, sg.ret)
           }
           case None -> report(
@@ -697,6 +778,7 @@ func visitStmt(c: in Ctx, s: in TStmt): Unit {
       exitScope(c, mark)
     }
     case TsFor(_, pat, iter, body) -> {
+      noteForIterable(c, s.id, iter)
       visitExpr(c, iter)
       val mark = enterScope(c)
       visitPat(c, pat, true)
@@ -800,7 +882,9 @@ func visitExpr(c: in Ctx, e: in TExpr): Unit {
     case XField(recv, f) -> {
       visitExpr(c, recv)
       match lookupSym(c, f.owner) {
-        case Some(entry) -> if f.index < 0 or f.index >= entry.fields.count {
+        case Some(entry) -> if fieldsNotLoaded(entry) {
+          ()
+        } else if f.index < 0 or f.index >= entry.fields.count {
           report(
             c,
             e.id,
@@ -826,7 +910,15 @@ func visitExpr(c: in Ctx, e: in TExpr): Unit {
       expectTy(c, e.id, e.ty, inner.ty, "array-copy", "array copy")
       match e.ty {
         case TArray(_, _) -> ()
-        case _ -> report(c, e.id, "array-copy", "an array copy of " + renderTy(e.ty) + ", which is not an array type")
+        case TNamed(sym, args) -> if not (sym.id == -2 and args.count == 1) {
+          report(c, e.id, "array-copy", "an array copy of " + renderTy(e.ty) + ", which is not an array or buffer type")
+        }
+        case _ -> report(
+          c,
+          e.id,
+          "array-copy",
+          "an array copy of " + renderTy(e.ty) + ", which is not an array or buffer type"
+        )
       }
     }
     case XZeroValue(zt) -> {
@@ -942,6 +1034,22 @@ func visitExpr(c: in Ctx, e: in TExpr): Unit {
             "convert-type",
             "CvUserdataSlot takes " + renderTy(inner.ty) + " to " + renderTy(e.ty) +
               ", which are not both spellings of a C callback's userdata slot"
+          )
+        }
+        case CvErase -> if not tyEq(inner.ty, e.ty) {
+          report(
+            c,
+            e.id,
+            "convert-type",
+            "CvErase takes " + renderTy(inner.ty) + " to " + renderTy(e.ty) + ", but keeps the operand's type"
+          )
+        }
+        case CvUnerase -> if not tyEq(inner.ty, e.ty) {
+          report(
+            c,
+            e.id,
+            "convert-type",
+            "CvUnerase takes " + renderTy(inner.ty) + " to " + renderTy(e.ty) + ", but keeps the operand's type"
           )
         }
         case CvReinterpret -> if not isReinterpretPair(inner.ty, e.ty) {
@@ -1075,10 +1183,16 @@ func visitExpr(c: in Ctx, e: in TExpr): Unit {
     }
     case XForall(bs, w, body) -> visitQuant(c, e, bs, w, body)
     case XExists(bs, w, body) -> visitQuant(c, e, bs, w, body)
-    case XAssign(place, _, value) -> {
+    case XAssign(place, op, value) -> {
       visitExpr(c, value)
       placeMutable(c, e.id, place)
-      expectTy(c, e.id, value.ty, place.ty, "assign-type", "assigned value")
+      // A compound assignment applies the operator to the place's underlying type and checks the result
+      // against a range (D1015), so its operand is the unrefined type.
+      val want = match op {
+        case AkSet -> place.ty
+        case _ -> match place.ty { case TRefined(u, _, _, _, _, _) -> u; case t -> t }
+      }
+      expectTy(c, e.id, value.ty, want, "assign-type", "assigned value")
       expectTy(c, e.id, e.ty, tyUnit(), "assign-type", "assignment result")
     }
   }
@@ -1187,6 +1301,14 @@ func checkCopy(c: in Ctx, e: in TExpr, base: in TExpr, updates: in List[TFieldUp
   }
 }
 
+func fieldNamesOf(entry: in TSymEntry): String {
+  var names = ""
+  for f in entry.fields {
+    names = names + (if names.length > 0 { ", " } else { "" }) + f.name
+  }
+  names
+}
+
 func checkConstruct(c: in Ctx, e: in TExpr, sym: in SymbolId, fields: in List[TExpr]): Unit {
   match lookupSym(c, sym) {
     case Some(entry) -> {
@@ -1195,7 +1317,8 @@ func checkConstruct(c: in Ctx, e: in TExpr, sym: in SymbolId, fields: in List[TE
           c,
           e.id,
           "construct-arity",
-          "#" + toString(sym.id) + " has " + toString(entry.fields.count) + " field(s) but the construction gives " +
+          "#" + toString(sym.id) + " has " + toString(entry.fields.count) + " field(s) (" + fieldNamesOf(entry) +
+            ") but the construction gives " +
             toString(fields.count)
         )
         return
@@ -1251,7 +1374,8 @@ func verifyFn(shared: in Ctx, f: in TFnDecl): Unit {
     locals = newMap(),
     live = newMap(),
     scopeIds = newList(),
-    frames = newList()
+    frames = newList(),
+    genIters = shared.genIters
   )
   val none = NodeId(id = 0)
   for p in f.params {
@@ -1316,12 +1440,23 @@ pub func verifyPackage(pkg: in TPackage, deps: in List[TSymEntry]): List[VerifyD
     locals = newMap(),
     live = newMap(),
     scopeIds = newList(),
-    frames = newList()
+    frames = newList(),
+    genIters = newMap()
   )
   for f in pkg.funcs {
     requireSym(shared, NodeId(id = 0), f.sym, "function " + toString(f.sym.id))
     verifyFn(shared, f)
   }
+  // A module value's initialiser is checked as the body of a function with no parameters that returns the value's
+  // type, so it is as well formed as any body and has the declared type (D1035).
+  for v in pkg.vals {
+    requireSym(shared, NodeId(id = 0), v.sym, "module value " + v.name)
+    verifyFn(shared, moduleValAsFn(v))
+  }
+  for w in pkg.wires {
+    verifyWire(shared, w)
+  }
+  verifyMemberReads(shared, pkg)
   val declared: Map[Int, Bool] = newMap()
   for f in pkg.funcs {
     declared.add(f.sym.id, true)
@@ -1330,6 +1465,105 @@ pub func verifyPackage(pkg: in TPackage, deps: in List[TSymEntry]): List[VerifyD
     verifyImpl(shared, im, declared)
   }
   shared.diags
+}
+
+/// A `wire` block: each member has a symbol of the package and an initialiser of its declared type (checked as the body of a
+/// function with no parameters, as a module value's is), a `@provided` member has none, a member's name is its own, and every
+/// exposed name is a member of the wire, a `@provided` one included (D1443, relaxed in D1445: `Lyric.WireExpand` accepts it).
+func verifyWire(c: in Ctx, w: in TWireDecl): Unit {
+  val at = NodeId(id = 0)
+  val seen: Map[String, Bool] = newMap()
+  for m in w.members {
+    requireSym(c, at, m.sym, "wire member " + w.name + "." + m.name)
+    if seen.containsKey(m.name) {
+      report(c, at, "wire-member-unique", "wire " + w.name + " declares the member " + m.name + " twice")
+    } else {
+      seen.add(m.name, true)
+    }
+    match m.kind {
+      case TwProvided -> match m.init {
+        case Some(_) -> report(
+          c,
+          at,
+          "wire-provided",
+          "wire member " + w.name + "." + m.name +
+            " is @provided and has an initialiser"
+        )
+        case None -> ()
+      }
+      case _ -> match m.init {
+        case Some(_) -> verifyFn(c, wireMemberAsFn(m))
+        case None -> report(c, at, "wire-init", "wire member " + w.name + "." + m.name + " has no initialiser")
+      }
+    }
+  }
+  for x in w.exposes {
+    var found = false
+    for m in w.members {
+      if m.name == x {
+        found = true
+      }
+    }
+    if not found {
+      report(c, at, "wire-expose", "wire " + w.name + " exposes " + x + ", which is not a member of the wire")
+    }
+  }
+}
+
+/// A wire member's symbol is read only by the initialisers of its own wire: a function, a module value or another wire that
+/// named it would read a field no package-level pass or interface knows (D1443).
+func verifyMemberReads(c: in Ctx, pkg: in TPackage): Unit {
+  if pkg.wires.count == 0 {
+    return
+  }
+  val owner: Map[Int, Int] = newMap()
+  var wi = 0
+  while wi < pkg.wires.count {
+    for m in pkg.wires[wi].members {
+      owner.add(m.sym.id, wi)
+    }
+    wi = wi + 1
+  }
+  for f in pkg.funcs {
+    memberReadsIn(c, owner, -1, f.sym, f.body)
+  }
+  for v in pkg.vals {
+    memberReadsIn(c, owner, -1, v.sym, Some(value = v.init))
+  }
+  wi = 0
+  while wi < pkg.wires.count {
+    for m in pkg.wires[wi].members {
+      memberReadsIn(c, owner, wi, m.sym, m.init)
+    }
+    wi = wi + 1
+  }
+}
+
+func memberReadsIn(c: in Ctx, owner: in Map[Int, Int], wire: in Int, at: in SymbolId, body: in Option[TExpr]): Unit {
+  val b = match body { case Some(x) -> x; case None -> return }
+  val w = newWalker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr ->
+      match e.kind {
+        case XGlobal(sym, _) -> match mapGet(owner, sym.id) {
+          case Some(o) -> if o != wire {
+            c.diags.add(
+              VerifyDiag(
+                node = e.id,
+                fnSym = at,
+                rule = "wire-member-read",
+                message = "a read of the wire member #" + toString(sym.id) + " outside the initialisers of its own wire"
+              )
+            )
+          }
+          case None -> ()
+        }
+        case _ -> ()
+      }
+      e
+    }
+  )
+  val _ = walkExpr(w, b)
 }
 
 /// An `impl` block names an interface the loaded packages define, its target and arguments are well formed, and each

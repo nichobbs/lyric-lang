@@ -88,11 +88,11 @@ jobs:
         with:
           global-json-file: bootstrap/global.json
 
-      - name: Set up Java 22 (for JVM emitter tests — class files target major version 65)
+      - name: Set up Java 25 (for JVM emitter tests — class files target major version 65)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         with:
           distribution: temurin
-          java-version: '22'
+          java-version: '25'
 
       - name: Cache NuGet packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -124,7 +124,8 @@ jobs:
             echo "::error::stage 1 bundle missing; download-seeded build failed upstream"
             exit 1
           fi
-          dotnet build bootstrap/src/Lyric.Cli.Aot --configuration "$BUILD_CONFIG"
+          # From bootstrap/, where global.json pins the SDK (dotnet reads it from the working directory).
+          (cd bootstrap && dotnet build src/Lyric.Cli.Aot --configuration "$BUILD_CONFIG")
           lyric_bin="bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric"
           if [ ! -x "$lyric_bin" ]; then
             echo "::error::AOT entry-point binary not found at $lyric_bin"

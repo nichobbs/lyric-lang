@@ -17,12 +17,13 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
-import Lyric.Tir.Build.{buildPackageDefaults, newTyConvCtx}
+import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageInvariants, buildPackageDefaults, dottedToMemberKey, newTyConvCtx}
 import Lyric.Iface
 import Lyric.IfaceConv
+import Lyric.VerifierIface.{ProofInput, ProvenCandidate, OwnFnInfo, resolveProven, verifierVersion}
 import Lyric.ModeChecker
-import Lyric.Resolve.{funcDefPath, implDefPath, methodDefPath, reexportsOf}
-import Lyric.TypeChecker.{CheckResult, GenericContext, newGenericContext, gctxPushOwned, resolveType}
+import Lyric.Resolve.{funcDefPath, implDefPath, methodDefPath, reexportsOf, typeDefPath}
+import Lyric.TypeChecker.{CheckResult, functionIsGenerator, GenericContext, newGenericContext, gctxPushOwned, resolveType}
 
 func visOf(v: in Option[Visibility]): IfVis {
   match v {
@@ -34,6 +35,7 @@ func visOf(v: in Option[Visibility]): IfVis {
 func isVisible(v: in IfVis): Bool {
   match v {
     case IfPrivate -> false
+    case IfHidden -> false
     case _ -> true
   }
 }
@@ -199,6 +201,7 @@ func callableDetail(
   isAsync: in Bool,
   isAxiom: in Bool,
   isPure: in Bool,
+  isGenerator: in Bool,
 ): IfDetail {
   val what = defPathKey(path)
   val frames = withFrame(outer, frameOf(bc, path, gps))
@@ -209,7 +212,8 @@ func callableDetail(
     ret = result,
     isAsync = isAsync,
     isAxiom = isAxiom,
-    isPure = isPure
+    isPure = isPure,
+    isGenerator = isGenerator
   )
 }
 
@@ -233,7 +237,8 @@ func funcDetail(
     fn.ret,
     fn.isAsync,
     vlIsAxiom(level),
-    isFuncPure(fn)
+    isFuncPure(fn),
+    functionIsGenerator(fn)
   )
 }
 
@@ -251,7 +256,8 @@ func sigDetail(
     sig.ret,
     sig.isAsync,
     false,
-    annotationNamed(sig.annotations, "pure")
+    annotationNamed(sig.annotations, "pure"),
+    false
   )
 }
 
@@ -399,12 +405,42 @@ func boundLong(bc: in BuildCtx, e: in Expr, what: in String): Option[Long] {
   }
 }
 
+func boundDouble(bc: in BuildCtx, e: in Expr, single: in Bool, what: in String): Option[Double] {
+  val b = foldLiteralBound(e)
+  if b.ok {
+    Some(value = if single { b.f32 } else { b.d })
+  } else {
+    buildFail(bc, what + ": a range bound that is not a numeric literal cannot be recorded")
+    None
+  }
+}
+
 func refinedOf(bc: in BuildCtx, base: in Ty, rb: in RangeBound, what: in String): Ty {
-  match rb {
-    case RBClosed(lo, hi) -> mkRefined(base, boundLong(bc, lo, what), boundLong(bc, hi, what), true)
-    case RBHalfOpen(lo, hi, _) -> mkRefined(base, boundLong(bc, lo, what), boundLong(bc, hi, what), false)
-    case RBLowerOpen(hi) -> mkRefined(base, None, boundLong(bc, hi, what), true)
-    case RBUpperOpen(lo) -> mkRefined(base, boundLong(bc, lo, what), None, false)
+  if tyIsFloatValue(base) {
+    val single = tyIsSingleValue(base)
+    match rb {
+      case RBClosed(lo, hi) -> mkRefinedFloat(
+        base,
+        boundDouble(bc, lo, single, what),
+        boundDouble(bc, hi, single, what),
+        true
+      )
+      case RBHalfOpen(lo, hi, _) -> mkRefinedFloat(
+        base,
+        boundDouble(bc, lo, single, what),
+        boundDouble(bc, hi, single, what),
+        false
+      )
+      case RBLowerOpen(hi) -> mkRefinedFloat(base, None, boundDouble(bc, hi, single, what), true)
+      case RBUpperOpen(lo) -> mkRefinedFloat(base, boundDouble(bc, lo, single, what), None, false)
+    }
+  } else {
+    match rb {
+      case RBClosed(lo, hi) -> mkRefined(base, boundLong(bc, lo, what), boundLong(bc, hi, what), true)
+      case RBHalfOpen(lo, hi, _) -> mkRefined(base, boundLong(bc, lo, what), boundLong(bc, hi, what), false)
+      case RBLowerOpen(hi) -> mkRefined(base, None, boundLong(bc, hi, what), true)
+      case RBUpperOpen(lo) -> mkRefined(base, boundLong(bc, lo, what), None, false)
+    }
   }
 }
 
@@ -477,6 +513,65 @@ func addImplDefaults(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl, f
   }
 }
 
+// The simple name of an impl's target type, or "" for a target that is not a named type.
+func implTargetName(decl: in ImplDecl): String {
+  match decl.target.kind {
+    case TRef(path) -> path.segments[path.segments.count - 1]
+    case TGenericApp(h, _) -> h.segments[h.segments.count - 1]
+    case _ -> ""
+  }
+}
+
+// Whether `t` is a type the package itself declares: its DefPath is under the package's.
+func declaredByPackage(bc: in BuildCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> match defPathKeyOf(bc.tbl.interner, sym) {
+      case Some(k) -> k.startsWith(bc.pkg + "::")
+      case None -> false
+    }
+    case _ -> false
+  }
+}
+
+// An `impl Iface for Target` of a type the package declares `pub`.  The impl has no visibility of its own.
+func addImpl(bc: in BuildCtx, acc: in List[IfDecl], decl: in ImplDecl, fileLevel: in VerificationLevel) {
+  if not bc.pubTypes.contains(implTargetName(decl)) {
+    return
+  }
+  val path = implDefPath(bc.pkg, decl)
+  val frames = withFrame(newList(), frameOf(bc, path, decl.generics))
+  val what = defPathKey(path)
+  // The name matched a `pub` type of this package; the resolved target must be that type, not a type of
+  // another package that shares its simple name.
+  val target = resolveTy(bc, frames, None, decl.target, what)
+  if not declaredByPackage(bc, target) {
+    return
+  }
+  val ifaceTy = boundTy(bc, modulePathJoin(decl.iface.head.segments), constraintTypeArgs(bc, frames, decl.iface, what))
+  emit(
+    acc,
+    path,
+    IfKImpl,
+    IfPublic,
+    IfDImpl(
+      typeParams = typeParamsOf(bc, frames, decl.generics, decl.whereClause, what),
+      iface = ifaceTy,
+      target = target
+    )
+  )
+  // The members of a generic `impl` that have a body are method declarations under the impl, so a consumer
+  // can find the body each carries (D1227).  A non-generic `impl` declares one only for a default.
+  if isSome(decl.generics) {
+    val selfTy = Some(value = target)
+    for m in decl.members {
+      match m {
+        case IMplFunc(fn) -> if isSome(fn.body) { addMethod(bc, acc, frames, selfTy, path, fn, IfPublic, fileLevel) }
+        case IMplAssoc(_) -> ()
+      }
+    }
+  }
+}
+
 func addItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, fileLevel: in VerificationLevel) {
   val vis = visOf(it.visibility)
   val pkg = bc.pkg
@@ -492,7 +587,10 @@ func addItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, fileLevel: in V
         IfDExtern(typeParams = typeParamsOf(bc, frames, decl.generics, None, defPathKey(path)), host = decl.clrName)
       )
     }
-    case IImpl(decl) -> addImplDefaults(bc, acc, decl, fileLevel)
+    case IImpl(decl) -> {
+      addImpl(bc, acc, decl, fileLevel)
+      addImplDefaults(bc, acc, decl, fileLevel)
+    }
     case _ -> if isVisible(vis) { addVisibleItem(bc, acc, it, vis, fileLevel) }
   }
 }
@@ -563,7 +661,7 @@ func addVisibleItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, vis: in 
               epath,
               IfKMethod,
               vis,
-              callableDetail(bc, frames, None, epath, None, None, e.params, e.ret, false, false, false)
+              callableDetail(bc, frames, None, epath, None, None, e.params, e.ret, false, false, false, false)
             )
           }
           case _ -> ()
@@ -645,7 +743,7 @@ func addVisibleItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, vis: in 
         path,
         IfKFunc,
         vis,
-        callableDetail(bc, newList(), None, path, None, None, decl.params, decl.ret, false, false, false)
+        callableDetail(bc, newList(), None, path, None, None, decl.params, decl.ret, false, false, false, false)
       )
     }
     case IConst(decl) -> {
@@ -701,6 +799,23 @@ func addVisibleItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, vis: in 
   }
 }
 
+// The name of a `pub` type, or of an extern type, the package declares.
+func notePubType(bc: in BuildCtx, it: in Item) {
+  val isPub = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
+  match it.kind {
+    case IRecord(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IExposedRec(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IUnion(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IEnum(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IInterface(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IDistinctType(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IOpaque(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IProtected(d) -> if isPub { bc.pubTypes.add(d.name) }
+    case IExternType(d) -> bc.pubTypes.add(d.name)
+    case _ -> ()
+  }
+}
+
 // The generic parameter count of a type the package declares.
 func noteOwner(bc: in BuildCtx, it: in Item) {
   match it.kind {
@@ -725,6 +840,340 @@ func indexOfDot(s: in String): Int {
   -1
 }
 
+// A function's own verification level, proof status and contract (docs/70 §9.2, §10.3).  An `@axiom` function
+// is trusted; any other takes the package's level and is unproven until `lyric prove` records it.  A function
+// whose contract was not built (an interface method's signature) has none recorded.
+func withFuncExtras(d: in IfDecl, contracts: in Map[String, IfContracts], pkgLevel: in IfVerif): IfDecl {
+  match d.detail {
+    case IfDFunc(_, _, _, _, isAxiom, _, _) -> d.copy(
+      level = if isAxiom then IfAxiom else pkgLevel,
+      proof = if isAxiom then IfPAxiom else IfPNone,
+      contracts = mapGet(contracts, defPathKey(d.path))
+    )
+    case _ -> d
+  }
+}
+
+// ── Attributes (format 10) ───────────────────────────────────────────────────
+func derivesOfAnns(anns: in List[Annotation]): List[String] {
+  val res: List[String] = newList()
+  for ann in anns {
+    if ann.name.segments.count == 1 and ann.name.segments[0] == "derive" {
+      for a in ann.args {
+        match a {
+          case ABare(nm, _) -> res.add(nm)
+          case AAName(nm, _, _) -> res.add(nm)
+          case _ -> ()
+        }
+      }
+    }
+  }
+  res
+}
+
+func externTargetOfAnns(anns: in List[Annotation]): String {
+  for a in anns {
+    if a.name.segments.count == 1 and a.name.segments[0] == "externTarget" {
+      for arg in a.args {
+        match arg {
+          case ALiteral(v, _) -> match v { case AVString(s, _) -> { return s }; case _ -> () }
+          case AAName(_, v, _) -> match v { case AVString(s, _) -> { return s }; case _ -> () }
+          case _ -> ()
+        }
+      }
+    }
+  }
+  ""
+}
+
+func externHintOfAnns(anns: in List[Annotation]): String {
+  if annotationNamed(anns, "externStatic") {
+    return "static"
+  }
+  if annotationNamed(anns, "externInstance") {
+    return "instance"
+  }
+  ""
+}
+
+func funcAttrs(fn: in FunctionDecl, inBody: in Bool): IfAttrs {
+  noAttrs(0).copy(
+    isIo = annotationNamed(fn.annotations, "io"),
+    inBody = inBody,
+    externTarget = externTargetOfAnns(fn.annotations),
+    externHint = externHintOfAnns(fn.annotations)
+  )
+}
+
+func recordHasVarField(decl: in RecordDecl): Bool {
+  for m in decl.members {
+    match m {
+      case RMField(f) -> if f.isMutable { return true }
+      case _ -> ()
+    }
+  }
+  false
+}
+
+/// The attributes of each declaration the package makes, by DefPath key.
+func attrsByKey(pkg: in String, file: in SourceFile): Map[String, IfAttrs] {
+  val m: Map[String, IfAttrs] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IRecord(d) -> {
+        val path = typeDefPath(pkg, d.name)
+        m.add(
+          defPathKey(path),
+          noAttrs(0).copy(
+            isRef = d.isRef or recordHasVarField(d),
+            isForeign = d.isForeign,
+            derives = derivesOfAnns(it.annotations),
+            sendable = annotationNamed(it.annotations, "sendable")
+          )
+        )
+        for mem in d.members {
+          match mem {
+            case RMFunc(fn) -> m.add(defPathKey(methodDefPath(path, fn.name, fn.params)), funcAttrs(fn, true))
+            case _ -> ()
+          }
+        }
+      }
+      case IExposedRec(d) -> m.add(
+        defPathKey(typeDefPath(pkg, d.name)),
+        noAttrs(0).copy(
+          derives = derivesOfAnns(it.annotations),
+          sendable = annotationNamed(it.annotations, "sendable")
+        )
+      )
+      case IUnion(d) -> m.add(
+        defPathKey(typeDefPath(pkg, d.name)),
+        noAttrs(0).copy(derives = derivesOfAnns(it.annotations))
+      )
+      case IOpaque(d) -> m.add(
+        defPathKey(typeDefPath(pkg, d.name)),
+        noAttrs(0).copy(sendable = annotationNamed(it.annotations, "sendable"))
+      )
+      case IDistinctType(d) -> m.add(defPathKey(typeDefPath(pkg, d.name)), noAttrs(0).copy(derives = d.derives))
+      case IProtected(d) -> {
+        val path = typeDefPath(pkg, d.name)
+        for mem in d.members {
+          match mem {
+            case PMFunc(fn) -> m.add(defPathKey(methodDefPath(path, fn.name, fn.params)), funcAttrs(fn, true))
+            case PMEntry(e) -> m.add(
+              defPathKey(methodDefPath(path, e.name, e.params)),
+              noAttrs(0).copy(inBody = true, isEntry = true)
+            )
+            case _ -> ()
+          }
+        }
+      }
+      case IInterface(d) -> {
+        val path = typeDefPath(pkg, d.name)
+        for mem in d.members {
+          match mem {
+            case IMFunc(fn) -> m.add(defPathKey(methodDefPath(path, fn.name, fn.params)), funcAttrs(fn, true))
+            case IMSig(sig) -> m.add(
+              defPathKey(methodDefPath(path, sig.name, sig.params)),
+              noAttrs(0).copy(isIo = annotationNamed(sig.annotations, "io"))
+            )
+            case _ -> ()
+          }
+        }
+      }
+      case IFunc(fn) -> {
+        val dot = indexOfDot(fn.name)
+        if dot > 0 {
+          val owner = typeDefPath(pkg, fn.name.substring(0, dot))
+          m.add(defPathKey(methodDefPath(owner, fn.name.substring(dot + 1), fn.params)), funcAttrs(fn, false))
+        } else {
+          m.add(defPathKey(funcDefPath(pkg, fn.name, fn.params)), funcAttrs(fn, false))
+        }
+      }
+      case IExternFunc(d) -> m.add(defPathKey(funcDefPath(pkg, d.name, d.params)), noAttrs(0).copy(symbol = d.symbol))
+      case IExternType(d) -> {
+        val path = if d.clrName.length > 0 { externTypeDefPath(d.clrName) } else { typeDefPath(pkg, d.name) }
+        m.add(
+          defPathKey(path),
+          noAttrs(0).copy(declName = d.name, clrQuoted = d.clrNameQuoted, arityAppended = d.arityAppended)
+        )
+      }
+      case _ -> ()
+    }
+  }
+  m
+}
+
+func withAttrs(d: in IfDecl, attrs: in Map[String, IfAttrs], position: in Int): IfDecl {
+  val a = match mapGet(attrs, defPathKey(d.path)) { case Some(x) -> x; case None -> noAttrs(0) }
+  d.copy(attrs = a.copy(position = position))
+}
+
+/// A dot-named generic function (`func Vec.total[N: Nat]`, the form a value-generic record's method takes, D173) is built under the key the
+/// checker gives it (`Pkg::Vec.total(Vec[N])`) and declared in the interface as a method of its first name (`Pkg::Vec::total(Vec[N])`), so its
+/// body and clauses are also recorded under the declaration's key, which is where a consumer reads them (D1492).
+func declareDottedBodies(bodies: in Map[String, IfBody], contracts: in Map[String, IfContracts]): Unit {
+  for k in mapKeys(bodies) {
+    match dottedToMemberKey(k) {
+      case Some(mk) -> {
+        match mapGet(bodies, k) {
+          case Some(b) -> if not bodies.containsKey(mk) {
+            bodies.add(mk, b)
+            match mapGet(contracts, k) {
+              case Some(c) -> if not contracts.containsKey(mk) { contracts.add(mk, c) }
+              case None -> ()
+            }
+          }
+          case None -> ()
+        }
+      }
+      case None -> ()
+    }
+  }
+}
+
+// The bodies the codec can write: a body that names a symbol with no DefPath, or reads a local no
+// declaration introduces, is left out (the interface then carries none for the function) rather than
+// failing the write of the whole interface.
+func recordableBodies(it: in DefPathInterner, bodies: in Map[String, IfBody]): Map[String, IfBody] {
+  val res: Map[String, IfBody] = newMap()
+  for k in mapKeys(bodies) {
+    match mapGet(bodies, k) {
+      case Some(b) -> {
+        val w = newIfaceWriter()
+        putBody(w, it, b)
+        if w.err.length == 0 {
+          res.add(k, b)
+        }
+      }
+      case None -> ()
+    }
+  }
+  res
+}
+
+// ── Hidden exports (docs/70 §9.4) ────────────────────────────────────────────
+/// The deepest chain of private callees (a carried body reaches a private function whose body reaches
+/// another) the closure follows before it reports T0223 rather than truncate silently.
+pub val hiddenExportRounds: Int = 64
+
+// The private functions a carried body reaches, transitively through the bodies that are carried: each is
+// a declaration of the interface with hidden visibility, and a generic one carries its own body (a consumer
+// specialises it like a `pub` generic).  A non-generic one has its signature only: the library's binary
+// has it.  Returns the bodies of the generic ones, by DefPath key.
+func addHiddenExports(
+  bc: in BuildCtx,
+  res: in CheckResult,
+  file: in SourceFile,
+  decls: in List[IfDecl],
+  bodies: in Map[String, IfBody],
+  fileLevel: in VerificationLevel,
+): Map[String, IfBody] {
+  val pkg = bc.pkg
+  val tbl = res.symbols
+  val priv: Map[String, Item] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IFunc(fd) -> if not isSome(it.visibility) and not isSome(fd.visibility) and indexOfDot(fd.name) < 0 and isSome(fd.body) {
+        if not annotationNamed(fd.annotations, "externTarget") {
+          priv.add(defPathKey(funcDefPath(pkg, fd.name, fd.params)), it)
+        }
+      }
+      case _ -> ()
+    }
+  }
+  val hidden: Map[String, Bool] = newMap()
+  val made: Map[String, IfBody] = newMap()
+  var frontier: List[String] = newList()
+  for bk in mapKeys(bodies) {
+    match mapGet(bodies, bk) {
+      case Some(b) -> {
+        for ck in calleeKeysOfBody(tbl, b.body) {
+          frontier.add(ck)
+        }
+      }
+      case None -> ()
+    }
+  }
+  var rounds = 0
+  while frontier.count > 0 and rounds < hiddenExportRounds {
+    rounds = rounds + 1
+    val fresh: Map[String, Bool] = newMap()
+    for k in frontier {
+      if priv.containsKey(k) and not hidden.containsKey(k) and not fresh.containsKey(k) {
+        fresh.add(k, true)
+      }
+    }
+    val next: List[String] = newList()
+    if fresh.count > 0 {
+      for k in mapKeys(fresh) {
+        hidden.add(k, true)
+      }
+      val built = recordableBodies(tbl.interner, buildHiddenBodies(newTyConvCtx(tbl), tbl, file, fresh))
+      for bk in mapKeys(built) {
+        match mapGet(built, bk) {
+          case Some(b) -> {
+            made.add(bk, b)
+            for ck in calleeKeysOfBody(tbl, b.body) {
+              next.add(ck)
+            }
+          }
+          case None -> ()
+        }
+      }
+    }
+    frontier = next
+  }
+  if frontier.count > 0 {
+    buildFail(
+      bc,
+      pkg + ": the private functions carried bodies reach chain deeper than " + toString(hiddenExportRounds) +
+        " levels, so their hidden exports cannot all be recorded"
+    )
+  }
+  for k in mapKeys(hidden) {
+    match mapGet(priv, k) {
+      case Some(it) -> addVisibleItem(bc, decls, it, IfHidden, fileLevel)
+      case None -> ()
+    }
+  }
+  // A private protected type is named by public signatures (the one kind a `pub` signature may name
+  // without being `pub`): it is a hidden declaration, so its name resolves for a consumer.
+  for it in file.items {
+    match it.kind {
+      case IProtected(_) -> if not isSome(it.visibility) { addVisibleItem(bc, decls, it, IfHidden, fileLevel) }
+      case _ -> ()
+    }
+  }
+  made
+}
+
+// The `Proven` status of each function of the package a `--prove` build decided (`resolveProven`), by DefPath key.
+func provenOf(
+  proofs: in Option[ProofInput], decls: in List[IfDecl], contracts: in Map[String, IfContracts]
+): Map[String, IfProof] {
+  val none: Map[String, IfProof] = newMap()
+  val pi = match proofs { case Some(x) -> x; case None -> return none }
+  val own: Map[String, OwnFnInfo] = newMap()
+  for d in decls {
+    match d.detail {
+      case IfDFunc(_, _, _, _, isAxiom, _, _) -> {
+        val k = defPathKey(d.path)
+        val assumes = match mapGet(contracts, k) { case Some(c) -> c.post.count > 0 or not c.postComplete; case None -> true }
+        own.add(k, OwnFnInfo(assumesPost = assumes, isAxiom = isAxiom))
+      }
+      case _ -> ()
+    }
+  }
+  val cands: List[ProvenCandidate] = newList()
+  for df in pi.proofs.discharged {
+    if own.containsKey(df.key) {
+      val calls: List[String] = match mapGet(pi.calls, df.key) { case Some(c) -> c; case None -> newList() }
+      cands.add(ProvenCandidate(key = df.key, goalHash = df.goalHash, calls = calls))
+    }
+  }
+  resolveProven(cands, own, pi.imported)
+}
+
 // ── Entry point ──────────────────────────────────────────────────────────────
 /// The interface of the checked package `res`: its declarations, re-exports
 /// and header.  `builtAgainst` and `targets` are what the build knows (the
@@ -732,6 +1181,18 @@ func indexOfDot(s: in String): Int {
 /// declaration whose types could not be recorded.
 pub func buildIface(
   res: in CheckResult, builtAgainst: in List[IfBuiltAgainst], targets: in List[String]
+): Result[Iface, List[String]] {
+  buildIfaceWithProofs(res, builtAgainst, targets, None)
+}
+
+/// `buildIface` for a `lyric build --prove` build (docs/70 §10.3, D1187): with `proofs`, each function whose own
+/// goals discharged and whose assumed callees are Proven or axioms records `IfPProven`, and the header records
+/// the verifier version.
+pub func buildIfaceWithProofs(
+  res: in CheckResult,
+  builtAgainst: in List[IfBuiltAgainst],
+  targets: in List[String],
+  proofs: in Option[ProofInput],
 ): Result[Iface, List[String]] {
   val file = res.file
   val pkg = modulePathJoin(file.packageDecl.path.segments)
@@ -741,6 +1202,7 @@ pub func buildIface(
   val decls: List[IfDecl] = newList()
   for it in file.items {
     noteOwner(bc, it)
+    notePubType(bc, it)
   }
   bc.defaults = buildPackageDefaults(newTyConvCtx(res.symbols), res.symbols, file)
   for it in file.items {
@@ -748,6 +1210,41 @@ pub func buildIface(
   }
   if bc.errs.count > 0 {
     return Err(error = bc.errs)
+  }
+  val contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
+  val typeInvariants = buildPackageInvariants(newTyConvCtx(res.symbols), res.symbols, file)
+  val allBodies = buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
+  declareDottedBodies(allBodies, contracts)
+  val memberBodies = buildMemberBodies(newTyConvCtx(res.symbols), res.symbols, file)
+  // The two sets are disjoint (a function's key and a member's differ), so an existing key never hides a member body.
+  for mk in mapKeys(memberBodies) {
+    match mapGet(memberBodies, mk) {
+      case Some(mb) -> if not allBodies.containsKey(mk) { allBodies.add(mk, mb) }
+      case None -> ()
+    }
+  }
+  val bodies = recordableBodies(res.symbols.interner, allBodies)
+  val hidden = addHiddenExports(bc, res, file, decls, bodies, fileLevel)
+  if bc.errs.count > 0 {
+    return Err(error = bc.errs)
+  }
+  for hk in mapKeys(hidden) {
+    match mapGet(hidden, hk) {
+      case Some(hb) -> bodies.add(hk, hb)
+      case None -> ()
+    }
+  }
+  val withExtras: List[IfDecl] = newList()
+  val proven = provenOf(proofs, decls, contracts)
+  val attrs = attrsByKey(pkg, file)
+  var position = 0
+  for d in decls {
+    val full = withAttrs(withFuncExtras(d, contracts, ifVerifOf(fileLevel)), attrs, position)
+    val withProof = match mapGet(proven, defPathKey(d.path)) { case Some(p) -> full.copy(proof = p); case None -> full }
+    withExtras.add(
+      withProof.copy(body = mapGet(bodies, defPathKey(d.path)), invariants = mapGet(typeInvariants, defPathKey(d.path)))
+    )
+    position = position + 1
   }
   val anns: List[String] = newList()
   if annotationNamed(file.fileAnnotations, "pure") {
@@ -764,9 +1261,10 @@ pub func buildIface(
         builtAgainst = builtAgainst,
         verification = ifVerifOf(fileLevel),
         consumerAnnotations = anns,
-        targets = targets
+        targets = targets,
+        verifier = match proofs { case Some(_) -> verifierVersion(); case None -> "" }
       ),
-      decls = decls,
+      decls = withExtras,
       reexports = reexportsOf(file.imports)
     )
   )
@@ -795,7 +1293,17 @@ pub union IfaceOutcome {
 pub func buildIfaceOutcome(
   res: in CheckResult, builtAgainst: in List[IfBuiltAgainst], targets: in List[String]
 ): IfaceOutcome {
-  match buildIface(res, builtAgainst, targets) {
+  buildIfaceOutcomeWithProofs(res, builtAgainst, targets, None)
+}
+
+/// `buildIfaceOutcome` for a `--prove` build (`buildIfaceWithProofs`).
+pub func buildIfaceOutcomeWithProofs(
+  res: in CheckResult,
+  builtAgainst: in List[IfBuiltAgainst],
+  targets: in List[String],
+  proofs: in Option[ProofInput],
+): IfaceOutcome {
+  match buildIfaceWithProofs(res, builtAgainst, targets, proofs) {
     case Err(reasons) -> IOUnrecordable(reasons = reasons)
     case Ok(iface) -> {
       val it = res.symbols.interner

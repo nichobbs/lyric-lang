@@ -32,11 +32,14 @@ pub union IfVerif {
 }
 
 /// How far a declaration is visible: `pub` and `internal` cross a package
-/// boundary, an undecorated one does not.
+/// boundary, an undecorated one does not.  A hidden export (docs/70 §9.4) is a private declaration a
+/// carried body reaches: it is in the interface with its DefPath, and the resolver never binds a name in
+/// consumer source to it.
 pub union IfVis {
   case IfPrivate
   case IfInternal
   case IfPublic
+  case IfHidden
 }
 
 /// What a declaration is.  A member of a type (a union or enum case, a
@@ -62,6 +65,7 @@ pub union IfKind {
   case IfKAspect
   case IfKUnionCase
   case IfKEnumCase
+  case IfKImpl
 }
 
 /// An interface the package was built against (§9.2): its package, version and
@@ -82,6 +86,10 @@ pub record IfHeader {
   verification: IfVerif
   consumerAnnotations: List[String]
   targets: List[String]
+  /// The verifier version the package was proved with (format version 11, `lyric build --prove`, D1187), or
+  /// empty when the build recorded no proofs.  A function's `IfPProven` is trusted only when this equals the
+  /// reading compiler's own verifier version (D1188).
+  verifier: String = ""
 }
 
 /// A parameter of a function.  `hasDefault` records that a call may omit it;
@@ -130,23 +138,170 @@ pub record IfField {
 /// - `IfDValue`: a `val`, `const` or `var` global; `value` is a constant's
 ///   literal.
 /// - `IfDExtern`: an extern type and the host type it names.
+/// - `IfDImpl`: an `impl Iface for Target`: the interface (a `TNamed` of the interface or of a marker, with its
+///   type arguments), the target, and the impl's own generic parameters.  Its methods that declare a
+///   default nest under its path.  A package records the impls whose target it declares `pub`.
 pub union IfDetail {
   case IfDNone
-  case IfDFunc(typeParams: List[TTypeParam], params: List[IfParam], ret: Ty, isAsync: Bool, isAxiom: Bool, isPure: Bool)
+  case IfDFunc(typeParams: List[TTypeParam], params: List[IfParam], ret: Ty, isAsync: Bool, isAxiom: Bool, isPure: Bool, isGenerator: Bool)
   case IfDRecord(typeParams: List[TTypeParam], fields: List[IfField])
   case IfDType(typeParams: List[TTypeParam])
   case IfDAlias(typeParams: List[TTypeParam], underlying: Ty)
   case IfDCase(fields: List[IfField])
   case IfDValue(ty: Ty, mutable: Bool, value: Option[TLit])
   case IfDExtern(typeParams: List[TTypeParam], host: String)
+  case IfDImpl(typeParams: List[TTypeParam], iface: Ty, target: Ty)
+}
+
+/// What is known of a function's proof (docs/70 §10.3).
+///
+/// - `IfPNone`: no proof is recorded; a function of a `@runtime_checked` package is checked at run time,
+///   a `@proof_required` one has not been through `lyric prove` yet.
+/// - `IfPProven`: `lyric prove` discharged every goal of the function's package.  `verifier` is the
+///   verifier's version and `goalHash` a hash of the goals it discharged, so a consumer can tell a stale
+///   proof from a current one.
+/// - `IfPAxiom`: `@axiom`, trusted, audited by docs/17.
+pub union IfProof {
+  case IfPNone
+  case IfPProven(verifier: String, goalHash: String)
+  case IfPAxiom
+}
+
+/// A `requires:` or `ensures:` clause as a typed TIR expression with its source text as the formatter
+/// renders it (what a violation message prints).  A clause reads the function's parameters as
+/// `XLocal` of the parameter's position (`IfContracts.paramLocals`), the result as `XResult`, and binds
+/// quantifier variables from the parameter count up.
+pub record IfClause {
+  expr: TExpr
+  text: String
+}
+
+/// A function's contract (docs/70 §10.1): the clauses as data, and the declarations they name.
+///
+/// `complete` is false when a `requires:` clause could not be recorded (an expression of a kind the
+/// interface has no case for): a consumer must then treat the precondition as unknown, never as absent.
+/// An `ensures:` clause that could not be recorded is left out, which only weakens what a caller may
+/// assume.  A function that declares no clauses has `pre` and `post` empty and `complete` true.
+pub record IfContracts {
+  /// The `LocalId.id` the clauses read each parameter as, in the order of the built declaration's
+  /// parameters: a receiver the declaration leaves implicit (a protected type's member) comes first and
+  /// is not in `IfDFunc.params`.  A producer fills it with the builder's ids; a decoded contract has
+  /// `0, 1, 2, ...` (the slots).
+  paramLocals: List[Int]
+  pre: List[IfClause]
+  post: List[IfClause]
+  complete: Bool
+  /// Whether every `ensures:` clause was recorded too.  A caller may ignore an omitted postcondition (it only
+  /// weakens what the caller assumes), but an `impl` that inherits the clauses must assert every one, so it
+  /// uses a contract only when `complete` and `postComplete` both hold.
+  postComplete: Bool
+  entries: List[TSymEntry]
+}
+
+/// What a consumer's checker reads off a declaration beyond its signature (format version 10, docs/70
+/// §13 phase 5b): the flags and annotation data of the AST the contract metadata's `repr` text
+/// carried (or lost).  `carried` is false for an artifact of format 8 or 9: its attributes are not
+/// known, never defaulted to "absent".
+///
+/// - `position`: the declaration's place in its package's source order (the canonical image sorts
+///   by path); a union's or enum's cases are numbered by it.
+/// - `isRef`, `isForeign`: a record declared `ref` or `foreign`.
+/// - `derives`: the names a `@derive(...)` lists, or a distinct type's `derives`.
+/// - `sendable`: `@sendable`.  `isIo`: `@io`.
+/// - `isEntry`: a protected type's `entry`, not a `func`.
+/// - `inBody`: a method declared inside its type's body (a record or protected type member, an
+///   interface method with a default body), not as `func Type.method`.
+/// - `externTarget`, `externHint`: an `@externTarget` function's `"Type.Member"` and its `static` or
+///   `instance` hint (D1095, D1097).
+/// - `declName`, `clrQuoted`, `arityAppended`: an extern type's declared name and spelling; `symbol` an
+///   `extern func`'s C symbol.
+pub record IfAttrs {
+  carried: Bool
+  position: Int
+  isRef: Bool
+  isForeign: Bool
+  derives: List[String]
+  sendable: Bool
+  isIo: Bool
+  inBody: Bool
+  isEntry: Bool
+  externTarget: String
+  externHint: String
+  declName: String
+  clrQuoted: Bool
+  arityAppended: Bool
+  symbol: String
+}
+
+/// The attributes of a declaration read from an artifact that does not carry them.
+pub func notCarriedAttrs(): IfAttrs {
+  IfAttrs(
+    carried = false,
+    position = 0,
+    isRef = false,
+    isForeign = false,
+    derives = newList(),
+    sendable = false,
+    isIo = false,
+    inBody = false,
+    isEntry = false,
+    externTarget = "",
+    externHint = "",
+    declName = "",
+    clrQuoted = false,
+    arityAppended = false,
+    symbol = ""
+  )
+}
+
+/// Attributes a producer fills in: carried, everything absent.
+pub func noAttrs(position: in Int): IfAttrs {
+  notCarriedAttrs().copy(carried = true, position = position)
+}
+
+/// A function's body as typed TIR (format version 10, docs/70 §9.2, §9.4): what a consumer specialises a
+/// generic from.  The body reads each parameter as `XLocal` of the parameter's position
+/// (`paramLocals`, as `IfContracts` does) and every other local it declares as the next number in the
+/// order the writer met it.  `entries` are the declarations the body names, so the consumer finds them
+/// without the declaring package's source.  A decoded body has `paramLocals` `0, 1, 2, ...`.
+pub record IfBody {
+  paramLocals: List[Int]
+  body: TExpr
+  entries: List[TSymEntry]
+}
+
+/// The `invariant:` clauses of a record, exposed record, protected or opaque type (format version 11, docs/70
+/// §9.2, D1217).  A clause reads the value of the type (a protected type's receiver) as `XLocal` of slot
+/// `selfLocal` (decoded: 0) and binds quantifier variables from slot 1 up, and `text` is the formatter's
+/// rendering.  `complete` is false when a clause could not be recorded, so a consumer must keep the AST path
+/// for the type.  `entries` are the declarations the clauses name.
+pub record IfInvariants {
+  selfLocal: Int
+  clauses: List[IfClause]
+  complete: Bool
+  entries: List[TSymEntry]
 }
 
 /// One declaration of the package's interface.
+///
+/// A function (`IfDFunc`) also carries its own verification level, proof status and contract (docs/70
+/// §9.2).  `level` is the package's unless the function is `@axiom`; a reader of format version 8 gives
+/// every function `IfRuntimeChecked`, `IfPNone` and no contract.
 pub record IfDecl {
   path: DefPath
   kind: IfKind
   vis: IfVis
   detail: IfDetail
+  level: IfVerif = IfRuntimeChecked
+  proof: IfProof = IfPNone
+  contracts: Option[IfContracts] = None
+  attrs: IfAttrs = notCarriedAttrs()
+  /// A carried body (format 10): a generic function the package exports.  None when the declaration has
+  /// none or the producer could not record it.
+  body: Option[IfBody] = None
+  /// The type's invariants (format 11).  None when the artifact is older than 11 or the producer did not
+  /// record them: unknown, never "no invariant".  A type that declares none has `Some` with no clauses.
+  invariants: Option[IfInvariants] = None
 }
 
 /// A package interface.  `reexports` lists the packages the package re-exports
@@ -194,6 +349,7 @@ pub func ifVisCode(v: in IfVis): Int {
     case IfPrivate -> 0
     case IfInternal -> 1
     case IfPublic -> 2
+    case IfHidden -> 3
   }
 }
 
@@ -202,6 +358,7 @@ pub func ifVisOfCode(c: in Int): Option[IfVis] {
     case 0 -> Some(value = IfPrivate)
     case 1 -> Some(value = IfInternal)
     case 2 -> Some(value = IfPublic)
+    case 3 -> Some(value = IfHidden)
     case _ -> None
   }
 }
@@ -211,6 +368,7 @@ pub func ifVisName(v: in IfVis): String {
     case IfPrivate -> "private"
     case IfInternal -> "internal"
     case IfPublic -> "pub"
+    case IfHidden -> "hidden"
   }
 }
 
@@ -236,6 +394,7 @@ pub func ifKindCode(k: in IfKind): Int {
     case IfKAspect -> 17
     case IfKUnionCase -> 18
     case IfKEnumCase -> 19
+    case IfKImpl -> 20
   }
 }
 
@@ -261,6 +420,7 @@ pub func ifKindOfCode(c: in Int): Option[IfKind] {
     case 17 -> Some(value = IfKAspect)
     case 18 -> Some(value = IfKUnionCase)
     case 19 -> Some(value = IfKEnumCase)
+    case 20 -> Some(value = IfKImpl)
     case _ -> None
   }
 }
@@ -287,5 +447,6 @@ pub func ifKindName(k: in IfKind): String {
     case IfKAspect -> "aspect"
     case IfKUnionCase -> "union case"
     case IfKEnumCase -> "enum case"
+    case IfKImpl -> "impl"
   }
 }

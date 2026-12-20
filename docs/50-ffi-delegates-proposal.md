@@ -11,6 +11,11 @@ case and `CodegenCtx.funcParamIsExternTargetDelegate`'s doc comment in
 below is kept as-is for historical context on the fully general form, which
 remains unimplemented.
 
+_Update (D1465): an instance member of a value-type generic receiver (`ValueTask`1.get_Result`, the gap D-progress-686 declined) is called on the
+receiver's address: `emitGenericExternMember` unboxes the boxed receiver into a temporary typed as the closed struct and uses `call`, with
+the MemberRef on the closed TypeSpec. `host_generic_value_self_test.l` runs it against `ValueTask<int>` and `ValueTask<string>`; the
+`ValueTaskOfObj` fixture of `msil_project_bridge_self_test.l` builds instead of panicking._
+
 _Update (D288): the bounded form now reads the delegate type from the BCL
 member's metadata. A parameter typed with a named delegate (not `Func`/`Action`)
 is built with that delegate's own `.ctor`, and a delegate position that the

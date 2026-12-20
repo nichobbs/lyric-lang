@@ -1,0 +1,17 @@
+[package]
+name = "carrytankapp"
+version = "0.1.0"
+
+[project]
+name = "CarryTankApp"
+output = "single"
+output_assembly = "CarryTankApp.jar"
+
+[project.packages]
+"CarryTank.App" = "src/app.l"
+
+[project.tests]
+"CarryTank.Tests" = "tests/app_tests.l"
+
+[dependencies]
+"carrylib" = { path = "../lib" }

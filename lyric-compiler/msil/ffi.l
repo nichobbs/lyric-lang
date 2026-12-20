@@ -187,6 +187,7 @@ pub func clrIsValueType(typeFqn: in String): Bool {
   typeFqn == "System.Guid" or typeFqn == "System.DateTime" or typeFqn == "System.TimeSpan" or
     typeFqn == "System.DateTimeOffset" or
     typeFqn == "System.Threading.CancellationToken" or
+    typeFqn == "System.Threading.CancellationTokenRegistration" or
     typeFqn == "System.Globalization.NumberStyles" or
     typeFqn == "System.Text.RegularExpressions.RegexOptions" or
     typeFqn == "System.Text.Json.JsonElement" or

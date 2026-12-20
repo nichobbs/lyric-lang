@@ -125,7 +125,7 @@ check-lyric-stale: ## Warn if .bootstrap/stage1 DLLs are newer than ./bin/lyric 
 # The recipe keeps --no-incremental on purpose: the AOT trampoline embeds the
 # stage-1 DLLs, so a clean C# build is required whenever stage 1 has changed.
 aot: .bootstrap/stage1.stamp ## Build the AOT entry-point project (builds stage 1 first when stale)
-	dotnet build bootstrap/src/Lyric.Cli.Aot --configuration $(BUILD_CONFIG) --no-incremental
+	cd bootstrap && dotnet build src/Lyric.Cli.Aot --configuration $(BUILD_CONFIG) --no-incremental
 
 .bootstrap/stage1.stamp: $(STAGE1_SRCS)
 	$(MAKE) stage1
@@ -277,6 +277,8 @@ TEST_EMITTER_FILES := \
 	lyric-compiler/lyric/auto_ffi_self_test.l \
 	lyric-compiler/lyric/bitwise_self_test.l \
 	lyric-compiler/lyric/block_shadow_self_test.l \
+	lyric-compiler/lyric/host_generic_value_self_test.l \
+	lyric-compiler/lyric/match_nullary_case_instantiation_self_test.l \
 	lyric-compiler/lyric/union_case_named_unit_self_test.l \
 	lyric-compiler/lyric/union_shared_case_self_test.l \
 	lyric-compiler/lyric/list_tuple_elem_methods_self_test.l \
@@ -346,6 +348,7 @@ TEST_EMITTER_FILES := \
 	lyric-compiler/lyric/inbundle_generics_self_test.l \
 	lyric-compiler/lyric/init_self_test.l \
 	lyric-compiler/lyric/inout_field_self_reassign_self_test.l \
+	lyric-compiler/lyric/jimage_self_test.l \
 	lyric-compiler/lyric/jvm_auto_ffi_bridge_self_test.l \
 	lyric-compiler/lyric/jvm_impl_extern_class_self_test.l \
 	lyric-compiler/lyric/jvm_sourcefile_attr_self_test.l \
@@ -428,6 +431,7 @@ TEST_EMITTER_FILES := \
 	lyric-compiler/lyric/generic_interface_native_gate_self_test.l \
 	lyric-compiler/lyric/generic_interface_restored_self_test.l \
 	lyric-compiler/lyric/default_method_cross_package_self_test.l \
+	lyric-compiler/lyric/default_arg_cross_package_self_test.l \
 	lyric-compiler/lyric/stdlib_generic_iface_self_test.l \
 	lyric-compiler/lyric/stdlib_builders_self_test.l \
 	lyric-compiler/lyric/stdlib_generic_mono_self_test.l \

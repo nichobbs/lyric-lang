@@ -1,0 +1,3 @@
+# MSIL on TIR: an async function bound to a local is awaited through it (docs/70 phase 4c part 22, D1402, #10031)
+
+`val g = fetchOne; await g()` builds from the typed IR on `--target dotnet`: an async function value is the erased `Func<object,...>` returning the task as `object`, a reference to an async function is a forwarding closure over the call, and an await of a call through the value narrows the result to `Task<T>`. `async_instance_refused` is replaced by the runtime fixture `async_func_values` (strict build; non-generic, parameters, `Unit`, implicit await, generic instance). JVM and native still fail on the shape and are tracked in their own issues.

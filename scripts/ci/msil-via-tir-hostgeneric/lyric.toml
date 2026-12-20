@@ -1,0 +1,11 @@
+[package]
+name = "MsilViaTirHostGeneric"
+version = "0.1.0"
+
+[project]
+name = "MsilViaTirHostGeneric"
+output = "single"
+output_assembly = "MsilViaTirHostGeneric.dll"
+
+[project.packages]
+"HGApp" = "app"

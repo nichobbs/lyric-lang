@@ -1,0 +1,3 @@
+# A call to a qualified-interface impl method lowers on native (#10222)
+
+An `impl` written with a qualified interface (`impl Mq.QueueConsumer for SqsQueue`) registered its methods in the code generator's signature table under the interface's bare name, while the typed IR's DefPath key (`Mq.Sqs::SqsQueue::$impl(Mq.QueueConsumer)::close()`) names it as written, so a call from another package found no IR name and the build failed with `N0007`. The key lookup (`implSigKey`) now tries the qualified spelling, then the bare one. `scripts/ci/native-qualified-impl-e2e.sh` builds and runs a three-package program with that shape, run by `native-backend-self-tests.sh`; `lyric-ecosystem`'s `mq-sqs` builds and its fake-server suites pass on native.

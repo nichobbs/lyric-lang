@@ -10,8 +10,7 @@
 //! Covers: connect + handshake (status line and `Sec-WebSocket-Accept`
 //! verified against `Ws.Handshake.computeAcceptKey`), text echo, binary
 //! echo, a fragmented text message reassembled server-side, ping answered
-//! with pong by the application handler (the kernel itself does not
-//! auto-pong — see `Ws.Kernel.Net`'s module header), a clean close with an
+//! with a pong by the kernel (RFC 6455 5.5.2), a clean close with an
 //! explicit code, `connectionCount`/`isConnected` registry-state assertions,
 //! `send`/`broadcast` pushed from outside any handler callback, the Origin
 //! policy, a throwing handler, and many simultaneous connections (#9335).
@@ -69,13 +68,9 @@ impl WsHandler for EchoHandler {
             val _ = registry.send(ctx.connectionId, Binary(dataBase64 = dataBase64))
             Ok(())
           }
-          // The kernel delivers Ping to onMessage but does not auto-reply
-          // (Ws.Kernel.Net's module header) — replying is this handler's
-          // job, which is the app-level contract every target shares.
-          case Ping -> {
-            val _ = registry.send(ctx.connectionId, Pong)
-            Ok(())
-          }
+          // The kernel answers a Ping with a Pong itself (RFC 6455 5.5.2) and
+          // still delivers it here; the handler has nothing to reply.
+          case Ping -> Ok(())
           case Pong -> Ok(())
           case Close(code, reason) -> Ok(())
         }
@@ -425,7 +420,7 @@ test "loopback: binary echo and a fragmented text message" {
   val _ = stopServer(started.registry)
 }
 
-test "loopback: ping is answered with pong by the application handler" {
+test "loopback: the server answers a ping with a pong carrying the same data" {
   val started = startEchoServer(19503)
   val conn = dial("127.0.0.1", 19503)
   val _ = clientHandshake(conn, "/ws")
@@ -434,6 +429,13 @@ test "loopback: ping is answered with pong by the application handler" {
   clientSendMasked(conn, 9, true, encodeUtf8("ping-data"))
   val pong = clientReadFrame(conn, reader)
   assertEqualInt(pong.opcode, 10, "server replies with a pong frame (opcode 10)")
+  assertEqual(payloadText(pong), "ping-data", "the pong echoes the ping's application data")
+
+  // Exactly one pong: the next frame on the wire is the echo of a text message.
+  clientSendMasked(conn, 1, true, encodeUtf8("after"))
+  val next = clientReadFrame(conn, reader)
+  assertEqualInt(next.opcode, 1, "no second pong follows the first")
+  assertEqual(payloadText(next), "echo:after", "the connection keeps working after a ping")
 
   hostClose(conn)
   val _ = stopServer(started.registry)

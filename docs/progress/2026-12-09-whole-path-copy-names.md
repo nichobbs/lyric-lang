@@ -1,0 +1,3 @@
+# Whole-path AST specialisation copy names (docs/70 phase 3c part 14, D1280, #9879)
+
+`Lyric.Mono` names an instance by the whole package path of each type argument the type checker resolved (`unbox__Same_A_Logic_Msg`), so two types of one short name from two packages no longer share a copy: the JVM AST path stops rejecting (J009) or miscompiling (`ClassCastException`) such programs and dotnet stops emitting an invalid program. The JVM TIR lowering matches a copy to its instance by that name first; `Customers.App` is 106 of 107 lowered from TIR (62 before). Pinned by `scripts/ci/jvm-via-tir/samename/` and two `mono_self_test.l` cases.

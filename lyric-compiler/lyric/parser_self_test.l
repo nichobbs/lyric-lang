@@ -2866,3 +2866,73 @@ test "defPathParamCount counts the top-level parameters of a rendered DefPath" {
   assertEqualInt(defPathParamCount("P::k(Int,(Int,Int)->Int,Int)"), 3, "a function type with two parameters")
   assertEqualInt(defPathParamCount("P::name"), -1, "no parameter list")
 }
+
+// #9390: an assignment is a statement, so a match arm whose body is one parses
+// as a one-statement block.
+test "a match arm whose body is a bare assignment parses" {
+  val pr = parse(
+    "package P\nfunc f(o: Option[Int]): Int {\n  var x = 0\n  match o { case Some(v) -> x = v; case None -> () }\n  x\n}\n"
+  )
+  assertEqualInt(diagCount(pr), 0, "the assignment arm parses")
+  val compound = parse(
+    "package P\nfunc g(o: Option[Int]): Int {\n  var x = 0\n  match o {\n    case Some(v) -> x += v\n    case None -> x = 1\n  }\n  x\n}\n"
+  )
+  assertEqualInt(diagCount(compound), 0, "compound and plain assignment arms on their own lines parse")
+}
+
+// docs/01 1.6, docs/grammar.ebnf 1.7, D1501: a newline ends a statement; only a line that
+// begins with `.` continues the previous expression.
+func bodyStmtCount(body: in String): Int {
+  firstFuncBodyStmtCount(parse("package P\nfunc f(): Int {\n" + body + "}\n"))
+}
+
+func hasCode(pr: in ParseResult, code: in String): Bool {
+  for d in pr.diagnostics {
+    if d.code == code {
+      return true
+    }
+  }
+  false
+}
+
+test "a line that starts with minus is a new statement" {
+  assertEqualInt(bodyStmtCount("  println(\"x\")\n  -1\n"), 2, "after a call")
+  assertEqualInt(bodyStmtCount("  val a = 3\n  -1\n"), 2, "after a binding")
+  assertEqualInt(bodyStmtCount("  val a = 3 - 1\n  a\n"), 2, "same-line subtraction is unchanged")
+  assertEqualInt(bodyStmtCount("  val a = 3 -\n    1\n  a\n"), 2, "a trailing minus continues")
+  assertEqualInt(diagCount(parse("package P\nfunc f(): Int {\n  println(\"x\")\n  -1\n}\n")), 0, "no diagnostic")
+}
+
+test "a multi-line member chain in a function body is one statement" {
+  val pr = parse("package P\nfunc f(): Int {\n  val x = make()\n    .a(1)\n    .b(2)\n  x\n}\n")
+  assertEqualInt(diagCount(pr), 0, "no diagnostic")
+  assertEqualInt(firstFuncBodyStmtCount(pr), 2, "the chain is one binding, then x")
+}
+
+test "a line that starts with a binary-only operator is P0350" {
+  assertTrue(
+    hasCode(parse("package P\nfunc f(a: Int, b: Int): Int {\n  val s = a\n    + b\n  s\n}\n"), "P0350"),
+    "plus"
+  )
+  assertTrue(
+    hasCode(parse("package P\nfunc f(a: Bool, b: Bool): Bool {\n  val s = a\n    and b\n  s\n}\n"), "P0350"),
+    "and"
+  )
+  assertTrue(
+    hasCode(parse("package P\nfunc f(a: Int, b: Int): Bool {\n  val s = a\n    == b\n  s\n}\n"), "P0350"),
+    "equals"
+  )
+}
+
+test "a line start inside parentheses or after an operator continues" {
+  assertEqualInt(
+    diagCount(parse("package P\nfunc f(a: Int, b: Int): Int {\n  g(a\n    + b)\n}\n")),
+    0,
+    "inside parentheses"
+  )
+  assertEqualInt(
+    diagCount(parse("package P\nfunc f(a: Int, b: Int): Int {\n  val s = a +\n    b\n  s\n}\n")),
+    0,
+    "a trailing operator"
+  )
+}

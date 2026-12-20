@@ -1,0 +1,3 @@
+# Native: value-generic records and unions lower from TIR (D925)
+
+`ref record Ints[N: Nat]`, `FixedVec[T, N]`, `Grid[W, H]`, value-generic unions (`Shape[N]`) and the functions over them no longer fall back to the AST lowering on `--target native` (docs/70 phase 4a, #8613). An instance with a length argument is the AST path's specialisation (D169): unions with no type arguments left are registered from `unionDefs`, and `tirAstTypeKey` spells a length `V<n>` so the AST copies of a record's methods (`Ints.sum__V3`) and of generic functions over value-generic types (`firstOf__String__V2`) are found by name and lowered from the instance's TIR. `value_generic_record_self_test.l` lowers 47 of 47 functions from TIR (was 14 of 47).

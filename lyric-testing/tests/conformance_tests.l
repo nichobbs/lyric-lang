@@ -16,10 +16,14 @@ import Testing.Conformance
 import Testing.Conformance.Cache as CacheConformance
 import Testing.Conformance.Jobs as JobsConformance
 import Testing.Conformance.Search as SearchConformance
+import Testing.Conformance.I18n as I18nConformance
+import Testing.Conformance.Db as DbConformance
 import Cache
 import Mq
 import Jobs
 import Search
+import Db
+import I18n
 import Std.Testing
 
 // ─── Cache ───────────────────────────────────────────────────────────────────
@@ -47,6 +51,58 @@ func makeMockSearch(): Search.SearchClient {
 
 test "MockSearchClient conforms to SearchClient" {
   requireConformance(await SearchConformance.run({ -> makeMockSearch() }))
+}
+
+// ─── Db ──────────────────────────────────────────────────────────────────────
+// The mock keeps no data, so it runs the transaction contract only; SQLite
+// (`:memory:`, a fresh database per connection) runs both halves.
+func makeMockDb(): Db.DbConnection {
+  val c: Db.DbConnection = Testing.MockDbConnection(queryCount = 0, executeCount = 0, txCount = 0, closed = false)
+  return c
+}
+
+func openSqlite(): Db.DbConnection {
+  return unwrapResult(Db.connectSqlite("sqlite::memory:", 5000))
+}
+
+test "MockDbConnection conforms to the DbTransaction contract" {
+  requireConformance(DbConformance.runTransactions({ -> makeMockDb() }))
+}
+
+test "SQLite conforms to the DbTransaction contract" {
+  requireConformance(DbConformance.runTransactions({ -> openSqlite() }))
+}
+
+test "SQLite conforms to DbConnection" {
+  requireConformance(DbConformance.runSql({ -> openSqlite() }))
+}
+
+// ─── I18n ────────────────────────────────────────────────────────────────────
+// The mock marks a missing key as `[locale:key]` by default so a test can see
+// it; the interface returns the key itself, which is what the suite asks of
+// it, so the mock is run with the marker off.
+func makeMockI18n(entries: in slice[I18nConformance.Entry]): I18n.TranslationStore {
+  val store = Testing.newMockTranslationStore()
+  Testing.markMissingKeys(store, false)
+  for e in entries {
+    Testing.addTranslation(store, I18n.makeLocale(e.locale), e.key, e.text)
+  }
+  val s: I18n.TranslationStore = store
+  return s
+}
+
+test "MockTranslationStore conforms to TranslationStore" {
+  requireConformance(I18nConformance.run({ entries -> makeMockI18n(entries) }))
+}
+
+test "MockTranslationStore marks a missing key unless told not to" {
+  val store = Testing.newMockTranslationStore()
+  val en = I18n.makeLocale("en")
+  val marked: I18n.TranslationStore = store
+  assertEqual(marked.translate("nope", en), "[en:nope]", "the default marker")
+  Testing.markMissingKeys(store, false)
+  assertEqual(marked.translate("nope", en), "nope", "the key itself when the marker is off")
+  assertEqualInt(Testing.requestedKeys(store).length, 2, "both lookups were recorded")
 }
 
 // ─── The suites can fail ─────────────────────────────────────────────────────
@@ -152,4 +208,89 @@ test "MockQueueConsumer delivers its script and records settlements" {
 
 func remember(m: in Mq.Message): Result[Unit, String] {
   return Ok(())
+}
+
+// A translation store that returns the same text for every key and has no
+// locales, and a connection whose transactions never finish: the suites must
+// reject both.
+ref record StubbornTranslations {
+  var calls: Int
+}
+
+impl I18n.TranslationStore for StubbornTranslations {
+  func translate(key: in String, locale: in I18n.Locale): String
+    requires: key.length > 0
+  {
+    return "same"
+  }
+  func translateWith(key: in String, locale: in I18n.Locale, vars: in Map[String, String]): String
+    requires: key.length > 0
+  {
+    return "same"
+  }
+  func availableLocales(): slice[I18n.Locale] {
+    return []
+  }
+  func hasKey(key: in String, locale: in I18n.Locale): Bool
+    requires: key.length > 0
+  {
+    return true
+  }
+}
+
+test "the i18n suite reports a store that ignores what it was given" {
+  val checks = I18nConformance.run({ entries -> val s: I18n.TranslationStore = StubbornTranslations(calls = 0); s })
+  Std.Testing.assertTrue(failures(checks).length > 5, "a store that always answers the same text fails many cases")
+}
+
+ref record EndlessTransaction {
+  var calls: Int
+}
+
+impl Db.DbTransaction for EndlessTransaction {
+  func query(sql: in Db.SqlText, params: in slice[String]): Result[slice[Db.DbRow], Db.DbError] {
+    return Ok([])
+  }
+  func execute(sql: in Db.SqlText, params: in slice[String]): Result[Int, Db.DbError] {
+    return Ok(0)
+  }
+  func isActive(): Bool {
+    return true
+  }
+  func commit(): Result[Unit, Db.DbError] {
+    return Ok(())
+  }
+  func rollback(): Result[Unit, Db.DbError] {
+    return Ok(())
+  }
+}
+
+ref record EndlessConnection {
+  var calls: Int
+}
+
+impl Db.DbConnection for EndlessConnection {
+  func query(sql: in Db.SqlText, params: in slice[String]): Result[slice[Db.DbRow], Db.DbError] {
+    return Ok([])
+  }
+  func execute(sql: in Db.SqlText, params: in slice[String]): Result[Int, Db.DbError] {
+    return Ok(0)
+  }
+  func transaction(): Result[Db.DbTransaction, Db.DbError] {
+    val tx: Db.DbTransaction = EndlessTransaction(calls = 0)
+    return Ok(tx)
+  }
+  func close(): Unit {
+    self.calls = self.calls + 1
+  }
+}
+
+test "the Db suites report a connection whose transactions never finish and that keeps no data" {
+  val transactions = DbConformance.runTransactions({ -> val c: Db.DbConnection = EndlessConnection(calls = 0); c })
+  Std.Testing.assertTrue(
+    failures(transactions).length > 3,
+    "a transaction that never finishes fails the state-machine cases"
+  )
+  val sql = DbConformance.runSql({ -> val c: Db.DbConnection = EndlessConnection(calls = 0); c })
+  Std.Testing.assertTrue(failures(sql).length > 3, "a connection that stores nothing fails the SQL cases")
 }

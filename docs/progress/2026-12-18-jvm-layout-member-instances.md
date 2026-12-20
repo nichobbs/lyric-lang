@@ -1,0 +1,3 @@
+# JVM: a member of a generic record that renders its type parameter is instantiated per owner argument (D1512, #10161)
+
+`Box[T].label` calling `toString(self.value)` was `J0010` on `--target jvm` (the erased member has no layout to render a boxed `Char`, `UInt`, `Byte` or `ULong` by). `Tir.Mono` now gives a call of such a member at closed owner arguments an instance (a static function of the calling unit's class, receiver typed `Box[Char]`) and leaves the erased member out when nothing erased calls it; every other member stays erased. `jvm-via-tir/layoutmember.l` runs in the JVM and native via-TIR e2e scripts and prints the same text on both.

@@ -1,0 +1,7 @@
+[package]
+name = "reject-module-lambda-param-unfixed"
+version = "0.1.0"
+[project]
+name = "RejectModuleLambdaParamUnfixed"
+[project.packages]
+"App" = "app"

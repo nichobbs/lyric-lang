@@ -188,6 +188,61 @@ test "an integer written with an exponent classifies as JFloat" {
   }
 }
 
+// #9069: a whole-number double used to be written as `2`, which `parseValue` reads back as
+// `JInt`; every target now keeps a fraction or an exponent so the case survives a round trip.
+func assertRoundTripsAsFloat(f: in Double, label: in String): Unit {
+  val text = writeValue(JFloat(value = f))
+  match parseValue(text) {
+    case Err(e) -> assertTrue(false, label + ": " + text + " did not parse: " + e.message())
+    case Ok(v) -> match v {
+      case JFloat(g) -> assertTrue(g == f, label + ": " + text + " changed value")
+      case _ -> assertTrue(false, label + ": " + text + " did not read back as JFloat")
+    }
+  }
+}
+
+test "a whole-number JFloat writes with a fraction and round-trips as JFloat" {
+  assertEqual(writeValue(JFloat(value = 2.0)), "2.0", "2.0 is written with its fraction")
+  assertEqual(writeValue(JFloat(value = 0.0 - 3.0)), "-3.0", "a negative whole number")
+  assertEqual(writeValue(JFloat(value = 3.5)), "3.5", "a fraction is unchanged")
+  assertRoundTripsAsFloat(2.0, "2.0")
+  assertRoundTripsAsFloat(0.0, "0.0")
+  assertRoundTripsAsFloat(100000.0, "100000.0")
+  assertRoundTripsAsFloat(1.0e20, "1e20")
+  assertRoundTripsAsFloat(0.0 - 7.0, "-7.0")
+}
+
+test "a JFloat inside an array and an object keeps its case through writeValue and writeValueIndented" {
+  val doc = JArray(items = [JFloat(value = 1.0), JInt(value = 1)])
+  match parseValue(writeValue(doc)) {
+    case Err(e) -> assertTrue(false, "unexpected error: " + e.message())
+    case Ok(v) -> match v {
+      case JArray(items) -> {
+        assertEqualInt(items.count, 2, "two items")
+        match items[0] {
+          case JFloat(_) -> ()
+          case _ -> assertTrue(false, "the first item stays JFloat")
+        }
+        match items[1] {
+          case JInt(_) -> ()
+          case _ -> assertTrue(false, "the second item stays JInt")
+        }
+      }
+      case _ -> assertTrue(false, "expected an array")
+    }
+  }
+  match parseValue(writeValueIndented(doc, 2)) {
+    case Err(e) -> assertTrue(false, "unexpected error (indented): " + e.message())
+    case Ok(v) -> match v {
+      case JArray(items) -> match items[0] {
+        case JFloat(_) -> ()
+        case _ -> assertTrue(false, "indented: JFloat")
+      }
+      case _ -> assertTrue(false, "expected an array (indented)")
+    }
+  }
+}
+
 // ── Strict number grammar ───────────────────────────────────────────────────
 test "leading zeros are rejected" {
   match parseValue("01") {

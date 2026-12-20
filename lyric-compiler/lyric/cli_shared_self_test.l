@@ -1087,3 +1087,17 @@ test "nativeTapProgress ignores lines a test printed itself" {
   assertEqualInt(empty.declared, 0, "no plan line")
   assertEqualInt(empty.stoppedIn, 1, "nothing finished")
 }
+
+// Lyric.Discovery.pathKey (#8188): NFC and NFD spellings of one file name
+// share a key, and a path under a directory that is a symbolic link shares
+// the key of the same path under its target.
+test "pathKey: NFC and NFD spellings of a file name share a key" {
+  val composed = "/tmp/proj/café.l"
+  val decomposed = "/tmp/proj/café.l"
+  assertTrue(composed != decomposed, "the spellings differ as strings")
+  assertEqual(Disc.pathKey(composed), Disc.pathKey(decomposed), "one key")
+}
+
+test "pathKey: a path through a dot-dot segment keys as the file" {
+  assertEqual(Disc.pathKey("/tmp/proj/x/../a.l"), Disc.pathKey("/tmp/proj/a.l"), "lexical form")
+}

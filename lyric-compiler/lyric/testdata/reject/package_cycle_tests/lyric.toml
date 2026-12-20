@@ -1,0 +1,11 @@
+[package]
+name = "reject-package-cycle"
+version = "0.1.0"
+[project]
+name = "RejectPackageCycle"
+[project.packages]
+"CycA" = "a"
+"CycB" = "b"
+
+[project.tests]
+"CycTests" = "tests/t.l"

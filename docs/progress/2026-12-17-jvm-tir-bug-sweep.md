@@ -1,0 +1,5 @@
+# JVM typed-IR bug sweep: Map.set, pattern-bound payloads and imported interface impls pinned on the JVM (#9600, #9398, #9399, #9515, #9627, #9049, #9039)
+
+With the JVM's AST lowering gone (D1125), the JVM bugs filed against it were re-run on the typed-IR lowering. `Map.set` lowers as `HashMap.put` and `collection_set_self_test.l` now covers it on dotnet and the JVM (it ran on dotnet only). `jvm-via-tir/patternbound.l` pins a field store through a `ref record` bound by `case Some(c)`, `List[slice[Byte]].add` of a `Result[slice[Byte], String]` payload, and `.length` of a pattern-bound `slice[Byte]` (all passed already; no code change was needed). `jvm-imported-iface-impl-project` now also implements an imported interface method that takes and returns `slice[FlagEntry]` through `Result`, with unqualified names.
+
+`jvm-via-tir-project` also pins, in a library package, a `slice[Byte]` a stdlib call returns passed to an `in slice[Byte]` parameter, an empty slice literal as a `catch` arm's value, and a slice literal directly inside `Ok(...)` (#9049, #9039).

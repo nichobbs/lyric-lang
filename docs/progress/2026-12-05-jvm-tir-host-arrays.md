@@ -1,0 +1,3 @@
+# JVM TIR crosses host arrays and unboxes a host `Object` result (D1127)
+
+docs/70 phase 4b part 9, #8613. Host calls whose parameter or result is an `int[]`, `long[]`, `char[]`, `double[]`, `String[]`, `Object[]` or an array of a host class lower from TIR, with the slice copied to and from the typed array at the boundary; a host `Object` result the checker typed as a scalar is unboxed. The fallback reason "a host call result of a byte, char or array type" and "a host result converted from `Object` to `Long`" are gone from the census of the self-tests and the bundled standard library. Covered by `scripts/ci/jvm-via-tir/hostarrays.l`.

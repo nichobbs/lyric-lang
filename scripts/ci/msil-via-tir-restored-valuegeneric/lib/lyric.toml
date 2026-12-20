@@ -1,0 +1,11 @@
+[package]
+name = "VgenLib"
+version = "0.1.0"
+
+[project]
+name = "VgenLib"
+output = "single"
+output_assembly = "VgenLib.dll"
+
+[project.packages]
+"VgenLib" = "src/lib.l"

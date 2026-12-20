@@ -1,0 +1,5 @@
+# D1151 - A JVM instance at a type written qualified is found under both spellings
+
+**Status:** shipped
+
+`Lyric.Mono` names the instance of a generic function by the spelling of its type arguments in the source: `concat(a, b)` over `slice[Ws.WsEndpoint]` is `concat__Ws_WsEndpoint`, over a type imported bare it is `concat__WsEndpoint`. The TIR's DefPath key keeps only the resolved type (`Std.Iter::concat[Ws::WsEndpoint](slice[T],slice[T])`), so `Jvm.TirLower` found no function for the qualified spelling ("no TIR body", "a call of a function the code generator does not know"; `lyric-web`'s `Router` merge). `TirFnName` now carries `altName`, the name with each type of another package keyed as the last segment of its package and the type (`Core_Option`), next to the bare `name`; the function seam (`tirTryFunction`), the call lookup (`calleeFor`) and the unit's callee table try both. A name that is the same under both spellings is looked up once. A package imported under an alias other than its last segment keeps the AST path. Pinned by `tir_lower_names_jvm_self_test.l`.

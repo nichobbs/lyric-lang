@@ -41,7 +41,7 @@
          latest 2.0.x release that ships both under their real coordinates. -->
     <maven.resolver.version>2.0.20</maven.resolver.version>
     <!-- ASM for bytecode class-surface extraction -->
-    <asm.version>9.7</asm.version>
+    <asm.version>9.9</asm.version>
     <!-- Jackson for JSON I/O -->
     <jackson.version>2.17.1</jackson.version>
     <!-- SLF4J no-op binding so the resolver doesn't spam the console -->

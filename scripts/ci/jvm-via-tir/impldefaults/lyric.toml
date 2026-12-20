@@ -1,0 +1,17 @@
+# A call on the concrete type of an `impl` member whose defaults differ from its interface's, across packages, for
+# jvm-via-tir-e2e.sh (docs/70 phase 3c, D1040): the call takes the impl member's default, not the interface method's.
+[package]
+name        = "Lyric.ViaTirImplDefaults"
+version     = "0.1.0"
+description = "An impl member whose default differs from its interface's, called from another package."
+authors     = ["Lyric authors"]
+license     = "Apache-2.0"
+
+[project]
+name   = "Lyric.ViaTirImplDefaults"
+output = "single"
+entry  = "Impl.App"
+
+[project.packages]
+"Impl.Lib" = "src/lib.l"
+"Impl.App" = "src/app.l"

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 publish_dir="$(mktemp -d)"
-dotnet publish bootstrap/src/Lyric.Cli.Aot -c Release -r linux-x64 -o "$publish_dir"
+# From bootstrap/, where global.json pins the SDK: dotnet reads global.json from the working directory, not from the project, so a publish
+# from the repository root runs under whatever newer SDK the runner image ships, whose AOT targets do not match the pinned ILCompiler.
+(cd bootstrap && dotnet publish src/Lyric.Cli.Aot -c Release -r linux-x64 -o "$publish_dir")
 native_cli="$publish_dir/lyric"
 if [ ! -x "$native_cli" ]; then
   echo "::error::native lyric CLI not produced at $native_cli"

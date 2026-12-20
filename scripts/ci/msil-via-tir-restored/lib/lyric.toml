@@ -1,0 +1,11 @@
+[package]
+name = "RestoredLib"
+version = "0.1.0"
+
+[project]
+name = "RestoredLib"
+output = "single"
+output_assembly = "RestoredLib.dll"
+
+[project.packages]
+"RestoredLib" = "src/lib.l"

@@ -1,0 +1,21 @@
+# D1315: the MSIL TIR lowering covers the host-kernel families, `Unit` vars, erased reference parameters and the instances of the standard library's map generics (docs/70 phase 4c, part 17, slice 2)
+
+**Status:** accepted; implemented. Extends D1314, D1134 (host calls), D1147 (host conversions) and D1136 (`mapGet`/`isSome` inlined).
+
+## Context
+
+After D1314 the census of the standard library bundle (`lyric-stdlib/lyric.full.toml`) and of the compiler closure still listed about seventy functions that were not `no TIR body`: a host `Single` or enum result converted to `Float` or `Int`, a `BitConverter.SingleToInt32Bits` call, `Task<T>` results the AST signature types as `object`, `Task<T>` passed where a `Task` is wanted (`settle[T]`, nine awaits behind it), a `Unit`-typed `var` the builder declares for a `try` that yields `Unit` (`Std.Rest`), the C memory builtins, a `NativePtr` returned through an erased function value, `for (a, b) in list`, a `List[(String, Int)]` parameter and result the AST registers as `object` (#9738), and about forty functions of `Std.HttpServer`, `Std.HttpEngine.*` and `Std.Collections` that call an instance `Tir.Mono` made of `mapGet`, `mapKeys`, `mapValues` or `mapPutAll`, which the build lowers only where the standard library is a dependency.
+
+## Decision
+
+- **Host primitives and enums.** An argument the checker typed `extern System.Single` or `extern System.Double` reaches the overload resolver as the `Float` or `Double` it is (`hostPrimitive`). A host enum converted to `Int` is a `conv.i4` of its underlying integer (the AST lowering's `widenNarrowPrimResult`), a host `Single` or `Double` converted to `Float` or `Double` and a `Float` passed as the host's `Single` are the same stack value, and `==` and `!=` on a host value type of the same type are `Object.Equals` over the boxed values, as the AST lowering has them. A host struct or enum crossing the erased `Func`/`Action` ABI is boxed and unboxed with its own TypeRef, and a `NativePtr` with `System.IntPtr` (new token `boxNativeInt`).
+- **Reference widening.** A host call whose plan result is a reference (a class, a closed generic class such as `Task<T>`, a string, an array, a `List` or `Map`) lowers where the signature the AST lowering gave the function says `object`, and so does the function's own result (a nullable `String` of an extern stub, a `Task`). A closed generic host class converted to its non-generic base (`Task<T>` as `Task`) needs no instruction, and a host `Object` is `object` in either spelling.
+- **Erased reference parameters.** A parameter the AST lowering registers as `object` and the TIR types as a closed reference (a `List` of tuples, a closed generic class, a string) is narrowed in the prologue to a local the body reads in place of the argument; callers already narrowed results and widened arguments (D1258). `for pattern in list` over an irrefutable tuple or record pattern binds through the destructuring path of `val`.
+- **`Unit` vars.** A `var` of type `Unit` holds no value: its initializer runs for its effects, a read is nothing and an assignment stores nothing.
+- **C memory.** `nativeLoadByte(p, offset)` and `nativeStoreByte(p, offset, b)` are `conv.i; add; ldind.u1` and `stind.i1`, as the AST lowering has them.
+- **Instances of the map generics.** A call of an instance `Tir.Mono` made of a generic the lowering inlines (`Std.Collections::mapGet[Int,Bool]`, the `dictGet*` and `tryGetValue` seams) is lowered as the generic call is: the bracketed type arguments of the key are dropped before the table lookup, so a build that has the standard library in it inlines `mapGet` at the call, as a build with it as a dependency does.
+- **Char results.** Unchanged from D1314.
+
+## Verification
+
+`hostcalls.l` (13 of 13 functions from TIR; 8 before): `Char.ToUpperInvariant`, `BitConverter.SingleToInt32Bits` and `Int32BitsToSingle`, `CharUnicodeInfo.GetUnicodeCategory` as `Int`, a nullable `String` result. `unit_vars.l`, `list_tuples.l` (4 of 4; 2 of 4 before) and `nativeptr.l` (a `NativePtr` through two erased function values) are new or extended. The standard library bundle census drops from 71 non-`no TIR body` fallbacks to 16, and the compiler closure's to one (`externStubsAgree`, `==` on a host `List<bool>`); what remains is named in docs/70 section 13.

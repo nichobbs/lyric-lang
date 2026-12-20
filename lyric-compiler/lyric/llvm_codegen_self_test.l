@@ -1,6 +1,6 @@
 //! llvm_codegen_self_test.l — end-to-end self-test for `Lyric.LlvmCodegen`
-//! (N1.2–N1.7): parses small Lyric programs, lowers them to `.ll` via
-//! `codegenNativePackage` + `lowerNativePackage`, compiles with clang against
+//! (N1.2–N1.7): builds small Lyric programs through the native bridge pipeline,
+//! compiles with clang against
 //! `lyric-rt/build/lyric_rt.a`, runs the produced binary, and asserts
 //! its exit code and stdout.
 //!
@@ -21,10 +21,8 @@ import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
 import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
 import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -43,29 +41,18 @@ record RunOutcome {
 /// under-released heap value fails the run) — see `compileAndRun` /
 /// `compileAndRunAsan` below.
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
-  }
-  val pkg = codegenNativePackage(pr.file, nativeHostCodegenTriple())
-  val ll = lowerNativePackage(pkg)
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for:\n" + source)
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -79,33 +66,29 @@ func compileAndRunAsan(source: in String): RunOutcome {
   compileAndRunWith(source, true)
 }
 
-// Compile + run a multi-package bundle (units[0] is the entry package) through
-// `codegenNativeBundle`, exercising the cross-package resolution path the
-// single-unit `codegenNativePackage` never reaches (#6225).
+// Compile + run a multi-package bundle (`sources[0]` is the entry package) through the project entry of the
+// native bridge, which resolves imports across packages (#6225).
 func compileAndRunBundle(sources: in List[String]): RunOutcome {
-  val units: List[CodegenUnit] = newList()
-  var si = 0
-  while si < sources.count {
-    val pr = parse(sources[si])
+  val packages: List[NativeSourcePackage] = newList()
+  for src in sources {
+    val one: List[String] = newList()
+    one.add(src)
+    val pr = parse(src)
     if pr.diagnostics.count > 0 {
       panic("bundle test source has parse diagnostics")
     }
-    units.add(unitOfFile(dottedPkgName(pr.file), pr.file))
-    si = si + 1
+    packages.add(NativeSourcePackage(name = dottedPkgName(pr.file), sources = one))
   }
-  val pkg = codegenNativeBundle(units, nativeHostCodegenTriple())
-  val ll = lowerNativePackage(pkg)
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-selftest")
   val stem = Path.join(dir, "b_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val noFlags: List[String] = newList()
+  val noFeatures: List[String] = newList()
+  if not compileProjectToNativeWithFlags(packages, stem, stdlib, "", "0", noFlags, newList(), noFeatures, noFeatures, "", true) {
+    panic("native project compilation failed")
   }
-  val exe = match linkNativeIr(llPath, stem, false, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -166,7 +149,7 @@ test "cross-package same-named module vals resolve per package (#6225)" {
   // The pre-fix bare-name-only map would inline units[0]'s TAG (20) into A's
   // reference too, giving 40.
   val depA = "package A\nval TAG: Int = 10\npub func fromA(): Int {\n  TAG\n}\n"
-  val mainB = "package B\nval TAG: Int = 20\nfunc main(): Int {\n  TAG + fromA()\n}\n"
+  val mainB = "package B\nimport A\nval TAG: Int = 20\nfunc main(): Int {\n  TAG + fromA()\n}\n"
   val sources: List[String] = newList()
   sources.add(mainB)
   sources.add(depA)
@@ -175,10 +158,10 @@ test "cross-package same-named module vals resolve per package (#6225)" {
 }
 
 test "cross-package module val via the bare-name fallback (no collision)" {
-  // B references a name only A declares (no B.ONLY_A), so the self-package
-  // qualified lookup misses and the bare-name fallback resolves it to A's val.
-  val depA = "package A\nval ONLY_A: Int = 7\n"
-  val mainB = "package B\nfunc main(): Int {\n  ONLY_A\n}\n"
+  // B imports A and references a name only A declares (no B.ONLY_A), so the self-package
+  // qualified lookup misses and the imported name resolves to A's val.
+  val depA = "package A\npub val ONLY_A: Int = 7\n"
+  val mainB = "package B\nimport A\nfunc main(): Int {\n  ONLY_A\n}\n"
   val sources: List[String] = newList()
   sources.add(mainB)
   sources.add(depA)
@@ -297,7 +280,8 @@ test "byte unsigned shr, compare, div, mod" {
   // 200 as i8 is 0xC8: signed readings would give shr=252 (ashr), the
   // comparison false (-56 > 100), div=238 (sdiv wraps) and mod=0 — the
   // expected 83 only falls out of the unsigned lowerings (#4628).
-  val src = "package T\n" + "func main(): Int {\n" + "  val hi = 200.toByte()\n" + "  val lo = 100.toByte()\n" +
+  val src = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  val hi = 200.toByte()\n" +
+    "  val lo = 100.toByte()\n" +
     "  val sh = hi.shr(4).toInt()\n" +
     "  val cmp = if hi > lo {\n" +
     "    1\n" +
@@ -352,15 +336,7 @@ test "string printing and concatenation" {
     "}\n"
   // Console.println resolves through the bundled stdlib in the full
   // bridge; at the codegen layer the test provides a same-package shim.
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func main(): Int {\n" +
-    "  val a = \"Hello\"\n" +
-    "  val b = a + \", \" + \"world!\"\n" +
+  val shim = "package T\n" + "func main(): Int {\n" + "  val a = \"Hello\"\n" + "  val b = a + \", \" + \"world!\"\n" +
     "  println(b)\n" +
     "  println(b.length.toString())\n" +
     "  0\n" +
@@ -383,15 +359,7 @@ test "string equality and comparison" {
 }
 
 test "string interpolation" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func main(): Int {\n" +
-    "  val n = 6\n" +
-    "  val who = \"world\"\n" +
+  val shim = "package T\n" + "func main(): Int {\n" + "  val n = 6\n" + "  val who = \"world\"\n" +
     "  println(\"n=\${n * 7}, hi \${who}, flag=\${n > 2}\")\n" +
     "  0\n" +
     "}\n"
@@ -400,15 +368,7 @@ test "string interpolation" {
 }
 
 test "float arithmetic prints" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func main(): Int {\n" +
-    "  val x = 1.5 + 2.25\n" +
-    "  val y = x * 2.0 - 0.5\n" +
+  val shim = "package T\n" + "func main(): Int {\n" + "  val x = 1.5 + 2.25\n" + "  val y = x * 2.0 - 0.5\n" +
     "  println(y.toString())\n" +
     "  if y == 7.0 {\n" +
     "    0\n" +
@@ -537,14 +497,7 @@ test "string toUpper folds ASCII and leaves punctuation/digits unchanged (ASan)"
 // existed in the pre-#6779 five-script table at all — a lower/upper
 // roundtrip through both directions.
 test "string toLower/toUpper cover Armenian and Georgian, beyond the original five scripts (ASan)" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func main(): Int {\n" +
-    "  println(\"\\u{0531}\\u{0532}\".toLower())\n" +
+  val shim = "package T\n" + "func main(): Int {\n" + "  println(\"\\u{0531}\\u{0532}\".toLower())\n" +
     // Georgian Mkhedruli uppercases to the Unicode 11+ Mtavruli case pair
     // (U+1C90), not the historical Asomtavruli block.
     "  println(\"\\u{10D0}\".toUpper())\n" +
@@ -574,14 +527,7 @@ test "string toLower grows UTF-8 byte length for U+023A -> U+2C65 (ASan)" {
 }
 
 test "string indexOf: found offset, -1 sentinel, and empty-needle/-haystack" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func main(): Int {\n" +
-    "  val s = \"hello world\"\n" +
+  val shim = "package T\n" + "func main(): Int {\n" + "  val s = \"hello world\"\n" +
     "  println(s.indexOf(\"world\").toString())\n" +
     "  println(s.indexOf(\"xyz\").toString())\n" +
     "  println(s.indexOf(\"\").toString())\n" +
@@ -595,14 +541,7 @@ test "string indexOf: found offset, -1 sentinel, and empty-needle/-haystack" {
 }
 
 test "string lastIndexOf: last occurrence, -1 sentinel, and empty-needle matches at length" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func main(): Int {\n" +
-    "  val s = \"hello world hello\"\n" +
+  val shim = "package T\n" + "func main(): Int {\n" + "  val s = \"hello world hello\"\n" +
     "  println(s.lastIndexOf(\"hello\").toString())\n" +
     "  println(s.indexOf(\"hello\").toString())\n" +
     "  println(s.lastIndexOf(\"xyz\").toString())\n" +
@@ -621,14 +560,7 @@ test "string lastIndexOf: last occurrence, -1 sentinel, and empty-needle matches
 }
 
 test "string startsWith/contains/endsWith: match, mismatch, and empty-argument edge cases" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func main(): Int {\n" +
-    "  val s = \"hello world\"\n" +
+  val shim = "package T\n" + "func main(): Int {\n" + "  val s = \"hello world\"\n" +
     "  println(s.startsWith(\"hello\").toString())\n" +
     "  println(s.startsWith(\"world\").toString())\n" +
     "  println(s.startsWith(\"\").toString())\n" +
@@ -651,15 +583,7 @@ test "string startsWith/contains/endsWith: match, mismatch, and empty-argument e
 }
 
 test "string trimStart/trimEnd: one-sided whitespace stripping (#6240, ASan)" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func main(): Int {\n" +
-    "  val s = \"  hi there  \"\n" +
-    "  println(s.trimStart())\n" +
+  val shim = "package T\n" + "func main(): Int {\n" + "  val s = \"  hi there  \"\n" + "  println(s.trimStart())\n" +
     "  println(s.trimEnd())\n" +
     "  println(\"clean\".trimStart())\n" +
     "  println(\"clean\".trimEnd())\n" +
@@ -675,15 +599,7 @@ test "string trimStart/trimEnd: one-sided whitespace stripping (#6240, ASan)" {
 }
 
 test "string replace: all occurrences, shrink/grow, no match, and empty-oldValue no-op (#6240, ASan)" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func main(): Int {\n" +
-    "  val s = \"aXbXcX\"\n" +
-    "  println(s.replace(\"X\", \"YY\"))\n" +
+  val shim = "package T\n" + "func main(): Int {\n" + "  val s = \"aXbXcX\"\n" + "  println(s.replace(\"X\", \"YY\"))\n" +
     "  println(s.replace(\"X\", \"\"))\n" +
     "  println(s.replace(\"Z\", \"YY\"))\n" +
     "  println(s.replace(\"\", \"YY\"))\n" +
@@ -705,14 +621,7 @@ test "string replace: all occurrences, shrink/grow, no match, and empty-oldValue
 // the codepoint since `.toString()` on a Char isn't fixed by this issue
 // (a separate, still-open gap — #6237's own second item).
 test "string bracket indexing s[i]: ASCII byte offsets and a multi-byte UTF-8 decode" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func main(): Int {\n" +
-    "  val s = \"hi\"\n" +
+  val shim = "package T\n" + "func main(): Int {\n" + "  val s = \"hi\"\n" +
     // ASCII: byte offset and codepoint coincide.
     "  println(s[0].toInt().toString())\n" +
     "  println(s[1].toInt().toString())\n" +
@@ -745,12 +654,7 @@ test "string bracket indexing s[i]: out-of-bounds byte offset panics" {
 // shapes need the receiver/operand's syntactic char-ness (`exprIsCharTyped`)
 // tracked through `val`/`var` bindings, function params, and Char literals.
 test "String + Char concatenation and Char.toString(), across literal/annotated-val/param/bracket-index sources" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
+  val shim = "package T\n" +
     // A Char-typed parameter, exercising `String + Char` and `.toString()`
     // through the `varIsChar` param-binding path, not just a local `val`.
     "func greet(c: Char): String {\n" +
@@ -786,13 +690,7 @@ test "String + Char concatenation and Char.toString(), across literal/annotated-
 // so `.toString()` on it, `String + it`, and a binding initialised from it
 // format the character, not the code point's digits.
 test "toChar() results format as characters: toString, concatenation, if-branch, and binding" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func lower(c: in Int): String {\n" +
+  val shim = "package T\n" + "func lower(c: in Int): String {\n" +
     "  if c >= 65 and c <= 90 { (c + 32).toChar().toString() } else { c.toChar().toString() }\n" +
     "}\n" +
     "func main(): Int {\n" +
@@ -820,14 +718,7 @@ test "toChar() results format as characters: toString, concatenation, if-branch,
 // one of the three previously-unguarded sites and asserts the CORRECT
 // (non-Char) formatting survives the shadow.
 test "varIsChar does not leak across a for-loop shadow of a Char-typed name (#7010)" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func main(): Int {\n" +
-    "  val c: Char = 'X'\n" +
+  val shim = "package T\n" + "import Std.Collections\n" + "func main(): Int {\n" + "  val c: Char = 'X'\n" +
     "  println(\"before: \" + c.toString())\n" +
     "  val nums: List[Int] = newList()\n" +
     "  nums.add(65)\n" +
@@ -847,14 +738,7 @@ test "varIsChar does not leak across a for-loop shadow of a Char-typed name (#70
 }
 
 test "varIsChar does not leak across a tuple-destructure shadow of a Char-typed name (#7010)" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func main(): Int {\n" +
-    "  val c: Char = 'X'\n" +
+  val shim = "package T\n" + "func main(): Int {\n" + "  val c: Char = 'X'\n" +
     "  println(\"before: \" + c.toString())\n" +
     "  val pair = (65, 66)\n" +
     "  val (c, _) = pair\n" +
@@ -871,16 +755,7 @@ test "varIsChar does not leak across a tuple-destructure shadow of a Char-typed 
 }
 
 test "varIsChar does not leak across a match-arm shadow of a Char-typed name (#7010)" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "union Box {\n" +
-    "  case Full(v: Int)\n" +
-    "  case Empty\n" +
-    "}\n" +
+  val shim = "package T\n" + "union Box {\n" + "  case Full(v: Int)\n" + "  case Empty\n" + "}\n" +
     "func main(): Int {\n" +
     "  val c: Char = 'X'\n" +
     "  println(\"before: \" + c.toString())\n" +
@@ -910,17 +785,7 @@ test "varEnumTypes does not leak across a block shadow of an enum-typed name, mi
   // first arm always "matches", so a Blue value would wrongly report 1
   // instead of 2. Fixed, the inner shadow is undone on block exit and the
   // outer match resolves against the restored Color hint correctly.
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "enum Color {\n" +
-    "  case Red\n" +
-    "  case Blue\n" +
-    "}\n" +
-    "func main(): Int {\n" +
+  val shim = "package T\n" + "enum Color {\n" + "  case Red\n" + "  case Blue\n" + "}\n" + "func main(): Int {\n" +
     "  val a: Color = Blue\n" +
     "  if true {\n" +
     "    val a: Int = 5\n" +
@@ -1049,15 +914,7 @@ test "addPkgImports merges import lists across multiple files of the same packag
 // yields a `Char`, which `.toString()` must render as the character, not the
 // code point (`Char` and `Int` share the erased `NI32`).
 test "Char.toString() on an element of a slice/List of Char renders the character (#7339)" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func second(cs: slice[Char]): String {\n" +
-    "  cs[1].toString()\n" +
-    "}\n" +
+  val shim = "package T\n" + "func second(cs: slice[Char]): String {\n" + "  cs[1].toString()\n" + "}\n" +
     "func main(): Int {\n" +
     "  val cs: slice[Char] = ['a', 'z']\n" +
     "  println(cs[1].toString())\n" +
@@ -1074,14 +931,7 @@ test "Char.toString() on an element of a slice/List of Char renders the characte
 
 // #8335: the one-argument `String.substring(start)`.
 test "String.substring(start) lowers the one-argument form (#8335)" {
-  val shim = "package T\n" + "extern func consoleWriteFd(fd: Int, s: String): Unit = \"lyric_console_write\"\n" +
-    "extern func consoleNewlineFd(fd: Int): Unit = \"lyric_console_write_newline\"\n" +
-    "func println(s: in String): Unit {\n" +
-    "  consoleWriteFd(1, s)\n" +
-    "  consoleNewlineFd(1)\n" +
-    "}\n" +
-    "func main(): Int {\n" +
-    "  println(\"abc\".substring(1))\n" +
+  val shim = "package T\n" + "func main(): Int {\n" + "  println(\"abc\".substring(1))\n" +
     "  println(\"abc\".substring(3) + \"|\")\n" +
     "  println(\"abc\".substring(0, 2))\n" +
     "  0\n" +
@@ -1146,12 +996,6 @@ test "a body method and a dot-named function of the same name and arity bind sep
 // of `self` and of a nested record.
 test "Char record fields render as characters in toString and interpolation (#7891)" {
   val src = r#"package T
-extern func consoleWriteFd(fd: Int, s: String): Unit = "lyric_console_write"
-extern func consoleNewlineFd(fd: Int): Unit = "lyric_console_write_newline"
-func println(s: in String): Unit {
-  consoleWriteFd(1, s)
-  consoleNewlineFd(1)
-}
 record Inner {
   c: Char
 }

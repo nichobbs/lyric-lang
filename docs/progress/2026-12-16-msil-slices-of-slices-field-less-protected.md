@@ -1,0 +1,3 @@
+# MSIL via-TIR: slices of slices and protected types with no fields (D1209)
+
+docs/70 phase 4c, part 12, slice 1. `slice[slice[T]]` of a scalar or `String` lowers from TIR in the List-backed form of D1133 (parameters, locals, literals, `length`, index reads, `for`), and the construction of a protected type with no fields no longer falls back. Fixture `slice_of_slices.l` under `scripts/ci/msil-via-tir/`. Still on the AST path: `slice.toList`, `func(): Never` to `func(): Unit`, host `Func<...>` extern arguments, `array[N, T]`/`buffer[T]`, `ListOf[T]` extern stubs, extern aliases of other packages, some `async` shapes, and the AST-monomorphised copies with no TIR body.

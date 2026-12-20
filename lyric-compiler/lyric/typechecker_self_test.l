@@ -3385,10 +3385,12 @@ test "generic callee lambda body error diagnosed after substitution" {
 test "unresolved generic expectation degrades to lenient" {
   // The generic T occurs only in the lambda's own parameter position, so no
   // sibling argument determines it — the leftover TyParam is erased to TyError
-  // and the lambda stays lenient (no false rejection).
+  // and the lambda body stays lenient (no false rejection of `n > 0`).  Nothing
+  // can fix T, so the call itself is T0224, as for an imported generic (D1380).
   val src = "package P\nfunc only[T](f: in (T) -> Bool): Bool {\n  true\n}\nfunc g(): Bool {\n  only({ n -> n > 0 })\n}\n"
   val cr = parseCheck(src)
-  assertEqualInt(diagCount(cr), 0, "undeterminable T erased: lambda stays lenient, no errors")
+  assertEqualInt(diagCount(cr), 1, "one error: the call (" + diagCodesOf(cr) + ")")
+  assertTrue(hasDiagCode(cr, "T0224"), "T of `only` is not fixed by anything: T0224")
 }
 
 test "arity-mismatched lambda expectation degrades to lenient params" {
@@ -4933,6 +4935,107 @@ func unsolvedErrors(body: in String): Int {
 test "an imported generic call nothing fixes is T0224 (D339)" {
   assertEqualInt(unsolvedErrors("func f(): Bool { isNone(none()) }\n"), 2, "neither none() nor isNone(...) is fixed")
   assertEqualInt(unsolvedErrors("func f(): Bool { isNone(none[Int]()) }\n"), 0, "written type arguments fix both")
+}
+
+// D1380: the same rule for a generic declared in the package being checked.
+func localUnsolvedErrors(body: in String): Int {
+  val src = "package App\nunion Opt[T] { case Some2(value: T); case None2 }\n" + "func none[T](): Opt[T] { None2 }\n" +
+    "func isNone[T](o: in Opt[T]): Bool { true }\n" +
+    "func orElse[T](o: in Opt[T], d: in T): T { d }\n" +
+    "record Bx[T] {\n  v: Opt[T]\n  func orDefault(self: in Bx[T], d: in T): T { d }\n}\n" +
+    "func emptyBx[T](): Bx[T] { Bx(v = None2) }\n" +
+    body
+  val pkgs: List[ImportedPackage] = newList()
+  val cr = checkWithImportedPackages(rewriteFileReporting(parse(src).file).file, pkgs)
+  var n = 0
+  for d in cr.diagnostics {
+    if d.code == "T0224" {
+      n = n + 1
+    }
+  }
+  n
+}
+
+test "a same-package generic call nothing fixes is T0224 (D1380)" {
+  assertEqualInt(
+    localUnsolvedErrors("func f(): Bool { isNone(none()) }\n"),
+    2,
+    "neither none() nor isNone(...) is fixed"
+  )
+  assertEqualInt(localUnsolvedErrors("func f(): Bool { isNone(None2) }\n"), 1, "a bare case carries no type")
+}
+
+test "a same-package generic whose result mentions T is T0224 unless a later use fixes it (D1381)" {
+  assertEqualInt(localUnsolvedErrors("func f(): Unit {\n  val b = none()\n}\n"), 1, "a binding nothing ever fixes")
+  assertEqualInt(localUnsolvedErrors("func f(): Unit {\n  emptyBx()\n}\n"), 1, "a bare call nothing fixes")
+  assertEqualInt(
+    localUnsolvedErrors("func f(): Int { emptyBx().orDefault(5) }\n"),
+    0,
+    "a method call's argument fixes the receiver"
+  )
+  assertEqualInt(localUnsolvedErrors("func f(): Opt[Int] { none() }\n"), 0, "the declared result type")
+  assertEqualInt(localUnsolvedErrors("func f(): Unit {\n  val b: Opt[Int] = none()\n}\n"), 0, "a val annotation")
+}
+
+// D1401: a package restored once for each of its packages from one assembly is in the symbol table more than once, and a record's
+// fields are read from its one declaration.
+test "a record of a package imported twice has its fields once (D1401)" {
+  val lib = parse("package Lib\npub record Bx[T] {\n  v: T\n}\npub record Pair {\n  a: Int\n  b: Int\n}\n")
+  val pkgs: List[ImportedPackage] = newList()
+  var k = 0
+  while k < 2 {
+    pkgs.add(
+      ImportedPackage(
+        name = "Lib",
+        items = lib.file.items,
+        imports = collectImportNames(lib.file.imports),
+        wholeImports = collectWholeImportNames(lib.file.imports)
+      )
+    )
+    k = k + 1
+  }
+  val src = "package App\nimport Lib\nfunc f(): Int {\n  val p = Pair(a = 1, b = 2)\n  p.a\n}\n" +
+    "func g(): Int {\n  val b = Bx(v = 3)\n  b.v\n}\n"
+  val cr = checkWithImportedPackages(parse(src).file, pkgs)
+  assertEqualInt(
+    diagCount(cr),
+    0,
+    "constructing the records over the twice-imported package is clean (" + diagCodesOf(cr) + ")"
+  )
+  for name in ["Pair", "Bx"] {
+    match symTableTryFindOne(cr.symbols, name) {
+      case Some(sym) -> match sym.kind {
+        case DKRecord(did, _) -> assertEqualInt(
+          fieldsOfRecord(cr.symbols, did).count,
+          if name == "Pair" { 2 } else { 1 },
+          "the fields of " + name + " are read once"
+        )
+        case _ -> assertTrue(false, name + " is a record")
+      }
+      case None -> assertTrue(false, name + " resolves")
+    }
+  }
+}
+
+test "an expected type, another argument or a written type argument fixes a same-package call (D1380)" {
+  assertEqualInt(localUnsolvedErrors("func f(): Bool { isNone(none[Int]()) }\n"), 0, "written type arguments")
+  assertEqualInt(
+    localUnsolvedErrors("func f(): Bool { isNone[Int](None2) }\n"),
+    0,
+    "a written type argument for the bare case"
+  )
+  assertEqualInt(localUnsolvedErrors("func f(): Opt[Int] { none() }\n"), 0, "the declared result type")
+  assertEqualInt(localUnsolvedErrors("func f(): Int { orElse(none(), 5) }\n"), 0, "a later argument fixes the other")
+  assertEqualInt(
+    localUnsolvedErrors("func take(o: in Opt[Int]): Bool { true }\nfunc f(): Bool { take(none()) }\n"),
+    0,
+    "a parameter type"
+  )
+  assertEqualInt(
+    localUnsolvedErrors("func f(x: in Int): Bool { isNone(Some2(value = x)) }\n"),
+    0,
+    "the argument's own type"
+  )
 }
 
 test "an expected type, another argument or a written type argument fixes the call (D339)" {
@@ -9974,7 +10077,42 @@ test "Self in an impl method signature on a protected type is accepted (#7550)" 
   val retSrc = "package P\ninterface M2 {\n  func fresh(): Self\n}\nprotected type C2 {\n  var n: Int = 0\n}\nimpl M2 for C2 {\n  func fresh(): Self {\n    self\n  }\n}\n"
   assertTrue(not hasDiagCode(parseCheck(retSrc), "T0136"), "Self return")
   val nestedSrc = "package P\nimport Std.Collections\ninterface M3 {\n  func pool(): List[Self]\n}\nprotected type C3 {\n  var n: Int = 0\n}\nimpl M3 for C3 {\n  func pool(): List[Self] {\n    newList()\n  }\n}\n"
-  assertTrue(not hasDiagCode(parseCheck(nestedSrc), "T0136"), "Self nested in a return type")
+  val nestedCr = parseCheck(nestedSrc)
+  assertTrue(not hasDiagCode(nestedCr, "T0136"), "Self nested in a return type is not T0136")
+  assertTrue(hasDiagCode(nestedCr, "T0236"), "it is T0236, at the interface (D1488)")
+}
+
+// T0236 (D1488): `Self` nested in a type argument of an interface method's parameter or result, at any depth, is rejected at the interface
+// declaration, once, whatever the impls are; a bare `Self` is accepted.
+test "Self nested in a type argument of an interface method is T0236 (D1488)" {
+  val head = "package P\nimport Std.Collections\n"
+  val listRet = head + "interface S1 {\n  func snapshot(): List[Self]\n}\n"
+  val listRetCr = parseCheck(listRet)
+  assertTrue(hasDiagCode(listRetCr, "T0236"), "List[Self] as a result")
+  var n = 0
+  for d in listRetCr.diagnostics {
+    if d.code == "T0236" {
+      n = n + 1
+    }
+  }
+  assertTrue(n == 1, "reported once, at the interface method")
+  val mapParam = head + "interface S2 {\n  func put(m: in Map[String, Self]): Int\n}\n"
+  assertTrue(hasDiagCode(parseCheck(mapParam), "T0236"), "Map[String, Self] as a parameter")
+  val optRet = head + "interface S3 {\n  func next(): Option[Self]\n}\n"
+  assertTrue(hasDiagCode(parseCheck(optRet), "T0236"), "Option[Self] as a result")
+  val deep = head + "interface S4 {\n  func pairs(): List[Option[Self]]\n}\n"
+  assertTrue(hasDiagCode(parseCheck(deep), "T0236"), "Self at depth two")
+  val withImpl = head +
+    "interface S5 {\n  func snapshot(): List[Self]\n}\nrecord R {\n  n: Int\n}\nimpl S5 for R {\n  func snapshot(): List[Self] {\n    newList()\n  }\n}\n"
+  var m = 0
+  for d in parseCheck(withImpl).diagnostics {
+    if d.code == "T0236" {
+      m = m + 1
+    }
+  }
+  assertTrue(m == 1, "an impl of the interface adds no second T0236")
+  val bare = head + "interface S6 {\n  func merge(other: in Self): Self\n  func ok(): List[Int]\n}\n"
+  assertTrue(not hasDiagCode(parseCheck(bare), "T0236"), "a bare Self parameter and result are accepted")
 }
 
 test "an impl for an alias of a protected type is T0136 (#7547)" {
@@ -10006,6 +10144,11 @@ test "an impl whose target arguments are not its own type parameters is T0145 (#
   assertTrue(hasDiagCode(parseCheck(unused), "T0145"), "an impl parameter the target never names")
   val swapped = iface + "impl[A, B] Counted for Two[B, A] {\n  func size(): Int = 2\n}\n"
   assertTrue(not hasDiagCode(parseCheck(swapped), "T0145"), "parameters in any order")
+}
+
+test "an async protected func with a when: barrier is T0135, so the native lowering never sees one (#9588)" {
+  val src = "package P\nprotected type C {\n  var n: Int = 0\n  async func get(): Int when: n > 0 {\n    n\n  }\n}\n"
+  assertTrue(hasDiagCode(parseCheck(src), "T0135"), "async func with a barrier")
 }
 
 test "an async impl method on a protected type is T0135 (#7457)" {
@@ -11115,7 +11258,7 @@ test "a package's own newList is not an open binding (#7801)" {
   val src = "package P\nrecord MyBag[T] {\n  items: slice[T]\n}\nfunc newList[T](): MyBag[T] {\n  MyBag(items = [])\n}\n" +
     "func f(): Unit {\n  val b = newList()\n}\n"
   val cr = parseCheck(src)
-  assertEqualInt(diagCount(cr), 0, "the user newList checks cleanly")
+  assertEqualInt(countDiagCode(cr, "T0224"), 1, "a user newList whose binding nothing fixes is T0224 (D1381)")
   assertEqualInt(openSiteCount(cr), 0, "a user newList builds no open binding")
 }
 
@@ -15718,6 +15861,9 @@ func fakeHostHierarchy(): FakeHostHierarchy {
     "java.io.ByteArrayInputStream#proxy#0#m",
     EMTType(elem = EIEHost(hostName = "java.net.Unbound", args = noArgs))
   )
+  members.add("host.Pair`2#First#0#p", EMTType(elem = EIEArg(index = 0)))
+  members.add("host.Pair`2#Second#0#p", EMTType(elem = EIEArg(index = 1)))
+  members.add("host.Box`1#Value#0#p", EMTType(elem = EIEArg(index = 0)))
   FakeHostHierarchy(known = known, members = members)
 }
 
@@ -15880,6 +16026,31 @@ test "a shared case name is checked against an expected non-enum type (#8845)" {
   assertTrue(Str.contains(diagCodesOf(slice), "T0060"), "a slice annotation is not an enum: " + diagCodesOf(slice))
   val right = checkEnumCaseApp("  val b: Lib.Beam = Lib.On\n  val r: Lib.Ray = Lib.On")
   assertEqualInt(errorCount(right), 0, "an owning enum still picks its own case: " + diagCodesOf(right))
+}
+
+test "a bare case several enums declare, none visible, is T0222 naming every declarer (D1475)" {
+  val src = "package App\nfunc f(): Int {\n  val x = On\n  0\n}\n"
+  val cr = checkWithImportedPackages(parse(src).file, enumCasePackages())
+  assertTrue(Str.contains(diagCodesOf(cr), "T0222"), "hidden shared case is T0222: " + diagCodesOf(cr))
+  assertFalse(Str.contains(diagCodesOf(cr), "T0020"), "and no longer the generic unknown name: " + diagCodesOf(cr))
+  var found = false
+  for d in cr.diagnostics {
+    if d.code == "T0222" {
+      found = true
+      assertEqualInt(d.span.startPos.line, 3, "positioned at the reference line")
+      assertEqualInt(d.span.startPos.column, 11, "positioned at the reference column")
+      assertTrue(Str.contains(d.message, "Lib.Beam"), "names the first declaring enum")
+      assertTrue(Str.contains(d.message, "Lib.Ray"), "names the second declaring enum")
+    }
+  }
+  assertTrue(found, "a T0222 diagnostic was reported")
+}
+
+test "a bare case only one enum declares and no import shows stays T0020 (D1475)" {
+  val src = "package App\nfunc f(): Int {\n  val x = Slow\n  0\n}\n"
+  val cr = checkWithImportedPackages(parse(src).file, enumCasePackages())
+  assertTrue(Str.contains(diagCodesOf(cr), "T0020"), "unshared hidden case is unknown: " + diagCodesOf(cr))
+  assertFalse(Str.contains(diagCodesOf(cr), "T0222"), "one declarer is not ambiguous: " + diagCodesOf(cr))
 }
 
 func checkSharedCaseCalls(decls: in String, body: in String): CheckResult {
@@ -16218,4 +16389,216 @@ test "an inout Self parameter on the implementing type, in Self through the inte
   assertTrue(not hasDiagCode(parseCheck(inThrough), "T0232"), "in Self through the interface is allowed")
   val ofInterface = inoutSelfSource("val a: Absorber = Box(n = 3)\n  var o: Absorber = Box(n = 7)\n  a.absorb(o)")
   assertTrue(not hasDiagCode(parseCheck(ofInterface), "T0232"), "an interface-typed argument is allowed")
+}
+
+func namedOutSelfSource(call: in String): String {
+  "package App\nrecord A {\n  n: Int\n}\ninterface Sw {\n  func mk(self: in Self, j: in Int, other: out Self): Unit\n  func total(self: in Self): Int\n}\nimpl Sw for A {\n  func mk(self: in Self, j: in Int, other: out Self): Unit {\n    other = A(n = self.n + j)\n  }\n  func total(self: in Self): Int {\n    self.n\n  }\n}\nfunc f(): Int {\n  val k: Sw = A(n = 1)\n  var o: Sw = A(n = 2)\n  var c = A(n = 5)\n  " +
+    call +
+    "\n  0\n}\n"
+}
+
+test "an out Self argument is paired by name, so named arguments are not T0232 for an interface-typed argument (#9531)" {
+  assertTrue(not hasDiagCode(parseCheck(namedOutSelfSource("k.mk(other = o, j = 3)")), "T0232"), "named, reordered")
+  assertTrue(not hasDiagCode(parseCheck(namedOutSelfSource("k.mk(j = 3, other = o)")), "T0232"), "named, in order")
+  assertTrue(not hasDiagCode(parseCheck(namedOutSelfSource("k.mk(3, o)")), "T0232"), "positional")
+}
+
+test "an out Self argument that is not of the interface type is T0232 however it is spelled (#9531)" {
+  assertTrue(hasDiagCode(parseCheck(namedOutSelfSource("k.mk(3, c)")), "T0232"), "positional")
+  assertTrue(hasDiagCode(parseCheck(namedOutSelfSource("k.mk(other = c, j = 3)")), "T0232"), "named, reordered")
+  assertTrue(hasDiagCode(parseCheck(namedOutSelfSource("k.mk(j = 3, other = c)")), "T0232"), "named, in order")
+}
+
+func byRefWidthSource(call: in String): String {
+  "package App\nfunc bump(x: inout Long): Unit {\n  x = x + 1\n}\nfunc fill(x: out Long): Unit {\n  x = 7\n}\nfunc read(x: in Long): Long {\n  x\n}\nfunc f(): Int {\n  var n: Int = 5\n  var w: Long = 5\n  " +
+    call +
+    "\n  0\n}\n"
+}
+
+test "an out or inout argument needs the parameter's exact numeric type (#9530)" {
+  assertTrue(hasDiagCode(parseCheck(byRefWidthSource("bump(n)")), "T0043"), "an Int for inout Long")
+  assertTrue(hasDiagCode(parseCheck(byRefWidthSource("fill(n)")), "T0043"), "an Int for out Long")
+  assertTrue(not hasDiagCode(parseCheck(byRefWidthSource("bump(w)")), "T0043"), "a Long for inout Long")
+  assertTrue(not hasDiagCode(parseCheck(byRefWidthSource("fill(w)")), "T0043"), "a Long for out Long")
+  assertTrue(not hasDiagCode(parseCheck(byRefWidthSource("read(n)")), "T0043"), "an in parameter still widens")
+}
+
+test "an element of a foreign record's array field is written through a writable place (#9535)" {
+  val decl = "package P\nforeign record Desc {\n  w: Int\n  flags: array[4, Byte]\n}\n"
+  val okVar = parseCheck(
+    decl +
+      "func f(): Int {\n  var d = Desc(w = 0, flags = [0u8, 0u8, 0u8, 0u8])\n  d.flags[1] = 9u8\n  d.w\n}\n"
+  )
+  assertEqualInt(diagCount(okVar), 0, "a var local: " + diagCodesOf(okVar))
+  val okInout = parseCheck(decl + "func g(d: inout Desc): Unit {\n  d.flags[3] = 4u8\n}\n")
+  assertEqualInt(diagCount(okInout), 0, "an inout parameter: " + diagCodesOf(okInout))
+}
+
+test "an element of a foreign record's array field is not written through an in parameter or a val (#9535)" {
+  val decl = "package P\nforeign record Desc {\n  w: Int\n  flags: array[4, Byte]\n}\n"
+  val viaIn = parseCheck(decl + "func f(d: in Desc): Unit {\n  d.flags[1] = 9u8\n}\n")
+  assertTrue(hasDiagCode(viaIn, "T0157") or hasDiagCode(viaIn, "T0180"), "an in parameter: " + diagCodesOf(viaIn))
+  val viaVal = parseCheck(
+    decl + "func f(): Unit {\n  val d = Desc(w = 0, flags = [0u8, 0u8, 0u8, 0u8])\n  d.flags[1] = 9u8\n}\n"
+  )
+  assertTrue(hasDiagCode(viaVal, "T0157") or hasDiagCode(viaVal, "T0180"), "a val: " + diagCodesOf(viaVal))
+}
+
+func enumUnionCaseSource(body: in String): String {
+  "package App\nenum Status {\n  case Ready\n  case Done\n}\nunion Wrapper {\n  case Ready\n  case Pending\n}\nfunc statusToInt(s: in Status): Int {\n  match s {\n    case Status.Ready -> 1\n    case Status.Done -> 2\n  }\n}\nfunc wrapperToInt(w: in Wrapper): Int {\n  match w {\n    case Wrapper.Ready -> 1\n    case Wrapper.Pending -> 2\n  }\n}\nfunc f(): Int {\n" +
+    body +
+    "\n  0\n}\n"
+}
+
+test "a case name an enum and a union of one package share is typed from the expected type (#9544)" {
+  val asEnum = check(
+    parse(enumUnionCaseSource("  var s: Status = Ready\n  val t: Status = Ready\n  val a = statusToInt(Ready)\n  val b = statusToInt(s)")).file
+  )
+  assertEqualInt(errorCount(asEnum), 0, "the enum's case where an enum is expected: " + diagCodesOf(asEnum))
+  val asUnion = check(parse(enumUnionCaseSource("  val w: Wrapper = Ready\n  val a = wrapperToInt(Ready)")).file)
+  assertEqualInt(errorCount(asUnion), 0, "the union's case where the union is expected: " + diagCodesOf(asUnion))
+}
+
+test "a shared enum and union case read against another type is still rejected (#9544)" {
+  val bad = check(parse(enumUnionCaseSource("  val n: Int = Ready")).file)
+  assertTrue(errorCount(bad) > 0, "an Int is neither the enum nor the union")
+}
+
+// T0234 (D1092, #9704): a `return` inside a `defer` or `finally` body would replace the exit the function is already taking.
+test "return inside a defer block is T0234 (#9704)" {
+  val src = "package P\nfunc f(): Int {\n  defer {\n    return 1\n  }\n  2\n}\n"
+  val cr = parseCheck(src)
+  assertEqualInt(countDiagCode(cr, "T0234"), 1, "one T0234 for the defer block")
+  assertTrue(
+    diagMessageFor(cr, "T0234").contains("defer"),
+    "T0234 names the defer block: " + diagMessageFor(cr, "T0234")
+  )
+}
+
+test "return inside a finally block is T0234 (#9704)" {
+  val src = "package P\nfunc f(n: Int): Int {\n  try {\n    n\n  } finally {\n    return 0\n  }\n}\n"
+  val cr = parseCheck(src)
+  assertEqualInt(countDiagCode(cr, "T0234"), 1, "one T0234 for the finally block")
+  assertTrue(
+    diagMessageFor(cr, "T0234").contains("finally"),
+    "T0234 names the finally block: " + diagMessageFor(cr, "T0234")
+  )
+}
+
+test "return nested in an if or match inside a defer or finally is T0234 (#9704)" {
+  val d = "package P\nfunc f(n: Int): Int {\n  defer {\n    if n > 0 {\n      return n\n    }\n  }\n  n\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(d), "T0234"), 1, "return in an if inside a defer")
+  val m = "package P\nfunc f(n: Int): Int {\n  try {\n    n\n  } finally {\n    match n {\n      case 0 -> return 0\n      case _ -> println(\"x\")\n    }\n  }\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(m), "T0234"), 1, "return in a match arm inside a finally")
+}
+
+test "return in a lambda inside a defer or finally, and in a try or catch body, is accepted (#9704)" {
+  val lam = "package P\nfunc f(): Int {\n  defer {\n    val g = { x: Int -> return x }\n    println(\"d\")\n  }\n  1\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(lam), "T0234"), 0, "a lambda's return is its own")
+  val body = "package P\nfunc f(n: Int): Int {\n  try {\n    return n\n  } catch e {\n    return 0\n  } finally {\n    println(\"x\")\n  }\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(body), "T0234"), 0, "returns in try and catch bodies are fine")
+}
+
+// T0234 (D1190, #9725): `e?` inside a `defer` or `finally` body is an early return in operator form and is rejected like `return`.
+test "propagate inside a defer block is T0234 (#9725)" {
+  val src = "package P\nfunc g(): Result[Int, String] { Ok(value = 1) }\nfunc f(): Result[Int, String] {\n  defer {\n    val n = g()?\n    println(n)\n  }\n  Ok(value = 2)\n}\n"
+  val cr = parseCheck(src)
+  assertEqualInt(countDiagCode(cr, "T0234"), 1, "one T0234 for the defer block")
+  assertTrue(diagMessageFor(cr, "T0234").contains("`?`"), "T0234 names the operator: " + diagMessageFor(cr, "T0234"))
+  assertTrue(
+    diagMessageFor(cr, "T0234").contains("defer"),
+    "T0234 names the defer block: " + diagMessageFor(cr, "T0234")
+  )
+}
+
+test "propagate inside a finally block is T0234 (#9725)" {
+  val src = "package P\nfunc g(): Option[Int] { Some(value = 1) }\nfunc f(n: Int): Option[Int] {\n  try {\n    Some(value = n)\n  } finally {\n    val m = g()?\n    println(m)\n  }\n}\n"
+  val cr = parseCheck(src)
+  assertEqualInt(countDiagCode(cr, "T0234"), 1, "one T0234 for the finally block")
+  assertTrue(
+    diagMessageFor(cr, "T0234").contains("finally"),
+    "T0234 names the finally block: " + diagMessageFor(cr, "T0234")
+  )
+}
+
+test "propagate nested in an if, match or loop inside a defer or finally is T0234 (#9725)" {
+  val d = "package P\nfunc g(): Result[Int, String] { Ok(value = 1) }\nfunc f(n: Int): Result[Int, String] {\n  defer {\n    if n > 0 {\n      val v = g()?\n      println(v)\n    }\n  }\n  Ok(value = n)\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(d), "T0234"), 1, "? in an if inside a defer")
+  val m = "package P\nfunc g(): Result[Int, String] { Ok(value = 1) }\nfunc f(n: Int): Result[Int, String] {\n  try {\n    Ok(value = n)\n  } finally {\n    match n {\n      case 0 -> println(\"z\")\n      case _ -> println(g()?)\n    }\n  }\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(m), "T0234"), 1, "? in a match arm inside a finally")
+  val l = "package P\nfunc g(): Result[Int, String] { Ok(value = 1) }\nfunc f(n: Int): Result[Int, String] {\n  defer {\n    var i = 0\n    while i < n {\n      println(g()?)\n      i = i + 1\n    }\n  }\n  Ok(value = n)\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(l), "T0234"), 1, "? in a loop inside a defer")
+}
+
+test "propagate in a lambda inside a defer or finally, and in a try or catch body, is accepted (#9725)" {
+  val lam = "package P\nfunc g(): Result[Int, String] { Ok(value = 1) }\nfunc f(): Int {\n  defer {\n    val h = { x: Int -> g()? }\n    println(\"d\")\n  }\n  1\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(lam), "T0234"), 0, "a lambda's ? is its own")
+  val body = "package P\nfunc g(): Result[Int, String] { Ok(value = 1) }\nfunc f(n: Int): Result[Int, String] {\n  try {\n    val a = g()?\n    Ok(value = a)\n  } catch e {\n    Ok(value = 0)\n  } finally {\n    println(\"x\")\n  }\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(body), "T0234"), 0, "? in try bodies is fine")
+}
+
+// ─── Members of a closed generic extern type (docs/70 phase 4c, #10114) ─────
+test "a member of a generic extern type is typed with the receiver's type arguments substituted" {
+  val head = "package P\nextern type Pr[A, B] = \"host.Pair`2\"\n"
+  assertEqual(
+    diagCodesOf(parseCheckWithHost(head + "func f(p: in Pr[Int, String]): Int {\n  p.First\n}\n")),
+    "",
+    "the first type argument"
+  )
+  assertEqual(
+    diagCodesOf(parseCheckWithHost(head + "func f(p: in Pr[Int, String]): String {\n  p.Second\n}\n")),
+    "",
+    "the second type argument"
+  )
+  assertTrue(
+    diagCodesOf(parseCheckWithHost(head + "func f(p: in Pr[Int, String]): String {\n  p.First\n}\n")) != "",
+    "and not the other one"
+  )
+}
+
+test "a member of an extern type that spells its instantiation is typed with the bracketed arguments" {
+  val head = "package P\nextern type BoxInt = \"host.Box`1[System.Int32]\"\n"
+  assertEqual(
+    diagCodesOf(parseCheckWithHost(head + "func f(b: in BoxInt): Int {\n  b.Value\n}\n")),
+    "",
+    "the bracketed argument"
+  )
+  assertTrue(
+    diagCodesOf(parseCheckWithHost(head + "func f(b: in BoxInt): String {\n  b.Value\n}\n")) != "",
+    "and not another type"
+  )
+}
+
+// #9313 (D743): a bare `T` parameter whose argument differs from the binding a container
+// fixed keeps that binding, and the argument check still rejects an unrelated argument.
+func sharedShapeSrc(call: in String): String {
+  "package P\ninterface Shape {\n  func area(): Int\n}\nrecord Square {\n  side: Int\n}\nimpl Shape for Square {\n  func area(): Int {\n    self.side\n  }\n}\nrecord Slot[T, E] {\n  a: T\n  b: E\n}\nfunc pick[T, E](r: in Slot[T, E], d: in T): T {\n  d\n}\nfunc f(r: in Slot[Shape, String]): Shape {\n" +
+    call +
+    "\n}\n"
+}
+
+test "a bare T argument after a container fixed T keeps the binding (D743)" {
+  val ok = parseCheck(sharedShapeSrc("  pick(r, Square(side = 1))"))
+  assertEqualInt(errorCount(ok), 0, "a Square converts to Shape: " + diagCodesOf(ok))
+}
+
+test "a bare T argument unrelated to the fixed binding is T0043 (D743)" {
+  val bad = parseCheck(sharedShapeSrc("  pick(r, 5)"))
+  assertTrue(hasDiagCode(bad, "T0043"), "an Int is not a Shape: " + diagCodesOf(bad))
+}
+
+// #9313 (D744): `f[3](a)` on a value-generic function checks clean, its callee recorded.
+test "an explicit value-generic call checks clean (D744)" {
+  val cr = parseCheck(
+    "package P\nfunc totalOf[N: Nat](a: in array[N, Int]): Int {\n  a[0]\n}\nfunc g(a: in array[3, Int]): Int {\n  totalOf[3](a)\n}\n"
+  )
+  assertEqualInt(errorCount(cr), 0, "value-generic explicit call: " + diagCodesOf(cr))
+}
+
+// #9313 (D745): `Pkg.Type.from(x)` of a distinct type is the distinct type.
+test "a package-qualified distinct factory is the distinct type (D745)" {
+  val cr = parseCheck("package P\ntype Cents = Long\nfunc f(): Cents {\n  P.Cents.from(15i64)\n}\n")
+  assertEqualInt(errorCount(cr), 0, "P.Cents.from types as Cents: " + diagCodesOf(cr))
+  val bad = parseCheck("package P\ntype Cents = Long\nfunc f(): Int {\n  P.Cents.from(15i64)\n}\n")
+  assertTrue(errorCount(bad) > 0, "and is not an Int")
 }

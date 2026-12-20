@@ -1,0 +1,12 @@
+[package]
+name = "RestoredGeneric"
+version = "0.1.0"
+
+[project]
+name = "RestoredGeneric"
+output = "single"
+output_assembly = "RestoredGeneric.jar"
+
+[project.packages]
+"Rg.Lib" = "lib"
+"Rg.App" = "app"

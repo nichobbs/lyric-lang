@@ -294,3 +294,87 @@ test "a tuple passed straight as an argument is range-checked (#8145)" {
   assertTrue(takePair((two(), "a")) == 1, "in range")
   assertPanics("a tuple element of 10", { -> val _ = takePair((ten(), "a")) })
 }
+
+func writeInout(p: inout Int range 0 ..= 3, by: in Int): Unit {
+  p = p + by
+}
+
+func bumpInout(p: inout Int range 0 ..= 3, by: in Int): Unit {
+  p += by
+}
+
+func inoutResult(by: in Int): Int {
+  var q: Int range 0 ..= 3 = 1
+  writeInout(q, by)
+  bumpInout(q, by)
+  q
+}
+
+test "an out or inout parameter of a range type is written in range and checked at every write" {
+  assertTrue(inoutResult(1) == 3, "1 + 1 + 1")
+  assertPanics("a plain write leaving the range", { -> val _ = inoutResult(ten()) })
+}
+
+func listCompound(by: in Int): Int {
+  val xs: List[Int range 0 ..= 3] = [1]
+  xs[0] += by
+  xs[0]
+}
+
+func mapCompound(by: in Int): Int {
+  val m: Map[String, Int range 0 ..= 3] = newMap()
+  m.add("k", two())
+  m["k"] -= by
+  m["k"]
+}
+
+func arrayCompound(by: in Int): Int {
+  var a: array[2, Int range 0 ..= 3] = [1, 2]
+  a[0] *= by
+  a[0] + a[1]
+}
+
+test "a compound assignment to a range-typed list, map or array element is checked after the operation" {
+  assertTrue(listCompound(2) == 3, "1 + 2")
+  assertTrue(mapCompound(1) == 1, "2 - 1")
+  assertTrue(arrayCompound(3) == 5, "1 * 3 + 2")
+  assertPanics("a list element left at 11", { -> val _ = listCompound(ten()) })
+  assertPanics("a map element left below 0", { -> val _ = mapCompound(3) })
+  assertPanics("an array element left at 30", { -> val _ = arrayCompound(ten() * 3) })
+}
+
+record BoxV[T] {
+  var v: T
+}
+
+func boxedBump(start: in Int): Int {
+  val b: BoxV[Int range 0 ..= 3] = BoxV(v = start)
+  b.v += 1
+  b.v
+}
+
+test "a generic record built at a range-typed instance and a compound assignment to its field are checked" {
+  assertTrue(boxedBump(two()) == 3, "2 + 1")
+  assertPanics("a field built at 10", { -> val _ = boxedBump(ten()) })
+  assertPanics("a field left at 4", { -> val _ = boxedBump(3) })
+}
+
+func rangeBoundSum(): Int {
+  val lo: Int range 0 ..= 3 = 1
+  val hi: Int range 0 ..= 3 = 3
+  var t = 0
+  for i in lo ..= two() {
+    t += i
+  }
+  for i in two() ..= hi {
+    t += i
+  }
+  for i in lo ..< hi {
+    t += i
+  }
+  t
+}
+
+test "a range with a range-typed bound has its underlying type" {
+  assertTrue(rangeBoundSum() == 3 + 5 + 3, "1..=2, 2..=3 and 1..<3")
+}

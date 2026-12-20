@@ -1,0 +1,3 @@
+# MSIL lowers implicit-receiver interfaces and more builtins from TIR (D1106, D1107)
+
+Docs/70 phase 4c, part 6, slices 3 and 4. `lyric build --target dotnet --via-tir` now registers the interfaces whose methods leave the receiver implicit (`Handler`, `Middleware`, `MessageQueue`, ... the largest group of the ecosystem census), lowers the `Option[Int]` spelling of `String.indexOf` and `lastIndexOf`, `Char.toInt`, `List.toArray` of scalars and strings, and `message` and `typeName` of a caught exception. `scripts/ci/msil-via-tir/ifaces_implicit.l` and `builtins2.l` run both ways in `msil-via-tir-e2e.sh`. See D1106, D1107 and docs/70 section 13, phase 4c.

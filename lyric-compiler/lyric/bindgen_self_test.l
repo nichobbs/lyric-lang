@@ -18,8 +18,7 @@ import Std.String as Str
 import Std.Uuid as Uuid
 import Lyric.Parser
 import Lyric.Bindgen
-import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
 
 func header(): String {
@@ -261,25 +260,20 @@ func hostTriple(): String {
 }
 
 func runWithC(source: in String, cSource: in String): Int {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    panic("generated source has parse diagnostics: " + pr.diagnostics[0].code + " " + pr.diagnostics[0].message)
-  }
-  val ll = lowerNativePackage(codegenNativePackage(pr.file, hostTriple()))
+  val stdlib = Emitter.findStdlibSourcesNative()
   val stem = Path.join(tempDir(), "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  match File.writeText(stem + ".ll", ll) {
-    case Ok(_) -> ()
-    case Err(_) -> panic("cannot write " + stem + ".ll")
-  }
   match File.writeText(stem + ".c", cSource) {
     case Ok(_) -> ()
     case Err(_) -> panic("cannot write " + stem + ".c")
   }
-  val cFiles: List[String] = newList()
-  cFiles.add(stem + ".c")
-  val exe = match linkNativeIr(stem + ".ll", stem, true, cFiles) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  val flags: List[String] = newList()
+  flags.add("-fsanitize=address")
+  flags.add(stem + ".c")
+  if not compileToNativeWithFlags(source, stem, stdlib, hostTriple(), "0", flags, newList(), "", true) {
+    panic("native compilation failed for the generated bindings")
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> res.exitCode
     case Err(e) -> panic("binary could not be started: " + e)
   }

@@ -355,7 +355,7 @@ pub func TlsListenError.message(e: in TlsListenError): String {
 /// consumers: observe it only through `nextContext` / `tryNextContext` /
 /// `stopListener`.
 @sendable
-@axiom("an HttpListener's mutable state (items, conns, nextConnId, active, stopping, waitingPullers, released) is read and written only while holding its guard mutex, and its mutexes and semaphores are the Std.HttpServerHost primitives, which synchronise themselves, so one listener may be shared between tasks")
+@axiom("an HttpListener's mutable state (items, conns, nextConnId, active, stopping, waitingPullers, released) is read and written only while holding its guard mutex (`released`: while holding `lifetimeGate`), and its mutexes and semaphores are the Std.HttpServerHost primitives, which synchronise themselves, so one listener may be shared between tasks")
 @experimental
 pub ref record HttpListener {
   transport: Listener
@@ -376,9 +376,10 @@ pub ref record HttpListener {
   // puller still inside the wait keeps `guard` and `available` alive (#6802).
   var waitingPullers: Int
   // Set once `stopListener` has released the listener's locks and semaphores
-  // (a no-op on dotnet and the JVM, real frees on native). Read without the
-  // lock, since the lock itself is gone by then: a pull or a second stop that
-  // begins after the first stop returned finds it set and never touches them.
+  // (a no-op on dotnet and the JVM, real frees on native). Read and written only
+  // under the process-wide `lifetimeGate`, never under `guard`: the guard is
+  // gone by then, so a caller that begins after the stop asks the gate (which
+  // nothing frees) whether it may still lock it (#9349).
   var released: Bool
 }
 
@@ -492,6 +493,9 @@ pub ref record H2Exchange {
   extra: Map[String, String]
   var bodyLength: Int
   var chunked: Bool
+  // A response to HEAD: `bodyLength` is the entity's length for the
+  // content-length header, and no body is queued or sent.
+  var headOnly: Bool
   var started: Bool
   var ended: Bool
   var aborted: Bool
@@ -610,6 +614,9 @@ pub record HttpChunkedStream {
   // stream. `None` for HTTP/1.1, where chunks are written to the wire
   // incrementally.
   h2: Option[H2Exchange]
+  // A response to HEAD: the head was sent, and chunks are discarded (RFC 9110
+  // 9.3.2: no body follows the headers a GET would carry).
+  headOnly: Bool
 }
 
 // =====================================================================
@@ -1450,8 +1457,10 @@ func h2Feed(state: in H2ConnState, bytes: in slice[Byte], work: in List[H2.H2Eve
   val fr = H2.feed(state.h2, bytes)
   state.h2 = fr.conn
   if fr.outbound.length > 0 {
-    val _ = hostWrite(state.conn, fr.outbound);
-    ()
+    match hostWrite(state.conn, fr.outbound) {
+      case Ok(_) -> H2.outboundDrained(state.h2)
+      case Err(_) -> ()
+    }
   }
   var i = 0
   while i < fr.events.count {
@@ -1498,6 +1507,24 @@ val h2StreamChunkCredits: Int = 32
 // bodies, this bounds control-frame floods.
 val h2InboundCredits: Int = 8
 
+// `closed` is written by the connection task at teardown and read by handler
+// threads and the drain watchdog, so both sides go through the link's lock:
+// a bare flag is a data race (ThreadSanitizer reports it) and, on a weakly
+// ordered CPU, gives no guarantee that the enqueue-then-check protocol of
+// `h2Notify` sees a teardown that ran in between (#9443).
+func linkIsClosed(link: in H2Link): Bool {
+  lock(link.guard)
+  val closed = link.closed
+  unlock(link.guard)
+  closed
+}
+
+func linkMarkClosed(link: in H2Link): Unit {
+  lock(link.guard)
+  link.closed = true
+  unlock(link.guard)
+}
+
 // Wake the connection task for `x`: its response state changed (headers ready,
 // a chunk queued, or the body ended). The notice is enqueued before the wake
 // signal so the woken task always finds it. If the connection has already torn
@@ -1506,7 +1533,7 @@ val h2InboundCredits: Int = 8
 func h2Notify(x: in H2Exchange): Unit {
   fifoPush(x.link.outbox, H2Notice(streamId = x.streamId))
   semPost(x.link.wake)
-  if x.link.closed {
+  if linkIsClosed(x.link) {
     h2Abort(x)
   }
 }
@@ -1601,7 +1628,7 @@ func h2DropStream(state: in H2ConnState, streamId: in Int): Unit {
 // exchange. `closed` is set before the registered exchanges are aborted, and a
 // handler re-checks it after publishing (`h2Notify`), so no exchange is missed.
 func h2Teardown(state: in H2ConnState): Unit {
-  state.link.closed = true
+  linkMarkClosed(state.link)
   val ids = mapKeys(state.exchanges).toArray()
   var i = 0
   while i < ids.length {
@@ -1652,7 +1679,7 @@ func h2SendHeaders(state: in H2ConnState, so: in H2Out): Unit {
     headers.add(HeaderField(name = "content-length", value = toString(x.bodyLength)))
   }
   appendH2ExtraHeaders(headers, x.extra)
-  val endOnHeaders = (not x.chunked) and x.bodyLength == 0
+  val endOnHeaders = x.headOnly or ((not x.chunked) and x.bodyLength == 0)
   match H2.encodeResponseHeaders(state.h2, x.streamId, headers, endOnHeaders) {
     case Err(_) -> {
       // The response headers could not be HPACK-encoded: reset the stream with
@@ -1869,11 +1896,11 @@ func h2DrainWatchdog(state: in H2ConnState, timeoutMs: in Int): Unit {
     linkRelease(state.link)
   }
   var waited = 0
-  while waited < timeoutMs and not state.link.closed {
+  while waited < timeoutMs and not linkIsClosed(state.link) {
     sleepMillis(h2DrainWatchSliceMs)
     waited = waited + h2DrainWatchSliceMs
   }
-  if not state.link.closed {
+  if not linkIsClosed(state.link) {
     state.drainExpired = true
     semPost(state.link.wake)
   }
@@ -1962,6 +1989,7 @@ func dispatchH2Stream(state: in H2ConnState, streamId: in Int): Unit {
         extra = extra,
         bodyLength = 0,
         chunked = false,
+        headOnly = false,
         started = false,
         ended = false,
         aborted = false,
@@ -2365,6 +2393,28 @@ pub func startListenerTlsWithLimits(
   }
 }
 
+// Register the calling thread as a user of the listener's lock and semaphores
+// (a puller, or a stop call), or report that the listener was already released.
+// `released` is read and the count raised under `lifetimeGate`, which nothing
+// frees, and `releaseListener` sets `released` under it only when the count is
+// zero: so a caller either sees `released` and never touches the lock, or is
+// counted before the lock can be freed. A bare read of `released` followed by a
+// lock of `guard` left a window in which the stop freed the lock in between
+// (#9349, #6802; a `pthread_mutex_lock`/`unlock` panic on aarch64 and macOS CI).
+// Every `true` is paired with a decrement under `guard`.
+func enterListener(l: in HttpListener): Bool {
+  lifetimeGateLock()
+  if l.released {
+    lifetimeGateUnlock()
+    return false
+  }
+  lock(l.guard)
+  l.waitingPullers = l.waitingPullers + 1
+  unlock(l.guard)
+  lifetimeGateUnlock()
+  true
+}
+
 /// Block until the next fully-parsed request is ready and return its context,
 /// or `None` once the listener has been stopped: a pull loop ends on `None`
 /// instead of on a panic. Every puller parked here when `stopListener` runs
@@ -2372,16 +2422,13 @@ pub func startListenerTlsWithLimits(
 /// blocked on a dead listener.
 @experimental
 pub func tryNextContext(l: in HttpListener): Option[HttpContext] {
-  // A listener `stopListener` has already released has nothing left to wait on.
-  if l.released {
-    return None
-  }
   while true {
-    // Counted before the wait, under the lock: `stopListener` frees the lock and
-    // the availability semaphore only when no thread is inside this window.
-    lock(l.guard)
-    l.waitingPullers = l.waitingPullers + 1
-    unlock(l.guard)
+    // Counted before the wait (`enterListener`): `stopListener` frees the lock
+    // and the availability semaphore only when no thread is registered, and a
+    // caller that finds the listener released has nothing left to wait on.
+    if not enterListener(l) {
+      return None
+    }
     semWait(l.available)
     lock(l.guard)
     l.waitingPullers = l.waitingPullers - 1
@@ -2444,15 +2491,15 @@ func waitQuiet(l: in HttpListener): Bool {
 
 // Everything a stopped listener still owns, released once no task can use it:
 // the listening socket (kept open past `hostStopListener` on native, where the
-// accept loop must be gone first), the TLS state, and the listener's own locks
-// and semaphores (real frees on native, nothing on dotnet and the JVM).
+// accept loop must be gone first), the TLS state, and the listener's own
+// locks and semaphores (real frees on native, nothing on dotnet and the JVM).
 //
 // A caller's thread parked in `tryNextContext` is none of the listener's tasks,
 // so it is not covered by `quiet`; it is counted in `waitingPullers` instead
 // (#6802). The stop woke every such puller, so they leave at once: wait for the
-// count to reach zero, then mark the listener released under the lock. If one
-// has not left when the grace period ends, the lock and the semaphore it waits on
-// are kept (a leak of two slots, never a use after free).
+// count to reach zero, then mark the listener released under `lifetimeGate`. If
+// one has not left when the grace period ends, the lock and the semaphore it
+// waits on are kept (a leak of two slots, never a use after free).
 func releaseListener(l: in HttpListener): Unit {
   hostCloseListener(l.transport)
   match l.serverTls {
@@ -2465,12 +2512,14 @@ func releaseListener(l: in HttpListener): Unit {
   var pauseMs = 1
   var pullersGone = false
   while not pullersGone {
+    lifetimeGateLock()
     lock(l.guard)
     pullersGone = l.waitingPullers == 0
     if pullersGone {
       l.released = true
     }
     unlock(l.guard)
+    lifetimeGateUnlock()
     if (not pullersGone) and monotonicNanos() < deadline {
       sleepMillis(pauseMs)
       if pauseMs < 20 {
@@ -2480,6 +2529,8 @@ func releaseListener(l: in HttpListener): Unit {
       return
     }
   }
+  // `released` is set, so no caller registers from here on and none is
+  // registered: nothing can reach the lock or the semaphore again.
   releaseSem(l.available)
   releaseMutex(l.guard)
 }
@@ -2500,16 +2551,21 @@ func releaseListener(l: in HttpListener): Unit {
 /// period rather than waiting for it. Idempotent: a second call returns at once.
 ///
 /// On native the listener's locks and semaphores are freed before this returns
-/// (when the tasks finished within the grace period), so once it has returned a
-/// call that begins afterwards still answers (`tryNextContext` returns `None`,
-/// a second `stopListener` returns) but a thread must not start a pull at the
-/// very moment another thread's stop is returning.
+/// (when the tasks finished within the grace period). A call that begins at any
+/// moment after the stop started, including the instant the stop returns, still
+/// answers (`tryNextContext` returns `None`, a second `stopListener` returns):
+/// every such call registers under a process-wide gate before it touches the
+/// listener's own lock, and the stop frees them only when none is registered.
 @experimental
 pub func stopListener(l: in HttpListener): Unit {
-  if l.released {
+  // Registered like a puller while it uses the lock it did not free itself: a
+  // second stop that races the first's release must not touch a freed lock. The
+  // registration is dropped in the same hold of the lock that reads `stopping`.
+  if not enterListener(l) {
     return
   }
   lock(l.guard)
+  l.waitingPullers = l.waitingPullers - 1
   if l.stopping {
     unlock(l.guard)
     return
@@ -2826,7 +2882,14 @@ func respondBytesWith(
       exchange.contentType = contentType
       // A copy (one `Array.Copy`, #7259): the connection task frames it after
       // this call returns, so it must not alias a buffer the handler may reuse.
-      addH2BodyChunk(exchange, body.slice(0, body.length))
+      if c.method == "HEAD" {
+        // RFC 9110 9.3.2: the headers a GET would carry, content-length
+        // included, and no body.
+        exchange.bodyLength = body.length
+        exchange.headOnly = true
+      } else {
+        addH2BodyChunk(exchange, body.slice(0, body.length))
+      }
       mapPutAll(exchange.extra, extra)
       exchange.chunked = false
       exchange.ended = true
@@ -2842,7 +2905,12 @@ func respondBytesWith(
       appendConnectionHeader(headers, c.version, c.keepAlive)
       appendExtraHeaders(headers, extra)
       val head = serializeResponseHead(c.version, status, reasonForStatus(status), headers)
-      if body.length < separateBodyWriteBytes {
+      if c.method == "HEAD" {
+        // RFC 9110 9.3.2: the headers a GET would carry, `Content-Length`
+        // included, and no body.
+        val _ = hostWrite(c.conn, head);
+        ()
+      } else if body.length < separateBodyWriteBytes {
         val _ = hostWrite(c.conn, head.concat(body));
         ()
       } else {
@@ -2862,7 +2930,10 @@ func respondBytesWith(
   }
 }
 
-/// Reply with a plaintext body; completes the exchange.
+/// Reply with a plaintext body; completes the exchange. To a `HEAD` request
+/// every `respond*` function sends the headers it would for a `GET`, with the
+/// entity's `Content-Length`, and no body (RFC 9110 9.3.2), on HTTP/1.1 and h2;
+/// a chunked streaming response (`beginChunkedResponse`) to HEAD sends its head only and discards the chunks.
 @experimental
 pub func respondText(c: in HttpContext, status: in Int, body: in String): Unit {
   val empty: Map[String, String] = newMap()
@@ -2954,10 +3025,11 @@ pub func beginChunkedResponse(
       exchange.contentType = contentType
       mapPutAll(exchange.extra, headers)
       exchange.chunked = true
+      exchange.headOnly = c.method == "HEAD"
       exchange.started = true
       h2Notify(exchange)
       val someH2: Option[H2Exchange] = Some(value = exchange)
-      HttpChunkedStream(conn = c.conn, done = c.done, h2 = someH2)
+      HttpChunkedStream(conn = c.conn, done = c.done, h2 = someH2, headOnly = c.method == "HEAD")
     }
     case None -> {
       val respHeaders: List[HeaderField] = newList()
@@ -2968,7 +3040,7 @@ pub func beginChunkedResponse(
       val head = serializeResponseHead(c.version, status, reasonForStatus(status), respHeaders)
       val _ = hostWrite(c.conn, head)
       val noH2: Option[H2Exchange] = None
-      HttpChunkedStream(conn = c.conn, done = c.done, h2 = noH2)
+      HttpChunkedStream(conn = c.conn, done = c.done, h2 = noH2, headOnly = c.method == "HEAD")
     }
   }
 }
@@ -2980,7 +3052,7 @@ pub func beginChunkedResponse(
 pub func streamWriteChunk(
   s: in HttpChunkedStream, bytes: in slice[Byte], offset: in Int, count: in Int
 ): Result[Unit, String] {
-  if count <= 0 {
+  if count <= 0 or s.headOnly {
     return Ok(value = ())
   }
   val payload = bytes.slice(offset, offset + count)
@@ -3024,7 +3096,9 @@ pub func endChunkedResponse(c: in HttpContext, s: in HttpChunkedStream): Unit {
       exchangeSideDone(exchange, true)
     }
     case None -> {
-      val _ = hostWrite(s.conn, serializeLastChunk())
+      if not s.headOnly {
+        val _ = hostWrite(s.conn, serializeLastChunk())
+      }
       signalDone(c)
     }
   }

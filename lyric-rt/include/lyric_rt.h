@@ -106,8 +106,58 @@ void lyric_release(void* obj);
 int64_t lyric_ptr_to_long(void* p);
 void* lyric_long_to_ptr(int64_t v);
 
-/* Writes "lyric panic at <file>:<line>: <msg>" to stderr and aborts. */
+/* Writes "lyric panic at <file>:<line>: <msg>" to stderr and aborts, unless a
+ * guarded call is active on this thread (see lyric_guarded_call below), in
+ * which case the panic ends that call instead.  Compiled Lyric code (contract
+ * failures, explicit panics, bounds checks) calls this one. */
 _Noreturn void lyric_panic_msg(const char* msg, const char* file, int32_t line);
+
+/* The panic of runtime-internal code: always writes the message and aborts,
+ * never recovers.  A runtime translation unit may hold a pthread mutex, a
+ * half-built structure or a foreign frame when it panics, so none of it can be
+ * abandoned.  Every lyric-rt source file that includes this header therefore
+ * has its `lyric_panic_msg` calls mapped here, except a file that defines
+ * LYRIC_PANIC_RECOVERABLE before the include to say that its panics are
+ * raised with no lock held (lyric_string.c, lyric_collections.c: bounds and
+ * overflow checks a Lyric program triggers, lyric_rt.c). */
+_Noreturn void lyric_panic_abort(const char* msg, const char* file, int32_t line);
+#ifndef LYRIC_PANIC_RECOVERABLE
+#define lyric_panic_msg lyric_panic_abort
+#endif
+
+/* ── Guarded calls (docs/decisions D1509) ──────────────────────────────
+ * `--target native` has no unwinding (D-N-003), but a server must survive a
+ * panicking request handler.  lyric_guarded_call runs `start(arg)` with a
+ * recovery point on this thread: a panic raised by compiled code inside it
+ * (and not inside a scheduler-run task or a callback from C, below) copies its
+ * message, releases every Lyric mutex the thread locked inside the call,
+ * longjmps back and returns 1; a normal return gives 0.  Nothing else on the
+ * abandoned frames runs: their ARC references leak and `defer` blocks do not
+ * execute.  With no guarded call active a panic aborts as before.  The call
+ * nests.  `start` is the usual closure callback: its trampoline's call to
+ * lyric_guard_shadow_enter is what tells the guard that this entry is its own,
+ * so a C function used as `start` must make that call first.
+ *
+ * lyric_guarded_message returns the message of the last panic this thread
+ * recovered from (a fresh string).
+ *
+ * lyric_guard_shadow_enter/leave hide the recovery point: the callback
+ * trampoline of a closure that C calls back (a foreign frame must not be
+ * longjmp'd over) and every task the scheduler resumes (it may run on a
+ * thread blocked in a handler, and must not be abandoned) call them, so a
+ * panic there aborts.  The trampoline that lyric_guarded_call itself calls
+ * is the one exception.  On wasm32-wasi nothing can be recovered:
+ * lyric_guarded_call is a direct call.
+ *
+ * lyric_guard_note_lock/unlock are called by the mutex primitives so the
+ * recovery can release what the abandoned frames held. */
+int32_t lyric_guarded_call(void* (*start)(void*), void* arg);
+void* lyric_guard_shadow_enter(void);
+void lyric_guard_shadow_leave(void* saved);
+void lyric_guard_note_lock(void* m);
+void lyric_guard_note_unlock(void* m);
+void lyric_guard_note_gate_lock(void);
+void lyric_guard_note_gate_unlock(void);
 
 /* ── Strings (D-N-006) ─────────────────────────────────────────────── */
 
@@ -123,6 +173,9 @@ typedef struct {
 #define LYRIC_STRING_DATA(s) ((uint8_t*)((LyricString*)(s) + 1))
 
 LyricString* lyric_string_from_literal(const uint8_t* data, int64_t len);
+
+/* The message of the last panic this thread recovered in lyric_guarded_call. */
+LyricString* lyric_guarded_message(void);
 
 /* Panic trap (Std.PanicTrapHost, D608): `Std.Testing.assertPanics` on native.
  * lyric_panic_trap_enter forks like fork(2): 0 in the child (its panics now
@@ -378,6 +431,9 @@ int32_t   lyric_map_get(LyricMap* map, int64_t key, int64_t* out_val);
 int32_t   lyric_map_contains(LyricMap* map, int64_t key);
 int32_t   lyric_map_remove(LyricMap* map, int64_t key);
 int64_t   lyric_map_len(LyricMap* map);
+void      lyric_map_clear(LyricMap* map);
+int32_t   lyric_map_contains_value(LyricMap* map, int64_t val);
+int32_t   lyric_map_contains_string_value(LyricMap* map, int64_t val);
 /* Allocated slot capacity (power of two, 0 when empty).  For tests
  * asserting the tombstone-churn resize keeps capacity bounded. */
 int64_t   lyric_map_cap(LyricMap* map);
@@ -495,6 +551,15 @@ void lyric_mutex_lock(void* m);
 void lyric_mutex_unlock(void* m);
 void lyric_mutex_destroy(void* m);
 
+/* One process-wide lock, statically allocated: it is never created or freed,
+ * so a thread can always take it, however late.  It exists for the one
+ * question an object with a freed lock cannot answer about itself: is the
+ * object still there (Std.HttpServerHost.lifetimeGateLock, #9349).  Not
+ * reentrant; hold it only for a short, non-blocking critical section.  A
+ * no-op on single-threaded wasm32-wasi. */
+void lyric_gate_lock(void);
+void lyric_gate_unlock(void);
+
 /* The slot is a monitor (reentrant lock plus the condition a `when:` barrier
  * waits on).  lyric_mutex_wait, called with the lock held, releases it at
  * every level, blocks until another thread calls lyric_mutex_notify_all, and
@@ -525,6 +590,9 @@ int32_t lyric_sem_size(void);
 void lyric_sem_init(void* s, int32_t initial);
 void lyric_sem_wait(void* s);
 int32_t lyric_sem_trywait(void* s);
+/* lyric_sem_timedwait waits at most `timeout_ns` (monotonic) for a credit:
+ * takes one and returns 1, or returns 0 on timeout. */
+int32_t lyric_sem_timedwait(void* s, int64_t timeout_ns);
 void lyric_sem_post(void* s);
 
 void lyric_sem_destroy(void* s);

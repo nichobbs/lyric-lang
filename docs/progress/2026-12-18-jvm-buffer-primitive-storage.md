@@ -1,0 +1,3 @@
+# JVM: a buffer of a scalar is a primitive array (D1523, #8821)
+
+A JVM `buffer[T]` kept its elements in an `ArrayList` of boxes, so a write allocated: a million writes into a `buffer[Int]` allocated 16 MB and ran 25x slower than the same loop over an `array`. A buffer of a scalar now stores the primitive array an `array[N, T]` of it uses; the handle and the copy-on-write protocol are unchanged, and other element types keep the list. Erased element types (a buffer in a generic record's member) read either storage through dynamic helpers, with no J0010. The write loop allocates 120 KB per run now. `buffer-benchmark.sh` holds the gain in CI; `buffer_elems_self_test.l` covers every scalar element type on every target.

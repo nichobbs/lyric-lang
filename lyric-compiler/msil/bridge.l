@@ -10,6 +10,7 @@ package Msil.Bridge
 import Std.Core
 import Std.Collections
 import Std.File
+import Std.Time as TirTime
 import Lyric.Lexer
 import Lyric.DiagnosticUtil as DiagUtil
 import Lyric.Parser
@@ -33,7 +34,14 @@ import Lyric.PluginExpand as PluginExpand
 import Lyric.AliasRewriter as Aliases
 import Lyric.Pipeline
 import Lyric.IfaceBuild as IfaceBuild
+import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Tir.Build as TirBuild
+import Lyric.Tir.Mono as TirMono
+import Lyric.Tir.{TFnDecl, TPackage, moduleValAsFn}
+import Lyric.Symbols
+import Msil.TirLower as TirLower
+import Std.Console as TirConsole
+import Std.Environment as TirEnv
 import Msil.Lowering
 import Msil.MetadataReader as Mdr
 import Msil.Codegen
@@ -101,6 +109,607 @@ pub func compileToMsil(source: in String, outputPath: in String, stdlibSources: 
 // Seed lctx.stdCoreResultOk2Row / stdCoreResultErr2Row / stdCoreResultRow from
 // the ffiTypeRefs map that registerStdlibArtifactTokens just populated.  Called
 // from both compile entry points so the range-subtype tryFrom factory (#1501) can wrap Err values (#3115).
+/// The TIR of a bundle as the units the MSIL TIR lowering reads (docs/70 phase 4c, D961, D975): `?` becomes a match and
+/// an early return (section 7.2, D972), then one `Tir.Mono` run over the whole bundle under the function-only policy
+/// (D947) makes the instances of generic functions.  `units` is by package name; `instUnit` is the instances package as a
+/// unit and `byHome` has its instance functions by the package that declares their generic (D1001, D975).
+record MsilTirBundle {
+  units: Map[String, TirLower.TirUnitInput]
+  censuses: Map[String, TirLower.TirCensus]
+  instUnit: Option[TirLower.TirUnitInput]
+  byHome: Map[String, List[TFnDecl]]
+  /// The errors of the monomorphisation (`pipeMonoDiagnostics`): a bundle that has any has no units.
+  monoDiags: List[Diagnostic] = newList()
+  /// The instances of free generics made at the parameters of a generic type (D1425), by the package that declares the generic.
+  ownerInsts: List[TirOwnerInst] = newList()
+}
+
+/// `builds` (one built package each, with the checked-arithmetic policy of its source file in `wrapping` and whether a release
+/// build's contract policy applies to it in `releaseElided`) as the bundle's units.
+func msilBundleTir(
+  interner: in DefPathInterner,
+  builds: in List[TirBuild.PackageBuild],
+  wrapping: in Map[String, Bool],
+  releaseElided: in Map[String, Bool],
+  declared: in Map[String, String],
+  contracts: in Bool,
+  deps: in List[TirBuild.PackageBuild],
+  depDefaults: in TirBuild.DepDefaults,
+  rangeSubjects: in Map[String, Map[String, String]],
+): MsilTirBundle {
+  val res = MsilTirBundle(units = newMap(), censuses = newMap(), instUnit = None, byHome = newMap())
+  if builds.count == 0 {
+    return res
+  }
+  // `deps` are packages the bundle only reads (the standard library, already compiled into its own assembly): their
+  // generic functions are declarations `Tir.Mono` instantiates in the caller, and they get no unit and no instances of their own.
+  val depNames: Map[String, Bool] = newMap()
+  for d in deps {
+    depNames.add(d.pkg.name, true)
+  }
+  val allBuilds: List[TirBuild.PackageBuild] = newList()
+  for b in builds {
+    allBuilds.add(b)
+  }
+  for d in deps {
+    allBuilds.add(d)
+  }
+  // A generic `toString` at a structured type needs the renderer the checker wrote for it (D1093): before the passes.
+  val shown = pipeShowHelpersTir(interner, allBuilds)
+  val prop = pipePropagateTir(interner, shown.builds).pkgs
+  val propagated1 = if prop.count == shown.builds.count { prop } else { shown.builds }
+  // `ULong` conversions (D278) are blocks over a `CvReinterpret`; the unsigned types are signed slots here (D1201).
+  // A loop's `invariant:` clauses become asserts at the head of the body and after a loop that ends normally (D510); the
+  // checks are not gated by the contracts policy (#7645), as the AST elaborator's are not.
+  val propagated0 = pipeLoopsTir(pipeUnsignedTir(propagated1))
+  // `requires:` and `ensures:` become asserts in the body (docs/70 section 7.2, D977), as the AST lowering's elaborator makes
+  // them; `contracts` is the build's policy (a release profile turns the clauses off).
+  // Each package follows its own release policy (book chapter 17, section 17.4); the generics of a dependency compiled elsewhere
+  // are specialised into the build's first package (below), so they follow that package's policy, as the AST copies do.
+  val policy: Map[String, Bool] = newMap()
+  val adoptivePolicy = match mapGet(releaseElided, builds[0].pkg.name) { case Some(r) -> r; case None -> false }
+  for pb in propagated0 {
+    if depNames.containsKey(pb.pkg.name) {
+      policy.add(pb.pkg.name, adoptivePolicy)
+    } else {
+      match mapGet(releaseElided, pb.pkg.name) {
+        case Some(r) -> policy.add(pb.pkg.name, r)
+        case None -> ()
+      }
+    }
+  }
+  val elaborated = pipeContractsTir(interner, propagated0, contracts, newList(), policy)
+  val propagated = if elaborated.count == propagated0.count { elaborated } else { propagated0 }
+  // A generic of a restored package is specialised from the body its interface carries (docs/70 section 9.4, D1232): every private
+  // function is emitted public under its normal name (D1205), so a body that reaches one is not held back.
+  val carriedHeldBack: List[String] = newList()
+  val carriedProvider: Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]] = if depDefaults.ifaces.count > 0 {
+    Some(value = pipeCarriedProvider(depDefaults, interner, true, carriedHeldBack, contracts, false, releaseElided))
+  } else {
+    None
+  }
+  val mono = pipeMonoTirOwnParams(interner, propagated, shown.fns, carriedProvider)
+  for d in pipeMonoDiagnostics(mono) {
+    res.monoDiags.add(d)
+  }
+  if res.monoDiags.count > 0 {
+    return res
+  }
+  // Every `await` evaluates on an empty stack (D504): the state machine suspends with nothing pending (D1087).
+  val pkgs = pipeHoistAwaitsReturnsTir(mono.pkgs)
+  val hasInstances = pkgs.count > 0 and pkgs[pkgs.count - 1].pkg.name == TirMono.instancesPackageName()
+  val own = if hasInstances { pkgs.count - 1 } else { pkgs.count }
+  val instArgs: Map[String, Int] = newMap()
+  for info in mono.instances {
+    match defPathKeyOf(interner, info.origin) {
+      case Some(k) -> match TirLower.tirTopLevelFn(k) {
+        case Some(n) -> {
+          val had = match mapGet(instArgs, n.name) { case Some(x) -> x; case None -> 0 }
+          if info.args.count > had or not instArgs.containsKey(n.name) {
+            if instArgs.containsKey(n.name) {
+              instArgs.remove(n.name)
+            }
+            instArgs.add(n.name, info.args.count)
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  val fnList = pipeFunctionList(interner, mono)
+  var i = 0
+  while i < own {
+    val built = pkgs[i]
+    if depNames.containsKey(built.pkg.name) {
+      i = i + 1
+      continue
+    }
+    val census = TirLower.newTirCensus().copy(instArgs = instArgs)
+    val hiddenFns = hiddenFunctionsOf(interner, fnList, built.pkg.name)
+    val declaredName = match mapGet(declared, built.pkg.name) { case Some(d) -> d; case None -> built.pkg.name }
+    res.censuses.add(declaredName, census)
+    // The initialiser of each module-level value is also the body of its `__val_init_<name>()` method (`moduleValInitFuncsMsil`).
+    val unitNames: Map[Int, String] = newMap()
+    val withInits = valInitFuncsOf(interner, built.pkg, declaredName, built.names, unitNames)
+    res.units.add(
+      declaredName,
+      TirLower.TirUnitInput(
+        pkg = withInits,
+        names = unitNames,
+        census = census,
+        keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
+        contractsElaborated = true,
+        checkedArith = not (match mapGet(wrapping, built.pkg.name) { case Some(w) -> w; case None -> false }),
+        cases = built.cases,
+        rangeSubjects = match mapGet(rangeSubjects, built.pkg.name) { case Some(r) -> r; case None -> newMap() },
+        hiddenFns = hiddenFns
+      )
+    )
+    i = i + 1
+  }
+  if hasInstances {
+    val last = pkgs[pkgs.count - 1]
+    val isInstance: Map[Int, Bool] = newMap()
+    val ownerInfo: Map[Int, TirMono.InstanceInfo] = newMap()
+    for info in mono.instances {
+      isInstance.add(info.inst.id, true)
+      match info.ownerOf {
+        case Some(_) -> ownerInfo.add(info.inst.id, info)
+        case None -> ()
+      }
+    }
+    // The hoisted package, not the monomorphiser's: an instance homed in a user package is placed from this list, and its awaits and
+    // returns must evaluate on an empty stack as every other function's do.
+    val placed = TirMono.instancesByPackage(mono.copy(pkgs = pkgs))
+    // The instances of a generic a dependency declares (`mapKeys` of `Std.Collections`) cannot live in that package's class, which
+    // is compiled elsewhere: they are the build's own, in the class of its first package, as the AST monomorphiser's copies are.
+    val adoptive = match mapGet(declared, builds[0].pkg.name) { case Some(d) -> d; case None -> builds[0].pkg.name }
+    for home in sortedHomeNames(mapKeys(placed)) {
+      if home != TirMono.instancesPackageName() {
+        val homeName = if depNames.containsKey(home) {
+          adoptive
+        } else {
+          match mapGet(declared, home) {
+            case Some(d) -> d
+            case None -> home
+          }
+        }
+        match mapGet(placed, home) {
+          case Some(pl) -> {
+            val fns: List[TFnDecl] = match mapGet(res.byHome, homeName) { case Some(prev) -> prev; case None -> newList() }
+            val had = fns.count
+            for f in pl.funcs {
+              match mapGet(ownerInfo, f.sym.id) {
+                case Some(oinfo) -> res.ownerInsts.add(
+                  TirOwnerInst(
+                    fn = f,
+                    home = homeName,
+                    owner = match oinfo.ownerOf { case Some(o) -> o; case None -> f.sym },
+                    arity = oinfo.ownerArity
+                  )
+                )
+                case None -> if isInstance.containsKey(f.sym.id) { fns.add(f) }
+              }
+            }
+            if fns.count > 0 and had == 0 {
+              res.byHome.add(homeName, fns)
+            }
+          }
+          case None -> ()
+        }
+      }
+    }
+    // The functions the passes added without an instance row (the structural `==` of a record, `__lyric_eq_P`, D888) are placed in the instances
+    // package; each is emitted from the typed IR in the `__TirInstances` class of the package its key names, as an instance is (D1448).
+    match mapGet(placed, TirMono.instancesPackageName()) {
+      case Some(pl) -> {
+        for f in pl.funcs {
+          if not isInstance.containsKey(f.sym.id) and not ownerInfo.containsKey(f.sym.id) {
+            match defPathKeyOf(interner, f.sym) {
+              case Some(k) -> match TirLower.tirTopLevelFn(k) {
+                case Some(n) -> {
+                  val homeName = match mapGet(declared, n.pkg) { case Some(d) -> d; case None -> n.pkg }
+                  if not depNames.containsKey(n.pkg) {
+                    val fns: List[TFnDecl] = match mapGet(res.byHome, homeName) { case Some(prev) -> prev; case None -> newList() }
+                    fns.add(f)
+                    if fns.count == 1 {
+                      res.byHome.add(homeName, fns)
+                    }
+                  }
+                }
+                case None -> ()
+              }
+              case None -> ()
+            }
+          }
+        }
+      }
+      case None -> ()
+    }
+    return MsilTirBundle(
+      units = res.units,
+      censuses = res.censuses,
+      instUnit = Some(
+        value = TirLower.TirUnitInput(
+          pkg = last.pkg,
+          names = last.names,
+          census = TirLower.newTirCensus(),
+          keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
+          contractsElaborated = true,
+          checkedArith = true,
+          cases = last.cases
+        )
+      ),
+      byHome = res.byHome,
+      ownerInsts = res.ownerInsts
+    )
+  }
+  res
+}
+
+/// The name of the static method that holds the initialiser of the module-level value `name` (docs/70 phase 4c part 19, D1346).
+func valInitName(name: in String): String {
+  "__val_init_" + name
+}
+
+/// A module-level `val` with a declared type whose initialiser is not a literal the code generator folds into one `ldc` (a call, a string or
+/// float literal, an operator, a list or record literal, ...) becomes a call of a static method `__val_init_<name>()`
+/// that holds the initialiser, placed just before the value.  The method is an ordinary function to everything after this point: it
+/// has a predicted row, a header and a body the typed IR lowers (`msilBundleTir` adds its `TFnDecl` from the `TModuleVal`), and the
+/// AST lowering is its fallback, so the `.cctor` only calls it, in the value's own position (source order is unchanged).  An
+/// `@asyncLocal` value, a pattern binding, a value whose checked declaration carries no type (the checker types an unannotated value, so
+/// that is rare) and a value whose method name a function of the file already has keep their initialiser in the `.cctor`.
+func moduleValInitFuncsMsil(file: in SourceFile): SourceFile {
+  val taken: Map[String, Bool] = newMap()
+  for it0 in file.items {
+    match it0.kind {
+      case IFunc(d0) -> taken.add(d0.name, true)
+      case _ -> ()
+    }
+  }
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IConst(_) -> items.add(it)
+      case IVal(decl) -> {
+        val named = match decl.pattern.kind { case PBinding(n, _) -> n; case _ -> "" }
+        // Only a literal of its own is folded into one `ldc`: a value initialised from another module value (`val b: Int = a`, `val w: Long = a`)
+        // is hoisted like any computed one, so the typed IR lowers it and the `.cctor` holds a call (D1484).
+        val foldsToLdc = if hasAnnotationMsil(it.annotations, "asyncLocal") {
+          false
+        } else {
+          isLiteralI4ExprMsilWithEnv(decl.init, newMap())
+        }
+        val callInit = not foldsToLdc
+        if callInit and named.length > 0 and isSome(decl.ty) and not hasAnnotationMsil(it.annotations, "asyncLocal") and not taken.containsKey(valInitName(named)) {
+          val fname = valInitName(named)
+          val noAnns: List[Annotation] = newList()
+          val noDocs: List[DocComment] = newList()
+          items.add(
+            Item(
+              docComments = noDocs,
+              annotations = noAnns,
+              visibility = None,
+              kind = IFunc(
+                decl = FunctionDecl(
+                  docComments = noDocs,
+                  annotations = noAnns,
+                  visibility = None,
+                  isAsync = false,
+                  name = fname,
+                  generics = None,
+                  params = newList(),
+                  ret = decl.ty,
+                  whereClause = None,
+                  contracts = newList(),
+                  body = Some(value = FBExpr(expr = decl.init)),
+                  span = decl.span
+                )
+              ),
+              span = it.span
+            )
+          )
+          val segs: List[String] = newList()
+          segs.add(fname)
+          val callee = Expr(kind = EPath(path = ModulePath(segments = segs, span = decl.init.span)), span = decl.init.span)
+          items.add(
+            Item(
+              docComments = it.docComments,
+              annotations = it.annotations,
+              visibility = it.visibility,
+              kind = IVal(
+                decl = ValDecl(
+                  pattern = decl.pattern,
+                  ty = decl.ty,
+                  init = Expr(kind = ECall(fn = callee, args = newList()), span = decl.init.span),
+                  span = decl.span
+                )
+              ),
+              span = it.span
+            )
+          )
+        } else {
+          items.add(it)
+        }
+      }
+      case _ -> items.add(it)
+    }
+  }
+  SourceFile(
+    moduleDoc = file.moduleDoc,
+    files = file.files,
+    fileAnnotations = file.fileAnnotations,
+    packageDecl = file.packageDecl,
+    imports = file.imports,
+    items = items,
+    span = file.span
+  )
+}
+
+/// `pkg` with, for each module-level value, a function `__val_init_<name>()` returning the value's initialiser.
+func valInitFuncsOf(
+  interner: in DefPathInterner,
+  pkg: in TPackage,
+  home: in String,
+  names: in Map[Int, String],
+  namesOut: in Map[Int, String],
+): TPackage {
+  for k in mapKeys(names) {
+    match mapGet(names, k) {
+      case Some(n) -> namesOut.add(k, n)
+      case None -> ()
+    }
+  }
+  val fns: List[TFnDecl] = newList()
+  for f in pkg.funcs {
+    fns.add(f)
+  }
+  for v in pkg.vals {
+    val key = home + "::" + valInitName(v.name) + "()"
+    val sym = internDefPathKey(interner, key)
+    namesOut.add(sym.id, key)
+    fns.add(moduleValAsFn(v).copy(sym = sym))
+  }
+  pkg.copy(funcs = fns)
+}
+
+/// Whether the package skips the AST monomorphiser (docs/70 phase 4c part 19, D1382): every package, as every function is lowered from
+/// the typed IR (D1510), whose members the typed IR lowers all.
+func skipAstMonoMsil(label: in String): Bool {
+  pipeSkipsAstMono(label, true)
+}
+
+/// The top-level functions of package `pkg` that the function list marks as hidden exports, by `name/arity` (the key the code generator
+/// finds a declaration by); instances are not listed.  Two functions of one name and arity cannot share a package (T0001 reports
+/// the second as a duplicate; overloads differ in arity), so a key names one function.
+func hiddenFunctionsOf(interner: in DefPathInterner, lists: in List[PackageFnList], pkg: in String): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for pl in lists {
+    if pl.pkg == pkg {
+      for e in pl.fns {
+        if not e.isInstance and not e.tirOnly {
+          match e.ownerKind {
+            case FokTopLevel -> match TirLower.tirTopLevelFn(e.key) {
+              case Some(n) -> res.add(n.name + "/" + toString(e.decl.params.count), e.hidden)
+              case None -> ()
+            }
+            case _ -> ()
+          }
+        }
+      }
+    }
+  }
+  res
+}
+
+/// `xs` in ordinal order, so what depends on the order of a map's keys is the same in every build.
+func sortedHomeNames(xs: in List[String]): List[String] {
+  val res: List[String] = newList()
+  for x in xs {
+    res.add(x)
+    var i = res.count - 1
+    while i > 0 and res[i] < res[i - 1] {
+      val t = res[i]
+      res[i] = res[i - 1]
+      res[i - 1] = t
+      i = i - 1
+    }
+  }
+  res
+}
+
+/// The standard library packages' TIR for the bundle's `Tir.Mono` run (docs/70 phase 3c, D1094): the packages the user
+/// packages import and what those import, the ones that declare a generic function with a body, each built the way the target
+/// builds its own packages (`Pipeline.pipeBundledPackageTir`).  A user package calling `mapKeys` then finds its declaration
+/// and gets an instance in its own class, as the AST monomorphiser's copy; the packages are not lowered (`Lyric.Stdlib.dll`
+/// has them).  A package that does not check or build is left out and its generics stay on the AST path.
+func msilStdlibTirBuilds(
+  stdlibPkgs: in List[StdlibPkg],
+  seeds: in List[String],
+  interner: in DefPathInterner,
+  depDefaults: in TirBuild.DepDefaults,
+  iterResolver: in List[ExternIterResolver],
+): List[TirBuild.PackageBuild] {
+  val byName: Map[String, StdlibPkg] = newMap()
+  for sp in stdlibPkgs {
+    byName.add(sp.name, sp)
+  }
+  val closure = stdlibClosureOf(byName, seeds)
+  val all = stdlibImportedPackages(stdlibPkgs)
+  val opts = BundledTirOptions(
+    nativeIntrinsics = false,
+    stringSurface = SMSClosed,
+    bindListLiteralTypes = true,
+    externIterResolver = iterResolver,
+    depDefaults = depDefaults,
+    trace = TirEnv.getVarOrDefault("LYRIC_MSIL_VIA_TIR_VERBOSE", "") == "1",
+    traceLabel = "msil via-TIR"
+  )
+  val built: List[TirBuild.PackageBuild] = newList()
+  for name in closure {
+    val sp = match mapGet(byName, name) { case Some(p) -> p; case None -> continue }
+    if not declaresGenericFunction(sp.file) {
+      continue
+    }
+    val own = stdlibClosureOf(byName, sp.imports)
+    val visible: List[ImportedPackage] = newList()
+    for ip in all {
+      if ip.name == name or containsName(own, ip.name) {
+        visible.add(ip)
+      }
+    }
+    match pipeBundledPackageTir(name, sp.file, visible, interner, opts) {
+      case Some(pb) -> {
+        // Only the generic functions with a body are declarations a caller instantiates.  The package's other functions are
+        // compiled into its own assembly, and as roots of the `Tir.Mono` run they would only make instances nobody here calls; a
+        // generic function with no body is the host's (`@externTarget`), which the lowering calls through its erased member,
+        // as it does when the bundle has no declaration of it.
+        val kept: List[TFnDecl] = newList()
+        for f in pb.pkg.funcs {
+          if f.typeParams.count > 0 and isSome(f.body) {
+            kept.add(f)
+          }
+        }
+        built.add(pb.copy(pkg = pb.pkg.copy(funcs = kept)))
+      }
+      case None -> ()
+    }
+  }
+  built
+}
+
+/// `seeds` and every stdlib package they import, transitively, in discovery order.
+func stdlibClosureOf(byName: in Map[String, StdlibPkg], seeds: in List[String]): List[String] {
+  val seen: Map[String, Bool] = newMap()
+  val order: List[String] = newList()
+  val work: List[String] = newList()
+  for s in seeds {
+    work.add(s)
+  }
+  var i = 0
+  while i < work.count {
+    val n = work[i]
+    i = i + 1
+    if seen.containsKey(n) {
+      continue
+    }
+    match mapGet(byName, n) {
+      case Some(sp) -> {
+        seen.add(n, true)
+        order.add(n)
+        for m in sp.imports {
+          work.add(m)
+        }
+      }
+      case None -> ()
+    }
+  }
+  order
+}
+
+func containsName(xs: in List[String], n: in String): Bool {
+  for x in xs {
+    if x == n {
+      return true
+    }
+  }
+  false
+}
+
+func declaresGenericFunction(f: in SourceFile): Bool {
+  for it in f.items {
+    match it.kind {
+      case IFunc(decl) -> match decl.generics {
+        case Some(_) -> {
+          if isSome(decl.body) {
+            return true
+          }
+        }
+        case None -> ()
+      }
+      case _ -> ()
+    }
+  }
+  false
+}
+
+/// Each function the TIR lowering refused is the error `I0004` naming the function and the construct, and fails the build (D1207, D1510).
+func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, label: in String, census: in TirLower.TirCensus): Unit {
+  val p = Position(offset = 0, line = 0, column = 0)
+  for f in TirLower.strictFailures(census) {
+    val marker = TirLower.opaqueFieldReason()
+    val coded = f.indexOf(marker)
+    if coded >= 0 {
+      cctx.diagnostics.add(
+        errorDiagnostic(
+          "T0167",
+          f.substring(coded + marker.length, f.length - coded - marker.length),
+          Span(startPos = p, endPos = p)
+        )
+      )
+      continue
+    }
+    val unreadable = TirLower.unreadableModuleValueReason()
+    val unreadableAt = f.indexOf(unreadable)
+    if unreadableAt >= 0 {
+      cctx.diagnostics.add(
+        errorDiagnostic(
+          "T0115",
+          f.substring(unreadableAt + unreadable.length, f.length - unreadableAt - unreadable.length),
+          Span(startPos = p, endPos = p)
+        )
+      )
+      continue
+    }
+    cctx.diagnostics.add(
+      errorDiagnostic(
+        "I0004",
+        "the TIR lowering refused " + f + " (the typed IR is the only body lowering; see docs/70 phase 4c)",
+        Span(startPos = p, endPos = p)
+      )
+    )
+  }
+}
+
+/// Prints a package's census to stderr, or, when `LYRIC_MSIL_TIR_CENSUS_FILE` names a path, writes it to
+/// `<path>.<millis>-<nanos>.<tag>` as `<label><TAB><line>` lines instead (D1165): builds run concurrently in a CI job, so each
+/// writes a file of its own, and stderr stays as it was for a test that compares a build's stderr.
+/// `scripts/ci/msil-fallback-census.sh` aggregates the files; the per-function lines are on in this mode.
+func printTirCensusMsil(label: in String, census: in TirLower.TirCensus): Unit {
+  val lines = TirLower.tirCensusLines(census)
+  val base = TirEnv.getVarOrDefault("LYRIC_MSIL_TIR_CENSUS_FILE", "")
+  if base == "" {
+    for line in lines {
+      TirConsole.error(line)
+    }
+  } else if lines.count > 0 {
+    var tag = ""
+    var ti = 0
+    while ti < label.length and ti < 60 {
+      val ch = label[ti]
+      tag = tag +
+        (
+          if (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') {
+            toString(ch)
+          } else {
+            "_"
+          }
+        )
+      ti = ti + 1
+    }
+    var text = ""
+    for line in lines {
+      text = text + label + "\t" + line + "\n"
+    }
+    val file = base + "." + toString(TirTime.nowEpochMillis()) + "-" + toString(TirTime.monotonicNanos()) + "." + tag
+    match writeText(file, text) {
+      case Ok(_) -> ()
+      case Err(_) -> TirConsole.error("warning: the MSIL TIR census could not be written to " + file)
+    }
+  }
+}
+
 func seedResultTypeRefs(cctx: in CodegenCtx): Unit {
   if cctx.lctx.stdCoreResultOk2Row.count == 0 {
     match mapGet(cctx.ffiTypeRefs, "Std.Core/Std.Core.Result_Ok") {
@@ -201,6 +810,33 @@ func abortOnCodegenDiagnosticsMsilInFiles(
   pipeGateTo(sink, pkgName, files, cctx.diagnostics)
 }
 
+/// Copies the hints of a previous pass into the context and says whether this pass may leave a state machine that needs more fields than
+/// predicted for the next one (D1490).
+func applySmHintsMsil(cctx: in CodegenCtx, hints: in Map[String, Int], rerunOk: in Bool): Unit {
+  for k in mapKeys(hints) {
+    match mapGet(hints, k) {
+      case Some(h) -> cctx.smHints.add(k, h)
+      case None -> ()
+    }
+  }
+  if rerunOk {
+    cctx.smRerunOk.add(true)
+  }
+}
+
+/// The sum of the hints: it grows when a pass found a state machine to need more fields than the prediction it ran with.
+func smHintsSumMsil(hints: in Map[String, Int]): Int {
+  var t = 0
+  for k in mapKeys(hints) {
+    t = t + (match mapGet(hints, k) { case Some(h) -> h; case None -> 0 })
+  }
+  t
+}
+
+/// The most passes of one build: the typed IR's state-machine field count does not depend on the prediction, so the second pass already
+/// has every function's exact count; the third is the one that reports a count that still exceeds it.
+func smMaxPassesMsil(): Int = 3
+
 /// Variant of `compileToMsil` that accepts a `[package].version` string.
 /// Empty string means "no version threaded" — falls back to `0.0.0` for
 /// the Assembly row and the embedded `Lyric.Contract` resource, matching
@@ -216,6 +852,40 @@ pub func compileToMsilWithVersion(
   defines: in List[String],
   path: in String,
   contractsEnabled: in Bool = true,
+): Bool {
+  val hints: Map[String, Int] = newMap()
+  var pass = 1
+  while true {
+    val before = smHintsSumMsil(hints)
+    val ok = compileToMsilWithVersionPass(
+      source,
+      outputPath,
+      stdlibSources,
+      packageVersion,
+      defines,
+      path,
+      contractsEnabled,
+      hints,
+      pass < smMaxPassesMsil()
+    )
+    if not ok or smHintsSumMsil(hints) == before or pass >= smMaxPassesMsil() {
+      return ok
+    }
+    pass = pass + 1
+  }
+  false
+}
+
+func compileToMsilWithVersionPass(
+  source: in String,
+  outputPath: in String,
+  stdlibSources: in List[String],
+  packageVersion: in String,
+  defines: in List[String],
+  path: in String,
+  contractsEnabled: in Bool,
+  smHints: in Map[String, Int],
+  rerunOk: in Bool,
 ): Bool {
   // Parse + `@cfg` erasure with an empty active set (plus the
   // `target.dotnet` pseudo-feature, D-N-013) — the same semantics a
@@ -324,6 +994,7 @@ pub func compileToMsilWithVersion(
   val singleFileOptsRecvOut: Map[String, String] = newMap()
   val singleFileCallArities: Map[String, Int] = newMap()
   val singleFileCalleeSites: Map[String, String] = newMap()
+  val singleFileRangeSubjects: Map[String, String] = newMap()
   val singleFileTypeArgCallees: Map[String, Bool] = newMap()
   val singleFileGenericItems: List[Item] = newList()
   val singleFileIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
@@ -347,8 +1018,14 @@ pub func compileToMsilWithVersion(
   // #7496: the A0047 row-type check resolves type names against the same
   // stdlib packages the type checker saw.
   val weaveTypeIndex = pipeTypeOwnerIndex(importedPkgs)
+  val singleFileTirOut: List[TirBuild.PackageBuild] = newList()
+  val singleFileTirInterner: List[DefPathInterner] = newList()
+  singleFileTirInterner.add(newDefPathInterner())
   val singleFileOpts = MiddleEndOptions(
+    skipAstMono = skipAstMonoMsil(path),
     genericInterfaces = true,
+    carriedHiddenEmitted = true,
+    carriedFunctionsOnly = true,
     externIterResolver = msilIterResolver(newMsilHostIterIndex(newList())),
     tcFatal = true,
     tcReport = false,
@@ -363,6 +1040,7 @@ pub func compileToMsilWithVersion(
     foreignRecvClasses = true,
     methodCallAritiesOut = singleFileCallArities,
     calleeSitesOut = singleFileCalleeSites,
+    rangeSubjectsOut = singleFileRangeSubjects,
     typeArgCalleesOut = singleFileTypeArgCallees,
     genericItemsOut = singleFileGenericItems,
     foreignValueRecordsOut = newList(),
@@ -372,7 +1050,10 @@ pub func compileToMsilWithVersion(
     interfaceTargets = dotnetTarget(),
     interfaceOut = singleFileIfaceOut,
     weaveTemplates = singleFileTemplates,
-    weaveTypeIndex = Some(value = weaveTypeIndex)
+    weaveTypeIndex = Some(value = weaveTypeIndex),
+    wantTir = true,
+    tirOut = singleFileTirOut,
+    sharedInterner = singleFileTirInterner
   )
   val file = match pipeCheckAndMono(file0, importedPkgs, noDeriveImports, allMonoFuncs, stdlibIfaces, stdlibRecs, singleFileOpts) {
     case Some(f) -> f
@@ -391,6 +1072,68 @@ pub func compileToMsilWithVersion(
   val emptyNugetPaths: List[String] = newList()
   val verParts = parseSemverMajorMinor(packageVersion)
   val cctx = newCodegenCtx(pkgName, emptyArtifacts, emptyNugetPaths, verParts[0], verParts[1])
+  applySmHintsMsil(cctx, smHints, rerunOk)
+  var singleFileCensus = TirLower.newTirCensus()
+  var singleFileInstUnit: Option[TirLower.TirUnitInput] = None
+  var singleFileInstByHome: Map[String, List[TFnDecl]] = newMap()
+  var singleFileOwnerInsts: List[TirOwnerInst] = newList()
+  if singleFileTirOut.count > 0 and singleFileTirInterner.count > 0 {
+    val one: List[TirBuild.PackageBuild] = newList()
+    one.add(singleFileTirOut[0])
+    val singleSeeds: List[String] = newList()
+    singleSeeds.add("Std.Core")
+    singleSeeds.add("Std.Collections")
+    for im in file.imports {
+      singleSeeds.add(segmentsToString(im.path.segments))
+    }
+    val singleDeps = msilStdlibTirBuilds(
+      stdlibPkgs,
+      singleSeeds,
+      singleFileTirInterner[0],
+      pipeNewDepDefaults(),
+      msilIterResolver(newMsilHostIterIndex(newList()))
+    )
+    val wrap: Map[String, Bool] = newMap()
+    wrap.add(singleFileTirOut[0].pkg.name, hasWrappingArith(file))
+    val rel: Map[String, Bool] = newMap()
+    rel.add(singleFileTirOut[0].pkg.name, releaseElides(file.fileAnnotations))
+    val declaredNames: Map[String, String] = newMap()
+    declaredNames.add(singleFileTirOut[0].pkg.name, pkgName)
+    val singleRange: Map[String, Map[String, String]] = newMap()
+    singleRange.add(singleFileTirOut[0].pkg.name, singleFileRangeSubjects)
+    val tb = msilBundleTir(
+      singleFileTirInterner[0],
+      one,
+      wrap,
+      rel,
+      declaredNames,
+      contractsEnabled,
+      singleDeps,
+      pipeNewDepDefaults(),
+      singleRange
+    )
+    for un in mapKeys(tb.units) {
+      match mapGet(tb.units, un) {
+        case Some(u) -> cctx.tirUnits.add(un, u)
+        case None -> ()
+      }
+    }
+    match mapGet(tb.censuses, pkgName) {
+      case Some(cs) -> {
+        singleFileCensus = cs
+      }
+      case None -> ()
+    }
+    singleFileInstUnit = tb.instUnit
+    singleFileInstByHome = tb.byHome
+    singleFileOwnerInsts = tb.ownerInsts
+    for d in tb.monoDiags {
+      cctx.diagnostics.add(d)
+    }
+    if tb.monoDiags.count > 0 and abortOnCodegenDiagnosticsMsil(cctx) {
+      return false
+    }
+  }
   // #6596: whole-build (here: whole-file) field-write lock-safety audit —
   // must run BEFORE `lowerRecordMsil` for any record in `file` so the
   // computed unsafe-name set is populated when field flags are decided.
@@ -439,12 +1182,36 @@ pub func compileToMsilWithVersion(
   // #5362: synthesize a forwarding thunk for every bare top-level-function
   // value reference before lambda-lifting, so it flows through the same
   // token-counting/lowering machinery as a real lambda literal.
-  val fnRefFile = synthesizeBareFuncRefThunksMsil(weavedFile)
+  val fnRefFile = synthesizeBareFuncRefThunksMsil(moduleValInitFuncsMsil(weavedFile))
 
   // Lambda-lifting: extract ELambda nodes into synthetic __lambda_<i> IFunc items
   // so that addPackageTokens assigns them stable MethodDef tokens before codegen.
   // `@library` extern funcs become P/Invoke methods (D158).
-  val liftedFile = pipeCBindingsToFuncs(liftLambdasMsil(hoistLambdaDefaults(fnRefFile)))
+  // A strict program takes its lambda defaults from the typed IR, which builds the lambda at each call that splices one, so the thunk the
+  // AST lowering needs (`__lyric_lamdef_<n>`, #8302) would only be a function with no typed body (D1489).
+  val strictNoAstMono = skipAstMonoMsil(path)
+  val liftedWithErased = pipeCBindingsToFuncs(
+    liftLambdasMsil(
+      if strictNoAstMono { fnRefFile } else { hoistLambdaDefaults(fnRefFile) },
+      tirOwnedItemMsil(cctx, pkgName),
+      tirOwnedMemberMsil(cctx, pkgName)
+    )
+  )
+  // A strict program builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
+  // The members the file drops are dropped before the lambdas are lifted, so the `__lambda_<n>` numbers the lowering counts are the lift's.
+  val liftedFile = if strictNoAstMono {
+    pipeDropRangeHelpers(
+      pipeCBindingsToFuncs(
+        liftLambdasMsil(
+          pipeDropErasedOwnMembers(fnRefFile),
+          tirOwnedItemMsil(cctx, pkgName),
+          tirOwnedMemberMsil(cctx, pkgName)
+        )
+      )
+    )
+  } else {
+    liftedWithErased
+  }
 
   // Pre-scan the AST to assign deterministic MethodDef / FieldDef tokens for
   // same-package types and functions.  The async pre-scan inside it types the
@@ -469,9 +1236,27 @@ pub func compileToMsilWithVersion(
   // pipeline gate the build, instead of proceeding to lower invalid IR.
   useMethodCallAritiesMsil(cctx, singleFileCallArities)
   useMemberRecvClassesMsil(cctx, singleFileOptsRecvOut)
+  // The instances of generic functions `Tir.Mono` made, lowered from TIR alone (D975), before any caller is lowered.
+  val singleFileInstItems = match singleFileInstUnit {
+    case Some(iu) -> tirInstancesMsil(cctx, iu, singleFileInstByHome, singleFileOwnerInsts)
+    case None -> {
+      val none: List[MPackageItem] = newList()
+      none
+    }
+  }
   val pkg = codegenMPackage(liftedFile, cctx)
+  for ii in singleFileInstItems {
+    pkg.items.add(ii)
+  }
+  if TirLower.censusRequested() and singleFileTirOut.count > 0 {
+    printTirCensusMsil(segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
+  }
+  addTirStrictDiagnosticsMsil(cctx, segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   if abortOnCodegenDiagnosticsMsil(cctx) {
     return false
+  }
+  if smHandOffMsil(cctx, smHints) and rerunOk {
+    return true
   }
 
   // Append any closure-class records synthesized while lowering this
@@ -503,7 +1288,7 @@ pub func compileToMsilWithVersion(
   val contractSource = if singleFileOptsCheckedOut.count > 0 { singleFileOptsCheckedOut[0] } else { file0 }
   embedLyricContract(
     cctx.lctx,
-    withGenericFuncsForContract(contractSource, liftedFile),
+    withGenericFuncsForContract(contractSource, liftedWithErased),
     "Lyric.Contract",
     resourceVersion
   )
@@ -538,6 +1323,8 @@ pub record ProjectPackagePayload {
   /// `Lyric.Pipeline.MiddleEndOptions.ioForbiddenReason` for the package
   /// (`[layers]`, D149); "" when it may do I/O.
   ioForbiddenReason: String = ""
+  /// The proofs a `lyric build --prove` holds for the package (docs/70 §10.3, D1187), recorded in its interface.
+  proofs: Option[PackageProofs] = None
 }
 
 /// Intermediate carrier used by `compileProjectToMsilWithRestoredAndVersion`'s
@@ -559,6 +1346,7 @@ record ParsedUserPkg {
   // way and for the same reason — see the doc comment above.
   files: List[String]
   ioForbiddenReason: String
+  proofs: Option[PackageProofs] = None
 }
 
 /// Compile a list of packages into ONE bundled .NET PE DLL using the
@@ -778,6 +1566,54 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   outDiagnostics: in List[Diagnostic],
   sink: in DiagSink = printDiagnostics(),
 ): Bool {
+  val hints: Map[String, Int] = newMap()
+  var pass = 1
+  while true {
+    val before = smHintsSumMsil(hints)
+    val ok = compileProjectToMsilPass(
+      packages,
+      assemblyName,
+      outputPath,
+      stdlibSources,
+      activeFeatures,
+      declaredFeatures,
+      restoredArtifacts,
+      nugetAssemblyPaths,
+      packageVersion,
+      depTemplatePkgs,
+      defines,
+      contractsEnabled,
+      outDiagnostics,
+      sink,
+      hints,
+      pass < smMaxPassesMsil()
+    )
+    if not ok or smHintsSumMsil(hints) == before or pass >= smMaxPassesMsil() {
+      return ok
+    }
+    pass = pass + 1
+  }
+  false
+}
+
+func compileProjectToMsilPass(
+  packages: in List[ProjectPackagePayload],
+  assemblyName: in String,
+  outputPath: in String,
+  stdlibSources: in List[String],
+  activeFeatures: in List[String],
+  declaredFeatures: in List[String],
+  restoredArtifacts: in List[SynthesisedArtifact],
+  nugetAssemblyPaths: in List[String],
+  packageVersion: in String,
+  depTemplatePkgs: in List[ProjectPackagePayload],
+  defines: in List[String],
+  contractsEnabled: in Bool,
+  outDiagnostics: in List[Diagnostic],
+  sink: in DiagSink,
+  smHints: in Map[String, Int],
+  rerunOk: in Bool,
+): Bool {
   if packages.count == 0 {
     return false
   }
@@ -953,6 +1789,10 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // takes generic bodies from it (see `MiddleEndOptions.checkedSourceOut`).
   val perPkgChecked: List[SourceFile] = newList()
   val perPkgIface: List[List[IfaceBuild.IfaceOutcome]] = newList()
+  val perPkgTir: List[List[TirBuild.PackageBuild]] = newList()
+  val perPkgRange: List[Map[String, String]] = newList()
+  val projTirInterner: List[DefPathInterner] = newList()
+  projTirInterner.add(newDefPathInterner())
   val perPkgNames: List[String] = newList()
   val projDepDefaults = pipeNewDepDefaults()
   registerRestoredInterfaces(projDepDefaults, restoredArtifacts)
@@ -1024,9 +1864,17 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     dti = dti + 1
   }
 
+  // The packages are checked each after the packages it imports, so a call that leaves out an argument a dependency declares reads the
+  // default that package's interface carries (D482, #10025); the results below are indexed by the manifest's order again afterwards,
+  // since entry-point selection is positional (#2885).
+  val parsedFiles: List[SourceFile] = newList()
+  for pf in parsedPkgs {
+    parsedFiles.add(pf.file)
+  }
+  val checkOrder = match pipeDependencyOrder(sink, parsedFiles) { case Some(o) -> o; case None -> return false }
   var ti = 0
   while ti < parsedPkgs.count {
-    val pp: ParsedUserPkg = parsedPkgs[ti]
+    val pp: ParsedUserPkg = parsedPkgs[checkOrder[ti]]
 
     // Middle end through mono (`Lyric.Pipeline` owns the order); the
     // weave runs in Phase 3 below, after aspect templates are collected
@@ -1042,11 +1890,16 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val projOptsRecvOut: Map[String, String] = newMap()
     val projCallArities: Map[String, Int] = newMap()
     val projCalleeSites: Map[String, String] = newMap()
+    val projRangeSubjects: Map[String, String] = newMap()
     val projTypeArgCallees: Map[String, Bool] = newMap()
     val projGenericItems: List[Item] = newList()
     val projIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
+    val projTirOut: List[TirBuild.PackageBuild] = newList()
     val projOpts = MiddleEndOptions(
+      skipAstMono = skipAstMonoMsil(pp.label),
       genericInterfaces = true,
+      carriedHiddenEmitted = true,
+      carriedFunctionsOnly = true,
       externIterResolver = msilIterResolver(hostIterIx),
       tcFatal = true,
       tcReport = false,
@@ -1061,11 +1914,13 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       foreignRecvClasses = true,
       methodCallAritiesOut = projCallArities,
       calleeSitesOut = projCalleeSites,
+      rangeSubjectsOut = projRangeSubjects,
       typeArgCalleesOut = projTypeArgCallees,
       genericItemsOut = projGenericItems,
       foreignValueRecordsOut = newList(),
       arraysAsLists = true,
       ioForbiddenReason = pp.ioForbiddenReason,
+      proofs = pp.proofs,
       sink = sink,
       stringSurface = SMSClosed,
       buildInterface = true,
@@ -1073,7 +1928,10 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       interfaceOut = projIfaceOut,
       weaveTemplates = allTemplates,
       weaveTypeIndex = Some(value = weaveTypeIndex),
-      depDefaults = projDepDefaults
+      depDefaults = projDepDefaults,
+      wantTir = true,
+      tirOut = projTirOut,
+      sharedInterner = projTirInterner
     )
     val monoFile = match pipeCheckAndMono(pp.file, importedPkgs, importedItems, allImportedGenFuncs, allImportedIfaceDecls, allImportedRecordDecls, projOpts) {
       case Some(f) -> f
@@ -1085,12 +1943,36 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     perPkgCalleeSites.add(projCalleeSites)
     perPkgRecvClasses.add(projOptsRecvOut)
     perPkgTypeArgCallees.add(projTypeArgCallees)
-    perPkgChecked.add(if projOptsCheckedOut.count > 0 { projOptsCheckedOut[0] } else { pp.file })
+    // The package's generics as another package specialises them carry its elaborated checks (D928, #9466): a
+    // later package of this bundle, and a restored consumer through the contract below.
+    val checkedForGenerics = if projOptsCheckedOut.count > 0 { projOptsCheckedOut[0] } else { pp.file }
+    val elaboratedDecls: List[FunctionDecl] = newList()
+    pipeAddElaboratedGenericFuncs(
+      checkedForGenerics,
+      projGenericItems,
+      pp.name,
+      pipeOriginImportsOf(pp.file.imports),
+      elaboratedDecls
+    )
+    pipeReplacePackageGenerics(allImportedGenFuncs, pp.name, elaboratedDecls)
+    perPkgChecked.add(pipeWithElaboratedGenerics(checkedForGenerics, projGenericItems))
     perPkgIface.add(projIfaceOut)
+    perPkgTir.add(projTirOut)
+    perPkgRange.add(projRangeSubjects)
     perPkgNames.add(pp.name)
 
     ti = ti + 1
   }
+  restoreManifestOrder(perPkgFiles, checkOrder)
+  restoreManifestOrder(perPkgCallArities, checkOrder)
+  restoreManifestOrder(perPkgCalleeSites, checkOrder)
+  restoreManifestOrder(perPkgRecvClasses, checkOrder)
+  restoreManifestOrder(perPkgTypeArgCallees, checkOrder)
+  restoreManifestOrder(perPkgChecked, checkOrder)
+  restoreManifestOrder(perPkgIface, checkOrder)
+  restoreManifestOrder(perPkgTir, checkOrder)
+  restoreManifestOrder(perPkgRange, checkOrder)
+  restoreManifestOrder(perPkgNames, checkOrder)
 
   // Phase 3: weave + lambda-lift + token pre-scan for every package against
   // ONE shared cctx — the persistent `nextMethodDefRow` / `nextFieldDefRow`
@@ -1100,6 +1982,10 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // falls back to 0.0.0.0.
   val pvParts = parseSemverMajorMinor(packageVersion)
   val cctx = newCodegenCtx(assemblyName, restoredArtifacts, nugetAssemblyPaths, pvParts[0], pvParts[1])
+  applySmHintsMsil(cctx, smHints, rerunOk)
+  for ra in restoredArtifacts {
+    cctx.restoredHiddenFuncs.add(ra.packageName, pipeHiddenFunctions(projDepDefaults, ra.packageName))
+  }
   // Every package's resolved callees under `<package>|<key>`, for a body
   // specialised from another package's generic (D336).
   var osi = 0
@@ -1236,6 +2122,79 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     pri = pri + 1
   }
 
+  // The bundle's TIR: one `?` pass and one `Tir.Mono` run over every package that built (D975), then the instances of
+  // generic functions, lowered once every package's rows are reserved and before any caller is lowered.  It is built before any
+  // package is lifted or tokenised, because which functions the typed IR holds decides which lambdas are lifted (D1515).
+  val projTirBuilds: List[TirBuild.PackageBuild] = newList()
+  val projTirWrapping: Map[String, Bool] = newMap()
+  val projTirReleaseElided: Map[String, Bool] = newMap()
+  val projTirDeclared: Map[String, String] = newMap()
+  val projTirRange: Map[String, Map[String, String]] = newMap()
+  var tbi = 0
+  while tbi < perPkgFiles.count {
+    if perPkgTir[tbi].count > 0 and projTirInterner.count > 0 {
+      projTirBuilds.add(perPkgTir[tbi][0])
+      projTirDeclared.add(perPkgTir[tbi][0].pkg.name, segmentsToString(perPkgFiles[tbi].packageDecl.path.segments))
+      projTirWrapping.add(perPkgTir[tbi][0].pkg.name, hasWrappingArith(perPkgFiles[tbi]))
+      projTirRange.add(perPkgTir[tbi][0].pkg.name, perPkgRange[tbi])
+      projTirReleaseElided.add(perPkgTir[tbi][0].pkg.name, releaseElides(perPkgFiles[tbi].fileAnnotations))
+    }
+    tbi = tbi + 1
+  }
+  val noDeps: List[TirBuild.PackageBuild] = newList()
+  val projTirDeps: List[TirBuild.PackageBuild] = if projTirInterner.count > 0 and projTirBuilds.count > 0 {
+    val seeds: List[String] = newList()
+    seeds.add("Std.Core")
+    seeds.add("Std.Collections")
+    for pp in parsedPkgs {
+      for im in pp.file.imports {
+        seeds.add(segmentsToString(im.path.segments))
+      }
+    }
+    msilStdlibTirBuilds(stdlibPkgs, seeds, projTirInterner[0], projDepDefaults, msilIterResolver(hostIterIx))
+  } else {
+    noDeps
+  }
+  val projTirBundle = if projTirInterner.count > 0 {
+    msilBundleTir(
+      projTirInterner[0],
+      projTirBuilds,
+      projTirWrapping,
+      projTirReleaseElided,
+      projTirDeclared,
+      contractsEnabled,
+      projTirDeps,
+      projDepDefaults,
+      projTirRange
+    )
+  } else {
+    msilBundleTir(
+      newDefPathInterner(),
+      projTirBuilds,
+      projTirWrapping,
+      projTirReleaseElided,
+      projTirDeclared,
+      contractsEnabled,
+      noDeps,
+      projDepDefaults,
+      projTirRange
+    )
+  }
+  if projTirBundle.monoDiags.count > 0 {
+    val monoFiles: List[String] = newList()
+    val _ = pipeGateTo(sink, "", monoFiles, projTirBundle.monoDiags)
+    for d in projTirBundle.monoDiags {
+      outDiagnostics.add(d)
+    }
+    return false
+  }
+  for un in mapKeys(projTirBundle.units) {
+    match mapGet(projTirBundle.units, un) {
+      case Some(u) -> cctx.tirUnits.add(un, u)
+      case None -> ()
+    }
+  }
+
   val liftedFiles: List[SourceFile] = newList()
   var li = 0
   while li < perPkgFiles.count {
@@ -1271,8 +2230,29 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       case None -> return false
     }
     // #5362: see the matching single-file comment above.
-    val fnRefPkgFile = synthesizeBareFuncRefThunksMsil(weaved)
-    val lifted = pipeCBindingsToFuncs(liftLambdasMsil(hoistLambdaDefaults(fnRefPkgFile)))
+    val fnRefPkgFile = synthesizeBareFuncRefThunksMsil(moduleValInitFuncsMsil(weaved))
+    val strictPkgNoAstMono = skipAstMonoMsil(parsedPkgs[li].label)
+    val liftedWithErased = pipeCBindingsToFuncs(
+      liftLambdasMsil(
+        if strictPkgNoAstMono { fnRefPkgFile } else { hoistLambdaDefaults(fnRefPkgFile) },
+        tirOwnedItemMsil(cctx, segmentsToString(weaved.packageDecl.path.segments)),
+        tirOwnedMemberMsil(cctx, segmentsToString(weaved.packageDecl.path.segments))
+      )
+    )
+    // A strict package builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
+    val lifted = if strictPkgNoAstMono {
+      pipeDropRangeHelpers(
+        pipeCBindingsToFuncs(
+          liftLambdasMsil(
+            pipeDropErasedOwnMembers(fnRefPkgFile),
+            tirOwnedItemMsil(cctx, segmentsToString(weaved.packageDecl.path.segments)),
+            tirOwnedMemberMsil(cctx, segmentsToString(weaved.packageDecl.path.segments))
+          )
+        )
+      )
+    } else {
+      liftedWithErased
+    }
     // #6547: key every token this pre-scan registers by the package's OWN
     // `package X` declaration, not `perPkgNames[li]` (the caller-supplied
     // `ProjectPackagePayload.name`/label).  `codegenMPackage` independently
@@ -1305,7 +2285,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val bundleVer = if packageVersion.length == 0 { "0.0.0" } else { packageVersion }
     embedLyricContract(
       cctx.lctx,
-      withGenericFuncsForContract(perPkgChecked[li], lifted),
+      withGenericFuncsForContract(perPkgChecked[li], liftedWithErased),
       "Lyric.Contract." + perPkgNames[li],
       bundleVer
     )
@@ -1342,12 +2322,28 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // falling back to the bare package name even when the real path was
   // already known.
   val mpkgs: List[MPackage] = newList()
+  val projInstItems = match projTirBundle.instUnit {
+    case Some(iu) -> tirInstancesMsil(cctx, iu, projTirBundle.byHome, projTirBundle.ownerInsts)
+    case None -> {
+      val none: List[MPackageItem] = newList()
+      none
+    }
+  }
   var ci = 0
   while ci < liftedFiles.count {
     useMethodCallAritiesMsil(cctx, perPkgCallArities[ci])
     useCalleeSitesMsil(cctx, perPkgCalleeSites[ci])
     useMemberRecvClassesMsil(cctx, perPkgRecvClasses[ci])
+    val tirPkgName = segmentsToString(liftedFiles[ci].packageDecl.path.segments)
+    val tirCensus = match mapGet(projTirBundle.censuses, tirPkgName) {
+      case Some(cs) -> cs
+      case None -> TirLower.newTirCensus()
+    }
     val mpkg = codegenMPackage(liftedFiles[ci], cctx)
+    if TirLower.censusRequested() and perPkgTir[ci].count > 0 {
+      printTirCensusMsil(tirPkgName, tirCensus)
+    }
+    addTirStrictDiagnosticsMsil(cctx, tirPkgName, tirCensus)
     mpkgs.add(mpkg)
     if abortOnCodegenDiagnosticsMsilInFiles(cctx, parsedPkgs[ci].label, parsedPkgs[ci].files, sink) {
       var cdi = 0
@@ -1358,6 +2354,9 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       return false
     }
     ci = ci + 1
+  }
+  if smHandOffMsil(cctx, smHints) and rerunOk {
+    return true
   }
 
   // Append every closure-class record synthesized while lowering ANY
@@ -1374,6 +2373,9 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // at the very end, means no package's predicted tokens ever need to
   // account for a closure row landing before them.
   if mpkgs.count > 0 {
+    for ii in projInstItems {
+      mpkgs[mpkgs.count - 1].items.add(ii)
+    }
     val closureItems = drainLambdaClosureRecordsMsil(cctx)
     var clzi = 0
     while clzi < closureItems.count {
@@ -1751,7 +2753,9 @@ func checkOptions(
     genericItemsOut = newList(),
     foreignValueRecordsOut = newList(),
     ioForbiddenReason = ioForbiddenReason,
-    arraysAsLists = true
+    arraysAsLists = true,
+    carriedHiddenEmitted = true,
+    carriedFunctionsOnly = true
   )
 }
 
@@ -1876,7 +2880,8 @@ func projectFrontEnd(
         file = erased,
         label = pkgLabel,
         files = pkg.paths,
-        ioForbiddenReason = pkg.ioForbiddenReason
+        ioForbiddenReason = pkg.ioForbiddenReason,
+        proofs = pkg.proofs
       )
     )
     pi = pi + 1
@@ -1892,6 +2897,10 @@ func projectFrontEnd(
   while cpi < parsedPkgs.count {
     parsedPkgs[cpi] = parsedPkgs[cpi].copy(file = canonicalFiles[cpi])
     cpi = cpi + 1
+  }
+  // B0020 (D1460, D1479): packages of the project that import each other are an error, before any package is checked, on a build and on a type check alike.
+  if not pipeCheckPackageCycles(frontEndSink(collect, located), canonicalFiles) {
+    return None
   }
 
   // docs/58 (D121): collect wire/config templates across every in-bundle
@@ -1955,7 +2964,8 @@ func projectFrontEnd(
       file = rewritten,
       label = wep.label,
       files = wep.files,
-      ioForbiddenReason = wep.ioForbiddenReason
+      ioForbiddenReason = wep.ioForbiddenReason,
+      proofs = wep.proofs
     )
     wei = wei + 1
   }
@@ -2452,6 +3462,7 @@ pub func collectStdlibPackages(stdlibSources: in List[String]): List[StdlibPkg] 
       StdlibPkg(
         name = pkgName,
         items = items,
+        file = stdPrInv,
         imports = collectImportNames(stdPrInv.imports),
         wholeImports = collectWholeImportNames(stdPrInv.imports),
         importDecls = stdPrInv.imports,
@@ -2530,6 +3541,29 @@ pub func collectStdlibInferenceOnlyGenericFuncs(pkgs: in List[StdlibPkg]): List[
     pi = pi + 1
   }
   genFuncs
+}
+
+/// `items`, built in the order `checkOrder` visited the packages (`checkOrder[k]` is the manifest index of the k-th package visited), put back
+/// in the manifest's order in place.
+func restoreManifestOrder[T](items: in List[T], checkOrder: in List[Int]): Unit {
+  val visited: List[T] = newList()
+  for it in items {
+    visited.add(it)
+  }
+  items.clear()
+  var i = 0
+  while i < checkOrder.count {
+    var k = 0
+    var found = 0
+    while k < checkOrder.count {
+      if checkOrder[k] == i {
+        found = k
+      }
+      k = k + 1
+    }
+    items.add(visited[found])
+    i = i + 1
+  }
 }
 
 // Collect every generic `pub func` with a block body from all parsed in-bundle

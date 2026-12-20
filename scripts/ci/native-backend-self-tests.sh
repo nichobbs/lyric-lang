@@ -86,7 +86,8 @@ for t in \
   lyric-compiler/lyric/llvm_config_self_test.l \
   lyric-compiler/lyric/llvm_self_test_self_iface.l \
   lyric-compiler/lyric/llvm_self_test_impl_direct.l \
-  lyric-compiler/lyric/default_method_cross_package_native_self_test.l ; do
+  lyric-compiler/lyric/default_method_cross_package_native_self_test.l \
+  lyric-compiler/lyric/default_arg_cross_package_native_self_test.l ; do
   echo "=== $t ==="
   LYRIC_LOAD_COMPILER=1 "$lyric_bin" test "$t"
 done
@@ -132,6 +133,7 @@ for t in \
   lyric-compiler/lyric/propagate_never_value_self_test.l \
   lyric-compiler/lyric/fixed_array_self_test.l \
   lyric-compiler/lyric/buffer_self_test.l \
+  lyric-compiler/lyric/buffer_elems_self_test.l \
   lyric-compiler/lyric/buffer_spawn_self_test.l \
   lyric-compiler/lyric/value_generic_record_self_test.l \
   lyric-compiler/lyric/value_generic_protected_self_test.l \
@@ -173,8 +175,16 @@ done
 LYRIC_BIN="$lyric_bin" bash scripts/ci/extern-callback-e2e.sh native
 # #7858: the text `println(<Byte>)` writes on native.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/byte-println-e2e.sh native
+LYRIC_BIN="$lyric_bin" bash scripts/ci/collection-surface-e2e.sh native
+LYRIC_BIN="$lyric_bin" bash scripts/ci/diag-origin-collision-e2e.sh native
+LYRIC_BIN="$lyric_bin" bash scripts/ci/stdlib-parse-error-e2e.sh native
+LYRIC_BIN="$lyric_bin" bash scripts/ci/program-args-e2e.sh native
+LYRIC_BIN="$lyric_bin" bash scripts/ci/facade-pattern-e2e.sh native
+LYRIC_BIN="$lyric_bin" bash scripts/ci/git-dep-e2e.sh native
 # D163: a debug build panics on integer overflow, a release build wraps.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/overflow-profile-e2e.sh native
+# The release contract policy on native (#9763, D1191): Tir.Contracts drops `ensures:` and non-public `requires:`.
+LYRIC_BIN="$lyric_bin" bash scripts/ci/release-contracts-e2e.sh native
 # D167: an array index outside `0 ..< N` panics with the index and length.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/fixed-array-e2e.sh native
 # docs/67 G1: Vec3 arithmetic and an inline array of Vec3 allocate nothing.
@@ -206,6 +216,7 @@ for t in \
   lyric-stdlib/tests/http_server_host_tests.l \
   lyric-stdlib/tests/http_server_stop_tests.l \
   lyric-stdlib/tests/tcp_host_tests.l \
+  lyric-stdlib/tests/tcp_host_tls_tests.l \
   lyric-stdlib/tests/http_timeout_tests.l \
   lyric-stdlib/tests/secure_random_native_tests.l \
   lyric-stdlib/tests/random_native_tests.l \
@@ -227,6 +238,14 @@ done
 LYRIC="$lyric_bin" bash scripts/ci/native-h2-client-interop.sh
 # docs/72 slice 7 (D803): the pure-Lyric gRPC client on native.
 "$lyric_bin" test --manifest lyric-grpc/lyric.toml --target native
+# #9361: the lyric-web suites that can run on native (the others need an aspect template from a
+# restored build, #3498, or a catchable panic, D-N-003). A native config block reads its environment at
+# program start, so the env override that webtls_config_tests.l sets with `Env.setVar` on the other
+# targets is exported here instead.
+LYRIC_CONFIG_WEB_WEBTLSCONFIGTESTS_ENVWEBTLS_CERTPATH=/from-env/server.pem \
+  "$lyric_bin" test --manifest lyric-web/lyric.toml --target native --no-default-features --features native \
+  --suite Web.CorsGuardTests --suite Web.RateLimitTests --suite Web.DispatchTests --suite Web.ServeTlsTests \
+  --suite Web.WebTlsConfigTests --suite Web.WebSocketTests --suite Web.ConcurrentDispatchTests
 # docs/73 S5 (D790): the shared HTTP server driver on native serves h2 over TLS (curl --http2, h2load, the scheduler checks).
 LYRIC="$lyric_bin" bash scripts/ci/h2-smoke.sh native
 # D207, D231, D272: the plugin runs with a native host or plugin (native and
@@ -257,6 +276,12 @@ LYRIC_BIN="$lyric_bin" bash scripts/ci/gpu-examples-e2e.sh
 command -v cmake >/dev/null || bash scripts/ci/install-tool.sh apt cmake
 bash scripts/ci/install-tool.sh apt libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxfixes-dev \
   libxrender-dev libxtst-dev xvfb x11-apps imagemagick xdotool
+# #10013, D1400: `lyric test` builds a project's packages in dependency order, on native too.
+LYRIC_BIN="$lyric_bin" bash scripts/ci/test-package-order-e2e.sh native
+LYRIC_BIN="$lyric_bin" bash scripts/ci/package-cycle-e2e.sh native
+LYRIC_BIN="$lyric_bin" bash scripts/ci/reexported-iface-impl-e2e.sh native
+# #10222: a call to a method of an impl whose interface is written qualified.
+LYRIC_BIN="$lyric_bin" bash scripts/ci/native-qualified-impl-e2e.sh
 sdl3_prefix="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sdl3"
 bash scripts/ci/build-sdl3.sh --x11 "$sdl3_prefix"
 LYRIC_BIN="$lyric_bin" SDL3_PREFIX="$sdl3_prefix" bash scripts/ci/window-examples-e2e.sh

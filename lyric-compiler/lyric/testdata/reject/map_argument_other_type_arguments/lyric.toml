@@ -1,0 +1,7 @@
+[package]
+name = "reject-map-argument"
+version = "0.1.0"
+[project]
+name = "RejectMapArgument"
+[project.packages]
+"App" = "app"

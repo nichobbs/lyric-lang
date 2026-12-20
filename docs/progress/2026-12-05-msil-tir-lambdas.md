@@ -1,0 +1,3 @@
+# MSIL lowers lambda expressions and closures from TIR (D1104)
+
+Docs/70 phase 4c, part 6, slice 1. `lyric build --target dotnet --via-tir` lowers a function that writes a lambda: a closure class per lambda with typed capture fields and an `Invoke` method of the erased delegate's signature (docs/52), the delegate built over the closure instance, a captured `var` in a heap cell made at each execution of its declaration, nested lambdas, and `Unit` lambdas as `Action`. A function value made by TIR-lowered code is called by AST-lowered code and the reverse (`scripts/ci/msil-via-tir/lambdas.l` and `lambda_cross.l`, run both ways in `msil-via-tir-e2e.sh`). The AST path's lifted `__lambda_N` helpers are no longer counted as fallbacks. See D1104 and docs/70 section 13, phase 4c.

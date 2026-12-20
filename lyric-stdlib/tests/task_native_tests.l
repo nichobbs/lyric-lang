@@ -299,3 +299,43 @@ test "runActionWithin gives up at its budget when the action overruns" {
   assertTrue(elapsedMs >= 80i64, "it waited for the budget (elapsed=" + toString(elapsedMs) + "ms)")
   assertTrue(elapsedMs < 1400i64, "it did not wait for the action (elapsed=" + toString(elapsedMs) + "ms)")
 }
+
+// The native deadline is one `CLOCK_MONOTONIC` instant checked on the measuring
+// clock, so a source never reads as cancelled before it (#9419, D952); the same
+// sweep as `task_tests.l`.
+test "no deadline source reads as cancelled before its deadline" {
+  val total = 2000
+  val sources: List[CancellationTokenSource] = newList()
+  val starts: List[Long] = newList()
+  val deadlinesMs: List[Int] = newList()
+  val seen: List[Bool] = newList()
+  var i = 0
+  while i < total {
+    val ms = 5 + (i % 25)
+    starts.add(monotonicNanos())
+    deadlinesMs.add(ms)
+    sources.add(makeCancelSourceTimeout(ms))
+    seen.add(false)
+    i = i + 1
+  }
+  var pending = total
+  var early = 0
+  val giveUp = monotonicNanos() + 30000000000i64
+  while pending > 0 and monotonicNanos() < giveUp {
+    var j = 0
+    while j < total {
+      if not seen[j] and isCancelled(sourceToken(sources[j])) {
+        val observed = monotonicNanos()
+        seen[j] = true
+        pending = pending - 1
+        if observed < starts[j] + deadlinesMs[j].toLong() * 1000000i64 {
+          early = early + 1
+        }
+      }
+      j = j + 1
+    }
+    sleepMillis(1)
+  }
+  assertEqualInt(pending, 0, "every deadline source was cancelled")
+  assertEqualInt(early, 0, "no source read as cancelled before its deadline")
+}

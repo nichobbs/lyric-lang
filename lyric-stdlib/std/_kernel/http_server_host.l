@@ -15,7 +15,7 @@
 //! | `startTask`, `tryStartTask` | `Task.Run` | virtual thread | detached `pthread` (`lyric_thread_spawn_detached`) |
 //! | `Mutex` | `Monitor` (reentrant) | `ReentrantLock` | `lyric_mutex_*` (reentrant) |
 //! | `Semaphore` | `SemaphoreSlim` | `java.util.concurrent.Semaphore` | `lyric_sem_*` |
-//! | `runGuarded` | `try`/`catch Bug` | `try`/`catch Bug` | a direct call (no unwinding, D-N-003) |
+//! | `runGuarded` | `try`/`catch Bug` | `try`/`catch Bug` | a `setjmp` recovery point in lyric-rt (`lyric_guarded_call`, D1509) |
 //! | `WorkerSet` | tracked tasks, joined by a completion semaphore | same | `pthread_create` + `pthread_join` |
 //! | `acceptOutcome` | `AcceptFailed`/`BindFailed` end the loop | same | the `AcceptFailureKind` of the failure |
 //! | `defaultMaxConnections` | 1000 (one pool thread per connection) | 10000 (virtual threads) | 1000 (one pthread per connection) |
@@ -26,15 +26,26 @@
 //! - `Mutex` is reentrant: the holder may `lock` again and must `unlock` as
 //!   many times.
 //! - `Semaphore` is counting and fair to no particular waiter; `semPost` before
-//!   `semWait` is not lost.
+//!   `semWait` is not lost. `semWaitFor(s, ms)` is `semWait` bounded by a
+//!   timeout: `true` with a credit taken, `false` when `ms` passed with none
+//!   (zero tries once, like `semTryWait`; a negative timeout is a contract violation); it returns at the post, not at the timeout.
 //! - `workerJoinAll` returns only after every task added to the set before the
 //!   call, and every task those tasks added to the same set, has finished its
 //!   work. After it returns the set is empty and may be reused.
 //! - A task started with `workerAdd` that panics still counts as finished, so
 //!   `workerJoinAll` never waits for it forever (dotnet and JVM; on native a
 //!   panic ends the process).
-//! - `runGuarded` reports a panic raised by `work` to `onFailure` (dotnet and
-//!   JVM). On native the panic ends the process, `onFailure` is never called.
+//! - `runGuarded` reports a panic raised by `work` to `onFailure` on every
+//!   target, the message first. On dotnet and the JVM that is an exception
+//!   caught, so `defer` blocks run; on native (D1509) it is a `longjmp` to a
+//!   recovery point, so the abandoned frames run nothing: reference counts they
+//!   owned leak, a `defer` there does not execute, and half-made updates stay
+//!   half-made, but every Lyric lock the thread took inside `work` is
+//!   released. Native recovers only a panic raised by compiled code on the
+//!   guarded thread: one in a task the scheduler resumes, in a callback C
+//!   invokes (a sort comparator, an OpenSSL callback) or in the runtime itself
+//!   while it holds a lock, and one after 32 locks were taken inside `work`,
+//!   ends the process as before.
 //! - `tryStartTask` is `startTask` that reports a thread that could not be
 //!   created as `false` instead of a panic. A server's accept loop uses it so
 //!   running out of threads refuses one connection and keeps serving; on dotnet
@@ -87,22 +98,42 @@ func semaphoreWaitMs(s: in Semaphore, millisecondsTimeout: in Int): Bool = ()
 @externTarget("System.Threading.SemaphoreSlim.Release")
 func semaphoreRelease(s: in Semaphore): Int = ()
 
-/// Raise the thread pool's minimum so a server that parks pool threads per
-/// connection is not throttled by the pool's slow thread injection (about one
+/// The largest worker minimum asked for so far, so the pool minimum only
+/// ever rises: a server that sized it for thousands of connections must not
+/// have it lowered by a later caller that needs only the floor.
+ref record ThreadCapacity {
+  var workers: Int
+}
+
+val threadCapacity: ThreadCapacity = ThreadCapacity(workers = 0)
+
+val threadCapacityGuard: Mutex = newMutex()
+
+/// Raise the thread pool's minimum so a task that parks a pool thread for its
+/// whole life is not throttled by the pool's slow thread injection (about one
 /// new thread every 500 ms past the minimum, which left every connection past
-/// the first few hundred unserved under a large idle population, D780). A
-/// connection holds one pool thread, an h2 connection two, so the minimum is
-/// twice `connections` plus headroom for the accept loop and the caller's own
+/// the first few hundred unserved under a large idle population, D780, and a
+/// client's reader task waiting half a second to start on a four-core
+/// machine once a server, a connection reader and a janitor held the pool's
+/// four threads, #9514). A server connection holds one pool thread, an h2
+/// connection two, a client connection's reader one, so the minimum is twice
+/// `connections` plus headroom for the accept loop and the caller's own
 /// tasks, never below 200. Raising the minimum allocates nothing: threads are
-/// still created on demand, only without the throttle. Call once before the
-/// first `startTask`. A no-op on the JVM and native.
+/// still created on demand, only without the throttle. Safe to call from any
+/// thread and as often as wanted; the minimum only rises, a smaller request
+/// after a larger one changes nothing. Call before the first `startTask` that
+/// parks. A no-op on the JVM and native.
 pub func ensureThreadCapacity(connections: in Int): Unit
   requires: connections >= 1
 {
   val wanted = connections * 2 + 64
   val workers = if wanted < 200 { 200 } else { wanted }
-  val _ = setMinThreads(workers, 200);
-  ()
+  lock(threadCapacityGuard)
+  if workers > threadCapacity.workers {
+    val _ = setMinThreads(workers, 200)
+    threadCapacity.workers = workers
+  }
+  unlock(threadCapacityGuard)
 }
 
 /// The cap on concurrently served connections when `LYRIC_HTTP_MAX_CONNECTIONS`
@@ -146,6 +177,23 @@ pub func acceptOutcome(e: in TcpError): AcceptOutcome {
   }
 }
 
+val lifetimeGate: Mutex = newMutex()
+
+/// A process-wide lock that is never created or freed by anyone, for the one
+/// decision a shared object cannot make about itself: whether it is still
+/// there. `Std.HttpServer` holds it while it checks a listener's `released`
+/// flag and registers a caller, and while it frees the listener's lock, so a
+/// call that begins after a stop returned never locks a freed lock (#9349).
+/// Not reentrant; hold it only for a short critical section that does not
+/// block.
+pub func lifetimeGateLock(): Unit {
+  lock(lifetimeGate)
+}
+
+pub func lifetimeGateUnlock(): Unit {
+  unlock(lifetimeGate)
+}
+
 /// A reentrant mutual-exclusion lock, held per thread.
 pub ref record Mutex {
   tag: Int
@@ -183,6 +231,16 @@ pub func semTryWait(s: in Semaphore): Bool {
   semaphoreWaitMs(s, 0)
 }
 
+/// Wait at most `timeoutMs` milliseconds for a credit: take one and return
+/// `true`, or return `false` once the time has passed with none posted. A
+/// `timeoutMs` of zero tries once, like `semTryWait`; a negative one is a
+/// contract violation.
+pub func semWaitFor(s: in Semaphore, timeoutMs: in Int): Bool
+  requires: timeoutMs >= 0
+{
+  semaphoreWaitMs(s, timeoutMs)
+}
+
 /// Add one credit and wake one waiter.
 pub func semPost(s: in Semaphore): Unit {
   val _ = semaphoreRelease(s);
@@ -205,15 +263,37 @@ pub func runGuarded(work: in () -> Unit, onFailure: in (String) -> Unit): Unit {
 }
 
 /// A set of tasks that can be waited for together. `pending` counts tasks
-/// started and not yet joined; each finished task posts one credit to `done`.
+/// started and not yet finished; a finishing task posts to `idle` only for the
+/// `workerJoinAll` callers (`joiners`) waiting at that moment, so a set that is
+/// never joined holds no credits and no per-task state.
 pub ref record WorkerSet {
   guard: Mutex
-  done: Semaphore
+  idle: Semaphore
   var pending: Int
+  var joiners: Int
 }
 
 pub func newWorkerSet(): WorkerSet {
-  WorkerSet(guard = newMutex(), done = newSem(0), pending = 0)
+  WorkerSet(guard = newMutex(), idle = newSem(0), pending = 0, joiners = 0)
+}
+
+// A task of `set` has ended: one fewer live task, and when none is left every
+// `workerJoinAll` caller that is waiting is woken. Credits are posted only for
+// registered joiners, so a set nobody joins accumulates nothing.
+func workerFinished(set: in WorkerSet): Unit {
+  lock(set.guard)
+  set.pending = set.pending - 1
+  var wake = 0
+  if set.pending == 0 {
+    wake = set.joiners
+    set.joiners = 0
+  }
+  unlock(set.guard)
+  var i = 0
+  while i < wake {
+    semPost(set.idle)
+    i = i + 1
+  }
 }
 
 /// Start `work` on its own thread as a member of `set`. `true` when the thread
@@ -222,27 +302,26 @@ pub func workerAdd(set: in WorkerSet, work: in () -> Unit): Bool {
   lock(set.guard)
   set.pending = set.pending + 1
   unlock(set.guard)
-  startTask({ -> defer { semPost(set.done) }; work() })
-  true
+  val started = tryStartTask({ -> defer { workerFinished(set) }; work() })
+  if not started {
+    workerFinished(set)
+  }
+  started
 }
 
 /// Block until every task added to `set` has finished, including tasks those
 /// tasks add while this call waits. The set is empty afterwards.
 pub func workerJoinAll(set: in WorkerSet): Unit {
-  var more = true
-  while more {
+  var waiting = true
+  while waiting {
     lock(set.guard)
-    val n = set.pending
-    set.pending = 0
-    unlock(set.guard)
-    if n == 0 {
-      more = false
+    if set.pending == 0 {
+      unlock(set.guard)
+      waiting = false
     } else {
-      var i = 0
-      while i < n {
-        semWait(set.done)
-        i = i + 1
-      }
+      set.joiners = set.joiners + 1
+      unlock(set.guard)
+      semWait(set.idle)
     }
   }
 }

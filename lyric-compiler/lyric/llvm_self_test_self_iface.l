@@ -29,12 +29,8 @@
 //! CONCRETE receiver needs no narrowing bookkeeping at all.
 //!
 //! `Self` NESTED inside a generic type argument (`List[Self]`,
-//! `Option[Self]`) is a separate, still-unsupported shape: native's
-//! generic types monomorphize per concrete type argument (`Lyric.Mono`),
-//! and there is no call site to infer `T = Self` from at an interface
-//! DECLARATION, so this shape is rejected with a named diagnostic
-//! (`panicUnsupportedSelfShape`) instead of falling through to the vaguer
-//! generic-type-not-supported panic.
+//! `Option[Self]`) is rejected for every target by the type checker (T0236,
+//! D1488; `typechecker_self_test.l` covers it), so it never reaches native.
 //!
 //! Note: calling an ordinary (non-`Self`) `impl` method directly on a
 //! CONCRETE record receiver (`sq.area()` where `sq: Square`, not
@@ -68,13 +64,9 @@ import Std.Environment as Environment
 import Std.String as Str
 import Std.Uuid as Uuid
 import Lyric.Parser
-import Lyric.LlvmTypes
-import Lyric.LlvmIr
 import Lyric.LlvmCodegen
-import Lyric.LlvmLowering
+import Lyric.Emitter as Emitter
 import Lyric.LlvmBridge
-import Lyric.ContractElaborator
-import Lyric.Emitter
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Harness (mirrors llvm_heap_self_test.l's ASan-capable variant).
@@ -85,35 +77,18 @@ record RunOutcome {
 }
 
 func compileAndRunWith(source: in String, sanitize: in Bool): RunOutcome {
-  val pr = parse(source)
-  if pr.diagnostics.count > 0 {
-    var msg = "test source has parse diagnostics:"
-    var i = 0
-    while i < pr.diagnostics.count {
-      msg = msg + " " + pr.diagnostics[i].code
-      i = i + 1
-    }
-    panic(msg)
-  }
-  // `impl Iface for ProtectedType` methods are moved into the protected
-  // type as locked entries by the contract elaborator BEFORE codegen ever
-  // sees them (D-progress-1009/#7457) — run it here since this harness
-  // drives `codegenNativePackage` directly on the parsed AST, bypassing
-  // the full `Lyric.Pipeline` sequence `lyric build`/`lyric test` uses.
-  val elaborated = elaborateFile(pr.file)
-  val pkg = codegenNativePackage(elaborated, nativeHostCodegenTriple())
-  val ll = lowerNativePackage(pkg)
+  val stdlib = Emitter.findStdlibSourcesNative()
   val dir = nativeScratchDir("lyric-llvm-self-iface-selftest")
   val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val llPath = stem + ".ll"
-  match File.writeText(llPath, ll) {
-    case Ok(_) -> {
-    }
-    case Err(_) -> panic("cannot write " + llPath)
+  val flags: List[String] = newList()
+  if sanitize {
+    flags.add("-fsanitize=address")
   }
-  val exe = match linkNativeIr(llPath, stem, sanitize, newList()) { case Ok(p) -> p; case Err(e) -> panic(e) }
+  if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
+    panic("native compilation failed for:\n" + source)
+  }
   val noArgs: List[String] = newList()
-  match Process.runCapture(exe, noArgs, 60000) {
+  match Process.runCapture(stem, noArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -248,46 +223,4 @@ test "protected: Self through the interface is ASan-clean" {
     "}\n"
   val r = compileAndRunAsan(src)
   assertEqualInt(r.exitCode, 0, "no leak / use-after-free / double-free for the protected-impl interface path")
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Nested `Self` (`List[Self]`): a named diagnostic, not an untyped panic.
-// ─────────────────────────────────────────────────────────────────────────────
-// The full-build case below bundles the real native stdlib, since a native
-// build fails at the type check on an unresolved `List` or `newList` (#7910)
-// and would never reach the N0006 pre-pass this test is about.
-val nestedSelfSrc: String = "package T\n" + "import Std.Collections\n" + "interface Snapshot {\n" + "  func snapshot(): List[Self]\n" + "}\n" + "record Ledger {\n" + "  n: Int\n" + "}\n" + "impl Snapshot for Ledger {\n" + "  func snapshot(): List[Self] {\n" + "    newList()\n" + "  }\n" + "}\n" + "func main(): Int { 0 }\n"
-
-test "Self nested inside a generic type argument reports a structured N0006 diagnostic, not a panic" {
-  // Exercises the PRIMARY path (#7585 review): `nativeSelfShapeDiagnostics`
-  // is the pre-pass `Lyric.LlvmBridge` runs BEFORE codegen, so this is a
-  // pure diagnostic-producing function — no exception, no stack trace.
-  val pr = parse(nestedSelfSrc)
-  assertTrue(pr.diagnostics.count == 0, "source parses cleanly")
-  val units: List[CodegenUnit] = newList()
-  units.add(unitOfFile("T", pr.file))
-  val diags = nativeSelfShapeDiagnostics(units)
-  assertTrue(diags.count == 1, "exactly one diagnostic for the one nested-Self return")
-  val d = diags[0]
-  assertEqual(d.code, "N0006", "the diagnostic carries the N0006 code")
-  assertTrue(d.span.startPos.line > 0, "the diagnostic carries a real source span")
-  assertTrue(Str.contains(d.message, "Snapshot"), "diagnostic names the interface")
-  assertTrue(Str.contains(d.message, "snapshot"), "diagnostic names the method")
-  assertTrue(Str.contains(d.message, "nested"), "diagnostic distinguishes the nested shape from bare Self")
-}
-
-test "Self nested inside a generic type argument fails the full native build cleanly, before codegen" {
-  // End-to-end proof that `lyric build --target native` on this source
-  // prints a normal `error[N0006]` line and exits non-zero -- no
-  // exception ever reaches this call, unlike before this fix (an
-  // unhandled `System.Exception` with a `Lyric.LlvmCodegen` stack trace).
-  val dir = nativeScratchDir("lyric-self-iface-nested-diag-selftest")
-  val stem = Path.join(dir, "t_" + Uuid.uuidToString(Uuid.newUuid()))
-  val stdlib = findStdlibSourcesNative()
-  if stdlib.count == 0 {
-    panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
-  }
-  val noFlags: List[String] = newList()
-  val ok = compileToNativeWithFlags(nestedSelfSrc, stem, stdlib, "", "0", noFlags, newList(), "", true)
-  assertTrue(not ok, "the build fails (Bool false), not an unhandled exception")
 }

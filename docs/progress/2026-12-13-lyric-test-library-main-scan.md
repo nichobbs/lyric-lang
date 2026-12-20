@@ -1,0 +1,3 @@
+# `lyric test` no longer takes a doc-comment `func main()` for a library entry point (#10032, D1405)
+
+`lyric-ui`'s tests reported I0002 for `Host.SessionRegistry()` (a protected type whose fields default to `newMap()`) under `LYRIC_MSIL_TIR_STRICT=1`. The package interface carries those defaults and the builder reads them; the fallback build had put the entry's package before the library because a substring search for `func main(` matched the `//!` usage example in `host_web.l`. `cmdTest` now uses `Release.declaresEntryMain`, which ignores comments and strings. `scripts/ci/test-package-order-e2e.sh` covers a protected type and a record with call-valued field defaults behind a doc-comment `main`. See D1405.

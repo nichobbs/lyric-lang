@@ -77,6 +77,7 @@ import Web.Kernel.Runtime as HttpKernel
 import Ws
 import Web.OpenApi
 import Std.Iter
+pub use Web.Jobs
 
 // Canonical-path resolution for the static-files path-traversal guard
 // (`withinRoot`), target-split: these BCL/JDK externs previously sat
@@ -720,17 +721,6 @@ pub interface Handler {
 @stable(since = "0.2")
 pub interface Middleware {
   func wrap(req: in Request, next: Handler): Response
-}
-
-/// A background worker fired on an interval by `Web.serve`/`Web.start`
-/// (issue #5359) — an interface, not a stored closure/function-value or a
-/// name string meant for reflection-based lookup, for the same reason
-/// `Handler`/`Middleware` are interfaces (see `Handler`'s doc comment,
-/// issue #5363, and D099 for why reflection-based dispatch is rejected
-/// outright). Register with `Web.addWorker`.
-@stable(since = "0.3")
-pub interface Worker {
-  func tick(): Unit
 }
 
 // ─── Router ───────────────────────────────────────────────────────────────────
@@ -2073,20 +2063,6 @@ func writeResponse(ctx: in HttpContext, resp: in Response): Unit {
   respondBytesWithHeaders(ctx, resp.status, contentType, resp.bodyBytes, resp.headers)
 }
 
-/// One accepted request, run on its own thread-pool task by the dotnet accept
-/// loops (#7997). An interface rather than a closure for the same reason
-/// `Worker` is: a closure-typed value cannot be invoked from inside another
-/// closure on this target, but an interface method can.
-@stable(since = "0.3")
-pub interface RequestJob {
-  func run(): Unit
-  /// Report that `run` failed with `message` (logged against the job's label).
-  func fail(message: in String): Unit
-  /// Best-effort recovery after a failure: answer the client with a 500. May
-  /// itself fail when the connection is already broken.
-  func recover(): Unit
-}
-
 // Serves one request for `serveStreaming`/`serve`. The per-request `Bug`
 // isolation (#5261, #6222) runs this job through the kernel's guarded runner
 // (`Web.Kernel.Runtime.spawnRequestJob`, `fail`/`recover` below), so a failure
@@ -2125,20 +2101,6 @@ impl RequestJob for PlainRequestJob {
   func recover(): Unit {
     writeResponse(self.ctx, text(500, "Internal Server Error"))
   }
-}
-
-/// One step of a server's accept loop: pull the next request from the listener
-/// and hand it to a request job. `Web.Kernel.Runtime.runAcceptStep` runs it so
-/// a failure of the listener itself (`nextContext` failing) is reported through
-/// `fail` instead of silently ending the loop. Kept to `Web`'s own types so the
-/// kernel's public surface needs no `Std.HttpServer` type.
-@stable(since = "0.3")
-pub interface AcceptLoop {
-  func step(): Unit
-  /// The listener can no longer make progress (`message` says why): surface it
-  /// loudly and set a non-zero exit code rather than exiting 0 as if the
-  /// server had shut down cleanly.
-  func fail(message: in String): Unit
 }
 
 /// Whether a server's accept loop has ended. Set by the loop's `step` when the

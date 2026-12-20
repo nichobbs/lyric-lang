@@ -1477,6 +1477,23 @@ test "a multi-parameter SETTINGS with a mid-list invalid parameter aborts the wh
   assertTrue(H2.isFailed(r.conn), "the whole SETTINGS frame is rejected")
 }
 
+test "DATA a client had already queued for a stream this server reset is discarded, not answered with another RST_STREAM (#10019)" {
+  var conn = setupDefault()
+  val r1 = H2.feed(conn, headersFrame(1, encodeBlock(requestHeaders()), false, true))
+  val rst = H2.sendRstStream(r1.conn, 1, H2NoError)
+  assertTrue(rst.length > 0, "the reset is framed")
+  assertTrue(stateIs(H2.streamState(r1.conn, 1), "closed"), "stream closed by the local reset")
+  val before = H2.connectionReceiveWindow(r1.conn)
+  val r2 = H2.feed(r1.conn, dataFrame(1, mkBytes(6, 65), false))
+  assertFalse(H2.isFailed(r2.conn), "connection survives")
+  assertFalse(hasConnError(r2.events), "no connection error")
+  assertFalse(
+    outHasRst(decodeFrames(r2.outbound), 1),
+    "no second RST_STREAM: the peer's frames after our reset are ignored (RFC 9113 section 5.1)"
+  )
+  assertEqualInt(H2.connectionReceiveWindow(r2.conn), before, "connection window reclaimed for the dropped DATA")
+}
+
 test "DATA on a peer-reset (closed) stream is a stream error with window reclaim (#6087)" {
   var conn = setupDefault()
   val r1 = H2.feed(conn, headersFrame(1, encodeBlock(requestHeaders()), false, true))

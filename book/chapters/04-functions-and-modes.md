@@ -75,7 +75,7 @@ divmod(17, 5, quotient, remainder)
 // quotient is now 3, remainder is now 2
 ```
 
-The argument must be a writable l-value — a `var` local, another `out`/`inout` parameter, or a mutable field access (`obj.field`), whatever the parameter's type. You cannot pass an immutable binding (`val`/`let`/`in`), a literal, or a call result to an `out` or `inout` parameter (`T0085`).
+The argument must be a writable l-value — a `var` local, another `out`/`inout` parameter, or a mutable field access (`obj.field`), whatever the parameter's type. You cannot pass an immutable binding (`val`/`let`/`in`), a literal, or a call result to an `out` or `inout` parameter (`T0085`). The argument also has the parameter's own numeric type: an `Int` variable for an `inout Long` is `T0043`, because the callee would write a `Long` back through an `Int` place (an `in` parameter still widens).
 
 ### `inout` — read and write
 
@@ -531,6 +531,8 @@ outer: for row in matrix {
 Labels are written as `name:` immediately before the loop keyword. They are only needed when breaking out of nested loops — the vast majority of loops do not need labels.
 
 A label must name a loop that encloses the `break` or `continue`, and a nested loop cannot reuse an outer loop's label; the compiler reports **T0130** and **T0131** for these. A `defer` inside any loop the jump leaves still runs. A lambda or `defer` body cannot jump to a loop outside it.
+
+A `defer` or `finally` block cannot `return` either: it runs while the function is already being left, and a `return` there would replace that exit, swallowing a panic or the value another `return` was about to produce. The compiler reports **T0234**; compute the value before the `defer` or `try` and return it after. The same holds for `?`, which is an early return in operator form: `e?` inside a `defer` or `finally` block is **T0234** too, so match the `Result` or `Option` explicitly there, or compute it before the `defer` or `try` and use `?` after. A `return` or `?` in a lambda declared inside the block belongs to the lambda and is fine.
 
 ## Error propagation with `?`
 

@@ -214,6 +214,14 @@ ContextualHardKeyword = 'type'      | 'alias'    | 'record'   | 'union'
  * "off-side-relaxation" used by Kotlin, Swift, and Go; the goal is that
  * source code looks like it does in §02-worked-examples.md.
  *
+ * Inside braces the lexer itself inserts no STMT_END; statements end where the
+ * parser finds no continuation, and a newline there continues the previous line
+ * only before a '.' (member chain), after a token that cannot end a statement,
+ * or inside parentheses and brackets.  A line that begins with '-' is a new
+ * statement, and a line that begins with another binary-only operator is the
+ * error P0350 (docs/01 section 1.6, D1501).  Postfix '(' and '[' bind only on the
+ * line of the expression they follow.
+ *
  * Productions in this grammar use the meta-symbol NL to mean
  * "STMT_END or end-of-file". Where NL appears, it is also legal to write
  * a literal ';' in source; the lexer collapses both.
@@ -1080,7 +1088,7 @@ MatchExpr =
     'match' Expr '{' { NL } MatchArm { NL MatchArm } { NL } '}' ;
 
 MatchArm =
-    'case' Pattern [ MatchGuard ] '->' ( Expr | Block ) ;
+    'case' Pattern [ MatchGuard ] '->' ( Expr | Block | AssignStmt ) ;   (* an assignment arm is a one-statement block *)
 
 MatchGuard =
       'where' Expr

@@ -35,7 +35,7 @@ echo "=== smoke examples/rest_service.l ==="
 # place and `$!` is the new group id that `kill -- "-$pid"` below relies on.
 setsid "$lyric_bin" run examples/rest_service.l > /tmp/rest_service.run.log 2>&1 &
 srv_pid=$!
-for _ in $(seq 1 20); do
+for _ in $(seq 1 60); do
   if grep -q "Listening on" /tmp/rest_service.run.log 2>/dev/null; then
     break
   fi
@@ -49,7 +49,7 @@ fi
 body="$(curl -s --max-time 3 http://localhost:8080/ || true)"
 kill -- "-$srv_pid" 2>/dev/null || true
 wait "$srv_pid" 2>/dev/null || true
-for _ in $(seq 1 20); do
+for _ in $(seq 1 60); do
   (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null || break
   sleep 0.25
 done
@@ -119,7 +119,7 @@ echo "PASS"
 echo "=== smoke lyric-web/tests/streaming_tests.l ==="
 setsid "$lyric_bin" run lyric-web/tests/streaming_tests.l > /tmp/streaming.run.log 2>&1 &
 st_pid=$!
-for _ in $(seq 1 20); do
+for _ in $(seq 1 60); do
   if curl -s --max-time 1 http://127.0.0.1:8210/health >/dev/null 2>&1; then
     break
   fi

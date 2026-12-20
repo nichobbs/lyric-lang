@@ -39,9 +39,25 @@ public static class Program
     public static int Main(string[] args)
     {
         System.Environment.SetEnvironmentVariable("LYRIC_BUILD_VERSION", LyricBuildVersion.Value);
+        System.AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            ReportCrash(e.ExceptionObject as System.Exception, e.ExceptionObject);
+            System.Environment.Exit(CrashExitCode);
+        };
         int exitCode = 0;
         var worker = new System.Threading.Thread(
-            () => { exitCode = Lyric.Cli.Program.main(args); },
+            () =>
+            {
+                try
+                {
+                    exitCode = Lyric.Cli.Program.main(args);
+                }
+                catch (System.Exception ex)
+                {
+                    ReportCrash(ex, ex);
+                    exitCode = CrashExitCode;
+                }
+            },
             CompilerStackBytes);
         try
         {
@@ -55,5 +71,55 @@ public static class Program
         }
         worker.Join();
         return exitCode;
+    }
+
+    // A compiler crash must say what it was.  The runtime's own unhandled-
+    // exception report calls Exception.ToString(), which formats the whole
+    // stack trace and can itself throw; the process then aborts with only
+    // "Cannot print exception string because Exception.ToString() failed"
+    // (#9532).  This prints the type, message and inner chain, each guarded on
+    // its own, and the stack trace last, so one failing part loses only itself.
+    const int CrashExitCode = 70;
+
+    static void ReportCrash(System.Exception? ex, object? raw)
+    {
+        var err = System.Console.Error;
+        try
+        {
+            err.WriteLine("lyric: internal compiler error (this is a bug in lyric, not in your program)");
+            if (ex is null)
+            {
+                err.WriteLine("  unhandled non-exception object: " + SafeString(() => raw?.ToString()));
+                return;
+            }
+            var depth = 0;
+            for (var cur = ex; cur is not null && depth < 8; cur = cur.InnerException, depth++)
+            {
+                var indent = new string(' ', 2 + 2 * depth);
+                err.WriteLine(indent + SafeString(() => cur.GetType().FullName) + ": " + SafeString(() => cur.Message));
+            }
+            var trace = SafeString(() => ex.StackTrace);
+            if (trace.Length > 0)
+            {
+                err.WriteLine(trace);
+            }
+            err.Flush();
+        }
+        catch (System.Exception)
+        {
+            // stderr itself is gone: nothing left to report to.
+        }
+    }
+
+    static string SafeString(System.Func<string?> f)
+    {
+        try
+        {
+            return f() ?? "";
+        }
+        catch (System.Exception inner)
+        {
+            return "<unavailable: " + inner.GetType().Name + ">";
+        }
     }
 }

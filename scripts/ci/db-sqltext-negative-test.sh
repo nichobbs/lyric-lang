@@ -39,6 +39,8 @@ name = "SqlTextNeg"
 [nuget]
 "Npgsql" = "8.0.3"
 "Microsoft.Data.Sqlite" = "8.0.3"
+# Pinned directly: Microsoft.Data.Sqlite 8.0.3 pulls SQLitePCLRaw.lib.e_sqlite3 2.1.6 (GHSA-2m69-gcr7-jv3q, D1330).
+"SQLitePCLRaw.lib.e_sqlite3" = "2.1.14"
 TOML
 
 # $1 is the body of `lookup`.

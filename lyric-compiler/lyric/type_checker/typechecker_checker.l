@@ -1008,6 +1008,10 @@ func fnHasAnnotation(fn: in FunctionDecl, name: in String): Bool {
 union ExprProbe {
   case ProbeYield
   case ProbeQuantifier
+  /// A `return` statement (not inside a nested lambda, whose `return` is its own).
+  case ProbeReturn
+  /// A postfix `?` (not inside a nested lambda, whose `?` returns from the lambda).
+  case ProbePropagate
 }
 
 // Return true if any expression in the block/statement/expr tree is what
@@ -1016,11 +1020,18 @@ union ExprProbe {
 // Lyric.TypeChecker cannot depend on Lyric.Emitter.  Keep both in sync.
 func exprContains(e: in Expr, probe: in ExprProbe): Bool {
   match e.kind {
-    case EYield(inner) -> match probe { case ProbeYield -> true; case ProbeQuantifier -> exprContains(inner, probe) }
+    case EYield(inner) -> match probe {
+      case ProbeYield -> true
+      case ProbeQuantifier -> exprContains(inner, probe)
+      case ProbeReturn -> exprContains(inner, probe)
+      case ProbePropagate -> exprContains(inner, probe)
+    }
     // yield inside a lambda is not a generator yield
     case ELambda(_, body) -> match probe {
       case ProbeYield -> false
       case ProbeQuantifier -> blockContains(body, probe)
+      case ProbeReturn -> false
+      case ProbePropagate -> false
     }
     case ELiteral(_) -> false
     case EPath(_) -> false
@@ -1031,7 +1042,12 @@ func exprContains(e: in Expr, probe: in ExprProbe): Bool {
     case EAwait(inner) -> exprContains(inner, probe)
     case ESpawn(inner) -> exprContains(inner, probe)
     case EOld(inner) -> exprContains(inner, probe)
-    case EPropagate(inner) -> exprContains(inner, probe)
+    case EPropagate(inner) -> match probe {
+      case ProbePropagate -> true
+      case ProbeYield -> exprContains(inner, probe)
+      case ProbeQuantifier -> exprContains(inner, probe)
+      case ProbeReturn -> exprContains(inner, probe)
+    }
     case ETry(inner) -> exprContains(inner, probe)
     case EPrefix(_, inner) -> exprContains(inner, probe)
     case ETuple(elems) -> listAnyExprContains(elems, probe)
@@ -1164,8 +1180,8 @@ func stmtContains(stmt: in Statement, probe: in ExprProbe): Bool {
   match stmt.kind {
     case SExpr(e) -> exprContains(e, probe)
     case SThrow(e) -> exprContains(e, probe)
-    case SReturn(Some(e)) -> exprContains(e, probe)
-    case SReturn(None) -> false
+    case SReturn(Some(e)) -> isReturnProbe(probe) or exprContains(e, probe)
+    case SReturn(None) -> isReturnProbe(probe)
     case SBreak(_) -> false
     case SContinue(_) -> false
     case SInvariant(_) -> false
@@ -1206,7 +1222,28 @@ func isQuantifierProbe(probe: in ExprProbe): Bool {
   match probe {
     case ProbeQuantifier -> true
     case ProbeYield -> false
+    case ProbeReturn -> false
+    case ProbePropagate -> false
   }
+}
+
+func isReturnProbe(probe: in ExprProbe): Bool {
+  match probe {
+    case ProbeReturn -> true
+    case ProbeYield -> false
+    case ProbeQuantifier -> false
+    case ProbePropagate -> false
+  }
+}
+
+/// Whether the block holds a `return` statement that returns from the enclosing function: not one inside a nested lambda.
+func blockContainsReturn(blk: in Block): Bool {
+  blockContains(blk, ProbeReturn)
+}
+
+/// Whether the block holds a postfix `?` that would return from the enclosing function: not one inside a nested lambda.
+func blockContainsPropagate(blk: in Block): Bool {
+  blockContains(blk, ProbePropagate)
 }
 
 func exprContainsYield(e: in Expr): Bool {
@@ -2397,7 +2434,7 @@ func checkImplGenericTarget(diag: in List[Diagnostic], decl: in ImplDecl): Unit 
           }
           case TAValue(_) -> ""
         }
-        if argName == "" or not listContainsStr(implGenerics, argName) or listContainsStr(named, argName) {
+        if argName == "" or not listContains(implGenerics, argName) or listContains(named, argName) {
           diag.add(
             errorDiagnostic(
               "T0145",
@@ -2416,7 +2453,7 @@ func checkImplGenericTarget(diag: in List[Diagnostic], decl: in ImplDecl): Unit 
   }
   var g = 0
   while g < implGenerics.count {
-    if not listContainsStr(named, implGenerics[g]) {
+    if not listContains(named, implGenerics[g]) {
       diag.add(
         errorDiagnostic(
           "T0145",
@@ -3720,23 +3757,85 @@ func checkStmtSelfMembers(diag: in List[Diagnostic], ctx: in DefaultBodyCtx, stm
   }
 }
 
+// T0236 (D1488): `Self` nested in a type argument of an interface method's signature (`List[Self]`, `Map[String, Self]`, `Option[Self]`, a
+// function type over `Self`).  Through an interface value `Self` is the interface, so the result would be a mutable collection of the
+// interface whose element type is a different class in the slot and in each impl: no single type describes it on every target.  A bare
+// `Self` stays allowed.
+func typeExprHasNestedSelf(te: in TypeExpr, nested: in Bool): Bool {
+  match te.kind {
+    case TSelf -> nested
+    case TGenericApp(_, args) -> typeArgsHaveNestedSelf(args)
+    case TArray(_, element) -> typeExprHasNestedSelf(element, true)
+    case TSlice(element) -> typeExprHasNestedSelf(element, true)
+    case TTuple(types) -> typeExprsHaveNestedSelf(types)
+    case TNullable(inner) -> typeExprHasNestedSelf(inner, true)
+    case TFunction(parameters, retTy) -> typeExprsHaveNestedSelf(parameters) or typeExprHasNestedSelf(retTy, true)
+    case TParen(inner) -> typeExprHasNestedSelf(inner, nested)
+    case _ -> false
+  }
+}
+
+func typeArgsHaveNestedSelf(args: in List[TypeArg]): Bool {
+  for a in args {
+    match a {
+      case TAType(t) -> if typeExprHasNestedSelf(t, true) { return true }
+      case TAValue(_) -> ()
+    }
+  }
+  false
+}
+
+func typeExprsHaveNestedSelf(types: in List[TypeExpr]): Bool {
+  for t in types {
+    if typeExprHasNestedSelf(t, true) {
+      return true
+    }
+  }
+  false
+}
+
+func checkInterfaceNestedSelf(
+  diag: in List[Diagnostic],
+  ifaceName: in String,
+  name: in String,
+  params: in List[Param],
+  ret: in Option[TypeExpr],
+  span: in Span,
+): Unit {
+  var found = false
+  for p in params {
+    if typeExprHasNestedSelf(p.ty, false) {
+      found = true
+    }
+  }
+  match ret {
+    case Some(r) -> if typeExprHasNestedSelf(r, false) { found = true }
+    case None -> ()
+  }
+  if found {
+    diag.add(
+      errorDiagnostic(
+        "T0236",
+        "the method '" + ifaceName + "." + name +
+          "' names `Self` inside a type argument (`List[Self]`, `Option[Self]`, ...): through an interface value `Self` is the interface, not the implementing type, so no one type describes the result on every target; use a bare `Self`, or name the interface or the type explicitly",
+        span
+      )
+    )
+  }
+}
+
 func checkInterfaceDeclTypes(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in InterfaceDecl): Unit {
   val memberNames = interfaceMemberNames(decl)
   val selfReturningMembers = interfaceMemberReturnsSelfNames(decl)
   var i = 0
   while i < decl.members.count {
     match decl.members[i] {
-      case IMSig(sig) -> checkMemberSigTypes(
-        tbl,
-        diag,
-        decl.name,
-        sig.name,
-        decl.generics,
-        sig.generics,
-        sig.params,
-        sig.ret
-      )
+      case IMSig(sig) -> {
+        checkInterfaceNestedSelf(diag, decl.name, sig.name, sig.params, sig.ret, sig.span)
+        checkMemberSigTypes(tbl, diag, decl.name, sig.name, decl.generics, sig.generics, sig.params, sig.ret)
+      }
       case IMFunc(fn) -> {
+        checkInterfaceNestedSelf(diag, decl.name, fn.name, fn.params, fn.ret, fn.span)
         checkMemberSigTypes(tbl, diag, decl.name, fn.name, decl.generics, fn.generics, fn.params, fn.ret)
         val shadowed: List[String] = newList()
         val ctx = DefaultBodyCtx(
@@ -5550,6 +5649,8 @@ func checkDeclTypeRefs(tbl: in SymbolTable, diag: in List[Diagnostic], items: in
             val _ = resolveType(tbl, emptyCtx, diag, te)
           }
           case None -> {
+            // No expected function type gives a lambda parameter its type (T0231, #9312).
+            reportUnfixedLambdaParams(diag, decl.init)
           }
         }
       }
@@ -5657,7 +5758,7 @@ func checkConfigBlock(diag: in List[Diagnostic], cd: in ConfigDecl): Unit {
   var i = 0
   while i < cd.fields.count {
     val f = cd.fields[i]
-    if listContainsStr(seen, f.name) {
+    if listContains(seen, f.name) {
       diag.add(errorDiagnostic("G0013", "duplicate field '" + f.name + "' in config block '" + cd.name + "'", f.span))
     } else {
       seen.add(f.name)
@@ -6118,7 +6219,10 @@ func checkItemDeclaredInits(
         }
       }
     }
-    case IWire(decl) -> checkWireInits(tbl, sigs, diag, decl)
+    case IWire(decl) -> {
+      checkWireInits(tbl, sigs, diag, decl)
+      checkWireCycle(diag, decl)
+    }
     case IFunc(decl) -> {
       checkParamDefaults(
         tbl,

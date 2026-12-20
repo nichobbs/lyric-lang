@@ -1,0 +1,17 @@
+# Two packages whose enums share case names, for native-via-tir-e2e.sh (docs/70 phase 4a): a `match` on a
+# bare shared case name has no type of its own, so the checker settles it against the arms.
+[package]
+name        = "Lyric.ViaTirSharedCase"
+version     = "0.1.0"
+description = "Two packages declaring enums with the same case names."
+authors     = ["Lyric authors"]
+license     = "Apache-2.0"
+
+[project]
+name   = "Lyric.ViaTirSharedCase"
+output = "single"
+
+[project.packages]
+"Shared.Color"  = "src/color.l"
+"Shared.Signal" = "src/signal.l"
+"Shared.App"    = "src/app.l"

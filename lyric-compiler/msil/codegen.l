@@ -41,6 +41,9 @@ import Lyric.ContractElaborator as CE
 import Lyric.BareFuncRef as BareFuncRef
 import Lyric.SelfFields as SelfFields
 import Msil.Lowering
+import Msil.TirLower as TirLower
+import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy}
+import Lyric.Symbols.{SymbolId}
 import Msil.Tables
 import Msil.Ffi
 import Msil.Kernel
@@ -121,10 +124,12 @@ pub record CodegenCtx {
   // (`emitSliceCopyLoopMsil`, #7259).
   tokArrayCopy: Int
   tokICollGetCount: Int  // ICollection.get_Count(): int32  callvirt
+  tokICollCopyTo: Int  // ICollection.CopyTo(Array, int32): void  callvirt
   tokIDictContains: Int  // IDictionary.Contains(object): bool  callvirt (structural `==`, #8169)
   tokIDictGetItem: Int  // IDictionary.get_Item(object): object  callvirt
   tokIDictGetKeys: Int  // IDictionary.get_Keys(): ICollection  callvirt
   tokIDictCast: Int  // TypeRef token of System.Collections.IDictionary  castclass
+  tokIDictClear: Int  // IDictionary.Clear(): void  callvirt
   // String intrinsic members (instance HASTHIS)
   tokStringGetChars: Int  // String.get_Chars(int32): char
   tokStringGetLength: Int  // String.get_Length(): int32
@@ -213,6 +218,7 @@ pub record CodegenCtx {
   tokSetObjAdd: Int  // HashSet<object>::Add(object): bool  callvirt
   tokSetObjContains: Int  // HashSet<object>::Contains(object): bool  callvirt
   tokSetObjRemove: Int  // HashSet<object>::Remove(object): bool  callvirt
+  tokSetObjClear: Int  // HashSet<object>::Clear(): void  callvirt
   tokSetObjTypeSpec: Int  // TypeSpec token for HashSet<object>  castclass
   tokDictObjContainsValue: Int  // Dictionary<object,object>::ContainsValue(object): bool  callvirt
   tokDictObjContainsKey: Int  // Dictionary<object,object>::ContainsKey(object): bool  callvirt
@@ -690,6 +696,9 @@ pub record CodegenCtx {
   // dot-named function must not take for a reference parameter: it would
   // box an `Int` argument for an `int32` parameter (#7827).
   restoredFuncParamTypes: Map[String, List[MsilType]]
+  // The non-generic private functions of each restored package (by package name), which the package's host class exports
+  // under their own names (D1205): a carried generic body specialised in this build may call one (docs/70 section 9.4).
+  restoredHiddenFuncs: Map[String, List[FunctionDecl]]
   // Pending interface implementations discovered by the IImpl pre-pass.  Each
   // entry maps an implementing record's FQ name to its impl block(s); used to
   // (a) inject impl methods into the target MRecord, and (b) emit MPImpl items
@@ -819,6 +828,9 @@ pub record CodegenCtx {
   // than erasing to `MObject`; construction / field / match sites route through
   // the by-name generic instructions accordingly.
   genericTypeArity: Map[String, Int]
+  // The generic interfaces of the build's packages and of restored packages by FQN, with their arity (D1348, D1350): a closed use of one
+  // of another package is the CLR generic interface instantiated by name.
+  genericIfaceArity: Map[String, Int]
   // FQNs of the generic opaque types lowered as generic classes (#8187): a
   // generic `opaque type` is rewritten to the equivalent
   // generic record before codegen (`reifyGenericOpaquesMsil`) so it shares the
@@ -932,6 +944,40 @@ pub record CodegenCtx {
   // and panics only when the real count EXCEEDS the prediction — the
   // unfixable-after-the-fact direction the generator path also panics on.
   smFieldCountPredictions: Map[String, Int]
+  /// The field counts a previous pass of the same build found the typed IR's state machines to need, by the same key as
+  /// `smFieldCountPredictions`: the prediction is at least this (D1490).  Empty on the first pass.
+  smHints: Map[String, Int] = newMap()
+  /// The counts this pass found the typed IR's state machines to need where they exceed the prediction.
+  smNeeded: Map[String, Int] = newMap()
+  /// One element when the bridge reruns the build with `smNeeded` as the hints: a state machine that needs more fields than predicted
+  /// then stays on the AST path for this pass instead of being a fallback.
+  smRerunOk: List[Bool] = newList()
+  // The TIR of each package of the build by package name, and the linkage table the TIR lowering reads for it, built
+  // on first use (docs/70 phase 4c, D961).  Empty only for a package the build does not reach.
+  tirUnits: Map[String, TirLower.TirUnitInput] = newMap()
+  tirEnvs: Map[String, TirLower.TirLowerEnv] = newMap()
+  /// The classes of the package's `record` and exposed record declarations, as the AST lowering registered them: not an opaque or
+  /// protected type, which register a constructor token too.
+  plainRecordClasses: Map[String, Bool] = newMap()
+  /// The classes of the package's non-generic `protected` types: the targets of `impl` blocks whose members the AST lowering moved into the
+  /// type as entries, called on the class (D1440).
+  protectedClasses: Map[String, Bool] = newMap()
+  /// The closure and cell classes of the lambdas the TIR lowering made, by class name, and the cell class of each type (D1104):
+  /// every package's `TirLowerEnv` shares them, and `drainLambdaClosureRecordsMsil` emits them.
+  tirClosures: Map[String, MRecord] = newMap()
+  tirCellClasses: Map[String, String] = newMap()
+  /// The extern types the TIR lowering has asked the MSIL type of, by CLR name (D1105).
+  tirHostTypes: Map[String, MsilType] = newMap()
+  /// A union (by class) to one of its registered cases, for the TIR lowering (D972); rebuilt when `caseParentUnion` has
+  /// grown (`tirUnionIndexSize` holds the size it was built at).
+  tirUnionIndex: Map[String, String] = newMap()
+  tirUnionIndexSize: List[Int] = newList()
+  /// The instances `Tir.Mono` made of `async` generics (D1378): each is the MoveNext body of the AST copy of the generic that has its
+  /// types, and a call of it is a call of that copy's kickoff.  `asyncInstBySym` has the position of each by its symbol, and
+  /// `asyncInstCopy` the AST copy (`<pkg>.<name>/<arity>`) each was joined to, once found.
+  asyncInstances: List[AsyncInstMsil] = newList()
+  asyncInstBySym: Map[Int, Int] = newMap()
+  asyncInstCopy: Map[Int, String] = newMap()
   // Non-generic IEnumerable / IEnumerator — used by the MExternEnumerable
   // for-loop protocol to iterate extern types that implement IEnumerable
   // but not IList (e.g. MapKeyCollection[K,V], MapValueCollection[K,V]).
@@ -1365,6 +1411,15 @@ pub func newCodegenCtx(
         )
       )
     )
+  val idictClearPs: List[MsilType] = newList()
+  val tokIDictClear = 0x0A000000 +
+    ctxAddMemberRef(
+      lctx,
+      trIDictionary,
+      "Clear",
+      "idict_clear",
+      buildInstanceMethodSig(idictClearPs, MVoid)
+    )
   val tokIDictCast = 0x01000000 + trIDictionary
   val tokIListCast = 0x01000000 + trIList
   // System.Array.Copy(Array, int32, Array, int32, int32): void (#7259).
@@ -1378,6 +1433,19 @@ pub func newCodegenCtx(
   arrayCopyPs.add(MInt)
   val tokArrayCopy = 0x0A000000 +
     ctxAddMemberRef(lctx, trArray, "Copy", "array_copy", buildStaticMethodSig(arrayCopyPs, MVoid))
+  // System.Collections.ICollection.CopyTo(Array, int32): void — the loop-free copy of a List-backed slice into an array, for the
+  // TIR lowering's slice reads (D1160).
+  val icollCopyToPs: List[MsilType] = newList()
+  icollCopyToPs.add(arrayRefTy)
+  icollCopyToPs.add(MInt)
+  val tokICollCopyTo = 0x0A000000 +
+    ctxAddMemberRef(
+      lctx,
+      trICollection,
+      "CopyTo",
+      "icoll_copyto",
+      buildInstanceMethodSig(icollCopyToPs, MVoid)
+    )
   // Non-generic IList::Clear(): void — clears a list regardless of element type,
   // so `xs.clear()` works whether `xs` is a concrete `List<Foo>` or an erased
   // `List<object>` (mirrors the `.count` path through non-generic ICollection).
@@ -1577,6 +1645,16 @@ pub func newCodegenCtx(
       "Remove",
       "hashset_obj_remove",
       buildInstanceMethodSig(hashSetRemovePs, MBool)
+    )
+
+  val hashSetClearPs: List[MsilType] = newList()
+  val tokSetObjClear = 0x0A000000 +
+    ctxAddMemberRefForTypeSpec(
+      lctx,
+      tsHashSetObj,
+      "Clear",
+      "hashset_obj_clear",
+      buildInstanceMethodSig(hashSetClearPs, MVoid)
     )
 
   // 22. Dictionary<object,object>::ContainsKey(!0): bool  — key param is type var !0
@@ -2396,10 +2474,12 @@ pub func newCodegenCtx(
     tokIListGetItem = tokIListGetItem,
     tokArrayCopy = tokArrayCopy,
     tokICollGetCount = tokICollGetCount,
+    tokICollCopyTo = tokICollCopyTo,
     tokIDictContains = tokIDictContains,
     tokIDictGetItem = tokIDictGetItem,
     tokIDictGetKeys = tokIDictGetKeys,
     tokIDictCast = tokIDictCast,
+    tokIDictClear = tokIDictClear,
     tokDictObjCtor = tokDictObjCtor,
     tokDictObjAdd = tokDictObjAdd,
     tokDictObjGetItem = tokDictObjGetItem,
@@ -2411,6 +2491,7 @@ pub func newCodegenCtx(
     tokSetObjAdd = tokSetObjAdd,
     tokSetObjContains = tokSetObjContains,
     tokSetObjRemove = tokSetObjRemove,
+    tokSetObjClear = tokSetObjClear,
     tokSetObjTypeSpec = 0x1B000000 + tsHashSetObj,
     tokDictObjContainsKey = tokDictObjContainsKey,
     tokDictObjContainsValue = tokDictObjContainsValue,
@@ -2537,6 +2618,7 @@ pub func newCodegenCtx(
     originCalleeSites = newMap(),
     memberRecvClasses = newMap(),
     restoredFuncParamTypes = newMap(),
+    restoredHiddenFuncs = newMap(),
     implEntries = newList(),
     nextMethodDefRow = tupleClassMethodRowsMsil(),
     nextFieldDefRow = newList(),
@@ -2557,6 +2639,7 @@ pub func newCodegenCtx(
     typeScopeOrigin = newList(),
     caseTypeParamCount = newMap(),
     genericTypeArity = newMap(),
+    genericIfaceArity = newMap(),
     reifiedOpaqueFqns = newMap(),
     genericCtorParams = newMap(),
     restoredArtifacts = restoredArtifacts,
@@ -2913,39 +2996,14 @@ pub func registerEnumDeclMsil(cctx: in CodegenCtx, pkgName: in String, decl: in 
   }
 }
 
-// The diagnostic for a bare enum case that several enums declare and none of
-// them is visible from the referencing package (T0222; the JVM and native
-// backends carry the same text in their own packages, which cannot import this
-// one).  Reported as a positioned `Diagnostic` on `cctx.diagnostics`, which
-// `Msil.Bridge` turns into a failed build right after codegen.  `declarers` are the
-// `<pkg>::<Enum>` entries in registration order.
-func ambiguousBareEnumCaseMessageMsil(caseName: in String, currentPkg: in String, declarers: in List[String]): String {
-  var names = ""
-  for d in declarers {
-    if names.length > 0 {
-      names = names + ", "
-    }
-    names = names + d.replace("::", ".")
-  }
-  "ambiguous enum case '" + caseName + "' in package '" + currentPkg + "': it is declared by " + names +
-    ", and none of those enums is declared in this package, imported by it, or named by an expected type, " +
-    "so the compiler cannot tell which one is meant (it would otherwise pick by registration order and read the " +
-    "wrong ordinal).  Qualify the case with its enum (`Enum." +
-    caseName +
-    "`) or import the package that declares " +
-    "the enum you mean."
-}
-
 // The ordinal of a bare enum case `caseName` with no expected enum type in
 // scope: the current package's own enum with that case, else one declared by
-// a package whose import makes the case visible bare.  When several enums
-// declare the case and none of them is visible, it is T0222: registration
-// order differs between a bundle and its restored dependencies (stdlib enums
-// register before a restored package's), so picking the first registered read
+// a package whose import makes the case visible bare.  A case several enums
+// declare of which none is visible never reaches here: the type checker
+// rejects it (T0222), because registration order differs between a bundle and
+// its restored dependencies, so picking the first registered read
 // `Std.File.EntryKind.Other` for a restored `Category.Other` (#8648).
-pub func resolveBareEnumCaseOrdinalByScope(
-  cctx: in CodegenCtx, fctx: in FuncCtx, caseName: in String, span: in Span
-): Option[Int] {
+pub func resolveBareEnumCaseOrdinalByScope(cctx: in CodegenCtx, fctx: in FuncCtx, caseName: in String): Option[Int] {
   match mapGet(cctx.enumCaseDeclarers, caseName) {
     case None -> mapGet(cctx.enumCaseOrdinals, caseName)
     case Some(declarers) -> {
@@ -2965,9 +3023,6 @@ pub func resolveBareEnumCaseOrdinalByScope(
           }
         }
       }
-      cctx.diagnostics.add(
-        errorDiagnostic("T0222", ambiguousBareEnumCaseMessageMsil(caseName, currentPkg, declarers), span)
-      )
       mapGet(cctx.enumCaseOrdinals, caseName)
     }
   }
@@ -3588,8 +3643,18 @@ pub func preRegisterPackageTypeNames(cctx: in CodegenCtx, file0: in SourceFile, 
       case IRecord(decl) -> preRegisterGenericTypeName(cctx, decl.name, pkgName, genericNamesOf(decl.generics).count)
       case IExposedRec(decl) -> preRegisterGenericTypeName(cctx, decl.name, pkgName, genericNamesOf(decl.generics).count)
       case IUnion(decl) -> preRegisterGenericTypeName(cctx, decl.name, pkgName, genericNamesOf(decl.generics).count)
-      case IInterface(decl) -> registerTypeFqnCandidate(cctx, decl.name, pkgName + "." + decl.name)
+      case IInterface(decl) -> {
+        registerTypeFqnCandidate(cctx, decl.name, pkgName + "." + decl.name)
+        val ifaceArity = genericNamesOf(decl.generics).count
+        if ifaceArity > 0 and not cctx.genericIfaceArity.containsKey(pkgName + "." + decl.name) {
+          cctx.genericIfaceArity.add(pkgName + "." + decl.name, ifaceArity)
+        }
+      }
       case IDistinctType(decl) -> registerTypeFqnCandidate(cctx, decl.name, pkgName + "." + decl.name)
+      // An enum is an I4 in a signature only once `enumTypeNames` knows it, so a package
+      // tokenised before the package declaring an enum it names (a project listing its
+      // packages in any order) encoded the type as a class reference (#9069).
+      case IEnum(decl) -> registerEnumDeclMsil(cctx, pkgName, decl)
       case IProtected(decl) -> preRegisterGenericTypeName(cctx, decl.name, pkgName, genericNamesOf(decl.generics).count)
       case _ -> ()
     }
@@ -3816,6 +3881,30 @@ func typeExprMentionsNamesMsil(te: in TypeExpr, names: in List[String]): Bool {
     case TParen(inner) -> typeExprMentionsNamesMsil(inner, names)
     case _ -> false
   }
+}
+
+func maxIntMsil(a: in Int, b: in Int): Int {
+  if a > b {
+    a
+  } else {
+    b
+  }
+}
+
+/// The state-machine field counts this pass found the typed IR to need, added to `hints` (a count only grows); whether any grew, which
+/// makes the bridge run another pass with them as the predictions and discard this one (D1490).
+pub func smHandOffMsil(cctx: in CodegenCtx, hints: in Map[String, Int]): Bool {
+  var grew = false
+  for k in mapKeys(cctx.smNeeded) {
+    val n = match mapGet(cctx.smNeeded, k) { case Some(v) -> v; case None -> 0 }
+    val prev = match mapGet(hints, k) { case Some(v) -> v; case None -> 0 }
+    if n > prev {
+      hints.remove(k)
+      hints.add(k, n)
+      grew = true
+    }
+  }
+  grew
 }
 
 pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in String): Unit {
@@ -4165,6 +4254,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           }
         }
         cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
+        cctx.plainRecordClasses.add(className, true)
         methodDefRow = methodDefRow + 1
         var mi = 0
         while mi < decl.members.count {
@@ -4339,6 +4429,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           }
         }
         cctx.recordCtorTokens.add(className, 0x06000000 + methodDefRow)
+        cctx.plainRecordClasses.add(className, true)
         methodDefRow = methodDefRow + 1
         var mi = 0
         while mi < decl.members.count {
@@ -4692,6 +4783,9 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         // like a generic record: arity first (a field of the type's own type
         // resolves through it), then VAR-form field and member signatures.
         val protGenerics = genericNamesOf(decl.generics)
+        if protGenerics.count == 0 {
+          cctx.protectedClasses.add(className, true)
+        }
         if protGenerics.count > 0 and not cctx.genericTypeArity.containsKey(className) {
           cctx.genericTypeArity.add(className, protGenerics.count)
         }
@@ -4964,12 +5058,16 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         val isGenP1 = decl.isAsync and funcBodyContainsYieldMsil(decl)
         val isSmP1 = decl.isAsync and not isGenP1 and not hasExternTargetMsil(decl.annotations)
         if isSmP1 {
-          val predictedSmFields = countSmFieldsMsil(cctx, pkgName, decl)
+          val smPredKey = pkgName + "." + decl.name + "/" + toString(decl.params.count)
+          // At least what a previous pass found the typed IR's state machine to need (D1490).
+          val predictedSmFields = match mapGet(cctx.smHints, smPredKey) {
+            case Some(h) -> maxIntMsil(h, countSmFieldsMsil(cctx, pkgName, decl))
+            case None -> countSmFieldsMsil(cctx, pkgName, decl)
+          }
           fieldDefRow = fieldDefRow + predictedSmFields
           // #6515: record the prediction so synthesizeAsyncSmPhaseBMsil can
           // pad the SM class up to it (or panic if it lands over) — see
           // smFieldCountPredictions' doc comment for the contract.
-          val smPredKey = pkgName + "." + decl.name + "/" + toString(decl.params.count)
           if not cctx.smFieldCountPredictions.containsKey(smPredKey) {
             cctx.smFieldCountPredictions.add(smPredKey, predictedSmFields)
           }
@@ -5089,6 +5187,10 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   // Pass 2: MPFuncs — optional .cctor then IFunc items (in source order).
   // Note: SM and generator class MethodDef rows are now counted inline in
   // Pass 1 above (source order), so no separate post-pass bulk advance is needed.
+  // The `LyricHiddenAttribute` constructor of a package with a hidden export precedes the package's functions (D1205).
+  if packageHasHiddenExportMsil(cctx, pkgName, file) {
+    methodDefRow = methodDefRow + 1
+  }
   if hasValCctor {
     methodDefRow = methodDefRow + 1
   }
@@ -5764,7 +5866,7 @@ func isLiteralI4ExprMsil(e: in Expr): Bool {
 // segment matches a previously-seen `val` name.  Lets `val b = a` (with
 // `val a = 7`) resolve to literal, so the pre-scan does not allocate a
 // phantom `.cctor` (which would shift MethodDef tokens for all later IFuncs).
-func isLiteralI4ExprMsilWithEnv(e: in Expr, env: in Map[String, Bool]): Bool {
+pub func isLiteralI4ExprMsilWithEnv(e: in Expr, env: in Map[String, Bool]): Bool {
   match e.kind {
     case ELiteral(lit) -> match lit {
       case LInt(v, suffix, _) -> match suffix {
@@ -8035,9 +8137,13 @@ func isCertainlyRefTypeMsil(t: in MsilType): Bool {
 // (`byrefReinterpretableMsil`); the callee stores only values of the place's
 // own type, which the type checker guarantees.
 func emitByrefReinterpretMsil(cctx: in CodegenCtx, insns: in List[MInsn], fromTy: in MsilType, toTy: in MsilType): Unit {
+  insns.add(MCallUnsafeAsByref(asMrRow = unsafeAsByrefRowMsil(cctx), fromTy = fromTy, toTy = toTy))
+}
+
+// The MemberRef row of `Unsafe.As<TFrom, TTo>(ref TFrom)`, shared by the AST lowering and the typed IR's.
+func unsafeAsByrefRowMsil(cctx: in CodegenCtx): Int {
   val unsafeRef = internFfiTypeRef(cctx, "System.Runtime", "System.Runtime.CompilerServices", "Unsafe")
-  val mrRow = ctxAddMemberRef(cctx.lctx, unsafeRef, "As", "unsafe_as_byref_open", buildUnsafeAsByrefOpenSig())
-  insns.add(MCallUnsafeAsByref(asMrRow = mrRow, fromTy = fromTy, toTy = toTy))
+  ctxAddMemberRef(cctx.lctx, unsafeRef, "As", "unsafe_as_byref_open", buildUnsafeAsByrefOpenSig())
 }
 
 // Push a closure-captured `var`'s heap cell (#1479 v2) and return its logical
@@ -11921,7 +12027,7 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
                 case Some(o) -> Some(value = o)
                 case None -> match qualifiedOrdHit {
                   case Some(o) -> Some(value = o)
-                  case None -> resolveBareEnumCaseOrdinalByScope(cctx, fctx, name, expr.span)
+                  case None -> resolveBareEnumCaseOrdinalByScope(cctx, fctx, name)
                 }
               }
               match ordHit {
@@ -12100,7 +12206,10 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
                           // remaining under-enumerated shapes fail loudly at
                           // the exact point the silent null would have been
                           // born — correct by construction, no allow-list.
-                          panic(
+                          return astLoweringErrorMsil(
+                            cctx,
+                            expr.span,
+                            "T0115",
                             "error[T0115]: cannot resolve name '" + name + "' to a value here (in " + fctx.pkgName + "." + fctx.funcName +
                               ") — it does not name a local, capture, module val, const, extern type, union/enum case, config field, or function this compilation can verify. " +
                               "If it is a typo, check the spelling. If it names a non-literal `pub val`/`pub const` in a restored dependency, only literal-foldable initializers round-trip across the assembly boundary today (docs/45); " +
@@ -12270,7 +12379,7 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
                 if not fctx.slots.containsKey(extQual) and not fctx.hoistedCellSlot.containsKey(extQual) and not fctx.captureNameToIndex.containsKey(extQual) and not hasLyricTypeCandidateInScope(cctx, fctx.pkgName, extQual) {
                   match mapGet(cctx.externTypeNames, extQual) {
                     case Some(extFqn) -> {
-                      match tryExternStaticMemberReadMsil(cctx, fctx, insns, extFqn, memberName) {
+                      match tryExternStaticMemberReadMsil(cctx, Some(value = fctx), insns, extFqn, memberName) {
                         case Some(extTy) -> return extTy
                         // #6449: a user-reachable resolution failure (typo, or a real
                         // method/overload the auto-FFI static-property/const/field probes
@@ -12703,8 +12812,12 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
                     // "backstop" diagnostic loses assertable specificity and
                     // its real span without this, unlike the sibling T0119
                     // extern-member-access refusal and the JVM's J007.
-                    panic(
-                      "error[T0121] " + toString(recv.span.startPos.line) + ":" + toString(recv.span.startPos.column) + ": member '" +
+                    return astLoweringErrorMsil(
+                      cctx,
+                      recv.span,
+                      "T0121",
+                      "error[T0121] " + toString(recv.span.startPos.line) + ":" + toString(recv.span.startPos.column) +
+                        ": member '" +
                         memberName +
                         "' (in " +
                         fctx.pkgName +
@@ -13386,7 +13499,9 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
           "Msil.Codegen ICE: lambda '" + hostKey + "' is lifted for the type parameters [" + joinSegsMsil(hostGenerics, ", ") +
             "] but is built where [" +
             joinSegsMsil(fctx.reifiedGenerics, ", ") +
-            "] are in scope (#8284 invariant violated)"
+            "] are in scope in " +
+            fctx.funcName +
+            " (#8284 invariant violated)"
         )
       }
       val hosted = hostGenerics.count > 0
@@ -13480,7 +13595,10 @@ pub func lowerExprMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MIn
           val isAnnotated = match lp.ty { case Some(_) -> true; case None -> false }
           val isPropagated = lpi2 < propagated.count
           if isUsed and not isAnnotated and not isPropagated {
-            panic(
+            return astLoweringErrorMsil(
+              cctx,
+              expr.span,
+              "T0120",
               "Msil.Codegen: a lambda that uses an un-annotated parameter " + "('" + lp.name +
                 "') outside a direct higher-order-function call " +
                 "is not yet supported on --target dotnet — the boxed argument has " +
@@ -15221,6 +15339,7 @@ func lowerStmtsExprFromMsil(
     lowerBlockMsil(cctx, fctx, insns, deferBody)
     return MVoid
   }
+  rejectAwaitInDeferMsil(fctx, deferBody)
   val tryStartL = freshLabelMsil(fctx)
   val afterL = freshLabelMsil(fctx)
   insns.add(MLabel(id = tryStartL))
@@ -16423,6 +16542,12 @@ func lowerMatchExprMsil(
   val armTys: List[MsilType] = newList()
   val armNextLs: List[Int] = newList()
   val armRets: List[Bool] = newList()
+  // Bare nullary arms lowered before any concrete sibling fixed the canonical
+  // type arguments (arm index, offset of the body in the arm's buffer): they
+  // were built from the scrutinee-seeded guess or erased, and are lowered again
+  // once the sibling arms are known (#9621).
+  val guessedBareArms: List[Int] = newList()
+  val guessedBareStarts: List[Int] = newList()
   // Bare-nullary-case arm type inference (#3920): a bare `None` arm carries no
   // `T`, so it erases to `Option_None<object>` while a concrete sibling builds
   // `Option_Some<Expr>`; a downstream `match` then `isinst`s `Option_None`1<Expr>`
@@ -16493,6 +16618,10 @@ func lowerMatchExprMsil(
       }
     }
     val bare = (not hasEntryHint) and armBodyIsBareNullaryCaseMsil(cctx, fctx, arm.body)
+    if bare and runBest == 0 {
+      guessedBareArms.add(i)
+      guessedBareStarts.add(armInsns.count)
+    }
     val bareColl = (not hasEntryHint) and armBodyIsBareNewCollMsil(arm.body)
     val armTy = if bare and runningCanon.count > 0 {
       val savedH = pushHintArgsDirectMsil(fctx, runningCanon)
@@ -16542,6 +16671,26 @@ func lowerMatchExprMsil(
     armNextLs.add(nextArmL)
     armRets.add(ret)
     i = i + 1
+  }
+  // A bare `None` reached before any concrete sibling took the scrutinee's own
+  // type arguments (a guess that is right only for an identity-preserving
+  // rewrite).  A concrete sibling lowered after it knows the result's type
+  // arguments, so build the bare arm again with those (#9621).  A bare
+  // nullary-case path reads no local and has no side effect, so lowering it
+  // again after its arm's scope has closed is equivalent to lowering it in place.
+  if runBest > 0 {
+    var gi = 0
+    while gi < guessedBareArms.count {
+      val ai = guessedBareArms[gi]
+      val buf = armBuffers[ai]
+      while buf.count > guessedBareStarts[gi] {
+        buf.removeAt(buf.count - 1)
+      }
+      val savedG = pushHintArgsDirectMsil(fctx, runningCanon)
+      armTys[ai] = lowerExprOrBlockMsil(cctx, fctx, buf, arms[ai].body)
+      restoreHintTyArgs(fctx, savedG)
+      gi = gi + 1
+    }
   }
   fillTupleHolesMsil(cctx, fctx, armBuffers, armTys, armRets, tupleHoles)
 
@@ -17757,7 +17906,7 @@ func lowerPatternTestMsil(
           }
           val ordHit = match hintedOrd {
             case Some(o) -> Some(value = o)
-            case None -> resolveBareEnumCaseOrdinalByScope(cctx, fctx, pBindName, pat.span)
+            case None -> resolveBareEnumCaseOrdinalByScope(cctx, fctx, pBindName)
           }
           match ordHit {
             case Some(ordv) -> {
@@ -18010,7 +18159,7 @@ func lowerPatternTestMsil(
         // fall back to the bare name for robustness.
         val scopedOrd = match resolveEnumCaseOrdinalByScope(cctx, fctx, enumPenult, caseName) {
           case Some(o) -> Some(value = o)
-          case None -> resolveBareEnumCaseOrdinalByScope(cctx, fctx, caseName, pat.span)
+          case None -> resolveBareEnumCaseOrdinalByScope(cctx, fctx, caseName)
         }
         match scopedOrd {
           case Some(ordv) -> {
@@ -20838,6 +20987,14 @@ func emitBoxedToStringInvariantMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns
   insns.add(MLabel(id = afterL))
 }
 
+/// A name or call the AST lowering cannot resolve, recorded as a diagnostic that fails the build.  The AST lowering only runs for what the typed IR does
+/// not hold (extern stubs, module value initialisers, wire binding initialisers), whose calls of generics have no AST copy (D1517).  The value returned
+/// (`MObject`) is never emitted: the build fails with the diagnostic.
+func astLoweringErrorMsil(cctx: in CodegenCtx, span: in Span, code: in String, message: in String): MsilType {
+  cctx.diagnostics.add(errorDiagnostic(code, message, span))
+  MObject
+}
+
 // Lower a builtin or intra-package static call.
 func lowerBuiltinOrStaticCallMsil(
   cctx: in CodegenCtx,
@@ -22251,7 +22408,10 @@ func lowerBuiltinOrStaticCallMsil(
                 // written against `originPkg`'s scope, and only that
                 // package's `pub` functions (and those of the packages it
                 // imports) are callable from the calling package's assembly.
-                panic(
+                return astLoweringErrorMsil(
+                  cctx,
+                  path.span,
+                  "T0123",
                   "error[T0123] " + toString(path.span.startPos.line) + ":" + toString(path.span.startPos.column) +
                     ": unresolved call to '" +
                     funcName +
@@ -22274,7 +22434,10 @@ func lowerBuiltinOrStaticCallMsil(
                     "no module-level value or constant, no private type, no contract clause or default argument."
                 )
               }
-              panic(
+              return astLoweringErrorMsil(
+                cctx,
+                path.span,
+                "T0123",
                 "error[T0123] " + toString(path.span.startPos.line) + ":" + toString(path.span.startPos.column) +
                   ": unresolved call to '" +
                   funcName +
@@ -22395,6 +22558,14 @@ func emitSliceCopyLoopMsil(
   emitStoreSlot(insns, iSlot, fctx.paramCount)
   insns.add(MBr(label = loopL))
   insns.add(MLabel(id = afterL))
+}
+
+// A genuine `List<e>` receiver, which `.toList()` copies as it copies a slice (#9541).
+func isConcreteListRecvMsil(ty: in MsilType): Bool {
+  match ty {
+    case MConcreteList(_) -> true
+    case _ -> false
+  }
 }
 
 // True when `ty` is the lowered static type of `slice[T]` — gates the
@@ -22692,7 +22863,7 @@ func lowerSliceToListMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[
   emitListGetCount(cctx, insns, recvTy)
   val cntSlot = allocSlotMsil(fctx, "__slicetolist_cnt_" + toString(fctx.slotTicker.count), MInt)
   emitStoreSlot(insns, cntSlot, fctx.paramCount)
-  val e = match recvTy { case MArray(ee) -> ee; case _ -> MObject }
+  val e = match recvTy { case MArray(ee) -> ee; case MConcreteList(ee) -> ee; case _ -> MObject }
   insns.add(MListOp(op = LoCtor, elemTy = e))
   val newSlot = allocSlotMsil(fctx, "__slicetolist_new_" + toString(fctx.slotTicker.count), MConcreteList(elemTy = e))
   emitStoreSlot(insns, newSlot, fctx.paramCount)
@@ -22711,7 +22882,10 @@ func lowerSliceToListMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[
   emitListCastRecv(cctx, insns, recvTy)
   emitLoadSlot(insns, iSlot, fctx.paramCount)
   emitListGetItem(cctx, insns, recvTy)
-  castObjectToMsil(cctx, insns, e)
+  // A slice is read as an `object` through `IList`; a concrete `List<e>` already gives its `e`.
+  if not isConcreteListRecvMsil(recvTy) {
+    castObjectToMsil(cctx, insns, e)
+  }
   insns.add(MListOp(op = LoAdd, elemTy = e))
   emitLoadSlot(insns, iSlot, fctx.paramCount)
   insns.add(MLdcI4(v = 1))
@@ -23017,6 +23191,67 @@ func lowerGenericRecvCallMsil(
     )
   }
   None
+}
+
+/// `xs.set(i, v)` on a `List` and `m.set(k, v)` on a `Map`, the receiver already on the stack: the same store the
+/// indexed assignment `xs[i] = v` emits (`lowerAssignExprMsil`), so the element is widened, unboxed and stored exactly as
+/// that form does.  None for a receiver that is not a collection, so a user type's own `set` is left to its lookup.
+func lowerCollectionSetMsil(
+  cctx: in CodegenCtx,
+  fctx: in FuncCtx,
+  insns: in List[MInsn],
+  recv: in Expr,
+  recvTy: in MsilType,
+  args: in List[CallArg],
+): Option[MsilType] {
+  val keyExpr = callArgExpr(args[0])
+  val valExpr = callArgExpr(args[1])
+  match recvTy {
+    case MMapOf(_, _) -> {
+      insns.add(MCastclass(typeToken = cctx.tokDictObjTypeSpec))
+      val kTy = lowerExprMsil(cctx, fctx, insns, keyExpr)
+      collSlotArgMsil(cctx, insns, kTy, collElemSlotTyMsil(recvTy), recvTy)
+      val vTy = lowerAssignValueAtMsil(cctx, fctx, insns, valExpr, collValueSlotTyMsil(recvTy))
+      collSlotArgMsil(cctx, insns, vTy, collValueSlotTyMsil(recvTy), recvTy)
+      insns.add(MCallvirt(methodToken = cctx.tokDictObjSetItem))
+      Some(value = MVoid)
+    }
+    case MConcreteMap(mk, mv) -> {
+      emitDictCastRecv(cctx, insns, recvTy)
+      val kTy = widenPrimToSlotMsil(insns, lowerExprMsil(cctx, fctx, insns, keyExpr), mk)
+      coerceCallArgMsil(cctx, insns, kTy, mk)
+      collBoxIfNeeded(cctx, insns, kTy, recvTy)
+      val vTy = widenPrimToSlotMsil(insns, lowerAssignValueAtMsil(cctx, fctx, insns, valExpr, mv), mv)
+      coerceCallArgMsil(cctx, insns, vTy, mv)
+      collBoxIfNeeded(cctx, insns, vTy, recvTy)
+      emitDictSetItem(cctx, insns, recvTy)
+      Some(value = MVoid)
+    }
+    case MConcreteList(le) -> {
+      emitListCastRecv(cctx, insns, recvTy)
+      lowerExprMsil(cctx, fctx, insns, keyExpr)
+      val vTy = widenPrimToSlotMsil(insns, lowerAssignValueAtMsil(cctx, fctx, insns, valExpr, le), le)
+      coerceCallArgMsil(cctx, insns, vTy, le)
+      collBoxIfNeeded(cctx, insns, vTy, recvTy)
+      emitListSetItem(cctx, insns, recvTy)
+      Some(value = MVoid)
+    }
+    case MArray(_) -> panic(sliceElementStorePanicMsil())
+    case _ -> if isListRecvMsil(recvTy) or erasedRecvIsStdListMsil(cctx, fctx, recvTy, recv) {
+      insns.add(MCastclass(typeToken = cctx.tokListObjTypeSpec))
+      lowerExprMsil(cctx, fctx, insns, keyExpr)
+      val vTy = widenPrimToSlotMsil(
+        insns,
+        lowerAssignValueAtMsil(cctx, fctx, insns, valExpr, collElemSlotTyMsil(recvTy)),
+        collElemSlotTyMsil(recvTy)
+      )
+      boxIfNeededMsil(cctx, insns, vTy)
+      insns.add(MCallvirt(methodToken = cctx.tokListObjSetItem))
+      Some(value = MVoid)
+    } else {
+      None
+    }
+  }
 }
 
 func lowerMethodCallMsil(
@@ -23633,6 +23868,13 @@ func lowerMethodCallMsil(
       }
     }
     case _ -> {
+    }
+  }
+  // `xs.set(i, v)` and `m.set(k, v)` (docs/01 section 5.6, D694) store as `xs[i] = v` and `m[k] = v` do (#9542).
+  if memberName == "set" and args.count == 2 {
+    match lowerCollectionSetMsil(cctx, fctx, insns, recv, recvTy, args) {
+      case Some(t) -> return t
+      case None -> ()
     }
   }
   if memberName == "add" {
@@ -24382,7 +24624,7 @@ func lowerMethodCallMsil(
     lowerSliceConcatMsil(cctx, fctx, insns, recvTy, args)
   } else if memberName == "slice" and args.count == 2 and isSliceRecvMsil(recvTy) {
     lowerSliceSliceMsil(cctx, fctx, insns, recvTy, args)
-  } else if memberName == "toList" and args.count == 0 and isSliceRecvMsil(recvTy) {
+  } else if memberName == "toList" and args.count == 0 and (isSliceRecvMsil(recvTy) or isConcreteListRecvMsil(recvTy)) {
     lowerSliceToListMsil(cctx, fctx, insns, recvTy)
   } else {
     match recvTy {
@@ -24634,7 +24876,55 @@ func keepPatternBindsAcrossAwaitMsil(fctx: in FuncCtx, insns: in List[MInsn], ke
 func patternAwaitFieldsUpperBoundMsil(pat: in Pattern): Int {
   val names: List[String] = newList()
   countPatBindNamesMsil(pat, names)
-  names.count
+  names.count + patternNestedValueTempsMsil(pat)
+}
+
+// The intermediate values the typed-IR lowering of a suspending arm holds in fields besides the names the pattern binds: the payload of a
+// constructor pattern that has patterns of its own, a tuple, a record and an `@` binding's subject.  An upper bound, as the rest of the
+// prediction is: the class is padded up to it.
+func patternNestedValueTempsMsil(pat: in Pattern): Int {
+  match pat.kind {
+    case PBinding(_, inner) -> match inner { case Some(ip) -> 1 + patternNestedValueTempsMsil(ip); case None -> 0 }
+    case PTuple(patterns) -> {
+      var n = 1
+      for sub in patterns {
+        n = n + patternNestedValueTempsMsil(sub)
+      }
+      n
+    }
+    case PParen(inner) -> patternNestedValueTempsMsil(inner)
+    case PTypeTest(inner, _) -> 1 + patternNestedValueTempsMsil(inner)
+    case PConstructor(_, args) -> {
+      var n = if args.count > 0 { 1 } else { 0 }
+      for sub in args {
+        n = n + patternNestedValueTempsMsil(sub)
+      }
+      n
+    }
+    case PRecord(_, fields, _) -> {
+      var n = 1
+      for f in fields {
+        match f {
+          case RPFNamed(_, fp, _) -> {
+            n = n + patternNestedValueTempsMsil(fp)
+          }
+          case RPFShort(_, _) -> ()
+        }
+      }
+      n
+    }
+    case POr(alts) -> {
+      var most = 0
+      for a in alts {
+        val k = patternNestedValueTempsMsil(a)
+        if k > most {
+          most = k
+        }
+      }
+      most
+    }
+    case _ -> 0
+  }
 }
 
 func checkForAwaitFieldsMsil(p: in ForProtocolMsil, keep: in Bool, kept: in List[Int]): Unit {
@@ -27176,6 +27466,17 @@ pub func lowerBlockMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MI
 // exception, on `return` via the function epilogue's `leave` (D-progress-373),
 // and on `break`/`continue` via their `leave` lowering (D-progress-371).
 // Multiple defers nest, giving reverse-declaration execution order.  #1477.
+// A deferred block that awaits, in an async function's state machine, cannot be a `finally` handler: the CLR cannot suspend
+// inside one.  Only the TIR lowering (docs/70 phase 4c, D1089) runs it outside the protected region; a function it did not
+// lower would load as invalid IL, so refuse with the reason (#9502).
+func rejectAwaitInDeferMsil(fctx: in FuncCtx, deferBody: in Block): Unit {
+  if fctx.phaseBCtx.count > 0 and blockContainsAwaitMsil(deferBody) {
+    panic(
+      "an `await` in a `defer` block of an async function is lowered only from the typed IR, which did not lower this function (docs/70 phase 4c, #9502)"
+    )
+  }
+}
+
 func lowerStmtsFromMsil(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
@@ -27195,6 +27496,7 @@ func lowerStmtsFromMsil(
         }
         val restBlock = Block(statements = rest, span = stmts[i].span)
         val noCatches: List[CatchClause] = newList()
+        rejectAwaitInDeferMsil(fctx, deferBody)
         lowerTryCatchMsil(cctx, fctx, insns, restBlock, noCatches, Some(value = deferBody))
         return
       }
@@ -27466,10 +27768,14 @@ func insnStackDelta(insn: in MInsn): Int {
     case MStfldGeneric(_, _, _, _) -> -2
     case MLdfldaGeneric(_, _, _, _) -> 0
     case MCallvirtGeneric(_, _, _, _, _) -> 1
+    case MCallStaticGeneric(_, _, _, _, _) -> 1
     case MNewobjGenericCase(_, _, _) -> 1
     case MNewobjGenericByName(_, _, _) -> 1
     case MBox(_) -> 0
     case MUnboxAny(_) -> 0
+    case MBoxTypeVar(_) -> 0
+    case MUnboxAnyTypeVar(_) -> 0
+    case MInitobjTypeVar(_) -> -1
     case MNewarr(_) -> 0
     case MStelemRef -> -3
     case MStelem(_) -> -3
@@ -27506,6 +27812,7 @@ func insnStackDelta(insn: in MInsn): Int {
     case MInitobj(_) -> -1
     case MCallAwaitUnsafeOnCompleted(_, _, _) -> 1
     case MCallByName(_, _) -> 1
+    case MLdftnByName(_, _) -> 1
     case MCallUnsafeAsByref(_, _, _) -> 0
   }
 }
@@ -28040,10 +28347,8 @@ func buildValueTaskGenericMsilTypeFromClrFqn(cctx: in CodegenCtx, declaredClrFqn
   val prefix = "System.Threading.Tasks.ValueTask`1["
   val innerFqn = declaredClrFqn.substring(prefix.length, declaredClrFqn.length - prefix.length - 1)
   ensureMetadataIndex(cctx)
-  val innerSp = splitTypeFqn(innerFqn)
-  val innerAsm = assemblyForTypeMsil(cctx, innerFqn)
-  val innerRow = internFfiTypeRef(cctx, innerAsm, innerSp.ns, innerSp.name)
-  val innerTy = MClassRef(typeRefCode = (innerRow * 4) + 1, clrFqn = innerFqn)
+  // The type argument is a class, a struct or a scalar as the host's metadata says (`ValueTask<int>` is not `ValueTask<class Int32>`, D1465).
+  val innerTy = argFqnToMsil(cctx, innerFqn)
   // Reuse the ALREADY-REGISTERED `cctx.trValueTask1` row (added once at
   // CodegenCtx init via `ctxAddTypeRef`, ~line 1638, for the
   // IAsyncEnumerator/MoveNextAsync interop path) instead of interning a
@@ -28090,7 +28395,11 @@ func buildValueTaskGenericMsilTypeFromClrFqn(cctx: in CodegenCtx, declaredClrFqn
 // exact shape that crashed the mint-only F# emitter (see
 // lookupDeclaredClrFqnForTypeExpr's doc comment).
 func resolveValueTaskGenericMsilType(cctx: in CodegenCtx, te: in TypeExpr, pkgName: in String): Option[MsilType] {
-  val declaredClrFqn = lookupDeclaredClrFqnForTypeExpr(cctx, te, pkgName)
+  valueTaskTypeOfFqnMsil(cctx, lookupDeclaredClrFqnForTypeExpr(cctx, te, pkgName))
+}
+
+/// The closed `ValueTask<T>` of the extern type whose CLR name is `declaredClrFqn`, or `None` when it is not one.
+func valueTaskTypeOfFqnMsil(cctx: in CodegenCtx, declaredClrFqn: in String): Option[MsilType] {
   val prefix = "System.Threading.Tasks.ValueTask`1["
   if declaredClrFqn.length > 0 and String.startsWith(declaredClrFqn, prefix) and String.endsWith(declaredClrFqn, "]") {
     Some(value = buildValueTaskGenericMsilTypeFromClrFqn(cctx, declaredClrFqn))
@@ -28344,7 +28653,11 @@ func decimalDigitValue(c: in Char): Int {
   }
 }
 
-func genericArityOfName(simpleName: in String): Int {
+// The arity a CLR generic type name carries (`Dictionary`2` is 2).  A closed
+// instantiation `List`1[System.Int32]` is read from its head: the digits of
+// the type arguments (`Int32`) and a backtick inside them are not the arity (#10131).
+func genericArityOfName(name: in String): Int {
+  val simpleName = stripBracketSuffix(name)
   val bt = String.lastIndexOfRaw(simpleName, "`")
   if bt < 0 {
     return 0
@@ -28691,32 +29004,7 @@ func externTargetBracketGenericInstMsil(
         return None
       }
       match mapGet(cctx.externTypeNames, seg) {
-        case Some(clrFqn) -> {
-          if String.startsWith(clrFqn, "Lyric.") or not isClosedGenericInstFqn(clrFqn) {
-            None
-          } else {
-            ensureMetadataIndex(cctx)
-            val cleanFqn = stripBracketSuffix(clrFqn)
-            val concreteArgFqns = parseBracketArgFqns(clrFqn)
-            // Same SDK-less fallback as `argFqnToMsil` (#7484): an empty
-            // metadata vtypeSet must not silently mistag a value-type
-            // generic-declaring type (e.g. a hypothetical `ValueTask`1[...]`
-            // alias) as a reference type.
-            val isValType = Mdr.isValueTypeFqn(cctx.metadataVtypeSet, cleanFqn) or clrIsValueType(cleanFqn)
-            val giRefRow = internFfiTypeRefNested(cctx, cleanFqn)
-            val typeArgs: List[MsilType] = newList()
-            var i = 0
-            while i < concreteArgFqns.count {
-              typeArgs.add(argFqnToMsil(cctx, concreteArgFqns[i]))
-              i = i + 1
-            }
-            if isValType {
-              Some(value = MValueTypeGenericInst(typeRefCode = tdrTypeRef(giRefRow), headFqn = cleanFqn, typeArgs = typeArgs))
-            } else {
-              Some(value = MGenericInst(typeRefCode = tdrTypeRef(giRefRow), headFqn = cleanFqn, typeArgs = typeArgs))
-            }
-          }
-        }
+        case Some(clrFqn) -> bracketGenericInstOfFqnMsil(cctx, clrFqn)
         case None -> None
       }
     }
@@ -28724,11 +29012,42 @@ func externTargetBracketGenericInstMsil(
   }
 }
 
+/// The closed `GENERICINST` of the extern type whose CLR name is the bracket-suffixed `clrFqn`
+/// (`System.Collections.Generic.List`1[System.String]`), or `None` for any other name.  What an `@externTarget`
+/// parameter or result declared with such an alias maps to, for the AST (`externTargetBracketGenericInstMsil`) and
+/// the TIR (`externStubOfTirMsil`) front halves alike.
+func bracketGenericInstOfFqnMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
+  if String.startsWith(clrFqn, "Lyric.") or not isClosedGenericInstFqn(clrFqn) {
+    None
+  } else {
+    ensureMetadataIndex(cctx)
+    val cleanFqn = stripBracketSuffix(clrFqn)
+    val concreteArgFqns = parseBracketArgFqns(clrFqn)
+    // Same SDK-less fallback as `argFqnToMsil` (#7484): an empty
+    // metadata vtypeSet must not silently mistag a value-type
+    // generic-declaring type (e.g. a hypothetical `ValueTask`1[...]`
+    // alias) as a reference type.
+    val isValType = Mdr.isValueTypeFqn(cctx.metadataVtypeSet, cleanFqn) or clrIsValueType(cleanFqn)
+    val giRefRow = internFfiTypeRefNested(cctx, cleanFqn)
+    val typeArgs: List[MsilType] = newList()
+    var i = 0
+    while i < concreteArgFqns.count {
+      typeArgs.add(argFqnToMsil(cctx, concreteArgFqns[i]))
+      i = i + 1
+    }
+    if isValType {
+      Some(value = MValueTypeGenericInst(typeRefCode = tdrTypeRef(giRefRow), headFqn = cleanFqn, typeArgs = typeArgs))
+    } else {
+      Some(value = MGenericInst(typeRefCode = tdrTypeRef(giRefRow), headFqn = cleanFqn, typeArgs = typeArgs))
+    }
+  }
+}
+
 func emitGenericExternMember(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
   insns: in List[MInsn],
-  decl: in FunctionDecl,
+  stub: in ExternStub,
   r: in FfiResolved,
   resolvedFqn: in String,
   paramTypes: in List[MsilType],
@@ -28815,7 +29134,7 @@ func emitGenericExternMember(
             path,
             cleanFqn,
             r.memberName,
-            decl.params.count
+            stub.paramTypes.count
           )
         }
       }
@@ -28823,7 +29142,7 @@ func emitGenericExternMember(
         case Some(_) -> ()
         case None -> {
           val getter = "get_" + r.memberName
-          match Mdr.decodeExternMethodSig(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, path, cleanFqn, getter, decl.params.count) {
+          match Mdr.decodeExternMethodSig(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, path, cleanFqn, getter, stub.paramTypes.count) {
             case Some(gsig) -> {
               sigOpt = Some(value = gsig)
               emitMemberName = getter
@@ -28864,30 +29183,9 @@ func emitGenericExternMember(
       // Lyric wrapper's declared parameter count, or our positional mapping
       // would be wrong.
       val expectedDeclParams = if isInstance { memberParams.count + 1 } else { memberParams.count }
-      if not convOk or expectedDeclParams != decl.params.count {
+      if not convOk or expectedDeclParams != stub.paramTypes.count {
         return false
       }
-      // Instance calls on a value-type declaring generic are unsupported:
-      // the receiver arrives `object`-boxed with no marshaling path back to
-      // a managed pointer implemented here, and the receiver-loading code
-      // below unconditionally emits `MCastclass` — valid only for a
-      // reference type (ECMA-335 §III.4.6). Returning `false` here would
-      // only hand the call to the "legacy" (non-generic-member) resolution
-      // path below, which has no TypeSpec-parent concept either and could
-      // just as easily emit a different runtime-faulting shape instead of a
-      // genuine build-time error. Panic instead, so this unsupported shape
-      // fails loudly at compile time rather than producing a binary that
-      // compiles clean and faults at runtime/verification (#5809).
-      if isValType and isInstance {
-        panic(
-          "Msil.Codegen: FFI extern '" + resolvedFqn + "." + r.memberName + "' on '" + decl.name +
-            "' is an INSTANCE call on a value-type generic-declaring type — unsupported (the receiver " +
-            "arrives object-boxed with no marshaling path to the managed pointer an instance call on a " +
-            "struct requires). Only constructor calls and static members are currently supported for " +
-            "value-type generic-declaring externs; see D-progress-686 / #5809."
-        )
-      }
-
       // A member that is BOTH on a generic-declaring type AND has its OWN
       // method-level generic parameters (e.g. `List<T>.ConvertAll<TOutput>`)
       // needs a MethodSpec (ECMA-335 §II.23.2.29) to instantiate the
@@ -28907,7 +29205,7 @@ func emitGenericExternMember(
       // family of declined-rather-than-silently-broken shapes.
       if sig.isGeneric {
         panic(
-          "Msil.Codegen: FFI extern '" + resolvedFqn + "." + r.memberName + "' on '" + decl.name +
+          "Msil.Codegen: FFI extern '" + resolvedFqn + "." + r.memberName + "' on '" + stub.name +
             "' is a member of a generic-declaring type that ALSO has its own method-level generic " +
             "parameters (e.g. List<T>.ConvertAll<TOutput>) — unsupported (no MethodSpec-emission path " +
             "exists for this combination; the declaring-type TypeSpec alone cannot instantiate the " +
@@ -28991,14 +29289,34 @@ func emitGenericExternMember(
                 retArgs = Some(value = targs)
               }
             }
+            // A constructor returning a Lyric `List[E]`/`Map[K, V]` builds the real `List`1<E>`/`Dictionary`2<K,V>` its
+            // result type names, not the `<object,...>` erasure (D1449).
+            case MConcreteList(elemTy) -> {
+              if cleanFqn == "System.Collections.Generic.List`1" {
+                val la: List[MsilType] = newList()
+                la.add(elemTy)
+                retArgs = Some(value = la)
+              }
+            }
+            case MConcreteMap(keyTy, valTy) -> {
+              if cleanFqn == "System.Collections.Generic.Dictionary`2" {
+                val ma: List[MsilType] = newList()
+                ma.add(keyTy)
+                ma.add(valTy)
+                retArgs = Some(value = ma)
+              }
+            }
             case _ -> ()
           }
         } else if isInstance and paramTypes.count > 0 {
-          // No `MValueTypeGenericInst` arm here: the `isValType and isInstance`
-          // panic guard above already excludes every path that reaches this
-          // branch from a value-type declaring type, so a matching receiver
-          // instantiation can only ever surface as `MGenericInst` (#5848).
           match paramTypes[0] {
+            // A receiver that is the closed struct itself (not the `object` an erased `VT[T]` is): the call's TypeSpec is that
+            // instantiation, so the address of the receiver agrees with it (D1465).
+            case MValueTypeGenericInst(_, headFqn, targs) -> {
+              if headFqn == cleanFqn and targs.count == arity {
+                retArgs = Some(value = targs)
+              }
+            }
             case MGenericInst(_, headFqn, targs) -> {
               if headFqn == cleanFqn and targs.count == arity {
                 retArgs = Some(value = targs)
@@ -29134,7 +29452,17 @@ func emitGenericExternMember(
       // or `newobj`.  Emitting `newobj` ahead of the argument-push loop would
       // fire it against an empty stack for a ctor wrapper that takes arguments
       // (#3419); only the zero-argument ctor happened to be correct.
-      if isInstance {
+      if isInstance and isValType {
+        // An instance member of a struct is called on the address of the receiver with `call` (a `callvirt` on a managed pointer is invalid IL,
+        // ECMA-335 III.4.2).  The receiver arrives boxed (the signature of a function over a generic struct is `object`): it is unboxed into a
+        // temporary typed as the closed struct, the instantiation the MemberRef's TypeSpec names, and the temporary's address is the receiver (D1465).
+        val tmp = fctx.locals.count
+        fctx.locals.add(MValueTypeGenericInst(typeRefCode = tdrTypeRef(typeRefRow), headFqn = cleanFqn, typeArgs = objArgs))
+        insns.add(MLdarg(slot = 0))
+        insns.add(MUnboxAny(typeToken = tsTok))
+        insns.add(MStloc(slot = tmp))
+        insns.add(MLdloca(slot = tmp))
+      } else if isInstance {
         insns.add(MLdarg(slot = 0))
         insns.add(MCastclass(typeToken = tsTok))
       }
@@ -29193,7 +29521,7 @@ func emitGenericExternMember(
               // follow-up once a genuine repro exists.
               case MValueTypeGenericInst(_, headFqn, _) -> {
                 panic(
-                  "Msil.Codegen: FFI extern '" + resolvedFqn + "." + r.memberName + "' on '" + decl.name +
+                  "Msil.Codegen: FFI extern '" + resolvedFqn + "." + r.memberName + "' on '" + stub.name +
                     "' has a parameter that is a value-type-shaped closed generic instantiation ('" +
                     headFqn +
                     "') over the declaring type's own generic parameter — unsupported (no `unbox.any` path is " +
@@ -29220,7 +29548,7 @@ func emitGenericExternMember(
       }
       if r.isCtor {
         insns.add(MNewobj(ctorToken = mrTok))
-      } else if isInstance {
+      } else if isInstance and not isValType {
         insns.add(MCallvirt(methodToken = mrTok))
       } else {
         insns.add(MCall(methodToken = mrTok))
@@ -29241,9 +29569,16 @@ func emitGenericExternMember(
         var mk = 0
         while mk < marshalBclIdx.count {
           val lyIdx = if isInstance { marshalBclIdx[mk] + 1 } else { marshalBclIdx[mk] }
+          val pointee = marshalPointee[mk]
+          // A BCL `out` of an erased value type writes `default(object)`, null, for a miss (a missing key of
+          // `TryGetValue`): there is no boxed value to unbox, so the caller's slot keeps its value (#9789).
+          val writtenL = if isValueType(pointee) { freshLabelMsil(fctx) } else { 0 - 1 }
+          if writtenL >= 0 {
+            insns.add(MLdloc(slot = marshalTmp[mk]))
+            insns.add(MBrFalse(label = writtenL))
+          }
           insns.add(MLdarg(slot = lyIdx))         // the byref pointer
           insns.add(MLdloc(slot = marshalTmp[mk]))  // the object the BCL wrote
-          val pointee = marshalPointee[mk]
           if isValueType(pointee) {
             insns.add(MUnboxAny(typeToken = boxTypeRef(cctx, pointee)))
           } else {
@@ -29253,6 +29588,9 @@ func emitGenericExternMember(
             }
           }
           insns.add(MStind(ty = pointee))
+          if writtenL >= 0 {
+            insns.add(MLabel(id = writtenL))
+          }
           mk = mk + 1
         }
         if resIdx >= 0 {
@@ -29505,53 +29843,106 @@ func typeExprToMsilGenBodyOrCtx(
 // erasing the type arguments to `object`.  Mirrors the `retArgs` selection
 // there; the two must agree or the delegate and the receiver TypeSpec diverge.
 func externGenericReifiedMsil(
-  cctx: in CodegenCtx,
-  decl: in FunctionDecl,
-  pkgName: in String,
-  declGenerics: in List[String],
+  info: in ExternSigInfo,
   cleanFqn: in String,
   arity: in Int,
   isCtor: in Bool,
   isInstance: in Bool,
 ): Bool {
   if isCtor {
-    match decl.ret {
-      case None -> false
-      case Some(te) -> {
-        val ty = match resolveValueTaskGenericMsilType(cctx, te, pkgName) {
-          case Some(rt) -> rt
-          case None -> match externTargetBracketGenericInstMsil(cctx, te, pkgName, declGenerics) {
-            case Some(gi) -> gi
-            case None -> typeExprToMsilGenBodyOrCtx(cctx, te, pkgName, declGenerics)
-          }
-        }
-        match ty {
-          case MValueTypeGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
-          case MGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
-          case _ -> false
-        }
-      }
+    match info.retTy() {
+      case MValueTypeGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
+      case MGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
+      case MConcreteList(_) -> cleanFqn == "System.Collections.Generic.List`1"
+      case MConcreteMap(_, _) -> cleanFqn == "System.Collections.Generic.Dictionary`2"
+      case _ -> false
     }
-  } else if isInstance and decl.params.count > 0 {
-    val p0 = decl.params[0].ty
-    match p0.kind {
-      case TFunction(_, _) -> true
-      case _ -> {
-        val ty = match externTargetBracketGenericInstMsil(cctx, p0, pkgName, declGenerics) {
-          case Some(gi) -> gi
-          case None -> typeExprToMsilGenBodyOrCtx(cctx, p0, pkgName, declGenerics)
-        }
-        match ty {
-          case MGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
-          case MConcreteList(_) -> cleanFqn == "System.Collections.Generic.List`1"
-          case MConcreteMap(_, _) -> cleanFqn == "System.Collections.Generic.Dictionary`2"
-          case _ -> false
-        }
+  } else if isInstance and info.paramCount > 0 {
+    if info.fnArity[0] >= 0 {
+      true
+    } else {
+      match info.param0Ty() {
+        case MGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
+        case MConcreteList(_) -> cleanFqn == "System.Collections.Generic.List`1"
+        case MConcreteMap(_, _) -> cleanFqn == "System.Collections.Generic.Dictionary`2"
+        case _ -> false
       }
     }
   } else {
     false
   }
+}
+
+/// What the resolution of an `@externTarget` function's delegate parameters reads of the function (D1163): its target and
+/// hint, how many parameters it has and which are function-typed (their arity, else -1), the MSIL type the general mapping
+/// gives each parameter (the overload scoring compares it), the result type, and the type of the first parameter (the
+/// receiver of an instance call).  Built from the AST (`externSigInfoOfDecl`) or from the TIR (`externStubOfTirMsil`), so
+/// the slot logic is shared.
+record ExternSigInfo {
+  target: String
+  hint: ResolveHint
+  paramCount: Int
+  fnArity: List[Int]
+  argTy: (Int) -> MsilType
+  param0Ty: () -> MsilType
+  retTy: () -> MsilType
+}
+
+func constArgTyFnMsil(tys: in List[MsilType]): (Int) -> MsilType {
+  { i: Int -> tys[i] }
+}
+
+func constTyFnMsil(t: in MsilType): () -> MsilType {
+  { -> t }
+}
+
+func declArgTyFnMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): (Int) -> MsilType {
+  { i: Int -> typeExprToMsilCtx(cctx, decl.params[i].ty, pkgName) }
+}
+
+func declParam0TyFnMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): () -> MsilType {
+  { ->
+    val declGenerics = genericNamesOf(decl.generics)
+    val p0 = decl.params[0].ty
+    match externTargetBracketGenericInstMsil(cctx, p0, pkgName, declGenerics) {
+      case Some(gi) -> gi
+      case None -> typeExprToMsilGenBodyOrCtx(cctx, p0, pkgName, declGenerics)
+    }
+  }
+}
+
+func declRetTyFnMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): () -> MsilType {
+  { ->
+    val declGenerics = genericNamesOf(decl.generics)
+    match decl.ret {
+      case None -> MVoid
+      case Some(te) -> match resolveValueTaskGenericMsilType(cctx, te, pkgName) {
+        case Some(rt) -> rt
+        case None -> match externTargetBracketGenericInstMsil(cctx, te, pkgName, declGenerics) {
+          case Some(gi) -> gi
+          case None -> typeExprToMsilGenBodyOrCtx(cctx, te, pkgName, declGenerics)
+        }
+      }
+    }
+  }
+}
+
+/// The `ExternSigInfo` of `decl`, read from its annotations and type expressions.  The type mappings are read on demand, as
+/// the slot resolution asks for them: building the info interns nothing.
+func externSigInfoOfDecl(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): ExternSigInfo {
+  val fnArity: List[Int] = newList()
+  for p in decl.params {
+    fnArity.add(match p.ty.kind { case TFunction(fnParams, _) -> fnParams.count; case _ -> -1 })
+  }
+  ExternSigInfo(
+    target = externTargetStringMsil(decl.annotations),
+    hint = hintFromAnnotations(decl.annotations),
+    paramCount = decl.params.count,
+    fnArity = fnArity,
+    argTy = declArgTyFnMsil(cctx, decl, pkgName),
+    param0Ty = declParam0TyFnMsil(cctx, decl, pkgName),
+    retTy = declRetTyFnMsil(cctx, decl, pkgName)
+  )
 }
 
 // How an `@externTarget` function-typed parameter reaches the BCL (#5525,
@@ -29592,18 +29983,18 @@ func isFuncOrActionFqnMsil(fqn: in String): Bool {
 // carries a real closed instantiation (`externGenericReifiedMsil`); the slot's
 // `mask` reflects that one decision so the delegate, the wrapper's parameter
 // and the lifted lambda cannot disagree.
-func externDelegateSlotMsil(
-  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, idx: in Int
+func externDelegateSlotOfInfoMsil(
+  cctx: in CodegenCtx, info: in ExternSigInfo, idx: in Int
 ): Option[ExternDelegateSlotMsil] {
-  val target = externTargetStringMsil(decl.annotations)
+  val target = info.target
   if target == "" {
     return None
   }
-  val nparams = match decl.params[idx].ty.kind { case TFunction(fnParams, _) -> fnParams.count; case _ -> -1 }
+  val nparams = info.fnArity[idx]
   if nparams < 0 {
     return None
   }
-  match resolveExternTarget(target, hintFromAnnotations(decl.annotations)) {
+  match resolveExternTarget(target, info.hint) {
     case None -> None
     case Some(r) -> {
       val arity = genericArityOfName(r.typeName)
@@ -29612,7 +30003,7 @@ func externDelegateSlotMsil(
       val declGenericArgsKnown = arity > 0 and parseBracketArgFqns(r.typeName).count == arity
       ensureMetadataIndex(cctx)
       // The delegate is the receiver of its own `Invoke`.
-      if idx == 0 and arity <= 0 and r.memberName == "Invoke" and not r.isCtor and decl.params.count > 1 and (match delegateInvokeMethodMsil(cctx, cleanFqn) { case Some(_) -> true; case None -> false }) {
+      if idx == 0 and arity <= 0 and r.memberName == "Invoke" and not r.isCtor and info.paramCount > 1 and (match delegateInvokeMethodMsil(cctx, cleanFqn) { case Some(_) -> true; case None -> false }) {
         if isFuncOrActionFqnMsil(cleanFqn) {
           return None
         }
@@ -29647,14 +30038,14 @@ func externDelegateSlotMsil(
                   val inst = not m.isStatic and not r.isCtor
                   val declOffset = if inst { 1 } else { 0 }
                   val bi = idx - declOffset
-                  if m.name == r.memberName and m.genericArity == 0 and m.paramTypes.count == decl.params.count - declOffset and bi >= 0 and delegateParamFitsMsil(cctx, m.paramTypes[bi], nparams) {
+                  if m.name == r.memberName and m.genericArity == 0 and m.paramTypes.count == info.paramCount - declOffset and bi >= 0 and delegateParamFitsMsil(cctx, m.paramTypes[bi], nparams) {
                     var total = 0
                     var ok = true
                     var pj = 0
                     while pj < m.paramTypes.count and ok {
                       val lyricIdx = pj + declOffset
                       if lyricIdx != idx {
-                        match argTyToSig(typeExprToMsilCtx(cctx, decl.params[lyricIdx].ty, pkgName)) {
+                        match argTyToSig(info.argTy(lyricIdx)) {
                           case Some(sg) -> {
                             val sc = Mdr.scoreSigTypeLenient(sg, m.paramTypes[pj])
                             if sc < 0 {
@@ -29682,9 +30073,18 @@ func externDelegateSlotMsil(
                     val bclIdx = if bestInstance { idx - 1 } else { idx }
                     // Whether this call erases the declaring type's arguments.
                     val erasing = arity > 0 and not declGenericArgsKnown and
-                      not externGenericReifiedMsil(cctx, decl, pkgName, genericNamesOf(decl.generics), cleanFqn, arity, r.isCtor, bestInstance)
+                      not externGenericReifiedMsil(info, cleanFqn, arity, r.isCtor, bestInstance)
                     match delegateParamMsilType(cctx, chosen.paramTypes[bclIdx]) {
-                      case Some(MGenericInst(_, headFqn, targs)) -> {
+                      case Some(MGenericInst(_, headFqn, targs0)) -> {
+                        // A receiver (or constructed result) that is a real `List<E>` / `Dictionary<K, V>` closes the declaring type's
+                        // `!N` positions of the delegate with its own arguments (D1449).
+                        val targs = if erasing {
+                          targs0
+                        } else if declGenericArgsKnown {
+                          closeWithDeclaredArgsMsil(cctx, parseBracketArgFqns(r.typeName), targs0)
+                        } else {
+                          closeDeclaringArgsMsil(info, cleanFqn, r.isCtor, bestInstance, targs0)
+                        }
                         val delegateFqn = stripBracketSuffix(headFqn)
                         val hasVars = erasedVarCountMsil(targs) > 0
                         if isFuncOrActionFqnMsil(headFqn) {
@@ -29801,6 +30201,49 @@ func delegateParamFitsMsil(cctx: in CodegenCtx, pt: in Mdr.SigType, nparams: in 
   }
 }
 
+/// `targs` with each `MTypeVar(k)` replaced by the k-th type argument of the concrete `List`/`Dictionary` the member's receiver (an
+/// instance call) or result (a constructor) is, when it is one of `cleanFqn`; `targs` unchanged otherwise.
+func closeDeclaringArgsMsil(
+  info: in ExternSigInfo,
+  cleanFqn: in String,
+  isCtor: in Bool,
+  isInstance: in Bool,
+  targs: in List[MsilType],
+): List[MsilType] {
+  val carrier = if isCtor { info.retTy() } else if isInstance and info.paramCount > 0 { info.param0Ty() } else { MVoid }
+  val closed: List[MsilType] = newList()
+  match carrier {
+    case MConcreteList(el) -> if cleanFqn == "System.Collections.Generic.List`1" { closed.add(el) }
+    case MConcreteMap(k, v) -> if cleanFqn == "System.Collections.Generic.Dictionary`2" { closed.add(k); closed.add(v) }
+    case _ -> ()
+  }
+  if closed.count == 0 {
+    return targs
+  }
+  val closedArgs: List[MsilType] = newList()
+  for t in targs {
+    closedArgs.add(match t { case MTypeVar(k) -> if k < closed.count { closed[k] } else { t }; case _ -> t })
+  }
+  closedArgs
+}
+
+// The delegate type arguments of a member of a generic host type whose own arguments the target names
+// (`List`1[System.Int32]`): each `!N` is the N-th declared argument, so `Predicate<!0>` is `Predicate<int>` (D1477).
+func closeWithDeclaredArgsMsil(
+  cctx: in CodegenCtx, declaredFqns: in List[String], targs: in List[MsilType]
+): List[MsilType] {
+  val closedArgs: List[MsilType] = newList()
+  for t in targs {
+    closedArgs.add(
+      match t {
+        case MTypeVar(k) -> if k < declaredFqns.count { argFqnToMsil(cctx, declaredFqns[k]) } else { t }
+        case _ -> t
+      }
+    )
+  }
+  closedArgs
+}
+
 func erasedVarCountMsil(tys: in List[MsilType]): Int {
   var n = 0
   var i = 0
@@ -29874,6 +30317,33 @@ func namedDelegateSlotMsil(
         )
       )
     }
+  }
+}
+
+/// The delegate slot of `decl`'s parameter `idx` (see `externDelegateSlotOfInfoMsil`), for the header builders.
+func externDelegateSlotMsil(
+  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, idx: in Int
+): Option[ExternDelegateSlotMsil] {
+  if externTargetStringMsil(decl.annotations) == "" {
+    return None
+  }
+  match decl.params[idx].ty.kind {
+    case TFunction(_, _) -> externDelegateSlotOfInfoMsil(cctx, externSigInfoOfDecl(cctx, decl, pkgName), idx)
+    case _ -> None
+  }
+}
+
+func erasedDelegateMaskOfInfoMsil(cctx: in CodegenCtx, info: in ExternSigInfo, idx: in Int): List[Bool] {
+  match externDelegateSlotOfInfoMsil(cctx, info, idx) {
+    case Some(slot) -> slot.mask
+    case None -> newList()
+  }
+}
+
+func namedDelegateParamTypeOfInfoMsil(cctx: in CodegenCtx, info: in ExternSigInfo, idx: in Int): Option[MsilType] {
+  match externDelegateSlotOfInfoMsil(cctx, info, idx) {
+    case Some(slot) -> if slot.named { Some(value = slot.delegateTy) } else { None }
+    case None -> None
   }
 }
 
@@ -30348,7 +30818,7 @@ func emitGenericMethodExternCall(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
   insns: in List[MInsn],
-  decl: in FunctionDecl,
+  stub: in ExternStub,
   r: in FfiResolved,
   parentRow: in Int,
   emitMember: in String,
@@ -30380,7 +30850,7 @@ func emitGenericMethodExternCall(
   }
   val isInstance = msig.hasThis and not r.isCtor
   val expectedDeclParams = if isInstance { mParams.count + 1 } else { mParams.count }
-  if expectedDeclParams != decl.params.count {
+  if expectedDeclParams != stub.paramTypes.count {
     return false
   }
   if isInstance and paramTypes.count > 0 and isValueTypeReceiverMsil(paramTypes[0]) {
@@ -30449,9 +30919,9 @@ func emitGenericMethodExternCall(
     msig.genParamCount,
     witnessOpens,
     witnessLyrics,
-    externTargetStringMsil(decl.annotations),
-    decl.name,
-    decl.span
+    stub.target,
+    stub.name,
+    stub.span
   )
   var specKey = openKey + "_spec"
   var ski = 0
@@ -30462,14 +30932,12 @@ func emitGenericMethodExternCall(
   val specBlob = buildMethodSpecBlob(specArgs)
   val specRow = ctxAddMethodSpec(cctx.lctx, mdorMemberRef(mrRow), specKey, specBlob)
   val tok = 0x2B000000 + specRow
-  val pkgNameG = fctx.pkgName
-  val declGenericsG = genericNamesOf(decl.generics)
   var li = 0
-  while li < decl.params.count {
+  while li < stub.paramTypes.count {
     insns.add(MLdarg(slot = li))
     // The wrapper's `object`-erased extern-alias argument narrowed to the
     // instantiated BCL parameter type (the receiver to the declaring type).
-    val defArgTy = externWrapperDefParamTyMsil(cctx, decl, li, pkgNameG, declGenericsG)
+    val defArgTy = stub.defParamTys[li]
     if isInstance and li == 0 {
       // A generic declaring type's open TypeRef is no cast target.
       if not String.contains(r.typeName, "`") {
@@ -30698,7 +31166,7 @@ func emitGenericAsyncMethodExternCall(
   cctx: in CodegenCtx,
   fctx: in FuncCtx,
   insns: in List[MInsn],
-  decl: in FunctionDecl,
+  stub: in ExternStub,
   r: in FfiResolved,
   parentRow: in Int,
   emitMember: in String,
@@ -30730,7 +31198,7 @@ func emitGenericAsyncMethodExternCall(
   }
   val isInstance = msig.hasThis and not r.isCtor
   val expectedDeclParams = if isInstance { mParams.count + 1 } else { mParams.count }
-  if expectedDeclParams != decl.params.count {
+  if expectedDeclParams != stub.paramTypes.count {
     return false
   }
   if isInstance and paramTypes.count > 0 and isValueTypeReceiverMsil(paramTypes[0]) {
@@ -30810,7 +31278,7 @@ func emitGenericAsyncMethodExternCall(
   val specRow = ctxAddMethodSpec(cctx.lctx, mdorMemberRef(mrRow), openKey + "_spec", specBlob)
   val tok = 0x2B000000 + specRow
   var li = 0
-  while li < decl.params.count {
+  while li < stub.paramTypes.count {
     insns.add(MLdarg(slot = li))
     val mpIdx = if isInstance { li - 1 } else { li }
     if mpIdx >= 0 and mpIdx < mParams.count {
@@ -30827,7 +31295,7 @@ func emitGenericAsyncMethodExternCall(
     insns.add(MCall(methodToken = tok))
   }
   // Task/Task<T>-unwrap, mirroring `emitExternTargetBody`'s plain-extern
-  // async unwrap (the non-generic `decl.isAsync` branch below) — appended
+  // async unwrap (the non-generic `stub.isAsync` branch below) — appended
   // here rather than left to the caller because the CLOSED (post-witness)
   // inner type is only knowable here, where the OPEN `msig` and its
   // Object-witnessing are in scope.
@@ -31025,696 +31493,1213 @@ func emitExternTargetBody(
         case None -> MVoid
       }
 
-      // `Option[T]` return convention (#null-free FFI): the BCL method returns a
-      // nullable reference `T`; bind the MemberRef to `T` and coerce to
-      // `Option[T]` after the call.  Disabled for async/ctor (separate paths).
-      val optCoerceInner = if decl.isAsync { MVoid } else { externOptionCoerceInner(retTy) }
-      val optCoerces = externOptionCoerces(optCoerceInner)
-
-      // Phase 4: prefer the metadata type index over the prefix-based guard so
-      // types from NuGet-restored assemblies (not `System.*` / `Lyric.*`) are
-      // accepted when their DLL is in the index (added by ensureMetadataIndex).
-      val resolvedFqn = if r.namespaceStr == "" { r.typeName } else { r.namespaceStr + "." + r.typeName }
-      ensureMetadataIndex(cctx)
-      val isKnownFqn = match Mdr.assemblyForType(cctx.metadataTypeIndex, resolvedFqn) {
-        case Some(_) -> true
-        case None -> clrAssemblyResolvable(resolvedFqn)
+      val defParamTys: List[MsilType] = newList()
+      val byref: List[Bool] = newList()
+      var dpi = 0
+      while dpi < decl.params.count {
+        defParamTys.add(externWrapperDefParamTyMsil(cctx, decl, dpi, pkgName, declGenerics))
+        byref.add(isByrefMode(decl.params[dpi].mode))
+        dpi = dpi + 1
       }
-      // Generic declaring type (e.g. `ConcurrentDictionary`2`): a member of a
-      // generic type cannot be referenced through a plain open-generic TypeRef
-      // with a concrete-typed signature — ECMA-335 §II.22.25 requires a closed
-      // GENERICINST TypeSpec parent and a `!0`/`!1`-encoded member signature.
-      // Route these through the dedicated emitter, which erases the type
-      // arguments to `<object,…>` (matching how `typeExprToMsilCtx` already
-      // erases the Lyric `ConcurrentDict[K,V]` value to `MObject`) and marshals
-      // `out`/value-type arguments across the erasure boundary (#3392).
-      if isKnownFqn and String.contains(r.typeName, "`") {
-        if emitGenericExternMember(cctx, fctx, insns, decl, r, resolvedFqn, paramTypes, retTy) {
-          insns.add(MRet)
-          return true
+      val stub = ExternStub(
+        name = decl.name,
+        span = decl.span,
+        isAsync = decl.isAsync,
+        target = target,
+        hint = hint,
+        byref = byref,
+        defParamTys = defParamTys,
+        paramTypes = paramTypes,
+        retTy = retTy,
+        ffiRetTy = ffiRetTy
+      )
+      emitExternStubResolved(cctx, fctx, insns, externStubViaTirMsil(cctx, decl, pkgName, stub), r)
+    }
+  }
+}
+
+/// The record both front halves of an `@externTarget` stub fill (D1163): the Lyric function's name, span, async-ness and
+/// target, the MemberRef-side parameter and result types, and the types its own MethodDef declares per parameter.  The
+/// resolved-target emission reads this alone, so the AST (`FunctionDecl`) and the TIR (`TFnDecl`) front halves share it.
+record ExternStub {
+  name: String
+  span: Span
+  isAsync: Bool
+  target: String
+  hint: ResolveHint
+  byref: List[Bool]
+  defParamTys: List[MsilType]
+  paramTypes: List[MsilType]
+  retTy: MsilType
+  ffiRetTy: MsilType
+}
+
+/// The MSIL type of an `@externTarget` parameter of TIR type `t`: the closed `GENERICINST` of a bracket-suffixed extern alias
+/// (as `externTargetBracketGenericInstMsil` gives the AST's), otherwise the general mapping.
+func externParamTyOfTirMsil(
+  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, aliases: in Bool, t: in Ty
+): Option[MsilType] {
+  match t {
+    case TExtern(host) -> if host.args.count == 0 {
+      match bracketGenericInstOfFqnMsil(cctx, host.name) {
+        case Some(g) -> Some(value = g)
+        case None -> TirLower.msilTyOf(env, t)
+      }
+    } else {
+      externGenericParamTyOfTirMsil(cctx, env, aliases, t)
+    }
+    case _ -> TirLower.msilTyOf(env, t)
+  }
+}
+
+/// A bracket-suffixed extern alias the checker keeps with its arguments (`List<SslApplicationProtocol>`, `IEnumerable<string>`):
+/// where the lowering erases it to `object`, the closed `GENERICINST` the AST lowering gives (D1105, #6029); every other type as `msilTyOf`.
+func externGenericParamTyOfTirMsil(
+  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, aliases: in Bool, t: in Ty
+): Option[MsilType] {
+  val plain = TirLower.msilTyOf(env, t)
+  if not aliases {
+    return plain
+  }
+  val erased = match plain { case Some(MObject) -> true; case Some(MConcreteList(_)) -> true; case _ -> false }
+  if not erased {
+    return plain
+  }
+  match hostBracketFqn(t) {
+    case Some(fqn) -> {
+      if not declaresBracketAliasMsil(cctx, fqn) {
+        return plain
+      }
+      match bracketGenericInstOfFqnMsil(cctx, fqn) {
+        case Some(g) -> Some(value = g)
+        case None -> plain
+      }
+    }
+    case None -> plain
+  }
+}
+
+/// The bracket-suffixed CLR name of `t` (`System.Collections.Generic.List`1[System.Net.Security.SslApplicationProtocol]`): an extern
+/// type's name with its arguments, a primitive as its BCL type; `None` for any other argument.
+func hostBracketFqn(t: in Ty): Option[String] {
+  match t {
+    case TExtern(host) -> {
+      if host.args.count == 0 {
+        return Some(value = host.name)
+      }
+      // The checker's host name has no arity suffix (`List`, not `List`1`): the CLR name does.
+      val head = if String.contains(host.name, "`") { host.name } else { host.name + "`" + toString(host.args.count) }
+      var acc = head + "["
+      var i = 0
+      while i < host.args.count {
+        match hostBracketFqn(host.args[i]) {
+          case Some(a) -> {
+            if i > 0 {
+              acc = acc + ","
+            }
+            acc = acc + a
+          }
+          case None -> return None
         }
+        i = i + 1
       }
-      if not isKnownFqn {
-        panic(
-          "Msil.Codegen: FFI extern '" + target + "' on '" + decl.name + "' references type '" + resolvedFqn +
-            "', which cannot be resolved to any indexed reference assembly or Lyric host " +
-            "assembly; check the @externTarget annotation for a typo or an unsupported type."
-        )
-      }
+      Some(value = acc + "]")
+    }
+    case TPrim(k) -> match k {
+      case TPString -> Some(value = "System.String")
+      case TPInt -> Some(value = "System.Int32")
+      case TPLong -> Some(value = "System.Int64")
+      case TPBool -> Some(value = "System.Boolean")
+      case TPDouble -> Some(value = "System.Double")
+      case TPChar -> Some(value = "System.Char")
+      case TPByte -> Some(value = "System.Byte")
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
 
-      val asmName = assemblyForTypeMsil(cctx, resolvedFqn)
-      // A nested declaring type (`@externTarget("JsonElement+ArrayEnumerator.
-      // MoveNext")`) needs a nested TypeRef (ResolutionScope = the enclosing
-      // type), not a flat one whose "+"-bearing name faults at load (#3943).
-      val tRefRow = if String.contains(resolvedFqn, "+") {
-        internFfiTypeRefNested(cctx, resolvedFqn)
+/// Whether an `extern type` of the program declares exactly the bracket-suffixed CLR name `fqn`: a bracket-suffixed alias, as opposed to
+/// an application of a generic extern type (`AsyncLocal[T]` at `CancellationToken`), which the AST lowering keeps `object`.
+func declaresBracketAliasMsil(cctx: in CodegenCtx, fqn: in String): Bool {
+  for k in mapKeys(cctx.externTypeNames) {
+    match mapGet(cctx.externTypeNames, k) {
+      case Some(v) -> if v == fqn { return true }
+      case None -> ()
+    }
+  }
+  false
+}
+
+/// The MSIL type of an `@externTarget` result of TIR type `t`: a `ValueTask<T>` alias as `resolveValueTaskGenericMsilType`
+/// gives the AST's, then as a parameter.
+func externRetTyOfTirMsil(
+  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, aliases: in Bool, t: in Ty
+): Option[MsilType] {
+  match t {
+    case TExtern(host) -> if host.args.count == 0 {
+      match valueTaskTypeOfFqnMsil(cctx, host.name) {
+        case Some(v) -> Some(value = v)
+        case None -> externParamTyOfTirMsil(cctx, env, aliases, t)
+      }
+    } else {
+      // A `ValueTask<T>` alias the checker keeps with its argument (`ValueTask<Stream>`): the closed type of its bracket-suffixed name.
+      match hostBracketFqn(t) {
+        case Some(fqn) -> match valueTaskTypeOfFqnMsil(cctx, fqn) {
+          case Some(v) -> Some(value = v)
+          case None -> externParamTyOfTirMsil(cctx, env, aliases, t)
+        }
+        case None -> externParamTyOfTirMsil(cctx, env, aliases, t)
+      }
+    }
+    case _ -> externParamTyOfTirMsil(cctx, env, aliases, t)
+  }
+}
+
+/// The closed `GENERICINST VALUETYPE` of a generic host struct `t` (`ValueTask<int>`) that is held as `object` (`plain`), from the bracket-suffixed
+/// name of its type arguments and the host's metadata; `plain` for any other type (D1465).
+func structReceiverTyOfTirMsil(cctx: in CodegenCtx, t: in Ty, plain: in MsilType): MsilType {
+  match plain {
+    case MObject -> match t {
+      case TExtern(host) -> if host.args.count > 0 {
+        match hostBracketFqn(t) {
+          case Some(fqn) -> match bracketGenericInstOfFqnMsil(cctx, fqn) {
+            case Some(MValueTypeGenericInst(code, head, targs)) -> MValueTypeGenericInst(
+              typeRefCode = code,
+              headFqn = head,
+              typeArgs = targs
+            )
+            case _ -> plain
+          }
+          case None -> plain
+        }
       } else {
-        internFfiTypeRef(cctx, asmName, r.namespaceStr, r.typeName)
+        plain
       }
+      case _ -> plain
+    }
+    case _ -> plain
+  }
+}
 
-      // Phase 4 (F0015): verify the declared @externTarget signature against
-      // reference-assembly metadata so a mis-transcribed Lyric signature is
-      // caught at build time rather than surfacing as a MissingMethodException.
-      // Skipped when: (a) any declared param is MByRef (out/inout, complex to
-      // resolve via overload scoring), (b) any param type maps to None in
-      // argTyToSig (generic or unsupported shapes), (c) the type is absent
-      // from the metadata index (Lyric host types in Lyric.Emitter.dll), or
-      // (d) the caller did not supply @externStatic — without an explicit
-      // static annotation the codegen defaults to static but the BCL method
-      // may be instance, producing a false positive; verification is only
-      // reliable when the caller's intent is unambiguous.
-      val isExplicitStatic = match hint { case RHStaticOnly -> true; case _ -> false }
-      if not r.isCtor and isExplicitStatic {
-        val verifyStart = if r.isStatic { 0 } else { 1 }
-        val verifySigs: List[Mdr.SigType] = newList()
-        var vpi = verifyStart
-        var canVerify = true
-        while vpi < paramTypes.count and canVerify {
-          val pTy = paramTypes[vpi]
-          val isByRef = match pTy { case MByRef(_) -> true; case _ -> false }
-          if isByRef {
-            canVerify = false
-          } else {
-            match argTyToSig(pTy) {
-              case None -> {
-                canVerify = false
-              }
-              case Some(s) -> verifySigs.add(s)
-            }
-          }
-          vpi = vpi + 1
+/// The stub of the `@externTarget` function `fn` read from its TIR types and its `externTarget`/`externHint` (D1095,
+/// D1097), named `name` in messages, or why those do not describe it.  The TIR front half of `ExternStub` (D1163): a
+/// function-typed parameter becomes the typed `Func`/`Action` or named delegate the member's metadata asks for, a
+/// bracket-suffixed extern alias a closed `GENERICINST`, a `ValueTask<T>` result its closed type.  A generic stub, an
+/// `async` delegate and a type with no MSIL type stay on the AST front half.
+func externStubOfTirMsil(
+  cctx: in CodegenCtx,
+  env: in TirLower.TirLowerEnv,
+  fn: in TFnDecl,
+  name: in String,
+  aliases: in Bool,
+): Result[ExternStub, String] {
+  if fn.externTarget == "" {
+    return Err(error = "not an @externTarget function")
+  }
+  if fn.typeParams.count > 0 {
+    return Err(error = "a generic extern stub")
+  }
+  val hint = if fn.externHint == "static" {
+    RHStaticOnly
+  } else if fn.externHint == "instance" {
+    RHInstanceOnly
+  } else {
+    RHEither
+  }
+  val fnArity: List[Int] = newList()
+  val argTys: List[MsilType] = newList()
+  for p in fn.params {
+    match p.local.ty {
+      case TFunc(ps, _, isAsync) -> {
+        if isAsync {
+          return Err(error = "an async function-typed parameter")
         }
-        if canVerify {
-          match Mdr.assemblyForType(cctx.metadataTypeIndex, resolvedFqn) {
-            case None -> {
-            }
-            case Some(_) -> {
-              // A property-typed `@externTarget` (e.g. "System.DateTime.UtcNow")
-              // has no method named `UtcNow` in metadata — only the getter
-              // `get_UtcNow` — so retry against the getter name before
-              // panicking (#4293).  This mirrors the getter fallback the
-              // actual call-emission path below already performs; without it,
-              // any property target that also reaches this explicit-static
-              // verification pre-check (an `@externTarget` with an explicit
-              // static hint) spuriously fails with F0015 even though codegen
-              // would have resolved and emitted the call correctly.
-              val strictVerified = match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, resolvedFqn, r.memberName, verifySigs) {
-                case Some(_) -> true
-                case None -> match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, resolvedFqn, "get_" + r.memberName, verifySigs) {
-                  case Some(_) -> true
-                  case None -> false
-                }
-              }
-              // The strict resolver is the auto-FFI scorer: it rejects an
-              // erased `object` argument (an array or closed-generic extern
-              // alias, `typeExprToMsilCtx`'s `MObject` erasure) for a named
-              // reference parameter such as `System.Array`.  The call itself
-              // is emitted through the metadata-direct pass below, which
-              // scores with `scoreSigTypeLenient` and binds that upcast, so
-              // a declared `@externStatic` wrapper over `Array.Copy(String[],
-              // …)` was rejected here although the unhinted spelling of the
-              // same wrapper binds and runs (#7610).  Accept whatever that
-              // pass would bind, provided it is a static method: a
-              // lenient-only match that resolves to an instance method is
-              // still a wrong declaration.
-              val verified = strictVerified or externTargetResolvesStaticLenient(cctx, resolvedFqn, r.memberName, verifySigs)
-              match verified {
-                case true -> {
-                }
-                case false -> {
-                  var declSigStr = "("
-                  var dsi = 0
-                  while dsi < verifySigs.count {
-                    if dsi > 0 {
-                      declSigStr = declSigStr + ", "
-                    }
-                    declSigStr = declSigStr + msilTypeKeyStr(paramTypes[verifyStart + dsi])
-                    dsi = dsi + 1
-                  }
-                  declSigStr = declSigStr + ") -> " + msilTypeKeyStr(retTy)
-                  // Pure verification pre-check — no instructions emitted in
-                  // this branch to replace, so recording the diagnostic and
-                  // falling through to the best-effort call-emission path
-                  // below is enough; `diagReportAndAbort` (run by the
-                  // bridge once codegen finishes) aborts before whatever
-                  // that path emits is ever written or run (#6727).
-                  cctx.diagnostics.add(
-                    errorDiagnostic(
-                      "F0015",
-                      "@externTarget '" + target + "' on '" + decl.name + "': " + "declared signature " + declSigStr +
-                        " does not match any overload of '" +
-                        resolvedFqn +
-                        "." +
-                        r.memberName +
-                        "' in reference-assembly metadata. " +
-                        "Verify the Lyric parameter/return types match the BCL method.",
-                      decl.span
-                    )
-                  )
-                }
-              }
-            }
-          }
+        fnArity.add(ps.count)
+        argTys.add(MObject)
+      }
+      case _ -> {
+        fnArity.add(-1)
+        match TirLower.msilTyOf(env, p.local.ty) {
+          case Some(t) -> argTys.add(t)
+          case None -> return Err(error = "a parameter type with no MSIL type")
         }
       }
-
-      // Property access: an `@externTarget("Type.Member")` names a CLR property
-      // when the declaring type exposes a `get_<Member>` accessor rather than a
-      // plain method of that name.  Emit a call to the getter, with the getter's
-      // own static/instance calling convention (`System.DateTime.UtcNow` →
-      // `get_UtcNow()` static; `System.TimeSpan.TotalMilliseconds` →
-      // `get_TotalMilliseconds()` HASTHIS).  The F# bootstrap emitter resolved
-      // this via reflection; the metadata-direct reader does the same.  Falls
-      // back to the literal member (real method, or reference pack absent).
-      // Property getters take no value args, so the probe passes an empty list.
-      var emitMember = r.memberName
-      var emitIsStatic = r.isStatic
-      // A property getter resolved here encodes its ACTUAL return type into the
-      // MemberRef signature (captured below).  A property returning an enum —
-      // `JsonElement.ValueKind` -> `System.Text.Json.JsonValueKind` — must encode
-      // the enum valuetype, not the declared Lyric `Int`; otherwise the CLR can't
-      // bind `get_ValueKind` and the call faults with MissingMethodException at
-      // run time.  The metadata-direct *method* path below only runs for plain
-      // methods (`emitMember == r.memberName`), so the getter return type is
-      // resolved here instead.
-      var propGetterRet: Option[MsilType] = None
-      // Parent row for the emitted MemberRef: the declared target type, unless
-      // the getter probe resolves the property on a base type via the Extends
-      // walk (#5562) — then parent on the resolved declaring type, matching
-      // the auto-FFI paths (runtime base-class search tolerates the declared
-      // parent per ECMA-335 §II.22.25, but C# encodes the declaring type).
-      var memberParentRow = tRefRow
-      if not r.isCtor {
-        val noArgs: List[Mdr.SigType] = newList()
-        match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, resolvedFqn, "get_" + r.memberName, noArgs) {
-          case Some(gp) -> {
-            emitMember = "get_" + r.memberName
-            emitIsStatic = gp.sig.isStatic
-            if gp.declaringFqn != resolvedFqn {
-              memberParentRow = internExternTypeRefMsil(cctx, gp.assemblyName, gp.declaringFqn)
-            }
-            match resolvedSigToMsil(cctx, gp.sig.returnType) {
-              case Some(rm) -> {
-                propGetterRet = Some(value = rm)
-              }
-              case None -> ()
-            }
-          }
-          case None -> ()
-        }
-      }
-
-      // Static-field extern: an `@externTarget("Type.Field")` that names a static
-      // FIELD (e.g. `System.Diagnostics.Stopwatch.Frequency`, `System.Guid.Empty`)
-      // rather than a method or property.  Without this the codegen falls through
-      // to the method path and emits `call <ret> Type::Field()`, which binds to no
-      // method (`MissingMethod` at run time).  Probe only a zero-arg, non-void
-      // wrapper that did not resolve as a property; emit `ldsfld` through a
-      // FieldRef when the metadata confirms a static field of that name. (#3943)
-      if not r.isCtor and not decl.isAsync and decl.params.count == 0 and emitMember == r.memberName {
-        val isVoidFieldRet = match ffiRetTy { case MVoid -> true; case _ -> false }
-        if not isVoidFieldRet {
-          match mapGet(cctx.metadataPathIndex, asmName) {
-            case Some(asmPath) -> {
-              match Mdr.getLiteralFieldConst(asmPath, resolvedFqn, r.memberName) {
-                case Some(litCv) -> {
-                  emitExternTargetConstMsil(cctx, insns, litCv, ffiRetTy, target, decl.name, decl.span)
-                  insns.add(MRet)
-                  return true
-                }
-                case None -> {
-                  if Mdr.isStaticFieldExternCached(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, asmPath, resolvedFqn, r.memberName) {
-                    val fldSig = buildFieldSigWithCtx(ffiRetTy, cctx.lctx)
-                    val frRow = ctxAddMemberRef(cctx.lctx, tRefRow, r.memberName, "ffifld_" + target, fldSig)
-                    insns.add(MLdsfld(fieldToken = 0x0A000000 + frRow))
-                    insns.add(MRet)
-                    return true
-                  }
-                }
-              }
-            }
-            case None -> ()
+    }
+  }
+  val param0Ty = if fn.params.count > 0 and fnArity[0] < 0 {
+    match externParamTyOfTirMsil(cctx, env, aliases, fn.params[0].local.ty) {
+      case Some(t) -> t
+      case None -> return Err(error = "a parameter type with no MSIL type")
+    }
+  } else {
+    MVoid
+  }
+  // A nullable result is `object` in the wrapper's MethodDef while the AST lowering supplies the header (D1163): the member's own
+  // type is `ffiRetTy` below.
+  val retTy = match fn.ret {
+    case TNullable(_) -> MObject
+    case _ -> match externRetTyOfTirMsil(cctx, env, aliases, fn.ret) {
+      case Some(t) -> t
+      case None -> return Err(error = "a result type with no MSIL type")
+    }
+  }
+  val info = ExternSigInfo(
+    target = fn.externTarget,
+    hint = hint,
+    paramCount = fn.params.count,
+    fnArity = fnArity,
+    argTy = constArgTyFnMsil(argTys),
+    param0Ty = constTyFnMsil(param0Ty),
+    retTy = constTyFnMsil(retTy)
+  )
+  val byref: List[Bool] = newList()
+  val defParamTys: List[MsilType] = newList()
+  val paramTypes: List[MsilType] = newList()
+  var pi = 0
+  for p in fn.params {
+    val isRef = match p.mode { case TMIn -> false; case _ -> true }
+    val baseTy = match p.local.ty {
+      case TFunc(ps, r, _) -> {
+        val innerParamTys: List[MsilType] = newList()
+        for ip in ps {
+          match TirLower.msilTyOf(env, ip.ty) {
+            case Some(t) -> innerParamTys.add(t)
+            case None -> return Err(error = "a function-typed parameter with a type that has no MSIL type")
           }
         }
-      }
-
-      // Metadata-direct method resolution (docs/42): for a plain method extern
-      // (not a ctor, not resolved as a property above) decode the BCL
-      // method's true signature so
-      // (a) the instance/static calling convention comes from the metadata
-      // `hasThis` rather than the @externInstance-or-default-static guess in
-      // `resolveExternTarget`, and (b) each MemberRef param/return encodes the
-      // BCL method's ACTUAL type.  Without this, `System.Double.ToString(string,
-      // IFormatProvider)` declared with a Lyric `CultureInfo` wrapper param
-      // encodes `CultureInfo` into the MemberRef and fails to bind at run time
-      // (MissingMethodException), and instance methods without an explicit
-      // `@externInstance` are emitted static.  Reference upcasts (a CultureInfo
-      // argument flowing into an IFormatProvider parameter) are implicit in IL,
-      // so only the signature encoding needs the BCL type.  Falls back to the
-      // Lyric-declared types when the reference pack is absent or the method is
-      // not found.
-      var resolvedMethodParams: Option[List[MsilType]] = None
-      var resolvedMethodRet: Option[MsilType] = None
-      // The BCL member's own `ValueTask`/`ValueTask`1<T>` return when the
-      // wrapper is `async` (#7148): encoded in the MemberRef as declared, and
-      // unwrapped through a scratch local rather than `Task`'s methods.
-      var asyncValueTaskRet: Option[MsilType] = None
-      // Lyric-declared argument SigTypes, used to disambiguate same-arity
-      // overloads.  If any param can't be described as a SigType (a generic or
-      // shape the metadata path can't express), skip metadata-direct resolution
-      // and fall back to the Lyric-declared signature.
-      val argSigs: List[Mdr.SigType] = newList()
-      var argSigsOk = true
-      var asi = 0
-      while asi < paramTypes.count {
-        match argTyToSig(paramTypes[asi]) {
-          case Some(s) -> argSigs.add(s)
+        val innerRetTy = match externRetTyOfTirMsil(cctx, env, aliases, r) {
+          case Some(t) -> t
+          case None -> return Err(error = "a function-typed parameter with a result that has no MSIL type")
+        }
+        match namedDelegateParamTypeOfInfoMsil(cctx, info, pi) {
+          case Some(namedTy) -> namedTy
           case None -> {
-            argSigsOk = false
+            val erasedMask = erasedDelegateMaskOfInfoMsil(cctx, info, pi)
+            buildTypedFuncOrActionMsilType(
+              cctx,
+              eraseMaskedParamsMsil(erasedMask, innerParamTys),
+              eraseMaskedRetMsil(erasedMask, innerParamTys.count, innerRetTy)
+            )
           }
         }
-        asi = asi + 1
       }
-      if emitMember == r.memberName and argSigsOk {
-        match mapGet(cctx.metadataPathIndex, assemblyForTypeMsil(cctx, resolvedFqn)) {
-          case None -> ()
-          case Some(asmPath) -> {
-            match Mdr.resolveExternMethodScoredCached(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, asmPath, resolvedFqn, r.memberName, argSigs) {
-              case None -> ()
-              case Some(msig) -> {
-                if msig.isGeneric and not decl.isAsync {
-                  // A BCL method declared with its own generics (e.g.
-                  // `CallInvoker.BlockingUnaryCall<TRequest,TResponse>`) needs a
-                  // MethodSpec-instantiated OPEN MemberRef, not the plain
-                  // MemberRef the rest of this arm builds — that would
-                  // encode a raw, calling-convention-less `!!n` and produce a
-                  // malformed signature. On failure, leave
-                  // resolvedMethodParams/resolvedMethodRet unset (as if
-                  // metadata resolution found nothing) rather than falling
-                  // into the plain-method path below with an `msig` it can't
-                  // safely consume (#6581 Gap 2).
-                  if emitGenericMethodExternCall(cctx, fctx, insns, decl, r, memberParentRow, emitMember, paramTypes, retTy, msig) {
-                    return true
-                  }
-                } else if msig.isGeneric and decl.isAsync {
-                  // An `async`-declared @externTarget wrapper over a BCL
-                  // method that is ALSO generic in its own right (e.g.
-                  // `Task.FromResult<TResult>`, or the heavier real-world
-                  // `HttpContentJsonExtensions.ReadFromJsonAsync<T>`) needs
-                  // BOTH the MethodSpec instantiation `emitGenericMethodExternCall`
-                  // builds AND the Task<T>-unwrap machinery the plain
-                  // (non-generic) `decl.isAsync` branch below relies on —
-                  // neither path alone is correct here, and simply leaving
-                  // resolvedMethodParams/resolvedMethodRet unset does NOT
-                  // decline cleanly the way it does for other unscored
-                  // shapes: falling through would let the plain-method
-                  // branch below build a syntactically valid but
-                  // UNINSTANTIATED MemberRef for the generic method (no
-                  // MethodSpec witness) — the build succeeds, but the CLR
-                  // can't resolve the real method at that signature,
-                  // faulting with a confusing `MissingMethodException` at
-                  // RUNTIME instead of a clear build-time diagnostic
-                  // (confirmed empirically pre-fix: a `Task.FromResult<T>`-
-                  // wrapping async extern compiled and then threw exactly
-                  // this at execution). `emitGenericAsyncMethodExternCall`
-                  // (above) builds the correct MethodSpec-instantiated OPEN
-                  // call plus the Task/Task`1<T>`-unwrap sequence for the
-                  // shape this scope covers (#7023); it returns `false` —
-                  // having emitted nothing — for anything outside that scope
-                  // (a value-type receiver, or a return that is neither a
-                  // `Task` nor a `ValueTask`, see the function's own doc
-                  // comment), and a `false` here
-                  // still raises the same clear build-time panic the whole
-                  // combination used to raise unconditionally — mirroring
-                  // the `#5809`/`#6995` "decline loudly, never silently
-                  // fall back to a shape that compiles clean and faults
-                  // later" precedent for whatever remains out of scope.
-                  if emitGenericAsyncMethodExternCall(cctx, fctx, insns, decl, r, memberParentRow, emitMember, paramTypes, retTy, msig) {
-                    return true
-                  }
-                  panic(
-                    "Msil.Codegen: @externTarget '" + target + "' on '" + decl.name +
-                      "' is an async wrapper over a BCL method that is itself declared with its own generics, but this " +
-                      "specific shape is unsupported (e.g. a value-type receiver, a return that is not a Task or ValueTask, " +
-                      "or a param/return shape the metadata-direct signature encoder cannot express) — see #7023."
-                  )
-                } else {
-                  val mParams: List[MsilType] = newList()
-                  var convOk = true
-                  var mk = 0
-                  while mk < msig.paramTypes.count {
-                    match resolvedSigToMsil(cctx, msig.paramTypes[mk]) {
-                      case Some(m) -> mParams.add(m)
-                      case None -> {
-                        convOk = false
-                      }
-                    }
-                    mk = mk + 1
-                  }
-                  if decl.isAsync {
-                    // Async externs keep the Task/Task<T> MemberRef return built
-                    // below (bclRetTy) — only the calling convention and the
-                    // param encodings come from metadata here.  Before this, the
-                    // whole metadata-direct pass was gated on `not decl.isAsync`,
-                    // so an async INSTANCE extern declared without
-                    // `@externInstance` fell back to the default-static guess
-                    // and emitted `call` with the receiver as arg0 of a static
-                    // signature — MissingMethodException at run time (#5560).
-                    if convOk and not r.isCtor {
-                      emitIsStatic = not msig.hasThis
-                      resolvedMethodParams = Some(value = mParams)
-                      match resolvedSigToMsil(cctx, msig.returnType) {
-                        case Some(rm) -> if isValueTaskMsilType(rm) { asyncValueTaskRet = Some(value = rm) }
-                        case None -> ()
-                      }
-                    }
-                  } else {
-                    match resolvedSigToMsil(cctx, msig.returnType) {
-                      case Some(rm) -> {
-                        if convOk {
-                          // Do not overwrite emitIsStatic for constructors: ctors
-                          // always use newobj (emitIsStatic=true from FfiResolved)
-                          // regardless of the CLR hasThis convention bit.
-                          if not r.isCtor {
-                            emitIsStatic = not msig.hasThis
-                          }
-                          resolvedMethodParams = Some(value = mParams)
-                          resolvedMethodRet = Some(value = rm)
-                        }
-                      }
-                      case None -> ()
-                    }
-                  }
-                }
-              }
+      case _ -> match externParamTyOfTirMsil(cctx, env, aliases, p.local.ty) {
+        case Some(t) -> t
+        case None -> return Err(error = "a parameter type with no MSIL type")
+      }
+    }
+    val isFn = fnArity[pi] >= 0
+    byref.add(isRef)
+    defParamTys.add(if isRef or isFn { MVoid } else { argTys[pi] })
+    // The receiver of a member of a generic struct is the closed struct its own instantiation names, though the wrapper's parameter is `object`
+    // (D1465): the member's TypeSpec takes its type arguments from it.
+    val bodyTy = if pi == 0 and not isRef and not isFn {
+      structReceiverTyOfTirMsil(cctx, p.local.ty, baseTy)
+    } else {
+      baseTy
+    }
+    paramTypes.add(if isRef { MByRef(inner = baseTy) } else { bodyTy })
+    pi = pi + 1
+  }
+  val ffiRetTy = match fn.ret {
+    case TNullable(inner) -> match externParamTyOfTirMsil(cctx, env, aliases, inner) {
+      case Some(t) -> t
+      case None -> return Err(error = "a nullable result with no MSIL type")
+    }
+    case _ -> retTy
+  }
+  Ok(
+    value = ExternStub(
+      name = name,
+      span = fn.span,
+      isAsync = fn.isAsync,
+      target = fn.externTarget,
+      hint = hint,
+      byref = byref,
+      defParamTys = defParamTys,
+      paramTypes = paramTypes,
+      retTy = retTy,
+      ffiRetTy = ffiRetTy
+    )
+  )
+}
+
+/// Whether two stubs emit the same body: everything but the name and span, which only messages read.
+func externStubsAgree(a: in ExternStub, b: in ExternStub): Bool {
+  a.isAsync == b.isAsync and a.target == b.target and a.hint == b.hint and a.byref == b.byref and
+    a.defParamTys == b.defParamTys and
+    a.paramTypes == b.paramTypes and
+    a.retTy == b.retTy and
+    a.ffiRetTy == b.ffiRetTy
+}
+
+/// Whether two types are the same, or one is `object` and the other a host reference type (a closed generic host class, a host class, a
+/// concrete list or map): the AST lowering erases some of them to `object` where the typed IR names them.
+func externTyAgreesErased(a: in MsilType, b: in MsilType): Bool {
+  if a == b {
+    return true
+  }
+  if a == MObject {
+    return msilTypeIsHostReference(b)
+  }
+  if b == MObject {
+    return msilTypeIsHostReference(a)
+  }
+  false
+}
+
+func msilTypeIsHostReference(t: in MsilType): Bool {
+  match t {
+    case MGenericInst(_, _, _) -> true
+    case MGenericInstByName(_, _) -> true
+    case MClassRef(_, _) -> true
+    case MConcreteList(_) -> true
+    case MConcreteMap(_, _) -> true
+    case _ -> false
+  }
+}
+
+/// The header parameter types of two stubs: as `externTysAgreeErased`, and a closed generic struct (`ValueTask<object>`) against the `object` the AST
+/// lowering's header gives it.  The AST lowering supplies the header (D1163) and a value of a generic host struct crosses a signature boxed, so the
+/// body the typed IR emits reads the argument as the boxed struct (D1465).
+func externHeaderTysAgree(a: in List[MsilType], b: in List[MsilType]): Bool {
+  if a.count != b.count {
+    return false
+  }
+  var i = 0
+  while i < a.count {
+    val structVsObject = match a[i] {
+      case MValueTypeGenericInst(_, _, _) -> b[i] == MObject
+      case MObject -> match b[i] { case MValueTypeGenericInst(_, _, _) -> true; case _ -> false }
+      case _ -> false
+    }
+    if not (externTyAgreesErased(a[i], b[i]) or structVsObject) {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+func externTysAgreeErased(a: in List[MsilType], b: in List[MsilType]): Bool {
+  if a.count != b.count {
+    return false
+  }
+  var i = 0
+  while i < a.count {
+    if not externTyAgreesErased(a[i], b[i]) {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+/// Whether two stubs emit the same body up to `externTyAgreesErased` in the types they name.
+func externStubsAgreeErased(a: in ExternStub, b: in ExternStub): Bool {
+  a.isAsync == b.isAsync and a.target == b.target and a.hint == b.hint and a.byref == b.byref and
+    externHeaderTysAgree(a.defParamTys, b.defParamTys) and
+    externTysAgreeErased(a.paramTypes, b.paramTypes) and
+    externTyAgreesErased(a.retTy, b.retTy) and
+    externTyAgreesErased(a.ffiRetTy, b.ffiRetTy)
+}
+
+/// The first part in which two stubs differ, named with both values: what the census prints for a stub that stays on the AST path.
+func externStubDiff(tirStub: in ExternStub, astStub: in ExternStub): String {
+  if tirStub.defParamTys != astStub.defParamTys {
+    return "the header parameter types " + joinMsilTypeKeys(tirStub.defParamTys) + " against " +
+      joinMsilTypeKeys(astStub.defParamTys)
+  }
+  if tirStub.paramTypes != astStub.paramTypes {
+    return "the call parameter types " + joinMsilTypeKeys(tirStub.paramTypes) + " against " +
+      joinMsilTypeKeys(astStub.paramTypes)
+  }
+  if tirStub.retTy != astStub.retTy {
+    return "the result type " + msilTypeKey(tirStub.retTy) + " against " + msilTypeKey(astStub.retTy)
+  }
+  if tirStub.ffiRetTy != astStub.ffiRetTy {
+    return "the member's result type " + msilTypeKey(tirStub.ffiRetTy) + " against " + msilTypeKey(astStub.ffiRetTy)
+  }
+  if tirStub.byref != astStub.byref {
+    return "the by-reference flags"
+  }
+  "the target, hint or async flag"
+}
+
+func joinMsilTypeKeys(ts: in List[MsilType]): String {
+  var acc = "("
+  var first = true
+  for t in ts {
+    if not first {
+      acc = acc + ", "
+    }
+    first = false
+    acc = acc + msilTypeKey(t)
+  }
+  acc + ")"
+}
+
+/// The stub to emit for `decl`: with the TIR lowering requested, the one read from the function's `TFnDecl` when it agrees
+/// with `astStub`, the AST front half's (counted with its reason) otherwise.  Counts the function in its unit's census.
+func externStubViaTirMsil(
+  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, astStub: in ExternStub
+): ExternStub {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> astStub
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      match TirLower.tirFindFunction(unit, env, decl.name, decl.params.count) {
+        case Err(why) -> {
+          TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub: " + why)
+          astStub
+        }
+        case Ok(fn) -> match externStubOfTirMsil(cctx, env, fn, decl.name, true) {
+          case Err(why) -> {
+            TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub: " + why)
+            astStub
+          }
+          case Ok(tirStub) -> if externStubsAgree(tirStub, astStub) {
+            TirLower.tirCountStubLowered(unit, decl.name)
+            tirStub
+          } else if externStubsAgreeErased(tirStub, astStub) {
+            // The two differ only where one has the host reference type and the other the `object` the AST lowering erases it to: the stub is
+            // emitted from the AST's types, which every caller uses, and counts as lowered (D1442).
+            TirLower.tirCountStubLowered(unit, decl.name)
+            astStub
+          } else {
+            TirLower.tirNoteStubFallback(
+              unit,
+              decl.name,
+              "an extern stub whose TIR types differ from the AST lowering's: " + externStubDiff(tirStub, astStub)
+            )
+            astStub
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Emits the body of the stub `stub`: the call of the host member its target names, or, when the target resolves to no member
+/// of any loaded reference assembly, a body that throws on call (the AST front half does the same, so a program that declares
+/// and never calls the stub still builds, #1041).
+func emitExternStubBody(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MInsn], stub: in ExternStub): Bool {
+  match resolveExternTarget(stub.target, stub.hint) {
+    case None -> {
+      val msg = "FFI extern '" + stub.target + "' on '" + stub.name +
+        "' could not be resolved to a method on any loaded reference assembly; check the @externTarget annotation."
+      insns.add(MLdStr(token = ctxInternUs(cctx.lctx, msg)))
+      insns.add(MNewobj(ctorToken = cctx.tokExceptionCtor))
+      insns.add(MThrow)
+      true
+    }
+    case Some(r) -> emitExternStubResolved(cctx, fctx, insns, stub, r)
+  }
+}
+
+/// Emits the body of the stub `stub` over the resolved host member `r`.
+func emitExternStubResolved(
+  cctx: in CodegenCtx,
+  fctx: in FuncCtx,
+  insns: in List[MInsn],
+  stub: in ExternStub,
+  r: in FfiResolved,
+): Bool {
+  val target = stub.target
+  val hint = stub.hint
+  val paramTypes = stub.paramTypes
+  val retTy = stub.retTy
+  val ffiRetTy = stub.ffiRetTy
+
+  // `Option[T]` return convention (#null-free FFI): the BCL method returns a
+  // nullable reference `T`; bind the MemberRef to `T` and coerce to
+  // `Option[T]` after the call.  Disabled for async/ctor (separate paths).
+  val optCoerceInner = if stub.isAsync { MVoid } else { externOptionCoerceInner(retTy) }
+  val optCoerces = externOptionCoerces(optCoerceInner)
+
+  // Phase 4: prefer the metadata type index over the prefix-based guard so
+  // types from NuGet-restored assemblies (not `System.*` / `Lyric.*`) are
+  // accepted when their DLL is in the index (added by ensureMetadataIndex).
+  val resolvedFqn = if r.namespaceStr == "" { r.typeName } else { r.namespaceStr + "." + r.typeName }
+  ensureMetadataIndex(cctx)
+  val isKnownFqn = match Mdr.assemblyForType(cctx.metadataTypeIndex, resolvedFqn) {
+    case Some(_) -> true
+    case None -> clrAssemblyResolvable(resolvedFqn)
+  }
+  // Generic declaring type (e.g. `ConcurrentDictionary`2`): a member of a
+  // generic type cannot be referenced through a plain open-generic TypeRef
+  // with a concrete-typed signature — ECMA-335 §II.22.25 requires a closed
+  // GENERICINST TypeSpec parent and a `!0`/`!1`-encoded member signature.
+  // Route these through the dedicated emitter, which erases the type
+  // arguments to `<object,…>` (matching how `typeExprToMsilCtx` already
+  // erases the Lyric `ConcurrentDict[K,V]` value to `MObject`) and marshals
+  // `out`/value-type arguments across the erasure boundary (#3392).
+  if isKnownFqn and String.contains(r.typeName, "`") {
+    if emitGenericExternMember(cctx, fctx, insns, stub, r, resolvedFqn, paramTypes, retTy) {
+      insns.add(MRet)
+      return true
+    }
+  }
+  if not isKnownFqn {
+    panic(
+      "Msil.Codegen: FFI extern '" + target + "' on '" + stub.name + "' references type '" + resolvedFqn +
+        "', which cannot be resolved to any indexed reference assembly or Lyric host " +
+        "assembly; check the @externTarget annotation for a typo or an unsupported type."
+    )
+  }
+
+  val asmName = assemblyForTypeMsil(cctx, resolvedFqn)
+  // A nested declaring type (`@externTarget("JsonElement+ArrayEnumerator.
+  // MoveNext")`) needs a nested TypeRef (ResolutionScope = the enclosing
+  // type), not a flat one whose "+"-bearing name faults at load (#3943).
+  val tRefRow = if String.contains(resolvedFqn, "+") {
+    internFfiTypeRefNested(cctx, resolvedFqn)
+  } else {
+    internFfiTypeRef(cctx, asmName, r.namespaceStr, r.typeName)
+  }
+
+  // Phase 4 (F0015): verify the declared @externTarget signature against
+  // reference-assembly metadata so a mis-transcribed Lyric signature is
+  // caught at build time rather than surfacing as a MissingMethodException.
+  // Skipped when: (a) any declared param is MByRef (out/inout, complex to
+  // resolve via overload scoring), (b) any param type maps to None in
+  // argTyToSig (generic or unsupported shapes), (c) the type is absent
+  // from the metadata index (Lyric host types in Lyric.Emitter.dll), or
+  // (d) the caller did not supply @externStatic — without an explicit
+  // static annotation the codegen defaults to static but the BCL method
+  // may be instance, producing a false positive; verification is only
+  // reliable when the caller's intent is unambiguous.
+  val isExplicitStatic = match hint { case RHStaticOnly -> true; case _ -> false }
+  if not r.isCtor and isExplicitStatic {
+    val verifyStart = if r.isStatic { 0 } else { 1 }
+    val verifySigs: List[Mdr.SigType] = newList()
+    var vpi = verifyStart
+    var canVerify = true
+    while vpi < paramTypes.count and canVerify {
+      val pTy = paramTypes[vpi]
+      val isByRef = match pTy { case MByRef(_) -> true; case _ -> false }
+      if isByRef {
+        canVerify = false
+      } else {
+        match argTyToSig(pTy) {
+          case None -> {
+            canVerify = false
+          }
+          case Some(s) -> verifySigs.add(s)
+        }
+      }
+      vpi = vpi + 1
+    }
+    if canVerify {
+      match Mdr.assemblyForType(cctx.metadataTypeIndex, resolvedFqn) {
+        case None -> {
+        }
+        case Some(_) -> {
+          // A property-typed `@externTarget` (e.g. "System.DateTime.UtcNow")
+          // has no method named `UtcNow` in metadata — only the getter
+          // `get_UtcNow` — so retry against the getter name before
+          // panicking (#4293).  This mirrors the getter fallback the
+          // actual call-emission path below already performs; without it,
+          // any property target that also reaches this explicit-static
+          // verification pre-check (an `@externTarget` with an explicit
+          // static hint) spuriously fails with F0015 even though codegen
+          // would have resolved and emitted the call correctly.
+          val strictVerified = match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, resolvedFqn, r.memberName, verifySigs) {
+            case Some(_) -> true
+            case None -> match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, resolvedFqn, "get_" + r.memberName, verifySigs) {
+              case Some(_) -> true
+              case None -> false
             }
           }
-        }
-      }
-
-      // F0027 (build-gating error, #5704 enforcement): a hint-less
-      // `@externTarget` (no `@externInstance` / `@externStatic`) whose calling
-      // convention the metadata reader could NOT confirm falls back to the
-      // default STATIC guess — the D-progress-667 landmine that throws
-      // MissingMethodException at runtime if the member is actually an
-      // instance method.  "Confirmed" means either the property-getter probe
-      // fired (it rewrote `emitMember` to `get_<M>`) or metadata method
-      // resolution succeeded (it populated `resolvedMethodParams`).  Fire only
-      // when the declaring type IS present in the reference-assembly index: a
-      // type absent from the index is either a non-BCL Lyric host
-      // (legitimately hint-less-static) or an SDK-less build (the `None` arm
-      // below refuses the instance-shaped ones, #7387). Ctors always use
-      // `newobj` regardless of hint, so they are exempt.  Originally shipped as a warning (D-progress-671) so the
-      // ecosystem could be annotated incrementally; that audit is now
-      // complete (#7169 found and fixed the only two remaining hint-less
-      // patterns ecosystem-wide), so this is promoted to a hard error
-      // (D-progress-981, #5704) — mirroring the `errorDiagnostic` +
-      // `cctx.diagnostics` convention `F0015` already uses for the same
-      // "silently keep an unverifiable calling-convention guess" hazard.
-      val f0027HintLess = match hint { case RHEither -> true; case _ -> false }
-      if f0027HintLess and not r.isCtor {
-        val f0027Verified = emitMember != r.memberName or
-          (match resolvedMethodParams { case Some(_) -> true; case None -> false })
-        if not f0027Verified {
-          match Mdr.assemblyForType(cctx.metadataTypeIndex, resolvedFqn) {
-            case Some(_) -> {
+          // The strict resolver is the auto-FFI scorer: it rejects an
+          // erased `object` argument (an array or closed-generic extern
+          // alias, `typeExprToMsilCtx`'s `MObject` erasure) for a named
+          // reference parameter such as `System.Array`.  The call itself
+          // is emitted through the metadata-direct pass below, which
+          // scores with `scoreSigTypeLenient` and binds that upcast, so
+          // a declared `@externStatic` wrapper over `Array.Copy(String[],
+          // …)` was rejected here although the unhinted spelling of the
+          // same wrapper binds and runs (#7610).  Accept whatever that
+          // pass would bind, provided it is a static method: a
+          // lenient-only match that resolves to an instance method is
+          // still a wrong declaration.
+          val verified = strictVerified or externTargetResolvesStaticLenient(cctx, resolvedFqn, r.memberName, verifySigs)
+          match verified {
+            case true -> {
+            }
+            case false -> {
+              var declSigStr = "("
+              var dsi = 0
+              while dsi < verifySigs.count {
+                if dsi > 0 {
+                  declSigStr = declSigStr + ", "
+                }
+                declSigStr = declSigStr + msilTypeKeyStr(paramTypes[verifyStart + dsi])
+                dsi = dsi + 1
+              }
+              declSigStr = declSigStr + ") -> " + msilTypeKeyStr(retTy)
+              // Pure verification pre-check — no instructions emitted in
+              // this branch to replace, so recording the diagnostic and
+              // falling through to the best-effort call-emission path
+              // below is enough; `diagReportAndAbort` (run by the
+              // bridge once codegen finishes) aborts before whatever
+              // that path emits is ever written or run (#6727).
               cctx.diagnostics.add(
                 errorDiagnostic(
-                  "F0027",
-                  "@externTarget '" + target + "' on '" + decl.name + "' is hint-less (no @externInstance / " +
-                    "@externStatic) and its calling convention could not be verified against .NET reference-" +
-                    "assembly metadata, so it would default to a STATIC call.  If the member is actually an " +
-                    "instance method this would fault at run time with MissingMethodException.  Add " +
-                    "@externInstance or @externStatic to make the convention explicit.",
-                  decl.span
+                  "F0015",
+                  "@externTarget '" + target + "' on '" + stub.name + "': " + "declared signature " + declSigStr +
+                    " does not match any overload of '" +
+                    resolvedFqn +
+                    "." +
+                    r.memberName +
+                    "' in reference-assembly metadata. " +
+                    "Verify the Lyric parameter/return types match the BCL method.",
+                  stub.span
                 )
               )
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Property access: an `@externTarget("Type.Member")` names a CLR property
+  // when the declaring type exposes a `get_<Member>` accessor rather than a
+  // plain method of that name.  Emit a call to the getter, with the getter's
+  // own static/instance calling convention (`System.DateTime.UtcNow` →
+  // `get_UtcNow()` static; `System.TimeSpan.TotalMilliseconds` →
+  // `get_TotalMilliseconds()` HASTHIS).  The F# bootstrap emitter resolved
+  // this via reflection; the metadata-direct reader does the same.  Falls
+  // back to the literal member (real method, or reference pack absent).
+  // Property getters take no value args, so the probe passes an empty list.
+  var emitMember = r.memberName
+  var emitIsStatic = r.isStatic
+  // A property getter resolved here encodes its ACTUAL return type into the
+  // MemberRef signature (captured below).  A property returning an enum —
+  // `JsonElement.ValueKind` -> `System.Text.Json.JsonValueKind` — must encode
+  // the enum valuetype, not the declared Lyric `Int`; otherwise the CLR can't
+  // bind `get_ValueKind` and the call faults with MissingMethodException at
+  // run time.  The metadata-direct *method* path below only runs for plain
+  // methods (`emitMember == r.memberName`), so the getter return type is
+  // resolved here instead.
+  var propGetterRet: Option[MsilType] = None
+  // Parent row for the emitted MemberRef: the declared target type, unless
+  // the getter probe resolves the property on a base type via the Extends
+  // walk (#5562) — then parent on the resolved declaring type, matching
+  // the auto-FFI paths (runtime base-class search tolerates the declared
+  // parent per ECMA-335 §II.22.25, but C# encodes the declaring type).
+  var memberParentRow = tRefRow
+  if not r.isCtor {
+    val noArgs: List[Mdr.SigType] = newList()
+    match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, resolvedFqn, "get_" + r.memberName, noArgs) {
+      case Some(gp) -> {
+        emitMember = "get_" + r.memberName
+        emitIsStatic = gp.sig.isStatic
+        if gp.declaringFqn != resolvedFqn {
+          memberParentRow = internExternTypeRefMsil(cctx, gp.assemblyName, gp.declaringFqn)
+        }
+        match resolvedSigToMsil(cctx, gp.sig.returnType) {
+          case Some(rm) -> {
+            propGetterRet = Some(value = rm)
+          }
+          case None -> ()
+        }
+      }
+      case None -> ()
+    }
+  }
+
+  // Static-field extern: an `@externTarget("Type.Field")` that names a static
+  // FIELD (e.g. `System.Diagnostics.Stopwatch.Frequency`, `System.Guid.Empty`)
+  // rather than a method or property.  Without this the codegen falls through
+  // to the method path and emits `call <ret> Type::Field()`, which binds to no
+  // method (`MissingMethod` at run time).  Probe only a zero-arg, non-void
+  // wrapper that did not resolve as a property; emit `ldsfld` through a
+  // FieldRef when the metadata confirms a static field of that name. (#3943)
+  if not r.isCtor and not stub.isAsync and stub.paramTypes.count == 0 and emitMember == r.memberName {
+    val isVoidFieldRet = match ffiRetTy { case MVoid -> true; case _ -> false }
+    if not isVoidFieldRet {
+      match mapGet(cctx.metadataPathIndex, asmName) {
+        case Some(asmPath) -> {
+          match Mdr.getLiteralFieldConst(asmPath, resolvedFqn, r.memberName) {
+            case Some(litCv) -> {
+              emitExternTargetConstMsil(cctx, insns, litCv, ffiRetTy, target, stub.name, stub.span)
+              insns.add(MRet)
+              return true
             }
             case None -> {
-              // No reference pack at all (an SDK-less build, W0007) cannot
-              // verify anything, so a hint-less member whose first parameter
-              // is its own declaring type (instance-shaped: `StringBuilder.
-              // Append(sb, x)`) is the very guess F0027 exists to stop.  A
-              // hint-less extern of a type the index merely lacks (a Lyric
-              // host type) stays a legitimate static (#7387).
-              val sdkLess = match Mdr.assemblyForType(cctx.metadataTypeIndex, "System.Object") {
-                case Some(_) -> false
-                case None -> true
-              }
-              if sdkLess and paramTypes.count > 0 and externRefFqn(paramTypes[0]) == resolvedFqn {
-                cctx.diagnostics.add(
-                  errorDiagnostic(
-                    "F0027",
-                    "@externTarget '" + target + "' on '" + decl.name + "' is hint-less (no @externInstance / " +
-                      "@externStatic) and takes its declaring type first, but no .NET reference pack was found " +
-                      "(W0007), so its calling convention cannot be verified and it would default to a STATIC call.  " +
-                      "Install the .NET SDK, point LYRIC_REF_PACK_DIR at a reference directory, or add " +
-                      "@externInstance or @externStatic to make the convention explicit.",
-                    decl.span
-                  )
-                )
+              if Mdr.isStaticFieldExternCached(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, asmPath, resolvedFqn, r.memberName) {
+                val fldSig = buildFieldSigWithCtx(ffiRetTy, cctx.lctx)
+                val frRow = ctxAddMemberRef(cctx.lctx, tRefRow, r.memberName, "ffifld_" + target, fldSig)
+                insns.add(MLdsfld(fieldToken = 0x0A000000 + frRow))
+                insns.add(MRet)
+                return true
               }
             }
-          }
-        }
-      }
-
-      // Build the method signature blob, encoding class-typed params/return
-      // against their resolved TypeRefs.
-      //
-      // For async externs the BCL method returns Task (void) or Task<T> (non-void T).
-      // Encode the actual BCL return type in the MemberRef so the CLR can resolve the
-      // method at JIT time.  retTy (the Lyric-declared T) is used only for the unwrap
-      // callvirt appended below.  Ctors are never async in the BCL; skip them.
-      val bclRetTy = if decl.isAsync and not r.isCtor {
-        val isVoidRet = match retTy { case MVoid -> true; case _ -> false }
-        if (match asyncValueTaskRet { case Some(_) -> true; case None -> false }) {
-          match asyncValueTaskRet {
-            case Some(vt) -> vt
-            case None -> ffiRetTy
-          }
-        } else if isVoidRet {
-          MClassRef(typeRefCode = tdrTypeRef(cctx.trTask), clrFqn = "System.Threading.Tasks.Task")
-        } else {
-          val taskArgs: List[MsilType] = newList()
-          taskArgs.add(retTy)
-          MGenericInst(typeRefCode = tdrTypeRef(cctx.trTask1), headFqn = "System.Threading.Tasks.Task", typeArgs = taskArgs)
-        }
-      } else {
-        ffiRetTy
-      }
-      // BCL param list for the MemberRef: the metadata-resolved types when
-      // available (already receiver-excluded for instance methods), else the
-      // Lyric-declared types — all params for a static call or ctor, the
-      // receiver-skipped tail for an instance call.
-      val sigParams = match resolvedMethodParams {
-        case Some(mp) -> mp
-        case None -> {
-          if (emitIsStatic and not r.isCtor) or r.isCtor {
-            paramTypes
-          } else {
-            // Instance call without metadata: drop the receiver (param 0).  Built
-            // here (not unconditionally) so the metadata-resolved and ctor paths
-            // allocate nothing.
-            val instArgsLegacy: List[MsilType] = newList()
-            var iiLegacy = 1
-            while iiLegacy < paramTypes.count {
-              instArgsLegacy.add(paramTypes[iiLegacy])
-              iiLegacy = iiLegacy + 1
-            }
-            instArgsLegacy
-          }
-        }
-      }
-      // Under the Option[T] coercion convention the MemberRef must bind to the
-      // BCL's real (nullable reference) return `T` (= optCoerceInner), not the
-      // Lyric `Option[T]`; the coercion to `Option[T]` is emitted after the call.
-      val sigRet = if optCoerces {
-        optCoerceInner
-      } else {
-        match resolvedMethodRet {
-          case Some(rm) -> rm
-          case None -> match propGetterRet { case Some(rm) -> rm; case None -> bclRetTy }
-        }
-      }
-      val sig = if emitIsStatic and not r.isCtor {
-        buildFfiMethodSigCtx(cctx, sigParams, sigRet, false)
-      } else if r.isCtor {
-        // .ctor: HASTHIS, void return, all params explicit.
-        // Prefer metadata-resolved param types so the MemberRef encodes the
-        // BCL-declared types (e.g. Stream instead of MemoryStream) and the
-        // CLR can resolve the overload at JIT time.
-        val ctorParams = match resolvedMethodParams { case Some(mp) -> mp; case None -> paramTypes }
-        buildFfiMethodSigCtx(cctx, ctorParams, MVoid, true)
-      } else {
-        // Instance method: the receiver is implicit via HASTHIS; sigParams holds
-        // only the non-receiver params.
-        buildFfiMethodSigCtx(cctx, sigParams, sigRet, true)
-      }
-      // The #Blob intern key must vary with the signature *contents*: two
-      // wrappers can target the same `Type.Member` but bind different overloads
-      // (e.g. `Directory.Delete(string)` vs `Directory.Delete(string, bool)`).
-      // `internBlob` dedups by key and discards the colliding blob, so a bare
-      // `"ffi_" + target` key made the second wrapper reuse the first's sig blob
-      // — the call popped the wrong arity and left a value on the stack (#3943).
-      val ffiSigKey = ffiMemberRefSigKey(target, r.isCtor, emitIsStatic, paramTypes, sigParams, sigRet)
-      val mrRow = ctxAddMemberRef(cctx.lctx, memberParentRow, emitMember, ffiSigKey, sig)
-      val tok = 0x0A000000 + mrRow
-
-      // A value-type instance member (e.g. `System.TimeSpan.TotalMilliseconds`)
-      // must be reached through the receiver's ADDRESS and a non-virtual `call`:
-      // the receiver is param 0, and when its declared type is a struct the
-      // verifier (and the JIT, fatally) requires `ldarga` + `call`, not `ldarg`
-      // + `callvirt`.  Reference-type receivers keep `ldarg` + `callvirt`.
-      val valueTypeReceiver = not r.isCtor and not emitIsStatic and decl.params.count > 0 and
-        isValueTypeReceiverMsil(paramTypes[0])
-
-      // Load every Lyric param in order.  For instance calls the
-      // receiver is param 0 and lands on the stack first; for static
-      // calls every param is explicit.  An `out`/`inout` parameter is ALREADY a
-      // managed pointer (`T&`) in the wrapper's own signature, so forwarding it
-      // to the BCL method's by-ref parameter is a plain `ldarg` (load the
-      // pointer value) — NOT `ldarga`, which would load the address of the
-      // pointer slot (`T&&`) and fault the verifier with ByrefOfByref (#3943).
-      var li = 0
-      while li < decl.params.count {
-        if isByrefMode(decl.params[li].mode) {
-          insns.add(MLdarg(slot = li))
-        } else if li == 0 and valueTypeReceiver {
-          insns.add(MLdarga(slot = li))
-        } else {
-          insns.add(MLdarg(slot = li))
-          // An extern-alias argument (or receiver) the wrapper's MethodDef
-          // erases to `object`, narrowed to the MemberRef's declared type.
-          val defArgTy = externWrapperDefParamTyMsil(cctx, decl, li, pkgName, declGenerics)
-          if r.isCtor {
-            val ctorPs = match resolvedMethodParams { case Some(mp) -> mp; case None -> paramTypes }
-            if li < ctorPs.count {
-              castErasedExternArgMsil(cctx, insns, defArgTy, ctorPs[li])
-            }
-          } else if emitIsStatic {
-            if li < sigParams.count {
-              castErasedExternArgMsil(cctx, insns, defArgTy, sigParams[li])
-            }
-          } else if li == 0 {
-            // A generic declaring type's open TypeRef is no cast target.
-            if not String.contains(resolvedFqn, "`") {
-              castErasedExternArgMsil(
-                cctx,
-                insns,
-                defArgTy,
-                MClassRef(typeRefCode = tdrTypeRef(memberParentRow), clrFqn = resolvedFqn)
-              )
-            }
-          } else if li - 1 < sigParams.count {
-            castErasedExternArgMsil(cctx, insns, defArgTy, sigParams[li - 1])
-          }
-        }
-        li = li + 1
-      }
-      // Fill any trailing optional BCL params the Lyric wrapper does not supply.
-      // Metadata-direct resolution can match a longer overload whose trailing
-      // params are optional (e.g. `JsonEncodedText.Encode(string)` resolving to
-      // `Encode(string, JavaScriptEncoder = null)`); `sigParams` then holds more
-      // (non-receiver) params than the Lyric signature provided.  Push each
-      // unfilled param's type default so the stack matches the MemberRef sig.
-      // (Non-default optional constants — a rare `= 5` — are not yet honoured;
-      // the type default is used, matching the common `= null` / `= 0` cases.)
-      match resolvedMethodParams {
-        case Some(mp) -> {
-          val providedNonReceiver = if emitIsStatic { decl.params.count } else { decl.params.count - 1 }
-          var fk = providedNonReceiver
-          while fk < mp.count {
-            emitExternOptionalDefault(cctx, fctx, insns, mp[fk], target, decl.name)
-            fk = fk + 1
           }
         }
         case None -> ()
       }
-      if r.isCtor {
-        insns.add(MNewobj(ctorToken = tok))
-      } else if emitIsStatic {
-        insns.add(MCall(methodToken = tok))
-      } else if valueTypeReceiver {
-        insns.add(MCall(methodToken = tok))
-      } else {
-        insns.add(MCallvirt(methodToken = tok))
-      }
-      // A BCL `object` return (`Array.GetValue`) the wrapper declares as a
-      // `String` or Lyric class is narrowed to that type (#7783).
-      if not r.isCtor and not decl.isAsync and not optCoerces {
-        match sigRet {
-          case MObject -> narrowObjectToDeclaredTypeMsil(cctx, insns, MObject, retTy)
-          case _ -> ()
-        }
-      }
-      // For `@externTarget async func`, the BCL method returns Task / Task<T>.
-      // Synchronously unwrap to T so the Lyric caller sees the declared return
-      // type directly — callers use `await` which is a no-op for synchronous
-      // results, so the stack type is always T after this point (Phase A).
-      if decl.isAsync {
-        val isVoidRet = match retTy { case MVoid -> true; case _ -> false }
-        if (match asyncValueTaskRet { case Some(_) -> true; case None -> false }) {
-          match asyncValueTaskRet {
-            case Some(vt) -> emitUnwrapValueTaskMsil(cctx, fctx, insns, vt)
-            case None -> ()
-          }
-        } else if isVoidRet {
-          // BCL method returned Task (void). Call Task::Wait() to block.
-          insns.add(MCallvirt(methodToken = cctx.tokTaskWait))
-        } else {
-          // BCL method returned Task<T>. Call Task<T>.get_Result() to unwrap to T.
-          val tsArgs: List[MsilType] = newList()
-          tsArgs.add(retTy)
-          val tsKey = "ts_task1_result_" + msilTypeKeyStr(retTy)
-          val tsRow = ctxAddGenericInstTypeSpec(cctx.lctx, tsKey, tdrTypeRef(cctx.trTask1), tsArgs, false)
-          val mrSig = buildInstanceMethodSig(newList(), MTypeVar(0))
-          val mrRow = ctxAddMemberRefForTypeSpec(cctx.lctx, tsRow, "get_Result", "mr_task_getresult_" + tsKey, mrSig)
-          insns.add(MCallvirt(methodToken = 0x0A000000 + mrRow))
-        }
-      }
-      // Option[T] coercion: the BCL call left a (possibly null) `inner` reference
-      // on the stack; wrap it into `Option[inner]` — null -> None, else Some(v).
-      if optCoerces {
-        val inner = optCoerceInner
-        val noneL = freshLabelMsil(fctx)
-        val doneL = freshLabelMsil(fctx)
-        insns.add(MDup)
-        insns.add(MBrFalse(label = noneL))
-        // non-null: Some(value) — the inner reference is on the stack.
-        val someArgTys: List[MsilType] = newList()
-        someArgTys.add(inner)
-        val someCtx: List[MsilType] = newList()
-        someCtx.add(inner)
-        val someParent: List[MsilType] = newList()
-        val someOk = buildGenericCaseCtorTok(cctx, "Std.Core.Option_Some", someArgTys, someCtx, someParent, insns)
-        if someOk == 0 {
-          panic(
-            "Msil.Codegen: @externTarget '" + target + "' on '" + decl.name +
-              "' declares an Option[T] return but Std.Core.Option is not in scope — import Std.Core in the module."
-          )
-        }
-        insns.add(MBr(label = doneL))
-        // null: drop it and build None.
-        insns.add(MLabel(id = noneL))
-        insns.add(MPop)
-        val noneArgTys: List[MsilType] = newList()
-        val noneCtx: List[MsilType] = newList()
-        noneCtx.add(inner)
-        val noneParent: List[MsilType] = newList()
-        val noneOk = buildGenericCaseCtorTok(cctx, "Std.Core.Option_None", noneArgTys, noneCtx, noneParent, insns)
-        if noneOk == 0 {
-          panic(
-            "Msil.Codegen: @externTarget '" + target + "' on '" + decl.name +
-              "' declares an Option[T] return but Std.Core.Option_None is not resolvable."
-          )
-        }
-        insns.add(MLabel(id = doneL))
-      }
-      insns.add(MRet)
-      true
     }
   }
+
+  // Metadata-direct method resolution (docs/42): for a plain method extern
+  // (not a ctor, not resolved as a property above) decode the BCL
+  // method's true signature so
+  // (a) the instance/static calling convention comes from the metadata
+  // `hasThis` rather than the @externInstance-or-default-static guess in
+  // `resolveExternTarget`, and (b) each MemberRef param/return encodes the
+  // BCL method's ACTUAL type.  Without this, `System.Double.ToString(string,
+  // IFormatProvider)` declared with a Lyric `CultureInfo` wrapper param
+  // encodes `CultureInfo` into the MemberRef and fails to bind at run time
+  // (MissingMethodException), and instance methods without an explicit
+  // `@externInstance` are emitted static.  Reference upcasts (a CultureInfo
+  // argument flowing into an IFormatProvider parameter) are implicit in IL,
+  // so only the signature encoding needs the BCL type.  Falls back to the
+  // Lyric-declared types when the reference pack is absent or the method is
+  // not found.
+  var resolvedMethodParams: Option[List[MsilType]] = None
+  var resolvedMethodRet: Option[MsilType] = None
+  // The BCL member's own `ValueTask`/`ValueTask`1<T>` return when the
+  // wrapper is `async` (#7148): encoded in the MemberRef as declared, and
+  // unwrapped through a scratch local rather than `Task`'s methods.
+  var asyncValueTaskRet: Option[MsilType] = None
+  // Lyric-declared argument SigTypes, used to disambiguate same-arity
+  // overloads.  If any param can't be described as a SigType (a generic or
+  // shape the metadata path can't express), skip metadata-direct resolution
+  // and fall back to the Lyric-declared signature.
+  val argSigs: List[Mdr.SigType] = newList()
+  var argSigsOk = true
+  var asi = 0
+  while asi < paramTypes.count {
+    match argTyToSig(paramTypes[asi]) {
+      case Some(s) -> argSigs.add(s)
+      case None -> {
+        argSigsOk = false
+      }
+    }
+    asi = asi + 1
+  }
+  if emitMember == r.memberName and argSigsOk {
+    match mapGet(cctx.metadataPathIndex, assemblyForTypeMsil(cctx, resolvedFqn)) {
+      case None -> ()
+      case Some(asmPath) -> {
+        match Mdr.resolveExternMethodScoredCached(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, asmPath, resolvedFqn, r.memberName, argSigs) {
+          case None -> ()
+          case Some(msig) -> {
+            if msig.isGeneric and not stub.isAsync {
+              // A BCL method declared with its own generics (e.g.
+              // `CallInvoker.BlockingUnaryCall<TRequest,TResponse>`) needs a
+              // MethodSpec-instantiated OPEN MemberRef, not the plain
+              // MemberRef the rest of this arm builds — that would
+              // encode a raw, calling-convention-less `!!n` and produce a
+              // malformed signature. On failure, leave
+              // resolvedMethodParams/resolvedMethodRet unset (as if
+              // metadata resolution found nothing) rather than falling
+              // into the plain-method path below with an `msig` it can't
+              // safely consume (#6581 Gap 2).
+              if emitGenericMethodExternCall(cctx, fctx, insns, stub, r, memberParentRow, emitMember, paramTypes, retTy, msig) {
+                return true
+              }
+            } else if msig.isGeneric and stub.isAsync {
+              // An `async`-declared @externTarget wrapper over a BCL
+              // method that is ALSO generic in its own right (e.g.
+              // `Task.FromResult<TResult>`, or the heavier real-world
+              // `HttpContentJsonExtensions.ReadFromJsonAsync<T>`) needs
+              // BOTH the MethodSpec instantiation `emitGenericMethodExternCall`
+              // builds AND the Task<T>-unwrap machinery the plain
+              // (non-generic) `stub.isAsync` branch below relies on —
+              // neither path alone is correct here, and simply leaving
+              // resolvedMethodParams/resolvedMethodRet unset does NOT
+              // decline cleanly the way it does for other unscored
+              // shapes: falling through would let the plain-method
+              // branch below build a syntactically valid but
+              // UNINSTANTIATED MemberRef for the generic method (no
+              // MethodSpec witness) — the build succeeds, but the CLR
+              // can't resolve the real method at that signature,
+              // faulting with a confusing `MissingMethodException` at
+              // RUNTIME instead of a clear build-time diagnostic
+              // (confirmed empirically pre-fix: a `Task.FromResult<T>`-
+              // wrapping async extern compiled and then threw exactly
+              // this at execution). `emitGenericAsyncMethodExternCall`
+              // (above) builds the correct MethodSpec-instantiated OPEN
+              // call plus the Task/Task`1<T>`-unwrap sequence for the
+              // shape this scope covers (#7023); it returns `false` —
+              // having emitted nothing — for anything outside that scope
+              // (a value-type receiver, or a return that is neither a
+              // `Task` nor a `ValueTask`, see the function's own doc
+              // comment), and a `false` here
+              // still raises the same clear build-time panic the whole
+              // combination used to raise unconditionally — mirroring
+              // the `#5809`/`#6995` "decline loudly, never silently
+              // fall back to a shape that compiles clean and faults
+              // later" precedent for whatever remains out of scope.
+              if emitGenericAsyncMethodExternCall(cctx, fctx, insns, stub, r, memberParentRow, emitMember, paramTypes, retTy, msig) {
+                return true
+              }
+              panic(
+                "Msil.Codegen: @externTarget '" + target + "' on '" + stub.name +
+                  "' is an async wrapper over a BCL method that is itself declared with its own generics, but this " +
+                  "specific shape is unsupported (e.g. a value-type receiver, a return that is not a Task or ValueTask, " +
+                  "or a param/return shape the metadata-direct signature encoder cannot express) — see #7023."
+              )
+            } else {
+              val mParams: List[MsilType] = newList()
+              var convOk = true
+              var mk = 0
+              while mk < msig.paramTypes.count {
+                match resolvedSigToMsil(cctx, msig.paramTypes[mk]) {
+                  case Some(m) -> mParams.add(m)
+                  case None -> {
+                    convOk = false
+                  }
+                }
+                mk = mk + 1
+              }
+              if stub.isAsync {
+                // Async externs keep the Task/Task<T> MemberRef return built
+                // below (bclRetTy) — only the calling convention and the
+                // param encodings come from metadata here.  Before this, the
+                // whole metadata-direct pass was gated on `not stub.isAsync`,
+                // so an async INSTANCE extern declared without
+                // `@externInstance` fell back to the default-static guess
+                // and emitted `call` with the receiver as arg0 of a static
+                // signature — MissingMethodException at run time (#5560).
+                if convOk and not r.isCtor {
+                  emitIsStatic = not msig.hasThis
+                  resolvedMethodParams = Some(value = mParams)
+                  match resolvedSigToMsil(cctx, msig.returnType) {
+                    case Some(rm) -> if isValueTaskMsilType(rm) { asyncValueTaskRet = Some(value = rm) }
+                    case None -> ()
+                  }
+                }
+              } else {
+                match resolvedSigToMsil(cctx, msig.returnType) {
+                  case Some(rm) -> {
+                    if convOk {
+                      // Do not overwrite emitIsStatic for constructors: ctors
+                      // always use newobj (emitIsStatic=true from FfiResolved)
+                      // regardless of the CLR hasThis convention bit.
+                      if not r.isCtor {
+                        emitIsStatic = not msig.hasThis
+                      }
+                      resolvedMethodParams = Some(value = mParams)
+                      resolvedMethodRet = Some(value = rm)
+                    }
+                  }
+                  case None -> ()
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // F0027 (build-gating error, #5704 enforcement): a hint-less
+  // `@externTarget` (no `@externInstance` / `@externStatic`) whose calling
+  // convention the metadata reader could NOT confirm falls back to the
+  // default STATIC guess — the D-progress-667 landmine that throws
+  // MissingMethodException at runtime if the member is actually an
+  // instance method.  "Confirmed" means either the property-getter probe
+  // fired (it rewrote `emitMember` to `get_<M>`) or metadata method
+  // resolution succeeded (it populated `resolvedMethodParams`).  Fire only
+  // when the declaring type IS present in the reference-assembly index: a
+  // type absent from the index is either a non-BCL Lyric host
+  // (legitimately hint-less-static) or an SDK-less build (the `None` arm
+  // below refuses the instance-shaped ones, #7387). Ctors always use
+  // `newobj` regardless of hint, so they are exempt.  Originally shipped as a warning (D-progress-671) so the
+  // ecosystem could be annotated incrementally; that audit is now
+  // complete (#7169 found and fixed the only two remaining hint-less
+  // patterns ecosystem-wide), so this is promoted to a hard error
+  // (D-progress-981, #5704) — mirroring the `errorDiagnostic` +
+  // `cctx.diagnostics` convention `F0015` already uses for the same
+  // "silently keep an unverifiable calling-convention guess" hazard.
+  val f0027HintLess = match hint { case RHEither -> true; case _ -> false }
+  if f0027HintLess and not r.isCtor {
+    val f0027Verified = emitMember != r.memberName or
+      (match resolvedMethodParams { case Some(_) -> true; case None -> false })
+    if not f0027Verified {
+      match Mdr.assemblyForType(cctx.metadataTypeIndex, resolvedFqn) {
+        case Some(_) -> {
+          cctx.diagnostics.add(
+            errorDiagnostic(
+              "F0027",
+              "@externTarget '" + target + "' on '" + stub.name + "' is hint-less (no @externInstance / " +
+                "@externStatic) and its calling convention could not be verified against .NET reference-" +
+                "assembly metadata, so it would default to a STATIC call.  If the member is actually an " +
+                "instance method this would fault at run time with MissingMethodException.  Add " +
+                "@externInstance or @externStatic to make the convention explicit.",
+              stub.span
+            )
+          )
+        }
+        case None -> {
+          // No reference pack at all (an SDK-less build, W0007) cannot
+          // verify anything, so a hint-less member whose first parameter
+          // is its own declaring type (instance-shaped: `StringBuilder.
+          // Append(sb, x)`) is the very guess F0027 exists to stop.  A
+          // hint-less extern of a type the index merely lacks (a Lyric
+          // host type) stays a legitimate static (#7387).
+          val sdkLess = match Mdr.assemblyForType(cctx.metadataTypeIndex, "System.Object") {
+            case Some(_) -> false
+            case None -> true
+          }
+          if sdkLess and paramTypes.count > 0 and externRefFqn(paramTypes[0]) == resolvedFqn {
+            cctx.diagnostics.add(
+              errorDiagnostic(
+                "F0027",
+                "@externTarget '" + target + "' on '" + stub.name + "' is hint-less (no @externInstance / " +
+                  "@externStatic) and takes its declaring type first, but no .NET reference pack was found " +
+                  "(W0007), so its calling convention cannot be verified and it would default to a STATIC call.  " +
+                  "Install the .NET SDK, point LYRIC_REF_PACK_DIR at a reference directory, or add " +
+                  "@externInstance or @externStatic to make the convention explicit.",
+                stub.span
+              )
+            )
+          }
+        }
+      }
+    }
+  }
+
+  // Build the method signature blob, encoding class-typed params/return
+  // against their resolved TypeRefs.
+  //
+  // For async externs the BCL method returns Task (void) or Task<T> (non-void T).
+  // Encode the actual BCL return type in the MemberRef so the CLR can resolve the
+  // method at JIT time.  retTy (the Lyric-declared T) is used only for the unwrap
+  // callvirt appended below.  Ctors are never async in the BCL; skip them.
+  val bclRetTy = if stub.isAsync and not r.isCtor {
+    val isVoidRet = match retTy { case MVoid -> true; case _ -> false }
+    if (match asyncValueTaskRet { case Some(_) -> true; case None -> false }) {
+      match asyncValueTaskRet {
+        case Some(vt) -> vt
+        case None -> ffiRetTy
+      }
+    } else if isVoidRet {
+      MClassRef(typeRefCode = tdrTypeRef(cctx.trTask), clrFqn = "System.Threading.Tasks.Task")
+    } else {
+      val taskArgs: List[MsilType] = newList()
+      taskArgs.add(retTy)
+      MGenericInst(typeRefCode = tdrTypeRef(cctx.trTask1), headFqn = "System.Threading.Tasks.Task", typeArgs = taskArgs)
+    }
+  } else {
+    ffiRetTy
+  }
+  // BCL param list for the MemberRef: the metadata-resolved types when
+  // available (already receiver-excluded for instance methods), else the
+  // Lyric-declared types — all params for a static call or ctor, the
+  // receiver-skipped tail for an instance call.
+  val sigParams = match resolvedMethodParams {
+    case Some(mp) -> mp
+    case None -> {
+      if (emitIsStatic and not r.isCtor) or r.isCtor {
+        paramTypes
+      } else {
+        // Instance call without metadata: drop the receiver (param 0).  Built
+        // here (not unconditionally) so the metadata-resolved and ctor paths
+        // allocate nothing.
+        val instArgsLegacy: List[MsilType] = newList()
+        var iiLegacy = 1
+        while iiLegacy < paramTypes.count {
+          instArgsLegacy.add(paramTypes[iiLegacy])
+          iiLegacy = iiLegacy + 1
+        }
+        instArgsLegacy
+      }
+    }
+  }
+  // Under the Option[T] coercion convention the MemberRef must bind to the
+  // BCL's real (nullable reference) return `T` (= optCoerceInner), not the
+  // Lyric `Option[T]`; the coercion to `Option[T]` is emitted after the call.
+  val sigRet = if optCoerces {
+    optCoerceInner
+  } else {
+    match resolvedMethodRet {
+      case Some(rm) -> rm
+      case None -> match propGetterRet { case Some(rm) -> rm; case None -> bclRetTy }
+    }
+  }
+  val sig = if emitIsStatic and not r.isCtor {
+    buildFfiMethodSigCtx(cctx, sigParams, sigRet, false)
+  } else if r.isCtor {
+    // .ctor: HASTHIS, void return, all params explicit.
+    // Prefer metadata-resolved param types so the MemberRef encodes the
+    // BCL-declared types (e.g. Stream instead of MemoryStream) and the
+    // CLR can resolve the overload at JIT time.
+    val ctorParams = match resolvedMethodParams { case Some(mp) -> mp; case None -> paramTypes }
+    buildFfiMethodSigCtx(cctx, ctorParams, MVoid, true)
+  } else {
+    // Instance method: the receiver is implicit via HASTHIS; sigParams holds
+    // only the non-receiver params.
+    buildFfiMethodSigCtx(cctx, sigParams, sigRet, true)
+  }
+  // The #Blob intern key must vary with the signature *contents*: two
+  // wrappers can target the same `Type.Member` but bind different overloads
+  // (e.g. `Directory.Delete(string)` vs `Directory.Delete(string, bool)`).
+  // `internBlob` dedups by key and discards the colliding blob, so a bare
+  // `"ffi_" + target` key made the second wrapper reuse the first's sig blob
+  // — the call popped the wrong arity and left a value on the stack (#3943).
+  val ffiSigKey = ffiMemberRefSigKey(target, r.isCtor, emitIsStatic, paramTypes, sigParams, sigRet)
+  val mrRow = ctxAddMemberRef(cctx.lctx, memberParentRow, emitMember, ffiSigKey, sig)
+  val tok = 0x0A000000 + mrRow
+
+  // A value-type instance member (e.g. `System.TimeSpan.TotalMilliseconds`)
+  // must be reached through the receiver's ADDRESS and a non-virtual `call`:
+  // the receiver is param 0, and when its declared type is a struct the
+  // verifier (and the JIT, fatally) requires `ldarga` + `call`, not `ldarg`
+  // + `callvirt`.  Reference-type receivers keep `ldarg` + `callvirt`.
+  val valueTypeReceiver = not r.isCtor and not emitIsStatic and stub.paramTypes.count > 0 and
+    isValueTypeReceiverMsil(paramTypes[0])
+
+  // Load every Lyric param in order.  For instance calls the
+  // receiver is param 0 and lands on the stack first; for static
+  // calls every param is explicit.  An `out`/`inout` parameter is ALREADY a
+  // managed pointer (`T&`) in the wrapper's own signature, so forwarding it
+  // to the BCL method's by-ref parameter is a plain `ldarg` (load the
+  // pointer value) — NOT `ldarga`, which would load the address of the
+  // pointer slot (`T&&`) and fault the verifier with ByrefOfByref (#3943).
+  var li = 0
+  while li < stub.paramTypes.count {
+    if stub.byref[li] {
+      insns.add(MLdarg(slot = li))
+    } else if li == 0 and valueTypeReceiver {
+      insns.add(MLdarga(slot = li))
+    } else {
+      insns.add(MLdarg(slot = li))
+      // An extern-alias argument (or receiver) the wrapper's MethodDef
+      // erases to `object`, narrowed to the MemberRef's declared type.
+      val defArgTy = stub.defParamTys[li]
+      if r.isCtor {
+        val ctorPs = match resolvedMethodParams { case Some(mp) -> mp; case None -> paramTypes }
+        if li < ctorPs.count {
+          castErasedExternArgMsil(cctx, insns, defArgTy, ctorPs[li])
+        }
+      } else if emitIsStatic {
+        if li < sigParams.count {
+          castErasedExternArgMsil(cctx, insns, defArgTy, sigParams[li])
+        }
+      } else if li == 0 {
+        // A generic declaring type's open TypeRef is no cast target.
+        if not String.contains(resolvedFqn, "`") {
+          castErasedExternArgMsil(
+            cctx,
+            insns,
+            defArgTy,
+            MClassRef(typeRefCode = tdrTypeRef(memberParentRow), clrFqn = resolvedFqn)
+          )
+        }
+      } else if li - 1 < sigParams.count {
+        castErasedExternArgMsil(cctx, insns, defArgTy, sigParams[li - 1])
+      }
+    }
+    li = li + 1
+  }
+  // Fill any trailing optional BCL params the Lyric wrapper does not supply.
+  // Metadata-direct resolution can match a longer overload whose trailing
+  // params are optional (e.g. `JsonEncodedText.Encode(string)` resolving to
+  // `Encode(string, JavaScriptEncoder = null)`); `sigParams` then holds more
+  // (non-receiver) params than the Lyric signature provided.  Push each
+  // unfilled param's type default so the stack matches the MemberRef sig.
+  // (Non-default optional constants — a rare `= 5` — are not yet honoured;
+  // the type default is used, matching the common `= null` / `= 0` cases.)
+  match resolvedMethodParams {
+    case Some(mp) -> {
+      val providedNonReceiver = if emitIsStatic { stub.paramTypes.count } else { stub.paramTypes.count - 1 }
+      var fk = providedNonReceiver
+      while fk < mp.count {
+        emitExternOptionalDefault(cctx, fctx, insns, mp[fk], target, stub.name)
+        fk = fk + 1
+      }
+    }
+    case None -> ()
+  }
+  if r.isCtor {
+    insns.add(MNewobj(ctorToken = tok))
+  } else if emitIsStatic {
+    insns.add(MCall(methodToken = tok))
+  } else if valueTypeReceiver {
+    insns.add(MCall(methodToken = tok))
+  } else {
+    insns.add(MCallvirt(methodToken = tok))
+  }
+  // A BCL `object` return (`Array.GetValue`) the wrapper declares as a
+  // `String` or Lyric class is narrowed to that type (#7783).
+  if not r.isCtor and not stub.isAsync and not optCoerces {
+    match sigRet {
+      case MObject -> narrowObjectToDeclaredTypeMsil(cctx, insns, MObject, retTy)
+      case _ -> ()
+    }
+  }
+  // For `@externTarget async func`, the BCL method returns Task / Task<T>.
+  // Synchronously unwrap to T so the Lyric caller sees the declared return
+  // type directly — callers use `await` which is a no-op for synchronous
+  // results, so the stack type is always T after this point (Phase A).
+  if stub.isAsync {
+    val isVoidRet = match retTy { case MVoid -> true; case _ -> false }
+    if (match asyncValueTaskRet { case Some(_) -> true; case None -> false }) {
+      match asyncValueTaskRet {
+        case Some(vt) -> emitUnwrapValueTaskMsil(cctx, fctx, insns, vt)
+        case None -> ()
+      }
+    } else if isVoidRet {
+      // BCL method returned Task (void). Call Task::Wait() to block.
+      insns.add(MCallvirt(methodToken = cctx.tokTaskWait))
+    } else {
+      // BCL method returned Task<T>. Call Task<T>.get_Result() to unwrap to T.
+      val tsArgs: List[MsilType] = newList()
+      tsArgs.add(retTy)
+      val tsKey = "ts_task1_result_" + msilTypeKeyStr(retTy)
+      val tsRow = ctxAddGenericInstTypeSpec(cctx.lctx, tsKey, tdrTypeRef(cctx.trTask1), tsArgs, false)
+      val mrSig = buildInstanceMethodSig(newList(), MTypeVar(0))
+      val mrRow = ctxAddMemberRefForTypeSpec(cctx.lctx, tsRow, "get_Result", "mr_task_getresult_" + tsKey, mrSig)
+      insns.add(MCallvirt(methodToken = 0x0A000000 + mrRow))
+    }
+  }
+  // Option[T] coercion: the BCL call left a (possibly null) `inner` reference
+  // on the stack; wrap it into `Option[inner]` — null -> None, else Some(v).
+  if optCoerces {
+    val inner = optCoerceInner
+    val noneL = freshLabelMsil(fctx)
+    val doneL = freshLabelMsil(fctx)
+    insns.add(MDup)
+    insns.add(MBrFalse(label = noneL))
+    // non-null: Some(value) — the inner reference is on the stack.
+    val someArgTys: List[MsilType] = newList()
+    someArgTys.add(inner)
+    val someCtx: List[MsilType] = newList()
+    someCtx.add(inner)
+    val someParent: List[MsilType] = newList()
+    val someOk = buildGenericCaseCtorTok(cctx, "Std.Core.Option_Some", someArgTys, someCtx, someParent, insns)
+    if someOk == 0 {
+      panic(
+        "Msil.Codegen: @externTarget '" + target + "' on '" + stub.name +
+          "' declares an Option[T] return but Std.Core.Option is not in scope — import Std.Core in the module."
+      )
+    }
+    insns.add(MBr(label = doneL))
+    // null: drop it and build None.
+    insns.add(MLabel(id = noneL))
+    insns.add(MPop)
+    val noneArgTys: List[MsilType] = newList()
+    val noneCtx: List[MsilType] = newList()
+    noneCtx.add(inner)
+    val noneParent: List[MsilType] = newList()
+    val noneOk = buildGenericCaseCtorTok(cctx, "Std.Core.Option_None", noneArgTys, noneCtx, noneParent, insns)
+    if noneOk == 0 {
+      panic(
+        "Msil.Codegen: @externTarget '" + target + "' on '" + stub.name +
+          "' declares an Option[T] return but Std.Core.Option_None is not resolvable."
+      )
+    }
+    insns.add(MLabel(id = doneL))
+  }
+  insns.add(MRet)
+  true
 }
 
 // True when a function body (or expression) contains at least one EYield node.
@@ -33192,6 +34177,9 @@ func collectAwaitTypesStmtPB(
       }
     }
     case SExpr(e) -> collectAwaitTypesExprPB(cctx, pkgName, e, acc, spawnNms, spawnTys, localNms, localTys)
+    // A deferred block's awaits suspend the state machine too (D1089: lowered from TIR only); counting them keeps the
+    // pre-scan's field and label counts equal to what that lowering emits.
+    case SDefer(b) -> collectAwaitTypesBlockPB(cctx, pkgName, b, acc, spawnNms, spawnTys, localNms, localTys)
     case SReturn(valOpt) -> match valOpt {
       case Some(e) -> collectAwaitTypesExprPB(
         cctx,
@@ -33969,7 +34957,9 @@ func countSpillsStmt(stmt: in Statement): Int {
     case SFor(_, _, i, b) -> countSpillsExpr(i) + countSpillsBlock(b)
     case SLoop(_, b) -> countSpillsBlock(b)
     case SScope(_, b) -> countSpillsBlock(b)
-    case SDefer(b) -> countSpillsBlock(b)
+    // A deferred block that awaits runs after its region (D1089): the TIR lowering keeps the way the region was left, the
+    // pending exception and a stashed return value in three more fields.
+    case SDefer(b) -> countSpillsBlock(b) + (if blockContainsAwaitMsil(b) { 3 } else { 0 })
     case STry(b, catches, finally_) -> {
       var n = countSpillsBlock(b)
       var ci = 0
@@ -34558,6 +35548,180 @@ func emitPhaseBAwait(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MInsn
   emitGetResultCallPB(cctx, insns, awTy)
 }
 
+/// The MemberRef row of `AsyncTaskMethodBuilder[<retTy>].AwaitUnsafeOnCompleted` for a state machine whose result is `retTy`.
+func atmbAwaitMrRowMsil(cctx: in CodegenCtx, retTy: in MsilType, isVoid: in Bool): Int {
+  if isVoid {
+    cctx.tokAtmbAwaitUnsafeMr
+  } else {
+    val awTsArgs: List[MsilType] = newList()
+    awTsArgs.add(retTy)
+    val awTaKey = msilTypeKey(retTy)
+    val awTsKey = "atmb1_ts_" + awTaKey
+    val awTsRow = ctxAddGenericInstTypeSpec(cctx.lctx, awTsKey, tdrTypeRef(cctx.trAtmb1), awTsArgs, true)
+    val awSig = buildAwaitUnsafeOnCompletedOpenSig()
+    val awMrKey = "atmb1_await_unsafe_mr_" + awTaKey
+    ctxAddMemberRefForTypeSpec(cctx.lctx, awTsRow, "AwaitUnsafeOnCompleted", awMrKey, awSig)
+  }
+}
+
+/// The `initobj` token that zeroes a resumed awaiter field of a task whose result type is `resT`.
+func awaiterInitobjTokenMsil(cctx: in CodegenCtx, resT: in MsilType): Int {
+  if resT == MVoid {
+    0x01000000 + cctx.trTaskAwaiter
+  } else {
+    val awTsArgs: List[MsilType] = newList()
+    awTsArgs.add(resT)
+    val awTsKey = "taskaw1_ts_" + msilTypeKey(resT)
+    val awTsRow = ctxAddGenericInstTypeSpec(cctx.lctx, awTsKey, tdrTypeRef(cctx.trTaskAwaiter1), awTsArgs, true)
+    0x1B000000 + awTsRow
+  }
+}
+
+/// The TIR body of the state machine of `decl`: its own declaration, or, for the AST copy of an async generic, the instance `Tir.Mono`
+/// made with its types (D1378).
+func tirLowerAsyncBodyMsil(
+  cctx: in CodegenCtx,
+  unit: in TirLower.TirUnitInput,
+  env: in TirLower.TirLowerEnv,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  aenv: in TirLower.TirAsyncEnv,
+): Option[TirLower.TirAsyncBody] {
+  match asyncInstOfCopyMsil(cctx, decl, pkgName) {
+    case Some(inst) -> TirLower.tirTryAsyncInstance(unit, env, inst.fn, decl.name, aenv)
+    case None -> TirLower.tirTryAsync(unit, env, decl.name, decl.params.count, aenv)
+  }
+}
+
+/// An `async` instance `Tir.Mono` made, as the state-machine synthesis reads it when there is no AST declaration to read (docs/70 phase
+/// 4c part 21): the types its TIR gives it, the name of its kickoff and of its state-machine class.
+record AsyncInstShape {
+  fn: TFnDecl
+  home: String
+  /// The simple name of the state-machine class.
+  smSimple: String
+  paramTys: List[MsilType]
+  paramNames: List[String]
+  /// The type of the result the task carries (`MVoid` for `Unit`).
+  ret: MsilType
+}
+
+/// The `MoveNext` body of the async instance `sh` lowered from its typed declaration, or why the lowering does not cover it.
+func tirLowerAsyncInstMsil(
+  cctx: in CodegenCtx,
+  sh: in AsyncInstShape,
+  smFqn: in String,
+  retTy: in MsilType,
+  atmbMrRow: in Int,
+  normalDone: in Int,
+  suspendLeave: in Int,
+): Result[TirLower.TirAsyncBody, String] {
+  match mapGet(cctx.tirUnits, sh.home) {
+    case None -> Err(error = "no TIR unit for " + sh.home)
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, sh.home)
+      val aenv = asyncEnvMsil(cctx, sh.paramTys, smFqn, retTy, atmbMrRow, normalDone, suspendLeave)
+      match TirLower.lowerTirAsync(env, sh.fn, aenv) {
+        case Ok(body) -> Ok(value = body)
+        case Err(fb) -> Err(error = fb.reason)
+      }
+    }
+  }
+}
+
+/// The environment the TIR lowering of a state machine's `MoveNext` runs in: the awaiter calls and labels of the class `smFqn`.
+func asyncEnvMsil(
+  cctx: in CodegenCtx,
+  paramTys: in List[MsilType],
+  smFqn: in String,
+  retTy: in MsilType,
+  atmbMrRow: in Int,
+  normalDone: in Int,
+  suspendLeave: in Int,
+): TirLower.TirAsyncEnv {
+  TirLower.TirAsyncEnv(
+    smFqn = smFqn,
+    labelBase = 1000,
+    normalDone = normalDone,
+    suspendLeave = suspendLeave,
+    retTy = retTy,
+    paramTys = paramTys,
+    isTask = { t: MsilType -> isTaskTypeMsil(cctx, t) },
+    awaiterTy = { t: MsilType -> Some(value = taskTypeToAwaiterMsilType(cctx, t)) },
+    taskResultTy = { t: MsilType -> taskResultType(t) },
+    emitGetAwaiter = { insns: List[MInsn], t: MsilType -> emitGetAwaiterCallPB(cctx, insns, t) },
+    emitIsCompleted = { insns: List[MInsn], t: MsilType -> emitGetIsCompletedCallPB(cctx, insns, t) },
+    emitGetResult = { insns: List[MInsn], t: MsilType -> val rt = emitGetResultCallPB(cctx, insns, t); () },
+    awaiterInitobjToken = { t: MsilType -> awaiterInitobjTokenMsil(cctx, taskResultType(t)) },
+    awaitUnsafe = { t: MsilType ->
+      MCallAwaitUnsafeOnCompleted(smFqn = smFqn, atmbMrRow = atmbMrRow, awaiterMsilTy = t)
+    }
+  )
+}
+
+/// The MoveNext body of `decl` lowered from the package's TIR (docs/70 phase 4c, D1087), when the TIR covers it and the state
+/// machine it needs fits in the field count Pass 1 predicted for the class (`baseFields` are the fields it already has).
+func tirTryAsyncMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  smFqn: in String,
+  retTy: in MsilType,
+  atmbMrRow: in Int,
+  normalDone: in Int,
+  suspendLeave: in Int,
+  baseFields: in Int,
+): Option[TirLower.TirAsyncBody] {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> None
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val paramTys: List[MsilType] = newList()
+      for p in decl.params {
+        paramTys.add(typeExprToMsilCtx(cctx, p.ty, pkgName))
+      }
+      val aenv = asyncEnvMsil(cctx, paramTys, smFqn, retTy, atmbMrRow, normalDone, suspendLeave)
+      match tirLowerAsyncBodyMsil(cctx, unit, env, decl, pkgName, aenv) {
+        case None -> None
+        case Some(body) -> {
+          val predKey = pkgName + "." + decl.name + "/" + toString(decl.params.count)
+          match mapGet(cctx.smFieldCountPredictions, predKey) {
+            case Some(predicted) -> if baseFields + body.fields.count > predicted {
+              // The exact count is known now (D1490).  When the bridge will run another pass with it as the prediction, this pass's output is
+              // discarded: the typed body is kept (no AST lowering is needed for it) and the class is left as large as it is, and the last
+              // pass reports the function as a fallback.
+              cctx.smNeeded.remove(predKey)
+              cctx.smNeeded.add(predKey, baseFields + body.fields.count)
+              if cctx.smRerunOk.count > 0 {
+                TirLower.tirCountAsyncLowered(unit, decl.name)
+                Some(value = body)
+              } else {
+                TirLower.tirNoteAsyncFallback(
+                  unit,
+                  decl.name,
+                  "more state-machine fields than Pass 1 predicted: " + toString(baseFields + body.fields.count) + " against " +
+                    toString(predicted)
+                )
+                for cn in body.closures {
+                  cctx.tirClosures.remove(cn)
+                }
+                None
+              }
+            } else {
+              TirLower.tirCountAsyncLowered(unit, decl.name)
+              Some(value = body)
+            }
+            case None -> {
+              TirLower.tirCountAsyncLowered(unit, decl.name)
+              Some(value = body)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 // ── Phase B.1: IAsyncStateMachine synthesis with real `await` suspension ─────
 //
 // Emits a sealed class SM with:
@@ -34589,30 +35753,60 @@ func synthesizeAsyncSmPhaseBMsil(
   pkgName: in String,
   items: in List[MPackageItem],
   fns: in List[MFunc],
-): Unit {
+  inst: in Option[AsyncInstShape],
+): String {
   val lctx = cctx.lctx
 
-  val tick = cctx.smTicker.count
-  cctx.smTicker.add(0)
-  val smSimple = "<" + decl.name + ">__SM_" + toString(tick)
+  val smSimple = match inst {
+    case Some(sh) -> sh.smSimple
+    case None -> {
+      val tick = cctx.smTicker.count
+      cctx.smTicker.add(0)
+      "<" + decl.name + ">__SM_" + toString(tick)
+    }
+  }
   val smFqn = pkgName + "." + smSimple
 
   // Return type analysis (same as Phase B.0)
-  val retTy = match decl.ret {
-    case Some(te) -> {
-      val r = typeExprToMsilCtx(cctx, te, pkgName)
-      if elementTypeByte(r) == 0 {
-        MVoid
-      } else {
-        r
+  val retTy = match inst {
+    case Some(sh) -> sh.ret
+    case None -> match decl.ret {
+      case Some(te) -> {
+        val r = typeExprToMsilCtx(cctx, te, pkgName)
+        if elementTypeByte(r) == 0 {
+          MVoid
+        } else {
+          r
+        }
       }
+      case None -> MVoid
     }
-    case None -> MVoid
   }
   val isVoid = retTy == MVoid
+  // The types of the parameters: the instance's own, or the declaration's.
+  val paramTys: List[MsilType] = match inst {
+    case Some(sh) -> sh.paramTys
+    case None -> {
+      val ts: List[MsilType] = newList()
+      for dp in decl.params {
+        ts.add(typeExprToMsilCtx(cctx, dp.ty, pkgName))
+      }
+      ts
+    }
+  }
+  val paramNames: List[String] = match inst { case Some(sh) -> sh.paramNames; case None -> paramNamesMsil(decl.params) }
 
-  // Pre-scan: collect awaiter types in body-evaluation order
-  val awaiterTypes = collectAwaitTypesPhaseBMsil(cctx, pkgName, decl)
+  // A function whose body the typed IR holds has no AST body lowered, and none is scanned for its awaiters (D1517): they are the TIR lowering's.
+  val astBodyDead = inst.isNone() and tirOwnsFunctionMsil(cctx, decl, pkgName)
+  // Pre-scan: collect awaiter types in body-evaluation order (an instance has no AST body: its awaiters are the TIR lowering's)
+  val awaiterTypes: List[MsilType] = match inst {
+    case Some(_) -> newList()
+    case None -> if astBodyDead {
+      newList()
+    } else {
+      collectAwaitTypesPhaseBMsil(cctx, pkgName, decl)
+    }
+  }
   val awCount = awaiterTypes.count
 
   // ── SM field list ─────────────────────────────────────────────────────────
@@ -34636,22 +35830,12 @@ func synthesizeAsyncSmPhaseBMsil(
   smFields.add(MField(flags = FDA_PUBLIC, name = "__builder", fieldType = builderTy))
 
   var smPi = 0
-  while smPi < decl.params.count {
-    val p = decl.params[smPi]
-    val pTy = typeExprToMsilCtx(cctx, p.ty, pkgName)
-    smFields.add(MField(flags = FDA_PUBLIC, name = "__p" + toString(smPi), fieldType = pTy))
+  while smPi < paramTys.count {
+    smFields.add(MField(flags = FDA_PUBLIC, name = "__p" + toString(smPi), fieldType = paramTys[smPi]))
     smPi = smPi + 1
   }
 
-  // Awaiter fields __aw0 .. __awM-1
   val awaiterFieldNames: List[String] = newList()
-  var awi = 0
-  while awi < awCount {
-    val awName = "__aw" + toString(awi)
-    awaiterFieldNames.add(awName)
-    smFields.add(MField(flags = FDA_PUBLIC, name = awName, fieldType = awaiterTypes[awi]))
-    awi = awi + 1
-  }
 
   // ── MoveNext() ────────────────────────────────────────────────────────────
   val mnInsns: List[MInsn] = newList()
@@ -34670,7 +35854,9 @@ func synthesizeAsyncSmPhaseBMsil(
   // side MUST agree or the SM FieldDef budget desyncs; a cell's shape does
   // not change the count, and its promoted field takes the cell's own type
   // at the declaration (`finishHoistedCellMsil`).
-  runClosureCapturePrePassMsil(cctx, mnFctx, decl.params, decl.body)
+  if not astBodyDead {
+    runClosureCapturePrePassMsil(cctx, mnFctx, decl.params, decl.body)
+  }
   mnFctx.slotTicker.add(0)  // reserve slot 0 for 'this' arg
 
   // Pre-allocate labels
@@ -34693,27 +35879,7 @@ func synthesizeAsyncSmPhaseBMsil(
   // Epilogue for nested-try returns inside the body (points to normalDoneL)
   mnFctx.epilogueLabel = normalDoneL
 
-  // Build the AwaitUnsafeOnCompleted MemberRef for this SM's ATMB type.
-  // For void: use the pre-built ATMB void row.
-  // For non-void: the CLR requires the MemberRef parent to be a TypeSpec
-  // (closed instantiation ATMB`1<retTy>), not an open TypeRef — ECMA-335
-  // §II.22.25 row 13.  The open-TypeRef row stored in cctx.tokAtmb1AwaitUnsafeMr
-  // causes a TypeLoadException at runtime.
-  val atmbMrRowForAwait = if isVoid {
-    cctx.tokAtmbAwaitUnsafeMr
-  } else {
-    val awTsArgs: List[MsilType] = newList()
-    awTsArgs.add(retTy)
-    val awTaKey = msilTypeKey(retTy)
-    // Use the canonical "atmb1_ts_" prefix so ctxAddTypeSpec deduplicates against
-    // the same key used by SetResult / SetException / Start / get_Task; a distinct
-    // "await_"-prefixed key produced a redundant TypeSpec row for the same type.
-    val awTsKey = "atmb1_ts_" + awTaKey
-    val awTsRow = ctxAddGenericInstTypeSpec(cctx.lctx, awTsKey, tdrTypeRef(cctx.trAtmb1), awTsArgs, true)
-    val awSig = buildAwaitUnsafeOnCompletedOpenSig()
-    val awMrKey = "atmb1_await_unsafe_mr_" + awTaKey
-    ctxAddMemberRefForTypeSpec(cctx.lctx, awTsRow, "AwaitUnsafeOnCompleted", awMrKey, awSig)
-  }
+  val atmbMrRowForAwait = atmbAwaitMrRowMsil(cctx, retTy, isVoid)
 
   // Install the PhaseBCtx singleton in mnFctx
   val pbCtx = PhaseBCtx(
@@ -34734,10 +35900,56 @@ func synthesizeAsyncSmPhaseBMsil(
   )
   mnFctx.phaseBCtx.add(pbCtx)
 
+  // The MoveNext body from the package's TIR, when it covers the function and the fields it needs fit what Pass 1 predicted
+  // (docs/70 phase 4c, D1087); the awaiter fields are then its own and the AST pre-scan's are not created.
+  var instWhy = ""
+  val tirAsync = match inst {
+    case Some(sh) -> match tirLowerAsyncInstMsil(cctx, sh, smFqn, retTy, atmbMrRowForAwait, normalDoneL, afterTryL) {
+      case Ok(tb) -> Some(value = tb)
+      case Err(why) -> {
+        instWhy = why
+        None
+      }
+    }
+    case None -> tirTryAsyncMsil(
+      cctx,
+      decl,
+      pkgName,
+      smFqn,
+      retTy,
+      atmbMrRowForAwait,
+      normalDoneL,
+      afterTryL,
+      smFields.count
+    )
+  }
+  if inst.isSome() and not tirAsync.isSome() {
+    return instWhy
+  }
+  var tirResultLocal = -1
+  match tirAsync {
+    case Some(tb) -> {
+      for f in tb.fields {
+        smFields.add(MField(flags = FDA_PUBLIC, name = f.name, fieldType = f.ty))
+      }
+      tirResultLocal = tb.resultLocal
+    }
+    case None -> {
+      var awi = 0
+      while awi < awCount {
+        val awName = "__aw" + toString(awi)
+        awaiterFieldNames.add(awName)
+        smFields.add(MField(flags = FDA_PUBLIC, name = awName, fieldType = awaiterTypes[awi]))
+        awi = awi + 1
+      }
+    }
+  }
+
   // Pre-allocate result slot for non-void (must exist before body lowering
   // so patched returns can reference it).
   var rSlot = -1
-  if not isVoid {
+  val tirTaken = match tirAsync { case Some(_) -> true; case None -> false }
+  if not isVoid and not tirTaken {
     rSlot = allocSlotMsil(mnFctx, "__sm_result", retTy)
     // Protected-region returns (`return` inside try/catch/finally) `leave` to
     // normalDoneL after stashing into retvalSlot; route that into the same slot
@@ -34747,7 +35959,7 @@ func synthesizeAsyncSmPhaseBMsil(
 
   // ── Preamble: load user params from SM fields into local slots ────────────
   var mpre = 0
-  while mpre < decl.params.count {
+  while mpre < decl.params.count and not tirTaken {
     val p = decl.params[mpre]
     val pTy = typeExprToMsilCtx(cctx, p.ty, pkgName)
     val pSlot = allocSlotMsil(mnFctx, p.name, pTy)
@@ -34776,64 +35988,83 @@ func synthesizeAsyncSmPhaseBMsil(
   mnInsns.add(MLabel(id = bodyStartL))
 
   // ── Lower user body ───────────────────────────────────────────────────────
-  match decl.body {
-    case Some(body) -> {
-      match body {
-        case FBBlock(block) -> {
-          if not isVoid {
-            val bodyInsns: List[MInsn] = newList()
-            pushCollExpect(mnFctx, retTy)
-            val trailTy = lowerBlockExprMsil(cctx, mnFctx, bodyInsns, block)
-            popCollExpect(mnFctx)
-            // Patch MRet → [stloc rSlot; br normalDoneL]
-            var lastWasPatchedRet = false
-            var pbi = 0
-            while pbi < bodyInsns.count {
-              match bodyInsns[pbi] {
-                case MRet -> {
-                  mnInsns.add(MStloc(slot = rSlot - 1))
-                  mnInsns.add(MBr(label = normalDoneL))
-                  lastWasPatchedRet = true
-                }
-                case _ -> {
-                  mnInsns.add(bodyInsns[pbi])
-                  lastWasPatchedRet = false
-                }
-              }
-              pbi = pbi + 1
+  match tirAsync {
+    case Some(tb) -> {
+      // A `ret` of the TIR body completes the state machine: the value goes to the result local, as it does below.
+      for ins in tb.insns {
+        match ins {
+          case MRet -> {
+            if not isVoid {
+              mnInsns.add(MStloc(slot = tb.resultLocal))
             }
-            if not lastWasPatchedRet {
-              coerceTrailingToRetMsil(cctx, mnFctx, mnInsns, trailTy, retTy)
-              mnInsns.add(MStloc(slot = rSlot - 1))
-            }
-          } else {
-            val bodyInsns2: List[MInsn] = newList()
-            lowerBlockMsil(cctx, mnFctx, bodyInsns2, block)
-            var pbi2 = 0
-            while pbi2 < bodyInsns2.count {
-              match bodyInsns2[pbi2] {
-                case MRet -> mnInsns.add(MBr(label = normalDoneL))
-                case _ -> mnInsns.add(bodyInsns2[pbi2])
-              }
-              pbi2 = pbi2 + 1
-            }
+            mnInsns.add(MBr(label = normalDoneL))
           }
-        }
-        case FBExpr(e) -> {
-          if not isVoid {
-            pushCollExpect(mnFctx, retTy)
-            val eTy = lowerExprMsil(cctx, mnFctx, mnInsns, e)
-            popCollExpect(mnFctx)
-            coerceTrailingToRetMsil(cctx, mnFctx, mnInsns, eTy, retTy)
-            mnInsns.add(MStloc(slot = rSlot - 1))
-          } else {
-            lowerExprMsil(cctx, mnFctx, mnInsns, e)
-            mnInsns.add(MPop)
-          }
+          case _ -> mnInsns.add(ins)
         }
       }
     }
-    case None -> {
+    case None -> ()
+  }
+  if not tirTaken and not astBodyDead {
+    match decl.body {
+      case Some(body) -> {
+        match body {
+          case FBBlock(block) -> {
+            if not isVoid {
+              val bodyInsns: List[MInsn] = newList()
+              pushCollExpect(mnFctx, retTy)
+              val trailTy = lowerBlockExprMsil(cctx, mnFctx, bodyInsns, block)
+              popCollExpect(mnFctx)
+              // Patch MRet → [stloc rSlot; br normalDoneL]
+              var lastWasPatchedRet = false
+              var pbi = 0
+              while pbi < bodyInsns.count {
+                match bodyInsns[pbi] {
+                  case MRet -> {
+                    mnInsns.add(MStloc(slot = rSlot - 1))
+                    mnInsns.add(MBr(label = normalDoneL))
+                    lastWasPatchedRet = true
+                  }
+                  case _ -> {
+                    mnInsns.add(bodyInsns[pbi])
+                    lastWasPatchedRet = false
+                  }
+                }
+                pbi = pbi + 1
+              }
+              if not lastWasPatchedRet {
+                coerceTrailingToRetMsil(cctx, mnFctx, mnInsns, trailTy, retTy)
+                mnInsns.add(MStloc(slot = rSlot - 1))
+              }
+            } else {
+              val bodyInsns2: List[MInsn] = newList()
+              lowerBlockMsil(cctx, mnFctx, bodyInsns2, block)
+              var pbi2 = 0
+              while pbi2 < bodyInsns2.count {
+                match bodyInsns2[pbi2] {
+                  case MRet -> mnInsns.add(MBr(label = normalDoneL))
+                  case _ -> mnInsns.add(bodyInsns2[pbi2])
+                }
+                pbi2 = pbi2 + 1
+              }
+            }
+          }
+          case FBExpr(e) -> {
+            if not isVoid {
+              pushCollExpect(mnFctx, retTy)
+              val eTy = lowerExprMsil(cctx, mnFctx, mnInsns, e)
+              popCollExpect(mnFctx)
+              coerceTrailingToRetMsil(cctx, mnFctx, mnInsns, eTy, retTy)
+              mnInsns.add(MStloc(slot = rSlot - 1))
+            } else {
+              lowerExprMsil(cctx, mnFctx, mnInsns, e)
+              mnInsns.add(MPop)
+            }
+          }
+        }
+      }
+      case None -> {
+      }
     }
   }
 
@@ -34844,12 +36075,20 @@ func synthesizeAsyncSmPhaseBMsil(
   // set to a CONSUMED index at run time, so these targets are unreachable;
   // falling through them lands on the normal-completion epilogue.
   var unusedRl = pbCtx.nextAwaitIndex.count
-  while unusedRl < resumeLabels.count {
+  while unusedRl < resumeLabels.count and not tirTaken {
     mnInsns.add(MLabel(id = resumeLabels[unusedRl]))
     unusedRl = unusedRl + 1
   }
+  match tirAsync {
+    case Some(tb) -> {
+      for rl in tb.dispatchLabels {
+        outerAwaitTargets.add(rl)
+      }
+    }
+    case None -> ()
+  }
   var oat = 0
-  while oat < resumeLabels.count {
+  while oat < resumeLabels.count and not tirTaken {
     if oat < pbCtx.dispatchTargets.count {
       outerAwaitTargets.add(pbCtx.dispatchTargets[oat])
     } else {
@@ -34866,7 +36105,7 @@ func synthesizeAsyncSmPhaseBMsil(
   mnInsns.add(MLdarg(slot = 0))
   mnInsns.add(MLdfldaByName(ownerFqn = smFqn, fieldName = "__builder"))
   if not isVoid {
-    mnInsns.add(MLdloc(slot = rSlot - 1))
+    mnInsns.add(MLdloc(slot = if tirTaken { tirResultLocal } else { rSlot - 1 }))
     val taKey = msilTypeKey(retTy)
     val tsArgsB: List[MsilType] = newList()
     tsArgsB.add(retTy)
@@ -34894,14 +36133,25 @@ func synthesizeAsyncSmPhaseBMsil(
   // declaration matches what the CLR pushes on the catch stack and the IL
   // verifier sees a type-correct load before the SetException(Exception) call.
   val exTy = MClassRef(typeRefCode = tdrTypeRef(cctx.trException), clrFqn = "System.Exception")
-  val exSlot = allocSlotMsil(mnFctx, "__sm_ex", exTy)
-  mnInsns.add(MStloc(slot = exSlot - 1))
+  // The exception local is the next one of whichever locals list the MoveNext ends up with.
+  var exLocal = -1
+  match tirAsync {
+    case Some(tb) -> {
+      tb.locals.add(exTy)
+      exLocal = tb.locals.count - 1
+    }
+    case None -> {
+      val exSlot = allocSlotMsil(mnFctx, "__sm_ex", exTy)
+      exLocal = exSlot - 1
+    }
+  }
+  mnInsns.add(MStloc(slot = exLocal))
   mnInsns.add(MLdarg(slot = 0))
   mnInsns.add(MLdcI4(v = -2))
   mnInsns.add(MStfldByName(ownerFqn = smFqn, fieldName = "__state"))
   mnInsns.add(MLdarg(slot = 0))
   mnInsns.add(MLdfldaByName(ownerFqn = smFqn, fieldName = "__builder"))
-  mnInsns.add(MLdloc(slot = exSlot - 1))
+  mnInsns.add(MLdloc(slot = exLocal))
   // SetException signature: (Exception): void
   val seParam = MClassRef(typeRefCode = tdrTypeRef(cctx.trException), clrFqn = "System.Exception")
   val seArgList: List[MsilType] = newList()
@@ -34946,7 +36196,7 @@ func synthesizeAsyncSmPhaseBMsil(
     ret = MVoid,
     insns = mnInsns,
     maxStack = computeMaxStackMsil(mnInsns),
-    locals = mnFctx.locals
+    locals = match tirAsync { case Some(tb) -> tb.locals; case None -> mnFctx.locals }
   )
 
   // ── SetStateMachine() stub (identical to Phase B.0) ───────────────────────
@@ -35018,7 +36268,7 @@ func synthesizeAsyncSmPhaseBMsil(
   kfInsns2.add(MStfldByName(ownerFqn = smFqn, fieldName = "__state"))
 
   var kpi3 = 0
-  while kpi3 < decl.params.count {
+  while kpi3 < paramTys.count {
     kfInsns2.add(MLdloc(slot = 0))
     kfInsns2.add(MLdarg(slot = kpi3))
     kfInsns2.add(MStfldByName(ownerFqn = smFqn, fieldName = "__p" + toString(kpi3)))
@@ -35078,18 +36328,13 @@ func synthesizeAsyncSmPhaseBMsil(
     MGenericInst(typeRefCode = tdrTypeRef(cctx.trTask1), headFqn = "System.Threading.Tasks.Task`1", typeArgs = kfRetArgs2)
   }
 
-  val kfParamTypes2: List[MsilType] = newList()
-  var kpi4 = 0
-  while kpi4 < decl.params.count {
-    kfParamTypes2.add(typeExprToMsilCtx(cctx, decl.params[kpi4].ty, pkgName))
-    kpi4 = kpi4 + 1
-  }
+  val kfParamTypes2: List[MsilType] = paramTys
   fns.add(
     MFunc(
       flags = MDA_PUBLIC + MDA_STATIC + MDA_HIDE_BY_SIG,
       name = decl.name,
-      params = byrefWrapSigTypes(decl.params, kfParamTypes2),
-      paramNames = paramNamesMsil(decl.params),
+      params = match inst { case Some(_) -> kfParamTypes2; case None -> byrefWrapSigTypes(decl.params, kfParamTypes2) },
+      paramNames = paramNames,
       ret = kfRetTy2,
       insns = kfInsns2,
       maxStack = 4,
@@ -35110,7 +36355,7 @@ func synthesizeAsyncSmPhaseBMsil(
   val smPredKey2 = pkgName + "." + decl.name + "/" + toString(decl.params.count)
   match mapGet(cctx.smFieldCountPredictions, smPredKey2) {
     case Some(predictedSm) -> {
-      if smFields.count > predictedSm {
+      if smFields.count > predictedSm and cctx.smRerunOk.count == 0 {
         panic(
           "synthesizeAsyncSmPhaseBMsil: field-count prediction mismatch for '" + smFqn + "' — " +
             "Pass 1 (countSmFieldsMsil) predicted " +
@@ -35130,6 +36375,7 @@ func synthesizeAsyncSmPhaseBMsil(
     }
     case None -> ()
   }
+  ""
 }
 
 // ── Phase 5: IAsyncEnumerable<T> generator synthesis (Epic #2070) ─────────────
@@ -35230,21 +36476,169 @@ func genStmtKindNameMsil(st: in Statement): String {
   }
 }
 
+/// The environment the TIR lowering of an async generator's `MoveNext` runs in: the class `genFqn`'s labels and the lazy completion of a `yield`.
+func genAsyncEnvMsil(
+  cctx: in CodegenCtx,
+  paramTys: in List[MsilType],
+  genFqn: in String,
+  normalDone: in Int,
+  suspendLeave: in Int,
+  elemTy: in MsilType,
+  tokTcsSetResult: in Int,
+  tsTcsBoolToken: in Int,
+): TirLower.TirAsyncEnv {
+  val genEnv = TirLower.TirGenEnv(
+    box = { insns: List[MInsn], t: MsilType -> boxIfNeededMsil(cctx, insns, t) },
+    completeYield = { insns: List[MInsn] ->
+      insns.add(MLdarg(slot = 0))
+      insns.add(MLdfldByName(ownerFqn = genFqn, fieldName = "_tcs"))
+      insns.add(MCastclass(typeToken = tsTcsBoolToken))
+      insns.add(MLdcI4(v = 1))
+      insns.add(MCallvirt(methodToken = tokTcsSetResult))
+    }
+  )
+  TirLower.TirAsyncEnv(
+    smFqn = genFqn,
+    labelBase = 1000,
+    normalDone = normalDone,
+    suspendLeave = suspendLeave,
+    retTy = elemTy,
+    paramTys = paramTys,
+    isTask = { t: MsilType -> isTaskTypeMsil(cctx, t) },
+    awaiterTy = { t: MsilType -> Some(value = taskTypeToAwaiterMsilType(cctx, t)) },
+    taskResultTy = { t: MsilType -> taskResultType(t) },
+    emitGetAwaiter = { insns: List[MInsn], t: MsilType -> emitGetAwaiterCallPB(cctx, insns, t) },
+    emitIsCompleted = { insns: List[MInsn], t: MsilType -> emitGetIsCompletedCallPB(cctx, insns, t) },
+    emitGetResult = { insns: List[MInsn], t: MsilType -> val rt = emitGetResultCallPB(cctx, insns, t); () },
+    awaiterInitobjToken = { t: MsilType -> awaiterInitobjTokenMsil(cctx, taskResultType(t)) },
+    // A generator suspends only at a `yield`; its awaits block.
+    awaitUnsafe = { t: MsilType -> MPop },
+    gen = Some(value = genEnv)
+  )
+}
+
+/// The `MoveNext` body of the async generator instance `sh` lowered from its typed declaration, or why the lowering does not cover it.
+func tirLowerGeneratorInstMsil(
+  cctx: in CodegenCtx,
+  sh: in AsyncInstShape,
+  genFqn: in String,
+  normalDone: in Int,
+  suspendLeave: in Int,
+  tokTcsSetResult: in Int,
+  tsTcsBoolToken: in Int,
+): Result[TirLower.TirAsyncBody, String] {
+  match mapGet(cctx.tirUnits, sh.home) {
+    case None -> Err(error = "no TIR unit for " + sh.home)
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, sh.home)
+      val aenv = genAsyncEnvMsil(
+        cctx,
+        sh.paramTys,
+        genFqn,
+        normalDone,
+        suspendLeave,
+        sh.ret,
+        tokTcsSetResult,
+        tsTcsBoolToken
+      )
+      match TirLower.lowerTirAsync(env, sh.fn, aenv) {
+        case Ok(body) -> Ok(value = body)
+        case Err(fb) -> Err(error = fb.reason)
+      }
+    }
+  }
+}
+
+// The MoveNext body of an async generator from the package's TIR (docs/70 phase 4c, D1091), or `None` (counted with its reason)
+// when the switch is off, the TIR does not cover it, or the fields its hoisted locals need exceed Pass 1's prediction.
+func tirTryGeneratorMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  genFqn: in String,
+  normalDone: in Int,
+  suspendLeave: in Int,
+  elemTy: in MsilType,
+  tokTcsSetResult: in Int,
+  tsTcsBoolToken: in Int,
+  tick: in Int,
+): Option[TirLower.TirAsyncBody] {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> None
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val paramTys: List[MsilType] = newList()
+      for p in decl.params {
+        paramTys.add(typeExprToMsilCtx(cctx, p.ty, pkgName))
+      }
+      val aenv = genAsyncEnvMsil(cctx, paramTys, genFqn, normalDone, suspendLeave, elemTy, tokTcsSetResult, tsTcsBoolToken)
+      val lowered = match asyncInstOfCopyMsil(cctx, decl, pkgName) {
+        case Some(inst) -> TirLower.tirTryAsyncInstance(unit, env, inst.fn, decl.name, aenv)
+        case None -> TirLower.tirTryGenerator(unit, env, decl.name, decl.params.count, aenv)
+      }
+      match lowered {
+        case None -> None
+        case Some(body) -> {
+          // The class gets a field for the four fixed members, each parameter and each hoisted local (and the exception
+          // the completion handler stores).
+          val hoisted: Map[Int, Bool] = newMap()
+          for ins in body.insns {
+            val sl = match ins { case MLdloc(s) -> s; case MStloc(s) -> s; case _ -> -1 }
+            if sl >= decl.params.count {
+              hoisted.add(sl, true)
+            }
+          }
+          val needed = 4 + decl.params.count + mapKeys(hoisted).count + 1
+          if tick < cctx.genFieldCountPredictions.count and needed > cctx.genFieldCountPredictions[tick] {
+            TirLower.tirNoteAsyncFallback(unit, decl.name, "more generator fields than Pass 1 predicted")
+            for cn in body.closures {
+              cctx.tirClosures.remove(cn)
+            }
+            None
+          } else {
+            TirLower.tirCountAsyncLowered(unit, decl.name)
+            Some(value = body)
+          }
+        }
+      }
+    }
+  }
+}
+
+/// The class, kickoff and interface impls of an async generator.  With `inst` (an instance `Tir.Mono` made of a generic generator, which has
+/// no AST body) the types and names come from the instance's typed declaration and its body must lower from TIR: the result is then `""`
+/// or why it did not; nothing is added to `items` and `fns` unless it is `""`.
 func synthesizeGeneratorMsil(
   cctx: in CodegenCtx,
   decl: in FunctionDecl,
   pkgName: in String,
   items: in List[MPackageItem],
   fns: in List[MFunc],
-): Unit {
+  inst: in Option[AsyncInstShape],
+): String {
   val lctx = cctx.lctx
+  val isInst = inst.isSome()
 
   val tick = cctx.genTicker.count
   cctx.genTicker.add(0)
-  val genSimple = "<" + decl.name + ">__Gen_" + toString(tick)
+  val genSimple = match inst { case Some(sh) -> sh.smSimple; case None -> "<" + decl.name + ">__Gen_" + toString(tick) }
   val genFqn = pkgName + "." + genSimple
 
-  val yieldCount = countYieldsInFuncBody(decl)
+  // A generator whose body the typed IR holds has no AST body lowered, scanned for its yields or prepared for closures (D1517).
+  val genAstDead = not isInst and tirOwnsFunctionMsil(cctx, decl, pkgName)
+  val yieldCount = if isInst or genAstDead { 0 } else { countYieldsInFuncBody(decl) }
+  // The parameters: the instance's own types and names, or the declaration's.
+  val genParamTys: List[MsilType] = match inst {
+    case Some(sh) -> sh.paramTys
+    case None -> {
+      val ts: List[MsilType] = newList()
+      for dp in decl.params {
+        ts.add(typeExprToMsilCtx(cctx, dp.ty, pkgName))
+      }
+      ts
+    }
+  }
+  val genParamCount = genParamTys.count
 
   // ── TypeSpecs for generic interfaces (idempotent — shared across generators) ──
 
@@ -35421,10 +36815,8 @@ func synthesizeGeneratorMsil(
   // so its pending `finally` blocks run (#7729).
   genFields.add(MField(flags = FDA_PUBLIC, name = "_disposeMode", fieldType = MInt))
   var gfi = 0
-  while gfi < decl.params.count {
-    val p = decl.params[gfi]
-    val pTy = typeExprToMsilCtx(cctx, p.ty, pkgName)
-    genFields.add(MField(flags = FDA_PUBLIC, name = "__p" + toString(gfi), fieldType = pTy))
+  while gfi < genParamCount {
+    genFields.add(MField(flags = FDA_PUBLIC, name = "__p" + toString(gfi), fieldType = genParamTys[gfi]))
     gfi = gfi + 1
   }
 
@@ -35444,7 +36836,9 @@ func synthesizeGeneratorMsil(
   // hit the not-hoisted invariant panic.  The resulting cell local is an
   // ordinary body local, so the yield save/restore below carries the cell
   // reference (not its value) across resumptions.
-  runClosureCapturePrePassMsil(cctx, mnFctx, decl.params, decl.body)
+  if not isInst and not genAstDead {
+    runClosureCapturePrePassMsil(cctx, mnFctx, decl.params, decl.body)
+  }
 
   // Pre-allocate labels.
   val tryStartL = freshLabelMsil(mnFctx)
@@ -35480,16 +36874,63 @@ func synthesizeGeneratorMsil(
     disposeExitLabel = normalDoneL,
     handlerDepth = newList(),
     stmtSlotRanges = newList(),
-    elemTy = match decl.ret { case Some(te) -> typeExprToMsilCtx(cctx, te, pkgName); case None -> MObject }
+    elemTy = match inst {
+      case Some(sh) -> sh.ret
+      case None -> match decl.ret {
+        case Some(te) -> typeExprToMsilCtx(cctx, te, pkgName)
+        case None -> MObject
+      }
+    }
   )
   mnFctx.lazyGenCtx.add(lgCtx)
 
-  // Preamble: load user params from fields into local slots (before the try).
+  // The body from the package's TIR, when it covers the generator and its hoisted locals fit what Pass 1 predicted (D1091).
+  var instGenWhy = ""
+  val tirGen = match inst {
+    case Some(sh) -> match tirLowerGeneratorInstMsil(cctx, sh, genFqn, normalDoneL, afterTryL, tokTcsSetResult, tsTcsBoolToken) {
+      case Ok(tb) -> Some(value = tb)
+      case Err(why) -> {
+        instGenWhy = why
+        None
+      }
+    }
+    case None -> tirTryGeneratorMsil(
+      cctx,
+      decl,
+      pkgName,
+      genFqn,
+      normalDoneL,
+      afterTryL,
+      lgCtx.elemTy,
+      tokTcsSetResult,
+      tsTcsBoolToken,
+      tick
+    )
+  }
+  if isInst and not tirGen.isSome() {
+    return instGenWhy
+  }
+  val tirGenTaken = match tirGen { case Some(_) -> true; case None -> false }
+
+  // Preamble: load user params from fields into local slots (before the try).  The locals of a TIR body are allocated as they
+  // are numbered there, the parameters first.
+  match tirGen {
+    case Some(tb) -> {
+      var tli = 0
+      while tli < tb.locals.count {
+        val tSlot = allocSlotMsil(mnFctx, "__tirg_" + toString(tli), tb.locals[tli])
+        tli = tli + 1
+      }
+      resumeLabels.clear()
+      for rl in tb.resumeLabels {
+        resumeLabels.add(rl)
+      }
+    }
+    case None -> ()
+  }
   var mpre = 0
-  while mpre < decl.params.count {
-    val p = decl.params[mpre]
-    val pTy = typeExprToMsilCtx(cctx, p.ty, pkgName)
-    val pSlot = allocSlotMsil(mnFctx, p.name, pTy)
+  while mpre < genParamCount {
+    val pSlot = if tirGenTaken { mpre + 1 } else { allocSlotMsil(mnFctx, decl.params[mpre].name, genParamTys[mpre]) }
     mnInsns.add(MLdarg(slot = 0))
     mnInsns.add(MLdfldByName(ownerFqn = genFqn, fieldName = "__p" + toString(mpre)))
     mnInsns.add(MStloc(slot = pSlot - 1))
@@ -35519,23 +36960,44 @@ func synthesizeGeneratorMsil(
   mnInsns.add(MLabel(id = bodyStartL))
 
   // Lower user body.
-  match decl.body {
-    case Some(body) -> {
-      match body {
-        case FBBlock(block) -> {
-          lowerBlockMsil(cctx, mnFctx, mnInsns, block)
-        }
-        case FBExpr(e) -> {
-          lowerExprMsil(cctx, mnFctx, mnInsns, e)
-          mnInsns.add(MPop)
+  match tirGen {
+    case Some(tb) -> {
+      // A `ret` of the TIR body ends the sequence.
+      for ins in tb.insns {
+        match ins {
+          case MRet -> mnInsns.add(MBr(label = normalDoneL))
+          case _ -> mnInsns.add(ins)
         }
       }
     }
     case None -> {
+      match decl.body {
+        case Some(body) -> if not genAstDead {
+          match body {
+            case FBBlock(block) -> {
+              lowerBlockMsil(cctx, mnFctx, mnInsns, block)
+            }
+            case FBExpr(e) -> {
+              lowerExprMsil(cctx, mnFctx, mnInsns, e)
+              mnInsns.add(MPop)
+            }
+          }
+        }
+        case None -> {
+        }
+      }
     }
   }
 
-  if lgCtx.dispatchTargets.count != yieldCount {
+  match tirGen {
+    case Some(tb) -> {
+      for dl in tb.dispatchLabels {
+        lgCtx.dispatchTargets.add(dl)
+      }
+    }
+    case None -> ()
+  }
+  if not tirGenTaken and not genAstDead and lgCtx.dispatchTargets.count != yieldCount {
     panic(
       "synthesizeGeneratorMsil: '" + genFqn + "' lowered " + toString(lgCtx.dispatchTargets.count) +
         " yields but countYieldsInFuncBody counted " +
@@ -35600,7 +37062,7 @@ func synthesizeGeneratorMsil(
   // boundary.  Local indices 0..decl.params.count-1 are param aliases that the
   // preamble re-loads from __pN fields on every call, so they are excluded.
   // All other locals (user body locals + __gen_ex) are hoisted.
-  val hoistParamCount = decl.params.count
+  val hoistParamCount = genParamCount
   val hoistSeen: Map[Int, Bool] = newMap()
   val hoistLocalIndices: List[Int] = newList()
   var hsiScan = 0
@@ -35632,7 +37094,7 @@ func synthesizeGeneratorMsil(
   // in this body — surface it as a hard build failure rather than silently
   // emitting wrong FieldDef tokens for every type declared after this
   // generator (the #4259/#4187 bug class).
-  if tick < cctx.genFieldCountPredictions.count {
+  if not isInst and tick < cctx.genFieldCountPredictions.count {
     val predictedGenFields = cctx.genFieldCountPredictions[tick]
     if genFields.count > predictedGenFields {
       panic(
@@ -36002,7 +37464,7 @@ func synthesizeGeneratorMsil(
 
   // Copy user params into gen fields.
   var kpi = 0
-  while kpi < decl.params.count {
+  while kpi < genParamCount {
     kfInsns.add(MLdloc(slot = 0))
     kfInsns.add(MLdarg(slot = kpi))
     kfInsns.add(MStfldByName(ownerFqn = genFqn, fieldName = "__p" + toString(kpi)))
@@ -36020,24 +37482,21 @@ func synthesizeGeneratorMsil(
     headFqn = "System.Collections.Generic.IAsyncEnumerable`1",
     typeArgs = kfRetArgs
   )
-  val kfParamTypes: List[MsilType] = newList()
-  var kpi2 = 0
-  while kpi2 < decl.params.count {
-    kfParamTypes.add(typeExprToMsilCtx(cctx, decl.params[kpi2].ty, pkgName))
-    kpi2 = kpi2 + 1
-  }
+  val kfParams = match inst { case Some(sh) -> sh.paramTys; case None -> byrefWrapSigTypes(decl.params, genParamTys) }
+  val kfParamNames = match inst { case Some(sh) -> sh.paramNames; case None -> paramNamesMsil(decl.params) }
   fns.add(
     MFunc(
       flags = MDA_PUBLIC + MDA_STATIC + MDA_HIDE_BY_SIG,
       name = decl.name,
-      params = byrefWrapSigTypes(decl.params, kfParamTypes),
-      paramNames = paramNamesMsil(decl.params),
+      params = kfParams,
+      paramNames = kfParamNames,
       ret = kfRetTy,
       insns = kfInsns,
-      maxStack = 3 + decl.params.count,
+      maxStack = 3 + genParamCount,
       locals = kfLocals
     )
   )
+  ""
 }
 
 // Emit the function epilogue block when at least one `return` escaped a
@@ -36728,6 +38187,3784 @@ func emitFreeHandleMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MI
   insns.add(MCall(methodToken = gcHandleMemberTokMsil(cctx, "Free")))
 }
 
+/// The TIR lowering's linkage table for `pkgName` (docs/70 section 9.5, D961), built once from the registries
+/// `addPackageTokens` filled: a function of the unit that no other function of the unit shares its name and arity with
+/// is callable by the token and signature registered under `<pkg>.<name>/<arity>`.
+/// The TypeSpec of `T[]` for each element type of a slice array the TIR lowering lowers, in the order `Int`, `Long`, `Double`,
+/// `Float`, `Bool`, `Char`, `Byte`, `String`.
+func sliceArraySpecTokensMsil(cctx: in CodegenCtx): List[Int] {
+  val elems: List[MsilType] = newList()
+  elems.add(MInt)
+  elems.add(MLong)
+  elems.add(MDouble)
+  elems.add(MFloat)
+  elems.add(MBool)
+  elems.add(MChar)
+  elems.add(MByte)
+  elems.add(MString)
+  val toks: List[Int] = newList()
+  for e in elems {
+    match sliceArraySpecTokenOpt(cctx, e) {
+      case Some(t) -> toks.add(t)
+      case None -> toks.add(0)
+    }
+  }
+  toks
+}
+
+/// `Func`N+1::Invoke` of the erased delegate for each parameter count 0 to 6, for the TIR lowering of a call through a function value.
+func funcInvokeTokensMsil(cctx: in CodegenCtx): List[Int] {
+  val toks: List[Int] = newList()
+  var n = 0
+  while n <= 6 {
+    toks.add(buildFuncNInvokeTok(cctx, n))
+    n = n + 1
+  }
+  toks
+}
+
+/// The MSIL type of the extern type `clrFqn` as `typeExprToMsilCtx` gives a parameter or result declared with it (docs/66, D1105),
+/// for the TIR lowering: the `valuetype` of a struct or enum, `object` for a closed generic instantiation, a class reference
+/// otherwise.  A CLR name no `extern type` declares is a type the checker read off a host member's signature (a property or a result
+/// of another host call): it resolves from the metadata like a declared one.  `None` for a package of Lyric itself (which the AST
+/// lowering resolves through the package's own types).
+func hostTypeMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
+  match mapGet(cctx.tirHostTypes, clrFqn) {
+    case Some(t) -> return Some(value = t)
+    case None -> ()
+  }
+  if String.startsWith(clrFqn, "Lyric.") {
+    return None
+  }
+  match valueTaskTypeOfFqnMsil(cctx, clrFqn) {
+    case Some(vt) -> {
+      cctx.tirHostTypes.add(clrFqn, vt)
+      return Some(value = vt)
+    }
+    case None -> ()
+  }
+  if String.contains(clrFqn, "[") {
+    cctx.tirHostTypes.add(clrFqn, MObject)
+    return Some(value = MObject)
+  }
+  ensureMetadataIndex(cctx)
+  val refRow = internFfiTypeRefNested(cctx, clrFqn)
+  val ty = if Mdr.isValueTypeFqn(cctx.metadataVtypeSet, clrFqn) or clrIsValueType(clrFqn) {
+    MValueTypeRef(typeRefCode = tdrTypeRef(refRow), clrFqn = clrFqn)
+  } else {
+    MClassRef(typeRefCode = tdrTypeRef(refRow), clrFqn = clrFqn)
+  }
+  cctx.tirHostTypes.add(clrFqn, ty)
+  Some(value = ty)
+}
+
+/// The parameters of an interface method counting its receiver: the TIR signature has the receiver first whether the
+/// declaration writes `self` or leaves it implicit, while the DefPath key lists only the parameters written (D1106).
+/// Registers the method `name` of the generic type `className` (a record, or the target of an `impl`) as a call through the closed
+/// instantiation of the receiver's type (D1299): its open signature is what the AST lowering registered, under
+/// `<class>/<name>/<parameters besides the receiver>` for a method in a record's body and under `<class>/<name>` for an `impl` member;
+/// the DefPath key lists the receiver where the member writes `self`.  A method declared twice under its name, taking an `out` or
+/// `inout` parameter, returning `Self` or not registered stays on the AST path.
+func genericMethodRegisterMsil(
+  cctx: in CodegenCtx,
+  genericMethods: in Map[Int, TirLower.TirGenericMethod],
+  symId: in Int,
+  className: in String,
+  arity: in Int,
+  name: in String,
+  keyArity: in Int,
+  declaredOnce: in Bool,
+  exact: in Bool,
+): Unit {
+  if not declaredOnce {
+    return
+  }
+  val bare = className + "/" + name
+  var key = ""
+  var found = -1
+  var n = keyArity - 1
+  // `exact`: `keyArity` counts the receiver, so the registered parameters are one fewer and no other count is this method's (an overload of
+  // another arity is another method).
+  val hi = if exact { keyArity - 1 } else { keyArity }
+  while n <= hi {
+    if n >= 0 and cctx.methodRetTypes.containsKey(bare + "/" + toString(n)) {
+      if found >= 0 {
+        return
+      }
+      found = n
+      key = bare + "/" + toString(n)
+    }
+    n = n + 1
+  }
+  if found < 0 {
+    var np = 0
+    while cctx.methodParamTypes.containsKey(bare + "#" + toString(np)) {
+      np = np + 1
+    }
+    if np != keyArity - 1 and (exact or np != keyArity) {
+      return
+    }
+    found = np
+    key = bare
+  }
+  val byrefFlags: List[Bool] = newList()
+  var anyByref = false
+  match mapGet(cctx.methodParamModes, key) {
+    case Some(ms) -> {
+      for m in ms {
+        byrefFlags.add(isByrefMode(m))
+        if isByrefMode(m) {
+          anyByref = true
+        }
+      }
+    }
+    case None -> ()
+  }
+  if anyByref and byrefFlags.count != found {
+    return
+  }
+  val mps: List[MsilType] = newList()
+  var i = 0
+  while i < found {
+    match mapGet(cctx.methodParamTypes, key + "#" + toString(i)) {
+      case Some(pt) -> mps.add(pt)
+      case None -> return
+    }
+    i = i + 1
+  }
+  match mapGet(cctx.methodRetTypes, key) {
+    case Some(rt) -> {
+      // A `Self` result is the slot's erased `object`: the call narrows it to the closed type (D1429).
+      val retSelf = match mapGet(cctx.methodRetIsSelf, key) { case Some(true) -> true; case _ -> false }
+      genericMethods.add(
+        symId,
+        TirLower.TirGenericMethod(
+          className = className,
+          arity = arity,
+          name = name,
+          params = mps,
+          ret = rt,
+          byref = if anyByref { byrefFlags } else { newList() },
+          retSelf = retSelf
+        )
+      )
+    }
+    case None -> ()
+  }
+}
+
+/// Whether a parameter of the interface method registered under `reg` is `out` or `inout`.
+func genericIfaceMethodHasByrefMsil(cctx: in CodegenCtx, reg: in String): Bool {
+  match mapGet(cctx.methodParamModes, reg) {
+    case Some(ms) -> {
+      for m in ms {
+        if isByrefMode(m) {
+          return true
+        }
+      }
+      false
+    }
+    case None -> false
+  }
+}
+
+func ifaceMethodArity(en: in TSymEntry, keyArity: in Int): Int {
+  match en.sig {
+    case Some(sg) -> sg.params.count
+    case None -> keyArity
+  }
+}
+
+/// `boxTypeRef` as a function value: the `box`, `unbox.any` and `initobj` token of a host struct, for the TIR lowering (a function of its own, as
+/// `hostTypeResolverMsil` is, #9682).
+func valueTypeTokenResolverMsil(cctx: in CodegenCtx): (MsilType) -> Int {
+  { t: MsilType -> boxTypeRef(cctx, t) }
+}
+
+/// `hostTypeMsil` as a function value (a function of its own: the stage-0 seed cannot take a third lambda literal in the
+/// `TirLowerEnv` literal, #9682).
+func hostTypeResolverMsil(cctx: in CodegenCtx): (String) -> Option[MsilType] {
+  { n: String -> hostTypeMsil(cctx, n) }
+}
+
+/// The distinct and range subtypes of the build and of the restored packages by class name, as `lowerMDistinctType` laid them
+/// out (a function of its own, as `hostTypeResolverMsil` is, #9682).
+func distinctResolverMsil(cctx: in CodegenCtx): (String) -> Option[TirLower.TirDistinct] {
+  { n: String -> distinctLayoutMsil(cctx, n) }
+}
+
+func distinctLayoutMsil(cctx: in CodegenCtx, className: in String): Option[TirLower.TirDistinct] {
+  if not cctx.distinctClasses.containsKey(className) {
+    return None
+  }
+  val from = match mapGet(cctx.distinctFromTokens, className) { case Some(t) -> t; case None -> return None }
+  val valueTok = match mapGet(cctx.fieldTokens, className + "/value") { case Some(t) -> t; case None -> return None }
+  val inner = match mapGet(cctx.fieldMsilTypes, className + "/value") { case Some(t) -> t; case None -> return None }
+  val tryTok = match mapGet(cctx.distinctTryFromTokens, className) { case Some(t) -> t; case None -> 0 }
+  val tryRet = match mapGet(cctx.distinctTryFromRetTypes, className) { case Some(t) -> t; case None -> MObject }
+  Some(
+    value = TirLower.TirDistinct(
+      className = className,
+      inner = inner,
+      fromTok = from,
+      tryFromTok = tryTok,
+      tryFromRet = tryRet,
+      valueTok = valueTok,
+      isUnsigned = cctx.unsignedDistincts.containsKey(className)
+    )
+  )
+}
+
+/// The static a wire block emitted (`bootstrap` or an exposed accessor) under `<package>.<Wire>.<member>/<arity>`
+/// (`registerWireStaticMsil`), as a function of its own for the stage-0 seed (#9682).
+func wireMemberResolverMsil(cctx: in CodegenCtx): (String) -> Option[TirLower.TirCallee] {
+  { k: String -> wireMemberMsil(cctx, k) }
+}
+
+/// The token of the static field an exposed binding is stored to, by `<package>.<Wire>/<binding>` (`wireFieldTokens`): 0 for a name with none.
+func wireFieldResolverMsil(cctx: in CodegenCtx): (String) -> Int {
+  { k: String -> match mapGet(cctx.wireFieldTokens, k) { case Some(t) -> t; case None -> 0 } }
+}
+
+func wireMemberMsil(cctx: in CodegenCtx, key: in String): Option[TirLower.TirCallee] {
+  val tok = match mapGet(cctx.funcTokens, key) { case Some(t) -> t; case None -> return None }
+  val ps = match mapGet(cctx.funcParamTypes, key) { case Some(p) -> p; case None -> return None }
+  val rt = match mapGet(cctx.funcRetTypes, key) { case Some(r) -> r; case None -> return None }
+  Some(value = TirLower.TirCallee(token = tok, params = ps, ret = rt))
+}
+
+/// The `.ctor(object, native int)` token of a typed host delegate a lambda passed to an extern stub is built as (D1353): a closed `Action`/`Func`
+/// over real types or a named delegate, as the AST lowering builds it; 0 for a type that is none.
+func delegateCtorTokMsil(cctx: in CodegenCtx, t: in MsilType): Int {
+  match t {
+    case MClass(n) -> if n == "System.Action" { cctx.tokActionCtor } else { 0 }
+    case MGenericInst(_, h, targs) -> typedGenericDelegateCtorTokMsil(cctx, t, h, targs)
+    case MClassRef(_, _) -> buildNamedDelegateCtorTok(cctx, t)
+    case _ -> 0
+  }
+}
+
+func typedGenericDelegateCtorTokMsil(
+  cctx: in CodegenCtx, t: in MsilType, head: in String, targs: in List[MsilType]
+): Int {
+  if head.startsWith("System.Action`") {
+    buildActionNTypedCtorTok(cctx, targs.count, targs)
+  } else if head.startsWith("System.Func`") and targs.count > 0 {
+    val n = targs.count - 1
+    val ps: List[MsilType] = newList()
+    var i = 0
+    while i < n {
+      ps.add(targs[i])
+      i = i + 1
+    }
+    buildFuncNTypedCtorTok(cctx, n, ps, targs[n])
+  } else {
+    buildNamedDelegateCtorTok(cctx, t)
+  }
+}
+
+func funcTokenResolverMsil(cctx: in CodegenCtx): (String) -> Int {
+  { n: String -> match mapGet(cctx.funcTokens, n) { case Some(t) -> t; case None -> 0 } }
+}
+
+func delegateCtorResolverMsil(cctx: in CodegenCtx): (MsilType) -> Int {
+  { t: MsilType -> delegateCtorTokMsil(cctx, t) }
+}
+
+/// `lowerBuiltinMonadAccessorMsil` as a function value for the TIR lowering (a function of its own, as `hostTypeResolverMsil` is, #9682).
+func monadAccessorResolverMsil(cctx: in CodegenCtx): (List[MInsn], MsilType, String) -> Option[MsilType] {
+  { insns: List[MInsn], recv: MsilType, member: String -> lowerBuiltinMonadAccessorMsil(cctx, insns, recv, member) }
+}
+
+/// `structuralEqPlanMsil` as a function value (a function of its own, as `hostTypeResolverMsil` is, #9682).
+func structuralEqResolverMsil(cctx: in CodegenCtx): (MsilType, Int, Int) -> Option[TirLower.StructEqPlan] {
+  { t: MsilType, locals: Int, labels: Int -> structuralEqPlanMsil(cctx, t, locals, labels) }
+}
+
+/// The structural `==` of the AST lowering (`emitStructuralCollEqMsil`) for the typed IR: run against a function context that has `locals` locals and
+/// `labels` labels already, so the instructions it emits number their own after them, and returned with the types of the locals it added (D1442).
+func structuralEqPlanMsil(
+  cctx: in CodegenCtx, t: in MsilType, locals: in Int, labels: in Int
+): Option[TirLower.StructEqPlan] {
+  if not isStructuralCollMsil(t) {
+    return None
+  }
+  val fctx = makeFuncCtxMsil("", "", "__tir_struct_eq", 0, MBool)
+  var pad = 0
+  while pad < locals {
+    fctx.locals.add(MObject)
+    fctx.slotTicker.add(0)
+    pad = pad + 1
+  }
+  var lb = 0
+  while lb < labels {
+    fctx.labelTicker.add(0)
+    lb = lb + 1
+  }
+  val insns: List[MInsn] = newList()
+  emitStructuralCollEqMsil(cctx, fctx, insns, t)
+  val added: List[MsilType] = newList()
+  var k = locals
+  while k < fctx.locals.count {
+    added.add(fctx.locals[k])
+    k = k + 1
+  }
+  Some(value = TirLower.StructEqPlan(insns = insns, locals = added, labels = fctx.labelTicker.count - labels))
+}
+
+/// `hostCallPlanMsil` as a function value (a function of its own, as `hostTypeResolverMsil` is, #9682).
+func hostCallPlanResolverMsil(cctx: in CodegenCtx): (HostCallQuery) -> Option[HostCallPlan] {
+  { q: HostCallQuery -> hostCallPlanMsil(cctx, q) }
+}
+
+/// The plan of a host call the TIR lowering asks for: the member is resolved from the host's reference-assembly metadata by the
+/// arguments' types, as the AST lowering's auto-FFI call sites resolve it (`tryAutoFfiFromMetadata`,
+/// `tryInstanceAutoFfiFromMetadata`), and planned by the code both lowerings share (`planResolvedAutoFfi`,
+/// `planResolvedInstanceAutoFfi`).  None for a member the AST path does not resolve or does not express as a plan: a generic
+/// method (its type arguments come from the arguments, `emitResolvedGenericAutoFfi`), a value-type receiver (it needs its address).
+func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
+  ensureMetadataIndex(cctx)
+  if (q.kind == 1 or q.kind == 3 or q.kind == 8) and q.ownerArgs.count > 0 {
+    return hostGenericMemberPlanMsil(cctx, q, q.ownerArgs)
+  }
+  if q.kind == 7 {
+    return hostStaticReadPlanMsil(cctx, q)
+  }
+  if q.kind == 8 {
+    return hostFieldReadPlanMsil(cctx, q)
+  }
+  val argSigs: List[Mdr.SigType] = newList()
+  for t in q.argTys {
+    match argTyToSig(t) {
+      case Some(sg) -> argSigs.add(sg)
+      case None -> return None
+    }
+  }
+  val resolveName = if q.kind == 2 { ".ctor" } else if q.kind == 3 or q.kind == 4 { "get_" + q.name } else { q.name }
+  if q.kind == 0 and q.name == "new" {
+    return None
+  }
+  if q.kind == 5 or q.kind == 6 {
+    return hostSetterPlanMsil(cctx, q)
+  }
+  val plainResolved = Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, q.clrFqn, resolveName, argSigs)
+  // An instance member of a struct or enum receiver that a reference base declares (`Enum.GetHashCode`): found past `ValueType`/`Enum` (D1465).
+  val resolved = match plainResolved {
+    case Some(r) -> Some(value = r)
+    case None -> if (q.kind == 1 or q.kind == 3) and isValueTypeReceiverRecv(q.recvTy) {
+      Mdr.resolveExternThroughValueBases(cctx.metadataTypeIndex, cctx.metadataPathIndex, q.clrFqn, resolveName, argSigs)
+    } else {
+      None
+    }
+  }
+  match resolved {
+    case None -> None
+    case Some(re) -> {
+      if q.kind == 0 or q.kind == 2 or q.kind == 4 {
+        if q.kind != 2 and not re.sig.isStatic {
+          return None
+        }
+        if q.kind == 0 and re.sig.genericArity > 0 {
+          return planResolvedGenericAutoFfi(cctx, None, re.assemblyName, re.declaringFqn, resolveName, q.argTys, re.sig)
+        }
+        if q.kind != 2 and re.sig.genericArity > 0 {
+          return None
+        }
+        planResolvedAutoFfi(
+          cctx,
+          None,
+          re.assemblyName,
+          re.declaringFqn,
+          resolveName,
+          if q.kind == 2 { "new" } else { q.name },
+          q.argTys,
+          re.sig
+        )
+      } else {
+        if re.sig.isStatic or re.sig.genericArity > 0 {
+          return None
+        }
+        // A value-type receiver is passed by address and the method is called with `call` (the lowering stores the receiver in a
+        // temporary and takes its address, D1259).
+        val valueRecv = match q.recvTy { case Some(rt) -> isValueTypeReceiverMsil(rt); case None -> return None }
+        // A method a struct inherits from a reference type (`Enum.GetHashCode`, `Object.ToString`) is called on the boxed receiver: `call` on the address
+        // of the struct is for the struct's own methods only (D1465).
+        val declaredByStruct = Mdr.isValueTypeFqn(cctx.metadataVtypeSet, re.declaringFqn)
+        match planResolvedInstanceAutoFfi(cctx, None, re.assemblyName, re.declaringFqn, resolveName, q.argTys, re.sig, valueRecv and declaredByStruct) {
+          case Some(plan) -> if valueRecv and not declaredByStruct {
+            Some(value = plan.copy(boxReceiver = true))
+          } else {
+            Some(value = plan)
+          }
+          case None -> None
+        }
+      }
+    }
+  }
+}
+
+/// The type arguments of `t` when it is a closed instantiation of the host generic type `fqn` (`ValueTuple`2<int, int>`, `List`1<int>`).
+func closedGenericArgsMsil(t: in MsilType, fqn: in String): Option[List[MsilType]] {
+  match t {
+    case MValueTypeGenericInst(_, head, targs) -> if head == fqn { Some(value = targs) } else { None }
+    case MGenericInst(_, head, targs) -> if head == fqn { Some(value = targs) } else { None }
+    case MConcreteList(e) -> if fqn == "System.Collections.Generic.List`1" {
+      val la: List[MsilType] = newList()
+      la.add(e)
+      Some(value = la)
+    } else {
+      None
+    }
+    case MConcreteMap(k, v) -> if fqn == "System.Collections.Generic.Dictionary`2" {
+      val ma: List[MsilType] = newList()
+      ma.add(k)
+      ma.add(v)
+      Some(value = ma)
+    } else {
+      None
+    }
+    case _ -> None
+  }
+}
+
+/// Whether `t` mentions a type parameter of the declaring type (`!n`).
+func mentionsOwnerTypeVarMsil(t: in MsilType): Bool {
+  match t {
+    case MTypeVar(_) -> true
+    case MArray(e) -> mentionsOwnerTypeVarMsil(e)
+    case MByRef(e) -> mentionsOwnerTypeVarMsil(e)
+    case MConcreteList(e) -> mentionsOwnerTypeVarMsil(e)
+    case MConcreteMap(k, v) -> mentionsOwnerTypeVarMsil(k) or mentionsOwnerTypeVarMsil(v)
+    case MGenericInst(_, _, args) -> anyMentionsOwnerTypeVarMsil(args)
+    case MValueTypeGenericInst(_, _, args) -> anyMentionsOwnerTypeVarMsil(args)
+    case _ -> false
+  }
+}
+
+func anyMentionsOwnerTypeVarMsil(ts: in List[MsilType]): Bool {
+  for t in ts {
+    if mentionsOwnerTypeVarMsil(t) {
+      return true
+    }
+  }
+  false
+}
+
+/// `t`, a member's declared type, with the declaring type's parameters replaced by the receiver's arguments: the type the value has on the
+/// stack.  None for a shape that mentions a parameter below a closed generic (the plan declines, never guesses).
+func closeOwnerTypeVarsMsil(t: in MsilType, targs: in List[MsilType]): Option[MsilType] {
+  match t {
+    case MTypeVar(i) -> if i >= 0 and i < targs.count { Some(value = targs[i]) } else { None }
+    case MArray(e) -> match closeOwnerTypeVarsMsil(e, targs) {
+      case Some(x) -> Some(value = MArray(elemTy = x))
+      case None -> None
+    }
+    case _ -> if mentionsOwnerTypeVarMsil(t) { None } else { Some(value = t) }
+  }
+}
+
+/// The plan of a call of an instance member (a method, a property getter, a public field) of a closed generic host type: the member is
+/// resolved on the open type from the host's metadata, its signature kept open (`!0`), and called through a MemberRef whose parent is the
+/// receiver's closed TypeSpec (the shape of `emitGenericExternMember`); the stack types are the signature with the receiver's arguments
+/// substituted.  A struct receiver is called with `call` on its address (the lowering supplies the address), a class with `callvirt`.
+/// None for a member that is generic itself, that has default arguments, or whose arguments need a conversion the plan does not make.
+func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: in List[MsilType]): Option[HostCallPlan] {
+  val asmName = assemblyForTypeMsil(cctx, q.clrFqn)
+  val path = match mapGet(cctx.metadataPathIndex, asmName) { case Some(p) -> p; case None -> return None }
+  val isValType = Mdr.isValueTypeFqn(cctx.metadataVtypeSet, q.clrFqn)
+  val memberParams: List[MsilType] = newList()
+  var memberRet: MsilType = MVoid
+  var name = q.name
+  var isField = false
+  if q.kind == 8 {
+    val fi = match Mdr.findFieldExtern(path, q.clrFqn, q.name) { case Some(f) -> f; case None -> return None }
+    if fi.isStatic or fi.isLiteral {
+      return None
+    }
+    memberRet = match genericMemberSigToMsil(cctx, fi.fieldType) { case Some(m) -> m; case None -> return None }
+    isField = true
+  } else {
+    val argSigs: List[Mdr.SigType] = newList()
+    for t in q.argTys {
+      match argTyToSig(t) {
+        case Some(sg) -> argSigs.add(sg)
+        case None -> return None
+      }
+    }
+    name = if q.kind == 3 { "get_" + q.name } else { q.name }
+    // The argument-scored resolution first (it tells same-arity overloads apart); a member with no argument to score, or that no overload
+    // scores, is found by name and arity as `emitGenericExternMember` finds it.
+    // Both resolutions take the wrapper's whole argument list, the receiver first (scored against the tail alone).
+    val fullArgSigs: List[Mdr.SigType] = newList()
+    fullArgSigs.add(Mdr.STNamed(fqn = "System.Object", valueType = false))
+    for sg in argSigs {
+      fullArgSigs.add(sg)
+    }
+    val scored = Mdr.resolveExternMethodScoredCached(
+      cctx.metadataParsedPaths,
+      cctx.metadataParsedAssemblies,
+      path,
+      q.clrFqn,
+      name,
+      fullArgSigs
+    )
+    val sig = match scored {
+      case Some(sg) -> sg
+      case None -> match Mdr.decodeExternMethodSig(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, path, q.clrFqn, name, q.argTys.count + 1) {
+        case Some(sg) -> sg
+        case None -> return None
+      }
+    }
+    if not sig.hasThis or sig.isGeneric or sig.paramTypes.count != q.argTys.count {
+      return None
+    }
+    for p in sig.paramTypes {
+      val pm = match genericMemberSigToMsil(cctx, p) { case Some(m) -> m; case None -> return None }
+      memberParams.add(pm)
+    }
+    memberRet = match genericMemberSigToMsil(cctx, sig.returnType) { case Some(m) -> m; case None -> return None }
+  }
+  val coercions: List[List[MInsn]] = newList()
+  var i = 0
+  while i < memberParams.count {
+    val want = match closeOwnerTypeVarsMsil(memberParams[i], targs) { case Some(w) -> w; case None -> return None }
+    if want != q.argTys[i] {
+      return None
+    }
+    coercions.add(newList())
+    i = i + 1
+  }
+  val stackRet = match closeOwnerTypeVarsMsil(memberRet, targs) { case Some(r) -> r; case None -> return None }
+  val typeRefRow = internExternTypeRefMsil(cctx, asmName, q.clrFqn)
+  var tsKey = "ts_hostgen_" + q.clrFqn
+  for a in targs {
+    tsKey = tsKey + "_" + msilTypeKeyStr(a)
+  }
+  val tsBlob = if isValType {
+    buildValueTypeGenericInstBlobWithCtx(cctx.lctx, tdrTypeRef(typeRefRow), targs)
+  } else {
+    buildGenericInstBlobWithCtx(cctx.lctx, tdrTypeRef(typeRefRow), targs)
+  }
+  val tsRow = ctxAddTypeSpec(cctx.lctx, tsKey, tsBlob)
+  val tail: List[MInsn] = newList()
+  var mrKey = "mr_hostgen_" + tsKey + "." + name + "/" + toString(memberParams.count)
+  for p in memberParams {
+    mrKey = mrKey + "_" + msilTypeKeyStr(p)
+  }
+  mrKey = mrKey + "_ret_" + msilTypeKeyStr(memberRet)
+  if isField {
+    val mrRow = ctxAddMemberRefForTypeSpec(cctx.lctx, tsRow, name, mrKey, buildFieldSigWithCtx(memberRet, cctx.lctx))
+    tail.add(MLdfld(fieldToken = 0x0A000000 + mrRow))
+  } else {
+    val mrRow = ctxAddMemberRefForTypeSpec(cctx.lctx, tsRow, name, mrKey, buildInstanceMethodSig(memberParams, memberRet))
+    if isValType {
+      tail.add(MCall(methodToken = 0x0A000000 + mrRow))
+    } else {
+      tail.add(MCallvirt(methodToken = 0x0A000000 + mrRow))
+    }
+  }
+  // The receiver as the lowering holds it: the closed type itself (a struct local, a typed list), or `object` for a generic host type, which is
+  // converted to the closed type before the call.
+  var recvTok = 0
+  var recvLocal: Option[MsilType] = None
+  match q.recvTy {
+    case Some(rt) -> match closedGenericArgsMsil(rt, q.clrFqn) {
+      case Some(_) -> ()
+      case None -> if isObjectMsilTy(rt) {
+        recvTok = 0x1B000000 + tsRow
+        if isValType {
+          recvLocal = Some(
+            value = MValueTypeGenericInst(
+              typeRefCode = tdrTypeRef(typeRefRow),
+              headFqn = q.clrFqn,
+              typeArgs = targs
+            )
+          )
+        }
+      } else {
+        return None
+      }
+    }
+    case None -> return None
+  }
+  val noFctx: Option[FuncCtx] = None
+  match hostCallPlanOf(cctx, noFctx, coercions, tail, newList(), stackRet) {
+    case Some(plan) -> Some(value = plan.copy(recvTypeTok = recvTok, recvLocalTy = recvLocal))
+    case None -> None
+  }
+}
+
+func isObjectMsilTy(t: in MsilType): Bool {
+  match t {
+    case MObject -> true
+    case MClassRef(_, "System.Object") -> true
+    case _ -> false
+  }
+}
+
+func isValueTypeReceiverRecv(recvTy: in Option[MsilType]): Bool {
+  match recvTy {
+    case Some(rt) -> isValueTypeReceiverMsil(rt)
+    case None -> false
+  }
+}
+
+/// The plan of a read of a static host member that is no method call (`q.kind` 7): a property getter, a literal constant or a
+/// static field, resolved by the code the AST lowering reads `Alias.Member` with (`tryExternStaticMemberReadMsil`).  A `Char`
+/// result carries its surrogate guard in the plan (`hostCallPlanOf`).
+func hostStaticReadPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
+  val tail: List[MInsn] = newList()
+  val noFctx: Option[FuncCtx] = None
+  match tryExternStaticMemberReadMsil(cctx, noFctx, tail, q.clrFqn, q.name) {
+    case Some(rt) -> {
+      val noCoercions: List[List[MInsn]] = newList()
+      hostCallPlanOf(cctx, noFctx, noCoercions, tail, newList(), rt)
+    }
+    case None -> None
+  }
+}
+
+/// The plan of a read of a public instance field of a host type (`q.kind` 8), the receiver on the stack: an `ldfld` of a
+/// MemberRef whose signature is the field's own type, read from the host's metadata.  The AST lowering reads instance members
+/// through their getters only; a field read there fails the build, so this is the one resolution.
+func hostFieldReadPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
+  var asmPathV = ""
+  match Mdr.assemblyForType(cctx.metadataTypeIndex, q.clrFqn) {
+    case Some(asmName) -> match mapGet(cctx.metadataPathIndex, asmName) {
+      case Some(p) -> {
+        asmPathV = p
+      }
+      case None -> ()
+    }
+    case None -> ()
+  }
+  if asmPathV.length == 0 {
+    return None
+  }
+  match Mdr.findFieldExtern(asmPathV, q.clrFqn, q.name) {
+    case None -> None
+    case Some(fi) -> {
+      if fi.isStatic or fi.isLiteral {
+        return None
+      }
+      match resolvedSigToMsil(cctx, fi.fieldType) {
+        case None -> None
+        case Some(fty) -> {
+          val asmName = assemblyForTypeMsil(cctx, q.clrFqn)
+          val tRefRow = internExternTypeRefMsil(cctx, asmName, q.clrFqn)
+          val fldSig = buildFieldSigWithCtx(fty, cctx.lctx)
+          val frRow = ctxAddMemberRef(cctx.lctx, tRefRow, q.name, "autoffi_ifld_" + q.clrFqn + "." + q.name, fldSig)
+          val tail: List[MInsn] = newList()
+          tail.add(MLdfld(fieldToken = 0x0A000000 + frRow))
+          val noCoercions: List[List[MInsn]] = newList()
+          val noFctx: Option[FuncCtx] = None
+          hostCallPlanOf(cctx, noFctx, noCoercions, tail, newList(), widenNarrowPrimResult(tail, fty))
+        }
+      }
+    }
+  }
+}
+
+/// The plan of an assignment to a host property (`q.kind` 5, an instance property, 6, a static one): the setter is resolved
+/// against the property's own type read off its getter, as the AST lowering resolves it (`resolveExternSetterMsil`).
+func hostSetterPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
+  if q.argTys.count != 1 {
+    return None
+  }
+  val noArgs: List[Mdr.SigType] = newList()
+  var getterOpt: Option[Mdr.ResolvedExtern] = None
+  match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, q.clrFqn, "get_" + q.name, noArgs) {
+    case Some(gp) -> {
+      if gp.sig.isStatic == (q.kind == 6) {
+        getterOpt = Some(value = gp)
+      }
+    }
+    case None -> ()
+  }
+  match resolveExternSetterMsil(cctx, q.clrFqn, q.name, getterOpt, q.argTys[0]) {
+    case None -> None
+    case Some(sp) -> {
+      if sp.sig.isStatic != (q.kind == 6) {
+        return None
+      }
+      if q.kind == 5 {
+        match q.recvTy {
+          case Some(rt) -> if isValueTypeReceiverMsil(rt) { return None }
+          case None -> return None
+        }
+      }
+      match externSetterPlanMsil(cctx, sp, q.clrFqn, q.name, q.argTys[0]) {
+        case Ok(plan) -> Some(value = plan)
+        case Err(_) -> None
+      }
+    }
+  }
+}
+
+/// `Func`N+1::.ctor(object, native int)` of the erased delegate for each parameter count 0 to 6, for a lambda built from TIR.
+func funcCtorTokensMsil(cctx: in CodegenCtx): List[Int] {
+  val toks: List[Int] = newList()
+  var n = 0
+  while n <= 6 {
+    toks.add(buildFuncNCtorTok(cctx, n))
+    n = n + 1
+  }
+  toks
+}
+
+/// `Action`N::.ctor(object, native int)` of the erased delegate for each parameter count 0 to 6.
+func actionCtorTokensMsil(cctx: in CodegenCtx): List[Int] {
+  val toks: List[Int] = newList()
+  toks.add(cctx.tokActionCtor)
+  var n = 1
+  while n <= 6 {
+    toks.add(buildActionNCtorTok(cctx, n))
+    n = n + 1
+  }
+  toks
+}
+
+/// `Action`N::Invoke` of the erased delegate for each parameter count 0 to 6.
+func actionInvokeTokensMsil(cctx: in CodegenCtx): List[Int] {
+  val toks: List[Int] = newList()
+  toks.add(cctx.tokActionInvoke)
+  var n = 1
+  while n <= 6 {
+    toks.add(buildActionNInvokeTok(cctx, n))
+    n = n + 1
+  }
+  toks
+}
+
+/// The tokens of a `for` over an async generator (`TirLower.lowerForGenerator`): interned on the first request, with the same rows
+/// `emitCollectionForMsil` makes for the loop (the TypeSpecs and MemberRefs are idempotent by key).
+func tirGenLoopEnvMsil(cctx: in CodegenCtx): Option[TirLower.TirGenLoopEnv] {
+  Some(value = TirLower.TirGenLoopEnv(build = { n: Int -> tirGenTokensMsil(cctx) }))
+}
+
+func tirGenTokensMsil(cctx: in CodegenCtx): TirLower.TirGenLoopTokens {
+  val lctx = cctx.lctx
+  val iaeArgs: List[MsilType] = newList()
+  iaeArgs.add(MObject)
+  val tsIAERow = ctxAddTypeSpec(lctx, "ts_iae_obj", buildGenericInstBlob(tdrTypeRef(cctx.trIAE1), iaeArgs))
+  val iaetArgs: List[MsilType] = newList()
+  iaetArgs.add(MObject)
+  val tsIAETRow = ctxAddTypeSpec(lctx, "ts_iaet_obj", buildGenericInstBlob(tdrTypeRef(cctx.trIAET1), iaetArgs))
+  val vtBoolArgs: List[MsilType] = newList()
+  vtBoolArgs.add(MBool)
+  val tsVtBoolRow = ctxAddGenericInstTypeSpec(lctx, "ts_vt_bool", tdrTypeRef(cctx.trValueTask1), vtBoolArgs, true)
+  val ctTy = MValueTypeRef(typeRefCode = tdrTypeRef(cctx.trCancToken), clrFqn = "System.Threading.CancellationToken")
+  val getEnumPs: List[MsilType] = newList()
+  getEnumPs.add(ctTy)
+  val getEnumRetArgs: List[MsilType] = newList()
+  getEnumRetArgs.add(MTypeVar(index = 0))
+  val getEnumRet = MGenericInst(
+    typeRefCode = tdrTypeRef(cctx.trIAET1),
+    headFqn = "System.Collections.Generic.IAsyncEnumerator`1",
+    typeArgs = getEnumRetArgs
+  )
+  val tokGetEnum = 0x0A000000 +
+    ctxAddMemberRefForTypeSpec(
+      lctx,
+      tsIAERow,
+      "GetAsyncEnumerator",
+      "iae_obj_getenum",
+      buildInstanceMethodSig(getEnumPs, getEnumRet)
+    )
+  val moveNextPs: List[MsilType] = newList()
+  val moveNextRetArgs: List[MsilType] = newList()
+  moveNextRetArgs.add(MBool)
+  val moveNextRet = MValueTypeGenericInst(
+    typeRefCode = tdrTypeRef(cctx.trValueTask1),
+    headFqn = "System.Threading.Tasks.ValueTask`1",
+    typeArgs = moveNextRetArgs
+  )
+  val tokMoveNext = 0x0A000000 +
+    ctxAddMemberRefForTypeSpec(
+      lctx,
+      tsIAETRow,
+      "MoveNextAsync",
+      "iaet_obj_movenext",
+      buildInstanceMethodSig(moveNextPs, moveNextRet)
+    )
+  val getCurrentPs: List[MsilType] = newList()
+  val tokGetCurrent = 0x0A000000 +
+    ctxAddMemberRefForTypeSpec(
+      lctx,
+      tsIAETRow,
+      "get_Current",
+      "iaet_obj_getcurrent",
+      buildInstanceMethodSig(getCurrentPs, MTypeVar(index = 0))
+    )
+  val vtResPs: List[MsilType] = newList()
+  val tokVtRes = 0x0A000000 +
+    ctxAddMemberRefForTypeSpec(
+      lctx,
+      tsVtBoolRow,
+      "get_Result",
+      "vt_bool_getresult",
+      buildInstanceMethodSig(vtResPs, MTypeVar(index = 0))
+    )
+  val vtBoolLocalArgs: List[MsilType] = newList()
+  vtBoolLocalArgs.add(MBool)
+  val vtBoolTy = MValueTypeGenericInst(
+    typeRefCode = tdrTypeRef(cctx.trValueTask1),
+    headFqn = "System.Threading.Tasks.ValueTask`1",
+    typeArgs = vtBoolLocalArgs
+  )
+  val vtTy = MValueTypeRef(typeRefCode = tdrTypeRef(cctx.trValueTask), clrFqn = "System.Threading.Tasks.ValueTask")
+  val dispPs: List[MsilType] = newList()
+  val tokDisposeAsync = 0x0A000000 +
+    ctxAddMemberRef(
+      lctx,
+      cctx.trIAsyncDisp,
+      "DisposeAsync",
+      "iasyncdisp_disposeasync",
+      buildInstanceMethodSig(dispPs, vtTy)
+    )
+  val asTaskPs: List[MsilType] = newList()
+  val tokAsTask = 0x0A000000 +
+    ctxAddMemberRef(
+      lctx,
+      cctx.trValueTask,
+      "AsTask",
+      "valuetask_astask",
+      buildInstanceMethodSig(asTaskPs, forDisposeTaskTyMsil(cctx))
+    )
+  TirLower.TirGenLoopTokens(
+    iaeCast = 0x1B000000 + tsIAERow,
+    iaetCast = 0x1B000000 + tsIAETRow,
+    getEnumerator = tokGetEnum,
+    moveNext = tokMoveNext,
+    getCurrent = tokGetCurrent,
+    vtResult = tokVtRes,
+    vtBoolTy = vtBoolTy,
+    ctTy = ctTy,
+    ctInit = 0x01000000 + cctx.trCancToken,
+    asyncDisposableCast = 0x01000000 + cctx.trIAsyncDisp,
+    disposeAsync = tokDisposeAsync,
+    vtTy = vtTy,
+    asTask = tokAsTask,
+    taskTy = forDisposeTaskTyMsil(cctx)
+  )
+}
+
+/// Whether `rest` is the tail of a per-length class name after the declaration's name: one or more `__V<digits>`.
+func isLengthSuffixMsil(rest: in String): Bool {
+  if not rest.startsWith("__V") {
+    return false
+  }
+  var i = 0
+  while i < rest.length {
+    val ch = rest.substring(i, 1)
+    if ch != "_" and ch != "V" and not "0123456789".contains(ch) {
+      return false
+    }
+    i = i + 1
+  }
+  "0123456789".contains(rest.substring(rest.length - 1, 1))
+}
+
+/// The per-length classes of the unit's value-generic protected types (`Ring[N: Nat]` is `Ring__V3`, `Ring__V4`, one class per length the program
+/// uses, D169): the layout of each, and the members of each as the AST lowering registered them, so a construction, a local and a call at a length
+/// lower from the typed IR.  A class over a type parameter beside the length is generic and stays with the AST lowering.
+func registerValueProtectedClassesMsil(
+  cctx: in CodegenCtx,
+  unit: in TirLower.TirUnitInput,
+  pkgName: in String,
+  valueClasses: in Map[Int, String],
+  valueClassRecs: in Map[String, TirLower.TirRecord],
+  valueMembers: in Map[Int, String],
+  valueCallees: in Map[String, TirLower.TirCallee],
+  valueGenericRecs: in Map[String, TirLower.TirGenericRecord],
+  valueGenericMethods: in Map[String, TirLower.TirGenericMethod],
+): Unit {
+  val classesOf: Map[String, List[String]] = newMap()
+  for en in unit.pkg.symbols {
+    match en.kind {
+      case TSkType -> {
+        match mapGet(unit.names, en.sym.id) {
+          case Some(key) -> match TirLower.tirTypeKey(key) {
+            case Some(tn) -> if tn.pkg == pkgName {
+              val base = pkgName + "." + tn.name
+              val classes: List[String] = newList()
+              for pk in mapKeys(cctx.protectedClasses) {
+                if pk.startsWith(base + "__V") and isLengthSuffixMsil(pk.substring(base.length, pk.length - base.length)) {
+                  val fields: List[TirLower.TirField] = newList()
+                  var complete = cctx.recordCtorTokens.containsKey(pk)
+                  // The fields in declaration order, as the AST lowering registered them by position.
+                  var fpos = 0
+                  while cctx.fieldDeclaredNames.containsKey(pk + "/field" + toString(fpos)) {
+                    val fname = mapGet(cctx.fieldDeclaredNames, pk + "/field" + toString(fpos))
+                    match fname {
+                      case Some(fnm) -> {
+                        val fk = pk + "/" + fnm
+                        match mapGet(cctx.fieldTokens, fk) {
+                          case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+                            case Some(mt) -> fields.add(TirLower.TirField(name = fnm, token = tok, ty = mt))
+                            case None -> {
+                              complete = false
+                            }
+                          }
+                          case None -> {
+                            complete = false
+                          }
+                        }
+                      }
+                      case None -> {
+                        complete = false
+                      }
+                    }
+                    fpos = fpos + 1
+                  }
+                  if complete {
+                    match mapGet(cctx.recordCtorTokens, pk) {
+                      case Some(ctor) -> {
+                        valueClassRecs.add(pk, TirLower.TirRecord(className = pk, ctor = ctor, fields = fields))
+                        classes.add(pk)
+                      }
+                      case None -> ()
+                    }
+                  }
+                }
+              }
+              for gk in mapKeys(cctx.genericTypeArity) {
+                if gk.startsWith(base + "__V") and isLengthSuffixMsil(gk.substring(base.length, gk.length - base.length)) {
+                  match genericRecordLayoutMsil(cctx, gk) {
+                    case Some(g) -> {
+                      valueGenericRecs.add(gk, g)
+                      classes.add(gk)
+                    }
+                    case None -> ()
+                  }
+                }
+              }
+              if classes.count > 0 {
+                valueClasses.add(en.sym.id, base)
+                classesOf.add(base, classes)
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      case _ -> ()
+    }
+  }
+  if classesOf.count == 0 {
+    return
+  }
+  for f in unit.pkg.funcs {
+    match mapGet(unit.names, f.sym.id) {
+      case Some(key) -> {
+        var owner = ""
+        var name = ""
+        var arity = 0
+        var found = false
+        match TirLower.tirMethodKey(key) {
+          case Some(mn) -> if mn.pkg == pkgName { owner = mn.owner; name = mn.name; arity = mn.arity; found = true }
+          case None -> match TirLower.tirImplMethodKey(key) {
+            case Some(mn) -> if mn.pkg == pkgName {
+              owner = mn.owner
+              name = mn.name
+              arity = mn.arity
+              found = true
+            }
+            case None -> ()
+          }
+        }
+        if found {
+          val base = pkgName + "." + owner
+          match mapGet(classesOf, base) {
+            case Some(classes) -> {
+              valueMembers.add(f.sym.id, base)
+              for cn in classes {
+                match mapGet(valueGenericRecs, cn) {
+                  case Some(g) -> {
+                    val tmp: Map[Int, TirLower.TirGenericMethod] = newMap()
+                    genericMethodRegisterMsil(cctx, tmp, f.sym.id, cn, g.arity, name, arity, true, false)
+                    match mapGet(tmp, f.sym.id) {
+                      case Some(gm) -> valueGenericMethods.add(cn + "#" + toString(f.sym.id), gm)
+                      case None -> ()
+                    }
+                  }
+                  case None -> ()
+                }
+                val reg = cn + "/" + name
+                var np = 0
+                while cctx.methodParamTypes.containsKey(reg + "#" + toString(np)) {
+                  np = np + 1
+                }
+                if np == arity - 1 or np == arity {
+                  match mapGet(cctx.methodTokens, reg) {
+                    case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+                      case Some(rt) -> {
+                        val mps: List[MsilType] = newList()
+                        var mi = 0
+                        var mok = true
+                        while mi < np {
+                          match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
+                            case Some(pt) -> mps.add(pt)
+                            case None -> {
+                              mok = false
+                            }
+                          }
+                          mi = mi + 1
+                        }
+                        if mok {
+                          valueCallees.add(
+                            cn + "#" + toString(f.sym.id),
+                            TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true)
+                          )
+                        }
+                      }
+                      case None -> ()
+                    }
+                    case None -> ()
+                  }
+                }
+              }
+            }
+            case None -> ()
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+}
+
+/// The callee of the top-level function `pkg.name` of `arity` parameters as the code generator registered it: a function of the build or the
+/// standard library under `<fqn>/<arity>`, a restored one only under `<fqn>` (its scalar parameters recorded as `object` for the AST path's own
+/// coercions: its real parameter types are in `restoredFuncParamTypes`).  Also an instance `Tir.Mono` made, which is registered the same way.
+func topLevelCalleeMsil(cctx: in CodegenCtx, pkg: in String, name: in String, arity: in Int): Option[TirLower.TirCallee] {
+  val bare = pkg + "." + name
+  val reg = if cctx.funcTokens.containsKey(bare + "/" + toString(arity)) { bare + "/" + toString(arity) } else { bare }
+  match mapGet(cctx.funcTokens, reg) {
+    case Some(tok) -> match mapGet(cctx.funcRetTypes, reg) {
+      case Some(rt) -> {
+        val ps = match mapGet(cctx.restoredFuncParamTypes, bare) {
+          case Some(rps) -> if reg == bare { Some(value = rps) } else { mapGet(cctx.funcParamTypes, reg) }
+          case None -> mapGet(cctx.funcParamTypes, reg)
+        }
+        match ps {
+          case Some(pts) -> if pts.count == arity {
+            Some(value = TirLower.TirCallee(token = tok, params = pts, ret = rt))
+          } else {
+            None
+          }
+          case None -> None
+        }
+      }
+      case None -> None
+    }
+    case None -> None
+  }
+}
+
+func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in String): TirLower.TirLowerEnv {
+  match mapGet(cctx.tirEnvs, pkgName) {
+    case Some(env) -> env
+    case None -> {
+      val counts: Map[String, Int] = newMap()
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirTopLevelFn(key) {
+            case Some(n) -> {
+              val k = n.name + "/" + toString(f.params.count)
+              match mapGet(counts, k) {
+                case Some(c) -> counts.add(k, c + 1)
+                case None -> counts.add(k, 1)
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      val callees: Map[Int, TirLower.TirCallee] = newMap()
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirTopLevelFn(key) {
+            case Some(n) -> {
+              val k = n.name + "/" + toString(f.params.count)
+              val unique = match mapGet(counts, k) { case Some(c) -> c == 1; case None -> false }
+              val reg = pkgName + "." + k
+              if unique and n.pkg == pkgName {
+                match mapGet(cctx.funcTokens, reg) {
+                  case Some(tok) -> match mapGet(cctx.funcParamTypes, reg) {
+                    case Some(ps) -> match mapGet(cctx.funcRetTypes, reg) {
+                      case Some(rt) -> callees.add(
+                        f.sym.id,
+                        TirLower.TirCallee(token = tok, params = ps, ret = rt)
+                      )
+                      case None -> ()
+                    }
+                    case None -> ()
+                  }
+                  case None -> ()
+                }
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      val records: Map[Int, TirLower.TirRecord] = newMap()
+      val recordFieldTys: Map[Int, List[Ty]] = newMap()
+      for en in unit.pkg.symbols {
+        if en.fields.count > 0 {
+          val tys: List[Ty] = newList()
+          for f in en.fields {
+            tys.add(f.ty)
+          }
+          recordFieldTys.add(en.sym.id, tys)
+        }
+      }
+      for en in unit.pkg.symbols {
+        if en.isRecord and en.typeParamCount == 0 {
+          match mapGet(unit.names, en.sym.id) {
+            case Some(key) -> match TirLower.tirTypeKey(key) {
+              case Some(tn) -> if tn.pkg == pkgName {
+                val className = pkgName + "." + tn.name
+                val fields: List[TirLower.TirField] = newList()
+                var complete = cctx.recordCtorTokens.containsKey(className)
+                for f in en.fields {
+                  val fk = className + "/" + f.name
+                  match mapGet(cctx.fieldTokens, fk) {
+                    case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+                      case Some(mt) -> fields.add(TirLower.TirField(name = f.name, token = tok, ty = mt))
+                      case None -> {
+                        complete = false
+                      }
+                    }
+                    case None -> {
+                      complete = false
+                    }
+                  }
+                }
+                if complete {
+                  match mapGet(cctx.recordCtorTokens, className) {
+                    case Some(ctor) -> records.add(en.sym.id, TirLower.TirRecord(className = className, ctor = ctor, fields = fields))
+                    case None -> ()
+                  }
+                }
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+      }
+      val valueClasses: Map[Int, String] = newMap()
+      val valueClassRecs: Map[String, TirLower.TirRecord] = newMap()
+      val valueMembers: Map[Int, String] = newMap()
+      val valueCallees: Map[String, TirLower.TirCallee] = newMap()
+      val valueGenericRecs: Map[String, TirLower.TirGenericRecord] = newMap()
+      val valueGenericMethods: Map[String, TirLower.TirGenericMethod] = newMap()
+      registerValueProtectedClassesMsil(
+        cctx,
+        unit,
+        pkgName,
+        valueClasses,
+        valueClassRecs,
+        valueMembers,
+        valueCallees,
+        valueGenericRecs,
+        valueGenericMethods
+      )
+      val unions: Map[Int, String] = newMap()
+      val tirCases: Map[Int, TirLower.TirCase] = newMap()
+      val enums: Map[Int, Bool] = newMap()
+      val enumCaseOrds: Map[Int, Int] = newMap()
+      val entryOf: Map[Int, TSymEntry] = newMap()
+      for en in unit.pkg.symbols {
+        entryOf.add(en.sym.id, en)
+      }
+      for uid in mapKeys(unit.cases) {
+        match mapGet(entryOf, uid) {
+          case Some(uen) -> match mapGet(unit.names, uid) {
+            case Some(ukey) -> match TirLower.tirTypeKey(ukey) {
+              case Some(un) -> if un.pkg == pkgName and uen.typeParamCount == 0 {
+                val unionFqn = pkgName + "." + un.name
+                var unionOk = true
+                val built: Map[Int, TirLower.TirCase] = newMap()
+                match mapGet(unit.cases, uid) {
+                  case Some(csyms) -> {
+                    for cs in csyms {
+                      match mapGet(unit.names, cs.id) {
+                        case Some(ckey) -> match TirLower.tirCaseName(ckey) {
+                          case Some(cn) -> {
+                            val caseFqn = unionFqn + "_" + cn
+                            val cfields: List[TirLower.TirField] = newList()
+                            match mapGet(entryOf, cs.id) {
+                              case Some(cen) -> {
+                                var fi = 0
+                                for f in cen.fields {
+                                  val k1 = caseFqn + "/" + f.name
+                                  val k2 = caseFqn + "/field" + toString(fi)
+                                  val key = if cctx.fieldTokens.containsKey(k1) { k1 } else { k2 }
+                                  match mapGet(cctx.fieldTokens, key) {
+                                    case Some(tok) -> match mapGet(cctx.fieldMsilTypes, key) {
+                                      case Some(mt) -> cfields.add(TirLower.TirField(name = f.name, token = tok, ty = mt))
+                                      case None -> {
+                                        unionOk = false
+                                      }
+                                    }
+                                    case None -> {
+                                      unionOk = false
+                                    }
+                                  }
+                                  fi = fi + 1
+                                }
+                              }
+                              case None -> {
+                                unionOk = false
+                              }
+                            }
+                            match mapGet(cctx.recordCtorTokens, caseFqn) {
+                              case Some(ctor) -> {
+                                val single = match mapGet(cctx.singletonFieldTokens, caseFqn) { case Some(t) -> t; case None -> 0 }
+                                built.add(
+                                  cs.id,
+                                  TirLower.TirCase(className = caseFqn, unionClass = unionFqn, ctor = ctor, instanceTok = single, fields = cfields)
+                                )
+                              }
+                              case None -> {
+                                unionOk = false
+                              }
+                            }
+                          }
+                          case None -> {
+                            unionOk = false
+                          }
+                        }
+                        case None -> {
+                          unionOk = false
+                        }
+                      }
+                    }
+                  }
+                  case None -> {
+                    unionOk = false
+                  }
+                }
+                if not unionOk {
+                  // An enum has no case classes: its cases are ordinals, in declaration order.
+                  var enumOk = true
+                  var ord = 0
+                  val ords: Map[Int, Int] = newMap()
+                  match mapGet(unit.cases, uid) {
+                    case Some(csyms) -> {
+                      for cs in csyms {
+                        match mapGet(unit.names, cs.id) {
+                          case Some(ckey) -> match TirLower.tirCaseName(ckey) {
+                            case Some(cn) -> match mapGet(cctx.enumCaseOrdinalsByPkgType, pkgName + "::" + un.name + "." + cn) {
+                              case Some(o) -> {
+                                if o != ord {
+                                  enumOk = false
+                                }
+                                ords.add(cs.id, o)
+                              }
+                              case None -> {
+                                enumOk = false
+                              }
+                            }
+                            case None -> {
+                              enumOk = false
+                            }
+                          }
+                          case None -> {
+                            enumOk = false
+                          }
+                        }
+                        ord = ord + 1
+                      }
+                    }
+                    case None -> {
+                      enumOk = false
+                    }
+                  }
+                  if enumOk {
+                    enums.add(uid, true)
+                    for ek in mapKeys(ords) {
+                      match mapGet(ords, ek) {
+                        case Some(o) -> enumCaseOrds.add(ek, o)
+                        case None -> ()
+                      }
+                    }
+                  }
+                }
+                if unionOk {
+                  unions.add(uid, unionFqn)
+                  for bk in mapKeys(built) {
+                    match mapGet(built, bk) {
+                      case Some(bc) -> tirCases.add(bk, bc)
+                      case None -> ()
+                    }
+                  }
+                }
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      // The instance methods a record of the unit declares in its body, by symbol id.
+      val methodCounts: Map[String, Int] = newMap()
+      // The default methods of the unit's interfaces have a typed body of their own (D1419): the one function of the interface's name is
+      // the slot's own declaration, not a second method of the same name, so it does not make the slot ambiguous.
+      val ifaceOwners: Map[String, Bool] = newMap()
+      for en in unit.pkg.symbols {
+        match en.kind {
+          case TSkType -> if not en.isRecord {
+            match mapGet(unit.names, en.sym.id) {
+              case Some(k) -> ifaceOwners.add(k, true)
+              case None -> ()
+            }
+          }
+          case _ -> ()
+        }
+      }
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirMethodKey(key) {
+            case Some(mn) -> if not ifaceOwners.containsKey(pkgName + "::" + mn.owner) {
+              val mk = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(mn.arity - 1)
+              match mapGet(methodCounts, mk) {
+                case Some(c) -> methodCounts.add(mk, c + 1)
+                case None -> methodCounts.add(mk, 1)
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      val recordClasses: Map[String, Bool] = newMap()
+      // The classes of the unit's non-generic unions: the targets of `impl` blocks whose members are called on them (D1313).
+      val unionClassNames: Map[String, Bool] = newMap()
+      for uk in mapKeys(unions) {
+        match mapGet(unions, uk) {
+          case Some(cn) -> unionClassNames.add(cn, true)
+          case None -> ()
+        }
+      }
+      for rk in mapKeys(records) {
+        match mapGet(records, rk) {
+          case Some(r) -> recordClasses.add(r.className, true)
+          case None -> ()
+        }
+      }
+      // A record with a field whose default is not a literal is not marked `isRecord` by the builder (its zero is the
+      // backend's), so `records` leaves it out; it still has a class whose methods and `impl` members are called on it.
+      for en in unit.pkg.symbols {
+        if en.fields.count > 0 and en.typeParamCount == 0 {
+          match mapGet(unit.names, en.sym.id) {
+            case Some(key) -> match TirLower.tirTypeKey(key) {
+              case Some(tn) -> if tn.pkg == pkgName and cctx.plainRecordClasses.containsKey(pkgName + "." + tn.name) {
+                recordClasses.add(pkgName + "." + tn.name, true)
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+      }
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirMethodKey(key) {
+            case Some(mn) -> if mn.pkg == pkgName and mn.arity >= 1 {
+              val reg = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(mn.arity - 1)
+              val single = match mapGet(methodCounts, reg) { case Some(c) -> c == 1; case None -> false }
+              if single and recordClasses.containsKey(pkgName + "." + mn.owner) {
+                match mapGet(cctx.methodTokens, reg) {
+                  case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+                    case Some(rt) -> {
+                      val mps: List[MsilType] = newList()
+                      var mi = 0
+                      var mok = true
+                      while mi < mn.arity - 1 {
+                        match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
+                          case Some(pt) -> mps.add(pt)
+                          case None -> {
+                            mok = false
+                          }
+                        }
+                        mi = mi + 1
+                      }
+                      if mok {
+                        callees.add(f.sym.id, TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+                      }
+                    }
+                    case None -> ()
+                  }
+                  case None -> ()
+                }
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      // The interfaces of the unit that declare methods the TIR names (D970): the class by symbol id, and each
+      // method's slot as an instance callee.
+      val ifaces: Map[Int, String] = newMap()
+      val genericIfaces: Map[Int, TirLower.TirGenericIface] = newMap()
+      val genericMethods: Map[Int, TirLower.TirGenericMethod] = newMap()
+      val typeEntryByKey: Map[String, TSymEntry] = newMap()
+      for en in unit.pkg.symbols {
+        match en.kind {
+          case TSkType -> match mapGet(unit.names, en.sym.id) { case Some(k) -> typeEntryByKey.add(k, en); case None -> () }
+          case _ -> ()
+        }
+      }
+      for en in unit.pkg.symbols {
+        match en.kind {
+          case TSkInterfaceMethod -> match mapGet(unit.names, en.sym.id) {
+            case Some(key) -> match TirLower.tirMethodKey(key) {
+              case Some(mn) -> if mn.pkg == pkgName and ifaceMethodArity(en, mn.arity) >= 1 {
+                match mapGet(typeEntryByKey, pkgName + "::" + mn.owner) {
+                  case Some(ie) -> if not ie.isRecord {
+                    val nParams = ifaceMethodArity(en, mn.arity)
+                    val reg = pkgName + "." + mn.owner + "/" + mn.name + "/" + toString(nParams - 1)
+                    val others = match mapGet(methodCounts, reg) { case Some(c) -> c; case None -> 0 }
+                    if others == 0 and cctx.methodTokens.containsKey(reg) {
+                      match mapGet(cctx.methodRetTypes, reg) {
+                        case Some(rt) -> {
+                          val mps: List[MsilType] = newList()
+                          var mi = 0
+                          var mok = true
+                          while mi < nParams - 1 {
+                            match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
+                              case Some(pt) -> mps.add(pt)
+                              case None -> {
+                                mok = false
+                              }
+                            }
+                            mi = mi + 1
+                          }
+                          match mapGet(cctx.methodTokens, reg) {
+                            case Some(tok) -> if mok and ie.typeParamCount == 0 {
+                              ifaces.add(ie.sym.id, pkgName + "." + mn.owner)
+                              // A `Self` nested in a type argument (`List[Self]`) is erased in the slot and not in the value an `impl` returns,
+                              // so a call through the slot narrows to a type the value is not (#7602): the lowering refuses the call.
+                              callees.add(en.sym.id, TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+                            } else if mok and not genericIfaceMethodHasByrefMsil(cctx, reg) {
+                              // A generic interface (D1299): its methods are called through the closed instantiation, so the
+                              // lowering needs the open signature, not the slot's token.
+                              val gi = TirLower.TirGenericIface(className = pkgName + "." + mn.owner, arity = ie.typeParamCount)
+                              genericIfaces.add(ie.sym.id, gi)
+                              genericMethods.add(
+                                en.sym.id,
+                                TirLower.TirGenericMethod(className = gi.className, arity = gi.arity, name = mn.name, params = mps, ret = rt)
+                              )
+                            }
+                            case None -> ()
+                          }
+                        }
+                        case None -> ()
+                      }
+                    }
+                  }
+                  case None -> ()
+                }
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+          case _ -> ()
+        }
+      }
+      // A generic interface of the unit that an `impl` implements is a type of the unit whether or not one of its methods is called through the
+      // slot: a default method over `Doubler2[T]` needs the instantiation by name (D1483).
+      for im in unit.pkg.impls {
+        if im.ifaceArgs.count > 0 and not genericIfaces.containsKey(im.iface.id) {
+          match mapGet(unit.names, im.iface.id) {
+            case Some(key) -> match TirLower.tirTypeKey(key) {
+              case Some(tn) -> if tn.pkg == pkgName {
+                genericIfaces.add(
+                  im.iface.id,
+                  TirLower.TirGenericIface(className = pkgName + "." + tn.name, arity = im.ifaceArgs.count)
+                )
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+      }
+      // The members of the unit's `impl` blocks, called on their concrete target.
+      val implCounts: Map[String, Int] = newMap()
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirImplMethodKey(key) {
+            case Some(mn) -> {
+              val mk = pkgName + "." + mn.owner + "/" + mn.name
+              match mapGet(implCounts, mk) {
+                case Some(c) -> implCounts.add(mk, c + 1)
+                case None -> implCounts.add(mk, 1)
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirImplMethodKey(key) {
+            case Some(mn) -> if mn.pkg == pkgName and (recordClasses.containsKey(pkgName + "." + mn.owner) or unionClassNames.containsKey(pkgName + "." + mn.owner) or cctx.protectedClasses.containsKey(pkgName + "." + mn.owner)) {
+              val reg = pkgName + "." + mn.owner + "/" + mn.name
+              val own = match mapGet(implCounts, reg) { case Some(c) -> c; case None -> 0 }
+              // The key lists the receiver only where the member writes `self` (an `impl` member usually leaves it implicit):
+              // the parameters besides the receiver are the `#<i>` entries the AST lowering registered.
+              var np = 0
+              while cctx.methodParamTypes.containsKey(reg + "#" + toString(np)) {
+                np = np + 1
+              }
+              val clash = match mapGet(methodCounts, reg + "/" + toString(np)) { case Some(c) -> c; case None -> 0 }
+              if own == 1 and clash == 0 and (np == mn.arity - 1 or np == mn.arity) {
+                match mapGet(cctx.methodTokens, reg) {
+                  case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+                    case Some(rt) -> {
+                      val mps: List[MsilType] = newList()
+                      var mi = 0
+                      var mok = true
+                      while mi < np {
+                        match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
+                          case Some(pt) -> mps.add(pt)
+                          case None -> {
+                            mok = false
+                          }
+                        }
+                        mi = mi + 1
+                      }
+                      if mok {
+                        callees.add(f.sym.id, TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+                      }
+                    }
+                    case None -> ()
+                  }
+                  case None -> ()
+                }
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      // The methods of the unit's generic records and the members of `impl` blocks of generic targets (D1299): a call goes through
+      // the closed instantiation of the receiver's type, from the open signature the AST lowering registered.
+      val genericMethodCounts: Map[String, Int] = newMap()
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> match TirLower.tirGenericImplMethodKey(key) {
+            case Some(m) -> {
+              val mk = m.owner + "/" + m.name + "/" + toString(f.params.count)
+              match mapGet(genericMethodCounts, mk) {
+                case Some(c) -> genericMethodCounts.add(mk, c + 1)
+                case None -> genericMethodCounts.add(mk, 1)
+              }
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+      for f in unit.pkg.funcs {
+        match mapGet(unit.names, f.sym.id) {
+          case Some(key) -> {
+            val mn = match TirLower.tirGenericImplMethodKey(key) {
+              case Some(m) -> Some(value = m)
+              case None -> match TirLower.tirMethodKey(key) { case Some(m) -> Some(value = m); case None -> None }
+            }
+            match mn {
+              case Some(m) -> match mapGet(typeEntryByKey, pkgName + "::" + m.owner) {
+                case Some(te) -> if m.pkg == pkgName and te.typeParamCount > 0 and te.isRecord and f.typeParams.count == f.ownerParamCount {
+                  // An overload of another parameter count is another method; the receiver is a parameter of the typed function, so its
+                  // count is the key's whether or not the source writes `self`.
+                  val declared = match mapGet(genericMethodCounts, m.owner + "/" + m.name + "/" + toString(f.params.count)) {
+                    case Some(c) -> c
+                    case None -> 1
+                  }
+                  genericMethodRegisterMsil(
+                    cctx,
+                    genericMethods,
+                    f.sym.id,
+                    pkgName + "." + m.owner,
+                    te.typeParamCount,
+                    m.name,
+                    f.params.count,
+                    declared == 1,
+                    true
+                  )
+                }
+                case None -> ()
+              }
+              case None -> ()
+            }
+          }
+          case None -> ()
+        }
+      }
+      val env = TirLower.TirLowerEnv(
+        pkg = pkgName,
+        callees = callees,
+        tokens = TirLower.TirTokens(
+          writeLineStr = cctx.tokWriteLineStr,
+          writeLineInt = cctx.tokWriteLineInt,
+          writeLineLong = cctx.tokWriteLineLong,
+          writeLineChar = cctx.tokWriteLineChar,
+          writeStr = cctx.tokWriteStr,
+          concat2 = cctx.tokConcat2,
+          objectStaticEquals = cctx.tokObjectStaticEquals,
+          stringCompareOrdinal = cctx.tokStringCompareOrdinal,
+          exceptionCtor = cctx.tokExceptionCtor,
+          exceptionType = 0x01000000 + cctx.trException,
+          excGetMessage = cctx.tokExcGetMessage,
+          objGetType = cctx.tokObjGetType,
+          typeGetName = cctx.tokTypeGetName,
+          objToString = cctx.tokObjToString,
+          objGetHashCode = cctx.tokObjGetHashCode,
+          boxInt = boxTypeRef(cctx, MInt),
+          boxLong = boxTypeRef(cctx, MLong),
+          boxChar = boxTypeRef(cctx, MChar),
+          boxUInt = boxTypeRefUnsignedMsil(cctx, MInt),
+          boxULong = boxTypeRefUnsignedMsil(cctx, MLong),
+          boxNativeInt = boxTypeRef(cctx, MNativeInt),
+          gcAlloc = gcHandleMemberTokMsil(cctx, "Alloc"),
+          gcToIntPtr = gcHandleMemberTokMsil(cctx, "ToIntPtr"),
+          gcFromIntPtr = gcHandleMemberTokMsil(cctx, "FromIntPtr"),
+          gcFree = gcHandleMemberTokMsil(cctx, "Free"),
+          gcHandleTy = gcHandleTyMsil(cctx),
+          unsafeAsRow = unsafeAsByrefRowMsil(cctx),
+          invariantCulture = cctx.tokInvariantCulture,
+          doubleToStringInv = cctx.tokDoubleToStringInv,
+          singleToStringInv = cctx.tokSingleToStringInv,
+          stringGetLength = cctx.tokStringGetLength,
+          stringSubstring = cctx.tokStringSubstring,
+          stringSubstring1 = cctx.tokStringSubstring1,
+          stringContains = cctx.tokStringContains,
+          stringStartsWith = cctx.tokStringStartsWith,
+          stringEndsWith = cctx.tokStringEndsWith,
+          stringIndexOf = cctx.tokStringIndexOf,
+          stringLastIndexOf = cctx.tokStringLastIndexOf,
+          stringReplace = cctx.tokStringReplace,
+          stringTrim = cctx.tokStringTrim,
+          stringTrimStart = cctx.tokStringTrimStart,
+          stringTrimEnd = cctx.tokStringTrimEnd,
+          stringNormalize = cctx.tokStringNormalize,
+          stringIsNormalized = cctx.tokStringIsNormalized,
+          stringToLower = cctx.tokStringToLower,
+          stringToUpper = cctx.tokStringToUpper,
+          elemInt = 0x01000000 + cctx.trInt32,
+          elemLong = 0x01000000 + cctx.trInt64,
+          elemDouble = 0x01000000 + cctx.trDouble,
+          elemFloat = 0x01000000 + cctx.trSingle,
+          elemBool = 0x01000000 + cctx.trBoolean,
+          elemChar = 0x01000000 + cctx.trChar,
+          elemByte = 0x01000000 + cctx.trByte,
+          elemString = 0x01000000 + cctx.trString,
+          ilistCast = cctx.tokIListCast,
+          icollGetCount = cctx.tokICollGetCount,
+          ilistGetItem = cctx.tokIListGetItem,
+          ilistClear = cctx.tokIListClear,
+          idictCast = cctx.tokIDictCast,
+          idictClear = cctx.tokIDictClear,
+          stringGetChars = cctx.tokStringGetChars,
+          setCast = cctx.tokSetObjTypeSpec,
+          setCtor = cctx.tokSetObjCtor,
+          setCount = cctx.tokSetObjGetCount,
+          setAdd = cctx.tokSetObjAdd,
+          setContains = cctx.tokSetObjContains,
+          setRemove = cctx.tokSetObjRemove,
+          setClear = cctx.tokSetObjClear,
+          indexOorCtor = systemExcCtorTokenMsil(cctx, "IndexOutOfRangeException"),
+          surrogateIndexMsg = stringIndexSurrogateMessage(),
+          overflowCtor = systemExcCtorTokenMsil(cctx, "OverflowException"),
+          toCharRangeMsg = toCharRangeMessage(),
+          dateTimeToStringO = cctx.tokDateTimeToStringO,
+          iformattableType = if cctx.trIFormattable == 0 { 0 } else { 0x01000000 + cctx.trIFormattable },
+          iformattableToString = cctx.tokIFormattableToString,
+          arraySpecs = sliceArraySpecTokensMsil(cctx),
+          funcInvoke = funcInvokeTokensMsil(cctx),
+          actionInvoke = actionInvokeTokensMsil(cctx),
+          funcCtor = funcCtorTokensMsil(cctx),
+          actionCtor = actionCtorTokensMsil(cctx),
+          ienumerableCast = 0x01000000 + cctx.trIEnumerable,
+          ienumerableGetEnumerator = cctx.tokIEnumerableGetEnumerator,
+          ienumeratorMoveNext = cctx.tokIEnumeratorMoveNext,
+          ienumeratorGetCurrent = cctx.tokIEnumeratorGetCurrent,
+          idisposableCast = 0x01000000 + cctx.trIDisposable,
+          idisposableDispose = cctx.tokIDisposableDispose,
+          arrayCopy = cctx.tokArrayCopy,
+          icollCopyTo = cctx.tokICollCopyTo,
+          ienumeratorTy = MClassRef(
+            typeRefCode = tdrTypeRef(cctx.trIEnumerator),
+            clrFqn = "System.Collections.IEnumerator"
+          )
+        ),
+        internString = { s: String -> ctxInternUs(cctx.lctx, s) },
+        keys = unit.names,
+        keyOf = unit.keyOf,
+        contractsElaborated = unit.contractsElaborated,
+        checkedArith = unit.checkedArith,
+        rangeSubjects = unit.rangeSubjects,
+        records = records,
+        valueClasses = valueClasses,
+        valueClassRecs = valueClassRecs,
+        valueMembers = valueMembers,
+        valueCallees = valueCallees,
+        valueGenericRecs = valueGenericRecs,
+        valueGenericMethods = valueGenericMethods,
+        recordFieldTys = recordFieldTys,
+        unions = unions,
+        cases = tirCases,
+        enums = enums,
+        enumCases = enumCaseOrds,
+        ifaces = ifaces,
+        genericIfaces = genericIfaces,
+        genericMethods = genericMethods,
+        genLoops = tirGenLoopEnvMsil(cctx),
+        tasks = Some(
+          value = TirLower.TirTaskEnv(
+            isTask = { t: MsilType -> isTaskTypeMsil(cctx, t) },
+            awaiterTy = { t: MsilType -> Some(value = taskTypeToAwaiterMsilType(cctx, t)) },
+            taskResultTy = { t: MsilType -> taskResultType(t) },
+            taskOf = { t: MsilType -> taskOfResultMsil(cctx, t) },
+            emitGetAwaiter = { insns: List[MInsn], t: MsilType ->
+              emitGetAwaiterCallPB(cctx, insns, t)
+            },
+            emitGetResult = { insns: List[MInsn], t: MsilType ->
+              val rt = emitGetResultCallPB(cctx, insns, t);
+              ()
+            },
+            wrapResolved = { insns: List[MInsn], t: MsilType ->
+              wrapResolvedAsTaskMsil(cctx, insns, t)
+            }
+          )
+        ),
+        optionSome = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_Some"),
+        optionNone = genericCaseLayoutMsil(cctx, "Std.Core.Option", "Std.Core.Option_None"),
+        closures = cctx.tirClosures,
+        hostTy = hostTypeResolverMsil(cctx),
+        valueTypeToken = valueTypeTokenResolverMsil(cctx),
+        hostCall = hostCallPlanResolverMsil(cctx),
+        structuralEq = structuralEqResolverMsil(cctx),
+        delegateCtor = delegateCtorResolverMsil(cctx),
+        funcToken = funcTokenResolverMsil(cctx),
+        monadAccessor = monadAccessorResolverMsil(cctx),
+        distinct = distinctResolverMsil(cctx),
+        wireMember = wireMemberResolverMsil(cctx),
+        wireField = wireFieldResolverMsil(cctx),
+        cellClasses = cctx.tirCellClasses,
+        externAliases = cctx.externTypeNames,
+        externGenericAt = externGenericAtResolverMsil(cctx, unit),
+        externOf = { id: Int ->
+          match asyncInstCalleeMsil(cctx, id) {
+            case Some(acl) -> TirLower.ExCallee(target = acl)
+            case None -> match unit.keyOf(id) {
+              case Some(key) -> match TirLower.tirTopLevelFn(key) {
+                case Some(n) -> match topLevelCalleeMsil(cctx, n.pkg, n.name, n.arity) {
+                  case Some(cl) -> TirLower.ExCallee(target = cl)
+                  case None -> TirLower.ExNone
+                }
+                case None -> match TirLower.tirTypeKey(key) {
+                  case Some(tn) -> {
+                    val className = tn.pkg + "." + tn.name
+                    match mapGet(cctx.recordCtorTokens, className) {
+                      case Some(ctor) -> {
+                        val fields: List[TirLower.TirField] = newList()
+                        var pos = 0
+                        var complete = true
+                        while complete and cctx.fieldDeclaredNames.containsKey(className + "/field" + toString(pos)) {
+                          match mapGet(cctx.fieldDeclaredNames, className + "/field" + toString(pos)) {
+                            case Some(fname) -> {
+                              val fk = className + "/" + fname
+                              match mapGet(cctx.fieldTokens, fk) {
+                                case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+                                  case Some(mt) -> fields.add(TirLower.TirField(name = fname, token = tok, ty = mt))
+                                  case None -> {
+                                    complete = false
+                                  }
+                                }
+                                case None -> {
+                                  complete = false
+                                }
+                              }
+                            }
+                            case None -> {
+                              complete = false
+                            }
+                          }
+                          pos = pos + 1
+                        }
+                        if complete {
+                          // A generic record of the build is instantiated by name, not built by its `.ctor` token (docs/43).
+                          match genericRecordLayoutMsil(cctx, className) {
+                            case Some(g) -> TirLower.ExGenericRecord(layout = g)
+                            case None -> match foreignGenericOpaqueMsil(cctx, className) {
+                              case TirLower.ExNone -> TirLower.ExRecord(
+                                layout = TirLower.TirRecord(
+                                  className = className,
+                                  ctor = ctor,
+                                  fields = fields
+                                )
+                              )
+                              case other -> other
+                            }
+                          }
+                        } else {
+                          foreignGenericOpaqueMsil(cctx, className)
+                        }
+                      }
+                      case None -> if cctx.reifiedOpaqueFqns.containsKey(className) and cctx.genericTypeArity.containsKey(className) {
+                        foreignGenericOpaqueMsil(cctx, className)
+                      } else if isExternEnumMsil(cctx, tn.pkg, tn.name) {
+                        TirLower.ExEnum
+                      } else {
+                        match genericUnionLayoutMsil(cctx, className) {
+                          case Some(g) -> TirLower.ExGenericUnion(layout = g)
+                          case None -> if isExternUnionMsil(cctx, className) {
+                            TirLower.ExUnion(className = className)
+                          } else if cctx.genericIfaceArity.containsKey(className) {
+                            genericIfaceByFqnMsil(cctx, className)
+                          } else {
+                            // A module-level `val`: an inlined literal, or a static field of the package's class.
+                            val constKey = tn.pkg + "/" + tn.name
+                            val staticKey = tn.pkg + "." + tn.name
+                            match mapGet(cctx.constValues, constKey) {
+                              case Some(v) -> TirLower.ExGlobal(inlined = v, isInlined = true, token = 0, ty = constValueTypeMsil(cctx, constKey))
+                              case None -> match mapGet(cctx.staticValTokens, staticKey) {
+                                case Some(tok) -> match mapGet(cctx.staticValMsilTypes, staticKey) {
+                                  case Some(mt) -> TirLower.ExGlobal(
+                                    inlined = 0,
+                                    isInlined = false,
+                                    token = tok,
+                                    ty = mt
+                                  )
+                                  case None -> TirLower.ExNone
+                                }
+                                // A restored package's literal constant is registered under `Package.NAME` (D1136).
+                                case None -> match mapGet(cctx.constValues, staticKey) {
+                                  case Some(v) -> TirLower.ExGlobal(
+                                    inlined = v,
+                                    isInlined = true,
+                                    token = 0,
+                                    ty = constValueTypeMsil(cctx, staticKey)
+                                  )
+                                  case None -> TirLower.ExNone
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                  case None -> externCaseMsil(cctx, pkgName, key)
+                }
+              }
+              case None -> TirLower.ExNone
+            }
+          }
+        }
+      )
+      cctx.tirEnvs.add(pkgName, env)
+      env
+    }
+  }
+}
+
+/// The seam for the instance methods of a record (D966): the body of `astFn`, the AST lowering of the method `decl` of
+/// the non-generic record `className`, lowered from TIR when it covers it.
+func tirTryRecordMethodMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  className: in String,
+  generics: in List[String],
+  astFn: in MFunc,
+): MFunc {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> headerWithStubBodyMsil(astFn)
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val owner = simpleNameOfQualifiedMsil(className)
+      match TirLower.tirTryMethod(unit, env, owner, decl.name, TirLower.TirSig(params = astFn.params, ret = astFn.ret)) {
+        case None -> headerWithStubBodyMsil(astFn)
+        case Some(body) -> MFunc(
+          flags = astFn.flags,
+          name = astFn.name,
+          params = astFn.params,
+          ret = astFn.ret,
+          insns = body.insns,
+          maxStack = computeMaxStackMsil(body.insns),
+          locals = body.locals,
+          paramNames = astFn.paramNames
+        )
+      }
+    }
+  }
+}
+
+/// Whether the member `decl` of the record `className` is one `Tir.Mono` left without an erased body (D1520).
+func tirMemberElidedMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, className: in String): Bool {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> false
+    case Some(unit) -> TirLower.tirMemberElided(
+      unit,
+      tirEnvMsil(cctx, unit, pkgName),
+      simpleNameOfQualifiedMsil(className),
+      decl.name,
+      realMethodParamsOf(decl.params).count + 1
+    )
+  }
+}
+
+/// A member header with no instructions (a member the typed IR holds but did not lower: elided by `Tir.Mono` (D1520), or refused and reported as
+/// a fallback) gets the throwing body of an elided member, so no member kind can reach emission with an empty body (D1516). This is safe only
+/// because every refusal fails the build (`addTirStrictDiagnosticsMsil`: I0004, or T0115 for an unreadable module value), so a stub that was not
+/// elided is never emitted; an AST-lowered member always has instructions, so it passes through unchanged.
+func headerWithStubBodyMsil(astFn: in MFunc): MFunc {
+  if astFn.insns.count > 0 {
+    return astFn
+  }
+  val insns: List[MInsn] = newList()
+  insns.add(MLdNull)
+  insns.add(MThrow)
+  MFunc(
+    flags = astFn.flags,
+    name = astFn.name,
+    params = astFn.params,
+    ret = astFn.ret,
+    insns = insns,
+    maxStack = computeMaxStackMsil(insns),
+    locals = astFn.locals,
+    paramNames = astFn.paramNames
+  )
+}
+
+/// The seam for the default methods of an interface (D1419): the body of `astFn`, the AST lowering of the default `decl` of the interface
+/// `className`, lowered from TIR when it covers it.  The typed IR builds the default as a member of the interface with the interface as its
+/// receiver, so a call to another member of the interface through `self` is a call through the interface.
+func tirTryInterfaceDefaultMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  className: in String,
+  astFn: in MFunc,
+): MFunc {
+  tirTryRecordMethodMsil(cctx, decl, pkgName, className, newList(), astFn)
+}
+
+/// The name of the method a module value's initialiser was hoisted into (`moduleValInitFuncsMsil`), or "" when `init` is not the call of one.
+func hoistedValInitNameMsil(init: in Expr): String {
+  match init.kind {
+    case ECall(fn, args) -> if args.count == 0 {
+      match fn.kind {
+        case EPath(path) -> if path.segments.count == 1 and String.startsWith(path.segments[0], "__val_init_") {
+          path.segments[0]
+        } else {
+          ""
+        }
+        case _ -> ""
+      }
+    } else {
+      ""
+    }
+    case _ -> ""
+  }
+}
+
+/// The instructions that leave a module value's initial value on the stack, appended to `insns` (the `.cctor`'s initialiser of `name`), and its
+/// type (D1473).  An initialiser hoisted into a `__val_init_<name>()` method (D1346) is a call of it, which the typed IR lowers; a literal the
+/// pre-scan folds into one `ldc` is built here, with no expression lowering.  Any other initialiser (a pattern-bound value, a non-literal `const`)
+/// is still lowered by the AST lowering, and the census says so, so strict mode refuses it rather than losing the fact.
+func lowerCctorInitMsil(
+  cctx: in CodegenCtx,
+  fctx: in FuncCtx,
+  insns: in List[MInsn],
+  init: in Expr,
+  pkgName: in String,
+  name: in String,
+): MsilType {
+  val hoisted = hoistedValInitNameMsil(init)
+  if hoisted.length > 0 {
+    match mapGet(cctx.funcTokens, pkgName + "." + hoisted + "/0") {
+      case Some(tok) -> {
+        insns.add(MCall(methodToken = tok))
+        return match mapGet(cctx.funcRetTypes, pkgName + "." + hoisted + "/0") { case Some(t) -> t; case None -> MObject }
+      }
+      case None -> ()
+    }
+  }
+  match literalInitMsil(cctx, init) {
+    case Some(lit) -> {
+      insns.add(lit.insn)
+      return lit.ty
+    }
+    case None -> ()
+  }
+  noteAstOnlyBodyMsil(cctx, pkgName, pkgName + "." + name, "a module-level initialiser lowered by the AST lowering")
+  lowerExprMsil(cctx, fctx, insns, init)
+}
+
+record LiteralInitMsil {
+  insn: MInsn
+  ty: MsilType
+}
+
+/// The single instruction of an `Int`, `Bool`, `Char` or `Unit` literal (possibly parenthesised), as `lowerExprMsil` lowers it.
+func literalInitMsil(cctx: in CodegenCtx, e: in Expr): Option[LiteralInitMsil] {
+  match e.kind {
+    case EParen(inner) -> literalInitMsil(cctx, inner)
+    case ELiteral(lit) -> match lit {
+      case LInt(v, suffix, _) -> match suffix {
+        case I64 | U64 -> None
+        case U32 -> Some(
+          value = LiteralInitMsil(
+            insn = MLdcI4(
+              v = int32BitsOfUnsignedMsil(v)
+            ),
+            ty = MInt
+          )
+        )
+        case U8 -> Some(
+          value = LiteralInitMsil(
+            insn = MLdcI4(v = v.toInt()),
+            ty = MByte
+          )
+        )
+        case _ -> if v >= -2147483648i64 and v <= 2147483647i64 {
+          Some(value = LiteralInitMsil(insn = MLdcI4(v = v.toInt()), ty = MInt))
+        } else {
+          None
+        }
+      }
+      case LBool(b) -> Some(
+        value = LiteralInitMsil(
+          insn = MLdcI4(v = if b { 1 } else { 0 }),
+          ty = MBool
+        )
+      )
+      case LChar(cp) -> Some(value = LiteralInitMsil(insn = MLdcI4(v = cp), ty = MChar))
+      case LUnit -> Some(value = LiteralInitMsil(insn = MLdNull, ty = MObject))
+      case LString(text) -> Some(
+        value = LiteralInitMsil(
+          insn = MLdStr(token = ctxInternUs(cctx.lctx, text)),
+          ty = MString
+        )
+      )
+      case LTripleString(text) -> Some(
+        value = LiteralInitMsil(
+          insn = MLdStr(token = ctxInternUs(cctx.lctx, text)),
+          ty = MString
+        )
+      )
+      case LRawString(text) -> Some(
+        value = LiteralInitMsil(
+          insn = MLdStr(token = ctxInternUs(cctx.lctx, text)),
+          ty = MString
+        )
+      )
+      case LFloat(v, sfx, _) -> match sfx {
+        case F32 -> Some(
+          value = LiteralInitMsil(
+            insn = MLdcR4(v = v),
+            ty = MFloat
+          )
+        )
+        case _ -> Some(
+          value = LiteralInitMsil(
+            insn = MLdcR8(v = v),
+            ty = MDouble
+          )
+        )
+      }
+    }
+    case _ -> None
+  }
+}
+
+/// A body the AST lowering still lowers where the typed IR does not: counted in the census (`<label>: <reason>`), so strict mode refuses it.
+func noteAstOnlyBodyMsil(cctx: in CodegenCtx, pkgName: in String, label: in String, reason: in String): Unit {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case Some(unit) -> unit.census.fallbacks.add(label + ": " + reason)
+    case None -> ()
+  }
+}
+
+/// A generic interface of a restored package, as a closed use of it needs it (D1348).
+func genericIfaceByFqnMsil(cctx: in CodegenCtx, className: in String): TirLower.TirExtern {
+  match mapGet(cctx.genericIfaceArity, className) {
+    case Some(arity) -> TirLower.ExGenericIface(layout = TirLower.TirGenericIface(className = className, arity = arity))
+    case None -> TirLower.ExNone
+  }
+}
+
+/// Whether `pkg::name` is an enum registered by the code generator (an `Int` ordinal at run time).
+func isExternEnumMsil(cctx: in CodegenCtx, pkg: in String, name: in String): Bool {
+  match mapGet(cctx.enumTypeDeclarers, name) {
+    case Some(pkgs) -> pkgs.contains(pkg)
+    case None -> false
+  }
+}
+
+/// The union (by class) to one of its registered cases, for every case `caseParentUnion` holds.
+func unionCaseIndexMsil(cctx: in CodegenCtx): Map[String, String] {
+  val n = mapSize(cctx.caseParentUnion)
+  if cctx.tirUnionIndexSize.count == 0 {
+    cctx.tirUnionIndexSize.add(-1)
+  }
+  if cctx.tirUnionIndexSize[0] != n {
+    for ck in mapKeys(cctx.caseParentUnion) {
+      match mapGet(cctx.caseParentUnion, ck) {
+        case Some(u) -> if not cctx.tirUnionIndex.containsKey(u) { cctx.tirUnionIndex.add(u, ck) }
+        case None -> ()
+      }
+    }
+    cctx.tirUnionIndexSize[0] = n
+  }
+  cctx.tirUnionIndex
+}
+
+/// Whether `className` is a non-generic union the code generator emitted (some registered case names it as its parent).
+func isExternUnionMsil(cctx: in CodegenCtx, className: in String): Bool {
+  if cctx.genericTypeArity.containsKey(className) {
+    return false
+  }
+  unionCaseIndexMsil(cctx).containsKey(className) and genericUnionLayoutMsil(cctx, className).isNone()
+}
+
+/// The package of the class `fqn`: everything before its last dot.
+func classPackageMsil(fqn: in String): String {
+  val d = String.lastIndexOfRaw(fqn, ".")
+  if d < 0 {
+    ""
+  } else {
+    fqn.substring(0, d)
+  }
+}
+
+/// A generic record declared in the build as the lowering needs it: the record's arity and the declared field names and open field
+/// types the AST lowering registered (its constructor parameters).  A record of another assembly has no registered constructor
+/// parameters here and is not one.
+func genericRecordLayoutMsil(cctx: in CodegenCtx, className: in String): Option[TirLower.TirGenericRecord] {
+  // A record of the build (or restored) is a generic TypeDef instantiated by name; one of the standard library is reached through the
+  // TypeRef of its assembly and counts its type parameters in `caseTypeParamCount`.
+  val byName = cctx.genericTypeArity.containsKey(className)
+  val arity = match mapGet(cctx.genericTypeArity, className) {
+    case Some(n) -> n
+    case None -> match mapGet(cctx.caseTypeParamCount, className) {
+      case Some(n) -> n
+      case None -> return None
+    }
+  }
+  val params = match mapGet(cctx.genericCtorParams, className) { case Some(p) -> p; case None -> return None }
+  val names: List[String] = newList()
+  var i = 0
+  while i < params.count {
+    match mapGet(cctx.fieldDeclaredNames, className + "/field" + toString(i)) {
+      case Some(n) -> names.add(n)
+      case None -> return None
+    }
+    i = i + 1
+  }
+  if byName {
+    return Some(
+      value = TirLower.TirGenericRecord(
+        className = className,
+        arity = arity,
+        fieldNames = names,
+        fieldTys = params
+      )
+    )
+  }
+  match mapGet(cctx.ffiTypeRefs, classPackageMsil(className) + "/" + className) {
+    case Some(row) -> Some(
+      value = TirLower.TirGenericRecord(
+        className = className,
+        arity = arity,
+        fieldNames = names,
+        fieldTys = params,
+        byName = false,
+        typeRef = tdrTypeRef(row),
+        typeRefRow = row
+      )
+    )
+    case None -> None
+  }
+}
+
+/// A generic opaque type of a separately built package (D1492): reified in its assembly as a generic class, so it is instantiated by name,
+/// but its fields are private to that assembly (#8187) and the consumer registers none.  The layout names the type and no field.
+func foreignGenericOpaqueMsil(cctx: in CodegenCtx, className: in String): TirLower.TirExtern {
+  if not cctx.reifiedOpaqueFqns.containsKey(className) {
+    return TirLower.ExNone
+  }
+  match mapGet(cctx.genericTypeArity, className) {
+    case Some(n) -> TirLower.ExGenericRecord(
+      layout = TirLower.TirGenericRecord(
+        className = className,
+        arity = n,
+        fieldNames = newList(),
+        fieldTys = newList(),
+        foreignOpaque = true
+      )
+    )
+    case None -> TirLower.ExNone
+  }
+}
+
+/// The layout of the generic union `unionFqn` (D972): declared in the build or restored (a generic TypeDef instantiated
+/// by name, registered in `genericTypeArity`), or of the standard library (a generic type of another assembly reached
+/// through its TypeRef, registered with `caseTypeParamCount` on its cases).
+func genericUnionLayoutMsil(cctx: in CodegenCtx, unionFqn: in String): Option[TirLower.TirGenericUnion] {
+  match mapGet(unionCaseIndexMsil(cctx), unionFqn) {
+    case None -> None
+    case Some(caseFqn) -> match mapGet(cctx.genericTypeArity, unionFqn) {
+      case Some(n) -> Some(
+        value = TirLower.TirGenericUnion(
+          className = unionFqn,
+          arity = n,
+          byName = true,
+          unionRef = 0
+        )
+      )
+      case None -> match mapGet(cctx.caseTypeParamCount, caseFqn) {
+        case Some(n) -> match mapGet(cctx.ffiTypeRefs, classPackageMsil(unionFqn) + "/" + unionFqn) {
+          case Some(row) -> Some(
+            value = TirLower.TirGenericUnion(
+              className = unionFqn,
+              arity = n,
+              byName = false,
+              unionRef = tdrTypeRef(row)
+            )
+          )
+          case None -> None
+        }
+        case None -> None
+      }
+    }
+  }
+}
+
+/// The layout of the case `caseFqn` of the generic union `unionFqn`, with the constructor parameters as the producer
+/// declared them and the declared field names.
+func genericCaseLayoutMsil(
+  cctx: in CodegenCtx, unionFqn: in String, caseFqn: in String
+): Option[TirLower.TirGenericCase] {
+  val g = match genericUnionLayoutMsil(cctx, unionFqn) { case Some(g) -> g; case None -> return None }
+  val ps = match mapGet(cctx.genericCtorParams, caseFqn) { case Some(ps) -> ps; case None -> return None }
+  val names: List[String] = newList()
+  var i = 0
+  while i < ps.count {
+    match mapGet(cctx.fieldDeclaredNames, caseFqn + "/field" + toString(i)) {
+      case Some(nm) -> names.add(nm)
+      case None -> return None
+    }
+    i = i + 1
+  }
+  match mapGet(cctx.caseTypeParamCount, caseFqn) {
+    case Some(_) -> match mapGet(cctx.ffiTypeRefs, classPackageMsil(caseFqn) + "/" + caseFqn) {
+      case Some(row) -> Some(
+        value = TirLower.TirGenericCase(
+          className = caseFqn,
+          owner = g,
+          byName = false,
+          caseRow = row,
+          ctorParams = ps,
+          fieldNames = names
+        )
+      )
+      case None -> None
+    }
+    case None -> if cctx.genericTypeArity.containsKey(caseFqn) {
+      Some(
+        value = TirLower.TirGenericCase(
+          className = caseFqn,
+          owner = g,
+          byName = true,
+          caseRow = 0,
+          ctorParams = ps,
+          fieldNames = names
+        )
+      )
+    } else {
+      None
+    }
+  }
+}
+
+/// The case `key` (`Pkg::Union::Case`) of a non-generic union of another package, as the code generator laid it out.
+/// A method of an interface or record of another package, called as an instance method (D1119): the token and signature the
+/// AST lowering registered under `<package>.<Owner>/<name>/<parameters besides the receiver>`.  The key lists the receiver
+/// only where the declaration writes `self`, so both counts are tried; none, or both, is not known.
+func externMethodMsil(cctx: in CodegenCtx, key: in String): TirLower.TirExtern {
+  match TirLower.tirMethodKey(key) {
+    case None -> TirLower.ExNone
+    case Some(mn) -> externMemberMsil(cctx, mn)
+  }
+}
+
+/// The callee of the member `mn` of a record or interface of another package; a restored record's `impl` member is registered
+/// with the record's own methods (`registerRestoredRecordMethod`), so it is found the same way (#10014).
+func externMemberMsil(cctx: in CodegenCtx, mn: in TirLower.TirMethodName): TirLower.TirExtern {
+  // A method of a generic record or interface is called through the closed instantiation of the receiver's type, from the open
+  // signature the AST lowering registered for it (D1299, D1347).
+  val ownerArity: Option[Int] = match mapGet(cctx.genericTypeArity, mn.pkg + "." + mn.owner) {
+    case Some(n) -> Some(value = n)
+    case None -> mapGet(cctx.genericIfaceArity, mn.pkg + "." + mn.owner)
+  }
+  match ownerArity {
+    case Some(arity) -> {
+      val one: Map[Int, TirLower.TirGenericMethod] = newMap()
+      genericMethodRegisterMsil(cctx, one, 0, mn.pkg + "." + mn.owner, arity, mn.name, mn.arity, true, false)
+      match mapGet(one, 0) {
+        case Some(gm) -> return TirLower.ExGenericMethod(method = gm)
+        // A method of a generic owner the registration cannot express (declared twice, `out`/`inout`, `Self` result) stays on the AST
+        // path: the non-generic search below would only find a plain MemberRef on the open type.
+        case None -> return TirLower.ExNone
+      }
+    }
+    case None -> ()
+  }
+  var found: List[TirLower.TirCallee] = newList()
+  var tryCount = mn.arity - 1
+  while tryCount <= mn.arity {
+    if tryCount >= 0 {
+      val reg = mn.pkg + "." + mn.owner + "/" + mn.name + "/" + toString(tryCount)
+      match mapGet(cctx.methodTokens, reg) {
+        case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+          case Some(rt) -> {
+            val mps: List[MsilType] = newList()
+            var ok = true
+            var mi = 0
+            while mi < tryCount {
+              match mapGet(cctx.methodParamTypes, reg + "#" + toString(mi)) {
+                case Some(pt) -> mps.add(pt)
+                case None -> {
+                  ok = false
+                }
+              }
+              mi = mi + 1
+            }
+            if ok {
+              found.add(TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+            }
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+    tryCount = tryCount + 1
+  }
+  // A method of a restored interface is registered under `<package>.<Interface>/<name>` with no parameter count
+  // (`registerRestoredIfaceMethod`); its parameters are the `#<i>` entries, counted here (D1141).
+  if found.count == 0 {
+    val reg = mn.pkg + "." + mn.owner + "/" + mn.name
+    match mapGet(cctx.methodTokens, reg) {
+      case Some(tok) -> match mapGet(cctx.methodRetTypes, reg) {
+        case Some(rt) -> {
+          val mps: List[MsilType] = newList()
+          var more = true
+          while more {
+            match mapGet(cctx.methodParamTypes, reg + "#" + toString(mps.count)) {
+              case Some(pt) -> mps.add(pt)
+              case None -> {
+                more = false
+              }
+            }
+          }
+          if mps.count == mn.arity or mps.count == mn.arity - 1 {
+            found.add(TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true))
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  if found.count == 1 {
+    TirLower.ExCallee(target = found[0])
+  } else {
+    TirLower.ExNone
+  }
+}
+
+/// The method of a generic record or interface of another package that a call of `argc` arguments (the receiver included) resolves to,
+/// registered under `<class>/<name>/<argc - 1>`: the call's own count settles what the key's receiver convention leaves open between
+/// overloads (D1487).  A function of its own for the stage-0 seed (#9682).
+func externGenericAtResolverMsil(
+  cctx: in CodegenCtx, unit: in TirLower.TirUnitInput
+): (Int, Int) -> Option[TirLower.TirGenericMethod] {
+  { id: Int, argc: Int ->
+    match unit.keyOf(id) {
+      case Some(key) -> match TirLower.tirMethodKey(key) {
+        case Some(mn) -> {
+          val ownerArity: Option[Int] = match mapGet(cctx.genericTypeArity, mn.pkg + "." + mn.owner) {
+            case Some(n) -> Some(value = n)
+            case None -> mapGet(cctx.genericIfaceArity, mn.pkg + "." + mn.owner)
+          }
+          match ownerArity {
+            case Some(arity) -> {
+              val one: Map[Int, TirLower.TirGenericMethod] = newMap()
+              genericMethodRegisterMsil(cctx, one, 0, mn.pkg + "." + mn.owner, arity, mn.name, argc, true, true)
+              mapGet(one, 0)
+            }
+            case None -> None
+          }
+        }
+        case None -> None
+      }
+      case None -> None
+    }
+  }
+}
+
+func externCaseMsil(cctx: in CodegenCtx, ownPkg: in String, key: in String): TirLower.TirExtern {
+  // `Pkg::Owner::method(...)`: a method of an interface (or record) of another package.
+  match TirLower.tirMethodKey(key) {
+    case Some(_) -> return externMethodMsil(cctx, key)
+    case None -> ()
+  }
+  // Only a member of another package: those of the build are the unit's own callees (a protected type's are not registered as a
+  // record's, and a `Self` result there is a different type).
+  match TirLower.tirImplMethodKey(key) {
+    case Some(mn) -> if mn.pkg != ownPkg { return externMemberMsil(cctx, mn) }
+    case None -> ()
+  }
+  val sep = String.indexOfRaw(key, "::")
+  if sep < 0 {
+    return TirLower.ExNone
+  }
+  val pkg = key.substring(0, sep)
+  val rest = key.substring(sep + 2, key.length - sep - 2)
+  val m = String.indexOfRaw(rest, "::")
+  if m < 0 {
+    return TirLower.ExNone
+  }
+  val unionFqn = pkg + "." + rest.substring(0, m)
+  val caseName = rest.substring(m + 2, rest.length - m - 2)
+  // A field of a `config` block, read as a static field of the block's class (`Pkg::Block::field`, D1258): registered under
+  // `Block/field`, as the AST lowering reads it.
+  val cfgKey = rest.substring(0, m) + "/" + caseName
+  match mapGet(cctx.configFieldTokens, cfgKey) {
+    case Some(tok) -> match mapGet(cctx.configFieldMsilTypes, cfgKey) {
+      case Some(mt) -> return TirLower.ExGlobal(inlined = 0, isInlined = false, token = tok, ty = mt)
+      case None -> ()
+    }
+    case None -> ()
+  }
+  match mapGet(cctx.enumCaseOrdinalsByPkgType, pkg + "::" + rest.substring(0, m) + "." + caseName) {
+    case Some(o) -> return TirLower.ExEnumCase(ordinal = o)
+    case None -> ()
+  }
+  val caseFqn = unionFqn + "_" + caseName
+  if String.indexOfRaw(caseName, "::") >= 0 or String.indexOfRaw(caseName, "(") >= 0 {
+    return TirLower.ExNone
+  }
+  if genericUnionLayoutMsil(cctx, unionFqn).isSome() {
+    return match mapGet(cctx.caseParentUnion, caseFqn) {
+      case Some(parent) -> if parent == unionFqn {
+        match genericCaseLayoutMsil(cctx, unionFqn, caseFqn) {
+          case Some(gc) -> TirLower.ExGenericCase(layout = gc)
+          case None -> TirLower.ExNone
+        }
+      } else {
+        TirLower.ExNone
+      }
+      case None -> TirLower.ExNone
+    }
+  }
+  if cctx.genericTypeArity.containsKey(unionFqn) {
+    return TirLower.ExNone
+  }
+  match mapGet(cctx.caseParentUnion, caseFqn) {
+    case Some(parent) -> if parent != unionFqn { return TirLower.ExNone }
+    case None -> return TirLower.ExNone
+  }
+  match mapGet(cctx.recordCtorTokens, caseFqn) {
+    case None -> TirLower.ExNone
+    case Some(ctor) -> {
+      val fields: List[TirLower.TirField] = newList()
+      var pos = 0
+      var complete = true
+      while complete and cctx.fieldTokens.containsKey(caseFqn + "/field" + toString(pos)) {
+        val fk = caseFqn + "/field" + toString(pos)
+        match mapGet(cctx.fieldTokens, fk) {
+          case Some(tok) -> match mapGet(cctx.fieldMsilTypes, fk) {
+            case Some(mt) -> fields.add(
+              TirLower.TirField(name = "field" + toString(pos), token = tok, ty = mt)
+            )
+            case None -> {
+              complete = false
+            }
+          }
+          case None -> {
+            complete = false
+          }
+        }
+        pos = pos + 1
+      }
+      if not complete {
+        return TirLower.ExNone
+      }
+      val single = match mapGet(cctx.singletonFieldTokens, caseFqn) { case Some(t) -> t; case None -> 0 }
+      TirLower.ExCase(
+        layout = TirLower.TirCase(
+          className = caseFqn,
+          unionClass = unionFqn,
+          ctor = ctor,
+          instanceTok = single,
+          fields = fields
+        )
+      )
+    }
+  }
+}
+
+/// The seam for the members of an `impl` block of a non-generic record (D970): the body of `astFn`, the AST lowering of
+/// the member `decl`, lowered from TIR when it covers it.
+func tirTryImplMethodMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  className: in String,
+  generics: in List[String],
+  astFn: in MFunc,
+): MFunc {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> headerWithStubBodyMsil(astFn)
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val owner = simpleNameOfQualifiedMsil(className)
+      match TirLower.tirTryImplMethod(unit, env, owner, decl.name, TirLower.TirSig(params = astFn.params, ret = astFn.ret)) {
+        case None -> headerWithStubBodyMsil(astFn)
+        case Some(body) -> MFunc(
+          flags = astFn.flags,
+          name = astFn.name,
+          params = astFn.params,
+          ret = astFn.ret,
+          insns = body.insns,
+          maxStack = computeMaxStackMsil(body.insns),
+          locals = body.locals,
+          paramNames = astFn.paramNames
+        )
+      }
+    }
+  }
+}
+
+/// Whether any `entry` or `func` of a protected type declares a `when:` barrier: every member of such a type wakes the waiters on exit.
+func protectedHasBarrierMsil(members: in List[ProtectedMember]): Bool {
+  for m in members {
+    val contracts = match m { case PMEntry(ed) -> ed.contracts; case PMFunc(fn) -> fn.contracts; case _ -> newList() }
+    for k in contracts {
+      match k {
+        case CCWhen(_, _) -> return true
+        case _ -> ()
+      }
+    }
+  }
+  false
+}
+
+/// The seam for the members of a protected type (`entry` and `func`): the body of `astFn`, the AST lowering of the member `name` of the
+/// type `className`, lowered from TIR when it covers it, holding the instance lock as the AST lowering's does (`ProtLock`).
+func tirTryProtectedMemberMsil(
+  cctx: in CodegenCtx,
+  pkgName: in String,
+  className: in String,
+  name: in String,
+  astFn: in MFunc,
+  plock: in TirLower.ProtLock,
+): MFunc {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> headerWithStubBodyMsil(astFn)
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val owner = simpleNameOfQualifiedMsil(className)
+      match TirLower.tirTryProtectedMember(unit, env, owner, name, TirLower.TirSig(params = astFn.params, ret = astFn.ret), plock) {
+        case None -> headerWithStubBodyMsil(astFn)
+        case Some(body) -> MFunc(
+          flags = astFn.flags,
+          name = astFn.name,
+          params = astFn.params,
+          ret = astFn.ret,
+          insns = body.insns,
+          maxStack = computeMaxStackMsil(body.insns),
+          locals = body.locals,
+          paramNames = astFn.paramNames
+        )
+      }
+    }
+  }
+}
+
+/// The seam of the TIR lowering (docs/70 phase 4c, D961): `astFn`, the AST lowering of `decl`, keeps its header and gets
+/// the body lowered from the package's TIR when the TIR covers the function and its types are the AST lowering's.
+func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, astFn: in MFunc): MFunc {
+  // The lifted body of a lambda the AST lowering made is not a function of the TIR: a TIR-lowered function builds its own
+  // lambdas (D1104), and one that stays on the AST path is counted for its own reason.
+  if String.startsWith(decl.name, "__lambda_") {
+    return astFn
+  }
+  // An `@externTarget` stub has its body emitted from the host member, not lowered from a TIR body: it is counted where its
+  // stub is built (`externStubViaTirMsil`, D1163).
+  if hasExternTargetMsil(decl.annotations) {
+    return astFn
+  }
+  // A function with no body (an `@axiom` function, which only the prover reads) has no typed body to lower: it is the default-return stub
+  // the AST lowering made, as on the JVM, and is neither lowered nor a fallback.
+  if decl.body.isNone() {
+    return astFn
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> astFn
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      val sig = TirLower.TirSig(params = astFn.params, ret = astFn.ret)
+      match TirLower.tirTryFunction(unit, env, decl.name, decl.params.count, sig) {
+        case None -> astFn
+        case Some(body) -> {
+          val insns: List[MInsn] = newList()
+          // Any function named `main` pins the culture, as the AST lowering does.
+          if decl.name == "main" {
+            insns.add(MCall(methodToken = cctx.tokInvariantCulture))
+            insns.add(MCall(methodToken = cctx.tokSetCurrentCulture))
+            insns.add(MCall(methodToken = cctx.tokInvariantCulture))
+            insns.add(MCall(methodToken = cctx.tokSetDefaultThreadCulture))
+          }
+          for i in body.insns {
+            insns.add(i)
+          }
+          MFunc(
+            flags = astFn.flags,
+            name = astFn.name,
+            params = astFn.params,
+            ret = astFn.ret,
+            insns = insns,
+            maxStack = computeMaxStackMsil(insns),
+            locals = body.locals,
+            paramNames = astFn.paramNames
+          )
+        }
+      }
+    }
+  }
+}
+
+/// Whether the instance keyed `key` (`Std.CollectionsHost::newList[Int]()`) is one of the collection helpers the TIR lowering inlines
+/// at its call sites instead of calling.
+func inlinedCollectionHelperMsil(key: in String): Bool {
+  startsWithAnyMsil(
+    key,
+    [
+      "Std.CollectionsHost::newList[",
+      "Std.CollectionsHost::newListWithCapacity[",
+      "Std.CollectionsHost::newMap[",
+      "Std.CollectionsHost::tryGetValue[",
+      "Std.CollectionsHost::dictGetKeys[",
+      "Std.CollectionsHost::dictGetValues["
+    ]
+  )
+}
+
+func startsWithAnyMsil(s: in String, prefixes: in List[String]): Bool {
+  for p in prefixes {
+    if String.startsWith(s, p) {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether a parameter or the result of `fn` is a `List` or `Dictionary` host type.  The AST lowering holds an extern alias of such a
+/// class (`extern type ListOf[T] = "System.Collections.Generic.List`1"`) as `object`, its type arguments erased, where the TIR sees
+/// the host collection and types it as a concrete one; an instance has no AST stub to agree with (D1163), so the two are told apart
+/// by refusing the instance, whose callers stay on the AST copy (D1166).
+func externHasTypedCollectionMsil(env: in TirLower.TirLowerEnv, fn: in TFnDecl): Bool {
+  val tys: List[Ty] = newList()
+  for p in fn.params {
+    tys.add(p.local.ty)
+  }
+  tys.add(fn.ret)
+  for t in tys {
+    val inner = match t { case TNullable(i) -> i; case _ -> t }
+    match TirLower.msilTyOf(env, inner) {
+      case Some(MConcreteList(_)) -> return true
+      case Some(MConcreteMap(_, _)) -> return true
+      case _ -> ()
+    }
+  }
+  false
+}
+
+/// The signature of an instance of a generic `@externTarget` function as its callers see it: what the AST lowering declares for a
+/// stub (`stub.defParamTys`, the typed delegate of a function-typed parameter, the pointee of an `out` or `inout` one, as the AST
+/// lowering registers a by-reference parameter) and the result `stub.retTy`.  The method header makes the pointees managed pointers
+/// (`instHeaderParamsMsil`).
+func externInstanceHeaderMsil(
+  env: in TirLower.TirLowerEnv, fn: in TFnDecl, stub: in ExternStub
+): Result[TirLower.TirSig, String] {
+  val ps: List[MsilType] = newList()
+  var i = 0
+  for p in fn.params {
+    if stub.byref[i] {
+      match TirLower.msilTyOf(env, p.local.ty) {
+        case Some(t) -> ps.add(t)
+        case None -> return Err(error = "an out or inout parameter with no MSIL type")
+      }
+    } else {
+      match p.local.ty {
+        case TFunc(_, _, _) -> ps.add(stub.paramTypes[i])
+        case _ -> ps.add(stub.defParamTys[i])
+      }
+    }
+    i = i + 1
+  }
+  Ok(value = TirLower.TirSig(params = ps, ret = stub.retTy))
+}
+
+/// The body of the instance `c`, an `@externTarget` stub (D1166): the host call `emitExternStubBody` emits.
+func externInstanceBodyMsil(
+  cctx: in CodegenCtx, c: in TirInstCand, stub: in ExternStub
+): Result[TirLower.TirBody, TirLower.TirFallback] {
+  val fctx = makeFuncCtxMsil(c.home, c.home + ".__TirInstances", c.name, c.fn.params.count, stub.retTy)
+  val insns: List[MInsn] = newList()
+  if emitExternStubBody(cctx, fctx, insns, stub) {
+    Ok(value = TirLower.TirBody(insns = insns, locals = fctx.locals))
+  } else {
+    Err(error = TirLower.TirFallback(sym = c.fn.sym, reason = "an extern stub that emitted no body"))
+  }
+}
+
+/// An instance of an `async` generic function `Tir.Mono` made (D1378): its typed declaration, the package that declares the generic
+/// and the generic's name (the AST copies are named `<generic>__<type arguments>`).
+pub record AsyncInstMsil {
+  fn: TFnDecl
+  home: String
+  genericName: String
+  /// The instance's key (`Pkg::name[Int](V)`), for the census.
+  key: String
+}
+
+/// The name of the generic an instance key (`Pkg::name[Int](V)`) belongs to.
+func asyncInstGenericName(key: in String): String {
+  match String.indexOf(key, "::") {
+    case None -> ""
+    case Some(i) -> {
+      val rest = String.substring(key, i + 2, key.length - i - 2)
+      match String.indexOf(rest, "[") {
+        case Some(j) -> String.substring(rest, 0, j)
+        case None -> ""
+      }
+    }
+  }
+}
+
+/// The AST copy of the generic that has the types of the async instance `inst`, as `<pkg>.<name>/<arity>`: named `<generic>__...`, of the
+/// same arity, with the instance's parameter types and a result that is a task of its result.  `None` when none or more than one
+/// copy has them (the instance then stays on the AST path).
+func asyncInstCopyKeyMsil(cctx: in CodegenCtx, inst: in AsyncInstMsil): Option[String] {
+  val unit = match mapGet(cctx.tirUnits, inst.home) { case Some(u) -> u; case None -> return None }
+  val env = tirEnvMsil(cctx, unit, inst.home)
+  val want: List[String] = newList()
+  for p in inst.fn.params {
+    match TirLower.msilTyOf(env, p.local.ty) {
+      case Some(t) -> want.add(msilTypeKey(t))
+      case None -> return None
+    }
+  }
+  // An async generator instance is joined by its parameters alone: its AST copy returns the generator object, not a task of the element.
+  val isGen = inst.fn.isGenerator
+  val wantRet = if isGen {
+    MVoid
+  } else {
+    match TirLower.msilTyOf(env, inst.fn.ret) {
+      case Some(t) -> t
+      case None -> return None
+    }
+  }
+  val prefix = inst.home + "." + inst.genericName + "__"
+  val suffix = "/" + toString(inst.fn.params.count)
+  var found: Option[String] = None
+  var count = 0
+  for k in mapKeys(cctx.funcTokens) {
+    if String.startsWith(k, prefix) and String.endsWith(k, suffix) {
+      match mapGet(cctx.funcParamTypes, k) {
+        case Some(ps) -> match mapGet(cctx.funcRetTypes, k) {
+          case Some(rt) -> if ps.count == want.count and (if isGen { not isTaskTypeMsil(cctx, rt) } else { isTaskTypeMsil(cctx, rt) }) {
+            var same = true
+            var i = 0
+            while i < ps.count {
+              if msilTypeKey(ps[i]) != want[i] {
+                same = false
+              }
+              i = i + 1
+            }
+            val res = taskResultType(rt)
+            if same and (isGen or msilTypeKey(res) == msilTypeKey(wantRet) or (res == MVoid and (wantRet == MVoid or wantRet == MObject))) {
+              found = Some(value = k)
+              count = count + 1
+            }
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+  }
+  if count == 1 {
+    found
+  } else {
+    None
+  }
+}
+
+/// The AST copy the async instance `inst` is joined to, found once: the registered tokens are final when a call or a state machine first
+/// asks, so the answer, and the lack of one, stay.  `addPackageTokens` (Pass 1) finishes registering them for every package of the build
+/// before the bridge lowers any function or reaches `tirInstancesMsil`; a change that registers function tokens later than that must also
+/// clear this cache, or a copy registered after the first lookup is never found.  An instance with no unique copy is counted in the census, as a fallback is.
+func asyncInstJoinedMsil(cctx: in CodegenCtx, inst: in AsyncInstMsil): Option[String] {
+  match mapGet(cctx.asyncInstCopy, inst.fn.sym.id) {
+    case Some(k) -> if k == "" { None } else { Some(value = k) }
+    case None -> match asyncInstCopyKeyMsil(cctx, inst) {
+      case Some(k) -> {
+        cctx.asyncInstCopy.add(inst.fn.sym.id, k)
+        Some(value = k)
+      }
+      case None -> {
+        cctx.asyncInstCopy.add(inst.fn.sym.id, "")
+        match mapGet(cctx.tirUnits, inst.home) {
+          case Some(u) -> u.census.fallbacks.add("instance " + inst.key + ": an async instance with no unique AST copy")
+          case None -> ()
+        }
+        None
+      }
+    }
+  }
+}
+
+/// The callee of a call of the async instance with symbol `id`: the kickoff of the AST copy it was joined to.
+func asyncInstCalleeMsil(cctx: in CodegenCtx, id: in Int): Option[TirLower.TirCallee] {
+  val idx = match mapGet(cctx.asyncInstBySym, id) { case Some(i) -> i; case None -> return None }
+  val key = match asyncInstJoinedMsil(cctx, cctx.asyncInstances[idx]) { case Some(k) -> k; case None -> return None }
+  match mapGet(cctx.funcTokens, key) {
+    case Some(tok) -> match mapGet(cctx.funcParamTypes, key) {
+      case Some(ps) -> match mapGet(cctx.funcRetTypes, key) {
+        case Some(rt) -> Some(
+          value = TirLower.TirCallee(
+            token = tok,
+            params = ps,
+            ret = rt
+          )
+        )
+        case None -> None
+      }
+      case None -> None
+    }
+    case None -> None
+  }
+}
+
+/// The async instance whose AST copy is the function `decl` of `pkgName`, when there is exactly one.
+func asyncInstOfCopyMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): Option[AsyncInstMsil] {
+  val key = pkgName + "." + decl.name + "/" + toString(decl.params.count)
+  var found: Option[AsyncInstMsil] = None
+  var count = 0
+  for inst in cctx.asyncInstances {
+    if inst.home == pkgName and String.startsWith(decl.name, inst.genericName + "__") {
+      match asyncInstJoinedMsil(cctx, inst) {
+        case Some(k) -> if k == key { found = Some(value = inst); count = count + 1 }
+        case None -> ()
+      }
+    }
+  }
+  if count == 1 {
+    found
+  } else {
+    None
+  }
+}
+
+/// A `Tir.Mono` instance of a generic function that may be emitted from TIR alone (docs/70 phase 4c, D975): its home
+/// package, its method name and the signature the TIR types give it.
+record TirInstCand {
+  fn: TFnDecl
+  home: String
+  key: String
+  name: String
+  sig: TirLower.TirSig
+  stub: Option[ExternStub]
+  /// An `async` instance with no AST copy: its kickoff, state-machine class and `MoveNext` are synthesised from `fn` (docs/70 phase
+  /// 4c part 21); `sig` is the kickoff's, whose result is the task.
+  asyncSm: Bool = false
+  /// An owner instance (D1425): the generic type whose parameters the instance's `TParam`s are, its parameter count, and the class (generic over
+  /// them) that holds the instance as a static method.
+  ownerOf: Option[SymbolId] = None
+  ownerArity: Int = 0
+  className: String = ""
+}
+
+/// An instance of a free generic made at the parameters of the generic type `owner` (docs/70 phase 4c part 24, D1425): the bridge hands it over
+/// with the package that declares the generic.
+pub record TirOwnerInst {
+  fn: TFnDecl
+  home: String
+  owner: SymbolId
+  arity: Int
+}
+
+/// The parameter types of the method header of the instance `c`: its signature's, with a managed pointer for each by-reference
+/// parameter of a stub.
+func instHeaderParamsMsil(c: in TirInstCand): List[MsilType] {
+  match c.stub {
+    // An `out` or `inout` parameter is a managed pointer to its type; the callee's recorded parameters hold the pointee (D1244).
+    case None -> {
+      val refs = TirLower.tirParamByRefs(c.fn)
+      val ps: List[MsilType] = newList()
+      var i = 0
+      while i < c.sig.params.count {
+        ps.add(if refs[i] { MByRef(inner = c.sig.params[i]) } else { c.sig.params[i] })
+        i = i + 1
+      }
+      ps
+    }
+    case Some(stub) -> {
+      val ps: List[MsilType] = newList()
+      var i = 0
+      while i < c.sig.params.count {
+        ps.add(if stub.byref[i] { MByRef(inner = c.sig.params[i]) } else { c.sig.params[i] })
+        i = i + 1
+      }
+      ps
+    }
+  }
+}
+
+/// `s` with every character that is not a letter, digit or `_` replaced by `_`.
+func instMangleChars(s: in String): String {
+  var res = ""
+  var i = 0
+  while i < s.length {
+    val ch = s[i]
+    if (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_' {
+      res = res + toString(ch)
+    } else {
+      res = res + "_"
+    }
+    i = i + 1
+  }
+  res
+}
+
+/// `xs` in ascending order (insertion sort: the lists are a package's worth of names).
+func sortedNamesMsil(xs: in List[String]): List[String] {
+  val res: List[String] = newList()
+  for x in xs {
+    res.add(x)
+    var i = res.count - 1
+    while i > 0 and res[i] < res[i - 1] {
+      val t = res[i]
+      res[i] = res[i - 1]
+      res[i - 1] = t
+      i = i - 1
+    }
+  }
+  res
+}
+
+/// The lowered body of the instance candidate `c`: a stub's host call, a state machine's placeholder (its kickoff and class go to `outs`), or its typed body.
+func instBodyMsil(
+  cctx: in CodegenCtx,
+  env: in TirLower.TirLowerEnv,
+  c: in TirInstCand,
+  outs: in Map[String, AsyncInstOut],
+): Result[TirLower.TirBody, TirLower.TirFallback] {
+  if c.asyncSm {
+    return asyncInstSynthesisMsil(cctx, env, c, outs)
+  }
+  match c.stub {
+    case Some(stub) -> externInstanceBodyMsil(cctx, c, stub)
+    case None -> TirLower.lowerTirFunctionAs(env, c.fn, c.sig, false)
+  }
+}
+
+/// What the state-machine synthesis made of one async instance: its kickoff method and the state-machine class items.
+record AsyncInstOut {
+  kickoff: MFunc
+  items: List[MPackageItem]
+}
+
+/// The type of the result the task of the async instance `f` carries: `MVoid` for `Unit`, as the AST lowering's state machine reads a declared result.
+func asyncInstResultMsil(env: in TirLower.TirLowerEnv, f: in TFnDecl): MsilType {
+  match TirLower.msilTyOf(env, f.ret) {
+    case Some(t) -> if elementTypeByte(t) == 0 { MVoid } else { t }
+    case None -> MVoid
+  }
+}
+
+/// The type of the elements the async generator instance `f` yields.
+func asyncInstElemMsil(env: in TirLower.TirLowerEnv, f: in TFnDecl): MsilType {
+  match TirLower.msilTyOf(env, f.ret) {
+    case Some(t) -> t
+    case None -> MObject
+  }
+}
+
+/// The state machine of the async instance `c`, synthesised from its typed declaration: the class and `MoveNext` go to `outs` under the
+/// candidate's key (a later round replaces an earlier one's).  The placeholder body is never emitted: the kickoff in `out` is.
+func asyncInstSynthesisMsil(
+  cctx: in CodegenCtx,
+  env: in TirLower.TirLowerEnv,
+  c: in TirInstCand,
+  outs: in Map[String, AsyncInstOut],
+): Result[TirLower.TirBody, TirLower.TirFallback] {
+  val names: List[String] = newList()
+  for p in c.fn.params {
+    names.add("p" + toString(names.count))
+  }
+  val shape = AsyncInstShape(
+    fn = c.fn,
+    home = c.home,
+    smSimple = "<" + c.name + ">__SM",
+    paramTys = c.sig.params,
+    paramNames = names,
+    ret = if c.fn.isGenerator { asyncInstElemMsil(env, c.fn) } else { asyncInstResultMsil(env, c.fn) }
+  )
+  val shell = FunctionDecl(
+    docComments = newList(),
+    annotations = newList(),
+    visibility = None,
+    isAsync = true,
+    name = c.name,
+    generics = None,
+    params = newList(),
+    ret = None,
+    whereClause = None,
+    contracts = newList(),
+    body = None,
+    span = c.fn.span
+  )
+  val sitems: List[MPackageItem] = newList()
+  val sfns: List[MFunc] = newList()
+  val shapeOpt: Option[AsyncInstShape] = Some(value = shape)
+  val why = if c.fn.isGenerator {
+    synthesizeGeneratorMsil(cctx, shell, c.home, sitems, sfns, shapeOpt)
+  } else {
+    synthesizeAsyncSmPhaseBMsil(cctx, shell, c.home, sitems, sfns, shapeOpt)
+  }
+  if why != "" {
+    return Err(error = TirLower.TirFallback(sym = c.fn.sym, reason = why))
+  }
+  if outs.containsKey(c.key) {
+    outs.remove(c.key)
+  }
+  outs.add(c.key, AsyncInstOut(kickoff = sfns[0], items = sitems))
+  Ok(value = TirLower.TirBody(insns = newList(), locals = newList()))
+}
+
+/// The `__TirInstances` host classes of the instances `Tir.Mono` made of generic functions (docs/70 phase 4c, D975).  An
+/// instance has no AST function to take its header from, so TIR is its contract: its signature is the TIR types'
+/// (`msilTyOf`), its name is mangled from its DefPath key and its position in the sorted key list (deterministic across
+/// builds), and it lives in a sibling class `<home>.__TirInstances` of the package that declares its generic, after every
+/// package's own rows and before the closure classes.  Its callers link to it by the MethodDef token this reserves.
+///
+/// `byHome` has the instance functions by the declaring package.  A body that does not lower is not emitted (there is no AST
+/// body to fall back to) and a caller that reaches it falls back, as the call is then to a function the code generator does
+/// not know; so the candidates are lowered against provisional end-region tokens, any that fail are dropped, and the rest
+/// are renumbered and lowered again until none fails.  Rows of the packages' own functions are never touched.
+pub func tirInstancesMsil(
+  cctx: in CodegenCtx,
+  instUnit: in TirLower.TirUnitInput,
+  byHome: in Map[String, List[TFnDecl]],
+  ownerInsts: in List[TirOwnerInst],
+): List[MPackageItem] {
+  val items: List[MPackageItem] = newList()
+  val envs: Map[String, TirLower.TirLowerEnv] = newMap()
+  for pkgName in sortedNamesMsil(mapKeys(cctx.tirUnits)) {
+    match mapGet(cctx.tirUnits, pkgName) {
+      case Some(unit) -> envs.add(pkgName, tirEnvMsil(cctx, unit, pkgName))
+      case None -> ()
+    }
+  }
+  val homes = sortedNamesMsil(mapKeys(byHome))
+  val cands: List[TirInstCand] = newList()
+  for home in homes {
+    // An instance homed at a package the build does not emit is counted in the census of the build's first unit, so the report
+    // (and strict mode) shows it: it is never silently dropped (D1352).
+    val census = match mapGet(cctx.tirUnits, home) {
+      case Some(u) -> u.census
+      case None -> {
+        val unitNames = sortedNamesMsil(mapKeys(cctx.tirUnits))
+        if unitNames.count > 0 {
+          match mapGet(cctx.tirUnits, unitNames[0]) {
+            case Some(u0) -> u0.census
+            case None -> instUnit.census
+          }
+        } else {
+          instUnit.census
+        }
+      }
+    }
+    match mapGet(envs, home) {
+      case None -> {
+        match mapGet(byHome, home) {
+          case Some(fns) -> {
+            for f in fns {
+              census.fallbacks.add("an instance whose generic is declared in " + home + ", which the build does not emit")
+            }
+          }
+          case None -> ()
+        }
+      }
+      case Some(env) -> {
+        val fns = match mapGet(byHome, home) { case Some(l) -> l; case None -> newList() }
+        val keyed: Map[String, TFnDecl] = newMap()
+        for f in fns {
+          val k = match instUnit.keyOf(f.sym.id) { case Some(k) -> k; case None -> "#" + toString(f.sym.id) }
+          keyed.add(k, f)
+        }
+        var ord = 0
+        for k in sortedNamesMsil(mapKeys(keyed)) {
+          match mapGet(keyed, k) {
+            case None -> ()
+            case Some(f) -> {
+              // The collection helpers the lowering inlines at every call site (`newList`, `newMap`, `tryGetValue`, ...,
+              // `lowerCall` and `lowerStdGeneric`) are never called as functions: their instances are not emitted and are not
+              // fallbacks.  A call site the lowering cannot inline fails by itself, with `a call of a function the code
+              // generator does not know`.
+              if inlinedCollectionHelperMsil(k) {
+                ord = ord + 1
+                continue
+              }
+              // An instance of an `async` generic is the MoveNext body of the AST copy of the generic that has its types and a call of it is a
+              // call of that copy's kickoff, so it has no method of its own (D1378).
+              if f.isAsync and f.externTarget == "" and asyncInstGenericName(k) != "" {
+                val ai = AsyncInstMsil(fn = f, home = home, genericName = asyncInstGenericName(k), key = k)
+                if asyncInstCopyKeyMsil(cctx, ai).isSome() {
+                  cctx.asyncInstBySym.add(f.sym.id, cctx.asyncInstances.count)
+                  cctx.asyncInstances.add(ai)
+                } else {
+                  // No AST copy has its types: it is a state machine (or, for a generator, a generator class) of its own, synthesised
+                  // from the typed declaration (the AST monomorphiser did not run, or made no unique copy).
+                  val awhy = TirLower.tirInstanceHeaderProblem(env, f)
+                  if awhy != "" {
+                    census.fallbacks.add("instance " + k + ": " + awhy)
+                  } else {
+                    val aps: List[MsilType] = newList()
+                    for p in f.params {
+                      match TirLower.msilTyOf(env, p.local.ty) {
+                        case Some(t) -> aps.add(t)
+                        case None -> ()
+                      }
+                    }
+                    cands.add(
+                      TirInstCand(
+                        fn = f,
+                        home = home,
+                        key = k,
+                        name = "__tir_" + toString(ord) + "_" + instMangleChars(k),
+                        sig = TirLower.TirSig(
+                          params = aps,
+                          ret = if f.isGenerator {
+                            MIAsyncEnumerable(elemTy = asyncInstElemMsil(env, f))
+                          } else {
+                            taskOfResultMsil(cctx, asyncInstResultMsil(env, f))
+                          }
+                        ),
+                        stub = None,
+                        asyncSm = true
+                      )
+                    )
+                  }
+                }
+                ord = ord + 1
+                continue
+              }
+              if f.externTarget != "" {
+                // An instance of a generic `@externTarget` function: its header is the one the AST lowering gives a wrapper
+                // and its body the host call, emitted from the stub its TIR types describe (D1166).
+                match externStubOfTirMsil(cctx, env, f, k, false) {
+                  case Err(sWhy) -> census.fallbacks.add("instance " + k + ": an extern stub: " + sWhy)
+                  case Ok(stub) -> match externInstanceHeaderMsil(env, f, stub) {
+                    case Err(hWhy) -> census.fallbacks.add("instance " + k + ": an extern stub: " + hWhy)
+                    case Ok(hdr) -> cands.add(
+                      TirInstCand(
+                        fn = f,
+                        home = home,
+                        key = k,
+                        name = "__tir_" + toString(ord) + "_" + instMangleChars(k),
+                        sig = hdr,
+                        stub = Some(value = stub)
+                      )
+                    )
+                  }
+                }
+                ord = ord + 1
+                continue
+              }
+              val why = TirLower.tirInstanceHeaderProblem(env, f)
+              if why != "" {
+                census.fallbacks.add("instance " + k + ": " + why)
+              } else {
+                val ps: List[MsilType] = newList()
+                for p in f.params {
+                  match TirLower.msilTyOf(env, p.local.ty) {
+                    case Some(MVoid) -> ps.add(MObject)
+                    case Some(t) -> ps.add(t)
+                    case None -> ()
+                  }
+                }
+                val ret = match TirLower.msilTyOf(env, f.ret) { case Some(t) -> t; case None -> MVoid }
+                cands.add(
+                  TirInstCand(
+                    fn = f,
+                    home = home,
+                    key = k,
+                    name = "__tir_" + toString(ord) + "_" + instMangleChars(k),
+                    sig = TirLower.TirSig(params = ps, ret = ret),
+                    stub = None
+                  )
+                )
+              }
+              ord = ord + 1
+            }
+          }
+        }
+      }
+    }
+  }
+  // The owner instances: static methods of a class generic over the owner's parameters, one class per (package, owner) (D1425).
+  val ocands: List[TirInstCand] = newList()
+  val ownerKeys: List[String] = newList()
+  for oi in ownerInsts {
+    val ok = match instUnit.keyOf(oi.owner.id) { case Some(k) -> k; case None -> "#" + toString(oi.owner.id) }
+    val gk = oi.home + "|" + ok
+    if not ownerKeys.contains(gk) {
+      ownerKeys.add(gk)
+    }
+  }
+  val ownerKeysSorted = sortedNamesMsil(ownerKeys)
+  val ownerOrd: Map[String, Int] = newMap()
+  var ok2 = 0
+  for gk in ownerKeysSorted {
+    ownerOrd.add(gk, ok2)
+    ok2 = ok2 + 1
+  }
+  val ownerKeyed: Map[String, TirOwnerInst] = newMap()
+  for oi in ownerInsts {
+    val ok = match instUnit.keyOf(oi.owner.id) { case Some(k) -> k; case None -> "#" + toString(oi.owner.id) }
+    val ik = match instUnit.keyOf(oi.fn.sym.id) { case Some(k) -> k; case None -> "#" + toString(oi.fn.sym.id) }
+    ownerKeyed.add(oi.home + "|" + ok + "|" + ik, oi)
+  }
+  var ocount = 0
+  for ko in sortedNamesMsil(mapKeys(ownerKeyed)) {
+    match mapGet(ownerKeyed, ko) {
+      case None -> ()
+      case Some(oi) -> {
+        val ok = match instUnit.keyOf(oi.owner.id) { case Some(k) -> k; case None -> "#" + toString(oi.owner.id) }
+        val ik = match instUnit.keyOf(oi.fn.sym.id) { case Some(k) -> k; case None -> "#" + toString(oi.fn.sym.id) }
+        val census = match mapGet(cctx.tirUnits, oi.home) { case Some(u) -> u.census; case None -> instUnit.census }
+        match mapGet(envs, oi.home) {
+          case None -> census.fallbacks.add(
+            "an owner instance whose generic is declared in " + oi.home + ", which the build does not emit"
+          )
+          case Some(env) -> match TirLower.tirOwnerInstanceSig(env, oi.fn, oi.owner, oi.arity) {
+            case Err(why) -> census.fallbacks.add("instance " + ik + ": " + why)
+            case Ok(sig) -> {
+              val cls = oi.home + ".__TirOwner_" +
+                toString(match mapGet(ownerOrd, oi.home + "|" + ok) { case Some(n) -> n; case None -> 0 })
+              ocands.add(
+                TirInstCand(
+                  fn = oi.fn,
+                  home = oi.home,
+                  key = ik,
+                  name = "__tir_" + toString(ocount) + "_" + instMangleChars(ik),
+                  sig = sig,
+                  stub = None,
+                  ownerOf = Some(value = oi.owner),
+                  ownerArity = oi.arity,
+                  className = cls
+                )
+              )
+            }
+          }
+        }
+        ocount = ocount + 1
+      }
+    }
+  }
+  var oalive: List[TirInstCand] = ocands
+  var olowered: List[TirLower.TirBody] = newList()
+  var alive: List[TirInstCand] = cands
+  var lowered: List[TirLower.TirBody] = newList()
+  // The kickoff and the state-machine items of each async candidate, by key: the last round's, which is the one emitted.
+  val asyncOut: Map[String, AsyncInstOut] = newMap()
+  val reasons: Map[String, String] = newMap()
+  var again = true
+  while again {
+    again = false
+    // The first row after every row the packages' own `addPackageTokens` reserved: the instances class is appended after
+    // the last package's items and before the closure classes, so nothing is emitted between and no row drifts.
+    val base = cctx.nextMethodDefRow.count + 1
+    for e in mapKeys(envs) {
+      match mapGet(envs, e) {
+        case Some(env) -> {
+          for c in cands {
+            env.callees.remove(c.fn.sym.id)
+          }
+          var k = 0
+          for c in alive {
+            env.callees.add(
+              c.fn.sym.id,
+              TirLower.TirCallee(token = 0x06000000 + base + k, params = c.sig.params, ret = c.sig.ret)
+            )
+            k = k + 1
+          }
+        }
+        case None -> ()
+      }
+    }
+    for e in mapKeys(envs) {
+      match mapGet(envs, e) {
+        case Some(env) -> {
+          for c in ocands {
+            env.ownerCallees.remove(c.fn.sym.id)
+          }
+          for c in oalive {
+            env.ownerCallees.add(
+              c.fn.sym.id,
+              TirLower.TirGenericMethod(
+                className = c.className,
+                arity = c.ownerArity,
+                name = c.name,
+                params = c.sig.params,
+                ret = c.sig.ret
+              )
+            )
+          }
+        }
+        case None -> ()
+      }
+    }
+    val onext: List[TirInstCand] = newList()
+    val obodies: List[TirLower.TirBody] = newList()
+    for c in oalive {
+      match mapGet(envs, c.home) {
+        case None -> ()
+        case Some(env) -> match TirLower.lowerTirOwnerInstance(env, c.fn, c.sig, match c.ownerOf { case Some(o) -> o; case None -> c.fn.sym }, c.ownerArity) {
+          case Ok(b) -> {
+            onext.add(c)
+            obodies.add(b)
+          }
+          case Err(fb) -> {
+            if not reasons.containsKey(c.key) {
+              reasons.add(c.key, fb.reason)
+            }
+            again = true
+          }
+        }
+      }
+    }
+    oalive = onext
+    olowered = obodies
+    val next: List[TirInstCand] = newList()
+    val bodies: List[TirLower.TirBody] = newList()
+    for c in alive {
+      match mapGet(envs, c.home) {
+        case None -> ()
+        case Some(env) -> match instBodyMsil(cctx, env, c, asyncOut) {
+          case Ok(b) -> {
+            next.add(c)
+            bodies.add(b)
+          }
+          case Err(fb) -> {
+            if not reasons.containsKey(c.key) {
+              reasons.add(c.key, fb.reason)
+            }
+            again = true
+          }
+        }
+      }
+    }
+    alive = next
+    lowered = bodies
+  }
+  // A candidate that lowered in an earlier round and failed in a later one left closure classes whose bodies name the
+  // earlier round's provisional tokens: drop them with the function (D1104).
+  for c in ocands {
+    if mapGet(reasons, c.key).isSome() {
+      val prefix = c.home + ".__TirLambda_" + toString(c.fn.sym.id) + "_"
+      for name in mapKeys(cctx.tirClosures) {
+        if String.startsWith(name, prefix) {
+          cctx.tirClosures.remove(name)
+        }
+      }
+    }
+  }
+  for c in ocands {
+    match mapGet(reasons, c.key) {
+      case Some(r) -> match mapGet(cctx.tirUnits, c.home) {
+        case Some(u) -> u.census.fallbacks.add("instance " + c.key + ": " + r)
+        case None -> ()
+      }
+      case None -> match mapGet(cctx.tirUnits, c.home) {
+        case Some(u) -> u.census.lowered.add("instance " + c.key)
+        case None -> ()
+      }
+    }
+  }
+  for c in cands {
+    if mapGet(reasons, c.key).isSome() {
+      val prefix = c.home + ".__TirLambda_" + toString(c.fn.sym.id) + "_"
+      for name in mapKeys(cctx.tirClosures) {
+        if String.startsWith(name, prefix) {
+          cctx.tirClosures.remove(name)
+        }
+      }
+    }
+  }
+  for c in cands {
+    match mapGet(reasons, c.key) {
+      case Some(r) -> match mapGet(cctx.tirUnits, c.home) {
+        case Some(u) -> u.census.fallbacks.add("instance " + c.key + ": " + r)
+        case None -> ()
+      }
+      case None -> match mapGet(cctx.tirUnits, c.home) {
+        case Some(u) -> u.census.lowered.add("instance " + c.key)
+        case None -> ()
+      }
+    }
+  }
+  // The state-machine classes of the async instances: after the last `__TirInstances` method, so no row a caller was given moves.
+  val smItems: List[MPackageItem] = newList()
+  var start = 0
+  while start < alive.count {
+    val home = alive[start].home
+    val fns: List[MFunc] = newList()
+    var stop = start
+    while stop < alive.count and alive[stop].home == home {
+      val c = alive[stop]
+      val b = lowered[stop]
+      val names: List[String] = newList()
+      for p in c.fn.params {
+        names.add("p" + toString(names.count))
+      }
+      match (if c.asyncSm { mapGet(asyncOut, c.key) } else { None }) {
+        case Some(made) -> {
+          // The kickoff takes the row `base + k` the callers were given: the state-machine class's own rows follow every
+          // `__TirInstances` method, below.
+          fns.add(made.kickoff)
+          for sm in made.items {
+            smItems.add(sm)
+          }
+        }
+        case None -> fns.add(
+          MFunc(
+            flags = 0x0016,
+            name = c.name,
+            params = instHeaderParamsMsil(c),
+            ret = c.sig.ret,
+            insns = b.insns,
+            maxStack = computeMaxStackMsil(b.insns),
+            locals = b.locals,
+            paramNames = names
+          )
+        )
+      }
+      stop = stop + 1
+    }
+    val noFields: List[MStaticField] = newList()
+    val noLocals: List[MsilType] = newList()
+    items.add(MPFuncs(hostClass = home + ".__TirInstances", funcs = fns, staticFields = noFields, cctorLocals = noLocals))
+    start = stop
+  }
+  for sm in smItems {
+    items.add(sm)
+  }
+  // The classes of the owner instances, after every method row a caller was given (they are called through MemberRefs by name).
+  var gstart = 0
+  while gstart < oalive.count {
+    val cls = oalive[gstart].className
+    val fns: List[MFunc] = newList()
+    var gstop = gstart
+    while gstop < oalive.count and oalive[gstop].className == cls {
+      val c = oalive[gstop]
+      val b = olowered[gstop]
+      val names: List[String] = newList()
+      for p in c.fn.params {
+        names.add("p" + toString(names.count))
+      }
+      fns.add(
+        MFunc(
+          flags = 0x0016,
+          name = c.name,
+          params = c.sig.params,
+          ret = c.sig.ret,
+          insns = b.insns,
+          maxStack = computeMaxStackMsil(b.insns),
+          locals = b.locals,
+          paramNames = names
+        )
+      )
+      gstop = gstop + 1
+    }
+    val gens: List[String] = newList()
+    var gi = 0
+    while gi < oalive[gstart].ownerArity {
+      gens.add("T" + toString(gi))
+      gi = gi + 1
+    }
+    items.add(
+      MPRecord(
+        rec = MRecord(
+          className = cls,
+          namespace = oalive[gstart].home,
+          baseClass = "System.Object",
+          fields = newList(),
+          methods = fns,
+          useDefaultCtor = true,
+          generics = gens
+        )
+      )
+    )
+    gstart = gstop
+  }
+  items
+}
+
+/// The return type of the method `decl` (not a lifted lambda) declares: what `.method` actually declares, which `resolveFuncRetTypeMsil` and the
+/// call-site registry of `addPackageTokens` must agree with.  Shared by the body lowering and the header-only path (D1515).
+func funcDeclRetMsil(
+  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, fnGenerics: in List[String]
+): MsilType {
+  match decl.ret {
+    case Some(te) -> {
+      // A generic-function `slice[T]` / bare-`T` return is emitted as plain
+      // `object` so a List-backed return value matches the signature; the
+      // caller tracks it via funcRetTypes and reads it through the IList path
+      // (#2557).
+      val resolved = if fnGenerics.count > 0 {
+        typeExprToMsilGenSig(cctx, te, pkgName, fnGenerics)
+      } else {
+        // See `resolveFuncRetTypeMsil` — this is the METHOD'S OWN SIGNATURE
+        // return type (what `.method` actually declares), a separate
+        // computation from `addPackageTokens`'s call-site registry above
+        // that must agree with it or the mismatch is invisible to both the
+        // build and `ilverify` and only surfaces as a runtime
+        // `TypeLoadException` the first time a caller invokes the method
+        // (D-progress-686/#5823).
+        resolveFuncRetTypeMsil(cctx, te, pkgName)
+      }
+      if elementTypeByte(resolved) == 0 {
+        MVoid
+      } else {
+        resolved
+      }
+    }
+    case None -> MVoid
+  }
+}
+
+/// The signature type of parameter `pi` of the method `decl` (not a lifted lambda).  Shared by the body lowering and the header-only path (D1515).
+func funcDeclParamMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  fnGenerics: in List[String],
+  pi: in Int,
+): MsilType {
+  val pty = decl.params[pi].ty
+  if fnGenerics.count > 0 {
+    // Generic function (#2557): a `slice[T]` / bare-`T` parameter is emitted
+    // as plain `object` in the signature so a List-backed argument matches the
+    // slot; the body uses the IList slice path, never genuine array ops.
+    typeExprToMsilGenSig(cctx, pty, pkgName, fnGenerics)
+  } else if hasExternTargetMsil(decl.annotations) and match pty.kind { case TFunction(_, _) -> true; case _ -> false } {
+    // An `@externTarget` function's own `TFunction`-typed parameter is declared
+    // with the real closed System.Func/Action, matching the real BCL call its
+    // body makes and the typed delegate its caller constructs - otherwise the
+    // caller's typed delegate mismatches an object-erased declared parameter
+    // (Epic #1877/#3923 FFI-boundary slice; see
+    // CodegenCtx.funcParamIsExternTargetDelegate's doc comment).
+    match pty.kind {
+      case TFunction(fnParams, fnRetTe) -> {
+        val innerParamTys: List[MsilType] = newList()
+        var ipi3 = 0
+        while ipi3 < fnParams.count {
+          innerParamTys.add(typeExprToMsilCtx(cctx, fnParams[ipi3], pkgName))
+          ipi3 = ipi3 + 1
+        }
+        val innerRetTy = match resolveValueTaskGenericMsilType(cctx, fnRetTe, pkgName) {
+          case Some(rt) -> rt
+          case None -> typeExprToMsilCtx(cctx, fnRetTe, pkgName)
+        }
+        match namedDelegateParamTypeMsil(cctx, decl, pkgName, pi) {
+          case Some(namedTy) -> namedTy
+          case None -> {
+            val erasedMask = erasedDelegateMaskMsil(cctx, decl, pkgName, pi)
+            buildTypedFuncOrActionMsilType(
+              cctx,
+              eraseMaskedParamsMsil(erasedMask, innerParamTys),
+              eraseMaskedRetMsil(erasedMask, innerParamTys.count, innerRetTy)
+            )
+          }
+        }
+      }
+      case _ -> typeExprToMsilCtx(cctx, pty, pkgName)
+    }
+  } else {
+    // Non-generic free function: the parameter signature uses the ctx-aware
+    // concrete encoding (`Option[String]` -> `Option`1<String>`, a record ->
+    // its real TypeRef), matching this function's own body slot type
+    // (`typeExprToMsilCtx` at the param-slot registration) and the cross-package
+    // call REFERENCE (`registerRestoredFunc` / `registerStdlibFunc`, both
+    // `...WithCtx`).  Generic functions stay on the `typeExprToMsilGenSig` branch above.
+    typeExprToMsilCtx(cctx, pty, pkgName)
+  }
+}
+
+/// The header of the plain function `decl` and nothing else: its flags, name, parameter and return types, with no body lowered (D1515).
+/// The signature is what `lowerFuncMsilScoped` builds for a function that is not a lifted lambda (the two read the same helpers), so a
+/// body lowered from the typed IR (`tirTryMsil`) is attached to the header the AST lowering would have made.
+func lowerFuncHeaderMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): MFunc {
+  enterTypeScopeOriginMsil(cctx, decl, pkgName)
+  val fnGenerics = genericNamesOf(decl.generics)
+  val retTy = funcDeclRetMsil(cctx, decl, pkgName, fnGenerics)
+  val paramTypes: List[MsilType] = newList()
+  var pi = 0
+  while pi < decl.params.count {
+    paramTypes.add(funcDeclParamMsil(cctx, decl, pkgName, fnGenerics, pi))
+    pi = pi + 1
+  }
+  exitTypeScopeOriginMsil(cctx)
+  val insns: List[MInsn] = newList()
+  MFunc(
+    flags = 0x0016,
+    name = decl.name,
+    params = byrefWrapSigTypes(decl.params, paramTypes),
+    paramNames = paramNamesMsil(decl.params),
+    ret = retTy,
+    insns = insns,
+    maxStack = computeMaxStackMsil(insns),
+    locals = newList()
+  )
+}
+
+/// The predicate `liftLambdasMsil` and `computeLambdaBasesMsil` share, over the items of package `pkgName`: the function items whose body
+/// the typed IR holds (`tirOwnsFunctionMsil`).  One definition, so the lift and the lowering agree on which lambdas exist (D1515).
+pub func tirOwnedItemMsil(cctx: in CodegenCtx, pkgName: in String): (Item) -> Bool {
+  { it: Item -> match it.kind { case IFunc(fd) -> tirOwnsFunctionMsil(cctx, fd, pkgName); case _ -> false } }
+}
+
+/// The member predicate `liftLambdasMsil` and `computeLambdaBasesMsil` share with the lowering, over the members of package `pkgName`'s items: whether
+/// the typed IR holds the body of the member `name` of the `impl` block, interface or record `item`, which has `arity` parameters besides its receiver.
+/// A member the typed IR owns is built as a header and no AST body is lowered for it (D1516), so no lambda is lifted out of one.  It reads the typed IR
+/// by `TirLower.tirFindMemberIn`, a pure lookup: calling `tirEnvMsil` here would cache an empty environment before `addPackageTokens` has reserved rows.
+pub func tirOwnedMemberMsil(cctx: in CodegenCtx, pkgName: in String): (Item, String, Int) -> Bool {
+  { it: Item, name: String, arity: Int -> tirOwnsMemberMsil(cctx, pkgName, it, name, arity) }
+}
+
+func tirOwnsMemberMsil(cctx: in CodegenCtx, pkgName: in String, item: in Item, name: in String, arity: in Int): Bool {
+  var owner = ""
+  var isImpl = false
+  match item.kind {
+    case IImpl(decl) -> {
+      owner = simpleNameOfQualifiedMsil(implTargetNameMsil(decl, pkgName))
+      isImpl = true
+    }
+    case IInterface(decl) -> {
+      owner = decl.name
+    }
+    case IRecord(decl) -> {
+      owner = decl.name
+    }
+    case IExposedRec(decl) -> {
+      owner = decl.name
+    }
+    case IProtected(decl) -> {
+      return tirOwnsProtectedMemberMsil(cctx, pkgName, decl.name, name, arity)
+    }
+    case _ -> {
+      return false
+    }
+  }
+  tirOwnsMethodMsil(cctx, pkgName, owner, isImpl, name, arity)
+}
+
+/// Whether the typed IR holds the member `name` (an `entry` or a `func`, merged `impl` members included) of the protected type `owner` with `arity`
+/// parameters besides the receiver (D1516).
+func tirOwnsProtectedMemberMsil(
+  cctx: in CodegenCtx,
+  pkgName: in String,
+  owner: in String,
+  name: in String,
+  arity: in Int,
+): Bool {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> false
+    case Some(unit) -> match TirLower.tirFindProtectedMemberIn(unit, pkgName, owner, name, arity) {
+      case Ok(_) -> true
+      case Err(_) -> false
+    }
+  }
+}
+
+/// Whether the typed IR holds the member `name` of the type `owner` (its simple name) with `arity` parameters besides the receiver: an `impl` member
+/// when `isImpl`, else a method the type or interface declares in its body (D1516).
+func tirOwnsMethodMsil(
+  cctx: in CodegenCtx,
+  pkgName: in String,
+  owner: in String,
+  isImpl: in Bool,
+  name: in String,
+  arity: in Int,
+): Bool {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> false
+    case Some(unit) -> match TirLower.tirFindMemberIn(unit, pkgName, owner, name, arity, isImpl) {
+      case Ok(_) -> true
+      case Err(_) -> false
+    }
+  }
+}
+
+/// Whether the typed IR holds the body of the function `decl`, so that no AST body is lowered for it (D1515, D1517): a function with a body that is
+/// not a lifted lambda, not an `@externTarget` stub, not a P/Invoke or callback trampoline and not an overload the typed IR cannot tell apart.  An
+/// `async` function or generator is owned too: its state machine is synthesised from the typed body and the declaration's header (D1517).
+func tirOwnsFunctionMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): Bool {
+  if String.startsWith(decl.name, "__lambda_") or hasExternTargetMsil(decl.annotations) {
+    return false
+  }
+  if isPinvokeFuncMsil(decl) or cbTrampolineSlotMsil(decl) >= 0 or closureHostGenericsMsil(decl.annotations).count > 0 {
+    return false
+  }
+  match decl.body {
+    case None -> return false
+    case Some(_) -> ()
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> false
+    case Some(unit) -> match TirLower.tirFindFunctionIn(unit, pkgName, decl.name, decl.params.count) {
+      case Ok(_) -> true
+      case Err(_) -> false
+    }
+  }
+}
+
 pub func lowerFuncMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): MFunc {
   enterTypeScopeOriginMsil(cctx, decl, pkgName)
   val lowered = lowerFuncMsilScoped(cctx, decl, pkgName)
@@ -36778,32 +42015,7 @@ func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
       case None -> if lambdaReturnsVoidMsil(cctx, pkgName + "." + decl.name) { MVoid } else { MObject }
     }
   } else {
-    match decl.ret {
-      case Some(te) -> {
-        // A generic-function `slice[T]` / bare-`T` return is emitted as plain
-        // `object` so a List-backed return value matches the signature; the
-        // caller tracks it via funcRetTypes and reads it through the IList path
-        // (#2557).
-        val resolved = if fnGenerics.count > 0 {
-          typeExprToMsilGenSig(cctx, te, pkgName, fnGenerics)
-        } else {
-          // See `resolveFuncRetTypeMsil` — this is the METHOD'S OWN SIGNATURE
-          // return type (what `.method` actually declares), a separate
-          // computation from `addPackageTokens`'s call-site registry above
-          // that must agree with it or the mismatch is invisible to both the
-          // build and `ilverify` and only surfaces as a runtime
-          // `TypeLoadException` the first time a caller invokes the method
-          // (D-progress-686/#5823).
-          resolveFuncRetTypeMsil(cctx, te, pkgName)
-        }
-        if elementTypeByte(resolved) == 0 {
-          MVoid
-        } else {
-          resolved
-        }
-      }
-      case None -> MVoid
-    }
+    funcDeclRetMsil(cctx, decl, pkgName, fnGenerics)
   }
   // Capturing closure (#1479): a capturing `__lambda_*` takes a synthetic leading
   // `object[] __caps` parameter (the closed-over delegate target).  It occupies
@@ -37186,12 +42398,13 @@ func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
             // any declared return type) and leaves nothing on the stack; push
             // retTy's zero/default value before `ret` so the JIT doesn't fault
             // with InvalidProgramException on an empty-stack `ret` (#5652).
-            // Mirrors the FBBlock arm above via the same helper, but skips its
-            // MObject-boxing arm (unreachable here: this arm previously never
-            // coerced anything, so widening it beyond the MVoid case is out of
-            // scope for this fix).
-            if exprTailTy == MVoid and retTy != MVoid {
-              pushDefaultValueMsil(cctx, fctx, insns, retTy)
+            // The tail value is also coerced to the declared return exactly as
+            // the FBBlock arm does: an `object` result (a call through an
+            // interface to a method with type parameters of its own, whose
+            // erased `U` is instantiated at `Int`) is unboxed, not returned as
+            // the boxed reference (#9533).
+            if retTy != MVoid {
+              coerceTrailingToRetMsil(cctx, fctx, insns, exprTailTy, retTy)
             }
             // The inverse direction (#6511's `mqKernelClose` ReturnVoid): a
             // `Unit`-returning EXPRESSION body whose trailing expression still
@@ -37251,58 +42464,8 @@ func lowerFuncMsilScoped(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
       // reflected in the compiled method signature. Strongly-typed lambda method
       // signatures are deferred to Phase 2 with closure class synthesis (#1877).
       paramTypes.add(MObject)
-    } else if fnGenerics.count > 0 {
-      // Generic function (#2557): a `slice[T]` / bare-`T` parameter is emitted
-      // as plain `object` in the signature so a List-backed argument matches the
-      // slot; the body uses the IList slice path, never genuine array ops.
-      paramTypes.add(typeExprToMsilGenSig(cctx, decl.params[pi2].ty, pkgName, fnGenerics))
-    } else if hasExternTargetMsil(decl.annotations) and match decl.params[pi2].ty.kind { case TFunction(_, _) -> true; case _ -> false } {
-      // An `@externTarget` function's own `TFunction`-typed parameter is declared
-      // with the real closed System.Func/Action, matching the real BCL call its
-      // body makes and the typed delegate its caller constructs — otherwise the
-      // caller's typed delegate mismatches an object-erased declared parameter
-      // (Epic #1877/#3923 FFI-boundary slice; see
-      // CodegenCtx.funcParamIsExternTargetDelegate's doc comment).
-      match decl.params[pi2].ty.kind {
-        case TFunction(fnParams, fnRetTe) -> {
-          val innerParamTys: List[MsilType] = newList()
-          var ipi3 = 0
-          while ipi3 < fnParams.count {
-            innerParamTys.add(typeExprToMsilCtx(cctx, fnParams[ipi3], pkgName))
-            ipi3 = ipi3 + 1
-          }
-          val innerRetTy = match resolveValueTaskGenericMsilType(cctx, fnRetTe, pkgName) {
-            case Some(rt) -> rt
-            case None -> typeExprToMsilCtx(cctx, fnRetTe, pkgName)
-          }
-          match namedDelegateParamTypeMsil(cctx, decl, pkgName, pi2) {
-            case Some(namedTy) -> paramTypes.add(namedTy)
-            case None -> {
-              val erasedMask = erasedDelegateMaskMsil(cctx, decl, pkgName, pi2)
-              paramTypes.add(
-                buildTypedFuncOrActionMsilType(
-                  cctx,
-                  eraseMaskedParamsMsil(erasedMask, innerParamTys),
-                  eraseMaskedRetMsil(erasedMask, innerParamTys.count, innerRetTy)
-                )
-              )
-            }
-          }
-        }
-        case _ -> paramTypes.add(typeExprToMsilCtx(cctx, decl.params[pi2].ty, pkgName))
-      }
     } else {
-      // Non-generic free function: the parameter signature uses the ctx-aware
-      // concrete encoding (`Option[String]` → `Option`1<String>`, a record →
-      // its real TypeRef), matching the F# emitter, this function's own body
-      // slot type (`typeExprToMsilCtx` at the param-slot registration above),
-      // and the cross-package call REFERENCE (`registerRestoredFunc` /
-      // `registerStdlibFunc`, both `…WithCtx`).  The since-removed context-free
-      // `typeExprToMsil` erased a reference-typed param to `object`, so a
-      // self-hosted-built function with such a param did not bind from another
-      // assembly (MissingMethodException).  Generic functions stay on the
-      // `typeExprToMsilGenSig` branch above (the consumer skips them entirely).
-      paramTypes.add(typeExprToMsilCtx(cctx, decl.params[pi2].ty, pkgName))
+      paramTypes.add(funcDeclParamMsil(cctx, decl, pkgName, fnGenerics, pi2))
     }
     pi2 = pi2 + 1
   }
@@ -37634,10 +42797,7 @@ pub func lowerImplMethodMsil(
   // (`lowerMInterface` also encodes with `buildInstanceMethodSigWithCtx`) and
   // the restored-consumer MemberRef (`registerRestoredIfaceMethod` /
   // `registerRestoredRecordMethod`, both ctx-aware).
-  val retTy = match decl.ret {
-    case Some(te) -> memberSigTypeMsil(cctx, te, pkgName, generics, genericNamesOf(decl.generics))
-    case None -> MVoid
-  }
+  val retTy = implMethodRetMsil(cctx, decl, pkgName, generics)
   // `declaredRetTy` (used purely for union-case construction inference,
   // not the signature) resolves CTX-AWARE so a generic return like
   // `Result[String, E]` carries its full `MGenericInst` with concrete type
@@ -37712,24 +42872,10 @@ pub func lowerImplMethodMsil(
   // Function epilogue for any `return` that escaped a protected region (#1477).
   emitEpilogueMsil(fctx, insns)
 
-  val paramTypes: List[MsilType] = newList()
-  var pi2 = 0
-  while pi2 < implRealParams.count {
-    paramTypes.add(memberSigTypeMsil(cctx, implRealParams[pi2].ty, pkgName, generics, genericNamesOf(decl.generics)))
-    pi2 = pi2 + 1
-  }
-
-  // Public | Virtual | Final | NewSlot | HideBySig — the canonical CIL
-  // shape for a method that satisfies an interface slot.  Final+NewSlot is
-  // required for the explicit `MethodImpl` row path that TypeSpec-dispatched
-  // generic external interfaces emit (D105 §A); for non-generic interfaces
-  // the CLR's name-matching still wires implicitly, but Final+NewSlot is
-  // legal on those methods too and matches the C# emission for interface
-  // implementers.
-  val instanceFlags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG + MDA_FINAL + MDA_NEW_SLOT
+  val paramTypes = implMethodParamTypesMsil(cctx, decl, implRealParams, pkgName, generics)
 
   MFunc(
-    flags = instanceFlags,
+    flags = implInstanceFlagsMsil(),
     name = decl.name,
     params = byrefWrapSigTypes(implRealParams, paramTypes),
     paramNames = paramNamesMsil(implRealParams),
@@ -37737,6 +42883,64 @@ pub func lowerImplMethodMsil(
     insns = insns,
     maxStack = computeMaxStackMsil(insns),
     locals = fctx.locals
+  )
+}
+
+/// The return type in the signature of the `impl` member (or interface default) `decl` of a type with type parameters `generics`: resolved
+/// ctx-aware, matching the interface slot and the restored-consumer MemberRef (`lowerImplMethodMsil`, `lowerImplMethodHeaderMsil`).
+func implMethodRetMsil(
+  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, generics: in List[String]
+): MsilType {
+  match decl.ret {
+    case Some(te) -> memberSigTypeMsil(cctx, te, pkgName, generics, genericNamesOf(decl.generics))
+    case None -> MVoid
+  }
+}
+
+/// The parameter types in the signature of an `impl` member, over its parameters without the receiver (`implRealParams`).
+func implMethodParamTypesMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  implRealParams: in List[Param],
+  pkgName: in String,
+  generics: in List[String],
+): List[MsilType] {
+  val paramTypes: List[MsilType] = newList()
+  var pi2 = 0
+  while pi2 < implRealParams.count {
+    paramTypes.add(memberSigTypeMsil(cctx, implRealParams[pi2].ty, pkgName, generics, genericNamesOf(decl.generics)))
+    pi2 = pi2 + 1
+  }
+  paramTypes
+}
+
+/// Public | Virtual | Final | NewSlot | HideBySig — the canonical CIL shape for a method that satisfies an interface slot.  Final+NewSlot is
+/// required for the explicit `MethodImpl` row path that TypeSpec-dispatched generic external interfaces emit (D105 §A); for non-generic
+/// interfaces the CLR's name-matching still wires implicitly, but Final+NewSlot is legal on those methods too and matches the C# emission
+/// for interface implementers.
+func implInstanceFlagsMsil(): Int {
+  MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG + MDA_FINAL + MDA_NEW_SLOT
+}
+
+/// The header of the `impl` member (or interface default) `decl` and nothing else: flags, name, parameter and return types, with no body
+/// lowered (D1516).  It is the signature `lowerImplMethodMsil` builds, so a body lowered from the typed IR (`tirTryImplMethodMsil`,
+/// `tirTryInterfaceDefaultMsil`) is attached to the header the AST lowering would have made.
+func lowerImplMethodHeaderMsil(
+  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, generics: in List[String]
+): MFunc {
+  val retTy = implMethodRetMsil(cctx, decl, pkgName, generics)
+  val implRealParams = stripExplicitSelfParamMsil(decl.params)
+  val paramTypes = implMethodParamTypesMsil(cctx, decl, implRealParams, pkgName, generics)
+  val insns: List[MInsn] = newList()
+  MFunc(
+    flags = implInstanceFlagsMsil(),
+    name = decl.name,
+    params = byrefWrapSigTypes(implRealParams, paramTypes),
+    paramNames = paramNamesMsil(implRealParams),
+    ret = retTy,
+    insns = insns,
+    maxStack = computeMaxStackMsil(insns),
+    locals = newList()
   )
 }
 
@@ -37788,8 +42992,8 @@ func lowerMethodBodyTailMsil(
       val exprTailTy = lowerExprMsil(cctx, fctx, insns, e)
       popEnumHintMsil(fctx)
       popCollExpect(fctx)
-      if exprTailTy == MVoid and retTy != MVoid {
-        pushDefaultValueMsil(cctx, fctx, insns, retTy)
+      if retTy != MVoid {
+        coerceTrailingToRetMsil(cctx, fctx, insns, exprTailTy, retTy)
       }
       // Mirror of lowerFuncMsil's FBExpr arm (#6511 ReturnVoid): a `Unit`-
       // returning expression body whose trailing expression pushed a value
@@ -37826,6 +43030,7 @@ pub func lowerRecordMethodMsil(
   pkgName: in String,
   targetTypeName: in String,
   generics: in List[String],
+  elided: in Bool,
 ): MFunc {
   // Unlike `lowerImplMethodMsil`, an in-body method satisfies no interface
   // slot, so there is no erased-vs-ctx-aware distinction to make: one
@@ -37864,18 +43069,36 @@ pub func lowerRecordMethodMsil(
   // `runClosureCapturePrePassMsil`.  A record in-body method never ran this,
   // so a closure inside one that mutated a captured `var` hit the
   // `hoistedVarNames`-miss invariant panic (the original #7690 repro).
-  runClosureCapturePrePassMsil(cctx, fctx, realParams, decl.body)
+  if not elided {
+    runClosureCapturePrePassMsil(cctx, fctx, realParams, decl.body)
+  }
 
   fctx.epilogueLabel = freshLabelMsil(fctx)
 
-  match decl.body {
-    // `lowerMethodBodyTailMsil` also pushes `retTy`'s zero/default value when
-    // the tail is a `: Never`-typed tail call erased to `MVoid` (#5652/#5854).
-    case Some(body) -> lowerMethodBodyTailMsil(cctx, fctx, insns, body, retTy, retTy)
-    case None -> insns.add(MRet)
+  if elided {
+    // A member `Tir.Mono` left without an erased body (D1520): every call of it is an instance at closed arguments, so nothing calls this
+    // row, which stays only because the method table is budgeted one row per member (#4947).  Its source body is not lowered, so it
+    // reports nothing and is not counted.
+    insns.add(
+      MLdStr(
+        token = ctxInternUs(
+          cctx.lctx,
+          targetTypeName + "." + decl.name +
+            " has no erased body: Tir.Mono instantiates it per owner argument (D1520), so a call that reaches this method is a compiler bug"
+        )
+      )
+    )
+    insns.add(MNewobj(ctorToken = cctx.tokExceptionCtor))
+    insns.add(MThrow)
+  } else {
+    match decl.body {
+      // `lowerMethodBodyTailMsil` also pushes `retTy`'s zero/default value when
+      // the tail is a `: Never`-typed tail call erased to `MVoid` (#5652/#5854).
+      case Some(body) -> lowerMethodBodyTailMsil(cctx, fctx, insns, body, retTy, retTy)
+      case None -> insns.add(MRet)
+    }
+    emitEpilogueMsil(fctx, insns)
   }
-
-  emitEpilogueMsil(fctx, insns)
 
   val paramTypes: List[MsilType] = newList()
   var pi2 = 0
@@ -37896,6 +43119,45 @@ pub func lowerRecordMethodMsil(
     insns = insns,
     maxStack = computeMaxStackMsil(insns),
     locals = fctx.locals
+  )
+}
+
+/// The header of the method `fn` a record declares in its body and nothing else: flags, name, parameter and return types, with no body lowered
+/// (D1516).  It is the signature `lowerRecordMethodMsil` builds, so a body lowered from the typed IR (`tirTryRecordMethodMsil`) is attached to the
+/// header the AST lowering would have made.
+func lowerRecordMethodHeaderMsil(
+  cctx: in CodegenCtx,
+  decl: in FunctionDecl,
+  pkgName: in String,
+  generics: in List[String],
+  elided: in Bool,
+): MFunc {
+  val methodGenerics = genericNamesOf(decl.generics)
+  val retTy = match decl.ret {
+    case Some(te) -> memberSigTypeMsil(cctx, te, pkgName, generics, methodGenerics)
+    case None -> MVoid
+  }
+  val realParams: List[Param] = realMethodParamsOf(decl.params)
+  val paramTypes: List[MsilType] = newList()
+  var pi2 = 0
+  while pi2 < realParams.count {
+    paramTypes.add(memberSigTypeMsil(cctx, realParams[pi2].ty, pkgName, generics, methodGenerics))
+    pi2 = pi2 + 1
+  }
+  val insns: List[MInsn] = newList()
+  if elided {
+    insns.add(MLdNull)
+    insns.add(MThrow)
+  }
+  MFunc(
+    flags = MDA_PUBLIC + MDA_HIDE_BY_SIG,
+    name = decl.name,
+    params = byrefWrapSigTypes(realParams, paramTypes),
+    paramNames = paramNamesMsil(realParams),
+    ret = retTy,
+    insns = insns,
+    maxStack = computeMaxStackMsil(insns),
+    locals = newList()
   )
 }
 
@@ -38790,15 +44052,6 @@ func narrowBoxedParamMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[
   }
 }
 
-// Whether `slice[e]` has the `e[]` representation `sliceArraySpecTokenOpt`
-// builds a type token for.
-func sliceElemHasArrayTokenMsil(e: in MsilType): Bool {
-  match e {
-    case MInt | MLong | MDouble | MFloat | MBool | MChar | MByte | MString -> true
-    case _ -> false
-  }
-}
-
 // Whether the capture of `name`, a parameter of the lambda being lowered,
 // is stored in an `object` closure field: the parameter arrives boxed and its
 // type has no verifiable narrowing.  The field then holds the boxed value and
@@ -39044,7 +44297,18 @@ pub func lowerRecordMsil(cctx: in CodegenCtx, decl: in RecordDecl, pkgName: in S
       case RMFunc(fn) -> {
         // D037 in-body method — emit exactly one MethodDef per member here,
         // in member order, matching `addPackageTokens`' row budget (#4947).
-        methods.add(lowerRecordMethodMsil(cctx, fn, pkgName, className, generics))
+        // A method whose body the typed IR holds is lowered from there alone: its header is built here and no AST body is lowered (D1516).
+        // A member `Tir.Mono` left without an erased body (D1520) is that header with a throwing stub, so no member emits an empty body.
+        val elided = tirMemberElidedMsil(cctx, fn, pkgName, className)
+        val owned = tirOwnsMethodMsil(cctx, pkgName, decl.name, false, fn.name, realMethodParamsOf(fn.params).count)
+        val astMethod = if owned {
+          lowerRecordMethodHeaderMsil(cctx, fn, pkgName, generics, elided)
+        } else {
+          lowerRecordMethodMsil(cctx, fn, pkgName, className, generics, elided)
+        }
+        methods.add(
+          if elided { astMethod } else { tirTryRecordMethodMsil(cctx, fn, pkgName, className, generics, astMethod) }
+        )
       }
       case _ -> {
       }
@@ -39941,7 +45205,7 @@ pub func lowerUnionMsil(cctx: in CodegenCtx, decl: in UnionDecl, pkgName: in Str
 // §11. Band-2 helpers — aspect weaver, protected types, wire blocks.
 // ─────────────────────────────────────────────────────────────────────────────
 // Check whether an annotation list contains an annotation with the given head name.
-func hasAnnotationMsil(anns: in List[Annotation], headName: in String): Bool {
+pub func hasAnnotationMsil(anns: in List[Annotation], headName: in String): Bool {
   var i = 0
   while i < anns.count {
     val segs = anns[i].name.segments
@@ -40662,6 +45926,246 @@ func lockedProtectedMembers(members: in List[ProtectedMember]): List[ProtectedMe
   lowered
 }
 
+/// The entry `ed` of a protected type as the AST lowering builds it: the Monitor-guarded method with its body lowered from the AST.  Only an entry the typed IR
+/// does not hold (`tirOwnsProtectedMemberMsil`) is built so; the typed IR's own is attached to `protectedEntryHeaderMsil` (D1516).
+func lowerProtectedEntryAstMsil(
+  cctx: in CodegenCtx,
+  ed: in EntryDecl,
+  edParams: in List[Param],
+  pkgName: in String,
+  typeFqn: in String,
+  generics: in List[String],
+  fieldNames: in Map[String, Bool],
+  noSiblingCalls: in Map[String, Bool],
+  tokEnter: in Int,
+  tokExit: in Int,
+  pTypes: in List[MsilType],
+  retTy: in MsilType,
+): MFunc {
+  // paramCount = 1 (this) + declared params, matching lowerImplMethodMsil.
+  val entryFctx = makeFuncCtxMsil(pkgName, typeFqn, ed.name, 1 + edParams.count, retTy)
+  entryFctx.bareSelfFields = bareSelfFieldsMsil(ed.annotations)
+  entryFctx.protectedMember = true
+  // Reserve slot 0 for the implicit `this` receiver (no name binding).
+  entryFctx.slotTicker.add(0)
+  bindGenericSelfMsil(entryFctx, typeFqn, generics)
+  // #7550: route through the shared `registerParamsMsil` helper — the
+  // same one `lowerImplMethodMsil`/`lowerRecordMethodMsil` use — so a
+  // non-receiver `other: in Self` parameter gets its CODEGEN-INTERNAL
+  // body type narrowed to `MClass(typeFqn)` (the entry's own concrete
+  // protected type, exactly what a checker-accepted `Self` argument
+  // always is) instead of the erased `object` a bare `typeExprToMsilCtx`
+  // call would track.  Without this, `other.field` inside the entry
+  // body fell through to the package-wide, field-NAME-only fallback
+  // (#6421's class of bug).  The emitted SIGNATURE (`pTypes` above)
+  // is unaffected — this only changes which field/method lookup table
+  // a later use of the parameter consults.
+  registerParamsMsil(cctx, entryFctx, edParams, pkgName, typeFqn, generics)
+  // Bare field references in the body as EMember(ESelf, fieldName), so
+  // lowerExprMsil/lowerStmtMsil emit ldarg.0 + ldfld/stfld.
+  val desugaredEntryBody = SelfFields.resolveUnmarkedBody(
+    fieldNames,
+    noSiblingCalls,
+    ed.annotations,
+    ed.params,
+    ed.body
+  )
+  // By-reference closure capture pre-pass (#1479 v2 / #7690) — see
+  // `runClosureCapturePrePassMsil`.  A protected-type `entry` built its
+  // `FuncCtx` directly (not via `lowerFuncMsilScoped`/`lowerImplMethodMsil`)
+  // and never ran this, so a closure inside an entry body that mutated a
+  // captured `var` hit the `hoistedVarNames`-miss invariant panic.  Runs
+  // against the desugared body (post field-reference rewrite) since that
+  // is the exact AST `lowerBlockExprMsil`/`lowerExprMsil` below lower.
+  runClosureCapturePrePassMsil(cctx, entryFctx, edParams, Some(value = desugaredEntryBody))
+  val entryInsns: List[MInsn] = newList()
+
+  // Monitor.Enter(this): acquire the per-instance lock.
+  entryInsns.add(MLdarg(slot = 0))
+  entryInsns.add(MCall(methodToken = tokEnter))
+
+  // Open the try region.
+  val tryStartL = freshLabelMsil(entryFctx)
+  val afterL = freshLabelMsil(entryFctx)
+  entryInsns.add(MLabel(id = tryStartL))
+  entryFctx.tryRegionStack.add(0)
+  // Set epilogueLabel BEFORE lowering the body so that any explicit `return`
+  // statement inside the try region can stash its value (via retvalSlot) and
+  // `leave` to afterL instead of emitting an illegal bare `ret` inside a
+  // protected region (#1499 / SReturn case in lowerStmtMsil).
+  entryFctx.epilogueLabel = afterL
+
+  // Shared helper: emit the try/finally EH structure and afterL epilogue.
+  // Inlined per arm since each arm builds its own finallyStart/End labels.
+  match desugaredEntryBody {
+    case FBBlock(block) -> {
+      if retTy != MVoid {
+        // Non-void block body.  Lower the block; if it fell through normally
+        // the trailing value is on the stack — stash it to retvalSlot and
+        // leave.  A NON-TAIL `return` reachable from inside `if`/`match`
+        // does NOT imply the block's own trailing statement also exited: a
+        // conditional `return` in a non-last statement (`if c { return x
+        // }; y`) still falls through to evaluate `y`, whose value still
+        // needs stashing (#6475).  The correct signal is the type
+        // `lowerBlockExprMsil` actually reports for the trailing
+        // statement — `MVoid` iff the trailing statement itself was an
+        // `SReturn`, or an `if`/`match` all of whose arms diverged via
+        // `return`/`throw`/loop-jump (in which case every such arm's own
+        // `SReturn` already stashed its value and `leave`d to `afterL` —
+        // the SAME label reserved above via `entryFctx.epilogueLabel`),
+        // never a raw counter of how many `return`s appeared anywhere in
+        // the body (the old, wrong, `epilogueUsed.count == 0` check).
+        val trailTy = lowerBlockExprMsil(cctx, entryFctx, entryInsns, block)
+        val tailAlreadyExited = match trailTy { case MVoid -> true; case _ -> false }
+        if not tailAlreadyExited {
+          if entryFctx.retvalSlot < 0 {
+            entryFctx.retvalSlot = allocSlotMsil(entryFctx, "__retval", retTy)
+          }
+          emitStoreSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
+          entryInsns.add(MLeave(label = afterL))
+        } else {
+          // The body ended in `return`, so nothing follows it.  A
+          // `defer` region the elaborator wrapped around the body (the
+          // notify of a `when:` barrier) exits through a `leave` to the
+          // label after it, which would then sit on the first byte of
+          // the lock's `finally` handler: not a legal `leave` target.
+          // The stack is empty here, so an unreachable `leave` gives
+          // that label an instruction inside the try (#8261).
+          entryInsns.add(MLeave(label = afterL))
+        }
+        val finallyStartL = freshLabelMsil(entryFctx)
+        val finallyEndL = freshLabelMsil(entryFctx)
+        entryInsns.add(MLabel(id = finallyStartL))
+        entryInsns.add(MLdarg(slot = 0))
+        entryInsns.add(MCall(methodToken = tokExit))
+        entryInsns.add(MEndfinally)
+        entryInsns.add(MLabel(id = finallyEndL))
+        entryInsns.add(
+          MEHClause(
+            flags = 2,
+            tryStart = tryStartL,
+            tryEnd = finallyStartL,
+            handlerStart = finallyStartL,
+            handlerEnd = finallyEndL,
+            catchToken = 0
+          )
+        )
+        entryInsns.add(MLabel(id = afterL))
+        if entryFctx.retvalSlot >= 0 {
+          emitLoadSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
+        }
+        entryInsns.add(MRet)
+      } else {
+        // Void block body.  A `leave` takes no operand, so — unlike the
+        // non-void arm above — it is always safe to emit unconditionally:
+        // when the tail genuinely falls through, this is the real exit;
+        // when every path already diverged via an inner `return`'s own
+        // `leave` to this SAME `afterL` (#6475), this is a harmless,
+        // unreachable, zero-predecessor duplicate the CLR verifier is
+        // fine with (no stack value implicated either way).
+        lowerBlockMsil(cctx, entryFctx, entryInsns, block)
+        entryInsns.add(MLeave(label = afterL))
+        val finallyStartL = freshLabelMsil(entryFctx)
+        val finallyEndL = freshLabelMsil(entryFctx)
+        entryInsns.add(MLabel(id = finallyStartL))
+        entryInsns.add(MLdarg(slot = 0))
+        entryInsns.add(MCall(methodToken = tokExit))
+        entryInsns.add(MEndfinally)
+        entryInsns.add(MLabel(id = finallyEndL))
+        entryInsns.add(
+          MEHClause(
+            flags = 2,
+            tryStart = tryStartL,
+            tryEnd = finallyStartL,
+            handlerStart = finallyStartL,
+            handlerEnd = finallyEndL,
+            catchToken = 0
+          )
+        )
+        entryInsns.add(MLabel(id = afterL))
+        entryInsns.add(MRet)
+      }
+    }
+    case FBExpr(e) -> {
+      // Expression body: expressions cannot contain SReturn, so no epilogue
+      // escape is possible.  Lower the expression, stash the result, leave.
+      // A `Unit` member discards whatever its expression pushed (a void
+      // call pushes nothing); a value member whose expression is void
+      // gets its default (#7400, mirroring `lowerMethodBodyTailMsil`).
+      val exprTailTy = lowerExprMsil(cctx, entryFctx, entryInsns, e)
+      if retTy == MVoid {
+        if exprTailTy != MVoid {
+          entryInsns.add(MPop)
+        }
+      } else {
+        if exprTailTy == MVoid {
+          pushDefaultValueMsil(cctx, entryFctx, entryInsns, retTy)
+        }
+        if entryFctx.retvalSlot < 0 {
+          entryFctx.retvalSlot = allocSlotMsil(entryFctx, "__retval", retTy)
+        }
+        emitStoreSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
+      }
+      entryInsns.add(MLeave(label = afterL))
+      val finallyStartL = freshLabelMsil(entryFctx)
+      val finallyEndL = freshLabelMsil(entryFctx)
+      entryInsns.add(MLabel(id = finallyStartL))
+      entryInsns.add(MLdarg(slot = 0))
+      entryInsns.add(MCall(methodToken = tokExit))
+      entryInsns.add(MEndfinally)
+      entryInsns.add(MLabel(id = finallyEndL))
+      entryInsns.add(
+        MEHClause(
+          flags = 2,
+          tryStart = tryStartL,
+          tryEnd = finallyStartL,
+          handlerStart = finallyStartL,
+          handlerEnd = finallyEndL,
+          catchToken = 0
+        )
+      )
+      entryInsns.add(MLabel(id = afterL))
+      if entryFctx.retvalSlot >= 0 {
+        emitLoadSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
+      }
+      entryInsns.add(MRet)
+    }
+  }
+  entryFctx.tryRegionStack.removeAt(entryFctx.tryRegionStack.count - 1)
+
+  val astEntry = MFunc(
+    flags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG,
+    name = ed.name,
+    // `out`/`inout` parameters are managed pointers, as in
+    // `lowerImplMethodMsil`: the caller passes the place's address
+    // and an interface slot's signature carries the by-ref (#8184).
+    params = byrefWrapSigTypes(edParams, pTypes),
+    paramNames = paramNamesMsil(edParams),
+    ret = retTy,
+    insns = entryInsns,
+    maxStack = computeMaxStackMsil(entryInsns),
+    locals = entryFctx.locals
+  )
+  astEntry
+}
+
+/// The header of the entry `ed` of a protected type and nothing else (D1516): the signature `lowerProtectedEntryAstMsil` builds.
+func protectedEntryHeaderMsil(
+  ed: in EntryDecl, edParams: in List[Param], pTypes: in List[MsilType], retTy: in MsilType
+): MFunc {
+  val insns: List[MInsn] = newList()
+  MFunc(
+    flags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG,
+    name = ed.name,
+    params = byrefWrapSigTypes(edParams, pTypes),
+    paramNames = paramNamesMsil(edParams),
+    ret = retTy,
+    insns = insns,
+    maxStack = computeMaxStackMsil(insns),
+    locals = newList()
+  )
+}
+
 func lowerProtectedMsil(
   cctx: in CodegenCtx,
   decl: in ProtectedTypeDecl,
@@ -40705,6 +46209,13 @@ func lowerProtectedMsil(
   // same Monitor-guarded path as an entry (#7363).  Before this only
   // entries took the lock.
   val members = lockedProtectedMembers(decl.members)
+  val plock = TirLower.ProtLock(
+    enterTok = tokEnter,
+    exitTok = tokExit,
+    waitTok = protectedMonitorTokenMsil(cctx, "Wait"),
+    pulseAllTok = protectedMonitorTokenMsil(cctx, "PulseAll"),
+    notify = protectedHasBarrierMsil(members)
+  )
   var mi = 0
   while mi < members.count {
     match members[mi] {
@@ -40752,212 +46263,28 @@ func lowerProtectedMsil(
           pi = pi + 1
         }
         val retTy = match ed.ret { case Some(te) -> memberTypeExprToMsil(cctx, te, pkgName, generics); case None -> MVoid }
-        // paramCount = 1 (this) + declared params, matching lowerImplMethodMsil.
-        val entryFctx = makeFuncCtxMsil(pkgName, typeFqn, ed.name, 1 + edParams.count, retTy)
-        entryFctx.bareSelfFields = bareSelfFieldsMsil(ed.annotations)
-        entryFctx.protectedMember = true
-        // Reserve slot 0 for the implicit `this` receiver (no name binding).
-        entryFctx.slotTicker.add(0)
-        bindGenericSelfMsil(entryFctx, typeFqn, generics)
-        // #7550: route through the shared `registerParamsMsil` helper — the
-        // same one `lowerImplMethodMsil`/`lowerRecordMethodMsil` use — so a
-        // non-receiver `other: in Self` parameter gets its CODEGEN-INTERNAL
-        // body type narrowed to `MClass(typeFqn)` (the entry's own concrete
-        // protected type, exactly what a checker-accepted `Self` argument
-        // always is) instead of the erased `object` a bare `typeExprToMsilCtx`
-        // call would track.  Without this, `other.field` inside the entry
-        // body fell through to the package-wide, field-NAME-only fallback
-        // (#6421's class of bug).  The emitted SIGNATURE (`pTypes` above)
-        // is unaffected — this only changes which field/method lookup table
-        // a later use of the parameter consults.
-        registerParamsMsil(cctx, entryFctx, edParams, pkgName, typeFqn, generics)
-        // Bare field references in the body as EMember(ESelf, fieldName), so
-        // lowerExprMsil/lowerStmtMsil emit ldarg.0 + ldfld/stfld.
-        val desugaredEntryBody = SelfFields.resolveUnmarkedBody(
-          fieldNames,
-          noSiblingCalls,
-          ed.annotations,
-          ed.params,
-          ed.body
-        )
-        // By-reference closure capture pre-pass (#1479 v2 / #7690) — see
-        // `runClosureCapturePrePassMsil`.  A protected-type `entry` built its
-        // `FuncCtx` directly (not via `lowerFuncMsilScoped`/`lowerImplMethodMsil`)
-        // and never ran this, so a closure inside an entry body that mutated a
-        // captured `var` hit the `hoistedVarNames`-miss invariant panic.  Runs
-        // against the desugared body (post field-reference rewrite) since that
-        // is the exact AST `lowerBlockExprMsil`/`lowerExprMsil` below lower.
-        runClosureCapturePrePassMsil(cctx, entryFctx, edParams, Some(value = desugaredEntryBody))
-        val entryInsns: List[MInsn] = newList()
-
-        // Monitor.Enter(this): acquire the per-instance lock.
-        entryInsns.add(MLdarg(slot = 0))
-        entryInsns.add(MCall(methodToken = tokEnter))
-
-        // Open the try region.
-        val tryStartL = freshLabelMsil(entryFctx)
-        val afterL = freshLabelMsil(entryFctx)
-        entryInsns.add(MLabel(id = tryStartL))
-        entryFctx.tryRegionStack.add(0)
-        // Set epilogueLabel BEFORE lowering the body so that any explicit `return`
-        // statement inside the try region can stash its value (via retvalSlot) and
-        // `leave` to afterL instead of emitting an illegal bare `ret` inside a
-        // protected region (#1499 / SReturn case in lowerStmtMsil).
-        entryFctx.epilogueLabel = afterL
-
-        // Shared helper: emit the try/finally EH structure and afterL epilogue.
-        // Inlined per arm since each arm builds its own finallyStart/End labels.
-        match desugaredEntryBody {
-          case FBBlock(block) -> {
-            if retTy != MVoid {
-              // Non-void block body.  Lower the block; if it fell through normally
-              // the trailing value is on the stack — stash it to retvalSlot and
-              // leave.  A NON-TAIL `return` reachable from inside `if`/`match`
-              // does NOT imply the block's own trailing statement also exited: a
-              // conditional `return` in a non-last statement (`if c { return x
-              // }; y`) still falls through to evaluate `y`, whose value still
-              // needs stashing (#6475).  The correct signal is the type
-              // `lowerBlockExprMsil` actually reports for the trailing
-              // statement — `MVoid` iff the trailing statement itself was an
-              // `SReturn`, or an `if`/`match` all of whose arms diverged via
-              // `return`/`throw`/loop-jump (in which case every such arm's own
-              // `SReturn` already stashed its value and `leave`d to `afterL` —
-              // the SAME label reserved above via `entryFctx.epilogueLabel`),
-              // never a raw counter of how many `return`s appeared anywhere in
-              // the body (the old, wrong, `epilogueUsed.count == 0` check).
-              val trailTy = lowerBlockExprMsil(cctx, entryFctx, entryInsns, block)
-              val tailAlreadyExited = match trailTy { case MVoid -> true; case _ -> false }
-              if not tailAlreadyExited {
-                if entryFctx.retvalSlot < 0 {
-                  entryFctx.retvalSlot = allocSlotMsil(entryFctx, "__retval", retTy)
-                }
-                emitStoreSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
-                entryInsns.add(MLeave(label = afterL))
-              } else {
-                // The body ended in `return`, so nothing follows it.  A
-                // `defer` region the elaborator wrapped around the body (the
-                // notify of a `when:` barrier) exits through a `leave` to the
-                // label after it, which would then sit on the first byte of
-                // the lock's `finally` handler: not a legal `leave` target.
-                // The stack is empty here, so an unreachable `leave` gives
-                // that label an instruction inside the try (#8261).
-                entryInsns.add(MLeave(label = afterL))
-              }
-              val finallyStartL = freshLabelMsil(entryFctx)
-              val finallyEndL = freshLabelMsil(entryFctx)
-              entryInsns.add(MLabel(id = finallyStartL))
-              entryInsns.add(MLdarg(slot = 0))
-              entryInsns.add(MCall(methodToken = tokExit))
-              entryInsns.add(MEndfinally)
-              entryInsns.add(MLabel(id = finallyEndL))
-              entryInsns.add(
-                MEHClause(
-                  flags = 2,
-                  tryStart = tryStartL,
-                  tryEnd = finallyStartL,
-                  handlerStart = finallyStartL,
-                  handlerEnd = finallyEndL,
-                  catchToken = 0
-                )
-              )
-              entryInsns.add(MLabel(id = afterL))
-              if entryFctx.retvalSlot >= 0 {
-                emitLoadSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
-              }
-              entryInsns.add(MRet)
-            } else {
-              // Void block body.  A `leave` takes no operand, so — unlike the
-              // non-void arm above — it is always safe to emit unconditionally:
-              // when the tail genuinely falls through, this is the real exit;
-              // when every path already diverged via an inner `return`'s own
-              // `leave` to this SAME `afterL` (#6475), this is a harmless,
-              // unreachable, zero-predecessor duplicate the CLR verifier is
-              // fine with (no stack value implicated either way).
-              lowerBlockMsil(cctx, entryFctx, entryInsns, block)
-              entryInsns.add(MLeave(label = afterL))
-              val finallyStartL = freshLabelMsil(entryFctx)
-              val finallyEndL = freshLabelMsil(entryFctx)
-              entryInsns.add(MLabel(id = finallyStartL))
-              entryInsns.add(MLdarg(slot = 0))
-              entryInsns.add(MCall(methodToken = tokExit))
-              entryInsns.add(MEndfinally)
-              entryInsns.add(MLabel(id = finallyEndL))
-              entryInsns.add(
-                MEHClause(
-                  flags = 2,
-                  tryStart = tryStartL,
-                  tryEnd = finallyStartL,
-                  handlerStart = finallyStartL,
-                  handlerEnd = finallyEndL,
-                  catchToken = 0
-                )
-              )
-              entryInsns.add(MLabel(id = afterL))
-              entryInsns.add(MRet)
-            }
-          }
-          case FBExpr(e) -> {
-            // Expression body: expressions cannot contain SReturn, so no epilogue
-            // escape is possible.  Lower the expression, stash the result, leave.
-            // A `Unit` member discards whatever its expression pushed (a void
-            // call pushes nothing); a value member whose expression is void
-            // gets its default (#7400, mirroring `lowerMethodBodyTailMsil`).
-            val exprTailTy = lowerExprMsil(cctx, entryFctx, entryInsns, e)
-            if retTy == MVoid {
-              if exprTailTy != MVoid {
-                entryInsns.add(MPop)
-              }
-            } else {
-              if exprTailTy == MVoid {
-                pushDefaultValueMsil(cctx, entryFctx, entryInsns, retTy)
-              }
-              if entryFctx.retvalSlot < 0 {
-                entryFctx.retvalSlot = allocSlotMsil(entryFctx, "__retval", retTy)
-              }
-              emitStoreSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
-            }
-            entryInsns.add(MLeave(label = afterL))
-            val finallyStartL = freshLabelMsil(entryFctx)
-            val finallyEndL = freshLabelMsil(entryFctx)
-            entryInsns.add(MLabel(id = finallyStartL))
-            entryInsns.add(MLdarg(slot = 0))
-            entryInsns.add(MCall(methodToken = tokExit))
-            entryInsns.add(MEndfinally)
-            entryInsns.add(MLabel(id = finallyEndL))
-            entryInsns.add(
-              MEHClause(
-                flags = 2,
-                tryStart = tryStartL,
-                tryEnd = finallyStartL,
-                handlerStart = finallyStartL,
-                handlerEnd = finallyEndL,
-                catchToken = 0
-              )
-            )
-            entryInsns.add(MLabel(id = afterL))
-            if entryFctx.retvalSlot >= 0 {
-              emitLoadSlot(entryInsns, entryFctx.retvalSlot, entryFctx.paramCount)
-            }
-            entryInsns.add(MRet)
-          }
-        }
-        entryFctx.tryRegionStack.removeAt(entryFctx.tryRegionStack.count - 1)
-
-        recMethods.add(
-          MFunc(
-            flags = MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG,
-            name = ed.name,
-            // `out`/`inout` parameters are managed pointers, as in
-            // `lowerImplMethodMsil`: the caller passes the place's address
-            // and an interface slot's signature carries the by-ref (#8184).
-            params = byrefWrapSigTypes(edParams, pTypes),
-            paramNames = paramNamesMsil(edParams),
-            ret = retTy,
-            insns = entryInsns,
-            maxStack = computeMaxStackMsil(entryInsns),
-            locals = entryFctx.locals
+        // An entry whose body the typed IR holds is lowered from there alone: its header is built here and no AST body is lowered (D1516).
+        val entryOwned = tirOwnsProtectedMemberMsil(cctx, pkgName, decl.name, ed.name, edParams.count)
+        val astEntry = if entryOwned {
+          protectedEntryHeaderMsil(ed, edParams, pTypes, retTy)
+        } else {
+          lowerProtectedEntryAstMsil(
+            cctx,
+            ed,
+            edParams,
+            pkgName,
+            typeFqn,
+            generics,
+            fieldNames,
+            noSiblingCalls,
+            tokEnter,
+            tokExit,
+            pTypes,
+            retTy
           )
-        )
+        }
+        val viaTirEntry = tirTryProtectedMemberMsil(cctx, pkgName, typeFqn, ed.name, astEntry, plock)
+        recMethods.add(viaTirEntry)
       }
       case PMFunc(fn) -> {
         // Desugar bare field references in the func body then lower as an
@@ -41397,7 +46724,10 @@ func lowerWireMsil(
     case WTRSorted(sm) -> sm
     case WTRCycle(path) -> {
       val cycleStr = if path.count > 0 { path[0] } else { "<unknown>" }
-      panic("W0001: wire '" + decl.name + "' has a dependency cycle involving: " + cycleStr)
+      panic(
+        "internal error: wire '" + decl.name + "' has a dependency cycle involving " + cycleStr +
+          "; the type checker reports it as T0235 before codegen"
+      )
     }
   }
 
@@ -41422,6 +46752,29 @@ func lowerWireMsil(
   }
 
   val providedCount = providedNames.count
+  // The typed IR's bootstrap first (D1445): when it lowers, the member loop and the stores below are skipped and its body is the function's.
+  val expectedFieldTys: Map[String, MsilType] = newMap()
+  for en in wireExposedNamesMsil(decl) {
+    match mapGet(cctx.wireFieldMsilTypes, pkgName + "." + decl.name + "/" + en) {
+      case Some(t) -> expectedFieldTys.add(en, t)
+      case None -> ()
+    }
+  }
+  val tirBoot: Option[TirLower.TirWireBoot] = match mapGet(cctx.tirUnits, pkgName) {
+    case Some(unit) -> TirLower.tirWireBootstrap(
+      unit,
+      tirEnvMsil(cctx, unit, pkgName),
+      pkgName,
+      decl.name,
+      TirLower.TirSig(
+        params = providedTypes,
+        ret = MVoid
+      ),
+      expectedFieldTys
+    )
+    case None -> None
+  }
+  val useTir = isSome(tirBoot)
   val createInsns: List[MInsn] = newList()
   val createFctx = makeFuncCtxMsil(pkgName, pkgName, "__wire_bootstrap", providedCount, MVoid)
 
@@ -41437,7 +46790,7 @@ func lowerWireMsil(
   }
 
   var mi = 0
-  while mi < sortedMembers.count {
+  while mi < (if useTir { 0 } else { sortedMembers.count }) {
     match sortedMembers[mi] {
       case WMProvided(_, _, _) -> {
         // Already registered as a param above; no instructions needed.
@@ -41514,7 +46867,7 @@ func lowerWireMsil(
   // Store each exposed binding to its pre-allocated static field (#5021).
   val wireExposes = wireExposedNamesMsil(decl)
   var sei = 0
-  while sei < wireExposes.count {
+  while sei < (if useTir { 0 } else { wireExposes.count }) {
     val en = wireExposes[sei]
     val wKey = pkgName + "." + decl.name + "/" + en
     val fldTok = match mapGet(cctx.wireFieldTokens, wKey) { case Some(t) -> t; case None -> 0 }
@@ -41538,7 +46891,14 @@ func lowerWireMsil(
     }
     sei = sei + 1
   }
-  createInsns.add(MRet)
+  match tirBoot {
+    case Some(tb) -> {
+      for i in tb.body.insns {
+        createInsns.add(i)
+      }
+    }
+    case None -> createInsns.add(MRet)
+  }
 
   val createParams: List[MsilType] = newList()
   var cpi = 0
@@ -41555,7 +46915,7 @@ func lowerWireMsil(
       ret = MVoid,
       insns = createInsns,
       maxStack = computeMaxStackMsil(createInsns),
-      locals = createFctx.locals
+      locals = match tirBoot { case Some(tb) -> tb.body.locals; case None -> createFctx.locals }
     )
   )
 
@@ -43824,17 +49184,29 @@ pub func synthesizeBareFuncRefThunksMsil(file: in SourceFile): SourceFile {
 // D-progress-944): BFS-collect direct lambdas from a record's member
 // method bodies (D037: methods-in-types implicit self). Used by
 // `liftLambdasMsil` below.
+/// The body of a member for the lift of lambdas: none when the typed IR owns the member (`tirOwnedMemberMsil`), whose body is lowered from there and
+/// has no AST lambdas (D1516).
+func liftBodyOfMsil(owned: in Bool, body: in Option[FunctionBody]): Option[FunctionBody] {
+  if owned {
+    None
+  } else {
+    body
+  }
+}
+
 func collectRecordLambdasBfsMsil(
+  item: in Item,
   decl: in RecordDecl,
   ticker: in List[Int],
   synths: in List[Item],
   deferred: in List[Block],
+  ownedMember: in (Item, String, Int) -> Bool,
 ): Unit {
   var mi = 0
   while mi < decl.members.count {
     match decl.members[mi] {
       case RMFunc(fn) -> {
-        match fn.body {
+        match liftBodyOfMsil(ownedMember(item, fn.name, realMethodParamsOf(fn.params).count), fn.body) {
           case Some(body) -> {
             match body {
               case FBBlock(block) -> {
@@ -43868,7 +49240,11 @@ func collectRecordLambdasBfsMsil(
 // re-anchor its ticker per item, #7693) — one walker, so the two can never
 // disagree on how many lambdas an item owns.
 func collectItemLambdasBfsMsil(
-  item: in Item, ticker: in List[Int], synths: in List[Item], deferred: in List[Block]
+  item: in Item,
+  ticker: in List[Int],
+  synths: in List[Item],
+  deferred: in List[Block],
+  ownedMember: in (Item, String, Int) -> Bool,
 ): Unit {
   match item.kind {
     case IFunc(decl) -> {
@@ -43897,12 +49273,12 @@ func collectItemLambdasBfsMsil(
     case IConst(decl) -> {
       collectLambdasBfsExpr(decl.init, ticker, synths, deferred)
     }
-    case IRecord(decl) -> collectRecordLambdasBfsMsil(decl, ticker, synths, deferred)
+    case IRecord(decl) -> collectRecordLambdasBfsMsil(item, decl, ticker, synths, deferred, ownedMember)
     // An `exposed record` wraps the identical `RecordDecl` shape as a plain
     // `IRecord` (D-progress-944) — its body methods need the same BFS
     // lambda collection so a lambda literal inside one isn't silently left
     // with no lifted token (#6533 follow-up audit).
-    case IExposedRec(decl) -> collectRecordLambdasBfsMsil(decl, ticker, synths, deferred)
+    case IExposedRec(decl) -> collectRecordLambdasBfsMsil(item, decl, ticker, synths, deferred, ownedMember)
     case IInterface(decl) -> {
       // Default interface method bodies (`IMFunc`), lowered by
       // `codegenMPackage`'s `IInterface` arm through `lowerImplMethodMsil` in
@@ -43912,7 +49288,7 @@ func collectItemLambdasBfsMsil(
       while mi < decl.members.count {
         match decl.members[mi] {
           case IMFunc(fn) -> {
-            match fn.body {
+            match liftBodyOfMsil(ownedMember(item, fn.name, stripExplicitSelfParamMsil(fn.params).count), fn.body) {
               case Some(body) -> {
                 match body {
                   case FBBlock(block) -> {
@@ -43945,7 +49321,7 @@ func collectItemLambdasBfsMsil(
       while mi < decl.members.count {
         match decl.members[mi] {
           case IMplFunc(fn) -> {
-            match fn.body {
+            match liftBodyOfMsil(ownedMember(item, fn.name, stripExplicitSelfParamMsil(fn.params).count), fn.body) {
               case Some(body) -> {
                 match body {
                   case FBBlock(block) -> {
@@ -44000,7 +49376,7 @@ func collectItemLambdasBfsMsil(
         match decl.members[mi] {
           case PMFunc(fn) -> {
             val desugaredFn = SelfFields.resolveUnmarkedFunc(fieldNames, fn)
-            match desugaredFn.body {
+            match liftBodyOfMsil(ownedMember(item, fn.name, stripExplicitSelfParamMsil(fn.params).count), desugaredFn.body) {
               case Some(body) -> {
                 match body {
                   case FBBlock(block) -> {
@@ -44020,16 +49396,19 @@ func collectItemLambdasBfsMsil(
             }
           }
           case PMEntry(entryDecl) -> {
+            val entryOwnedByTir = ownedMember(item, entryDecl.name, stripExplicitSelfParamMsil(entryDecl.params).count)
             match SelfFields.resolveUnmarkedBody(fieldNames, noSiblingCalls, entryDecl.annotations, entryDecl.params, entryDecl.body) {
               case FBBlock(block) -> {
                 var si = 0
-                while si < block.statements.count {
+                while si < block.statements.count and not entryOwnedByTir {
                   collectLambdasBfsStmt(block.statements[si], ticker, synths, deferred)
                   si = si + 1
                 }
               }
               case FBExpr(e) -> {
-                collectLambdasBfsExpr(e, ticker, synths, deferred)
+                if not entryOwnedByTir {
+                  collectLambdasBfsExpr(e, ticker, synths, deferred)
+                }
               }
             }
           }
@@ -44158,7 +49537,11 @@ func closureHostGenericsMsil(anns: in List[Annotation]): List[String] {
   names
 }
 
-pub func liftLambdasMsil(file: in SourceFile): SourceFile {
+/// `owned` says which items the typed IR owns the body of (`tirOwnedItemMsil`, and `ownedMember` for the members of records, `impl` blocks, interfaces and protected types: `tirOwnedMemberMsil`, D1516): no AST body is lowered for them (D1515), so no lambda is lifted
+/// out of one, and the numbering of the rest, replayed by `computeLambdaBasesMsil`, skips them the same way.
+pub func liftLambdasMsil(
+  file: in SourceFile, owned: in (Item) -> Bool, ownedMember: in (Item, String, Int) -> Bool
+): SourceFile {
   val ticker: List[Int] = newList()
   val synths: List[Item] = newList()
   val deferred: List[Block] = newList()
@@ -44169,7 +49552,9 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
   // Each ELambda body is pushed to `deferred` rather than recursed into.
   var i = 0
   while i < file.items.count {
-    collectItemLambdasBfsMsil(file.items[i], ticker, synths, deferred)
+    if not owned(file.items[i]) {
+      collectItemLambdasBfsMsil(file.items[i], ticker, synths, deferred, ownedMember)
+    }
     // A lambda lifted out of a specialised copy of another package's generic
     // keeps that package's type scope (D-progress-967).
     val itemOrigin = match file.items[i].kind { case IFunc(fd) -> originPkgOf(fd.annotations); case _ -> "" }
@@ -44249,7 +49634,9 @@ pub func liftLambdasMsil(file: in SourceFile): SourceFile {
 // `__lambda_<i>` items themselves are appended in deferred-FIFO order and
 // their bodies ARE the deferred blocks, so walking them here reproduces the
 // lift's nested-lambda numbering too.
-func computeLambdaBasesMsil(file: in SourceFile): List[Int] {
+func computeLambdaBasesMsil(
+  file: in SourceFile, owned: in (Item) -> Bool, ownedMember: in (Item, String, Int) -> Bool
+): List[Int] {
   val bases: List[Int] = newList()
   val ticker: List[Int] = newList()
   val synths: List[Item] = newList()
@@ -44257,7 +49644,9 @@ func computeLambdaBasesMsil(file: in SourceFile): List[Int] {
   var i = 0
   while i < file.items.count {
     bases.add(ticker.count)
-    collectItemLambdasBfsMsil(file.items[i], ticker, synths, deferred)
+    if not owned(file.items[i]) {
+      collectItemLambdasBfsMsil(file.items[i], ticker, synths, deferred, ownedMember)
+    }
     i = i + 1
   }
   bases
@@ -45144,7 +50533,11 @@ func argCoercionInsns(cctx: in CodegenCtx, argTy: in MsilType, paramSig: in Mdr.
     }
   } else {
     val argByte = msilToElemByte(argTy)
-    if argByte == paramByte {
+    // An argument the checker typed as the host's own narrow integer (`System.SByte`, `System.Int16`, `System.UInt64`: a literal at an
+    // `extern type` alias of one) already is the parameter's type, its value an `int32` or `int64` on the stack (D1451).
+    if narrowPrimElemByte(externRefFqn(argTy)) == paramByte {
+      Some(value = acc)
+    } else if argByte == paramByte {
       Some(value = acc)  // exact: no coercion
     } else if paramByte == 0x1C {
       boxIfNeededMsil(cctx, acc, argTy)  // object param: box value types
@@ -45234,9 +50627,9 @@ func unwrapAutoFfiTaskMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List
 // trailing parameter of type `pm` (#5605).  Checked during the validation
 // pass — before any IL or scratch locals are produced — so an unsupported
 // shape falls back cleanly instead of leaving a half-emitted call.  A
-// value-type zero needs a scratch local (`ldloca` + `initobj`), hence the
-// FuncCtx requirement.
-func autoFfiDefaultLoadable(pm: in MsilType, dflt: in Mdr.ExternParamDefault, hasFctx: in Bool): Bool {
+// value-type zero needs a scratch local (`ldloca` + `initobj`): a function context
+// allocates it, a plan made without one reports it in `HostCallPlan.scratchTys`.
+func autoFfiDefaultLoadable(pm: in MsilType, dflt: in Mdr.ExternParamDefault): Bool {
   match dflt {
     case Mdr.EPDNone -> false
     case Mdr.EPDNull -> match pm {
@@ -45266,8 +50659,8 @@ func autoFfiDefaultLoadable(pm: in MsilType, dflt: in Mdr.ExternParamDefault, ha
       case MGenericInst(_, _, _) -> true
       case MGenericInstByName(_, _) -> true
       case MArray(_) -> true
-      case MValueTypeRef(_, _) -> hasFctx
-      case MValueTypeGenericInst(_, _, _) -> hasFctx
+      case MValueTypeRef(_, _) -> true
+      case MValueTypeGenericInst(_, _, _) -> true
       case _ -> false
     }
     case Mdr.EPDConst(cv) -> match cv {
@@ -45310,6 +50703,7 @@ func emitAutoFfiDefaultLoad(
   cctx: in CodegenCtx,
   fctxOpt: in Option[FuncCtx],
   insns: in List[MInsn],
+  scratch: in List[MsilType],
   pm: in MsilType,
   dflt: in Mdr.ExternParamDefault,
 ): Unit {
@@ -45333,9 +50727,14 @@ func emitAutoFfiDefaultLoad(
           insns.add(MInitobj(typeToken = 0x01000000 + refRow))
           emitLoadSlot(insns, slot, fctx.paramCount)
         }
-        case None -> panic(
-          "Msil.Codegen: internal error — a value-type default argument was admitted without a function context"
-        )
+        case None -> {
+          val refRow = internFfiTypeRefNested(cctx, clrFqn)
+          val slot = hostScratchSlotBase() + scratch.count
+          scratch.add(pm)
+          insns.add(MLdloca(slot = slot))
+          insns.add(MInitobj(typeToken = 0x01000000 + refRow))
+          insns.add(MLdloc(slot = slot))
+        }
       }
       case MValueTypeGenericInst(typeRefCode, _, typeArgs) -> match fctxOpt {
         case Some(fctx) -> {
@@ -45346,9 +50745,15 @@ func emitAutoFfiDefaultLoad(
           insns.add(MInitobj(typeToken = 0x1B000000 + tsRow))
           emitLoadSlot(insns, slot, fctx.paramCount)
         }
-        case None -> panic(
-          "Msil.Codegen: internal error — a value-type default argument was admitted without a function context"
-        )
+        case None -> {
+          val tsKey = "ffidef_vtgi_" + msilTypeKeyStr(pm)
+          val tsRow = ctxAddGenericInstTypeSpec(cctx.lctx, tsKey, typeRefCode, typeArgs, true)
+          val slot = hostScratchSlotBase() + scratch.count
+          scratch.add(pm)
+          insns.add(MLdloca(slot = slot))
+          insns.add(MInitobj(typeToken = 0x1B000000 + tsRow))
+          insns.add(MLdloc(slot = slot))
+        }
       }
       case _ -> insns.add(MLdNull)
     }
@@ -45390,7 +50795,6 @@ func autoFfiValidateParams(
   cctx: in CodegenCtx,
   m: in Mdr.ResolvedMethod,
   argTys: in List[MsilType],
-  hasFctx: in Bool,
   paramMsil: in List[MsilType],
   coercions: in List[List[MInsn]],
 ): Bool {
@@ -45411,7 +50815,7 @@ func autoFfiValidateParams(
             case None -> return false
             case Some(cins) -> coercions.add(cins)
           }
-        } else if not autoFfiDefaultLoadable(pm, m.paramDefaults[pi], hasFctx) {
+        } else if not autoFfiDefaultLoadable(pm, m.paramDefaults[pi]) {
           return false
         }
         paramMsil.add(pm)
@@ -45454,6 +50858,27 @@ func emitResolvedGenericAutoFfi(
   argTys: in List[MsilType],
   m: in Mdr.ResolvedMethod,
 ): Option[MsilType] {
+  match planResolvedGenericAutoFfi(cctx, fctxOpt, asmName, clrFqn, clrMethodName, argTys, m) {
+    case None -> None
+    case Some(plan) -> {
+      emitHostCallPlanMsil(insns, argBufs, plan)
+      Some(value = plan.ret)
+    }
+  }
+}
+
+/// The plan of a call of a static generic host method (`Array.IndexOf<T>`), its method type arguments read off the argument types: the
+/// per-argument coercions and a tail of the `call` through the `MethodSpec`.  The AST lowering emits it around buffered arguments
+/// (`emitResolvedGenericAutoFfi`) and the TIR lowering lowers its arguments in place (`hostCallPlanMsil`, D1465).  `None` to fall back.
+func planResolvedGenericAutoFfi(
+  cctx: in CodegenCtx,
+  fctxOpt: in Option[FuncCtx],
+  asmName: in String,
+  clrFqn: in String,
+  clrMethodName: in String,
+  argTys: in List[MsilType],
+  m: in Mdr.ResolvedMethod,
+): Option[HostCallPlan] {
   if argTys.count != m.paramTypes.count {
     return None
   }
@@ -45536,15 +50961,17 @@ func emitResolvedGenericAutoFfi(
     wi = wi + 1
   }
   val specRow = ctxAddMethodSpec(cctx.lctx, mdorMemberRef(mrRow), specKey, buildMethodSpecBlob(specArgs))
-  var bi = 0
-  while bi < argBufs.count {
-    appendInsnsMsil(insns, argBufs[bi])
-    appendInsnsMsil(insns, coercions[bi])
-    bi = bi + 1
-  }
-  insns.add(MCall(methodToken = 0x2B000000 + specRow))
+  val tail: List[MInsn] = newList()
+  tail.add(MCall(methodToken = 0x2B000000 + specRow))
   val closedRet = substMethodTypeVarsMsil(retOpen, specArgs)
-  Some(value = guardAutoFfiCharResultMsil(cctx, fctxOpt, insns, widenNarrowPrimResult(insns, closedRet)))
+  hostCallPlanOf(
+    cctx,
+    fctxOpt,
+    coercions,
+    tail,
+    newList(),
+    guardAutoFfiCharResultMsil(cctx, fctxOpt, tail, widenNarrowPrimResult(tail, closedRet))
+  )
 }
 
 // Emit a metadata-resolved auto-FFI call, or None to fall back.  `argBufs`
@@ -45565,10 +50992,6 @@ func emitResolvedAutoFfi(
   argTys: in List[MsilType],
   m: in Mdr.ResolvedMethod,
 ): Option[MsilType] {
-  // Constructor shorthand: .ctor is an instance method with implicit this, but
-  // called via newobj (no pre-allocated receiver). Regular static/instance methods
-  // still require m.isStatic == true since we can only call static methods on a
-  // type name without an explicit receiver.
   val isConstructor = originalMethodName == "new"
   if not isConstructor and not m.isStatic {
     return None
@@ -45576,16 +50999,53 @@ func emitResolvedAutoFfi(
   if m.genericArity > 0 and not isConstructor {
     return emitResolvedGenericAutoFfi(cctx, fctxOpt, insns, asmName, clrFqn, clrMethodName, argBufs, argTys, m)
   }
+  match planResolvedAutoFfi(cctx, fctxOpt, asmName, clrFqn, clrMethodName, originalMethodName, argTys, m) {
+    case None -> None
+    case Some(plan) -> {
+      emitHostCallPlanMsil(insns, argBufs, plan)
+      Some(value = plan.ret)
+    }
+  }
+}
+
+// Emit a host call from its plan around argument buffers already lowered: each argument, then its coercion, then the plan's tail.
+func emitHostCallPlanMsil(insns: in List[MInsn], argBufs: in List[List[MInsn]], plan: in HostCallPlan): Unit {
+  var bi = 0
+  while bi < argBufs.count {
+    appendInsnsMsil(insns, argBufs[bi])
+    appendInsnsMsil(insns, plan.coercions[bi])  // exact: empty; widening: conv; object: box
+    bi = bi + 1
+  }
+  appendInsnsMsil(insns, plan.tail)
+}
+
+// The plan of a metadata-resolved static auto-FFI call or constructor (`.new`): the per-argument coercions, and the tail that
+// synthesizes the defaults of omitted trailing parameters, calls and adapts the result.  The AST lowering emits it around its
+// buffered arguments (`emitResolvedAutoFfi`); the TIR lowering lowers its arguments in place (`hostCallPlanMsil`).  With no
+// function context a plan is declined where it would need one: a value-type default (a scratch local), a `Char` result (the
+// surrogate guard).  None to fall back.
+func planResolvedAutoFfi(
+  cctx: in CodegenCtx,
+  fctxOpt: in Option[FuncCtx],
+  asmName: in String,
+  clrFqn: in String,
+  clrMethodName: in String,
+  originalMethodName: in String,
+  argTys: in List[MsilType],
+  m: in Mdr.ResolvedMethod,
+): Option[HostCallPlan] {
+  // Constructor shorthand: .ctor is an instance method with implicit this, but
+  // called via newobj (no pre-allocated receiver).
+  val isConstructor = originalMethodName == "new"
   // Build the parameter MsilTypes (from the resolved signature) and the
   // per-argument coercion (exact / widening conv / box) needed to adapt each
   // argument to its parameter.  The resolved candidate may declare MORE
   // params than the caller supplied when the trailing ones are defaulted
-  // (#5605); those defaults are validated here and synthesized below.  Bail
+  // (#5605); those defaults are validated here and synthesized in the tail.  Bail
   // to the legacy path on any unsupported parameter shape.
-  val hasFctx = match fctxOpt { case Some(_) -> true; case None -> false }
   val paramMsil: List[MsilType] = newList()
   val coercions: List[List[MInsn]] = newList()
-  if not autoFfiValidateParams(cctx, m, argTys, hasFctx, paramMsil, coercions) {
+  if not autoFfiValidateParams(cctx, m, argTys, paramMsil, coercions) {
     return None
   }
   // Constructor shorthand (.new) returns the constructed type, not the void
@@ -45631,25 +51091,58 @@ func emitResolvedAutoFfi(
       sigKey = sigKey + "_r" + sigTypeKeyFrag(m.returnType)
       val mrRow = ctxAddMemberRef(cctx.lctx, tRef, clrMethodName, sigKey, sig)
       val tok = 0x0A000000 + mrRow
-      var bi = 0
-      while bi < argBufs.count {
-        appendInsnsMsil(insns, argBufs[bi])
-        appendInsnsMsil(insns, coercions[bi])  // exact: empty; widening: conv; object: box
-        bi = bi + 1
-      }
+      val tail: List[MInsn] = newList()
+      val scratch: List[MsilType] = newList()
       // Synthesize every unsupplied trailing default (#5605).
       var dk = argTys.count
       while dk < m.paramTypes.count {
-        emitAutoFfiDefaultLoad(cctx, fctxOpt, insns, paramMsil[dk], m.paramDefaults[dk])
+        emitAutoFfiDefaultLoad(cctx, fctxOpt, tail, scratch, paramMsil[dk], m.paramDefaults[dk])
         dk = dk + 1
       }
       // Constructor: emit newobj (allocates + initializes). Regular method: emit call.
       if isConstructor {
-        insns.add(MNewobj(ctorToken = tok))
+        tail.add(MNewobj(ctorToken = tok))
       } else {
-        insns.add(MCall(methodToken = tok))
+        tail.add(MCall(methodToken = tok))
       }
-      Some(value = guardAutoFfiCharResultMsil(cctx, fctxOpt, insns, widenNarrowPrimResult(insns, retMsil)))
+      hostCallPlanOf(
+        cctx,
+        fctxOpt,
+        coercions,
+        tail,
+        scratch,
+        guardAutoFfiCharResultMsil(cctx, fctxOpt, tail, widenNarrowPrimResult(tail, retMsil))
+      )
+    }
+  }
+}
+
+// The plan of a call whose tail is built.  With no function context the surrogate guard of a `Char` result cannot be emitted here (it
+// needs a label), so the plan carries the constructor and message the guard throws with and the TIR lowering emits it (D1314).
+func hostCallPlanOf(
+  cctx: in CodegenCtx,
+  fctxOpt: in Option[FuncCtx],
+  coercions: in List[List[MInsn]],
+  tail: in List[MInsn],
+  scratch: in List[MsilType],
+  ret: in MsilType,
+): Option[HostCallPlan] {
+  match fctxOpt {
+    case Some(_) -> Some(value = HostCallPlan(coercions = coercions, tail = tail, ret = ret, scratchTys = scratch))
+    case None -> match ret {
+      case MChar -> Some(
+        value = HostCallPlan(
+          coercions = coercions,
+          tail = tail,
+          ret = ret,
+          charGuardCtor = systemExcCtorTokenMsil(cctx, "OverflowException"),
+          charGuardMsg = ctxInternUs(cctx.lctx, autoFfiSurrogateCharMessage()),
+          scratchTys = scratch
+        )
+      )
+      case _ -> Some(
+        value = HostCallPlan(coercions = coercions, tail = tail, ret = ret, scratchTys = scratch)
+      )
     }
   }
 }
@@ -45676,10 +51169,30 @@ func emitResolvedInstanceAutoFfi(
   m: in Mdr.ResolvedMethod,
   valueTypeRecv: in Bool,
 ): Option[MsilType] {
-  val hasFctx = match fctxOpt { case Some(_) -> true; case None -> false }
+  // Receiver is already on the stack; push args (with coercions) then the plan's tail.
+  match planResolvedInstanceAutoFfi(cctx, fctxOpt, asmName, clrFqn, methodName, argTys, m, valueTypeRecv) {
+    case None -> None
+    case Some(plan) -> {
+      emitHostCallPlanMsil(insns, argBufs, plan)
+      Some(value = plan.ret)
+    }
+  }
+}
+
+// The plan of a metadata-resolved instance call (see `planResolvedAutoFfi`); the receiver is on the stack before the arguments.
+func planResolvedInstanceAutoFfi(
+  cctx: in CodegenCtx,
+  fctxOpt: in Option[FuncCtx],
+  asmName: in String,
+  clrFqn: in String,
+  methodName: in String,
+  argTys: in List[MsilType],
+  m: in Mdr.ResolvedMethod,
+  valueTypeRecv: in Bool,
+): Option[HostCallPlan] {
   val paramMsil: List[MsilType] = newList()
   val coercions: List[List[MInsn]] = newList()
-  if not autoFfiValidateParams(cctx, m, argTys, hasFctx, paramMsil, coercions) {
+  if not autoFfiValidateParams(cctx, m, argTys, paramMsil, coercions) {
     return None
   }
   match resolvedSigToMsil(cctx, m.returnType) {
@@ -45699,25 +51212,27 @@ func emitResolvedInstanceAutoFfi(
       sigKey = sigKey + "_r" + sigTypeKeyFrag(m.returnType)
       val mrRow = ctxAddMemberRef(cctx.lctx, tRef, methodName, sigKey, sig)
       val tok = 0x0A000000 + mrRow
-      // Receiver is already on the stack; push args (with coercions) then call.
-      var bi = 0
-      while bi < argBufs.count {
-        appendInsnsMsil(insns, argBufs[bi])
-        appendInsnsMsil(insns, coercions[bi])
-        bi = bi + 1
-      }
+      val tail: List[MInsn] = newList()
+      val scratch: List[MsilType] = newList()
       // Synthesize every unsupplied trailing default (#5605).
       var dk = argTys.count
       while dk < m.paramTypes.count {
-        emitAutoFfiDefaultLoad(cctx, fctxOpt, insns, paramMsil[dk], m.paramDefaults[dk])
+        emitAutoFfiDefaultLoad(cctx, fctxOpt, tail, scratch, paramMsil[dk], m.paramDefaults[dk])
         dk = dk + 1
       }
       if valueTypeRecv {
-        insns.add(MCall(methodToken = tok))
+        tail.add(MCall(methodToken = tok))
       } else {
-        insns.add(MCallvirt(methodToken = tok))
+        tail.add(MCallvirt(methodToken = tok))
       }
-      Some(value = guardAutoFfiCharResultMsil(cctx, fctxOpt, insns, widenNarrowPrimResult(insns, retMsil)))
+      hostCallPlanOf(
+        cctx,
+        fctxOpt,
+        coercions,
+        tail,
+        scratch,
+        guardAutoFfiCharResultMsil(cctx, fctxOpt, tail, widenNarrowPrimResult(tail, retMsil))
+      )
     }
   }
 }
@@ -45792,7 +51307,7 @@ func emitExternConstMsil(
 // none of the three; the caller decides how loud to fail.
 func tryExternStaticMemberReadMsil(
   cctx: in CodegenCtx,
-  fctx: in FuncCtx,
+  fctxOpt: in Option[FuncCtx],
   insns: in List[MInsn],
   clrFqn: in String,
   memberName: in String,
@@ -45806,7 +51321,7 @@ func tryExternStaticMemberReadMsil(
         val emptyTys: List[MsilType] = newList()
         val noFctx: Option[FuncCtx] = None
         match emitResolvedAutoFfi(cctx, noFctx, insns, gp.assemblyName, gp.declaringFqn, "get_" + memberName, "get_" + memberName, emptyBufs, emptyTys, gp.sig) {
-          case Some(rt) -> return Some(value = guardAutoFfiCharResultMsil(cctx, Some(value = fctx), insns, rt))
+          case Some(rt) -> return Some(value = guardAutoFfiCharResultMsil(cctx, fctxOpt, insns, rt))
           case None -> ()
         }
       }
@@ -45845,7 +51360,7 @@ func tryExternStaticMemberReadMsil(
       return Some(
         value = guardAutoFfiCharResultMsil(
           cctx,
-          Some(value = fctx),
+          fctxOpt,
           insns,
           emitExternConstMsil(cctx, insns, asmPathV, clrFqn, cv)
         )
@@ -45867,7 +51382,7 @@ func tryExternStaticMemberReadMsil(
             val fldSig = buildFieldSigWithCtx(fty, cctx.lctx)
             val frRow = ctxAddMemberRef(cctx.lctx, tRefRow, memberName, "autoffi_fld_" + clrFqn + "." + memberName, fldSig)
             insns.add(MLdsfld(fieldToken = 0x0A000000 + frRow))
-            return Some(value = guardAutoFfiCharResultMsil(cctx, Some(value = fctx), insns, widenNarrowPrimResult(insns, fty)))
+            return Some(value = guardAutoFfiCharResultMsil(cctx, fctxOpt, insns, widenNarrowPrimResult(insns, fty)))
           }
           case None -> ()
         }
@@ -46038,9 +51553,28 @@ func emitExternSetterCallMsil(
   valueInsns: in List[MInsn],
   valueTy: in MsilType,
 ): Unit {
+  match externSetterPlanMsil(cctx, setter, clrFqn, memberName, valueTy) {
+    case Err(msg) -> panic(msg)
+    case Ok(plan) -> {
+      appendInsnsMsil(insns, valueInsns)
+      appendInsnsMsil(insns, plan.coercions[0])
+      appendInsnsMsil(insns, plan.tail)
+    }
+  }
+}
+
+// The plan of a property assignment through the resolved `set_<Member>`: the coercion of the assigned value to the setter's
+// parameter, and the call.  Err carries the diagnostic the AST lowering panics with; the TIR lowering falls back on it.
+func externSetterPlanMsil(
+  cctx: in CodegenCtx,
+  setter: in Mdr.ResolvedExtern,
+  clrFqn: in String,
+  memberName: in String,
+  valueTy: in MsilType,
+): Result[HostCallPlan, String] {
   if setter.sig.paramTypes.count != 1 {
-    panic(
-      "Msil.Codegen: 'set_" + memberName + "' on '" + clrFqn +
+    return Err(
+      error = "Msil.Codegen: 'set_" + memberName + "' on '" + clrFqn +
         "' does not take exactly one parameter; cannot emit a property assignment."
     )
   }
@@ -46050,8 +51584,8 @@ func emitExternSetterCallMsil(
     case Some(pm) -> {
       paramMsilV = pm
     }
-    case None -> panic(
-      "Msil.Codegen: the parameter type of 'set_" + memberName + "' on '" + clrFqn +
+    case None -> return Err(
+      error = "Msil.Codegen: the parameter type of 'set_" + memberName + "' on '" + clrFqn +
         "' cannot be expressed by the auto-FFI emitter; declare an @externTarget wrapper instead."
     )
   }
@@ -46060,13 +51594,11 @@ func emitExternSetterCallMsil(
     case Some(c) -> {
       coercionV = c
     }
-    case None -> panic(
-      "Msil.Codegen: cannot adapt a value of the assigned type to '" + clrFqn + ".set_" + memberName +
+    case None -> return Err(
+      error = "Msil.Codegen: cannot adapt a value of the assigned type to '" + clrFqn + ".set_" + memberName +
         "''s parameter type; declare an @externTarget wrapper instead."
     )
   }
-  appendInsnsMsil(insns, valueInsns)
-  appendInsnsMsil(insns, coercionV)
   // Parent the MemberRef on the DECLARING type (== clrFqn unless the setter
   // was inherited and the Extends walk found it on a base type, #5562).
   val tRefRow = internExternTypeRefMsil(cctx, setter.assemblyName, setter.declaringFqn)
@@ -46077,11 +51609,15 @@ func emitExternSetterCallMsil(
     "_" +
     msilTypeKeyStr(paramMsilV)
   val mrRow = ctxAddMemberRef(cctx.lctx, tRefRow, "set_" + memberName, sigKey, sig)
+  val tail: List[MInsn] = newList()
   if setter.sig.isStatic {
-    insns.add(MCall(methodToken = 0x0A000000 + mrRow))
+    tail.add(MCall(methodToken = 0x0A000000 + mrRow))
   } else {
-    insns.add(MCallvirt(methodToken = 0x0A000000 + mrRow))
+    tail.add(MCallvirt(methodToken = 0x0A000000 + mrRow))
   }
+  val coercions: List[List[MInsn]] = newList()
+  coercions.add(coercionV)
+  Ok(value = HostCallPlan(coercions = coercions, tail = tail, ret = MVoid))
 }
 
 // Emit `Alias.Prop op= value` — a STATIC extern property assignment.  For a
@@ -46533,6 +52069,80 @@ func emitAutoFfiCallMsil(
 // ─────────────────────────────────────────────────────────────────────────────
 // §12. Package codegen — main entry point.
 // ─────────────────────────────────────────────────────────────────────────────
+/// A top-level function that is not `pub` and that a carried body may call from another assembly: every function is emitted
+/// `Public | Static` under its normal name already, so the marker is all a hidden export adds (docs/70 section 9.4).  Not marked:
+/// `main` whatever its parameters, the synthesised `__` helpers and an annotated function, as the JVM backend's `markHiddenExport` (D1222).
+func hiddenExportDeclMsil(decl: in FunctionDecl): Bool {
+  val isPub = match decl.visibility { case Some(_) -> true; case None -> false }
+  not (isPub or decl.name == "main" or String.startsWith(decl.name, "__") or decl.annotations.count > 0 or decl.isAsync or isPinvokeFuncMsil(decl))
+}
+
+/// Whether `decl` is a hidden export: with the TIR lowering requested, what the function list says of the function (`hiddenFns`, D1331),
+/// else the AST rule; a function on which the two disagree is a census fallback, so strict mode names it.
+func hiddenExportMsil(cctx: in CodegenCtx, pkgName: in String, decl: in FunctionDecl): Bool {
+  val byAst = hiddenExportDeclMsil(decl)
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> byAst
+    case Some(unit) -> match mapGet(unit.hiddenFns, decl.name + "/" + toString(decl.params.count)) {
+      case Some(byTir) -> {
+        if byTir != byAst {
+          unit.census.fallbacks.add(decl.name + ": a hidden export on which the function list and the AST rule disagree")
+        }
+        byTir
+      }
+      case None -> byAst
+    }
+  }
+}
+
+/// Whether `file` has a hidden export: the package then carries `LyricHiddenAttribute`, a class and a constructor row the token
+/// pre-pass counts ahead of the package's functions.
+func packageHasHiddenExportMsil(cctx: in CodegenCtx, pkgName: in String, file: in SourceFile): Bool {
+  for item in file.items {
+    match item.kind {
+      case IFunc(decl) -> if hiddenExportMsil(cctx, pkgName, decl) { return true }
+      case _ -> ()
+    }
+  }
+  false
+}
+
+func markHiddenExportMsil(cctx: in CodegenCtx, pkgName: in String, decl: in FunctionDecl, f: in MFunc): MFunc {
+  if not hiddenExportMsil(cctx, pkgName, decl) {
+    return f
+  }
+  MFunc(
+    flags = f.flags,
+    name = f.name,
+    params = f.params,
+    ret = f.ret,
+    insns = f.insns,
+    maxStack = f.maxStack,
+    locals = f.locals,
+    paramNames = f.paramNames,
+    isHidden = true
+  )
+}
+
+/// `<package>.LyricHiddenAttribute`: a public class deriving `System.Attribute` with a no-argument constructor, the marker of the
+/// hidden exports of the package.
+func lyricHiddenAttributeMsil(cctx: in CodegenCtx, pkgName: in String): MRecord {
+  val tr = ffiTypeRefInMsil(cctx, "System", "Attribute", "System.Runtime")
+  val noPs: List[MsilType] = newList()
+  val ctorRow = ctxAddMemberRef(cctx.lctx, tr, ".ctor", "attribute_ctor", buildInstanceMethodSig(noPs, MVoid))
+  MRecord(
+    className = pkgName + ".LyricHiddenAttribute",
+    namespace = pkgName,
+    baseClass = "System.Attribute",
+    fields = newList(),
+    methods = newList(),
+    useDefaultCtor = true,
+    generics = newList(),
+    extendsToken = tdrTypeRef(tr),
+    baseCtorToken = 0x0A000000 + ctorRow
+  )
+}
+
 // Determine whether a function is the program entry point.
 func isMainFuncMsil(decl: in FunctionDecl): Bool {
   decl.name == "main" and decl.params.count == 0
@@ -46613,7 +52223,24 @@ func implIfaceNameMsil(cctx: in CodegenCtx, decl: in ImplDecl, pkgName: in Strin
   } else if segs.count == 1 {
     resolveTypeFqn(cctx, pkgName, segs[0])
   } else {
-    joinSegsMsil(segs, ".")
+    // A qualified name is a declared type's own FQN, a host type's, or a name a package re-exports (`impl Web.Worker`, declared by
+    // `Web.Jobs` and re-exported by `Web` with `pub use`).  Only in the last case is it no registered candidate while its qualifier is a
+    // package this one imports: the interface is then the one the scope tiers pick for its last segment, as for a bare name.
+    val joined = joinSegsMsil(segs, ".")
+    val last = segs[segs.count - 1]
+    val qual = modulePathQualifier(segs)
+    val importsQualifier = match mapGet(cctx.pkgImports, pkgName) {
+      case Some(imps) -> imps.contains(qual)
+      case None -> false
+    }
+    match mapGet(cctx.typeFqnCandidates, last) {
+      case Some(cands) -> if importsQualifier and not cands.contains(joined) {
+        resolveTypeFqn(cctx, pkgName, last)
+      } else {
+        joined
+      }
+      case None -> joined
+    }
   }
 }
 
@@ -47058,7 +52685,15 @@ pub func collectImplEntriesMsil(
           match decl.members[mi] {
             case IMplFunc(fn0) -> {
               val fn = if isExternal { fn0 } else { implSelfSpellingMsil(cctx, file, pkgName, ifaceName, fn0) }
-              methods.add(lowerImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics))
+              // A member whose body the typed IR holds is lowered from there alone: its header is built here and no AST body is lowered (D1516).
+              val owned = tirOwnsMemberMsil(cctx, pkgName, file.items[i], fn0.name, stripExplicitSelfParamMsil(fn0.params).count)
+              val astImpl = if owned {
+                lowerImplMethodHeaderMsil(cctx, fn, pkgName, targetGenerics)
+              } else {
+                lowerImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics)
+              }
+              val implFn = tirTryImplMethodMsil(cctx, fn, pkgName, targetName, targetGenerics, astImpl)
+              methods.add(implFn)
               implNames.add(fn.name)
             }
             case IMplAssoc(_) -> {
@@ -48104,7 +53739,11 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
   // per later package, emitting duplicate InterfaceImpl metadata rows (one
   // extra per subsequent package; 4-package lyric-mq carried each impl 4×).
   val implEntriesStart = cctx.implEntries.count
-  val lambdaBases = computeLambdaBasesMsil(weavedFile)
+  val lambdaBases = computeLambdaBasesMsil(
+    weavedFile,
+    tirOwnedItemMsil(cctx, pkgName),
+    tirOwnedMemberMsil(cctx, pkgName)
+  )
   collectImplEntriesMsil(cctx, weavedFile, pkgName, lambdaBases)
 
   // ── D105 Phase 2: external-interface impl conformance validation ──────────
@@ -48141,9 +53780,11 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
         val isExternFunc = hasExternTargetMsil(decl.annotations)
         val useSm = decl.isAsync and not isGenerator and not isExternFunc
         if useSm {
-          synthesizeAsyncSmPhaseBMsil(cctx, decl, pkgName, items, fns)
+          val noInst: Option[AsyncInstShape] = None
+          synthesizeAsyncSmPhaseBMsil(cctx, decl, pkgName, items, fns, noInst)
         } else if isGenerator {
-          synthesizeGeneratorMsil(cctx, decl, pkgName, items, fns)
+          val noGenInst: Option[AsyncInstShape] = None
+          synthesizeGeneratorMsil(cctx, decl, pkgName, items, fns, noGenInst)
         } else if isPinvokeFuncMsil(decl) {
           fns.add(pinvokeFuncMsil(cctx, decl, pkgName))
         } else if cbTrampolineSlotMsil(decl) >= 0 {
@@ -48155,13 +53796,24 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           val lambdaKey = pkgName + "." + decl.name
           match mapGet(cctx.lambdaClosureClasses, lambdaKey) {
             case Some(closure) -> closure.methods.add(lowerFuncMsil(cctx, decl, pkgName))
-            case None -> panic(
-              "Msil.Codegen ICE: hosted lambda '" + lambdaKey +
-                "' is lowered before the closure class it is built with (#8284)"
-            )
+            case None -> {
+              panic(
+                "Msil.Codegen ICE: hosted lambda '" + lambdaKey + "' is lowered before the closure class it is built with (#8284)"
+              )
+            }
           }
         } else {
-          fns.add(lowerFuncMsil(cctx, decl, pkgName))
+          // A function whose body the typed IR holds is lowered from there alone: its header is built here and no AST body is lowered (D1515).
+          // The empty header is safe only because `addTirStrictDiagnosticsMsil` turns every refusal of the typed IR into I0004 (or T0115), so a build
+          // with such a function never emits.
+          val owned = tirOwnsFunctionMsil(cctx, decl, pkgName)
+          val viaTir = tirTryMsil(
+            cctx,
+            decl,
+            pkgName,
+            if owned { lowerFuncHeaderMsil(cctx, decl, pkgName) } else { lowerFuncMsil(cctx, decl, pkgName) }
+          )
+          fns.add(markHiddenExportMsil(cctx, pkgName, decl, viaTir))
         }
         if isMainFuncMsil(decl) {
           hasMain = true
@@ -48187,7 +53839,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
         // constant; other types (Float, String, etc.) use FDA_INIT_ONLY with
         // .cctor initialisation — same observable semantics, simpler blob format.
         val initInsns: List[MInsn] = newList()
-        val constLitTy = lowerExprMsil(cctx, cctorInitFctx, initInsns, decl.init)
+        val constLitTy = lowerCctorInitMsil(cctx, cctorInitFctx, initInsns, decl.init, pkgName, decl.name)
         val fieldTy = typeExprToMsilCtx(cctx, decl.ty, pkgName)
         if isLiteralI4ExprMsil(decl.init) {
           val constVal = match initInsns.count {
@@ -48269,12 +53921,12 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
               val annTy = typeExprToMsilCtx(cctx, annTe, pkgName)
               val savedH = pushAnnoHintTyArgs(cctorInitFctx, annTy)
               pushCollExpect(cctorInitFctx, annTy)
-              val initTy = lowerExprMsil(cctx, cctorInitFctx, initInsns, decl.init)
+              val initTy = lowerCctorInitMsil(cctx, cctorInitFctx, initInsns, decl.init, pkgName, fieldName)
               popCollExpect(cctorInitFctx)
               restoreHintTyArgs(cctorInitFctx, savedH)
               initTy
             }
-            case None -> lowerExprMsil(cctx, cctorInitFctx, initInsns, decl.init)
+            case None -> lowerCctorInitMsil(cctx, cctorInitFctx, initInsns, decl.init, pkgName, fieldName)
           }
         }
         val fieldTy = match decl.ty { case Some(te) -> typeExprToMsilCtx(cctx, te, pkgName); case None -> valTy }
@@ -48423,7 +54075,23 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
               // a concrete DIM MethodDef (Virtual+HideBySig+NewSlot, no Abstract),
               // in the same declaration-order position so token numbers match the
               // addPackageTokens pre-pass.
-              ifaceMembers.add(MIDim(fn = lowerImplMethodMsil(cctx, fn, pkgName, ifaceFqn, ifaceGenerics)))
+              // A default whose body the typed IR holds is lowered from there alone (D1516).
+              val defaultOwned = tirOwnsMemberMsil(cctx, pkgName, item, fn.name, stripExplicitSelfParamMsil(fn.params).count)
+              ifaceMembers.add(
+                MIDim(
+                  fn = tirTryInterfaceDefaultMsil(
+                    cctx,
+                    fn,
+                    pkgName,
+                    ifaceFqn,
+                    if defaultOwned {
+                      lowerImplMethodHeaderMsil(cctx, fn, pkgName, ifaceGenerics)
+                    } else {
+                      lowerImplMethodMsil(cctx, fn, pkgName, ifaceFqn, ifaceGenerics)
+                    }
+                  )
+                )
+              )
             }
             case IMAssoc(_) -> {
             }
@@ -48632,6 +54300,11 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
     i = i + 1
   }
 
+  // The `[LyricHidden]` attribute class precedes the functions it marks (D1205).
+  if packageHasHiddenExportMsil(cctx, pkgName, file) {
+    items.add(MPRecord(lyricHiddenAttributeMsil(cctx, pkgName)))
+  }
+
   // Emit the host class: functions + static fields (IConst/IVal).
   if fns.count > 0 or staticFields.count > 0 {
     items.add(MPFuncs(hostClass = pkgName, funcs = fns, staticFields = staticFields, cctorLocals = cctorInitFctx.locals))
@@ -48725,6 +54398,19 @@ pub func drainLambdaClosureRecordsMsil(cctx: in CodegenCtx): List[MPackageItem] 
     drained.add(MPRecord(rec = cctx.lambdaClosureRecordList[ci]))
     cctx.lambdaClosureEmittedCount.add(0)
     ci = ci + 1
+  }
+  // The closure and cell classes of the lambdas lowered from TIR (D1104), in name order, after the AST path's.
+  for name in sortedNamesMsil(mapKeys(cctx.tirClosures)) {
+    match mapGet(cctx.tirClosures, name) {
+      case Some(rec) -> {
+        for m in rec.methods {
+          m.maxStack = computeMaxStackMsil(m.insns)
+        }
+        drained.add(MPRecord(rec = rec))
+      }
+      case None -> ()
+    }
+    cctx.tirClosures.remove(name)
   }
   drained
 }
@@ -49228,18 +54914,26 @@ func asyncKickoffReturnMsil(cctx: in CodegenCtx, declRet: in MsilType): MsilType
   }
 }
 
+/// Whether a function of the package `packageName` that this build links against (a restored package, or a standard-library one in a
+/// per-package build) is a callee a consumer can bind: a `pub` function surfaces in the foreign DLL as a public method, and every top-level
+/// function is emitted `Public | Static` (D1205), but an `internal` one is a binding target of no consumer except a sibling in the
+/// standard library: the checker shows it to the other `Std.*` packages only (D432), so a per-package build of a sibling kernel is the one
+/// case that registers it (the raw-handle accessors of `Std.Tls`).  One rule for `registerRestoredFunc` and `registerStdlibFunc`.
+func registersAsCalleeMsil(packageName: in String, fn: in FunctionDecl): Bool {
+  match fn.visibility {
+    case Some(VisPub(_)) -> true
+    case Some(VisInternal(_)) -> String.startsWith(packageName, "Std.")
+    case _ -> false
+  }
+}
+
 func registerRestoredFunc(
   cctx: in CodegenCtx,
   packageName: in String,
   fn: in FunctionDecl,
   taskReturningFuncs: in Map[String, Bool],
 ): Unit {
-  // Only `pub` functions surface in the foreign DLL with a public
-  // method; `internal` functions are emitted with internal accessibility
-  // and a cross-assembly MemberRef pointing at them would fail to
-  // resolve at runtime.
-  val isPub = match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }
-  if not isPub {
+  if not registersAsCalleeMsil(packageName, fn) {
     return
   }
   // Generic public free functions require monomorphized-form MemberRef
@@ -49814,6 +55508,16 @@ func registerRestoredMembers(cctx: in CodegenCtx, art: in SynthesisedArtifact, s
     }
     i = i + 1
   }
+  // The package's private functions are public in its host class under their own names (D1205): one a carried generic body
+  // reaches is called through a MemberRef like any other function of the package (docs/70 section 9.4).
+  match mapGet(cctx.restoredHiddenFuncs, art.packageName) {
+    case Some(hidden) -> {
+      for hfn in hidden {
+        registerRestoredFunc(cctx, art.packageName, hfn, taskFuncs)
+      }
+    }
+    case None -> ()
+  }
   // Second pass: impl blocks.  A consumer that calls a method on a value typed
   // as the *concrete record* (e.g. `Session.inMemory(): InProcessSessionStore`
   // then `store.set(...)`) dispatches on `<pkg>.<Record>/<method>`, which the
@@ -50159,6 +55863,9 @@ func registerRestoredInterface(cctx: in CodegenCtx, packageName: in String, decl
     ctxAddTypeRef(cctx.lctx, packageName, decl.name + "`" + toString(ifaceGenerics.count), asmRefRow)
     if not cctx.genericTypeArity.containsKey(ifaceFqn) {
       cctx.genericTypeArity.add(ifaceFqn, ifaceGenerics.count)
+    }
+    if not cctx.genericIfaceArity.containsKey(ifaceFqn) {
+      cctx.genericIfaceArity.add(ifaceFqn, ifaceGenerics.count)
     }
   }
   var mi = 0
@@ -50754,6 +56461,8 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
 pub record StdlibPkg {
   name: String
   items: List[Item]
+  /// The package's whole parsed file, private functions and all: what its TIR is built from (docs/70 phase 3c, D1094).
+  file: SourceFile
   /// Dotted names of the packages this stdlib package itself imports.  Threaded
   /// into `ImportedPackage.imports` so the package's own signatures resolve a
   /// same-named sibling type through its declared imports (tier 2) instead of
@@ -52080,8 +57789,8 @@ func splitDottedName(name: in String): List[String] {
 // On resolution error, inherits `registerRestoredFunc`'s policy: the
 // unresolvable slot degrades to MObject in the encoded signature (#2821).
 func registerStdlibFunc(cctx: in CodegenCtx, packageName: in String, hostRefRow: in Int, fn: in FunctionDecl): Unit {
-  val isPub = match fn.visibility { case Some(VisPub(_)) -> true; case _ -> false }
-  if not isPub {
+  // The rule is `registersAsCalleeMsil`'s: an `internal` function of a standard-library package is registered like a `pub` one.
+  if not registersAsCalleeMsil(packageName, fn) {
     return
   }
   // Generic public free functions require monomorphized-form MemberRef

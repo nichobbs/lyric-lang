@@ -81,7 +81,7 @@ func one(a: in TExpr): List[TExpr] {
 }
 
 func isUnsignedConversion(name: in String): Bool {
-  name == "ULong.toLong" or name == "ULong.toDouble" or name == "ULong.toFloat"
+  name == "ULong.toLong" or name == "ULong.toDouble" or name == "ULong.toFloat" or name == "ULong.toLongBits"
 }
 
 /// The block that stands for `recv.<method>()` on a `ULong`, at the node's own type `ty`.
@@ -160,7 +160,20 @@ func unsignedPost(c: in UCtx, e: in TExpr): TExpr {
       case Intrinsic(op) -> match op {
         case IoBuiltin(name) -> if isUnsignedConversion(name) and args.count == 1 {
           match args[0] {
-            case TArgIn(recv) -> lowerConversion(c, e, name.substring(6, name.length - 6), recv)
+            case TArgIn(recv) -> if name == "ULong.toLongBits" {
+              // `toLong()` called on a distinct or range type over `ULong` reads the 64-bit pattern, as the AST lowering has it
+              // (`unsigned_literal_max_self_test`: `HighHalf.from(2^64-1).toLong()` is `-1`): the builder names it `ULong.toLongBits`, and
+              // the backends read the plain `ULong.toLong` that is left as that reinterpretation.  `ULong.toLong` itself, on a plain
+              // `ULong` or on the explicit `.value` of a distinct one, is the checked block (D278, D1279).
+              TExpr(
+                id = e.id,
+                ty = e.ty,
+                span = e.span,
+                kind = XCall(callee = Intrinsic(op = IoBuiltin(name = "ULong.toLong")), args = args)
+              )
+            } else {
+              lowerConversion(c, e, name.substring(6, name.length - 6), recv)
+            }
             case _ -> e
           }
         } else {
@@ -184,6 +197,14 @@ pub func lowerUnsignedFn(d: in TFnDecl, nextNode: in List[Int]): TFnDecl {
   d.copy(body = Some(value = walkExpr(w, body)))
 }
 
+/// A function of its own, outside any package of the bundle (the body a restored package's interface carries), with its `ULong`
+/// conversions lowered.
+pub func lowerUnsignedCarried(d: in TFnDecl): TFnDecl {
+  val nn: List[Int] = newList()
+  nn.add(firstUnsignedNodeId())
+  lowerUnsignedFn(d, nn)
+}
+
 /// `bundle` with the `ULong` conversions lowered in every function of every package.
 pub func lowerUnsignedBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
   val res: List[PackageBuild] = newList()
@@ -194,9 +215,18 @@ pub func lowerUnsignedBundle(bundle: in List[PackageBuild]): List[PackageBuild] 
     for f in pb.pkg.funcs {
       fns.add(lowerUnsignedFn(f, nn))
     }
+    val wires = mapWires(pb.pkg.wires, { f: TFnDecl -> lowerUnsignedFn(f, nn) })
+    val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> lowerUnsignedFn(f, nn) })
     res.add(
       PackageBuild(
-        pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls),
+        pkg = TPackage(
+          name = pb.pkg.name,
+          symbols = pb.pkg.symbols,
+          funcs = fns,
+          impls = pb.pkg.impls,
+          vals = vals,
+          wires = wires
+        ),
         failed = pb.failed,
         total = pb.total,
         built = pb.built,

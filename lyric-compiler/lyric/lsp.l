@@ -2604,17 +2604,6 @@ func implMethodNames(decl: in ImplDecl): List[String] {
   names
 }
 
-func listContainsString(xs: in List[String], s: in String): Bool {
-  var i = 0
-  while i < xs.count {
-    if xs[i] == s {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 // Find the `DKInterface` symbol named `name`, or None.  Mirrors
 // `findInterfaceDecl` in `typechecker_checker.l` but lives here so the
 // LSP doesn't have to expose its symbol-table walker.
@@ -2815,7 +2804,7 @@ func nativeMissingMethods(iface: in InterfaceDecl, impls: in List[String]): List
   while i < iface.members.count {
     match iface.members[i] {
       case IMSig(sig) -> {
-        if not listContainsString(impls, sig.name) {
+        if not listContains(impls, sig.name) {
           missing.add(sig)
         }
       }
@@ -2864,7 +2853,7 @@ func buildExternStubBlock(state: in LspState, externFqn: in String, impls: in Li
           var i = 0
           while i < insp.methods.count {
             val m = insp.methods[i]
-            if m.isAbstract and not m.isStatic and not listContainsString(impls, m.name) {
+            if m.isAbstract and not m.isStatic and not listContains(impls, m.name) {
               var renderable = sigIsRenderable(m.returnType)
               var pj = 0
               while pj < m.paramTypes.count and renderable {

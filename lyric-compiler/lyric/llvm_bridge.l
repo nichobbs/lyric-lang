@@ -51,6 +51,7 @@ import Lyric.Derives
 import Lyric.Pipeline
 import Lyric.ImplDefaults as ImplDefaults
 import Lyric.IfaceBuild as IfaceBuild
+import Lyric.VerifierIface.{PackageProofs}
 import Lyric.TypeAliasResolve as TAR
 import Lyric.BareFuncRef as BFR
 import Lyric.SelfFields as SelfFields
@@ -63,6 +64,7 @@ import Lyric.LlvmTir as LlvmTir
 import Lyric.Tir.Build as TirBuild
 import Lyric.Resolve as Resolve
 import Lyric.Symbols
+import Lyric.Tir as Tir
 import Lyric.Tir.Mono as TirMono
 import Lyric.WasmGlue
 import Lyric.ComponentGlue
@@ -794,6 +796,9 @@ record NativeStdlib {
   cacheDir: String
   compilerId: String
   cacheTarget: String
+  /// Per package, the error diagnostics of parsing its files, reported when the package is bundled (#10190): the
+  /// binary is built from this source, so a parse error in it must stop the build as it does on the JVM.
+  parseErrorsByPkg: Map[String, List[Diagnostic]] = newMap()
 }
 
 func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in String): NativeStdlib {
@@ -803,11 +808,11 @@ func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in Stri
   val byPkg: Map[String, SourceFile] = newMap()
   val pathByPkg: Map[String, String] = newMap()
   val hashByPkg: Map[String, String] = newMap()
+  val parseErrorsByPkg: Map[String, List[Diagnostic]] = newMap()
   for sf in stdlibFiles {
     val pr = parse(sf.source)
-    // Stdlib parse diagnostics are advisory (self-hosted parser gaps
-    // vs. the stdlib tree must not block user builds — see the
-    // matching note in Jvm.Bridge).
+    // A parse error of a stdlib package is reported when the package is bundled (`checkBundledStdlibPackage`), not
+    // here: the packages a build does not reach cannot block it.
     val stdCfg = Cfg.applyCfgErasure(nativeFeatures, noFeatures, pr.file)
     // Invariant construction checkers (#7222), as the other bridges add them.
     val stdFile = synthesizeInvariantCheckers(Aliases.rewriteFile(stdCfg.file))
@@ -818,6 +823,18 @@ func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in Stri
       }
     }
     val pn = dottedPath(stdFile.packageDecl.path)
+    for pd in pr.diagnostics {
+      if pd.severity == DiagError {
+        match mapGet(parseErrorsByPkg, pn) {
+          case Some(known) -> known.add(pd)
+          case None -> {
+            val fresh: List[Diagnostic] = newList()
+            fresh.add(pd)
+            parseErrorsByPkg.add(pn, fresh)
+          }
+        }
+      }
+    }
     importedPkgs.add(
       ImportedPackage(
         name = pn,
@@ -852,7 +869,8 @@ func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in Stri
     hashByPkg = hashByPkg,
     cacheDir = cacheDir,
     compilerId = compilerId,
-    cacheTarget = "native:" + targetOs
+    cacheTarget = "native:" + targetOs,
+    parseErrorsByPkg = parseErrorsByPkg
   )
 }
 
@@ -870,6 +888,13 @@ func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in Stri
 /// user package gets from `pipeCheckFront`: the stdlib's own `Vec3 + Vec3` or
 /// `m.m[i]` would otherwise reach codegen as an operator on a record.
 func checkBundledStdlibPackage(pkg: in String, file: in SourceFile, stdlib: in NativeStdlib): Option[SourceFile] {
+  match mapGet(stdlib.parseErrorsByPkg, pkg) {
+    case Some(parseErrors) -> {
+      val _ = DiagUtil.diagReportAndAbortInPkg(stdlibDiagLabel(pkg, stdlib), parseErrors)
+      return None
+    }
+    case None -> ()
+  }
   val visible = stdlibImportClosure(pkg, stdlib)
   val key = stdlibCheckCacheKey(pkg, visible, stdlib)
   if NativeStdlibCache.lookup(stdlib.cacheDir, key) {
@@ -1338,13 +1363,6 @@ func mvInitCallExpr(vn: in String, sp: in Span): Expr {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §3. Public entry point.
-/// Whether this build lowers functions from TIR where it can (docs/70 phase
-/// 4a, D520); every function the TIR lowering does not cover stays on the AST
-/// path and is counted.
-pub func nativeViaTirRequested(): Bool {
-  LlvmTir.viaTirRequested()
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 /// Compile `source` to a native executable at `outputPath`.
 ///
@@ -1606,11 +1624,10 @@ pub func compileToNativeWithFeatures(
   val optsRecvOut: Map[String, String] = newMap()
   val optsCallArities: Map[String, Int] = newMap()
   val optsCallees: Map[String, String] = newMap()
+  val optsRangeSubjects: Map[String, String] = newMap()
   val optsTirOut: List[TirBuild.PackageBuild] = newList()
   val tirInterner: List[DefPathInterner] = newList()
-  if LlvmTir.viaTirRequested() {
-    tirInterner.add(newDefPathInterner())
-  }
+  tirInterner.add(newDefPathInterner())
   val opts = nativeMiddleEndOptions(
     path,
     noSingleFileFiles,
@@ -1624,9 +1641,10 @@ pub func compileToNativeWithFeatures(
     false,
     newList(),
     optsCallees,
-    LlvmTir.viaTirRequested(),
+    true,
     optsTirOut,
-    sharedInterner = tirInterner
+    sharedInterner = tirInterner,
+    rangeSubjectsOut = optsRangeSubjects
   )
   val userFileChecked = match pipeMiddleEnd(userFile0, importedPkgs, noDeriveImports, noImportedGenFuncs, pipeInterfaceDecls(importedItemsForMono), pipeRecordDecls(importedItemsForMono), noTemplates, opts, None) {
     case Some(f) -> f
@@ -1689,11 +1707,9 @@ pub func compileToNativeWithFeatures(
             worklist.add("Std.String")
           }
           toBundle.add(stdFormatted)
-          if LlvmTir.viaTirRequested() {
-            match bundledTirOf(pkg, f, stdlib, tirInterner[0]) {
-              case Some(pb) -> stdBuilds.add(pb)
-              case None -> ()
-            }
+          match bundledTirOf(pkg, f, stdlib, tirInterner[0]) {
+            case Some(pb) -> stdBuilds.add(pb)
+            case None -> ()
           }
           var fi = 0
           while fi < f.imports.count {
@@ -1788,7 +1804,17 @@ pub func compileToNativeWithFeatures(
     }
     val arith: Map[String, Bool] = newMap()
     arith.add(optsTirOut[0].pkg.name, not hasWrappingArith(userFile))
-    val monoInputs = monoTirInputs(tirInterner[0], builds, arith, contractsEnabled)
+    val releaseElided: Map[String, Bool] = newMap()
+    releaseElided.add(optsTirOut[0].pkg.name, releaseElides(userFile.fileAnnotations))
+    val subjects: Map[String, Map[String, String]] = newMap()
+    subjects.add(optsTirOut[0].pkg.name, optsRangeSubjects)
+    val monoDiags: List[Diagnostic] = newList()
+    val monoInputs = monoTirInputs(tirInterner[0], builds, arith, subjects, contractsEnabled, releaseElided, monoDiags)
+    if monoDiags.count > 0 {
+      val monoFiles: List[String] = newList()
+      val _ = pipeGateTo(printDiagnostics(), "", monoFiles, monoDiags)
+      return false
+    }
     tirInputs = match mapGet(monoInputs, optsTirOut[0].pkg.name) { case Some(t) -> t; case None -> newList() }
     for pb in stdBuilds {
       match mapGet(monoInputs, pb.pkg.name) {
@@ -1838,6 +1864,8 @@ pub record NativeSourcePackage {
   /// `Lyric.Pipeline.MiddleEndOptions.ioForbiddenReason` for the package
   /// (`[layers]`, D149); "" when it may do I/O.
   ioForbiddenReason: String = ""
+  /// The proofs `lyric build --prove` holds for the package (docs/70 §10.3, D1187).
+  proofs: Option[PackageProofs] = None
   /// The `@cfg` features a dependency package is erased with: its own
   /// manifest's (#7833).  None for the project's own packages, which use the
   /// build's features.
@@ -1950,56 +1978,6 @@ pub func compileProjectToNativeWithFlags(
   )
 }
 
-/// The order a native project's packages are checked in: each after the own packages it imports, ties in
-/// input order (a package in an import cycle, which the checker reports, keeps its input position).  A
-/// consumer reads the defaults its dependency's interface carries (D347, D617), so the dependency is checked
-/// first whatever order the manifest lists them in.
-func nativeDependencyOrder(files: in List[SourceFile]): List[Int] {
-  val names: List[String] = newList()
-  for f in files {
-    names.add(dottedPath(f.packageDecl.path))
-  }
-  val order: List[Int] = newList()
-  val placed: List[Bool] = newList()
-  for _f in files {
-    placed.add(false)
-  }
-  var progress = true
-  while order.count < files.count and progress {
-    progress = false
-    var i = 0
-    while i < files.count {
-      if not placed[i] {
-        var ready = true
-        for imp in files[i].imports {
-          val dep = dottedPath(imp.path)
-          var j = 0
-          while j < files.count {
-            if j != i and names[j] == dep and not placed[j] {
-              ready = false
-            }
-            j = j + 1
-          }
-        }
-        if ready {
-          order.add(i)
-          placed[i] = true
-          progress = true
-        }
-      }
-      i = i + 1
-    }
-  }
-  var k = 0
-  while k < files.count {
-    if not placed[k] {
-      order.add(k)
-    }
-    k = k + 1
-  }
-  order
-}
-
 /// `compileProjectToNativeWithFlags` with the output shape (see
 /// `compileToNativeWithShape`).
 pub func compileProjectToNativeWithShape(
@@ -2020,7 +1998,10 @@ pub func compileProjectToNativeWithShape(
     case Some(f) -> f
     case None -> return false
   }
-  val checkOrder = nativeDependencyOrder(fe.ownFiles)
+  val checkOrder = match pipeDependencyOrder(printDiagnostics(), fe.ownFiles) {
+    case Some(o) -> o
+    case None -> return false
+  }
   val ownFiles0: List[SourceFile] = newList()
   val pk: List[NativeSourcePackage] = newList()
   for oi in checkOrder {
@@ -2046,12 +2027,12 @@ pub func compileProjectToNativeWithShape(
   // packages' (`stdBuilds`): all are checked with `projInterner` so `pipeMonoTir` reads the project as
   // one program.
   val projInterner: List[DefPathInterner] = newList()
-  if LlvmTir.viaTirRequested() {
-    projInterner.add(newDefPathInterner())
-  }
+  projInterner.add(newDefPathInterner())
   val ownBuilds: List[TirBuild.PackageBuild] = newList()
   val ownBuildIdx: List[Int] = newList()
   val ownArith: Map[String, Bool] = newMap()
+  val ownReleaseElided: Map[String, Bool] = newMap()
+  val ownRangeSubjects: Map[String, Map[String, String]] = newMap()
   val stdBuilds: List[TirBuild.PackageBuild] = newList()
   // Each own file's `memberRecvClassesOut` (#8413), parallel to `ownFiles`.
   val ownRecvClasses: List[Map[String, String]] = newList()
@@ -2079,6 +2060,7 @@ pub func compileProjectToNativeWithShape(
     val optsRecvOut: Map[String, String] = newMap()
     val optsCallArities: Map[String, Int] = newMap()
     val optsCallees: Map[String, String] = newMap()
+    val optsRangeSubjects: Map[String, String] = newMap()
     val optsGenericItems: List[Item] = newList()
     val optsForeignRecords: List[ForeignValueRecord] = newList()
     val optsIface: List[IfaceBuild.IfaceOutcome] = newList()
@@ -2097,10 +2079,12 @@ pub func compileProjectToNativeWithShape(
       ownLibrary,
       optsIface,
       optsCallees,
-      LlvmTir.viaTirRequested(),
+      true,
       optsTirOut,
       projDepDefaults,
-      projInterner
+      projInterner,
+      optsRangeSubjects,
+      if mei < pk.count { pk[mei].proofs } else { None }
     )
     val siblingGenerics = siblingGenericFuncs(
       importedPkgs,
@@ -2132,6 +2116,8 @@ pub func compileProjectToNativeWithShape(
       ownBuilds.add(optsTirOut[0])
       ownBuildIdx.add(ownTir.count)
       ownArith.add(optsTirOut[0].pkg.name, not hasWrappingArith(checked))
+      ownReleaseElided.add(optsTirOut[0].pkg.name, releaseElides(checked.fileAnnotations))
+      ownRangeSubjects.add(optsTirOut[0].pkg.name, optsRangeSubjects)
     }
     ownTir.add(ownTirInputs)
     ownRecvClasses.add(optsRecvOut)
@@ -2193,11 +2179,9 @@ pub func compileProjectToNativeWithShape(
             worklist.add("Std.String")
           }
           toBundle.add(stdFormatted)
-          if LlvmTir.viaTirRequested() {
-            match bundledTirOf(pkg, f, stdlib, projInterner[0]) {
-              case Some(pb) -> stdBuilds.add(pb)
-              case None -> ()
-            }
+          match bundledTirOf(pkg, f, stdlib, projInterner[0]) {
+            case Some(pb) -> stdBuilds.add(pb)
+            case None -> ()
           }
           var fi = 0
           while fi < f.imports.count {
@@ -2336,8 +2320,12 @@ pub func compileProjectToNativeWithShape(
   // project with no runnable entry point).
   var mainOwnIdx = -1
   var moi = 0
-  while moi < ownFiles.count and mainOwnIdx < 0 {
-    if not prunedPkg[moi] and fileHasTopLevelMain(ownFiles[moi]) {
+  while moi < ownFiles.count {
+    // `ownFiles` is in dependency order, so the first package declaring `main` there can be a library the entry
+    // imports (#10026).  The entry is the package listed first in the manifest that declares one, as on dotnet
+    // (positional, #2885) and the JVM; any other package's `main` keeps its package-qualified symbol and stays an
+    // ordinary function.
+    if not prunedPkg[moi] and fileHasTopLevelMain(ownFiles[moi]) and (mainOwnIdx < 0 or checkOrder[moi] < checkOrder[mainOwnIdx]) {
       mainOwnIdx = moi
     }
     moi = moi + 1
@@ -2350,7 +2338,21 @@ pub func compileProjectToNativeWithShape(
     for pb in stdBuilds {
       builds.add(pb)
     }
-    val monoInputs = monoTirInputs(projInterner[0], builds, ownArith, contractsEnabled)
+    val monoDiags: List[Diagnostic] = newList()
+    val monoInputs = monoTirInputs(
+      projInterner[0],
+      builds,
+      ownArith,
+      ownRangeSubjects,
+      contractsEnabled,
+      ownReleaseElided,
+      monoDiags
+    )
+    if monoDiags.count > 0 {
+      val monoFiles: List[String] = newList()
+      val _ = pipeGateTo(printDiagnostics(), "", monoFiles, monoDiags)
+      return false
+    }
     var obi = 0
     while obi < ownBuilds.count {
       match mapGet(monoInputs, ownBuilds[obi].pkg.name) {
@@ -2369,7 +2371,6 @@ pub func compileProjectToNativeWithShape(
     }
   }
   val noSites: Map[String, String] = newMap()
-  val noTir: List[LlvmTir.TirUnitInput] = newList()
   val units: List[CodegenUnit] = newList()
   if mainOwnIdx >= 0 {
     units.add(
@@ -2395,7 +2396,7 @@ pub func compileProjectToNativeWithShape(
           ownCallArities[uoi],
           prunedPkg[uoi],
           if prunedPkg[uoi] { noSites } else { ownCallees[uoi] },
-          if prunedPkg[uoi] { noTir } else { ownTir[uoi] }
+          ownTir[uoi]
         )
       )
     }
@@ -2472,7 +2473,7 @@ func nativeSourceFrontEnd(
   val plugins: Map[String, PluginExpand.PluginPackage] = newMap()
   PluginExpand.collectPluginPackage(shimFile, plugins)
   val userFile0 = match pipeExpandAndRewriteForTo(sink, "native", shimFile, noWires, noConfigs, plugins, path, noFiles) {
-    case Some(f) -> hoistModuleValInits(resolveTypeAliasesNative(f))
+    case Some(f) -> hoistConfigReaders(hoistModuleValInits(resolveTypeAliasesNative(f)))
     case None -> return None
   }
 
@@ -2570,6 +2571,10 @@ func nativeProjectFrontEnd(
     cfgFiles[cci] = canonicalCfg[cci]
     cci = cci + 1
   }
+  // B0020 (D1460, D1479): packages of the project that import each other are an error, before any package is checked, on a build and on a type check alike.
+  if not pipeCheckPackageCycles(sink, cfgFiles) {
+    return None
+  }
   // A component build expands its `@plugin` package into exports and host
   // imports first, against every source package (docs/69 §9.3).
   val componentPlugins: Map[String, PluginExpand.PluginPackage] = newMap()
@@ -2634,7 +2639,7 @@ func nativeProjectFrontEnd(
       case Some(f) -> f
       case None -> return None
     }
-    ownFiles0.add(hoistModuleValInits(resolveProjectTypeAliasesNative(f0, cfgFiles)))
+    ownFiles0.add(hoistConfigReaders(hoistModuleValInits(resolveProjectTypeAliasesNative(f0, cfgFiles))))
     owi = owi + 1
   }
 
@@ -2728,6 +2733,8 @@ func nativeMiddleEndOptions(
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
   sharedInterner: in List[DefPathInterner] = newList(),
+  rangeSubjectsOut: in Map[String, String] = newMap(),
+  proofs: in Option[PackageProofs] = None,
 ): MiddleEndOptions {
   // #7198, audited in #7201: see `compileToNativeWithFeatures`.
   MiddleEndOptions(
@@ -2747,6 +2754,7 @@ func nativeMiddleEndOptions(
     memberRecvClassesOut = recvClassesOut,
     methodCallAritiesOut = aritiesOut,
     calleeSitesOut = calleesOut,
+    rangeSubjectsOut = rangeSubjectsOut,
     typeArgCalleesOut = newMap(),
     genericItemsOut = genericItemsOut,
     foreignValueRecordsOut = foreignRecordsOut,
@@ -2755,7 +2763,8 @@ func nativeMiddleEndOptions(
     buildInterface = buildInterface,
     interfaceTargets = nativeInterfaceTarget(),
     interfaceOut = ifaceOut,
-    depDefaults = depDefaults
+    depDefaults = depDefaults,
+    proofs = proofs
   )
 }
 
@@ -2878,17 +2887,19 @@ pub func checkProjectTypesNative(
   located
 }
 
-/// `config { }` blocks on native (docs/25, #7435).  Each field becomes a
-/// module-level `val` named `Block.field` -- the key a `Block.field` read
-/// resolves to -- whose initializer calls a `Std.ConfigHost` reader.  Native
-/// stores a `val` with a call initializer in a static global that start-up code
-/// fills in before `main` (`hoistModuleValInits`, `Lyric.LlvmCodegen.loadModuleGlobal`),
-/// so the environment is read once, as on dotnet and the JVM, and a missing,
-/// malformed or out-of-range value stops startup with exit 78 inside the runtime.
-/// Runs after type checking, which has already validated the block (G0009,
-/// G0010, G0013); `import Std.ConfigHost` is added when a block is lowered, so
-/// the reader joins the bundled stdlib closure.
-func lowerConfigBlocksNative(file: in SourceFile): SourceFile {
+/// `config { }` blocks on native (docs/25, #7435), in two steps around the type check.  A field is
+/// a module-level `val` named `Block.field` -- the key a `Block.field` read resolves to -- that
+/// holds the call of a function reading it through a `Std.ConfigHost` reader.  Native stores a
+/// `val` with a call initializer in a static global that start-up code fills in before `main`
+/// (`Lyric.LlvmCodegen.loadModuleGlobal`), so the environment is read once, as on dotnet and the
+/// JVM, and a missing, malformed or out-of-range value stops startup with exit 78 inside the
+/// runtime.
+///
+/// `hoistConfigReaders` runs BEFORE the check and adds each field's reader function (and
+/// `import Std.ConfigHost`, so the reader joins the bundled stdlib closure): the check types it and
+/// the TIR builder builds its body like any other function, so the lowering from TIR needs no AST
+/// path for it.  The block itself stays for the check to validate (G0009, G0010, G0013).
+func hoistConfigReaders(file: in SourceFile): SourceFile {
   var hasConfig = false
   for it in file.items {
     match it.kind {
@@ -2901,23 +2912,19 @@ func lowerConfigBlocksNative(file: in SourceFile): SourceFile {
   }
   val pkgName = dottedPath(file.packageDecl.path)
   val items: List[Item] = newList()
-  val hoisted: List[Item] = newList()
+  for it in file.items {
+    items.add(it)
+  }
   for it in file.items {
     match it.kind {
       case IConfig(decl) -> {
         for cf in decl.fields {
-          val valName = decl.name + "." + cf.name
           val ty = configFieldBaseType(cf.ty)
-          val reader = configReaderCall(decl.name, cf, pkgName)
-          items.add(configFieldValItem(it, valName, ty, mvInitCallExpr(valName, cf.span), cf))
-          hoisted.add(mvInitFuncItem(valName, ty, reader, cf.span))
+          items.add(mvInitFuncItem(decl.name + "." + cf.name, ty, configReaderCall(decl.name, cf, pkgName), cf.span))
         }
       }
-      case _ -> items.add(it)
+      case _ -> ()
     }
-  }
-  for h in hoisted {
-    items.add(h)
   }
   val imports: List[ImportDecl] = newList()
   var hasHost = false
@@ -2950,6 +2957,42 @@ func lowerConfigBlocksNative(file: in SourceFile): SourceFile {
     fileAnnotations = file.fileAnnotations,
     packageDecl = file.packageDecl,
     imports = imports,
+    items = items,
+    span = file.span
+  )
+}
+
+/// The second step, AFTER the check: each field of a `config` block becomes the module-level `val
+/// Block.field` holding the call of the reader function `hoistConfigReaders` added.
+func lowerConfigBlocksNative(file: in SourceFile): SourceFile {
+  var hasConfig = false
+  for it in file.items {
+    match it.kind {
+      case IConfig(decl) -> if decl.fields.count > 0 { hasConfig = true }
+      case _ -> ()
+    }
+  }
+  if not hasConfig {
+    return file
+  }
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IConfig(decl) -> {
+        for cf in decl.fields {
+          val valName = decl.name + "." + cf.name
+          items.add(configFieldValItem(it, valName, configFieldBaseType(cf.ty), mvInitCallExpr(valName, cf.span), cf))
+        }
+      }
+      case _ -> items.add(it)
+    }
+  }
+  SourceFile(
+    moduleDoc = file.moduleDoc,
+    files = file.files,
+    fileAnnotations = file.fileAnnotations,
+    packageDecl = file.packageDecl,
+    imports = file.imports,
     items = items,
     span = file.span
   )
@@ -3224,8 +3267,8 @@ func appendBundledUnits(
 /// The TIR of a bundled stdlib package for the `--via-tir` census: the package is checked
 /// against its import closure with numbered nodes and built, and its functions that TIR covers
 /// are lowered from it instead of from the AST.  Empty when the package does not check or build
-/// (it then stays on the AST path whole, silently: the census does not report it, so a package
-/// missing from the bundled line is the place to look).
+/// (a reachable function of such a package then fails the build with N0007, `nativeLoweringFailure`; the
+/// census does not report the package, so a package missing from the bundled line is the place to look).
 func bundledTirOf(
   pkg: in String, f: in SourceFile, stdlib: in NativeStdlib, interner: in DefPathInterner
 ): Option[TirBuild.PackageBuild] {
@@ -3264,35 +3307,22 @@ func bundledTirOf(
       }
     }
   }
-  val file0 = Resolve.renumberNodeIds(f).file
-  val noIterElems: Map[String, ExternIterInfo] = newMap()
   val noResolvers: List[ExternIterResolver] = newList()
-  val tcRes = checkWithImportedPackagesForTargetIterShared(
-    file0,
+  pipeBundledPackageTir(
+    pkg,
+    f,
     visible,
-    true,
-    SMSUnchecked,
-    noIterElems,
-    noResolvers,
-    interner
+    interner,
+    BundledTirOptions(
+      nativeIntrinsics = true,
+      stringSurface = SMSUnchecked,
+      bindListLiteralTypes = true,
+      externIterResolver = noResolvers,
+      depDefaults = TirBuild.newDepDefaults(),
+      trace = LlvmTir.tirTraceRequested(),
+      traceLabel = "native via-TIR"
+    )
   )
-  for d in tcRes.diagnostics {
-    if d.severity == DiagError {
-      if LlvmTir.tirTraceRequested() {
-        Console.error("native via-TIR: bundled package " + pkg + " does not check, so it stays on the AST path")
-      }
-      return None
-    }
-  }
-  val pb = TirBuild.buildPackage(TirBuild.newTyConvCtx(tcRes.symbols), tcRes.symbols, file0, pkg)
-  if LlvmTir.tirTraceRequested() {
-    for failed in pb.failed {
-      if failed.messages.count > 0 {
-        Console.error("native via-TIR: bundled " + pkg + " cannot build " + failed.name + ": " + failed.messages[0])
-      }
-    }
-  }
-  Some(value = pb)
 }
 
 /// The TIR of a bundle monomorphised (docs/70 section 7.2, D500) as the code generator receives it,
@@ -3302,12 +3332,16 @@ func monoTirInputs(
   interner: in DefPathInterner,
   builds: in List[TirBuild.PackageBuild],
   checkedArith: in Map[String, Bool],
+  rangeSubjects: in Map[String, Map[String, String]],
   ownContracts: in Bool,
+  releaseElided: in Map[String, Bool],
+  monoDiagsOut: in List[Diagnostic] = newList(),
 ): Map[String, List[LlvmTir.TirUnitInput]] {
   // The passes in the order docs/70 section 7.2 gives them: `?` is lowered into matches, contract clauses
   // into asserts (the bundled standard library's always run, the own packages' follow the manifest), then
   // the generics are monomorphised, so an instance carries both.
-  val prop = pipePropagateTir(interner, builds)
+  val shown = pipeShowHelpersTir(interner, builds)
+  val prop = pipePropagateTir(interner, shown.builds)
   val unsignedDone = pipeUnsignedTir(prop.pkgs)
   val loopsDone = pipeLoopsTir(unsignedDone)
   val ownPkgs: List[TirBuild.PackageBuild] = newList()
@@ -3320,7 +3354,7 @@ func monoTirInputs(
       stdPkgs.add(pb)
     }
   }
-  val ownDone = pipeContractsTir(interner, ownPkgs, ownContracts, stdPkgs)
+  val ownDone = pipeContractsTir(interner, ownPkgs, ownContracts, stdPkgs, releaseElided)
   val stdDone = pipeContractsTir(interner, stdPkgs, true, ownPkgs)
   if ownDone.count != ownPkgs.count or stdDone.count != stdPkgs.count {
     panic("Lyric.LlvmBridge: the contract pass changed the number of packages of the bundle")
@@ -3337,9 +3371,12 @@ func monoTirInputs(
       si = si + 1
     }
   }
-  val r = pipeMonoTir(interner, elaborated)
+  val r = pipeMonoTirShown(interner, elaborated, shown.fns)
   val byPkg: Map[String, List[LlvmTir.TirUnitInput]] = newMap()
-  if r.pkgs.count == 0 {
+  for d in pipeMonoDiagnostics(r) {
+    monoDiagsOut.add(d)
+  }
+  if r.pkgs.count == 0 or monoDiagsOut.count > 0 {
     return byPkg
   }
   val last = r.pkgs[r.pkgs.count - 1]
@@ -3354,12 +3391,29 @@ func monoTirInputs(
       }
     }
   }
+  val shared: List[Tir.TFnDecl] = newList()
+  for pb in r.pkgs {
+    for f in pb.pkg.funcs {
+      if f.typeParams.count == 0 and not f.isAsync and not f.isGenerator and isSomeBody(f.body) {
+        shared.add(f)
+      }
+    }
+  }
+  val sharedVals: List[Tir.TModuleVal] = newList()
+  for pb in r.pkgs {
+    for mv in pb.pkg.vals {
+      sharedVals.add(mv)
+    }
+  }
   val instIn = LlvmTir.TirUnitInput(
     pkg = last.pkg,
     names = allNames,
     census = LlvmTir.newTirCensus(),
     instances = r.instances,
-    instCases = last.cases
+    instCases = last.cases,
+    implMethodInsts = r.implMethodInsts,
+    sharedFuncs = shared,
+    sharedVals = sharedVals
   )
   var i = 0
   while i < r.pkgs.count - 1 {
@@ -3371,7 +3425,8 @@ func monoTirInputs(
         names = pb.names,
         census = LlvmTir.newTirCensus(),
         contractsElaborated = true,
-        checkedArith = match mapGet(checkedArith, pb.pkg.name) { case Some(b) -> b; case None -> false }
+        checkedArith = match mapGet(checkedArith, pb.pkg.name) { case Some(b) -> b; case None -> false },
+        rangeSubjects = match mapGet(rangeSubjects, pb.pkg.name) { case Some(m) -> m; case None -> newMap() }
       )
     )
     l.add(instIn)
@@ -3379,6 +3434,13 @@ func monoTirInputs(
     i = i + 1
   }
   byPkg
+}
+
+func isSomeBody(b: in Option[Tir.TExpr]): Bool {
+  match b {
+    case Some(_) -> true
+    case None -> false
+  }
 }
 
 /// Each bundled/own file's OWN direct import package names, keyed by its
@@ -3772,17 +3834,6 @@ func linkAndEmitNative(
   componentPkgs: in List[ComponentPkg],
   pluginAbi: in String,
 ): Bool {
-  // #7585: `Self` nested inside a generic type argument (`List[Self]`,
-  // `Option[Self]`) in an interface method signature has no uniform
-  // erased representation on native (unlike a bare `Self`, which erases
-  // to a pointer-width raw pointer) — report it as a proper `N0006`
-  // diagnostic and abort BEFORE codegen, exactly like the mode checker's
-  // own pre-codegen gates (`N0100`, above), instead of letting
-  // `Lyric.LlvmCodegen`'s internal (and here unreachable) defensive panic
-  // surface as an unhandled exception with a stack trace.
-  if DiagUtil.diagReportAndAbort(nativeSelfShapeDiagnostics(units)) {
-    return false
-  }
   // Resolve the target triple before codegen (the datalayout depends
   // on it, as does how a by-value record crosses the C boundary).
   var effTriple = normalizeNativeTriple(triple)

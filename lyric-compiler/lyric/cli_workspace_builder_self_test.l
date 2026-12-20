@@ -28,6 +28,7 @@ import Lyric.Cli as Cli
 import Lyric.Manifest as Mf
 import Lyric.Emitter as Emitter
 import Lyric.Workspace as Ws
+import Lyric.Lockfile as LF
 
 func tempBase(): String {
   Environment.getVarOrDefault("TMPDIR", Environment.getVarOrDefault("TEMP", Environment.getVarOrDefault("TMP", "/tmp")))
@@ -107,7 +108,7 @@ test "collectTransitiveDepDlls: path dep is discovered" {
 
   val seen: List[String] = newList()
   val result: List[String] = newList()
-  Cli.collectTransitiveDepDlls(bDir, None, seen, result)
+  Cli.collectTransitiveDepDlls(bDir, None, LF.emptyLockFile(), seen, result)
 
   assertTrue(listContainsPrefix(seen, "Fixture.C"), "collectTransitiveDepDlls: seen contains Fixture.C")
   assertEqualInt(result.count, 1, "collectTransitiveDepDlls: exactly one transitive dep recorded")
@@ -146,7 +147,7 @@ test "collectTransitiveDepDlls: multi-level transitive chain" {
 
   val seen: List[String] = newList()
   val result: List[String] = newList()
-  Cli.collectTransitiveDepDlls(bDir, None, seen, result)
+  Cli.collectTransitiveDepDlls(bDir, None, LF.emptyLockFile(), seen, result)
 
   assertTrue(listContainsPrefix(seen, "Fixture.C"), "multi-level: seen contains Fixture.C")
   assertTrue(listContainsPrefix(seen, "Fixture.D"), "multi-level: seen contains Fixture.D (two hops away)")
@@ -169,7 +170,7 @@ test "collectTransitiveDepDlls: missing DLL is skipped" {
 
   val seen: List[String] = newList()
   val result: List[String] = newList()
-  Cli.collectTransitiveDepDlls(bDir, None, seen, result)
+  Cli.collectTransitiveDepDlls(bDir, None, LF.emptyLockFile(), seen, result)
 
   assertEqualInt(result.count, 0, "missing-dll: nothing recorded when the DLL is absent")
   cleanup(root)
@@ -191,7 +192,7 @@ test "collectTransitiveDepDlls: already-seen name is not re-added" {
   val seen: List[String] = newList()
   seen.add("Fixture.C")
   val result: List[String] = newList()
-  Cli.collectTransitiveDepDlls(bDir, None, seen, result)
+  Cli.collectTransitiveDepDlls(bDir, None, LF.emptyLockFile(), seen, result)
 
   assertEqualInt(result.count, 0, "already-seen: pre-seeded name is not re-recorded")
   cleanup(root)
@@ -958,12 +959,9 @@ func writeNuspecWithTags(pkgDir: in String, id: in String, tags: in String): Uni
   )
 }
 
-test "restoredDepTargetError: a registry package whose tags exclude the target is F0055 (#9031)" {
-  val root = freshTempDir("regtags")
-  val pkgDir = mkPackageDir(root, "q", "[package]\nname = \"Q\"\nversion = \"1.0.0\"\n")
-  writeNuspecWithTags(pkgDir, "Q", "lyric-package lyric-target-jvm")
-  val dep = registryDep("Q")
-  match Cli.restoredDepTargetError(dep, pkgDir, "App", "dotnet") {
+test "nuspecTargetError: a registry package whose tags exclude the target is F0055 (#9031)" {
+  val nuspec = "<package><metadata><tags>lyric-package lyric-target-jvm</tags></metadata></package>"
+  match Cli.nuspecTargetError(nuspec, "Q", "App -> Q", "dotnet") {
     case Some(msg) -> {
       assertTrue(Str.contains(msg, "F0055"), "carries F0055")
       assertTrue(Str.contains(msg, "[jvm]"), "names the package's targets")
@@ -971,39 +969,138 @@ test "restoredDepTargetError: a registry package whose tags exclude the target i
     }
     case None -> assertTrue(false, "dotnet must be refused")
   }
-  match Cli.restoredDepTargetError(dep, pkgDir, "App", "jvm") {
+  match Cli.nuspecTargetError(nuspec, "Q", "App -> Q", "jvm") {
+    case Some(_) -> assertTrue(false, "jvm must be accepted")
+    case None -> ()
+  }
+}
+
+test "nuspecTargetError: a registry package with no target tags supports every target (#9031)" {
+  val nuspec = "<package><metadata><tags>lyric-package</tags></metadata></package>"
+  match Cli.nuspecTargetError(nuspec, "Q", "App -> Q", "native") {
+    case Some(_) -> assertTrue(false, "a pre-field package supports all targets")
+    case None -> ()
+  }
+}
+
+func gitDep(name: in String): Mf.DependencyEntry {
+  Mf.DependencyEntry(
+    name = name,
+    source = Mf.DepSource.Git(url = "file:///unused", refKind = "tag", refValue = "v1", subdir = None),
+    registry = None
+  )
+}
+
+func lockGitCheckout(appDir: in String, name: in String, checkout: in String): Unit {
+  val lf = LF.addOrUpdatePackage(
+    LF.emptyLockFile(),
+    LF.LockedPackage(
+      name = name,
+      version = "1.0.0",
+      source = "git:file:///unused#v1",
+      sha512 = None,
+      path = Some(value = checkout)
+    )
+  )
+  writeFileOrPanic(Path.join(appDir, "lyric.lock"), LF.serializeLockFile(lf))
+}
+
+func appManifestWithGitDep(appDir: in String, name: in String): Mf.Manifest {
+  val text = "[package]\nname = \"App\"\nversion = \"1.0.0\"\n\n[dependencies]\n" + name +
+    " = { git = \"file:///unused\", tag = \"v1\" }\n"
+  writeFileOrPanic(Path.join(appDir, "lyric.toml"), text)
+  match Mf.parseManifest(text, Path.join(appDir, "lyric.toml")) {
+    case Ok(m) -> m
+    case Err(_) -> panic("fixture manifest must parse")
+  }
+}
+
+test "restoredTargetSupportError: a git checkout is judged by its lyric.toml (#9031)" {
+  val root = freshTempDir("gitdep")
+  val appDir = mkPackageDir(root, "app", "")
+  val checkout = mkPackageDir(root, "g", "[package]\nname = \"G\"\nversion = \"1.0.0\"\ntargets = [\"dotnet\"]\n")
+  lockGitCheckout(appDir, "G", checkout)
+  val manifest = appManifestWithGitDep(appDir, "G")
+  val mfPath = Path.join(appDir, "lyric.toml")
+  match Cli.restoredTargetSupportError(mfPath, manifest, "jvm") {
+    case Some(msg) -> assertTrue(Str.contains(msg, "App -> G"), "git dependency refused for jvm, with its chain")
+    case None -> assertTrue(false, "jvm must be refused")
+  }
+  match Cli.restoredTargetSupportError(mfPath, manifest, "dotnet") {
+    case Some(_) -> assertTrue(false, "dotnet must be accepted")
+    case None -> ()
+  }
+  cleanup(root)
+}
+
+test "restoredTargetSupportError: a git checkout's own dependencies are checked too (#9031)" {
+  val root = freshTempDir("gitdeep")
+  val appDir = mkPackageDir(root, "app", "")
+  val jvmOnly = mkPackageDir(root, "jvmonly", "[package]\nname = \"J\"\nversion = \"1.0.0\"\ntargets = [\"jvm\"]\n")
+  val checkout = mkPackageDir(
+    root,
+    "g",
+    "[package]\nname = \"G\"\nversion = \"1.0.0\"\n\n[dependencies]\nJ = { path = \"../jvmonly\" }\n"
+  )
+  lockGitCheckout(appDir, "G", checkout)
+  val manifest = appManifestWithGitDep(appDir, "G")
+  val mfPath = Path.join(appDir, "lyric.toml")
+  match Cli.restoredTargetSupportError(mfPath, manifest, "dotnet") {
+    case Some(msg) -> assertTrue(Str.contains(msg, "App -> G -> J"), "names the chain through the checkout: " + msg)
+    case None -> assertTrue(false, "the checkout's jvm-only dependency must be refused on dotnet")
+  }
+  match Cli.restoredTargetSupportError(mfPath, manifest, "jvm") {
     case Some(_) -> assertTrue(false, "jvm must be accepted")
     case None -> ()
   }
   cleanup(root)
 }
 
-test "restoredDepTargetError: a registry package with no target tags supports every target (#9031)" {
-  val root = freshTempDir("regnotags")
-  val pkgDir = mkPackageDir(root, "q", "[package]\nname = \"Q\"\nversion = \"1.0.0\"\n")
-  writeNuspecWithTags(pkgDir, "Q", "lyric-package")
-  match Cli.restoredDepTargetError(registryDep("Q"), pkgDir, "App", "native") {
-    case Some(_) -> assertTrue(false, "a pre-field package supports all targets")
-    case None -> ()
-  }
+test "collectTransitiveDepDlls: a restored git dependency is linked (#9037)" {
+  val root = freshTempDir("gitlink")
+  val checkout = mkPackageDir(root, "g", "[package]\nname = \"G\"\nversion = \"1.0.0\"\n")
+  touchBinDll(checkout, "G.dll")
+  val appDir = mkPackageDir(root, "app", "")
+  lockGitCheckout(appDir, "G", checkout)
+  val manifest = appManifestWithGitDep(appDir, "G")
+  val lf = LF.addOrUpdatePackage(
+    LF.emptyLockFile(),
+    LF.LockedPackage(
+      name = "G",
+      version = "1.0.0",
+      source = "git:file:///unused#v1",
+      sha512 = None,
+      path = Some(value = checkout)
+    )
+  )
+  // The consumer's own dependency walk starts from its manifest directory.
+  writeFileOrPanic(
+    Path.join(appDir, "lyric.toml"),
+    "[package]\nname = \"App\"\nversion = \"1.0.0\"\n\n[dependencies]\nG = { git = \"file:///unused\", tag = \"v1\" }\n"
+  )
+  val seen: List[String] = newList()
+  val result: List[String] = newList()
+  Cli.collectTransitiveDepDlls(appDir, None, lf, seen, result)
+  assertEqualInt(result.count, 1, "the git checkout's DLL is recorded: " + manifest.packageSection.name)
+  assertEqual(result[0], "G\t" + Path.join(Path.join(checkout, "bin"), "G.dll"), "name and checkout DLL path")
   cleanup(root)
 }
 
-test "restoredDepTargetError: a git checkout is judged by its lyric.toml (#9031)" {
-  val root = freshTempDir("gitdep")
-  val pkgDir = mkPackageDir(root, "g", "[package]\nname = \"G\"\nversion = \"1.0.0\"\ntargets = [\"dotnet\"]\n")
-  val dep = Mf.DependencyEntry(
-    name = "G",
-    source = Mf.DepSource.Git(url = "file:///unused", refKind = "tag", refValue = "v1", subdir = None),
-    registry = None
+test "collectTransitiveDepDlls: a path dependency in another workspace keeps its workspace dependencies (#9037)" {
+  val root = freshTempDir("foreignws")
+  writeFileOrPanic(Path.join(root, "lyric.toml"), "[workspace]\nexclude = []\n")
+  val xDir = mkPackageDir(root, "X", "[package]\nname = \"Fixture.X\"\nversion = \"0.1.0\"\n")
+  touchBinDll(xDir, "Fixture.X.dll")
+  val bDir = mkPackageDir(
+    root,
+    "B",
+    "[package]\nname = \"Fixture.B\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"Fixture.X\" = { workspace = true }\n"
   )
-  match Cli.restoredDepTargetError(dep, pkgDir, "App", "jvm") {
-    case Some(msg) -> assertTrue(Str.contains(msg, "F0055"), "git dependency refused for jvm")
-    case None -> assertTrue(false, "jvm must be refused")
-  }
-  match Cli.restoredDepTargetError(dep, pkgDir, "App", "dotnet") {
-    case Some(_) -> assertTrue(false, "dotnet must be accepted")
-    case None -> ()
-  }
+  // The consumer is outside the workspace, so its own workspace context is None.
+  val seen: List[String] = newList()
+  val result: List[String] = newList()
+  Cli.collectTransitiveDepDlls(bDir, None, LF.emptyLockFile(), seen, result)
+  assertEqualInt(result.count, 1, "the foreign workspace member is found through B's own workspace")
+  assertTrue(Str.startsWith(result[0], "Fixture.X\t"), "recorded as Fixture.X: " + result[0])
   cleanup(root)
 }

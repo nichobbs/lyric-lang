@@ -1,0 +1,45 @@
+# lyric-search conformance — the SearchClient conformance suite run against the
+# Elasticsearch and Meilisearch backends of lyric-search, over HTTP, against
+# in-memory fakes that keep state (src/).
+#
+# A separate project, as lyric-grpc/interop is: lyric-conformance depends on
+# lyric-search for the SearchClient interface, so lyric-search cannot depend on
+# lyric-conformance, and the two backends are mutually exclusive features of
+# lyric-search that this project forwards (docs/24 section 2.3):
+#
+#   lyric test --manifest lyric-search/conformance/lyric.toml                    # Elasticsearch
+#   lyric test --manifest lyric-search/conformance/lyric.toml \
+#     --no-default-features --features meilisearch                               # Meilisearch
+#   add --target jvm for the JVM.
+#
+# See lyric-conformance/README.md ("Search against the Elasticsearch and
+# Meilisearch backends") for what the fakes model and what they cannot prove,
+# and scripts/ci/search-conformance.sh.
+
+[package]
+name        = "Lyric.Search.Conformance"
+version     = "0.1.0"
+stability   = "experimental"
+description = "Runs the SearchClient conformance suite against lyric-search's Elasticsearch and Meilisearch backends."
+authors     = ["Lyric Contributors"]
+license     = "MIT"
+
+[project]
+name            = "Lyric.Search.Conformance"
+output          = "single"
+output_assembly = "Search.Conformance.dll"
+
+[project.packages]
+"Search.Fakes" = "src"
+
+[project.tests]
+"Search.Conformance.BackendTests" = "tests/backend_conformance_tests.l"
+
+[features]
+default       = ["elasticsearch"]
+elasticsearch = []
+meilisearch   = []
+
+[dependencies]
+"Lyric.Search"      = { path = ".." }
+"Lyric.Conformance" = { path = "../../lyric-conformance" }

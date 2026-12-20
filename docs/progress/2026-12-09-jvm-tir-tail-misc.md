@@ -1,0 +1,5 @@
+# JVM on TIR: `toSlice` of a slice, `Char` widening, `toString` of a `Never` (docs/70 phase 4b part 15, D1300)
+
+Three single-function fallbacks of the compiler self-test census (run 48317571384 on ccf5274: `fixed_array_self_test` 2, `auto_ffi_jvm_self_test` 1, `propagate_ctor_operand_self_test` 1) lower from TIR. Pinned by `scripts/ci/jvm-via-tir/tailmisc.l`: 4 of 4 functions from TIR, 1 of 4 before.
+
+Still open from the same census: the erased generic `impl` method (`unitgeneric`'s `Id.apply`: Tir.Mono instantiates a generic method of a non-generic `impl` per call site, while the AST dispatches through one erased `(Object)Object` method; needs a Tir.Mono policy that keeps such a member generic under the functions-only policy, as it does for the members of a generic type), array index of a refined `Long`, nested array zero values, buffers of arrays, the extern `slice[Byte]`/`byte[]` family, generic-interface receivers, and the overloaded-function family of the Ui libraries (rerun after #9889).

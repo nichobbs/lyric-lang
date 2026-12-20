@@ -1,0 +1,9 @@
+# D1416 - the Pass 1 state-machine field prediction counts the intermediate values of a suspending match arm (docs/70 phase 4c part 23)
+
+**Status:** shipped (#10044: three of its refusals; the issue stays open for the other async shapes)
+
+Pass 1 of the MSIL code generator declares the fields of each async state machine before any body is lowered, from `countSmFieldsMsil`, and the typed-IR lowering of the body must fit them (the class is padded up to the prediction, never grown). For a `match` arm that can suspend the prediction held one field per name the pattern binds. The typed-IR lowering also keeps the intermediate values of the pattern across the suspension: the payload of a constructor pattern with patterns of its own, a tuple, a record, and the subject of an `@` binding. `Some((n, s))` therefore needed three fields where two were predicted, and `async_match_suspend`'s `nestedPattern`, `atPattern` and `statementMatch` fell back with "more state-machine fields than Pass 1 predicted" (found by the census of D1403, and in `lyric-search`).
+
+`patternAwaitFieldsUpperBoundMsil` now adds `patternNestedValueTempsMsil`, one field for each constructor pattern with arguments, tuple, record, type test and `@` binding of the pattern (the widest alternative of an or-pattern). The prediction is an upper bound as it was before: a surplus is padded with dead `object` fields, so no later type's FieldDef token moves. The refusal now names the two counts it compared, so the next shape that exceeds the prediction is diagnosable from the message.
+
+`scripts/ci/msil-via-tir/async_match_nested.l` (registered in `msil-via-tir-e2e.sh`, 4 of 4 functions lowered from TIR) covers the nested constructor and tuple and the `@` shapes. `async_match_suspend`, `async_sm`, `async_spawn`, `async_for_loop_suspend`, `await_hoist_typed`, `hoisted_literal_shape` and `list_literal_join` pass.

@@ -738,6 +738,17 @@ test "PUSH_PROMISE on stream 0 is PROTOCOL_ERROR" {
   assertParseErr(hdr(5, 4, 0, 4), payload, H2ProtocolError, true, "push-promise stream 0")
 }
 
+test "PUSH_PROMISE promising stream 0 is PROTOCOL_ERROR" {
+  val payload: slice[Byte] = [0u8, 0u8, 0u8, 0u8]
+  assertParseErr(hdr(5, 4, 1, 4), payload, H2ProtocolError, true, "push-promise promised stream 0")
+}
+
+test "a PUSH_PROMISE whose promised id has only the reserved bit set is PROTOCOL_ERROR" {
+  // The reserved high bit is masked off (§4.1), leaving promised stream 0.
+  val payload: slice[Byte] = [128u8, 0u8, 0u8, 0u8]
+  assertParseErr(hdr(5, 4, 1, 4), payload, H2ProtocolError, true, "push-promise reserved bit only")
+}
+
 test "PUSH_PROMISE with fewer than 4 payload octets is FRAME_SIZE_ERROR" {
   // Missing the 4-octet promised-stream-id field entirely.
   val payload: slice[Byte] = [0u8, 0u8, 2u8]

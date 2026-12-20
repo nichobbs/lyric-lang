@@ -1,25 +1,14 @@
-//! jvm_manifest_package_cycle_self_test.l — regression coverage for #6024:
-//! `lyric build --manifest ... --target jvm` on a project whose
-//! `[project.packages]` form a legitimate import cycle used to fail
-//! type-checking the entry package's own qualified types.
+//! jvm_manifest_package_cycle_self_test.l — a project whose `[project.packages]` import each other is `B0020`
+//! (docs/20, D1460) before any package is checked, on every target.
 //!
-//! Root cause: `Jvm.Bridge.compileProjectToJarBundledWithFeatures` built its
-//! flat cross-package `importedPkgs` list from every STDLIB file plus every
-//! NON-entry sibling project package, but never added the ENTRY package's
-//! (`pkgSrcs[0]`) own items. A sibling package importing the entry package
-//! back — e.g. `Web.Kernel.Runtime` importing `Web` for `Request`/`Response`
-//! (a real cycle: `Web` also imports `Web.Kernel.Runtime` for `serve`) — saw
-//! the entry package's public types as entirely unknown
-//! (`error[T0014] unknown qualified type 'Web.Request'`), even though a
-//! non-cyclic multi-package library (whose siblings never reference the
-//! entry package) built fine, and the single-file bundled JVM path (which
-//! folds the whole transitive import closure into one flat registry, entry
-//! package included) resolved the identical cycle correctly.
+//! History: #6024 reported that `lyric build --manifest ... --target jvm` on such a project failed type-checking the entry
+//! package's own qualified types (`error[T0014] unknown qualified type 'Web.Request'`), because a sibling that imported the entry
+//! package back saw none of its types. The cycle was `Web` and `Web.Kernel.Runtime` of lyric-web; D1460 makes a cycle an error (lyric-web's
+//! shared interfaces moved to the leaf package `Web.Jobs`), so the fixture that guarded "a cycle builds" now guards that a cycle is
+//! refused cleanly: the build fails, writes no output and does not crash.
 //!
-//! Fixture below mirrors the real `Web` / `Web.Kernel.Runtime` shape at
-//! minimal size: `Cycle` (entry, declares `func main`) imports `Cycle.Kernel`
-//! for `handle`; `Cycle.Kernel` imports `Cycle` back for the `Request` /
-//! `Response` record types its `handle` signature names.
+//! The fixture mirrors the old shape at minimal size: `Cycle` (entry, declares `func main`) imports `Cycle.Kernel` for `handle`;
+//! `Cycle.Kernel` imports `Cycle` back for the `Request` and `Response` record types its signature names.
 //!
 //! Run in CI via:
 //!   lyric test lyric-compiler/lyric/jvm_manifest_package_cycle_self_test.l
@@ -102,7 +91,7 @@ func cycleKernelSource(): String {
 // ─── Bridge-level test: isolates the fix inside `Jvm.Bridge` directly,
 // mirroring `jvm_cross_package_collision_self_test.l`'s `compileAndRunJvm`
 // pattern (no manifest / filesystem dependency walk involved).
-test "compileProjectToJarBundledWithFeatures: entry package's own types resolve in a sibling that imports it back (#6024)" {
+test "compileProjectToJarBundledWithFeatures: packages that import each other are refused and write no jar (B0020, #6024)" {
   val dir = freshTempDir("bridge")
   defer {
     cleanup(dir)
@@ -134,22 +123,13 @@ test "compileProjectToJarBundledWithFeatures: entry package's own types resolve 
     "0.1.0",
     noPaths
   )
-  assertTrue(
-    ok,
-    "compileProjectToJarBundledWithFeatures: a same-manifest package cycle through the entry package compiles " +
-      "(previously error[T0014] unknown qualified type 'Cycle.Request')"
-  )
-  val args: List[String] = newList()
-  args.add("-jar")
-  args.add(jarPath)
-  val result = Capture.runCaptureWithDiagnostics("java", args, "")
-  assertEqualInt(result.exitCode, 0, "compileAndRun: exit 0 (stderr=" + result.stderr + ")")
-  assertEqual(Str.trim(result.stdout), "handled:/hello", "compileAndRun: cycle round-trips through both packages")
+  assertTrue(not ok, "compileProjectToJarBundledWithFeatures: a same-manifest package cycle is refused (B0020)")
+  assertTrue(not File.fileExists(jarPath), "compileProjectToJarBundledWithFeatures: a refused cycle writes no jar")
 }
 
 // ─── Manifest-level test: the exact `--manifest ... --target jvm` path the
 // issue reports broken, via `Cli.buildProject` (`buildProjectFromManifest`).
-test "buildProject: --manifest --target jvm builds a same-manifest package cycle and it runs correctly (#6024)" {
+test "buildProject: --manifest --target jvm refuses a same-manifest package cycle and writes no output (B0020, #6024)" {
   val root = freshTempDir("manifest")
   defer {
     cleanup(root)
@@ -186,29 +166,13 @@ test "buildProject: --manifest --target jvm builds a same-manifest package cycle
     noPre,
     noDefines
   )
-  assertEqualInt(
-    rc,
-    0,
-    "buildProject: a --manifest --target jvm build of a cyclic-package project succeeds — previously " +
-      "error[T0014] unknown qualified type 'Cycle.Request'/'Cycle.Response' (#6024)"
-  )
+  assertTrue(rc != 0, "buildProject: a --manifest --target jvm build of a cyclic-package project fails (B0020)")
   val jarPath = Path.join(Path.join(root, "bin"), "Cycle.dll")
-  assertTrue(File.fileExists(jarPath), "buildProject: the Jvm manifest build produced an output artifact")
-  val args: List[String] = newList()
-  args.add("-jar")
-  args.add(jarPath)
-  val result = Capture.runCaptureWithDiagnostics("java", args, "")
-  assertEqualInt(result.exitCode, 0, "buildProject output: exit 0 (stderr=" + result.stderr + ")")
-  assertEqual(
-    Str.trim(result.stdout),
-    "handled:/hello",
-    "buildProject output: the cyclic-package program runs and round-trips through both packages"
-  )
+  assertTrue(not File.fileExists(jarPath), "buildProject: the refused Jvm manifest build wrote no output artifact")
 }
 
-// ─── Regression guard: the identical fixture already worked on --target
-// dotnet before this fix (the issue's own scope note) — must keep working.
-test "buildProject: the same cyclic-package fixture still builds on --target dotnet (regression guard)" {
+// ─── The same refusal on --target dotnet (the fixture built there even before #6024).
+test "buildProject: the same cyclic-package fixture is refused on --target dotnet (B0020)" {
   val root = freshTempDir("manifest-dotnet")
   defer {
     cleanup(root)
@@ -245,5 +209,9 @@ test "buildProject: the same cyclic-package fixture still builds on --target dot
     noPre,
     noDefines
   )
-  assertEqualInt(rc, 0, "buildProject: --target dotnet still builds the cyclic-package fixture")
+  assertTrue(rc != 0, "buildProject: --target dotnet refuses the cyclic-package fixture (B0020)")
+  assertTrue(
+    not File.fileExists(Path.join(Path.join(root, "bin"), "Cycle.dll")),
+    "buildProject: the refused dotnet build wrote no output artifact"
+  )
 }

@@ -1,0 +1,7 @@
+[package]
+name = "reject-mono-marker-bound-primitive"
+version = "0.1.0"
+[project]
+name = "RejectMonoMarkerBoundPrimitive"
+[project.packages]
+"App" = "app"

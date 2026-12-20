@@ -1,0 +1,14 @@
+[package]
+name = "OverApp"
+version = "0.1.0"
+
+[project]
+name = "OverApp"
+output = "single"
+output_assembly = "OverApp.dll"
+
+[project.packages]
+"OverApp" = "src/app.l"
+
+[dependencies]
+"OverLib" = { path = "../lib" }

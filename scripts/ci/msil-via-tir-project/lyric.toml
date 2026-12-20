@@ -1,0 +1,12 @@
+[package]
+name = "MsilViaTirProject"
+version = "0.1.0"
+
+[project]
+name = "MsilViaTirProject"
+output = "single"
+output_assembly = "MsilViaTirProject.dll"
+
+[project.packages]
+"MLib" = "lib"
+"MApp" = "app"

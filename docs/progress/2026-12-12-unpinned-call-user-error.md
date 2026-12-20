@@ -1,0 +1,3 @@
+# Checker: a same-package generic call still unsolved after the body is T0224 (docs/70 phase 5b part 4, D1381)
+
+`val b = newBag()` never used again, or a bare `emptyBox()`, over a same-package generic whose result mentions `T` reported `I0002 ... the checker gave no usable type` from the TIR builder. The checker now records every call of a same-package generic (D1380 recorded only those whose result does not mention the parameter) and reports T0224 when nothing fixed it; `emptyBox().orDefault(5)` is fixed by the method call's argument (`recordReceiverCallSolution`). Reject corpus cases `unpinned_same_package_unused_binding` and `unpinned_same_package_bare_call`, cases in `typechecker_self_test.l`.

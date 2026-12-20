@@ -43,6 +43,12 @@ record RunOutcome {
 }
 
 func compileAndRunNative(source: in String): RunOutcome {
+  compileAndRunNativeWithExeName(source, false)
+}
+
+// With `passExeName`, the program is run with its own file name as its one argument
+// (`args()` holds the program's arguments only, D1500).
+func compileAndRunNativeWithExeName(source: in String, passExeName: in Bool): RunOutcome {
   val stdlib = findStdlibSourcesNative()
   if stdlib.count == 0 {
     panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
@@ -55,8 +61,11 @@ func compileAndRunNative(source: in String): RunOutcome {
   if not compileToNativeWithFlags(source, stem, stdlib, "", "0", flags, newList(), "", true) {
     panic("native compilation failed for a stdlib self-test program")
   }
-  val noArgs: List[String] = newList()
-  match Process.runCapture(stem, noArgs, 60000) {
+  val runArgs: List[String] = newList()
+  if passExeName {
+    runArgs.add(Path.basename(stem))
+  }
+  match Process.runCapture(stem, runArgs, 60000) {
     case Ok(res) -> RunOutcome(exitCode = nativeExitStatus(res.exitCode), stdout = res.stdout, stderr = res.stderr)
     case Err(e) -> panic("binary could not be started: " + e)
   }
@@ -450,7 +459,7 @@ test "Std.Environment appBaseDirectory: the returned directory actually contains
     "  }\n" +
     "  42\n" +
     "}\n"
-  val r = compileAndRunNative(src)
+  val r = compileAndRunNativeWithExeName(src, true)
   assertEqualInt(r.exitCode, 42, "appBaseDirectory directory actually contains the running binary")
 }
 
@@ -1344,7 +1353,7 @@ test "slice[T] via the list repr: bytes round-trip, listFiles, args (ASan)" {
     "  }\n" +
     "  42\n" +
     "}\n"
-  val r = compileAndRunNative(src)
+  val r = compileAndRunNativeWithExeName(src, true)
   assertEqualInt(r.exitCode, 42, "slice seams: bytes + enumeration + args")
 }
 
@@ -1870,6 +1879,48 @@ func main(): Int {
   assertEqualInt(r.exitCode, 42, "each conversion produced the expected Nat")
 }
 
+// #9345: a `UInt` above the signed range is a valid `Nat`; the conversion zero-extends rather than reading it as negative.
+test "Native: toNat zero-extends a UInt above the signed range and a ULong within it (ASan)" {
+  val src = r#"package T
+import Std.Core
+
+func main(): Int {
+  val u: UInt = 3000000000u32
+  val big: UInt = 4294967295u32
+  val l: ULong = 9000000000000000000u64
+  val ok = u.toNat().toString() == "3000000000" and
+    big.toNat().toString() == "4294967295" and
+    l.toNat().toString() == "9000000000000000000"
+  if ok { 42 } else { 1 }
+}
+"#
+  val r = compileAndRunNative(src)
+  assertEqualInt(r.exitCode, 42, "each unsigned value converted to its own Nat")
+}
+
+// #9186: the methods of a generic record are instantiated per argument type, and `Char`, `Int` and `UInt` share one layout, so
+// the instance of `Box[Char].label` must not serve `Box[Int].label`.
+test "Native: a generic record's method at Char, Int and UInt arguments renders each as its own type (ASan)" {
+  val src = r#"package T
+import Std.Core
+
+record Box[T] {
+  value: T
+  func label(self: in Box[T]): String { "<" + toString(self.value) + ">" }
+}
+
+func main(): Int {
+  val ok = Box(value = 'x').label() == "<x>" and
+    Box(value = 70).label() == "<70>" and
+    Box(value = 3000000000u32).label() == "<3000000000>" and
+    Box(value = -1).label() == "<-1>"
+  if ok { 42 } else { 1 }
+}
+"#
+  val r = compileAndRunNative(src)
+  assertEqualInt(r.exitCode, 42, "each instance rendered its own argument type")
+}
+
 func assertToNatPanics(expr: in String, what: in String): Unit {
   val src = "package T\nimport Std.Core\n\nfunc main(): Int {\n  val n: Nat = " + expr + "\n  42\n}\n"
   val r = compileAndRunNative(src)
@@ -1882,6 +1933,7 @@ test "Native: toNat panics on a negative Int, Long or Double and on NaN (ASan)" 
   assertToNatPanics("(0i64 - 1i64).toNat()", "Long")
   assertToNatPanics("(0.0 - 1.0).toNat()", "Double")
   assertToNatPanics("(0.0 / 0.0).toNat()", "NaN")
+  assertToNatPanics("(18446744073709551615u64).toNat()", "ULong above the Nat range")
 }
 
 // #8363: an unannotated binding whose branches mix a constructed case and a
