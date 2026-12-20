@@ -5751,14 +5751,22 @@ func isDotNamedExtension(tbl: in SymbolTable, recv: in Type, sig: in ResolvedSig
 // the import rule orders bare names (§9.2): 0 for this package (or no import
 // rule), 1 for a package imported whole, 2 for one reached only through a
 // whole import's own whole imports, and -1 for one the imports do not reach
-// (imported only under an alias or selectively, or not at all), whose
-// extensions a method call never binds.
+// (imported only selectively, or not at all), whose extensions a method call
+// never binds.  A package imported under an alias is as near as one imported
+// whole: method syntax carries no qualifier to name the alias (D1530, #9071).
 func dotNamedExtensionTier(tbl: in SymbolTable, origin: in String): Int {
   val curPkg = symTableScopePkg(tbl)
   if origin.length == 0 or origin == curPkg or curPkg.length == 0 or not symTableImportRuleApplies(tbl, curPkg) {
     return 0
   }
-  symTableWholeImportTier(tbl, origin)
+  val whole = symTableWholeImportTier(tbl, origin)
+  if whole < 0 {
+    match symTableAliasOfPackage(tbl, origin) {
+      case Some(_) -> return 1
+      case None -> ()
+    }
+  }
+  whole
 }
 
 // The packages whose extensions `T.m` a method call `recv.m(<argc
@@ -7398,21 +7406,19 @@ func hiddenExtensionsHint(
   if hiddenIn.count == 0 {
     return Some(value = "")
   }
-  // A package imported under an alias or selectively is named in this
-  // file, so its extension is called through it (#8219).
+  // A package imported selectively is named in this file, so its extension
+  // is called through it (#8219).  One imported under an alias is reached
+  // already (`dotNamedExtensionTier`, D1530).
   val via: List[String] = newList()
   for pkg in hiddenIn {
-    match symTableAliasOfPackage(tbl, pkg) {
-      case Some(alias) -> via.add("'" + alias + "." + dotted + "(...)' (" + pkg + " is imported as " + alias + ")")
-      case None -> if symTableScopeAllows(tbl, pkg) {
-        via.add("'" + pkg + "." + dotted + "(...)' (" + pkg + " is imported selectively)")
-      }
+    if symTableScopeAllows(tbl, pkg) {
+      via.add("'" + pkg + "." + dotted + "(...)' (" + pkg + " is imported selectively)")
     }
   }
   if via.count > 0 {
     return Some(
       value = " ('" + dotted + "' is declared by " + joinPackageNames(hiddenIn) +
-        ", whose extensions a method call binds only when the package is imported whole; call it as " +
+        ", whose extensions a method call binds only when the package is imported whole or under an alias; call it as " +
         joinStrs(via, " or ") +
         ")"
     )
@@ -9362,8 +9368,11 @@ func qualifiedUnionCaseSymbol(sc: in Scope, tbl: in SymbolTable, recv: in Expr, 
     usym = symTableTryFindInPackage(tbl, qualifierOfSegs(segs), typeName)
   }
   val uid = match usym {
-    case Some(u) -> match u.kind { case DKUnion(id, _) -> id; case _ -> return None }
-    case None -> return None
+    case Some(u) -> match u.kind {
+      case DKUnion(id, _) -> id
+      case _ -> return qualifiedCaseThroughFacade(tbl, segs, name)
+    }
+    case None -> return qualifiedCaseThroughFacade(tbl, segs, name)
   }
   for cand in symTableTryFindAllNamed(tbl, name) {
     match cand.kind {
@@ -9372,6 +9381,20 @@ func qualifiedUnionCaseSymbol(sc: in Scope, tbl: in SymbolTable, recv: in Expr, 
     }
   }
   None
+}
+
+// `Facade.Union.Case` read as a value, where `Facade` re-exports (`pub use`) or aliases the package declaring
+// `Union`: the resolver names the union and the case is one of its own (#10229, the nullary form of #10230).
+func qualifiedCaseThroughFacade(tbl: in SymbolTable, typeSegs: in List[String], name: in String): Option[Symbol] {
+  if typeSegs.count < 2 {
+    return None
+  }
+  val full: List[String] = newList()
+  for s in typeSegs {
+    full.add(s)
+  }
+  full.add(name)
+  symTableQualifiedCase(tbl, full)
 }
 
 // The package qualifier of a dotted name: every segment but the last, joined

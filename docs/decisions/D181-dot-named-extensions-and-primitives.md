@@ -53,8 +53,8 @@ level. Two cases had no rule in docs/01:
    extensions considered are those of packages the file's imports reach, in
    the order a bare name resolves (§9.2): the calling package's, then those of
    a package imported whole, then those of a package reached only through
-   those packages' whole imports. A package imported only selectively or under
-   an alias does not contribute extensions. At the nearest level an
+   those packages' whole imports. A package imported only selectively does not
+   contribute extensions (one imported under an alias does, D1530). At the nearest level an
    applicable extension is preferred; two packages left (an extension with
    defaulted parameters counting when it takes the call's arguments) are
    T0123, the bare-name ambiguity code, since the case is the same collision.

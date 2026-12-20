@@ -1,0 +1,8 @@
+[package]
+name = "reject-in-write-other-package"
+version = "0.1.0"
+[project]
+name = "RejectInWriteOtherPackage"
+[project.packages]
+"Lib" = "lib"
+"App" = "app"

@@ -9,7 +9,8 @@
 # Package `Lib` only re-exports `Lib.Client` (`pub use Lib.Client`) and the
 # program does `import Lib as L`: `case L.Dot -> ...` must match the
 # scrutinee's own union (not T0122), and a facade with no declarations of its
-# own is a provided package (not T0215).  Default targets: dotnet jvm; `native`
+# own is a provided package (not T0215).  `L.Mark.Dash` and `L.Mark.Tally(n = 4)`
+# name a case with its union through the facade (#10229).  Default targets: dotnet jvm; `native`
 # runs from native-backend-self-tests.sh.
 # ---------------------------------------------------------------------------
 set -euo pipefail
@@ -86,6 +87,7 @@ func main(): Int {
   println(toString(L.MAX))
   println(name(L.Dot))
   println(name(L.Mark.Tally(n = 4)))
+  println(name(L.Mark.Dash))
   println(toString(L.ident(3)))
   val t = L.Thing(n = 2)
   println(t.describe())
@@ -100,7 +102,7 @@ fi
 fail=0
 for target in "${targets[@]}"; do
   got="$("$lyric_bin" run --manifest "$work/lyric.toml" --target "$target" 2>&1 | grep -E '^(dot|dash|tally|7|3|thing2)$' || true)"
-  want=$'dot\ndash\n7\ndot\ntally\n3\nthing2'
+  want=$'dot\ndash\n7\ndot\ntally\ndash\n3\nthing2'
   if [[ "$got" != "$want" ]]; then
     echo "::error::facade pattern on --target $target printed:" >&2
     printf '%s\n' "$got" >&2

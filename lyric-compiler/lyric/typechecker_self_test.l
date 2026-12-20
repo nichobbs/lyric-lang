@@ -8079,7 +8079,7 @@ func extensionPackages(ownExtra: in Bool): List[ImportedPackage] {
   packages.add(
     rulePkg(
       "ExtB",
-      "package ExtB\nimport ExtA\npub func Bag.extra(self: in Bag): Int = self.n + 2\npub func Int.twice(self: in Int): Int = self * 2\npub func Bag.get(self: in Bag): Int = 1\npub func Bag.tag(self: in Bag, k: in Int): Int = k\npub func Bag.cfg(self: in Bag, a: in Int = 1): Int = a\n"
+      "package ExtB\nimport ExtA\npub func Bag.extra(self: in Bag): Int = self.n + 2\npub func Int.twice(self: in Int): Int = self * 2\npub func Bag.get(self: in Bag): Int = 1\npub func Bag.tag(self: in Bag, k: in Int): Int = k\npub func Bag.cfg(self: in Bag, a: in Int = 1): Int = a\npub func viaB(): Int { 0 }\n"
     )
   )
   packages.add(
@@ -8150,15 +8150,24 @@ test "an extension with a defaulted parameter takes part in the ambiguity" {
   assertEqualInt(diagCount(one), 0, "ExtB's alone: " + diagCodesOf(one))
 }
 
-test "an extension imported under an alias is called through it" {
+test "an extension imported under an alias is bound by a method call (D1530)" {
   val cr = checkExtensionCall("import ExtA\nimport ExtB as EB\n", "b.extra()", false)
-  assertTrue(hasDiagCode(cr, "T0113"), "not bound by a method call: " + diagCodesOf(cr))
-  assertTrue(
-    Str.contains(diagMessageFor(cr, "T0113"), "EB.Bag.extra("),
-    "the message names EB.Bag.extra: " + diagMessageFor(cr, "T0113")
-  )
+  assertEqualInt(diagCount(cr), 0, "method syntax through an aliased import: " + diagCodesOf(cr))
   val via = checkExtensionCall("import ExtA\nimport ExtB as EB\n", "EB.Bag.extra(b)", false)
   assertEqualInt(diagCount(via), 0, "through the alias: " + diagCodesOf(via))
+  val both = checkExtensionCall("import ExtA\nimport ExtB as EB\nimport ExtC\n", "b.extra()", false)
+  assertTrue(hasDiagCode(both, "T0123"), "an aliased and a whole import tie: " + diagCodesOf(both))
+  val prim = checkExtensionCall("import ExtA\nimport ExtB as EB\n", "b.n.twice()", false)
+  assertEqualInt(diagCount(prim), 0, "a primitive extension through an alias: " + diagCodesOf(prim))
+}
+
+test "an extension imported only selectively is not bound by a method call" {
+  val cr = checkExtensionCall("import ExtA\nimport ExtB.{viaB}\n", "b.extra()", false)
+  assertTrue(hasDiagCode(cr, "T0113"), "not bound by a method call: " + diagCodesOf(cr))
+  assertTrue(
+    Str.contains(diagMessageFor(cr, "T0113"), "ExtB.Bag.extra("),
+    "the message names ExtB.Bag.extra: " + diagMessageFor(cr, "T0113")
+  )
 }
 
 // T0170 (a warning): an extension that duplicates one of the type's own
@@ -15166,6 +15175,17 @@ test "re-exports: a re-export, a direct import or a selective import makes the n
     0,
     "the file imports hostMake by name"
   )
+}
+
+// A union case named with its union through a package that re-exports the declaring one, as a value and as a
+// construction (#10229): `Facade.Mark.Dot` and `Facade.Mark.Tally(n = 4)`.
+test "re-exports: Facade.Union.Case names a union case, nullary and with fields" {
+  val packages: List[ImportedPackage] = newList()
+  packages.add(reachPackage("package PkgHost\npub union Mark {\n  case Dot\n  case Tally(n: Int)\n}\n"))
+  packages.add(reachPackage("package PkgFacade\npub use PkgHost\npub func facade(): Int { 1 }\n"))
+  val src = "package App\nimport PkgFacade\nfunc f(): Int {\n  val a = PkgFacade.Mark.Dot\n  val b = PkgFacade.Mark.Tally(n = 4)\n  0\n}\n"
+  val cr = checkWithImportedPackages(parse(src).file, packages)
+  assertEqualInt(diagCount(cr), 0, "the qualified cases type: " + diagCodesOf(cr))
 }
 
 test "re-exports: a chain of re-exports reaches; an import on the chain does not" {
