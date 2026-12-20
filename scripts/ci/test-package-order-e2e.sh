@@ -155,7 +155,7 @@ pub protected type Registry {
   }
 }
 func baseLimit(): Int { 5 }
-// A qualified read of a non-literal `pub val` is not linkable (T0115, #6133): the entry is built with the library.
+// A qualified read of a non-literal `pub val` reads the library's static field (D1534; it was a T0115 refusal, #6133, that built the entry with the library).
 pub val defaultLimit: Int = baseLimit()
 pub record Holder {
   name: String
@@ -173,7 +173,7 @@ test "a protected type of another package takes its call-valued field defaults" 
   val reg = Host.Registry()
   assertTrue(reg.add(Host.Entry(id = "a", n = 1)) == 4, "the map and the literal default")
 }
-test "a qualified read of a non-literal pub val builds the entry with the library" {
+test "a qualified read of a non-literal pub val reads the library field" {
   assertTrue(Host.defaultLimit == 5, "defaultLimit")
 }
 test "a record of another package takes its call-valued field default" {
