@@ -40131,7 +40131,9 @@ func tirMemberElidedMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
 }
 
 /// A member header with no instructions (a member the typed IR holds but did not lower: elided by `Tir.Mono` (D1520), or refused and reported as
-/// a fallback) gets the throwing body of an elided member, so no member kind can reach emission with an empty body (D1516).
+/// a fallback) gets the throwing body of an elided member, so no member kind can reach emission with an empty body (D1516). This is safe only
+/// because every refusal fails the build (`addTirStrictDiagnosticsMsil`: I0004, or T0115 for an unreadable module value), so a stub that was not
+/// elided is never emitted; an AST-lowered member always has instructions, so it passes through unchanged.
 func headerWithStubBodyMsil(astFn: in MFunc): MFunc {
   if astFn.insns.count > 0 {
     return astFn
