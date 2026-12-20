@@ -1580,12 +1580,13 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         } else if host.name == hostArrayName() and host.args.count == 1 {
           // A host array of a scalar or `String` element is the CLR array a slice of that element is (D1147).
           match msilTyOf(env, host.args[0]) {
-            case Some(el) -> if sliceElemHasArrayTokenMsil(el) {
+            case Some(el0) -> if sliceElemHasArrayTokenMsil(hostPrimitive(el0)) {
+              val el = hostPrimitive(el0)
               Some(value = MArray(elemTy = el))
             } else {
-              match el {
+              match el0 {
                 // An array of a host class is the `T[]` a slice of the class is.
-                case MClassRef(_, _) -> Some(value = MArray(elemTy = el))
+                case MClassRef(_, _) -> Some(value = MArray(elemTy = el0))
                 case _ -> None
               }
             }
