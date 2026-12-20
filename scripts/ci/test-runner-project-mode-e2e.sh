@@ -13,8 +13,9 @@
 #     mode does the same.
 #   - The [project.packages] library is built once and linked by every entry
 #     that does not merge into a library package; an entry the
-#     linked build cannot serve (a non-literal `pub val`, #6133, read bare or
-#     qualified) is compiled with the library instead, with a note; a merged
+#     linked build cannot serve is compiled with the library instead, with a note
+#     (a typed non-literal `pub val`, read bare or qualified, is served by the
+#     linked build since D1534: no note); a merged
 #     entry still reaches non-`pub` items; a package-private extern type in a
 #     `pub` signature binds with its CLR type; a restored enum case named like
 #     a stdlib one (`Other`) keeps the restored enum's ordinal.
@@ -393,7 +394,7 @@ run --manifest "$m"
 if [ "$rc" -ne 0 ]; then fail "$label" "exit $rc"
 elif [ "$(count '== building the [project.packages] library once')" != 1 ]; then fail "$label" "library not built exactly once"
 elif [ ! -f "$proj/.lyric-test/LyricTestLibrary.dll" ]; then fail "$label" "no shared library assembly"
-elif [ "$(count 'note: ')" != 2 ]; then fail "$label" "expected a fallback note for each non-literal pub val entry"
+elif [ "$(count 'note: ')" != 0 ]; then fail "$label" "a typed non-literal pub val should link the shared build, with no fallback note (D1534)"
 elif grep -q 'error\[' "$out"; then fail "$label" "a discarded linked attempt's errors were printed"
 elif ! grep -q "^== summary: 7 passed, 0 failed$" "$out"; then fail "$label" "summary"
 else echo "ok   [$label]"; fi
@@ -441,7 +442,7 @@ run --manifest "$m" --target jvm
 if [ "$rc" -ne 0 ]; then fail "$label" "exit $rc"
 elif [ "$(count '== building the [project.packages] library once')" != 1 ]; then fail "$label" "library not built exactly once"
 elif [ ! -f "$proj/.lyric-test/LyricTestLibrary.jar" ]; then fail "$label" "no shared library JAR"
-elif [ "$(count 'note: ')" != 2 ]; then fail "$label" "expected a fallback note for each non-literal pub val entry"
+elif [ "$(count 'note: ')" != 0 ]; then fail "$label" "a typed non-literal pub val should link the shared build, with no fallback note (D1534)"
 elif grep -q 'error\[' "$out"; then fail "$label" "a discarded linked attempt's errors were printed"
 elif ! grep -q "^== summary: 6 passed, 0 failed$" "$out"; then fail "$label" "summary"
 else echo "ok   [$label]"; fi

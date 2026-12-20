@@ -1426,15 +1426,43 @@ test "buildContractFromFile includes B'-mode pub aspects tagged bmode = true" {
 }
 
 // A literal `val` crosses a package boundary as an inlined `Int`, so a
-// value outside `Int` stays out of the contract instead of arriving
-// truncated (#7403).
-test "buildContractFromFile carries only Int-range literal vals" {
+// value outside `Int` is never carried as a literal (it would arrive
+// truncated, #7403): it is carried as a runtime `val` whose initialiser is a
+// placeholder, and a consumer reads the producer's static field (D1534).
+test "buildContractFromFile carries only Int-range literal vals as literals" {
   val src = "package P\n\npub val small: Long = -7\npub val big: Long = -5000000000\npub val huge: Long = 5000000000\npub val top: Int = 2147483647\n"
   val c = buildContractFromFile(parse(src).file, "1.0.0")
   assertTrue(isSomeDecl(findDeclByKind(c.decls, "val", "small")), "an in-range negative val is carried")
-  assertTrue(not isSomeDecl(findDeclByKind(c.decls, "val", "big")), "a negative val below Int is omitted")
-  assertTrue(not isSomeDecl(findDeclByKind(c.decls, "val", "huge")), "a positive val above Int is omitted")
   assertTrue(isSomeDecl(findDeclByKind(c.decls, "val", "top")), "Int.MaxValue is carried")
+  assertEqual(
+    unwrapDeclOrFail(findDeclByKind(c.decls, "val", "small"), "small").repr,
+    "pub val small: Long = -7",
+    "an in-range val keeps its literal"
+  )
+  assertEqual(
+    unwrapDeclOrFail(findDeclByKind(c.decls, "val", "big"), "big").repr,
+    "pub val big: Long = panic(\"restored\")",
+    "a val below Int is a runtime val"
+  )
+  assertEqual(
+    unwrapDeclOrFail(findDeclByKind(c.decls, "val", "huge"), "huge").repr,
+    "pub val huge: Long = panic(\"restored\")",
+    "a val above Int is a runtime val"
+  )
+}
+
+// A typed `pub val` with a computed initialiser is carried as a runtime val; an untyped one, a private one and an annotated one are not (D1534).
+test "buildContractFromFile carries a typed computed pub val as a runtime val" {
+  val src = "package P\n\nfunc mk(): String = \"x\"\npub val a: String = mk()\npub val b = mk()\nval c: String = mk()\n@asyncLocal\npub val d: String = mk()\n"
+  val c = buildContractFromFile(parse(src).file, "1.0.0")
+  assertEqual(
+    unwrapDeclOrFail(findDeclByKind(c.decls, "val", "a"), "a").repr,
+    "pub val a: String = panic(\"restored\")",
+    "a typed computed val"
+  )
+  assertTrue(not isSomeDecl(findDeclByKind(c.decls, "val", "b")), "an untyped val is not exported")
+  assertTrue(not isSomeDecl(findDeclByKind(c.decls, "val", "c")), "a private val is not exported")
+  assertTrue(not isSomeDecl(findDeclByKind(c.decls, "val", "d")), "an annotated val is not exported")
 }
 
 // A record method's `@pure` rides in its repr so a restored consumer's
