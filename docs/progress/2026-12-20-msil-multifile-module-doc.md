@@ -1,0 +1,3 @@
+# A multi-file package with `//!` module docs is covered by a fixture (#2280 item 0)
+
+Item 0 of #2280 (the self-hosted MSIL bridge miscompiled a package of several files when one carried a `//!` module doc) no longer reproduces: every multi-file package of the compiler itself carries `//!` headers and is built by the self-hosted MSIL path, and the AST lowering the bug was suspected in is deleted (D1527). `scripts/ci/msil-via-tir-multifile-doc/` (two files, both with a `//!` header, one calling a function of the other) is built with `--via-tir` and run by `msil-via-tir-project-e2e.sh`, which requires the program's output and no fallback. No compiler change.

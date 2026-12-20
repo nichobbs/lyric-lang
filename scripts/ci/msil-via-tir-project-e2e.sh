@@ -29,6 +29,17 @@ if grep '^  fallback:' "$work/census.txt"; then
   echo "::error::a project package has a TIR fallback"
   exit 1
 fi
+# A package of several files that each carry a `//!` module doc builds and runs (#2280 item 0: the module doc moved the header out of discarded
+# trivia, and the self-hosted bridge once miscompiled the package it was in).
+cd "$REPO_ROOT"
+cp -r scripts/ci/msil-via-tir-multifile-doc "$work/md"
+(cd "$work/md" && "$lyric_bin" build --manifest lyric.toml --target dotnet --via-tir -o "$work/md/MsilMultiFileDoc.dll" 2> "$work/md_census.txt" >/dev/null)
+(cd "$work/md" && dotnet exec MsilMultiFileDoc.dll > "$work/md.out")
+printf '42\n15\n' | diff -u - "$work/md.out"
+if grep '^  fallback:' "$work/md_census.txt"; then
+  echo "::error::the multi-file module-doc package has a TIR fallback"
+  exit 1
+fi
 # `examples/ui-customers` (restored `lyric-ui` generics over its own types, a generic whose signature names an interface of another package,
 # D1379): nothing falls back from TIR.
 cd "$REPO_ROOT"

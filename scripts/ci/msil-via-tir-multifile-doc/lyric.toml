@@ -1,0 +1,7 @@
+[package]
+name = "MsilMultiFileDoc"
+version = "0.1.0"
+[project]
+name = "MsilMultiFileDoc"
+[project.packages]
+"P.Multi" = ["src/a.l", "src/b.l"]
