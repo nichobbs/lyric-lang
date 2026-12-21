@@ -658,7 +658,6 @@ func monoBundleCore(
   c.ownParamInstances = ownParams
   c.expandArrayZeros = functionsOnly and not ownParams
   c.erasedArgInstances = functionsOnly and not ownParams
-  c.memberInstances = functionsOnly
   c.layoutInstances = functionsOnly and layoutInstances
   c.layoutUnions = layoutUnions
   match carried {
@@ -673,14 +672,10 @@ func monoBundleCore(
   }
   checkLayoutImplCollisions(c)
   val res: List[PackageBuild] = newList()
-  val dropped = layoutDropSet(c, bundle)
   for pb in bundle {
     val fns: List[TFnDecl] = newList()
     for f in pb.pkg.funcs {
-      if dropped.containsKey(f.sym.id) {
-        // A layout member's erased form cannot be lowered and nothing needs it (D1512): its instances stand for it.
-        fns.add(droppedErasedMember(f))
-      } else if f.typeParams.count == 0 {
+      if f.typeParams.count == 0 {
         fns.add(mFnDecl(c, noSubst(), f.sym, f))
       } else if functionsOnly and (f.ownerParamCount > 0 or isMemberFn(c, f)) {
         // A member of a generic type, or a generic method of a type or an `impl` (one erased method of its class), stays one

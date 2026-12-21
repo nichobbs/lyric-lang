@@ -16900,24 +16900,9 @@ func tirTryRecordMethodMsil(
   }
 }
 
-/// Whether the member `decl` of the record `className` is one `Tir.Mono` left without an erased body (D1520).
-func tirMemberElidedMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, className: in String): Bool {
-  match mapGet(cctx.tirUnits, pkgName) {
-    case None -> false
-    case Some(unit) -> TirLower.tirMemberElided(
-      unit,
-      tirEnvMsil(cctx, unit, pkgName),
-      simpleNameOfQualifiedMsil(className),
-      decl.name,
-      realMethodParamsOf(decl.params).count + 1
-    )
-  }
-}
-
-/// A member header with no instructions (a member the typed IR holds but did not lower: elided by `Tir.Mono` (D1520), or refused and reported as
-/// a fallback) gets the throwing body of an elided member, so no member kind can reach emission with an empty body (D1516). This is safe only
-/// because every refusal fails the build (`addTirStrictDiagnosticsMsil`: I0004, or T0115 for an unreadable module value), so a stub that was not
-/// elided is never emitted; an AST-lowered member always has instructions, so it passes through unchanged.
+/// A member header with no instructions (a member the typed IR holds but did not lower: refused and reported as
+/// a fallback) gets a throwing body, so no member kind can reach emission with an empty body (D1516). This is safe only
+/// because every refusal fails the build (`addTirStrictDiagnosticsMsil`: I0004, or T0115 for an unreadable module value), so a stub is never emitted; an AST-lowered member always has instructions, so it passes through unchanged.
 func headerWithStubBodyMsil(astFn: in MFunc): MFunc {
   if astFn.insns.count > 0 {
     return astFn
@@ -19200,7 +19185,6 @@ func lowerRecordMethodHeaderMsil(
   decl: in FunctionDecl,
   pkgName: in String,
   generics: in List[String],
-  elided: in Bool,
 ): MFunc {
   val methodGenerics = genericNamesOf(decl.generics)
   val retTy = match decl.ret {
@@ -19215,10 +19199,6 @@ func lowerRecordMethodHeaderMsil(
     pi2 = pi2 + 1
   }
   val insns: List[MInsn] = newList()
-  if elided {
-    insns.add(MLdNull)
-    insns.add(MThrow)
-  }
   MFunc(
     flags = MDA_PUBLIC + MDA_HIDE_BY_SIG,
     name = decl.name,
@@ -20073,12 +20053,8 @@ pub func lowerRecordMsil(cctx: in CodegenCtx, decl: in RecordDecl, pkgName: in S
         // D037 in-body method — emit exactly one MethodDef per member here,
         // in member order, matching `addPackageTokens`' row budget (#4947).
         // A method's body is the typed IR's alone: its header is built here and `tirTryRecordMethodMsil` attaches the body (D1516, D1527).
-        // A member `Tir.Mono` left without an erased body (D1520) is that header with a throwing stub, so no member emits an empty body.
-        val elided = tirMemberElidedMsil(cctx, fn, pkgName, className)
-        val astMethod = lowerRecordMethodHeaderMsil(cctx, fn, pkgName, generics, elided)
-        methods.add(
-          if elided { astMethod } else { tirTryRecordMethodMsil(cctx, fn, pkgName, className, generics, astMethod) }
-        )
+        val astMethod = lowerRecordMethodHeaderMsil(cctx, fn, pkgName, generics)
+        methods.add(tirTryRecordMethodMsil(cctx, fn, pkgName, className, generics, astMethod))
       }
       case _ -> {
       }

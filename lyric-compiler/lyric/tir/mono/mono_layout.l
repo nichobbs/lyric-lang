@@ -1,11 +1,10 @@
-//! mono_layout.l - Lyric.Tir.Mono: the members of a generic type that are instantiated per owner argument under the JVM policy (D1512).
+//! mono_layout.l - Lyric.Tir.Mono: the layout-sensitive generic types and the types `Tir.Mono` makes at a layout-divergent argument (D1525).
 //!
 //! Under the functions-only policy a member of a generic type stays one erased member of its class, whose body sees the type's
-//! parameters as `Object`.  A body that renders a parameter-typed value (`toString(self.value)`) cannot be lowered from that form: the
-//! boxed value does not say whether it was an `Int` or a `UInt`, a `Char` or a `Byte`, so any runtime rendering would print an
-//! unsigned or `Char` value wrongly.  Such a member (and a member that calls one at its own parameters, or a free generic that
-//! renders) is a layout member: a call of it at closed owner arguments has an instance, a static function whose receiver is typed at
-//! those arguments, and the erased member is kept only when erased code still calls it (`layoutDropSet`).
+//! parameters as `Object`.  A body that renders a parameter-typed value (`toString(self.value)`) cannot tell an `Int` from a `UInt`, a
+//! `Char` from a `Byte`, so a type with such a member (or one that holds, or mentions in a member, such a type) is layout-sensitive
+//! (`ensureLayoutTypes`), and its application at an argument whose layout the runtime carrier does not tell is a type of its own with its
+//! own copies of the members (`layoutInstanceAt`).  The erased member only ever runs at arguments whose layout the erased form tells.
 package Lyric.Tir.Mono
 
 import Std.Core
@@ -106,123 +105,6 @@ func needsLayout(c: in MCtx, d: in TFnDecl): Bool {
   }
   c.layoutNeeds.add(d.sym.id, res)
   res
-}
-
-/// Whether `d` is a layout member: a member of a generic type (not of an `impl`, which is reached through its interface and so
-/// keeps its one erased form) whose erased body needs a parameter's layout.
-func isLayoutMember(c: in MCtx, d: in TFnDecl): Bool {
-  if not c.memberInstances or d.ownerParamCount == 0 or d.typeParams.count < d.ownerParamCount {
-    return false
-  }
-  if Str.contains(symKey(c, d.sym), "::$impl") {
-    return false
-  }
-  needsLayout(c, d)
-}
-
-/// Whether a call of `d` at `args` is instantiated under the JVM policy: `d` is a layout member and every argument is closed.
-func instancesLayoutMember(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Bool {
-  if d.typeParams.count != args.count or anyParam(args) {
-    return false
-  }
-  isLayoutMember(c, d)
-}
-
-/// The erased functions `d` reaches through calls at its own parameters, among the layout members `cands`: its direct calls, and those
-/// of the free generics it calls (each is an erased instance at `d`'s parameters, D1360), looked through.
-func reachedCandidates(
-  c: in MCtx, d: in TFnDecl, cands: in Map[Int, Bool], seen: in Map[Int, Bool], found: in List[Int]
-): Unit {
-  if seen.containsKey(d.sym.id) {
-    return
-  }
-  seen.add(d.sym.id, true)
-  for pc in scanBody(c, d).calls {
-    if cands.containsKey(pc.sym.id) {
-      found.add(pc.sym.id)
-    } else {
-      match mapGet(c.decls, pc.sym.id) {
-        case Some(g) -> if g.ownerParamCount == 0 and not isMemberFn(c, g) { reachedCandidates(c, g, cands, seen, found) }
-        case None -> ()
-      }
-    }
-  }
-}
-
-/// The layout members whose erased form nothing needs: those no erased function reaches (an erased function that is not itself a layout
-/// member, or a layout member that one reaches, calls them at its own parameters).  Their erased bodies are not mapped, so no erased
-/// instance is made for them, and the output holds the declaration without a body.  Empty when the policy is off or there is no
-/// layout member.
-func layoutDropSet(c: in MCtx, bundle: in List[PackageBuild]): Map[Int, Bool] {
-  val cands: Map[Int, Bool] = newMap()
-  if not c.memberInstances {
-    return cands
-  }
-  for pb in bundle {
-    for f in pb.pkg.funcs {
-      if f.typeParams.count > 0 and isSome(f.body) and isLayoutMember(c, f) {
-        cands.add(f.sym.id, true)
-      }
-    }
-  }
-  if mapKeys(cands).count == 0 {
-    return cands
-  }
-  val kept: Map[Int, Bool] = newMap()
-  val pending: List[Int] = newList()
-  for pb in bundle {
-    for f in pb.pkg.funcs {
-      if f.typeParams.count > 0 and (f.ownerParamCount > 0 or isMemberFn(c, f)) and not cands.containsKey(f.sym.id) {
-        val reached: List[Int] = newList()
-        reachedCandidates(c, f, cands, newMap(), reached)
-        for id in reached {
-          if not kept.containsKey(id) {
-            kept.add(id, true)
-            pending.add(id)
-          }
-        }
-      }
-    }
-  }
-  var next = 0
-  while next < pending.count {
-    match mapGet(c.decls, pending[next]) {
-      case Some(d) -> {
-        val reached: List[Int] = newList()
-        reachedCandidates(c, d, cands, newMap(), reached)
-        for id in reached {
-          if not kept.containsKey(id) {
-            kept.add(id, true)
-            pending.add(id)
-          }
-        }
-      }
-      case None -> ()
-    }
-    next = next + 1
-  }
-  val drop: Map[Int, Bool] = newMap()
-  for id in mapKeys(cands) {
-    if not kept.containsKey(id) {
-      drop.add(id, true)
-    }
-  }
-  drop
-}
-
-/// `d` as the output holds a layout member nothing needs erased: the signature, with no body and no clauses.
-func droppedErasedMember(d: in TFnDecl): TFnDecl {
-  d.copy(
-    body = None,
-    preconds = newList(),
-    postconds = newList(),
-    precondTexts = newList(),
-    postcondTexts = newList(),
-    invariants = newList(),
-    invariantTexts = newList(),
-    barrier = None,
-    entryChecks = 0
-  )
 }
 
 /// Whether a scalar's layout meaning differs from its runtime carrier's: a `UInt` is a CLR `int` and a JVM `int`, a `ULong` a `long`,

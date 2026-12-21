@@ -1143,42 +1143,26 @@ func bodyOfMember(m: in Mono, key: in String): Option[Bool] {
   None
 }
 
-test "a member of a generic record that renders its parameter has an instance per owner argument and no erased body under the JVM policy (D1512)" {
+test "a member of a generic record that renders its parameter stays one erased member with its body, with or without the layout policy" {
   val m = monoOfWith(
     "package App\nrecord Box[T] {\n  v: T\n  func label(self: in Box[T]): String = toString(self.v)\n  func plain(self: in Box[T]): T = self.v\n}\nfunc main(): String { Box(v = 'x').label() + toString(Box(v = 1).plain()) + Box(v = 2).label() }\n",
     true
   )
   assertCleanWith(m, "a member that renders its parameter", true)
-  var labels = 0
-  var plains = 0
+  var members = 0
   for k in fnKeys(m) {
-    if k.contains("App::Box::label[Char]") or k.contains("App::Box::label[Int]") {
-      labels = labels + 1
-    }
-    if k.contains("App::Box::plain[") {
-      plains = plains + 1
+    if k.contains("App::Box::label[") or k.contains("App::Box::plain[") {
+      members = members + 1
     }
   }
-  assertEqualInt(labels, 2, "one instance of label per owner argument: " + joinStrings(fnKeys(m), "; "))
-  assertEqualInt(plains, 0, "a member that renders nothing stays one erased member")
+  assertEqualInt(members, 0, "no per-argument instance of a member: " + joinStrings(fnKeys(m), "; "))
   match bodyOfMember(m, "App::Box::label(") {
-    case Some(has) -> assertTrue(not has, "the erased label has no body: nothing erased calls it")
+    case Some(has) -> assertTrue(has, "the erased label keeps its body")
     case None -> assertTrue(false, "the erased label is still declared")
   }
   match bodyOfMember(m, "App::Box::plain(") {
     case Some(has) -> assertTrue(has, "the erased plain keeps its body")
     case None -> assertTrue(false, "the erased plain is still declared")
-  }
-}
-
-test "a layout member that an impl member calls at the record's parameter keeps its erased form (D1512)" {
-  val m = monoOfWith(
-    "package App\ninterface Named { func name(self: in Self): String }\nrecord Box[T] {\n  v: T\n  func label(self: in Box[T]): String = toString(self.v)\n}\nimpl[T] Named for Box[T] { func name(self: in Box[T]): String = self.label() }\nfunc main(): String { Box(v = 'x').label() }\n",
-    true
-  )
-  match bodyOfMember(m, "App::Box::label(") {
-    case Some(has) -> assertTrue(has, "label is called erased by the impl member, so it keeps its body")
-    case None -> assertTrue(false, "label is still declared")
   }
 }
 

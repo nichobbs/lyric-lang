@@ -191,10 +191,6 @@ record MCtx {
   /// owner's parameter) has an instance at those parameters, `ident[param(Box,0)]`: the JVM erases a `TParam` to `Object`, so the instance
   /// is the erased copy the member's body calls (D1360).  Off for MSIL and native, which have no erased member bodies to call from.
   var erasedArgInstances: Bool = false
-  /// Under the functions-only policies (the JVM's and MSIL's), a call of a layout member of a generic type (`isLayoutMember`: its body
-  /// renders a parameter-typed value) at closed owner arguments has an instance, a static function whose receiver is typed at those
-  /// arguments (D1512, D1520).  Off for native, which instantiates every generic.
-  var memberInstances: Bool = false
   /// Under the functions-only policies, a generic record or union that is layout-sensitive (`layoutSensitiveType`, D1525) is a type of
   /// its own at an application whose argument has a layout its runtime carrier does not tell (`UInt`, `ULong`, `Char`, `Byte`):
   /// `Box[UInt]` is an instance, with its own members and impls, so a member reached through an interface finds the one for its
@@ -1101,7 +1097,7 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
       // `MonoFunctionsOnly`: a member of a generic type stays one erased member of its class, and a call whose arguments
       // mention the caller's own parameters stays generic (the caller is one erased body too).
       val erasedOk = c.erasedArgInstances and d.ownerParamCount == 0 and not isMemberFn(c, d)
-      val layoutInst = (c.memberInstances and instancesLayoutMember(c, d, args)) or memberOfLayoutInstance(c, d, args)
+      val layoutInst = memberOfLayoutInstance(c, d, args)
       if c.functionsOnly and not instancesOwnParams(c, d, args) and not layoutInst and (d.ownerParamCount > 0 or isMemberFn(c, d) or (anyParam(args) and not erasedOk)) {
         if not c.tainted.containsKey(c.cur[0]) {
           c.tainted.add(c.cur[0], true)
