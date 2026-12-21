@@ -1,0 +1,3 @@
+# MSIL: members of a generic union's `impl` are callable at a closed argument and from the union's own body (#10267)
+
+`genericMethodRegisterMsil` registered the open signature of an `impl` member only for a generic record (`te.isRecord`), so a call of a generic union's member through the closed instantiation (`w.label()` at `Wrap[Int]`) or from the member's own erased body (a recursive `l.label()` on `Tree[T]`) reached the lowering with no callee and was refused with `I0004` ("a call of a generic function"). The registration now also covers a generic union (`genericUnionLayoutMsil`). The JVM already lowered both calls. `msil-via-tir/union_impl_calls.l` pins the output on dotnet through `msil-via-tir-e2e.sh`.

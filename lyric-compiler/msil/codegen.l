@@ -16582,7 +16582,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
             }
             match mn {
               case Some(m) -> match mapGet(typeEntryByKey, pkgName + "::" + m.owner) {
-                case Some(te) -> if m.pkg == pkgName and te.typeParamCount > 0 and te.isRecord and f.typeParams.count == f.ownerParamCount {
+                case Some(te) -> if m.pkg == pkgName and te.typeParamCount > 0 and (te.isRecord or genericUnionLayoutMsil(cctx, pkgName + "." + m.owner).isSome()) and f.typeParams.count == f.ownerParamCount {
                   // An overload of another parameter count is another method; the receiver is a parameter of the typed function, so its
                   // count is the key's whether or not the source writes `self`.
                   val declared = match mapGet(genericMethodCounts, m.owner + "/" + m.name + "/" + toString(f.params.count)) {
