@@ -1551,7 +1551,7 @@ verifier did not prove.  `lyric prove --json` reports items 1 (the
 
 ### 18.4 What a proof does not cover
 
-- Termination, liveness, timing and side channels.
+- Termination, liveness, timing and side channels. A `decreases:` measure is not accepted by the parser today, so a function cannot even state a termination claim (D1537); docs/75 designs the obligation.
 - Stack and heap exhaustion.
 - The environment: processor, operating system, runtime, and the
   behaviour of any extern the kernel does not axiomatise.
