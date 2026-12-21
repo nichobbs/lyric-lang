@@ -293,9 +293,15 @@ func msilBundleTir(
             val fns: List[TFnDecl] = match mapGet(res.byHome, homeName) { case Some(prev) -> prev; case None -> newList() }
             val had = fns.count
             for en in pl.symbols {
-              if isInstance.containsKey(en.sym.id) and not last.cases.containsKey(en.sym.id) {
+              if isInstance.containsKey(en.sym.id) {
                 match en.kind {
-                  case TSkType -> res.typeInsts.types.add(TirTypeInst(tsym = en, home = homeName))
+                  case TSkType -> res.typeInsts.types.add(
+                    TirTypeInst(
+                      tsym = en,
+                      home = homeName,
+                      cases = match mapGet(last.cases, en.sym.id) { case Some(cs) -> cs; case None -> newList() }
+                    )
+                  )
                   case _ -> ()
                 }
               }
@@ -1134,7 +1140,13 @@ pub func compileToMsilWithVersion(
   // pipeline gate the build, instead of proceeding to lower invalid IR.
   // The instances of generic functions `Tir.Mono` made, lowered from TIR alone (D975), before any caller is lowered.
   val singleFileInstItems = match singleFileInstUnit {
-    case Some(iu) -> tirInstancesMsil(cctx, iu, singleFileInstByHome, singleFileOwnerInsts, singleFileTypeInsts)
+    case Some(iu) -> tirInstancesMsil(
+      cctx,
+      iu,
+      singleFileInstByHome,
+      singleFileOwnerInsts,
+      singleFileTypeInsts
+    )
     case None -> {
       val none: List[MPackageItem] = newList()
       none
@@ -2032,7 +2044,13 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // already known.
   val mpkgs: List[MPackage] = newList()
   val projInstItems = match projTirBundle.instUnit {
-    case Some(iu) -> tirInstancesMsil(cctx, iu, projTirBundle.byHome, projTirBundle.ownerInsts, projTirBundle.typeInsts)
+    case Some(iu) -> tirInstancesMsil(
+      cctx,
+      iu,
+      projTirBundle.byHome,
+      projTirBundle.ownerInsts,
+      projTirBundle.typeInsts
+    )
     case None -> {
       val none: List[MPackageItem] = newList()
       none

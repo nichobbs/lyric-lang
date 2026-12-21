@@ -2450,7 +2450,7 @@ pub func pipeMonoTirOwnParams(
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]],
 ): TirMono.MonoResult {
-  TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, true, false)
+  TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, true, true)
 }
 
 /// The JVM's monomorphised TIR (D1540): `pipeMonoTirFunctionsOnlyShown` / `pipeMonoTirFunctionsOnlyCarried` (when `carried` is given)
