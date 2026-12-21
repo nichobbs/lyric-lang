@@ -19,5 +19,7 @@ func main(): Int {
     case Err(_) -> println("err")
   }
   println(toString(Box(v = 4).triple()))
+  println(pad("a"))
+  println(pad("a", 2))
   0
 }

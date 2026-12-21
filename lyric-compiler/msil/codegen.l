@@ -16023,7 +16023,7 @@ func registerValueProtectedClassesMsil(
 }
 
 /// The callee of the top-level function `pkg.name` of `arity` parameters as the code generator registered it: a function of the build or the
-/// standard library under `<fqn>/<arity>`, a restored one only under `<fqn>` (its scalar parameters recorded as `object` for the AST path's own
+/// standard library under `<fqn>/<arity>`, a restored one under both (its scalar parameters recorded as `object` for the AST path's own
 /// coercions: its real parameter types are in `restoredFuncParamTypes`).  Also an instance `Tir.Mono` made, which is registered the same way.
 func topLevelCalleeMsil(cctx: in CodegenCtx, pkg: in String, name: in String, arity: in Int): Option[TirLower.TirCallee] {
   val bare = pkg + "." + name
@@ -16031,9 +16031,16 @@ func topLevelCalleeMsil(cctx: in CodegenCtx, pkg: in String, name: in String, ar
   match mapGet(cctx.funcTokens, reg) {
     case Some(tok) -> match mapGet(cctx.funcRetTypes, reg) {
       case Some(rt) -> {
-        val ps = match mapGet(cctx.restoredFuncParamTypes, bare) {
-          case Some(rps) -> if reg == bare { Some(value = rps) } else { mapGet(cctx.funcParamTypes, reg) }
-          case None -> mapGet(cctx.funcParamTypes, reg)
+        val ps = match mapGet(cctx.restoredFuncParamTypes, reg) {
+          case Some(rps) -> Some(value = rps)
+          case None -> match mapGet(cctx.restoredFuncParamTypes, bare) {
+            case Some(rps) -> if reg == bare {
+              Some(value = rps)
+            } else {
+              mapGet(cctx.funcParamTypes, reg)
+            }
+            case None -> mapGet(cctx.funcParamTypes, reg)
+          }
         }
         match ps {
           case Some(pts) -> if pts.count == arity {
@@ -25698,7 +25705,10 @@ func registerRestoredFunc(
   }
 
   val fqn = packageName + "." + fn.name
-  if cctx.funcTokens.containsKey(fqn) {
+  // Overloads of one name are told apart by their parameter count, as the registration of the build's own and the standard library's
+  // functions does: `<fqn>/<arity>`, with the bare name kept as a first-wins alias (#10273).
+  val arityKey = fqn + "/" + toString(fn.params.count)
+  if cctx.funcTokens.containsKey(arityKey) {
     return
   }
 
@@ -25758,12 +25768,19 @@ func registerRestoredFunc(
   }
 
   val funcSig = buildStaticMethodSigWithCtx(byrefWrapSigTypes(fn.params, paramTypes), retType, cctx.lctx)
-  val sigKey = "restored_func_" + fqn
+  val sigKey = "restored_func_" + arityKey
   val memberRow = ctxAddMemberRef(cctx.lctx, hostRefRow, memberName, sigKey, funcSig)
-  cctx.funcTokens.add(fqn, 0x0A000000 + memberRow)
+  val token = 0x0A000000 + memberRow
+  cctx.funcTokens.add(arityKey, token)
+  if not cctx.funcTokens.containsKey(fqn) {
+    cctx.funcTokens.add(fqn, token)
+  }
   // Record the return type so SExpr call sites don't emit a spurious
   // `pop` after void cross-assembly calls → InvalidProgramException.
-  cctx.funcRetTypes.add(fqn, retType)
+  cctx.funcRetTypes.add(arityKey, retType)
+  if not cctx.funcRetTypes.containsKey(fqn) {
+    cctx.funcRetTypes.add(fqn, retType)
+  }
   // Record the declared parameter MsilTypes so a cross-package call site can
   // push each parameter's expected type onto `collExpect` (lowerCallMsil),
   // exactly as the same-package path does (see funcParamTypes above).  Without
@@ -25789,9 +25806,11 @@ func registerRestoredFunc(
     hintParamTypes.add(collHintParamType(paramTypes[hpi]))
     hpi = hpi + 1
   }
+  cctx.funcParamTypes.add(arityKey, hintParamTypes)
   if not cctx.funcParamTypes.containsKey(fqn) {
     cctx.funcParamTypes.add(fqn, hintParamTypes)
   }
+  cctx.restoredFuncParamTypes.add(arityKey, paramTypes)
   if not cctx.restoredFuncParamTypes.containsKey(fqn) {
     cctx.restoredFuncParamTypes.add(fqn, paramTypes)
   }
