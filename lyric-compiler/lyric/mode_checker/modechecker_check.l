@@ -28,6 +28,22 @@ pub record CalleeInfo {
   // for the self-hosted pipeline; only the name and level string are needed).
 }
 
+/// A call, from a `@proof_required` function, to a function whose contract a proof takes as given: an
+/// `@axiom` function, whose body is never proved.  `callee` is the name as the call writes it, qualified
+/// by its package when it is another package's.
+pub record AxiomCall {
+  caller: String
+  callee: String
+  span: Span
+}
+
+/// An `assume` statement in a `@proof_required` function (allowed only inside `unsafe { }`, V0009): a fact
+/// its author asserts without proof.
+pub record AssumeUse {
+  function: String
+  span: Span
+}
+
 /// A public function of an imported package as its interface records it (docs/70 §10.3): its own
 /// verification level (the package's, or `axiom`) and whether it is `@pure`.
 pub record ImportedFnMeta {
@@ -52,6 +68,8 @@ pub record ImportedMeta {
 pub record ModeCheckResult {
   level: VerificationLevel
   diagnostics: List[Diagnostic]
+  axiomCalls: List[AxiomCall] = newList()
+  assumes: List[AssumeUse] = newList()
   // ─────────────────────────────────────────────────────────────────────────────
   // §2. Callee table construction.
   // ─────────────────────────────────────────────────────────────────────────────
@@ -135,9 +153,20 @@ record WalkCtx {
   imports: List[ImportedMeta]
   // cross-package callee resolution
   diag: List[Diagnostic]
-  // Check a single resolved callee against the V0002 call-graph rule.
+  axiomCalls: List[AxiomCall]
 }
 
+// Record that the function being walked calls the `@axiom` function `callee`, once per pair.
+func noteAxiomCall(ctx: in WalkCtx, callee: in String, span: in Span): Unit {
+  for c in ctx.axiomCalls {
+    if c.caller == ctx.fnName and c.callee == callee {
+      return
+    }
+  }
+  ctx.axiomCalls.add(AxiomCall(caller = ctx.fnName, callee = callee, span = span))
+}
+
+// Check a single resolved callee against the V0002 call-graph rule.
 func checkCallee(ctx: in WalkCtx, calleeName: in String, args: in List[CallArg], span: in Span): Unit {
   match mapGet(ctx.callees, calleeName) {
     case None -> {
@@ -150,6 +179,9 @@ func checkCallee(ctx: in WalkCtx, calleeName: in String, args: in List[CallArg],
       var admissible = true
       var shown = VLRuntimeChecked
       for info in calleeCandidates(infos, args) {
+        if vlIsAxiom(info.level) {
+          noteAxiomCall(ctx, calleeName, span)
+        }
         if not (vlDominates(info.level, ctx.fnLevel) or info.isPure) and admissible {
           admissible = false
           shown = info.level
@@ -204,6 +236,9 @@ func checkCrossPackageCallee(ctx: in WalkCtx, pkgName: in String, fnName: in Str
         return
       }
       val pkgLevel = levelStringToMode(ctx.imports[ji].level)
+      if vlIsAxiom(pkgLevel) {
+        noteAxiomCall(ctx, pkgName + "." + fnName, span)
+      }
       val admissible = vlDominates(pkgLevel, ctx.fnLevel)
       if not admissible {
         ctx.diag.add(
@@ -231,6 +266,9 @@ func checkImportedFunction(
   for f in meta.functions {
     if f.name == fnName {
       val level = levelStringToMode(f.level)
+      if vlIsAxiom(level) {
+        noteAxiomCall(ctx, shownPkg + "." + fnName, span)
+      }
       if not (vlDominates(level, ctx.fnLevel) or f.pure) {
         ctx.diag.add(
           errorDiagnostic(
@@ -616,6 +654,7 @@ func checkFunctionCalls(
   callees: in Map[String, List[CalleeInfo]],
   imports: in List[ImportedMeta],
   diag: in List[Diagnostic],
+  axiomCalls: in List[AxiomCall],
   fn: in FunctionDecl,
 ): Unit {
   val fnLevel = levelOfFunction(fileLevel, fn)
@@ -623,7 +662,14 @@ func checkFunctionCalls(
     return
   }
 
-  val ctx = WalkCtx(fnName = fn.name, fnLevel = fnLevel, callees = callees, imports = imports, diag = diag)
+  val ctx = WalkCtx(
+    fnName = fn.name,
+    fnLevel = fnLevel,
+    callees = callees,
+    imports = imports,
+    diag = diag,
+    axiomCalls = axiomCalls
+  )
 
   match fn.body {
     case None -> {
@@ -926,74 +972,78 @@ func checkQuantifierDomains(fileLevel: in VerificationLevel, file: in SourceFile
 // ─────────────────────────────────────────────────────────────────────────────
 // §7. V0009 — `assume` only in unsafe blocks in proof-required code.
 // ─────────────────────────────────────────────────────────────────────────────
-func walkExprAssume(diag: in List[Diagnostic], inUnsafe: in Bool, e: in Expr): Unit {
+func walkExprAssume(diag: in List[Diagnostic], uses: in List[Span], inUnsafe: in Bool, e: in Expr): Unit {
   match e.kind {
     case ECall(callee, args) -> {
       match callee.kind {
         case EPath(path) -> {
-          if path.segments.count == 1 and path.segments[0] == "assume" and not inUnsafe {
-            diag.add(
-              errorDiagnostic(
-                "V0009",
-                "assume may only appear inside an unsafe { } block in proof-required code; wrap in unsafe { } or remove",
-                e.span
+          if path.segments.count == 1 and path.segments[0] == "assume" {
+            if inUnsafe {
+              uses.add(e.span)
+            } else {
+              diag.add(
+                errorDiagnostic(
+                  "V0009",
+                  "assume may only appear inside an unsafe { } block in proof-required code; wrap in unsafe { } or remove",
+                  e.span
+                )
               )
-            )
+            }
           }
         }
         case _ -> {
         }
       }
-      walkExprAssume(diag, inUnsafe, callee)
+      walkExprAssume(diag, uses, inUnsafe, callee)
       var ai = 0
       while ai < args.count {
         match args[ai] {
-          case CANamed(_, v, _) -> walkExprAssume(diag, inUnsafe, v)
-          case CAPositional(v) -> walkExprAssume(diag, inUnsafe, v)
+          case CANamed(_, v, _) -> walkExprAssume(diag, uses, inUnsafe, v)
+          case CAPositional(v) -> walkExprAssume(diag, uses, inUnsafe, v)
         }
         ai = ai + 1
       }
     }
-    case EUnsafe(blk) -> walkBlockAssume(diag, true, blk)
-    case EBlock(blk) -> walkBlockAssume(diag, inUnsafe, blk)
-    case EParen(inner) -> walkExprAssume(diag, inUnsafe, inner)
-    case EOld(inner) -> walkExprAssume(diag, inUnsafe, inner)
-    case ETry(inner) -> walkExprAssume(diag, inUnsafe, inner)
-    case EAwait(inner) -> walkExprAssume(diag, inUnsafe, inner)
-    case EYield(inner) -> walkExprAssume(diag, inUnsafe, inner)
-    case ESpawn(inner) -> walkExprAssume(diag, inUnsafe, inner)
-    case EPropagate(inner) -> walkExprAssume(diag, inUnsafe, inner)
+    case EUnsafe(blk) -> walkBlockAssume(diag, uses, true, blk)
+    case EBlock(blk) -> walkBlockAssume(diag, uses, inUnsafe, blk)
+    case EParen(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
+    case EOld(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
+    case ETry(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
+    case EAwait(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
+    case EYield(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
+    case ESpawn(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
+    case EPropagate(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
     case ETuple(exprs) -> {
       var i = 0
       while i < exprs.count {
-        walkExprAssume(diag, inUnsafe, exprs[i])
+        walkExprAssume(diag, uses, inUnsafe, exprs[i])
         i = i + 1
       }
     }
     case EList(exprs) -> {
       var i = 0
       while i < exprs.count {
-        walkExprAssume(diag, inUnsafe, exprs[i])
+        walkExprAssume(diag, uses, inUnsafe, exprs[i])
         i = i + 1
       }
     }
     case EIf(cond, thenBranch, elseOpt, _) -> {
-      walkExprAssume(diag, inUnsafe, cond)
-      walkEobAssume(diag, inUnsafe, thenBranch)
+      walkExprAssume(diag, uses, inUnsafe, cond)
+      walkEobAssume(diag, uses, inUnsafe, thenBranch)
       match elseOpt {
-        case Some(eb) -> walkEobAssume(diag, inUnsafe, eb)
+        case Some(eb) -> walkEobAssume(diag, uses, inUnsafe, eb)
         case None -> {
         }
       }
     }
     case EMatch(scrutinee, arms) -> {
-      walkExprAssume(diag, inUnsafe, scrutinee)
+      walkExprAssume(diag, uses, inUnsafe, scrutinee)
       var ai = 0
       while ai < arms.count {
         val arm = arms[ai]
-        walkEobAssume(diag, inUnsafe, arm.body)
+        walkEobAssume(diag, uses, inUnsafe, arm.body)
         match arm.guard {
-          case Some(g) -> walkExprAssume(diag, inUnsafe, g)
+          case Some(g) -> walkExprAssume(diag, uses, inUnsafe, g)
           case None -> {
           }
         }
@@ -1001,46 +1051,46 @@ func walkExprAssume(diag: in List[Diagnostic], inUnsafe: in Bool, e: in Expr): U
       }
     }
     case EForall(_, whereOpt, body, _) -> {
-      walkExprAssume(diag, inUnsafe, body)
+      walkExprAssume(diag, uses, inUnsafe, body)
       match whereOpt {
-        case Some(w) -> walkExprAssume(diag, inUnsafe, w)
+        case Some(w) -> walkExprAssume(diag, uses, inUnsafe, w)
         case None -> {
         }
       }
     }
     case EExists(_, whereOpt, body, _) -> {
-      walkExprAssume(diag, inUnsafe, body)
+      walkExprAssume(diag, uses, inUnsafe, body)
       match whereOpt {
-        case Some(w) -> walkExprAssume(diag, inUnsafe, w)
+        case Some(w) -> walkExprAssume(diag, uses, inUnsafe, w)
         case None -> {
         }
       }
     }
-    case ETypeApp(fn, _) -> walkExprAssume(diag, inUnsafe, fn)
+    case ETypeApp(fn, _) -> walkExprAssume(diag, uses, inUnsafe, fn)
     case EIndex(recv, indices) -> {
-      walkExprAssume(diag, inUnsafe, recv)
+      walkExprAssume(diag, uses, inUnsafe, recv)
       var ii = 0
       while ii < indices.count {
-        walkExprAssume(diag, inUnsafe, indices[ii])
+        walkExprAssume(diag, uses, inUnsafe, indices[ii])
         ii = ii + 1
       }
     }
-    case EMember(recv, _) -> walkExprAssume(diag, inUnsafe, recv)
-    case EPrefix(_, x) -> walkExprAssume(diag, inUnsafe, x)
+    case EMember(recv, _) -> walkExprAssume(diag, uses, inUnsafe, recv)
+    case EPrefix(_, x) -> walkExprAssume(diag, uses, inUnsafe, x)
     case EBinop(_, l, r) -> {
-      walkExprAssume(diag, inUnsafe, l)
-      walkExprAssume(diag, inUnsafe, r)
+      walkExprAssume(diag, uses, inUnsafe, l)
+      walkExprAssume(diag, uses, inUnsafe, r)
     }
     case EAssign(t, _, v) -> {
-      walkExprAssume(diag, inUnsafe, t)
-      walkExprAssume(diag, inUnsafe, v)
+      walkExprAssume(diag, uses, inUnsafe, t)
+      walkExprAssume(diag, uses, inUnsafe, v)
     }
-    case ELambda(_, body) -> walkBlockAssume(diag, inUnsafe, body)
+    case ELambda(_, body) -> walkBlockAssume(diag, uses, inUnsafe, body)
     case EInterpolated(segs) -> {
       var si = 0
       while si < segs.count {
         match segs[si] {
-          case ISExpr(x) -> walkExprAssume(diag, inUnsafe, x)
+          case ISExpr(x) -> walkExprAssume(diag, uses, inUnsafe, x)
           case ISText(_, _) -> {
           }
         }
@@ -1050,15 +1100,15 @@ func walkExprAssume(diag: in List[Diagnostic], inUnsafe: in Bool, e: in Expr): U
     case ERange(bound) -> {
       match bound {
         case RBClosed(lo, hi) -> {
-          walkExprAssume(diag, inUnsafe, lo)
-          walkExprAssume(diag, inUnsafe, hi)
+          walkExprAssume(diag, uses, inUnsafe, lo)
+          walkExprAssume(diag, uses, inUnsafe, hi)
         }
         case RBHalfOpen(lo, hi, _) -> {
-          walkExprAssume(diag, inUnsafe, lo)
-          walkExprAssume(diag, inUnsafe, hi)
+          walkExprAssume(diag, uses, inUnsafe, lo)
+          walkExprAssume(diag, uses, inUnsafe, hi)
         }
-        case RBLowerOpen(hi) -> walkExprAssume(diag, inUnsafe, hi)
-        case RBUpperOpen(lo) -> walkExprAssume(diag, inUnsafe, lo)
+        case RBLowerOpen(hi) -> walkExprAssume(diag, uses, inUnsafe, hi)
+        case RBUpperOpen(lo) -> walkExprAssume(diag, uses, inUnsafe, lo)
       }
     }
     case ELiteral(_) -> {
@@ -1074,39 +1124,39 @@ func walkExprAssume(diag: in List[Diagnostic], inUnsafe: in Bool, e: in Expr): U
   }
 }
 
-func walkEobAssume(diag: in List[Diagnostic], inUnsafe: in Bool, eob: in ExprOrBlock): Unit {
+func walkEobAssume(diag: in List[Diagnostic], uses: in List[Span], inUnsafe: in Bool, eob: in ExprOrBlock): Unit {
   match eob {
-    case EOBExpr(e) -> walkExprAssume(diag, inUnsafe, e)
-    case EOBBlock(blk) -> walkBlockAssume(diag, inUnsafe, blk)
+    case EOBExpr(e) -> walkExprAssume(diag, uses, inUnsafe, e)
+    case EOBBlock(blk) -> walkBlockAssume(diag, uses, inUnsafe, blk)
   }
 }
 
-func walkBlockAssume(diag: in List[Diagnostic], inUnsafe: in Bool, blk: in Block): Unit {
+func walkBlockAssume(diag: in List[Diagnostic], uses: in List[Span], inUnsafe: in Bool, blk: in Block): Unit {
   var i = 0
   while i < blk.statements.count {
     val st = blk.statements[i]
     match st.kind {
-      case SExpr(x) -> walkExprAssume(diag, inUnsafe, x)
+      case SExpr(x) -> walkExprAssume(diag, uses, inUnsafe, x)
       case SAssign(t, _, v) -> {
-        walkExprAssume(diag, inUnsafe, t)
-        walkExprAssume(diag, inUnsafe, v)
+        walkExprAssume(diag, uses, inUnsafe, t)
+        walkExprAssume(diag, uses, inUnsafe, v)
       }
       case SReturn(valOpt) -> {
         match valOpt {
-          case Some(v) -> walkExprAssume(diag, inUnsafe, v)
+          case Some(v) -> walkExprAssume(diag, uses, inUnsafe, v)
           case None -> {
           }
         }
       }
-      case SThrow(x) -> walkExprAssume(diag, inUnsafe, x)
-      case SInvariant(x) -> walkExprAssume(diag, inUnsafe, x)
+      case SThrow(x) -> walkExprAssume(diag, uses, inUnsafe, x)
+      case SInvariant(x) -> walkExprAssume(diag, uses, inUnsafe, x)
       case SLocal(binding) -> {
         match binding {
-          case LBVal(_, _, init) -> walkExprAssume(diag, inUnsafe, init)
-          case LBLet(_, _, init) -> walkExprAssume(diag, inUnsafe, init)
+          case LBVal(_, _, init) -> walkExprAssume(diag, uses, inUnsafe, init)
+          case LBLet(_, _, init) -> walkExprAssume(diag, uses, inUnsafe, init)
           case LBVar(_, _, initOpt) -> {
             match initOpt {
-              case Some(init) -> walkExprAssume(diag, inUnsafe, init)
+              case Some(init) -> walkExprAssume(diag, uses, inUnsafe, init)
               case None -> {
               }
             }
@@ -1114,32 +1164,32 @@ func walkBlockAssume(diag: in List[Diagnostic], inUnsafe: in Bool, blk: in Block
         }
       }
       case STry(body, catches, finally_) -> {
-        walkBlockAssume(diag, inUnsafe, body)
+        walkBlockAssume(diag, uses, inUnsafe, body)
         var ci = 0
         while ci < catches.count {
-          walkBlockAssume(diag, inUnsafe, catches[ci].body)
+          walkBlockAssume(diag, uses, inUnsafe, catches[ci].body)
           ci = ci + 1
         }
         match finally_ {
           case None -> {
           }
-          case Some(fb) -> walkBlockAssume(diag, inUnsafe, fb)
+          case Some(fb) -> walkBlockAssume(diag, uses, inUnsafe, fb)
         }
       }
-      case SDefer(body) -> walkBlockAssume(diag, inUnsafe, body)
-      case SScope(_, body) -> walkBlockAssume(diag, inUnsafe, body)
+      case SDefer(body) -> walkBlockAssume(diag, uses, inUnsafe, body)
+      case SScope(_, body) -> walkBlockAssume(diag, uses, inUnsafe, body)
       case SFor(_, _, iter, body) -> {
-        walkExprAssume(diag, inUnsafe, iter)
-        walkBlockAssume(diag, inUnsafe, body)
+        walkExprAssume(diag, uses, inUnsafe, iter)
+        walkBlockAssume(diag, uses, inUnsafe, body)
       }
       case SWhile(_, cond, body) -> {
-        walkExprAssume(diag, inUnsafe, cond)
-        walkBlockAssume(diag, inUnsafe, body)
+        walkExprAssume(diag, uses, inUnsafe, cond)
+        walkBlockAssume(diag, uses, inUnsafe, body)
       }
-      case SLoop(_, body) -> walkBlockAssume(diag, inUnsafe, body)
+      case SLoop(_, body) -> walkBlockAssume(diag, uses, inUnsafe, body)
       case SRule(l, r) -> {
-        walkExprAssume(diag, inUnsafe, l)
-        walkExprAssume(diag, inUnsafe, r)
+        walkExprAssume(diag, uses, inUnsafe, l)
+        walkExprAssume(diag, uses, inUnsafe, r)
       }
       case SBreak(_) -> {
       }
@@ -1152,7 +1202,12 @@ func walkBlockAssume(diag: in List[Diagnostic], inUnsafe: in Bool, blk: in Block
   }
 }
 
-func checkAssumeUsage(fileLevel: in VerificationLevel, file: in SourceFile, diag: in List[Diagnostic]): Unit {
+func checkAssumeUsage(
+  fileLevel: in VerificationLevel,
+  file: in SourceFile,
+  diag: in List[Diagnostic],
+  assumes: in List[AssumeUse],
+): Unit {
   if not vlIsProofRequired(fileLevel) {
     return
   }
@@ -1162,15 +1217,19 @@ func checkAssumeUsage(fileLevel: in VerificationLevel, file: in SourceFile, diag
       case IFunc(fn) -> {
         val fnLevel = levelOfFunction(fileLevel, fn)
         if vlIsProofRequired(fnLevel) {
+          val uses: List[Span] = newList()
           match fn.body {
             case None -> {
             }
             case Some(body) -> {
               match body {
-                case FBExpr(e) -> walkExprAssume(diag, false, e)
-                case FBBlock(blk) -> walkBlockAssume(diag, false, blk)
+                case FBExpr(e) -> walkExprAssume(diag, uses, false, e)
+                case FBBlock(blk) -> walkBlockAssume(diag, uses, false, blk)
               }
             }
+          }
+          for sp in uses {
+            assumes.add(AssumeUse(function = fn.name, span = sp))
           }
         }
       }
@@ -5321,10 +5380,12 @@ pub func checkFileWithImportsAndExtra(
   }
   val callees = calleeTableOfFile(fileLevel, file)
   val views = importViews(file, imports)
+  val axiomCalls: List[AxiomCall] = newList()
+  val assumes: List[AssumeUse] = newList()
   var i = 0
   while i < file.items.count {
     match file.items[i].kind {
-      case IFunc(fn) -> checkFunctionCalls(fileLevel, callees, views, diag, fn)
+      case IFunc(fn) -> checkFunctionCalls(fileLevel, callees, views, diag, axiomCalls, fn)
       case _ -> {
       }
     }
@@ -5332,9 +5393,9 @@ pub func checkFileWithImportsAndExtra(
   }
   checkAxiomBodies(fileLevel, file, diag)
   checkQuantifierDomains(fileLevel, file, diag)
-  checkAssumeUsage(fileLevel, file, diag)
+  checkAssumeUsage(fileLevel, file, diag, assumes)
   checkImportLevels(fileLevel, file, imports, diag)
-  ModeCheckResult(level = fileLevel, diagnostics = diag)
+  ModeCheckResult(level = fileLevel, diagnostics = diag, axiomCalls = axiomCalls, assumes = assumes)
 }
 
 pub func checkFileWithImports(file: in SourceFile, imports: in List[ImportedMeta]): ModeCheckResult {

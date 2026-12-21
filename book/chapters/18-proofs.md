@@ -190,56 +190,84 @@ When a proof succeeds or fails, you can inspect the underlying goal in more deta
 
 **`--explain --goal N`** shows the Lyric-VC IR for goal N — the hypotheses available at the discharge point and the conclusion that must follow from them:
 
+```lyric
+@proof_required
+package AxDemo
+
+@axiom
+func hostAbs(n: in Int): Int
+  ensures: result >= 0
+
+func useAbs(n: in Int): Int
+  ensures: result >= 0
+{
+  hostAbs(n)
+}
+```
+
 ```sh
-lyric prove --explain --goal 0 transfer.l
+lyric prove --explain --goal 0 abs_use.l
 ```
 
-Output:
+The output for `useAbs`, which calls the `@axiom` function `hostAbs`, is:
 
 ```
-goal 0: execute/ensures/conservation
-
-hypotheses:
-  H0: from.id != to.id
-  H1: 0 <= from.balance <= 1_000_000_000_00
-  H2: 0 <= to.balance <= 1_000_000_000_00
-  H3: debit(from, amount).isOk implies debit(from, amount).value.balance == from.balance - amountValue(amount)
-  H4: credit(to, amount).isOk implies credit(to, amount).value.balance == to.balance + amountValue(amount)
-
-conclusion:
-  result.isOk implies newFrom.balance + newTo.balance == from.balance + to.balance
+Goal 0: useAbs$post
+  kind:   postcondition of useAbs
+  origin: <span>
+  symbols:
+  fun hostAbs(Int): Int
+  hypotheses:
+    h1: (-2147483648) <= n
+    h2: n <= 2147483647
+    h3: true
+    h4: hostAbs!result!1(n) >= 0
+    h5: (-2147483648) <= hostAbs!result!1(n)
+    h6: hostAbs!result!1(n) <= 2147483647
+  conclusion:
+    hostAbs!result!1(n) >= 0
 ```
 
-The hypotheses are the assembled proof context: the parameter invariants, the callee postconditions substituted at the call sites, and any other facts the VC generator collected along the way. The conclusion is what must follow from them. Reading this output tells you immediately whether the right facts are present — if the conservation property is not discharging, check that `H3` and `H4` are present. If they are absent, the callee contracts are missing.
+The hypotheses are the assembled proof context: the parameter ranges (`h1`, `h2`), the callee postcondition substituted at the call site (`h4`, where `hostAbs!result!1(n)` stands for the callee's result at that call) and the range of the result (`h5`, `h6`). The conclusion is what must follow from them. Reading this output tells you whether the right facts are present: if a postcondition is not discharging, check that the callee's `ensures:` fact appears among the hypotheses. If it is absent, the callee's contract is missing. Here the discharge rests on `h4`, which comes from an `@axiom`, so the proof is only as good as that axiom (see §18.9).
 
 **`--json`** emits machine-readable structured output, designed for CI integration:
 
 ```sh
-lyric prove --json transfer.l
+lyric prove --json abs_use.l
 ```
 
 Output:
 
 ```json
 {
-  "file": "transfer.l",
+  "file": "abs_use.l",
   "level": "@proof_required",
   "goals": [
     {
       "index": 0,
-      "label": "execute/ensures/conservation",
-      "kind": "ensures",
+      "label": "useAbs$post",
+      "kind": "postcondition of useAbs",
+      "line": 8,
+      "col": 1,
       "outcome": "discharged",
       "model": null,
-      "smtPath": null
+      "smtPath": null,
+      "suggestions": []
     }
   ],
   "diagnostics": [],
-  "summary": { "total": 1, "discharged": 1, "unknown": 0, "counterexamples": 0 }
+  "summary": { "total": 1, "discharged": 1, "unknown": 0, "counterexamples": 0 },
+  "assumptions": {
+    "axiomCalls": [
+      {"caller": "useAbs", "callee": "hostAbs", "line": 11, "col": 3}
+    ],
+    "assumes": [],
+    "allowUnverified": false
+  }
 }
 ```
 
-Each diagnostic object carries `code`, `severity`, `message`, `line`, `col`, and the `file` it is in. The `outcome` field is `"discharged"`, `"counterexample"`, or `"unknown"`. A CI gate that fails if `counterexamples > 0` or `unknown > 0` ensures that every proof obligation is affirmatively discharged before a merge. The `"model"` field, when present, contains the counterexample bindings in the same format the human-readable output shows.
+Each diagnostic object carries `code`, `severity`, `message`, `line`, `col`, and the `file` it is in. The `outcome` field is `"discharged"`, `"counterexample"`, or `"unknown"`. A CI gate that fails if `counterexamples > 0` or `unknown > 0` ensures that every proof obligation is affirmatively discharged before a merge. The `assumptions` object lists what the proof takes as given: every `@axiom` call, every `assume` statement and whether `--allow-unverified` was passed. A gate can fail on a non-empty `axiomCalls` to keep axioms out of a package. The `"model"` field, when present, contains the counterexample bindings in the same format the human-readable output shows.
 
 To see what the solver was asked, add `--proof-dir <dir>`: `lyric prove` writes each obligation's SMT-LIB query to `<dir>/<n>-<label>.smt2` (`<n>` is the goal's `index`), after removing the queries an earlier run left there, and sets its `smtPath`. You can run a query through `z3` or `cvc5` yourself, edit it, or attach it to a bug report. To read the queries and the solver's answers in the terminal instead, add `--verbose`: after the diagnostics, each obligation gets a line `goal <n>: <label> (<kind>) at <line>:<col>: <outcome> [z3]`, followed by its query and the solver's raw response (`unsat`, or `sat` and a model), indented under `;;` headings. A goal the built-in trivial discharger settles has no response, and says so. The checks that each `requires:` clause can be met (behind `V0035`/`V0036`) follow, as `precondition check:` blocks. `--verbose` cannot be combined with `--json`; with `--explain --goal N` it adds that goal's query and response after the explanation.
 
@@ -325,6 +353,24 @@ With checked arithmetic, the expression `a.balance + v` inside the `if` conditio
 `lyric prove` does not depend on the build profile. It reasons as a debug build behaves: an overflow panics rather than producing a value. With checked arithmetic (the default for `@proof_required`), overflow is ruled out altogether, so the proof holds whichever profile (`debug` or `release`) the program is built with. If a package explicitly opts out with `@proof_required(unbounded_arithmetic)`, the body's signed arithmetic is modelled as mathematical unbounded integers, so the proof covers only the executions that do not overflow, and a release build, where the same operation wraps, is outside it. In either mode an `SByte`, `Short`, `Int`, or `Long` parameter or callee result is known to lie within its declared bit-width range.
 
 Checked arithmetic is the default for `@proof_required` because silent release-mode wraparound can otherwise violate an `ensures:` clause that was "proved" over unbounded integers. Packages that intentionally reason over mathematical integers without bounded-width obligations can opt out with `@proof_required(unbounded_arithmetic)`.
+
+## §18.9 What a proof trusts
+
+A discharged goal is a statement about your source code, under assumptions. Knowing the assumptions is part of using `lyric prove` honestly.
+
+**Components you trust.** The SMT solver (`z3`, or `cvc5` when `z3` is not installed) is trusted to answer correctly: the verifier does not check a proof certificate. The verifier's own translation from Lyric into the proof logic is trusted too, as are the type checker, the mode checker and the aspect weaver (the proof is of the woven body). The compiler backends and the runtime are not part of the proof. A miscompile or a kernel bug can still break a property that `lyric prove` discharged, which is why a `@proof_required` module keeps its runtime contract checks in every build.
+
+**Assumptions a proof can carry.**
+
+- Every `@axiom` function a proved function calls: its `ensures:` is assumed, its body is never proved (§18.6).
+- Every imported function whose postcondition the proof assumes. A `@proof_required` caller assumes it only when the function is Proven by the same verifier version or is an `@axiom`.
+- Every `assume` in an `unsafe { ... }` block (§18.7).
+- The numeric model: a signed integer is assumed to be within its bit width, and `@proof_required(unbounded_arithmetic)` drops overflow as an obligation (§18.8).
+- Any goal you let through with `--allow-unverified`: the run exits 0, but the goal is not proved.
+
+`lyric prove --json` lists, under `assumptions`, the `@axiom` functions the file's `@proof_required` functions call, its `assume` statements and whether `--allow-unverified` was given, so a CI gate can fail a build that starts relying on a new axiom. It does not yet list the imported postconditions a proof assumes or the numeric model.
+
+**What a proof does not cover.** Termination, timing, stack and heap exhaustion, the behaviour of the machine and operating system, interleavings between tasks, and any package built without proofs. The full statement, with the diagnostics that make the verifier fail closed, is `docs/15-phase-4-proof-plan.md` §18.
 
 ## Exercises
 

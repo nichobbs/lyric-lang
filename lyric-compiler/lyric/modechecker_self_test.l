@@ -1485,3 +1485,53 @@ test "a field write on an ordinary record is still V0015 beside a foreign one (#
   val src = "@unsafe_ffi\npackage P\nforeign record Desc {\n  w: Int\n}\nrecord Plain {\n  n: Int\n}\n@unsafe_ffi\nfunc f(): Int {\n  var p = Plain(n = 0)\n  p.n = 1\n  p.n\n}\n"
   assertTrue(hasDiagCode(parseCheck(src), "V0015"), "an ordinary record's non-var field")
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// What a proof takes as given: axiom calls and assume statements (docs/15 §18.3).
+// ─────────────────────────────────────────────────────────────────────────────
+test "a call to an axiom function is recorded once per caller and callee" {
+  val src = "@proof_required\npackage P\n@axiom\nfunc ext(n: in Int): Int\nfunc f(n: in Int): Int { ext(n) + ext(n + 1) }\nfunc g(n: in Int): Int { ext(n) }\n"
+  val result = parseCheck(src)
+  assertEqualInt(result.axiomCalls.count, 2, "one entry for f and one for g, not one per call")
+  assertEqual(result.axiomCalls[0].caller, "f", "the first caller")
+  assertEqual(result.axiomCalls[0].callee, "ext", "the callee")
+  assertEqual(result.axiomCalls[1].caller, "g", "the second caller")
+}
+
+test "a call to a proof-required function is not an axiom call" {
+  val src = "@proof_required\npackage P\nfunc ext(n: in Int): Int { n }\nfunc f(n: in Int): Int { ext(n) }\n"
+  assertEqualInt(parseCheck(src).axiomCalls.count, 0, "an ordinary callee")
+}
+
+test "a runtime-checked package records no axiom calls" {
+  val src = "package P\n@axiom\nfunc ext(n: in Int): Int\nfunc f(n: in Int): Int { ext(n) }\n"
+  assertEqualInt(parseCheck(src).axiomCalls.count, 0, "nothing is proved, so nothing is taken as given")
+}
+
+test "a call to an imported axiom function is recorded under its package" {
+  val fns: List[ImportedFnMeta] = newList()
+  fns.add(ImportedFnMeta(name = "abs", level = "axiom", pure = false))
+  fns.add(ImportedFnMeta(name = "inc", level = "proof_required", pure = false))
+  val imports: List[ImportedMeta] = newList()
+  imports.add(ImportedMeta(name = "Host", level = "proof_required", functions = fns, perFunction = true))
+  val pr = parse("@proof_required\npackage P\nimport Host\nfunc f(n: in Int): Int { Host.inc(Host.abs(n)) }\n")
+  val result = checkFileWithImports(pr.file, imports)
+  assertEqualInt(result.axiomCalls.count, 1, "only the axiom function")
+  assertEqual(result.axiomCalls[0].callee, "Host.abs", "named with its package")
+  assertEqual(result.axiomCalls[0].caller, "f", "and its caller")
+}
+
+test "an assume statement inside unsafe is recorded with its function" {
+  val src = "@proof_required(unsafe_blocks_allowed)\npackage P\n@axiom\nfunc assume(p: in Bool): Unit\nfunc f(n: in Int): Int {\n  unsafe {\n    assume(n > 0)\n  }\n  n\n}\n"
+  val result = parseCheck(src)
+  assertEqualInt(result.assumes.count, 1, "one assume statement")
+  assertEqual(result.assumes[0].function, "f", "in f")
+  assertTrue(not hasDiagCode(result, "V0009"), "inside unsafe, so not V0009")
+}
+
+test "an assume outside unsafe is V0009 and is not recorded as used" {
+  val src = "@proof_required(unsafe_blocks_allowed)\npackage P\n@axiom\nfunc assume(p: in Bool): Unit\nfunc f(n: in Int): Int {\n  assume(n > 0)\n  n\n}\n"
+  val result = parseCheck(src)
+  assertTrue(hasDiagCode(result, "V0009"), "V0009 is reported")
+  assertEqualInt(result.assumes.count, 0, "an error is not an assumption the proof relies on")
+}

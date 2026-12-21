@@ -23,6 +23,12 @@ axioms the only source of unverified assumptions in a
 > and the host runtime.  Every axiom must have a rationale, a reviewer,
 > and a scope limit.
 
+Axioms are the only source of unverified *callee* contracts, not the
+only assumption a proof can carry: `assume` statements in `unsafe`
+blocks, the numeric model and the solver are others.  The full list of
+what a `discharged` result trusts is `docs/15-phase-4-proof-plan.md`
+§18, and `lyric prove --json` reports the axioms a file's proof used.
+
 ---
 
 ## 1. How to read this document
