@@ -197,6 +197,9 @@ record MCtx {
   /// `Box[UInt]` is an instance, with its own members and impls, so a member reached through an interface finds the one for its
   /// own arguments.  Every other generic application keeps the one erased or reified type.
   var layoutInstances: Bool = false
+  /// Whether a layout-sensitive generic union is a type of its own too; a backend that emits no instance union leaves it false and the
+  /// union stays one erased type.
+  var layoutUnions: Bool = false
   /// The layout-sensitive generic types by symbol id, and whether the set is computed (slot 0).
   layoutTypes: Map[Int, Bool] = newMap()
   layoutTypesDone: List[Bool] = [false]
