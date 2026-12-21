@@ -2568,7 +2568,8 @@ func stdlibPackagesFromArtifacts(
   }
   val pkgs: List[StdlibPkg] = newList()
   for art in arts {
-    if not art.packageName.startsWith("Std.") or known.containsKey(art.packageName) {
+    // The standard library is the assembly the SDK ships, not whatever package is named `Std.*` (`lyric-logging` is `Std.Logging`).
+    if not art.dllPath.endsWith("Lyric.Stdlib.dll") or known.containsKey(art.packageName) {
       continue
     }
     known.add(art.packageName, true)
