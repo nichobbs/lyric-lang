@@ -14,5 +14,10 @@ func main(): Int {
   xs.add(2)
   println(toString(total(xs, 10)))
   println(toString(lift(5, { n -> n + 1 })))
+  match Cid.tryFrom("abc") {
+    case Ok(c) -> println(c.toString())
+    case Err(_) -> println("err")
+  }
+  println(toString(Box(v = 4).triple()))
   0
 }

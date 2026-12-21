@@ -25,7 +25,9 @@ expected='42
 int 7
 str x
 13
-26'
+26
+abc
+12'
 
 check_table() {
   target="$1"

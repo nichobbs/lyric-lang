@@ -9,10 +9,18 @@ package Lyric.Iface
 import Std.Core
 import Std.Collections
 import Std.String as Str
+import Std.Parse as Parse
+import Lyric.Parser.{defaultThunkPrefix}
 
 /// The number of parameters `key` (`Pkg::name(P1,P2)`) records for the function `name` of `pkg`, or -1 when
 /// `key` is not the key of a function of that name.
 pub func funcKeyArity(key: in String, pkg: in String, name: in String): Int {
+  val slash = pkg + "::" + name + "/"
+  if Str.startsWith(key, slash) {
+    // A function the backend emitted that the interface declares no top-level function for (a lifted method, a companion function of
+    // a distinct type, a default thunk): its key ends in the arity.
+    return match Parse.parseOptInt(Str.substring(key, slash.length)) { case Some(n) -> n; case None -> -1 }
+  }
   val head = pkg + "::" + name + "("
   if not Str.startsWith(key, head) {
     return -1
@@ -62,6 +70,50 @@ pub func lookupFuncLinks(i: in Iface, target: in String, pkg: in String, name: i
 pub func hasLinkTable(i: in Iface, target: in String): Bool {
   for t in i.linkage {
     if t.target == target {
+      return true
+    }
+  }
+  false
+}
+
+/// The names of the functions a backend emits that the interface declares no top-level function for, and that another package
+/// may call: the public lifted methods (`Box.triple`), the companion functions of a public distinct or range type
+/// (`Cid.tryFrom`) and the default thunks of D482.  A private function is none of these, so its name never reaches the table.
+pub record ExtraEmittedNames {
+  exact: Map[String, Bool]
+  prefixes: List[String]
+}
+
+func lastSegmentName(seg: in String): String {
+  match Str.indexOf(seg, "(") {
+    case Some(k) -> Str.substring(seg, 0, k)
+    case None -> seg
+  }
+}
+
+pub func extraEmittedNames(i: in Iface): ExtraEmittedNames {
+  val exact: Map[String, Bool] = newMap()
+  val prefixes: List[String] = newList()
+  for d in i.decls {
+    if ifVisCode(d.vis) == ifVisCode(IfPublic) {
+      if ifKindCode(d.kind) == ifKindCode(IfKMethod) and d.path.segments.count == 2 {
+        exact.add(lastSegmentName(d.path.segments[0]) + "." + lastSegmentName(d.path.segments[1]), true)
+      }
+      if ifKindCode(d.kind) == ifKindCode(IfKDistinct) and d.path.segments.count == 1 {
+        prefixes.add(lastSegmentName(d.path.segments[0]) + ".")
+      }
+    }
+  }
+  ExtraEmittedNames(exact = exact, prefixes = prefixes)
+}
+
+/// Whether the emitted function `name` is one `extra` allows a table entry for.
+pub func isExtraEmittedName(extra: in ExtraEmittedNames, name: in String): Bool {
+  if Str.startsWith(name, defaultThunkPrefix()) or extra.exact.containsKey(name) {
+    return true
+  }
+  for p in extra.prefixes {
+    if Str.startsWith(name, p) {
       return true
     }
   }

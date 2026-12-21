@@ -22,3 +22,11 @@ pub func total(xs: in List[Int], k: Int): Int {
 }
 
 pub func lift[T](x: T, f: (T) -> Int): Int { f(x) + scale(2) }
+
+pub type Cid = String
+
+pub record Box {
+  v: Int
+}
+
+pub func Box.triple(self: in Box): Int { self.v * 3 }

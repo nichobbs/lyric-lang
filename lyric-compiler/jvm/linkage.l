@@ -10,7 +10,6 @@ import Std.Collections
 import Std.String as Str
 import Lyric.Symbols
 import Lyric.Iface
-import Lyric.Parser.{defaultThunkPrefix}
 import Lyric.IfaceBuild.{withLinkageBytes}
 import Jvm.ClassReader
 
@@ -105,18 +104,21 @@ pub func jvmFunctionLinkTable(i: in Iface, classBytes: in slice[Byte]): IfLinkTa
           }
         }
       }
-    }
-    case None -> ()
-  }
-  match parseClassWith(classBytes, true) {
-    case Some(info) -> {
-      // A default thunk (`__lyric_default__...`, D482) is a static method of the package's class that the contract metadata
-      // names and the interface does not declare: a call that takes a default calls it, so it is recorded like a function.
+      // The public static methods the interface does not declare as top-level functions are emitted all the same (lifted
+      // methods, the companion functions of a distinct or range type, the default thunks of D482): each name and arity not
+      // recorded above is recorded by its emitted name, key `Pkg::name/<arity>`.
+      val extra = extraEmittedNames(i)
+      val recorded: Map[String, Bool] = newMap()
+      for e in entries {
+        recorded.add(e.name + "/" + toString(funcKeyArity(e.key, i.header.pkg, e.name)), true)
+      }
       for m in info.methods {
-        if m.isStatic and Str.startsWith(m.name, defaultThunkPrefix()) {
+        val nk = m.name + "/" + toString(descriptorArity(m.descriptor))
+        if m.isStatic and isExtraEmittedName(extra, m.name) and not recorded.containsKey(nk) {
+          recorded.add(nk, true)
           entries.add(
             IfLink(
-              key = i.header.pkg + "::" + m.name + "()",
+              key = i.header.pkg + "::" + nk,
               kind = IfLkFunc,
               owner = owner,
               name = m.name,

@@ -10,7 +10,6 @@ import Std.Collections
 import Std.String as Str
 import Lyric.Symbols
 import Lyric.Iface
-import Lyric.Parser.{defaultThunkPrefix}
 import Lyric.IfaceBuild.{withLinkageBytes}
 import Msil.Lowering
 
@@ -116,16 +115,28 @@ pub func dotnetFunctionLinkTable(i: in Iface, mpkg: in MPackage): IfLinkTable {
       }
     }
   }
-  // A default thunk (`__lyric_default__...`, D482) is a function of the host class that the contract metadata names and the interface
-  // does not declare: the call that takes a default calls it, so it is recorded like a function of the package.
+  // The public functions the interface does not declare as top-level functions are emitted all the same: the lifted methods
+  // (`Box.triple`), the companion functions of a distinct or range type (`Cid.tryFrom`) and the default thunks of D482
+  // (`__lyric_default__...`).  The call that takes one binds it, so each name and arity not recorded above is recorded by
+  // its emitted name: key `Pkg::name/<arity>`.
+  val extra = extraEmittedNames(i)
+  val recorded: Map[String, Bool] = newMap()
+  for e in entries {
+    match Str.indexOf(e.key, "::") {
+      case Some(_) -> recorded.add(e.name + "/" + toString(funcKeyArity(e.key, i.header.pkg, e.name)), true)
+      case None -> ()
+    }
+  }
   for item in mpkg.items {
     match item {
       case MPFuncs(hostClass, funcs, _, _) -> if hostClass == mpkg.packageName {
         for f in funcs {
-          if Str.startsWith(f.name, defaultThunkPrefix()) {
+          val nk = f.name + "/" + toString(f.params.count)
+          if f.flags % 8 == 6 and isExtraEmittedName(extra, f.name) and not recorded.containsKey(nk) {
+            recorded.add(nk, true)
             entries.add(
               IfLink(
-                key = i.header.pkg + "::" + f.name + "()",
+                key = i.header.pkg + "::" + nk,
                 kind = IfLkFunc,
                 owner = hostClassFqn(mpkg.packageName),
                 name = f.name,
