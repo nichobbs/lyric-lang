@@ -1298,9 +1298,9 @@ func reprForRecord(decl: in RecordDecl, isExposed: in Bool, dt: in DefaultThunks
 //
 // `async` must be carried into the repr (#6372): an `async func` compiles
 // to a Task-returning kickoff method, never the bare declared return type.
-// Every consumer that reconstructs this decl from `repr` — the general
-// restored-package synthesis path AND `Lyric.Emitter.stdlibSourcesFromCompiledBundle`'s
-// release-install stdlib fallback — relies on the re-parsed `isAsync` flag
+// Every consumer that reconstructs this decl from `repr` — the restored-package
+// synthesis path, which the release-install standard library uses for the
+// declarations an interface does not carry — relies on the re-parsed `isAsync` flag
 // to decide whether to Task-wrap the cross-assembly MemberRef signature
 // (`Msil.Codegen.registerStdlibFunc`'s `isSm` computation in particular).
 // Dropping the keyword here silently degrades every restored async

@@ -77,6 +77,12 @@ test "aliases, distinct types and ranges" {
   same("package P\n\npub type Age = Int range 0 ..= 150\npub alias Name = String\n", "aliases")
 }
 
+// `Plain` and `Send` are not derive markers (`markerNames`): the interface names the bound by the reserved path
+// `marker::<name>`, which the items spell as the bare name the checker accepts (docs/70 phase 5c, D1551).
+test "a Plain bound is written as its bare name" {
+  same("package P\n\npub func keep[T](x: in T): T\n  where T: Plain\n{\n  x\n}\n", "plain bound")
+}
+
 test "interfaces and bounds" {
   same(
     "package P\n\npub interface Show {\n  func show(self: in Self): String\n}\n\npub func render[T](x: in T): String\n  where T: Show\n{\n  \"\"\n}\n",

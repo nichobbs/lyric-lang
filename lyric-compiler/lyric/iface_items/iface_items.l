@@ -186,6 +186,22 @@ func typeArgOf(c: in ItemsCtx, t: in Ty): TypeArg {
   }
 }
 
+/// `name` as a path, one segment per dot: `Std.RegexHost.Regex` is the qualified path, `Regex` the bare name.
+func dottedPathOf(name: in String): ModulePath {
+  val segs: List[String] = newList()
+  var start = 0
+  var j = 0
+  while j < name.length {
+    if name.substring(j, 1) == "." {
+      segs.add(name.substring(start, j - start))
+      start = j + 1
+    }
+    j = j + 1
+  }
+  segs.add(name.substring(start, name.length - start))
+  ModulePath(segments = segs, span = sp())
+}
+
 func namedExpr(name: in String, args: in List[Ty], c: in ItemsCtx): TypeExpr {
   namedPathExpr(pathOf(name), args, c)
 }
@@ -289,7 +305,8 @@ func tyExpr(c: in ItemsCtx, t: in Ty): TypeExpr {
           case None -> derivedExternName(host.name)
         }
       }
-      namedExpr(name, host.args, c)
+      // A name the consumer qualified with its declaring package (`Std.RegexHost.Regex`, `externQualifiedNamesOf`) is a path.
+      namedPathExpr(dottedPathOf(name), host.args, c)
     }
   }
 }
@@ -338,7 +355,13 @@ func constraintOf(c: in ItemsCtx, b: in Ty): ConstraintRef {
       val head = match markerNameOf(c.it, b) {
         case Some(m) -> pathOf(m)
         case None -> match defPathKeyOf(c.it, sym) {
-          case Some(key) -> declPath(c, key)
+          // A marker the derive list does not name (`Plain`, `Send`) is the reserved path `marker::<name>`, which has no declaration:
+          // it is written as the bound's bare name, as the source spells it.
+          case Some(key) -> if Str.startsWith(key, "marker::") {
+            pathOf(key.substring(8, key.length - 8))
+          } else {
+            declPath(c, key)
+          }
           case None -> pathOf("?")
         }
       }
@@ -1027,6 +1050,35 @@ pub func externNamesOf(i: in Iface, into: in Map[String, String]) {
   }
 }
 
+/// The key under which `externPackageNamesOf` records the name package `pkg` declares the host extern type `host` by.
+pub func externPackageKey(pkg: in String, host: in String): String {
+  externPackageKeyPrefix(pkg) + host
+}
+
+/// The prefix of every `externPackageKey` of `pkg`; no host type name starts with it.
+pub func externPackageKeyPrefix(pkg: in String): String {
+  externPackageKeyMarker() + pkg + externPackageKeyMarker()
+}
+
+/// What starts every `externPackageKey`.
+pub func externPackageKeyMarker(): String {
+  "\u{0001}"
+}
+
+/// The names `i` declares its extern types by, each qualified by the package that declares it (`Std.RegexHost.Regex`), which a
+/// dependency's signatures resolve whatever its import of that package looked like (D333), under `externPackageKey`: a consumer
+/// picks the names of the packages a package can see (docs/70 phase 5c, D1551).
+pub func externPackageNamesOf(i: in Iface, into: in Map[String, String]) {
+  for d in i.decls {
+    match d.detail {
+      case IfDExtern(_, host) -> if d.attrs.declName.length > 0 {
+        into[externPackageKey(i.header.pkg, host)] = i.header.pkg + "." + d.attrs.declName
+      }
+      case _ -> ()
+    }
+  }
+}
+
 /// The signature-only items of `i`, numbered with `it`, the interner `i` was decoded with.
 /// `externNames` are the declared names of the extern types the package may name (`externNamesOf`).
 pub func itemsOfIface(i: in Iface, it: in DefPathInterner, externNames: in Map[String, String]): IfaceItemsResult {
@@ -1158,11 +1210,14 @@ pub func checkerItemsOfBytes(bytes: in slice[Byte], externNames: in Map[String, 
   }
 }
 
-/// The declared extern type names (`externNamesOf`) of the interface encoded in `bytes`, added to `into`;
-/// nothing when the bytes do not decode.
+/// The declared extern type names (`externNamesOf`) of the interface encoded in `bytes`, added to `into` together with
+/// its `externPackageNamesOf`; nothing when the bytes do not decode.
 pub func externNamesOfBytes(bytes: in slice[Byte], into: in Map[String, String]) {
   match decodeIface(bytes, newDefPathInterner()) {
-    case Ok(i) -> externNamesOf(i, into)
+    case Ok(i) -> {
+      externNamesOf(i, into)
+      externPackageNamesOf(i, into)
+    }
     case Err(_) -> ()
   }
 }

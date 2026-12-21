@@ -33,6 +33,7 @@ import Std.Testing
 import Std.Uuid
 import Std.Environment as Environment
 import Lyric.Parser
+import Lyric.TypeChecker
 import Msil.Bridge
 import Msil.MetadataReader as Mdr
 import Lyric.Emitter as Emitter
@@ -2099,20 +2100,18 @@ test "externTarget property getter resolves with get_ prefix" {
   assertEqual(Str.trim(result.stdout), "true", "prop_getter: MachineName resolved and non-empty")
 }
 
-// Regression for #4980: hits the compiled-bundle fallback directly, since this process's CWD sits inside the checkout and would always find the real source tree.
-test "stdlib types reconstruct from compiled bundle contract metadata" {
-  val sources = Emitter.stdlibSourcesFromCompiledBundle()
-  assertTrue(sources.count > 0, "stdlib_from_compiled_bundle: non-empty (compiled Lyric.Stdlib.dll not found?)")
-  val pkgs = collectStdlibPackages(sources)
+// Regression for #4980: the compiled-bundle build, hit directly, since this process's CWD sits inside the checkout and would always find the real source tree.  The declarations come from the interfaces `Lyric.Stdlib.dll` embeds (docs/70 phase 5c, D1551).
+test "stdlib types are read from the compiled bundle's package interfaces" {
+  val arts = Emitter.loadCompiledStdlibArtifacts(false)
+  assertTrue(arts.count > 0, "stdlib_from_compiled_bundle: non-empty (compiled Lyric.Stdlib.dll not found?)")
+  val noSources: List[String] = newList()
+  val pkgs = stdlibImportedPackagesFromSourcesAndArtifacts(noSources, arts)
   var foundOption = false
   var foundResult = false
-  var pi = 0
-  while pi < pkgs.count {
-    val pkg = pkgs[pi]
+  for pkg in pkgs {
     if pkg.name == "Std.Core" {
-      var ii = 0
-      while ii < pkg.items.count {
-        match pkg.items[ii].kind {
+      for it in pkg.items {
+        match it.kind {
           case IUnion(decl) -> {
             if decl.name == "Option" {
               foundOption = true
@@ -2123,13 +2122,11 @@ test "stdlib types reconstruct from compiled bundle contract metadata" {
           }
           case _ -> ()
         }
-        ii = ii + 1
       }
     }
-    pi = pi + 1
   }
-  assertTrue(foundOption, "stdlib_from_compiled_bundle: Std.Core.Option reconstructed")
-  assertTrue(foundResult, "stdlib_from_compiled_bundle: Std.Core.Result reconstructed")
+  assertTrue(foundOption, "stdlib_from_compiled_bundle: Std.Core.Option read from the interface")
+  assertTrue(foundResult, "stdlib_from_compiled_bundle: Std.Core.Result read from the interface")
 }
 
 // #5809/#5825 (D-progress-686), lifted by D1465: an INSTANCE-method call on a value-type generic-declaring extern receiver (e.g.

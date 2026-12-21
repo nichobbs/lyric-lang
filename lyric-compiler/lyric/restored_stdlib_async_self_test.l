@@ -1,36 +1,17 @@
-//! restored_stdlib_async_self_test.l — regression test for #6372: a
-//! restored-stdlib `async func`'s reconstructed signature silently lost
-//! its `async` marker, so a release-installed toolchain (one with no
-//! `lyric-stdlib/std/` source tree to compile Std.* from — the normal case
-//! for `dotnet tool install -g lyric` / the SDK distribution) mis-encoded
-//! every `Std.*` async function's cross-assembly call site as synchronous.
+//! restored_stdlib_async_self_test.l - the compiled-stdlib build keeps `async` and imports of `Std.*` (#6372, #7617).
 //!
-//! `Lyric.Emitter.stdlibSourcesFromCompiledBundle` is the exact fallback a
-//! release-installed CLI takes when no stdlib source is reachable: it reads
-//! `Lyric.Stdlib.dll`'s embedded contract metadata and reconstructs each
-//! package's source from the `repr` strings (`Lyric.RestoredPackages.synthesiseSource`).
-//! `Msil.Codegen.registerStdlibFunc` then trusts the reconstructed
-//! `FunctionDecl.isAsync` flag directly to decide whether to Task-wrap the
-//! cross-assembly `MemberRef` return type — unlike the general restored-package
-//! path (`registerRestoredFunc`), which independently re-derives asyncness from
-//! the producer DLL's real MethodDef metadata (`Mdr.dllTaskReturningFuncs`,
-//! #5561, covered by `restored_async_self_test.l`) and so was never affected by
-//! this bug. Before the fix, `Lyric.ContractMeta.reprForFunc` never emitted the
-//! `async` keyword, so every restored `Std.*` async function (e.g.
-//! `Std.Http.sendAsync`) reconstructed here as a *synchronous* function,
-//! producing a `MissingMethodException` at runtime once actually consumed by a
-//! release-installed toolchain (the exact shape reported in #6372, verified by
-//! reproducing it against a stage0-seeded stage-1 build).
+//! A release-installed toolchain has no `lyric-stdlib/std/` source tree to compile `Std.*` from.  It reads the installed
+//! `Lyric.Stdlib.dll` as a restored dependency (`Lyric.Emitter.compiledStdlibArtifacts`, docs/70 phase 5c, D1551): the checker
+//! takes each package's declarations from the package interface the assembly embeds.  `Msil.Codegen.registerStdlibFunc` trusts a
+//! declaration's `isAsync` flag to decide whether to Task-wrap the cross-assembly `MemberRef` return type (#6372: a lost flag
+//! mis-encoded every `Std.*` async call as synchronous), and D141's bare-name rule reaches `List`/`newList` through
+//! `Std.Collections`' whole import of `Std.CollectionsHost` (#7617: an import-free package hid them).
 //!
-//! This test drives `stdlibSourcesFromCompiledBundle` directly against the
-//! REAL `Lyric.Stdlib.dll` this checkout's own bootstrap produced (found via
-//! the same `findCompiledStdlibDir` search a release install uses), re-parses
-//! the reconstructed `Std.Http` source, and asserts `sendAsync`'s `isAsync`
-//! flag survives the round-trip.
+//! This test builds against the REAL `Lyric.Stdlib.dll` this checkout's own bootstrap produced (found by the same
+//! `findCompiledStdlibDir` search a release install uses) and asserts both survive in the packages the checker reads.
 //!
-//! Run via `lyric test lyric-compiler/lyric/restored_stdlib_async_self_test.l`
-//! (imports `Lyric.Emitter` and `Msil.Bridge`, compiler packages; in the CI
-//! batch `scripts/ci/compiler-self-tests-batch.sh`).
+//! Run via `lyric test lyric-compiler/lyric/restored_stdlib_async_self_test.l` (imports `Lyric.Emitter` and `Msil.Bridge`,
+//! compiler packages; in the CI batch `scripts/ci/compiler-self-tests-batch.sh`).
 @test_module
 package Lyric.RestoredStdlibAsyncSelfTest
 
@@ -45,92 +26,69 @@ import Std.Environment as Environment
 import Std.Uuid
 import Lyric.Emitter as Emitter
 import Lyric.Parser
+import Lyric.TypeChecker
 import Msil.Bridge
 
-// Find the reconstructed `Std.Http` source among every reconstructed stdlib
-// package source, or panic — a miss here means `Lyric.Stdlib.dll` could not
-// be located at all (an environment problem, not the bug under test).
-func findReconstructedPackage(sources: in List[String], pkgName: in String): SourceFile {
-  var i = 0
-  while i < sources.count {
-    val pr = parse(sources[i])
-    if modulePathJoin(pr.file.packageDecl.path.segments) == pkgName {
-      return pr.file
-    }
-    i = i + 1
-  }
-  panic(
-    "findReconstructedPackage: '" + pkgName + "' not among " + toString(sources.count) + " reconstructed stdlib sources"
+func stdlibPackages(): List[ImportedPackage] {
+  val arts = Emitter.loadCompiledStdlibArtifacts(false)
+  assertTrue(
+    arts.count > 0,
+    "restored_stdlib: the compiled standard library loads (Lyric.Stdlib.dll must be findable via findCompiledStdlibDir - run `make lyric` first)"
   )
+  val noSources: List[String] = newList()
+  stdlibImportedPackagesFromSourcesAndArtifacts(noSources, arts)
 }
 
-func findFunc(file: in SourceFile, name: in String): FunctionDecl {
-  var i = 0
-  while i < file.items.count {
-    match file.items[i].kind {
+func findPackage(pkgs: in List[ImportedPackage], name: in String): ImportedPackage {
+  for p in pkgs {
+    if p.name == name {
+      return p
+    }
+  }
+  panic("findPackage: '" + name + "' not among " + toString(pkgs.count) + " standard-library packages")
+}
+
+func findFunc(pkg: in ImportedPackage, name: in String): FunctionDecl {
+  for it in pkg.items {
+    match it.kind {
       case IFunc(decl) -> if decl.name == name { return decl }
       case _ -> ()
     }
-    i = i + 1
   }
-  panic("findFunc: '" + name + "' not found in reconstructed source")
+  panic("findFunc: '" + name + "' not found in " + pkg.name)
 }
 
-test "stdlib compiled-bundle fallback preserves async on Std.Http.sendAsync (#6372)" {
-  val sources = Emitter.stdlibSourcesFromCompiledBundle()
+test "the compiled-stdlib build keeps async on Std.Http.sendAsync (#6372)" {
+  val http = findPackage(stdlibPackages(), "Std.Http")
   assertTrue(
-    sources.count > 0,
-    "restored_stdlib_async: stdlib bundle sources non-empty (Lyric.Stdlib.dll must be findable via findCompiledStdlibDir — run `make lyric` first)"
-  )
-  val httpFile = findReconstructedPackage(sources, "Std.Http")
-  val sendAsync = findFunc(httpFile, "sendAsync")
-  assertTrue(
-    sendAsync.isAsync,
-    "restored_stdlib_async: reconstructed Std.Http.sendAsync must carry isAsync = true — " +
-      "before the #6372 fix this was silently false, causing registerStdlibFunc to encode " +
-      "a synchronous (non-Task-wrapped) cross-assembly MemberRef against the real async DLL method"
+    findFunc(http, "sendAsync").isAsync,
+    "restored_stdlib_async: Std.Http.sendAsync must carry isAsync = true, or registerStdlibFunc encodes a synchronous cross-assembly MemberRef against the real async method"
   )
 }
 
-test "stdlib compiled-bundle fallback preserves async on Std.Http.HttpResponse.bodyText (#6372)" {
-  val sources = Emitter.stdlibSourcesFromCompiledBundle()
-  val httpFile = findReconstructedPackage(sources, "Std.Http")
-  val bodyText = findFunc(httpFile, "HttpResponse.bodyText")
+test "the compiled-stdlib build keeps async on Std.Http.HttpResponse.bodyText (#6372)" {
+  val http = findPackage(stdlibPackages(), "Std.Http")
   assertTrue(
-    bodyText.isAsync,
-    "restored_stdlib_async: reconstructed Std.Http.HttpResponse.bodyText must carry isAsync = true"
+    findFunc(http, "HttpResponse.bodyText").isAsync,
+    "restored_stdlib_async: Std.Http.HttpResponse.bodyText must carry isAsync = true"
   )
 }
 
-// #7617: the reconstruction must keep each package's own imports. D141's
-// bare-name rule reaches `List`/`newList` through `Std.Collections`' whole
-// import of `Std.CollectionsHost`; the import-free reconstruction hid them,
-// so every release-installed build of a program using `List` failed.
-func hasWholeImport(file: in SourceFile, pkg: in String): Bool {
-  var i = 0
-  while i < file.imports.count {
-    val imp = file.imports[i]
-    val isWhole = match imp.selector { case None -> true; case Some(_) -> false }
-    val unaliased = match imp.asAlias { case None -> true; case Some(_) -> false }
-    if isWhole and unaliased and not imp.isExtern and modulePathJoin(imp.path.segments) == pkg {
-      return true
+test "the compiled-stdlib build keeps Std.Collections' whole import of Std.CollectionsHost (#7617)" {
+  val coll = findPackage(stdlibPackages(), "Std.Collections")
+  var whole = false
+  for w in coll.wholeImports {
+    if w == "Std.CollectionsHost" {
+      whole = true
     }
-    i = i + 1
   }
-  false
-}
-
-test "stdlib compiled-bundle fallback keeps Std.Collections' whole import of Std.CollectionsHost (#7617)" {
-  val sources = Emitter.stdlibSourcesFromCompiledBundle()
-  val coll = findReconstructedPackage(sources, "Std.Collections")
-  assertTrue(
-    hasWholeImport(coll, "Std.CollectionsHost"),
-    "restored_stdlib: reconstructed Std.Collections must import Std.CollectionsHost whole"
-  )
+  assertTrue(whole, "restored_stdlib: Std.Collections must import Std.CollectionsHost whole")
 }
 
 test "a program using List compiles against the compiled-bundle stdlib (#7617)" {
-  val sources = Emitter.stdlibSourcesFromCompiledBundle()
+  val arts = Emitter.loadCompiledStdlibArtifacts(false)
+  val noSources: List[String] = newList()
+  val noDefines: List[String] = newList()
   val tmp = Environment.getVarOrDefault(
     "TMPDIR",
     Environment.getVarOrDefault("TEMP", Environment.getVarOrDefault("TMP", "/tmp"))
@@ -149,7 +107,16 @@ test "a program using List compiles against the compiled-bundle stdlib (#7617)" 
   val program = "package RestoredStdlibListRepro\n\nimport Std.Core\nimport Std.Collections\n\n" +
     "func main(): Int {\n  val xs: List[String] = newList()\n  xs.add(\"a\")\n  xs.count\n}\n"
   assertTrue(
-    compileToMsil(program, Path.join(dir, "RestoredStdlibListRepro.dll"), sources),
+    compileToMsilWithVersion(
+      program,
+      Path.join(dir, "RestoredStdlibListRepro.dll"),
+      noSources,
+      "",
+      noDefines,
+      "",
+      true,
+      arts
+    ),
     "restored_stdlib: `import Std.Collections` + List/newList must type-check against the compiled-bundle stdlib"
   )
 }

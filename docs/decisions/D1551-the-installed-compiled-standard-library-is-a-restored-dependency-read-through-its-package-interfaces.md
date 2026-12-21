@@ -1,0 +1,21 @@
+# D1551: the installed compiled standard library is a restored dependency, read through its package interfaces (docs/70 phase 5c)
+
+**Status:** accepted. Owner ruling of 2026-12-21 (option C): the contract metadata carries no generic function body for any package, the standard library included, with no special case. Supersedes the compiled-bundle source reconstruction of #4980, #4994 and #7617 (`stdlibSourcesFromCompiledBundle`, `stdlibSourcesFromCompiledBundleJvm`).
+
+## Context
+
+A release install has no `lyric-stdlib/std/` source tree. When none is reachable the compiler rebuilt every `Std.*` package as source from the contract metadata embedded in `Lyric.Stdlib.dll` (`Lyric.Stdlib.Jvm.jar` on the JVM) through `RestoredPackages.synthesiseSource`, and handed the result to the bridges as the stdlib sources. The generic functions of that source got their only body from the body the contract metadata carried (`generic_carry.l`). D1543 stops carrying them, and it failed in CI (`jvm_stdlib_compiled_bundle_self_test.l`, T0114 on the bodyless declarations; exempting `@contract_source` files only moved the failure to a specialisation with no body, expected 42, actual 1), because `Tir.Mono` takes a generic's body from a package interface only for a restored dependency, and the reconstructed standard library was source-loaded.
+
+## Decision
+
+1. The installed compiled standard library is a restored dependency. `Lyric.Emitter.compiledStdlibArtifacts(forJvm)` returns its artifacts when no stdlib source directory is reachable (and none otherwise), and every build entry point adds them to its restored artifacts (`withArtifactsNotIn`: a project that lists `Lyric.Stdlib` already has them). The single-file MSIL entry takes them as `compileToMsilWithVersion`'s `stdlibArtifacts` and the JVM single-file entry goes through `compileToJarBundledWithRestored`.
+2. The checker reads each `Std.*` package's declarations from the package interface the assembly embeds (`pipeRestoredCheckerItems`, the contract metadata's source when an interface cannot be read), exactly as for any restored library. `Msil.Bridge.stdlibPackagesFromArtifacts` shapes them as the `StdlibPkg` the MSIL codegen's `registerStdlibArtifactTokens` consumes, so the cross-assembly references keep the standard library's own conventions; `msilStdlibTirBuilds` leaves them out, so `Tir.Mono` finds no declaration of a standard-library generic in the bundle and asks the interface provider (`pipeCarriedProvider`) for its body, as it does for a restored library's. The JVM treats the jar's artifacts as any restored package (`jvmProjectFrontEnd`'s restored loop).
+3. `stdlibSourcesFromCompiledBundle`, `stdlibSourcesFromCompiledBundleJvm` and the compiled-bundle branch of `findStdlibSourcesForTarget` are deleted. `findStdlibSourcesForTarget` returns no source when no directory is reachable. The consumers that read standard-library declarations for something other than a build read the interfaces too: `lyric prove` and the language server's proof scope (`Emitter.compiledStdlibInterfaces`, `Verifier.importScopeWithInterface`), `[layers]` classes (the artifacts' contract purity) and the language server's checker.
+4. Native is unchanged: it loads standard-library source (`_kernel_native`) and shares none of the deleted code.
+5. No package is special-cased: nothing here keys on a package name but the reserved `Std.` prefix the codegen already uses to choose the standard library's reference conventions.
+
+## Consequences
+
+- A release-layout build (no stdlib source, `Lyric.Stdlib.dll` beside the binary) type-checks `Std.*` against interfaces and specialises `unwrapOr`, `mapKeys`, `sort` and the rest from the bodies those interfaces carry; D1543 can land with no carried bodies.
+- No compiled JVM standard library is built or shipped today (`Lyric.Stdlib.Jvm.jar` exists only as a test fixture), so a release-layout `--target jvm` build fails with unknown `Std.*` names before and after this change; shipping the jar is the "JVM bundling of prebuilt stdlib classes" item of phase 5c.
+- The synthesised source and `ContractMeta` still feed the fallback for an interface older than format 10 and the restored checks; their deletion is the rest of phase 5c.

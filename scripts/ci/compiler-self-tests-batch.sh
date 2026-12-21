@@ -60,6 +60,7 @@ declare -A WEIGHT=(
   [scripts/ci/release-contracts-e2e.sh]=202
   [scripts/ci/multi-file-package-merge-e2e.sh]=172
   [scripts/ci/restored-dependency-codegen-e2e.sh]=146
+  [scripts/ci/stdlib-release-layout-e2e.sh]=40
   [scripts/ci/range-refinement-e2e.sh]=126
   [scripts/ci/inout-receiver-e2e.sh]=122
   [scripts/ci/coverage-e2e.sh]=92
@@ -84,6 +85,7 @@ declare -A WEIGHT=(
   [lyric-compiler/lyric/contract_elaborator_self_test.l]=36
   [scripts/ci/println-stringify-e2e.sh]=36
   [lyric-compiler/lyric/restored_stdlib_async_self_test.l]=35
+  [lyric-compiler/lyric/msil_stdlib_interfaces_self_test.l]=35
   [lyric-compiler/lyric/tir_mono_self_test.l]=35
   [lyric-compiler/lyric/package_merge_self_test.l]=34
   [lyric-compiler/lyric/plugin_expand_self_test.l]=34
@@ -255,6 +257,7 @@ selftest_files=(
   lyric-compiler/lyric/annotation_meta_emit_self_test.l
   lyric-compiler/lyric/restored_packages_self_test.l
   lyric-compiler/lyric/restored_stdlib_async_self_test.l
+  lyric-compiler/lyric/msil_stdlib_interfaces_self_test.l
   lyric-compiler/lyric/test_synth_self_test.l
   lyric-compiler/lyric/coverage_self_test.l
   lyric-compiler/lyric/manifest_self_test.l
@@ -455,6 +458,7 @@ e2e_entries=(
   scripts/ci/generic-char-e2e.sh
   scripts/ci/inout-receiver-e2e.sh
   scripts/ci/restored-dependency-codegen-e2e.sh
+  scripts/ci/stdlib-release-layout-e2e.sh
   scripts/ci/unit-lambda-cross-package-e2e.sh
   scripts/ci/generic-opaque-restored-e2e.sh
   scripts/ci/package-cycle-e2e.sh
@@ -763,6 +767,13 @@ if run_here "scripts/ci/restored-dependency-codegen-e2e.sh"; then
   echo "=== scripts/ci/restored-dependency-codegen-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/restored-dependency-codegen-e2e.sh dotnet jvm
   ran="$ran restored-dependency-codegen-e2e"
+fi
+# docs/70 phase 5c (D1551): the standard library read through the interfaces of the installed
+# `Lyric.Stdlib*.dll`, with no stdlib source tree reachable, dotnet.
+if run_here "scripts/ci/stdlib-release-layout-e2e.sh"; then
+  echo "=== scripts/ci/stdlib-release-layout-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/stdlib-release-layout-e2e.sh
+  ran="$ran stdlib-release-layout-e2e"
 fi
 # #8299: Unit lambdas made in a sibling package's or a dependency's generic,
 # both targets (Java 21, as above).

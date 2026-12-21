@@ -937,7 +937,12 @@ func proveImportScope(target: in Emitter.CompileTarget, manifests: in List[Strin
     case Emitter.Jvm -> Emitter.findStdlibSourcesJvm()
     case _ -> Emitter.findStdlibSources()
   }
-  Verifier.importScopeWithManifests(Verifier.importScopeWithSources(Verifier.emptyImportScope(), stdlib), manifests)
+  var sc = Verifier.importScopeWithSources(Verifier.emptyImportScope(), stdlib)
+  // No stdlib source in a release install: the installed assembly's interfaces are read instead (docs/70 phase 5c, D1551).
+  for i in Emitter.compiledStdlibInterfaces() {
+    sc = Verifier.importScopeWithInterface(sc, i)
+  }
+  Verifier.importScopeWithManifests(sc, manifests)
 }
 
 // `sc` with the package interfaces of the restored dependencies of the manifests at `manifestPaths` added

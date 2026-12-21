@@ -31,11 +31,11 @@ fi
 
 # Release-layout regression guard for #7619 (docs/progress/2026-09-28-
 # stdlib-bundle-reconstruction-keeps-imports.md): a genuine "installed,
-# no lyric-stdlib/std source tree reachable" layout falls back to
-# rebuilding every stdlib package from Lyric.Stdlib.dll's embedded
-# contract metadata (stdlibSourcesFromCompiledBundle), which used to
-# render no `import` lines and hid List/newList behind Std.Collections'
-# whole import of Std.CollectionsHost (T0010/T0020, #7617). The checks
+# no lyric-stdlib/std source tree reachable" layout reads every stdlib
+# package from the interfaces Lyric.Stdlib.dll embeds (docs/70 phase 5c,
+# D1551; it used to rebuild source from the contract metadata, which
+# rendered no `import` lines and hid List/newList behind Std.Collections'
+# whole import of Std.CollectionsHost, T0010/T0020, #7617). The checks
 # above never hit that path: $native_cli was published outside the repo,
 # but the build ran with cwd still at the repo checkout, so
 # findStdlibSources' CWD fallback (lyric-compiler/lyric/emitter.l) kept
