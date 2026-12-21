@@ -1531,8 +1531,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   val projTirInterner: List[DefPathInterner] = newList()
   projTirInterner.add(newDefPathInterner())
   val perPkgNames: List[String] = newList()
-  val projDepDefaults = pipeNewDepDefaults()
-  registerRestoredInterfaces(projDepDefaults, restoredArtifacts)
+  val projDepDefaults = fe.restoredIfaces
   // Every package sees the same registered set (#7583): build it, and its
   // flat item view, once rather than per package.
   val importedPkgs = perPackageImportedPackages(baseImportedPkgs, inBundleItems, inBundleImports, baseNames)
@@ -2462,6 +2461,9 @@ func stdlibImportedPackages(stdlibPkgs: in List[StdlibPkg]): List[ImportedPackag
 /// `compileProjectToMsilWithRestoredAndVersionDiag`, shared with
 /// `checkProjectTypes`.
 record ProjectFrontEnd {
+  /// The package interfaces the restored dependencies embed, registered for the checks and builds
+  /// of the project's packages (docs/70 §9.6).
+  restoredIfaces: TirBuild.DepDefaults
   stdlibPkgs: List[StdlibPkg]
   baseImportedPkgs: List[ImportedPackage]
   parsedPkgs: List[ParsedUserPkg]
@@ -2492,13 +2494,20 @@ func projectFrontEnd(
   // applies only to in-bundle user packages below; stdlib / restored-dep refs
   // are wired via the codegen-side token tables, kept in sync with this view.
   val baseImportedPkgs = stdlibImportedPackages(stdlibPkgs)
+  // A restored dependency's declarations are read from its package interface when it embeds one the
+  // checker can read, else from the contract metadata's source (docs/70 phase 5b, D1541).
+  val restoredIfaces = pipeNewDepDefaults()
+  registerRestoredInterfaces(restoredIfaces, restoredArtifacts)
+  // The extern types a restored package names are declared by the standard library's source (the packages loaded so
+  // far) or by an interface registered above, which records its own extern types' declared names.
+  val restoredExternNames = pipeInterfaceExternNames(restoredIfaces, baseImportedPkgs)
   var ri0 = 0
   while ri0 < restoredArtifacts.count {
-    val rItems: List[Item] = newList()
-    pipeAddCrossPackageItems(restoredArtifacts[ri0].source, rItems)
+    val rPkgName = segmentsToString(restoredArtifacts[ri0].source.packageDecl.path.segments)
+    val rItems = pipeRestoredCheckerItems(restoredIfaces, restoredExternNames, rPkgName, restoredArtifacts[ri0].source).items
     baseImportedPkgs.add(
       ImportedPackage(
-        name = segmentsToString(restoredArtifacts[ri0].source.packageDecl.path.segments),
+        name = rPkgName,
         items = rItems,
         imports = pipeRestoredImportNames(restoredArtifacts[ri0].source, restoredArtifacts[ri0].contract.imports),
         wholeImports = pipeRestoredWholeImportNames(
@@ -2687,6 +2696,7 @@ func projectFrontEnd(
   }
   Some(
     value = ProjectFrontEnd(
+      restoredIfaces = restoredIfaces,
       stdlibPkgs = stdlibPkgs,
       baseImportedPkgs = baseImportedPkgs,
       parsedPkgs = parsedPkgs,
@@ -2773,8 +2783,7 @@ pub func checkProjectTypes(
         hostIterDlls.add(ra.dllPath)
       }
       val hostIterIx = newMsilHostIterIndex(hostIterDlls)
-      val checkDepDefaults = pipeNewDepDefaults()
-      registerRestoredInterfaces(checkDepDefaults, restoredArtifacts)
+      val checkDepDefaults = fe.restoredIfaces
       for pp in fe.parsedPkgs {
         val _ = pipeCheckFront(
           pp.file,
