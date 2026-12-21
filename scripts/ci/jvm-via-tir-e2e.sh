@@ -713,6 +713,10 @@ check_fixture layoutimpl "5 of 5" '<3000000000>\n<3000000000>\n<1844674407370955
 # Three instance records at once (three fields, two type parameters, a record holding another instance), each with an `impl` reached through an
 # interface and directly, and structural `==` of an instance (D1540).
 check_fixture layoutrecords "8 of 8" 'u:3000000000x2\n18446744073709551615/200\n[w:4000000000x3|3000000001]\nu:3000000000x2\n[w:4000000000x3|3000000001]\ni:7x1\ntrue\nfalse\n'
+# A generic union at a layout-divergent argument is a sealed interface of its own with a case class per case (D1547): `Wrap[UInt]`,
+# `Wrap[ULong]` and `Wrap[Int]` print the same value through a direct call, an interface call and structural `==`, and `Wrap[Int]` stays
+# the one erased union.
+check_fixture layoutunion "5 of 5" '(3000000000 4000000000)\n(3000000000 4000000000)\n<18446744073709551615>\n-\n(7 8)\ntrue\nfalse\n'
 # The package that declares the generic holds its instances: a consumer calls the declaring package's exported functions, which build
 # `Box[UInt]` and `Box[ULong]` there and call their members directly and through the interface (D1540).  The consumer never names an instance.
 lc=scripts/ci/jvm-via-tir/layoutcross/lyric.toml

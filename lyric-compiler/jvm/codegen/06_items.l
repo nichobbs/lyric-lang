@@ -9818,6 +9818,9 @@ pub func codegenPackageWithSigsSeeded(
     for trec in typeInstOut.classes {
       items.add(LPRecord(rec = trec))
     }
+    for tun in typeInstOut.unions {
+      items.add(LPSealedUnion(su = tun))
+    }
     if typeInstOut.keyEq {
       markKeyEqHelpers(usedRuntimeHelpers)
     }
