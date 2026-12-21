@@ -34,6 +34,7 @@ import Lyric.PluginExpand as PluginExpand
 import Lyric.AliasRewriter as Aliases
 import Lyric.Pipeline
 import Lyric.IfaceBuild as IfaceBuild
+import Msil.Linkage.{withDotnetFunctionLinkage, restoredFuncLinksOf}
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.Mono as TirMono
@@ -1205,7 +1206,7 @@ pub func compileToMsilWithVersion(
   // annotations alongside its contract, so a runtime reader (PR 2) can
   // recover them without linking the self-hosted lexer/parser.
   embedLyricAnnotationMeta(cctx.lctx, file0, "Lyric.AnnotationMeta")
-  embedLyricInterface(cctx.lctx, singleFileIfaceOut, segmentsToString(file0.packageDecl.path.segments))
+  embedLyricInterface(cctx.lctx, singleFileIfaceOut, segmentsToString(file0.packageDecl.path.segments), pkg)
 
   // Lower the package IR to raw PE bytes using the pre-seeded context.
   val bytes = lowerMPackageWithCtx(pkg, cctx.lctx, entryToken)
@@ -1739,6 +1740,13 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   val cctx = newCodegenCtx(assemblyName, restoredArtifacts, nugetAssemblyPaths, pvParts[0], pvParts[1])
   for ra in restoredArtifacts {
     cctx.restoredHiddenFuncs.add(ra.packageName, pipeHiddenFunctions(projDepDefaults, ra.packageName))
+    match mapGet(projDepDefaults.ifaces, ra.packageName) {
+      case Some(ifaceBytes) -> match restoredFuncLinksOf(ifaceBytes, ra.packageName) {
+        case Some(links) -> cctx.restoredLinks.add(ra.packageName, links)
+        case None -> ()
+      }
+      case None -> ()
+    }
   }
   // #6596: whole-build field-write lock-safety audit, across every in-build
   // package's woven source — must run before ANY package's `lowerRecordMsil`
@@ -2013,7 +2021,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     // #6866, D-progress-941: per-package annotation metadata, matching the
     // per-package `Lyric.Contract.<Pkg>` embedding above.
     embedLyricAnnotationMeta(cctx.lctx, parsedPkgs[li].file, "Lyric.AnnotationMeta." + perPkgNames[li])
-    embedLyricInterface(cctx.lctx, perPkgIface[li], perPkgNames[li])
     liftedFiles.add(lifted)
     li = li + 1
   }
@@ -2079,6 +2086,14 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       return false
     }
     ci = ci + 1
+  }
+
+  // Each package's interface carries the names its functions were emitted under (docs/70 section 9.5, D1552), so it is
+  // embedded once the package's items exist.
+  var ei = 0
+  while ei < mpkgs.count {
+    embedLyricInterface(cctx.lctx, perPkgIface[ei], perPkgNames[ei], mpkgs[ei])
+    ei = ei + 1
   }
 
   // Append every closure-class record synthesized while lowering ANY
@@ -3514,9 +3529,14 @@ func dotnetTarget(): List[String] {
 // Embeds a package's interface (docs/70 §9.6) as the `Lyric.Interface.<Pkg>`
 // resource when its build produced one.  An executable, or a package whose
 // interface was not built, embeds nothing.
-func embedLyricInterface(lctx: in LoweringCtx, outcomes: in List[IfaceBuild.IfaceOutcome], pkgName: in String): Unit {
+func embedLyricInterface(
+  lctx: in LoweringCtx,
+  outcomes: in List[IfaceBuild.IfaceOutcome],
+  pkgName: in String,
+  mpkg: in MPackage,
+): Unit {
   match IfaceBuild.builtBytesOf(outcomes) {
-    case Some(bytes) -> embedResourceBytes(lctx, bytes, "Lyric.Interface." + pkgName)
+    case Some(bytes) -> embedResourceBytes(lctx, withDotnetFunctionLinkage(bytes, mpkg), "Lyric.Interface." + pkgName)
     case None -> ()
   }
 }

@@ -295,3 +295,7 @@ if ! grep -q "^# fail  0" "$work/state.jvm.out" || ! grep -q "^# pass  1" "$work
   exit 1
 fi
 echo "private helpers of a pub generic cross the package boundary on both targets"
+
+# The linkage table of a restored library (D1552) is read by the same carried-helper calls, so its e2e runs here: the CI step
+# above is where a library built by the compiler under test and its consumer are both on hand on both targets.
+LYRIC_BIN="$lyric_bin" bash "$REPO_ROOT/scripts/ci/linkage-restored-e2e.sh"

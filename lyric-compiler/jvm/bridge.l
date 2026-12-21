@@ -23,6 +23,7 @@ import Lyric.BuildDefines as BD
 import Lyric.ContractMeta as Meta
 import Lyric.AnnotationMetaEmit as AnnotationMeta
 import Lyric.IfaceBuild as IfaceBuild
+import Jvm.Linkage.{withJvmFunctionLinkage, packageClassOwner, setRestoredJvmLinks}
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Lexer
 import Lyric.Parser
@@ -4010,6 +4011,7 @@ pub func compileProjectToJarBundledWithRestored(
   // One store for the whole build: the interfaces of the restored JARs now, and of each package as
   // it is built (D482), so a call that leaves out another package's defaulted argument can take it.
   val projDepDefaults = fe.restoredIfaces
+  setRestoredJvmLinks(projDepDefaults.ifaces)
 
   // Extern-type map per parsed package (parallel lists), so signatures and
   // descriptors written against an imported extern type resolve through
@@ -5323,7 +5325,31 @@ pub func compileProjectToJarBundledWithRestored(
     outPath = outputPath,
     classpathJars = mergedClasspathJars
   )
+  recordJvmLinkage(allClasses, contractEntryNames, contractEntryDatas)
   writeJarFromClassesWithResources(req, allClasses, contractEntryNames, contractEntryDatas)
+}
+
+// Every package interface in the jar records the class, member name and descriptor its functions were emitted under (docs/70
+// section 9.5, D1552): the interface entries were added before code generation, so their bytes are completed here, from the
+// emitted class of each package.
+func recordJvmLinkage(classes: in List[BuiltClass], entryNames: in List[String], entryDatas: in List[List[Byte]]): Unit {
+  val prefix = "META-INF/lyric/"
+  val suffix = ".lyri"
+  var ei = 0
+  while ei < entryNames.count {
+    val name = entryNames[ei]
+    if Str.startsWith(name, prefix) and Str.endsWith(name, suffix) {
+      val pkg = Str.substring(name, prefix.length, name.length - prefix.length - suffix.length)
+      val owner = packageClassOwner(pkg)
+      for cls in classes {
+        if cls.binaryName == owner {
+          val linked = withJvmFunctionLinkage(entryDatas[ei].toArray(), cls.bytes.toArray())
+          entryDatas[ei] = utf8SliceToByteList(linked)
+        }
+      }
+    }
+    ei = ei + 1
+  }
 }
 
 // Add to `ownMap` each non-generic `alias Name = Pkg.Type` in `file` whose
