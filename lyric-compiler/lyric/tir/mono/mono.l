@@ -810,7 +810,8 @@ func monoBundleCore(
     implMethodInsts = c.outImplMethods,
     showRequests = c.showRequests,
     carriedHome = c.carriedHome,
-    layoutTypes = sensitive
+    layoutTypes = sensitive,
+    typeSpans = c.typeSpans
   )
 }
 
