@@ -1,4 +1,4 @@
-# D1546 - There is no assume statement, and the assumptions report lists unsafe blocks
+# D1554 - There is no assume statement, and the assumptions report lists unsafe blocks
 
 **Status:** accepted. Resolves the open item of D1545 and refines D1536 (issue #10258).
 
