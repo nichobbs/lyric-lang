@@ -25422,13 +25422,6 @@ func ensureHostClassTypeRefRow(cctx: in CodegenCtx, packageName: in String, asmR
   row
 }
 
-/// Whether `name` is a copy of a private helper of `packageName` that `generic_carry.l` writes into the contract metadata
-/// (`__priv_<Pkg with _ for .>_<name>`).  The copy is emitted in the consumer and never bound through the declaring package's
-/// host class, so the interface has no linkage entry for it.  The exemption is removed with `generic_carry.l` by #10263 (D1552).
-func isGenericCarryCopyMsil(packageName: in String, name: in String): Bool {
-  String.startsWith(name, "__priv_" + String.replace(packageName, ".", "_") + "_")
-}
-
 /// The diagnostic for a function of a restored package whose interface records a linkage table without an entry for it.
 val linkageMissingCode: String = "I0009"
 
@@ -25717,7 +25710,7 @@ func registerRestoredFunc(
   // host class rebuilt from the package name (docs/70 section 9.5, D1552).  A function the table lacks is reported.
   var hostRefRow = 0
   var memberName = fn.name
-  val bound = if isGenericCarryCopyMsil(packageName, fn.name) { None } else { mapGet(cctx.restoredLinks, packageName) }
+  val bound = mapGet(cctx.restoredLinks, packageName)
   match bound {
     case Some(links) -> match funcLinkOf(links, fn.name, fn.params.count) {
       case Some(entry) -> {

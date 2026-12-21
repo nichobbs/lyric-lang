@@ -3507,7 +3507,6 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
       }
     }
   }
-  val privatePlain = pipePrivatePlainFuncItems(preMono.items)
   var pi = 0
   while pi < postMono.items.count {
     val it = postMono.items[pi]
@@ -3520,19 +3519,7 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
       case _ -> ()
     }
     val key = contractItemKeyMsil(it)
-    val asWritten = match mapGet(arrayItems, key) {
-      case Some(pre) -> pre
-      // A private non-generic helper a `pub` generic reaches is copied into the contract (#8427): as written,
-      // since the copy is specialised from its source in the consumer's package.
-      case None -> if pipeIsPrivatePlainFunc(it) {
-        match mapGet(privatePlain, key) {
-          case Some(pre) -> pre
-          case None -> it
-        }
-      } else {
-        it
-      }
-    }
+    val asWritten = match mapGet(arrayItems, key) { case Some(pre) -> pre; case None -> it }
     items.add(asWritten)
     pi = pi + 1
   }
@@ -3542,9 +3529,6 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
     match it.kind {
       case IFunc(decl) -> {
         val isGeneric = match decl.generics { case Some(_) -> true; case None -> false }
-        // A private generic comes back too: `Lyric.ContractMeta.carryPrivateGenerics` copies the ones a
-        // `pub` generic reaches into the contract under package-unique names (#8427); it emits none
-        // of the others.
         if isGeneric and not postFuncNames.containsKey(decl.name) {
           items.add(it)
         }
