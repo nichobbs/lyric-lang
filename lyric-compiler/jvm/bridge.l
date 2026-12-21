@@ -16,6 +16,7 @@ import Std.File as File
 import Std.Zip as Zip
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.{TSymEntry, TFnDecl, TImplDecl, TPackage}
+import Lyric.Tir.Mono as TirMono
 import Lyric.Tir.Mono.{instancesPackageName}
 import Lyric.Symbols
 import Lyric.BuildDefines as BD
@@ -1805,13 +1806,13 @@ func jvmBundleTirUnits(
   // section 9.4, D1232); every private function is `public static` in its package's class (D1222), so no carried body is held back.
   val heldBack: List[String] = newList()
   val mono = if depDefaults.ifaces.count == 0 {
-    pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns)
+    pipeMonoTirLayout(interner, elaborated, shown.fns, None)
   } else {
-    pipeMonoTirFunctionsOnlyCarried(
+    pipeMonoTirLayout(
       interner,
       elaborated,
       shown.fns,
-      pipeCarriedProvider(depDefaults, interner, true, heldBack, ownContracts, false, releaseElided)
+      Some(value = pipeCarriedProvider(depDefaults, interner, true, heldBack, ownContracts, false, releaseElided))
     )
   }
   for d in pipeMonoDiagnostics(mono) {
@@ -1826,6 +1827,7 @@ func jvmBundleTirUnits(
   }
   val hasInstances = erased[erased.count - 1].pkg.name == instancesPackageName()
   val own = if hasInstances { erased.count - 1 } else { erased.count }
+  val typeInsts = if hasInstances { typeInstancesOf(interner, mono, erased, own) } else { newList() }
   var i = 0
   while i < own {
     val pair: List[TirBuild.PackageBuild] = newList()
@@ -1852,10 +1854,88 @@ func jvmBundleTirUnits(
         contractsElaborated = true,
         checkedArith = match mapGet(checkedArith, erased[i].pkg.name) { case Some(b) -> b; case None -> false },
         keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
-        rangeSubjects = match mapGet(rangeSubjects, erased[i].pkg.name) { case Some(m) -> m; case None -> newMap() }
+        rangeSubjects = match mapGet(rangeSubjects, erased[i].pkg.name) { case Some(m) -> m; case None -> newMap() },
+        typeInsts = typeInsts,
+        layoutPolicy = true
       )
     )
     i = i + 1
+  }
+  res
+}
+
+/// The record types `Tir.Mono` made at a layout-divergent argument (D1525, D1540), each with the unit that holds its class: the package that
+/// declares the generic, or, for a generic no unit of the build declares (a restored dependency's), the build's last package.  A union
+/// instance is not made under the JVM's policy.
+func typeInstancesOf(
+  interner: in DefPathInterner,
+  mono: in TirMono.MonoResult,
+  erased: in List[TirBuild.PackageBuild],
+  own: in Int,
+): List[TirLower.TirTypeInstIn] {
+  val res: List[TirLower.TirTypeInstIn] = newList()
+  if own == 0 {
+    return res
+  }
+  val isInstance: Map[Int, Bool] = newMap()
+  for info in mono.instances {
+    isInstance.add(info.inst.id, true)
+  }
+  val unitNames: Map[String, Bool] = newMap()
+  // The package each unit's DefPath keys name: the build's label of a package built from a file is not its name.
+  val realNames: Map[String, String] = newMap()
+  var ui = 0
+  while ui < own {
+    unitNames.add(erased[ui].pkg.name, true)
+    for k in mapKeys(erased[ui].names) {
+      if not realNames.containsKey(erased[ui].pkg.name) {
+        match mapGet(erased[ui].names, k) {
+          case Some(key) -> match Str.indexOf(key, "::") {
+            case Some(sep) -> realNames.add(erased[ui].pkg.name, Str.substring(key, 0, sep))
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+    }
+    ui = ui + 1
+  }
+  val last = erased[erased.count - 1]
+  val placed = TirMono.instancesByPackage(mono.copy(pkgs = erased))
+  val homeOf: Map[Int, String] = newMap()
+  for home in mapKeys(placed) {
+    match mapGet(placed, home) {
+      case Some(pl) -> {
+        for en in pl.symbols {
+          homeOf.add(en.sym.id, if unitNames.containsKey(home) { home } else { erased[own - 1].pkg.name })
+        }
+      }
+      case None -> ()
+    }
+  }
+  for en in last.pkg.symbols {
+    if isInstance.containsKey(en.sym.id) and not last.cases.containsKey(en.sym.id) and en.isRecord {
+      match en.kind {
+        case TSkType -> match defPathKeyOf(interner, en.sym) {
+          case Some(k) -> match mapGet(homeOf, en.sym.id) {
+            case Some(h) -> match mapGet(realNames, h) {
+              case Some(real) -> res.add(
+                TirLower.TirTypeInstIn(
+                  tsym = en,
+                  key = k,
+                  home = h,
+                  homePkg = real
+                )
+              )
+              case None -> ()
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+        case _ -> ()
+      }
+    }
   }
   res
 }
