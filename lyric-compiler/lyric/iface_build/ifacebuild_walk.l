@@ -1370,6 +1370,37 @@ pub func builtBytesOf(outcomes: in List[IfaceOutcome]): Option[slice[Byte]] {
   None
 }
 
+/// `bytes`, an interface a package built, with the `layoutSensitive` attribute set on each declaration whose DefPath key (`Pkg::Box`) is in
+/// `typeKeys` (docs/70 §9.5, D1544, D1525): the generic types `Tir.Mono` found layout-sensitive, which a consumer's fixpoint over restored types
+/// reads from the declaration.  The result is canonical bytes of the same format; bytes of a format before 13 come back as an error.
+pub func withLayoutSensitiveBytes(bytes: in slice[Byte], typeKeys: in List[String]): Result[slice[Byte], String] {
+  val it = newDefPathInterner()
+  match decodeIface(bytes, it) {
+    case Ok(i) -> {
+      if i.header.formatVersion < 13 {
+        return Err(
+          error = "the interface is format " + toString(i.header.formatVersion) +
+            ", which records no layout-sensitive bit"
+        )
+      }
+      val wanted: Map[String, Bool] = newMap()
+      for k in typeKeys {
+        wanted.add(k, true)
+      }
+      val decls: List[IfDecl] = newList()
+      for d in i.decls {
+        if wanted.containsKey(defPathKey(d.path)) and d.path.segments.count == 1 {
+          decls.add(d.copy(attrs = d.attrs.copy(layoutSensitive = true)))
+        } else {
+          decls.add(d)
+        }
+      }
+      encodeIface(i.copy(decls = decls), it)
+    }
+    case Err(msg) -> Err(error = msg)
+  }
+}
+
 /// `bytes`, an interface a package built, with the linkage `tables` of the targets it was emitted for recorded in it
 /// (docs/70 §9.5, D1544): a backend knows the names it gave only once it has emitted, after the interface was built, so
 /// it appends them here before embedding the bytes.  A table replaces the interface's own table of its target.  The

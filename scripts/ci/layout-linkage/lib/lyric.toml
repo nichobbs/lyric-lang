@@ -1,0 +1,11 @@
+[package]
+name = "LayLinkLib"
+version = "0.1.0"
+
+[project]
+name = "LayLinkLib"
+output = "single"
+output_assembly = "LayLinkLib.dll"
+
+[project.packages]
+"LayLinkLib" = "src/lib.l"

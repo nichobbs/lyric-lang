@@ -1316,6 +1316,35 @@ test "a format 12 interface has no linkage and reads the layout-sensitive bit as
   }
 }
 
+test "restoredInstanceGaps names an instance of a restored package its table does not record (D1553)" {
+  val it = newDefPathInterner()
+  val ifaces: Map[String, slice[Byte]] = newMap()
+  ifaces.add("L", enc(linkIface(), it))
+  val keys: List[String] = newList()
+  keys.add("L::Box[UInt]")
+  keys.add("L::Box[Char]")
+  keys.add("Other::Box[UInt]")
+  val gaps = restoredInstanceGaps("dotnet", keys, ifaces)
+  assertEqual(toString(gaps.count), "1", "one gap: " + joinStrings(gaps))
+  assertEqual(gaps[0], "L::Box[Char]", "the unrecorded instance")
+  assertEqual(
+    toString(restoredInstanceGaps("native", keys, ifaces).count),
+    "0",
+    "a package with no table for the target is not held to it"
+  )
+  assertTrue(isSome(restoredInstanceKeys(enc(linkIface(), it), "dotnet")), "the dotnet table is read")
+  assertTrue(not isSome(restoredInstanceKeys(enc(linkIface(), it), "native")), "no native table")
+}
+
+test "restoredSensitiveKeys names the types a restored interface marks layout-sensitive (D1553)" {
+  val it = newDefPathInterner()
+  val ifaces: Map[String, slice[Byte]] = newMap()
+  ifaces.add("L", enc(linkIface(), it))
+  val keys = restoredSensitiveKeys(ifaces)
+  assertEqual(toString(keys.count), "1", "one sensitive type: " + joinStrings(keys))
+  assertEqual(keys[0], "L::Box", "the generic record")
+}
+
 test "withLinkTable replaces the table of its target and adds a new one (D1544)" {
   val i = linkIface()
   val replaced = withLinkTable(i, IfLinkTable(target = "jvm", entries = newList()))

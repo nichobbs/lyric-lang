@@ -101,6 +101,9 @@ pub record MonoResult {
   /// The package whose function first called each generic that came from a carried body, by the generic's symbol id: the
   /// package its instances live in (docs/70 §9.4), the consumer's, as no package of the bundle declares the generic.
   carriedHome: Map[Int, String] = newMap()
+  /// The layout-sensitive generic types of the bundle (D1525, `ensureLayoutTypes`), in the order the fixpoint found them; empty when the layout policy is
+  /// off.  A package's interface marks each of its own with `layoutSensitive` (D1544).
+  layoutTypes: List[SymbolId] = newList()
 }
 
 /// A builtin `toString` of a value whose type, in an instance, is `ty`: its `tyKey` is the name a renderer is found by.
@@ -202,6 +205,9 @@ record MCtx {
   var layoutUnions: Bool = false
   /// The layout-sensitive generic types by symbol id, and whether the set is computed (slot 0).
   layoutTypes: Map[Int, Bool] = newMap()
+  /// The DefPath keys of generic types a restored package's interface marks layout-sensitive (D1544): their members' bodies are not in the
+  /// bundle for the fixpoint to read, so the producer's verdict stands (D1553).
+  restoredSensitive: Map[String, Bool] = newMap()
   layoutTypesDone: List[Bool] = [false]
   /// The generic type each member declaration belongs to, by the member's symbol id (`memberOwnerType`), and whether it is computed.
   memberOwners: Map[Int, SymbolId] = newMap()

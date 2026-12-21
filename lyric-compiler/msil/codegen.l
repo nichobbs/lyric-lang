@@ -17811,7 +17811,7 @@ record TirCaseCand {
 
 /// The class name of the record type instance `key` (`App::Box[UInt]`) held by the package `home`: the type's own name with its arguments, the
 /// declaring package's name kept when it is not `home`, and no `.` or `::` (the namespace is the part before the last `.`).
-func typeInstClassNameMsil(home: in String, key: in String): String {
+pub func typeInstClassNameMsil(home: in String, key: in String): String {
   match String.indexOf(key, "::") {
     case None -> home + "." + String.replace(key, ".", "~")
     case Some(sep) -> {

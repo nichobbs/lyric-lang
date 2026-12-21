@@ -451,6 +451,11 @@ func ensureLayoutTypes(c: in MCtx): Unit {
       case None -> ()
     }
   }
+  for g in genericTypes {
+    if c.restoredSensitive.containsKey(symKey(c, g)) and not c.layoutTypes.containsKey(g.id) {
+      c.layoutTypes.add(g.id, true)
+    }
+  }
   var changed = true
   while changed {
     changed = false
