@@ -2039,6 +2039,125 @@ test "a member with type parameters of its own gets an instance at closed argume
   assertEqualInt(plainInst, 0, "the JVM policy keeps the member erased: " + joinStrings(fnKeys(plain), "; "))
 }
 
+func layoutMono(src: in String, ownParams: in Bool): Mono {
+  val file = renumberNodeIds(parse(src).file).file
+  val cr = check(file)
+  val pb = buildPackage(newTyConvCtx(cr.symbols), cr.symbols, file, "App")
+  val bundle: List[PackageBuild] = newList()
+  bundle.add(pb)
+  Mono(
+    r = monoBundleFunctionsOnlyLayout(cr.symbols.interner, bundle, newMap(), None, ownParams),
+    built = pb.built,
+    total = pb.total,
+    diagnostics = cr.diagnostics.count,
+    interner = cr.symbols.interner
+  )
+}
+
+func implTargetKeys(m: in Mono): List[String] {
+  val ks: List[String] = newList()
+  for pb in m.r.pkgs {
+    for im in pb.pkg.impls {
+      match im.target {
+        case TNamed(sym, _) -> ks.add(keyOf(m, sym))
+        case _ -> ks.add("?")
+      }
+    }
+  }
+  ks
+}
+
+func hasKeyIn(keys: in List[String], key: in String): Bool {
+  for k in keys {
+    if k == key {
+      return true
+    }
+  }
+  false
+}
+
+func keysContaining(keys: in List[String], a: in String, b: in String): Int {
+  var n = 0
+  for k in keys {
+    if k.contains(a) and k.contains(b) {
+      n = n + 1
+    }
+  }
+  n
+}
+
+val layoutShownSrc = "package App\ninterface Shown { func label(self: in Self): String }\nrecord Box[T] { value: T }\nimpl[T] Shown for Box[T] { func label(self: in Box[T]): String = \"<\" + toString(self.value) + \">\" }\nfunc viaIface(s: in Shown): String = s.label()\nfunc main(): Int {\n  val b = Box(value = 3000000000u32)\n  val n = Box(value = 7)\n  if viaIface(b) == \"<3000000000>\" and b.label() == \"<3000000000>\" and n.label() == \"<7>\" { 1 } else { 0 }\n}\n"
+
+test "a layout-sensitive generic type at a UInt argument is a type of its own, at an Int argument it is not (D1525)" {
+  var ownIdx = 0
+  while ownIdx < 2 {
+    val own = ownIdx == 0
+    val m = layoutMono(layoutShownSrc, own)
+    assertCleanWith(m, "the layout policy, ownParams " + toString(own), true)
+    val ents = entKeys(m)
+    assertTrue(hasKeyIn(ents, "App::Box[UInt]/0"), "Box[UInt] is an instance: " + joinStrings(ents, "; "))
+    assertFalse(hasKeyIn(ents, "App::Box[Int]/0"), "Box[Int] stays the one generic type: " + joinStrings(ents, "; "))
+    assertTrue(
+      keysContaining(fnKeys(m), "label", "UInt") > 0,
+      "the member has an instance for Box[UInt]: " + joinStrings(fnKeys(m), "; ")
+    )
+    assertTrue(
+      hasKeyIn(implTargetKeys(m), "App::Box[UInt]"),
+      "the impl of Shown is instantiated for Box[UInt]: " + joinStrings(implTargetKeys(m), "; ")
+    )
+    ownIdx = ownIdx + 1
+  }
+}
+
+test "a generic type is not a type of its own at a UInt argument when the layout policy is off (D1525)" {
+  val m = monoOfWith(layoutShownSrc, true)
+  assertFalse(
+    hasKeyIn(entKeys(m), "App::Box[UInt]/0"),
+    "no instance without the policy: " + joinStrings(entKeys(m), "; ")
+  )
+}
+
+test "a generic type no member of which needs a layout stays one type at a UInt argument (D1525)" {
+  val m = layoutMono(
+    "package App\nrecord Cell[T] { value: T }\nfunc main(): Int {\n  val c = Cell(value = 3000000000u32)\n  if c.value == 3000000000u32 { 1 } else { 0 }\n}\n",
+    true
+  )
+  assertCleanWith(m, "an insensitive type", true)
+  assertFalse(hasKeyIn(entKeys(m), "App::Cell[UInt]/0"), "Cell is not sensitive: " + joinStrings(entKeys(m), "; "))
+}
+
+test "a generic type holding a sensitive type at its own parameter is sensitive too (D1525)" {
+  val m = layoutMono(
+    "package App\nrecord Box[T] { value: T\n  func label(self: in Box[T]): String = toString(self.value)\n}\nrecord Wrap[T] { inner: Box[T] }\nfunc main(): Int {\n  val w = Wrap(inner = Box(value = 3000000000u32))\n  if w.inner.label() == \"3000000000\" { 1 } else { 0 }\n}\n",
+    true
+  )
+  assertCleanWith(m, "a wrapper of a sensitive type", true)
+  val ents = entKeys(m)
+  assertTrue(hasKeyIn(ents, "App::Box[UInt]/0"), "Box[UInt] is an instance: " + joinStrings(ents, "; "))
+  assertTrue(hasKeyIn(ents, "App::Wrap[UInt]/0"), "Wrap[UInt] is an instance: " + joinStrings(ents, "; "))
+}
+
+test "two impls of a generic interface at Int and UInt are one interface at run time, T0244 (D1525)" {
+  val m = layoutMono(
+    "package App\ninterface Conv[T] { func get(self: in Self): T }\nrecord P { x: Int }\nimpl Conv[Int] for P { func get(self: in P): Int = self.x }\nimpl Conv[UInt] for P { func get(self: in P): UInt = 3000000000u32 }\nfunc main(): Int { 0 }\n",
+    true
+  )
+  var found = 0
+  for d in m.r.diags {
+    if d.code == "T0244" {
+      found = found + 1
+    }
+  }
+  assertEqualInt(found, 1, "one T0244")
+  val off = monoOfWith(
+    "package App\ninterface Conv[T] { func get(self: in Self): T }\nrecord P { x: Int }\nimpl Conv[Int] for P { func get(self: in P): Int = self.x }\nimpl Conv[UInt] for P { func get(self: in P): UInt = 3000000000u32 }\nfunc main(): Int { 0 }\n",
+    true
+  )
+  for d in off.r.diags {
+    assertTrue(d.code != "T0244", "no T0244 without the layout policy")
+  }
+}
+
 func entryFor(l: in List[PackageFnList], pkg: in String, frag: in String): Option[FnListEntry] {
   for p in l {
     if p.pkg == pkg {
