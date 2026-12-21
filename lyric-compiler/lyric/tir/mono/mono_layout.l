@@ -484,6 +484,9 @@ func layoutInstanceAt(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Bool {
   if not c.layoutInstances or args.count == 0 or anyParam(args) or not divergentTys(args) {
     return false
   }
+  if not c.layoutUnions and c.cases.containsKey(sym.id) {
+    return false
+  }
   ensureLayoutTypes(c)
   c.layoutTypes.containsKey(sym.id)
 }

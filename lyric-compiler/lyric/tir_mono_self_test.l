@@ -2046,7 +2046,7 @@ func layoutMono(src: in String, ownParams: in Bool): Mono {
   val bundle: List[PackageBuild] = newList()
   bundle.add(pb)
   Mono(
-    r = monoBundleFunctionsOnlyLayout(cr.symbols.interner, bundle, newMap(), None, ownParams),
+    r = monoBundleFunctionsOnlyLayout(cr.symbols.interner, bundle, newMap(), None, ownParams, true),
     built = pb.built,
     total = pb.total,
     diagnostics = cr.diagnostics.count,

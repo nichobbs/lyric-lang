@@ -602,7 +602,7 @@ pub func monoBundleCarried(
   showFns: in Map[String, SymbolId],
   carried: in (SymbolId, String) -> Option[CarriedBody],
 ): MonoResult {
-  monoBundleCore(interner, bundle, functionsOnly, showFns, Some(value = carried), false, false)
+  monoBundleCore(interner, bundle, functionsOnly, showFns, Some(value = carried), false, false, false)
 }
 
 /// `monoBundleFunctionsOnlyShown` under MSIL's policy (D1320): a call of a member with type parameters of its own at closed
@@ -614,7 +614,7 @@ pub func monoBundleFunctionsOnlyOwnParams(
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[CarriedBody]],
 ): MonoResult {
-  monoBundleCore(interner, bundle, true, showFns, carried, true, false)
+  monoBundleCore(interner, bundle, true, showFns, carried, true, false, false)
 }
 
 /// `monoBundleFunctionsOnlyOwnParams` (MSIL's policy) or, with `ownParams` false, the JVM's, where a layout-sensitive generic type is a type of
@@ -625,8 +625,9 @@ pub func monoBundleFunctionsOnlyLayout(
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[CarriedBody]],
   ownParams: in Bool,
+  unions: in Bool,
 ): MonoResult {
-  monoBundleCore(interner, bundle, true, showFns, carried, ownParams, true)
+  monoBundleCore(interner, bundle, true, showFns, carried, ownParams, true, unions)
 }
 
 func monoBundleWith(
@@ -635,7 +636,7 @@ func monoBundleWith(
   functionsOnly: in Bool,
   showFns: in Map[String, SymbolId],
 ): MonoResult {
-  monoBundleCore(interner, bundle, functionsOnly, showFns, None, false, false)
+  monoBundleCore(interner, bundle, functionsOnly, showFns, None, false, false, false)
 }
 
 func monoBundleCore(
@@ -646,6 +647,7 @@ func monoBundleCore(
   carried: in Option[(SymbolId, String) -> Option[CarriedBody]],
   ownParams: in Bool,
   layoutInstances: in Bool,
+  layoutUnions: in Bool,
 ): MonoResult {
   val c = newMCtx(interner, bundle, functionsOnly)
   c.ownParamInstances = ownParams
@@ -653,6 +655,7 @@ func monoBundleCore(
   c.erasedArgInstances = functionsOnly and not ownParams
   c.memberInstances = functionsOnly
   c.layoutInstances = functionsOnly and layoutInstances
+  c.layoutUnions = layoutUnions
   match carried {
     case Some(p) -> c.carried.add(p)
     case None -> ()

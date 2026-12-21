@@ -42,7 +42,7 @@ import Lyric.BareFuncRef as BareFuncRef
 import Lyric.SelfFields as SelfFields
 import Msil.Lowering
 import Msil.TirLower as TirLower
-import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy}
+import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl}
 import Lyric.Symbols.{SymbolId}
 import Msil.Tables
 import Msil.Ffi
@@ -17764,6 +17764,360 @@ pub record TirOwnerInst {
   arity: Int
 }
 
+/// A record type `Tir.Mono` made at layout-divergent arguments (D1525, D1539): its entry and the package whose class holds it.
+pub record TirTypeInst {
+  tsym: TSymEntry
+  home: String
+}
+
+/// The record types `Tir.Mono` made, and the name of the interface method each instance `impl` member implements, by the member's symbol id.
+pub record TirTypeInsts {
+  types: List[TirTypeInst]
+  memberNames: Map[Int, String]
+}
+
+/// A record type instance the code generator emits as a class of its own (docs/70 phase 4c, D1539): `Box[UInt]` is the class `Pkg.Box[UInt]`
+/// with the fields of the instance and the `impl` members its interfaces need, whose bodies are the typed IR's instances.
+record TirTypeCand {
+  sym: SymbolId
+  home: String
+  key: String
+  className: String
+  fieldNames: List[String]
+  fieldMutable: List[Bool]
+  fieldTys: List[MsilType]
+}
+
+/// The class name of the record type instance `key` (`App::Box[UInt]`) held by the package `home`: the type's own name with its arguments, the
+/// declaring package's name kept when it is not `home`, and no `.` or `::` (the namespace is the part before the last `.`).
+func typeInstClassNameMsil(home: in String, key: in String): String {
+  match String.indexOf(key, "::") {
+    case None -> home + "." + String.replace(key, ".", "~")
+    case Some(sep) -> {
+      val origin = String.substring(key, 0, sep)
+      val rest = String.replace(String.replace(String.substring(key, sep + 2), "::", "~~"), ".", "~")
+      if origin == home {
+        home + "." + rest
+      } else {
+        home + "." + String.replace(origin, ".", "~") + "~" + rest
+      }
+    }
+  }
+}
+
+/// The record type instances that can be emitted: their field types resolved, their class registered with the lowering so a body and a
+/// signature name it.  An instance whose fields cannot be typed is counted in the census and left out (a caller that needs it falls back).
+func planTypeInstsMsil(
+  cctx: in CodegenCtx,
+  instUnit: in TirLower.TirUnitInput,
+  envs: in Map[String, TirLower.TirLowerEnv],
+  typeInsts: in TirTypeInsts,
+): List[TirTypeCand] {
+  val keyed: Map[String, TirTypeInst] = newMap()
+  for ti in typeInsts.types {
+    val k = match instUnit.keyOf(ti.tsym.sym.id) { case Some(k) -> k; case None -> "#" + toString(ti.tsym.sym.id) }
+    keyed.add(k, ti)
+  }
+  val cands: List[TirTypeCand] = newList()
+  for k in sortedNamesMsil(mapKeys(keyed)) {
+    match mapGet(keyed, k) {
+      case None -> ()
+      case Some(ti) -> {
+        val census = match mapGet(cctx.tirUnits, ti.home) { case Some(u) -> u.census; case None -> instUnit.census }
+        if not mapGet(envs, ti.home).isSome() {
+          census.fallbacks.add("a type instance " + k + " whose generic is declared in " + ti.home + ", which the build does not emit")
+        } else if not ti.tsym.isRecord {
+          census.fallbacks.add("a type instance " + k + " that is not a plain record")
+        } else {
+          val className = typeInstClassNameMsil(ti.home, k)
+          for e in mapKeys(envs) {
+            match mapGet(envs, e) {
+              case Some(env) -> {
+                env.records.remove(ti.tsym.sym.id)
+                env.records.add(ti.tsym.sym.id, TirLower.TirRecord(className = className, ctor = 0, fields = newList()))
+              }
+              case None -> ()
+            }
+          }
+          cands.add(
+            TirTypeCand(
+              sym = ti.tsym.sym,
+              home = ti.home,
+              key = k,
+              className = className,
+              fieldNames = newList(),
+              fieldMutable = newList(),
+              fieldTys = newList()
+            )
+          )
+        }
+      }
+    }
+  }
+  // The field types, once every class is registered (a field may be another instance).
+  val ready: List[TirTypeCand] = newList()
+  for tc in cands {
+    val ti = match mapGet(keyed, tc.key) { case Some(t) -> t; case None -> continue }
+    val env = match mapGet(envs, tc.home) { case Some(e) -> e; case None -> continue }
+    var ok = true
+    val tys: List[Ty] = newList()
+    for f in ti.tsym.fields {
+      tys.add(f.ty)
+      match TirLower.msilTyOf(env, f.ty) {
+        case Some(MVoid) -> {
+          tc.fieldTys.add(MObject)
+        }
+        case Some(mt) -> {
+          tc.fieldTys.add(mt)
+        }
+        case None -> {
+          ok = false
+        }
+      }
+      tc.fieldNames.add(f.name)
+      tc.fieldMutable.add(f.mutable)
+    }
+    if ok {
+      for e in mapKeys(envs) {
+        match mapGet(envs, e) {
+          case Some(env2) -> {
+            env2.recordFieldTys.remove(tc.sym.id)
+            env2.recordFieldTys.add(tc.sym.id, tys)
+          }
+          case None -> ()
+        }
+      }
+      ready.add(tc)
+    } else {
+      for e in mapKeys(envs) {
+        match mapGet(envs, e) {
+          case Some(env2) -> {
+            val _ = env2.records.remove(tc.sym.id)
+          }
+          case None -> ()
+        }
+      }
+      val census = match mapGet(cctx.tirUnits, tc.home) { case Some(u) -> u.census; case None -> instUnit.census }
+      census.fallbacks.add("a type instance " + tc.key + " with a field the code generator has no type for")
+    }
+  }
+  ready
+}
+
+/// The classes of the record type instances, emitted after the `__TirInstances` methods: the first row of `cands` is `methodRow`, so a body
+/// that constructs or reads one is given its row.  Each class holds the fields of the instance, its constructor, a method per member of
+/// the `impl` blocks of the instance (a call of the typed IR's instance of the member, which the interface slot dispatches to) with the
+/// `InterfaceImpl` row naming the interface, and the structural `Equals` and `GetHashCode` a record of immutable fields has.  Run in each
+/// round of `tirInstancesMsil`, as the instances' own rows change when one fails to lower.
+func typeInstItemsMsil(
+  cctx: in CodegenCtx,
+  instUnit: in TirLower.TirUnitInput,
+  envs: in Map[String, TirLower.TirLowerEnv],
+  cands: in List[TirTypeCand],
+  alive: in List[TirInstCand],
+  base: in Int,
+  memberNames: in Map[Int, String],
+): List[MPackageItem] {
+  val items: List[MPackageItem] = newList()
+  val implItems: List[MPackageItem] = newList()
+  val candOf: Map[Int, TirInstCand] = newMap()
+  val tokOf: Map[Int, Int] = newMap()
+  var k = 0
+  for c in alive {
+    candOf.add(c.fn.sym.id, c)
+    tokOf.add(c.fn.sym.id, 0x06000000 + base + k)
+    k = k + 1
+  }
+  var row = base + alive.count
+  var frow = cctx.nextFieldDefRow.count + 1
+  for tc in cands {
+    val census = match mapGet(cctx.tirUnits, tc.home) { case Some(u) -> u.census; case None -> instUnit.census }
+    val env = match mapGet(envs, tc.home) { case Some(e) -> e; case None -> continue }
+    val fields: List[MField] = newList()
+    val tfields: List[TirLower.TirField] = newList()
+    var fi = 0
+    var anyMutable = false
+    while fi < tc.fieldNames.count {
+      val nm = tc.fieldNames[fi]
+      val ft = tc.fieldTys[fi]
+      val mutable = tc.fieldMutable[fi]
+      if mutable {
+        anyMutable = true
+      }
+      val skipLock = mutable or cctx.unsafeFieldLockNames.containsKey(nm)
+      fields.add(MField(flags = if skipLock { FDA_PUBLIC } else { FDA_PUBLIC + FDA_INIT_ONLY }, name = nm, fieldType = ft))
+      tfields.add(TirLower.TirField(name = nm, token = 0x04000000 + frow, ty = unitStorageSlotType(ft)))
+      frow = frow + 1
+      fi = fi + 1
+    }
+    val ctorRow = row
+    row = row + 1
+    val methods: List[MFunc] = newList()
+    for im in instUnit.pkg.impls {
+      val targets = match im.target {
+        case TNamed(ts, targs) -> ts.id == tc.sym.id and targs.count == 0
+        case _ -> false
+      }
+      if not targets {
+        continue
+      }
+      val why = typeInstImplBridgesMsil(cctx, env, im, candOf, tokOf, memberNames)
+      match why {
+        case Err(reason) -> census.fallbacks.add("an impl of the type instance " + tc.key + ": " + reason)
+        case Ok(plan) -> {
+          for b in plan.bridges {
+            methods.add(b)
+            row = row + 1
+          }
+          implItems.add(MPImpl(implData = plan.data.copy(targetTypeName = tc.className)))
+        }
+      }
+    }
+    if not anyMutable {
+      for m in buildStructuralEqualityOverridesMsil(cctx, tc.className, fields, newList(), 17) {
+        methods.add(m)
+        row = row + 1
+      }
+    }
+    for e in mapKeys(envs) {
+      match mapGet(envs, e) {
+        case Some(env2) -> {
+          env2.records.remove(tc.sym.id)
+          env2.records.add(
+            tc.sym.id,
+            TirLower.TirRecord(className = tc.className, ctor = 0x06000000 + ctorRow, fields = tfields)
+          )
+        }
+        case None -> ()
+      }
+    }
+    items.add(
+      MPRecord(
+        rec = MRecord(
+          className = tc.className,
+          namespace = tc.home,
+          baseClass = "System.Object",
+          fields = fields,
+          methods = methods,
+          useDefaultCtor = false,
+          generics = newList()
+        )
+      )
+    )
+  }
+  for ii in implItems {
+    items.add(ii)
+  }
+  items
+}
+
+/// The methods one `impl` block of a type instance needs and the `InterfaceImpl` row it adds.
+record TypeInstImplPlan {
+  bridges: List[MFunc]
+  data: MImplData
+}
+
+/// The bridges of the members of `im`, a block of a closed non-generic interface the instance implements: each is a method of the interface's
+/// slot name that calls the instance of the member `Tir.Mono` made.  A block that cannot be bridged says why.
+func typeInstImplBridgesMsil(
+  cctx: in CodegenCtx,
+  env: in TirLower.TirLowerEnv,
+  im: in TImplDecl,
+  candOf: in Map[Int, TirInstCand],
+  tokOf: in Map[Int, Int],
+  memberNames: in Map[Int, String],
+): Result[TypeInstImplPlan, String] {
+  if im.ifaceArgs.count > 0 {
+    return Err(error = "a generic interface (the slots of one are not wired by name)")
+  }
+  val ifaceCls = match TirLower.msilTyOf(env, TNamed(sym = im.iface, args = newList())) {
+    case Some(MClass(cn)) -> cn
+    case _ -> return Err(error = "the interface has no class the code generator knows")
+  }
+  val bridges: List[MFunc] = newList()
+  val slots: List[MImplSlot] = newList()
+  for m in im.members {
+    val c = match mapGet(candOf, m.id) {
+      case Some(c0) -> c0
+      case None -> return Err(error = "a member that the typed IR did not lower")
+    }
+    val tok = match mapGet(tokOf, m.id) { case Some(t) -> t; case None -> return Err(error = "a member without a method row") }
+    val name = match mapGet(memberNames, m.id) { case Some(n) -> n; case None -> return Err(error = "a member with no name") }
+    for byRef in TirLower.tirParamByRefs(c.fn) {
+      if byRef {
+        return Err(error = "a member with an out or inout parameter")
+      }
+    }
+    if c.stub.isSome() or c.asyncSm or c.sig.params.count == 0 {
+      return Err(error = "a member that is not a plain method")
+    }
+    val ps: List[MsilType] = newList()
+    var pi = 1
+    while pi < c.sig.params.count {
+      ps.add(c.sig.params[pi])
+      pi = pi + 1
+    }
+    // The slot's own signature is what the interface declared: a method of another shape would not satisfy it and the class would not load.
+    val reg = ifaceCls + "/" + name + "/" + toString(ps.count)
+    val slotRet = match mapGet(cctx.methodRetTypes, reg) { case Some(r) -> r; case None -> return Err(error = "an interface method with no recorded signature") }
+    val slotPs: List[MsilType] = newList()
+    var si = 0
+    while si < ps.count {
+      match mapGet(cctx.methodParamTypes, reg + "#" + toString(si)) {
+        case Some(t) -> slotPs.add(t)
+        case None -> return Err(error = "an interface method with no recorded signature")
+      }
+      si = si + 1
+    }
+    if msilTypeListKey(slotPs) != msilTypeListKey(ps) or msilTypeListKey(singleTy(slotRet)) != msilTypeListKey(singleTy(c.sig.ret)) {
+      return Err(error = "a member whose signature is not the interface slot's (" + name + ")")
+    }
+    val insns: List[MInsn] = newList()
+    var ai = 0
+    while ai <= ps.count {
+      insns.add(MLdarg(slot = ai))
+      ai = ai + 1
+    }
+    insns.add(MCall(methodToken = tok))
+    insns.add(MRet)
+    val pnames: List[String] = newList()
+    for _p in ps {
+      pnames.add("p" + toString(pnames.count))
+    }
+    bridges.add(
+      MFunc(
+        flags = implInstanceFlagsMsil(),
+        name = name,
+        params = ps,
+        ret = c.sig.ret,
+        insns = insns,
+        maxStack = computeMaxStackMsil(insns),
+        locals = newList(),
+        paramNames = pnames
+      )
+    )
+    slots.add(MImplSlot(ifaceMethodToken = 0, implMethodToken = 0, ifaceMethodName = name, implMethodName = name))
+  }
+  Ok(
+    value = TypeInstImplPlan(
+      bridges = bridges,
+      data = MImplData(
+        targetTypeDefRow = 0,
+        ifaceTypeToken = 0,
+        slots = slots,
+        targetTypeName = "",
+        ifaceTypeName = ifaceCls
+      )
+    )
+  )
+}
+
+func singleTy(t: in MsilType): List[MsilType] {
+  val xs: List[MsilType] = newList()
+  xs.add(t)
+  xs
+}
+
 /// The parameter types of the method header of the instance `c`: its signature's, with a managed pointer for each by-reference
 /// parameter of a stub.
 func instHeaderParamsMsil(c: in TirInstCand): List[MsilType] {
@@ -17928,6 +18282,7 @@ pub func tirInstancesMsil(
   instUnit: in TirLower.TirUnitInput,
   byHome: in Map[String, List[TFnDecl]],
   ownerInsts: in List[TirOwnerInst],
+  typeInsts: in TirTypeInsts,
 ): List[MPackageItem] {
   val items: List[MPackageItem] = newList()
   val envs: Map[String, TirLower.TirLowerEnv] = newMap()
@@ -17937,6 +18292,9 @@ pub func tirInstancesMsil(
       case None -> ()
     }
   }
+  // The record types made at layout-divergent arguments are registered before any instance header is typed (D1539).
+  val typeCands = planTypeInstsMsil(cctx, instUnit, envs, typeInsts)
+  var typeItems: List[MPackageItem] = newList()
   val homes = sortedNamesMsil(mapKeys(byHome))
   val cands: List[TirInstCand] = newList()
   for home in homes {
@@ -18189,6 +18547,7 @@ pub func tirInstancesMsil(
         case None -> ()
       }
     }
+    typeItems = typeInstItemsMsil(cctx, instUnit, envs, typeCands, alive, base, typeInsts.memberNames)
     val onext: List[TirInstCand] = newList()
     val obodies: List[TirLower.TirBody] = newList()
     for c in oalive {
@@ -18320,6 +18679,9 @@ pub func tirInstancesMsil(
     val noLocals: List[MsilType] = newList()
     items.add(MPFuncs(hostClass = home + ".__TirInstances", funcs = fns, staticFields = noFields, cctorLocals = noLocals))
     start = stop
+  }
+  for ti in typeItems {
+    items.add(ti)
   }
   for sm in smItems {
     items.add(sm)
