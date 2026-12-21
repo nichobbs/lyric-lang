@@ -31,6 +31,14 @@ pub func packageClassOwner(pkg: in String): String {
   res
 }
 
+/// The name a function was declared under, given the method name it was emitted under: `Type$member` is declared `Type.member`.
+func declaredNameOfEmitted(emitted: in String): String {
+  match Str.lastIndexOf(emitted, "$") {
+    case Some(k) -> Str.substring(emitted, 0, k) + "." + Str.substring(emitted, k + 1)
+    case None -> emitted
+  }
+}
+
 /// The number of parameters a method descriptor `(...)R` declares.
 pub func descriptorArity(desc: in String): Int {
   var n = 0
@@ -115,8 +123,10 @@ pub func jvmFunctionLinkTable(i: in Iface, classBytes: in slice[Byte], problems:
         recorded.add(e.name + "/" + toString(funcKeyArity(e.key, i.header.pkg, e.name)), true)
       }
       for m in info.methods {
-        val nk = m.name + "/" + toString(descriptorArity(m.descriptor))
-        if m.isStatic and isExtraEmittedName(extra, m.name) and not recorded.containsKey(nk) {
+        // A function declared `Type.member` is emitted as `Type$member` and keyed by its declared name, as MSIL keys it.
+        val declared = declaredNameOfEmitted(m.name)
+        val nk = declared + "/" + toString(descriptorArity(m.descriptor))
+        if m.isStatic and (isExtraEmittedName(extra, m.name) or isExtraEmittedName(extra, declared)) and not recorded.containsKey(nk) {
           recorded.add(nk, true)
           entries.add(
             IfLink(
@@ -204,25 +214,6 @@ pub func jvmFuncLinkOf(links: in RestoredJvmLinks, name: in String, arity: in In
     }
   }
   None
-}
-
-/// The method name a function declared `Type.member` is emitted under: `Type$member`, split at the last dot.  This is
-/// `Jvm.Codegen.jvmDotMethodNameFromDeclName`, which this package cannot import (Codegen imports the lowering that imports this
-/// package); `linkage_jvm_self_test.l` pins the two together.
-pub func emittedNameOfDeclared(declName: in String): String {
-  match Str.lastIndexOf(declName, ".") {
-    case Some(dot) -> Str.substring(declName, 0, dot) + "$" + Str.substring(declName, dot + 1)
-    case None -> declName
-  }
-}
-
-/// The entry of the function declared `declName` with `arity` parameters.  A function declared `Type.member` is a method the interface
-/// does not declare as a function: it is recorded under its emitted name (`Type$member`), which is tried second.
-pub func jvmFuncLinkOfDeclared(links: in RestoredJvmLinks, declName: in String, arity: in Int): Option[IfLink] {
-  match jvmFuncLinkOf(links, declName, arity) {
-    case Some(entry) -> Some(value = entry)
-    case None -> jvmFuncLinkOf(links, emittedNameOfDeclared(declName), arity)
-  }
 }
 
 // The links of the restored packages of the build in progress, read by the lowering that binds a call of a hidden export.  A

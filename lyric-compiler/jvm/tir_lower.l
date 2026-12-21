@@ -27,7 +27,7 @@ import Lyric.Tir.Erase
 import Lyric.Tir.Walk
 import Lyric.Tir.Build.{hostArrayName}
 import Jvm.Lowering
-import Jvm.Linkage.{restoredJvmLinksOfPackage, jvmFuncLinkOf, jvmFuncLinkOfDeclared}
+import Jvm.Linkage.{restoredJvmLinksOfPackage, jvmFuncLinkOf}
 
 /// Why a function stayed on the AST path.
 pub record TirFallback {
@@ -1413,7 +1413,7 @@ func hiddenExportCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
 func restoredFuncCallee(c: in LCtx, n: in TirFnName, found: in TirCallee, argCount: in Int): Option[TirCallee] {
   match restoredJvmLinksOfPackage(n.pkg) {
     case None -> Some(value = found)
-    case Some(links) -> match jvmFuncLinkOfDeclared(links, n.name, argCount) {
+    case Some(links) -> match jvmFuncLinkOf(links, n.name, argCount) {
       case Some(entry) -> Some(
         value = TirCallee(
           owner = entry.owner,
