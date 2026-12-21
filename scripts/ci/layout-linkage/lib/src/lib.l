@@ -20,10 +20,7 @@ pub union Wrap[T] {
 }
 
 impl[T] Shown for Wrap[T] {
-  func label(self: in Wrap[T]): String = match self {
-    case One(v) -> "(" + toString(v) + ")"
-    case Empty -> "-"
-  }
+  func label(self: in Wrap[T]): String = match self { case One(v) -> "(" + toString(v) + ")"; case Empty -> "-" }
 }
 
 pub func describe(x: in UInt): String = Box(value = x).label()
