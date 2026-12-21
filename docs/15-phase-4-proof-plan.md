@@ -157,7 +157,7 @@ does not check the call-graph rule.
 | `V0006` | Quantifier domain not in the decidable fragment | error | bound the domain or shift to `@runtime_checked` |
 | `V0007` | VC unsolved within solver budget (`unknown`) | error (default) / warning (with `--allow-unverified`) | refactor, or assume the fact in an `unsafe { assert φ }` block |
 | `V0008` | VC `sat` — proof failed | error | inspect counterexample (§9) |
-| `V0009` | retired (D1546): was `assume` outside `unsafe { … }`; there is no `assume`, an `unsafe { assert φ }` block assumes `φ` (§4.1) | - | - |
+| `V0009` | retired (D1554): was `assume` outside `unsafe { … }`; there is no `assume`, an `unsafe { assert φ }` block assumes `φ` (§4.1) | - | - |
 | `V0010` | Package declares conflicting verification annotations (`@proof_required` and `@runtime_checked`, etc.) | error | pick one |
 | `V0011` | Unknown `@proof_required` modifier (only `unsafe_blocks_allowed`, `checked_arithmetic` and `unbounded_arithmetic` are recognised; checked arithmetic is the default, D415) | error | drop or correct the modifier |
 | `V0012` | _(planned code, **repurposed**)_ The mode checker now uses `V0012` for `await` inside a `try`/`catch`/`finally` block in an async function (a CLR IL constraint, #2985/#3113), not for the broad "async in proof-required" rejection planned here.  The actual verifier-side rejection of contracts on async/generator functions ships as `V0032` (below, #3298). | — | — |
@@ -1549,7 +1549,7 @@ verifier did not prove.  `lyric prove --json` reports items 1 (the
 3. **`unsafe { }` blocks.**  Allowed in
    `@proof_required(unsafe_blocks_allowed)` packages only.  The facts an
    `unsafe` block's assertions state are assumed for the code after it
-   (§4.1).  There is no separate `assume` statement (D1546).
+   (§4.1).  There is no separate `assume` statement (D1554).
 4. **The numeric model.**  A `SByte`, `Short`, `Int` or `Long` parameter,
    field or callee result is assumed to lie in its bit-width range.
    Overflow is an obligation under `@proof_required` and its synonym

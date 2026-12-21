@@ -1,4 +1,4 @@
-# assume removed; assumptions.unsafeBlocks (D1546, #10258)
+# assume removed; assumptions.unsafeBlocks (D1554, #10258)
 
 Date: 2026-12-21
 
