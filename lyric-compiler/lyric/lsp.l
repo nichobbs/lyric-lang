@@ -787,7 +787,7 @@ func checkImportedPackages(
     state.stdlibPackages.add(
       MsilBridge.stdlibImportedPackagesFromSourcesAndArtifacts(
         Emitter.findStdlibSources(),
-        Emitter.compiledStdlibArtifacts(false)
+        Emitter.compiledStdlibArtifactsAll(false)
       )
     )
   }

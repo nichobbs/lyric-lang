@@ -208,3 +208,33 @@ test "an artifact is the standard library by its assembly, not by a Std. name" {
   val logging = arts[0].copy(packageName = "Std.Logging", dllPath = "/libs/Std.Logging.dll")
   assertTrue(not isSdkStdlibArtifactMsil(logging), "a Std.-named package of another assembly is a restored library")
 }
+
+func hasPackage(arts: in List[RP.SynthesisedArtifact], name: in String): Bool {
+  for a in arts {
+    if a.packageName == name {
+      return true
+    }
+  }
+  false
+}
+
+// A build reads only the packages it can reach (#10276): the `Std.*` names it writes, `Std.Core`, `Std.Collections` and what those
+// import, transitively.  A feature whose expansion adds imports of its own reads every package.
+test "a build reads the import closure of its sources, every package when a feature adds imports" {
+  val everything = Emitter.loadCompiledStdlibArtifacts(false)
+  val plain: List[String] = newList()
+  plain.add("package P\n\nimport Std.Core\nimport Std.Sort\n\nfunc main(): Int { 0 }\n")
+  val some = Emitter.loadCompiledStdlibArtifactsFor(false, plain)
+  assertTrue(some.count > 0 and some.count < everything.count, "fewer packages than the whole library")
+  assertTrue(hasPackage(some, "Std.Core"), "Std.Core")
+  assertTrue(hasPackage(some, "Std.Sort"), "a package the source imports")
+  assertTrue(hasPackage(some, "Std.CollectionsHost"), "a package a seed package imports whole")
+  assertTrue(not hasPackage(some, "Std.Http"), "a package nothing reaches")
+  val featured: List[String] = newList()
+  featured.add("package P\n\n@plugin\nrecord R {\n}\n")
+  assertEqualInt(
+    Emitter.loadCompiledStdlibArtifactsFor(false, featured).count,
+    everything.count,
+    "a plugin reads every package"
+  )
+}

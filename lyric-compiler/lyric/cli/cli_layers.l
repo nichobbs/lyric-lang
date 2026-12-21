@@ -77,7 +77,7 @@ func checkProjectLayers(
   }
   Layers.addSourceClasses(Emitter.findStdlibSources(), classes)
   // No stdlib source in a release install: the installed bundle's contract records each package's class (docs/70 phase 5c, D1551).
-  for a in Emitter.compiledStdlibArtifacts(false) {
+  for a in Emitter.compiledStdlibArtifactsAll(false) {
     if a.contract.purity != "" and not classes.containsKey(a.packageName) {
       classes[a.packageName] = a.contract.purity
     }
