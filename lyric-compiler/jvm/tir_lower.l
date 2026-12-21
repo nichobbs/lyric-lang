@@ -27,6 +27,7 @@ import Lyric.Tir.Erase
 import Lyric.Tir.Walk
 import Lyric.Tir.Build.{hostArrayName}
 import Jvm.Lowering
+import Jvm.Linkage.{restoredJvmLinksOfPackage, jvmFuncLinkOf}
 
 /// Why a function stayed on the AST path.
 pub record TirFallback {
@@ -1388,7 +1389,32 @@ func hiddenExportCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
           }
         }
         match jvmTyOf(c.env, sig.ret) {
-          case Some(r) -> Some(value = TirCallee(owner = dottedToPath(n.pkg), name = n.name, params = ps, ret = r))
+          case Some(r) -> {
+            // A package whose interface records a JVM linkage table is bound by it: the class and member name the producer
+            // emitted (docs/70 section 9.5, D1552).  A hidden export the table lacks is reported, never guessed.
+            match restoredJvmLinksOfPackage(n.pkg) {
+              case Some(links) -> match jvmFuncLinkOf(links, n.name, sig.params.count) {
+                case Some(entry) -> Some(
+                  value = TirCallee(
+                    owner = entry.owner,
+                    name = entry.name,
+                    params = ps,
+                    ret = r
+                  )
+                )
+                case None -> {
+                  fail(
+                    c,
+                    "I0009: the interface of package '" + n.pkg + "' records no jvm linkage for the function '" + n.name + "' with " +
+                      toString(sig.params.count) +
+                      " parameter(s); rebuild the package with a compiler that records it"
+                  )
+                  None
+                }
+              }
+              case None -> Some(value = TirCallee(owner = dottedToPath(n.pkg), name = n.name, params = ps, ret = r))
+            }
+          }
           case None -> None
         }
       } else {

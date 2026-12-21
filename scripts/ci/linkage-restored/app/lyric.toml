@@ -1,0 +1,14 @@
+[package]
+name = "LinkApp"
+version = "0.1.0"
+
+[project]
+name = "LinkApp"
+output = "single"
+output_assembly = "LinkApp.dll"
+
+[project.packages]
+"LinkApp" = "src/app.l"
+
+[dependencies]
+"LinkLib" = { path = "../lib" }

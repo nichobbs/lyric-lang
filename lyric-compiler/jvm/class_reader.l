@@ -211,6 +211,12 @@ func poolEntryEnd(b: in slice[Byte], pos: in Int): PoolStep {
 /// static-field reads (`RoundingMode.HALF_EVEN`) and enum-typed method
 /// arguments (`BigDecimal.setScale(int, RoundingMode)`).
 pub func parseClass(b: in slice[Byte]): Option[ClassInfo] {
+  parseClassWith(b, false)
+}
+
+/// `parseClass`, optionally listing the synthetic methods too: a package's hidden exports are `ACC_SYNTHETIC` (D1222), and the
+/// linkage table of the package records them (docs/70 section 9.5, D1552).
+pub func parseClassWith(b: in slice[Byte], includeSynthetic: in Bool): Option[ClassInfo] {
   if b.length < 8 {
     return None
   }
@@ -401,7 +407,7 @@ pub func parseClass(b: in slice[Byte]): Option[ClassInfo] {
     val isBridge = (mAccess / 64) % 2 != 0
     val isStatic = (mAccess / 8) % 2 != 0
     val mIsAbstract = (mAccess / 1024) % 2 != 0
-    if isPublic and not isSynthetic and not isBridge {
+    if isPublic and (includeSynthetic or not isSynthetic) and not isBridge {
       val mName = getSStr(utf8Map, toString(nameIdx))
       val mDesc = getSStr(utf8Map, toString(descIdx))
       if mName == "<init>" {

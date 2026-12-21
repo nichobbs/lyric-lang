@@ -41,6 +41,7 @@ import Lyric.ContractElaborator as CE
 import Lyric.BareFuncRef as BareFuncRef
 import Lyric.SelfFields as SelfFields
 import Msil.Lowering
+import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Msil.TirLower as TirLower
 import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl}
 import Lyric.Symbols.{SymbolId}
@@ -421,6 +422,10 @@ pub record CodegenCtx {
   // The non-generic private functions of each restored package (by package name), which the package's host class exports
   // under their own names (D1205): a carried generic body specialised in this build may call one (docs/70 section 9.4).
   restoredHiddenFuncs: Map[String, List[FunctionDecl]]
+  // The dotnet function entries of each restored package whose interface records a linkage table (docs/70 section 9.5,
+  // D1552), by package name: a call of one of its functions binds the owner and member name the entry records.  A package
+  // with no entry here is read as before (its interface is older than the producer that writes the table).
+  restoredLinks: Map[String, RestoredFuncLinks]
   // Pending interface implementations discovered by the IImpl pre-pass.  Each
   // entry maps an implementing record's FQ name to its impl block(s); used to
   // (a) inject impl methods into the target MRecord, and (b) emit MPImpl items
@@ -2248,6 +2253,7 @@ pub func newCodegenCtx(
     calleeSites = newMap(),
     restoredFuncParamTypes = newMap(),
     restoredHiddenFuncs = newMap(),
+    restoredLinks = newMap(),
     implEntries = newList(),
     nextMethodDefRow = tupleClassMethodRowsMsil(),
     nextFieldDefRow = newList(),
@@ -25433,6 +25439,34 @@ func ensureHostClassTypeRefRow(cctx: in CodegenCtx, packageName: in String, asmR
   row
 }
 
+/// Whether `name` is a copy of a private helper of `packageName` that `generic_carry.l` writes into the contract metadata
+/// (`__priv_<Pkg with _ for .>_<name>`).  The copy is emitted in the consumer and never bound through the declaring package's
+/// host class, so the interface has no linkage entry for it.  The exemption is removed with `generic_carry.l` by #10263 (D1552).
+func isGenericCarryCopyMsil(packageName: in String, name: in String): Bool {
+  String.startsWith(name, "__priv_" + String.replace(packageName, ".", "_") + "_")
+}
+
+/// The diagnostic for a function of a restored package whose interface records a linkage table without an entry for it.
+val linkageMissingCode: String = "I0009"
+
+/// The TypeRef row of `owner`, the CLR type FQN an interface's linkage entry names, in the restored package `packageName`'s
+/// assembly.  The package's own host class shares its row with the reconstructed path.
+func ensureOwnerTypeRefRow(cctx: in CodegenCtx, packageName: in String, owner: in String, asmRefRow: in Int): Int {
+  if owner == hostClassFqn(packageName) {
+    return ensureHostClassTypeRefRow(cctx, packageName, asmRefRow)
+  }
+  val key = packageName + "/owner/" + owner
+  match mapGet(cctx.ffiTypeRefs, key) {
+    case Some(row) -> row
+    case None -> {
+      val parts = splitOwner(owner)
+      val row = ctxAddTypeRef(cctx.lctx, parts[0], parts[1], asmRefRow)
+      cctx.ffiTypeRefs.add(key, row)
+      row
+    }
+  }
+}
+
 // Register a record's ctor MemberRef in `recordCtorTokens`; signature mirrors lowerMRecord (HASTHIS void + one OBJECT param per field — foreign DLL uses same encoding).
 func registerRestoredRecordCtor(cctx: in CodegenCtx, packageName: in String, rec: in RecordDecl): Unit {
   val className = packageName + "." + rec.name
@@ -25693,7 +25727,35 @@ func registerRestoredFunc(
   }
 
   val asmRefRow = ensureAssemblyRefForArtifact(cctx, packageName)
-  val hostRefRow = ensureHostClassTypeRefRow(cctx, packageName, asmRefRow)
+  // A package whose interface records a linkage table is bound by it: the owner and member name the producer emitted, never a
+  // host class rebuilt from the package name (docs/70 section 9.5, D1552).  A function the table lacks is reported.
+  var hostRefRow = 0
+  var memberName = fn.name
+  val bound = if isGenericCarryCopyMsil(packageName, fn.name) { None } else { mapGet(cctx.restoredLinks, packageName) }
+  match bound {
+    case Some(links) -> match funcLinkOf(links, fn.name, fn.params.count) {
+      case Some(entry) -> {
+        hostRefRow = ensureOwnerTypeRefRow(cctx, packageName, entry.owner, asmRefRow)
+        memberName = entry.name
+      }
+      case None -> {
+        cctx.diagnostics.add(
+          errorDiagnostic(
+            linkageMissingCode,
+            "the interface of package '" + packageName + "' records no dotnet linkage for the function '" + fn.name +
+              "' with " +
+              toString(fn.params.count) +
+              " parameter(s); rebuild the package with a compiler that records it",
+            fn.span
+          )
+        )
+        return
+      }
+    }
+    case None -> {
+      hostRefRow = ensureHostClassTypeRefRow(cctx, packageName, asmRefRow)
+    }
+  }
 
   val paramTypes: List[MsilType] = newList()
   var pi = 0
@@ -25721,7 +25783,7 @@ func registerRestoredFunc(
 
   val funcSig = buildStaticMethodSigWithCtx(byrefWrapSigTypes(fn.params, paramTypes), retType, cctx.lctx)
   val sigKey = "restored_func_" + fqn
-  val memberRow = ctxAddMemberRef(cctx.lctx, hostRefRow, fn.name, sigKey, funcSig)
+  val memberRow = ctxAddMemberRef(cctx.lctx, hostRefRow, memberName, sigKey, funcSig)
   cctx.funcTokens.add(fqn, 0x0A000000 + memberRow)
   // Record the return type so SExpr call sites don't emit a spurious
   // `pop` after void cross-assembly calls → InvalidProgramException.
