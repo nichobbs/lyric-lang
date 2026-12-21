@@ -1105,7 +1105,7 @@ These directories exist at the repo root alongside `bootstrap/`, `lyric/`,
   one pure-Lyric server on both targets (`Grpc.Server` over `Std.HttpEngine.H2Conn`,
   docs/72 slice 8, D804): h2c and
   TLS (ALPN `h2`), gzip request decode with a bounded output, `grpc-timeout`
-  enforcement (`DeadlineExceeded`, `Grpc.requestTimeoutMs`) and handler panic
+  enforcement (`DeadlineExceeded`, `Grpc.requestTimeoutMs`, a watcher that waits on a semaphore, not a poll) and handler panic
   isolation (D287's compression, deadline and TLS limits lifted). Client-streaming and bidirectional calls (docs/72 slice 9, D805) are one handle on the client (`openCall`, `sendMessage`, `halfClose`, `receiveMessage`, `finishClientStream`, `cancelCall`, `closeCall`, `callClientStreaming`) and `addClientStreaming`/`addBidiStreaming` handlers (`next()`, `emit`) on the server, window-bounded both ways. `Grpc.Net.Client`
   and grpc-java survive only as the independent peers of the separate
   `lyric-grpc/interop/` project (own manifest with `[nuget]` and `[maven]`; run by
