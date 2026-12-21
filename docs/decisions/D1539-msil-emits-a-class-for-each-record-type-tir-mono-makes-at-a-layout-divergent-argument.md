@@ -1,6 +1,6 @@
-# D1537: MSIL emits a class for each record type `Tir.Mono` makes at a layout-divergent argument (docs/70 phase 4c, #10207, PR 3a)
+# D1539: MSIL emits a class for each record type `Tir.Mono` makes at a layout-divergent argument (docs/70 phase 4c, #10207, PR 3a)
 
-**Status:** accepted. Implements the MSIL half of D1525 for records; unions, the JVM (D1538) and cross-package use (T0243) follow.
+**Status:** accepted. Implements the MSIL half of D1525 for records; unions, the JVM (D1540) and cross-package use (T0243) follow. D1525 named this lowering D1537, which was renumbered to D1539 on an id clash.
 
 ## Problem
 

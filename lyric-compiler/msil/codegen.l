@@ -17764,7 +17764,7 @@ pub record TirOwnerInst {
   arity: Int
 }
 
-/// A record type `Tir.Mono` made at layout-divergent arguments (D1525, D1537): its entry and the package whose class holds it.
+/// A record type `Tir.Mono` made at layout-divergent arguments (D1525, D1539): its entry and the package whose class holds it.
 pub record TirTypeInst {
   tsym: TSymEntry
   home: String
@@ -17776,7 +17776,7 @@ pub record TirTypeInsts {
   memberNames: Map[Int, String]
 }
 
-/// A record type instance the code generator emits as a class of its own (docs/70 phase 4c, D1537): `Box[UInt]` is the class `Pkg.Box[UInt]`
+/// A record type instance the code generator emits as a class of its own (docs/70 phase 4c, D1539): `Box[UInt]` is the class `Pkg.Box[UInt]`
 /// with the fields of the instance and the `impl` members its interfaces need, whose bodies are the typed IR's instances.
 record TirTypeCand {
   sym: SymbolId
@@ -18292,7 +18292,7 @@ pub func tirInstancesMsil(
       case None -> ()
     }
   }
-  // The record types made at layout-divergent arguments are registered before any instance header is typed (D1537).
+  // The record types made at layout-divergent arguments are registered before any instance header is typed (D1539).
   val typeCands = planTypeInstsMsil(cctx, instUnit, envs, typeInsts)
   var typeItems: List[MPackageItem] = newList()
   val homes = sortedNamesMsil(mapKeys(byHome))

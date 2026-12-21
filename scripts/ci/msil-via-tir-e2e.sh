@@ -191,9 +191,13 @@ check_fixture owner_instances "10 of 10" '41\n7\nhi\n2\nhi\nx\nexit 0\n'
 check_fixture layoutmember "11 of 11" '<x>\n<7>\n<3000000000>\n<200>\n<18446744073709551615>\n[<3000000000>]\n4\n3000000000/5\nplain\na/9\nexit 0\n'
 # An `impl` of a generic record that renders its type parameter, reached directly and through an interface: `Box[UInt]` and `Box[Int]` are one
 # CLR type `Box<int>`, so dispatch could not tell which member to run.  `Tir.Mono` makes `Box[UInt]` and `Box[ULong]` types of their own
-# (docs/70 phase 4c, D1525, D1537, #10207): each class carries its `InterfaceImpl` and the member's instance, so a direct call, an interface
+# (docs/70 phase 4c, D1525, D1539, #10207): each class carries its `InterfaceImpl` and the member's instance, so a direct call, an interface
 # call and the `ULong` maximum print what the language specifies, and `Box[Int]` stays the one reified type.
 check_fixture layoutimpl "5 of 5" '<3000000000>\n<3000000000>\n<18446744073709551615>\n<7>\n<7>\nexit 0\n'
+# Three instance records at once (a record of three fields, a record of two type parameters, a record holding another instance), each with an
+# `impl` reached through an interface and directly, and structural `==` of an instance: pins the field and method rows of consecutive instance
+# classes (D1539).
+check_fixture layoutrecords "8 of 8" 'u:3000000000x2\n18446744073709551615/200\n[w:4000000000x3|3000000001]\nu:3000000000x2\n[w:4000000000x3|3000000001]\ni:7x1\ntrue\nfalse\nexit 0\n'
 # A `slice[Float]` passed for a host `Single[]` (`Marshal.Copy(float[], int, IntPtr, int)`): the resolver accepts the CLR's `System.Single` element for a `Float`
 # and the crossing is the `float32[]` the slice is, read back through unmanaged memory (D1533, #10219).
 check_fixture slice_float_host "6 of 6" '1069547520\n1074790400\n-1069547520\nexit 0\n'

@@ -1147,7 +1147,7 @@ if grep -q '^  fallback:' "$work/lm_census.txt"; then
 fi
 echo "members that render a type parameter: ok"
 
-# An `impl` of a generic record that renders its type parameter, called directly and through an interface (docs/70 phase 4c, D1537, #10207):
+# An `impl` of a generic record that renders its type parameter, called directly and through an interface (docs/70 phase 4c, D1539, #10207):
 # native instantiates every generic, so this is the output the other targets agree on.
 liosrc=scripts/ci/native-via-tir/layoutimpl.l
 "$lyric_bin" build --target native --via-tir "$liosrc" -o "$work/lio_tir" 2> "$work/lio_census.txt" >/dev/null

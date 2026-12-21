@@ -122,7 +122,7 @@ record MsilTirBundle {
   monoDiags: List[Diagnostic] = newList()
   /// The instances of free generics made at the parameters of a generic type (D1425), by the package that declares the generic.
   ownerInsts: List[TirOwnerInst] = newList()
-  /// The record types `Tir.Mono` made at layout-divergent arguments (D1525, D1537), and the interface-method name of each instance `impl`
+  /// The record types `Tir.Mono` made at layout-divergent arguments (D1525, D1539), and the interface-method name of each instance `impl`
   /// member.
   typeInsts: TirTypeInsts = TirTypeInsts(types = newList(), memberNames = newMap())
 }
