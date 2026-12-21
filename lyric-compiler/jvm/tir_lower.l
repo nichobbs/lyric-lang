@@ -1389,32 +1389,12 @@ func hiddenExportCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
           }
         }
         match jvmTyOf(c.env, sig.ret) {
-          case Some(r) -> {
-            // A package whose interface records a JVM linkage table is bound by it: the class and member name the producer
-            // emitted (docs/70 section 9.5, D1552).  A hidden export the table lacks is reported, never guessed.
-            match restoredJvmLinksOfPackage(n.pkg) {
-              case Some(links) -> match jvmFuncLinkOf(links, n.name, sig.params.count) {
-                case Some(entry) -> Some(
-                  value = TirCallee(
-                    owner = entry.owner,
-                    name = entry.name,
-                    params = ps,
-                    ret = r
-                  )
-                )
-                case None -> {
-                  fail(
-                    c,
-                    "I0009: the interface of package '" + n.pkg + "' records no jvm linkage for the function '" + n.name + "' with " +
-                      toString(sig.params.count) +
-                      " parameter(s); rebuild the package with a compiler that records it"
-                  )
-                  None
-                }
-              }
-              case None -> Some(value = TirCallee(owner = dottedToPath(n.pkg), name = n.name, params = ps, ret = r))
-            }
-          }
+          case Some(r) -> restoredFuncCallee(
+            c,
+            n,
+            TirCallee(owner = dottedToPath(n.pkg), name = n.name, params = ps, ret = r),
+            sig.params.count
+          )
           case None -> None
         }
       } else {
@@ -1423,6 +1403,35 @@ func hiddenExportCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
       case None -> None
     }
     case None -> None
+  }
+}
+
+/// The callee `found` (what the signature registry holds for the function `n` of another package), bound by the linkage table of the
+/// package's interface when it records one for the JVM: the class and member name the producer emitted (docs/70 section 9.5, D1550,
+/// D1552).  The parameter and result types stay the checker's.  A function the table lacks is reported (I0009), never guessed; a
+/// package whose interface records no table (built before its producer wrote one) keeps the reconstructed names.
+func restoredFuncCallee(c: in LCtx, n: in TirFnName, found: in TirCallee, argCount: in Int): Option[TirCallee] {
+  match restoredJvmLinksOfPackage(n.pkg) {
+    case None -> Some(value = found)
+    case Some(links) -> match jvmFuncLinkOf(links, n.name, argCount) {
+      case Some(entry) -> Some(
+        value = TirCallee(
+          owner = entry.owner,
+          name = entry.name,
+          params = found.params,
+          ret = found.ret
+        )
+      )
+      case None -> {
+        fail(
+          c,
+          "I0009: the interface of package '" + n.pkg + "' records no jvm linkage for the function '" + n.name + "' with " +
+            toString(argCount) +
+            " parameter(s); rebuild the package with a compiler that records it"
+        )
+        None
+      }
+    }
   }
 }
 
@@ -7595,9 +7604,14 @@ func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCal
             return instanceCalleeAmong(c.env.lookups, prefix, n, argCount, c.env.sharedInstanceNames.containsKey(n.name))
           }
           val byName = calleeByNameAt(c, prefix + n.name, argCount)
-          match byName {
+          val found = match byName {
             case Some(cl) -> Some(value = cl)
             case None -> if n.altName != n.name { calleeByNameAt(c, prefix + n.altName, argCount) } else { None }
+          }
+          // A function of a restored package is bound by the linkage table of its interface (D1550).
+          match found {
+            case Some(cl) -> restoredFuncCallee(c, n, cl, argCount)
+            case None -> None
           }
         }
       }

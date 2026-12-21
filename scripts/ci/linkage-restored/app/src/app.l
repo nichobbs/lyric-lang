@@ -19,5 +19,9 @@ func main(): Int {
     case Err(_) -> println("err")
   }
   println(toString(Box(v = 4).triple()))
+  println(greet("bo"))
+  println(greet("bo", "?"))
+  println(toString(bump(Box(v = 1)).v))
+  note("done")
   0
 }

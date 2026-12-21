@@ -1164,6 +1164,8 @@ Release after; republish the ecosystem.
 
   Status of 5b part 6 (D1552): the linkage tables of §9.5 for functions. Each backend records, after it has emitted a package, the owner, member name and signature of every exported function, hidden export, lifted method, companion function of a distinct type and default thunk in the interface it embeds (`Msil.Linkage`, `Jvm.Linkage`; the JVM reads its class files, `Jvm.ClassReader.parseClassWith`), and a consumer binds a call of a restored function by the entry (`registerRestoredFunc` on MSIL, the hidden-export callee of the JVM lowering) instead of rebuilding the host class (`<Pkg>.Program`) or class owner from the package name; an entry missing from a table the interface records is I0009. A package whose interface has no table for the target (built before the producer wrote one) is read as before until the republish. Pinned by `scripts/ci/linkage-restored-e2e.sh` (run from `private-helper-carry-e2e.sh`). Still reconstructed: the class owner of exported functions on the JVM (the signature registries are built from the synthesised source, D1304) and every type, union case and instance name (4c38's #10207 slices); the `__priv_` helper copies of `generic_carry.l` are exempt from the lookup until D1543 deletes them.
 
+  Status of 5b part 8 (D1550): the JVM consumer binds every call of a restored package's function (exported, hidden, lifted, companion, default thunk) by the interface's JVM linkage entry (`restoredFuncCallee`), `I0009` when the table lacks it; the owner is reconstructed only for an interface with no JVM table. The linkage writers return their problems and the bridges fail the build on them: `I0010` (an interface or class file that cannot be read, or a table that cannot be written) and `I0011` (a declared overload with no emitted method, which no longer takes another overload's entry). Open: held-back carried generics (`I0008`, after #10263), restored overloads by arity on MSIL, type and instance entries (D1553).
+
 ### Phase 6: contracts across packages
 
 - **6a** Contract entry points and caller-side checks (§10.2) on every
@@ -1198,6 +1200,8 @@ The acceptance measure for the incremental-build gains of phases 2 to 5 is `scri
 | T0212 | a `pub` or `internal` signature names a less-visible type |
 | T0213 | a carried body, default or contract references a declaration that is neither public nor a hidden export |
 | I0009 | a restored package's interface records a linkage table for the target (§9.5) with no entry for a function the consumer calls (D1552); one code on every backend |
+| I0010 | a backend's linkage writer cannot read back the interface it was handed, cannot write the table into it, or (JVM) cannot parse the class file it emitted (D1550) |
+| I0011 | the interface declares more overloads of one name and arity than the backend emitted methods; the overload with none has no entry (D1550) |
 | W0033 | retired (D311): a name reached only through a whole import of a package that is not re-exported, the warning mode of §4.3's D141 change; such a name is now T0020 |
 | T0224 | cannot infer a type argument; write it explicitly |
 | T0219 | a name a file sees only through a sibling file's import (§4.1; the warning `W0032` until D300) |

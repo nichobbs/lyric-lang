@@ -1206,7 +1206,17 @@ pub func compileToMsilWithVersion(
   // annotations alongside its contract, so a runtime reader (PR 2) can
   // recover them without linking the self-hosted lexer/parser.
   embedLyricAnnotationMeta(cctx.lctx, file0, "Lyric.AnnotationMeta")
-  embedLyricInterface(cctx.lctx, singleFileIfaceOut, segmentsToString(file0.packageDecl.path.segments), pkg)
+  val linkageProblems: List[Diagnostic] = newList()
+  embedLyricInterface(
+    cctx.lctx,
+    singleFileIfaceOut,
+    segmentsToString(file0.packageDecl.path.segments),
+    pkg,
+    linkageProblems
+  )
+  if DiagUtil.diagReportAndAbort(linkageProblems) {
+    return false
+  }
 
   // Lower the package IR to raw PE bytes using the pre-seeded context.
   val bytes = lowerMPackageWithCtx(pkg, cctx.lctx, entryToken)
@@ -2092,7 +2102,14 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // embedded once the package's items exist.
   var ei = 0
   while ei < mpkgs.count {
-    embedLyricInterface(cctx.lctx, perPkgIface[ei], perPkgNames[ei], mpkgs[ei])
+    val linkageProblems: List[Diagnostic] = newList()
+    embedLyricInterface(cctx.lctx, perPkgIface[ei], perPkgNames[ei], mpkgs[ei], linkageProblems)
+    if pipeGateTo(sink, parsedPkgs[ei].label, parsedPkgs[ei].files, linkageProblems) {
+      for d in linkageProblems {
+        outDiagnostics.add(d)
+      }
+      return false
+    }
     ei = ei + 1
   }
 
@@ -3534,9 +3551,17 @@ func embedLyricInterface(
   outcomes: in List[IfaceBuild.IfaceOutcome],
   pkgName: in String,
   mpkg: in MPackage,
+  problems: in List[Diagnostic],
 ): Unit {
   match IfaceBuild.builtBytesOf(outcomes) {
-    case Some(bytes) -> embedResourceBytes(lctx, withDotnetFunctionLinkage(bytes, mpkg), "Lyric.Interface." + pkgName)
+    case Some(bytes) -> {
+      val linked = withDotnetFunctionLinkage(bytes, mpkg)
+      val p = Position(offset = 0, line = 0, column = 0)
+      for problem in linked.problems {
+        problems.add(errorDiagnostic(problem.code, problem.message, Span(startPos = p, endPos = p)))
+      }
+      embedResourceBytes(lctx, linked.bytes, "Lyric.Interface." + pkgName)
+    }
     case None -> ()
   }
 }

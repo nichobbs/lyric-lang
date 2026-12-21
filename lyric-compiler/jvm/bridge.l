@@ -5327,16 +5327,24 @@ pub func compileProjectToJarBundledWithRestored(
     outPath = outputPath,
     classpathJars = mergedClasspathJars
   )
-  recordJvmLinkage(allClasses, contractEntryNames, contractEntryDatas)
+  if not recordJvmLinkage(sink, allClasses, contractEntryNames, contractEntryDatas) {
+    return false
+  }
   writeJarFromClassesWithResources(req, allClasses, contractEntryNames, contractEntryDatas)
 }
 
 // Every package interface in the jar records the class, member name and descriptor its functions were emitted under (docs/70
 // section 9.5, D1552): the interface entries were added before code generation, so their bytes are completed here, from the
 // emitted class of each package.
-func recordJvmLinkage(classes: in List[BuiltClass], entryNames: in List[String], entryDatas: in List[List[Byte]]): Unit {
+func recordJvmLinkage(
+  sink: in DiagSink,
+  classes: in List[BuiltClass],
+  entryNames: in List[String],
+  entryDatas: in List[List[Byte]],
+): Bool {
   val prefix = "META-INF/lyric/"
   val suffix = ".lyri"
+  var ok = true
   var ei = 0
   while ei < entryNames.count {
     val name = entryNames[ei]
@@ -5345,13 +5353,18 @@ func recordJvmLinkage(classes: in List[BuiltClass], entryNames: in List[String],
       val owner = packageClassOwner(pkg)
       for cls in classes {
         if cls.binaryName == owner {
-          val linked = withJvmFunctionLinkage(entryDatas[ei].toArray(), cls.bytes.toArray())
-          entryDatas[ei] = utf8SliceToByteList(linked)
+          val linked = withJvmFunctionLinkage(entryDatas[ei].toArray(), cls.bytes.toArray(), pkg)
+          entryDatas[ei] = utf8SliceToByteList(linked.bytes)
+          for p in linked.problems {
+            jvmBuildReport(sink, DiagError, "error[" + p.code + "]: " + p.message, "")
+            ok = false
+          }
         }
       }
     }
     ei = ei + 1
   }
+  ok
 }
 
 // Add to `ownMap` each non-generic `alias Name = Pkg.Type` in `file` whose

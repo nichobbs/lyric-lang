@@ -27,13 +27,17 @@ str x
 13
 26
 abc
-12'
+12
+hi bo!
+hi bo?
+2
+note done'
 
 check_table() {
   target="$1"
   dump="$2"
   grep -q "^  $target (" "$dump" || { cat "$dump"; echo "::error::the $target interface records no linkage table"; exit 1; }
-  for fn in 'answer()' 'twice(Int)' 'showInt(Int)' 'showStr(String)' 'scale(Int)'; do
+  for fn in 'answer()' 'twice(Int)' 'showInt(Int)' 'showStr(String)' 'scale(Int)' 'bump(Box)' 'note(String)'; do
     grep -q "func LinkLib::$fn => " "$dump" || { cat "$dump"; echo "::error::the $target table has no entry for $fn"; exit 1; }
   done
   if grep -q "func LinkLib::scale(Int) => .* flags 1\$" "$dump"; then :; else

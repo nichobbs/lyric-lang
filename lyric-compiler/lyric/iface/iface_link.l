@@ -119,3 +119,55 @@ pub func isExtraEmittedName(extra: in ExtraEmittedNames, name: in String): Bool 
   }
   false
 }
+
+/// The code of a linkage writer that cannot read back the interface it was handed, or cannot write the table into it (D1550).
+pub val linkageDecodeFailureCode: String = "I0010"
+
+/// The code of a linkage writer that finds more declared overloads of one name and arity than it emitted methods (D1550).
+pub val linkageOverloadCode: String = "I0011"
+
+/// A fault a linkage writer found while recording a backend's table: the diagnostic code and its message.  The writer
+/// reports it instead of returning an interface that quietly lacks entries.
+pub record LinkageProblem {
+  code: String
+  message: String
+}
+
+/// An interface with a backend's linkage table recorded, and what the writer could not record.
+pub record LinkedInterface {
+  bytes: slice[Byte]
+  problems: List[LinkageProblem]
+}
+
+/// The interface of `pkg` could not be read back or rewritten by the `target` linkage writer for the reason `why`.
+pub func linkageDecodeProblem(pkg: in String, target: in String, why: in String): LinkageProblem {
+  LinkageProblem(
+    code = linkageDecodeFailureCode,
+    message = "the " + target + " linkage of package '" + pkg + "' cannot be recorded: " + why
+  )
+}
+
+/// The interface of `pkg` declares an overload number `ordinal` (from 1) of `name` with `arity` parameters, and the `target`
+/// backend emitted only `emitted` methods of that name and arity: the overload with no emitted method has no entry, never a
+/// copy of another's.
+pub func linkageOverloadProblem(
+  pkg: in String,
+  target: in String,
+  name: in String,
+  arity: in Int,
+  ordinal: in Int,
+  emitted: in Int,
+): LinkageProblem {
+  LinkageProblem(
+    code = linkageOverloadCode,
+    message = "the interface of package '" + pkg + "' declares overload " + toString(ordinal) + " of the function '" +
+      name +
+      "' with " +
+      toString(arity) +
+      " parameter(s), but the " +
+      target +
+      " backend emitted " +
+      toString(emitted) +
+      " method(s) of that name and arity"
+  )
+}
