@@ -24,8 +24,7 @@ axioms the only source of unverified assumptions in a
 > and a scope limit.
 
 Axioms are the only source of unverified *callee* contracts, not the
-only assumption a proof can carry: `assume` statements in `unsafe`
-blocks, the numeric model and the solver are others.  The full list of
+only assumption a proof can carry: `unsafe` blocks, the numeric model and the solver are others.  The full list of
 what a `discharged` result trusts is `docs/15-phase-4-proof-plan.md`
 §18, and `lyric prove --json` reports the axioms a file's proof used.
 
@@ -182,8 +181,8 @@ The output type (`String`) carries no structural postcondition.
 
 **Caller obligation**: The format string must be a compile-time
 constant if the caller is in `@proof_required` code — dynamic format
-strings are an unchecked invariant in the kernel (V0009 / unsafe block
-required).
+strings are an unchecked invariant in the kernel (an `unsafe`
+block is required).
 
 **Review**: Stable.
 

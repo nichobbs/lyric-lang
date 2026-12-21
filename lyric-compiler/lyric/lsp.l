@@ -2264,47 +2264,6 @@ func handleDefinition(state: in LspState, params: in String): String {
   "[]"
 }
 
-// Extract the source text covered by a JSON range object
-// {"start":{"line":L,"character":C},"end":{"line":L2,"character":C2}}.
-// Line/character are 0-based (LSP convention).
-func textAtJsonRange(source: in String, rangeJson: in String): String {
-  val rdoc = parseJson(rangeJson)
-  val startLine = jNested2Int(rdoc, "start", "line")
-  val startChar = jNested2Int(rdoc, "start", "character")
-  val endLine = jNested2Int(rdoc, "end", "line")
-  val endChar = jNested2Int(rdoc, "end", "character")
-  val lines = source.split("\n")
-  if startLine >= lines.length {
-    return ""
-  }
-  if startLine == endLine {
-    val line = lines[startLine]
-    if startChar >= line.length {
-      return ""
-    }
-    val len = endChar - startChar
-    if len <= 0 {
-      return ""
-    }
-    val safeLen = if startChar + len > line.length { line.length - startChar } else { len }
-    line.substring(startChar, safeLen)
-  } else {
-    val firstLine = lines[startLine]
-    var resultStr = firstLine.substring(startChar, firstLine.length - startChar)
-    var li = startLine + 1
-    while li < endLine and li < lines.length {
-      resultStr = resultStr + "\n" + lines[li]
-      li = li + 1
-    }
-    if endLine < lines.length {
-      val lastLine = lines[endLine]
-      val ec = if endChar > lastLine.length { lastLine.length } else { endChar }
-      resultStr = resultStr + "\n" + lastLine.substring(0, ec)
-    }
-    resultStr
-  }
-}
-
 // Scan backwards from offset to find the opening paren of the nearest call,
 // then count top-level commas between that paren and the cursor.
 func callParamIndexAt(text: in String, offset: in Int): Int {
@@ -2903,12 +2862,6 @@ func handleCodeAction(state: in LspState, params: in String): String {
               while more {
                 val diag = arrayCurrent(en)
                 val diagCode = match tryGetProperty(diag, "code") { case None -> ""; case Some(e) -> getString(e) }
-                val diagRange = match tryGetProperty(diag, "range") { case None -> "{}"; case Some(e) -> getRawText(e) }
-                if diagCode == "V0009" {
-                  val original = textAtJsonRange(cached.source, diagRange)
-                  val newTextV9 = if original.length > 0 { "unsafe { " + original + " }" } else { "unsafe { }" }
-                  actions.add(mkCodeAction(uri, "Wrap in unsafe { }", diagRange, newTextV9))
-                }
                 if diagCode == "V0003" {
                   match findProofRequiredAnn(fileAnns) {
                     case None -> {

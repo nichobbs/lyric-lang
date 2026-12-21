@@ -51,7 +51,7 @@ pub record ProofSummary {
   /// What the proof takes as given, found by the mode checker: the `@axiom` functions a `@proof_required`
   /// function calls, and the `assume` statements inside them (docs/15 §18.3).  Empty where no proof ran.
   pub axiomCalls: List[AxiomCall] = newList()
-  pub assumes: List[AssumeUse] = newList()
+  pub unsafeBlocks: List[UnsafeUse] = newList()
 }
 
 pub func summaryDischargedCount(s: in ProofSummary): Int {
@@ -1214,7 +1214,7 @@ pub func proveSourceForBuilds(
   val results: List[ProofResult] = newList()
   val vacuity: List[ProofResult] = newList()
   val axiomCalls: List[AxiomCall] = newList()
-  val assumes: List[AssumeUse] = newList()
+  val unsafeBlocks: List[UnsafeUse] = newList()
   var level = first.level
   var bi = 0
   while bi < distinct.count {
@@ -1251,15 +1251,15 @@ pub func proveSourceForBuilds(
         axiomCalls.add(a)
       }
     }
-    for a in one.assumes {
+    for a in one.unsafeBlocks {
       var seen = false
-      for b in assumes {
+      for b in unsafeBlocks {
         if b.function == a.function and b.span.startPos.offset == a.span.startPos.offset {
           seen = true
         }
       }
       if not seen {
-        assumes.add(a)
+        unsafeBlocks.add(a)
       }
     }
     bi = bi + 1
@@ -1270,7 +1270,7 @@ pub func proveSourceForBuilds(
     results = results,
     vacuityChecks = vacuity,
     axiomCalls = axiomCalls,
-    assumes = assumes
+    unsafeBlocks = unsafeBlocks
   )
 }
 
@@ -1678,7 +1678,7 @@ pub func proveSourceForBuild(
     results = results,
     vacuityChecks = vacuity,
     axiomCalls = modeResult.axiomCalls,
-    assumes = modeResult.assumes
+    unsafeBlocks = modeResult.unsafeBlocks
   )
 }
 

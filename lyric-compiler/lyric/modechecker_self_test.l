@@ -1521,27 +1521,12 @@ test "a call to an imported axiom function is recorded under its package" {
   assertEqual(result.axiomCalls[0].caller, "f", "and its caller")
 }
 
-test "an unsafe block and an assume statement inside it are each recorded with their function" {
-  val src = "@proof_required(unsafe_blocks_allowed)\npackage P\n@axiom\nfunc assume(p: in Bool): Unit\nfunc f(n: in Int): Int {\n  unsafe {\n    assume(n > 0)\n  }\n  n\n}\n"
-  val result = parseCheck(src)
-  assertEqualInt(result.assumes.count, 2, "the unsafe block and the assume statement")
-  assertEqual(result.assumes[0].function, "f", "in f")
-  assertTrue(not hasDiagCode(result, "V0009"), "inside unsafe, so not V0009")
-}
-
-test "an unsafe block is recorded as an assumed-fact site, a runtime-checked one is not (#10258)" {
+test "an unsafe block is recorded as an assumed-fact site, a block-free function is not (#10258)" {
   val proof = parseCheck(
     "@proof_required(unsafe_blocks_allowed)\npackage P\nfunc f(n: in Int): Int {\n  unsafe {\n    assert(n > 0)\n  }\n  n\n}\n"
   )
-  assertEqualInt(proof.assumes.count, 1, "one unsafe block")
-  assertEqual(proof.assumes[0].function, "f", "in f")
+  assertEqualInt(proof.unsafeBlocks.count, 1, "one unsafe block")
+  assertEqual(proof.unsafeBlocks[0].function, "f", "in f")
   val plain = parseCheck("@proof_required\npackage P\nfunc f(n: in Int): Int {\n  n\n}\n")
-  assertEqualInt(plain.assumes.count, 0, "no unsafe block, no site")
-}
-
-test "an assume outside unsafe is V0009 and is not recorded as used" {
-  val src = "@proof_required(unsafe_blocks_allowed)\npackage P\n@axiom\nfunc assume(p: in Bool): Unit\nfunc f(n: in Int): Int {\n  assume(n > 0)\n  n\n}\n"
-  val result = parseCheck(src)
-  assertTrue(hasDiagCode(result, "V0009"), "V0009 is reported")
-  assertEqualInt(result.assumes.count, 0, "an error is not an assumption the proof relies on")
+  assertEqualInt(plain.unsafeBlocks.count, 0, "no unsafe block, no site")
 }

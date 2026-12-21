@@ -362,7 +362,7 @@ func cmdProve(argv: in slice[String]): Int {
   val typeCheck = typeCheckForProveFile(sourcePath, source, buildSettings, manifestArg)
   if jsonOutput and not typeCheck.ok {
     val noAxiomCalls: List[MC.AxiomCall] = newList()
-    val noAssumes: List[MC.AssumeUse] = newList()
+    val noUnsafeBlocks: List[MC.UnsafeUse] = newList()
     Console.print(
       proveJson(
         sourcePath,
@@ -370,7 +370,7 @@ func cmdProve(argv: in slice[String]): Int {
         "",
         typeCheck.diagnostics,
         ProveCounts(total = 0, discharged = 0, unknown = 0, counterexamples = 0),
-        assumptionsJson(noAxiomCalls, noAssumes, allowUnverified)
+        assumptionsJson(noAxiomCalls, noUnsafeBlocks, allowUnverified)
       )
     )
     return 1
@@ -528,7 +528,7 @@ func cmdProve(argv: in slice[String]): Int {
         goalsBuf,
         allDiags,
         summaryCounts(summary),
-        assumptionsJson(summary.axiomCalls, summary.assumes, allowUnverified)
+        assumptionsJson(summary.axiomCalls, summary.unsafeBlocks, allowUnverified)
       )
     )
     if Verifier.summaryHasErrorDiag(summary) or Verifier.summaryHasCounterexample(summary) {
@@ -551,11 +551,11 @@ func cmdProve(argv: in slice[String]): Int {
 
   if MC.vlIsProofRequired(summary.level) {
     Console.println(toString(discharged) + "/" + toString(total) + " obligations discharged (" + levelStr + ")")
-    if summary.axiomCalls.count > 0 or summary.assumes.count > 0 {
+    if summary.axiomCalls.count > 0 or summary.unsafeBlocks.count > 0 {
       Console.println(
         "taken as given without proof: " + toString(summary.axiomCalls.count) + " @axiom call(s), " +
-          toString(summary.assumes.count) +
-          " unsafe block(s) and assume statement(s) (see --json: assumptions)"
+          toString(summary.unsafeBlocks.count) +
+          " unsafe block(s) (see --json: assumptions)"
       )
     }
   } else {
@@ -601,7 +601,7 @@ func summaryCounts(summary: in Verifier.ProofSummary): ProveCounts {
 
 // The `assumptions` object of the `--json` document (docs/15 Appendix A.7): what the proof takes as given.
 func assumptionsJson(
-  axiomCalls: in List[MC.AxiomCall], assumes: in List[MC.AssumeUse], allowUnverified: in Bool
+  axiomCalls: in List[MC.AxiomCall], unsafeBlocks: in List[MC.UnsafeUse], allowUnverified: in Bool
 ): String {
   var buf = "  \"assumptions\": {\n"
   buf = buf + "    \"axiomCalls\": [\n"
@@ -619,11 +619,11 @@ func assumptionsJson(
     ai = ai + 1
   }
   buf = buf + "    ],\n"
-  buf = buf + "    \"assumes\": [\n"
+  buf = buf + "    \"unsafeBlocks\": [\n"
   var si = 0
-  while si < assumes.count {
-    val u = assumes[si]
-    val comma = if si + 1 < assumes.count { "," } else { "" }
+  while si < unsafeBlocks.count {
+    val u = unsafeBlocks[si]
+    val comma = if si + 1 < unsafeBlocks.count { "," } else { "" }
     buf = buf + "      {\"function\": " + jsonStr(u.function) + ", \"line\": " + toString(u.span.startPos.line) +
       ", \"col\": " +
       toString(u.span.startPos.column) +

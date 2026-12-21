@@ -553,9 +553,9 @@ unsafe {
 
 Inside `unsafe { }` the prover does not generate obligations for
 the body; the `assert` becomes an *assumed* hypothesis for the rest
-of the function.  The full V0009 rule prevents `assume` from
-appearing outside `unsafe { }` in plain `@proof_required` packages,
-ensuring every assumption is explicitly bracketed.
+of the function.  `unsafe { }` is allowed only in a package that says
+`@proof_required(unsafe_blocks_allowed)`, so every assumption is
+explicitly bracketed, and `lyric prove --json` lists each block.
 
 ---
 

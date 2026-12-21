@@ -261,13 +261,13 @@ Output:
     "axiomCalls": [
       {"caller": "useAbs", "callee": "hostAbs", "line": 11, "col": 3}
     ],
-    "assumes": [],
+    "unsafeBlocks": [],
     "allowUnverified": false
   }
 }
 ```
 
-Each diagnostic object carries `code`, `severity`, `message`, `line`, `col`, and the `file` it is in. The `outcome` field is `"discharged"`, `"counterexample"`, or `"unknown"`. A CI gate that fails if `counterexamples > 0` or `unknown > 0` ensures that every proof obligation is affirmatively discharged before a merge. The `assumptions` object lists what the proof takes as given: every `@axiom` call, every `unsafe` block (and `assume` statement) and whether `--allow-unverified` was passed. A gate can fail on a non-empty `axiomCalls` to keep axioms out of a package. The `"model"` field, when present, contains the counterexample bindings in the same format the human-readable output shows.
+Each diagnostic object carries `code`, `severity`, `message`, `line`, `col`, and the `file` it is in. The `outcome` field is `"discharged"`, `"counterexample"`, or `"unknown"`. A CI gate that fails if `counterexamples > 0` or `unknown > 0` ensures that every proof obligation is affirmatively discharged before a merge. The `assumptions` object lists what the proof takes as given: every `@axiom` call, every `unsafe` block and whether `--allow-unverified` was passed. A gate can fail on a non-empty `axiomCalls` to keep axioms out of a package. The `"model"` field, when present, contains the counterexample bindings in the same format the human-readable output shows.
 
 To see what the solver was asked, add `--proof-dir <dir>`: `lyric prove` writes each obligation's SMT-LIB query to `<dir>/<n>-<label>.smt2` (`<n>` is the goal's `index`), after removing the queries an earlier run left there, and sets its `smtPath`. You can run a query through `z3` or `cvc5` yourself, edit it, or attach it to a bug report. To read the queries and the solver's answers in the terminal instead, add `--verbose`: after the diagnostics, each obligation gets a line `goal <n>: <label> (<kind>) at <line>:<col>: <outcome> [z3]`, followed by its query and the solver's raw response (`unsat`, or `sat` and a model), indented under `;;` headings. A goal the built-in trivial discharger settles has no response, and says so. The checks that each `requires:` clause can be met (behind `V0035`/`V0036`) follow, as `precondition check:` blocks. `--verbose` cannot be combined with `--json`; with `--explain --goal N` it adds that goal's query and response after the explanation.
 
@@ -368,7 +368,7 @@ A discharged goal is a statement about your source code, under assumptions. Know
 - The numeric model: a signed integer is assumed to be within its bit width, and `@proof_required(unbounded_arithmetic)` drops overflow as an obligation (§18.8).
 - Any goal you let through with `--allow-unverified`: the run exits 0, but the goal is not proved.
 
-`lyric prove --json` lists, under `assumptions`, the `@axiom` functions the file's `@proof_required` functions call, its `unsafe` blocks and `assume` statements (`assumes`; the standard library does not define `assume` yet, #10258) and whether `--allow-unverified` was given, so a CI gate can fail a build that starts relying on a new axiom. It does not yet list the imported postconditions a proof assumes or the numeric model.
+`lyric prove --json` lists, under `assumptions`, the `@axiom` functions the file's `@proof_required` functions call, its `unsafe` blocks (`unsafeBlocks`) and whether `--allow-unverified` was given, so a CI gate can fail a build that starts relying on a new axiom. It does not yet list the imported postconditions a proof assumes or the numeric model.
 
 **What a proof does not cover.** Termination, timing, stack and heap exhaustion, the behaviour of the machine and operating system, interleavings between tasks, and any package built without proofs. The full statement, with the diagnostics that make the verifier fail closed, is `docs/15-phase-4-proof-plan.md` §18.
 
