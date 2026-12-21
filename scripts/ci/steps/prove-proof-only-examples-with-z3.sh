@@ -24,3 +24,6 @@ LYRIC_BIN="$lyric_bin" bash scripts/ci/prove-items.sh
 # A proof applies the contracts of a built dependency read from its
 # package interface, and V0002 is decided per function (D1181-D1183).
 LYRIC_BIN="$lyric_bin" bash scripts/ci/prove-imported-interface.sh
+# The lyric-contracts agent skill's worked tasks and citations match the
+# compiler (#10250).
+LYRIC_BIN="$lyric_bin" bash scripts/ci/lyric-contracts-skill-check.sh

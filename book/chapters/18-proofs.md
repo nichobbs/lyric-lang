@@ -372,6 +372,10 @@ A discharged goal is a statement about your source code, under assumptions. Know
 
 **What a proof does not cover.** Termination, timing, stack and heap exhaustion, the behaviour of the machine and operating system, interleavings between tasks, and any package built without proofs. The full statement, with the diagnostics that make the verifier fail closed, is `docs/15-phase-4-proof-plan.md` §18.
 
+## §18.10 A skill for AI assistants
+
+The repository ships an Agent Skill, `skills/lyric-contracts/`, that packages this chapter and chapters 8, 17 and 19 for a coding assistant: choosing a verification level, writing clauses the verifier can decide, the prove loop and what each diagnostic asks you to do, and the rules that keep a green result honest (do not weaken a contract, add `@axiom` or `assume`, or use `--allow-unverified` to make a goal pass; read the `assumptions` object). Copy the directory into your tool's skills folder. Its two worked tasks, a failing postcondition fixed by a precondition and a loop that needs an invariant, run against `lyric prove` in CI, so its commands and diagnostic codes are checked against the compiler.
+
 ## Exercises
 
 1. Create a package with `func divide(n: in Int, d: in Int): Int requires: d != 0 ensures: result * d + (n % d) == n` and mark it `@proof_required`. Run `lyric prove`. What goals does the verifier produce? Are they discharged by the trivial discharger or does Z3 engage? One goal fails: every integer `/` and `%` must have a non-zero divisor, and a signed one must also never divide the type's minimum by `-1`, which traps at runtime in every build profile. Strengthen the precondition until it discharges.
