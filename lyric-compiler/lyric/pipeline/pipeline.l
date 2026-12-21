@@ -2453,6 +2453,18 @@ pub func pipeMonoTirOwnParams(
   TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, true, false)
 }
 
+/// The JVM's monomorphised TIR (D1540): `pipeMonoTirFunctionsOnlyShown` / `pipeMonoTirFunctionsOnlyCarried` (when `carried` is given)
+/// with a type of its own for each generic record that a layout-divergent argument makes distinct at runtime (D1525).  A union stays one
+/// erased type.
+pub func pipeMonoTirLayout(
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
+  carried: in Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]],
+): TirMono.MonoResult {
+  TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, false, false)
+}
+
 /// `pipeMonoTirFunctionsOnly` given the structural renderers, as `pipeMonoTirShown`.
 pub func pipeMonoTirFunctionsOnlyShown(
   interner: in DefPathInterner,

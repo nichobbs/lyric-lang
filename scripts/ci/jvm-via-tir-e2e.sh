@@ -392,7 +392,7 @@ check_fixture erasedinst "8 of 8" '7\nhi\n2\n3\n'
 # A member of a generic record that renders its type parameter (`toString(self.value)`, directly, through a free generic and through
 # another member) is instantiated per owner argument: a call at `Char`, `UInt`, `Byte` or `ULong` prints the language's rendering, which
 # the erased boxed value cannot give; its erased form is not emitted (D1512, #10161).
-check_fixture layoutmember "12 of 12" '<x>\n<7>\n<3000000000>\n<200>\n<18446744073709551615>\n<s>\n[<3000000000>]\n4\n3000000000/5\nplain\na/9\n'
+check_fixture layoutmember "13 of 13" '<x>\n<7>\n<3000000000>\n<200>\n<18446744073709551615>\n<s>\n[<3000000000>]\n4\n3000000000/5\nplain\na/9\n'
 # An instance of a generic function over a `Task[T]` handle: `Task_Int` (docs/70 phase 4b part 13, D1262).
 check_fixture taskinst "4 of 4" '21\n'
 # `==` and `!=` on a record, union and option are value equality through __lyricKeyEq (D1220).
@@ -705,6 +705,25 @@ check_tir_output exposedmethods "5 of 5" '7\npt\n'
 check_fixture valuegenericprim "3 of 3" 'a\n9\nn\n'
 # The default methods of an interface, generic or not (D1419, D1421): instance methods of the JVM interface, lowered from the typed IR; an impl inherits or overrides one.
 check_fixture ifacedefault "15 of 15" 'sq:16/48\ncustom rect/30\nsq:4\n1,2\n'
+# An `impl` of a generic record that renders its type parameter, reached directly and through an interface: `Box[UInt]` and `Box[Int]` are one
+# erased class `Box`, so dispatch could not tell which member to run (J0010 before).  `Tir.Mono` makes `Box[UInt]` and `Box[ULong]` classes of
+# their own (docs/70 phase 4c, D1525, D1540, #10207): each implements the interface and calls the static member the typed IR made, so a direct
+# call, an interface call and the `ULong` maximum print what the language specifies, and `Box[Int]` stays the one erased class.
+check_fixture layoutimpl "5 of 5" '<3000000000>\n<3000000000>\n<18446744073709551615>\n<7>\n<7>\n'
+# Three instance records at once (three fields, two type parameters, a record holding another instance), each with an `impl` reached through an
+# interface and directly, and structural `==` of an instance (D1540).
+check_fixture layoutrecords "8 of 8" 'u:3000000000x2\n18446744073709551615/200\n[w:4000000000x3|3000000001]\nu:3000000000x2\n[w:4000000000x3|3000000001]\ni:7x1\ntrue\nfalse\n'
+# The package that declares the generic holds its instances: a consumer calls the declaring package's exported functions, which build
+# `Box[UInt]` and `Box[ULong]` there and call their members directly and through the interface (D1540).  The consumer never names an instance.
+lc=scripts/ci/jvm-via-tir/layoutcross/lyric.toml
+"$lyric_bin" build --manifest "$lc" --target jvm --via-tir -o "$work/lc_tir.jar" 2> "$work/lc_census.txt" >/dev/null
+cat "$work/lc_census.txt"
+java -jar "$work/lc_tir.jar" > "$work/lc_tir.out" 2>/dev/null
+printf '<3000000000>\n<18446744073709551615>\n' | diff -u - "$work/lc_tir.out"
+if grep -q '^  bundled fallback:\|^  fallback:' "$work/lc_census.txt"; then
+  echo "::error::layoutcross has a TIR fallback"
+  exit 1
+fi
 # The typed IR is the only lowering (D1125, D1438): a function it does not lower is a build error, J0010.  A function named in
 # `LYRIC_JVM_VIA_TIR_SKIP` (a test hook) is one the lowering refuses, so `unitgeneric` does not build then; `charops` lowers every function and builds.
 if LYRIC_JVM_VIA_TIR_SKIP=useIface "$lyric_bin" build --target jvm --via-tir scripts/ci/jvm-via-tir/unitgeneric.l -o "$work/strict.bad.jar" > "$work/strict.bad.log" 2>&1; then

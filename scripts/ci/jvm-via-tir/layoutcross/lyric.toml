@@ -1,0 +1,12 @@
+[package]
+name = "LayoutCross"
+version = "0.1.0"
+
+[project]
+name = "LayoutCross"
+output = "single"
+output_assembly = "LayoutCross.jar"
+
+[project.packages]
+"Lay.Lib" = "lib"
+"Lay.App" = "app"
