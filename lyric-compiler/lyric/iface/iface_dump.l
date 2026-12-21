@@ -411,6 +411,9 @@ func attrsText(a: in IfAttrs): String {
   if a.arityAppended {
     s = s + " arity"
   }
+  if a.layoutSensitive {
+    s = s + " layout-sensitive"
+  }
   if a.symbol.length > 0 {
     s = s + " symbol=" + a.symbol
   }
@@ -483,6 +486,18 @@ pub func dumpIface(i: in Iface, it: in DefPathInterner): String {
         }
       }
       case _ -> ()
+    }
+  }
+  if c.header.formatVersion >= 13 {
+    lines.add("linkage (" + toString(c.linkage.count) + " table(s)):")
+    for t in c.linkage {
+      lines.add("  " + t.target + " (" + toString(t.entries.count) + "):")
+      for e in t.entries {
+        lines.add(
+          "    " + ifLinkKindName(e.kind) + " " + e.key + " => " + e.owner + "::" + e.name + " [" + e.shape + "] flags " +
+            toString(e.flags)
+        )
+      }
     }
   }
   joinList(lines, "\n") + "\n"

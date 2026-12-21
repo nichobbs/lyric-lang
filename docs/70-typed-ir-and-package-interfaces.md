@@ -515,6 +515,17 @@ layout. A consumer's backend reads names from here and never reconstructs a
 mangled name or owner class. This removes the JVM class-owner class of bugs
 (#7652, #7357, #6338) at the source.
 
+Format 13 (D1544) records the tables as `Iface.linkage`: one table per target
+(`dotnet`, `jvm`, `native`), each a list of `{key, kind, owner, name, shape,
+flags}` where `key` is a declaration's DefPath key or, for an instance
+`Tir.Mono` made, its instance key; `owner`/`name`/`shape` are the CLR type,
+member and signature text, the JVM class, member and descriptor, or the native
+symbol and ABI tag; `flags` marks a hidden export, an instance and an instance
+of a layout-sensitive type. The `layoutSensitive` attribute of a generic type
+declaration (D1525) is in the declaration, not the table. A backend appends
+its table after emission (`Lyric.IfaceBuild.withLinkageBytes`); a consumer reads
+it with `lookupLink`.
+
 ### 9.6 Encoding, embedding and the stdlib
 
 - Encoding: a canonical, deterministic binary format defined in
@@ -1148,6 +1159,8 @@ Release after; republish the ecosystem.
   Status of 5b part 4 on MSIL (D1348, D1349): a method of a generic record or interface of a restored package is called through the closed instantiation of the receiver's type from the open signature the AST lowering registered for the restored declaration (`TirExtern.ExGenericMethod`), a closed use of a restored generic interface is an MSIL type (`ExGenericIface`), `.copy` of an instance of a generic record lowers from TIR, and `Tir.Mono` homes a generic a carried instance reaches (`consume` to the private `drain`, `newTank` to its construction checker) in the consumer, so `tirInstancesMsil` no longer drops it. Pinned by `scripts/ci/msil-via-tir-restored-e2e.sh`. The "Restored generics" family of #9923 is gone apart from the two-instantiation case (a restored generic record's member called on `Box[Int]` and `Box[String]` in one function is a builder `I0003`, #9952).
 
   Status of 5b part 5 (D1541, D1542): the checker switch. A project build on MSIL and the JVM reads each restored dependency's declarations from its embedded package interface (`pipeRestoredCheckerItems`), falling back to the contract metadata's source for an interface older than format 10, one that does not decode, or one with a default it cannot record (113 of 115 compiler packages are read from their interface). D1542 confirms no code generator takes a default from the thunk (the builder reads the carried default); the thunks stay for the fallback. The census was at parity yet four families broke consumers (interface default methods, `Self`, overloaded members whose spans collided, keys spelled with a qualified receiver, e.g. a lifted `func Box.set`), fixed in `Lyric.IfaceItems` and with `Lyric.Iface.sameKey` in the carried lookups; the `scripts/ci/msil-via-tir-restored*` fixtures are the gate for them. What the interface does not yet replace: imports and re-exports of a dependency, aspects, wires, config and scopes (Q-TIR-006), the code generators' registries (D1529), the AST generic bodies of `generic_carry.l` (#10237).
+
+  Status of 5b part 7 (D1544): interface format 13 (readers accept 8 to 13) records the per-target linkage tables (`Iface.linkage`, `IfLink`, `lookupLink`, `withLinkTable`, `Lyric.IfaceBuild.withLinkageBytes`, `lyric interface dump`) and the `layoutSensitive` attribute of a generic type declaration, with the field shape agreed with the #10207 work (D1525). No backend writes entries yet: the MSIL and JVM backends' instance rows and the consumers' replacement of reconstructed names are the next slices. The release that writes format 13 cannot be read by older compilers (§12.3).
 
 ### Phase 6: contracts across packages
 

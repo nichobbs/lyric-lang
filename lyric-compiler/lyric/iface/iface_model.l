@@ -11,8 +11,8 @@
 //! it names a declaration by `SymbolId`, which exists only within one
 //! compilation, so the codec writes the DefPath key and a reader interns it
 //! again (`iface_ty.l`).  A declaration carries the detail of its kind
-//! (`IfDetail`).  Bodies, contracts, the linkage table and hidden exports
-//! are not in the model yet; a function parameter's default value is (D460): they need the TIR builder and the
+//! (`IfDetail`).  The linkage tables of §9.5 are `Iface.linkage` (format 13).  Bodies, contracts and hidden exports
+//! are in the model;  a function parameter's default value is (D460): they need the TIR builder and the
 //! consumer work of docs/70 phases 3a and 5b (D321, D324).
 package Lyric.Iface
 
@@ -231,6 +231,9 @@ pub record IfAttrs {
   clrQuoted: Bool
   arityAppended: Bool
   symbol: String
+  /// A generic type whose runtime carrier does not tell the layout of its arguments (format 13, docs/70 §9.5,
+  /// D1525): a consumer reads it from the declaration, whether or not the package exported an instance.
+  layoutSensitive: Bool = false
 }
 
 /// The attributes of a declaration read from an artifact that does not carry them.
@@ -311,6 +314,109 @@ pub record Iface {
   header: IfHeader
   decls: List[IfDecl]
   reexports: List[String]
+  /// The names each target gave the exported and hidden-exported declarations and the instances the package
+  /// emitted (format 13, docs/70 §9.5): one table per target the artifact was built for.  Empty in an artifact
+  /// older than 13 and in one whose producer recorded none.
+  linkage: List[IfLinkTable] = newList()
+}
+
+/// What an `IfLink` names (format 13).  A function, a type (a record, union or case class), a field or a
+/// module value of a declaration, or an instance `Tir.Mono` made of a generic (its type or one of its
+/// member functions).
+pub union IfLinkKind {
+  case IfLkFunc
+  case IfLkType
+  case IfLkField
+  case IfLkValue
+  case IfLkInstance
+}
+
+pub func ifLinkKindCode(k: in IfLinkKind): Int {
+  match k {
+    case IfLkFunc -> 0
+    case IfLkType -> 1
+    case IfLkField -> 2
+    case IfLkValue -> 3
+    case IfLkInstance -> 4
+  }
+}
+
+pub func ifLinkKindOfCode(code: in Int): Option[IfLinkKind] {
+  match code {
+    case 0 -> Some(value = IfLkFunc)
+    case 1 -> Some(value = IfLkType)
+    case 2 -> Some(value = IfLkField)
+    case 3 -> Some(value = IfLkValue)
+    case 4 -> Some(value = IfLkInstance)
+    case _ -> None
+  }
+}
+
+pub func ifLinkKindName(k: in IfLinkKind): String {
+  match k {
+    case IfLkFunc -> "func"
+    case IfLkType -> "type"
+    case IfLkField -> "field"
+    case IfLkValue -> "value"
+    case IfLkInstance -> "instance"
+  }
+}
+
+/// `IfLink.flags`: the declaration is a hidden export (private, reachable only from carried bodies).
+pub val ifLinkHidden: Int = 1
+
+/// `IfLink.flags`: the entry names an instance `Tir.Mono` made, keyed by its instance key.
+pub val ifLinkInstance: Int = 2
+
+/// `IfLink.flags`: the instance is of a layout-sensitive generic type at an argument whose layout diverges.
+pub val ifLinkLayoutSensitive: Int = 4
+
+/// The name one target gave a declaration or an instance (docs/70 §9.5), so a consumer's backend binds by it
+/// and never rebuilds a mangled name or an owner class.
+///
+/// `key` is the declaration's DefPath key, or for an instance the instance key `Tir.Mono` names it by
+/// (`symKey(sym)[<argument keys>]`).  `owner`, `name` and `shape` are the target's: on dotnet the CLR type
+/// FQN, the member name and the signature (or, for an instance type, field list) text; on the JVM the internal
+/// class name, the member name and the descriptor; on native an empty owner, the C symbol and an ABI tag.
+pub record IfLink {
+  key: String
+  kind: IfLinkKind
+  owner: String
+  name: String
+  shape: String
+  flags: Int = 0
+}
+
+/// The linkage of one target: `target` is `dotnet`, `jvm` or `native`.
+pub record IfLinkTable {
+  target: String
+  entries: List[IfLink]
+}
+
+/// The entry of the table for `target` that names `key` as a `kind`, if the interface records one.
+pub func lookupLink(i: in Iface, target: in String, kind: in IfLinkKind, key: in String): Option[IfLink] {
+  for t in i.linkage {
+    if t.target == target {
+      for e in t.entries {
+        if e.key == key and ifLinkKindCode(e.kind) == ifLinkKindCode(kind) {
+          return Some(value = e)
+        }
+      }
+    }
+  }
+  None
+}
+
+/// `i` with the table of `table.target` replaced by `table` (added when it has none).
+pub func withLinkTable(i: in Iface, table: in IfLinkTable): Iface {
+  val tables: List[IfLinkTable] = newList()
+  for t in i.linkage {
+    if t.target != table.target {
+      tables.add(t)
+    }
+  }
+  tables.add(table)
+  i.copy(linkage = tables)
 }
 
 pub func ifVerifCode(v: in IfVerif): Int {

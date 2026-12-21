@@ -1043,3 +1043,52 @@ test "an interface that records invariants round trips (D1217)" {
     case IORoundTrip(m) -> assertTrue(false, m)
   }
 }
+
+test "a backend appends its linkage table to the bytes the build produced (D1544)" {
+  val pr = parse("package P\n\npub func f(n: Int): Int {\n  n\n}\n")
+  val res = check(renumberNodeIds(pr.file).file)
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(b) -> {
+      val entries: List[IfLink] = newList()
+      entries.add(IfLink(key = "P::f(Int)", kind = IfLkFunc, owner = "P.P", name = "f", shape = "(Int) -> Int"))
+      val tables: List[IfLinkTable] = newList()
+      tables.add(IfLinkTable(target = "dotnet", entries = entries))
+      match withLinkageBytes(b.bytes, tables) {
+        case Ok(more) -> match decodeIface(more, newDefPathInterner()) {
+          case Ok(back) -> match lookupLink(back, "dotnet", IfLkFunc, "P::f(Int)") {
+            case Some(e) -> assertEqual(e.owner, "P.P", "the entry's owner")
+            case None -> assertTrue(false, "the appended entry is found")
+          }
+          case Err(msg) -> assertTrue(false, "the result decodes: " + msg)
+        }
+        case Err(msg) -> assertTrue(false, "the linkage is appended: " + msg)
+      }
+      assertTrue(
+        not isSome(lookupLink(decodedOrFail(b.bytes), "dotnet", IfLkFunc, "P::f(Int)")),
+        "the built bytes had no linkage"
+      )
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}
+
+func decodedOrFail(bytes: in slice[Byte]): Iface {
+  match decodeIface(bytes, newDefPathInterner()) {
+    case Ok(i) -> i
+    case Err(msg) -> {
+      assertTrue(false, "decodes: " + msg)
+      Iface(
+        header = IfHeader(
+          formatVersion = 13,
+          pkg = "",
+          builtAgainst = newList(),
+          verification = IfRuntimeChecked,
+          consumerAnnotations = newList(),
+          targets = newList()
+        ),
+        decls = newList(),
+        reexports = newList()
+      )
+    }
+  }
+}

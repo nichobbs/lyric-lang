@@ -268,7 +268,7 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 12)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 13)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "verifier: none\n" +
     "annotations: pure\n" +
     "reexports: Std.Collections, Std.Json\n" +
@@ -285,7 +285,8 @@ test "the dump is canonical text" {
     "  pub func Shapes::area\n" +
     "      attrs #0\n" +
     "  private func Shapes::helper\n" +
-    "      attrs #0\n"
+    "      attrs #0\n" +
+    "linkage (0 table(s)):\n"
   assertEqual(dumpIface(sample(), newDefPathInterner()), expected, "golden dump")
 }
 
@@ -990,7 +991,7 @@ test "a clause that reads a local that is not a parameter fails the write rather
   }
 }
 
-test "format versions 8 to 12 are read, 13 is not" {
+test "format versions 8 to 13 are read, 14 is not" {
   val it = newDefPathInterner()
   val i = contractIface(3)
   val v8 = Iface(header = i.header.copy(formatVersion = 8), decls = i.decls, reexports = newList())
@@ -1002,9 +1003,9 @@ test "format versions 8 to 12 are read, 13 is not" {
     }
     case Err(e) -> assertTrue(false, e)
   }
-  val v13 = Iface(header = i.header.copy(formatVersion = 13), decls = i.decls, reexports = newList())
-  match encodeIface(v13, it) {
-    case Ok(_) -> assertTrue(false, "version 13 is not written")
+  val v14 = Iface(header = i.header.copy(formatVersion = 14), decls = i.decls, reexports = newList())
+  match encodeIface(v14, it) {
+    case Ok(_) -> assertTrue(false, "version 14 is not written")
     case Err(_) -> ()
   }
 }
@@ -1198,4 +1199,129 @@ test "a quantifier's binders are numbered after the parameters, in the order wri
       }
     }
   }
+}
+
+func linkIface(): Iface {
+  val decls: List[IfDecl] = newList()
+  decls.add(
+    declWith("L", "Box", IfKRecord, IfDRecord(typeParams = newList(), fields = newList())).copy(
+      attrs = noAttrs(1).copy(layoutSensitive = true)
+    )
+  )
+  decls.add(
+    declWith(
+      "L",
+      "f",
+      IfKFunc,
+      IfDFunc(
+        typeParams = newList(),
+        params = newList(),
+        ret = TPrim(kind = TPInt),
+        isAsync = false,
+        isAxiom = false,
+        isPure = false,
+        isGenerator = false
+      )
+    )
+  )
+  val dotnet: List[IfLink] = newList()
+  dotnet.add(IfLink(key = "L::f()", kind = IfLkFunc, owner = "L.L", name = "f", shape = "() -> Int"))
+  dotnet.add(IfLink(key = "L::Box", kind = IfLkType, owner = "L.Box", name = "", shape = ""))
+  dotnet.add(
+    IfLink(
+      key = "L::Box[UInt]",
+      kind = IfLkInstance,
+      owner = "L.Box[UInt]",
+      name = "",
+      shape = "v:UInt",
+      flags = ifLinkInstance + ifLinkLayoutSensitive
+    )
+  )
+  val jvm: List[IfLink] = newList()
+  jvm.add(IfLink(key = "L::f()", kind = IfLkFunc, owner = "L/L", name = "f", shape = "()I"))
+  val tables: List[IfLinkTable] = newList()
+  tables.add(IfLinkTable(target = "jvm", entries = jvm))
+  tables.add(IfLinkTable(target = "dotnet", entries = dotnet))
+  Iface(header = header("L"), decls = decls, reexports = newList(), linkage = tables)
+}
+
+test "the linkage tables and the layout-sensitive bit round trip at format 13 (D1544)" {
+  val it = newDefPathInterner()
+  val i = linkIface()
+  assertEqual(roundTrip(i, it), "", "round trip")
+  match decodeIface(enc(i, it), newDefPathInterner()) {
+    case Ok(back) -> {
+      assertEqual(toString(back.linkage.count), "2", "two tables")
+      assertEqual(back.linkage[0].target, "dotnet", "tables are in target order")
+      assertEqual(toString(back.linkage[0].entries.count), "3", "three dotnet entries")
+      var sensitive = 0
+      for d in back.decls {
+        if d.attrs.layoutSensitive {
+          sensitive = sensitive + 1
+        }
+      }
+      assertEqual(toString(sensitive), "1", "the generic record is layout-sensitive")
+      match lookupLink(back, "dotnet", IfLkInstance, "L::Box[UInt]") {
+        case Some(e) -> {
+          assertEqual(e.owner, "L.Box[UInt]", "the instance type's owner")
+          assertEqual(e.shape, "v:UInt", "the instance type's fields")
+        }
+        case None -> assertTrue(false, "the instance entry is found")
+      }
+      assertTrue(not isSome(lookupLink(back, "native", IfLkFunc, "L::f()")), "no native table")
+      assertTrue(not isSome(lookupLink(back, "dotnet", IfLkType, "L::f()")), "a key is found by its kind")
+    }
+    case Err(e) -> assertTrue(false, e)
+  }
+}
+
+test "the bytes of the linkage do not depend on the order it was built in (D1544)" {
+  val it = newDefPathInterner()
+  val a = linkIface()
+  val reversedTables: List[IfLinkTable] = newList()
+  var ti = a.linkage.count - 1
+  while ti >= 0 {
+    val t = a.linkage[ti]
+    val rev: List[IfLink] = newList()
+    var k = t.entries.count - 1
+    while k >= 0 {
+      rev.add(t.entries[k])
+      k = k - 1
+    }
+    reversedTables.add(IfLinkTable(target = t.target, entries = rev))
+    ti = ti - 1
+  }
+  val b = Iface(header = a.header, decls = a.decls, reexports = a.reexports, linkage = reversedTables)
+  assertEqual(ifaceHash(enc(a, it)), ifaceHash(enc(b, it)), "same hash")
+  assertEqual(dumpIface(a, it), dumpIface(b, it), "same dump")
+}
+
+test "a format 12 interface has no linkage and reads the layout-sensitive bit as off (D1544)" {
+  val it = newDefPathInterner()
+  val i = linkIface()
+  val v12 = Iface(
+    header = i.header.copy(formatVersion = 12),
+    decls = i.decls,
+    reexports = i.reexports,
+    linkage = i.linkage
+  )
+  match decodeIface(enc(v12, it), newDefPathInterner()) {
+    case Ok(back) -> {
+      assertEqual(toString(back.linkage.count), "0", "version 12 records no linkage")
+      for d in back.decls {
+        assertTrue(not d.attrs.layoutSensitive, "version 12 has no layout-sensitive bit")
+      }
+    }
+    case Err(e) -> assertTrue(false, e)
+  }
+}
+
+test "withLinkTable replaces the table of its target and adds a new one (D1544)" {
+  val i = linkIface()
+  val replaced = withLinkTable(i, IfLinkTable(target = "jvm", entries = newList()))
+  assertEqual(toString(replaced.linkage.count), "2", "still two tables")
+  assertTrue(not isSome(lookupLink(replaced, "jvm", IfLkFunc, "L::f()")), "the jvm table was replaced")
+  assertTrue(isSome(lookupLink(replaced, "dotnet", IfLkFunc, "L::f()")), "the dotnet table is kept")
+  val added = withLinkTable(i, IfLinkTable(target = "native", entries = newList()))
+  assertEqual(toString(added.linkage.count), "3", "a third table")
 }

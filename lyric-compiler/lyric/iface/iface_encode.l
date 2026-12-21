@@ -49,6 +49,20 @@ pub func canonicalIface(i: in Iface): Iface {
     outAgainst.add(against[j])
     j = j + 1
   }
+  val tables = Sort.sort(i.linkage.toArray(), { a, b -> Str.compare(a.target, b.target) })
+  val outTables: List[IfLinkTable] = newList()
+  var t = 0
+  while t < tables.length {
+    val entries = Sort.sort(tables[t].entries.toArray(), { a, b -> Str.compare(linkSortKey(a), linkSortKey(b)) })
+    val outEntries: List[IfLink] = newList()
+    var e = 0
+    while e < entries.length {
+      outEntries.add(entries[e])
+      e = e + 1
+    }
+    outTables.add(IfLinkTable(target = tables[t].target, entries = outEntries))
+    t = t + 1
+  }
   Iface(
     header = IfHeader(
       formatVersion = i.header.formatVersion,
@@ -60,8 +74,15 @@ pub func canonicalIface(i: in Iface): Iface {
       verifier = i.header.verifier
     ),
     decls = outDecls,
-    reexports = sortedStrings(i.reexports)
+    reexports = sortedStrings(i.reexports),
+    linkage = outTables
   )
+}
+
+/// The order the entries of one table are written in: by key, then by kind (a key may name a type and its
+/// constructor, or an instance and a member of it).
+func linkSortKey(l: in IfLink): String {
+  l.key + "\u{0001}" + toString(ifLinkKindCode(l.kind))
 }
 
 func sameBytes(a: in slice[Byte], b: in slice[Byte]): Bool {
@@ -299,6 +320,9 @@ val attrFlagArityAppended: Int = 64
 
 val attrFlagEntry: Int = 128
 
+// Format 13 widens the flags past a byte: the variable-length integer holds the ninth attribute.
+val attrFlagLayoutSensitive: Int = 256
+
 func flagBit(on: in Bool, bit: in Int): Int {
   if on {
     bit
@@ -316,7 +340,8 @@ func putAttrs(w: in IfaceWriter, a: in IfAttrs) {
       flagBit(a.inBody, attrFlagInBody) +
       flagBit(a.clrQuoted, attrFlagClrQuoted) +
       flagBit(a.arityAppended, attrFlagArityAppended) +
-      flagBit(a.isEntry, attrFlagEntry)
+      flagBit(a.isEntry, attrFlagEntry) +
+      (if w.version >= 13 { flagBit(a.layoutSensitive, attrFlagLayoutSensitive) } else { 0 })
   )
   putStrList(w, a.derives)
   putStr(w, a.externTarget)
@@ -351,7 +376,8 @@ func readAttrs(r: in IfaceReader): IfAttrs {
     declName = declName,
     clrQuoted = flags.and(attrFlagClrQuoted) != 0,
     arityAppended = flags.and(attrFlagArityAppended) != 0,
-    symbol = symbol
+    symbol = symbol,
+    layoutSensitive = r.version >= 13 and flags.and(attrFlagLayoutSensitive) != 0
   )
 }
 
@@ -467,6 +493,21 @@ pub func encodeIface(i: in Iface, it: in DefPathInterner): Result[slice[Byte], S
       }
     }
   }
+  if w.version >= 13 {
+    putU(w, c.linkage.count)
+    for t in c.linkage {
+      putStr(w, t.target)
+      putU(w, t.entries.count)
+      for e in t.entries {
+        putStr(w, e.key)
+        putU(w, ifLinkKindCode(e.kind))
+        putStr(w, e.owner)
+        putStr(w, e.name)
+        putStr(w, e.shape)
+        putU(w, e.flags)
+      }
+    }
+  }
   if w.err.length > 0 {
     Err(error = w.err)
   } else {
@@ -548,6 +589,34 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
     }
     d = d + 1
   }
+  val linkage: List[IfLinkTable] = newList()
+  if r.version >= 13 {
+    val nTables = readCount(r)
+    var tb = 0
+    while tb < nTables and not r.failed {
+      val target = readStr(r)
+      val nEntries = readCount(r)
+      val entries: List[IfLink] = newList()
+      var en = 0
+      while en < nEntries and not r.failed {
+        val key = readStr(r)
+        val kindCode = readU(r)
+        val owner = readStr(r)
+        val name = readStr(r)
+        val shape = readStr(r)
+        val flags = readU(r)
+        match ifLinkKindOfCode(kindCode) {
+          case Some(kind) -> entries.add(
+            IfLink(key = key, kind = kind, owner = owner, name = name, shape = shape, flags = flags)
+          )
+          case None -> readFail(r, "unknown linkage kind " + toString(kindCode))
+        }
+        en = en + 1
+      }
+      linkage.add(IfLinkTable(target = target, entries = entries))
+      tb = tb + 1
+    }
+  }
   if r.failed {
     return Err(error = r.err)
   }
@@ -568,7 +637,8 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
           verifier = verifier
         ),
         decls = decls,
-        reexports = reexports
+        reexports = reexports,
+        linkage = linkage
       )
       match encodeIface(iface, it) {
         case Err(msg) -> Err(error = msg)
