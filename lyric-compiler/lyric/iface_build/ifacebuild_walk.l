@@ -1369,3 +1369,24 @@ pub func builtBytesOf(outcomes: in List[IfaceOutcome]): Option[slice[Byte]] {
   }
   None
 }
+
+/// `bytes`, an interface a package built, with the linkage `tables` of the targets it was emitted for recorded in it
+/// (docs/70 §9.5, D1544): a backend knows the names it gave only once it has emitted, after the interface was built, so
+/// it appends them here before embedding the bytes.  A table replaces the interface's own table of its target.  The
+/// result is canonical bytes of the same format; it fails when `bytes` do not decode or the format predates linkage.
+pub func withLinkageBytes(bytes: in slice[Byte], tables: in List[IfLinkTable]): Result[slice[Byte], String] {
+  val it = newDefPathInterner()
+  match decodeIface(bytes, it) {
+    case Ok(i) -> {
+      if i.header.formatVersion < 13 {
+        return Err(error = "the interface is format " + toString(i.header.formatVersion) + ", which records no linkage")
+      }
+      var cur = i
+      for t in tables {
+        cur = withLinkTable(cur, t)
+      }
+      encodeIface(cur, it)
+    }
+    case Err(msg) -> Err(error = msg)
+  }
+}

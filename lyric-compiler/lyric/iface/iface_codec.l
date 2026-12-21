@@ -34,7 +34,9 @@ pub val ifaceMagic3: Int = 73
 /// each declaration, the attributes of `IfAttrs` (D1171).  Version 11 adds the verifier version the package
 /// was proved with (`IfHeader.verifier`, D1187) and each type's `invariant:` clauses (`IfDecl.invariants`,
 /// D1217).  Version 12 adds the floating bounds of a `Double` or `Float` range type (`TRefined.loF`/`hiF`, D1327).
-pub val ifaceFormatVersion: Int = 12
+/// Version 13 adds the per-target linkage tables (`Iface.linkage`, docs/70 §9.5) and the `layoutSensitive` attribute
+/// (D1544).
+pub val ifaceFormatVersion: Int = 13
 
 /// The oldest version a reader accepts.  Version 8 has no per-function level, proof status or
 /// contracts; a function read from it is `@runtime_checked` with no recorded contract, so an
