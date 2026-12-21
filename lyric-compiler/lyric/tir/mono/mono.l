@@ -51,7 +51,8 @@ func mEntry(c: in MCtx, en: in TSymEntry): TSymEntry {
     fields = fs,
     ty = ty,
     mutable = en.mutable,
-    isRecord = en.isRecord
+    isRecord = en.isRecord,
+    identityEq = en.identityEq
   )
 }
 

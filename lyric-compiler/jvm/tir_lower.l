@@ -14490,7 +14490,7 @@ pub func tirTypeInstances(
       unions.add(LSealedUnion(baseName = cls, cases = ucases, implementsIfaces = ifaces, implMethods = bridges))
       keyEq = true
     } else {
-      if not anyMutable {
+      if not anyMutable and not ti.tsym.identityEq {
         bridges.add(buildDeriveEqualsFunc(cls, fields))
         bridges.add(buildDeriveHashCodeFunc(cls, fields))
         keyEq = true

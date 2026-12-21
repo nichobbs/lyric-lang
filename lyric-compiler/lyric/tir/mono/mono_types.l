@@ -731,7 +731,8 @@ func instType(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolId]
           fields = fs,
           ty = None,
           mutable = false,
-          isRecord = en.isRecord
+          isRecord = en.isRecord,
+          identityEq = en.identityEq
         )
       )
     }
