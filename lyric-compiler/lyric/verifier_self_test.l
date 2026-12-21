@@ -3805,6 +3805,22 @@ test "a goal that needs the body of a @pure callee with an unmodelled match is V
   )
 }
 
+test "what a file takes as given survives the multi-build merge, once per call (D1536)" {
+  val a: List[String] = newList()
+  a.add("a")
+  val none: List[String] = newList()
+  val builds: List[ProveBuildConfig] = newList()
+  builds.add(ProveBuildConfig(targetName = "dotnet", activeFeatures = a, declaredFeatures = a))
+  builds.add(ProveBuildConfig(targetName = "dotnet", activeFeatures = none, declaredFeatures = a))
+  val src = cfgTwins() +
+    "@axiom\nfunc hostAbs(n: in Int): Int\n  ensures: result >= 0\n\nfunc useAbs(n: in Int): Int\n  ensures: result >= 0\n{\n  hostAbs(n)\n}\n"
+  val noSiblings: List[String] = newList()
+  val s = proveSourceForBuilds(src, false, packageScopeOf(noSiblings), builds)
+  assertEqualInt(s.axiomCalls.count, 1, "one axiom call across two builds")
+  assertEqual(s.axiomCalls[0].callee, "hostAbs", "the callee")
+  assertEqual(s.axiomCalls[0].caller, "useAbs", "the caller")
+}
+
 test "a file two builds compile differently has each build's goals, labelled (#8325)" {
   val a: List[String] = newList()
   a.add("a")

@@ -154,7 +154,6 @@ record WalkCtx {
   // cross-package callee resolution
   diag: List[Diagnostic]
   axiomCalls: List[AxiomCall]
-  // Check a single resolved callee against the V0002 call-graph rule.
 }
 
 // Record that the function being walked calls the `@axiom` function `callee`, once per pair.
@@ -167,6 +166,7 @@ func noteAxiomCall(ctx: in WalkCtx, callee: in String, span: in Span): Unit {
   ctx.axiomCalls.add(AxiomCall(caller = ctx.fnName, callee = callee, span = span))
 }
 
+// Check a single resolved callee against the V0002 call-graph rule.
 func checkCallee(ctx: in WalkCtx, calleeName: in String, args: in List[CallArg], span: in Span): Unit {
   match mapGet(ctx.callees, calleeName) {
     case None -> {
