@@ -368,9 +368,13 @@ A discharged goal is a statement about your source code, under assumptions. Know
 - The numeric model: a signed integer is assumed to be within its bit width, and `@proof_required(unbounded_arithmetic)` drops overflow as an obligation (§18.8).
 - Any goal you let through with `--allow-unverified`: the run exits 0, but the goal is not proved.
 
-`lyric prove --json` lists, under `assumptions`, the `@axiom` functions the file's `@proof_required` functions call, its `assume` statements and whether `--allow-unverified` was given, so a CI gate can fail a build that starts relying on a new axiom. It does not yet list the imported postconditions a proof assumes or the numeric model.
+`lyric prove --json` lists, under `assumptions`, the `@axiom` functions the file's `@proof_required` functions call, its `assume` statements (reserved: `assume` does not type-check yet, #10258) and whether `--allow-unverified` was given, so a CI gate can fail a build that starts relying on a new axiom. It does not yet list the imported postconditions a proof assumes or the numeric model.
 
 **What a proof does not cover.** Termination, timing, stack and heap exhaustion, the behaviour of the machine and operating system, interleavings between tasks, and any package built without proofs. The full statement, with the diagnostics that make the verifier fail closed, is `docs/15-phase-4-proof-plan.md` §18.
+
+## §18.10 A skill for AI assistants
+
+The repository ships an Agent Skill, `skills/lyric-contracts/`, that packages this chapter and chapters 8, 17 and 19 for a coding assistant: choosing a verification level, writing clauses the verifier can decide, the prove loop and what each diagnostic asks you to do, and the rules that keep a green result honest (do not weaken a contract, add `@axiom` or `assume`, or use `--allow-unverified` to make a goal pass; read the `assumptions` object). Copy the directory into your tool's skills folder. Its two worked tasks, a failing postcondition fixed by a precondition and a loop that needs an invariant, run against `lyric prove` in CI, so its commands and diagnostic codes are checked against the compiler.
 
 ## Exercises
 

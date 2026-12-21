@@ -1,0 +1,3 @@
+# 2026-12-21: incremental-build benchmark and baseline
+
+Issue #10249. `scripts/ci/incremental-build-benchmark.sh` measures edit-to-output for a one-file and a ten-file package on dotnet, the JVM and native, and the compiler-developer self-test loop; fixtures and the committed baseline are in `benchmarks/incremental_build/`. D1538 records the scenarios, the first baseline and its finding: there is no incremental build today (cold, no-edit and edit times are equal, about 3 to 4 seconds on dotnet and native, 9 on the JVM), so no absolute budget is stated; the nightly job `.github/workflows/incremental-bench.yml` fails a figure more than 1.5 times its baseline. docs/70 section 13 names the benchmark as the acceptance measure of phases 2 to 5.

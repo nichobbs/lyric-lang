@@ -1,0 +1,13 @@
+[package]
+name = "BenchMulti"
+version = "0.1.0"
+
+[project]
+name = "BenchMulti"
+output = "single"
+output_assembly = "BenchMulti.dll"
+
+[project.packages]
+"BenchMulti" = "src"
+
+[dependencies]

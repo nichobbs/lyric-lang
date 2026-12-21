@@ -1168,6 +1168,10 @@ through its interface; the compile-fail corpus passes on every target; and a
 cross-package contract violation reports the caller's site and the callee's
 clause on MSIL, JVM and native.
 
+### Measuring phases 2 to 5
+
+The acceptance measure for the incremental-build gains of phases 2 to 5 is `scripts/ci/incremental-build-benchmark.sh` (D1538, `benchmarks/incremental_build/`): the `edit` figure of the `single` and `multi` scenarios on each target, and the `dev.selftest.*` figures, against the committed baseline. At the time of D1538 an edit costs the same as a cold build (about 3 to 4 seconds on dotnet and native, 9 on the JVM); a phase that claims an incremental gain states the new figure.
+
 ## 14. Diagnostics
 
 | Code | Meaning |

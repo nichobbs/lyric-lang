@@ -1,0 +1,66 @@
+name: Incremental-build benchmark
+
+# Nightly guard for #10249 / D1538: edit-to-output time per target and the
+# compiler-developer self-test loop, against benchmarks/incremental_build/baseline.txt.
+# Not part of ci.yml (workflow size, scripts/ci/check-workflow-size.sh).
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUILD_CONFIG: Release
+
+jobs:
+  incremental-bench:
+    name: Incremental-build benchmark
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Resolve AOT binary path
+        run: echo "LYRIC_BIN=bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG}/lyric" >> "$GITHUB_ENV"
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          global-json-file: bootstrap/global.json
+
+      - uses: ./.github/actions/stage0-cache
+
+      - name: Bootstrap stage 1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/bootstrap.sh --stage 1
+
+      - name: Build AOT entry-point
+        working-directory: bootstrap
+        run: dotnet build src/Lyric.Cli.Aot --configuration $BUILD_CONFIG
+
+      - name: Stage stdlib bundle beside the binary
+        run: bash scripts/stage-selfhosted-stdlib.sh "$LYRIC_BIN" "$(dirname "$LYRIC_BIN")"
+
+      - name: Build the native runtime
+        run: make -C lyric-rt
+
+      - name: Run the benchmark against the baseline
+        env:
+          LYRIC: ${{ github.workspace }}/${{ env.LYRIC_BIN }}
+          BENCH_OUT: ${{ github.workspace }}/bench-results
+          LYRIC_RT_PATH: ${{ github.workspace }}/lyric-rt/build/lyric_rt.a
+        run: |
+          mkdir -p bench-results
+          scripts/ci/incremental-build-benchmark.sh --check dotnet jvm native dev
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: incremental-bench-results
+          path: bench-results/results.txt
