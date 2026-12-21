@@ -742,9 +742,10 @@ pub func synthesiseArtifactAmong(
 }
 
 /// `art` as a `SynthesisedArtifact` without the standalone re-check `synthesiseArtifactAmong` runs: the contract's own source, with
-/// its imports, parsed and nothing more.  For the installed standard library (docs/70 phase 5c, D1551), whose declarations a
-/// consumer reads from the package interface its own build wrote and whose surface the consumer's checker validates (T0211);
-/// re-checking each of its ~100 packages against every sibling's declarations on every build cost several seconds.
+/// its imports, parsed and nothing more.  For an artifact shipped with this compiler (the SDK's own library directory, today the
+/// installed standard library), which the same build already checked when it wrote it, and whose declarations a consumer reads
+/// from the package interface; a dependency restored from a registry, git or a path takes `synthesiseArtifactAmong` (docs/70
+/// phase 5c, D1551).  Re-checking ~100 packages against every sibling's declarations on every build cost several seconds.
 /// `checkResult` is the check of an empty package, shared (no consumer reads it).
 pub func synthesiseArtifactTrusted(art: in RestoredArtifact): Result[SynthesisedArtifact, RestoredLoadError] {
   val ownPr = parse(synthesiseSourceWithImports(art.contract, emptyPreamble()))

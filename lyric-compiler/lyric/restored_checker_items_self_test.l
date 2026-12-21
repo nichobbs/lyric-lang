@@ -11,6 +11,7 @@ import Lyric.Parser
 import Lyric.Resolve.{renumberNodeIds}
 import Lyric.Iface
 import Lyric.IfaceBuild
+import Lyric.IfaceItems
 import Lyric.TypeChecker
 import Lyric.Pipeline
 import Lyric.Tir.Build as TirBuild
@@ -136,4 +137,20 @@ test "a default the interface does not carry keeps a package on its contract sou
     }
     case Err(errs) -> assertTrue(false, "the interface builds: " + joined(errs))
   }
+}
+
+// A host type declared under a different name by each package (`System.DateTime` is `Instant` in one and `FileTime` in another): a
+// restored package of any library reads the name of a package it can see, not the first one declared anywhere (D1551).
+test "an extern alias is the one a visible package declares" {
+  val names: Map[String, String] = newMap()
+  names["System.DateTime"] = "FileTime"
+  names["System.Uri"] = "Uri"
+  names[IfaceItems.externPackageKey("Lib.Files", "System.DateTime")] = "Lib.Files.FileTime"
+  names[IfaceItems.externPackageKey("Lib.Clock", "System.DateTime")] = "Lib.Clock.Instant"
+  val seen: List[String] = newList()
+  seen.add("Lib.Clock")
+  val got = pipeExternNamesVisibleTo(names, seen)
+  assertEqual(got["System.DateTime"], "Lib.Clock.Instant", "the visible package's name wins")
+  assertEqual(got["System.Uri"], "Uri", "a type no visible package declares keeps the global name")
+  assertEqualInt(got.count, 2, "package-keyed entries are not part of the result")
 }

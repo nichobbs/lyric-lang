@@ -535,7 +535,8 @@ pub func compiledStdlibArtifacts(forJvm: in Bool): List[RP.SynthesisedArtifact] 
   loadCompiledStdlibArtifacts(forJvm)
 }
 
-/// `compiledStdlibArtifacts` whether or not a stdlib source directory is reachable: a test, whose checkout always has one,
+/// The artifacts are shipped with this compiler, so they are loaded without the standalone re-check
+/// (`RP.synthesiseArtifactTrusted`).  `compiledStdlibArtifacts` whether or not a stdlib source directory is reachable: a test, whose checkout always has one,
 /// builds against the installed compiled library through it.
 pub func loadCompiledStdlibArtifacts(forJvm: in Bool): List[RP.SynthesisedArtifact] {
   val none: List[RP.SynthesisedArtifact] = newList()
