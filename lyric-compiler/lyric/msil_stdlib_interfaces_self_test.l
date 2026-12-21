@@ -31,6 +31,7 @@ import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.RestoredPackages as RP
 import Msil.Bridge
+import Msil.Codegen.{isSdkStdlibArtifactMsil}
 import Lyric.Emitter as Emitter
 import Lyric.DotnetTarget as DT
 
@@ -196,4 +197,14 @@ test "the checker reads async and imports of Std packages from their interfaces"
     }
   }
   assertTrue(wholeHost, "Std.Collections imports Std.CollectionsHost whole, so List and newList resolve (#7617)")
+}
+
+// The standard library is the assembly the SDK ships, whatever a package is called: `lyric-logging` is the package `Std.Logging`
+// in its own assembly, an ordinary restored library whose tokens `registerRestoredArtifactTokens` must register.
+test "an artifact is the standard library by its assembly, not by a Std. name" {
+  val arts = Emitter.loadCompiledStdlibArtifacts(false)
+  assertTrue(arts.count > 0, "the compiled standard library loads")
+  assertTrue(isSdkStdlibArtifactMsil(arts[0]), "an artifact of Lyric.Stdlib.dll is the standard library")
+  val logging = arts[0].copy(packageName = "Std.Logging", dllPath = "/libs/Std.Logging.dll")
+  assertTrue(not isSdkStdlibArtifactMsil(logging), "a Std.-named package of another assembly is a restored library")
 }
