@@ -1,0 +1,13 @@
+[package]
+name = "BenchSingle"
+version = "0.1.0"
+
+[project]
+name = "BenchSingle"
+output = "single"
+output_assembly = "BenchSingle.dll"
+
+[project.packages]
+"BenchSingle" = "src/main.l"
+
+[dependencies]
