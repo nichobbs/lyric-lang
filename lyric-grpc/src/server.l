@@ -111,6 +111,9 @@ ref record Call {
   // Posted once by `runCall` when the call is over, so `watchDeadline` wakes
   // at once instead of polling. Separate from `signal`, which `next` consumes.
   ended: Semaphore
+  // Credited when a send window may have opened or the call was ended, for a
+  // `sendData` waiting on flow control; extra credits are harmless.
+  sendWake: Semaphore
   // Tasks that still use `signal` and `ended`: `runCall`, plus `watchDeadline`
   // when one was started. Guarded by the connection mutex; whoever drops it to
   // zero (`releaseCall`) destroys both semaphores, which native allocates.
@@ -151,6 +154,10 @@ ref record ServerState {
   // Posted when the first `stopServer` has finished, for a concurrent second
   // caller to wait on (each waiter passes the credit on).
   stopDone: Semaphore
+  // Credited when a call ends or a connection is forgotten, for `stopServer`
+  // waiting for either count to reach zero. Never destroyed: a task that
+  // outlives an abandoned connection may still post to it.
+  quiet: Semaphore
 }
 
 ref record ServerTable {
@@ -280,6 +287,7 @@ func finishCall(cs: in ConnState, call: in Call, status: in GrpcStatus, extra: i
   }
   call.responded = true
   semPost(call.signal)
+  semPost(call.sendWake)
   if call.headersSent {
     match H2.encodeResponseTrailers(cs.h2, call.streamId, statusFields(status)) {
       case Std.Core.Ok(bytes) -> writeLocked(cs, bytes)
@@ -358,10 +366,11 @@ func sendData(cs: in ConnState, call: in Call, data: in slice[Byte]): Bool {
     }
     unlock(cs.guard)
     if not progressed {
-      if Std.Time.nowEpochMillis() > giveUpAt {
+      val left = giveUpAt - Std.Time.nowEpochMillis()
+      if left <= 0i64 {
         return false
       }
-      sleepMillis(2)
+      val _ = semWaitFor(call.sendWake, if left < 60000i64 { left.toInt() } else { 60000 })
     }
   }
   true
@@ -591,6 +600,7 @@ func releaseCall(cs: in ConnState, call: in Call): Unit {
   if last {
     releaseSem(call.signal)
     releaseSem(call.ended)
+    releaseSem(call.sendWake)
   }
 }
 
@@ -729,6 +739,7 @@ func runCall(server: in ServerState, cs: in ConnState, call: in Call): Unit {
     lock(server.guard)
     server.inflight = server.inflight - 1
     unlock(server.guard)
+    semPost(server.quiet)
     removeCall(cs, call)
     releaseCall(cs, call)
   }
@@ -808,6 +819,7 @@ func onHeaders(
         inboxEnded = endStream,
         deadlineHit = false,
         ended = newSem(0),
+        sendWake = newSem(0),
         holders = 1,
         reqError = None
       )
@@ -905,6 +917,7 @@ func dropUndispatched(cs: in ConnState, call: in Call): Unit {
       // is its only poster, so the semaphores go now.
       releaseSem(call.signal)
       releaseSem(call.ended)
+      releaseSem(call.sendWake)
       break
     }
     i = i + 1
@@ -927,12 +940,26 @@ func onEvent(cs: in ConnState, ev: in H2.H2Event, ready: in List[Call]): Unit {
         case Some(call) -> {
           call.cancelled = true
           semPost(call.signal)
+          semPost(call.sendWake)
           dropUndispatched(cs, call)
         }
         case None -> ()
       }
     }
+    case H2.H2WindowUpdated(streamId) -> wakeSenders(cs, streamId)
+    case H2.H2SettingsReceived(_) -> wakeSenders(cs, 0)
     case _ -> ()
+  }
+}
+
+/// A send window opened: wake the sender of `streamId`, or every sender when
+/// it is the connection window (`0`) or a settings change. Caller holds the
+/// connection mutex.
+func wakeSenders(cs: in ConnState, streamId: in Int): Unit {
+  for c in cs.calls {
+    if streamId == 0 or c.streamId == streamId {
+      semPost(c.sendWake)
+    }
   }
 }
 
@@ -989,6 +1016,8 @@ func serveConnection(server: in ServerState, conn: in Conn): Unit {
         if cs.active == 0 or failures >= 3 {
           cs.open = false
         } else {
+          // The same: a backoff before retrying a read that failed, so a
+          // connection erroring at once does not spin.
           sleepMillis(20)
         }
       }
@@ -1009,6 +1038,7 @@ func serveConnection(server: in ServerState, conn: in Conn): Unit {
   for c in cs.calls {
     c.cancelled = true
     semPost(c.signal)
+    semPost(c.sendWake)
   }
   // Calls that never reached `runCall` (their stream was still open when the
   // connection ended) have no task to destroy their semaphores.
@@ -1042,6 +1072,7 @@ func forgetConnection(server: in ServerState, cs: in ConnState): Unit {
     }
     i = i + 1
   }
+  semPost(server.quiet)
 }
 
 /// Terminate TLS on an accepted socket on this connection's own task, so one
@@ -1080,6 +1111,8 @@ func plainAcceptLoop(server: in ServerState): Unit {
         if server.stopping {
           running = false
         } else {
+          // A backoff after a failed accept (descriptor exhaustion, say), not a
+          // wait for an event: nothing signals that the condition has cleared.
           sleepMillis(50)
         }
       }
@@ -1102,6 +1135,8 @@ func tlsAcceptLoop(server: in ServerState, tls: in ServerTls): Unit {
         if server.stopping {
           running = false
         } else {
+          // A backoff after a failed accept (descriptor exhaustion, say), not a
+          // wait for an event: nothing signals that the condition has cleared.
           sleepMillis(50)
         }
       }
@@ -1140,7 +1175,8 @@ func openServer(
         stopped = false,
         inflight = 0,
         nextConnId = 0,
-        stopDone = newSem(0)
+        stopDone = newSem(0),
+        quiet = newSem(0)
       )
     }
   }
@@ -1279,6 +1315,19 @@ pub func openCalls(handle: in GrpcServerHandle): Int {
   }
 }
 
+/// How long to wait on a semaphore before `deadline` (epoch milliseconds),
+/// never negative and never more than a minute.
+func waitSliceMs(deadline: in Long): Int {
+  val left = deadline - Std.Time.nowEpochMillis()
+  if left <= 0i64 {
+    0
+  } else if left < 60000i64 {
+    left.toInt()
+  } else {
+    60000
+  }
+}
+
 // How long `stopServer` waits for the connection threads it shut down to close
 // their descriptors before it reports the server stopped.
 val connectionCloseWaitMs: Int = 5000
@@ -1321,7 +1370,7 @@ pub func stopServer(handle: in GrpcServerHandle, drainTimeoutMs: in Int): Unit {
         }
         val giveUpAt = Std.Time.nowEpochMillis() + drainTimeoutMs.toLong()
         while inflightCalls(server) > 0 and Std.Time.nowEpochMillis() < giveUpAt {
-          sleepMillis(10)
+          val _ = semWaitFor(server.quiet, waitSliceMs(giveUpAt))
         }
         lock(server.guard)
         val conns = server.conns.toArray()
@@ -1339,7 +1388,7 @@ pub func stopServer(handle: in GrpcServerHandle, drainTimeoutMs: in Int): Unit {
         }
         val closeBy = Std.Time.nowEpochMillis() + connectionCloseWaitMs.toLong()
         while openConnections(server) > 0 and Std.Time.nowEpochMillis() < closeBy {
-          sleepMillis(10)
+          val _ = semWaitFor(server.quiet, waitSliceMs(closeBy))
         }
         val stuck = openConnections(server)
         if stuck > 0 {
