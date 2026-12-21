@@ -1,0 +1,3 @@
+# What the checker still reads from the contract metadata is recorded (D1549, docs/70 phase 5b)
+
+D1549 records, for each read that D1541 left on the contract metadata (a dependency's imports and re-exports, aspects/wires/config/scopes, and the two compiler packages whose defaults the interface cannot record), why it stays and what moving it needs: the interface records a package's re-exports but not its imports (a format addition for the next bump the owner schedules), and the weaver and `Lyric.WireExpand` consume source, not TIR (Q-TIR-006). No code changes. Phase 5c's deletion of `ContractMeta*` waits on both.
