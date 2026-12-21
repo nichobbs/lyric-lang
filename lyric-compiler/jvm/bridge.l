@@ -1866,7 +1866,7 @@ func jvmBundleTirUnits(
 
 /// The record types `Tir.Mono` made at a layout-divergent argument (D1525, D1540), each with the unit that holds its class: the package that
 /// declares the generic, or, for a generic no unit of the build declares (a restored dependency's), the build's last package.  A union
-/// instance is not made under the JVM's policy.
+/// instance carries its case symbols (D1547).
 func typeInstancesOf(
   interner: in DefPathInterner,
   mono: in TirMono.MonoResult,
@@ -1914,7 +1914,8 @@ func typeInstancesOf(
     }
   }
   for en in last.pkg.symbols {
-    if isInstance.containsKey(en.sym.id) and not last.cases.containsKey(en.sym.id) and en.isRecord {
+    val caseSyms: List[SymbolId] = match mapGet(last.cases, en.sym.id) { case Some(cs) -> cs; case None -> newList() }
+    if isInstance.containsKey(en.sym.id) and (en.isRecord or caseSyms.count > 0) {
       match en.kind {
         case TSkType -> match defPathKeyOf(interner, en.sym) {
           case Some(k) -> match mapGet(homeOf, en.sym.id) {
@@ -1924,7 +1925,8 @@ func typeInstancesOf(
                   tsym = en,
                   key = k,
                   home = h,
-                  homePkg = real
+                  homePkg = real,
+                  cases = caseSyms
                 )
               )
               case None -> ()

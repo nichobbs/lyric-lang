@@ -198,8 +198,12 @@ pub record TirLowerEnv {
   wireMembers: Map[String, Bool] = newMap()
   /// The class of each record type instance of the build (`typeInstClassName`), by the instance's symbol id (D1540).
   typeInstClass: Map[Int, String] = newMap()
-  /// The package that holds each record type instance's class, by symbol id: the owner of its members' static methods.
+  /// The package that holds each record or union type instance's class, by symbol id: the owner of its members' static methods.
   typeInstHome: Map[Int, String] = newMap()
+  /// The base class (the sealed interface) of each union type instance of the build, by the instance's symbol id (D1547).
+  typeInstUnion: Map[Int, String] = newMap()
+  /// The class of each case of a union type instance, by the case's symbol id (D1547): `<union class>$<case>`.
+  typeInstCase: Map[Int, String] = newMap()
   /// The members of the `impl` blocks of the record type instances, by member symbol id, to the instance's symbol id.
   instMembers: Map[Int, Int] = newMap()
   /// See `TirUnitInput.layoutPolicy`.
@@ -281,6 +285,8 @@ pub record TirTypeInstIn {
   /// The home unit's package as the DefPath keys and the class path spell it (`App.Core`); `home` is the build's own label for the unit,
   /// which for a package built from a file is not the package name.
   homePkg: String
+  /// The case symbols of a union instance, in declaration order; empty for a record instance (D1547).
+  cases: List[SymbolId] = newList()
 }
 
 /// A top-level function's DefPath key, `Pkg::name(P1,P2)` (docs/70 section 4.2), read.
@@ -1155,9 +1161,15 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
   }
   val typeInstClass: Map[Int, String] = newMap()
   val typeInstHome: Map[Int, String] = newMap()
+  val typeInstUnion: Map[Int, String] = newMap()
+  val typeInstCase: Map[Int, String] = newMap()
   val instMembers: Map[Int, Int] = newMap()
   val instLayouts: Map[String, List[TirField]] = newMap()
   val claimedClasses: Map[String, String] = newMap()
+  val symEntryById: Map[Int, TSymEntry] = newMap()
+  for en in unit.pkg.symbols {
+    symEntryById.add(en.sym.id, en)
+  }
   for ti in unit.typeInsts {
     val cls = typeInstClassName(dottedToPath(ti.homePkg), ti.key, ti.homePkg)
     match mapGet(claimedClasses, cls) {
@@ -1168,14 +1180,45 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
       }
       case None -> {
         claimedClasses.add(cls, ti.key)
-        typeInstClass.add(ti.tsym.sym.id, cls)
         typeInstHome.add(ti.tsym.sym.id, ti.homePkg)
+        if ti.cases.count > 0 {
+          typeInstUnion.add(ti.tsym.sym.id, cls)
+          for cs in ti.cases {
+            match mapGet(symEntryById, cs.id) {
+              case Some(_) -> match instCaseNameOf(unit.keyOf(cs.id)) {
+                case Some(cn) -> {
+                  val ccls = caseClassName(cls, cn)
+                  match mapGet(claimedClasses, ccls) {
+                    case Some(other) -> if other != ti.key + "::" + cn {
+                      unit.census.fallbacks.add(
+                        "the case " + cn + " of the type instance " + ti.key + " has the class name " + ccls + ", which is also that of " +
+                          other
+                      )
+                    }
+                    case None -> {
+                      claimedClasses.add(ccls, ti.key + "::" + cn)
+                      typeInstCase.add(cs.id, ccls)
+                    }
+                  }
+                }
+                case None -> unit.census.fallbacks.add(
+                  "a case of the type instance " + ti.key + " that has no name"
+                )
+              }
+              case None -> unit.census.fallbacks.add(
+                "a case of the type instance " + ti.key + " that the typed IR does not declare"
+              )
+            }
+          }
+        } else {
+          typeInstClass.add(ti.tsym.sym.id, cls)
+        }
       }
     }
   }
   for im in unit.pkg.impls {
     match im.target {
-      case TNamed(ts, targs) -> if targs.count == 0 and typeInstClass.containsKey(ts.id) {
+      case TNamed(ts, targs) -> if targs.count == 0 and (typeInstClass.containsKey(ts.id) or typeInstUnion.containsKey(ts.id)) {
         for m in im.members {
           instMembers.add(m.id, ts.id)
         }
@@ -1213,6 +1256,8 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     wireMembers = wireMemberKeysOf(unit),
     typeInstClass = typeInstClass,
     typeInstHome = typeInstHome,
+    typeInstUnion = typeInstUnion,
+    typeInstCase = typeInstCase,
     instMembers = instMembers,
     layoutPolicy = unit.layoutPolicy
   )
@@ -1239,8 +1284,56 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
       }
       case None -> ()
     }
+    for cs in ti.cases {
+      match mapGet(typeInstCase, cs.id) {
+        case Some(ccls) -> match mapGet(symEntryById, cs.id) {
+          case Some(cen) -> {
+            val fs: List[TirField] = newList()
+            var ok = true
+            var fi = 0
+            for f in cen.fields {
+              match jvmTyOf(env0, f.ty) {
+                case Some(JVoid) -> fs.add(TirField(name = caseFieldName(f.name, fi), ty = objectJvm()))
+                case Some(t) -> fs.add(TirField(name = caseFieldName(f.name, fi), ty = t))
+                case None -> {
+                  ok = false
+                }
+              }
+              fi = fi + 1
+            }
+            if ok {
+              instLayouts.add(ccls, fs)
+            } else {
+              unit.census.fallbacks.add("a case of the type instance " + ti.key + " has a field the code generator has no type for")
+            }
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
   }
   env0
+}
+
+/// The field name of a payload field of a case: its declared name, or `field<i>` for a positional one (as `lowerUnion` names it).
+func caseFieldName(name: in String, index: in Int): String {
+  if name.length > 0 {
+    name
+  } else {
+    "field" + toString(index)
+  }
+}
+
+/// The case name of a union instance's case from its DefPath key (`App::Wrap[uint]::Two`): the text after the last `::`.
+func instCaseNameOf(key: in Option[String]): Option[String] {
+  match key {
+    case None -> None
+    case Some(k) -> match Str.lastIndexOf(k, "::") {
+      case Some(i) -> if i + 2 < k.length { Some(value = Str.substring(k, i + 2)) } else { None }
+      case None -> None
+    }
+  }
 }
 
 func wireMemberKeysOf(unit: in TirUnitInput): Map[String, Bool] {
@@ -1688,6 +1781,10 @@ func opaqueClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
 
 /// The JVM class of a union case of the unit, `Pkg/Union$Case`, from the DefPath key `Pkg::Union::Case`.
 func caseClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
+  match mapGet(env.typeInstCase, sym.id) {
+    case Some(cls) -> return Some(value = cls)
+    case None -> ()
+  }
   match keyOfSym(env, sym) {
     case None -> None
     case Some(key) -> match Str.indexOf(key, "::") {
@@ -1757,6 +1854,10 @@ func ifaceClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
 /// The JVM base class of a union of the unit, when the code generator laid out its first case (an enum has no case
 /// class), `Pkg/Union`.
 func unionBaseOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
+  match mapGet(env.typeInstUnion, sym.id) {
+    case Some(base) -> return Some(value = base)
+    case None -> ()
+  }
   match mapGet(env.cases, sym.id) {
     case None -> None
     case Some(cases) -> {
@@ -14185,6 +14286,8 @@ pub record TirTypeInstOut {
   funcs: List[LFunc]
   classes: List[LRecord]
   keyEq: Bool
+  /// The union type instances, each as the sealed interface with its case classes (D1547).
+  unions: List[LSealedUnion] = newList()
 }
 
 func loadInsnOfJvm(t: in JvmType, slot: in Int): LInsn {
@@ -14227,6 +14330,7 @@ pub func tirTypeInstances(
 ): TirTypeInstOut {
   val funcs: List[LFunc] = newList()
   val classes: List[LRecord] = newList()
+  val unions: List[LSealedUnion] = newList()
   var keyEq = false
   val byId: Map[Int, TFnDecl] = newMap()
   for f in unit.pkg.funcs {
@@ -14238,8 +14342,20 @@ pub func tirTypeInstances(
     if ti.home != unit.pkg.name {
       continue
     }
-    val cls = match mapGet(env.typeInstClass, ti.tsym.sym.id) { case Some(k) -> k; case None -> continue }
-    val layout = match env.lookups.layout(cls) { case Some(l) -> l; case None -> continue }
+    val isUnion = ti.cases.count > 0
+    val cls = match mapGet(if isUnion { env.typeInstUnion } else { env.typeInstClass }, ti.tsym.sym.id) {
+      case Some(k) -> k
+      case None -> continue
+    }
+    val noFields: List[TirField] = newList()
+    val layout = if isUnion {
+      noFields
+    } else {
+      match env.lookups.layout(cls) {
+        case Some(l) -> l
+        case None -> continue
+      }
+    }
     val fields: List[LField] = newList()
     var anyMutable = false
     var fi = 0
@@ -14364,12 +14480,33 @@ pub func tirTypeInstances(
         }
       }
     }
-    if not anyMutable {
-      bridges.add(buildDeriveEqualsFunc(cls, fields))
-      bridges.add(buildDeriveHashCodeFunc(cls, fields))
+    if isUnion {
+      // The sealed interface holds the impl bridges as default methods every case inherits; each case is a final class with its fields,
+      // the structural `equals` and `hashCode` and `$tag` (`lowerSealedUnion`).
+      val ucases: List[LSealedCase] = newList()
+      for cs in ti.cases {
+        val ccls = match mapGet(env.typeInstCase, cs.id) { case Some(k) -> k; case None -> continue }
+        val cl = match env.lookups.layout(ccls) { case Some(l) -> l; case None -> continue }
+        val cn = match instCaseNameOf(env.keyOf(cs.id)) { case Some(n) -> n; case None -> continue }
+        val cfields: List[LField] = newList()
+        for f in cl {
+          cfields.add(LField(flags = 0x0001, name = f.name, fieldType = f.ty))
+        }
+        ucases.add(LSealedCase(caseName = cn, fields = cfields))
+      }
+      if ucases.count != ti.cases.count {
+        unit.census.fallbacks.add("the union type instance " + ti.key + " has a case the code generator could not lay out")
+      }
+      unions.add(LSealedUnion(baseName = cls, cases = ucases, implementsIfaces = ifaces, implMethods = bridges))
       keyEq = true
+    } else {
+      if not anyMutable {
+        bridges.add(buildDeriveEqualsFunc(cls, fields))
+        bridges.add(buildDeriveHashCodeFunc(cls, fields))
+        keyEq = true
+      }
+      classes.add(LRecord(className = cls, fields = fields, methods = bridges, implementsIfaces = ifaces))
     }
-    classes.add(LRecord(className = cls, fields = fields, methods = bridges, implementsIfaces = ifaces))
   }
-  TirTypeInstOut(funcs = funcs, classes = classes, keyEq = keyEq)
+  TirTypeInstOut(funcs = funcs, classes = classes, keyEq = keyEq, unions = unions)
 }
