@@ -220,6 +220,15 @@ state must include an explicit `assert φ` whose `φ` becomes an
 *assumed* postcondition for the surrounding wp computation
 (`08-...md` §12).
 
+As built (#10258): a statement-position `unsafe { … }` generates no
+obligations of its own, and every fact it establishes is assumed by the
+statements after it. The block is walked in a scope of its own, so its
+bindings do not reach the rest, an assignment in it does, and an `assert φ`
+in it contributes `φ` as an assumed fact instead of a goal. An `unsafe`
+block used as a value (the last expression of a block) is verified like an
+ordinary block. Each `unsafe` block is a site the `--json` `assumptions`
+object lists (Appendix A.7).
+
 ### 4.2 Loop-invariant gate
 
 `08-contract-semantics.md` §10.2 mandates an `invariant:` on every
@@ -1537,9 +1546,13 @@ verifier did not prove.  `lyric prove --json` reports items 1 (the
    the same verifier version, or is an `@axiom` (`postconditionAssumed`,
    D1188).  A callee built without `--prove` gives the caller nothing to
    assume.
-3. **`assume` statements.**  Allowed in `@proof_required(unsafe_blocks_allowed)`
-   packages inside `unsafe { ... }` only (`V0009`).  Each one is a fact
-   the author asserts without proof.
+3. **`unsafe { }` blocks and `assume` statements.**  Allowed in
+   `@proof_required(unsafe_blocks_allowed)` packages only.  The facts an
+   `unsafe` block's assertions state are assumed for the code after it
+   (§4.1), and an `assume` statement (inside `unsafe { ... }` only, `V0009`)
+   is a fact the author asserts without proof.  `assume` is not a name the
+   standard library defines (#10258), so a program reaches it only by
+   declaring its own `@axiom func assume`.
 4. **The numeric model.**  A `SByte`, `Short`, `Int` or `Long` parameter,
    field or callee result is assumed to lie in its bit-width range.
    Overflow is an obligation under `@proof_required` and its synonym
@@ -1643,7 +1656,7 @@ a build that starts to rely on a new axiom.
 | Field             | Type    | Notes                                                                                                             |
 |-------------------|---------|-------------------------------------------------------------------------------------------------------------------|
 | `axiomCalls`      | array   | One `{caller, callee, line, col}` for each pair of a `@proof_required` function and an `@axiom` function it calls.  `callee` is the name as the call writes it, qualified by its package (`Host.abs`) when it is another package's; `line` and `col` locate the first such call. A pair is listed once, at its first call: a caller that calls the same axiom twice has one entry, with the position of the first call. |
-| `assumes`         | array   | One `{function, line, col}` for each `assume` statement inside an `unsafe { ... }` block of a `@proof_required` function. Reserved today: `assume` is not a name the type checker knows and an `unsafe { }` block does not type-check (#10258), so no program reaches it; the field is kept so a consumer's schema does not change when #10258 lands. |
+| `assumes`         | array   | One `{function, line, col}` for each site where a `@proof_required` function's author assumes a fact without proof: each `unsafe { ... }` block (its assertions are assumed for the code after it, §4.1) and each `assume` statement inside one (`assume` is not defined by the standard library, #10258, so those appear only for a program that declares its own). |
 | `allowUnverified` | boolean | Whether `--allow-unverified` was given: an `unknown` goal was then a warning and the run may exit 0 without it being proved. |
 
 The lists are what the mode checker finds in the bodies of the file's

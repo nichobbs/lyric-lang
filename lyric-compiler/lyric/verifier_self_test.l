@@ -4886,3 +4886,35 @@ test "a read of a value after a non-@pure method call on it is not the earlier r
     "element-after-add"
   )
 }
+
+func proveUnsafe(body: in String): ProofSummary {
+  prove("@proof_required(unsafe_blocks_allowed)\npackage U\n" + body)
+}
+
+test "an unsafe block's assertion is assumed after it and is not itself an obligation (#10258)" {
+  val trusted = proveUnsafe(
+    "func f(n: in Int): Int\n  ensures: result >= 0\n{\n  unsafe {\n    assert(n >= 0)\n  }\n  n\n}\n"
+  )
+  assertTrue(summaryTotalCount(trusted) > 0, "goals generated")
+  assertTrue(not summaryHasErrorDiag(trusted), "no error diagnostics" + diagnosticMessages(trusted))
+  assertTrue(not summaryHasFailure(trusted), "the assertion is assumed, so the postcondition holds")
+  val bare = proveUnsafe("func f(n: in Int): Int\n  ensures: result >= 0\n{\n  n\n}\n")
+  assertTrue(summaryHasCounterexample(bare), "without the unsafe block the postcondition is refuted")
+}
+
+test "an unsafe block assumes what follows from its own bindings and assignments (#10258)" {
+  val viaLocal = proveUnsafe(
+    "func f(n: in Int): Int\n  ensures: result >= 5\n{\n  unsafe {\n    val k = n + 1\n    assert(k >= 5)\n  }\n  5\n}\n"
+  )
+  assertTrue(not summaryHasErrorDiag(viaLocal), "local: no error diagnostics" + diagnosticMessages(viaLocal))
+  assertTrue(not summaryHasFailure(viaLocal), "local: discharged")
+  val viaAssign = proveUnsafe(
+    "func f(n: in Int): Int\n  requires: n >= 0\n  ensures: result >= 0\n{\n  var x = n\n  unsafe {\n    x = x + 1\n    assert(x > 0)\n  }\n  x\n}\n"
+  )
+  assertTrue(not summaryHasErrorDiag(viaAssign), "assign: no error diagnostics" + diagnosticMessages(viaAssign))
+  assertTrue(not summaryHasFailure(viaAssign), "assign: discharged")
+  val tooWeak = proveUnsafe(
+    "func f(n: in Int): Int\n  ensures: result >= 10\n{\n  unsafe {\n    assert(n >= 0)\n  }\n  n\n}\n"
+  )
+  assertTrue(summaryHasCounterexample(tooWeak), "an assumption does not prove more than it says")
+}

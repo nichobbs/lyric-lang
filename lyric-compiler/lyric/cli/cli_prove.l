@@ -555,7 +555,7 @@ func cmdProve(argv: in slice[String]): Int {
       Console.println(
         "taken as given without proof: " + toString(summary.axiomCalls.count) + " @axiom call(s), " +
           toString(summary.assumes.count) +
-          " assume statement(s) (see --json: assumptions)"
+          " unsafe block(s) and assume statement(s) (see --json: assumptions)"
       )
     }
   } else {

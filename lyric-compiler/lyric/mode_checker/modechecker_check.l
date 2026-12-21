@@ -37,8 +37,9 @@ pub record AxiomCall {
   span: Span
 }
 
-/// An `assume` statement in a `@proof_required` function (allowed only inside `unsafe { }`, V0009): a fact
-/// its author asserts without proof.
+/// A site in a `@proof_required` function where its author assumes a fact without proof: an `unsafe { }` block
+/// (the assertions in it are assumed for the code after it) or an `assume` statement inside one (V0009; `assume`
+/// is not yet a name the type checker knows, #10258).
 pub record AssumeUse {
   function: String
   span: Span
@@ -1004,7 +1005,12 @@ func walkExprAssume(diag: in List[Diagnostic], uses: in List[Span], inUnsafe: in
         ai = ai + 1
       }
     }
-    case EUnsafe(blk) -> walkBlockAssume(diag, uses, true, blk)
+    case EUnsafe(blk) -> {
+      // The block is itself a site where the author assumes facts without proof: what its assertions state is
+      // assumed for the code after it (docs/15 section 4.1).
+      uses.add(e.span)
+      walkBlockAssume(diag, uses, true, blk)
+    }
     case EBlock(blk) -> walkBlockAssume(diag, uses, inUnsafe, blk)
     case EParen(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
     case EOld(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
