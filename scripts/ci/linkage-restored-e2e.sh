@@ -28,6 +28,7 @@ str x
 26
 abc
 12
+15
 hi bo!
 hi bo?
 2

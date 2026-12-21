@@ -18,6 +18,7 @@ import Lyric.Iface
 import Lyric.IfaceBuild
 import Lyric.TypeChecker
 import Jvm.Linkage
+import Jvm.Codegen.{jvmDotMethodNameFromDeclName}
 
 func targets(): List[String] {
   val ts: List[String] = newList()
@@ -140,4 +141,26 @@ test "a class file that does not parse is reported (I0010)" {
   assertEqualInt(linked.problems.count, 1, "one problem")
   assertEqual(linked.problems[0].code, "I0010", "its code")
   assertTrue(linked.problems[0].message.contains("does not parse"), linked.problems[0].message)
+}
+
+test "a function declared Type.member is recorded under its mangled method name, found by it" {
+  val descs: List[String] = newList()
+  descs.add("(LAcc;)I")
+  val src = "package P\n\npub record Acc {\n  n: Int\n}\n\npub func Acc.scaled(self: in Acc): Int {\n  self.n\n}\n"
+  val linked = withJvmFunctionLinkage(builtInterface(src), classWithStatics("Acc$scaled", descs), "P")
+  assertEqualInt(linked.problems.count, 0, "no problem")
+  match decodeIface(linked.bytes, newDefPathInterner()) {
+    case Ok(back) -> {
+      val found = lookupFuncLinks(back, "jvm", "P", "Acc$scaled", 1)
+      assertEqualInt(found.count, 1, "one entry")
+      assertEqual(found[0].name, "Acc$scaled", "the emitted name")
+    }
+    case Err(msg) -> assertTrue(false, "the result decodes: " + msg)
+  }
+}
+
+test "the mangled name of a Type.member function is the code generator's" {
+  assertEqual(emittedNameOfDeclared("Acc.scaled"), jvmDotMethodNameFromDeclName("Acc.scaled"), "one dot")
+  assertEqual(emittedNameOfDeclared("a.B.c"), jvmDotMethodNameFromDeclName("a.B.c"), "two dots")
+  assertEqual(emittedNameOfDeclared("plain"), jvmDotMethodNameFromDeclName("plain"), "no dot")
 }

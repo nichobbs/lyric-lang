@@ -206,6 +206,25 @@ pub func jvmFuncLinkOf(links: in RestoredJvmLinks, name: in String, arity: in In
   None
 }
 
+/// The method name a function declared `Type.member` is emitted under: `Type$member`, split at the last dot.  This is
+/// `Jvm.Codegen.jvmDotMethodNameFromDeclName`, which this package cannot import (Codegen imports the lowering that imports this
+/// package); `linkage_jvm_self_test.l` pins the two together.
+pub func emittedNameOfDeclared(declName: in String): String {
+  match Str.lastIndexOf(declName, ".") {
+    case Some(dot) -> Str.substring(declName, 0, dot) + "$" + Str.substring(declName, dot + 1)
+    case None -> declName
+  }
+}
+
+/// The entry of the function declared `declName` with `arity` parameters.  A function declared `Type.member` is a method the interface
+/// does not declare as a function: it is recorded under its emitted name (`Type$member`), which is tried second.
+pub func jvmFuncLinkOfDeclared(links: in RestoredJvmLinks, declName: in String, arity: in Int): Option[IfLink] {
+  match jvmFuncLinkOf(links, declName, arity) {
+    case Some(entry) -> Some(value = entry)
+    case None -> jvmFuncLinkOf(links, emittedNameOfDeclared(declName), arity)
+  }
+}
+
 // The links of the restored packages of the build in progress, read by the lowering that binds a call of a hidden export.  A
 // build sets them once, before any package is lowered; a package with no entry here has no JVM table.
 val restoredLinksCell: List[Map[String, RestoredJvmLinks]] = newList()
