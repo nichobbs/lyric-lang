@@ -681,7 +681,13 @@ func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtif
     maxTotalSize = 4294967296i64,
     maxRatio = 1000i64
   )
+  // A bundle holds one artifact per package, all of one JAR: its entries are read once.
+  val read: Map[String, Bool] = newMap()
   for ra in restoredArtifacts {
+    if read.containsKey(ra.dllPath) {
+      continue
+    }
+    read.add(ra.dllPath, true)
     if Str.endsWith(ra.dllPath, ".jar") {
       match File.readBytes(ra.dllPath) {
         case Ok(jar) -> match Zip.readZipDirectory(jar, limits) {
@@ -3702,7 +3708,7 @@ func jvmProjectFrontEnd(
   val restoredExternNames = pipeInterfaceExternNames(restoredIfaces, importedPkgs)
   for synArt in restoredArtifacts {
     val rf = synArt.source
-    val rPkgItems = pipeRestoredCheckerItems(restoredIfaces, restoredExternNames, synArt.packageName, rf).items
+    val rPkgItems = pipeRestoredCheckerItems(restoredIfaces, pipeRestoredExternNames(restoredExternNames, synArt.packageName, rf, synArt.contract.imports, synArt.contract.wholeImports, synArt.contract.reexports), synArt.packageName, rf).items
     importedPkgs.add(
       ImportedPackage(
         name = synArt.packageName,

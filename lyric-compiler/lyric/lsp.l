@@ -784,7 +784,12 @@ func checkImportedPackages(
   state: in LspState, file: in SourceFile, plugins: in Map[String, PluginExpand.PluginPackage]
 ): List[ImportedPackage] {
   if state.stdlibPackages.count == 0 {
-    state.stdlibPackages.add(MsilBridge.stdlibImportedPackagesFromSources(Emitter.findStdlibSources()))
+    state.stdlibPackages.add(
+      MsilBridge.stdlibImportedPackagesFromSourcesAndArtifacts(
+        Emitter.findStdlibSources(),
+        Emitter.compiledStdlibArtifactsAll(false)
+      )
+    )
   }
   val packages: List[ImportedPackage] = newList()
   for wp in buildImportedWorkspacePackages(state, file, plugins) {
@@ -1202,7 +1207,11 @@ func lspDocImports(state: in LspState, ctx: in LspDocContext): ImportScope {
 // reads them for `--target dotnet`: read on the first proof, then kept.
 func lspStdlibScope(state: in LspState): ImportScope {
   if state.stdlibScope.count == 0 {
-    state.stdlibScope.add(importScopeWithSources(emptyImportScope(), Emitter.findStdlibSources()))
+    var sc = importScopeWithSources(emptyImportScope(), Emitter.findStdlibSources())
+    for i in Emitter.compiledStdlibInterfaces() {
+      sc = importScopeWithInterface(sc, i)
+    }
+    state.stdlibScope.add(sc)
   }
   state.stdlibScope[0]
 }

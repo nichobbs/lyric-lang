@@ -999,3 +999,35 @@ test "synthesise artifact: qualified type of a package outside the restored set 
     case Err(_) -> ()
   }
 }
+
+// docs/70 phase 5c (D1551): an artifact shipped with the compiler (the installed standard library) is read without the standalone
+// re-check (`synthesiseArtifactTrusted`), a restored dependency from any other source takes it (`synthesiseArtifact`).  A
+// signature naming a type nothing declares shows which ran.
+test "an SDK artifact is not re-checked, a restored dependency is" {
+  val decls: List[Meta.ContractDecl] = newList()
+  decls.add(mkDecl("func", "f", "pub func f(x: NoSuchTypeAnywhere): Int"))
+  val art = mkArtifact("MyApp.Unresolved", decls)
+  match synthesiseArtifact(art, emptyDecls()) {
+    case Ok(_) -> assertTrue(false, "a restored dependency with an unresolvable signature is rejected by the re-check")
+    case Err(_) -> ()
+  }
+  match synthesiseArtifactTrusted(art) {
+    case Ok(sa) -> assertEqual(sa.packageName, "MyApp.Unresolved", "the SDK artifact is read without the re-check")
+    case Err(e) -> assertTrue(false, "the trusted load does not re-check: " + errorMessage(e))
+  }
+  // The decision is the loader's, not the package's name: a `Std.`-named artifact restored from anywhere but the SDK directory is
+  // re-checked like any other.
+  match synthesiseArtifact(mkArtifact("Std.Imposter", decls), emptyDecls()) {
+    case Ok(_) -> assertTrue(
+      false,
+      "a Std-named restored dependency is re-checked, its unresolvable signature rejected"
+    )
+    case Err(_) -> ()
+  }
+  val bad: List[Meta.ContractDecl] = newList()
+  bad.add(mkDecl("func", "broken", "pub func @@@ malformed garbage tokens"))
+  match synthesiseArtifactTrusted(mkArtifact("MyApp.Broken", bad)) {
+    case Ok(_) -> assertTrue(false, "a source that does not parse is still an error")
+    case Err(_) -> ()
+  }
+}

@@ -741,6 +741,29 @@ pub func synthesiseArtifactAmong(
   )
 }
 
+/// `art` as a `SynthesisedArtifact` without the standalone re-check `synthesiseArtifactAmong` runs: the contract's own source, with
+/// its imports, parsed and nothing more.  For an artifact shipped with this compiler (the SDK's own library directory, today the
+/// installed standard library), which the same build already checked when it wrote it, and whose declarations a consumer reads
+/// from the package interface; a dependency restored from a registry, git or a path takes `synthesiseArtifactAmong` (docs/70
+/// phase 5c, D1551).  Re-checking ~100 packages against every sibling's declarations on every build cost several seconds.
+/// `checkResult` is the check of an empty package, shared (no consumer reads it).
+pub func synthesiseArtifactTrusted(art: in RestoredArtifact): Result[SynthesisedArtifact, RestoredLoadError] {
+  val ownPr = parse(synthesiseSourceWithImports(art.contract, emptyPreamble()))
+  if ownPr.diagnostics.count > 0 {
+    return Err(error = SynthesisDiagnostics(path = art.dllPath, diags = ownPr.diagnostics))
+  }
+  Ok(
+    value = SynthesisedArtifact(
+      packageName = art.packageName,
+      version = art.version,
+      dllPath = art.dllPath,
+      contract = art.contract,
+      source = ownPr.file,
+      checkResult = checkContractSurface(parse("package Std.Trusted\n").file)
+    )
+  )
+}
+
 // Empty preamble — a fresh list each call so no caller can alias it.
 func emptyPreamble(): List[Meta.ContractDecl] {
   val e: List[Meta.ContractDecl] = newList()

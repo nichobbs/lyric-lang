@@ -3005,6 +3005,65 @@ pub func pipeInterfaceExternNames(dep: in TirBuild.DepDefaults, loaded: in List[
   names
 }
 
+/// `names` (`pipeInterfaceExternNames`) as a package that can see the packages `visible` reads them: a host type may be declared
+/// under a different name by each package (`System.DateTime` is `Instant` in `Std.TimeHost` and `FileTime` in `Std.FileHost`), and
+/// a package can name only the ones it declares, imports or re-exports.  The names the `visible` packages declare, qualified by
+/// the package, win over the global first-declared one (docs/70 phase 5c, D1551); a host type none of them declares keeps the
+/// name `names` has.
+pub func pipeExternNamesVisibleTo(names: in Map[String, String], visible: in List[String]): Map[String, String] {
+  val result: Map[String, String] = newMap()
+  val prefixes: List[String] = newList()
+  for v in visible {
+    prefixes.add(IfaceItems.externPackageKeyPrefix(v))
+  }
+  val own: Map[String, String] = newMap()
+  for k in mapKeys(names) {
+    val value = match mapGet(names, k) { case Some(n) -> n; case None -> continue }
+    if k.startsWith(IfaceItems.externPackageKeyMarker()) {
+      for pre in prefixes {
+        if k.startsWith(pre) {
+          own[k.substring(pre.length, k.length - pre.length)] = value
+        }
+      }
+    } else {
+      result[k] = value
+    }
+  }
+  for k in mapKeys(own) {
+    match mapGet(own, k) {
+      case Some(n) -> {
+        result[k] = n
+      }
+      case None -> ()
+    }
+  }
+  result
+}
+
+/// The extern type names the restored package `pkg` reads (`pipeExternNamesVisibleTo`): those declared by the packages its
+/// contract records as imported, imported whole or re-exported, and its own.
+pub func pipeRestoredExternNames(
+  names: in Map[String, String],
+  pkg: in String,
+  source: in SourceFile,
+  imports: in List[String],
+  wholeImports: in List[String],
+  reexports: in List[String],
+): Map[String, String] {
+  val visible: List[String] = newList()
+  for n in pipeRestoredImportNames(source, imports) {
+    visible.add(n)
+  }
+  for n in pipeRestoredWholeImportNames(source, wholeImports) {
+    visible.add(n)
+  }
+  for n in pipeRestoredReexportNames(source, reexports) {
+    visible.add(n)
+  }
+  visible.add(pkg)
+  pipeExternNamesVisibleTo(names, visible)
+}
+
 /// What the checker of a consumer reads of a restored dependency, and where it came from (docs/70 §9, D1541).
 pub record RestoredCheckerItems {
   items: List[Item]
@@ -3012,6 +3071,16 @@ pub record RestoredCheckerItems {
   /// metadata's synthesised source (no interface registered, a format older than 10, an interface that
   /// does not decode, or a default the interface does not carry).
   fromInterface: Bool
+}
+
+/// A hidden generic function the interface builds as the item `__priv_<Pkg>_<name>`: the interface's own carried body is what a
+/// consumer specialises, so no checker reads it, and its signature may name a private type the interface does not declare
+/// (`Std.Collections.Persistent`'s `PListSplit`), which would make the package's surface unresolvable (T0211, D1551).
+func isHiddenGenericItem(it: in Item): Bool {
+  match it.kind {
+    case IFunc(fd) -> fd.name.startsWith("__priv_")
+    case _ -> false
+  }
 }
 
 /// The cross-package items of the restored package `pkg` as its consumers' checker reads them: built from
@@ -3030,7 +3099,7 @@ pub func pipeRestoredCheckerItems(
     case Some(bytes) -> match IfaceItems.checkerItemsOfBytes(bytes, externNames) {
       case Some(built) -> {
         for it in built.items {
-          if pipeIsCrossPackageItem(it) {
+          if pipeIsCrossPackageItem(it) and not isHiddenGenericItem(it) {
             items.add(it)
           }
         }

@@ -631,10 +631,14 @@ func msilStdlibTirBuilds(
   interner: in DefPathInterner,
   depDefaults: in TirBuild.DepDefaults,
   iterResolver: in List[ExternIterResolver],
+  interfaceBacked: in List[String],
 ): List[TirBuild.PackageBuild] {
   val byName: Map[String, StdlibPkg] = newMap()
   for sp in stdlibPkgs {
-    byName.add(sp.name, sp)
+    // A package read from its interface has no source here: its generics are specialised from the bodies the interface carries.
+    if not containsName(interfaceBacked, sp.name) {
+      byName.add(sp.name, sp)
+    }
   }
   val closure = stdlibClosureOf(byName, seeds)
   val all = stdlibImportedPackages(stdlibPkgs)
@@ -927,6 +931,7 @@ pub func compileToMsilWithVersion(
   defines: in List[String],
   path: in String,
   contractsEnabled: in Bool = true,
+  stdlibArtifacts: in List[SynthesisedArtifact] = newList(),
 ): Bool {
   // Parse + `@cfg` erasure with an empty active set (plus the
   // `target.dotnet` pseudo-feature, D-N-013) — the same semantics a
@@ -956,6 +961,16 @@ pub func compileToMsilWithVersion(
   // codegen `registerStdlibArtifactTokens` consumes below to wire
   // cross-assembly `MemberRef` rows for `pub func` items.
   val stdlibPkgs = collectStdlibPackages(stdlibSources)
+  // The packages the installed compiled standard library declares that no source file did are read from its interfaces
+  // (docs/70 phase 5c, D1551), as a restored dependency's are; `ifaceDefaults` is what `Tir.Mono` takes their generics' bodies from.
+  val ifaceDefaults = pipeNewDepDefaults()
+  registerRestoredInterfaces(ifaceDefaults, stdlibArtifacts)
+  val interfaceStdlib: List[String] = newList()
+  val extNames = pipeInterfaceExternNames(ifaceDefaults, stdlibImportedPackages(stdlibPkgs))
+  for ap in stdlibPackagesFromArtifacts(stdlibArtifacts, ifaceDefaults, extNames, stdlibPkgs) {
+    stdlibPkgs.add(ap)
+    interfaceStdlib.add(ap.name)
+  }
   // Group stdlib items by package so each resolves against its own decls,
   // fixing the same-name cross-package type collision (#1488 category D).
   val importedPkgs = stdlibImportedPackages(stdlibPkgs)
@@ -1058,6 +1073,7 @@ pub func compileToMsilWithVersion(
     interfaceOut = singleFileIfaceOut,
     weaveTemplates = singleFileTemplates,
     weaveTypeIndex = Some(value = weaveTypeIndex),
+    depDefaults = ifaceDefaults,
     wantTir = true,
     tirOut = singleFileTirOut,
     sharedInterner = singleFileTirInterner
@@ -1099,8 +1115,9 @@ pub func compileToMsilWithVersion(
       stdlibPkgs,
       singleSeeds,
       singleFileTirInterner[0],
-      pipeNewDepDefaults(),
-      msilIterResolver(newMsilHostIterIndex(newList()))
+      ifaceDefaults,
+      msilIterResolver(newMsilHostIterIndex(newList())),
+      interfaceStdlib
     )
     val wrap: Map[String, Bool] = newMap()
     wrap.add(singleFileTirOut[0].pkg.name, hasWrappingArith(file))
@@ -1119,7 +1136,7 @@ pub func compileToMsilWithVersion(
       declaredNames,
       contractsEnabled,
       singleDeps,
-      pipeNewDepDefaults(),
+      ifaceDefaults,
       singleRange
     )
     for un in mapKeys(tb.units) {
@@ -1988,7 +2005,14 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
         seeds.add(segmentsToString(im.path.segments))
       }
     }
-    msilStdlibTirBuilds(stdlibPkgs, seeds, projTirInterner[0], projDepDefaults, msilIterResolver(hostIterIx))
+    msilStdlibTirBuilds(
+      stdlibPkgs,
+      seeds,
+      projTirInterner[0],
+      projDepDefaults,
+      msilIterResolver(hostIterIx),
+      fe.interfaceStdlib
+    )
   } else {
     noDeps
   }
@@ -2493,6 +2517,7 @@ pub func checkSourceTypesForFeatures(
   path: in String,
   activeFeatures: in List[String],
   declaredFeatures: in List[String],
+  stdlibArtifacts: in List[SynthesisedArtifact] = newList(),
 ): List[DiagUtil.LocatedDiagnostic] {
   val located: List[DiagUtil.LocatedDiagnostic] = newList()
   val noFiles: List[String] = newList()
@@ -2515,11 +2540,14 @@ pub func checkSourceTypesForFeatures(
     case None -> return located
   }
   val checkedFile = resolveTypeAliasesMsil(rewritten)
-  val stdPkgs = stdlibImportedPackages(collectStdlibPackages(stdlibSources))
+  val ifaceDefaults = pipeNewDepDefaults()
+  val stdPkgs = stdlibImportedPackagesWithArtifacts(stdlibSources, stdlibArtifacts, ifaceDefaults)
   val _ = pipeCheckFront(
     checkedFile,
     stdPkgs,
-    checkOptions(path, noFiles, "", msilIterResolver(newMsilHostIterIndex(newList()))),
+    checkOptions(path, noFiles, "", msilIterResolver(newMsilHostIterIndex(newList()))).copy(
+      depDefaults = ifaceDefaults
+    ),
     collectDiagnostics(located)
   )
   located
@@ -2534,7 +2562,13 @@ func registerRestoredInterfaces(store: in TirBuild.DepDefaults, restoredArtifact
     resetRestoredInterfaces()
   }
   val prefix = "Lyric.Interface."
+  // A bundle holds one artifact per package, all of one assembly: its resources are read once.
+  val read: Map[String, Bool] = newMap()
   for ra in restoredArtifacts {
+    if read.containsKey(ra.dllPath) {
+      continue
+    }
+    read.add(ra.dllPath, true)
     match Mdr.openResourceImage(ra.dllPath) {
       case Some(ri) -> {
         for name in Mdr.resourceNamesIn(ri) {
@@ -2595,6 +2629,69 @@ pub func stdlibImportedPackagesFromSources(stdlibSources: in List[String]): List
   stdlibImportedPackages(collectStdlibPackages(stdlibSources))
 }
 
+/// `stdlibImportedPackagesWithArtifacts` for a caller that checks no call's defaults (the language server).
+pub func stdlibImportedPackagesFromSourcesAndArtifacts(
+  stdlibSources: in List[String],
+  stdlibArtifacts: in List[SynthesisedArtifact],
+): List[ImportedPackage] {
+  stdlibImportedPackagesWithArtifacts(stdlibSources, stdlibArtifacts, pipeNewDepDefaults())
+}
+
+/// `stdlibImportedPackagesFromSources` with the packages the installed compiled standard library declares that no source did
+/// (`stdlibArtifacts`, docs/70 phase 5c, D1551), read from their interfaces, which are registered in `dep` for the check.
+pub func stdlibImportedPackagesWithArtifacts(
+  stdlibSources: in List[String],
+  stdlibArtifacts: in List[SynthesisedArtifact],
+  dep: in TirBuild.DepDefaults,
+): List[ImportedPackage] {
+  val pkgs = collectStdlibPackages(stdlibSources)
+  registerRestoredInterfaces(dep, stdlibArtifacts)
+  for ap in stdlibPackagesFromArtifacts(stdlibArtifacts, dep, pipeInterfaceExternNames(dep, stdlibImportedPackages(pkgs)), pkgs) {
+    pkgs.add(ap)
+  }
+  stdlibImportedPackages(pkgs)
+}
+
+/// The standard-library packages the installed compiled standard library declares (docs/70 phase 5c, D1551), as the codegen
+/// registers them: one `StdlibPkg` per artifact of `arts` named `Std.*` that `have` (the packages loaded as source) does not
+/// declare, its items read from the package interface registered in `dep` (`pipeRestoredCheckerItems`, the contract metadata's
+/// source when the interface cannot be read).  Their generic functions have no body here: `Tir.Mono` takes a body from the
+/// interface (`pipeCarriedProvider`), so `msilStdlibTirBuilds` leaves these packages out.
+func stdlibPackagesFromArtifacts(
+  arts: in List[SynthesisedArtifact],
+  dep: in TirBuild.DepDefaults,
+  externNames: in Map[String, String],
+  have: in List[StdlibPkg],
+): List[StdlibPkg] {
+  val known: Map[String, Bool] = newMap()
+  for h in have {
+    known.add(h.name, true)
+  }
+  val pkgs: List[StdlibPkg] = newList()
+  for art in arts {
+    // The standard library is the assembly the SDK ships, not whatever package is named `Std.*` (`lyric-logging` is `Std.Logging`).
+    if not isSdkStdlibArtifactMsil(art) or known.containsKey(art.packageName) {
+      continue
+    }
+    known.add(art.packageName, true)
+    val noPrivate: List[Item] = newList()
+    pkgs.add(
+      StdlibPkg(
+        name = art.packageName,
+        items = pipeRestoredCheckerItems(dep, pipeRestoredExternNames(externNames, art.packageName, art.source, art.contract.imports, art.contract.wholeImports, art.contract.reexports), art.packageName, art.source).items,
+        file = art.source,
+        imports = pipeRestoredImportNames(art.source, art.contract.imports),
+        wholeImports = pipeRestoredWholeImportNames(art.source, art.contract.wholeImports),
+        importDecls = art.source.imports,
+        reexports = pipeRestoredReexportNames(art.source, art.contract.reexports),
+        selectedImports = pipeRestoredSelectedImportNames(art.source, art.contract.selectedImports),
+        privateGenericItems = noPrivate
+      )
+    )
+  }
+  pkgs
+}
+
 /// Each standard-library package as the type checker imports it.
 func stdlibImportedPackages(stdlibPkgs: in List[StdlibPkg]): List[ImportedPackage] {
   val importedPkgs: List[ImportedPackage] = newList()
@@ -2623,6 +2720,9 @@ record ProjectFrontEnd {
   /// of the project's packages (docs/70 §9.6).
   restoredIfaces: TirBuild.DepDefaults
   stdlibPkgs: List[StdlibPkg]
+  /// The names of the `stdlibPkgs` read from the installed compiled standard library's interfaces rather than loaded as source
+  /// (docs/70 phase 5c, D1551).
+  interfaceStdlib: List[String]
   baseImportedPkgs: List[ImportedPackage]
   parsedPkgs: List[ParsedUserPkg]
   inBundleItems: Map[String, List[Item]]
@@ -2662,7 +2762,8 @@ func projectFrontEnd(
   var ri0 = 0
   while ri0 < restoredArtifacts.count {
     val rPkgName = segmentsToString(restoredArtifacts[ri0].source.packageDecl.path.segments)
-    val rItems = pipeRestoredCheckerItems(restoredIfaces, restoredExternNames, rPkgName, restoredArtifacts[ri0].source).items
+    val rArt = restoredArtifacts[ri0]
+    val rItems = pipeRestoredCheckerItems(restoredIfaces, pipeRestoredExternNames(restoredExternNames, rPkgName, rArt.source, rArt.contract.imports, rArt.contract.wholeImports, rArt.contract.reexports), rPkgName, rArt.source).items
     baseImportedPkgs.add(
       ImportedPackage(
         name = rPkgName,
@@ -2680,6 +2781,13 @@ func projectFrontEnd(
       )
     )
     ri0 = ri0 + 1
+  }
+  // The standard library's packages that were not loaded as source are the ones its compiled bundle declares: read from the
+  // interfaces registered above, as every other restored dependency (docs/70 phase 5c, D1551).
+  val interfaceStdlib: List[String] = newList()
+  for ap in stdlibPackagesFromArtifacts(restoredArtifacts, restoredIfaces, restoredExternNames, stdlibPkgs) {
+    stdlibPkgs.add(ap)
+    interfaceStdlib.add(ap.name)
   }
 
   // Phase 1a: parse + cfg-erase + alias-rewrite every user package
@@ -2856,6 +2964,7 @@ func projectFrontEnd(
     value = ProjectFrontEnd(
       restoredIfaces = restoredIfaces,
       stdlibPkgs = stdlibPkgs,
+      interfaceStdlib = interfaceStdlib,
       baseImportedPkgs = baseImportedPkgs,
       parsedPkgs = parsedPkgs,
       inBundleItems = derivedItems,

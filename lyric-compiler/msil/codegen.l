@@ -26962,6 +26962,13 @@ func foldConstInitToInt(cctx: in CodegenCtx, pkgName: in String, init: in Expr):
 /// Walk every `SynthesisedArtifact` in `cctx.restoredArtifacts` and
 /// register its type-shaped public decls into the cross-package
 /// symbol tables.  Call once after `newCodegenCtx`, before the
+/// True for an artifact of the standard library the SDK ships (`Lyric.Stdlib.dll`), whose references `registerStdlibArtifactTokens`
+/// registers under the standard library's own conventions.  Decided by the assembly, not by a `Std.` name: `lyric-logging` is the
+/// package `Std.Logging`, an ordinary restored library (docs/70 phase 5c, D1551).
+pub func isSdkStdlibArtifactMsil(art: in SynthesisedArtifact): Bool {
+  art.dllPath.endsWith("Lyric.Stdlib.dll")
+}
+
 /// per-package `addPackageTokens` pre-scan.
 pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
   // Global two-pass registration (mirrors `registerStdlibArtifactTokens`):
@@ -26976,7 +26983,7 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
   // `Lyric.Parser`'s `ParseResult` TypeRef exists before `Lyric.Weaver`'s
   // functions (which return Parser-typed values) are encoded.
   //
-  // Standard-library packages (`Std.*`) are authoritatively registered by
+  // Artifacts of the SDK's `Lyric.Stdlib.dll` (`isSdkStdlibArtifactMsil`) are authoritatively registered by
   // `registerStdlibArtifactTokens` from the full `lyric-stdlib/std/*.l`
   // sources, which every project build loads unconditionally
   // (`emitProjectInProcess` -> `findStdlibSources`).  When `Lyric.Stdlib`
@@ -26998,7 +27005,7 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
   var ai = 0
   while ai < cctx.restoredArtifacts.count {
     val art = cctx.restoredArtifacts[ai]
-    if String.startsWith(art.packageName, "Std.") {
+    if isSdkStdlibArtifactMsil(art) {
       ai = ai + 1
       continue
     }
@@ -27049,7 +27056,7 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
   var ae = 0
   while ae < cctx.restoredArtifacts.count {
     val art = cctx.restoredArtifacts[ae]
-    if not String.startsWith(art.packageName, "Std.") {
+    if not isSdkStdlibArtifactMsil(art) {
       for it in art.source.items {
         match it.kind {
           case IEnum(decl) -> registerEnumDeclMsil(cctx, art.packageName, decl)
@@ -27067,7 +27074,7 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
   var aj = 0
   while aj < cctx.restoredArtifacts.count {
     val art = cctx.restoredArtifacts[aj]
-    if String.startsWith(art.packageName, "Std.") {
+    if isSdkStdlibArtifactMsil(art) {
       aj = aj + 1
       continue
     }
