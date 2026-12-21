@@ -52,9 +52,9 @@ Fix, then re-run until `discharged == total`.
 ## 4. What not to do
 
 - **Do not weaken a contract to get green.** Deleting the `ensures:` that fails, or loosening it to `true`, proves nothing. If the clause is wrong, say what is true; if the code is wrong, fix the code.
-- **Do not add `@axiom` or `assume` to make a goal pass.** Either one makes the proof depend on a statement nobody checked. `assume` is allowed only inside `unsafe` under `@proof_required(unsafe_blocks_allowed)` (neither type-checks today, #10258), and `@axiom` only for a real host boundary, reviewed against `docs/17-axiom-audit.md`.
+- **Do not add `@axiom` or an `unsafe` block to make a goal pass.** Either one makes the proof depend on a statement nobody checked: an `unsafe` block (allowed only under `@proof_required(unsafe_blocks_allowed)`) assumes what its assertions state, and `@axiom` is for a real host boundary, reviewed against `docs/17-axiom-audit.md`.
 - **Do not use `--allow-unverified` as a fix.** It turns `V0007` from an error into a warning and the goal stays unproved.
-- **Do not hide the gap.** After a green run, read `assumptions` in the `--json` output. It lists every `@axiom` function the proof called (`axiomCalls`), every `assume` (`assumes`, empty until `assume` type-checks, #10258) and whether `--allow-unverified` was used. Report what it lists. `docs/15-phase-4-proof-plan.md` section 18 states what a proof does and does not establish: partial correctness only (termination is not proved), under the stated numeric model, and not covering the solver, compiler or runtime.
+- **Do not hide the gap.** After a green run, read `assumptions` in the `--json` output. It lists every `@axiom` function the proof called (`axiomCalls`), every `unsafe` block (`unsafeBlocks`) and whether `--allow-unverified` was used. Report what it lists. `docs/15-phase-4-proof-plan.md` section 18 states what a proof does and does not establish: partial correctness only (termination is not proved), under the stated numeric model, and not covering the solver, compiler or runtime.
 
 ## 5. Worked tasks
 

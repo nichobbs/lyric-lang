@@ -29,7 +29,7 @@ run() {
 rc="$(run "$lyric_bin" prove "$examples/axiom/main.l")"
 [ "$rc" -eq 0 ] || fail "axiom: expected the proof to go through"
 grep -Eq "([0-9]+)/\1 obligations discharged" "$out" || fail "axiom: expected every obligation discharged"
-grep -q 'taken as given without proof: 1 @axiom call(s), 0 assume statement(s)' "$out" || fail "axiom: expected the taken-as-given line"
+grep -q 'taken as given without proof: 1 @axiom call(s), 0 unsafe block(s)' "$out" || fail "axiom: expected the taken-as-given line"
 echo "PASS: axiom, human line"
 
 rc="$(run "$lyric_bin" prove --json "$examples/axiom/main.l")"
@@ -48,5 +48,18 @@ echo "PASS: none, no line"
 
 rc="$(run "$lyric_bin" prove --json "$examples/none/main.l")"
 [ "$rc" -eq 0 ] || fail "none --json: expected exit 0"
-tr -d ' \n' < "$out" | grep -q '"axiomCalls":\[\],"assumes":\[\],"allowUnverified":false' || fail "none --json: expected empty assumption lists"
+tr -d ' \n' < "$out" | grep -q '"axiomCalls":\[\],"unsafeBlocks":\[\],"allowUnverified":false' || fail "none --json: expected empty assumption lists"
 echo "PASS: none, --json empty lists"
+
+# An unsafe block: its assertion is assumed (not an obligation), and the block
+# is listed as a site the proof takes as given.
+rc="$(run "$lyric_bin" prove "$examples/unsafe/main.l")"
+[ "$rc" -eq 0 ] || fail "unsafe: expected the proof to go through"
+grep -Eq "([0-9]+)/\1 obligations discharged" "$out" || fail "unsafe: expected every obligation discharged"
+grep -q '0 @axiom call(s), 1 unsafe block(s)' "$out" || fail "unsafe: expected the unsafe block counted"
+echo "PASS: unsafe, human line"
+
+rc="$(run "$lyric_bin" prove --json "$examples/unsafe/main.l")"
+[ "$rc" -eq 0 ] || fail "unsafe --json: expected exit 0"
+tr -d ' \n' < "$out" | grep -q '"unsafeBlocks":\[{"function":"trusted"' || fail "unsafe --json: expected the block listed under unsafeBlocks"
+echo "PASS: unsafe, --json assumes"

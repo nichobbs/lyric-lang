@@ -37,9 +37,10 @@ pub record AxiomCall {
   span: Span
 }
 
-/// An `assume` statement in a `@proof_required` function (allowed only inside `unsafe { }`, V0009): a fact
-/// its author asserts without proof.
-pub record AssumeUse {
+/// A site in a `@proof_required` function where its author assumes a fact without proof: an `unsafe { }` block
+/// (the assertions in it are assumed for the code after it) or an `assume` statement inside one (V0009; `assume`
+/// is not yet a name the type checker knows, #10258).
+pub record UnsafeUse {
   function: String
   span: Span
 }
@@ -69,7 +70,7 @@ pub record ModeCheckResult {
   level: VerificationLevel
   diagnostics: List[Diagnostic]
   axiomCalls: List[AxiomCall] = newList()
-  assumes: List[AssumeUse] = newList()
+  unsafeBlocks: List[UnsafeUse] = newList()
   // ─────────────────────────────────────────────────────────────────────────────
   // §2. Callee table construction.
   // ─────────────────────────────────────────────────────────────────────────────
@@ -970,80 +971,66 @@ func checkQuantifierDomains(fileLevel: in VerificationLevel, file: in SourceFile
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// §7. V0009 — `assume` only in unsafe blocks in proof-required code.
+// §7. The `unsafe { }` blocks of proof-required code: each is a site where the author assumes facts (#10258).
 // ─────────────────────────────────────────────────────────────────────────────
-func walkExprAssume(diag: in List[Diagnostic], uses: in List[Span], inUnsafe: in Bool, e: in Expr): Unit {
+func walkExprUnsafeSites(uses: in List[Span], e: in Expr): Unit {
   match e.kind {
     case ECall(callee, args) -> {
-      match callee.kind {
-        case EPath(path) -> {
-          if path.segments.count == 1 and path.segments[0] == "assume" {
-            if inUnsafe {
-              uses.add(e.span)
-            } else {
-              diag.add(
-                errorDiagnostic(
-                  "V0009",
-                  "assume may only appear inside an unsafe { } block in proof-required code; wrap in unsafe { } or remove",
-                  e.span
-                )
-              )
-            }
-          }
-        }
-        case _ -> {
-        }
-      }
-      walkExprAssume(diag, uses, inUnsafe, callee)
+      walkExprUnsafeSites(uses, callee)
       var ai = 0
       while ai < args.count {
         match args[ai] {
-          case CANamed(_, v, _) -> walkExprAssume(diag, uses, inUnsafe, v)
-          case CAPositional(v) -> walkExprAssume(diag, uses, inUnsafe, v)
+          case CANamed(_, v, _) -> walkExprUnsafeSites(uses, v)
+          case CAPositional(v) -> walkExprUnsafeSites(uses, v)
         }
         ai = ai + 1
       }
     }
-    case EUnsafe(blk) -> walkBlockAssume(diag, uses, true, blk)
-    case EBlock(blk) -> walkBlockAssume(diag, uses, inUnsafe, blk)
-    case EParen(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
-    case EOld(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
-    case ETry(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
-    case EAwait(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
-    case EYield(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
-    case ESpawn(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
-    case EPropagate(inner) -> walkExprAssume(diag, uses, inUnsafe, inner)
+    case EUnsafe(blk) -> {
+      // The block is itself a site where the author assumes facts without proof: what its assertions state is
+      // assumed for the code after it (docs/15 section 4.1).
+      uses.add(e.span)
+      walkBlockUnsafeSites(uses, blk)
+    }
+    case EBlock(blk) -> walkBlockUnsafeSites(uses, blk)
+    case EParen(inner) -> walkExprUnsafeSites(uses, inner)
+    case EOld(inner) -> walkExprUnsafeSites(uses, inner)
+    case ETry(inner) -> walkExprUnsafeSites(uses, inner)
+    case EAwait(inner) -> walkExprUnsafeSites(uses, inner)
+    case EYield(inner) -> walkExprUnsafeSites(uses, inner)
+    case ESpawn(inner) -> walkExprUnsafeSites(uses, inner)
+    case EPropagate(inner) -> walkExprUnsafeSites(uses, inner)
     case ETuple(exprs) -> {
       var i = 0
       while i < exprs.count {
-        walkExprAssume(diag, uses, inUnsafe, exprs[i])
+        walkExprUnsafeSites(uses, exprs[i])
         i = i + 1
       }
     }
     case EList(exprs) -> {
       var i = 0
       while i < exprs.count {
-        walkExprAssume(diag, uses, inUnsafe, exprs[i])
+        walkExprUnsafeSites(uses, exprs[i])
         i = i + 1
       }
     }
     case EIf(cond, thenBranch, elseOpt, _) -> {
-      walkExprAssume(diag, uses, inUnsafe, cond)
-      walkEobAssume(diag, uses, inUnsafe, thenBranch)
+      walkExprUnsafeSites(uses, cond)
+      walkEobUnsafeSites(uses, thenBranch)
       match elseOpt {
-        case Some(eb) -> walkEobAssume(diag, uses, inUnsafe, eb)
+        case Some(eb) -> walkEobUnsafeSites(uses, eb)
         case None -> {
         }
       }
     }
     case EMatch(scrutinee, arms) -> {
-      walkExprAssume(diag, uses, inUnsafe, scrutinee)
+      walkExprUnsafeSites(uses, scrutinee)
       var ai = 0
       while ai < arms.count {
         val arm = arms[ai]
-        walkEobAssume(diag, uses, inUnsafe, arm.body)
+        walkEobUnsafeSites(uses, arm.body)
         match arm.guard {
-          case Some(g) -> walkExprAssume(diag, uses, inUnsafe, g)
+          case Some(g) -> walkExprUnsafeSites(uses, g)
           case None -> {
           }
         }
@@ -1051,46 +1038,46 @@ func walkExprAssume(diag: in List[Diagnostic], uses: in List[Span], inUnsafe: in
       }
     }
     case EForall(_, whereOpt, body, _) -> {
-      walkExprAssume(diag, uses, inUnsafe, body)
+      walkExprUnsafeSites(uses, body)
       match whereOpt {
-        case Some(w) -> walkExprAssume(diag, uses, inUnsafe, w)
+        case Some(w) -> walkExprUnsafeSites(uses, w)
         case None -> {
         }
       }
     }
     case EExists(_, whereOpt, body, _) -> {
-      walkExprAssume(diag, uses, inUnsafe, body)
+      walkExprUnsafeSites(uses, body)
       match whereOpt {
-        case Some(w) -> walkExprAssume(diag, uses, inUnsafe, w)
+        case Some(w) -> walkExprUnsafeSites(uses, w)
         case None -> {
         }
       }
     }
-    case ETypeApp(fn, _) -> walkExprAssume(diag, uses, inUnsafe, fn)
+    case ETypeApp(fn, _) -> walkExprUnsafeSites(uses, fn)
     case EIndex(recv, indices) -> {
-      walkExprAssume(diag, uses, inUnsafe, recv)
+      walkExprUnsafeSites(uses, recv)
       var ii = 0
       while ii < indices.count {
-        walkExprAssume(diag, uses, inUnsafe, indices[ii])
+        walkExprUnsafeSites(uses, indices[ii])
         ii = ii + 1
       }
     }
-    case EMember(recv, _) -> walkExprAssume(diag, uses, inUnsafe, recv)
-    case EPrefix(_, x) -> walkExprAssume(diag, uses, inUnsafe, x)
+    case EMember(recv, _) -> walkExprUnsafeSites(uses, recv)
+    case EPrefix(_, x) -> walkExprUnsafeSites(uses, x)
     case EBinop(_, l, r) -> {
-      walkExprAssume(diag, uses, inUnsafe, l)
-      walkExprAssume(diag, uses, inUnsafe, r)
+      walkExprUnsafeSites(uses, l)
+      walkExprUnsafeSites(uses, r)
     }
     case EAssign(t, _, v) -> {
-      walkExprAssume(diag, uses, inUnsafe, t)
-      walkExprAssume(diag, uses, inUnsafe, v)
+      walkExprUnsafeSites(uses, t)
+      walkExprUnsafeSites(uses, v)
     }
-    case ELambda(_, body) -> walkBlockAssume(diag, uses, inUnsafe, body)
+    case ELambda(_, body) -> walkBlockUnsafeSites(uses, body)
     case EInterpolated(segs) -> {
       var si = 0
       while si < segs.count {
         match segs[si] {
-          case ISExpr(x) -> walkExprAssume(diag, uses, inUnsafe, x)
+          case ISExpr(x) -> walkExprUnsafeSites(uses, x)
           case ISText(_, _) -> {
           }
         }
@@ -1100,15 +1087,15 @@ func walkExprAssume(diag: in List[Diagnostic], uses: in List[Span], inUnsafe: in
     case ERange(bound) -> {
       match bound {
         case RBClosed(lo, hi) -> {
-          walkExprAssume(diag, uses, inUnsafe, lo)
-          walkExprAssume(diag, uses, inUnsafe, hi)
+          walkExprUnsafeSites(uses, lo)
+          walkExprUnsafeSites(uses, hi)
         }
         case RBHalfOpen(lo, hi, _) -> {
-          walkExprAssume(diag, uses, inUnsafe, lo)
-          walkExprAssume(diag, uses, inUnsafe, hi)
+          walkExprUnsafeSites(uses, lo)
+          walkExprUnsafeSites(uses, hi)
         }
-        case RBLowerOpen(hi) -> walkExprAssume(diag, uses, inUnsafe, hi)
-        case RBUpperOpen(lo) -> walkExprAssume(diag, uses, inUnsafe, lo)
+        case RBLowerOpen(hi) -> walkExprUnsafeSites(uses, hi)
+        case RBUpperOpen(lo) -> walkExprUnsafeSites(uses, lo)
       }
     }
     case ELiteral(_) -> {
@@ -1124,39 +1111,39 @@ func walkExprAssume(diag: in List[Diagnostic], uses: in List[Span], inUnsafe: in
   }
 }
 
-func walkEobAssume(diag: in List[Diagnostic], uses: in List[Span], inUnsafe: in Bool, eob: in ExprOrBlock): Unit {
+func walkEobUnsafeSites(uses: in List[Span], eob: in ExprOrBlock): Unit {
   match eob {
-    case EOBExpr(e) -> walkExprAssume(diag, uses, inUnsafe, e)
-    case EOBBlock(blk) -> walkBlockAssume(diag, uses, inUnsafe, blk)
+    case EOBExpr(e) -> walkExprUnsafeSites(uses, e)
+    case EOBBlock(blk) -> walkBlockUnsafeSites(uses, blk)
   }
 }
 
-func walkBlockAssume(diag: in List[Diagnostic], uses: in List[Span], inUnsafe: in Bool, blk: in Block): Unit {
+func walkBlockUnsafeSites(uses: in List[Span], blk: in Block): Unit {
   var i = 0
   while i < blk.statements.count {
     val st = blk.statements[i]
     match st.kind {
-      case SExpr(x) -> walkExprAssume(diag, uses, inUnsafe, x)
+      case SExpr(x) -> walkExprUnsafeSites(uses, x)
       case SAssign(t, _, v) -> {
-        walkExprAssume(diag, uses, inUnsafe, t)
-        walkExprAssume(diag, uses, inUnsafe, v)
+        walkExprUnsafeSites(uses, t)
+        walkExprUnsafeSites(uses, v)
       }
       case SReturn(valOpt) -> {
         match valOpt {
-          case Some(v) -> walkExprAssume(diag, uses, inUnsafe, v)
+          case Some(v) -> walkExprUnsafeSites(uses, v)
           case None -> {
           }
         }
       }
-      case SThrow(x) -> walkExprAssume(diag, uses, inUnsafe, x)
-      case SInvariant(x) -> walkExprAssume(diag, uses, inUnsafe, x)
+      case SThrow(x) -> walkExprUnsafeSites(uses, x)
+      case SInvariant(x) -> walkExprUnsafeSites(uses, x)
       case SLocal(binding) -> {
         match binding {
-          case LBVal(_, _, init) -> walkExprAssume(diag, uses, inUnsafe, init)
-          case LBLet(_, _, init) -> walkExprAssume(diag, uses, inUnsafe, init)
+          case LBVal(_, _, init) -> walkExprUnsafeSites(uses, init)
+          case LBLet(_, _, init) -> walkExprUnsafeSites(uses, init)
           case LBVar(_, _, initOpt) -> {
             match initOpt {
-              case Some(init) -> walkExprAssume(diag, uses, inUnsafe, init)
+              case Some(init) -> walkExprUnsafeSites(uses, init)
               case None -> {
               }
             }
@@ -1164,32 +1151,32 @@ func walkBlockAssume(diag: in List[Diagnostic], uses: in List[Span], inUnsafe: i
         }
       }
       case STry(body, catches, finally_) -> {
-        walkBlockAssume(diag, uses, inUnsafe, body)
+        walkBlockUnsafeSites(uses, body)
         var ci = 0
         while ci < catches.count {
-          walkBlockAssume(diag, uses, inUnsafe, catches[ci].body)
+          walkBlockUnsafeSites(uses, catches[ci].body)
           ci = ci + 1
         }
         match finally_ {
           case None -> {
           }
-          case Some(fb) -> walkBlockAssume(diag, uses, inUnsafe, fb)
+          case Some(fb) -> walkBlockUnsafeSites(uses, fb)
         }
       }
-      case SDefer(body) -> walkBlockAssume(diag, uses, inUnsafe, body)
-      case SScope(_, body) -> walkBlockAssume(diag, uses, inUnsafe, body)
+      case SDefer(body) -> walkBlockUnsafeSites(uses, body)
+      case SScope(_, body) -> walkBlockUnsafeSites(uses, body)
       case SFor(_, _, iter, body) -> {
-        walkExprAssume(diag, uses, inUnsafe, iter)
-        walkBlockAssume(diag, uses, inUnsafe, body)
+        walkExprUnsafeSites(uses, iter)
+        walkBlockUnsafeSites(uses, body)
       }
       case SWhile(_, cond, body) -> {
-        walkExprAssume(diag, uses, inUnsafe, cond)
-        walkBlockAssume(diag, uses, inUnsafe, body)
+        walkExprUnsafeSites(uses, cond)
+        walkBlockUnsafeSites(uses, body)
       }
-      case SLoop(_, body) -> walkBlockAssume(diag, uses, inUnsafe, body)
+      case SLoop(_, body) -> walkBlockUnsafeSites(uses, body)
       case SRule(l, r) -> {
-        walkExprAssume(diag, uses, inUnsafe, l)
-        walkExprAssume(diag, uses, inUnsafe, r)
+        walkExprUnsafeSites(uses, l)
+        walkExprUnsafeSites(uses, r)
       }
       case SBreak(_) -> {
       }
@@ -1202,12 +1189,7 @@ func walkBlockAssume(diag: in List[Diagnostic], uses: in List[Span], inUnsafe: i
   }
 }
 
-func checkAssumeUsage(
-  fileLevel: in VerificationLevel,
-  file: in SourceFile,
-  diag: in List[Diagnostic],
-  assumes: in List[AssumeUse],
-): Unit {
+func checkUnsafeSites(fileLevel: in VerificationLevel, file: in SourceFile, blocks: in List[UnsafeUse]): Unit {
   if not vlIsProofRequired(fileLevel) {
     return
   }
@@ -1223,13 +1205,13 @@ func checkAssumeUsage(
             }
             case Some(body) -> {
               match body {
-                case FBExpr(e) -> walkExprAssume(diag, uses, false, e)
-                case FBBlock(blk) -> walkBlockAssume(diag, uses, false, blk)
+                case FBExpr(e) -> walkExprUnsafeSites(uses, e)
+                case FBBlock(blk) -> walkBlockUnsafeSites(uses, blk)
               }
             }
           }
           for sp in uses {
-            assumes.add(AssumeUse(function = fn.name, span = sp))
+            blocks.add(UnsafeUse(function = fn.name, span = sp))
           }
         }
       }
@@ -5381,7 +5363,7 @@ pub func checkFileWithImportsAndExtra(
   val callees = calleeTableOfFile(fileLevel, file)
   val views = importViews(file, imports)
   val axiomCalls: List[AxiomCall] = newList()
-  val assumes: List[AssumeUse] = newList()
+  val unsafeBlocks: List[UnsafeUse] = newList()
   var i = 0
   while i < file.items.count {
     match file.items[i].kind {
@@ -5393,9 +5375,9 @@ pub func checkFileWithImportsAndExtra(
   }
   checkAxiomBodies(fileLevel, file, diag)
   checkQuantifierDomains(fileLevel, file, diag)
-  checkAssumeUsage(fileLevel, file, diag, assumes)
+  checkUnsafeSites(fileLevel, file, unsafeBlocks)
   checkImportLevels(fileLevel, file, imports, diag)
-  ModeCheckResult(level = fileLevel, diagnostics = diag, axiomCalls = axiomCalls, assumes = assumes)
+  ModeCheckResult(level = fileLevel, diagnostics = diag, axiomCalls = axiomCalls, unsafeBlocks = unsafeBlocks)
 }
 
 pub func checkFileWithImports(file: in SourceFile, imports: in List[ImportedMeta]): ModeCheckResult {
