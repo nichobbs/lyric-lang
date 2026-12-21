@@ -750,7 +750,17 @@ test "stop: a second stop that overlaps the first returns only once the server i
   startTask(
     { ->
       runGuarded(
-        { -> val _ = Grpc.callUnary(ch, "t", "Drain", bytesOf([4, 5]), Grpc.defaultOptions()); outcome.slowDone = true },
+        { ->
+          match Grpc.callUnary(ch, "t", "Drain", bytesOf([4, 5]), Grpc.defaultOptions()) {
+            case Std.Core.Ok(r) -> {
+              outcome.lastLength = r.length
+            }
+            case Std.Core.Err(st) -> {
+              outcome.lastLength = -100 - codeOf(st)
+            }
+          }
+          outcome.slowDone = true
+        },
         { _ -> outcome.slowDone = true }
       )
     }
@@ -760,7 +770,8 @@ test "stop: a second stop that overlaps the first returns only once the server i
   sleepMillis(50)
   Grpc.stop(server, 5000)
   assertEqualInt(Grpc.serverPort(server), 0, "the second stop waited for the first to finish")
-  assertTrue(outcome.slowDone, "the call in flight had been drained by then")
+  assertTrue(waitFor(5000, { -> outcome.slowDone }), "the call returned")
+  assertEqualInt(outcome.lastLength, 2, "the call in flight was drained, not cut off")
   Grpc.stop(server, 0)
   Grpc.closeChannel(ch)
 }
