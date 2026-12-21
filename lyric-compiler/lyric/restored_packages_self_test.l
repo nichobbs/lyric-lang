@@ -1015,6 +1015,15 @@ test "an SDK artifact is not re-checked, a restored dependency is" {
     case Ok(sa) -> assertEqual(sa.packageName, "MyApp.Unresolved", "the SDK artifact is read without the re-check")
     case Err(e) -> assertTrue(false, "the trusted load does not re-check: " + errorMessage(e))
   }
+  // The decision is the loader's, not the package's name: a `Std.`-named artifact restored from anywhere but the SDK directory is
+  // re-checked like any other.
+  match synthesiseArtifact(mkArtifact("Std.Imposter", decls), emptyDecls()) {
+    case Ok(_) -> assertTrue(
+      false,
+      "a Std-named restored dependency is re-checked, its unresolvable signature rejected"
+    )
+    case Err(_) -> ()
+  }
   val bad: List[Meta.ContractDecl] = newList()
   bad.add(mkDecl("func", "broken", "pub func @@@ malformed garbage tokens"))
   match synthesiseArtifactTrusted(mkArtifact("MyApp.Broken", bad)) {
