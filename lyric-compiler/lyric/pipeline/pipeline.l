@@ -2449,8 +2449,9 @@ pub func pipeMonoTirOwnParams(
   bundle: in List[TirBuild.PackageBuild],
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]],
+  restoredSensitive: in List[String] = newList(),
 ): TirMono.MonoResult {
-  TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, true, true)
+  TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, true, true, restoredSensitive)
 }
 
 /// The JVM's monomorphised TIR (D1540): `pipeMonoTirFunctionsOnlyShown` / `pipeMonoTirFunctionsOnlyCarried` (when `carried` is given)
@@ -2460,8 +2461,9 @@ pub func pipeMonoTirLayout(
   bundle: in List[TirBuild.PackageBuild],
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]],
+  restoredSensitive: in List[String] = newList(),
 ): TirMono.MonoResult {
-  TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, false, true)
+  TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, false, true, restoredSensitive)
 }
 
 /// `pipeMonoTirFunctionsOnly` given the structural renderers, as `pipeMonoTirShown`.

@@ -35,6 +35,8 @@ import Lyric.AliasRewriter as Aliases
 import Lyric.Pipeline
 import Lyric.IfaceBuild as IfaceBuild
 import Msil.Linkage.{withDotnetFunctionLinkage, restoredFuncLinksOf}
+import Msil.LinkageInst.{MsilInstanceLinkIn, withDotnetInstanceLinkage}
+import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys}
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.Mono as TirMono
@@ -126,6 +128,10 @@ record MsilTirBundle {
   /// The record types `Tir.Mono` made at layout-divergent arguments (D1525, D1539), and the interface-method name of each instance `impl`
   /// member.
   typeInsts: TirTypeInsts = TirTypeInsts(types = newList(), memberNames = newMap())
+  /// The layout instances of the build with their classes and `impl` members, and the keys of the generic types found layout-sensitive:
+  /// what the linkage writer records in each package's interface (D1553).
+  instanceLinks: List[MsilInstanceLinkIn] = newList()
+  layoutTypeKeys: List[String] = newList()
 }
 
 /// `builds` (one built package each, with the checked-arithmetic policy of its source file in `wrapping` and whether a release
@@ -192,7 +198,13 @@ func msilBundleTir(
   } else {
     None
   }
-  val mono = pipeMonoTirOwnParams(interner, propagated, shown.fns, carriedProvider)
+  val mono = pipeMonoTirOwnParams(
+    interner,
+    propagated,
+    shown.fns,
+    carriedProvider,
+    restoredSensitiveKeys(restoredInterfaceSnapshot())
+  )
   for d in pipeMonoDiagnostics(mono) {
     res.monoDiags.add(d)
   }
@@ -266,6 +278,30 @@ func msilBundleTir(
     // The hoisted package, not the monomorphiser's: an instance homed in a user package is placed from this list, and its awaits and
     // returns must evaluate on an empty stack as every other function's do.
     val placed = TirMono.instancesByPackage(mono.copy(pkgs = pkgs))
+    val memberKeysOf: Map[Int, List[String]] = newMap()
+    for im in last.pkg.impls {
+      match im.target {
+        case TNamed(ts, targs) -> if targs.count == 0 {
+          for m in im.members {
+            match defPathKeyOf(interner, m) {
+              case Some(mk) -> {
+                val ms = match mapGet(memberKeysOf, ts.id) {
+                  case Some(l) -> l
+                  case None -> {
+                    val l: List[String] = newList()
+                    memberKeysOf.add(ts.id, l)
+                    l
+                  }
+                }
+                ms.add(mk)
+              }
+              case None -> ()
+            }
+          }
+        }
+        case _ -> ()
+      }
+    }
     // The method an instance `impl` member implements: its generic's own name (`label` of `Box[T]::$impl(Shown)::label(Box[T])`).
     for info in mono.instances {
       match defPathKeyOf(interner, info.origin) {
@@ -296,13 +332,29 @@ func msilBundleTir(
             for en in pl.symbols {
               if isInstance.containsKey(en.sym.id) {
                 match en.kind {
-                  case TSkType -> res.typeInsts.types.add(
-                    TirTypeInst(
-                      tsym = en,
-                      home = homeName,
-                      cases = match mapGet(last.cases, en.sym.id) { case Some(cs) -> cs; case None -> newList() }
+                  case TSkType -> {
+                    res.typeInsts.types.add(
+                      TirTypeInst(
+                        tsym = en,
+                        home = homeName,
+                        cases = match mapGet(last.cases, en.sym.id) { case Some(cs) -> cs; case None -> newList() }
+                      )
                     )
-                  )
+                    match defPathKeyOf(interner, en.sym) {
+                      case Some(ik) -> res.instanceLinks.add(
+                        MsilInstanceLinkIn(
+                          key = ik,
+                          home = homeName,
+                          className = typeInstClassNameMsil(homeName, ik),
+                          memberKeys = match mapGet(memberKeysOf, en.sym.id) {
+                            case Some(l) -> l
+                            case None -> newList()
+                          }
+                        )
+                      )
+                      case None -> ()
+                    }
+                  }
                   case _ -> ()
                 }
               }
@@ -355,7 +407,33 @@ func msilBundleTir(
       }
       case None -> ()
     }
+    for s in mono.layoutTypes {
+      match defPathKeyOf(interner, s) {
+        case Some(k) -> res.layoutTypeKeys.add(k)
+        case None -> ()
+      }
+    }
+    // A restored package records the instances it made of its layout-sensitive types; one it did not record cannot be made here (T0243).
+    val instanceKeys: List[String] = newList()
+    for il in res.instanceLinks {
+      instanceKeys.add(il.key)
+    }
+    val gapPos = Position(line = 0, column = 0, offset = 0)
+    val gapDiags: List[Diagnostic] = newList()
+    for gap in restoredInstanceGaps("dotnet", instanceKeys, restoredInterfaceSnapshot()) {
+      gapDiags.add(
+        errorDiagnostic(
+          "T0243",
+          "the layout-sensitive generic type instance " + gap +
+            " is not one its package recorded: a restored type whose layout its arguments change must be instantiated by the package that declares it, so build that package with a use of this instance",
+          Span(startPos = gapPos, endPos = gapPos)
+        )
+      )
+    }
     return MsilTirBundle(
+      monoDiags = gapDiags,
+      instanceLinks = res.instanceLinks,
+      layoutTypeKeys = res.layoutTypeKeys,
       units = res.units,
       censuses = res.censuses,
       instUnit = Some(
@@ -1006,6 +1084,8 @@ pub func compileToMsilWithVersion(
   var singleFileInstByHome: Map[String, List[TFnDecl]] = newMap()
   var singleFileOwnerInsts: List[TirOwnerInst] = newList()
   var singleFileTypeInsts = TirTypeInsts(types = newList(), memberNames = newMap())
+  var singleFileInstLinks: List[MsilInstanceLinkIn] = newList()
+  var singleFileLayoutKeys: List[String] = newList()
   if singleFileTirOut.count > 0 and singleFileTirInterner.count > 0 {
     val one: List[TirBuild.PackageBuild] = newList()
     one.add(singleFileTirOut[0])
@@ -1058,6 +1138,8 @@ pub func compileToMsilWithVersion(
     singleFileInstByHome = tb.byHome
     singleFileOwnerInsts = tb.ownerInsts
     singleFileTypeInsts = tb.typeInsts
+    singleFileInstLinks = tb.instanceLinks
+    singleFileLayoutKeys = tb.layoutTypeKeys
     for d in tb.monoDiags {
       cctx.diagnostics.add(d)
     }
@@ -1212,6 +1294,9 @@ pub func compileToMsilWithVersion(
     singleFileIfaceOut,
     segmentsToString(file0.packageDecl.path.segments),
     pkg,
+    singleFileInstLinks,
+    singleFileLayoutKeys,
+    pkg.items,
     linkageProblems
   )
   if DiagUtil.diagReportAndAbort(linkageProblems) {
@@ -2103,7 +2188,16 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   var ei = 0
   while ei < mpkgs.count {
     val linkageProblems: List[Diagnostic] = newList()
-    embedLyricInterface(cctx.lctx, perPkgIface[ei], perPkgNames[ei], mpkgs[ei], linkageProblems)
+    embedLyricInterface(
+      cctx.lctx,
+      perPkgIface[ei],
+      perPkgNames[ei],
+      mpkgs[ei],
+      projTirBundle.instanceLinks,
+      projTirBundle.layoutTypeKeys,
+      projInstItems,
+      linkageProblems
+    )
     if pipeGateTo(sink, parsedPkgs[ei].label, parsedPkgs[ei].files, linkageProblems) {
       for d in linkageProblems {
         outDiagnostics.add(d)
@@ -2449,6 +2543,9 @@ pub func checkSourceTypesForFeatures(
 /// an argument a restored package declares takes the default its interface carries (D482).  An
 /// assembly that cannot be read, or carries none, contributes nothing: the call is then counted.
 func registerRestoredInterfaces(store: in TirBuild.DepDefaults, restoredArtifacts: in List[SynthesisedArtifact]) {
+  if restoredArtifacts.count > 0 {
+    resetRestoredInterfaces()
+  }
   val prefix = "Lyric.Interface."
   for ra in restoredArtifacts {
     match Mdr.openResourceImage(ra.dllPath) {
@@ -2456,11 +2553,11 @@ func registerRestoredInterfaces(store: in TirBuild.DepDefaults, restoredArtifact
         for name in Mdr.resourceNamesIn(ri) {
           if name.length >= prefix.length and name.substring(0, prefix.length) == prefix {
             match Mdr.tryReadResourceIn(ri, name) {
-              case Some(bytes) -> TirBuild.registerInterface(
-                store,
-                name.substring(prefix.length, name.length - prefix.length),
-                bytes
-              )
+              case Some(bytes) -> {
+                val pkgName = name.substring(prefix.length, name.length - prefix.length)
+                snapshotRestoredInterface(pkgName, bytes)
+                TirBuild.registerInterface(store, pkgName, bytes)
+              }
               case None -> ()
             }
           }
@@ -3551,6 +3648,9 @@ func embedLyricInterface(
   outcomes: in List[IfaceBuild.IfaceOutcome],
   pkgName: in String,
   mpkg: in MPackage,
+  instances: in List[MsilInstanceLinkIn],
+  layoutKeys: in List[String],
+  instItems: in List[MPackageItem],
   problems: in List[Diagnostic],
 ): Unit {
   match IfaceBuild.builtBytesOf(outcomes) {
@@ -3560,7 +3660,11 @@ func embedLyricInterface(
       for problem in linked.problems {
         problems.add(errorDiagnostic(problem.code, problem.message, Span(startPos = p, endPos = p)))
       }
-      embedResourceBytes(lctx, linked.bytes, "Lyric.Interface." + pkgName)
+      embedResourceBytes(
+        lctx,
+        withDotnetInstanceLinkage(linked.bytes, pkgName, instances, layoutKeys, instItems),
+        "Lyric.Interface." + pkgName
+      )
     }
     case None -> ()
   }

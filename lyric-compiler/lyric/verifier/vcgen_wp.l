@@ -237,6 +237,15 @@ func wpWalk(env: in VEnv, resultSort: in SortInfo, postcond: in Term, stmts: in 
         emptyWpResult(finishPost(env, postcond, unitTerm()))
       }
       case SExpr(callExpr) -> {
+        // A statement-position `unsafe { }` (docs/15 §8, book §18.7).
+        match callExpr.kind {
+          case EUnsafe(blk) -> {
+            if idx + 1 < stmts.count {
+              return wpUnsafeStmt(env, resultSort, postcond, stmts, idx, blk, st.span)
+            }
+          }
+          case _ -> ()
+        }
         // Check if this is `assert(φ)`.
         match tryExtractAssert(callExpr) {
           case Some(argExpr) -> {
@@ -378,6 +387,37 @@ func tryExtractIf(e: in Expr): Option[IfTriple] {
     }
     case _ -> None
   }
+}
+
+// A statement-position `unsafe { }`: the block's own obligations are not
+// generated (the package declared the gap with `unsafe_blocks_allowed`), and
+// every fact the block establishes, an `assert(φ)` above all, is assumed for
+// the statements after it.  The block is walked in a scope of its own so a
+// binding it declares never reaches the rest (#10258).
+func wpUnsafeStmt(
+  env: in VEnv,
+  resultSort: in SortInfo,
+  postcond: in Term,
+  stmts: in List[Statement],
+  idx: in Int,
+  blk: in Block,
+  sp: in Span,
+): WpResult {
+  val rest = wpWalk(env, resultSort, postcond, stmts, idx + 1)
+  val scopeId = freshName(env, "scope")
+  val body: List[Statement] = newList()
+  appendStmtList(body, blk.statements)
+  body.add(scopeEndStmt(scopeId, sp))
+  val inner = wpWalk(envEnterScope(env, scopeId), resultSort, rest.wp, body, 0)
+  val sg: List[SideGoal] = newList()
+  guardSideGoals(rest.sideGoals, inner.assumed, sg)
+  val asList: List[Term] = newList()
+  appendTermList(asList, inner.assumed)
+  appendTermList(asList, rest.assumed)
+  val di: List[Diagnostic] = newList()
+  appendTermList2(di, inner.diags)
+  appendTermList2(di, rest.diags)
+  WpResult(wp = inner.wp, sideGoals = sg, assumed = asList, diags = di)
 }
 
 func wpIfStmt(

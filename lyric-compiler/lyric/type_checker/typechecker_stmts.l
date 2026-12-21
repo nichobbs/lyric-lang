@@ -1317,6 +1317,7 @@ pub func checkBlock(
               valuePos and isLast,
               stmtTailExpected
             )
+            recordExprType(tbl, e, lastExprType)
           }
           case EUnsafe(innerBlk) -> {
             lastExprType = checkBlock(
@@ -1331,6 +1332,7 @@ pub func checkBlock(
               valuePos and isLast,
               stmtTailExpected
             )
+            recordExprType(tbl, e, lastExprType)
           }
           case EIf(cond, thenBranch, elseBranch, _) -> {
             lastExprType = inferIfExpr(

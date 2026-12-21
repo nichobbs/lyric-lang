@@ -1927,7 +1927,7 @@ At load time a `PluginLoadIssue` carries `K0102` (a grant wider than the request
 | `V0006` | error | Quantifier domain is not in the decidable fragment |
 | `V0007` | error (warning with `--allow-unverified`) | Solver returned `unknown` — budget exhausted |
 | `V0008` | error | Proof failed — counterexample available (`name : sort = value` bindings) |
-| `V0009` | error | `assume` used in `@proof_required` code outside `unsafe { }` |
+| `V0009` | retired | was `assume` outside `unsafe { }`; there is no `assume` (D1554) |
 | `V0010` | error | Conflicting verification-level annotations on the same package |
 | `V0011` | error | Unknown verification-level modifier |
 | `V0012` | error | (mode checker) `await` inside a `try`/`catch`/`finally` block in an async function — a CLR IL constraint (not the verifier-side async rejection, which is `V0032`) |

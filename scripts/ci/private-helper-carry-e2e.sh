@@ -299,3 +299,7 @@ echo "private helpers of a pub generic cross the package boundary on both target
 # The linkage table of a restored library (D1552) is read by the same carried-helper calls, so its e2e runs here: the CI step
 # above is where a library built by the compiler under test and its consumer are both on hand on both targets.
 LYRIC_BIN="$lyric_bin" bash "$REPO_ROOT/scripts/ci/linkage-restored-e2e.sh"
+
+# The instances a package made of its layout-sensitive generic types are recorded in its interface, and a consumer that needs one the
+# package did not record is refused with T0243 (D1553): the same library-and-consumer pair on both targets, so it runs here too.
+LYRIC_BIN="$lyric_bin" bash "$REPO_ROOT/scripts/ci/layout-linkage-e2e.sh"

@@ -155,9 +155,9 @@ does not check the call-graph rule.
 | `V0004` | `@axiom` declaration on a function with a non-empty body | error | drop body or remove `@axiom` |
 | `V0005` | `@proof_required` loop without `invariant:` clause | error | add invariant or rewrite as fold |
 | `V0006` | Quantifier domain not in the decidable fragment | error | bound the domain or shift to `@runtime_checked` |
-| `V0007` | VC unsolved within solver budget (`unknown`) | error (default) / warning (with `--allow-unverified`) | refactor or add `assume` |
+| `V0007` | VC unsolved within solver budget (`unknown`) | error (default) / warning (with `--allow-unverified`) | refactor, or assume the fact in an `unsafe { assert φ }` block |
 | `V0008` | VC `sat` — proof failed | error | inspect counterexample (§9) |
-| `V0009` | `assume` used in proof-required code without `unsafe { … }` | error | wrap or remove |
+| `V0009` | retired (D1554): was `assume` outside `unsafe { … }`; there is no `assume`, an `unsafe { assert φ }` block assumes `φ` (§4.1) | - | - |
 | `V0010` | Package declares conflicting verification annotations (`@proof_required` and `@runtime_checked`, etc.) | error | pick one |
 | `V0011` | Unknown `@proof_required` modifier (only `unsafe_blocks_allowed`, `checked_arithmetic` and `unbounded_arithmetic` are recognised; checked arithmetic is the default, D415) | error | drop or correct the modifier |
 | `V0012` | _(planned code, **repurposed**)_ The mode checker now uses `V0012` for `await` inside a `try`/`catch`/`finally` block in an async function (a CLR IL constraint, #2985/#3113), not for the broad "async in proof-required" rejection planned here.  The actual verifier-side rejection of contracts on async/generator functions ships as `V0032` (below, #3298). | — | — |
@@ -219,6 +219,15 @@ in `@proof_required(unsafe_blocks_allowed)` mode, but the post-block
 state must include an explicit `assert φ` whose `φ` becomes an
 *assumed* postcondition for the surrounding wp computation
 (`08-...md` §12).
+
+As built (#10258): a statement-position `unsafe { … }` generates no
+obligations of its own, and every fact it establishes is assumed by the
+statements after it. The block is walked in a scope of its own, so its
+bindings do not reach the rest, an assignment in it does, and an `assert φ`
+in it contributes `φ` as an assumed fact instead of a goal. An `unsafe`
+block used as a value (the last expression of a block) is verified like an
+ordinary block. Each `unsafe` block is a site the `--json` `assumptions`
+object lists (Appendix A.7).
 
 ### 4.2 Loop-invariant gate
 
@@ -1117,8 +1126,8 @@ exhibited model. Counterexample reporting (§9) takes over.
 - The path to the SMT-LIB file under `target/<P>/proofs/<n>.smt2`,
 - A list of fix-it suggestions: tighten the `requires:`, add a
   loop invariant, rewrite a quantifier to bounded form, shift the
-  module to `@runtime_checked`, or insert an `assume` (only
-  inside `unsafe { … }` per §3.1).
+  module to `@runtime_checked`, or assume the fact with an
+  `unsafe { assert φ }` block (§4.1).
 
 The list is heuristic-driven; the heuristics evolve with the user
 base. Ship it as a JSON-emitting `lyric prove --explain --json`
@@ -1332,8 +1341,8 @@ M4.1/M4.2/M4.3.
    `V0007`/`V0008` diagnostics with hover-rendered counterexamples
    and code actions for the suggestion list.
 5. `@proof_required(checked_arithmetic)` mode (§5.4).
-6. `unsafe { … }` + `assert φ` plumbed end-to-end (§3.1 `V0003`,
-   `V0009`).
+6. `unsafe { … }` + `assert φ` plumbed end-to-end (§3.1 `V0003`; the
+   verifier rule shipped in D1545).
 7. Tutorial chapter and "verifying the banking example" walkthrough
    in `docs/13-tutorial.md`.
 8. `docs/17-axiom-audit.md` lists every `@axiom` shipped in
@@ -1537,9 +1546,10 @@ verifier did not prove.  `lyric prove --json` reports items 1 (the
    the same verifier version, or is an `@axiom` (`postconditionAssumed`,
    D1188).  A callee built without `--prove` gives the caller nothing to
    assume.
-3. **`assume` statements.**  Allowed in `@proof_required(unsafe_blocks_allowed)`
-   packages inside `unsafe { ... }` only (`V0009`).  Each one is a fact
-   the author asserts without proof.
+3. **`unsafe { }` blocks.**  Allowed in
+   `@proof_required(unsafe_blocks_allowed)` packages only.  The facts an
+   `unsafe` block's assertions state are assumed for the code after it
+   (§4.1).  There is no separate `assume` statement (D1554).
 4. **The numeric model.**  A `SByte`, `Short`, `Int` or `Long` parameter,
    field or callee result is assumed to lie in its bit-width range.
    Overflow is an obligation under `@proof_required` and its synonym
@@ -1643,7 +1653,7 @@ a build that starts to rely on a new axiom.
 | Field             | Type    | Notes                                                                                                             |
 |-------------------|---------|-------------------------------------------------------------------------------------------------------------------|
 | `axiomCalls`      | array   | One `{caller, callee, line, col}` for each pair of a `@proof_required` function and an `@axiom` function it calls.  `callee` is the name as the call writes it, qualified by its package (`Host.abs`) when it is another package's; `line` and `col` locate the first such call. A pair is listed once, at its first call: a caller that calls the same axiom twice has one entry, with the position of the first call. |
-| `assumes`         | array   | One `{function, line, col}` for each `assume` statement inside an `unsafe { ... }` block of a `@proof_required` function. Reserved today: `assume` is not a name the type checker knows and an `unsafe { }` block does not type-check (#10258), so no program reaches it; the field is kept so a consumer's schema does not change when #10258 lands. |
+| `unsafeBlocks`    | array   | One `{function, line, col}` for each `unsafe { ... }` block of a `@proof_required` function: the facts its assertions state are assumed for the code after it (§4.1). |
 | `allowUnverified` | boolean | Whether `--allow-unverified` was given: an `unknown` goal was then a warning and the run may exit 0 without it being proved. |
 
 The lists are what the mode checker finds in the bodies of the file's

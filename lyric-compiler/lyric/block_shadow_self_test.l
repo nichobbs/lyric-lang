@@ -478,3 +478,23 @@ test "enum-typed shadow of the same enum type compiles and resolves both binding
 test "enum-typed shadow of a different enum type restores the outer enum's resolution on block exit" {
   assertEqual(frameShadowDifferentType(), "blue", "frameShadowDifferentType")
 }
+
+// #10258: a statement-position `unsafe { }` is a plain block at run time.  It
+// used to fail the typed IR's census (I0002) and, past that, every backend
+// refused its `XUnsafe` node (I0004).
+func unsafeBlockEffects(n: in Int): Int {
+  var total = n
+  unsafe { val extra = n + 1; total = total + extra }
+  total
+}
+
+func unsafeBlockShadow(n: in Int): Int {
+  val t = n
+  unsafe { val t = 99; assert(t == 99) }
+  t
+}
+
+test "a statement-position unsafe block runs as a plain block (#10258)" {
+  assertEqualInt(unsafeBlockEffects(3), 7, "assignment through the block reaches the function")
+  assertEqualInt(unsafeBlockShadow(7), 7, "a binding in the block does not leak out")
+}

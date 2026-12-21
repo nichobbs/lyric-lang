@@ -53,6 +53,15 @@ test "every expression of a checked function has a recorded type" {
   assertTrue(countWhere(ctx, ids, TPrim(kind = TPInt)) >= 3, "all three are Int")
 }
 
+test "a statement-position unsafe block has a recorded type (#10258)" {
+  val src = "package App\nfunc f(n: Int): Int {\n  unsafe {\n    val k = n\n  }\n  n\n}\n"
+  val cr = checkNumbered(src)
+  assertEqualInt(cr.diagnostics.count, 0, "checks clean")
+  val ctx = newTyConvCtx(cr.symbols)
+  val ids = exprNodeIds(renumberNodeIds(parse(src).file).file)
+  assertEqualInt(exprTypeCensus(ctx, ids).count, 0, "no I0002 for the unsafe block")
+}
+
 test "a node the checker never typed is an I0002" {
   val cr = checkNumbered("package App\nfunc f(): Int { 1 }\n")
   val ctx = newTyConvCtx(cr.symbols)

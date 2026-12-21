@@ -24,6 +24,8 @@ import Lyric.ContractMeta as Meta
 import Lyric.AnnotationMetaEmit as AnnotationMeta
 import Lyric.IfaceBuild as IfaceBuild
 import Jvm.Linkage.{withJvmFunctionLinkage, packageClassOwner, setRestoredJvmLinks}
+import Jvm.LinkageInst.{InstanceLinkIn, InstanceMember, setInstanceLinkage, withJvmInstanceLinkage}
+import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys}
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Lexer
 import Lyric.Parser
@@ -669,6 +671,9 @@ func runMiddleEnd(
 /// package declares takes the default its interface carries (D482).  A JAR that cannot be read, or
 /// carries none, contributes nothing: the call is then counted.
 func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtifacts: in List[SynthesisedArtifact]) {
+  if restoredArtifacts.count > 0 {
+    resetRestoredInterfaces()
+  }
   val prefix = "META-INF/lyric/"
   val limits = Zip.ZipLimits(
     maxEntries = 65535,
@@ -684,11 +689,11 @@ func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtif
             for e in entries {
               if Str.startsWith(e.name, prefix) and Str.endsWith(e.name, ".lyri") {
                 match Zip.readZipEntry(jar, e) {
-                  case Ok(bytes) -> TirBuild.registerInterface(
-                    store,
-                    e.name.substring(prefix.length, e.name.length - prefix.length - 5),
-                    bytes
-                  )
+                  case Ok(bytes) -> {
+                    val pkgName = e.name.substring(prefix.length, e.name.length - prefix.length - 5)
+                    snapshotRestoredInterface(pkgName, bytes)
+                    TirBuild.registerInterface(store, pkgName, bytes)
+                  }
                   case Err(_) -> ()
                 }
               }
@@ -1807,13 +1812,14 @@ func jvmBundleTirUnits(
   // section 9.4, D1232); every private function is `public static` in its package's class (D1222), so no carried body is held back.
   val heldBack: List[String] = newList()
   val mono = if depDefaults.ifaces.count == 0 {
-    pipeMonoTirLayout(interner, elaborated, shown.fns, None)
+    pipeMonoTirLayout(interner, elaborated, shown.fns, None, restoredSensitiveKeys(restoredInterfaceSnapshot()))
   } else {
     pipeMonoTirLayout(
       interner,
       elaborated,
       shown.fns,
-      Some(value = pipeCarriedProvider(depDefaults, interner, true, heldBack, ownContracts, false, releaseElided))
+      Some(value = pipeCarriedProvider(depDefaults, interner, true, heldBack, ownContracts, false, releaseElided)),
+      restoredSensitiveKeys(restoredInterfaceSnapshot())
     )
   }
   for d in pipeMonoDiagnostics(mono) {
@@ -1829,6 +1835,25 @@ func jvmBundleTirUnits(
   val hasInstances = erased[erased.count - 1].pkg.name == instancesPackageName()
   val own = if hasInstances { erased.count - 1 } else { erased.count }
   val typeInsts = if hasInstances { typeInstancesOf(interner, mono, erased, own) } else { newList() }
+  recordInstanceLinkage(interner, mono, erased, hasInstances, typeInsts)
+  val instanceKeys: List[String] = newList()
+  for ti in typeInsts {
+    instanceKeys.add(ti.key)
+  }
+  val noSpan = pointSpan(initialPosition())
+  for gap in restoredInstanceGaps("jvm", instanceKeys, restoredInterfaceSnapshot()) {
+    monoDiagsOut.add(
+      errorDiagnostic(
+        "T0243",
+        "the layout-sensitive generic type instance " + gap +
+          " is not one its package recorded: a restored type whose layout its arguments change must be instantiated by the package that declares it, so build that package with a use of this instance",
+        noSpan
+      )
+    )
+  }
+  if monoDiagsOut.count > 0 {
+    return res
+  }
   var i = 0
   while i < own {
     val pair: List[TirBuild.PackageBuild] = newList()
@@ -1941,6 +1966,72 @@ func typeInstancesOf(
     }
   }
   res
+}
+
+/// Hands the layout instances of the build and its layout-sensitive types to the linkage writer (D1553): each instance with its class, its
+/// case classes (a union) and the static method each `impl` member of it is emitted as, and the keys of the generic types found sensitive.
+func recordInstanceLinkage(
+  interner: in DefPathInterner,
+  mono: in TirMono.MonoResult,
+  erased: in List[TirBuild.PackageBuild],
+  hasInstances: in Bool,
+  typeInsts: in List[TirLower.TirTypeInstIn],
+): Unit {
+  val instances: List[InstanceLinkIn] = newList()
+  val byType: Map[Int, List[InstanceMember]] = newMap()
+  if hasInstances {
+    for im in erased[erased.count - 1].pkg.impls {
+      match im.target {
+        case TNamed(ts, targs) -> if targs.count == 0 {
+          for m in im.members {
+            match defPathKeyOf(interner, m) {
+              case Some(mk) -> {
+                val ms = match mapGet(byType, ts.id) {
+                  case Some(l) -> l
+                  case None -> {
+                    val l: List[InstanceMember] = newList()
+                    byType.add(ts.id, l)
+                    l
+                  }
+                }
+                ms.add(InstanceMember(key = mk, method = TirLower.typeInstMemberName(mk)))
+              }
+              case None -> ()
+            }
+          }
+        }
+        case _ -> ()
+      }
+    }
+  }
+  for ti in typeInsts {
+    val cls = TirLower.typeInstClassName(packageClassOwner(ti.homePkg), ti.key, ti.homePkg)
+    val caseClasses: List[String] = newList()
+    for cs in ti.cases {
+      match TirLower.instCaseNameOf(defPathKeyOf(interner, cs)) {
+        case Some(cn) -> caseClasses.add(cls + "$" + cn)
+        case None -> ()
+      }
+    }
+    instances.add(
+      InstanceLinkIn(
+        key = ti.key,
+        homePkg = ti.homePkg,
+        cls = cls,
+        isUnion = ti.cases.count > 0,
+        caseClasses = caseClasses,
+        members = match mapGet(byType, ti.tsym.sym.id) { case Some(l) -> l; case None -> newList() }
+      )
+    )
+  }
+  val sensitive: List[String] = newList()
+  for s in mono.layoutTypes {
+    match defPathKeyOf(interner, s) {
+      case Some(k) -> sensitive.add(k)
+      case None -> ()
+    }
+  }
+  setInstanceLinkage(instances, sensitive)
 }
 
 /// The unit of the package `name` as the one-element list `codegenPackageInto` takes, empty when the package has none.
@@ -5345,6 +5436,10 @@ func recordJvmLinkage(
   val prefix = "META-INF/lyric/"
   val suffix = ".lyri"
   var ok = true
+  val classBytes: Map[String, slice[Byte]] = newMap()
+  for cls in classes {
+    classBytes.add(cls.binaryName, cls.bytes.toArray())
+  }
   var ei = 0
   while ei < entryNames.count {
     val name = entryNames[ei]
@@ -5354,7 +5449,7 @@ func recordJvmLinkage(
       for cls in classes {
         if cls.binaryName == owner {
           val linked = withJvmFunctionLinkage(entryDatas[ei].toArray(), cls.bytes.toArray(), pkg)
-          entryDatas[ei] = utf8SliceToByteList(linked.bytes)
+          entryDatas[ei] = utf8SliceToByteList(withJvmInstanceLinkage(linked.bytes, pkg, classBytes))
           for p in linked.problems {
             jvmBuildReport(sink, DiagError, "error[" + p.code + "]: " + p.message, "")
             ok = false

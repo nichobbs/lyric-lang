@@ -1,0 +1,14 @@
+[package]
+name = "LayLinkBad"
+version = "0.1.0"
+
+[project]
+name = "LayLinkBad"
+output = "single"
+output_assembly = "LayLinkBad.dll"
+
+[project.packages]
+"LayLinkBad" = "src/app.l"
+
+[dependencies]
+"LayLinkLib" = { path = "../lib" }
