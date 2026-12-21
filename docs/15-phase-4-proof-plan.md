@@ -7,10 +7,13 @@
 > implementer *what to build, in what order, with what test
 > obligations, and where to stop.*
 >
-> **Status.** Draft. Phase 4 is post-v1.0; nothing in this plan
-> blocks v1.0 (Phase 3). The plan exists now so that v1.0 design
-> choices that *would* compromise Phase 4 are caught at review time
-> rather than at year five.
+> **Status.** The verifier this plan describes has shipped, self-hosted in
+> Lyric (`lyric-compiler/lyric/verifier/`, `Lyric.Verifier`): `lyric prove`
+> and `lyric build --prove` run it. This document remains the design plan
+> and the schema reference (Appendix A); where the shipped verifier differs
+> from the original plan the section says so (§7.1 solver, §7.3 budget,
+> §7.4 goal cache, §3.1 and §10 for `@proof_required` modifiers). What a
+> proof does and does not trust is §18.
 >
 > **Authoritative inputs:**
 > - `docs/01-language-reference.md` §6 (contracts), §13 (status of
@@ -38,7 +41,8 @@ Ship the SMT-backed verifier that the operational semantics in
 1. Make `@proof_required` modules produce compile-time verification
    conditions for `lyric prove`.  (A build still emits their runtime
    asserts; see §10.)
-2. Discharge those VCs with Z3 (D033) over the decidable fragment
+2. Discharge those VCs with an SMT solver (Z3, D033; `cvc5` as the
+   fallback, §7.1) over the decidable fragment
    (`08-contract-semantics.md` §11).
 3. Report counterexamples for failed proofs in a form a working
    programmer can act on.
@@ -64,8 +68,9 @@ Non-goals (deferred to Phase 4 polish or later):
 - Proofs over `async` interleavings or `protected type` schedule
   fairness. The proof story is sequential per-entry; concurrency
   is verified by the runtime barrier evaluator.
-- Self-hosting the verifier. Phase 5 explicitly keeps the proof
-  system in F# (`05-implementation-plan.md` §"Phase 5").
+- Self-hosting the verifier. _Done:_ the plan kept it in F# through
+  Phase 5; it was ported to Lyric (M5.3, D-progress-234) and the F#
+  bootstrap compiler has been removed.
 
 ---
 
@@ -154,7 +159,7 @@ does not check the call-graph rule.
 | `V0008` | VC `sat` — proof failed | error | inspect counterexample (§9) |
 | `V0009` | `assume` used in proof-required code without `unsafe { … }` | error | wrap or remove |
 | `V0010` | Package declares conflicting verification annotations (`@proof_required` and `@runtime_checked`, etc.) | error | pick one |
-| `V0011` | Unknown `@proof_required` modifier (only `unsafe_blocks_allowed` and `checked_arithmetic` are recognised) | error | drop or correct the modifier |
+| `V0011` | Unknown `@proof_required` modifier (only `unsafe_blocks_allowed`, `checked_arithmetic` and `unbounded_arithmetic` are recognised; checked arithmetic is the default, D415) | error | drop or correct the modifier |
 | `V0012` | _(planned code, **repurposed**)_ The mode checker now uses `V0012` for `await` inside a `try`/`catch`/`finally` block in an async function (a CLR IL constraint, #2985/#3113), not for the broad "async in proof-required" rejection planned here.  The actual verifier-side rejection of contracts on async/generator functions ships as `V0032` (below, #3298). | — | — |
 | `V0031` | **Retired** in #336.  The self-hosted aspect weaver (`Lyric.Weaver.weaveFile`, ported from `bootstrap/src/Lyric.Emitter/Weaver.fs`) now runs in the verifier driver before VC generation, so proofs discharge against the woven wrapper's composed contracts — not the bare body.  The same-package limitation that previously made the warning incomplete is gone; cross-package aspect detection is still future work (imported aspect annotations don't fire weaving today, mirroring the original `V0031` cross-package gap). | — | — |
 | `V0032` | A `@proof_required` `async func` or `yield`-bearing generator carries a contract clause (`requires:`/`ensures:`).  The WP/SP calculus has no model for suspend/resume control flow — `await`/`yield` has no Term translation and would be coerced to an opaque symbol, so the contract would be checked against an unmodelled body.  `goalsForFunction` rejects such functions before VC generation and emits no goals (rather than vacuous/opaque ones).  A non-contract async function is unaffected.  Effect-aware VC generation is future work (#3298). | error | move the contract to a synchronous core, or mark `@runtime_checked` |
@@ -1005,17 +1010,17 @@ Why an IR rather than directly emitting SMT-LIB:
 
 ### 7.1 Solver
 
-Z3 (D033). Consumed via the `Microsoft.Z3` NuGet package, which
-provides .NET bindings on Native-AOT-compatible builds. The
-verifier links Z3 dynamically; AOT trim warnings are *not*
-treated as compilation errors for the verifier crate (we annotate
-with `[DynamicallyAccessedMembers]` per ECMA-335 / .NET trim spec).
-
-**AOT compatibility carve-out.** The bootstrap-compiler-as-a-whole
-runs as Native-AOT (D-progress-040). The verifier process is the
-*one* AOT carve-out: it runs from the JIT-mode `lyric prove`
-binary and shells out to `libz3` at native ABI. `lyric build`
-without `--prove` is unchanged and remains AOT-clean.
+Z3 (D033), with `cvc5` as the fallback. _As shipped:_ the verifier does
+not link a solver library. `Lyric.Verifier` renders each VC as SMT-LIB
+v2.6 and runs the solver binary as a subprocess through
+`Std.ProcessCapture` (`verifier/solver.l`: `findZ3`, `findCvc5`). The
+binary is `$LYRIC_Z3` / `$LYRIC_CVC5` if set, else `z3` / `cvc5` on
+`PATH`; `z3` is preferred and `cvc5` is used when `z3` is absent, and with
+neither the goal is `unknown` with "no SMT solver available". There is
+therefore no AOT carve-out: `lyric prove` runs from the same binary as the
+other commands, and `lyric build --prove` fails with `F0056` when no
+solver is installed. The original `Microsoft.Z3` NuGet-binding design is
+not what was built.
 
 ### 7.2 SMT-LIB v2.6 emission
 
@@ -1052,15 +1057,22 @@ Emission rules:
 
 ### 7.3 Solver budget
 
-Default budget per VC is 5 seconds wall, 1 GiB memory. Configurable
-via `lyric.toml` `[verify] timeout_ms`, `memory_mb`. Exceeded budget
-is reported as `unknown` (`V0007`), not silently elided.
+_As shipped:_ the budget is a fixed 5 seconds per VC (`-T:5` for z3,
+`--tlimit=5000` for cvc5), with the subprocess killed after 10 s. There is no memory limit and no `[verify]`
+manifest table: `timeout_ms` and `memory_mb` are not implemented. An
+exceeded budget is reported as `unknown` (`V0007`), not silently elided.
 
 The driver maintains a *push/pop* solver context per file, so
 shared declarations (datatypes, function sorts) are emitted once;
 each goal is a `(push) … (assert) (check-sat) (pop)` block.
 
 ### 7.4 Goal cache
+
+_Not implemented._ The shipped verifier re-runs every goal on every
+`lyric prove`; `lyric build --prove` records per-function Proven status
+and a goal hash in the package interface instead (the last section of
+this document), which is the incremental unit in use. The design that
+follows is kept as the plan for a per-goal cache.
 
 `target/<P>/proofs/cache.json` maps content-hash of a Lyric-VC goal
 (IR-level) to its discharge result and Z3 version. A cached `unsat`
@@ -1202,7 +1214,8 @@ D-progress-994 (#7227) therefore keeps them:
 | `@runtime_checked`                       | yes                                       | no                                |
 | `@proof_required`                        | yes, except quantifier conjuncts          | yes                               |
 | `@proof_required(unsafe_blocks_allowed)` | yes, except quantifier conjuncts          | yes, except inside `unsafe { … }` |
-| `@proof_required(checked_arithmetic)`    | yes, except quantifier conjuncts          | yes (with overflow VCs)           |
+| `@proof_required(checked_arithmetic)`    | yes, except quantifier conjuncts          | yes (with overflow VCs); the default for `@proof_required` (D415) |
+| `@proof_required(unbounded_arithmetic)`  | yes, except quantifier conjuncts          | yes, without overflow VCs         |
 | `@axiom`                                 | n/a (no body)                             | no                                |
 
 Every build profile keeps the asserts; `--release` does not remove
@@ -1465,6 +1478,90 @@ these here so reviewers do not re-litigate them:
 
 ---
 
+## 18. What a proof trusts (the trusted base)
+
+A `discharged` goal means one thing: the solver (or the built-in
+trivial discharger) reported that the negation of the goal's
+verification condition is unsatisfiable, for a VC the verifier built
+from the woven source under the assumptions listed here.  It does not
+mean the compiled program is correct.  This section is the statement
+of what stands between a `discharged` result and that conclusion; the
+prior art it follows is the threat model of a verified-to-machine-code
+language (`docs/07-references.md`, Rattle), which Lyric does not match
+and does not aim to.
+
+### 18.1 What a discharged goal establishes
+
+For the function the goal belongs to: every execution that enters it
+with its `requires:` clauses true either reaches the program point the
+goal names with the claimed property holding, or panics, or does not
+terminate (partial correctness: termination is a non-goal of Phase 4,
+§1).  "Execution" is the source semantics of `docs/01` and
+`docs/08-contract-semantics.md` under the `debug` build profile (an
+overflowing `+`, `-` or `*` panics), sequential per protected-type
+entry.
+
+### 18.2 Components a result depends on
+
+| Component | Role | If it is wrong |
+|---|---|---|
+| SMT solver (`z3`, else `cvc5`; `Lyric.Verifier.findZ3`/`findCvc5`, `LYRIC_Z3`/`LYRIC_CVC5` or `PATH`) | Decides each VC; a 5 s limit turns a slow goal into `unknown`. | A wrong `unsat` discharges a false goal. No proof certificate is produced or re-checked. The binary found in the environment is trusted. |
+| Built-in trivial discharger (`verifier/solver.l`) | Settles syntactically obvious goals without a solver. | Same as the solver. |
+| VC generator and SMT renderer (`Lyric.Verifier`) | Translates Lyric into the proof logic. It fails closed on what it does not model (`V0026`, `V0027`, `V0032`, `V0033`) and checks each goal is well-sorted before the solver sees it. | A faithful-looking but wrong translation proves a statement about a different program. `verifierVersion` is bumped when the translation changes, which invalidates recorded proofs (D1188). |
+| Front end: parser, type checker, mode checker | Gives the verifier a typed AST and enforces the call-graph rule (`V0001`, `V0002`). | The verifier reasons about the wrong tree. |
+| Passes that rewrite the tree before verification | `Lyric.Weaver.weaveFileWithDiags` (the proof is of the woven body, `verifier/driver.l`). | The proof is of a body the runtime does not execute. |
+| Backends (MSIL, JVM, LLVM) and the runtime | Not part of the proof. The proof is of the source semantics. | A backend miscompile or a kernel bug breaks a proved property at run time. The backends are tested for parity (`docs/59`), not verified. |
+
+A reference interpreter over the typed IR, compared with each backend on a
+corpus and a seeded generator, is sketched in `docs/74` as the practical
+step short of verifying a backend.
+
+`lyric build` does not run the verifier and keeps the runtime asserts
+of a `@proof_required` module (§10), so a property is checked
+dynamically as well, except a quantifier conjunct, which has no runtime
+form.
+
+### 18.3 Assumptions a proof can carry
+
+These are the places where a discharged goal rests on something the
+verifier did not prove.  `lyric prove --json` reports items 1 (the
+`@axiom` calls a file's functions make), 3 and 5 (Appendix A.7,
+`assumptions`); items 2 and 4 are not listed yet.
+
+1. **`@axiom` functions.**  A call to an `@axiom` function (or a
+   body-less `extern func` with an `@axiom` contract) assumes its
+   `ensures:` and asserts its `requires:`; its body is never proved.
+   The kernel axioms are listed in `docs/17-axiom-audit.md`.
+2. **Imported postconditions.**  A `@proof_required` caller assumes an
+   imported function's `ensures:` only when that function is Proven by
+   the same verifier version, or is an `@axiom` (`postconditionAssumed`,
+   D1188).  A callee built without `--prove` gives the caller nothing to
+   assume.
+3. **`assume` statements.**  Allowed in `@proof_required(unsafe_blocks_allowed)`
+   packages inside `unsafe { ... }` only (`V0009`).  Each one is a fact
+   the author asserts without proof.
+4. **The numeric model.**  A `SByte`, `Short`, `Int` or `Long` parameter,
+   field or callee result is assumed to lie in its bit-width range.
+   Overflow is an obligation under `@proof_required` and its synonym
+   `checked_arithmetic`; under `@proof_required(unbounded_arithmetic)`
+   it is not, and the proof says nothing about a `release` build's
+   wrapped results.  `Double` is modelled as IEEE 754 (book §19.8).
+5. **`--allow-unverified`.**  Turns `V0007` (`unknown`) into a warning
+   and exits 0: the goal is not proved, whatever the exit code says.
+
+### 18.4 What a proof does not cover
+
+- Termination, liveness, timing and side channels.
+- Stack and heap exhaustion.
+- The environment: processor, operating system, runtime, and the
+  behaviour of any extern the kernel does not axiomatise.
+- Interleavings across `async` tasks and the fairness of
+  `protected type` scheduling (§1).
+- A package built without proofs.  `@runtime_checked` code has no
+  obligations at all.
+
+---
+
 ## Appendix A. `lyric prove --json` schema (frozen v1)
 
 The JSON surface emitted by `lyric prove --json` is part of M4.3's
@@ -1481,6 +1578,7 @@ without breakage across patch and minor compiler releases.
 | `goals`       | array  | Goal objects (see A.2).  Always present; empty when the file has no proof obligations.                             |
 | `diagnostics` | array  | Diagnostic objects (see A.3).  Always present; empty when there are none.                                          |
 | `summary`     | object | Counts (see A.4).                                                                                                  |
+| `assumptions` | object | What the proof takes as given (see A.7).  Added after M4.3 under A.6's rule that new fields may be added.          |
 
 ### A.2 Goal object
 
@@ -1535,6 +1633,26 @@ frozen as of M4.3.  Future minor compiler releases may add new
 fields or new outcome / kind / code values, but never remove or
 rename existing ones.  Tooling that consumes this schema should
 ignore unknown keys.
+
+### A.7 Assumptions object
+
+`assumptions` is always present, after `summary`.  It lists what a
+`@proof_required` file's proof takes as given (§18.3), so a CI gate can fail
+a build that starts to rely on a new axiom.
+
+| Field             | Type    | Notes                                                                                                             |
+|-------------------|---------|-------------------------------------------------------------------------------------------------------------------|
+| `axiomCalls`      | array   | One `{caller, callee, line, col}` for each pair of a `@proof_required` function and an `@axiom` function it calls.  `callee` is the name as the call writes it, qualified by its package (`Host.abs`) when it is another package's; `line` and `col` locate the first such call. |
+| `assumes`         | array   | One `{function, line, col}` for each `assume` statement inside an `unsafe { ... }` block of a `@proof_required` function. |
+| `allowUnverified` | boolean | Whether `--allow-unverified` was given: an `unknown` goal was then a warning and the run may exit 0 without it being proved. |
+
+The lists are what the mode checker finds in the bodies of the file's
+`@proof_required` functions.  Not yet reported: an imported callee whose
+postcondition is assumed because the callee is Proven (§18.3 item 2), an
+axiom reached only through a contract clause, and the numeric model (§18.3
+item 4).  A package at another level has empty lists.  Without `--json`,
+`lyric prove` prints one line counting the first two when either is
+non-zero.
 
 ## Recording proofs in package interfaces (docs/70 §10.3, D1187-D1189)
 

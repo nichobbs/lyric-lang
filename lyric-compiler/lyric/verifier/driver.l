@@ -48,6 +48,10 @@ pub record ProofSummary {
   /// they are kept apart from `results`; a failed one is reported as V0035,
   /// an undecided one as V0036.
   pub vacuityChecks: List[ProofResult]
+  /// What the proof takes as given, found by the mode checker: the `@axiom` functions a `@proof_required`
+  /// function calls, and the `assume` statements inside them (docs/15 §18.3).  Empty where no proof ran.
+  pub axiomCalls: List[AxiomCall] = newList()
+  pub assumes: List[AssumeUse] = newList()
 }
 
 pub func summaryDischargedCount(s: in ProofSummary): Int {
@@ -1209,6 +1213,8 @@ pub func proveSourceForBuilds(
   val diags: List[Diagnostic] = newList()
   val results: List[ProofResult] = newList()
   val vacuity: List[ProofResult] = newList()
+  val axiomCalls: List[AxiomCall] = newList()
+  val assumes: List[AssumeUse] = newList()
   var level = first.level
   var bi = 0
   while bi < distinct.count {
@@ -1232,9 +1238,40 @@ pub func proveSourceForBuilds(
     for r in one.vacuityChecks {
       vacuity.add(withBuildLabel(r, tag))
     }
+    // What a build takes as given is part of what the file's proof trusts:
+    // the union over builds, each pair or statement once.
+    for a in one.axiomCalls {
+      var seen = false
+      for b in axiomCalls {
+        if b.caller == a.caller and b.callee == a.callee {
+          seen = true
+        }
+      }
+      if not seen {
+        axiomCalls.add(a)
+      }
+    }
+    for a in one.assumes {
+      var seen = false
+      for b in assumes {
+        if b.function == a.function and b.span.startPos.offset == a.span.startPos.offset {
+          seen = true
+        }
+      }
+      if not seen {
+        assumes.add(a)
+      }
+    }
     bi = bi + 1
   }
-  ProofSummary(level = level, diagnostics = dedupeDiagnostics(diags), results = results, vacuityChecks = vacuity)
+  ProofSummary(
+    level = level,
+    diagnostics = dedupeDiagnostics(diags),
+    results = results,
+    vacuityChecks = vacuity,
+    axiomCalls = axiomCalls,
+    assumes = assumes
+  )
 }
 
 // Whether `d` reports the outcome of one goal: a refutation, an undecided
@@ -1635,7 +1672,14 @@ pub func proveSourceForBuild(
   appendDiags(finalDiags, allParseDiags)
   appendDiags(finalDiags, vcDiags)
   appendDiags(finalDiags, resultDiags)
-  ProofSummary(level = level, diagnostics = finalDiags, results = results, vacuityChecks = vacuity)
+  ProofSummary(
+    level = level,
+    diagnostics = finalDiags,
+    results = results,
+    vacuityChecks = vacuity,
+    axiomCalls = modeResult.axiomCalls,
+    assumes = modeResult.assumes
+  )
 }
 
 // Reconcile the integer/bitvector sorts of every hypothesis and the

@@ -653,6 +653,8 @@ outside this plan (§15, Q-TIR-005).
   is deleted in the same PR once they agree.
 - The existing JVM fuzzer (`jvm/fuzzer.l`) is retargeted at TIR construction
   and verification.
+- **A reference interpreter over TIR as a differential oracle** for whole-program
+  behaviour on every target is sketched in docs/74 (unbacked).
 
 ## 12. Bootstrap, seeds and releases
 

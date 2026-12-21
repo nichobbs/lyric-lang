@@ -1,0 +1,5 @@
+# `lyric prove` reports what a proof takes as given (D1536)
+
+`lyric prove --json` now has a top-level `assumptions` object listing the `@axiom` functions a `@proof_required` file's functions call, its `assume` statements, and whether `--allow-unverified` was given; without `--json` a run prints a one-line count. The mode checker records the first two as it walks calls (`ModeCheckResult.axiomCalls`, `assumes`), `ProofSummary` carries them, and `cli_prove.l` renders them. Imported Proven callees and the numeric model are not listed yet (D1536).
+
+The same change adds the trusted-base statement (docs/15 section 18, book section 18.9), brings docs/15 in line with the shipped verifier (solver is a `z3`/`cvc5` subprocess, no goal cache or `[verify]` table, `unbounded_arithmetic` is a recognised modifier, the verifier is self-hosted), corrects docs/36's verifier row and the book's `--json` example, and adds the TIR reference-interpreter sketch (docs/74). Follow-up tickets: #10249 (incremental-build budget), #10250 (contracts skill), #10251 (`decreases:` audit and panic/termination clauses).
