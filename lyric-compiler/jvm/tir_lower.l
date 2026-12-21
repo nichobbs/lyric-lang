@@ -14124,38 +14124,6 @@ func valueParamPosition(unit: in TirUnitInput, env: in TirLowerEnv, owner: in St
   0
 }
 
-/// A member of a generic type whose erased body `Tir.Mono` did not keep (D1512): every call of it is an instance, a static function of the
-/// calling unit's class, so the record class has no method of that name.
-func isElidedMember(f: in TFnDecl): Bool {
-  not isSome(f.body) and f.ownerParamCount > 0 and f.typeParams.count > 0 and f.externTarget.length == 0
-}
-
-/// Whether the member `owner.declName` of this unit's package is one `Tir.Mono` left without an erased body (`isElidedMember`): the code
-/// generator then emits no method for it and does not count it as a member the typed IR failed to lower.
-pub func tirMemberElided(
-  unit: in TirUnitInput,
-  env: in TirLowerEnv,
-  owner: in String,
-  declName: in String,
-  paramCount: in Int,
-): Bool {
-  for f in unit.pkg.funcs {
-    // Overloads of a member differ in their parameter count (T0162): the count, the receiver included, tells them apart.
-    if isElidedMember(f) and f.params.count == paramCount {
-      match mapGet(unit.names, f.sym.id) {
-        case Some(key) -> match tirMethodKey(key) {
-          case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and not n.isImpl {
-            return true
-          }
-          case None -> ()
-        }
-        case None -> ()
-      }
-    }
-  }
-  false
-}
-
 func tryMethodWith(
   unit: in TirUnitInput,
   env: in TirLowerEnv,
@@ -14198,10 +14166,6 @@ func tryMethodWith(
   val chosen = if found.count > 1 and typeParamFns.count == 1 { typeParamFns } else { found }
   if chosen.count > 1 {
     return fallbackOf(unit, label, "an overloaded method")
-  }
-  // A layout member nothing needs erased has no body here (`Tir.Mono`, D1512): its instances are the member, so the class has no method.
-  if isElidedMember(chosen[0]) {
-    return None
   }
   // The builder carries the clauses an `impl` inherits (D1032 from an interface of the file, D1170 from the package
   // interface of another package) and marks a member whose clauses it could not read.

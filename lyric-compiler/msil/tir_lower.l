@@ -14238,36 +14238,6 @@ func memberKeyOf(key: in String, isImpl: in Bool): Option[TirMethodName] {
   }
 }
 
-/// A member of a generic type whose erased body `Tir.Mono` did not keep: it renders a type parameter, which only an instance at closed
-/// arguments can do on a class whose `UInt` and `Int` are one CLR type (D1520).
-func isElidedMember(f: in TFnDecl): Bool {
-  not isSome(f.body) and f.ownerParamCount > 0 and f.typeParams.count > 0 and f.externTarget.length == 0
-}
-
-/// Whether the member `owner.declName` of this unit's package with `paramCount` parameters (the receiver included) is one `Tir.Mono` left
-/// without an erased body (`isElidedMember`).
-pub func tirMemberElided(
-  unit: in TirUnitInput,
-  env: in TirLowerEnv,
-  owner: in String,
-  declName: in String,
-  paramCount: in Int,
-): Bool {
-  for f in unit.pkg.funcs {
-    // Overloads of a member differ in their parameter count (T0162), so the count, which includes the receiver, tells them apart.
-    if isElidedMember(f) and f.params.count == paramCount {
-      match mapGet(unit.names, f.sym.id) {
-        case Some(key) -> match tirMethodKey(key) {
-          case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName { return true }
-          case None -> ()
-        }
-        case None -> ()
-      }
-    }
-  }
-  false
-}
-
 /// The declaration of the member `declName` of the type `owner` of package `pkg` with `paramCount` parameters besides the receiver, in the unit's TIR,
 /// or why there is none: `"no TIR body"`, `"an overloaded method"`, or (for an `impl` member) `"an impl method of an interface whose contracts are not
 /// known"`.  `isImpl` selects the members of `impl` blocks over the methods a type declares in its body.  Pure (no lowering environment), so the lift of
@@ -14318,11 +14288,6 @@ func tryMethodWith(
   val fn = match tirFindMemberIn(unit, env.pkg, owner, declName, sig.params.count, isImpl) {
     case Err(why) -> return fallbackOf(unit, label, why)
     case Ok(f) -> f
-  }
-  // A layout member nothing needs erased has no body here (`Tir.Mono`, D1512, D1520): every call of it is an instance, so it is neither
-  // lowered nor a fallback.
-  if isElidedMember(fn) {
-    return None
   }
   match lowerTirFunctionAs(env, fn, sig, true) {
     case Err(fb) -> fallbackOf(unit, label, fb.reason)

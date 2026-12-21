@@ -56,3 +56,11 @@ pub func bump(b: in Box): Box {
 pub func note(msg: String): Unit {
   println("note " + msg)
 }
+
+pub func pad(s: String): String {
+  s + "."
+}
+
+pub func pad(s: String, n: Int): String {
+  s + toString(n)
+}

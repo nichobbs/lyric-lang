@@ -1166,6 +1166,8 @@ Release after; republish the ecosystem.
 
   Status of 5b part 8 (D1550): the JVM consumer binds every call of a restored package's function (exported, hidden, lifted, companion, default thunk) by the interface's JVM linkage entry (`restoredFuncCallee`), `I0009` when the table lacks it; the owner is reconstructed only for an interface with no JVM table. The linkage writers return their problems and the bridges fail the build on them: `I0010` (an interface or class file that cannot be read, or a table that cannot be written) and `I0011` (a declared overload with no emitted method, which no longer takes another overload's entry). Open: held-back carried generics (`I0008`, after #10263), restored overloads by arity on MSIL, type and instance entries (D1553).
 
+  Status of 5b part 9 (D1556): the MSIL consumer registers a restored package's functions by name and arity (`<pkg>.<name>/<arity>`, the bare name first-wins), so every overload by arity of a restored function is callable (#10273).
+
 ### Phase 6: contracts across packages
 
 - **6a** Contract entry points and caller-side checks (§10.2) on every

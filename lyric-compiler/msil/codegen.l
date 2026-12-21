@@ -16023,7 +16023,7 @@ func registerValueProtectedClassesMsil(
 }
 
 /// The callee of the top-level function `pkg.name` of `arity` parameters as the code generator registered it: a function of the build or the
-/// standard library under `<fqn>/<arity>`, a restored one only under `<fqn>` (its scalar parameters recorded as `object` for the AST path's own
+/// standard library under `<fqn>/<arity>`, a restored one under both (its scalar parameters recorded as `object` for the AST path's own
 /// coercions: its real parameter types are in `restoredFuncParamTypes`).  Also an instance `Tir.Mono` made, which is registered the same way.
 func topLevelCalleeMsil(cctx: in CodegenCtx, pkg: in String, name: in String, arity: in Int): Option[TirLower.TirCallee] {
   val bare = pkg + "." + name
@@ -16031,9 +16031,16 @@ func topLevelCalleeMsil(cctx: in CodegenCtx, pkg: in String, name: in String, ar
   match mapGet(cctx.funcTokens, reg) {
     case Some(tok) -> match mapGet(cctx.funcRetTypes, reg) {
       case Some(rt) -> {
-        val ps = match mapGet(cctx.restoredFuncParamTypes, bare) {
-          case Some(rps) -> if reg == bare { Some(value = rps) } else { mapGet(cctx.funcParamTypes, reg) }
-          case None -> mapGet(cctx.funcParamTypes, reg)
+        val ps = match mapGet(cctx.restoredFuncParamTypes, reg) {
+          case Some(rps) -> Some(value = rps)
+          case None -> match mapGet(cctx.restoredFuncParamTypes, bare) {
+            case Some(rps) -> if reg == bare {
+              Some(value = rps)
+            } else {
+              mapGet(cctx.funcParamTypes, reg)
+            }
+            case None -> mapGet(cctx.funcParamTypes, reg)
+          }
         }
         match ps {
           case Some(pts) -> if pts.count == arity {
@@ -16900,24 +16907,9 @@ func tirTryRecordMethodMsil(
   }
 }
 
-/// Whether the member `decl` of the record `className` is one `Tir.Mono` left without an erased body (D1520).
-func tirMemberElidedMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, className: in String): Bool {
-  match mapGet(cctx.tirUnits, pkgName) {
-    case None -> false
-    case Some(unit) -> TirLower.tirMemberElided(
-      unit,
-      tirEnvMsil(cctx, unit, pkgName),
-      simpleNameOfQualifiedMsil(className),
-      decl.name,
-      realMethodParamsOf(decl.params).count + 1
-    )
-  }
-}
-
-/// A member header with no instructions (a member the typed IR holds but did not lower: elided by `Tir.Mono` (D1520), or refused and reported as
-/// a fallback) gets the throwing body of an elided member, so no member kind can reach emission with an empty body (D1516). This is safe only
-/// because every refusal fails the build (`addTirStrictDiagnosticsMsil`: I0004, or T0115 for an unreadable module value), so a stub that was not
-/// elided is never emitted; an AST-lowered member always has instructions, so it passes through unchanged.
+/// A member header with no instructions (a member the typed IR holds but did not lower: refused and reported as
+/// a fallback) gets a throwing body, so no member kind can reach emission with an empty body (D1516). This is safe only
+/// because every refusal fails the build (`addTirStrictDiagnosticsMsil`: I0004, or T0115 for an unreadable module value), so a stub is never emitted; an AST-lowered member always has instructions, so it passes through unchanged.
 func headerWithStubBodyMsil(astFn: in MFunc): MFunc {
   if astFn.insns.count > 0 {
     return astFn
@@ -19200,7 +19192,6 @@ func lowerRecordMethodHeaderMsil(
   decl: in FunctionDecl,
   pkgName: in String,
   generics: in List[String],
-  elided: in Bool,
 ): MFunc {
   val methodGenerics = genericNamesOf(decl.generics)
   val retTy = match decl.ret {
@@ -19215,10 +19206,6 @@ func lowerRecordMethodHeaderMsil(
     pi2 = pi2 + 1
   }
   val insns: List[MInsn] = newList()
-  if elided {
-    insns.add(MLdNull)
-    insns.add(MThrow)
-  }
   MFunc(
     flags = MDA_PUBLIC + MDA_HIDE_BY_SIG,
     name = decl.name,
@@ -20073,12 +20060,8 @@ pub func lowerRecordMsil(cctx: in CodegenCtx, decl: in RecordDecl, pkgName: in S
         // D037 in-body method — emit exactly one MethodDef per member here,
         // in member order, matching `addPackageTokens`' row budget (#4947).
         // A method's body is the typed IR's alone: its header is built here and `tirTryRecordMethodMsil` attaches the body (D1516, D1527).
-        // A member `Tir.Mono` left without an erased body (D1520) is that header with a throwing stub, so no member emits an empty body.
-        val elided = tirMemberElidedMsil(cctx, fn, pkgName, className)
-        val astMethod = lowerRecordMethodHeaderMsil(cctx, fn, pkgName, generics, elided)
-        methods.add(
-          if elided { astMethod } else { tirTryRecordMethodMsil(cctx, fn, pkgName, className, generics, astMethod) }
-        )
+        val astMethod = lowerRecordMethodHeaderMsil(cctx, fn, pkgName, generics)
+        methods.add(tirTryRecordMethodMsil(cctx, fn, pkgName, className, generics, astMethod))
       }
       case _ -> {
       }
@@ -25722,7 +25705,10 @@ func registerRestoredFunc(
   }
 
   val fqn = packageName + "." + fn.name
-  if cctx.funcTokens.containsKey(fqn) {
+  // Overloads of one name are told apart by their parameter count, as the registration of the build's own and the standard library's
+  // functions does: `<fqn>/<arity>`, with the bare name kept as a first-wins alias (#10273).
+  val arityKey = fqn + "/" + toString(fn.params.count)
+  if cctx.funcTokens.containsKey(arityKey) {
     return
   }
 
@@ -25782,12 +25768,19 @@ func registerRestoredFunc(
   }
 
   val funcSig = buildStaticMethodSigWithCtx(byrefWrapSigTypes(fn.params, paramTypes), retType, cctx.lctx)
-  val sigKey = "restored_func_" + fqn
+  val sigKey = "restored_func_" + arityKey
   val memberRow = ctxAddMemberRef(cctx.lctx, hostRefRow, memberName, sigKey, funcSig)
-  cctx.funcTokens.add(fqn, 0x0A000000 + memberRow)
+  val token = 0x0A000000 + memberRow
+  cctx.funcTokens.add(arityKey, token)
+  if not cctx.funcTokens.containsKey(fqn) {
+    cctx.funcTokens.add(fqn, token)
+  }
   // Record the return type so SExpr call sites don't emit a spurious
   // `pop` after void cross-assembly calls → InvalidProgramException.
-  cctx.funcRetTypes.add(fqn, retType)
+  cctx.funcRetTypes.add(arityKey, retType)
+  if not cctx.funcRetTypes.containsKey(fqn) {
+    cctx.funcRetTypes.add(fqn, retType)
+  }
   // Record the declared parameter MsilTypes so a cross-package call site can
   // push each parameter's expected type onto `collExpect` (lowerCallMsil),
   // exactly as the same-package path does (see funcParamTypes above).  Without
@@ -25813,9 +25806,11 @@ func registerRestoredFunc(
     hintParamTypes.add(collHintParamType(paramTypes[hpi]))
     hpi = hpi + 1
   }
+  cctx.funcParamTypes.add(arityKey, hintParamTypes)
   if not cctx.funcParamTypes.containsKey(fqn) {
     cctx.funcParamTypes.add(fqn, hintParamTypes)
   }
+  cctx.restoredFuncParamTypes.add(arityKey, paramTypes)
   if not cctx.restoredFuncParamTypes.containsKey(fqn) {
     cctx.restoredFuncParamTypes.add(fqn, paramTypes)
   }

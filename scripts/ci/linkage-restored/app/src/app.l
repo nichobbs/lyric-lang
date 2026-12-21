@@ -24,5 +24,7 @@ func main(): Int {
   println(greet("bo", "?"))
   println(toString(bump(Box(v = 1)).v))
   note("done")
+  println(pad("a"))
+  println(pad("a", 2))
   0
 }
