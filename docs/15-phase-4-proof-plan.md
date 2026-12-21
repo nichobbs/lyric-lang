@@ -1642,8 +1642,8 @@ a build that starts to rely on a new axiom.
 
 | Field             | Type    | Notes                                                                                                             |
 |-------------------|---------|-------------------------------------------------------------------------------------------------------------------|
-| `axiomCalls`      | array   | One `{caller, callee, line, col}` for each pair of a `@proof_required` function and an `@axiom` function it calls.  `callee` is the name as the call writes it, qualified by its package (`Host.abs`) when it is another package's; `line` and `col` locate the first such call. |
-| `assumes`         | array   | One `{function, line, col}` for each `assume` statement inside an `unsafe { ... }` block of a `@proof_required` function. |
+| `axiomCalls`      | array   | One `{caller, callee, line, col}` for each pair of a `@proof_required` function and an `@axiom` function it calls.  `callee` is the name as the call writes it, qualified by its package (`Host.abs`) when it is another package's; `line` and `col` locate the first such call. A pair is listed once, at its first call: a caller that calls the same axiom twice has one entry, with the position of the first call. |
+| `assumes`         | array   | One `{function, line, col}` for each `assume` statement inside an `unsafe { ... }` block of a `@proof_required` function. Reserved today: `assume` is not a name the type checker knows and an `unsafe { }` block does not type-check (#10258), so no program reaches it; the field is kept so a consumer's schema does not change when #10258 lands. |
 | `allowUnverified` | boolean | Whether `--allow-unverified` was given: an `unknown` goal was then a warning and the run may exit 0 without it being proved. |
 
 The lists are what the mode checker finds in the bodies of the file's

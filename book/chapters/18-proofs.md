@@ -368,7 +368,7 @@ A discharged goal is a statement about your source code, under assumptions. Know
 - The numeric model: a signed integer is assumed to be within its bit width, and `@proof_required(unbounded_arithmetic)` drops overflow as an obligation (§18.8).
 - Any goal you let through with `--allow-unverified`: the run exits 0, but the goal is not proved.
 
-`lyric prove --json` lists, under `assumptions`, the `@axiom` functions the file's `@proof_required` functions call, its `assume` statements and whether `--allow-unverified` was given, so a CI gate can fail a build that starts relying on a new axiom. It does not yet list the imported postconditions a proof assumes or the numeric model.
+`lyric prove --json` lists, under `assumptions`, the `@axiom` functions the file's `@proof_required` functions call, its `assume` statements (reserved: `assume` does not type-check yet, #10258) and whether `--allow-unverified` was given, so a CI gate can fail a build that starts relying on a new axiom. It does not yet list the imported postconditions a proof assumes or the numeric model.
 
 **What a proof does not cover.** Termination, timing, stack and heap exhaustion, the behaviour of the machine and operating system, interleavings between tasks, and any package built without proofs. The full statement, with the diagnostics that make the verifier fail closed, is `docs/15-phase-4-proof-plan.md` §18.
 

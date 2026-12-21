@@ -27,3 +27,6 @@ LYRIC_BIN="$lyric_bin" bash scripts/ci/prove-imported-interface.sh
 # The lyric-contracts agent skill's worked tasks and citations match the
 # compiler (#10250).
 LYRIC_BIN="$lyric_bin" bash scripts/ci/lyric-contracts-skill-check.sh
+# What a proof takes as given: the human line and the --json assumptions
+# object, with one axiom entry per caller and callee pair (D1536, #10252).
+LYRIC_BIN="$lyric_bin" bash scripts/ci/prove-assumptions.sh
