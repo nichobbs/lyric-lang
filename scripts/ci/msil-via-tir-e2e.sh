@@ -504,6 +504,8 @@ echo "async_lambdas: no lifted lambda stub for an async function the typed IR lo
 check_fixture generic_ifaces "16 of 16" '40\n41\n5\nfive\nsix\n8\n15\nlbl\nlbl:tagged\nexit 0\n'
 # The members of an `impl` of a non-generic union and calls of them (D1313).
 check_fixture impl_union "5 of 5" '3\n16\n32\nexit 0\n'
+# A generic union's `impl` member called directly at a closed, non-instance argument and from inside its own erased body (#10267).
+check_fixture union_impl_calls "3 of 3" 'wrap:5\n(1 (2 3))\nexit 0\n'
 # The bodies of the members of a generic type (D1312): a method declared in a generic record's body and the members of an `impl` of a
 # generic interface for a generic record and a generic union, and (D1314) the lambdas in them, hosted by closure and cell classes
 # generic over the type's parameters; a strict program has no AST copy of `readAny` (D1489).
