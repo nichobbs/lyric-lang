@@ -602,7 +602,7 @@ pub func monoBundleCarried(
   showFns: in Map[String, SymbolId],
   carried: in (SymbolId, String) -> Option[CarriedBody],
 ): MonoResult {
-  monoBundleCore(interner, bundle, functionsOnly, showFns, Some(value = carried), false, false, false)
+  monoBundleCore(interner, bundle, functionsOnly, showFns, Some(value = carried), false, false, false, newList())
 }
 
 /// `monoBundleFunctionsOnlyShown` under MSIL's policy (D1320): a call of a member with type parameters of its own at closed
@@ -614,7 +614,7 @@ pub func monoBundleFunctionsOnlyOwnParams(
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[CarriedBody]],
 ): MonoResult {
-  monoBundleCore(interner, bundle, true, showFns, carried, true, false, false)
+  monoBundleCore(interner, bundle, true, showFns, carried, true, false, false, newList())
 }
 
 /// `monoBundleFunctionsOnlyOwnParams` (MSIL's policy) or, with `ownParams` false, the JVM's, where a layout-sensitive generic type is a type of
@@ -626,8 +626,9 @@ pub func monoBundleFunctionsOnlyLayout(
   carried: in Option[(SymbolId, String) -> Option[CarriedBody]],
   ownParams: in Bool,
   unions: in Bool,
+  restoredSensitive: in List[String] = newList(),
 ): MonoResult {
-  monoBundleCore(interner, bundle, true, showFns, carried, ownParams, true, unions)
+  monoBundleCore(interner, bundle, true, showFns, carried, ownParams, true, unions, restoredSensitive)
 }
 
 func monoBundleWith(
@@ -636,7 +637,7 @@ func monoBundleWith(
   functionsOnly: in Bool,
   showFns: in Map[String, SymbolId],
 ): MonoResult {
-  monoBundleCore(interner, bundle, functionsOnly, showFns, None, false, false, false)
+  monoBundleCore(interner, bundle, functionsOnly, showFns, None, false, false, false, newList())
 }
 
 func monoBundleCore(
@@ -648,8 +649,12 @@ func monoBundleCore(
   ownParams: in Bool,
   layoutInstances: in Bool,
   layoutUnions: in Bool,
+  restoredSensitive: in List[String],
 ): MonoResult {
   val c = newMCtx(interner, bundle, functionsOnly)
+  for k in restoredSensitive {
+    c.restoredSensitive.add(k, true)
+  }
   c.ownParamInstances = ownParams
   c.expandArrayZeros = functionsOnly and not ownParams
   c.erasedArgInstances = functionsOnly and not ownParams
@@ -789,6 +794,13 @@ func monoBundleCore(
       case None -> instances.add(info)
     }
   }
+  val sensitive: List[SymbolId] = newList()
+  if c.layoutInstances {
+    ensureLayoutTypes(c)
+    for id in mapKeys(c.layoutTypes) {
+      sensitive.add(SymbolId(id = id))
+    }
+  }
   MonoResult(
     pkgs = res,
     instances = instances,
@@ -797,7 +809,8 @@ func monoBundleCore(
     tainted = c.tainted,
     implMethodInsts = c.outImplMethods,
     showRequests = c.showRequests,
-    carriedHome = c.carriedHome
+    carriedHome = c.carriedHome,
+    layoutTypes = sensitive
   )
 }
 

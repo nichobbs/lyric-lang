@@ -1327,7 +1327,7 @@ func caseFieldName(name: in String, index: in Int): String {
 }
 
 /// The case name of a union instance's case from its DefPath key (`App::Wrap[uint]::Two`): the text after the last `::`.
-func instCaseNameOf(key: in Option[String]): Option[String] {
+pub func instCaseNameOf(key: in Option[String]): Option[String] {
   match key {
     case None -> None
     case Some(k) -> match Str.lastIndexOf(k, "::") {
