@@ -198,6 +198,11 @@ check_fixture layoutimpl "5 of 5" '<3000000000>\n<3000000000>\n<1844674407370955
 # `impl` reached through an interface and directly, and structural `==` of an instance: pins the field and method rows of consecutive instance
 # classes (D1539).
 check_fixture layoutrecords "8 of 8" 'u:3000000000x2\n18446744073709551615/200\n[w:4000000000x3|3000000001]\nu:3000000000x2\n[w:4000000000x3|3000000001]\ni:7x1\ntrue\nfalse\nexit 0\n'
+# A generic union whose `impl` renders its type parameter, reached directly and through an interface: `Wrap[UInt]` and `Wrap[Int]` are one reified CLR
+# type, so an interface call could not tell which member to run.  `Tir.Mono` makes `Wrap[UInt]` and `Wrap[ULong]` unions of their own (docs/70 phase
+# 4c, D1525, D1546, #10207): an abstract base carrying the interface and a class per case (a nullary case a singleton), so a direct call, an
+# interface call, the `ULong` maximum, the nullary case and structural `==` print what the language specifies, and `Wrap[Int]` stays reified.
+check_fixture layoutunion "5 of 5" '(3000000000 4000000000)\n(3000000000 4000000000)\n<18446744073709551615>\n-\n(7 8)\ntrue\nfalse\nexit 0\n'
 # A `slice[Float]` passed for a host `Single[]` (`Marshal.Copy(float[], int, IntPtr, int)`): the resolver accepts the CLR's `System.Single` element for a `Float`
 # and the crossing is the `float32[]` the slice is, read back through unmanaged memory (D1533, #10219).
 check_fixture slice_float_host "6 of 6" '1069547520\n1074790400\n-1069547520\nexit 0\n'

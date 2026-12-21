@@ -2450,7 +2450,7 @@ pub func pipeMonoTirOwnParams(
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]],
 ): TirMono.MonoResult {
-  TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, true, false)
+  TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, true, true)
 }
 
 /// `pipeMonoTirFunctionsOnly` given the structural renderers, as `pipeMonoTirShown`.

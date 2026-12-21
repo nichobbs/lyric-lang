@@ -1160,6 +1160,19 @@ if grep -q '^  fallback:' "$work/lio_census.txt"; then
 fi
 echo "an impl that renders a type parameter, direct and through an interface: ok"
 
+# An `impl` of a generic union that renders its type parameter, called directly and through an interface (docs/70 phase 4c, D1546, #10207): native
+# instantiates every generic, so this is the output the other targets agree on.
+liusrc=scripts/ci/native-via-tir/layoutunion.l
+"$lyric_bin" build --target native --via-tir "$liusrc" -o "$work/liu_tir" 2> "$work/liu_census.txt" >/dev/null
+cat "$work/liu_census.txt"
+"$work/liu_tir" > "$work/liu_tir.out"
+printf '(3000000000 4000000000)\n(3000000000 4000000000)\n<18446744073709551615>\n-\n(7 8)\ntrue\nfalse\n' | diff -u - "$work/liu_tir.out"
+if grep -q '^  fallback:' "$work/liu_census.txt"; then
+  echo "::error::layoutunion.l has a TIR fallback"
+  exit 1
+fi
+echo "a union impl that renders a type parameter, direct and through an interface: ok"
+
 # Module-level values (docs/70 phase 4a, step 2 of the AST-path deletion): literal initialisers inlined at each use at the
 # declared width (Int, Long, Byte, Double, Char, Bool, String, negated), and the initialisers that run on first read in
 # dependency order (a value reading another, one calling a function, one building a String).  Every function from TIR,

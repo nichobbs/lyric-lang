@@ -17768,6 +17768,8 @@ pub record TirOwnerInst {
 pub record TirTypeInst {
   tsym: TSymEntry
   home: String
+  /// The case symbols of an instance union, in declaration order; empty for a record instance.
+  cases: List[SymbolId] = newList()
 }
 
 /// The record types `Tir.Mono` made, and the name of the interface method each instance `impl` member implements, by the member's symbol id.
@@ -17786,6 +17788,19 @@ record TirTypeCand {
   fieldNames: List[String]
   fieldMutable: List[Bool]
   fieldTys: List[MsilType]
+  /// For an instance union: its cases (the class is the abstract base, which has no fields of its own); empty for a record instance.
+  cases: List[TirCaseCand] = newList()
+  isUnion: Bool = false
+}
+
+/// A case of an instance union: its class `<union class>_<case>` and its fields.
+record TirCaseCand {
+  sym: SymbolId
+  name: String
+  fqn: String
+  fieldNames: List[String]
+  fieldTys: List[MsilType]
+  tys: List[Ty]
 }
 
 /// The class name of the record type instance `key` (`App::Box[UInt]`) held by the package `home`: the type's own name with its arguments, the
@@ -17825,18 +17840,58 @@ func planTypeInstsMsil(
       case Some(ti) -> {
         val census = match mapGet(cctx.tirUnits, ti.home) { case Some(u) -> u.census; case None -> instUnit.census }
         if not mapGet(envs, ti.home).isSome() {
-          census.fallbacks.add("a type instance " + k + " whose generic is declared in " + ti.home + ", which the build does not emit")
-        } else if not ti.tsym.isRecord {
-          census.fallbacks.add("a type instance " + k + " that is not a plain record")
+          census.fallbacks.add(
+            "a type instance " + k + " whose generic is declared in " + ti.home + ", which the build does not emit"
+          )
+        } else if not ti.tsym.isRecord and ti.cases.count == 0 {
+          census.fallbacks.add("a type instance " + k + " that is neither a plain record nor a union")
         } else {
           val className = typeInstClassNameMsil(ti.home, k)
+          val isUnion = ti.cases.count > 0
+          val ccands: List[TirCaseCand] = newList()
           for e in mapKeys(envs) {
             match mapGet(envs, e) {
-              case Some(env) -> {
+              case Some(env) -> if isUnion {
+                env.unions.remove(ti.tsym.sym.id)
+                env.unions.add(ti.tsym.sym.id, className)
+              } else {
                 env.records.remove(ti.tsym.sym.id)
                 env.records.add(ti.tsym.sym.id, TirLower.TirRecord(className = className, ctor = 0, fields = newList()))
               }
               case None -> ()
+            }
+          }
+          if isUnion {
+            val entryOf: Map[Int, TSymEntry] = newMap()
+            for en in instUnit.pkg.symbols {
+              entryOf.add(en.sym.id, en)
+            }
+            for cs in ti.cases {
+              val ckey = match instUnit.keyOf(cs.id) { case Some(ck) -> ck; case None -> "" }
+              val cname = match TirLower.tirCaseName(ckey) { case Some(n) -> n; case None -> "" }
+              val cen = match mapGet(entryOf, cs.id) { case Some(x) -> x; case None -> ti.tsym }
+              val cfqn = className + "_" + cname
+              val ctys: List[Ty] = newList()
+              val cfn: List[String] = newList()
+              var cfi = 0
+              for f in cen.fields {
+                ctys.add(f.ty)
+                cfn.add(if f.name.length > 0 { f.name } else { "field" + toString(cfi) })
+                cfi = cfi + 1
+              }
+              ccands.add(TirCaseCand(sym = cs, name = cname, fqn = cfqn, fieldNames = cfn, fieldTys = newList(), tys = ctys))
+              for e in mapKeys(envs) {
+                match mapGet(envs, e) {
+                  case Some(env) -> {
+                    env.cases.remove(cs.id)
+                    env.cases.add(
+                      cs.id,
+                      TirLower.TirCase(className = cfqn, unionClass = className, ctor = 0, instanceTok = 0, fields = newList())
+                    )
+                  }
+                  case None -> ()
+                }
+              }
             }
           }
           cands.add(
@@ -17847,7 +17902,9 @@ func planTypeInstsMsil(
               className = className,
               fieldNames = newList(),
               fieldMutable = newList(),
-              fieldTys = newList()
+              fieldTys = newList(),
+              cases = ccands,
+              isUnion = isUnion
             )
           )
         }
@@ -17877,12 +17934,31 @@ func planTypeInstsMsil(
       tc.fieldNames.add(f.name)
       tc.fieldMutable.add(f.mutable)
     }
+    for cc in tc.cases {
+      for ft in cc.tys {
+        match TirLower.msilTyOf(env, ft) {
+          case Some(MVoid) -> {
+            cc.fieldTys.add(MObject)
+          }
+          case Some(mt) -> {
+            cc.fieldTys.add(mt)
+          }
+          case None -> {
+            ok = false
+          }
+        }
+      }
+    }
     if ok {
       for e in mapKeys(envs) {
         match mapGet(envs, e) {
           case Some(env2) -> {
             env2.recordFieldTys.remove(tc.sym.id)
             env2.recordFieldTys.add(tc.sym.id, tys)
+            for cc in tc.cases {
+              env2.recordFieldTys.remove(cc.sym.id)
+              env2.recordFieldTys.add(cc.sym.id, cc.tys)
+            }
           }
           case None -> ()
         }
@@ -17893,6 +17969,10 @@ func planTypeInstsMsil(
         match mapGet(envs, e) {
           case Some(env2) -> {
             val _ = env2.records.remove(tc.sym.id)
+            val _ = env2.unions.remove(tc.sym.id)
+            for cc in tc.cases {
+              val _ = env2.cases.remove(cc.sym.id)
+            }
           }
           case None -> ()
         }
@@ -17933,6 +18013,93 @@ func typeInstItemsMsil(
   for tc in cands {
     val census = match mapGet(cctx.tirUnits, tc.home) { case Some(u) -> u.census; case None -> instUnit.census }
     val env = match mapGet(envs, tc.home) { case Some(e) -> e; case None -> continue }
+    if tc.isUnion {
+      // An instance union is the abstract base class, whose methods are the `impl` bridges (they precede its protected `.ctor`, as
+      // `lowerMUnion` emits them), and a class per case: a nullary case has the static `Instance` field and a `.cctor`, every case the
+      // structural `Equals` and `GetHashCode`.
+      val baseMethods: List[MFunc] = newList()
+      for im in instUnit.pkg.impls {
+        val targetsU = match im.target { case TNamed(ts, targs) -> ts.id == tc.sym.id and targs.count == 0; case _ -> false }
+        if not targetsU {
+          continue
+        }
+        match typeInstImplBridgesMsil(cctx, env, im, candOf, tokOf, memberNames) {
+          case Err(reason) -> census.fallbacks.add("an impl of the type instance " + tc.key + ": " + reason)
+          case Ok(plan) -> {
+            for b in plan.bridges {
+              baseMethods.add(b)
+              row = row + 1
+            }
+            implItems.add(MPImpl(implData = plan.data.copy(targetTypeName = tc.className)))
+          }
+        }
+      }
+      row = row + 1
+      val ucases: List[MUnionCase] = newList()
+      var uci = 0
+      for cc in tc.cases {
+        val cfields: List[MField] = newList()
+        val tfs: List[TirLower.TirField] = newList()
+        var single = 0
+        if cc.fieldNames.count == 0 {
+          single = 0x04000000 + frow
+          frow = frow + 1
+        }
+        var cfi = 0
+        while cfi < cc.fieldNames.count {
+          val cft = cc.fieldTys[cfi]
+          cfields.add(MField(flags = FDA_PUBLIC, name = cc.fieldNames[cfi], fieldType = cft))
+          tfs.add(TirLower.TirField(name = cc.fieldNames[cfi], token = 0x04000000 + frow, ty = unitStorageSlotType(cft)))
+          frow = frow + 1
+          cfi = cfi + 1
+        }
+        val caseCtorRow = row
+        row = row + 1
+        if cc.fieldNames.count == 0 {
+          row = row + 1
+        }
+        row = row + 2
+        ucases.add(
+          MUnionCase(
+            name = cc.fqn,
+            fields = cfields,
+            generics = newList(),
+            methods = buildUnionCaseEqualityOverridesMsil(cctx, cc.fqn, cfields, newList(), uci)
+          )
+        )
+        for e in mapKeys(envs) {
+          match mapGet(envs, e) {
+            case Some(env2) -> {
+              env2.cases.remove(cc.sym.id)
+              env2.cases.add(
+                cc.sym.id,
+                TirLower.TirCase(
+                  className = cc.fqn,
+                  unionClass = tc.className,
+                  ctor = 0x06000000 + caseCtorRow,
+                  instanceTok = single,
+                  fields = tfs
+                )
+              )
+            }
+            case None -> ()
+          }
+        }
+        uci = uci + 1
+      }
+      items.add(
+        MPUnion(
+          u = MUnion(
+            baseName = tc.className,
+            namespace = tc.home,
+            cases = ucases,
+            methods = baseMethods,
+            generics = newList()
+          )
+        )
+      )
+      continue
+    }
     val fields: List[MField] = newList()
     val tfields: List[TirLower.TirField] = newList()
     var fi = 0
@@ -17954,10 +18121,7 @@ func typeInstItemsMsil(
     row = row + 1
     val methods: List[MFunc] = newList()
     for im in instUnit.pkg.impls {
-      val targets = match im.target {
-        case TNamed(ts, targs) -> ts.id == tc.sym.id and targs.count == 0
-        case _ -> false
-      }
+      val targets = match im.target { case TNamed(ts, targs) -> ts.id == tc.sym.id and targs.count == 0; case _ -> false }
       if not targets {
         continue
       }
@@ -18041,8 +18205,14 @@ func typeInstImplBridgesMsil(
       case Some(c0) -> c0
       case None -> return Err(error = "a member that the typed IR did not lower")
     }
-    val tok = match mapGet(tokOf, m.id) { case Some(t) -> t; case None -> return Err(error = "a member without a method row") }
-    val name = match mapGet(memberNames, m.id) { case Some(n) -> n; case None -> return Err(error = "a member with no name") }
+    val tok = match mapGet(tokOf, m.id) {
+      case Some(t) -> t
+      case None -> return Err(error = "a member without a method row")
+    }
+    val name = match mapGet(memberNames, m.id) {
+      case Some(n) -> n
+      case None -> return Err(error = "a member with no name")
+    }
     for byRef in TirLower.tirParamByRefs(c.fn) {
       if byRef {
         return Err(error = "a member with an out or inout parameter")
@@ -18059,7 +18229,10 @@ func typeInstImplBridgesMsil(
     }
     // The slot's own signature is what the interface declared: a method of another shape would not satisfy it and the class would not load.
     val reg = ifaceCls + "/" + name + "/" + toString(ps.count)
-    val slotRet = match mapGet(cctx.methodRetTypes, reg) { case Some(r) -> r; case None -> return Err(error = "an interface method with no recorded signature") }
+    val slotRet = match mapGet(cctx.methodRetTypes, reg) {
+      case Some(r) -> r
+      case None -> return Err(error = "an interface method with no recorded signature")
+    }
     val slotPs: List[MsilType] = newList()
     var si = 0
     while si < ps.count {
