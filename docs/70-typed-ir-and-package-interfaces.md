@@ -1164,6 +1164,8 @@ Release after; republish the ecosystem.
 
   Status of 5b part 6 (D1552): the linkage tables of §9.5 for functions. Each backend records, after it has emitted a package, the owner, member name and signature of every exported function, hidden export, lifted method, companion function of a distinct type and default thunk in the interface it embeds (`Msil.Linkage`, `Jvm.Linkage`; the JVM reads its class files, `Jvm.ClassReader.parseClassWith`), and a consumer binds a call of a restored function by the entry (`registerRestoredFunc` on MSIL, the hidden-export callee of the JVM lowering) instead of rebuilding the host class (`<Pkg>.Program`) or class owner from the package name; an entry missing from a table the interface records is I0009. A package whose interface has no table for the target (built before the producer wrote one) is read as before until the republish. Pinned by `scripts/ci/linkage-restored-e2e.sh` (run from `private-helper-carry-e2e.sh`). Still reconstructed: the class owner of exported functions on the JVM (the signature registries are built from the synthesised source, D1304) and every type, union case and instance name (4c38's #10207 slices); the `__priv_` helper copies of `generic_carry.l` are exempt from the lookup until D1543 deletes them.
 
+  Status of 5b part 9 (D1556): the MSIL consumer registers a restored package's functions by name and arity (`<pkg>.<name>/<arity>`, the bare name first-wins), so every overload by arity of a restored function is callable (#10273).
+
 ### Phase 6: contracts across packages
 
 - **6a** Contract entry points and caller-side checks (§10.2) on every
