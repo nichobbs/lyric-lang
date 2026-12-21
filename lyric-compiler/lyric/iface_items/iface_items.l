@@ -661,7 +661,37 @@ func outsideMethodItem(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Op
   None
 }
 
-func implItem(c: in ItemsCtx, d: in IfDecl): Option[Item] {
+/// The methods of the non-generic impl `d` that declare a defaulted parameter, as the contract metadata carries them (a head-only
+/// impl for the rest): a call on the concrete type takes the impl method's default, not the interface's, so the method is a member
+/// of the item the checker reads.  A generic impl exports no defaults (D168 item 4).
+func implMembersOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl, tps: in List[TTypeParam]): List[ImplMember] {
+  val ms: List[ImplMember] = newList()
+  if tps.count > 0 {
+    return ms
+  }
+  for m in membersOf(decls, d.path, IfKMethod) {
+    var hasDefault = false
+    match m.detail {
+      case IfDFunc(_, params, _, _, _, _, _) -> {
+        for p in params {
+          if p.hasDefault {
+            hasDefault = true
+          }
+        }
+      }
+      case _ -> ()
+    }
+    if hasDefault {
+      match funcOf(c, nameOfSegment(lastOf(m.path)), IfPrivate, m) {
+        case Some(fn) -> ms.add(IMplFunc(fn = fn))
+        case None -> ()
+      }
+    }
+  }
+  ms
+}
+
+func implItem(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] {
   match d.detail {
     case IfDImpl(tps, iface, target) -> Some(
       value = mkItem(
@@ -672,7 +702,7 @@ func implItem(c: in ItemsCtx, d: in IfDecl): Option[Item] {
             iface = constraintOf(c, iface),
             target = tyExpr(c, target),
             whereClause = whereOf(tps, c),
-            members = newList(),
+            members = implMembersOf(c, decls, d, tps),
             span = sp()
           )
         )
@@ -727,7 +757,7 @@ func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] 
     return hiddenItem(c, d)
   }
   if ifKindCode(d.kind) == ifKindCode(IfKImpl) {
-    return implItem(c, d)
+    return implItem(c, decls, d)
   }
   if segCount(d) == 2 {
     return outsideMethodItem(c, decls, d)
