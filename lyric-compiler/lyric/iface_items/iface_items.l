@@ -17,6 +17,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Parser as Px
 import Lyric.Symbols
+import Lyric.Resolve.{paramsKey}
 import Lyric.Tir
 import Lyric.Tir as TirT
 import Lyric.Iface
@@ -28,6 +29,8 @@ pub record IfaceItemsResult {
 }
 
 ref record ItemsCtx {
+  /// The package the interface describes: a type of another package is written by its qualified path (D1541).
+  pkg: String
   it: DefPathInterner
   /// The names of the generic parameters each declaration owns, by the `SymbolId.id` of its DefPath.
   names: Map[Int, List[String]]
@@ -37,6 +40,14 @@ ref record ItemsCtx {
   /// `externNames`, since one host type may be declared under a different name by each package.
   ownExterns: Map[String, String]
   notes: List[String]
+}
+
+/// A span that tells declarations of one package apart (the checker keys overloads of a member by the span of
+/// its declaration, so two overloads with the same span are one): the declaration's position in the package
+/// source order.  It names no real source position.
+func declSpan(d: in IfDecl): Span {
+  val p = Position(offset = d.attrs.position, line = d.attrs.position, column = 0)
+  Span(startPos = p, endPos = p)
 }
 
 func sp(): Span {
@@ -176,14 +187,44 @@ func typeArgOf(c: in ItemsCtx, t: in Ty): TypeArg {
 }
 
 func namedExpr(name: in String, args: in List[Ty], c: in ItemsCtx): TypeExpr {
+  namedPathExpr(pathOf(name), args, c)
+}
+
+func namedPathExpr(path: in ModulePath, args: in List[Ty], c: in ItemsCtx): TypeExpr {
   if args.count == 0 {
-    return refTy(name)
+    return TypeExpr(kind = TRef(path = path), span = sp())
   }
   val targs: List[TypeArg] = newList()
   for a in args {
     targs.add(typeArgOf(c, a))
   }
-  TypeExpr(kind = TGenericApp(head = pathOf(name), args = targs), span = sp())
+  TypeExpr(kind = TGenericApp(head = path, args = targs), span = sp())
+}
+
+/// How a type declared at the DefPath `key` is named in this package's signatures: its own name when the
+/// package declares it, else the qualified path of its declaring package, which a dependency's signatures
+/// resolve whatever the dependency's import of that package looked like (an alias, a selector: D333); the
+/// types of `Std.Core` and `Std.Collections` (`Option`, `Result`, `List`) are named bare, as the contract
+/// metadata names them.
+func declPath(c: in ItemsCtx, key: in String): ModulePath {
+  val name = lastSegment(key)
+  val declaring = match key.indexOf("::") { case Some(i) -> key.substring(0, i); case None -> "" }
+  if declaring.length == 0 or declaring == c.pkg or name == key or declaring == "Std.Core" or declaring == "Std.Collections" {
+    return pathOf(name)
+  }
+  val segs: List[String] = newList()
+  var start = 0
+  var j = 0
+  while j < declaring.length {
+    if declaring.substring(j, 1) == "." {
+      segs.add(declaring.substring(start, j - start))
+      start = j + 1
+    }
+    j = j + 1
+  }
+  segs.add(declaring.substring(start))
+  segs.add(name)
+  ModulePath(segments = segs, span = sp())
 }
 
 /// A `Ty` as the type expression a signature would have written.
@@ -221,14 +262,18 @@ func tyExpr(c: in ItemsCtx, t: in Ty): TypeExpr {
       namedExpr(if sym.id == 0 - 1 { "Task" } else { "buffer" }, args, c)
     } else {
       match defPathKeyOf(c.it, sym) {
-        case Some(key) -> namedExpr(lastSegment(key), args, c)
+        case Some(key) -> namedPathExpr(declPath(c, key), args, c)
         case None -> {
           note(c, "a type names the symbol " + toString(sym.id) + ", which has no DefPath")
           refTy("?")
         }
       }
     }
-    case TParam(owner, index) -> refTy(paramName(c, owner, index))
+    case TParam(owner, index) -> if index < 0 {
+      TypeExpr(kind = TSelf, span = sp())
+    } else {
+      refTy(paramName(c, owner, index))
+    }
     case TirT.TRefined(underlying, lo, hi, hiInclusive, loF, hiF) -> {
       val base = match tyExpr(c, underlying).kind { case TRef(p) -> p; case _ -> pathOf("?") }
       TypeExpr(kind = Px.TRefined(underlying = base, range = rangeOfBounds(lo, hi, hiInclusive, loF, hiF)), span = sp())
@@ -290,15 +335,18 @@ func genericsOf(tps: in List[TTypeParam], c: in ItemsCtx): Option[GenericParams]
 func constraintOf(c: in ItemsCtx, b: in Ty): ConstraintRef {
   match b {
     case TNamed(sym, args) -> {
-      val name = match markerNameOf(c.it, b) {
-        case Some(m) -> m
-        case None -> match defPathKeyOf(c.it, sym) { case Some(key) -> lastSegment(key); case None -> "?" }
+      val head = match markerNameOf(c.it, b) {
+        case Some(m) -> pathOf(m)
+        case None -> match defPathKeyOf(c.it, sym) {
+          case Some(key) -> declPath(c, key)
+          case None -> pathOf("?")
+        }
       }
       val targs: List[TypeArg] = newList()
       for a in args {
         targs.add(typeArgOf(c, a))
       }
-      ConstraintRef(head = pathOf(name), args = targs, span = sp())
+      ConstraintRef(head = head, args = targs, span = sp())
     }
     case _ -> ConstraintRef(head = pathOf("?"), args = newList(), span = sp())
   }
@@ -346,13 +394,83 @@ func retOf(c: in ItemsCtx, ret: in Ty): Option[TypeExpr] {
   }
 }
 
+/// The parameter types of the function declared at `key`, as the key spells them, split at the commas outside
+/// brackets: `Box::set(ByrefLib.Box[T],T)` gives `["ByrefLib.Box[T]", "T"]`.  Empty when the key has no list.
+func keyParamSpellings(key: in String): List[String] {
+  val res: List[String] = newList()
+  val last = lastSegment(key)
+  val open = match last.indexOf("(") { case Some(i) -> i; case None -> return res }
+  if not Str.endsWith(last, ")") {
+    return res
+  }
+  val inner = last.substring(open + 1, last.length - open - 2)
+  var depth = 0
+  var start = 0
+  var i = 0
+  while i < inner.length {
+    val ch = inner.substring(i, 1)
+    if ch == "[" or ch == "(" {
+      depth = depth + 1
+    } else if ch == "]" or ch == ")" {
+      depth = depth - 1
+    } else if ch == "," and depth == 0 {
+      res.add(inner.substring(start, i - start))
+      start = i + 1
+    }
+    i = i + 1
+  }
+  if inner.length > 0 {
+    res.add(inner.substring(start))
+  }
+  res
+}
+
+/// `ps` with each parameter's type spelled as the declaration's DefPath key spells it.  A key records the
+/// spelling the producer's checker gave the parameter types (a lifted method names its receiver by its
+/// qualified path, `ByrefLib.Box[T]`), and the checker of a consumer derives the key of a dependency's function
+/// from the spelling of the items it is given, so the items must spell as the key does for the two to be the
+/// same declaration.  The spelled list is parsed back as parameters; one that does not parse, or does not
+/// render to the same key, leaves the parameters as the types gave them.
+func respelledParams(ps: in List[Param], key: in String): List[Param] {
+  val spelled = keyParamSpellings(key)
+  if spelled.count != ps.count or paramsKey(ps) == "(" + joinWith(spelled, ",") + ")" {
+    return ps
+  }
+  val decls: List[String] = newList()
+  var i = 0
+  while i < spelled.count {
+    decls.add("p" + toString(i) + ": " + spelled[i])
+    i = i + 1
+  }
+  val pr = parse("package K\n\nfunc k(" + joinWith(decls, ", ") + ") {\n}\n")
+  if pr.diagnostics.count > 0 or pr.file.items.count != 1 {
+    return ps
+  }
+  match pr.file.items[0].kind {
+    case IFunc(fn) -> {
+      if fn.params.count != ps.count or paramsKey(fn.params) != "(" + joinWith(spelled, ",") + ")" {
+        return ps
+      }
+      val res: List[Param] = newList()
+      var j = 0
+      while j < ps.count {
+        res.add(ps[j].copy(ty = fn.params[j].ty))
+        j = j + 1
+      }
+      res
+    }
+    case _ -> ps
+  }
+}
+
 func funcOf(c: in ItemsCtx, name: in String, vis: in IfVis, d: in IfDecl): Option[FunctionDecl] {
   match d.detail {
     case IfDFunc(typeParams, params, ret, isAsync, _, isPure, _) -> {
-      val ps: List[Param] = newList()
+      val ps0: List[Param] = newList()
       for p in params {
-        ps.add(paramOf(c, p))
+        ps0.add(paramOf(c, p))
       }
+      val ps = respelledParams(ps0, defPathKey(d.path))
       val anns: List[Annotation] = newList()
       if isPure {
         anns.add(annotation("pure"))
@@ -373,7 +491,7 @@ func funcOf(c: in ItemsCtx, name: in String, vis: in IfVis, d: in IfDecl): Optio
           whereClause = whereOf(typeParams, c),
           contracts = newList(),
           body = None,
-          span = sp()
+          span = declSpan(d)
         )
       )
     }
@@ -393,7 +511,7 @@ func sigOf(c: in ItemsCtx, name: in String, d: in IfDecl): Option[FunctionSig] {
         ret = fn.ret,
         whereClause = fn.whereClause,
         contracts = newList(),
-        span = sp(),
+        span = fn.span,
         annotations = fn.annotations
       )
     )
@@ -770,9 +888,17 @@ func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] 
     case IfKInterface -> {
       val ms: List[InterfaceMember] = newList()
       for m in membersOf(decls, d.path, IfKMethod) {
-        match sigOf(c, nameOfSegment(lastOf(m.path)), m) {
-          case Some(sig) -> ms.add(IMSig(sig = sig))
-          case None -> ()
+        // A member declared with a body is a default method an `impl` need not provide.
+        if m.attrs.inBody {
+          match funcOf(c, nameOfSegment(lastOf(m.path)), IfPrivate, m) {
+            case Some(fn) -> ms.add(IMFunc(fn = fn.copy(body = Some(value = FBExpr(expr = intExpr(0))))))
+            case None -> ()
+          }
+        } else {
+          match sigOf(c, nameOfSegment(lastOf(m.path)), m) {
+            case Some(sig) -> ms.add(IMSig(sig = sig))
+            case None -> ()
+          }
         }
       }
       Some(
@@ -874,7 +1000,14 @@ pub func externNamesOf(i: in Iface, into: in Map[String, String]) {
 /// The signature-only items of `i`, numbered with `it`, the interner `i` was decoded with.
 /// `externNames` are the declared names of the extern types the package may name (`externNamesOf`).
 pub func itemsOfIface(i: in Iface, it: in DefPathInterner, externNames: in Map[String, String]): IfaceItemsResult {
-  val c = ItemsCtx(it = it, names = newMap(), externNames = externNames, ownExterns = newMap(), notes = newList())
+  val c = ItemsCtx(
+    pkg = i.header.pkg,
+    it = it,
+    names = newMap(),
+    externNames = externNames,
+    ownExterns = newMap(),
+    notes = newList()
+  )
   externNamesOf(i, c.ownExterns)
   externNamesOf(i, c.externNames)
   for d in i.decls {
@@ -907,7 +1040,14 @@ pub func itemsOfIface(i: in Iface, it: in DefPathInterner, externNames: in Map[S
 pub func hiddenFunctionDecls(
   i: in Iface, it: in DefPathInterner, externNames: in Map[String, String]
 ): List[FunctionDecl] {
-  val c = ItemsCtx(it = it, names = newMap(), externNames = externNames, ownExterns = newMap(), notes = newList())
+  val c = ItemsCtx(
+    pkg = i.header.pkg,
+    it = it,
+    names = newMap(),
+    externNames = externNames,
+    ownExterns = newMap(),
+    notes = newList()
+  )
   externNamesOf(i, c.ownExterns)
   externNamesOf(i, c.externNames)
   val found: List[FunctionDecl] = newList()
@@ -925,6 +1065,76 @@ pub func hiddenFunctionDecls(
     }
   }
   found
+}
+
+/// True when every parameter and field of `i` that has a default records it as typed IR.  A call that
+/// leaves such an argument out takes the default from the interface (D482); a default the producer could
+/// not record (a shape `defaultCarriable` rejects, a generic record's field) is reachable only through
+/// the compiled thunk the contract metadata's source names, so a consumer must not read the package from
+/// its interface (D1541).
+pub func defaultsCarried(i: in Iface): Bool {
+  for d in i.decls {
+    match d.detail {
+      case IfDFunc(_, params, _, _, _, _, _) -> {
+        for p in params {
+          if p.hasDefault and not isSome(p.dflt) {
+            return false
+          }
+        }
+      }
+      case IfDRecord(_, fields) -> {
+        for f in fields {
+          if f.hasDefault and not isSome(f.dflt) {
+            return false
+          }
+        }
+      }
+      case _ -> ()
+    }
+  }
+  true
+}
+
+/// True when no two declarations of `i` have one DefPath key.  A record method and a dot-named function of the
+/// same name and parameter types (`func scaled(self: in Acc, ..)` in `Acc` and `func Acc.scaled(..)`) share a key
+/// (D1492) and differ in their defaults and in how a call names them; items built from the interface cannot tell
+/// them apart (D1541).
+pub func keysUnique(i: in Iface): Bool {
+  val seen: Map[String, Bool] = newMap()
+  for d in i.decls {
+    val key = defPathKey(d.path)
+    if seen.containsKey(key) {
+      return false
+    }
+    seen.add(key, true)
+  }
+  true
+}
+
+/// The declaration items the checker of a consumer reads a dependency from, built from the interface
+/// encoded in `bytes` (docs/70 §9, D1541).  None when the bytes do not decode, the interface is older
+/// than format 10 (no attributes: no source order, flags or extern names), a default is not carried
+/// (`defaultsCarried`) or two declarations share a key (`keysUnique`): the consumer then reads the contract
+/// metadata's source.
+pub func checkerItemsOfBytes(bytes: in slice[Byte], externNames: in Map[String, String]): Option[IfaceItemsResult] {
+  val it = newDefPathInterner()
+  match decodeIface(bytes, it) {
+    case Ok(i) -> if i.header.formatVersion >= 10 and defaultsCarried(i) and keysUnique(i) {
+      Some(value = itemsOfIface(i, it, externNames))
+    } else {
+      None
+    }
+    case Err(_) -> None
+  }
+}
+
+/// The declared extern type names (`externNamesOf`) of the interface encoded in `bytes`, added to `into`;
+/// nothing when the bytes do not decode.
+pub func externNamesOfBytes(bytes: in slice[Byte], into: in Map[String, String]) {
+  match decodeIface(bytes, newDefPathInterner()) {
+    case Ok(i) -> externNamesOf(i, into)
+    case Err(_) -> ()
+  }
 }
 
 /// `hiddenFunctionDecls` of the interface encoded in `bytes`; empty when the bytes do not decode.
@@ -1256,7 +1466,7 @@ pub func itemShape(it: in Item): Option[String] {
       for m in i.members {
         match m {
           case IMSig(sig) -> ms.add(shapeSig(sig))
-          case IMFunc(fn) -> ms.add(shapeFunc(fn))
+          case IMFunc(fn) -> ms.add(shapeFunc(fn) + " = _")
           case _ -> ()
         }
       }

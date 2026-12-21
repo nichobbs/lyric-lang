@@ -2970,6 +2970,66 @@ pub func pipeHiddenFunctions(dep: in TirBuild.DepDefaults, pkg: in String): List
   }
 }
 
+/// The names the extern types of the interfaces registered in `dep` are declared by, by host name
+/// (`IfaceItems.externNamesOf`): a package names an extern type of another package by its host name
+/// only, so the names of every package the build loads are gathered once for a front end: those of the
+/// interfaces registered in `dep` and those of the packages already `loaded` as source.
+pub func pipeInterfaceExternNames(dep: in TirBuild.DepDefaults, loaded: in List[ImportedPackage]): Map[String, String] {
+  val names: Map[String, String] = newMap()
+  for bytes in mapValues(dep.ifaces) {
+    IfaceItems.externNamesOfBytes(bytes, names)
+  }
+  // The standard library is loaded as source, so the extern types its packages declare are items.
+  for ip in loaded {
+    for it in ip.items {
+      match it.kind {
+        case IExternType(decl) -> if not names.containsKey(decl.clrName) { names.add(decl.clrName, decl.name) }
+        case _ -> ()
+      }
+    }
+  }
+  names
+}
+
+/// What the checker of a consumer reads of a restored dependency, and where it came from (docs/70 §9, D1541).
+pub record RestoredCheckerItems {
+  items: List[Item]
+  /// True when the items are built from the package's interface; false when they are the contract
+  /// metadata's synthesised source (no interface registered, a format older than 10, an interface that
+  /// does not decode, or a default the interface does not carry).
+  fromInterface: Bool
+}
+
+/// The cross-package items of the restored package `pkg` as its consumers' checker reads them: built from
+/// the interface registered in `dep` for `pkg` when it has one the checker can read (`IfaceItems.checkerItemsOfBytes`),
+/// else the contract metadata's synthesised `source`.  Either way only what another package can name
+/// (`pipeIsCrossPackageItem`).  What a dependency's imports, re-exports and verification need beyond its
+/// declarations still comes from the contract (D1541).
+pub func pipeRestoredCheckerItems(
+  dep: in TirBuild.DepDefaults,
+  externNames: in Map[String, String],
+  pkg: in String,
+  source: in SourceFile,
+): RestoredCheckerItems {
+  val items: List[Item] = newList()
+  match mapGet(dep.ifaces, pkg) {
+    case Some(bytes) -> match IfaceItems.checkerItemsOfBytes(bytes, externNames) {
+      case Some(built) -> {
+        for it in built.items {
+          if pipeIsCrossPackageItem(it) {
+            items.add(it)
+          }
+        }
+        return RestoredCheckerItems(items = items, fromInterface = true)
+      }
+      case None -> ()
+    }
+    case None -> ()
+  }
+  pipeAddCrossPackageItems(source, items)
+  RestoredCheckerItems(items = items, fromInterface = false)
+}
+
 pub func pipeNewDepDefaults(): TirBuild.DepDefaults {
   TirBuild.newDepDefaults()
 }

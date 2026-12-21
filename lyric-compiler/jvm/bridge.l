@@ -3068,6 +3068,8 @@ pub func compileProjectToJarBundledWithFeatures(
 /// runs too, so what the build rejects before codegen the check rejects
 /// (#8311).
 record JvmProjectFrontEnd {
+  /// The package interfaces the restored dependencies embed, shared with the checks and builds of the project's packages.
+  restoredIfaces: TirBuild.DepDefaults
   /// Every project package parsed, `@cfg`-erased, expanded, rewritten and
   /// alias-resolved, with `array[N, T]` spelled as a list
   /// (`arrayTypesAsLists`) for the registries.
@@ -3517,14 +3519,16 @@ func jvmProjectFrontEnd(
 
   // Restored dependencies (#3094) join the scope too, after every source
   // package, so the type checker resolves `import <RestoredPkg>`.
+  // A restored dependency's declarations are read from the package interface its JAR embeds when the
+  // checker can read it, else from the contract metadata's source (docs/70 phase 5b, D1541).
+  val restoredIfaces = pipeNewDepDefaults()
+  registerRestoredInterfacesJvm(restoredIfaces, restoredArtifacts)
+  // The extern types a restored package names are declared by the standard library's source (the packages loaded so
+  // far) or by an interface registered above, which records its own extern types' declared names.
+  val restoredExternNames = pipeInterfaceExternNames(restoredIfaces, importedPkgs)
   for synArt in restoredArtifacts {
     val rf = synArt.source
-    val rPkgItems: List[Item] = newList()
-    for it in rf.items {
-      if pipeIsCrossPackageItem(it) {
-        rPkgItems.add(it)
-      }
-    }
+    val rPkgItems = pipeRestoredCheckerItems(restoredIfaces, restoredExternNames, synArt.packageName, rf).items
     importedPkgs.add(
       ImportedPackage(
         name = synArt.packageName,
@@ -3546,6 +3550,7 @@ func jvmProjectFrontEnd(
   }
   Some(
     value = JvmProjectFrontEnd(
+      restoredIfaces = restoredIfaces,
       userFiles = userFiles,
       userFile = userFile,
       userEntryPkgName = userEntryPkgName,
@@ -3657,8 +3662,7 @@ pub func checkProjectTypesJvm(
     }
   }
   val checkIterIx = newJvmHostIterIndex(buildAutoFfiCtx())
-  val checkDepDefaults = pipeNewDepDefaults()
-  registerRestoredInterfacesJvm(checkDepDefaults, restoredArtifacts)
+  val checkDepDefaults = fe.restoredIfaces
   val checkedNames: Map[String, Bool] = newMap()
   for f in checked {
     checkedNames.add(dottedPath(f.packageDecl.path), true)
@@ -3925,8 +3929,7 @@ pub func compileProjectToJarBundledWithRestored(
   val projectOwners = fe.projectOwners
   // One store for the whole build: the interfaces of the restored JARs now, and of each package as
   // it is built (D482), so a call that leaves out another package's defaulted argument can take it.
-  val projDepDefaults = pipeNewDepDefaults()
-  registerRestoredInterfacesJvm(projDepDefaults, restoredArtifacts)
+  val projDepDefaults = fe.restoredIfaces
 
   // Extern-type map per parsed package (parallel lists), so signatures and
   // descriptors written against an imported extern type resolve through

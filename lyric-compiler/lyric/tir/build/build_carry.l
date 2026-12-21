@@ -117,7 +117,7 @@ pub func readCarriedValueTy(
 ): Option[Ty] {
   val i = match readDepIface(dep, cache, keyPackage(key), it) { case Some(x) -> x; case None -> return None }
   for d in i.decls {
-    if defPathKey(d.path) == key {
+    if sameKey(defPathKey(d.path), key) {
       match d.detail {
         case IfDValue(ty, _, _) -> return Some(value = ty)
         case _ -> ()
@@ -226,7 +226,7 @@ record OwnerInfo {
 func ownerInfoOf(i: in Iface, path: in DefPath): Option[OwnerInfo] {
   val key = defPathKey(path)
   for d in i.decls {
-    if defPathKey(d.path) == key {
+    if sameKey(defPathKey(d.path), key) {
       match d.detail {
         case IfDRecord(tps, _) -> return Some(value = OwnerInfo(tps = tps, target = None))
         case IfDType(tps) -> return Some(value = OwnerInfo(tps = tps, target = None))
@@ -241,7 +241,7 @@ func ownerInfoOf(i: in Iface, path: in DefPath): Option[OwnerInfo] {
 /// Whether `dkey` is the key `memberKey` (a callee's key mapped by `dottedToMemberKey`) names.
 func declaredDotted(memberKey: in Option[String], dkey: in String): Bool {
   match memberKey {
-    case Some(mk) -> dkey == mk
+    case Some(mk) -> sameKey(dkey, mk)
     case None -> false
   }
 }
@@ -290,8 +290,8 @@ pub func readCarriedBody(
     val dkey = defPathKey(d.path)
     // A dot-named function (`Vec.total`) is declared as a method of its first segment's type, and is a function of its own, not a member:
     // its parameters are all its own (D1492).
-    val isDotted = dkey != key and declaredDotted(memberKey, dkey) and d.path.segments.count == 2
-    if dkey == key or isDotted {
+    val isDotted = not sameKey(dkey, key) and declaredDotted(memberKey, dkey) and d.path.segments.count == 2
+    if sameKey(dkey, key) or isDotted {
       match d.detail {
         case IfDFunc(tps, ps, ret, isAsync, _, _, isGenerator) -> match d.body {
           case Some(b) -> {
@@ -490,7 +490,7 @@ func reachedSymbols(body: in TExpr): List[SymbolId] {
 func isBodilessHidden(dep: in DepDefaults, cache: in Map[String, Iface], key: in String, it: in DefPathInterner): Bool {
   val i = match readDepIface(dep, cache, keyPackage(key), it) { case Some(x) -> x; case None -> return false }
   for d in i.decls {
-    if defPathKey(d.path) == key {
+    if sameKey(defPathKey(d.path), key) {
       return ifVisCode(d.vis) == ifVisCode(IfHidden) and not isSome(d.body)
     }
   }
