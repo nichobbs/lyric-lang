@@ -93,7 +93,7 @@ import Lyric.Tir.Erase as TirErase
 import Lyric.Resolve as Resolve
 import Lyric.IfaceBuild as IfaceBuild
 import Lyric.IfaceItems as IfaceItems
-import Lyric.Iface.{Iface}
+import Lyric.Iface.{Iface, builtAgainstFor}
 
 /// Per-file middle-end knobs.  `tcFatal` gates the build on type-check
 /// diagnostics (every target's own packages, and the native target's path
@@ -3835,7 +3835,8 @@ pub func pipeCheckFront(
       )
       case None -> None
     }
-    val outcome = IfaceBuild.buildIfaceOutcomeWithProofs(tcRes, newList(), opts.interfaceTargets, proofInput)
+    val against = builtAgainstFor(tcRes.file.imports)
+    val outcome = IfaceBuild.buildIfaceOutcomeWithProofs(tcRes, against, opts.interfaceTargets, proofInput)
     match outcome {
       case IfaceBuild.IOBuilt(b) -> {
         opts.interfaceOut.add(outcome)
