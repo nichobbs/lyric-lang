@@ -1253,6 +1253,9 @@ and move to the resolver. `B0012` is retired with #8690 (§4.1).
   are carried as TIR bodies (§9.2) once the weaver consumes TIR; until then
   the contract metadata stays the source of aspect, wire, config and scope
   content, and the interface records no source text for them (D1175).
+- **Q-TIR-007:** How does `--target native` consume prebuilt libraries
+  (interfaces, linkage table, hidden exports, ABI checks)? Sketched in docs/76
+  (unbacked), with its own questions Q-NP-001 to Q-NP-009.
 
 ## 16. Relationship to other documents
 
