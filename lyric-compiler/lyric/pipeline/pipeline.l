@@ -2786,7 +2786,7 @@ pub record HeldBack {
 /// either target.  A held-back item with a working fallback (a member of a generic type, which its package emits) is
 /// never refused, so it is never reported.
 pub func pipeHeldBackRefusal(refusal: in String, heldBack: in List[HeldBack]): Option[String] {
-  val marker = Tir.genericCallRefusal
+  val marker = Tir.genericCallRefusal()
   val at = match Str.indexOf(refusal, marker) { case Some(k) -> k; case None -> return None }
   val key = Str.substring(refusal, at + marker.length)
   for h in heldBack {
