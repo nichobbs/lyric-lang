@@ -3559,6 +3559,12 @@ func jvmProjectFrontEnd(
       ii = ii + 1
     }
     val pn = dottedPath(prFile.packageDecl.path)
+    // The standard library building itself: the entry package is in scope already, from its own file.  A second package of
+    // that name hides its declarations from the checker, which leaves a call on one of its interfaces unresolved (I0002, #10278).
+    if pn == userEntryPkgName {
+      si = si + 1
+      continue
+    }
     importedPkgs.add(
       ImportedPackage(
         name = pn,
@@ -3648,6 +3654,15 @@ func jvmProjectFrontEnd(
       val sf = userFiles[svi]
       val sfArrayTyped = arrayTypedOrSelf(arrayTypedByPkg, sf)
       val spn = dottedPath(sf.packageDecl.path)
+      // As for the entry package: a sibling whose stdlib source is loaded is in scope from that source, which is the one the
+      // target uses (a `_kernel_jvm/` twin wins over the manifest's `_kernel/` file).  It is still part of the build and the
+      // project's own.
+      if stdlibByPkg.containsKey(spn) {
+        projectOwners.add(pkgJvmOwner(sf.packageDecl.path), true)
+        siblingPackageNames.add(spn)
+        svi = svi + 1
+        continue
+      }
       val sItems: List[Item] = newList()
       var sii = 0
       while sii < sfArrayTyped.items.count {
@@ -3671,7 +3686,7 @@ func jvmProjectFrontEnd(
         )
       )
       stdlibFiles.add(sf)
-      if spn.length > 0 and not stdlibByPkg.containsKey(spn) {
+      if spn.length > 0 {
         stdlibByPkg.add(spn, sf)
       }
       projectOwners.add(pkgJvmOwner(sf.packageDecl.path), true)
