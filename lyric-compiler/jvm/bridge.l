@@ -3771,7 +3771,8 @@ func jvmProjectFrontEnd(
       a.contract.wholeImports,
       a.contract.reexports
     )
-    artifacts.add(a.copy(source = pipeInterfaceSource(restoredIfaces, names, a.packageName, a.source)))
+    // The interface spells types as written; the registries take `array[N, T]` and `buffer[T]` as the lists they are (D167, D185).
+    artifacts.add(a.copy(source = arrayTypesAsLists(pipeInterfaceSource(restoredIfaces, names, a.packageName, a.source))))
   }
   for synArt in artifacts {
     val rf = synArt.source

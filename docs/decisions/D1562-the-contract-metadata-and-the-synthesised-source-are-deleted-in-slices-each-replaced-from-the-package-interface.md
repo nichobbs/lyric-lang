@@ -25,7 +25,7 @@ The contract metadata never carried wire or config templates or scope declaratio
 
 ## Format 15
 
-One batched bump, owned by this work: the field layout of a generic (reifiable) opaque type, which a consumer specialising it needs; the aspect head, for `public-api-diff`; and imports, only if they prove necessary. The layout is no new exposure: the contract metadata records those fields today, and the interface is compile-time metadata, not a reflection surface. Until then slice 4 takes opaque declarations from the synthesised source.
+One batched bump, owned by this work: the field layout of a generic (reifiable) opaque type, which a consumer specialising it needs; the aspect head, for `public-api-diff`; whether a record method's type was written as `Self`; and imports, only if they prove necessary. The layout is no new exposure: the contract metadata records those fields today, and the interface is compile-time metadata, not a reflection surface. Until then slice 4 takes opaque declarations, and records and protected types with methods, from the synthesised source.
 
 ## What blocks the removal of the fallback
 

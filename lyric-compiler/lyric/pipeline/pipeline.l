@@ -3136,6 +3136,16 @@ pub func pipeRestoredCheckerItems(
   RestoredCheckerItems(items = items, fromInterface = false)
 }
 
+func pipeRecordHasMethods(d: in RecordDecl): Bool {
+  for m in d.members {
+    match m {
+      case RMFunc(_) -> return true
+      case _ -> ()
+    }
+  }
+  false
+}
+
 /// `source`, a restored dependency's contract-metadata source, with its declarations replaced by the ones built from the interface
 /// registered in `dep` for `pkg`, when the checker reads that package from it: what a code generator builds its registries from
 /// (docs/70 phase 5c, D1562).  A hidden generic function is left out, as for the checker (`Tir.Mono` specialises it from its
@@ -3149,13 +3159,20 @@ pub func pipeInterfaceSource(
   match mapGet(dep.ifaces, pkg) {
     case Some(bytes) -> match IfaceItems.checkerItemsOfBytes(bytes, externNames) {
       case Some(built) -> {
-        // The interface records an opaque type without its fields (docs/70 §9.2), which a consumer specialising a generic
-        // opaque type needs: those declarations stay the source's until the interface records their layout.
+        // Two declarations the interface does not describe completely (docs/70 §9.2) stay the source's until it does: an opaque
+        // type, recorded without the fields a consumer specialising a generic one needs, and a record or protected type with
+        // methods, whose `Self` the interface records as the type itself where the producer's member has the erased signature.
         val opaques: Map[String, Item] = newMap()
+        val withMethods: Map[String, Item] = newMap()
         for it in source.items {
           match it.kind {
             case IOpaque(d) -> {
               opaques[d.name] = it
+            }
+            case IRecord(d) -> if pipeRecordHasMethods(d) { withMethods[d.name] = it }
+            case IExposedRec(d) -> if pipeRecordHasMethods(d) { withMethods[d.name] = it }
+            case IProtected(d) -> {
+              withMethods[d.name] = it
             }
             case _ -> ()
           }
@@ -3167,6 +3184,9 @@ pub func pipeInterfaceSource(
           }
           match it.kind {
             case IOpaque(d) -> items.add(match mapGet(opaques, d.name) { case Some(o) -> o; case None -> it })
+            case IRecord(d) -> items.add(match mapGet(withMethods, d.name) { case Some(o) -> o; case None -> it })
+            case IExposedRec(d) -> items.add(match mapGet(withMethods, d.name) { case Some(o) -> o; case None -> it })
+            case IProtected(d) -> items.add(match mapGet(withMethods, d.name) { case Some(o) -> o; case None -> it })
             case _ -> items.add(it)
           }
         }

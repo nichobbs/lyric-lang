@@ -73,6 +73,43 @@ test "records, unions, enums and constants" {
   )
 }
 
+/// The initialiser of the `pub val` named `name` among the items built from the interface of `src`.
+func builtValInit(src: in String, name: in String): ExprKind {
+  val pr = parse(src)
+  val res = check(renumberNodeIds(pr.file).file)
+  match buildIface(res, newList(), targets()) {
+    case Ok(iface) -> {
+      for it in itemsOfIface(iface, res.symbols.interner, newMap()).items {
+        match it.kind {
+          case IVal(d) -> match d.pattern.kind { case PBinding(n, _) -> if n == name { return d.init.kind }; case _ -> () }
+          case _ -> ()
+        }
+      }
+    }
+    case Err(errs) -> assertTrue(false, "the interface builds: " + joinLines(errs))
+  }
+  assertTrue(false, "no val named " + name)
+  ELiteral(lit = LBool(value = false))
+}
+
+// A consumer inlines an `Int`-range integer value and reads every other `pub val` from the producer's host class, which the
+// item marks with a call of `panic` (D1534, D1562).
+test "only an Int-range integer pub val carries its value" {
+  val src = "package P\n\npub val SMALL: Int = 7\npub val NEG: Int = -3\npub val BIG: Long = 4294967296i64\npub val WIDE: ULong = 18446744073709551615u64\npub val NAME: String = \"n\"\npub val ON: Bool = true\n"
+  for name in ["SMALL", "NEG"] {
+    match builtValInit(src, name) {
+      case ELiteral(_) -> ()
+      case _ -> assertTrue(false, name + " keeps its value")
+    }
+  }
+  for name in ["BIG", "WIDE", "NAME", "ON"] {
+    match builtValInit(src, name) {
+      case ECall(_, _) -> ()
+      case _ -> assertTrue(false, name + " is marked as computed by the producer")
+    }
+  }
+}
+
 test "aliases, distinct types and ranges" {
   same("package P\n\npub type Age = Int range 0 ..= 150\npub alias Name = String\n", "aliases")
 }
