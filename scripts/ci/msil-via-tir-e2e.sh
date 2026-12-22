@@ -207,6 +207,8 @@ check_fixture layoutunion "5 of 5" '(3000000000 4000000000)\n(3000000000 4000000
 check_fixture layoutrefrecord "5 of 5" 'false\ntrue\ntrue\nh3000000000 p3000000000\nexit 0\n'
 # Signatures and record fields that name a layout-instance type (#10291).
 check_fixture layoutsig "10 of 10" 'h3000000000\nw4000000000\nh18446744073709551615\nh3000000000\nexit 0\n'
+# A generic interface implemented at layout-divergent arguments by a record and a union (D1557).
+check_fixture layoutgeniface "18 of 18" '3000000000\ntrue\ni3000000000\nfalse\nu:18446744073709551615\n4000000000\nw-\nn5\nexit 0\n'
 # A `slice[Float]` passed for a host `Single[]` (`Marshal.Copy(float[], int, IntPtr, int)`): the resolver accepts the CLR's `System.Single` element for a `Float`
 # and the crossing is the `float32[]` the slice is, read back through unmanaged memory (D1533, #10219).
 check_fixture slice_float_host "6 of 6" '1069547520\n1074790400\n-1069547520\nexit 0\n'
