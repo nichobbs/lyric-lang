@@ -71,6 +71,24 @@ pub func restoredInstanceGaps(
   gaps
 }
 
+/// Whether `name` is the emitted method of the member whose mangled key is `mangled`: `__tir_<ordinal>_<mangled key>`, the whole name.  A
+/// suffix test would take the method of `show` for `tshow`.
+pub func isMemberMethodName(name: in String, mangled: in String): Bool {
+  val prefix = "__tir_"
+  if not Str.startsWith(name, prefix) {
+    return false
+  }
+  var i = prefix.length
+  val digitsFrom = i
+  while i < name.length and name[i] >= '0' and name[i] <= '9' {
+    i = i + 1
+  }
+  if i == digitsFrom or i >= name.length or name[i] != '_' {
+    return false
+  }
+  Str.substring(name, i + 1) == mangled
+}
+
 // The interfaces the restored packages of the build in progress were embedded with, as read when they were registered: the checker
 // registers a restored package's own rebuilt interface (no linkage) over the embedded one as it checks, so a consumer that wants the
 // producer's linkage reads this snapshot, not the registry.

@@ -20,15 +20,15 @@ func linkTarget(): String {
   "jvm"
 }
 
-/// A layout instance a package holds, as the bridge knows it before emission: its instance key (`App::Box[uint]`), the package that holds
-/// its class (dotted, as the DefPath keys spell it), the class name, for a union the names of its case classes, and the DefPath keys of the
-/// members of the `impl` blocks that target it, with the static method name each was emitted under.
 /// A member of an `impl` block that targets an instance: its DefPath key and the name of the static method it was emitted as.
 pub record InstanceMember {
   key: String
   method: String
 }
 
+/// A layout instance a package holds, as the bridge knows it before emission: its instance key (`App::Box[uint]`), the package that holds
+/// its class (dotted, as the DefPath keys spell it), the class name, for a union the names of its case classes, and the members of the
+/// `impl` blocks that target it, with the static method name each was emitted under.
 pub record InstanceLinkIn {
   key: String
   homePkg: String

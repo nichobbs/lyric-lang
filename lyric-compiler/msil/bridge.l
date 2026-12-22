@@ -421,12 +421,16 @@ func msilBundleTir(
     val gapPos = Position(line = 0, column = 0, offset = 0)
     val gapDiags: List[Diagnostic] = newList()
     for gap in restoredInstanceGaps("dotnet", instanceKeys, restoredInterfaceSnapshot()) {
+      val gapSpan = match mapGet(mono.typeSpans, gap) {
+        case Some(sp) -> sp
+        case None -> Span(startPos = gapPos, endPos = gapPos)
+      }
       gapDiags.add(
         errorDiagnostic(
           "T0243",
           "the layout-sensitive generic type instance " + gap +
             " is not one its package recorded: a restored type whose layout its arguments change must be instantiated by the package that declares it, so build that package with a use of this instance",
-          Span(startPos = gapPos, endPos = gapPos)
+          gapSpan
         )
       )
     }
@@ -1111,6 +1115,8 @@ pub func compileToMsilWithVersion(
     for im in file.imports {
       singleSeeds.add(segmentsToString(im.path.segments))
     }
+    // A single-file build registers no restored interface: an earlier in-process build's snapshot is not this build's.
+    resetRestoredInterfaces()
     val singleDeps = msilStdlibTirBuilds(
       stdlibPkgs,
       singleSeeds,
@@ -2571,9 +2577,7 @@ pub func checkSourceTypesForFeatures(
 /// an argument a restored package declares takes the default its interface carries (D482).  An
 /// assembly that cannot be read, or carries none, contributes nothing: the call is then counted.
 func registerRestoredInterfaces(store: in TirBuild.DepDefaults, restoredArtifacts: in List[SynthesisedArtifact]) {
-  if restoredArtifacts.count > 0 {
-    resetRestoredInterfaces()
-  }
+  resetRestoredInterfaces()
   val prefix = "Lyric.Interface."
   // A bundle holds one artifact per package, all of one assembly: its resources are read once.
   val read: Map[String, Bool] = newMap()

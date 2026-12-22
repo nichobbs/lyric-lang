@@ -1239,6 +1239,16 @@ func linkIface(): Iface {
   )
   val jvm: List[IfLink] = newList()
   jvm.add(IfLink(key = "L::f()", kind = IfLkFunc, owner = "L/L", name = "f", shape = "()I"))
+  jvm.add(
+    IfLink(
+      key = "L::Box[UInt]",
+      kind = IfLkInstance,
+      owner = "L/Box_UInt",
+      name = "",
+      shape = "v:I;",
+      flags = ifLinkInstance + ifLinkLayoutSensitive
+    )
+  )
   val tables: List[IfLinkTable] = newList()
   tables.add(IfLinkTable(target = "jvm", entries = jvm))
   tables.add(IfLinkTable(target = "dotnet", entries = dotnet))
@@ -1353,4 +1363,46 @@ test "withLinkTable replaces the table of its target and adds a new one (D1544)"
   assertTrue(isSome(lookupLink(replaced, "dotnet", IfLkFunc, "L::f()")), "the dotnet table is kept")
   val added = withLinkTable(i, IfLinkTable(target = "native", entries = newList()))
   assertEqual(toString(added.linkage.count), "3", "a third table")
+}
+
+test "restoredInstanceGaps reads the jvm table (D1553)" {
+  val it = newDefPathInterner()
+  val ifaces: Map[String, slice[Byte]] = newMap()
+  ifaces.add("L", enc(linkIface(), it))
+  val keys: List[String] = newList()
+  keys.add("L::Box[UInt]")
+  keys.add("L::Box[Char]")
+  val gaps = restoredInstanceGaps("jvm", keys, ifaces)
+  assertEqual(toString(gaps.count), "1", "one gap: " + joinStrings(gaps))
+  assertEqual(gaps[0], "L::Box[Char]", "the unrecorded instance")
+  match restoredInstanceKeys(enc(linkIface(), it), "jvm") {
+    case Some(rows) -> assertEqual(joinStrings(rows), "L::Box[UInt]", "the jvm instance rows")
+    case None -> assertTrue(false, "the jvm table is read")
+  }
+}
+
+test "a member's emitted method name is matched whole, not by suffix (D1553)" {
+  assertTrue(isMemberMethodName("__tir_3_App__Box_UInt___show", "App__Box_UInt___show"), "the member's own method")
+  assertTrue(
+    not isMemberMethodName("__tir_3_App__Box_UInt___tshow", "App__Box_UInt___show"),
+    "a longer key ending in the same text"
+  )
+  assertTrue(
+    not isMemberMethodName("__tir_3_x_App__Box_UInt___show", "App__Box_UInt___show"),
+    "a prefix before the key"
+  )
+  assertTrue(not isMemberMethodName("__tir__App__Box_UInt___show", "App__Box_UInt___show"), "no ordinal")
+  assertTrue(
+    not isMemberMethodName("helper_3_App__Box_UInt___show", "App__Box_UInt___show"),
+    "not an emitted instance method"
+  )
+}
+
+test "a build's snapshot of restored interfaces is forgotten by the next build (D1553)" {
+  val it = newDefPathInterner()
+  resetRestoredInterfaces()
+  snapshotRestoredInterface("L", enc(linkIface(), it))
+  assertEqual(toString(restoredInterfaceSnapshot().count), "1", "the snapshot holds the registered interface")
+  resetRestoredInterfaces()
+  assertEqual(toString(restoredInterfaceSnapshot().count), "0", "a build with no restored interfaces starts empty")
 }

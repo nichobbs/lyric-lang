@@ -113,9 +113,9 @@ pub func dotnetInstanceLinkEntries(
           )
         )
         for mk in ins.memberKeys {
-          val suffix = "_" + mangleKeyChars(mk)
+          val mangled = mangleKeyChars(mk)
           for f in hostFuncs {
-            if Str.startsWith(f.name, "__tir_") and Str.endsWith(f.name, suffix) {
+            if isMemberMethodName(f.name, mangled) {
               entries.add(
                 IfLink(
                   key = mk,
