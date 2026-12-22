@@ -61,6 +61,7 @@ declare -A WEIGHT=(
   [scripts/ci/multi-file-package-merge-e2e.sh]=172
   [scripts/ci/restored-dependency-codegen-e2e.sh]=146
   [scripts/ci/stdlib-release-layout-e2e.sh]=40
+  [scripts/ci/tool-pack-e2e.sh]=60
   [scripts/ci/range-refinement-e2e.sh]=126
   [scripts/ci/inout-receiver-e2e.sh]=122
   [scripts/ci/coverage-e2e.sh]=92
@@ -407,6 +408,7 @@ selftest_files=(
   lyric-compiler/jvm/linkage_jvm_self_test.l
   lyric-compiler/lyric/iface_items_self_test.l
   lyric-compiler/lyric/restored_checker_items_self_test.l
+  lyric-compiler/lyric/jvm_restored_instance_self_test.l
   lyric-compiler/lyric/verifier_iface_self_test.l
   lyric-compiler/lyric/cli_interface_census_self_test.l
   lyric-compiler/lyric/enum_union_case_self_test.l
@@ -423,6 +425,7 @@ selftest_files=(
 )
 e2e_entries=(
   scripts/ci/msil-impl-inherits-foreign-e2e.sh
+  scripts/ci/built-against-e2e.sh
   scripts/ci/cfg-gated-test-items-e2e.sh
   scripts/ci/test-runner-project-mode-e2e.sh
   scripts/ci/monad-unknown-member-negative-test.sh
@@ -462,6 +465,7 @@ e2e_entries=(
   scripts/ci/inout-receiver-e2e.sh
   scripts/ci/restored-dependency-codegen-e2e.sh
   scripts/ci/stdlib-release-layout-e2e.sh
+  scripts/ci/tool-pack-e2e.sh
   scripts/ci/unit-lambda-cross-package-e2e.sh
   scripts/ci/generic-opaque-restored-e2e.sh
   scripts/ci/package-cycle-e2e.sh
@@ -589,6 +593,12 @@ if run_here "scripts/ci/collection-surface-e2e.sh"; then
   echo "=== scripts/ci/collection-surface-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/collection-surface-e2e.sh dotnet jvm
   ran="$ran collection-surface-e2e"
+fi
+# #10307: a restored package built against another surface of a dependency warns W0044.
+if run_here "scripts/ci/built-against-e2e.sh"; then
+  echo "=== scripts/ci/built-against-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/built-against-e2e.sh
+  ran="$ran built-against-e2e"
 fi
 # #9271: an error in one package is not reported as another package's generated code (dotnet and the JVM).
 if run_here "scripts/ci/diag-origin-collision-e2e.sh"; then
@@ -777,6 +787,12 @@ if run_here "scripts/ci/stdlib-release-layout-e2e.sh"; then
   echo "=== scripts/ci/stdlib-release-layout-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/stdlib-release-layout-e2e.sh
   ran="$ran stdlib-release-layout-e2e"
+fi
+# D1559: the packed NuGet global tool carries the compiled JVM standard library, and packing without it fails.
+if run_here "scripts/ci/tool-pack-e2e.sh"; then
+  echo "=== scripts/ci/tool-pack-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/tool-pack-e2e.sh
+  ran="$ran tool-pack-e2e"
 fi
 # #8299: Unit lambdas made in a sibling package's or a dependency's generic,
 # both targets (Java 21, as above).

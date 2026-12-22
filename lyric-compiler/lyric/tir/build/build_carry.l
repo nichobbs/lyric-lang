@@ -483,8 +483,8 @@ func uncarriableReason(
             case Some(c) -> {
               if not (c.complete and c.postComplete) {
                 return Some(
-                  value = "its `requires:` or `ensures:` clauses use an expression a package interface cannot carry " +
-                    "(such as a `match`, a block, an interface method call or a lambda)"
+                  value = "its `requires:` or `ensures:` clauses use a statement a package interface cannot carry " +
+                    "(a loop, `return`, `var` or another statement)"
                 )
               }
               if d.body.isNone() {
@@ -496,7 +496,7 @@ func uncarriableReason(
             }
             case None -> if d.body.isNone() { return Some(value = "its package interface carries no body for it") }
           }
-          return Some(value = "its recorded body does not fit its declaration")
+          return Some(value = "the parameters or owner of its recorded body do not match its declaration")
         }
         case _ -> return None
       }
@@ -550,6 +550,11 @@ pub func readTypeInvariants(
   val i = match readDepIface(dep, cache, keyPackage(typeKey), it) { case Some(x) -> x; case None -> return TiNone }
   for d in i.decls {
     if defPathKey(d.path) == typeKey {
+      // A protected type checks its own invariants at each entry return (D509), so a boundary adds no check of them
+      // (D507); its clauses read private fields a consumer's checker could not.
+      if ifKindCode(d.kind) == ifKindCode(IfKProtected) {
+        return TiNone
+      }
       return match d.invariants { case Some(inv) -> TiKnown(inv = inv); case None -> TiUnknown }
     }
   }

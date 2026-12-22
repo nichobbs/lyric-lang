@@ -1164,9 +1164,10 @@ pub func defaultsCarried(i: in Iface): Bool {
           }
         }
       }
+      // A protected type's field defaults are applied by its own constructor, never placed by a consumer.
       case IfDRecord(_, fields) -> {
         for f in fields {
-          if f.hasDefault and not isSome(f.dflt) {
+          if f.hasDefault and not isSome(f.dflt) and ifKindCode(d.kind) != ifKindCode(IfKProtected) {
             return false
           }
         }

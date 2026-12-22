@@ -713,10 +713,18 @@ func noteFieldDefaults(
   val names: List[String] = newList()
   val env = newBuildEnvSharing(ctx, counter)
   pushScope(env)
+  val fieldTys = recordFieldTysOf(env, symTableTypeSymbolId(tbl, pkg, decl.name))
+  var fieldAt = -1
   for m in decl.members {
     match m {
+      case RMField(_) -> {
+        fieldAt = fieldAt + 1
+      }
+      case _ -> ()
+    }
+    match m {
       case RMField(fd) -> match fd.dflt {
-        case Some(dx) -> match buildExpr(env, dx) {
+        case Some(dx) -> match buildFieldDefault(env, dx, fieldTys, fieldAt) {
           case Some(t) -> if not (isGenericRec and exprMentionsParam(t)) {
             names.add(fd.name)
             built.add(IfDefault(expr = t, entries = newList()))
@@ -744,6 +752,22 @@ func noteFieldDefaults(
     case Some(k) -> if not acc.containsKey(k) { acc.add(k, byName) }
     case None -> ()
   }
+}
+
+/// The default `dx` of the field at position `at`.  A lambda is built at the field's declared type, which settles what
+/// the checker left open in it (`{ n: String -> None }`), as at a call that takes it (`buildDefaultArg`).
+func buildFieldDefault(env: in BuildEnv, dx: in Expr, fieldTys: in Option[List[Ty]], at: in Int): Option[TExpr] {
+  val isLambda = match dx.kind { case ELambda(_, _) -> true; case _ -> false }
+  if not isLambda {
+    return buildExpr(env, dx)
+  }
+  match fieldTys {
+    case Some(tys) -> if at < tys.count { env.settled.remove(dx.nodeId); env.settled.add(dx.nodeId, tys[at]) }
+    case None -> ()
+  }
+  val built = buildExpr(env, dx)
+  env.settled.remove(dx.nodeId)
+  built
 }
 
 /// The initialiser of a protected type's field, which is the field's default: a construction that

@@ -108,10 +108,15 @@
 
   <!-- The compiled JVM standard library, beside lyric.dll in tools/<tfm>/any/
        of the packed NuGet global tool, where findCompiledStdlibDirJvm looks
-       (D1559). Present when StageDir is a stage-2 lib directory. -->
-  <ItemGroup Condition="Exists('$(StageDir)/Lyric.Stdlib.Jvm.jar')">
+       (D1559).  A global tool without it cannot build for the JVM, so packing
+       one fails instead of leaving it out. -->
+  <ItemGroup Condition="'$(PackAsTool)' == 'true'">
     <None Include="$(StageDir)/Lyric.Stdlib.Jvm.jar" Pack="true" PackagePath="tools/$(TargetFramework)/any/Lyric.Stdlib.Jvm.jar" />
   </ItemGroup>
+  <Target Name="RequireJvmStdlibJar" BeforeTargets="_PackToolValidation;GenerateNuspec" Condition="'$(PackAsTool)' == 'true'">
+    <Error Condition="!Exists('$(StageDir)/Lyric.Stdlib.Jvm.jar')"
+           Text="Cannot pack the lyric tool: '$(StageDir)/Lyric.Stdlib.Jvm.jar' is missing. Pack from a stage-2 lib directory (scripts/bootstrap.sh --stage 2 or later, -p:StageDir=...), or build the jar there with scripts/stage-selfhosted-stdlib.sh." />
+  </Target>
 
   <!-- Bakes $(Version) into a compile-time C# constant (LyricBuildVersion.g.cs)
        instead of reflecting on assembly attributes at runtime: an `ldstr`

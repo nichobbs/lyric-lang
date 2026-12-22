@@ -1172,6 +1172,8 @@ Release after; republish the ecosystem.
 
   Status of 5b part 11 (D1548): a restored generic the consumer cannot specialise (an `invariant:` or contract the interface cannot carry) is `I0008` at the call that needs it, naming the generic and the reason, not `I0004`/`J0010`. Open: #10299 makes those cases carriable.
 
+  Status of 5b part 12 (D1561): the interface carries contracts, invariants and `pub` defaults that use `match`, value blocks, lambdas and interface calls, and a protected type adds no boundary check; a `pub` default that still cannot be carried is `I0015`.
+
   Status of 5c part 1 (D1551): the installed compiled standard library is a restored dependency. With no stdlib source directory reachable (a release install) `Lyric.Emitter.compiledStdlibArtifacts` loads `Lyric.Stdlib.dll` (`Lyric.Stdlib.Jvm.jar`) and every build adds it to its restored artifacts; the checker reads `Std.*` from the embedded interfaces and `Tir.Mono` takes the generic bodies from the interface provider, so the contract metadata carries no generic body for any package (owner ruling of 2026-12-21, D1543). `stdlibSourcesFromCompiledBundle`, its JVM twin and the compiled-bundle branch of `findStdlibSourcesForTarget` are deleted; `lyric prove`, the language server and `[layers]` read the interfaces and contracts. Pinned by `msil_stdlib_interfaces_self_test.l`, `restored_stdlib_async_self_test.l`, `jvm_stdlib_compiled_bundle_self_test.l`. Native is unchanged (source-loaded). Left in 5c: shipping a compiled JVM standard library (none is built today), deleting `ContractMeta*` and the `RestoredPackages` synthesis.
 
   Status of 5b part 8 (D1543): the contract metadata carries no generic function body and `generic_carry.l` is deleted (#10237). A consumer of a restored generic reads the typed IR body and the hidden exports from the package interface; `scripts/ci/private-helper-carry-e2e.sh` pins private generic and plain helpers a `pub` generic reaches on both targets. Hidden exports are emitted on MSIL (`[LyricHidden]`, D1205) and the JVM (`ACC_SYNTHETIC`, D1222) and consumed (`readCarriedBody` through `Tir.Mono`: MSIL D1208, JVM D1232); native builds compile their dependencies from source and have no restored-dependency path to emit or consume them for (#10262).
@@ -1253,9 +1255,14 @@ and move to the resolver. `B0012` is retired with #8690 (§4.1).
   are carried as TIR bodies (§9.2) once the weaver consumes TIR; until then
   the contract metadata stays the source of aspect, wire, config and scope
   content, and the interface records no source text for them (D1175).
+- **Q-TIR-007:** How does `--target native` consume prebuilt libraries
+  (interfaces, linkage table, hidden exports, ABI checks)? Resolved in D1564;
+  design in docs/76.
 
 ## 16. Relationship to other documents
 
+- docs/76: consumption of these interfaces by `--target native` from prebuilt
+  libraries, and what it requires of the format (D1564).
 - docs/19: §4 step 2 (the union of imports), the text merge, `B0012`, and §8's
   "no per-file visibility scopes" are superseded by §4.1.
 - docs/45: phases 2-5 are superseded by §9; phase 1's v3 emitter is deleted

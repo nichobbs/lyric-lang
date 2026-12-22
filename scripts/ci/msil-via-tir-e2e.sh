@@ -805,3 +805,28 @@ check_spec_only byte_range "3 of 3" '200\n150\nexit 134\n'
 # `==` on arrays of maps, sets, tuples and lists compares the elements by structure, in any insertion order (#10149, D172, D206).  Only the via-TIR build
 # is run: the AST lowering compares the sets of an array by reference (`{1, 2}` is not `{2, 1}`).
 check_spec_only array_elem_eq "12 of 12" 'true\ntrue false\ntrue\ntrue\ntrue false\ntrue false\ntrue false\nexit 0\n'
+
+# A static host call the platform metadata does not declare is T0119 naming the member and class, not an internal error (I0002):
+# the same message a member added by a newer Java or .NET release gets on an older one.
+cat > "$work/nohost.l" <<'LYRIC'
+package NoHost
+
+import Std.Core
+
+extern type Host = "System.Math"
+
+func main(): Int {
+  val x = Host.noSuchStatic(1)
+  0
+}
+LYRIC
+if "$lyric_bin" build --target dotnet "$work/nohost.l" -o "$work/nohost.dll" > "$work/nohost.log" 2>&1; then
+  echo "::error::a call of a host static method that does not exist was built"
+  exit 1
+fi
+grep -q "error\[T0119\].*no static method 'noSuchStatic' of System.Math takes 1 argument" "$work/nohost.log" || {
+  echo "::error::an unknown host static call was not reported as T0119"
+  cat "$work/nohost.log"
+  exit 1
+}
+echo "unknown host static call: T0119"

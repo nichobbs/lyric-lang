@@ -24,6 +24,20 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="$REPO_ROOT/lyric-stdlib/lyric.full.toml"
 
+# The JVM jar's kernels use JDK 21 APIs (virtual threads), and the compiler types host calls from the JDK it reads, so check
+# up front instead of failing inside the second build.  JAVA_HOME wins, as it does for the compiler.
+java_bin="${JAVA_HOME:+$JAVA_HOME/bin/java}"
+java_bin="${java_bin:-$(command -v java || true)}"
+if [[ -z "$java_bin" || ! -x "$java_bin" ]]; then
+  echo "stage-selfhosted-stdlib: building Lyric.Stdlib.Jvm.jar needs a JDK 21 or later, and no java was found (JAVA_HOME='${JAVA_HOME:-}')." >&2
+  exit 1
+fi
+java_version="$("$java_bin" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.specification\.version = //p' | head -1)"
+if [[ ! "$java_version" =~ ^[0-9]+$ ]] || (( java_version < 21 )); then
+  echo "stage-selfhosted-stdlib: building Lyric.Stdlib.Jvm.jar needs a JDK 21 or later; $java_bin is Java ${java_version:-of an unknown version}." >&2
+  exit 1
+fi
+
 emit_dir="$(mktemp -d)"
 trap 'rm -rf "$emit_dir"' EXIT
 

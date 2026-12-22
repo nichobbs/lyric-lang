@@ -14,6 +14,7 @@ package Lyric.Tir.Build
 import Std.Core
 import Std.Collections
 import Std.String as Str
+import Std.Environment as Environment
 import Lyric.Lexer
 import Lyric.ContractElaborator.{renamedClauseText}
 import Lyric.Symbols
@@ -270,21 +271,6 @@ func foreignLocal(
   }
 }
 
-func foreignBinders(
-  nextLocal: in List[Int],
-  params: in List[TParamDecl],
-  fresh: in Map[Int, LocalId],
-  bs: in List[LocalDecl],
-): List[LocalDecl] {
-  val res: List[LocalDecl] = newList()
-  for b in bs {
-    res.add(
-      LocalDecl(id = foreignLocal(nextLocal, params, fresh, b.id.id), name = b.name, ty = b.ty, mutable = b.mutable)
-    )
-  }
-  res
-}
-
 /// A clause an interface of another package carried (D1170), placed in the member being built: the interface method's
 /// parameters (slots) become the member's, quantifier variables take locals of the member's own, and every node takes
 /// an id of its own, as an inherited clause of the same file does (D1032).
@@ -296,27 +282,18 @@ func placeForeignClause(env: in BuildEnv, params: in List[TParamDecl], x: in TEx
 /// be placed without a build environment (a carried generic's, D1237).
 pub func placeClause(nextLocal: in List[Int], nextNode: in List[Int], params: in List[TParamDecl], x: in TExpr): TExpr {
   val fresh: Map[Int, LocalId] = newMap()
-  val w = newWalker(
-    { e: TExpr -> None },
-    { e: TExpr ->
-      val kind: TExprKind = match e.kind {
-        case XLocal(l) -> XLocal(local = foreignLocal(nextLocal, params, fresh, l.id))
-        case XForall(bs, wh, body) -> XForall(
-          binders = foreignBinders(nextLocal, params, fresh, bs),
-          whereExpr = wh,
-          body = body
-        )
-        case XExists(bs, wh, body) -> XExists(
-          binders = foreignBinders(nextLocal, params, fresh, bs),
-          whereExpr = wh,
-          body = body
-        )
-        case _ -> e.kind
-      }
+  val rename = { l: LocalId -> foreignLocal(nextLocal, params, fresh, l.id) }
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr ->
+      val kind: TExprKind = match e.kind { case XLocal(l) -> XLocal(local = rename(l)); case _ -> e.kind }
       val n = nextNode[0]
       nextNode[0] = n + 1
       TExpr(id = NodeId(id = n), ty = e.ty, span = e.span, kind = kind)
-    }
+    },
+    preStmt = { s: TStmt -> None },
+    localId = Some(value = rename),
+    nodeId = Some(value = { prior: NodeId -> val n = nextNode[0]; nextNode[0] = n + 1; NodeId(id = n) })
   )
   walkExpr(w, x)
 }
@@ -411,11 +388,22 @@ func noteUncoveredAt(env: in BuildEnv, what: in String, sp: in Span): Unit {
   }
 }
 
+// A package the caller supplied twice leaves names unresolved; it is the likely cause of an I0002 (#10315).
+func duplicatedPackageNote(env: in BuildEnv): String {
+  var note = ""
+  for pkg in env.ctx.tbl.duplicatedPackages {
+    note = note + "; package '" + pkg +
+      "' was supplied more than once to the compiler, so one copy's declarations hide the other's"
+  }
+  note
+}
+
 func uncoveredExpr(env: in BuildEnv, e: in Expr, what: in String): Option[TExpr] {
   noteUncoveredAt(env, what, e.span)
   env.errors.add(
     "I0002: the builder has no case for " + what + " at " + toString(e.span.startPos.line) + ":" +
-      toString(e.span.startPos.column)
+      toString(e.span.startPos.column) +
+      duplicatedPackageNote(env)
   )
   None
 }
@@ -425,7 +413,8 @@ func uncoveredExprDetail(env: in BuildEnv, e: in Expr, what: in String, detail: 
   noteUncoveredAt(env, what, e.span)
   env.errors.add(
     "I0002: the builder has no case for " + what + " (" + detail + ") at " + toString(e.span.startPos.line) + ":" +
-      toString(e.span.startPos.column)
+      toString(e.span.startPos.column) +
+      duplicatedPackageNote(env)
   )
   None
 }
@@ -503,6 +492,49 @@ func rejectUnknownHostStatic(env: in BuildEnv, e: in Expr): Bool {
       "." +
       name +
       "\") @externStatic func ...`) if a custom binding is intended."
+  )
+  true
+}
+
+/// `JThread.startVirtualThread(f)` where `JThread` names an `extern type` of a located host class that declares no static method of
+/// that name taking that many arguments, on either host: T0119, recorded as the body's build error.  The class is read from the
+/// platform the build runs against, so this is also how a member a newer Java or .NET added reads on an older one.  False, recording
+/// nothing, for any other shape.
+func rejectUnknownHostCall(env: in BuildEnv, e: in Expr): Bool {
+  if env.ctx.tbl.externIterResolver.count == 0 {
+    return false
+  }
+  val (fn, args) = match e.kind { case ECall(f, a) -> (f, a); case _ -> return false }
+  val (recv, name) = match fn.kind { case EMember(r, n) -> (r, n); case _ -> return false }
+  val host = match hostStaticReceiver(env, recv) { case Some(h) -> h; case None -> return false }
+  val resolver = env.ctx.tbl.externIterResolver[0]
+  match resolver.resolveBases(host.name) {
+    case Some(_) -> ()
+    case None -> return false
+  }
+  match resolver.resolveMemberSigs(host.name, name, args.count, false) {
+    case Some(cands) -> if cands.count > 0 { return false }
+    case None -> ()
+  }
+  val platform = if isJvmHostMetadata(env) {
+    val home = Environment.getVarOrDefault("JAVA_HOME", "")
+    if home.length > 0 {
+      "the JDK at " + home + " (JAVA_HOME)"
+    } else {
+      "the JDK this build reads"
+    }
+  } else {
+    "the .NET reference assemblies of this build"
+  }
+  val _ = rejectExpr(
+    env,
+    e,
+    "T0119",
+    "extern call '" + host.name + "." + name + "': no static method '" + name + "' of " + host.name + " takes " +
+      toString(args.count) +
+      " argument(s) in " +
+      platform +
+      ".  Check for a typo, or that this platform declares it (a newer Java or .NET release may add it)."
   )
   true
 }
@@ -3755,7 +3787,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
           if exprNeverCompletes(e) {
             TirT.TNever
           } else {
-            if rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUntypedModuleVal(env, e) {
+            if rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUnknownHostCall(env, e) or rejectUntypedModuleVal(env, e) {
               return None
             }
             env.errors.add(
@@ -11177,12 +11209,14 @@ func buildForeignDefaultArg(
       env.syms.add(en.sym.id, en)
     }
   }
-  match refreshDefaultIds(env, rd.expr, call.span) {
-    case Some(t1) -> match coerceArg(env, t1, pty) {
-      case Some(c) -> Some(value = c)
-      case None -> uncoveredExpr(env, call, "a default argument needing a conversion")
-    }
-    case None -> None
+  // The interface numbers a default's own locals from 0, which the caller's locals use: they take fresh ones, and every node
+  // a fresh id, as an inherited clause's do; the spans are the call's.
+  val noParams: List[TParamDecl] = newList()
+  val placed = placeClause(env.nextLocal, env.nextNode, noParams, rd.expr)
+  val w = newWalker({ x: TExpr -> None }, { x: TExpr -> TExpr(id = x.id, ty = x.ty, span = call.span, kind = x.kind) })
+  match coerceArg(env, walkExpr(w, placed), pty) {
+    case Some(c) -> Some(value = c)
+    case None -> uncoveredExpr(env, call, "a default argument needing a conversion")
   }
 }
 

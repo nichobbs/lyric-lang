@@ -353,7 +353,7 @@ test "a jar-restored generic the interface cannot describe is I0008" {
   defer {
     cleanup(dir)
   }
-  val libSrc = "package HeldLib\n\npub func checked[S](n: in Int, x: in S): S\n  requires: match n {\n    case 0 -> false\n    case _ -> true\n  }\n{\n  x\n}\n"
+  val libSrc = "package HeldLib\n\npub func checked[S](n: in Int, x: in S): S\n  requires: if n > 0 { var a = n; a > 0 } else { false }\n{\n  x\n}\n"
   val noSrcs: List[String] = newList()
   val noPaths: List[String] = newList()
   noPaths.add("")
@@ -415,4 +415,168 @@ test "a jar-restored generic the interface cannot describe is I0008" {
     }
   }
   assertTrue(found, "I0008 is reported")
+}
+
+// D1561: the forms a contract, invariant or `pub` default may use are carried by a JAR's interface and behave in the consumer
+// as in the library.
+func carryLibSource(): String {
+  "package CarryLib\n\n" + "" + "pub interface Sized {\n" + "  @pure\n" + "  func size(): Int\n" + "}\n\n" +
+    "pub record Two {\n" +
+    "  n: Int\n" +
+    "}\n\n" +
+    "impl Sized for Two {\n" +
+    "  @pure\n" +
+    "  func size(): Int {\n" +
+    "    self.n\n" +
+    "  }\n" +
+    "}\n\n" +
+    "pub func two(n: in Int): Sized {\n" +
+    "  Two(n = n)\n" +
+    "}\n\n" +
+    "pub record Box {\n" +
+    "  n: Int\n" +
+    "  invariant: match n {\n" +
+    "    case 0 -> false\n" +
+    "    case _ -> true\n" +
+    "  }\n" +
+    "}\n\n" +
+    "pub func makeBox(n: in Int): Box {\n" +
+    "  Box(n = n)\n" +
+    "}\n\n" +
+    "pub protected type Cell[T] {\n" +
+    "  var n: Int = 1\n" +
+    "  invariant: n > 0\n\n" +
+    "  func get(): Int {\n" +
+    "    n\n" +
+    "  }\n" +
+    "}\n\n" +
+    "pub func unbox[S](b: in Box, x: in S): S {\n" +
+    "  x\n" +
+    "}\n\n" +
+    "pub func peek[T](c: in Cell[T], x: in T): T {\n" +
+    "  x\n" +
+    "}\n\n" +
+    "pub func sized[S](s: in Sized, x: in S): S\n" +
+    "  requires: s.size() > 0\n" +
+    "{\n" +
+    "  x\n" +
+    "}\n\n" +
+    "pub func inLambda[S](n: in Int, x: in S): S\n" +
+    "  requires: {\n" +
+    "    ->\n" +
+    "    val y = n + 1\n" +
+    "    y > 1\n" +
+    "  }()\n" +
+    "{\n" +
+    "  x\n" +
+    "}\n\n" +
+    "pub func inBlock[S](n: in Int, x: in S): S\n" +
+    "  requires: if n > 0 { val y = n; y > 0 } else { false }\n" +
+    "{\n" +
+    "  x\n" +
+    "}\n\n" +
+    "pub func inArm[S](n: in Int, x: in S): S\n" +
+    "  requires: match n {\n" +
+    "    case 1 -> true\n" +
+    "    case _ -> false\n" +
+    "  }\n" +
+    "{\n" +
+    "  x\n" +
+    "}\n\n" +
+    "pub func apply(n: in Int, f: in (Int) -> Int = { k: Int -> k + 1 }): Int {\n" +
+    "  f(n)\n" +
+    "}\n\n" +
+    "pub func pick(n: in Int = match 4 {\n" +
+    "  case 4 -> 5\n" +
+    "  case _ -> 0\n" +
+    "}): Int {\n" +
+    "  n\n" +
+    "}\n\n" +
+    "pub record Cfg {\n" +
+    "  size: Int = if true { val s = 6; s } else { 0 }\n" +
+    "}\n"
+}
+
+test "a jar-restored library's match, block, lambda and interface-call contracts, invariants and defaults run (D1561)" {
+  val dir = freshTempDir("carried")
+  defer {
+    cleanup(dir)
+  }
+  val noSrcs: List[String] = newList()
+  val noPaths: List[String] = newList()
+  noPaths.add("")
+  val libJar = Path.join(dir, "CarryLib.jar")
+  val libSrcs: List[String] = newList()
+  libSrcs.add(carryLibSource())
+  assertTrue(
+    compileProjectToJarBundledWithFeatures(
+      libSrcs,
+      libJar,
+      "CarryLib",
+      noSrcs,
+      noSrcs,
+      noSrcs,
+      noSrcs,
+      noSrcs,
+      "0.1.0",
+      noPaths
+    ),
+    "the library compiles"
+  )
+  val restored: List[RP.SynthesisedArtifact] = newList()
+  match RP.loadRestoredPackageJvm(libJar) {
+    case Ok(arts) -> {
+      for a in arts {
+        match RP.synthesiseArtifact(a, newList()) {
+          case Ok(syn) -> restored.add(syn)
+          case Err(e) -> panic(RP.errorMessage(e))
+        }
+      }
+    }
+    case Err(e) -> panic(RP.errorMessage(e))
+  }
+  val app: List[String] = newList()
+  app.add(
+    "package CarryApp\n\nimport CarryLib\n\nfunc main(): Unit {\n" + "  println(unbox(makeBox(1), \"a\"))\n" +
+      "  val c: Cell[String] = Cell()\n" +
+      "  println(peek(c, \"b\"))\n" +
+      "  println(sized(two(1), \"c\"))\n" +
+      "  println(inLambda(1, \"d\"))\n" +
+      "  println(inBlock(1, \"e\"))\n" +
+      "  println(inArm(1, \"f\"))\n" +
+      "  println(toString(apply(1)))\n" +
+      "  println(toString(pick()))\n" +
+      "  println(toString(Cfg().size))\n" +
+      "  println(inArm(0, \"unreachable\"))\n" +
+      "}\n"
+  )
+  val located: List[DiagUtil.LocatedDiagnostic] = newList()
+  val appJar = Path.join(dir, "CarryApp.jar")
+  val ok = compileProjectToJarBundledWithRestored(
+    pipeOneFilePackages(app, noPaths),
+    appJar,
+    "CarryApp",
+    noSrcs,
+    noSrcs,
+    noSrcs,
+    pipeOneFilePackages(noSrcs, noSrcs),
+    noSrcs,
+    "0.1.0",
+    restored,
+    newList(),
+    newMap(),
+    true,
+    collectDiagnostics(located)
+  )
+  for d in located {
+    println(d.diagnostic.code + " " + d.diagnostic.message)
+  }
+  assertTrue(ok, "the consumer compiles")
+  val args: List[String] = newList()
+  args.add("-jar")
+  args.add(appJar)
+  val result = Capture.runCaptureWithDiagnostics("java", args, "")
+  assertEqual(result.stdout, "a\nb\nc\nd\ne\nf\n2\n5\n6\n", "stderr=" + result.stderr)
+  assertTrue(result.exitCode != 0, "the last call violates a precondition")
+  assertTrue(Str.contains(result.stderr, "inArm"), result.stderr)
 }

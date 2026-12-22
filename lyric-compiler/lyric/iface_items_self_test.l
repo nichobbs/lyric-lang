@@ -143,6 +143,13 @@ test "a consumer's checker reads a package whose defaults are carried from its i
   }
 }
 
+test "a generic protected type with a field default is read from the interface (D1561)" {
+  val bytes = bytesOf(
+    "package P\n\npub protected type Cell[T] {\n  var n: Int = 1\n\n  func get(): Int {\n    n\n  }\n}\n"
+  )
+  assertTrue(isSome(checkerItemsOfBytes(bytes, newMap())), "a consumer never places a protected field's default")
+}
+
 test "an interface that does not decode is not a checker's source (D1541)" {
   val junk: slice[Byte] = [1u8, 2u8, 3u8]
   assertTrue(not isSome(checkerItemsOfBytes(junk, newMap())), "junk bytes")

@@ -5618,3 +5618,36 @@ test "a record is constructed through a type alias of it (#9602)" {
   assertTrue(r.env.errors.count == 0, if r.env.errors.count > 0 { r.env.errors[0] } else { "no I0002" })
   assertTrue(r.body.isSome(), "the body builds")
 }
+
+// #10315: two entries of one package name (only the bridge API can supply them; the CLI reports B0065) hide each
+// other's declarations, so a call on one is I0002, which names the package.
+func buildAgainstApi(entries: in Int): FnBuilt {
+  val lib = parse("package Std.Api\npub interface Imports {\n  func serve(a: String): Int\n}\n").file
+  val pkgs: List[ImportedPackage] = newList()
+  var i = 0
+  while i < entries {
+    pkgs.add(ImportedPackage(name = "Std.Api", items = lib.items, imports = newList(), wholeImports = newList()))
+    i = i + 1
+  }
+  val file = renumberNodeIds(parse("package App\nimport Std.Api\nfunc f(i: in Imports): Int {\n  i.serve(\"a\")\n}\n").file).file
+  val cr = checkWithImportedPackages(file, pkgs)
+  val env = newBuildEnv(newTyConvCtx(cr.symbols))
+  var body: Option[TExpr] = None
+  for it in file.items {
+    match it.kind {
+      case IFunc(decl) -> {
+        body = buildFnBody(env, decl, cr.symbols)
+      }
+      case _ -> ()
+    }
+  }
+  FnBuilt(env = env, body = body, diagnostics = cr.diagnostics.count, symbols = cr.symbols)
+}
+
+test "I0002 names a package supplied to the compiler twice" {
+  val once = buildAgainstApi(1)
+  assertEqualInt(once.env.errors.count, 0, if once.env.errors.count > 0 { once.env.errors[0] } else { "no I0002" })
+  val twice = buildAgainstApi(2)
+  assertEqualInt(twice.env.errors.count, 1, "the call is unresolved")
+  assertTrue(Str.contains(twice.env.errors[0], "package 'Std.Api' was supplied more than once"), twice.env.errors[0])
+}

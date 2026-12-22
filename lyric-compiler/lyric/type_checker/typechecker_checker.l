@@ -7664,6 +7664,40 @@ pub func checkWithImportedPackagesForTargetIterShared(
   )
 }
 
+// Records `pkg` in `tbl.duplicatedPackages` when entry `entry` declares a type
+// that an earlier entry of the same package name declared.  A package may
+// legitimately arrive as several entries (one per source file), but never with
+// one type in two of them.
+func noteDuplicatedPackage(
+  tbl: in SymbolTable,
+  typeEntries: in Map[String, Int],
+  pkg: in String,
+  entry: in Int,
+  item: in Item,
+): Unit {
+  val name = match item.kind {
+    case IDistinctType(d) -> d.name
+    case IRecord(d) -> d.name
+    case IExposedRec(d) -> d.name
+    case IUnion(d) -> d.name
+    case IEnum(d) -> d.name
+    case IOpaque(d) -> d.name
+    case IProtected(d) -> d.name
+    case IInterface(d) -> d.name
+    case _ -> ""
+  }
+  if name.length == 0 {
+    return
+  }
+  val key = pkg + "::" + name
+  match mapGet(typeEntries, key) {
+    case Some(first) -> if first != entry and not tbl.duplicatedPackages.contains(pkg) {
+      tbl.duplicatedPackages.add(pkg)
+    }
+    case None -> typeEntries.add(key, entry)
+  }
+}
+
 // The FFI intrinsic types.  Every backend lowers them by name, so they are
 // declared here only to give their uses a type; the `clrName`s name no CLR
 // or JVM class and are never resolved.  `NativePtr[T]` is the raw pointer of
@@ -7838,6 +7872,8 @@ func checkWithImportedPackagesCore(
   // registers, with a destructuring module-level `val` already split.
   val resolveDeps: List[DepPackage] = newList()
   val importerStd = importerIsStdlibPackage(userPkg, allImportedPackages)
+  // `<package>::<type>` to the index of the first entry that declared it.
+  val typeEntries: Map[String, Int] = newMap()
   var p = 0
   while p < importedPackages.count {
     val ip = importedPackages[p]
@@ -7853,6 +7889,7 @@ func checkWithImportedPackagesCore(
     resolveDeps.add(DepPackage(name = ip.name, items = ipItems, reexports = ip.reexports, imports = depImports))
     var ii = 0
     while ii < ipItems.count {
+      noteDuplicatedPackage(tbl, typeEntries, ip.name, p, ipItems[ii])
       registerItem(tbl, diag, true, ip.name, ipItems[ii])
       ii = ii + 1
     }

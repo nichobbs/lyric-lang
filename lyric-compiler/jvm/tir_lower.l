@@ -8999,8 +8999,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           if typeArgs.count > 0 and not cl.isInstance {
             fail(
               c,
-              "a call of a generic function: " +
-                (match keyOfSym(c.env, sym) { case Some(k) -> k; case None -> "#" + toString(sym.id) })
+              genericCallRefusal() + (match keyOfSym(c.env, sym) { case Some(k) -> k; case None -> "#" + toString(sym.id) })
             )
             return
           }

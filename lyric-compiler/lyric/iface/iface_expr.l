@@ -16,45 +16,10 @@ import Lyric.Symbols
 import Lyric.Tir
 
 // ── What can be carried ──────────────────────────────────────────────────────
-func exprsCarriable(xs: in List[TExpr]): Bool {
-  for x in xs {
-    if not defaultCarriable(x) {
-      return false
-    }
-  }
-  true
-}
-
-func argsCarriable(args: in List[TArg]): Bool {
-  for a in args {
-    match a {
-      case TArgIn(v) -> if not defaultCarriable(v) { return false }
-      case _ -> return false
-    }
-  }
-  true
-}
-
-/// Whether `e` is made only of the kinds the codec records.
+/// Whether `e` is made only of the kinds the codec records.  A default carries the same expressions a contract
+/// clause does (`contractCarriable`).
 pub func defaultCarriable(e: in TExpr): Bool {
-  match e.kind {
-    case XLit(_) -> true
-    case XGlobal(_, _) -> true
-    case XCall(callee, args) -> {
-      val calleeOk = match callee {
-        case Direct(_, _) -> true
-        case Extern(_) -> true
-        case Intrinsic(_) -> true
-        case _ -> false
-      }
-      calleeOk and argsCarriable(args)
-    }
-    case XConstruct(_, fields) -> exprsCarriable(fields)
-    case XConvert(_, inner) -> defaultCarriable(inner)
-    case XListLit(elems) -> exprsCarriable(elems)
-    case XTuple(elems) -> exprsCarriable(elems)
-    case _ -> false
-  }
+  contractCarriable(e)
 }
 
 // ── Pieces ───────────────────────────────────────────────────────────────────
