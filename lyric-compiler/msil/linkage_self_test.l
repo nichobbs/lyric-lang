@@ -18,6 +18,7 @@ import Lyric.IfaceBuild
 import Lyric.TypeChecker
 import Msil.Lowering
 import Msil.Linkage
+import Msil.LinkageInst
 
 func targets(): List[String] {
   val ts: List[String] = newList()
@@ -86,4 +87,15 @@ test "bytes that are not an interface are reported (I0010)" {
   val linked = withDotnetFunctionLinkage(junk.toArray(), packageOf(newList()))
   assertEqualInt(linked.problems.count, 1, "one problem")
   assertEqual(linked.problems[0].code, "I0010", "its code")
+}
+
+test "an interface the instance writer cannot read is reported (I0012)" {
+  val junk: List[Byte] = newList()
+  junk.add(1u8)
+  junk.add(2u8)
+  val none: List[MsilInstanceLinkIn] = newList()
+  val linked = withDotnetInstanceLinkage(junk.toArray(), "P", none, newList(), newList())
+  assertEqualInt(linked.problems.count, 1, "one problem")
+  assertEqual(linked.problems[0].code, "I0012", "its code")
+  assertTrue(linked.problems[0].message.contains("package 'P'"), linked.problems[0].message)
 }

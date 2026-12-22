@@ -18,6 +18,7 @@ import Lyric.Iface
 import Lyric.IfaceBuild
 import Lyric.TypeChecker
 import Jvm.Linkage
+import Jvm.LinkageInst
 
 func targets(): List[String] {
   val ts: List[String] = newList()
@@ -156,4 +157,39 @@ test "a function declared Type.member is recorded under its mangled method name,
     }
     case Err(msg) -> assertTrue(false, "the result decodes: " + msg)
   }
+}
+
+test "an interface the instance writer cannot read is reported (I0012)" {
+  val junk: List[Byte] = newList()
+  junk.add(1u8)
+  junk.add(2u8)
+  val classes: Map[String, slice[Byte]] = newMap()
+  val linked = withJvmInstanceLinkage(junk.toArray(), "P", classes)
+  assertEqualInt(linked.problems.count, 1, "one problem")
+  assertEqual(linked.problems[0].code, "I0012", "its code")
+}
+
+test "a class file of an instance that does not parse is reported (I0012)" {
+  val junk: List[Byte] = newList()
+  junk.add(1u8)
+  junk.add(2u8)
+  val classes: Map[String, slice[Byte]] = newMap()
+  classes.add("P/Box", junk.toArray())
+  val members: List[InstanceMember] = newList()
+  val ins: List[InstanceLinkIn] = newList()
+  ins.add(
+    InstanceLinkIn(
+      key = "P::Box[uint]",
+      homePkg = "P",
+      cls = "P/Box",
+      isUnion = false,
+      caseClasses = newList(),
+      members = members
+    )
+  )
+  setInstanceLinkage(ins, newList())
+  val linked = withJvmInstanceLinkage(builtInterface(twoOverloads), "P", classes)
+  assertEqualInt(linked.problems.count, 1, "one problem")
+  assertEqual(linked.problems[0].code, "I0012", "its code")
+  assertTrue(linked.problems[0].message.contains("P/Box"), linked.problems[0].message)
 }

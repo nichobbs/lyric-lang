@@ -3757,11 +3757,11 @@ func embedLyricInterface(
       for problem in linked.problems {
         problems.add(errorDiagnostic(problem.code, problem.message, Span(startPos = p, endPos = p)))
       }
-      embedResourceBytes(
-        lctx,
-        withDotnetInstanceLinkage(linked.bytes, pkgName, instances, layoutKeys, instItems),
-        "Lyric.Interface." + pkgName
-      )
+      val withInstances = withDotnetInstanceLinkage(linked.bytes, pkgName, instances, layoutKeys, instItems)
+      for problem in withInstances.problems {
+        problems.add(errorDiagnostic(problem.code, problem.message, Span(startPos = p, endPos = p)))
+      }
+      embedResourceBytes(lctx, withInstances.bytes, "Lyric.Interface." + pkgName)
     }
     case None -> ()
   }

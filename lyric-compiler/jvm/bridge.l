@@ -25,7 +25,7 @@ import Lyric.AnnotationMetaEmit as AnnotationMeta
 import Lyric.IfaceBuild as IfaceBuild
 import Jvm.Linkage.{withJvmFunctionLinkage, packageClassOwner, setRestoredJvmLinks}
 import Jvm.LinkageInst.{InstanceLinkIn, InstanceMember, setInstanceLinkage, withJvmInstanceLinkage}
-import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys}
+import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys, LinkageProblem}
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Lexer
 import Lyric.Parser
@@ -3878,6 +3878,10 @@ pub func checkProjectTypesJvm(
 func jvmBundleClosure(fe: in JvmProjectFrontEnd, restoredArtifacts: in List[SynthesisedArtifact]): List[SourceFile] {
   val toBundle: List[SourceFile] = newList()
   val seen: Map[String, Bool] = newMap()
+  // The entry package is emitted on its own.  When it also has a stdlib source (the standard library building itself) and a
+  // sibling imports it, bundling that source would write each of its classes a second time, and a JAR with two entries of one
+  // name is rejected by the ZIP reader, so nothing could be read back from it (#10278).
+  seen.add(dottedPath(fe.userFile.packageDecl.path), true)
   val worklist: List[String] = newList()
   var ui = 0
   while ui < fe.userFile.imports.count {
@@ -5443,8 +5447,16 @@ func recordJvmLinkage(
       for cls in classes {
         if cls.binaryName == owner {
           val linked = withJvmFunctionLinkage(entryDatas[ei].toArray(), cls.bytes.toArray(), pkg)
-          entryDatas[ei] = utf8SliceToByteList(withJvmInstanceLinkage(linked.bytes, pkg, classBytes))
+          val withInstances = withJvmInstanceLinkage(linked.bytes, pkg, classBytes)
+          entryDatas[ei] = utf8SliceToByteList(withInstances.bytes)
+          val problems: List[LinkageProblem] = newList()
           for p in linked.problems {
+            problems.add(p)
+          }
+          for p in withInstances.problems {
+            problems.add(p)
+          }
+          for p in problems {
             jvmBuildReport(sink, DiagError, "error[" + p.code + "]: " + p.message, "")
             ok = false
           }
