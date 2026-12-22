@@ -1,0 +1,3 @@
+# A package that is also a loaded stdlib source is in scope once on the JVM (#10278)
+
+- Building the standard library itself for `--target jvm` registered each of its project packages twice: from the manifest's file and from the stdlib source of the same name. With two `Std.Plugin` packages in scope the checker left `Std.PluginWasm`'s call of `ComponentImports.serve` unresolved, and the TIR builder reported I0002, so the full `lyric.full.toml` did not build for the JVM. The entry package's stdlib copy is now skipped, and a sibling whose stdlib source is loaded is taken from that source (the one the target uses) while remaining part of the build. All 108 packages build. Pinned by `jvm_stdlib_compiled_bundle_self_test.l`.
