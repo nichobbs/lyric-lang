@@ -1289,12 +1289,8 @@ func reprForRecord(decl: in RecordDecl, isExposed: in Bool, dt: in DefaultThunks
 // Bodies are omitted from the repr itself — the parser accepts a bodyless
 // head (treated as abstract / extern-style by the typechecker), which is
 // sufficient for the synth+typecheck round-trip the bridge does.  A
-// GENERIC function's real body travels separately via `ContractDecl.body`
-// (see `funcBodyText`/`funcDecl`) because a bodyless generic decl can be
-// type-checked but never CALLED from a restored consumer: the self-hosted
-// MSIL/JVM backends never emit a real generic-method (MVAR) body for a
-// Lyric-level `[T]` function, so there is no cross-assembly MemberRef a
-// consumer's call site could bind to (docs/59 FFI capability matrix).
+// generic function's body is not in the contract at all (D1543): it is typed IR in the package
+// interface, where a consumer's `Lyric.Tir.Mono` reads it.
 //
 // `async` must be carried into the repr (#6372): an `async func` compiles
 // to a Task-returning kickoff method, never the bare declared return type.
@@ -1435,35 +1431,11 @@ func hasPureAnnotation(anns: in List[Annotation]): Bool {
   false
 }
 
-// A `pub` generic with its calls to private generic helpers redirected to the carried copies
-// (`Lyric.ContractElaborator.carryPrivateGenerics`); any other function as it is.
-func carriedPubFunc(carried: in CarriedGenerics, f: in FunctionDecl): FunctionDecl {
-  for c in carried.pubFuncs {
-    if c.name == f.name {
-      return c
-    }
-  }
-  f
-}
-
-// Build the `ContractDecl` for a `func` item.  A GENERIC function also
-// carries its real body (`funcBodyText`) so a restored consumer's
-// `Lyric.Mono.monoFileWithImports` can specialise a call site into a
-// concrete copy — the only way to call a Lyric-level generic function
-// across a compiled-package boundary (see `reprForFunc`'s comment).
-// Non-generic functions, and `@externTarget` FFI wrappers of any arity
-// (`hasExternTargetAnnotation`), keep `body = None`: a non-generic function
-// compiles to a genuine cross-assembly MemberRef, and an `@externTarget`
-// wrapper's `= ()` body is a placeholder with no real Lyric semantics to
-// specialise from — both cases call (or intrinsically inline) the real
-// implementation directly, and neither needs its implementation
-// reconstructed from source.
-func funcDecl(
-  fn: in FunctionDecl, vis: in Option[Visibility], dt: in DefaultThunks, carriedCopy: in Bool = false
-): ContractDecl {
-  val isGeneric = match fn.generics { case Some(_) -> true; case None -> false }
-  val isExternWrapper = hasExternTargetAnnotation(fn.annotations)
-  val bodyText = if (isGeneric or carriedCopy) and not isExternWrapper { funcBodyText(fn) } else { None }
+// Build the `ContractDecl` for a `func` item.  The contract carries no function body (D1543): a generic function's
+// body reaches a consumer as typed IR in the package interface (`IfDecl.body`, D1175), from which `Lyric.Tir.Mono`
+// specialises it, and the private functions it reaches are hidden exports of the interface (D1176), so a consumer
+// builds from the declaration alone.
+func funcDecl(fn: in FunctionDecl, vis: in Option[Visibility], dt: in DefaultThunks): ContractDecl {
   ContractDecl(
     kind = "func",
     name = fn.name,
@@ -1473,7 +1445,7 @@ func funcDecl(
     stability = "",
     requiresClauses = newList(),
     ensuresClauses = newList(),
-    body = bodyText,
+    body = None,
     params = newList(),
     bmode = false
   )
@@ -2150,7 +2122,6 @@ pub func buildContractFromFile(file: in SourceFile, version: in String): Contrac
     pi = pi + 1
   }
 
-  val carried = carryPrivateGenerics(file.items, joinDots(file.packageDecl.path.segments))
   var i = 0
   while i < file.items.count {
     val it = file.items[i]
@@ -2162,7 +2133,7 @@ pub func buildContractFromFile(file: in SourceFile, version: in String): Contrac
         case IExposedRec(r) -> decls.add(
           basicDecl("record", r.name, reprForRecord(r, isExposed = true, dt = thunks), it.visibility)
         )
-        case IFunc(f) -> decls.add(funcDecl(carriedPubFunc(carried, f), it.visibility, thunks))
+        case IFunc(f) -> decls.add(funcDecl(f, it.visibility, thunks))
         case IUnion(u) -> decls.add(basicDecl("union", u.name, reprForUnion(u), it.visibility))
         case IEnum(e) -> decls.add(basicDecl("enum", e.name, reprForEnum(e), it.visibility))
         case IInterface(ix) -> decls.add(basicDecl("interface", ix.name, reprForInterface(ix, thunks), it.visibility))
@@ -2250,11 +2221,6 @@ pub func buildContractFromFile(file: in SourceFile, version: in String): Contrac
       case _ -> ()
     }
     i = i + 1
-  }
-  // The private generics a `pub` generic reaches, under package-unique names, so a consumer's
-  // monomorphiser can specialise the carried body (#8427).
-  for pc in carried.privateCopies {
-    decls.add(funcDecl(pc, Some(value = VisInternal(span = pc.span)), thunks, true))
   }
   Contract(
     packageName = joinDots(file.packageDecl.path.segments),

@@ -2781,7 +2781,7 @@ func elaborateCarried(
 /// The provider of a generic callee's carried body (docs/70 §9.4, D1232): asked at each call of a generic that no package
 /// of the bundle declares, it answers from the interfaces registered in `dep`, numbered with `interner`.  A body that
 /// reaches a hidden function the declaring package does not yet emit (`hiddenEmitted` false) is held back and its callee's
-/// key added to `heldBack`, so the call stays on `generic_carry.l`'s path.  An instance specialised from a carried body lives in
+/// key added to `heldBack`, so the call is not specialised.  An instance specialised from a carried body lives in
 /// the consumer that first asked for it (D1211), so it follows that consumer's contract policy, as the AST copy does: the clauses
 /// are elaborated with the release policy when `releaseElided` is set or `releaseByConsumer` says so for the asking package.
 pub func pipeCarriedProvider(
@@ -2830,7 +2830,7 @@ pub func pipeCarriedProvider(
 
 /// The census of generics of restored packages (docs/70 §12.2, D1232): the package alone is the bundle and every
 /// dependency's interface in `dep` is a provider of carried bodies, so `used` counts the generics specialised from one and
-/// `held back` those whose body reaches a private function nothing emits yet, which stay on the AST specialisation.
+/// `held back` those whose body reaches a private function nothing emits yet, which are not specialised.
 /// Runs `monoBundleCarried` a second time beside `pipeReportMonoCensus`, which has no provider: the census is under `--verify-ir` only.
 func pipeReportCarriedCensus(
   label: in String,
@@ -8776,9 +8776,6 @@ pub func pipeRestoredItemsWithImports(source: in SourceFile, imports: in List[St
 /// monomorphized copy would rename the call, bypass the intrinsic, and
 /// copy a body that calls the un-lowerable generic kernel extern
 /// `tryGetValue`.  `pkgName` is only consulted for that exclusion.
-/// `carryPlainHelpers` — with `requirePub` false, also copy the private
-/// non-generic helpers the generics reach (a source dependency of a JVM
-/// build); with `requirePub` true they are always copied.
 /// `pkgImports` — the declaring package's imports (`pipeOriginImportsOf` /
 /// `pipeOriginImportsFrom`), recorded on each collected decl
 /// (`Lyric.Mono.withOriginImportsMono`) so Mono resolves a tie between
@@ -8806,42 +8803,7 @@ pub func pipeAddGenericFuncs(
   requirePub: in Bool,
   excludeIntrinsics: in Bool,
   dest: in List[FunctionDecl],
-  carryPlainHelpers: in Bool = false,
 ): Unit {
-  if not requirePub and carryPlainHelpers {
-    // Every generic is collected as it is; the private non-generic helpers they reach are copied
-    // under package-unique names, since a specialised body cannot bind them in the package that
-    // declares them (#8427).
-    val carried = carryPlainHelpersOfGenerics(items, pkgName)
-    for decl in carried.pubFuncs {
-      val isIntrinsic = excludeIntrinsics and decl.name == "mapGet" and pkgName == "Std.Collections"
-      if not isIntrinsic and not pipeAnnsBlockSpecialization(decl.annotations) {
-        dest.add(withOriginImportsMono(withOriginPkgMono(decl, pkgName), pkgImports))
-      }
-    }
-    for decl in carried.privateCopies {
-      if not pipeAnnsBlockSpecialization(decl.annotations) {
-        dest.add(withOriginImportsMono(withOriginPkgMono(decl, pkgName), pkgImports))
-      }
-    }
-    return
-  }
-  if requirePub {
-    // The private generics, and the private non-generic helpers, a `pub` generic reaches travel with
-    // it under package-unique names (#8427).
-    val carried = carryPrivateGenerics(items, pkgName)
-    for decl in carried.pubFuncs {
-      if not pipeAnnsBlockSpecialization(decl.annotations) {
-        dest.add(withOriginImportsMono(withOriginPkgMono(decl, pkgName), pkgImports))
-      }
-    }
-    for decl in carried.privateCopies {
-      if not pipeAnnsBlockSpecialization(decl.annotations) {
-        dest.add(withOriginImportsMono(withOriginPkgMono(decl, pkgName), pkgImports))
-      }
-    }
-    return
-  }
   var i = 0
   while i < items.count {
     match items[i].kind {
@@ -9005,50 +8967,6 @@ pub func pipeAddNonGenericFuncs(items: in List[Item], pkgName: in String, dest: 
     }
     i = i + 1
   }
-}
-
-/// True for a non-`pub`, non-generic function with a body: the private helper
-/// a `pub` generic may reach (`Lyric.ContractElaborator.carryPrivateGenerics`).
-pub func pipeIsPrivatePlainFunc(it: in Item): Bool {
-  match it.kind {
-    case IFunc(decl) -> {
-      val isPub = match decl.visibility { case Some(VisPub(_)) -> true; case _ -> false }
-      val isGeneric = match decl.generics { case Some(_) -> true; case None -> false }
-      val hasBody = match decl.body { case Some(_) -> true; case None -> false }
-      not isPub and not isGeneric and hasBody
-    }
-    case _ -> false
-  }
-}
-
-/// The private non-generic functions of `items` as written, keyed `f:<name>/<arity>`.
-/// The contract builders take them from the file as it stood before the middle end, since
-/// a copy is specialised from its source in the package that calls the generic.
-/// `Lyric.ContractElaborator.carryPrivateGenerics` copies no helper whose name is overloaded,
-/// and this map leaves out a key two functions share, so the two agree on which helpers exist.
-pub func pipePrivatePlainFuncItems(items: in List[Item]): Map[String, Item] {
-  val byKey: Map[String, Item] = newMap()
-  val repeated: Map[String, Bool] = newMap()
-  for it in items {
-    if pipeIsPrivatePlainFunc(it) {
-      match it.kind {
-        case IFunc(decl) -> {
-          val key = "f:" + decl.name + "/" + toString(decl.params.count)
-          if byKey.containsKey(key) {
-            repeated[key] = true
-          } else {
-            byKey.add(key, it)
-          }
-        }
-        case _ -> ()
-      }
-    }
-  }
-  // Two functions of one name and arity cannot be told apart by that key.
-  for k in mapKeys(repeated) {
-    byKey.remove(k)
-  }
-  byKey
 }
 
 /// Append every `IInterface` decl in `items` to `dest`.  Fed to the
