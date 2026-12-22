@@ -1349,7 +1349,8 @@ pub func isExecutable(file: in SourceFile): Bool {
 func uncarriedPubDefaults(i: in Iface): List[String] {
   val res: List[String] = newList()
   for d in i.decls {
-    if ifVisCode(d.vis) == ifVisCode(IfPublic) {
+    // A protected type's field defaults are applied by its own constructor, never placed by a consumer.
+    if ifVisCode(d.vis) == ifVisCode(IfPublic) and ifKindCode(d.kind) != ifKindCode(IfKProtected) {
       match d.detail {
         case IfDFunc(_, params, _, _, _, _, _) -> {
           for p in params {
