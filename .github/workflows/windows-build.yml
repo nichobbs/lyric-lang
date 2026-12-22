@@ -126,6 +126,7 @@ jobs:
           set -euo pipefail
           mkdir -p managed-out/lib
           cp .bootstrap/stage2/lib/Lyric.*.dll managed-out/lib/
+          cp .bootstrap/stage2/lib/Lyric.Stdlib.Jvm.jar managed-out/lib/
           cp resolver/target/lyric-resolver.jar managed-out/
           test -f managed-out/lib/Lyric.Stdlib.dll || { echo "::error::Lyric.Stdlib.dll missing from stage2"; exit 1; }
           ls -l managed-out managed-out/lib
@@ -187,6 +188,7 @@ jobs:
           out=bootstrap/publish/win-x64
           mkdir -p "$out/lib"
           cp "$STAGE_DIR"/Lyric.Stdlib*.dll "$out/lib/"
+          cp "$STAGE_DIR"/Lyric.Stdlib.Jvm.jar "$out/lib/"
           cp managed/lyric-resolver.jar "$out/lyric-resolver.jar"
 
       # `--target native` compiles the stdlib from source and links the runtime
