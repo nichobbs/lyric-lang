@@ -85,7 +85,8 @@ cp "$work/sig/lib/bin/LaySigLib.dll" "$work/sig/out/"
 (cd "$work/sig/out" && dotnet exec LaySigApp.dll > "$work/sig.out")
 printf '%s\n' "$sig_expected" | diff -u - "$work/sig.out"
 "$lyric_bin" build --manifest "$work/sig/app/lyric.toml" --target jvm -o "$work/sig/out/LaySigApp.jar" >/dev/null
-java -jar "$work/sig/out/LaySigApp.jar" 2>/dev/null > "$work/sig.jvm.out"
+# -Xverify:all: a missing cast from the `Object` slot of an instance type fails here, loudly.
+java -Xverify:all -jar "$work/sig/out/LaySigApp.jar" 2>/dev/null > "$work/sig.jvm.out"
 printf '%s\n' "$sig_expected" | diff -u - "$work/sig.jvm.out"
 
 echo "layout linkage e2e: ok"

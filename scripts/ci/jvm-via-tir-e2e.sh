@@ -723,6 +723,8 @@ check_fixture layoutrefrecord "5 of 5" 'false\ntrue\ntrue\nh3000000000 p30000000
 check_fixture layoutgeniface "18 of 18" '3000000000\ntrue\ni3000000000\nfalse\nu:18446744073709551615\n4000000000\nw-\nn5\n'
 # A layout instance named by a signature, a field, a union case, a type argument, a module `val` or an async result (#10291).
 check_fixture layoutsig "9 of 9" '<3000000000>\n<3000000000>\n<3000000000>\n<3000000000>\n<7>\n<3000000000>\n-\n<3000000000>\n<3000000000>\n<3000000000>\n<3000000000>\n<4000000000>\n<3000000002>\n'
+# The instance slots are `Object` on the JVM with a cast on the reading side: run it again under -Xverify:all, so a missing cast is a VerifyError.
+java -Xverify:all -jar "$work/layoutsig.tir.jar" 2>/dev/null | diff -u "$work/layoutsig.tir.out" -
 # The package that declares the generic holds its instances: a consumer calls the declaring package's exported functions, which build
 # `Box[UInt]` and `Box[ULong]` there and call their members directly and through the interface (D1540).  The consumer never names an instance.
 lc=scripts/ci/jvm-via-tir/layoutcross/lyric.toml
