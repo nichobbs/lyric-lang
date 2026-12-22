@@ -297,12 +297,14 @@ for target in dotnet jvm; do
 done
 # A Java caller cannot bind to the field either: it is synthetic.
 "$lyric_bin" build --target jvm --manifest "$work/val/lib/lyric.toml"
-jar="$(find "$work/val/lib" -name '*.jar' | head -1)"
-if ! javap -v -p -cp "$jar" CarryLib.Program | grep -A2 ' greeting;' | grep -q ACC_SYNTHETIC; then
-  javap -v -p -cp "$jar" CarryLib.Program | grep -A3 ' greeting;' || true
+jar="$work/val/lib/bin/CarryLib.dll" # the JVM build writes the JAR under the assembly name
+javap -v -p -cp "$jar" CarryLib > "$work/javap.txt"
+if ! grep -A2 ' greeting;' "$work/javap.txt" | grep -q ACC_SYNTHETIC; then
+  grep -A3 ' greeting;' "$work/javap.txt" || true
   echo "::error::a private val's field is not ACC_SYNTHETIC"
   exit 1
 fi
+"$lyric_bin" build --manifest "$work/val/lib/lyric.toml" # the dotnet consumer below needs the DLL back
 for name in base CarryLib.base; do
   cat > "$work/val/app/src/app.l" <<EOF2
 package CarryApp

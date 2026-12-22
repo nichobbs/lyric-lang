@@ -768,7 +768,9 @@ func hiddenItem(c: in ItemsCtx, d: in IfDecl): Option[Item] {
       Some(
         value = mkItem(
           IfHidden,
-          IVal(decl = ValDecl(pattern = pat, ty = Some(value = tyExpr(c, ty)), init = valInit(ty, value), span = sp()))
+          IVal(
+            decl = ValDecl(pattern = pat, ty = Some(value = tyExpr(c, ty)), init = valInit(ty, value), span = sp())
+          )
         )
       )
     } else {

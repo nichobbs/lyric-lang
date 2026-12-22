@@ -9376,7 +9376,8 @@ pub func codegenPackageWithSigsSeeded(
                   valType = lv.field,
                   initInsns = lv.insns,
                   cache = false,
-                  hidden = not isSome(item.visibility) and item.annotations.count == 0 and not name.startsWith("__")
+                  hidden = not isSome(item.visibility) and item.annotations.count == 0 and
+                    not name.startsWith("__")
                 )
               )
               case None -> ()
