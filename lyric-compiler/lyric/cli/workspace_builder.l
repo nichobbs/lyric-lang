@@ -1241,8 +1241,10 @@ pub func duplicatePackageProblems(
   }
   val noteManifest = { mf: Mf.Manifest, origin: String ->
     match mf.project {
-      case Some(proj) -> for pe in proj.packages {
-        note(pe.name, origin)
+      case Some(proj) -> {
+        for pe in proj.packages {
+          note(pe.name, origin)
+        }
       }
       case None -> note(mf.packageSection.name, origin)
     }
@@ -1277,9 +1279,11 @@ pub func duplicatePackageProblems(
     match RP.loadRestoredPackage(dll) {
       case Err(_) -> ()
       // The standard library ships with the SDK and is also a registry package, so it may be named both ways.
-      case Ok(arts) -> for a in arts {
-        if not Str.startsWith(a.packageName, "Std.") {
-          note(a.packageName, "the restored package " + canonicalDir(dll))
+      case Ok(arts) -> {
+        for a in arts {
+          if not Str.startsWith(a.packageName, "Std.") {
+            note(a.packageName, "the restored package " + canonicalDir(dll))
+          }
         }
       }
     }
