@@ -14317,6 +14317,46 @@ func returnInsnOfJvm(t: in JvmType): LInsn {
   }
 }
 
+/// Narrows the value of the slot's type `from` on the stack to the member's type `to`: nothing when they are one, else from `Object` an
+/// unboxing or a `checkcast`.  False when the bridge cannot do it.
+func narrowFromSlot(insns: in List[LInsn], from: in JvmType, to: in JvmType): Bool {
+  if typeDescriptor(from) == typeDescriptor(to) {
+    return true
+  }
+  if not isObjectJvm(from) {
+    return false
+  }
+  match unboxOf(to) {
+    case Some(u) -> {
+      val (boxCls, unbox) = u
+      insns.add(LCheckcast(className = boxCls))
+      insns.add(unbox)
+      true
+    }
+    case None -> match to { case JRef(cls) -> { insns.add(LCheckcast(className = cls)); true }; case _ -> false }
+  }
+}
+
+/// Widens the member's result of type `from` to the slot's type `to`: nothing when they are one, else a boxed primitive (a `Unit` is the
+/// `null` of an `Object` slot, D271) or the reference itself.  False when the bridge cannot do it.
+func widenToSlot(insns: in List[LInsn], from: in JvmType, to: in JvmType): Bool {
+  if typeDescriptor(from) == typeDescriptor(to) {
+    return true
+  }
+  if not isObjectJvm(to) {
+    return false
+  }
+  match from {
+    case JVoid -> {
+      insns.add(LAconstNull)
+      true
+    }
+    case JRef(_) -> true
+    case JArray(_) -> true
+    case _ -> match boxOf(from) { case Some(b) -> { insns.add(b); true }; case None -> false }
+  }
+}
+
 func slotWidthJvm(t: in JvmType): Int {
   match t {
     case JLong -> 2
@@ -14393,10 +14433,6 @@ pub func tirTypeInstances(
           ""
         }
       }
-      if im.ifaceArgs.count > 0 {
-        bridgeable = false
-        unit.census.fallbacks.add("an impl of the type instance " + ti.key + ": a generic interface (deferred, T0244)")
-      }
       val planned: List[LFunc] = newList()
       for mid in im.members {
         val f = match mapGet(byId, mid.id) {
@@ -14438,37 +14474,65 @@ pub func tirTypeInstances(
                   rest.add(lf.params[pi])
                   pi = pi + 1
                 }
+                // A generic interface (D1557) is one erased JVM interface: the bridge takes the slot's own parameter types, narrows each
+                // to the member's, and boxes the result.  A non-generic interface's slot must have the member's signature.
+                var slotParams = rest
+                var slotRet = lf.ret
                 var slotOk = true
                 match env.lookups.method(ifaceCls + "#" + mn.name) {
-                  case Some(cl) -> if buildDescriptor(cl.params, cl.ret) != buildDescriptor(rest, lf.ret) {
+                  case Some(cl) -> if im.ifaceArgs.count > 0 {
+                    slotParams = cl.params
+                    slotRet = cl.ret
+                  } else if buildDescriptor(cl.params, cl.ret) != buildDescriptor(rest, lf.ret) {
                     slotOk = false
                     unit.census.fallbacks.add(key + ": the member's signature is not that of the interface slot " + mn.name)
                   }
-                  case None -> ()
+                  case None -> if im.ifaceArgs.count > 0 {
+                    slotOk = false
+                    unit.census.fallbacks.add(key + ": the generic interface has no slot " + mn.name + " the code generator knows")
+                  }
+                }
+                if slotOk and slotParams.count != rest.count {
+                  slotOk = false
+                  unit.census.fallbacks.add(key + ": the member's parameters are not those of the interface slot " + mn.name)
                 }
                 if slotOk {
                   val insns: List[LInsn] = newList()
                   insns.add(LAload(slot = 0))
                   var slot = 1
                   var width = 1
-                  for p in rest {
-                    insns.add(loadInsnOfJvm(p, slot))
-                    slot = slot + slotWidthJvm(p)
-                    width = width + slotWidthJvm(p)
+                  var pj = 0
+                  while pj < rest.count {
+                    insns.add(loadInsnOfJvm(slotParams[pj], slot))
+                    slot = slot + slotWidthJvm(slotParams[pj])
+                    width = width + slotWidthJvm(rest[pj])
+                    if not narrowFromSlot(insns, slotParams[pj], rest[pj]) {
+                      slotOk = false
+                      unit.census.fallbacks.add(key + ": a parameter the bridge cannot narrow from the slot of " + mn.name)
+                    }
+                    pj = pj + 1
                   }
                   insns.add(LInvokestatic(owner = ownerPath, name = jn, params = lf.params, ret = lf.ret))
-                  insns.add(returnInsnOfJvm(lf.ret))
-                  planned.add(
-                    LFunc(
-                      flags = 0x0001,
-                      name = mn.name,
-                      params = rest,
-                      ret = lf.ret,
-                      insns = insns,
-                      maxStack = width + 2,
-                      maxLocals = slot
+                  if not widenToSlot(insns, lf.ret, slotRet) {
+                    slotOk = false
+                    unit.census.fallbacks.add(key + ": a result the bridge cannot widen to the slot of " + mn.name)
+                  }
+                  insns.add(returnInsnOfJvm(slotRet))
+                  if slotOk {
+                    planned.add(
+                      LFunc(
+                        flags = 0x0001,
+                        name = mn.name,
+                        params = slotParams,
+                        ret = slotRet,
+                        insns = insns,
+                        maxStack = width + 2,
+                        maxLocals = slot
+                      )
                     )
-                  )
+                  } else {
+                    bridgeable = false
+                  }
                 } else {
                   bridgeable = false
                 }
