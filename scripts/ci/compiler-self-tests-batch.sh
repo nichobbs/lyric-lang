@@ -407,6 +407,7 @@ selftest_files=(
   lyric-compiler/jvm/linkage_jvm_self_test.l
   lyric-compiler/lyric/iface_items_self_test.l
   lyric-compiler/lyric/restored_checker_items_self_test.l
+  lyric-compiler/lyric/jvm_restored_instance_self_test.l
   lyric-compiler/lyric/verifier_iface_self_test.l
   lyric-compiler/lyric/cli_interface_census_self_test.l
   lyric-compiler/lyric/enum_union_case_self_test.l
