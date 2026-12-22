@@ -392,6 +392,7 @@ selftest_files=(
   lyric-compiler/jvm/propagate_dot_named_bind_jvm_self_test.l
   lyric-compiler/jvm/match_return_defer_jvm_self_test.l
   lyric-compiler/jvm/tir_lower_names_jvm_self_test.l
+  lyric-compiler/jvm/zip_self_test.l
   lyric-compiler/lyric/tir_mono_self_test.l
   lyric-compiler/lyric/tir_build_self_test.l
   lyric-compiler/lyric/tir_verify_self_test.l
