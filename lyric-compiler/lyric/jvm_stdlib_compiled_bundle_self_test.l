@@ -264,3 +264,43 @@ test "an installed Lyric.Stdlib.Jvm.jar is read through its interfaces and a rea
       ")"
   )
 }
+
+// The stdlib builds itself with its own sources loaded: the entry package (`Std.Core`) is also a stdlib source that a sibling
+// imports, and it must be bundled once.  A JAR with two entries of one name is rejected by the ZIP reader, so no contract or
+// interface can be read from it (#10278).
+test "a bundle whose entry package is also a stdlib source writes each class once" {
+  val dir = freshTempDir("unique-entries")
+  defer {
+    cleanup(dir)
+  }
+  val jarPath = Path.join(dir, "bundle.jar")
+  val pkgSrcs: List[String] = newList()
+  pkgSrcs.add(fixtureStdCoreSource())
+  pkgSrcs.add("package Std.Extra\n\nimport Std.Core\n\npub func orZero(o: Option[Int]): Int {\n  unwrapOr(o, 0)\n}\n")
+  val stdlibSrcs: List[String] = newList()
+  stdlibSrcs.add(fixtureStdCoreSource())
+  val noFeatures: List[String] = newList()
+  val noDeps: List[String] = newList()
+  val noDefines: List[String] = newList()
+  val noPaths: List[String] = newList()
+  noPaths.add("")
+  noPaths.add("")
+  val ok = compileProjectToJarBundledWithFeatures(
+    pkgSrcs,
+    jarPath,
+    "Std.Core",
+    stdlibSrcs,
+    noFeatures,
+    noFeatures,
+    noDeps,
+    noDefines,
+    "0.1.0",
+    noPaths
+  )
+  assertTrue(ok, "compile: Std.Core and Std.Extra bundle to a JAR")
+  assertEqualInt(
+    Meta.readAllContractsFromJarFile(jarPath).count,
+    2,
+    "the JAR reads back (no duplicate entry names) with a contract for each package"
+  )
+}

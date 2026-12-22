@@ -34,6 +34,32 @@ pub func restoredInstanceKeys(bytes: in slice[Byte], target: in String): Option[
   }
 }
 
+/// The instance rows the `target` tables of the restored interfaces in `ifaces` record, by instance key (`Lib::Box[uint]`): what a consumer
+/// binds to instead of emitting its own copy of the instance (D1544 item 5).
+pub func restoredInstanceRows(target: in String, ifaces: in Map[String, slice[Byte]]): Map[String, IfLink] {
+  val rows: Map[String, IfLink] = newMap()
+  for pkg in mapKeys(ifaces) {
+    match mapGet(ifaces, pkg) {
+      case Some(bytes) -> match decodeIface(bytes, newDefPathInterner()) {
+        case Ok(i) -> {
+          for t in i.linkage {
+            if t.target == target {
+              for e in t.entries {
+                if ifLinkKindCode(e.kind) == ifLinkKindCode(IfLkInstance) and Str.startsWith(e.key, pkg + "::") {
+                  rows.add(e.key, e)
+                }
+              }
+            }
+          }
+        }
+        case Err(_) -> ()
+      }
+      case None -> ()
+    }
+  }
+  rows
+}
+
 /// The instances among `keys` (`Lib::Box[uint]`) of a restored package whose interface records a `target` table with no instance row for
 /// them (T0243): the package that declares a layout-sensitive generic type emits its instances and records them (D1525), so a consumer
 /// cannot make one.  A package whose interface records no `target` table is not held to it.  `ifaces` are the restored interfaces by
@@ -87,6 +113,15 @@ pub func isMemberMethodName(name: in String, mangled: in String): Bool {
     return false
   }
   Str.substring(name, i + 1) == mangled
+}
+
+/// The problem that the `target` instance linkage of package `pkg` could not record `row` (an instance key, or the whole table) for the
+/// reason `why` (I0012).  The writer reports it instead of returning an interface that quietly lacks the row.
+pub func instanceRowProblem(pkg: in String, target: in String, row: in String, why: in String): LinkageProblem {
+  LinkageProblem(
+    code = "I0012",
+    message = "instance linkage row could not be read: package '" + pkg + "', " + target + " " + row + ": " + why
+  )
 }
 
 // The interfaces the restored packages of the build in progress were embedded with, as read when they were registered: the checker

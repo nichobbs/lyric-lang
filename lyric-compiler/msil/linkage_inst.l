@@ -136,20 +136,21 @@ pub func dotnetInstanceLinkEntries(
 }
 
 /// `bytes`, the interface of package `pkg`, with the instance rows of the package added to its dotnet table (beside the function rows
-/// already there) and the layout-sensitive bit set on `sensitiveKeys` (`Pkg::Name`) that are the package's own.  Bytes that do not decode, or
-/// of a format before 13, come back unchanged.
+/// already there) and the layout-sensitive bit set on `sensitiveKeys` (`Pkg::Name`) that are the package's own.  A format before 13 records
+/// neither and comes back unchanged; an interface that cannot be read or rewritten comes back with the reason (I0012).
 pub func withDotnetInstanceLinkage(
   bytes: in slice[Byte],
   pkg: in String,
   instances: in List[MsilInstanceLinkIn],
   sensitiveKeys: in List[String],
   items: in List[MPackageItem],
-): slice[Byte] {
+): LinkedInterface {
+  val problems: List[LinkageProblem] = newList()
   val it = newDefPathInterner()
   match decodeIface(bytes, it) {
     case Ok(i) -> {
       if i.header.formatVersion < 13 {
-        return bytes
+        return LinkedInterface(bytes = bytes, problems = problems)
       }
       var cur = bytes
       val own: List[String] = newList()
@@ -163,12 +164,12 @@ pub func withDotnetInstanceLinkage(
           case Ok(b) -> {
             cur = b
           }
-          case Err(_) -> ()
+          case Err(why) -> problems.add(instanceRowProblem(pkg, linkTarget(), "layout-sensitive marks", why))
         }
       }
       val extra = dotnetInstanceLinkEntries(pkg, instances, items)
       if extra.count == 0 {
-        return cur
+        return LinkedInterface(bytes = cur, problems = problems)
       }
       val entries: List[IfLink] = newList()
       for t in i.linkage {
@@ -184,10 +185,16 @@ pub func withDotnetInstanceLinkage(
       val tables: List[IfLinkTable] = newList()
       tables.add(IfLinkTable(target = linkTarget(), entries = entries))
       match withLinkageBytes(cur, tables) {
-        case Ok(b) -> b
-        case Err(_) -> cur
+        case Ok(b) -> LinkedInterface(bytes = b, problems = problems)
+        case Err(why) -> {
+          problems.add(instanceRowProblem(pkg, linkTarget(), "table of " + toString(extra.count) + " row(s)", why))
+          LinkedInterface(bytes = cur, problems = problems)
+        }
       }
     }
-    case Err(_) -> bytes
+    case Err(why) -> {
+      problems.add(instanceRowProblem(pkg, linkTarget(), "table", why))
+      LinkedInterface(bytes = bytes, problems = problems)
+    }
   }
 }
