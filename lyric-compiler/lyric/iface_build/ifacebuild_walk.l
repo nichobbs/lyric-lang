@@ -1351,14 +1351,18 @@ func uncarriedPubDefaults(i: in Iface): List[String] {
   for d in i.decls {
     if ifVisCode(d.vis) == ifVisCode(IfPublic) {
       match d.detail {
-        case IfDFunc(_, params, _, _, _, _, _) -> for p in params {
-          if p.hasDefault and not isSome(p.dflt) {
-            res.add("parameter '" + p.name + "' of " + defPathKey(d.path))
+        case IfDFunc(_, params, _, _, _, _, _) -> {
+          for p in params {
+            if p.hasDefault and not isSome(p.dflt) {
+              res.add("parameter '" + p.name + "' of " + defPathKey(d.path))
+            }
           }
         }
-        case IfDRecord(_, fields) -> for f in fields {
-          if f.hasDefault and not isSome(f.dflt) {
-            res.add("field '" + f.name + "' of " + defPathKey(d.path))
+        case IfDRecord(_, fields) -> {
+          for f in fields {
+            if f.hasDefault and not isSome(f.dflt) {
+              res.add("field '" + f.name + "' of " + defPathKey(d.path))
+            }
           }
         }
         case _ -> ()

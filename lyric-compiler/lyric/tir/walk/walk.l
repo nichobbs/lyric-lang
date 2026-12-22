@@ -21,6 +21,8 @@ pub record Walker {
   /// Renames locals: every declaration (pattern binding, `var`, lambda parameter, capture, catch and scope binding,
   /// quantifier variable) and every assigned local goes through it.  A read (`XLocal`) is the `post` hook's.
   localId: Option[(LocalId) -> LocalId] = None
+  /// Numbers the nodes `post` does not see: patterns and statements.
+  nodeId: Option[(NodeId) -> NodeId] = None
 }
 
 /// A walker with the two expression hooks and no statement hook.
@@ -47,6 +49,13 @@ func wLocalId(w: in Walker, l: in LocalId): LocalId {
   match w.localId {
     case Some(f) -> f(l)
     case None -> l
+  }
+}
+
+func wNodeId(w: in Walker, n: in NodeId): NodeId {
+  match w.nodeId {
+    case Some(f) -> f(n)
+    case None -> n
   }
 }
 
@@ -131,7 +140,7 @@ func wPat(w: in Walker, p: in TPat): TPat {
     }
     case _ -> p.kind
   }
-  TPat(id = p.id, ty = p.ty, span = p.span, kind = k)
+  TPat(id = wNodeId(w, p.id), ty = p.ty, span = p.span, kind = k)
 }
 
 func wStmt(w: in Walker, st: in TStmt): TStmt {
@@ -166,7 +175,7 @@ func wStmt(w: in Walker, st: in TStmt): TStmt {
     case TsLoop(label, body) -> TsLoop(label = label, body = walkExpr(w, body))
     case TsInvariant(e, t) -> TsInvariant(expr = walkExpr(w, e), text = t)
   }
-  TStmt(id = st.id, span = st.span, kind = k)
+  TStmt(id = wNodeId(w, st.id), span = st.span, kind = k)
 }
 
 /// `e` rewritten by the hooks of `w`.

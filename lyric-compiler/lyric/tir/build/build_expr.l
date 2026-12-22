@@ -294,7 +294,14 @@ pub func placeClause(nextLocal: in List[Int], nextNode: in List[Int], params: in
       TExpr(id = NodeId(id = n), ty = e.ty, span = e.span, kind = kind)
     },
     preStmt = { s: TStmt -> None },
-    localId = Some(value = rename)
+    localId = Some(value = rename),
+    nodeId = Some(
+      value = { old: NodeId ->
+        val n = nextNode[0]
+        nextNode[0] = n + 1
+        NodeId(id = n)
+      }
+    )
   )
   walkExpr(w, x)
 }
