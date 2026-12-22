@@ -61,6 +61,7 @@ declare -A WEIGHT=(
   [scripts/ci/multi-file-package-merge-e2e.sh]=172
   [scripts/ci/restored-dependency-codegen-e2e.sh]=146
   [scripts/ci/stdlib-release-layout-e2e.sh]=40
+  [scripts/ci/tool-pack-e2e.sh]=60
   [scripts/ci/range-refinement-e2e.sh]=126
   [scripts/ci/inout-receiver-e2e.sh]=122
   [scripts/ci/coverage-e2e.sh]=92
@@ -462,6 +463,7 @@ e2e_entries=(
   scripts/ci/inout-receiver-e2e.sh
   scripts/ci/restored-dependency-codegen-e2e.sh
   scripts/ci/stdlib-release-layout-e2e.sh
+  scripts/ci/tool-pack-e2e.sh
   scripts/ci/unit-lambda-cross-package-e2e.sh
   scripts/ci/generic-opaque-restored-e2e.sh
   scripts/ci/package-cycle-e2e.sh
@@ -777,6 +779,12 @@ if run_here "scripts/ci/stdlib-release-layout-e2e.sh"; then
   echo "=== scripts/ci/stdlib-release-layout-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/stdlib-release-layout-e2e.sh
   ran="$ran stdlib-release-layout-e2e"
+fi
+# D1559: the packed NuGet global tool carries the compiled JVM standard library, and packing without it fails.
+if run_here "scripts/ci/tool-pack-e2e.sh"; then
+  echo "=== scripts/ci/tool-pack-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/tool-pack-e2e.sh
+  ran="$ran tool-pack-e2e"
 fi
 # #8299: Unit lambdas made in a sibling package's or a dependency's generic,
 # both targets (Java 21, as above).
