@@ -512,6 +512,10 @@ pub record SymbolTable {
   /// method members, so an unknown-member error there would be a false
   /// positive.
   memberCompleteTypes: Map[String, Bool]
+  /// Packages supplied to the checker as two or more entries declaring the same
+  /// type: each copy hides the other's members, so the TIR builder names them
+  /// when a call is left unresolved (#10315).
+  duplicatedPackages: List[String]
   /// `"<originPackage>|<name>"` present ⇒ `name` is declared as a member of
   /// an `extern package <Path> { ... }` block somewhere in package
   /// `originPackage` (#6361). `registerItem`'s `IExtern` arm never adds these
@@ -1279,6 +1283,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     methodSigs = newList(),
     methodSigIndex = newMap(),
     memberCompleteTypes = newMap(),
+    duplicatedPackages = newList(),
     externBlockMembers = newMap(),
     externBlockPackages = newMap(),
     externPathPackages = newMap(),
