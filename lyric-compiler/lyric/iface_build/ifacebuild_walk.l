@@ -172,19 +172,14 @@ func builtDefault(bc: in BuildCtx, fnKey: in String, name: in String): Option[If
 }
 
 func paramsOf(
-  bc: in BuildCtx,
-  frames: in List[ConvFrame],
-  selfTy: in Option[Ty],
-  ps: in List[Param],
-  what: in String,
-  dfltKey: in String,
+  bc: in BuildCtx, frames: in List[ConvFrame], selfTy: in Option[Ty], ps: in List[Param], what: in String
 ): List[IfParam] {
   val res: List[IfParam] = newList()
   for p in ps {
     val mode = match p.mode { case PMIn -> 0; case PMOut -> 1; case PMInout -> 2 }
     val hasDefault = match p.dflt { case Some(_) -> true; case None -> false }
     val param = mkParam(p.name, mode, resolveTy(bc, frames, selfTy, p.ty, what), hasDefault)
-    match builtDefault(bc, dfltKey, p.name) {
+    match builtDefault(bc, what, p.name) {
       case Some(d) -> res.add(param.copy(dflt = Some(value = d.expr), dfltEntries = d.entries))
       case None -> res.add(param)
     }
@@ -208,17 +203,13 @@ func callableDetail(
   isAxiom: in Bool,
   isPure: in Bool,
   isGenerator: in Bool,
-  // The key the builder holds this callable's defaults under, when it is not `path`'s: a dot-named function is declared
-  // here as `Owner::name(..)` and built as `Owner.name(..)`.
-  dfltPath: in Option[DefPath] = None,
 ): IfDetail {
   val what = defPathKey(path)
-  val dfltKey = match dfltPath { case Some(p) -> defPathKey(p); case None -> what }
   val frames = withFrame(outer, frameOf(bc, path, gps))
   val result = match ret { case Some(te) -> resolveTy(bc, frames, selfTy, te, what); case None -> tyUnitValue() }
   IfDFunc(
     typeParams = typeParamsOf(bc, frames, gps, wc, what),
-    params = paramsOf(bc, frames, selfTy, ps, what, dfltKey),
+    params = paramsOf(bc, frames, selfTy, ps, what),
     ret = result,
     isAsync = isAsync,
     isAxiom = isAxiom,
@@ -234,7 +225,6 @@ func funcDetail(
   path: in DefPath,
   fn: in FunctionDecl,
   fileLevel: in VerificationLevel,
-  dfltPath: in Option[DefPath] = None,
 ): IfDetail {
   val level = levelOfFunction(fileLevel, fn)
   callableDetail(
@@ -249,8 +239,7 @@ func funcDetail(
     fn.isAsync,
     vlIsAxiom(level),
     isFuncPure(fn),
-    functionIsGenerator(fn),
-    dfltPath
+    functionIsGenerator(fn)
   )
 }
 
@@ -742,8 +731,7 @@ func addVisibleItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, vis: in 
           case Some(n) -> Some(value = selfOfType(internDefPath(bc.tbl.interner, owner), n))
           case None -> None
         }
-        val built = funcDefPath(pkg, decl.name, decl.params)
-        emit(acc, path, IfKMethod, vis, funcDetail(bc, newList(), ownerSelf, path, decl, fileLevel, Some(value = built)))
+        emit(acc, path, IfKMethod, vis, funcDetail(bc, newList(), ownerSelf, path, decl, fileLevel))
       } else {
         val path = funcDefPath(pkg, decl.name, decl.params)
         emit(acc, path, IfKFunc, vis, funcDetail(bc, newList(), None, path, decl, fileLevel))
@@ -1282,67 +1270,10 @@ pub func buildIfaceWithProofs(
         compilerBuild = VERSION(),
         compilerBuildId = BUILD_ID()
       ),
-      decls = withoutAmbiguousDefaults(withExtras),
+      decls = withExtras,
       reexports = reexportsOf(file.imports)
     )
   )
-}
-
-// The keys `decls` declares a callable under more than once: a record method and a dot-named function of one signature.
-func sharedCallableKeys(decls: in List[IfDecl]): Map[String, Bool] {
-  val seen: Map[String, Bool] = newMap()
-  val shared: Map[String, Bool] = newMap()
-  for d in decls {
-    match d.detail {
-      case IfDFunc(_, _, _, _, _, _, _) -> {
-        val key = defPathKey(d.path)
-        if seen.containsKey(key) {
-          if not shared.containsKey(key) {
-            shared.add(key, true)
-          }
-        } else {
-          seen.add(key, true)
-        }
-      }
-      case _ -> ()
-    }
-  }
-  shared
-}
-
-// A consumer reads a default by its callable's key, so two callables of one key cannot each have their own: neither is
-// recorded, and a consumer takes the package's defaults from its contract metadata.
-func withoutAmbiguousDefaults(decls: in List[IfDecl]): List[IfDecl] {
-  val shared = sharedCallableKeys(decls)
-  if shared.count == 0 {
-    return decls
-  }
-  val res: List[IfDecl] = newList()
-  for d in decls {
-    match d.detail {
-      case IfDFunc(tps, ps, ret, isAsync, isAxiom, isPure, isGenerator) if shared.containsKey(defPathKey(d.path)) -> {
-        val bare: List[IfParam] = newList()
-        for p in ps {
-          bare.add(p.copy(dflt = None, dfltEntries = newList()))
-        }
-        res.add(
-          d.copy(
-            detail = IfDFunc(
-              typeParams = tps,
-              params = bare,
-              ret = ret,
-              isAsync = isAsync,
-              isAxiom = isAxiom,
-              isPure = isPure,
-              isGenerator = isGenerator
-            )
-          )
-        )
-      }
-      case _ -> res.add(d)
-    }
-  }
-  res
 }
 
 // ── Outcome, validation and diagnostics ──────────────────────────────────────
@@ -1419,18 +1350,41 @@ pub func isExecutable(file: in SourceFile): Bool {
   false
 }
 
+// The keys the interface declares dot-named functions (`func Owner.name`) under.  Their defaults are not recorded (the
+// builder keys them `Owner.name`), so a consumer takes them from the package's contract metadata, and they are not I0015.
+func dotNamedKeys(file: in SourceFile): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  val pkg = modulePathJoin(file.packageDecl.path.segments)
+  for it in file.items {
+    match it.kind {
+      case IFunc(decl) -> {
+        val dot = indexOfDot(decl.name)
+        if dot > 0 {
+          val owner = typeDefPath(pkg, decl.name.substring(0, dot))
+          val key = defPathKey(methodDefPath(owner, decl.name.substring(dot + 1), decl.params))
+          if not res.containsKey(key) {
+            res.add(key, true)
+          }
+        }
+      }
+      case _ -> ()
+    }
+  }
+  res
+}
+
 /// The `pub` parameter and field defaults of `i` that it records without their expression (`I0015`): a consumer
 /// cannot take such a default.
-func uncarriedPubDefaults(i: in Iface): List[String] {
+func uncarriedPubDefaults(i: in Iface, file: in SourceFile): List[String] {
   val res: List[String] = newList()
-  val shared = sharedCallableKeys(i.decls)
+  val dotted = dotNamedKeys(file)
   for d in i.decls {
     // A protected type's field defaults are applied by its own constructor, never placed by a consumer.
     if ifVisCode(d.vis) == ifVisCode(IfPublic) and ifKindCode(d.kind) != ifKindCode(IfKProtected) {
       match d.detail {
         case IfDFunc(_, params, _, _, _, _, _) -> {
           for p in params {
-            if p.hasDefault and not isSome(p.dflt) and not shared.containsKey(defPathKey(d.path)) {
+            if p.hasDefault and not isSome(p.dflt) and not dotted.containsKey(defPathKey(d.path)) {
               res.add("parameter '" + p.name + "' of " + defPathKey(d.path))
             }
           }
@@ -1456,7 +1410,7 @@ pub func outcomeDiagnostics(o: in IfaceOutcome, file: in SourceFile): List[Diagn
   match o {
     case IOBuilt(b) -> match decodeIface(b.bytes, newDefPathInterner()) {
       case Ok(iface) -> {
-        for what in uncarriedPubDefaults(iface) {
+        for what in uncarriedPubDefaults(iface, file) {
           res.add(
             errorDiagnostic(
               "I0015",

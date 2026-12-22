@@ -443,9 +443,6 @@ func carryLibSource(): String {
     "pub func makeBox(n: in Int): Box {\n" +
     "  Box(n = n)\n" +
     "}\n\n" +
-    "pub func Box.plus(self: in Box, k: in Int = 7): Int {\n" +
-    "  self.n + k\n" +
-    "}\n\n" +
     "pub protected type Cell[T] {\n" +
     "  var n: Int = 1\n" +
     "  invariant: n > 0\n\n" +
@@ -550,7 +547,6 @@ test "a jar-restored library's match, block, lambda and interface-call contracts
       "  println(toString(apply(1)))\n" +
       "  println(toString(pick()))\n" +
       "  println(toString(Cfg().size))\n" +
-      "  println(toString(makeBox(1).plus()))\n" +
       "  println(inArm(0, \"unreachable\"))\n" +
       "}\n"
   )
@@ -580,7 +576,7 @@ test "a jar-restored library's match, block, lambda and interface-call contracts
   args.add("-jar")
   args.add(appJar)
   val result = Capture.runCaptureWithDiagnostics("java", args, "")
-  assertEqual(result.stdout, "a\nb\nc\nd\ne\nf\n2\n5\n6\n8\n", "stderr=" + result.stderr)
+  assertEqual(result.stdout, "a\nb\nc\nd\ne\nf\n2\n5\n6\n", "stderr=" + result.stderr)
   assertTrue(result.exitCode != 0, "the last call violates a precondition")
   assertTrue(Str.contains(result.stderr, "inArm"), result.stderr)
 }

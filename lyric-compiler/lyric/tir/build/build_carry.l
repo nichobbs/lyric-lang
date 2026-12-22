@@ -104,12 +104,7 @@ pub func readCarriedDefault(
 ): Option[IfDefault] {
   val i = match readDepIface(dep, cache, keyPackage(key), it) { case Some(x) -> x; case None -> return None }
   match paramDefaultWithEntries(i, key, name) {
-    case Some(d) -> return Some(value = d)
-    case None -> ()
-  }
-  // The checker names a dot-named function `Owner.name`; the interface declares it `Owner::name`.
-  match dottedToMemberKey(key) {
-    case Some(mk) -> paramDefaultWithEntries(i, mk, name)
+    case Some(d) -> Some(value = d)
     case None -> fieldDefaultOf(i, key, name)
   }
 }

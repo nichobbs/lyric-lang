@@ -71,10 +71,6 @@ pub func makeBox(n: in Int): Box {
   Box(n = n)
 }
 
-pub func Box.plus(self: in Box, k: in Int = 7): Int {
-  self.n + k
-}
-
 pub protected type Cell[T] {
   var n: Int = 1
   invariant: n > 0
@@ -157,7 +153,6 @@ func main(): Unit {
   println(toString(apply(1)))
   println(toString(pick()))
   println(toString(Cfg().size))
-  println(toString(makeBox(1).plus()))
   println(inArm(Some(value = 0), "unreachable"))
 }
 LYRIC
@@ -169,13 +164,44 @@ set +e
 got="$(cd "$work/out" && dotnet exec CarryApp.dll 2> err.log)"
 rc=$?
 set -e
-want=$'a\nb\nc\nd\ne\nf\n2\n5\n6\n8'
+want=$'a\nb\nc\nd\ne\nf\n2\n5\n6'
 if [ "$got" != "$want" ] || [ "$rc" = 0 ] || ! grep -q "PreconditionViolated: CarryLib.inArm" "$work/out/err.log"; then
   echo "::error::carried contracts or defaults misbehaved (rc=$rc)"
   printf '%s\n' "$got"
   cat "$work/out/err.log"
   exit 1
 fi
+
+# A dot-named function's default is not recorded in the interface; the library builds and a consumer still fills it (#10299).
+mkdir -p "$work/dot/src" "$work/dotapp/src" "$work/dotout"
+manifest DotLib > "$work/dot/lyric.toml"
+cat > "$work/dot/src/main.l" <<'LYRIC'
+package DotLib
+
+pub record Box {
+  n: Int
+}
+
+pub func Box.plus(self: in Box, k: in Int = 7): Int {
+  self.n + k
+}
+LYRIC
+{ manifest DotApp; printf '\n[dependencies]\n"DotLib" = { path = "../dot" }\n'; } > "$work/dotapp/lyric.toml"
+cat > "$work/dotapp/src/main.l" <<'LYRIC'
+package DotApp
+
+import Std.Core
+import DotLib
+
+func main(): Unit {
+  println(toString(Box(n = 1).plus()))
+}
+LYRIC
+"$lyric_bin" build --manifest "$work/dot/lyric.toml" >/dev/null
+"$lyric_bin" build --manifest "$work/dotapp/lyric.toml" -o "$work/dotout/DotApp.dll" >/dev/null
+cp "$work/dot/bin/DotLib.dll" "$work/dotout/"
+got="$(cd "$work/dotout" && dotnet exec DotApp.dll)"
+[ "$got" = 8 ] || { echo "::error::dot-named default: got '$got', want 8"; exit 1; }
 
 manifest BadLib > "$work/bad/lyric.toml"
 cat > "$work/bad/src/main.l" <<'LYRIC'
