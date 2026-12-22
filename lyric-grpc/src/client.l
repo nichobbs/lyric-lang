@@ -670,7 +670,6 @@ func acquireCall(pool: in ChannelState, base: in List[HeaderField], deadlineNano
     semPost(pool.waiters[0].sem)
   }
   unlock(pool.guard)
-  releaseSem(mine)
   result
 }
 

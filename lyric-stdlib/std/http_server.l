@@ -355,7 +355,7 @@ pub func TlsListenError.message(e: in TlsListenError): String {
 /// consumers: observe it only through `nextContext` / `tryNextContext` /
 /// `stopListener`.
 @sendable
-@axiom("an HttpListener's mutable state (items, conns, nextConnId, active, stopping, waitingPullers, released) is read and written only while holding its guard mutex (`released`: while holding `lifetimeGate`), and its mutexes and semaphores are the Std.HttpServerHost primitives, which synchronise themselves, so one listener may be shared between tasks")
+@axiom("an HttpListener's mutable state (items, conns, nextConnId, active, stopping) is read and written only while holding its guard mutex, and its mutexes and semaphores are the Std.HttpServerHost primitives, which synchronise themselves, so one listener may be shared between tasks")
 @experimental
 pub ref record HttpListener {
   transport: Listener
@@ -372,15 +372,6 @@ pub ref record HttpListener {
   graceMs: Int
   // The TLS state of a TLS listener, released once nothing can use it again.
   serverTls: Option[ServerTls]
-  // Threads parked in (or entering) `tryNextContext`, counted under `guard`: a
-  // puller still inside the wait keeps `guard` and `available` alive (#6802).
-  var waitingPullers: Int
-  // Set once `stopListener` has released the listener's locks and semaphores
-  // (a no-op on dotnet and the JVM, real frees on native). Read and written only
-  // under the process-wide `lifetimeGate`, never under `guard`: the guard is
-  // gone by then, so a caller that begins after the stop asks the gate (which
-  // nothing frees) whether it may still lock it (#9349).
-  var released: Bool
 }
 
 /// One fully-parsed request plus the machinery to respond to it. `conn` is the
@@ -437,8 +428,8 @@ pub ref record ConnHandoff {
 pub ref record H2Link {
   var closed: Bool = false
   // The one lock of the connection: its queues (`outbox`, the reader's inbound
-  // queue, every stream's chunk queue) share it, and it guards `refs` and each
-  // exchange's `sides`.
+  // queue, every stream's chunk queue) share it, and it guards each exchange's
+  // `handlerDone`.
   guard: Mutex
   outbox: ServerFifo[H2Notice]
   wake: Semaphore
@@ -447,13 +438,6 @@ pub ref record H2Link {
   // The connection task's `done` for every context of the connection; an h2
   // response completes through its exchange, so nothing ever waits on it.
   unusedDone: Semaphore
-  // Parties still using the link: the connection task, the reader task, the
-  // drain watchdog while it runs, and every dispatched exchange until its
-  // handler has finished with it. The last to leave frees the connection's
-  // locks and semaphores (`linkRelease`); the shared state of an HTTP/2
-  // connection outlives its connection task, since a handler can still be
-  // answering a stream after the connection has closed.
-  var refs: Int
 }
 
 @experimental
@@ -499,11 +483,8 @@ pub ref record H2Exchange {
   var started: Bool
   var ended: Bool
   var aborted: Bool
-  // The two parties that use `credit`: the connection task and the handler.
-  // Each leaves once (`exchangeSideDone`, under the link's lock) and the
-  // second to leave frees `credit`. `handlerDone` makes the handler's leaving
-  // idempotent, however many times it completes the exchange.
-  var sides: Int
+  // Set once the handler is finished with the exchange (`exchangeHandlerDone`,
+  // under the link's lock), however many times it completes it.
   var handlerDone: Bool
 }
 
@@ -957,9 +938,7 @@ func newListener(transport: in Listener, limits: in EngineLimits, serverTls: in 
     stopping = false,
     quiet = newSem(0),
     graceMs = resolveStopGraceMs(),
-    serverTls = serverTls,
-    waitingPullers = 0,
-    released = false
+    serverTls = serverTls
   )
 }
 
@@ -1117,7 +1096,6 @@ func processConnection(l: in HttpListener, conn: in Conn, id: in Int): Unit {
         // signalled here: the next `readOneRequest` hits the broken socket and
         // returns `RoClose`, closing the connection one iteration later.
         semWait(done)
-        releaseSem(done)
         if handoff.taken {
           // `takeConnection` handed the connection to a new owner: leave it
           // open and stop reading HTTP from it.
@@ -1538,54 +1516,13 @@ func h2Notify(x: in H2Exchange): Unit {
   }
 }
 
-// One party leaves the link. The last one frees the connection's locks and
-// semaphores: from then on nothing can reach them, since every holder was
-// counted and a handler holds its count until it has finished the exchange.
-func linkRelease(link: in H2Link): Unit {
-  lock(link.guard)
-  link.refs = link.refs - 1
-  val last = link.refs == 0
-  unlock(link.guard)
-  if last {
-    releaseSem(link.wake)
-    releaseSem(link.inCredit)
-    releaseSem(link.readerDone)
-    releaseSem(link.unusedDone)
-    releaseMutex(link.guard)
-  }
-}
-
-// Take one more count on the link, for a task about to start.
-func linkRetain(link: in H2Link): Unit {
-  lock(link.guard)
-  link.refs = link.refs + 1
-  unlock(link.guard)
-}
-
-// One side of an exchange is finished with it: the connection task (the
-// stream's response is framed, or the stream or connection died) or the handler
-// (it has completed the response, or the exchange was discarded). The second to
-// finish frees the stream's credit semaphore; the handler's leaving also gives
-// back the link count it held.
-func exchangeSideDone(x: in H2Exchange, handlerSide: in Bool): Unit {
-  val link = x.link
-  lock(link.guard)
-  if handlerSide {
-    if x.handlerDone {
-      unlock(link.guard)
-      return
-    }
-    x.handlerDone = true
-  }
-  x.sides = x.sides - 1
-  val freeCredit = x.sides == 0
-  unlock(link.guard)
-  if freeCredit {
-    releaseSem(x.credit)
-  }
-  if handlerSide {
-    linkRelease(link)
-  }
+// The handler is finished with its exchange (it has completed the response, or
+// the exchange was discarded). Idempotent, however many times a handler
+// completes it.
+func exchangeHandlerDone(x: in H2Exchange): Unit {
+  lock(x.link.guard)
+  x.handlerDone = true
+  unlock(x.link.guard)
 }
 
 // Mark a stream's response dead (peer reset it, or the connection closed) and
@@ -1608,7 +1545,6 @@ func h2FinishStream(state: in H2ConnState, streamId: in Int): Unit {
   match mapGet(state.exchanges, streamId) {
     case Some(x) -> {
       val _2 = state.exchanges.remove(streamId)
-      exchangeSideDone(x, false)
     }
     case None -> ()
   }
@@ -1644,7 +1580,6 @@ func h2Teardown(state: in H2ConnState): Unit {
     match mapGet(state.exchanges, ids[i]) {
       case Some(x) -> {
         val _ = state.exchanges.remove(ids[i])
-        exchangeSideDone(x, false)
       }
       case None -> ()
     }
@@ -1880,9 +1815,7 @@ func h2BeginDrain(state: in H2ConnState): Unit {
     // Without a watchdog nothing would bound the wait for a handler that never
     // answers, so a connection whose watchdog cannot start stops draining now,
     // and so does one on a listener that is stopping (`h2DrainFinished`).
-    linkRetain(state.link)
     if isStopping(state.listener) or not tryStartTask({ -> h2DrainWatchdog(state, timeoutMs) }) {
-      linkRelease(state.link)
       state.drainExpired = true
     }
   }
@@ -1891,10 +1824,6 @@ func h2BeginDrain(state: in H2ConnState): Unit {
 // Sleeps in short slices until the connection ends or `timeoutMs` has passed;
 // in the latter case it marks the drain expired and wakes the connection task.
 func h2DrainWatchdog(state: in H2ConnState, timeoutMs: in Int): Unit {
-  // Holds a count on the link (taken by `h2BeginDrain`) for as long as it runs.
-  defer {
-    linkRelease(state.link)
-  }
   var waited = 0
   while waited < timeoutMs and not linkIsClosed(state.link) {
     sleepMillis(h2DrainWatchSliceMs)
@@ -1977,8 +1906,6 @@ func dispatchH2Stream(state: in H2ConnState, streamId: in Int): Unit {
       val line = extractH2Request(accum.headers)
       val chunks: ServerFifo[H2Chunk] = newFifoOn(state.link.guard)
       val extra: Map[String, String] = newMap()
-      // The handler holds a count on the link until it has finished the exchange.
-      linkRetain(state.link)
       val exchange = H2Exchange(
         streamId = streamId,
         link = state.link,
@@ -1993,7 +1920,6 @@ func dispatchH2Stream(state: in H2ConnState, streamId: in Int): Unit {
         started = false,
         ended = false,
         aborted = false,
-        sides = 2,
         handlerDone = false
       )
       state.exchanges.add(streamId, exchange)
@@ -2190,12 +2116,9 @@ func processH2Batch(state: in H2ConnState, bytes: in slice[Byte]): Unit {
 func h2ReaderTask(l: in HttpListener, conn: in Conn, link: in H2Link, inbound: in ServerFifo[H2Inbound]): Unit {
   // The order is the contract: the connection task closes the socket only after
   // `readerDone`, so the reader never reads a closed (or freed) connection, and
-  // it gives up its link count and its listener count last.
+  // it gives up its listener count last.
   defer {
     taskFinished(l)
-  }
-  defer {
-    linkRelease(link)
   }
   h2ReadLoop(conn, inbound, link.wake, link.inCredit)
   semPost(link.readerDone)
@@ -2205,10 +2128,8 @@ func startH2Reader(l: in HttpListener, conn: in Conn, link: in H2Link, inbound: 
   lock(l.guard)
   l.active = l.active + 1
   unlock(l.guard)
-  linkRetain(link)
   val started = tryStartTask({ -> h2ReaderTask(l, conn, link, inbound) })
   if not started {
-    linkRelease(link)
     taskFinished(l)
   }
   started
@@ -2229,8 +2150,6 @@ func processH2Connection(l: in HttpListener, conn: in Conn, id: in Int): Unit {
   val readerDone = newSem(0)
   val inbound: ServerFifo[H2Inbound] = newFifoOn(guard)
   val outbox: ServerFifo[H2Notice] = newFifoOn(guard)
-  // The connection task's own count on the link; the reader, the drain watchdog
-  // and every handler still answering a stream hold theirs (`linkRelease`).
   val link = H2Link(
     closed = false,
     guard = guard,
@@ -2238,8 +2157,7 @@ func processH2Connection(l: in HttpListener, conn: in Conn, id: in Int): Unit {
     wake = wake,
     inCredit = inCredit,
     readerDone = readerDone,
-    unusedDone = unusedDone,
-    refs = 1
+    unusedDone = unusedDone
   )
   val accums: Map[Int, H2ReqAccum] = newMap()
   val exchanges: Map[Int, H2Exchange] = newMap()
@@ -2282,7 +2200,6 @@ func processH2Connection(l: in HttpListener, conn: in Conn, id: in Int): Unit {
       semWait(link.readerDone)
     }
     hostClose(conn)
-    linkRelease(link)
   }
   val _ = hostWrite(conn, H2.serverInitialFrame(h2))
   readerStarted = startH2Reader(l, conn, link, inbound)
@@ -2393,28 +2310,6 @@ pub func startListenerTlsWithLimits(
   }
 }
 
-// Register the calling thread as a user of the listener's lock and semaphores
-// (a puller, or a stop call), or report that the listener was already released.
-// `released` is read and the count raised under `lifetimeGate`, which nothing
-// frees, and `releaseListener` sets `released` under it only when the count is
-// zero: so a caller either sees `released` and never touches the lock, or is
-// counted before the lock can be freed. A bare read of `released` followed by a
-// lock of `guard` left a window in which the stop freed the lock in between
-// (#9349, #6802; a `pthread_mutex_lock`/`unlock` panic on aarch64 and macOS CI).
-// Every `true` is paired with a decrement under `guard`.
-func enterListener(l: in HttpListener): Bool {
-  lifetimeGateLock()
-  if l.released {
-    lifetimeGateUnlock()
-    return false
-  }
-  lock(l.guard)
-  l.waitingPullers = l.waitingPullers + 1
-  unlock(l.guard)
-  lifetimeGateUnlock()
-  true
-}
-
 /// Block until the next fully-parsed request is ready and return its context,
 /// or `None` once the listener has been stopped: a pull loop ends on `None`
 /// instead of on a panic. Every puller parked here when `stopListener` runs
@@ -2423,15 +2318,8 @@ func enterListener(l: in HttpListener): Bool {
 @experimental
 pub func tryNextContext(l: in HttpListener): Option[HttpContext] {
   while true {
-    // Counted before the wait (`enterListener`): `stopListener` frees the lock
-    // and the availability semaphore only when no thread is registered, and a
-    // caller that finds the listener released has nothing left to wait on.
-    if not enterListener(l) {
-      return None
-    }
     semWait(l.available)
     lock(l.guard)
-    l.waitingPullers = l.waitingPullers - 1
     if l.items.count > 0 {
       val ctx = l.items[0]
       l.items.removeAt(0)
@@ -2441,9 +2329,7 @@ pub func tryNextContext(l: in HttpListener): Option[HttpContext] {
     val stopping = l.stopping
     if stopping {
       // Leave the credit for the next puller: the stop posted one for the
-      // whole group, and each woken puller passes it on. Posted under the lock
-      // so the stop, which frees the semaphore only after the pullers have
-      // left, cannot free it first.
+      // whole group, and each woken puller passes it on.
       semPost(l.available)
       unlock(l.guard)
       return None
@@ -2489,50 +2375,16 @@ func waitQuiet(l: in HttpListener): Bool {
   quiet
 }
 
-// Everything a stopped listener still owns, released once no task can use it:
+// What a stopped listener still holds that is not freed by its last reference:
 // the listening socket (kept open past `hostStopListener` on native, where the
-// accept loop must be gone first), the TLS state, and the listener's own
-// locks and semaphores (real frees on native, nothing on dotnet and the JVM).
-//
-// A caller's thread parked in `tryNextContext` is none of the listener's tasks,
-// so it is not covered by `quiet`; it is counted in `waitingPullers` instead
-// (#6802). The stop woke every such puller, so they leave at once: wait for the
-// count to reach zero, then mark the listener released under `lifetimeGate`. If
-// one has not left when the grace period ends, the lock and the semaphore it
-// waits on are kept (a leak of two slots, never a use after free).
+// accept loop must be gone first) and the TLS state. Its locks and semaphores
+// go with the listener itself.
 func releaseListener(l: in HttpListener): Unit {
   hostCloseListener(l.transport)
   match l.serverTls {
     case Some(t) -> hostReleaseServerTls(t)
     case None -> ()
   }
-  releaseSem(l.connLimit)
-  releaseSem(l.quiet)
-  val deadline = monotonicNanos() + l.graceMs.toLong() * 1000000
-  var pauseMs = 1
-  var pullersGone = false
-  while not pullersGone {
-    lifetimeGateLock()
-    lock(l.guard)
-    pullersGone = l.waitingPullers == 0
-    if pullersGone {
-      l.released = true
-    }
-    unlock(l.guard)
-    lifetimeGateUnlock()
-    if (not pullersGone) and monotonicNanos() < deadline {
-      sleepMillis(pauseMs)
-      if pauseMs < 20 {
-        pauseMs = pauseMs * 2
-      }
-    } else if not pullersGone {
-      return
-    }
-  }
-  // `released` is set, so no caller registers from here on and none is
-  // registered: nothing can reach the lock or the semaphore again.
-  releaseSem(l.available)
-  releaseMutex(l.guard)
 }
 
 /// Stop the listener, then return once the accept loop and every connection
@@ -2550,22 +2402,13 @@ func releaseListener(l: in HttpListener): Unit {
 /// stop issued while such a context is outstanding returns after the grace
 /// period rather than waiting for it. Idempotent: a second call returns at once.
 ///
-/// On native the listener's locks and semaphores are freed before this returns
-/// (when the tasks finished within the grace period). A call that begins at any
-/// moment after the stop started, including the instant the stop returns, still
-/// answers (`tryNextContext` returns `None`, a second `stopListener` returns):
-/// every such call registers under a process-wide gate before it touches the
-/// listener's own lock, and the stop frees them only when none is registered.
+/// A call that begins at any moment after the stop started, including the
+/// instant the stop returns, still answers (`tryNextContext` returns `None`, a
+/// second `stopListener` returns): the listener's lock and semaphores live as
+/// long as any reference to the listener does.
 @experimental
 pub func stopListener(l: in HttpListener): Unit {
-  // Registered like a puller while it uses the lock it did not free itself: a
-  // second stop that races the first's release must not touch a freed lock. The
-  // registration is dropped in the same hold of the lock that reads `stopping`.
-  if not enterListener(l) {
-    return
-  }
   lock(l.guard)
-  l.waitingPullers = l.waitingPullers - 1
   if l.stopping {
     unlock(l.guard)
     return
@@ -2592,17 +2435,13 @@ pub func stopListener(l: in HttpListener): Unit {
     discardContext(unpulled[k])
     k = k + 1
   }
-  // Under the lock, like the pullers' own posts, so a puller that is leaving
-  // cannot be the one to find the semaphore freed.
-  lock(l.guard)
   semPost(l.available)
-  unlock(l.guard)
   hostStopListener(l.transport)
   // An accept loop parked at the connection cap takes one more permit, sees the
   // listener stopping and closes that connection.
   semPost(l.connLimit)
   // Nothing is released if the grace period ran out: a task still running
-  // would be left holding freed resources.
+  // could still use the socket.
   if running == 0 or waitQuiet(l) {
     releaseListener(l)
   }
@@ -2839,7 +2678,7 @@ func discardContext(c: in HttpContext): Unit {
   match c.h2 {
     case Some(exchange) -> {
       h2Abort(exchange)
-      exchangeSideDone(exchange, true)
+      exchangeHandlerDone(exchange)
     }
     case None -> signalDone(c)
   }
@@ -2870,8 +2709,8 @@ func respondBytesWith(
   checkResponseStatus(status)
   match c.h2 {
     case Some(exchange) -> {
-      // A second completion is ignored: the first one already gave the exchange
-      // up (`exchangeSideDone`), and its storage may be gone.
+      // A second completion is ignored: the first one already finished the
+      // exchange (`exchangeHandlerDone`).
       if exchange.handlerDone {
         return
       }
@@ -2896,7 +2735,7 @@ func respondBytesWith(
       exchange.started = true
       h2Notify(exchange)
       // The response is complete: this handler is finished with the exchange.
-      exchangeSideDone(exchange, true)
+      exchangeHandlerDone(exchange)
     }
     case None -> {
       val headers: List[HeaderField] = newList()
@@ -3093,7 +2932,7 @@ pub func endChunkedResponse(c: in HttpContext, s: in HttpChunkedStream): Unit {
       // (END_STREAM on the final DATA frame) once the queued chunks are sent.
       exchange.ended = true
       h2Notify(exchange)
-      exchangeSideDone(exchange, true)
+      exchangeHandlerDone(exchange)
     }
     case None -> {
       if not s.headOnly {
