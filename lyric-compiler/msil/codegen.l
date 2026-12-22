@@ -18192,12 +18192,25 @@ func typeInstImplBridgesMsil(
   tokOf: in Map[Int, Int],
   memberNames: in Map[Int, String],
 ): Result[TypeInstImplPlan, String] {
-  if im.ifaceArgs.count > 0 {
-    return Err(error = "a generic interface (the slots of one are not wired by name)")
+  // A generic interface (D1557) is implemented as its closed instantiation: the `InterfaceImpl` row names a TypeSpec over the
+  // interface at the block's arguments, and the CLR matches the slots by name against the substituted signatures.
+  val ifaceArgs: List[MsilType] = newList()
+  for a in im.ifaceArgs {
+    match TirLower.msilTyOf(env, a) {
+      case Some(t) -> ifaceArgs.add(t)
+      case None -> return Err(error = "an interface argument with no runtime type")
+    }
   }
-  val ifaceCls = match TirLower.msilTyOf(env, TNamed(sym = im.iface, args = newList())) {
-    case Some(MClass(cn)) -> cn
-    case _ -> return Err(error = "the interface has no class the code generator knows")
+  val ifaceCls = if ifaceArgs.count > 0 {
+    match mapGet(env.genericIfaces, im.iface.id) {
+      case Some(gi) -> gi.className
+      case None -> return Err(error = "the generic interface has no class the code generator knows")
+    }
+  } else {
+    match TirLower.msilTyOf(env, TNamed(sym = im.iface, args = newList())) {
+      case Some(MClass(cn)) -> cn
+      case _ -> return Err(error = "the interface has no class the code generator knows")
+    }
   }
   val bridges: List[MFunc] = newList()
   val slots: List[MImplSlot] = newList()
@@ -18231,14 +18244,14 @@ func typeInstImplBridgesMsil(
     // The slot's own signature is what the interface declared: a method of another shape would not satisfy it and the class would not load.
     val reg = ifaceCls + "/" + name + "/" + toString(ps.count)
     val slotRet = match mapGet(cctx.methodRetTypes, reg) {
-      case Some(r) -> r
+      case Some(r) -> substituteTypeVarsMsil(r, ifaceArgs)
       case None -> return Err(error = "an interface method with no recorded signature")
     }
     val slotPs: List[MsilType] = newList()
     var si = 0
     while si < ps.count {
       match mapGet(cctx.methodParamTypes, reg + "#" + toString(si)) {
-        case Some(t) -> slotPs.add(t)
+        case Some(t) -> slotPs.add(substituteTypeVarsMsil(t, ifaceArgs))
         case None -> return Err(error = "an interface method with no recorded signature")
       }
       si = si + 1
@@ -18280,7 +18293,9 @@ func typeInstImplBridgesMsil(
         ifaceTypeToken = 0,
         slots = slots,
         targetTypeName = "",
-        ifaceTypeName = ifaceCls
+        ifaceTypeName = ifaceCls,
+        ifaceTypeArgs = ifaceArgs,
+        ifaceTypeArgsKey = msilTypeListKey(ifaceArgs)
       )
     )
   )
