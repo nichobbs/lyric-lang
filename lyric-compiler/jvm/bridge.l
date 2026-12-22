@@ -25,7 +25,7 @@ import Lyric.AnnotationMetaEmit as AnnotationMeta
 import Lyric.IfaceBuild as IfaceBuild
 import Jvm.Linkage.{withJvmFunctionLinkage, packageClassOwner, setRestoredJvmLinks}
 import Jvm.LinkageInst.{InstanceLinkIn, InstanceMember, setInstanceLinkage, withJvmInstanceLinkage}
-import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys}
+import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys, LinkageProblem}
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Lexer
 import Lyric.Parser
@@ -5458,8 +5458,16 @@ func recordJvmLinkage(
       for cls in classes {
         if cls.binaryName == owner {
           val linked = withJvmFunctionLinkage(entryDatas[ei].toArray(), cls.bytes.toArray(), pkg)
-          entryDatas[ei] = utf8SliceToByteList(withJvmInstanceLinkage(linked.bytes, pkg, classBytes))
+          val withInstances = withJvmInstanceLinkage(linked.bytes, pkg, classBytes)
+          entryDatas[ei] = utf8SliceToByteList(withInstances.bytes)
+          val problems: List[LinkageProblem] = newList()
           for p in linked.problems {
+            problems.add(p)
+          }
+          for p in withInstances.problems {
+            problems.add(p)
+          }
+          for p in problems {
             jvmBuildReport(sink, DiagError, "error[" + p.code + "]: " + p.message, "")
             ok = false
           }

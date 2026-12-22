@@ -162,16 +162,18 @@ pub func jvmInstanceLinkEntries(
 }
 
 /// `bytes`, the interface of package `pkg`, with the instance rows of the package added to its JVM table (beside the function rows already
-/// there) and the layout-sensitive bit set on its sensitive types.  `classes` are the emitted class files by binary name.  Bytes that do not
-/// decode, or of a format before 13, come back unchanged.
+/// there) and the layout-sensitive bit set on its sensitive types.  `classes` are the emitted class files by binary name.  A format before
+/// 13 records neither and comes back unchanged; an interface or class that cannot be read, or an interface that cannot be rewritten, comes
+/// back with the reason (I0012).
 pub func withJvmInstanceLinkage(
   bytes: in slice[Byte], pkg: in String, classes: in Map[String, slice[Byte]]
-): slice[Byte] {
+): LinkedInterface {
+  val problems: List[LinkageProblem] = newList()
   val it = newDefPathInterner()
   match decodeIface(bytes, it) {
     case Ok(i) -> {
       if i.header.formatVersion < 13 {
-        return bytes
+        return LinkedInterface(bytes = bytes, problems = problems)
       }
       var cur = bytes
       val keys = sensitiveKeysOf(pkg)
@@ -180,12 +182,16 @@ pub func withJvmInstanceLinkage(
           case Ok(b) -> {
             cur = b
           }
-          case Err(_) -> ()
+          case Err(why) -> problems.add(instanceRowProblem(pkg, linkTarget(), "layout-sensitive marks", why))
         }
       }
-      val extra = jvmInstanceLinkEntries(pkg, instancesOf(pkg), classes)
+      val instances = instancesOf(pkg)
+      for name in unreadableClasses(pkg, instances, classes) {
+        problems.add(instanceRowProblem(pkg, linkTarget(), "row of class " + name, "the class file does not parse"))
+      }
+      val extra = jvmInstanceLinkEntries(pkg, instances, classes)
       if extra.count == 0 {
-        return cur
+        return LinkedInterface(bytes = cur, problems = problems)
       }
       val entries: List[IfLink] = newList()
       for t in i.linkage {
@@ -201,10 +207,41 @@ pub func withJvmInstanceLinkage(
       val tables: List[IfLinkTable] = newList()
       tables.add(IfLinkTable(target = linkTarget(), entries = entries))
       match withLinkageBytes(cur, tables) {
-        case Ok(b) -> b
-        case Err(_) -> cur
+        case Ok(b) -> LinkedInterface(bytes = b, problems = problems)
+        case Err(why) -> {
+          problems.add(instanceRowProblem(pkg, linkTarget(), "table of " + toString(extra.count) + " row(s)", why))
+          LinkedInterface(bytes = cur, problems = problems)
+        }
       }
     }
-    case Err(_) -> bytes
+    case Err(why) -> {
+      problems.add(instanceRowProblem(pkg, linkTarget(), "table", why))
+      LinkedInterface(bytes = bytes, problems = problems)
+    }
   }
+}
+
+/// The classes the rows of `instances` are read from (an instance's class, and the package class its members are static methods of) that
+/// were emitted and do not parse.  A class that was not emitted is no row, which a consumer reports.
+func unreadableClasses(
+  pkg: in String, instances: in List[InstanceLinkIn], classes: in Map[String, slice[Byte]]
+): List[String] {
+  val names: List[String] = newList()
+  if instances.count == 0 {
+    return names
+  }
+  names.add(packageClassOwner(pkg))
+  for ins in instances {
+    if not ins.isUnion {
+      names.add(ins.cls)
+    }
+  }
+  val bad: List[String] = newList()
+  for n in names {
+    match mapGet(classes, n) {
+      case Some(b) -> if parseClassWith(b, true).isNone() { bad.add(n) }
+      case None -> ()
+    }
+  }
+  bad
 }
