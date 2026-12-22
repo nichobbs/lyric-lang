@@ -270,7 +270,7 @@ test "a different declaration changes the hash" {
 test "the dump is canonical text" {
   val expected = "interface Shapes (format 14)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "verifier: none\n" +
-    "compiler: \n" +
+    "compiler:  (unknown build)\n" +
     "annotations: pure\n" +
     "reexports: Std.Collections, Std.Json\n" +
     "built against (2):\n" +
@@ -1412,7 +1412,7 @@ test "a format 14 interface records the compiler build and verifies its self-has
   val it = newDefPathInterner()
   val i = linkIface()
   val stamped = Iface(
-    header = i.header.copy(compilerBuild = "9.9.9"),
+    header = i.header.copy(compilerBuild = "9.9.9", compilerBuildId = "abc123-dirty"),
     decls = i.decls,
     reexports = i.reexports,
     linkage = i.linkage
@@ -1420,7 +1420,10 @@ test "a format 14 interface records the compiler build and verifies its self-has
   val bytes = enc(stamped, it)
   assertTrue(not isSome(ifaceSelfHashProblem(bytes)), "the written image verifies")
   match decodeIface(bytes, newDefPathInterner()) {
-    case Ok(back) -> assertEqual(back.header.compilerBuild, "9.9.9", "the compiler build")
+    case Ok(back) -> {
+      assertEqual(back.header.compilerBuild, "9.9.9", "the compiler version")
+      assertEqual(back.header.compilerBuildId, "abc123-dirty", "the build id")
+    }
     case Err(e) -> assertTrue(false, e)
   }
   // One byte of the body changed: the image no longer matches its hash, and decoding says so.

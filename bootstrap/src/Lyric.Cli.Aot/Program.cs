@@ -39,6 +39,8 @@ public static class Program
     public static int Main(string[] args)
     {
         System.Environment.SetEnvironmentVariable("LYRIC_BUILD_VERSION", LyricBuildVersion.Value);
+        if (LyricBuildVersion.BuildId.Length > 0)
+            System.Environment.SetEnvironmentVariable("LYRIC_BUILD_ID", LyricBuildVersion.BuildId);
         System.AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
             ReportCrash(e.ExceptionObject as System.Exception, e.ExceptionObject);

@@ -20,7 +20,7 @@ import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
 import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageInvariants, buildPackageDefaults, dottedToMemberKey, newTyConvCtx}
 import Lyric.Iface
 import Lyric.IfaceConv
-import Lyric.Version.{VERSION}
+import Lyric.Version.{VERSION, BUILD_ID}
 import Lyric.VerifierIface.{ProofInput, ProvenCandidate, OwnFnInfo, resolveProven, verifierVersion}
 import Lyric.ModeChecker
 import Lyric.Resolve.{funcDefPath, implDefPath, methodDefPath, reexportsOf, typeDefPath}
@@ -1264,7 +1264,8 @@ pub func buildIfaceWithProofs(
         consumerAnnotations = anns,
         targets = targets,
         verifier = match proofs { case Some(_) -> verifierVersion(); case None -> "" },
-        compilerBuild = VERSION()
+        compilerBuild = VERSION(),
+        compilerBuildId = BUILD_ID()
       ),
       decls = withExtras,
       reexports = reexportsOf(file.imports)

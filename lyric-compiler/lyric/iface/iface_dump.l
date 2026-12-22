@@ -432,7 +432,11 @@ pub func dumpIface(i: in Iface, it: in DefPathInterner): String {
     lines.add("verifier: " + (if c.header.verifier == "" then "none" else c.header.verifier))
   }
   if c.header.formatVersion >= 14 {
-    lines.add("compiler: " + c.header.compilerBuild)
+    lines.add(
+      "compiler: " + c.header.compilerBuild + " (" +
+        (if c.header.compilerBuildId == "" then "unknown build" else c.header.compilerBuildId) +
+        ")"
+    )
   }
   lines.add("annotations: " + joinList(c.header.consumerAnnotations, ", "))
   lines.add("reexports: " + joinList(c.reexports, ", "))

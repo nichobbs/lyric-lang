@@ -55,6 +55,16 @@ STAGE0_PUBLISH_DIR="$BUILD_DIR/stage0-publish"
 # shellcheck source=lib/download-retry.sh
 source "$REPO_ROOT/scripts/lib/download-retry.sh"
 STAGE0_BIN="$BUILD_DIR/stage0/lyric"
+
+# The source the compiler is built from, recorded in every package interface (D1558).  A function of the source only, and
+# exported once so that every stage records the same value and the stage-2/stage-3 byte compare holds.
+if [[ -z "${LYRIC_BUILD_ID:-}" ]] && git -C "$REPO_ROOT" rev-parse HEAD > /dev/null 2>&1; then
+  LYRIC_BUILD_ID="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+  if [[ -n "$(git -C "$REPO_ROOT" status --porcelain)" ]]; then
+    LYRIC_BUILD_ID="${LYRIC_BUILD_ID}-dirty"
+  fi
+fi
+export LYRIC_BUILD_ID="${LYRIC_BUILD_ID:-}"
 STAGE1_DIR="$BUILD_DIR/stage1"
 # Stage 2 is the isolated self-hosted ship/test toolchain root.  `lib/` holds the
 # coherent per-package DLL set (compiler + full stdlib, all self-hosted and
