@@ -35,12 +35,6 @@ extern func rtMutexLockRaw(m: NativePtr[Byte]): Unit = "lyric_mutex_lock"
 
 extern func rtMutexUnlockRaw(m: NativePtr[Byte]): Unit = "lyric_mutex_unlock"
 
-extern func rtMutexFreeRaw(m: NativePtr[Byte]): Unit = "lyric_mutex_free"
-
-extern func rtGateLockRaw(): Unit = "lyric_gate_lock"
-
-extern func rtGateUnlockRaw(): Unit = "lyric_gate_unlock"
-
 extern func rtSemSize(): Int = "lyric_sem_size"
 
 extern func rtSemInitRaw(s: NativePtr[Byte], initial: Int): Unit = "lyric_sem_init"
@@ -52,8 +46,6 @@ extern func rtSemTryWaitRaw(s: NativePtr[Byte]): Int = "lyric_sem_trywait"
 extern func rtSemTimedWaitRaw(s: NativePtr[Byte], timeoutNs: Long): Int = "lyric_sem_timedwait"
 
 extern func rtSemPostRaw(s: NativePtr[Byte]): Unit = "lyric_sem_post"
-
-extern func rtSemFreeRaw(s: NativePtr[Byte]): Unit = "lyric_sem_free"
 
 extern func pthreadCreate(tid: NativePtr[Long], start: (NativePtr[Byte]) -> NativePtr[Byte], arg: NativePtr[Byte]): Int = "lyric_thread_create"
 
@@ -131,27 +123,12 @@ pub func acceptOutcome(e: in TcpError): AcceptOutcome {
   }
 }
 
-/// A process-wide lock that is never created or freed by anyone, for the one
-/// decision a shared object cannot make about itself: whether it is still
-/// there. `Std.HttpServer` holds it while it checks a listener's `released`
-/// flag and registers a caller, and while it frees the listener's lock, so a
-/// call that begins after a stop returned never locks a freed lock (#9349).
-/// Not reentrant; hold it only for a short critical section that does not
-/// block.
-pub func lifetimeGateLock(): Unit {
-  rtGateLockRaw()
-}
-
-pub func lifetimeGateUnlock(): Unit {
-  rtGateUnlockRaw()
-}
-
 /// A reentrant mutual-exclusion lock over a malloc'd `lyric_mutex_*` slot. The
 /// slot is destroyed and freed when the last reference to the `Mutex` drops
 /// (`@nativeDtor`, D283), so a lock needs no explicit release and cannot be
 /// freed under a thread that still holds a reference to it.
 pub opaque type Mutex @nativeDtor("lyric_mutex_free") {
-  var handle: NativePtr[Byte]
+  handle: NativePtr[Byte]
 }
 
 pub func newMutex(): Mutex {
@@ -168,20 +145,10 @@ pub func unlock(m: in Mutex): Unit {
   rtMutexUnlockRaw(m.handle)
 }
 
-/// Destroy and free the lock now instead of when its last reference drops.
-/// Optional: a lock that is never released is freed with its last reference.
-/// No thread may hold or wait on it, and it must not be used afterwards.
-/// Idempotent.
-pub func releaseMutex(m: in Mutex): Unit {
-  val h = m.handle
-  m.handle = nativeNullPtr()
-  rtMutexFreeRaw(h)
-}
-
 /// A counting semaphore over a malloc'd `lyric_sem_*` slot, freed with its last
 /// reference like `Mutex` (`@nativeDtor`, D283).
 pub opaque type Semaphore @nativeDtor("lyric_sem_free") {
-  var handle: NativePtr[Byte]
+  handle: NativePtr[Byte]
 }
 
 pub func newSem(initialCount: in Int): Semaphore {
@@ -213,15 +180,6 @@ pub func semWaitFor(s: in Semaphore, timeoutMs: in Int): Bool
 /// Add one credit and wake one waiter.
 pub func semPost(s: in Semaphore): Unit {
   rtSemPostRaw(s.handle)
-}
-
-/// Destroy and free the semaphore now instead of when its last reference
-/// drops. Optional, like `releaseMutex`. No thread may wait on it, and it must
-/// not be used afterwards. Idempotent.
-pub func releaseSem(s: in Semaphore): Unit {
-  val h = s.handle
-  s.handle = nativeNullPtr()
-  rtSemFreeRaw(h)
 }
 
 /// Run `work` with a recovery point on this thread (`lyric_guarded_call`, D1509):
@@ -303,11 +261,4 @@ pub func workerJoinAll(set: in WorkerSet): Unit {
       semWait(set.idle)
     }
   }
-}
-
-/// Free the set's lock and semaphore. The set must be empty (joined) and not
-/// used again.
-pub func releaseWorkerSet(set: in WorkerSet): Unit {
-  releaseSem(set.idle)
-  releaseMutex(set.guard)
 }

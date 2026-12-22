@@ -177,23 +177,6 @@ pub func acceptOutcome(e: in TcpError): AcceptOutcome {
   }
 }
 
-val lifetimeGate: Mutex = newMutex()
-
-/// A process-wide lock that is never created or freed by anyone, for the one
-/// decision a shared object cannot make about itself: whether it is still
-/// there. `Std.HttpServer` holds it while it checks a listener's `released`
-/// flag and registers a caller, and while it frees the listener's lock, so a
-/// call that begins after a stop returned never locks a freed lock (#9349).
-/// Not reentrant; hold it only for a short critical section that does not
-/// block.
-pub func lifetimeGateLock(): Unit {
-  lock(lifetimeGate)
-}
-
-pub func lifetimeGateUnlock(): Unit {
-  unlock(lifetimeGate)
-}
-
 /// A reentrant mutual-exclusion lock, held per thread.
 pub ref record Mutex {
   tag: Int
@@ -209,11 +192,6 @@ pub func lock(m: in Mutex): Unit {
 
 pub func unlock(m: in Mutex): Unit {
   monitorExit(m)
-}
-
-/// Free the lock. A no-op here: the CLR reclaims it.
-pub func releaseMutex(m: in Mutex): Unit {
-  ()
 }
 
 /// A counting semaphore with `initialCount` credits.
@@ -244,11 +222,6 @@ pub func semWaitFor(s: in Semaphore, timeoutMs: in Int): Bool
 /// Add one credit and wake one waiter.
 pub func semPost(s: in Semaphore): Unit {
   val _ = semaphoreRelease(s);
-  ()
-}
-
-/// Free the semaphore. A no-op here: the CLR reclaims it.
-pub func releaseSem(s: in Semaphore): Unit {
   ()
 }
 
@@ -324,9 +297,4 @@ pub func workerJoinAll(set: in WorkerSet): Unit {
       semWait(set.idle)
     }
   }
-}
-
-/// Free the set. A no-op here: the CLR reclaims it.
-pub func releaseWorkerSet(set: in WorkerSet): Unit {
-  ()
 }

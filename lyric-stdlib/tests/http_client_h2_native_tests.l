@@ -395,7 +395,6 @@ test "sends from several threads each get their own response over h2" {
     i = i + 1
   }
   val _ = Task.awaitAll(sc)
-  releaseMutex(resultsGuard)
   assertEqualInt(results.count, 4, "four responses")
   var seen = 0
   var k = 0

@@ -238,7 +238,7 @@ test "runGuarded recovers a panic of compiled code on native" {
 // nobody freed fails LeakSanitizer, one freed under a task that still holds
 // the lock fails as a use-after-free, and a slot freed twice as a double free.
 // ─────────────────────────────────────────────────────────────────────────────
-test "a Mutex and a Semaphore are freed with their last reference, and an early release is safe" {
+test "a Mutex and a Semaphore are freed with their last reference" {
   val src = "package T\n" + "import Std.HttpServerHost\n" + "ref record Holder {\n" + "  guard: Mutex\n" +
     "  wake: Semaphore\n" +
     "  var n: Int\n" +
@@ -253,11 +253,6 @@ test "a Mutex and a Semaphore are freed with their last reference, and an early 
     "    unlock(h.guard)\n" +
     "    semPost(h.wake)\n" +
     "    semWait(h.wake)\n" +
-    "    if i % 2 == 0 {\n" +
-    "      releaseSem(h.wake)\n" +
-    "      releaseMutex(h.guard)\n" +
-    "      releaseSem(h.wake)\n" +
-    "    }\n" +
     "    total = total + h.n\n" +
     "    i = i + 1\n" +
     "  }\n" +

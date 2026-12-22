@@ -1009,8 +1009,6 @@ func finishConnection(
     Hsh.semPost(state.wake)
     Hsh.semWait(state.writerDone)
   }
-  Hsh.releaseSem(state.wake)
-  Hsh.releaseSem(state.writerDone)
   var reportCode = code
   var reportReason = reason
   lockEnter(state.lock)

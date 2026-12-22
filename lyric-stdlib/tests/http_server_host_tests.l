@@ -115,7 +115,6 @@ func otherThreadCanLock(m: in Mutex): Bool {
   val got = newCounter()
   startTask({ -> lock(m); got.n = 1; unlock(m); semPost(done) })
   val ok = semWaitFor(done, 2000)
-  releaseSem(done)
   ok and got.n == 1
 }
 
@@ -130,7 +129,6 @@ func checkGuardReleasesLock(): Unit {
   assertEqualInt(c.n, 3, "each guarded call ran the body")
   assertTrue(c.text.contains("panic with the lock held"), "the message arrived")
   assertTrue(otherThreadCanLock(m), "the lock is free after the guarded panics")
-  releaseMutex(m)
 }
 
 @cfg(target = "native")
@@ -140,7 +138,6 @@ func checkGuardReleasesBareLock(): Unit {
   runGuarded({ -> lock(m); lock(m); panic("bare lock") }, { msg -> c.text = msg })
   assertTrue(c.text.contains("bare lock"), "the message arrived")
   assertTrue(otherThreadCanLock(m), "every level of a lock taken without a defer is released")
-  releaseMutex(m)
 }
 
 @cfg(not(target = "native"))
@@ -173,7 +170,6 @@ func checkGuardOnOtherThreads(): Unit {
   while got < 8 and semWaitFor(done, 5000) {
     got = got + 1
   }
-  releaseSem(done)
   assertEqualInt(got, 8, "every task came back from its guarded panic")
 }
 
@@ -201,7 +197,6 @@ func checkPanickingTaskStillJoinsBody(): Unit {
   val set = newWorkerSet()
   val _ = workerAdd(set, { -> panic("worker fails on purpose") })
   workerJoinAll(set)
-  releaseWorkerSet(set)
   assertTrue(true, "workerJoinAll returned although a worker panicked")
 }
 
@@ -238,18 +233,14 @@ test "ensureThreadCapacity(1) lets 150 parked tasks all start promptly" {
     semPost(release)
     i = i + 1
   }
-  // Every task must be out of its wait before the semaphores are freed: on
-  // native `releaseSem` destroys the condition variable a task still waking
-  // from `semWait` would use (a `pthread_cond_wait` panic on macOS, #9569).
+  // Every task must be out of its wait before the assertion: the count is only
+  // complete once each has finished.
   i = 0
   while i < count {
     semWait(finished)
     i = i + 1
   }
   assertEqualInt(seen, count, "every parked task started within 10 s")
-  releaseSem(started)
-  releaseSem(release)
-  releaseSem(finished)
 }
 
 test "startTask runs its work on another thread" {
@@ -258,7 +249,6 @@ test "startTask runs its work on another thread" {
   startTask({ -> c.n = 42; semPost(s) })
   semWait(s)
   assertEqualInt(c.n, 42, "the task ran and its write is visible after the semaphore")
-  releaseSem(s)
 }
 
 test "many startTask closures handed over from a returned frame all run" {
@@ -270,7 +260,6 @@ test "many startTask closures handed over from a returned frame all run" {
     i = i + 1
   }
   assertFalse(semTryWait(s), "exactly one credit per task")
-  releaseSem(s)
 }
 
 test "a mutex gives mutual exclusion across threads" {
@@ -281,8 +270,6 @@ test "a mutex gives mutual exclusion across threads" {
   assertEqualInt(started, 8, "every worker started")
   workerJoinAll(set)
   assertEqualInt(c.n, 16000, "no increment was lost")
-  releaseWorkerSet(set)
-  releaseMutex(m)
 }
 
 test "a mutex is reentrant" {
@@ -297,8 +284,6 @@ test "a mutex is reentrant" {
   startTask({ -> lock(m); c.n = 2; unlock(m); semPost(s) })
   semWait(s)
   assertEqualInt(c.n, 2, "after both unlocks another thread can take the lock")
-  releaseSem(s)
-  releaseMutex(m)
 }
 
 test "a semaphore counts credits and semTryWait never blocks" {
@@ -311,7 +296,6 @@ test "a semaphore counts credits and semTryWait never blocks" {
   semWait(s)
   assertTrue(semTryWait(s), "two posts gave two credits")
   assertFalse(semTryWait(s), "and no more")
-  releaseSem(s)
 }
 
 test "a semaphore wait is woken by a later post from another thread" {
@@ -321,7 +305,6 @@ test "a semaphore wait is woken by a later post from another thread" {
   semWait(s)
   val elapsedMs = (Time.monotonicNanos() - started) / 1000000i64
   assertTrue(elapsedMs >= 80i64, "the wait blocked until the post")
-  releaseSem(s)
 }
 
 test "semWaitFor takes a posted credit at once and times out against an empty semaphore" {
@@ -335,7 +318,6 @@ test "semWaitFor takes a posted credit at once and times out against an empty se
   assertFalse(semWaitFor(s, 0), "a zero timeout tries once")
   semPost(s)
   assertTrue(semWaitFor(s, 0), "a zero timeout still takes a posted credit")
-  releaseSem(s)
 }
 
 test "semWaitFor is woken by a post from another thread well before its timeout" {
@@ -346,7 +328,6 @@ test "semWaitFor is woken by a post from another thread well before its timeout"
   val elapsedMs = (Time.monotonicNanos() - started) / 1000000i64
   assertTrue(elapsedMs >= 60i64, "it blocked until the post: " + elapsedMs.toString())
   assertTrue(elapsedMs < 5000i64, "and returned at the post, not at the timeout: " + elapsedMs.toString())
-  releaseSem(s)
 }
 
 test "a post made before the wait is not lost" {
@@ -354,7 +335,6 @@ test "a post made before the wait is not lost" {
   semPost(s)
   semWait(s)
   assertFalse(semTryWait(s), "the one credit was consumed")
-  releaseSem(s)
 }
 
 test "workerJoinAll waits for slow tasks and tasks they add" {
@@ -364,8 +344,6 @@ test "workerJoinAll waits for slow tasks and tasks they add" {
   spawnNested(set, c, m)
   workerJoinAll(set)
   assertEqualInt(c.n, 2, "the task and the task it added both finished before the join returned")
-  releaseWorkerSet(set)
-  releaseMutex(m)
 }
 
 test "workerJoinAll on an empty set returns and the set is reusable" {
@@ -380,8 +358,6 @@ test "workerJoinAll on an empty set returns and the set is reusable" {
     round = round + 1
   }
   assertEqualInt(c.n, 3, "each round's task finished before its join returned")
-  releaseWorkerSet(set)
-  releaseMutex(m)
 }
 
 test "runGuarded runs the work and ensureThreadCapacity is harmless" {
@@ -420,7 +396,6 @@ test "tryStartTask runs its work and reports that the thread started" {
   assertTrue(tryStartTask({ -> semPost(s) }), "the thread started")
   semWait(s)
   assertTrue(true, "the task ran")
-  releaseSem(s)
 }
 
 test "defaultMaxConnections is a positive per-target cap" {
@@ -482,6 +457,4 @@ test "a set nobody joins holds no credit and no pending count once its tasks end
   assertEqualInt(c.n, 200, "all 200 tasks ran")
   assertFalse(semTryWait(set.idle), "no completion credit was posted for a set nobody joined")
   workerJoinAll(set)
-  releaseWorkerSet(set)
-  releaseMutex(m)
 }
