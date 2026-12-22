@@ -504,7 +504,7 @@ export is called in place, in the library's binary, through its linkage name
 attribute on MSIL, the `ACC_SYNTHETIC` flag on the JVM, hidden visibility
 for a native shared object). A generic one is specialised in the consumer
 like a `pub` generic. This replaces the copying of private generic helpers
-under package-unique names (#8427, `generic_carry.l`).
+under package-unique names (#8427, `generic_carry.l`, deleted in D1543: the contract metadata no longer carries generic bodies).
 
 ### 9.5 Linkage table
 
@@ -1171,6 +1171,8 @@ Release after; republish the ecosystem.
   Status of 5b part 10 (D1558): interface format 14 records the writing compiler's version (`IfHeader.compilerBuild`) and ends in a self-hash; a restored artifact that fails it is `I0013`. Readers accept 8 to 14. The same-compiler fast path of #10279 is open (it needs a build identity that tells development builds apart).
 
   Status of 5c part 1 (D1551): the installed compiled standard library is a restored dependency. With no stdlib source directory reachable (a release install) `Lyric.Emitter.compiledStdlibArtifacts` loads `Lyric.Stdlib.dll` (`Lyric.Stdlib.Jvm.jar`) and every build adds it to its restored artifacts; the checker reads `Std.*` from the embedded interfaces and `Tir.Mono` takes the generic bodies from the interface provider, so the contract metadata carries no generic body for any package (owner ruling of 2026-12-21, D1543). `stdlibSourcesFromCompiledBundle`, its JVM twin and the compiled-bundle branch of `findStdlibSourcesForTarget` are deleted; `lyric prove`, the language server and `[layers]` read the interfaces and contracts. Pinned by `msil_stdlib_interfaces_self_test.l`, `restored_stdlib_async_self_test.l`, `jvm_stdlib_compiled_bundle_self_test.l`. Native is unchanged (source-loaded). Left in 5c: shipping a compiled JVM standard library (none is built today), deleting `ContractMeta*` and the `RestoredPackages` synthesis.
+
+  Status of 5b part 8 (D1543): the contract metadata carries no generic function body and `generic_carry.l` is deleted (#10237). A consumer of a restored generic reads the typed IR body and the hidden exports from the package interface; `scripts/ci/private-helper-carry-e2e.sh` pins private generic and plain helpers a `pub` generic reaches on both targets. Hidden exports are emitted on MSIL (`[LyricHidden]`, D1205) and the JVM (`ACC_SYNTHETIC`, D1222) and consumed (`readCarriedBody` through `Tir.Mono`: MSIL D1208, JVM D1232); native builds compile their dependencies from source and have no restored-dependency path to emit or consume them for (#10262).
 
 ### Phase 6: contracts across packages
 

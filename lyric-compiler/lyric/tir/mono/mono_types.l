@@ -104,6 +104,8 @@ pub record MonoResult {
   /// The layout-sensitive generic types of the bundle (D1525, `ensureLayoutTypes`), in the order the fixpoint found them; empty when the layout policy is
   /// off.  A package's interface marks each of its own with `layoutSensitive` (D1544).
   layoutTypes: List[SymbolId] = newList()
+  /// Where each type instance was first asked for, by instance key (`Lib::Box[uint]`); an instance reached outside an expression has none.
+  typeSpans: Map[String, Span] = newMap()
 }
 
 /// A builtin `toString` of a value whose type, in an instance, is `ty`: its `tyKey` is the name a renderer is found by.
@@ -134,6 +136,8 @@ record MCtx {
   diags: List[MonoDiag]
   /// The span of the expression `mExpr` is rewriting (empty or one entry), the position of a diagnostic.
   curSpan: List[Span] = newList()
+  /// The expression that first asked for each type instance, by instance key: where a diagnostic about the instance points (T0243).
+  typeSpans: Map[String, Span] = newMap()
   unresolved: Map[String, Int]
   nextNode: List[Int]
   /// The symbol of the function being rewritten, in slot 0.
@@ -684,6 +688,9 @@ func instType(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolId]
   c.insts.add(key, inst)
   c.outNames.add(inst.id, key)
   c.instList.add(InstanceInfo(origin = sym, args = args, inst = inst))
+  if c.curSpan.count > 0 {
+    c.typeSpans.add(key, c.curSpan[0])
+  }
   val sub = Subst(owner = sym, args = args, fresh = false)
   match mapGet(c.cases, sym.id) {
     case Some(cs) -> {

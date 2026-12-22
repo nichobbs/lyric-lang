@@ -159,7 +159,6 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
   // A value-generic record is emitted with its value parameters erased
   // (D173); its contract keeps them, so another package can name `Ints[3]`.
   val postMono = withValueRecordsAsWritten(preMono, postMono0)
-  val privatePlain = pipePrivatePlainFuncItems(preMono.items)
   var pi = 0
   while pi < postMono.items.count {
     val it = postMono.items[pi]
@@ -171,14 +170,7 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
       }
       case _ -> ()
     }
-    // A private non-generic helper a `pub` generic reaches is copied into the contract (#8427): as
-    // written, since the copy is specialised from its source in the consumer's package.
-    val key = match it.kind { case IFunc(decl) -> "f:" + decl.name + "/" + toString(decl.params.count); case _ -> "" }
-    if key.length > 0 and pipeIsPrivatePlainFunc(it) {
-      items.add(match mapGet(privatePlain, key) { case Some(pre) -> pre; case None -> it })
-    } else {
-      items.add(it)
-    }
+    items.add(it)
     pi = pi + 1
   }
   var gi = 0
@@ -187,9 +179,6 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
     match it.kind {
       case IFunc(decl) -> {
         val isGeneric = match decl.generics { case Some(_) -> true; case None -> false }
-        // A private generic comes back too: `Lyric.ContractMeta.carryPrivateGenerics` copies the ones a
-        // `pub` generic reaches into the contract under package-unique names (#8427); it emits none
-        // of the others.
         if isGeneric and not postFuncNames.containsKey(decl.name) {
           items.add(it)
         }
@@ -671,9 +660,7 @@ func runMiddleEnd(
 /// package declares takes the default its interface carries (D482).  A JAR that cannot be read, or
 /// carries none, contributes nothing: the call is then counted.
 func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtifacts: in List[SynthesisedArtifact]) {
-  if restoredArtifacts.count > 0 {
-    resetRestoredInterfaces()
-  }
+  resetRestoredInterfaces()
   val prefix = "META-INF/lyric/"
   val limits = Zip.ZipLimits(
     maxEntries = 65535,
@@ -904,11 +891,7 @@ func collectStdlibGenericFuncsJvm(files: in List[SourceFile]): List[FunctionDecl
   while fi < files.count {
     val f = files[fi]
     val pkgName = dottedPath(f.packageDecl.path)
-    // A source dependency's generics are specialised into the packages that call them, where a private
-    // non-generic helper of the declaring package cannot be bound, so the ones they reach are copied
-    // (#8427).  The stdlib is left as it was.
-    val isStdlibPkg = pkgName == "Std" or Str.startsWith(pkgName, "Std.")
-    pipeAddGenericFuncs(f.items, pkgName, pipeOriginImportsOf(f.imports), false, true, genFuncs, not isStdlibPkg)
+    pipeAddGenericFuncs(f.items, pkgName, pipeOriginImportsOf(f.imports), false, true, genFuncs)
     fi = fi + 1
   }
   genFuncs
@@ -1817,6 +1800,10 @@ func jvmBundleTirUnits(
   // A generic of a restored package no package of the bundle declares is specialised from the body its interface carries (docs/70
   // section 9.4, D1232); every private function is `public static` in its package's class (D1222), so no carried body is held back.
   val heldBack: List[String] = newList()
+  // No restored interface was registered for this build: an earlier in-process build's snapshot is not this build's.
+  if depDefaults.ifaces.count == 0 {
+    resetRestoredInterfaces()
+  }
   val mono = if depDefaults.ifaces.count == 0 {
     pipeMonoTirLayout(interner, elaborated, shown.fns, None, restoredSensitiveKeys(restoredInterfaceSnapshot()))
   } else {
@@ -1848,12 +1835,13 @@ func jvmBundleTirUnits(
   }
   val noSpan = pointSpan(initialPosition())
   for gap in restoredInstanceGaps("jvm", instanceKeys, restoredInterfaceSnapshot()) {
+    val gapSpan = match mapGet(mono.typeSpans, gap) { case Some(sp) -> sp; case None -> noSpan }
     monoDiagsOut.add(
       errorDiagnostic(
         "T0243",
         "the layout-sensitive generic type instance " + gap +
           " is not one its package recorded: a restored type whose layout its arguments change must be instantiated by the package that declares it, so build that package with a use of this instance",
-        noSpan
+        gapSpan
       )
     )
   }

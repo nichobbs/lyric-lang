@@ -421,12 +421,16 @@ func msilBundleTir(
     val gapPos = Position(line = 0, column = 0, offset = 0)
     val gapDiags: List[Diagnostic] = newList()
     for gap in restoredInstanceGaps("dotnet", instanceKeys, restoredInterfaceSnapshot()) {
+      val gapSpan = match mapGet(mono.typeSpans, gap) {
+        case Some(sp) -> sp
+        case None -> Span(startPos = gapPos, endPos = gapPos)
+      }
       gapDiags.add(
         errorDiagnostic(
           "T0243",
           "the layout-sensitive generic type instance " + gap +
             " is not one its package recorded: a restored type whose layout its arguments change must be instantiated by the package that declares it, so build that package with a use of this instance",
-          Span(startPos = gapPos, endPos = gapPos)
+          gapSpan
         )
       )
     }
@@ -1111,6 +1115,8 @@ pub func compileToMsilWithVersion(
     for im in file.imports {
       singleSeeds.add(segmentsToString(im.path.segments))
     }
+    // A single-file build registers no restored interface: an earlier in-process build's snapshot is not this build's.
+    resetRestoredInterfaces()
     val singleDeps = msilStdlibTirBuilds(
       stdlibPkgs,
       singleSeeds,
@@ -2571,9 +2577,7 @@ pub func checkSourceTypesForFeatures(
 /// an argument a restored package declares takes the default its interface carries (D482).  An
 /// assembly that cannot be read, or carries none, contributes nothing: the call is then counted.
 func registerRestoredInterfaces(store: in TirBuild.DepDefaults, restoredArtifacts: in List[SynthesisedArtifact]) {
-  if restoredArtifacts.count > 0 {
-    resetRestoredInterfaces()
-  }
+  resetRestoredInterfaces()
   val prefix = "Lyric.Interface."
   // A bundle holds one artifact per package, all of one assembly: its resources are read once.
   val read: Map[String, Bool] = newMap()
@@ -3520,7 +3524,6 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
       }
     }
   }
-  val privatePlain = pipePrivatePlainFuncItems(preMono.items)
   var pi = 0
   while pi < postMono.items.count {
     val it = postMono.items[pi]
@@ -3533,19 +3536,7 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
       case _ -> ()
     }
     val key = contractItemKeyMsil(it)
-    val asWritten = match mapGet(arrayItems, key) {
-      case Some(pre) -> pre
-      // A private non-generic helper a `pub` generic reaches is copied into the contract (#8427): as written,
-      // since the copy is specialised from its source in the consumer's package.
-      case None -> if pipeIsPrivatePlainFunc(it) {
-        match mapGet(privatePlain, key) {
-          case Some(pre) -> pre
-          case None -> it
-        }
-      } else {
-        it
-      }
-    }
+    val asWritten = match mapGet(arrayItems, key) { case Some(pre) -> pre; case None -> it }
     items.add(asWritten)
     pi = pi + 1
   }
@@ -3555,9 +3546,6 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
     match it.kind {
       case IFunc(decl) -> {
         val isGeneric = match decl.generics { case Some(_) -> true; case None -> false }
-        // A private generic comes back too: `Lyric.ContractMeta.carryPrivateGenerics` copies the ones a
-        // `pub` generic reaches into the contract under package-unique names (#8427); it emits none
-        // of the others.
         if isGeneric and not postFuncNames.containsKey(decl.name) {
           items.add(it)
         }

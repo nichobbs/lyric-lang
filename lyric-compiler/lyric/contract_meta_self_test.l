@@ -819,159 +819,34 @@ func testBuildVersionThreaded(): Unit {
   assertEqual(c.version, "2.3.4", "buildContractFromFile: version argument carried through")
 }
 
-// `buildContractFromFile` embeds a GENERIC pub function's real body
-// (`funcDecl`/`funcBodyText`) — a generic Lyric function never gets a
-// callable cross-assembly MemberRef in the compiled DLL, so a restored
-// consumer's `Lyric.Mono.monoFileWithImports` needs the body to specialise
-// a concrete copy at the call site (#6363, #6364, #6365).
-func testBuildGenericFuncCarriesBody(): Unit {
-  val src = "package P\n\npub func unwrapOr[T](o: in Option[T], default: in T): T {\n" + "  match o {\n" +
-    "    case Some(v) -> v\n" +
-    "    case None -> default\n" +
-    "  }\n" +
-    "}\n"
-  val pr = parse(src)
-  val c = buildContractFromFile(pr.file, "1.0.0")
-  val d = unwrapDeclOrFail(findDeclByKind(c.decls, "func", "unwrapOr"), "buildContractFromFile: func unwrapOr missing")
-  assertTrue(not Str.contains(d.repr, "match"), "generic_func_body: repr stays bodyless (got " + d.repr + ")")
-  match d.body {
-    case None -> panic("generic_func_body: expected Some(body), got None")
-    case Some(b) -> {
-      assertTrue(Str.contains(b, "match o"), "generic_func_body: body carries the match expression (got " + b + ")")
-      assertTrue(Str.contains(b, "Some(v)"), "generic_func_body: body carries the Some arm")
-      assertTrue(Str.contains(b, "default"), "generic_func_body: body carries the None arm")
-      // The spliced-in body must re-parse cleanly onto the bodyless repr head.
-      val rt = parse("package P\n\n" + d.repr + " " + b + "\n")
-      assertEqualInt(rt.diagnostics.count, 0, "generic_func_body: repr + body re-parses (got " + b + ")")
-    }
-  }
-}
-
-// A `pub` generic that calls a private generic of its own package carries that helper in the
-// contract under a package-unique name (#8427): the `pub` body calls the carried copy, the carried
-// copy's own helper calls are renamed too, and the copy is not public API.
-func testBuildCarriesPrivateGenericHelpers(): Unit {
+// `buildContractFromFile` carries no function body (D1543): a generic function's body is typed IR in the package
+// interface, so the contract holds the declaration only, and no private helper is copied into it (#8427 is the
+// interface's hidden exports, D1176).
+func testBuildGenericFuncCarriesNoBody(): Unit {
   val src = "package Carry.Lib\n\n" + "func step[S](x: in S, f: in (S) -> Int): Int { f(x) + 1 }\n" +
-    "func twice[S](x: in S, f: in (S) -> Int): Int { step(x, f) + step(x, f) }\n" +
-    "func unused[S](x: in S): S { x }\n" +
-    "pub func run[S](x: in S, f: in (S) -> Int): Int { twice(x, f) }\n"
-  val pr = parse(src)
-  val c = buildContractFromFile(pr.file, "1.0.0")
-  val run = unwrapDeclOrFail(findDeclByKind(c.decls, "func", "run"), "carry: pub run missing")
-  match run.body {
-    case None -> panic("carry: run has no body")
-    case Some(b) -> {
-      assertTrue(Str.contains(b, "__priv_Carry_Lib_twice"), "carry: run calls the carried twice (got " + b + ")")
-      assertTrue(not Str.contains(b, " twice("), "carry: run no longer names the private twice (got " + b + ")")
-    }
-  }
-  val twice = unwrapDeclOrFail(findDeclByKind(c.decls, "func", "__priv_Carry_Lib_twice"), "carry: twice copy missing")
-  assertEqual(twice.visibility, "internal", "carry: the copy is not public API")
-  match twice.body {
-    case None -> panic("carry: twice copy has no body")
-    case Some(b) -> assertTrue(
-      Str.contains(b, "__priv_Carry_Lib_step"),
-      "carry: twice calls the carried step (got " + b + ")"
-    )
-  }
-  assertTrue(
-    unwrapDeclOrFail(findDeclByKind(c.decls, "func", "__priv_Carry_Lib_step"), "carry: step copy missing").name.length >
-      0,
-    "carry: the helper reached through another helper is carried"
-  )
-  assertTrue(
-    match findDeclByKind(c.decls, "func", "__priv_Carry_Lib_unused") { case Some(_) -> false; case None -> true },
-    "carry: a helper no pub generic reaches is not carried"
-  )
-}
-
-// A private non-generic helper a `pub` generic reaches is carried too (#8427, D273), under a
-// package-unique name, with its body; a helper that touches module state, names a private type,
-// has a contract clause, or is shadowed by a parameter is left where it is.
-func testBuildCarriesPrivatePlainHelpers(): Unit {
-  val src = "package Plain.Lib\n\n" + "val cache: Int = 7\n" + "type Secret = Int\n" +
     "func scale(n: in Int): Int { n * 10 }\n" +
-    "func bump(n: in Int): Int { scale(n) + 1 }\n" +
-    "func readsState(n: in Int): Int { n + cache }\n" +
-    "func namesType(n: in Int): Int { val s: Secret = n; s }\n" +
-    "func checked(n: in Int): Int\n  requires: n > 0\n{ n }\n" +
-    "func unused(n: in Int): Int { n }\n" +
-    "func withDefault(n: in Int, k: in Int = 2): Int { n * k }\n" +
-    "@deprecated\nfunc annotated(n: in Int): Int { n }\n" +
-    "pub func viaDefault[S](x: in S, f: in (S) -> Int): Int { withDefault(f(x)) }\n" +
-    "pub func viaAnnotated[S](x: in S, f: in (S) -> Int): Int { annotated(f(x)) }\n" +
-    "func twin(n: in Int): Int { n }\n" +
-    "func twin(n: in Int, m: in Int): Int { n + m }\n" +
-    "pub func viaScale[S](x: in S, f: in (S) -> Int): Int { bump(f(x)) }\n" +
-    "pub func viaState[S](x: in S, f: in (S) -> Int): Int { readsState(f(x)) }\n" +
-    "pub func viaType[S](x: in S, f: in (S) -> Int): Int { namesType(f(x)) }\n" +
-    "pub func viaChecked[S](x: in S, f: in (S) -> Int): Int { checked(f(x)) }\n" +
-    "pub func viaTwin[S](x: in S, f: in (S) -> Int): Int { twin(f(x)) }\n" +
-    "pub func shadow[S](scale: in (S) -> Int, x: in S): Int { scale(x) }\n"
+    "pub func unwrapOr[T](o: in Option[T], default: in T): T {\n  match o {\n    case Some(v) -> v\n    case None -> default\n  }\n}\n" +
+    "pub func identity[T](x: in T): T = x\n" +
+    "pub func run[S](x: in S, f: in (S) -> Int): Int { step(x, f) + scale(1) }\n"
   val pr = parse(src)
   val c = buildContractFromFile(pr.file, "1.0.0")
-  val via = unwrapDeclOrFail(findDeclByKind(c.decls, "func", "viaScale"), "plain: pub viaScale missing")
-  match via.body {
-    case None -> panic("plain: viaScale has no body")
-    case Some(b) -> assertTrue(
-      Str.contains(b, "__priv_Plain_Lib_bump"),
-      "plain: viaScale calls the carried bump (got " + b + ")"
-    )
-  }
-  val bump = unwrapDeclOrFail(findDeclByKind(c.decls, "func", "__priv_Plain_Lib_bump"), "plain: bump copy missing")
-  assertEqual(bump.visibility, "internal", "plain: the copy is not public API")
-  match bump.body {
-    case None -> panic("plain: bump copy has no body")
-    case Some(b) -> {
-      assertTrue(Str.contains(b, "__priv_Plain_Lib_scale"), "plain: bump calls the carried scale (got " + b + ")")
-      val rt = parse("package P\n\n" + bump.repr + " " + b + "\n")
-      assertEqualInt(rt.diagnostics.count, 0, "plain: repr + body re-parses (got " + b + ")")
-    }
-  }
-  assertTrue(
-    match findDeclByKind(c.decls, "func", "__priv_Plain_Lib_scale") { case Some(_) -> true; case None -> false },
-    "plain: the helper reached through another helper is carried"
-  )
-  for gone in ["readsState", "namesType", "checked", "unused", "twin", "withDefault", "annotated"] {
+  for name in ["unwrapOr", "identity", "run"] {
+    val d = unwrapDeclOrFail(findDeclByKind(c.decls, "func", name), "no_body: pub " + name + " missing")
     assertTrue(
-      match findDeclByKind(c.decls, "func", "__priv_Plain_Lib_" + gone) { case Some(_) -> false; case None -> true },
-      "plain: " + gone + " is not carried"
+      not Str.contains(d.repr, "match") and not Str.contains(d.repr, "{"),
+      "no_body: repr stays bodyless (got " + d.repr + ")"
     )
-  }
-  for kept in ["viaState", "viaType", "viaChecked", "viaTwin", "viaDefault", "viaAnnotated"] {
-    val d = unwrapDeclOrFail(findDeclByKind(c.decls, "func", kept), "plain: pub " + kept + " missing")
     match d.body {
-      case None -> panic("plain: " + kept + " has no body")
-      case Some(b) -> assertTrue(
-        not Str.contains(b, "__priv_"),
-        "plain: " + kept + " still names the original helper (got " + b + ")"
-      )
+      case None -> ()
+      case Some(b) -> panic("no_body: " + name + " carries a body (got " + b + ")")
     }
   }
-  val sh = unwrapDeclOrFail(findDeclByKind(c.decls, "func", "shadow"), "plain: pub shadow missing")
-  match sh.body {
-    case None -> panic("plain: shadow has no body")
-    case Some(b) -> assertTrue(
-      not Str.contains(b, "__priv_"),
-      "plain: a parameter named like a helper is not a call to it (got " + b + ")"
-    )
-  }
-}
-
-// An expression-bodied generic function (`= expr`) carries its body in
-// the `= expr` form, not the block form.
-func testBuildGenericFuncExprBodyCarriesBody(): Unit {
-  val src = "package P\n\npub func identity[T](x: in T): T = x\n"
-  val pr = parse(src)
-  val c = buildContractFromFile(pr.file, "1.0.0")
-  val d = unwrapDeclOrFail(findDeclByKind(c.decls, "func", "identity"), "buildContractFromFile: func identity missing")
-  match d.body {
-    case None -> panic("generic_func_expr_body: expected Some(body), got None")
-    case Some(b) -> {
-      assertTrue(Str.startsWith(b, "="), "generic_func_expr_body: expr body starts with '=' (got " + b + ")")
-      assertTrue(Str.contains(b, "x"), "generic_func_expr_body: body carries the expression")
-      val rt = parse("package P\n\n" + d.repr + " " + b + "\n")
-      assertEqualInt(rt.diagnostics.count, 0, "generic_func_expr_body: repr + body re-parses (got " + b + ")")
+  for helper in ["step", "scale"] {
+    for it in c.decls {
+      assertTrue(
+        not Str.startsWith(it.name, "__priv_") and it.name != helper,
+        "no_body: the private helper " + helper + " is not copied into the contract (found " + it.name + ")"
+      )
     }
   }
 }
@@ -1384,17 +1259,8 @@ test "buildContractFromFile version threaded" {
   testBuildVersionThreaded()
 }
 
-test "buildContractFromFile generic func carries body" {
-  testBuildGenericFuncCarriesBody()
-}
-
-test "buildContractFromFile generic func expr body carries body" {
-  testBuildGenericFuncExprBodyCarriesBody()
-  testBuildCarriesPrivateGenericHelpers()
-}
-
-test "buildContractFromFile carries the private non-generic helpers a pub generic reaches (#8427)" {
-  testBuildCarriesPrivatePlainHelpers()
+test "buildContractFromFile carries no function body and no private helper copy (D1543)" {
+  testBuildGenericFuncCarriesNoBody()
 }
 
 test "buildContractFromFile non-generic func has no body" {
