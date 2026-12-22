@@ -1305,6 +1305,7 @@ pub func compileToMsilWithVersion(
   // annotations alongside its contract, so a runtime reader (PR 2) can
   // recover them without linking the self-hosted lexer/parser.
   embedLyricAnnotationMeta(cctx.lctx, file0, "Lyric.AnnotationMeta")
+  val linkageProblems: List[Diagnostic] = newList()
   embedLyricInterface(
     cctx.lctx,
     singleFileIfaceOut,
@@ -1312,8 +1313,12 @@ pub func compileToMsilWithVersion(
     pkg,
     singleFileInstLinks,
     singleFileLayoutKeys,
-    pkg.items
+    pkg.items,
+    linkageProblems
   )
+  if DiagUtil.diagReportAndAbort(linkageProblems) {
+    return false
+  }
 
   // Lower the package IR to raw PE bytes using the pre-seeded context.
   val bytes = lowerMPackageWithCtx(pkg, cctx.lctx, entryToken)
@@ -2206,6 +2211,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // embedded once the package's items exist.
   var ei = 0
   while ei < mpkgs.count {
+    val linkageProblems: List[Diagnostic] = newList()
     embedLyricInterface(
       cctx.lctx,
       perPkgIface[ei],
@@ -2213,8 +2219,15 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       mpkgs[ei],
       projTirBundle.instanceLinks,
       projTirBundle.layoutTypeKeys,
-      projInstItems
+      projInstItems,
+      linkageProblems
     )
+    if pipeGateTo(sink, parsedPkgs[ei].label, parsedPkgs[ei].files, linkageProblems) {
+      for d in linkageProblems {
+        outDiagnostics.add(d)
+      }
+      return false
+    }
     ei = ei + 1
   }
 
@@ -3747,19 +3760,21 @@ func embedLyricInterface(
   instances: in List[MsilInstanceLinkIn],
   layoutKeys: in List[String],
   instItems: in List[MPackageItem],
+  problems: in List[Diagnostic],
 ): Unit {
   match IfaceBuild.builtBytesOf(outcomes) {
-    case Some(bytes) -> embedResourceBytes(
-      lctx,
-      withDotnetInstanceLinkage(
-        withDotnetFunctionLinkage(bytes, mpkg),
-        pkgName,
-        instances,
-        layoutKeys,
-        instItems
-      ),
-      "Lyric.Interface." + pkgName
-    )
+    case Some(bytes) -> {
+      val linked = withDotnetFunctionLinkage(bytes, mpkg)
+      val p = Position(offset = 0, line = 0, column = 0)
+      for problem in linked.problems {
+        problems.add(errorDiagnostic(problem.code, problem.message, Span(startPos = p, endPos = p)))
+      }
+      embedResourceBytes(
+        lctx,
+        withDotnetInstanceLinkage(linked.bytes, pkgName, instances, layoutKeys, instItems),
+        "Lyric.Interface." + pkgName
+      )
+    }
     case None -> ()
   }
 }

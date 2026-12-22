@@ -71,7 +71,7 @@ func emittedFunctions(mpkg: in MPackage): Map[String, List[MFunc]] {
 /// The dotnet table of the functions of `i`, the interface of `mpkg`'s package, from what was emitted.  A function the
 /// interface exports (or exports hidden) that has no emitted method gets no entry, so a consumer that needs it reports
 /// the gap by name.
-pub func dotnetFunctionLinkTable(i: in Iface, mpkg: in MPackage): IfLinkTable {
+pub func dotnetFunctionLinkTable(i: in Iface, mpkg: in MPackage, problems: in List[LinkageProblem]): IfLinkTable {
   val emitted = emittedFunctions(mpkg)
   val entries: List[IfLink] = newList()
   val seen: Map[String, Int] = newMap()
@@ -93,8 +93,10 @@ pub func dotnetFunctionLinkTable(i: in Iface, mpkg: in MPackage): IfLinkTable {
                     matching.add(f)
                   }
                 }
-                if matching.count > 0 {
-                  val f = matching[if ord < matching.count { ord } else { matching.count - 1 }]
+                if matching.count > 0 and ord >= matching.count {
+                  problems.add(linkageOverloadProblem(i.header.pkg, dotnetLinkTarget, name, params.count, ord + 1, matching.count))
+                } else if matching.count > 0 {
+                  val f = matching[ord]
                   entries.add(
                     IfLink(
                       key = defPathKey(d.path),
@@ -153,23 +155,31 @@ pub func dotnetFunctionLinkTable(i: in Iface, mpkg: in MPackage): IfLinkTable {
   IfLinkTable(target = dotnetLinkTarget, entries = entries)
 }
 
-/// `bytes`, the interface of `mpkg`'s package, with the dotnet table of its functions recorded.  Bytes that do not decode,
-/// or of a format before 13, come back unchanged: a consumer then finds no table and reconstructs as it did.
-pub func withDotnetFunctionLinkage(bytes: in slice[Byte], mpkg: in MPackage): slice[Byte] {
+/// `bytes`, the interface of `mpkg`'s package, with the dotnet table of its functions recorded.  Bytes of a format before 13
+/// come back unchanged: a consumer then finds no table and reconstructs as it did.  Bytes that do not decode, a table that cannot
+/// be written into them, and a declared overload with no emitted method are `problems` (D1550), never a silently thinner table.
+pub func withDotnetFunctionLinkage(bytes: in slice[Byte], mpkg: in MPackage): LinkedInterface {
+  val problems: List[LinkageProblem] = newList()
   val it = newDefPathInterner()
   match decodeIface(bytes, it) {
     case Ok(i) -> {
       if i.header.formatVersion < 13 {
-        return bytes
+        return LinkedInterface(bytes = bytes, problems = problems)
       }
       val tables: List[IfLinkTable] = newList()
-      tables.add(dotnetFunctionLinkTable(i, mpkg))
+      tables.add(dotnetFunctionLinkTable(i, mpkg, problems))
       match withLinkageBytes(bytes, tables) {
-        case Ok(linked) -> linked
-        case Err(_) -> bytes
+        case Ok(linked) -> LinkedInterface(bytes = linked, problems = problems)
+        case Err(why) -> {
+          problems.add(linkageDecodeProblem(i.header.pkg, dotnetLinkTarget, why))
+          LinkedInterface(bytes = bytes, problems = problems)
+        }
       }
     }
-    case Err(_) -> bytes
+    case Err(why) -> {
+      problems.add(linkageDecodeProblem(mpkg.packageName, dotnetLinkTarget, why))
+      LinkedInterface(bytes = bytes, problems = problems)
+    }
   }
 }
 

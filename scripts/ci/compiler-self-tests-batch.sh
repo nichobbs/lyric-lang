@@ -402,6 +402,8 @@ selftest_files=(
   lyric-compiler/lyric/tir_unsigned_self_test.l
   lyric-compiler/lyric/tir_await_hoist_self_test.l
   lyric-compiler/lyric/iface_build_self_test.l
+  lyric-compiler/msil/linkage_self_test.l
+  lyric-compiler/jvm/linkage_jvm_self_test.l
   lyric-compiler/lyric/iface_items_self_test.l
   lyric-compiler/lyric/restored_checker_items_self_test.l
   lyric-compiler/lyric/verifier_iface_self_test.l

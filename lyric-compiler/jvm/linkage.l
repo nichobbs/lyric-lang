@@ -31,6 +31,14 @@ pub func packageClassOwner(pkg: in String): String {
   res
 }
 
+/// The name a function was declared under, given the method name it was emitted under: `Type$member` is declared `Type.member`.
+func declaredNameOfEmitted(emitted: in String): String {
+  match Str.lastIndexOf(emitted, "$") {
+    case Some(k) -> Str.substring(emitted, 0, k) + "." + Str.substring(emitted, k + 1)
+    case None -> emitted
+  }
+}
+
 /// The number of parameters a method descriptor `(...)R` declares.
 pub func descriptorArity(desc: in String): Int {
   var n = 0
@@ -63,7 +71,7 @@ func nameOfKeySegment(seg: in String): String {
 
 /// The JVM table of the functions of `i`, the interface of a package whose class file is `classBytes`.  A function that has
 /// no static method of its name and arity in the class gets no entry, so a consumer that needs it reports the gap.
-pub func jvmFunctionLinkTable(i: in Iface, classBytes: in slice[Byte]): IfLinkTable {
+pub func jvmFunctionLinkTable(i: in Iface, classBytes: in slice[Byte], problems: in List[LinkageProblem]): IfLinkTable {
   val entries: List[IfLink] = newList()
   val owner = packageClassOwner(i.header.pkg)
   match parseClassWith(classBytes, true) {
@@ -85,8 +93,10 @@ pub func jvmFunctionLinkTable(i: in Iface, classBytes: in slice[Byte]): IfLinkTa
                     matching.add(m)
                   }
                 }
-                if matching.count > 0 {
-                  val m = matching[if ord < matching.count { ord } else { matching.count - 1 }]
+                if matching.count > 0 and ord >= matching.count {
+                  problems.add(linkageOverloadProblem(i.header.pkg, jvmLinkTarget, name, params.count, ord + 1, matching.count))
+                } else if matching.count > 0 {
+                  val m = matching[ord]
                   entries.add(
                     IfLink(
                       key = defPathKey(d.path),
@@ -113,8 +123,10 @@ pub func jvmFunctionLinkTable(i: in Iface, classBytes: in slice[Byte]): IfLinkTa
         recorded.add(e.name + "/" + toString(funcKeyArity(e.key, i.header.pkg, e.name)), true)
       }
       for m in info.methods {
-        val nk = m.name + "/" + toString(descriptorArity(m.descriptor))
-        if m.isStatic and isExtraEmittedName(extra, m.name) and not recorded.containsKey(nk) {
+        // A function declared `Type.member` is emitted as `Type$member` and keyed by its declared name, as MSIL keys it.
+        val declared = declaredNameOfEmitted(m.name)
+        val nk = declared + "/" + toString(descriptorArity(m.descriptor))
+        if m.isStatic and (isExtraEmittedName(extra, m.name) or isExtraEmittedName(extra, declared)) and not recorded.containsKey(nk) {
           recorded.add(nk, true)
           entries.add(
             IfLink(
@@ -129,29 +141,39 @@ pub func jvmFunctionLinkTable(i: in Iface, classBytes: in slice[Byte]): IfLinkTa
         }
       }
     }
-    case None -> ()
+    case None -> problems.add(
+      linkageDecodeProblem(i.header.pkg, jvmLinkTarget, "the emitted class file does not parse")
+    )
   }
   IfLinkTable(target = jvmLinkTarget, entries = entries)
 }
 
 /// `bytes`, the interface of a package, with the JVM table of its functions recorded from `classBytes`, the package's class.
-/// Bytes that do not decode, or of a format before 13, come back unchanged: a consumer then finds no table and reconstructs
-/// the names as it did.
-pub func withJvmFunctionLinkage(bytes: in slice[Byte], classBytes: in slice[Byte]): slice[Byte] {
+/// Bytes of a format before 13 come back unchanged: a consumer then finds no table and reconstructs the names as it did.  Bytes
+/// that do not decode, a table that cannot be written into them, and a declared overload with no emitted method are `problems`
+/// (D1550), never a silently thinner table.
+pub func withJvmFunctionLinkage(bytes: in slice[Byte], classBytes: in slice[Byte], pkg: in String): LinkedInterface {
+  val problems: List[LinkageProblem] = newList()
   val it = newDefPathInterner()
   match decodeIface(bytes, it) {
     case Ok(i) -> {
       if i.header.formatVersion < 13 {
-        return bytes
+        return LinkedInterface(bytes = bytes, problems = problems)
       }
       val tables: List[IfLinkTable] = newList()
-      tables.add(jvmFunctionLinkTable(i, classBytes))
+      tables.add(jvmFunctionLinkTable(i, classBytes, problems))
       match withLinkageBytes(bytes, tables) {
-        case Ok(linked) -> linked
-        case Err(_) -> bytes
+        case Ok(linked) -> LinkedInterface(bytes = linked, problems = problems)
+        case Err(why) -> {
+          problems.add(linkageDecodeProblem(i.header.pkg, jvmLinkTarget, why))
+          LinkedInterface(bytes = bytes, problems = problems)
+        }
       }
     }
-    case Err(_) -> bytes
+    case Err(why) -> {
+      problems.add(linkageDecodeProblem(pkg, jvmLinkTarget, why))
+      LinkedInterface(bytes = bytes, problems = problems)
+    }
   }
 }
 

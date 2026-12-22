@@ -45,6 +45,18 @@ pub func Box.triple(self: in Box): Int {
   self.v * 3
 }
 
+pub func greet(name: String, punct: String = "!"): String {
+  "hi " + name + punct
+}
+
+pub func bump(b: in Box): Box {
+  Box(v = b.v + 1)
+}
+
+pub func note(msg: String): Unit {
+  println("note " + msg)
+}
+
 pub func pad(s: String): String {
   s + "."
 }
