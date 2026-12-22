@@ -1006,7 +1006,7 @@ func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] 
           value = mkItem(
             d.vis,
             IVal(
-              decl = ValDecl(pattern = pat, ty = Some(value = tyExpr(c, ty)), init = constExpr(value), span = sp())
+              decl = ValDecl(pattern = pat, ty = Some(value = tyExpr(c, ty)), init = valInit(ty, value), span = sp())
             )
           )
         )
@@ -1022,6 +1022,27 @@ func declaredExternName(c: in ItemsCtx, host: in String): String {
     case Some(n) -> n
     case None -> derivedExternName(host)
   }
+}
+
+/// The initialiser of a dependency's `pub val`: an `Int`-range integer is the value, which a consumer inlines; anything else is
+/// `panic("restored")`, the mark of a value the producer computes at run time and a consumer reads from the host class (D1534).
+func valInit(ty: in Ty, v: in Option[TLit]): Expr {
+  match v {
+    case Some(TLInt(n)) -> {
+      val wideUnsigned = n < 0i64 and (match ty { case TPrim(k) -> primKindName(k) == "ULong"; case _ -> false })
+      if n >= -2147483648i64 and n <= 2147483647i64 and not wideUnsigned {
+        return intExpr(n)
+      }
+    }
+    case _ -> ()
+  }
+  restoredValueMark()
+}
+
+func restoredValueMark(): Expr {
+  val args: List[CallArg] = newList()
+  args.add(CAPositional(expr = Expr(kind = ELiteral(lit = LString(text = "restored")), span = sp())))
+  Expr(kind = ECall(fn = Expr(kind = EPath(path = pathOf("panic")), span = sp()), args = args), span = sp())
 }
 
 func constExpr(v: in Option[TLit]): Expr {

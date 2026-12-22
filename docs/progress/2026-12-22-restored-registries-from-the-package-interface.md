@@ -1,0 +1,3 @@
+# The code generators register a restored package from its package interface (docs/70 phase 5c, D1562)
+
+A dependency's declarations in the MSIL and JVM code generator registries are now the items `Lyric.IfaceItems` builds from the package interface (`pipeInterfaceSource`), as the checker already read them, instead of the text synthesised from the contract metadata. Opaque declarations still come from the synthesised source, because the interface records no field layout (format 15). The items now mark a `pub val` whose value is not an `Int`-range integer as computed by the producer, so a consumer reads the field instead of inlining zero.

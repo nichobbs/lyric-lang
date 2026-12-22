@@ -3136,6 +3136,48 @@ pub func pipeRestoredCheckerItems(
   RestoredCheckerItems(items = items, fromInterface = false)
 }
 
+/// `source`, a restored dependency's contract-metadata source, with its declarations replaced by the ones built from the interface
+/// registered in `dep` for `pkg`, when the checker reads that package from it: what a code generator builds its registries from
+/// (docs/70 phase 5c, D1562).  A hidden generic function is left out, as for the checker (`Tir.Mono` specialises it from its
+/// carried body), and a hidden function that is not generic has no item.  Otherwise `source`.
+pub func pipeInterfaceSource(
+  dep: in TirBuild.DepDefaults,
+  externNames: in Map[String, String],
+  pkg: in String,
+  source: in SourceFile,
+): SourceFile {
+  match mapGet(dep.ifaces, pkg) {
+    case Some(bytes) -> match IfaceItems.checkerItemsOfBytes(bytes, externNames) {
+      case Some(built) -> {
+        // The interface records an opaque type without its fields (docs/70 §9.2), which a consumer specialising a generic
+        // opaque type needs: those declarations stay the source's until the interface records their layout.
+        val opaques: Map[String, Item] = newMap()
+        for it in source.items {
+          match it.kind {
+            case IOpaque(d) -> {
+              opaques[d.name] = it
+            }
+            case _ -> ()
+          }
+        }
+        val items: List[Item] = newList()
+        for it in built.items {
+          if isHiddenGenericItem(it) {
+            continue
+          }
+          match it.kind {
+            case IOpaque(d) -> items.add(match mapGet(opaques, d.name) { case Some(o) -> o; case None -> it })
+            case _ -> items.add(it)
+          }
+        }
+        source.copy(items = items)
+      }
+      case None -> source
+    }
+    case None -> source
+  }
+}
+
 pub func pipeNewDepDefaults(): TirBuild.DepDefaults {
   TirBuild.newDepDefaults()
 }

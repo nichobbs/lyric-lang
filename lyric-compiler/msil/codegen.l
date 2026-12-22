@@ -25715,12 +25715,13 @@ func registerRestoredRecordCtor(cctx: in CodegenCtx, packageName: in String, rec
 
   // Generic records: CLR name needs arity suffix (Box`1); seeds genericTypeArity so typeExprToMsilCtx returns MGenericInstByName (#3099).
   if recGenerics.count > 0 {
-    val asmRefRow = ensureAssemblyRefForArtifact(cctx, packageName)
-    val arityName = rec.name + "`" + toString(recGenerics.count)
-    ctxAddTypeRef(cctx.lctx, packageName, arityName, asmRefRow)
-    if not cctx.genericTypeArity.containsKey(className) {
-      cctx.genericTypeArity.add(className, recGenerics.count)
-    }
+    ensureRestoredGenericTypeRef(
+      cctx,
+      packageName,
+      rec.name,
+      recGenerics.count,
+      ensureAssemblyRefForArtifact(cctx, packageName)
+    )
   }
 
   val ctorParams: List[MsilType] = newList()
@@ -26251,6 +26252,23 @@ func registerRestoredUnionCase(
   }
 }
 
+// The arity-suffixed TypeRef of a restored generic type and its `genericTypeArity` entry, which make `typeExprToMsilCtx` encode
+// `Name[..]` as `MGenericInstByName`.  Idempotent: the type pass registers every restored generic type before any member
+// signature names one (a signature of one package may name a generic type of a package registered after it).
+func ensureRestoredGenericTypeRef(
+  cctx: in CodegenCtx,
+  packageName: in String,
+  name: in String,
+  arity: in Int,
+  asmRefRow: in Int,
+): Unit {
+  val fqn = packageName + "." + name
+  if arity > 0 and not cctx.genericTypeArity.containsKey(fqn) {
+    ctxAddTypeRef(cctx.lctx, packageName, name + "`" + toString(arity), asmRefRow)
+    cctx.genericTypeArity.add(fqn, arity)
+  }
+}
+
 // Walk every case of a union and register its case-class ctor.
 // For generic unions, also seeds the arity-suffixed TypeRef for the union base
 // and genericTypeArity so typeExprToMsilCtx returns MGenericInstByName for
@@ -26264,21 +26282,9 @@ func registerRestoredUnion(
 ): Unit {
   val uGenerics = genericNamesOf(decl.generics)
   val uArity = uGenerics.count
-  val unionFqn = packageName + "." + decl.name
 
-  // The self-hosted MSIL emitter names generic union TypeDefs with an arity
-  // suffix (e.g. "Maybe`1`").  Register the suffixed TypeRef so that
-  // bufMsilTypeWithCtx correctly encodes MGenericInstByName in method and
-  // field signatures.  Also register genericTypeArity so typeExprToMsilCtx
-  // routes `Maybe[Int]` through the by-name path rather than the plain
-  // ffiTypeRefs path (which carries the wrong TypeRef name).
-  if uArity > 0 {
-    val arityName = decl.name + "`" + toString(uArity)
-    ctxAddTypeRef(cctx.lctx, packageName, arityName, asmRefRow)
-    if not cctx.genericTypeArity.containsKey(unionFqn) {
-      cctx.genericTypeArity.add(unionFqn, uArity)
-    }
-  }
+  // The self-hosted MSIL emitter names generic union TypeDefs with an arity suffix (e.g. "Maybe`1").
+  ensureRestoredGenericTypeRef(cctx, packageName, decl.name, uArity, asmRefRow)
 
   var ci = 0
   while ci < decl.cases.count {
@@ -26804,11 +26810,13 @@ func registerRestoredInterface(cctx: in CodegenCtx, packageName: in String, decl
   // signatures registered here, as for a restored generic record.
   val ifaceGenerics = genericNamesOf(decl.generics)
   if ifaceGenerics.count > 0 {
-    val asmRefRow = ensureAssemblyRefForArtifact(cctx, packageName)
-    ctxAddTypeRef(cctx.lctx, packageName, decl.name + "`" + toString(ifaceGenerics.count), asmRefRow)
-    if not cctx.genericTypeArity.containsKey(ifaceFqn) {
-      cctx.genericTypeArity.add(ifaceFqn, ifaceGenerics.count)
-    }
+    ensureRestoredGenericTypeRef(
+      cctx,
+      packageName,
+      decl.name,
+      ifaceGenerics.count,
+      ensureAssemblyRefForArtifact(cctx, packageName)
+    )
     if not cctx.genericIfaceArity.containsKey(ifaceFqn) {
       cctx.genericIfaceArity.add(ifaceFqn, ifaceGenerics.count)
     }
@@ -27306,9 +27314,47 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
   while ae < cctx.restoredArtifacts.count {
     val art = cctx.restoredArtifacts[ae]
     if not isSdkStdlibArtifactMsil(art) {
-      for it in art.source.items {
+      val asmRefRow = ensureAssemblyRefForArtifact(cctx, art.packageName)
+      // The source the members are registered from below: a generic opaque type is a record there.
+      for it in reifyGenericOpaquesMsil(cctx, art.source, art.packageName).items {
         match it.kind {
           case IEnum(decl) -> registerEnumDeclMsil(cctx, art.packageName, decl)
+          case IRecord(decl) -> ensureRestoredGenericTypeRef(
+            cctx,
+            art.packageName,
+            decl.name,
+            genericNamesOf(decl.generics).count,
+            asmRefRow
+          )
+          case IExposedRec(decl) -> ensureRestoredGenericTypeRef(
+            cctx,
+            art.packageName,
+            decl.name,
+            genericNamesOf(decl.generics).count,
+            asmRefRow
+          )
+          case IProtected(decl) -> ensureRestoredGenericTypeRef(
+            cctx,
+            art.packageName,
+            decl.name,
+            genericNamesOf(decl.generics).count,
+            asmRefRow
+          )
+          case IUnion(decl) -> ensureRestoredGenericTypeRef(
+            cctx,
+            art.packageName,
+            decl.name,
+            genericNamesOf(decl.generics).count,
+            asmRefRow
+          )
+          case IInterface(decl) -> {
+            val arity = genericNamesOf(decl.generics).count
+            val fqn = art.packageName + "." + decl.name
+            ensureRestoredGenericTypeRef(cctx, art.packageName, decl.name, arity, asmRefRow)
+            if arity > 0 and not cctx.genericIfaceArity.containsKey(fqn) {
+              cctx.genericIfaceArity.add(fqn, arity)
+            }
+          }
           case _ -> ()
         }
       }

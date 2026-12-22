@@ -1649,6 +1649,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     case None -> return false
   }
   val stdlibPkgs = fe.stdlibPkgs
+  val projArtifacts = fe.restoredArtifacts
   val baseImportedPkgs = fe.baseImportedPkgs
   val parsedPkgs = fe.parsedPkgs
   val inBundleItems = fe.inBundleItems
@@ -1665,7 +1666,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   val allImportedIfaceDecls: List[InterfaceDecl] = newList()
   val inBundleIfaces = collectInBundleInterfaceDecls(parsedPkgs)
   val stdlibIfaces = collectStdlibInterfaceDecls(stdlibPkgs)
-  val restoredIfaces = collectRestoredInterfaceDecls(restoredArtifacts)
+  val restoredIfaces = collectRestoredInterfaceDecls(projArtifacts)
   var aifi = 0
   while aifi < inBundleIfaces.count {
     allImportedIfaceDecls.add(inBundleIfaces[aifi])
@@ -1686,7 +1687,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   val allImportedRecordDecls: List[RecordDecl] = newList()
   val inBundleRecs = collectInBundleRecordDecls(parsedPkgs)
   val stdlibRecs = collectStdlibRecordDecls(stdlibPkgs)
-  val restoredRecs = collectRestoredRecordDecls(restoredArtifacts)
+  val restoredRecs = collectRestoredRecordDecls(projArtifacts)
   var areci = 0
   while areci < inBundleRecs.count {
     allImportedRecordDecls.add(inBundleRecs[areci])
@@ -1720,7 +1721,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   val importedPkgs = perPackageImportedPackages(baseImportedPkgs, inBundleItems, inBundleImports, baseNames)
   val importedItems = flattenImportedItems(importedPkgs)
   val hostIterDlls: List[String] = newList()
-  for ra in restoredArtifacts {
+  for ra in projArtifacts {
     hostIterDlls.add(ra.dllPath)
   }
   for np in nugetAssemblyPaths {
@@ -1882,8 +1883,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // `packageVersion` populates the Assembly row's major/minor; empty
   // falls back to 0.0.0.0.
   val pvParts = parseSemverMajorMinor(packageVersion)
-  val cctx = newCodegenCtx(assemblyName, restoredArtifacts, nugetAssemblyPaths, pvParts[0], pvParts[1])
-  for ra in restoredArtifacts {
+  val cctx = newCodegenCtx(assemblyName, projArtifacts, nugetAssemblyPaths, pvParts[0], pvParts[1])
+  for ra in projArtifacts {
     cctx.restoredHiddenFuncs.add(ra.packageName, pipeHiddenFunctions(projDepDefaults, ra.packageName))
     match mapGet(projDepDefaults.ifaces, ra.packageName) {
       case Some(ifaceBytes) -> match restoredFuncLinksOf(ifaceBytes, ra.packageName) {
@@ -2621,6 +2622,28 @@ pub func checkSourceTypesForFeatures(
   located
 }
 
+/// `arts` with each restored package's declarations built from its interface registered in `dep` (`pipeInterfaceSource`).
+func interfaceSourcedArtifacts(
+  arts: in List[SynthesisedArtifact],
+  dep: in TirBuild.DepDefaults,
+  externNames: in Map[String, String],
+): List[SynthesisedArtifact] {
+  val res: List[SynthesisedArtifact] = newList()
+  for a in arts {
+    val pkg = segmentsToString(a.source.packageDecl.path.segments)
+    val names = pipeRestoredExternNames(
+      externNames,
+      pkg,
+      a.source,
+      a.contract.imports,
+      a.contract.wholeImports,
+      a.contract.reexports
+    )
+    res.add(a.copy(source = pipeInterfaceSource(dep, names, pkg, a.source)))
+  }
+  res
+}
+
 /// Make the package interfaces the restored dependencies embed (`Lyric.Interface.<Pkg>`
 /// resources, docs/70 §9.6) readable to the packages checked against them: a call that leaves out
 /// an argument a restored package declares takes the default its interface carries (D482).  An
@@ -2784,6 +2807,8 @@ record ProjectFrontEnd {
   /// The package interfaces the restored dependencies embed, registered for the checks and builds
   /// of the project's packages (docs/70 §9.6).
   restoredIfaces: TirBuild.DepDefaults
+  /// The restored dependencies with their `source` declarations built from their interfaces (`pipeInterfaceSource`).
+  restoredArtifacts: List[SynthesisedArtifact]
   stdlibPkgs: List[StdlibPkg]
   /// The names of the `stdlibPkgs` read from the installed compiled standard library's interfaces rather than loaded as source
   /// (docs/70 phase 5c, D1551).
@@ -2824,33 +2849,26 @@ func projectFrontEnd(
   // The extern types a restored package names are declared by the standard library's source (the packages loaded so
   // far) or by an interface registered above, which records its own extern types' declared names.
   val restoredExternNames = pipeInterfaceExternNames(restoredIfaces, baseImportedPkgs)
-  var ri0 = 0
-  while ri0 < restoredArtifacts.count {
-    val rPkgName = segmentsToString(restoredArtifacts[ri0].source.packageDecl.path.segments)
-    val rArt = restoredArtifacts[ri0]
+  // The code generator registers a restored package's declarations from its interface, as the checker reads them (D1562).
+  val artifacts = interfaceSourcedArtifacts(restoredArtifacts, restoredIfaces, restoredExternNames)
+  for rArt in artifacts {
+    val rPkgName = segmentsToString(rArt.source.packageDecl.path.segments)
     val rItems = pipeRestoredCheckerItems(restoredIfaces, pipeRestoredExternNames(restoredExternNames, rPkgName, rArt.source, rArt.contract.imports, rArt.contract.wholeImports, rArt.contract.reexports), rPkgName, rArt.source).items
     baseImportedPkgs.add(
       ImportedPackage(
         name = rPkgName,
         items = rItems,
-        imports = pipeRestoredImportNames(restoredArtifacts[ri0].source, restoredArtifacts[ri0].contract.imports),
-        wholeImports = pipeRestoredWholeImportNames(
-          restoredArtifacts[ri0].source,
-          restoredArtifacts[ri0].contract.wholeImports
-        ),
-        selectedImports = pipeRestoredSelectedImportNames(
-          restoredArtifacts[ri0].source,
-          restoredArtifacts[ri0].contract.selectedImports
-        ),
-        reexports = pipeRestoredReexportNames(restoredArtifacts[ri0].source, restoredArtifacts[ri0].contract.reexports)
+        imports = pipeRestoredImportNames(rArt.source, rArt.contract.imports),
+        wholeImports = pipeRestoredWholeImportNames(rArt.source, rArt.contract.wholeImports),
+        selectedImports = pipeRestoredSelectedImportNames(rArt.source, rArt.contract.selectedImports),
+        reexports = pipeRestoredReexportNames(rArt.source, rArt.contract.reexports)
       )
     )
-    ri0 = ri0 + 1
   }
   // The standard library's packages that were not loaded as source are the ones its compiled bundle declares: read from the
   // interfaces registered above, as every other restored dependency (docs/70 phase 5c, D1551).
   val interfaceStdlib: List[String] = newList()
-  for ap in stdlibPackagesFromArtifacts(restoredArtifacts, restoredIfaces, restoredExternNames, stdlibPkgs) {
+  for ap in stdlibPackagesFromArtifacts(artifacts, restoredIfaces, restoredExternNames, stdlibPkgs) {
     stdlibPkgs.add(ap)
     interfaceStdlib.add(ap.name)
   }
@@ -3028,6 +3046,7 @@ func projectFrontEnd(
   Some(
     value = ProjectFrontEnd(
       restoredIfaces = restoredIfaces,
+      restoredArtifacts = artifacts,
       stdlibPkgs = stdlibPkgs,
       interfaceStdlib = interfaceStdlib,
       baseImportedPkgs = baseImportedPkgs,
