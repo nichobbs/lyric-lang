@@ -36,6 +36,25 @@ note done
 a.
 a2'
 
+# Change one byte of the interface embedded in the built library at $1 (a DLL resource),
+# so that its self-hash no longer matches (D1558).
+tamper_interface() {
+  python3 -I - "$1" <<'PY'
+import sys
+path = sys.argv[1]
+
+def flip(data):
+    start = data.find(b"LYRI")
+    assert start >= 0, "no interface in " + path
+    out = bytearray(data)
+    out[start + 12] ^= 0x20
+    return bytes(out)
+
+data = open(path, "rb").read()
+open(path, "wb").write(flip(data))
+PY
+}
+
 check_table() {
   target="$1"
   dump="$2"
@@ -59,7 +78,15 @@ mkdir -p "$work/dn/out"
 cp "$work/dn/lib/bin/LinkLib.dll" "$work/dn/out/"
 (cd "$work/dn/out" && dotnet exec LinkApp.dll > "$work/dn.out")
 printf '%s\n' "$expected" | diff -u - "$work/dn.out"
+tamper_interface "$work/dn/lib/bin/LinkLib.dll"
+if "$lyric_bin" build --manifest "$work/dn/app/lyric.toml" --target dotnet -o "$work/dn/out/Tampered.dll" > "$work/dn.tampered" 2>&1; then
+  cat "$work/dn.tampered"; echo "::error::an edited interface was accepted on --target dotnet"; exit 1
+fi
+grep -q "I0013" "$work/dn.tampered" || { cat "$work/dn.tampered"; echo "::error::the dotnet failure does not report I0013"; exit 1; }
 
+# A JVM path dependency is compiled into the application from source (#6771), so this half checks the producer's table and the
+# program's output, not a consumer reading a prebuilt JAR's interface (restored_default_args_self_test.l and
+# restored_packages_self_test.l cover that).
 echo "=== --target jvm"
 cp -r scripts/ci/linkage-restored "$work/jv"
 rm -rf "$work/jv/lib/bin" "$work/jv/app/lyric.lock"

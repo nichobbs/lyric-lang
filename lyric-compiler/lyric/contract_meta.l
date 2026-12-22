@@ -203,6 +203,64 @@ pub func readAllContractsFromJarFile(jarPath: in String): List[ContractEntry] {
   result
 }
 
+/// One embedded package interface: its package name ("" for a single-package resource without a suffix) and its bytes.
+pub record InterfaceEntry {
+  packageName: String
+  bytes: slice[Byte]
+}
+
+/// Every `Lyric.Interface` / `Lyric.Interface.<Pkg>` resource of the assembly at `path`; empty when it cannot be read.
+pub func readAllInterfacesFromFile(path: in String): List[InterfaceEntry] {
+  val result: List[InterfaceEntry] = newList()
+  match Mdr.openResourceImage(path) {
+    case None -> result
+    case Some(ri) -> {
+      val prefix = "Lyric.Interface."
+      for name in Mdr.resourceNamesIn(ri) {
+        if name == "Lyric.Interface" or Str.startsWith(name, prefix) {
+          val pkgName = if name == "Lyric.Interface" { "" } else { name.substring(prefix.length, name.length - prefix.length) }
+          match Mdr.tryReadResourceIn(ri, name) {
+            case Some(bytes) -> result.add(InterfaceEntry(packageName = pkgName, bytes = bytes))
+            case None -> ()
+          }
+        }
+      }
+      result
+    }
+  }
+}
+
+/// JAR-resident counterpart of `readAllInterfacesFromFile`: the `META-INF/lyric/<Pkg>.lyri` entries of `jarPath`.
+pub func readAllInterfacesFromJarFile(jarPath: in String): List[InterfaceEntry] {
+  val result: List[InterfaceEntry] = newList()
+  if not File.fileExists(jarPath) {
+    return result
+  }
+  val bytes = match File.readBytes(jarPath) { case Ok(b) -> b; case Err(_) -> return result }
+  val limits = Zip.ZipLimits(
+    maxEntries = 65535,
+    maxEntrySize = 536870912i64,
+    maxTotalSize = 4294967296i64,
+    maxRatio = 1000i64
+  )
+  val entries = match Zip.readZipDirectory(bytes, limits) { case Ok(es) -> es; case Err(_) -> return result }
+  val prefix = "META-INF/lyric/"
+  for e in entries {
+    if Str.startsWith(e.name, prefix) and Str.endsWith(e.name, ".lyri") {
+      match zipEntryBytes(bytes, e) {
+        case Some(raw) -> result.add(
+          InterfaceEntry(
+            packageName = e.name.substring(prefix.length, e.name.length - prefix.length - 5),
+            bytes = raw
+          )
+        )
+        case None -> ()
+      }
+    }
+  }
+  result
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // §3. diffContracts
 // ─────────────────────────────────────────────────────────────────────────────

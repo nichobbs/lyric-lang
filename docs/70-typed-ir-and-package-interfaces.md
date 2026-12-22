@@ -1168,6 +1168,8 @@ Release after; republish the ecosystem.
 
   Status of 5b part 9 (D1556): the MSIL consumer registers a restored package's functions by name and arity (`<pkg>.<name>/<arity>`, the bare name first-wins), so every overload by arity of a restored function is callable (#10273).
 
+  Status of 5b part 10 (D1558): interface format 14 records the writing compiler's version (`IfHeader.compilerBuild`) and ends in a self-hash; a restored artifact that fails it is `I0013`. Readers accept 8 to 14. The same-compiler fast path of #10279 is open (it needs a build identity that tells development builds apart).
+
   Status of 5c part 1 (D1551): the installed compiled standard library is a restored dependency. With no stdlib source directory reachable (a release install) `Lyric.Emitter.compiledStdlibArtifacts` loads `Lyric.Stdlib.dll` (`Lyric.Stdlib.Jvm.jar`) and every build adds it to its restored artifacts; the checker reads `Std.*` from the embedded interfaces and `Tir.Mono` takes the generic bodies from the interface provider, so the contract metadata carries no generic body for any package (owner ruling of 2026-12-21, D1543). `stdlibSourcesFromCompiledBundle`, its JVM twin and the compiled-bundle branch of `findStdlibSourcesForTarget` are deleted; `lyric prove`, the language server and `[layers]` read the interfaces and contracts. Pinned by `msil_stdlib_interfaces_self_test.l`, `restored_stdlib_async_self_test.l`, `jvm_stdlib_compiled_bundle_self_test.l`. Native is unchanged (source-loaded). Left in 5c: shipping a compiled JVM standard library (none is built today), deleting `ContractMeta*` and the `RestoredPackages` synthesis.
 
 ### Phase 6: contracts across packages
@@ -1206,6 +1208,7 @@ The acceptance measure for the incremental-build gains of phases 2 to 5 is `scri
 | I0009 | a restored package's interface records a linkage table for the target (§9.5) with no entry for a function the consumer calls (D1552); one code on every backend |
 | I0010 | a backend's linkage writer cannot read back the interface it was handed, cannot write the table into it, or (JVM) cannot parse the class file it emitted (D1550) |
 | I0011 | the interface declares more overloads of one name and arity than the backend emitted methods; the overload with none has no entry (D1550) |
+| I0013 | a restored artifact's package interface does not match its self-hash: it is corrupted or was edited (D1558) |
 | W0033 | retired (D311): a name reached only through a whole import of a package that is not re-exported, the warning mode of §4.3's D141 change; such a name is now T0020 |
 | T0224 | cannot infer a type argument; write it explicitly |
 | T0219 | a name a file sees only through a sibling file's import (§4.1; the warning `W0032` until D300) |

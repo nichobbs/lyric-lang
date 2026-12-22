@@ -29,6 +29,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.ContractMeta as Meta
+import Lyric.Iface.{ifaceSelfHashProblem}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. Public types
@@ -67,6 +68,8 @@ pub union RestoredLoadError {
   /// The synthesised contract source failed to parse or type-check.
   /// `diags` carries the diagnostics so the caller can render them.
   case SynthesisDiagnostics(path: String, diags: List[Diagnostic])
+  /// An embedded package interface does not match its self-hash: the file is corrupted or was edited (I0013, D1558).
+  case CorruptInterface(path: String, pkgKey: String, why: String)
 }
 
 /// Render a `RestoredLoadError` as a short single-line string for
@@ -85,6 +88,10 @@ pub func errorMessage(e: in RestoredLoadError): String {
       (if ds.count == 1 { "" } else { "s" }) +
       ")" +
       (if ds.count > 0 { "; first: " + ds[0].message } else { "" })
+    case CorruptInterface(p, k, why) -> "I0013: restored DLL " + p + ": the interface of package '" + k +
+      "' is corrupted or was edited (" +
+      why +
+      "); rebuild the package"
   }
 }
 
@@ -114,7 +121,21 @@ pub func loadRestoredPackage(dllPath: in String): Result[List[RestoredArtifact],
   }
 
   val entries = Meta.readAllContractsFromFile(dllPath)
-  loadRestoredPackageFromEntries(dllPath, entries)
+  match corruptInterface(dllPath, Meta.readAllInterfacesFromFile(dllPath)) {
+    case Some(e) -> Err(error = e)
+    case None -> loadRestoredPackageFromEntries(dllPath, entries)
+  }
+}
+
+/// The first of `interfaces` (the embedded interfaces of the artifact at `path`) whose self-hash does not verify.
+func corruptInterface(path: in String, interfaces: in List[Meta.InterfaceEntry]): Option[RestoredLoadError] {
+  for i in interfaces {
+    match ifaceSelfHashProblem(i.bytes) {
+      case Some(why) -> return Some(value = CorruptInterface(path = path, pkgKey = i.packageName, why = why))
+      case None -> ()
+    }
+  }
+  None
 }
 
 /// Target-agnostic core of `loadRestoredPackage`: parse an already-obtained
@@ -171,7 +192,10 @@ pub func loadRestoredPackageJvm(jarPath: in String): Result[List[RestoredArtifac
   }
 
   val entries = Meta.readAllContractsFromJarFile(jarPath)
-  loadRestoredPackageFromEntries(jarPath, entries)
+  match corruptInterface(jarPath, Meta.readAllInterfacesFromJarFile(jarPath)) {
+    case Some(e) -> Err(error = e)
+    case None -> loadRestoredPackageFromEntries(jarPath, entries)
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

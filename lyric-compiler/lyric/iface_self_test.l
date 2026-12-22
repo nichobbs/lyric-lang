@@ -268,8 +268,9 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 13)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 14)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "verifier: none\n" +
+    "compiler: \n" +
     "annotations: pure\n" +
     "reexports: Std.Collections, Std.Json\n" +
     "built against (2):\n" +
@@ -991,7 +992,7 @@ test "a clause that reads a local that is not a parameter fails the write rather
   }
 }
 
-test "format versions 8 to 13 are read, 14 is not" {
+test "format versions 8 to 14 are read, 15 is not" {
   val it = newDefPathInterner()
   val i = contractIface(3)
   val v8 = Iface(header = i.header.copy(formatVersion = 8), decls = i.decls, reexports = newList())
@@ -1003,9 +1004,9 @@ test "format versions 8 to 13 are read, 14 is not" {
     }
     case Err(e) -> assertTrue(false, e)
   }
-  val v14 = Iface(header = i.header.copy(formatVersion = 14), decls = i.decls, reexports = newList())
-  match encodeIface(v14, it) {
-    case Ok(_) -> assertTrue(false, "version 14 is not written")
+  val v15 = Iface(header = i.header.copy(formatVersion = 15), decls = i.decls, reexports = newList())
+  match encodeIface(v15, it) {
+    case Ok(_) -> assertTrue(false, "version 15 is not written")
     case Err(_) -> ()
   }
 }
@@ -1353,4 +1354,55 @@ test "withLinkTable replaces the table of its target and adds a new one (D1544)"
   assertTrue(isSome(lookupLink(replaced, "dotnet", IfLkFunc, "L::f()")), "the dotnet table is kept")
   val added = withLinkTable(i, IfLinkTable(target = "native", entries = newList()))
   assertEqual(toString(added.linkage.count), "3", "a third table")
+}
+
+test "a format 14 interface records the compiler build and verifies its self-hash (D1558)" {
+  val it = newDefPathInterner()
+  val i = linkIface()
+  val stamped = Iface(
+    header = i.header.copy(compilerBuild = "9.9.9"),
+    decls = i.decls,
+    reexports = i.reexports,
+    linkage = i.linkage
+  )
+  val bytes = enc(stamped, it)
+  assertTrue(not isSome(ifaceSelfHashProblem(bytes)), "the written image verifies")
+  match decodeIface(bytes, newDefPathInterner()) {
+    case Ok(back) -> assertEqual(back.header.compilerBuild, "9.9.9", "the compiler build")
+    case Err(e) -> assertTrue(false, e)
+  }
+  // One byte of the body changed: the image no longer matches its hash, and decoding says so.
+  val tampered: List[Byte] = newList()
+  var k = 0
+  while k < bytes.length {
+    if k == bytes.length - ifaceSelfHashLength - 1 {
+      tampered.add((bytes[k].toInt() + 1).toByte())
+    } else {
+      tampered.add(bytes[k])
+    }
+    k = k + 1
+  }
+  val bad = tampered.toArray()
+  assertTrue(isSome(ifaceSelfHashProblem(bad)), "the tampered image does not verify")
+  match decodeIface(bad, newDefPathInterner()) {
+    case Ok(_) -> assertTrue(false, "a tampered interface is not read")
+    case Err(e) -> assertTrue(e.contains("I0013"), e)
+  }
+}
+
+test "a format 13 interface has no self-hash and still reads (D1558)" {
+  val it = newDefPathInterner()
+  val i = linkIface()
+  val v13 = Iface(
+    header = i.header.copy(formatVersion = 13),
+    decls = i.decls,
+    reexports = i.reexports,
+    linkage = i.linkage
+  )
+  val bytes = enc(v13, it)
+  assertTrue(not isSome(ifaceSelfHashProblem(bytes)), "nothing to verify")
+  match decodeIface(bytes, newDefPathInterner()) {
+    case Ok(back) -> assertEqual(back.header.compilerBuild, "", "no compiler build")
+    case Err(e) -> assertTrue(false, e)
+  }
 }
