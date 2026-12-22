@@ -3148,7 +3148,7 @@ func pipeRecordHasMethods(d: in RecordDecl): Bool {
 
 /// `source`, a restored dependency's contract-metadata source, with its declarations replaced by the ones built from the interface
 /// registered in `dep` for `pkg`, when the checker reads that package from it: what a code generator builds its registries from
-/// (docs/70 phase 5c, D1562).  A hidden generic function is left out, as for the checker (`Tir.Mono` specialises it from its
+/// (docs/70 phase 5c, D1565).  A hidden generic function is left out, as for the checker (`Tir.Mono` specialises it from its
 /// carried body), and a hidden function that is not generic has no item.  Otherwise `source`.
 pub func pipeInterfaceSource(
   dep: in TirBuild.DepDefaults,

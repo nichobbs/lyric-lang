@@ -2849,7 +2849,7 @@ func projectFrontEnd(
   // The extern types a restored package names are declared by the standard library's source (the packages loaded so
   // far) or by an interface registered above, which records its own extern types' declared names.
   val restoredExternNames = pipeInterfaceExternNames(restoredIfaces, baseImportedPkgs)
-  // The code generator registers a restored package's declarations from its interface, as the checker reads them (D1562).
+  // The code generator registers a restored package's declarations from its interface, as the checker reads them (D1565).
   val artifacts = interfaceSourcedArtifacts(restoredArtifacts, restoredIfaces, restoredExternNames)
   for rArt in artifacts {
     val rPkgName = segmentsToString(rArt.source.packageDecl.path.segments)

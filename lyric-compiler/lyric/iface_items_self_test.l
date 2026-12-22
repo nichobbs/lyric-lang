@@ -93,7 +93,7 @@ func builtValInit(src: in String, name: in String): ExprKind {
 }
 
 // A consumer inlines an `Int`-range integer value and reads every other `pub val` from the producer's host class, which the
-// item marks with a call of `panic` (D1534, D1562).
+// item marks with a call of `panic` (D1534, D1565).
 test "only an Int-range integer pub val carries its value" {
   val src = "package P\n\npub val SMALL: Int = 7\npub val NEG: Int = -3\npub val BIG: Long = 4294967296i64\npub val WIDE: ULong = 18446744073709551615u64\npub val NAME: String = \"n\"\npub val ON: Bool = true\n"
   for name in ["SMALL", "NEG"] {
