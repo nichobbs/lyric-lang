@@ -272,7 +272,7 @@ test "a method's contract reads its receiver as the first parameter" {
 
 test "a clause the interface cannot record leaves the contract incomplete, never absent" {
   val text = roundTripDump(
-    "package P\n\npub func m(x: Int): Int\n  requires: match x { case 0 -> false; case _ -> true }\n  ensures: result >= 0\n{\n  x\n}\n"
+    "package P\n\npub func m(x: Int): Int\n  requires: if x > 0 { var a = x; a > 0 } else { false }\n  ensures: result >= 0\n{\n  x\n}\n"
   )
   assertFalse(text.startsWith("ROUND TRIP") or text.startsWith("UNRECORDABLE"), text)
   assertTrue(text.contains("contract incomplete"), "incomplete:\n" + text)
