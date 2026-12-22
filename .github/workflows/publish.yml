@@ -328,6 +328,7 @@ jobs:
           mkdir -p bootstrap/publish/${{ matrix.rid }}/lib
           cp .bootstrap/stage2/lib/Lyric.Stdlib*.dll \
              bootstrap/publish/${{ matrix.rid }}/lib/
+          cp .bootstrap/stage2/lib/Lyric.Stdlib.Jvm.jar bootstrap/publish/${{ matrix.rid }}/lib/
 
       # ── Bundle the Maven resolver beside the binary ───────────────────────
       # docs/44-jvm-production-readiness-plan.md finding M-7: `lyric restore`
