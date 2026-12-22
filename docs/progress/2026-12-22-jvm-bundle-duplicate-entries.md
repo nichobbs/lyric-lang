@@ -1,0 +1,3 @@
+# A JVM bundle no longer writes the entry package twice (#10278)
+
+- When a project's entry package also had a stdlib source (the standard library building itself for `--target jvm`) and a sibling imported it, `jvmBundleClosure` bundled that source as well as emitting the package, so the JAR held two entries of each of its classes (`Std.Core`'s seven, byte-identical). The ZIP reader rejects a JAR with duplicate names, so no `Lyric.Contract.*` or interface entry could be read back from it, and a consumer saw every `Std.*` name as unknown. The entry package is now marked seen before the closure walk. Pinned by `jvm_stdlib_compiled_bundle_self_test.l`.

@@ -3878,6 +3878,10 @@ pub func checkProjectTypesJvm(
 func jvmBundleClosure(fe: in JvmProjectFrontEnd, restoredArtifacts: in List[SynthesisedArtifact]): List[SourceFile] {
   val toBundle: List[SourceFile] = newList()
   val seen: Map[String, Bool] = newMap()
+  // The entry package is emitted on its own.  When it also has a stdlib source (the standard library building itself) and a
+  // sibling imports it, bundling that source would write each of its classes a second time, and a JAR with two entries of one
+  // name is rejected by the ZIP reader, so nothing could be read back from it (#10278).
+  seen.add(dottedPath(fe.userFile.packageDecl.path), true)
   val worklist: List[String] = newList()
   var ui = 0
   while ui < fe.userFile.imports.count {
