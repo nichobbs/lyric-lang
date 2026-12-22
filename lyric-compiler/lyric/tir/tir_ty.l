@@ -553,7 +553,11 @@ pub func canonicalTyKey(it: in DefPathInterner, t: in Ty): String {
       case ALUnsized -> "array[_," + canonicalTyKey(it, e) + "]"
     }
     case TSlice(e) -> "slice[" + canonicalTyKey(it, e) + "]"
-    case TNamed(s, args) -> if args.count == 0 { canonicalSymKey(it, s) } else { canonicalSymKey(it, s) + "[" + canonicalTyKeys(it, args) + "]" }
+    case TNamed(s, args) -> if args.count == 0 {
+      canonicalSymKey(it, s)
+    } else {
+      canonicalSymKey(it, s) + "[" + canonicalTyKeys(it, args) + "]"
+    }
     case TParam(o, i) -> "param(" + canonicalSymKey(it, o) + "," + toString(i) + ")"
     case TRefined(u, lo, hi, inc, lf, hf) -> canonicalTyKey(it, u) + " range " +
       (

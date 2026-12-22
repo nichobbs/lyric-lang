@@ -48,7 +48,9 @@ pub func indexInstance(
 }
 
 /// Register the class `className` a restored package records for the instance `key` of the generic `headName`.
-pub func indexRecordedInstance(ix: in InstanceTypeIndex, headName: in String, key: in String, className: in String): Unit {
+pub func indexRecordedInstance(
+  ix: in InstanceTypeIndex, headName: in String, key: in String, className: in String
+): Unit {
   if not ix.heads.containsKey(headName) {
     ix.heads.add(headName, true)
   }
@@ -106,19 +108,13 @@ pub func instanceClassOfType(ix: in InstanceTypeIndex, pkg: in String, te: in Ty
     return None
   }
   match mapGet(ix.tables, pkg) {
-    case Some(ctx) -> match resolvedTy(ctx, te) {
-      case Some(t) -> return classOfTy(ix, ctx, t)
-      case None -> ()
-    }
+    case Some(ctx) -> match resolvedTy(ctx, te) { case Some(t) -> return classOfTy(ix, ctx, t); case None -> () }
     case None -> ()
   }
   // A declaration of a package with no table of its own (a restored one): the first build package that resolves it.
   for name in mapKeys(ix.tables) {
     match mapGet(ix.tables, name) {
-      case Some(ctx) -> match resolvedTy(ctx, te) {
-        case Some(t) -> return classOfTy(ix, ctx, t)
-        case None -> ()
-      }
+      case Some(ctx) -> match resolvedTy(ctx, te) { case Some(t) -> return classOfTy(ix, ctx, t); case None -> () }
       case None -> ()
     }
   }

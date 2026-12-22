@@ -17959,7 +17959,9 @@ func indexPackageTablesMsil(cctx: in CodegenCtx, builds: in List[PackageBuild], 
 
 /// Index the instances restored packages record, before their declarations are typed: a restored function that takes or returns
 /// `Handle[UInt]` is typed with the producer's class (#10291).  `builds` give the names those declarations are read with.
-pub func indexRestoredInstancesMsil(cctx: in CodegenCtx, builds: in List[PackageBuild], declared: in Map[String, String]): Unit {
+pub func indexRestoredInstancesMsil(
+  cctx: in CodegenCtx, builds: in List[PackageBuild], declared: in Map[String, String]
+): Unit {
   val recorded = restoredInstanceRows("dotnet", restoredInterfaceSnapshot())
   if recorded.count == 0 {
     return
@@ -17973,7 +17975,10 @@ pub func indexRestoredInstancesMsil(cctx: in CodegenCtx, builds: in List[Package
         val qualified = String.substring(k, 0, bracket)
         val colon = String.lastIndexOfRaw(qualified, ":")
         indexRecordedInstance(
-          cctx.instanceIndex, String.substring(qualified, colon + 1, qualified.length - colon - 1), k, row.owner
+          cctx.instanceIndex,
+          String.substring(qualified, colon + 1, qualified.length - colon - 1),
+          k,
+          row.owner
         )
       }
       case None -> ()
