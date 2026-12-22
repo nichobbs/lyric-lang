@@ -22,6 +22,9 @@ import Std.ProcessCapture as Capture
 import Lyric.Emitter as Emitter
 import Lyric.Lexer
 import Lyric.DiagnosticUtil as DiagUtil
+import Lyric.ContractMeta as Meta
+import Lyric.Iface.{RestoredDependency, noteRestoredDependencies, decodeIface}
+import Lyric.Symbols.{newDefPathInterner}
 
 func tempBase(): String {
   Environment.getVarOrDefault("TMPDIR", Environment.getVarOrDefault("TEMP", Environment.getVarOrDefault("TMP", "/tmp")))
@@ -159,4 +162,77 @@ test "a restored JAR's recorded instances serve a consumer, and an unrecorded on
     }
   }
   assertEqualInt(t0243, 1, "the refusal is T0243")
+}
+
+/// The interface bytes `jar` embeds for package `pkg`.
+func interfaceOf(jar: in String, pkg: in String): slice[Byte] {
+  for e in Meta.readAllInterfacesFromJarFile(jar) {
+    if e.packageName == pkg {
+      return e.bytes
+    }
+  }
+  panic("no interface of " + pkg + " in " + jar)
+}
+
+test "a JAR records the restored packages it was built against, and another surface of one is reported (#10307)" {
+  val dir = Path.join(tempBase(), "lyric-jvm-built-against-" + uuidToString(newUuid()))
+  match File.createDir(dir) {
+    case Ok(_) -> ()
+    case Err(e) -> panic("cannot create temp dir " + dir + ": " + IOError.message(e))
+  }
+  defer {
+    match File.deleteDirRecursive(dir) {
+      case Ok(_) -> ()
+      case Err(_) -> ()
+    }
+  }
+  val none: List[String] = newList()
+  val diags: List[DiagUtil.LocatedDiagnostic] = newList()
+  val bJar = Path.join(dir, "BaLib.jar")
+  assertTrue(
+    buildJar("BaLib", "package BaLib\n\npub func twice(x: in Int): Int = x * 2\n", bJar, none, diags),
+    "B builds"
+  )
+  val restored: List[String] = newList()
+  restored.add("BaLib\t" + bJar)
+  val aJar = Path.join(dir, "BaMid.jar")
+  assertTrue(
+    buildJar(
+      "BaMid",
+      "package BaMid\n\nimport BaLib\n\npub func quad(x: in Int): Int = BaLib.twice(BaLib.twice(x))\n",
+      aJar,
+      restored,
+      diags
+    ),
+    "A builds against B"
+  )
+  val aBytes = interfaceOf(aJar, "BaMid")
+  val against = match decodeIface(aBytes, newDefPathInterner()) {
+    case Ok(i) -> i.header.builtAgainst
+    case Err(e) -> panic(e)
+  }
+  assertEqualInt(against.count, 1, "A records one dependency")
+  assertEqual(against[0].pkg, "BaLib", "it records B")
+
+  val b2Jar = Path.join(dir, "BaLib2.jar")
+  assertTrue(
+    buildJar(
+      "BaLib",
+      "package BaLib\n\npub func twice(x: in Int): Int = x + x\npub func thrice(x: in Int): Int = x * 3\n",
+      b2Jar,
+      none,
+      diags
+    ),
+    "the changed B builds"
+  )
+  val deps: List[RestoredDependency] = newList()
+  deps.add(RestoredDependency(pkg = "BaMid", version = "0.1.0", bytes = aBytes, fromSdk = false))
+  deps.add(RestoredDependency(pkg = "BaLib", version = "0.1.0", bytes = interfaceOf(bJar, "BaLib"), fromSdk = false))
+  assertEqualInt(noteRestoredDependencies(deps).count, 0, "the B it was built against is quiet")
+  val changed: List[RestoredDependency] = newList()
+  changed.add(deps[0])
+  changed.add(
+    RestoredDependency(pkg = "BaLib", version = "0.1.0", bytes = interfaceOf(b2Jar, "BaLib"), fromSdk = false)
+  )
+  assertEqualInt(noteRestoredDependencies(changed).count, 1, "a changed surface is reported")
 }

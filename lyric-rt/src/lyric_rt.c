@@ -69,6 +69,24 @@ void lyric_free(void* p) {
     free(p);
 }
 
+/* Destroy and free a lock slot a kernel malloc'd for a `Std.HttpServerHost.Mutex`
+ * (lyric_malloc_raw + lyric_mutex_init).  The destructor of the opaque type
+ * calls it when the last reference drops (`@nativeDtor`, D283), and the
+ * explicit early release calls it on the pointer it takes out of the object,
+ * so it must accept NULL. */
+void lyric_mutex_free(void* m) {
+    if (!m) return;
+    lyric_mutex_destroy(m);
+    free(m);
+}
+
+/* The same for a `Std.HttpServerHost.Semaphore` slot (lyric_sem_init). */
+void lyric_sem_free(void* s) {
+    if (!s) return;
+    lyric_sem_destroy(s);
+    free(s);
+}
+
 /* Mark a raw lyric_alloc/malloc'd block as a deliberate, provably-safe
  * "leak" LeakSanitizer should not report. Two callers, each a small,
  * bounded, disclosed, PROVEN-safe retention where the alternative is a

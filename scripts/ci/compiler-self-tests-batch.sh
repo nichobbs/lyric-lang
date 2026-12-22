@@ -425,6 +425,7 @@ selftest_files=(
 )
 e2e_entries=(
   scripts/ci/msil-impl-inherits-foreign-e2e.sh
+  scripts/ci/built-against-e2e.sh
   scripts/ci/cfg-gated-test-items-e2e.sh
   scripts/ci/test-runner-project-mode-e2e.sh
   scripts/ci/monad-unknown-member-negative-test.sh
@@ -592,6 +593,12 @@ if run_here "scripts/ci/collection-surface-e2e.sh"; then
   echo "=== scripts/ci/collection-surface-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/collection-surface-e2e.sh dotnet jvm
   ran="$ran collection-surface-e2e"
+fi
+# #10307: a restored package built against another surface of a dependency warns W0044.
+if run_here "scripts/ci/built-against-e2e.sh"; then
+  echo "=== scripts/ci/built-against-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/built-against-e2e.sh
+  ran="$ran built-against-e2e"
 fi
 # #9271: an error in one package is not reported as another package's generated code (dotnet and the JVM).
 if run_here "scripts/ci/diag-origin-collision-e2e.sh"; then

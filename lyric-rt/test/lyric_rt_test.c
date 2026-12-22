@@ -2108,6 +2108,23 @@ static void test_semaphore(void) {
     lyric_sem_post(sem_buf4);
     CHECK(lyric_sem_timedwait(sem_buf4, 0) == 1);
     lyric_sem_destroy(sem_buf4);
+
+    /* lyric_mutex_free / lyric_sem_free: the destructor hook of the native
+     * Mutex and Semaphore kernel types (@nativeDtor).  A slot allocated as the
+     * kernel does is destroyed and freed (a leak or a double free fails the
+     * AddressSanitizer run), and NULL, what an early release leaves behind, is
+     * a no-op. */
+    void* kmu = lyric_malloc_raw(lyric_mutex_size());
+    lyric_mutex_init(kmu);
+    lyric_mutex_lock(kmu);
+    lyric_mutex_unlock(kmu);
+    lyric_mutex_free(kmu);
+    void* ksem = lyric_malloc_raw(lyric_sem_size());
+    lyric_sem_init(ksem, 1);
+    CHECK(lyric_sem_timedwait(ksem, 0) == 1);
+    lyric_sem_free(ksem);
+    lyric_mutex_free(NULL);
+    lyric_sem_free(NULL);
 }
 #endif /* !__wasi__ */
 
