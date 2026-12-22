@@ -7424,6 +7424,13 @@ func sigCallee(c: in LCtx, sym: in SymbolId, owner: in String, name: in String):
   }
 }
 
+func isGenericFn(c: in LCtx, sym: in SymbolId): Bool {
+  match mapGet(c.env.entries, sym.id) {
+    case Some(en) -> en.typeParamCount > 0
+    case None -> false
+  }
+}
+
 /// The callee of `sym` the AST path registered, or the erased instance `Tir.Mono` made at a member's type parameters (D1360).
 func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
   calleeForAst(c, sym, argCount)
@@ -7608,9 +7615,10 @@ func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCal
             case Some(cl) -> Some(value = cl)
             case None -> if n.altName != n.name { calleeByNameAt(c, prefix + n.altName, argCount) } else { None }
           }
-          // A function of a restored package is bound by the linkage table of its interface (D1550).
+          // A function of a restored package is bound by the linkage table of its interface (D1550).  A free generic has no
+          // entry there (its package emits no method for it): the call site reports it by its key (D1548).
           match found {
-            case Some(cl) -> restoredFuncCallee(c, n, cl, argCount)
+            case Some(cl) -> if isGenericFn(c, sym) { found } else { restoredFuncCallee(c, n, cl, argCount) }
             case None -> None
           }
         }

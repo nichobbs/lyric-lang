@@ -156,9 +156,6 @@ pub record MiddleEndOptions {
   /// registers its restored dependencies' too.  A build shares one store among the options of its
   /// packages.
   depDefaults: TirBuild.DepDefaults = TirBuild.newDepDefaults()
-  /// The target's declaring packages emit their hidden exports (docs/70 section 9.4, D1222 on the JVM), so a carried body that reaches
-  /// a private function is complete: the carried-body census holds nothing back (D1248).
-  carriedHiddenEmitted: Bool = false
   /// The target monomorphises functions only (the JVM's policy, D947), which the carried-body census follows.
   carriedFunctionsOnly: Bool = false
   tcFatal: Bool
@@ -2717,7 +2714,7 @@ func pipeReportMonoCensus(label: in String, tbl: in SymbolTable, pb: in TirBuild
 /// A carried generic with its contract clauses and the public-boundary invariant checks of D507 as asserts (D1237, D1238).  A public
 /// declaration whose parameters or result name a type with `invariant:` clauses gets a call of that type's construction checker,
 /// which the consumer writes from the clauses the type's package recorded (`TirBuild.planCarriedChecks`); a declaration whose types
-/// do not record their invariants whole is not carried (`heldBack`), so it stays on the AST path, which checks them.
+/// do not record their invariants whole is not carried (`heldBack`).
 func elaborateCarried(
   dep: in TirBuild.DepDefaults,
   cache: in Map[String, Iface],
@@ -2727,7 +2724,7 @@ func elaborateCarried(
   contracts: in Bool,
   releaseElided: in Bool,
   nextNode: in List[Int],
-  heldBack: in List[String],
+  heldBack: in List[HeldBack],
 ): Option[TirBuild.CarriedBody] {
   val owner = TirContracts.ownerNameOf(key)
   if not b.fn.isPublic {
@@ -2740,7 +2737,7 @@ func elaborateCarried(
   }
   match TirBuild.planCarriedChecks(dep, cache, b.fn, interner) {
     case TirBuild.ChecksHeldBack(why) -> {
-      heldBack.add(key + ": " + why)
+      heldBack.add(HeldBack(key = key, why = "the checks of its boundary's invariants cannot be written: " + why))
       None
     }
     case TirBuild.ChecksPlanned(checkers) -> {
@@ -2778,17 +2775,44 @@ func elaborateCarried(
   }
 }
 
+/// A generic of a restored package the consumer did not specialise, and why.
+pub record HeldBack {
+  key: String
+  why: String
+}
+
+/// The `I0008` message for a lowering refusal that is a call of a generic the build held back (D1548), None for any
+/// other refusal.  `refusal` is a line of a strict census (`caller: a call of a generic function: <DefPath key>`), on
+/// either target.  A held-back item with a working fallback (a member of a generic type, which its package emits) is
+/// never refused, so it is never reported.
+pub func pipeHeldBackRefusal(refusal: in String, heldBack: in List[HeldBack]): Option[String] {
+  val marker = "a call of a generic function: "
+  val at = match Str.indexOf(refusal, marker) { case Some(k) -> k; case None -> return None }
+  val key = Str.substring(refusal, at + marker.length)
+  for h in heldBack {
+    if h.key == key {
+      val caller = if at >= 2 { Str.substring(refusal, 0, at - 2) } else { "this function" }
+      val pkg = match Str.indexOf(key, "::") { case Some(k) -> Str.substring(key, 0, k); case None -> key }
+      return Some(
+        value = caller + " calls " + key + ", a generic function of package " + pkg +
+          " which cannot be specialised here: " +
+          h.why
+      )
+    }
+  }
+  None
+}
+
 /// The provider of a generic callee's carried body (docs/70 §9.4, D1232): asked at each call of a generic that no package
-/// of the bundle declares, it answers from the interfaces registered in `dep`, numbered with `interner`.  A body that
-/// reaches a hidden function the declaring package does not yet emit (`hiddenEmitted` false) is held back and its callee's
-/// key added to `heldBack`, so the call is not specialised.  An instance specialised from a carried body lives in
+/// of the bundle declares, it answers from the interfaces registered in `dep`, numbered with `interner`.  A generic whose
+/// interface cannot describe it (D1548) is not specialised and is added to `heldBack` with the reason.  An instance
+/// specialised from a carried body lives in
 /// the consumer that first asked for it (D1211), so it follows that consumer's contract policy, as the AST copy does: the clauses
 /// are elaborated with the release policy when `releaseElided` is set or `releaseByConsumer` says so for the asking package.
 pub func pipeCarriedProvider(
   dep: in TirBuild.DepDefaults,
   interner: in DefPathInterner,
-  hiddenEmitted: in Bool,
-  heldBack: in List[String],
+  heldBack: in List[HeldBack],
   contracts: in Bool = true,
   releaseElided: in Bool = false,
   releaseByConsumer: in Map[String, Bool] = newMap(),
@@ -2800,7 +2824,7 @@ pub func pipeCarriedProvider(
     val none: Option[TirBuild.CarriedBody] = None
     val release = releaseElided or (match mapGet(releaseByConsumer, consumer) { case Some(r) -> r; case None -> false })
     match defPathKeyOf(interner, sym) {
-      case Some(key) -> match TirBuild.readCarriedBodyForConsumer(dep, cache, key, hiddenEmitted, interner) {
+      case Some(key) -> match TirBuild.readCarriedBodyForConsumer(dep, cache, key, interner) {
         // The clauses become asserts in the generic's body before it is specialised, as `pipeContractsTir` makes them in the
         // bundle's own generics (D1237): the instances `Tir.Mono` makes from it carry them.
         case TirBuild.CarriedFound(b) -> {
@@ -2811,14 +2835,14 @@ pub func pipeCarriedProvider(
             TirUnsigned.lowerUnsignedCarried(TirPropagate.lowerPropagateCarried(interner, b.fn, unlowered))
           )
           if unlowered.count > 0 {
-            heldBack.add(key + ": " + unlowered[0])
+            heldBack.add(HeldBack(key = key, why = unlowered[0]))
             none
           } else {
             elaborateCarried(dep, cache, interner, key, b.copy(fn = lowered), contracts, release, nextNode, heldBack)
           }
         }
-        case TirBuild.CarriedHeldBack(callee) -> {
-          heldBack.add(key + " reaches " + callee)
+        case TirBuild.CarriedUncarriable(why) -> {
+          heldBack.add(HeldBack(key = key, why = why))
           none
         }
         case TirBuild.CarriedAbsent -> none
@@ -2830,14 +2854,13 @@ pub func pipeCarriedProvider(
 
 /// The census of generics of restored packages (docs/70 §12.2, D1232): the package alone is the bundle and every
 /// dependency's interface in `dep` is a provider of carried bodies, so `used` counts the generics specialised from one and
-/// `held back` those whose body reaches a private function nothing emits yet, which are not specialised.
+/// `held back` those the interface cannot describe, which are not specialised.
 /// Runs `monoBundleCarried` a second time beside `pipeReportMonoCensus`, which has no provider: the census is under `--verify-ir` only.
 func pipeReportCarriedCensus(
   label: in String,
   interner: in DefPathInterner,
   dep: in TirBuild.DepDefaults,
   pb: in TirBuild.PackageBuild,
-  hiddenEmitted: in Bool,
   functionsOnly: in Bool,
 ): Unit {
   if dep.ifaces.count == 0 {
@@ -2845,19 +2868,19 @@ func pipeReportCarriedCensus(
   }
   val bundle: List[TirBuild.PackageBuild] = newList()
   bundle.add(pb)
-  val heldBack: List[String] = newList()
+  val heldBack: List[HeldBack] = newList()
   val r = TirMono.monoBundleCarried(
     interner,
     bundle,
     functionsOnly,
     newMap(),
-    pipeCarriedProvider(dep, interner, hiddenEmitted, heldBack)
+    pipeCarriedProvider(dep, interner, heldBack)
   )
-  // The census bundle is the package alone: a carried body that reaches a private function of its declaring package (complete when
-  // the target emits hidden exports) names a symbol that package declares, which no loaded package does here.
+  // The census bundle is the package alone: a carried body that reaches a private function of its declaring package names a
+  // symbol that package declares, which no loaded package does here.
   val bad: List[String] = newList()
   for f in TirMono.verifyMonoBundle(r).failures {
-    if not (hiddenEmitted and Str.contains(f, "is not defined by any loaded package")) {
+    if not Str.contains(f, "is not defined by any loaded package") {
       bad.add(f)
     }
   }
@@ -2872,7 +2895,7 @@ func pipeReportCarriedCensus(
   var shown = 0
   for h in heldBack {
     if shown < 3 {
-      Console.error("    held back: " + h)
+      Console.error("    held back: " + h.key + ": " + h.why)
       shown = shown + 1
     }
   }
@@ -3707,14 +3730,7 @@ pub func pipeCheckFront(
     }
     if verifyIr {
       pipeReportMonoCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
-      pipeReportCarriedCensus(
-        opts.pkgLabel,
-        tirSrc.check.symbols.interner,
-        opts.depDefaults,
-        pb,
-        opts.carriedHiddenEmitted,
-        opts.carriedFunctionsOnly
-      )
+      pipeReportCarriedCensus(opts.pkgLabel, tirSrc.check.symbols.interner, opts.depDefaults, pb, opts.carriedFunctionsOnly)
       pipeReportPropagateCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
       pipeReportHoistCensus(opts.pkgLabel, pb)
       pipeReportContractsCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
