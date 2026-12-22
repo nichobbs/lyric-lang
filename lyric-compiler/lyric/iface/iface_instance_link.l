@@ -34,6 +34,32 @@ pub func restoredInstanceKeys(bytes: in slice[Byte], target: in String): Option[
   }
 }
 
+/// The instance rows the `target` tables of the restored interfaces in `ifaces` record, by instance key (`Lib::Box[uint]`): what a consumer
+/// binds to instead of emitting its own copy of the instance (D1544 item 5).
+pub func restoredInstanceRows(target: in String, ifaces: in Map[String, slice[Byte]]): Map[String, IfLink] {
+  val rows: Map[String, IfLink] = newMap()
+  for pkg in mapKeys(ifaces) {
+    match mapGet(ifaces, pkg) {
+      case Some(bytes) -> match decodeIface(bytes, newDefPathInterner()) {
+        case Ok(i) -> {
+          for t in i.linkage {
+            if t.target == target {
+              for e in t.entries {
+                if ifLinkKindCode(e.kind) == ifLinkKindCode(IfLkInstance) and Str.startsWith(e.key, pkg + "::") {
+                  rows.add(e.key, e)
+                }
+              }
+            }
+          }
+        }
+        case Err(_) -> ()
+      }
+      case None -> ()
+    }
+  }
+  rows
+}
+
 /// The instances among `keys` (`Lib::Box[uint]`) of a restored package whose interface records a `target` table with no instance row for
 /// them (T0243): the package that declares a layout-sensitive generic type emits its instances and records them (D1525), so a consumer
 /// cannot make one.  A package whose interface records no `target` table is not held to it.  `ifaces` are the restored interfaces by
