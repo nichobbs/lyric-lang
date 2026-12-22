@@ -1,0 +1,3 @@
+# MSIL: signatures and fields may name a layout-instance type (#10291, D1539)
+
+A function, field or restored function whose type was a generic record or union at a layout-divergent argument (`Handle[UInt]`) was refused with I0004: the signature pass typed it as the reified generic while the typed IR used the instance class. `CodegenCtx.instanceClasses` now maps the spelling of each instance (`Handle[UInt]`) to its class, filled from the `Tir.Mono` instance list before the signature pass and from the restored packages' recorded rows before their members are registered. The JVM still refuses such a signature (#10297). `layoutsig.l` and `layout-linkage-sig/` pin it.

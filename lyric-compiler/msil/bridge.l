@@ -1161,6 +1161,11 @@ pub func compileToMsilWithVersion(
     singleFileInstByHome = tb.byHome
     singleFileOwnerInsts = tb.ownerInsts
     singleFileTypeInsts = tb.typeInsts
+    // The signature pass below types an instance as the typed IR does (#10291).
+    match tb.instUnit {
+      case Some(iu) -> registerInstanceClassesMsil(cctx, iu, tb.typeInsts)
+      case None -> ()
+    }
     singleFileInstLinks = tb.instanceLinks
     singleFileLayoutKeys = tb.layoutTypeKeys
     for d in tb.monoDiags {
@@ -2066,6 +2071,11 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       case Some(u) -> cctx.tirUnits.add(un, u)
       case None -> ()
     }
+  }
+
+  match projTirBundle.instUnit {
+    case Some(iu) -> registerInstanceClassesMsil(cctx, iu, projTirBundle.typeInsts)
+    case None -> ()
   }
 
   val liftedFiles: List[SourceFile] = newList()

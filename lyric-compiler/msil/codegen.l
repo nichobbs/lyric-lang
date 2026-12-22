@@ -45,7 +45,7 @@ import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Msil.TirLower as TirLower
 import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl}
 import Lyric.Symbols.{SymbolId}
-import Lyric.Iface.{restoredInstanceRows, restoredInterfaceSnapshot, IfLink}
+import Lyric.Iface.{restoredInstanceRows, restoredInterfaceSnapshot, IfLink, addInstanceClass}
 import Msil.Tables
 import Msil.Ffi
 import Msil.Kernel
@@ -661,6 +661,9 @@ pub record CodegenCtx {
   tirCellClasses: Map[String, String] = newMap()
   /// The extern types the TIR lowering has asked the MSIL type of, by CLR name (D1105).
   tirHostTypes: Map[String, MsilType] = newMap()
+  /// The class of each layout-instance type of the build (docs/70 phase 4c, D1539), for the signature pass: by `<origin>::<short key>`
+  /// and by the short key alone (`Handle[UInt]`, empty when two packages' instances share it).
+  instanceClasses: Map[String, String] = newMap()
   /// A union (by class) to one of its registered cases, for the TIR lowering (D972); rebuilt when `caseParentUnion` has
   /// grown (`tirUnionIndexSize` holds the size it was built at).
   tirUnionIndex: Map[String, String] = newMap()
@@ -6063,6 +6066,10 @@ func withoutValueTypeArgsMsil(te: in TypeExpr): TypeExpr {
 // type references via the codegen context (#1183 codegen port).
 pub func typeExprToMsilCtx(cctx: in CodegenCtx, te0: in TypeExpr, pkgName: in String): MsilType {
   val te = withoutValueTypeArgsMsil(te0)
+  match instanceClassOfTypeExpr(cctx.instanceClasses, te, pkgName) {
+    case Some(cn) -> return MClass(cn)
+    case None -> ()
+  }
   match te.kind {
     case TUnit -> MVoid
     case TNever -> MVoid
@@ -17936,6 +17943,41 @@ func bindRecordedInstanceMsil(cctx: in CodegenCtx, envs: in Map[String, TirLower
   }
 }
 
+/// The class of each instance the restored packages record, before their members' signatures are registered: a restored function that
+/// takes or returns one is typed with the producer's class (#10291).
+func registerRestoredInstanceClassesMsil(cctx: in CodegenCtx): Unit {
+  val recorded = restoredInstanceRows("dotnet", restoredInterfaceSnapshot())
+  for k in mapKeys(recorded) {
+    match mapGet(recorded, k) {
+      case Some(row) -> {
+        addRecordedTypeRefMsil(cctx, packageOfInstanceKeyMsil(k), row.owner)
+        addInstanceClass(cctx.instanceClasses, k, row.owner)
+      }
+      case None -> ()
+    }
+  }
+}
+
+/// Record the class each layout instance of the build is emitted as (or, for one a restored package records, the producer's), so the
+/// signature pass types a signature or field that names it as the typed IR does (#10291).
+pub func registerInstanceClassesMsil(
+  cctx: in CodegenCtx, instUnit: in TirLower.TirUnitInput, typeInsts: in TirTypeInsts
+): Unit {
+  val recorded = restoredInstanceRows("dotnet", restoredInterfaceSnapshot())
+  for ti in typeInsts.types {
+    val k = match instUnit.keyOf(ti.tsym.sym.id) { case Some(k) -> k; case None -> continue }
+    var className = typeInstClassNameMsil(ti.home, k)
+    match mapGet(recorded, k) {
+      case Some(row) -> if bindsRecordedInstanceMsil(instUnit, ti.tsym.sym, k) {
+        className = row.owner
+        addRecordedTypeRefMsil(cctx, packageOfInstanceKeyMsil(k), className)
+      }
+      case None -> ()
+    }
+    addInstanceClass(cctx.instanceClasses, k, className)
+  }
+}
+
 /// The record type instances that can be emitted: their field types resolved, their class registered with the lowering so a body and a
 /// signature name it.  An instance whose fields cannot be typed is counted in the census and left out (a caller that needs it falls back).
 func planTypeInstsMsil(
@@ -19521,6 +19563,10 @@ func methodGenericsAsObjectMsil(te: in TypeExpr, names: in List[String]): TypeEx
 
 func typeExprToMsilG(cctx: in CodegenCtx, te0: in TypeExpr, pkgName: in String, generics: in List[String]): MsilType {
   val te = withoutValueTypeArgsMsil(te0)
+  match instanceClassOfTypeExpr(cctx.instanceClasses, te, pkgName) {
+    case Some(cn) -> return MClass(cn)
+    case None -> ()
+  }
   match te.kind {
     case TRef(path) -> {
       val seg = lastSegmentMsil(path)
@@ -27101,6 +27147,7 @@ pub func isSdkStdlibArtifactMsil(art: in SynthesisedArtifact): Bool {
 
 /// per-package `addPackageTokens` pre-scan.
 pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
+  registerRestoredInstanceClassesMsil(cctx)
   // Global two-pass registration (mirrors `registerStdlibArtifactTokens`):
   // ALL types across ALL artifacts are registered before ANY member
   // signature is encoded.  A per-artifact pass would resolve a function

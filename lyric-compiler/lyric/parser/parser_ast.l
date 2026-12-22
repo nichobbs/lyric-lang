@@ -2681,3 +2681,51 @@ pub func hostIterInner(e: in Expr): Option[Expr] {
     case _ -> None
   }
 }
+
+// ---------------------------------------------------------------------------
+// Layout-instance spelling (docs/70 phase 4c): how a type expression names an instance of a layout-sensitive generic.
+// ---------------------------------------------------------------------------
+/// The class of the layout instance the type expression `te`, read in package `pkg`, names, when `classes` (`addInstanceClass`) has one.
+pub func instanceClassOfTypeExpr(classes: in Map[String, String], te: in TypeExpr, pkg: in String): Option[String] {
+  if classes.count == 0 {
+    return None
+  }
+  match te.kind {
+    case TGenericApp(_, _) -> ()
+    case _ -> return None
+  }
+  val short = match instanceTypeExprKey(te) { case Some(k) -> k; case None -> return None }
+  match mapGet(classes, pkg + "::" + short) {
+    case Some(cn) -> Some(value = cn)
+    case None -> match mapGet(classes, short) {
+      case Some(cn) -> if cn.length > 0 { Some(value = cn) } else { None }
+      case None -> None
+    }
+  }
+}
+
+/// How `te` is spelled in an instance key, or None for a form no instance argument takes.
+func instanceTypeExprKey(te: in TypeExpr): Option[String] {
+  match te.kind {
+    case TRef(path) -> Some(value = path.segments[path.segments.count - 1])
+    case TParen(inner) -> instanceTypeExprKey(inner)
+    case TGenericApp(head, args) -> {
+      var res = head.segments[head.segments.count - 1] + "["
+      var first = true
+      for a in args {
+        match a {
+          case TAType(t) -> match instanceTypeExprKey(t) {
+            case Some(k) -> {
+              res = res + (if first { "" } else { "," }) + k
+              first = false
+            }
+            case None -> return None
+          }
+          case TAValue(_) -> return None
+        }
+      }
+      Some(value = res + "]")
+    }
+    case _ -> None
+  }
+}

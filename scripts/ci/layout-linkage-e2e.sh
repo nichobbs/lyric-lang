@@ -58,6 +58,16 @@ if "$lyric_bin" build --manifest "$work/dn/badapp/lyric.toml" --target dotnet -o
 fi
 grep -q "T0243" "$work/dn.bad" || { cat "$work/dn.bad"; echo "::error::dotnet: the refusal is not T0243"; exit 1; }
 
+# Functions whose signatures name an instance type (`Box[UInt]` and friends) and a consumer that calls them, dotnet only (#10291; the
+# JVM refuses such a signature, #10297).
+cp -r scripts/ci/layout-linkage-sig "$work/sig"
+"$lyric_bin" build --manifest "$work/sig/lib/lyric.toml" --target dotnet >/dev/null
+mkdir -p "$work/sig/out"
+"$lyric_bin" build --manifest "$work/sig/app/lyric.toml" --target dotnet -o "$work/sig/out/LaySigApp.dll" >/dev/null
+cp "$work/sig/lib/bin/LaySigLib.dll" "$work/sig/out/"
+(cd "$work/sig/out" && dotnet exec LaySigApp.dll > "$work/sig.out")
+printf '%s\n' true 'h3000000000 h3000000000' true 'true t5' 'true w3000000000' - 3000000000 'h7h3000000000h7' 't1-h2w3' | diff -u - "$work/sig.out"
+
 echo "=== --target jvm"
 cp -r scripts/ci/layout-linkage "$work/jv"
 mkdir -p "$work/jv/lib/bin"

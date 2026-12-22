@@ -179,3 +179,42 @@ pub func restoredSensitiveKeys(ifaces: in Map[String, slice[Byte]]): List[String
   }
   keys
 }
+
+/// `key` without the package qualifiers of its names (`Lib::Box[Lib::Id]` is `Box[Id]`): how a type expression spells an instance.
+pub func unqualifiedInstanceKey(key: in String): String {
+  var res = ""
+  var run = ""
+  var i = 0
+  while i < key.length {
+    val ch = key[i]
+    if ch == ':' and i + 1 < key.length and key[i + 1] == ':' {
+      run = ""
+      i = i + 2
+      continue
+    }
+    if ch == '[' or ch == ']' or ch == ',' {
+      res = res + run + toString(ch)
+      run = ""
+    } else {
+      run = run + toString(ch)
+    }
+    i = i + 1
+  }
+  res + run
+}
+
+/// Records that the instance `key` (`Lib::Box[uint]`) has the class `className` in `classes`: by `<origin>::<short key>` and by the short
+/// key alone, which is empty when two packages' instances share it.
+pub func addInstanceClass(classes: in Map[String, String], key: in String, className: in String): Unit {
+  val origin = match Str.indexOf(key, "::") { case Some(sep) -> Str.substring(key, 0, sep); case None -> "" }
+  val short = unqualifiedInstanceKey(key)
+  val full = origin + "::" + short
+  if classes.containsKey(full) {
+    classes.remove(full)
+  }
+  classes.add(full, className)
+  match mapGet(classes, short) {
+    case Some(other) -> if other != className { classes.remove(short); classes.add(short, "") }
+    case None -> classes.add(short, className)
+  }
+}
