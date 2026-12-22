@@ -132,6 +132,8 @@ record MsilTirBundle {
   /// what the linkage writer records in each package's interface (D1553).
   instanceLinks: List[MsilInstanceLinkIn] = newList()
   layoutTypeKeys: List[String] = newList()
+  /// The monomorphiser's instance table, from which the code generator indexes the instance types by the application they came from (#10291).
+  instanceInfos: List[TirMono.InstanceInfo] = newList()
 }
 
 /// `builds` (one built package each, with the checked-arithmetic policy of its source file in `wrapping` and whether a release
@@ -438,6 +440,7 @@ func msilBundleTir(
       monoDiags = gapDiags,
       instanceLinks = res.instanceLinks,
       layoutTypeKeys = res.layoutTypeKeys,
+      instanceInfos = mono.instances,
       units = res.units,
       censuses = res.censuses,
       instUnit = Some(
@@ -1150,6 +1153,10 @@ pub func compileToMsilWithVersion(
         case Some(u) -> cctx.tirUnits.add(un, u)
         case None -> ()
       }
+    }
+    match tb.instUnit {
+      case Some(iu) -> indexLayoutInstancesMsil(cctx, iu, tb.typeInsts, tb.instanceInfos, one, declaredNames)
+      case None -> ()
     }
     match mapGet(tb.censuses, pkgName) {
       case Some(cs) -> {
@@ -2066,6 +2073,17 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       case Some(u) -> cctx.tirUnits.add(un, u)
       case None -> ()
     }
+  }
+  match projTirBundle.instUnit {
+    case Some(iu) -> indexLayoutInstancesMsil(
+      cctx,
+      iu,
+      projTirBundle.typeInsts,
+      projTirBundle.instanceInfos,
+      projTirBuilds,
+      projTirDeclared
+    )
+    case None -> ()
   }
 
   val liftedFiles: List[SourceFile] = newList()

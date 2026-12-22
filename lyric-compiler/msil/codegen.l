@@ -44,6 +44,8 @@ import Msil.Lowering
 import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Msil.TirLower as TirLower
 import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl}
+import Lyric.Tir.Build.{InstanceTypeIndex, indexInstance, indexPackageTable, instanceClassOfType, PackageBuild}
+import Lyric.Tir.Mono.{InstanceInfo}
 import Lyric.Symbols.{SymbolId}
 import Lyric.Iface.{restoredInstanceRows, restoredInterfaceSnapshot, IfLink}
 import Msil.Tables
@@ -646,6 +648,8 @@ pub record CodegenCtx {
   // The TIR of each package of the build by package name, and the linkage table the TIR lowering reads for it, built
   // on first use (docs/70 phase 4c, D961).  Empty only for a package the build does not reach.
   tirUnits: Map[String, TirLower.TirUnitInput] = newMap()
+  /// The classes of the layout instances the build's source types name (`Handle[UInt]`, #10291), filled before any signature is typed.
+  instanceIndex: InstanceTypeIndex = InstanceTypeIndex()
   tirEnvs: Map[String, TirLower.TirLowerEnv] = newMap()
   /// The classes of the package's `record` and exposed record declarations, as the AST lowering registered them: not an opaque or
   /// protected type, which register a constructor token too.
@@ -6194,6 +6198,10 @@ pub func typeExprToMsilCtx(cctx: in CodegenCtx, te0: in TypeExpr, pkgName: in St
       }
     }
     case TGenericApp(head, args) -> {
+      match instanceClassOfType(cctx.instanceIndex, pkgName, te) {
+        case Some(cls) -> return MClass(className = cls)
+        case None -> ()
+      }
       val headSeg = lastSegmentMsil(head)
       if builtinTaskHeadMsil(cctx, head, args, pkgName) {
         match args[0] {
@@ -17936,6 +17944,56 @@ func bindRecordedInstanceMsil(cctx: in CodegenCtx, envs: in Map[String, TirLower
   }
 }
 
+/// Index the instance types of the build by the application each came from, with the class the code generator emits or binds for it
+/// (`planTypeInstsMsil` chooses the same way), and each build's own name table, so the typing of a written `Handle[UInt]` names that
+/// class (#10291).  Call it before the signatures of any package are typed.
+pub func indexLayoutInstancesMsil(
+  cctx: in CodegenCtx,
+  instUnit: in TirLower.TirUnitInput,
+  typeInsts: in TirTypeInsts,
+  infos: in List[InstanceInfo],
+  builds: in List[PackageBuild],
+  declared: in Map[String, String],
+): Unit {
+  if typeInsts.types.count == 0 {
+    return
+  }
+  for b in builds {
+    match b.host {
+      case Some(h) -> {
+        val name = match mapGet(declared, b.pkg.name) { case Some(d) -> d; case None -> b.pkg.name }
+        indexPackageTable(cctx.instanceIndex, name, h.symbols)
+      }
+      case None -> ()
+    }
+  }
+  val infoOf: Map[Int, InstanceInfo] = newMap()
+  for info in infos {
+    infoOf.add(info.inst.id, info)
+  }
+  val recorded = restoredInstanceRows("dotnet", restoredInterfaceSnapshot())
+  for ti in typeInsts.types {
+    val k = match instUnit.keyOf(ti.tsym.sym.id) { case Some(k) -> k; case None -> "" }
+    match mapGet(infoOf, ti.tsym.sym.id) {
+      case Some(info) -> {
+        var className = typeInstClassNameMsil(ti.home, k)
+        match mapGet(recorded, k) {
+          case Some(row) -> if bindsRecordedInstanceMsil(instUnit, ti.tsym.sym, k) {
+            className = row.owner
+            addRecordedTypeRefMsil(cctx, packageOfInstanceKeyMsil(k), className)
+          }
+          case None -> ()
+        }
+        val originKey = match instUnit.keyOf(info.origin.id) { case Some(o) -> o; case None -> "" }
+        val colon = String.lastIndexOfRaw(originKey, ":")
+        val head = String.substring(originKey, colon + 1, originKey.length - colon - 1)
+        indexInstance(cctx.instanceIndex, head, info.origin, info.args, className)
+      }
+      case None -> ()
+    }
+  }
+}
+
 /// The record type instances that can be emitted: their field types resolved, their class registered with the lowering so a body and a
 /// signature name it.  An instance whose fields cannot be typed is counted in the census and left out (a caller that needs it falls back).
 func planTypeInstsMsil(
@@ -19659,6 +19717,10 @@ func typeExprToMsilGApp(
   pkgName: in String,
   generics: in List[String],
 ): MsilType {
+  match instanceClassOfType(cctx.instanceIndex, pkgName, TypeExpr(kind = TGenericApp(head = head, args = args), span = head.span)) {
+    case Some(cls) -> return MClass(className = cls)
+    case None -> ()
+  }
   val headSeg = lastSegmentMsil(head)
   if builtinTaskHeadMsil(cctx, head, args, pkgName) {
     match args[0] {
@@ -19810,6 +19872,10 @@ func typeExprToMsilGenBody(
     }
     case TParen(inner) -> typeExprToMsilGenBody(cctx, inner, pkgName, generics)
     case TGenericApp(head, args) -> {
+      match instanceClassOfType(cctx.instanceIndex, pkgName, te) {
+        case Some(cls) -> return MClass(className = cls)
+        case None -> ()
+      }
       // Mirror typeExprToMsilCtx's TGenericApp handler but recurse each type
       // arg through typeExprToMsilGenBody so generic type variables erase to
       // MObject (#3332).  The outer head is always a concrete type (Result,
@@ -19964,6 +20030,10 @@ func typeExprToMsilGenSig(
     }
     case TParen(inner) -> typeExprToMsilGenSig(cctx, inner, pkgName, generics)
     case TGenericApp(head, args) -> {
+      match instanceClassOfType(cctx.instanceIndex, pkgName, te) {
+        case Some(cls) -> return MClass(className = cls)
+        case None -> ()
+      }
       // Mirror typeExprToMsilGenBody's TGenericApp handler: recurse each type
       // arg through typeExprToMsilGenSig so generic vars erase to MObject and
       // List[Byte] uses sliceElemMsilGenSig (Byte→MByte) not the scalar path
