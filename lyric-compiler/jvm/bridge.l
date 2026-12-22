@@ -25,7 +25,7 @@ import Lyric.AnnotationMetaEmit as AnnotationMeta
 import Lyric.IfaceBuild as IfaceBuild
 import Jvm.Linkage.{withJvmFunctionLinkage, packageClassOwner, setRestoredJvmLinks}
 import Jvm.LinkageInst.{InstanceLinkIn, InstanceMember, setInstanceLinkage, withJvmInstanceLinkage}
-import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys, LinkageProblem}
+import Lyric.Iface.{restoredInstanceGaps, restoredInstanceRows, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys, LinkageProblem}
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Lexer
 import Lyric.Parser
@@ -1884,6 +1884,37 @@ func jvmBundleTirUnits(
   res
 }
 
+/// The package part of an instance key (`Lib::Box[UInt]`).
+func packageOfInstanceKey(key: in String): String {
+  match Str.indexOf(key, "::") {
+    case Some(sep) -> Str.substring(key, 0, sep)
+    case None -> ""
+  }
+}
+
+/// Whether the build can use the recorded class of the instance `key` of the type `sym`: no `impl` block of this build targets it for an
+/// interface of another package, whose method the recorded class would not have (the .NET backend's `bindsRecordedInstanceMsil`).
+func bindsRecordedInstanceJvm(
+  interner: in DefPathInterner,
+  erased: in List[TirBuild.PackageBuild],
+  sym: in SymbolId,
+  key: in String,
+): Bool {
+  val origin = packageOfInstanceKey(key)
+  for b in erased {
+    for im in b.pkg.impls {
+      val targets = match im.target { case TNamed(ts, _) -> ts.id == sym.id; case _ -> false }
+      if targets {
+        val ik = match defPathKeyOf(interner, im.iface) { case Some(k) -> k; case None -> "" }
+        if not Str.startsWith(ik, origin + "::") {
+          return false
+        }
+      }
+    }
+  }
+  true
+}
+
 /// The record types `Tir.Mono` made at a layout-divergent argument (D1525, D1540), each with the unit that holds its class: the package that
 /// declares the generic, or, for a generic no unit of the build declares (a restored dependency's), the build's last package.  A union
 /// instance carries its case symbols (D1547).
@@ -1933,25 +1964,32 @@ func typeInstancesOf(
       case None -> ()
     }
   }
+  val recorded = restoredInstanceRows("jvm", restoredInterfaceSnapshot())
   for en in last.pkg.symbols {
     val caseSyms: List[SymbolId] = match mapGet(last.cases, en.sym.id) { case Some(cs) -> cs; case None -> newList() }
     if isInstance.containsKey(en.sym.id) and (en.isRecord or caseSyms.count > 0) {
       match en.kind {
         case TSkType -> match defPathKeyOf(interner, en.sym) {
-          case Some(k) -> match mapGet(homeOf, en.sym.id) {
-            case Some(h) -> match mapGet(realNames, h) {
-              case Some(real) -> res.add(
-                TirLower.TirTypeInstIn(
-                  tsym = en,
-                  key = k,
-                  home = h,
-                  homePkg = real,
-                  cases = caseSyms
+          case Some(k) -> if recorded.containsKey(k) and bindsRecordedInstanceJvm(interner, erased, en.sym, k) {
+            // The restored package's compiled JAR holds this instance's class and its members (D1544 item 5): the build names them and
+            // emits neither.  An empty home is no unit of this build.
+            res.add(TirLower.TirTypeInstIn(tsym = en, key = k, home = "", homePkg = packageOfInstanceKey(k), cases = caseSyms))
+          } else {
+            match mapGet(homeOf, en.sym.id) {
+              case Some(h) -> match mapGet(realNames, h) {
+                case Some(real) -> res.add(
+                  TirLower.TirTypeInstIn(
+                    tsym = en,
+                    key = k,
+                    home = h,
+                    homePkg = real,
+                    cases = caseSyms
+                  )
                 )
-              )
+                case None -> ()
+              }
               case None -> ()
             }
-            case None -> ()
           }
           case None -> ()
         }
