@@ -1104,3 +1104,41 @@ test "collectTransitiveDepDlls: a path dependency in another workspace keeps its
   assertTrue(Str.startsWith(result[0], "Fixture.X\t"), "recorded as Fixture.X: " + result[0])
   cleanup(root)
 }
+
+func dependencyManifest(root: in String, dir: in String, pkg: in String, deps: in String): String {
+  mkPackageDir(
+    root,
+    dir,
+    "[package]\nname = \"" + pkg + "\"\nversion = \"0.1.0\"\n[project]\nname = \"" + pkg + "\"\n[project.packages]\n\"" + pkg +
+      "\" = \"src\"\n" + deps
+  )
+}
+
+test "duplicatePackageProblems: two dependencies providing one package is B0065, a diamond is not (#10294)" {
+  val root = freshTempDir("dup-pkg")
+  defer {
+    cleanup(root)
+  }
+  val _ = dependencyManifest(root, "shared", "Base", "")
+  val x = dependencyManifest(root, "x", "Shared", "[dependencies]\nBase = { path = \"../shared\" }\n")
+  val y = dependencyManifest(root, "y", "Shared", "[dependencies]\nBase = { path = \"../shared\" }\n")
+  assertTrue(x != y, "two directories")
+  val appDir = dependencyManifest(
+    root,
+    "app",
+    "App",
+    "[dependencies]\nX = { path = \"../x\" }\nY = { path = \"../y\" }\n"
+  )
+  val mfPath = Path.join(appDir, "lyric.toml")
+  val manifest = match Mf.parseManifest(
+    match File.readText(mfPath) { case Ok(t) -> t; case Err(e) -> panic(IOError.message(e)) },
+    mfPath
+  ) {
+    case Ok(m) -> m
+    case Err(e) -> panic("cannot parse fixture manifest: " + Mf.ManifestError.message(e))
+  }
+  val noDlls: List[String] = newList()
+  val problems = Cli.duplicatePackageProblems(manifest, appDir, noDlls)
+  assertEqualInt(problems.count, 1, "Shared is provided twice; Base, reached twice through one directory, is not")
+  assertTrue(Str.startsWith(problems[0], "error[B0065]: package 'Shared'"), "the error names the package: " + problems[0])
+}

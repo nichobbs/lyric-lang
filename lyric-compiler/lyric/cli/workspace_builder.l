@@ -31,6 +31,7 @@ import Lyric.Pipeline as Pipe
 import Lyric.Parser as Parser
 import Lyric.Generator as Generator
 import Lyric.Lockfile as LF
+import Lyric.RestoredPackages as RP
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. Public API
@@ -1217,6 +1218,75 @@ func depNativeLibDecls(manifest: in Mf.Manifest, mfDir: in String): List[NativeL
   decls
 }
 
+/// The error for a package name two dependencies provide, one line per name (B0065): a package is found by its name, so a consumer
+/// that sees two cannot tell which one a name means.  `manifest` is the project's own, `restoredDlls` the `name\tpath` entries of the
+/// Lyric packages restored from a registry.  A local dependency reached twice (a diamond) is one directory and is not counted twice.
+pub func duplicatePackageProblems(
+  manifest: in Mf.Manifest, mfDir: in String, restoredDlls: in List[String]
+): List[String] {
+  val problems: List[String] = newList()
+  val owners: Map[String, String] = newMap()
+  val wsCtx: Option[Ws.WorkspaceContext] = Ws.findWorkspaceRoot(mfDir)
+  val lf = lockFileOf(mfDir, wsCtx)
+  val note = { name: String, origin: String ->
+    match mapGet(owners, name) {
+      case Some(first) -> if first != origin {
+        problems.add(
+          "error[B0065]: package '" + name + "' is provided twice: by " + first + " and by " + origin +
+            "; a package name can come from one dependency only, so drop one of them or rename its package"
+        )
+      }
+      case None -> owners.add(name, origin)
+    }
+  }
+  val noteManifest = { mf: Mf.Manifest, origin: String ->
+    match mf.project {
+      case Some(proj) -> for pe in proj.packages {
+        note(pe.name, origin)
+      }
+      case None -> note(mf.packageSection.name, origin)
+    }
+  }
+  noteManifest(manifest, "this project (" + canonicalDir(mfDir) + ")")
+  val visited: List[String] = newList()
+  visited.add(canonicalDir(mfDir))
+  val queue: List[String] = newList()
+  enqueueLocalDeps(manifest, mfDir, wsCtx, lf, visited, queue)
+  var qi = 0
+  while qi < queue.count {
+    val depDir = queue[qi]
+    qi += 1
+    if isGeneratorDep(depDir) {
+      continue
+    }
+    val depToml = Path.join(depDir, "lyric.toml")
+    match File.readText(depToml) {
+      case Err(_) -> ()
+      case Ok(text) -> match Mf.parseManifest(text, depToml) {
+        case Err(_) -> ()
+        case Ok(depMf) -> {
+          noteManifest(depMf, "the dependency in " + depDir)
+          enqueueLocalDeps(depMf, depDir, wsCtx, lf, visited, queue)
+        }
+      }
+    }
+  }
+  for entry in restoredDlls {
+    val tabPos = Str.indexOfRaw(entry, "\t")
+    val dll = if tabPos >= 0 { entry.substring(tabPos + 1, entry.length - tabPos - 1) } else { entry }
+    match RP.loadRestoredPackage(dll) {
+      case Err(_) -> ()
+      // The standard library ships with the SDK and is also a registry package, so it may be named both ways.
+      case Ok(arts) -> for a in arts {
+        if not Str.startsWith(a.packageName, "Std.") {
+          note(a.packageName, "the restored package " + canonicalDir(dll))
+        }
+      }
+    }
+  }
+  problems
+}
+
 /// Resolve every dependency a manifest declares — workspace deps (built
 /// recursively via `buildWorkspaceDeps`), local `path = "..."` deps, and
 /// `[nuget]` assets that are themselves Lyric packages — into the
@@ -1447,6 +1517,10 @@ pub func resolveManifestDependenciesAs(
     warnIfNugetUnresolved(mfDir, manifest.nuget, nugetPaths)
   }
   val (nugetLyricEntries, nugetThirdPartyPaths) = partitionNugetLyricDeps(nugetPaths)
+  for problem in duplicatePackageProblems(manifest, mfDir, nugetLyricEntries) {
+    printErr(problem)
+    hadUnsupportedDep = true
+  }
   // #6697: NuGet is the dotnet-only package channel
   // (docs/39-package-registry.md §"NuGet.org as the .NET channel"; Maven is
   // the JVM channel). A NuGet-restored Lyric package ships an MSIL .dll with
