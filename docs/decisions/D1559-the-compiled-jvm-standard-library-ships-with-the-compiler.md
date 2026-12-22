@@ -15,6 +15,6 @@ D1551 made the installed compiled standard library a restored dependency read th
 
 ## Consequences
 
-- The JAR in the release archive's `lib/` needs `publish.yml`'s "Stage stdlib into lib/" step to copy it. That edit is not part of this change; until it lands a release archive does not contain the JAR.
+- The JAR in the release archive's `lib/` needs `publish.yml`'s "Stage stdlib into lib/" step to copy it. That edit is not part of this change (#10301); until it lands a release archive does not contain the JAR.
 - Staging the standard library builds it twice (.NET and JVM), about a minute more.
 - A development tree is unaffected: its stdlib source is reachable and is compiled into the output as before.
