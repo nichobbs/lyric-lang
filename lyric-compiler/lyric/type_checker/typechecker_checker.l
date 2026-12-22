@@ -2719,7 +2719,7 @@ func reportImplDefaultMismatches(
         // A default declared in a package restored from its contract
         // metadata is a call to the thunk compiled from it (#7827); its
         // expression is not known here, so it is not compared.
-        case Some(me) -> if sameDefaultExpr(tbl, ifacePkg, implPkg, ie, me) or isDefaultThunkCall(ie) or isDefaultThunkCall(me) {
+        case Some(me) -> if sameDefaultExpr(tbl, ifacePkg, implPkg, ie, me) or isDefaultThunkCall(ie) or isDefaultThunkCall(me) or isUncarriedDefaultMark(ie) or isUncarriedDefaultMark(me) {
           ""
         } else {
           subject + " has a different default from the one interface '" + ifaceName + "' declares; " + through +

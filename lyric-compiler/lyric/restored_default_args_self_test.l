@@ -342,6 +342,28 @@ func methodAndDotNamedLines(): List[String] {
   e
 }
 
+// A generic protected type's constructor takes every field, so a restored consumer that leaves one out passes its declared
+// default: without it recorded the consumer passed 0 and broke the invariant (D1563).
+func protectedLib(): String {
+  "package Rd.Lib\n\npub protected type Cell[T] {\n  var n: Int = 1\n  invariant: n > 0\n\n  func get(): Int {\n    n\n  }\n}\n"
+}
+
+func protectedApp(): String {
+  "package Rd.App\n\nimport Rd.Lib\n\nfunc main(): Unit {\n  val c: Cell[String] = Cell()\n  println(toString(c.get()))\n}\n"
+}
+
+test "a restored generic protected type's omitted field takes its declared default on dotnet (D1563)" {
+  val e: List[String] = newList()
+  e.add("1")
+  assertLines("dotnet protected", runRestored("protected", false, protectedLib(), protectedApp()), e)
+}
+
+test "a restored generic protected type's omitted field takes its declared default on the JVM (D1563)" {
+  val e: List[String] = newList()
+  e.add("1")
+  assertLines("jvm protected", runRestored("protected", true, protectedLib(), protectedApp()), e)
+}
+
 // True when a consumer of `libSrc` compiles; the library must.
 func consumerCompiles(label: in String, jvm: in Bool, libSrc: in String, appSrc: in String): Bool {
   val dir = freshTempDir(label + (if jvm { "-jvm" } else { "-dotnet" }))

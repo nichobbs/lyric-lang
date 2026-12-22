@@ -11,7 +11,7 @@ package Lyric.VerifierIface
 import Std.Core
 import Std.Collections
 import Lyric.Lexer
-import Lyric.Resolve.{funcDefPath, methodDefPath}
+import Lyric.Resolve.{dottedDefPath, funcDefPath}
 import Lyric.Parser
 import Lyric.Parser as Px
 import Lyric.Symbols
@@ -692,7 +692,7 @@ pub func callerKeyOf(pkg: in String, fn: in FunctionDecl): String {
     i = i + 1
   }
   if dot > 0 {
-    defPathKey(methodDefPath(typeDefPath(pkg, fn.name.substring(0, dot)), fn.name.substring(dot + 1), fn.params))
+    defPathKey(dottedDefPath(pkg, fn.name, fn.params))
   } else {
     defPathKey(funcDefPath(pkg, fn.name, fn.params))
   }

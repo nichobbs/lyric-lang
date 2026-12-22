@@ -804,9 +804,8 @@ func noteProtectedFieldDefaults(
   acc: in Map[String, Map[String, IfDefault]],
   decl: in ProtectedTypeDecl,
 ): Unit {
-  if decl.generics.isSome() {
-    return
-  }
+  // A generic type's field default is recorded too when it builds without the type's parameters (a literal): its constructor
+  // takes every field, so a consumer that leaves one out must pass the declared value (D1563).
   val built: List[IfDefault] = newList()
   val names: List[String] = newList()
   val env = newBuildEnvSharing(ctx, counter)
@@ -815,7 +814,7 @@ func noteProtectedFieldDefaults(
     match m {
       case PMField(pf) -> match protectedFieldInit(pf) {
         case Some(fi) -> match buildExpr(env, fi.init) {
-          case Some(t) -> {
+          case Some(t) -> if not (decl.generics.isSome() and tyMentionsParam(t.ty)) {
             names.add(fi.name)
             built.add(IfDefault(expr = t, entries = newList()))
           }

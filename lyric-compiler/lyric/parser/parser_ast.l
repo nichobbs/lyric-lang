@@ -2564,6 +2564,40 @@ pub func thunkTypeKey(te: in TypeExpr): String {
   }
 }
 
+/// The marker a declaration built from a package interface gives a parameter or field whose default the interface does not
+/// carry at hand: `panic(uncarriedDefaultText())`.  A consumer that needs the value takes it from the interface's recorded
+/// default; a call that finds none is I0017, never a made-up value.
+pub func uncarriedDefaultText(): String {
+  "__lyric_uncarried_default"
+}
+
+/// Whether `e` is that marker.
+pub func isUncarriedDefaultMark(e: in Expr): Bool {
+  match stripExprParens(e).kind {
+    case ECall(fn, args) -> args.count == 1 and
+      (
+        match fn.kind {
+          case EPath(p) -> p.segments.count == 1 and p.segments[0] == "panic"
+          case _ -> false
+        }
+      ) and
+      (
+        match args[0] {
+          case CAPositional(a) -> match a.kind {
+            case ELiteral(l) -> match l {
+              case LString(t) -> t ==
+                uncarriedDefaultText()
+              case _ -> false
+            }
+            case _ -> false
+          }
+          case _ -> false
+        }
+      )
+    case _ -> false
+  }
+}
+
 /// True when `e` calls a default thunk (`defaultThunkName`), bare or
 /// package-qualified: the default of a parameter declared in a package
 /// restored from its contract metadata, whose expression is not known here.

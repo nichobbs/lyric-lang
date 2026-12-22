@@ -11202,7 +11202,7 @@ func buildForeignDefaultArg(
   }
   val rd = match readCarriedDefault(env.ctx.dep, env.ctx.depRead, key, p.name, env.ctx.tbl.interner) {
     case Some(x) -> x
-    case None -> return buildForeignLiteralDefault(env, call, p, pty)
+    case None -> return buildForeignLiteralDefault(env, call, key, p, pty)
   }
   for en in rd.entries {
     if not env.syms.containsKey(en.sym.id) {
@@ -11224,10 +11224,22 @@ func buildForeignDefaultArg(
 /// loaded as source): when it is a plain literal its type is the literal's own, so it needs no
 /// checker table of the declaring package; the conversion to the parameter's type is the call's.
 /// Any other default is counted.
-func buildForeignLiteralDefault(env: in BuildEnv, call: in Expr, p: in ResolvedParam, pty: in Ty): Option[TExpr] {
+func buildForeignLiteralDefault(
+  env: in BuildEnv, call: in Expr, calleeKey: in String, p: in ResolvedParam, pty: in Ty
+): Option[TExpr] {
   val d = match p.dfltExpr {
     case Some(x) -> x
     case None -> return uncoveredExpr(env, call, "a default argument declared in another package")
+  }
+  if isUncarriedDefaultMark(d) {
+    return rejectExpr(
+      env,
+      call,
+      "I0017",
+      "the package interface of `" + keyPackage(calleeKey) + "` carries no default for `" + p.name + "` of `" +
+        calleeKey +
+        "`; pass it explicitly, or rebuild and republish the library"
+    )
   }
   val natural: Option[Ty] = match d.kind {
     case ELiteral(l) -> match l {

@@ -11,6 +11,7 @@ import Std.Collections
 import Std.String as Str
 import Std.Parse as Parse
 import Lyric.Parser.{defaultThunkPrefix}
+import Lyric.Symbols
 
 /// The number of parameters `key` (`Pkg::name(P1,P2)`) records for the function `name` of `pkg`, or -1 when
 /// `key` is not the key of a function of that name.
@@ -84,23 +85,16 @@ pub record ExtraEmittedNames {
   prefixes: List[String]
 }
 
-func lastSegmentName(seg: in String): String {
-  match Str.indexOf(seg, "(") {
-    case Some(k) -> Str.substring(seg, 0, k)
-    case None -> seg
-  }
-}
-
 pub func extraEmittedNames(i: in Iface): ExtraEmittedNames {
   val exact: Map[String, Bool] = newMap()
   val prefixes: List[String] = newList()
   for d in i.decls {
     if ifVisCode(d.vis) == ifVisCode(IfPublic) {
       if ifKindCode(d.kind) == ifKindCode(IfKMethod) and d.path.segments.count == 2 {
-        exact.add(lastSegmentName(d.path.segments[0]) + "." + lastSegmentName(d.path.segments[1]), true)
+        exact.add(segmentName(d.path.segments[0]) + "." + segmentName(d.path.segments[1]), true)
       }
       if ifKindCode(d.kind) == ifKindCode(IfKDistinct) and d.path.segments.count == 1 {
-        prefixes.add(lastSegmentName(d.path.segments[0]) + ".")
+        prefixes.add(segmentName(d.path.segments[0]) + ".")
       }
     }
   }

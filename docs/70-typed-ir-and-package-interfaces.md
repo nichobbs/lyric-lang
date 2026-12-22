@@ -167,6 +167,9 @@ The rendered DefPath joins the package and the path with `::`. A type is
 (`extern::System.Collections.Generic.List`1`), so every extern type naming
 one host type is one declaration wherever it is written. A declaration with
 no package (the checker's flat entry point) has no DefPath and a fresh id.
+A dot-named function `func Type.m` is `Pkg::Type::m!fn(..)`: the mark keeps it
+apart from a method `m` that `Type` declares in its own body, and is always
+there (D1563).
 
 ### 4.3 Visibility rules
 
@@ -1175,7 +1178,7 @@ Release after; republish the ecosystem.
 
   Status of 5b part 11 (D1548): a restored generic the consumer cannot specialise (an `invariant:` or contract the interface cannot carry) is `I0008` at the call that needs it, naming the generic and the reason, not `I0004`/`J0010`. Open: #10299 makes those cases carriable.
 
-  Status of 5b part 12 (D1561): the interface carries contracts, invariants and `pub` defaults that use `match`, value blocks, lambdas and interface calls, and a protected type adds no boundary check; a `pub` default that still cannot be carried is `I0015`.
+  Status of 5b part 12 (D1561): the interface carries contracts, invariants and `pub` defaults that use `match`, value blocks, lambdas and interface calls, and a protected type adds no boundary check; a `pub` default that still cannot be carried is `I0015`. A call that needs a default the interface does not carry is `I0017` (D1563; the items built from an interface mark such a default, where they once held `0`).
 
   Status of 5c part 1 (D1551): the installed compiled standard library is a restored dependency. With no stdlib source directory reachable (a release install) `Lyric.Emitter.compiledStdlibArtifacts` loads `Lyric.Stdlib.dll` (`Lyric.Stdlib.Jvm.jar`) and every build adds it to its restored artifacts; the checker reads `Std.*` from the embedded interfaces and `Tir.Mono` takes the generic bodies from the interface provider, so the contract metadata carries no generic body for any package (owner ruling of 2026-12-21, D1543). `stdlibSourcesFromCompiledBundle`, its JVM twin and the compiled-bundle branch of `findStdlibSourcesForTarget` are deleted; `lyric prove`, the language server and `[layers]` read the interfaces and contracts. Pinned by `msil_stdlib_interfaces_self_test.l`, `restored_stdlib_async_self_test.l`, `jvm_stdlib_compiled_bundle_self_test.l`. Native is unchanged (source-loaded). Left in 5c: shipping a compiled JVM standard library (none is built today), deleting `ContractMeta*` and the `RestoredPackages` synthesis.
 

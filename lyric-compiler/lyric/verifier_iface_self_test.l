@@ -457,7 +457,7 @@ test "callerKeyOf names a dotted function as a method of its type (D1178)" {
       case _ -> ()
     }
   }
-  assertTrue(key.startsWith("U::Box::get("), "a method of Box, not a function named Box.get: " + key)
+  assertTrue(key.startsWith("U::Box::get!fn("), "a member of Box with the dot-named mark: " + key)
 }
 
 test "a Proven recorded at another verifier version is not a proof (D1188)" {

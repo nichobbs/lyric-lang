@@ -779,8 +779,8 @@ test "a member's signature is renumbered to its own symbol: owner parameters fir
 
 /// The key the checker gives a dot-named function, from the key the interface declares it by (`P::Foo::pick(..)` is `P::Foo.pick(..)`).
 func calleeKeyOfDotted(declKey: in String, owner: in String, name: in String): String {
-  "P::" + owner + "." + name +
-    declKey.substring(("P::" + owner + "::" + name).length, declKey.length - ("P::" + owner + "::" + name).length)
+  val prefix = "P::" + owner + "::" + name + "!fn"
+  "P::" + owner + "." + name + declKey.substring(prefix.length, declKey.length - prefix.length)
 }
 
 func carriedDottedAt(src: in String, owner: in String, name: in String): Option[TirBuild.CarriedBody] {
@@ -792,7 +792,7 @@ func carriedDottedAt(src: in String, owner: in String, name: in String): Option[
         case Ok(i) -> {
           for d in i.decls {
             val declKey = defPathKey(d.path)
-            if Str.startsWith(declKey, "P::" + owner + "::" + name + "(") {
+            if Str.startsWith(declKey, "P::" + owner + "::" + name + "!fn(") {
               return TirBuild.readCarriedBody(
                 dep,
                 TirBuild.newIfaceCache(),
@@ -849,13 +849,67 @@ test "a body that reads a field of an opaque type is carried: the consumer's bac
   }
 }
 
+test "a record method and a dot-named function of one signature have their own keys and defaults" {
+  val src = "package P\n\npub record Acc {\n  n: Int\n  func scaled(self: in Acc, k: in Int = 7): Int = self.n - k\n}\n\npub func Acc.scaled(self: in Acc, k: in Int = 3): Int = self.n + k\n"
+  val dump = dumpOf(src)
+  has(
+    dump,
+    "P::Acc::scaled(Acc,Int)(self: in P::Acc, k: in Int = {7 : Int}): Int",
+    "the record method keeps its key and default"
+  )
+  has(
+    dump,
+    "P::Acc::scaled!fn(Acc,Int)(self: in P::Acc, k: in Int = <default>): Int",
+    "the function has a key of its own"
+  )
+}
+
+test "a dot-named generic function of an interface written without the mark is still read (D1563)" {
+  val src = "package P\n\npub record Foo {\n  n: Int\n}\n\npub func Foo.pick[T](self: in Foo, a: in T, b: in T): T = a\n"
+  match buildIfaceOutcome(checked(src), newList(), targets()) {
+    case IOBuilt(b) -> {
+      val it = newDefPathInterner()
+      match decodeIface(b.bytes, it) {
+        case Ok(i) -> {
+          val decls: List[IfDecl] = newList()
+          var key = ""
+          for d in i.decls {
+            if d.path.segments.count == 2 {
+              key = "P::Foo.pick" + d.path.segments[1].substring("pick!fn".length, d.path.segments[1].length - "pick!fn".length)
+              val segs: List[String] = newList()
+              segs.add(d.path.segments[0])
+              segs.add(d.path.segments[1].replace("!fn", ""))
+              decls.add(d.copy(path = DefPath(pkg = d.path.pkg, segments = segs)))
+            } else {
+              decls.add(d)
+            }
+          }
+          match encodeIface(i.copy(decls = decls), it) {
+            case Ok(bytes) -> {
+              val dep = TirBuild.newDepDefaults()
+              TirBuild.registerInterface(dep, "P", bytes)
+              assertTrue(
+                isSome(TirBuild.readCarriedBody(dep, TirBuild.newIfaceCache(), key, newDefPathInterner())),
+                "the body is read under " + key
+              )
+            }
+            case Err(e) -> assertTrue(false, e)
+          }
+        }
+        case Err(e) -> assertTrue(false, e)
+      }
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}
+
 test "dottedToMemberKey maps only a dot-named function's key" {
   match TirBuild.dottedToMemberKey("P::Vec.total(Vec[N])") {
-    case Some(k) -> assertEqual(k, "P::Vec::total(Vec[N])", "the declaration's key")
+    case Some(k) -> assertEqual(k, "P::Vec::total!fn(Vec[N])", "the declaration's key")
     case None -> assertTrue(false, "a dot-named function maps")
   }
   match TirBuild.dottedToMemberKey("Std.Core::Option.orDefault(Option[T],T)") {
-    case Some(k) -> assertEqual(k, "Std.Core::Option::orDefault(Option[T],T)", "a dotted package name is left alone")
+    case Some(k) -> assertEqual(k, "Std.Core::Option::orDefault!fn(Option[T],T)", "a dotted package name is left alone")
     case None -> assertTrue(false, "a dot-named function of a dotted package maps")
   }
   assertFalse(isSome(TirBuild.dottedToMemberKey("P::Vec::total(Vec[N])")), "a member's key")
