@@ -1057,16 +1057,18 @@ func recordableBodies(it: in DefPathInterner, bodies: in Map[String, IfBody]): M
 /// another) the closure follows before it reports T0223 rather than truncate silently.
 pub val hiddenExportRounds: Int = 64
 
-// The private functions a carried body reaches, transitively through the bodies that are carried: each is
-// a declaration of the interface with hidden visibility, and a generic one carries its own body (a consumer
-// specialises it like a `pub` generic).  A non-generic one has its signature only: the library's binary
-// has it.  Returns the bodies of the generic ones, by DefPath key.
+// The private functions and `val`s a consumer evaluates: those a carried body, default or generic contract
+// reaches, transitively through the bodies that are carried.  Each is a declaration of the interface with
+// hidden visibility, and a generic function carries its own body (a consumer specialises it like a `pub`
+// generic).  A non-generic one has its signature only, and a `val` its type and literal: the library's binary
+// has the rest.  Returns the bodies of the generic ones, by DefPath key.
 func addHiddenExports(
   bc: in BuildCtx,
   res: in CheckResult,
   file: in SourceFile,
   decls: in List[IfDecl],
   bodies: in Map[String, IfBody],
+  contracts: in Map[String, IfContracts],
   fileLevel: in VerificationLevel,
 ): Map[String, IfBody] {
   val pkg = bc.pkg
@@ -1077,6 +1079,12 @@ func addHiddenExports(
       case IFunc(fd) -> if not isSome(it.visibility) and not isSome(fd.visibility) and indexOfDot(fd.name) < 0 and isSome(fd.body) {
         if not annotationNamed(fd.annotations, "externTarget") {
           priv.add(defPathKey(funcDefPath(pkg, fd.name, fd.params)), it)
+        }
+      }
+      case IVal(decl) -> if not isSome(it.visibility) {
+        match decl.pattern.kind {
+          case PBinding(name, None) -> priv.add(defPathKey(topDefPath(pkg, name)), it)
+          case _ -> ()
         }
       }
       case _ -> ()
@@ -1090,6 +1098,41 @@ func addHiddenExports(
       case Some(b) -> {
         for ck in calleeKeysOfBody(tbl, b.body) {
           frontier.add(ck)
+        }
+      }
+      case None -> ()
+    }
+  }
+  // A consumer evaluates a default at its own call, and a generic function's clauses in its own instance.
+  for fk in mapKeys(bc.defaults) {
+    match mapGet(bc.defaults, fk) {
+      case Some(byName) -> {
+        for n in mapKeys(byName) {
+          match mapGet(byName, n) {
+            case Some(d) -> {
+              for ck in calleeKeysOfBody(tbl, d.expr) {
+                frontier.add(ck)
+              }
+            }
+            case None -> ()
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  for bk in mapKeys(bodies) {
+    match mapGet(contracts, bk) {
+      case Some(c) -> {
+        for clause in c.pre {
+          for ck in calleeKeysOfBody(tbl, clause.expr) {
+            frontier.add(ck)
+          }
+        }
+        for clause in c.post {
+          for ck in calleeKeysOfBody(tbl, clause.expr) {
+            frontier.add(ck)
+          }
         }
       }
       case None -> ()
@@ -1228,7 +1271,7 @@ pub func buildIfaceWithProofs(
     }
   }
   val bodies = recordableBodies(res.symbols.interner, allBodies)
-  val hidden = addHiddenExports(bc, res, file, decls, bodies, fileLevel)
+  val hidden = addHiddenExports(bc, res, file, decls, bodies, contracts, fileLevel)
   if bc.errs.count > 0 {
     return Err(error = bc.errs)
   }
