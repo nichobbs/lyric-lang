@@ -89,6 +89,15 @@ pub func isMemberMethodName(name: in String, mangled: in String): Bool {
   Str.substring(name, i + 1) == mangled
 }
 
+/// The problem that the `target` instance linkage of package `pkg` could not record `row` (an instance key, or the whole table) for the
+/// reason `why` (I0012).  The writer reports it instead of returning an interface that quietly lacks the row.
+pub func instanceRowProblem(pkg: in String, target: in String, row: in String, why: in String): LinkageProblem {
+  LinkageProblem(
+    code = "I0012",
+    message = "instance linkage row could not be read: package '" + pkg + "', " + target + " " + row + ": " + why
+  )
+}
+
 // The interfaces the restored packages of the build in progress were embedded with, as read when they were registered: the checker
 // registers a restored package's own rebuilt interface (no linkage) over the embedded one as it checks, so a consumer that wants the
 // producer's linkage reads this snapshot, not the registry.
