@@ -45,6 +45,7 @@ import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Msil.TirLower as TirLower
 import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl}
 import Lyric.Symbols.{SymbolId}
+import Lyric.Iface.{restoredInstanceRows, restoredInterfaceSnapshot, IfLink}
 import Msil.Tables
 import Msil.Ffi
 import Msil.Kernel
@@ -17791,6 +17792,9 @@ record TirTypeCand {
   isUnion: Bool = false
   /// Whether the instance's `==` is identity (the declaration's `identityEq`, #10261).
   identityEq: Bool = false
+  /// The package whose compiled assembly holds the instance's class, when the restored interface of that package records it (D1544
+  /// item 5): the class is referenced, not emitted.  Empty for an instance this build emits.
+  recordedIn: String = ""
 }
 
 /// A case of an instance union: its class `<union class>_<case>` and its fields.
@@ -17820,6 +17824,118 @@ pub func typeInstClassNameMsil(home: in String, key: in String): String {
   }
 }
 
+/// The package part of an instance key (`Lib::Box[UInt]`).
+func packageOfInstanceKeyMsil(key: in String): String {
+  match String.indexOf(key, "::") {
+    case Some(sep) -> String.substring(key, 0, sep)
+    case None -> ""
+  }
+}
+
+/// Whether the consumer can use the recorded class of the instance `key` of the type `sym`: no `impl` block of this build targets it for an
+/// interface of another package, whose slot the recorded class would not have.
+func bindsRecordedInstanceMsil(instUnit: in TirLower.TirUnitInput, sym: in SymbolId, key: in String): Bool {
+  val origin = packageOfInstanceKeyMsil(key)
+  for im in instUnit.pkg.impls {
+    val targets = match im.target { case TNamed(ts, _) -> ts.id == sym.id; case _ -> false }
+    if targets {
+      val ik = match instUnit.keyOf(im.iface.id) { case Some(k) -> k; case None -> "" }
+      if not String.startsWith(ik, origin + "::") {
+        return false
+      }
+    }
+  }
+  true
+}
+
+/// The TypeRef of the recorded class `fqn` held by the restored package `pkg`, so a signature that names it resolves to the producer's.
+func addRecordedTypeRefMsil(cctx: in CodegenCtx, pkg: in String, fqn: in String): Unit {
+  val key = pkg + "/" + fqn
+  if cctx.ffiTypeRefs.containsKey(key) {
+    return
+  }
+  val asmRefRow = ensureAssemblyRefForArtifact(cctx, pkg)
+  val name = String.substring(fqn, pkg.length + 1)
+  cctx.ffiTypeRefs.add(key, ctxAddTypeRef(cctx.lctx, pkg, name, asmRefRow))
+}
+
+/// A MemberRef of the field `name` of the recorded class `fqn` (of package `pkg`), with the field's signature.
+func recordedFieldTokMsil(cctx: in CodegenCtx, pkg: in String, fqn: in String, name: in String, ty: in MsilType): Int {
+  val typeRefRow = lookupRestoredTypeRefRowByFqn(cctx, pkg, fqn)
+  val sig = buildFieldSigWithCtx(ty, cctx.lctx)
+  0x0A000000 + ctxAddMemberRef(cctx.lctx, typeRefRow, name, "recorded_field_" + fqn + "/" + name, sig)
+}
+
+/// A MemberRef of the constructor of the recorded class `fqn`, whose parameters are its fields.
+func recordedCtorTokMsil(cctx: in CodegenCtx, pkg: in String, fqn: in String, params: in List[MsilType]): Int {
+  val typeRefRow = lookupRestoredTypeRefRowByFqn(cctx, pkg, fqn)
+  val sig = buildInstanceMethodSigWithCtx(params, MVoid, cctx.lctx)
+  0x0A000000 + ctxAddMemberRef(cctx.lctx, typeRefRow, ".ctor", "recorded_ctor_" + fqn, sig)
+}
+
+/// Point every environment at the recorded class of `tc`: its constructor, fields and, for a union, its case classes are the producer's.
+func bindRecordedInstanceMsil(cctx: in CodegenCtx, envs: in Map[String, TirLower.TirLowerEnv], tc: in TirTypeCand): Unit {
+  val pkg = tc.recordedIn
+  if tc.isUnion {
+    var caseIndex = 0
+    while caseIndex < tc.cases.count {
+      val cc = tc.cases[caseIndex]
+      val tfs: List[TirLower.TirField] = newList()
+      var i = 0
+      while i < cc.fieldNames.count {
+        val ft = cc.fieldTys[i]
+        tfs.add(
+          TirLower.TirField(
+            name = cc.fieldNames[i],
+            token = recordedFieldTokMsil(cctx, pkg, cc.fqn, cc.fieldNames[i], ft),
+            ty = unitStorageSlotType(ft)
+          )
+        )
+        i = i + 1
+      }
+      val single = if cc.fieldNames.count == 0 { recordedFieldTokMsil(cctx, pkg, cc.fqn, "Instance", MObject) } else { 0 }
+      val ctor = recordedCtorTokMsil(cctx, pkg, cc.fqn, cc.fieldTys)
+      for e in mapKeys(envs) {
+        match mapGet(envs, e) {
+          case Some(env2) -> {
+            env2.cases.remove(cc.sym.id)
+            env2.cases.add(
+              cc.sym.id,
+              TirLower.TirCase(className = cc.fqn, unionClass = tc.className, ctor = ctor, instanceTok = single, fields = tfs)
+            )
+          }
+          case None -> ()
+        }
+      }
+      caseIndex = caseIndex + 1
+    }
+    return
+  }
+  val tfields: List[TirLower.TirField] = newList()
+  var fi = 0
+  while fi < tc.fieldNames.count {
+    val ft = tc.fieldTys[fi]
+    tfields.add(
+      TirLower.TirField(
+        name = tc.fieldNames[fi],
+        token = recordedFieldTokMsil(cctx, pkg, tc.className, tc.fieldNames[fi], ft),
+        ty = unitStorageSlotType(ft)
+      )
+    )
+    fi = fi + 1
+  }
+  val ctor = recordedCtorTokMsil(cctx, pkg, tc.className, tc.fieldTys)
+  for e in mapKeys(envs) {
+    match mapGet(envs, e) {
+      case Some(env2) -> {
+        env2.records.remove(tc.sym.id)
+        env2.records.add(tc.sym.id, TirLower.TirRecord(className = tc.className, ctor = ctor, fields = tfields))
+      }
+      case None -> ()
+    }
+  }
+}
+
 /// The record type instances that can be emitted: their field types resolved, their class registered with the lowering so a body and a
 /// signature name it.  An instance whose fields cannot be typed is counted in the census and left out (a caller that needs it falls back).
 func planTypeInstsMsil(
@@ -17833,6 +17949,7 @@ func planTypeInstsMsil(
     val k = match instUnit.keyOf(ti.tsym.sym.id) { case Some(k) -> k; case None -> "#" + toString(ti.tsym.sym.id) }
     keyed.add(k, ti)
   }
+  val recorded = restoredInstanceRows("dotnet", restoredInterfaceSnapshot())
   val cands: List[TirTypeCand] = newList()
   for k in sortedNamesMsil(mapKeys(keyed)) {
     match mapGet(keyed, k) {
@@ -17846,8 +17963,17 @@ func planTypeInstsMsil(
         } else if not ti.tsym.isRecord and ti.cases.count == 0 {
           census.fallbacks.add("a type instance " + k + " that is neither a plain record nor a union")
         } else {
-          val className = typeInstClassNameMsil(ti.home, k)
           val isUnion = ti.cases.count > 0
+          var className = typeInstClassNameMsil(ti.home, k)
+          var recordedIn = ""
+          match mapGet(recorded, k) {
+            case Some(row) -> if bindsRecordedInstanceMsil(instUnit, ti.tsym.sym, k) {
+              recordedIn = packageOfInstanceKeyMsil(k)
+              className = row.owner
+              addRecordedTypeRefMsil(cctx, recordedIn, className)
+            }
+            case None -> ()
+          }
           val ccands: List[TirCaseCand] = newList()
           for e in mapKeys(envs) {
             match mapGet(envs, e) {
@@ -17871,6 +17997,9 @@ func planTypeInstsMsil(
               val cname = match TirLower.tirCaseName(ckey) { case Some(n) -> n; case None -> "" }
               val cen = match mapGet(entryOf, cs.id) { case Some(x) -> x; case None -> ti.tsym }
               val cfqn = className + "_" + cname
+              if recordedIn.length > 0 {
+                addRecordedTypeRefMsil(cctx, recordedIn, cfqn)
+              }
               val ctys: List[Ty] = newList()
               val cfn: List[String] = newList()
               var cfi = 0
@@ -17905,7 +18034,8 @@ func planTypeInstsMsil(
               fieldTys = newList(),
               cases = ccands,
               isUnion = isUnion,
-              identityEq = ti.tsym.identityEq
+              identityEq = ti.tsym.identityEq,
+              recordedIn = recordedIn
             )
           )
         }
@@ -18014,6 +18144,10 @@ func typeInstItemsMsil(
   for tc in cands {
     val census = match mapGet(cctx.tirUnits, tc.home) { case Some(u) -> u.census; case None -> instUnit.census }
     val env = match mapGet(envs, tc.home) { case Some(e) -> e; case None -> continue }
+    if tc.recordedIn.length > 0 {
+      bindRecordedInstanceMsil(cctx, envs, tc)
+      continue
+    }
     if tc.isUnion {
       // An instance union is the abstract base class, whose methods are the `impl` bridges (they precede its protected `.ctor`, as
       // `lowerMUnion` emits them), and a class per case: a nullary case has the static `Instance` field and a `.cctor`, every case the
