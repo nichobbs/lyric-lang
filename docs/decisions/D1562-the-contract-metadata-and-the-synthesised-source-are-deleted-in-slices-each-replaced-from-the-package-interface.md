@@ -9,7 +9,7 @@
 | MSIL and JVM code generator registries (the synthesised source) | the declaration items `Lyric.IfaceItems` builds from the interface (`pipeInterfaceSource`, slice 4) |
 | The checker's fallback for a package it cannot read from its interface (`pipeRestoredCheckerItems`) | none: an artifact without a readable interface of the required format is error I0014 (rebuild and republish it) |
 | A dependency's imports, whole and selective imports (`Contract.imports` and the rest) | none if the interface items name every type by qualified path (to be verified); otherwise recorded in the one batched format 15 |
-| The standalone re-check of a restored dependency (`synthesiseArtifactAmong`, `checkContractSurface`, the diagnostic whitelists, `@contract_source`) | nothing: deleted with the synthesis. D1560 (a same-compiler skip rule) is withdrawn; the self-hash of D1558 stays |
+| The standalone re-check of a restored dependency (`synthesiseArtifactAmong`, `checkContractSurface`, the diagnostic whitelists, `@contract_source`) | nothing: deleted with the synthesis. The planned same-compiler skip rule (#10279) is withdrawn; the self-hash of D1558 stays |
 | `[layers]` purity | `IfHeader.consumerAnnotations` |
 | `partitionNugetLyricDeps`, the compiler-bundle completeness check, the stage scripts | the `Lyric.Interface.*` resources |
 | `lyric public-api-diff` | a diff of two interfaces; the aspect head (`IfKAspect` records none today) goes in the batched format 15 |
