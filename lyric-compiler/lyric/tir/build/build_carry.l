@@ -550,6 +550,11 @@ pub func readTypeInvariants(
   val i = match readDepIface(dep, cache, keyPackage(typeKey), it) { case Some(x) -> x; case None -> return TiNone }
   for d in i.decls {
     if defPathKey(d.path) == typeKey {
+      // A protected type checks its own invariants at each entry return (D509), so a boundary adds no check of them
+      // (D507); its clauses read private fields a consumer's checker could not.
+      if ifKindCode(d.kind) == ifKindCode(IfKProtected) {
+        return TiNone
+      }
       return match d.invariants { case Some(inv) -> TiKnown(inv = inv); case None -> TiUnknown }
     }
   }
