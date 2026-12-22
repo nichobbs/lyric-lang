@@ -116,6 +116,22 @@ func putDefPath(w: in IfaceWriter, p: in DefPath) {
   }
 }
 
+/// A default is an expression of its own: the locals it declares (a lambda's parameters, a `match` arm's
+/// bindings) are numbered from 0, so the bytes do not depend on what was written before it.
+func putDefault(w: in IfaceWriter, it: in DefPathInterner, d: in TExpr) {
+  for k in mapKeys(w.locals) {
+    w.locals.remove(k)
+  }
+  w.nextSlot = 0
+  putExpr(w, it, d)
+}
+
+/// Reads what `putDefault` wrote.
+func readDefault(r: in IfaceReader, it: in DefPathInterner): TExpr {
+  r.nextSlot = 0
+  readExpr(r, it)
+}
+
 func putFields(w: in IfaceWriter, it: in DefPathInterner, fs: in List[IfField]) {
   putU(w, fs.count)
   for f in fs {
@@ -126,7 +142,7 @@ func putFields(w: in IfaceWriter, it: in DefPathInterner, fs: in List[IfField]) 
     match f.dflt {
       case Some(d) -> {
         putBool(w, true)
-        putExpr(w, it, d)
+        putDefault(w, it, d)
         putEntries(w, it, f.dfltEntries)
       }
       case None -> putBool(w, false)
@@ -146,7 +162,7 @@ func readFields(r: in IfaceReader, it: in DefPathInterner): List[IfField] {
     var dflt: Option[TExpr] = None
     var es: List[TSymEntry] = newList()
     if readBool(r) {
-      dflt = Some(value = readExpr(r, it))
+      dflt = Some(value = readDefault(r, it))
       es = readEntries(r, it)
     }
     res.add(IfField(name = name, ty = ty, mutable = mutable, hasDefault = hasDefault, dflt = dflt, dfltEntries = es))
@@ -170,7 +186,7 @@ func putDetail(w: in IfaceWriter, it: in DefPathInterner, d: in IfDetail) {
         match p.dflt {
           case Some(d) -> {
             putBool(w, true)
-            putExpr(w, it, d)
+            putDefault(w, it, d)
             putEntries(w, it, p.dfltEntries)
           }
           case None -> putBool(w, false)
@@ -246,7 +262,7 @@ func readDetail(r: in IfaceReader, it: in DefPathInterner): IfDetail {
         var dflt: Option[TExpr] = None
         var des: List[TSymEntry] = newList()
         if readBool(r) {
-          dflt = Some(value = readExpr(r, it))
+          dflt = Some(value = readDefault(r, it))
           des = readEntries(r, it)
         }
         match modeOfCode(mc) {

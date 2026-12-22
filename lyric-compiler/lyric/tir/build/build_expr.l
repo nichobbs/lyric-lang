@@ -11155,12 +11155,14 @@ func buildForeignDefaultArg(
       env.syms.add(en.sym.id, en)
     }
   }
-  match refreshDefaultIds(env, rd.expr, call.span) {
-    case Some(t1) -> match coerceArg(env, t1, pty) {
-      case Some(c) -> Some(value = c)
-      case None -> uncoveredExpr(env, call, "a default argument needing a conversion")
-    }
-    case None -> None
+  // The interface numbers a default's own locals from 0, which the caller's locals use: they take fresh ones, and every node
+  // a fresh id, as an inherited clause's do; the spans are the call's.
+  val noParams: List[TParamDecl] = newList()
+  val placed = placeClause(env.nextLocal, env.nextNode, noParams, rd.expr)
+  val w = newWalker({ x: TExpr -> None }, { x: TExpr -> TExpr(id = x.id, ty = x.ty, span = call.span, kind = x.kind) })
+  match coerceArg(env, walkExpr(w, placed), pty) {
+    case Some(c) -> Some(value = c)
+    case None -> uncoveredExpr(env, call, "a default argument needing a conversion")
   }
 }
 
