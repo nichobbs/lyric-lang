@@ -246,6 +246,81 @@ for target in dotnet jvm; do
   "$lyric_bin" test --target "$target" --manifest "$work/ginv/app/lyric.toml"
 done
 
+# --- positive: private `val`s a carried generic, a carried contract or a default reads (#10319); user code cannot name them ---
+mkdir -p "$work/val"
+write_lib "$work/val/lib"
+cat > "$work/val/lib/src/lib.l" <<'EOF2'
+package CarryLib
+
+val base: Int = 100
+val greeting: String = "hi"
+
+pub func plusBase[T](x: in T): Int {
+  base + greeting.length
+}
+
+pub func below[T](x: in T, n: in Int): Int
+  requires: n < base
+{
+  n
+}
+
+pub func next(n: in Int = base + 1): Int {
+  n
+}
+EOF2
+write_app "$work/val/app"
+cat > "$work/val/app/src/app.l" <<'EOF2'
+package CarryApp
+
+import CarryLib
+
+pub func run(): Int {
+  plusBase("x") + below("x", 1) + next()
+}
+EOF2
+cat > "$work/val/app/tests/app_tests.l" <<'EOF2'
+@test_module
+package CarryApp.Tests
+
+import Std.Testing
+import CarryApp
+
+test "private vals read across the package boundary" {
+  assertEqualInt(CarryApp.run(), 204, "102 + 1 + 101")
+}
+EOF2
+"$lyric_bin" build --manifest "$work/val/lib/lyric.toml"
+for target in dotnet jvm; do
+  echo "=== --target $target (private vals)"
+  "$lyric_bin" test --target "$target" --manifest "$work/val/app/lyric.toml"
+done
+# A Java caller cannot bind to the field either: it is synthetic.
+"$lyric_bin" build --target jvm --manifest "$work/val/lib/lyric.toml"
+jar="$(find "$work/val/lib" -name '*.jar' | head -1)"
+if ! javap -v -p -cp "$jar" CarryLib.Program | grep -A2 ' greeting;' | grep -q ACC_SYNTHETIC; then
+  javap -v -p -cp "$jar" CarryLib.Program | grep -A3 ' greeting;' || true
+  echo "::error::a private val's field is not ACC_SYNTHETIC"
+  exit 1
+fi
+for name in base CarryLib.base; do
+  cat > "$work/val/app/src/app.l" <<EOF2
+package CarryApp
+
+import CarryLib
+
+pub func run(): Int {
+  $name
+}
+EOF2
+  for target in dotnet jvm; do
+    if "$lyric_bin" test --target "$target" --manifest "$work/val/app/lyric.toml" > "$work/val.log" 2>&1; then
+      cat "$work/val.log"; echo "::error::--target $target: user code named a private val as '$name'"; exit 1
+    fi
+    grep -q "error\[T[0-9]*\].*base" "$work/val.log" || { cat "$work/val.log"; echo "::error::not a type error for '$name'"; exit 1; }
+  done
+done
+
 # --- negative: a helper that reads module state is not copied ---
 mkdir -p "$work/state"
 write_lib "$work/state/lib"
