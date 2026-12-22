@@ -285,23 +285,14 @@ pub func placeClause(nextLocal: in List[Int], nextNode: in List[Int], params: in
   val w = Walker(
     pre = { e: TExpr -> None },
     post = { e: TExpr ->
-      val kind: TExprKind = match e.kind {
-        case XLocal(l) -> XLocal(local = rename(l))
-        case _ -> e.kind
-      }
+      val kind: TExprKind = match e.kind { case XLocal(l) -> XLocal(local = rename(l)); case _ -> e.kind }
       val n = nextNode[0]
       nextNode[0] = n + 1
       TExpr(id = NodeId(id = n), ty = e.ty, span = e.span, kind = kind)
     },
     preStmt = { s: TStmt -> None },
     localId = Some(value = rename),
-    nodeId = Some(
-      value = { prior: NodeId ->
-        val n = nextNode[0]
-        nextNode[0] = n + 1
-        NodeId(id = n)
-      }
-    )
+    nodeId = Some(value = { prior: NodeId -> val n = nextNode[0]; nextNode[0] = n + 1; NodeId(id = n) })
   )
   walkExpr(w, x)
 }

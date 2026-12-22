@@ -82,7 +82,8 @@ pub func contractCarriable(e: in TExpr): Bool {
     }
     // The body codec records patterns, statements and lambdas, so these need only their expressions checked.
     case XMatch(scrut, arms, _) -> contractCarriable(scrut) and armsCarriable(arms)
-    case XBlock(stmts, tail) -> stmtsCarriable(stmts) and (match tail { case Some(x) -> contractCarriable(x); case None -> true })
+    case XBlock(stmts, tail) -> stmtsCarriable(stmts) and
+      (match tail { case Some(x) -> contractCarriable(x); case None -> true })
     case XLambda(_, _, body) -> contractCarriable(body)
     case XInterp(parts) -> clausesCarriable(parts)
     case XRange(lo, hi, _) -> contractCarriable(lo) and contractCarriable(hi)

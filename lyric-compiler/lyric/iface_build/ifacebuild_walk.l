@@ -1378,16 +1378,18 @@ pub func outcomeDiagnostics(o: in IfaceOutcome, file: in SourceFile): List[Diagn
   val res: List[Diagnostic] = newList()
   match o {
     case IOBuilt(b) -> match decodeIface(b.bytes, newDefPathInterner()) {
-      case Ok(iface) -> for what in uncarriedPubDefaults(iface) {
-        res.add(
-          errorDiagnostic(
-            "I0015",
-            "the package interface cannot carry the default of " + what +
-              ": it uses a loop, `return`, `var` or another statement, or mentions the type's generic parameters; " +
-              "use an expression the interface can record, or remove the default",
-            file.span
+      case Ok(iface) -> {
+        for what in uncarriedPubDefaults(iface) {
+          res.add(
+            errorDiagnostic(
+              "I0015",
+              "the package interface cannot carry the default of " + what +
+                ": it uses a loop, `return`, `var` or another statement, or mentions the type's generic parameters; " +
+                "use an expression the interface can record, or remove the default",
+              file.span
+            )
           )
-        )
+        }
       }
       // An interface that does not read back is I0005 already (`buildIfaceOutcomeWithProofs`).
       case Err(_) -> ()
