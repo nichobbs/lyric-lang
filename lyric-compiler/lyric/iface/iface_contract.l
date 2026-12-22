@@ -46,7 +46,8 @@ pub func contractCarriable(e: in TExpr): Bool {
         case Direct(_, _) -> true
         case Extern(_) -> true
         case Intrinsic(_) -> true
-        case _ -> false
+        case Interface(_, _, _, _) -> true
+        case Indirect(fv) -> contractCarriable(fv)
       }
       calleeOk and contractArgsCarriable(args)
     }
@@ -79,8 +80,40 @@ pub func contractCarriable(e: in TExpr): Bool {
       val whOk = match wh { case Some(x) -> contractCarriable(x); case None -> true }
       whOk and contractCarriable(body)
     }
+    // The body codec records patterns, statements and lambdas, so these need only their expressions checked.
+    case XMatch(scrut, arms, _) -> contractCarriable(scrut) and armsCarriable(arms)
+    case XBlock(stmts, tail) -> stmtsCarriable(stmts) and (match tail { case Some(x) -> contractCarriable(x); case None -> true })
+    case XLambda(_, _, body) -> contractCarriable(body)
+    case XInterp(parts) -> clausesCarriable(parts)
+    case XRange(lo, hi, _) -> contractCarriable(lo) and contractCarriable(hi)
     case _ -> false
   }
+}
+
+func armsCarriable(arms: in List[TArm]): Bool {
+  for a in arms {
+    val guardOk = match a.guard { case Some(g) -> contractCarriable(g); case None -> true }
+    if not (guardOk and contractCarriable(a.body)) {
+      return false
+    }
+  }
+  true
+}
+
+/// The statements a value block of a clause can hold: bindings and expressions.  Control flow out of the clause
+/// (`return`, `break`, loops) is not recorded.
+func stmtsCarriable(stmts: in List[TStmt]): Bool {
+  for st in stmts {
+    val ok = match st.kind {
+      case TsLet(_, init) -> contractCarriable(init)
+      case TsExpr(e) -> contractCarriable(e)
+      case _ -> false
+    }
+    if not ok {
+      return false
+    }
+  }
+  true
 }
 
 /// Starts a clause: the parameters take their positions as slots and quantifier variables count on from
