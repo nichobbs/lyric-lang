@@ -71,6 +71,10 @@ pub func makeBox(n: in Int): Box {
   Box(n = n)
 }
 
+pub func Box.plus(self: in Box, k: in Int = 7): Int {
+  self.n + k
+}
+
 pub protected type Cell[T] {
   var n: Int = 1
   invariant: n > 0
@@ -153,6 +157,7 @@ func main(): Unit {
   println(toString(apply(1)))
   println(toString(pick()))
   println(toString(Cfg().size))
+  println(toString(makeBox(1).plus()))
   println(inArm(Some(value = 0), "unreachable"))
 }
 LYRIC
@@ -164,7 +169,7 @@ set +e
 got="$(cd "$work/out" && dotnet exec CarryApp.dll 2> err.log)"
 rc=$?
 set -e
-want=$'a\nb\nc\nd\ne\nf\n2\n5\n6'
+want=$'a\nb\nc\nd\ne\nf\n2\n5\n6\n8'
 if [ "$got" != "$want" ] || [ "$rc" = 0 ] || ! grep -q "PreconditionViolated: CarryLib.inArm" "$work/out/err.log"; then
   echo "::error::carried contracts or defaults misbehaved (rc=$rc)"
   printf '%s\n' "$got"
