@@ -737,7 +737,8 @@ func implItem(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item
 
 /// A hidden generic function as the contract metadata carries it: a function under a
 /// package-unique name (`__priv_<Pkg>_<name>`), which a consumer's specialisation of a carried body calls.
-/// A hidden function that is not generic is called in place and has no item.
+/// A hidden function that is not generic is called in place and has no item.  A hidden `val` is a private one a carried
+/// default, body or clause reads (#10319): it is declared without visibility, under its own name.
 func hiddenItem(c: in ItemsCtx, d: in IfDecl): Option[Item] {
   match d.detail {
     case IfDRecord(tps, _) -> if ifKindCode(d.kind) == ifKindCode(IfKProtected) and segCount(d) == 1 {
@@ -757,6 +758,17 @@ func hiddenItem(c: in ItemsCtx, d: in IfDecl): Option[Item] {
               span = sp()
             )
           )
+        )
+      )
+    } else {
+      None
+    }
+    case IfDValue(ty, _, value) -> if ifKindCode(d.kind) == ifKindCode(IfKVal) and segCount(d) == 1 {
+      val pat = Pattern(kind = PBinding(name = nameOfSegment(lastOf(d.path)), inner = None), span = sp())
+      Some(
+        value = mkItem(
+          IfHidden,
+          IVal(decl = ValDecl(pattern = pat, ty = Some(value = tyExpr(c, ty)), init = valInit(ty, value), span = sp()))
         )
       )
     } else {

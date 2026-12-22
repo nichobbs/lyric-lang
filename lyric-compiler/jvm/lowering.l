@@ -7148,6 +7148,8 @@ pub record LStaticVal {
   valType: JvmType
   initInsns: List[LInsn]
   cache: Bool
+  /// A module `val` without `pub`: `public` for a consumer's carried code, `ACC_SYNTHETIC` so Java source never binds to it (D1222).
+  hidden: Bool = false
 }
 
 // ── LConfigField — config block static fields (D046, #3228) ───────────────────
@@ -7350,7 +7352,8 @@ func lowerFuncsToClass(
       if sv.cache {
         cfFields.add(makeFieldInfo(ACC_PRIVATE + ACC_STATIC, sv.name, typeDescriptor(sv.valType), fa))
       } else {
-        cfFields.add(makeFieldInfo(ACC_PUBLIC + ACC_STATIC + ACC_FINAL, sv.name, typeDescriptor(sv.valType), fa))
+        val synthetic = if sv.hidden { 4096 } else { 0 }
+        cfFields.add(makeFieldInfo(ACC_PUBLIC + ACC_STATIC + ACC_FINAL + synthetic, sv.name, typeDescriptor(sv.valType), fa))
         for insn in sv.initInsns.toArray() {
           clinitInsns.add(insn)
         }

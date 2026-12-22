@@ -9370,7 +9370,15 @@ pub func codegenPackageWithSigsSeeded(
             // carries for bare-reference `getstatic`.  The cache is always
             // populated for the PBinding form (same scan as here).
             match findLoweredModuleVal(loweredVals, name) {
-              case Some(lv) -> staticVals.add(LStaticVal(name = name, valType = lv.field, initInsns = lv.insns, cache = false))
+              case Some(lv) -> staticVals.add(
+                LStaticVal(
+                  name = name,
+                  valType = lv.field,
+                  initInsns = lv.insns,
+                  cache = false,
+                  hidden = not isSome(item.visibility) and item.annotations.count == 0 and not name.startsWith("__")
+                )
+              )
               case None -> ()
             }
           }
