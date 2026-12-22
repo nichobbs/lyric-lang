@@ -717,6 +717,8 @@ check_fixture layoutrecords "8 of 8" 'u:3000000000x2\n18446744073709551615/200\n
 # `Wrap[ULong]` and `Wrap[Int]` print the same value through a direct call, an interface call and structural `==`, and `Wrap[Int]` stays
 # the one erased union.
 check_fixture layoutunion "5 of 5" '(3000000000 4000000000)\n(3000000000 4000000000)\n<18446744073709551615>\n-\n(7 8)\ntrue\nfalse\n'
+# A `ref record` at a layout-divergent argument has identity equality, a value record at it field-wise equality (#10261).
+check_fixture layoutrefrecord "5 of 5" 'false\ntrue\ntrue\nh3000000000 p3000000000\n'
 # The package that declares the generic holds its instances: a consumer calls the declaring package's exported functions, which build
 # `Box[UInt]` and `Box[ULong]` there and call their members directly and through the interface (D1540).  The consumer never names an instance.
 lc=scripts/ci/jvm-via-tir/layoutcross/lyric.toml

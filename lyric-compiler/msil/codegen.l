@@ -17789,6 +17789,8 @@ record TirTypeCand {
   /// For an instance union: its cases (the class is the abstract base, which has no fields of its own); empty for a record instance.
   cases: List[TirCaseCand] = newList()
   isUnion: Bool = false
+  /// Whether the instance's `==` is identity (the declaration's `identityEq`, #10261).
+  identityEq: Bool = false
 }
 
 /// A case of an instance union: its class `<union class>_<case>` and its fields.
@@ -17902,7 +17904,8 @@ func planTypeInstsMsil(
               fieldMutable = newList(),
               fieldTys = newList(),
               cases = ccands,
-              isUnion = isUnion
+              isUnion = isUnion,
+              identityEq = ti.tsym.identityEq
             )
           )
         }
@@ -18135,7 +18138,7 @@ func typeInstItemsMsil(
         }
       }
     }
-    if not anyMutable {
+    if not anyMutable and not tc.identityEq {
       for m in buildStructuralEqualityOverridesMsil(cctx, tc.className, fields, newList(), 17) {
         methods.add(m)
         row = row + 1
