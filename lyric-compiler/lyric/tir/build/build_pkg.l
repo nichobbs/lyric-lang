@@ -717,7 +717,9 @@ func noteFieldDefaults(
   var fieldAt = -1
   for m in decl.members {
     match m {
-      case RMField(_) -> fieldAt = fieldAt + 1
+      case RMField(_) -> {
+        fieldAt = fieldAt + 1
+      }
       case _ -> ()
     }
     match m {
@@ -760,10 +762,7 @@ func buildFieldDefault(env: in BuildEnv, dx: in Expr, fieldTys: in Option[List[T
     return buildExpr(env, dx)
   }
   match fieldTys {
-    case Some(tys) -> if at < tys.count {
-      env.settled.remove(dx.nodeId)
-      env.settled.add(dx.nodeId, tys[at])
-    }
+    case Some(tys) -> if at < tys.count { env.settled.remove(dx.nodeId); env.settled.add(dx.nodeId, tys[at]) }
     case None -> ()
   }
   val built = buildExpr(env, dx)
