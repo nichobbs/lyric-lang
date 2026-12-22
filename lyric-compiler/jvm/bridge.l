@@ -764,7 +764,6 @@ func jvmMiddleEndOptions(
     interfaceTargets = jvmInterfaceTarget(),
     interfaceOut = ifaceOut,
     depDefaults = depDefaults,
-    carriedHiddenEmitted = true,
     carriedFunctionsOnly = true,
     skipAstMono = skipAstMonoJvm(pkgLabel),
     keepGenericExternWrappers = true,
@@ -1760,6 +1759,8 @@ func jvmBundleTirUnits(
   releaseElided: in Map[String, Bool] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
   monoDiagsOut: in List[Diagnostic] = newList(),
+  // The generics of restored packages that were not specialised (D1548), for `I0008` if the lowering then refuses a call.
+  heldBackOut: in List[HeldBack] = newList(),
 ): Map[String, TirLower.TirUnitInput] {
   val res: Map[String, TirLower.TirUnitInput] = newMap()
   if builds.count == 0 {
@@ -1798,8 +1799,7 @@ func jvmBundleTirUnits(
   // A `try` empties the evaluation stack at its handler, so the hoisting pass (docs/70 section 7.2) binds a `try`
   // expression that has operands ahead of it to a local first (D1122); the JVM awaits in place, so an `await` stays.
   // A generic of a restored package no package of the bundle declares is specialised from the body its interface carries (docs/70
-  // section 9.4, D1232); every private function is `public static` in its package's class (D1222), so no carried body is held back.
-  val heldBack: List[String] = newList()
+  // section 9.4, D1232); every private function is `public static` in its package's class (D1222).
   // No restored interface was registered for this build: an earlier in-process build's snapshot is not this build's.
   if depDefaults.ifaces.count == 0 {
     resetRestoredInterfaces()
@@ -1811,7 +1811,7 @@ func jvmBundleTirUnits(
       interner,
       elaborated,
       shown.fns,
-      Some(value = pipeCarriedProvider(depDefaults, interner, true, heldBack, ownContracts, false, releaseElided)),
+      Some(value = pipeCarriedProvider(depDefaults, interner, heldBackOut, ownContracts, false, releaseElided)),
       restoredSensitiveKeys(restoredInterfaceSnapshot())
     )
   }
@@ -5049,6 +5049,7 @@ pub func compileProjectToJarBundledWithRestored(
   }
 
   val monoDiags: List[Diagnostic] = newList()
+  val heldBack: List[HeldBack] = newList()
   val tirUnits: Map[String, TirLower.TirUnitInput] = if tirBuilds.count > 0 and userTirInterner.count > 0 {
     // The host types the program names by an alias: an instance of a generic at one is named by the alias (`keepFirst__JObj`).
     val externAliases: Map[String, String] = newMap()
@@ -5079,7 +5080,8 @@ pub func compileProjectToJarBundledWithRestored(
       externAliases,
       tirReleaseElided,
       projDepDefaults,
-      monoDiags
+      monoDiags,
+      heldBack
     )
   } else {
     newMap()
@@ -5372,8 +5374,18 @@ pub func compileProjectToJarBundledWithRestored(
     }
     smi = smi + 1
   }
+  val heldBackDiags: List[Diagnostic] = newList()
+  val unexplained: List[String] = newList()
+  for v in strictBad {
+    match pipeHeldBackRefusal(v, heldBack) {
+      case Some(msg) -> heldBackDiags.add(errorDiagnostic("I0008", msg, pointSpan(initialPosition())))
+      case None -> unexplained.add(v)
+    }
+  }
   if strictBad.count > 0 {
-    for v in strictBad {
+    val noFiles: List[String] = newList()
+    val _ = pipeGateTo(sink, "", noFiles, heldBackDiags)
+    for v in unexplained {
       jvmBuildReport(
         sink,
         DiagError,

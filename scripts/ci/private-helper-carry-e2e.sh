@@ -246,6 +246,92 @@ for target in dotnet jvm; do
   "$lyric_bin" test --target "$target" --manifest "$work/ginv/app/lyric.toml"
 done
 
+# --- negative: a generic the interface cannot describe is I0008 with the reason (D1548, #10299); dotnet only, a JVM
+# path dependency is compiled from source ---
+mkdir -p "$work/held"
+write_lib "$work/held/lib"
+cat > "$work/held/lib/src/lib.l" <<'EOF2'
+package CarryLib
+
+pub record Box {
+  n: Int
+  invariant: match n {
+    case 0 -> false
+    case _ -> true
+  }
+}
+
+pub func makeBox(n: in Int): Box {
+  Box(n = n)
+}
+
+pub protected type Cell[T] {
+  var n: Int = 1
+  invariant: n > 0
+
+  entry count(): Int {
+    n
+  }
+}
+
+pub func unbox[S](b: in Box, x: in S): S {
+  x
+}
+
+pub func peek[T](c: in Cell[T], x: in T): T {
+  x
+}
+
+pub func checked[S](n: in Int, x: in S): S
+  requires: match n {
+    case 0 -> false
+    case _ -> true
+  }
+{
+  x
+}
+EOF2
+write_app "$work/held/app"
+cat > "$work/held/app/src/app.l" <<'EOF2'
+package CarryApp
+
+import CarryLib
+
+pub func viaInvariant(): String {
+  CarryLib.unbox(CarryLib.makeBox(1), "a")
+}
+
+pub func viaGenericProtected(): String {
+  val c: Cell[String] = Cell()
+  CarryLib.peek(c, "b")
+}
+
+pub func viaContract(): String {
+  CarryLib.checked(1, "c")
+}
+EOF2
+rm -rf "$work/held/app/tests"
+sed -i '/^\[project.tests\]/,/^$/d' "$work/held/app/lyric.toml"
+"$lyric_bin" build --manifest "$work/held/lib/lyric.toml"
+echo "=== --target dotnet (held-back generics)"
+if "$lyric_bin" build --manifest "$work/held/app/lyric.toml" --target dotnet > "$work/held/out.log" 2>&1; then
+  echo "::error::a generic the interface cannot describe built"
+  cat "$work/held/out.log"
+  exit 1
+fi
+for want in "viaInvariant calls CarryLib::unbox" "viaGenericProtected calls CarryLib::peek" "viaContract calls CarryLib::checked"; do
+  if ! grep -q "I0008.*$want" "$work/held/out.log"; then
+    echo "::error::expected an I0008 naming '$want'"
+    cat "$work/held/out.log"
+    exit 1
+  fi
+done
+if grep -q "I0004" "$work/held/out.log"; then
+  echo "::error::a held-back generic was reported as I0004"
+  cat "$work/held/out.log"
+  exit 1
+fi
+
 # --- negative: a helper that reads module state is not copied ---
 mkdir -p "$work/state"
 write_lib "$work/state/lib"
@@ -298,6 +384,8 @@ echo "private helpers of a pub generic cross the package boundary on both target
 
 # The linkage table of a restored library (D1552) is read by the same carried-helper calls, so its e2e runs here: the CI step
 # above is where a library built by the compiler under test and its consumer are both on hand on both targets.
+# A held-back free generic is I0008 while a held-back member keeps its working fallback (D1548).
+LYRIC_BIN="$lyric_bin" bash "$REPO_ROOT/scripts/ci/heldback-generic-e2e.sh"
 LYRIC_BIN="$lyric_bin" bash "$REPO_ROOT/scripts/ci/linkage-restored-e2e.sh"
 
 # The instances a package made of its layout-sensitive generic types are recorded in its interface, and a consumer that needs one the

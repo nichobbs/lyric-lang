@@ -121,6 +121,8 @@ record MsilTirBundle {
   censuses: Map[String, TirLower.TirCensus]
   instUnit: Option[TirLower.TirUnitInput]
   byHome: Map[String, List[TFnDecl]]
+  /// The generics of restored packages that were not specialised (D1548), for `I0008` if the lowering then refuses a call.
+  heldBack: List[HeldBack] = newList()
   /// The errors of the monomorphisation (`pipeMonoDiagnostics`): a bundle that has any has no units.
   monoDiags: List[Diagnostic] = newList()
   /// The instances of free generics made at the parameters of a generic type (D1425), by the package that declares the generic.
@@ -192,9 +194,8 @@ func msilBundleTir(
   val propagated = if elaborated.count == propagated0.count { elaborated } else { propagated0 }
   // A generic of a restored package is specialised from the body its interface carries (docs/70 section 9.4, D1232): every private
   // function is emitted public under its normal name (D1205), so a body that reaches one is not held back.
-  val carriedHeldBack: List[String] = newList()
   val carriedProvider: Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]] = if depDefaults.ifaces.count > 0 {
-    Some(value = pipeCarriedProvider(depDefaults, interner, true, carriedHeldBack, contracts, false, releaseElided))
+    Some(value = pipeCarriedProvider(depDefaults, interner, res.heldBack, contracts, false, releaseElided))
   } else {
     None
   }
@@ -453,7 +454,8 @@ func msilBundleTir(
       ),
       byHome = res.byHome,
       ownerInsts = res.ownerInsts,
-      typeInsts = res.typeInsts
+      typeInsts = res.typeInsts,
+      heldBack = res.heldBack
     )
   }
   res
@@ -775,8 +777,14 @@ func abortOnRejectedBuildsMsil(builds: in List[TirBuild.PackageBuild]): Unit {
   }
 }
 
-/// Each function the TIR lowering refused is the error `I0004` naming the function and the construct, and fails the build (D1207, D1510).
-func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, label: in String, census: in TirLower.TirCensus): Unit {
+/// Each function the TIR lowering refused is the error `I0004` naming the function and the construct, and fails the build (D1207, D1510);
+/// a refused call of a generic the build held back is `I0008` with the reason (D1548).
+func addTirStrictDiagnosticsMsil(
+  cctx: in CodegenCtx,
+  label: in String,
+  census: in TirLower.TirCensus,
+  heldBack: in List[HeldBack],
+): Unit {
   val p = Position(offset = 0, line = 0, column = 0)
   for f in TirLower.strictFailures(census) {
     val marker = TirLower.opaqueFieldReason()
@@ -802,6 +810,13 @@ func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, label: in String, census: 
         )
       )
       continue
+    }
+    match pipeHeldBackRefusal(f, heldBack) {
+      case Some(msg) -> {
+        cctx.diagnostics.add(errorDiagnostic("I0008", msg, Span(startPos = p, endPos = p)))
+        continue
+      }
+      case None -> ()
     }
     cctx.diagnostics.add(
       errorDiagnostic(
@@ -1050,7 +1065,6 @@ pub func compileToMsilWithVersion(
   val singleFileOpts = MiddleEndOptions(
     skipAstMono = true,
     genericInterfaces = true,
-    carriedHiddenEmitted = true,
     carriedFunctionsOnly = true,
     externIterResolver = msilIterResolver(newMsilHostIterIndex(newList())),
     tcFatal = true,
@@ -1106,6 +1120,7 @@ pub func compileToMsilWithVersion(
   var singleFileTypeInsts = TirTypeInsts(types = newList(), memberNames = newMap())
   var singleFileInstLinks: List[MsilInstanceLinkIn] = newList()
   var singleFileLayoutKeys: List[String] = newList()
+  var singleFileHeldBack: List[HeldBack] = newList()
   if singleFileTirOut.count > 0 and singleFileTirInterner.count > 0 {
     val one: List[TirBuild.PackageBuild] = newList()
     one.add(singleFileTirOut[0])
@@ -1163,6 +1178,7 @@ pub func compileToMsilWithVersion(
     singleFileTypeInsts = tb.typeInsts
     singleFileInstLinks = tb.instanceLinks
     singleFileLayoutKeys = tb.layoutTypeKeys
+    singleFileHeldBack = tb.heldBack
     for d in tb.monoDiags {
       cctx.diagnostics.add(d)
     }
@@ -1265,7 +1281,12 @@ pub func compileToMsilWithVersion(
   if TirLower.censusRequested() and singleFileTirOut.count > 0 {
     printTirCensusMsil(segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   }
-  addTirStrictDiagnosticsMsil(cctx, segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
+  addTirStrictDiagnosticsMsil(
+    cctx,
+    segmentsToString(liftedFile.packageDecl.path.segments),
+    singleFileCensus,
+    singleFileHeldBack
+  )
   if abortOnCodegenDiagnosticsMsil(cctx) {
     return false
   }
@@ -1787,7 +1808,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val projOpts = MiddleEndOptions(
       skipAstMono = true,
       genericInterfaces = true,
-      carriedHiddenEmitted = true,
       carriedFunctionsOnly = true,
       externIterResolver = msilIterResolver(hostIterIx),
       tcFatal = true,
@@ -2200,7 +2220,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     if TirLower.censusRequested() and perPkgTir[ci].count > 0 {
       printTirCensusMsil(tirPkgName, tirCensus)
     }
-    addTirStrictDiagnosticsMsil(cctx, tirPkgName, tirCensus)
+    addTirStrictDiagnosticsMsil(cctx, tirPkgName, tirCensus, projTirBundle.heldBack)
     mpkgs.add(mpkg)
     if abortOnCodegenDiagnosticsMsilInFiles(cctx, parsedPkgs[ci].label, parsedPkgs[ci].files, sink) {
       var cdi = 0
@@ -2633,7 +2653,6 @@ func checkOptions(
     foreignValueRecordsOut = newList(),
     ioForbiddenReason = ioForbiddenReason,
     arraysAsLists = true,
-    carriedHiddenEmitted = true,
     carriedFunctionsOnly = true
   )
 }

@@ -1125,7 +1125,9 @@ lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers every 
                                        # stderr, and scripts/ci/msil-fallback-census.sh <path> aggregates
                                        # the files of every build a job ran (D1165);
                                        # A function the typed IR refuses is the error I0004 (D1510), in every
-                                       # package. No package runs the AST monomorphiser (D1383):
+                                       # package; a call of a restored generic whose invariants or contract
+                                       # the package interface cannot carry is I0008, with the reason (D1548).
+                                       # No package runs the AST monomorphiser (D1383):
                                        # `Tir.Mono` makes every instance.
                                        # (a compound assignment to a range-refined variable or field is range-checked
                                        # after the operation and lowered from the typed IR, D1411)

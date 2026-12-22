@@ -38,6 +38,9 @@ import Std.String as Str
 import Std.Path as Path
 import Std.Testing
 import Std.Uuid
+import Lyric.DiagnosticUtil as DiagUtil
+import Lyric.Pipeline
+import Lyric.RestoredPackages as RP
 import Std.Environment as Environment
 import Std.ProcessCapture as Capture
 import Lyric.ContractMeta as Meta
@@ -341,4 +344,75 @@ test "a package that is also a loaded stdlib source is in scope once" {
     noPaths
   )
   assertTrue(ok, "compile: the call on the interface of another package resolves")
+}
+
+// D1548: a JVM path dependency is compiled from source, so only a jar-restored one reads the interface; a generic the
+// interface cannot describe is I0008 with the reason, not the lowering's I0004 (J0010).
+test "a jar-restored generic the interface cannot describe is I0008" {
+  val dir = freshTempDir("held-back")
+  defer {
+    cleanup(dir)
+  }
+  val libSrc = "package HeldLib\n\npub func checked[S](n: in Int, x: in S): S\n  requires: match n {\n    case 0 -> false\n    case _ -> true\n  }\n{\n  x\n}\n"
+  val noSrcs: List[String] = newList()
+  val noPaths: List[String] = newList()
+  noPaths.add("")
+  val libJar = Path.join(dir, "HeldLib.jar")
+  val libSrcs: List[String] = newList()
+  libSrcs.add(libSrc)
+  assertTrue(
+    compileProjectToJarBundledWithFeatures(
+      libSrcs,
+      libJar,
+      "HeldLib",
+      noSrcs,
+      noSrcs,
+      noSrcs,
+      noSrcs,
+      noSrcs,
+      "0.1.0",
+      noPaths
+    ),
+    "the library compiles"
+  )
+  val restored: List[RP.SynthesisedArtifact] = newList()
+  match RP.loadRestoredPackageJvm(libJar) {
+    case Ok(arts) -> {
+      for a in arts {
+        match RP.synthesiseArtifact(a, newList()) {
+          case Ok(syn) -> restored.add(syn)
+          case Err(e) -> panic(RP.errorMessage(e))
+        }
+      }
+    }
+    case Err(e) -> panic(RP.errorMessage(e))
+  }
+  val app: List[String] = newList()
+  app.add("package HeldApp\n\nimport HeldLib\n\nfunc main(): Int {\n  checked(1, 2)\n}\n")
+  val located: List[DiagUtil.LocatedDiagnostic] = newList()
+  val ok = compileProjectToJarBundledWithRestored(
+    pipeOneFilePackages(app, noPaths),
+    Path.join(dir, "HeldApp.jar"),
+    "HeldApp",
+    noSrcs,
+    noSrcs,
+    noSrcs,
+    pipeOneFilePackages(noSrcs, noSrcs),
+    noSrcs,
+    "0.1.0",
+    restored,
+    newList(),
+    newMap(),
+    true,
+    collectDiagnostics(located)
+  )
+  assertFalse(ok, "the held-back generic does not build")
+  var found = false
+  for d in located {
+    if d.diagnostic.code == "I0008" {
+      found = true
+      assertTrue(Str.contains(d.diagnostic.message, "HeldLib::checked"), d.diagnostic.message)
+    }
+  }
+  assertTrue(found, "I0008 is reported")
 }

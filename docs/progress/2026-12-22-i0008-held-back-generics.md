@@ -1,0 +1,1 @@
+**I0008 for restored generics the package interface cannot describe (D1548, #10299).** A call of a restored generic whose invariants or contract the interface cannot carry was an internal-compiler-error (`I0004`); it is now `I0008`, naming the generic and the reason. The unreachable `CarriedHeldBack` path is removed.
