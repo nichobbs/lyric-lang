@@ -211,6 +211,7 @@ Self-tests for the self-hosted compiler packages live next to their sources (`ly
 - [18-jvm-emission.md](docs/18-jvm-emission.md) — JVM bytecode emission strategy (self-hosted Lyric emitter shipped in `lyric-compiler/jvm/`)
 - [44-jvm-production-readiness-plan.md](docs/44-jvm-production-readiness-plan.md) — JVM production-readiness audit and remediation plan (bands J0–J7)
 - [grammar.ebnf](docs/grammar.ebnf) — formal grammar (Phase 0 deliverable #4)
+- [skills/lyric-contracts](skills/lyric-contracts/SKILL.md) — an Agent Skill for writing and proving Lyric contracts with `lyric prove` (copy the directory into a tool's skills folder)
 
 ## Reading order
 

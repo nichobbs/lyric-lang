@@ -1143,42 +1143,26 @@ func bodyOfMember(m: in Mono, key: in String): Option[Bool] {
   None
 }
 
-test "a member of a generic record that renders its parameter has an instance per owner argument and no erased body under the JVM policy (D1512)" {
+test "a member of a generic record that renders its parameter stays one erased member with its body, with or without the layout policy" {
   val m = monoOfWith(
     "package App\nrecord Box[T] {\n  v: T\n  func label(self: in Box[T]): String = toString(self.v)\n  func plain(self: in Box[T]): T = self.v\n}\nfunc main(): String { Box(v = 'x').label() + toString(Box(v = 1).plain()) + Box(v = 2).label() }\n",
     true
   )
   assertCleanWith(m, "a member that renders its parameter", true)
-  var labels = 0
-  var plains = 0
+  var members = 0
   for k in fnKeys(m) {
-    if k.contains("App::Box::label[Char]") or k.contains("App::Box::label[Int]") {
-      labels = labels + 1
-    }
-    if k.contains("App::Box::plain[") {
-      plains = plains + 1
+    if k.contains("App::Box::label[") or k.contains("App::Box::plain[") {
+      members = members + 1
     }
   }
-  assertEqualInt(labels, 2, "one instance of label per owner argument: " + joinStrings(fnKeys(m), "; "))
-  assertEqualInt(plains, 0, "a member that renders nothing stays one erased member")
+  assertEqualInt(members, 0, "no per-argument instance of a member: " + joinStrings(fnKeys(m), "; "))
   match bodyOfMember(m, "App::Box::label(") {
-    case Some(has) -> assertTrue(not has, "the erased label has no body: nothing erased calls it")
+    case Some(has) -> assertTrue(has, "the erased label keeps its body")
     case None -> assertTrue(false, "the erased label is still declared")
   }
   match bodyOfMember(m, "App::Box::plain(") {
     case Some(has) -> assertTrue(has, "the erased plain keeps its body")
     case None -> assertTrue(false, "the erased plain is still declared")
-  }
-}
-
-test "a layout member that an impl member calls at the record's parameter keeps its erased form (D1512)" {
-  val m = monoOfWith(
-    "package App\ninterface Named { func name(self: in Self): String }\nrecord Box[T] {\n  v: T\n  func label(self: in Box[T]): String = toString(self.v)\n}\nimpl[T] Named for Box[T] { func name(self: in Box[T]): String = self.label() }\nfunc main(): String { Box(v = 'x').label() }\n",
-    true
-  )
-  match bodyOfMember(m, "App::Box::label(") {
-    case Some(has) -> assertTrue(has, "label is called erased by the impl member, so it keeps its body")
-    case None -> assertTrue(false, "label is still declared")
   }
 }
 
@@ -1663,8 +1647,8 @@ func carriedViaPipeline(
     case IOBuilt(b) -> registerInterface(dep, "Lib", b.bytes)
     case _ -> assertTrue(false, "the library's interface builds")
   }
-  val heldBack: List[String] = newList()
-  pipeCarriedProvider(dep, both.interner, true, heldBack, contracts, release)
+  val heldBack: List[HeldBack] = newList()
+  pipeCarriedProvider(dep, both.interner, heldBack, contracts, release)
 }
 
 func countAssertCalls(f: in TFnDecl): Int {
@@ -1747,8 +1731,8 @@ func carriedByConsumer(both: in LibApp, byConsumer: in Map[String, Bool]): (Symb
     case IOBuilt(b) -> registerInterface(dep, "Lib", b.bytes)
     case _ -> assertTrue(false, "the library's interface builds")
   }
-  val heldBack: List[String] = newList()
-  pipeCarriedProvider(dep, both.interner, true, heldBack, true, false, byConsumer)
+  val heldBack: List[HeldBack] = newList()
+  pipeCarriedProvider(dep, both.interner, heldBack, true, false, byConsumer)
 }
 
 test "a carried instance follows the contract policy of the package that asked for it (D1290)" {
@@ -1791,7 +1775,7 @@ test "a carried body that calls a hidden non-generic function leaves the verifie
   assertEqualInt(v.failures.count, 0, if v.failures.count > 0 { v.failures[0] } else { "verifies" })
 }
 
-func carriedWithBoundary(both: in LibApp, heldBack: in List[String]): (SymbolId, String) -> Option[CarriedBody] {
+func carriedWithBoundary(both: in LibApp, heldBack: in List[HeldBack]): (SymbolId, String) -> Option[CarriedBody] {
   val dep = newDepDefaults()
   val targets: List[String] = newList()
   targets.add("dotnet")
@@ -1799,7 +1783,7 @@ func carriedWithBoundary(both: in LibApp, heldBack: in List[String]): (SymbolId,
     case IOBuilt(b) -> registerInterface(dep, "Lib", b.bytes)
     case _ -> assertTrue(false, "the library's interface builds")
   }
-  pipeCarriedProvider(dep, both.interner, true, heldBack, true, false)
+  pipeCarriedProvider(dep, both.interner, heldBack, true, false)
 }
 
 test "a carried public generic whose parameter is an invariant type gets the type's checker for its result, written in the consumer (D1238)" {
@@ -1809,7 +1793,7 @@ test "a carried public generic whose parameter is an invariant type gets the typ
   )
   val appOnly: List[PackageBuild] = newList()
   appOnly.add(both.pbs[1])
-  val heldBack: List[String] = newList()
+  val heldBack: List[HeldBack] = newList()
   val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedWithBoundary(both, heldBack))
   assertEqualInt(heldBack.count, 0, "not held back")
   assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
@@ -1851,7 +1835,7 @@ test "a checker needed by a generic reached from another generic's instance is e
   )
   val appOnly: List[PackageBuild] = newList()
   appOnly.add(both.pbs[1])
-  val heldBack: List[String] = newList()
+  val heldBack: List[HeldBack] = newList()
   val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedWithBoundary(both, heldBack))
   assertEqualInt(heldBack.count, 0, "not held back")
   assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
@@ -1877,7 +1861,7 @@ test "a carried public generic over a generic invariant type checks it through a
   )
   val appOnly: List[PackageBuild] = newList()
   appOnly.add(both.pbs[1])
-  val heldBack: List[String] = newList()
+  val heldBack: List[HeldBack] = newList()
   val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedWithBoundary(both, heldBack))
   assertEqualInt(heldBack.count, 0, "not held back")
   assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
@@ -1903,7 +1887,7 @@ test "each instantiation of a two-parameter invariant type gets its own speciali
   )
   val appOnly: List[PackageBuild] = newList()
   appOnly.add(both.pbs[1])
-  val heldBack: List[String] = newList()
+  val heldBack: List[HeldBack] = newList()
   val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedWithBoundary(both, heldBack))
   assertEqualInt(heldBack.count, 0, "not held back")
   assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
@@ -1926,9 +1910,9 @@ test "a carried generic over a generic union, an enum and a distinct type is not
   )
   val appOnly: List[PackageBuild] = newList()
   appOnly.add(both.pbs[1])
-  val heldBack: List[String] = newList()
+  val heldBack: List[HeldBack] = newList()
   val r = monoBundleCarried(both.interner, appOnly, false, newMap(), carriedWithBoundary(both, heldBack))
-  assertEqualInt(heldBack.count, 0, if heldBack.count > 0 { heldBack[0] } else { "not held back" })
+  assertEqualInt(heldBack.count, 0, if heldBack.count > 0 { heldBack[0].why } else { "not held back" })
   assertEqualInt(r.unresolved.count, 0, "nothing unresolved")
   match instanceBody(both, r, "Lib::tint[Int]") {
     case Some(_) -> ()
@@ -2046,7 +2030,7 @@ func layoutMono(src: in String, ownParams: in Bool): Mono {
   val bundle: List[PackageBuild] = newList()
   bundle.add(pb)
   Mono(
-    r = monoBundleFunctionsOnlyLayout(cr.symbols.interner, bundle, newMap(), None, ownParams),
+    r = monoBundleFunctionsOnlyLayout(cr.symbols.interner, bundle, newMap(), None, ownParams, true),
     built = pb.built,
     total = pb.total,
     diagnostics = cr.diagnostics.count,
@@ -2276,4 +2260,21 @@ test "the function list marks a member of an impl and a function the pass added 
     tirOnlyFns > 0,
     "the structural equality of P an instance of `same` calls is a function the source never had"
   )
+}
+
+test "a refused call of a held-back generic is explained for I0008, any other refusal is not (D1548)" {
+  val held: List[HeldBack] = newList()
+  held.add(HeldBack(key = "Lib::pick(Int,T)", why = "it has no body"))
+  match pipeHeldBackRefusal("main: a call of a generic function: Lib::pick(Int,T)", held) {
+    case Some(m) -> {
+      assertTrue(Str.contains(m, "main calls Lib::pick(Int,T), a generic function of package Lib"), m)
+      assertTrue(Str.contains(m, "it has no body"), m)
+    }
+    case None -> assertTrue(false, "explained")
+  }
+  assertTrue(
+    pipeHeldBackRefusal("main: a call of a generic function: Lib::other(T)", held).isNone(),
+    "another generic keeps I0004"
+  )
+  assertTrue(pipeHeldBackRefusal("main: a lambda", held).isNone(), "another refusal keeps I0004")
 }

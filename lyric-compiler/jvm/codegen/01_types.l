@@ -1332,6 +1332,41 @@ pub func typeExprToJvmErasedExternL(
   unitStorageType(typeExprToJvmErasedExternLRaw(te, pkgName, typeParams, externTypes, localTypeNames))
 }
 
+/// Whether a type argument holds a scalar whose meaning its runtime carrier does not tell (`UInt`, `ULong`, `Char`, `Byte`), at any
+/// depth: the written form of `Lyric.Tir.Mono`'s divergence test.
+func hasDivergentTypeArg(args: in List[TypeArg]): Bool {
+  for a in args {
+    match a {
+      case TAType(te) -> if hasDivergentTypeExpr(te) { return true }
+      case TAValue(_) -> ()
+    }
+  }
+  false
+}
+
+func hasDivergentTypeExpr(te: in TypeExpr): Bool {
+  match te.kind {
+    case TRef(path) -> {
+      val seg = lastSegment(path)
+      seg == "UInt" or seg == "ULong" or seg == "Char" or seg == "Byte"
+    }
+    case TGenericApp(_, args) -> hasDivergentTypeArg(args)
+    case TParen(inner) -> hasDivergentTypeExpr(inner)
+    case TNullable(inner) -> hasDivergentTypeExpr(inner)
+    case TSlice(el) -> hasDivergentTypeExpr(el)
+    case TArray(_, el) -> hasDivergentTypeExpr(el)
+    case TTuple(els) -> {
+      for el in els {
+        if hasDivergentTypeExpr(el) {
+          return true
+        }
+      }
+      false
+    }
+    case _ -> false
+  }
+}
+
 func typeExprToJvmErasedExternLRaw(
   te: in TypeExpr,
   pkgName: in String,
@@ -1340,9 +1375,12 @@ func typeExprToJvmErasedExternLRaw(
   localTypeNames: in Map[String, Bool],
 ): JvmType {
   match te.kind {
-    case TGenericApp(head, _) -> {
+    case TGenericApp(head, targs) -> {
       val isBareLocal = head.segments.count == 1 and localTypeNames.containsKey(head.segments[0])
-      if isBareLocal {
+      if isBareLocal and hasDivergentTypeArg(targs) {
+        // The value may be an instance class of its own (D1540), which is not the raw class, so the slot is `Object` (#10291).
+        JRef(className = "java/lang/Object")
+      } else if isBareLocal {
         JRef(className = pkgName + "/" + head.segments[0])
       } else {
         typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)

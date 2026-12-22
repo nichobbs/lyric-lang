@@ -3666,7 +3666,12 @@ func releaseKeptClauses(fn: in FunctionDecl, isPub: in Bool): List[ContractClaus
 // type's, so `typeIsPub` is the whole test.)
 func releaseKeptInherited(extra: in List[ContractClause]): List[ContractClause] = releaseKeptClauseList(extra, true)
 
-func itemIsPub(it: in Item): Bool = isPubVisibility(it.visibility)
+func itemIsPub(it: in Item): Bool {
+  match it.visibility {
+    case Some(VisPub(_)) -> true
+    case _ -> false
+  }
+}
 
 func elaborateItem(
   it: in Item,

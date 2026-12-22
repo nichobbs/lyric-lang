@@ -1,9 +1,9 @@
-//! jvm/zip.l — Stage B11: minimal ZIP/JAR assembler (STORED, no compression).
+//! jvm/zip.l — Stage B11: minimal ZIP/JAR assembler.
 //!
-//! Produces a valid ZIP archive from a list of named byte entries using the
-//! STORED compression method (uncompressed).  Suitable for assembling JARs
-//! from class files and text resources (MANIFEST.MF, lyric-contract JSON,
-//! native-image JSON configs).
+//! Produces a valid ZIP archive from a list of named byte entries.  An entry
+//! is DEFLATE-compressed (`Std.Zip.deflate`) when that makes it smaller and
+//! STORED otherwise.  Suitable for assembling JARs from class files and text
+//! resources (MANIFEST.MF, lyric-contract JSON, native-image JSON configs).
 //!
 //! ZIP format (PKWARE Application Note §4.3):
 //!   - Local file headers + data (one per entry)
@@ -16,12 +16,36 @@ package Jvm.Zip
 
 import Std.Core
 import Std.Collections
+import Std.Zip as Deflate
 import Jvm.Kernel
 
 // One file entry to be stored in the JAR.
 pub record ZipEntry {
   name: String       // path inside the archive, e.g. "META-INF/MANIFEST.MF"
   data: List[Byte]   // raw (uncompressed) file content
+}
+
+// How one entry's bytes are stored: the ZIP method (0 STORED, 8 DEFLATE),
+// the bytes written to the archive, and the CRC-32 of the raw content.
+record Packed {
+  method: Int
+  payload: List[Byte]
+  checksum: Int
+}
+
+func packEntry(ent: in ZipEntry): Packed {
+  val checksum = crc32(ent.data)
+  val deflated = Deflate.deflate(ent.data.toArray())
+  if deflated.length >= ent.data.count {
+    return Packed(method = 0, payload = ent.data, checksum = checksum)
+  }
+  val payload: List[Byte] = newList()
+  var i = 0
+  while i < deflated.length {
+    payload.add(deflated[i])
+    i = i + 1
+  }
+  Packed(method = 8, payload = payload, checksum = checksum)
 }
 
 // Encode a String as UTF-8 bytes via the Jvm.Kernel ByteWriter.
@@ -40,23 +64,22 @@ func encodeNameBytes(name: in String): List[Byte] {
 
 // Write one local file header + data.  Returns the byte offset at which
 // this entry's local header begins (needed for the central directory).
-func writeLocalEntry(w: in ByteWriter, ent: in ZipEntry, nameBytes: in List[Byte], checksum: in Int): Unit {
+func writeLocalEntry(w: in ByteWriter, ent: in ZipEntry, nameBytes: in List[Byte], packed: in Packed): Unit {
   val nameLen = nameBytes.count
-  val dataSize = ent.data.count
 
   writerU4Le(w, 0x04034B50)  // local file header signature PK\x03\x04
   writerU2Le(w, 20)           // version needed: 2.0
   writerU2Le(w, 2048)         // flags: bit 11 = UTF-8 names
-  writerU2Le(w, 0)            // compression: STORED
+  writerU2Le(w, packed.method)
   writerU2Le(w, 0)            // mod time
   writerU2Le(w, 0)            // mod date
-  writerU4Le(w, checksum)     // CRC-32
-  writerU4Le(w, dataSize)     // compressed size (= uncompressed for STORED)
-  writerU4Le(w, dataSize)     // uncompressed size
+  writerU4Le(w, packed.checksum)       // CRC-32
+  writerU4Le(w, packed.payload.count)  // compressed size
+  writerU4Le(w, ent.data.count)        // uncompressed size
   writerU2Le(w, nameLen)      // file name length
   writerU2Le(w, 0)            // extra field length
   writerByteList(w, nameBytes)
-  writerByteList(w, ent.data)
+  writerByteList(w, packed.payload)
 }
 
 // Write one central directory file header.
@@ -64,22 +87,23 @@ func writeCentralEntry(
   w: in ByteWriter,
   ent: in ZipEntry,
   nameBytes: in List[Byte],
+  method: in Int,
+  compressedSize: in Int,
   checksum: in Int,
   localOffset: in Int,
 ): Unit {
   val nameLen = nameBytes.count
-  val dataSize = ent.data.count
 
   writerU4Le(w, 0x02014B50)  // central directory signature PK\x01\x02
   writerU2Le(w, 0)            // version made by
   writerU2Le(w, 20)           // version needed
   writerU2Le(w, 2048)         // flags: UTF-8
-  writerU2Le(w, 0)            // compression: STORED
+  writerU2Le(w, method)
   writerU2Le(w, 0)            // mod time
   writerU2Le(w, 0)            // mod date
   writerU4Le(w, checksum)     // CRC-32
-  writerU4Le(w, dataSize)     // compressed size
-  writerU4Le(w, dataSize)     // uncompressed size
+  writerU4Le(w, compressedSize)
+  writerU4Le(w, ent.data.count)  // uncompressed size
   writerU2Le(w, nameLen)      // file name length
   writerU2Le(w, 0)            // extra field length
   writerU2Le(w, 0)            // file comment length
@@ -103,12 +127,14 @@ func writeEndOfCentralDir(w: in ByteWriter, entryCount: in Int, cdOffset: in Int
 }
 
 // Assemble a ZIP/JAR archive from a list of entries.
-// Entries are stored uncompressed (STORED method).
+// Each entry is DEFLATE-compressed when that is smaller, else STORED.
 // Name bytes are encoded twice (local + central) to avoid List[List[Byte]],
 // which the current emitter does not support.
 pub func buildJar(entries: in List[ZipEntry]): List[Byte] {
   val w = writerNew()
   val checksums: List[Int] = newList()
+  val methods: List[Int] = newList()
+  val sizes: List[Int] = newList()
   val offsets: List[Int] = newList()
 
   // Pass 1: write local file headers + data.
@@ -116,10 +142,12 @@ pub func buildJar(entries: in List[ZipEntry]): List[Byte] {
   while ei < entries.count {
     val ent = entries[ei]
     val nameBytes = encodeNameBytes(ent.name)
-    val checksum = crc32(ent.data)
-    checksums.add(checksum)
+    val packed = packEntry(ent)
+    checksums.add(packed.checksum)
+    methods.add(packed.method)
+    sizes.add(packed.payload.count)
     offsets.add(writerPos(w))
-    writeLocalEntry(w, ent, nameBytes, checksum)
+    writeLocalEntry(w, ent, nameBytes, packed)
     ei = ei + 1
   }
 
@@ -129,7 +157,7 @@ pub func buildJar(entries: in List[ZipEntry]): List[Byte] {
   while ci < entries.count {
     val nameBytes = encodeNameBytes(entries[ci].name)
     val cent = entries[ci]
-    writeCentralEntry(w, cent, nameBytes, checksums[ci], offsets[ci])
+    writeCentralEntry(w, cent, nameBytes, methods[ci], sizes[ci], checksums[ci], offsets[ci])
     ci = ci + 1
   }
   val cdSize = writerPos(w) - cdOffset

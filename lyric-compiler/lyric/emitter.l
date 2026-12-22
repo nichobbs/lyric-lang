@@ -58,6 +58,9 @@ import Lyric.Pipeline as Pipe
 import Lyric.VerifierIface as VerifierIface
 import Lyric.PackageMerge as PM
 import Msil.Bridge as MsilBridge
+import Msil.MetadataReader as Mdr
+import Lyric.Iface
+import Lyric.Symbols
 import Jvm.Bridge as JvmBridge
 import Lyric.LlvmBridge as LlvmBridge
 
@@ -502,6 +505,261 @@ func walkUpForCompilerDir(start: in String): String {
   ""
 }
 
+/// The `lyric-stdlib/std/` source directory the compiler reads, or "" when none is reachable (an installed release): an
+/// explicit `$LYRIC_STD_PATH`, else the walk up from the binary's directory, else the walk up from the working directory
+/// (development and tests).
+func locateStdlibSourceDir(): String {
+  var stdlibDir = ""
+  val envOverride = Environment.getVarOrDefault("LYRIC_STD_PATH", "")
+  if envOverride.length > 0 and File.dirExists(envOverride) {
+    stdlibDir = envOverride
+  }
+  if stdlibDir.length == 0 {
+    stdlibDir = walkUpForStdlib(Environment.appBaseDirectory())
+  }
+  if stdlibDir.length == 0 {
+    stdlibDir = walkUpForStdlib(Environment.currentDirectory())
+  }
+  stdlibDir
+}
+
+func oneSource(source: in String): List[String] {
+  val one: List[String] = newList()
+  one.add(source)
+  one
+}
+
+/// Every source of `packages` and of the dependency template packages `deps`.
+func projectSources(packages: in List[ProjectPackage], deps: in List[ProjectPackage]): List[String] {
+  val all: List[String] = newList()
+  for p in packages {
+    for src in p.sources {
+      all.add(src)
+    }
+  }
+  for p in deps {
+    for src in p.sources {
+      all.add(src)
+    }
+  }
+  all
+}
+
+/// The installed compiled standard library (`Lyric.Stdlib.dll`, or `Lyric.Stdlib.Jvm.jar` with `forJvm`) as restored
+/// artifacts, when no stdlib source directory is reachable; empty otherwise, and when no compiled library is installed.  A
+/// build adds them to its restored dependencies, so the checker reads `Std.*` from their package interfaces and
+/// `Tir.Mono` takes the bodies of the generic functions from them, as for any restored package (docs/70 phase 5c, D1551).
+/// Only the packages a build of `sources` can reach are read (`stdlibClosureNames`); every package when it cannot tell.
+pub func compiledStdlibArtifacts(forJvm: in Bool, sources: in List[String]): List[RP.SynthesisedArtifact] {
+  val none: List[RP.SynthesisedArtifact] = newList()
+  if locateStdlibSourceDir().length > 0 {
+    return none
+  }
+  loadCompiledStdlibArtifactsFor(forJvm, sources)
+}
+
+/// `compiledStdlibArtifacts` with every package, for a reader that has no program to bound it (the language server, `[layers]`).
+pub func compiledStdlibArtifactsAll(forJvm: in Bool): List[RP.SynthesisedArtifact] {
+  val none: List[RP.SynthesisedArtifact] = newList()
+  if locateStdlibSourceDir().length > 0 {
+    return none
+  }
+  loadCompiledStdlibArtifacts(forJvm)
+}
+
+/// Every package of the installed compiled library, whether or not a stdlib source directory is reachable: a test, whose
+/// checkout always has one, builds against the installed compiled library through it.
+pub func loadCompiledStdlibArtifacts(forJvm: in Bool): List[RP.SynthesisedArtifact] {
+  loadCompiledStdlibPackages(forJvm, None)
+}
+
+/// As `loadCompiledStdlibArtifacts`, the packages a build of `sources` can reach.
+pub func loadCompiledStdlibArtifactsFor(forJvm: in Bool, sources: in List[String]): List[RP.SynthesisedArtifact] {
+  loadCompiledStdlibPackages(forJvm, Some(value = sources))
+}
+
+/// What a `source` means for the packages it needs, besides the `Std.*` names it writes: a feature whose expansion adds imports of
+/// its own (plugins, derives, aspects, wires, config blocks, stubs, tests) reads every package.
+func needsEveryStdlibPackage(source: in String): Bool {
+  for marker in ["@plugin", "@generate", "@derive", "@stubbable", "@test_module", "@secretsManager", "@parameterStore", "aspect ", "wire ", "config ", "plugin ", "test \""] {
+    if Str.contains(source, marker) {
+      return true
+    }
+  }
+  false
+}
+
+func isNameChar(c: in String): Bool {
+  Str.contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.", c)
+}
+
+/// The `Std.` names `source` writes, each with every dotted prefix: `Std.Collections.Persistent.x` names `Std.Collections.Persistent`
+/// and `Std.Collections` among others, and the packages that exist are told from the rest by the caller.
+func stdlibNamesWritten(source: in String, into: in List[String]): Unit {
+  var i = 0
+  while i + 4 <= source.length {
+    if source.substring(i, 4) == "Std." and (i == 0 or not isNameChar(source.substring(i - 1, 1))) {
+      var j = i + 4
+      while j < source.length and isNameChar(source.substring(j, 1)) {
+        j = j + 1
+      }
+      val word = source.substring(i, j - i)
+      var k = 0
+      while k < word.length {
+        if word.substring(k, 1) == "." and k > 3 {
+          into.add(word.substring(0, k))
+        }
+        k = k + 1
+      }
+      into.add(word)
+      i = j
+    } else {
+      i = i + 1
+    }
+  }
+}
+
+/// The packages of `arts` a build of `sources` can reach: the `Std.*` names the sources write, `Std.Core` and `Std.Collections`,
+/// and what each of those packages imports, imports whole, re-exports or imports selectively, transitively.  None when a source
+/// uses a feature that adds imports of its own (`needsEveryStdlibPackage`): every package then.
+func stdlibClosureNames(arts: in List[RP.RestoredArtifact], sources: in List[String]): Option[Map[String, Bool]] {
+  val written: List[String] = newList()
+  written.add("Std.Core")
+  written.add("Std.Collections")
+  for src in sources {
+    if needsEveryStdlibPackage(src) {
+      return None
+    }
+    stdlibNamesWritten(src, written)
+  }
+  val byName: Map[String, RP.RestoredArtifact] = newMap()
+  for a in arts {
+    byName.add(a.packageName, a)
+  }
+  val seen: Map[String, Bool] = newMap()
+  var i = 0
+  while i < written.count {
+    val n = written[i]
+    i = i + 1
+    if seen.containsKey(n) {
+      continue
+    }
+    match mapGet(byName, n) {
+      case Some(a) -> {
+        seen.add(n, true)
+        for m in a.contract.imports {
+          written.add(m)
+        }
+        for m in a.contract.wholeImports {
+          written.add(m)
+        }
+        for m in a.contract.reexports {
+          written.add(m)
+        }
+        for m in a.contract.selectedImports {
+          match Str.indexOf(m, "::") {
+            case Some(at) -> written.add(m.substring(0, at))
+            case None -> written.add(m)
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  Some(value = seen)
+}
+
+/// The packages of the installed compiled library (`restrictTo` None: all of them), read without the standalone re-check
+/// (`RP.synthesiseArtifactTrusted`): the artifacts are shipped with this compiler.
+func loadCompiledStdlibPackages(forJvm: in Bool, restrictTo: in Option[List[String]]): List[RP.SynthesisedArtifact] {
+  val none: List[RP.SynthesisedArtifact] = newList()
+  val dir = if forJvm { findCompiledStdlibDirJvm() } else { findCompiledStdlibDir() }
+  if dir.length == 0 {
+    return none
+  }
+  val path = Path.join(dir, if forJvm { "Lyric.Stdlib.Jvm.jar" } else { "Lyric.Stdlib.dll" })
+  val loaded = if forJvm { RP.loadRestoredPackageJvm(path) } else { RP.loadRestoredPackage(path) }
+  match loaded {
+    case Err(e) -> {
+      Console.error(
+        "warning: could not load the compiled standard library '" + path + "': " + RP.errorMessage(e) +
+          "; Std.* types may fail to resolve"
+      )
+      none
+    }
+    case Ok(arts) -> {
+      val wanted = match restrictTo { case Some(sources) -> stdlibClosureNames(arts, sources); case None -> None }
+      val trusted: List[RP.SynthesisedArtifact] = newList()
+      for art in arts {
+        match wanted {
+          case Some(names) -> if not names.containsKey(art.packageName) { continue }
+          case None -> ()
+        }
+        match RP.synthesiseArtifactTrusted(art) {
+          case Ok(syn) -> trusted.add(syn)
+          case Err(e) -> {
+            Console.error(
+              "warning: could not read package '" + art.packageName + "' of the compiled standard library: " + RP.errorMessage(e)
+            )
+          }
+        }
+      }
+      trusted
+    }
+  }
+}
+
+/// The package interfaces of the installed compiled standard library when no stdlib source directory is reachable (empty
+/// otherwise): what a proof reads of `Std.*` in a release install (docs/70 phase 5c, D1551).  The `.NET` assembly only: no
+/// compiled JVM standard library ships, so a JVM proof has none to read.
+pub func compiledStdlibInterfaces(): List[Iface] {
+  val ifaces: List[Iface] = newList()
+  if locateStdlibSourceDir().length > 0 {
+    return ifaces
+  }
+  val dir = findCompiledStdlibDir()
+  if dir.length == 0 {
+    return ifaces
+  }
+  val prefix = "Lyric.Interface."
+  match Mdr.openResourceImage(Path.join(dir, "Lyric.Stdlib.dll")) {
+    case None -> ()
+    case Some(ri) -> {
+      for name in Mdr.resourceNamesIn(ri) {
+        if Str.startsWith(name, prefix) {
+          match Mdr.tryReadResourceIn(ri, name) {
+            case Some(bytes) -> match decodeIface(bytes, newDefPathInterner()) {
+              case Ok(iface) -> ifaces.add(iface)
+              case Err(_) -> ()
+            }
+            case None -> ()
+          }
+        }
+      }
+    }
+  }
+  ifaces
+}
+
+/// `restored` and the packages of `extra` it does not declare: a project that lists `Lyric.Stdlib` as a dependency already
+/// has the standard library among its restored dependencies.
+func withArtifactsNotIn(
+  restored: in List[RP.SynthesisedArtifact], extra: in List[RP.SynthesisedArtifact]
+): List[RP.SynthesisedArtifact] {
+  val have: Map[String, Bool] = newMap()
+  val all: List[RP.SynthesisedArtifact] = newList()
+  for r in restored {
+    have.add(r.packageName, true)
+    all.add(r)
+  }
+  for e in extra {
+    if not have.containsKey(e.packageName) {
+      all.add(e)
+    }
+  }
+  all
+}
+
 // Locate the `lyric-stdlib/std/` directory at runtime, then read every
 // `.l` source file — both top-level files (the public stdlib surface)
 // AND the `_kernel/` subdirectory (extern type / @externTarget kernels
@@ -560,25 +818,11 @@ pub func findStdlibSourcesJvm(): List[String] {
 // `JvmException` is visible.
 func findStdlibSourcesForTarget(forJvm: in Bool): List[String] {
   val sources: List[String] = newList()
-  // 1. Explicit override.
-  var stdlibDir = ""
-  val envOverride = Environment.getVarOrDefault("LYRIC_STD_PATH", "")
-  if envOverride.length > 0 and File.dirExists(envOverride) {
-    stdlibDir = envOverride
-  }
-  // 2. AppContext.BaseDirectory walk.
+  val stdlibDir = locateStdlibSourceDir()
   if stdlibDir.length == 0 {
-    stdlibDir = walkUpForStdlib(Environment.appBaseDirectory())
-  }
-  // 3. CWD walk (typical for development / tests).
-  if stdlibDir.length == 0 {
-    stdlibDir = walkUpForStdlib(Environment.currentDirectory())
-  }
-  if stdlibDir.length == 0 {
-    // No raw source reachable: fall back to the compiled bundle (#4980 dotnet,
-    // #4994 jvm — both reconstruct declaration-only stdlib source from the
-    // installed bundle's embedded `Lyric.Contract.<Pkg>` metadata).
-    return if forJvm { stdlibSourcesFromCompiledBundleJvm() } else { stdlibSourcesFromCompiledBundle() }
+    // No raw source reachable: the installed compiled standard library is read through its package interfaces instead
+    // (`compiledStdlibArtifacts`, docs/70 phase 5c, D1551).
+    return sources
   }
   // Load kernel files FIRST so their extern type declarations
   // (`extern type List[T] = "System.Collections.Generic.List`1"`,
@@ -604,69 +848,6 @@ func findStdlibSourcesForTarget(forJvm: in Bool): List[String] {
   // Public surface: every top-level `*.l` file in `lyric-stdlib/std/`.
   appendLyricFiles(sources, stdlibDir, false)
   sources
-}
-
-// Reconstructs stdlib source per package from `Lyric.Stdlib.dll`'s contract metadata (#4980, D-progress-576); no preamble, since packages type-check together and a preamble would duplicate-register a sibling type.
-pub func stdlibSourcesFromCompiledBundle(): List[String] {
-  val sources: List[String] = newList()
-  val dir = findCompiledStdlibDir()
-  if dir.length == 0 {
-    return sources
-  }
-  val dllPath = Path.join(dir, "Lyric.Stdlib.dll")
-  val noPreamble: List[Meta.ContractDecl] = newList()
-  match RP.loadRestoredPackage(dllPath) {
-    case Err(e) -> {
-      Console.error(
-        "warning: could not load stdlib contract metadata from '" + dllPath + "': " + RP.errorMessage(e) +
-          "; Std.* types may fail to resolve"
-      )
-      sources
-    }
-    case Ok(arts) -> {
-      var i = 0
-      while i < arts.count {
-        sources.add(RP.synthesiseSourceWithImports(arts[i].contract, noPreamble))
-        i = i + 1
-      }
-      sources
-    }
-  }
-}
-
-// JVM counterpart of `stdlibSourcesFromCompiledBundle` (#4994).
-// Reconstructs stdlib source per package from `Lyric.Stdlib.Jvm.jar`'s
-// `Lyric.Contract.<Pkg>` ZIP entries (embedded by `Jvm.Bridge`'s
-// `compileProjectToJarBundledWithFeatures` — the JAR-resident analog of
-// the MSIL bridge's `embedLyricContract`), via the JAR-resident contract
-// reader (`Lyric.ContractMeta.readAllContractsFromJarFile`) and the SAME
-// `Lyric.RestoredPackages` synthesis path the `.NET` fallback above uses —
-// `RestoredArtifact.contract` and `synthesiseSource` are both target-agnostic.
-pub func stdlibSourcesFromCompiledBundleJvm(): List[String] {
-  val sources: List[String] = newList()
-  val dir = findCompiledStdlibDirJvm()
-  if dir.length == 0 {
-    return sources
-  }
-  val jarPath = Path.join(dir, "Lyric.Stdlib.Jvm.jar")
-  val noPreamble: List[Meta.ContractDecl] = newList()
-  match RP.loadRestoredPackageJvm(jarPath) {
-    case Err(e) -> {
-      Console.error(
-        "warning: could not load stdlib contract metadata from '" + jarPath + "': " + RP.errorMessage(e) +
-          "; Std.* types may fail to resolve"
-      )
-      sources
-    }
-    case Ok(arts) -> {
-      var i = 0
-      while i < arts.count {
-        sources.add(RP.synthesiseSourceWithImports(arts[i].contract, noPreamble))
-        i = i + 1
-      }
-      sources
-    }
-  }
 }
 
 // Native-target stdlib source loader (mirrors the JVM loader above):
@@ -2293,7 +2474,7 @@ func loadRestoredArtifacts(restoredDllPaths: in List[String]): Result[List[RP.Sy
   val restoredArtifacts: List[RP.SynthesisedArtifact] = newList()
   for art in allArts {
     val preamble = siblingTypeDecls(allArts, art.packageName)
-    match RP.synthesiseArtifactAmong(art, preamble, siblingPackageNames(allArts, art.packageName)) {
+    match RP.synthesiseRestoredDependency(art, preamble, siblingPackageNames(allArts, art.packageName)) {
       case Err(e) -> return Err(error = "restored dep '" + art.dllPath + "' failed to synthesise: " + RP.errorMessage(e))
       case Ok(syn) -> restoredArtifacts.add(syn)
     }
@@ -2325,7 +2506,13 @@ pub func typeCheckProject(req: in EmitProjectRequest): List[DiagUtil.LocatedDiag
 func typeCheckProjectMsil(req: in EmitProjectRequest): List[DiagUtil.LocatedDiagnostic] {
   val located: List[DiagUtil.LocatedDiagnostic] = newList()
   val restoredArtifacts = match loadRestoredArtifacts(req.restoredDllPaths) {
-    case Ok(arts) -> arts
+    case Ok(arts) -> withArtifactsNotIn(
+      arts,
+      compiledStdlibArtifacts(
+        false,
+        projectSources(req.packages, req.depTemplateSrcs)
+      )
+    )
     case Err(msg) -> {
       located.add(
         DiagUtil.LocatedDiagnostic(path = "", diagnostic = errorDiagnostic("B0001", msg, pointSpan(initialPosition())))
@@ -2432,7 +2619,8 @@ pub func typeCheckSourceForFeatures(
         req.defines,
         req.path,
         activeFeatures,
-        declaredFeatures
+        declaredFeatures,
+        compiledStdlibArtifacts(false, oneSource(req.source))
       )
       case Jvm -> {
         // A single file is a one-package bundle on the JVM
@@ -2442,7 +2630,7 @@ pub func typeCheckSourceForFeatures(
         val onePath: List[String] = newList()
         onePath.add(req.path)
         val noDepTemplates: List[Pipe.PackageFiles] = newList()
-        val noRestored: List[RP.SynthesisedArtifact] = newList()
+        val stdlibArtifacts = compiledStdlibArtifacts(true, oneSource(req.source))
         val noPkgFeatures: List[Pipe.PackageFeatureSet] = newList()
         val noIoForbidden: Map[String, String] = newMap()
         JvmBridge.checkProjectTypesJvm(
@@ -2452,7 +2640,7 @@ pub func typeCheckSourceForFeatures(
           declaredFeatures,
           noDepTemplates,
           req.defines,
-          noRestored,
+          stdlibArtifacts,
           noPkgFeatures,
           noIoForbidden,
           req.contractsEnabled
@@ -2516,7 +2704,13 @@ func emitProjectInProcessTo(req: in EmitProjectRequest, sink: in Pipe.DiagSink):
   // `Lyric.Cli.SelfHostedBridge.findStdlibSources` helper.
   val stdlibSources = findStdlibSources()
   val restoredArtifacts = match loadRestoredArtifacts(req.restoredDllPaths) {
-    case Ok(arts) -> arts
+    case Ok(arts) -> withArtifactsNotIn(
+      arts,
+      compiledStdlibArtifacts(
+        false,
+        projectSources(req.packages, req.depTemplateSrcs)
+      )
+    )
     case Err(msg) -> return failResult(msg)
   }
   val depTemplatePkgs = msilPayloads(req.depTemplateSrcs, req.packageFeatures)
@@ -2817,7 +3011,10 @@ func jvmPackageFiles(pkg: in ProjectPackage): Pipe.PackageFiles {
 func jvmProjectInputs(req: in EmitProjectRequest): Result[JvmProjectInputs, String] {
   val packages = req.packages
   val restored = match loadRestoredArtifactsJvm(req.restoredDllPaths) {
-    case Ok(arts) -> arts
+    case Ok(arts) -> withArtifactsNotIn(
+      arts,
+      compiledStdlibArtifacts(true, projectSources(req.packages, req.depTemplateSrcs))
+    )
     case Err(msg) -> return Err(error = msg)
   }
   val depTemplates: List[Pipe.PackageFiles] = newList()
@@ -2878,7 +3075,7 @@ func loadRestoredArtifactsJvm(restoredJarPaths: in List[String]): Result[List[RP
   val restored: List[RP.SynthesisedArtifact] = newList()
   for jArt in allArtsJvm {
     val jPreamble = siblingTypeDecls(allArtsJvm, jArt.packageName)
-    match RP.synthesiseArtifactAmong(jArt, jPreamble, siblingPackageNames(allArtsJvm, jArt.packageName)) {
+    match RP.synthesiseRestoredDependency(jArt, jPreamble, siblingPackageNames(allArtsJvm, jArt.packageName)) {
       case Err(e) -> return Err(error = "restored JVM dep '" + jArt.dllPath + "' failed to synthesise: " + RP.errorMessage(e))
       case Ok(syn) -> restored.add(syn)
     }
@@ -3234,7 +3431,7 @@ func emitJvmInProcess(req: in EmitRequest): EmitResult {
   // single-file MSIL `compileToMsilWithVersion(..., req.defines)` path.
   val jvmPanicDiags: List[Diagnostic] = newList()
   val ok = try {
-    JvmBridge.compileToJarBundledWithFeatures(
+    JvmBridge.compileToJarBundledWithRestored(
       req.source,
       req.outputPath,
       name,
@@ -3244,6 +3441,7 @@ func emitJvmInProcess(req: in EmitRequest): EmitResult {
       noDepTemplateSrcsJvm,
       req.defines,
       req.packageVersion,
+      compiledStdlibArtifacts(true, oneSource(req.source)),
       req.path,
       req.contractsEnabled
     )
@@ -3316,7 +3514,7 @@ func emitMsilInProcess(req: in EmitRequest): EmitResult {
         userPaths.add(req.path)
         allPayloads.add(MsilBridge.ProjectPackagePayload(name = pkgName, sources = userSources, paths = userPaths))
         val noFeatures: List[String] = newList()
-        val noArtifacts: List[RP.SynthesisedArtifact] = newList()
+        val stdlibArtifacts = compiledStdlibArtifactsAll(false)
         val noDepTemplatePkgsPerPkg: List[MsilBridge.ProjectPackagePayload] = newList()
         val emptyNugetPaths: List[String] = newList()
         val panicDiagsP: List[Diagnostic] = newList()
@@ -3328,7 +3526,7 @@ func emitMsilInProcess(req: in EmitRequest): EmitResult {
             stdlibSources,
             noFeatures,
             noFeatures,
-            noArtifacts,
+            stdlibArtifacts,
             emptyNugetPaths,
             req.packageVersion,
             noDepTemplatePkgsPerPkg,
@@ -3357,7 +3555,8 @@ func emitMsilInProcess(req: in EmitRequest): EmitResult {
       req.packageVersion,
       req.defines,
       req.path,
-      req.contractsEnabled
+      req.contractsEnabled,
+      compiledStdlibArtifacts(false, oneSource(req.source))
     )
   } catch Bug as b {
     panicDiags.add(msilBridgePanicDiagnostic(b.message))

@@ -16,12 +16,16 @@ import Std.File as File
 import Std.Zip as Zip
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.{TSymEntry, TFnDecl, TImplDecl, TPackage}
+import Lyric.Tir.Mono as TirMono
 import Lyric.Tir.Mono.{instancesPackageName}
 import Lyric.Symbols
 import Lyric.BuildDefines as BD
 import Lyric.ContractMeta as Meta
 import Lyric.AnnotationMetaEmit as AnnotationMeta
 import Lyric.IfaceBuild as IfaceBuild
+import Jvm.Linkage.{withJvmFunctionLinkage, packageClassOwner, setRestoredJvmLinks}
+import Jvm.LinkageInst.{InstanceLinkIn, InstanceMember, setInstanceLinkage, withJvmInstanceLinkage}
+import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys, LinkageProblem}
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Lexer
 import Lyric.Parser
@@ -155,7 +159,6 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
   // A value-generic record is emitted with its value parameters erased
   // (D173); its contract keeps them, so another package can name `Ints[3]`.
   val postMono = withValueRecordsAsWritten(preMono, postMono0)
-  val privatePlain = pipePrivatePlainFuncItems(preMono.items)
   var pi = 0
   while pi < postMono.items.count {
     val it = postMono.items[pi]
@@ -167,14 +170,7 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
       }
       case _ -> ()
     }
-    // A private non-generic helper a `pub` generic reaches is copied into the contract (#8427): as
-    // written, since the copy is specialised from its source in the consumer's package.
-    val key = match it.kind { case IFunc(decl) -> "f:" + decl.name + "/" + toString(decl.params.count); case _ -> "" }
-    if key.length > 0 and pipeIsPrivatePlainFunc(it) {
-      items.add(match mapGet(privatePlain, key) { case Some(pre) -> pre; case None -> it })
-    } else {
-      items.add(it)
-    }
+    items.add(it)
     pi = pi + 1
   }
   var gi = 0
@@ -183,9 +179,6 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
     match it.kind {
       case IFunc(decl) -> {
         val isGeneric = match decl.generics { case Some(_) -> true; case None -> false }
-        // A private generic comes back too: `Lyric.ContractMeta.carryPrivateGenerics` copies the ones a
-        // `pub` generic reaches into the contract under package-unique names (#8427); it emits none
-        // of the others.
         if isGeneric and not postFuncNames.containsKey(decl.name) {
           items.add(it)
         }
@@ -667,6 +660,7 @@ func runMiddleEnd(
 /// package declares takes the default its interface carries (D482).  A JAR that cannot be read, or
 /// carries none, contributes nothing: the call is then counted.
 func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtifacts: in List[SynthesisedArtifact]) {
+  resetRestoredInterfaces()
   val prefix = "META-INF/lyric/"
   val limits = Zip.ZipLimits(
     maxEntries = 65535,
@@ -674,7 +668,13 @@ func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtif
     maxTotalSize = 4294967296i64,
     maxRatio = 1000i64
   )
+  // A bundle holds one artifact per package, all of one JAR: its entries are read once.
+  val read: Map[String, Bool] = newMap()
   for ra in restoredArtifacts {
+    if read.containsKey(ra.dllPath) {
+      continue
+    }
+    read.add(ra.dllPath, true)
     if Str.endsWith(ra.dllPath, ".jar") {
       match File.readBytes(ra.dllPath) {
         case Ok(jar) -> match Zip.readZipDirectory(jar, limits) {
@@ -682,11 +682,11 @@ func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtif
             for e in entries {
               if Str.startsWith(e.name, prefix) and Str.endsWith(e.name, ".lyri") {
                 match Zip.readZipEntry(jar, e) {
-                  case Ok(bytes) -> TirBuild.registerInterface(
-                    store,
-                    e.name.substring(prefix.length, e.name.length - prefix.length - 5),
-                    bytes
-                  )
+                  case Ok(bytes) -> {
+                    val pkgName = e.name.substring(prefix.length, e.name.length - prefix.length - 5)
+                    snapshotRestoredInterface(pkgName, bytes)
+                    TirBuild.registerInterface(store, pkgName, bytes)
+                  }
                   case Err(_) -> ()
                 }
               }
@@ -764,7 +764,6 @@ func jvmMiddleEndOptions(
     interfaceTargets = jvmInterfaceTarget(),
     interfaceOut = ifaceOut,
     depDefaults = depDefaults,
-    carriedHiddenEmitted = true,
     carriedFunctionsOnly = true,
     skipAstMono = skipAstMonoJvm(pkgLabel),
     keepGenericExternWrappers = true,
@@ -891,11 +890,7 @@ func collectStdlibGenericFuncsJvm(files: in List[SourceFile]): List[FunctionDecl
   while fi < files.count {
     val f = files[fi]
     val pkgName = dottedPath(f.packageDecl.path)
-    // A source dependency's generics are specialised into the packages that call them, where a private
-    // non-generic helper of the declaring package cannot be bound, so the ones they reach are copied
-    // (#8427).  The stdlib is left as it was.
-    val isStdlibPkg = pkgName == "Std" or Str.startsWith(pkgName, "Std.")
-    pipeAddGenericFuncs(f.items, pkgName, pipeOriginImportsOf(f.imports), false, true, genFuncs, not isStdlibPkg)
+    pipeAddGenericFuncs(f.items, pkgName, pipeOriginImportsOf(f.imports), false, true, genFuncs)
     fi = fi + 1
   }
   genFuncs
@@ -1764,6 +1759,8 @@ func jvmBundleTirUnits(
   releaseElided: in Map[String, Bool] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
   monoDiagsOut: in List[Diagnostic] = newList(),
+  // The generics of restored packages that were not specialised (D1548), for `I0008` if the lowering then refuses a call.
+  heldBackOut: in List[HeldBack] = newList(),
 ): Map[String, TirLower.TirUnitInput] {
   val res: Map[String, TirLower.TirUnitInput] = newMap()
   if builds.count == 0 {
@@ -1802,16 +1799,20 @@ func jvmBundleTirUnits(
   // A `try` empties the evaluation stack at its handler, so the hoisting pass (docs/70 section 7.2) binds a `try`
   // expression that has operands ahead of it to a local first (D1122); the JVM awaits in place, so an `await` stays.
   // A generic of a restored package no package of the bundle declares is specialised from the body its interface carries (docs/70
-  // section 9.4, D1232); every private function is `public static` in its package's class (D1222), so no carried body is held back.
-  val heldBack: List[String] = newList()
+  // section 9.4, D1232); every private function is `public static` in its package's class (D1222).
+  // No restored interface was registered for this build: an earlier in-process build's snapshot is not this build's.
+  if depDefaults.ifaces.count == 0 {
+    resetRestoredInterfaces()
+  }
   val mono = if depDefaults.ifaces.count == 0 {
-    pipeMonoTirFunctionsOnlyShown(interner, elaborated, shown.fns)
+    pipeMonoTirLayout(interner, elaborated, shown.fns, None, restoredSensitiveKeys(restoredInterfaceSnapshot()))
   } else {
-    pipeMonoTirFunctionsOnlyCarried(
+    pipeMonoTirLayout(
       interner,
       elaborated,
       shown.fns,
-      pipeCarriedProvider(depDefaults, interner, true, heldBack, ownContracts, false, releaseElided)
+      Some(value = pipeCarriedProvider(depDefaults, interner, heldBackOut, ownContracts, false, releaseElided)),
+      restoredSensitiveKeys(restoredInterfaceSnapshot())
     )
   }
   for d in pipeMonoDiagnostics(mono) {
@@ -1826,6 +1827,27 @@ func jvmBundleTirUnits(
   }
   val hasInstances = erased[erased.count - 1].pkg.name == instancesPackageName()
   val own = if hasInstances { erased.count - 1 } else { erased.count }
+  val typeInsts = if hasInstances { typeInstancesOf(interner, mono, erased, own) } else { newList() }
+  recordInstanceLinkage(interner, mono, erased, hasInstances, typeInsts)
+  val instanceKeys: List[String] = newList()
+  for ti in typeInsts {
+    instanceKeys.add(ti.key)
+  }
+  val noSpan = pointSpan(initialPosition())
+  for gap in restoredInstanceGaps("jvm", instanceKeys, restoredInterfaceSnapshot()) {
+    val gapSpan = match mapGet(mono.typeSpans, gap) { case Some(sp) -> sp; case None -> noSpan }
+    monoDiagsOut.add(
+      errorDiagnostic(
+        "T0243",
+        "the layout-sensitive generic type instance " + gap +
+          " is not one its package recorded: a restored type whose layout its arguments change must be instantiated by the package that declares it, so build that package with a use of this instance",
+        gapSpan
+      )
+    )
+  }
+  if monoDiagsOut.count > 0 {
+    return res
+  }
   var i = 0
   while i < own {
     val pair: List[TirBuild.PackageBuild] = newList()
@@ -1852,12 +1874,158 @@ func jvmBundleTirUnits(
         contractsElaborated = true,
         checkedArith = match mapGet(checkedArith, erased[i].pkg.name) { case Some(b) -> b; case None -> false },
         keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
-        rangeSubjects = match mapGet(rangeSubjects, erased[i].pkg.name) { case Some(m) -> m; case None -> newMap() }
+        rangeSubjects = match mapGet(rangeSubjects, erased[i].pkg.name) { case Some(m) -> m; case None -> newMap() },
+        typeInsts = typeInsts,
+        layoutPolicy = true
       )
     )
     i = i + 1
   }
   res
+}
+
+/// The record types `Tir.Mono` made at a layout-divergent argument (D1525, D1540), each with the unit that holds its class: the package that
+/// declares the generic, or, for a generic no unit of the build declares (a restored dependency's), the build's last package.  A union
+/// instance carries its case symbols (D1547).
+func typeInstancesOf(
+  interner: in DefPathInterner,
+  mono: in TirMono.MonoResult,
+  erased: in List[TirBuild.PackageBuild],
+  own: in Int,
+): List[TirLower.TirTypeInstIn] {
+  val res: List[TirLower.TirTypeInstIn] = newList()
+  if own == 0 {
+    return res
+  }
+  val isInstance: Map[Int, Bool] = newMap()
+  for info in mono.instances {
+    isInstance.add(info.inst.id, true)
+  }
+  val unitNames: Map[String, Bool] = newMap()
+  // The package each unit's DefPath keys name: the build's label of a package built from a file is not its name.
+  val realNames: Map[String, String] = newMap()
+  var ui = 0
+  while ui < own {
+    unitNames.add(erased[ui].pkg.name, true)
+    for k in mapKeys(erased[ui].names) {
+      if not realNames.containsKey(erased[ui].pkg.name) {
+        match mapGet(erased[ui].names, k) {
+          case Some(key) -> match Str.indexOf(key, "::") {
+            case Some(sep) -> realNames.add(erased[ui].pkg.name, Str.substring(key, 0, sep))
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+    }
+    ui = ui + 1
+  }
+  val last = erased[erased.count - 1]
+  val placed = TirMono.instancesByPackage(mono.copy(pkgs = erased))
+  val homeOf: Map[Int, String] = newMap()
+  for home in mapKeys(placed) {
+    match mapGet(placed, home) {
+      case Some(pl) -> {
+        for en in pl.symbols {
+          homeOf.add(en.sym.id, if unitNames.containsKey(home) { home } else { erased[own - 1].pkg.name })
+        }
+      }
+      case None -> ()
+    }
+  }
+  for en in last.pkg.symbols {
+    val caseSyms: List[SymbolId] = match mapGet(last.cases, en.sym.id) { case Some(cs) -> cs; case None -> newList() }
+    if isInstance.containsKey(en.sym.id) and (en.isRecord or caseSyms.count > 0) {
+      match en.kind {
+        case TSkType -> match defPathKeyOf(interner, en.sym) {
+          case Some(k) -> match mapGet(homeOf, en.sym.id) {
+            case Some(h) -> match mapGet(realNames, h) {
+              case Some(real) -> res.add(
+                TirLower.TirTypeInstIn(
+                  tsym = en,
+                  key = k,
+                  home = h,
+                  homePkg = real,
+                  cases = caseSyms
+                )
+              )
+              case None -> ()
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+        case _ -> ()
+      }
+    }
+  }
+  res
+}
+
+/// Hands the layout instances of the build and its layout-sensitive types to the linkage writer (D1553): each instance with its class, its
+/// case classes (a union) and the static method each `impl` member of it is emitted as, and the keys of the generic types found sensitive.
+func recordInstanceLinkage(
+  interner: in DefPathInterner,
+  mono: in TirMono.MonoResult,
+  erased: in List[TirBuild.PackageBuild],
+  hasInstances: in Bool,
+  typeInsts: in List[TirLower.TirTypeInstIn],
+): Unit {
+  val instances: List[InstanceLinkIn] = newList()
+  val byType: Map[Int, List[InstanceMember]] = newMap()
+  if hasInstances {
+    for im in erased[erased.count - 1].pkg.impls {
+      match im.target {
+        case TNamed(ts, targs) -> if targs.count == 0 {
+          for m in im.members {
+            match defPathKeyOf(interner, m) {
+              case Some(mk) -> {
+                val ms = match mapGet(byType, ts.id) {
+                  case Some(l) -> l
+                  case None -> {
+                    val l: List[InstanceMember] = newList()
+                    byType.add(ts.id, l)
+                    l
+                  }
+                }
+                ms.add(InstanceMember(key = mk, method = TirLower.typeInstMemberName(mk)))
+              }
+              case None -> ()
+            }
+          }
+        }
+        case _ -> ()
+      }
+    }
+  }
+  for ti in typeInsts {
+    val cls = TirLower.typeInstClassName(packageClassOwner(ti.homePkg), ti.key, ti.homePkg)
+    val caseClasses: List[String] = newList()
+    for cs in ti.cases {
+      match TirLower.instCaseNameOf(defPathKeyOf(interner, cs)) {
+        case Some(cn) -> caseClasses.add(cls + "$" + cn)
+        case None -> ()
+      }
+    }
+    instances.add(
+      InstanceLinkIn(
+        key = ti.key,
+        homePkg = ti.homePkg,
+        cls = cls,
+        isUnion = ti.cases.count > 0,
+        caseClasses = caseClasses,
+        members = match mapGet(byType, ti.tsym.sym.id) { case Some(l) -> l; case None -> newList() }
+      )
+    )
+  }
+  val sensitive: List[String] = newList()
+  for s in mono.layoutTypes {
+    match defPathKeyOf(interner, s) {
+      case Some(k) -> sensitive.add(k)
+      case None -> ()
+    }
+  }
+  setInstanceLinkage(instances, sensitive)
 }
 
 /// The unit of the package `name` as the one-element list `codegenPackageInto` takes, empty when the package has none.
@@ -3068,6 +3236,8 @@ pub func compileProjectToJarBundledWithFeatures(
 /// runs too, so what the build rejects before codegen the check rejects
 /// (#8311).
 record JvmProjectFrontEnd {
+  /// The package interfaces the restored dependencies embed, shared with the checks and builds of the project's packages.
+  restoredIfaces: TirBuild.DepDefaults
   /// Every project package parsed, `@cfg`-erased, expanded, rewritten and
   /// alias-resolved, with `array[N, T]` spelled as a list
   /// (`arrayTypesAsLists`) for the registries.
@@ -3389,6 +3559,12 @@ func jvmProjectFrontEnd(
       ii = ii + 1
     }
     val pn = dottedPath(prFile.packageDecl.path)
+    // The standard library building itself: the entry package is in scope already, from its own file.  A second package of
+    // that name hides its declarations from the checker, which leaves a call on one of its interfaces unresolved (I0002, #10278).
+    if pn == userEntryPkgName {
+      si = si + 1
+      continue
+    }
     importedPkgs.add(
       ImportedPackage(
         name = pn,
@@ -3472,12 +3648,32 @@ func jvmProjectFrontEnd(
   // Every sibling project package, dotted: all of them are built, not only
   // those the entry package's imports reach (#8357).
   val siblingPackageNames: List[String] = newList()
+  // The loaded stdlib sources alone: the loop below adds the siblings to `stdlibByPkg`.
+  val loadedStdlibNames: Map[String, Bool] = newMap()
+  for f in stdlibFiles {
+    val name = dottedPath(f.packageDecl.path)
+    if not loadedStdlibNames.containsKey(name) {
+      loadedStdlibNames.add(name, true)
+    }
+  }
   var svi = 0
   while svi < userFiles.count {
     if svi != mainIdx {
       val sf = userFiles[svi]
       val sfArrayTyped = arrayTypedOrSelf(arrayTypedByPkg, sf)
       val spn = dottedPath(sf.packageDecl.path)
+      // As for the entry package: a sibling whose stdlib source is loaded is in scope from that source, which is the one the
+      // target uses (a `_kernel_jvm/` twin wins over the manifest's `_kernel/` file).  It is still part of the build and the
+      // project's own.
+      if loadedStdlibNames.containsKey(spn) {
+        projectOwners.add(pkgJvmOwner(sf.packageDecl.path), true)
+        // As below: a path dependency is not this project's to build whole.
+        if not depPkgNames.containsKey(spn) {
+          siblingPackageNames.add(spn)
+        }
+        svi = svi + 1
+        continue
+      }
       val sItems: List[Item] = newList()
       var sii = 0
       while sii < sfArrayTyped.items.count {
@@ -3501,7 +3697,7 @@ func jvmProjectFrontEnd(
         )
       )
       stdlibFiles.add(sf)
-      if spn.length > 0 and not stdlibByPkg.containsKey(spn) {
+      if spn.length > 0 {
         stdlibByPkg.add(spn, sf)
       }
       projectOwners.add(pkgJvmOwner(sf.packageDecl.path), true)
@@ -3517,14 +3713,16 @@ func jvmProjectFrontEnd(
 
   // Restored dependencies (#3094) join the scope too, after every source
   // package, so the type checker resolves `import <RestoredPkg>`.
+  // A restored dependency's declarations are read from the package interface its JAR embeds when the
+  // checker can read it, else from the contract metadata's source (docs/70 phase 5b, D1541).
+  val restoredIfaces = pipeNewDepDefaults()
+  registerRestoredInterfacesJvm(restoredIfaces, restoredArtifacts)
+  // The extern types a restored package names are declared by the standard library's source (the packages loaded so
+  // far) or by an interface registered above, which records its own extern types' declared names.
+  val restoredExternNames = pipeInterfaceExternNames(restoredIfaces, importedPkgs)
   for synArt in restoredArtifacts {
     val rf = synArt.source
-    val rPkgItems: List[Item] = newList()
-    for it in rf.items {
-      if pipeIsCrossPackageItem(it) {
-        rPkgItems.add(it)
-      }
-    }
+    val rPkgItems = pipeRestoredCheckerItems(restoredIfaces, pipeRestoredExternNames(restoredExternNames, synArt.packageName, rf, synArt.contract.imports, synArt.contract.wholeImports, synArt.contract.reexports), synArt.packageName, rf).items
     importedPkgs.add(
       ImportedPackage(
         name = synArt.packageName,
@@ -3546,6 +3744,7 @@ func jvmProjectFrontEnd(
   }
   Some(
     value = JvmProjectFrontEnd(
+      restoredIfaces = restoredIfaces,
       userFiles = userFiles,
       userFile = userFile,
       userEntryPkgName = userEntryPkgName,
@@ -3657,8 +3856,7 @@ pub func checkProjectTypesJvm(
     }
   }
   val checkIterIx = newJvmHostIterIndex(buildAutoFfiCtx())
-  val checkDepDefaults = pipeNewDepDefaults()
-  registerRestoredInterfacesJvm(checkDepDefaults, restoredArtifacts)
+  val checkDepDefaults = fe.restoredIfaces
   val checkedNames: Map[String, Bool] = newMap()
   for f in checked {
     checkedNames.add(dottedPath(f.packageDecl.path), true)
@@ -3706,6 +3904,10 @@ pub func checkProjectTypesJvm(
 func jvmBundleClosure(fe: in JvmProjectFrontEnd, restoredArtifacts: in List[SynthesisedArtifact]): List[SourceFile] {
   val toBundle: List[SourceFile] = newList()
   val seen: Map[String, Bool] = newMap()
+  // The entry package is emitted on its own.  When it also has a stdlib source (the standard library building itself) and a
+  // sibling imports it, bundling that source would write each of its classes a second time, and a JAR with two entries of one
+  // name is rejected by the ZIP reader, so nothing could be read back from it (#10278).
+  seen.add(dottedPath(fe.userFile.packageDecl.path), true)
   val worklist: List[String] = newList()
   var ui = 0
   while ui < fe.userFile.imports.count {
@@ -3925,8 +4127,8 @@ pub func compileProjectToJarBundledWithRestored(
   val projectOwners = fe.projectOwners
   // One store for the whole build: the interfaces of the restored JARs now, and of each package as
   // it is built (D482), so a call that leaves out another package's defaulted argument can take it.
-  val projDepDefaults = pipeNewDepDefaults()
-  registerRestoredInterfacesJvm(projDepDefaults, restoredArtifacts)
+  val projDepDefaults = fe.restoredIfaces
+  setRestoredJvmLinks(projDepDefaults.ifaces)
 
   // Extern-type map per parsed package (parallel lists), so signatures and
   // descriptors written against an imported extern type resolve through
@@ -4114,6 +4316,8 @@ pub func compileProjectToJarBundledWithRestored(
   // restored classes are never re-emitted into THIS jar's bytecode.
   val restoredJarPathsSeen: Map[String, Bool] = newMap()
   val restoredJarPaths: List[String] = newList()
+  // The JARs shipped with this compiler among them, copied beside the output and named relative to it.
+  val shippedJarPaths: List[String] = newList()
   var rai = 0
   while rai < restoredArtifacts.count {
     val synArt = restoredArtifacts[rai]
@@ -4140,7 +4344,11 @@ pub func compileProjectToJarBundledWithRestored(
     )
     if not restoredJarPathsSeen.containsKey(synArt.dllPath) {
       restoredJarPathsSeen.add(synArt.dllPath, true)
-      restoredJarPaths.add(synArt.dllPath)
+      if synArt.shipped {
+        shippedJarPaths.add(synArt.dllPath)
+      } else {
+        restoredJarPaths.add(synArt.dllPath)
+      }
     }
     rai = rai + 1
   }
@@ -4858,6 +5066,7 @@ pub func compileProjectToJarBundledWithRestored(
   }
 
   val monoDiags: List[Diagnostic] = newList()
+  val heldBack: List[HeldBack] = newList()
   val tirUnits: Map[String, TirLower.TirUnitInput] = if tirBuilds.count > 0 and userTirInterner.count > 0 {
     // The host types the program names by an alias: an instance of a generic at one is named by the alias (`keepFirst__JObj`).
     val externAliases: Map[String, String] = newMap()
@@ -4888,7 +5097,8 @@ pub func compileProjectToJarBundledWithRestored(
       externAliases,
       tirReleaseElided,
       projDepDefaults,
-      monoDiags
+      monoDiags,
+      heldBack
     )
   } else {
     newMap()
@@ -5181,8 +5391,18 @@ pub func compileProjectToJarBundledWithRestored(
     }
     smi = smi + 1
   }
+  val heldBackDiags: List[Diagnostic] = newList()
+  val unexplained: List[String] = newList()
+  for v in strictBad {
+    match pipeHeldBackRefusal(v, heldBack) {
+      case Some(msg) -> heldBackDiags.add(errorDiagnostic("I0008", msg, pointSpan(initialPosition())))
+      case None -> unexplained.add(v)
+    }
+  }
   if strictBad.count > 0 {
-    for v in strictBad {
+    val noFiles: List[String] = newList()
+    val _ = pipeGateTo(sink, "", noFiles, heldBackDiags)
+    for v in unexplained {
       jvmBuildReport(
         sink,
         DiagError,
@@ -5223,6 +5443,15 @@ pub func compileProjectToJarBundledWithRestored(
     mrji = mrji + 1
   }
 
+  // The compiled standard library is a SDK file the output must not depend on where it is installed: it is copied beside the
+  // JAR and the manifest names it relative to the JAR (D1559).
+  for shippedJar in shippedJarPaths {
+    if not copyJarBeside(shippedJar, outputPath) {
+      return false
+    }
+    mergedClasspathJars.add(Path.basename(shippedJar))
+  }
+
   // This build's own package(s) are already embedded as `Lyric.Contract.<Pkg>`
   // ZIP entries by the `contractZipEntry` calls above (#4994), so a
   // DOWNSTREAM consumer can later restore THIS jar as a dependency
@@ -5240,7 +5469,111 @@ pub func compileProjectToJarBundledWithRestored(
     outPath = outputPath,
     classpathJars = mergedClasspathJars
   )
+  if not recordJvmLinkage(sink, allClasses, contractEntryNames, contractEntryDatas) {
+    return false
+  }
   writeJarFromClassesWithResources(req, allClasses, contractEntryNames, contractEntryDatas)
+}
+
+// `jarPath` copied into the directory of `outputPath`, unless that already holds the same bytes (as when the two are one
+// file).  It is written under a temporary name and renamed, so a concurrent reader never sees a partial file.
+func copyJarBeside(jarPath: in String, outputPath: in String): Bool {
+  val dest = Path.join(Path.dirname(outputPath), Path.basename(jarPath))
+  match File.readBytes(jarPath) {
+    case Err(_) -> Console.error("error: cannot read the compiled standard library '" + jarPath + "'")
+    case Ok(bytes) -> {
+      if holdsBytes(dest, bytes) {
+        return true
+      }
+      val tmp = dest + ".tmp-" + Path.basename(outputPath)
+      match File.writeBytes(tmp, bytes) {
+        case Err(_) -> Console.error("error: cannot write '" + tmp + "'")
+        case Ok(_) -> {
+          val _ = File.deleteFile(dest)
+          match File.rename(tmp, dest) {
+            case Ok(_) -> return true
+            case Err(_) -> {
+              val _ = File.deleteFile(tmp)
+              // Another build put the same library there first.
+              if holdsBytes(dest, bytes) {
+                return true
+              }
+              Console.error("error: cannot copy the compiled standard library to '" + dest + "'")
+            }
+          }
+        }
+      }
+    }
+  }
+  false
+}
+
+func holdsBytes(path: in String, bytes: in slice[Byte]): Bool {
+  if not File.fileExists(path) {
+    return false
+  }
+  match File.readBytes(path) {
+    case Err(_) -> false
+    case Ok(existing) -> {
+      if existing.length != bytes.length {
+        return false
+      }
+      var i = 0
+      while i < bytes.length {
+        if existing[i] != bytes[i] {
+          return false
+        }
+        i = i + 1
+      }
+      true
+    }
+  }
+}
+
+// Every package interface in the jar records the class, member name and descriptor its functions were emitted under (docs/70
+// section 9.5, D1552): the interface entries were added before code generation, so their bytes are completed here, from the
+// emitted class of each package.
+func recordJvmLinkage(
+  sink: in DiagSink,
+  classes: in List[BuiltClass],
+  entryNames: in List[String],
+  entryDatas: in List[List[Byte]],
+): Bool {
+  val prefix = "META-INF/lyric/"
+  val suffix = ".lyri"
+  var ok = true
+  val classBytes: Map[String, slice[Byte]] = newMap()
+  for cls in classes {
+    classBytes.add(cls.binaryName, cls.bytes.toArray())
+  }
+  var ei = 0
+  while ei < entryNames.count {
+    val name = entryNames[ei]
+    if Str.startsWith(name, prefix) and Str.endsWith(name, suffix) {
+      val pkg = Str.substring(name, prefix.length, name.length - prefix.length - suffix.length)
+      val owner = packageClassOwner(pkg)
+      for cls in classes {
+        if cls.binaryName == owner {
+          val linked = withJvmFunctionLinkage(entryDatas[ei].toArray(), cls.bytes.toArray(), pkg)
+          val withInstances = withJvmInstanceLinkage(linked.bytes, pkg, classBytes)
+          entryDatas[ei] = utf8SliceToByteList(withInstances.bytes)
+          val problems: List[LinkageProblem] = newList()
+          for p in linked.problems {
+            problems.add(p)
+          }
+          for p in withInstances.problems {
+            problems.add(p)
+          }
+          for p in problems {
+            jvmBuildReport(sink, DiagError, "error[" + p.code + "]: " + p.message, "")
+            ok = false
+          }
+        }
+      }
+    }
+    ei = ei + 1
+  }
+  ok
 }
 
 // Add to `ownMap` each non-generic `alias Name = Pkg.Type` in `file` whose

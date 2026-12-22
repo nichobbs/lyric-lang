@@ -1,0 +1,3 @@
+# I0012: the instance linkage writers report what they cannot read or rewrite (D1553, D1550)
+
+`withDotnetInstanceLinkage` and `withJvmInstanceLinkage` returned the interface unchanged, silently, when it did not decode, its layout-sensitive marks or linkage table could not be written, or (JVM) an instance's class file did not parse, so a consumer later saw T0243 with no reason. They now return `LinkedInterface` and the bridges fail the build with I0012 naming the package and the row, through the same path as I0010/I0011. An instance whose class was not emitted still gets no row, which the consumer reports.

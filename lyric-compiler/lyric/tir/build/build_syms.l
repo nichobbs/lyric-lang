@@ -423,10 +423,11 @@ func literalDefaultOf(fieldTy: in Ty, d: in Option[Expr]): Option[TLit] {
 /// literal default of each field that has one.
 func withRecordInfo(tbl: in SymbolTable, sym: in SymbolId, en: in TSymEntry): TSymEntry {
   var members: Option[List[RecordMember]] = None
+  var recordName = ""
   for s in tbl.symbols {
     match s.kind {
-      case DKRecord(did, rd) -> if symbolIdEq(did, sym) { members = Some(value = rd.members) }
-      case DKExposedRec(did, rd) -> if symbolIdEq(did, sym) { members = Some(value = rd.members) }
+      case DKRecord(did, rd) -> if symbolIdEq(did, sym) { members = Some(value = rd.members); recordName = rd.name }
+      case DKExposedRec(did, rd) -> if symbolIdEq(did, sym) { members = Some(value = rd.members); recordName = rd.name }
       case _ -> ()
     }
   }
@@ -452,7 +453,8 @@ func withRecordInfo(tbl: in SymbolTable, sym: in SymbolId, en: in TSymEntry): TS
       }
       // A field whose declared default is any other expression cannot be written by a pass that has only literals:
       // the record is not marked, so its zero is left to the backend (`T.default()` keeps the built-in).
-      en.copy(fields = fs, isRecord = not opaqueDefault)
+      val identity = not isStructuralEqRecord(tbl, TyUser(id = sym, name = recordName, args = newList()))
+      en.copy(fields = fs, isRecord = not opaqueDefault, identityEq = identity)
     }
   }
 }

@@ -27,6 +27,7 @@ import Lyric.Tir.Erase
 import Lyric.Tir.Walk
 import Lyric.Tir.Build.{hostArrayName}
 import Jvm.Lowering
+import Jvm.Linkage.{restoredJvmLinksOfPackage, jvmFuncLinkOf}
 
 /// Why a function stayed on the AST path.
 pub record TirFallback {
@@ -196,6 +197,18 @@ pub record TirLowerEnv {
   /// The DefPath key (`Pkg::Wire::member`) of each member of a `wire` of the unit: a read of one inside a binding initialiser is a `getstatic`
   /// of the wire class's field (`wireMemberOf`, D1444).
   wireMembers: Map[String, Bool] = newMap()
+  /// The class of each record type instance of the build (`typeInstClassName`), by the instance's symbol id (D1540).
+  typeInstClass: Map[Int, String] = newMap()
+  /// The package that holds each record or union type instance's class, by symbol id: the owner of its members' static methods.
+  typeInstHome: Map[Int, String] = newMap()
+  /// The base class (the sealed interface) of each union type instance of the build, by the instance's symbol id (D1547).
+  typeInstUnion: Map[Int, String] = newMap()
+  /// The class of each case of a union type instance, by the case's symbol id (D1547): `<union class>$<case>`.
+  typeInstCase: Map[Int, String] = newMap()
+  /// The members of the `impl` blocks of the record type instances, by member symbol id, to the instance's symbol id.
+  instMembers: Map[Int, Int] = newMap()
+  /// See `TirUnitInput.layoutPolicy`.
+  layoutPolicy: Bool = false
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
@@ -256,6 +269,25 @@ pub record TirUnitInput {
   checkedArith: Bool
   /// See `TirLowerEnv.rangeSubjects`.
   rangeSubjects: Map[String, String] = newMap()
+  /// Every record type `Tir.Mono` made at a layout-divergent argument in the build (D1525), the same list for every unit: the unit that is
+  /// its `home` emits the class and the members of its `impl` blocks, and every unit names the class from it (`typeInstClassName`).
+  typeInsts: List[TirTypeInstIn] = newList()
+  /// Whether `Tir.Mono` ran with the layout policy (D1540): a layout-sensitive generic type's erased members then run only at arguments whose
+  /// layout the erased form tells, so a parameter-typed value is rendered as the host object it is.
+  layoutPolicy: Bool = false
+}
+
+/// A record type `Tir.Mono` made at a layout-divergent argument (`App::Box[uint]`, D1525): its entry, its instance key and the unit
+/// (a package name of the build) that holds its class and the members of its `impl` blocks.
+pub record TirTypeInstIn {
+  tsym: TSymEntry
+  key: String
+  home: String
+  /// The home unit's package as the DefPath keys and the class path spell it (`App.Core`); `home` is the build's own label for the unit,
+  /// which for a package built from a file is not the package name.
+  homePkg: String
+  /// The case symbols of a union instance, in declaration order; empty for a record instance (D1547).
+  cases: List[SymbolId] = newList()
 }
 
 /// A top-level function's DefPath key, `Pkg::name(P1,P2)` (docs/70 section 4.2), read.
@@ -1128,7 +1160,82 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
       case None -> ()
     }
   }
-  TirLowerEnv(
+  val typeInstClass: Map[Int, String] = newMap()
+  val typeInstHome: Map[Int, String] = newMap()
+  val typeInstUnion: Map[Int, String] = newMap()
+  val typeInstCase: Map[Int, String] = newMap()
+  val instMembers: Map[Int, Int] = newMap()
+  val instLayouts: Map[String, List[TirField]] = newMap()
+  val claimedClasses: Map[String, String] = newMap()
+  val symEntryById: Map[Int, TSymEntry] = newMap()
+  for en in unit.pkg.symbols {
+    symEntryById.add(en.sym.id, en)
+  }
+  for ti in unit.typeInsts {
+    val cls = typeInstClassName(dottedToPath(ti.homePkg), ti.key, ti.homePkg)
+    match mapGet(claimedClasses, cls) {
+      case Some(other) -> if other != ti.key {
+        unit.census.fallbacks.add(
+          "the type instance " + ti.key + " has the class name " + cls + ", which is also that of " + other
+        )
+      }
+      case None -> {
+        claimedClasses.add(cls, ti.key)
+        typeInstHome.add(ti.tsym.sym.id, ti.homePkg)
+        if ti.cases.count > 0 {
+          typeInstUnion.add(ti.tsym.sym.id, cls)
+          for cs in ti.cases {
+            match mapGet(symEntryById, cs.id) {
+              case Some(_) -> match instCaseNameOf(unit.keyOf(cs.id)) {
+                case Some(cn) -> {
+                  val ccls = caseClassName(cls, cn)
+                  match mapGet(claimedClasses, ccls) {
+                    case Some(other) -> if other != ti.key + "::" + cn {
+                      unit.census.fallbacks.add(
+                        "the case " + cn + " of the type instance " + ti.key + " has the class name " + ccls + ", which is also that of " +
+                          other
+                      )
+                    }
+                    case None -> {
+                      claimedClasses.add(ccls, ti.key + "::" + cn)
+                      typeInstCase.add(cs.id, ccls)
+                    }
+                  }
+                }
+                case None -> unit.census.fallbacks.add(
+                  "a case of the type instance " + ti.key + " that has no name"
+                )
+              }
+              case None -> unit.census.fallbacks.add(
+                "a case of the type instance " + ti.key + " that the typed IR does not declare"
+              )
+            }
+          }
+        } else {
+          typeInstClass.add(ti.tsym.sym.id, cls)
+        }
+      }
+    }
+  }
+  for im in unit.pkg.impls {
+    match im.target {
+      case TNamed(ts, targs) -> if targs.count == 0 and (typeInstClass.containsKey(ts.id) or typeInstUnion.containsKey(ts.id)) {
+        for m in im.members {
+          instMembers.add(m.id, ts.id)
+        }
+      }
+      case _ -> ()
+    }
+  }
+  val instLookups = lookups.copy(
+    layout = { k: String ->
+      match mapGet(instLayouts, k) {
+        case Some(l) -> Some(value = l)
+        case None -> lookups.layout(k)
+      }
+    }
+  )
+  val env0 = TirLowerEnv(
     pkg = dottedOfJvmPath(pkgPath),
     callees = callees,
     entries = entries,
@@ -1137,7 +1244,7 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     contractsElaborated = unit.contractsElaborated,
     checkedArith = unit.checkedArith,
     cases = unionCasesOf(unit),
-    lookups = lookups,
+    lookups = instLookups,
     dupMethods = dup,
     overloadedFns = overloadedFns,
     generators = generatorsOf(unit),
@@ -1147,8 +1254,87 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     demanded = unit.census.demandedInstances,
     bodiedInstances = bodiedInstancesOf(unit),
     hostInstances = hostInstancesOf(unit),
-    wireMembers = wireMemberKeysOf(unit)
+    wireMembers = wireMemberKeysOf(unit),
+    typeInstClass = typeInstClass,
+    typeInstHome = typeInstHome,
+    typeInstUnion = typeInstUnion,
+    typeInstCase = typeInstCase,
+    instMembers = instMembers,
+    layoutPolicy = unit.layoutPolicy
   )
+  // The layouts, once every instance has its class (a field may be another instance).
+  for ti in unit.typeInsts {
+    match mapGet(typeInstClass, ti.tsym.sym.id) {
+      case Some(cls) -> {
+        val fs: List[TirField] = newList()
+        var ok = true
+        for f in ti.tsym.fields {
+          match jvmTyOf(env0, f.ty) {
+            case Some(JVoid) -> fs.add(TirField(name = f.name, ty = objectJvm()))
+            case Some(t) -> fs.add(TirField(name = f.name, ty = t))
+            case None -> {
+              ok = false
+            }
+          }
+        }
+        if ok {
+          instLayouts.add(cls, fs)
+        } else {
+          unit.census.fallbacks.add("the type instance " + ti.key + " has a field the code generator has no type for")
+        }
+      }
+      case None -> ()
+    }
+    for cs in ti.cases {
+      match mapGet(typeInstCase, cs.id) {
+        case Some(ccls) -> match mapGet(symEntryById, cs.id) {
+          case Some(cen) -> {
+            val fs: List[TirField] = newList()
+            var ok = true
+            var fi = 0
+            for f in cen.fields {
+              match jvmTyOf(env0, f.ty) {
+                case Some(JVoid) -> fs.add(TirField(name = caseFieldName(f.name, fi), ty = objectJvm()))
+                case Some(t) -> fs.add(TirField(name = caseFieldName(f.name, fi), ty = t))
+                case None -> {
+                  ok = false
+                }
+              }
+              fi = fi + 1
+            }
+            if ok {
+              instLayouts.add(ccls, fs)
+            } else {
+              unit.census.fallbacks.add("a case of the type instance " + ti.key + " has a field the code generator has no type for")
+            }
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+  }
+  env0
+}
+
+/// The field name of a payload field of a case: its declared name, or `field<i>` for a positional one (as `lowerUnion` names it).
+func caseFieldName(name: in String, index: in Int): String {
+  if name.length > 0 {
+    name
+  } else {
+    "field" + toString(index)
+  }
+}
+
+/// The case name of a union instance's case from its DefPath key (`App::Wrap[uint]::Two`): the text after the last `::`.
+pub func instCaseNameOf(key: in Option[String]): Option[String] {
+  match key {
+    case None -> None
+    case Some(k) -> match Str.lastIndexOf(k, "::") {
+      case Some(i) -> if i + 2 < k.length { Some(value = Str.substring(k, i + 2)) } else { None }
+      case None -> None
+    }
+  }
 }
 
 func wireMemberKeysOf(unit: in TirUnitInput): Map[String, Bool] {
@@ -1203,7 +1389,12 @@ func hiddenExportCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
           }
         }
         match jvmTyOf(c.env, sig.ret) {
-          case Some(r) -> Some(value = TirCallee(owner = dottedToPath(n.pkg), name = n.name, params = ps, ret = r))
+          case Some(r) -> restoredFuncCallee(
+            c,
+            n,
+            TirCallee(owner = dottedToPath(n.pkg), name = n.name, params = ps, ret = r),
+            sig.params.count
+          )
           case None -> None
         }
       } else {
@@ -1212,6 +1403,35 @@ func hiddenExportCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
       case None -> None
     }
     case None -> None
+  }
+}
+
+/// The callee `found` (what the signature registry holds for the function `n` of another package), bound by the linkage table of the
+/// package's interface when it records one for the JVM: the class and member name the producer emitted (docs/70 section 9.5, D1550,
+/// D1552).  The parameter and result types stay the checker's.  A function the table lacks is reported (I0009), never guessed; a
+/// package whose interface records no table (built before its producer wrote one) keeps the reconstructed names.
+func restoredFuncCallee(c: in LCtx, n: in TirFnName, found: in TirCallee, argCount: in Int): Option[TirCallee] {
+  match restoredJvmLinksOfPackage(n.pkg) {
+    case None -> Some(value = found)
+    case Some(links) -> match jvmFuncLinkOf(links, n.name, argCount) {
+      case Some(entry) -> Some(
+        value = TirCallee(
+          owner = entry.owner,
+          name = entry.name,
+          params = found.params,
+          ret = found.ret
+        )
+      )
+      case None -> {
+        fail(
+          c,
+          "I0009: the interface of package '" + n.pkg + "' records no jvm linkage for the function '" + n.name + "' with " +
+            toString(argCount) +
+            " parameter(s); rebuild the package with a compiler that records it"
+        )
+        None
+      }
+    }
   }
 }
 
@@ -1480,6 +1700,10 @@ func dottedToPath(dotted: in String): String {
 /// The JVM class of a record of the unit, `Pkg/Name`, from the DefPath key `Pkg::Name`; `None` for a symbol that is not a
 /// record of the unit (a type of another package, a union, an enum, an opaque type).
 func recordClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
+  match mapGet(env.typeInstClass, sym.id) {
+    case Some(cls) -> return Some(value = cls)
+    case None -> ()
+  }
   match mapGet(env.entries, sym.id) {
     case None -> None
     case Some(en) -> {
@@ -1592,6 +1816,10 @@ func opaqueClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
 
 /// The JVM class of a union case of the unit, `Pkg/Union$Case`, from the DefPath key `Pkg::Union::Case`.
 func caseClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
+  match mapGet(env.typeInstCase, sym.id) {
+    case Some(cls) -> return Some(value = cls)
+    case None -> ()
+  }
   match keyOfSym(env, sym) {
     case None -> None
     case Some(key) -> match Str.indexOf(key, "::") {
@@ -1661,6 +1889,10 @@ func ifaceClassOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
 /// The JVM base class of a union of the unit, when the code generator laid out its first case (an enum has no case
 /// class), `Pkg/Union`.
 func unionBaseOf(env: in TirLowerEnv, sym: in SymbolId): Option[String] {
+  match mapGet(env.typeInstUnion, sym.id) {
+    case Some(base) -> return Some(value = base)
+    case None -> ()
+  }
   match mapGet(env.cases, sym.id) {
     case None -> None
     case Some(cases) -> {
@@ -3361,6 +3593,15 @@ func lowerToStringValue(c: in LCtx, v0: in TExpr): Unit {
       case TNever -> {
         lowerExpr(c, v)
         emit(c, LPushString(s = ""))
+      }
+      // A value of a type parameter in the erased body of a layout-sensitive type's member: under the layout policy an argument whose layout
+      // the erased form does not tell (`UInt`, `ULong`, `Char`, `Byte`) makes the type an instance of its own with its own copy of the member
+      // (D1525, D1540), so this body runs for the arguments the host object renders correctly.
+      case TParam(_, _) -> if c.env.layoutPolicy {
+        lowerExpr(c, v)
+        emit(c, LInvokestatic(owner = "java/lang/String", name = "valueOf", params = [objectJvm()], ret = stringJvm()))
+      } else {
+        fail(c, "toString of " + showTy(c.env, v.ty))
       }
       case _ -> fail(c, "toString of " + showTy(c.env, v.ty))
     }
@@ -7155,6 +7396,11 @@ func instanceNameClash(n: in TirFnName): String {
 /// How the erased instance `sym` is called: a static method of the class of the package that declares the generic (that package's unit emits it,
 /// `tirOnlyFunctions`), typed from its signature, which every unit holds (the instances' symbols are merged into each).  A signature with a by-reference parameter or a type with no JVM form has no callee (the call keeps its fallback).
 func erasedInstanceCallee(c: in LCtx, sym: in SymbolId, n: in TirFnName, owner: in String): Option[TirCallee] {
+  sigCallee(c, sym, owner, erasedInstanceName(n))
+}
+
+/// A static method `owner.name` typed from the signature of `sym`.
+func sigCallee(c: in LCtx, sym: in SymbolId, owner: in String, name: in String): Option[TirCallee] {
   val sig = match mapGet(c.env.entries, sym.id) {
     case Some(en) -> match en.sig { case Some(sg) -> sg; case None -> return None }
     case None -> return None
@@ -7173,8 +7419,15 @@ func erasedInstanceCallee(c: in LCtx, sym: in SymbolId, n: in TirFnName, owner: 
     }
   }
   match jvmTyOf(c.env, sig.ret) {
-    case Some(r) -> Some(value = TirCallee(owner = owner, name = erasedInstanceName(n), params = ps, ret = r))
+    case Some(r) -> Some(value = TirCallee(owner = owner, name = name, params = ps, ret = r))
     case None -> None
+  }
+}
+
+func isGenericFn(c: in LCtx, sym: in SymbolId): Bool {
+  match mapGet(c.env.entries, sym.id) {
+    case Some(en) -> en.typeParamCount > 0
+    case None -> false
   }
 }
 
@@ -7279,6 +7532,9 @@ func closedInstanceFallback(c: in LCtx, sym: in SymbolId, argCount: in Int): Opt
 }
 
 func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
+  if c.env.instMembers.containsKey(sym.id) {
+    return typeInstMemberCallee(c, sym)
+  }
   match mapGet(c.env.callees, sym.id) {
     case Some(cl) -> Some(value = cl)
     case None -> match keyOfSym(c.env, sym) {
@@ -7355,9 +7611,15 @@ func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCal
             return instanceCalleeAmong(c.env.lookups, prefix, n, argCount, c.env.sharedInstanceNames.containsKey(n.name))
           }
           val byName = calleeByNameAt(c, prefix + n.name, argCount)
-          match byName {
+          val found = match byName {
             case Some(cl) -> Some(value = cl)
             case None -> if n.altName != n.name { calleeByNameAt(c, prefix + n.altName, argCount) } else { None }
+          }
+          // A function of a restored package is bound by the linkage table of its interface (D1550).  A free generic has no
+          // entry there (its package emits no method for it): the call site reports it by its key (D1548).
+          match found {
+            case Some(cl) -> if isGenericFn(c, sym) { found } else { restoredFuncCallee(c, n, cl, argCount) }
+            case None -> None
           }
         }
       }
@@ -9688,6 +9950,7 @@ func lowerFieldWith(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef, raw
     }
   } else {
     emitGetfieldMasked(c, info.cls, f.name, layoutTy)
+    val _ = narrowInstanceSlot(c, layoutTy, e.ty)
     match exprJvmTy(c, e) {
       case Some(JArray(el)) -> match el {
         case JRef(_) -> ()
@@ -11637,7 +11900,7 @@ func lowerCtorPattern(
         val fld = info.fields[i]
         emitLoad(c, caseSlot, caseTy)
         emitGetfieldMasked(c, info.cls, fld.name, fld.ty)
-        var valueTy = fld.ty
+        var valueTy = narrowInstanceSlot(c, fld.ty, a.ty)
         if erasesToObject(entryFields[i].ty) {
           match jvmTyOf(c.env, a.ty) {
             case None -> {
@@ -11707,7 +11970,7 @@ func lowerRecordPattern(
         val fld = info.fields[i]
         emitLoad(c, clsSlot, clsTy)
         emitGetfieldMasked(c, info.cls, fld.name, fld.ty)
-        var valueTy = fld.ty
+        var valueTy = narrowInstanceSlot(c, fld.ty, fp.pat.ty)
         if erasesToObject(entryFields[i].ty) {
           match jvmTyOf(c.env, fp.pat.ty) {
             case None -> {
@@ -12831,6 +13094,42 @@ pub func lowerTirFunctionAs(
   lowerTirFunctionWith(env, fn, name, isMethod, newList(), None, None)
 }
 
+/// Whether `t` is a layout instance class (D1540).
+func isInstanceTy(env: in TirLowerEnv, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> env.typeInstHome.containsKey(sym.id)
+    case _ -> false
+  }
+}
+
+/// Whether a parameter or the result of `fn` is a layout instance class.
+func signatureNamesInstance(env: in TirLowerEnv, fn: in TFnDecl): Bool {
+  if isInstanceTy(env, fn.ret) {
+    return true
+  }
+  for p in fn.params {
+    if isInstanceTy(env, p.local.ty) {
+      return true
+    }
+  }
+  false
+}
+
+/// The value on the stack read from a slot of JVM type `slotTy` at the type `t`: the AST lowering types a field of a generic type at a
+/// layout-divergent argument as `Object` (#10291), so an instance class is cast from it.  The result is the stack value's type.
+func narrowInstanceSlot(c: in LCtx, slotTy: in JvmType, t: in Ty): JvmType {
+  if isObjectJvm(slotTy) and isInstanceTy(c.env, t) {
+    match jvmTyOf(c.env, t) {
+      case Some(jt) -> {
+        emitUnerase(c, jt)
+        return jt
+      }
+      case None -> fail(c, "a field of type " + showTy(c.env, t))
+    }
+  }
+  slotTy
+}
+
 /// `prot` is `Some(notify)` for a member of a protected type, whose `when:` barrier is waited on after the entry checks and whose exits wake
 /// the waiters of the type's barriers when `notify`; the caller makes the method `synchronized`.
 /// `lowerTirFunctionAs` for a function the AST lowering also knows the descriptor of (`astParams`: the non-receiver parameters,
@@ -13681,7 +13980,14 @@ pub func tirTryFunction(
     }
     return fallbackOf(unit, declName, "an overloaded function")
   }
-  match lowerTirFunction(env, found[0], astName) {
+  // The AST lowering types a generic type at a layout-divergent argument as `Object` (#10291), so a signature that names an instance
+  // class is declared `Object` too and narrowed on entry, as a generic member's erased slot is.
+  val lowered = if signatureNamesInstance(env, found[0]) {
+    lowerTirFunctionWith(env, found[0], astName, false, astParams, Some(value = astRet), None)
+  } else {
+    lowerTirFunction(env, found[0], astName)
+  }
+  match lowered {
     case Err(fb) -> fallbackOf(unit, declName, fb.reason)
     case Ok(lf) -> {
       if buildDescriptor(lf.params, lf.ret) != buildDescriptor(astParams, astRet) {
@@ -13870,38 +14176,6 @@ func valueParamPosition(unit: in TirUnitInput, env: in TirLowerEnv, owner: in St
   0
 }
 
-/// A member of a generic type whose erased body `Tir.Mono` did not keep (D1512): every call of it is an instance, a static function of the
-/// calling unit's class, so the record class has no method of that name.
-func isElidedMember(f: in TFnDecl): Bool {
-  not isSome(f.body) and f.ownerParamCount > 0 and f.typeParams.count > 0 and f.externTarget.length == 0
-}
-
-/// Whether the member `owner.declName` of this unit's package is one `Tir.Mono` left without an erased body (`isElidedMember`): the code
-/// generator then emits no method for it and does not count it as a member the typed IR failed to lower.
-pub func tirMemberElided(
-  unit: in TirUnitInput,
-  env: in TirLowerEnv,
-  owner: in String,
-  declName: in String,
-  paramCount: in Int,
-): Bool {
-  for f in unit.pkg.funcs {
-    // Overloads of a member differ in their parameter count (T0162): the count, the receiver included, tells them apart.
-    if isElidedMember(f) and f.params.count == paramCount {
-      match mapGet(unit.names, f.sym.id) {
-        case Some(key) -> match tirMethodKey(key) {
-          case Some(n) -> if n.pkg == env.pkg and n.owner == owner and n.name == declName and not n.isImpl {
-            return true
-          }
-          case None -> ()
-        }
-        case None -> ()
-      }
-    }
-  }
-  false
-}
-
 func tryMethodWith(
   unit: in TirUnitInput,
   env: in TirLowerEnv,
@@ -13945,10 +14219,6 @@ func tryMethodWith(
   if chosen.count > 1 {
     return fallbackOf(unit, label, "an overloaded method")
   }
-  // A layout member nothing needs erased has no body here (`Tir.Mono`, D1512): its instances are the member, so the class has no method.
-  if isElidedMember(chosen[0]) {
-    return None
-  }
   // The builder carries the clauses an `impl` inherits (D1032 from an interface of the file, D1170 from the package
   // interface of another package) and marks a member whose clauses it could not read.
   if isImpl and not chosen[0].inheritsKnown {
@@ -13964,4 +14234,399 @@ func tryMethodWith(
       Some(value = lf)
     }
   }
+}
+
+// ── Record type instances (D1525, D1540) ─────────────────────────────────────────────────────────────────────────────────────────
+//
+// A generic record at a layout-divergent argument (`Box[UInt]`) is a class of its own on the JVM, so an interface call, a direct call and a
+// string interpolation of one value agree.  The class and the static methods of its `impl` members belong to the package that declares the
+// generic (the instance's home); every unit calls them by names that depend on the instance's key alone.
+/// The UTF-8 bytes of the Unicode scalar value `cp`.
+func utf8BytesOf(cp: in Int): List[Int] {
+  val res: List[Int] = newList()
+  if cp < 128 {
+    res.add(cp)
+  } else if cp < 2048 {
+    res.add(192 + cp / 64)
+    res.add(128 + cp % 64)
+  } else if cp < 65536 {
+    res.add(224 + cp / 4096)
+    res.add(128 + (cp / 64) % 64)
+    res.add(128 + cp % 64)
+  } else {
+    res.add(240 + cp / 262144)
+    res.add(128 + (cp / 4096) % 64)
+    res.add(128 + (cp / 64) % 64)
+    res.add(128 + cp % 64)
+  }
+  res
+}
+
+/// FNV-1a, 32 bits (offset basis 2166136261, prime 16777619), over the UTF-8 bytes of `s`, as eight lower-case hexadecimal digits.  The one
+/// hash of the names of record type instances and their members, so a build names them the same on every machine and run (D1540).
+pub func fnv1a32Hex(s: in String): String {
+  var h: Long = 2166136261i64
+  val cps = Str.codePoints(s)
+  var i = 0
+  while i < cps.length {
+    for b in utf8BytesOf(cps[i]) {
+      h = ((h.xor(b.toLong())) * 16777619i64) % 4294967296i64
+    }
+    i = i + 1
+  }
+  var res = ""
+  var k = 0
+  while k < 8 {
+    val d = (h % 16i64).toInt()
+    res = Str.substring("0123456789abcdef", d, 1) + res
+    h = h / 16i64
+    k = k + 1
+  }
+  res
+}
+
+/// `s` with every character outside `[A-Za-z0-9]` written `_`: a spelling that is legal in a JVM class or method name.
+func mangleJvmName(s: in String): String {
+  var res = ""
+  var i = 0
+  while i < s.length {
+    res = res + (if isAlnumChar(s[i]) { Str.substring(s, i, 1) } else { "_" })
+    i = i + 1
+  }
+  res
+}
+
+/// The JVM class of the record type instance `key` (`App::Box[uint]`) held by the package `home` (class path `homePath`):
+/// `<home path>/<type with its arguments, mangled>$$<FNV-1a of the whole key>`.  The package that declares the generic is kept in the name
+/// when it is not `home`.  The mangling alone is not injective (`Box[a.b]` and `Box[a_b]`), so the hash of the key is part of the name.
+pub func typeInstClassName(homePath: in String, key: in String, home: in String): String {
+  val hash = fnv1a32Hex(key)
+  match Str.indexOf(key, "::") {
+    case None -> homePath + "/" + mangleJvmName(key) + "$$" + hash
+    case Some(sep) -> {
+      val origin = Str.substring(key, 0, sep)
+      val rest = Str.substring(key, sep + 2)
+      if origin == home {
+        homePath + "/" + mangleJvmName(rest) + "$$" + hash
+      } else {
+        homePath + "/" + mangleJvmName(origin) + "_" + mangleJvmName(rest) + "$$" + hash
+      }
+    }
+  }
+}
+
+/// The name of the static method of the member `key` of an `impl` block of a record type instance: `__tirm_<key, mangled and cut>$<FNV-1a of
+/// the whole key>`.
+pub func typeInstMemberName(key: in String): String {
+  val tail = match Str.indexOf(key, "::") { case Some(sep) -> Str.substring(key, sep + 2); case None -> key }
+  var m = mangleJvmName(tail)
+  if m.length > 60 {
+    m = Str.substring(m, 0, 60)
+  }
+  "__tirm_" + m + "$" + fnv1a32Hex(key)
+}
+
+/// How a member of an `impl` block of a record type instance is called: a static method of the class of the package that holds the instance.
+func typeInstMemberCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
+  val tid = match mapGet(c.env.instMembers, sym.id) { case Some(t) -> t; case None -> return None }
+  val home = match mapGet(c.env.typeInstHome, tid) { case Some(h) -> h; case None -> return None }
+  match keyOfSym(c.env, sym) {
+    case Some(k) -> sigCallee(c, sym, dottedToPath(home), typeInstMemberName(k))
+    case None -> None
+  }
+}
+
+/// What a unit emits for the record type instances it holds: the static methods of their members and their classes.  `keyEq`: a class compares
+/// by its fields, so the runtime helpers of structural equality are needed.
+pub record TirTypeInstOut {
+  funcs: List[LFunc]
+  classes: List[LRecord]
+  keyEq: Bool
+  /// The union type instances, each as the sealed interface with its case classes (D1547).
+  unions: List[LSealedUnion] = newList()
+}
+
+func loadInsnOfJvm(t: in JvmType, slot: in Int): LInsn {
+  match t {
+    case JLong -> LLload(slot = slot)
+    case JDouble -> LDload(slot = slot)
+    case JFloat -> LFload(slot = slot)
+    case JRef(_) -> LAload(slot = slot)
+    case JArray(_) -> LAload(slot = slot)
+    case _ -> LIload(slot = slot)
+  }
+}
+
+func returnInsnOfJvm(t: in JvmType): LInsn {
+  match t {
+    case JVoid -> LReturn
+    case JLong -> LLreturn
+    case JDouble -> LDreturn
+    case JFloat -> LFreturn
+    case JRef(_) -> LAreturn
+    case JArray(_) -> LAreturn
+    case _ -> LIreturn
+  }
+}
+
+/// Narrows the value of the slot's type `from` on the stack to the member's type `to`: nothing when they are one, else from `Object` an
+/// unboxing or a `checkcast`.  False when the bridge cannot do it.
+func narrowFromSlot(insns: in List[LInsn], from: in JvmType, to: in JvmType): Bool {
+  if typeDescriptor(from) == typeDescriptor(to) {
+    return true
+  }
+  if not isObjectJvm(from) {
+    return false
+  }
+  match unboxOf(to) {
+    case Some(u) -> {
+      val (boxCls, unbox) = u
+      insns.add(LCheckcast(className = boxCls))
+      insns.add(unbox)
+      true
+    }
+    case None -> match to { case JRef(cls) -> { insns.add(LCheckcast(className = cls)); true }; case _ -> false }
+  }
+}
+
+/// Widens the member's result of type `from` to the slot's type `to`: nothing when they are one, else a boxed primitive (a `Unit` is the
+/// `null` of an `Object` slot, D271) or the reference itself.  False when the bridge cannot do it.
+func widenToSlot(insns: in List[LInsn], from: in JvmType, to: in JvmType): Bool {
+  if typeDescriptor(from) == typeDescriptor(to) {
+    return true
+  }
+  if not isObjectJvm(to) {
+    return false
+  }
+  match from {
+    case JVoid -> {
+      insns.add(LAconstNull)
+      true
+    }
+    case JRef(_) -> true
+    case JArray(_) -> true
+    case _ -> match boxOf(from) { case Some(b) -> { insns.add(b); true }; case None -> false }
+  }
+}
+
+func slotWidthJvm(t: in JvmType): Int {
+  match t {
+    case JLong -> 2
+    case JDouble -> 2
+    case _ -> 1
+  }
+}
+
+/// The classes of the record type instances homed in `unit` and the static methods of the members of their `impl` blocks, lowered from the
+/// typed IR: each class has the instance's fields, the structural `equals` and `hashCode` of a record of immutable fields, and a method of
+/// the interface slot's name for each member of an `impl` of a non-generic interface, which calls the member's static method.  What cannot be
+/// emitted is counted in the unit's census, so a build that needs it is refused.
+pub func tirTypeInstances(
+  unit: in TirUnitInput, env: in TirLowerEnv, unsafeFieldLockNames: in Map[String, Bool]
+): TirTypeInstOut {
+  val funcs: List[LFunc] = newList()
+  val classes: List[LRecord] = newList()
+  val unions: List[LSealedUnion] = newList()
+  var keyEq = false
+  val byId: Map[Int, TFnDecl] = newMap()
+  for f in unit.pkg.funcs {
+    byId.add(f.sym.id, f)
+  }
+  val claimed: Map[String, String] = newMap()
+  val ownerPath = dottedToPath(env.pkg)
+  for ti in unit.typeInsts {
+    if ti.home != unit.pkg.name {
+      continue
+    }
+    val isUnion = ti.cases.count > 0
+    val cls = match mapGet(if isUnion { env.typeInstUnion } else { env.typeInstClass }, ti.tsym.sym.id) {
+      case Some(k) -> k
+      case None -> continue
+    }
+    val noFields: List[TirField] = newList()
+    val layout = if isUnion {
+      noFields
+    } else {
+      match env.lookups.layout(cls) {
+        case Some(l) -> l
+        case None -> continue
+      }
+    }
+    val fields: List[LField] = newList()
+    var anyMutable = false
+    var fi = 0
+    while fi < layout.count {
+      val mutable = ti.tsym.fields[fi].mutable
+      if mutable {
+        anyMutable = true
+      }
+      val skipLock = mutable or unsafeFieldLockNames.containsKey(layout[fi].name)
+      fields.add(LField(flags = if skipLock { 0x0001 } else { 0x0011 }, name = layout[fi].name, fieldType = layout[fi].ty))
+      fi = fi + 1
+    }
+    val ifaces: List[String] = newList()
+    val bridges: List[LFunc] = newList()
+    for im in unit.pkg.impls {
+      val targets = match im.target {
+        case TNamed(ts, targs) -> ts.id == ti.tsym.sym.id and targs.count == 0
+        case _ -> false
+      }
+      if not targets {
+        continue
+      }
+      var bridgeable = true
+      val ifaceCls = match ifaceClassOf(env, im.iface) {
+        case Some(k) -> k
+        case None -> {
+          bridgeable = false
+          unit.census.fallbacks.add(
+            "an impl of the type instance " + ti.key + ": the interface has no class the code generator knows"
+          )
+          ""
+        }
+      }
+      val planned: List[LFunc] = newList()
+      for mid in im.members {
+        val f = match mapGet(byId, mid.id) {
+          case Some(x) -> x
+          case None -> {
+            bridgeable = false
+            unit.census.fallbacks.add(
+              "a member of an impl of the type instance " + ti.key + " that the typed IR does not declare"
+            )
+            continue
+          }
+        }
+        val key = match keyOfSym(env, mid) { case Some(k) -> k; case None -> { bridgeable = false; continue } }
+        val jn = typeInstMemberName(key)
+        match mapGet(claimed, jn) {
+          case Some(other) -> if other != key {
+            bridgeable = false
+            unit.census.fallbacks.add(key + ": the method name " + jn + " is also that of " + other)
+            continue
+          }
+          case None -> claimed.add(jn, key)
+        }
+        match lowerTirFunction(env, f, jn) {
+          case Err(fb) -> {
+            bridgeable = false
+            unit.census.fallbacks.add(key + ": " + fb.reason)
+          }
+          case Ok(lf) -> {
+            unit.census.lowered.add(key)
+            funcs.add(lf)
+            match tirMethodKey(key) {
+              case None -> {
+                bridgeable = false
+              }
+              case Some(mn) -> {
+                val rest: List[JvmType] = newList()
+                var pi = 1
+                while pi < lf.params.count {
+                  rest.add(lf.params[pi])
+                  pi = pi + 1
+                }
+                // A generic interface (D1557) is one erased JVM interface: the bridge takes the slot's own parameter types, narrows each
+                // to the member's, and boxes the result.  A non-generic interface's slot must have the member's signature.
+                var slotParams = rest
+                var slotRet = lf.ret
+                var slotOk = true
+                match env.lookups.method(ifaceCls + "#" + mn.name) {
+                  case Some(cl) -> if im.ifaceArgs.count > 0 {
+                    slotParams = cl.params
+                    slotRet = cl.ret
+                  } else if buildDescriptor(cl.params, cl.ret) != buildDescriptor(rest, lf.ret) {
+                    slotOk = false
+                    unit.census.fallbacks.add(key + ": the member's signature is not that of the interface slot " + mn.name)
+                  }
+                  case None -> if im.ifaceArgs.count > 0 {
+                    slotOk = false
+                    unit.census.fallbacks.add(key + ": the generic interface has no slot " + mn.name + " the code generator knows")
+                  }
+                }
+                if slotOk and slotParams.count != rest.count {
+                  slotOk = false
+                  unit.census.fallbacks.add(key + ": the member's parameters are not those of the interface slot " + mn.name)
+                }
+                if slotOk {
+                  val insns: List[LInsn] = newList()
+                  insns.add(LAload(slot = 0))
+                  var slot = 1
+                  var width = 1
+                  var pj = 0
+                  while pj < rest.count {
+                    insns.add(loadInsnOfJvm(slotParams[pj], slot))
+                    slot = slot + slotWidthJvm(slotParams[pj])
+                    width = width + slotWidthJvm(rest[pj])
+                    if not narrowFromSlot(insns, slotParams[pj], rest[pj]) {
+                      slotOk = false
+                      unit.census.fallbacks.add(key + ": a parameter the bridge cannot narrow from the slot of " + mn.name)
+                    }
+                    pj = pj + 1
+                  }
+                  insns.add(LInvokestatic(owner = ownerPath, name = jn, params = lf.params, ret = lf.ret))
+                  if not widenToSlot(insns, lf.ret, slotRet) {
+                    slotOk = false
+                    unit.census.fallbacks.add(key + ": a result the bridge cannot widen to the slot of " + mn.name)
+                  }
+                  insns.add(returnInsnOfJvm(slotRet))
+                  if slotOk {
+                    planned.add(
+                      LFunc(
+                        flags = 0x0001,
+                        name = mn.name,
+                        params = slotParams,
+                        ret = slotRet,
+                        insns = insns,
+                        maxStack = width + 2,
+                        maxLocals = slot
+                      )
+                    )
+                  } else {
+                    bridgeable = false
+                  }
+                } else {
+                  bridgeable = false
+                }
+              }
+            }
+          }
+        }
+      }
+      if bridgeable {
+        ifaces.add(ifaceCls)
+        for b in planned {
+          bridges.add(b)
+        }
+      }
+    }
+    if isUnion {
+      // The sealed interface holds the impl bridges as default methods every case inherits; each case is a final class with its fields,
+      // the structural `equals` and `hashCode` and `$tag` (`lowerSealedUnion`).
+      val ucases: List[LSealedCase] = newList()
+      for cs in ti.cases {
+        val ccls = match mapGet(env.typeInstCase, cs.id) { case Some(k) -> k; case None -> continue }
+        val cl = match env.lookups.layout(ccls) { case Some(l) -> l; case None -> continue }
+        val cn = match instCaseNameOf(env.keyOf(cs.id)) { case Some(n) -> n; case None -> continue }
+        val cfields: List[LField] = newList()
+        for f in cl {
+          cfields.add(LField(flags = 0x0001, name = f.name, fieldType = f.ty))
+        }
+        ucases.add(LSealedCase(caseName = cn, fields = cfields))
+      }
+      if ucases.count != ti.cases.count {
+        unit.census.fallbacks.add("the union type instance " + ti.key + " has a case the code generator could not lay out")
+      }
+      unions.add(LSealedUnion(baseName = cls, cases = ucases, implementsIfaces = ifaces, implMethods = bridges))
+      keyEq = true
+    } else {
+      if not anyMutable and not ti.tsym.identityEq {
+        bridges.add(buildDeriveEqualsFunc(cls, fields))
+        bridges.add(buildDeriveHashCodeFunc(cls, fields))
+        keyEq = true
+      }
+      classes.add(LRecord(className = cls, fields = fields, methods = bridges, implementsIfaces = ifaces))
+    }
+  }
+  TirTypeInstOut(funcs = funcs, classes = classes, keyEq = keyEq, unions = unions)
 }

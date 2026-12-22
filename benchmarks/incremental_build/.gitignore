@@ -1,0 +1,4 @@
+bin/
+.lyric-run/
+.lyric-check/
+.lyric-test/

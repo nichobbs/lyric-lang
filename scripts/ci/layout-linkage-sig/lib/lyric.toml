@@ -1,0 +1,11 @@
+[package]
+name = "LaySigLib"
+version = "0.1.0"
+
+[project]
+name = "LaySigLib"
+output = "single"
+output_assembly = "LaySigLib.dll"
+
+[project.packages]
+"LaySigLib" = "src/lib.l"

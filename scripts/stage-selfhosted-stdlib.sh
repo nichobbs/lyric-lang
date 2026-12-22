@@ -8,6 +8,7 @@
 #
 # This deploys, into each target lib dir:
 #   1. Lyric.Stdlib.dll — the single full bundle (lyric.full.toml)
+#   2. Lyric.Stdlib.Jvm.jar — the same packages for `--target jvm` (D1559)
 #
 # Usage: stage-selfhosted-stdlib.sh <lyric-binary> <lib-dir> [<lib-dir> ...]
 set -euo pipefail
@@ -50,11 +51,20 @@ for pkg in Std.Sort Std.Xml Std.Yaml Std.JsonValue Std.Collections Std.Json; do
   fi
 done
 
+# The JVM library, from the same manifest.
+jar="$emit_dir/Lyric.Stdlib.Jvm.jar"
+if ! "$LYRIC_BIN" build --manifest "$MANIFEST" -o "$jar" --target jvm --no-restore 2>&1; then
+  echo "stage-selfhosted-stdlib: building the JVM stdlib jar failed (see above)." >&2
+  exit 1
+fi
+[[ -f "$jar" ]] || { echo "stage-selfhosted-stdlib: jar not produced at $jar" >&2; exit 1; }
+
 # Deploy the bundle to every target lib dir.
 staged=0
 for dir in "${LIB_DIRS[@]}"; do
   [[ -d "$dir" ]] || continue
   cp "$bundle" "$dir/Lyric.Stdlib.dll"
+  cp "$jar" "$dir/Lyric.Stdlib.Jvm.jar"
   staged=$((staged + 1))
 done
 
@@ -63,4 +73,4 @@ if [[ "$staged" -eq 0 ]]; then
   exit 1
 fi
 
-echo "stage-selfhosted-stdlib: deployed Lyric.Stdlib.dll into $staged lib dir(s)"
+echo "stage-selfhosted-stdlib: deployed Lyric.Stdlib.dll and Lyric.Stdlib.Jvm.jar into $staged lib dir(s)"

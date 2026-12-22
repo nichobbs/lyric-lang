@@ -850,7 +850,7 @@ pub func fieldDefaultOf(i: in Iface, recKey: in String, name: in String): Option
 /// `paramDefaultOf` with the declarations the default names.
 pub func paramDefaultWithEntries(i: in Iface, fnKey: in String, name: in String): Option[IfDefault] {
   for d in i.decls {
-    if defPathKey(d.path) == fnKey {
+    if sameKey(defPathKey(d.path), fnKey) {
       match d.detail {
         case IfDFunc(_, ps, _, _, _, _, _) -> {
           for p in ps {
@@ -867,4 +867,37 @@ pub func paramDefaultWithEntries(i: in Iface, fnKey: in String, name: in String)
     }
   }
   None
+}
+
+func isKeyIdentChar(c: in String): Bool {
+  (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_"
+}
+
+/// `key` with the package qualifiers of the type names in its parameter list dropped (`Box::set(ByrefLib.Box[T],T)` is
+/// `Box::set(Box[T],T)`).  A key records how its declaration spelled the parameter types, and one package qualifies a type
+/// where another leaves it bare: the interface keeps the producer's spelling, a consumer's checker the spelling of the
+/// items it was given.
+pub func stripParamQualifiers(key: in String): String {
+  val open = match key.indexOf("(") { case Some(i) -> i; case None -> return key }
+  var res = key.substring(0, open)
+  var boundary = res.length
+  var i = open
+  while i < key.length {
+    val c = key.substring(i, 1)
+    if c == "." {
+      res = res.substring(0, boundary)
+    } else {
+      res = res + c
+      if not isKeyIdentChar(c) {
+        boundary = res.length
+      }
+    }
+    i = i + 1
+  }
+  res
+}
+
+/// Whether two DefPath keys name one declaration, whatever package qualifiers their parameter types were spelled with.
+pub func sameKey(a: in String, b: in String): Bool {
+  a == b or stripParamQualifiers(a) == stripParamQualifiers(b)
 }

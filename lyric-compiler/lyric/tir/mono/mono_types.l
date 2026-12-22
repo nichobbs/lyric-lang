@@ -13,7 +13,6 @@ package Lyric.Tir.Mono
 import Std.Core
 import Std.Collections
 import Std.String as Str
-import Std.Math as Math
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -101,6 +100,11 @@ pub record MonoResult {
   /// The package whose function first called each generic that came from a carried body, by the generic's symbol id: the
   /// package its instances live in (docs/70 §9.4), the consumer's, as no package of the bundle declares the generic.
   carriedHome: Map[Int, String] = newMap()
+  /// The layout-sensitive generic types of the bundle (D1525, `ensureLayoutTypes`), in the order the fixpoint found them; empty when the layout policy is
+  /// off.  A package's interface marks each of its own with `layoutSensitive` (D1544).
+  layoutTypes: List[SymbolId] = newList()
+  /// Where each type instance was first asked for, by instance key (`Lib::Box[uint]`); an instance reached outside an expression has none.
+  typeSpans: Map[String, Span] = newMap()
 }
 
 /// A builtin `toString` of a value whose type, in an instance, is `ty`: its `tyKey` is the name a renderer is found by.
@@ -131,6 +135,8 @@ record MCtx {
   diags: List[MonoDiag]
   /// The span of the expression `mExpr` is rewriting (empty or one entry), the position of a diagnostic.
   curSpan: List[Span] = newList()
+  /// The expression that first asked for each type instance, by instance key: where a diagnostic about the instance points (T0243).
+  typeSpans: Map[String, Span] = newMap()
   unresolved: Map[String, Int]
   nextNode: List[Int]
   /// The symbol of the function being rewritten, in slot 0.
@@ -188,17 +194,19 @@ record MCtx {
   /// owner's parameter) has an instance at those parameters, `ident[param(Box,0)]`: the JVM erases a `TParam` to `Object`, so the instance
   /// is the erased copy the member's body calls (D1360).  Off for MSIL and native, which have no erased member bodies to call from.
   var erasedArgInstances: Bool = false
-  /// Under the functions-only policies (the JVM's and MSIL's), a call of a layout member of a generic type (`isLayoutMember`: its body
-  /// renders a parameter-typed value) at closed owner arguments has an instance, a static function whose receiver is typed at those
-  /// arguments (D1512, D1520).  Off for native, which instantiates every generic.
-  var memberInstances: Bool = false
   /// Under the functions-only policies, a generic record or union that is layout-sensitive (`layoutSensitiveType`, D1525) is a type of
   /// its own at an application whose argument has a layout its runtime carrier does not tell (`UInt`, `ULong`, `Char`, `Byte`):
   /// `Box[UInt]` is an instance, with its own members and impls, so a member reached through an interface finds the one for its
   /// own arguments.  Every other generic application keeps the one erased or reified type.
   var layoutInstances: Bool = false
+  /// Whether a layout-sensitive generic union is a type of its own too; a backend that emits no instance union leaves it false and the
+  /// union stays one erased type.
+  var layoutUnions: Bool = false
   /// The layout-sensitive generic types by symbol id, and whether the set is computed (slot 0).
   layoutTypes: Map[Int, Bool] = newMap()
+  /// The DefPath keys of generic types a restored package's interface marks layout-sensitive (D1544): their members' bodies are not in the
+  /// bundle for the fixpoint to read, so the producer's verdict stands (D1553).
+  restoredSensitive: Map[String, Bool] = newMap()
   layoutTypesDone: List[Bool] = [false]
   /// The generic type each member declaration belongs to, by the member's symbol id (`memberOwnerType`), and whether it is computed.
   memberOwners: Map[Int, SymbolId] = newMap()
@@ -369,57 +377,9 @@ func joinStrings(xs: in List[String], sep: in String): String {
   s
 }
 
-/// The canonical, name-based spelling of a closed type: the same in every package and every
-/// compilation, so an instance key is stable (docs/70 §4.2).
+/// The canonical, name-based spelling of a closed type (`Lyric.Tir.canonicalTyKey`).
 func tyKey(c: in MCtx, t: in Ty): String {
-  match t {
-    case TPrim(k) -> primKindName(k)
-    case TTuple(xs) -> "(" + tyKeys(c, xs) + ")"
-    case TNullable(i) -> tyKey(c, i) + "?"
-    case TFunc(ps, r, asy) -> {
-      val parts: List[String] = newList()
-      for p in ps {
-        parts.add(modeName(p.mode) + " " + tyKey(c, p.ty))
-      };
-      (if asy { "async " } else { "" }) + "func(" + joinStrings(parts, ",") + "):" + tyKey(c, r)
-    }
-    case TArray(len, e) -> match len {
-      case ALKnown(n) -> "array[" + toString(n) + "," + tyKey(c, e) + "]"
-      case ALParam(o, i) -> "array[param" + toString(i) + "," + tyKey(c, e) + "]"
-      case ALUnsized -> "array[_," + tyKey(c, e) + "]"
-    }
-    case TSlice(e) -> "slice[" + tyKey(c, e) + "]"
-    case TNamed(s, args) -> if args.count == 0 { symKey(c, s) } else { symKey(c, s) + "[" + tyKeys(c, args) + "]" }
-    case TParam(o, i) -> "param(" + symKey(c, o) + "," + toString(i) + ")"
-    case TRefined(u, lo, hi, inc, lf, hf) -> tyKey(c, u) + " range " +
-      (
-        match lf {
-          case Some(v) -> "bits:" + toString(Math.doubleToBits(v))
-          case None -> match lo {
-            case Some(v) -> toString(v)
-            case None -> "MIN"
-          }
-        }
-      ) +
-      (if inc { "..=" } else { ".." }) +
-      (
-        match hf {
-          case Some(v) -> "bits:" + toString(Math.doubleToBits(v))
-          case None -> match hi {
-            case Some(v) -> toString(v)
-            case None -> "MAX"
-          }
-        }
-      )
-    case TLen(n) -> toString(n)
-    case TNever -> "Never"
-    case TException -> "Exception"
-    case TExtern(h) -> if h.args.count == 0 {
-      "extern " + h.name
-    } else {
-      "extern " + h.name + "[" + tyKeys(c, h.args) + "]"
-    }
-  }
+  canonicalTyKey(c.interner, t)
 }
 
 func tyKeys(c: in MCtx, xs: in List[Ty]): String {
@@ -679,6 +639,9 @@ func instType(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolId]
   c.insts.add(key, inst)
   c.outNames.add(inst.id, key)
   c.instList.add(InstanceInfo(origin = sym, args = args, inst = inst))
+  if c.curSpan.count > 0 {
+    c.typeSpans.add(key, c.curSpan[0])
+  }
   val sub = Subst(owner = sym, args = args, fresh = false)
   match mapGet(c.cases, sym.id) {
     case Some(cs) -> {
@@ -726,7 +689,8 @@ func instType(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolId]
           fields = fs,
           ty = None,
           mutable = false,
-          isRecord = en.isRecord
+          isRecord = en.isRecord,
+          identityEq = en.identityEq
         )
       )
     }
@@ -1092,7 +1056,7 @@ func instCallee(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolI
       // `MonoFunctionsOnly`: a member of a generic type stays one erased member of its class, and a call whose arguments
       // mention the caller's own parameters stays generic (the caller is one erased body too).
       val erasedOk = c.erasedArgInstances and d.ownerParamCount == 0 and not isMemberFn(c, d)
-      val layoutInst = (c.memberInstances and instancesLayoutMember(c, d, args)) or memberOfLayoutInstance(c, d, args)
+      val layoutInst = memberOfLayoutInstance(c, d, args)
       if c.functionsOnly and not instancesOwnParams(c, d, args) and not layoutInst and (d.ownerParamCount > 0 or isMemberFn(c, d) or (anyParam(args) and not erasedOk)) {
         if not c.tainted.containsKey(c.cur[0]) {
           c.tainted.add(c.cur[0], true)

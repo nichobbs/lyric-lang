@@ -1,0 +1,11 @@
+[package]
+name = "LinkLib"
+version = "0.1.0"
+
+[project]
+name = "LinkLib"
+output = "single"
+output_assembly = "LinkLib.dll"
+
+[project.packages]
+"LinkLib" = "src/lib.l"

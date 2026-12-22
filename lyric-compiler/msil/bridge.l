@@ -34,6 +34,9 @@ import Lyric.PluginExpand as PluginExpand
 import Lyric.AliasRewriter as Aliases
 import Lyric.Pipeline
 import Lyric.IfaceBuild as IfaceBuild
+import Msil.Linkage.{withDotnetFunctionLinkage, restoredFuncLinksOf}
+import Msil.LinkageInst.{MsilInstanceLinkIn, withDotnetInstanceLinkage}
+import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys}
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.Mono as TirMono
@@ -118,10 +121,21 @@ record MsilTirBundle {
   censuses: Map[String, TirLower.TirCensus]
   instUnit: Option[TirLower.TirUnitInput]
   byHome: Map[String, List[TFnDecl]]
+  /// The generics of restored packages that were not specialised (D1548), for `I0008` if the lowering then refuses a call.
+  heldBack: List[HeldBack] = newList()
   /// The errors of the monomorphisation (`pipeMonoDiagnostics`): a bundle that has any has no units.
   monoDiags: List[Diagnostic] = newList()
   /// The instances of free generics made at the parameters of a generic type (D1425), by the package that declares the generic.
   ownerInsts: List[TirOwnerInst] = newList()
+  /// The record types `Tir.Mono` made at layout-divergent arguments (D1525, D1539), and the interface-method name of each instance `impl`
+  /// member.
+  typeInsts: TirTypeInsts = TirTypeInsts(types = newList(), memberNames = newMap())
+  /// The layout instances of the build with their classes and `impl` members, and the keys of the generic types found layout-sensitive:
+  /// what the linkage writer records in each package's interface (D1553).
+  instanceLinks: List[MsilInstanceLinkIn] = newList()
+  layoutTypeKeys: List[String] = newList()
+  /// The monomorphiser's instance table, from which the code generator indexes the instance types by the application they came from (#10291).
+  instanceInfos: List[TirMono.InstanceInfo] = newList()
 }
 
 /// `builds` (one built package each, with the checked-arithmetic policy of its source file in `wrapping` and whether a release
@@ -182,13 +196,18 @@ func msilBundleTir(
   val propagated = if elaborated.count == propagated0.count { elaborated } else { propagated0 }
   // A generic of a restored package is specialised from the body its interface carries (docs/70 section 9.4, D1232): every private
   // function is emitted public under its normal name (D1205), so a body that reaches one is not held back.
-  val carriedHeldBack: List[String] = newList()
   val carriedProvider: Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]] = if depDefaults.ifaces.count > 0 {
-    Some(value = pipeCarriedProvider(depDefaults, interner, true, carriedHeldBack, contracts, false, releaseElided))
+    Some(value = pipeCarriedProvider(depDefaults, interner, res.heldBack, contracts, false, releaseElided))
   } else {
     None
   }
-  val mono = pipeMonoTirOwnParams(interner, propagated, shown.fns, carriedProvider)
+  val mono = pipeMonoTirOwnParams(
+    interner,
+    propagated,
+    shown.fns,
+    carriedProvider,
+    restoredSensitiveKeys(restoredInterfaceSnapshot())
+  )
   for d in pipeMonoDiagnostics(mono) {
     res.monoDiags.add(d)
   }
@@ -262,6 +281,40 @@ func msilBundleTir(
     // The hoisted package, not the monomorphiser's: an instance homed in a user package is placed from this list, and its awaits and
     // returns must evaluate on an empty stack as every other function's do.
     val placed = TirMono.instancesByPackage(mono.copy(pkgs = pkgs))
+    val memberKeysOf: Map[Int, List[String]] = newMap()
+    for im in last.pkg.impls {
+      match im.target {
+        case TNamed(ts, targs) -> if targs.count == 0 {
+          for m in im.members {
+            match defPathKeyOf(interner, m) {
+              case Some(mk) -> {
+                val ms = match mapGet(memberKeysOf, ts.id) {
+                  case Some(l) -> l
+                  case None -> {
+                    val l: List[String] = newList()
+                    memberKeysOf.add(ts.id, l)
+                    l
+                  }
+                }
+                ms.add(mk)
+              }
+              case None -> ()
+            }
+          }
+        }
+        case _ -> ()
+      }
+    }
+    // The method an instance `impl` member implements: its generic's own name (`label` of `Box[T]::$impl(Shown)::label(Box[T])`).
+    for info in mono.instances {
+      match defPathKeyOf(interner, info.origin) {
+        case Some(k) -> match TirLower.tirGenericImplMethodKey(k) {
+          case Some(mn) -> res.typeInsts.memberNames.add(info.inst.id, mn.name)
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
     // The instances of a generic a dependency declares (`mapKeys` of `Std.Collections`) cannot live in that package's class, which
     // is compiled elsewhere: they are the build's own, in the class of its first package, as the AST monomorphiser's copies are.
     val adoptive = match mapGet(declared, builds[0].pkg.name) { case Some(d) -> d; case None -> builds[0].pkg.name }
@@ -279,6 +332,36 @@ func msilBundleTir(
           case Some(pl) -> {
             val fns: List[TFnDecl] = match mapGet(res.byHome, homeName) { case Some(prev) -> prev; case None -> newList() }
             val had = fns.count
+            for en in pl.symbols {
+              if isInstance.containsKey(en.sym.id) {
+                match en.kind {
+                  case TSkType -> {
+                    res.typeInsts.types.add(
+                      TirTypeInst(
+                        tsym = en,
+                        home = homeName,
+                        cases = match mapGet(last.cases, en.sym.id) { case Some(cs) -> cs; case None -> newList() }
+                      )
+                    )
+                    match defPathKeyOf(interner, en.sym) {
+                      case Some(ik) -> res.instanceLinks.add(
+                        MsilInstanceLinkIn(
+                          key = ik,
+                          home = homeName,
+                          className = typeInstClassNameMsil(homeName, ik),
+                          memberKeys = match mapGet(memberKeysOf, en.sym.id) {
+                            case Some(l) -> l
+                            case None -> newList()
+                          }
+                        )
+                      )
+                      case None -> ()
+                    }
+                  }
+                  case _ -> ()
+                }
+              }
+            }
             for f in pl.funcs {
               match mapGet(ownerInfo, f.sym.id) {
                 case Some(oinfo) -> res.ownerInsts.add(
@@ -327,7 +410,38 @@ func msilBundleTir(
       }
       case None -> ()
     }
+    for s in mono.layoutTypes {
+      match defPathKeyOf(interner, s) {
+        case Some(k) -> res.layoutTypeKeys.add(k)
+        case None -> ()
+      }
+    }
+    // A restored package records the instances it made of its layout-sensitive types; one it did not record cannot be made here (T0243).
+    val instanceKeys: List[String] = newList()
+    for il in res.instanceLinks {
+      instanceKeys.add(il.key)
+    }
+    val gapPos = Position(line = 0, column = 0, offset = 0)
+    val gapDiags: List[Diagnostic] = newList()
+    for gap in restoredInstanceGaps("dotnet", instanceKeys, restoredInterfaceSnapshot()) {
+      val gapSpan = match mapGet(mono.typeSpans, gap) {
+        case Some(sp) -> sp
+        case None -> Span(startPos = gapPos, endPos = gapPos)
+      }
+      gapDiags.add(
+        errorDiagnostic(
+          "T0243",
+          "the layout-sensitive generic type instance " + gap +
+            " is not one its package recorded: a restored type whose layout its arguments change must be instantiated by the package that declares it, so build that package with a use of this instance",
+          gapSpan
+        )
+      )
+    }
     return MsilTirBundle(
+      monoDiags = gapDiags,
+      instanceLinks = res.instanceLinks,
+      layoutTypeKeys = res.layoutTypeKeys,
+      instanceInfos = mono.instances,
       units = res.units,
       censuses = res.censuses,
       instUnit = Some(
@@ -342,7 +456,9 @@ func msilBundleTir(
         )
       ),
       byHome = res.byHome,
-      ownerInsts = res.ownerInsts
+      ownerInsts = res.ownerInsts,
+      typeInsts = res.typeInsts,
+      heldBack = res.heldBack
     )
   }
   res
@@ -524,10 +640,14 @@ func msilStdlibTirBuilds(
   interner: in DefPathInterner,
   depDefaults: in TirBuild.DepDefaults,
   iterResolver: in List[ExternIterResolver],
+  interfaceBacked: in List[String],
 ): List[TirBuild.PackageBuild] {
   val byName: Map[String, StdlibPkg] = newMap()
   for sp in stdlibPkgs {
-    byName.add(sp.name, sp)
+    // A package read from its interface has no source here: its generics are specialised from the bodies the interface carries.
+    if not containsName(interfaceBacked, sp.name) {
+      byName.add(sp.name, sp)
+    }
   }
   val closure = stdlibClosureOf(byName, seeds)
   val all = stdlibImportedPackages(stdlibPkgs)
@@ -660,8 +780,14 @@ func abortOnRejectedBuildsMsil(builds: in List[TirBuild.PackageBuild]): Unit {
   }
 }
 
-/// Each function the TIR lowering refused is the error `I0004` naming the function and the construct, and fails the build (D1207, D1510).
-func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, label: in String, census: in TirLower.TirCensus): Unit {
+/// Each function the TIR lowering refused is the error `I0004` naming the function and the construct, and fails the build (D1207, D1510);
+/// a refused call of a generic the build held back is `I0008` with the reason (D1548).
+func addTirStrictDiagnosticsMsil(
+  cctx: in CodegenCtx,
+  label: in String,
+  census: in TirLower.TirCensus,
+  heldBack: in List[HeldBack],
+): Unit {
   val p = Position(offset = 0, line = 0, column = 0)
   for f in TirLower.strictFailures(census) {
     val marker = TirLower.opaqueFieldReason()
@@ -687,6 +813,13 @@ func addTirStrictDiagnosticsMsil(cctx: in CodegenCtx, label: in String, census: 
         )
       )
       continue
+    }
+    match pipeHeldBackRefusal(f, heldBack) {
+      case Some(msg) -> {
+        cctx.diagnostics.add(errorDiagnostic("I0008", msg, Span(startPos = p, endPos = p)))
+        continue
+      }
+      case None -> ()
     }
     cctx.diagnostics.add(
       errorDiagnostic(
@@ -820,6 +953,7 @@ pub func compileToMsilWithVersion(
   defines: in List[String],
   path: in String,
   contractsEnabled: in Bool = true,
+  stdlibArtifacts: in List[SynthesisedArtifact] = newList(),
 ): Bool {
   // Parse + `@cfg` erasure with an empty active set (plus the
   // `target.dotnet` pseudo-feature, D-N-013) — the same semantics a
@@ -849,6 +983,16 @@ pub func compileToMsilWithVersion(
   // codegen `registerStdlibArtifactTokens` consumes below to wire
   // cross-assembly `MemberRef` rows for `pub func` items.
   val stdlibPkgs = collectStdlibPackages(stdlibSources)
+  // The packages the installed compiled standard library declares that no source file did are read from its interfaces
+  // (docs/70 phase 5c, D1551), as a restored dependency's are; `ifaceDefaults` is what `Tir.Mono` takes their generics' bodies from.
+  val ifaceDefaults = pipeNewDepDefaults()
+  registerRestoredInterfaces(ifaceDefaults, stdlibArtifacts)
+  val interfaceStdlib: List[String] = newList()
+  val extNames = pipeInterfaceExternNames(ifaceDefaults, stdlibImportedPackages(stdlibPkgs))
+  for ap in stdlibPackagesFromArtifacts(stdlibArtifacts, ifaceDefaults, extNames, stdlibPkgs) {
+    stdlibPkgs.add(ap)
+    interfaceStdlib.add(ap.name)
+  }
   // Group stdlib items by package so each resolves against its own decls,
   // fixing the same-name cross-package type collision (#1488 category D).
   val importedPkgs = stdlibImportedPackages(stdlibPkgs)
@@ -924,7 +1068,6 @@ pub func compileToMsilWithVersion(
   val singleFileOpts = MiddleEndOptions(
     skipAstMono = true,
     genericInterfaces = true,
-    carriedHiddenEmitted = true,
     carriedFunctionsOnly = true,
     externIterResolver = msilIterResolver(newMsilHostIterIndex(newList())),
     tcFatal = true,
@@ -951,6 +1094,7 @@ pub func compileToMsilWithVersion(
     interfaceOut = singleFileIfaceOut,
     weaveTemplates = singleFileTemplates,
     weaveTypeIndex = Some(value = weaveTypeIndex),
+    depDefaults = ifaceDefaults,
     wantTir = true,
     tirOut = singleFileTirOut,
     sharedInterner = singleFileTirInterner
@@ -976,6 +1120,10 @@ pub func compileToMsilWithVersion(
   var singleFileInstUnit: Option[TirLower.TirUnitInput] = None
   var singleFileInstByHome: Map[String, List[TFnDecl]] = newMap()
   var singleFileOwnerInsts: List[TirOwnerInst] = newList()
+  var singleFileTypeInsts = TirTypeInsts(types = newList(), memberNames = newMap())
+  var singleFileInstLinks: List[MsilInstanceLinkIn] = newList()
+  var singleFileLayoutKeys: List[String] = newList()
+  var singleFileHeldBack: List[HeldBack] = newList()
   if singleFileTirOut.count > 0 and singleFileTirInterner.count > 0 {
     val one: List[TirBuild.PackageBuild] = newList()
     one.add(singleFileTirOut[0])
@@ -985,12 +1133,15 @@ pub func compileToMsilWithVersion(
     for im in file.imports {
       singleSeeds.add(segmentsToString(im.path.segments))
     }
+    // A single-file build registers no restored interface: an earlier in-process build's snapshot is not this build's.
+    resetRestoredInterfaces()
     val singleDeps = msilStdlibTirBuilds(
       stdlibPkgs,
       singleSeeds,
       singleFileTirInterner[0],
-      pipeNewDepDefaults(),
-      msilIterResolver(newMsilHostIterIndex(newList()))
+      ifaceDefaults,
+      msilIterResolver(newMsilHostIterIndex(newList())),
+      interfaceStdlib
     )
     val wrap: Map[String, Bool] = newMap()
     wrap.add(singleFileTirOut[0].pkg.name, hasWrappingArith(file))
@@ -1009,7 +1160,7 @@ pub func compileToMsilWithVersion(
       declaredNames,
       contractsEnabled,
       singleDeps,
-      pipeNewDepDefaults(),
+      ifaceDefaults,
       singleRange
     )
     for un in mapKeys(tb.units) {
@@ -1017,6 +1168,10 @@ pub func compileToMsilWithVersion(
         case Some(u) -> cctx.tirUnits.add(un, u)
         case None -> ()
       }
+    }
+    match tb.instUnit {
+      case Some(iu) -> indexLayoutInstancesMsil(cctx, iu, tb.typeInsts, tb.instanceInfos, one, declaredNames)
+      case None -> ()
     }
     match mapGet(tb.censuses, pkgName) {
       case Some(cs) -> {
@@ -1027,6 +1182,10 @@ pub func compileToMsilWithVersion(
     singleFileInstUnit = tb.instUnit
     singleFileInstByHome = tb.byHome
     singleFileOwnerInsts = tb.ownerInsts
+    singleFileTypeInsts = tb.typeInsts
+    singleFileInstLinks = tb.instanceLinks
+    singleFileLayoutKeys = tb.layoutTypeKeys
+    singleFileHeldBack = tb.heldBack
     for d in tb.monoDiags {
       cctx.diagnostics.add(d)
     }
@@ -1110,7 +1269,13 @@ pub func compileToMsilWithVersion(
   // pipeline gate the build, instead of proceeding to lower invalid IR.
   // The instances of generic functions `Tir.Mono` made, lowered from TIR alone (D975), before any caller is lowered.
   val singleFileInstItems = match singleFileInstUnit {
-    case Some(iu) -> tirInstancesMsil(cctx, iu, singleFileInstByHome, singleFileOwnerInsts)
+    case Some(iu) -> tirInstancesMsil(
+      cctx,
+      iu,
+      singleFileInstByHome,
+      singleFileOwnerInsts,
+      singleFileTypeInsts
+    )
     case None -> {
       val none: List[MPackageItem] = newList()
       none
@@ -1123,7 +1288,12 @@ pub func compileToMsilWithVersion(
   if TirLower.censusRequested() and singleFileTirOut.count > 0 {
     printTirCensusMsil(segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
   }
-  addTirStrictDiagnosticsMsil(cctx, segmentsToString(liftedFile.packageDecl.path.segments), singleFileCensus)
+  addTirStrictDiagnosticsMsil(
+    cctx,
+    segmentsToString(liftedFile.packageDecl.path.segments),
+    singleFileCensus,
+    singleFileHeldBack
+  )
   if abortOnCodegenDiagnosticsMsil(cctx) {
     return false
   }
@@ -1169,7 +1339,20 @@ pub func compileToMsilWithVersion(
   // annotations alongside its contract, so a runtime reader (PR 2) can
   // recover them without linking the self-hosted lexer/parser.
   embedLyricAnnotationMeta(cctx.lctx, file0, "Lyric.AnnotationMeta")
-  embedLyricInterface(cctx.lctx, singleFileIfaceOut, segmentsToString(file0.packageDecl.path.segments))
+  val linkageProblems: List[Diagnostic] = newList()
+  embedLyricInterface(
+    cctx.lctx,
+    singleFileIfaceOut,
+    segmentsToString(file0.packageDecl.path.segments),
+    pkg,
+    singleFileInstLinks,
+    singleFileLayoutKeys,
+    pkg.items,
+    linkageProblems
+  )
+  if DiagUtil.diagReportAndAbort(linkageProblems) {
+    return false
+  }
 
   // Lower the package IR to raw PE bytes using the pre-seeded context.
   val bytes = lowerMPackageWithCtx(pkg, cctx.lctx, entryToken)
@@ -1531,8 +1714,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   val projTirInterner: List[DefPathInterner] = newList()
   projTirInterner.add(newDefPathInterner())
   val perPkgNames: List[String] = newList()
-  val projDepDefaults = pipeNewDepDefaults()
-  registerRestoredInterfaces(projDepDefaults, restoredArtifacts)
+  val projDepDefaults = fe.restoredIfaces
   // Every package sees the same registered set (#7583): build it, and its
   // flat item view, once rather than per package.
   val importedPkgs = perPackageImportedPackages(baseImportedPkgs, inBundleItems, inBundleImports, baseNames)
@@ -1633,7 +1815,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val projOpts = MiddleEndOptions(
       skipAstMono = true,
       genericInterfaces = true,
-      carriedHiddenEmitted = true,
       carriedFunctionsOnly = true,
       externIterResolver = msilIterResolver(hostIterIx),
       tcFatal = true,
@@ -1704,6 +1885,13 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   val cctx = newCodegenCtx(assemblyName, restoredArtifacts, nugetAssemblyPaths, pvParts[0], pvParts[1])
   for ra in restoredArtifacts {
     cctx.restoredHiddenFuncs.add(ra.packageName, pipeHiddenFunctions(projDepDefaults, ra.packageName))
+    match mapGet(projDepDefaults.ifaces, ra.packageName) {
+      case Some(ifaceBytes) -> match restoredFuncLinksOf(ifaceBytes, ra.packageName) {
+        case Some(links) -> cctx.restoredLinks.add(ra.packageName, links)
+        case None -> ()
+      }
+      case None -> ()
+    }
   }
   // #6596: whole-build field-write lock-safety audit, across every in-build
   // package's woven source — must run before ANY package's `lowerRecordMsil`
@@ -1749,6 +1937,17 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // Seed cross-package symbol tables with the restored artifacts' type
   // surface so the per-package addPackageTokens pre-scan sees restored
   // types as first-class lookups.
+  val restoredViews: List[TirBuild.PackageBuild] = newList()
+  val restoredNames: Map[String, String] = newMap()
+  var rvi = 0
+  while rvi < perPkgTir.count {
+    if perPkgTir[rvi].count > 0 {
+      restoredViews.add(perPkgTir[rvi][0])
+      restoredNames.add(perPkgTir[rvi][0].pkg.name, segmentsToString(perPkgFiles[rvi].packageDecl.path.segments))
+    }
+    rvi = rvi + 1
+  }
+  indexRestoredInstancesMsil(cctx, restoredViews, restoredNames)
   registerRestoredArtifactTokens(cctx)
 
   // Pre-register all in-bundle user-type names as FQN candidates (seeding both
@@ -1855,7 +2054,14 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
         seeds.add(segmentsToString(im.path.segments))
       }
     }
-    msilStdlibTirBuilds(stdlibPkgs, seeds, projTirInterner[0], projDepDefaults, msilIterResolver(hostIterIx))
+    msilStdlibTirBuilds(
+      stdlibPkgs,
+      seeds,
+      projTirInterner[0],
+      projDepDefaults,
+      msilIterResolver(hostIterIx),
+      fe.interfaceStdlib
+    )
   } else {
     noDeps
   }
@@ -1898,6 +2104,17 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       case Some(u) -> cctx.tirUnits.add(un, u)
       case None -> ()
     }
+  }
+  match projTirBundle.instUnit {
+    case Some(iu) -> indexLayoutInstancesMsil(
+      cctx,
+      iu,
+      projTirBundle.typeInsts,
+      projTirBundle.instanceInfos,
+      projTirBuilds,
+      projTirDeclared
+    )
+    case None -> ()
   }
 
   val liftedFiles: List[SourceFile] = newList()
@@ -1978,7 +2195,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     // #6866, D-progress-941: per-package annotation metadata, matching the
     // per-package `Lyric.Contract.<Pkg>` embedding above.
     embedLyricAnnotationMeta(cctx.lctx, parsedPkgs[li].file, "Lyric.AnnotationMeta." + perPkgNames[li])
-    embedLyricInterface(cctx.lctx, perPkgIface[li], perPkgNames[li])
     liftedFiles.add(lifted)
     li = li + 1
   }
@@ -2009,7 +2225,13 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // already known.
   val mpkgs: List[MPackage] = newList()
   val projInstItems = match projTirBundle.instUnit {
-    case Some(iu) -> tirInstancesMsil(cctx, iu, projTirBundle.byHome, projTirBundle.ownerInsts)
+    case Some(iu) -> tirInstancesMsil(
+      cctx,
+      iu,
+      projTirBundle.byHome,
+      projTirBundle.ownerInsts,
+      projTirBundle.typeInsts
+    )
     case None -> {
       val none: List[MPackageItem] = newList()
       none
@@ -2027,7 +2249,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     if TirLower.censusRequested() and perPkgTir[ci].count > 0 {
       printTirCensusMsil(tirPkgName, tirCensus)
     }
-    addTirStrictDiagnosticsMsil(cctx, tirPkgName, tirCensus)
+    addTirStrictDiagnosticsMsil(cctx, tirPkgName, tirCensus, projTirBundle.heldBack)
     mpkgs.add(mpkg)
     if abortOnCodegenDiagnosticsMsilInFiles(cctx, parsedPkgs[ci].label, parsedPkgs[ci].files, sink) {
       var cdi = 0
@@ -2038,6 +2260,30 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       return false
     }
     ci = ci + 1
+  }
+
+  // Each package's interface carries the names its functions were emitted under (docs/70 section 9.5, D1552), so it is
+  // embedded once the package's items exist.
+  var ei = 0
+  while ei < mpkgs.count {
+    val linkageProblems: List[Diagnostic] = newList()
+    embedLyricInterface(
+      cctx.lctx,
+      perPkgIface[ei],
+      perPkgNames[ei],
+      mpkgs[ei],
+      projTirBundle.instanceLinks,
+      projTirBundle.layoutTypeKeys,
+      projInstItems,
+      linkageProblems
+    )
+    if pipeGateTo(sink, parsedPkgs[ei].label, parsedPkgs[ei].files, linkageProblems) {
+      for d in linkageProblems {
+        outDiagnostics.add(d)
+      }
+      return false
+    }
+    ei = ei + 1
   }
 
   // Append every closure-class record synthesized while lowering ANY
@@ -2339,6 +2585,7 @@ pub func checkSourceTypesForFeatures(
   path: in String,
   activeFeatures: in List[String],
   declaredFeatures: in List[String],
+  stdlibArtifacts: in List[SynthesisedArtifact] = newList(),
 ): List[DiagUtil.LocatedDiagnostic] {
   val located: List[DiagUtil.LocatedDiagnostic] = newList()
   val noFiles: List[String] = newList()
@@ -2361,11 +2608,14 @@ pub func checkSourceTypesForFeatures(
     case None -> return located
   }
   val checkedFile = resolveTypeAliasesMsil(rewritten)
-  val stdPkgs = stdlibImportedPackages(collectStdlibPackages(stdlibSources))
+  val ifaceDefaults = pipeNewDepDefaults()
+  val stdPkgs = stdlibImportedPackagesWithArtifacts(stdlibSources, stdlibArtifacts, ifaceDefaults)
   val _ = pipeCheckFront(
     checkedFile,
     stdPkgs,
-    checkOptions(path, noFiles, "", msilIterResolver(newMsilHostIterIndex(newList()))),
+    checkOptions(path, noFiles, "", msilIterResolver(newMsilHostIterIndex(newList()))).copy(
+      depDefaults = ifaceDefaults
+    ),
     collectDiagnostics(located)
   )
   located
@@ -2376,18 +2626,25 @@ pub func checkSourceTypesForFeatures(
 /// an argument a restored package declares takes the default its interface carries (D482).  An
 /// assembly that cannot be read, or carries none, contributes nothing: the call is then counted.
 func registerRestoredInterfaces(store: in TirBuild.DepDefaults, restoredArtifacts: in List[SynthesisedArtifact]) {
+  resetRestoredInterfaces()
   val prefix = "Lyric.Interface."
+  // A bundle holds one artifact per package, all of one assembly: its resources are read once.
+  val read: Map[String, Bool] = newMap()
   for ra in restoredArtifacts {
+    if read.containsKey(ra.dllPath) {
+      continue
+    }
+    read.add(ra.dllPath, true)
     match Mdr.openResourceImage(ra.dllPath) {
       case Some(ri) -> {
         for name in Mdr.resourceNamesIn(ri) {
           if name.length >= prefix.length and name.substring(0, prefix.length) == prefix {
             match Mdr.tryReadResourceIn(ri, name) {
-              case Some(bytes) -> TirBuild.registerInterface(
-                store,
-                name.substring(prefix.length, name.length - prefix.length),
-                bytes
-              )
+              case Some(bytes) -> {
+                val pkgName = name.substring(prefix.length, name.length - prefix.length)
+                snapshotRestoredInterface(pkgName, bytes)
+                TirBuild.registerInterface(store, pkgName, bytes)
+              }
               case None -> ()
             }
           }
@@ -2425,7 +2682,6 @@ func checkOptions(
     foreignValueRecordsOut = newList(),
     ioForbiddenReason = ioForbiddenReason,
     arraysAsLists = true,
-    carriedHiddenEmitted = true,
     carriedFunctionsOnly = true
   )
 }
@@ -2436,6 +2692,69 @@ func checkOptions(
 /// server).
 pub func stdlibImportedPackagesFromSources(stdlibSources: in List[String]): List[ImportedPackage] {
   stdlibImportedPackages(collectStdlibPackages(stdlibSources))
+}
+
+/// `stdlibImportedPackagesWithArtifacts` for a caller that checks no call's defaults (the language server).
+pub func stdlibImportedPackagesFromSourcesAndArtifacts(
+  stdlibSources: in List[String],
+  stdlibArtifacts: in List[SynthesisedArtifact],
+): List[ImportedPackage] {
+  stdlibImportedPackagesWithArtifacts(stdlibSources, stdlibArtifacts, pipeNewDepDefaults())
+}
+
+/// `stdlibImportedPackagesFromSources` with the packages the installed compiled standard library declares that no source did
+/// (`stdlibArtifacts`, docs/70 phase 5c, D1551), read from their interfaces, which are registered in `dep` for the check.
+pub func stdlibImportedPackagesWithArtifacts(
+  stdlibSources: in List[String],
+  stdlibArtifacts: in List[SynthesisedArtifact],
+  dep: in TirBuild.DepDefaults,
+): List[ImportedPackage] {
+  val pkgs = collectStdlibPackages(stdlibSources)
+  registerRestoredInterfaces(dep, stdlibArtifacts)
+  for ap in stdlibPackagesFromArtifacts(stdlibArtifacts, dep, pipeInterfaceExternNames(dep, stdlibImportedPackages(pkgs)), pkgs) {
+    pkgs.add(ap)
+  }
+  stdlibImportedPackages(pkgs)
+}
+
+/// The standard-library packages the installed compiled standard library declares (docs/70 phase 5c, D1551), as the codegen
+/// registers them: one `StdlibPkg` per artifact of `arts` named `Std.*` that `have` (the packages loaded as source) does not
+/// declare, its items read from the package interface registered in `dep` (`pipeRestoredCheckerItems`, the contract metadata's
+/// source when the interface cannot be read).  Their generic functions have no body here: `Tir.Mono` takes a body from the
+/// interface (`pipeCarriedProvider`), so `msilStdlibTirBuilds` leaves these packages out.
+func stdlibPackagesFromArtifacts(
+  arts: in List[SynthesisedArtifact],
+  dep: in TirBuild.DepDefaults,
+  externNames: in Map[String, String],
+  have: in List[StdlibPkg],
+): List[StdlibPkg] {
+  val known: Map[String, Bool] = newMap()
+  for h in have {
+    known.add(h.name, true)
+  }
+  val pkgs: List[StdlibPkg] = newList()
+  for art in arts {
+    // The standard library is the assembly the SDK ships, not whatever package is named `Std.*` (`lyric-logging` is `Std.Logging`).
+    if not isSdkStdlibArtifactMsil(art) or known.containsKey(art.packageName) {
+      continue
+    }
+    known.add(art.packageName, true)
+    val noPrivate: List[Item] = newList()
+    pkgs.add(
+      StdlibPkg(
+        name = art.packageName,
+        items = pipeRestoredCheckerItems(dep, pipeRestoredExternNames(externNames, art.packageName, art.source, art.contract.imports, art.contract.wholeImports, art.contract.reexports), art.packageName, art.source).items,
+        file = art.source,
+        imports = pipeRestoredImportNames(art.source, art.contract.imports),
+        wholeImports = pipeRestoredWholeImportNames(art.source, art.contract.wholeImports),
+        importDecls = art.source.imports,
+        reexports = pipeRestoredReexportNames(art.source, art.contract.reexports),
+        selectedImports = pipeRestoredSelectedImportNames(art.source, art.contract.selectedImports),
+        privateGenericItems = noPrivate
+      )
+    )
+  }
+  pkgs
 }
 
 /// Each standard-library package as the type checker imports it.
@@ -2462,7 +2781,13 @@ func stdlibImportedPackages(stdlibPkgs: in List[StdlibPkg]): List[ImportedPackag
 /// `compileProjectToMsilWithRestoredAndVersionDiag`, shared with
 /// `checkProjectTypes`.
 record ProjectFrontEnd {
+  /// The package interfaces the restored dependencies embed, registered for the checks and builds
+  /// of the project's packages (docs/70 §9.6).
+  restoredIfaces: TirBuild.DepDefaults
   stdlibPkgs: List[StdlibPkg]
+  /// The names of the `stdlibPkgs` read from the installed compiled standard library's interfaces rather than loaded as source
+  /// (docs/70 phase 5c, D1551).
+  interfaceStdlib: List[String]
   baseImportedPkgs: List[ImportedPackage]
   parsedPkgs: List[ParsedUserPkg]
   inBundleItems: Map[String, List[Item]]
@@ -2492,13 +2817,21 @@ func projectFrontEnd(
   // applies only to in-bundle user packages below; stdlib / restored-dep refs
   // are wired via the codegen-side token tables, kept in sync with this view.
   val baseImportedPkgs = stdlibImportedPackages(stdlibPkgs)
+  // A restored dependency's declarations are read from its package interface when it embeds one the
+  // checker can read, else from the contract metadata's source (docs/70 phase 5b, D1541).
+  val restoredIfaces = pipeNewDepDefaults()
+  registerRestoredInterfaces(restoredIfaces, restoredArtifacts)
+  // The extern types a restored package names are declared by the standard library's source (the packages loaded so
+  // far) or by an interface registered above, which records its own extern types' declared names.
+  val restoredExternNames = pipeInterfaceExternNames(restoredIfaces, baseImportedPkgs)
   var ri0 = 0
   while ri0 < restoredArtifacts.count {
-    val rItems: List[Item] = newList()
-    pipeAddCrossPackageItems(restoredArtifacts[ri0].source, rItems)
+    val rPkgName = segmentsToString(restoredArtifacts[ri0].source.packageDecl.path.segments)
+    val rArt = restoredArtifacts[ri0]
+    val rItems = pipeRestoredCheckerItems(restoredIfaces, pipeRestoredExternNames(restoredExternNames, rPkgName, rArt.source, rArt.contract.imports, rArt.contract.wholeImports, rArt.contract.reexports), rPkgName, rArt.source).items
     baseImportedPkgs.add(
       ImportedPackage(
-        name = segmentsToString(restoredArtifacts[ri0].source.packageDecl.path.segments),
+        name = rPkgName,
         items = rItems,
         imports = pipeRestoredImportNames(restoredArtifacts[ri0].source, restoredArtifacts[ri0].contract.imports),
         wholeImports = pipeRestoredWholeImportNames(
@@ -2513,6 +2846,13 @@ func projectFrontEnd(
       )
     )
     ri0 = ri0 + 1
+  }
+  // The standard library's packages that were not loaded as source are the ones its compiled bundle declares: read from the
+  // interfaces registered above, as every other restored dependency (docs/70 phase 5c, D1551).
+  val interfaceStdlib: List[String] = newList()
+  for ap in stdlibPackagesFromArtifacts(restoredArtifacts, restoredIfaces, restoredExternNames, stdlibPkgs) {
+    stdlibPkgs.add(ap)
+    interfaceStdlib.add(ap.name)
   }
 
   // Phase 1a: parse + cfg-erase + alias-rewrite every user package
@@ -2687,7 +3027,9 @@ func projectFrontEnd(
   }
   Some(
     value = ProjectFrontEnd(
+      restoredIfaces = restoredIfaces,
       stdlibPkgs = stdlibPkgs,
+      interfaceStdlib = interfaceStdlib,
       baseImportedPkgs = baseImportedPkgs,
       parsedPkgs = parsedPkgs,
       inBundleItems = derivedItems,
@@ -2773,8 +3115,7 @@ pub func checkProjectTypes(
         hostIterDlls.add(ra.dllPath)
       }
       val hostIterIx = newMsilHostIterIndex(hostIterDlls)
-      val checkDepDefaults = pipeNewDepDefaults()
-      registerRestoredInterfaces(checkDepDefaults, restoredArtifacts)
+      val checkDepDefaults = fe.restoredIfaces
       for pp in fe.parsedPkgs {
         val _ = pipeCheckFront(
           pp.file,
@@ -3231,7 +3572,6 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
       }
     }
   }
-  val privatePlain = pipePrivatePlainFuncItems(preMono.items)
   var pi = 0
   while pi < postMono.items.count {
     val it = postMono.items[pi]
@@ -3244,19 +3584,7 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
       case _ -> ()
     }
     val key = contractItemKeyMsil(it)
-    val asWritten = match mapGet(arrayItems, key) {
-      case Some(pre) -> pre
-      // A private non-generic helper a `pub` generic reaches is copied into the contract (#8427): as written,
-      // since the copy is specialised from its source in the consumer's package.
-      case None -> if pipeIsPrivatePlainFunc(it) {
-        match mapGet(privatePlain, key) {
-          case Some(pre) -> pre
-          case None -> it
-        }
-      } else {
-        it
-      }
-    }
+    val asWritten = match mapGet(arrayItems, key) { case Some(pre) -> pre; case None -> it }
     items.add(asWritten)
     pi = pi + 1
   }
@@ -3266,9 +3594,6 @@ func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFil
     match it.kind {
       case IFunc(decl) -> {
         val isGeneric = match decl.generics { case Some(_) -> true; case None -> false }
-        // A private generic comes back too: `Lyric.ContractMeta.carryPrivateGenerics` copies the ones a
-        // `pub` generic reaches into the contract under package-unique names (#8427); it emits none
-        // of the others.
         if isGeneric and not postFuncNames.containsKey(decl.name) {
           items.add(it)
         }
@@ -3463,9 +3788,29 @@ func dotnetTarget(): List[String] {
 // Embeds a package's interface (docs/70 §9.6) as the `Lyric.Interface.<Pkg>`
 // resource when its build produced one.  An executable, or a package whose
 // interface was not built, embeds nothing.
-func embedLyricInterface(lctx: in LoweringCtx, outcomes: in List[IfaceBuild.IfaceOutcome], pkgName: in String): Unit {
+func embedLyricInterface(
+  lctx: in LoweringCtx,
+  outcomes: in List[IfaceBuild.IfaceOutcome],
+  pkgName: in String,
+  mpkg: in MPackage,
+  instances: in List[MsilInstanceLinkIn],
+  layoutKeys: in List[String],
+  instItems: in List[MPackageItem],
+  problems: in List[Diagnostic],
+): Unit {
   match IfaceBuild.builtBytesOf(outcomes) {
-    case Some(bytes) -> embedResourceBytes(lctx, bytes, "Lyric.Interface." + pkgName)
+    case Some(bytes) -> {
+      val linked = withDotnetFunctionLinkage(bytes, mpkg)
+      val p = Position(offset = 0, line = 0, column = 0)
+      for problem in linked.problems {
+        problems.add(errorDiagnostic(problem.code, problem.message, Span(startPos = p, endPos = p)))
+      }
+      val withInstances = withDotnetInstanceLinkage(linked.bytes, pkgName, instances, layoutKeys, instItems)
+      for problem in withInstances.problems {
+        problems.add(errorDiagnostic(problem.code, problem.message, Span(startPos = p, endPos = p)))
+      }
+      embedResourceBytes(lctx, withInstances.bytes, "Lyric.Interface." + pkgName)
+    }
     case None -> ()
   }
 }

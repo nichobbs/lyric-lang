@@ -1,0 +1,5 @@
+# Native `Mutex` and `Semaphore` slots are freed with their last reference (D1560)
+
+An AddressSanitizer run of the native `lyric-grpc` suites found leaks that were not Lyric records or cycles but the malloc'd slots behind `Std.HttpServerHost.Mutex` and `Semaphore` (per connection, call, channel and server, on both the client and the server). The native kernel now declares both as `opaque type`s with `@nativeDtor` (D283), over new `lyric_mutex_free` and `lyric_sem_free` functions in `lyric-rt`, so a slot is freed when its last reference drops. `releaseMutex` and `releaseSem` remain as an optional, idempotent early free; dotnet and the JVM are unchanged.
+
+Under AddressSanitizer the native `lyric-grpc` suites show no memory error, `server_connection_tests` and `client_h2_tests` have no leak, and the other three suites leak only through `runGuarded` in the handler-panic tests (the abandoned frames' reference counts, D1509). New tests: a `lyric-rt` C case and two AddressSanitizer cases in `llvm_ffi_self_test.l`. The holder counting added to `Grpc.Server` in #10248 and the releases in `Std.HttpServer` are now redundant on native; removing them is tracked in #10311.

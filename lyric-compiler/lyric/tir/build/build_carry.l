@@ -117,7 +117,7 @@ pub func readCarriedValueTy(
 ): Option[Ty] {
   val i = match readDepIface(dep, cache, keyPackage(key), it) { case Some(x) -> x; case None -> return None }
   for d in i.decls {
-    if defPathKey(d.path) == key {
+    if sameKey(defPathKey(d.path), key) {
       match d.detail {
         case IfDValue(ty, _, _) -> return Some(value = ty)
         case _ -> ()
@@ -226,7 +226,7 @@ record OwnerInfo {
 func ownerInfoOf(i: in Iface, path: in DefPath): Option[OwnerInfo] {
   val key = defPathKey(path)
   for d in i.decls {
-    if defPathKey(d.path) == key {
+    if sameKey(defPathKey(d.path), key) {
       match d.detail {
         case IfDRecord(tps, _) -> return Some(value = OwnerInfo(tps = tps, target = None))
         case IfDType(tps) -> return Some(value = OwnerInfo(tps = tps, target = None))
@@ -241,7 +241,7 @@ func ownerInfoOf(i: in Iface, path: in DefPath): Option[OwnerInfo] {
 /// Whether `dkey` is the key `memberKey` (a callee's key mapped by `dottedToMemberKey`) names.
 func declaredDotted(memberKey: in Option[String], dkey: in String): Bool {
   match memberKey {
-    case Some(mk) -> dkey == mk
+    case Some(mk) -> sameKey(dkey, mk)
     case None -> false
   }
 }
@@ -290,8 +290,8 @@ pub func readCarriedBody(
     val dkey = defPathKey(d.path)
     // A dot-named function (`Vec.total`) is declared as a method of its first segment's type, and is a function of its own, not a member:
     // its parameters are all its own (D1492).
-    val isDotted = dkey != key and declaredDotted(memberKey, dkey) and d.path.segments.count == 2
-    if dkey == key or isDotted {
+    val isDotted = not sameKey(dkey, key) and declaredDotted(memberKey, dkey) and d.path.segments.count == 2
+    if sameKey(dkey, key) or isDotted {
       match d.detail {
         case IfDFunc(tps, ps, ret, isAsync, _, _, isGenerator) -> match d.body {
           case Some(b) -> {
@@ -456,111 +456,67 @@ pub func newIfaceCache(): Map[String, Iface] {
   newMap()
 }
 
-/// What a consumer is given for a generic callee of a restored package (docs/70 §9.4).  `CarriedHeldBack`: the
-/// interface carries the body, but it reaches a non-generic function the declaring package keeps private and
-/// the build does not yet emit for consumers (a hidden export), so specialising it here would call something
-/// that does not exist; `callee` is its DefPath key.  `CarriedAbsent`: no interface of the build carries a body.
+/// What a consumer is given for a generic callee of a restored package (docs/70 §9.4).  `CarriedUncarriable`: the
+/// declaring package exports the generic, but its interface cannot describe it, so the consumer must not specialise
+/// it (`reason` says what is missing; the build reports `I0008` if the call then has nothing to bind to, D1548).
+/// `CarriedAbsent`: no interface of the build declares a generic body at this key.
 pub union CarriedAnswer {
   case CarriedFound(body: CarriedBody)
-  case CarriedHeldBack(callee: String)
+  case CarriedUncarriable(reason: String)
   case CarriedAbsent
 }
 
-/// The symbols a body calls or takes as values.
-func reachedSymbols(body: in TExpr): List[SymbolId] {
-  val syms: List[SymbolId] = newList()
-  val w = Walker(
-    pre = { e: TExpr -> None },
-    post = { e: TExpr ->
-      match e.kind {
-        case XCall(Direct(sym, _), _) -> syms.add(sym)
-        case XGlobal(sym, _) -> syms.add(sym)
-        case _ -> ()
-      }
-      e
-    },
-    preStmt = { st: TStmt -> None }
-  )
-  val _ = walkExpr(w, body)
-  syms
-}
-
-/// Whether the declaration at `key` is a hidden export with no body: a private non-generic function of a
-/// dependency that only the declaring package's own emission can provide.
-func isBodilessHidden(dep: in DepDefaults, cache: in Map[String, Iface], key: in String, it: in DefPathInterner): Bool {
-  val i = match readDepIface(dep, cache, keyPackage(key), it) { case Some(x) -> x; case None -> return false }
-  for d in i.decls {
-    if defPathKey(d.path) == key {
-      return ifVisCode(d.vis) == ifVisCode(IfHidden) and not isSome(d.body)
-    }
-  }
-  false
-}
-
-/// The first function a carried body reaches, directly or through the carried bodies of the generics it calls, that is a
-/// hidden export with no body: the key of the callee, None when the body is complete.  `seen` keeps a generic from being
-/// read twice (and a recursive one from looping).
-func firstBodilessHidden(
-  dep: in DepDefaults,
-  cache: in Map[String, Iface],
-  body: in TExpr,
-  seen: in Map[String, Bool],
-  it: in DefPathInterner,
+/// Why the generic function declared at `key` has no body a consumer can read, when its interface declares it: None when
+/// the key names no declaration with type parameters.
+func uncarriableReason(
+  dep: in DepDefaults, cache: in Map[String, Iface], key: in String, it: in DefPathInterner
 ): Option[String] {
-  for s in reachedSymbols(body) {
-    match defPathKeyOf(it, s) {
-      case Some(k) -> {
-        if isBodilessHidden(dep, cache, k, it) {
-          return Some(value = k)
-        }
-        if not seen.containsKey(k) {
-          seen.add(k, true)
-          match readCarriedBody(dep, cache, k, it) {
-            case Some(inner) -> match inner.fn.body {
-              case Some(b) -> match firstBodilessHidden(dep, cache, b, seen, it) {
-                case Some(found) -> return Some(value = found)
-                case None -> ()
-              }
-              case None -> ()
-            }
-            case None -> ()
+  val i = match readDepIface(dep, cache, keyPackage(key), it) { case Some(x) -> x; case None -> return None }
+  for d in i.decls {
+    if sameKey(defPathKey(d.path), key) {
+      match d.detail {
+        case IfDFunc(tps, ps, _, _, _, _, _) -> {
+          if tps.count == 0 {
+            return None
           }
+          match d.contracts {
+            case Some(c) -> {
+              if not (c.complete and c.postComplete) {
+                return Some(
+                  value = "its `requires:` or `ensures:` clauses use an expression a package interface cannot carry " +
+                    "(such as a `match`, a block, an interface method call or a lambda)"
+                )
+              }
+              if d.body.isNone() {
+                return Some(value = "its package interface carries no body for it")
+              }
+              if c.paramLocals.count != ps.count and c.paramLocals.count != ps.count + 1 {
+                return Some(value = "its recorded contract does not fit its parameters")
+              }
+            }
+            case None -> if d.body.isNone() { return Some(value = "its package interface carries no body for it") }
+          }
+          return Some(value = "its recorded body does not fit its declaration")
         }
+        case _ -> return None
       }
-      case None -> ()
     }
   }
   None
 }
 
-/// `readCarriedBody` for a consumer.  `hiddenEmitted`: the declaring packages emit their hidden exports, so any
-/// carried body is complete; otherwise a body that reaches a hidden function without a body, itself or through the
-/// carried bodies of the generics it calls, is held back.
+/// `readCarriedBody` for a consumer: the declaring packages emit their hidden exports, so any carried body is complete.
 pub func readCarriedBodyForConsumer(
   dep: in DepDefaults,
   cache: in Map[String, Iface],
   key: in String,
-  hiddenEmitted: in Bool,
   it: in DefPathInterner,
 ): CarriedAnswer {
   match readCarriedBody(dep, cache, key, it) {
-    case None -> CarriedAbsent
-    case Some(cb) -> {
-      if hiddenEmitted {
-        return CarriedFound(body = cb)
-      }
-      match cb.fn.body {
-        case Some(b) -> {
-          val seen: Map[String, Bool] = newMap()
-          seen.add(key, true)
-          match firstBodilessHidden(dep, cache, b, seen, it) {
-            case Some(callee) -> return CarriedHeldBack(callee = callee)
-            case None -> ()
-          }
-        }
-        case None -> ()
-      }
-      CarriedFound(body = cb)
+    case Some(cb) -> CarriedFound(body = cb)
+    case None -> match uncarriableReason(dep, cache, key, it) {
+      case Some(why) -> CarriedUncarriable(reason = why)
+      case None -> CarriedAbsent
     }
   }
 }

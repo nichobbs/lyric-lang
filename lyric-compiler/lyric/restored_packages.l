@@ -29,6 +29,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.ContractMeta as Meta
+import Lyric.Iface.{ifaceSelfHashProblem}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. Public types
@@ -67,6 +68,8 @@ pub union RestoredLoadError {
   /// The synthesised contract source failed to parse or type-check.
   /// `diags` carries the diagnostics so the caller can render them.
   case SynthesisDiagnostics(path: String, diags: List[Diagnostic])
+  /// An embedded package interface does not match its self-hash: the file is corrupted or was edited (I0013, D1558).
+  case CorruptInterface(path: String, pkgKey: String, why: String)
 }
 
 /// Render a `RestoredLoadError` as a short single-line string for
@@ -85,6 +88,10 @@ pub func errorMessage(e: in RestoredLoadError): String {
       (if ds.count == 1 { "" } else { "s" }) +
       ")" +
       (if ds.count > 0 { "; first: " + ds[0].message } else { "" })
+    case CorruptInterface(p, k, why) -> "I0013: restored DLL " + p + ": the interface of package '" + k +
+      "' is corrupted or was edited (" +
+      why +
+      "); rebuild the package"
   }
 }
 
@@ -114,7 +121,21 @@ pub func loadRestoredPackage(dllPath: in String): Result[List[RestoredArtifact],
   }
 
   val entries = Meta.readAllContractsFromFile(dllPath)
-  loadRestoredPackageFromEntries(dllPath, entries)
+  match corruptInterface(dllPath, Meta.readAllInterfacesFromFile(dllPath)) {
+    case Some(e) -> Err(error = e)
+    case None -> loadRestoredPackageFromEntries(dllPath, entries)
+  }
+}
+
+/// The first of `interfaces` (the embedded interfaces of the artifact at `path`) whose self-hash does not verify.
+func corruptInterface(path: in String, interfaces: in List[Meta.InterfaceEntry]): Option[RestoredLoadError] {
+  for i in interfaces {
+    match ifaceSelfHashProblem(i.bytes) {
+      case Some(why) -> return Some(value = CorruptInterface(path = path, pkgKey = i.packageName, why = why))
+      case None -> ()
+    }
+  }
+  None
 }
 
 /// Target-agnostic core of `loadRestoredPackage`: parse an already-obtained
@@ -171,7 +192,10 @@ pub func loadRestoredPackageJvm(jarPath: in String): Result[List[RestoredArtifac
   }
 
   val entries = Meta.readAllContractsFromJarFile(jarPath)
-  loadRestoredPackageFromEntries(jarPath, entries)
+  match corruptInterface(jarPath, Meta.readAllInterfacesFromJarFile(jarPath)) {
+    case Some(e) -> Err(error = e)
+    case None -> loadRestoredPackageFromEntries(jarPath, entries)
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -412,6 +436,8 @@ pub record SynthesisedArtifact {
   contract: Meta.Contract
   source: SourceFile
   checkResult: CheckResult
+  /// Shipped with this compiler (read by `synthesiseArtifactTrusted`): a JVM build copies its JAR beside the output.
+  shipped: Bool
   // Known stdlib type anchors that legitimately appear unresolved in a
   // standalone contract type-check.  T0010 "unknown type name 'X'" for
   // one of these is expected — the imports inside the contract aren't
@@ -736,9 +762,44 @@ pub func synthesiseArtifactAmong(
       dllPath = art.dllPath,
       contract = art.contract,
       source = ownPr.file,
-      checkResult = cr
+      checkResult = cr,
+      shipped = false
     )
   )
+}
+
+/// `art` as a `SynthesisedArtifact` without the standalone re-check `synthesiseArtifactAmong` runs: the contract's own source, with
+/// its imports, parsed and nothing more.  For an artifact shipped with this compiler (the SDK's own library directory, today the
+/// installed standard library), which the same build already checked when it wrote it, and whose declarations a consumer reads
+/// from the package interface; a dependency restored from a registry, git or a path takes `synthesiseArtifactAmong` (docs/70
+/// phase 5c, D1551).  Re-checking ~100 packages against every sibling's declarations on every build cost several seconds.
+/// `checkResult` is the check of an empty package, shared (no consumer reads it).
+pub func synthesiseArtifactTrusted(art: in RestoredArtifact): Result[SynthesisedArtifact, RestoredLoadError] {
+  val ownPr = parse(synthesiseSourceWithImports(art.contract, emptyPreamble()))
+  if ownPr.diagnostics.count > 0 {
+    return Err(error = SynthesisDiagnostics(path = art.dllPath, diags = ownPr.diagnostics))
+  }
+  Ok(
+    value = SynthesisedArtifact(
+      packageName = art.packageName,
+      version = art.version,
+      dllPath = art.dllPath,
+      contract = art.contract,
+      source = ownPr.file,
+      checkResult = checkContractSurface(parse("package Std.Trusted\n").file),
+      shipped = true
+    )
+  )
+}
+
+/// `art`, a dependency of a build (from a registry, git or a path), checked by where it came from: the one decision point the
+/// .NET and JVM loaders share.  Every such artifact takes the full re-check against its siblings today.
+pub func synthesiseRestoredDependency(
+  art: in RestoredArtifact,
+  preamble: in List[Meta.ContractDecl],
+  siblings: in List[String],
+): Result[SynthesisedArtifact, RestoredLoadError] {
+  synthesiseArtifactAmong(art, preamble, siblings)
 }
 
 // Empty preamble — a fresh list each call so no caller can alias it.

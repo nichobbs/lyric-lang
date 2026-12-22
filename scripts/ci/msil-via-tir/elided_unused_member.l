@@ -1,5 +1,5 @@
-//! elided_unused_member.l - a body-less member of a generic record that no instance calls (docs/70 phase 4c, D1520, D1516): `Tir.Mono` keeps no
-//! erased body for it, so it is emitted as the throwing stub of an elided member and the program still builds, verifies and runs.
+//! elided_unused_member.l - members of a generic record that no instance calls (docs/70 phase 4c, D1555): each keeps its erased body, lowered from the
+//! typed IR like any member, so the program builds, verifies and runs.
 package ElidedUnusedMemberViaTirMsil
 
 import Std.Core

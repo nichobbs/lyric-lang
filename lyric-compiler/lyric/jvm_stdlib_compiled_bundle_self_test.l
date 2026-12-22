@@ -3,19 +3,17 @@
 //! tree is reachable (the common case for an installed release, which only
 //! ships compiled bundles), `Lyric.Emitter.findStdlibSourcesForTarget`
 //! returned an empty source list on `--target jvm` — `Std.Core`'s declared
-//! types (`Option`, `Result`, …) never resolved, and there was no JVM/JAR
-//! equivalent of the `.NET`-side `stdlibSourcesFromCompiledBundle` fallback
-//! (`Lyric.ContractMeta.readAllContractsFromFile`, PE/CLI-metadata-only via
-//! `Msil.MetadataReader`).
+//! types (`Option`, `Result`, …) never resolved.  Since docs/70 phase 5c (D1551) the installed jar is a restored dependency, as the
+//! `.NET` `Lyric.Stdlib.dll` is: the checker reads `Std.*` from the package interfaces the jar embeds and `Tir.Mono` takes the
+//! bodies of generic functions from them (D1543 removed the bodies the contract metadata carried).
 //!
 //! This exercises the two new pieces end to end: the WRITER side
 //! (`Jvm.Bridge.compileProjectToJarBundledWithFeatures` embeds a
 //! `Lyric.Contract.<Pkg>` ZIP entry per project package — the JAR-resident
 //! analog of the MSIL bridge's `embedLyricContract`) and the READER side
-//! (`Lyric.ContractMeta.readAllContractsFromJarFile` +
-//! `Lyric.Emitter.stdlibSourcesFromCompiledBundleJvm`, mirroring
-//! `Lyric.RestoredPackages.loadRestoredPackageJvm` +
-//! `stdlibSourcesFromCompiledBundle`).
+//! (`Lyric.ContractMeta.readAllContractsFromJarFile` and
+//! `Lyric.Emitter.loadCompiledStdlibArtifacts`, which loads the jar through
+//! `Lyric.RestoredPackages.loadRestoredPackageJvm` as any restored dependency).
 //!
 //! Uses a small SYNTHETIC `Std.Core`-shaped fixture (an `Option[T]` /
 //! `Result[T, E]` union pair, the exact shape #4980's own dotnet-side test —
@@ -40,6 +38,9 @@ import Std.String as Str
 import Std.Path as Path
 import Std.Testing
 import Std.Uuid
+import Lyric.DiagnosticUtil as DiagUtil
+import Lyric.Pipeline
+import Lyric.RestoredPackages as RP
 import Std.Environment as Environment
 import Std.ProcessCapture as Capture
 import Lyric.ContractMeta as Meta
@@ -87,6 +88,26 @@ func fixtureStdCoreSource(): String {
     "  match o {\n" +
     "    case Some(v) -> v\n" +
     "    case None -> default\n" +
+    "  }\n" +
+    "}\n" +
+    "\n" +
+    "func pickValue[T](o: Option[T], default: T): T {\n" +
+    "  match o {\n" +
+    "    case Some(v) -> v\n" +
+    "    case None -> default\n" +
+    "  }\n" +
+    "}\n" +
+    "\n" +
+    "pub func orElse[T](o: Option[T], default: T): T\n" +
+    "  ensures: true\n" +
+    "{\n" +
+    "  pickValue(o, default)\n" +
+    "}\n" +
+    "\n" +
+    "pub func okOr[T, E](r: Result[T, E], default: T): T {\n" +
+    "  match r {\n" +
+    "    case Ok(v) -> v\n" +
+    "    case Err(_) -> default\n" +
     "  }\n" +
     "}\n"
 }
@@ -165,7 +186,7 @@ test "readAllContractsFromJarFile is graceful on a missing file and a non-Lyric 
   )
 }
 
-test "stdlibSourcesFromCompiledBundleJvm reconstructs Std.Core from an installed Lyric.Stdlib.Jvm.jar, and a real consumer compiles against it (#4994)" {
+test "an installed Lyric.Stdlib.Jvm.jar is read through its interfaces and a real consumer compiles, runs and specialises its generics (#4994, D1551)" {
   val dir = freshTempDir("fallback")
   defer {
     cleanup(dir)
@@ -201,61 +222,37 @@ test "stdlibSourcesFromCompiledBundleJvm reconstructs Std.Core from an installed
 
   val prevStdlibBin = match Environment.getVar("LYRIC_STDLIB_BIN") { case Ok(v) -> v; case Err(_) -> "" }
   Environment.setVar("LYRIC_STDLIB_BIN", libDir)
-  val sources = Emitter.stdlibSourcesFromCompiledBundleJvm()
+  val arts = Emitter.loadCompiledStdlibArtifacts(true)
   Environment.setVar("LYRIC_STDLIB_BIN", prevStdlibBin)
 
-  assertEqualInt(sources.count, 1, "stdlibSourcesFromCompiledBundleJvm: one reconstructed package source")
-  assertTrue(
-    Str.contains(sources[0], "Option"),
-    "stdlibSourcesFromCompiledBundleJvm: reconstructed source declares Option"
-  )
-  assertTrue(
-    Str.contains(sources[0], "Result"),
-    "stdlibSourcesFromCompiledBundleJvm: reconstructed source declares Result"
-  )
-  assertTrue(
-    Str.contains(sources[0], "unwrapOr"),
-    "stdlibSourcesFromCompiledBundleJvm: reconstructed source retains the generic pub func unwrapOr " +
-      "(#4994 review finding — Lyric.Mono strips it from the compiled bundle's post-mono file without " +
-      "Jvm.Bridge's withGenericFuncsForContract re-attachment)"
-  )
+  assertEqualInt(arts.count, 1, "loadCompiledStdlibArtifacts: one restored package from the installed jar")
+  assertEqual(arts[0].packageName, "Std.Core", "loadCompiledStdlibArtifacts: the package is Std.Core")
 
-  // Prove the reconstructed declaration-only source is actually usable, not
-  // merely string-shaped: a real consumer package referencing `Option[Int]`
-  // / `Some` / `None` through `import Std.Core` must compile and codegen
-  // cleanly against it — exactly what a real `--target jvm` build against
-  // only an installed SDK (no raw stdlib source tree reachable) needs this
-  // fallback to do for `Std.Core`. Also CALLS the cross-package generic
-  // `unwrapOr[Int]` (not just references a type) — the consumer-side
-  // monomorphizer specialises it from `sources`' declaration via the same
-  // `collectStdlibGenericFuncsJvm` path a real `Std.Core` import uses, so a
-  // dropped `unwrapOr` declaration would fail this call with an unknown-name
-  // error, not merely a missing substring.
+  // A consumer built with NO stdlib source and the jar's artifacts: the generic calls are specialised from the bodies the jar's
+  // interface carries, and the program runs.
   val consumerSrc = "package Consumer\n\n" + "import Std.Core\n\n" + "func main(): Int {\n" +
     "  val o: Option[Int] = None\n" +
-    "  unwrapOr(o, 42)\n" +
+    "  val s: Option[Int] = Some(value = 3)\n" +
+    "  val r: Result[Int, String] = Err(error = \"x\")\n" +
+    "  unwrapOr(o, 40) + orElse(s, 0) - 1 + okOr(r, 0)\n" +
     "}\n"
-  val consumerPkgs: List[String] = newList()
-  consumerPkgs.add(consumerSrc)
   val consumerOut = Path.join(dir, "consumer.jar")
-  val consumerNoPaths: List[String] = newList()
-  consumerNoPaths.add("")
-  val consumerOk = compileProjectToJarBundledWithFeatures(
-    consumerPkgs,
+  val consumerOk = compileToJarBundledWithRestored(
+    consumerSrc,
     consumerOut,
     "Consumer",
-    sources,
+    noSrcs,
     noFeatures,
     noFeatures,
     noDeps,
     noDefines,
     "0.1.0",
-    consumerNoPaths
+    arts,
+    ""
   )
   assertTrue(
     consumerOk,
-    "stdlibSourcesFromCompiledBundleJvm: the reconstructed Std.Core source lets a real consumer using " +
-      "Option/Some/None compile and codegen cleanly (previously Std.Core resolved to an empty source list on jvm)"
+    "a consumer calling unwrapOr, orElse (an ensures clause over a private generic helper) and okOr compiles against the jar's interfaces"
   )
 
   val args: List[String] = newList()
@@ -265,9 +262,157 @@ test "stdlibSourcesFromCompiledBundleJvm reconstructs Std.Core from an installed
   assertEqualInt(
     result.exitCode,
     42,
-    "stdlibSourcesFromCompiledBundleJvm: the consumer actually RUNS and its call into the reconstructed " +
-      "generic unwrapOr[Int] produces the right value (None -> default 42), not just a build-time pass (stderr=" +
+    "the consumer RUNS: unwrapOr(None, 40) + orElse(Some(3), 0) - 1 + okOr(Err, 0) = 42, from the specialised interface bodies (stderr=" +
       result.stderr +
       ")"
   )
+}
+
+// The stdlib builds itself with its own sources loaded: the entry package (`Std.Core`) is also a stdlib source that a sibling
+// imports, and it must be bundled once.  A JAR with two entries of one name is rejected by the ZIP reader, so no contract or
+// interface can be read from it (#10278).
+test "a bundle whose entry package is also a stdlib source writes each class once" {
+  val dir = freshTempDir("unique-entries")
+  defer {
+    cleanup(dir)
+  }
+  val jarPath = Path.join(dir, "bundle.jar")
+  val pkgSrcs: List[String] = newList()
+  pkgSrcs.add(fixtureStdCoreSource())
+  pkgSrcs.add("package Std.Extra\n\nimport Std.Core\n\npub func orZero(o: Option[Int]): Int {\n  unwrapOr(o, 0)\n}\n")
+  val stdlibSrcs: List[String] = newList()
+  stdlibSrcs.add(fixtureStdCoreSource())
+  val noFeatures: List[String] = newList()
+  val noDeps: List[String] = newList()
+  val noDefines: List[String] = newList()
+  val noPaths: List[String] = newList()
+  noPaths.add("")
+  noPaths.add("")
+  val ok = compileProjectToJarBundledWithFeatures(
+    pkgSrcs,
+    jarPath,
+    "Std.Core",
+    stdlibSrcs,
+    noFeatures,
+    noFeatures,
+    noDeps,
+    noDefines,
+    "0.1.0",
+    noPaths
+  )
+  assertTrue(ok, "compile: Std.Core and Std.Extra bundle to a JAR")
+  assertEqualInt(
+    Meta.readAllContractsFromJarFile(jarPath).count,
+    2,
+    "the JAR reads back (no duplicate entry names) with a contract for each package"
+  )
+}
+
+// The same packages given both as the project's and as the loaded stdlib sources (the standard library building itself): each is
+// in scope once.  Registered twice, the checker left a call on a package's interface unresolved, which the TIR builder reported as
+// I0002 (`Std.PluginWasm` calling `Std.Plugin.ComponentImports`, #10278).
+test "a package that is also a loaded stdlib source is in scope once" {
+  val dir = freshTempDir("registered-once")
+  defer {
+    cleanup(dir)
+  }
+  val api = "package Std.Api\n\npub interface Imports {\n  func serve(a: String): Int\n}\n"
+  val host = "package Std.Host\n\nimport Std.Core\nimport Std.Api\n\npub func call(i: Imports): Int {\n  i.serve(\"x\")\n}\n"
+  val pkgSrcs: List[String] = newList()
+  pkgSrcs.add(api)
+  pkgSrcs.add(host)
+  val stdlibSrcs: List[String] = newList()
+  stdlibSrcs.add(fixtureStdCoreSource())
+  stdlibSrcs.add(api)
+  stdlibSrcs.add(host)
+  val noFeatures: List[String] = newList()
+  val noDeps: List[String] = newList()
+  val noDefines: List[String] = newList()
+  val noPaths: List[String] = newList()
+  noPaths.add("")
+  noPaths.add("")
+  val ok = compileProjectToJarBundledWithFeatures(
+    pkgSrcs,
+    Path.join(dir, "once.jar"),
+    "Std.Api",
+    stdlibSrcs,
+    noFeatures,
+    noFeatures,
+    noDeps,
+    noDefines,
+    "0.1.0",
+    noPaths
+  )
+  assertTrue(ok, "compile: the call on the interface of another package resolves")
+}
+
+// D1548: a JVM path dependency is compiled from source, so only a jar-restored one reads the interface; a generic the
+// interface cannot describe is I0008 with the reason, not the lowering's I0004 (J0010).
+test "a jar-restored generic the interface cannot describe is I0008" {
+  val dir = freshTempDir("held-back")
+  defer {
+    cleanup(dir)
+  }
+  val libSrc = "package HeldLib\n\npub func checked[S](n: in Int, x: in S): S\n  requires: match n {\n    case 0 -> false\n    case _ -> true\n  }\n{\n  x\n}\n"
+  val noSrcs: List[String] = newList()
+  val noPaths: List[String] = newList()
+  noPaths.add("")
+  val libJar = Path.join(dir, "HeldLib.jar")
+  val libSrcs: List[String] = newList()
+  libSrcs.add(libSrc)
+  assertTrue(
+    compileProjectToJarBundledWithFeatures(
+      libSrcs,
+      libJar,
+      "HeldLib",
+      noSrcs,
+      noSrcs,
+      noSrcs,
+      noSrcs,
+      noSrcs,
+      "0.1.0",
+      noPaths
+    ),
+    "the library compiles"
+  )
+  val restored: List[RP.SynthesisedArtifact] = newList()
+  match RP.loadRestoredPackageJvm(libJar) {
+    case Ok(arts) -> {
+      for a in arts {
+        match RP.synthesiseArtifact(a, newList()) {
+          case Ok(syn) -> restored.add(syn)
+          case Err(e) -> panic(RP.errorMessage(e))
+        }
+      }
+    }
+    case Err(e) -> panic(RP.errorMessage(e))
+  }
+  val app: List[String] = newList()
+  app.add("package HeldApp\n\nimport HeldLib\n\nfunc main(): Int {\n  checked(1, 2)\n}\n")
+  val located: List[DiagUtil.LocatedDiagnostic] = newList()
+  val ok = compileProjectToJarBundledWithRestored(
+    pipeOneFilePackages(app, noPaths),
+    Path.join(dir, "HeldApp.jar"),
+    "HeldApp",
+    noSrcs,
+    noSrcs,
+    noSrcs,
+    pipeOneFilePackages(noSrcs, noSrcs),
+    noSrcs,
+    "0.1.0",
+    restored,
+    newList(),
+    newMap(),
+    true,
+    collectDiagnostics(located)
+  )
+  assertFalse(ok, "the held-back generic does not build")
+  var found = false
+  for d in located {
+    if d.diagnostic.code == "I0008" {
+      found = true
+      assertTrue(Str.contains(d.diagnostic.message, "HeldLib::checked"), d.diagnostic.message)
+    }
+  }
+  assertTrue(found, "I0008 is reported")
 }

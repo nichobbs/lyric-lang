@@ -1237,9 +1237,7 @@ pub func lowerRecord(
             }
             match taken {
               case Some(f) -> methods.add(f)
-              case None -> if not (tirEnvs.count > 0 and TirLower.tirMemberElided(tir[0], tirEnvs[0], decl.name, fn.name, stripLeadingSelfParam(fn.params).count + 1)) {
-                noteNoTirLowering(tir, decl.name, fn.name)
-              }
+              case None -> noteNoTirLowering(tir, decl.name, fn.name)
             }
           }
           case None -> ()
@@ -9810,6 +9808,20 @@ pub func codegenPackageWithSigsSeeded(
   // The functions only the TIR has (the equality functions of records) are lowered from it: the item loop above walks the AST.  They are lowered before the helper functions below are emitted, since a body may call a helper
   // (`__lyricListToArr_*`, ...) only it asks for.
   if tir.count > 0 {
+    // The record type instances this package holds (D1540) are lowered first: their members may need instances `tirOnlyFunctions` then emits.
+    val typeInstOut = TirLower.tirTypeInstances(tir[0], tirEnv, unsafeFieldLockNames)
+    for tf in typeInstOut.funcs {
+      fns.add(tf)
+    }
+    for trec in typeInstOut.classes {
+      items.add(LPRecord(rec = trec))
+    }
+    for tun in typeInstOut.unions {
+      items.add(LPSealedUnion(su = tun))
+    }
+    if typeInstOut.keyEq {
+      markKeyEqHelpers(usedRuntimeHelpers)
+    }
     for tf in TirLower.tirOnlyFunctions(tir[0], tirEnv) {
       fns.add(tf)
     }

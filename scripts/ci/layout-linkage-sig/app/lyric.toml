@@ -1,0 +1,14 @@
+[package]
+name = "LaySigApp"
+version = "0.1.0"
+
+[project]
+name = "LaySigApp"
+output = "single"
+output_assembly = "LaySigApp.dll"
+
+[project.packages]
+"LaySigApp" = "src/app.l"
+
+[dependencies]
+"LaySigLib" = { path = "../lib" }

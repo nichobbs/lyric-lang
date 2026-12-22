@@ -51,7 +51,8 @@ func mEntry(c: in MCtx, en: in TSymEntry): TSymEntry {
     fields = fs,
     ty = ty,
     mutable = en.mutable,
-    isRecord = en.isRecord
+    isRecord = en.isRecord,
+    identityEq = en.identityEq
   )
 }
 
@@ -602,7 +603,7 @@ pub func monoBundleCarried(
   showFns: in Map[String, SymbolId],
   carried: in (SymbolId, String) -> Option[CarriedBody],
 ): MonoResult {
-  monoBundleCore(interner, bundle, functionsOnly, showFns, Some(value = carried), false, false)
+  monoBundleCore(interner, bundle, functionsOnly, showFns, Some(value = carried), false, false, false, newList())
 }
 
 /// `monoBundleFunctionsOnlyShown` under MSIL's policy (D1320): a call of a member with type parameters of its own at closed
@@ -614,7 +615,7 @@ pub func monoBundleFunctionsOnlyOwnParams(
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[CarriedBody]],
 ): MonoResult {
-  monoBundleCore(interner, bundle, true, showFns, carried, true, false)
+  monoBundleCore(interner, bundle, true, showFns, carried, true, false, false, newList())
 }
 
 /// `monoBundleFunctionsOnlyOwnParams` (MSIL's policy) or, with `ownParams` false, the JVM's, where a layout-sensitive generic type is a type of
@@ -625,8 +626,10 @@ pub func monoBundleFunctionsOnlyLayout(
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[CarriedBody]],
   ownParams: in Bool,
+  unions: in Bool,
+  restoredSensitive: in List[String] = newList(),
 ): MonoResult {
-  monoBundleCore(interner, bundle, true, showFns, carried, ownParams, true)
+  monoBundleCore(interner, bundle, true, showFns, carried, ownParams, true, unions, restoredSensitive)
 }
 
 func monoBundleWith(
@@ -635,7 +638,7 @@ func monoBundleWith(
   functionsOnly: in Bool,
   showFns: in Map[String, SymbolId],
 ): MonoResult {
-  monoBundleCore(interner, bundle, functionsOnly, showFns, None, false, false)
+  monoBundleCore(interner, bundle, functionsOnly, showFns, None, false, false, false, newList())
 }
 
 func monoBundleCore(
@@ -646,13 +649,18 @@ func monoBundleCore(
   carried: in Option[(SymbolId, String) -> Option[CarriedBody]],
   ownParams: in Bool,
   layoutInstances: in Bool,
+  layoutUnions: in Bool,
+  restoredSensitive: in List[String],
 ): MonoResult {
   val c = newMCtx(interner, bundle, functionsOnly)
+  for k in restoredSensitive {
+    c.restoredSensitive.add(k, true)
+  }
   c.ownParamInstances = ownParams
   c.expandArrayZeros = functionsOnly and not ownParams
   c.erasedArgInstances = functionsOnly and not ownParams
-  c.memberInstances = functionsOnly
   c.layoutInstances = functionsOnly and layoutInstances
+  c.layoutUnions = layoutUnions
   match carried {
     case Some(p) -> c.carried.add(p)
     case None -> ()
@@ -665,14 +673,10 @@ func monoBundleCore(
   }
   checkLayoutImplCollisions(c)
   val res: List[PackageBuild] = newList()
-  val dropped = layoutDropSet(c, bundle)
   for pb in bundle {
     val fns: List[TFnDecl] = newList()
     for f in pb.pkg.funcs {
-      if dropped.containsKey(f.sym.id) {
-        // A layout member's erased form cannot be lowered and nothing needs it (D1512): its instances stand for it.
-        fns.add(droppedErasedMember(f))
-      } else if f.typeParams.count == 0 {
+      if f.typeParams.count == 0 {
         fns.add(mFnDecl(c, noSubst(), f.sym, f))
       } else if functionsOnly and (f.ownerParamCount > 0 or isMemberFn(c, f)) {
         // A member of a generic type, or a generic method of a type or an `impl` (one erased method of its class), stays one
@@ -714,7 +718,12 @@ func monoBundleCore(
       }
     }
     val wires = mapWires(pb.pkg.wires, { f: TFnDecl -> mFnDecl(c, noSubst(), f.sym, f) })
-    val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> mFnDecl(c, noSubst(), f.sym, f) })
+    // A value's declared type is rewritten with its initialiser: `Handle[UInt]` is the instance the pass made (#10291).
+    val vals: List[TModuleVal] = newList()
+    for v in pb.pkg.vals {
+      val m = mFnDecl(c, noSubst(), v.sym, moduleValAsFn(v))
+      vals.add(moduleValWithBody(v, m).copy(ty = m.ret))
+    }
     res.add(
       PackageBuild(
         pkg = TPackage(name = pb.pkg.name, symbols = syms, funcs = fns, impls = impls, vals = vals, wires = wires),
@@ -791,6 +800,13 @@ func monoBundleCore(
       case None -> instances.add(info)
     }
   }
+  val sensitive: List[SymbolId] = newList()
+  if c.layoutInstances {
+    ensureLayoutTypes(c)
+    for id in mapKeys(c.layoutTypes) {
+      sensitive.add(SymbolId(id = id))
+    }
+  }
   MonoResult(
     pkgs = res,
     instances = instances,
@@ -799,7 +815,9 @@ func monoBundleCore(
     tainted = c.tainted,
     implMethodInsts = c.outImplMethods,
     showRequests = c.showRequests,
-    carriedHome = c.carriedHome
+    carriedHome = c.carriedHome,
+    layoutTypes = sensitive,
+    typeSpans = c.typeSpans
   )
 }
 

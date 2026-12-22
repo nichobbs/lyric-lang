@@ -203,6 +203,64 @@ pub func readAllContractsFromJarFile(jarPath: in String): List[ContractEntry] {
   result
 }
 
+/// One embedded package interface: its package name ("" for a single-package resource without a suffix) and its bytes.
+pub record InterfaceEntry {
+  packageName: String
+  bytes: slice[Byte]
+}
+
+/// Every `Lyric.Interface` / `Lyric.Interface.<Pkg>` resource of the assembly at `path`; empty when it cannot be read.
+pub func readAllInterfacesFromFile(path: in String): List[InterfaceEntry] {
+  val result: List[InterfaceEntry] = newList()
+  match Mdr.openResourceImage(path) {
+    case None -> result
+    case Some(ri) -> {
+      val prefix = "Lyric.Interface."
+      for name in Mdr.resourceNamesIn(ri) {
+        if name == "Lyric.Interface" or Str.startsWith(name, prefix) {
+          val pkgName = if name == "Lyric.Interface" { "" } else { name.substring(prefix.length, name.length - prefix.length) }
+          match Mdr.tryReadResourceIn(ri, name) {
+            case Some(bytes) -> result.add(InterfaceEntry(packageName = pkgName, bytes = bytes))
+            case None -> ()
+          }
+        }
+      }
+      result
+    }
+  }
+}
+
+/// JAR-resident counterpart of `readAllInterfacesFromFile`: the `META-INF/lyric/<Pkg>.lyri` entries of `jarPath`.
+pub func readAllInterfacesFromJarFile(jarPath: in String): List[InterfaceEntry] {
+  val result: List[InterfaceEntry] = newList()
+  if not File.fileExists(jarPath) {
+    return result
+  }
+  val bytes = match File.readBytes(jarPath) { case Ok(b) -> b; case Err(_) -> return result }
+  val limits = Zip.ZipLimits(
+    maxEntries = 65535,
+    maxEntrySize = 536870912i64,
+    maxTotalSize = 4294967296i64,
+    maxRatio = 1000i64
+  )
+  val entries = match Zip.readZipDirectory(bytes, limits) { case Ok(es) -> es; case Err(_) -> return result }
+  val prefix = "META-INF/lyric/"
+  for e in entries {
+    if Str.startsWith(e.name, prefix) and Str.endsWith(e.name, ".lyri") {
+      match zipEntryBytes(bytes, e) {
+        case Some(raw) -> result.add(
+          InterfaceEntry(
+            packageName = e.name.substring(prefix.length, e.name.length - prefix.length - 5),
+            bytes = raw
+          )
+        )
+        case None -> ()
+      }
+    }
+  }
+  result
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // §3. diffContracts
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1289,18 +1347,14 @@ func reprForRecord(decl: in RecordDecl, isExposed: in Bool, dt: in DefaultThunks
 // Bodies are omitted from the repr itself — the parser accepts a bodyless
 // head (treated as abstract / extern-style by the typechecker), which is
 // sufficient for the synth+typecheck round-trip the bridge does.  A
-// GENERIC function's real body travels separately via `ContractDecl.body`
-// (see `funcBodyText`/`funcDecl`) because a bodyless generic decl can be
-// type-checked but never CALLED from a restored consumer: the self-hosted
-// MSIL/JVM backends never emit a real generic-method (MVAR) body for a
-// Lyric-level `[T]` function, so there is no cross-assembly MemberRef a
-// consumer's call site could bind to (docs/59 FFI capability matrix).
+// generic function's body is not in the contract at all (D1543): it is typed IR in the package
+// interface, where a consumer's `Lyric.Tir.Mono` reads it.
 //
 // `async` must be carried into the repr (#6372): an `async func` compiles
 // to a Task-returning kickoff method, never the bare declared return type.
-// Every consumer that reconstructs this decl from `repr` — the general
-// restored-package synthesis path AND `Lyric.Emitter.stdlibSourcesFromCompiledBundle`'s
-// release-install stdlib fallback — relies on the re-parsed `isAsync` flag
+// Every consumer that reconstructs this decl from `repr` — the restored-package
+// synthesis path, which the release-install standard library uses for the
+// declarations an interface does not carry — relies on the re-parsed `isAsync` flag
 // to decide whether to Task-wrap the cross-assembly MemberRef signature
 // (`Msil.Codegen.registerStdlibFunc`'s `isSm` computation in particular).
 // Dropping the keyword here silently degrades every restored async
@@ -1435,35 +1489,11 @@ func hasPureAnnotation(anns: in List[Annotation]): Bool {
   false
 }
 
-// A `pub` generic with its calls to private generic helpers redirected to the carried copies
-// (`Lyric.ContractElaborator.carryPrivateGenerics`); any other function as it is.
-func carriedPubFunc(carried: in CarriedGenerics, f: in FunctionDecl): FunctionDecl {
-  for c in carried.pubFuncs {
-    if c.name == f.name {
-      return c
-    }
-  }
-  f
-}
-
-// Build the `ContractDecl` for a `func` item.  A GENERIC function also
-// carries its real body (`funcBodyText`) so a restored consumer's
-// `Lyric.Mono.monoFileWithImports` can specialise a call site into a
-// concrete copy — the only way to call a Lyric-level generic function
-// across a compiled-package boundary (see `reprForFunc`'s comment).
-// Non-generic functions, and `@externTarget` FFI wrappers of any arity
-// (`hasExternTargetAnnotation`), keep `body = None`: a non-generic function
-// compiles to a genuine cross-assembly MemberRef, and an `@externTarget`
-// wrapper's `= ()` body is a placeholder with no real Lyric semantics to
-// specialise from — both cases call (or intrinsically inline) the real
-// implementation directly, and neither needs its implementation
-// reconstructed from source.
-func funcDecl(
-  fn: in FunctionDecl, vis: in Option[Visibility], dt: in DefaultThunks, carriedCopy: in Bool = false
-): ContractDecl {
-  val isGeneric = match fn.generics { case Some(_) -> true; case None -> false }
-  val isExternWrapper = hasExternTargetAnnotation(fn.annotations)
-  val bodyText = if (isGeneric or carriedCopy) and not isExternWrapper { funcBodyText(fn) } else { None }
+// Build the `ContractDecl` for a `func` item.  The contract carries no function body (D1543): a generic function's
+// body reaches a consumer as typed IR in the package interface (`IfDecl.body`, D1175), from which `Lyric.Tir.Mono`
+// specialises it, and the private functions it reaches are hidden exports of the interface (D1176), so a consumer
+// builds from the declaration alone.
+func funcDecl(fn: in FunctionDecl, vis: in Option[Visibility], dt: in DefaultThunks): ContractDecl {
   ContractDecl(
     kind = "func",
     name = fn.name,
@@ -1473,7 +1503,7 @@ func funcDecl(
     stability = "",
     requiresClauses = newList(),
     ensuresClauses = newList(),
-    body = bodyText,
+    body = None,
     params = newList(),
     bmode = false
   )
@@ -2150,7 +2180,6 @@ pub func buildContractFromFile(file: in SourceFile, version: in String): Contrac
     pi = pi + 1
   }
 
-  val carried = carryPrivateGenerics(file.items, joinDots(file.packageDecl.path.segments))
   var i = 0
   while i < file.items.count {
     val it = file.items[i]
@@ -2162,7 +2191,7 @@ pub func buildContractFromFile(file: in SourceFile, version: in String): Contrac
         case IExposedRec(r) -> decls.add(
           basicDecl("record", r.name, reprForRecord(r, isExposed = true, dt = thunks), it.visibility)
         )
-        case IFunc(f) -> decls.add(funcDecl(carriedPubFunc(carried, f), it.visibility, thunks))
+        case IFunc(f) -> decls.add(funcDecl(f, it.visibility, thunks))
         case IUnion(u) -> decls.add(basicDecl("union", u.name, reprForUnion(u), it.visibility))
         case IEnum(e) -> decls.add(basicDecl("enum", e.name, reprForEnum(e), it.visibility))
         case IInterface(ix) -> decls.add(basicDecl("interface", ix.name, reprForInterface(ix, thunks), it.visibility))
@@ -2250,11 +2279,6 @@ pub func buildContractFromFile(file: in SourceFile, version: in String): Contrac
       case _ -> ()
     }
     i = i + 1
-  }
-  // The private generics a `pub` generic reaches, under package-unique names, so a consumer's
-  // monomorphiser can specialise the carried body (#8427).
-  for pc in carried.privateCopies {
-    decls.add(funcDecl(pc, Some(value = VisInternal(span = pc.span)), thunks, true))
   }
   Contract(
     packageName = joinDots(file.packageDecl.path.segments),

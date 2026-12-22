@@ -4046,10 +4046,9 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
       }
     }
     case EBlock(b) -> buildBlock(env, b, Some(value = ty), NodeId(id = e.nodeId))
-    case EUnsafe(b) -> match buildBlock(env, b, Some(value = ty), freshNodeId(env)) {
-      case Some(body) -> Some(value = mkExpr(e, ty, XUnsafe(body = body)))
-      case None -> None
-    }
+    // `unsafe` is a mode-checker construct (V0009, V0010, V0011 read it from the AST) with no
+    // run-time meaning, so the typed IR carries the plain block: no backend has an `XUnsafe` case (#10258).
+    case EUnsafe(b) -> buildBlock(env, b, Some(value = ty), NodeId(id = e.nodeId))
     case ECall(fn, args) -> buildCall(env, e, ty, fn, args)
     case EMember(r, name) -> match refSite(env.ctx, e.nodeId) {
       // `Type.Case`: the checker resolved the member to a case (D477).

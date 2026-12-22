@@ -19,6 +19,8 @@ package Lyric.Iface
 import Std.Core
 import Std.Collections
 import Std.Encoding as Enc
+import Std.Hash as Hash
+import Std.String as Str
 
 /// The first four bytes of an interface file.
 pub val ifaceMagic0: Int = 76
@@ -34,7 +36,10 @@ pub val ifaceMagic3: Int = 73
 /// each declaration, the attributes of `IfAttrs` (D1171).  Version 11 adds the verifier version the package
 /// was proved with (`IfHeader.verifier`, D1187) and each type's `invariant:` clauses (`IfDecl.invariants`,
 /// D1217).  Version 12 adds the floating bounds of a `Double` or `Float` range type (`TRefined.loF`/`hiF`, D1327).
-pub val ifaceFormatVersion: Int = 12
+/// Version 13 adds the per-target linkage tables (`Iface.linkage`, docs/70 §9.5) and the `layoutSensitive` attribute
+/// (D1544).  Version 14 adds the compiler build that wrote the interface (`IfHeader.compilerBuild`) and a trailing self-hash of
+/// every byte before it, which a reader verifies (D1558).
+pub val ifaceFormatVersion: Int = 14
 
 /// The oldest version a reader accepts.  Version 8 has no per-function level, proof status or
 /// contracts; a function read from it is `@runtime_checked` with no recorded contract, so an
@@ -129,6 +134,60 @@ pub func putStr(w: in IfaceWriter, s: in String) {
 }
 
 /// The complete interface file: magic, version, string table, then the body.
+/// The first format version whose image ends in a self-hash (D1558).
+pub val ifaceSelfHashVersion: Int = 14
+
+/// The length of the self-hash at the end of an image: the 64 hex digits of a SHA-256.
+pub val ifaceSelfHashLength: Int = 64
+
+func selfHashOf(bytes: in slice[Byte]): String {
+  Str.toLower(Hash.sha256OfBytes(bytes))
+}
+
+/// The format version `bytes` declares when it starts as an interface image whose version fits one byte; `None` otherwise.
+func declaredIfaceVersion(bytes: in slice[Byte]): Option[Int] {
+  if bytes.length < 5 {
+    return None
+  }
+  if bytes[0].toInt() != ifaceMagic0 or bytes[1].toInt() != ifaceMagic1 or bytes[2].toInt() != ifaceMagic2 or bytes[3].toInt() != ifaceMagic3 {
+    return None
+  }
+  val v = bytes[4].toInt()
+  if v >= 128 {
+    None
+  } else {
+    Some(value = v)
+  }
+}
+
+/// Why the self-hash of `bytes` does not verify: `None` when it does, or when `bytes` is not an interface image of a format
+/// that carries one.  A consumer treats `Some` as a corrupted or hand-edited artifact (I0013).
+pub func ifaceSelfHashProblem(bytes: in slice[Byte]): Option[String] {
+  val version = match declaredIfaceVersion(bytes) { case Some(v) -> v; case None -> return None }
+  if version < ifaceSelfHashVersion or version > ifaceFormatVersion {
+    return None
+  }
+  if bytes.length < 5 + ifaceSelfHashLength {
+    return Some(value = "the interface is too short to hold its self-hash")
+  }
+  val body: List[Byte] = newList()
+  val recorded: List[Byte] = newList()
+  var i = 0
+  while i < bytes.length {
+    if i < bytes.length - ifaceSelfHashLength {
+      body.add(bytes[i])
+    } else {
+      recorded.add(bytes[i])
+    }
+    i = i + 1
+  }
+  val expected = selfHashOf(body.toArray())
+  match Enc.tryDecodeUtf8(recorded.toArray()) {
+    case Some(h) -> if h == expected { None } else { Some(value = "the interface does not match its self-hash") }
+    case None -> Some(value = "the interface does not match its self-hash")
+  }
+}
+
 pub func finishIface(w: in IfaceWriter): slice[Byte] {
   val all: List[Byte] = newList()
   putByteTo(all, ifaceMagic0)
@@ -148,6 +207,12 @@ pub func finishIface(w: in IfaceWriter): slice[Byte] {
   }
   for b in w.buf {
     all.add(b)
+  }
+  if w.version >= ifaceSelfHashVersion {
+    // The self-hash: the hex SHA-256 of every byte before it (D1558).
+    for h in Enc.encodeUtf8(selfHashOf(all.toArray())) {
+      all.add(h)
+    }
   }
   all.toArray()
 }
@@ -298,6 +363,15 @@ pub func readIfacePrelude(r: in IfaceReader) {
     )
     return
   }
+  if v >= ifaceSelfHashVersion {
+    match ifaceSelfHashProblem(r.data) {
+      case Some(why) -> {
+        readFail(r, why + " (I0013: the artifact is corrupted or was edited; rebuild the package)")
+        return
+      }
+      case None -> ()
+    }
+  }
   r.version = v
   val n = readCount(r)
   var k = 0
@@ -320,7 +394,7 @@ pub func readIfacePrelude(r: in IfaceReader) {
   }
 }
 
-/// True when every byte has been consumed.
+/// True when every byte has been consumed, the trailing self-hash excepted.
 pub func readAtEnd(r: in IfaceReader): Bool {
-  r.pos == r.data.length
+  r.pos == r.data.length - (if r.version >= ifaceSelfHashVersion { ifaceSelfHashLength } else { 0 })
 }

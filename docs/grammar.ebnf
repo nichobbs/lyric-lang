@@ -1216,8 +1216,8 @@ ContractClause =
       RequiresClause
     | EnsuresClause
     | WhenClause                              (* on entries: barrier *)
-    | DecreasesClause                         (* termination measure; reserved *)
-    | RaisesClause ;                          (* reserved; not enforceable in v0.1 *)
+    | DecreasesClause                         (* reserved: not parsed; docs/75, D1537 *)
+    | RaisesClause ;                          (* reserved: not parsed; the language has no raises: clause *)
 
 RequiresClause   = 'requires' ':' ContractExpr ;
 EnsuresClause    = 'ensures'  ':' ContractExpr ;

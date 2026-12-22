@@ -1125,7 +1125,9 @@ lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers every 
                                        # stderr, and scripts/ci/msil-fallback-census.sh <path> aggregates
                                        # the files of every build a job ran (D1165);
                                        # A function the typed IR refuses is the error I0004 (D1510), in every
-                                       # package. No package runs the AST monomorphiser (D1383):
+                                       # package; a call of a restored generic whose invariants or contract
+                                       # the package interface cannot carry is I0008, with the reason (D1548).
+                                       # No package runs the AST monomorphiser (D1383):
                                        # `Tir.Mono` makes every instance.
                                        # (a compound assignment to a range-refined variable or field is range-checked
                                        # after the operation and lowered from the typed IR, D1411)
@@ -1927,7 +1929,7 @@ At load time a `PluginLoadIssue` carries `K0102` (a grant wider than the request
 | `V0006` | error | Quantifier domain is not in the decidable fragment |
 | `V0007` | error (warning with `--allow-unverified`) | Solver returned `unknown` — budget exhausted |
 | `V0008` | error | Proof failed — counterexample available (`name : sort = value` bindings) |
-| `V0009` | error | `assume` used in `@proof_required` code outside `unsafe { }` |
+| `V0009` | retired | was `assume` outside `unsafe { }`; there is no `assume` (D1554) |
 | `V0010` | error | Conflicting verification-level annotations on the same package |
 | `V0011` | error | Unknown verification-level modifier |
 | `V0012` | error | (mode checker) `await` inside a `try`/`catch`/`finally` block in an async function — a CLR IL constraint (not the verifier-side async rejection, which is `V0032`) |

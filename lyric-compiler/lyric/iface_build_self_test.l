@@ -886,7 +886,7 @@ func tyMentionsOtherOwner(t: in Ty, owner: in SymbolId): Bool {
   }
 }
 
-func carriedAnswerOf(src: in String, prefix: in String, hiddenEmitted: in Bool): TirBuild.CarriedAnswer {
+func carriedAnswerOf(src: in String, prefix: in String): TirBuild.CarriedAnswer {
   val res = checked(src)
   match buildIfaceOutcome(res, newList(), targets()) {
     case IOBuilt(b) -> {
@@ -904,7 +904,7 @@ func carriedAnswerOf(src: in String, prefix: in String, hiddenEmitted: in Bool):
         }
         case Err(e) -> assertTrue(false, e)
       }
-      TirBuild.readCarriedBodyForConsumer(dep, TirBuild.newIfaceCache(), key, hiddenEmitted, it)
+      TirBuild.readCarriedBodyForConsumer(dep, TirBuild.newIfaceCache(), key, it)
     }
     case _ -> {
       assertTrue(false, "the interface builds")
@@ -913,49 +913,28 @@ func carriedAnswerOf(src: in String, prefix: in String, hiddenEmitted: in Bool):
   }
 }
 
-test "a carried body that reaches a hidden function with no body is held back until hidden exports are emitted (D1232)" {
-  val src = "package P\n\nfunc plainHelper(n: in Int): Int {\n  n + 1\n}\n\npub func viaHelper[T](a: in T): T {\n  val k = plainHelper(1)\n  a\n}\n"
-  match carriedAnswerOf(src, "P::viaHelper(", false) {
-    case TirBuild.CarriedHeldBack(callee) -> assertTrue(
-      Str.startsWith(callee, "P::plainHelper("),
-      "it names the helper: " + callee
-    )
-    case _ -> assertTrue(false, "held back")
-  }
-  match carriedAnswerOf(src, "P::viaHelper(", true) {
+test "a carried body that reaches a private helper, directly or through a generic, is complete (D1232, D1548)" {
+  val direct = "package P\n\nfunc plainHelper(n: in Int): Int {\n  n + 1\n}\n\npub func viaHelper[T](a: in T): T {\n  val k = plainHelper(1)\n  a\n}\n"
+  match carriedAnswerOf(direct, "P::viaHelper(") {
     case TirBuild.CarriedFound(_) -> ()
-    case _ -> assertTrue(false, "found once the declaring package emits its hidden exports")
+    case _ -> assertTrue(false, "the declaring package emits its hidden exports")
   }
-}
-
-test "a carried body that reaches only a generic helper with a body, or nothing private, is complete (D1232)" {
-  val withGeneric = "package P\n\nfunc helper[T](a: in T): T {\n  a\n}\n\npub func viaHelper[T](a: in T): T {\n  helper(a)\n}\n"
-  match carriedAnswerOf(withGeneric, "P::viaHelper(", false) {
+  val viaGenericSrc = "package P\n\nfunc helper[T](a: in T): T {\n  a\n}\n\npub func viaHelper[T](a: in T): T {\n  helper(a)\n}\n"
+  match carriedAnswerOf(viaGenericSrc, "P::viaHelper(") {
     case TirBuild.CarriedFound(_) -> ()
     case _ -> assertTrue(false, "a generic helper is carried with its body")
   }
-  match carriedAnswerOf("package P\n\npub func ident[T](a: in T): T {\n  a\n}\n", "P::ident(", false) {
-    case TirBuild.CarriedFound(_) -> ()
-    case _ -> assertTrue(false, "a body that names nothing private")
-  }
-  match carriedAnswerOf("package P\n\npub func plain(a: in Int): Int {\n  a\n}\n", "P::plain(", false) {
+  match carriedAnswerOf("package P\n\npub func plain(a: in Int): Int {\n  a\n}\n", "P::plain(") {
     case TirBuild.CarriedAbsent -> ()
     case _ -> assertTrue(false, "a non-generic function carries no body")
   }
 }
 
-test "a carried body is held back when a generic helper it calls reaches a hidden function with no body (D1232)" {
-  val src = "package P\n\nfunc plainHelper(n: in Int): Int {\n  n + 1\n}\n\nfunc helper[T](a: in T): T {\n  val k = plainHelper(1)\n  a\n}\n\npub func outer[T](a: in T): T {\n  helper(a)\n}\n"
-  match carriedAnswerOf(src, "P::outer(", false) {
-    case TirBuild.CarriedHeldBack(callee) -> assertTrue(
-      Str.startsWith(callee, "P::plainHelper("),
-      "it names the private helper: " + callee
-    )
-    case _ -> assertTrue(false, "held back through the generic helper")
-  }
-  match carriedAnswerOf(src, "P::outer(", true) {
-    case TirBuild.CarriedFound(_) -> ()
-    case _ -> assertTrue(false, "found once hidden exports are emitted")
+test "a generic whose contract the interface cannot carry is uncarriable, with the reason (D1548)" {
+  val src = "package P\n\npub func pick[T](n: in Int, a: in T): T\n  requires: match n {\n    case 0 -> false\n    case _ -> true\n  }\n{\n  a\n}\n"
+  match carriedAnswerOf(src, "P::pick(") {
+    case TirBuild.CarriedUncarriable(why) -> assertTrue(Str.contains(why, "`requires:`"), why)
+    case _ -> assertTrue(false, "uncarriable")
   }
 }
 
@@ -1041,5 +1020,54 @@ test "an interface that records invariants round trips (D1217)" {
     case IOBuilt(_) -> ()
     case IOUnrecordable(r) -> assertTrue(false, joinLines(r))
     case IORoundTrip(m) -> assertTrue(false, m)
+  }
+}
+
+test "a backend appends its linkage table to the bytes the build produced (D1544)" {
+  val pr = parse("package P\n\npub func f(n: Int): Int {\n  n\n}\n")
+  val res = check(renumberNodeIds(pr.file).file)
+  match buildIfaceOutcome(res, newList(), targets()) {
+    case IOBuilt(b) -> {
+      val entries: List[IfLink] = newList()
+      entries.add(IfLink(key = "P::f(Int)", kind = IfLkFunc, owner = "P.P", name = "f", shape = "(Int) -> Int"))
+      val tables: List[IfLinkTable] = newList()
+      tables.add(IfLinkTable(target = "dotnet", entries = entries))
+      match withLinkageBytes(b.bytes, tables) {
+        case Ok(more) -> match decodeIface(more, newDefPathInterner()) {
+          case Ok(back) -> match lookupLink(back, "dotnet", IfLkFunc, "P::f(Int)") {
+            case Some(e) -> assertEqual(e.owner, "P.P", "the entry's owner")
+            case None -> assertTrue(false, "the appended entry is found")
+          }
+          case Err(msg) -> assertTrue(false, "the result decodes: " + msg)
+        }
+        case Err(msg) -> assertTrue(false, "the linkage is appended: " + msg)
+      }
+      assertTrue(
+        not isSome(lookupLink(decodedOrFail(b.bytes), "dotnet", IfLkFunc, "P::f(Int)")),
+        "the built bytes had no linkage"
+      )
+    }
+    case _ -> assertTrue(false, "the interface builds")
+  }
+}
+
+func decodedOrFail(bytes: in slice[Byte]): Iface {
+  match decodeIface(bytes, newDefPathInterner()) {
+    case Ok(i) -> i
+    case Err(msg) -> {
+      assertTrue(false, "decodes: " + msg)
+      Iface(
+        header = IfHeader(
+          formatVersion = 13,
+          pkg = "",
+          builtAgainst = newList(),
+          verification = IfRuntimeChecked,
+          consumerAnnotations = newList(),
+          targets = newList()
+        ),
+        decls = newList(),
+        reexports = newList()
+      )
+    }
   }
 }

@@ -290,6 +290,7 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
       var genericFns = 0
       var carriedBodies = 0
       var onlyIface = 0
+      var readable = 0
       for entry in found {
         val interner = newDefPathInterner()
         match decodeIface(entry.bytes, interner) {
@@ -326,6 +327,14 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
                 built.notes
               )
               packages = packages + 1
+              if defaultsCarried(iface) and keysUnique(iface) {
+                readable = readable + 1
+              } else {
+                Console.println(
+                  iface.header.pkg +
+                    ": a default is not carried or two declarations share a key, so a consumer reads this package from its contract metadata"
+                )
+              }
               onlyContract = onlyContract + line.onlyContract.count
               onlyIface = onlyIface + line.onlyIface.count
               val differs = line.onlyContract.count + line.onlyIface.count + line.notes.count
@@ -371,7 +380,11 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
           toString(onlyContract) +
           " declarations only in the contract, " +
           toString(onlyIface) +
-          " only in the interface)"
+          " only in the interface); " +
+          toString(readable) +
+          " of " +
+          toString(packages) +
+          " packages are read from their interface by a consumer's checker"
       )
       status
     }

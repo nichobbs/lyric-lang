@@ -156,9 +156,6 @@ pub record MiddleEndOptions {
   /// registers its restored dependencies' too.  A build shares one store among the options of its
   /// packages.
   depDefaults: TirBuild.DepDefaults = TirBuild.newDepDefaults()
-  /// The target's declaring packages emit their hidden exports (docs/70 section 9.4, D1222 on the JVM), so a carried body that reaches
-  /// a private function is complete: the carried-body census holds nothing back (D1248).
-  carriedHiddenEmitted: Bool = false
   /// The target monomorphises functions only (the JVM's policy, D947), which the carried-body census follows.
   carriedFunctionsOnly: Bool = false
   tcFatal: Bool
@@ -2442,14 +2439,28 @@ pub func pipeMonoTirFunctionsOnlyCarried(
 }
 
 /// MSIL's monomorphised TIR (D1320): `pipeMonoTirFunctionsOnlyShown` / `pipeMonoTirFunctionsOnlyCarried` (when `carried` is
-/// given) with an instance for each call of a member that has type parameters of its own at closed arguments.
+/// given) with an instance for each call of a member that has type parameters of its own at closed arguments, and a type of its own for each
+/// record that a layout-divergent argument makes distinct at runtime (D1525, D1539).
 pub func pipeMonoTirOwnParams(
   interner: in DefPathInterner,
   bundle: in List[TirBuild.PackageBuild],
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]],
+  restoredSensitive: in List[String] = newList(),
 ): TirMono.MonoResult {
-  TirMono.monoBundleFunctionsOnlyOwnParams(interner, bundle, showFns, carried)
+  TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, true, true, restoredSensitive)
+}
+
+/// The JVM's monomorphised TIR (D1540): `pipeMonoTirFunctionsOnlyShown` / `pipeMonoTirFunctionsOnlyCarried` (when `carried` is given)
+/// with a type of its own for each generic record or union that a layout-divergent argument makes distinct at runtime (D1525, D1547).
+pub func pipeMonoTirLayout(
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
+  carried: in Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]],
+  restoredSensitive: in List[String] = newList(),
+): TirMono.MonoResult {
+  TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, false, true, restoredSensitive)
 }
 
 /// `pipeMonoTirFunctionsOnly` given the structural renderers, as `pipeMonoTirShown`.
@@ -2703,7 +2714,7 @@ func pipeReportMonoCensus(label: in String, tbl: in SymbolTable, pb: in TirBuild
 /// A carried generic with its contract clauses and the public-boundary invariant checks of D507 as asserts (D1237, D1238).  A public
 /// declaration whose parameters or result name a type with `invariant:` clauses gets a call of that type's construction checker,
 /// which the consumer writes from the clauses the type's package recorded (`TirBuild.planCarriedChecks`); a declaration whose types
-/// do not record their invariants whole is not carried (`heldBack`), so it stays on the AST path, which checks them.
+/// do not record their invariants whole is not carried (`heldBack`).
 func elaborateCarried(
   dep: in TirBuild.DepDefaults,
   cache: in Map[String, Iface],
@@ -2713,7 +2724,7 @@ func elaborateCarried(
   contracts: in Bool,
   releaseElided: in Bool,
   nextNode: in List[Int],
-  heldBack: in List[String],
+  heldBack: in List[HeldBack],
 ): Option[TirBuild.CarriedBody] {
   val owner = TirContracts.ownerNameOf(key)
   if not b.fn.isPublic {
@@ -2726,7 +2737,7 @@ func elaborateCarried(
   }
   match TirBuild.planCarriedChecks(dep, cache, b.fn, interner) {
     case TirBuild.ChecksHeldBack(why) -> {
-      heldBack.add(key + ": " + why)
+      heldBack.add(HeldBack(key = key, why = "the checks of its boundary's invariants cannot be written: " + why))
       None
     }
     case TirBuild.ChecksPlanned(checkers) -> {
@@ -2764,17 +2775,44 @@ func elaborateCarried(
   }
 }
 
+/// A generic of a restored package the consumer did not specialise, and why.
+pub record HeldBack {
+  key: String
+  why: String
+}
+
+/// The `I0008` message for a lowering refusal that is a call of a generic the build held back (D1548), None for any
+/// other refusal.  `refusal` is a line of a strict census (`caller: a call of a generic function: <DefPath key>`), on
+/// either target.  A held-back item with a working fallback (a member of a generic type, which its package emits) is
+/// never refused, so it is never reported.
+pub func pipeHeldBackRefusal(refusal: in String, heldBack: in List[HeldBack]): Option[String] {
+  val marker = "a call of a generic function: "
+  val at = match Str.indexOf(refusal, marker) { case Some(k) -> k; case None -> return None }
+  val key = Str.substring(refusal, at + marker.length)
+  for h in heldBack {
+    if h.key == key {
+      val caller = if at >= 2 { Str.substring(refusal, 0, at - 2) } else { "this function" }
+      val pkg = match Str.indexOf(key, "::") { case Some(k) -> Str.substring(key, 0, k); case None -> key }
+      return Some(
+        value = caller + " calls " + key + ", a generic function of package " + pkg +
+          " which cannot be specialised here: " +
+          h.why
+      )
+    }
+  }
+  None
+}
+
 /// The provider of a generic callee's carried body (docs/70 §9.4, D1232): asked at each call of a generic that no package
-/// of the bundle declares, it answers from the interfaces registered in `dep`, numbered with `interner`.  A body that
-/// reaches a hidden function the declaring package does not yet emit (`hiddenEmitted` false) is held back and its callee's
-/// key added to `heldBack`, so the call stays on `generic_carry.l`'s path.  An instance specialised from a carried body lives in
+/// of the bundle declares, it answers from the interfaces registered in `dep`, numbered with `interner`.  A generic whose
+/// interface cannot describe it (D1548) is not specialised and is added to `heldBack` with the reason.  An instance
+/// specialised from a carried body lives in
 /// the consumer that first asked for it (D1211), so it follows that consumer's contract policy, as the AST copy does: the clauses
 /// are elaborated with the release policy when `releaseElided` is set or `releaseByConsumer` says so for the asking package.
 pub func pipeCarriedProvider(
   dep: in TirBuild.DepDefaults,
   interner: in DefPathInterner,
-  hiddenEmitted: in Bool,
-  heldBack: in List[String],
+  heldBack: in List[HeldBack],
   contracts: in Bool = true,
   releaseElided: in Bool = false,
   releaseByConsumer: in Map[String, Bool] = newMap(),
@@ -2786,7 +2824,7 @@ pub func pipeCarriedProvider(
     val none: Option[TirBuild.CarriedBody] = None
     val release = releaseElided or (match mapGet(releaseByConsumer, consumer) { case Some(r) -> r; case None -> false })
     match defPathKeyOf(interner, sym) {
-      case Some(key) -> match TirBuild.readCarriedBodyForConsumer(dep, cache, key, hiddenEmitted, interner) {
+      case Some(key) -> match TirBuild.readCarriedBodyForConsumer(dep, cache, key, interner) {
         // The clauses become asserts in the generic's body before it is specialised, as `pipeContractsTir` makes them in the
         // bundle's own generics (D1237): the instances `Tir.Mono` makes from it carry them.
         case TirBuild.CarriedFound(b) -> {
@@ -2797,14 +2835,14 @@ pub func pipeCarriedProvider(
             TirUnsigned.lowerUnsignedCarried(TirPropagate.lowerPropagateCarried(interner, b.fn, unlowered))
           )
           if unlowered.count > 0 {
-            heldBack.add(key + ": " + unlowered[0])
+            heldBack.add(HeldBack(key = key, why = unlowered[0]))
             none
           } else {
             elaborateCarried(dep, cache, interner, key, b.copy(fn = lowered), contracts, release, nextNode, heldBack)
           }
         }
-        case TirBuild.CarriedHeldBack(callee) -> {
-          heldBack.add(key + " reaches " + callee)
+        case TirBuild.CarriedUncarriable(why) -> {
+          heldBack.add(HeldBack(key = key, why = why))
           none
         }
         case TirBuild.CarriedAbsent -> none
@@ -2816,14 +2854,13 @@ pub func pipeCarriedProvider(
 
 /// The census of generics of restored packages (docs/70 §12.2, D1232): the package alone is the bundle and every
 /// dependency's interface in `dep` is a provider of carried bodies, so `used` counts the generics specialised from one and
-/// `held back` those whose body reaches a private function nothing emits yet, which stay on the AST specialisation.
+/// `held back` those the interface cannot describe, which are not specialised.
 /// Runs `monoBundleCarried` a second time beside `pipeReportMonoCensus`, which has no provider: the census is under `--verify-ir` only.
 func pipeReportCarriedCensus(
   label: in String,
   interner: in DefPathInterner,
   dep: in TirBuild.DepDefaults,
   pb: in TirBuild.PackageBuild,
-  hiddenEmitted: in Bool,
   functionsOnly: in Bool,
 ): Unit {
   if dep.ifaces.count == 0 {
@@ -2831,19 +2868,19 @@ func pipeReportCarriedCensus(
   }
   val bundle: List[TirBuild.PackageBuild] = newList()
   bundle.add(pb)
-  val heldBack: List[String] = newList()
+  val heldBack: List[HeldBack] = newList()
   val r = TirMono.monoBundleCarried(
     interner,
     bundle,
     functionsOnly,
     newMap(),
-    pipeCarriedProvider(dep, interner, hiddenEmitted, heldBack)
+    pipeCarriedProvider(dep, interner, heldBack)
   )
-  // The census bundle is the package alone: a carried body that reaches a private function of its declaring package (complete when
-  // the target emits hidden exports) names a symbol that package declares, which no loaded package does here.
+  // The census bundle is the package alone: a carried body that reaches a private function of its declaring package names a
+  // symbol that package declares, which no loaded package does here.
   val bad: List[String] = newList()
   for f in TirMono.verifyMonoBundle(r).failures {
-    if not (hiddenEmitted and Str.contains(f, "is not defined by any loaded package")) {
+    if not Str.contains(f, "is not defined by any loaded package") {
       bad.add(f)
     }
   }
@@ -2858,7 +2895,7 @@ func pipeReportCarriedCensus(
   var shown = 0
   for h in heldBack {
     if shown < 3 {
-      Console.error("    held back: " + h)
+      Console.error("    held back: " + h.key + ": " + h.why)
       shown = shown + 1
     }
   }
@@ -2968,6 +3005,135 @@ pub func pipeHiddenFunctions(dep: in TirBuild.DepDefaults, pkg: in String): List
     case Some(bytes) -> IfaceItems.hiddenFunctionDeclsOfBytes(bytes)
     case None -> newList()
   }
+}
+
+/// The names the extern types of the interfaces registered in `dep` are declared by, by host name
+/// (`IfaceItems.externNamesOf`): a package names an extern type of another package by its host name
+/// only, so the names of every package the build loads are gathered once for a front end: those of the
+/// interfaces registered in `dep` and those of the packages already `loaded` as source.
+pub func pipeInterfaceExternNames(dep: in TirBuild.DepDefaults, loaded: in List[ImportedPackage]): Map[String, String] {
+  val names: Map[String, String] = newMap()
+  for bytes in mapValues(dep.ifaces) {
+    IfaceItems.externNamesOfBytes(bytes, names)
+  }
+  // The standard library is loaded as source, so the extern types its packages declare are items.
+  for ip in loaded {
+    for it in ip.items {
+      match it.kind {
+        case IExternType(decl) -> if not names.containsKey(decl.clrName) { names.add(decl.clrName, decl.name) }
+        case _ -> ()
+      }
+    }
+  }
+  names
+}
+
+/// `names` (`pipeInterfaceExternNames`) as a package that can see the packages `visible` reads them: a host type may be declared
+/// under a different name by each package (`System.DateTime` is `Instant` in `Std.TimeHost` and `FileTime` in `Std.FileHost`), and
+/// a package can name only the ones it declares, imports or re-exports.  The names the `visible` packages declare, qualified by
+/// the package, win over the global first-declared one (docs/70 phase 5c, D1551); a host type none of them declares keeps the
+/// name `names` has.
+pub func pipeExternNamesVisibleTo(names: in Map[String, String], visible: in List[String]): Map[String, String] {
+  val result: Map[String, String] = newMap()
+  val prefixes: List[String] = newList()
+  for v in visible {
+    prefixes.add(IfaceItems.externPackageKeyPrefix(v))
+  }
+  val own: Map[String, String] = newMap()
+  for k in mapKeys(names) {
+    val value = match mapGet(names, k) { case Some(n) -> n; case None -> continue }
+    if k.startsWith(IfaceItems.externPackageKeyMarker()) {
+      for pre in prefixes {
+        if k.startsWith(pre) {
+          own[k.substring(pre.length, k.length - pre.length)] = value
+        }
+      }
+    } else {
+      result[k] = value
+    }
+  }
+  for k in mapKeys(own) {
+    match mapGet(own, k) {
+      case Some(n) -> {
+        result[k] = n
+      }
+      case None -> ()
+    }
+  }
+  result
+}
+
+/// The extern type names the restored package `pkg` reads (`pipeExternNamesVisibleTo`): those declared by the packages its
+/// contract records as imported, imported whole or re-exported, and its own.
+pub func pipeRestoredExternNames(
+  names: in Map[String, String],
+  pkg: in String,
+  source: in SourceFile,
+  imports: in List[String],
+  wholeImports: in List[String],
+  reexports: in List[String],
+): Map[String, String] {
+  val visible: List[String] = newList()
+  for n in pipeRestoredImportNames(source, imports) {
+    visible.add(n)
+  }
+  for n in pipeRestoredWholeImportNames(source, wholeImports) {
+    visible.add(n)
+  }
+  for n in pipeRestoredReexportNames(source, reexports) {
+    visible.add(n)
+  }
+  visible.add(pkg)
+  pipeExternNamesVisibleTo(names, visible)
+}
+
+/// What the checker of a consumer reads of a restored dependency, and where it came from (docs/70 §9, D1541).
+pub record RestoredCheckerItems {
+  items: List[Item]
+  /// True when the items are built from the package's interface; false when they are the contract
+  /// metadata's synthesised source (no interface registered, a format older than 10, an interface that
+  /// does not decode, or a default the interface does not carry).
+  fromInterface: Bool
+}
+
+/// A hidden generic function the interface builds as the item `__priv_<Pkg>_<name>`: the interface's own carried body is what a
+/// consumer specialises, so no checker reads it, and its signature may name a private type the interface does not declare
+/// (`Std.Collections.Persistent`'s `PListSplit`), which would make the package's surface unresolvable (T0211, D1551).
+func isHiddenGenericItem(it: in Item): Bool {
+  match it.kind {
+    case IFunc(fd) -> fd.name.startsWith("__priv_")
+    case _ -> false
+  }
+}
+
+/// The cross-package items of the restored package `pkg` as its consumers' checker reads them: built from
+/// the interface registered in `dep` for `pkg` when it has one the checker can read (`IfaceItems.checkerItemsOfBytes`),
+/// else the contract metadata's synthesised `source`.  Either way only what another package can name
+/// (`pipeIsCrossPackageItem`).  What a dependency's imports, re-exports and verification need beyond its
+/// declarations still comes from the contract (D1541).
+pub func pipeRestoredCheckerItems(
+  dep: in TirBuild.DepDefaults,
+  externNames: in Map[String, String],
+  pkg: in String,
+  source: in SourceFile,
+): RestoredCheckerItems {
+  val items: List[Item] = newList()
+  match mapGet(dep.ifaces, pkg) {
+    case Some(bytes) -> match IfaceItems.checkerItemsOfBytes(bytes, externNames) {
+      case Some(built) -> {
+        for it in built.items {
+          if pipeIsCrossPackageItem(it) and not isHiddenGenericItem(it) {
+            items.add(it)
+          }
+        }
+        return RestoredCheckerItems(items = items, fromInterface = true)
+      }
+      case None -> ()
+    }
+    case None -> ()
+  }
+  pipeAddCrossPackageItems(source, items)
+  RestoredCheckerItems(items = items, fromInterface = false)
 }
 
 pub func pipeNewDepDefaults(): TirBuild.DepDefaults {
@@ -3564,14 +3730,7 @@ pub func pipeCheckFront(
     }
     if verifyIr {
       pipeReportMonoCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
-      pipeReportCarriedCensus(
-        opts.pkgLabel,
-        tirSrc.check.symbols.interner,
-        opts.depDefaults,
-        pb,
-        opts.carriedHiddenEmitted,
-        opts.carriedFunctionsOnly
-      )
+      pipeReportCarriedCensus(opts.pkgLabel, tirSrc.check.symbols.interner, opts.depDefaults, pb, opts.carriedFunctionsOnly)
       pipeReportPropagateCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
       pipeReportHoistCensus(opts.pkgLabel, pb)
       pipeReportContractsCensus(opts.pkgLabel, tirSrc.check.symbols, pb)
@@ -8633,9 +8792,6 @@ pub func pipeRestoredItemsWithImports(source: in SourceFile, imports: in List[St
 /// monomorphized copy would rename the call, bypass the intrinsic, and
 /// copy a body that calls the un-lowerable generic kernel extern
 /// `tryGetValue`.  `pkgName` is only consulted for that exclusion.
-/// `carryPlainHelpers` — with `requirePub` false, also copy the private
-/// non-generic helpers the generics reach (a source dependency of a JVM
-/// build); with `requirePub` true they are always copied.
 /// `pkgImports` — the declaring package's imports (`pipeOriginImportsOf` /
 /// `pipeOriginImportsFrom`), recorded on each collected decl
 /// (`Lyric.Mono.withOriginImportsMono`) so Mono resolves a tie between
@@ -8663,42 +8819,7 @@ pub func pipeAddGenericFuncs(
   requirePub: in Bool,
   excludeIntrinsics: in Bool,
   dest: in List[FunctionDecl],
-  carryPlainHelpers: in Bool = false,
 ): Unit {
-  if not requirePub and carryPlainHelpers {
-    // Every generic is collected as it is; the private non-generic helpers they reach are copied
-    // under package-unique names, since a specialised body cannot bind them in the package that
-    // declares them (#8427).
-    val carried = carryPlainHelpersOfGenerics(items, pkgName)
-    for decl in carried.pubFuncs {
-      val isIntrinsic = excludeIntrinsics and decl.name == "mapGet" and pkgName == "Std.Collections"
-      if not isIntrinsic and not pipeAnnsBlockSpecialization(decl.annotations) {
-        dest.add(withOriginImportsMono(withOriginPkgMono(decl, pkgName), pkgImports))
-      }
-    }
-    for decl in carried.privateCopies {
-      if not pipeAnnsBlockSpecialization(decl.annotations) {
-        dest.add(withOriginImportsMono(withOriginPkgMono(decl, pkgName), pkgImports))
-      }
-    }
-    return
-  }
-  if requirePub {
-    // The private generics, and the private non-generic helpers, a `pub` generic reaches travel with
-    // it under package-unique names (#8427).
-    val carried = carryPrivateGenerics(items, pkgName)
-    for decl in carried.pubFuncs {
-      if not pipeAnnsBlockSpecialization(decl.annotations) {
-        dest.add(withOriginImportsMono(withOriginPkgMono(decl, pkgName), pkgImports))
-      }
-    }
-    for decl in carried.privateCopies {
-      if not pipeAnnsBlockSpecialization(decl.annotations) {
-        dest.add(withOriginImportsMono(withOriginPkgMono(decl, pkgName), pkgImports))
-      }
-    }
-    return
-  }
   var i = 0
   while i < items.count {
     match items[i].kind {
@@ -8862,50 +8983,6 @@ pub func pipeAddNonGenericFuncs(items: in List[Item], pkgName: in String, dest: 
     }
     i = i + 1
   }
-}
-
-/// True for a non-`pub`, non-generic function with a body: the private helper
-/// a `pub` generic may reach (`Lyric.ContractElaborator.carryPrivateGenerics`).
-pub func pipeIsPrivatePlainFunc(it: in Item): Bool {
-  match it.kind {
-    case IFunc(decl) -> {
-      val isPub = match decl.visibility { case Some(VisPub(_)) -> true; case _ -> false }
-      val isGeneric = match decl.generics { case Some(_) -> true; case None -> false }
-      val hasBody = match decl.body { case Some(_) -> true; case None -> false }
-      not isPub and not isGeneric and hasBody
-    }
-    case _ -> false
-  }
-}
-
-/// The private non-generic functions of `items` as written, keyed `f:<name>/<arity>`.
-/// The contract builders take them from the file as it stood before the middle end, since
-/// a copy is specialised from its source in the package that calls the generic.
-/// `Lyric.ContractElaborator.carryPrivateGenerics` copies no helper whose name is overloaded,
-/// and this map leaves out a key two functions share, so the two agree on which helpers exist.
-pub func pipePrivatePlainFuncItems(items: in List[Item]): Map[String, Item] {
-  val byKey: Map[String, Item] = newMap()
-  val repeated: Map[String, Bool] = newMap()
-  for it in items {
-    if pipeIsPrivatePlainFunc(it) {
-      match it.kind {
-        case IFunc(decl) -> {
-          val key = "f:" + decl.name + "/" + toString(decl.params.count)
-          if byKey.containsKey(key) {
-            repeated[key] = true
-          } else {
-            byKey.add(key, it)
-          }
-        }
-        case _ -> ()
-      }
-    }
-  }
-  // Two functions of one name and arity cannot be told apart by that key.
-  for k in mapKeys(repeated) {
-    byKey.remove(k)
-  }
-  byKey
 }
 
 /// Append every `IInterface` decl in `items` to `dest`.  Fed to the
