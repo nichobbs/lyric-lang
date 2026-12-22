@@ -13,7 +13,6 @@ package Lyric.Tir.Mono
 import Std.Core
 import Std.Collections
 import Std.String as Str
-import Std.Math as Math
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -378,57 +377,9 @@ func joinStrings(xs: in List[String], sep: in String): String {
   s
 }
 
-/// The canonical, name-based spelling of a closed type: the same in every package and every
-/// compilation, so an instance key is stable (docs/70 §4.2).
+/// The canonical, name-based spelling of a closed type (`Lyric.Tir.canonicalTyKey`).
 func tyKey(c: in MCtx, t: in Ty): String {
-  match t {
-    case TPrim(k) -> primKindName(k)
-    case TTuple(xs) -> "(" + tyKeys(c, xs) + ")"
-    case TNullable(i) -> tyKey(c, i) + "?"
-    case TFunc(ps, r, asy) -> {
-      val parts: List[String] = newList()
-      for p in ps {
-        parts.add(modeName(p.mode) + " " + tyKey(c, p.ty))
-      };
-      (if asy { "async " } else { "" }) + "func(" + joinStrings(parts, ",") + "):" + tyKey(c, r)
-    }
-    case TArray(len, e) -> match len {
-      case ALKnown(n) -> "array[" + toString(n) + "," + tyKey(c, e) + "]"
-      case ALParam(o, i) -> "array[param" + toString(i) + "," + tyKey(c, e) + "]"
-      case ALUnsized -> "array[_," + tyKey(c, e) + "]"
-    }
-    case TSlice(e) -> "slice[" + tyKey(c, e) + "]"
-    case TNamed(s, args) -> if args.count == 0 { symKey(c, s) } else { symKey(c, s) + "[" + tyKeys(c, args) + "]" }
-    case TParam(o, i) -> "param(" + symKey(c, o) + "," + toString(i) + ")"
-    case TRefined(u, lo, hi, inc, lf, hf) -> tyKey(c, u) + " range " +
-      (
-        match lf {
-          case Some(v) -> "bits:" + toString(Math.doubleToBits(v))
-          case None -> match lo {
-            case Some(v) -> toString(v)
-            case None -> "MIN"
-          }
-        }
-      ) +
-      (if inc { "..=" } else { ".." }) +
-      (
-        match hf {
-          case Some(v) -> "bits:" + toString(Math.doubleToBits(v))
-          case None -> match hi {
-            case Some(v) -> toString(v)
-            case None -> "MAX"
-          }
-        }
-      )
-    case TLen(n) -> toString(n)
-    case TNever -> "Never"
-    case TException -> "Exception"
-    case TExtern(h) -> if h.args.count == 0 {
-      "extern " + h.name
-    } else {
-      "extern " + h.name + "[" + tyKeys(c, h.args) + "]"
-    }
-  }
+  canonicalTyKey(c.interner, t)
 }
 
 func tyKeys(c: in MCtx, xs: in List[Ty]): String {

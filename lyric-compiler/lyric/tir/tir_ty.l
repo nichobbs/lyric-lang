@@ -15,6 +15,7 @@ package Lyric.Tir
 import Std.Core
 import Std.Collections
 import Lyric.Symbols
+import Std.Math as Math
 
 /// A node of a TIR package, unique within the package (docs/70 §6.1).
 pub record NodeId {
@@ -530,4 +531,90 @@ pub func markerNameOf(it: in DefPathInterner, t: in Ty): Option[String] {
     }
     case _ -> None
   }
+}
+
+/// The canonical, name-based spelling of a closed type: the same in every package and every
+/// compilation, so an instance key is stable (docs/70 §4.2).
+pub func canonicalTyKey(it: in DefPathInterner, t: in Ty): String {
+  match t {
+    case TPrim(k) -> primKindName(k)
+    case TTuple(xs) -> "(" + canonicalTyKeys(it, xs) + ")"
+    case TNullable(i) -> canonicalTyKey(it, i) + "?"
+    case TFunc(ps, r, asy) -> {
+      val parts: List[String] = newList()
+      for p in ps {
+        parts.add(modeName(p.mode) + " " + canonicalTyKey(it, p.ty))
+      };
+      (if asy { "async " } else { "" }) + "func(" + joinKeys(parts) + "):" + canonicalTyKey(it, r)
+    }
+    case TArray(len, e) -> match len {
+      case ALKnown(n) -> "array[" + toString(n) + "," + canonicalTyKey(it, e) + "]"
+      case ALParam(o, i) -> "array[param" + toString(i) + "," + canonicalTyKey(it, e) + "]"
+      case ALUnsized -> "array[_," + canonicalTyKey(it, e) + "]"
+    }
+    case TSlice(e) -> "slice[" + canonicalTyKey(it, e) + "]"
+    case TNamed(s, args) -> if args.count == 0 {
+      canonicalSymKey(it, s)
+    } else {
+      canonicalSymKey(it, s) + "[" + canonicalTyKeys(it, args) + "]"
+    }
+    case TParam(o, i) -> "param(" + canonicalSymKey(it, o) + "," + toString(i) + ")"
+    case TRefined(u, lo, hi, inc, lf, hf) -> canonicalTyKey(it, u) + " range " +
+      (
+        match lf {
+          case Some(v) -> "bits:" + toString(Math.doubleToBits(v))
+          case None -> match lo {
+            case Some(v) -> toString(v)
+            case None -> "MIN"
+          }
+        }
+      ) +
+      (if inc { "..=" } else { ".." }) +
+      (
+        match hf {
+          case Some(v) -> "bits:" + toString(Math.doubleToBits(v))
+          case None -> match hi {
+            case Some(v) -> toString(v)
+            case None -> "MAX"
+          }
+        }
+      )
+    case TLen(n) -> toString(n)
+    case TNever -> "Never"
+    case TException -> "Exception"
+    case TExtern(h) -> if h.args.count == 0 {
+      "extern " + h.name
+    } else {
+      "extern " + h.name + "[" + canonicalTyKeys(it, h.args) + "]"
+    }
+  }
+}
+
+/// The DefPath key of `sym`, or `#id` for one the interner has none for.
+func canonicalSymKey(it: in DefPathInterner, sym: in SymbolId): String {
+  match defPathKeyOf(it, sym) {
+    case Some(k) -> k
+    case None -> "#" + toString(sym.id)
+  }
+}
+
+func joinKeys(xs: in List[String]): String {
+  var s = ""
+  var i = 0
+  while i < xs.count {
+    if i > 0 {
+      s = s + ","
+    }
+    s = s + xs[i]
+    i = i + 1
+  }
+  s
+}
+
+pub func canonicalTyKeys(it: in DefPathInterner, xs: in List[Ty]): String {
+  val parts: List[String] = newList()
+  for x in xs {
+    parts.add(canonicalTyKey(it, x))
+  }
+  joinKeys(parts)
 }

@@ -718,7 +718,12 @@ func monoBundleCore(
       }
     }
     val wires = mapWires(pb.pkg.wires, { f: TFnDecl -> mFnDecl(c, noSubst(), f.sym, f) })
-    val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> mFnDecl(c, noSubst(), f.sym, f) })
+    // A value's declared type is rewritten with its initialiser: `Handle[UInt]` is the instance the pass made (#10291).
+    val vals: List[TModuleVal] = newList()
+    for v in pb.pkg.vals {
+      val m = mFnDecl(c, noSubst(), v.sym, moduleValAsFn(v))
+      vals.add(moduleValWithBody(v, m).copy(ty = m.ret))
+    }
     res.add(
       PackageBuild(
         pkg = TPackage(name = pb.pkg.name, symbols = syms, funcs = fns, impls = impls, vals = vals, wires = wires),

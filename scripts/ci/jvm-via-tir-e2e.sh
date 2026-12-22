@@ -390,8 +390,8 @@ check_fixture rowref "3 of 3" '0\n7\n0\nab\nRb\n'
 # from the TIR under `__erased_...` (docs/70 phase 4b part 19, D1360); no dead AST copy is left since the AST monomorphiser is skipped (D1406).
 check_fixture erasedinst "8 of 8" '7\nhi\n2\n3\n'
 # A member of a generic record that renders its type parameter (`toString(self.value)`, directly, through a free generic and through
-# another member) is instantiated per owner argument: a call at `Char`, `UInt`, `Byte` or `ULong` prints the language's rendering, which
-# the erased boxed value cannot give; its erased form is not emitted (D1512, #10161).
+# another member): `Box[Char]`, `Box[UInt]`, `Box[Byte]` and `Box[ULong]` are types of their own with their own copies of the members, so
+# each prints the language's rendering, which the erased boxed value cannot give (D1525, D1555, #10161).
 check_fixture layoutmember "17 of 17" '<x>\n<7>\n<3000000000>\n<200>\n<18446744073709551615>\n<s>\n[<3000000000>]\n4\n3000000000/5\nplain\na/9\n'
 # An instance of a generic function over a `Task[T]` handle: `Task_Int` (docs/70 phase 4b part 13, D1262).
 check_fixture taskinst "4 of 4" '21\n'
@@ -721,6 +721,10 @@ check_fixture layoutunion "5 of 5" '(3000000000 4000000000)\n(3000000000 4000000
 check_fixture layoutrefrecord "5 of 5" 'false\ntrue\ntrue\nh3000000000 p3000000000\n'
 # A generic interface implemented at layout-divergent arguments by a record and a union (D1557).
 check_fixture layoutgeniface "18 of 18" '3000000000\ntrue\ni3000000000\nfalse\nu:18446744073709551615\n4000000000\nw-\nn5\n'
+# A layout instance named by a signature, a field, a union case, a type argument, a module `val` or an async result (#10291).
+check_fixture layoutsig "9 of 9" '<3000000000>\n<3000000000>\n<3000000000>\n<3000000000>\n<7>\n<3000000000>\n-\n<3000000000>\n<3000000000>\n<3000000000>\n<3000000000>\n<4000000000>\n<3000000002>\n'
+# The instance slots are `Object` on the JVM with a cast on the reading side: run it again under -Xverify:all, so a missing cast is a VerifyError.
+java -Xverify:all -jar "$work/layoutsig.tir.jar" 2>/dev/null | diff -u "$work/layoutsig.tir.out" -
 # The package that declares the generic holds its instances: a consumer calls the declaring package's exported functions, which build
 # `Box[UInt]` and `Box[ULong]` there and call their members directly and through the interface (D1540).  The consumer never names an instance.
 lc=scripts/ci/jvm-via-tir/layoutcross/lyric.toml

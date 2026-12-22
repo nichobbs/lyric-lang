@@ -9950,6 +9950,7 @@ func lowerFieldWith(c: in LCtx, e: in TExpr, recv: in TExpr, f: in FieldRef, raw
     }
   } else {
     emitGetfieldMasked(c, info.cls, f.name, layoutTy)
+    val _ = narrowInstanceSlot(c, layoutTy, e.ty)
     match exprJvmTy(c, e) {
       case Some(JArray(el)) -> match el {
         case JRef(_) -> ()
@@ -11899,7 +11900,7 @@ func lowerCtorPattern(
         val fld = info.fields[i]
         emitLoad(c, caseSlot, caseTy)
         emitGetfieldMasked(c, info.cls, fld.name, fld.ty)
-        var valueTy = fld.ty
+        var valueTy = narrowInstanceSlot(c, fld.ty, a.ty)
         if erasesToObject(entryFields[i].ty) {
           match jvmTyOf(c.env, a.ty) {
             case None -> {
@@ -11969,7 +11970,7 @@ func lowerRecordPattern(
         val fld = info.fields[i]
         emitLoad(c, clsSlot, clsTy)
         emitGetfieldMasked(c, info.cls, fld.name, fld.ty)
-        var valueTy = fld.ty
+        var valueTy = narrowInstanceSlot(c, fld.ty, fp.pat.ty)
         if erasesToObject(entryFields[i].ty) {
           match jvmTyOf(c.env, fp.pat.ty) {
             case None -> {
@@ -13093,6 +13094,42 @@ pub func lowerTirFunctionAs(
   lowerTirFunctionWith(env, fn, name, isMethod, newList(), None, None)
 }
 
+/// Whether `t` is a layout instance class (D1540).
+func isInstanceTy(env: in TirLowerEnv, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> env.typeInstHome.containsKey(sym.id)
+    case _ -> false
+  }
+}
+
+/// Whether a parameter or the result of `fn` is a layout instance class.
+func signatureNamesInstance(env: in TirLowerEnv, fn: in TFnDecl): Bool {
+  if isInstanceTy(env, fn.ret) {
+    return true
+  }
+  for p in fn.params {
+    if isInstanceTy(env, p.local.ty) {
+      return true
+    }
+  }
+  false
+}
+
+/// The value on the stack read from a slot of JVM type `slotTy` at the type `t`: the AST lowering types a field of a generic type at a
+/// layout-divergent argument as `Object` (#10291), so an instance class is cast from it.  The result is the stack value's type.
+func narrowInstanceSlot(c: in LCtx, slotTy: in JvmType, t: in Ty): JvmType {
+  if isObjectJvm(slotTy) and isInstanceTy(c.env, t) {
+    match jvmTyOf(c.env, t) {
+      case Some(jt) -> {
+        emitUnerase(c, jt)
+        return jt
+      }
+      case None -> fail(c, "a field of type " + showTy(c.env, t))
+    }
+  }
+  slotTy
+}
+
 /// `prot` is `Some(notify)` for a member of a protected type, whose `when:` barrier is waited on after the entry checks and whose exits wake
 /// the waiters of the type's barriers when `notify`; the caller makes the method `synchronized`.
 /// `lowerTirFunctionAs` for a function the AST lowering also knows the descriptor of (`astParams`: the non-receiver parameters,
@@ -13943,7 +13980,14 @@ pub func tirTryFunction(
     }
     return fallbackOf(unit, declName, "an overloaded function")
   }
-  match lowerTirFunction(env, found[0], astName) {
+  // The AST lowering types a generic type at a layout-divergent argument as `Object` (#10291), so a signature that names an instance
+  // class is declared `Object` too and narrowed on entry, as a generic member's erased slot is.
+  val lowered = if signatureNamesInstance(env, found[0]) {
+    lowerTirFunctionWith(env, found[0], astName, false, astParams, Some(value = astRet), None)
+  } else {
+    lowerTirFunction(env, found[0], astName)
+  }
+  match lowered {
     case Err(fb) -> fallbackOf(unit, declName, fb.reason)
     case Ok(lf) -> {
       if buildDescriptor(lf.params, lf.ret) != buildDescriptor(astParams, astRet) {

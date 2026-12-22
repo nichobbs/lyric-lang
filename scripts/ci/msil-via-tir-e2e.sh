@@ -186,8 +186,7 @@ check_fixture value_generic_arrays "5 of 5" '6\n11\n1\n42\nexit 0\n'
 # method of a generic class over the same parameters, called through the open instantiation (docs/70 phase 4c part 24, D1425).
 check_fixture owner_instances "10 of 10" '41\n7\nhi\n2\nhi\nx\nexit 0\n'
 # A member of a generic record that renders its type parameter (`toString(self.value)`): `UInt` and `ULong` are the CLR's `int` and `long`, so
-# a reified `Box[UInt]` cannot tell the erased member's value was unsigned; `Tir.Mono` makes an instance at the closed argument, typed `UInt`,
-# and the erased member is not emitted when nothing erased calls it (docs/70 phase 4c, D1520, #10179).
+# a reified `Box[UInt]` cannot tell the value was unsigned; `Box[UInt]` is a type of its own with its own copies of the members (D1525, D1555).
 check_fixture layoutmember "15 of 15" '<x>\n<7>\n<3000000000>\n<200>\n<18446744073709551615>\n[<3000000000>]\n4\n3000000000/5\nplain\na/9\nexit 0\n'
 # An `impl` of a generic record that renders its type parameter, reached directly and through an interface: `Box[UInt]` and `Box[Int]` are one
 # CLR type `Box<int>`, so dispatch could not tell which member to run.  `Tir.Mono` makes `Box[UInt]` and `Box[ULong]` types of their own
@@ -207,6 +206,8 @@ check_fixture layoutunion "5 of 5" '(3000000000 4000000000)\n(3000000000 4000000
 check_fixture layoutrefrecord "5 of 5" 'false\ntrue\ntrue\nh3000000000 p3000000000\nexit 0\n'
 # A generic interface implemented at layout-divergent arguments by a record and a union (D1557).
 check_fixture layoutgeniface "18 of 18" '3000000000\ntrue\ni3000000000\nfalse\nu:18446744073709551615\n4000000000\nw-\nn5\nexit 0\n'
+# A layout instance named by a signature, a field, a union case, a type argument, a module `val` or an async result (#10291).
+check_fixture layoutsig "10 of 10" '<3000000000>\n<3000000000>\n<3000000000>\n<3000000000>\n<7>\n<3000000000>\n-\n<3000000000>\n<3000000000>\n<3000000000>\n<3000000000>\n<4000000000>\n<3000000002>\nexit 0\n'
 # A `slice[Float]` passed for a host `Single[]` (`Marshal.Copy(float[], int, IntPtr, int)`): the resolver accepts the CLR's `System.Single` element for a `Float`
 # and the crossing is the `float32[]` the slice is, read back through unmanaged memory (D1533, #10219).
 check_fixture slice_float_host "6 of 6" '1069547520\n1074790400\n-1069547520\nexit 0\n'
@@ -400,7 +401,7 @@ if grep -aq "__lambda_" "$work/tir/lambdas_members.dll"; then
   exit 1
 fi
 echo "lambdas_members: no lifted lambda stub for a member the typed IR lowers"
-# A body-less member of a generic record that no instance calls is an elided member (D1520): the throwing stub keeps its row and the program runs.
+# A member of a generic record that no instance calls keeps its erased body (D1555), and the program runs.
 check_fixture elided_unused_member "4 of 4" '<7>\nexit 0\n'
 check_fixture lambda_edges "9 of 9" '11\n11\n18\n6\na!\n8\n2\n2\n4\nexit 0\n'
 # A generic function whose lambda lowers in one round of the instance fixpoint and whose callee instance is dropped in the next: neither the
