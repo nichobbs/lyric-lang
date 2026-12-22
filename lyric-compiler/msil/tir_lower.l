@@ -5650,7 +5650,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           }
           case None -> ()
         }
-        fail(c, "a call of a generic function: " + keyOfSym(c, sym))
+        fail(c, genericCallRefusal + keyOfSym(c, sym))
         return
       }
       match mapGet(c.env.ownerCallees, sym.id) {

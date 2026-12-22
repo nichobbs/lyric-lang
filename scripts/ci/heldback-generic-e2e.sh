@@ -3,9 +3,9 @@
 # heldback-generic-e2e.sh - a generic of a restored library that cannot be specialised in the consumer (docs/70 section 9.4,
 # D1548).
 #
-# The library declares a generic protected type, whose `invariant:` clauses its interface does not record whole.  A consumer
-# that calls a free generic naming it cannot be built: the failure is I0008 naming the generic, not I0004.  A consumer that
-# only calls a member of the type builds and runs, because the producer's reified method serves the call.
+# The library's free generic `mk` has a contract its interface cannot carry (a `var` in it, D1561).  A consumer that calls it
+# cannot be built: the failure is I0008 naming the generic, not I0004.  A consumer that only calls a member of the generic
+# type builds and runs, because the producer's reified method serves the call.
 #
 # A JVM path dependency is compiled from source (#6771), so this is a `--target dotnet` check.
 #
@@ -49,7 +49,9 @@ pub protected type Cell[T] {
   }
 }
 
-pub func mk[T](x: T): Cell[T] {
+pub func mk[T](x: T): Cell[T]
+  requires: if true { var a = 1; a > 0 } else { false }
+{
   Cell()
 }
 

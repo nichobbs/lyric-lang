@@ -353,7 +353,7 @@ test "a jar-restored generic the interface cannot describe is I0008" {
   defer {
     cleanup(dir)
   }
-  val libSrc = "package HeldLib\n\npub func checked[S](n: in Int, x: in S): S\n  requires: match n {\n    case 0 -> false\n    case _ -> true\n  }\n{\n  x\n}\n"
+  val libSrc = "package HeldLib\n\npub func checked[S](n: in Int, x: in S): S\n  requires: if n > 0 { var a = n; a > 0 } else { false }\n{\n  x\n}\n"
   val noSrcs: List[String] = newList()
   val noPaths: List[String] = newList()
   noPaths.add("")

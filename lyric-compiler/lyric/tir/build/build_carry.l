@@ -483,8 +483,8 @@ func uncarriableReason(
             case Some(c) -> {
               if not (c.complete and c.postComplete) {
                 return Some(
-                  value = "its `requires:` or `ensures:` clauses use an expression a package interface cannot carry " +
-                    "(such as a `match`, a block, an interface method call or a lambda)"
+                  value = "its `requires:` or `ensures:` clauses use a statement a package interface cannot carry " +
+                    "(a loop, `return`, `var` or another statement)"
                 )
               }
               if d.body.isNone() {
@@ -496,7 +496,7 @@ func uncarriableReason(
             }
             case None -> if d.body.isNone() { return Some(value = "its package interface carries no body for it") }
           }
-          return Some(value = "its recorded body does not fit its declaration")
+          return Some(value = "the parameters or owner of its recorded body do not match its declaration")
         }
         case _ -> return None
       }
