@@ -771,4 +771,28 @@ echo "typed-IR only: a function with no lowering is J0010, the old switches opt 
 LYRIC_BIN="$lyric_bin" bash scripts/ci/slice-byte-benchmark.sh
 # A `buffer[T]` of a scalar keeps a primitive array: an element write does not box (D1523, #8821).
 LYRIC_BIN="$lyric_bin" bash scripts/ci/buffer-benchmark.sh
+# A static host call the platform metadata does not declare is T0119 naming the member and class, not an internal error (I0002):
+# the same message a member added by a newer Java or .NET release gets on an older one.
+cat > "$work/nohost.l" <<'LYRIC'
+package NoHost
+
+import Std.Core
+
+extern type Host = "java.lang.Thread"
+
+func main(): Int {
+  val x = Host.noSuchStatic(1)
+  0
+}
+LYRIC
+if "$lyric_bin" build --target jvm "$work/nohost.l" -o "$work/nohost.jar" > "$work/nohost.log" 2>&1; then
+  echo "::error::a call of a host static method that does not exist was built"
+  exit 1
+fi
+grep -q "error\[T0119\].*no static method 'noSuchStatic' of java.lang.Thread takes 1 argument" "$work/nohost.log" || {
+  echo "::error::an unknown host static call was not reported as T0119"
+  cat "$work/nohost.log"
+  exit 1
+}
+echo "unknown host static call: T0119"
 echo "jvm via-TIR e2e: ok"
