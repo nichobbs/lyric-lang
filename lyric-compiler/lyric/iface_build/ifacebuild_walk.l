@@ -1344,12 +1344,50 @@ pub func isExecutable(file: in SourceFile): Bool {
   false
 }
 
-/// The diagnostics of an outcome: T0223 for each declaration a library's
+/// The `pub` parameter and field defaults of `i` that it records without their expression (`I0015`): a consumer
+/// cannot take such a default.
+func uncarriedPubDefaults(i: in Iface): List[String] {
+  val res: List[String] = newList()
+  for d in i.decls {
+    if ifVisCode(d.vis) == ifVisCode(IfPublic) {
+      match d.detail {
+        case IfDFunc(_, params, _, _, _, _, _) -> for p in params {
+          if p.hasDefault and not isSome(p.dflt) {
+            res.add("parameter '" + p.name + "' of " + defPathKey(d.path))
+          }
+        }
+        case IfDRecord(_, fields) -> for f in fields {
+          if f.hasDefault and not isSome(f.dflt) {
+            res.add("field '" + f.name + "' of " + defPathKey(d.path))
+          }
+        }
+        case _ -> ()
+      }
+    }
+  }
+  res
+}
+
+/// The diagnostics of an outcome: I0015 for each `pub` default the interface cannot carry, T0223 for each declaration a library's
 /// interface cannot record, I0005 for a round trip that fails.
 pub func outcomeDiagnostics(o: in IfaceOutcome, file: in SourceFile): List[Diagnostic] {
   val res: List[Diagnostic] = newList()
   match o {
-    case IOBuilt(_) -> ()
+    case IOBuilt(b) -> match decodeIface(b.bytes, newDefPathInterner()) {
+      case Ok(iface) -> for what in uncarriedPubDefaults(iface) {
+        res.add(
+          errorDiagnostic(
+            "I0015",
+            "the package interface cannot carry the default of " + what +
+              ": it uses a loop, `return`, `var` or another statement, or mentions the type's generic parameters; " +
+              "use an expression the interface can record, or remove the default",
+            file.span
+          )
+        )
+      }
+      // An interface that does not read back is I0005 already (`buildIfaceOutcomeWithProofs`).
+      case Err(_) -> ()
+    }
     case IOUnrecordable(reasons) -> {
       for r in reasons {
         res.add(errorDiagnostic("T0223", "the package interface cannot record " + r, file.span))
