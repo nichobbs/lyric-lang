@@ -551,6 +551,10 @@ void lyric_mutex_lock(void* m);
 void lyric_mutex_unlock(void* m);
 void lyric_mutex_destroy(void* m);
 
+/* Destroy and free a malloc'd lock slot; NULL is a no-op.  The destructor hook
+ * of `Std.HttpServerHost.Mutex` (`@nativeDtor`). */
+void lyric_mutex_free(void* m);
+
 /* One process-wide lock, statically allocated: it is never created or freed,
  * so a thread can always take it, however late.  It exists for the one
  * question an object with a freed lock cannot answer about itself: is the
@@ -596,6 +600,10 @@ int32_t lyric_sem_timedwait(void* s, int64_t timeout_ns);
 void lyric_sem_post(void* s);
 
 void lyric_sem_destroy(void* s);
+
+/* Destroy and free a malloc'd semaphore slot; NULL is a no-op.  The destructor
+ * hook of `Std.HttpServerHost.Semaphore` (`@nativeDtor`). */
+void lyric_sem_free(void* s);
 
 /* Condition variables.  `c` points at a buffer of at least lyric_cond_size()
  * bytes; `m` is a mutex slot set up by lyric_mutex_init that the caller holds
