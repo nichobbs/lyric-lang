@@ -1126,7 +1126,7 @@ func siblingGenericFuncs(
     val pkg = dottedPath(f.packageDecl.path)
     if pkg != ownPkg and not isStdlibPackageName(pkg) {
       val pkgImports = match mapGet(importsByPkg, pkg) { case Some(imps) -> imps; case None -> newList() }
-      pipeAddGenericFuncs(f.items, pkg, pkgImports, false, false, specialised, true)
+      pipeAddGenericFuncs(f.items, pkg, pkgImports, false, false, specialised)
     }
   }
   val valueGenerics: List[FunctionDecl] = newList()

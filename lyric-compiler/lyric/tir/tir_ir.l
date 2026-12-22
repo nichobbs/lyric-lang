@@ -499,6 +499,10 @@ pub record TSymEntry {
   /// protected type, which carry `fields` too): a pass may construct it from `fields` and their literal defaults (a record with a field whose default is any other
   /// expression is not marked).
   isRecord: Bool = false
+  /// True for a record of the build whose `==` is identity (`isStructuralEqRecord` is false: a `ref record` that does not derive `Equals`, or a record with a `var` field): a
+  /// backend gives the class of an instance of it no structural `Equals` and `GetHashCode` (#10261).  Not part of the package interface: the entry of a restored record
+  /// reads false, as before.
+  identityEq: Bool = false
 }
 
 /// An `impl Iface[args] for Target { ... }` block (#7791, D860): which interface a type implements at which
