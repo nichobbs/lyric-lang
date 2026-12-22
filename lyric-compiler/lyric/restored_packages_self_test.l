@@ -1015,8 +1015,23 @@ test "an SDK artifact is not re-checked, a restored dependency is" {
     case Err(_) -> ()
   }
   match synthesiseArtifactTrusted(art) {
-    case Ok(sa) -> assertEqual(sa.packageName, "MyApp.Unresolved", "the SDK artifact is read without the re-check")
+    case Ok(sa) -> {
+      assertEqual(sa.packageName, "MyApp.Unresolved", "the SDK artifact is read without the re-check")
+      // A JVM build copies only shipped JARs beside its output (D1559).
+      assertTrue(sa.shipped, "the SDK artifact is marked as shipped with the compiler")
+    }
     case Err(e) -> assertTrue(false, "the trusted load does not re-check: " + errorMessage(e))
+  }
+  val noSiblings: List[String] = newList()
+  match synthesiseRestoredDependency(mkArtifact("Std.Imposter", decls), emptyDecls(), noSiblings) {
+    case Ok(_) -> assertTrue(false, "the loaders' entry point re-checks a Std-named restored dependency")
+    case Err(_) -> ()
+  }
+  val good: List[Meta.ContractDecl] = newList()
+  good.add(mkDecl("func", "g", "pub func g(x: Int): Int"))
+  match synthesiseRestoredDependency(mkArtifact("Std.Lookalike", good), emptyDecls(), noSiblings) {
+    case Ok(sa) -> assertFalse(sa.shipped, "a restored dependency is not marked shipped, whatever its name")
+    case Err(e) -> assertTrue(false, "a well-formed restored dependency loads: " + errorMessage(e))
   }
   // The decision is the loader's, not the package's name: a `Std.`-named artifact restored from anywhere but the SDK directory is
   // re-checked like any other.

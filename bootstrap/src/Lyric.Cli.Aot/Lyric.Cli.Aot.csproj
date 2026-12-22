@@ -106,6 +106,13 @@
     <None Include="$(ResolverJarPath)" Pack="true" PackagePath="tools/$(TargetFramework)/any/lyric-resolver.jar" />
   </ItemGroup>
 
+  <!-- The compiled JVM standard library, beside lyric.dll in tools/<tfm>/any/
+       of the packed NuGet global tool, where findCompiledStdlibDirJvm looks
+       (D1559). Present when StageDir is a stage-2 lib directory. -->
+  <ItemGroup Condition="Exists('$(StageDir)/Lyric.Stdlib.Jvm.jar')">
+    <None Include="$(StageDir)/Lyric.Stdlib.Jvm.jar" Pack="true" PackagePath="tools/$(TargetFramework)/any/Lyric.Stdlib.Jvm.jar" />
+  </ItemGroup>
+
   <!-- Bakes $(Version) into a compile-time C# constant (LyricBuildVersion.g.cs)
        instead of reflecting on assembly attributes at runtime: an `ldstr`
        literal survives Native AOT trimming unconditionally, where attribute

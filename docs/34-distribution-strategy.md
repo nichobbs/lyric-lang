@@ -214,8 +214,9 @@ recompiles the stdlib package it needs.  This ensures out-of-tree builds (e.g.
 a developer cloning the repo) always work.
 
 The JVM stdlib bundle (`Lyric.Stdlib.Jvm.jar`) is produced by
-`lyric build --manifest stdlib/lyric.toml --target jvm` and shipped alongside
-`Lyric.Stdlib.dll` in the NuGet tool's `lib/` directory.
+`lyric build --manifest lyric-stdlib/lyric.full.toml --target jvm` and shipped
+beside `Lyric.Stdlib.dll`, including in the NuGet global tool. A JVM build that
+links it copies it beside the output (D1559).
 
 ---
 

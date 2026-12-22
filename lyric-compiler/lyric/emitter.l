@@ -2474,7 +2474,7 @@ func loadRestoredArtifacts(restoredDllPaths: in List[String]): Result[List[RP.Sy
   val restoredArtifacts: List[RP.SynthesisedArtifact] = newList()
   for art in allArts {
     val preamble = siblingTypeDecls(allArts, art.packageName)
-    match RP.synthesiseArtifactAmong(art, preamble, siblingPackageNames(allArts, art.packageName)) {
+    match RP.synthesiseRestoredDependency(art, preamble, siblingPackageNames(allArts, art.packageName)) {
       case Err(e) -> return Err(error = "restored dep '" + art.dllPath + "' failed to synthesise: " + RP.errorMessage(e))
       case Ok(syn) -> restoredArtifacts.add(syn)
     }
@@ -3075,7 +3075,7 @@ func loadRestoredArtifactsJvm(restoredJarPaths: in List[String]): Result[List[RP
   val restored: List[RP.SynthesisedArtifact] = newList()
   for jArt in allArtsJvm {
     val jPreamble = siblingTypeDecls(allArtsJvm, jArt.packageName)
-    match RP.synthesiseArtifactAmong(jArt, jPreamble, siblingPackageNames(allArtsJvm, jArt.packageName)) {
+    match RP.synthesiseRestoredDependency(jArt, jPreamble, siblingPackageNames(allArtsJvm, jArt.packageName)) {
       case Err(e) -> return Err(error = "restored JVM dep '" + jArt.dllPath + "' failed to synthesise: " + RP.errorMessage(e))
       case Ok(syn) -> restored.add(syn)
     }

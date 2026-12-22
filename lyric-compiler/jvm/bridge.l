@@ -3648,6 +3648,14 @@ func jvmProjectFrontEnd(
   // Every sibling project package, dotted: all of them are built, not only
   // those the entry package's imports reach (#8357).
   val siblingPackageNames: List[String] = newList()
+  // The loaded stdlib sources alone: the loop below adds the siblings to `stdlibByPkg`.
+  val loadedStdlibNames: Map[String, Bool] = newMap()
+  for f in stdlibFiles {
+    val name = dottedPath(f.packageDecl.path)
+    if not loadedStdlibNames.containsKey(name) {
+      loadedStdlibNames.add(name, true)
+    }
+  }
   var svi = 0
   while svi < userFiles.count {
     if svi != mainIdx {
@@ -3657,9 +3665,12 @@ func jvmProjectFrontEnd(
       // As for the entry package: a sibling whose stdlib source is loaded is in scope from that source, which is the one the
       // target uses (a `_kernel_jvm/` twin wins over the manifest's `_kernel/` file).  It is still part of the build and the
       // project's own.
-      if stdlibByPkg.containsKey(spn) {
+      if loadedStdlibNames.containsKey(spn) {
         projectOwners.add(pkgJvmOwner(sf.packageDecl.path), true)
-        siblingPackageNames.add(spn)
+        // As below: a path dependency is not this project's to build whole.
+        if not depPkgNames.containsKey(spn) {
+          siblingPackageNames.add(spn)
+        }
         svi = svi + 1
         continue
       }
@@ -4305,6 +4316,8 @@ pub func compileProjectToJarBundledWithRestored(
   // restored classes are never re-emitted into THIS jar's bytecode.
   val restoredJarPathsSeen: Map[String, Bool] = newMap()
   val restoredJarPaths: List[String] = newList()
+  // The JARs shipped with this compiler among them, copied beside the output and named relative to it.
+  val shippedJarPaths: List[String] = newList()
   var rai = 0
   while rai < restoredArtifacts.count {
     val synArt = restoredArtifacts[rai]
@@ -4331,7 +4344,11 @@ pub func compileProjectToJarBundledWithRestored(
     )
     if not restoredJarPathsSeen.containsKey(synArt.dllPath) {
       restoredJarPathsSeen.add(synArt.dllPath, true)
-      restoredJarPaths.add(synArt.dllPath)
+      if synArt.shipped {
+        shippedJarPaths.add(synArt.dllPath)
+      } else {
+        restoredJarPaths.add(synArt.dllPath)
+      }
     }
     rai = rai + 1
   }
@@ -5414,6 +5431,15 @@ pub func compileProjectToJarBundledWithRestored(
     mrji = mrji + 1
   }
 
+  // The compiled standard library is a SDK file the output must not depend on where it is installed: it is copied beside the
+  // JAR and the manifest names it relative to the JAR (D1559).
+  for shippedJar in shippedJarPaths {
+    if not copyJarBeside(shippedJar, outputPath) {
+      return false
+    }
+    mergedClasspathJars.add(Path.basename(shippedJar))
+  }
+
   // This build's own package(s) are already embedded as `Lyric.Contract.<Pkg>`
   // ZIP entries by the `contractZipEntry` calls above (#4994), so a
   // DOWNSTREAM consumer can later restore THIS jar as a dependency
@@ -5435,6 +5461,61 @@ pub func compileProjectToJarBundledWithRestored(
     return false
   }
   writeJarFromClassesWithResources(req, allClasses, contractEntryNames, contractEntryDatas)
+}
+
+// `jarPath` copied into the directory of `outputPath`, unless that already holds the same bytes (as when the two are one
+// file).  It is written under a temporary name and renamed, so a concurrent reader never sees a partial file.
+func copyJarBeside(jarPath: in String, outputPath: in String): Bool {
+  val dest = Path.join(Path.dirname(outputPath), Path.basename(jarPath))
+  match File.readBytes(jarPath) {
+    case Err(_) -> Console.error("error: cannot read the compiled standard library '" + jarPath + "'")
+    case Ok(bytes) -> {
+      if holdsBytes(dest, bytes) {
+        return true
+      }
+      val tmp = dest + ".tmp-" + Path.basename(outputPath)
+      match File.writeBytes(tmp, bytes) {
+        case Err(_) -> Console.error("error: cannot write '" + tmp + "'")
+        case Ok(_) -> {
+          val _ = File.deleteFile(dest)
+          match File.rename(tmp, dest) {
+            case Ok(_) -> return true
+            case Err(_) -> {
+              val _ = File.deleteFile(tmp)
+              // Another build put the same library there first.
+              if holdsBytes(dest, bytes) {
+                return true
+              }
+              Console.error("error: cannot copy the compiled standard library to '" + dest + "'")
+            }
+          }
+        }
+      }
+    }
+  }
+  false
+}
+
+func holdsBytes(path: in String, bytes: in slice[Byte]): Bool {
+  if not File.fileExists(path) {
+    return false
+  }
+  match File.readBytes(path) {
+    case Err(_) -> false
+    case Ok(existing) -> {
+      if existing.length != bytes.length {
+        return false
+      }
+      var i = 0
+      while i < bytes.length {
+        if existing[i] != bytes[i] {
+          return false
+        }
+        i = i + 1
+      }
+      true
+    }
+  }
 }
 
 // Every package interface in the jar records the class, member name and descriptor its functions were emitted under (docs/70

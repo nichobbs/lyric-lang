@@ -10,6 +10,7 @@ package Jvm.Manifest
 
 import Std.Core
 import Std.Collections
+import Std.String as Str
 
 // Metadata about a Lyric package being lowered to a JAR.
 pub record PackageMeta {
@@ -83,9 +84,22 @@ func joinWithSpace(items: in List[String]): String {
   result
 }
 
+// `Class-Path:` entries are space-separated relative URLs (the JAR file specification), so the characters a path may hold that
+// a URL reads otherwise are percent-encoded.
+pub func classPathUrl(path: in String): String {
+  var url = Str.replace(path, "%", "%25")
+  url = Str.replace(url, " ", "%20")
+  url = Str.replace(url, "#", "%23")
+  Str.replace(url, "?", "%3F")
+}
+
 pub func makeManifestMf(meta: in PackageMeta): String {
   val classPathLine = if meta.classpathJars.count > 0 {
-    wrapManifestLine("Class-Path", joinWithSpace(meta.classpathJars))
+    val urls: List[String] = newList()
+    for jar in meta.classpathJars {
+      urls.add(classPathUrl(jar))
+    }
+    wrapManifestLine("Class-Path", joinWithSpace(urls))
   } else {
     ""
   }

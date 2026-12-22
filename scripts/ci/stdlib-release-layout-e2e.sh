@@ -148,4 +148,33 @@ else
   echo "::error::stdlib-release-layout project: Proj.dll not produced" >&2
   fail=1
 fi
+# `--target jvm` in the same layout: the build links the installed
+# Lyric.Stdlib.Jvm.jar, copies it beside the output and names it relative to it,
+# so the output runs after the whole directory is moved, from a path with a
+# space in it (D1559).
+if [ ! -f "$release/Lyric.Stdlib.Jvm.jar" ]; then
+  echo "::error::stdlib-release-layout jvm: Lyric.Stdlib.Jvm.jar is not beside the binary" >&2
+  exit 1
+fi
+jvmdir="$work/jvm build"
+mkdir -p "$jvmdir"
+cp "$work/unwrap/unwrap.l" "$jvmdir/unwrap.l"
+if (cd "$jvmdir" && unset LYRIC_STD_PATH && "$bin" build --target jvm unwrap.l -o "unwrap.jar") >"$jvmdir/build.log" 2>&1; then
+  if [ ! -f "$jvmdir/Lyric.Stdlib.Jvm.jar" ]; then
+    echo "::error::stdlib-release-layout jvm: the stdlib jar was not copied beside the output" >&2
+    fail=1
+  fi
+  mv "$jvmdir" "$work/jvm moved"
+  got="$(cd "$work" && java -jar "jvm moved/unwrap.jar" 2>/dev/null)"
+  if [ "$got" != $'42\n7' ]; then
+    echo "::error::stdlib-release-layout jvm: expected '42 7', got '$got'" >&2
+    fail=1
+  else
+    echo "ok: jvm"
+  fi
+else
+  echo "::error::stdlib-release-layout jvm: build failed" >&2
+  cat "$jvmdir/build.log" >&2
+  fail=1
+fi
 exit "$fail"

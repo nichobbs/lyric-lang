@@ -775,6 +775,16 @@ build_stage2() {
   shopt -u nullglob
   ok "  built single Lyric.Stdlib.dll bundle"
 
+  # 3c. The same packages for `--target jvm` (D1559), shipped beside the DLL.
+  info "  building the JVM stdlib jar -> $STAGE2_LIB_DIR/Lyric.Stdlib.Jvm.jar"
+  "$AOT_OUT" build --manifest "$STDLIB_DIR/lyric.full.toml" \
+    -o "$STAGE2_LIB_DIR/Lyric.Stdlib.Jvm.jar" --target jvm --no-restore \
+    > "$BUILD_DIR/stage2-stdlib-jvm.log" 2>&1 \
+    || { cat "$BUILD_DIR/stage2-stdlib-jvm.log" >&2;
+         die "stage-2 JVM stdlib jar build FAILED — see $BUILD_DIR/stage2-stdlib-jvm.log"; }
+  [[ -f "$STAGE2_LIB_DIR/Lyric.Stdlib.Jvm.jar" ]] \
+    || die "stage-2 JVM stdlib jar not produced in $STAGE2_LIB_DIR"
+
   # 4. AOT-link the stage-2 binary from the self-hosted closure.
   #    The stage-1 binary ($AOT_OUT) was compiled from the current sources and
   #    supports `lyric build --release-from-dll`.  Use it here so the stage-2
