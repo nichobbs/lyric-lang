@@ -1256,11 +1256,13 @@ and move to the resolver. `B0012` is retired with #8690 (§4.1).
   the contract metadata stays the source of aspect, wire, config and scope
   content, and the interface records no source text for them (D1175).
 - **Q-TIR-007:** How does `--target native` consume prebuilt libraries
-  (interfaces, linkage table, hidden exports, ABI checks)? Sketched in docs/76
-  (unbacked), with its own questions Q-NP-001 to Q-NP-009.
+  (interfaces, linkage table, hidden exports, ABI checks)? Resolved in D1564;
+  design in docs/76.
 
 ## 16. Relationship to other documents
 
+- docs/76: consumption of these interfaces by `--target native` from prebuilt
+  libraries, and what it requires of the format (D1564).
 - docs/19: §4 step 2 (the union of imports), the text merge, `B0012`, and §8's
   "no per-file visibility scopes" are superseded by §4.1.
 - docs/45: phases 2-5 are superseded by §9; phase 1's v3 emitter is deleted

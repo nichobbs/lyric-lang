@@ -1,12 +1,11 @@
 # 76. Prebuilt native libraries
 
-_Status: **Unbacked sketch.** The owner has decided that `--target native`
-should consume prebuilt Lyric libraries instead of compiling every dependency
-from source (which is what D327 and D1551 item 4 describe today). This document
-is the design for that; nothing here is implemented and no decision record backs
-the choices until the questions in §11 are answered. Extends docs/70 §9
-(package interfaces) and D-N-001 to D-N-017 (docs/native-plan). Closes the
-design side of #10262; part of #8615._
+_Status: **Specced in D1564.** The owner has decided that `--target native`
+consumes prebuilt Lyric libraries instead of compiling every registry
+dependency from source, and answered Q-NP-001 to Q-NP-009 (§11). Nothing here is
+implemented yet; the phases are §12. Extends docs/70 §9 (package interfaces)
+and D-N-001 to D-N-017 (docs/native-plan). Covers the design side of #10262;
+part of #8615._
 
 Claims about the current compiler cite the file or decision they were read from.
 Statements marked **(guess)** are expectations that the first phase has to
@@ -38,14 +37,20 @@ confirm.
 
 ## 2. The artifact
 
-**Recommendation: one static archive per target triple, holding ordinary native
-object files, with one `.lyri` per package beside it.**
+For each target triple: a static archive of native object files, **and** the
+same code as LLVM bitcode for cross-library link-time optimisation, with one
+`.lyri` per package. A library may be published in several **variants** (§8.3);
+each is a complete, self-describing directory:
 
 ```
-lyric-native/<triple>/lib<Name>.a        (<Name>.lib on Windows)
-lyric-native/<triple>/<Pkg>.lyri         one per package
-lyric-native/<triple>/native.toml        the build record, below
+lyric-native/<variant>/lib<Name>.a       native objects (<Name>.lib on Windows)
+lyric-native/<variant>/lib<Name>.lto.a   ThinLTO bitcode (<Name>.lto.lib on Windows)
+lyric-native/<variant>/<Pkg>.lyri        one per package
+lyric-native/<variant>/native.toml       the build record, below
 ```
+
+The tree is the content of one per-triple satellite package (§8.1), so the
+triple is in the package name, not in the path.
 
 `native.toml` is written by the producer and read before anything else. It is
 kept outside the interface so that no interface format change is needed for it:
@@ -53,10 +58,12 @@ kept outside the interface so that no interface format change is needed for it:
 | Field | Purpose |
 |---|---|
 | `triple`, `min_os` | the triple the objects were built for; on macOS the deployment target |
+| `variant` | the variant's name |
+| `features`, `define`, `profile`, `release_contracts`, `contracts` | the settings the code was compiled with (§8.3) |
 | `native_abi` | the codegen ABI version (§4) |
 | `rt_abi` | the `lyric-rt` ABI version (§6) |
+| `llvm_major` | the LLVM major that wrote the bitcode (§2.2) |
 | `compiler` | `Lyric.Version.VERSION()` and `BUILD_ID()` (diagnostics only) |
-| `features`, `defines`, `overflow`, `contracts` | the settings the code was compiled with |
 | `link_libs` | the C libraries and system libraries the archive needs |
 | `depends` | per dependency package: version and the declarations referenced (§4.3) |
 
@@ -72,18 +79,13 @@ Why static, not shared:
   (`-dead_strip` on macOS, `/OPT:REF` on Windows) the binary only keeps what the
   program uses, which replaces the reachability walk for library code.
 
-Why native objects, not LLVM bitcode: bitcode is only readable by a clang at
-least as new as the producer's, and the consumer's clang is whatever is
-installed. Cross-library inlining is lost for non-generic functions; generics
-are still specialised and optimised in the consumer. An opt-in bitcode variant
-for LTO can be added later without changing anything else.
-
 Position independence: every archive is compiled with `-fPIC` so it can also be
 linked into a `--shape plugin` library (D231).
 
-Triples: the directory name is the normalised triple
-(`normalizeNativeTriple`), without an OS version:
-`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
+### 2.1 Triples
+
+The triple is the normalised one (`normalizeNativeTriple`), without an OS
+version: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
 `x86_64-apple-darwin`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc` (the only
 Windows target, N0025) and `wasm32-wasip1`. A consumer matches its own
 normalised triple exactly. One interface per triple is required because
@@ -94,7 +96,36 @@ only takes the program's own units.
 
 Cross-compiling: the producer emits LLVM IR and runs `clang -c`, which needs no
 sysroot for IR input, so one publishing machine should be able to build every
-triple **(guess; N-P4 confirms it, Windows and macOS first)**.
+triple (an N-P0 check, §12).
+
+### 2.2 Bitcode and LTO
+
+- **LTO is opt-in per build**: `--lto`, or `[native] lto = true`. It is off by
+  default in both profiles. Without it the consumer links the native objects and
+  no LLVM version matters.
+- With `--lto` the consumer's own modules are compiled with `-flto=thin`, the
+  linker is `lld` (`ld.lld`, `lld-link`, `wasm-ld`), and every prebuilt library
+  and the stdlib contribute their `.lto.a` instead of their objects. `lyric-rt`
+  stays native objects.
+- **Version pinning.** Each compiler release names the LLVM major it writes
+  bitcode with, per triple (`llvm_major` in `native.toml`): the Linux CI uses
+  clang 18 (`.github/workflows/ci.yml`) and the pinned wasi-sdk 34 ships a later
+  clang, so the triples need not agree. `lyric publish` refuses to produce
+  bitcode with any other major.
+- **A consumer with a different LLVM.** LLVM reads bitcode written by older
+  releases, not newer ones. A consumer whose `lld` is older than a library's
+  `llvm_major` gets an error under `--lto` naming the library and both versions;
+  the same build without `--lto` succeeds. A newer one links normally. Changing
+  the pinned major is not an ABI version bump, since the objects do not depend
+  on it.
+- macOS: Apple's `ld64` and Apple clang number their LLVM differently from
+  upstream, so `--lto` requires an upstream `lld` there until N-P0 shows the
+  system linker reads the bitcode.
+- **Size.** ThinLTO bitcode of six `lyric-rt` C files is 1.1 to 1.5 times their
+  `-O2` object size (measured with clang 18). That is a proxy, not Lyric output,
+  but it suggests a satellite of roughly 2.1 to 2.5 times the objects alone, per
+  variant; N-P3 measures real libraries. nuget.org's package limit is 250 MB,
+  which `lyric publish` checks per satellite before pushing anything.
 
 ## 3. What the codegen must change to compile a library alone
 
@@ -139,7 +170,9 @@ These are the places where today's code assumes it sees the whole program.
 Two integers, both checked for equality: `rt_abi` (the C runtime) and
 `native_abi` (what the code generator does). Neither is tied to the compiler
 version, so a compiler release that changes neither keeps published libraries
-usable.
+usable. They are recorded per variant, in each `native.toml` and again in the
+main package's satellite index (§8.1), so a variant built with an older
+compiler is detected on its own.
 
 | Item | Owner | Notes |
 |---|---|---|
@@ -169,8 +202,10 @@ conventions of a small library by linking an archive built from a checked-in
 | interface format too new or too old | the codec's existing error (`iface_codec.l`, "unsupported interface format version") |
 | interface does not match its self-hash | I0013 (D1558) |
 | dependency drift (§4.3) | error |
-| no directory for the consumer's triple | error naming the package and the published triples |
-| settings differ (features, defines) | error naming the setting (Q-NP-005) |
+| no satellite for the consumer's triple | error naming the package and the published triples |
+| no variant matches the consumer's features, defines, overflow or contract mode | error naming the setting and the published variants (§8.3) |
+| `--lto` with a `lld` older than a library's `llvm_major` | error (§2.2) |
+| satellite missing or content hash mismatch | error (§8.2) |
 
 As a backstop against a skipped check, every object also references a symbol
 that only a matching runtime defines (`lyric_rt_abi_v<N>`), so a stale
@@ -220,19 +255,24 @@ upgrade to.
 
 ## 7. The standard library
 
-**Recommendation: ship `Lyric.Stdlib` prebuilt per triple with the compiler,**
-as `.NET` and JVM do (D1551, D1559), laid out as §2.
+**Every compiler release ships `Lyric.Stdlib` prebuilt for every supported
+triple** (Q-NP-006), as `.NET` and JVM ship theirs (D1551, D1559), laid out as
+§2 with objects and bitcode.
 
 It is a requirement rather than an optimisation: a prebuilt library's references
 into `Std.*` need one definition of each symbol and of each piece of module
 state, and compiling the stdlib per program from source with reachability
 pruning cannot supply the symbols a library references.
 
+- There is one variant per triple. The stdlib has no features or defines, its
+  arithmetic always wraps (D163) and its contracts are never elided (D297), so
+  no consumer setting changes it.
 - It is built with every public and `internal` symbol exported, then stripped
   per program by section garbage collection.
 - The native consumer reads `Std.*` through interfaces (docs/70 phase 5c). The
   D301 check cache then has nothing to cache and is deleted, as its own header
   anticipates.
+- Release size grows by objects plus bitcode for six triples; N-P2 measures it.
 - Build time: the stdlib's codegen and `clang` time disappears from every
   build. The size of the gain is not measured; D301's figures (2.2 to 2.7 s for
   small programs with a warm check cache) are totals. N-P2 records before and
@@ -243,32 +283,129 @@ pruning cannot supply the symbols a library references.
 
 ## 8. Distribution, restore and publish
 
-**Recommendation: the same `.nupkg`, under a top-level `lyric-native/` folder.**
-NuGet ignores unknown folders. `runtimes/<rid>/native/` is not used because
-NuGet would copy those files into .NET application outputs. Maven is not
-involved.
+### 8.1 Package set
 
-- **Publish.** For a package whose `targets` include `native` (D603),
-  `lyric publish` builds each triple of `[native] publish_triples` (default:
-  every supported triple) and adds the `lyric-native/` tree. A triple that fails
-  to build fails the publish.
-- **Registry limits.** One package holds all triples. Size is expected to be
-  modest per triple **(guess, measured in N-P3)**; nuget.org's package limit is
-  250 MB.
-- **Restore.** `lyric restore` already downloads registry packages for native
-  (`cli/cli_restore.l` `runRestoreFor`); the build reads `lyric-native/<triple>/`
-  from the NuGet cache. The `[native.libs]` and `extra_libs` declarations of the
-  package's embedded `lyric.toml` must be collected for registry dependencies,
-  as `collectDepNativeLibs` does for local ones today, so that C libraries
-  travel transitively.
-- **Lock file.** `lyric.lock`'s SHA-512 of the `.nupkg` already covers every
-  file in it; nothing new.
-- **Triple selection.** `--triple`, then `[native].triple`, then the host, as
-  the build does today.
-- **Local dependencies** (path, workspace, git) keep compiling from source into
-  the program.
-- **Discovery.** `lyric search` keeps the `lyric-target-native` tag (D602); the
-  published triples are listed in the package description **(proposal)**.
+A library that supports native (D603) is published as a main package and **one
+satellite NuGet package per triple** (Q-NP-002). Maven is not involved.
+
+- **Naming.** `<PackageId>.lyric-native.<triple>`, at exactly the main package's
+  version. NuGet IDs are at most 100 characters and the longest suffix is 38, so
+  `lyric publish` refuses a native library whose ID is longer than 62, and
+  refuses any ordinary package whose ID contains `.lyric-native.`.
+- **Satellite content.** Only the `lyric-native/` tree of §2. It has no `lib/`
+  folder and no NuGet dependencies, and it is tagged `lyric-native-satellite` so
+  `lyric search` leaves it out. It is **not** a NuGet dependency of the main
+  package, or .NET consumers would download every triple.
+- **Main package.** Unchanged (the .NET assembly and `lyric.toml`), plus
+  `lyric-native/satellites.toml`, the index of the set. A package whose only
+  target is native has no `lib/` assembly:
+
+  ```
+  format = 1
+  [[satellite]]
+  triple = "x86_64-unknown-linux-gnu"
+  content_sha512 = "..."
+  [[satellite.variant]]
+  name = "debug"          # settings, native_abi, rt_abi, llvm_major
+  ```
+
+  `content_sha512` is computed over the sorted `(path, SHA-512)` list of the
+  satellite's `lyric-native/` files, not over the `.nupkg`: nuget.org adds a
+  repository signature, which changes the package bytes.
+- **Triples.** All supported triples by default, narrowed by
+  `[native] publish_triples` (Q-NP-009). Any triple or variant that fails to
+  build fails the publish before anything is pushed.
+
+### 8.2 Publishing and restoring a set
+
+NuGet has no multi-package transaction, so the **main package is the commit
+point**: nothing refers to a satellite until the main package's index does.
+
+`lyric publish`:
+
+1. builds every triple and variant, packs the whole set into the output
+   directory, and checks sizes;
+2. pushes the satellites, keeping the packed files so that a rerun pushes the
+   same bytes (`--skip-duplicate`);
+3. downloads each satellite back from the feed (waiting for indexing, with a
+   timeout) and compares its content hash with the index;
+4. pushes the main package.
+
+A failure before step 4 leaves satellites nothing points at. If a rerun cannot
+reproduce an already-published satellite's content (the staged files are gone
+and the build is not byte-identical), step 3 fails and the publisher bumps the
+version; NuGet versions are immutable. A published set can later be checked with
+`lyric publish --verify`.
+
+`lyric restore`, for each registry dependency of a native build:
+
+1. reads `satellites.toml` from the main package. A package whose `targets`
+   include native but has no index is an error;
+2. asks the feed whether **every** listed satellite exists at that version, and
+   refuses the dependency if any is missing (a partial set: deleted, unlisted
+   without content, or a feed mirror that copied only part);
+3. downloads the satellites for the triples the project builds (the host,
+   `[native].triple`, and `--triple`, as `restoreTriples` does for C
+   prebuilts) and refuses any whose content hash differs from the index;
+4. writes the lock only if all of that succeeded.
+
+A build for a triple that was not restored says to run
+`lyric restore --triple <t>`. The `[native.libs]` and `extra_libs` declarations
+of the main package's `lyric.toml` are collected for registry dependencies, as
+`collectDepNativeLibs` does for local ones today, so C libraries travel
+transitively.
+
+**Lock file.** The main package keeps its `.nupkg` SHA-512. Its entry gains one
+record per satellite in the index, `{ triple, content_sha512 }`, for **every**
+published triple, copied from the index, so `lyric.lock` is the same whichever
+machine wrote it (the rule of #8836). Each downloaded satellite is checked
+against the locked hash, and `--locked` fails on any difference. This is a lock
+format version bump.
+
+### 8.3 Variants
+
+A publisher declares the settings combinations they build (Q-NP-005):
+
+```toml
+[native.variants.tls]
+features          = ["tls"]     # added to the defaults
+default_features  = true
+define            = { region = "eu" }
+profile           = "release"   # "debug" (default) or "release"
+release_contracts = "full"      # release only
+contracts         = true
+```
+
+- **Implicit variants.** `debug` and `release` (default features, no defines)
+  always exist. The default profile is `debug` (`readBuildProfileFromSection`),
+  so publishing only one of them would break half of all consumer builds.
+- **Names** match `[a-z0-9-]{1,32}`; `debug` and `release` are reserved.
+- **Cap.** At most 8 variants per package, the two implicit ones included, each
+  built for every published triple. The 250 MB satellite limit applies too.
+- **What selects one.** The consumer computes, for each prebuilt dependency,
+  the settings a source build would give it, and takes the variant whose
+  settings are exactly equal:
+
+  | Setting | Value for a dependency |
+  |---|---|
+  | features | its defaults (unless `--no-default-features`), plus the root's `--features` it declares, target-normalised (as `collectDepPackageFeatures` does), plus any it is asked for by dependents |
+  | define | only what a dependent asks for; a root's `--define` does not reach dependencies (docs/60 §7) |
+  | overflow and contracts | the consumer's profile, `release_contracts` and `[contracts]` |
+
+  Asking is new manifest surface on a dependency entry:
+  `"X" = { version = "1.0", features = ["tls"], define = { region = "eu" } }`.
+  Requests from all dependents are unioned (conflicting define values are an
+  error), and a program links one variant of each package.
+- **No match** is an error naming the setting that no variant has, and listing
+  the published variants.
+- The drift check of §4.3 runs against the variant actually chosen, so a
+  library built against one variant of a dependency links against another only
+  if the declarations it references are the same in both.
+
+### 8.4 Other dependencies
+
+Path, workspace and git dependencies compile from source into the program
+(Q-NP-008), with the settings above.
 
 ## 9. Requirements on the package interface
 
@@ -303,21 +440,25 @@ For the session that owns the format (nothing here is edited by this design):
   already deterministic; archives are written with `llvm-ar` in deterministic
   mode, and each `.ll` is compiled under a stable relative file name so object
   files do not record a temporary path **(guess: clang records the input name)**.
+  A republish is only guaranteed to reproduce a satellite from the staged files
+  (§8.2).
   Byte identity is only expected for the same clang version.
 
-## 11. Open questions
+## 11. Resolved questions
 
-| Id | Question | Options (recommendation first) |
+The owner's answers, recorded in D1564.
+
+| Id | Question | Answer |
 |---|---|---|
-| Q-NP-001 | What is the artifact? | (a) static archive of native objects per triple; (b) (a) plus optional bitcode for LTO from the start; (c) shared libraries |
-| Q-NP-002 | How is it distributed? | (a) `lyric-native/<triple>/` inside the same `.nupkg`; (b) one satellite package per triple; (c) release assets with a pinned SHA-256, as D192 |
-| Q-NP-003 | What must match between library and consumer compiler? | (a) `native_abi` and `rt_abi` integers, republish when they change; (b) the exact compiler build; (c) (a) plus Lyric sources in the package as a from-source fallback |
-| Q-NP-004 | What happens when a dependency changed after a library was built? | (a) error when a referenced declaration differs; (b) error when the whole public surface differs; (c) warning only, as W0044 (unsafe on native) |
-| Q-NP-005 | Features, defines, overflow and contract settings | (a) one published variant with default features and release settings, a consumer asking for other features gets an error; (b) the publisher declares extra variants; (c) source fallback |
-| Q-NP-006 | Which prebuilt stdlib ships in a compiler release? | (a) every supported triple; (b) the host triple, others downloaded by `lyric restore`; (c) the host triple, other triples compile the stdlib from source (no registry libraries there) |
-| Q-NP-007 | Interfaces with generic methods across a library boundary | (a) build error until needed; (b) design separate-compilation dispatch first |
-| Q-NP-008 | Should local (path, workspace, git) dependencies also be built as archives and cached? | (a) no, source as today; (b) yes, for build time |
-| Q-NP-009 | Which triples does `lyric publish` build by default? | (a) all supported, narrowed by `[native] publish_triples`; (b) only those listed; (c) the host only |
+| Q-NP-001 | What is the artifact? | static archive of native objects per triple, **plus** LLVM bitcode for cross-library LTO, from the start (§2) |
+| Q-NP-002 | How is it distributed? | one satellite NuGet package per triple (§8.1) |
+| Q-NP-003 | What must match between library and consumer compiler? | `native_abi` and `rt_abi` integers (§4) |
+| Q-NP-004 | A dependency changed after a library was built | build error if a referenced declaration differs (§4.3) |
+| Q-NP-005 | Features, defines, overflow, contract mode | publisher-declared variants; no match is an error (§8.3) |
+| Q-NP-006 | Prebuilt stdlib | every supported triple in each compiler release (§7) |
+| Q-NP-007 | Generic interface methods across a library | build error until a real case needs it (§3) |
+| Q-NP-008 | Path, workspace, git dependencies | from source (§8.4) |
+| Q-NP-009 | Triples `lyric publish` builds | all supported, narrowable with `[native] publish_triples` (§8.1) |
 
 ## 12. Phases
 
@@ -327,10 +468,14 @@ implemented.
 - **N-P0: separate compilation.** §3, the runtime version of §6, and the native
   linkage table writer. An internal switch builds a path dependency to an
   archive and links the program against it (the consumer still reads the
-  source). Test: `scripts/ci/native-prebuilt-link-e2e.sh` builds fixtures with
-  generics, interfaces, protected types, async, module values and two libraries
-  sharing a third, both ways, and compares output; one leg runs under
-  AddressSanitizer with everything instrumented.
+  source). It also settles the unverified points this design rests on:
+  cross-compiling every triple with no sysroot, `longjmp` recovery through
+  library frames on Windows, clang recording the input file name in objects,
+  and which linkers read the bitcode (macOS first). Test:
+  `scripts/ci/native-prebuilt-link-e2e.sh` builds fixtures with generics,
+  interfaces, protected types, async, module values and two libraries sharing a
+  third, from source, as objects and with `--lto`, and compares output; one leg
+  runs under AddressSanitizer with everything instrumented.
 - **N-P1: consume from the interface.** The native checker and code generator
   read a dependency from `.lyri` plus archive, specialise carried bodies with
   `hiddenEmitted`, and enforce §4.2 and §4.3. Test: the same script with the
@@ -338,11 +483,14 @@ implemented.
   `linkage-restored-e2e.sh`, including a negative case for each mismatch.
   Closes #10262.
 - **N-P2: prebuilt stdlib** (with docs/70 phase 5c). Test: a release-layout
-  native build with no stdlib source; build times recorded.
-- **N-P3: registry.** Publish, restore, native-library propagation, for the
-  host triple. Test: `scripts/ci/native-registry-e2e.sh` publishes to a local
-  feed, restores and runs a consumer.
+  native build with no stdlib source; build times and release size recorded.
+- **N-P3: registry, host triple.** Satellites, the index, publish and restore,
+  the lock records, variants and dependency-entry requests, `--lto` against a
+  restored library. Test: `scripts/ci/native-registry-e2e.sh` publishes to a
+  local feed, restores and runs a consumer in both profiles and with a declared
+  variant, then removes a satellite and alters one and expects each refusal.
+  Records real satellite sizes.
 - **N-P4: every triple.** Cross-compiled publish; consumers on Linux, macOS,
   Windows and wasm32-wasi (module and component shapes).
-- **Later:** bitcode and LTO, debug information (with docs/63 B4), caller-side
-  contract entry points.
+- **Later:** debug information (with docs/63 B4), caller-side contract entry
+  points.
