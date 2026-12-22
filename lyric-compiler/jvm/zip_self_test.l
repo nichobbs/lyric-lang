@@ -8,6 +8,7 @@ import Std.Collections
 import Std.Testing
 import Std.Zip as Zip
 import Jvm.Zip
+import Jvm.Manifest
 
 func repeated(n: in Int): List[Byte] {
   val acc: List[Byte] = newList()
@@ -48,4 +49,9 @@ test "entries round-trip, compressed only when smaller" {
     }
   }
   assertTrue(jar.length < 1000, "large entry is compressed")
+}
+
+test "a Class-Path entry is a URL: the characters a path may hold are percent-encoded" {
+  assertTrue(classPathUrl("/opt/a b/c#d?e%f.jar") == "/opt/a%20b/c%23d%3Fe%25f.jar", "encoded")
+  assertTrue(classPathUrl("Lyric.Stdlib.Jvm.jar") == "Lyric.Stdlib.Jvm.jar", "a plain name is unchanged")
 }

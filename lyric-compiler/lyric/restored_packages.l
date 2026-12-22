@@ -436,6 +436,8 @@ pub record SynthesisedArtifact {
   contract: Meta.Contract
   source: SourceFile
   checkResult: CheckResult
+  /// Shipped with this compiler (read by `synthesiseArtifactTrusted`): a JVM build copies its JAR beside the output.
+  shipped: Bool
   // Known stdlib type anchors that legitimately appear unresolved in a
   // standalone contract type-check.  T0010 "unknown type name 'X'" for
   // one of these is expected — the imports inside the contract aren't
@@ -760,7 +762,8 @@ pub func synthesiseArtifactAmong(
       dllPath = art.dllPath,
       contract = art.contract,
       source = ownPr.file,
-      checkResult = cr
+      checkResult = cr,
+      shipped = false
     )
   )
 }
@@ -783,9 +786,20 @@ pub func synthesiseArtifactTrusted(art: in RestoredArtifact): Result[Synthesised
       dllPath = art.dllPath,
       contract = art.contract,
       source = ownPr.file,
-      checkResult = checkContractSurface(parse("package Std.Trusted\n").file)
+      checkResult = checkContractSurface(parse("package Std.Trusted\n").file),
+      shipped = true
     )
   )
+}
+
+/// `art`, a dependency of a build (from a registry, git or a path), checked by where it came from: the one decision point the
+/// .NET and JVM loaders share.  Every such artifact takes the full re-check against its siblings today.
+pub func synthesiseRestoredDependency(
+  art: in RestoredArtifact,
+  preamble: in List[Meta.ContractDecl],
+  siblings: in List[String],
+): Result[SynthesisedArtifact, RestoredLoadError] {
+  synthesiseArtifactAmong(art, preamble, siblings)
 }
 
 // Empty preamble — a fresh list each call so no caller can alias it.
