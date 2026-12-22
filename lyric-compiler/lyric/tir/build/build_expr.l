@@ -271,21 +271,6 @@ func foreignLocal(
   }
 }
 
-func foreignBinders(
-  nextLocal: in List[Int],
-  params: in List[TParamDecl],
-  fresh: in Map[Int, LocalId],
-  bs: in List[LocalDecl],
-): List[LocalDecl] {
-  val res: List[LocalDecl] = newList()
-  for b in bs {
-    res.add(
-      LocalDecl(id = foreignLocal(nextLocal, params, fresh, b.id.id), name = b.name, ty = b.ty, mutable = b.mutable)
-    )
-  }
-  res
-}
-
 /// A clause an interface of another package carried (D1170), placed in the member being built: the interface method's
 /// parameters (slots) become the member's, quantifier variables take locals of the member's own, and every node takes
 /// an id of its own, as an inherited clause of the same file does (D1032).
@@ -297,27 +282,18 @@ func placeForeignClause(env: in BuildEnv, params: in List[TParamDecl], x: in TEx
 /// be placed without a build environment (a carried generic's, D1237).
 pub func placeClause(nextLocal: in List[Int], nextNode: in List[Int], params: in List[TParamDecl], x: in TExpr): TExpr {
   val fresh: Map[Int, LocalId] = newMap()
-  val w = newWalker(
-    { e: TExpr -> None },
-    { e: TExpr ->
-      val kind: TExprKind = match e.kind {
-        case XLocal(l) -> XLocal(local = foreignLocal(nextLocal, params, fresh, l.id))
-        case XForall(bs, wh, body) -> XForall(
-          binders = foreignBinders(nextLocal, params, fresh, bs),
-          whereExpr = wh,
-          body = body
-        )
-        case XExists(bs, wh, body) -> XExists(
-          binders = foreignBinders(nextLocal, params, fresh, bs),
-          whereExpr = wh,
-          body = body
-        )
-        case _ -> e.kind
-      }
+  val rename = { l: LocalId -> foreignLocal(nextLocal, params, fresh, l.id) }
+  val w = Walker(
+    pre = { e: TExpr -> None },
+    post = { e: TExpr ->
+      val kind: TExprKind = match e.kind { case XLocal(l) -> XLocal(local = rename(l)); case _ -> e.kind }
       val n = nextNode[0]
       nextNode[0] = n + 1
       TExpr(id = NodeId(id = n), ty = e.ty, span = e.span, kind = kind)
-    }
+    },
+    preStmt = { s: TStmt -> None },
+    localId = Some(value = rename),
+    nodeId = Some(value = { prior: NodeId -> val n = nextNode[0]; nextNode[0] = n + 1; NodeId(id = n) })
   )
   walkExpr(w, x)
 }
@@ -11233,12 +11209,14 @@ func buildForeignDefaultArg(
       env.syms.add(en.sym.id, en)
     }
   }
-  match refreshDefaultIds(env, rd.expr, call.span) {
-    case Some(t1) -> match coerceArg(env, t1, pty) {
-      case Some(c) -> Some(value = c)
-      case None -> uncoveredExpr(env, call, "a default argument needing a conversion")
-    }
-    case None -> None
+  // The interface numbers a default's own locals from 0, which the caller's locals use: they take fresh ones, and every node
+  // a fresh id, as an inherited clause's do; the spans are the call's.
+  val noParams: List[TParamDecl] = newList()
+  val placed = placeClause(env.nextLocal, env.nextNode, noParams, rd.expr)
+  val w = newWalker({ x: TExpr -> None }, { x: TExpr -> TExpr(id = x.id, ty = x.ty, span = call.span, kind = x.kind) })
+  match coerceArg(env, walkExpr(w, placed), pty) {
+    case Some(c) -> Some(value = c)
+    case None -> uncoveredExpr(env, call, "a default argument needing a conversion")
   }
 }
 

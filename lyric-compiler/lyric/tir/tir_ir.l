@@ -21,6 +21,12 @@ pub record FieldRef {
   index: Int
 }
 
+/// How a lowering words its refusal of a call to a generic it has no method for, followed by the callee's DefPath key;
+/// `Lyric.Pipeline.pipeHeldBackRefusal` reads it back to explain the refusal (`I0008`, D1548).
+pub func genericCallRefusal(): String {
+  "a call of a generic function: "
+}
+
 /// What a host member is.
 pub union HostMemberKind {
   case HMMethod

@@ -18,6 +18,11 @@ pub record Walker {
   /// Offered each statement of a block before it is walked: `Some(stmts)` replaces it with those statements (which
   /// the walk does not visit again), `None` walks it as usual.
   preStmt: (TStmt) -> Option[List[TStmt]]
+  /// Renames locals: every declaration (pattern binding, `var`, lambda parameter, capture, catch and scope binding,
+  /// quantifier variable) and every assigned local goes through it.  A read (`XLocal`) is the `post` hook's.
+  localId: Option[(LocalId) -> LocalId] = None
+  /// Numbers the nodes `post` does not see: patterns and statements.
+  nodeId: Option[(NodeId) -> NodeId] = None
 }
 
 /// A walker with the two expression hooks and no statement hook.
@@ -40,6 +45,39 @@ func wExprs(w: in Walker, xs: in List[TExpr]): List[TExpr] {
   res
 }
 
+func wLocalId(w: in Walker, l: in LocalId): LocalId {
+  match w.localId {
+    case Some(f) -> f(l)
+    case None -> l
+  }
+}
+
+func wNodeId(w: in Walker, n: in NodeId): NodeId {
+  match w.nodeId {
+    case Some(f) -> f(n)
+    case None -> n
+  }
+}
+
+func wDecl(w: in Walker, d: in LocalDecl): LocalDecl {
+  LocalDecl(id = wLocalId(w, d.id), name = d.name, ty = d.ty, mutable = d.mutable)
+}
+
+func wOptDecl(w: in Walker, d: in Option[LocalDecl]): Option[LocalDecl] {
+  match d {
+    case Some(x) -> Some(value = wDecl(w, x))
+    case None -> None
+  }
+}
+
+func wDecls(w: in Walker, ds: in List[LocalDecl]): List[LocalDecl] {
+  val res: List[LocalDecl] = newList()
+  for d in ds {
+    res.add(wDecl(w, d))
+  }
+  res
+}
+
 func wArg(w: in Walker, a: in TArg): TArg {
   match a {
     case TArgIn(v) -> TArgIn(value = walkExpr(w, v))
@@ -50,7 +88,7 @@ func wArg(w: in Walker, a: in TArg): TArg {
 
 func wPlace(w: in Walker, p: in TPlace): TPlace {
   val k: TPlaceKind = match p.kind {
-    case PlLocal(_) -> p.kind
+    case PlLocal(l) -> PlLocal(local = wLocalId(w, l))
     case PlGlobal(_) -> p.kind
     case PlField(recv, f) -> PlField(recv = walkExpr(w, recv), field = f)
     case PlIndex(recv, idx, how) -> PlIndex(
@@ -65,7 +103,7 @@ func wPlace(w: in Walker, p: in TPlace): TPlace {
 func wPat(w: in Walker, p: in TPat): TPat {
   val k: TPatKind = match p.kind {
     case TpBind(d, inner) -> TpBind(
-      decl = d,
+      decl = wDecl(w, d),
       inner = match inner {
         case Some(i) -> Some(value = wPat(w, i))
         case None -> None
@@ -102,13 +140,13 @@ func wPat(w: in Walker, p: in TPat): TPat {
     }
     case _ -> p.kind
   }
-  TPat(id = p.id, ty = p.ty, span = p.span, kind = k)
+  TPat(id = wNodeId(w, p.id), ty = p.ty, span = p.span, kind = k)
 }
 
 func wStmt(w: in Walker, st: in TStmt): TStmt {
   val k: TStmtKind = match st.kind {
     case TsLet(pat, init) -> TsLet(pat = wPat(w, pat), init = walkExpr(w, init))
-    case TsVar(d, init) -> TsVar(decl = d, init = wOptExpr(w, init))
+    case TsVar(d, init) -> TsVar(decl = wDecl(w, d), init = wOptExpr(w, init))
     case TsExpr(e) -> TsExpr(expr = walkExpr(w, e))
     case TsReturn(v) -> TsReturn(value = wOptExpr(w, v))
     case TsBreak(_) -> st.kind
@@ -117,12 +155,12 @@ func wStmt(w: in Walker, st: in TStmt): TStmt {
     case TsTry(body, catches, fin) -> {
       val cs: List[TCatch] = newList()
       for ct in catches {
-        cs.add(TCatch(binding = ct.binding, exceptionType = ct.exceptionType, body = walkExpr(w, ct.body)))
+        cs.add(TCatch(binding = wOptDecl(w, ct.binding), exceptionType = ct.exceptionType, body = walkExpr(w, ct.body)))
       }
       TsTry(body = walkExpr(w, body), catches = cs, finallyBody = wOptExpr(w, fin))
     }
     case TsDefer(b) -> TsDefer(body = walkExpr(w, b))
-    case TsScope(b, body) -> TsScope(binding = b, body = walkExpr(w, body))
+    case TsScope(b, body) -> TsScope(binding = wOptDecl(w, b), body = walkExpr(w, body))
     case TsFor(label, pat, iter, body) -> TsFor(
       label = label,
       pat = wPat(w, pat),
@@ -137,7 +175,7 @@ func wStmt(w: in Walker, st: in TStmt): TStmt {
     case TsLoop(label, body) -> TsLoop(label = label, body = walkExpr(w, body))
     case TsInvariant(e, t) -> TsInvariant(expr = walkExpr(w, e), text = t)
   }
-  TStmt(id = st.id, span = st.span, kind = k)
+  TStmt(id = wNodeId(w, st.id), span = st.span, kind = k)
 }
 
 /// `e` rewritten by the hooks of `w`.
@@ -208,7 +246,13 @@ pub func walkExpr(w: in Walker, e: in TExpr): TExpr {
       XBlock(stmts = ss, tail = wOptExpr(w, tail))
     }
     case XUnsafe(b) -> XUnsafe(body = walkExpr(w, b))
-    case XLambda(ps, caps, body) -> XLambda(params = ps, captures = caps, body = walkExpr(w, body))
+    case XLambda(ps, caps, body) -> {
+      val cs: List[Capture] = newList()
+      for cp in caps {
+        cs.add(Capture(local = wLocalId(w, cp.local), mode = cp.mode))
+      }
+      XLambda(params = wDecls(w, ps), captures = cs, body = walkExpr(w, body))
+    }
     case XAwait(i) -> XAwait(inner = walkExpr(w, i))
     case XSpawn(i) -> XSpawn(inner = walkExpr(w, i))
     case XYield(i) -> XYield(inner = walkExpr(w, i))
@@ -216,12 +260,12 @@ pub func walkExpr(w: in Walker, e: in TExpr): TExpr {
     case XOld(i) -> XOld(inner = walkExpr(w, i))
     case XResult -> e.kind
     case XForall(bs, wh, body) -> XForall(
-      binders = bs,
+      binders = wDecls(w, bs),
       whereExpr = wOptExpr(w, wh),
       body = walkExpr(w, body)
     )
     case XExists(bs, wh, body) -> XExists(
-      binders = bs,
+      binders = wDecls(w, bs),
       whereExpr = wOptExpr(w, wh),
       body = walkExpr(w, body)
     )

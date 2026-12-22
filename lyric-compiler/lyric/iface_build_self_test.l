@@ -272,7 +272,7 @@ test "a method's contract reads its receiver as the first parameter" {
 
 test "a clause the interface cannot record leaves the contract incomplete, never absent" {
   val text = roundTripDump(
-    "package P\n\npub func m(x: Int): Int\n  requires: match x { case 0 -> false; case _ -> true }\n  ensures: result >= 0\n{\n  x\n}\n"
+    "package P\n\npub func m(x: Int): Int\n  requires: if x > 0 { var a = x; a > 0 } else { false }\n  ensures: result >= 0\n{\n  x\n}\n"
   )
   assertFalse(text.startsWith("ROUND TRIP") or text.startsWith("UNRECORDABLE"), text)
   assertTrue(text.contains("contract incomplete"), "incomplete:\n" + text)
@@ -931,7 +931,7 @@ test "a carried body that reaches a private helper, directly or through a generi
 }
 
 test "a generic whose contract the interface cannot carry is uncarriable, with the reason (D1548)" {
-  val src = "package P\n\npub func pick[T](n: in Int, a: in T): T\n  requires: match n {\n    case 0 -> false\n    case _ -> true\n  }\n{\n  a\n}\n"
+  val src = "package P\n\npub func pick[T](n: in Int, a: in T): T\n  requires: if n > 0 { var b = n; b > 0 } else { false }\n{\n  a\n}\n"
   match carriedAnswerOf(src, "P::pick(") {
     case TirBuild.CarriedUncarriable(why) -> assertTrue(Str.contains(why, "`requires:`"), why)
     case _ -> assertTrue(false, "uncarriable")

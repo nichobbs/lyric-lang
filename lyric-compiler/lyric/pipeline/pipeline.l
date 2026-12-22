@@ -2786,7 +2786,7 @@ pub record HeldBack {
 /// either target.  A held-back item with a working fallback (a member of a generic type, which its package emits) is
 /// never refused, so it is never reported.
 pub func pipeHeldBackRefusal(refusal: in String, heldBack: in List[HeldBack]): Option[String] {
-  val marker = "a call of a generic function: "
+  val marker = Tir.genericCallRefusal()
   val at = match Str.indexOf(refusal, marker) { case Some(k) -> k; case None -> return None }
   val key = Str.substring(refusal, at + marker.length)
   for h in heldBack {
@@ -3836,7 +3836,13 @@ pub func pipeCheckFront(
       case None -> None
     }
     val against = builtAgainstFor(tcRes.file.imports)
-    val outcome = IfaceBuild.buildIfaceOutcomeWithProofs(tcRes, against, opts.interfaceTargets, proofInput)
+    val outcome = IfaceBuild.buildIfaceOutcomeWithProofs(
+      tcRes,
+      against,
+      opts.interfaceTargets,
+      proofInput,
+      opts.depDefaults
+    )
     match outcome {
       case IfaceBuild.IOBuilt(b) -> {
         opts.interfaceOut.add(outcome)
@@ -3851,7 +3857,7 @@ pub func pipeCheckFront(
     // A build that does not write the interface still gives the packages checked after this one the
     // defaults it carries (D482); under the gate (D347) every package registers, nothing is reported
     // or written.
-    match IfaceBuild.buildIfaceOutcome(tcRes, newList(), opts.interfaceTargets) {
+    match IfaceBuild.buildIfaceOutcomeWithProofs(tcRes, newList(), opts.interfaceTargets, None, opts.depDefaults) {
       case IfaceBuild.IOBuilt(b) -> TirBuild.registerInterface(
         opts.depDefaults,
         modulePathJoin(tcRes.file.packageDecl.path.segments),

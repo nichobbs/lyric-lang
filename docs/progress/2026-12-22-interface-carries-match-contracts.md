@@ -1,0 +1,1 @@
+**Package interfaces carry contracts, invariants and `pub` defaults that use `match`, value blocks and lambdas (D1561, #10299).** A restored generic with such a contract is specialised again (it was `I0008`); a `pub` default that still cannot be carried is `I0015` in the library.

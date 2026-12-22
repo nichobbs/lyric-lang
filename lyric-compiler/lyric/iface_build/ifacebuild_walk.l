@@ -17,7 +17,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
-import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageInvariants, buildPackageDefaults, dottedToMemberKey, newTyConvCtx}
+import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageInvariants, buildPackageDefaults, dottedToMemberKey, newDepDefaults, newTyConvCtx, newTyConvCtxWith, DepDefaults}
 import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.Version.{VERSION, BUILD_ID}
@@ -1194,6 +1194,9 @@ pub func buildIfaceWithProofs(
   builtAgainst: in List[IfBuiltAgainst],
   targets: in List[String],
   proofs: in Option[ProofInput],
+  // The defaults of the packages checked before this one, for a default that constructs another package's record
+  // and leaves an argument out.
+  deps: in DepDefaults = newDepDefaults(),
 ): Result[Iface, List[String]] {
   val file = res.file
   val pkg = modulePathJoin(file.packageDecl.path.segments)
@@ -1205,18 +1208,18 @@ pub func buildIfaceWithProofs(
     noteOwner(bc, it)
     notePubType(bc, it)
   }
-  bc.defaults = buildPackageDefaults(newTyConvCtx(res.symbols), res.symbols, file)
+  bc.defaults = buildPackageDefaults(newTyConvCtxWith(res.symbols, deps), res.symbols, file)
   for it in file.items {
     addItem(bc, decls, it, fileLevel)
   }
   if bc.errs.count > 0 {
     return Err(error = bc.errs)
   }
-  val contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
-  val typeInvariants = buildPackageInvariants(newTyConvCtx(res.symbols), res.symbols, file)
-  val allBodies = buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
+  val contracts = buildPackageContracts(newTyConvCtxWith(res.symbols, deps), res.symbols, file)
+  val typeInvariants = buildPackageInvariants(newTyConvCtxWith(res.symbols, deps), res.symbols, file)
+  val allBodies = buildPackageBodies(newTyConvCtxWith(res.symbols, deps), res.symbols, file).bodies
   declareDottedBodies(allBodies, contracts)
-  val memberBodies = buildMemberBodies(newTyConvCtx(res.symbols), res.symbols, file)
+  val memberBodies = buildMemberBodies(newTyConvCtxWith(res.symbols, deps), res.symbols, file)
   // The two sets are disjoint (a function's key and a member's differ), so an existing key never hides a member body.
   for mk in mapKeys(memberBodies) {
     match mapGet(memberBodies, mk) {
@@ -1305,8 +1308,11 @@ pub func buildIfaceOutcomeWithProofs(
   builtAgainst: in List[IfBuiltAgainst],
   targets: in List[String],
   proofs: in Option[ProofInput],
+  // The defaults of the packages checked before this one, for a default that constructs another package's record
+  // and leaves an argument out.
+  deps: in DepDefaults = newDepDefaults(),
 ): IfaceOutcome {
-  match buildIfaceWithProofs(res, builtAgainst, targets, proofs) {
+  match buildIfaceWithProofs(res, builtAgainst, targets, proofs, deps) {
     case Err(reasons) -> IOUnrecordable(reasons = reasons)
     case Ok(iface) -> {
       val it = res.symbols.interner
@@ -1344,12 +1350,81 @@ pub func isExecutable(file: in SourceFile): Bool {
   false
 }
 
-/// The diagnostics of an outcome: T0223 for each declaration a library's
+// The keys the interface declares dot-named functions (`func Owner.name`) under.  Their defaults are not recorded (the
+// builder keys them `Owner.name`), so a consumer takes them from the package's contract metadata, and they are not I0015.
+func dotNamedKeys(file: in SourceFile): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  val pkg = modulePathJoin(file.packageDecl.path.segments)
+  for it in file.items {
+    match it.kind {
+      case IFunc(decl) -> {
+        val dot = indexOfDot(decl.name)
+        if dot > 0 {
+          val owner = typeDefPath(pkg, decl.name.substring(0, dot))
+          val key = defPathKey(methodDefPath(owner, decl.name.substring(dot + 1), decl.params))
+          if not res.containsKey(key) {
+            res.add(key, true)
+          }
+        }
+      }
+      case _ -> ()
+    }
+  }
+  res
+}
+
+/// The `pub` parameter and field defaults of `i` that it records without their expression (`I0015`): a consumer
+/// cannot take such a default.
+func uncarriedPubDefaults(i: in Iface, file: in SourceFile): List[String] {
+  val res: List[String] = newList()
+  val dotted = dotNamedKeys(file)
+  for d in i.decls {
+    // A protected type's field defaults are applied by its own constructor, never placed by a consumer.
+    if ifVisCode(d.vis) == ifVisCode(IfPublic) and ifKindCode(d.kind) != ifKindCode(IfKProtected) {
+      match d.detail {
+        case IfDFunc(_, params, _, _, _, _, _) -> {
+          for p in params {
+            if p.hasDefault and not isSome(p.dflt) and not dotted.containsKey(defPathKey(d.path)) {
+              res.add("parameter '" + p.name + "' of " + defPathKey(d.path))
+            }
+          }
+        }
+        case IfDRecord(_, fields) -> {
+          for f in fields {
+            if f.hasDefault and not isSome(f.dflt) {
+              res.add("field '" + f.name + "' of " + defPathKey(d.path))
+            }
+          }
+        }
+        case _ -> ()
+      }
+    }
+  }
+  res
+}
+
+/// The diagnostics of an outcome: I0015 for each `pub` default the interface cannot carry, T0223 for each declaration a library's
 /// interface cannot record, I0005 for a round trip that fails.
 pub func outcomeDiagnostics(o: in IfaceOutcome, file: in SourceFile): List[Diagnostic] {
   val res: List[Diagnostic] = newList()
   match o {
-    case IOBuilt(_) -> ()
+    case IOBuilt(b) -> match decodeIface(b.bytes, newDefPathInterner()) {
+      case Ok(iface) -> {
+        for what in uncarriedPubDefaults(iface, file) {
+          res.add(
+            errorDiagnostic(
+              "I0015",
+              "the package interface cannot carry the default of " + what +
+                ": it uses a loop, `return`, `var` or another statement, mentions the type's generic parameters, or does not build; " +
+                "use an expression the interface can record, or remove the default",
+              file.span
+            )
+          )
+        }
+      }
+      // An interface that does not read back is I0005 already (`buildIfaceOutcomeWithProofs`).
+      case Err(_) -> ()
+    }
     case IOUnrecordable(reasons) -> {
       for r in reasons {
         res.add(errorDiagnostic("T0223", "the package interface cannot record " + r, file.span))
