@@ -3276,6 +3276,8 @@ pub func compileProjectToJarBundledWithFeatures(
 record JvmProjectFrontEnd {
   /// The package interfaces the restored dependencies embed, shared with the checks and builds of the project's packages.
   restoredIfaces: TirBuild.DepDefaults
+  /// The restored dependencies with their `source` declarations built from their interfaces (`pipeInterfaceSource`).
+  restoredArtifacts: List[SynthesisedArtifact]
   /// Every project package parsed, `@cfg`-erased, expanded, rewritten and
   /// alias-resolved, with `array[N, T]` spelled as a list
   /// (`arrayTypesAsLists`) for the registries.
@@ -3758,7 +3760,21 @@ func jvmProjectFrontEnd(
   // The extern types a restored package names are declared by the standard library's source (the packages loaded so
   // far) or by an interface registered above, which records its own extern types' declared names.
   val restoredExternNames = pipeInterfaceExternNames(restoredIfaces, importedPkgs)
-  for synArt in restoredArtifacts {
+  // The code generator registers a restored package's declarations from its interface, as the checker reads them (D1565).
+  val artifacts: List[SynthesisedArtifact] = newList()
+  for a in restoredArtifacts {
+    val names = pipeRestoredExternNames(
+      restoredExternNames,
+      a.packageName,
+      a.source,
+      a.contract.imports,
+      a.contract.wholeImports,
+      a.contract.reexports
+    )
+    // The interface spells types as written; the registries take `array[N, T]` and `buffer[T]` as the lists they are (D167, D185).
+    artifacts.add(a.copy(source = arrayTypesAsLists(pipeInterfaceSource(restoredIfaces, names, a.packageName, a.source))))
+  }
+  for synArt in artifacts {
     val rf = synArt.source
     val rPkgItems = pipeRestoredCheckerItems(restoredIfaces, pipeRestoredExternNames(restoredExternNames, synArt.packageName, rf, synArt.contract.imports, synArt.contract.wholeImports, synArt.contract.reexports), synArt.packageName, rf).items
     importedPkgs.add(
@@ -3783,6 +3799,7 @@ func jvmProjectFrontEnd(
   Some(
     value = JvmProjectFrontEnd(
       restoredIfaces = restoredIfaces,
+      restoredArtifacts = artifacts,
       userFiles = userFiles,
       userFile = userFile,
       userEntryPkgName = userEntryPkgName,
@@ -3888,7 +3905,7 @@ pub func checkProjectTypesJvm(
   }
   val checked: List[SourceFile] = newList()
   checked.add(fe.userFile)
-  for f in jvmBundleClosure(fe, restoredArtifacts) {
+  for f in jvmBundleClosure(fe, fe.restoredArtifacts) {
     if fe.projectOwners.containsKey(pkgJvmOwner(f.packageDecl.path)) {
       checked.add(f)
     }
@@ -4153,6 +4170,7 @@ pub func compileProjectToJarBundledWithRestored(
     case Some(f) -> f
     case None -> return false
   }
+  val projArtifacts = fe.restoredArtifacts
   val userFiles = fe.userFiles
   val userFile = fe.userFile
   val userEntryPkgName = fe.userEntryPkgName
@@ -4223,16 +4241,16 @@ pub func compileProjectToJarBundledWithRestored(
   // the call boundary (`NoSuchMethodError` at runtime, never a build-time
   // failure).
   var rpi0 = 0
-  while rpi0 < restoredArtifacts.count {
-    val raFile = restoredArtifacts[rpi0].source
-    val rapn = restoredArtifacts[rpi0].packageName
+  while rpi0 < projArtifacts.count {
+    val raFile = projArtifacts[rpi0].source
+    val rapn = projArtifacts[rpi0].packageName
     extPkgNames.add(rapn)
     val raExtMap = collectExternTypesFromFile(raFile)
     collectFileDeclaredTypeFqns(raFile, raExtMap)
     // The synthesised source keeps no imports; the contract records them,
     // with their forms, for the origin-scope markers a specialised copy of
     // this package's generics resolves through (docs/01 §9.2, D141).
-    val raContract = restoredArtifacts[rpi0].contract
+    val raContract = projArtifacts[rpi0].contract
     addRestoredImportMarkersJvm(
       raExtMap,
       pipeRestoredImportNames(raFile, raContract.imports),
@@ -4263,7 +4281,7 @@ pub func compileProjectToJarBundledWithRestored(
       } else if api - 1 < stdlibFiles.count {
         stdlibFiles[api - 1]
       } else {
-        restoredArtifacts[api - 1 - stdlibFiles.count].source
+        projArtifacts[api - 1 - stdlibFiles.count].source
       }
       if addReexportedExternAliases(apFile, extPkgMaps[api], extPkgNames, extPkgMaps) {
         aliasChanged = true
@@ -4297,8 +4315,8 @@ pub func compileProjectToJarBundledWithRestored(
     ctorRi = ctorRi + 1
   }
   var ctorRai = 0
-  while ctorRai < restoredArtifacts.count {
-    collectFileCtors(restoredArtifacts[ctorRai].source, ctorReg)
+  while ctorRai < projArtifacts.count {
+    collectFileCtors(projArtifacts[ctorRai].source, ctorReg)
     ctorRai = ctorRai + 1
   }
 
@@ -4357,8 +4375,8 @@ pub func compileProjectToJarBundledWithRestored(
   // The JARs shipped with this compiler among them, copied beside the output and named relative to it.
   val shippedJarPaths: List[String] = newList()
   var rai = 0
-  while rai < restoredArtifacts.count {
-    val synArt = restoredArtifacts[rai]
+  while rai < projArtifacts.count {
+    val synArt = projArtifacts[rai]
     // The synthesised source keeps no imports, so a bare type name in a
     // signature (`Uuid`, imported by the producer from `Std.Uuid`) would find
     // no extern seed and descriptors would name the producer package as its
@@ -4393,7 +4411,7 @@ pub func compileProjectToJarBundledWithRestored(
   // After every restored package is registered: a head-only restored impl
   // of an interface another restored package declares copies that
   // interface's methods, whichever registered first (#8667).
-  for synArt in restoredArtifacts {
+  for synArt in projArtifacts {
     registerHeadOnlyImplsJvm(
       synArt.source,
       registry,
@@ -4421,7 +4439,7 @@ pub func compileProjectToJarBundledWithRestored(
 
   // Transitive import closure: the stdlib packages whose bytecode must be
   // bundled because the user (directly or indirectly) imports them.
-  val toBundle = jvmBundleClosure(fe, restoredArtifacts)
+  val toBundle = jvmBundleClosure(fe, projArtifacts)
 
   // #7502: pre-register every bundled/sibling package's own derive-
   // synthesised dot-named signatures (`Point.fromJson`, `Point.equals`, …)
@@ -4693,7 +4711,7 @@ pub func compileProjectToJarBundledWithRestored(
   // JAR (the library's own monomorphisation drops it), so a call from this
   // bundle specialises a copy of the contract's body here (#8089; parity
   // with `Msil.Bridge.collectRestoredGenericFuncs`, #1498).
-  val restoredGenFuncs = collectRestoredGenericFuncsJvm(restoredArtifacts)
+  val restoredGenFuncs = collectRestoredGenericFuncsJvm(projArtifacts)
   var rgfj = 0
   while rgfj < restoredGenFuncs.count {
     allMonoFuncs.add(restoredGenFuncs[rgfj])
