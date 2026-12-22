@@ -660,9 +660,7 @@ func runMiddleEnd(
 /// package declares takes the default its interface carries (D482).  A JAR that cannot be read, or
 /// carries none, contributes nothing: the call is then counted.
 func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtifacts: in List[SynthesisedArtifact]) {
-  if restoredArtifacts.count > 0 {
-    resetRestoredInterfaces()
-  }
+  resetRestoredInterfaces()
   val prefix = "META-INF/lyric/"
   val limits = Zip.ZipLimits(
     maxEntries = 65535,
@@ -1802,6 +1800,10 @@ func jvmBundleTirUnits(
   // A generic of a restored package no package of the bundle declares is specialised from the body its interface carries (docs/70
   // section 9.4, D1232); every private function is `public static` in its package's class (D1222), so no carried body is held back.
   val heldBack: List[String] = newList()
+  // No restored interface was registered for this build: an earlier in-process build's snapshot is not this build's.
+  if depDefaults.ifaces.count == 0 {
+    resetRestoredInterfaces()
+  }
   val mono = if depDefaults.ifaces.count == 0 {
     pipeMonoTirLayout(interner, elaborated, shown.fns, None, restoredSensitiveKeys(restoredInterfaceSnapshot()))
   } else {
@@ -1833,12 +1835,13 @@ func jvmBundleTirUnits(
   }
   val noSpan = pointSpan(initialPosition())
   for gap in restoredInstanceGaps("jvm", instanceKeys, restoredInterfaceSnapshot()) {
+    val gapSpan = match mapGet(mono.typeSpans, gap) { case Some(sp) -> sp; case None -> noSpan }
     monoDiagsOut.add(
       errorDiagnostic(
         "T0243",
         "the layout-sensitive generic type instance " + gap +
           " is not one its package recorded: a restored type whose layout its arguments change must be instantiated by the package that declares it, so build that package with a use of this instance",
-        noSpan
+        gapSpan
       )
     )
   }
