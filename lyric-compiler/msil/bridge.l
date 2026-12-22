@@ -1917,6 +1917,17 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // Seed cross-package symbol tables with the restored artifacts' type
   // surface so the per-package addPackageTokens pre-scan sees restored
   // types as first-class lookups.
+  val restoredViews: List[TirBuild.PackageBuild] = newList()
+  val restoredNames: Map[String, String] = newMap()
+  var rvi = 0
+  while rvi < perPkgTir.count {
+    if perPkgTir[rvi].count > 0 {
+      restoredViews.add(perPkgTir[rvi][0])
+      restoredNames.add(perPkgTir[rvi][0].pkg.name, segmentsToString(perPkgFiles[rvi].packageDecl.path.segments))
+    }
+    rvi = rvi + 1
+  }
+  indexRestoredInstancesMsil(cctx, restoredViews, restoredNames)
   registerRestoredArtifactTokens(cctx)
 
   // Pre-register all in-bundle user-type names as FQN candidates (seeding both

@@ -27,9 +27,10 @@ pub record InstanceTypeIndex {
   /// The bare names of the generic types that have an instance: a written type with another head is not looked up.
   heads: Map[String, Bool] = newMap()
   instances: List[IndexedInstance] = newList()
+  /// The classes restored packages record, by instance key (`Lib::Box[UInt]`): their declarations name them before this build has
+  /// monomorphised anything.
+  recorded: Map[String, String] = newMap()
   tables: Map[String, TyConvCtx] = newMap()
-  /// The table used for a package that has none of its own (a restored package's declarations, typed from their source).
-  fallback: List[TyConvCtx] = newList()
 }
 
 /// Register the instance of the generic `headName` (`origin`) at `args`, emitted as `className`.
@@ -46,21 +47,55 @@ pub func indexInstance(
   ix.instances.add(IndexedInstance(origin = origin, args = args, className = className))
 }
 
+/// Register the class `className` a restored package records for the instance `key` of the generic `headName`.
+pub func indexRecordedInstance(ix: in InstanceTypeIndex, headName: in String, key: in String, className: in String): Unit {
+  if not ix.heads.containsKey(headName) {
+    ix.heads.add(headName, true)
+  }
+  if not ix.recorded.containsKey(key) {
+    ix.recorded.add(key, className)
+  }
+}
+
 /// Register the table that resolves the types written in the package `pkg`.
 pub func indexPackageTable(ix: in InstanceTypeIndex, pkg: in String, tbl: in SymbolTable): Unit {
-  val ctx = newTyConvCtx(tbl)
   if not ix.tables.containsKey(pkg) {
-    ix.tables.add(pkg, ctx)
+    ix.tables.add(pkg, newTyConvCtx(tbl))
   }
-  if ix.fallback.count == 0 {
-    ix.fallback.add(ctx)
+}
+
+/// The type `te` names, read in `ctx`, or `None` when it does not resolve there.
+func resolvedTy(ctx: in TyConvCtx, te: in TypeExpr): Option[Ty] {
+  val diags: List[Diagnostic] = newList()
+  match tyOfType(ctx, resolveType(ctx.tbl, newGenericContext(), diags, te)) {
+    case Ok(t) -> if diags.count == 0 { Some(value = t) } else { None }
+    case Err(_) -> None
+  }
+}
+
+/// The class of the instance `t` (read with `ctx`) names, when the index has one.
+func classOfTy(ix: in InstanceTypeIndex, ctx: in TyConvCtx, t: in Ty): Option[String] {
+  match t {
+    case TNamed(sym, args) -> {
+      for inst in ix.instances {
+        if inst.origin.id == sym.id and tyListEq(inst.args, args) {
+          return Some(value = inst.className)
+        }
+      }
+      if ix.recorded.count == 0 {
+        None
+      } else {
+        mapGet(ix.recorded, canonicalTyKey(ctx.tbl.interner, t))
+      }
+    }
+    case _ -> None
   }
 }
 
 /// The class of the instance the written type `te` of package `pkg` names, or `None` when it names no instance.
 /// A type that mentions a type parameter resolves to an error here and is not one.
 pub func instanceClassOfType(ix: in InstanceTypeIndex, pkg: in String, te: in TypeExpr): Option[String] {
-  if ix.instances.count == 0 {
+  if ix.heads.count == 0 {
     return None
   }
   val head = match te.kind {
@@ -70,24 +105,22 @@ pub func instanceClassOfType(ix: in InstanceTypeIndex, pkg: in String, te: in Ty
   if not ix.heads.containsKey(head) {
     return None
   }
-  val ctx = match mapGet(ix.tables, pkg) {
-    case Some(c) -> c
-    case None -> if ix.fallback.count > 0 { ix.fallback[0] } else { return None }
-  }
-  val diags: List[Diagnostic] = newList()
-  val t = match tyOfType(ctx, resolveType(ctx.tbl, newGenericContext(), diags, te)) {
-    case Ok(t) -> t
-    case Err(_) -> return None
-  }
-  match t {
-    case TNamed(sym, args) -> {
-      for inst in ix.instances {
-        if inst.origin.id == sym.id and tyListEq(inst.args, args) {
-          return Some(value = inst.className)
-        }
-      }
-      None
+  match mapGet(ix.tables, pkg) {
+    case Some(ctx) -> match resolvedTy(ctx, te) {
+      case Some(t) -> return classOfTy(ix, ctx, t)
+      case None -> ()
     }
-    case _ -> None
+    case None -> ()
   }
+  // A declaration of a package with no table of its own (a restored one): the first build package that resolves it.
+  for name in mapKeys(ix.tables) {
+    match mapGet(ix.tables, name) {
+      case Some(ctx) -> match resolvedTy(ctx, te) {
+        case Some(t) -> return classOfTy(ix, ctx, t)
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  None
 }

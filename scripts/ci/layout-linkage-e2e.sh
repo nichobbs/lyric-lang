@@ -74,4 +74,18 @@ printf '%s\n' "$expected" | diff -u - "$work/jv.out"
 java -jar "$work/jv/LayLinkBad.jar" 2>/dev/null > "$work/jv.bad.out"
 printf '<x>\n' | diff -u - "$work/jv.bad.out"
 
+# Functions whose signatures name an instance type (`Box[UInt]` and friends) and a consumer that calls them (#10291): a restored .NET
+# library, whose recorded instance classes type the signatures, and on the JVM a path dependency compiled from its source.
+sig_expected=$(printf '%s\n' true 'h3000000000 h3000000000' true 'true t5' 'true w3000000000' - 3000000000 'h7h3000000000h7' 't1-h2w3')
+cp -r scripts/ci/layout-linkage-sig "$work/sig"
+"$lyric_bin" build --manifest "$work/sig/lib/lyric.toml" --target dotnet >/dev/null
+mkdir -p "$work/sig/out"
+"$lyric_bin" build --manifest "$work/sig/app/lyric.toml" --target dotnet -o "$work/sig/out/LaySigApp.dll" >/dev/null
+cp "$work/sig/lib/bin/LaySigLib.dll" "$work/sig/out/"
+(cd "$work/sig/out" && dotnet exec LaySigApp.dll > "$work/sig.out")
+printf '%s\n' "$sig_expected" | diff -u - "$work/sig.out"
+"$lyric_bin" build --manifest "$work/sig/app/lyric.toml" --target jvm -o "$work/sig/out/LaySigApp.jar" >/dev/null
+java -jar "$work/sig/out/LaySigApp.jar" 2>/dev/null > "$work/sig.jvm.out"
+printf '%s\n' "$sig_expected" | diff -u - "$work/sig.jvm.out"
+
 echo "layout linkage e2e: ok"

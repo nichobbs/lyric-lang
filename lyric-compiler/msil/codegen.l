@@ -44,7 +44,7 @@ import Msil.Lowering
 import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Msil.TirLower as TirLower
 import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl}
-import Lyric.Tir.Build.{InstanceTypeIndex, indexInstance, indexPackageTable, instanceClassOfType, PackageBuild}
+import Lyric.Tir.Build.{InstanceTypeIndex, indexInstance, indexPackageTable, instanceClassOfType, indexRecordedInstance, PackageBuild}
 import Lyric.Tir.Mono.{InstanceInfo}
 import Lyric.Symbols.{SymbolId}
 import Lyric.Iface.{restoredInstanceRows, restoredInterfaceSnapshot, IfLink}
@@ -17944,6 +17944,43 @@ func bindRecordedInstanceMsil(cctx: in CodegenCtx, envs: in Map[String, TirLower
   }
 }
 
+/// Give the instance index the name table of each package of the build.
+func indexPackageTablesMsil(cctx: in CodegenCtx, builds: in List[PackageBuild], declared: in Map[String, String]): Unit {
+  for b in builds {
+    match b.host {
+      case Some(h) -> {
+        val name = match mapGet(declared, b.pkg.name) { case Some(d) -> d; case None -> b.pkg.name }
+        indexPackageTable(cctx.instanceIndex, name, h.symbols)
+      }
+      case None -> ()
+    }
+  }
+}
+
+/// Index the instances restored packages record, before their declarations are typed: a restored function that takes or returns
+/// `Handle[UInt]` is typed with the producer's class (#10291).  `builds` give the names those declarations are read with.
+pub func indexRestoredInstancesMsil(cctx: in CodegenCtx, builds: in List[PackageBuild], declared: in Map[String, String]): Unit {
+  val recorded = restoredInstanceRows("dotnet", restoredInterfaceSnapshot())
+  if recorded.count == 0 {
+    return
+  }
+  indexPackageTablesMsil(cctx, builds, declared)
+  for k in sortedNamesMsil(mapKeys(recorded)) {
+    match mapGet(recorded, k) {
+      case Some(row) -> {
+        addRecordedTypeRefMsil(cctx, packageOfInstanceKeyMsil(k), row.owner)
+        val bracket = match String.indexOf(k, "[") { case Some(p) -> p; case None -> k.length }
+        val qualified = String.substring(k, 0, bracket)
+        val colon = String.lastIndexOfRaw(qualified, ":")
+        indexRecordedInstance(
+          cctx.instanceIndex, String.substring(qualified, colon + 1, qualified.length - colon - 1), k, row.owner
+        )
+      }
+      case None -> ()
+    }
+  }
+}
+
 /// Index the instance types of the build by the application each came from, with the class the code generator emits or binds for it
 /// (`planTypeInstsMsil` chooses the same way), and each build's own name table, so the typing of a written `Handle[UInt]` names that
 /// class (#10291).  Call it before the signatures of any package are typed.
@@ -17958,15 +17995,7 @@ pub func indexLayoutInstancesMsil(
   if typeInsts.types.count == 0 {
     return
   }
-  for b in builds {
-    match b.host {
-      case Some(h) -> {
-        val name = match mapGet(declared, b.pkg.name) { case Some(d) -> d; case None -> b.pkg.name }
-        indexPackageTable(cctx.instanceIndex, name, h.symbols)
-      }
-      case None -> ()
-    }
-  }
+  indexPackageTablesMsil(cctx, builds, declared)
   val infoOf: Map[Int, InstanceInfo] = newMap()
   for info in infos {
     infoOf.add(info.inst.id, info)
