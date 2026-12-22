@@ -231,6 +231,72 @@ test "runGuarded recovers a panic of compiled code on native" {
   assertTrue(Str.contains(r.stdout, "after"), "the program went on")
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Lock and semaphore slots (`Std.HttpServerHost.Mutex`/`Semaphore`): the kernel
+// malloc's a `lyric_mutex_*`/`lyric_sem_*` slot and the opaque type's
+// `@nativeDtor` frees it with the last reference. Under AddressSanitizer a slot
+// nobody freed fails LeakSanitizer, one freed under a task that still holds
+// the lock fails as a use-after-free, and a slot freed twice as a double free.
+// ─────────────────────────────────────────────────────────────────────────────
+test "a Mutex and a Semaphore are freed with their last reference, and an early release is safe" {
+  val src = "package T\n" + "import Std.HttpServerHost\n" + "ref record Holder {\n" + "  guard: Mutex\n" +
+    "  wake: Semaphore\n" +
+    "  var n: Int\n" +
+    "}\n" +
+    "func main(): Int {\n" +
+    "  var total = 0\n" +
+    "  var i = 0\n" +
+    "  while i < 2000 {\n" +
+    "    val h = Holder(guard = newMutex(), wake = newSem(0), n = 0)\n" +
+    "    lock(h.guard)\n" +
+    "    h.n = h.n + 1\n" +
+    "    unlock(h.guard)\n" +
+    "    semPost(h.wake)\n" +
+    "    semWait(h.wake)\n" +
+    "    if i % 2 == 0 {\n" +
+    "      releaseSem(h.wake)\n" +
+    "      releaseMutex(h.guard)\n" +
+    "      releaseSem(h.wake)\n" +
+    "    }\n" +
+    "    total = total + h.n\n" +
+    "    i = i + 1\n" +
+    "  }\n" +
+    "  println(toString(total))\n" +
+    "  0\n" +
+    "}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 0, "no leak, double free or use-after-free: " + r.stdout)
+  assertTrue(Str.contains(r.stdout, "2000"), "every iteration ran: " + r.stdout)
+}
+
+test "a task keeps the lock it captured alive after the frame that made it is gone" {
+  val src = "package T\n" + "import Std.HttpServerHost\n" + "ref record Holder {\n" + "  guard: Mutex\n" +
+    "  wake: Semaphore\n" +
+    "  var n: Int\n" +
+    "}\n" +
+    "func main(): Int {\n" +
+    "  val gate = newSem(0)\n" +
+    "  val done = newSem(0)\n" +
+    "  var i = 0\n" +
+    "  while i < 200 {\n" +
+    "    val h = Holder(guard = newMutex(), wake = newSem(0), n = 0)\n" +
+    "    startTask({ -> semWait(gate); lock(h.guard); h.n = h.n + 1; unlock(h.guard); semPost(h.wake); semPost(done) })\n" +
+    "    i = i + 1\n" +
+    "  }\n" +
+    "  var k = 0\n" +
+    "  while k < 200 {\n" +
+    "    semPost(gate)\n" +
+    "    semWait(done)\n" +
+    "    k = k + 1\n" +
+    "  }\n" +
+    "  println(\"tasks done\")\n" +
+    "  0\n" +
+    "}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 0, "the locks outlived their creating frames: " + r.stdout)
+  assertTrue(Str.contains(r.stdout, "tasks done"), "every task ran: " + r.stdout)
+}
+
 test "a panic in a callback that C invokes inside runGuarded still ends the process" {
   val src = "package T\n" + "import Std.HttpServerHost\n" +
     "extern func qsortR(base: NativePtr[Byte], n: Long, size: Long, cmp: (NativePtr[Byte], NativePtr[Byte], NativePtr[Byte]) -> Int, arg: NativePtr[Byte]): Unit = \"qsort_r\"\n" +

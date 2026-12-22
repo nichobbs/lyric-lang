@@ -27,12 +27,6 @@ import Std.TcpHost
 
 extern func rtMallocRaw(n: Long): NativePtr[Byte] = "lyric_malloc_raw"
 
-extern func rtFreeRaw(p: NativePtr[Byte]): Unit = "free"
-
-extern func rtPtrToLong(p: NativePtr[Byte]): Long = "lyric_ptr_to_long"
-
-extern func rtLongToPtr(v: Long): NativePtr[Byte] = "lyric_long_to_ptr"
-
 extern func rtMutexSize(): Int = "lyric_mutex_size"
 
 extern func rtMutexInitRaw(m: NativePtr[Byte]): Unit = "lyric_mutex_init"
@@ -41,7 +35,7 @@ extern func rtMutexLockRaw(m: NativePtr[Byte]): Unit = "lyric_mutex_lock"
 
 extern func rtMutexUnlockRaw(m: NativePtr[Byte]): Unit = "lyric_mutex_unlock"
 
-extern func rtMutexDestroyRaw(m: NativePtr[Byte]): Unit = "lyric_mutex_destroy"
+extern func rtMutexFreeRaw(m: NativePtr[Byte]): Unit = "lyric_mutex_free"
 
 extern func rtGateLockRaw(): Unit = "lyric_gate_lock"
 
@@ -59,7 +53,7 @@ extern func rtSemTimedWaitRaw(s: NativePtr[Byte], timeoutNs: Long): Int = "lyric
 
 extern func rtSemPostRaw(s: NativePtr[Byte]): Unit = "lyric_sem_post"
 
-extern func rtSemDestroyRaw(s: NativePtr[Byte]): Unit = "lyric_sem_destroy"
+extern func rtSemFreeRaw(s: NativePtr[Byte]): Unit = "lyric_sem_free"
 
 extern func pthreadCreate(tid: NativePtr[Long], start: (NativePtr[Byte]) -> NativePtr[Byte], arg: NativePtr[Byte]): Int = "lyric_thread_create"
 
@@ -152,51 +146,58 @@ pub func lifetimeGateUnlock(): Unit {
   rtGateUnlockRaw()
 }
 
-/// A reentrant mutual-exclusion lock over a malloc'd `lyric_mutex_*` slot.
-pub ref record Mutex {
-  handle: Long
+/// A reentrant mutual-exclusion lock over a malloc'd `lyric_mutex_*` slot. The
+/// slot is destroyed and freed when the last reference to the `Mutex` drops
+/// (`@nativeDtor`, D283), so a lock needs no explicit release and cannot be
+/// freed under a thread that still holds a reference to it.
+pub opaque type Mutex @nativeDtor("lyric_mutex_free") {
+  var handle: NativePtr[Byte]
 }
 
 pub func newMutex(): Mutex {
-  val h = rtPtrToLong(rtMallocRaw(rtMutexSize().toLong()))
-  rtMutexInitRaw(rtLongToPtr(h))
+  val h = rtMallocRaw(rtMutexSize().toLong())
+  rtMutexInitRaw(h)
   Mutex(handle = h)
 }
 
 pub func lock(m: in Mutex): Unit {
-  rtMutexLockRaw(rtLongToPtr(m.handle))
+  rtMutexLockRaw(m.handle)
 }
 
 pub func unlock(m: in Mutex): Unit {
-  rtMutexUnlockRaw(rtLongToPtr(m.handle))
+  rtMutexUnlockRaw(m.handle)
 }
 
-/// Destroy and free the lock. No thread may hold or wait on it, and it must
-/// not be used afterwards.
+/// Destroy and free the lock now instead of when its last reference drops.
+/// Optional: a lock that is never released is freed with its last reference.
+/// No thread may hold or wait on it, and it must not be used afterwards.
+/// Idempotent.
 pub func releaseMutex(m: in Mutex): Unit {
-  rtMutexDestroyRaw(rtLongToPtr(m.handle))
-  rtFreeRaw(rtLongToPtr(m.handle))
+  val h = m.handle
+  m.handle = nativeNullPtr()
+  rtMutexFreeRaw(h)
 }
 
-/// A counting semaphore over a malloc'd `lyric_sem_*` slot.
-pub ref record Semaphore {
-  handle: Long
+/// A counting semaphore over a malloc'd `lyric_sem_*` slot, freed with its last
+/// reference like `Mutex` (`@nativeDtor`, D283).
+pub opaque type Semaphore @nativeDtor("lyric_sem_free") {
+  var handle: NativePtr[Byte]
 }
 
 pub func newSem(initialCount: in Int): Semaphore {
-  val h = rtPtrToLong(rtMallocRaw(rtSemSize().toLong()))
-  rtSemInitRaw(rtLongToPtr(h), initialCount)
+  val h = rtMallocRaw(rtSemSize().toLong())
+  rtSemInitRaw(h, initialCount)
   Semaphore(handle = h)
 }
 
 /// Block until a credit is available, then take it.
 pub func semWait(s: in Semaphore): Unit {
-  rtSemWaitRaw(rtLongToPtr(s.handle))
+  rtSemWaitRaw(s.handle)
 }
 
 /// Take a credit if one is available now; `false` and no wait otherwise.
 pub func semTryWait(s: in Semaphore): Bool {
-  rtSemTryWaitRaw(rtLongToPtr(s.handle)) == 1
+  rtSemTryWaitRaw(s.handle) == 1
 }
 
 /// Wait at most `timeoutMs` milliseconds for a credit: take one and return
@@ -206,19 +207,21 @@ pub func semTryWait(s: in Semaphore): Bool {
 pub func semWaitFor(s: in Semaphore, timeoutMs: in Int): Bool
   requires: timeoutMs >= 0
 {
-  rtSemTimedWaitRaw(rtLongToPtr(s.handle), timeoutMs.toLong() * 1000000i64) == 1
+  rtSemTimedWaitRaw(s.handle, timeoutMs.toLong() * 1000000i64) == 1
 }
 
 /// Add one credit and wake one waiter.
 pub func semPost(s: in Semaphore): Unit {
-  rtSemPostRaw(rtLongToPtr(s.handle))
+  rtSemPostRaw(s.handle)
 }
 
-/// Destroy and free the semaphore. No thread may wait on it, and it must not
-/// be used afterwards.
+/// Destroy and free the semaphore now instead of when its last reference
+/// drops. Optional, like `releaseMutex`. No thread may wait on it, and it must
+/// not be used afterwards. Idempotent.
 pub func releaseSem(s: in Semaphore): Unit {
-  rtSemDestroyRaw(rtLongToPtr(s.handle))
-  rtFreeRaw(rtLongToPtr(s.handle))
+  val h = s.handle
+  s.handle = nativeNullPtr()
+  rtSemFreeRaw(h)
 }
 
 /// Run `work` with a recovery point on this thread (`lyric_guarded_call`, D1509):
