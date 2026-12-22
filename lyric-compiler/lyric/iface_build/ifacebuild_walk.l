@@ -17,7 +17,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
-import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageInvariants, buildPackageDefaults, dottedToMemberKey, newTyConvCtx}
+import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageInvariants, buildPackageDefaults, dottedToMemberKey, newDepDefaults, newTyConvCtx, newTyConvCtxWith, DepDefaults}
 import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.Version.{VERSION, BUILD_ID}
@@ -1194,6 +1194,9 @@ pub func buildIfaceWithProofs(
   builtAgainst: in List[IfBuiltAgainst],
   targets: in List[String],
   proofs: in Option[ProofInput],
+  // The defaults of the packages checked before this one, for a default that constructs another package's record
+  // and leaves an argument out.
+  deps: in DepDefaults = newDepDefaults(),
 ): Result[Iface, List[String]] {
   val file = res.file
   val pkg = modulePathJoin(file.packageDecl.path.segments)
@@ -1205,18 +1208,18 @@ pub func buildIfaceWithProofs(
     noteOwner(bc, it)
     notePubType(bc, it)
   }
-  bc.defaults = buildPackageDefaults(newTyConvCtx(res.symbols), res.symbols, file)
+  bc.defaults = buildPackageDefaults(newTyConvCtxWith(res.symbols, deps), res.symbols, file)
   for it in file.items {
     addItem(bc, decls, it, fileLevel)
   }
   if bc.errs.count > 0 {
     return Err(error = bc.errs)
   }
-  val contracts = buildPackageContracts(newTyConvCtx(res.symbols), res.symbols, file)
-  val typeInvariants = buildPackageInvariants(newTyConvCtx(res.symbols), res.symbols, file)
-  val allBodies = buildPackageBodies(newTyConvCtx(res.symbols), res.symbols, file).bodies
+  val contracts = buildPackageContracts(newTyConvCtxWith(res.symbols, deps), res.symbols, file)
+  val typeInvariants = buildPackageInvariants(newTyConvCtxWith(res.symbols, deps), res.symbols, file)
+  val allBodies = buildPackageBodies(newTyConvCtxWith(res.symbols, deps), res.symbols, file).bodies
   declareDottedBodies(allBodies, contracts)
-  val memberBodies = buildMemberBodies(newTyConvCtx(res.symbols), res.symbols, file)
+  val memberBodies = buildMemberBodies(newTyConvCtxWith(res.symbols, deps), res.symbols, file)
   // The two sets are disjoint (a function's key and a member's differ), so an existing key never hides a member body.
   for mk in mapKeys(memberBodies) {
     match mapGet(memberBodies, mk) {
@@ -1305,8 +1308,11 @@ pub func buildIfaceOutcomeWithProofs(
   builtAgainst: in List[IfBuiltAgainst],
   targets: in List[String],
   proofs: in Option[ProofInput],
+  // The defaults of the packages checked before this one, for a default that constructs another package's record
+  // and leaves an argument out.
+  deps: in DepDefaults = newDepDefaults(),
 ): IfaceOutcome {
-  match buildIfaceWithProofs(res, builtAgainst, targets, proofs) {
+  match buildIfaceWithProofs(res, builtAgainst, targets, proofs, deps) {
     case Err(reasons) -> IOUnrecordable(reasons = reasons)
     case Ok(iface) -> {
       val it = res.symbols.interner
@@ -1385,7 +1391,7 @@ pub func outcomeDiagnostics(o: in IfaceOutcome, file: in SourceFile): List[Diagn
             errorDiagnostic(
               "I0015",
               "the package interface cannot carry the default of " + what +
-                ": it uses a loop, `return`, `var` or another statement, or mentions the type's generic parameters; " +
+                ": it uses a loop, `return`, `var` or another statement, mentions the type's generic parameters, or does not build; " +
                 "use an expression the interface can record, or remove the default",
               file.span
             )
