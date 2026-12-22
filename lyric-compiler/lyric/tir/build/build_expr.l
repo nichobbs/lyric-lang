@@ -412,11 +412,22 @@ func noteUncoveredAt(env: in BuildEnv, what: in String, sp: in Span): Unit {
   }
 }
 
+// A package the caller supplied twice leaves names unresolved; it is the likely cause of an I0002 (#10315).
+func duplicatedPackageNote(env: in BuildEnv): String {
+  var note = ""
+  for pkg in env.ctx.tbl.duplicatedPackages {
+    note = note + "; package '" + pkg +
+      "' was supplied more than once to the compiler, so one copy's declarations hide the other's"
+  }
+  note
+}
+
 func uncoveredExpr(env: in BuildEnv, e: in Expr, what: in String): Option[TExpr] {
   noteUncoveredAt(env, what, e.span)
   env.errors.add(
     "I0002: the builder has no case for " + what + " at " + toString(e.span.startPos.line) + ":" +
-      toString(e.span.startPos.column)
+      toString(e.span.startPos.column) +
+      duplicatedPackageNote(env)
   )
   None
 }
@@ -426,7 +437,8 @@ func uncoveredExprDetail(env: in BuildEnv, e: in Expr, what: in String, detail: 
   noteUncoveredAt(env, what, e.span)
   env.errors.add(
     "I0002: the builder has no case for " + what + " (" + detail + ") at " + toString(e.span.startPos.line) + ":" +
-      toString(e.span.startPos.column)
+      toString(e.span.startPos.column) +
+      duplicatedPackageNote(env)
   )
   None
 }
