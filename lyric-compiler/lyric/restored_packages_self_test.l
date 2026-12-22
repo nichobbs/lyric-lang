@@ -12,6 +12,9 @@ import Std.Testing
 import Std.String as Str
 import Std.Path as Path
 import Std.Environment as Environment
+import Std.File as File
+import Std.Zip as Zip
+import Std.Encoding as Encoding
 import Lyric.ContractMeta as Meta
 import Lyric.RestoredPackages
 import Lyric.Parser
@@ -1029,5 +1032,47 @@ test "an SDK artifact is not re-checked, a restored dependency is" {
   match synthesiseArtifactTrusted(mkArtifact("MyApp.Broken", bad)) {
     case Ok(_) -> assertTrue(false, "a source that does not parse is still an error")
     case Err(_) -> ()
+  }
+}
+
+// D1558: an artifact whose embedded interface fails its self-hash is refused before anything reads it, I0013.
+func jarWithInterface(path: in String, image: in slice[Byte]): Unit {
+  val files: List[Zip.ZipFile] = newList()
+  files.add(
+    Zip.ZipFile(
+      name = "Lyric.Contract.P",
+      data = Encoding.encodeUtf8("{\"packageName\":\"P\",\"version\":\"1.0\",\"decls\":[]}")
+    )
+  )
+  files.add(Zip.ZipFile(name = "META-INF/lyric/P.lyri", data = image))
+  match File.writeBytes(path, Zip.writeZip(files)) {
+    case Ok(_) -> ()
+    case Err(_) -> panic("could not write " + path)
+  }
+}
+
+test "a restored artifact whose interface does not match its self-hash is refused (I0013)" {
+  val dir = Path.join(Environment.getVarOrDefault("TMPDIR", "/tmp"), "lyric-d1558-self-test")
+  if not File.dirExists(dir) {
+    val _ = File.createDir(dir)
+  }
+  val jar = Path.join(dir, "p.jar")
+  // "LYRI", format 14, a body and a self-hash of zeros.
+  val image: List[Byte] = newList()
+  for b in [76u8, 89u8, 82u8, 73u8, 14u8, 1u8, 2u8, 3u8] {
+    image.add(b)
+  }
+  var i = 0
+  while i < 64 {
+    image.add(48u8)
+    i = i + 1
+  }
+  jarWithInterface(jar, image.toArray())
+  match loadRestoredPackageJvm(jar) {
+    case Ok(_) -> assertTrue(false, "a tampered interface is refused")
+    case Err(e) -> {
+      assertTrue(Str.contains(errorMessage(e), "I0013"), errorMessage(e))
+      assertTrue(Str.contains(errorMessage(e), "'P'"), errorMessage(e))
+    }
   }
 }

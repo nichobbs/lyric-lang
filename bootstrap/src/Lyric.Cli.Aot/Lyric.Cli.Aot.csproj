@@ -114,6 +114,22 @@
        LYRIC_BUILD_VERSION so `Lyric.Version.VERSION()` (lyric-compiler/lyric/
        version.l) reads the real release version with no source-file
        stamping step (docs/22 §5). -->
+  <!-- The source the compiler is built from (D1558): `LYRIC_BUILD_ID` when the build script exports it (bootstrap.sh does, so
+       every bootstrap stage agrees), else the git commit with `-dirty` for an uncommitted tree; empty outside a git checkout. -->
+  <Target Name="ReadLyricBuildId" BeforeTargets="GenerateLyricBuildVersion" Condition="'$(LYRIC_BUILD_ID)' == ''">
+    <Exec Command="git rev-parse HEAD" ConsoleToMSBuild="true" ContinueOnError="true" StandardOutputImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="LyricGitCommit" />
+      <Output TaskParameter="ExitCode" PropertyName="LyricGitExit" />
+    </Exec>
+    <Exec Command="git status --porcelain" ConsoleToMSBuild="true" ContinueOnError="true" StandardOutputImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="LyricGitStatus" />
+    </Exec>
+    <PropertyGroup Condition="'$(LyricGitExit)' == '0'">
+      <LYRIC_BUILD_ID>$(LyricGitCommit)</LYRIC_BUILD_ID>
+      <LYRIC_BUILD_ID Condition="'$(LyricGitStatus)' != ''">$(LyricGitCommit)-dirty</LYRIC_BUILD_ID>
+    </PropertyGroup>
+  </Target>
+
   <Target Name="GenerateLyricBuildVersion" BeforeTargets="CoreCompile">
     <PropertyGroup>
       <LyricBuildVersionFile>$(IntermediateOutputPath)LyricBuildVersion.g.cs</LyricBuildVersionFile>
@@ -124,7 +140,7 @@
     </ItemGroup>
     <WriteLinesToFile
       File="$(LyricBuildVersionFile)"
-      Lines="namespace Lyric.Cli.Aot%3B internal static class LyricBuildVersion { internal const string Value = &quot;$(Version)&quot;%3B }"
+      Lines="namespace Lyric.Cli.Aot%3B internal static class LyricBuildVersion { internal const string Value = &quot;$(Version)&quot;%3B internal const string BuildId = &quot;$(LYRIC_BUILD_ID)&quot;%3B }"
       Overwrite="true"
       WriteOnlyWhenDifferent="true" />
   </Target>

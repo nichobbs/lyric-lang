@@ -71,7 +71,9 @@ pub func canonicalIface(i: in Iface): Iface {
       verification = i.header.verification,
       consumerAnnotations = sortedStrings(i.header.consumerAnnotations),
       targets = sortedStrings(i.header.targets),
-      verifier = i.header.verifier
+      verifier = i.header.verifier,
+      compilerBuild = i.header.compilerBuild,
+      compilerBuildId = i.header.compilerBuildId
     ),
     decls = outDecls,
     reexports = sortedStrings(i.reexports),
@@ -461,6 +463,10 @@ pub func encodeIface(i: in Iface, it: in DefPathInterner): Result[slice[Byte], S
   if w.version >= 11 {
     putStr(w, c.header.verifier)
   }
+  if w.version >= 14 {
+    putStr(w, c.header.compilerBuild)
+    putStr(w, c.header.compilerBuildId)
+  }
   putStrList(w, c.reexports)
   putU(w, c.decls.count)
   for d in c.decls {
@@ -564,6 +570,8 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
   val annotations = readStrList(r)
   val targets = readStrList(r)
   val verifier = if r.version >= 11 then readStr(r) else ""
+  val compilerBuild = if r.version >= 14 then readStr(r) else ""
+  val compilerBuildId = if r.version >= 14 then readStr(r) else ""
   val reexports = readStrList(r)
   val nDecls = readCount(r)
   val decls: List[IfDecl] = newList()
@@ -634,7 +642,9 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
           verification = verification,
           consumerAnnotations = annotations,
           targets = targets,
-          verifier = verifier
+          verifier = verifier,
+          compilerBuild = compilerBuild,
+          compilerBuildId = compilerBuildId
         ),
         decls = decls,
         reexports = reexports,

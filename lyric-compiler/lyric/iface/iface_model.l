@@ -90,6 +90,13 @@ pub record IfHeader {
   /// empty when the build recorded no proofs.  A function's `IfPProven` is trusted only when this equals the
   /// reading compiler's own verifier version (D1188).
   verifier: String = ""
+  /// The version of the compiler that wrote the interface (format version 14, D1558), `Lyric.Version.VERSION()`; empty for an
+  /// older interface.  Every development build reports the same version, so it names a release, not a build.
+  compilerBuild: String = ""
+  /// The source that compiler was built from, `Lyric.Version.BUILD_ID()` (format version 14, D1558); empty when not known.
+  /// A rule that trusts an interface because the same compiler wrote it treats an empty value, or one ending `-dirty`, as never
+  /// equal.
+  compilerBuildId: String = ""
 }
 
 /// A parameter of a function.  `hasDefault` records that a call may omit it;
