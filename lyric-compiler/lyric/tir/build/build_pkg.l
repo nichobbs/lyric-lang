@@ -713,17 +713,31 @@ func noteFieldDefaults(
   val names: List[String] = newList()
   val env = newBuildEnvSharing(ctx, counter)
   pushScope(env)
+  // The field's declared type settles a default the checker left open (`None`, or a lambda returning it), as at a call
+  // that takes it (`buildDefaultArg`).
+  val fieldTys = recordFieldTysOf(env, symTableTypeSymbolId(tbl, pkg, decl.name))
+  var fieldAt = 0
   for m in decl.members {
     match m {
-      case RMField(fd) -> match fd.dflt {
-        case Some(dx) -> match buildExpr(env, dx) {
-          case Some(t) -> if not (isGenericRec and exprMentionsParam(t)) {
-            names.add(fd.name)
-            built.add(IfDefault(expr = t, entries = newList()))
+      case RMField(fd) -> {
+        match fd.dflt {
+          case Some(dx) -> {
+            match fieldTys {
+              case Some(tys) -> if fieldAt < tys.count { env.settled.remove(dx.nodeId); env.settled.add(dx.nodeId, tys[fieldAt]) }
+              case None -> ()
+            }
+            match buildExpr(env, dx) {
+              case Some(t) -> if not (isGenericRec and exprMentionsParam(t)) {
+                names.add(fd.name)
+                built.add(IfDefault(expr = t, entries = newList()))
+              }
+              case None -> ()
+            }
+            env.settled.remove(dx.nodeId)
           }
           case None -> ()
         }
-        case None -> ()
+        fieldAt = fieldAt + 1
       }
       case _ -> ()
     }
