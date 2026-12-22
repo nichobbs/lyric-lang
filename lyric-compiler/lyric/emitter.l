@@ -53,6 +53,7 @@ import Lyric.BuildDefines as BD
 import Lyric.CliShell as CliShell
 import Lyric.ContractMeta as Meta
 import Lyric.RestoredPackages as RP
+import Lyric.RestoredAgainst.{reportStaleDependencies}
 import Lyric.DiagnosticUtil as DiagUtil
 import Lyric.Pipeline as Pipe
 import Lyric.VerifierIface as VerifierIface
@@ -2479,6 +2480,7 @@ func loadRestoredArtifacts(restoredDllPaths: in List[String]): Result[List[RP.Sy
       case Ok(syn) -> restoredArtifacts.add(syn)
     }
   }
+  reportStaleDependencies(restoredArtifacts, findCompiledStdlibDir())
   Ok(value = restoredArtifacts)
 }
 
@@ -3080,6 +3082,7 @@ func loadRestoredArtifactsJvm(restoredJarPaths: in List[String]): Result[List[RP
       case Ok(syn) -> restored.add(syn)
     }
   }
+  reportStaleDependencies(restored, findCompiledStdlibDirJvm())
   Ok(value = restored)
 }
 

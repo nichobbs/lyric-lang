@@ -1,0 +1,3 @@
+# A restored package built against another dependency surface warns W0044 (#10307)
+
+The interface format had a `builtAgainst` field and no producer: both interface builds passed an empty list. The emitter now notes each build's restored dependencies (`Lyric.RestoredAgainst`), the interface writer records the ones a package imports with their version and public-surface hash, and a build warns W0044 when a restored dependency's surface differs from what another package recorded. The surface excludes the compiler build, hidden exports, carried bodies, proofs and linkage, so a plain rebuild of a dependency does not warn. Dependencies from the compiler's own library directory are left out. No format change.
