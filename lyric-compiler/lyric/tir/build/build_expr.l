@@ -14,6 +14,7 @@ package Lyric.Tir.Build
 import Std.Core
 import Std.Collections
 import Std.String as Str
+import Std.Environment as Environment
 import Lyric.Lexer
 import Lyric.ContractElaborator.{renamedClauseText}
 import Lyric.Symbols
@@ -503,6 +504,49 @@ func rejectUnknownHostStatic(env: in BuildEnv, e: in Expr): Bool {
       "." +
       name +
       "\") @externStatic func ...`) if a custom binding is intended."
+  )
+  true
+}
+
+/// `JThread.startVirtualThread(f)` where `JThread` names an `extern type` of a located host class that declares no static method of
+/// that name taking that many arguments, on either host: T0119, recorded as the body's build error.  The class is read from the
+/// platform the build runs against, so this is also how a member a newer Java or .NET added reads on an older one.  False, recording
+/// nothing, for any other shape.
+func rejectUnknownHostCall(env: in BuildEnv, e: in Expr): Bool {
+  if env.ctx.tbl.externIterResolver.count == 0 {
+    return false
+  }
+  val (fn, args) = match e.kind { case ECall(f, a) -> (f, a); case _ -> return false }
+  val (recv, name) = match fn.kind { case EMember(r, n) -> (r, n); case _ -> return false }
+  val host = match hostStaticReceiver(env, recv) { case Some(h) -> h; case None -> return false }
+  val resolver = env.ctx.tbl.externIterResolver[0]
+  match resolver.resolveBases(host.name) {
+    case Some(_) -> ()
+    case None -> return false
+  }
+  match resolver.resolveMemberSigs(host.name, name, args.count, false) {
+    case Some(cands) -> if cands.count > 0 { return false }
+    case None -> ()
+  }
+  val platform = if isJvmHostMetadata(env) {
+    val home = Environment.getVarOrDefault("JAVA_HOME", "")
+    if home.length > 0 {
+      "the JDK at " + home + " (JAVA_HOME)"
+    } else {
+      "the JDK this build reads"
+    }
+  } else {
+    "the .NET reference assemblies of this build"
+  }
+  val _ = rejectExpr(
+    env,
+    e,
+    "T0119",
+    "extern call '" + host.name + "." + name + "': no static method '" + name + "' of " + host.name + " takes " +
+      toString(args.count) +
+      " argument(s) in " +
+      platform +
+      ".  Check for a typo, or that this platform declares it (a newer Java or .NET release may add it)."
   )
   true
 }
@@ -3755,7 +3799,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
           if exprNeverCompletes(e) {
             TirT.TNever
           } else {
-            if rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUntypedModuleVal(env, e) {
+            if rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUnknownHostCall(env, e) or rejectUntypedModuleVal(env, e) {
               return None
             }
             env.errors.add(
