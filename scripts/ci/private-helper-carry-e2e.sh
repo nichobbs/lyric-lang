@@ -386,6 +386,8 @@ echo "private helpers of a pub generic cross the package boundary on both target
 # above is where a library built by the compiler under test and its consumer are both on hand on both targets.
 # A held-back free generic is I0008 while a held-back member keeps its working fallback (D1548).
 LYRIC_BIN="$lyric_bin" bash "$REPO_ROOT/scripts/ci/heldback-generic-e2e.sh"
+# Contracts, invariants and `pub` defaults that use `match`, blocks and lambdas are carried to the consumer (D1561).
+LYRIC_BIN="$lyric_bin" bash "$REPO_ROOT/scripts/ci/carriable-interface-e2e.sh"
 LYRIC_BIN="$lyric_bin" bash "$REPO_ROOT/scripts/ci/linkage-restored-e2e.sh"
 
 # The instances a package made of its layout-sensitive generic types are recorded in its interface, and a consumer that needs one the
