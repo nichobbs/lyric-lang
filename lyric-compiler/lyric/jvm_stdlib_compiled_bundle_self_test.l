@@ -304,3 +304,41 @@ test "a bundle whose entry package is also a stdlib source writes each class onc
     "the JAR reads back (no duplicate entry names) with a contract for each package"
   )
 }
+
+// The same packages given both as the project's and as the loaded stdlib sources (the standard library building itself): each is
+// in scope once.  Registered twice, the checker left a call on a package's interface unresolved, which the TIR builder reported as
+// I0002 (`Std.PluginWasm` calling `Std.Plugin.ComponentImports`, #10278).
+test "a package that is also a loaded stdlib source is in scope once" {
+  val dir = freshTempDir("registered-once")
+  defer {
+    cleanup(dir)
+  }
+  val api = "package Std.Api\n\npub interface Imports {\n  func serve(a: String): Int\n}\n"
+  val host = "package Std.Host\n\nimport Std.Core\nimport Std.Api\n\npub func call(i: Imports): Int {\n  i.serve(\"x\")\n}\n"
+  val pkgSrcs: List[String] = newList()
+  pkgSrcs.add(api)
+  pkgSrcs.add(host)
+  val stdlibSrcs: List[String] = newList()
+  stdlibSrcs.add(fixtureStdCoreSource())
+  stdlibSrcs.add(api)
+  stdlibSrcs.add(host)
+  val noFeatures: List[String] = newList()
+  val noDeps: List[String] = newList()
+  val noDefines: List[String] = newList()
+  val noPaths: List[String] = newList()
+  noPaths.add("")
+  noPaths.add("")
+  val ok = compileProjectToJarBundledWithFeatures(
+    pkgSrcs,
+    Path.join(dir, "once.jar"),
+    "Std.Api",
+    stdlibSrcs,
+    noFeatures,
+    noFeatures,
+    noDeps,
+    noDefines,
+    "0.1.0",
+    noPaths
+  )
+  assertTrue(ok, "compile: the call on the interface of another package resolves")
+}
