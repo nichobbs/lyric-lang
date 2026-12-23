@@ -1902,6 +1902,35 @@ pub record NativeSourcePackage {
   features: Option[PackageFeatureSet] = None
 }
 
+/// `provider` without the standard library's collection externs: their bodies are host bindings, which native code
+/// generation replaces by name, so no interface carries one and none is missing.
+func withoutHostIntrinsics(
+  provider: in (SymbolId, String) -> Option[TirBuild.CarriedBody], interner: in DefPathInterner
+): (SymbolId, String) -> Option[TirBuild.CarriedBody] {
+  { sym: SymbolId, consumer: String ->
+    val none: Option[TirBuild.CarriedBody] = None
+    match defPathKeyOf(interner, sym) {
+      case Some(key) -> if isHostCollectionExtern(key) { none } else { provider(sym, consumer) }
+      case None -> provider(sym, consumer)
+    }
+  }
+}
+
+func isHostCollectionExtern(key: in String): Bool {
+  val prefix = "Std.CollectionsHost::"
+  if not Str.startsWith(key, prefix) {
+    return false
+  }
+  val rest = Str.substring(key, prefix.length)
+  val name = match Str.indexOf(rest, "(") {
+    case Some(at) -> Str.substring(rest, 0, at)
+    case None -> rest
+  }
+  name == "newList" or name == "newListWithCapacity" or name == "newMap" or name == "tryGetValue" or
+    name == "dictGetKeys" or
+    name == "dictGetValues"
+}
+
 /// Whether every source of `pkg` is a `_kernel_native/` file.
 func isNativeKernelPackage(pkg: in NativeSourcePackage): Bool {
   if pkg.paths.count == 0 {
@@ -2562,7 +2591,10 @@ func compileNativeProject(
     val heldBack: List[HeldBack] = newList()
     val carried: Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]] = if used.count > 0 {
       Some(
-        value = pipeCarriedProvider(projDepDefaults, projInterner[0], heldBack, contractsEnabled, false, ownReleaseElided)
+        value = withoutHostIntrinsics(
+          pipeCarriedProvider(projDepDefaults, projInterner[0], heldBack, contractsEnabled, false, ownReleaseElided),
+          projInterner[0]
+        )
       )
     } else {
       None
