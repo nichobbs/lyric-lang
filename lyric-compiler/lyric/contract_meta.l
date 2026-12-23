@@ -1429,8 +1429,8 @@ func hasAnnotationNamed(anns: in List[Annotation], name: in String): Bool {
 // `@axiom` signature — nothing to specialise from either way).
 // The body is the post-`Lyric.Mono` AST, so it may hold block expressions
 // (`EBlock`) from Mono's desugars; `Lyric.Fmt` prints those as an arrow-less
-// `{ … }`, which `Lyric.RestoredPackages`' synthesised source decodes back
-// into a block under its `@contract_source` annotation (#7755).
+// `{ … }`.  No consumer parses a carried body: it reads the package
+// interface (D1565).
 func funcBodyText(fn: in FunctionDecl): Option[String] {
   match fn.body {
     case None -> None

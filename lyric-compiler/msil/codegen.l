@@ -564,7 +564,7 @@ pub record CodegenCtx {
   // `.ctor` MemberRef (via `MNewobjGenericByName`) without re-deriving them.
   genericCtorParams: Map[String, List[MsilType]]
   // Synthesised views of restored DLLs the bundle imports but doesn't ship; seeds cross-assembly tokens (#1272).
-  restoredArtifacts: List[SynthesisedArtifact]
+  restoredArtifacts: List[LoadedArtifact]
   nugetAssemblyPaths: List[String]
   // Nullary union case singletons.  Key = FQN ctor key (e.g. "Pkg.Union$Case");
   // value = FieldDef token (0x04000000 | row) for the static `Instance` field
@@ -720,7 +720,7 @@ pub record ImplEntryMsil {
 
 pub func newCodegenCtx(
   packageName: in String,
-  restoredArtifacts: in List[SynthesisedArtifact],
+  restoredArtifacts: in List[LoadedArtifact],
   nugetAssemblyPaths: in List[String],
   major: in Int,
   minor: in Int,
@@ -2487,7 +2487,7 @@ pub func registerEnumDeclMsil(cctx: in CodegenCtx, pkgName: in String, decl: in 
     // #6638: guard against a re-visit of the SAME (package, enum) pair — e.g.
     // a restored artifact resolved twice into `cctx.restoredArtifacts` (a
     // diamond `[dependencies] path` graph the resolver didn't collapse) feeds
-    // `registerRestoredMembers` the identical `SynthesisedArtifact` twice, so
+    // `registerRestoredMembers` the identical `LoadedArtifact` twice, so
     // `registerEnumDeclMsil` runs twice for the same `pkgName`/`decl`. `Map.add`
     // throws `ArgumentException` on a duplicate key, so an unguarded `.add`
     // here crashed the compiler outright on the SECOND registration instead
@@ -22321,7 +22321,7 @@ func ensureMetadataIndex(cctx: in CodegenCtx): Unit {
   }
   // Phase 4: feed restored-dependency DLLs into the same indexes so types from
   // NuGet-restored assemblies (outside the BCL ref pack) are discoverable.
-  // `SynthesisedArtifact.dllPath` is the on-disk path of the restored DLL;
+  // `LoadedArtifact.dllPath` is the on-disk path of the restored DLL;
   // an empty path means the artifact has no file (e.g. an in-memory-only entry).
   var ri = 0
   while ri < cctx.restoredArtifacts.count {
@@ -25461,7 +25461,7 @@ pub func drainLambdaClosureRecordsMsil(cctx: in CodegenCtx): List[MPackageItem] 
 // §N. Restored-artifact symbol registration.
 // ─────────────────────────────────────────────────────────────────────────────
 //
-// Walk each `SynthesisedArtifact` in `cctx.restoredArtifacts` and seed
+// Walk each `LoadedArtifact` in `cctx.restoredArtifacts` and seed
 // the cross-package symbol tables so consumer-side type references to
 // restored packages resolve to TypeRef rows pointing at the foreign
 // `AssemblyRef`.  Registers type-shaped decls only; MemberRef rows for
@@ -26420,7 +26420,7 @@ func protectedAsRecordMsil(decl: in ProtectedTypeDecl): RecordDecl {
   )
 }
 
-func registerRestoredMembers(cctx: in CodegenCtx, art: in SynthesisedArtifact, scan: in RestoredDllScan): Unit {
+func registerRestoredMembers(cctx: in CodegenCtx, art: in LoadedArtifact, scan: in RestoredDllScan): Unit {
   val instKind = scan.instKind
   // One metadata scan per artifact yields the set of host-class methods whose
   // real return is Task / Task`1<T> (async kickoffs), consumed by
@@ -26527,7 +26527,7 @@ func registerRestoredMembers(cctx: in CodegenCtx, art: in SynthesisedArtifact, s
 // interface-implementing method through the record's slot at run time) (#1602).
 func registerRestoredImpl(
   cctx: in CodegenCtx,
-  art: in SynthesisedArtifact,
+  art: in LoadedArtifact,
   idecl: in ImplDecl,
   ifaceByName: in Map[String, InterfaceDecl],
 ): Unit {
@@ -27186,7 +27186,7 @@ func mkDistinctTypeIR(
 // take the leading `ldc.i4`.  Used to register a restored package's
 // compile-time constants for cross-package inlining.
 // An integer literal, optionally negated, as a restored constant's
-// synthesised source spells it.
+// declaration spells it.
 func restoredIntLiteralMsil(e: in Expr): Option[Long] {
   match e.kind {
     case ELiteral(lit) -> match lit {
@@ -27209,7 +27209,7 @@ func restoredIntLiteralMsil(e: in Expr): Option[Long] {
 }
 
 func foldConstInitToInt(cctx: in CodegenCtx, pkgName: in String, init: in Expr): Int {
-  // The synthesised source re-parses a negative constant as `-N`, which
+  // A negative constant reads as `-N`, which
   // lowers to `ldc N; neg`; fold it here rather than read only the `ldc`.
   // The producer's contract carries only literals in `Int` range (#7403);
   // anything wider comes from an older compiler and is refused rather than
@@ -27234,13 +27234,13 @@ func foldConstInitToInt(cctx: in CodegenCtx, pkgName: in String, init: in Expr):
   }
 }
 
-/// Walk every `SynthesisedArtifact` in `cctx.restoredArtifacts` and
+/// Walk every `LoadedArtifact` in `cctx.restoredArtifacts` and
 /// register its type-shaped public decls into the cross-package
 /// symbol tables.  Call once after `newCodegenCtx`, before the
 /// True for an artifact of the standard library the SDK ships (`Lyric.Stdlib.dll`), whose references `registerStdlibArtifactTokens`
 /// registers under the standard library's own conventions.  Decided by the assembly, not by a `Std.` name: `lyric-logging` is the
 /// package `Std.Logging`, an ordinary restored library (docs/70 phase 5c, D1551).
-pub func isSdkStdlibArtifactMsil(art: in SynthesisedArtifact): Bool {
+pub func isSdkStdlibArtifactMsil(art: in LoadedArtifact): Bool {
   art.dllPath.endsWith("Lyric.Stdlib.dll")
 }
 
@@ -27407,8 +27407,8 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
   // per-package build the consumer compiles separately from the producer,
   // so register each restored package's inlinable constants into
   // `cctx.constValues` here.  The contract writer emits only the
-  // integer-literal const/val forms, so every IConst/IVal in the restored
-  // synthesised source is registrable.  First-wins (containsKey guard)
+  // integer-literal const/val forms, so every IConst/IVal of the restored
+  // package is registrable.  First-wins (containsKey guard)
   // matches the other cross-package registration guards; Std.* is included
   // (a no-op unless the stdlib contract carries inlinable constants, since
   // const inlining emits `ldc.i4` with no cross-assembly ref — the reason

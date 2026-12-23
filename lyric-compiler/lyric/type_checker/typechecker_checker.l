@@ -7563,7 +7563,7 @@ pub func flattenImportedItems(pkgs: in List[ImportedPackage]): List[Item] {
 // last-registered symbol of a given simple name wins every reference —
 // including references inside other packages' signatures.
 pub func checkWithImportedPackages(file: in SourceFile, importedPackages: in List[ImportedPackage]): CheckResult {
-  checkWithImportedPackagesCore(file, importedPackages, true, false, SMSUnchecked, newMap(), newList(), newList())
+  checkWithImportedPackagesCore(file, importedPackages, false, SMSUnchecked, newMap(), newList(), newList())
 }
 
 /// `checkWithImportedPackages` for a build whose backend bridge can say how the
@@ -7579,7 +7579,7 @@ pub func checkWithImportedPackagesExternIter(
   externIter: in Map[String, ExternIterInfo],
   resolver: in List[ExternIterResolver],
 ): CheckResult {
-  checkWithImportedPackagesCore(file, importedPackages, true, native, SMSUnchecked, externIter, resolver, newList())
+  checkWithImportedPackagesCore(file, importedPackages, native, SMSUnchecked, externIter, resolver, newList())
 }
 
 /// `checkWithImportedPackages` for a `--target native` build: the file may
@@ -7590,7 +7590,7 @@ pub func checkWithImportedPackagesExternIter(
 pub func checkWithImportedPackagesForNative(
   file: in SourceFile, importedPackages: in List[ImportedPackage]
 ): CheckResult {
-  checkWithImportedPackagesCore(file, importedPackages, true, true, SMSUnchecked, newMap(), newList(), newList())
+  checkWithImportedPackagesCore(file, importedPackages, true, SMSUnchecked, newMap(), newList(), newList())
 }
 
 /// `checkWithImportedPackages` / `checkWithImportedPackagesForNative` for a
@@ -7603,16 +7603,7 @@ pub func checkWithImportedPackagesForTarget(
   nativeIntrinsics: in Bool,
   stringSurface: in StringMethodSurface,
 ): CheckResult {
-  checkWithImportedPackagesCore(
-    file,
-    importedPackages,
-    true,
-    nativeIntrinsics,
-    stringSurface,
-    newMap(),
-    newList(),
-    newList()
-  )
+  checkWithImportedPackagesCore(file, importedPackages, nativeIntrinsics, stringSurface, newMap(), newList(), newList())
 }
 
 /// `checkWithImportedPackagesForTarget` for a backend bridge that can say how
@@ -7629,7 +7620,6 @@ pub func checkWithImportedPackagesForTargetIter(
   checkWithImportedPackagesCore(
     file,
     importedPackages,
-    true,
     nativeIntrinsics,
     stringSurface,
     externIter,
@@ -7652,16 +7642,7 @@ pub func checkWithImportedPackagesForTargetIterShared(
 ): CheckResult {
   val shared: List[DefPathInterner] = newList()
   shared.add(interner)
-  checkWithImportedPackagesCore(
-    file,
-    importedPackages,
-    true,
-    nativeIntrinsics,
-    stringSurface,
-    externIter,
-    resolver,
-    shared
-  )
+  checkWithImportedPackagesCore(file, importedPackages, nativeIntrinsics, stringSurface, externIter, resolver, shared)
 }
 
 // Records `pkg` in `tbl.duplicatedPackages` when entry `entry` declares a type
@@ -7725,20 +7706,6 @@ func registerNativeIntrinsicTypes(tbl: in SymbolTable, native: in Bool): Unit {
       case _ -> ()
     }
   }
-}
-
-// Contract-surface variant used when re-type-checking a *synthesised*
-// restored-package source (`Lyric.RestoredPackages.synthesiseArtifact`).
-// The synthesised file flattens one package's public decls plus a partial
-// sibling-type preamble; sibling types whose names collide with this
-// package's enum/union case names are deliberately dropped from the
-// preamble (#2514), so preamble record fields may reference types that are
-// absent from the flattened file.  Declaration-position validation (#1228)
-// would report those as unknown — correct for user code, noise here — so
-// this entry point skips the T4 decl pass while keeping every other check.
-pub func checkContractSurface(file: in SourceFile): CheckResult {
-  val empty: List[ImportedPackage] = newList()
-  checkWithImportedPackagesCore(file, empty, false, false, SMSUnchecked, newMap(), newList(), newList())
 }
 
 // T0199: a string-literal template of `format1`-`format4` is checked against
@@ -7809,7 +7776,6 @@ func withoutOwnPackage(packages: in List[ImportedPackage], own: in String): List
 func checkWithImportedPackagesCore(
   file0: in SourceFile,
   allImportedPackages: in List[ImportedPackage],
-  validateDecls: in Bool,
   nativeIntrinsics: in Bool,
   stringSurface: in StringMethodSurface,
   externIter: in Map[String, ExternIterInfo],
@@ -7827,11 +7793,6 @@ func checkWithImportedPackagesCore(
     match mapGet(externIter, iterKey) {
       case Some(info) -> tbl.externIterElems.add(iterKey, info)
       case None -> ()
-    }
-  }
-  for fa in file0.fileAnnotations {
-    if fa.name.segments.count == 1 and fa.name.segments[0] == contractSourceAnnotationName() {
-      tbl.contractSourceFile.add(true)
     }
   }
   for fa in file0.fileAnnotations {
@@ -7987,10 +7948,7 @@ func checkWithImportedPackagesCore(
   // T4: validate declaration-position type references (#1228) so an unknown
   // type in a record/union/interface/opaque/protected/alias/val declaration
   // errors at the declaration instead of silently degrading to Object.
-  // Skipped for synthesised contract-surface checks (see checkContractSurface).
-  if validateDecls {
-    checkDeclTypeRefs(tbl, diag, file.items)
-  }
+  checkDeclTypeRefs(tbl, diag, file.items)
 
   checkReceiverModes(diag, file.items)
 
@@ -8055,11 +8013,7 @@ func checkWithImportedPackagesCore(
       case _ -> {
       }
     }
-    // A contract surface re-checks another package's signatures without that
-    // package's imports; its initialisers were checked when it was built.
-    if validateDecls {
-      checkItemDeclaredInits(tbl, sigs, diag, file.items[m])
-    }
+    checkItemDeclaredInits(tbl, sigs, diag, file.items[m])
     m = m + 1
   }
   symTableEnterFile(tbl, -1)

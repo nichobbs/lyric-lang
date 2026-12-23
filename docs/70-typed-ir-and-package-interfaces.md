@@ -484,8 +484,7 @@ synthesis, `checkContractSurface` and its whitelist, and
   by-value opaque record on native) is in the target section (§9.5), which
   the resolver and checker never read.
   A generic (reifiable) opaque type also needs its field layout, for a
-  consumer that specialises it; format 15 records it (D1565). Until then a
-  backend takes that declaration from the contract metadata.
+  consumer that specialises it; format 15 records it (D1565).
 
 ### 9.3 Producer validation
 
@@ -1178,7 +1177,7 @@ Release after; republish the ecosystem.
 
   Status of 5b part 9 (D1556): the MSIL consumer registers a restored package's functions by name and arity (`<pkg>.<name>/<arity>`, the bare name first-wins), so every overload by arity of a restored function is callable (#10273).
 
-  Status of 5b part 10 (D1558): interface format 14 records the writing compiler's version and source build id (`IfHeader.compilerBuild`, `compilerBuildId`) and ends in a self-hash; a restored artifact that fails it is `I0013`. Readers accept 8 to 14. The same-compiler fast path of #10279 is open.
+  Status of 5b part 10 (D1558): interface format 14 records the writing compiler's version and source build id (`IfHeader.compilerBuild`, `compilerBuildId`) and ends in a self-hash; a restored artifact that fails it is `I0013`. Readers accept 8 to 14. The same-compiler fast path of #10279 was withdrawn (D1565).
 
   Status of 5b part 11 (D1548): a restored generic the consumer cannot specialise (an `invariant:` or contract the interface cannot carry) is `I0008` at the call that needs it, naming the generic and the reason, not `I0004`/`J0010`. Open: #10299 makes those cases carriable.
 
@@ -1189,6 +1188,8 @@ Release after; republish the ecosystem.
   Status of 5c part 1 (D1551): the installed compiled standard library is a restored dependency. With no stdlib source directory reachable (a release install) `Lyric.Emitter.compiledStdlibArtifacts` loads `Lyric.Stdlib.dll` (`Lyric.Stdlib.Jvm.jar`) and every build adds it to its restored artifacts; the checker reads `Std.*` from the embedded interfaces and `Tir.Mono` takes the generic bodies from the interface provider, so the contract metadata carries no generic body for any package (owner ruling of 2026-12-21, D1543). `stdlibSourcesFromCompiledBundle`, its JVM twin and the compiled-bundle branch of `findStdlibSourcesForTarget` are deleted; `lyric prove`, the language server and `[layers]` read the interfaces and contracts. Pinned by `msil_stdlib_interfaces_self_test.l`, `restored_stdlib_async_self_test.l`, `jvm_stdlib_compiled_bundle_self_test.l`. Native is unchanged (source-loaded). Left in 5c: shipping a compiled JVM standard library (none is built today), deleting `ContractMeta*` and the `RestoredPackages` synthesis.
 
   Status of 5c part 2 (D1565): the deletion of the contract metadata goes in slices. The MSIL and JVM code generators build their registries for a restored package from the items of its package interface (`pipeInterfaceSource`), as the checker does, except opaque declarations and records and protected types with methods, which format 15 covers (D1566: opaque fields, written `Self` returns, and the `pub aspect`, `wire` and `config` templates; a library built with an older format is still read from its contract metadata for those). An interface item for a `pub val` whose value is not an `Int`-range integer is marked as computed by the producer, as the contract metadata marks it. Open: removing the fallback and the synthesis (needs carriable defaults, distinct keys for one DefPath key, format 15), `public-api-diff` on interfaces, and ceasing to write the metadata.
+
+  Status of 5c part 3 (D1565 slice 5, D1571): the contract-metadata fallback, the synthesised source, the standalone re-check of a restored dependency and `@contract_source` are deleted; this closes the same-compiler fast path question of #10279. A consumer reads a restored library only from its package interface, which must be format 15 (I0014). The reader decodes 8 to 15 (the format-7 read of D1567 has lapsed). Open: the remaining non-synthesis reads of the contract metadata and `public-api-diff` (slices 2 and 3), then ceasing to write it (slice 6).
 
   Status of 5b part 8 (D1543): the contract metadata carries no generic function body and `generic_carry.l` is deleted (#10237). A consumer of a restored generic reads the typed IR body and the hidden exports from the package interface; `scripts/ci/private-helper-carry-e2e.sh` pins private generic and plain helpers a `pub` generic reaches on both targets. Hidden exports are emitted on MSIL (`[LyricHidden]`, D1205) and the JVM (`ACC_SYNTHETIC`, D1222) and consumed (`readCarriedBody` through `Tir.Mono`: MSIL D1208, JVM D1232); native builds compile their dependencies from source and have no restored-dependency path to emit or consume them for (#10262).
 
@@ -1229,6 +1230,7 @@ The acceptance measure for the incremental-build gains of phases 2 to 5 is `scri
 | I0010 | a backend's linkage writer cannot read back the interface it was handed, cannot write the table into it, or (JVM) cannot parse the class file it emitted (D1550) |
 | I0011 | the interface declares more overloads of one name and arity than the backend emitted methods; the overload with none has no entry (D1550) |
 | I0013 | a restored artifact's package interface does not match its self-hash: it is corrupted or was edited (D1558) |
+| I0014 | a restored library's package interface is missing or older than format 15: it was built by an older lyric; rebuild and republish it, then restore (D1565) |
 | W0033 | retired (D311): a name reached only through a whole import of a package that is not re-exported, the warning mode of §4.3's D141 change; such a name is now T0020 |
 | T0224 | cannot infer a type argument; write it explicitly |
 | T0219 | a name a file sees only through a sibling file's import (§4.1; the warning `W0032` until D300) |

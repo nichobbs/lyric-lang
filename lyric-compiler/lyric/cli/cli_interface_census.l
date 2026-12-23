@@ -9,7 +9,6 @@ import Lyric.Symbols
 import Lyric.Iface
 import Lyric.IfaceItems
 import Lyric.ContractMeta as Meta
-import Lyric.RestoredPackages as Restored
 
 // ─────────────────────────────────────────────────────────────────────────────
 // `lyric interface census <assembly.dll|library.jar>` (docs/70 phase 5b)
@@ -200,8 +199,25 @@ func isAddition(shape: in String): Bool {
   Str.startsWith(shape, "pub val ") or Str.startsWith(shape, "pub const ") or Str.startsWith(shape, "internal ")
 }
 
+/// The contract's declarations as source, heads only: the census compares signatures.  A `@pure` function keeps the
+/// marker, and an interface with no body in its `repr` gets an empty one so it parses.
+func contractSource(c: in Meta.Contract): String {
+  var sb = "package " + c.packageName + "\n\n"
+  for d in c.decls {
+    if d.kind == "func" and d.isPure {
+      sb = sb + "@pure\n"
+    }
+    if d.kind == "interface" and Str.indexOfRaw(d.repr, "{") < 0 {
+      sb = sb + d.repr + " {}\n"
+    } else {
+      sb = sb + d.repr + "\n"
+    }
+  }
+  sb
+}
+
 func contractShapesOf(c: in Meta.Contract): List[String] {
-  val src = Restored.synthesiseSource(c, newList())
+  val src = contractSource(c)
   val res: List[String] = newList()
   for s in itemShapes(parse(src).file.items) {
     if not isDefaultThunk(s) {
@@ -290,7 +306,6 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
       var genericFns = 0
       var carriedBodies = 0
       var onlyIface = 0
-      var readable = 0
       for entry in found {
         val interner = newDefPathInterner()
         match decodeIface(entry.bytes, interner) {
@@ -327,14 +342,6 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
                 built.notes
               )
               packages = packages + 1
-              if defaultsCarried(iface) and keysUnique(iface) {
-                readable = readable + 1
-              } else {
-                Console.println(
-                  iface.header.pkg +
-                    ": a default is not carried or two declarations share a key, so a consumer reads this package from its contract metadata"
-                )
-              }
               onlyContract = onlyContract + line.onlyContract.count
               onlyIface = onlyIface + line.onlyIface.count
               val differs = line.onlyContract.count + line.onlyIface.count + line.notes.count
@@ -380,11 +387,7 @@ func cmdInterfaceCensus(argv: in slice[String]): Int {
           toString(onlyContract) +
           " declarations only in the contract, " +
           toString(onlyIface) +
-          " only in the interface); " +
-          toString(readable) +
-          " of " +
-          toString(packages) +
-          " packages are read from their interface by a consumer's checker"
+          " only in the interface)"
       )
       status
     }

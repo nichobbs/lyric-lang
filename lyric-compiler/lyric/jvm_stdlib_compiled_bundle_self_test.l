@@ -375,12 +375,12 @@ test "a jar-restored generic the interface cannot describe is I0008" {
     ),
     "the library compiles"
   )
-  val restored: List[RP.SynthesisedArtifact] = newList()
+  val restored: List[RP.LoadedArtifact] = newList()
   match RP.loadRestoredPackageJvm(libJar) {
     case Ok(arts) -> {
       for a in arts {
-        match RP.synthesiseArtifact(a, newList()) {
-          case Ok(syn) -> restored.add(syn)
+        match RP.loadArtifact(a) {
+          case Ok(loaded) -> restored.add(loaded)
           case Err(e) -> panic(RP.errorMessage(e))
         }
       }
@@ -523,12 +523,12 @@ test "a jar-restored library's match, block, lambda and interface-call contracts
     ),
     "the library compiles"
   )
-  val restored: List[RP.SynthesisedArtifact] = newList()
+  val restored: List[RP.LoadedArtifact] = newList()
   match RP.loadRestoredPackageJvm(libJar) {
     case Ok(arts) -> {
       for a in arts {
-        match RP.synthesiseArtifact(a, newList()) {
-          case Ok(syn) -> restored.add(syn)
+        match RP.loadArtifact(a) {
+          case Ok(loaded) -> restored.add(loaded)
           case Err(e) -> panic(RP.errorMessage(e))
         }
       }

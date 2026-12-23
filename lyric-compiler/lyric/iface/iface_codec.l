@@ -42,14 +42,10 @@ pub val ifaceMagic3: Int = 73
 /// the printed `pub` aspect, wire and config templates (`IfDTemplate`), and a member's written `Self` return type.
 pub val ifaceFormatVersion: Int = 15
 
-/// The oldest version a reader accepts: the one the 0.7.16 seed writes, so an artifact it built keeps a meaning
-/// (docs/70 §12.2, #10332).  Versions 7 and 8 have no per-function level, proof status or contracts, and a
-/// function read from them is `@runtime_checked` with no recorded contract.  A newer version is never read.
-pub val ifaceMinFormatVersion: Int = 7
-
-/// The first version that records `isGenerator`, on a function's declaration and on a signature (D1038).
-/// An older interface has neither byte.
-pub val ifaceGeneratorFlagVersion: Int = 8
+/// The oldest version a reader decodes (docs/70 §12.2).  Version 8 has no per-function level, proof status or
+/// contracts, and a function read from it is `@runtime_checked` with no recorded contract.  A newer version is never
+/// read.  A library a build consumes needs `Lyric.RestoredPackages.requiredInterfaceFormat`.
+pub val ifaceMinFormatVersion: Int = 8
 
 /// Collects the body of an interface and the string table it refers to.
 /// `err` is the first thing the model could not be encoded as (a type that
@@ -150,7 +146,7 @@ func selfHashOf(bytes: in slice[Byte]): String {
 }
 
 /// The format version `bytes` declares when it starts as an interface image whose version fits one byte; `None` otherwise.
-func declaredIfaceVersion(bytes: in slice[Byte]): Option[Int] {
+pub func declaredIfaceVersion(bytes: in slice[Byte]): Option[Int] {
   if bytes.length < 5 {
     return None
   }

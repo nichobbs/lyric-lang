@@ -464,7 +464,7 @@ test "the expanded API and plugin packages type-check" {
   packages.add(ProjectPackagePayload(name = "Acme.Editor", sources = [apiSource()], paths = ["editor.l"]))
   packages.add(ProjectPackagePayload(name = "Acme.GitTools", sources = [pluginSource()], paths = ["gittools.l"]))
   val none: List[String] = newList()
-  val noArts: List[SynthesisedArtifact] = newList()
+  val noArts: List[LoadedArtifact] = newList()
   val noDeps: List[ProjectPackagePayload] = newList()
   val located = checkProjectTypes(packages, Emitter.findStdlibSources(), none, none, noArts, "0.1.0", noDeps, none)
   assertEqual(errorsOf(located), "", "type errors in the expanded packages")

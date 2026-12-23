@@ -1079,11 +1079,6 @@ pub record SymbolTable {
   /// visible, keyed `<fileId>|<name>` so each is reported once per file.
   siblingImportKeys: Map[String, Bool]
   siblingImportErrors: List[Diagnostic]
-  /// Non-empty when the checked file is `@contract_source`: a restored
-  /// dependency's metadata synthesised back into source, whose preamble copies
-  /// sibling packages' types into the file's own package, so a qualified type
-  /// there may resolve to the copy (docs/70 phase 5 removes the synthesis).
-  contractSourceFile: List[Bool]
   /// The `String` method surface of the target being checked for (one slot,
   /// empty while unset, which is `SMSUnchecked`).
   stringSurface: List[StringMethodSurface]
@@ -1271,7 +1266,6 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
   stdCollectionsHostIndexed.add(0)
   SymbolTable(
     symbols = newList(),
-    contractSourceFile = newList(),
     stringSurface = newList(),
     scopePkg = newList(),
     scopeImports = newList(),

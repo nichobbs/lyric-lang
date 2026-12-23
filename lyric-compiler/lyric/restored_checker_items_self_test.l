@@ -1,6 +1,6 @@
-//! restored_checker_items_self_test.l - Lyric.Pipeline.pipeRestoredCheckerItems (docs/70 phase 5b, D1541):
-//! a restored dependency's declarations are read from its package interface when the interface is
-//! registered and readable, and from the contract metadata's source otherwise.
+//! restored_checker_items_self_test.l - Lyric.Pipeline.pipeInterfaceItems and pipeCrossPackageItemsOf (docs/70 phase 5c,
+//! D1565): a restored dependency's declarations are read from its package interface, and a consumer's checker sees the ones
+//! another package can name.
 @test_module
 package Lyric.RestoredCheckerItemsSelfTest
 
@@ -53,90 +53,15 @@ func joined(xs: in List[String]): String {
   s
 }
 
-test "a registered interface supplies the items, not the contract source" {
+test "a registered interface supplies the declarations, and the checker reads the ones another package can name" {
   val dep = pipeNewDepDefaults()
-  TirBuild.registerInterface(dep, "P", bytesOf("package P\n\npub func fromInterface(): Int {\n  1\n}\n"))
-  val source = parse("package P\n\npub func fromSource(): Int {\n  2\n}\n").file
-  val got = pipeRestoredCheckerItems(dep, pipeInterfaceExternNames(dep, newList()), "P", source)
-  assertTrue(got.fromInterface, "read from the interface")
-  assertEqual(joined(funcNames(got.items)), "fromInterface,", "the interface's declarations")
-}
-
-test "a package with no registered interface is read from its source" {
-  val dep = pipeNewDepDefaults()
-  val source = parse("package P\n\npub func fromSource(): Int {\n  2\n}\n\nfunc hidden(): Int {\n  3\n}\n").file
-  val got = pipeRestoredCheckerItems(dep, pipeInterfaceExternNames(dep, newList()), "P", source)
-  assertTrue(not got.fromInterface, "read from the source")
-  assertEqual(joined(funcNames(got.items)), "fromSource,", "only what another package can name")
-}
-
-test "an interface that does not decode falls back to the source" {
-  val dep = pipeNewDepDefaults()
-  val junk: slice[Byte] = [1u8, 2u8, 3u8]
-  TirBuild.registerInterface(dep, "P", junk)
-  val source = parse("package P\n\npub func fromSource(): Int {\n  2\n}\n").file
-  val got = pipeRestoredCheckerItems(dep, pipeInterfaceExternNames(dep, newList()), "P", source)
-  assertTrue(not got.fromInterface, "read from the source")
-  assertEqual(joined(funcNames(got.items)), "fromSource,", "the source's declarations")
-}
-
-test "two declarations of one key keep a package on its contract source (D1541)" {
-  val pr = parse("package P\n\npub func f(n: Int): Int {\n  n\n}\n")
-  val res = check(renumberNodeIds(pr.file).file)
-  match buildIface(res, newList(), targets()) {
-    case Ok(iface) -> {
-      val twice: List[IfDecl] = newList()
-      for d in iface.decls {
-        twice.add(d)
-        twice.add(d)
-      }
-      match encodeIface(iface.copy(decls = twice), res.symbols.interner) {
-        case Ok(bytes) -> {
-          val dep = pipeNewDepDefaults()
-          TirBuild.registerInterface(dep, "P", bytes)
-          val source = parse("package P\n\npub func fromSource(): Int {\n  2\n}\n").file
-          val got = pipeRestoredCheckerItems(dep, pipeInterfaceExternNames(dep, newList()), "P", source)
-          assertTrue(not got.fromInterface, "read from the source")
-          assertEqual(joined(funcNames(got.items)), "fromSource,", "the source's declarations")
-        }
-        case Err(msg) -> assertTrue(false, "the interface encodes: " + msg)
-      }
-    }
-    case Err(errs) -> assertTrue(false, "the interface builds: " + joined(errs))
-  }
-}
-
-test "a default the interface does not carry keeps a package on its contract source (D1541)" {
-  val pr = parse("package P\n\npub func fill(n: Int = 3): Int {\n  n\n}\n")
-  val res = check(renumberNodeIds(pr.file).file)
-  match buildIface(res, newList(), targets()) {
-    case Ok(iface) -> {
-      val stripped: List[IfDecl] = newList()
-      for d in iface.decls {
-        match d.detail {
-          case IfDFunc(tps, params, ret, isAsync, isAxiom, isPure, isGenerator) -> {
-            val ps: List[IfParam] = newList()
-            for p in params {
-              ps.add(p.copy(dflt = None))
-            }
-            stripped.add(d.copy(detail = IfDFunc(tps, ps, ret, isAsync, isAxiom, isPure, isGenerator)))
-          }
-          case _ -> stripped.add(d)
-        }
-      }
-      match encodeIface(iface.copy(decls = stripped), res.symbols.interner) {
-        case Ok(bytes) -> {
-          val dep = pipeNewDepDefaults()
-          TirBuild.registerInterface(dep, "P", bytes)
-          val source = parse("package P\n\npub func fromSource(): Int {\n  2\n}\n").file
-          val got = pipeRestoredCheckerItems(dep, pipeInterfaceExternNames(dep, newList()), "P", source)
-          assertTrue(not got.fromInterface, "read from the source")
-        }
-        case Err(msg) -> assertTrue(false, "the interface encodes: " + msg)
-      }
-    }
-    case Err(errs) -> assertTrue(false, "the interface builds: " + joined(errs))
-  }
+  TirBuild.registerInterface(
+    dep,
+    "P",
+    bytesOf("package P\n\npub func named(): Int {\n  1\n}\n\nfunc hidden(): Int {\n  2\n}\n")
+  )
+  val items = pipeInterfaceItems(dep, pipeInterfaceExternNames(dep, newList()), "P")
+  assertEqual(joined(funcNames(pipeCrossPackageItemsOf(items))), "named,", "only what another package can name")
 }
 
 // A host type declared under a different name by each package (`System.DateTime` is `Instant` in one and `FileTime` in another): a

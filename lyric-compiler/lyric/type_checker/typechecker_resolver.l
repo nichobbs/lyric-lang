@@ -1144,9 +1144,6 @@ func qualifiedTypeOwnerAccepts(tbl: in SymbolTable, ownerPkg: in String, sym: in
   if sym.originPackage.length == 0 or sym.originPackage == ownerPkg {
     return true
   }
-  if tbl.contractSourceFile.count > 0 and sym.originPackage == symTableScopePkg(tbl) {
-    return true
-  }
   if symTablePackageHasAnySymbol(tbl, ownerPkg) {
     return false
   }

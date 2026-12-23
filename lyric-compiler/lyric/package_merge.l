@@ -280,13 +280,12 @@ func fileGatedOut(anns: in List[Annotation], activeFeatures: in List[String], ta
 
 /// The file-level annotations that change how the whole package is parsed
 /// or compiled, so every file of a package must agree on each of them
-/// (B0014): `@contract_source` (block braces, `Lyric.Parser`), the
+/// (B0014): the
 /// wrapping-arithmetic marker (`Lyric.Pipeline.wrappingArithMarker`),
 /// `@test_module` and `@bench_module` (the package is a test or benchmark
 /// module).
 pub func unitModeAnnotations(): List[String] {
   val xs: List[String] = newList()
-  xs.add(contractSourceAnnotationName())
   xs.add("__lyric_wrapping_arith")
   xs.add("test_module")
   xs.add("bench_module")
