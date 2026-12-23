@@ -229,6 +229,15 @@ func aliasTargetOf(decl: in TypeAliasDecl): Option[TypeExpr] {
   }
 }
 
+/// The DefPath of the dot-named function `Type.member`: under `Type`, with a marked segment (`member!fn(..)`).  A type may declare
+/// a method of the same name and parameter types in its own body, which is another declaration (`o.m()` calls that one,
+/// `Type.m(o)` the function, docs/01 §5).  The mark is always there, so adding such a method never renames the function (D1563).
+pub func dottedDefPath(pkg: in String, name: in String, params: in List[Param]): DefPath {
+  val dot = dotIndex(name)
+  val owner = typeDefPath(pkg, name.substring(0, dot))
+  methodDefPath(owner, name.substring(dot + 1) + dottedSegmentMark(), params)
+}
+
 /// Register the declarations of `items`, which package `pkg` declares.
 pub func registerItems(tbl: in DeclTable, pkg: in String, items: in List[Item]): Unit {
   for it in items {
@@ -402,9 +411,9 @@ func registerFunc(tbl: in DeclTable, pkg: in String, decl: in FunctionDecl, vis:
   val dot = dotIndex(decl.name)
   if dot > 0 {
     // `func Type.method(...)`: a method of `Type`, reached through a receiver.
-    val owner = typeDefPath(pkg, decl.name.substring(0, dot))
     val member = decl.name.substring(dot + 1)
-    val _ = addDecl(tbl, pkg, methodDefPath(owner, member, decl.params), member, SKMethod, vis, None, false, decl.span)
+    val path = dottedDefPath(pkg, decl.name, decl.params)
+    val _ = addDecl(tbl, pkg, path, member, SKMethod, vis, None, false, decl.span)
   } else {
     val _ = addDecl(tbl, pkg, funcDefPath(pkg, decl.name, decl.params), decl.name, SKFunc, vis, None, true, decl.span)
   }

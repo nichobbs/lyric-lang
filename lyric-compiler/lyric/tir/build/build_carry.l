@@ -69,6 +69,7 @@ pub func dottedToMemberKey(key: in String): Option[String] {
   }
   Some(
     value = key.substring(0, sep + 2) + name.substring(0, dot) + "::" + name.substring(dot + 1, name.length - dot - 1) +
+      dottedSegmentMark() +
       head.substring(open, head.length - open)
   )
 }
@@ -103,9 +104,17 @@ pub func readCarriedDefault(
   it: in DefPathInterner,
 ): Option[IfDefault] {
   val i = match readDepIface(dep, cache, keyPackage(key), it) { case Some(x) -> x; case None -> return None }
-  match paramDefaultWithEntries(i, key, name) {
+  // A dot-named function is declared under another key than the one a call names it by (`dottedToMemberKey`).
+  val declared = match dottedToMemberKey(key) {
+    case Some(mk) -> paramDefaultWithEntries(i, mk, name)
+    case None -> None
+  }
+  match declared {
     case Some(d) -> Some(value = d)
-    case None -> fieldDefaultOf(i, key, name)
+    case None -> match paramDefaultWithEntries(i, key, name) {
+      case Some(d) -> Some(value = d)
+      case None -> fieldDefaultOf(i, key, name)
+    }
   }
 }
 
@@ -238,11 +247,27 @@ func ownerInfoOf(i: in Iface, path: in DefPath): Option[OwnerInfo] {
   None
 }
 
-/// Whether `dkey` is the key `memberKey` (a callee's key mapped by `dottedToMemberKey`) names.
-func declaredDotted(memberKey: in Option[String], dkey: in String): Bool {
+/// Whether `d`, declared at `dkey`, is the dot-named function a callee key mapped by `dottedToMemberKey` (`memberKey`) names.
+/// An interface written before format 15 declares it without the mark (`Lyric.Resolve.dottedDefPath`); what a type declares in
+/// its own body is never a dot-named function.
+func declaredDotted(memberKey: in Option[String], d: in IfDecl, dkey: in String): Bool {
   match memberKey {
-    case Some(mk) -> sameKey(dkey, mk)
+    case Some(mk) -> sameKey(dkey, mk) or (not d.attrs.inBody and sameKey(dkey, unmarkedKey(mk)))
     case None -> false
+  }
+}
+
+// `memberKey` without the mark of a dot-named function's segment.
+func unmarkedKey(memberKey: in String): String {
+  var open = 0
+  while open < memberKey.length and memberKey.substring(open, 1) != "(" {
+    open = open + 1
+  }
+  val mark = dottedSegmentMark()
+  if open >= mark.length and memberKey.substring(open - mark.length, mark.length) == mark {
+    memberKey.substring(0, open - mark.length) + memberKey.substring(open, memberKey.length - open)
+  } else {
+    memberKey
   }
 }
 
@@ -253,10 +278,22 @@ func isMethodDecl(d: in IfDecl): Bool {
   }
 }
 
+// Where the parameter list of a DefPath segment starts, its length when it has none.
+func paramsStart(segment: in String): Int {
+  var open = 0
+  while open < segment.length and segment.substring(open, 1) != "(" {
+    open = open + 1
+  }
+  open
+}
+
 /// The path the checker gives a dot-named function: the method path `[Owner, name(..)]` as the one segment `Owner.name(..)`.
 func dottedFuncPath(p: in DefPath): DefPath {
   val segs: List[String] = newList()
-  segs.add(p.segments[0] + "." + p.segments[1])
+  segs.add(
+    p.segments[0] + "." + segmentName(p.segments[1]) +
+      p.segments[1].substring(paramsStart(p.segments[1]), p.segments[1].length - paramsStart(p.segments[1]))
+  )
   DefPath(pkg = p.pkg, segments = segs)
 }
 
@@ -290,7 +327,7 @@ pub func readCarriedBody(
     val dkey = defPathKey(d.path)
     // A dot-named function (`Vec.total`) is declared as a method of its first segment's type, and is a function of its own, not a member:
     // its parameters are all its own (D1492).
-    val isDotted = not sameKey(dkey, key) and declaredDotted(memberKey, dkey) and d.path.segments.count == 2
+    val isDotted = not sameKey(dkey, key) and declaredDotted(memberKey, d, dkey) and d.path.segments.count == 2
     if sameKey(dkey, key) or isDotted {
       match d.detail {
         case IfDFunc(tps, ps, ret, isAsync, _, _, isGenerator) -> match d.body {
@@ -472,8 +509,9 @@ func uncarriableReason(
   dep: in DepDefaults, cache: in Map[String, Iface], key: in String, it: in DefPathInterner
 ): Option[String] {
   val i = match readDepIface(dep, cache, keyPackage(key), it) { case Some(x) -> x; case None -> return None }
+  val memberKey = dottedToMemberKey(key)
   for d in i.decls {
-    if sameKey(defPathKey(d.path), key) {
+    if sameKey(defPathKey(d.path), key) or declaredDotted(memberKey, d, defPathKey(d.path)) {
       match d.detail {
         case IfDFunc(tps, ps, _, _, _, _, _) -> {
           if tps.count == 0 {

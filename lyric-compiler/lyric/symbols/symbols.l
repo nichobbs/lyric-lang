@@ -149,3 +149,22 @@ pub func symbolIdOfKey(it: in DefPathInterner, key: in String): Option[SymbolId]
     case None -> None
   }
 }
+
+/// What marks the last segment of a dot-named function's DefPath (`member!fn(..)`, `Lyric.Resolve.dottedDefPath`).
+pub func dottedSegmentMark(): String {
+  "!fn"
+}
+
+/// The name a DefPath segment spells: what comes before its parameter list, without a dot-named function's mark.
+pub func segmentName(segment: in String): String {
+  var open = 0
+  while open < segment.length and segment.substring(open, 1) != "(" {
+    open = open + 1
+  }
+  val mark = dottedSegmentMark()
+  if open >= mark.length and segment.substring(open - mark.length, mark.length) == mark {
+    segment.substring(0, open - mark.length)
+  } else {
+    segment.substring(0, open)
+  }
+}

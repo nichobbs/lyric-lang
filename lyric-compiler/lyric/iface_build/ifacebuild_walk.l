@@ -23,7 +23,7 @@ import Lyric.IfaceConv
 import Lyric.Version.{VERSION, BUILD_ID}
 import Lyric.VerifierIface.{ProofInput, ProvenCandidate, OwnFnInfo, resolveProven, verifierVersion}
 import Lyric.ModeChecker
-import Lyric.Resolve.{funcDefPath, implDefPath, methodDefPath, reexportsOf, typeDefPath}
+import Lyric.Resolve.{dottedDefPath, funcDefPath, implDefPath, methodDefPath, reexportsOf, typeDefPath}
 import Lyric.TypeChecker.{CheckResult, functionIsGenerator, GenericContext, newGenericContext, gctxPushOwned, resolveType}
 
 func visOf(v: in Option[Visibility]): IfVis {
@@ -725,8 +725,7 @@ func addVisibleItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, vis: in 
       val dot = indexOfDot(decl.name)
       if dot > 0 {
         val owner = typeDefPath(pkg, decl.name.substring(0, dot))
-        val member = decl.name.substring(dot + 1)
-        val path = methodDefPath(owner, member, decl.params)
+        val path = dottedDefPath(pkg, decl.name, decl.params)
         val ownerSelf = match mapGet(bc.owners, decl.name.substring(0, dot)) {
           case Some(n) -> Some(value = selfOfType(internDefPath(bc.tbl.interner, owner), n))
           case None -> None
@@ -984,8 +983,7 @@ func attrsByKey(pkg: in String, file: in SourceFile): Map[String, IfAttrs] {
       case IFunc(fn) -> {
         val dot = indexOfDot(fn.name)
         if dot > 0 {
-          val owner = typeDefPath(pkg, fn.name.substring(0, dot))
-          m.add(defPathKey(methodDefPath(owner, fn.name.substring(dot + 1), fn.params)), funcAttrs(fn, false))
+          m.add(defPathKey(dottedDefPath(pkg, fn.name, fn.params)), funcAttrs(fn, false))
         } else {
           m.add(defPathKey(funcDefPath(pkg, fn.name, fn.params)), funcAttrs(fn, false))
         }
@@ -1400,14 +1398,10 @@ func dotNamedKeys(file: in SourceFile): Map[String, Bool] {
   val pkg = modulePathJoin(file.packageDecl.path.segments)
   for it in file.items {
     match it.kind {
-      case IFunc(decl) -> {
-        val dot = indexOfDot(decl.name)
-        if dot > 0 {
-          val owner = typeDefPath(pkg, decl.name.substring(0, dot))
-          val key = defPathKey(methodDefPath(owner, decl.name.substring(dot + 1), decl.params))
-          if not res.containsKey(key) {
-            res.add(key, true)
-          }
+      case IFunc(decl) -> if indexOfDot(decl.name) > 0 {
+        val key = defPathKey(dottedDefPath(pkg, decl.name, decl.params))
+        if not res.containsKey(key) {
+          res.add(key, true)
         }
       }
       case _ -> ()

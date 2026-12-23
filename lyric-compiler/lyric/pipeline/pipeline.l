@@ -3508,6 +3508,10 @@ pub func pipeTirDiagnostics(tbl: in SymbolTable, pb: in TirBuild.PackageBuild): 
         // A program the host's metadata or the backend's own rules show can never build or link (D616, D681) is the
         // user's error, which the backend refuses under the same code and wording through its own path (a
         // structured diagnostic of the emit result, a coded panic); the gate does not report it a second time.
+        // I0017 has no backend rule of its own, so the gate reports it.
+        if msg.startsWith("I0017:") {
+          diags.add(errorDiagnostic("I0017", pipeWithoutCode(msg, "I0017"), pipeSpanOfMessage(msg, declSpan)))
+        }
         continue
       } else {
         diags.add(

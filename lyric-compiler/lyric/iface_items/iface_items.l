@@ -88,10 +88,7 @@ func lastSegment(key: in String): String {
 
 /// The part of a method or function segment before its `(` parameter key.
 func nameOfSegment(seg: in String): String {
-  match seg.indexOf("(") {
-    case Some(i) -> seg.substring(0, i)
-    case None -> seg
-  }
+  segmentName(seg)
 }
 
 /// An extern type's name as the host names it: `System.Collections.Generic.List`1` is `List`.
@@ -393,8 +390,14 @@ func whereOf(tps: in List[TTypeParam], c: in ItemsCtx): Option[WhereClause] {
   }
 }
 
+// A default's value is read from the interface where a call needs it (`Lyric.Tir.Build.readCarriedDefault`); the declaration
+// itself holds a marker that no code may treat as a value (`isUncarriedDefaultMark`).
 func placeholderDefault(): Option[Expr] {
-  Some(value = intExpr(0))
+  val args: List[CallArg] = newList()
+  args.add(CAPositional(expr = Expr(kind = ELiteral(lit = LString(text = uncarriedDefaultText())), span = sp())))
+  Some(
+    value = Expr(kind = ECall(fn = Expr(kind = EPath(path = pathOf("panic")), span = sp()), args = args), span = sp())
+  )
 }
 
 func paramOf(c: in ItemsCtx, p: in IfParam): Param {

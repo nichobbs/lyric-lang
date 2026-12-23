@@ -170,6 +170,7 @@ declare -A WEIGHT=(
   [scripts/ci/nuget-extern-upcast-e2e.sh]=20
   [scripts/ci/generic-char-e2e.sh]=12
   [scripts/ci/generic-opaque-restored-e2e.sh]=10
+  [scripts/ci/dotted-method-collision-e2e.sh]=10
   [scripts/ci/msil-impl-inherits-foreign-e2e.sh]=40
   [scripts/ci/package-cycle-e2e.sh]=6
   [scripts/ci/reexported-iface-impl-e2e.sh]=12
@@ -469,6 +470,7 @@ e2e_entries=(
   scripts/ci/tool-pack-e2e.sh
   scripts/ci/unit-lambda-cross-package-e2e.sh
   scripts/ci/generic-opaque-restored-e2e.sh
+  scripts/ci/dotted-method-collision-e2e.sh
   scripts/ci/package-cycle-e2e.sh
   scripts/ci/reexported-iface-impl-e2e.sh
   scripts/ci/search-consumer-e2e.sh
@@ -813,6 +815,11 @@ if run_here "scripts/ci/generic-opaque-restored-e2e.sh"; then
   echo "=== scripts/ci/generic-opaque-restored-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/generic-opaque-restored-e2e.sh
   ran="$ran generic-opaque-restored-e2e"
+fi
+if run_here "scripts/ci/dotted-method-collision-e2e.sh"; then
+  echo "=== scripts/ci/dotted-method-collision-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/dotted-method-collision-e2e.sh
+  ran="$ran dotted-method-collision-e2e"
 fi
 if run_here "scripts/ci/reexported-iface-impl-e2e.sh"; then
   echo "=== scripts/ci/reexported-iface-impl-e2e.sh ==="

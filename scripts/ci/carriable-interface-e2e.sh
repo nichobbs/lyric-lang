@@ -146,6 +146,7 @@ func main(): Unit {
   println(unbox(makeBox(1), "a"))
   val c: Cell[String] = Cell()
   println(peek(c, "b"))
+  println(toString(c.get()))
   println(sized(two(1), "c"))
   println(inLambda(1, "d"))
   println(inBlock(1, "e"))
@@ -164,7 +165,7 @@ set +e
 got="$(cd "$work/out" && dotnet exec CarryApp.dll 2> err.log)"
 rc=$?
 set -e
-want=$'a\nb\nc\nd\ne\nf\n2\n5\n6'
+want=$'a\nb\n1\nc\nd\ne\nf\n2\n5\n6'
 if [ "$got" != "$want" ] || [ "$rc" = 0 ] || ! grep -q "PreconditionViolated: CarryLib.inArm" "$work/out/err.log"; then
   echo "::error::carried contracts or defaults misbehaved (rc=$rc)"
   printf '%s\n' "$got"
