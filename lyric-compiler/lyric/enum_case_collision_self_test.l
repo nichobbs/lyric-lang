@@ -620,6 +620,9 @@ test "jvm: bare enum-case construction and pattern match resolve against each en
 // and should be a pure no-op.
 func dupEnumLibSource(): String {
   "package DupEnumLib\n" + "\n" + "pub enum Shade {\n" + "  case Light\n" + "  case Dark\n" + "}\n" + "\n" +
+    // A `Bool` value is inlined under a second registration guard (`constValueTypes`).
+    "pub val enabled: Bool = true\n" +
+    "\n" +
     "pub func labelOf(s: in Shade): String {\n" +
     "  match s {\n" +
     "    case Light -> \"Light\"\n" +
@@ -631,6 +634,7 @@ func dupEnumLibSource(): String {
 func dupEnumAppSource(): String {
   "package DupEnumApp\n" + "\n" + "import DupEnumLib\n" + "\n" + "func main(): Int {\n" +
     "  println(DupEnumLib.labelOf(DupEnumLib.Dark))\n" +
+    "  println(toString(DupEnumLib.enabled))\n" +
     "  0\n" +
     "}\n"
 }
@@ -706,7 +710,11 @@ test "dotnet: a restored artifact registered twice does not crash enum registrat
   cleanup(appDir)
   cleanup(libDir)
   assertEqualInt(result.exitCode, 0, "dupenum: exit 0 expected (stderr=" + result.stderr + ")")
-  assertEqual(Str.trim(result.stdout), "Dark", "dupenum: duplicate-registered enum still resolves the right ordinal")
+  assertEqual(
+    Str.replace(Str.trim(result.stdout), "\r", ""),
+    "Dark\ntrue",
+    "dupenum: duplicate-registered enum and value still resolve"
+  )
 }
 
 func copyFileDup(src: in String, dest: in String): Unit {
