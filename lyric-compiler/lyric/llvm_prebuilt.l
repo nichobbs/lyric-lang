@@ -44,6 +44,10 @@ pub record NativeBuildRecord {
   pkg: String
   rtAbi: Int
   nativeAbi: Int
+  /// The SHA-256 of the `.lyri` and of the archive written with this record: a file taken from another build of the
+  /// library is refused, since its layouts and vtable slots need not match the code.
+  interfaceHash: String
+  archiveHash: String
   /// The LLVM major that wrote the library's ThinLTO bitcode (0 when the archive holds objects only).
   llvmMajor: Int
   compiler: String
@@ -83,6 +87,12 @@ pub func renderNativeRecord(r: in NativeBuildRecord): String {
     "\n" +
     "native_abi = " +
     toString(r.nativeAbi) +
+    "\n" +
+    "interface_sha256 = " +
+    quoted(r.interfaceHash) +
+    "\n" +
+    "archive_sha256 = " +
+    quoted(r.archiveHash) +
     "\n" +
     "llvm_major = " +
     toString(r.llvmMajor) +
@@ -177,6 +187,8 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
   var rtAbi = -1
   var nativeAbi = -1
   var llvmMajor = 0
+  var interfaceHash = ""
+  var archiveHash = ""
   var format = -1
   var compiler = ""
   var stdPackages: List[String] = newList()
@@ -241,6 +253,10 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
       rtAbi = match Parse.parseOptInt(value) { case Some(v) -> v; case None -> return Err(error = bad) }
     } else if key == "native_abi" {
       nativeAbi = match Parse.parseOptInt(value) { case Some(v) -> v; case None -> return Err(error = bad) }
+    } else if key == "interface_sha256" {
+      interfaceHash = match parseString(value) { case Some(s) -> s; case None -> return Err(error = bad) }
+    } else if key == "archive_sha256" {
+      archiveHash = match parseString(value) { case Some(s) -> s; case None -> return Err(error = bad) }
     } else if key == "llvm_major" {
       llvmMajor = match Parse.parseOptInt(value) { case Some(v) -> v; case None -> return Err(error = bad) }
     } else if key == "compiler" {
@@ -269,6 +285,8 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
       rtAbi = rtAbi,
       nativeAbi = nativeAbi,
       llvmMajor = llvmMajor,
+      interfaceHash = interfaceHash,
+      archiveHash = archiveHash,
       compiler = compiler,
       imports = imports,
       stdPackages = stdPackages,
@@ -632,6 +650,16 @@ pub func loadPrebuiltPackage(dir: in String, name: in String): Result[PrebuiltPa
   val bytes = match File.readBytes(ifacePath) {
     case Ok(b) -> b
     case Err(_) -> return Err(error = loadError(name, "there is no interface " + ifacePath))
+  }
+  if ifaceHash(bytes) != buildRecord.interfaceHash {
+    return Err(error = loadError(name, ifacePath + " is not the interface the build record was written with"))
+  }
+  val archiveBytes = match File.readBytes(archive) {
+    case Ok(b) -> b
+    case Err(_) -> return Err(error = loadError(name, "cannot read " + archive))
+  }
+  if ifaceHash(archiveBytes) != buildRecord.archiveHash {
+    return Err(error = loadError(name, archive + " is not the archive the build record was written with"))
   }
   match nativeDepIface(bytes) {
     case Ok(dep) -> Ok(

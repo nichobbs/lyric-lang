@@ -109,8 +109,12 @@ if [ "${1:-}" = "native" ]; then
   refused no-archive "B0069.*no archive" "$dir"
   dir="$(broken no-record)"; rm "$dir/LinkLib.native.toml"
   refused no-record "B0069.*no build record" "$dir"
+  dir="$(broken other-archive)"; printf 'x' >> "$dir/libLinkLib.a"
+  refused other-archive "B0069.*not the archive" "$dir"
+  dir="$(broken other-record)"; sed -i 's/^interface_sha256 = .*/interface_sha256 = "0"/' "$dir/LinkLib.native.toml"
+  refused other-record "B0069.*not the interface" "$dir"
   dir="$(broken tampered)"; tamper_interface "$dir/LinkLib.lyri"
-  refused tampered "I0013" "$dir"
+  refused tampered "B0069.*not the interface" "$dir"
   echo "linkage restored e2e (native): ok"
   exit 0
 fi

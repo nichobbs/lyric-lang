@@ -6449,9 +6449,6 @@ func emitNativeArchive(
   if not runArchiveTool(llvmAr(), arArgs, objPath) {
     return false
   }
-  if not writeBuildRecord(part, npkg0, units, link, outputPath) {
-    return false
-  }
   match (iface, bytes) {
     case (Some(i), Some(b)) -> {
       val tables: List[IfLinkTable] = newList()
@@ -6460,6 +6457,9 @@ func emitNativeArchive(
         case Ok(linked) -> {
           val linkedFiles: List[NativeInterfaceFile] = newList()
           linkedFiles.add(NativeInterfaceFile(pkg = library, bytes = linked))
+          if not writeBuildRecord(part, npkg0, units, link, outputPath, linked) {
+            return false
+          }
           writeNativeInterfaces(linkedFiles, outputPath)
         }
         case Err(why) -> {
@@ -6482,6 +6482,7 @@ func writeBuildRecord(
   units: in List[CodegenUnit],
   link: in PrebuiltLink,
   outputPath: in String,
+  ifaceBytes: in slice[Byte],
 ): Bool {
   val library = link.library
   val dir = Path.dirname(outputPath)
@@ -6554,10 +6555,19 @@ func writeBuildRecord(
       }
     }
   }
+  val archiveHash = match File.readBytes(outputPath) {
+    case Ok(b) -> ifaceHash(b)
+    case Err(e) -> {
+      Console.error("error[N0027]: cannot read " + outputPath + ": " + IOError.message(e))
+      return false
+    }
+  }
   val buildRecord = NativeBuildRecord(
     pkg = library,
     rtAbi = runtimeAbiVersion,
     nativeAbi = nativeAbiVersion,
+    interfaceHash = ifaceHash(ifaceBytes),
+    archiveHash = archiveHash,
     llvmMajor = if link.lto { clangMajor() } else { 0 },
     compiler = Ver.VERSION() + " " + Ver.BUILD_ID(),
     imports = link.imports,

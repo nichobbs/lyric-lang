@@ -8,6 +8,8 @@ import Std.Collections
 import Std.String as Str
 import Std.Testing
 import Lyric.LlvmPrebuilt
+import Lyric.Symbols
+import Lyric.Iface
 
 func one(x: in String): List[String] {
   val l: List[String] = newList()
@@ -26,6 +28,8 @@ func sample(): NativeBuildRecord {
     pkg = "Lib",
     rtAbi = 1,
     nativeAbi = 1,
+    interfaceHash = "1f",
+    archiveHash = "2e",
     llvmMajor = 18,
     compiler = "0.1.0 \"quoted\" \\ back",
     imports = one("Std.Core"),
@@ -73,4 +77,41 @@ test "a key belongs to the group of its top-level declaration" {
   assertEqual(declGroupKey("P::Box::get()"), "P::Box", "a member")
   assertEqual(declGroupKey("P::f(Int)"), "P::f(Int)", "a function")
   assertEqual(declPackage("A.B::x"), "A.B", "the package")
+}
+
+func method(name: in String, position: in Int): IfDecl {
+  val segs: List[String] = newList()
+  segs.add("Named")
+  segs.add(name)
+  IfDecl(
+    path = DefPath(pkg = "Dep", segments = segs),
+    kind = IfKMethod,
+    vis = IfPublic,
+    detail = IfDNone,
+    attrs = noAttrs(position)
+  )
+}
+
+func namedHash(first: in Int, second: in Int): String {
+  val decls: List[IfDecl] = newList()
+  decls.add(method("greet", first))
+  decls.add(method("name", second))
+  val header = IfHeader(
+    formatVersion = ifaceFormatVersion,
+    pkg = "Dep",
+    builtAgainst = newList(),
+    verification = IfRuntimeChecked,
+    consumerAnnotations = newList(),
+    targets = newList()
+  )
+  val i = Iface(header = header, decls = decls, reexports = newList(), linkage = newList())
+  match mapGet(declHashes(i, newDefPathInterner()), "Dep::Named") {
+    case Some(h) -> h
+    case None -> ""
+  }
+}
+
+test "methods declared in another order hash differently, so a reordered vtable is B0068" {
+  assertTrue(namedHash(0, 1) != namedHash(1, 0), "swapped methods")
+  assertEqual(namedHash(0, 1), namedHash(4, 9), "only the order of the methods counts")
 }
