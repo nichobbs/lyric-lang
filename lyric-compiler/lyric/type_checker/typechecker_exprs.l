@@ -6782,6 +6782,19 @@ func recordCopyTarget(tbl: in SymbolTable, sigs: in Map[String, ResolvedSignatur
   }
 }
 
+// The name of another package's opaque type that `.copy(...)` on `recvTy` would copy: one that declares no `copy` of its own.
+func opaqueCopyTarget(tbl: in SymbolTable, sigs: in Map[String, ResolvedSignature], recvTy: in Type): Option[String] {
+  match unrefine(recvTy) {
+    case TyUser(tid, tname, _) -> {
+      if symTableMethodSigs(tbl, tid, "copy").count > 0 or sigs.containsKey(tname + ".copy") {
+        return None
+      }
+      importedOpaqueName(tbl, recvTy)
+    }
+    case _ -> None
+  }
+}
+
 func typeIdIsRecord(tbl: in SymbolTable, tid: in SymbolId): Bool {
   match recordSymbolOfTid(tbl, tid) {
     case Some(_) -> true
@@ -21503,6 +21516,20 @@ func inferExprCore(
           match recordCopyTarget(tbl, sigs, copyRecvTy) {
             case Some(copyTid) -> return checkRecordCopy(sc, tbl, sigs, diag, e, copyTid, copyRecvTy, args)
             case None -> {
+              // `.copy` builds a new value, which only an opaque type's own package may do.
+              match opaqueCopyTarget(tbl, sigs, copyRecvTy) {
+                case Some(opaqueName) -> {
+                  diag.add(
+                    errorDiagnostic(
+                      "T0100",
+                      "cannot construct opaque type '" + opaqueName + "' outside its declaring package (`.copy` constructs a value)",
+                      e.span
+                    )
+                  )
+                  return tyErrorFor(diag)
+                }
+                case None -> ()
+              }
               cachedRecvType = Some(value = copyRecvTy)
             }
           }
@@ -22781,6 +22808,23 @@ func inferExprCore(
         case None -> memberTy0
       }
       recordMonadAccessorCallee(tbl, sigs, rt, name, e.nodeId)
+      // Another package's opaque type has no readable representation (docs/01, opaque types): a member that is not a
+      // call reads it.
+      if isSilentTyError(memberTy) and not tbl.calleePositionSites.containsKey(recordCopySiteKey(e.span)) {
+        match importedOpaqueName(tbl, rt) {
+          case Some(opaqueName) -> {
+            diag.add(
+              errorDiagnostic(
+                "T0102",
+                "cannot read '" + name + "' of opaque type '" + opaqueName + "' outside its declaring package",
+                e.span
+              )
+            )
+            return tyErrorFor(diag)
+          }
+          case None -> ()
+        }
+      }
       val readTy = match memberTy {
         case TyError(_) -> rigidTypeParamField(tbl, rt, name, sc.genericNames)
         case _ -> memberTy
