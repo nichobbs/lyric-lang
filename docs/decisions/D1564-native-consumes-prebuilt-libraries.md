@@ -1,6 +1,6 @@
 # D1564: `--target native` consumes prebuilt Lyric libraries (docs/76, #10262)
 
-**Status:** accepted; not implemented. Owner rulings on Q-NP-001 to Q-NP-009. Design: docs/76.
+**Status:** accepted; not implemented. Owner rulings on Q-NP-001 to Q-NP-009. Design: docs/76. Three details proposed while writing this up, the cap of 8 variants (item 5), the `features` and `define` keys on dependency entries, and the satellite naming `<Id>.lyric-native.<triple>` with its publish order and content-hash lock records (item 2), were accepted by the owner on 2026-12-23.
 
 ## Context
 
