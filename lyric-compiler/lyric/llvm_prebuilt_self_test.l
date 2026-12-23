@@ -41,36 +41,36 @@ test "a build record reads back as written" {
   val text = renderNativeRecord(sample())
   match parseNativeRecord(text) {
     case Ok(r) -> {
-      assertEqual(renderNativeRecord(r), text)
-      assertEqual(r.compiler, "0.1.0 \"quoted\" \\ back")
-      assertEqual(r.depends[0].decls[0].key, "Dep::f(Int,Int)")
-      assertEqual(r.dtors[0].symbol, "close_handle")
+      assertEqual(renderNativeRecord(r), text, "the text is unchanged")
+      assertEqual(r.compiler, "0.1.0 \"quoted\" \\ back", "quotes and backslashes")
+      assertEqual(r.depends[0].decls[0].key, "Dep::f(Int,Int)", "the declaration key")
+      assertEqual(r.dtors[0].symbol, "close_handle", "the destructor symbol")
     }
-    case Err(why) -> fail(why)
+    case Err(why) -> assertTrue(false, why)
   }
 }
 
 test "a record of another format, or with an unknown key, is refused" {
   val bad = Str.replace(renderNativeRecord(sample()), "format = 1", "format = 2")
-  assertTrue(isErr(parseNativeRecord(bad)))
-  assertTrue(isErr(parseNativeRecord("format = 1\nsurprise = 1\n")))
+  assertTrue(isErr(parseNativeRecord(bad)), "another format")
+  assertTrue(isErr(parseNativeRecord("format = 1\nsurprise = 1\n")), "an unknown key")
 }
 
 test "each ABI integer that differs is B0067" {
-  assertEqual(abiMismatchErrors(sample(), 1, 1).count, 0)
-  assertTrue(Str.contains(abiMismatchErrors(sample(), 2, 1)[0], "B0067"))
-  assertEqual(abiMismatchErrors(sample(), 2, 2).count, 2)
+  assertEqualInt(abiMismatchErrors(sample(), 1, 1).count, 0, "matching ABIs")
+  assertTrue(Str.contains(abiMismatchErrors(sample(), 2, 1)[0], "B0067"), "the runtime ABI")
+  assertEqualInt(abiMismatchErrors(sample(), 2, 2).count, 2, "both ABIs")
 }
 
 test "a dependency the build does not have is B0068" {
   val none: Map[String, NativeDepIface] = newMap()
   val errors = dependencyDriftErrors(sample(), none)
-  assertEqual(errors.count, 1)
-  assertTrue(Str.contains(errors[0], "B0068"))
+  assertEqualInt(errors.count, 1, "one error")
+  assertTrue(Str.contains(errors[0], "B0068"), "the code")
 }
 
 test "a key belongs to the group of its top-level declaration" {
-  assertEqual(declGroupKey("P::Box::get()"), "P::Box")
-  assertEqual(declGroupKey("P::f(Int)"), "P::f(Int)")
-  assertEqual(declPackage("A.B::x"), "A.B")
+  assertEqual(declGroupKey("P::Box::get()"), "P::Box", "a member")
+  assertEqual(declGroupKey("P::f(Int)"), "P::f(Int)", "a function")
+  assertEqual(declPackage("A.B::x"), "A.B", "the package")
 }

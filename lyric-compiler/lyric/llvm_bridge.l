@@ -6846,7 +6846,7 @@ func runArchiveTool(exe: in String, args: in List[String], input: in String): Bo
       true
     }
     case Err(e) -> {
-      Console.error("error[N0001]: " + exe + " was not found on PATH: " + e)
+      Console.error("error[N0001]: " + exe + " could not be run: " + e)
       false
     }
   }

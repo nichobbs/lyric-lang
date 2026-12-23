@@ -506,6 +506,8 @@ record Ctx {
   // Module-level `val`/`const` bindings by name (#5977 part 2), for use-site
   // inlining (native has no static-global storage yet).
   moduleVals: Map[String, ModuleValDef]
+  /// The build compiles each package to its own object, so every symbol is one the signatures name.
+  stableNames: Bool
   // The static globals referenced so far, in discovery order: each entry is the
   // IR name of a hoisted initializer function (`mvInitFnName`), its global
   // being `mv.<name>`, with its type in the parallel `mvInitTys`. Shared by
@@ -6592,6 +6594,7 @@ func freshFnCtx(mod: in Ctx, pkg: in String, retTy: in NType): Ctx {
     curFn = curFn,
     curRet = curRet,
     moduleVals = mod.moduleVals,
+    stableNames = mod.stableNames,
     mvInits = mod.mvInits,
     mvInitTys = mod.mvInitTys,
     recordDefs = mod.recordDefs,
@@ -10161,6 +10164,7 @@ pub func codegenNativeBundle(
     curFn = newList(),
     curRet = newList(),
     moduleVals = moduleVals,
+    stableNames = isSome(separate),
     mvInits = newList(),
     mvInitTys = newList(),
     recordDefs = emptyRecs,
@@ -13668,7 +13672,13 @@ func nonGenericImplIrs(
 func memberIrName(ctx: in Ctx, pkg: in String, name: in String, arity: in Int): String {
   match mapGet(ctx.sigs, pkg + "." + name + "/" + arity.toString()) {
     case Some(s) -> s.irName
-    case None -> pkg + "." + name
+    // Without a signature the name is missing its arity: a separately built object would name a symbol no other
+    // object defines, and fail only at link time.
+    case None -> if ctx.stableNames {
+      panic("N0007: native codegen failed: no signature for the member " + pkg + "." + name + "/" + arity.toString())
+    } else {
+      pkg + "." + name
+    }
   }
 }
 
