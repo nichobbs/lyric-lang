@@ -370,6 +370,7 @@ func detailText(it: in DefPathInterner, d: in IfDetail): String {
     }
     case IfDExtern(tps, host) -> typeParamsText(it, tps) + " = " + host
     case IfDImpl(tps, iface, target) -> typeParamsText(it, tps) + " " + tyText(it, iface) + " for " + tyText(it, target)
+    case IfDTemplate(source, _, _, file, line) -> " template " + file + ":" + toString(line) + " {\n" + source + "}"
   }
 }
 
@@ -416,6 +417,9 @@ func attrsText(a: in IfAttrs): String {
   }
   if a.symbol.length > 0 {
     s = s + " symbol=" + a.symbol
+  }
+  if a.retSpelling.length > 0 {
+    s = s + " returns=" + a.retSpelling
   }
   s
 }

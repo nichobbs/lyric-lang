@@ -23,7 +23,9 @@ val againstCell: List[Map[String, RestoredDependency]] = newList()
 
 /// The hash of the public surface of the interface `bytes`: what a consumer's code can depend on.  The compiler that wrote
 /// it, what it was built against, its targets, proofs, carried bodies, hidden exports and linkage tables are not part of
-/// it, so rebuilding a package from the same declarations gives the same hash.  `None` when the bytes cannot be read.
+/// it, so rebuilding a package from the same declarations gives the same hash.  An opaque type's field layout is left out too
+/// (format 15): no consumer can name it, and changing it must not warn a dotnet or JVM consumer.  `None` when the bytes cannot
+/// be read.
 pub func surfaceHash(bytes: in slice[Byte]): Option[String] {
   val it = newDefPathInterner()
   match decodeIface(bytes, it) {
@@ -33,7 +35,7 @@ pub func surfaceHash(bytes: in slice[Byte]): Option[String] {
       for d in i.decls {
         match d.vis {
           case IfHidden -> ()
-          case _ -> decls.add(d.copy(proof = IfPNone, body = None))
+          case _ -> decls.add(withoutLayout(d.copy(proof = IfPNone, body = None)))
         }
       }
       val header = i.header.copy(
@@ -50,6 +52,17 @@ pub func surfaceHash(bytes: in slice[Byte]): Option[String] {
       }
     }
   }
+}
+
+// An opaque type's declaration without its fields.
+func withoutLayout(d: in IfDecl): IfDecl {
+  if ifKindCode(d.kind) == ifKindCode(IfKOpaque) {
+    match d.detail {
+      case IfDRecord(tps, _) -> return d.copy(detail = IfDType(typeParams = tps))
+      case _ -> ()
+    }
+  }
+  d
 }
 
 /// Note the dependencies this build restored, replacing an earlier build's, and return one message per package recorded in

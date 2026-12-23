@@ -241,6 +241,63 @@ func expectedLines(): List[String] {
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
+// Format 15 carries every opaque type's fields for layout, and a `Self` return as written.  Neither gives a consumer
+// access: the fields stay private to the declaring package.
+func layoutLib(): String {
+  "package Rd.Lib\n\n" + "pub opaque type Secret {\n  v: Int\n}\n\n" + "pub func mk(): Secret {\n  Secret(v = 1)\n}\n\n" +
+    "pub func peek(s: in Secret): Int {\n  s.v\n}\n\n" +
+    "pub record Node {\n  n: Int\n\n  func dup(self: in Node): Self {\n    self\n  }\n}\n"
+}
+
+func layoutApp(): String {
+  "package Rd.App\n\n" + "import Rd.Lib\n\n" + "func main(): Unit {\n" + "  println(toString(peek(mk())))\n" +
+    "  println(toString(Node(n = 5).dup().dup().n))\n" +
+    "}\n"
+}
+
+func layoutLines(): List[String] {
+  val e: List[String] = newList()
+  e.add("1")
+  e.add("5")
+  e
+}
+
+func opaqueBuildApp(): String {
+  "package Rd.App\n\n" + "import Rd.Lib\n\n" + "func main(): Unit {\n" + "  println(toString(peek(Secret(v = 2))))\n" +
+    "}\n"
+}
+
+func opaqueReadApp(): String {
+  "package Rd.App\n\n" + "import Rd.Lib\n\n" + "func main(): Unit {\n" + "  println(toString(mk().v))\n" + "}\n"
+}
+
+test "a restored opaque type and a written Self return work on dotnet (format 15)" {
+  assertLines("dotnet layout", runRestored("layout", false, layoutLib(), layoutApp()), layoutLines())
+}
+
+test "a restored opaque type and a written Self return work on the JVM (format 15)" {
+  assertLines("jvm layout", runRestored("layout", true, layoutLib(), layoutApp()), layoutLines())
+}
+
+test "a consumer cannot build or read a restored opaque type's fields (format 15)" {
+  assertTrue(
+    not consumerCompiles("opaque-build", false, layoutLib(), opaqueBuildApp()),
+    "construction is refused on dotnet"
+  )
+  assertTrue(
+    not consumerCompiles("opaque-read", false, layoutLib(), opaqueReadApp()),
+    "a field read is refused on dotnet"
+  )
+  assertTrue(
+    not consumerCompiles("opaque-build-jvm", true, layoutLib(), opaqueBuildApp()),
+    "construction is refused on the JVM"
+  )
+  assertTrue(
+    not consumerCompiles("opaque-read-jvm", true, layoutLib(), opaqueReadApp()),
+    "a field read is refused on the JVM"
+  )
+}
+
 // A module value the library inlines, and so keeps in no field, is inlined by the consumer too (D1534).
 func literalValLib(): String {
   "package Rd.Lib\n\n" + "pub val yes: Bool = true\n" + "pub val letter: Char = 'q'\n" +

@@ -237,6 +237,14 @@ func putDetail(w: in IfaceWriter, it: in DefPathInterner, d: in IfDetail) {
       putTypeParams(w, it, tps)
       putStr(w, host)
     }
+    case IfDTemplate(source, imports, localTypes, file, line) -> {
+      putU(w, 9)
+      putStr(w, source)
+      putStrList(w, imports)
+      putStrList(w, localTypes)
+      putStr(w, file)
+      putU(w, line)
+    }
     case IfDImpl(tps, iface, target) -> {
       putU(w, 8)
       putTypeParams(w, it, tps)
@@ -317,6 +325,13 @@ func readDetail(r: in IfaceReader, it: in DefPathInterner): IfDetail {
       val iface = readTy(r, it)
       IfDImpl(typeParams = tps, iface = iface, target = readTy(r, it))
     }
+    case 9 -> {
+      val source = readStr(r)
+      val imports = readStrList(r)
+      val localTypes = readStrList(r)
+      val file = readStr(r)
+      IfDTemplate(source = source, imports = imports, localTypes = localTypes, file = file, line = readU(r))
+    }
     case _ -> {
       readFail(r, "unknown declaration detail tag " + toString(tag))
       IfDNone
@@ -370,6 +385,9 @@ func putAttrs(w: in IfaceWriter, a: in IfAttrs) {
   putStr(w, a.externHint)
   putStr(w, a.declName)
   putStr(w, a.symbol)
+  if w.version >= 15 {
+    putStr(w, a.retSpelling)
+  }
 }
 
 func readAttrs(r: in IfaceReader): IfAttrs {
@@ -383,6 +401,7 @@ func readAttrs(r: in IfaceReader): IfAttrs {
   val externHint = readStr(r)
   val declName = readStr(r)
   val symbol = readStr(r)
+  val retSpelling = if r.version >= 15 then readStr(r) else ""
   IfAttrs(
     carried = true,
     position = position,
@@ -399,7 +418,8 @@ func readAttrs(r: in IfaceReader): IfAttrs {
     clrQuoted = flags.and(attrFlagClrQuoted) != 0,
     arityAppended = flags.and(attrFlagArityAppended) != 0,
     symbol = symbol,
-    layoutSensitive = r.version >= 13 and flags.and(attrFlagLayoutSensitive) != 0
+    layoutSensitive = r.version >= 13 and flags.and(attrFlagLayoutSensitive) != 0,
+    retSpelling = retSpelling
   )
 }
 

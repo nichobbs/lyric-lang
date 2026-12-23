@@ -93,7 +93,9 @@ import Lyric.Tir.Erase as TirErase
 import Lyric.Resolve as Resolve
 import Lyric.IfaceBuild as IfaceBuild
 import Lyric.IfaceItems as IfaceItems
-import Lyric.Iface.{Iface, builtAgainstFor}
+import Lyric.Iface.{Iface, IfDetail, IfDTemplate, decodeIface, builtAgainstFor}
+import Lyric.IfaceTemplate.{parseTemplate}
+import Std.Sort.{sortStrings}
 
 /// Per-file middle-end knobs.  `tcFatal` gates the build on type-check
 /// diagnostics (every target's own packages, and the native target's path
@@ -258,6 +260,9 @@ pub record MiddleEndOptions {
   /// interface records `IfPProven` per function and the verifier version in its header.  None for a build
   /// that did not prove.
   proofs: Option[PackageProofs] = None
+  /// The package's file as written and alias-resolved, before wire expansion: the interface carries its `pub` aspect, wire and
+  /// config templates printed from it (format 15).  None for a build that publishes none.
+  templateFile: Option[SourceFile] = None
   /// Receives the outcome of building the package's interface (its bytes, or
   /// why it could not be recorded) when `buildInterface` is set.
   interfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
@@ -3159,22 +3164,23 @@ pub func pipeInterfaceSource(
   match mapGet(dep.ifaces, pkg) {
     case Some(bytes) -> match IfaceItems.checkerItemsOfBytes(bytes, externNames) {
       case Some(built) -> {
-        // Two declarations the interface does not describe completely (docs/70 §9.2) stay the source's until it does: an opaque
-        // type, recorded without the fields a consumer specialising a generic one needs, and a record or protected type with
-        // methods, whose `Self` the interface records as the type itself where the producer's member has the erased signature.
+        // An interface older than format 15 records no opaque layout and no written `Self` return, so a consumer takes
+        // those declarations from the source synthesised from the contract metadata.
         val opaques: Map[String, Item] = newMap()
         val withMethods: Map[String, Item] = newMap()
-        for it in source.items {
-          match it.kind {
-            case IOpaque(d) -> {
-              opaques[d.name] = it
+        if built.formatVersion < 15 {
+          for it in source.items {
+            match it.kind {
+              case IOpaque(d) -> {
+                opaques[d.name] = it
+              }
+              case IRecord(d) -> if pipeRecordHasMethods(d) { withMethods[d.name] = it }
+              case IExposedRec(d) -> if pipeRecordHasMethods(d) { withMethods[d.name] = it }
+              case IProtected(d) -> {
+                withMethods[d.name] = it
+              }
+              case _ -> ()
             }
-            case IRecord(d) -> if pipeRecordHasMethods(d) { withMethods[d.name] = it }
-            case IExposedRec(d) -> if pipeRecordHasMethods(d) { withMethods[d.name] = it }
-            case IProtected(d) -> {
-              withMethods[d.name] = it
-            }
-            case _ -> ()
           }
         }
         val items: List[Item] = newList()
@@ -3196,6 +3202,55 @@ pub func pipeInterfaceSource(
     }
     case None -> source
   }
+}
+
+/// A restored package's template as `Weaver` and `WireExpand` collect it: the declaration, its declaring file's imports and
+/// the type names its package declares.
+pub record RestoredTemplate {
+  pkg: String
+  item: Item
+  imports: List[ImportDecl]
+  localTypes: List[String]
+}
+
+/// The `pub aspect`, wire and config templates the interfaces in `dep` carry (format 15), in package order.
+pub func pipeRestoredTemplates(dep: in TirBuild.DepDefaults): List[RestoredTemplate] {
+  val res: List[RestoredTemplate] = newList()
+  val pkgs: List[String] = newList()
+  for k in mapKeys(dep.ifaces) {
+    pkgs.add(k)
+  }
+  for pkg in sortStrings(pkgs.toArray()) {
+    match mapGet(dep.ifaces, pkg) {
+      case Some(bytes) -> match decodeIface(bytes, newDefPathInterner()) {
+        case Ok(i) -> {
+          for d in i.decls {
+            match d.detail {
+              case IfDTemplate(source, imports, localTypes, _, _) -> match parseTemplate(source) {
+                case Some(item) -> {
+                  val header = parse("package K\n\n" + pipeJoinLines(imports))
+                  res.add(RestoredTemplate(pkg = pkg, item = item, imports = header.file.imports, localTypes = localTypes))
+                }
+                case None -> ()
+              }
+              case _ -> ()
+            }
+          }
+        }
+        case Err(_) -> ()
+      }
+      case None -> ()
+    }
+  }
+  res
+}
+
+func pipeJoinLines(lines: in List[String]): String {
+  var text = ""
+  for l in lines {
+    text = text + l + "\n"
+  }
+  text
 }
 
 pub func pipeNewDepDefaults(): TirBuild.DepDefaults {
@@ -3907,7 +3962,8 @@ pub func pipeCheckFront(
       against,
       opts.interfaceTargets,
       proofInput,
-      opts.depDefaults
+      opts.depDefaults,
+      opts.templateFile
     )
     match outcome {
       case IfaceBuild.IOBuilt(b) -> {
@@ -3916,7 +3972,7 @@ pub func pipeCheckFront(
       }
       case _ -> if not exe { opts.interfaceOut.add(outcome) }
     }
-    if not exe and gateTo(sink, opts.pkgLabel, opts.filePaths, IfaceBuild.outcomeDiagnostics(outcome, tcRes.file)) {
+    if not exe and gateTo(sink, opts.pkgLabel, opts.filePaths, IfaceBuild.outcomeDiagnostics(outcome, tcRes.file, opts.templateFile)) {
       return None
     }
   } else {

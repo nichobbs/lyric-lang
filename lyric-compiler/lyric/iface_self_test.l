@@ -268,7 +268,7 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 14)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 15)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "verifier: none\n" +
     "compiler:  (unknown build)\n" +
     "annotations: pure\n" +
@@ -992,7 +992,7 @@ test "a clause that reads a local that is not a parameter fails the write rather
   }
 }
 
-test "format versions 7 to 14 are read, 6 and 15 are not" {
+test "format versions 7 to 15 are read, 6 and 16 are not" {
   val it = newDefPathInterner()
   val i = contractIface(3)
   val v8 = Iface(header = i.header.copy(formatVersion = 8), decls = i.decls, reexports = newList())
@@ -1014,9 +1014,9 @@ test "format versions 7 to 14 are read, 6 and 15 are not" {
     case Ok(_) -> assertTrue(false, "version 6 is not written")
     case Err(_) -> ()
   }
-  val v15 = Iface(header = i.header.copy(formatVersion = 15), decls = i.decls, reexports = newList())
-  match encodeIface(v15, it) {
-    case Ok(_) -> assertTrue(false, "version 15 is not written")
+  val v16 = Iface(header = i.header.copy(formatVersion = 16), decls = i.decls, reexports = newList())
+  match encodeIface(v16, it) {
+    case Ok(_) -> assertTrue(false, "version 16 is not written")
     case Err(_) -> ()
   }
 }

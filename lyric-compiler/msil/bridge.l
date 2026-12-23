@@ -1091,6 +1091,7 @@ pub func compileToMsilWithVersion(
     stringSurface = SMSClosed,
     buildInterface = true,
     interfaceTargets = dotnetTarget(),
+    templateFile = Some(value = Aliases.rewriteFile(cfgFile)),
     interfaceOut = singleFileIfaceOut,
     weaveTemplates = singleFileTemplates,
     weaveTypeIndex = Some(value = weaveTypeIndex),
@@ -1783,6 +1784,12 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     Weaver.typeOwnerIndexAddFile(weaveTypeIndex, dtRewritten)
     dti = dti + 1
   }
+  // And the aspect templates restored libraries' interfaces carry (format 15).
+  for t in pipeRestoredTemplates(projDepDefaults) {
+    val one: List[Item] = newList()
+    one.add(t.item)
+    Weaver.collectAspectTemplates(one, t.pkg, t.imports, allTemplates, packageTypes = Some(value = t.localTypes))
+  }
 
   // The packages are checked each after the packages it imports, so a call that leaves out an argument a dependency declares reads the
   // default that package's interface carries (D482, #10025); the results below are indexed by the manifest's order again afterwards,
@@ -1842,6 +1849,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       stringSurface = SMSClosed,
       buildInterface = true,
       interfaceTargets = dotnetTarget(),
+      templateFile = mapGet(fe.templateFiles, pp.name),
       interfaceOut = projIfaceOut,
       weaveTemplates = allTemplates,
       weaveTypeIndex = Some(value = weaveTypeIndex),
@@ -2818,6 +2826,9 @@ record ProjectFrontEnd {
   inBundleItems: Map[String, List[Item]]
   inBundleImports: Map[String, List[ImportDecl]]
   baseNames: Map[String, Bool]
+  /// Package name -> its file as written and alias-resolved, before wire expansion: where the package's interface takes its
+  /// aspect, wire and config templates from (format 15).
+  templateFiles: Map[String, SourceFile]
 }
 
 /// The project front end.  With `collect`, each pass's diagnostics are
@@ -2963,10 +2974,15 @@ func projectFrontEnd(
   val weConfigs: Map[String, WireExpand.CollectedConfigTemplate] = newMap()
   // D207: every source package, for cross-package plugin references.
   val plugins: Map[String, PluginExpand.PluginPackage] = newMap()
+  val templateFiles: Map[String, SourceFile] = newMap()
   var wti = 0
   while wti < parsedPkgs.count {
     val wpp: ParsedUserPkg = parsedPkgs[wti]
-    WireExpand.collectWireTemplates(Aliases.rewriteFile(wpp.file).items, wpp.name, weWires, weConfigs)
+    val rewrittenForTemplates = Aliases.rewriteFile(wpp.file)
+    if not templateFiles.containsKey(wpp.name) {
+      templateFiles.add(wpp.name, rewrittenForTemplates)
+    }
+    WireExpand.collectWireTemplates(rewrittenForTemplates.items, wpp.name, weWires, weConfigs)
     PluginExpand.collectPluginPackage(wpp.file, plugins)
     wti = wti + 1
   }
@@ -2977,6 +2993,12 @@ func projectFrontEnd(
     WireExpand.collectWireTemplates(Aliases.rewriteFile(wdtFile).items, wdtPkg.name, weWires, weConfigs)
     PluginExpand.collectPluginPackage(wdtFile, plugins)
     wtd = wtd + 1
+  }
+  // Templates of restored libraries, from their interfaces (format 15).
+  for t in pipeRestoredTemplates(restoredIfaces) {
+    val one: List[Item] = newList()
+    one.add(t.item)
+    WireExpand.collectWireTemplates(one, t.pkg, weWires, weConfigs)
   }
   var wei = 0
   while wei < parsedPkgs.count {
@@ -3053,7 +3075,8 @@ func projectFrontEnd(
       parsedPkgs = parsedPkgs,
       inBundleItems = derivedItems,
       inBundleImports = inBundleImports,
-      baseNames = baseNames
+      baseNames = baseNames,
+      templateFiles = templateFiles
     )
   )
 }

@@ -21,6 +21,8 @@ import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, 
 import Lyric.Iface
 import Lyric.IfaceConv
 import Lyric.Version.{VERSION, BUILD_ID}
+import Lyric.IfaceTemplate.{templateSource}
+import Lyric.Fmt
 import Lyric.VerifierIface.{ProofInput, ProvenCandidate, OwnFnInfo, resolveProven, verifierVersion}
 import Lyric.ModeChecker
 import Lyric.Resolve.{dottedDefPath, funcDefPath, implDefPath, methodDefPath, reexportsOf, typeDefPath}
@@ -296,6 +298,22 @@ func fieldsOfRecord(
         }
       }
       case _ -> ()
+    }
+  }
+  res
+}
+
+/// An opaque type's fields: names, types and mutability.  No default: only the declaring package constructs it.
+func fieldsOfOpaque(
+  bc: in BuildCtx, frames: in List[ConvFrame], members: in List[OpaqueMember], what: in String
+): List[IfField] {
+  val res: List[IfField] = newList()
+  for m in members {
+    match m {
+      case OMField(f) -> res.add(
+        mkField(f.name, resolveTy(bc, frames, None, f.ty, what + "." + f.name), f.isMutable, false)
+      )
+      case OMInvariant(_) -> ()
     }
   }
   res
@@ -621,13 +639,16 @@ func addVisibleItem(bc: in BuildCtx, acc: in List[IfDecl], it: in Item, vis: in 
     case IOpaque(decl) -> {
       val path = typeDefPath(pkg, decl.name)
       val frames = withFrame(newList(), frameOf(bc, path, decl.generics))
-      emit(
-        acc,
-        path,
-        IfKOpaque,
-        vis,
-        IfDType(typeParams = typeParamsOf(bc, frames, decl.generics, decl.whereClause, defPathKey(path)))
-      )
+      val what = defPathKey(path)
+      val tps = typeParamsOf(bc, frames, decl.generics, decl.whereClause, what)
+      // A consumer lays an opaque type out (a generic one is specialised, a native one is by value) without being able to name its
+      // fields: the checker never binds an opaque type's representation across packages.
+      val detail = if decl.hasBody {
+        IfDRecord(typeParams = tps, fields = fieldsOfOpaque(bc, frames, decl.members, what))
+      } else {
+        IfDType(typeParams = tps)
+      }
+      emit(acc, path, IfKOpaque, vis, detail)
     }
     case IProtected(decl) -> {
       val path = typeDefPath(pkg, decl.name)
@@ -900,9 +921,41 @@ func funcAttrs(fn: in FunctionDecl, inBody: in Bool): IfAttrs {
   noAttrs(0).copy(
     isIo = annotationNamed(fn.annotations, "io"),
     inBody = inBody,
+    retSpelling = if inBody { selfReturnOf(fn) } else { "" },
     externTarget = externTargetOfAnns(fn.annotations),
     externHint = externHintOfAnns(fn.annotations)
   )
+}
+
+// The return type a member writes, when it mentions `Self`: the emitted member erases it, which the resolved type does not say.
+func selfReturnOf(fn: in FunctionDecl): String {
+  match fn.ret {
+    case Some(te) -> {
+      val written = Fmt.typeStr(te)
+      if mentionsSelf(written) {
+        written
+      } else {
+        ""
+      }
+    }
+    case None -> ""
+  }
+}
+
+// Whether a written type names `Self` as a word of its own.
+func mentionsSelf(written: in String): Bool {
+  var i = 0
+  while i + 4 <= written.length {
+    if written.substring(i, 4) == "Self" and (i == 0 or not isNameChar(written.substring(i - 1, 1))) and (i + 4 == written.length or not isNameChar(written.substring(i + 4, 1))) {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+func isNameChar(c: in String): Bool {
+  (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_"
 }
 
 func recordHasVarField(decl: in RecordDecl): Bool {
@@ -1259,6 +1312,8 @@ pub func buildIfaceWithProofs(
   // The defaults of the packages checked before this one, for a default that constructs another package's record
   // and leaves an argument out.
   deps: in DepDefaults = newDepDefaults(),
+  // The file as written and alias-resolved, before wire expansion: where the templates come from (`templateDecls`).
+  templateFile: in Option[SourceFile] = None,
 ): Result[Iface, List[String]] {
   val file = res.file
   val pkg = modulePathJoin(file.packageDecl.path.segments)
@@ -1301,6 +1356,10 @@ pub func buildIfaceWithProofs(
       case None -> ()
     }
   }
+  match templateFile {
+    case Some(source) -> addTemplates(decls, templateDecls(pkg, source, newList()))
+    case None -> ()
+  }
   val withExtras: List[IfDecl] = newList()
   val proven = provenOf(proofs, decls, contracts)
   val attrs = attrsByKey(pkg, file)
@@ -1339,6 +1398,103 @@ pub func buildIfaceWithProofs(
   )
 }
 
+// ── Templates (format 15) ────────────────────────────────────────────────────
+/// The `pub aspect`, `pub wire` and `pub config` templates of a package, from `file` as written and alias-resolved, before wire
+/// expansion drops the wire templates: each as a declaration that carries its printed source.  `failed` collects the items whose
+/// printed source does not read back the same (I0016).
+pub func templateDecls(pkg: in String, file: in SourceFile, failed: in List[Item]): List[IfDecl] {
+  val res: List[IfDecl] = newList()
+  val localTypes: List[String] = newList()
+  for it in file.items {
+    match it.kind {
+      case ITypeAlias(d) -> localTypes.add(d.name)
+      case IDistinctType(d) -> localTypes.add(d.name)
+      case IRecord(d) -> localTypes.add(d.name)
+      case IExposedRec(d) -> localTypes.add(d.name)
+      case IUnion(d) -> localTypes.add(d.name)
+      case IEnum(d) -> localTypes.add(d.name)
+      case IOpaque(d) -> localTypes.add(d.name)
+      case IProtected(d) -> localTypes.add(d.name)
+      case IInterface(d) -> localTypes.add(d.name)
+      case IExternType(d) -> localTypes.add(d.name)
+      case _ -> ()
+    }
+  }
+  for it in file.items {
+    val vis = visOf(it.visibility)
+    if not isVisible(vis) {
+      continue
+    }
+    var name = ""
+    var kind = IfKAspect
+    match it.kind {
+      case IAspect(d) -> {
+        name = d.name
+      }
+      case IWire(d) -> {
+        name = d.name
+        kind = IfKWire
+      }
+      case IConfig(d) -> if d.from.isNone() { name = d.name; kind = IfKConfig }
+      case _ -> ()
+    }
+    if name.length == 0 {
+      continue
+    }
+    match templateSource(it) {
+      case Err(_) -> failed.add(it)
+      case Ok(source) -> {
+        val fileId = it.span.startPos.fileId
+        val header = if fileId >= 0 and fileId < file.files.count { Some(value = file.files[fileId]) } else { None }
+        val written = match header { case Some(h) -> h.imports; case None -> file.imports }
+        val imports: List[String] = newList()
+        for imp in written {
+          var line = ""
+          for part in Fmt.importDoc(imp) {
+            line = if line.length == 0 { part } else { line + "\n" + part }
+          }
+          imports.add(line)
+        }
+        res.add(
+          IfDecl(
+            path = topDefPath(pkg, name),
+            kind = kind,
+            vis = vis,
+            detail = IfDTemplate(
+              source = source,
+              imports = imports,
+              localTypes = localTypes,
+              file = match header { case Some(h) -> h.path; case None -> "" },
+              line = it.span.startPos.line
+            )
+          )
+        )
+      }
+    }
+  }
+  res
+}
+
+// `decls` with each template in place of the bare declaration of its name, a wire template (which expansion removed from the
+// checked file) added.
+func addTemplates(decls: in List[IfDecl], templates: in List[IfDecl]): Unit {
+  for t in templates {
+    var at = -1
+    var i = 0
+    while i < decls.count and at < 0 {
+      if ifKindCode(decls[i].kind) == ifKindCode(t.kind) and sameKey(defPathKey(decls[i].path), defPathKey(t.path)) {
+        at = i
+      }
+      i = i + 1
+    }
+    if at >= 0 {
+      decls[at] = t
+    } else {
+      decls.add(t)
+    }
+  }
+}
+
 // ── Outcome, validation and diagnostics ──────────────────────────────────────
 /// A built interface: its canonical bytes and their hash.
 pub record BuiltIface {
@@ -1374,8 +1530,9 @@ pub func buildIfaceOutcomeWithProofs(
   // The defaults of the packages checked before this one, for a default that constructs another package's record
   // and leaves an argument out.
   deps: in DepDefaults = newDepDefaults(),
+  templateFile: in Option[SourceFile] = None,
 ): IfaceOutcome {
-  match buildIfaceWithProofs(res, builtAgainst, targets, proofs, deps) {
+  match buildIfaceWithProofs(res, builtAgainst, targets, proofs, deps, templateFile) {
     case Err(reasons) -> IOUnrecordable(reasons = reasons)
     case Ok(iface) -> {
       val it = res.symbols.interner
@@ -1442,10 +1599,28 @@ func uncarriedPubDefaults(i: in Iface): List[String] {
   res
 }
 
-/// The diagnostics of an outcome: I0015 for each `pub` default the interface cannot carry, T0223 for each declaration a library's
+/// The diagnostics of an outcome: I0016 for a template that cannot be published, I0015 for each `pub` default the interface cannot carry, T0223 for each declaration a library's
 /// interface cannot record, I0005 for a round trip that fails.
-pub func outcomeDiagnostics(o: in IfaceOutcome, file: in SourceFile): List[Diagnostic] {
+pub func outcomeDiagnostics(
+  o: in IfaceOutcome, file: in SourceFile, templateFile: in Option[SourceFile] = None
+): List[Diagnostic] {
   val res: List[Diagnostic] = newList()
+  match templateFile {
+    case Some(source) -> {
+      val failed: List[Item] = newList()
+      val _ = templateDecls(modulePathJoin(source.packageDecl.path.segments), source, failed)
+      for it in failed {
+        res.add(
+          errorDiagnostic(
+            "I0016",
+            "internal: this template does not print to source that reads back the same, so it cannot be published",
+            it.span
+          )
+        )
+      }
+    }
+    case None -> ()
+  }
   match o {
     case IOBuilt(b) -> match decodeIface(b.bytes, newDefPathInterner()) {
       case Ok(iface) -> {

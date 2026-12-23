@@ -3113,11 +3113,16 @@ pub func collectAspectTemplates(
   imports: in List[ImportDecl],
   dest: in Map[String, CollectedTemplate],
   fileImports: in List[List[ImportDecl]] = newList(),
+  packageTypes: in Option[List[String]] = None,
 ): Unit {
+  // A restored template is collected alone, with the type names its package's interface records.
   val nameScope = A0047Scope(
     pkg = pkgName,
     imports = imports,
-    localTypes = a0047LocalTypeNames(items),
+    localTypes = match packageTypes {
+      case Some(names) -> names
+      case None -> a0047LocalTypeNames(items)
+    },
     fileImports = fileImports
   )
   var i = 0
@@ -3533,9 +3538,8 @@ func collectUnresolvedFromDiags(items: in List[Item]): List[Diagnostic] {
                 val msg = "aspect '" + aDecl.name + "' declares `from " + pathStr0 + "` but the template was not found in the build; " +
                   "ensure the package that defines '" +
                   pathStr0 +
-                  "' is listed as a path dependency (`path = \"...\"`) in [dependencies] in lyric.toml " +
-                  "(cross-package template resolution currently requires a path dep and a .NET project build; " +
-                  "NuGet/Maven deps and JVM project builds are not yet supported — see #3498)"
+                  "' is listed in [dependencies] in lyric.toml; " +
+                  "a library built by an older lyric carries no templates, so rebuild and republish it"
                 diags.add(errorDiagnostic("A0045", msg, items[i].span))
               }
               case Some(_) -> ()

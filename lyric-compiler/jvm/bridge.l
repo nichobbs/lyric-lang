@@ -623,6 +623,7 @@ func runMiddleEnd(
   tirInterner: in List[DefPathInterner] = newList(),
   rangeSubjectsOut: in Map[String, String] = newMap(),
   proofs: in Option[PackageProofs] = None,
+  templateFile: in Option[SourceFile] = None,
 ): Option[SourceFile] {
   val importedItems = flattenImportedItems(importedPkgs)
   val opts = jvmMiddleEndOptions(
@@ -646,7 +647,8 @@ func runMiddleEnd(
     tirOut,
     tirInterner,
     rangeSubjectsOut,
-    proofs
+    proofs,
+    templateFile
   )
   // `@library` extern funcs become foreign-function downcall methods (D158).
   match pipeMiddleEnd(file0, importedPkgs, importedItems, stdlibGenFuncs, pipeInterfaceDecls(importedItems), pipeRecordDecls(importedItems), templates, opts, typeIndex) {
@@ -731,6 +733,7 @@ func jvmMiddleEndOptions(
   sharedInterner: in List[DefPathInterner] = newList(),
   rangeSubjectsOut: in Map[String, String] = newMap(),
   proofs: in Option[PackageProofs] = None,
+  templateFile: in Option[SourceFile] = None,
 ): MiddleEndOptions {
   // #7198: JVM's `async func` lowering is a synchronous stub with no suspend point, so F0045's
   // CLR-verifier-suspend-in-protected-region hazard (`awaitInTryIsHazard`) never fires on this target.
@@ -761,6 +764,7 @@ func jvmMiddleEndOptions(
     stringSurface = jvmStringSurface(),
     sink = sink,
     buildInterface = buildInterface,
+    templateFile = templateFile,
     interfaceTargets = jvmInterfaceTarget(),
     interfaceOut = ifaceOut,
     depDefaults = depDefaults,
@@ -3306,6 +3310,9 @@ record JvmProjectFrontEnd {
   projectOwners: Map[String, Bool]
   /// Every sibling project package that is not a path dependency's.
   siblingPackageNames: List[String]
+  /// Package name -> its file as written and alias-resolved, before wire expansion: where the package's interface takes its
+  /// aspect, wire and config templates from (format 15).
+  templateFiles: Map[String, SourceFile]
 }
 
 // The project front end, its diagnostics sent to `sink`.  None after an error.
@@ -3415,11 +3422,16 @@ func jvmProjectFrontEnd(
   val weConfigs: Map[String, WireExpand.CollectedConfigTemplate] = newMap()
   // D207: every source package, for cross-package plugin references.
   val plugins: Map[String, PluginExpand.PluginPackage] = newMap()
+  val templateFiles: Map[String, SourceFile] = newMap()
   var wti = 0
   while wti < userFiles.count {
     PluginExpand.collectPluginPackage(userFiles[wti], plugins)
+    val rewrittenForTemplates = Aliases.rewriteFile(userFiles[wti])
+    if not templateFiles.containsKey(dottedPath(userFiles[wti].packageDecl.path)) {
+      templateFiles.add(dottedPath(userFiles[wti].packageDecl.path), rewrittenForTemplates)
+    }
     WireExpand.collectWireTemplates(
-      Aliases.rewriteFile(userFiles[wti]).items,
+      rewrittenForTemplates.items,
       dottedPath(userFiles[wti].packageDecl.path),
       weWires,
       weConfigs
@@ -3444,6 +3456,15 @@ func jvmProjectFrontEnd(
       weConfigs
     )
     wtd = wtd + 1
+  }
+  // The restored dependencies' interfaces, shared with the checks and builds below.
+  val restoredIfaces = pipeNewDepDefaults()
+  registerRestoredInterfacesJvm(restoredIfaces, restoredArtifacts)
+  // Templates of restored libraries, from their interfaces (format 15).
+  for t in pipeRestoredTemplates(restoredIfaces) {
+    val one: List[Item] = newList()
+    one.add(t.item)
+    WireExpand.collectWireTemplates(one, t.pkg, weWires, weConfigs)
   }
   val arrayTypedByPkg: Map[String, SourceFile] = newMap()
   // The project's packages as parsed, for the `pub` aliases each imports
@@ -3755,8 +3776,6 @@ func jvmProjectFrontEnd(
   // package, so the type checker resolves `import <RestoredPkg>`.
   // A restored dependency's declarations are read from the package interface its JAR embeds when the
   // checker can read it, else from the contract metadata's source (docs/70 phase 5b, D1541).
-  val restoredIfaces = pipeNewDepDefaults()
-  registerRestoredInterfacesJvm(restoredIfaces, restoredArtifacts)
   // The extern types a restored package names are declared by the standard library's source (the packages loaded so
   // far) or by an interface registered above, which records its own extern types' declared names.
   val restoredExternNames = pipeInterfaceExternNames(restoredIfaces, importedPkgs)
@@ -3800,6 +3819,7 @@ func jvmProjectFrontEnd(
     value = JvmProjectFrontEnd(
       restoredIfaces = restoredIfaces,
       restoredArtifacts = artifacts,
+      templateFiles = templateFiles,
       userFiles = userFiles,
       userFile = userFile,
       userEntryPkgName = userEntryPkgName,
@@ -4801,6 +4821,12 @@ pub func compileProjectToJarBundledWithRestored(
     Weaver.typeOwnerIndexAddFile(weaveTypeIndex, dtRewritten)
     dti = dti + 1
   }
+  // And the aspect templates restored libraries' interfaces carry (format 15).
+  for t in pipeRestoredTemplates(projDepDefaults) {
+    val one: List[Item] = newList()
+    one.add(t.item)
+    Weaver.collectAspectTemplates(one, t.pkg, t.imports, allTemplates, packageTypes = Some(value = t.localTypes))
+  }
 
   // The entry package is built against the interfaces of the project packages it imports (the TIR gate, D347,
   // reads the defaults they declare), but it is checked before them (below), so their interfaces are not in
@@ -4895,7 +4921,8 @@ pub func compileProjectToJarBundledWithRestored(
     tirOut = userTirOut,
     tirInterner = userTirInterner,
     genericItemsOut = userGenerics,
-    proofs = mapGet(proofsByPkg, userEntryPkgName)
+    proofs = mapGet(proofsByPkg, userEntryPkgName),
+    templateFile = mapGet(fe.templateFiles, dottedPath(userFile.packageDecl.path))
   )
   var userOk = false
   var uf = userFile
@@ -5009,7 +5036,7 @@ pub func compileProjectToJarBundledWithRestored(
       // stdlib authors' contracts run in all cases. Project packages respect
       // the manifest [contracts] enabled setting.
       val pkgContractsEnabled = if isProjectPkg { contractsEnabled } else { true }
-      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allMonoFuncs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults, genericItemsOut = siblingGenerics, tirOut = siblingTirOut, tirInterner = userTirInterner, rangeSubjectsOut = siblingRangeSubjects, proofs = if isProjectPkg { mapGet(proofsByPkg, pkgName) } else { None }) {
+      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allMonoFuncs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults, genericItemsOut = siblingGenerics, tirOut = siblingTirOut, tirInterner = userTirInterner, rangeSubjectsOut = siblingRangeSubjects, proofs = if isProjectPkg { mapGet(proofsByPkg, pkgName) } else { None }, templateFile = mapGet(fe.templateFiles, pkgName)) {
         case Some(ff) -> {
           // #4994: only the project's OWN packages get a contract resource —
           // a merely-referenced stdlib package (isProjectPkg == false) never
