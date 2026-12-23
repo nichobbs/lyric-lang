@@ -2853,6 +2853,20 @@ test "opaque pattern match cross package" {
   assertTrue(hasDiagCode(cr, "T0102"), "cross-package opaque representation match: T0102")
 }
 
+// Reading a field or `.copy` of another package's opaque type, from a package of the same build.
+test "opaque field read and copy cross package" {
+  val imp = importedItemsOf("package Lib\npub opaque type Box { item: Int }\n")
+  val read = parse("package App\nfunc f(b: in Box): Int { b.item }\n")
+  assertTrue(hasDiagCode(checkWithImports(read.file, imp), "T0102"), "cross-package opaque field read: T0102")
+  val copy = parse("package App\nfunc f(b: in Box): Box { b.copy(item = 2) }\n")
+  assertTrue(hasDiagCode(checkWithImports(copy.file, imp), "T0100"), "cross-package opaque copy: T0100")
+}
+
+test "opaque field read same package ok" {
+  val src = "package P\nopaque type Box { item: Int }\nfunc f(b: in Box): Int { b.item }\n"
+  assertTrue(not hasDiagCode(parseCheck(src), "T0102"), "same-package opaque field read: no T0102")
+}
+
 test "opaque binding match cross package ok" {
   val imp = importedItemsOf("package Lib\npub opaque type Box { item: Int }\n")
   val pr = parse("package App\nfunc f(b: in Box): Int { match b { case other -> 0 } }\n")
