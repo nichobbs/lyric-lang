@@ -8,6 +8,7 @@ package Lyric.VerifierIfaceSelfTest
 import Std.Core
 import Std.Collections
 import Std.Testing
+import Std.String as Str
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Resolve.{renumberNodeIds}
@@ -458,6 +459,21 @@ test "callerKeyOf names a dotted function as a method of its type (D1178)" {
     }
   }
   assertTrue(key.startsWith("U::Box::get!fn("), "a member of Box with the dot-named mark: " + key)
+}
+
+test "a dot-named function of another package is judged like any function (#10338)" {
+  val bytes = builtBytes(
+    "package Lib\n\npub record Box {\n  n: Int\n}\n\npub func Box.get(self: in Box): Int {\n  self.n\n}\n"
+  )
+  val marked = keyWithPrefix(bytes, "Lib::Box::get!fn(")
+  // The key the checker gives the callee.
+  val checkers = Str.replace(Str.replace(marked, "::get!fn(", ".get("), "!fn", "")
+  val it = newDefPathInterner()
+  val callee = Direct(sym = internDefPathKey(it, checkers), typeArgs = newList())
+  val funcs: List[TFnDecl] = newList()
+  funcs.add(callerOf(it, "f(Int)", callee, atPos(0, 4, 3)))
+  val diags = crossPackageDiagnostics(funcs, "U", it, ifaceMap(bytes), levelsOf(newList()), VLProofRequired)
+  assertEqualInt(countCode(diags, "V0002"), 1, "the runtime-checked callee is refused under " + checkers)
 }
 
 test "a Proven recorded at another verifier version is not a proof (D1188)" {
