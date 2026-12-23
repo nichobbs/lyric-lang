@@ -72,9 +72,62 @@ cp "$work/elsewhere/renamed-by-the-caller.dll" "$work/dep/bin/Lyric.NameDep.dll"
   exit 1
 }
 cp "$work/dep/bin/Lyric.NameDep.dll" "$work/app/bin/"
-got="$(cd "$work/app/bin" && dotnet NameApp.dll 2>&1 | tail -1 | tr -d '\r\n')"
+got="$(cd "$work/app/bin" && dotnet NameApp.dll 2>&1 | tail -1 | tr -d '\r\n')" || true
 if [ "$got" != "42" ]; then
   echo "::error::the consumer of a dependency built with -o printed '$got' (expected 42)" >&2
   exit 1
 fi
 echo "PASS: -o names the file, the assembly keeps the manifest's name"
+
+# A directory in `output_assembly` places the file under `bin/` and is no part of the assembly's name.
+mkdir -p "$work/nested/src" "$work/nestedapp/src"
+cat > "$work/nested/lyric.toml" <<'TOML'
+[package]
+name = "nesteddep"
+version = "0.1.0"
+[project]
+name = "NestedDep"
+output_assembly = "out/NestedDep.dll"
+[project.packages]
+"NestedDep" = "src"
+TOML
+cat > "$work/nested/src/dep.l" <<'LYR'
+package NestedDep
+pub func answer(): Int { 43 }
+LYR
+cat > "$work/nestedapp/lyric.toml" <<'TOML'
+[package]
+name = "nestedapp"
+version = "0.1.0"
+[project]
+name = "NestedApp"
+[project.packages]
+"NestedApp" = "src"
+[dependencies]
+nesteddep = { path = "../nested" }
+TOML
+cat > "$work/nestedapp/src/app.l" <<'LYR'
+package NestedApp
+import Std.Core
+import NestedDep
+func main(): Int {
+  println(toString(answer()))
+  0
+}
+LYR
+"$lyric_bin" build --manifest "$work/nested/lyric.toml" > "$work/nested.log" 2>&1 || {
+  cat "$work/nested.log" >&2
+  echo "::error::building a dependency with a directory in output_assembly failed" >&2
+  exit 1
+}
+"$lyric_bin" build --manifest "$work/nestedapp/lyric.toml" > "$work/nested.log" 2>&1 || {
+  cat "$work/nested.log" >&2
+  echo "::error::building the consumer of a dependency with a directory in output_assembly failed" >&2
+  exit 1
+}
+got="$(cd "$work/nestedapp/bin" && dotnet NestedApp.dll 2>&1 | tail -1 | tr -d '\r\n')" || true
+if [ "$got" != "43" ]; then
+  echo "::error::the consumer of a dependency with a directory in output_assembly printed '$got' (expected 43)" >&2
+  exit 1
+fi
+echo "PASS: a directory in output_assembly is no part of the assembly's name"

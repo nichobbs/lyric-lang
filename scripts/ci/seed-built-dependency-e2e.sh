@@ -37,7 +37,7 @@ version = "0.1.0"
 
 [project]
 name = "$2"
-output_assembly = "bin/$2.dll"
+output_assembly = "$2.dll"
 
 [project.packages]
 "$2" = "src"
