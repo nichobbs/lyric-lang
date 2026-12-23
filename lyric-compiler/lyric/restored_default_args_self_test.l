@@ -241,6 +241,51 @@ func expectedLines(): List[String] {
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
+// A module value the library inlines, and so keeps in no field, is inlined by the consumer too (D1534).
+func literalValLib(): String {
+  "package Rd.Lib\n\n" + "pub val yes: Bool = true\n" + "pub val letter: Char = 'q'\n" +
+    "pub val bigU: UInt = 4000000000u32\n" +
+    "pub val smallB: Byte = 200u8\n" +
+    "pub val wide: ULong = 9000000000u64\n" +
+    "pub val neg: Int = -3\n" +
+    "pub val five: Long = 5\n"
+}
+
+func literalValApp(): String {
+  "package Rd.App\n\n" + "import Rd.Lib\n\n" + "func main(): Unit {\n" + "  println(toString(yes))\n" +
+    "  println(toString(letter))\n" +
+    "  println(toString(bigU))\n" +
+    "  println(toString(smallB))\n" +
+    "  println(toString(wide))\n" +
+    "  println(toString(neg))\n" +
+    "  println(toString(five + 3000000000i64))\n" +
+    "}\n"
+}
+
+func literalValLines(): List[String] {
+  val e: List[String] = newList()
+  e.add("true")
+  e.add("q")
+  e.add("4000000000")
+  e.add("200")
+  e.add("9000000000")
+  e.add("-3")
+  e.add("3000000005")
+  e
+}
+
+test "a restored literal pub val reads its value on dotnet" {
+  assertLines(
+    "dotnet literal vals",
+    runRestored("literalvals", false, literalValLib(), literalValApp()),
+    literalValLines()
+  )
+}
+
+test "a restored literal pub val reads its value on the JVM" {
+  assertLines("jvm literal vals", runRestored("literalvals", true, literalValLib(), literalValApp()), literalValLines())
+}
+
 test "a restored callee's omitted defaults are filled on dotnet (#7827)" {
   assertLines("dotnet", runRestored("defaults", false, libSource(), appSource()), expectedLines())
 }

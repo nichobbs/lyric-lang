@@ -92,17 +92,17 @@ func builtValInit(src: in String, name: in String): ExprKind {
   ELiteral(lit = LBool(value = false))
 }
 
-// A consumer inlines an `Int`-range integer value and reads every other `pub val` from the producer's host class, which the
-// item marks with a call of `panic` (D1534, D1565).
-test "only an Int-range integer pub val carries its value" {
-  val src = "package P\n\npub val SMALL: Int = 7\npub val NEG: Int = -3\npub val BIG: Long = 4294967296i64\npub val WIDE: ULong = 18446744073709551615u64\npub val NAME: String = \"n\"\npub val ON: Bool = true\n"
-  for name in ["SMALL", "NEG"] {
+// A consumer inlines the values the producer inlines (and keeps in no field) and reads every other `pub val` from the
+// producer's host class, which the item marks with a call of `panic` (D1534, D1565, #10335).
+test "a pub val the producer inlines carries its value" {
+  val src = "package P\n\npub val SMALL: Int = 7\npub val NEG: Int = -3\npub val BIG: Long = 4294967296i64\npub val WIDE: ULong = 18446744073709551615u64\npub val NAME: String = \"n\"\npub val ON: Bool = true\npub val C: Char = 'q'\npub val U: UInt = 4000000000u32\npub val B: Byte = 200u8\n"
+  for name in ["SMALL", "NEG", "ON", "C", "U", "B"] {
     match builtValInit(src, name) {
       case ELiteral(_) -> ()
       case _ -> assertTrue(false, name + " keeps its value")
     }
   }
-  for name in ["BIG", "WIDE", "NAME", "ON"] {
+  for name in ["BIG", "WIDE", "NAME"] {
     match builtValInit(src, name) {
       case ECall(_, _) -> ()
       case _ -> assertTrue(false, name + " is marked as computed by the producer")
