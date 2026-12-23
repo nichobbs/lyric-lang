@@ -168,6 +168,9 @@ pub record CodegenUnit {
   /// the TIR path, otherwise one entry.  A function it lowers replaces the AST lowering;
   /// the others stay on the AST path and are counted in its census.
   tir: List[LlvmTir.TirUnitInput] = newList()
+  /// The unit is a prebuilt library read from its interface (docs/76 N-P1): its functions are declared, not
+  /// lowered (the archive defines them), and it has no TIR.
+  prebuilt: Bool = false
 }
 
 /// A module-level `val`/`const` binding. A literal initializer is inlined at
@@ -8461,6 +8464,27 @@ func tirUnitMaps(
         case None -> ()
       }
     }
+    // A body specialised from a prebuilt library's interface calls functions of that library (its private ones
+    // included) that no unit's own code names (docs/76 N-P1).
+    for id in mapKeys(inputs[1].names) {
+      if fnNames.containsKey(id) or asyncFns.containsKey(id) {
+        continue
+      }
+      match mapGet(inputs[1].names, id) {
+        case None -> ()
+        case Some(key) -> match LlvmTir.tirTopLevelFn(key) {
+          case Some(n) -> match mapGet(sigs, n.pkg + "." + n.name + "/" + n.arity.toString()) {
+            case Some(sg) -> if sg.isAsync {
+              asyncFns.add(id, sg.irName)
+            } else {
+              fnNames.add(id, sg.irName)
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+    }
     registerTirIfaceInstances(
       ctx,
       inputs[1],
@@ -8878,6 +8902,14 @@ func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
       }
       case None -> ()
     }
+    // A prebuilt library's literal value has no typed initialiser; the literal it inlines is here.
+    match literalGlobal(ctx, mv) {
+      case Some(g) -> {
+        maps.globals.add(sym, g)
+        return true
+      }
+      case None -> ()
+    }
     // No typed initialiser (the builder did not list the value) or no constant: the function stays on the AST path.
     return tirGlobalMiss(sym, "6")
   }
@@ -8888,6 +8920,31 @@ func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
   val ty = registerModuleGlobal(ctx, sig)
   maps.globals.add(sym, LlvmTir.TirGlobalRef(ty = ty, initIr = sig.irName, lit = NUndef(ty = NVoid)))
   true
+}
+
+/// The constant of a module-level value whose initialiser is a `String`, `Double` or wide integer literal.
+func literalGlobal(ctx: in Ctx, mv: in ModuleValDef): Option[LlvmTir.TirGlobalRef] {
+  val lit = match mv.init.kind { case ELiteral(l) -> l; case _ -> return None }
+  match lit {
+    case LString(text) -> Some(
+      value = LlvmTir.TirGlobalRef(
+        ty = lyricStringNType(),
+        initIr = "",
+        lit = NUndef(ty = NVoid),
+        hasText = true,
+        text = text
+      )
+    )
+    case LFloat(v, _, _) -> Some(
+      value = LlvmTir.TirGlobalRef(
+        ty = NDouble,
+        initIr = "",
+        lit = NLitFloat(v = v, ty = NDouble)
+      )
+    )
+    case LInt(v, _, _) -> Some(value = LlvmTir.TirGlobalRef(ty = NI64, initIr = "", lit = NLitInt(v = v, ty = NI64)))
+    case _ -> None
+  }
 }
 
 /// The IR name of a function that exists only on TIR: the construction checker `__lyric_checked_T` of a type with
@@ -10311,6 +10368,16 @@ pub func codegenNativeBundle(
         }
       }
       val irName = match mapGet(sigs, key) { case Some(s) -> s.irName; case None -> u.pkgName + "." + fn.name }
+      if u.prebuilt {
+        // The archive holds the body; the partition keeps only the declaration (docs/76 N-P1).
+        fns.add(astSignature(ctx, u.pkgName, fn, irName))
+        owners[irName] = u.pkgName
+        if not mapsByPkg.containsKey(u.pkgName) {
+          mapsByPkg.add(u.pkgName, tirMaps)
+        }
+        fi = fi + 1
+        continue
+      }
       // Every function is lowered from its TIR; one the lowering refuses fails the build with the reason.
       val censusBefore = if u.tir.count > 0 { u.tir[0].census.fallbacks.count } else { 0 }
       val viaTir = if u.tir.count > 0 {
@@ -10384,7 +10451,17 @@ pub func codegenNativeBundle(
           }
         }
       }
-      val perPkg = synthPackageInits(sep.initOrder, sigs, ctx.mvInits, ctx.mvInitTys, fns, owners, exported)
+      val perPkg = synthPackageInits(
+        sep.initOrder,
+        sigs,
+        ctx.mvInits,
+        ctx.mvInitTys,
+        sep.prebuiltInits,
+        fns,
+        externDecls,
+        owners,
+        exported
+      )
       if perPkg.length > 0 {
         initGlobalsIr = perPkg
       }
@@ -10436,6 +10513,8 @@ pub func codegenNativeBundle(
 /// package, called in `initOrder` (dependencies first).
 pub record NativeSeparate {
   initOrder: List[String]
+  /// The prebuilt packages of the build, each mapped to whether its archive has a `<Pkg>.__lyric_init` of its own.
+  prebuiltInits: Map[String, Bool] = newMap()
 }
 
 /// `<Pkg>.__lyric_init` for each package that has module globals, and the start-up function that calls them in
@@ -10445,7 +10524,9 @@ func synthPackageInits(
   sigs: in Map[String, NFuncSig],
   inits: in List[String],
   tys: in List[NType],
+  prebuilt: in Map[String, Bool],
   fns: in List[NFunc],
+  externDecls: in List[NFunc],
   owners: in Map[String, String],
   exported: in Map[String, Bool],
 ): String {
@@ -10472,9 +10553,12 @@ func synthPackageInits(
       }
       i = i + 1
     }
+    val initName = pkg + ".__lyric_init"
+    val archived = prebuilt.containsKey(pkg)
     if mine.count > 0 {
-      val initName = pkg + ".__lyric_init"
-      for gf in synthModuleGlobalFns(initName, mine, mineTys) {
+      // A prebuilt package's archive holds its own initialiser (below); the accessors synthesised here only
+      // name the ones it defines, and the partition turns them into declarations.
+      for gf in synthModuleGlobalFns(if archived { initName + ".local" } else { initName }, mine, mineTys) {
         fns.add(gf)
         owners[gf.name] = pkg
         exported[gf.name] = true
@@ -10485,6 +10569,26 @@ func synthPackageInits(
           exported[g] = true
         }
       }
+      if not archived {
+        calls.add(NCallVoid(fn = NGlobal(name = initName), args = noArgs))
+      }
+    }
+    if mapGet(prebuilt, pkg) == Some(value = true) {
+      val noParams: List[NParam] = newList()
+      val noAttrs: List[String] = newList()
+      val noBody: List[NInsn] = newList()
+      externDecls.add(
+        NFunc(
+          name = initName,
+          params = noParams,
+          retTy = NVoid,
+          isPublic = false,
+          isExtern = true,
+          body = noBody,
+          attributes = noAttrs,
+          linkage = "hidden"
+        )
+      )
       calls.add(NCallVoid(fn = NGlobal(name = initName), args = noArgs))
     }
   }

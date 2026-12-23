@@ -95,11 +95,11 @@ void lyric_free(void* p);
  * A no-op in a non-ASan build. No-op on NULL. */
 void lyric_lsan_ignore_leak(void* p);
 
-/* Atomic rc increment.  No-op on NULL and on static objects. */
 /* Defined by the runtime so that an object compiled for another runtime ABI
  * version fails to link (docs/76 section 6). */
 extern const int32_t lyric_rt_abi_v1;
 
+/* Atomic rc increment.  No-op on NULL and on static objects. */
 void lyric_retain(void* obj);
 
 /* Atomic rc decrement; at zero runs the destructor then frees the

@@ -343,6 +343,7 @@ func collectDepTemplateSources(
   depDir: in String,
   depName: in String,
   depTemplatePkgsList: in List[Emitter.ProjectPackage],
+  prebuiltDir: in String = "",
 ): Unit {
   val depToml = Path.join(depDir, "lyric.toml")
   match File.readText(depToml) {
@@ -357,6 +358,11 @@ func collectDepTemplateSources(
               var pki = 0
               while pki < proj.packages.count {
                 val pkgEntry = proj.packages[pki]
+                if isPrebuiltPackage(prebuiltDir, pkgEntry.name) {
+                  depTemplatePkgsList.add(prebuiltProjectPackage(pkgEntry.name))
+                  pki += 1
+                  continue
+                }
                 val srcList: List[String] = newList()
                 val pathList: List[String] = newList()
                 for problem in readDepEntrySources(pkgEntry, depDir, proj, srcList, pathList).toArray() {
@@ -478,7 +484,7 @@ func collectTransitiveDepSources(
             case None -> true
           }
           if not collected {
-            collectDepTemplateSources(depDir, depMf.packageSection.name, pkgs)
+            collectDepTemplateSources(depDir, depMf.packageSection.name, pkgs, nativePrebuiltDirFor(target))
             collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, features)
           }
           if targetIsNative(target) and nativeUnsupportedDeps(depMf, lf) {
@@ -1187,6 +1193,26 @@ pub func compilesDepsFromSource(target: in Emitter.CompileTarget): Bool {
   }
 }
 
+/// The directory `LYRIC_NATIVE_PREBUILT_DIR` names for a native build (docs/76 N-P1), else "".
+func nativePrebuiltDirFor(target: in Emitter.CompileTarget): String {
+  if targetIsNative(target) {
+    Environment.getVarOrDefault("LYRIC_NATIVE_PREBUILT_DIR", "")
+  } else {
+    ""
+  }
+}
+
+/// Whether the dependency package `name` is taken prebuilt from `dir`: its sources are not read.
+func isPrebuiltPackage(dir: in String, name: in String): Bool {
+  dir.length > 0 and File.fileExists(Path.join(dir, name + ".lyri"))
+}
+
+/// A dependency package consumed prebuilt: the native bridge reads its interface and links its archive.
+func prebuiltProjectPackage(name: in String): Emitter.ProjectPackage {
+  val none: List[String] = newList()
+  Emitter.ProjectPackage(name = name, sources = none, paths = none, nameFromManifest = true)
+}
+
 func targetIsNative(target: in Emitter.CompileTarget): Bool {
   match target {
     case Emitter.Native -> true
@@ -1438,6 +1464,11 @@ pub func resolveManifestDependenciesAs(
                       var pki = 0
                       while pki < proj.packages.count {
                         val pkgEntry = proj.packages[pki]
+                        if isPrebuiltPackage(nativePrebuiltDirFor(target), pkgEntry.name) {
+                          depTemplatePkgsList.add(prebuiltProjectPackage(pkgEntry.name))
+                          pki += 1
+                          continue
+                        }
                         val srcList: List[String] = newList()
                         val pathList: List[String] = newList()
                         for problem in readDepEntrySources(pkgEntry, depDir, proj, srcList, pathList).toArray() {
@@ -1489,7 +1520,7 @@ pub func resolveManifestDependenciesAs(
         match linkedDepDir(dep, mfDir, wsCtxOpt, lockFileOf(mfDir, wsCtxOpt)) {
           case None -> ()
           case Some(depDir) -> if not isGeneratorDep(depDir) {
-            collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
+            collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList, nativePrebuiltDirFor(target))
             collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, depPackageFeatures)
           }
         }
@@ -1500,7 +1531,7 @@ pub func resolveManifestDependenciesAs(
         match linkedDepDir(dep, mfDir, wsCtxOpt, lockFileOf(mfDir, wsCtxOpt)) {
           case None -> ()
           case Some(depDir) -> if not isGeneratorDep(depDir) {
-            collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
+            collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList, nativePrebuiltDirFor(target))
             collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, depPackageFeatures)
           }
         }

@@ -945,3 +945,33 @@ pub func inheritCrossPackageDefaults(files: in List[SourceFile]): List[SourceFil
   }
   result
 }
+
+/// `file` with the free function of every default method of each interface it declares `pub`: a library built to
+/// its own archive cannot know which of them a consumer's `impl` will inherit (docs/76 N-P1).
+pub func declareAllDefaultFns(file: in SourceFile): SourceFile {
+  val pk = crossPkgName(file)
+  val ifaces: Map[String, CrossIface] = newMap()
+  val needs: Map[String, List[String]] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IInterface(id) -> if isSome(it.visibility) {
+        val methods: List[String] = newList()
+        for m in id.members {
+          match m {
+            case IMFunc(fn) -> methods.add(fn.name)
+            case _ -> ()
+          }
+        }
+        if methods.count > 0 {
+          ifaces.add(pk + "." + id.name, CrossIface(pkg = pk, decl = id, span = it.span))
+          needs.add(pk + "." + id.name, methods)
+        }
+      }
+      case _ -> ()
+    }
+  }
+  if needs.count == 0 {
+    return file
+  }
+  crossAddDefaultFns(file, ifaces, needs)
+}

@@ -221,6 +221,19 @@ for lib in Np.Shared Np.A Np.B; do
     || { echo "::error::lib$lib.a differs between two builds"; exit 1; }
 done
 
+echo "=== the library sources deleted: the program is built from the interfaces and archives ==="
+prebuilt="$work/prebuilt-libs"
+rm -rf "$prebuilt"
+cp -r "$work/objects.prebuilt" "$prebuilt"
+for lib in shared a b; do
+  mv "$work/$lib/src" "$work/$lib/src.deleted"
+done
+build interface "LYRIC_NATIVE_PREBUILT=" "LYRIC_NATIVE_PREBUILT_DIR=$prebuilt"
+diff "$work/source.txt" "$work/interface.txt" || { echo "::error::output differs when the libraries are consumed from their interfaces"; exit 1; }
+for lib in shared a b; do
+  mv "$work/$lib/src.deleted" "$work/$lib/src"
+done
+
 echo "=== AddressSanitizer, everything instrumented ==="
 asan_rt="$work/asan-rt"
 make -C lyric-rt BUILD="$asan_rt" CFLAGS="-O1 -g -std=c11 -Wall -Wextra -Werror -fPIC -fsanitize=address" "$asan_rt/lyric_rt.a" >/dev/null
