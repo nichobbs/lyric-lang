@@ -3229,6 +3229,7 @@ record WireCall {
   key: String
   member: String
   params: List[Ty]
+  names: List[String] = newList()
   ret: Ty
 }
 
@@ -3253,13 +3254,20 @@ func wireCallOf(env: in BuildEnv, e: in Expr): Option[WireCall] {
   val key = if sym.originPackage.length == 0 { sym.name } else { defPathKey(topDefPath(sym.originPackage, sym.name)) }
   val params: List[Ty] = newList()
   if name == "bootstrap" {
+    val names: List[String] = newList()
     for m in decl.members {
       match m {
-        case WMProvided(_, te, _) -> match annotatedTy(env, te) { case Some(t) -> params.add(t); case None -> return None }
+        case WMProvided(pn, te, _) -> match annotatedTy(env, te) {
+          case Some(t) -> {
+            params.add(t)
+            names.add(pn)
+          }
+          case None -> return None
+        }
         case _ -> ()
       }
     }
-    return Some(value = WireCall(key = key, member = name, params = params, ret = tyUnit()))
+    return Some(value = WireCall(key = key, member = name, params = params, names = names, ret = tyUnit()))
   }
   var isExposed = false
   for m in decl.members {
@@ -3307,35 +3315,95 @@ func wireCallOf(env: in BuildEnv, e: in Expr): Option[WireCall] {
   None
 }
 
-/// A wire factory call as the intrinsic `IoWire`, each argument built at the parameter type it is for.
+/// A wire factory call as the intrinsic `IoWire`, each argument built at the parameter type it is for.  Named
+/// arguments are placed at their `@provided` member and evaluated in the order written (#10344).
 func buildWireCall(env: in BuildEnv, e: in Expr, ty: in Ty, args: in List[CallArg]): Option[Option[TExpr]] {
   val w = match wireCallOf(env, e) { case Some(x) -> x; case None -> return None }
-  val xs = match positionalArgs(args) {
-    case Some(x) -> x
-    case None -> return Some(value = uncoveredExpr(env, e, "a wire call with a named argument"))
-  }
-  if xs.count != w.params.count {
+  if args.count != w.params.count {
     return Some(value = uncoveredExpr(env, e, "a wire call with the wrong number of arguments"))
   }
+  // For each `@provided` member, the argument that fills it: named ones first, then positional in order.
+  val srcIdx: List[Int] = newList()
+  for p in w.params {
+    srcIdx.add(-1)
+  }
+  var ai = 0
+  while ai < args.count {
+    match args[ai] {
+      case CANamed(name, _, _) -> {
+        var slot = -1
+        var k = 0
+        while k < w.names.count {
+          if w.names[k] == name {
+            slot = k
+          }
+          k = k + 1
+        }
+        if slot < 0 or srcIdx[slot] >= 0 {
+          return Some(value = uncoveredExpr(env, e, "a wire call with an argument no member takes"))
+        }
+        srcIdx[slot] = ai
+      }
+      case CAPositional(_) -> ()
+    }
+    ai = ai + 1
+  }
+  var free = 0
+  ai = 0
+  while ai < args.count {
+    match args[ai] {
+      case CAPositional(_) -> {
+        while srcIdx[free] >= 0 {
+          free = free + 1
+        }
+        srcIdx[free] = ai
+      }
+      case CANamed(_, _, _) -> ()
+    }
+    ai = ai + 1
+  }
+  var reordered = false
+  var k = 1
+  while k < srcIdx.count {
+    if srcIdx[k] < srcIdx[k - 1] {
+      reordered = true
+    }
+    k = k + 1
+  }
   val built: List[TExpr] = newList()
+  val hoisted: List[OrderedStmt] = newList()
   var i = 0
-  while i < xs.count {
-    val bx = match settleArg(env, xs[i], w.params[i]) { case Some(t) -> t; case None -> return Some(value = None) }
-    match coerceArg(env, bx, w.params[i]) {
-      case Some(c) -> built.add(c)
-      case None -> return Some(value = None)
+  while i < w.params.count {
+    val x = match args[srcIdx[i]] { case CAPositional(v) -> v; case CANamed(_, v, _) -> v }
+    val bx = match settleArg(env, x, w.params[i]) { case Some(t) -> t; case None -> return Some(value = None) }
+    val c = match coerceArg(env, bx, w.params[i]) { case Some(t) -> t; case None -> return Some(value = None) }
+    if reordered and not isPlainArg(x) {
+      val d = declareLocal(env, "__arg" + toString(env.nextLocal[0] + 1), c.ty, false)
+      val bindPat = TPat(id = freshNodeId(env), ty = c.ty, span = c.span, kind = TpBind(decl = d, inner = None))
+      hoisted.add(
+        OrderedStmt(
+          order = srcIdx[i],
+          stmt = TStmt(id = freshNodeId(env), span = c.span, kind = TsLet(pat = bindPat, init = c))
+        )
+      )
+      built.add(TExpr(id = freshNodeId(env), ty = c.ty, span = c.span, kind = XLocal(local = d.id)))
+    } else {
+      built.add(c)
     }
     i = i + 1
   }
-  Some(
-    value = Some(
-      value = mkExpr(
-        e,
-        ty,
-        XCall(callee = Intrinsic(op = IoWire(owner = w.key, member = w.member)), args = inArgs(built))
-      )
-    )
+  var call = mkExpr(
+    e,
+    ty,
+    XCall(callee = Intrinsic(op = IoWire(owner = w.key, member = w.member)), args = inArgs(built))
   )
+  if hoisted.count > 0 {
+    val stmts: List[TStmt] = newList()
+    emitInSourceOrder(hoisted, stmts)
+    val inner = TExpr(id = freshNodeId(env), ty = call.ty, span = call.span, kind = call.kind)
+    call = mkExpr(e, ty, XBlock(stmts = stmts, tail = Some(value = inner)))
+  }
+  Some(value = Some(value = call))
 }
 
 /// A call statement on a host value the checker left untyped, whose every candidate returns the host's root
@@ -11559,6 +11627,12 @@ func buildCallArgs(
     )
     return None
   }
+  emitInSourceOrder(hoisted, pre)
+  Some(value = targs)
+}
+
+/// Appends `hoisted` to `pre` in the order the arguments were written.
+func emitInSourceOrder(hoisted: in List[OrderedStmt], pre: in List[TStmt]): Unit {
   var emitted = 0
   while emitted < hoisted.count {
     var best = -1
@@ -11573,5 +11647,4 @@ func buildCallArgs(
     hoisted[best] = OrderedStmt(order = -1, stmt = hoisted[best].stmt)
     emitted = emitted + 1
   }
-  Some(value = targs)
 }

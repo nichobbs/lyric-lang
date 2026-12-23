@@ -16611,3 +16611,26 @@ test "a package-qualified distinct factory is the distinct type (D745)" {
   val bad = parseCheck("package P\ntype Cents = Long\nfunc f(): Int {\n  P.Cents.from(15i64)\n}\n")
   assertTrue(errorCount(bad) > 0, "and is not an Int")
 }
+
+// #10344: a wire factory call is checked like any other call, so a bad argument is a diagnostic, not I0002.
+test "wire factory call arguments are checked (#10344)" {
+  val head = "package P\nwire W {\n  @provided who: String\n  @provided n: Int\n  singleton said: String = who\n  expose said\n}\n"
+  assertEqualInt(
+    diagCount(parseExpandCheck(head + "func f() {\n  W.bootstrap(n = 1, who = \"x\")\n  val s: String = W.said()\n}\n")),
+    0,
+    "named arguments in any order"
+  )
+  val unknown = parseExpandCheck(head + "func f() {\n  W.bootstrap(\"x\", nope = 1)\n}\n")
+  assertEqualInt(countDiagCode(unknown, "T0042"), 2, "an unknown name, and the member left without an argument")
+  assertEqualInt(countDiagCode(parseExpandCheck(head + "func f() {\n  W.bootstrap(\"x\")\n}\n"), "T0042"), 1, "too few")
+  assertEqualInt(
+    countDiagCode(parseExpandCheck(head + "func f() {\n  W.bootstrap(3, 4)\n}\n"), "T0043"),
+    1,
+    "a wrong type"
+  )
+  assertEqualInt(
+    countDiagCode(parseExpandCheck(head + "func f() {\n  W.bootstrap(\"x\", 1)\n  val s = W.said(1)\n}\n"), "T0042"),
+    1,
+    "an accessor takes no arguments"
+  )
+}

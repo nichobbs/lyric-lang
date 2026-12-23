@@ -75,3 +75,38 @@ test "wire provided param referenced in singleton init" {
   val logger = TestWire.logger()
   assertEqual(logger.prefix, "DEBUG", "singleton init reads the @provided config's field")
 }
+
+protected type WireArgLog {
+  var order: String = ""
+  entry note(s: in String) {
+    order = order + s
+  }
+  entry read(): String {
+    return order
+  }
+}
+
+func noteArg(log: in WireArgLog, tag: in String): String {
+  log.note(tag)
+  tag
+}
+
+wire NamedWire {
+  @provided first: String
+  @provided second: String
+  singleton joined: String = first + second
+  expose joined
+}
+
+// #10344: named `bootstrap` arguments go to their members, in any order, and are evaluated as written.
+test "wire bootstrap takes named arguments in any order" {
+  val log = WireArgLog()
+  NamedWire.bootstrap(second = noteArg(log, "s"), first = noteArg(log, "f"))
+  assertEqual(NamedWire.joined(), "fs", "each named argument fills its own member")
+  assertEqual(log.read(), "sf", "arguments are evaluated in the order written")
+}
+
+test "wire bootstrap mixes a positional and a named argument" {
+  NamedWire.bootstrap("a", second = "b")
+  assertEqual(NamedWire.joined(), "ab", "the positional argument fills the first member")
+}
