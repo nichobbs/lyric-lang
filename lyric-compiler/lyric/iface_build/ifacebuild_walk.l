@@ -25,10 +25,7 @@ import Lyric.IfaceTemplate.{templateSource}
 import Lyric.Fmt
 import Lyric.VerifierIface.{ProofInput, ProvenCandidate, OwnFnInfo, resolveProven, verifierVersion}
 import Lyric.ModeChecker
-import Lyric.Resolve.{
-  dottedDefPath, funcDefPath, implDefPath, importedPackagesOf, methodDefPath, reexportsOf, selectedImportedNamesOf,
-  typeDefPath, wholeImportedPackagesOf
-}
+import Lyric.Resolve.{dottedDefPath, funcDefPath, implDefPath, importedPackagesOf, methodDefPath, reexportsOf, selectedImportedNamesOf, typeDefPath, wholeImportedPackagesOf}
 import Lyric.TypeChecker.{CheckResult, functionIsGenerator, GenericContext, newGenericContext, gctxPushOwned, resolveType}
 
 func visOf(v: in Option[Visibility]): IfVis {

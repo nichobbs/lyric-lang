@@ -28,7 +28,7 @@ import Std.String as Str
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.ContractMeta as Meta
-import Lyric.Iface.{decodeIface, declaredIfaceVersion, ifaceSelfHashProblem}
+import Lyric.Iface.{Iface, decodeIface, declaredIfaceVersion, ifaceSelfHashProblem}
 import Lyric.Symbols.{newDefPathInterner}
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -157,27 +157,36 @@ func checkedArtifacts(
 /// `artifacts` with the imports of each package read from its interface when that records them (format 16, D1572);
 /// an older interface does not, and the contract metadata's stay.
 func withInterfaceImports(
-  path: in String, artifacts: in List[RestoredArtifact], interfaces: in List[Meta.InterfaceEntry]
+  path: in String,
+  artifacts: in List[RestoredArtifact],
+  interfaces: in List[Meta.InterfaceEntry],
 ): Result[List[RestoredArtifact], RestoredLoadError] {
   val res: List[RestoredArtifact] = newList()
   for a in artifacts {
-    var art = a
     match interfaceOf(a.packageName, interfaces) {
-      case Some(bytes) -> if interfaceVersion(bytes) >= importsInterfaceFormat {
-        match decodeIface(bytes, newDefPathInterner()) {
-          case Ok(i) -> art = a.copy(
-            contract = a.contract.copy(
-              imports = i.imports, wholeImports = i.wholeImports, selectedImports = i.selectedImports
-            )
-          )
-          case Err(why) -> return Err(error = CorruptInterface(path = path, pkgKey = a.packageName, why = why))
+      case Some(bytes) -> {
+        if interfaceVersion(bytes) < importsInterfaceFormat {
+          res.add(a)
+        } else {
+          match decodeIface(bytes, newDefPathInterner()) {
+            case Ok(i) -> res.add(withImports(a, i))
+            case Err(why) -> return Err(error = CorruptInterface(path = path, pkgKey = a.packageName, why = why))
+          }
         }
       }
-      case None -> ()
+      case None -> res.add(a)
     }
-    res.add(art)
   }
   Ok(value = res)
+}
+
+func withImports(a: in RestoredArtifact, i: in Iface): RestoredArtifact {
+  val contract = a.contract.copy(
+    imports = i.imports,
+    wholeImports = i.wholeImports,
+    selectedImports = i.selectedImports
+  )
+  a.copy(contract = contract)
 }
 
 /// The interface of package `pkg` among `interfaces`; the legacy unnamed `Lyric.Interface` resource belongs to the
