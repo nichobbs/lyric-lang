@@ -264,6 +264,8 @@ LYRIC_BIN="$lyric_bin" bash scripts/ci/native-prebuilt-link-e2e.sh
 # docs/76 N-P1: consumed from the interface and archive, with each refusal (B0067, B0069, I0013).
 LYRIC_BIN="$lyric_bin" bash scripts/ci/linkage-restored-e2e.sh native
 LYRIC_BIN="$lyric_bin" bash scripts/ci/private-helper-carry-e2e.sh native
+# docs/76 N-P2: the release layout builds native programs from the prebuilt stdlib, with no stdlib source.
+LYRIC_BIN="$lyric_bin" bash scripts/ci/native-stdlib-prebuilt-e2e.sh
 # Std.Parse is a plain program, not a test module.
 "$lyric_bin" run --target native lyric-stdlib/tests/parse_tests.l
 # docs/67 G6: lyric-text on FreeType and HarfBuzz (shaping, rasterising, fallback, layout, a golden scene).

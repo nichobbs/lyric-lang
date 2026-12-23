@@ -59,6 +59,9 @@ pub record NativeBuildRecord {
   stdSymbols: List[String]
   /// The C libraries the archive's externs name (`@library`, D158).
   linkLibs: List[String]
+  /// The symbols the archive defines only as panicking stubs, each `symbol|reason`: a function of the standard
+  /// library native cannot lower, or one that reaches such a function (docs/76 §7).
+  unavailable: List[String] = newList()
   dtors: List[NativeDtorEntry]
   depends: List[NativeDependency]
 }
@@ -112,6 +115,9 @@ pub func renderNativeRecord(r: in NativeBuildRecord): String {
     "link_libs = " +
     quotedList(r.linkLibs) +
     "\n"
+  if r.unavailable.count > 0 {
+    text = text + "unavailable = " + quotedList(r.unavailable) + "\n"
+  }
   for d in r.dtors {
     text = text + "\n[[native_dtor]]\ntype = " + quoted(d.typeName) + "\nsymbol = " + quoted(d.symbol) + "\n"
   }
@@ -194,6 +200,7 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
   var stdPackages: List[String] = newList()
   var linkLibs: List[String] = newList()
   var stdSymbols: List[String] = newList()
+  var unavailable: List[String] = newList()
   var imports: List[String] = newList()
   val dtors: List[NativeDtorEntry] = newList()
   val depends: List[NativeDependency] = newList()
@@ -267,6 +274,8 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
       imports = match parseList(value) { case Some(l) -> l; case None -> return Err(error = bad) }
     } else if key == "std_symbols" {
       stdSymbols = match parseList(value) { case Some(l) -> l; case None -> return Err(error = bad) }
+    } else if key == "unavailable" {
+      unavailable = match parseList(value) { case Some(l) -> l; case None -> return Err(error = bad) }
     } else if key == "link_libs" {
       linkLibs = match parseList(value) { case Some(l) -> l; case None -> return Err(error = bad) }
     } else {
@@ -292,6 +301,7 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
       stdPackages = stdPackages,
       stdSymbols = stdSymbols,
       linkLibs = linkLibs,
+      unavailable = unavailable,
       dtors = dtors,
       depends = depends
     )
@@ -673,6 +683,74 @@ pub func loadPrebuiltPackage(dir: in String, name: in String): Result[PrebuiltPa
     )
     case Err(why) -> Err(error = loadError(name, ifacePath + ": " + why))
   }
+}
+
+/// The prebuilt standard library in the directory `dir` (docs/76 §7): every package with a build record there, each
+/// linking the archive `archive`.  The records and interfaces were written by this compiler (`compiler`), so no
+/// declaration hashes are computed: `B0070` for a set that was not.
+pub func loadPrebuiltStdlib(dir: in String, archive: in String, compiler: in String): Result[List[PrebuiltPackage], String] {
+  val files = match File.listFiles(dir) {
+    case Ok(f) -> f
+    case Err(_) -> return Err(error = stdlibError(dir, "the directory cannot be read"))
+  }
+  if not File.fileExists(archive) {
+    return Err(error = stdlibError(dir, "there is no archive " + archive))
+  }
+  val suffix = ".native.toml"
+  val names: List[String] = newList()
+  for f in files {
+    val base = Path.basename(f)
+    if Str.endsWith(base, suffix) {
+      names.add(Str.substring(base, 0, base.length - suffix.length))
+    }
+  }
+  if names.count == 0 {
+    return Err(error = stdlibError(dir, "there is no build record in it"))
+  }
+  val result: List[PrebuiltPackage] = newList()
+  for name in names {
+    val tomlPath = Path.join(dir, name + suffix)
+    val text = match File.readText(tomlPath) {
+      case Ok(t) -> t
+      case Err(_) -> return Err(error = stdlibError(dir, "cannot read " + tomlPath))
+    }
+    val buildRecord = match parseNativeRecord(text) {
+      case Ok(r) -> r
+      case Err(why) -> return Err(error = stdlibError(dir, tomlPath + ": " + why))
+    }
+    if buildRecord.pkg != name or buildRecord.compiler != compiler {
+      return Err(error = stdlibError(dir, tomlPath + " was not written by this compiler (" + compiler + ")"))
+    }
+    val ifacePath = Path.join(dir, name + ".lyri")
+    val bytes = match File.readBytes(ifacePath) {
+      case Ok(b) -> b
+      case Err(_) -> return Err(error = stdlibError(dir, "there is no interface " + ifacePath))
+    }
+    if ifaceHash(bytes) != buildRecord.interfaceHash {
+      return Err(error = stdlibError(dir, ifacePath + " is not the interface the build record was written with"))
+    }
+    val interner = newDefPathInterner()
+    val iface = match decodeIface(bytes, interner) {
+      case Ok(i) -> i
+      case Err(why) -> return Err(error = stdlibError(dir, ifacePath + ": " + why))
+    }
+    val noHashes: Map[String, String] = newMap()
+    result.add(
+      PrebuiltPackage(
+        name = name,
+        archive = archive,
+        bytes = bytes,
+        buildRecord = buildRecord,
+        dep = NativeDepIface(iface = iface, interner = interner, hashes = noHashes)
+      )
+    )
+  }
+  Ok(value = result)
+}
+
+/// The `B0070` for the prebuilt standard library in `dir`.
+pub func stdlibError(dir: in String, why: in String): String {
+  "error[B0070]: the prebuilt standard library in " + dir + " cannot be used: " + why + "; reinstall the compiler"
 }
 
 /// `packages` with every package after the ones its library was compiled against (docs/76 §4.3); the order of the
