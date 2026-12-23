@@ -66,6 +66,18 @@ median() {
   sort -n | awk '{ a[NR] = $1 } END { print a[int((NR + 1) / 2)] }'
 }
 
+# The first clang invocation on a machine reads clang, LLVM and the linker from disk, which on a fresh CI
+# runner costs seconds and would be charged to whichever scenario happens to run first. A trivial C link,
+# outside the measurement, loads them; its time is logged so the effect stays visible (#10326).
+warm_native_toolchain() {
+  local work t0
+  work="$(mktemp -d)"
+  t0="$(now_ms)"
+  echo 'int main(void) { return 0; }' | clang -x c - -o "$work/a.out"
+  echo "native toolchain first use: $(($(now_ms) - t0)) ms (not part of any figure)" >&2
+  rm -rf "$work"
+}
+
 # scenario <target> <name> <edit-file>
 scenario() {
   local target="$1" name="$2" edit_file="$3"
@@ -105,6 +117,7 @@ scenario() {
 for t in "${targets[@]}"; do
   case "$t" in
     dotnet|jvm|native)
+      if [ "$t" = native ]; then warm_native_toolchain; fi
       scenario "$t" single src/main.l
       scenario "$t" multi src/part9.l
       ;;
