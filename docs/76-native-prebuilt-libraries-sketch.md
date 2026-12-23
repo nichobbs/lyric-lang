@@ -1,6 +1,6 @@
 # 76. Prebuilt native libraries
 
-_Status: **Specced in D1564; phase N-P0 implemented** (§12.1). The owner has
+_Status: **Specced in D1564; phases N-P0 and N-P1 implemented** (§12.1, §12.2; D1570). The owner has
 decided that `--target native` consumes prebuilt Lyric libraries instead of
 compiling every registry dependency from source, and answered Q-NP-001 to
 Q-NP-009 (§11). Nothing user-visible exists yet; the phases are §12. Extends docs/70 §9 (package interfaces)
@@ -518,3 +518,49 @@ The unverified points (clang 18, Linux):
 | clang recording the input name | Objects record the file's base name only. Archives built in different directories are byte-identical. |
 | Linkers that read the ThinLTO bitcode | On Linux `lld`, and `bfd` and `gold` with LLVMgold, all link it. **Open** (#10340): Apple's linker (needs a macOS host; repeat the e2e `lto` leg without `-fuse-ld=lld`). |
 | `longjmp` recovery through library frames on Windows | **Open** (#10341): needs a Windows host with the MSVC CRT. Call into an archive that panics from inside `runGuarded` and check the guard recovers. Linking the archives with `lld-link` is also unexercised. |
+
+### 12.2 N-P1 as built
+
+Internal switch: `LYRIC_NATIVE_PREBUILT_DIR=<dir>`. A dependency package with a
+`<Pkg>.lyri` in that directory is not read from source; it is taken from
+`<Pkg>.lyri`, `lib<Pkg>.a` and `<Pkg>.native.toml` (D1570). The directory is what
+`LYRIC_NATIVE_PREBUILT=objects` or `lto` leaves in `<out>.prebuilt/`, so the two
+switches together stand in for publish and restore until N-P3.
+
+The consumer builds, from the interface alone:
+
+- the checker's view (`pipeRestoredCheckerItems`);
+- declaration-only units: types, interfaces, the signatures of the functions the
+  archive defines (hidden ones included), and `impl` blocks. The interface lists
+  an `impl` member only where it has a parameter default, so the other members
+  are restored from the interface's methods where the linkage table names them;
+- module values: a literal is inlined, anything else reads the archive's accessor,
+  and `main` calls the archive's `<Pkg>.__lyric_init`;
+- generic functions, specialised from their carried bodies (`pipeCarriedProvider`).
+
+The producer side gained: a function for every default method of an exported
+interface (a library cannot know which a consumer inherits), and the build record.
+
+Checks before anything is compiled (§4.2, §4.3):
+
+| Code | Refusal |
+|---|---|
+| B0067 | `rt_abi` or `native_abi` differs from this compiler's |
+| B0068 | a declaration of a dependency the library was compiled against is missing or changed, or the dependency is not prebuilt in this build |
+| B0069 | the record, interface or archive is missing or unreadable, or the interface names no symbol for something the program refers to |
+
+An interface that does not match its self-hash is I0013 (inside B0069's message).
+A drifted declaration is compared by the hash of its top-level declaration and of
+the dependency types it names; contracts, bodies and default values are not
+hashed, since a binary does not depend on them.
+
+Two differences from a source build follow from the archive holding the whole
+package. Every module value of a prebuilt package is initialised at start-up,
+including one nothing reads (a source build lowers only what is reachable). Items
+built from an interface keep an interface's methods in declaration order, since a
+native vtable numbers its slots by it.
+
+Not done yet: a prebuilt dependency cannot be mixed with a source dependency it
+was compiled against (B0068), the record has no dependency versions (N-P3), and
+`lld` older than the bitcode's `llvm_major` is not diagnosed before the link
+(with `--lto`, N-P3).

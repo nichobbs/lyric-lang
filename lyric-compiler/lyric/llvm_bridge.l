@@ -2082,9 +2082,11 @@ func compileNativeProject(
     case None -> return false
   }
   val ownFiles0: List[SourceFile] = newList()
+  val templateFiles: List[SourceFile] = newList()
   val pk: List[NativeSourcePackage] = newList()
   for oi in checkOrder {
     ownFiles0.add(fe.ownFiles[oi])
+    templateFiles.add(fe.templateFiles[oi])
     if oi < packages.count {
       pk.add(packages[oi])
     }
@@ -2168,7 +2170,8 @@ func compileNativeProject(
       projDepDefaults,
       projInterner,
       optsRangeSubjects,
-      if mei < pk.count { pk[mei].proofs } else { None }
+      if mei < pk.count { pk[mei].proofs } else { None },
+      Some(value = templateFiles[mei])
     )
     val siblingGenerics = siblingGenericFuncs(
       importedPkgs,
@@ -2659,6 +2662,9 @@ record NativeProjectFrontEnd {
   prebuiltFiles: List[SourceFile] = newList()
   /// The interfaces of the prebuilt packages, registered for the checker's defaults and the carried bodies.
   depDefaults: TirBuild.DepDefaults
+  /// Each own package as written and alias-resolved, before wire expansion, parallel to `ownFiles`: its
+  /// interface records the `pub` templates from it (format 15).
+  templateFiles: List[SourceFile] = newList()
 }
 
 // The project front end, its diagnostics sent to `sink`.  None after an error.
@@ -2792,11 +2798,18 @@ func nativeProjectFrontEnd(
     wti = wti + 1
   }
   val ownFiles0: List[SourceFile] = newList()
+  val templateFiles: List[SourceFile] = newList()
   // Parse the stdlib once (identical to the single-source path).
   val stdlib = parseNativeStdlib(stdlibFiles, targetOs)
   val depDefaults = pipeNewDepDefaults()
   for p in prebuilt {
     TirBuild.registerInterface(depDefaults, p.name, p.bytes)
+  }
+  // A prebuilt library's `pub wire` and `pub config` templates come from its interface.
+  for t in pipeRestoredTemplates(depDefaults) {
+    val one: List[Item] = newList()
+    one.add(t.item)
+    WireExpand.collectWireTemplates(one, t.pkg, noWires, noConfigs)
   }
   val prebuiltExterns: Map[String, String] = if prebuilt.count > 0 {
     pipeInterfaceExternNames(depDefaults, stdlib.importedPkgs)
@@ -2874,6 +2887,7 @@ func nativeProjectFrontEnd(
       case Some(f) -> f
       case None -> return None
     }
+    templateFiles.add(resolveProjectTypeAliasesNative(crossFiles[owi], cfgFiles))
     ownFiles0.add(hoistConfigReaders(hoistModuleValInits(resolveProjectTypeAliasesNative(f0, cfgFiles))))
     owi = owi + 1
   }
@@ -2959,7 +2973,8 @@ func nativeProjectFrontEnd(
       componentPkgs = componentPkgs,
       originImportsByPkg = originImportsByPkg,
       prebuiltFiles = prebuiltFiles,
-      depDefaults = depDefaults
+      depDefaults = depDefaults,
+      templateFiles = templateFiles
     )
   )
 }
@@ -2986,6 +3001,7 @@ func nativeMiddleEndOptions(
   sharedInterner: in List[DefPathInterner] = newList(),
   rangeSubjectsOut: in Map[String, String] = newMap(),
   proofs: in Option[PackageProofs] = None,
+  templateFile: in Option[SourceFile] = None,
 ): MiddleEndOptions {
   // #7198, audited in #7201: see `compileToNativeWithFeatures`.
   MiddleEndOptions(
@@ -3012,6 +3028,7 @@ func nativeMiddleEndOptions(
     ioForbiddenReason = ioForbiddenReason,
     nativeIntrinsics = true,
     buildInterface = buildInterface,
+    templateFile = templateFile,
     interfaceTargets = nativeInterfaceTarget(),
     interfaceOut = ifaceOut,
     depDefaults = depDefaults,

@@ -14,10 +14,14 @@
 # negative leg pins (on the JVM; dotnet calls it through its host class, D1208).
 #
 # Usage: BUILD_CONFIG=Release scripts/ci/private-helper-carry-e2e.sh
+#        LYRIC_BIN=<lyric> scripts/ci/private-helper-carry-e2e.sh native
+#
+# `native` runs the --target native leg alone (docs/76 N-P1): the library is built to an archive, its sources
+# are deleted and the application is built from the interface and the archive.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-lyric_bin="$REPO_ROOT/bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG:-Debug}/lyric"
+lyric_bin="${LYRIC_BIN:-$REPO_ROOT/bootstrap/src/Lyric.Cli.Aot/bin/${BUILD_CONFIG:-Debug}/lyric}"
 if [ ! -x "$lyric_bin" ]; then
   echo "::error::AOT binary not found at $lyric_bin"
   exit 1
@@ -66,6 +70,75 @@ output_assembly = "CarryApp.dll"
 "Carry.Lib" = { path = "../lib" }
 EOF
 }
+
+if [ "${1:-}" = "native" ]; then
+  echo "=== --target native"
+  mkdir -p "$work/nat"
+  write_lib "$work/nat/lib"
+  cat > "$work/nat/lib/src/lib.l" <<'EOF'
+package CarryLib
+
+val base: Int = 100
+val greeting: String = "hi"
+
+func scale(n: Int): Int { n * 10 }
+func bump(n: Int): Int { scale(n) + 1 }
+func inner[S](x: S, f: (S) -> Int): Int { f(x) + bump(1) }
+
+pub func outer[S](x: S, f: (S) -> Int): Int { inner(x, f) + 1 }
+pub func outer2[S](x: S, f: (S) -> Int): Int { scale(f(x)) }
+pub func viaLambda[S](x: S, f: (S) -> Int): Int {
+  val body: (Int) -> Int = { n: Int -> bump(n) }
+  body(f(x))
+}
+pub func applyIt[S](scale: (S) -> S, x: S): S { scale(x) }
+pub func plusBase[T](x: in T): Int { base + greeting.length }
+pub func next(n: in Int = base + 1): Int { n }
+
+pub record Wallet {
+  balance: Int
+  invariant: balance >= 0
+}
+
+pub func newWallet(b: in Int): Wallet { Wallet(balance = b) }
+pub func balanceOf(w: in Wallet): Int { w.balance }
+func take(w: in Wallet, n: in Int): Wallet { w.copy(balance = w.balance - n) }
+pub func spend[T](w: in Wallet, n: in Int, tag: in T): Wallet { take(w, n) }
+EOF
+  write_app "$work/nat/app"
+  cat > "$work/nat/app/src/app.l" <<'EOF'
+package CarryApp
+
+import Std.Core
+import Std.Console
+import CarryLib
+
+func main(): Unit {
+  println(toString(outer(5, { v: Int -> v * 2 })))
+  println(toString(outer2(3, { v: Int -> v + 1 })))
+  println(toString(viaLambda(7, { v: Int -> v + 1 })))
+  println(toString(applyIt({ n: Int -> n + 1 }, 4)))
+  println(toString(plusBase("x")))
+  println(toString(next()))
+  println(toString(balanceOf(spend(newWallet(10), 4, "x"))))
+  println(toString(balanceOf(spend(newWallet(10), 99, "x"))))
+}
+EOF
+  app="$work/nat/app/lyric.toml"
+  LYRIC_NATIVE_PREBUILT=objects "$lyric_bin" build --manifest "$app" --target native -o "$work/nat/src.bin" >/dev/null
+  cp -r "$work/nat/src.bin.prebuilt" "$work/nat/prebuilt"
+  mv "$work/nat/lib/src" "$work/nat/src.deleted"
+  LYRIC_NATIVE_PREBUILT_DIR="$work/nat/prebuilt" "$lyric_bin" build --manifest "$app" --target native -o "$work/nat/linked.bin" >"$work/nat/build.log" 2>&1 \
+    || { cat "$work/nat/build.log"; echo "::error::the native build from the interface failed"; exit 1; }
+  status=0
+  "$work/nat/linked.bin" > "$work/nat/out.txt" 2>"$work/nat/err.txt" || status=$?
+  printf '22\n40\n81\n5\n102\n101\n6\n' | diff -u - "$work/nat/out.txt"
+  if [ "$status" = 0 ] || ! grep -q "invariant" "$work/nat/err.txt"; then
+    cat "$work/nat/err.txt"; echo "::error::the overdraft did not panic on the invariant (exit $status)"; exit 1
+  fi
+  echo "private helpers of a pub generic cross the package boundary (native): ok"
+  exit 0
+fi
 
 # --- positive: private generic and self-contained non-generic helpers ---
 mkdir -p "$work/ok"

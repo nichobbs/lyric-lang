@@ -50,6 +50,7 @@ make -C lyric-rt clean && make -C lyric-rt test CC=gcc
 # docs/61 §7).
 make -C lyric-rt test-asan CC=gcc
 for t in \
+  lyric-compiler/lyric/llvm_prebuilt_self_test.l \
   lyric-compiler/lyric/llvm_ir_self_test.l \
   lyric-compiler/lyric/llvm_tir_self_test.l \
   lyric-compiler/lyric/llvm_codegen_self_test.l \
@@ -260,6 +261,9 @@ LYRIC_BIN="$lyric_bin" bash scripts/ci/native-via-tir-census.sh
 "$lyric_bin" test --target native lyric-compiler/lyric/wire_di_self_test.l
 # docs/76 N-P0: path dependencies built to archives and linked, as objects, ThinLTO bitcode and under ASan.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-prebuilt-link-e2e.sh
+# docs/76 N-P1: consumed from the interface and archive, with each refusal (B0067, B0069, I0013).
+LYRIC_BIN="$lyric_bin" bash scripts/ci/linkage-restored-e2e.sh native
+LYRIC_BIN="$lyric_bin" bash scripts/ci/private-helper-carry-e2e.sh native
 # Std.Parse is a plain program, not a test module.
 "$lyric_bin" run --target native lyric-stdlib/tests/parse_tests.l
 # docs/67 G6: lyric-text on FreeType and HarfBuzz (shaping, rasterising, fallback, layout, a golden scene).

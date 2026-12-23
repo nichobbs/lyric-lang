@@ -990,7 +990,8 @@ func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] 
     }
     case IfKInterface -> {
       val ms: List[InterfaceMember] = newList()
-      for m in membersOf(decls, d.path, IfKMethod) {
+      // Declaration order: a native vtable's slots are numbered by it.
+      for m in inSourceOrder(membersOf(decls, d.path, IfKMethod)) {
         // A member declared with a body is a default method an `impl` need not provide.
         if m.attrs.inBody {
           match funcOf(c, nameOfSegment(lastOf(m.path)), IfPrivate, m) {

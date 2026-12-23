@@ -464,6 +464,7 @@ func mentionedKeys(i: in Iface, it: in DefPathInterner, group: in String): List[
       case IfDNone -> ()
       case IfDType(_) -> ()
       case IfDExtern(_, _) -> ()
+      case IfDTemplate(_, _, _, _, _) -> ()
     }
   }
   found
