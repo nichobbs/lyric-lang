@@ -2694,6 +2694,19 @@ func compileNativeProject(
     stdUnitNames.add(units[sui].pkgName)
     sui = sui + 1
   }
+  // A standard-library record names every package its source imports: a consumer loads its closure from them.
+  val allImports: Map[String, List[String]] = newMap()
+  if buildsStdlib {
+    for f in ownFiles {
+      val names: List[String] = newList()
+      for im in f.imports {
+        if not im.isExtern {
+          names.add(dottedPath(im.path))
+        }
+      }
+      allImports.add(dottedPath(f.packageDecl.path), names)
+    }
+  }
   // A program or library built against the prebuilt standard library links it, and declares what it defines.
   val linked = if stdlibPackages.count > 0 {
     val base = match link {
@@ -2727,7 +2740,7 @@ func compileNativeProject(
   } else {
     match link {
       case Some(l) -> Some(
-        value = l.copy(initOrder = initOrder, ifaces = ifaceFiles, stdUnits = stdUnitNames)
+        value = l.copy(initOrder = initOrder, ifaces = ifaceFiles, stdUnits = stdUnitNames, stdImports = allImports)
       )
       case None -> None
     }
@@ -6577,7 +6590,7 @@ func emitStdlibArchives(
       archiveHash = "",
       llvmMajor = major,
       compiler = Ver.VERSION() + " " + Ver.BUILD_ID(),
-      imports = u.imports,
+      imports = match mapGet(link.stdImports, pkg) { case Some(l) -> l; case None -> u.imports },
       stdPackages = newList(),
       stdSymbols = newList(),
       linkLibs = u.nativeLibs,
@@ -6681,6 +6694,8 @@ record PrebuiltLink {
   imports: List[String] = newList()
   /// Non-empty for the standard-library build: the directory the archives, interfaces and records go to.
   stdlibDir: String = ""
+  /// For the standard-library build: every package each package imports, aliased imports included.
+  stdImports: Map[String, List[String]] = newMap()
 }
 
 /// The `libraryRoot` that means every package of the build is a library (the standard-library build).
