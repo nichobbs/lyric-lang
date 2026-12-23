@@ -427,6 +427,7 @@ selftest_files=(
 )
 e2e_entries=(
   scripts/ci/msil-impl-inherits-foreign-e2e.sh
+  scripts/ci/seed-built-dependency-e2e.sh
   scripts/ci/built-against-e2e.sh
   scripts/ci/cfg-gated-test-items-e2e.sh
   scripts/ci/test-runner-project-mode-e2e.sh
@@ -518,6 +519,11 @@ done
 # #7481: `@cfg` on individual `test`/`property` items, end to end through the
 # CLI (manifest + single-file, dotnet + jvm; this job has Java 21).  Sharded
 # like one more corpus entry so exactly one shard runs it.
+if run_here "scripts/ci/seed-built-dependency-e2e.sh"; then
+  echo "=== scripts/ci/seed-built-dependency-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/seed-built-dependency-e2e.sh
+  ran="$ran scripts/ci/seed-built-dependency-e2e.sh"
+fi
 if run_here "scripts/ci/msil-impl-inherits-foreign-e2e.sh"; then
   echo "=== scripts/ci/msil-impl-inherits-foreign-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/msil-impl-inherits-foreign-e2e.sh
