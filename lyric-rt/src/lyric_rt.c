@@ -10,6 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The symbol's name carries the version: a bump of LYRIC_RT_ABI renames it (and
+ * Lyric.LlvmIr.runtimeAbiVersion moves with them; scripts/ci/native-prebuilt-link-e2e.sh checks all three). */
+_Static_assert(LYRIC_RT_ABI == 1, "rename lyric_rt_abi_v<N> with LYRIC_RT_ABI");
 const int32_t lyric_rt_abi_v1 = LYRIC_RT_ABI;
 
 /* Weakly-declared rather than pulled in via <sanitizer/lsan_interface.h>

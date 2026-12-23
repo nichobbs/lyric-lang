@@ -2432,6 +2432,17 @@ pub func pipeMonoTirShown(
   TirMono.monoBundleShown(interner, bundle, showFns)
 }
 
+/// `pipeMonoTirShown` given a provider of the carried bodies of generics no package of the bundle declares: the
+/// native backend's monomorphisation of a bundle that depends on prebuilt libraries (docs/76 N-P1).
+pub func pipeMonoTirCarried(
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  showFns: in Map[String, SymbolId],
+  carried: in (SymbolId, String) -> Option[TirBuild.CarriedBody],
+): TirMono.MonoResult {
+  TirMono.monoBundleCarried(interner, bundle, false, showFns, carried)
+}
+
 /// `pipeMonoTirFunctionsOnlyShown` given a provider of the carried bodies of generics no package of the bundle declares
 /// (`pipeCarriedProvider`, D1232): the JVM's monomorphisation of a bundle that depends on restored packages (D1248).
 pub func pipeMonoTirFunctionsOnlyCarried(

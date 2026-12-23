@@ -568,28 +568,25 @@ pub func emitModule(pkg: in NPackage): String {
 /// The names after `@` in rendered IR: every symbol `text` may refer to.
 func symbolRefs(text: in String): List[String] {
   val refs: List[String] = newList()
-  var i = 0
-  while i < text.length {
-    if Str.substring(text, i, 1) != "@" {
-      i = i + 1
-      continue
-    }
-    var j = i + 1
-    if j < text.length and Str.substring(text, j, 1) == "\"" {
-      j = j + 1
-      val start = j
-      while j < text.length and Str.substring(text, j, 1) != "\"" {
+  // Splitting at `@` visits only the text that follows one.
+  val parts = Str.split(text, "@")
+  var i = 1
+  while i < parts.length {
+    val part = parts[i]
+    var j = 0
+    if part.length > 0 and Str.substring(part, 0, 1) == "\"" {
+      j = 1
+      while j < part.length and Str.substring(part, j, 1) != "\"" {
         j = j + 1
       }
-      refs.add(Str.substring(text, start, j - start))
+      refs.add(Str.substring(part, 1, j - 1))
     } else {
-      val start = j
-      while j < text.length and isIrNameChar(Str.substring(text, j, 1)) {
+      while j < part.length and isIrNameChar(Str.substring(part, j, 1)) {
         j = j + 1
       }
-      refs.add(Str.substring(text, start, j - start))
+      refs.add(Str.substring(part, 0, j))
     }
-    i = j + 1
+    i = i + 1
   }
   refs
 }
@@ -727,6 +724,11 @@ pub func withRuntimeAbiReference(pkg: in NPackage): NPackage {
 
 /// The `LYRIC_RT_ABI` of `lyric-rt/include/lyric_rt.h` this code generator targets (docs/76 §6).
 pub val runtimeAbiVersion: Int = 1
+
+/// The version of what this code generator does that a prebuilt library's consumer depends on (docs/76 §4.1): the
+/// layouts it computes, the retain and release convention, vtable slot order and symbol naming.  Bump it for any
+/// change to those; libraries compiled for another version are refused (B0067).
+pub val nativeAbiVersion: Int = 1
 
 /// `pkg` with every defined function marked for AddressSanitizer: clang instruments an `.ll` input only where the
 /// function says so.

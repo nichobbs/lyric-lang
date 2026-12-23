@@ -80,6 +80,45 @@ pub func describe[T](x: in T): String {
 pub func totalArea(first: in Shape, second: in Shape): Int {
   first.area() + second.area()
 }
+
+pub val limit: Int = 7
+pub val label: String = "L"
+pub val big: Long = 5000000000i64
+pub val ratio: Double = 2.5
+
+// The default comes before `name` alphabetically and after it in the declaration: a vtable numbers by the latter.
+pub interface Named {
+  func name(): String
+  func greet(): String {
+    "hi " + self.name()
+  }
+}
+
+pub record Tag {
+  text: String
+}
+
+impl Named for Tag {
+  func name(): String {
+    self.text
+  }
+}
+
+pub opaque type Token {
+  value: Int
+}
+
+pub func makeToken(v: in Int): Token {
+  Token(value = v)
+}
+
+pub func readToken(t: in Token): Int {
+  t.value
+}
+
+pub config Server {
+  port: Int = 8080
+}
 LYRIC
 
 project a Np.A Np.Shared:shared
@@ -158,6 +197,23 @@ import Np.Shared
 import Np.A
 import Np.B
 
+record Dog {
+  nick: String
+}
+
+impl Named for Dog {
+  func name(): String {
+    "dog " + self.nick
+  }
+}
+
+func say(n: in Named): String {
+  n.greet()
+}
+
+config Main from Np.Shared.Server {
+}
+
 async func run(): Int {
   val n = await later(41)
   n
@@ -175,6 +231,10 @@ func main(): Unit {
   println("squares " + toString(squares(3, 4)))
   println("async " + toString(await run()))
   println(sharedName + aName + bName)
+  println(say(Tag(text = "tag")) + ", " + say(Dog(nick = "rex")))
+  println(toString(limit) + label + toString(big) + " " + toString(ratio))
+  println("token " + toString(readToken(makeToken(9))))
+  println("port " + toString(Main.port))
 }
 LYRIC
 
@@ -188,6 +248,7 @@ build() { # output-name, then env assignments
 
 build source LYRIC_NATIVE_PREBUILT=
 cat "$work/source.txt"
+grep -q '^hi tag, hi dog rex$' "$work/source.txt" || { echo "::error::the default method did not dispatch"; exit 1; }
 grep -q '^tally 37$' "$work/source.txt" || { echo "::error::unexpected output from the source build"; exit 1; }
 for mode in objects lto; do
   build "$mode" "LYRIC_NATIVE_PREBUILT=$mode"
@@ -220,6 +281,42 @@ for lib in Np.Shared Np.A Np.B; do
   cmp "$work/objects.first/lib$lib.a" "$work/objects.prebuilt/lib$lib.a" \
     || { echo "::error::lib$lib.a differs between two builds"; exit 1; }
 done
+
+echo "=== the library sources deleted: the program is built from the interfaces and archives ==="
+prebuilt="$work/prebuilt-libs"
+rm -rf "$prebuilt"
+cp -r "$work/objects.prebuilt" "$prebuilt"
+for lib in shared a b; do
+  mv "$work/$lib/src" "$work/$lib/src.deleted"
+done
+build interface "LYRIC_NATIVE_PREBUILT=" "LYRIC_NATIVE_PREBUILT_DIR=$prebuilt"
+diff "$work/source.txt" "$work/interface.txt" || { echo "::error::output differs when the libraries are consumed from their interfaces"; exit 1; }
+for lib in shared a b; do
+  mv "$work/$lib/src.deleted" "$work/$lib/src"
+done
+
+echo "=== a dependency that changed after a library was built is refused (B0068) ==="
+cp "$work/shared/src/lib.l" "$work/shared.orig"
+sed -i 's/^  side: Int$/  side: Int\n  tag: Int = 0/' "$work/shared/src/lib.l"
+build drifted LYRIC_NATIVE_PREBUILT=objects
+drift="$work/drift-libs"
+rm -rf "$drift"
+cp -r "$prebuilt" "$drift"
+for f in Np.Shared.lyri Np.Shared.native.toml libNp.Shared.a; do
+  cp "$work/drifted.prebuilt/$f" "$drift/$f"
+done
+cp "$work/shared.orig" "$work/shared/src/lib.l"
+for lib in shared a b; do
+  mv "$work/$lib/src" "$work/$lib/src.deleted"
+done
+if LYRIC_NATIVE_PREBUILT_DIR="$drift" "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native -o "$work/drift.bin" >"$work/drift.log" 2>&1; then
+  echo "::error::a library built against another version of its dependency was accepted"
+  exit 1
+fi
+for lib in shared a b; do
+  mv "$work/$lib/src.deleted" "$work/$lib/src"
+done
+grep -q "B0068.*Np.Shared::Square.*has changed" "$work/drift.log" || { cat "$work/drift.log"; echo "::error::B0068 not reported"; exit 1; }
 
 echo "=== AddressSanitizer, everything instrumented ==="
 asan_rt="$work/asan-rt"

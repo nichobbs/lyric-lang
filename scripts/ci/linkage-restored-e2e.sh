@@ -9,7 +9,11 @@
 # dump`); the application then builds against the restored library, calls each through the table and prints what the
 # program is specified to print.
 #
-# Usage: LYRIC_BIN=<lyric> bash scripts/ci/linkage-restored-e2e.sh
+# Usage: LYRIC_BIN=<lyric> bash scripts/ci/linkage-restored-e2e.sh [native]
+#
+# `native` runs the --target native leg alone (docs/76 N-P1): the library is built to an archive, its sources
+# are deleted, the application is built from the interface and the archive, and each way the prebuilt library
+# can be wrong is refused.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
@@ -66,6 +70,54 @@ check_table() {
     cat "$dump"; echo "::error::the $target entry of the hidden export scale is not marked hidden"; exit 1
   fi
 }
+
+if [ "${1:-}" = "native" ]; then
+  echo "=== --target native"
+  cp -r scripts/ci/linkage-restored "$work/nat"
+  rm -f "$work/nat/app/lyric.lock"
+  app="$work/nat/app/lyric.toml"
+  LYRIC_NATIVE_PREBUILT=objects "$lyric_bin" build --manifest "$app" --target native -o "$work/nat/src.bin" >/dev/null
+  "$work/nat/src.bin" > "$work/nat.src.out"
+  printf '%s\n' "$expected" | diff -u - "$work/nat.src.out"
+  cp -r "$work/nat/src.bin.prebuilt" "$work/nat/prebuilt"
+  "$lyric_bin" interface dump "$work/nat/prebuilt/LinkLib.lyri" > "$work/nat.dump"
+  check_table native "$work/nat.dump"
+  mv "$work/nat/lib/src" "$work/nat/src.deleted"
+  consume() { # output-name, prebuilt directory
+    LYRIC_NATIVE_PREBUILT_DIR="$2" "$lyric_bin" build --manifest "$app" --target native -o "$work/nat/$1" > "$work/nat/$1.log" 2>&1
+  }
+  consume linked.bin "$work/nat/prebuilt" || { cat "$work/nat/linked.bin.log"; echo "::error::the native build from the interface failed"; exit 1; }
+  "$work/nat/linked.bin" > "$work/nat.out"
+  printf '%s\n' "$expected" | diff -u - "$work/nat.out"
+
+  refused() { # name, pattern, prebuilt directory
+    if consume "$1.bin" "$3"; then
+      cat "$work/nat/$1.bin.log"; echo "::error::'$1' was accepted"; exit 1
+    fi
+    grep -q "$2" "$work/nat/$1.bin.log" || { cat "$work/nat/$1.bin.log"; echo "::error::'$1' does not report $2"; exit 1; }
+  }
+  broken() { # name: a fresh copy of the prebuilt directory
+    rm -rf "$work/nat/$1"
+    cp -r "$work/nat/prebuilt" "$work/nat/$1"
+    echo "$work/nat/$1"
+  }
+  dir="$(broken rt-abi)"; sed -i 's/^rt_abi = .*/rt_abi = 99/' "$dir/LinkLib.native.toml"
+  refused rt-abi "B0067.*runtime ABI" "$dir"
+  dir="$(broken native-abi)"; sed -i 's/^native_abi = .*/native_abi = 99/' "$dir/LinkLib.native.toml"
+  refused native-abi "B0067.*code generator ABI" "$dir"
+  dir="$(broken no-archive)"; rm "$dir/libLinkLib.a"
+  refused no-archive "B0069.*no archive" "$dir"
+  dir="$(broken no-record)"; rm "$dir/LinkLib.native.toml"
+  refused no-record "B0069.*no build record" "$dir"
+  dir="$(broken other-archive)"; printf 'x' >> "$dir/libLinkLib.a"
+  refused other-archive "B0069.*not the archive" "$dir"
+  dir="$(broken other-record)"; sed -i 's/^interface_sha256 = .*/interface_sha256 = "0"/' "$dir/LinkLib.native.toml"
+  refused other-record "B0069.*not the interface" "$dir"
+  dir="$(broken tampered)"; tamper_interface "$dir/LinkLib.lyri"
+  refused tampered "B0069.*not the interface" "$dir"
+  echo "linkage restored e2e (native): ok"
+  exit 0
+fi
 
 echo "=== --target dotnet"
 cp -r scripts/ci/linkage-restored "$work/dn"
