@@ -13,8 +13,9 @@
 #    ordinary source, where that is a zero-parameter lambda, so the
 #    specialised `renderAll` passed a `Func<object>` thunk to `render`'s
 #    `value: String` parameter (`examples/ui-customers`' `Ui.Forms.formFields`
-#    hit the same shape).  The synthesised source is now marked
-#    `@contract_source`, under which the parser decodes the braces as a block.
+#    hit the same shape).  A consumer now reads the
+#    specialised body from the package interface's typed IR (D1565), which has no
+#    source form to re-parse.
 # 2. An erased list in a library's result.  `buildSpecs` builds its list with
 #    an unannotated `newList()`, so the runtime value is `List<object>` although
 #    the checker types it `List[Spec]`.  Its `Ok(value = specs)` must not cast

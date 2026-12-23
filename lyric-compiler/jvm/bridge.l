@@ -3278,7 +3278,7 @@ pub func compileProjectToJarBundledWithFeatures(
 record JvmProjectFrontEnd {
   /// The package interfaces the restored dependencies embed, shared with the checks and builds of the project's packages.
   restoredIfaces: TirBuild.DepDefaults
-  /// The restored dependencies with their `source` declarations built from their interfaces (`pipeInterfaceSource`).
+  /// The restored dependencies with their `source` declarations built from their interfaces (`pipeInterfaceItems`).
   restoredArtifacts: List[LoadedArtifact]
   /// Every project package parsed, `@cfg`-erased, expanded, rewritten and
   /// alias-resolved, with `array[N, T]` spelled as a list

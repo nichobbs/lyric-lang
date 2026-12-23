@@ -203,16 +203,7 @@ test "a library with no interface is refused (I0014)" {
 // ─────────────────────────────────────────────────────────────────────────────
 // §4. Contract emission
 // ─────────────────────────────────────────────────────────────────────────────
-// ─────────────────────────────────────────────────────────────────────────────
-// §4b. Async-ness round-trips through contract metadata (#6372)
-// ─────────────────────────────────────────────────────────────────────────────
-// Before the fix, `reprForFunc` never emitted the `async` keyword, so a
-// restored `async func`'s reconstructed signature silently downgraded to a
-// synchronous one. `synthesiseArtifact` drives the REAL pipeline
-// (`Meta.buildContractFromFile` -> `synthesiseSource` -> re-parse), pinning
-// the fix at both ends: the repr text itself, and the re-parsed AST flag
-// every downstream consumer (`Msil.Codegen.registerStdlibFunc` in
-// particular — see `restored_stdlib_async_self_test.l`) relies on.
+// The contract repr carries `async` (#6372).
 func testBuildContractFromFileAsyncFuncCarriesAsyncKeyword(): Unit {
   val src = "package MyApp.AsyncLib\n\npub async func fetchAsync(x: in Int): Int {\n  x\n}\n"
   val pr = parse(src)

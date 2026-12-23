@@ -1,9 +1,8 @@
 //! iface_items.l - Lyric.IfaceItems: a package interface as declaration items (docs/70 §9, phase 5b).
 //!
 //! The checker reads a dependency as `ImportedPackage.items`, the declarations of a package as
-//! the parser writes them.  A restored dependency's items come from the contract metadata's
-//! `repr` text (`Lyric.RestoredPackages.synthesiseSource`).  This package builds the same kind of
-//! items from the dependency's package interface (`Lyric.Iface`) instead, signature only: no
+//! the parser writes them.  This package builds those items for a restored dependency from
+//! its package interface (`Lyric.Iface`), signature only: no
 //! bodies, no spans, no doc comments.  `itemShapes` renders a package's items in a normal form so
 //! the two can be compared declaration by declaration (`lyric interface census`).
 package Lyric.IfaceItems
