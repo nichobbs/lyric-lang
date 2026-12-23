@@ -6508,6 +6508,7 @@ func emitStdlibArchives(
       }
     }
   }
+  exportCrossPackageReferences(npkg)
   val none: Map[String, Bool] = newMap()
   val objects: List[String] = newList()
   val ltoObjects: List[String] = newList()
@@ -6608,6 +6609,26 @@ func emitStdlibArchives(
     }
   }
   true
+}
+
+/// Marks as exported every function and global that a function of another package refers to, such as the instance of a
+/// generic one package declares and another specialises: its own package's object is the one that defines it.
+func exportCrossPackageReferences(npkg: in NPackage) {
+  for f in npkg.functions {
+    match mapGet(npkg.owners, f.name) {
+      case Some(owner) -> {
+        for r in symbolsReferencedBy(f) {
+          match mapGet(npkg.owners, r) {
+            case Some(other) -> if other != owner {
+              npkg.exported[r] = true
+            }
+            case None -> ()
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
 }
 
 /// Adds to `unavailable` every function that refers to one already in it, with that one's reason: calling it would
@@ -7344,16 +7365,6 @@ func prebuiltUnitOf(p: in PrebuiltPackage, file: in SourceFile): CodegenUnit {
   for d in p.buildRecord.dtors {
     dtors[d.typeName] = d.symbol
   }
-  val eqByFields: List[String] = newList()
-  for n in unit.eqByFields {
-    eqByFields.add(n)
-  }
-  // The interface spells `@derive(Equals)` as an attribute, not an annotation.
-  for d in p.dep.iface.decls {
-    if stringInList(d.attrs.derives, "Equals") and d.path.segments.count == 1 and not stringInList(eqByFields, d.path.segments[0]) {
-      eqByFields.add(d.path.segments[0])
-    }
-  }
   val libs: List[String] = newList()
   for l in p.buildRecord.linkLibs {
     libs.add(l)
@@ -7369,7 +7380,6 @@ func prebuiltUnitOf(p: in PrebuiltPackage, file: in SourceFile): CodegenUnit {
     prebuilt = true,
     fns = fns,
     nativeDtors = dtors,
-    eqByFields = eqByFields,
     nativeLibs = libs,
     importsStdString = false
   )
