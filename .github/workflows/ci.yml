@@ -917,7 +917,12 @@ jobs:
           build-config: ${{ env.BUILD_CONFIG }}
       - name: Install Z3 (verifier_self_test's protected-entry range goal needs a real solver)
         run: bash scripts/ci/install-tool.sh z3
+      # seed-built-dependency-e2e.sh (shard 3/3) downloads the stage-0 seed; unauthenticated, that
+      # hits the API rate limit (#10343).
+      - uses: ./.github/actions/stage0-cache
       - name: Compiler self-tests (native lyric test, shard ${{ matrix.shard }})
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/ci/compiler-self-tests-batch.sh --shard "${{ matrix.shard }}"
 
   compiler-self-tests-dotnet-a:
