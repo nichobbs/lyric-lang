@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+const int32_t lyric_rt_abi_v1 = LYRIC_RT_ABI;
+
 /* Weakly-declared rather than pulled in via <sanitizer/lsan_interface.h>
  * behind a __SANITIZE_ADDRESS__/__has_feature(address_sanitizer) compile-
  * time guard on THIS translation unit's own flags: lyric_rt.a is built

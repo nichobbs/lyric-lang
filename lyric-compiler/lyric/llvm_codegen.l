@@ -1607,7 +1607,8 @@ func addSig(sigs: in Map[String, NFuncSig], key: in String, sig: in NFuncSig): U
 
 /// The IR symbol for a Lyric function.  A name that is overloaded by
 /// arity within its package gets a stable `.<arity>` suffix so each
-/// overload owns a distinct symbol.
+/// overload owns a distinct symbol.  A separately compiled build (docs/76)
+/// passes `overloaded` always, so adding an overload renames no exported symbol.
 func irNameFor(pkg: in String, name: in String, arity: in Int, overloaded: in Bool): String {
   if overloaded {
     pkg + "." + name + "." + arity.toString()
@@ -1621,7 +1622,7 @@ func irNameFor(pkg: in String, name: in String, arity: in Int, overloaded: in Bo
 /// `<Pkg>.<name>/<arity>` (qualified); first registration wins, and the
 /// main package registers first so its names shadow stdlib bare names,
 /// matching source scoping.
-func buildSigs(units: in List[CodegenUnit]): Map[String, NFuncSig] {
+func buildSigs(units: in List[CodegenUnit], stableNames: in Bool): Map[String, NFuncSig] {
   val sigs: Map[String, NFuncSig] = newMap()
   val defaulted: List[NFuncSig] = newList()
   val defaultedKeys: List[String] = newList()
@@ -1678,7 +1679,7 @@ func buildSigs(units: in List[CodegenUnit]): Map[String, NFuncSig] {
         continue
       }
       val groupKey = u.pkgName + "." + fn.name
-      val overloaded = match mapGet(nameCount, groupKey) { case Some(c) -> c > 1; case None -> false }
+      val overloaded = stableNames or match mapGet(nameCount, groupKey) { case Some(c) -> c > 1; case None -> false }
       val arity = fn.params.count
       val baseKey = u.pkgName + "." + fn.name + "/" + arity.toString()
       val isMethodTwin = isBodyMethodFn(fn) and plainKeys.containsKey(baseKey) and bodyKeys.containsKey(baseKey)
@@ -9324,7 +9325,7 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
     var init = match pv.byValueRec {
       case Some(bri) -> byValueVtableInitStr(
         ctx,
-        nonGenericImplIrs(pv.pkg, pv.recordName, pv.ifaceName, info),
+        nonGenericImplIrs(ctx, pv.pkg, pv.recordName, pv.ifaceName, info),
         bri,
         info,
         ctx.moduleFns
@@ -9965,12 +9966,14 @@ func lowerWireFn(ctx: in Ctx, maps: in TirUnitMaps, label: in String, d: in Tir.
 /// be the user's main package (its functions are all lowered and its
 /// `func main` becomes the process entry point); the remaining units
 /// carry the reachable slices of bundled stdlib packages.
-pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NPackage {
+pub func codegenNativeBundle(
+  units: in List[CodegenUnit], triple: in String, separate: in Option[NativeSeparate] = None
+): NPackage {
   if units.count == 0 {
     panic("Lyric.LlvmCodegen: empty compilation bundle")
   }
   val mainPkg = units[0].pkgName
-  val sigs = buildSigs(units)
+  val sigs = buildSigs(units, isSome(separate))
   // Module-level `val`/`const` bindings across the whole bundle (#5977 part 2),
   // keyed BOTH by qualified name (`Pkg.name`) and bare name (`name`) — the same
   // two-part scheme `buildSigs` uses for functions (and `loadLocal` looks up
@@ -10194,6 +10197,8 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
   }
   var mainRet = NVoid
   var mainIr = ""
+  val owners: Map[String, String] = newMap()
+  val exported: Map[String, Bool] = newMap()
   var mainIsAsync = false
   val mapsByPkg: Map[String, TirUnitMaps] = newMap()
   for pu in units {
@@ -10314,6 +10319,12 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
         None
       }
       fns.add(match viaTir { case Some(f) -> f; case None -> nativeLoweringFailure(u, fn, censusBefore) })
+      owners[irName] = u.pkgName
+      // Every member (a dot-named function, a record, impl or protected method) and every declaration with a
+      // visibility is exported; a private top-level function only when the interface names it (the bridge adds those).
+      if isSome(fn.visibility) or isBodyMethodFn(fn) or Str.contains(fn.name, ".") or (ui == 0 and fn.name == "main") {
+        exported[irName] = true
+      }
       if not mapsByPkg.containsKey(u.pkgName) {
         mapsByPkg.add(u.pkgName, tirMaps)
       }
@@ -10325,7 +10336,25 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
       fi = fi + 1
     }
     if u.tir.count > 0 {
+      val fnsBefore = fns.count
+      val globalsBefore = ctx.globals.count
       lowerUnitWires(ctx, tirMaps, u, fns)
+      var wf = fnsBefore
+      while wf < fns.count {
+        if fns[wf].isPublic {
+          owners[fns[wf].name] = u.pkgName
+          exported[fns[wf].name] = true
+        }
+        wf = wf + 1
+      }
+      var wg = globalsBefore
+      while wg < ctx.globals.count {
+        if ctx.globals[wg].linkage == "internal global" and Str.startsWith(ctx.globals[wg].name, "wireslot.") {
+          owners[ctx.globals[wg].name] = u.pkgName
+          exported[ctx.globals[wg].name] = true
+        }
+        wg = wg + 1
+      }
     }
     ui = ui + 1
   }
@@ -10333,10 +10362,32 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
   // The globals' ensure functions are referenced by every read, so they are
   // emitted for a library (no `main`) too.
   var initGlobalsIr = ""
-  if ctx.mvInits.count > 0 {
-    initGlobalsIr = "lyric_init_module_globals"
-    for gf in synthModuleGlobalFns(initGlobalsIr, ctx.mvInits, ctx.mvInitTys) {
-      fns.add(gf)
+  match separate {
+    case None -> if ctx.mvInits.count > 0 {
+      initGlobalsIr = "lyric_init_module_globals"
+      for gf in synthModuleGlobalFns(initGlobalsIr, ctx.mvInits, ctx.mvInitTys) {
+        fns.add(gf)
+      }
+    }
+    case Some(sep) -> {
+      // A consumer may read a `val` the library itself never does, so every one is registered, and each package
+      // gets its own initialiser that `main` calls in dependency order.
+      for u in units {
+        for fn in u.fns {
+          if Str.startsWith(fn.name, mvInitFnName("")) {
+            match mapGet(sigs, u.pkgName + "." + fn.name + "/0") {
+              case Some(sig) -> {
+                val _ = registerModuleGlobal(ctx, sig)
+              }
+              case None -> ()
+            }
+          }
+        }
+      }
+      val perPkg = synthPackageInits(sep.initOrder, sigs, ctx.mvInits, ctx.mvInitTys, fns, owners, exported)
+      if perPkg.length > 0 {
+        initGlobalsIr = perPkg
+      }
     }
   }
   if mainIr.length > 0 {
@@ -10355,8 +10406,10 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
       }
       adi = adi + 1
     }
-    fns.add(coroWrapperDefine("lyric_coro_resume", "llvm.coro.resume"))
-    fns.add(coroWrapperDefine("lyric_coro_destroy", "llvm.coro.destroy"))
+    // Every separately compiled object that uses async defines these, so they are `weak_odr`.
+    val coroLinkage = if isSome(separate) { "weak_odr" } else { "" }
+    fns.add(coroWrapperDefine("lyric_coro_resume", "llvm.coro.resume").copy(linkage = coroLinkage))
+    fns.add(coroWrapperDefine("lyric_coro_destroy", "llvm.coro.destroy").copy(linkage = coroLinkage))
   }
   val libs: List[String] = newList()
   for u in units {
@@ -10373,8 +10426,87 @@ pub func codegenNativeBundle(units: in List[CodegenUnit], triple: in String): NP
     globals = ctx.globals,
     functions = fns,
     externDecls = externDecls,
-    nativeLibs = libs
+    nativeLibs = libs,
+    owners = owners,
+    exported = exported
   )
+}
+
+/// The settings of a separately compiled build (docs/76 N-P0): stable symbol names and one initialiser per
+/// package, called in `initOrder` (dependencies first).
+pub record NativeSeparate {
+  initOrder: List[String]
+}
+
+/// `<Pkg>.__lyric_init` for each package that has module globals, and the start-up function that calls them in
+/// `order`; returns that function's name, or "" when there are no globals.
+func synthPackageInits(
+  order: in List[String],
+  sigs: in Map[String, NFuncSig],
+  inits: in List[String],
+  tys: in List[NType],
+  fns: in List[NFunc],
+  owners: in Map[String, String],
+  exported: in Map[String, Bool],
+): String {
+  val pkgOf: Map[String, String] = newMap()
+  for key in mapKeys(sigs) {
+    match mapGet(sigs, key) {
+      case Some(s) -> {
+        pkgOf[s.irName] = s.pkg
+      }
+      case None -> ()
+    }
+  }
+  val calls: List[NInsn] = newList()
+  calls.add(NLabel(name = "entry"))
+  val noArgs: List[NArg] = newList()
+  for pkg in order {
+    val mine: List[String] = newList()
+    val mineTys: List[NType] = newList()
+    var i = 0
+    while i < inits.count {
+      if mapGet(pkgOf, inits[i]) == Some(value = pkg) {
+        mine.add(inits[i])
+        mineTys.add(tys[i])
+      }
+      i = i + 1
+    }
+    if mine.count > 0 {
+      val initName = pkg + ".__lyric_init"
+      for gf in synthModuleGlobalFns(initName, mine, mineTys) {
+        fns.add(gf)
+        owners[gf.name] = pkg
+        exported[gf.name] = true
+      }
+      for init in mine {
+        for g in ["mv." + init, "mvf." + init] {
+          owners[g] = pkg
+          exported[g] = true
+        }
+      }
+      calls.add(NCallVoid(fn = NGlobal(name = initName), args = noArgs))
+    }
+  }
+  if calls.count == 1 {
+    return ""
+  }
+  calls.add(NRetVoid)
+  val name = "lyric_init_module_globals"
+  val noParams: List[NParam] = newList()
+  val noAttrs: List[String] = newList()
+  fns.add(
+    NFunc(
+      name = name,
+      params = noParams,
+      retTy = NVoid,
+      isPublic = false,
+      isExtern = false,
+      body = calls,
+      attributes = noAttrs
+    )
+  )
+  name
 }
 
 /// Single-file convenience entry (self-tests, ad-hoc compiles): every
@@ -12396,7 +12528,7 @@ func registerProtectedMember(
   val sRet = match ret { case Some(r) -> Some(value = substSelfInType(r, pd.name)); case None -> None }
   val arity = 1 + sParams.count
   val wrapperIrName = pkg + "." + pd.name + "." + methodName
-  val innerIrName = pkg + "." + pd.name + "." + methodName + ".__inner"
+  val innerIrName = memberIrName(ctx, pkg, pd.name + "." + methodName + ".__inner", arity)
   val sigParamTys: List[TypeExpr] = newList()
   sigParamTys.add(selfTypeRef(pd.name, pd.span))
   val sigParamNames: List[String] = newList()
@@ -13155,10 +13287,11 @@ func ifaceVtableInitStr(
     // #7457: an impl for a protected type has its methods moved into the
     // type as entries by the contract elaborator, so the slot points at the
     // entry's lock wrapper (`<Type>.<method>`), not an impl-method symbol.
+    val arity = ii.methodParamTys[i].count + 1
     val implIr = if ctx.protectedRecNames.containsKey(pkg + "." + recordName) {
-      pkg + "." + recordName + "." + ii.methodNames[i]
+      memberIrName(ctx, pkg, recordName + "." + ii.methodNames[i], arity)
     } else {
-      pkg + "." + implMethodName(recordName, ifaceName, ii.methodNames[i])
+      memberIrName(ctx, pkg, implMethodName(recordName, ifaceName, ii.methodNames[i]), arity)
     }
     val fnParams: List[NType] = newList()
     fnParams.add(selfPtrTy)
@@ -13391,12 +13524,27 @@ func loadFromByValueBox(
   NLocal(name = v)
 }
 
-func nonGenericImplIrs(pkg: in String, recordName: in String, ifaceName: in String, ii: in NIfaceInfo): List[String] {
+func nonGenericImplIrs(
+  ctx: in Ctx, pkg: in String, recordName: in String, ifaceName: in String, ii: in NIfaceInfo
+): List[String] {
   val names: List[String] = newList()
-  for m in ii.methodNames {
-    names.add(pkg + "." + implMethodName(recordName, ifaceName, m))
+  var i = 0
+  while i < ii.methodNames.count {
+    names.add(
+      memberIrName(ctx, pkg, implMethodName(recordName, ifaceName, ii.methodNames[i]), ii.methodParamTys[i].count + 1)
+    )
+    i = i + 1
   }
   names
+}
+
+/// The symbol of the member `name` (`Record.iface.method`) of `pkg` that takes `arity` parameters, as
+/// `buildSigs` named it.
+func memberIrName(ctx: in Ctx, pkg: in String, name: in String, arity: in Int): String {
+  match mapGet(ctx.sigs, pkg + "." + name + "/" + arity.toString()) {
+    case Some(s) -> s.irName
+    case None -> pkg + "." + name
+  }
 }
 
 /// The vtable global of the instance `rir` for `info` over the IR names of the impl's members, once; its name.
@@ -13645,7 +13793,7 @@ func registerImplVtables(ctx: in Ctx, units: in List[CodegenUnit], fns: in List[
                         }
                       } else if not ctx.ifaceVtables.containsKey(ri.irName + "|" + info.key) {
                         val initStr = if ri.byValue {
-                          byValueVtableInitStr(ctx, nonGenericImplIrs(u.pkgName, recordName, ifaceName, info), ri, info, fns)
+                          byValueVtableInitStr(ctx, nonGenericImplIrs(ctx, u.pkgName, recordName, ifaceName, info), ri, info, fns)
                         } else {
                           ifaceVtableInitStr(ctx, u.pkgName, recordName, selfPtrTy, ifaceName, info)
                         }

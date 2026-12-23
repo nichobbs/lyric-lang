@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# native-prebuilt-link-e2e.sh: separate compilation on --target native (docs/76 N-P0).
+#
+#   LYRIC_BIN=<lyric> bash scripts/ci/native-prebuilt-link-e2e.sh
+#
+# An app depends on two libraries, Np.A and Np.B, that share a third, Np.Shared.  The fixtures
+# cover generics (with a private helper, a hidden export), arity overloads, interfaces and impls
+# across packages, a protected type, async and module values.  The app is built from source,
+# with each path dependency in its own archive (`LYRIC_NATIVE_PREBUILT=objects`), and with
+# ThinLTO bitcode (`=lto`); every build must print the same output.  One leg
+# instruments everything, archives, program and lyric-rt, with AddressSanitizer.  An interface with
+# a generic method is refused (B0066).
+# ---------------------------------------------------------------------------
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO_ROOT"
+: "${LYRIC_BIN:?LYRIC_BIN must name the lyric binary}"
+lyric_bin="$(cd "$(dirname "$LYRIC_BIN")" && pwd)/$(basename "$LYRIC_BIN")"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+project() { # dir package deps...
+  local dir="$1" pkg="$2"
+  shift 2
+  mkdir -p "$work/$dir/src"
+  {
+    printf '[package]\nname = "%s"\nversion = "0.1.0"\n\n[dependencies]\n' "$pkg"
+    for dep in "$@"; do printf '"%s" = { path = "../%s" }\n' "${dep%:*}" "${dep#*:}"; done
+    printf '\n[project]\nname = "%s"\noutput_assembly = "%s.dll"\n\n[project.packages]\n"%s" = "src/lib.l"\n' "$pkg" "$pkg" "$pkg"
+  } > "$work/$dir/lyric.toml"
+}
+
+project shared Np.Shared
+cat > "$work/shared/src/lib.l" <<'LYRIC'
+package Np.Shared
+
+import Std.Core
+import Std.Console
+
+func announce(name: in String): String {
+  Console.println("init " + name)
+  name
+}
+
+pub val sharedName: String = announce("shared")
+
+pub interface Shape {
+  func area(): Int
+}
+
+pub record Square {
+  side: Int
+}
+
+impl Shape for Square {
+  func area(): Int {
+    self.side * self.side
+  }
+}
+
+pub func pick(a: in Int): Int {
+  a
+}
+
+pub func pick(a: in Int, b: in Int): Int {
+  a * 10 + b
+}
+
+func kindName(): String {
+  "value"
+}
+
+pub func describe[T](x: in T): String {
+  kindName() + " " + toString(x)
+}
+
+pub func totalArea(first: in Shape, second: in Shape): Int {
+  first.area() + second.area()
+}
+LYRIC
+
+project a Np.A Np.Shared:shared
+cat > "$work/a/src/lib.l" <<'LYRIC'
+package Np.A
+
+import Std.Core
+import Std.Console
+import Np.Shared
+
+func announceA(): String {
+  Console.println("init a over " + sharedName)
+  "a"
+}
+
+pub val aName: String = announceA()
+
+pub record Circle {
+  radius: Int
+}
+
+impl Shape for Circle {
+  func area(): Int {
+    3 * self.radius * self.radius
+  }
+}
+
+pub async func later(n: in Int): Int {
+  n + 1
+}
+
+pub func aDescribe(n: in Int): String {
+  describe(n) + " from " + aName
+}
+LYRIC
+
+project b Np.B Np.Shared:shared
+cat > "$work/b/src/lib.l" <<'LYRIC'
+package Np.B
+
+import Std.Core
+import Std.Console
+import Np.Shared
+
+pub protected type Tally {
+  var count: Int
+
+  entry add(n: in Int) {
+    count = count + n
+  }
+
+  entry total(): Int {
+    return count
+  }
+}
+
+pub val bName: String = "b"
+
+pub func squares(a: in Int, b: in Int): Int {
+  totalArea(Square(side = a), Square(side = b))
+}
+
+pub func bDescribe(s: in String): String {
+  describe(s) + " from " + bName
+}
+LYRIC
+
+project app Np.App Np.A:a Np.B:b Np.Shared:shared
+sed -i 's|^"Np.App" = "src/lib.l"|"Np.App" = "src/main.l"|' "$work/app/lyric.toml"
+cat > "$work/app/src/main.l" <<'LYRIC'
+package Np.App
+
+import Std.Core
+import Std.Console
+import Np.Shared
+import Np.A
+import Np.B
+
+async func run(): Int {
+  val n = await later(41)
+  n
+}
+
+func main(): Unit {
+  val tally = Tally(count = 1)
+  tally.add(pick(2))
+  tally.add(pick(3, 4))
+  println("tally " + toString(tally.total()))
+  println(aDescribe(7))
+  println(bDescribe("x"))
+  println(describe(true))
+  println("areas " + toString(totalArea(Circle(radius = 1), Square(side = 2))))
+  println("squares " + toString(squares(3, 4)))
+  println("async " + toString(await run()))
+  println(sharedName + aName + bName)
+}
+LYRIC
+
+build() { # output-name, then env assignments
+  local out="$1"
+  shift
+  env "$@" "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native -o "$work/$out" >"$work/$out.log" 2>&1 \
+    || { cat "$work/$out.log"; echo "::error::native build '$out' failed"; exit 1; }
+  "$work/$out" > "$work/$out.txt" || { cat "$work/$out.txt"; echo "::error::'$out' exited with $?"; exit 1; }
+}
+
+build source LYRIC_NATIVE_PREBUILT=
+cat "$work/source.txt"
+grep -q '^tally 37$' "$work/source.txt" || { echo "::error::unexpected output from the source build"; exit 1; }
+for mode in objects lto; do
+  build "$mode" "LYRIC_NATIVE_PREBUILT=$mode"
+  diff "$work/source.txt" "$work/$mode.txt" || { echo "::error::'$mode' output differs from the source build"; exit 1; }
+  for lib in Np.Shared Np.A Np.B; do
+    [ -f "$work/$mode.prebuilt/lib$lib.a" ] || { echo "::error::no archive for $lib"; exit 1; }
+  done
+done
+
+echo "=== an archive defines only its own package ==="
+for lib in Np.Shared Np.A Np.B; do
+  if "$(clang -print-prog-name=llvm-nm)" --defined-only --extern-only "$work/objects.prebuilt/lib$lib.a" 2>/dev/null \
+      | grep -E ' [A-Z] ' | awk '{print $NF}' | grep -vE "^((mv|mvf|mvensure)\.)?$lib\.|^(lyric_coro_|wire)" ; then
+    echo "::error::lib$lib.a defines symbols of another package"
+    exit 1
+  fi
+done
+
+echo "=== the linkage table names the exports, hidden ones flagged ==="
+"$lyric_bin" interface dump "$work/objects.prebuilt/Np.Shared.lyri" >"$work/dump.txt"
+for row in 'pick(Int) => ::Np.Shared.pick.1 ' 'pick(Int,Int) => ::Np.Shared.pick.2 ' 'kindName() => ::Np.Shared.kindName.0 [c1] flags 1' \
+  'Square.Shape.area/1 => ::Np.Shared.Square.Shape.area.1 ' '::__lyric_init/0 => ::Np.Shared.__lyric_init '; do
+  grep -qF "$row" "$work/dump.txt" || { cat "$work/dump.txt"; echo "::error::linkage table lacks: $row"; exit 1; }
+done
+
+echo "=== the objects are reproducible ==="
+cp -r "$work/objects.prebuilt" "$work/objects.first"
+build objects LYRIC_NATIVE_PREBUILT=objects
+for lib in Np.Shared Np.A Np.B; do
+  cmp "$work/objects.first/lib$lib.a" "$work/objects.prebuilt/lib$lib.a" \
+    || { echo "::error::lib$lib.a differs between two builds"; exit 1; }
+done
+
+echo "=== AddressSanitizer, everything instrumented ==="
+asan_rt="$work/asan-rt"
+make -C lyric-rt BUILD="$asan_rt" CFLAGS="-O1 -g -std=c11 -Wall -Wextra -Werror -fPIC -fsanitize=address" "$asan_rt/lyric_rt.a" >/dev/null
+build asan LYRIC_NATIVE_PREBUILT=objects LYRIC_NATIVE_PREBUILT_ASAN=1 "LYRIC_RT_PATH=$asan_rt/lyric_rt.a"
+diff "$work/source.txt" "$work/asan.txt" || { echo "::error::AddressSanitizer output differs"; exit 1; }
+for lib in Np.Shared Np.A Np.B; do
+  "$(clang -print-prog-name=llvm-nm)" "$work/asan.prebuilt/lib$lib.a" 2>/dev/null | grep -q __asan \
+    || { echo "::error::lib$lib.a is not instrumented"; exit 1; }
+done
+
+echo "=== an interface with a generic method is refused (B0066) ==="
+project gen Np.Gen
+cat > "$work/gen/src/lib.l" <<'LYRIC'
+package Np.Gen
+
+pub interface Maker {
+  func make[T](x: in T): T
+}
+LYRIC
+project genapp Np.GenApp Np.Gen:gen
+sed -i 's|^"Np.GenApp" = "src/lib.l"|"Np.GenApp" = "src/main.l"|' "$work/genapp/lyric.toml"
+cat > "$work/genapp/src/main.l" <<'LYRIC'
+package Np.GenApp
+
+import Np.Gen
+
+func main(): Unit {
+  ()
+}
+LYRIC
+if LYRIC_NATIVE_PREBUILT=objects "$lyric_bin" build --manifest "$work/genapp/lyric.toml" --target native -o "$work/genapp.bin" >"$work/gen.log" 2>&1; then
+  echo "::error::a prebuilt library with a generic interface method built"
+  exit 1
+fi
+grep -q 'B0066.*Np.Gen.Maker' "$work/gen.log" || { cat "$work/gen.log"; echo "::error::B0066 not reported"; exit 1; }
+
+echo "native-prebuilt-link-e2e: OK"

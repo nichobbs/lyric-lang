@@ -15,6 +15,11 @@
 #ifndef LYRIC_RT_H
 #define LYRIC_RT_H
 
+/* The runtime ABI version (docs/76 section 6).  Bump it for any change to an
+ * object layout, a runtime entry point's signature or its ownership rule, and
+ * with it the lyric_rt_abi_v<N> symbol and Lyric.LlvmIr.runtimeAbiVersion. */
+#define LYRIC_RT_ABI 1
+
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -91,6 +96,10 @@ void lyric_free(void* p);
 void lyric_lsan_ignore_leak(void* p);
 
 /* Atomic rc increment.  No-op on NULL and on static objects. */
+/* Defined by the runtime so that an object compiled for another runtime ABI
+ * version fails to link (docs/76 section 6). */
+extern const int32_t lyric_rt_abi_v1;
+
 void lyric_retain(void* obj);
 
 /* Atomic rc decrement; at zero runs the destructor then frees the

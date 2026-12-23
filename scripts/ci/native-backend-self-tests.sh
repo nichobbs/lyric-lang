@@ -256,6 +256,8 @@ bash scripts/ci/native-plugin-e2e.sh "$lyric_bin"
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-via-tir-e2e.sh
 # docs/70 §12.2: the bridge-driven native self-tests again, with the TIR lowering on.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-via-tir-census.sh
+# docs/76 N-P0: path dependencies built to archives and linked, as objects, ThinLTO bitcode and under ASan.
+LYRIC_BIN="$lyric_bin" bash scripts/ci/native-prebuilt-link-e2e.sh
 # Std.Parse is a plain program, not a test module.
 "$lyric_bin" run --target native lyric-stdlib/tests/parse_tests.l
 # docs/67 G6: lyric-text on FreeType and HarfBuzz (shaping, rasterising, fallback, layout, a golden scene).
