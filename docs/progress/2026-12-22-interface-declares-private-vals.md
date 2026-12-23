@@ -11,3 +11,6 @@ call a private function. The consumer could not resolve either and the build fai
 
 Pinned by `scripts/ci/carriable-interface-e2e.sh` and `scripts/ci/private-helper-carry-e2e.sh` (both targets, with the
 reject cases).
+
+The field marks interleave with the method marks in the MSIL `CustomAttribute` table, so the writer now sorts the rows by
+parent, as ECMA-335 §II.22.10 requires (`Msil.CustomAttrOrderSelfTest`).
