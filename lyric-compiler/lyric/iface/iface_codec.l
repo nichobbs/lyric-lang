@@ -38,8 +38,9 @@ pub val ifaceMagic3: Int = 73
 /// D1217).  Version 12 adds the floating bounds of a `Double` or `Float` range type (`TRefined.loF`/`hiF`, D1327).
 /// Version 13 adds the per-target linkage tables (`Iface.linkage`, docs/70 §9.5) and the `layoutSensitive` attribute
 /// (D1544).  Version 14 adds the compiler build that wrote the interface (`IfHeader.compilerBuild`) and a trailing self-hash of
-/// every byte before it, which a reader verifies (D1558).
-pub val ifaceFormatVersion: Int = 14
+/// every byte before it, which a reader verifies (D1558).  Version 15 records the field layout of every opaque type with a body,
+/// the printed `pub` aspect, wire and config templates (`IfDTemplate`), and a member's written `Self` return type.
+pub val ifaceFormatVersion: Int = 15
 
 /// The oldest version a reader accepts: the one the 0.7.16 seed writes, so an artifact it built keeps a meaning
 /// (docs/70 §12.2, #10332).  Versions 7 and 8 have no per-function level, proof status or contracts, and a

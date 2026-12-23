@@ -148,6 +148,9 @@ pub record IfField {
 /// - `IfDImpl`: an `impl Iface for Target`: the interface (a `TNamed` of the interface or of a marker, with its
 ///   type arguments), the target, and the impl's own generic parameters.  Its methods that declare a
 ///   default nest under its path.  A package records the impls whose target it declares `pub`.
+/// - `IfDTemplate` (format version 15): a `pub aspect`, `pub wire` or `pub config`, which a consumer weaves or expands before
+///   checking, so it travels as the declaration's printed `source` (`Lyric.IfaceTemplate`) with the declaring file's
+///   `imports`, the names of the types its package declares (`localTypes`) and where it was declared.
 pub union IfDetail {
   case IfDNone
   case IfDFunc(typeParams: List[TTypeParam], params: List[IfParam], ret: Ty, isAsync: Bool, isAxiom: Bool, isPure: Bool, isGenerator: Bool)
@@ -158,6 +161,7 @@ pub union IfDetail {
   case IfDValue(ty: Ty, mutable: Bool, value: Option[TLit])
   case IfDExtern(typeParams: List[TTypeParam], host: String)
   case IfDImpl(typeParams: List[TTypeParam], iface: Ty, target: Ty)
+  case IfDTemplate(source: String, imports: List[String], localTypes: List[String], file: String, line: Int)
 }
 
 /// What is known of a function's proof (docs/70 §10.3).
@@ -241,6 +245,10 @@ pub record IfAttrs {
   /// A generic type whose runtime carrier does not tell the layout of its arguments (format 13, docs/70 §9.5,
   /// D1525): a consumer reads it from the declaration, whether or not the package exported an instance.
   layoutSensitive: Bool = false
+  /// The return type a record or protected type member writes, when it mentions `Self` (format version 15): the member's
+  /// emitted signature erases `Self`, which the resolved type no longer says.  Empty otherwise.  (A parameter's written
+  /// `Self` is in the declaration's DefPath key.)
+  retSpelling: String = ""
 }
 
 /// The attributes of a declaration read from an artifact that does not carry them.

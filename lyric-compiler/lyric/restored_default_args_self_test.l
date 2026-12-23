@@ -102,6 +102,32 @@ func emitOne(
   }
 }
 
+func projectRequest(
+  pkgName: in String,
+  source: in String,
+  outPath: in String,
+  target: in Emitter.CompileTarget,
+  restored: in List[String],
+): Emitter.EmitProjectRequest {
+  val pkgs: List[Emitter.ProjectPackage] = newList()
+  pkgs.add(mkPkg(pkgName, source))
+  Emitter.EmitProjectRequest(
+    packages = pkgs,
+    assemblyName = pkgName,
+    outputPath = outPath,
+    target = target,
+    restoredDllPaths = restored,
+    activeFeatures = newList(),
+    declaredFeatures = newList(),
+    packageVersion = "",
+    depTemplateSrcs = newList(),
+    nugetAssemblyPaths = newList(),
+    defines = newList(),
+    packageFeatures = Emitter.noPackageFeatures(),
+    contractsEnabled = true
+  )
+}
+
 func emitOneResult(
   pkgName: in String,
   source: in String,
@@ -109,25 +135,7 @@ func emitOneResult(
   target: in Emitter.CompileTarget,
   restored: in List[String],
 ): Emitter.EmitResult {
-  val pkgs: List[Emitter.ProjectPackage] = newList()
-  pkgs.add(mkPkg(pkgName, source))
-  Emitter.emitProject(
-    Emitter.EmitProjectRequest(
-      packages = pkgs,
-      assemblyName = pkgName,
-      outputPath = outPath,
-      target = target,
-      restoredDllPaths = restored,
-      activeFeatures = newList(),
-      declaredFeatures = newList(),
-      packageVersion = "",
-      depTemplateSrcs = newList(),
-      nugetAssemblyPaths = newList(),
-      defines = newList(),
-      packageFeatures = Emitter.noPackageFeatures(),
-      contractsEnabled = true
-    )
-  )
+  Emitter.emitProject(projectRequest(pkgName, source, outPath, target, restored))
 }
 
 // Build the producer, then a consumer restoring it, run the consumer and
@@ -241,6 +249,85 @@ func expectedLines(): List[String] {
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
+// Format 15 carries every opaque type's fields for layout, and a `Self` return as written.  Neither gives a consumer
+// access: the fields stay private to the declaring package.
+func layoutLib(): String {
+  "package Rd.Lib\n\n" + "pub opaque type Secret {\n  v: Int\n}\n\n" + "pub func mk(): Secret {\n  Secret(v = 1)\n}\n\n" +
+    "pub func peek(s: in Secret): Int {\n  s.v\n}\n\n" +
+    "pub record Node {\n  n: Int\n\n  func dup(self: in Node): Self {\n    self\n  }\n}\n"
+}
+
+func layoutApp(): String {
+  "package Rd.App\n\n" + "import Rd.Lib\n\n" + "func main(): Unit {\n" + "  println(toString(peek(mk())))\n" +
+    "  println(toString(Node(n = 5).dup().dup().n))\n" +
+    "}\n"
+}
+
+func layoutLines(): List[String] {
+  val e: List[String] = newList()
+  e.add("1")
+  e.add("5")
+  e
+}
+
+// The codes the type check of a consumer of the built library reports (the emitter's build result only says it failed).
+func consumerTypeCodes(label: in String, jvm: in Bool, libSrc: in String, appSrc: in String): String {
+  val dir = freshTempDir(label + (if jvm { "-jvm" } else { "-dotnet" }))
+  val ext = if jvm { ".jar" } else { ".dll" }
+  val target = if jvm { Emitter.Jvm } else { Emitter.Dotnet }
+  val libPath = Path.join(dir, "Rd.Lib" + ext)
+  val noRestored: List[String] = newList()
+  if not emitOne("Rd.Lib", libSrc, libPath, target, noRestored) {
+    cleanup(dir)
+    panic(label + ": the library failed to compile")
+  }
+  val restored: List[String] = newList()
+  restored.add("Rd.Lib\t" + libPath)
+  val located = Emitter.typeCheckProject(
+    projectRequest("Rd.App", appSrc, Path.join(dir, "Rd.App" + ext), target, restored)
+  )
+  cleanup(dir)
+  var codes = ""
+  for d in located {
+    codes = codes + d.diagnostic.code + " "
+  }
+  codes
+}
+
+// Each access to a restored opaque type's representation, with the diagnostic it gets.
+func opaqueApp(body: in String): String {
+  "package Rd.App\n\n" + "import Std.Core\n" + "import Rd.Lib\n\n" + "func main(): Unit {\n" + "  " + body + "\n" +
+    "}\n"
+}
+
+func assertRefused(jvm: in Bool, label: in String, body: in String, code: in String): Unit {
+  val got = consumerTypeCodes("opaque-" + label, jvm, layoutLib(), opaqueApp(body))
+  assertTrue(Str.contains(got, code), label + ": expected " + code + ", got " + got)
+}
+
+func assertOpaqueRefused(jvm: in Bool): Unit {
+  assertRefused(jvm, "construct", "println(toString(peek(Secret(v = 2))))", "T0100")
+  assertRefused(jvm, "read", "println(toString(mk().v))", "T0102")
+  assertRefused(jvm, "copy", "println(toString(peek(mk().copy(v = 3))))", "T0100")
+  assertRefused(jvm, "match", "match mk() {\n    case Secret { v } -> println(toString(v))\n  }", "T0102")
+}
+
+test "a restored opaque type and a written Self return work on dotnet (format 15)" {
+  assertLines("dotnet layout", runRestored("layout", false, layoutLib(), layoutApp()), layoutLines())
+}
+
+test "a restored opaque type and a written Self return work on the JVM (format 15)" {
+  assertLines("jvm layout", runRestored("layout", true, layoutLib(), layoutApp()), layoutLines())
+}
+
+test "a consumer cannot construct, read, copy or match a restored opaque type on dotnet (format 15)" {
+  assertOpaqueRefused(false)
+}
+
+test "a consumer cannot construct, read, copy or match a restored opaque type on the JVM (format 15)" {
+  assertOpaqueRefused(true)
+}
+
 // A module value the library inlines, and so keeps in no field, is inlined by the consumer too (D1534).
 func literalValLib(): String {
   "package Rd.Lib\n\n" + "pub val yes: Bool = true\n" + "pub val letter: Char = 'q'\n" +

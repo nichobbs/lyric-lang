@@ -412,14 +412,15 @@ Path, workspace and git dependencies compile from source into the program
 For the session that owns the format (nothing here is edited by this design):
 
 1. Native layout of opaque types and whether each is a by-value record
-   (D157). PR #10318 names "format 15" for the missing field layout.
+   (D157). Format 15 records every opaque type's fields (D1566).
 2. Linkage table rows for target `native` (the format 13 fields are enough:
    empty owner, symbol, ABI tag) for functions, impl methods, protected-type
    members, hidden exports, module `val` accessors and the per-package
    initialiser. Impl methods and initialisers need keys.
-3. Bodies of interface default methods must be carried, since a consumer's
-   `impl` needs code to put in the slot and native has no runtime default
-   dispatch **(to be checked against the current producer)**.
+3. The producer must carry every interface default-method body (today it
+   carries only generic ones, so older artifacts lack the others): a
+   consumer's `impl` needs code to put in the slot and native has no runtime
+   default dispatch.
 4. The interface records nothing triple-independent that native would have to
    re-derive: `targets`, `builtAgainst` and the self-hash are reused as is.
 

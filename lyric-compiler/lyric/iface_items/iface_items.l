@@ -26,6 +26,8 @@ import Lyric.Iface
 pub record IfaceItemsResult {
   items: List[Item]
   notes: List[String]
+  /// The format of the interface the items were built from.
+  formatVersion: Int
 }
 
 ref record ItemsCtx {
@@ -489,6 +491,22 @@ func respelledParams(ps: in List[Param], key: in String): List[Param] {
   }
 }
 
+// The return type a member writes when it mentions `Self` (format 15, `IfAttrs.retSpelling`), so the member keeps the
+// signature its producer emitted; `resolved` otherwise.
+func writtenRet(spelled: in String, resolved: in Option[TypeExpr]): Option[TypeExpr] {
+  if spelled.length == 0 {
+    return resolved
+  }
+  val pr = parse("package K\n\nfunc k(): " + spelled + " {\n}\n")
+  if pr.diagnostics.count > 0 or pr.file.items.count != 1 {
+    return resolved
+  }
+  match pr.file.items[0].kind {
+    case IFunc(fn) -> fn.ret
+    case _ -> resolved
+  }
+}
+
 func funcOf(c: in ItemsCtx, name: in String, vis: in IfVis, d: in IfDecl): Option[FunctionDecl] {
   match d.detail {
     case IfDFunc(typeParams, params, ret, isAsync, _, isPure, _) -> {
@@ -513,7 +531,7 @@ func funcOf(c: in ItemsCtx, name: in String, vis: in IfVis, d: in IfDecl): Optio
           name = name,
           generics = genericsOf(typeParams, c),
           params = ps,
-          ret = retOf(c, ret),
+          ret = writtenRet(d.attrs.retSpelling, retOf(c, ret)),
           whereClause = whereOf(typeParams, c),
           contracts = newList(),
           body = None,
@@ -865,22 +883,37 @@ func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] 
       }
       Some(value = mkItem(d.vis, IEnum(decl = EnumDecl(name = name, cases = cases, span = sp()))))
     }
-    case IfKOpaque -> Some(
-      value = mkItem(
-        d.vis,
-        IOpaque(
-          decl = OpaqueTypeDecl(
-            name = name,
-            generics = gen,
-            whereClause = wh,
-            annotations = newList(),
-            members = newList(),
-            hasBody = false,
-            span = sp()
+    case IfKOpaque -> {
+      // Format 15 records the layout; an older interface has none, and a consumer then takes the declaration from the
+      // contract metadata.
+      val ms: List[OpaqueMember] = newList()
+      var hasBody = false
+      match d.detail {
+        case IfDRecord(_, fields) -> {
+          hasBody = true
+          for f in fields {
+            ms.add(OMField(field = fieldDeclOf(c, f)))
+          }
+        }
+        case _ -> ()
+      }
+      Some(
+        value = mkItem(
+          d.vis,
+          IOpaque(
+            decl = OpaqueTypeDecl(
+              name = name,
+              generics = gen,
+              whereClause = wh,
+              annotations = newList(),
+              members = ms,
+              hasBody = hasBody,
+              span = sp()
+            )
           )
         )
       )
-    )
+    }
     case IfKProtected -> {
       val ms: List[ProtectedMember] = newList()
       match d.detail {
@@ -1165,7 +1198,7 @@ pub func itemsOfIface(i: in Iface, it: in DefPathInterner, externNames: in Map[S
       case None -> ()
     }
   }
-  IfaceItemsResult(items = items, notes = c.notes)
+  IfaceItemsResult(items = items, notes = c.notes, formatVersion = i.header.formatVersion)
 }
 
 /// The non-generic hidden functions `i` exports, as public function declarations under their own names (docs/70 §9.4, D1176,
