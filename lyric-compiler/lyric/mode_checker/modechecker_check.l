@@ -37,9 +37,8 @@ pub record AxiomCall {
   span: Span
 }
 
-/// A site in a `@proof_required` function where its author assumes a fact without proof: an `unsafe { }` block
-/// (the assertions in it are assumed for the code after it) or an `assume` statement inside one (V0009; `assume`
-/// is not yet a name the type checker knows, #10258).
+/// An `unsafe { }` block in a `@proof_required` function: the assertions in it are assumed, not proved, for the
+/// code after it (D1545).
 pub record UnsafeUse {
   function: String
   span: Span

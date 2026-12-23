@@ -282,7 +282,7 @@ supporting all language features."
   module-`val` initializer still resolves). This is what made the lyric-web
   rate-limiter / lyric-resilience circuit-breaker kernels — which previously
   monomorphised to an `ldnull; ret` stub (silent no-op / invalid IL) — work.
-- **Mode checker:** V0001–V0006, V0009–V0011 well-enforced for proof-required code
+- **Mode checker:** V0001–V0006, V0010–V0011 (V0009 is retired, D1554) well-enforced for proof-required code
   (the strongest part of the front end).
 - **Front-end enforcement that does work:** operator typing (T0030–T0037),
   range-subtype *declaration* validation (T0090/T0091/T0093), `where`-clause
