@@ -992,7 +992,7 @@ test "a clause that reads a local that is not a parameter fails the write rather
   }
 }
 
-test "format versions 8 to 14 are read, 15 is not" {
+test "format versions 7 to 14 are read, 6 and 15 are not" {
   val it = newDefPathInterner()
   val i = contractIface(3)
   val v8 = Iface(header = i.header.copy(formatVersion = 8), decls = i.decls, reexports = newList())
@@ -1003,6 +1003,16 @@ test "format versions 8 to 14 are read, 15 is not" {
       assertTrue(back.decls[0].level == IfRuntimeChecked, "runtime-checked in version 8")
     }
     case Err(e) -> assertTrue(false, e)
+  }
+  val v7 = Iface(header = i.header.copy(formatVersion = 7), decls = i.decls, reexports = newList())
+  match decodeIface(enc(v7, it), newDefPathInterner()) {
+    case Ok(back) -> assertTrue(back.decls[0].contracts == None, "no contract in version 7")
+    case Err(e) -> assertTrue(false, e)
+  }
+  val v6 = Iface(header = i.header.copy(formatVersion = 6), decls = i.decls, reexports = newList())
+  match encodeIface(v6, it) {
+    case Ok(_) -> assertTrue(false, "version 6 is not written")
+    case Err(_) -> ()
   }
   val v15 = Iface(header = i.header.copy(formatVersion = 15), decls = i.decls, reexports = newList())
   match encodeIface(v15, it) {
@@ -1459,5 +1469,95 @@ test "a format 13 interface has no self-hash and still reads (D1558)" {
   match decodeIface(bytes, newDefPathInterner()) {
     case Ok(back) -> assertEqual(back.header.compilerBuild, "", "no compiler build")
     case Err(e) -> assertTrue(false, e)
+  }
+}
+
+/// The interface the 0.7.16 seed wrote (format 7) for
+/// `package SeedLib`, `pub record R { pub n: Int, pub xs: List[Int] = newList() }` and
+/// `pub func count(n: Int, ys: List[Int] = newList()): Int`.
+func seedInterfaceBytes(): slice[Byte] {
+  var hex = ""
+  hex = hex + "4c595249070907536565644c696206646f746e65740152016e0278732153797374656d2e436f6c6c656374696f6e732e"
+  hex = hex + "47656e657269632e4c69737460311e5374642e436f6c6c656374696f6e73486f73743a3a6e65774c697374282914636f"
+  hex = hex + "756e7428496e742c4c6973745b496e745d2902797300000000010100020001020402020002030002000000040c050100"
+  hex = hex + "020001010c05010002020001060100020001010600010101000c05010701060100000000000107000201000203000002"
+  hex = hex + "000008000c0501000201010c05010002020001060100020001010600010101000c050107010601000000000002000000"
+  match Enc.tryDecodeHex(hex) {
+    case Some(bytes) -> bytes
+    case None -> {
+      assertTrue(false, "the fixture is hex")
+      val none: List[Byte] = newList()
+      none.toArray()
+    }
+  }
+}
+
+test "an interface the 0.7.16 seed wrote is read, its non-literal defaults included (#10332)" {
+  match decodeIface(seedInterfaceBytes(), newDefPathInterner()) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> {
+      assertEqualInt(back.header.formatVersion, 7, "format")
+      var carried = 0
+      for d in back.decls {
+        match d.detail {
+          case IfDRecord(_, fields) -> {
+            for f in fields {
+              if f.hasDefault and isSome(f.dflt) {
+                carried = carried + 1
+              }
+            }
+          }
+          case IfDFunc(_, params, _, _, _, _, isGenerator) -> {
+            assertFalse(isGenerator, "format 7 records no generator flag")
+            for p in params {
+              if p.hasDefault and isSome(p.dflt) {
+                carried = carried + 1
+              }
+            }
+          }
+          case _ -> ()
+        }
+      }
+      assertEqualInt(carried, 2, "the field's and the parameter's newList() defaults")
+    }
+  }
+}
+
+/// The interface the 0.7.16 seed wrote (format 7) for `package GenLib`, `pub async func gen(): Int { yield 1 }` and
+/// `pub func take(x: Int = gen()): Int`.
+func seedGeneratorDefaultBytes(): slice[Byte] {
+  var hex = ""
+  hex = hex + "4c59524907060647656e4c696206646f746e65740567656e28290974616b6528496e742901780d47656e4c69623a3a67"
+  hex = hex + "656e28290000000001010002000102000201000000020100000001030002010001040000020101000202000105000001"
+  hex = hex + "010500000100000002010000000002000000"
+  match Enc.tryDecodeHex(hex) {
+    case Some(bytes) -> bytes
+    case None -> {
+      assertTrue(false, "the fixture is hex")
+      val none: List[Byte] = newList()
+      none.toArray()
+    }
+  }
+}
+
+test "a format 7 default that names an async function is not taken: it may be a generator (D1567)" {
+  match decodeIface(seedGeneratorDefaultBytes(), newDefPathInterner()) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> {
+      var seen = 0
+      for d in back.decls {
+        match d.detail {
+          case IfDFunc(_, params, _, _, _, _, _) -> {
+            for p in params {
+              assertTrue(p.hasDefault, "the parameter still has a default")
+              assertFalse(isSome(p.dflt), "and it is not carried")
+              seen = seen + 1
+            }
+          }
+          case _ -> ()
+        }
+      }
+      assertEqualInt(seen, 1, "one defaulted parameter")
+    }
   }
 }

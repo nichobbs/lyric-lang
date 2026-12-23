@@ -11232,14 +11232,7 @@ func buildForeignLiteralDefault(
     case None -> return uncoveredExpr(env, call, "a default argument declared in another package")
   }
   if isUncarriedDefaultMark(d) {
-    return rejectExpr(
-      env,
-      call,
-      "I0017",
-      "the package interface of `" + keyPackage(calleeKey) + "` carries no default for `" + p.name + "` of `" +
-        calleeKey +
-        "`; pass it explicitly, or rebuild and republish the library"
-    )
+    return rejectUncarriedDefault(env, call, calleeKey, p.name)
   }
   val natural: Option[Ty] = match d.kind {
     case ELiteral(l) -> match l {
@@ -11284,7 +11277,10 @@ func buildForeignLiteralDefault(
     }
     case _ -> None
   }
-  val lit = match d.kind { case ELiteral(l) -> l; case _ -> return buildForeignCaseDefault(env, call, d, pty) }
+  val lit = match d.kind {
+    case ELiteral(l) -> l
+    case _ -> return buildForeignCaseDefault(env, call, calleeKey, p.name, d, pty)
+  }
   match natural {
     case Some(nt) -> {
       val t = TExpr(id = freshNodeId(env), ty = nt, span = call.span, kind = XLit(lit = litOf(lit)))
@@ -11293,13 +11289,41 @@ func buildForeignLiteralDefault(
         case None -> uncoveredExpr(env, call, "a default argument needing a conversion")
       }
     }
-    case None -> uncoveredExpr(env, call, "a default argument declared in another package")
+    case None -> missingForeignDefault(env, call, calleeKey, p.name)
+  }
+}
+
+/// I0017: the parameter or field `name` of `calleeKey` has a default its package's interface does not supply.
+func rejectUncarriedDefault(env: in BuildEnv, call: in Expr, calleeKey: in String, name: in String): Option[TExpr] {
+  rejectExpr(
+    env,
+    call,
+    "I0017",
+    "the package interface of `" + keyPackage(calleeKey) + "` carries no default for `" + name + "` of `" + calleeKey +
+      "`; pass it explicitly, or rebuild and republish the library"
+  )
+}
+
+/// A source default the builder cannot place.  For a package restored with an interface, whose interface is where the
+/// default should have come from, that is the user's to fix (I0017); otherwise it is a gap of the builder (I0002).
+func missingForeignDefault(env: in BuildEnv, call: in Expr, calleeKey: in String, name: in String): Option[TExpr] {
+  if env.ctx.dep.ifaces.containsKey(keyPackage(calleeKey)) {
+    rejectUncarriedDefault(env, call, calleeKey, name)
+  } else {
+    uncoveredExpr(env, call, "a default argument declared in another package")
   }
 }
 
 /// A source-loaded default that is a bare payload-free case (`None`, `Tls12`): the case of the
 /// parameter's own union or enum, constructed at the parameter's type.  Any other shape is counted.
-func buildForeignCaseDefault(env: in BuildEnv, call: in Expr, d: in Expr, pty: in Ty): Option[TExpr] {
+func buildForeignCaseDefault(
+  env: in BuildEnv,
+  call: in Expr,
+  calleeKey: in String,
+  pname: in String,
+  d: in Expr,
+  pty: in Ty,
+): Option[TExpr] {
   val name = match d.kind { case EPath(p) -> if p.segments.count == 1 { p.segments[0] } else { "" }; case _ -> "" }
   val parent = match pty { case TNamed(sym, _) -> Some(value = sym); case _ -> None }
   if name != "" {
@@ -11321,7 +11345,7 @@ func buildForeignCaseDefault(env: in BuildEnv, call: in Expr, d: in Expr, pty: i
       case None -> ()
     }
   }
-  uncoveredExpr(env, call, "a default argument declared in another package")
+  missingForeignDefault(env, call, calleeKey, pname)
 }
 
 /// An argument bound to a temporary, with its position in the source.
