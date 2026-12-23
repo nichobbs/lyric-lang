@@ -55,6 +55,9 @@ jobs:
       - name: Build the native runtime
         run: make -C lyric-rt
 
+      - name: Install Z3 (verifier_self_test's protected-entry range goal needs a real solver)
+        run: bash scripts/ci/install-tool.sh z3
+
       - name: Run the benchmark against the baseline
         env:
           LYRIC: ${{ github.workspace }}/${{ env.LYRIC_BIN }}
