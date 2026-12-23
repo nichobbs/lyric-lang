@@ -47,6 +47,8 @@ pub record NativeBuildRecord {
   /// The LLVM major that wrote the library's ThinLTO bitcode (0 when the archive holds objects only).
   llvmMajor: Int
   compiler: String
+  /// The packages the library's own source imports: the names its interface's declarations are written in scope of.
+  imports: List[String]
   /// Every standard-library package compiled into the library's build: the program defines them all.
   stdPackages: List[String]
   /// The standard-library symbols the archive refers to and does not define: the program roots them.
@@ -87,6 +89,9 @@ pub func renderNativeRecord(r: in NativeBuildRecord): String {
     "\n" +
     "compiler = " +
     quoted(r.compiler) +
+    "\n" +
+    "imports = " +
+    quotedList(r.imports) +
     "\n" +
     "std_packages = " +
     quotedList(r.stdPackages) +
@@ -177,6 +182,7 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
   var stdPackages: List[String] = newList()
   var linkLibs: List[String] = newList()
   var stdSymbols: List[String] = newList()
+  var imports: List[String] = newList()
   val dtors: List[NativeDtorEntry] = newList()
   val depends: List[NativeDependency] = newList()
   var table = ""
@@ -241,6 +247,8 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
       compiler = match parseString(value) { case Some(s) -> s; case None -> return Err(error = bad) }
     } else if key == "std_packages" {
       stdPackages = match parseList(value) { case Some(l) -> l; case None -> return Err(error = bad) }
+    } else if key == "imports" {
+      imports = match parseList(value) { case Some(l) -> l; case None -> return Err(error = bad) }
     } else if key == "std_symbols" {
       stdSymbols = match parseList(value) { case Some(l) -> l; case None -> return Err(error = bad) }
     } else if key == "link_libs" {
@@ -262,6 +270,7 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
       nativeAbi = nativeAbi,
       llvmMajor = llvmMajor,
       compiler = compiler,
+      imports = imports,
       stdPackages = stdPackages,
       stdSymbols = stdSymbols,
       linkLibs = linkLibs,
@@ -710,8 +719,8 @@ func nonInlinedLiteral(v: in Tir.TLit): Option[Literal] {
 pub func prebuiltSourceFile(p: in PrebuiltPackage, externNames: in Map[String, String]): Result[SourceFile, String] {
   val built = IfaceItems.itemsOfIface(p.dep.iface, p.dep.interner, externNames)
   var header = "package " + p.name + "\n\n"
-  for d in p.buildRecord.depends {
-    header = header + "import " + d.pkg + "\n"
+  for name in p.buildRecord.imports {
+    header = header + "import " + name + "\n"
   }
   val parsed = parse(header)
   if parsed.diagnostics.count > 0 {

@@ -8922,9 +8922,10 @@ func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
   true
 }
 
-/// The constant of a module-level value whose initialiser is a `String`, `Double` or wide integer literal.
+/// The constant of a module-level value whose initialiser is a literal, at the value's declared type.
 func literalGlobal(ctx: in Ctx, mv: in ModuleValDef): Option[LlvmTir.TirGlobalRef] {
   val lit = match mv.init.kind { case ELiteral(l) -> l; case _ -> return None }
+  val declared = match mv.ty { case Some(t) -> typeToN(ctx, t); case None -> return None }
   match lit {
     case LString(text) -> Some(
       value = LlvmTir.TirGlobalRef(
@@ -8937,12 +8938,32 @@ func literalGlobal(ctx: in Ctx, mv: in ModuleValDef): Option[LlvmTir.TirGlobalRe
     )
     case LFloat(v, _, _) -> Some(
       value = LlvmTir.TirGlobalRef(
-        ty = NDouble,
+        ty = declared,
         initIr = "",
-        lit = NLitFloat(v = v, ty = NDouble)
+        lit = NLitFloat(v = v, ty = declared)
       )
     )
-    case LInt(v, _, _) -> Some(value = LlvmTir.TirGlobalRef(ty = NI64, initIr = "", lit = NLitInt(v = v, ty = NI64)))
+    case LInt(v, _, _) -> Some(
+      value = LlvmTir.TirGlobalRef(
+        ty = declared,
+        initIr = "",
+        lit = NLitInt(v = v, ty = declared)
+      )
+    )
+    case LBool(v) -> Some(
+      value = LlvmTir.TirGlobalRef(
+        ty = declared,
+        initIr = "",
+        lit = NLitInt(v = if v { 1i64 } else { 0i64 }, ty = declared)
+      )
+    )
+    case LChar(cp) -> Some(
+      value = LlvmTir.TirGlobalRef(
+        ty = declared,
+        initIr = "",
+        lit = NLitInt(v = cp.toLong(), ty = declared)
+      )
+    )
     case _ -> None
   }
 }

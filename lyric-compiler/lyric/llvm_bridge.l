@@ -2938,10 +2938,7 @@ func nativeProjectFrontEnd(
   var pbi = 0
   while pbi < prebuilt.count {
     val p = prebuilt[pbi]
-    val deps: List[String] = newList()
-    for d in p.buildRecord.depends {
-      deps.add(d.pkg)
-    }
+    val deps = p.buildRecord.imports
     originImportsByPkg[p.name] = deps
     importedPkgs.add(
       ImportedPackage(
@@ -6089,6 +6086,8 @@ record PrebuiltLink {
   stdUnits: List[String] = newList()
   /// For a library: the dependencies of this project already built to their own archives beside this one.
   builtDeps: List[String] = newList()
+  /// For a library: the packages its source imports.
+  imports: List[String] = newList()
 }
 
 /// The packages `root` and every package of `packages` it imports, transitively.
@@ -6182,7 +6181,12 @@ func compileWithPrebuiltDependencies(
           builtDeps.add(d)
         }
       }
+      val imported: List[String] = newList()
+      for n in imports[lib] {
+        imported.add(n)
+      }
       val link = PrebuiltLink(
+        imports = imported,
         library = lib,
         elsewhere = newList(),
         archives = newList(),
@@ -6539,6 +6543,7 @@ func writeBuildRecord(
     nativeAbi = nativeAbiVersion,
     llvmMajor = if link.lto { clangMajor() } else { 0 },
     compiler = Ver.VERSION() + " " + Ver.BUILD_ID(),
+    imports = link.imports,
     stdPackages = link.stdUnits,
     stdSymbols = stdSymbols,
     linkLibs = libs,
