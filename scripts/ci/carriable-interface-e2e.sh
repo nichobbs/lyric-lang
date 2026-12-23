@@ -173,7 +173,7 @@ if [ "$got" != "$want" ] || [ "$rc" = 0 ] || ! grep -q "PreconditionViolated: Ca
   exit 1
 fi
 
-# A dot-named function's default is not recorded in the interface; the library builds and a consumer still fills it (#10299).
+# A consumer fills a dot-named function's default from the library's interface (#10299).
 mkdir -p "$work/dot/src" "$work/dotapp/src" "$work/dotout"
 manifest DotLib > "$work/dot/lyric.toml"
 cat > "$work/dot/src/main.l" <<'LYRIC'

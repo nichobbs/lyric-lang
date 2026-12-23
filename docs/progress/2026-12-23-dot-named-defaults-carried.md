@@ -1,0 +1,1 @@
+**A package interface carries a dot-named function's parameter defaults (docs/70 phase 5c, D1568).** `func Type.m(.., k: in Int = 7)` records its default like any other function, so a consumer no longer reads it from the library's contract metadata, and a `pub` one that cannot be carried is `I0015` in the library.
