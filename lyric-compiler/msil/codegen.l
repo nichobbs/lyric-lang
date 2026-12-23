@@ -27189,7 +27189,11 @@ func mkDistinctTypeIR(
 // synthesised source spells it.
 func restoredIntLiteralMsil(e: in Expr): Option[Long] {
   match e.kind {
-    case ELiteral(lit) -> match lit { case LInt(v, _, _) -> Some(value = v); case _ -> None }
+    case ELiteral(lit) -> match lit {
+      // A `u32` value above `Int` is its wrapped 32-bit pattern, which `literalInitMsil` gives.
+      case LInt(v, sfx, _) -> match sfx { case U32 -> None; case _ -> Some(value = v) }
+      case _ -> None
+    }
     case EPrefix(op, operand) -> match op {
       case PreNeg -> match operand.kind {
         case ELiteral(lit) -> match lit {
@@ -27450,6 +27454,18 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
             val vQualKey = art.packageName + "." + name
             if not cctx.constValues.containsKey(vQualKey) {
               cctx.constValues.add(vQualKey, vVal)
+            }
+            // A `Bool`, `Char` or `Byte` reads as its own type, not `Int`.
+            match literalInitMsil(cctx, decl.init) {
+              case Some(lit) -> {
+                if lit.ty != MInt {
+                  cctx.constValueTypes.add(vQualKey, lit.ty)
+                  if isSome(art.source.items[ci].visibility) and not cctx.constValueTypes.containsKey(name) {
+                    cctx.constValueTypes.add(name, lit.ty)
+                  }
+                }
+              }
+              case None -> ()
             }
           }
           case _ -> ()

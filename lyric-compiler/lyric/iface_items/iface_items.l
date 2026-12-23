@@ -1041,12 +1041,23 @@ func declaredExternName(c: in ItemsCtx, host: in String): String {
   }
 }
 
-/// The initialiser of a dependency's `pub val`: an `Int`-range integer is the value, which a consumer inlines; anything else is
-/// `panic("restored")`, the mark of a value the producer computes at run time and a consumer reads from the host class (D1534).
+/// The initialiser of a dependency's `pub val`: a value the producer inlines, and so keeps in no field (an `Int`-range integer, a
+/// `UInt`, a `Bool` or a `Char`), is the value, which a consumer inlines too; anything else is `panic("restored")`, the mark of a
+/// value the producer computes at run time and a consumer reads from the host class (D1534).
 func valInit(ty: in Ty, v: in Option[TLit]): Expr {
+  val prim = match ty { case TPrim(k) -> primKindName(k); case _ -> "" }
   match v {
+    case Some(TLBool(b)) -> return Expr(kind = ELiteral(lit = LBool(value = b)), span = sp())
+    case Some(TLChar(cp)) -> return Expr(kind = ELiteral(lit = LChar(codepoint = cp)), span = sp())
     case Some(TLInt(n)) -> {
-      val wideUnsigned = n < 0i64 and (match ty { case TPrim(k) -> primKindName(k) == "ULong"; case _ -> false })
+      // A `u32` or `u8` literal keeps its suffix, which is what gives the consumer's copy the producer's bits and type.
+      if prim == "UInt" and n >= 0i64 and n <= 4294967295i64 {
+        return suffixedIntExpr(n, U32)
+      }
+      if prim == "Byte" and n >= 0i64 and n <= 255i64 {
+        return suffixedIntExpr(n, U8)
+      }
+      val wideUnsigned = n < 0i64 and prim == "ULong"
       if n >= -2147483648i64 and n <= 2147483647i64 and not wideUnsigned {
         return intExpr(n)
       }
@@ -1054,6 +1065,10 @@ func valInit(ty: in Ty, v: in Option[TLit]): Expr {
     case _ -> ()
   }
   restoredValueMark()
+}
+
+func suffixedIntExpr(v: in Long, suffix: in IntSuffix): Expr {
+  Expr(kind = ELiteral(lit = LInt(value = v, suffix = suffix, raw = "")), span = sp())
 }
 
 func restoredValueMark(): Expr {
