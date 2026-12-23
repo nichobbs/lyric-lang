@@ -1,9 +1,9 @@
 # 76. Prebuilt native libraries
 
-_Status: **Specced in D1564; phases N-P0 and N-P1 implemented** (§12.1, §12.2; D1570). The owner has
+_Status: **Specced in D1564; phases N-P0 to N-P2 implemented** (§12.1 to §12.3; D1570). The owner has
 decided that `--target native` consumes prebuilt Lyric libraries instead of
 compiling every registry dependency from source, and answered Q-NP-001 to
-Q-NP-009 (§11). Nothing user-visible exists yet; the phases are §12. Extends docs/70 §9 (package interfaces)
+Q-NP-009 (§11). The only user-visible part so far is the prebuilt stdlib of §12.3; the phases are §12. Extends docs/70 §9 (package interfaces)
 and D-N-001 to D-N-017 (docs/native-plan). Covers the design side of #10262;
 part of #8615._
 
@@ -563,3 +563,37 @@ Not done yet: a prebuilt dependency cannot be mixed with a source dependency it
 was compiled against (B0068), the record has no dependency versions (N-P3), and
 `lld` older than the bitcode's `llvm_major` is not diagnosed before the link
 (with `--lto`, N-P3).
+
+### 12.3 N-P2 as built
+
+`lyric --internal-native-stdlib <dir> [--triple <t>]` (not user-facing;
+`scripts/stage-native-stdlib.sh` wraps it) compiles the standard library's
+sources into `<dir>/<triple>/`: `libLyric.Stdlib.a` with one object per package,
+its ThinLTO bitcode twin `libLyric.Stdlib.lto.a`, and a `<Pkg>.lyri` and
+`<Pkg>.native.toml` per package. It runs one front end and code generation over
+all packages and splits the module into objects, so generic instances and
+literals are copied into each object that uses them.
+
+A native build uses the set in `lib/native-std/` beside the compiler (or in
+`LYRIC_NATIVE_STDLIB_DIR`) through the N-P1 path: the checker reads `Std.*` from
+the interfaces, generics are specialised from carried bodies, and only the
+program's import closure is loaded and initialised. Setting `LYRIC_STD_PATH`
+compiles the stdlib from source instead, as do wasm32 and shaped
+(`--shape`) builds and any triple with no set. A set that is incomplete, or was
+written by another compiler, is `B0070`.
+
+Where this differs from §7:
+
+- **Scope.** A release archive carries only its own host triple. wasm32 and
+  cross triples compile from source until N-P4, so releases keep `lib/std/`.
+- **Unbuildable packages.** The .NET-only kernels and what wraps them
+  (`Std.Format`, `Std.FormatHost`, `Std.Regex`, `Std.RegexSafe`,
+  `Std.RegexHost`, `Std.UnicodeHost`) are not in the set. A source build only
+  lowers them if a program reaches them, which then fails.
+- **Unlowerable functions.** A function native cannot lower (`try`/`catch`,
+  for one), or one that reaches such a function, is a panicking stub in the
+  archive and listed as `unavailable` in the record. A program that refers to
+  it fails to build with `N0007`, as a source build does.
+- **Mode check.** Only the `_kernel_native` files skip it, being the audited FFI
+  boundary; a source build mode-checks no bundled stdlib file at all.
+- The D301 check cache is unused on this path. It still serves source builds.
