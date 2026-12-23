@@ -859,7 +859,7 @@ test "a record method and a dot-named function of one signature have their own k
   )
   has(
     dump,
-    "P::Acc::scaled!fn(Acc,Int)(self: in P::Acc, k: in Int = <default>): Int",
+    "P::Acc::scaled!fn(Acc,Int)(self: in P::Acc, k: in Int = {3 : Int}): Int",
     "the function has a key of its own"
   )
 }

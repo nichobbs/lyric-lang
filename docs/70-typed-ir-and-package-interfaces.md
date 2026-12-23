@@ -1182,7 +1182,7 @@ Release after; republish the ecosystem.
 
   Status of 5b part 11 (D1548): a restored generic the consumer cannot specialise (an `invariant:` or contract the interface cannot carry) is `I0008` at the call that needs it, naming the generic and the reason, not `I0004`/`J0010`. Open: #10299 makes those cases carriable.
 
-  Status of 5b part 12 (D1561): the interface carries contracts, invariants and `pub` defaults that use `match`, value blocks, lambdas and interface calls, and a protected type adds no boundary check; a `pub` default that still cannot be carried is `I0015`. A call that needs a default the interface does not carry is `I0017` (D1563; the items built from an interface mark such a default, where they once held `0`).
+  Status of 5b part 12 (D1561): the interface carries contracts, invariants and `pub` defaults that use `match`, value blocks, lambdas and interface calls, and a protected type adds no boundary check; a `pub` default that still cannot be carried is `I0015`. A call that needs a default the interface does not carry is `I0017` (D1563; the items built from an interface mark such a default, where they once held `0`). D1568: a dot-named function's defaults are carried too, with no exception from `I0015`.
 
   Status of 5b part 13 (#10319): the interface declares, hidden, the private `val`s (and functions) that carried defaults, generic bodies and generic contracts read; a consumer declares them without visibility.
 

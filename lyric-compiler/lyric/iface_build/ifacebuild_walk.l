@@ -1030,6 +1030,27 @@ func declareDottedBodies(bodies: in Map[String, IfBody], contracts: in Map[Strin
   }
 }
 
+// A dot-named function's defaults are built under the key the checker names it by (`Pkg::Owner.name`); the
+// interface declares it as a member of its owner, which is where they are looked up.
+func declareDottedDefaults(defaults: in Map[String, Map[String, IfDefault]], pkg: in String, file: in SourceFile): Unit {
+  for it in file.items {
+    match it.kind {
+      case IFunc(decl) -> if indexOfDot(decl.name) > 0 {
+        match mapGet(defaults, defPathKey(funcDefPath(pkg, decl.name, decl.params))) {
+          case Some(byName) -> {
+            val key = defPathKey(dottedDefPath(pkg, decl.name, decl.params))
+            if not defaults.containsKey(key) {
+              defaults.add(key, byName)
+            }
+          }
+          case None -> ()
+        }
+      }
+      case _ -> ()
+    }
+  }
+}
+
 // The bodies the codec can write: a body that names a symbol with no DefPath, or reads a local no
 // declaration introduces, is left out (the interface then carries none for the function) rather than
 // failing the write of the whole interface.
@@ -1250,6 +1271,7 @@ pub func buildIfaceWithProofs(
     notePubType(bc, it)
   }
   bc.defaults = buildPackageDefaults(newTyConvCtxWith(res.symbols, deps), res.symbols, file)
+  declareDottedDefaults(bc.defaults, pkg, file)
   for it in file.items {
     addItem(bc, decls, it, fileLevel)
   }
@@ -1391,37 +1413,17 @@ pub func isExecutable(file: in SourceFile): Bool {
   false
 }
 
-// The keys the interface declares dot-named functions (`func Owner.name`) under.  Their defaults are not recorded (the
-// builder keys them `Owner.name`), so a consumer takes them from the package's contract metadata, and they are not I0015.
-func dotNamedKeys(file: in SourceFile): Map[String, Bool] {
-  val res: Map[String, Bool] = newMap()
-  val pkg = modulePathJoin(file.packageDecl.path.segments)
-  for it in file.items {
-    match it.kind {
-      case IFunc(decl) -> if indexOfDot(decl.name) > 0 {
-        val key = defPathKey(dottedDefPath(pkg, decl.name, decl.params))
-        if not res.containsKey(key) {
-          res.add(key, true)
-        }
-      }
-      case _ -> ()
-    }
-  }
-  res
-}
-
 /// The `pub` parameter and field defaults of `i` that it records without their expression (`I0015`): a consumer
 /// cannot take such a default.
-func uncarriedPubDefaults(i: in Iface, file: in SourceFile): List[String] {
+func uncarriedPubDefaults(i: in Iface): List[String] {
   val res: List[String] = newList()
-  val dotted = dotNamedKeys(file)
   for d in i.decls {
     // A protected type's field defaults are applied by its own constructor, never placed by a consumer.
     if ifVisCode(d.vis) == ifVisCode(IfPublic) and ifKindCode(d.kind) != ifKindCode(IfKProtected) {
       match d.detail {
         case IfDFunc(_, params, _, _, _, _, _) -> {
           for p in params {
-            if p.hasDefault and not isSome(p.dflt) and not dotted.containsKey(defPathKey(d.path)) {
+            if p.hasDefault and not isSome(p.dflt) {
               res.add("parameter '" + p.name + "' of " + defPathKey(d.path))
             }
           }
@@ -1447,7 +1449,7 @@ pub func outcomeDiagnostics(o: in IfaceOutcome, file: in SourceFile): List[Diagn
   match o {
     case IOBuilt(b) -> match decodeIface(b.bytes, newDefPathInterner()) {
       case Ok(iface) -> {
-        for what in uncarriedPubDefaults(iface, file) {
+        for what in uncarriedPubDefaults(iface) {
           res.add(
             errorDiagnostic(
               "I0015",
