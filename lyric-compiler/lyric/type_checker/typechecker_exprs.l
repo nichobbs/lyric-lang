@@ -2336,7 +2336,8 @@ func nativeWeakUpgradeType(tbl: in SymbolTable, recvTy: in Type): Option[Type] {
 
 // The type of a call of a wire's generated factory (D684): `W.bootstrap(provided...)` is `Unit` and takes the
 // wire's `@provided` members in declaration order, and `W.binding()` on an exposed `singleton` or annotated
-// `val` binding is that binding's declared type.  `W` is a wire the table holds that no local shadows.
+// `val` binding is that binding's declared type.  `W` is a wire the table holds that no local shadows.  The
+// arguments are checked as any other call's, so they may be named (#10344).
 func wireFactoryType(
   sc: in Scope,
   tbl: in SymbolTable,
@@ -2344,6 +2345,7 @@ func wireFactoryType(
   diag: in List[Diagnostic],
   fn: in Expr,
   args: in List[CallArg],
+  span: in Span,
 ): Option[Type] {
   val recv = match fn.kind { case EMember(r, _) -> r; case _ -> return None }
   val name = match fn.kind { case EMember(_, n) -> n; case _ -> return None }
@@ -2359,12 +2361,20 @@ func wireFactoryType(
   val decl = match sym.kind { case DKWire(d) -> d; case _ -> return None }
   val saved = enterDeclaringScope(tbl, sym)
   val scratch: List[Diagnostic] = newList()
-  val provided: List[Type] = newList()
+  val provided: List[ResolvedParam] = newList()
   var result: Option[Type] = None
   if name == "bootstrap" {
     for m in decl.members {
       match m {
-        case WMProvided(_, te, _) -> provided.add(resolveType(tbl, newGenericContext(), scratch, te))
+        case WMProvided(pn, te, sp) -> provided.add(
+          ResolvedParam(
+            name = pn,
+            ty = resolveType(tbl, newGenericContext(), scratch, te),
+            mode = PMIn,
+            hasDefault = false,
+            span = sp
+          )
+        )
         case _ -> ()
       }
     }
@@ -2407,16 +2417,46 @@ func wireFactoryType(
   if result.isNone() {
     return None
   }
+  val names: List[String] = newList()
+  for p in provided {
+    names.add(p.name)
+  }
+  val srcIdx = argIndicesInParamOrder(args, names)
+  val argTypes: List[Type] = newList()
   var ai = 0
   while ai < args.count {
     val argE = callArgExpr(args[ai])
-    if ai < provided.count {
-      val _ = inferExprExpected(sc, tbl, sigs, diag, argE, provided[ai])
+    var slot = -1
+    var k = 0
+    while k < srcIdx.count {
+      if srcIdx[k] == ai {
+        slot = k
+      }
+      k = k + 1
+    }
+    if slot >= 0 {
+      argTypes.add(inferExprExpected(sc, tbl, sigs, diag, argE, provided[slot].ty))
     } else {
-      val _ = inferExpr(sc, tbl, sigs, diag, argE)
+      argTypes.add(inferExpr(sc, tbl, sigs, diag, argE))
     }
     ai = ai + 1
   }
+  val sig = ResolvedSignature(
+    generics = newList(),
+    bounds = newList(),
+    params = provided,
+    returnTy = TyPrim(pt = PtUnit),
+    isAsync = false,
+    isHot = false,
+    isGenerator = false,
+    originPackage = sym.originPackage,
+    span = sym.declSpan,
+    isPure = false,
+    isIo = false,
+    isEntry = false,
+    isExternFunc = false
+  )
+  checkCallArgsAgainstSig(sc, tbl, sigs, diag, sig, args, argTypes, span)
   result
 }
 
@@ -21283,7 +21323,7 @@ func inferExprCore(
         }
         case None -> ()
       }
-      match wireFactoryType(sc, tbl, sigs, diag, fn, args) {
+      match wireFactoryType(sc, tbl, sigs, diag, fn, args, e.span) {
         case Some(wt) -> return wt
         case None -> ()
       }

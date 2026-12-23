@@ -2474,6 +2474,8 @@ The compiler enforces:
 
 Output: a generated module exposing `bootstrap(provided values...) -> WireInstance` and resolution functions for each `expose`d value.
 
+`bootstrap` takes one argument per `@provided` member, and its arguments are checked and bound as any other call's: positional in declaration order, or named after the member (`App.bootstrap(who = "there")`) in any order, evaluated as written. An accessor takes no arguments. A missing, unknown, repeated or extra argument is **T0042** and a wrong type **T0043**.
+
 ### 10.3 Scope semantics
 
 Built-in scopes: `[Request]`, `[Transaction]`, `[Session]`. User-defined scopes via:
