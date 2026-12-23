@@ -1902,6 +1902,19 @@ pub record NativeSourcePackage {
   features: Option[PackageFeatureSet] = None
 }
 
+/// Whether every source of `pkg` is a `_kernel_native/` file.
+func isNativeKernelPackage(pkg: in NativeSourcePackage): Bool {
+  if pkg.paths.count == 0 {
+    return false
+  }
+  for path in pkg.paths {
+    if not Str.contains(Str.replace(path, "\\", "/"), "/_kernel_native/") {
+      return false
+    }
+  }
+  true
+}
+
 /// True for a package that came from a dependency of the project (it has its
 /// own manifest's `@cfg` features), not one of the project's own packages.
 func isDependencyPackage(pkg: in NativeSourcePackage): Bool {
@@ -2261,7 +2274,9 @@ func compileNativeProject(
       optsRangeSubjects,
       if mei < pk.count { pk[mei].proofs } else { None },
       Some(value = templateFiles[mei]),
-      buildsStdlib
+      // The standard-library build never mode-checks the `_kernel_native` files: they are the audited FFI boundary,
+      // which the mode checker's raw-pointer rules (N0100) leave to them.  Every other file is checked.
+      buildsStdlib and mei < pk.count and isNativeKernelPackage(pk[mei])
     )
     val siblingGenerics = siblingGenericFuncs(
       importedPkgs,

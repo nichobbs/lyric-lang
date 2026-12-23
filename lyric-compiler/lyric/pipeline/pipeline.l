@@ -139,8 +139,8 @@ pub record MiddleEndOptions {
   /// re-check is made.  Only a package whose every function a backend lowers from the typed IR may set it, where
   /// `Lyric.Tir.Mono` makes the instances: `pipeSkipsAstMono` is the predicate.
   skipAstMono: Bool = false
-  /// Do not run the mode check: set only for the standard library built to archives (docs/76 section 7), whose
-  /// sources a program build bundles without mode-checking them (the `_kernel_native` files use raw pointers freely).
+  /// Do not run the mode check: set only for the `_kernel_native` packages of the standard library built to archives
+  /// (docs/76 section 7).  Those files are the audited FFI boundary and use raw pointers freely.
   skipModeCheck: Bool = false
   /// With `skipAstMono`: keep the generic functions that are `@externTarget` wrappers (docs/70 phase 4b part 21).  A backend whose typed-IR
   /// call of an instance of one is a call of the generic's own wrapper, emitted once as an erased method, needs the declaration; the others
