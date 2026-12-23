@@ -1191,6 +1191,8 @@ Release after; republish the ecosystem.
 
   Status of 5c part 3 (D1565 slice 5, D1571): the contract-metadata fallback, the synthesised source, the standalone re-check of a restored dependency and `@contract_source` are deleted; this closes the same-compiler fast path question of #10279. A consumer reads a restored library only from its package interface, which must be format 15 (I0014). The reader decodes 8 to 15 (the format-7 read of D1567 has lapsed). Open: the remaining non-synthesis reads of the contract metadata and `public-api-diff` (slices 2 and 3), then ceasing to write it (slice 6).
 
+  Status of 5c part 4 (D1572): format 16 records a package's imports, whole imports and selected names, and a consumer takes them from an interface of format 16 or later; format 15 is read through the contract metadata until a seed writes 16.
+
   Status of 5b part 8 (D1543): the contract metadata carries no generic function body and `generic_carry.l` is deleted (#10237). A consumer of a restored generic reads the typed IR body and the hidden exports from the package interface; `scripts/ci/private-helper-carry-e2e.sh` pins private generic and plain helpers a `pub` generic reaches on both targets. Hidden exports are emitted on MSIL (`[LyricHidden]`, D1205) and the JVM (`ACC_SYNTHETIC`, D1222) and consumed (`readCarriedBody` through `Tir.Mono`: MSIL D1208, JVM D1232); native builds compile their dependencies from source and have no restored-dependency path to emit or consume them for (#10262).
 
 ### Phase 6: contracts across packages

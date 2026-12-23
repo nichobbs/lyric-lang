@@ -269,11 +269,14 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 15)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 16)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "verifier: none\n" +
     "compiler:  (unknown build)\n" +
     "annotations: pure\n" +
     "reexports: Std.Collections, Std.Json\n" +
+    "imports: \n" +
+    "whole imports: \n" +
+    "selected imports: \n" +
     "built against (2):\n" +
     "  Std.Collections 0.1.0 bb22\n" +
     "  Std.Core 0.1.0 aa11\n" +
@@ -290,6 +293,31 @@ test "the dump is canonical text" {
     "      attrs #0\n" +
     "linkage (0 table(s)):\n"
   assertEqual(dumpIface(sample(), newDefPathInterner()), expected, "golden dump")
+}
+
+test "the imports of a package round trip, sorted, and are not written before format 16 (D1572)" {
+  val all: List[String] = newList()
+  all.add("Std.Core")
+  all.add("Lib.Shapes")
+  val whole: List[String] = newList()
+  whole.add("Std.Core")
+  val selected: List[String] = newList()
+  selected.add("Lib.Shapes::Shape")
+  val i = sample().copy(imports = all, wholeImports = whole, selectedImports = selected)
+  match decodeIface(enc(i, newDefPathInterner()), newDefPathInterner()) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> {
+      assertEqualInt(back.imports.count, 2, "both imports")
+      assertEqual(back.imports[0], "Lib.Shapes", "sorted")
+      assertEqual(back.wholeImports[0], "Std.Core", "whole")
+      assertEqual(back.selectedImports[0], "Lib.Shapes::Shape", "selected")
+    }
+  }
+  val v15 = i.copy(header = i.header.copy(formatVersion = 15))
+  match decodeIface(enc(v15, newDefPathInterner()), newDefPathInterner()) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> assertEqualInt(back.imports.count, 0, "format 15 records none")
+  }
 }
 
 test "malformed files are rejected" {
@@ -1010,9 +1038,9 @@ test "format versions 8 to 15 are read, 7 and 16 are not" {
     case Ok(_) -> assertTrue(false, "version 7 is not written")
     case Err(_) -> ()
   }
-  val v16 = Iface(header = i.header.copy(formatVersion = 16), decls = i.decls, reexports = newList())
-  match encodeIface(v16, it) {
-    case Ok(_) -> assertTrue(false, "version 16 is not written")
+  val v17 = Iface(header = i.header.copy(formatVersion = 17), decls = i.decls, reexports = newList())
+  match encodeIface(v17, it) {
+    case Ok(_) -> assertTrue(false, "version 17 is not written")
     case Err(_) -> ()
   }
 }

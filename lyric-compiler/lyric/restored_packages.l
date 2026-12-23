@@ -28,7 +28,8 @@ import Std.String as Str
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.ContractMeta as Meta
-import Lyric.Iface.{declaredIfaceVersion, ifaceSelfHashProblem}
+import Lyric.Iface.{decodeIface, declaredIfaceVersion, ifaceSelfHashProblem}
+import Lyric.Symbols.{newDefPathInterner}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. Public types
@@ -104,6 +105,9 @@ pub func errorMessage(e: in RestoredLoadError): String {
 /// layouts, the written `Self` of a member and the library templates.
 pub val requiredInterfaceFormat: Int = 15
 
+/// The first format that records a package's imports (D1572).
+val importsInterfaceFormat: Int = 16
+
 // ─────────────────────────────────────────────────────────────────────────────
 // §2. Loader
 // ─────────────────────────────────────────────────────────────────────────────
@@ -144,9 +148,53 @@ func checkedArtifacts(
       case Err(e) -> Err(error = e)
       case Ok(artifacts) -> match olderInterface(path, artifacts, interfaces) {
         case Some(e) -> Err(error = e)
-        case None -> Ok(value = artifacts)
+        case None -> withInterfaceImports(path, artifacts, interfaces)
       }
     }
+  }
+}
+
+/// `artifacts` with the imports of each package read from its interface when that records them (format 16, D1572);
+/// an older interface does not, and the contract metadata's stay.
+func withInterfaceImports(
+  path: in String, artifacts: in List[RestoredArtifact], interfaces: in List[Meta.InterfaceEntry]
+): Result[List[RestoredArtifact], RestoredLoadError] {
+  val res: List[RestoredArtifact] = newList()
+  for a in artifacts {
+    var art = a
+    match interfaceOf(a.packageName, interfaces) {
+      case Some(bytes) -> if interfaceVersion(bytes) >= importsInterfaceFormat {
+        match decodeIface(bytes, newDefPathInterner()) {
+          case Ok(i) -> art = a.copy(
+            contract = a.contract.copy(
+              imports = i.imports, wholeImports = i.wholeImports, selectedImports = i.selectedImports
+            )
+          )
+          case Err(why) -> return Err(error = CorruptInterface(path = path, pkgKey = a.packageName, why = why))
+        }
+      }
+      case None -> ()
+    }
+    res.add(art)
+  }
+  Ok(value = res)
+}
+
+/// The interface of package `pkg` among `interfaces`; the legacy unnamed `Lyric.Interface` resource belongs to the
+/// only package.
+func interfaceOf(pkg: in String, interfaces: in List[Meta.InterfaceEntry]): Option[slice[Byte]] {
+  for i in interfaces {
+    if i.packageName == pkg or i.packageName == "" {
+      return Some(value = i.bytes)
+    }
+  }
+  None
+}
+
+func interfaceVersion(bytes: in slice[Byte]): Int {
+  match declaredIfaceVersion(bytes) {
+    case Some(v) -> v
+    case None -> 0
   }
 }
 
@@ -155,12 +203,9 @@ func olderInterface(
   path: in String, artifacts: in List[RestoredArtifact], interfaces: in List[Meta.InterfaceEntry]
 ): Option[RestoredLoadError] {
   for a in artifacts {
-    var found = 0
-    for i in interfaces {
-      // The legacy unnamed `Lyric.Interface` resource belongs to the only package.
-      if i.packageName == a.packageName or i.packageName == "" {
-        found = match declaredIfaceVersion(i.bytes) { case Some(v) -> v; case None -> 0 }
-      }
+    val found = match interfaceOf(a.packageName, interfaces) {
+      case Some(bytes) -> interfaceVersion(bytes)
+      case None -> 0
     }
     if found < requiredInterfaceFormat {
       return Some(value = OlderInterface(path = path, pkgKey = a.packageName, found = found))

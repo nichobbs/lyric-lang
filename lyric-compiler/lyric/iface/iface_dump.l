@@ -444,6 +444,11 @@ pub func dumpIface(i: in Iface, it: in DefPathInterner): String {
   }
   lines.add("annotations: " + joinList(c.header.consumerAnnotations, ", "))
   lines.add("reexports: " + joinList(c.reexports, ", "))
+  if c.header.formatVersion >= 16 {
+    lines.add("imports: " + joinList(c.imports, ", "))
+    lines.add("whole imports: " + joinList(c.wholeImports, ", "))
+    lines.add("selected imports: " + joinList(c.selectedImports, ", "))
+  }
   lines.add("built against (" + toString(c.header.builtAgainst.count) + "):")
   for b in c.header.builtAgainst {
     lines.add("  " + b.pkg + " " + b.version + " " + b.hash)

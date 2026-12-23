@@ -88,6 +88,15 @@ test "generics, bounds and Self" {
   assertTrue(text.contains("render(T)[T: P::Show](x: in param P::render(T)#0): String"), text)
 }
 
+test "the imports are recorded as written, without renamed names or extern imports (D1572)" {
+  val text = dumpOf(
+    "package P\n\nimport Std.Core\nimport Std.String as Str\nimport Std.Collections.{List, newList as fresh}\nimport extern System.DateTime\n\npub val Max: Int = 100\n"
+  )
+  has(text, "imports: Std.Collections, Std.Core, Std.String", "all")
+  has(text, "whole imports: Std.Core", "whole")
+  has(text, "selected imports: Std.Collections::List", "selected")
+}
+
 test "distinct types carry their range and aliases their target" {
   val text = dumpOf("package P\n\npub type Age = Int range 0 ..= 150\npub alias Name = String\n")
   has(text, "  pub distinct P::Age = Int range 0 ..= 150", "distinct")

@@ -333,6 +333,13 @@ pub record Iface {
   /// emitted (format 13, docs/70 §9.5): one table per target the artifact was built for.  Empty in an artifact
   /// older than 13 and in one whose producer recorded none.
   linkage: List[IfLinkTable] = newList()
+  /// The packages the package imports, in any form, `import extern` excluded (format 16, D1572): what a consumer
+  /// follows to the packages the declarations' bodies use.  Empty in an artifact older than 16.
+  imports: List[String] = newList()
+  /// The subset of `imports` imported whole, with neither a selector nor an alias (format 16).
+  wholeImports: List[String] = newList()
+  /// `<package>::<name>` for each name imported selectively without a rename (format 16).
+  selectedImports: List[String] = newList()
 }
 
 /// What an `IfLink` names (format 13).  A function, a type (a record, union or case class), a field or a

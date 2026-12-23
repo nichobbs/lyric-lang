@@ -92,6 +92,69 @@ pub func reexportsOf(imports: in List[ImportDecl]): List[String] {
   acc
 }
 
+/// The packages `imports` imports, in any form, `import extern` excluded.
+pub func importedPackagesOf(imports: in List[ImportDecl]): List[String] {
+  val acc: List[String] = newList()
+  for imp in imports {
+    if not imp.isExtern {
+      val name = modulePathJoin(imp.path.segments)
+      if not acc.contains(name) {
+        acc.add(name)
+      }
+    }
+  }
+  acc
+}
+
+/// The packages `imports` imports whole (no selector, no alias).
+pub func wholeImportedPackagesOf(imports: in List[ImportDecl]): List[String] {
+  val acc: List[String] = newList()
+  for imp in imports {
+    if not imp.isExtern and isWholeImport(imp) {
+      val name = modulePathJoin(imp.path.segments)
+      if not acc.contains(name) {
+        acc.add(name)
+      }
+    }
+  }
+  acc
+}
+
+/// `<package>::<name>` for each name `imports` imports selectively without a rename: a renamed item (`P.{f as g}`)
+/// exposes no name of `P` bare (#7564).
+pub func selectedImportedNamesOf(imports: in List[ImportDecl]): List[String] {
+  val acc: List[String] = newList()
+  for imp in imports {
+    if not imp.isExtern {
+      match imp.selector {
+        case Some(sel) -> {
+          val items: List[ImportItem] = match sel {
+            case ISGroup(group) -> group
+            case ISSingle(one) -> {
+              val single: List[ImportItem] = newList()
+              single.add(one)
+              single
+            }
+          }
+          for item in items {
+            match item.asAlias {
+              case Some(_) -> ()
+              case None -> {
+                val entry = modulePathJoin(imp.path.segments) + "::" + item.name
+                if not acc.contains(entry) {
+                  acc.add(entry)
+                }
+              }
+            }
+          }
+        }
+        case None -> ()
+      }
+    }
+  }
+  acc
+}
+
 /// The imports each file of `file` brings into scope, by file id: the file's
 /// own, plus the ones a pass added to the package that no file's header holds
 /// (the plugin expansion's; they serve the declarations the pass synthesised, so
