@@ -72,7 +72,7 @@ cp "$work/elsewhere/renamed-by-the-caller.dll" "$work/dep/bin/Lyric.NameDep.dll"
   exit 1
 }
 cp "$work/dep/bin/Lyric.NameDep.dll" "$work/app/bin/"
-got="$(cd "$work/app/bin" && dotnet NameApp.dll 2>&1 | tail -1 | tr -d '\r\n')"
+got="$(cd "$work/app/bin" && dotnet NameApp.dll 2>&1 | tail -1 | tr -d '\r\n')" || true
 if [ "$got" != "42" ]; then
   echo "::error::the consumer of a dependency built with -o printed '$got' (expected 42)" >&2
   exit 1
@@ -115,12 +115,17 @@ func main(): Int {
   0
 }
 LYR
+"$lyric_bin" build --manifest "$work/nested/lyric.toml" > "$work/nested.log" 2>&1 || {
+  cat "$work/nested.log" >&2
+  echo "::error::building a dependency with a directory in output_assembly failed" >&2
+  exit 1
+}
 "$lyric_bin" build --manifest "$work/nestedapp/lyric.toml" > "$work/nested.log" 2>&1 || {
   cat "$work/nested.log" >&2
   echo "::error::building the consumer of a dependency with a directory in output_assembly failed" >&2
   exit 1
 }
-got="$(cd "$work/nestedapp/bin" && dotnet NestedApp.dll 2>&1 | tail -1 | tr -d '\r\n')"
+got="$(cd "$work/nestedapp/bin" && dotnet NestedApp.dll 2>&1 | tail -1 | tr -d '\r\n')" || true
 if [ "$got" != "43" ]; then
   echo "::error::the consumer of a dependency with a directory in output_assembly printed '$got' (expected 43)" >&2
   exit 1
