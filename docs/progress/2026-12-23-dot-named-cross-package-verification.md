@@ -1,0 +1,1 @@
+**Cross-package verification judges a dependency's dot-named functions.** A `@proof_required` package calling a `@runtime_checked` `func Type.m` of a built library was not refused (no V0002, and its proof status was not seen), because the callee was looked up under a key the package interface does not declare it by (#10338).

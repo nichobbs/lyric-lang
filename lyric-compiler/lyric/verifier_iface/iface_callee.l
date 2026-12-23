@@ -646,7 +646,38 @@ func indexIface(i: in Iface): IfaceIndex {
       byKey.add(k, d)
     }
   }
+  // A caller names a dot-named function `Pkg::Owner.name(..)`; the interface declares it as a member of `Owner`
+  // (marked, D1563), so each is also filed under the caller's name for it (#10338).  An interface written before the
+  // mark declares it under the plain member key, outside its owner's body.
+  for d in i.decls {
+    match checkerKeyOfMember(defPathKey(d.path), ifKindCode(d.kind) == ifKindCode(IfKMethod) and not d.attrs.inBody) {
+      case Some(k) -> if not byKey.containsKey(k) { byKey.add(k, d) }
+      case None -> ()
+    }
+  }
   IfaceIndex(iface = i, byKey = byKey)
+}
+
+// `Pkg::Owner::name!fn(..)` as the checker names that function, `Pkg::Owner.name(..)`.  An unmarked member key maps
+// only when `unmarkedToo`.  None for any other key.
+func checkerKeyOfMember(key: in String, unmarkedToo: in Bool): Option[String] {
+  val sep = match key.indexOf("::") { case Some(i) -> i; case None -> return None }
+  val head = key.substring(sep + 2, key.length - sep - 2)
+  val open = match head.indexOf("(") { case Some(i) -> i; case None -> head.length }
+  val name = head.substring(0, open)
+  val inner = match name.indexOf("::") { case Some(i) -> i; case None -> return None }
+  val member = name.substring(inner + 2, name.length - inner - 2)
+  if isSome(member.indexOf("::")) {
+    return None
+  }
+  val spelled = segmentName(member)
+  if spelled.length == member.length and not unmarkedToo {
+    return None
+  }
+  Some(
+    value = key.substring(0, sep + 2) + name.substring(0, inner) + "." + spelled +
+      head.substring(open, head.length - open)
+  )
 }
 
 /// What a call to the function at DefPath key `key` of another package earns, from the interfaces a build holds
