@@ -41,10 +41,14 @@ pub val ifaceMagic3: Int = 73
 /// every byte before it, which a reader verifies (D1558).
 pub val ifaceFormatVersion: Int = 14
 
-/// The oldest version a reader accepts.  Version 8 has no per-function level, proof status or
-/// contracts; a function read from it is `@runtime_checked` with no recorded contract, so an
-/// artifact the released seed wrote keeps a meaning (docs/70 §12.2).  A newer version is never read.
-pub val ifaceMinFormatVersion: Int = 8
+/// The oldest version a reader accepts: the one the 0.7.16 seed writes, so an artifact it built keeps a meaning
+/// (docs/70 §12.2, #10332).  Versions 7 and 8 have no per-function level, proof status or contracts, and a
+/// function read from them is `@runtime_checked` with no recorded contract.  A newer version is never read.
+pub val ifaceMinFormatVersion: Int = 7
+
+/// The first version that records `isGenerator`, on a function's declaration and on a signature (D1038).
+/// An older interface has neither byte.
+pub val ifaceGeneratorFlagVersion: Int = 8
 
 /// Collects the body of an interface and the string table it refers to.
 /// `err` is the first thing the model could not be encoded as (a type that

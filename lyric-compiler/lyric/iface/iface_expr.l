@@ -711,7 +711,11 @@ func putEntry(w: in IfaceWriter, it: in DefPathInterner, e: in TSymEntry) {
       }
       putTy(w, it, s.ret)
       putBool(w, s.isAsync)
-      putBool(w, s.isGenerator)
+      if w.version >= ifaceGeneratorFlagVersion {
+        putBool(w, s.isGenerator)
+      } else if s.isGenerator {
+        writeFail(w, "a generator needs interface format 8, writing format " + toString(w.version))
+      }
     }
     case None -> putBool(w, false)
   }
@@ -749,7 +753,7 @@ func readEntry(r: in IfaceReader, it: in DefPathInterner): TSymEntry {
     }
     val ret = readTy(r, it)
     val sIsAsync = readBool(r)
-    val sIsGenerator = readBool(r)
+    val sIsGenerator = r.version >= ifaceGeneratorFlagVersion and readBool(r)
     sig = Some(
       value = TSig(typeParamCount = stpc, params = ps, ret = ret, isAsync = sIsAsync, isGenerator = sIsGenerator)
     )

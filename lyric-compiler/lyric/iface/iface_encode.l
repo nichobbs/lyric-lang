@@ -196,7 +196,11 @@ func putDetail(w: in IfaceWriter, it: in DefPathInterner, d: in IfDetail) {
       putBool(w, isAsync)
       putBool(w, isAxiom)
       putBool(w, isPure)
-      putBool(w, isGenerator)
+      if w.version >= ifaceGeneratorFlagVersion {
+        putBool(w, isGenerator)
+      } else if isGenerator {
+        writeFail(w, "a generator needs interface format 8, writing format " + toString(w.version))
+      }
     }
     case IfDRecord(tps, fs) -> {
       putU(w, 2)
@@ -277,7 +281,7 @@ func readDetail(r: in IfaceReader, it: in DefPathInterner): IfDetail {
       val isAsync = readBool(r)
       val isAxiom = readBool(r)
       val isPure = readBool(r)
-      val isGenerator = readBool(r)
+      val isGenerator = r.version >= ifaceGeneratorFlagVersion and readBool(r)
       IfDFunc(
         typeParams = tps,
         params = ps,

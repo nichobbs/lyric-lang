@@ -692,6 +692,10 @@ the seed also accepts (adding imports and `pub use` is accepted by any
 seed); then switch the rule on. Where the fix itself needs a feature the
 seed lacks, a release is cut between the two steps.
 
+A dependency the seed built is read through its interface's format: a reader accepts format 7, the seed's, and up
+(#10332). Format 7 lacks only the `isGenerator` flags, and carries the parameter and field defaults a consumer places
+at a call, which its contract metadata's source cannot supply for a default that is not a literal.
+
 ### 12.3 The format break
 
 The interface format replaces contract metadata outright; the new compiler

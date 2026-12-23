@@ -1,0 +1,10 @@
+# A consumer reads the interfaces the 0.7.16 seed wrote (#10332)
+
+A library built by the seed and a consumer built by `main` failed with I0002 "a default argument declared in another
+package" when a call left out a default that was not a literal, such as a record field `= newList()`.
+
+The seed writes interface format 7 and the reader's minimum was 8 (D1180 took the seed to write 8), so the whole
+interface was discarded, carried defaults included. The minimum is now 7. The only difference between 7 and 8 is the
+`isGenerator` flag (D1038), which is read and written from format 8.
+
+Pinned in `iface_self_test.l` by the bytes the seed wrote.
