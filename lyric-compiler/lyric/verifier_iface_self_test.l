@@ -17,7 +17,7 @@ import Lyric.Iface
 import Lyric.IfaceBuild
 import Lyric.TypeChecker
 import Lyric.Verifier
-import Lyric.VerifierIface.{verifierVersion, trustedProof, proofIsStale, calleeTrustOfDecl, resolveProven, ProvenCandidate, OwnFnInfo, CalleeTrust, CTTrusted, CTNothingAssumed, CTUntrusted, postconditionAssumed, crossPackageDiagnostics, mergeCallDiagnostics, callerKeyOf}
+import Lyric.VerifierIface.{verifierVersion, trustedProof, proofIsStale, calleeTrustOfDecl, resolveProven, ProvenCandidate, OwnFnInfo, CalleeTrust, CTTrusted, CTNothingAssumed, CTUntrusted, postconditionAssumed, crossPackageDiagnostics, mergeCallDiagnostics, callerKeyOf, callerLevelKeys}
 import Lyric.Tir
 import Lyric.ModeChecker.{VerificationLevel, VLProofRequired, VLRuntimeChecked}
 
@@ -459,6 +459,27 @@ test "callerKeyOf names a dotted function as a method of its type (D1178)" {
     }
   }
   assertTrue(key.startsWith("U::Box::get!fn("), "a member of Box with the dot-named mark: " + key)
+}
+
+test "a dot-named function's level is filed under the checker's key as well as the resolver's" {
+  val pr = parse(
+    "package U\n\nrecord Box {\n  n: Int\n}\n\nfunc Box.get(self: in Box): Int {\n  self.n\n}\n\nfunc f(): Int {\n  1\n}\n"
+  )
+  for it in pr.file.items {
+    match it.kind {
+      case IFunc(fn) -> {
+        val keys = callerLevelKeys("U", fn)
+        if fn.name == "f" {
+          assertEqualInt(keys.count, 1, "one key for a plain function")
+        } else {
+          assertEqualInt(keys.count, 2, "both keys for a dot-named function")
+          assertTrue(keys[0].startsWith("U::Box::get!fn("), keys[0])
+          assertTrue(keys[1].startsWith("U::Box.get("), keys[1])
+        }
+      }
+      case _ -> ()
+    }
+  }
 }
 
 test "a dot-named function of another package is judged like any function (#10338)" {

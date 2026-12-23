@@ -1599,6 +1599,16 @@ func uncarriedPubDefaults(i: in Iface): List[String] {
   res
 }
 
+/// The name of a `pub` aspect, wire or config template declaration.
+func templateName(it: in Item): String {
+  match it.kind {
+    case IAspect(d) -> d.name
+    case IWire(d) -> d.name
+    case IConfig(d) -> d.name
+    case _ -> ""
+  }
+}
+
 /// The diagnostics of an outcome: I0016 for a template that cannot be published, I0015 for each `pub` default the interface cannot carry, T0223 for each declaration a library's
 /// interface cannot record, I0005 for a round trip that fails.
 pub func outcomeDiagnostics(
@@ -1613,7 +1623,8 @@ pub func outcomeDiagnostics(
         res.add(
           errorDiagnostic(
             "I0016",
-            "internal: this template does not print to source that reads back the same, so it cannot be published",
+            "internal: the template '" + templateName(it) +
+              "' does not print to source that reads back the same, so it cannot be published",
             it.span
           )
         )

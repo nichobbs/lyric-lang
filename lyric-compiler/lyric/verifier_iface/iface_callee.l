@@ -663,7 +663,7 @@ func indexIface(i: in Iface): IfaceIndex {
 func checkerKeyOfMember(key: in String, unmarkedToo: in Bool): Option[String] {
   val sep = match key.indexOf("::") { case Some(i) -> i; case None -> return None }
   val head = key.substring(sep + 2, key.length - sep - 2)
-  val open = match head.indexOf("(") { case Some(i) -> i; case None -> head.length }
+  val open = paramListStart(head)
   val name = head.substring(0, open)
   val inner = match name.indexOf("::") { case Some(i) -> i; case None -> return None }
   val member = name.substring(inner + 2, name.length - inner - 2)
@@ -727,6 +727,19 @@ pub func callerKeyOf(pkg: in String, fn: in FunctionDecl): String {
   } else {
     defPathKey(funcDefPath(pkg, fn.name, fn.params))
   }
+}
+
+/// The keys under which the level of the function `fn` of package `pkg` is filed for `crossPackageDiagnostics`:
+/// `callerKeyOf`, and for a dot-named function also the checker's own key, `Pkg::Owner.name(..)`, which is what the
+/// built function's symbol carries.
+pub func callerLevelKeys(pkg: in String, fn: in FunctionDecl): List[String] {
+  val keys: List[String] = newList()
+  keys.add(callerKeyOf(pkg, fn))
+  val checkers = defPathKey(funcDefPath(pkg, fn.name, fn.params))
+  if checkers != keys[0] {
+    keys.add(checkers)
+  }
+  keys
 }
 
 /// The diagnostics of the mode check followed by those of the typed-IR call check, leaving out a typed-IR

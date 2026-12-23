@@ -427,8 +427,8 @@ func retOf(c: in ItemsCtx, ret: in Ty): Option[TypeExpr] {
 func keyParamSpellings(key: in String): List[String] {
   val res: List[String] = newList()
   val last = lastSegment(key)
-  val open = match last.indexOf("(") { case Some(i) -> i; case None -> return res }
-  if not Str.endsWith(last, ")") {
+  val open = paramListStart(last)
+  if open == last.length or not Str.endsWith(last, ")") {
     return res
   }
   val inner = last.substring(open + 1, last.length - open - 2)
