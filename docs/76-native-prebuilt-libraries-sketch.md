@@ -501,9 +501,11 @@ Internal switch: `LYRIC_NATIVE_PREBUILT=objects` or `lto`
 (`LYRIC_NATIVE_PREBUILT_ASAN=1` instruments every object). Each dependency
 *package* gets its own archive. Ordinary builds are unchanged: the arity in
 symbol names, the per-package initialisers and the `weak_odr` wrappers apply to
-separately compiled builds only. Member functions (record, impl and protected
-methods) keep the arity suffix only when overloaded, as before; only top-level
-functions carry it always. The coroutine wrappers are `weak_odr`, not
+separately compiled builds only. Every non-generic function carries the arity,
+member functions included. A protected type's lock wrappers are the exception:
+each object defines its own `internal` copy, so their names are not exported
+(the exported symbol is the `__inner` body, which does carry it). The coroutine
+wrappers are `weak_odr`, not
 `linkonce_odr`, so an object that only the runtime calls into still defines
 them. §3 item 2's hidden exports come from the library's interface.
 
@@ -513,5 +515,5 @@ The unverified points (clang 18, Linux):
 |---|---|
 | Every triple with no sysroot | The library IR of all six triples compiles with `clang -c`. Windows needed `-fPIC` dropped. |
 | clang recording the input name | Objects record the file's base name only. Archives built in different directories are byte-identical. |
-| Linkers that read the ThinLTO bitcode | On Linux `lld`, and `bfd` and `gold` with LLVMgold, all link it. **Open:** Apple's linker (needs a macOS host; repeat the e2e `lto` leg without `-fuse-ld=lld`). |
-| `longjmp` recovery through library frames on Windows | **Open:** needs a Windows host with the MSVC CRT. Call into an archive that panics from inside `runGuarded` and check the guard recovers. Linking the archives with `lld-link` is also unexercised. |
+| Linkers that read the ThinLTO bitcode | On Linux `lld`, and `bfd` and `gold` with LLVMgold, all link it. **Open** (#10340): Apple's linker (needs a macOS host; repeat the e2e `lto` leg without `-fuse-ld=lld`). |
+| `longjmp` recovery through library frames on Windows | **Open** (#10341): needs a Windows host with the MSVC CRT. Call into an archive that panics from inside `runGuarded` and check the guard recovers. Linking the archives with `lld-link` is also unexercised. |

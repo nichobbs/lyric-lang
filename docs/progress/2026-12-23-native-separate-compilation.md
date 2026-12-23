@@ -13,7 +13,7 @@ archive and linked into the program, the groundwork for prebuilt libraries
   private functions stay `internal`. The program build does the same from the
   other side, and keeps the standard library's definitions visible to the
   archives.
-- Top-level functions always carry their arity in the symbol. Each package with
+- Functions, members included, always carry their arity in the symbol. Each package with
   module values has its own `<Pkg>.__lyric_init`, called by `main` in dependency
   order. The coroutine wrappers are `weak_odr`.
 - `lyric_rt.h` has `LYRIC_RT_ABI`; every archive references
