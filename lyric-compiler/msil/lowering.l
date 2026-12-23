@@ -1106,6 +1106,7 @@ pub record MStaticField {
   constValue: Int         // literal value when FDA_LITERAL is set (0 otherwise)
   hasLiteral: Bool        // true if constValue is valid (i.e. FDA_LITERAL field)
   initInsns: List[MInsn] // IL to compute initial value for IVal (empty for IConst)
+  isHidden: Bool = false // a module `val` without `pub`: public for a consumer's carried code, marked `[LyricHidden]` (D1205)
 }
 
 // ── MEnum — CLR enum type ─────────────────────────────────────────────────────
@@ -5802,11 +5803,8 @@ func addUnmanagedCallersOnlyAttr(ctx: in LoweringCtx, hostClass: in String, f: i
 }
 
 /// `[LyricHidden]` on a hidden export (D1204's successor, D1205): the attribute class `<package>.LyricHiddenAttribute` the package
-/// emits ahead of its functions, applied with its no-argument constructor.
-func addLyricHiddenAttr(ctx: in LoweringCtx, hostClass: in String, f: in MFunc, methodRow: in Int): Unit {
-  if not f.isHidden {
-    return
-  }
+/// emits ahead of its functions, applied with its no-argument constructor to the method or field `parent`.
+func addLyricHiddenAttr(ctx: in LoweringCtx, hostClass: in String, parent: in Int): Unit {
   val typeRow = findTypeDefRowByName(ctx, joinTypeFqn(hostClass, "LyricHiddenAttribute"))
   if typeRow < 1 {
     return
@@ -5823,7 +5821,7 @@ func addLyricHiddenAttr(ctx: in LoweringCtx, hostClass: in String, f: in MFunc, 
   val _ = addCustomAttr(
     ctx.tables,
     CustomAttrRow(
-      parent = hcaMethodDef(methodRow),
+      parent = parent,
       type_ = catMethodDef(ctorRow),
       value = internBlob(ctx.blobs, "__lyric_hidden_ctor_call__", bufToList(w))
     )
@@ -5885,6 +5883,9 @@ pub func lowerMFuncsToHostClass(
     val bSig = internBlob(bh, "stfld_" + hostClass + "_" + sf.name, fSig)
     val fRow = addField(t, FieldRow(flags = sf.flags, name = sN, signature = bSig))
     recordPredictedFieldRow(ctx, joinTypeFqn(hostClass, "Program"), sf.name, fRow)
+    if sf.isHidden {
+      addLyricHiddenAttr(ctx, hostClass, hcaField(fRow))
+    }
     if sf.hasLiteral {
       // IConst: emit a Constant table row with the literal value.
       val constBlob = buildI4ConstantBlob(sf.constValue)
@@ -6007,7 +6008,9 @@ pub func lowerMFuncsToHostClass(
     )
     if ctx.discovering.count == 0 {
       addUnmanagedCallersOnlyAttr(ctx, hostClass, f, mRow)
-      addLyricHiddenAttr(ctx, hostClass, f, mRow)
+      if f.isHidden {
+        addLyricHiddenAttr(ctx, hostClass, hcaMethodDef(mRow))
+      }
     }
     recordPredictedMethodRow(ctx, joinTypeFqn(hostClass, "Program"), f.name, f.params.count, mRow)
     fi = fi + 1

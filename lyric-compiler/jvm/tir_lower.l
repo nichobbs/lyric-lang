@@ -9558,9 +9558,11 @@ func globalOf(c: in LCtx, sym: in SymbolId, what: in String): Option[(String, Jv
 /// A module-level `val` of another package: the declaring package's class and the field's JVM type, from the code
 /// generator's registry.
 func importedGlobalOf(c: in LCtx, sym: in SymbolId): Option[(String, String, JvmType)] {
+  // A specialisation of another package's generic carries no entry for a `val` its body reads; the registry below holds only
+  // `val`s, so it decides.
   val isVal = match mapGet(c.env.entries, sym.id) {
     case Some(en) -> match en.kind { case TSkVal -> true; case _ -> false }
-    case None -> false
+    case None -> true
   }
   if not isVal {
     return None

@@ -23394,12 +23394,25 @@ func hiddenExportMsil(cctx: in CodegenCtx, pkgName: in String, decl: in Function
   }
 }
 
+/// A module `val` without `pub` that a carried default, body or clause of another package may read: its field is public like
+/// every module value's, so the marker is all a hidden export adds (#10319).  Not marked: an annotated or synthesised (`__`) one.
+func isHiddenValMsil(item: in Item, decl: in ValDecl): Bool {
+  if isSome(item.visibility) or item.annotations.count > 0 {
+    return false
+  }
+  match decl.pattern.kind {
+    case PBinding(name, _) -> not String.startsWith(name, "__")
+    case _ -> false
+  }
+}
+
 /// Whether `file` has a hidden export: the package then carries `LyricHiddenAttribute`, a class and a constructor row the token
 /// pre-pass counts ahead of the package's functions.
 func packageHasHiddenExportMsil(cctx: in CodegenCtx, pkgName: in String, file: in SourceFile): Bool {
   for item in file.items {
     match item.kind {
       case IFunc(decl) -> if hiddenExportMsil(cctx, pkgName, decl) { return true }
+      case IVal(decl) -> if isHiddenValMsil(item, decl) { return true }
       case _ -> ()
     }
   }
@@ -25055,7 +25068,8 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           fieldType = fieldTy,
           constValue = 0,
           hasLiteral = false,
-          initInsns = sfInitInsns
+          initInsns = sfInitInsns,
+          isHidden = isHiddenValMsil(item, decl)
         )
         staticFields.add(sfield)
       }
@@ -27429,7 +27443,8 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
             registerRestoredRuntimeVal(cctx, art.packageName, name, decl)
           } else {
             val vVal = foldConstInitToInt(cctx, art.packageName, decl.init)
-            if not cctx.constValues.containsKey(name) {
+            // A private value (read only by the package's carried code) binds by its qualified name alone.
+            if isSome(art.source.items[ci].visibility) and not cctx.constValues.containsKey(name) {
               cctx.constValues.add(name, vVal)
             }
             val vQualKey = art.packageName + "." + name

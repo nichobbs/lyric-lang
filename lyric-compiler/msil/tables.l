@@ -982,9 +982,7 @@ pub func serializeTablesStream(t: in MetadataTables, heapSizes: in Int, buf: in 
   if t.implMaps.count > 0 {
     sorted = sorted + TABLE_BIT_IMPL_MAP
   }
-  // CustomAttribute rows are only the `UnmanagedCallersOnly` marks of C
-  // callback trampolines (D229), added as each MethodDef row is, so they are
-  // already in `parent` order.
+  // CustomAttribute rows are sorted by `parent` when they are written below.
   if t.customAttrs.count > 0 {
     sorted = sorted + TABLE_BIT_CUSTOM_ATTR
   }
@@ -1176,10 +1174,30 @@ pub func serializeTablesStream(t: in MetadataTables, heapSizes: in Int, buf: in 
     coni = coni + 1
   }
 
-  // CustomAttribute rows (table 0x0C)
+  // CustomAttribute rows (table 0x0C).  ECMA-335 §II.22.10 requires the table
+  // to be sorted by Parent, and the CLR binary-searches it.  Callback marks
+  // (D229) and hidden marks (D1205) are added per field and per method row, so
+  // their coded parents interleave.  Stable insertion sort on a local copy.
+  val sortedAttrs: List[CustomAttrRow] = newList()
+  var caic = 0
+  while caic < t.customAttrs.count {
+    sortedAttrs.add(t.customAttrs[caic])
+    caic = caic + 1
+  }
+  var caisi = 1
+  while caisi < sortedAttrs.count {
+    val key = sortedAttrs[caisi]
+    var caisj = caisi - 1
+    while caisj >= 0 and sortedAttrs[caisj].parent > key.parent {
+      sortedAttrs[caisj + 1] = sortedAttrs[caisj]
+      caisj = caisj - 1
+    }
+    sortedAttrs[caisj + 1] = key
+    caisi = caisi + 1
+  }
   var cai = 0
-  while cai < t.customAttrs.count {
-    val r = t.customAttrs[cai]
+  while cai < sortedAttrs.count {
+    val r = sortedAttrs[cai]
     wIdx(buf, r.parent, hasCAW)
     wIdx(buf, r.type_, custAttrTypeW)
     wHeap(buf, r.value, wideBlob)

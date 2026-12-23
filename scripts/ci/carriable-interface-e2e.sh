@@ -203,6 +203,69 @@ cp "$work/dot/bin/DotLib.dll" "$work/dotout/"
 got="$(cd "$work/dotout" && dotnet exec DotApp.dll)"
 [ "$got" = 8 ] || { echo "::error::dot-named default: got '$got', want 8"; exit 1; }
 
+# What a consumer evaluates may read the library's private `val`s and call its private functions: defaults, generic
+# bodies and generic contracts (#10319).  The interface declares them hidden.
+mkdir -p "$work/priv/src" "$work/privapp/src" "$work/privout"
+manifest PrivLib > "$work/priv/lyric.toml"
+cat > "$work/priv/src/main.l" <<'LYRIC'
+package PrivLib
+
+val base: Int = 100
+val greeting: String = "hi"
+val computed: Int = make()
+
+func make(): Int {
+  5
+}
+
+pub func literal(x: in Int = base + 1): Int {
+  x
+}
+
+pub func text(x: in String = greeting): String {
+  x
+}
+
+pub func built(x: in Int = computed): Int {
+  x
+}
+
+pub func called(x: in Int = make() + 1): Int {
+  x
+}
+
+pub func inBody[T](x: in T): Int {
+  base + computed
+}
+
+pub func inContract[T](x: in T, n: in Int): T
+  requires: n < base
+{
+  x
+}
+LYRIC
+{ manifest PrivApp; printf '\n[dependencies]\n"PrivLib" = { path = "../priv" }\n'; } > "$work/privapp/lyric.toml"
+cat > "$work/privapp/src/main.l" <<'LYRIC'
+package PrivApp
+
+import Std.Core
+import PrivLib
+
+func main(): Unit {
+  println(toString(literal()))
+  println(text())
+  println(toString(built()))
+  println(toString(called()))
+  println(toString(inBody("a")))
+  println(inContract("ok", 1))
+}
+LYRIC
+"$lyric_bin" build --manifest "$work/priv/lyric.toml" >/dev/null
+"$lyric_bin" build --manifest "$work/privapp/lyric.toml" -o "$work/privout/PrivApp.dll" >/dev/null
+cp "$work/priv/bin/PrivLib.dll" "$work/privout/"
+got="$(cd "$work/privout" && dotnet exec PrivApp.dll)"
+[ "$got" = $'101\nhi\n5\n6\n105\nok' ] || { echo "::error::private reads across packages: got '$got'"; exit 1; }
+
 manifest BadLib > "$work/bad/lyric.toml"
 cat > "$work/bad/src/main.l" <<'LYRIC'
 package BadLib
