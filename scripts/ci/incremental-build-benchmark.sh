@@ -69,6 +69,8 @@ median() {
 # The first clang invocation on a machine reads clang, LLVM and the linker from disk, which on a fresh CI
 # runner costs seconds and would be charged to whichever scenario happens to run first. A trivial C link,
 # outside the measurement, loads them; its time is logged so the effect stays visible (#10326).
+# "cold" means Lyric has no previous output to reuse, not that the OS page cache is empty; the warm-up touches
+# none of Lyric's caches.
 warm_native_toolchain() {
   local work t0
   work="$(mktemp -d)"
