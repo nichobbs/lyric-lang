@@ -399,13 +399,13 @@ test "unsafe allowed no error" {
 }
 
 test "axiom with body v0004" {
-  val src = "@proof_required\npackage P\n@axiom\nfunc assume(p: in Bool): Unit { p }\n"
+  val src = "@proof_required\npackage P\n@axiom\nfunc trust(p: in Bool): Unit { p }\n"
   val result = parseCheck(src)
   assertTrue(hasDiagCode(result, "V0004"), "axiom-body: V0004 emitted")
 }
 
 test "axiom no body ok" {
-  val src = "@proof_required\npackage P\n@axiom\nfunc assume(p: in Bool): Unit\n"
+  val src = "@proof_required\npackage P\n@axiom\nfunc trust(p: in Bool): Unit\n"
   val result = parseCheck(src)
   assertEqualInt(diagCount(result), 0, "axiom-no-body: no diagnostics")
 }
@@ -1487,7 +1487,7 @@ test "a field write on an ordinary record is still V0015 beside a foreign one (#
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// What a proof takes as given: axiom calls and assume statements (docs/15 §18.3).
+// What a proof takes as given: axiom calls and unsafe blocks (docs/15 §18.3).
 // ─────────────────────────────────────────────────────────────────────────────
 test "a call to an axiom function is recorded once per caller and callee" {
   val src = "@proof_required\npackage P\n@axiom\nfunc ext(n: in Int): Int\nfunc f(n: in Int): Int { ext(n) + ext(n + 1) }\nfunc g(n: in Int): Int { ext(n) }\n"

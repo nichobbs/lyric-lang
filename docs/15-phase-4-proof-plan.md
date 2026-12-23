@@ -1379,7 +1379,7 @@ ships ~500 verification-specific tests. Their breakdown:
 | Positive loops                 | 50         | establish/preserve/conclude all discharge     |
 | Positive quantifiers           | 50         | finite domains; trigger picking sane          |
 | Negative — counterexamples     | 100        | each fails; counterexample matches expected  |
-| Negative — diagnostics         | 50         | `V0001`–`V0009` cases; exact text match       |
+| Negative — diagnostics         | 50         | `V0001`–`V0008` cases; exact text match       |
 | Soundness — anti-axiom         | 25         | a deliberately wrong `@axiom` does *not* save the proof |
 | Solver-swap                    | 25         | run-against-CVC5 corpus (subset of above)     |
 
@@ -1608,7 +1608,7 @@ without breakage across patch and minor compiler releases.
 
 | Field      | Type    | Notes                                                                                       |
 |------------|---------|---------------------------------------------------------------------------------------------|
-| `code`     | string  | `V0001`–`V0009`, `V0023`, `P####`, etc.  See `docs/01-language-reference.md` §13 + §10.     |
+| `code`     | string  | `V0001`–`V0008`, `V0010`+, `V0023`, `P####`, etc.  See `docs/01-language-reference.md` §13 + §10.     |
 | `severity` | string  | `error` or `warning`.  Under `--allow-unverified`, V0007 surfaces as `warning`.             |
 | `message`  | string  | Human-readable diagnostic text (LF-newline-separated for multi-line counterexample blocks). |
 | `line`     | integer | 1-based source line.                                                                        |
