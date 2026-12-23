@@ -38,7 +38,7 @@ One batched bump, owned by this work: the field layout of a generic (reifiable) 
 1. Packing the tool requires the JVM standard library (#10309).
 2. and 3. The non-synthesis reads, and `public-api-diff`, move with the removal of the metadata they replace, so no reader is left behind for one release.
 4. Registries from interface items on both backends.
-5. Remove the fallback, the synthesis and the re-check; add I0014. Closes #10279.
+5. Remove the fallback, the synthesis and the re-check; add I0014. Closes #10279. This ends the reading of format 7 (D1567): the stage-0 seed must be re-released, writing an interface of the required format, before this slice lands.
 6. Stop writing the contract metadata; delete `Lyric.ContractMeta*` and the thunks.
 
 A release and an ecosystem republish follow slice 6: an older compiler cannot read the new libraries, and the new compiler does not read libraries built before interfaces of the required format.

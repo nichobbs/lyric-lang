@@ -569,6 +569,59 @@ func readDefPath(r: in IfaceReader): DefPath {
   DefPath(pkg = pkg, segments = segs)
 }
 
+/// True when `es`, what a default names, holds an `async` function.
+func namesAsyncFunction(es: in List[TSymEntry]): Bool {
+  for en in es {
+    match en.sig {
+      case Some(sg) -> if sg.isAsync { return true }
+      case None -> ()
+    }
+  }
+  false
+}
+
+/// `i` without the defaults it cannot be trusted with.  A file older than `ifaceGeneratorFlagVersion` does not record
+/// whether an `async` function is a generator, so a default that names one reads as not carried (D1567).  Applied after
+/// the canonical-form check, which compares the file with what it records.
+func withoutUnknowableDefaults(i: in Iface): Iface {
+  if i.header.formatVersion >= ifaceGeneratorFlagVersion {
+    return i
+  }
+  val decls: List[IfDecl] = newList()
+  for d in i.decls {
+    decls.add(
+      match d.detail {
+        case IfDFunc(tps, ps, ret, isAsync, isAxiom, isPure, isGenerator) -> {
+          val params: List[IfParam] = newList()
+          for p in ps {
+            params.add(if namesAsyncFunction(p.dfltEntries) { p.copy(dflt = None, dfltEntries = newList()) } else { p })
+          }
+          d.copy(
+            detail = IfDFunc(
+              typeParams = tps,
+              params = params,
+              ret = ret,
+              isAsync = isAsync,
+              isAxiom = isAxiom,
+              isPure = isPure,
+              isGenerator = isGenerator
+            )
+          )
+        }
+        case IfDRecord(tps, fs) -> {
+          val fields: List[IfField] = newList()
+          for f in fs {
+            fields.add(if namesAsyncFunction(f.dfltEntries) { f.copy(dflt = None, dfltEntries = newList()) } else { f })
+          }
+          d.copy(detail = IfDRecord(typeParams = tps, fields = fields))
+        }
+        case _ -> d
+      }
+    )
+  }
+  i.copy(decls = decls)
+}
+
 /// Decodes `bytes`.  The error names the first problem and the byte it was
 /// found at; a file whose body is followed by extra bytes, or whose lists are
 /// not in canonical order, is rejected too, so one interface has one image.
@@ -675,7 +728,7 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
         case Ok(again) -> if not sameBytes(again, bytes) {
           Err(error = "the interface is not in canonical form")
         } else {
-          Ok(value = iface)
+          Ok(value = withoutUnknowableDefaults(iface))
         }
       }
     }

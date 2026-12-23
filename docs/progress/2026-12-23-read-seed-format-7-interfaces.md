@@ -8,3 +8,6 @@ interface was discarded, carried defaults included. The minimum is now 7. The on
 `isGenerator` flag (D1038), which is read and written from format 8.
 
 Pinned in `iface_self_test.l` by the bytes the seed wrote.
+
+A format-7 file does not say whether an `async` function is a generator, so a format-7 default that names one is read as
+not carried (D1567, which also records that reading format 7 lapses with D1565 slice 5).

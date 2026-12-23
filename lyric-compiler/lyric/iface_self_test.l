@@ -1522,3 +1522,42 @@ test "an interface the 0.7.16 seed wrote is read, its non-literal defaults inclu
     }
   }
 }
+
+/// The interface the 0.7.16 seed wrote (format 7) for `package GenLib`, `pub async func gen(): Int { yield 1 }` and
+/// `pub func take(x: Int = gen()): Int`.
+func seedGeneratorDefaultBytes(): slice[Byte] {
+  var hex = ""
+  hex = hex + "4c59524907060647656e4c696206646f746e65740567656e28290974616b6528496e742901780d47656e4c69623a3a67"
+  hex = hex + "656e28290000000001010002000102000201000000020100000001030002010001040000020101000202000105000001"
+  hex = hex + "010500000100000002010000000002000000"
+  match Enc.tryDecodeHex(hex) {
+    case Some(bytes) -> bytes
+    case None -> {
+      assertTrue(false, "the fixture is hex")
+      val none: List[Byte] = newList()
+      none.toArray()
+    }
+  }
+}
+
+test "a format 7 default that names an async function is not taken: it may be a generator (D1567)" {
+  match decodeIface(seedGeneratorDefaultBytes(), newDefPathInterner()) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> {
+      var seen = 0
+      for d in back.decls {
+        match d.detail {
+          case IfDFunc(_, params, _, _, _, _, _) -> {
+            for p in params {
+              assertTrue(p.hasDefault, "the parameter still has a default")
+              assertFalse(isSome(p.dflt), "and it is not carried")
+              seen = seen + 1
+            }
+          }
+          case _ -> ()
+        }
+      }
+      assertEqualInt(seen, 1, "one defaulted parameter")
+    }
+  }
+}
