@@ -51,6 +51,7 @@ import Lyric.Derives
 import Lyric.Pipeline
 import Lyric.ImplDefaults as ImplDefaults
 import Lyric.IfaceBuild as IfaceBuild
+import Lyric.Iface
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.TypeAliasResolve as TAR
 import Lyric.BareFuncRef as BFR
@@ -1835,7 +1836,8 @@ pub func compileToNativeWithFeatures(
     extraClangFlags,
     shape,
     componentPkgs,
-    pluginAbiFingerprint(stdlibFiles)
+    pluginAbiFingerprint(stdlibFiles),
+    None
   )
 }
 
@@ -1994,6 +1996,62 @@ pub func compileProjectToNativeWithShape(
   contractsEnabled: in Bool,
   shape: in String,
 ): Bool {
+  val mode = Environment.getVarOrDefault(prebuiltSwitch, "")
+  val flags: List[String] = newList()
+  for f in extraClangFlags {
+    flags.add(f)
+  }
+  if mode.length > 0 and Environment.getVarOrDefault(prebuiltSanitizeSwitch, "") == "1" {
+    flags.add("-fsanitize=address")
+  }
+  if mode.length > 0 and shape.length == 0 and not isWasmTriple(normalizeNativeTriple(triple)) {
+    return compileWithPrebuiltDependencies(
+      packages,
+      outputPath,
+      stdlibFiles,
+      triple,
+      optLevel,
+      flags,
+      defines,
+      activeFeatures,
+      declaredFeatures,
+      packageVersion,
+      contractsEnabled,
+      mode
+    )
+  }
+  compileNativeProject(
+    packages,
+    outputPath,
+    stdlibFiles,
+    triple,
+    optLevel,
+    extraClangFlags,
+    defines,
+    activeFeatures,
+    declaredFeatures,
+    packageVersion,
+    contractsEnabled,
+    shape,
+    None
+  )
+}
+
+func compileNativeProject(
+  packages: in List[NativeSourcePackage],
+  outputPath: in String,
+  stdlibFiles: in List[NativeStdlibFile],
+  triple: in String,
+  optLevel: in String,
+  extraClangFlags: in List[String],
+  defines: in List[String],
+  activeFeatures: in List[String],
+  declaredFeatures: in List[String],
+  packageVersion: in String,
+  contractsEnabled: in Bool,
+  shape: in String,
+  link: in Option[PrebuiltLink],
+): Bool {
   val fe = match nativeProjectFrontEnd(packages, stdlibFiles, triple, defines, activeFeatures, declaredFeatures, packageVersion, shape, printDiagnostics()) {
     case Some(f) -> f
     case None -> return false
@@ -2065,7 +2123,12 @@ pub func compileProjectToNativeWithShape(
     val optsForeignRecords: List[ForeignValueRecord] = newList()
     val optsIface: List[IfaceBuild.IfaceOutcome] = newList()
     val optsTirOut: List[TirBuild.PackageBuild] = newList()
-    val ownLibrary = mei < pk.count and not isDependencyPackage(pk[mei])
+    val isRootLibrary = match link {
+      case Some(l) -> mei < ownFiles0.count and
+        l.library == dottedPath(ownFiles0[mei].packageDecl.path)
+      case None -> false
+    }
+    val ownLibrary = mei < pk.count and (isRootLibrary or not isDependencyPackage(pk[mei]))
     val opts = nativeMiddleEndOptions(
       nativePkgLabelAt(pk, mei),
       nativePkgFilesAt(pk, mei),
@@ -2205,11 +2268,29 @@ pub func compileProjectToNativeWithShape(
   // `module` or `component` build exports every `pub` function of every
   // package it links, so there a dependency's functions are all roots.
   val shapeBase = parseShapeSpec(shape).base
-  val pruneDeps = shapeBase != "module" and shapeBase != "component"
+  // A library build lowers its dependencies whole too: its own vtable thunks may call their impl methods, which
+  // the partition then declares.
+  val libraryBuild = match link { case Some(l) -> l.library.length > 0; case None -> false }
+  val pruneDeps = shapeBase != "module" and shapeBase != "component" and not libraryBuild
+  // A package built into its own archive, or linked from one, is lowered whole: its archive defines every
+  // export, and the program defines every standard-library function that archive names.
+  val lowerWhole: Map[String, Bool] = newMap()
+  match link {
+    case Some(l) -> {
+      if l.library.length > 0 {
+        lowerWhole[l.library] = true
+      }
+      for n in l.elsewhere {
+        lowerWhole[n] = true
+      }
+    }
+    case None -> ()
+  }
   val prunedPkg: List[Bool] = newList()
   var ppki = 0
   while ppki < ownFiles.count {
-    prunedPkg.add(pruneDeps and ppki < pk.count and isDependencyPackage(pk[ppki]))
+    val isDep = ppki < pk.count and isDependencyPackage(pk[ppki])
+    prunedPkg.add(pruneDeps and isDep and not lowerWhole.containsKey(dottedPath(ownFiles[ppki].packageDecl.path)))
     ppki = ppki + 1
   }
 
@@ -2325,7 +2406,7 @@ pub func compileProjectToNativeWithShape(
     // imports (#10026).  The entry is the package listed first in the manifest that declares one, as on dotnet
     // (positional, #2885) and the JVM; any other package's `main` keeps its package-qualified symbol and stays an
     // ordinary function.
-    if not prunedPkg[moi] and fileHasTopLevelMain(ownFiles[moi]) and (mainOwnIdx < 0 or checkOrder[moi] < checkOrder[mainOwnIdx]) {
+    if not (pruneDeps and moi < pk.count and isDependencyPackage(pk[moi])) and fileHasTopLevelMain(ownFiles[moi]) and (mainOwnIdx < 0 or checkOrder[moi] < checkOrder[mainOwnIdx]) {
       mainOwnIdx = moi
     }
     moi = moi + 1
@@ -2404,10 +2485,26 @@ pub func compileProjectToNativeWithShape(
   }
   appendBundledUnits(toBundle, reachable, units, tirByPkg)
 
-  if not linkAndEmitNative(units, ownFiles.count, outputPath, triple, optLevel, extraClangFlags, shape, componentPkgs, pluginAbiFingerprint(stdlibFiles)) {
+  val initOrder: List[String] = newList()
+  var si = units.count - 1
+  while si >= ownFiles.count {
+    initOrder.add(units[si].pkgName)
+    si = si - 1
+  }
+  for f in ownFiles {
+    initOrder.add(dottedPath(f.packageDecl.path))
+  }
+  val linked = match link {
+    case Some(l) -> Some(value = l.copy(initOrder = initOrder, ifaces = ifaceFiles))
+    case None -> None
+  }
+  if not linkAndEmitNative(units, ownFiles.count, outputPath, triple, optLevel, extraClangFlags, shape, componentPkgs, pluginAbiFingerprint(stdlibFiles), linked) {
     return false
   }
-  writeNativeInterfaces(ifaceFiles, outputPath)
+  match link {
+    case Some(l) -> l.library.length > 0 or writeNativeInterfaces(ifaceFiles, outputPath)
+    case None -> writeNativeInterfaces(ifaceFiles, outputPath)
+  }
 }
 
 /// A single native source through the passes before the type check: the
@@ -3833,6 +3930,7 @@ func linkAndEmitNative(
   shape: in String,
   componentPkgs: in List[ComponentPkg],
   pluginAbi: in String,
+  link: in Option[PrebuiltLink],
 ): Bool {
   // Resolve the target triple before codegen (the datalayout depends
   // on it, as does how a by-value record crosses the C boundary).
@@ -3920,7 +4018,8 @@ func linkAndEmitNative(
     return false
   }
 
-  val npkg = codegenNativeBundle(units, effTriple)
+  val separate = match link { case Some(l) -> Some(value = NativeSeparate(initOrder = l.initOrder)); case None -> None }
+  var npkg = codegenNativeBundle(units, effTriple, separate)
   // The census of the packages being built, then the standard library's bundled slice.
   val tirTotal = LlvmTir.newTirCensus()
   val tirBundled = LlvmTir.newTirCensus()
@@ -3973,6 +4072,23 @@ func linkAndEmitNative(
   // A program that can load trusted plugins exports its whole runtime, so a
   // plugin library (which carries no runtime of its own) binds to it.
   val loadsPlugins = reachesTrustedPluginLoader(npkg)
+  match link {
+    case Some(l) -> {
+      if l.library.length > 0 {
+        return emitNativeArchive(npkg, units, l, outputPath, effTriple, optLevel, extraClangFlags)
+      }
+      val prebuilt: Map[String, Bool] = newMap()
+      for n in l.elsewhere {
+        prebuilt[n] = true
+      }
+      val noneOwn: Map[String, Bool] = newMap()
+      npkg = partitionNativePackage(npkg, noneOwn, prebuilt, true)
+      if wantsAsan(extraClangFlags) {
+        npkg = withAddressSanitizer(npkg)
+      }
+    }
+    case None -> ()
+  }
   val ll = lowerNativePackage(npkg)
 
   val llPath = outputPath + ".ll"
@@ -4109,6 +4225,25 @@ func linkAndEmitNative(
     clangArgs.add(cabiPath)
   }
   clangArgs.add(llPath)
+  match link {
+    case Some(l) -> {
+      clangArgs.add("-ffunction-sections")
+      clangArgs.add("-fdata-sections")
+      if targetOs == "linux" {
+        clangArgs.add("-Wl,--gc-sections")
+      } else if targetOs == "macos" {
+        clangArgs.add("-Wl,-dead_strip")
+      }
+      if l.lto {
+        clangArgs.add("-flto=thin")
+        clangArgs.add("-fuse-ld=lld")
+      }
+      for a in l.archives {
+        clangArgs.add(a)
+      }
+    }
+    case None -> ()
+  }
   if isPlugin {
     // No runtime of its own: its lyric_rt references bind to the host's.
     ()
@@ -5739,5 +5874,406 @@ func nativeLinkArg(lib: in String, isWindows: in Bool, isMac: in Bool = false): 
     }
   } else {
     "-l" + lib
+  }
+}
+
+// ── Prebuilt dependency archives (docs/76 N-P0) ──────────────────────────────
+/// The internal switch that builds every path dependency of a project to its own static archive and links the
+/// program against those archives: `objects`, or `lto` for ThinLTO bitcode.  The consumer still reads the source;
+/// consuming the interface instead is N-P1.
+val prebuiltSwitch: String = "LYRIC_NATIVE_PREBUILT"
+
+/// With the switch above, `1` builds every object with AddressSanitizer instrumentation.
+val prebuiltSanitizeSwitch: String = "LYRIC_NATIVE_PREBUILT_ASAN"
+
+/// One compile of a separately built project: either the archive of `library`, or (`library` empty) the program
+/// that links `archives`, whose packages are `elsewhere`.
+record PrebuiltLink {
+  library: String
+  elsewhere: List[String]
+  archives: List[String]
+  lto: Bool
+  initOrder: List[String] = newList()
+  ifaces: List[NativeInterfaceFile] = newList()
+}
+
+/// The packages `root` and every package of `packages` it imports, transitively.
+func importClosureOf(root: in String, imports: in Map[String, List[String]]): Map[String, Bool] {
+  val seen: Map[String, Bool] = newMap()
+  val work: List[String] = newList()
+  work.add(root)
+  seen[root] = true
+  var i = 0
+  while i < work.count {
+    val cur = work[i]
+    i = i + 1
+    match mapGet(imports, cur) {
+      case Some(deps) -> {
+        for d in deps {
+          if imports.containsKey(d) and not seen.containsKey(d) {
+            seen[d] = true
+            work.add(d)
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  seen
+}
+
+func compileWithPrebuiltDependencies(
+  packages: in List[NativeSourcePackage],
+  outputPath: in String,
+  stdlibFiles: in List[NativeStdlibFile],
+  triple: in String,
+  optLevel: in String,
+  extraClangFlags: in List[String],
+  defines: in List[String],
+  activeFeatures: in List[String],
+  declaredFeatures: in List[String],
+  packageVersion: in String,
+  contractsEnabled: in Bool,
+  mode: in String,
+): Bool {
+  if mode != "objects" and mode != "lto" {
+    Console.error("error[N0027]: " + prebuiltSwitch + " is 'objects' or 'lto', not '" + mode + "'")
+    return false
+  }
+  val fe = match nativeProjectFrontEnd(packages, stdlibFiles, triple, defines, activeFeatures, declaredFeatures, packageVersion, "", printDiagnostics()) {
+    case Some(f) -> f
+    case None -> return false
+  }
+  val order = match pipeDependencyOrder(printDiagnostics(), fe.ownFiles) {
+    case Some(o) -> o
+    case None -> return false
+  }
+  val names: List[String] = newList()
+  val imports: Map[String, List[String]] = newMap()
+  for f in fe.ownFiles {
+    val name = dottedPath(f.packageDecl.path)
+    names.add(name)
+    val deps: List[String] = newList()
+    for im in f.imports {
+      deps.add(dottedPath(im.path))
+    }
+    imports[name] = deps
+  }
+  val archiveDir = outputPath + ".prebuilt"
+  match File.createDir(archiveDir) {
+    case Ok(_) -> ()
+    case Err(e) -> {
+      Console.error("error[N0027]: cannot create " + archiveDir + ": " + IOError.message(e))
+      return false
+    }
+  }
+  val libraries: List[String] = newList()
+  val archives: List[String] = newList()
+  for oi in order {
+    if oi < packages.count and isDependencyPackage(packages[oi]) {
+      val lib = names[oi]
+      val closure = importClosureOf(lib, imports)
+      val subset: List[NativeSourcePackage] = newList()
+      var pi = 0
+      while pi < packages.count {
+        if closure.containsKey(names[pi]) {
+          subset.add(packages[pi])
+        }
+        pi = pi + 1
+      }
+      val archive = Path.join(archiveDir, "lib" + lib + ".a")
+      val link = PrebuiltLink(library = lib, elsewhere = newList(), archives = newList(), lto = mode == "lto")
+      if not compileNativeProject(subset, archive, stdlibFiles, triple, optLevel, extraClangFlags, defines, activeFeatures, declaredFeatures, packageVersion, contractsEnabled, "", Some(value = link)) {
+        return false
+      }
+      libraries.add(lib)
+      archives.add(archive)
+    }
+  }
+  // A library goes on the link line before what it imports.
+  val linkOrder: List[String] = newList()
+  var ai = archives.count - 1
+  while ai >= 0 {
+    linkOrder.add(archives[ai])
+    ai = ai - 1
+  }
+  val program = PrebuiltLink(library = "", elsewhere = libraries, archives = linkOrder, lto = mode == "lto")
+  compileNativeProject(
+    packages,
+    outputPath,
+    stdlibFiles,
+    triple,
+    optLevel,
+    extraClangFlags,
+    defines,
+    activeFeatures,
+    declaredFeatures,
+    packageVersion,
+    contractsEnabled,
+    "",
+    if libraries.count > 0 { Some(value = program) } else { None }
+  )
+}
+
+/// An interface whose methods have type parameters of their own cannot be consumed prebuilt (docs/76 §3 item 6):
+/// its vtable layout depends on every instantiation in the program.
+func genericInterfaceErrors(units: in List[CodegenUnit], library: in String): List[String] {
+  val errors: List[String] = newList()
+  for u in units {
+    if u.pkgName == library {
+      for i in u.interfaces {
+        for m in i.members {
+          val isGenericMethod = match m {
+            case IMSig(sig) -> isSome(sig.generics)
+            case IMFunc(fn) -> isSome(fn.generics)
+            case IMAssoc(_) -> false
+          }
+          if isGenericMethod {
+            errors.add(
+              "error[B0066]: the interface '" + library + "." + i.name +
+                "' has a method with type parameters of its own, which a prebuilt library cannot export " +
+                "(docs/76 section 3); build this dependency from source"
+            )
+            break
+          }
+        }
+      }
+    }
+  }
+  errors
+}
+
+/// The symbols of the hidden exports the interface `bytes` of `library` names, so its private functions that
+/// consumers specialise against are visible to them.
+func hiddenExportSymbols(library: in String, i: in Iface): List[String] {
+  val symbols: List[String] = newList()
+  for d in i.decls {
+    if ifKindCode(d.kind) == ifKindCode(IfKFunc) and ifVisCode(d.vis) == ifVisCode(IfHidden) and d.path.segments.count == 1 {
+      match d.detail {
+        case IfDFunc(tps, params, _, _, _, _, _) -> if tps.count == 0 {
+          val seg = d.path.segments[0]
+          val name = match Str.indexOf(seg, "(") { case Some(p) -> Str.substring(seg, 0, p); case None -> seg }
+          symbols.add(library + "." + name + "." + params.count.toString())
+        }
+        case _ -> ()
+      }
+    }
+  }
+  symbols
+}
+
+/// The native linkage table of `library` (docs/70 §9.5): the symbol of every export, keyed by the declaration's
+/// DefPath where the interface declares it as a top-level function, else `Pkg::<symbol without the package>`.
+func nativeLinkTable(npkg: in NPackage, library: in String, i: in Iface): IfLinkTable {
+  val entries: List[IfLink] = newList()
+  val recorded: Map[String, Bool] = newMap()
+  for d in i.decls {
+    if ifKindCode(d.kind) == ifKindCode(IfKFunc) and d.path.segments.count == 1 {
+      match d.detail {
+        case IfDFunc(tps, params, _, _, _, _, _) -> if tps.count == 0 {
+          val seg = d.path.segments[0]
+          val name = match Str.indexOf(seg, "(") { case Some(p) -> Str.substring(seg, 0, p); case None -> seg }
+          val symbol = library + "." + name + "." + params.count.toString()
+          if npkg.exported.containsKey(symbol) {
+            recorded[symbol] = true
+            entries.add(
+              IfLink(
+                key = defPathKey(d.path),
+                kind = IfLkFunc,
+                owner = "",
+                name = symbol,
+                shape = nativeLinkShape,
+                flags = if ifVisCode(d.vis) == ifVisCode(IfHidden) { ifLinkHidden } else { 0 }
+              )
+            )
+          }
+        }
+        case _ -> ()
+      }
+    }
+  }
+  for f in npkg.functions {
+    if not recorded.containsKey(f.name) and mapGet(npkg.owners, f.name) == Some(value = library) and npkg.exported.containsKey(f.name) {
+      recorded[f.name] = true
+      entries.add(
+        IfLink(key = nativeLinkKey(library, f.name), kind = IfLkFunc, owner = "", name = f.name, shape = nativeLinkShape)
+      )
+    }
+  }
+  IfLinkTable(target = "native", entries = entries)
+}
+
+/// The key of a symbol of `library` that no top-level function of the interface declares: `Pkg::name/arity`,
+/// where the symbol is `Pkg.name.arity`, or `mvensure.Pkg.name` for a module value's accessor and `Pkg.name` for
+/// the package initialiser.
+func nativeLinkKey(library: in String, symbol: in String): String {
+  val accessor = "mvensure."
+  val isAccessor = Str.startsWith(symbol, accessor)
+  val qualified = if isAccessor { Str.substring(symbol, accessor.length) } else { symbol }
+  var name = Str.substring(qualified, library.length + 1)
+  var arity = 0
+  match Str.lastIndexOf(name, ".") {
+    case Some(dot) -> match Parse.parseOptInt(Str.substring(name, dot + 1)) {
+      case Some(n) -> {
+        arity = n
+        name = Str.substring(name, 0, dot)
+      }
+      case None -> ()
+    }
+    case None -> ()
+  }
+  library + "::" + (if isAccessor { accessor } else { "" }) + name + "/" + arity.toString()
+}
+
+/// The ABI tag of a native linkage entry: the C convention of the current code generator.
+val nativeLinkShape: String = "c1"
+
+/// Builds `library`'s archive at `outputPath` from `npkg` and writes its interface beside it, with the native
+/// linkage table recorded.
+func emitNativeArchive(
+  npkg0: in NPackage,
+  units: in List[CodegenUnit],
+  link: in PrebuiltLink,
+  outputPath: in String,
+  triple: in String,
+  optLevel: in String,
+  extraClangFlags: in List[String],
+): Bool {
+  val library = link.library
+  val errors = genericInterfaceErrors(units, library)
+  if errors.count > 0 {
+    for e in errors {
+      Console.error(e)
+    }
+    return false
+  }
+  val interner = newDefPathInterner()
+  var iface: Option[Iface] = None
+  var bytes: Option[slice[Byte]] = None
+  for f in link.ifaces {
+    if f.pkg == library {
+      match decodeIface(f.bytes, interner) {
+        case Ok(i) -> {
+          iface = Some(value = i)
+          bytes = Some(value = f.bytes)
+        }
+        case Err(why) -> {
+          Console.error("error[I0010]: the interface of " + library + " cannot be read back: " + why)
+          return false
+        }
+      }
+    }
+  }
+  val mine: Map[String, Bool] = newMap()
+  mine[library] = true
+  val none: Map[String, Bool] = newMap()
+  match iface {
+    case Some(i) -> {
+      for s in hiddenExportSymbols(library, i) {
+        npkg0.exported[s] = true
+      }
+    }
+    case None -> ()
+  }
+  val part = partitionNativePackage(npkg0, mine, none, false)
+  val instrumented = if wantsAsan(extraClangFlags) { withAddressSanitizer(part) } else { part }
+  val ll = lowerNativePackage(withRuntimeAbiReference(instrumented))
+  val llPath = outputPath + ".ll"
+  val objPath = outputPath + ".o"
+  match File.writeText(llPath, ll) {
+    case Ok(_) -> ()
+    case Err(e) -> {
+      Console.error("error[N0002]: cannot write LLVM IR to " + llPath + ": " + IOError.message(e))
+      return false
+    }
+  }
+  val args: List[String] = newList()
+  args.add("-c")
+  args.add("-O" + (if optLevel.length > 0 { optLevel } else { "2" }))
+  for f in extraClangFlags {
+    // Link inputs and libraries belong to the program link.
+    if not (Str.startsWith(f, "-l") or Str.startsWith(f, "-L") or Str.startsWith(f, "-Wl,")) {
+      args.add(f)
+    }
+  }
+  // Windows code is position-independent already, and clang rejects the flag there.
+  if not isWindowsTriple(triple) {
+    args.add("-fPIC")
+  }
+  args.add("-ffunction-sections")
+  args.add("-fdata-sections")
+  if link.lto {
+    args.add("-flto=thin")
+  }
+  if triple.length > 0 {
+    args.add("--target=" + triple)
+  }
+  args.add(llPath)
+  args.add("-o")
+  args.add(objPath)
+  if not runArchiveTool("clang", args, llPath) {
+    return false
+  }
+  val _ = File.deleteFile(outputPath)
+  val arArgs: List[String] = newList()
+  arArgs.add("rcsD")
+  arArgs.add(outputPath)
+  arArgs.add(objPath)
+  if not runArchiveTool(llvmAr(), arArgs, objPath) {
+    return false
+  }
+  match (iface, bytes) {
+    case (Some(i), Some(b)) -> {
+      val tables: List[IfLinkTable] = newList()
+      tables.add(nativeLinkTable(part, library, i))
+      match IfaceBuild.withLinkageBytes(b, tables) {
+        case Ok(linked) -> {
+          val linkedFiles: List[NativeInterfaceFile] = newList()
+          linkedFiles.add(NativeInterfaceFile(pkg = library, bytes = linked))
+          writeNativeInterfaces(linkedFiles, outputPath)
+        }
+        case Err(why) -> {
+          Console.error("error[I0010]: the native linkage of " + library + " cannot be recorded: " + why)
+          false
+        }
+      }
+    }
+    case _ -> {
+      Console.error("error[I0010]: no interface was built for the library " + library)
+      false
+    }
+  }
+}
+
+/// clang's own `llvm-ar`, which is not on PATH where LLVM is installed under a version suffix.
+func llvmAr(): String {
+  val args: List[String] = newList()
+  args.add("-print-prog-name=llvm-ar")
+  match Process.runCapture("clang", args, 60000) {
+    case Ok(res) -> {
+      val path = Str.trim(res.stdout)
+      if res.exitCode == 0 and path.length > 0 {
+        return path
+      }
+    }
+    case Err(_) -> ()
+  }
+  "llvm-ar"
+}
+
+func runArchiveTool(exe: in String, args: in List[String], input: in String): Bool {
+  match Process.runCapture(exe, args, 300000) {
+    case Ok(res) -> {
+      if res.exitCode != 0 {
+        Console.error("error[N0004]: " + exe + " failed on " + input + ":")
+        Console.error(res.stderr)
+        return false
+      }
+      true
+    }
+    case Err(e) -> {
+      Console.error("error[N0001]: " + exe + " was not found on PATH: " + e)
+      false
+    }
   }
 }

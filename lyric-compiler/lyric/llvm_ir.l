@@ -152,6 +152,8 @@ pub record NFunc {
   body: List[NInsn]
   /// e.g. "nounwind"; rendered after the parameter list
   attributes: List[String]
+  /// The linkage words of a separately compiled build (`hidden`, `weak_odr`); "" derives them from `isPublic`.
+  linkage: String = ""
 }
 
 /// A global constant.  The initializer (and its type, which for string
@@ -181,6 +183,10 @@ pub record NPackage {
   /// Library names from `@nativeLib` annotations, threaded to the
   /// linker invocation (N4.3 / N6.1).
   nativeLibs: List[String]
+  /// Source function and module-global symbols to the package that declares them; anything absent is a per-module
+  /// helper.  `exported` holds those another module may name (docs/76 N-P0).
+  owners: Map[String, String] = newMap()
+  exported: Map[String, Bool] = newMap()
 }
 
 // ── Datalayout selection ─────────────────────────────────────────────────────
@@ -449,7 +455,8 @@ pub func emitTypeDefn(name: in String, fields: in List[NType]): String {
 
 /// Emit a global constant line.
 pub func emitGlobal(g: in NGlobalDef): String {
-  var line = "@" + quoteIrIdent(g.name) + " = " + g.linkage + " " + g.tyStr + " " + g.initStr
+  var line = "@" + quoteIrIdent(g.name) + " = " + g.linkage + " " + g.tyStr +
+    (if g.initStr.length > 0 { " " + g.initStr } else { "" })
   if g.align > 0 {
     line = line + ", align " + g.align.toString()
   }
@@ -477,7 +484,9 @@ func renderParams(params: in List[NParam], withNames: in Bool): String {
 
 /// Emit a `declare` line for an extern function.
 pub func emitFuncDecl(f: in NFunc): String {
-  var line = "declare " + nTypeToIrString(f.retTy) + " @" + quoteIrIdent(f.name) + "(" + renderParams(f.params, false) +
+  val vis = if f.linkage.length > 0 { f.linkage + " " } else { "" }
+  var line = "declare " + vis + nTypeToIrString(f.retTy) + " @" + quoteIrIdent(f.name) + "(" +
+    renderParams(f.params, false) +
     ")"
   var ai = 0
   while ai < f.attributes.count {
@@ -489,7 +498,7 @@ pub func emitFuncDecl(f: in NFunc): String {
 
 /// Emit a full `define ... { ... }` block.
 pub func emitFuncDefn(f: in NFunc): String {
-  val linkage = if f.isPublic { "" } else { "internal " }
+  val linkage = if f.linkage.length > 0 { f.linkage + " " } else if f.isPublic { "" } else { "internal " }
   var head = "define " + linkage + nTypeToIrString(f.retTy) + " @" + quoteIrIdent(f.name) + "(" +
     renderParams(f.params, true) +
     ")"
@@ -553,4 +562,183 @@ pub func emitModule(pkg: in NPackage): String {
     fi = fi + 1
   }
   Str.joinList("\n", lines)
+}
+
+// ── Separate compilation (docs/76 N-P0) ──────────────────────────────────────
+/// The names after `@` in rendered IR: every symbol `text` may refer to.
+func symbolRefs(text: in String): List[String] {
+  val refs: List[String] = newList()
+  var i = 0
+  while i < text.length {
+    if Str.substring(text, i, 1) != "@" {
+      i = i + 1
+      continue
+    }
+    var j = i + 1
+    if j < text.length and Str.substring(text, j, 1) == "\"" {
+      j = j + 1
+      val start = j
+      while j < text.length and Str.substring(text, j, 1) != "\"" {
+        j = j + 1
+      }
+      refs.add(Str.substring(text, start, j - start))
+    } else {
+      val start = j
+      while j < text.length and isIrNameChar(Str.substring(text, j, 1)) {
+        j = j + 1
+      }
+      refs.add(Str.substring(text, start, j - start))
+    }
+    i = j + 1
+  }
+  refs
+}
+
+func isIrNameChar(c: in String): Bool {
+  Str.indexOf("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$-", c) != None
+}
+
+/// One of the objects `pkg` splits into (docs/76 §3).  A symbol owned by a package in `elsewhere` (or, when
+/// `onlyMine` is non-empty, outside it) is only declared here; the others are defined, `hidden` when another
+/// object may name them.  Definitions nothing reachable refers to are dropped, so an object never refers to a
+/// symbol no object defines.  `exportAll` makes every owned definition visible to the other objects: the program
+/// holds the standard library's definitions, which a prebuilt library may name.
+pub func partitionNativePackage(
+  pkg: in NPackage,
+  onlyMine: in Map[String, Bool],
+  elsewhere: in Map[String, Bool],
+  exportAll: in Bool,
+): NPackage {
+  val library = onlyMine.count > 0
+  val fnByName: Map[String, NFunc] = newMap()
+  val globalByName: Map[String, NGlobalDef] = newMap()
+  val roots: List[String] = newList()
+  val defined: Map[String, Bool] = newMap()
+  for f in pkg.functions {
+    fnByName[f.name] = f
+    val (mine, visible) = ownedPlace(pkg, f.name, onlyMine, elsewhere, exportAll)
+    if mine {
+      defined[f.name] = true
+      if visible or (not library and f.isPublic) or f.linkage == "weak_odr" {
+        roots.add(f.name)
+      }
+    }
+  }
+  for g in pkg.globals {
+    globalByName[g.name] = g
+    val (mine, visible) = ownedPlace(pkg, g.name, onlyMine, elsewhere, exportAll)
+    if mine {
+      defined[g.name] = true
+      if visible {
+        roots.add(g.name)
+      }
+    }
+  }
+  val live: Map[String, Bool] = newMap()
+  val declared: Map[String, Bool] = newMap()
+  var i = 0
+  while i < roots.count {
+    live[roots[i]] = true
+    i = i + 1
+  }
+  i = 0
+  while i < roots.count {
+    val name = roots[i]
+    i = i + 1
+    val text = match mapGet(fnByName, name) {
+      case Some(f) -> emitFuncDefn(f)
+      case None -> match mapGet(globalByName, name) { case Some(g) -> emitGlobal(g); case None -> "" }
+    }
+    for r in symbolRefs(text) {
+      if defined.containsKey(r) {
+        if not live.containsKey(r) {
+          live[r] = true
+          roots.add(r)
+        }
+      } else if fnByName.containsKey(r) or globalByName.containsKey(r) {
+        declared[r] = true
+      }
+    }
+  }
+  val functions: List[NFunc] = newList()
+  val globals: List[NGlobalDef] = newList()
+  val externDecls: List[NFunc] = newList()
+  for d in pkg.externDecls {
+    externDecls.add(d)
+  }
+  val noBody: List[NInsn] = newList()
+  val noAttrs: List[String] = newList()
+  for f in pkg.functions {
+    if live.containsKey(f.name) {
+      val (_, visible) = ownedPlace(pkg, f.name, onlyMine, elsewhere, exportAll)
+      functions.add(if visible { f.copy(linkage = "hidden") } else { f })
+    } else if declared.containsKey(f.name) {
+      externDecls.add(f.copy(isExtern = true, body = noBody, attributes = noAttrs, linkage = "hidden"))
+    }
+  }
+  for g in pkg.globals {
+    if live.containsKey(g.name) {
+      val (_, visible) = ownedPlace(pkg, g.name, onlyMine, elsewhere, exportAll)
+      globals.add(if visible { g.copy(linkage = "hidden global") } else { g })
+    } else if declared.containsKey(g.name) {
+      globals.add(g.copy(linkage = "external hidden global", initStr = ""))
+    }
+  }
+  pkg.copy(globals = globals, functions = functions, externDecls = externDecls)
+}
+
+/// Whether this object defines `name`, and whether another object may name the definition.
+func ownedPlace(
+  pkg: in NPackage,
+  name: in String,
+  onlyMine: in Map[String, Bool],
+  elsewhere: in Map[String, Bool],
+  exportAll: in Bool,
+): (Bool, Bool) {
+  match mapGet(pkg.owners, name) {
+    case Some(owner) -> {
+      val mine = if onlyMine.count > 0 { onlyMine.containsKey(owner) } else { not elsewhere.containsKey(owner) };
+      (mine, mine and (exportAll or pkg.exported.containsKey(name)))
+    }
+    case None -> (true, false)
+  }
+}
+
+/// `pkg` with a reference to the runtime ABI symbol its object was compiled for, so linking it against an
+/// incompatible `lyric_rt` fails (docs/76 §6).
+pub func withRuntimeAbiReference(pkg: in NPackage): NPackage {
+  val globals: List[NGlobalDef] = newList()
+  for g in pkg.globals {
+    globals.add(g)
+  }
+  val symbol = "lyric_rt_abi_v" + runtimeAbiVersion.toString()
+  globals.add(NGlobalDef(name = symbol, linkage = "external constant", tyStr = "i32", initStr = "", align = 4))
+  globals.add(
+    NGlobalDef(
+      name = "llvm.used",
+      linkage = "appending global",
+      tyStr = "[1 x i8*]",
+      initStr = "[i8* bitcast (i32* @" + symbol + " to i8*)], section \"llvm.metadata\"",
+      align = 0
+    )
+  )
+  pkg.copy(globals = globals)
+}
+
+/// The `LYRIC_RT_ABI` of `lyric-rt/include/lyric_rt.h` this code generator targets (docs/76 §6).
+pub val runtimeAbiVersion: Int = 1
+
+/// `pkg` with every defined function marked for AddressSanitizer: clang instruments an `.ll` input only where the
+/// function says so.
+pub func withAddressSanitizer(pkg: in NPackage): NPackage {
+  val functions: List[NFunc] = newList()
+  for f in pkg.functions {
+    val attributes: List[String] = newList()
+    for a in f.attributes {
+      attributes.add(a)
+    }
+    attributes.add("sanitize_address")
+    functions.add(f.copy(attributes = attributes))
+  }
+  pkg.copy(functions = functions)
 }

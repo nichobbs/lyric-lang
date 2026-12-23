@@ -1,9 +1,9 @@
 # 76. Prebuilt native libraries
 
-_Status: **Specced in D1564.** The owner has decided that `--target native`
-consumes prebuilt Lyric libraries instead of compiling every registry
-dependency from source, and answered Q-NP-001 to Q-NP-009 (§11). Nothing here is
-implemented yet; the phases are §12. Extends docs/70 §9 (package interfaces)
+_Status: **Specced in D1564; phase N-P0 implemented** (§12.1). The owner has
+decided that `--target native` consumes prebuilt Lyric libraries instead of
+compiling every registry dependency from source, and answered Q-NP-001 to
+Q-NP-009 (§11). Nothing user-visible exists yet; the phases are §12. Extends docs/70 §9 (package interfaces)
 and D-N-001 to D-N-017 (docs/native-plan). Covers the design side of #10262;
 part of #8615._
 
@@ -494,3 +494,26 @@ implemented.
   Windows and wasm32-wasi (module and component shapes).
 - **Later:** debug information (with docs/63 B4), caller-side contract entry
   points.
+
+### 12.1 N-P0 as built
+
+Internal switch: `LYRIC_NATIVE_PREBUILT=objects` or `lto`
+(`LYRIC_NATIVE_PREBUILT_ASAN=1` instruments every object). Each dependency
+*package* gets its own archive. Ordinary builds are unchanged: the arity in
+symbol names, the per-package initialisers and the `weak_odr` wrappers apply to
+separately compiled builds only. Every non-generic function carries the arity,
+member functions included. A protected type's lock wrappers are the exception:
+each object defines its own `internal` copy, so their names are not exported
+(the exported symbol is the `__inner` body, which does carry it). The coroutine
+wrappers are `weak_odr`, not
+`linkonce_odr`, so an object that only the runtime calls into still defines
+them. §3 item 2's hidden exports come from the library's interface.
+
+The unverified points (clang 18, Linux):
+
+| Point | Result |
+|---|---|
+| Every triple with no sysroot | The library IR of all six triples compiles with `clang -c`. Windows needed `-fPIC` dropped. |
+| clang recording the input name | Objects record the file's base name only. Archives built in different directories are byte-identical. |
+| Linkers that read the ThinLTO bitcode | On Linux `lld`, and `bfd` and `gold` with LLVMgold, all link it. **Open** (#10340): Apple's linker (needs a macOS host; repeat the e2e `lto` leg without `-fuse-ld=lld`). |
+| `longjmp` recovery through library frames on Windows | **Open** (#10341): needs a Windows host with the MSVC CRT. Call into an archive that panics from inside `runGuarded` and check the guard recovers. Linking the archives with `lld-link` is also unexercised. |
