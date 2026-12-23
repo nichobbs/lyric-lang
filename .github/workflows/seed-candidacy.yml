@@ -205,11 +205,15 @@ jobs:
             lyric-compiler/lyric/pattern_lowering_self_test.l \
             lyric-compiler/jvm/silent_miscompile_guard_jvm_self_test.l \
             lyric-compiler/jvm/j3_lowering_self_test.l \
-            lyric-compiler/lyric/auto_ffi_jvm_self_test.l \
             lyric-compiler/lyric/hash_jvm_self_test.l ; do
             echo "=== $t (jvm) ==="
             "$lyric_bin" test --target jvm "$t"
           done
+          # auto_ffi_jvm_self_test.l resolves a fixture class through auto-FFI at
+          # compile time, so its jar is built and put on LYRIC_FFI_JARS first.
+          echo "=== lyric-compiler/lyric/auto_ffi_jvm_self_test.l (jvm) ==="
+          fixture_jar="$(bash scripts/ci/build-auto-ffi-fixture.sh)"
+          LYRIC_FFI_JARS="$fixture_jar" "$lyric_bin" test --target jvm lyric-compiler/lyric/auto_ffi_jvm_self_test.l
           echo "Seed-candidacy self-tests passed for v${VERSION} as a download seed." >> "$GITHUB_STEP_SUMMARY"
 
       # Scoped to the steps that actually exercise the candidate seed/self-test
