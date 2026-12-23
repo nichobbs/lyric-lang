@@ -60,7 +60,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.ModeChecker
-import Lyric.VerifierIface.{importedMetasOfBytes, crossPackageDiagnostics, callerKeyOf, mergeCallDiagnostics, PackageProofs, ProofInput, callsOfFunctions, importedTrustFrom}
+import Lyric.VerifierIface.{importedMetasOfBytes, crossPackageDiagnostics, callerLevelKeys, mergeCallDiagnostics, PackageProofs, ProofInput, callsOfFunctions, importedTrustFrom}
 import Lyric.ContractElaborator
 import Lyric.Propagate
 import Lyric.Cfg as Cfg
@@ -3838,10 +3838,11 @@ pub func pipeCheckFront(
       val callerLevels: Map[String, VerificationLevel] = newMap()
       for item in file0.items {
         match item.kind {
-          case IFunc(fn) -> callerLevels.add(
-            callerKeyOf(modulePathJoin(file0.packageDecl.path.segments), fn),
-            levelOfFunction(fileLevel0, fn)
-          )
+          case IFunc(fn) -> {
+            for key in callerLevelKeys(modulePathJoin(file0.packageDecl.path.segments), fn) {
+              callerLevels.add(key, levelOfFunction(fileLevel0, fn))
+            }
+          }
           case _ -> ()
         }
       }

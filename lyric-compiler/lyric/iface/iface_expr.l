@@ -847,7 +847,10 @@ func isKeyIdentChar(c: in String): Bool {
 /// where another leaves it bare: the interface keeps the producer's spelling, a consumer's checker the spelling of the
 /// items it was given.
 pub func stripParamQualifiers(key: in String): String {
-  val open = match key.indexOf("(") { case Some(i) -> i; case None -> return key }
+  val open = paramListStart(key)
+  if open == key.length {
+    return key
+  }
   var res = key.substring(0, open)
   var boundary = res.length
   var i = open

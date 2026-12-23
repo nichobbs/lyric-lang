@@ -155,12 +155,18 @@ pub func dottedSegmentMark(): String {
   "!fn"
 }
 
-/// The name a DefPath segment spells: what comes before its parameter list, without a dot-named function's mark.
-pub func segmentName(segment: in String): String {
+/// Where the parameter list of a DefPath segment or key starts: the index of its first `(`, else its length.
+pub func paramListStart(segment: in String): Int {
   var open = 0
   while open < segment.length and segment.substring(open, 1) != "(" {
     open = open + 1
   }
+  open
+}
+
+/// The name a DefPath segment spells: what comes before its parameter list, without a dot-named function's mark.
+pub func segmentName(segment: in String): String {
+  val open = paramListStart(segment)
   val mark = dottedSegmentMark()
   if open >= mark.length and segment.substring(open - mark.length, mark.length) == mark {
     segment.substring(0, open - mark.length)

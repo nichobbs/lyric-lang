@@ -27459,7 +27459,9 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
             match literalInitMsil(cctx, decl.init) {
               case Some(lit) -> {
                 if lit.ty != MInt {
-                  cctx.constValueTypes.add(vQualKey, lit.ty)
+                  if not cctx.constValueTypes.containsKey(vQualKey) {
+                    cctx.constValueTypes.add(vQualKey, lit.ty)
+                  }
                   if isSome(art.source.items[ci].visibility) and not cctx.constValueTypes.containsKey(name) {
                     cctx.constValueTypes.add(name, lit.ty)
                   }

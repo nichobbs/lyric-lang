@@ -58,7 +58,7 @@ func keyPackage(key: in String): String {
 pub func dottedToMemberKey(key: in String): Option[String] {
   val sep = match key.indexOf("::") { case Some(i) -> i; case None -> return None }
   val head = key.substring(sep + 2, key.length - sep - 2)
-  val open = match head.indexOf("(") { case Some(i) -> i; case None -> head.length }
+  val open = paramListStart(head)
   val name = head.substring(0, open)
   if isSome(name.indexOf("::")) {
     return None
