@@ -49,6 +49,8 @@ import Std.Math as Math
 import Std.Time
 import Std.Sort
 import Std.JsonValue
+import Std.Task
+import Std.Linalg
 
 record Item {
   name: String
@@ -85,6 +87,14 @@ func main(): Int {
     case Err(_) -> Console.println("unwritable")
   }
   Console.println(toString(Math.absInt(-3)))
+  // A generic whose carried body calls a private extern and the collection constructors.
+  match runWithin(1000, { -> 5 }) {
+    case Some(v) -> Console.println(toString(v))
+    case None -> Console.println("timed out")
+  }
+  // `@derive(Add, Sub)` must survive the interface.
+  val a = Vec3(x = 1.0, y = 2.0, z = 3.0)
+  Console.println(toString((a + a).x))
   0
 }
 LYRIC
