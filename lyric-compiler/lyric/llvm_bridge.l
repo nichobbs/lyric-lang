@@ -1916,6 +1916,22 @@ func withoutHostIntrinsics(
   }
 }
 
+/// The DefPath keys of the collection externs the prebuilt `Std.CollectionsHost` declares.
+func hostCollectionKeys(packages: in List[PrebuiltPackage]): List[String] {
+  val keys: List[String] = newList()
+  for p in packages {
+    if p.name == "Std.CollectionsHost" {
+      for d in p.dep.iface.decls {
+        val key = defPathKey(d.path)
+        if isHostCollectionExtern(key) {
+          keys.add(key)
+        }
+      }
+    }
+  }
+  keys
+}
+
 func isHostCollectionExtern(key: in String): Bool {
   val prefix = "Std.CollectionsHost::"
   if not Str.startsWith(key, prefix) {
@@ -2607,7 +2623,8 @@ func compileNativeProject(
       contractsEnabled,
       ownReleaseElided,
       monoDiags,
-      carried
+      carried,
+      hostCollectionKeys(used)
     )
     if heldBack.count > 0 {
       for h in heldBack {
@@ -3791,6 +3808,9 @@ func monoTirInputs(
   releaseElided: in Map[String, Bool],
   monoDiagsOut: in List[Diagnostic] = newList(),
   carried: in Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]] = None,
+  // The DefPath keys a carried body may name that no package's table holds: the collection externs of the prebuilt
+  // standard library, which code generation replaces by name.
+  externKeys: in List[String] = newList(),
 ): Map[String, List[LlvmTir.TirUnitInput]] {
   // The passes in the order docs/70 section 7.2 gives them: `?` is lowered into matches, contract clauses
   // into asserts (the bundled standard library's always run, the own packages' follow the manifest), then
@@ -3858,6 +3878,12 @@ func monoTirInputs(
         case Some(k) -> allNames.add(en.sym.id, k)
         case None -> ()
       }
+    }
+  }
+  for key in externKeys {
+    val sym = internDefPathKey(interner, key)
+    if not allNames.containsKey(sym.id) {
+      allNames.add(sym.id, key)
     }
   }
   val shared: List[Tir.TFnDecl] = newList()

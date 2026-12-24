@@ -8442,19 +8442,6 @@ func tirUnitMaps(
   if inputs.count > 1 {
     registerTirInstances(ctx, inputs[1], recs, protRecs, unions, enums, distincts, cases, ifaces, instIr)
     registerTirInstanceFns(sigs, inputs, fnNames, intrinsics, instFns, asyncFns, unitPkg)
-    // A body carried from a prebuilt library's interface names the collection constructors by symbols only the
-    // instance unit's table holds, so no unit's own names register them.
-    for id in mapKeys(inputs[1].names) {
-      match mapGet(inputs[1].names, id) {
-        case Some(key) -> match LlvmTir.tirTopLevelFn(key) {
-          case Some(n) -> if tirCollectionIntrinsic(n.pkg, n.name) and not intrinsics.containsKey(id) {
-            intrinsics.add(id, n.name)
-          }
-          case None -> ()
-        }
-        case None -> ()
-      }
-    }
     for ii in inputs[1].instances {
       instInfos.add(ii.inst.id, ii)
     }
