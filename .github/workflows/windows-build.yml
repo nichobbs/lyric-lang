@@ -247,7 +247,7 @@ jobs:
         run: |
           set -euo pipefail
           unpacked="$(mktemp -d)"
-          unzip -q "$ARCHIVE" -d "$unpacked"
+          7z x "-o$unpacked" "$ARCHIVE" > /dev/null
           bash scripts/ci/release-native-smoke.sh "$unpacked" x86_64-pc-windows-msvc
 
       - name: Installer and upgrade tests (install.ps1)
