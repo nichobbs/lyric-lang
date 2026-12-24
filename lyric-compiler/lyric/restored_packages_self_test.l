@@ -17,6 +17,8 @@ import Std.Zip as Zip
 import Std.Encoding as Encoding
 import Lyric.ContractMeta as Meta
 import Lyric.RestoredPackages
+import Lyric.Iface.{Iface, IfHeader, IfRuntimeChecked, encodeIface}
+import Lyric.Symbols.{newDefPathInterner}
 import Lyric.Parser
 
 func selfDllPath(): String {
@@ -198,6 +200,54 @@ test "a library with no interface is refused (I0014)" {
   val msg = i0014Message(None, "none")
   assertTrue(Str.contains(msg, "I0014"), msg)
   assertTrue(Str.contains(msg, "interface format none"), msg)
+}
+
+// D1572: an interface of format 16 records the package's imports, and the loader takes them from it.
+func interfaceImage(version: in Int): slice[Byte] {
+  val imports: List[String] = newList()
+  imports.add("Std.String")
+  val none: List[String] = newList()
+  val iface = Iface(
+    header = IfHeader(
+      formatVersion = version,
+      pkg = "P",
+      builtAgainst = newList(),
+      verification = IfRuntimeChecked,
+      consumerAnnotations = none,
+      targets = none
+    ),
+    decls = newList(),
+    reexports = none,
+    imports = imports,
+    wholeImports = imports
+  )
+  match encodeIface(iface, newDefPathInterner()) {
+    case Ok(b) -> b
+    case Err(e) -> panic(e)
+  }
+}
+
+func wholeImportsOf(version: in Int, label: in String): List[String] {
+  val dir = Path.join(Environment.getVarOrDefault("TMPDIR", "/tmp"), "lyric-d1572-self-test")
+  if not File.dirExists(dir) {
+    val _ = File.createDir(dir)
+  }
+  val jar = Path.join(dir, label + ".jar")
+  jarWithContractAndInterface(jar, Some(value = interfaceImage(version)))
+  match loadRestoredPackageJvm(jar) {
+    case Ok(arts) -> arts[0].contract.wholeImports
+    case Err(e) -> panic(errorMessage(e))
+  }
+}
+
+test "the imports of a format-16 library are read from its interface (D1572)" {
+  val whole = wholeImportsOf(16, "f16")
+  assertEqualInt(whole.count, 1, "from the interface")
+  assertEqual(whole[0], "Std.String", "the imported package")
+}
+
+test "a format-15 library keeps the imports of its contract metadata (D1572)" {
+  assertEqualInt(wholeImportsOf(15, "f15").count, 0, "the contract records none")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
