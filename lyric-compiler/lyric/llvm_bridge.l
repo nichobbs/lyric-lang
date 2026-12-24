@@ -2957,7 +2957,7 @@ func nativeProjectFrontEnd(
     importedPkgs.add(
       ImportedPackage(
         name = p.name,
-        items = pipeRestoredCheckerItems(depDefaults, prebuiltExterns, p.name, prebuiltFiles[pbi]).items,
+        items = pipeCrossPackageItemsOf(pipeInterfaceItems(depDefaults, prebuiltExterns, p.name)),
         imports = deps,
         wholeImports = deps,
         reexports = p.dep.iface.reexports
