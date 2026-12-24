@@ -10581,9 +10581,22 @@ pub func codegenNativeBundle(
       adi = adi + 1
     }
     // Every separately compiled object that uses async defines these, so they are `weak_odr`.
+    // COFF merges the copies only when each is in a COMDAT; Mach-O has none and needs none.
     val coroLinkage = if isSome(separate) { "weak_odr" } else { "" }
-    fns.add(coroWrapperDefine("lyric_coro_resume", "llvm.coro.resume").copy(linkage = coroLinkage))
-    fns.add(coroWrapperDefine("lyric_coro_destroy", "llvm.coro.destroy").copy(linkage = coroLinkage))
+    val comdat = isSome(separate) and Str.contains(triple, "windows")
+    for wrapper in [
+      coroWrapperDefine("lyric_coro_resume", "llvm.coro.resume"),
+      coroWrapperDefine("lyric_coro_destroy", "llvm.coro.destroy")
+    ] {
+      val attributes: List[String] = newList()
+      for a in wrapper.attributes {
+        attributes.add(a)
+      }
+      if comdat {
+        attributes.add("comdat")
+      }
+      fns.add(wrapper.copy(linkage = coroLinkage, attributes = attributes))
+    }
   }
   val libs: List[String] = newList()
   for u in units {
