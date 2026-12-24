@@ -35,7 +35,8 @@ pub func surfaceHash(bytes: in slice[Byte]): Option[String] {
       for d in i.decls {
         match d.vis {
           case IfHidden -> ()
-          case _ -> decls.add(withoutLayout(d.copy(proof = IfPNone, body = None)))
+          // A declaration's stability does not change what a consumer compiles against.
+          case _ -> decls.add(withoutLayout(d.copy(proof = IfPNone, body = None, attrs = d.attrs.copy(stability = ""))))
         }
       }
       val header = i.header.copy(
@@ -44,7 +45,8 @@ pub func surfaceHash(bytes: in slice[Byte]): Option[String] {
         targets = newList(),
         verifier = "",
         compilerBuild = "",
-        compilerBuildId = ""
+        compilerBuildId = "",
+        packageVersion = "0.0.0"
       )
       match encodeIface(Iface(header = header, decls = decls, reexports = i.reexports, linkage = newList()), it) {
         case Ok(canonical) -> Some(value = ifaceHash(canonical))

@@ -786,9 +786,13 @@ func jvmInterfaceTarget(): List[String] {
 
 // The package interface (docs/70 §9.6) as a `META-INF/lyric/<Pkg>.lyri` JAR
 // entry, or nothing when the build produced none (an executable).
-func interfaceZipBytes(outcomes: in List[IfaceBuild.IfaceOutcome]): Option[List[Byte]] {
+func interfaceZipBytes(outcomes: in List[IfaceBuild.IfaceOutcome], version: in String): Option[List[Byte]] {
   match IfaceBuild.builtBytesOf(outcomes) {
-    case Some(bytes) -> Some(value = utf8SliceToByteList(bytes))
+    case Some(bytes) -> match IfaceBuild.withPackageVersionBytes(bytes, version) {
+      case Ok(versioned) -> Some(value = utf8SliceToByteList(versioned))
+      // The interface was built by this compiler, so it is format 16.
+      case Err(why) -> panic("Jvm.Bridge: a package interface could not record its version: " + why)
+    }
     case None -> None
   }
 }
@@ -4957,7 +4961,7 @@ pub func compileProjectToJarBundledWithRestored(
   val (fAnnoName, fAnnoData) = annotationMetaZipEntry(userFile, dottedPath(uf.packageDecl.path))
   contractEntryNames.add(fAnnoName)
   contractEntryDatas.add(fAnnoData)
-  match interfaceZipBytes(userIface) {
+  match interfaceZipBytes(userIface, jarVersion) {
     case Some(ifData) -> {
       contractEntryNames.add(interfaceZipName(dottedPath(uf.packageDecl.path)))
       contractEntryDatas.add(ifData)
@@ -5060,7 +5064,7 @@ pub func compileProjectToJarBundledWithRestored(
             val (ffAnnoName, ffAnnoData) = annotationMetaZipEntry(f, pkgName)
             contractEntryNames.add(ffAnnoName)
             contractEntryDatas.add(ffAnnoData)
-            match interfaceZipBytes(siblingIface) {
+            match interfaceZipBytes(siblingIface, jarVersion) {
               case Some(ifData) -> {
                 contractEntryNames.add(interfaceZipName(pkgName))
                 contractEntryDatas.add(ifData)

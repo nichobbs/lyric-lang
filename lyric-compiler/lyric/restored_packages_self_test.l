@@ -17,7 +17,8 @@ import Std.Zip as Zip
 import Std.Encoding as Encoding
 import Lyric.ContractMeta as Meta
 import Lyric.RestoredPackages
-import Lyric.Iface.{Iface, IfHeader, IfRuntimeChecked, encodeIface}
+import Lyric.RestoredAgainst as Against
+import Lyric.Iface.{Iface, IfHeader, IfRuntimeChecked, builtAgainstFor, encodeIface}
 import Lyric.Symbols.{newDefPathInterner}
 import Lyric.Parser
 
@@ -214,7 +215,8 @@ func interfaceImage(version: in Int): slice[Byte] {
       builtAgainst = newList(),
       verification = IfRuntimeChecked,
       consumerAnnotations = none,
-      targets = none
+      targets = none,
+      packageVersion = "2.3.4"
     ),
     decls = newList(),
     reexports = none,
@@ -248,6 +250,25 @@ test "the imports of a format-16 library are read from its interface (D1572)" {
 
 test "a format-15 library keeps the imports of its contract metadata (D1572)" {
   assertEqualInt(wholeImportsOf(15, "f15").count, 0, "the contract records none")
+}
+
+// D1573: a consumer takes a package's version from its interface, not from the contract metadata (which says 1.0 here).
+test "the version of a format-16 library is read from its interface (D1573)" {
+  val dir = Path.join(Environment.getVarOrDefault("TMPDIR", "/tmp"), "lyric-d1573-self-test")
+  if not File.dirExists(dir) {
+    val _ = File.createDir(dir)
+  }
+  val jar = Path.join(dir, "v.jar")
+  jarWithContractAndInterface(jar, Some(value = interfaceImage(16)))
+  val art = match loadRestoredPackageJvm(jar) { case Ok(arts) -> arts[0]; case Err(e) -> panic(errorMessage(e)) }
+  assertEqual(art.version, "2.3.4", "from the interface")
+  val loaded = match loadArtifact(art) { case Ok(a) -> a; case Err(e) -> panic(errorMessage(e)) }
+  val deps: List[LoadedArtifact] = newList()
+  deps.add(loaded)
+  Against.reportStaleDependencies(deps, "")
+  val against = builtAgainstFor(parse("package Q\n\nimport P\n").file.imports)
+  assertEqualInt(against.count, 1, "one restored dependency")
+  assertEqual(against[0].version, "2.3.4", "builtAgainst records the interface's version")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

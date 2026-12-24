@@ -274,6 +274,7 @@ test "the dump is canonical text" {
     "compiler:  (unknown build)\n" +
     "annotations: pure\n" +
     "reexports: Std.Collections, Std.Json\n" +
+    "version: 0.0.0\n" +
     "imports: \n" +
     "whole imports: \n" +
     "selected imports: \n" +
@@ -317,6 +318,43 @@ test "the imports of a package round trip, sorted, and are not written before fo
   match decodeIface(enc(v15, newDefPathInterner()), newDefPathInterner()) {
     case Err(e) -> assertTrue(false, e)
     case Ok(back) -> assertEqualInt(back.imports.count, 0, "format 15 records none")
+  }
+}
+
+test "the package version round trips, is not written before format 16, and may not be empty (D1573)" {
+  val i = sample().copy(header = sample().header.copy(packageVersion = "3.7.2-rc.1"))
+  match decodeIface(enc(i, newDefPathInterner()), newDefPathInterner()) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> assertEqual(back.header.packageVersion, "3.7.2-rc.1", "round trip")
+  }
+  assertTrue(Str.contains(dumpIface(i, newDefPathInterner()), "version: 3.7.2-rc.1"), "dumped")
+  val v15 = i.copy(header = i.header.copy(formatVersion = 15))
+  match decodeIface(enc(v15, newDefPathInterner()), newDefPathInterner()) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> assertEqual(back.header.packageVersion, "0.0.0", "format 15 records none")
+  }
+  val empty = sample().copy(header = sample().header.copy(packageVersion = ""))
+  assertTrue(
+    Str.contains(decodeErr(enc(empty, newDefPathInterner())), "version is empty"),
+    "an empty version is malformed"
+  )
+}
+
+test "a declaration's stability round trips and is not written before format 16 (D1573)" {
+  val base = sample()
+  val decls: List[IfDecl] = newList()
+  for d in base.decls {
+    decls.add(d.copy(attrs = noAttrs(0).copy(stability = "experimental")))
+  }
+  val i = base.copy(decls = decls)
+  match decodeIface(enc(i, newDefPathInterner()), newDefPathInterner()) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> assertEqual(back.decls[0].attrs.stability, "experimental", "round trip")
+  }
+  val v15 = i.copy(header = i.header.copy(formatVersion = 15))
+  match decodeIface(enc(v15, newDefPathInterner()), newDefPathInterner()) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> assertEqual(back.decls[0].attrs.stability, "", "format 15 records none")
   }
 }
 

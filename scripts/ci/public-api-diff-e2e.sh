@@ -5,8 +5,8 @@
 #
 #   LYRIC_BIN=<lyric> bash scripts/ci/public-api-diff-e2e.sh
 #
-# A project-as-DLL bundle embeds one `Lyric.Contract.<Pkg>` resource per
-# package (no bare `Lyric.Contract`). The diff must pair packages by name:
+# A project-as-DLL bundle embeds one `Lyric.Interface.<Pkg>` resource per
+# package. The diff must pair packages by name:
 #   * identical bundles          -> exit 0, no changes
 #   * an added func + package    -> exit 0, backwards-compatible
 #   * a removed func             -> exit 2, BREAKING
@@ -44,7 +44,7 @@ expect_diff() {
   "$lyric_bin" public-api-diff "$old" "$new" > "$out" 2> "$err" < /dev/null || rc=$?
   [ "$rc" -eq "$want_rc" ] || fail "$label: expected exit $want_rc, got $rc"
   grep -q "$want_text" "$out" || fail "$label: expected '$want_text' in stdout"
-  if grep -q "has no Lyric.Contract resource" "$err"; then fail "$label: contract resource not found"; fi
+  if grep -q "has no Lyric.Interface resource" "$err"; then fail "$label: interface resource not found"; fi
   echo "PASS: $label"
 }
 
@@ -85,12 +85,21 @@ expect_diff "removed func is breaking"        2 "BREAKING"               "$base"
 expect_diff "added package is compatible"     0 "package Multi.C (added)" "$base" "$(dll_of "$work/addpkg")"
 expect_diff "removed package is breaking"     2 "package Multi.C (removed)" "$(dll_of "$work/addpkg")" "$base"
 
-# The real stdlib bundle: many packages, no bare Lyric.Contract.
+# The real stdlib bundle: many packages.
 stdlib="$(find "$REPO_ROOT/.bootstrap" "$(dirname "$lyric_bin")" -name Lyric.Stdlib.dll 2>/dev/null | head -1)"
 if [ -n "$stdlib" ]; then
   expect_diff "Lyric.Stdlib.dll against itself" 0 "No public-API changes" "$stdlib" "$stdlib"
 else
   fail "Lyric.Stdlib.dll not found"
 fi
+
+# D040/D1573: removing an @experimental declaration is compatible, removing a stable one is breaking.
+make_lib "$work/stab"    $'\n@experimental\npub func trial(): Int { 4 }\n@stable(since = "1.0")\npub func kept(): Int { 5 }\n' 1 0
+make_lib "$work/noexp"   $'\n@stable(since = "1.0")\npub func kept(): Int { 5 }\n'                                          1 0
+make_lib "$work/nostab"  $'\n@experimental\npub func trial(): Int { 4 }\n'                                                  1 0
+
+stab="$(dll_of "$work/stab")"
+expect_diff "removed experimental func is compatible" 0 "func trial \[experimental\]" "$stab" "$(dll_of "$work/noexp")"
+expect_diff "removed stable func is breaking"         2 "BREAKING"                    "$stab" "$(dll_of "$work/nostab")"
 
 echo "public-api-diff-e2e: all checks passed"

@@ -97,6 +97,10 @@ pub record IfHeader {
   /// A rule that trusts an interface because the same compiler wrote it treats an empty value, or one ending `-dirty`, as never
   /// equal.
   compilerBuildId: String = ""
+  /// The `[package].version` the package was built with (format version 16, D1573), `0.0.0` when the build had none: what a
+  /// consumer records in its assembly references and `builtAgainst` entries.  A format-16 interface with an empty value is
+  /// malformed.
+  packageVersion: String = "0.0.0"
 }
 
 /// A parameter of a function.  `hasDefault` records that a call may omit it;
@@ -249,6 +253,10 @@ pub record IfAttrs {
   /// emitted signature erases `Self`, which the resolved type no longer says.  Empty otherwise.  (A parameter's written
   /// `Self` is in the declaration's DefPath key.)
   retSpelling: String = ""
+  /// The declaration's stability annotation (format version 16, D1573): `experimental`, `stable:X.Y` for
+  /// `@stable(since = "X.Y")`, or empty for none.  `lyric public-api-diff` treats a change to an experimental
+  /// declaration as not breaking.
+  stability: String = ""
 }
 
 /// The attributes of a declaration read from an artifact that does not carry them.

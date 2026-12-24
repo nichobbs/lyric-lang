@@ -208,7 +208,7 @@ pub func transfer(...): Result[...] {
 }
 ```
 
-The stability information is embedded in the `.lyric-contract` artifact, so `lyric public-api-diff` can determine whether a change requires a major version bump without re-parsing source.
+The stability information is embedded in the package interface, so `lyric public-api-diff` can determine whether a change requires a major version bump without re-parsing source.
 
 Unannotated `pub` items are treated as stable by the enforcement rules — omitting `@experimental` is not a license to break things.
 

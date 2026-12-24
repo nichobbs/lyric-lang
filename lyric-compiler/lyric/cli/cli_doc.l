@@ -11,6 +11,8 @@ import Std.Environment as Environment
 import Lyric.Manifest as Mf
 import Lyric.Doc as Doc
 import Lyric.ContractMeta as Meta
+import Lyric.Iface.{Iface, decodeIface, baselineStabilityNote, diffIfaces, hasBreakingApiChanges}
+import Lyric.Symbols.{DefPathInterner, newDefPathInterner}
 import Lyric.Discovery as Disc
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -162,6 +164,36 @@ func cmdDoc(argv: in slice[String]): Int {
   }
 }
 
+/// One package of an assembly, with the interner its interface was decoded with.
+record ApiPackage {
+  iface: Iface
+  interner: DefPathInterner
+}
+
+// The interfaces `dll` embeds, or `None` after reporting why it has none to compare.
+func apiPackagesOf(dll: in String): Option[List[ApiPackage]] {
+  val res: List[ApiPackage] = newList()
+  for e in Meta.readAllInterfacesFromFile(dll) {
+    val interner = newDefPathInterner()
+    match decodeIface(e.bytes, interner) {
+      case Ok(i) -> res.add(ApiPackage(iface = i, interner = interner))
+      case Err(why) -> {
+        printErr("public-api-diff: '" + dll + "' has a package interface this compiler cannot read: " + why)
+        return None
+      }
+    }
+  }
+  if res.count == 0 {
+    printErr("public-api-diff: '" + dll + "' has no Lyric.Interface resource")
+    return None
+  }
+  Some(value = res)
+}
+
+func diffApiPackages(o: in ApiPackage, n: in ApiPackage): List[String] {
+  diffIfaces(o.iface, o.interner, n.iface, n.interner)
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // §9. Public-api-diff command
 // ─────────────────────────────────────────────────────────────────────────────
@@ -194,68 +226,55 @@ func cmdPublicApiDiff(argv: in slice[String]): Int {
     return 1
   }
 
-  val oldPkgs = Meta.readAllContractsFromFile(oldDll)
-  if oldPkgs.count == 0 {
-    printErr("public-api-diff: '" + oldDll + "' has no Lyric.Contract resource")
-    return 1
-  }
-  val newPkgs = Meta.readAllContractsFromFile(newDll)
-  if newPkgs.count == 0 {
-    printErr("public-api-diff: '" + newDll + "' has no Lyric.Contract resource")
-    return 1
-  }
+  val oldPkgs = match apiPackagesOf(oldDll) { case Some(ps) -> ps; case None -> return 1 }
+  val newPkgs = match apiPackagesOf(newDll) { case Some(ps) -> ps; case None -> return 1 }
 
-  // Multi-package libraries (project-as-DLL bundles, `Lyric.Stdlib.dll`)
-  // carry one `Lyric.Contract.<Pkg>` resource per package; pair them by
-  // package name. A package present on only one side is an added (compatible)
-  // or removed (breaking) package. A single-package assembly on each side is
-  // paired regardless of its resource name, so the legacy bare `Lyric.Contract`
-  // form still diffs against a per-package one.
+  // Multi-package libraries (project-as-DLL bundles, `Lyric.Stdlib.dll`) carry one interface per package; pair them by
+  // package name. A package present on only one side is an added (compatible) or removed (breaking) package. A
+  // single-package assembly on each side is paired whatever the package is called.
   val entries: List[String] = newList()
   if oldPkgs.count == 1 and newPkgs.count == 1 {
-    for d in Meta.diffContracts(oldPkgs[0].json, newPkgs[0].json).toArray() {
+    for d in diffApiPackages(oldPkgs[0], newPkgs[0]) {
       entries.add(d)
     }
   } else {
-    var oi = 0
-    while oi < oldPkgs.count {
-      val op = oldPkgs[oi]
-      var found: Option[Meta.ContractEntry] = None
-      var ni = 0
-      while ni < newPkgs.count {
-        if newPkgs[ni].packageName == op.packageName {
-          found = Some(value = newPkgs[ni])
+    for op in oldPkgs {
+      var found: Option[ApiPackage] = None
+      for np in newPkgs {
+        if np.iface.header.pkg == op.iface.header.pkg {
+          found = Some(value = np)
         }
-        ni += 1
       }
       match found {
-        case None -> entries.add("  - package " + op.packageName + " (removed)")
+        case None -> entries.add("  - package " + op.iface.header.pkg + " (removed)")
         case Some(np) -> {
-          val pd = Meta.diffContracts(op.json, np.json)
+          val pd = diffApiPackages(op, np)
           if pd.count > 0 {
-            entries.add("package " + op.packageName + ":")
-            for d in pd.toArray() {
+            entries.add("package " + op.iface.header.pkg + ":")
+            for d in pd {
               entries.add(d)
             }
           }
         }
       }
-      oi += 1
     }
-    var ai = 0
-    while ai < newPkgs.count {
+    for np in newPkgs {
       var existed = false
-      var oj = 0
-      while oj < oldPkgs.count {
-        if oldPkgs[oj].packageName == newPkgs[ai].packageName {
+      for op in oldPkgs {
+        if op.iface.header.pkg == np.iface.header.pkg {
           existed = true
         }
-        oj += 1
       }
       if not existed {
-        entries.add("  + package " + newPkgs[ai].packageName + " (added)")
+        entries.add("  + package " + np.iface.header.pkg + " (added)")
       }
-      ai += 1
+    }
+  }
+
+  for op in oldPkgs {
+    match baselineStabilityNote(op.iface, oldDll + " (" + op.iface.header.pkg + ")") {
+      case Some(note) -> Console.println(note)
+      case None -> ()
     }
   }
 
@@ -269,7 +288,7 @@ func cmdPublicApiDiff(argv: in slice[String]): Int {
     Console.println(e)
   }
 
-  if Meta.hasBreakingChanges(entries) {
+  if hasBreakingApiChanges(entries) {
     Console.println("")
     Console.println("SemVer: BREAKING — bump the major version.")
     return 2
