@@ -144,6 +144,30 @@ expect_b0070() { # what
   fi
 }
 
+# A package the set cannot serve (Std.Buffer's generics have quantified contracts) builds from the stdlib sources a
+# release also ships.
+cat > "$work/app/buffer.l" <<'LYRIC'
+package BufferApp
+
+import Std.Core
+import Std.Buffer
+
+func main(): Int {
+  val b: buffer[Int] = filled(3, 7)
+  println(toString(b.length + b[0]))
+  0
+}
+LYRIC
+mkdir -p "$release/lib/std" "$work/buffer"
+cp -R "$REPO_ROOT/lyric-stdlib/std/." "$release/lib/std/"
+cp "$work/app/buffer.l" "$work/buffer/"
+got="$(cd "$work/buffer" && env -u LYRIC_STD_PATH -u LYRIC_RT_PATH "$exe" build --target native buffer.l -o buffer >&2 && ./buffer)"
+if [ "$got" != "10" ]; then
+  echo "native-stdlib-prebuilt-e2e: FAILED: the Std.Buffer program printed '$got'" >&2
+  exit 1
+fi
+rm -rf "$release/lib/std"
+
 triple_dir="$(echo "$release"/lib/native-std/*)"
 cp "$triple_dir/libLyric.Stdlib.a" "$work/saved.a"
 rm "$triple_dir/libLyric.Stdlib.a"

@@ -2151,6 +2151,27 @@ pub func compileProjectToNativeWithShape(
   )
 }
 
+/// Whether the import closure of `packages` reaches a prebuilt package that must be compiled from source.
+func needsStdlibSource(
+  stdlib: in List[PrebuiltPackage], packages: in List[NativeSourcePackage], libraries: in List[PrebuiltPackage]
+): Bool {
+  if stdlib.count == 0 {
+    return false
+  }
+  val files: List[SourceFile] = newList()
+  for p in packages {
+    for s in p.sources {
+      files.add(parse(s).file)
+    }
+  }
+  for p in stdlibClosureOf(stdlib, files, libraries) {
+    if p.buildRecord.sourceOnly {
+      return true
+    }
+  }
+  false
+}
+
 func compileNativeProject(
   packages: in List[NativeSourcePackage],
   outputPath: in String,
@@ -2170,7 +2191,7 @@ func compileNativeProject(
   val buildsStdlib = match link { case Some(l) -> l.stdlibDir.length > 0; case None -> false }
   val stdlibDir = if buildsStdlib { "" } else { nativeStdlibDirFor(triple, shape) }
   val ltoStdlib = match link { case Some(l) -> l.lto; case None -> false }
-  val stdlibPackages: List[PrebuiltPackage] = if stdlibDir.length > 0 {
+  val prebuiltStdlib: List[PrebuiltPackage] = if stdlibDir.length > 0 {
     val archive = Path.join(stdlibDir, if ltoStdlib { nativeStdlibLtoArchive } else { nativeStdlibArchive })
     match loadPrebuiltStdlib(stdlibDir, archive, ltoStdlib, nativeCompilerId()) {
       case Ok(packages0) -> packages0
@@ -2181,6 +2202,12 @@ func compileNativeProject(
     }
   } else {
     newList()
+  }
+  // A program that reaches a package the set cannot serve compiles the whole standard library from source.
+  val stdlibPackages: List[PrebuiltPackage] = if needsStdlibSource(prebuiltStdlib, packages, libraries) {
+    newList()
+  } else {
+    prebuiltStdlib
   }
   var abiErrors = 0
   for p in stdlibPackages {
@@ -6641,6 +6668,7 @@ func emitStdlibArchives(
     }
     val buildRecord = NativeBuildRecord(
       pkg = pkg,
+      sourceOnly = hasUncarriableGeneric(i),
       rtAbi = runtimeAbiVersion,
       nativeAbi = nativeAbiVersion,
       interfaceHash = ifaceHash(linked),
@@ -6666,6 +6694,24 @@ func emitStdlibArchives(
     }
   }
   true
+}
+
+/// Whether `i` declares a generic whose contracts it could not record whole, which a consumer cannot specialise.
+func hasUncarriableGeneric(i: in Iface): Bool {
+  for d in i.decls {
+    match d.detail {
+      case IfDFunc(tps, _, _, _, _, _, _) -> if tps.count > 0 {
+        match d.contracts {
+          case Some(c) -> if not (c.complete and c.postComplete) {
+            return true
+          }
+          case None -> ()
+        }
+      }
+      case _ -> ()
+    }
+  }
+  false
 }
 
 /// Marks as exported every function and global that a function of another package refers to, such as the instance of a
