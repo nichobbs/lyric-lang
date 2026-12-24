@@ -180,7 +180,6 @@ import Jvm.Codegen
 import Lyric.LlvmCodegen
 import Lyric.Parser
 import Lyric.RestoredPackages
-import Lyric.ContractMeta as Meta
 import Lyric.Emitter as Emitter
 import Lyric.DotnetTarget as DT
 
@@ -608,7 +607,7 @@ test "jvm: bare enum-case construction and pattern match resolve against each en
 // iterate `cctx.restoredArtifacts` with no dedup by package name — a diamond
 // `[dependencies] path` graph the resolver doesn't collapse (two of a
 // project's own packages each independently resolving the SAME shared
-// library) feeds the identical `SynthesisedArtifact` into that list twice.
+// library) feeds the identical `LoadedArtifact` into that list twice.
 // Reproduced directly here by pushing one artifact into the restored list
 // twice, which is exactly the shape `compileProjectToMsilWithRestored`
 // receives regardless of how the duplicate upstream path arose. Before the
@@ -644,7 +643,7 @@ func dupEnumAppSource(): String {
 // restore uses (mirrors `msil_restored_bridge_self_test.l`'s
 // `buildRestoredArtifact`). The caller owns cleaning up `art.dllPath`'s
 // directory.
-func buildDupRestoredArtifact(label: in String, source: in String, dllName: in String): SynthesisedArtifact {
+func buildDupRestoredArtifact(label: in String, source: in String, dllName: in String): LoadedArtifact {
   val libDir = freshTempDir(label + "-lib")
   val libDllPath = Path.join(libDir, dllName + ".dll")
   val noStdlib: List[String] = newList()
@@ -663,11 +662,10 @@ func buildDupRestoredArtifact(label: in String, source: in String, dllName: in S
         cleanup(libDir)
         panic(label + ": expected exactly 1 restored artifact, got " + artifacts.count.toString())
       }
-      val noPreamble: List[Meta.ContractDecl] = newList()
-      match synthesiseArtifact(artifacts[0], noPreamble) {
+      match loadArtifact(artifacts[0]) {
         case Err(e) -> {
           cleanup(libDir)
-          panic(label + ": synthesiseArtifact failed: " + errorMessage(e))
+          panic(label + ": loadArtifact failed: " + errorMessage(e))
         }
         case Ok(art) -> art
       }
@@ -683,7 +681,7 @@ test "dotnet: a restored artifact registered twice does not crash enum registrat
   packages.add(mkPkg("DupEnumApp", dupEnumAppSource()))
   val noStdlib: List[String] = newList()
   val noFeatures: List[String] = newList()
-  val artifacts: List[SynthesisedArtifact] = newList()
+  val artifacts: List[LoadedArtifact] = newList()
   artifacts.add(art)
   artifacts.add(art) // the same artifact registered twice -- the crash trigger
   val ok = compileProjectToMsilWithRestored(
@@ -1203,7 +1201,7 @@ test "dotnet: a bare case of a restored enum resolves through the import, not re
   packages.add(mkPkg("CollApp", collAppSource()))
   val noStdlib: List[String] = newList()
   val noFeatures: List[String] = newList()
-  val artifacts: List[SynthesisedArtifact] = newList()
+  val artifacts: List[LoadedArtifact] = newList()
   artifacts.add(artX)
   artifacts.add(artY)
   val ok = compileProjectToMsilWithRestored(

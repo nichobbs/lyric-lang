@@ -975,10 +975,9 @@ pub func contractToJson(c: in Contract): String {
 // opaques, distinct types, type aliases.  `pub`-only filter matches the
 // F# convention; non-pub items don't surface in the contract.
 //
-// `repr` is the source-level shape that `synthesiseSource` re-emits
-// during restored-dep loading: a parseable Lyric declaration that the
-// type-checker can re-consume.  For the bootstrap, we hand-render each
-// kind (proper formatter integration is a follow-up).
+// `repr` is the source-level shape of the declaration.  Consumers read the
+// package interface instead (D1565); `lyric interface census` still parses
+// it, and `public-api-diff` compares it.
 // True iff `vis` is `Some(VisPub(_))`.
 func isPubVis(vis: in Option[Visibility]): Bool {
   var isPub = false
@@ -996,10 +995,8 @@ func isPubVis(vis: in Option[Visibility]): Bool {
   isPub
 }
 
-// Render a TypeExpr as a source-level string.  Coverage matches what
-// the bootstrap parser accepts at the top level of a contract repr:
-// every kind round-trips through `parse(synthesiseSource(...))`
-// cleanly.
+// Render a TypeExpr as a source-level string, in a form the parser
+// accepts at the top level of a contract repr.
 func renderTypeExpr(te: in TypeExpr): String {
   match te.kind {
     case TUnit -> "Unit"
@@ -1429,8 +1426,8 @@ func hasAnnotationNamed(anns: in List[Annotation], name: in String): Bool {
 // `@axiom` signature — nothing to specialise from either way).
 // The body is the post-`Lyric.Mono` AST, so it may hold block expressions
 // (`EBlock`) from Mono's desugars; `Lyric.Fmt` prints those as an arrow-less
-// `{ … }`, which `Lyric.RestoredPackages`' synthesised source decodes back
-// into a block under its `@contract_source` annotation (#7755).
+// `{ … }`.  No consumer parses a carried body: it reads the package
+// interface (D1565).
 func funcBodyText(fn: in FunctionDecl): Option[String] {
   match fn.body {
     case None -> None

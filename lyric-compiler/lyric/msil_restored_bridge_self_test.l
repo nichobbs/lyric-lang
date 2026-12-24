@@ -11,9 +11,9 @@
 //!   1. A producer "lib" package compiles to its OWN standalone DLL via
 //!      `Msil.Bridge.compileToMsil`.
 //!   2. That DLL is reloaded through `Lyric.RestoredPackages.loadRestoredPackage`
-//!      + `synthesiseArtifact` — the same contract-metadata round-trip the
+//!      + `loadArtifact` — the same contract-metadata round-trip the
 //!      CLI's restore step performs.
-//!   3. The resulting `SynthesisedArtifact` is threaded into a consumer
+//!   3. The resulting `LoadedArtifact` is threaded into a consumer
 //!      package's compile via `Msil.Bridge.compileProjectToMsilWithRestored`.
 //!   4. The consumer DLL is run via `dotnet exec` with the lib DLL copied
 //!      beside it, so the runtime resolves the cross-assembly `AssemblyRef`
@@ -96,10 +96,10 @@ func copyFile(src: in String, dest: in String): Unit {
 // Compile `source` (a single package) to a standalone producer DLL named
 // `<dllName>.dll`, then reload it through the exact
 // `Lyric.RestoredPackages` round-trip the CLI's `[dependencies] path`
-// restore uses.  Returns the resulting `SynthesisedArtifact`; the caller is
+// restore uses.  Returns the resulting `LoadedArtifact`; the caller is
 // responsible for cleaning up `art.dllPath`'s directory once it has copied
 // the DLL beside the consumer's output.
-func buildRestoredArtifact(label: in String, source: in String, dllName: in String): SynthesisedArtifact {
+func buildRestoredArtifact(label: in String, source: in String, dllName: in String): LoadedArtifact {
   val libDir = freshTempDir(label + "-lib")
   val libDllPath = Path.join(libDir, dllName + ".dll")
   val noStdlib: List[String] = newList()
@@ -118,11 +118,10 @@ func buildRestoredArtifact(label: in String, source: in String, dllName: in Stri
         cleanup(libDir)
         panic(label + ": expected exactly 1 restored artifact, got " + artifacts.count.toString())
       }
-      val noPreamble: List[Meta.ContractDecl] = newList()
-      match synthesiseArtifact(artifacts[0], noPreamble) {
+      match loadArtifact(artifacts[0]) {
         case Err(e) -> {
           cleanup(libDir)
-          panic(label + ": synthesiseArtifact failed: " + errorMessage(e))
+          panic(label + ": loadArtifact failed: " + errorMessage(e))
         }
         case Ok(art) -> art
       }
@@ -137,7 +136,7 @@ func compileAndRunAgainstRestored(
   label: in String,
   consumerSource: in String,
   consumerName: in String,
-  restoredArt: in SynthesisedArtifact,
+  restoredArt: in LoadedArtifact,
 ): Capture.CaptureResult {
   val appDir = freshTempDir(label + "-app")
   val appDllPath = Path.join(appDir, consumerName + ".dll")
@@ -145,7 +144,7 @@ func compileAndRunAgainstRestored(
   packages.add(ProjectPackagePayload(name = consumerName, sources = [consumerSource]))
   val noStdlib: List[String] = newList()
   val noFeatures: List[String] = newList()
-  val artifacts: List[SynthesisedArtifact] = newList()
+  val artifacts: List[LoadedArtifact] = newList()
   artifacts.add(restoredArt)
   val ok = compileProjectToMsilWithRestored(
     packages,

@@ -20,7 +20,7 @@
 //!   2. `Lyric.RestoredPackages.loadRestoredPackageJvm` reads it back via
 //!      `Lyric.ContractMeta.readAllContractsFromJarFile`'s ZIP central
 //!      directory walk (`Std.Zip`) instead of a .NET PE resource.
-//!   3. `Lyric.RestoredPackages.synthesiseArtifact` re-parses the
+//!   3. `Lyric.RestoredPackages.loadArtifact` reads the
 //!      contract's `repr` strings into a `SourceFile` — shared, unchanged
 //!      code between the MSIL and JVM restored-dep paths.
 //!   4. `Jvm.Bridge` registers that `SourceFile`'s records/unions/functions

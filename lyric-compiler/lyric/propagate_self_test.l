@@ -263,6 +263,62 @@ test "async Option `?`: implicit-await propagation on a direct async call (#6920
 // contain invalid `?` usage.  The diagnostic path was previously untested;
 // regressions that silently removed F0020 and reverted to pass-through would not
 // have been caught by the runtime tests above.
+// `func f() { try { val x = { .. }? } .. }` with each zero-parameter lambda bound by a `?` in a `try` body made the
+// block expression it stands for (see the F0045 tests below).
+func withBlockOperands(file: in SourceFile): SourceFile {
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IFunc(fd) -> match fd.body {
+        case Some(FBBlock(b)) -> items.add(
+          it.copy(
+            kind = IFunc(
+              decl = fd.copy(
+                body = Some(
+                  value = FBBlock(
+                    block = blockOperandsIn(b)
+                  )
+                )
+              )
+            )
+          )
+        )
+        case _ -> items.add(it)
+      }
+      case _ -> items.add(it)
+    }
+  }
+  file.copy(items = items)
+}
+
+func blockOperandsIn(b: in Block): Block {
+  val statements: List[Statement] = newList()
+  for st in b.statements {
+    match st.kind {
+      case STry(body, catches, fin) -> statements.add(
+        st.copy(
+          kind = STry(body = blockOperandsIn(body), catches = catches, finally_ = fin)
+        )
+      )
+      case SLocal(LBVal(pat, ty, init)) -> match init.kind {
+        case EPropagate(inner) -> match inner.kind {
+          case ELambda(params, body) -> if params.count == 0 {
+            val block = inner.copy(kind = EBlock(block = body))
+            val operand = init.copy(kind = EPropagate(inner = block))
+            statements.add(st.copy(kind = SLocal(binding = LBVal(pat = pat, ty = ty, init = operand))))
+          } else {
+            statements.add(st)
+          }
+          case _ -> statements.add(st)
+        }
+        case _ -> statements.add(st)
+      }
+      case _ -> statements.add(st)
+    }
+  }
+  b.copy(statements = statements)
+}
+
 func propHasDiag(diags: in List[Diagnostic], code: in String): Bool {
   var i = 0
   var found = false
@@ -358,31 +414,31 @@ test "F0045: does not fire for implicit-await ? outside any try in an async func
 // #8181: the type checker binds a `?` operand built from context to a typed
 // local, `{ val __lyric_ho_<n>: T = e; __lyric_ho_<n> }`, before this pass
 // runs.  Whether the operand awaits, or is safe inside a protected region, is
-// still `e`'s: F0045 looks through the typed local.  (`@contract_source` makes
-// the arrow-less brace a block, the shape `Lyric.Mono` produces, rather than
-// the zero-parameter lambda it is in hand-written source.)
+// still `e`'s: F0045 looks through the typed local.  Hand-written source cannot
+// spell an arrow-less block expression (it is a zero-parameter lambda), so
+// `withBlockOperands` turns each such lambda back into the block `Lyric.Mono`
+// produces.
 test "F0045: fires for a typed-local operand wrapping an if in a try body (#8181)" {
-  val src = "@contract_source\npackage P\n" + "async func f(c: in Bool): Result[Int, String] {\n  try {\n" +
+  val src = "package P\n" + "async func f(c: in Bool): Result[Int, String] {\n  try {\n" +
     "    val s = { val __lyric_ho_0: Result[String, String] = if c { Ok(\"a\") } else { Err(\"b\") }; __lyric_ho_0 }?\n" +
     "    Ok(s.length)\n  } catch Bug as b {\n    Err(b.message)\n  }\n}\n"
-  val result = lowerPropagateFile(parse(src).file, true)
+  val result = lowerPropagateFile(withBlockOperands(parse(src).file), true)
   assertTrue(propHasDiag(result.diagnostics, "F0045"), "the wrapped if is as risky as a bare one")
 }
 
 test "F0045: fires for a typed-local operand wrapping a call in a try body (#8181)" {
-  val src = "@contract_source\npackage P\n" + asyncMayFailSrc +
-    "async func f(n: in Int): Result[Int, String] {\n  try {\n" +
+  val src = "package P\n" + asyncMayFailSrc + "async func f(n: in Int): Result[Int, String] {\n  try {\n" +
     "    val x = { val __lyric_ho_0: Result[Int, String] = mayFail(n); __lyric_ho_0 }?\n" +
     "    Ok(x)\n  } catch Bug as b {\n    Err(b.message)\n  }\n}\n"
-  val result = lowerPropagateFile(parse(src).file, true)
+  val result = lowerPropagateFile(withBlockOperands(parse(src).file), true)
   assertTrue(propHasDiag(result.diagnostics, "F0045"), "the wrapped async call is still flagged")
 }
 
 test "F0045: does not fire for a typed-local operand wrapping a constructor in a try body (#8181)" {
-  val src = "@contract_source\npackage P\n" + "async func f(): Result[Int, String] {\n  try {\n" +
+  val src = "package P\n" + "async func f(): Result[Int, String] {\n  try {\n" +
     "    val s = { val __lyric_ho_0: Result[String, String] = Ok(\"a\"); __lyric_ho_0 }?\n" +
     "    Ok(s.length)\n  } catch Bug as b {\n    Err(b.message)\n  }\n}\n"
-  val result = lowerPropagateFile(parse(src).file, true)
+  val result = lowerPropagateFile(withBlockOperands(parse(src).file), true)
   assertFalse(propHasDiag(result.diagnostics, "F0045"), "a wrapped constructor is as safe as a bare one")
 }
 

@@ -661,7 +661,7 @@ func runMiddleEnd(
 /// readable to the packages checked against them: a call that leaves out an argument a restored
 /// package declares takes the default its interface carries (D482).  A JAR that cannot be read, or
 /// carries none, contributes nothing: the call is then counted.
-func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtifacts: in List[SynthesisedArtifact]) {
+func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtifacts: in List[LoadedArtifact]) {
   resetRestoredInterfaces()
   val prefix = "META-INF/lyric/"
   val limits = Zip.ZipLimits(
@@ -900,7 +900,7 @@ func collectStdlibGenericFuncsJvm(files: in List[SourceFile]): List[FunctionDecl
   genFuncs
 }
 
-func collectRestoredGenericFuncsJvm(artifacts: in List[SynthesisedArtifact]): List[FunctionDecl] {
+func collectRestoredGenericFuncsJvm(artifacts: in List[LoadedArtifact]): List[FunctionDecl] {
   val genFuncs: List[FunctionDecl] = newList()
   var ai = 0
   while ai < artifacts.count {
@@ -1080,7 +1080,7 @@ func transitiveWantedPkgs(file: in SourceFile, pkgImportNames: in Map[String, Li
     }
     ii = ii + 1
   }
-  // A restored package's synthesised source keeps no imports; its contract's
+  // A restored dependency's source keeps no imports; its contract's
   // are recorded under its own name.  Without them its signatures resolved a
   // bare imported type (`JsonValue` from `Std.JsonValue`, in a codec the
   // plugin expander generated) to the package itself, a class the producer's
@@ -1283,7 +1283,7 @@ func externSeedForFileCached(
   cache: in Map[String, Map[String, String]],
 ): Map[String, String] {
   // The seed also depends on the imports recorded for the file's package
-  // (`transitiveWantedPkgs`): every restored package's synthesised source
+  // (`transitiveWantedPkgs`): every restored dependency's source
   // has none of its own, so keying on `file.imports` alone gave them all the
   // seed of whichever was computed first (#8667).
   var key = importsCacheKey(file.imports) + "#"
@@ -3079,7 +3079,7 @@ pub func compileToJarBundledWithFeatures(
   path: in String,
   contractsEnabled: in Bool = true,
 ): Bool {
-  val noRestored: List[SynthesisedArtifact] = newList()
+  val noRestored: List[LoadedArtifact] = newList()
   val noFiles: List[String] = newList()
   compileToJarBundledWithRestored(
     source,
@@ -3098,13 +3098,11 @@ pub func compileToJarBundledWithFeatures(
 }
 
 /// Like `compileToJarBundledWithFeatures` but accepts a list of restored-
-/// dependency `SynthesisedArtifact`s (#3094) — the JVM analog of the MSIL
-/// bridge's `compileProjectToMsilWithRestored`.  Each restored artifact's
-/// re-synthesised source (`Lyric.RestoredPackages.synthesiseArtifact`,
-/// already loaded and preamble-checked by the caller — see
-/// `Lyric.Emitter.emitProjectJvmInProcess`, which reads them from a JAR's
-/// embedded `Lyric.Contract.<Pkg>` ZIP entries via
-/// `Lyric.RestoredPackages.loadRestoredPackageJvm`) is registered into the
+/// dependency `LoadedArtifact`s (#3094) — the JVM analog of the MSIL
+/// bridge's `compileProjectToMsilWithRestored`.  Each restored artifact is loaded by the
+/// caller (`Lyric.Emitter.emitProjectJvmInProcess`, via
+/// `Lyric.RestoredPackages.loadRestoredPackageJvm`), takes its declarations from the
+/// package interface its JAR embeds, and is registered into the
 /// SAME cross-package signature/case/ctor registries a stdlib or sibling
 /// project file feeds — see `compileProjectToJarBundledWithRestored` for
 /// the registration design and why no codegen runs over it.
@@ -3118,7 +3116,7 @@ pub func compileToJarBundledWithRestored(
   depTemplateSrcs: in List[String],
   defines: in List[String],
   packageVersion: in String,
-  restoredArtifacts: in List[SynthesisedArtifact],
+  restoredArtifacts: in List[LoadedArtifact],
   path: in String,
   contractsEnabled: in Bool = true,
 ): Bool {
@@ -3253,7 +3251,7 @@ pub func compileProjectToJarBundledWithFeatures(
   // attribute for single-file packages.
   pkgPaths: in List[String],
 ): Bool {
-  val noRestored: List[SynthesisedArtifact] = newList()
+  val noRestored: List[LoadedArtifact] = newList()
   val noDepPaths: List[String] = newList()
   compileProjectToJarBundledWithRestored(
     pipeOneFilePackages(pkgSrcs, pkgPaths),
@@ -3280,8 +3278,8 @@ pub func compileProjectToJarBundledWithFeatures(
 record JvmProjectFrontEnd {
   /// The package interfaces the restored dependencies embed, shared with the checks and builds of the project's packages.
   restoredIfaces: TirBuild.DepDefaults
-  /// The restored dependencies with their `source` declarations built from their interfaces (`pipeInterfaceSource`).
-  restoredArtifacts: List[SynthesisedArtifact]
+  /// The restored dependencies with their `source` declarations built from their interfaces (`pipeInterfaceItems`).
+  restoredArtifacts: List[LoadedArtifact]
   /// Every project package parsed, `@cfg`-erased, expanded, rewritten and
   /// alias-resolved, with `array[N, T]` spelled as a list
   /// (`arrayTypesAsLists`) for the registries.
@@ -3323,7 +3321,7 @@ func jvmProjectFrontEnd(
   declaredFeatures: in List[String],
   depTemplates: in List[PackageFiles],
   defines: in List[String],
-  restoredArtifacts: in List[SynthesisedArtifact],
+  restoredArtifacts: in List[LoadedArtifact],
   pkgFeatures: in List[PackageFeatureSet],
   sink: in DiagSink,
 ): Option[JvmProjectFrontEnd] {
@@ -3774,13 +3772,12 @@ func jvmProjectFrontEnd(
 
   // Restored dependencies (#3094) join the scope too, after every source
   // package, so the type checker resolves `import <RestoredPkg>`.
-  // A restored dependency's declarations are read from the package interface its JAR embeds when the
-  // checker can read it, else from the contract metadata's source (docs/70 phase 5b, D1541).
+  // A restored dependency's declarations are read from the package interface its JAR embeds (docs/70 phase 5c, D1565).
   // The extern types a restored package names are declared by the standard library's source (the packages loaded so
   // far) or by an interface registered above, which records its own extern types' declared names.
   val restoredExternNames = pipeInterfaceExternNames(restoredIfaces, importedPkgs)
-  // The code generator registers a restored package's declarations from its interface, as the checker reads them (D1565).
-  val artifacts: List[SynthesisedArtifact] = newList()
+  // The code generator registers a restored package's declarations from its interface, as the checker reads them.
+  val artifacts: List[LoadedArtifact] = newList()
   for a in restoredArtifacts {
     val names = pipeRestoredExternNames(
       restoredExternNames,
@@ -3790,16 +3787,16 @@ func jvmProjectFrontEnd(
       a.contract.wholeImports,
       a.contract.reexports
     )
+    val declared = a.source.copy(items = pipeInterfaceItems(restoredIfaces, names, a.packageName))
     // The interface spells types as written; the registries take `array[N, T]` and `buffer[T]` as the lists they are (D167, D185).
-    artifacts.add(a.copy(source = arrayTypesAsLists(pipeInterfaceSource(restoredIfaces, names, a.packageName, a.source))))
+    artifacts.add(a.copy(source = arrayTypesAsLists(declared)))
   }
   for synArt in artifacts {
     val rf = synArt.source
-    val rPkgItems = pipeRestoredCheckerItems(restoredIfaces, pipeRestoredExternNames(restoredExternNames, synArt.packageName, rf, synArt.contract.imports, synArt.contract.wholeImports, synArt.contract.reexports), synArt.packageName, rf).items
     importedPkgs.add(
       ImportedPackage(
         name = synArt.packageName,
-        items = rPkgItems,
+        items = pipeCrossPackageItemsOf(rf.items),
         imports = pipeRestoredImportNames(rf, synArt.contract.imports),
         wholeImports = pipeRestoredWholeImportNames(rf, synArt.contract.wholeImports),
         selectedImports = pipeRestoredSelectedImportNames(rf, synArt.contract.selectedImports),
@@ -3912,7 +3909,7 @@ pub func checkProjectTypesJvm(
   declaredFeatures: in List[String],
   depTemplates: in List[PackageFiles],
   defines: in List[String],
-  restoredArtifacts: in List[SynthesisedArtifact],
+  restoredArtifacts: in List[LoadedArtifact],
   pkgFeatures: in List[PackageFeatureSet],
   ioForbiddenByPkg: in Map[String, String],
   contractsEnabled: in Bool,
@@ -3976,7 +3973,7 @@ pub func checkProjectTypesJvm(
 // The packages bundled with the project, in the order they are built: the
 // transitive import closure of the project's packages and restored
 // dependencies over the standard library and the sibling packages.
-func jvmBundleClosure(fe: in JvmProjectFrontEnd, restoredArtifacts: in List[SynthesisedArtifact]): List[SourceFile] {
+func jvmBundleClosure(fe: in JvmProjectFrontEnd, restoredArtifacts: in List[LoadedArtifact]): List[SourceFile] {
   val toBundle: List[SourceFile] = newList()
   val seen: Map[String, Bool] = newMap()
   // The entry package is emitted on its own.  When it also has a stdlib source (the standard library building itself) and a
@@ -4128,17 +4125,15 @@ func visitProjectDependencies(
 }
 
 /// Like `compileProjectToJarBundledWithFeatures` but accepts a list of
-/// restored-dependency `SynthesisedArtifact`s (#3094): the consumer's `import
+/// restored-dependency `LoadedArtifact`s (#3094): the consumer's `import
 /// <RestoredPkg>` resolves generic (and non-generic) records, unions, and
 /// functions declared by a pre-compiled Lyric-JVM producer JAR — the JVM
 /// counterpart of #1496 / D097's MSIL restored-generics fix.
 ///
 /// Design (JVM's type-erasure model makes this substantially simpler than
 /// the MSIL side, which needs arity-suffixed TypeRefs and VAR-form generic
-/// metadata maps): each restored artifact's re-synthesised `SourceFile`
-/// (`Lyric.RestoredPackages.synthesiseArtifact`; its record/union/function
-/// declarations are reconstructed, verbatim, from the producer's embedded
-/// contract JSON) is fed through the SAME `collectFileSigsSeeded` /
+/// metadata maps): each restored artifact's `SourceFile`, whose record/union/function
+/// declarations are built from the producer's package interface, is fed through the SAME `collectFileSigsSeeded` /
 /// `collectFileCasesExtern` / `collectFileCtors`
 /// registration calls a stdlib or sibling project file gets — a generic
 /// record/union's fields already erase to `Object` uniformly (JVM has no
@@ -4169,7 +4164,7 @@ pub func compileProjectToJarBundledWithRestored(
   depTemplates: in List[PackageFiles],
   defines: in List[String],
   packageVersion: in String,
-  restoredArtifacts: in List[SynthesisedArtifact],
+  restoredArtifacts: in List[LoadedArtifact],
   // The `@cfg` features each package is erased with, parallel to `pkgs`
   // by index; a package past the end uses `activeFeatures` /
   // `declaredFeatures` (see `PackageFeatureSet`).
@@ -4267,7 +4262,7 @@ pub func compileProjectToJarBundledWithRestored(
     extPkgNames.add(rapn)
     val raExtMap = collectExternTypesFromFile(raFile)
     collectFileDeclaredTypeFqns(raFile, raExtMap)
-    // The synthesised source keeps no imports; the contract records them,
+    // A dependency's source keeps no imports; the contract records them,
     // with their forms, for the origin-scope markers a specialised copy of
     // this package's generics resolves through (docs/01 §9.2, D141).
     val raContract = projArtifacts[rpi0].contract
@@ -4381,7 +4376,7 @@ pub func compileProjectToJarBundledWithRestored(
 
   // ── Restored-dependency registration (#3094) ──────────────────────────
   // See `compileProjectToJarBundledWithRestored`'s doc comment for the full
-  // design.  Each restored artifact's synthesised source registers into the
+  // design.  Each restored artifact's source registers into the
   // same registries the stdlib loop above just populated, AND joins
   // `importedPkgs` so the TYPE CHECKER (not just codegen) resolves
   // `import <RestoredPkg>` — a plain codegen-only registration still left
@@ -4397,7 +4392,7 @@ pub func compileProjectToJarBundledWithRestored(
   var rai = 0
   while rai < projArtifacts.count {
     val synArt = projArtifacts[rai]
-    // The synthesised source keeps no imports, so a bare type name in a
+    // A dependency's source keeps no imports, so a bare type name in a
     // signature (`Uuid`, imported by the producer from `Std.Uuid`) would find
     // no extern seed and descriptors would name the producer package as its
     // owner (#8639).  The contract's import list stands in for them.

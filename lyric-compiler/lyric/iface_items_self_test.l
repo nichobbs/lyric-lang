@@ -192,31 +192,6 @@ test "an interface that does not decode is not a checker's source (D1541)" {
   assertTrue(not isSome(checkerItemsOfBytes(junk, newMap())), "junk bytes")
 }
 
-test "a default the interface does not carry keeps a package on its contract source (D1541)" {
-  val pr = parse("package P\n\npub func fill(n: Int = 3): Int {\n  n\n}\n")
-  val res = check(renumberNodeIds(pr.file).file)
-  match buildIface(res, newList(), targets()) {
-    case Ok(iface) -> {
-      assertTrue(defaultsCarried(iface), "a literal default is carried")
-      val stripped: List[IfDecl] = newList()
-      for d in iface.decls {
-        match d.detail {
-          case IfDFunc(tps, params, ret, isAsync, isAxiom, isPure, isGenerator) -> {
-            val ps: List[IfParam] = newList()
-            for p in params {
-              ps.add(p.copy(dflt = None))
-            }
-            stripped.add(d.copy(detail = IfDFunc(tps, ps, ret, isAsync, isAxiom, isPure, isGenerator)))
-          }
-          case _ -> stripped.add(d)
-        }
-      }
-      assertFalse(defaultsCarried(iface.copy(decls = stripped)), "a default with no carried form is not")
-    }
-    case Err(errs) -> assertTrue(false, "the interface builds: " + joinLines(errs))
-  }
-}
-
 /// The items of the interface `src` builds.
 func itemsOf(src: in String): List[Item] {
   val pr = parse(src)
@@ -292,21 +267,4 @@ test "overloads of a record's method have spans that tell them apart (D1541)" {
   }
   assertEqual(toString(starts.count), "2", "both overloads")
   assertTrue(starts[0] != starts[1], "distinct spans")
-}
-
-test "two declarations of one key keep a package on its contract source (D1541)" {
-  val pr = parse("package P\n\npub func f(n: Int): Int {\n  n\n}\n")
-  val res = check(renumberNodeIds(pr.file).file)
-  match buildIface(res, newList(), targets()) {
-    case Ok(iface) -> {
-      assertTrue(keysUnique(iface), "one declaration")
-      val twice: List[IfDecl] = newList()
-      for d in iface.decls {
-        twice.add(d)
-        twice.add(d)
-      }
-      assertFalse(keysUnique(iface.copy(decls = twice)), "a key twice")
-    }
-    case Err(errs) -> assertTrue(false, "the interface builds: " + joinLines(errs))
-  }
 }

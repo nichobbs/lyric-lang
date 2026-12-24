@@ -3103,18 +3103,9 @@ pub func pipeRestoredExternNames(
   pipeExternNamesVisibleTo(names, visible)
 }
 
-/// What the checker of a consumer reads of a restored dependency, and where it came from (docs/70 §9, D1541).
-pub record RestoredCheckerItems {
-  items: List[Item]
-  /// True when the items are built from the package's interface; false when they are the contract
-  /// metadata's synthesised source (no interface registered, a format older than 10, an interface that
-  /// does not decode, or a default the interface does not carry).
-  fromInterface: Bool
-}
-
 /// A hidden generic function the interface builds as the item `__priv_<Pkg>_<name>`: the interface's own carried body is what a
-/// consumer specialises, so no checker reads it, and its signature may name a private type the interface does not declare
-/// (`Std.Collections.Persistent`'s `PListSplit`), which would make the package's surface unresolvable (T0211, D1551).
+/// consumer specialises, so no checker or code generator reads it, and its signature may name a private type the interface does
+/// not declare (`Std.Collections.Persistent`'s `PListSplit`), which would make the package's surface unresolvable (T0211, D1551).
 func isHiddenGenericItem(it: in Item): Bool {
   match it.kind {
     case IFunc(fd) -> fd.name.startsWith("__priv_")
@@ -3122,97 +3113,43 @@ func isHiddenGenericItem(it: in Item): Bool {
   }
 }
 
-/// The cross-package items of the restored package `pkg` as its consumers' checker reads them: built from
-/// the interface registered in `dep` for `pkg` when it has one the checker can read (`IfaceItems.checkerItemsOfBytes`),
-/// else the contract metadata's synthesised `source`.  Either way only what another package can name
-/// (`pipeIsCrossPackageItem`).  What a dependency's imports, re-exports and verification need beyond its
-/// declarations still comes from the contract (D1541).
-pub func pipeRestoredCheckerItems(
-  dep: in TirBuild.DepDefaults,
-  externNames: in Map[String, String],
-  pkg: in String,
-  source: in SourceFile,
-): RestoredCheckerItems {
+/// The declarations of the restored package `pkg`, built from the interface registered in `dep` (docs/70 §9, D1565): what a
+/// code generator builds its registries from.  A hidden generic function is left out (`Tir.Mono` specialises it from its
+/// carried body), and a hidden function that is not generic has no item.  Loading a restored package requires an interface
+/// this compiler reads (`RestoredPackages.requiredInterfaceFormat`, I0014), so one that is missing here is a compiler bug.
+pub func pipeInterfaceItems(
+  dep: in TirBuild.DepDefaults, externNames: in Map[String, String], pkg: in String
+): List[Item] {
   val items: List[Item] = newList()
   match mapGet(dep.ifaces, pkg) {
     case Some(bytes) -> match IfaceItems.checkerItemsOfBytes(bytes, externNames) {
       case Some(built) -> {
         for it in built.items {
-          if pipeIsCrossPackageItem(it) and not isHiddenGenericItem(it) {
+          if not isHiddenGenericItem(it) {
             items.add(it)
           }
         }
-        return RestoredCheckerItems(items = items, fromInterface = true)
       }
-      case None -> ()
+      case None -> panic(
+        "Lyric.Pipeline: the interface of restored package '" + pkg +
+          "' does not decode"
+      )
     }
-    case None -> ()
+    case None -> panic("Lyric.Pipeline: restored package '" + pkg + "' registered no interface")
   }
-  pipeAddCrossPackageItems(source, items)
-  RestoredCheckerItems(items = items, fromInterface = false)
+  items
 }
 
-func pipeRecordHasMethods(d: in RecordDecl): Bool {
-  for m in d.members {
-    match m {
-      case RMFunc(_) -> return true
-      case _ -> ()
+/// Of `items` (`pipeInterfaceItems`), the ones another package can name (`pipeIsCrossPackageItem`): what a consumer's checker
+/// reads.
+pub func pipeCrossPackageItemsOf(items: in List[Item]): List[Item] {
+  val res: List[Item] = newList()
+  for it in items {
+    if pipeIsCrossPackageItem(it) {
+      res.add(it)
     }
   }
-  false
-}
-
-/// `source`, a restored dependency's contract-metadata source, with its declarations replaced by the ones built from the interface
-/// registered in `dep` for `pkg`, when the checker reads that package from it: what a code generator builds its registries from
-/// (docs/70 phase 5c, D1565).  A hidden generic function is left out, as for the checker (`Tir.Mono` specialises it from its
-/// carried body), and a hidden function that is not generic has no item.  Otherwise `source`.
-pub func pipeInterfaceSource(
-  dep: in TirBuild.DepDefaults,
-  externNames: in Map[String, String],
-  pkg: in String,
-  source: in SourceFile,
-): SourceFile {
-  match mapGet(dep.ifaces, pkg) {
-    case Some(bytes) -> match IfaceItems.checkerItemsOfBytes(bytes, externNames) {
-      case Some(built) -> {
-        // An interface older than format 15 records no opaque layout and no written `Self` return, so a consumer takes
-        // those declarations from the source synthesised from the contract metadata.
-        val opaques: Map[String, Item] = newMap()
-        val withMethods: Map[String, Item] = newMap()
-        if built.formatVersion < 15 {
-          for it in source.items {
-            match it.kind {
-              case IOpaque(d) -> {
-                opaques[d.name] = it
-              }
-              case IRecord(d) -> if pipeRecordHasMethods(d) { withMethods[d.name] = it }
-              case IExposedRec(d) -> if pipeRecordHasMethods(d) { withMethods[d.name] = it }
-              case IProtected(d) -> {
-                withMethods[d.name] = it
-              }
-              case _ -> ()
-            }
-          }
-        }
-        val items: List[Item] = newList()
-        for it in built.items {
-          if isHiddenGenericItem(it) {
-            continue
-          }
-          match it.kind {
-            case IOpaque(d) -> items.add(match mapGet(opaques, d.name) { case Some(o) -> o; case None -> it })
-            case IRecord(d) -> items.add(match mapGet(withMethods, d.name) { case Some(o) -> o; case None -> it })
-            case IExposedRec(d) -> items.add(match mapGet(withMethods, d.name) { case Some(o) -> o; case None -> it })
-            case IProtected(d) -> items.add(match mapGet(withMethods, d.name) { case Some(o) -> o; case None -> it })
-            case _ -> items.add(it)
-          }
-        }
-        source.copy(items = items)
-      }
-      case None -> source
-    }
-    case None -> source
-  }
+  res
 }
 
 /// A restored package's template as `Weaver` and `WireExpand` collect it: the declaration, its declaring file's imports and

@@ -953,7 +953,7 @@ pub func compileToMsilWithVersion(
   defines: in List[String],
   path: in String,
   contractsEnabled: in Bool = true,
-  stdlibArtifacts: in List[SynthesisedArtifact] = newList(),
+  stdlibArtifacts: in List[LoadedArtifact] = newList(),
 ): Bool {
   // Parse + `@cfg` erasure with an empty active set (plus the
   // `target.dotnet` pseudo-feature, D-N-013) — the same semantics a
@@ -1113,7 +1113,7 @@ pub func compileToMsilWithVersion(
   // library AssemblyRef / TypeRef / MemberRef rows.  Single-package
   // compile path: no restored artifacts.  `packageVersion` is parsed for
   // the Assembly row; empty string → `0.0.0.0` (legacy default).
-  val emptyArtifacts: List[SynthesisedArtifact] = newList()
+  val emptyArtifacts: List[LoadedArtifact] = newList()
   val emptyNugetPaths: List[String] = newList()
   val verParts = parseSemverMajorMinor(packageVersion)
   val cctx = newCodegenCtx(pkgName, emptyArtifacts, emptyNugetPaths, verParts[0], verParts[1])
@@ -1435,7 +1435,7 @@ pub func compileProjectToMsil(
 ): Bool {
   // Backward-compat shim: no feature flags, no restored artifacts.
   val noFeatures: List[String] = newList()
-  val noArtifacts: List[SynthesisedArtifact] = newList()
+  val noArtifacts: List[LoadedArtifact] = newList()
   compileProjectToMsilWithRestored(
     packages,
     assemblyName,
@@ -1469,7 +1469,7 @@ pub func compileProjectToMsilWithFeatures(
 ): Bool {
   // Forwarder: no restored artifacts.  Callers that need them use
   // `compileProjectToMsilWithRestored` directly.
-  val noArtifacts: List[SynthesisedArtifact] = newList()
+  val noArtifacts: List[LoadedArtifact] = newList()
   compileProjectToMsilWithRestored(
     packages,
     assemblyName,
@@ -1497,7 +1497,7 @@ pub func compileProjectToMsilWithFeaturesDiag(
   declaredFeatures: in List[String],
   outDiagnostics: in List[Diagnostic],
 ): Bool {
-  val noArtifacts: List[SynthesisedArtifact] = newList()
+  val noArtifacts: List[LoadedArtifact] = newList()
   val emptyNugetPaths: List[String] = newList()
   val noDepTemplatePkgs: List[ProjectPackagePayload] = newList()
   val noDefines: List[String] = newList()
@@ -1519,7 +1519,7 @@ pub func compileProjectToMsilWithFeaturesDiag(
 }
 
 /// Like `compileProjectToMsilWithFeatures` but accepts a list of
-/// `Lyric.RestoredPackages.SynthesisedArtifact`s for the consumer's
+/// `Lyric.RestoredPackages.LoadedArtifact`s for the consumer's
 /// restored dependencies and seeds them into `CodegenCtx.restoredArtifacts`.
 pub func compileProjectToMsilWithRestored(
   packages: in List[ProjectPackagePayload],
@@ -1528,7 +1528,7 @@ pub func compileProjectToMsilWithRestored(
   stdlibSources: in List[String],
   activeFeatures: in List[String],
   declaredFeatures: in List[String],
-  restoredArtifacts: in List[SynthesisedArtifact],
+  restoredArtifacts: in List[LoadedArtifact],
 ): Bool {
   // Forwarder to the version-threading variant with an empty version
   // (legacy `0.0.0.0` Assembly row).
@@ -1565,7 +1565,7 @@ pub func compileProjectToMsilWithRestoredAndVersion(
   stdlibSources: in List[String],
   activeFeatures: in List[String],
   declaredFeatures: in List[String],
-  restoredArtifacts: in List[SynthesisedArtifact],
+  restoredArtifacts: in List[LoadedArtifact],
   nugetAssemblyPaths: in List[String],
   packageVersion: in String,
   depTemplatePkgs: in List[ProjectPackagePayload],
@@ -1614,7 +1614,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   stdlibSources: in List[String],
   activeFeatures: in List[String],
   declaredFeatures: in List[String],
-  restoredArtifacts: in List[SynthesisedArtifact],
+  restoredArtifacts: in List[LoadedArtifact],
   nugetAssemblyPaths: in List[String],
   packageVersion: in String,
   depTemplatePkgs: in List[ProjectPackagePayload],
@@ -2594,7 +2594,7 @@ pub func checkSourceTypesForFeatures(
   path: in String,
   activeFeatures: in List[String],
   declaredFeatures: in List[String],
-  stdlibArtifacts: in List[SynthesisedArtifact] = newList(),
+  stdlibArtifacts: in List[LoadedArtifact] = newList(),
 ): List[DiagUtil.LocatedDiagnostic] {
   val located: List[DiagUtil.LocatedDiagnostic] = newList()
   val noFiles: List[String] = newList()
@@ -2630,24 +2630,24 @@ pub func checkSourceTypesForFeatures(
   located
 }
 
-/// `arts` with each restored package's declarations built from its interface registered in `dep` (`pipeInterfaceSource`).
-func interfaceSourcedArtifacts(
-  arts: in List[SynthesisedArtifact],
+/// `arts` with each restored package's `source` items built from its interface registered in `dep`
+/// (`pipeInterfaceItems`): what the code generator builds its registries from (D1565).
+func artifactsWithInterfaceItems(
+  arts: in List[LoadedArtifact],
   dep: in TirBuild.DepDefaults,
   externNames: in Map[String, String],
-): List[SynthesisedArtifact] {
-  val res: List[SynthesisedArtifact] = newList()
+): List[LoadedArtifact] {
+  val res: List[LoadedArtifact] = newList()
   for a in arts {
-    val pkg = segmentsToString(a.source.packageDecl.path.segments)
     val names = pipeRestoredExternNames(
       externNames,
-      pkg,
+      a.packageName,
       a.source,
       a.contract.imports,
       a.contract.wholeImports,
       a.contract.reexports
     )
-    res.add(a.copy(source = pipeInterfaceSource(dep, names, pkg, a.source)))
+    res.add(a.copy(source = a.source.copy(items = pipeInterfaceItems(dep, names, a.packageName))))
   }
   res
 }
@@ -2656,7 +2656,7 @@ func interfaceSourcedArtifacts(
 /// resources, docs/70 §9.6) readable to the packages checked against them: a call that leaves out
 /// an argument a restored package declares takes the default its interface carries (D482).  An
 /// assembly that cannot be read, or carries none, contributes nothing: the call is then counted.
-func registerRestoredInterfaces(store: in TirBuild.DepDefaults, restoredArtifacts: in List[SynthesisedArtifact]) {
+func registerRestoredInterfaces(store: in TirBuild.DepDefaults, restoredArtifacts: in List[LoadedArtifact]) {
   resetRestoredInterfaces()
   val prefix = "Lyric.Interface."
   // A bundle holds one artifact per package, all of one assembly: its resources are read once.
@@ -2728,7 +2728,7 @@ pub func stdlibImportedPackagesFromSources(stdlibSources: in List[String]): List
 /// `stdlibImportedPackagesWithArtifacts` for a caller that checks no call's defaults (the language server).
 pub func stdlibImportedPackagesFromSourcesAndArtifacts(
   stdlibSources: in List[String],
-  stdlibArtifacts: in List[SynthesisedArtifact],
+  stdlibArtifacts: in List[LoadedArtifact],
 ): List[ImportedPackage] {
   stdlibImportedPackagesWithArtifacts(stdlibSources, stdlibArtifacts, pipeNewDepDefaults())
 }
@@ -2737,7 +2737,7 @@ pub func stdlibImportedPackagesFromSourcesAndArtifacts(
 /// (`stdlibArtifacts`, docs/70 phase 5c, D1551), read from their interfaces, which are registered in `dep` for the check.
 pub func stdlibImportedPackagesWithArtifacts(
   stdlibSources: in List[String],
-  stdlibArtifacts: in List[SynthesisedArtifact],
+  stdlibArtifacts: in List[LoadedArtifact],
   dep: in TirBuild.DepDefaults,
 ): List[ImportedPackage] {
   val pkgs = collectStdlibPackages(stdlibSources)
@@ -2750,11 +2750,10 @@ pub func stdlibImportedPackagesWithArtifacts(
 
 /// The standard-library packages the installed compiled standard library declares (docs/70 phase 5c, D1551), as the codegen
 /// registers them: one `StdlibPkg` per artifact of `arts` named `Std.*` that `have` (the packages loaded as source) does not
-/// declare, its items read from the package interface registered in `dep` (`pipeRestoredCheckerItems`, the contract metadata's
-/// source when the interface cannot be read).  Their generic functions have no body here: `Tir.Mono` takes a body from the
+/// declare, its items read from the package interface registered in `dep` (`pipeInterfaceItems`).  Their generic functions have no body here: `Tir.Mono` takes a body from the
 /// interface (`pipeCarriedProvider`), so `msilStdlibTirBuilds` leaves these packages out.
 func stdlibPackagesFromArtifacts(
-  arts: in List[SynthesisedArtifact],
+  arts: in List[LoadedArtifact],
   dep: in TirBuild.DepDefaults,
   externNames: in Map[String, String],
   have: in List[StdlibPkg],
@@ -2771,11 +2770,20 @@ func stdlibPackagesFromArtifacts(
     }
     known.add(art.packageName, true)
     val noPrivate: List[Item] = newList()
+    val names = pipeRestoredExternNames(
+      externNames,
+      art.packageName,
+      art.source,
+      art.contract.imports,
+      art.contract.wholeImports,
+      art.contract.reexports
+    )
+    val declared = pipeInterfaceItems(dep, names, art.packageName)
     pkgs.add(
       StdlibPkg(
         name = art.packageName,
-        items = pipeRestoredCheckerItems(dep, pipeRestoredExternNames(externNames, art.packageName, art.source, art.contract.imports, art.contract.wholeImports, art.contract.reexports), art.packageName, art.source).items,
-        file = art.source,
+        items = pipeCrossPackageItemsOf(declared),
+        file = art.source.copy(items = declared),
         imports = pipeRestoredImportNames(art.source, art.contract.imports),
         wholeImports = pipeRestoredWholeImportNames(art.source, art.contract.wholeImports),
         importDecls = art.source.imports,
@@ -2815,8 +2823,8 @@ record ProjectFrontEnd {
   /// The package interfaces the restored dependencies embed, registered for the checks and builds
   /// of the project's packages (docs/70 §9.6).
   restoredIfaces: TirBuild.DepDefaults
-  /// The restored dependencies with their `source` declarations built from their interfaces (`pipeInterfaceSource`).
-  restoredArtifacts: List[SynthesisedArtifact]
+  /// The restored dependencies with their `source` items built from their interfaces (`pipeInterfaceItems`).
+  restoredArtifacts: List[LoadedArtifact]
   stdlibPkgs: List[StdlibPkg]
   /// The names of the `stdlibPkgs` read from the installed compiled standard library's interfaces rather than loaded as source
   /// (docs/70 phase 5c, D1551).
@@ -2839,7 +2847,7 @@ func projectFrontEnd(
   stdlibSources: in List[String],
   activeFeatures: in List[String],
   declaredFeatures: in List[String],
-  restoredArtifacts: in List[SynthesisedArtifact],
+  restoredArtifacts: in List[LoadedArtifact],
   packageVersion: in String,
   depTemplatePkgs: in List[ProjectPackagePayload],
   defines: in List[String],
@@ -2853,22 +2861,20 @@ func projectFrontEnd(
   // applies only to in-bundle user packages below; stdlib / restored-dep refs
   // are wired via the codegen-side token tables, kept in sync with this view.
   val baseImportedPkgs = stdlibImportedPackages(stdlibPkgs)
-  // A restored dependency's declarations are read from its package interface when it embeds one the
-  // checker can read, else from the contract metadata's source (docs/70 phase 5b, D1541).
+  // A restored dependency's declarations are read from its package interface (docs/70 phase 5c, D1565).
   val restoredIfaces = pipeNewDepDefaults()
   registerRestoredInterfaces(restoredIfaces, restoredArtifacts)
   // The extern types a restored package names are declared by the standard library's source (the packages loaded so
   // far) or by an interface registered above, which records its own extern types' declared names.
   val restoredExternNames = pipeInterfaceExternNames(restoredIfaces, baseImportedPkgs)
   // The code generator registers a restored package's declarations from its interface, as the checker reads them (D1565).
-  val artifacts = interfaceSourcedArtifacts(restoredArtifacts, restoredIfaces, restoredExternNames)
+  val artifacts = artifactsWithInterfaceItems(restoredArtifacts, restoredIfaces, restoredExternNames)
   for rArt in artifacts {
     val rPkgName = segmentsToString(rArt.source.packageDecl.path.segments)
-    val rItems = pipeRestoredCheckerItems(restoredIfaces, pipeRestoredExternNames(restoredExternNames, rPkgName, rArt.source, rArt.contract.imports, rArt.contract.wholeImports, rArt.contract.reexports), rPkgName, rArt.source).items
     baseImportedPkgs.add(
       ImportedPackage(
         name = rPkgName,
-        items = rItems,
+        items = pipeCrossPackageItemsOf(rArt.source.items),
         imports = pipeRestoredImportNames(rArt.source, rArt.contract.imports),
         wholeImports = pipeRestoredWholeImportNames(rArt.source, rArt.contract.wholeImports),
         selectedImports = pipeRestoredSelectedImportNames(rArt.source, rArt.contract.selectedImports),
@@ -3142,7 +3148,7 @@ pub func checkProjectTypes(
   stdlibSources: in List[String],
   activeFeatures: in List[String],
   declaredFeatures: in List[String],
-  restoredArtifacts: in List[SynthesisedArtifact],
+  restoredArtifacts: in List[LoadedArtifact],
   packageVersion: in String,
   depTemplatePkgs: in List[ProjectPackagePayload],
   defines: in List[String],
@@ -3486,7 +3492,7 @@ func collectStdlibInterfaceDecls(pkgs: in List[StdlibPkg]): List[InterfaceDecl] 
 // Counterpart of `collectInBundleInterfaceDecls` for restored dependency
 // artifacts (cross-DLL imports), so a consumer importing a published library
 // interface can still infer its method returns.
-func collectRestoredInterfaceDecls(artifacts: in List[SynthesisedArtifact]): List[InterfaceDecl] {
+func collectRestoredInterfaceDecls(artifacts: in List[LoadedArtifact]): List[InterfaceDecl] {
   val ifaces: List[InterfaceDecl] = newList()
   var ai = 0
   while ai < artifacts.count {
@@ -3524,7 +3530,7 @@ func collectStdlibRecordDecls(pkgs: in List[StdlibPkg]): List[RecordDecl] {
 }
 
 // Counterpart of `collectInBundleRecordDecls` for restored dependency artifacts.
-func collectRestoredRecordDecls(artifacts: in List[SynthesisedArtifact]): List[RecordDecl] {
+func collectRestoredRecordDecls(artifacts: in List[LoadedArtifact]): List[RecordDecl] {
   val recs: List[RecordDecl] = newList()
   var ai = 0
   while ai < artifacts.count {
@@ -3589,8 +3595,7 @@ func segmentsToString(segments: in List[String]): String {
 // `newSet`/`dictGetKeys`/`dictGetValues` are exactly this shape, so they are
 // ALREADY present in `postMono.items` by the time this runs.  Re-adding them
 // unconditionally from `preMono` produced a duplicate `pub func` decl in the
-// embedded contract (#6384) — a restored consumer's synthesised preamble
-// then declared the same generic twice.  Dedupe by name against what
+// embedded contract (#6384), which then declared the same generic twice.  Dedupe by name against what
 // `postMono` already carries so this only ever ADDS the functions mono
 // actually removed.
 //

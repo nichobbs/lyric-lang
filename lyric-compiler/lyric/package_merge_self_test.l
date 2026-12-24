@@ -339,12 +339,11 @@ test "an import alias two files bind to different packages is each file's own (#
 }
 
 test "a unit-mode annotation only some files carry is B0014" {
-  // Review repro r5: `@contract_source` would make `{ 42 }` a block in b.l.
-  val a = "@contract_source\npackage P\n\nfunc f(): Int { 1 }\n"
+  val a = "@bench_module\npackage P\n\nfunc f(): Int { 1 }\n"
   val b = "package P\nfunc main(): Unit {\n  val g = { 42 }\n  println(toString(g()))\n}\n"
   val r = asm(a, b)
-  assertEqual(diagSummary(r), "b.l:B0014:1", "b.l is not @contract_source")
-  assertTrue(Str.contains(r.diagnostics[0].diag.message, "@contract_source"), r.diagnostics[0].diag.message)
+  assertEqual(diagSummary(r), "b.l:B0014:1", "b.l does not carry the marker")
+  assertTrue(Str.contains(r.diagnostics[0].diag.message, "@bench_module"), r.diagnostics[0].diag.message)
   val t = asm("@test_module\npackage P\n", "package P\npub func h(): Int { 1 }\n")
   assertEqual(diagSummary(t), "b.l:B0014:1", "@test_module on one file only")
   val both = asm("@test_module\npackage P\n", "@test_module\npackage P\npub func h(): Int { 1 }\n")

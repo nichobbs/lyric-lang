@@ -1,6 +1,6 @@
 # D1565: the contract metadata and the synthesised source are deleted in slices, each read replaced from the package interface (docs/70 phase 5c)
 
-**Status:** accepted plan; slice 4 (registries from interface items) is implemented, the rest is open. Follows D1541, D1549, D1551. Corrects D1549 item 2.
+**Status:** accepted plan; slices 4 (registries from interface items) and 5 (fallback, synthesis and re-check deleted, I0014; D1571) are implemented, slices 1 to 3 and 6 are open. Follows D1541, D1549, D1551. Corrects D1549 item 2.
 
 ## Who reads the contract metadata today, and what replaces it
 

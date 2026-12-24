@@ -1498,15 +1498,7 @@ func parseEntryDecl(st: inout ParseState): EntryDecl {
   val parameters = parseParamList(st)
   val returnType = match tryEatPunct(st, Colon) { case Some(_) -> Some(parseTypeExpr(st)); case None -> None }
   val contracts = parseContractClauses(st)
-  // In the source synthesised from a dependency's contract metadata
-  // (`@contract_source`), an entry is a head with no body, as a record
-  // method's is: a consumer needs only the signature (#8261).
-  val hasBody = not st.blockBraces or startsBody(peekToken(st))
-  val body = if hasBody {
-    parseFunctionBody(st)
-  } else {
-    FBBlock(block = Block(statements = newList(), span = lastSpan(st)))
-  }
+  val body = parseFunctionBody(st)
   val endSpan = lastSpan(st)
   EntryDecl(
     docComments = docs,
@@ -1517,8 +1509,7 @@ func parseEntryDecl(st: inout ParseState): EntryDecl {
     ret = returnType,
     contracts = contracts,
     body = body,
-    span = joinSpans(startSpan, endSpan),
-    hasBody = hasBody
+    span = joinSpans(startSpan, endSpan)
   )
 }
 
@@ -4288,25 +4279,6 @@ func parseItems(st: inout ParseState): List[Item] {
 // ─────────────────────────────────────────────────────────────────────────────
 // Public entry point.
 // ─────────────────────────────────────────────────────────────────────────────
-/// The file-level annotation `Lyric.RestoredPackages` puts on the source it
-/// synthesises from contract metadata (`contractSourceAnnotationName`); it
-/// switches the parser into `ParseState.blockBraces` mode for that file.
-pub func contractSourceAnnotationName(): String {
-  "contract_source"
-}
-
-func hasContractSourceAnnotation(anns: in List[Annotation]): Bool {
-  var i = 0
-  while i < anns.count {
-    val segs = anns[i].name.segments
-    if segs.count == 1 and segs[0] == contractSourceAnnotationName() {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 pub func parse(source: in String): ParseResult = parseFile(source, 0, 0)
 
 /// The offset base of each file of a package whose files are `sources`, in
@@ -4345,7 +4317,6 @@ pub func parseFile(source: in String, fileId: in Int, offsetBase: in Int): Parse
   val startSpan = peekSpan(st)
   val moduleDoc = parseModuleDocComments(st)
   val fileAnnotations = parseFileLevelAnnotations(st)
-  st.blockBraces = hasContractSourceAnnotation(fileAnnotations)
   val packageDecl = parsePackageDecl(st)
   val imports = parseImports(st)
   val items = parseItems(st)

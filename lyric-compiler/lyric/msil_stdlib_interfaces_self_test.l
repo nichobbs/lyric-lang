@@ -209,7 +209,7 @@ test "an artifact is the standard library by its assembly, not by a Std. name" {
   assertTrue(not isSdkStdlibArtifactMsil(logging), "a Std.-named package of another assembly is a restored library")
 }
 
-func hasPackage(arts: in List[RP.SynthesisedArtifact], name: in String): Bool {
+func hasPackage(arts: in List[RP.LoadedArtifact], name: in String): Bool {
   for a in arts {
     if a.packageName == name {
       return true

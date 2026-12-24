@@ -12,6 +12,7 @@ import Std.Collections
 import Std.Testing
 import Std.Hash as Hash
 import Std.Encoding as Enc
+import Std.String as Str
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -992,7 +993,7 @@ test "a clause that reads a local that is not a parameter fails the write rather
   }
 }
 
-test "format versions 7 to 15 are read, 6 and 16 are not" {
+test "format versions 8 to 15 are read, 7 and 16 are not" {
   val it = newDefPathInterner()
   val i = contractIface(3)
   val v8 = Iface(header = i.header.copy(formatVersion = 8), decls = i.decls, reexports = newList())
@@ -1005,13 +1006,8 @@ test "format versions 7 to 15 are read, 6 and 16 are not" {
     case Err(e) -> assertTrue(false, e)
   }
   val v7 = Iface(header = i.header.copy(formatVersion = 7), decls = i.decls, reexports = newList())
-  match decodeIface(enc(v7, it), newDefPathInterner()) {
-    case Ok(back) -> assertTrue(back.decls[0].contracts == None, "no contract in version 7")
-    case Err(e) -> assertTrue(false, e)
-  }
-  val v6 = Iface(header = i.header.copy(formatVersion = 6), decls = i.decls, reexports = newList())
-  match encodeIface(v6, it) {
-    case Ok(_) -> assertTrue(false, "version 6 is not written")
+  match encodeIface(v7, it) {
+    case Ok(_) -> assertTrue(false, "version 7 is not written")
     case Err(_) -> ()
   }
   val v16 = Iface(header = i.header.copy(formatVersion = 16), decls = i.decls, reexports = newList())
@@ -1492,72 +1488,10 @@ func seedInterfaceBytes(): slice[Byte] {
   }
 }
 
-test "an interface the 0.7.16 seed wrote is read, its non-literal defaults included (#10332)" {
+test "an interface the 0.7.16 seed wrote (format 7) is not decoded, and still declares its format (D1565)" {
+  assertTrue(declaredIfaceVersion(seedInterfaceBytes()) == Some(value = 7), "declared format")
   match decodeIface(seedInterfaceBytes(), newDefPathInterner()) {
-    case Err(e) -> assertTrue(false, e)
-    case Ok(back) -> {
-      assertEqualInt(back.header.formatVersion, 7, "format")
-      var carried = 0
-      for d in back.decls {
-        match d.detail {
-          case IfDRecord(_, fields) -> {
-            for f in fields {
-              if f.hasDefault and isSome(f.dflt) {
-                carried = carried + 1
-              }
-            }
-          }
-          case IfDFunc(_, params, _, _, _, _, isGenerator) -> {
-            assertFalse(isGenerator, "format 7 records no generator flag")
-            for p in params {
-              if p.hasDefault and isSome(p.dflt) {
-                carried = carried + 1
-              }
-            }
-          }
-          case _ -> ()
-        }
-      }
-      assertEqualInt(carried, 2, "the field's and the parameter's newList() defaults")
-    }
-  }
-}
-
-/// The interface the 0.7.16 seed wrote (format 7) for `package GenLib`, `pub async func gen(): Int { yield 1 }` and
-/// `pub func take(x: Int = gen()): Int`.
-func seedGeneratorDefaultBytes(): slice[Byte] {
-  var hex = ""
-  hex = hex + "4c59524907060647656e4c696206646f746e65740567656e28290974616b6528496e742901780d47656e4c69623a3a67"
-  hex = hex + "656e28290000000001010002000102000201000000020100000001030002010001040000020101000202000105000001"
-  hex = hex + "010500000100000002010000000002000000"
-  match Enc.tryDecodeHex(hex) {
-    case Some(bytes) -> bytes
-    case None -> {
-      assertTrue(false, "the fixture is hex")
-      val none: List[Byte] = newList()
-      none.toArray()
-    }
-  }
-}
-
-test "a format 7 default that names an async function is not taken: it may be a generator (D1567)" {
-  match decodeIface(seedGeneratorDefaultBytes(), newDefPathInterner()) {
-    case Err(e) -> assertTrue(false, e)
-    case Ok(back) -> {
-      var seen = 0
-      for d in back.decls {
-        match d.detail {
-          case IfDFunc(_, params, _, _, _, _, _) -> {
-            for p in params {
-              assertTrue(p.hasDefault, "the parameter still has a default")
-              assertFalse(isSome(p.dflt), "and it is not carried")
-              seen = seen + 1
-            }
-          }
-          case _ -> ()
-        }
-      }
-      assertEqualInt(seen, 1, "one defaulted parameter")
-    }
+    case Ok(_) -> assertTrue(false, "format 7 is not read")
+    case Err(e) -> assertTrue(Str.contains(e, "unsupported interface format version 7"), e)
   }
 }

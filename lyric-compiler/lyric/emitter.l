@@ -13,8 +13,8 @@
 //! `--target jvm` also runs IN-PROCESS, via `Jvm.Bridge.compileToJarBundledWithRestored` /
 //! `compileProjectToJarBundledWithRestored`.  Restored-dependency JARs
 //! (`req.restoredDllPaths`, #3094 — the JVM counterpart of the MSIL
-//! restored-generics fix, #1496/D097) are loaded and synthesised here via
-//! `Lyric.RestoredPackages.loadRestoredPackageJvm` + `Lyric.RestoredPackages.synthesiseArtifact`,
+//! restored-generics fix, #1496/D097) are loaded here via
+//! `Lyric.RestoredPackages.loadRestoredPackageJvm` + `Lyric.RestoredPackages.loadArtifact`,
 //! mirroring the MSIL restored-dep loop below almost exactly — only the
 //! JAR-vs-DLL contract-metadata READ step differs between the two targets
 //! (`Lyric.ContractMeta.readAllContractsFromJarFile`'s ZIP central-directory
@@ -551,8 +551,8 @@ func projectSources(packages: in List[ProjectPackage], deps: in List[ProjectPack
 /// build adds them to its restored dependencies, so the checker reads `Std.*` from their package interfaces and
 /// `Tir.Mono` takes the bodies of the generic functions from them, as for any restored package (docs/70 phase 5c, D1551).
 /// Only the packages a build of `sources` can reach are read (`stdlibClosureNames`); every package when it cannot tell.
-pub func compiledStdlibArtifacts(forJvm: in Bool, sources: in List[String]): List[RP.SynthesisedArtifact] {
-  val none: List[RP.SynthesisedArtifact] = newList()
+pub func compiledStdlibArtifacts(forJvm: in Bool, sources: in List[String]): List[RP.LoadedArtifact] {
+  val none: List[RP.LoadedArtifact] = newList()
   if locateStdlibSourceDir().length > 0 {
     return none
   }
@@ -560,8 +560,8 @@ pub func compiledStdlibArtifacts(forJvm: in Bool, sources: in List[String]): Lis
 }
 
 /// `compiledStdlibArtifacts` with every package, for a reader that has no program to bound it (the language server, `[layers]`).
-pub func compiledStdlibArtifactsAll(forJvm: in Bool): List[RP.SynthesisedArtifact] {
-  val none: List[RP.SynthesisedArtifact] = newList()
+pub func compiledStdlibArtifactsAll(forJvm: in Bool): List[RP.LoadedArtifact] {
+  val none: List[RP.LoadedArtifact] = newList()
   if locateStdlibSourceDir().length > 0 {
     return none
   }
@@ -570,12 +570,12 @@ pub func compiledStdlibArtifactsAll(forJvm: in Bool): List[RP.SynthesisedArtifac
 
 /// Every package of the installed compiled library, whether or not a stdlib source directory is reachable: a test, whose
 /// checkout always has one, builds against the installed compiled library through it.
-pub func loadCompiledStdlibArtifacts(forJvm: in Bool): List[RP.SynthesisedArtifact] {
+pub func loadCompiledStdlibArtifacts(forJvm: in Bool): List[RP.LoadedArtifact] {
   loadCompiledStdlibPackages(forJvm, None)
 }
 
 /// As `loadCompiledStdlibArtifacts`, the packages a build of `sources` can reach.
-pub func loadCompiledStdlibArtifactsFor(forJvm: in Bool, sources: in List[String]): List[RP.SynthesisedArtifact] {
+pub func loadCompiledStdlibArtifactsFor(forJvm: in Bool, sources: in List[String]): List[RP.LoadedArtifact] {
   loadCompiledStdlibPackages(forJvm, Some(value = sources))
 }
 
@@ -670,10 +670,10 @@ func stdlibClosureNames(arts: in List[RP.RestoredArtifact], sources: in List[Str
   Some(value = seen)
 }
 
-/// The packages of the installed compiled library (`restrictTo` None: all of them), read without the standalone re-check
-/// (`RP.synthesiseArtifactTrusted`): the artifacts are shipped with this compiler.
-func loadCompiledStdlibPackages(forJvm: in Bool, restrictTo: in Option[List[String]]): List[RP.SynthesisedArtifact] {
-  val none: List[RP.SynthesisedArtifact] = newList()
+/// The packages of the installed compiled library (`restrictTo` None: all of them), loaded as shipped artifacts
+/// (`RP.loadShippedArtifact`).
+func loadCompiledStdlibPackages(forJvm: in Bool, restrictTo: in Option[List[String]]): List[RP.LoadedArtifact] {
+  val none: List[RP.LoadedArtifact] = newList()
   val dir = if forJvm { findCompiledStdlibDirJvm() } else { findCompiledStdlibDir() }
   if dir.length == 0 {
     return none
@@ -690,14 +690,14 @@ func loadCompiledStdlibPackages(forJvm: in Bool, restrictTo: in Option[List[Stri
     }
     case Ok(arts) -> {
       val wanted = match restrictTo { case Some(sources) -> stdlibClosureNames(arts, sources); case None -> None }
-      val trusted: List[RP.SynthesisedArtifact] = newList()
+      val loadedAll: List[RP.LoadedArtifact] = newList()
       for art in arts {
         match wanted {
           case Some(names) -> if not names.containsKey(art.packageName) { continue }
           case None -> ()
         }
-        match RP.synthesiseArtifactTrusted(art) {
-          case Ok(syn) -> trusted.add(syn)
+        match RP.loadShippedArtifact(art) {
+          case Ok(loaded) -> loadedAll.add(loaded)
           case Err(e) -> {
             Console.error(
               "warning: could not read package '" + art.packageName + "' of the compiled standard library: " + RP.errorMessage(e)
@@ -705,7 +705,7 @@ func loadCompiledStdlibPackages(forJvm: in Bool, restrictTo: in Option[List[Stri
           }
         }
       }
-      trusted
+      loadedAll
     }
   }
 }
@@ -745,10 +745,10 @@ pub func compiledStdlibInterfaces(): List[Iface] {
 /// `restored` and the packages of `extra` it does not declare: a project that lists `Lyric.Stdlib` as a dependency already
 /// has the standard library among its restored dependencies.
 func withArtifactsNotIn(
-  restored: in List[RP.SynthesisedArtifact], extra: in List[RP.SynthesisedArtifact]
-): List[RP.SynthesisedArtifact] {
+  restored: in List[RP.LoadedArtifact], extra: in List[RP.LoadedArtifact]
+): List[RP.LoadedArtifact] {
   val have: Map[String, Bool] = newMap()
-  val all: List[RP.SynthesisedArtifact] = newList()
+  val all: List[RP.LoadedArtifact] = newList()
   for r in restored {
     have.add(r.packageName, true)
     all.add(r)
@@ -2230,7 +2230,7 @@ pub func compileTargetName(target: in CompileTarget): String {
 ///
 /// `--target dotnet` runs IN-PROCESS via
 /// `Msil.Bridge.compileProjectToMsilWithRestoredAndVersion`.  Restored
-/// dependencies (loaded + synthesised in `emitProjectInProcess`),
+/// dependencies (loaded in `emitProjectInProcess`),
 /// active feature flags, and manifest-threaded `[package].version` all
 /// flow through the in-process path.  No F# emitter shellout.
 ///
@@ -2269,157 +2269,6 @@ pub func emitProject(req: in EmitProjectRequest): EmitResult {
   }
 }
 
-// True when a contract decl kind declares a *type* (vs a function).  Such
-// decls are what a sibling package's signatures may reference, so they make
-// up the cross-DLL validation preamble.
-func isTypeDeclKind(kind: in String): Bool {
-  kind == "record" or kind == "union" or kind == "enum" or kind == "extern_type" or kind == "interface" or
-    kind == "alias" or
-    kind == "distinct" or
-    kind == "opaque" or
-    kind == "protected" or
-    kind == "type"
-}
-
-// Collect the type-declaring decls of every restored artifact whose package
-// is NOT `selfPkg`, de-duplicated by declaration name.  Names that `selfPkg`
-// itself declares are excluded too: a shared `extern type` (e.g. several
-// stdlib packages each declaring `TextWriter`) would otherwise appear both in
-// the preamble and in the target's own decls, producing a `duplicate name`
-// error when the synthesised source re-type-checks.  Used as the validation
-// preamble when synthesising one restored package so its signatures can name
-// sibling packages' types.
-// Return the leading identifier of `s` — the prefix up to the first
-// non-identifier delimiter.  Used to pull a case name out of the tail of
-// a `case `-split fragment (e.g. "Header; case Cookie }" -> "Header").
-func leadingIdent(s: in String): String {
-  var cut = Str.length(s)
-  val i0 = Str.indexOfRaw(s, "(")
-  if i0 >= 0 and i0 < cut {
-    cut = i0
-  }
-  val i1 = Str.indexOfRaw(s, " ")
-  if i1 >= 0 and i1 < cut {
-    cut = i1
-  }
-  val i2 = Str.indexOfRaw(s, ";")
-  if i2 >= 0 and i2 < cut {
-    cut = i2
-  }
-  val i3 = Str.indexOfRaw(s, ",")
-  if i3 >= 0 and i3 < cut {
-    cut = i3
-  }
-  val i4 = Str.indexOfRaw(s, "}")
-  if i4 >= 0 and i4 < cut {
-    cut = i4
-  }
-  val i5 = Str.indexOfRaw(s, "\n")
-  if i5 >= 0 and i5 < cut {
-    cut = i5
-  }
-  val i6 = Str.indexOfRaw(s, "\t")
-  if i6 >= 0 and i6 < cut {
-    cut = i6
-  }
-  Str.substring(s, 0, cut)
-}
-
-// Extract the case names declared by an enum/union `repr` string (the
-// identifiers following each `case ` keyword).  Enum/union cases are
-// registered as package-level symbols, so when several packages are
-// flattened into one synthesised validation source these names can
-// collide with a sibling package's type of the same name (#2514 —
-// `Web.OpenApi.ParameterLocation.Header` vs `Web.Header`).  Seeding the
-// preamble's dedup set with the synthesised package's own case names lets
-// `siblingTypeDecls` drop the colliding sibling type, which the package's
-// signatures never reference in type position anyway.
-func collectCaseNames(repr: in String): List[String] {
-  val names: List[String] = newList()
-  val parts = Str.split(repr, "case ")
-  var i = 1
-  while i < parts.length {
-    val nm = leadingIdent(parts[i])
-    if Str.length(nm) > 0 {
-      names.add(nm)
-    }
-    i = i + 1
-  }
-  names
-}
-
-// The package names of every restored artifact other than `selfPkg`.
-func siblingPackageNames(arts: in List[RP.RestoredArtifact], selfPkg: in String): List[String] {
-  val names: List[String] = newList()
-  for art in arts {
-    if art.packageName != selfPkg and not names.contains(art.packageName) {
-      names.add(art.packageName)
-    }
-  }
-  names
-}
-
-func siblingTypeDecls(arts: in List[RP.RestoredArtifact], selfPkg: in String): List[Meta.ContractDecl] {
-  val acc: List[Meta.ContractDecl] = newList()
-  val seen: List[String] = newList()
-  // Seed the seen-set with every name `selfPkg` declares so they are never
-  // re-emitted into its own validation preamble.
-  var sa = 0
-  while sa < arts.count {
-    val art = arts[sa]
-    sa = sa + 1
-    if art.packageName != selfPkg {
-      continue
-    }
-    val ownDecls = art.contract.decls
-    var oi = 0
-    while oi < ownDecls.count {
-      val od = ownDecls[oi]
-      if indexOfString(seen, od.name) < 0 {
-        seen.add(od.name)
-      }
-      // Also exclude any sibling type whose name matches one of this
-      // package's enum/union case names: the case name is a package-level
-      // symbol in the flattened synthesised source and would collide with
-      // the sibling type (#2514).
-      if od.kind == "enum" or od.kind == "union" {
-        val caseNames = collectCaseNames(od.repr)
-        var ci = 0
-        while ci < caseNames.count {
-          if indexOfString(seen, caseNames[ci]) < 0 {
-            seen.add(caseNames[ci])
-          }
-          ci = ci + 1
-        }
-      }
-      oi = oi + 1
-    }
-  }
-  var ai = 0
-  while ai < arts.count {
-    val art = arts[ai]
-    ai = ai + 1
-    if art.packageName == selfPkg {
-      continue
-    }
-    val decls = art.contract.decls
-    var di = 0
-    while di < decls.count {
-      val d = decls[di]
-      di = di + 1
-      if not isTypeDeclKind(d.kind) {
-        continue
-      }
-      if indexOfString(seen, d.name) >= 0 {
-        continue
-      }
-      seen.add(d.name)
-      acc.add(d)
-    }
-  }
-  acc
-}
-
 // Each package as the MSIL bridge takes it: its files, their paths, and a
 // dependency package's own `@cfg` features (`req.packageFeatures`).
 func msilPayloads(
@@ -2442,17 +2291,11 @@ func msilPayloads(
   payloads
 }
 
-// Load + synthesise each restored-dependency DLL.  `restoredDllPaths`
-// entries are "depName\tdllPath"; only the dllPath portion matters
-// for the in-process loader (the leading depName is informational).
-// A load or synthesis failure (DllMissing, NoContractResource,
-// MalformedContract, SynthesisDiagnostics) is the error message.
-func loadRestoredArtifacts(restoredDllPaths: in List[String]): Result[List[RP.SynthesisedArtifact], String] {
-  // Pass 1: load every restored DLL into its `RestoredArtifact`s (a
-  // bundled DLL yields one per contained package).  Defer synthesis so
-  // we can first gather the union of all packages' type declarations —
-  // the cross-DLL preamble.
-  val allArts: List[RP.RestoredArtifact] = newList()
+// Load each restored-dependency DLL.  `restoredDllPaths` entries are "depName\tdllPath"; only the dllPath portion
+// matters for the in-process loader (the leading depName is informational).  A load failure (DllMissing,
+// NoContractResource, MalformedContract, CorruptInterface, I0014 for an older interface) is the error message.
+func loadRestoredArtifacts(restoredDllPaths: in List[String]): Result[List[RP.LoadedArtifact], String] {
+  val restoredArtifacts: List[RP.LoadedArtifact] = newList()
   for depEntry in restoredDllPaths {
     val tabPos = Str.indexOfRaw(depEntry, "\t")
     val dllPath = if tabPos >= 0 { depEntry.substring(tabPos + 1, depEntry.length - tabPos - 1) } else { depEntry }
@@ -2460,24 +2303,12 @@ func loadRestoredArtifacts(restoredDllPaths: in List[String]): Result[List[RP.Sy
       case Err(e) -> return Err(error = "restored dep '" + dllPath + "' failed to load: " + RP.errorMessage(e))
       case Ok(arts) -> {
         for a in arts {
-          allArts.add(a)
+          match RP.loadArtifact(a) {
+            case Ok(loaded) -> restoredArtifacts.add(loaded)
+            case Err(e) -> return Err(error = "restored dep '" + dllPath + "' failed to load: " + RP.errorMessage(e))
+          }
         }
       }
-    }
-  }
-  // Pass 2: synthesise each artifact, supplying the type declarations of
-  // every OTHER restored package as a validation preamble so a signature
-  // that names a sibling's type (e.g. `Lyric.ModeChecker.checkFile(file:
-  // SourceFile)` referencing `Lyric.Parser.SourceFile`) re-type-checks in
-  // isolation.  The stored source still carries only own decls
-  // (synthesiseArtifact strips the preamble), so the bundle's item pool
-  // registers each type exactly once.
-  val restoredArtifacts: List[RP.SynthesisedArtifact] = newList()
-  for art in allArts {
-    val preamble = siblingTypeDecls(allArts, art.packageName)
-    match RP.synthesiseRestoredDependency(art, preamble, siblingPackageNames(allArts, art.packageName)) {
-      case Err(e) -> return Err(error = "restored dep '" + art.dllPath + "' failed to synthesise: " + RP.errorMessage(e))
-      case Ok(syn) -> restoredArtifacts.add(syn)
     }
   }
   reportStaleDependencies(restoredArtifacts, findCompiledStdlibDir())
@@ -3000,7 +2831,7 @@ record JvmProjectInputs {
   proofsByPkg: Map[String, VerifierIface.PackageProofs]
   depTemplates: List[Pipe.PackageFiles]
   defines: List[String]
-  restored: List[RP.SynthesisedArtifact]
+  restored: List[RP.LoadedArtifact]
 }
 
 // `pkg` as the JVM bridge takes it: its files and their paths.
@@ -3050,18 +2881,11 @@ func jvmProjectInputs(req: in EmitProjectRequest): Result[JvmProjectInputs, Stri
   )
 }
 
-// Load + synthesise every restored-dependency JAR (#3094) — the JVM analog
-// of `loadRestoredArtifacts`.  Each entry is "<depName>\t<jarPath>"; only the
-// jarPath matters here.  A JVM restored dep is a Lyric-JVM producer JAR
-// carrying embedded `Lyric.Contract.<Pkg>` ZIP entries (written by
-// `Jvm.Bridge`'s contract-embedding step) rather than a .NET PE resource, so
-// the load step goes through `Lyric.RestoredPackages.loadRestoredPackageJvm`
-// (itself backed by `Lyric.ContractMeta.readAllContractsFromJarFile`'s shared
-// ZIP central-directory reader) instead of `Msil.MetadataReader`; everything
-// downstream (`synthesiseArtifact`, `siblingTypeDecls`) is shared with the
-// MSIL path unchanged.
-func loadRestoredArtifactsJvm(restoredJarPaths: in List[String]): Result[List[RP.SynthesisedArtifact], String] {
-  val allArtsJvm: List[RP.RestoredArtifact] = newList()
+// Load every restored-dependency JAR (#3094), the JVM analog of `loadRestoredArtifacts`.  Each entry is
+// "<depName>\t<jarPath>"; only the jarPath matters here.  A JVM restored dep is a Lyric-JVM producer JAR, whose
+// contract and interface entries are read through `Lyric.RestoredPackages.loadRestoredPackageJvm`.
+func loadRestoredArtifactsJvm(restoredJarPaths: in List[String]): Result[List[RP.LoadedArtifact], String] {
+  val restored: List[RP.LoadedArtifact] = newList()
   for jDepEntry in restoredJarPaths {
     val jTabPos = Str.indexOfRaw(jDepEntry, "\t")
     val jJarPath = if jTabPos >= 0 { jDepEntry.substring(jTabPos + 1, jDepEntry.length - jTabPos - 1) } else { jDepEntry }
@@ -3069,17 +2893,12 @@ func loadRestoredArtifactsJvm(restoredJarPaths: in List[String]): Result[List[RP
       case Err(e) -> return Err(error = "restored JVM dep '" + jJarPath + "' failed to load: " + RP.errorMessage(e))
       case Ok(arts) -> {
         for a in arts {
-          allArtsJvm.add(a)
+          match RP.loadArtifact(a) {
+            case Ok(loaded) -> restored.add(loaded)
+            case Err(e) -> return Err(error = "restored JVM dep '" + jJarPath + "' failed to load: " + RP.errorMessage(e))
+          }
         }
       }
-    }
-  }
-  val restored: List[RP.SynthesisedArtifact] = newList()
-  for jArt in allArtsJvm {
-    val jPreamble = siblingTypeDecls(allArtsJvm, jArt.packageName)
-    match RP.synthesiseRestoredDependency(jArt, jPreamble, siblingPackageNames(allArtsJvm, jArt.packageName)) {
-      case Err(e) -> return Err(error = "restored JVM dep '" + jArt.dllPath + "' failed to synthesise: " + RP.errorMessage(e))
-      case Ok(syn) -> restored.add(syn)
     }
   }
   reportStaleDependencies(restored, findCompiledStdlibDirJvm())

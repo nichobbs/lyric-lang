@@ -15,7 +15,7 @@ import Lyric.RestoredPackages as RP
 
 /// Note the restored artifacts of a build and print a W0044 warning for each stale one.  `sdkDir` is the compiler's own
 /// library directory for the target: a dependency loaded from it is not recorded or checked (D1551).
-pub func reportStaleDependencies(artifacts: in List[RP.SynthesisedArtifact], sdkDir: in String): Unit {
+pub func reportStaleDependencies(artifacts: in List[RP.LoadedArtifact], sdkDir: in String): Unit {
   val deps: List[RestoredDependency] = newList()
   // A bundle holds one artifact per package in one assembly or JAR: its interfaces are read once.
   val read: Map[String, List[Meta.InterfaceEntry]] = newMap()

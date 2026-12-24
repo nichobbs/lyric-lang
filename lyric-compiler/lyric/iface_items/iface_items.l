@@ -1,9 +1,8 @@
 //! iface_items.l - Lyric.IfaceItems: a package interface as declaration items (docs/70 §9, phase 5b).
 //!
 //! The checker reads a dependency as `ImportedPackage.items`, the declarations of a package as
-//! the parser writes them.  A restored dependency's items come from the contract metadata's
-//! `repr` text (`Lyric.RestoredPackages.synthesiseSource`).  This package builds the same kind of
-//! items from the dependency's package interface (`Lyric.Iface`) instead, signature only: no
+//! the parser writes them.  This package builds those items for a restored dependency from
+//! its package interface (`Lyric.Iface`), signature only: no
 //! bodies, no spans, no doc comments.  `itemShapes` renders a package's items in a normal form so
 //! the two can be compared declaration by declaration (`lyric interface census`).
 package Lyric.IfaceItems
@@ -1236,64 +1235,12 @@ pub func hiddenFunctionDecls(
   found
 }
 
-/// True when every parameter and field of `i` that has a default records it as typed IR.  A call that
-/// leaves such an argument out takes the default from the interface (D482); a default the producer could
-/// not record (a shape `defaultCarriable` rejects, a generic record's field) is reachable only through
-/// the compiled thunk the contract metadata's source names, so a consumer must not read the package from
-/// its interface (D1541).
-pub func defaultsCarried(i: in Iface): Bool {
-  for d in i.decls {
-    match d.detail {
-      case IfDFunc(_, params, _, _, _, _, _) -> {
-        for p in params {
-          if p.hasDefault and not isSome(p.dflt) {
-            return false
-          }
-        }
-      }
-      // A protected type's field defaults are applied by its own constructor, never placed by a consumer.
-      case IfDRecord(_, fields) -> {
-        for f in fields {
-          if f.hasDefault and not isSome(f.dflt) and ifKindCode(d.kind) != ifKindCode(IfKProtected) {
-            return false
-          }
-        }
-      }
-      case _ -> ()
-    }
-  }
-  true
-}
-
-/// True when no two declarations of `i` have one DefPath key.  A record method and a dot-named function of the
-/// same name and parameter types (`func scaled(self: in Acc, ..)` in `Acc` and `func Acc.scaled(..)`) share a key
-/// (D1492) and differ in their defaults and in how a call names them; items built from the interface cannot tell
-/// them apart (D1541).
-pub func keysUnique(i: in Iface): Bool {
-  val seen: Map[String, Bool] = newMap()
-  for d in i.decls {
-    val key = defPathKey(d.path)
-    if seen.containsKey(key) {
-      return false
-    }
-    seen.add(key, true)
-  }
-  true
-}
-
-/// The declaration items the checker of a consumer reads a dependency from, built from the interface
-/// encoded in `bytes` (docs/70 §9, D1541).  None when the bytes do not decode, the interface is older
-/// than format 10 (no attributes: no source order, flags or extern names), a default is not carried
-/// (`defaultsCarried`) or two declarations share a key (`keysUnique`): the consumer then reads the contract
-/// metadata's source.
+/// The declaration items a consumer reads a dependency from, built from the interface encoded in `bytes` (docs/70 §9,
+/// D1541, D1565).  None when the bytes do not decode.
 pub func checkerItemsOfBytes(bytes: in slice[Byte], externNames: in Map[String, String]): Option[IfaceItemsResult] {
   val it = newDefPathInterner()
   match decodeIface(bytes, it) {
-    case Ok(i) -> if i.header.formatVersion >= 10 and defaultsCarried(i) and keysUnique(i) {
-      Some(value = itemsOfIface(i, it, externNames))
-    } else {
-      None
-    }
+    case Ok(i) -> Some(value = itemsOfIface(i, it, externNames))
     case Err(_) -> None
   }
 }
