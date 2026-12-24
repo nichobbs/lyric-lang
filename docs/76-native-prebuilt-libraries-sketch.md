@@ -584,6 +584,14 @@ written by another compiler, is `B0070`. Each record holds the SHA-256 of both
 archives (`archive_sha256`, `lto_archive_sha256`), and the one a build links
 must match, or the build is `B0070` too.
 
+The directory `<triple>` is the triple without the spellings that differ
+between hosts of one platform: `x86_64-unknown-linux-gnu` for any Linux vendor,
+`arm64-apple-darwin` for any macOS version. Release archives are staged by
+`scripts/ci/release-stage-native-stdlib.sh` (`publish.yml`, `windows-build.yml`):
+each carries the set for its own platform, built by its own compiler (the
+linux-arm64 one by a linux-x64 compiler of the same sources), and the macOS sets
+target 11.0 (arm64) and 10.15 (x86-64). The NuGet global tool package ships none.
+
 Where this differs from §7:
 
 - **Scope.** A release archive carries only its own host triple. wasm32 and

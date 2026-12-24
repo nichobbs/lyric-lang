@@ -3,8 +3,9 @@
 `lyric --internal-native-stdlib` compiles the standard library for one triple
 into archives, package interfaces and build records, and a `--target native`
 build that finds them in `lib/native-std/` needs no standard library source.
-See docs/76 §12.3 for the design as built. Release archives do not ship the set
-yet: the `publish.yml` change is a follow-up.
+See docs/76 §12.3 for the design as built. Release archives ship the set for
+their own platform. The records carry the hashes of both archives, and a build
+that links one that does not match is refused (B0070).
 
 Measured on x86_64 Linux (4 cores), a hello-world `lyric build --target native`:
 
