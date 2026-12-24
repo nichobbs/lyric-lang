@@ -2385,10 +2385,18 @@ func compileNativeProject(
             bytes = versioned
           )
         )
-        case Err(why) -> panic(
-          "Lyric.LlvmBridge: a package interface could not record its version: " +
-            why
-        )
+        case Err(why) -> {
+          val problems: List[Diagnostic] = newList()
+          problems.add(
+            errorDiagnostic(
+              "I0005",
+              "the interface of " + dottedPath(ownFiles0[mei].packageDecl.path) + " could not record its version: " + why,
+              pointSpan(initialPosition())
+            )
+          )
+          val _ = DiagUtil.diagReportAndAbort(problems)
+          return false
+        }
       }
       case None -> ()
     }

@@ -786,12 +786,25 @@ func jvmInterfaceTarget(): List[String] {
 
 // The package interface (docs/70 §9.6) as a `META-INF/lyric/<Pkg>.lyri` JAR
 // entry, or nothing when the build produced none (an executable).
-func interfaceZipBytes(outcomes: in List[IfaceBuild.IfaceOutcome], version: in String): Option[List[Byte]] {
+func interfaceZipBytes(
+  outcomes: in List[IfaceBuild.IfaceOutcome],
+  version: in String,
+  pkgName: in String,
+  problems: in List[Diagnostic],
+): Option[List[Byte]] {
   match IfaceBuild.builtBytesOf(outcomes) {
     case Some(bytes) -> match IfaceBuild.withPackageVersionBytes(bytes, version) {
       case Ok(versioned) -> Some(value = utf8SliceToByteList(versioned))
-      // The interface was built by this compiler, so it is format 16.
-      case Err(why) -> panic("Jvm.Bridge: a package interface could not record its version: " + why)
+      case Err(why) -> {
+        problems.add(
+          errorDiagnostic(
+            "I0005",
+            "the interface of " + pkgName + " could not record its version: " + why,
+            pointSpan(initialPosition())
+          )
+        )
+        None
+      }
     }
     case None -> None
   }
@@ -909,9 +922,9 @@ func collectRestoredGenericFuncsJvm(artifacts: in List[LoadedArtifact]): List[Fu
   var ai = 0
   while ai < artifacts.count {
     pipeAddGenericFuncs(
-      pipeRestoredItemsWithImports(artifacts[ai].source, artifacts[ai].contract.imports),
+      pipeRestoredItemsWithImports(artifacts[ai].source, artifacts[ai].imports),
       dottedPath(artifacts[ai].source.packageDecl.path),
-      pipeOriginImportsFrom(artifacts[ai].contract.wholeImports, artifacts[ai].contract.selectedImports),
+      pipeOriginImportsFrom(artifacts[ai].wholeImports, artifacts[ai].selectedImports),
       true,
       false,
       genFuncs
@@ -3787,9 +3800,9 @@ func jvmProjectFrontEnd(
       restoredExternNames,
       a.packageName,
       a.source,
-      a.contract.imports,
-      a.contract.wholeImports,
-      a.contract.reexports
+      a.imports,
+      a.wholeImports,
+      a.reexports
     )
     val declared = a.source.copy(items = pipeInterfaceItems(restoredIfaces, names, a.packageName))
     // The interface spells types as written; the registries take `array[N, T]` and `buffer[T]` as the lists they are (D167, D185).
@@ -3801,10 +3814,10 @@ func jvmProjectFrontEnd(
       ImportedPackage(
         name = synArt.packageName,
         items = pipeCrossPackageItemsOf(rf.items),
-        imports = pipeRestoredImportNames(rf, synArt.contract.imports),
-        wholeImports = pipeRestoredWholeImportNames(rf, synArt.contract.wholeImports),
-        selectedImports = pipeRestoredSelectedImportNames(rf, synArt.contract.selectedImports),
-        reexports = pipeRestoredReexportNames(rf, synArt.contract.reexports)
+        imports = pipeRestoredImportNames(rf, synArt.imports),
+        wholeImports = pipeRestoredWholeImportNames(rf, synArt.wholeImports),
+        selectedImports = pipeRestoredSelectedImportNames(rf, synArt.selectedImports),
+        reexports = pipeRestoredReexportNames(rf, synArt.reexports)
       )
     )
   }
@@ -4269,16 +4282,16 @@ pub func compileProjectToJarBundledWithRestored(
     // A dependency's source keeps no imports; the contract records them,
     // with their forms, for the origin-scope markers a specialised copy of
     // this package's generics resolves through (docs/01 §9.2, D141).
-    val raContract = projArtifacts[rpi0].contract
+    val raArt = projArtifacts[rpi0]
     addRestoredImportMarkersJvm(
       raExtMap,
-      pipeRestoredImportNames(raFile, raContract.imports),
-      pipeRestoredWholeImportNames(raFile, raContract.wholeImports),
-      raContract.selectedImports
+      pipeRestoredImportNames(raFile, raArt.imports),
+      pipeRestoredWholeImportNames(raFile, raArt.wholeImports),
+      raArt.selectedImports
     )
     extPkgMaps.add(raExtMap)
     if not pkgImportNames.containsKey(rapn) {
-      pkgImportNames.add(rapn, pipeRestoredImportNames(raFile, raContract.imports))
+      pkgImportNames.add(rapn, pipeRestoredImportNames(raFile, raArt.imports))
     }
     rpi0 = rpi0 + 1
   }
@@ -4400,7 +4413,7 @@ pub func compileProjectToJarBundledWithRestored(
     // signature (`Uuid`, imported by the producer from `Std.Uuid`) would find
     // no extern seed and descriptors would name the producer package as its
     // owner (#8639).  The contract's import list stands in for them.
-    val rf = withRestoredImports(synArt.source, pipeRestoredImportNames(synArt.source, synArt.contract.imports))
+    val rf = withRestoredImports(synArt.source, pipeRestoredImportNames(synArt.source, synArt.imports))
     // #6668: seed through the SAME `extPkgNames`/`extPkgMaps` pair (now
     // including every restored artifact, registered above) that userFile
     // and every stdlib file use — an empty seed here left the restored
@@ -4961,7 +4974,13 @@ pub func compileProjectToJarBundledWithRestored(
   val (fAnnoName, fAnnoData) = annotationMetaZipEntry(userFile, dottedPath(uf.packageDecl.path))
   contractEntryNames.add(fAnnoName)
   contractEntryDatas.add(fAnnoData)
-  match interfaceZipBytes(userIface, jarVersion) {
+  val userIfaceProblems: List[Diagnostic] = newList()
+  val userIfaceBytes = interfaceZipBytes(userIface, jarVersion, dottedPath(uf.packageDecl.path), userIfaceProblems)
+  val userNoFiles: List[String] = newList()
+  if pipeGateTo(sink, dottedPath(uf.packageDecl.path), userNoFiles, userIfaceProblems) {
+    return false
+  }
+  match userIfaceBytes {
     case Some(ifData) -> {
       contractEntryNames.add(interfaceZipName(dottedPath(uf.packageDecl.path)))
       contractEntryDatas.add(ifData)
@@ -5064,7 +5083,13 @@ pub func compileProjectToJarBundledWithRestored(
             val (ffAnnoName, ffAnnoData) = annotationMetaZipEntry(f, pkgName)
             contractEntryNames.add(ffAnnoName)
             contractEntryDatas.add(ffAnnoData)
-            match interfaceZipBytes(siblingIface, jarVersion) {
+            val siblingIfaceProblems: List[Diagnostic] = newList()
+            val siblingIfaceBytes = interfaceZipBytes(siblingIface, jarVersion, pkgName, siblingIfaceProblems)
+            val siblingNoFiles: List[String] = newList()
+            if pipeGateTo(sink, pkgName, siblingNoFiles, siblingIfaceProblems) {
+              return false
+            }
+            match siblingIfaceBytes {
               case Some(ifData) -> {
                 contractEntryNames.add(interfaceZipName(pkgName))
                 contractEntryDatas.add(ifData)

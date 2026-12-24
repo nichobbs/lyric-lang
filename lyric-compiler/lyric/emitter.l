@@ -648,16 +648,16 @@ func stdlibClosureNames(arts: in List[RP.RestoredArtifact], sources: in List[Str
     match mapGet(byName, n) {
       case Some(a) -> {
         seen.add(n, true)
-        for m in a.contract.imports {
+        for m in a.imports {
           written.add(m)
         }
-        for m in a.contract.wholeImports {
+        for m in a.wholeImports {
           written.add(m)
         }
-        for m in a.contract.reexports {
+        for m in a.reexports {
           written.add(m)
         }
-        for m in a.contract.selectedImports {
+        for m in a.selectedImports {
           match Str.indexOf(m, "::") {
             case Some(at) -> written.add(m.substring(0, at))
             case None -> written.add(m)
@@ -2053,7 +2053,7 @@ pub func compilerClosureDllPaths(testSource: in String, libDir: in String): Comp
   // self-hosted set is incomplete (a staging gap).
   val shDir = Path.join(libDir, "selfhosted")
   // D111: prefer the SINGLE self-hosted compiler bundle (`Lyric.Compiler.dll`)
-  // when staged.  It carries every compiler package as a `Lyric.Contract.<Pkg>`
+  // when staged.  It carries every compiler package as a `Lyric.Interface.<Pkg>`
   // resource, so `loadRestoredPackage` yields one artifact per package from the
   // one DLL — and `assemblySimpleNameFromDll` derives every AssemblyRef from the
   // bundle's file stem (`Lyric.Compiler`).  The bundle's in-bundle cross-package
@@ -2066,12 +2066,12 @@ pub func compilerClosureDllPaths(testSource: in String, libDir: in String): Comp
   if closure.count > 0 and File.fileExists(bundle) {
     // #6628: a bundle that merely EXISTS may still be a stale build from
     // before one of the closure's packages was added or wired in — verify
-    // every closure package is actually embedded (as a `Lyric.Contract.<Pkg>`
+    // every closure package is actually embedded (as a `Lyric.Interface.<Pkg>`
     // resource) before trusting the bundle wholesale.  Trusting existence
     // alone silently produced wrong runtime results (a missing package's
     // symbols resolve against whatever stale/partial state the bridge falls
     // back to) instead of a build failure naming the gap.
-    val entries = Meta.readAllContractsFromFile(bundle)
+    val entries = Meta.readAllInterfacesFromFile(bundle)
     val bundlePkgs: List[String] = newList()
     var ei = 0
     while ei < entries.count {

@@ -35,7 +35,6 @@ import Std.String as String
 import Lyric.Parser
 import Lyric.Lexer
 import Lyric.RestoredPackages
-import Lyric.ContractMeta as Meta
 import Lyric.Weaver as Weaver
 import Lyric.ContractElaborator as CE
 import Lyric.BareFuncRef as BareFuncRef
@@ -4510,8 +4509,7 @@ pub record StdlibConst {
 // literal in `Int` range, a negated one included.  The stdlib compiles to
 // another assembly, and a literal constant there has no initialised field to
 // read (its own package inlines it), so the consumer must inline it too.
-// This is the surface contract metadata carries for restored packages
-// (`Lyric.ContractMeta.reprForInlinableVal`); any other module-level value
+// This is the surface a restored package carries; any other module-level value
 // is not reachable from another assembly.
 pub func stdlibInlinableConstMsil(it: in Item): Option[StdlibConst] {
   val isPub = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
@@ -25532,7 +25530,7 @@ func ensureAssemblyRefForArtifact(cctx: in CodegenCtx, packageName: in String): 
   // against the actual producer DLL.  The artifact carries the version
   // string the producer's bundle was built with — populated by
   // `Lyric.RestoredPackages.loadRestoredPackage` from the embedded
-  // `Lyric.Contract` resource (slice 2b / 2b-and-version, #1364).
+  // interface.
   // Unknown package (not in `cctx.restoredArtifacts`) falls back to
   // `0.0` — that path only fires when an ad-hoc caller registers a
   // record / func TypeRef without going through `registerRestoredArtifactTokens`,
@@ -25562,82 +25560,49 @@ func lookupRestoredArtifactVersion(cctx: in CodegenCtx, packageName: in String):
   ""
 }
 
-// True iff `c` is an identifier continuation (ASCII).
-@pure
-func isIdentChar(c: in Char): Bool {
-  c == '_' or (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
-}
-
-// Walk a union decl's `repr` for case names.  The contract `repr` for
-// unions is the canonical source-level form, e.g.
-// `pub union Maybe { case Some(v: Int), case None }`.  Case names
-// follow the literal `case ` keyword and are terminated by `(`, ` `,
-// `,`, or `}`.
-func registerUnionCases(
-  cctx: in CodegenCtx, packageName: in String, unionName: in String, decl: in Meta.ContractDecl
-): Unit {
-  val repr = decl.repr
-  val needle = "case "
-  var idx = 0
-  // Loop exits via the early `return`s below (`indexOf` no-match
-  // or `nameStart >= repr.length`); `idx` is non-negative by
-  // construction (#1279).
-  //
-  // Search the remainder from `idx` with the 1-arg `indexOf` and re-base to an
-  // absolute offset: the self-hosted backends lower only the single-argument
-  // `String.indexOf` intrinsic (a 2-arg `indexOf(needle, idx)` would fall
-  // through to the unsupported-method throw stub at run time, #4025), and the
-  // codebase deliberately keeps string handling free of per-backend BCL
-  // overloads so MSIL and JVM emit identical code (cf. `Std.String.split`).
-  while true {
-    val rel = String.indexOfRaw(repr.substring(idx, repr.length - idx), needle)
-    if rel < 0 {
-      return
-    }
-    val hit = idx + rel
-    val nameStart = hit + needle.length
-    if nameStart >= repr.length {
-      return
-    }
-    var j = nameStart
-    while j < repr.length and isIdentChar(String.charAtOrReplacement(repr, j)) {
-      j = j + 1
-    }
-    if j > nameStart {
-      val caseName = repr.substring(nameStart, j - nameStart)
-      val ctorKey = packageName + "." + unionName + "_" + caseName
-      if cctx.unionCaseCtorByName.containsKey(caseName) {
-        match mapGet(cctx.unionCaseCtorByName, caseName) {
-          case Some(lst) -> {
-            if not lst.contains(ctorKey) {
-              lst.add(ctorKey)
-            }
+// Register the cases of a restored union in `unionCaseCtorByName` / `caseParentUnion`.
+func registerUnionCases(cctx: in CodegenCtx, packageName: in String, unionName: in String, decl: in UnionDecl): Unit {
+  for c in decl.cases {
+    val caseName = c.name
+    val ctorKey = packageName + "." + unionName + "_" + caseName
+    if cctx.unionCaseCtorByName.containsKey(caseName) {
+      match mapGet(cctx.unionCaseCtorByName, caseName) {
+        case Some(lst) -> {
+          if not lst.contains(ctorKey) {
+            lst.add(ctorKey)
           }
-          case None -> ()
         }
-      } else {
-        val ctorKeyList1: List[String] = newList()
-        ctorKeyList1.add(ctorKey)
-        cctx.unionCaseCtorByName.add(caseName, ctorKeyList1)
+        case None -> ()
       }
-      if not cctx.caseParentUnion.containsKey(ctorKey) {
-        cctx.caseParentUnion.add(ctorKey, packageName + "." + unionName)
-      }
+    } else {
+      val keys: List[String] = newList()
+      keys.add(ctorKey)
+      cctx.unionCaseCtorByName.add(caseName, keys)
     }
-    idx = j
+    if not cctx.caseParentUnion.containsKey(ctorKey) {
+      cctx.caseParentUnion.add(ctorKey, packageName + "." + unionName)
+    }
   }
 }
 
-// Register one type-shaped decl from a restored artifact: allocates
+// Register one type declaration of a restored package: allocates
 // the TypeRef row (cached in `ffiTypeRefs`), seeds the simple-name
 // lookup in `typeFqnByName`, and for unions, also seeds case names
 // in `unionCaseCtorByName` (multimap since #2899; same-named cases from
 // different unions are all stored and disambiguated at lookup sites via
-// `pickCaseFqnByScope` / `pickCaseFqnByScrutinee`).
-func registerRestoredTypeDecl(
-  cctx: in CodegenCtx, packageName: in String, decl: in Meta.ContractDecl, asmRefRow: in Int
-): Unit {
-  val typeName = decl.name
+// `pickCaseFqnByScope` / `pickCaseFqnByScrutinee`).  Any other item is ignored.
+func registerRestoredTypeDecl(cctx: in CodegenCtx, packageName: in String, it: in Item, asmRefRow: in Int): Unit {
+  val typeName = match it.kind {
+    case IRecord(d) -> d.name
+    case IExposedRec(d) -> d.name
+    case IUnion(d) -> d.name
+    case IEnum(d) -> d.name
+    case IInterface(d) -> d.name
+    case IOpaque(d) -> d.name
+    case IProtected(d) -> d.name
+    case IDistinctType(d) -> d.name
+    case _ -> return
+  }
   val typeFqn = packageName + "." + typeName
 
   val typeRefKey = packageName + "/" + typeFqn
@@ -25648,8 +25613,9 @@ func registerRestoredTypeDecl(
 
   registerTypeFqnCandidate(cctx, typeName, typeFqn)
 
-  if decl.kind == "union" {
-    registerUnionCases(cctx, packageName, typeName, decl)
+  match it.kind {
+    case IUnion(d) -> registerUnionCases(cctx, packageName, typeName, d)
+    case _ -> ()
   }
 }
 
@@ -27289,14 +27255,14 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
     // its generic functions resolves bare callees in the package's scope
     // (`originScopedFqnMsil`, D-progress-946).
     if not cctx.pkgImports.containsKey(art.packageName) {
-      cctx.pkgImports.add(art.packageName, art.contract.imports)
+      cctx.pkgImports.add(art.packageName, art.imports)
     }
     if not cctx.pkgWholeImports.containsKey(art.packageName) {
       invalidateImportClosuresMsil(cctx)
-      cctx.pkgWholeImports.add(art.packageName, art.contract.wholeImports)
+      cctx.pkgWholeImports.add(art.packageName, art.wholeImports)
     }
     if not cctx.pkgBareImports.containsKey(art.packageName) {
-      recordRestoredBareImportsMsil(cctx, art.packageName, art.contract.wholeImports, art.contract.selectedImports)
+      recordRestoredBareImportsMsil(cctx, art.packageName, art.wholeImports, art.selectedImports)
     }
     // The package's extern types map the Lyric names in its signatures to CLR
     // types.  Without them a `pub func` that returns or takes one encodes it
@@ -27311,14 +27277,10 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
         case _ -> ()
       }
     }
-    var di = 0
-    while di < art.contract.decls.count {
-      val decl = art.contract.decls[di]
-      val k = decl.kind
-      if k == "record" or k == "union" or k == "enum" or k == "interface" or k == "opaque" or k == "protected" or k == "distinct" {
-        registerRestoredTypeDecl(cctx, art.packageName, decl, asmRefRow)
+    for it in art.source.items {
+      if match it.visibility { case Some(VisPub(_)) -> true; case _ -> false } {
+        registerRestoredTypeDecl(cctx, art.packageName, it, asmRefRow)
       }
-      di = di + 1
     }
     ai = ai + 1
   }

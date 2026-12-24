@@ -1,0 +1,3 @@
+# A restored library is read only from its package interfaces (D1565 slices 2 and 3)
+
+No build step reads a dependency's contract metadata. The loader takes each package's name, version, `[layers]` class, imports and re-exports from its `Lyric.Interface` resources, the MSIL code generator registers types and union cases from the interface items, and the compiler-bundle completeness check and stage scripts look for the interface resources. A restored library now needs interfaces of format 16 (I0014 otherwise), so libraries built by v0.7.17 or earlier must be rebuilt and republished. The contract metadata is still written until slice 6.

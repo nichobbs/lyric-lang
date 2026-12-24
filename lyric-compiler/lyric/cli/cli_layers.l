@@ -67,8 +67,8 @@ func checkProjectLayers(
     match RP.loadRestoredPackage(dllPath) {
       case Ok(artifacts) -> {
         for a in artifacts {
-          if a.contract.purity != "" and not classes.containsKey(a.packageName) {
-            classes[a.packageName] = a.contract.purity
+          if a.purity != "" and not classes.containsKey(a.packageName) {
+            classes[a.packageName] = a.purity
           }
         }
       }
@@ -78,8 +78,8 @@ func checkProjectLayers(
   Layers.addSourceClasses(Emitter.findStdlibSources(), classes)
   // No stdlib source in a release install: the installed bundle's contract records each package's class (docs/70 phase 5c, D1551).
   for a in Emitter.compiledStdlibArtifactsAll(false) {
-    if a.contract.purity != "" and not classes.containsKey(a.packageName) {
-      classes[a.packageName] = a.contract.purity
+    if a.purity != "" and not classes.containsKey(a.packageName) {
+      classes[a.packageName] = a.purity
     }
   }
   val ds = Layers.checkLayers(cfg, files, classes)

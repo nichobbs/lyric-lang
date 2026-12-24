@@ -1445,11 +1445,11 @@ pub func resolveAllNugetAssets(mfDir: in String): ResolvedNugetAssets {
 /// Split `resolveNugetAssets`'s output into Lyric-package restored-dep
 /// entries versus genuine third-party .NET assemblies, so a `[nuget]`
 /// dependency on another Lyric package (e.g. `Lyric.Web`) gets its
-/// declared signatures from its embedded `Lyric.Contract` resource — the
+/// declared signatures from its embedded package interface — the
 /// same path a workspace/path dependency already uses — instead of only
 /// ever reaching the raw-metadata auto-FFI index, whose signature guesses
-/// can misread a function's arity (#5004). A DLL with no `Lyric.Contract`
-/// resource is a real third-party library and keeps going through
+/// can misread a function's arity (#5004). A DLL with neither a `Lyric.Interface`
+/// nor a `Lyric.Contract` resource is a real third-party library and keeps going through
 /// auto-FFI. Returns (restoredDlls entries formatted "name\tpath" — the
 /// same shape workspace/path deps use, appendable directly to that list —
 /// thirdPartyPaths bare paths for `nugetAssemblyPaths`).
@@ -1457,8 +1457,9 @@ pub func partitionNugetLyricDeps(nugetPaths: in List[String]): (List[String], Li
   val restoredEntries: List[String] = newList()
   val thirdPartyPaths: List[String] = newList()
   for path in nugetPaths {
-    val contracts = Meta.readAllContractsFromFile(path)
-    if contracts.count > 0 {
+    // A library built before interfaces has only the contract resource: it stays a Lyric dependency, so loading it
+    // reports I0014 rather than treating it as a foreign assembly.
+    if Meta.readAllInterfacesFromFile(path).count > 0 or Meta.readAllContractsFromFile(path).count > 0 {
       restoredEntries.add(stemOf(Path.basename(path), 4) + "\t" + path)
     } else {
       thirdPartyPaths.add(path)

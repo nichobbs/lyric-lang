@@ -1063,7 +1063,7 @@ lyric build -o <dir> <file.l>          # write output files to <dir>
 lyric build --manifest lyric.toml      # build from project manifest
                                        # (with [project] output = "single", bundles every
                                        # [project.packages] entry into one DLL with one
-                                       # Lyric.Contract.<Pkg> resource per package)
+                                       # Lyric.Interface.<Pkg> resource per package)
                                        # auto-restores [dependencies] when lyric.lock is missing/stale
                                        # ([nuget]/[maven] edits aren't detected — run `lyric restore`)
                                        # --target native (N9.7, #6809) compiles a project's own
@@ -1728,7 +1728,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `W0041` | retired | Formerly: a `pub async func` exported from a `--shape component` build was a blocking WIT function. Since D184 it is a WIT `async func`, so the warning is no longer issued. |
 | `W0042` | retired | Formerly: `.count` on a `slice[T]`. Since D358 it is the error `T0228`. |
 | `W0043` | warning | The interface of a dependency cannot be read, so its functions are not checked against V0002 on the typed IR (docs/70 §10.3, D1185) |
-| `I0014` | error | A restored library has no package interface, or one older than format 15: it was built by an older lyric. Rebuild and republish it, then restore |
+| `I0014` | error | A restored library has no package interface, or one older than format 16: it was built by an older lyric. Rebuild and republish it, then restore |
 | `W0044` | warning | A restored package was built against a different public surface of another restored package than the one this build restores; rebuild it against the restored one, or restore the version it was built against. Any surface change warns, an added declaration included |
 
 ### Emitter (E-series)

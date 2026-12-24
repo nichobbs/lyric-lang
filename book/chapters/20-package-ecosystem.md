@@ -1,6 +1,6 @@
 # The Package Ecosystem
 
-Lyric's package system sits on top of NuGet — the same registry that serves the broader .NET ecosystem. A Lyric package is a .NET assembly with a special embedded resource called `Lyric.Contract` that encodes the package's public signatures, contracts, and types. `lyric restore` pulls dependencies from NuGet; `lyric publish` pushes your package back. This design means Lyric packages and .NET packages coexist in the same registry and share the same tooling infrastructure.
+Lyric's package system sits on top of NuGet — the same registry that serves the broader .NET ecosystem. A Lyric package is a .NET assembly with embedded package interfaces (`Lyric.Interface.<Pkg>` resources) that record the package's public signatures, contracts, and types. `lyric restore` pulls dependencies from NuGet; `lyric publish` pushes your package back. This design means Lyric packages and .NET packages coexist in the same registry and share the same tooling infrastructure.
 
 This chapter walks through the full lifecycle of a Lyric package: writing the manifest, restoring and building with dependencies, understanding what contract metadata is and why it matters, annotating your public API with stability guarantees, and using `lyric public-api-diff` to enforce SemVer discipline.
 
@@ -56,8 +56,8 @@ output_assembly = "MyApp.dll"    # only meaningful when output = "single"
 
 Output modes:
 
-- **`output = "single"`** — every package in `[project.packages]` compiles into one DLL named `output_assembly` (defaulting to `<name>.dll`); that name is the assembly's identity, so `lyric build -o other.dll` writes the file under another name and leaves the assembly name alone (D1531). The bundled DLL carries one `Lyric.Contract.<Pkg>` resource per package. Cross-package calls within the project skip the binary contract round-trip and resolve through the in-process symbol table at compile time. Pair with the `internal` visibility tier (chapter 6) to expose symbols across packages within the project without leaking them to downstream consumers.
-- **`output = "per-package"`** — every package emits to its own DLL, the legacy shape the bootstrap stdlib uses. Each DLL carries one `Lyric.Contract` resource describing its own surface.
+- **`output = "single"`** — every package in `[project.packages]` compiles into one DLL named `output_assembly` (defaulting to `<name>.dll`); that name is the assembly's identity, so `lyric build -o other.dll` writes the file under another name and leaves the assembly name alone (D1531). The bundled DLL carries one `Lyric.Interface.<Pkg>` resource per package. Cross-package calls within the project skip the interface round-trip and resolve through the in-process symbol table at compile time. Pair with the `internal` visibility tier (chapter 6) to expose symbols across packages within the project without leaking them to downstream consumers.
+- **`output = "per-package"`** — every package emits to its own DLL, the legacy shape the bootstrap stdlib uses. Each DLL carries one `Lyric.Interface.<Pkg>` resource describing its own surface.
 
 Every package in `[project.packages]` is type-checked and emitted on every target, whether or not the entry package imports it; a type error in a package nothing imports still fails the build. A package that does not apply to a target says so with a file-level `@cfg(target = "dotnet")` (or `"jvm"`, `"native"`), which leaves it empty on the other targets.
 
@@ -78,7 +78,7 @@ lyric publish   # packs and pushes the package to NuGet
 
 `lyric restore` reads `[dependencies]` and `[dev-dependencies]` from your manifest, generates a temporary `.csproj`, and shells out to `dotnet restore`. Transitive resolution populates the standard NuGet cache. Nothing is placed in your source tree.
 
-`lyric build --manifest lyric.toml` resolves `import <Pkg>` declarations in your source files against the restored packages. For each dependency it reads the embedded `Lyric.Contract` resource from the restored DLL and feeds the public surface into the import pipeline — the same pipeline that type-checks local packages. The contract resource is what matters for compilation; you never need the dependency's source code.
+`lyric build --manifest lyric.toml` resolves `import <Pkg>` declarations in your source files against the restored packages. For each dependency it reads the embedded package interfaces from the restored DLL and feeds the public surface into the import pipeline — the same pipeline that type-checks local packages. The interface is what matters for compilation; you never need the dependency's source code. An interface must be format 16 or later, so a library built by an older compiler is refused (I0014) until it is rebuilt and republished.
 
 ```sh
 lyric build --manifest lyric.toml
@@ -94,14 +94,14 @@ lyric build --manifest lyric.toml
 Every Lyric compilation produces two artifacts:
 
 - `<name>.dll` — the .NET assembly containing executable IL.
-- An embedded `Lyric.Contract` resource inside that DLL — a JSON encoding of every `pub` declaration: signatures, contracts (`requires`/`ensures`/`invariant`), types, and stability annotations.
+- An embedded `Lyric.Interface.<Pkg>` resource inside that DLL — a binary record of every `pub` declaration: signatures, contracts (`requires`/`ensures`/`invariant`), types, and stability annotations.
 
-The contract resource is the unit of truth for downstream compilation. When another project imports your package, the compiler reads the contract resource from your DLL rather than re-parsing your source. This has a practical consequence for incremental builds: a change to a function body that does not touch any `pub` declaration does not invalidate downstream compilation caches. Only a change that modifies the contract resource — adding, removing, or changing a `pub` signature or contract clause — triggers recompilation of dependents.
+The interface is the unit of truth for downstream compilation. When another project imports your package, the compiler reads the interface from your DLL rather than re-parsing your source. This has a practical consequence for incremental builds: a change to a function body that does not touch any `pub` declaration does not invalidate downstream compilation caches. Only a change that modifies the interface — adding, removing, or changing a `pub` signature or contract clause — triggers recompilation of dependents.
 
-You can inspect the contract resource of any compiled Lyric package using `dotnet-ildasm` or a tool like `dnSpy`: look for the embedded resource named `Lyric.Contract` in the assembly manifest.
+You can print the interface of any compiled Lyric package with `lyric interface dump <your.dll>`.
 
 ::: sidebar
-**Why NuGet?** Lyric packages are .NET assemblies. The NuGet registry already exists, already works, already has tooling (Artifactory, GitHub Packages, Azure Artifacts) that every .NET shop runs. Inventing a parallel registry would mean maintaining two separate distribution systems. The tradeoff is that consuming an arbitrary NuGet package from Lyric code still requires the FFI boundary (Chapter 13) — NuGet doesn't know what a Lyric contract is — but Lyric packages distribute through infrastructure developers already know. The embedded `Lyric.Contract` resource is the Lyric-specific layer on top; it travels inside the `.nupkg` the same way any embedded resource does. See D-progress-030 and D-progress-031 in `docs/10-bootstrap-progress.md` for the full rationale.
+**Why NuGet?** Lyric packages are .NET assemblies. The NuGet registry already exists, already works, already has tooling (Artifactory, GitHub Packages, Azure Artifacts) that every .NET shop runs. Inventing a parallel registry would mean maintaining two separate distribution systems. The tradeoff is that consuming an arbitrary NuGet package from Lyric code still requires the FFI boundary (Chapter 13) — NuGet doesn't know what a Lyric interface is — but Lyric packages distribute through infrastructure developers already know. The embedded package interface is the Lyric-specific layer on top; it travels inside the `.nupkg` the same way any embedded resource does. See D-progress-030 and D-progress-031 in `docs/10-bootstrap-progress.md` for the full rationale.
 :::
 
 ## §20.4 SemVer and `lyric public-api-diff`
@@ -257,9 +257,9 @@ lyric build --manifest lyric.toml   # finds std.core, std.io, etc. from LYRIC_ST
 
    Build a single-package Lyric library and keep a copy of the DLL as `v1.0.0.dll`. Then remove one `@stable` function and one `@experimental` function, rebuild, and run `lyric public-api-diff v1.0.0.dll <new.dll>`. What does the output report for each removal? What exit code does the tool return, and what version bump does that imply?
 
-4. **Inspecting the `Lyric.Contract` resource**
+4. **Inspecting a package interface**
 
-   Build a small Lyric package with two `pub` functions and one private function. Use `dotnet-ildasm` or `dnSpy` to inspect the embedded resources of the resulting `.dll`. What is in the `Lyric.Contract` resource? Is the private function listed? What fields does each declaration entry contain?
+   Build a small Lyric package with two `pub` functions and one private function. Run `lyric interface dump` on the resulting `.dll`. Is the private function listed? What does each declaration's line record, and what does the header record?
 
 5. **Split-file mode**
 

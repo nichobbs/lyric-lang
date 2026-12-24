@@ -10,10 +10,10 @@
 # Bundling the whole `Lyric.Cli` import closure into ONE assembly makes every
 # cross-package reference in-bundle (internal), sidestepping the corruption.
 # The bundle also carries each package's `pub val` constants in its
-# `Lyric.Contract.<Pkg>` metadata (the original #3086 reason this staging
+# `Lyric.Interface.<Pkg>` metadata (the original #3086 reason this staging
 # exists — the retired F# writer dropped them).
 #
-# `loadRestoredPackage` yields one artifact per `Lyric.Contract.<Pkg>` resource
+# `loadRestoredPackage` yields one artifact per `Lyric.Interface.<Pkg>` resource
 # from the single DLL, and `assemblySimpleNameFromDll` derives every AssemblyRef
 # from the bundle's file stem (`Lyric.Compiler`), so a consumer self-test
 # resolves a self-consistent compiler from the one file.
@@ -62,16 +62,16 @@ fi
 
 # Content check (#4043): the old per-package staging asserted the CLI and both
 # backends emitted as their own DLLs.  The single bundle has no per-package
-# files, so verify instead that it carries the embedded `Lyric.Contract.<Pkg>`
+# files, so verify instead that it carries the embedded `Lyric.Interface.<Pkg>`
 # metadata resource for each — a dropped import path (e.g. a missing JVM-backend
 # edge) would otherwise yield a bundle that links but silently lacks a backend.
 for pkg in Lyric.Cli Msil.Codegen Jvm.Codegen; do
   # `grep -a` reads the DLL as text directly (no `strings`, which Git Bash on
   # the Windows runners lacks); the resource name is plain UTF-8 in the
   # metadata string heap.
-  found="$(grep -a -c -F "Lyric.Contract.$pkg" "$bundle" || true)"
+  found="$(grep -a -c -F "Lyric.Interface.$pkg" "$bundle" || true)"
   if [[ "$found" -eq 0 ]]; then
-    echo "stage-selfhosted-compiler: bundle is missing the Lyric.Contract.$pkg resource (malformed emit?)" >&2
+    echo "stage-selfhosted-compiler: bundle is missing the Lyric.Interface.$pkg resource (malformed emit?)" >&2
     exit 1
   fi
 done

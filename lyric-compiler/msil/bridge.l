@@ -2641,14 +2641,7 @@ func artifactsWithInterfaceItems(
 ): List[LoadedArtifact] {
   val res: List[LoadedArtifact] = newList()
   for a in arts {
-    val names = pipeRestoredExternNames(
-      externNames,
-      a.packageName,
-      a.source,
-      a.contract.imports,
-      a.contract.wholeImports,
-      a.contract.reexports
-    )
+    val names = pipeRestoredExternNames(externNames, a.packageName, a.source, a.imports, a.wholeImports, a.reexports)
     res.add(a.copy(source = a.source.copy(items = pipeInterfaceItems(dep, names, a.packageName))))
   }
   res
@@ -2776,9 +2769,9 @@ func stdlibPackagesFromArtifacts(
       externNames,
       art.packageName,
       art.source,
-      art.contract.imports,
-      art.contract.wholeImports,
-      art.contract.reexports
+      art.imports,
+      art.wholeImports,
+      art.reexports
     )
     val declared = pipeInterfaceItems(dep, names, art.packageName)
     pkgs.add(
@@ -2786,11 +2779,11 @@ func stdlibPackagesFromArtifacts(
         name = art.packageName,
         items = pipeCrossPackageItemsOf(declared),
         file = art.source.copy(items = declared),
-        imports = pipeRestoredImportNames(art.source, art.contract.imports),
-        wholeImports = pipeRestoredWholeImportNames(art.source, art.contract.wholeImports),
+        imports = pipeRestoredImportNames(art.source, art.imports),
+        wholeImports = pipeRestoredWholeImportNames(art.source, art.wholeImports),
         importDecls = art.source.imports,
-        reexports = pipeRestoredReexportNames(art.source, art.contract.reexports),
-        selectedImports = pipeRestoredSelectedImportNames(art.source, art.contract.selectedImports),
+        reexports = pipeRestoredReexportNames(art.source, art.reexports),
+        selectedImports = pipeRestoredSelectedImportNames(art.source, art.selectedImports),
         privateGenericItems = noPrivate
       )
     )
@@ -2877,10 +2870,10 @@ func projectFrontEnd(
       ImportedPackage(
         name = rPkgName,
         items = pipeCrossPackageItemsOf(rArt.source.items),
-        imports = pipeRestoredImportNames(rArt.source, rArt.contract.imports),
-        wholeImports = pipeRestoredWholeImportNames(rArt.source, rArt.contract.wholeImports),
-        selectedImports = pipeRestoredSelectedImportNames(rArt.source, rArt.contract.selectedImports),
-        reexports = pipeRestoredReexportNames(rArt.source, rArt.contract.reexports)
+        imports = pipeRestoredImportNames(rArt.source, rArt.imports),
+        wholeImports = pipeRestoredWholeImportNames(rArt.source, rArt.wholeImports),
+        selectedImports = pipeRestoredSelectedImportNames(rArt.source, rArt.selectedImports),
+        reexports = pipeRestoredReexportNames(rArt.source, rArt.reexports)
       )
     )
   }

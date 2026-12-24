@@ -166,7 +166,8 @@ func diffEntry(
   }
 }
 
-// The public declarations of `i`, in source order.
+// The public declarations of `i`, in source order.  An interface too old to record positions (all zeros) sorts by
+// label instead, which is deterministic but not the source order.
 func apiEntries(i: in Iface, it: in DefPathInterner): List[ApiEntry] {
   val entries: List[ApiEntry] = newList()
   for d in i.decls {
