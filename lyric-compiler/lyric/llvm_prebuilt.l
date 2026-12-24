@@ -905,13 +905,20 @@ pub func prebuiltSourceFile(p: in PrebuiltPackage, externNames: in Map[String, S
     }
   }
   // The private functions that are not generic: the archive defines them, and a specialised carried body calls them.
+  // A private extern is declared as one, so the call reaches its C symbol.
   for fd in IfaceItems.hiddenFunctionDecls(p.dep.iface, p.dep.interner, externNames) {
+    val kind = match mapGet(externSymbols, fd.name) {
+      case Some(symbol) -> IExternFunc(
+        decl = ExternFuncDecl(name = fd.name, params = fd.params, ret = fd.ret, symbol = symbol, span = fd.span)
+      )
+      case None -> IFunc(decl = fd)
+    }
     items.add(
       Item(
         docComments = newList(),
         annotations = newList(),
         visibility = Some(value = VisPub(span = fd.span)),
-        kind = IFunc(decl = fd),
+        kind = kind,
         span = fd.span
       )
     )
