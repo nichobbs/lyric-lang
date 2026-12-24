@@ -140,7 +140,11 @@ pub func main(argv: in slice[String]): Int {
       return 1
     }
     val triple = if argv.length == 4 { argv[3] } else { "" }
-    return if LlvmBridge.buildNativeStdlibArchives(Emitter.findStdlibSourcesNative(), argv[1], triple, "2") { 0 } else { 1 }
+    return if LlvmBridge.buildNativeStdlibArchives(Emitter.findStdlibSourcesNative(), argv[1], triple, "2") {
+      0
+    } else {
+      1
+    }
   }
 
   // `--internal-compiler-bundle-build <entry.l> <outPath>`.  Not user-facing;

@@ -1935,10 +1935,7 @@ func isHostCollectionExtern(key: in String): Bool {
     return false
   }
   val rest = Str.substring(key, prefix.length)
-  val name = match Str.indexOf(rest, "(") {
-    case Some(at) -> Str.substring(rest, 0, at)
-    case None -> rest
-  }
+  val name = match Str.indexOf(rest, "(") { case Some(at) -> Str.substring(rest, 0, at); case None -> rest }
   name == "newList" or name == "newListWithCapacity" or name == "newMap" or name == "tryGetValue" or
     name == "dictGetKeys" or
     name == "dictGetValues"
@@ -2754,7 +2751,12 @@ func compileNativeProject(
   } else {
     match link {
       case Some(l) -> Some(
-        value = l.copy(initOrder = initOrder, ifaces = ifaceFiles, stdUnits = stdUnitNames, stdImports = allImports)
+        value = l.copy(
+          initOrder = initOrder,
+          ifaces = ifaceFiles,
+          stdUnits = stdUnitNames,
+          stdImports = allImports
+        )
       )
       case None -> None
     }
@@ -6354,7 +6356,9 @@ func nativeCompilerId(): String {
 /// implicit prelude), `Std.String` where `formatN` lowers to it, what the prebuilt libraries in `libraries` import,
 /// and everything those import.
 func stdlibClosureOf(
-  stdlib: in List[PrebuiltPackage], ownFiles: in List[SourceFile], libraries: in List[PrebuiltPackage]
+  stdlib: in List[PrebuiltPackage],
+  ownFiles: in List[SourceFile],
+  libraries: in List[PrebuiltPackage],
 ): List[PrebuiltPackage] {
   val byName: Map[String, PrebuiltPackage] = newMap()
   for p in stdlib {
@@ -6409,8 +6413,10 @@ func visitStdlibPackage(
     case None -> ()
   }
 }
+
 /// The file name of the standard library's archive, and of its ThinLTO bitcode twin.
 pub val nativeStdlibArchive: String = "libLyric.Stdlib.a"
+
 pub val nativeStdlibLtoArchive: String = "libLyric.Stdlib.lto.a"
 
 /// The standard-library packages that are .NET kernels, or built on one, and so cannot be lowered for native: a
@@ -6642,9 +6648,7 @@ func exportCrossPackageReferences(npkg: in NPackage) {
       case Some(owner) -> {
         for r in symbolsReferencedBy(f) {
           match mapGet(npkg.owners, r) {
-            case Some(other) -> if other != owner {
-              npkg.exported[r] = true
-            }
+            case Some(other) -> if other != owner { npkg.exported[r] = true }
             case None -> ()
           }
         }
@@ -7399,13 +7403,7 @@ func prebuiltUnitOf(p: in PrebuiltPackage, file: in SourceFile): CodegenUnit {
       fns.add(f)
     }
   }
-  unit.copy(
-    prebuilt = true,
-    fns = fns,
-    nativeDtors = dtors,
-    nativeLibs = libs,
-    importsStdString = false
-  )
+  unit.copy(prebuilt = true, fns = fns, nativeDtors = dtors, nativeLibs = libs, importsStdString = false)
 }
 
 /// Make each standard-library symbol of `record` a root of the reachability walk.  A symbol is `<pkg>.<fn>.<arity>`,

@@ -128,8 +128,7 @@ test "sort, a generic with an ensures clause that reaches private helpers, runs 
 }
 
 test "a derived operator of a stdlib record survives its interface" {
-  val src = "package App\n\nimport Std.Core\nimport Std.Linalg\n\n" +
-    "func main(): Int {\n" +
+  val src = "package App\n\nimport Std.Core\nimport Std.Linalg\n\n" + "func main(): Int {\n" +
     "  val a = Vec3(x = 1.0, y = 2.0, z = 3.0)\n" +
     "  println(toString((a + a).x))\n" +
     "  0\n}\n"

@@ -688,7 +688,9 @@ pub func loadPrebuiltPackage(dir: in String, name: in String): Result[PrebuiltPa
 /// The prebuilt standard library in the directory `dir` (docs/76 §7): every package with a build record there, each
 /// linking the archive `archive`.  The records and interfaces were written by this compiler (`compiler`), so no
 /// declaration hashes are computed: `B0070` for a set that was not.
-pub func loadPrebuiltStdlib(dir: in String, archive: in String, compiler: in String): Result[List[PrebuiltPackage], String] {
+pub func loadPrebuiltStdlib(
+  dir: in String, archive: in String, compiler: in String
+): Result[List[PrebuiltPackage], String] {
   val files = match File.listFiles(dir) {
     case Ok(f) -> f
     case Err(_) -> return Err(error = stdlibError(dir, "the directory cannot be read"))
@@ -909,7 +911,13 @@ pub func prebuiltSourceFile(p: in PrebuiltPackage, externNames: in Map[String, S
   for fd in IfaceItems.hiddenFunctionDecls(p.dep.iface, p.dep.interner, externNames) {
     val kind = match mapGet(externSymbols, fd.name) {
       case Some(symbol) -> IExternFunc(
-        decl = ExternFuncDecl(name = fd.name, params = fd.params, ret = fd.ret, symbol = symbol, span = fd.span)
+        decl = ExternFuncDecl(
+          name = fd.name,
+          params = fd.params,
+          ret = fd.ret,
+          symbol = symbol,
+          span = fd.span
+        )
       )
       case None -> IFunc(decl = fd)
     }
