@@ -127,6 +127,16 @@ test "sort, a generic with an ensures clause that reaches private helpers, runs 
   assertEqual(Str.trim(r.stdout), "5\n1\n9", "sort: length, smallest and largest element")
 }
 
+test "a derived operator of a stdlib record survives its interface" {
+  val src = "package App\n\nimport Std.Core\nimport Std.Linalg\n\n" + "func main(): Int {\n" +
+    "  val a = Vec3(x = 1.0, y = 2.0, z = 3.0)\n" +
+    "  println(toString((a + a).x))\n" +
+    "  0\n}\n"
+  val r = buildAndRun("derive", src)
+  assertEqualInt(r.exitCode, 0, "derive: exit 0 (stderr=" + r.stderr + ")")
+  assertEqual(Str.trim(r.stdout), "2", "derive: component-wise addition")
+}
+
 test "a package of a project builds against the compiled stdlib as a restored dependency" {
   val dir = freshTempDir("project")
   defer {

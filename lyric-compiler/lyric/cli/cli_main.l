@@ -9,6 +9,7 @@ import Std.Environment as Environment
 import Std.Errors
 import Std.String as Str
 import Lyric.Emitter as Emitter
+import Lyric.LlvmBridge as LlvmBridge
 import Lyric.Lexer
 import Lyric.Manifest as Mf
 import Lyric.Discovery as Disc
@@ -131,6 +132,21 @@ pub func main(argv: in slice[String]): Int {
 
   // Internal (D111): emit the whole compiler-package import closure of a driver
   // into a SINGLE `Lyric.Compiler.dll` bundle via the self-hosted emitter.
+  // `--internal-native-stdlib <outDir> [--triple <t>]`.  Not user-facing: builds the standard library's sources
+  // (found as a native build finds them) into the prebuilt layout a release ships (docs/76 section 7).
+  if cmd == "--internal-native-stdlib" {
+    if argv.length < 2 or (argv.length != 2 and argv.length != 4) or (argv.length == 4 and argv[2] != "--triple") {
+      printErr("usage: lyric --internal-native-stdlib <outDir> [--triple <triple>]")
+      return 1
+    }
+    val triple = if argv.length == 4 { argv[3] } else { "" }
+    return if LlvmBridge.buildNativeStdlibArchives(Emitter.findStdlibSourcesNative(), argv[1], triple, "2") {
+      0
+    } else {
+      1
+    }
+  }
+
   // `--internal-compiler-bundle-build <entry.l> <outPath>`.  Not user-facing;
   // produces the single-assembly compiler the self-tests link (sidestepping the
   // per-package cross-package emission corruption, docs/41 §R7).

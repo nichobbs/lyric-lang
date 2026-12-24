@@ -673,6 +673,24 @@ func mkItem(vis: in IfVis, kind: in ItemKind): Item {
   Item(docComments = newList(), annotations = newList(), visibility = visOf(vis), kind = kind, span = sp())
 }
 
+/// The item of the record `d`, with the `@derive(...)` the interface records for it: the checker reads the markers
+/// (component-wise `+`, field `==`, generic bounds) from the declaration, as it does from source.
+func withDerives(d: in IfDecl, vis: in IfVis, kind: in ItemKind): Item {
+  val item = mkItem(vis, kind)
+  if d.attrs.derives.count == 0 {
+    return item
+  }
+  val args: List[AnnotationArg] = newList()
+  for marker in d.attrs.derives {
+    args.add(ABare(name = marker, span = sp()))
+  }
+  val name: List[String] = newList()
+  name.add("derive")
+  val annotations: List[Annotation] = newList()
+  annotations.add(Annotation(name = ModulePath(segments = name, span = sp()), args = args, span = sp()))
+  item.copy(annotations = annotations)
+}
+
 func typeParamsOfDecl(d: in IfDecl): List[TTypeParam] {
   match d.detail {
     case IfDRecord(tps, _) -> tps
@@ -832,7 +850,8 @@ func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] 
       case None -> None
     }
     case IfKRecord -> Some(
-      value = mkItem(
+      value = withDerives(
+        d,
         d.vis,
         IRecord(
           decl = RecordDecl(

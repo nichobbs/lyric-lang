@@ -9770,6 +9770,14 @@ func isAstOnlyHelperName(name: in String): Bool {
 
 /// A function the TIR lowering refused: the build fails with the reasons it recorded (`tirTry` adds one per refusal to the census).
 func nativeLoweringFailure(u: in CodegenUnit, fn: in FunctionDecl, censusBefore: in Int): NFunc {
+  panic(
+    "Lyric.LlvmCodegen: " + u.pkgName + "." + fn.name + " cannot be lowered for --target native: " +
+      nativeLoweringReason(u, censusBefore)
+  )
+}
+
+/// Why TIR lowering refused a function: the census entries added since `censusBefore`.
+func nativeLoweringReason(u: in CodegenUnit, censusBefore: in Int): String {
   val reasons: List[String] = newList()
   if u.tir.count > 0 {
     val all = u.tir[0].census.fallbacks
@@ -9785,7 +9793,40 @@ func nativeLoweringFailure(u: in CodegenUnit, fn: in FunctionDecl, censusBefore:
     why = why + "; " + reasons[r]
     r = r + 1
   }
-  panic("Lyric.LlvmCodegen: " + u.pkgName + "." + fn.name + " cannot be lowered for --target native: " + why)
+  why
+}
+
+/// `sig` with a body that panics with `why`, for a standard-library function native cannot lower.
+func unavailableStub(ctx: in Ctx, sig: in NFunc, why: in String): NFunc {
+  val bytes = Encoding.encodeUtf8(sig.name + " is not available on --target native: " + why)
+  val gname = "unavailable." + sig.name
+  ctx.globals.add(
+    NGlobalDef(
+      name = gname,
+      linkage = "private unnamed_addr constant",
+      tyStr = "[" + toString(bytes.length + 1) + " x i8]",
+      initStr = "c\"" + escapeIrBytes(bytes) + "\\00\"",
+      align = 1
+    )
+  )
+  val body: List[NInsn] = newList()
+  body.add(NLabel(name = "entry"))
+  body.add(
+    NBitcast(
+      dest = "why",
+      fromTy = NPtr(pointee = NArray(elem = NI8, size = bytes.length + 1)),
+      value = NGlobal(name = gname),
+      toTy = NPtr(pointee = NI8)
+    )
+  )
+  val args: List[NArg] = newList()
+  args.add(NArg(ty = NPtr(pointee = NI8), value = NLocal(name = "why")))
+  args.add(NArg(ty = NPtr(pointee = NI8), value = NLocal(name = "why")))
+  args.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
+  body.add(NCallVoid(fn = NGlobal(name = "lyric_panic_msg"), args = args))
+  body.add(NUnreachable)
+  val noAttrs: List[String] = newList()
+  sig.copy(body = body, isExtern = false, attributes = noAttrs)
 }
 
 /// The lowering of `fn` from TIR, tried before the AST lowering: `sig` is the signature the AST
@@ -9946,6 +9987,19 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
       }
     }
   }
+}
+
+/// `tirTry` with a hard refusal (a panic) recorded in the census like any other.
+func tirTryTolerant(
+  ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in FunctionDecl, sig: in NFunc
+): Option[NFunc] {
+  var lowered: Option[NFunc] = None
+  try {
+    lowered = tirTry(ctx, u, maps, fn, sig)
+  } catch Bug as b {
+    u.tir[0].census.fallbacks.add(fn.name + ": " + b.message)
+  }
+  lowered
 }
 
 /// Lower each wire of `u` (D1469): the zero-initialised global slot behind each member, `bootstrap` and the accessor of each exposed member.
@@ -10405,12 +10459,30 @@ pub func codegenNativeBundle(
       }
       // Every function is lowered from its TIR; one the lowering refuses fails the build with the reason.
       val censusBefore = if u.tir.count > 0 { u.tir[0].census.fallbacks.count } else { 0 }
-      val viaTir = if u.tir.count > 0 {
-        tirTry(ctx, u, tirMaps, fn, astSignature(ctx, u.pkgName, fn, irName))
-      } else {
+      // A hard refusal panics; the standard-library build records it as a stub instead.
+      val tolerate = match separate { case Some(sep) -> sep.tolerateUnlowerable; case None -> false }
+      val viaTir = if u.tir.count == 0 {
         None
+      } else if tolerate {
+        tirTryTolerant(ctx, u, tirMaps, fn, astSignature(ctx, u.pkgName, fn, irName))
+      } else {
+        tirTry(ctx, u, tirMaps, fn, astSignature(ctx, u.pkgName, fn, irName))
       }
-      fns.add(match viaTir { case Some(f) -> f; case None -> nativeLoweringFailure(u, fn, censusBefore) })
+      fns.add(
+        match viaTir {
+          case Some(f) -> f
+          case None -> match separate {
+            case Some(sep) -> if sep.tolerateUnlowerable {
+              val why = nativeLoweringReason(u, censusBefore)
+              sep.unlowerable[irName] = why
+              unavailableStub(ctx, astSignature(ctx, u.pkgName, fn, irName), why)
+            } else {
+              nativeLoweringFailure(u, fn, censusBefore)
+            }
+            case None -> nativeLoweringFailure(u, fn, censusBefore)
+          }
+        }
+      )
       owners[irName] = u.pkgName
       // Every member (a dot-named function, a record, impl or protected method) and every declaration with a
       // visibility is exported; a private top-level function only when the interface names it (the bridge adds those).
@@ -10540,6 +10612,10 @@ pub record NativeSeparate {
   initOrder: List[String]
   /// The prebuilt packages of the build, each mapped to whether its archive has a `<Pkg>.__lyric_init` of its own.
   prebuiltInits: Map[String, Bool] = newMap()
+  /// A function TIR lowering refuses becomes a panicking stub recorded in `unlowerable` (symbol to reason) instead
+  /// of failing the build: the standard library built to archives, where a program only needs what it calls.
+  tolerateUnlowerable: Bool = false
+  unlowerable: Map[String, String] = newMap()
 }
 
 /// `<Pkg>.__lyric_init` for each package that has module globals, and the start-up function that calls them in

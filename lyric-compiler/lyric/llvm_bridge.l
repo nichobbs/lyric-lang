@@ -1588,6 +1588,33 @@ pub func compileToNativeWithFeatures(
   activeFeatures: in List[String],
   declaredFeatures: in List[String],
 ): Bool {
+  // The prebuilt standard library is consumed by the project path: a single source is a project of one package.
+  if nativeStdlibDirFor(triple, shape).length > 0 {
+    val sources: List[String] = newList()
+    sources.add(source)
+    val paths: List[String] = newList()
+    if path.length > 0 {
+      paths.add(path)
+    }
+    val packages: List[NativeSourcePackage] = newList()
+    packages.add(
+      NativeSourcePackage(name = dottedPath(parse(source).file.packageDecl.path), sources = sources, paths = paths)
+    )
+    return compileProjectToNativeWithShape(
+      packages,
+      outputPath,
+      stdlibFiles,
+      triple,
+      optLevel,
+      extraClangFlags,
+      defines,
+      activeFeatures,
+      declaredFeatures,
+      "",
+      contractsEnabled,
+      shape
+    )
+  }
   val fe = match nativeSourceFrontEnd(source, stdlibFiles, triple, defines, path, shape, activeFeatures, declaredFeatures, printDiagnostics()) {
     case Some(f) -> f
     case None -> return false
@@ -1875,6 +1902,58 @@ pub record NativeSourcePackage {
   features: Option[PackageFeatureSet] = None
 }
 
+/// `provider` without the standard library's collection externs: their bodies are host bindings, which native code
+/// generation replaces by name, so no interface carries one and none is missing.
+func withoutHostIntrinsics(
+  provider: in (SymbolId, String) -> Option[TirBuild.CarriedBody], interner: in DefPathInterner
+): (SymbolId, String) -> Option[TirBuild.CarriedBody] {
+  { sym: SymbolId, consumer: String ->
+    val none: Option[TirBuild.CarriedBody] = None
+    match defPathKeyOf(interner, sym) {
+      case Some(key) -> if isHostCollectionExtern(key) { none } else { provider(sym, consumer) }
+      case None -> provider(sym, consumer)
+    }
+  }
+}
+
+/// The DefPath keys of every function the interfaces of `packages` declare, private ones included.
+func carriedCalleeKeys(packages: in List[PrebuiltPackage]): List[String] {
+  val keys: List[String] = newList()
+  for p in packages {
+    for d in p.dep.iface.decls {
+      if ifKindCode(d.kind) == ifKindCode(IfKFunc) {
+        keys.add(defPathKey(d.path))
+      }
+    }
+  }
+  keys
+}
+
+func isHostCollectionExtern(key: in String): Bool {
+  val prefix = "Std.CollectionsHost::"
+  if not Str.startsWith(key, prefix) {
+    return false
+  }
+  val rest = Str.substring(key, prefix.length)
+  val name = match Str.indexOf(rest, "(") { case Some(at) -> Str.substring(rest, 0, at); case None -> rest }
+  name == "newList" or name == "newListWithCapacity" or name == "newMap" or name == "tryGetValue" or
+    name == "dictGetKeys" or
+    name == "dictGetValues"
+}
+
+/// Whether every source of `pkg` is a `_kernel_native/` file.
+func isNativeKernelPackage(pkg: in NativeSourcePackage): Bool {
+  if pkg.paths.count == 0 {
+    return false
+  }
+  for path in pkg.paths {
+    if not Str.contains(Str.replace(path, "\\", "/"), "/_kernel_native/") {
+      return false
+    }
+  }
+  true
+}
+
 /// True for a package that came from a dependency of the project (it has its
 /// own manifest's `@cfg` features), not one of the project's own packages.
 func isDependencyPackage(pkg: in NativeSourcePackage): Bool {
@@ -2071,9 +2150,46 @@ func compileNativeProject(
   shape: in String,
   link: in Option[PrebuiltLink],
 ): Bool {
-  val prebuilt: List[PrebuiltPackage] = match link { case Some(l) -> l.loaded; case None -> newList() }
-  val libraryRoot = match link { case Some(l) -> l.library; case None -> "" }
-  val fe = match nativeProjectFrontEnd(packages, stdlibFiles, triple, defines, activeFeatures, declaredFeatures, packageVersion, shape, printDiagnostics(), prebuilt, libraryRoot) {
+  val libraries: List[PrebuiltPackage] = match link { case Some(l) -> l.loaded; case None -> newList() }
+  val buildsStdlib = match link { case Some(l) -> l.stdlibDir.length > 0; case None -> false }
+  val stdlibDir = if buildsStdlib { "" } else { nativeStdlibDirFor(triple, shape) }
+  val ltoStdlib = match link { case Some(l) -> l.lto; case None -> false }
+  val stdlibPackages: List[PrebuiltPackage] = if stdlibDir.length > 0 {
+    val archive = Path.join(stdlibDir, if ltoStdlib { nativeStdlibLtoArchive } else { nativeStdlibArchive })
+    match loadPrebuiltStdlib(stdlibDir, archive, nativeCompilerId()) {
+      case Ok(packages0) -> packages0
+      case Err(why) -> {
+        Console.error(why)
+        return false
+      }
+    }
+  } else {
+    newList()
+  }
+  var abiErrors = 0
+  for p in stdlibPackages {
+    for e in abiMismatchErrors(p.buildRecord, runtimeAbiVersion, nativeAbiVersion) {
+      Console.error(e)
+      abiErrors = abiErrors + 1
+    }
+  }
+  if abiErrors > 0 {
+    return false
+  }
+  val prebuilt: List[PrebuiltPackage] = newList()
+  for p in libraries {
+    prebuilt.add(p)
+  }
+  for p in stdlibPackages {
+    prebuilt.add(p)
+  }
+  // With the standard library prebuilt, no source of it is read.
+  val sourceFiles: List[NativeStdlibFile] = if stdlibPackages.count > 0 { newList() } else { stdlibFiles }
+  val libraryRoot = match link {
+    case Some(l) -> if l.stdlibDir.length > 0 { everyPackage } else { l.library }
+    case None -> ""
+  }
+  val fe = match nativeProjectFrontEnd(packages, sourceFiles, triple, defines, activeFeatures, declaredFeatures, packageVersion, shape, printDiagnostics(), prebuilt, libraryRoot) {
     case Some(f) -> f
     case None -> return false
   }
@@ -2094,6 +2210,31 @@ func compileNativeProject(
   val importedPkgs = fe.importedPkgs
   val stdlib = fe.stdlib
   val stdlibByPkg = stdlib.byPkg
+  // The prebuilt packages code is generated against: the standard library's import closure (dependencies first), then
+  // the libraries.
+  val used: List[PrebuiltPackage] = newList()
+  val usedFiles: List[SourceFile] = newList()
+  val prebuiltNames: Map[String, Bool] = newMap()
+  val prebuiltFileByPkg: Map[String, SourceFile] = newMap()
+  var pfx = 0
+  while pfx < prebuilt.count {
+    prebuiltFileByPkg.add(prebuilt[pfx].name, fe.prebuiltFiles[pfx])
+    pfx = pfx + 1
+  }
+  val closure = stdlibClosureOf(stdlibPackages, ownFiles0, libraries)
+  for p in closure {
+    used.add(p)
+  }
+  for p in libraries {
+    used.add(p)
+  }
+  for p in used {
+    prebuiltNames[p.name] = true
+    match mapGet(prebuiltFileByPkg, p.name) {
+      case Some(f) -> usedFiles.add(f)
+      case None -> panic("Lyric.LlvmBridge: no interface items for the prebuilt package " + p.name)
+    }
+  }
   val componentPkgs = fe.componentPkgs
   val originImportsByPkg = fe.originImportsByPkg
 
@@ -2171,7 +2312,10 @@ func compileNativeProject(
       projInterner,
       optsRangeSubjects,
       if mei < pk.count { pk[mei].proofs } else { None },
-      Some(value = templateFiles[mei])
+      Some(value = templateFiles[mei]),
+      // The standard-library build never mode-checks the `_kernel_native` files: they are the audited FFI boundary,
+      // which the mode checker's raw-pointer rules (N0100) leave to them.  Every other file is checked.
+      buildsStdlib and mei < pk.count and isNativeKernelPackage(pk[mei])
     )
     val siblingGenerics = siblingGenericFuncs(
       importedPkgs,
@@ -2282,7 +2426,8 @@ func compileNativeProject(
           }
         }
         case None -> {
-          if isStdlibPackageName(pkg) {
+          // In the standard-library build the `Std.*` packages are the build's own.
+          if isStdlibPackageName(pkg) and not prebuiltNames.containsKey(pkg) and not buildsStdlib {
             reportMissingStdlibPackage(pkg, stdlib)
             return false
           }
@@ -2299,7 +2444,7 @@ func compileNativeProject(
   val shapeBase = parseShapeSpec(shape).base
   // A library build lowers its dependencies whole too: its own vtable thunks may call their impl methods, which
   // the partition then declares.
-  val libraryBuild = match link { case Some(l) -> l.library.length > 0; case None -> false }
+  val libraryBuild = match link { case Some(l) -> l.library.length > 0 or l.stdlibDir.length > 0; case None -> false }
   val pruneDeps = shapeBase != "module" and shapeBase != "component" and not libraryBuild
   // A package built into its own archive, or linked from one, is lowered whole: its archive defines every
   // export, and the program defines every standard-library function that archive names.
@@ -2416,7 +2561,7 @@ func compileNativeProject(
     dpi = dpi + 1
   }
   // A prebuilt archive's references into the standard library are roots: its code is not walked here.
-  for p in prebuilt {
+  for p in used {
     rootStdSymbols(p.buildRecord, reachable, fnWorklist)
   }
   walkReachableFns(fnWorklist, canonical, bareTrailing, bodyIndex, pkgOfId, reachable, pkgImports, implTypes, prune)
@@ -2454,9 +2599,12 @@ func compileNativeProject(
     }
     val monoDiags: List[Diagnostic] = newList()
     val heldBack: List[HeldBack] = newList()
-    val carried: Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]] = if prebuilt.count > 0 {
+    val carried: Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]] = if used.count > 0 {
       Some(
-        value = pipeCarriedProvider(projDepDefaults, projInterner[0], heldBack, contractsEnabled, false, ownReleaseElided)
+        value = withoutHostIntrinsics(
+          pipeCarriedProvider(projDepDefaults, projInterner[0], heldBack, contractsEnabled, false, ownReleaseElided),
+          projInterner[0]
+        )
       )
     } else {
       None
@@ -2469,7 +2617,8 @@ func compileNativeProject(
       contractsEnabled,
       ownReleaseElided,
       monoDiags,
-      carried
+      carried,
+      carriedCalleeKeys(used)
     )
     if heldBack.count > 0 {
       for h in heldBack {
@@ -2532,41 +2681,91 @@ func compileNativeProject(
     uoi = uoi + 1
   }
   var pui = 0
-  while pui < prebuilt.count {
-    units.add(prebuiltUnitOf(prebuilt[pui], fe.prebuiltFiles[pui]))
+  while pui < used.count {
+    units.add(prebuiltUnitOf(used[pui], usedFiles[pui]))
     pui = pui + 1
   }
   appendBundledUnits(toBundle, reachable, units, tirByPkg)
 
   val initOrder: List[String] = newList()
   var si = units.count - 1
-  while si >= ownFiles.count + prebuilt.count {
+  while si >= ownFiles.count + used.count {
     initOrder.add(units[si].pkgName)
     si = si - 1
   }
-  for p in prebuilt {
+  for p in used {
     initOrder.add(p.name)
   }
   for f in ownFiles {
     initOrder.add(dottedPath(f.packageDecl.path))
   }
   val stdUnitNames: List[String] = newList()
-  var sui = ownFiles.count + prebuilt.count
+  var sui = ownFiles.count + used.count
   while sui < units.count {
     stdUnitNames.add(units[sui].pkgName)
     sui = sui + 1
   }
-  val linked = match link {
-    case Some(l) -> Some(
-      value = l.copy(initOrder = initOrder, ifaces = ifaceFiles, stdUnits = stdUnitNames)
+  // A standard-library record names every package its source imports: a consumer loads its closure from them.
+  val allImports: Map[String, List[String]] = newMap()
+  if buildsStdlib {
+    for f in ownFiles {
+      val names: List[String] = newList()
+      for im in f.imports {
+        if not im.isExtern {
+          names.add(dottedPath(im.path))
+        }
+      }
+      allImports.add(dottedPath(f.packageDecl.path), names)
+    }
+  }
+  // A program or library built against the prebuilt standard library links it, and declares what it defines.
+  val linked = if stdlibPackages.count > 0 {
+    val base = match link {
+      case Some(l) -> l
+      case None -> PrebuiltLink(library = "", elsewhere = newList(), archives = newList(), lto = false)
+    }
+    val elsewhere: List[String] = newList()
+    for n in base.elsewhere {
+      elsewhere.add(n)
+    }
+    for p in closure {
+      elsewhere.add(p.name)
+    }
+    val archives: List[String] = newList()
+    for a in base.archives {
+      archives.add(a)
+    }
+    if base.library.length == 0 {
+      archives.add(Path.join(stdlibDir, if base.lto { nativeStdlibLtoArchive } else { nativeStdlibArchive }))
+    }
+    Some(
+      value = base.copy(
+        elsewhere = elsewhere,
+        archives = archives,
+        loaded = used,
+        initOrder = initOrder,
+        ifaces = ifaceFiles,
+        stdUnits = stdUnitNames
+      )
     )
-    case None -> None
+  } else {
+    match link {
+      case Some(l) -> Some(
+        value = l.copy(
+          initOrder = initOrder,
+          ifaces = ifaceFiles,
+          stdUnits = stdUnitNames,
+          stdImports = allImports
+        )
+      )
+      case None -> None
+    }
   }
   if not linkAndEmitNative(units, ownFiles.count, outputPath, triple, optLevel, extraClangFlags, shape, componentPkgs, pluginAbiFingerprint(stdlibFiles), linked) {
     return false
   }
   match link {
-    case Some(l) -> l.library.length > 0 or writeNativeInterfaces(ifaceFiles, outputPath)
+    case Some(l) -> l.library.length > 0 or l.stdlibDir.length > 0 or writeNativeInterfaces(ifaceFiles, outputPath)
     case None -> writeNativeInterfaces(ifaceFiles, outputPath)
   }
 }
@@ -2829,7 +3028,7 @@ func nativeProjectFrontEnd(
   if libraryRoot.length > 0 {
     var lri = 0
     while lri < cfgFiles.count {
-      if dottedPath(cfgFiles[lri].packageDecl.path) == libraryRoot {
+      if libraryRoot == everyPackage or dottedPath(cfgFiles[lri].packageDecl.path) == libraryRoot {
         cfgFiles[lri] = ImplDefaults.declareAllDefaultFns(cfgFiles[lri])
       }
       lri = lri + 1
@@ -2957,6 +3156,7 @@ func nativeProjectFrontEnd(
     importedPkgs.add(
       ImportedPackage(
         name = p.name,
+        stdlib = isStdlibPackageName(p.name),
         items = pipeCrossPackageItemsOf(pipeInterfaceItems(depDefaults, prebuiltExterns, p.name)),
         imports = deps,
         wholeImports = deps,
@@ -3002,6 +3202,7 @@ func nativeMiddleEndOptions(
   rangeSubjectsOut: in Map[String, String] = newMap(),
   proofs: in Option[PackageProofs] = None,
   templateFile: in Option[SourceFile] = None,
+  skipModeCheck: in Bool = false,
 ): MiddleEndOptions {
   // #7198, audited in #7201: see `compileToNativeWithFeatures`.
   MiddleEndOptions(
@@ -3029,6 +3230,7 @@ func nativeMiddleEndOptions(
     nativeIntrinsics = true,
     buildInterface = buildInterface,
     templateFile = templateFile,
+    skipModeCheck = skipModeCheck,
     interfaceTargets = nativeInterfaceTarget(),
     interfaceOut = ifaceOut,
     depDefaults = depDefaults,
@@ -3605,6 +3807,9 @@ func monoTirInputs(
   releaseElided: in Map[String, Bool],
   monoDiagsOut: in List[Diagnostic] = newList(),
   carried: in Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]] = None,
+  // The DefPath keys a body carried from a prebuilt interface may name that no package's table holds: its library's
+  // private functions and externs, and the collection externs code generation replaces by name.
+  externKeys: in List[String] = newList(),
 ): Map[String, List[LlvmTir.TirUnitInput]] {
   // The passes in the order docs/70 section 7.2 gives them: `?` is lowered into matches, contract clauses
   // into asserts (the bundled standard library's always run, the own packages' follow the manifest), then
@@ -3672,6 +3877,12 @@ func monoTirInputs(
         case Some(k) -> allNames.add(en.sym.id, k)
         case None -> ()
       }
+    }
+  }
+  for key in externKeys {
+    val sym = internDefPathKey(interner, key)
+    if not allNames.containsKey(sym.id) {
+      allNames.add(sym.id, key)
     }
   }
   val shared: List[Tir.TFnDecl] = newList()
@@ -4204,13 +4415,22 @@ func linkAndEmitNative(
     return false
   }
 
+  // The standard library built to archives: what cannot be lowered is a stub, recorded in its build records.
+  val unlowerable: Map[String, String] = newMap()
   val separate = match link {
     case Some(l) -> {
       val prebuiltInits: Map[String, Bool] = newMap()
       for p in l.loaded {
         prebuiltInits[p.name] = linkedSymbols(p).containsKey(p.name + ".__lyric_init")
       }
-      Some(value = NativeSeparate(initOrder = l.initOrder, prebuiltInits = prebuiltInits))
+      Some(
+        value = NativeSeparate(
+          initOrder = l.initOrder,
+          prebuiltInits = prebuiltInits,
+          tolerateUnlowerable = l.stdlibDir.length > 0,
+          unlowerable = unlowerable
+        )
+      )
     }
     case None -> None
   }
@@ -4269,6 +4489,9 @@ func linkAndEmitNative(
   val loadsPlugins = reachesTrustedPluginLoader(npkg)
   match link {
     case Some(l) -> {
+      if l.stdlibDir.length > 0 {
+        return emitStdlibArchives(npkg, units, l, effTriple, optLevel, extraClangFlags, unlowerable)
+      }
       if l.library.length > 0 {
         return emitNativeArchive(npkg, units, l, outputPath, effTriple, optLevel, extraClangFlags)
       }
@@ -6079,6 +6302,418 @@ func nativeLinkArg(lib: in String, isWindows: in Bool, isMac: in Bool = false): 
   }
 }
 
+// ── The prebuilt standard library (docs/76 §7, N-P2) ─────────────────────────
+/// The environment override of the directory holding `<triple>/` subdirectories of a prebuilt standard library; the
+/// default is `lib/native-std` beside the compiler.
+val stdlibDirSwitch: String = "LYRIC_NATIVE_STDLIB_DIR"
+
+/// The directory holding the prebuilt standard library for each triple, or "" when this install has none or the
+/// standard library's sources were named explicitly (`LYRIC_STD_PATH`), which then wins.
+func nativeStdlibRoot(): String {
+  if Environment.getVarOrDefault("LYRIC_STD_PATH", "").length > 0 {
+    return ""
+  }
+  val named = Environment.getVarOrDefault(stdlibDirSwitch, "")
+  if named.length > 0 {
+    return named
+  }
+  val installed = Path.join(Path.join(Environment.appBaseDirectory(), "lib"), "native-std")
+  if File.dirExists(installed) {
+    installed
+  } else {
+    ""
+  }
+}
+
+/// The directory of the prebuilt standard library a build for `triple` with output `shape` uses, or "" when it
+/// compiles the standard library from source: a wasm32 or shaped build, or a triple with no prebuilt set.
+func nativeStdlibDirFor(triple: in String, shape: in String): String {
+  if shape.length > 0 {
+    return ""
+  }
+  var effTriple = normalizeNativeTriple(triple)
+  if effTriple.length == 0 {
+    effTriple = normalizeNativeTriple(detectHostTriple())
+  }
+  val root = nativeStdlibRoot()
+  if root.length == 0 or effTriple.length == 0 or isWasmTriple(effTriple) {
+    return ""
+  }
+  val dir = Path.join(root, effTriple)
+  if File.dirExists(dir) {
+    dir
+  } else {
+    ""
+  }
+}
+
+/// The compiler identity a build record of this compiler's standard library names.
+func nativeCompilerId(): String {
+  Ver.VERSION() + " " + Ver.BUILD_ID()
+}
+
+/// The packages of `stdlib` the build reaches, dependencies first: the program's own imports, `Std.Core` (the
+/// implicit prelude), `Std.String` where `formatN` lowers to it, what the prebuilt libraries in `libraries` import,
+/// and everything those import.
+func stdlibClosureOf(
+  stdlib: in List[PrebuiltPackage],
+  ownFiles: in List[SourceFile],
+  libraries: in List[PrebuiltPackage],
+): List[PrebuiltPackage] {
+  val byName: Map[String, PrebuiltPackage] = newMap()
+  for p in stdlib {
+    byName.add(p.name, p)
+  }
+  val work: List[String] = newList()
+  work.add("Std.Core")
+  for f in ownFiles {
+    for im in f.imports {
+      work.add(dottedPath(im.path))
+    }
+    if pipeUsesFormatBuiltin(f) {
+      work.add("Std.String")
+    }
+  }
+  for l in libraries {
+    for n in l.buildRecord.imports {
+      work.add(n)
+    }
+    for n in l.buildRecord.stdPackages {
+      work.add(n)
+    }
+  }
+  val result: List[PrebuiltPackage] = newList()
+  val seen: Map[String, Bool] = newMap()
+  var i = 0
+  while i < work.count {
+    visitStdlibPackage(work[i], byName, seen, result)
+    i = i + 1
+  }
+  result
+}
+
+/// Adds `name` to `ordered` after the standard-library packages it imports.
+func visitStdlibPackage(
+  name: in String,
+  byName: in Map[String, PrebuiltPackage],
+  seen: in Map[String, Bool],
+  ordered: in List[PrebuiltPackage],
+) {
+  if seen.containsKey(name) {
+    return
+  }
+  seen[name] = true
+  match mapGet(byName, name) {
+    case Some(p) -> {
+      for dep in p.buildRecord.imports {
+        visitStdlibPackage(dep, byName, seen, ordered)
+      }
+      ordered.add(p)
+    }
+    case None -> ()
+  }
+}
+
+/// The file name of the standard library's archive, and of its ThinLTO bitcode twin.
+pub val nativeStdlibArchive: String = "libLyric.Stdlib.a"
+
+pub val nativeStdlibLtoArchive: String = "libLyric.Stdlib.lto.a"
+
+/// The standard-library packages that are .NET kernels, or built on one, and so cannot be lowered for native: a
+/// native source build compiles them only when a program reaches them, which then fails with N0007.
+func nativeUnusablePackage(pkg: in String): Bool {
+  pkg == "Std.Format" or pkg == "Std.FormatHost" or pkg == "Std.Regex" or pkg == "Std.RegexSafe" or
+    pkg == "Std.RegexHost" or
+    pkg == "Std.UnicodeHost"
+}
+
+/// Compiles every package of the standard library `stdlibFiles` for `triple` ("" for the host) into
+/// `<outDir>/<triple>/`: `libLyric.Stdlib.a` with one object per package, its bitcode twin, and per package a
+/// `<Pkg>.lyri` and a `<Pkg>.native.toml`.
+pub func buildNativeStdlibArchives(
+  stdlibFiles: in List[NativeStdlibFile],
+  outDir: in String,
+  triple: in String,
+  optLevel: in String,
+): Bool {
+  var effTriple = normalizeNativeTriple(triple)
+  if effTriple.length == 0 {
+    effTriple = normalizeNativeTriple(detectHostTriple())
+  }
+  if isWasmTriple(effTriple) {
+    Console.error("error[B0070]: a prebuilt standard library is not built for " + effTriple + " (docs/76 section 12)")
+    return false
+  }
+  if stdlibFiles.count == 0 {
+    Console.error("error[B0070]: there are no standard library sources to build")
+    return false
+  }
+  val order: List[String] = newList()
+  val sources: Map[String, List[String]] = newMap()
+  val paths: Map[String, List[String]] = newMap()
+  for sf in stdlibFiles {
+    val pkg = dottedPath(parse(sf.source).file.packageDecl.path)
+    if not sources.containsKey(pkg) {
+      order.add(pkg)
+      val s: List[String] = newList()
+      val p: List[String] = newList()
+      sources.add(pkg, s)
+      paths.add(pkg, p)
+    }
+    match (mapGet(sources, pkg), mapGet(paths, pkg)) {
+      case (Some(s), Some(p)) -> {
+        s.add(sf.source)
+        p.add(sf.path)
+      }
+      case _ -> ()
+    }
+  }
+  val packages: List[NativeSourcePackage] = newList()
+  for pkg in order {
+    if nativeUnusablePackage(pkg) {
+      continue
+    }
+    match (mapGet(sources, pkg), mapGet(paths, pkg)) {
+      case (Some(s), Some(p)) -> packages.add(NativeSourcePackage(name = pkg, sources = s, paths = p))
+      case _ -> ()
+    }
+  }
+  val dir = Path.join(outDir, effTriple)
+  match File.createDir(dir) {
+    case Ok(_) -> ()
+    case Err(e) -> {
+      Console.error("error[B0070]: cannot create " + dir + ": " + IOError.message(e))
+      return false
+    }
+  }
+  val noStdlib: List[NativeStdlibFile] = newList()
+  val noStrings: List[String] = newList()
+  val link = PrebuiltLink(library = "", elsewhere = newList(), archives = newList(), lto = false, stdlibDir = dir)
+  compileNativeProject(
+    packages,
+    Path.join(dir, "Lyric.Stdlib"),
+    noStdlib,
+    effTriple,
+    optLevel,
+    noStrings,
+    noStrings,
+    noStrings,
+    noStrings,
+    "",
+    true,
+    "",
+    Some(value = link)
+  )
+}
+
+/// Splits the one module of the standard-library build into an object per package, archives them, and writes each
+/// package's interface and build record.
+func emitStdlibArchives(
+  npkg: in NPackage,
+  units: in List[CodegenUnit],
+  link: in PrebuiltLink,
+  triple: in String,
+  optLevel: in String,
+  extraClangFlags: in List[String],
+  unlowerable: in Map[String, String],
+): Bool {
+  propagateUnavailable(npkg, unlowerable)
+  val dir = link.stdlibDir
+  val interner = newDefPathInterner()
+  val ifaces: Map[String, Iface] = newMap()
+  val ifaceBytes: Map[String, slice[Byte]] = newMap()
+  for f in link.ifaces {
+    match decodeIface(f.bytes, interner) {
+      case Ok(i) -> {
+        ifaces.add(f.pkg, i)
+        ifaceBytes.add(f.pkg, f.bytes)
+        for s in hiddenExportSymbols(f.pkg, i) {
+          npkg.exported[s] = true
+        }
+      }
+      case Err(why) -> {
+        Console.error("error[I0010]: the interface of " + f.pkg + " cannot be read back: " + why)
+        return false
+      }
+    }
+  }
+  exportCrossPackageReferences(npkg)
+  val none: Map[String, Bool] = newMap()
+  val objects: List[String] = newList()
+  val ltoObjects: List[String] = newList()
+  val parts: Map[String, NPackage] = newMap()
+  for u in units {
+    val pkg = u.pkgName
+    if not ifaces.containsKey(pkg) {
+      Console.error("error[I0010]: no interface was built for the standard-library package " + pkg)
+      return false
+    }
+    val errors = genericInterfaceErrors(units, pkg)
+    if errors.count > 0 {
+      for e in errors {
+        Console.error(e)
+      }
+      return false
+    }
+    val mine: Map[String, Bool] = newMap()
+    mine[pkg] = true
+    val part = partitionNativePackage(npkg, mine, none, false)
+    parts.add(pkg, part)
+    val llPath = Path.join(dir, pkg + ".ll")
+    match File.writeText(llPath, lowerNativePackage(withRuntimeAbiReference(part))) {
+      case Ok(_) -> ()
+      case Err(e) -> {
+        Console.error("error[N0002]: cannot write LLVM IR to " + llPath + ": " + IOError.message(e))
+        return false
+      }
+    }
+    val obj = Path.join(dir, pkg + ".o")
+    val ltoObj = Path.join(dir, pkg + ".lto.o")
+    if not compileNativeObject(llPath, obj, triple, optLevel, extraClangFlags, false) {
+      return false
+    }
+    if not compileNativeObject(llPath, ltoObj, triple, optLevel, extraClangFlags, true) {
+      return false
+    }
+    val _ = File.deleteFile(llPath)
+    objects.add(obj)
+    ltoObjects.add(ltoObj)
+  }
+  if not archiveObjects(Path.join(dir, nativeStdlibArchive), objects) {
+    return false
+  }
+  if not archiveObjects(Path.join(dir, nativeStdlibLtoArchive), ltoObjects) {
+    return false
+  }
+  for o in objects {
+    val _ = File.deleteFile(o)
+  }
+  for o in ltoObjects {
+    val _ = File.deleteFile(o)
+  }
+  val major = clangMajor()
+  for u in units {
+    val pkg = u.pkgName
+    val (i, bytes, part) = match (mapGet(ifaces, pkg), mapGet(ifaceBytes, pkg), mapGet(parts, pkg)) {
+      case (Some(i), Some(b), Some(p)) -> (i, b, p)
+      case _ -> return false
+    }
+    val tables: List[IfLinkTable] = newList()
+    tables.add(nativeLinkTable(part, pkg, i))
+    val linked = match IfaceBuild.withLinkageBytes(bytes, tables) {
+      case Ok(l) -> l
+      case Err(why) -> {
+        Console.error("error[I0010]: the native linkage of " + pkg + " cannot be recorded: " + why)
+        return false
+      }
+    }
+    val files: List[NativeInterfaceFile] = newList()
+    files.add(NativeInterfaceFile(pkg = pkg, bytes = linked))
+    if not writeNativeInterfaces(files, Path.join(dir, pkg)) {
+      return false
+    }
+    val buildRecord = NativeBuildRecord(
+      pkg = pkg,
+      rtAbi = runtimeAbiVersion,
+      nativeAbi = nativeAbiVersion,
+      interfaceHash = ifaceHash(linked),
+      archiveHash = "",
+      llvmMajor = major,
+      compiler = Ver.VERSION() + " " + Ver.BUILD_ID(),
+      imports = match mapGet(link.stdImports, pkg) { case Some(l) -> l; case None -> u.imports },
+      stdPackages = newList(),
+      stdSymbols = newList(),
+      linkLibs = u.nativeLibs,
+      unavailable = unavailableOf(npkg, unlowerable, pkg),
+      dtors = unitDtors(u),
+      depends = newList()
+    )
+    val tomlPath = Path.join(dir, pkg + ".native.toml")
+    match File.writeText(tomlPath, renderNativeRecord(buildRecord)) {
+      case Ok(_) -> ()
+      case Err(e) -> {
+        Console.error("error[N0027]: cannot write " + tomlPath + ": " + IOError.message(e))
+        return false
+      }
+    }
+  }
+  true
+}
+
+/// Marks as exported every function and global that a function of another package refers to, such as the instance of a
+/// generic one package declares and another specialises: its own package's object is the one that defines it.
+func exportCrossPackageReferences(npkg: in NPackage) {
+  for f in npkg.functions {
+    match mapGet(npkg.owners, f.name) {
+      case Some(owner) -> {
+        for r in symbolsReferencedBy(f) {
+          match mapGet(npkg.owners, r) {
+            case Some(other) -> if other != owner { npkg.exported[r] = true }
+            case None -> ()
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+}
+
+/// Adds to `unavailable` every function that refers to one already in it, with that one's reason: calling it would
+/// reach the stub, as a source build's reachability walk would reach the function it cannot lower.
+func propagateUnavailable(npkg: in NPackage, unavailable: in Map[String, String]) {
+  if unavailable.count == 0 {
+    return
+  }
+  val refs: List[List[String]] = newList()
+  for f in npkg.functions {
+    refs.add(symbolsReferencedBy(f))
+  }
+  var changed = true
+  while changed {
+    changed = false
+    var i = 0
+    while i < npkg.functions.count {
+      val name = npkg.functions[i].name
+      if not unavailable.containsKey(name) {
+        for r in refs[i] {
+          match mapGet(unavailable, r) {
+            case Some(why) -> {
+              unavailable[name] = why
+              changed = true
+              break
+            }
+            case None -> ()
+          }
+        }
+      }
+      i = i + 1
+    }
+  }
+}
+
+/// The `symbol|reason` entries of `unavailable` that belong to `pkg`.
+func unavailableOf(npkg: in NPackage, unavailable: in Map[String, String], pkg: in String): List[String] {
+  val entries: List[String] = newList()
+  for f in npkg.functions {
+    match mapGet(unavailable, f.name) {
+      case Some(why) -> if mapGet(npkg.owners, f.name) == Some(value = pkg) { entries.add(f.name + "|" + why) }
+      case None -> ()
+    }
+  }
+  entries
+}
+
+func archiveObjects(archive: in String, objects: in List[String]): Bool {
+  val _ = File.deleteFile(archive)
+  val args: List[String] = newList()
+  args.add("rcsD")
+  args.add(archive)
+  for o in objects {
+    args.add(o)
+  }
+  runArchiveTool(llvmAr(), args, archive)
+}
+
 // ── Prebuilt dependency archives (docs/76 N-P0) ──────────────────────────────
 /// The internal switch that builds every path dependency of a project to its own static archive and links the
 /// program against those archives: `objects`, or `lto` for ThinLTO bitcode.  The consumer still reads the source;
@@ -6105,7 +6740,14 @@ record PrebuiltLink {
   builtDeps: List[String] = newList()
   /// For a library: the packages its source imports.
   imports: List[String] = newList()
+  /// Non-empty for the standard-library build: the directory the archives, interfaces and records go to.
+  stdlibDir: String = ""
+  /// For the standard-library build: every package each package imports, aliased imports included.
+  stdImports: Map[String, List[String]] = newMap()
 }
+
+/// The `libraryRoot` that means every package of the build is a library (the standard-library build).
+val everyPackage: String = "*"
 
 /// The packages `root` and every package of `packages` it imports, transitively.
 func importClosureOf(root: in String, imports: in Map[String, List[String]]): Map[String, Bool] {
@@ -6414,31 +7056,7 @@ func emitNativeArchive(
       return false
     }
   }
-  val args: List[String] = newList()
-  args.add("-c")
-  args.add("-O" + (if optLevel.length > 0 { optLevel } else { "2" }))
-  for f in extraClangFlags {
-    // Link inputs and libraries belong to the program link.
-    if not (Str.startsWith(f, "-l") or Str.startsWith(f, "-L") or Str.startsWith(f, "-Wl,")) {
-      args.add(f)
-    }
-  }
-  // Windows code is position-independent already, and clang rejects the flag there.
-  if not isWindowsTriple(triple) {
-    args.add("-fPIC")
-  }
-  args.add("-ffunction-sections")
-  args.add("-fdata-sections")
-  if link.lto {
-    args.add("-flto=thin")
-  }
-  if triple.length > 0 {
-    args.add("--target=" + triple)
-  }
-  args.add(llPath)
-  args.add("-o")
-  args.add(objPath)
-  if not runArchiveTool("clang", args, llPath) {
+  if not compileNativeObject(llPath, objPath, triple, optLevel, extraClangFlags, link.lto) {
     return false
   }
   val _ = File.deleteFile(outputPath)
@@ -6473,6 +7091,42 @@ func emitNativeArchive(
       false
     }
   }
+}
+
+/// Compiles the IR at `llPath` to a relocatable object for a library archive.
+func compileNativeObject(
+  llPath: in String,
+  objPath: in String,
+  triple: in String,
+  optLevel: in String,
+  extraClangFlags: in List[String],
+  lto: in Bool,
+): Bool {
+  val args: List[String] = newList()
+  args.add("-c")
+  args.add("-O" + (if optLevel.length > 0 { optLevel } else { "2" }))
+  for f in extraClangFlags {
+    // Link inputs and libraries belong to the program link.
+    if not (Str.startsWith(f, "-l") or Str.startsWith(f, "-L") or Str.startsWith(f, "-Wl,")) {
+      args.add(f)
+    }
+  }
+  // Windows code is position-independent already, and clang rejects the flag there.
+  if not isWindowsTriple(triple) {
+    args.add("-fPIC")
+  }
+  args.add("-ffunction-sections")
+  args.add("-fdata-sections")
+  if lto {
+    args.add("-flto=thin")
+  }
+  if triple.length > 0 {
+    args.add("--target=" + triple)
+  }
+  args.add(llPath)
+  args.add("-o")
+  args.add(objPath)
+  runArchiveTool("clang", args, llPath)
 }
 
 /// `<Pkg>.native.toml` beside the archive at `outputPath` (docs/76 §2): what a consumer checks and roots.
@@ -6515,11 +7169,8 @@ func writeBuildRecord(
       }
     }
     if u.pkgName == library {
-      for t in mapKeys(u.nativeDtors) {
-        match mapGet(u.nativeDtors, t) {
-          case Some(sym) -> dtors.add(NativeDtorEntry(typeName = t, symbol = sym))
-          case None -> ()
-        }
+      for d in unitDtors(u) {
+        dtors.add(d)
       }
     }
   }
@@ -6585,6 +7236,17 @@ func writeBuildRecord(
       false
     }
   }
+}
+
+func unitDtors(u: in CodegenUnit): List[NativeDtorEntry] {
+  val dtors: List[NativeDtorEntry] = newList()
+  for t in mapKeys(u.nativeDtors) {
+    match mapGet(u.nativeDtors, t) {
+      case Some(sym) -> dtors.add(NativeDtorEntry(typeName = t, symbol = sym))
+      case None -> ()
+    }
+  }
+  dtors
 }
 
 func stringInList(xs: in List[String], x: in String): Bool {
@@ -6730,16 +7392,6 @@ func prebuiltUnitOf(p: in PrebuiltPackage, file: in SourceFile): CodegenUnit {
   for d in p.buildRecord.dtors {
     dtors[d.typeName] = d.symbol
   }
-  val eqByFields: List[String] = newList()
-  for n in unit.eqByFields {
-    eqByFields.add(n)
-  }
-  // The interface spells `@derive(Equals)` as an attribute, not an annotation.
-  for d in p.dep.iface.decls {
-    if stringInList(d.attrs.derives, "Equals") and d.path.segments.count == 1 and not stringInList(eqByFields, d.path.segments[0]) {
-      eqByFields.add(d.path.segments[0])
-    }
-  }
   val libs: List[String] = newList()
   for l in p.buildRecord.linkLibs {
     libs.add(l)
@@ -6751,14 +7403,7 @@ func prebuiltUnitOf(p: in PrebuiltPackage, file: in SourceFile): CodegenUnit {
       fns.add(f)
     }
   }
-  unit.copy(
-    prebuilt = true,
-    fns = fns,
-    nativeDtors = dtors,
-    eqByFields = eqByFields,
-    nativeLibs = libs,
-    importsStdString = false
-  )
+  unit.copy(prebuilt = true, fns = fns, nativeDtors = dtors, nativeLibs = libs, importsStdString = false)
 }
 
 /// Make each standard-library symbol of `record` a root of the reachability walk.  A symbol is `<pkg>.<fn>.<arity>`,
@@ -6811,11 +7456,24 @@ func rootStdSymbols(buildRecord: in NativeBuildRecord, reachable: in Map[String,
 /// library was not built by this code generator, whatever its ABI numbers say.
 func unlinkedSymbolErrors(pkg: in NPackage, loaded: in List[PrebuiltPackage]): List[String] {
   val tables: Map[String, Map[String, Bool]] = newMap()
+  val unavailable: Map[String, String] = newMap()
   for p in loaded {
     tables.add(p.name, linkedSymbols(p))
+    for entry in p.buildRecord.unavailable {
+      match Str.indexOf(entry, "|") {
+        case Some(at) -> {
+          unavailable[Str.substring(entry, 0, at)] = Str.substring(entry, at + 1)
+        }
+        case None -> ()
+      }
+    }
   }
   val errors: List[String] = newList()
   for e in pkg.externDecls {
+    match mapGet(unavailable, e.name) {
+      case Some(why) -> errors.add("error[N0007]: '" + e.name + "' is not available on --target native: " + why)
+      case None -> ()
+    }
     match mapGet(pkg.owners, e.name) {
       case Some(owner) -> match mapGet(tables, owner) {
         case Some(table) -> if not table.containsKey(e.name) {

@@ -1153,6 +1153,10 @@ func addHiddenExports(
           priv.add(defPathKey(funcDefPath(pkg, fd.name, fd.params)), it)
         }
       }
+      // A native `extern func` is a hidden export too: a consumer's copy of a generic that calls it needs its symbol.
+      case IExternFunc(decl) -> if not isSome(it.visibility) {
+        priv.add(defPathKey(funcDefPath(pkg, decl.name, decl.params)), it)
+      }
       case IVal(decl) -> if not isSome(it.visibility) {
         match decl.pattern.kind {
           case PBinding(name, None) -> priv.add(defPathKey(topDefPath(pkg, name)), it)

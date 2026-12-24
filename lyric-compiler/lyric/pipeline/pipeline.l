@@ -139,6 +139,9 @@ pub record MiddleEndOptions {
   /// re-check is made.  Only a package whose every function a backend lowers from the typed IR may set it, where
   /// `Lyric.Tir.Mono` makes the instances: `pipeSkipsAstMono` is the predicate.
   skipAstMono: Bool = false
+  /// Do not run the mode check: set only for the `_kernel_native` packages of the standard library built to archives
+  /// (docs/76 section 7).  Those files are the audited FFI boundary and use raw pointers freely.
+  skipModeCheck: Bool = false
   /// With `skipAstMono`: keep the generic functions that are `@externTarget` wrappers (docs/70 phase 4b part 21).  A backend whose typed-IR
   /// call of an instance of one is a call of the generic's own wrapper, emitted once as an erased method, needs the declaration; the others
   /// drop it with the rest of the generic functions.
@@ -4032,25 +4035,29 @@ pub func pipeCheckFront(
       importedNames.add(Str.joinList(".", imp.path.segments))
     }
   }
-  val mcRes = checkFileWithImportsAndExtra(
-    checked,
-    importedMetasOfBytes(importedNames, opts.depDefaults.ifaces),
-    pipeImportedModeItems(checked, importedPkgs)
-  )
-  // A call the mode check's name-based pass already refused is not reported twice.
-  val modeDiags = mergeCallDiagnostics(mcRes.diagnostics, tirCallDiags)
-  if gateTo(sink, opts.pkgLabel, opts.filePaths, modeDiags) {
-    return None
-  }
+  if not opts.skipModeCheck {
+    val mcRes = checkFileWithImportsAndExtra(
+      checked,
+      importedMetasOfBytes(importedNames, opts.depDefaults.ifaces),
+      pipeImportedModeItems(checked, importedPkgs)
+    )
+    // A call the mode check's name-based pass already refused is not reported twice.
+    val modeDiags = mergeCallDiagnostics(mcRes.diagnostics, tirCallDiags)
+    if gateTo(sink, opts.pkgLabel, opts.filePaths, modeDiags) {
+      return None
+    }
 
-  // W0002 for every contract quantifier the elaborator will drop (#7228).
-  // In a `@proof_required` file a quantifier is an obligation for `lyric
-  // prove`, so the warning would only repeat what the annotation says.  A
-  // dependency compiled from source into a consumer's build (`quietWarnings`)
-  // was warned about when it was built itself (`Std.Buffer`'s element
-  // clauses, #8753).
-  if not vlIsProofRequired(mcRes.level) and not opts.quietWarnings {
-    val _ = gateTo(sink, opts.pkgLabel, opts.filePaths, runtimeQuantifierWarnings(checked))
+    // W0002 for every contract quantifier the elaborator will drop (#7228).
+    // In a `@proof_required` file a quantifier is an obligation for `lyric
+    // prove`, so the warning would only repeat what the annotation says.  A
+    // dependency compiled from source into a consumer's build (`quietWarnings`)
+    // was warned about when it was built itself (`Std.Buffer`'s element
+    // clauses, #8753).
+    if not vlIsProofRequired(mcRes.level) and not opts.quietWarnings {
+      val _ = gateTo(sink, opts.pkgLabel, opts.filePaths, runtimeQuantifierWarnings(checked))
+    }
+  } else if gateTo(sink, opts.pkgLabel, opts.filePaths, tirCallDiags) {
+    return None
   }
   Some(value = CheckFront(tcRes = tcRes, valueSites = valueSites, checked = checked))
 }

@@ -591,6 +591,11 @@ func symbolRefs(text: in String): List[String] {
   refs
 }
 
+/// The names the rendered definition of `f` refers to.
+pub func symbolsReferencedBy(f: in NFunc): List[String] {
+  symbolRefs(emitFuncDefn(f))
+}
+
 func isIrNameChar(c: in String): Bool {
   Str.indexOf("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$-", c) != None
 }
