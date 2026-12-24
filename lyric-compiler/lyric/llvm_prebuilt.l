@@ -48,6 +48,8 @@ pub record NativeBuildRecord {
   /// library is refused, since its layouts and vtable slots need not match the code.
   interfaceHash: String
   archiveHash: String
+  /// The SHA-256 of the ThinLTO bitcode twin of the archive; only the standard library's records have one.
+  ltoArchiveHash: String = ""
   /// The LLVM major that wrote the library's ThinLTO bitcode (0 when the archive holds objects only).
   llvmMajor: Int
   compiler: String
@@ -97,6 +99,7 @@ pub func renderNativeRecord(r: in NativeBuildRecord): String {
     "archive_sha256 = " +
     quoted(r.archiveHash) +
     "\n" +
+    (if r.ltoArchiveHash.length > 0 { "lto_archive_sha256 = " + quoted(r.ltoArchiveHash) + "\n" } else { "" }) +
     "llvm_major = " +
     toString(r.llvmMajor) +
     "\n" +
@@ -195,6 +198,7 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
   var llvmMajor = 0
   var interfaceHash = ""
   var archiveHash = ""
+  var ltoArchiveHash = ""
   var format = -1
   var compiler = ""
   var stdPackages: List[String] = newList()
@@ -264,6 +268,8 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
       interfaceHash = match parseString(value) { case Some(s) -> s; case None -> return Err(error = bad) }
     } else if key == "archive_sha256" {
       archiveHash = match parseString(value) { case Some(s) -> s; case None -> return Err(error = bad) }
+    } else if key == "lto_archive_sha256" {
+      ltoArchiveHash = match parseString(value) { case Some(s) -> s; case None -> return Err(error = bad) }
     } else if key == "llvm_major" {
       llvmMajor = match Parse.parseOptInt(value) { case Some(v) -> v; case None -> return Err(error = bad) }
     } else if key == "compiler" {
@@ -296,6 +302,7 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
       llvmMajor = llvmMajor,
       interfaceHash = interfaceHash,
       archiveHash = archiveHash,
+      ltoArchiveHash = ltoArchiveHash,
       compiler = compiler,
       imports = imports,
       stdPackages = stdPackages,
@@ -689,7 +696,7 @@ pub func loadPrebuiltPackage(dir: in String, name: in String): Result[PrebuiltPa
 /// linking the archive `archive`.  The records and interfaces were written by this compiler (`compiler`), so no
 /// declaration hashes are computed: `B0070` for a set that was not.
 pub func loadPrebuiltStdlib(
-  dir: in String, archive: in String, compiler: in String
+  dir: in String, archive: in String, lto: in Bool, compiler: in String
 ): Result[List[PrebuiltPackage], String] {
   val files = match File.listFiles(dir) {
     case Ok(f) -> f
@@ -698,6 +705,11 @@ pub func loadPrebuiltStdlib(
   if not File.fileExists(archive) {
     return Err(error = stdlibError(dir, "there is no archive " + archive))
   }
+  val archiveBytes = match File.readBytes(archive) {
+    case Ok(b) -> b
+    case Err(_) -> return Err(error = stdlibError(dir, "cannot read " + archive))
+  }
+  val archiveDigest = ifaceHash(archiveBytes)
   val suffix = ".native.toml"
   val names: List[String] = newList()
   for f in files {
@@ -722,6 +734,9 @@ pub func loadPrebuiltStdlib(
     }
     if buildRecord.pkg != name or buildRecord.compiler != compiler {
       return Err(error = stdlibError(dir, tomlPath + " was not written by this compiler (" + compiler + ")"))
+    }
+    if archiveDigest != (if lto { buildRecord.ltoArchiveHash } else { buildRecord.archiveHash }) {
+      return Err(error = stdlibError(dir, archive + " is not the archive " + tomlPath + " was written with"))
     }
     val ifacePath = Path.join(dir, name + ".lyri")
     val bytes = match File.readBytes(ifacePath) {

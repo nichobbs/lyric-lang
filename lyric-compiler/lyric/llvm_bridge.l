@@ -2156,7 +2156,7 @@ func compileNativeProject(
   val ltoStdlib = match link { case Some(l) -> l.lto; case None -> false }
   val stdlibPackages: List[PrebuiltPackage] = if stdlibDir.length > 0 {
     val archive = Path.join(stdlibDir, if ltoStdlib { nativeStdlibLtoArchive } else { nativeStdlibArchive })
-    match loadPrebuiltStdlib(stdlibDir, archive, nativeCompilerId()) {
+    match loadPrebuiltStdlib(stdlibDir, archive, ltoStdlib, nativeCompilerId()) {
       case Ok(packages0) -> packages0
       case Err(why) -> {
         Console.error(why)
@@ -6592,6 +6592,17 @@ func emitStdlibArchives(
     val _ = File.deleteFile(o)
   }
   val major = clangMajor()
+  val archiveHashes: List[String] = newList()
+  for name in [nativeStdlibArchive, nativeStdlibLtoArchive] {
+    val path = Path.join(dir, name)
+    match File.readBytes(path) {
+      case Ok(b) -> archiveHashes.add(ifaceHash(b))
+      case Err(e) -> {
+        Console.error("error[N0027]: cannot read " + path + ": " + IOError.message(e))
+        return false
+      }
+    }
+  }
   for u in units {
     val pkg = u.pkgName
     val (i, bytes, part) = match (mapGet(ifaces, pkg), mapGet(ifaceBytes, pkg), mapGet(parts, pkg)) {
@@ -6617,7 +6628,8 @@ func emitStdlibArchives(
       rtAbi = runtimeAbiVersion,
       nativeAbi = nativeAbiVersion,
       interfaceHash = ifaceHash(linked),
-      archiveHash = "",
+      archiveHash = archiveHashes[0],
+      ltoArchiveHash = archiveHashes[1],
       llvmMajor = major,
       compiler = Ver.VERSION() + " " + Ver.BUILD_ID(),
       imports = match mapGet(link.stdImports, pkg) { case Some(l) -> l; case None -> u.imports },

@@ -580,7 +580,9 @@ the interfaces, generics are specialised from carried bodies, and only the
 program's import closure is loaded and initialised. Setting `LYRIC_STD_PATH`
 compiles the stdlib from source instead, as do wasm32 and shaped
 (`--shape`) builds and any triple with no set. A set that is incomplete, or was
-written by another compiler, is `B0070`.
+written by another compiler, is `B0070`. Each record holds the SHA-256 of both
+archives (`archive_sha256`, `lto_archive_sha256`), and the one a build links
+must match, or the build is `B0070` too.
 
 Where this differs from §7:
 
