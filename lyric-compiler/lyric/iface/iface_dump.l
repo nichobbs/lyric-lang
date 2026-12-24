@@ -418,6 +418,9 @@ func attrsText(a: in IfAttrs): String {
   if a.symbol.length > 0 {
     s = s + " symbol=" + a.symbol
   }
+  if a.stability.length > 0 {
+    s = s + " stability=" + a.stability
+  }
   if a.retSpelling.length > 0 {
     s = s + " returns=" + a.retSpelling
   }
@@ -445,6 +448,7 @@ pub func dumpIface(i: in Iface, it: in DefPathInterner): String {
   lines.add("annotations: " + joinList(c.header.consumerAnnotations, ", "))
   lines.add("reexports: " + joinList(c.reexports, ", "))
   if c.header.formatVersion >= 16 {
+    lines.add("version: " + c.header.packageVersion)
     lines.add("imports: " + joinList(c.imports, ", "))
     lines.add("whole imports: " + joinList(c.wholeImports, ", "))
     lines.add("selected imports: " + joinList(c.selectedImports, ", "))

@@ -44,6 +44,7 @@ import Std.Testing
 import Std.Uuid
 import Std.Environment as Environment
 import Msil.Bridge
+import Msil.MetadataReader as Mdr
 import Lyric.RestoredPackages
 import Lyric.ContractMeta as Meta
 import Lyric.DotnetTarget as DT
@@ -170,6 +171,48 @@ func compileAndRunAgainstRestored(
   cleanup(appDir)
   cleanup(libDir)
   result
+}
+
+// D1573: a consumer's AssemblyRef takes its major and minor version from the version the producer's interface records.
+test "the AssemblyRef to a restored library carries its interface's version (D1573)" {
+  val libDir = freshTempDir("versioned-lib")
+  val libDllPath = Path.join(libDir, "RestoredVersionLib.dll")
+  val noStdlib: List[String] = newList()
+  val noDefines: List[String] = newList()
+  val src = "package RestoredVersionLib\n\npub func answer(): Int {\n  42\n}\n"
+  assertTrue(compileToMsilWithVersion(src, libDllPath, noStdlib, "3.7.2", noDefines, ""), "the producer builds")
+  val art = match loadRestoredPackage(libDllPath) {
+    case Ok(arts) -> match loadArtifact(arts[0]) { case Ok(a) -> a; case Err(e) -> panic(errorMessage(e)) }
+    case Err(e) -> panic(errorMessage(e))
+  }
+  assertEqual(art.version, "3.7.2", "read from the interface")
+  val appDir = freshTempDir("versioned-app")
+  val appDll = Path.join(appDir, "RestoredVersionApp.dll")
+  val packages: List[ProjectPackagePayload] = newList()
+  packages.add(
+    ProjectPackagePayload(
+      name = "RestoredVersionApp",
+      sources = [
+        "package RestoredVersionApp\n\nimport RestoredVersionLib\n\nfunc main(): Unit {\n  println(answer())\n}\n"
+      ]
+    )
+  )
+  val none: List[String] = newList()
+  val artifacts: List[LoadedArtifact] = newList()
+  artifacts.add(art)
+  assertTrue(
+    compileProjectToMsilWithRestored(packages, "RestoredVersionApp", appDll, noStdlib, none, none, artifacts),
+    "the consumer builds"
+  )
+  match Mdr.readAssemblyRefVersion(appDll, "RestoredVersionLib") {
+    case Some(v) -> {
+      assertEqualInt(v.major, 3, "major")
+      assertEqualInt(v.minor, 7, "minor")
+    }
+    case None -> assertTrue(false, "the consumer references RestoredVersionLib")
+  }
+  cleanup(appDir)
+  cleanup(libDir)
 }
 
 // ─── Shared fixture source ────────────────────────────────────────────────

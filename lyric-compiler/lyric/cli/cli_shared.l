@@ -71,8 +71,6 @@
 //!
 //!   Lyric.ContractMeta:
 //!     pub func readFromFile(path: in String): Option[String]
-//!     pub func diffContracts(oldJson: in String, newJson: in String): List[String]
-//!     pub func hasBreakingChanges(entries: in List[String]): Bool
 package Lyric.Cli
 
 import Std.Core

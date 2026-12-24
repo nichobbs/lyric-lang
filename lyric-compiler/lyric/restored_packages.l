@@ -155,7 +155,8 @@ func checkedArtifacts(
 }
 
 /// `artifacts` with the imports of each package read from its interface when that records them (format 16, D1572);
-/// an older interface does not, and the contract metadata's stay.
+/// an older interface does not, and the contract metadata's stay.  Such an interface also records the package's version
+/// (D1573), which replaces the contract's.
 func withInterfaceImports(
   path: in String,
   artifacts: in List[RestoredArtifact],
@@ -186,7 +187,8 @@ func withImports(a: in RestoredArtifact, i: in Iface): RestoredArtifact {
     wholeImports = i.wholeImports,
     selectedImports = i.selectedImports
   )
-  a.copy(contract = contract)
+  // The interface's version (D1573) is what a consumer records in its assembly references and `builtAgainst` entries.
+  a.copy(contract = contract, version = i.header.packageVersion)
 }
 
 /// The interface of package `pkg` among `interfaces`; the legacy unnamed `Lyric.Interface` resource belongs to the

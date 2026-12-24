@@ -1349,6 +1349,7 @@ pub func compileToMsilWithVersion(
     singleFileInstLinks,
     singleFileLayoutKeys,
     pkg.items,
+    resourceVersion,
     linkageProblems
   )
   if DiagUtil.diagReportAndAbort(linkageProblems) {
@@ -2284,6 +2285,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       projTirBundle.instanceLinks,
       projTirBundle.layoutTypeKeys,
       projInstItems,
+      packageVersion,
       linkageProblems
     )
     if pipeGateTo(sink, parsedPkgs[ei].label, parsedPkgs[ei].files, linkageProblems) {
@@ -3843,6 +3845,7 @@ func embedLyricInterface(
   instances: in List[MsilInstanceLinkIn],
   layoutKeys: in List[String],
   instItems: in List[MPackageItem],
+  version: in String,
   problems: in List[Diagnostic],
 ): Unit {
   match IfaceBuild.builtBytesOf(outcomes) {
@@ -3856,7 +3859,16 @@ func embedLyricInterface(
       for problem in withInstances.problems {
         problems.add(errorDiagnostic(problem.code, problem.message, Span(startPos = p, endPos = p)))
       }
-      embedResourceBytes(lctx, withInstances.bytes, "Lyric.Interface." + pkgName)
+      match IfaceBuild.withPackageVersionBytes(withInstances.bytes, version) {
+        case Ok(versioned) -> embedResourceBytes(lctx, versioned, "Lyric.Interface." + pkgName)
+        case Err(why) -> problems.add(
+          errorDiagnostic(
+            "I0005",
+            "the interface of " + pkgName + " could not record its version: " + why,
+            Span(startPos = p, endPos = p)
+          )
+        )
+      }
     }
     case None -> ()
   }

@@ -4725,6 +4725,35 @@ pub func readAssemblyVersion(asmPath: in String): Option[AssemblyVersion] {
   }
 }
 
+/// The version the assembly at `asmPath` records in its AssemblyRef to the assembly named `refName`, or `None` when the
+/// file is unreadable or names no such reference.
+pub func readAssemblyRefVersion(asmPath: in String, refName: in String): Option[AssemblyVersion] {
+  match openResourceImage(asmPath) {
+    case None -> None
+    case Some(ri) -> {
+      // AssemblyRef columns: MajorVersion, MinorVersion, BuildNumber, RevisionNumber (u16 each), Flags (u32),
+      // PublicKeyOrToken (#Blob), Name (#String), Culture (#String), HashValue (#Blob).
+      val b = ri.img.bytes
+      var row = 0
+      while row < ri.th.rowCounts[0x23] {
+        val o = ri.layout.dataStart[0x23] + row * ri.layout.rowSize[0x23]
+        if stringAt(ri.img, ri.layout, rdIdx(b, o + 12 + ri.layout.blobIdx, ri.layout.stringIdx)) == refName {
+          return Some(
+            value = AssemblyVersion(
+              major = rdU16(b, o),
+              minor = rdU16(b, o + 2),
+              build = rdU16(b, o + 4),
+              revision = rdU16(b, o + 6)
+            )
+          )
+        }
+        row = row + 1
+      }
+      None
+    }
+  }
+}
+
 // ── Layer 8: the iteration protocol of a host type (D302) ────────────────────
 //
 // What a `for` over an `extern type` binds depends on which collection

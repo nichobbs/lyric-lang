@@ -309,10 +309,9 @@ signing) this would complement.
 
 `lyric public-api-diff <old.dll> <new.dll>` is the SemVer gate for the
 `@stable` surface (`lyric-stdlib/STABILITY.md`, D040).  It reads every embedded
-contract resource of each assembly (`Lyric.ContractMeta.readAllContractsFromFile`):
-the bare `Lyric.Contract` of a single-package build, or one
-`Lyric.Contract.<Pkg>` per package of a project-as-DLL bundle such as
-`lib/Lyric.Stdlib.dll` or a multi-package ecosystem library's DLL.  Packages
+package interface of each assembly (`Lyric.Interface.<Pkg>`, one per package:
+one for a single-package build, several for a project-as-DLL bundle such as
+`lib/Lyric.Stdlib.dll` or a multi-package ecosystem library's DLL).  Packages
 are paired by name (an assembly with a single package on each side is paired
 whatever the resource is called); the output groups each package's changes
 under a `package <Name>:` line, a package present only in the new assembly is
@@ -320,13 +319,11 @@ under a `package <Name>:` line, a package present only in the new assembly is
 `- package <Name> (removed)` (breaking).  It exits `0` (no breaking change),
 `2` (a removed or changed item that is not `@experimental`, a removed package,
 or a `[breaking]` contract clause) or `1` (usage error, or an assembly with no
-contract resource at all).  The baseline is therefore a set of assemblies kept
+package interface at all).  The baseline is therefore a set of assemblies kept
 from the release, not a source ref.  `scripts/ci/public-api-diff-e2e.sh`
 covers identical, compatible and breaking diffs of a multi-package bundle and
 the real `Lyric.Stdlib.dll` (#8927); no release workflow runs the command yet
-(step 5 below).  This reads contract metadata as it is today; docs/70 phase 5
-replaces it with package interfaces, at which point the command reads those
-instead.
+(step 5 below).
 
 Procedure for the `v1.0` tag:
 

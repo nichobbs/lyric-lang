@@ -127,6 +127,7 @@ declare -A WEIGHT=(
   [lyric-compiler/lyric/native_image_self_test.l]=27
   [lyric-compiler/lyric/typechecker_extern_dedup_self_test.l]=27
   [lyric-compiler/lyric/iface_build_self_test.l]=26
+  [lyric-compiler/lyric/iface_diff_self_test.l]=26
   [lyric-compiler/lyric/iface_template_self_test.l]=8
   [lyric-compiler/lyric/native_stdlib_cache_self_test.l]=26
   [lyric-compiler/lyric/tir_contracts_self_test.l]=26
@@ -407,6 +408,7 @@ selftest_files=(
   lyric-compiler/lyric/tir_unsigned_self_test.l
   lyric-compiler/lyric/tir_await_hoist_self_test.l
   lyric-compiler/lyric/iface_build_self_test.l
+  lyric-compiler/lyric/iface_diff_self_test.l
   lyric-compiler/lyric/iface_template_self_test.l
   lyric-compiler/msil/linkage_self_test.l
   lyric-compiler/msil/custom_attr_order_self_test.l
@@ -911,8 +913,8 @@ if run_here "scripts/ci/cli-args-e2e.sh"; then
   LYRIC_BIN="$lyric_bin" bash scripts/ci/cli-args-e2e.sh
   ran="$ran cli-args-e2e"
 fi
-# #8927: public-api-diff walks every per-package contract of a multi-package
-# bundle (and Lyric.Stdlib.dll) instead of only the bare `Lyric.Contract`.
+# #8927: public-api-diff walks every per-package interface of a multi-package
+# bundle (and Lyric.Stdlib.dll).
 if run_here "scripts/ci/public-api-diff-e2e.sh"; then
   echo "=== scripts/ci/public-api-diff-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/public-api-diff-e2e.sh

@@ -120,11 +120,9 @@ The output lists:
 - **Removed** — missing `pub` declarations (breaking for `@stable` items; non-breaking for `@experimental`).
 - **Changed** — signature or contract modifications (breaking for `@stable` items; non-breaking for `@experimental`).
 
-The tool exits `0` when nothing breaks, `2` when a `@stable` declaration was removed or changed (the release needs a major version bump), and `1` for a usage error or an assembly that has no `Lyric.Contract` resource. Run it in CI before any release tag.
+The tool exits `0` when nothing breaks, `2` when a declaration that was not `@experimental` was removed or changed (the release needs a major version bump), and `1` for a usage error or an assembly that has no package interface. Run it in CI before any release tag. A bundle built from a multi-package project is compared package by package.
 
-> **Current limit.** The command reads the bare `Lyric.Contract` resource that a single-package build embeds. An assembly built from a multi-package project carries one `Lyric.Contract.<Pkg>` resource per package, which `public-api-diff` does not read yet, so it reports "has no Lyric.Contract resource" for such a bundle (`docs/22-distribution-and-tooling.md` section 5.3).
-
-The tool reads stability information from the `Lyric.Contract` embedded resource of the previous version's DLL — it doesn't need to check out the old source.
+The tool reads the package interfaces embedded in both DLLs, including each declaration's stability annotation, so it doesn't need to check out the old source.
 
 ## §20.5 Stability annotations
 

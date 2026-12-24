@@ -68,6 +68,15 @@ test "functions record their signature, modes, async and purity" {
   assertFalse(text.contains("hidden"), "a private function is not recorded:\n" + text)
 }
 
+test "stability annotations are recorded on declarations and members (D1573)" {
+  val text = dumpOf(
+    "package P\n\n@experimental\npub func a(): Int {\n  1\n}\n\n@stable(since = \"1.2\")\npub func b(): Int {\n  2\n}\n\npub func c(): Int {\n  3\n}\n\n@experimental\npub record R {\n  x: Int\n}\n"
+  )
+  assertTrue(text.contains("stability=experimental"), "experimental:\n" + text)
+  assertTrue(text.contains("stability=stable:1.2"), "stable since:\n" + text)
+  assertEqualInt(Str.split(text, "stability=").length, 4, "c has none:\n" + text)
+}
+
 test "records, unions, enums and constants" {
   val text = dumpOf(
     "package P\n\npub ref record Point {\n  x: Int\n  var label: String = \"p\"\n}\n\npub union Shape {\n  case Circle(radius: Int)\n  case Empty\n}\n\npub enum Color {\n  case Red\n  case Green\n}\n\npub val Max: Int = 100\n"

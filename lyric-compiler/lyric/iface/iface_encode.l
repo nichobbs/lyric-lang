@@ -73,7 +73,8 @@ pub func canonicalIface(i: in Iface): Iface {
       targets = sortedStrings(i.header.targets),
       verifier = i.header.verifier,
       compilerBuild = i.header.compilerBuild,
-      compilerBuildId = i.header.compilerBuildId
+      compilerBuildId = i.header.compilerBuildId,
+      packageVersion = i.header.packageVersion
     ),
     decls = outDecls,
     reexports = sortedStrings(i.reexports),
@@ -387,6 +388,9 @@ func putAttrs(w: in IfaceWriter, a: in IfAttrs) {
   if w.version >= 15 {
     putStr(w, a.retSpelling)
   }
+  if w.version >= 16 {
+    putStr(w, a.stability)
+  }
 }
 
 func readAttrs(r: in IfaceReader): IfAttrs {
@@ -401,6 +405,7 @@ func readAttrs(r: in IfaceReader): IfAttrs {
   val declName = readStr(r)
   val symbol = readStr(r)
   val retSpelling = if r.version >= 15 then readStr(r) else ""
+  val stability = if r.version >= 16 then readStr(r) else ""
   IfAttrs(
     carried = true,
     position = position,
@@ -417,6 +422,7 @@ func readAttrs(r: in IfaceReader): IfAttrs {
     clrQuoted = flags.and(attrFlagClrQuoted) != 0,
     arityAppended = flags.and(attrFlagArityAppended) != 0,
     symbol = symbol,
+    stability = stability,
     layoutSensitive = r.version >= 13 and flags.and(attrFlagLayoutSensitive) != 0,
     retSpelling = retSpelling
   )
@@ -508,6 +514,7 @@ pub func encodeIface(i: in Iface, it: in DefPathInterner): Result[slice[Byte], S
   }
   putStrList(w, c.reexports)
   if w.version >= 16 {
+    putStr(w, c.header.packageVersion)
     putStrList(w, c.imports)
     putStrList(w, c.wholeImports)
     putStrList(w, c.selectedImports)
@@ -617,6 +624,10 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
   val compilerBuild = if r.version >= 14 then readStr(r) else ""
   val compilerBuildId = if r.version >= 14 then readStr(r) else ""
   val reexports = readStrList(r)
+  val packageVersion = if r.version >= 16 then readStr(r) else "0.0.0"
+  if r.version >= 16 and packageVersion.length == 0 {
+    readFail(r, "the package version is empty")
+  }
   val imports: List[String] = if r.version >= 16 then readStrList(r) else newList()
   val wholeImports: List[String] = if r.version >= 16 then readStrList(r) else newList()
   val selectedImports: List[String] = if r.version >= 16 then readStrList(r) else newList()
@@ -691,7 +702,8 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
           targets = targets,
           verifier = verifier,
           compilerBuild = compilerBuild,
-          compilerBuildId = compilerBuildId
+          compilerBuildId = compilerBuildId,
+          packageVersion = packageVersion
         ),
         decls = decls,
         reexports = reexports,

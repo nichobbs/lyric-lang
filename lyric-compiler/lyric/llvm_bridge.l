@@ -2335,9 +2335,18 @@ func compileNativeProject(
     // package-qualified here (#8850).
     ownFiles.add(lowerConfigBlocksNative(withGenericItems(qualifyDefaultCallees(checked, optsCallees), optsGenericItems)))
     match IfaceBuild.builtBytesOf(optsIface) {
-      case Some(bytes) -> ifaceFiles.add(
-        NativeInterfaceFile(pkg = dottedPath(ownFiles0[mei].packageDecl.path), bytes = bytes)
-      )
+      case Some(bytes) -> match IfaceBuild.withPackageVersionBytes(bytes, packageVersion) {
+        case Ok(versioned) -> ifaceFiles.add(
+          NativeInterfaceFile(
+            pkg = dottedPath(ownFiles0[mei].packageDecl.path),
+            bytes = versioned
+          )
+        )
+        case Err(why) -> panic(
+          "Lyric.LlvmBridge: a package interface could not record its version: " +
+            why
+        )
+      }
       case None -> ()
     }
     ownCallArities.add(optsCallArities)

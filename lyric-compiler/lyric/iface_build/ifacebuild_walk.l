@@ -1052,7 +1052,118 @@ func attrsByKey(pkg: in String, file: in SourceFile): Map[String, IfAttrs] {
       case _ -> ()
     }
   }
+  recordStability(pkg, file, m)
   m
+}
+
+// The stability text of `anns`: `experimental` wins over `@stable(since = "X.Y")`, as `Lyric.Verifier` reads them.
+func stabilityTextOf(anns: in List[Annotation]): String {
+  var since: Option[String] = None
+  for a in anns {
+    if a.name.segments.count == 1 {
+      if a.name.segments[0] == "experimental" {
+        return "experimental"
+      }
+      if a.name.segments[0] == "stable" {
+        var text = ""
+        for arg in a.args {
+          match arg {
+            case AAName(name, value, _) -> if name == "since" {
+              match value {
+                case AVString(s, _) -> {
+                  text = s
+                }
+                case _ -> ()
+              }
+            }
+            case _ -> ()
+          }
+        }
+        since = Some(value = "stable:" + text)
+      }
+    }
+  }
+  match since {
+    case Some(s) -> s
+    case None -> ""
+  }
+}
+
+func setStability(m: in Map[String, IfAttrs], path: in DefPath, anns: in List[Annotation]) {
+  val text = stabilityTextOf(anns)
+  if text.length == 0 {
+    return
+  }
+  val key = defPathKey(path)
+  val a = match mapGet(m, key) { case Some(x) -> x; case None -> noAttrs(0) }
+  m.add(key, a.copy(stability = text))
+}
+
+// Records the stability annotation of each declaration and member of `file` in `m` (D1573).
+func recordStability(pkg: in String, file: in SourceFile, m: in Map[String, IfAttrs]) {
+  for it in file.items {
+    match it.kind {
+      case IRecord(d) -> {
+        val path = typeDefPath(pkg, d.name)
+        setStability(m, path, it.annotations)
+        for mem in d.members {
+          match mem {
+            case RMFunc(fn) -> setStability(m, methodDefPath(path, fn.name, fn.params), fn.annotations)
+            case _ -> ()
+          }
+        }
+      }
+      case IExposedRec(d) -> setStability(m, typeDefPath(pkg, d.name), it.annotations)
+      case IUnion(d) -> setStability(m, typeDefPath(pkg, d.name), it.annotations)
+      case IEnum(d) -> setStability(m, typeDefPath(pkg, d.name), it.annotations)
+      case IOpaque(d) -> setStability(m, typeDefPath(pkg, d.name), it.annotations)
+      case IDistinctType(d) -> setStability(m, typeDefPath(pkg, d.name), it.annotations)
+      case ITypeAlias(d) -> setStability(m, typeDefPath(pkg, d.name), it.annotations)
+      case IProtected(d) -> {
+        val path = typeDefPath(pkg, d.name)
+        setStability(m, path, it.annotations)
+        for mem in d.members {
+          match mem {
+            case PMFunc(fn) -> setStability(m, methodDefPath(path, fn.name, fn.params), fn.annotations)
+            case _ -> ()
+          }
+        }
+      }
+      case IInterface(d) -> {
+        val path = typeDefPath(pkg, d.name)
+        setStability(m, path, it.annotations)
+        for mem in d.members {
+          match mem {
+            case IMFunc(fn) -> setStability(m, methodDefPath(path, fn.name, fn.params), fn.annotations)
+            case IMSig(sig) -> setStability(m, methodDefPath(path, sig.name, sig.params), sig.annotations)
+            case _ -> ()
+          }
+        }
+      }
+      case IFunc(fn) -> {
+        val path = if indexOfDot(fn.name) > 0 {
+          dottedDefPath(pkg, fn.name, fn.params)
+        } else {
+          funcDefPath(pkg, fn.name, fn.params)
+        }
+        setStability(m, path, it.annotations)
+      }
+      case IExternFunc(d) -> setStability(m, funcDefPath(pkg, d.name, d.params), it.annotations)
+      case IExternType(d) -> {
+        val path = if d.clrName.length > 0 { externTypeDefPath(d.clrName) } else { typeDefPath(pkg, d.name) }
+        setStability(m, path, it.annotations)
+      }
+      case IConst(d) -> setStability(m, topDefPath(pkg, d.name), it.annotations)
+      case IVal(d) -> match d.pattern.kind {
+        case PBinding(name, _) -> setStability(m, topDefPath(pkg, name), it.annotations)
+        case _ -> ()
+      }
+      case IAspect(d) -> setStability(m, topDefPath(pkg, d.name), it.annotations)
+      case IWire(d) -> setStability(m, topDefPath(pkg, d.name), it.annotations)
+      case IConfig(d) -> setStability(m, topDefPath(pkg, d.name), it.annotations)
+      case _ -> ()
+    }
+  }
 }
 
 func withAttrs(d: in IfDecl, attrs: in Map[String, IfAttrs], position: in Int): IfDecl {
@@ -1706,6 +1817,25 @@ pub func withLayoutSensitiveBytes(bytes: in slice[Byte], typeKeys: in List[Strin
         }
       }
       encodeIface(i.copy(decls = decls), it)
+    }
+    case Err(msg) -> Err(error = msg)
+  }
+}
+
+/// `bytes`, an interface a package built, with the `[package].version` it was built with recorded (D1573): a backend
+/// knows the version only as it embeds.  An empty `version` records `0.0.0`.  The result is canonical bytes of the same
+/// format; bytes of a format before 16 come back as an error.
+pub func withPackageVersionBytes(bytes: in slice[Byte], version: in String): Result[slice[Byte], String] {
+  val it = newDefPathInterner()
+  match decodeIface(bytes, it) {
+    case Ok(i) -> {
+      if i.header.formatVersion < 16 {
+        return Err(
+          error = "the interface is format " + toString(i.header.formatVersion) + ", which records no package version"
+        )
+      }
+      val recorded = if version.length == 0 { "0.0.0" } else { version }
+      encodeIface(i.copy(header = i.header.copy(packageVersion = recorded)), it)
     }
     case Err(msg) -> Err(error = msg)
   }
