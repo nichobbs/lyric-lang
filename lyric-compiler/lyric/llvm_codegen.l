@@ -13506,8 +13506,10 @@ func ifaceVtableInitStr(
     // type as entries by the contract elaborator, so the slot points at the
     // entry's lock wrapper (`<Type>.<method>`), not an impl-method symbol.
     val arity = ii.methodParamTys[i].count + 1
+    // The wrapper's name carries no arity, and it is not registered until the
+    // protected type is lowered, which can be after this vtable.
     val implIr = if ctx.protectedRecNames.containsKey(pkg + "." + recordName) {
-      memberIrName(ctx, pkg, recordName + "." + ii.methodNames[i], arity)
+      pkg + "." + recordName + "." + ii.methodNames[i]
     } else {
       memberIrName(ctx, pkg, implMethodName(recordName, ifaceName, ii.methodNames[i]), arity)
     }
