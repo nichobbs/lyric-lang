@@ -1702,6 +1702,16 @@ test "Windows triples normalise to x86_64-pc-windows-msvc and name a .exe" {
   assertEqual(nativeExecutablePath("out/app", "wasm32-wasi"), "out/app", "wasm32 output names are the shape's")
 }
 
+test "the prebuilt standard library's directory does not depend on how a host spells its triple" {
+  assertEqual(nativeStdlibTriple("x86_64-pc-linux-gnu"), "x86_64-unknown-linux-gnu", "Ubuntu")
+  assertEqual(nativeStdlibTriple("x86_64-redhat-linux-gnu"), "x86_64-unknown-linux-gnu", "Fedora")
+  assertEqual(nativeStdlibTriple("aarch64-linux-gnu"), "aarch64-unknown-linux-gnu", "no vendor")
+  assertEqual(nativeStdlibTriple("x86_64-unknown-linux-musl"), "x86_64-unknown-linux-musl", "musl is another set")
+  assertEqual(nativeStdlibTriple("arm64-apple-macosx15.0.0"), "arm64-apple-darwin", "the macOS version")
+  assertEqual(nativeStdlibTriple("x86_64-apple-darwin23.1.0"), "x86_64-apple-darwin", "darwin")
+  assertEqual(nativeStdlibTriple("x86_64-pc-windows-msvc19.40.33811"), "x86_64-pc-windows-msvc", "Windows")
+}
+
 test "a Windows triple other than x86_64-pc-windows-msvc stops the build (N0025)" {
   val stdlib = findStdlibSourcesNative()
   val stem = Path.join(

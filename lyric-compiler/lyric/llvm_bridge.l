@@ -695,6 +695,22 @@ pub func normalizeNativeTriple(triple: in String): String {
   triple
 }
 
+/// The directory name of the prebuilt standard library for `triple`: the architecture, operating system and C
+/// library, without the spellings that differ between hosts of one platform (the Linux vendor, the macOS version and
+/// `darwin`/`macosx`), so that a set built on one machine is found on another (docs/76 §12.3).
+pub func nativeStdlibTriple(triple: in String): String {
+  val t = normalizeNativeTriple(triple)
+  val parts = Str.split(t, "-")
+  if parts.length >= 3 and parts[1] == "apple" and
+    (Str.startsWith(parts[2], "darwin") or Str.startsWith(parts[2], "macos")) {
+    return (if parts[0] == "aarch64" { "arm64" } else { parts[0] }) + "-apple-darwin"
+  }
+  if parts.length >= 3 and parts[parts.length - 2] == "linux" and parts[parts.length - 1] == "gnu" {
+    return parts[0] + "-unknown-linux-gnu"
+  }
+  t
+}
+
 /// The operating system `@cfg(target_os = "X")` tests for a build for
 /// `triple` (the host's when empty): `linux`, `macos`, `windows` or `wasi`,
 /// or "" for a triple naming none of them.
@@ -6339,7 +6355,7 @@ func nativeStdlibDirFor(triple: in String, shape: in String): String {
   if root.length == 0 or effTriple.length == 0 or isWasmTriple(effTriple) {
     return ""
   }
-  val dir = Path.join(root, effTriple)
+  val dir = Path.join(root, nativeStdlibTriple(effTriple))
   if File.dirExists(dir) {
     dir
   } else {
@@ -6478,7 +6494,7 @@ pub func buildNativeStdlibArchives(
       case _ -> ()
     }
   }
-  val dir = Path.join(outDir, effTriple)
+  val dir = Path.join(outDir, nativeStdlibTriple(effTriple))
   match File.createDir(dir) {
     case Ok(_) -> ()
     case Err(e) -> {
@@ -6717,13 +6733,16 @@ func unavailableOf(npkg: in NPackage, unavailable: in Map[String, String], pkg: 
 
 func archiveObjects(archive: in String, objects: in List[String]): Bool {
   val _ = File.deleteFile(archive)
+  val found = llvmAr()
+  // Xcode has no llvm-ar; its `ar` indexes Apple clang's objects and bitcode, and has no `D` modifier.
+  val appleAr = found == "llvm-ar" and nativeTargetOs("") == "macos"
   val args: List[String] = newList()
-  args.add("rcsD")
+  args.add(if appleAr { "rcs" } else { "rcsD" })
   args.add(archive)
   for o in objects {
     args.add(o)
   }
-  runArchiveTool(llvmAr(), args, archive)
+  runArchiveTool(if appleAr { "ar" } else { found }, args, archive)
 }
 
 // ── Prebuilt dependency archives (docs/76 N-P0) ──────────────────────────────

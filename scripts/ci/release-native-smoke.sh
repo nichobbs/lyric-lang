@@ -6,7 +6,8 @@
 # `lyric build --target native` compiles the stdlib from source and links the
 # runtime archive, so a release archive carries both: `lib/std/` (the
 # contents of lyric-stdlib/std, with the `_kernel_native/` twins) and
-# `lib/lyric_rt.a` (`lib/lyric_rt-<triple>.lib` on Windows).  This builds a
+# `lib/lyric_rt.a` (`lib/lyric_rt-<triple>.lib` on Windows), and the prebuilt
+# stdlib in `lib/native-std/`.  This builds a
 # hello-world from an empty directory with none of LYRIC_STD_PATH,
 # LYRIC_RT_PATH, LYRIC_RT_WINDOWS_PATH or LYRIC_RT_WINDOWS_MD_PATH set, so the
 # build can find them only through the archive's own layout.
@@ -65,6 +66,9 @@ func main(): Int {
 }
 LYRIC
 
+ls "$root"/lib/native-std/*/libLyric.Stdlib.a > /dev/null 2>&1 ||
+  { echo "::error::the archive has no lib/native-std/<triple>/libLyric.Stdlib.a"; exit 1; }
+
 args=(build --target native hello.l -o "hello$ext")
 if [ -n "$triple" ]; then
   args+=(--triple "$triple")
@@ -78,4 +82,16 @@ fi
     exit 1
   fi
 )
+
+# A prebuilt set the compiler does not find is silently skipped in favour of the
+# sources, so build again with the sources gone (docs/76 §7).
+mv "$root/lib/std" "$work/std.moved"
+(
+  cd "$work"
+  rm -f "hello$ext"
+  env -u LYRIC_STD_PATH -u LYRIC_RT_PATH -u LYRIC_RT_WINDOWS_PATH -u LYRIC_RT_WINDOWS_MD_PATH "$exe" "${args[@]}"
+  [ "$(./hello$ext | tr -d '\r')" = "hello from native 42" ] ||
+    { echo "::error::the build against the prebuilt stdlib printed the wrong output"; exit 1; }
+)
+mv "$work/std.moved" "$root/lib/std"
 echo "OK: the unpacked archive builds and runs a native program with no environment overrides (#8454)."

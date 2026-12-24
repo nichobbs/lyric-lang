@@ -99,6 +99,8 @@ func main(): Int {
 }
 LYRIC
 
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
+
 build_and_run() { # label compiler env...
   local name="$1" compiler="$2"
   shift 2
@@ -108,10 +110,10 @@ build_and_run() { # label compiler env...
   (
     cd "$out"
     local start end
-    start=$(date +%s%N)
+    start=$(now_ms)
     env "$@" "$compiler" build --target native app.l -o app >&2
-    end=$(date +%s%N)
-    echo "$name build: $(( (end - start) / 1000000 )) ms" >&2
+    end=$(now_ms)
+    echo "$name build: $(( end - start )) ms" >&2
     ./app
   )
 }
@@ -150,7 +152,8 @@ cp "$work/saved.a" "$triple_dir/libLyric.Stdlib.a"
 printf 'x' >> "$triple_dir/libLyric.Stdlib.a"
 expect_b0070 "an archive the records were not written with"
 cp "$work/saved.a" "$triple_dir/libLyric.Stdlib.a"
-sed -i 's/^compiler = .*/compiler = "0.0.0 other"/' "$triple_dir/Std.Core.native.toml"
+sed 's/^compiler = .*/compiler = "0.0.0 other"/' "$triple_dir/Std.Core.native.toml" > "$work/core.toml"
+cp "$work/core.toml" "$triple_dir/Std.Core.native.toml"
 expect_b0070 "a set written by another compiler"
 
 echo "native-stdlib-prebuilt-e2e: OK"
