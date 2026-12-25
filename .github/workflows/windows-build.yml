@@ -59,6 +59,9 @@ on:
       - 'scripts/ci/build-accesskit.sh'
       - 'lyric-access/**'
       - 'scripts/ci/windows-installer-test.ps1'
+      - 'scripts/stage-native-stdlib.sh'
+      - 'scripts/ci/release-stage-native-stdlib.sh'
+      - 'scripts/ci/release-native-smoke.sh'
       - 'scripts/ci/windows-lyric-test.ps1'
       - 'scripts/ci/windows-smoke/**'
       - 'scripts/install.ps1'
@@ -207,6 +210,12 @@ jobs:
           cp "$rt_build/lyric_rt.lib" "$out/lib/lyric_rt-x86_64-pc-windows-msvc.lib"
           cp "$rt_build/lyric_rt_md.lib" "$out/lib/lyric_rt_md-x86_64-pc-windows-msvc.lib"
 
+      # Native builds for x86_64-pc-windows-msvc link this instead of compiling
+      # lib/std (docs/76 §7).
+      - name: Stage the prebuilt native stdlib into lib/native-std/
+        shell: bash
+        run: bash scripts/ci/release-stage-native-stdlib.sh win-x64 bootstrap/publish/win-x64
+
       - name: Smoke test the published binary
         shell: bash
         run: |
@@ -232,6 +241,14 @@ jobs:
           $archive = "lyric-$env:VERSION-win-x64.zip"
           Compress-Archive -Path "bootstrap/publish/win-x64/*" -DestinationPath $archive
           "ARCHIVE=$archive" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Smoke-test native builds from the unpacked archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          unpacked="$(mktemp -d)"
+          7z x "-o$unpacked" "$ARCHIVE" > /dev/null
+          bash scripts/ci/release-native-smoke.sh "$unpacked" x86_64-pc-windows-msvc
 
       - name: Installer and upgrade tests (install.ps1)
         shell: pwsh

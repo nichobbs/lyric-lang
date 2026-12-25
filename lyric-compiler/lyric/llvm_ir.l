@@ -508,6 +508,10 @@ pub func emitFuncDefn(f: in NFunc): String {
     ai = ai + 1
   }
   val lines: List[String] = newList()
+  // A bare `comdat` names the group after the function, which the module must declare.
+  if f.attributes.contains("comdat") {
+    lines.add("$" + quoteIrIdent(f.name) + " = comdat any")
+  }
   lines.add(head + " {")
   var i = 0
   while i < f.body.count {

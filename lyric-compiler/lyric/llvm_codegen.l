@@ -10581,9 +10581,22 @@ pub func codegenNativeBundle(
       adi = adi + 1
     }
     // Every separately compiled object that uses async defines these, so they are `weak_odr`.
+    // COFF merges the copies only when each is in a COMDAT; Mach-O has none and needs none.
     val coroLinkage = if isSome(separate) { "weak_odr" } else { "" }
-    fns.add(coroWrapperDefine("lyric_coro_resume", "llvm.coro.resume").copy(linkage = coroLinkage))
-    fns.add(coroWrapperDefine("lyric_coro_destroy", "llvm.coro.destroy").copy(linkage = coroLinkage))
+    val comdat = isSome(separate) and Str.contains(triple, "windows")
+    for wrapper in [
+      coroWrapperDefine("lyric_coro_resume", "llvm.coro.resume"),
+      coroWrapperDefine("lyric_coro_destroy", "llvm.coro.destroy")
+    ] {
+      val attributes: List[String] = newList()
+      for a in wrapper.attributes {
+        attributes.add(a)
+      }
+      if comdat {
+        attributes.add("comdat")
+      }
+      fns.add(wrapper.copy(linkage = coroLinkage, attributes = attributes))
+    }
   }
   val libs: List[String] = newList()
   for u in units {
@@ -13493,8 +13506,10 @@ func ifaceVtableInitStr(
     // type as entries by the contract elaborator, so the slot points at the
     // entry's lock wrapper (`<Type>.<method>`), not an impl-method symbol.
     val arity = ii.methodParamTys[i].count + 1
+    // The wrapper's name carries no arity, and it is not registered until the
+    // protected type is lowered, which can be after this vtable.
     val implIr = if ctx.protectedRecNames.containsKey(pkg + "." + recordName) {
-      memberIrName(ctx, pkg, recordName + "." + ii.methodNames[i], arity)
+      pkg + "." + recordName + "." + ii.methodNames[i]
     } else {
       memberIrName(ctx, pkg, implMethodName(recordName, ifaceName, ii.methodNames[i]), arity)
     }

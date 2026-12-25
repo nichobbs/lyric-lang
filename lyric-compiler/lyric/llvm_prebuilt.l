@@ -64,6 +64,9 @@ pub record NativeBuildRecord {
   /// The symbols the archive defines only as panicking stubs, each `symbol|reason`: a function of the standard
   /// library native cannot lower, or one that reaches such a function (docs/76 §7).
   unavailable: List[String] = newList()
+  /// A standard-library package whose interface cannot describe one of its generics (a `forall` contract, say): a
+  /// program that imports it compiles the standard library from source.
+  sourceOnly: Bool = false
   dtors: List[NativeDtorEntry]
   depends: List[NativeDependency]
 }
@@ -99,6 +102,7 @@ pub func renderNativeRecord(r: in NativeBuildRecord): String {
     "archive_sha256 = " +
     quoted(r.archiveHash) +
     "\n" +
+    (if r.sourceOnly { "source_only = true\n" } else { "" }) +
     (if r.ltoArchiveHash.length > 0 { "lto_archive_sha256 = " + quoted(r.ltoArchiveHash) + "\n" } else { "" }) +
     "llvm_major = " +
     toString(r.llvmMajor) +
@@ -199,6 +203,7 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
   var interfaceHash = ""
   var archiveHash = ""
   var ltoArchiveHash = ""
+  var sourceOnly = false
   var format = -1
   var compiler = ""
   var stdPackages: List[String] = newList()
@@ -268,6 +273,8 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
       interfaceHash = match parseString(value) { case Some(s) -> s; case None -> return Err(error = bad) }
     } else if key == "archive_sha256" {
       archiveHash = match parseString(value) { case Some(s) -> s; case None -> return Err(error = bad) }
+    } else if key == "source_only" {
+      sourceOnly = value == "true"
     } else if key == "lto_archive_sha256" {
       ltoArchiveHash = match parseString(value) { case Some(s) -> s; case None -> return Err(error = bad) }
     } else if key == "llvm_major" {
@@ -303,6 +310,7 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
       interfaceHash = interfaceHash,
       archiveHash = archiveHash,
       ltoArchiveHash = ltoArchiveHash,
+      sourceOnly = sourceOnly,
       compiler = compiler,
       imports = imports,
       stdPackages = stdPackages,

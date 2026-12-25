@@ -253,6 +253,7 @@ run_suite "generic-char-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/ci/generic-
 run_suite "inout-receiver-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/ci/inout-receiver-e2e.sh native
 run_suite "hoisted-callee-cross-package-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/ci/hoisted-callee-cross-package-e2e.sh native
 # #6815 item 3(b): `lyric test --manifest --target native`.
+run_suite "native-stdlib-prebuilt-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/ci/native-stdlib-prebuilt-e2e.sh
 run_suite "native-manifest-test-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/ci/native-manifest-test-e2e.sh
 
 echo "=== summary ==="

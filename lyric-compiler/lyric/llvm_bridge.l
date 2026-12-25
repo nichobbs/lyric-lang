@@ -695,6 +695,22 @@ pub func normalizeNativeTriple(triple: in String): String {
   triple
 }
 
+/// The directory name of the prebuilt standard library for `triple`: the architecture, operating system and C
+/// library, without the spellings that differ between hosts of one platform (the Linux vendor, the macOS version and
+/// `darwin`/`macosx`), so that a set built on one machine is found on another (docs/76 §12.3).
+pub func nativeStdlibTriple(triple: in String): String {
+  val t = normalizeNativeTriple(triple)
+  val parts = Str.split(t, "-")
+  if parts.length >= 3 and parts[1] == "apple" and
+    (Str.startsWith(parts[2], "darwin") or Str.startsWith(parts[2], "macos")) {
+    return (if parts[0] == "aarch64" { "arm64" } else { parts[0] }) + "-apple-darwin"
+  }
+  if parts.length >= 3 and parts[parts.length - 2] == "linux" and parts[parts.length - 1] == "gnu" {
+    return parts[0] + "-unknown-linux-gnu"
+  }
+  t
+}
+
 /// The operating system `@cfg(target_os = "X")` tests for a build for
 /// `triple` (the host's when empty): `linux`, `macos`, `windows` or `wasi`,
 /// or "" for a triple naming none of them.
@@ -2135,6 +2151,27 @@ pub func compileProjectToNativeWithShape(
   )
 }
 
+/// Whether the import closure of `packages` reaches a prebuilt package that must be compiled from source.
+func needsStdlibSource(
+  stdlib: in List[PrebuiltPackage], packages: in List[NativeSourcePackage], libraries: in List[PrebuiltPackage]
+): Bool {
+  if stdlib.count == 0 {
+    return false
+  }
+  val files: List[SourceFile] = newList()
+  for p in packages {
+    for s in p.sources {
+      files.add(parse(s).file)
+    }
+  }
+  for p in stdlibClosureOf(stdlib, files, libraries) {
+    if p.buildRecord.sourceOnly {
+      return true
+    }
+  }
+  false
+}
+
 func compileNativeProject(
   packages: in List[NativeSourcePackage],
   outputPath: in String,
@@ -2154,7 +2191,7 @@ func compileNativeProject(
   val buildsStdlib = match link { case Some(l) -> l.stdlibDir.length > 0; case None -> false }
   val stdlibDir = if buildsStdlib { "" } else { nativeStdlibDirFor(triple, shape) }
   val ltoStdlib = match link { case Some(l) -> l.lto; case None -> false }
-  val stdlibPackages: List[PrebuiltPackage] = if stdlibDir.length > 0 {
+  val prebuiltStdlib: List[PrebuiltPackage] = if stdlibDir.length > 0 {
     val archive = Path.join(stdlibDir, if ltoStdlib { nativeStdlibLtoArchive } else { nativeStdlibArchive })
     match loadPrebuiltStdlib(stdlibDir, archive, ltoStdlib, nativeCompilerId()) {
       case Ok(packages0) -> packages0
@@ -2165,6 +2202,12 @@ func compileNativeProject(
     }
   } else {
     newList()
+  }
+  // A program that reaches a package the set cannot serve compiles the whole standard library from source.
+  val stdlibPackages: List[PrebuiltPackage] = if needsStdlibSource(prebuiltStdlib, packages, libraries) {
+    newList()
+  } else {
+    prebuiltStdlib
   }
   var abiErrors = 0
   for p in stdlibPackages {
@@ -6348,7 +6391,7 @@ func nativeStdlibDirFor(triple: in String, shape: in String): String {
   if root.length == 0 or effTriple.length == 0 or isWasmTriple(effTriple) {
     return ""
   }
-  val dir = Path.join(root, effTriple)
+  val dir = Path.join(root, nativeStdlibTriple(effTriple))
   if File.dirExists(dir) {
     dir
   } else {
@@ -6487,7 +6530,7 @@ pub func buildNativeStdlibArchives(
       case _ -> ()
     }
   }
-  val dir = Path.join(outDir, effTriple)
+  val dir = Path.join(outDir, nativeStdlibTriple(effTriple))
   match File.createDir(dir) {
     case Ok(_) -> ()
     case Err(e) -> {
@@ -6634,6 +6677,7 @@ func emitStdlibArchives(
     }
     val buildRecord = NativeBuildRecord(
       pkg = pkg,
+      sourceOnly = hasUncarriableGeneric(i),
       rtAbi = runtimeAbiVersion,
       nativeAbi = nativeAbiVersion,
       interfaceHash = ifaceHash(linked),
@@ -6659,6 +6703,24 @@ func emitStdlibArchives(
     }
   }
   true
+}
+
+/// Whether `i` declares a generic whose contracts it could not record whole, which a consumer cannot specialise.
+func hasUncarriableGeneric(i: in Iface): Bool {
+  for d in i.decls {
+    match d.detail {
+      case IfDFunc(tps, _, _, _, _, _, _) -> if tps.count > 0 {
+        match d.contracts {
+          case Some(c) -> if not (c.complete and c.postComplete) {
+            return true
+          }
+          case None -> ()
+        }
+      }
+      case _ -> ()
+    }
+  }
+  false
 }
 
 /// Marks as exported every function and global that a function of another package refers to, such as the instance of a
@@ -6726,13 +6788,16 @@ func unavailableOf(npkg: in NPackage, unavailable: in Map[String, String], pkg: 
 
 func archiveObjects(archive: in String, objects: in List[String]): Bool {
   val _ = File.deleteFile(archive)
+  val found = llvmAr()
+  // Xcode has no llvm-ar; its `ar` indexes Apple clang's objects and bitcode, and has no `D` modifier.
+  val appleAr = found == "llvm-ar" and nativeTargetOs("") == "macos"
   val args: List[String] = newList()
-  args.add("rcsD")
+  args.add(if appleAr { "rcs" } else { "rcsD" })
   args.add(archive)
   for o in objects {
     args.add(o)
   }
-  runArchiveTool(llvmAr(), args, archive)
+  runArchiveTool(if appleAr { "ar" } else { found }, args, archive)
 }
 
 // ── Prebuilt dependency archives (docs/76 N-P0) ──────────────────────────────

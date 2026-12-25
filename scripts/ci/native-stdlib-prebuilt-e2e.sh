@@ -99,6 +99,8 @@ func main(): Int {
 }
 LYRIC
 
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
+
 build_and_run() { # label compiler env...
   local name="$1" compiler="$2"
   shift 2
@@ -108,10 +110,10 @@ build_and_run() { # label compiler env...
   (
     cd "$out"
     local start end
-    start=$(date +%s%N)
+    start=$(now_ms)
     env "$@" "$compiler" build --target native app.l -o app >&2
-    end=$(date +%s%N)
-    echo "$name build: $(( (end - start) / 1000000 )) ms" >&2
+    end=$(now_ms)
+    echo "$name build: $(( end - start )) ms" >&2
     ./app
   )
 }
@@ -142,6 +144,30 @@ expect_b0070() { # what
   fi
 }
 
+# A package the set cannot serve (Std.Buffer's generics have quantified contracts) builds from the stdlib sources a
+# release also ships.
+cat > "$work/app/buffer.l" <<'LYRIC'
+package BufferApp
+
+import Std.Core
+import Std.Buffer
+
+func main(): Int {
+  val b: buffer[Int] = filled(3, 7)
+  println(toString(b.length + b[0]))
+  0
+}
+LYRIC
+mkdir -p "$release/lib/std" "$work/buffer"
+cp -R "$REPO_ROOT/lyric-stdlib/std/." "$release/lib/std/"
+cp "$work/app/buffer.l" "$work/buffer/"
+got="$(cd "$work/buffer" && env -u LYRIC_STD_PATH -u LYRIC_RT_PATH "$exe" build --target native buffer.l -o buffer >&2 && ./buffer)"
+if [ "$got" != "10" ]; then
+  echo "native-stdlib-prebuilt-e2e: FAILED: the Std.Buffer program printed '$got'" >&2
+  exit 1
+fi
+rm -rf "$release/lib/std"
+
 triple_dir="$(echo "$release"/lib/native-std/*)"
 cp "$triple_dir/libLyric.Stdlib.a" "$work/saved.a"
 rm "$triple_dir/libLyric.Stdlib.a"
@@ -150,7 +176,8 @@ cp "$work/saved.a" "$triple_dir/libLyric.Stdlib.a"
 printf 'x' >> "$triple_dir/libLyric.Stdlib.a"
 expect_b0070 "an archive the records were not written with"
 cp "$work/saved.a" "$triple_dir/libLyric.Stdlib.a"
-sed -i 's/^compiler = .*/compiler = "0.0.0 other"/' "$triple_dir/Std.Core.native.toml"
+sed 's/^compiler = .*/compiler = "0.0.0 other"/' "$triple_dir/Std.Core.native.toml" > "$work/core.toml"
+cp "$work/core.toml" "$triple_dir/Std.Core.native.toml"
 expect_b0070 "a set written by another compiler"
 
 echo "native-stdlib-prebuilt-e2e: OK"

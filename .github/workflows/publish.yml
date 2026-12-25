@@ -275,6 +275,9 @@ jobs:
         # at the self-hosted stage-2 DLLs.  ILCompiler cross-compiles those managed
         # IL assemblies (RID-independent) to the target architecture natively.
         run: |
+          # Explicit, so that the linux-x64 compiler the arm64 leg publishes
+          # below records the same id (the publish output dirties the tree).
+          export LYRIC_BUILD_ID="$(git rev-parse HEAD)"
           dotnet publish src/Lyric.Cli.Aot/Lyric.Cli.Aot.csproj \
             --configuration Release \
             --runtime ${{ matrix.rid }} \
@@ -377,6 +380,14 @@ jobs:
             *)           make -C lyric-rt BUILD="$rt_build" ;;
           esac
           cp "$rt_build/lyric_rt.a" bootstrap/publish/${{ matrix.rid }}/lib/lyric_rt.a
+
+      # Native builds for the archive's own platform link this instead of
+      # compiling lib/std (docs/76 §7); lib/std stays for wasm32 and cross triples.
+      - name: Stage the prebuilt native stdlib into lib/native-std/
+        shell: bash
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: bash scripts/ci/release-stage-native-stdlib.sh "${{ matrix.rid }}" "bootstrap/publish/${{ matrix.rid }}"
 
       # ── Package archive ───────────────────────────────────────────────────
       - name: Package tar.gz archive (Linux / macOS)
