@@ -351,6 +351,18 @@ test "the interface readers return nothing for a missing or unreadable file" {
   }
   assertEqualInt(readAllInterfacesFromFile(junk).count, 0, "not a PE image")
   assertEqualInt(readAllInterfacesFromJarFile(junk).count, 0, "not a ZIP")
+  val plain = Path.join(dir, "plain.jar")
+  val files: List[Zip.ZipFile] = newList()
+  files.add(Zip.ZipFile(name = "META-INF/MANIFEST.MF", data = Encoding.encodeUtf8("Manifest-Version: 1.0\n")))
+  match File.writeBytes(plain, Zip.writeZip(files)) {
+    case Ok(_) -> ()
+    case Err(_) -> panic("could not write " + plain)
+  }
+  assertEqualInt(readAllInterfacesFromJarFile(plain).count, 0, "a JAR with no Lyric entry")
+  match loadRestoredPackageJvm(plain) {
+    case Ok(_) -> assertTrue(false, "there is nothing to load")
+    case Err(e) -> assertFalse(Str.contains(errorMessage(e), "I0014"), errorMessage(e))
+  }
   assertFalse(isLyricLibrary(junk), "neither kind of Lyric resource")
 }
 

@@ -38,6 +38,10 @@ import Std.Uuid
 import Std.Environment as Environment
 import Lyric.Emitter as Emitter
 import Lyric.DotnetTarget as DT
+import Std.Zip as Zip
+import Lyric.Iface.{Iface, IfDecl, IfDFunc, IfParam, decodeIface, encodeIface}
+import Lyric.Symbols.{newDefPathInterner}
+import Lyric.DiagnosticUtil as DiagUtil
 
 // ─── Harness ─────────────────────────────────────────────────────────────────
 func tempBase(): String {
@@ -907,4 +911,85 @@ test "a restored callee's arguments run in source order, its defaults after them
 
 test "a restored callee's arguments run in source order, its defaults after them, on the JVM (#8158)" {
   assertLines("jvm", runRestored("eval-order", true, evalOrderLib(), evalOrderApp()), evalOrderLines())
+}
+
+// An interface that marks a parameter defaulted but carries no default for it (one an earlier compiler wrote, or a
+// damaged one): a call that omits the argument is I0017 at compile time, never a program that panics when it runs.
+// The producer's own interface is rewritten to drop the default.
+func withoutDefaults(bytes: in slice[Byte]): slice[Byte] {
+  val interner = newDefPathInterner()
+  val iface = match decodeIface(bytes, interner) { case Ok(i) -> i; case Err(e) -> panic("decode: " + e) }
+  val decls: List[IfDecl] = newList()
+  for d in iface.decls {
+    match d.detail {
+      case IfDFunc(typeParams, params, ret, isAsync, isAxiom, isPure, isGenerator) -> {
+        val bare: List[IfParam] = newList()
+        for p in params {
+          bare.add(p.copy(dflt = None, dfltEntries = newList()))
+        }
+        decls.add(d.copy(detail = IfDFunc(typeParams, bare, ret, isAsync, isAxiom, isPure, isGenerator)))
+      }
+      case _ -> decls.add(d)
+    }
+  }
+  match encodeIface(iface.copy(decls = decls), interner) {
+    case Ok(b) -> b
+    case Err(e) -> panic("encode: " + e)
+  }
+}
+
+func stripJarDefaults(jar: in String): Unit {
+  val bytes = match File.readBytes(jar) { case Ok(b) -> b; case Err(_) -> panic("cannot read " + jar) }
+  val limits = Zip.ZipLimits(
+    maxEntries = 65535,
+    maxEntrySize = 536870912i64,
+    maxTotalSize = 4294967296i64,
+    maxRatio = 1000i64
+  )
+  val entries = match Zip.readZipDirectory(bytes, limits) { case Ok(es) -> es; case Err(_) -> panic("not a ZIP") }
+  val files: List[Zip.ZipFile] = newList()
+  var rewritten = 0
+  for e in entries {
+    val data = match Zip.readZipEntry(bytes, e) { case Ok(b) -> b; case Err(_) -> panic("cannot read " + e.name) }
+    if Str.endsWith(e.name, ".lyri") {
+      files.add(Zip.ZipFile(name = e.name, data = withoutDefaults(data)))
+      rewritten = rewritten + 1
+    } else {
+      files.add(Zip.ZipFile(name = e.name, data = data))
+    }
+  }
+  assertEqualInt(rewritten, 1, "one interface rewritten")
+  match File.writeBytes(jar, Zip.writeZip(files)) {
+    case Ok(_) -> ()
+    case Err(_) -> panic("cannot write " + jar)
+  }
+}
+
+test "an omitted default the restored interface does not carry is I0017 at compile time" {
+  val dir = freshTempDir("uncarried-jvm")
+  defer {
+    cleanup(dir)
+  }
+  val lib = "package Rd.Lib\n\npub func f(x: in Int = 5): Int {\n  x\n}\n"
+  val libPath = Path.join(dir, "Rd.Lib.jar")
+  val noRestored: List[String] = newList()
+  assertTrue(emitOne("Rd.Lib", lib, libPath, Emitter.Jvm, noRestored), "the library compiles")
+  stripJarDefaults(libPath)
+  val restored: List[String] = newList()
+  restored.add("Rd.Lib\t" + libPath)
+  val head = "package Rd.App\n\nimport Rd.Lib\n\n"
+  val located: List[DiagUtil.LocatedDiagnostic] = newList()
+  val app = head + "func main(): Unit {\n  println(toString(f()))\n}\n"
+  val omitted = Emitter.emitProjectCollecting(
+    projectRequest("Rd.App", app, Path.join(dir, "omit.jar"), Emitter.Jvm, restored),
+    located
+  )
+  var codes = ""
+  for d in located {
+    codes = codes + d.diagnostic.code + " "
+  }
+  assertTrue(omitted.outputPath.isNone, "the omitting consumer does not build: " + codes)
+  assertTrue(Str.contains(codes, "I0017"), "I0017: " + codes)
+  val passed = head + "func main(): Unit {\n  println(toString(f(7)))\n}\n"
+  assertTrue(emitOne("Rd.App", passed, Path.join(dir, "pass.jar"), Emitter.Jvm, restored), "passing it builds")
 }
