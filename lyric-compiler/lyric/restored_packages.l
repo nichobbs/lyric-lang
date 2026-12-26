@@ -126,16 +126,18 @@ pub func readAllInterfacesFromJarFile(jarPath: in String): List[InterfaceEntry] 
   val prefix = "META-INF/lyric/"
   match jarEntries(jarPath) {
     case None -> ()
-    case Some((bytes, entries)) -> for e in entries {
-      if Str.startsWith(e.name, prefix) and Str.endsWith(e.name, ".lyri") {
-        match Zip.readZipEntry(bytes, e) {
-          case Ok(raw) -> result.add(
-            InterfaceEntry(
-              packageName = e.name.substring(prefix.length, e.name.length - prefix.length - 5),
-              bytes = raw
+    case Some((bytes, entries)) -> {
+      for e in entries {
+        if Str.startsWith(e.name, prefix) and Str.endsWith(e.name, ".lyri") {
+          match Zip.readZipEntry(bytes, e) {
+            case Ok(raw) -> result.add(
+              InterfaceEntry(
+                packageName = e.name.substring(prefix.length, e.name.length - prefix.length - 5),
+                bytes = raw
+              )
             )
-          )
-          case Err(_) -> ()
+            case Err(_) -> ()
+          }
         }
       }
     }
@@ -191,8 +193,10 @@ func legacyPackagesOfJar(jarPath: in String): List[String] {
   val names: List[String] = newList()
   match jarEntries(jarPath) {
     case None -> ()
-    case Some((_, entries)) -> for e in entries {
-      names.add(e.name)
+    case Some((_, entries)) -> {
+      for e in entries {
+        names.add(e.name)
+      }
     }
   }
   legacyPackagesIn(names)
