@@ -1319,6 +1319,8 @@ pub func compileToMsilWithVersion(
   // annotations, so a runtime reader (PR 2) can
   // recover them without linking the self-hosted lexer/parser.
   embedLyricAnnotationMeta(cctx.lctx, file0, "Lyric.AnnotationMeta")
+  // The version the interface records (#1364): the manifest's, or "0.0.0" for an ad-hoc compile without one.
+  val resourceVersion = if packageVersion.length == 0 { "0.0.0" } else { packageVersion }
   val linkageProblems: List[Diagnostic] = newList()
   embedLyricInterface(
     cctx.lctx,
