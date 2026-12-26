@@ -1181,3 +1181,55 @@ test "pathKey: NFC and NFD spellings of a file name share a key" {
 test "pathKey: a path through a dot-dot segment keys as the file" {
   assertEqual(Disc.pathKey("/tmp/proj/x/../a.l"), Disc.pathKey("/tmp/proj/a.l"), "lexical form")
 }
+
+func widgetManifest(version: in String): Mf.Manifest {
+  val text = "[package]\nname = \"P\"\nversion = \"0.1.0\"\n[nuget]\n\"Widget\" = \"" + version + "\"\n"
+  match Mf.parseManifest(text, "lyric.toml") {
+    case Ok(m) -> m
+    case Err(e) -> panic(Mf.ManifestError.message(e))
+  }
+}
+
+func writeAssets(mfDir: in String, dependencies: in String): Unit {
+  val objDir = Path.join(mfDir, "obj")
+  match File.createDir(objDir) {
+    case Ok(_) -> ()
+    case Err(e) -> panic("cannot create " + objDir + ": " + IOError.message(e))
+  }
+  writeFileOrPanic(
+    Path.join(objDir, "project.assets.json"),
+    "{\"targets\":{},\"project\":{\"restore\":{\"packagesPath\":\"/nowhere\"},\"frameworks\":{\"net11.0\":{\"dependencies\":{" +
+      dependencies +
+      "}}}}}"
+  )
+}
+
+test "nugetAssetsNeedRestore: missing assets.json" {
+  val mfDir = freshTempDir("assets-none")
+  defer {
+    cleanup(mfDir)
+  }
+  assert(Cli.nugetAssetsNeedRestore(mfDir, widgetManifest("1.0.0")))
+}
+
+test "nugetAssetsNeedRestore: another project's assets, or another version" {
+  val mfDir = freshTempDir("assets-other")
+  defer {
+    cleanup(mfDir)
+  }
+  writeAssets(mfDir, "")
+  assert(Cli.nugetAssetsNeedRestore(mfDir, widgetManifest("1.0.0")))
+  writeAssets(mfDir, "\"Widget\":{\"target\":\"Package\",\"version\":\"[1.0.0, )\"}")
+  assert(Cli.nugetAssetsNeedRestore(mfDir, widgetManifest("1.0.1")))
+}
+
+test "nugetAssetsNeedRestore: recorded at the declared version, or a range by name" {
+  val mfDir = freshTempDir("assets-current")
+  defer {
+    cleanup(mfDir)
+  }
+  writeAssets(mfDir, "\"widget\":{\"target\":\"Package\",\"version\":\"[1.0.0, )\"}")
+  assert(not Cli.nugetAssetsNeedRestore(mfDir, widgetManifest("1.0.0")))
+  assert(not Cli.nugetAssetsNeedRestore(mfDir, widgetManifest("[1.0.0]")))
+  assert(not Cli.nugetAssetsNeedRestore(mfDir, widgetManifest("1.*")))
+}

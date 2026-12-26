@@ -71,5 +71,66 @@ rm -f "$work/app/lyric.lock"
 test "$rc" -eq 0 || { echo "--no-restore build should still succeed (exit 0), got $rc"; cat "$work/ar4.out"; exit 1; }
 if grep -q "resolving dependencies" "$work/ar4.out"; then echo "--no-restore should skip restore"; exit 1; fi
 test ! -f "$work/app/lyric.lock" || { echo "--no-restore should not recreate the lock"; exit 1; }
+
+# 5. NuGet assets (#10352).  A workspace dependency with a [nuget] table and
+#    no [dependencies] has nothing lyric.lock can go stale on, and
+#    `lyric publish` must leave the library's restored obj/ alone, or the next
+#    build of the library as a dependency cannot resolve its FFI types.
+ws="$work/ws"
+mkdir -p "$ws/nlib/src" "$ws/napp/src" "$ws/feed"
+printf '[workspace]\n' > "$ws/lyric.toml"
+cat > "$ws/nlib/lyric.toml" <<'TOML'
+[package]
+name = "Acme.NLib"
+version = "0.1.0"
+[project]
+name = "Acme.NLib"
+output = "single"
+output_assembly = "Acme.NLib.dll"
+[project.packages]
+"Acme.NLib" = "src/nlib.l"
+[nuget]
+"Newtonsoft.Json" = "13.0.3"
+TOML
+cat > "$ws/nlib/src/nlib.l" <<'LYRIC'
+package Acme.NLib
+
+@externTarget("Newtonsoft.Json.JsonConvert.ToString")
+pub func quoted(s: in String): String = ()
+LYRIC
+cat > "$ws/napp/lyric.toml" <<'TOML'
+[package]
+name = "NApp"
+version = "0.1.0"
+[project]
+name = "NApp"
+output = "single"
+output_assembly = "NApp.dll"
+[project.packages]
+"NApp" = "src/main.l"
+[dependencies]
+"Acme.NLib" = { workspace = true }
+TOML
+printf 'package NApp\nimport Std.Core\nimport Acme.NLib\npub func main(): Int { val q = quoted("a"); 0 }\n' > "$ws/napp/src/main.l"
+assets="$ws/nlib/obj/project.assets.json"
+# Clean checkout: building the consumer restores the dependency's packages.
+"$bin_abs" build --manifest "$ws/napp/lyric.toml"
+grep -q '"Newtonsoft.Json/13.0.3"' "$assets" || { echo "expected the dependency's NuGet restore"; exit 1; }
+# Publishing the library keeps that restore.
+"$bin_abs" publish --manifest "$ws/nlib/lyric.toml" --registry "$ws/feed" --api-key local -o "$ws/nupkg"
+grep -q '"Newtonsoft.Json/13.0.3"' "$assets" || { echo "lyric publish replaced the library's NuGet restore"; exit 1; }
+rm -rf "$ws/nlib/bin"
+"$bin_abs" build --manifest "$ws/napp/lyric.toml" --no-restore
+# obj/ removed with lyric.lock in place: the next build restores again.
+rm -rf "$ws/nlib/obj" "$ws/nlib/bin"
+"$bin_abs" build --manifest "$ws/napp/lyric.toml"
+grep -q '"Newtonsoft.Json/13.0.3"' "$assets" || { echo "expected a re-restore after obj/ was removed"; exit 1; }
+# A changed [nuget] version restores again; an unchanged one does not.
+"$bin_abs" build --manifest "$ws/nlib/lyric.toml" 2>&1 | tee "$work/ar5.out"
+if grep -q "resolving dependencies" "$work/ar5.out"; then echo "should not re-restore current NuGet assets"; exit 1; fi
+sed -i 's/^"Newtonsoft.Json" = .*/"Newtonsoft.Json" = "13.0.4"/' "$ws/nlib/lyric.toml"
+"$bin_abs" build --manifest "$ws/nlib/lyric.toml" 2>&1 | tee "$work/ar6.out"
+grep -q "resolving dependencies" "$work/ar6.out" || { echo "expected a re-restore for a new [nuget] version"; exit 1; }
+grep -q '"Newtonsoft.Json/13.0.4"' "$assets" || { echo "expected the new version in the assets file"; exit 1; }
 echo "Auto-restore-on-build e2e passed"
 

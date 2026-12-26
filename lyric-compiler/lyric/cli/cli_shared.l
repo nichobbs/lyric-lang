@@ -582,6 +582,93 @@ func lockNeedsRestore(mfPath: in String, manifest: in Mf.Manifest): Bool {
   false
 }
 
+// The value under `key` when `node` is a mapping that has it.
+func assetsField(node: in Yaml.YamlValue, key: in String): Option[Yaml.YamlValue] {
+  match node {
+    case Yaml.YMapping(pairs) -> {
+      for pair in pairs {
+        if pair.key == key {
+          return Some(value = pair.value)
+        }
+      }
+      None
+    }
+    case _ -> None
+  }
+}
+
+// Whether the direct dependencies of one framework in `project.assets.json`
+// include `name` at `version`.  NuGet records `Version="1.2.3"` as
+// "[1.2.3, )"; a range or floating version has no single recorded form, so
+// its name alone counts.
+func assetsDeclare(dependencies: in Yaml.YamlValue, name: in String, version: in String): Bool {
+  val exact = not (Str.startsWith(version, "[") or Str.startsWith(version, "(") or Str.contains(version, "*"))
+  match dependencies {
+    case Yaml.YMapping(pairs) -> {
+      for pair in pairs {
+        if Str.toLower(pair.key) == Str.toLower(name) {
+          if not exact {
+            return true
+          }
+          match assetsField(pair.value, "version") {
+            case Some(Yaml.YString(recorded)) -> return Str.startsWith(recorded, "[" + version + ",")
+            case _ -> return false
+          }
+        }
+      }
+      false
+    }
+    case _ -> false
+  }
+}
+
+/// Whether a `.dll` build needs `dotnet restore` whatever `lyric.lock` says:
+/// `obj/project.assets.json`, which the FFI resolver indexes NuGet assemblies
+/// from, is missing or does not record every `[nuget]` entry and registry
+/// dependency at its declared version.  `lyric.lock` records neither the
+/// `[nuget]` table nor whether `obj/` still holds its restore (#10352).
+pub func nugetAssetsNeedRestore(mfDir: in String, manifest: in Mf.Manifest): Bool {
+  val wanted: List[Mf.NugetEntry] = newList()
+  match manifest.nuget {
+    case Some(n) -> {
+      for e in n.entries {
+        wanted.add(e)
+      }
+    }
+    case None -> ()
+  }
+  for dep in manifest.deps {
+    match dep.source {
+      case Registry(v) -> wanted.add(Mf.NugetEntry(name = dep.name, version = v))
+      case _ -> ()
+    }
+  }
+  if wanted.count == 0 {
+    return false
+  }
+  val assets = match loadNugetAssets(mfDir) { case Some(a) -> a; case None -> return true }
+  val frameworks = match assetsField(assets.parsed, "project") {
+    case Some(project) -> match assetsField(project, "frameworks") {
+      case Some(Yaml.YMapping(pairs)) -> pairs
+      case _ -> return true
+    }
+    case None -> return true
+  }
+  for entry in wanted {
+    var found = false
+    for framework in frameworks {
+      match assetsField(framework.value, "dependencies") {
+        case Some(dependencies) -> if assetsDeclare(dependencies, entry.name, entry.version) { found = true }
+        case None -> ()
+      }
+    }
+    if not found {
+      return true
+    }
+  }
+  false
+}
+
 // Return the stem of a filename (basename without final extension).
 func stemOf(base: in String, extLen: in Int): String {
   val n = base.length

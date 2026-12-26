@@ -931,7 +931,18 @@ func packAndPush(
   skipDuplicate: in Bool,
 ): Int {
   val pkg: Mf.PackageSection = manifest.packageSection
-  val tmpNuspec = Path.join(mfDir, pkg.name + "-" + effectiveVersion + "-publish.nuspec")
+  // The pack project lives in its own directory: `dotnet pack` writes
+  // `obj/project.assets.json` beside its csproj, and in `mfDir` that would
+  // replace the NuGet restore that later builds of this library read (#10352).
+  val packDir = Path.join(Path.join(mfDir, "obj"), "lyric-pack")
+  match File.createDir(packDir) {
+    case Ok(_) -> ()
+    case Err(e) -> {
+      printErr("publish: cannot create " + packDir + ": " + IOError.message(e))
+      return 1
+    }
+  }
+  val tmpNuspec = Path.join(packDir, pkg.name + "-" + effectiveVersion + "-publish.nuspec")
   match File.writeText(tmpNuspec, nuspec) {
     case Err(e) -> {
       printErr("publish: cannot write temp nuspec: " + IOError.message(e))
@@ -957,7 +968,7 @@ func packAndPush(
   csproj = csproj + "  </PropertyGroup>\n"
   csproj = csproj + "</Project>\n"
 
-  val tmpCsproj = Path.join(mfDir, pkg.name + "-" + effectiveVersion + "-publish.csproj")
+  val tmpCsproj = Path.join(packDir, pkg.name + "-" + effectiveVersion + "-publish.csproj")
   match File.writeText(tmpCsproj, csproj) {
     case Err(e) -> {
       printErr("publish: cannot write temp csproj: " + IOError.message(e))
