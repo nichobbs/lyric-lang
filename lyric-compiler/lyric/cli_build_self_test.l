@@ -1522,7 +1522,7 @@ test "buildProject: a test_only = true package is excluded from the production b
   match RP.loadRestoredPackage(dllPath) {
     case Err(e) -> assertTrue(
       false,
-      "production DLL must still expose its normal Lyric.Contract resources, got: " + RP.errorMessage(e)
+      "production DLL must still expose its normal package interfaces, got: " + RP.errorMessage(e)
     )
     case Ok(artifacts) -> {
       var sawMain = false

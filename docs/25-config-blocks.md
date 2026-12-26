@@ -237,7 +237,7 @@ effects in defaults are rejected (`G0010: config default must be a
 compile-time constant`).
 
 This keeps the initialiser simple and makes the published
-`Lyric.Contract` resource able to record defaults verbatim.
+package interface able to record defaults verbatim.
 
 ---
 

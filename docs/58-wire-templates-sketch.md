@@ -124,7 +124,7 @@ config Assets from Web.StaticFiles {
   instantiation participates automatically — no separate design work,
   same reasoning as D048 §6.4 already gives for aspect config blocks.
 - The resolved schema (names, types, defaults, `@sensitive` markers)
-  is recorded in the consumer's `Lyric.BuildInfo`/`Lyric.Contract`
+  is recorded in the consumer's `Lyric.BuildInfo`/package interface
   exactly as D046/Q-config-004 already do for ordinary config blocks.
 
 `Assets` is a value of the template's field shape, usable directly

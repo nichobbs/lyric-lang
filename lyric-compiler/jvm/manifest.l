@@ -122,7 +122,6 @@ pub func makeManifestMf(meta: in PackageMeta): String {
 }
 
 // Build a lyric-contract JSON stub listing exported functions.
-// Format mirrors the .NET emitter's embedded Lyric.Contract resource.
 pub func makeLyricContractJson(meta: in PackageMeta, exports: in List[ExportedFunc]): String {
   var body = "{\n  \"package\": \"" + meta.packageName + "\",\n  \"version\": \"" + meta.version +
     "\",\n  \"exports\": ["

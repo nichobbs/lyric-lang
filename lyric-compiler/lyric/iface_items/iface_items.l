@@ -4,7 +4,7 @@
 //! the parser writes them.  This package builds those items for a restored dependency from
 //! its package interface (`Lyric.Iface`), signature only: no
 //! bodies, no spans, no doc comments.  `itemShapes` renders a package's items in a normal form so
-//! the two can be compared declaration by declaration (`lyric interface census`).
+//! the two can be compared declaration by declaration (`iface_items_self_test`).
 package Lyric.IfaceItems
 
 import Std.Core

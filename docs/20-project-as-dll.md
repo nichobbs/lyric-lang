@@ -9,7 +9,7 @@
 Today every Lyric package compiles to its own DLL. A project with
 five packages produces five DLLs, even when they all ship together as
 one application binary. Each cross-package call inside the project
-round-trips through the binary `Lyric.Contract` JSON resource the
+round-trips through the package interface the
 emitter embeds in each DLL — at compile time, not runtime, but still
 work that's redundant when both ends of the call are in the same
 project.
@@ -35,7 +35,7 @@ access to a project's dependency graph without adding it to
 `docs/03-decision-log.md` D123 for the full design rationale, including
 why this only fires when there is something for it to contribute (a
 one-package request built unconditionally was measured to change the
-embedded `Lyric.Contract` resource name even with zero dependencies).
+embedded resource names even with zero dependencies).
 
 ## 2. The `internal` visibility tier
 
@@ -209,8 +209,8 @@ The `output = "single"` driver:
    per package, namespaced under the package name. The top-level
    `Program` type holds the entry-point `main` (one `pub func main`
    in the project — multiple is `B0021`).
-5. **Embed one contract resource per package**: the published DLL
-   carries `Lyric.Contract.MyApp.Core`, `Lyric.Contract.MyApp.Db`,
+5. **Embed one package interface per package**: the published DLL
+   carries `Lyric.Interface.MyApp.Core`, `Lyric.Interface.MyApp.Db`,
    etc. Downstream consumers walking the resources see every public
    package surface.
 6. **Mark internal-only packages** with an `Internal = true` flag in

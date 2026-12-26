@@ -423,7 +423,7 @@ pub func Identity.fromPem(certPem: in String, keyPem: in String): Result[Identit
 // phase 2/3 add) need the raw host handle to assemble target-specific TLS
 // options. `internal` is the exact fit: visible across packages within the
 // project (docs/01-language-reference.md §3.1) but excluded from the
-// published `Lyric.Contract` surface, so these never appear as part of
+// published package surface, so these never appear as part of
 // Std.Tls's external API.
 // ---------------------------------------------------------------------------
 /// Kernel-boundary accessor for `Certificate`'s underlying host handles,

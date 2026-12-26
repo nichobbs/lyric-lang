@@ -82,7 +82,7 @@ Library-side compilation (B-mode):
 - `Logging.Around<TArgs, TRet>(call, args, proceed)` lands in
   `Std.Aspects.dll` as a generic IL method.
 - The `config { enabled, level }` schema goes in
-  `Lyric.Contract.Std.Aspects` resource entry (per Q-config-004).
+  the `Std.Aspects` package interface (per Q-config-004).
 - No `requires:` / `ensures:` clauses to publish.
 
 ### 2.2 `Timing` — `@inline_template` for hot paths

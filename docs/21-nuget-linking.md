@@ -18,8 +18,8 @@ Today a Lyric project can reach .NET surface in two ways:
    is currently 161, the hard cap 150 at v1.0. Suitable for the
    stdlib's curated edge.
 2. **Restored Lyric packages.** `lyric.toml` `[dependencies]` pulls
-   pre-compiled Lyric DLLs (each carrying a `Lyric.Contract` JSON
-   resource) from a restore cache.
+   pre-compiled Lyric DLLs (each carrying its package
+   interfaces) from a restore cache.
 
 Neither path lets a Lyric project consume an arbitrary NuGet package.
 A team that wants to use, say, `Npgsql`, `System.Text.Json`, or
