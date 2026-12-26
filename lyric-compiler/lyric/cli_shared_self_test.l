@@ -534,12 +534,12 @@ test "partitionNugetLyricDeps: Lyric-contract DLL routes to restored deps, third
 
 // I0014 (D1565): a `[nuget]` Lyric package built before package interfaces carries only `Lyric.Contract*` resources.
 // It must still be routed as a Lyric dependency, so loading it names the missing interface rather than letting auto-FFI
-// guess its signatures.  The legacy assembly is this test's own, with each interface resource name rewritten to a
-// contract resource name of the same length.
-func legacyNamedCopy(dir: in String): String {
+// guess its signatures.  The assemblies are this test's own, with each interface resource name rewritten to another
+// name of the same length: a legacy contract resource name, or one no Lyric library has.
+func renamedResourceCopy(dir: in String, prefix: in String, fileName: in String): String {
   val bytes = match File.readBytes(selfDllPath()) { case Ok(b) -> b; case Err(_) -> panic("cannot read own assembly") }
   val from = Encoding.encodeUtf8("Lyric.Interface.")
-  val to = Encoding.encodeUtf8("Lyric.Contract.x")
+  val to = Encoding.encodeUtf8(prefix)
   val out: List[Byte] = newList()
   for b in bytes {
     out.add(b)
@@ -564,7 +564,7 @@ func legacyNamedCopy(dir: in String): String {
   if renamed == 0 {
     panic("own assembly carries no interface resource name")
   }
-  val path = Path.join(dir, "Legacy.Lib.dll")
+  val path = Path.join(dir, fileName)
   match File.writeBytes(path, out.toArray()) {
     case Ok(_) -> ()
     case Err(_) -> panic("cannot write " + path)
@@ -577,7 +577,7 @@ test "partitionNugetLyricDeps: a DLL with only legacy contract resources stays a
   defer {
     cleanup(pkgsDir)
   }
-  val legacy = legacyNamedCopy(pkgsDir)
+  val legacy = renamedResourceCopy(pkgsDir, "Lyric.Contract.x", "Legacy.Lib.dll")
   val nugetPaths: List[String] = newList()
   nugetPaths.add(legacy)
   val (restoredEntries, thirdPartyPaths) = Cli.partitionNugetLyricDeps(nugetPaths)
@@ -589,6 +589,24 @@ test "partitionNugetLyricDeps: a DLL with only legacy contract resources stays a
       assertTrue(Str.contains(RP.errorMessage(e), "I0014"), RP.errorMessage(e))
       assertTrue(Str.contains(RP.errorMessage(e), "interface format none"), RP.errorMessage(e))
     }
+  }
+}
+
+// A real .NET assembly with resources but neither an interface nor a legacy contract resource is a third-party library.
+test "partitionNugetLyricDeps: an assembly with neither kind of resource is not a Lyric dependency" {
+  val pkgsDir = freshTempDir("partition-plain")
+  defer {
+    cleanup(pkgsDir)
+  }
+  val plain = renamedResourceCopy(pkgsDir, "Other.Resources.", "Plain.Lib.dll")
+  val nugetPaths: List[String] = newList()
+  nugetPaths.add(plain)
+  val (restoredEntries, thirdPartyPaths) = Cli.partitionNugetLyricDeps(nugetPaths)
+  assertEqualInt(restoredEntries.count, 0, "not a Lyric dependency")
+  assertEqualInt(thirdPartyPaths.count, 1, "left for auto-FFI")
+  match RP.loadRestoredPackage(plain) {
+    case Ok(_) -> assertTrue(false, "there is nothing to load")
+    case Err(e) -> assertFalse(Str.contains(RP.errorMessage(e), "I0014"), RP.errorMessage(e))
   }
 }
 
