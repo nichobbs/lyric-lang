@@ -3359,8 +3359,14 @@ test "specialisation name carries the whole package path" {
     kind = EBlock(
       block = Block(
         statements = [
-          Statement(kind = SExpr(expr = synthTypeAppCall("box", ta, newList())), span = syntheticSpan()),
-          Statement(kind = SExpr(expr = synthTypeAppCall("box", tb, newList())), span = syntheticSpan())
+          Statement(
+            kind = SExpr(expr = synthTypeAppCall("box", ta, newList())),
+            span = syntheticSpan()
+          ),
+          Statement(
+            kind = SExpr(expr = synthTypeAppCall("box", tb, newList())),
+            span = syntheticSpan()
+          )
         ],
         span = syntheticSpan()
       )
@@ -3376,7 +3382,8 @@ test "specialisation name carries the whole package path" {
 // A type argument this pass infers from a constructor call written through an import alias (`A.Msg(...)`) is spelled
 // `Msg`; the type the checker resolved for the call replaces it, so the copy is named by the whole path.
 test "specialisation name takes the checker's whole-path type argument" {
-  val src = "package P\n" + "record Msg { n: Int }\n" + "func box[T](x: in T): Int { 0 }\n" + "func caller(): Int { 0 }\n"
+  val src = "package P\n" + "record Msg { n: Int }\n" + "func box[T](x: in T): Int { 0 }\n" +
+    "func caller(): Int { 0 }\n"
   val pr = parse(src)
   val calleeSpan = spanAtOffset(40)
   val ctorArgs: List[CallArg] = newList()
@@ -3384,7 +3391,10 @@ test "specialisation name takes the checker's whole-path type argument" {
   val ctor = Expr(kind = ECall(fn = pathExpr("Msg"), args = ctorArgs), span = spanAtOffset(44))
   val args: List[CallArg] = newList()
   args.add(CAPositional(expr = ctor))
-  val callee = Expr(kind = EPath(path = ModulePath(segments = singletonStr("box"), span = calleeSpan)), span = calleeSpan)
+  val callee = Expr(
+    kind = EPath(path = ModulePath(segments = singletonStr("box"), span = calleeSpan)),
+    span = calleeSpan
+  )
   val call = Expr(kind = ECall(fn = callee, args = args), span = spanAtOffset(40))
   val patched = replaceCallerBody(pr.file, "caller", call)
 
@@ -3408,7 +3418,16 @@ test "specialisation name takes the checker's whole-path type argument" {
   val noIfaces: List[InterfaceDecl] = newList()
   val noRecs: List[RecordDecl] = newList()
   val res = monoFileWithLambdaTypes(
-    patched, noImports, noIfaces, noRecs, newMap(), newMap(), sites, newMap(), newMap(), newMap()
+    patched,
+    noImports,
+    noIfaces,
+    noRecs,
+    newMap(),
+    newMap(),
+    sites,
+    newMap(),
+    newMap(),
+    newMap()
   )
   assertTrue(hasFunc(res.file, "box__Same_A_Msg"), "the checker's whole-path argument names the copy")
   assertTrue(not hasFunc(res.file, "box__Msg"), "no copy under the short name")

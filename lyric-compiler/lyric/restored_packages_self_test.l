@@ -361,10 +361,14 @@ test "the interface readers return nothing for a missing or unreadable file" {
 // declaration that is not public, and a function, get none.
 test "every public type kind of a restored package gets a TypeRef" {
   val src = "package K\n\n" + "pub record R {\n  v: Int\n}\n\n" + "pub exposed record E {\n  v: Int\n}\n\n" +
-    "pub union U {\n  case A\n  case B(x: Int)\n}\n\n" + "pub enum N {\n  case X\n}\n\n" +
-    "pub interface I {\n  func f(self: in Self): Int\n}\n\n" + "pub opaque type O {\n  v: Int\n}\n\n" +
+    "pub union U {\n  case A\n  case B(x: Int)\n}\n\n" +
+    "pub enum N {\n  case X\n}\n\n" +
+    "pub interface I {\n  func f(self: in Self): Int\n}\n\n" +
+    "pub opaque type O {\n  v: Int\n}\n\n" +
     "pub protected type P {\n  var n: Int = 0\n\n  entry get(): Int {\n    n\n  }\n}\n\n" +
-    "pub type D = Int\n\n" + "record Hidden {\n  v: Int\n}\n\n" + "pub func f(): Int {\n  1\n}\n"
+    "pub type D = Int\n\n" +
+    "record Hidden {\n  v: Int\n}\n\n" +
+    "pub func f(): Int {\n  1\n}\n"
   val pr = parse(src)
   assertEqualInt(pr.diagnostics.count, 0, "the source parses")
   val none: List[String] = newList()

@@ -540,21 +540,21 @@ func renamedResourceCopy(dir: in String, prefix: in String, fileName: in String)
   val bytes = match File.readBytes(selfDllPath()) { case Ok(b) -> b; case Err(_) -> panic("cannot read own assembly") }
   val from = Encoding.encodeUtf8("Lyric.Interface.")
   val to = Encoding.encodeUtf8(prefix)
-  val out: List[Byte] = newList()
+  val patched: List[Byte] = newList()
   for b in bytes {
-    out.add(b)
+    patched.add(b)
   }
   var renamed = 0
   var i = 0
-  while i + from.length <= out.count {
+  while i + from.length <= patched.count {
     var k = 0
-    while k < from.length and out[i + k] == from[k] {
+    while k < from.length and patched[i + k] == from[k] {
       k = k + 1
     }
     if k == from.length {
       var j = 0
       while j < to.length {
-        out[i + j] = to[j]
+        patched[i + j] = to[j]
         j = j + 1
       }
       renamed = renamed + 1
@@ -565,7 +565,7 @@ func renamedResourceCopy(dir: in String, prefix: in String, fileName: in String)
     panic("own assembly carries no interface resource name")
   }
   val path = Path.join(dir, fileName)
-  match File.writeBytes(path, out.toArray()) {
+  match File.writeBytes(path, patched.toArray()) {
     case Ok(_) -> ()
     case Err(_) -> panic("cannot write " + path)
   }
