@@ -1064,8 +1064,9 @@ lyric build --manifest lyric.toml      # build from project manifest
                                        # (with [project] output = "single", bundles every
                                        # [project.packages] entry into one DLL with one
                                        # Lyric.Interface.<Pkg> resource per package)
-                                       # auto-restores [dependencies] when lyric.lock is missing/stale
-                                       # ([nuget]/[maven] edits aren't detected — run `lyric restore`)
+                                       # auto-restores when lyric.lock is missing/stale, or (dotnet)
+                                       # when obj/ lacks a [nuget] entry's restore
+                                       # ([maven] edits aren't detected — run `lyric restore`)
                                        # --target native (N9.7, #6809) compiles a project's own
                                        # [project.packages] from source too, plus its path and
                                        # workspace = true [dependencies] and theirs, each with

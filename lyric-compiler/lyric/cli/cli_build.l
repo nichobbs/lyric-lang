@@ -2971,9 +2971,15 @@ pub func buildProjectFromManifest(
   // Auto-restore: when the manifest declares dependencies and lyric.lock is
   // missing or out of sync with the [dependencies] table, resolve them before
   // building so a clean checkout (or a just-edited dependency set) builds
-  // without a manual `lyric restore`.  `--no-restore` opts out.
-  if not noRestore and lockNeedsRestore(mfPath, manifest) {
-    Console.println("build: resolving dependencies (lyric.lock missing or stale) ...")
+  // without a manual `lyric restore`.  A .NET build also restores when the
+  // NuGet assets it indexes are gone or out of date (#10352), which covers a
+  // dependency built through `buildWorkspaceDep`.  `--no-restore` opts out.
+  val assetsStale = match target {
+    case Emitter.Dotnet -> nugetAssetsNeedRestore(Path.dirname(mfPath), manifest)
+    case _ -> false
+  }
+  if not noRestore and (assetsStale or lockNeedsRestore(mfPath, manifest)) {
+    Console.println("build: resolving dependencies (lyric.lock or NuGet assets missing or stale) ...")
     val restoreTarget = match target {
       case Emitter.Native -> "native"
       case Emitter.Jvm -> "jvm"
