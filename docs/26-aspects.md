@@ -65,8 +65,8 @@ The design centres five constraints:
 2. **Composed contract is the public contract.** Aspects can add
    `requires:` and `ensures:`; the wrapper's effective contract
    conjoins target + every matched aspect, and that is what the
-   verifier discharges and what the published `Lyric.Contract`
-   resource records.
+   verifier discharges and what the published package
+   interface records.
 3. **Verifier compatibility.** Woven advice is part of the
    verification surface. `@proof_required` packages prove against
    the woven body, not the bare target.
@@ -731,10 +731,10 @@ per §6):
 Aspects that share an `around` helper can factor it out — see §12 on
 generics interaction for the monomorphisation cost.
 
-The `Lyric.Contract.<package>` resource records each wrapped function's
+The package interface records each wrapped function's
 **composed** contract and the list of applied aspects (with
 `@cfg`-resolved presence). Restored packages (D-progress-078) consume
-this resource exactly as they do today; aspect application is
+it exactly as they do today; aspect application is
 transparent at the import boundary.
 
 ---
@@ -759,7 +759,7 @@ asserts inserted at the boundary points, fed through the existing
 `Std.Contract` machinery.
 
 For unannotated packages (no contract checking at all), aspect
-contract clauses are still recorded in the `Lyric.Contract` resource
+contract clauses are still recorded in the package interface
 so consumer packages with `@proof_required` see the obligation. They
 just aren't enforced inside the producing package.
 

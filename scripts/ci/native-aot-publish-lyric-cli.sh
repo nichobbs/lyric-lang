@@ -73,7 +73,7 @@ echo "OK: release-layout (no lyric-stdlib/std source tree reachable) stdlib-bund
 # Restored-dependency build through the native binary (#3201).  A
 # local-path `[dependencies]` entry threads the producer DLL as a
 # restored dep; the consumer build must read the producer's embedded
-# `Lyric.Contract` metadata to inline its `pub val ANSWER`.  Under
+# package interface to inline its `pub val ANSWER`.  Under
 # Native AOT this previously threw `PlatformNotSupportedException`
 # (no IL loader for `Assembly.Load(byte[])`); the metadata-direct
 # reader makes it pure byte reading, so it now works.

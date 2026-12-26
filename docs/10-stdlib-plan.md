@@ -482,4 +482,4 @@ Every `pub` item in `lyric-stdlib/std/` carries either `@stable(since="1.0")` or
 
 - The compiler emits **S0001** when a non-experimental `pub` function calls an `@experimental` callee in the same source file.
 - `lyric public-api-diff` treats `@experimental` removals/changes as **SemVer no-ops**; only `@stable` (or unannotated) removals/changes trigger a **major-bump warning**.
-- Cross-package stability (stable package importing experimental package) is a deferred follow-up that requires extending `Lyric.Verifier.Imports` to carry per-decl stability from the embedded `Lyric.Contract` resource.
+- Cross-package stability (stable package importing experimental package) is a deferred follow-up that requires extending `Lyric.Verifier.Imports` to carry per-decl stability from the embedded package interface.

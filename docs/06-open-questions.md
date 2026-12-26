@@ -278,7 +278,8 @@ piggyback) and D-progress-031 / D-progress-077 (embedded
 The bootstrap takes the "TypeScript on npm" route: every Lyric
 package emits a standard `.nupkg` carrying its DLL plus an
 embedded `Lyric.Contract` managed resource describing its `pub`
-surface.  `lyric.toml` is a thin manifest that the package
+surface (since replaced by the package interface, docs/70 and D1574).
+`lyric.toml` is a thin manifest that the package
 manager lowers to a generated `<PackageReference>` `.csproj`;
 `lyric publish` runs `dotnet pack`, `lyric restore` runs `dotnet
 restore`.  Private feeds, signing, and credential helpers come

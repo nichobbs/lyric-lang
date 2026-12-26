@@ -650,7 +650,7 @@ func argv(args: in List[String]): slice[String] {
 // which `Jvm.Bridge`'s restored-dep loader (#3094,
 // `Lyric.RestoredPackages.loadRestoredPackageJvm`) reads as a JAR — a hard
 // build failure ("restored JVM dep '...' failed to load: restored DLL has
-// no Lyric.Contract resource") instead of the source-recompilation path
+// no Lyric.Interface resource") instead of the source-recompilation path
 // Jvm actually uses. Driven via `Cli.main([...])` (the real `lyric test`
 // entry point) rather than a private helper, so this exercises the exact
 // user-visible command.

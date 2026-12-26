@@ -59,7 +59,7 @@ output_assembly = "Lyric.Stdlib.dll"
 ```
 
 `lyric build` produces one `Lyric.Stdlib.dll` carrying every package's
-`Lyric.Contract.<X>` resource. Downstream consumers `import Std.Core`
+`Lyric.Interface.<X>` resource. Downstream consumers `import Std.Core`
 walk those resources to find the `Std.Core` surface, just as today
 they walk `Lyric.Stdlib.Core.dll`'s single resource.
 

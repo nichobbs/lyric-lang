@@ -52,7 +52,7 @@ the DLL; consumers see only the items that were active at publish.
 Cargo's source-distribution model lets consumers pick features
 because the consumer's compiler builds the dependency from source;
 Lyric's binary-distribution model (D-progress-077 / 078,
-`Lyric.Contract` resource) does not have that lever.
+package interfaces) does not have that lever.
 
 If you need behaviour that *does* differ per deployment, **use runtime
 config (`docs/25-config-blocks.md`, D046), not features**:
@@ -275,7 +275,7 @@ When `@cfg(...)` evaluates to false against the active feature set:
 - The item is **not lexed past its declaration header.** (Same rule as
   Rust: the body is parsed but not type-checked, so syntactically
   valid garbage compiles; future tightening tracked as Q-features-002.)
-- No metadata is emitted (no `Lyric.Contract.<X>` resource entry, no
+- No metadata is emitted (nothing in the package interface, no
   IL).
 - Imports referencing the gated item from elsewhere in the same build
   fail at the import site:

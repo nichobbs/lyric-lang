@@ -41,7 +41,7 @@ declared in libraries without a `matches:` clause; consumers import
 the aspect and provide the application site themselves.** The
 weaving still happens in the consumer's package, the consumer's
 lexical position governs ordering, and the consumer's
-`Lyric.Contract` resource records the composed contract — every
+package interface records the composed contract — every
 property D047 cares about survives. What crosses the package
 boundary is the *what* (advice body, contract clauses, config
 shape), not the *where* (matches, ordering).
@@ -106,7 +106,7 @@ The library aspect is declared once. The consumer applies it
 locally with its own selector and ordering — the application site
 is in `MyApp.Handlers`'s source, the woven IL ends up in
 `MyApp.Handlers`'s DLL, and the composed contract is recorded in
-`MyApp.Handlers`'s `Lyric.Contract` resource.
+`MyApp.Handlers`'s package interface.
 
 ---
 
@@ -127,8 +127,7 @@ In a library, the rules tighten:
 - The `around` body is compiled to IL and lives in the library
   DLL.
 
-The library's published surface (the `Lyric.Contract.<Pkg>`
-resource per D-progress-031) gains a new shape entry per `pub
+The library's published surface (its package interface) gains a new shape entry per `pub
 aspect` carrying the contract clauses and config schema.  The IL
 of the `around` body is in the DLL just like any other compiled
 function.
@@ -304,7 +303,10 @@ embeds the parsed body as a resource (alongside the contract
 metadata), and the consumer's compiler **re-compiles the body
 inside the consumer's package** at every use site.
 
-**Implementation status:** `Lyric.ContractMeta.buildContractFromFile`
+**Implementation status:** the contract metadata described below was deleted
+(D1574). Aspect templates are collected from sources; a library consumed from a
+registry or a prebuilt JAR cannot yet instantiate its aspects (#10306). As
+originally shipped, `Lyric.ContractMeta.buildContractFromFile`
 (`lyric-compiler/lyric/contract_meta.l`) embeds a `pub @inline_template`
 aspect's `around` body into its `Lyric.Contract` `ContractDecl.body` field
 (re-rendered as source text via `Lyric.Fmt.stmtInline`, one statement per
@@ -409,7 +411,7 @@ All other D046 (`docs/25-config-blocks.md`) rules apply: read
 once at startup, fail-fast on missing required fields, primitives
 + ranges + enums + lists.
 
-The consumer's `Lyric.Contract` resource records the *resolved*
+The consumer's package interface records the *resolved*
 config schema so downstream tools (lyric explain, LSP hover) see
 what env vars the consumer actually reads.
 
@@ -449,7 +451,7 @@ Two library aspects, ordering authored at the consumer.
 For a `@proof_required` consumer applying a library aspect:
 
 1. The consumer's verifier loads the library DLL and reads its
-   contract clauses from `Lyric.Contract.<Lib>`.
+   contract clauses from its package interface.
 2. The composed wrapper VC includes the library's `requires:` /
    `ensures:` exactly as if they were locally declared.
 3. The library's `around` body is *not* re-verified — it was

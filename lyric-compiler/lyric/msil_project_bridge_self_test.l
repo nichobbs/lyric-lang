@@ -2355,7 +2355,7 @@ test "extern instance members of List`1 and Dictionary`2 bind on concrete receiv
 // index at a fixed 2 bytes, so once MethodDef crossed 8192 the two sides
 // disagreed on the MemberRef row size, corrupting the computed byte offset
 // of every table that follows it (StandAloneSig, TypeSpec, Assembly,
-// AssemblyRef, and ManifestResource) — the embedded `Lyric.Contract`
+// AssemblyRef, and ManifestResource) — the embedded metadata
 // resource became unreadable even though it was written correctly.  This
 // synthesizes 8200 trivial functions (MethodDef row count 8200 > 8192) in
 // one package, plus one call into `Std.Console` (at least one MemberRef
@@ -2376,7 +2376,7 @@ func buildManyTrivialFunctionsSource(count: Int): String {
   Str.joinList("\n", lines) + "\n"
 }
 
-test "large single-package MSIL bundle (MethodDef row count > 8192) still reads its embedded Lyric.Contract resource (#6390)" {
+test "large single-package MSIL bundle (MethodDef row count > 8192) still reads its embedded resources (#6390)" {
   val packages: List[ProjectPackagePayload] = newList()
   packages.add(mkPkg("ResourceWidthRepro6390", buildManyTrivialFunctionsSource(8200)))
   val dir = freshTempDir("resource-width-6390")

@@ -3,7 +3,7 @@
 //! leaves out (zero filled where it is built), and a generic record whose
 //! element type a bracket literal binds.  On dotnet the dependency is built
 //! to its own DLL first and the consumer reads it back through its
-//! `Lyric.Contract` metadata (a restored package), where an array is a
+//! package interface (a restored package), where an array is a
 //! `List`; on the JVM a path dependency is compiled into the consumer's
 //! bundle.  `lyric run --manifest` runs the consumer and its exit code
 //! carries the answer.
