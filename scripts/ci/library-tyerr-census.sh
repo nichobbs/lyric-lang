@@ -226,7 +226,7 @@ rm -f "$sites_file" "$unchecked_file" "$known_file"
 # The phases above leave each library's last build in its bin/, and a JVM build writes its jar under
 # the same `.dll` name as the dotnet build.  The typed-IR census builds the libraries for dotnet again and
 # restores their dependencies from those bin/ directories, so a jar left there fails every dependent with
-# "restored DLL has no Lyric.Contract resource" (the nine libraries listed unchecked in CI, never locally,
+# "restored DLL has no Lyric.Interface resource" (the nine libraries listed unchecked in CI, never locally,
 # where nothing builds for the JVM first).  Only untracked outputs are removed.
 for bindir in "$REPO_ROOT"/lyric-*/bin "$REPO_ROOT"/lyric-*/*/bin "$REPO_ROOT"/lyric-ui/native/*/bin; do
   [[ -d "$bindir" ]] || continue

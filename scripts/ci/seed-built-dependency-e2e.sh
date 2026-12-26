@@ -4,7 +4,7 @@
 # seed built (#10332, D1565).
 #
 # A library is consumed only when its package interface has the required format
-# (`Lyric.RestoredPackages.requiredInterfaceFormat`, 15):
+# (`Lyric.RestoredPackages.requiredInterfaceFormat`, 16):
 #
 #   - a seed that writes it: a field default that is not a literal
 #     (`= newList()`) is taken from the seed's interface;
@@ -74,7 +74,7 @@ EOF2
 lib="$(find "$work/SeedLib/bin" -name SeedLib.dll | head -1)"
 format="$("$seed" interface dump "$lib" | sed -n '1s/.*(format \([0-9]*\)).*/\1/p')"
 [ -n "$format" ] || { echo "::error::no interface format in the seed's dump of $lib"; exit 1; }
-if [ "$format" -ge 15 ]; then
+if [ "$format" -ge 16 ]; then
   "$lyric_bin" build --manifest "$work/SeedApp/lyric.toml" >/dev/null
   app="$(find "$work/SeedApp/bin" -name SeedApp.dll | head -1)"
   out="$(cd "$(dirname "$app")" && dotnet SeedApp.dll)"
@@ -85,7 +85,7 @@ else
     echo "::error::a library with interface format $format was consumed"
     exit 1
   fi
-  grep -q "I0014.*interface format $format, need 15" "$work/app.log" ||
+  grep -q "I0014.*interface format $format, need 16" "$work/app.log" ||
     { echo "::error::expected I0014 naming format $format:"; cat "$work/app.log"; exit 1; }
   echo "seed-built dependency: a format-$format library is refused with I0014"
 fi

@@ -26,9 +26,8 @@ func selfDllPath(): String {
   Path.join(Environment.appBaseDirectory(), "restored_packages_self_test.dll")
 }
 
-// Happy path: the running test PE has an embedded `Lyric.Contract`
-// (every Lyric-emitted assembly does), so the loader returns one
-// artifact with a populated package name.
+// Happy path: the running test PE embeds a package interface (every Lyric-emitted assembly does), so the loader
+// returns one artifact with a populated package name and the interface's version.
 func testLoadRunningPe(): Unit {
   match loadRestoredPackage(selfDllPath()) {
     case Err(e) -> panic("load_running_pe: " + errorMessage(e))
@@ -37,13 +36,7 @@ func testLoadRunningPe(): Unit {
       val a = artifacts[0]
       assertTrue(Str.isNotEmpty(a.packageName), "load_running_pe: packageName non-empty")
       assertEqual(a.dllPath, selfDllPath(), "load_running_pe: dllPath round-trips")
-      // contract.packageName is the source of truth for legacy-form
-      // resources — confirm it lines up with the artifact's name.
-      assertEqual(
-        a.contract.packageName,
-        a.packageName,
-        "load_running_pe: artifact.packageName matches contract.packageName"
-      )
+      assertTrue(Str.isNotEmpty(a.version), "load_running_pe: version recorded")
     }
   }
 }
@@ -66,61 +59,36 @@ func testMissingFileError(): Unit {
 func testErrorMessageVariants(): Unit {
   val m1 = errorMessage(DllMissing(path = "/x.dll"))
   assertTrue(Str.contains(m1, "/x.dll"), "error_message: DllMissing mentions path")
-  val m2 = errorMessage(NoContractResource(path = "/y.dll"))
-  assertTrue(Str.contains(m2, "/y.dll"), "error_message: NoContractResource mentions path")
-  val m3 = errorMessage(MalformedContract(path = "/z.dll", pkgKey = "Foo"))
-  assertTrue(Str.contains(m3, "/z.dll"), "error_message: MalformedContract mentions path")
-  assertTrue(Str.contains(m3, "Foo"), "error_message: MalformedContract mentions pkgKey")
+  val m2 = errorMessage(NoInterfaceResource(path = "/y.dll"))
+  assertTrue(Str.contains(m2, "/y.dll"), "error_message: NoInterfaceResource mentions path")
+  val m3 = errorMessage(MalformedImports(path = "/z.dll", pkgKey = "Foo", why = "bad"))
+  assertTrue(Str.contains(m3, "/z.dll"), "error_message: MalformedImports mentions path")
+  assertTrue(Str.contains(m3, "Foo"), "error_message: MalformedImports mentions pkgKey")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §3. Loading an artifact (D1565)
 // ─────────────────────────────────────────────────────────────────────────────
-func mkContract(name: in String): Meta.Contract {
-  Meta.Contract(
-    packageName = name,
-    version = "1.0.0",
-    level = "runtime_checked",
-    purity = "",
-    formatVersion = 2,
-    decls = newList(),
-    dependencies = newList(),
-    imports = newList(),
-    wholeImports = newList(),
-    selectedImports = newList(),
-    contractHash = ""
-  )
-}
-
-func mkArtifact(contract: in Meta.Contract): RestoredArtifact {
+func mkArtifact(purity: in String, whole: in List[String], selected: in List[String]): RestoredArtifact {
   RestoredArtifact(
-    packageName = contract.packageName,
+    packageName = "App.Model",
     version = "1.0.0",
-    dllPath = "/tmp/" + contract.packageName + ".dll",
-    contract = contract
+    dllPath = "/tmp/App.Model.dll",
+    purity = purity,
+    imports = whole,
+    wholeImports = whole,
+    selectedImports = selected,
+    reexports = newList()
   )
 }
 
-func contractWithImports(purity: in String): Meta.Contract {
-  val c = mkContract("App.Model")
+func artifactWithImports(purity: in String): RestoredArtifact {
   val whole: List[String] = newList()
   whole.add("Std.Json")
   val selected: List[String] = newList()
   selected.add("Std.Core::Option")
   selected.add("Std.Core::Result")
-  Meta.Contract(
-    packageName = c.packageName,
-    version = c.version,
-    level = c.level,
-    purity = purity,
-    formatVersion = c.formatVersion,
-    decls = c.decls,
-    dependencies = c.dependencies,
-    imports = whole,
-    wholeImports = whole,
-    selectedImports = selected,
-    contractHash = c.contractHash
-  )
+  mkArtifact(purity, whole, selected)
 }
 
 func fileAnnotationNames(f: in SourceFile): List[String] {
@@ -132,7 +100,7 @@ func fileAnnotationNames(f: in SourceFile): List[String] {
 }
 
 test "a shipped artifact's source carries the package class and the recorded imports (#7617, D149)" {
-  match loadShippedArtifact(mkArtifact(contractWithImports("pure"))) {
+  match loadShippedArtifact(artifactWithImports("pure")) {
     case Err(e) -> assertTrue(false, errorMessage(e))
     case Ok(a) -> {
       assertTrue(a.shipped, "shipped with the compiler (D1559)")
@@ -144,11 +112,11 @@ test "a shipped artifact's source carries the package class and the recorded imp
 }
 
 test "a dependency's source carries the package class and no imports" {
-  match loadArtifact(mkArtifact(contractWithImports(""))) {
+  match loadArtifact(artifactWithImports("")) {
     case Err(e) -> assertTrue(false, errorMessage(e))
     case Ok(a) -> {
       assertFalse(a.shipped, "a restored dependency is not marked shipped")
-      assertEqualInt(a.source.imports.count, 0, "its imports are read from the contract")
+      assertEqualInt(a.source.imports.count, 0, "its imports are read from its interface")
       assertEqualInt(a.source.fileAnnotations.count, 0, "no class annotation when unclassified")
     }
   }
@@ -193,7 +161,7 @@ test "a library with an older interface format is refused (I0014)" {
   }
   val msg = i0014Message(Some(value = image.toArray()), "old")
   assertTrue(Str.contains(msg, "I0014"), msg)
-  assertTrue(Str.contains(msg, "interface format 7, need 15"), msg)
+  assertTrue(Str.contains(msg, "interface format 7, need 16"), msg)
   assertTrue(Str.contains(msg, "rebuild and republish"), msg)
 }
 
@@ -229,27 +197,31 @@ func interfaceImage(version: in Int): slice[Byte] {
   }
 }
 
-func wholeImportsOf(version: in Int, label: in String): List[String] {
+func jarOfFormat(version: in Int, label: in String): String {
   val dir = Path.join(Environment.getVarOrDefault("TMPDIR", "/tmp"), "lyric-d1572-self-test")
   if not File.dirExists(dir) {
     val _ = File.createDir(dir)
   }
   val jar = Path.join(dir, label + ".jar")
   jarWithContractAndInterface(jar, Some(value = interfaceImage(version)))
-  match loadRestoredPackageJvm(jar) {
-    case Ok(arts) -> arts[0].contract.wholeImports
-    case Err(e) -> panic(errorMessage(e))
+  jar
+}
+
+test "the imports of a library are read from its interface (D1572)" {
+  match loadRestoredPackageJvm(jarOfFormat(16, "f16")) {
+    case Err(e) -> assertTrue(false, errorMessage(e))
+    case Ok(arts) -> {
+      assertEqualInt(arts[0].wholeImports.count, 1, "from the interface")
+      assertEqual(arts[0].wholeImports[0], "Std.String", "the imported package")
+    }
   }
 }
 
-test "the imports of a format-16 library are read from its interface (D1572)" {
-  val whole = wholeImportsOf(16, "f16")
-  assertEqualInt(whole.count, 1, "from the interface")
-  assertEqual(whole[0], "Std.String", "the imported package")
-}
-
-test "a format-15 library keeps the imports of its contract metadata (D1572)" {
-  assertEqualInt(wholeImportsOf(15, "f15").count, 0, "the contract records none")
+test "a format-15 library records no imports, so it is refused (I0014)" {
+  match loadRestoredPackageJvm(jarOfFormat(15, "f15")) {
+    case Ok(_) -> assertTrue(false, "a format-15 library is refused")
+    case Err(e) -> assertTrue(Str.contains(errorMessage(e), "interface format 15, need 16"), errorMessage(e))
+  }
 }
 
 // D1573: a consumer takes a package's version from its interface, not from the contract metadata (which says 1.0 here).

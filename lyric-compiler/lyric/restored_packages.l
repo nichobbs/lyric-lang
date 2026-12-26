@@ -1,23 +1,14 @@
-//! lyric/restored_packages.l — Lyric.RestoredPackages bootstrap package.
+//! lyric/restored_packages.l — Lyric.RestoredPackages.
 //!
-//! Walks a restored-dependency DLL on disk and returns its embedded
-//! `Lyric.Contract` surface(s) as structured artifacts the
-//! self-hosted MSIL bridge will consume to resolve cross-package
-//! references against compiled deps without re-parsing source.
+//! Walks a restored-dependency assembly or JAR on disk and returns the package(s) it carries, read from their embedded
+//! package interfaces (`Lyric.Interface.<Pkg>` resources, docs/70 §9.6, D1565): the bridges build the declarations from the
+//! same interfaces.
 //!
-//! Mirrors `bootstrap/src/Lyric.Emitter/RestoredPackages.fs::loadRestoredPackage`:
+//!   * A single-package DLL carries one interface resource.
+//!   * A project-as-DLL bundle carries one per package.
 //!
-//!   * Single-package DLL (one `Lyric.Contract` resource) → one
-//!     `RestoredArtifact` with `packageName` taken from the contract
-//!     JSON's own `packageName` field (since the legacy resource is
-//!     unnamed).
-//!   * Project-as-DLL bundle (N `Lyric.Contract.<Pkg>` resources) →
-//!     one artifact per resource, keyed by the suffix.
-//!
-//! Used by the bridge (Phase A.3.2+) to thread restored types and
-//! functions into `CodegenCtx`'s symbol tables so a consumer package
-//! importing a restored dep can resolve its `pub` surface without
-//! the dep's source.
+//! A library built before the required interface format is refused (I0014); a corrupted or edited interface is refused
+//! (I0013).
 @runtime_checked
 package Lyric.RestoredPackages
 
@@ -34,20 +25,21 @@ import Lyric.Symbols.{newDefPathInterner}
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. Public types
 // ─────────────────────────────────────────────────────────────────────────────
-/// One restored package's externally-visible contract surface,
-/// resolved from a compiled `.dll` on disk.
+/// One package of a restored dependency, as its interface records it.
 ///
-/// `dllPath` is the absolute path the DLL was loaded from — the
-/// bridge uses it as the `AssemblyRef` target when emitting
-/// cross-assembly `TypeRef` / `MemberRef` rows.  `contract` is the
-/// fully-parsed `Lyric.ContractMeta.Contract` (records / functions /
-/// unions etc. with their public signatures).
+/// `dllPath` is the absolute path it was loaded from — the bridge uses it as the `AssemblyRef` target when emitting
+/// cross-assembly `TypeRef` / `MemberRef` rows.  `purity` is the `[layers]` class the package declares (`pure`, `io` or
+/// empty).  `imports`, `wholeImports`, `selectedImports` and `reexports` have the meaning `Lyric.Iface.Iface` gives them.
 @stable(since = "0.1")
 pub record RestoredArtifact {
   packageName: String
   version: String
   dllPath: String
-  contract: Meta.Contract
+  purity: String
+  imports: List[String]
+  wholeImports: List[String]
+  selectedImports: List[String]
+  reexports: List[String]
 }
 
 /// Errors that surface from `loadRestoredPackage`.  Each carries
@@ -56,16 +48,9 @@ pub record RestoredArtifact {
 pub union RestoredLoadError {
   /// The path provided doesn't exist on disk.
   case DllMissing(path: String)
-  /// The DLL exists but doesn't carry any `Lyric.Contract` /
-  /// `Lyric.Contract.<Pkg>` resource — likely a non-Lyric assembly
-  /// or an older Lyric build that pre-dates the contract carrier.
-  case NoContractResource(path: String)
-  /// A `Lyric.Contract` resource is present but its JSON fails to
-  /// parse (`Lyric.ContractMeta.parseFromJson` returned `None`).
-  /// `pkgKey` is the resource's package-suffix ("" for the legacy
-  /// single-package form).
-  case MalformedContract(path: String, pkgKey: String)
-  /// The import list recorded in the contract of package `pkgKey` does not parse.
+  /// The file carries no `Lyric.Interface` resource — likely not a Lyric library.
+  case NoInterfaceResource(path: String)
+  /// The import list recorded for package `pkgKey` does not parse.
   case MalformedImports(path: String, pkgKey: String, why: String)
   /// Package `pkgKey` has no package interface, or one older than `requiredInterfaceFormat` (I0014, D1565):
   /// `found` is the format it was written with, 0 when it has none.
@@ -80,10 +65,7 @@ pub union RestoredLoadError {
 pub func errorMessage(e: in RestoredLoadError): String {
   match e {
     case DllMissing(p) -> "restored DLL not found: " + p
-    case NoContractResource(p) -> "restored DLL has no Lyric.Contract resource (not a Lyric assembly?): " + p
-    case MalformedContract(p, k) -> "restored DLL " + p + ": Lyric.Contract" +
-      (if Str.isEmpty(k) { "" } else { "." + k }) +
-      " resource is not valid JSON"
+    case NoInterfaceResource(p) -> "restored DLL has no Lyric.Interface resource (not a Lyric assembly?): " + p
     case MalformedImports(p, k, why) -> "restored DLL " + p + ": the recorded imports of package '" + k +
       "' do not parse: " +
       why
@@ -101,101 +83,112 @@ pub func errorMessage(e: in RestoredLoadError): String {
   }
 }
 
-/// The oldest package-interface format a consumer reads a library from (D1565): the first to record opaque field
-/// layouts, the written `Self` of a member and the library templates.
-pub val requiredInterfaceFormat: Int = 15
-
-/// The first format that records a package's imports (D1572).
-val importsInterfaceFormat: Int = 16
+/// The oldest package-interface format a consumer reads a library from (D1565): the first to record the package's
+/// imports (D1572), so nothing a consumer needs is left in the contract metadata.
+pub val requiredInterfaceFormat: Int = 16
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §2. Loader
 // ─────────────────────────────────────────────────────────────────────────────
-/// Load every `Lyric.Contract` / `Lyric.Contract.<Pkg>` resource
-/// from `dllPath`, parse each into a `RestoredArtifact`, and return
-/// the list.  Returns `Err(DllMissing)` when the file doesn't exist,
-/// `Err(NoContractResource)` when the DLL has none of the expected
-/// resources, and `Err(MalformedContract)` if any one resource
-/// parses to None.
-///
-/// Single-package DLLs surface as a one-element list; project-as-DLL
-/// bundles surface one artifact per package.
+/// Load every package of the assembly at `dllPath`, one `RestoredArtifact` for each embedded `Lyric.Interface` /
+/// `Lyric.Interface.<Pkg>` resource.  Returns `Err(DllMissing)` when the file doesn't exist,
+/// `Err(NoInterfaceResource)` when it has no interface and declares no package, `Err(OlderInterface)` when a package it
+/// declares has no interface of `requiredInterfaceFormat` or later, and `Err(CorruptInterface)` when one fails its
+/// self-hash.
 @stable(since = "0.1")
 pub func loadRestoredPackage(dllPath: in String): Result[List[RestoredArtifact], RestoredLoadError] {
   // The pre-flight `fileExists` check carries a narrow TOCTOU window —
-  // the file could be deleted between the check and the read — but
-  // `readAllContractsFromFile` throws on a vanished file, which would
-  // surface here as an unhandled exception.  Living with the race for
-  // now because Lyric's `catch Exception` shape changes the try
-  // expression's value in a way that requires inlining the rest of
-  // the function into the success arm; tracked in #1255.
+  // the file could be deleted between the check and the read — but the
+  // readers return empty lists on a vanished file, which surfaces as
+  // `NoInterfaceResource`.
   if not File.fileExists(dllPath) {
     return Err(error = DllMissing(path = dllPath))
   }
 
-  val entries = Meta.readAllContractsFromFile(dllPath)
-  checkedArtifacts(dllPath, entries, Meta.readAllInterfacesFromFile(dllPath))
+  checkedArtifacts(
+    dllPath,
+    declaredPackages(Meta.readAllContractsFromFile(dllPath)),
+    Meta.readAllInterfacesFromFile(dllPath)
+  )
 }
 
-/// The artifacts `entries` describe, refused when an embedded interface is corrupt (I0013) or a package has no
-/// interface of `requiredInterfaceFormat` or later (I0014).
+/// JAR-resident counterpart of `loadRestoredPackage` (#4994): same artifact and error shapes, read from the JAR's
+/// `META-INF/lyric/` entries.
+@stable(since = "0.1")
+pub func loadRestoredPackageJvm(jarPath: in String): Result[List[RestoredArtifact], RestoredLoadError] {
+  if not File.fileExists(jarPath) {
+    return Err(error = DllMissing(path = jarPath))
+  }
+
+  checkedArtifacts(
+    jarPath,
+    declaredPackages(Meta.readAllContractsFromJarFile(jarPath)),
+    Meta.readAllInterfacesFromJarFile(jarPath)
+  )
+}
+
+/// The package names the contract metadata of a library names, so a package built without an interface is reported
+/// (I0014) rather than left out.  A bare single-package resource names none ("").
+func declaredPackages(entries: in List[Meta.ContractEntry]): List[String] {
+  val names: List[String] = newList()
+  for e in entries {
+    names.add(e.packageName)
+  }
+  names
+}
+
+/// The artifacts `interfaces` describe, refused when an embedded interface is corrupt (I0013) or a package of `declared`
+/// or of `interfaces` has no interface of `requiredInterfaceFormat` or later (I0014).
 func checkedArtifacts(
-  path: in String, entries: in List[Meta.ContractEntry], interfaces: in List[Meta.InterfaceEntry]
+  path: in String, declared: in List[String], interfaces: in List[Meta.InterfaceEntry]
 ): Result[List[RestoredArtifact], RestoredLoadError] {
   match corruptInterface(path, interfaces) {
-    case Some(e) -> Err(error = e)
-    case None -> match loadRestoredPackageFromEntries(path, entries) {
-      case Err(e) -> Err(error = e)
-      case Ok(artifacts) -> match olderInterface(path, artifacts, interfaces) {
-        case Some(e) -> Err(error = e)
-        case None -> withInterfaceImports(path, artifacts, interfaces)
-      }
+    case Some(e) -> return Err(error = e)
+    case None -> ()
+  }
+  if interfaces.count == 0 and declared.count == 0 {
+    return Err(error = NoInterfaceResource(path = path))
+  }
+  for name in declared {
+    if interfaceOf(name, interfaces).isNone {
+      return Err(error = OlderInterface(path = path, pkgKey = name, found = 0))
     }
   }
-}
-
-/// `artifacts` with the imports of each package read from its interface when that records them (format 16, D1572);
-/// an older interface does not, and the contract metadata's stay.  Such an interface also records the package's version
-/// (D1573), which replaces the contract's.
-func withInterfaceImports(
-  path: in String,
-  artifacts: in List[RestoredArtifact],
-  interfaces: in List[Meta.InterfaceEntry],
-): Result[List[RestoredArtifact], RestoredLoadError] {
-  val res: List[RestoredArtifact] = newList()
-  for a in artifacts {
-    match interfaceOf(a.packageName, interfaces) {
-      case Some(bytes) -> {
-        if interfaceVersion(bytes) < importsInterfaceFormat {
-          res.add(a)
-        } else {
-          match decodeIface(bytes, newDefPathInterner()) {
-            case Ok(i) -> res.add(withImports(a, i))
-            case Err(why) -> return Err(error = CorruptInterface(path = path, pkgKey = a.packageName, why = why))
-          }
-        }
-      }
-      case None -> res.add(a)
+  val artifacts: List[RestoredArtifact] = newList()
+  for e in interfaces {
+    val found = interfaceVersion(e.bytes)
+    if found < requiredInterfaceFormat {
+      return Err(error = OlderInterface(path = path, pkgKey = e.packageName, found = found))
+    }
+    match decodeIface(e.bytes, newDefPathInterner()) {
+      case Err(why) -> return Err(error = CorruptInterface(path = path, pkgKey = e.packageName, why = why))
+      case Ok(i) -> artifacts.add(artifactOfIface(path, i))
     }
   }
-  Ok(value = res)
+  Ok(value = artifacts)
 }
 
-func withImports(a: in RestoredArtifact, i: in Iface): RestoredArtifact {
-  val contract = a.contract.copy(
+func artifactOfIface(path: in String, i: in Iface): RestoredArtifact {
+  val anns = i.header.consumerAnnotations
+  // `@io` wins over `@pure` (`Lyric.Layers` reports the pair as Y0009).
+  val purity = if anns.contains("io") { "io" } else if anns.contains("pure") { "pure" } else { "" }
+  RestoredArtifact(
+    packageName = i.header.pkg,
+    version = i.header.packageVersion,
+    dllPath = path,
+    purity = purity,
     imports = i.imports,
     wholeImports = i.wholeImports,
-    selectedImports = i.selectedImports
+    selectedImports = i.selectedImports,
+    reexports = i.reexports
   )
-  // The interface's version (D1573) is what a consumer records in its assembly references and `builtAgainst` entries.
-  a.copy(contract = contract, version = i.header.packageVersion)
 }
 
-/// The interface of package `pkg` among `interfaces`; the legacy unnamed `Lyric.Interface` resource belongs to the
-/// only package.
+/// The interface of package `pkg` among `interfaces`; a bare declared package or an unnamed interface resource belongs
+/// to the only package.
 func interfaceOf(pkg: in String, interfaces: in List[Meta.InterfaceEntry]): Option[slice[Byte]] {
   for i in interfaces {
-    if i.packageName == pkg or i.packageName == "" {
+    if i.packageName == pkg or i.packageName == "" or pkg == "" {
       return Some(value = i.bytes)
     }
   }
@@ -209,22 +202,6 @@ func interfaceVersion(bytes: in slice[Byte]): Int {
   }
 }
 
-/// The first of `artifacts` whose package has no interface of the required format among `interfaces`.
-func olderInterface(
-  path: in String, artifacts: in List[RestoredArtifact], interfaces: in List[Meta.InterfaceEntry]
-): Option[RestoredLoadError] {
-  for a in artifacts {
-    val found = match interfaceOf(a.packageName, interfaces) {
-      case Some(bytes) -> interfaceVersion(bytes)
-      case None -> 0
-    }
-    if found < requiredInterfaceFormat {
-      return Some(value = OlderInterface(path = path, pkgKey = a.packageName, found = found))
-    }
-  }
-  None
-}
-
 /// The first of `interfaces` (the embedded interfaces of the artifact at `path`) whose self-hash does not verify.
 func corruptInterface(path: in String, interfaces: in List[Meta.InterfaceEntry]): Option[RestoredLoadError] {
   for i in interfaces {
@@ -234,63 +211,6 @@ func corruptInterface(path: in String, interfaces: in List[Meta.InterfaceEntry])
     }
   }
   None
-}
-
-/// Target-agnostic core of `loadRestoredPackage`: parse an already-obtained
-/// list of `Lyric.ContractMeta.ContractEntry`s (the embedded per-package
-/// contract JSON) into `RestoredArtifact`s.  `loadRestoredPackage` supplies
-/// `entries` via the PE/CLI metadata reader (`Meta.readAllContractsFromFile`,
-/// MSIL-only); a JVM restored dep reads its entries from a JAR's ZIP central
-/// directory instead (`Meta.readAllContractsFromJarFile`, itself backed by
-/// `Std.Zip`) and calls this function directly (see
-/// `loadRestoredPackageJvm` below), so both backends share one parse-and-
-/// validate path instead of duplicating it (#3094).
-///
-/// `path` is carried into every `RestoredArtifact`/error purely as a label —
-/// a DLL path for the MSIL caller, a JAR path for the JVM caller.
-@stable(since = "0.1")
-pub func loadRestoredPackageFromEntries(
-  path: in String, entries: in List[Meta.ContractEntry]
-): Result[List[RestoredArtifact], RestoredLoadError] {
-  if entries.count == 0 {
-    return Err(error = NoContractResource(path = path))
-  }
-
-  val artifacts: List[RestoredArtifact] = newList()
-  var i = 0
-  while i < entries.count {
-    val e = entries[i]
-    match Meta.parseFromJson(e.json) {
-      case None -> return Err(error = MalformedContract(path = path, pkgKey = e.packageName))
-      case Some(c) -> {
-        // For the legacy single-package form the resource name's
-        // package suffix is "" — recover the canonical package name
-        // from the contract JSON's own `packageName` field.  For
-        // the project-as-DLL form, the resource-suffix name and
-        // the contract's `packageName` should match; prefer the
-        // contract's (it's the source of truth).
-        val pkgName = if Str.isNotEmpty(c.packageName) { c.packageName } else { e.packageName }
-        artifacts.add(RestoredArtifact(packageName = pkgName, version = c.version, dllPath = path, contract = c))
-      }
-    }
-    i = i + 1
-  }
-
-  Ok(value = artifacts)
-}
-
-/// JAR-resident counterpart of `loadRestoredPackage` (#4994): identical
-/// contract, identical artifact/error shapes — only the resource source
-/// differs (`Lyric.ContractMeta.readAllContractsFromJarFile`'s ZIP
-/// central-directory walk instead of the PE/CLI metadata reader).
-@stable(since = "0.1")
-pub func loadRestoredPackageJvm(jarPath: in String): Result[List[RestoredArtifact], RestoredLoadError] {
-  if not File.fileExists(jarPath) {
-    return Err(error = DllMissing(path = jarPath))
-  }
-
-  val entries = Meta.readAllContractsFromJarFile(jarPath)
-  checkedArtifacts(jarPath, entries, Meta.readAllInterfacesFromJarFile(jarPath))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -304,7 +224,11 @@ pub record LoadedArtifact {
   packageName: String
   version: String
   dllPath: String
-  contract: Meta.Contract
+  purity: String
+  imports: List[String]
+  wholeImports: List[String]
+  selectedImports: List[String]
+  reexports: List[String]
   source: SourceFile
   /// Shipped with this compiler (read by `loadShippedArtifact`): a JVM build copies its JAR beside the output.
   shipped: Bool
@@ -320,7 +244,7 @@ pub func loadArtifact(art: in RestoredArtifact): Result[LoadedArtifact, Restored
 /// recorded imports the consumer reads from `source` as well.
 @stable(since = "0.7")
 pub func loadShippedArtifact(art: in RestoredArtifact): Result[LoadedArtifact, RestoredLoadError] {
-  loadedArtifact(art, renderContractImports(art.contract), true)
+  loadedArtifact(art, renderImports(art), true)
 }
 
 func loadedArtifact(
@@ -328,8 +252,8 @@ func loadedArtifact(
 ): Result[LoadedArtifact, RestoredLoadError] {
   // The package class rides along as its source annotation, so a restored package classifies for `[layers]` like
   // its source would.
-  val classLine = if art.contract.purity == "" { "" } else { "@" + art.contract.purity + "\n" }
-  val pr = parse(classLine + "package " + art.contract.packageName + "\n\n" + imports)
+  val classLine = if art.purity == "" { "" } else { "@" + art.purity + "\n" }
+  val pr = parse(classLine + "package " + art.packageName + "\n\n" + imports)
   if pr.diagnostics.count > 0 {
     return Err(error = MalformedImports(path = art.dllPath, pkgKey = art.packageName, why = pr.diagnostics[0].message))
   }
@@ -338,37 +262,41 @@ func loadedArtifact(
       packageName = art.packageName,
       version = art.version,
       dllPath = art.dllPath,
-      contract = art.contract,
+      purity = art.purity,
+      imports = art.imports,
+      wholeImports = art.wholeImports,
+      selectedImports = art.selectedImports,
+      reexports = art.reexports,
       source = pr.file,
       shipped = shipped
     )
   )
 }
 
-// `import` lines for `contract`'s recorded whole and selective imports; a
+// `import` lines for `art`'s recorded whole and selective imports; a
 // re-exported package is rendered `pub use`, so the reconstructed source
 // passes on what the original did (D311).
 // Selective entries are `<package>::<name>`, grouped per package in first-
 // seen order; a package also imported whole needs no selective line.
-func renderContractImports(contract: in Meta.Contract): String {
+func renderImports(art: in RestoredArtifact): String {
   var sb = ""
   var wi = 0
-  while wi < contract.wholeImports.count {
-    val pkg = contract.wholeImports[wi]
-    val head = if contract.reexports.contains(pkg) { "pub use " } else { "import " }
+  while wi < art.wholeImports.count {
+    val pkg = art.wholeImports[wi]
+    val head = if art.reexports.contains(pkg) { "pub use " } else { "import " }
     sb = sb + head + pkg + "\n"
     wi = wi + 1
   }
   val selPkgs: List[String] = newList()
   val selNames: List[String] = newList()
   var si = 0
-  while si < contract.selectedImports.count {
-    val entry = contract.selectedImports[si]
+  while si < art.selectedImports.count {
+    val entry = art.selectedImports[si]
     val sep = Str.indexOfRaw(entry, "::")
     if sep > 0 {
       val pkg = Str.substring(entry, 0, sep)
       val name = Str.substring(entry, sep + 2, entry.length - sep - 2)
-      if not contract.wholeImports.contains(pkg) and name.length > 0 {
+      if not art.wholeImports.contains(pkg) and name.length > 0 {
         var k = 0
         var found = false
         while k < selPkgs.count and not found {

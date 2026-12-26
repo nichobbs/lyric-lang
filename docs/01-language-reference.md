@@ -2327,7 +2327,7 @@ A package name comes from one dependency only. Two dependencies (path, workspace
 
 A package's interface records, for each restored dependency its package imports, the dependency's version and a hash of its public surface (its exported declarations, their signatures and contracts; not the compiler that built it, its code or its linkage). A build that restores a dependency whose surface differs from the recorded one warns **W0044**, naming the package, the dependency, both versions and what to do. Any change to the surface warns, an added declaration included, since the recorded surface is compared whole. A dependency that ships in the compiler's own library directory is neither recorded nor checked, and an artifact that records nothing is not checked.
 
-A build consumes a restored library only through its package interface, which must be format 15 or later. A library with no interface, or one written in an older format, fails the build with **I0014**, naming the format found and the one needed: rebuild and republish the library, then restore it.
+A build consumes a restored library only through its package interface, which must be format 16 or later. A library with no interface, or one written in an older format, fails the build with **I0014**, naming the format found and the one needed: rebuild and republish the library, then restore it.
 
 Sub-packages live in subdirectories: `account/` is package `Account`, `account/internal/` is package `Account.Internal`. In a project, a sub-package is its own `[project.packages]` entry, and its parent entry's directory leaves the sub-package's directory out; a subdirectory that is no entry of its own holds more files of the parent package.
 
