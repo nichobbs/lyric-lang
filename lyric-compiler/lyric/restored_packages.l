@@ -146,7 +146,7 @@ pub func readAllInterfacesFromJarFile(jarPath: in String): List[InterfaceEntry] 
 }
 
 // The bytes and central directory of the JAR at `jarPath`, or `None` when it cannot be read as a ZIP.
-func jarEntries(jarPath: in String): Option[(slice[Byte], slice[Zip.ZipEntryInfo])] {
+func jarEntries(jarPath: in String): Option[(slice[Byte], List[Zip.ZipEntryInfo])] {
   if not File.fileExists(jarPath) {
     return None
   }
