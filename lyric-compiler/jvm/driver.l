@@ -44,7 +44,7 @@ pub func writeJarFromClasses(req: in BuildRequest, classes: in List[BuiltClass])
 }
 
 // Like `writeJarFromClasses`, but also stores extra raw resource entries —
-// e.g. `Lyric.Contract.<Pkg>` metadata (#4994) — alongside the class files.
+// e.g. package interfaces (`META-INF/lyric/*.lyri`) — alongside the class files.
 // `extraNames[i]` / `extraDatas[i]` are parallel (same count): a ZIP entry
 // name and its raw byte content. Plain parallel lists rather than a
 // `Jvm.Zip.ZipEntry` list: passing that record across the `Jvm.Bridge` →

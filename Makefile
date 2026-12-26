@@ -218,7 +218,7 @@ selfhost-check: ## Classify a repro: real self-hosted bug vs artifact (FILE=repr
 #
 # Usage: make self-test NAME=parser   (runs lyric-compiler/lyric/parser_self_test.l)
 # Valid NAMEs include: lexer parser typechecker modechecker contract_elaborator
-#                      test_synth manifest fmt cfg contract_meta restored_packages
+#                      test_synth manifest fmt cfg restored_packages
 #                      verifier  (see lyric-compiler/lyric/*_self_test.l for the rest)
 #
 # Note: On a fresh checkout, running 'make test' or any target that executes
@@ -314,8 +314,6 @@ TEST_EMITTER_FILES := \
 	lyric-compiler/lyric/config_templates_self_test.l \
 	lyric-compiler/lyric/const_pattern_self_test.l \
 	lyric-compiler/lyric/contract_elaborator_self_test.l \
-	lyric-compiler/lyric/contract_meta_emit_self_test.l \
-	lyric-compiler/lyric/contract_meta_self_test.l \
 	lyric-compiler/lyric/conv_methods_self_test.l \
 	lyric-compiler/lyric/coverage_self_test.l \
 	lyric-compiler/lyric/cross_package_generics_self_test.l \

@@ -85,7 +85,7 @@ pub func buildWorkspaceDeps(
   // actively harmful: the dep's `[project].output_assembly` names a `.dll`,
   // so the JVM dep build wrote a JAR to `bin/<name>.dll`, which the next
   // `--target dotnet` build of any consumer then failed to load as a
-  // restored dep ("no Lyric.Contract resource") until the file was deleted
+  // restored dep ("no Lyric.Interface resource") until the file was deleted
   // by hand (#5571).
   //
   // `--target native` has no restored-binary concept at all (#6809/#6818's

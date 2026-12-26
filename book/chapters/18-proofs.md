@@ -288,7 +288,7 @@ A `@proof_required` package that calls this function gets to assume `result >= 0
 
 The cost of this convenience is clear: a wrong axiom produces a wrong proof. If `mathAbs` actually returned a negative number in some edge case, and the proof relied on `result >= 0`, the proof would be unsound. The program would be certified as correct when it is not.
 
-This is why axiom boundaries are socially heavyweight in Lyric. Every `@axiom` line appears in the package's contract metadata and in code review diffs. The decision log (D013) frames them as "explicit trust" — you are declaring that you trust this contract enough to stake the correctness of your proof on it. That declaration should be deliberate and reviewable.
+This is why axiom boundaries are socially heavyweight in Lyric. Every `@axiom` line is recorded in the package's interface and shows in code review diffs. The decision log (D013) frames them as "explicit trust" — you are declaring that you trust this contract enough to stake the correctness of your proof on it. That declaration should be deliberate and reviewable.
 
 The practical rule: keep axiom blocks small and tied to well-documented external specifications (BCL contracts, RFC-specified network protocols). Do not axiom away your own code.
 

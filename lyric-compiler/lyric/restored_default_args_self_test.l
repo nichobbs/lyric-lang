@@ -2,25 +2,18 @@
 //! (precompiled) dependency takes the callee's default, on both targets
 //! (#7827).
 //!
-//! A restored package is read back from its contract metadata, which used to
-//! carry each parameter without its default: `f()` for a restored
-//! `pub func f(x: in Int = 5)` was T0042 ("expected 1 argument(s), got 0").
-//! The declaring package now compiles each default of a public callable into
-//! a public thunk (`__lyric_default_...`, Lyric.ContractElaborator.
-//! synthesizeDefaultThunks), and the contract records the parameter's
-//! default as a call to it, so the consumer calls the compiled default and
-//! no default expression crosses the package boundary: a default reading a
-//! private value of the library works, and a widening default converts in
-//! the library.  A call takes the defaults of the declaration it resolves
-//! through, as within a package: the interface member's on an
-//! interface-typed value, the `impl` method's on the concrete type.  Two
-//! overloads of one method each keep their own default (#8085), and so do a
-//! record method and a dot-named function of the same type and name
-//! (#8097): the thunk's name is an injective encoding of the callable's
-//! kind, owner, name and parameter types.  A generic `impl` exports no
-//! defaults (#8099).  A restored record method and dot-named function of the
-//! same name and different arity each answer the calls the checker resolved
-//! to them (#8098), and a public generic function whose body leaves out an
+//! The defaults are read from the declaring package's interface as typed
+//! TIR (D482, D1565), so no default is compiled into the producer and none
+//! crosses as source: a default reading a private value of the library
+//! works, and a widening default converts in the library.  A call takes the
+//! defaults of the declaration it resolves through, as within a package: the
+//! interface member's on an interface-typed value, the `impl` method's on
+//! the concrete type.  Two overloads of one method each keep their own
+//! default (#8085), and so do a record method and a dot-named function of
+//! the same type and name (#8097).  A generic `impl` exports no defaults
+//! (#8099).  A restored record method and dot-named function of the same
+//! name and different arity each answer the calls the checker resolved to
+//! them (#8098), and a public generic function whose body leaves out an
 //! overloaded method's default binds the checker's overload when another
 //! package specialises it, in the same build or restored.
 //!
@@ -382,8 +375,7 @@ test "a restored callee's omitted defaults are filled on the JVM (#7827)" {
 }
 
 // A public generic function's defaults whose type names no type parameter
-// are exported too: the thunks are synthesised before mono drops the
-// generic from the package (#8085).
+// are exported too (#8085).
 test "a restored generic function's non-generic default is filled on dotnet (#8085)" {
   val lib = "package Rd.Lib\n\nimport Std.Collections\n\n" +
     "pub func idOr[T](v: in List[T], n: in Int = 7): Int {\n  n + v.count\n}\n"
@@ -599,7 +591,7 @@ test "a record method and a same-named dot-named function keep their own default
 }
 
 // #8099: a generic impl exports no defaults (its method heads would name type
-// parameters the contract's `impl` head does not declare), so a consumer
+// parameters the interface's `impl` head does not declare), so a consumer
 // passes the argument; leaving it out does not compile.
 func genericImplLib(): String {
   "package Rd.Lib\n\n" + "pub interface Sized {\n  func size(self: in Self, scale: in Int): Int\n}\n\n" +
@@ -873,9 +865,9 @@ test "a restored generic body's omitted default binds the checker's overload on 
 }
 
 // A call into a restored package evaluates its arguments left to right as
-// written, then the omitted parameters' defaults through the producer's
-// thunks, whatever the parameter order (#8158, D171): the consumer's type
-// checker reads the parameters from the contract and orders the call before
+// written, then the omitted parameters' defaults, whatever the parameter
+// order (#8158, D171): the consumer's type checker reads the parameters from
+// the interface and orders the call before
 // any backend lowers it.  The same holds for a restored record's constructor
 // and method.
 func evalOrderLib(): String {

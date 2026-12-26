@@ -351,7 +351,7 @@ pub func resolveNativeOptDefault(
 
 // Rejects the two unambiguous foot-guns from `--package-version` (#4426): an
 // empty value (which would embed a blank <Version> and fail cryptically
-// inside contract metadata / `dotnet pack`) and a leading 'v'/'V' prefix (a
+// inside a package interface / `dotnet pack`) and a leading 'v'/'V' prefix (a
 // common git-tag artifact — NuGet SemVer2 does not accept a "v" prefix).
 // Full SemVer2 grammar validation is intentionally left to `dotnet pack`
 // itself: NuGet accepts a wider version syntax (up to 4 numeric components)
@@ -686,10 +686,10 @@ func failedEmitOutcome(msg: in String): NonNativeEmitOutcome {
 // identically to before.  This gate is deliberate, not incidental: routing
 // EVERY single-file compile through `emitProject` unconditionally was
 // measured (empirically, by diffing output bytes) to change the output even
-// with zero dependencies — the project bridge embeds its `Lyric.Contract`
-// resource as `Lyric.Contract.<pkg>` (the multi-package convention) rather
-// than single-file's bare `Lyric.Contract` — so the new path is only taken
-// when it is actually earning its keep.
+// with zero dependencies — the project bridge names its resources per
+// package (the multi-package convention) rather than as a single-file
+// compile does — so the new path is only taken when it is actually earning
+// its keep.
 //
 // A dependency the manifest declares but that has not been built/restored
 // yet fails the build loudly (`hadUnbuiltLocalDep`) instead of silently

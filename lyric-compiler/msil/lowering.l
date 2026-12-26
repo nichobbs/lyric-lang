@@ -1414,8 +1414,7 @@ pub record LoweringCtx {
   // a 4-byte little-endian length prefix followed by the resource
   // bytes; multiple resources are concatenated in `ManifestResource`
   // table row order.  Empty when the bridge doesn't embed any
-  // resources (the common case before `Lyric.Contract` embedding
-  // shipped).
+  // resources.
   resourceData: List[Byte]
   // ── In-bundle type-row registry (epic #2359 Stage 1) ──────────────────────
   // Maps a user-defined type's fully-qualified name to its 1-based TypeDef row.
@@ -1693,7 +1692,7 @@ pub func ctxInternUs(ctx: in LoweringCtx, s: in String): Int {
 // returns `[0, 0]` — matching the bootstrap-grade default both rows used
 // before manifest-version threading landed (#1364).  Patch and pre-
 // release segments are ignored; ECMA-335 only carries major / minor /
-// build / revision, and the `Lyric.Contract` resource captures the full
+// build / revision, and the package interface records the full
 // semver string separately for `public-api-diff`.
 //
 // Lives in `lowering.l` (not `bridge.l`) because both the bridge entry

@@ -722,7 +722,7 @@ func outsideMethodItem(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Op
   None
 }
 
-/// The methods of the non-generic impl `d` that declare a defaulted parameter, as the contract metadata carries them (a head-only
+/// The methods of the non-generic impl `d` that declare a defaulted parameter, as a consumer reads them (a head-only
 /// impl for the rest): a call on the concrete type takes the impl method's default, not the interface's, so the method is a member
 /// of the item the checker reads.  A generic impl exports no defaults (D168 item 4).
 func implMembersOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl, tps: in List[TTypeParam]): List[ImplMember] {
@@ -773,14 +773,14 @@ func implItem(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item
   }
 }
 
-/// A hidden generic function as the contract metadata carries it: a function under a
+/// A hidden generic function as a consumer reads it: a function under a
 /// package-unique name (`__priv_<Pkg>_<name>`), which a consumer's specialisation of a carried body calls.
 /// A hidden function that is not generic is called in place and has no item.  A hidden `val` is a private one a carried
 /// default, body or clause reads (#10319): it is declared without visibility, under its own name.
 func hiddenItem(c: in ItemsCtx, d: in IfDecl): Option[Item] {
   match d.detail {
     case IfDRecord(tps, _) -> if ifKindCode(d.kind) == ifKindCode(IfKProtected) and segCount(d) == 1 {
-      // A private protected type a public signature names: the contract metadata declares it as an opaque
+      // A private protected type a public signature names: it is declared as an opaque
       // anchor, so the name resolves.
       Some(
         value = mkItem(
@@ -902,8 +902,7 @@ func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] 
       Some(value = mkItem(d.vis, IEnum(decl = EnumDecl(name = name, cases = cases, span = sp()))))
     }
     case IfKOpaque -> {
-      // Format 15 records the layout; an older interface has none, and a consumer then takes the declaration from the
-      // contract metadata.
+      // Format 15 records the layout; a consumer refuses older formats (I0014).
       val ms: List[OpaqueMember] = newList()
       var hasBody = false
       match d.detail {

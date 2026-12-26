@@ -71,7 +71,7 @@
 //!   - MSIL cross-ASSEMBLY (restored-dependency) aliases: a `pub alias`
 //!     from a separately-compiled, already-built DLL reaches
 //!     `registerTypeAliasMsil` via `registerRestoredArtifactTokens`'s
-//!     `ITypeAlias` arm, fed from contract metadata, not from re-parsed
+//!     `ITypeAlias` arm, fed from the package interface, not from re-parsed
 //!     Lyric source at all — there is no `SourceFile` for this pass to walk.
 //!   - JVM stdlib-bundled files: `Jvm.Bridge.compileToJarBundledWithFeatures`
 //!     compiles the user's own file(s) (alias-resolved by this pass, per

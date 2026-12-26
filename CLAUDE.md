@@ -842,30 +842,14 @@ need direction and have nothing else productive to do**.  Specifically:
   - `emitter.l` — `Lyric.Emitter` self-hosted emitter shim (D-progress-260).
     Shells out to `--internal-build` to compile Lyric source from within
     the self-hosted CLI.
-  - `contract_meta.l` — `Lyric.ContractMeta` package (D-progress-260,
-    D-progress-300 in-process JSON parser, D-progress-302 in-process
-    resource readers).  Reads embedded `Lyric.Contract` metadata from
-    compiled DLLs in-process via `Std.AssemblyResources` (no subprocess
-    hop), parses to structured `Contract` / `ContractDecl`, and diffs
-    public API surfaces for `public-api-diff`.
-  - `contract_meta_emit.l` — `Lyric.ContractMetaEmit` package
-    (D-progress-471 / docs/45).  Emits contract metadata version 3 with
-    SHA-256 integrity hashing via a two-pass protocol: serializes with blank
-    contractHash, computes SHA-256 of the blank JSON, then re-serializes with
-    hash embedded.  Public entry point: `emitContractMetadata(contract): String`.
-  - `contract_meta_emit_self_test.l` — `@test_module` covering the two-pass
-    hashing protocol and JSON structure consistency (`testEmitSimpleContract`,
-    `testHashConsistency`).  Runs in CI through
-    `scripts/ci/compiler-self-tests-batch.sh` (`lyric test`, with
-    `Lyric.ContractMetaEmit` named in the staged compiler bundle's driver,
-    D450).
   - `restored_packages.l` — `Lyric.RestoredPackages` package
-    (#1229 Phase A.3.2, D-progress-303).  Composes the contract-meta
-    in-process readers into a single
-    `loadRestoredPackage(dllPath): Result[List[RestoredArtifact], RestoredLoadError]`
-    entry point for the self-hosted MSIL bridge's restored-dependency
-    resolution path.  Mirrors
-    `bootstrap/src/Lyric.Emitter/RestoredPackages.fs::loadRestoredPackage`.
+    (#1229 Phase A.3.2, D-progress-303).  Reads the package interfaces
+    embedded in a compiled assembly or JAR (`readAllInterfacesFromFile` /
+    `readAllInterfacesFromJarFile`, no subprocess) and loads them
+    (`loadRestoredPackage` / `loadRestoredPackageJvm`) for both backends'
+    restored-dependency resolution.  A library without an interface of
+    `requiredInterfaceFormat` is I0014; the name of a legacy `Lyric.Contract*`
+    resource (never its content) is what marks such a library (D1574).
   - `verifier/` — `Lyric.Verifier` package (M5.3, D-progress-234).  Self-hosted
     port of the Phase 4 proof system: `vcir.l` (VC IR types), the `vcgen*.l` family
     (WP/SP calculus, loop invariant goals, Hoare call rule; split by walker in
@@ -927,7 +911,7 @@ need direction and have nothing else productive to do**.  Specifically:
     (linking the compiler DLLs as restored deps, #2364 / D-progress-456);
     their former F# `SelfHosted*Tests.fs` wrappers were deleted.
   - `test_synth_self_test.l`, `manifest_self_test.l`,
-    `contract_meta_self_test.l`, `restored_packages_self_test.l`,
+    `restored_packages_self_test.l`,
     `verifier_self_test.l`, `generator/generator_self_test.l` —
     `func main` self-test consumers, run by `make test-emitter`
     (`lyric test --target dotnet`); their migration to `@test_module` form is

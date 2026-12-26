@@ -115,7 +115,7 @@ pub func jvmFunctionLinkTable(i: in Iface, classBytes: in slice[Byte], problems:
         }
       }
       // The public static methods the interface does not declare as top-level functions are emitted all the same (lifted
-      // methods, the companion functions of a distinct or range type, the default thunks of D482): each name and arity not
+      // methods, the companion functions of a distinct or range type): each name and arity not
       // recorded above is recorded by its emitted name, key `Pkg::name/<arity>`.
       val extra = extraEmittedNames(i)
       val recorded: Map[String, Bool] = newMap()

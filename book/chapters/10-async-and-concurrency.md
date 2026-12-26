@@ -361,7 +361,7 @@ extern package System.Threading {
 }
 ```
 
-The friction is intentional. Every use of raw synchronisation is visible in code review, appears in `@axiom` boundaries that are auditable, and is listed in the package's contract metadata. If you want to understand all the places a codebase reaches for raw locking, you look for `@axiom` blocks — not a grep for the word "lock" scattered across hundreds of files.
+The friction is intentional. Every use of raw synchronisation is visible in code review, appears in `@axiom` boundaries that are auditable, and is recorded in the package's interface. If you want to understand all the places a codebase reaches for raw locking, you look for `@axiom` blocks — not a grep for the word "lock" scattered across hundreds of files.
 
 In practice, `protected type` covers the vast majority of shared-state patterns. The token bucket, the bounded queue, a shared cache, a rate limiter, a connection pool — all of these fit the model.
 

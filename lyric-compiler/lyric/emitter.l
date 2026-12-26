@@ -16,9 +16,9 @@
 //! restored-generics fix, #1496/D097) are loaded here via
 //! `Lyric.RestoredPackages.loadRestoredPackageJvm` + `Lyric.RestoredPackages.loadArtifact`,
 //! mirroring the MSIL restored-dep loop below almost exactly — only the
-//! JAR-vs-DLL contract-metadata READ step differs between the two targets
-//! (`Lyric.ContractMeta.readAllContractsFromJarFile`'s ZIP central-directory
-//! walk vs. `Msil.MetadataReader`'s PE/CLI metadata walk).
+//! JAR-vs-DLL interface READ step differs between the two targets (a ZIP
+//! central-directory walk vs. `Msil.MetadataReader`'s PE/CLI metadata walk,
+//! both in `Lyric.RestoredPackages`).
 //!
 //! Environment variables:
 //!   LYRIC_BIN              — path to the dotnet (or lyric) executable.
@@ -51,7 +51,6 @@ import Std.Environment as Environment
 import Lyric.Lexer
 import Lyric.BuildDefines as BD
 import Lyric.CliShell as CliShell
-import Lyric.ContractMeta as Meta
 import Lyric.RestoredPackages as RP
 import Lyric.RestoredAgainst.{reportStaleDependencies}
 import Lyric.DiagnosticUtil as DiagUtil
@@ -81,7 +80,7 @@ pub record EmitRequest {
   outputPath: String
   target: CompileTarget
   /// `[package].version` from the manifest, threaded through to the
-  /// bridge so the Assembly row + embedded `Lyric.Contract` resource
+  /// bridge so the Assembly row + embedded package interface
   /// carry the real semver instead of the bootstrap-grade `0.0.0.0`.
   /// Empty string means "no manifest in scope" (ad-hoc compiles via
   /// the REPL / direct API use), and the bridge falls back to the
@@ -174,7 +173,7 @@ pub record EmitProjectRequest {
   declaredFeatures: List[String]
   /// `[package].version` from the manifest, threaded through to the
   /// bridge so the bundled Assembly row + per-package
-  /// `Lyric.Contract.<Pkg>` resources carry the real semver.  Empty
+  /// interfaces carry the real semver.  Empty
   /// string falls back to the bootstrap-grade `0.0.0.0` (#1364).
   packageVersion: String
   /// Source packages from path dependencies whose aspect templates
@@ -1107,8 +1106,8 @@ func extractPackageName(source: in String): String {
 
 // Given an `import ...` declaration, return the imported package path (the
 // segment before any ` as <alias>` suffix).  Returns "" for anything that is
-// not an import.  E.g. `import Lyric.ContractMeta as Meta` ->
-// "Lyric.ContractMeta"; `import Std.Core` -> "Std.Core".
+// not an import.  E.g. `import Lyric.RestoredPackages as RP` ->
+// "Lyric.RestoredPackages"; `import Std.Core` -> "Std.Core".
 pub func importLinePackage(line: in String): String {
   val trimmed = Str.trim(line)
   val prefix = "import "
@@ -2071,7 +2070,7 @@ pub func compilerClosureDllPaths(testSource: in String, libDir: in String): Comp
     // alone silently produced wrong runtime results (a missing package's
     // symbols resolve against whatever stale/partial state the bridge falls
     // back to) instead of a build failure naming the gap.
-    val entries = Meta.readAllInterfacesFromFile(bundle)
+    val entries = RP.readAllInterfacesFromFile(bundle)
     val bundlePkgs: List[String] = newList()
     var ei = 0
     while ei < entries.count {
@@ -2111,7 +2110,7 @@ pub func compilerClosureDllPaths(testSource: in String, libDir: in String): Comp
     Console.error(
       "test: warning: no complete self-hosted compiler-DLL set was found under '" + shDir +
         "'. Falling back to the F#-emitted stage-1 DLLs, whose arity convention no " +
-        "longer matches the self-hosted emitter (D111) and whose contract metadata " +
+        "longer matches the self-hosted emitter (D111) and whose metadata " +
         "omits `pub val` constants (#3086). Run `make selfhosted-compiler` to stage the self-hosted set."
     )
   }
@@ -2883,7 +2882,7 @@ func jvmProjectInputs(req: in EmitProjectRequest): Result[JvmProjectInputs, Stri
 
 // Load every restored-dependency JAR (#3094), the JVM analog of `loadRestoredArtifacts`.  Each entry is
 // "<depName>\t<jarPath>"; only the jarPath matters here.  A JVM restored dep is a Lyric-JVM producer JAR, whose
-// contract and interface entries are read through `Lyric.RestoredPackages.loadRestoredPackageJvm`.
+// interface entries are read through `Lyric.RestoredPackages.loadRestoredPackageJvm`.
 func loadRestoredArtifactsJvm(restoredJarPaths: in List[String]): Result[List[RP.LoadedArtifact], String] {
   val restored: List[RP.LoadedArtifact] = newList()
   for jDepEntry in restoredJarPaths {

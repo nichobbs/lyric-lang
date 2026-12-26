@@ -5,13 +5,12 @@
 //! returned an empty source list on `--target jvm` — `Std.Core`'s declared
 //! types (`Option`, `Result`, …) never resolved.  Since docs/70 phase 5c (D1551) the installed jar is a restored dependency, as the
 //! `.NET` `Lyric.Stdlib.dll` is: the checker reads `Std.*` from the package interfaces the jar embeds and `Tir.Mono` takes the
-//! bodies of generic functions from them (D1543 removed the bodies the contract metadata carried).
+//! bodies of generic functions from them (D1543).
 //!
-//! This exercises the two new pieces end to end: the WRITER side
+//! This exercises the two pieces end to end: the WRITER side
 //! (`Jvm.Bridge.compileProjectToJarBundledWithFeatures` embeds a
-//! `Lyric.Contract.<Pkg>` ZIP entry per project package — the JAR-resident
-//! analog of the MSIL bridge's `embedLyricContract`) and the READER side
-//! (`Lyric.ContractMeta.readAllContractsFromJarFile` and
+//! `META-INF/lyric/<Pkg>.lyri` ZIP entry per project package) and the READER
+//! side (`Lyric.RestoredPackages.readAllInterfacesFromJarFile` and
 //! `Lyric.Emitter.loadCompiledStdlibArtifacts`, which loads the jar through
 //! `Lyric.RestoredPackages.loadRestoredPackageJvm` as any restored dependency).
 //!
@@ -41,9 +40,10 @@ import Std.Uuid
 import Lyric.DiagnosticUtil as DiagUtil
 import Lyric.Pipeline
 import Lyric.RestoredPackages as RP
+import Lyric.Iface.{decodeIface, dumpIface}
+import Lyric.Symbols.{newDefPathInterner}
 import Std.Environment as Environment
 import Std.ProcessCapture as Capture
-import Lyric.ContractMeta as Meta
 import Lyric.Emitter as Emitter
 import Jvm.Bridge
 
@@ -72,8 +72,8 @@ func cleanup(dir: in String): Unit {
 // a same-file generic `pub func` once every LOCAL call site is specialised
 // — with zero local call sites, it strips `unwrapOr` unconditionally. This
 // is exactly the #4994-review-caught gap: a fixture with only non-generic
-// unions could never exercise `withGenericFuncsForContract`'s re-attachment
-// path at all, since there is nothing for mono to strip. A real consumer
+// unions could never show that the interface keeps such a function, since
+// there is nothing for mono to strip. A real consumer
 // package (unrelated to this file) is what actually calls `unwrapOr` —
 // mirroring how `Std.Core.unwrapOr`/`Std.Collections.mapKeys` etc. are
 // consumed in practice: never from within `core.l`/`collections.l` itself.
@@ -112,7 +112,7 @@ func fixtureStdCoreSource(): String {
     "}\n"
 }
 
-test "compileProjectToJarBundledWithFeatures embeds Lyric.Contract.<Pkg>, readable back via readAllContractsFromJarFile (#4994)" {
+test "compileProjectToJarBundledWithFeatures embeds one interface per project package (#4994)" {
   val dir = freshTempDir("writer-reader")
   defer {
     cleanup(dir)
@@ -141,49 +141,19 @@ test "compileProjectToJarBundledWithFeatures embeds Lyric.Contract.<Pkg>, readab
   assertTrue(ok, "compile: fixture Std.Core package compiles to a JAR")
   assertTrue(File.fileExists(jarPath), "compile: JAR file exists")
 
-  val entries = Meta.readAllContractsFromJarFile(jarPath)
-  assertEqualInt(entries.count, 1, "readAllContractsFromJarFile: one Lyric.Contract.<Pkg> entry")
-  assertEqual(
-    entries[0].packageName,
-    "Std.Core",
-    "readAllContractsFromJarFile: package name recovered from the entry name"
-  )
-  assertTrue(Str.contains(entries[0].json, "Option"), "readAllContractsFromJarFile: contract JSON mentions Option")
-  assertTrue(Str.contains(entries[0].json, "Result"), "readAllContractsFromJarFile: contract JSON mentions Result")
-  // #4994 review finding: the monomorphizer strips a same-file generic pub
-  // func with no local call site (see fixtureStdCoreSource's comment) —
-  // without `withGenericFuncsForContract`'s re-attachment, `unwrapOr` would
-  // be silently absent here even though it compiled and codegen'd fine.
-  assertTrue(
-    Str.contains(entries[0].json, "unwrapOr"),
-    "readAllContractsFromJarFile: contract JSON retains the generic pub func unwrapOr, " +
-      "which Lyric.Mono strips from the post-mono file (#4994 review finding)"
-  )
-}
-
-test "readAllContractsFromJarFile is graceful on a missing file and a non-Lyric JAR (#4994)" {
-  val dir = freshTempDir("graceful")
-  defer {
-    cleanup(dir)
+  val entries = RP.readAllInterfacesFromJarFile(jarPath)
+  assertEqualInt(entries.count, 1, "one interface entry")
+  assertEqual(entries[0].packageName, "Std.Core", "package name recovered from the entry name")
+  val interner = newDefPathInterner()
+  val dump = match decodeIface(entries[0].bytes, interner) {
+    case Ok(i) -> dumpIface(i, interner)
+    case Err(why) -> panic("interface does not decode: " + why)
   }
-  val missing = Path.join(dir, "does-not-exist.jar")
-  assertEqualInt(
-    Meta.readAllContractsFromJarFile(missing).count,
-    0,
-    "readAllContractsFromJarFile: missing file -> empty list"
-  )
-
-  // A non-Lyric JAR: valid ZIP, no `Lyric.Contract*` entry.
-  val plainJar = Path.join(dir, "plain.jar")
-  match File.writeText(plainJar, "not actually a zip, but must not crash the reader") {
-    case Ok(_) -> ()
-    case Err(e) -> panic("cannot write " + plainJar + ": " + IOError.message(e))
-  }
-  assertEqualInt(
-    Meta.readAllContractsFromJarFile(plainJar).count,
-    0,
-    "readAllContractsFromJarFile: malformed/non-ZIP file -> empty list, no panic"
-  )
+  assertTrue(Str.contains(dump, "Option"), "the interface records Option")
+  assertTrue(Str.contains(dump, "Result"), "the interface records Result")
+  // #4994 review finding: the monomorphizer strips a same-file generic pub func with no local call site (see
+  // fixtureStdCoreSource's comment); the interface is built before that, so `unwrapOr` is still there.
+  assertTrue(Str.contains(dump, "unwrapOr"), "the interface keeps the generic pub func unwrapOr")
 }
 
 test "an installed Lyric.Stdlib.Jvm.jar is read through its interfaces and a real consumer compiles, runs and specialises its generics (#4994, D1551)" {
@@ -302,9 +272,9 @@ test "a bundle whose entry package is also a stdlib source writes each class onc
   )
   assertTrue(ok, "compile: Std.Core and Std.Extra bundle to a JAR")
   assertEqualInt(
-    Meta.readAllContractsFromJarFile(jarPath).count,
+    RP.readAllInterfacesFromJarFile(jarPath).count,
     2,
-    "the JAR reads back (no duplicate entry names) with a contract for each package"
+    "the JAR reads back (no duplicate entry names) with an interface for each package"
   )
 }
 

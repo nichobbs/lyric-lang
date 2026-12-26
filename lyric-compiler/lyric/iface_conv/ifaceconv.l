@@ -37,7 +37,7 @@ pub ref record BuildCtx {
   /// parameter's name (`Lyric.Tir.Build.buildPackageDefaults`).
   var defaults: Map[String, Map[String, IfDefault]]
   /// The names of the types the package declares `pub` (and its extern types): an `impl` of one of them
-  /// is recorded (the contract metadata's rule, docs/70 §9.2).
+  /// is recorded (docs/70 §9.2).
   var pubTypes: List[String]
 }
 

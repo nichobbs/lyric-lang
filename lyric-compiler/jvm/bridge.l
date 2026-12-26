@@ -20,7 +20,6 @@ import Lyric.Tir.Mono as TirMono
 import Lyric.Tir.Mono.{instancesPackageName}
 import Lyric.Symbols
 import Lyric.BuildDefines as BD
-import Lyric.ContractMeta as Meta
 import Lyric.AnnotationMetaEmit as AnnotationMeta
 import Lyric.IfaceBuild as IfaceBuild
 import Jvm.Linkage.{withJvmFunctionLinkage, packageClassOwner, setRestoredJvmLinks}
@@ -44,7 +43,6 @@ import Lyric.DiagnosticUtil as DiagUtil
 import Lyric.Mono
 import Lyric.Derives
 import Lyric.Pipeline
-import Lyric.ContractMeta as Meta
 import Lyric.RestoredPackages
 import Jvm.Kernel
 import Jvm.Classfile
@@ -138,109 +136,12 @@ func utf8SliceToByteList(bs: in slice[Byte]): List[Byte] {
   result
 }
 
-// Re-attach same-file pub generic `func`s the monomorphizer stripped, so the
-// embedded contract's declaration list still carries them (#4994 review
-// finding). `Lyric.Mono` (shared `pipeCheckAndMono`, target-agnostic) drops
-// a generic `pub func` from a file's item list once every call site in that
-// SAME compilation unit has been specialised into a concrete copy — correct
-// for codegen (nothing calls the generic original directly any more) but
-// wrong for a contract meant to describe the package's public API to
-// EXTERNAL consumers, who need the generic declaration itself (its own
-// call sites live in a DIFFERENT file, so `Lyric.Mono` never sees them and
-// they will fail to resolve without it). `Msil.Bridge` hit this exact
-// failure mode building `Lyric.Contract.<Pkg>` resources for its own
-// project-as-DLL bundles and fixed it with `withGenericFuncsForContract`;
-// this mirrors that verbatim (same merge rule: keep every `postMono` item,
-// then walk `preMono` adding back any `pub`+generic `IFunc` whose name
-// isn't already present post-mono).
-func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFile): SourceFile {
-  val items: List[Item] = newList()
-  val postFuncNames: Map[String, Bool] = newMap()
-  // A value-generic record is emitted with its value parameters erased
-  // (D173); its contract keeps them, so another package can name `Ints[3]`.
-  val postMono = withValueRecordsAsWritten(preMono, postMono0)
-  var pi = 0
-  while pi < postMono.items.count {
-    val it = postMono.items[pi]
-    match it.kind {
-      case IFunc(decl) -> {
-        if not postFuncNames.containsKey(decl.name) {
-          postFuncNames.add(decl.name, true)
-        }
-      }
-      case _ -> ()
-    }
-    items.add(it)
-    pi = pi + 1
-  }
-  var gi = 0
-  while gi < preMono.items.count {
-    val it = preMono.items[gi]
-    match it.kind {
-      case IFunc(decl) -> {
-        val isGeneric = match decl.generics { case Some(_) -> true; case None -> false }
-        if isGeneric and not postFuncNames.containsKey(decl.name) {
-          items.add(it)
-        }
-      }
-      case _ -> ()
-    }
-    gi = gi + 1
-  }
-  SourceFile(
-    moduleDoc = postMono.moduleDoc,
-    files = postMono.files,
-    fileAnnotations = postMono.fileAnnotations,
-    packageDecl = postMono.packageDecl,
-    imports = postMono.imports,
-    items = items,
-    span = postMono.span
-  )
-}
-
-// Build this package's `Lyric.Contract.<Pkg>` JAR resource entry (#4994) as
-// a (name, bytes) pair: mirrors `Msil.Bridge`'s `embedLyricContract` for a
-// project-as-DLL bundle, except the payload lands as a plain named ZIP entry
-// (no CLI/PE manifest-resource table on the JVM side) rather than a
-// `ManifestResource` row. `Lyric.ContractMeta.buildContractFromFile` /
-// `contractToJson` are already target-agnostic (pure structural walk over
-// the parsed `SourceFile` plus a JSON string writer) — the only
-// JVM-specific piece is where the bytes end up. Read back by
-// `Lyric.ContractMeta.readAllContractsFromJarFile`.
-//
-// `preMono` is the file as it stood just before `runMiddleEnd` (which calls
-// `pipeCheckAndMono` internally); `postMono` is the file `runMiddleEnd`
-// returned. Both are needed only for `withGenericFuncsForContract`'s
-// re-attachment merge, above.
-//
-// Returns a plain `(String, List[Byte])` pair rather than a
-// `Jvm.Zip.ZipEntry` — see `Jvm.Driver.writeJarFromClassesWithResources`'s
-// doc comment for why threading that record through this file didn't work.
-//
-// Always suffixed (`Lyric.Contract.<Pkg>`), never the bare legacy
-// `Lyric.Contract` name the MSIL bridge uses for a genuinely single-package
-// assembly: every JVM build — including a one-file program — routes through
-// THIS multi-package bridge (`compileToJarBundledWithFeatures` forwards a
-// single source into a one-element `pkgSrcs` list), so there is no separate
-// single-package JVM emission path to give the bare name meaning, and the
-// reader scans for either form regardless.
-func contractZipEntry(
-  preMono: in SourceFile, postMono: in SourceFile, pkgName: in String, version: in String
-): (String, List[Byte]) {
-  val withGenerics = withGenericFuncsForContract(preMono, postMono)
-  val contract = Meta.buildContractFromFile(withGenerics, version)
-  val json = Meta.contractToJson(contract);
-  ("Lyric.Contract." + pkgName, utf8SliceToByteList(Encoding.encodeUtf8(json)))
-}
-
 // Build this package's `Lyric.AnnotationMeta.<Pkg>` JAR resource entry
-// (#6866, D-progress-941): mirrors `contractZipEntry` above, except the
-// payload is `config { }` field annotations rather than the public-API
-// contract. `preMono` (not `postMono`) is used — like `Msil.Bridge`'s
-// `embedLyricAnnotationMeta` — because `config` blocks and their field
-// annotations are untouched by `Lyric.Mono`, so either file would do, but
-// `preMono` keeps this consistent with `contractZipEntry`'s own
-// pre-mono-for-completeness reasoning above.
+// (#6866, D-progress-941): the `config { }` field annotations, as a (name,
+// bytes) pair rather than a `Jvm.Zip.ZipEntry` (see
+// `Jvm.Driver.writeJarFromClassesWithResources`'s doc comment). `preMono` is
+// used, like `Msil.Bridge`'s `embedLyricAnnotationMeta`: `config` blocks are
+// untouched by `Lyric.Mono`.
 func annotationMetaZipEntry(preMono: in SourceFile, pkgName: in String): (String, List[Byte]) {
   val fields = AnnotationMeta.collectAnnotatedFields(preMono)
   val json = AnnotationMeta.emitAnnotationMetaJson(fields);
@@ -4679,16 +4580,13 @@ pub func compileProjectToJarBundledWithRestored(
   val autoFfi = buildAutoFfiCtx()
   val hostIterIx = newJvmHostIterIndex(autoFfi)
   val allClasses: List[BuiltClass] = newList()
-  // Every PROJECT package's `Lyric.Contract.<Pkg>` JAR resource (#4994) —
-  // stdlib/dependency packages merely bundled for their bytecode are NOT
-  // included, matching `Msil.Bridge`'s `embedLyricContract` scope (only
-  // `perPkgFiles`, the project's own packages, ever get a contract
-  // resource). For a stdlib-as-project build (`lyric build --manifest
-  // lyric-stdlib/lyric.toml --target jvm`) every stdlib package IS a
-  // project package, so this is exactly what produces `Lyric.Stdlib.Jvm.jar`'s
-  // embedded metadata.
-  val contractEntryNames: List[String] = newList()
-  val contractEntryDatas: List[List[Byte]] = newList()
+  // The resources of every PROJECT package (interface and annotation
+  // metadata); stdlib and dependency packages merely bundled for their
+  // bytecode get none. A stdlib-as-project build (`lyric build --manifest
+  // lyric-stdlib/lyric.toml --target jvm`) has every stdlib package as a
+  // project package, which is how `Lyric.Stdlib.Jvm.jar` gets its interfaces.
+  val resourceEntryNames: List[String] = newList()
+  val resourceEntryDatas: List[List[Byte]] = newList()
   // Hoisted above the codegen loops (rather than computed once right before
   // `writeJarFromClasses` at the very end, as `compileToJar` does) because
   // the contract-building calls below need it too. Empty `packageVersion`
@@ -4895,8 +4793,8 @@ pub func compileProjectToJarBundledWithRestored(
     case Some(o) -> o
     case None -> newList()
   }
-  // The type-checked, `.copy`-desugared user file: contract metadata takes
-  // generic bodies from it (see `MiddleEndOptions.checkedSourceOut`).
+  // The type-checked, `.copy`-desugared user file: the exported generic bodies
+  // come from it (see `MiddleEndOptions.checkedSourceOut`).
   val userChecked: List[SourceFile] = newList()
   val userRecvClasses: Map[String, String] = newMap()
   val userCallArities: Map[String, Int] = newMap()
@@ -4949,8 +4847,7 @@ pub func compileProjectToJarBundledWithRestored(
     return false
   }
   val userTirName = if userTirOut.count > 0 { userTirOut[0].pkg.name } else { "" }
-  // The package's generics carry its elaborated checks for the packages and the contract that specialise them
-  // (D928, #9466).
+  // The package's generics carry its elaborated checks for the packages that specialise them (D928, #9466).
   val userCheckedFile = if userChecked.count > 0 { userChecked[0] } else { userFile }
   val userElaborated: List[FunctionDecl] = newList()
   pipeAddElaboratedGenericFuncs(
@@ -4961,19 +4858,11 @@ pub func compileProjectToJarBundledWithRestored(
     userElaborated
   )
   pipeReplacePackageGenerics(allMonoFuncs, dottedPath(userFile.packageDecl.path), userElaborated)
-  val (fContractName, fContractData) = contractZipEntry(
-    pipeWithElaboratedGenerics(userCheckedFile, userGenerics),
-    uf,
-    dottedPath(uf.packageDecl.path),
-    jarVersion
-  )
-  contractEntryNames.add(fContractName)
-  contractEntryDatas.add(fContractData)
   // #6866, D-progress-941: this package's config-block annotation
-  // metadata, alongside its contract.
+  // metadata.
   val (fAnnoName, fAnnoData) = annotationMetaZipEntry(userFile, dottedPath(uf.packageDecl.path))
-  contractEntryNames.add(fAnnoName)
-  contractEntryDatas.add(fAnnoData)
+  resourceEntryNames.add(fAnnoName)
+  resourceEntryDatas.add(fAnnoData)
   val userIfaceProblems: List[Diagnostic] = newList()
   val userIfaceBytes = interfaceZipBytes(userIface, jarVersion, dottedPath(uf.packageDecl.path), userIfaceProblems)
   val userNoFiles: List[String] = newList()
@@ -4982,8 +4871,8 @@ pub func compileProjectToJarBundledWithRestored(
   }
   match userIfaceBytes {
     case Some(ifData) -> {
-      contractEntryNames.add(interfaceZipName(dottedPath(uf.packageDecl.path)))
-      contractEntryDatas.add(ifData)
+      resourceEntryNames.add(interfaceZipName(dottedPath(uf.packageDecl.path)))
+      resourceEntryDatas.add(ifData)
     }
     case None -> ()
   }
@@ -5056,9 +4945,7 @@ pub func compileProjectToJarBundledWithRestored(
       val pkgContractsEnabled = if isProjectPkg { contractsEnabled } else { true }
       match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allMonoFuncs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults, genericItemsOut = siblingGenerics, tirOut = siblingTirOut, tirInterner = userTirInterner, rangeSubjectsOut = siblingRangeSubjects, proofs = if isProjectPkg { mapGet(proofsByPkg, pkgName) } else { None }, templateFile = mapGet(fe.templateFiles, pkgName)) {
         case Some(ff) -> {
-          // #4994: only the project's OWN packages get a contract resource —
-          // a merely-referenced stdlib package (isProjectPkg == false) never
-          // does, matching `Msil.Bridge`'s `embedLyricContract` scope.
+          // Only the project's OWN packages get resources.
           if isProjectPkg {
             val siblingCheckedFile = if siblingChecked.count > 0 { siblingChecked[0] } else { f }
             val siblingElaborated: List[FunctionDecl] = newList()
@@ -5070,19 +4957,10 @@ pub func compileProjectToJarBundledWithRestored(
               siblingElaborated
             )
             pipeReplacePackageGenerics(allMonoFuncs, pkgName, siblingElaborated)
-            val (ffContractName, ffContractData) = contractZipEntry(
-              pipeWithElaboratedGenerics(siblingCheckedFile, siblingGenerics),
-              ff,
-              pkgName,
-              jarVersion
-            )
-            contractEntryNames.add(ffContractName)
-            contractEntryDatas.add(ffContractData)
-            // #6866, D-progress-941: matches the per-package
-            // `Lyric.Contract.<Pkg>` embedding above.
+            // #6866, D-progress-941: per-package annotation metadata.
             val (ffAnnoName, ffAnnoData) = annotationMetaZipEntry(f, pkgName)
-            contractEntryNames.add(ffAnnoName)
-            contractEntryDatas.add(ffAnnoData)
+            resourceEntryNames.add(ffAnnoName)
+            resourceEntryDatas.add(ffAnnoData)
             val siblingIfaceProblems: List[Diagnostic] = newList()
             val siblingIfaceBytes = interfaceZipBytes(siblingIface, jarVersion, pkgName, siblingIfaceProblems)
             val siblingNoFiles: List[String] = newList()
@@ -5091,8 +4969,8 @@ pub func compileProjectToJarBundledWithRestored(
             }
             match siblingIfaceBytes {
               case Some(ifData) -> {
-                contractEntryNames.add(interfaceZipName(pkgName))
-                contractEntryDatas.add(ifData)
+                resourceEntryNames.add(interfaceZipName(pkgName))
+                resourceEntryDatas.add(ifData)
               }
               case None -> ()
             }
@@ -5559,16 +5437,9 @@ pub func compileProjectToJarBundledWithRestored(
     mergedClasspathJars.add(Path.basename(shippedJar))
   }
 
-  // This build's own package(s) are already embedded as `Lyric.Contract.<Pkg>`
-  // ZIP entries by the `contractZipEntry` calls above (#4994), so a
-  // DOWNSTREAM consumer can later restore THIS jar as a dependency
-  // (`Lyric.ContractMeta.readAllContractsFromJarFile` /
-  // `Lyric.RestoredPackages.loadRestoredPackageJvm`, #3094) — no separate
-  // contract-collection pass is needed here; that
-  // hoisted `contractEntryNames`/`contractEntryDatas` pair (built from the
-  // POST-middle-end `userFile`/`toBundle` pairs, reconciled via
-  // `withGenericFuncsForContract` for generic-function-body fidelity) is
-  // passed straight through to `writeJarFromClassesWithResources` below.
+  // This build's own packages' interfaces are already among the resource
+  // entries, so a downstream consumer can restore this jar
+  // (`Lyric.RestoredPackages.loadRestoredPackageJvm`, #3094).
   val req = BuildRequest(
     packageName = packageName,
     mainClass = mainClassName,
@@ -5576,10 +5447,10 @@ pub func compileProjectToJarBundledWithRestored(
     outPath = outputPath,
     classpathJars = mergedClasspathJars
   )
-  if not recordJvmLinkage(sink, allClasses, contractEntryNames, contractEntryDatas) {
+  if not recordJvmLinkage(sink, allClasses, resourceEntryNames, resourceEntryDatas) {
     return false
   }
-  writeJarFromClassesWithResources(req, allClasses, contractEntryNames, contractEntryDatas)
+  writeJarFromClassesWithResources(req, allClasses, resourceEntryNames, resourceEntryDatas)
 }
 
 // `jarPath` copied into the directory of `outputPath`, unless that already holds the same bytes (as when the two are one

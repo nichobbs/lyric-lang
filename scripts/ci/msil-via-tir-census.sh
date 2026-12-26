@@ -65,7 +65,6 @@ if [ "$compiler" = "1" ]; then
   {
     echo "package MsilViaTirClosureCensus"
     echo "import Lyric.Cli"
-    echo "import Lyric.ContractMetaEmit"
     sed -n 's/^"\(Std\.[A-Za-z0-9.]*\)".*/\1/p' lyric-stdlib/lyric.full.toml | grep -v 'Host$' | while read -r pkg; do echo "import $pkg"; done
     echo "func main(): Unit { }"
   } > "$work/driver.l"

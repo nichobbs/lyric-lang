@@ -22,7 +22,7 @@ import Std.ProcessCapture as Capture
 import Lyric.Emitter as Emitter
 import Lyric.Lexer
 import Lyric.DiagnosticUtil as DiagUtil
-import Lyric.ContractMeta as Meta
+import Lyric.RestoredPackages as RP
 import Lyric.Iface.{RestoredDependency, noteRestoredDependencies, decodeIface}
 import Lyric.Symbols.{newDefPathInterner}
 
@@ -166,7 +166,7 @@ test "a restored JAR's recorded instances serve a consumer, and an unrecorded on
 
 /// The interface bytes `jar` embeds for package `pkg`.
 func interfaceOf(jar: in String, pkg: in String): slice[Byte] {
-  for e in Meta.readAllInterfacesFromJarFile(jar) {
+  for e in RP.readAllInterfacesFromJarFile(jar) {
     if e.packageName == pkg {
       return e.bytes
     }

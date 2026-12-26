@@ -1049,8 +1049,7 @@ func synthesizeFromJsonElementViaFromJson(typeName: in String, vis: in Option[Vi
 // returning the `Result` its own signature promises. `tryParseJson`
 // already exists for exactly this (`Std.Json`'s hand-written `try {
 // Ok(hostParseJson(s)) } catch Bug as b { Err(b.message) }` wrapper) —
-// the same defect class fixed for `Lyric.ContractMeta`'s JSON readers,
-// which never call the raw throwing parser either.
+// so no caller sees the raw throwing parser's exception.
 func synthesizeFromJsonRecord(typeName: in String, vis: in Option[Visibility]): Item {
   val okStmts: List[Statement] = newList()
   okStmts.add(

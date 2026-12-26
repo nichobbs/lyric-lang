@@ -4,14 +4,13 @@
 //! (#6866, D-progress-941). Walks a parsed `SourceFile`'s `config { }`
 //! blocks and serializes every field annotation (name + args) to a small
 //! JSON array, embedded as a `Lyric.AnnotationMeta`[.`<Pkg>`] resource
-//! alongside the existing `Lyric.Contract` resource (`Msil.Bridge`'s
-//! `embedLyricContract` / `Jvm.Bridge`'s `contractZipEntry`).
+//! alongside the package interface (`Msil.Bridge`'s
+//! `embedLyricAnnotationMeta` / `Jvm.Bridge`'s `annotationMetaZipEntry`).
 //!
-//! Unlike `Lyric.ContractMetaEmit`'s v3 contract metadata, this schema is
-//! NOT hash-wrapped: contract metadata's two-pass SHA-256 protocol exists
-//! to let a DOWNSTREAM CONSUMER verify a dependency's contract wasn't
-//! tampered with across a package boundary. Annotation metadata has no such
-//! boundary — per D-progress-941's design, it is read back only by the
+//! Unlike the package interface, this schema is NOT self-hashed: the hash
+//! lets a DOWNSTREAM CONSUMER verify a dependency's interface wasn't
+//! corrupted or edited across a package boundary (I0013). Annotation metadata
+//! has no such boundary — per D-progress-941's design, it is read back only by the
 //! runtime reader (docs/6866 PR 2) locating and parsing ITS OWN assembly's
 //! resource, never a dependency's. A future second consumer that needs
 //! tamper detection can add a format-version + hash field then; starting
@@ -187,9 +186,8 @@ pub func collectAnnotatedFields(file: in SourceFile): List[AnnotatedField] {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// §3. JSON serialization — hand-rolled, mirroring
-// `Lyric.ContractMetaEmit`'s minimal serializer (`Std.Json` is a parser,
-// not a serializer).
+// §3. JSON serialization — hand-rolled (`Std.Json` is a parser, not a
+// serializer).
 // ─────────────────────────────────────────────────────────────────────────────
 func jsonString(s: in String): String {
   Std.Json.encodeString(s)

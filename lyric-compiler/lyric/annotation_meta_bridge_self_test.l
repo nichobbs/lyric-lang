@@ -12,7 +12,7 @@
 //! targets: compile a small `config { }` fixture with an annotated field,
 //! then read the embedded `Lyric.AnnotationMeta`[`.<Pkg>`] resource back out
 //! of the produced binary via the same pure-byte readers
-//! `Lyric.ContractMeta` uses for `Lyric.Contract` (`Msil.MetadataReader`/
+//! used for `Lyric.Interface` resources (`Msil.MetadataReader`/
 //! `Std.Zip`), mirroring `msil_project_bridge_self_test.l`'s #6390
 //! resource-embedding regression test.
 //!

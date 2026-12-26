@@ -10,10 +10,9 @@
 //! detected an invalid program.` for the identical construction (the MSIL
 //! sibling of #5908, filed as #5920). Root cause: the record's default-value
 //! expression was silently dropped when the compiler round-tripped a
-//! restored (compiled-DLL) dependency's public surface — the contract
-//! `repr` string a cross-package construction site resolves the default
-//! from never embedded the field's `= expr` in the first place
-//! (`Lyric.ContractMeta.reprForRecord`) — plus (JVM only) `lowerConstruction`
+//! restored (compiled-DLL) dependency's public surface — the metadata a
+//! cross-package construction site resolves the default from never recorded
+//! the field's `= expr` in the first place — plus (JVM only) `lowerConstruction`
 //! unconditionally substituted the JVM zero value for any omitted field
 //! instead of ever consulting its declared default. Both are fixed; the test
 //! below exercises the omitted-defaults construction shape and covers all

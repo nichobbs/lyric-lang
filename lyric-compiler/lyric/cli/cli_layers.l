@@ -17,7 +17,7 @@ import Lyric.DiagnosticUtil as DiagUtil
 /// packages, before any backend, so it behaves the same on every target.
 /// A manifest with no layers table passes without work.  Imported
 /// packages outside the project are classified from the stdlib sources,
-/// dependency sources and restored packages' contract metadata.  Prints
+/// dependency sources and restored packages' interfaces.  Prints
 /// every diagnostic and returns None when there is an error; otherwise
 /// `pkgs` with each package's `ioForbiddenReason` set for the backends.
 func checkProjectLayers(
@@ -76,7 +76,7 @@ func checkProjectLayers(
     }
   }
   Layers.addSourceClasses(Emitter.findStdlibSources(), classes)
-  // No stdlib source in a release install: the installed bundle's contract records each package's class (docs/70 phase 5c, D1551).
+  // No stdlib source in a release install: the installed bundle's interfaces record each package's class (docs/70 phase 5c, D1551).
   for a in Emitter.compiledStdlibArtifactsAll(false) {
     if a.purity != "" and not classes.containsKey(a.packageName) {
       classes[a.packageName] = a.purity

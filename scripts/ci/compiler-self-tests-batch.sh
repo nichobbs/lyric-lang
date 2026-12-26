@@ -80,7 +80,6 @@ declare -A WEIGHT=(
   [lyric-compiler/lyric/lsp_self_test.l]=48
   [scripts/ci/hoisted-callee-cross-package-e2e.sh]=46
   [scripts/ci/test-runner-project-mode-e2e.sh]=46
-  [scripts/ci/iface-census.sh]=43
   [lyric-compiler/lyric/tir_build_self_test.l]=42
   [scripts/ci/unit-lambda-cross-package-e2e.sh]=38
   [lyric-compiler/lyric/contract_elaborator_self_test.l]=36
@@ -93,14 +92,12 @@ declare -A WEIGHT=(
   [scripts/ci/single-file-features-e2e.sh]=34
   [lyric-compiler/lyric/layers_self_test.l]=33
   [lyric-compiler/lyric/build_defines_self_test.l]=32
-  [lyric-compiler/lyric/contract_meta_self_test.l]=32
   [lyric-compiler/lyric/coverage_self_test.l]=32
   [lyric-compiler/lyric/jvm_lambda_iface_bundling_self_test.l]=32
   [lyric-compiler/lyric/jvm_trycatch_bridge_self_test.l]=32
   [lyric-compiler/lyric/plugin_manifest_self_test.l]=32
   [lyric-compiler/lyric/cli_copydll_self_test.l]=31
   [lyric-compiler/lyric/app_host_self_test.l]=30
-  [lyric-compiler/lyric/cli_interface_census_self_test.l]=30
   [lyric-compiler/lyric/cli_npm_shims_self_test.l]=30
   [lyric-compiler/lyric/cli_restore_self_test.l]=30
   [lyric-compiler/lyric/derives_self_test.l]=30
@@ -133,7 +130,6 @@ declare -A WEIGHT=(
   [lyric-compiler/lyric/tir_contracts_self_test.l]=26
   [lyric-compiler/lyric/class_reader_self_test.l]=25
   [lyric-compiler/lyric/cli_version_self_test.l]=25
-  [lyric-compiler/lyric/contract_meta_emit_self_test.l]=25
   [lyric-compiler/lyric/manifest_self_test.l]=25
   [lyric-compiler/lyric/test_synth_self_test.l]=25
   [lyric-compiler/lyric/fmt_self_test.l]=24
@@ -257,8 +253,6 @@ selftest_files=(
   lyric-compiler/lyric/auto_ffi_generic_setter_self_test.l
   lyric-compiler/lyric/extern_upcast_self_test.l
   lyric-compiler/lyric/enum_msil_self_test.l
-  lyric-compiler/lyric/contract_meta_self_test.l
-  lyric-compiler/lyric/contract_meta_emit_self_test.l
   lyric-compiler/lyric/annotation_meta_emit_self_test.l
   lyric-compiler/lyric/restored_packages_self_test.l
   lyric-compiler/lyric/restored_stdlib_async_self_test.l
@@ -417,7 +411,6 @@ selftest_files=(
   lyric-compiler/lyric/restored_checker_items_self_test.l
   lyric-compiler/lyric/jvm_restored_instance_self_test.l
   lyric-compiler/lyric/verifier_iface_self_test.l
-  lyric-compiler/lyric/cli_interface_census_self_test.l
   lyric-compiler/lyric/enum_union_case_self_test.l
   lyric-compiler/lyric/list_tolist_self_test.l
   lyric-compiler/lyric/mixed_overload_self_test.l
@@ -486,7 +479,6 @@ e2e_entries=(
   scripts/ci/enum-package-order-e2e.sh
   scripts/ci/jvm-imported-iface-impl-e2e.sh
   scripts/ci/interface-embed-e2e.sh
-  scripts/ci/iface-census.sh
   scripts/ci/hoisted-callee-cross-package-e2e.sh
   scripts/ci/single-file-features-e2e.sh
   scripts/ci/cli-args-e2e.sh
@@ -884,11 +876,6 @@ if run_here "scripts/ci/interface-embed-e2e.sh"; then
   ran="$ran interface-embed-e2e"
 fi
 # docs/70 phase 5b, D1171: the dependency-items census over the staged compiler bundle stays at parity.
-if run_here "scripts/ci/iface-census.sh"; then
-  echo "=== scripts/ci/iface-census.sh ==="
-  LYRIC_BIN="$lyric_bin" bash scripts/ci/iface-census.sh
-  ran="$ran iface-census"
-fi
 # #8279: an indexed callee beside `?` and `await` named from another package
 # (a `pub val` list of functions, and a generic function under explicit type
 # arguments), both targets (Java 21, as above).

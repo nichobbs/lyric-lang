@@ -150,7 +150,7 @@ r#"contains "quotes""#         // hash delimiters for embedded quotes
 //! doc comment for enclosing module (markdown)
 ```
 
-Doc comments are part of the contract metadata and surface in `lyric doc`. Doctest code blocks are extracted and run by the test harness.
+Doc comments surface in `lyric doc`, which reads them from source. Doctest code blocks are extracted and run by the test harness.
 
 `///` (an *outer* doc comment) attaches to the **item that follows it** and so must precede an item declaration. `//!` (an *inner* doc comment) documents the **enclosing module** and is the correct form for a file-header doc block at the top of a source file — i.e. *before* the `package` declaration. A `///` placed before `package` has no item to attach to and is rejected with `error[P0020]: a '///' doc comment before 'package' has no item to document; use '//!' for a module-level doc comment`.
 
@@ -797,7 +797,7 @@ A `pub` record may have non-`pub` fields, but constructing the record from outsi
 
 For opaque types, `pub opaque type T` exposes the type's existence but not its representation. The fields inside `opaque type T { ... }` are always invisible to clients, regardless of `pub`/`internal` markers.
 
-`internal` symbols are excluded from the `Lyric.Contract` resource embedded in published DLLs (per §3.3) — downstream consumers reading the contract see only the `pub` surface. Internal-to-internal references resolve through the in-process symbol table when the project is built as a single DLL (per `docs/20-project-as-dll.md`); the tier is principally useful when paired with `output = "single"` mode.
+`internal` symbols are not part of the public surface of a published package (per §3.3): downstream consumers see only the `pub` surface. Internal-to-internal references resolve through the in-process symbol table when the project is built as a single DLL (per `docs/20-project-as-dll.md`); the tier is principally useful when paired with `output = "single"` mode.
 
 ### 3.2 Test-module access
 
@@ -818,16 +818,11 @@ The mechanism is a merge: `lyric test` compiles a `@test_module` that declares t
 
 ### 3.3 Contract metadata emission
 
-For every package, the compiler emits two artifacts:
+A built library carries, inside its assembly or JAR (and beside the objects of a native build), one package interface per package: the checked public surface as binary data (signatures, contracts, generic parameters, default values, projection types), which `lyric interface dump` prints. It is stored as a `Lyric.Interface.<Pkg>` resource of the assembly, or a `META-INF/lyric/<Pkg>.lyri` entry of the JAR.
 
-- `<package>.lyrasm` — the .NET assembly containing IL for executing the code
-- `<package>.lyric-contract` — JSON-encoded contract metadata: `pub` declarations, signatures, contracts, generic parameters, projection types
+A downstream build reads only the interfaces (a library with none, or an older format, is I0014; §15.3). Body changes that don't affect the public surface leave the interface unchanged.
 
-Downstream packages depend on the contract metadata for incremental compilation. Body changes that don't affect `pub` declarations don't invalidate downstream compilation caches.
-
-Binary distribution publishes both artifacts together. The contract metadata is what consumers compile against; the assembly is what they link to and run.
-
-**What a specialised generic may call.** A generic function's body is compiled into each package that calls it, so every function the body calls must be reachable from the calling package: `pub` in the package that declares the generic, or in a package that one imports. The private *generic* helpers a `pub` generic reaches (directly or through other helpers) are the exception: they travel with it on every target, under package-unique names, including through the contract metadata of a built dependency (D215, #8427). The private *non-generic* helpers it reaches travel the same way when a copy is the same function (D273, #8427): the helper has a body, no contract clause or default argument, no annotation but `@pure` and `@io`, a name no other function of the package shares, and mentions no private module-level `val` or `const`, no private type and no case of a private union or enum. The copy is specialised once into each calling package, so it is not `pub` API and a library's private `scale` cannot collide with another's. A helper that fails any of these (one that reads module state would be duplicated per consumer) resolves on `--target native` only (the whole program is one module there); the JVM and .NET backends reject the call with **T0123** naming the helper (#8546); a restored (JAR) generic cannot be called on the JVM at all (#8089), so the JVM copy applies to source dependencies. Aspects are not applied to a copy. Code that must build on every target makes each such function a `pub` generic calls `pub`.
+**What a specialised generic may call.** A generic function's body is compiled into each package that calls it, so every function the body calls must be reachable from the calling package: `pub` in the package that declares the generic, or in a package that one imports. The private *generic* helpers a `pub` generic reaches (directly or through other helpers) are the exception: they travel with it on every target, under package-unique names, including through the package interface of a built dependency (D215, #8427). The private *non-generic* helpers it reaches travel the same way when a copy is the same function (D273, #8427): the helper has a body, no contract clause or default argument, no annotation but `@pure` and `@io`, a name no other function of the package shares, and mentions no private module-level `val` or `const`, no private type and no case of a private union or enum. The copy is specialised once into each calling package, so it is not `pub` API and a library's private `scale` cannot collide with another's. A helper that fails any of these (one that reads module state would be duplicated per consumer) resolves on `--target native` only (the whole program is one module there); the JVM and .NET backends reject the call with **T0123** naming the helper (#8546); a restored (JAR) generic cannot be called on the JVM at all (#8089), so the JVM copy applies to source dependencies. Aspects are not applied to a copy. Code that must build on every target makes each such function a `pub` generic calls `pub`.
 
 A generic function's contract entry also carries its body, so a consumer can specialise it. The body is recorded after the compiler's own desugaring, as Lyric text, and a consumer reads a package's metadata back as synthesised Lyric source. That source carries the file-level annotation `@contract_source`, under which an arrow-less brace expression `{ s1; s2 }` is a block expression rather than the zero-parameter lambda it is in hand-written source (a desugared body may contain block expressions, and synthesised lambdas are always written with their arrow). `@contract_source` is reserved for this synthesised source; it is not meant for hand-written files (#7755).
 
@@ -1594,19 +1589,15 @@ only from a restored package's metadata (below) is not compared (#7828, #8100).
 A callee in a package restored from its compiled form (a `[dependencies]`
 path or registry package consumed as a DLL or JAR) fills an omitted argument
 the same way, by the same rule for whose default applies. The declaring
-package compiles each default of its public callables (free and dot-named
-functions, record methods, interface members, and `impl` methods of public
-types) into a public function its contract metadata names, and the call
-evaluates the default by calling it, so the default may read the package's
-private values and a widening default converts as it does within the package
-(#7827, D168, docs/45 §5). These export no default, so across a restored
-package boundary their argument must be passed. A call that leaves one out is **T0218** ("parameter 'o' has a default, but the declaring package cannot export it"; the contract writes such a default as a call to the marker `__lyric_default__unexported`, #8076), not a missing-default **T0042**: a
-parameter whose type names a type parameter or value generic parameter of
-the callable or of its owner type anywhere in it (`T`, `T.Item`,
-`array[N, Int]`), or `Self`; a parameter whose default reads a value generic
-parameter (`k: in Int = N`); a parameter of a method in a generic `impl`
-(#8099); and a parameter of a protected-type entry, since a protected type
-is not exported through contract metadata at all.
+package records each default of its public callables in its package
+interface, as typed expressions (D482, D1561, D1565), and the call evaluates
+it where it is made, so the default may read the package's private values and
+a widening default converts as it does within the package. A `pub` default
+the interface cannot carry (one with a loop, `return`, `var` or another
+statement, or one that mentions a generic record's parameters) is **I0015**
+in the declaring library. A method of a generic `impl` exports no default
+(#8099), so across a restored package boundary its argument must be
+passed.
 
 Methods of one name declared in one record, exposed record, interface or
 `impl` must differ in their number of parameters, as two functions of one
@@ -1963,7 +1954,7 @@ verified: the compiler does not inspect the callee's body. Built-in members
 method or protected `func` is pure when it carries `@pure`; an interface
 method signature cannot carry annotations, so a call dispatched through an
 interface is never pure (#7410). A compiled package records `@pure` on its
-functions and record methods in its contract metadata, so a consumer's
+functions and record methods in its package interface, so a consumer's
 clauses may call them; an `impl` method restored from another package is
 seen through its interface's signature and is not. The allocation, mutation
 and throw rules are not checked separately.
@@ -2386,7 +2377,7 @@ pub use extern Docker.DotNet.{DockerClient}  // re-exports external type (D116 Q
 
 Re-exports surface a name from a dependency (Lyric or external) as if declared in the current package. Useful for facade packages. External re-exports make the external type part of the public API surface; consumers depend on the host runtime's availability.
 
-`pub use P` re-exports the whole package `P` (D309): it imports `P` as `import P` does, and a file that imports the re-exporting package whole sees `P`'s names bare too, through any chain of re-exports. A selective import of the re-exporting package lists them as well: `import Std.Collections.{newMap}` makes the `newMap` that `Std.CollectionsHost` declares visible. A qualified name through the re-exporting package (`Coll.newList()`) resolves to the re-exported declaration. Re-exports are recorded in the package's contract metadata (`reexports`), so a restored dependency's re-exports carry over. The single-name form (`pub use Money.Amount`) is not yet given these semantics.
+`pub use P` re-exports the whole package `P` (D309): it imports `P` as `import P` does, and a file that imports the re-exporting package whole sees `P`'s names bare too, through any chain of re-exports. A selective import of the re-exporting package lists them as well: `import Std.Collections.{newMap}` makes the `newMap` that `Std.CollectionsHost` declares visible. A qualified name through the re-exporting package (`Coll.newList()`) resolves to the re-exported declaration. Re-exports are recorded in the package's interface (`reexports`), so a restored dependency's re-exports carry over. The single-name form (`pub use Money.Amount`) is not yet given these semantics.
 
 ### 9.4 Package classes and layers (`@pure`, `@io`, `[layers]`)
 
@@ -3568,7 +3559,7 @@ only; changes to `[nuget]`/`[maven]` entries are not detected, so run
 
 **Dependency features on the JVM target.** A `--target jvm` build or test compiles each workspace and path dependency, transitively, from source into the bundle. Each dependency package is `@cfg`-erased with the dependency's own feature set, resolved exactly as a separately built dependency's is: its `[features].default` (unless `--no-default-features`), plus the root's explicit `--features`, normalized to the target (D139).
 
-**Version override.** `lyric build --package-version <ver>` overrides the `version` field from `lyric.toml` for the version string embedded in the `Lyric.Contract.*` metadata resources inside the built DLL. When absent, the version from `lyric.toml` is used. This flag is intended for automated publish pipelines that must stamp the git release tag version into built artifacts rather than the version stored in `lyric.toml`.
+**Version override.** `lyric build --package-version <ver>` overrides the `version` field from `lyric.toml` for the version string recorded in the package interfaces inside the built DLL. When absent, the version from `lyric.toml` is used. This flag is intended for automated publish pipelines that must stamp the git release tag version into built artifacts rather than the version stored in `lyric.toml`.
 
 **Build defines — `@build_const` / `--define`.** A module-level `val` annotated `@build_const("KEY")` has its initializer overwritten at compile time with the `String` value of build define `KEY`, or keeps its in-source literal when `KEY` is not supplied (the dev-checkout fallback). Defines are provided with the repeatable `lyric build --define KEY=VALUE` flag. Substitution runs before type-checking, in `pipeParseAndErase` beside `@cfg` erasure, and inserts the value **only as a `String`-literal AST node** — never re-parsed as source, so there is no injection surface. Diagnostics: `F0030` (annotated `val`'s resolved type is not `String`), `F0031` (`@build_const` on a non-`val` item), `F0032` (malformed key argument). The full design — manifest `[build.define]`, auto-injected well-known defines (`version`/`target`/`build_profile`), the `Std.BuildInfo` layer, and cross-package/reproducibility semantics — is specified in `docs/60-build-defines.md`. **v1 scope:** substitution is applied on single-file builds for `--target dotnet`, `--target jvm`, and `--target native`, and on **project** builds (explicit `--manifest` or an auto-discovered `lyric.toml`) for all three targets — native project builds (a project's own `[project.packages]`, N9.7/#6809) gained `--define` support as a side effect of gaining a project build path at all, since `emitNativeProject` threads the same `EmitProjectRequest.defines` the MSIL/JVM project bridges already consumed (`EmitRequest.defines` / `EmitProjectRequest.defines` are threaded to the MSIL, JVM, and native bridges alike; on a project build the manifest's `[package].version` is the well-known `version` fallback that an explicit `--define version=…` overrides, and the active backend name is auto-injected as the well-known `target` define — `dotnet`/`jvm`/`native` — on every build via `pipeParseAndErase`, also overridable by an explicit `--define target=…`; and the well-known `build_profile` define is auto-injected from the **profile axis** — `debug` by default, `release` under `--release` — independent of the packaging shape, so `@build_const("build_profile")` and `Std.BuildInfo.profile` report `release` even on a `--release --shape portable` build). A project's manifest may declare a `[build.define]` table (string values only); those defines are layered beneath CLI `--define`s (a CLI `--define` of the same key wins) on a project build for any of the three targets — and rejected up front, not silently dropped, on a non-`portable` shape. `--define` works on `--target native` single-file builds too (#5977 closed: native lowers `[...]` list literals and inlines a literal-initialized module-level `val` reference at its use site, which is exactly what `@build_const` produces). `--define` with `--watch`, or on any non-`portable` shape (`--aot`/`--standalone`/`[build] shape`), is rejected up front rather than silently dropped (#5852, #6139). The gate keys off the shape axis, not `--release`: `--release --shape portable --define K=V` is accepted (docs/63 §5.3).
 
@@ -3652,7 +3643,7 @@ is fixed. The watch loop runs in the CLI process (always the .NET host).
 
 ### 13.4 Documentation
 
-`lyric doc [<source.l>]` generates Markdown documentation from doc comments and contract metadata. Includes signatures and contracts.
+`lyric doc [<source.l>]` generates Markdown documentation from doc comments and contract clauses in the source. Includes signatures and contracts.
 
 **Project mode.** When invoked with no source file, `lyric doc` discovers the nearest `lyric.toml` and generates documentation for every `[project.packages]` source file, writing one Markdown file per source file into a `docs/` output directory relative to the manifest. Pass `--manifest <lyric.toml>` to override discovery. Pass `-o <dir>` to override the output directory.
 
@@ -3663,8 +3654,6 @@ is fixed. The watch loop runs in the CLI process (always the .NET host).
 ### 13.5.1 Package interfaces
 
 `lyric interface dump <file.lyri|assembly.dll|library.jar>` prints package interfaces (docs/70 §9.6) as text: the package header, the packages it re-exports, the interfaces it was built against, every declaration with its visibility, kind, DefPath, generic parameters, signature, fields or constant value (types named by DefPath), and finally `hash: <sha256>`, the interface hash of the canonical bytes. A `.lyri` file holds one interface; a .NET assembly carries one `Lyric.Interface.<Pkg>` resource per package a JAR one `META-INF/lyric/<Pkg>.lyri` entry per package, and a native project build writes `<Pkg>.lyri` beside its output (read with `dump` directly); `dump` prints each. It exits 0 on success and 1 for a usage error or a file that is unreadable, malformed, of another format version, not in canonical form, or an assembly or JAR with no interface (an executable embeds none). The interface format is versioned and canonical (tagged records, LEB128 integers, one string table); two builds of one package produce the same bytes.
-
-`lyric interface census [--verbose] [--with <library>]... <assembly.dll|library.jar>` compares, per package, the declarations a consumer reads from the contract metadata with the ones built from the package interface (`Lyric.IfaceItems`, format 10), one normal-form line per declaration, and prints how many match, how many are only in the contract and how many only in the interface, and how many of the exported generic functions carry their body in the interface (docs/70 §9.4); `--verbose` lists them (`-` contract only, `+` interface only). `--with` names libraries whose interfaces supply the extern type names the library refers to. Exit 0 when every package matches, 1 otherwise or when a file cannot be read.
 
 A library build on `--target dotnet` builds the interface from the type-checked source, writes it, reads it back and compares (internal error `I0005` if it differs), and embeds it. An unannotated `pub val` is recorded at the type its package checked. A `pub` or `internal` declaration whose type the interface cannot record is `T0223` and fails the library build; an executable builds and embeds no interface. Default values, contracts and bodies are not in the interface yet (D321, D324, D327). The JVM and native targets follow.
 
@@ -3877,7 +3866,7 @@ A registry or git dependency whose restored package holds `lyric-plugin/<id>-<ve
 - `--registry <url>` overrides the push target URL (default: `https://api.nuget.org/v3/index.json`).
 - `--api-key <key>` supplies the NuGet push token or GitHub PAT.
 - `--skip-duplicate` silently succeeds if a package with the same name and version already exists on the registry.
-- `--package-version <ver>` overrides the `version` field from `lyric.toml` for the emitted NuGet `<version>`, the `.nupkg` filename, and all cross-library workspace dependency `<dependency>` versions in the generated `.nuspec`. In automated publish pipelines, use this alongside `lyric build --package-version <ver>` (a separate preceding step) so the `Lyric.Contract.*` metadata resource embedded in the DLL and the NuGet package version both carry the same release tag version.
+- `--package-version <ver>` overrides the `version` field from `lyric.toml` for the emitted NuGet `<version>`, the `.nupkg` filename, and all cross-library workspace dependency `<dependency>` versions in the generated `.nuspec`. In automated publish pipelines, use this alongside `lyric build --package-version <ver>` (a separate preceding step) so the package interfaces embedded in the DLL and the NuGet package version both carry the same release tag version.
 
 - `--wasm [--wasm-file <path>] [-o <dir>]` packs a `--target native --triple wasm32-wasi` build (`--shape module` or `component`) as an NPM tarball `<name>-<version>.tgz` instead of a NuGet package: the `.wasm`, its glue and declarations (module) or WIT and `jco` bindings (component), and a `package.json` whose `dependencies` are the `[npm]` rows. It does not push; run `npm publish <tgz>` (D-progress-1045).
 

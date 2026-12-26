@@ -152,14 +152,14 @@ The formatter enforces alphabetical ordering of import blocks. This is not just 
 
 Every compiled Lyric package produces two artifacts:
 
-- `<package>.lyrasm` — the .NET assembly containing the compiled IL
-- `<package>.lyric-contract` — JSON metadata: all `pub` signatures, contracts, type parameters, and projection types
+- the assembly (or JAR) holding the compiled code
+- inside it, one package interface per package: all `pub` signatures, contracts, type parameters, defaults and projection types
 
-Downstream compilation uses the contract metadata, not the source. When you compile a package that imports `Money`, the compiler reads `Money.lyric-contract` to learn what `Amount` is, what its constraints are, what functions operate on it, and what their contracts say. It never touches `money.l`.
+Downstream compilation uses the package interface, not the source. When you compile a package that imports `Money`, the compiler reads `Money`'s interface to learn what `Amount` is, what its constraints are, what functions operate on it, and what their contracts say. It never touches `money.l`.
 
-This separation has a practical consequence: if you change a function body without changing its public signature or contracts, downstream packages do not need to recompile. Their `.lyric-contract` dependency has not changed. Incremental builds are fast not because the build tool is clever, but because the language design makes the dependency surface small and explicit.
+This separation has a practical consequence: if you change a function body without changing its public signature or contracts, the interface does not change.
 
-Contract metadata is also what powers `lyric public-api-diff`. Given the previous release's DLL and the new one, the tool compares their `pub` surfaces and reports whether any changes are breaking — additions are fine, removals are major, signature changes are major, contract narrowing is major. This runs in CI.
+The package interface is also what powers `lyric public-api-diff`. Given the previous release's DLL and the new one, the tool compares their `pub` surfaces and reports whether any changes are breaking — additions are fine, removals are major, signature changes are major, contract narrowing is major. This runs in CI.
 
 ## Split-file mode
 

@@ -3419,3 +3419,40 @@ func singletonStr(v: in String): List[String] {
   xs.add(v)
   xs
 }
+
+// The checker and mono keep their own copies of the operator marker names (neither package can share the other's
+// helper), so a marker added to one list alone would silently disagree.
+test "the operator marker lists of the checker and mono agree" {
+  val ops: List[BinOp] = newList()
+  ops.add(BAdd)
+  ops.add(BSub)
+  ops.add(BMul)
+  ops.add(BDiv)
+  ops.add(BMod)
+  ops.add(BLt)
+  ops.add(BLte)
+  ops.add(BGt)
+  ops.add(BGte)
+  ops.add(BAnd)
+  ops.add(BOr)
+  ops.add(BXor)
+  ops.add(BEq)
+  ops.add(BNeq)
+  ops.add(BCoalesce)
+  ops.add(BImplies)
+  val fromChecker: Map[String, Bool] = newMap()
+  for op in ops {
+    val m = operatorMarker(op)
+    if m.length > 0 {
+      fromChecker.add(m, true)
+      assertTrue(isOperatorMarker(m), "mono knows the checker's marker " + m)
+    }
+  }
+  val candidates = ["Add", "Sub", "Mul", "Div", "Mod", "Compare", "Equals", "Hash", "Default", "Plain", "Show", "Shape"]
+  for name in candidates {
+    assertTrue(
+      isOperatorMarker(name) == fromChecker.containsKey(name),
+      "mono and the checker agree on whether " + name + " is an operator marker"
+    )
+  }
+}

@@ -508,7 +508,7 @@ pub record SymbolTable {
   /// checked (not imported) AND its full member surface is known to the
   /// checker (records, exposed records, interfaces).  Unknown-member
   /// diagnostics (docs/59 A5) fire only for these types: imported records
-  /// may originate from restored contract metadata, whose record reprs drop
+  /// may originate from a restored interface, which can leave out
   /// method members, so an unknown-member error there would be a false
   /// positive.
   memberCompleteTypes: Map[String, Bool]

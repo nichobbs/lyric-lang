@@ -15,15 +15,14 @@
 //! asserts the printed output.
 //!
 //! The restored dep round-trip:
-//!   1. The producer JAR embeds its own `Lyric.Contract.<Pkg>` JSON as a
-//!      ZIP entry (`Jvm.Bridge`'s contract-embedding step).
-//!   2. `Lyric.RestoredPackages.loadRestoredPackageJvm` reads it back via
-//!      `Lyric.ContractMeta.readAllContractsFromJarFile`'s ZIP central
-//!      directory walk (`Std.Zip`) instead of a .NET PE resource.
-//!   3. `Lyric.RestoredPackages.loadArtifact` reads the
-//!      contract's `repr` strings into a `SourceFile` — shared, unchanged
-//!      code between the MSIL and JVM restored-dep paths.
-//!   4. `Jvm.Bridge` registers that `SourceFile`'s records/unions/functions
+//!   1. The producer JAR embeds each package's interface as a
+//!      `META-INF/lyric/<Pkg>.lyri` ZIP entry.
+//!   2. `Lyric.RestoredPackages.loadRestoredPackageJvm` reads it back via a
+//!      ZIP central directory walk (`Std.Zip`) instead of a .NET PE resource.
+//!   3. `Lyric.RestoredPackages.loadArtifact` and `Jvm.Bridge` build the
+//!      declarations from the interface (`pipeInterfaceItems`) — shared code
+//!      between the MSIL and JVM restored-dep paths.
+//!   4. `Jvm.Bridge` registers those records/unions/functions
 //!      into the SAME cross-package registries a stdlib file feeds
 //!      (erased-`Object` fields — no MSIL-style arity-suffixed TypeRef /
 //!      VAR-form metadata maps needed), without bundling its bytecode.

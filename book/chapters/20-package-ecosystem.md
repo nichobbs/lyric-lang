@@ -2,7 +2,7 @@
 
 Lyric's package system sits on top of NuGet — the same registry that serves the broader .NET ecosystem. A Lyric package is a .NET assembly with embedded package interfaces (`Lyric.Interface.<Pkg>` resources) that record the package's public signatures, contracts, and types. `lyric restore` pulls dependencies from NuGet; `lyric publish` pushes your package back. This design means Lyric packages and .NET packages coexist in the same registry and share the same tooling infrastructure.
 
-This chapter walks through the full lifecycle of a Lyric package: writing the manifest, restoring and building with dependencies, understanding what contract metadata is and why it matters, annotating your public API with stability guarantees, and using `lyric public-api-diff` to enforce SemVer discipline.
+This chapter walks through the full lifecycle of a Lyric package: writing the manifest, restoring and building with dependencies, understanding what a package interface is and why it matters, annotating your public API with stability guarantees, and using `lyric public-api-diff` to enforce SemVer discipline.
 
 By the end you will have a clear picture of how to take a Lyric project from a blank directory to a versioned, published package that other developers can consume.
 
@@ -89,7 +89,7 @@ lyric build --manifest lyric.toml
 
 `lyric publish` builds a `.nupkg` from your pre-built DLL and uploads it to NuGet. It writes a hand-authored `.nuspec` that attaches the DLL under `lib/net11.0/`, wires up the manifest metadata (`name`, `version`, `authors`, and so on), and forwards `[dependencies]` as `<dependency>` metadata so NuGet records the transitive dependency graph correctly. Those dependencies are pure package metadata — they are never restored at pack time — so publishing an interdependent set of libraries in a single run never blocks on NuGet.org indexing a sibling that was pushed moments earlier. The nuspec is packed via a minimal dependency-free `.csproj` whose implicit restore stays offline.
 
-## §20.3 Contract metadata in packages
+## §20.3 Package interfaces
 
 Every Lyric compilation produces two artifacts:
 
@@ -201,7 +201,7 @@ The CLI flags `--features X,Y`, `--no-default-features`, and `--all-features` on
 
 ### §20.7.1 Features are publish-time, not consumer-toggleable
 
-This is the most common confusion. **A consumer cannot toggle features on a published dependency.** Lyric distributes packages as binary `.dll` files (§20.4 and the `Lyric.Contract` resource); the library author's `lyric publish` pins the feature set into the DLL once. Consumers see only the items that were active at publish time.
+This is the most common confusion. **A consumer cannot toggle features on a published dependency.** Lyric distributes packages as binary `.dll` files (§20.4 and the package interface inside it); the library author's `lyric publish` pins the feature set into the DLL once. Consumers see only the items that were active at publish time.
 
 Cargo lets consumers enable features on dependencies because Cargo distributes *source* and rebuilds dependencies on the consumer's machine. Lyric's model is different — and intentionally so, because deterministic binary builds and reproducible deployment are core promises.
 

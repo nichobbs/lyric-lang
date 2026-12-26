@@ -3,9 +3,8 @@
 //! (sibling-cancel-on-first-fault), a separately-tracked, not-yet-shipped
 //! feature — not to a routine test-suite fix. Deliberately **NOT**
 //! wired into any CI job (see the bottom of this header for why), unlike
-//! every other `lyric-stdlib/tests/*.l` file — mirrors the precedent
-//! already set by `contract_meta_emit_self_test.l` (tracked in #2580,
-//! also unwired) for a test that cannot cleanly pass yet.
+//! every other `lyric-stdlib/tests/*.l` file (the #2580 treatment of a test
+//! that cannot cleanly pass yet).
 //!
 //! Status (2026-09-05): this file originally carried THREE tests, all
 //! pinned to issue #5329 (`scopeSpawn`/`awaitAll` never actually ran a
