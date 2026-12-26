@@ -2,7 +2,7 @@
 //!
 //! A package interface is the checked, resolved surface of a built package:
 //! what a consumer loads into its symbol table instead of re-reading source
-//! or synthesised contract metadata.  This file holds the in-memory model;
+//! or synthesised source.  This file holds the in-memory model;
 //! `iface_codec.l` and `iface_encode.l` define its canonical binary form and
 //! `iface_dump.l` its text form.
 //!
@@ -214,8 +214,8 @@ pub record IfContracts {
 }
 
 /// What a consumer's checker reads off a declaration beyond its signature (format version 10, docs/70
-/// §13 phase 5b): the flags and annotation data of the AST the contract metadata's `repr` text
-/// carried (or lost).  `carried` is false for an artifact of format 8 or 9: its attributes are not
+/// §13 phase 5b): the flags and annotation data of the AST.
+///  `carried` is false for an artifact of format 8 or 9: its attributes are not
 /// known, never defaulted to "absent".
 ///
 /// - `position`: the declaration's place in its package's source order (the canonical image sorts

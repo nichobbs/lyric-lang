@@ -15,12 +15,12 @@ import Std.Environment as Environment
 import Std.File as File
 import Std.Zip as Zip
 import Std.Encoding as Encoding
-import Lyric.ContractMeta as Meta
 import Lyric.RestoredPackages
 import Lyric.RestoredAgainst as Against
 import Lyric.Iface.{Iface, IfHeader, IfRuntimeChecked, builtAgainstFor, encodeIface}
 import Lyric.Symbols.{newDefPathInterner}
 import Lyric.Parser
+import Msil.Codegen.{newCodegenCtx, registerRestoredArtifactTokens}
 
 func selfDllPath(): String {
   Path.join(Environment.appBaseDirectory(), "restored_packages_self_test.dll")
@@ -122,7 +122,8 @@ test "a dependency's source carries the package class and no imports" {
   }
 }
 
-// I0014 (D1565): a library an older compiler built cannot be consumed.
+// I0014 (D1565): a library an older compiler built cannot be consumed.  Only the name of a legacy `Lyric.Contract*`
+// resource is read, to know the file is a Lyric library.
 func jarWithContractAndInterface(path: in String, image: in Option[slice[Byte]]): Unit {
   val files: List[Zip.ZipFile] = newList()
   files.add(
@@ -224,7 +225,7 @@ test "a format-15 library records no imports, so it is refused (I0014)" {
   }
 }
 
-// D1573: a consumer takes a package's version from its interface, not from the contract metadata (which says 1.0 here).
+// D1573: a consumer takes a package's version from its interface; the legacy contract entry is never read.
 test "the version of a format-16 library is read from its interface (D1573)" {
   val dir = Path.join(Environment.getVarOrDefault("TMPDIR", "/tmp"), "lyric-d1573-self-test")
   if not File.dirExists(dir) {
@@ -243,22 +244,6 @@ test "the version of a format-16 library is read from its interface (D1573)" {
   assertEqual(against[0].version, "2.3.4", "builtAgainst records the interface's version")
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// §4. Contract emission
-// ─────────────────────────────────────────────────────────────────────────────
-// The contract repr carries `async` (#6372).
-func testBuildContractFromFileAsyncFuncCarriesAsyncKeyword(): Unit {
-  val src = "package MyApp.AsyncLib\n\npub async func fetchAsync(x: in Int): Int {\n  x\n}\n"
-  val pr = parse(src)
-  val contract = Meta.buildContractFromFile(pr.file, "1.0.0")
-  assertEqualInt(contract.decls.count, 1, "build_contract_async: exactly one decl")
-  val d = contract.decls[0]
-  assertTrue(
-    Str.contains(d.repr, "pub async func fetchAsync"),
-    "build_contract_async: repr carries the 'async' keyword (got: " + d.repr + ")"
-  )
-}
-
 test "load running PE" {
   testLoadRunningPe()
 }
@@ -269,10 +254,6 @@ test "missing file error" {
 
 test "error message variants" {
   testErrorMessageVariants()
-}
-
-test "build contract from file: async func repr carries 'async' keyword (#6372)" {
-  testBuildContractFromFileAsyncFuncCarriesAsyncKeyword()
 }
 
 // D1558: an artifact whose embedded interface fails its self-hash is refused before anything reads it, I0013.
@@ -315,4 +296,114 @@ test "a restored artifact whose interface does not match its self-hash is refuse
       assertTrue(Str.contains(errorMessage(e), "'P'"), errorMessage(e))
     }
   }
+}
+
+// A bare legacy `Lyric.Contract` names no package: it belongs to the only package of the assembly, whose interface
+// answers for it.
+test "a bare legacy contract resource is answered by the single package's interface" {
+  val dir = Path.join(Environment.getVarOrDefault("TMPDIR", "/tmp"), "lyric-d1574-bare-self-test")
+  if not File.dirExists(dir) {
+    val _ = File.createDir(dir)
+  }
+  val jar = Path.join(dir, "bare.jar")
+  val files: List[Zip.ZipFile] = newList()
+  files.add(Zip.ZipFile(name = "Lyric.Contract", data = Encoding.encodeUtf8("{}")))
+  files.add(Zip.ZipFile(name = "META-INF/lyric/P.lyri", data = interfaceImage(16)))
+  match File.writeBytes(jar, Zip.writeZip(files)) {
+    case Ok(_) -> ()
+    case Err(_) -> panic("could not write " + jar)
+  }
+  match loadRestoredPackageJvm(jar) {
+    case Ok(arts) -> assertEqual(arts[0].packageName, "P", "the interface's package")
+    case Err(e) -> assertTrue(false, errorMessage(e))
+  }
+}
+
+test "a bare legacy contract resource with no interface is refused (I0014)" {
+  val dir = Path.join(Environment.getVarOrDefault("TMPDIR", "/tmp"), "lyric-d1574-bare-old-self-test")
+  if not File.dirExists(dir) {
+    val _ = File.createDir(dir)
+  }
+  val jar = Path.join(dir, "bare-old.jar")
+  val files: List[Zip.ZipFile] = newList()
+  files.add(Zip.ZipFile(name = "Lyric.Contract", data = Encoding.encodeUtf8("{}")))
+  match File.writeBytes(jar, Zip.writeZip(files)) {
+    case Ok(_) -> ()
+    case Err(_) -> panic("could not write " + jar)
+  }
+  match loadRestoredPackageJvm(jar) {
+    case Ok(_) -> assertTrue(false, "a library with no interface is refused")
+    case Err(e) -> assertTrue(Str.contains(errorMessage(e), "interface format none"), errorMessage(e))
+  }
+}
+
+test "the interface readers return nothing for a missing or unreadable file" {
+  assertEqualInt(readAllInterfacesFromFile("/definitely/does/not/exist.dll").count, 0, "missing assembly")
+  assertEqualInt(readAllInterfacesFromJarFile("/definitely/does/not/exist.jar").count, 0, "missing JAR")
+  val dir = Path.join(Environment.getVarOrDefault("TMPDIR", "/tmp"), "lyric-d1574-junk-self-test")
+  if not File.dirExists(dir) {
+    val _ = File.createDir(dir)
+  }
+  val junk = Path.join(dir, "junk.bin")
+  match File.writeText(junk, "neither a PE image nor a ZIP") {
+    case Ok(_) -> ()
+    case Err(_) -> panic("could not write " + junk)
+  }
+  assertEqualInt(readAllInterfacesFromFile(junk).count, 0, "not a PE image")
+  assertEqualInt(readAllInterfacesFromJarFile(junk).count, 0, "not a ZIP")
+  val plain = Path.join(dir, "plain.jar")
+  val files: List[Zip.ZipFile] = newList()
+  files.add(Zip.ZipFile(name = "META-INF/MANIFEST.MF", data = Encoding.encodeUtf8("Manifest-Version: 1.0\n")))
+  match File.writeBytes(plain, Zip.writeZip(files)) {
+    case Ok(_) -> ()
+    case Err(_) -> panic("could not write " + plain)
+  }
+  assertEqualInt(readAllInterfacesFromJarFile(plain).count, 0, "a JAR with no Lyric entry")
+  match loadRestoredPackageJvm(plain) {
+    case Ok(_) -> assertTrue(false, "there is nothing to load")
+    case Err(e) -> assertFalse(Str.contains(errorMessage(e), "I0014"), errorMessage(e))
+  }
+  assertFalse(isLyricLibrary(junk), "neither kind of Lyric resource")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// §4. Types a restored package registers with the MSIL code generator
+// ─────────────────────────────────────────────────────────────────────────────
+// Each public type declaration of a restored package gets a TypeRef under its package, whatever its kind; a
+// declaration that is not public, and a function, get none.
+test "every public type kind of a restored package gets a TypeRef" {
+  val src = "package K\n\n" + "pub record R {\n  v: Int\n}\n\n" + "pub exposed record E {\n  v: Int\n}\n\n" +
+    "pub union U {\n  case A\n  case B(x: Int)\n}\n\n" +
+    "pub enum N {\n  case X\n}\n\n" +
+    "pub interface I {\n  func f(self: in Self): Int\n}\n\n" +
+    "pub opaque type O {\n  v: Int\n}\n\n" +
+    "pub protected type P {\n  var n: Int = 0\n\n  entry get(): Int {\n    n\n  }\n}\n\n" +
+    "pub type D = Int\n\n" +
+    "record Hidden {\n  v: Int\n}\n\n" +
+    "pub func f(): Int {\n  1\n}\n"
+  val pr = parse(src)
+  assertEqualInt(pr.diagnostics.count, 0, "the source parses")
+  val none: List[String] = newList()
+  val artifacts: List[LoadedArtifact] = newList()
+  artifacts.add(
+    LoadedArtifact(
+      packageName = "K",
+      version = "1.0.0",
+      dllPath = "/tmp/K.dll",
+      purity = "",
+      imports = none,
+      wholeImports = none,
+      selectedImports = none,
+      reexports = none,
+      source = pr.file,
+      shipped = false
+    )
+  )
+  val cctx = newCodegenCtx("App", artifacts, newList(), 1, 0)
+  registerRestoredArtifactTokens(cctx)
+  for name in ["R", "E", "U", "N", "I", "O", "P", "D"] {
+    assertTrue(cctx.ffiTypeRefs.containsKey("K/K." + name), "TypeRef for " + name)
+  }
+  assertFalse(cctx.ffiTypeRefs.containsKey("K/K.Hidden"), "a private type has no TypeRef")
+  assertFalse(cctx.ffiTypeRefs.containsKey("K/K.f"), "a function is not a type")
 }

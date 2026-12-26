@@ -1089,7 +1089,7 @@ lyric build <file.l>                   # single-file mode also resolves dependen
                                        # manifest is found, or one is found with nothing
                                        # dependency/feature-relevant to contribute.
 lyric build --no-restore               # build against the lock as-is (skip auto-restore)
-lyric build --package-version <ver>   # override the version string embedded in Lyric.Contract.*
+lyric build --package-version <ver>   # override the version string recorded in the package interfaces
                                        # metadata resources (instead of the version in lyric.toml);
                                        # used by publish pipelines to stamp the git release version
 lyric build --verify-ir <file.l>       # after the check, print the typed-IR census (counts per kind and
@@ -1321,7 +1321,6 @@ lyric fmt --diff --write               # show diff then apply changes in place
 lyric lint <file.l>                    # report style/quality diagnostics (AST-only; fast)
 lyric lint --error-on-warning <file.l> # treat warnings as errors (CI gate)
 lyric interface dump <file.lyri|lib.dll|lib.jar> # print the package interfaces of a .lyri file, a .NET library or a JVM library JAR, with hashes
-lyric interface census [--verbose] [--with lib]... <lib.dll|lib.jar>  # per-package diff of contract metadata and interface declarations
 lyric lint                             # project mode: lint every [project.packages] source file;
                                        # prints summary: "N error(s), M warning(s) in K file(s)"
                                        # or "K file(s) clean"
@@ -1474,7 +1473,7 @@ lyric publish --sign-key acme.key      # a kind = "source-generator" package: pa
                                        # plugin artifact (or LYRIC_PLUGIN_SIGNING_KEY; required)
 lyric publish --package-version <ver>  # override the NuGet <version>, .nupkg filename, and
                                        # cross-library <dependency> versions in the nuspec; also stamps
-                                       # Lyric.Contract.* metadata resources embedded in the DLL;
+                                       # the package interfaces embedded in the DLL;
                                        # used by publish pipelines to stamp the git release version
 lyric publish --wasm                   # pack the built wasm32 module/component as an NPM tarball
                                        # (--wasm-file <path>, -o <dir>); then `npm publish <tgz>`
@@ -1701,7 +1700,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `T0234` | A `return` (or postfix `?`) inside a `defer` block or a `finally` block, at any depth. The block runs while the function is already being left, and a `return` in it would replace that exit (swallowing a panic in flight or discarding another `return`'s value). Compute the value before the `defer` or `try` and return it after. A postfix `?` in such a block is rejected for the same reason (it is an early return in operator form). A `return` or `?` in a lambda declared inside the block is allowed. |
 | `T0235` | The bindings of a `wire` read each other in a cycle (`a -> b -> a`), so `bootstrap` has no order to build them in. Break the cycle by passing one of the values in as a `@provided` member or by constructing it from a function. Reported at the first binding of the cycle. |
 | `T0236` | An interface method's parameter or result names `Self` inside a type argument (`List[Self]`, `Map[String, Self]`, `Option[Self]`, a function or tuple over `Self`), at any depth. Through an interface value `Self` is the interface, so no one type describes the collection in the slot and in each impl. Reported once, at the interface method; a bare `Self` is accepted. Write the interface or the implementing type explicitly instead. |
-| `T0218` | A call to a function or method of a restored package leaves out a parameter whose default the package could not export, because its type names a type parameter or `Self`. Pass the argument explicitly (#8076). |
+| `T0218` | Retired (D1574): it reported a restored default the producing library could not export through its contract metadata. A default the package interface cannot carry is `I0015` in the library. |
 | `T0219` | A file of a package uses a name (bare, qualified, a type, an alias or a renamed import) that only a sibling file's import makes visible. Imports are per file (docs/70 §4.1); the message names the sibling file and the import. Fix: add that import to this file (D300). |
 | `T0221` | A field of a `protected type` is read or written by name outside the type's own members (`entry`, `func`, invariant, `impl` method), in the declaring package or an importing one: `c.total` or `c.total = 5` would bypass the instance lock. Fix: add an `entry` or `func` that does the access and call that (D305). |
 | `T0220` | A `for` iterates an `extern type` of no type parameters or of two or more whose host element type has no `extern type` bound to it in scope (the untyped `Object` of a non-generic collection, or e.g. `KeyValuePair<K, V>`): declare `extern type Elem = "<host type>"` so the loop variable has a type (#7809, D296). |

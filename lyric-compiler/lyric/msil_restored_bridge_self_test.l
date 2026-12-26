@@ -21,8 +21,8 @@
 //!
 //! Before #6440's fix, a plain method declared directly in a record's body
 //! (as opposed to a separate `impl I for R {}` binding) was invisible to a
-//! restored consumer at TWO levels: `Lyric.ContractMeta.reprForRecord`
-//! dropped `RMFunc` members from the record's repr entirely, and
+//! restored consumer at TWO levels: the producer's metadata
+//! dropped `RMFunc` members from the record entirely, and
 //! `Msil.Codegen.registerRestoredMembers`'s `IRecord` case never walked a
 //! record's own methods (only `impl` blocks, via `registerRestoredImpl`).
 //! Every call to such a method failed at runtime with "unsupported method
@@ -46,7 +46,6 @@ import Std.Environment as Environment
 import Msil.Bridge
 import Msil.MetadataReader as Mdr
 import Lyric.RestoredPackages
-import Lyric.ContractMeta as Meta
 import Lyric.DotnetTarget as DT
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -345,13 +344,9 @@ test "Self-returning inherent method on a generic record narrows to the closed i
 }
 
 // #6533: a restored `exposed record` (plain or generic) was entirely
-// unusable by a downstream consumer — `Lyric.ContractMeta.buildContractFromFile`
-// never matched `IExposedRec` at all (only `IRecord`), so the item was
-// silently dropped from the producer's contract metadata and a consumer's
-// reference to it failed T0020 "unknown name" before codegen ever ran. Fixed
-// by threading an `isExposed` flag through `reprForRecord` (baking the
-// `exposed` keyword into the repr's own re-parseable head) and adding the
-// matching `IExposedRec` arm to `Msil.Codegen.registerRestoredMembers`.
+// unusable by a downstream consumer: the producer's metadata never recorded it,
+// so a consumer's reference to it failed T0020 "unknown name" before codegen
+// ever ran.
 val exposedLibSource: String = "package RestoredExposedLib\n" + "\n" + "pub exposed record Point {\n" + "  x: Int\n" + "  y: Int\n" + "}\n"
 
 test "restored plain exposed record constructs and reads fields (#6533)" {

@@ -1196,6 +1196,8 @@ Release after; republish the ecosystem.
 
   Status of 5c part 5 (D1565 slices 2 and 3): no consumer reads the contract metadata any more. Loading a library takes its packages, versions, `[layers]` class, imports and re-exports from the interfaces, the MSIL code generator registers types and union cases from the interface items, and the compiler-bundle check and the stage scripts read the `Lyric.Interface.*` resources. A library must have format-16 interfaces (I0014). The contract metadata is still written, and `lyric interface census` still reads it, until slice 6.
 
+  Status of 5c part 6 (D1565 slice 6, D1574): the contract metadata is no longer written. `Lyric.ContractMeta*`, the default thunks and `lyric interface census` are deleted, and a library's resources are its interfaces (and annotation metadata). Phase 5c is complete; a release and an ecosystem republish follow.
+
   Status of 5b part 8 (D1543): the contract metadata carries no generic function body and `generic_carry.l` is deleted (#10237). A consumer of a restored generic reads the typed IR body and the hidden exports from the package interface; `scripts/ci/private-helper-carry-e2e.sh` pins private generic and plain helpers a `pub` generic reaches on both targets. Hidden exports are emitted on MSIL (`[LyricHidden]`, D1205) and the JVM (`ACC_SYNTHETIC`, D1222) and consumed (`readCarriedBody` through `Tir.Mono`: MSIL D1208, JVM D1232); native builds compile their dependencies from source and have no restored-dependency path to emit or consume them for (#10262).
 
 ### Phase 6: contracts across packages

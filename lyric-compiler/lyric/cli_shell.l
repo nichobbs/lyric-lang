@@ -1,6 +1,5 @@
 //! Shared subprocess helpers for shelling out to the `lyric` CLI from
-//! within a self-hosted package.  Both `Lyric.Emitter` and
-//! `Lyric.ContractMeta` use these to build the same `(exe, args)` tuple
+//! within a self-hosted package.  Callers build the same `(exe, args)` tuple
 //! regardless of whether the CLI is running as an AppHost-native launcher
 //! or as a `dotnet exec <dll>` invocation.
 @runtime_checked

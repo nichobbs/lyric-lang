@@ -3415,7 +3415,7 @@ func hasClauseAt(contracts: in List[ContractClause], e: in Expr, sp: in Span): B
 }
 
 // Elaborate `fn` with `extra` clauses prepended to its own, then restore the
-// source-level clause list so contract metadata and the verifier see only
+// source-level clause list so the interface and the verifier see only
 // what the author wrote on this declaration.
 func elaborateFunctionWith(
   fn: in FunctionDecl,
@@ -3731,7 +3731,7 @@ func elaborateItem(
       val isPub = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
       // Under the release policy the function is elaborated from a view
       // without the elided clauses, then given its source-level clauses back
-      // so contract metadata and the verifier still see what was written.
+      // so the interface and the verifier still see what was written.
       val view = if releaseElide { withContracts(fn, releaseKeptClauses(fn, isPub)) } else { fn }
       val done = elaborateFunctionOwned(view, qualify(pkg, fn.name), contractsEnabled, publicBoundary(it, boundary))
       Item(

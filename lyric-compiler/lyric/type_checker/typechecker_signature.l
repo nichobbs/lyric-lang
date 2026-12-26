@@ -29,10 +29,6 @@ pub record ResolvedParam {
   // a call leaving it out need not order its evaluation after the explicit
   // arguments (D171).  `false` when unknown: the call then orders it.
   defaultInert: Bool = false
-  // The declaration has a default that a restored package could not export
-  // (its type names a type parameter or `Self`, #8076): `hasDefault` is false
-  // and a call leaving the argument out is T0218, not 'has no default'.
-  defaultUnavailable: Bool = false
   // The declaration's default expression, as written, for a call that leaves the
   // argument out (docs/70 section 6.3: the TIR builder places the default at the
   // call).  `None` for a signature read from a restored package.

@@ -10,7 +10,7 @@ import Std.Path as Path
 import Std.Environment as Environment
 import Lyric.Manifest as Mf
 import Lyric.Doc as Doc
-import Lyric.ContractMeta as Meta
+import Lyric.RestoredPackages as RP
 import Lyric.Iface.{Iface, decodeIface, baselineStabilityNote, diffIfaces, hasBreakingApiChanges}
 import Lyric.Symbols.{DefPathInterner, newDefPathInterner}
 import Lyric.Discovery as Disc
@@ -173,7 +173,7 @@ record ApiPackage {
 // The interfaces `dll` embeds, or `None` after reporting why it has none to compare.
 func apiPackagesOf(dll: in String): Option[List[ApiPackage]] {
   val res: List[ApiPackage] = newList()
-  for e in Meta.readAllInterfacesFromFile(dll) {
+  for e in RP.readAllInterfacesFromFile(dll) {
     val interner = newDefPathInterner()
     match decodeIface(e.bytes, interner) {
       case Ok(i) -> res.add(ApiPackage(iface = i, interner = interner))

@@ -329,7 +329,7 @@ The proof system is *not* ported in Phase 5. SMT solver bindings are awkward in 
      preservation for all constructs; width-driven multi-line expression
      rendering; `ELambda`/`EForall`/`EExists`/`EIf`/`EMatch` layouts;
      `Lyric.ManifestBridge` + `Lyric.TestSynthBridge` CLI hookup.
-   - Remaining: none. `Lyric.Lint`, `Lyric.Verifier`, `Lyric.Doc`, `Lyric.ContractMeta` and `Pack.l` all shipped, `Fmt.fs` and the `--legacy` flag are deleted, and the formatter is the sole loss-checked `Lyric.Fmt`.
+   - Remaining: none. `Lyric.Lint`, `Lyric.Verifier`, `Lyric.Doc`, `Lyric.ContractMeta` (since removed, D1574) and `Pack.l` all shipped, `Fmt.fs` and the `--legacy` flag are deleted, and the formatter is the sole loss-checked `Lyric.Fmt`.
 
 ### Exit criteria
 

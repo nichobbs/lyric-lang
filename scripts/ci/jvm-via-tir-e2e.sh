@@ -460,8 +460,8 @@ fi
 check_fixture expectedspec "5 of 5" '2\n'
 # A `Unit` parameter a lambda captures: the parameter is an `object` slot nothing reads, and the lambda calls a function with it (D271, D1284).
 check_fixture unitparamcapture "5 of 5" '8\n7\neffect\n7\n3\n'
-# The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
-check_fixture thunks "5 of 5" 'x!\n6\n'
+# A public callable's omitted parameter defaults lower from TIR.
+check_fixture paramdefaults "3 of 3" 'x!\n6\n'
 # The covariant and Never-function conversions are the same value on the JVM (D1198).
 check_fixture convs "8 of 8" 'hello 3\nhello 4\nerr bad\nnot called\n'
 # An instance of a generic function at an array type is found under the AST lowering's `ArrV2_Int` spelling (D1150).

@@ -297,8 +297,8 @@ echo "typed-IR only: --no-via-tir is refused for dotnet, LYRIC_MSIL_VIA_TIR=0 an
 check_fixture or_binding "2 of 2" '5\n10\nexit 0\n'
 # Host `Map` values and the `String` members `substring` and `contains` (D973).
 check_fixture maps "7 of 7" '2\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\n1\nhe\nlo\ntrue\nfalse\nexit 0\n'
-# The thunks of a public callable's parameter defaults are functions of the TIR (D1096).
-check_fixture thunks "5 of 5" 'x!\n6\nexit 0\n'
+# A public callable's omitted parameter defaults lower from TIR.
+check_fixture paramdefaults "3 of 3" 'x!\n6\nexit 0\n'
 # More `String` members, `==` on an enum of the standard library and element assignment on lists and maps (D974).
 check_fixture strings2 "7 of 7" 'HI\ntrue\nfalse\n2\n-1\naba\ntrue\nfalse\n42\nexit 0\n'
 # `mapGet`, `isSome`, `isNone` and `unwrapOr`, lowered in place (D974).

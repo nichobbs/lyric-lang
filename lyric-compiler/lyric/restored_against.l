@@ -9,7 +9,6 @@ import Std.Collections
 import Std.Console as Console
 import Std.Path as Path
 import Std.String as Str
-import Lyric.ContractMeta as Meta
 import Lyric.Iface.{RestoredDependency, noteRestoredDependencies}
 import Lyric.RestoredPackages as RP
 
@@ -18,15 +17,15 @@ import Lyric.RestoredPackages as RP
 pub func reportStaleDependencies(artifacts: in List[RP.LoadedArtifact], sdkDir: in String): Unit {
   val deps: List[RestoredDependency] = newList()
   // A bundle holds one artifact per package in one assembly or JAR: its interfaces are read once.
-  val read: Map[String, List[Meta.InterfaceEntry]] = newMap()
+  val read: Map[String, List[RP.InterfaceEntry]] = newMap()
   for a in artifacts {
     val entries = match mapGet(read, a.dllPath) {
       case Some(es) -> es
       case None -> {
         val es = if Str.endsWith(a.dllPath, ".jar") {
-          Meta.readAllInterfacesFromJarFile(a.dllPath)
+          RP.readAllInterfacesFromJarFile(a.dllPath)
         } else {
-          Meta.readAllInterfacesFromFile(a.dllPath)
+          RP.readAllInterfacesFromFile(a.dllPath)
         }
         read.add(a.dllPath, es)
         es

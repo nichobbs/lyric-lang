@@ -188,9 +188,9 @@ This workflow compresses what would otherwise be a write-run-debug-print cycle i
 
 Both `assert(cond, msg)` and `requires: cond` check a Boolean condition. They serve different purposes and produce different diagnostic output.
 
-`requires:` is a **caller obligation**. It is part of the function's public contract — visible in generated documentation, included in the compiled package's contract metadata, available to the proof system when callers are verified. Use `requires:` when the condition is something the caller must guarantee. If the condition fires, the blame falls on the caller.
+`requires:` is a **caller obligation**. It is part of the function's public contract — visible in generated documentation, included in the compiled package's interface, available to the proof system when callers are verified. Use `requires:` when the condition is something the caller must guarantee. If the condition fires, the blame falls on the caller.
 
-`assert` is an **internal sanity check**. It is not part of the function's API surface. It does not appear in documentation or contract metadata. It is not reasoned about by the proof system in the same way (the prover treats it as an assumed hypothesis in `@proof_required` mode, not as a caller obligation). Use `assert` when a condition should never be false by construction — a path the compiler cannot statically rule out but you are confident cannot be reached given the invariants already in place. If it fires, the blame falls on the implementation.
+`assert` is an **internal sanity check**. It is not part of the function's API surface. It does not appear in documentation or the package interface. It is not reasoned about by the proof system in the same way (the prover treats it as an assumed hypothesis in `@proof_required` mode, not as a caller obligation). Use `assert` when a condition should never be false by construction — a path the compiler cannot statically rule out but you are confident cannot be reached given the invariants already in place. If it fires, the blame falls on the implementation.
 
 ```lyric
 pub func processItems(items: in slice[Item]): slice[Result[Processed, ItemError]]

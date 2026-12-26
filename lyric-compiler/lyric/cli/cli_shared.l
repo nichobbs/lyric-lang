@@ -68,9 +68,6 @@
 //!
 //!   Lyric.Doc:
 //!     pub func generate(parsed: in ParseResult): String
-//!
-//!   Lyric.ContractMeta:
-//!     pub func readFromFile(path: in String): Option[String]
 package Lyric.Cli
 
 import Std.Core
@@ -94,7 +91,7 @@ import Lyric.Workspace as Ws
 import Lyric.Lockfile as LF
 import Lyric.Discovery as Disc
 import Lyric.Emitter as Emitter
-import Lyric.ContractMeta as Meta
+import Lyric.RestoredPackages as RP
 import Lyric.Version as Ver
 import Lyric.DotnetTarget as DT
 
@@ -1057,18 +1054,6 @@ pub func isDotnetStdlibSource(path: in String): Bool {
 // but that is a bounded one-time `stat` sweep of the ~100-file stdlib source
 // dir, dwarfed by the compile that always follows, and it only runs in a dev
 // tree.
-// NOTE (#5716): tried making this `pub` for direct self-testing (the
-// codebase's usual "split for testability" precedent, e.g.
-// `nugetUnresolvedReason`/`warnIfNugetUnresolved`) but a `pub` signature
-// exposing `File.FileStat` — an aliased cross-package type — as a parameter
-// breaks `Lyric.ContractMetaEmit`'s contract synthesis for the WHOLE
-// self-hosted compiler bundle ("unknown qualified type 'Std.File.FileStat'
-// ('FileStat' not found in scope)"), which in turn breaks every `lyric test`
-// invocation that restores the compiler DLLs as a dependency — a
-// pre-existing, unrelated compiler bug, not something to fix as part of a
-// test-coverage task.  Left package-private; see `cli_shared_self_test.l`
-// for the classification-only (`isDotnetStdlibSource`) coverage this
-// limitation reduced to.
 func anyLyricSourceNewerThan(dir: in String, ref: in File.FileStat): Bool {
   match File.listFilesRecursive(dir) {
     case Err(_) -> false
@@ -1449,7 +1434,7 @@ pub func resolveAllNugetAssets(mfDir: in String): ResolvedNugetAssets {
 /// same path a workspace/path dependency already uses — instead of only
 /// ever reaching the raw-metadata auto-FFI index, whose signature guesses
 /// can misread a function's arity (#5004). A DLL with neither a `Lyric.Interface`
-/// nor a `Lyric.Contract` resource is a real third-party library and keeps going through
+/// nor a legacy contract resource is a real third-party library and keeps going through
 /// auto-FFI. Returns (restoredDlls entries formatted "name\tpath" — the
 /// same shape workspace/path deps use, appendable directly to that list —
 /// thirdPartyPaths bare paths for `nugetAssemblyPaths`).
@@ -1457,9 +1442,9 @@ pub func partitionNugetLyricDeps(nugetPaths: in List[String]): (List[String], Li
   val restoredEntries: List[String] = newList()
   val thirdPartyPaths: List[String] = newList()
   for path in nugetPaths {
-    // A library built before interfaces has only the contract resource: it stays a Lyric dependency, so loading it
-    // reports I0014 rather than treating it as a foreign assembly.
-    if Meta.readAllInterfacesFromFile(path).count > 0 or Meta.readAllContractsFromFile(path).count > 0 {
+    // A library built before interfaces stays a Lyric dependency, so loading it reports I0014 rather than treating it
+    // as a foreign assembly (`RP.isLyricLibrary`).
+    if RP.isLyricLibrary(path) {
       restoredEntries.add(stemOf(Path.basename(path), 4) + "\t" + path)
     } else {
       thirdPartyPaths.add(path)

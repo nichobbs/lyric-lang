@@ -137,7 +137,7 @@ What this buys you: once you hold an `Account` value, you can assume `balance >=
 
 Contract expressions are restricted. They must be pure — no side effects, no I/O, no mutation. The compiler enforces this statically: a contract expression (including a loop `invariant:`) that calls a non-`@pure` function is a compile error, **T0133**. Every clause is also type-checked like the function body: `requires:`, `ensures:`, `when:` and `invariant:` must be `Bool` (**T0132**).
 
-`@pure` is a promise the compiler trusts; it does not inspect the function's body. Built-in members such as `xs.count` or `s.length` are not function calls and need no annotation. A function from another compiled package can be called from a contract when that package was built with its `@pure` annotations recorded in its contract metadata.
+`@pure` is a promise the compiler trusts; it does not inspect the function's body. Built-in members such as `xs.count` or `s.length` are not function calls and need no annotation. A function from another compiled package can be called from a contract when that package was built with its `@pure` annotations recorded in its package interface.
 
 What you can use:
 

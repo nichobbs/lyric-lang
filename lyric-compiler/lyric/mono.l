@@ -5018,7 +5018,7 @@ pub func funcRefLambdaMono(site: in FuncRefSite, sp: in Span): Expr {
 /// (`sites`, from `SymbolTable.recordCopySites`) into a full constructor
 /// call.  Runs directly after type checking, on exactly the file the checker
 /// saw, so each site's span key identifies one call: every later pass,
-/// contract metadata included, sees the constructor form, and a generic
+/// the interface included, sees the constructor form, and a generic
 /// body exported to another package never carries a `.copy` its consumer
 /// could not lower.  Only items containing a site are rewritten, and no
 /// generic is registered, so nothing is specialised here.
@@ -10931,8 +10931,7 @@ func isOverflowScalarTypeExpr(te: in TypeExpr): Bool {
   }
 }
 
-// Keep in sync with the checker's `operatorMarker` (typechecker_exprs.l) and
-// `isBuiltinMarkerName` (contract_meta.l); the packages cannot share a helper.
+// Keep in sync with the checker's `operatorMarker` (typechecker_exprs.l); the packages cannot share a helper.
 pub func isOperatorMarker(name: in String): Bool {
   name == "Add" or name == "Sub" or name == "Mul" or name == "Div" or name == "Mod" or name == "Compare"
 }

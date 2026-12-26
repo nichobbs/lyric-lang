@@ -2523,7 +2523,7 @@ pub func registerEnumDeclMsil(cctx: in CodegenCtx, pkgName: in String, decl: in 
 //      their own lambda index 0..." test (`XPkgLambda0.A.Handler`
 //      referenced from package B).
 //   2. Restored (cross-assembly) dependencies: `registerRestoredArtifactTokens`
-//      calls this from contract metadata for an already-compiled DLL's
+//      calls this from the package interface of an already-compiled DLL's
 //      `pub alias` — there is no Lyric source for the AST pre-pass to walk
 //      at all.
 // See `docs/03-decision-log.md` D-progress-752 for the full site-by-site
@@ -26403,7 +26403,7 @@ func registerRestoredMembers(cctx: in CodegenCtx, art: in LoadedArtifact, scan: 
   while i < items.count {
     match items[i].kind {
       case IRecord(decl) -> registerRestoredRecordLikeType(cctx, art.packageName, decl)
-      // An `exposed record` restored from a dependency's contract metadata
+      // An `exposed record` restored from a dependency's interface
       // (#6533) wraps the same `RecordDecl` shape `IRecord` does, so
       // registration is identical to the plain-record arm.
       case IExposedRec(decl) -> registerRestoredRecordLikeType(cctx, art.packageName, decl)
@@ -26429,8 +26429,7 @@ func registerRestoredMembers(cctx: in CodegenCtx, art: in LoadedArtifact, scan: 
         registerEnumDeclMsil(cctx, art.packageName, decl)
       }
       case ITypeAlias(decl) -> {
-        // Restored type aliases (carried in contract metadata via
-        // reprForTypeAlias) so a consumer's signature that names a cross-package
+        // Restored type aliases (carried in the interface) so a consumer's signature that names a cross-package
         // alias (`Session.SessionId`) resolves to its underlying type, matching
         // the interface slot it implements (#3673).
         registerTypeAliasMsil(cctx, art.packageName, decl)
@@ -26730,8 +26729,8 @@ func registerRestoredRecordMethod(
   }
   if not cctx.methodRetTypes.containsKey(key) {
     cctx.methodRetTypes.add(key, sigRetType)
-    // A restored decl's `Self` return round-trips through contract metadata
-    // as a literal `TSelf` (`contract_meta.l` serializes/re-parses "Self"),
+    // A restored decl's `Self` return arrives from the interface as a literal
+    // `TSelf` (interface format 15 records it, D1566),
     // so the narrowing marker must be populated here exactly as the
     // same-assembly `registerMethodRetTy` does — otherwise a Self-returning
     // method from a restored/NuGet dependency reproduces #6434/#6435 at its
@@ -27177,9 +27176,7 @@ func restoredIntLiteralMsil(e: in Expr): Option[Long] {
 func foldConstInitToInt(cctx: in CodegenCtx, pkgName: in String, init: in Expr): Int {
   // A negative constant reads as `-N`, which
   // lowers to `ldc N; neg`; fold it here rather than read only the `ldc`.
-  // The producer's contract carries only literals in `Int` range (#7403);
-  // anything wider comes from an older compiler and is refused rather than
-  // truncated.
+  // A value outside `Int` (#7403) is refused rather than truncated.
   match restoredIntLiteralMsil(init) {
     case Some(v) -> {
       if v < -2147483648i64 or v > 2147483647i64 {
@@ -27192,7 +27189,7 @@ func foldConstInitToInt(cctx: in CodegenCtx, pkgName: in String, init: in Expr):
     }
     case None -> ()
   }
-  // Unreachable fallback: contract_meta.l only emits integer-literal inits into the contract repr, so the literal is always one `ldc`.
+  // Unreachable fallback: a restored constant's initialiser is a literal (`Lyric.IfaceItems`), so it is always one `ldc`.
   // If the invariant were violated the consumer would silently inline 0 (#2741).
   match literalInitMsil(cctx, init) {
     case Some(lit) -> match lit.insn { case MLdcI4(v) -> v; case _ -> 0 }
@@ -28515,7 +28512,7 @@ func ensureStdlibAssemblyRef(cctx: in CodegenCtx, packageName: in String): Int {
 // This is the distribution-mandated shape (docs/22 §2, docs/34: one
 // `lib/Lyric.Stdlib.dll`, replacing the ~25 per-package DLLs) and matches how
 // `import Std.X` resolves its surface from the bundle's per-package
-// `Lyric.Contract.<X>` resources.  Non-`Std` heads keep per-package names: the
+// `Lyric.Interface.<X>` resources.  Non-`Std` heads keep per-package names: the
 // compiler's own `Lyric.<X>` packages are build intermediates AOT-linked into
 // the binary, not distributed, so they stay individually addressable.
 func stdlibAssemblyName(packageName: in String): String {

@@ -454,8 +454,8 @@ func exportedSurfaceDiagnostics(items: in List[Item], pkgDiag: in List[Diagnosti
       if d.span.startPos.fileId == item.span.startPos.fileId and at >= item.span.startPos.offset and at <= item.span.endPos.offset {
         exported = match item.kind {
           case IImpl(_) -> true
-          // A carried private generic (`__priv_<Pkg>_<name>`) is written to
-          // contract metadata as `internal` so a consumer can specialise it,
+          // A carried private generic (`__priv_<Pkg>_<name>`) reaches a consumer
+          // as `internal` so it can specialise it,
           // but it is not the package's surface (#8546).
           case IFunc(fd) -> itemRank(item) > 0 and not fd.name.startsWith("__priv_")
           case _ -> itemRank(item) > 0
@@ -1303,25 +1303,15 @@ pub func implOwnerKey(decl: in ImplDecl): String {
   "impl@" + toString(decl.span.startPos.fileId) + ":" + toString(decl.span.startPos.offset)
 }
 
-/// A compiled default thunk of a restored package (`defaultThunkName`): the function's symbol
-/// and signature, for the TIR builder to call it where a call leaves its parameter out.
-pub record DefaultThunkCallee {
+/// A top-level function of a package, for the TIR builder to call: its DefPath symbol and resolved signature.
+pub record FunctionCallee {
   sym: SymbolId
   sig: ResolvedSignature
 }
 
-/// The default thunk `name` of package `pkg`, read from the declarations the table holds for
-/// it: None when the package declares no such non-generic function.
-pub func defaultThunkCallee(tbl: in SymbolTable, pkg: in String, name: in String): Option[DefaultThunkCallee] {
-  match functionCallee(tbl, pkg, name) {
-    case Some(c) -> if c.sig.generics.count > 0 { None } else { Some(value = c) }
-    case None -> None
-  }
-}
-
 /// The top-level function `name` of package `pkg` as a callee: its DefPath symbol and resolved signature, generic
 /// or not.  None when the table holds no such function.
-pub func functionCallee(tbl: in SymbolTable, pkg: in String, name: in String): Option[DefaultThunkCallee] {
+pub func functionCallee(tbl: in SymbolTable, pkg: in String, name: in String): Option[FunctionCallee] {
   val s = match symTableTryFindInPackage(tbl, pkg, name) { case Some(x) -> x; case None -> return None }
   match s.kind {
     case DKFunc(decl) -> {
@@ -1330,7 +1320,7 @@ pub func functionCallee(tbl: in SymbolTable, pkg: in String, name: in String): O
       val sig = resolveFunctionSig(tbl, scratch, pkg, decl)
       restoreScope(tbl, saved)
       val key = defPathKey(funcDefPath(s.originPackage, s.name, decl.params))
-      Some(value = DefaultThunkCallee(sym = internDefPathKey(tbl.interner, key), sig = sig))
+      Some(value = FunctionCallee(sym = internDefPathKey(tbl.interner, key), sig = sig))
     }
     case _ -> None
   }
@@ -1359,11 +1349,10 @@ func resolveFunctionSig(
         name = p.name,
         ty = resolvedTy,
         mode = p.mode,
-        hasDefault = match p.dflt { case None -> false; case Some(d) -> not isUnexportedDefaultCall(d) },
+        hasDefault = match p.dflt { case None -> false; case Some(_) -> true },
         span = p.span,
         tyExpr = Some(value = p.ty),
         defaultInert = match p.dflt { case None -> false; case Some(d) -> exprIsInert(d) },
-        defaultUnavailable = match p.dflt { case None -> false; case Some(d) -> isUnexportedDefaultCall(d) },
         dfltExpr = p.dflt
       )
     )
@@ -1963,11 +1952,10 @@ func resolveMethodSigParts(
           name = p.name,
           ty = resolveType(tbl, ctx, scratch, p.ty),
           mode = p.mode,
-          hasDefault = match p.dflt { case None -> false; case Some(d) -> not isUnexportedDefaultCall(d) },
+          hasDefault = match p.dflt { case None -> false; case Some(_) -> true },
           span = p.span,
           tyExpr = Some(value = p.ty),
           defaultInert = match p.dflt { case None -> false; case Some(d) -> exprIsInert(d) },
-          defaultUnavailable = match p.dflt { case None -> false; case Some(d) -> isUnexportedDefaultCall(d) },
           dfltExpr = p.dflt
         )
       )
@@ -2286,7 +2274,6 @@ func substitutesSelfParams(params: in List[ResolvedParam], selfTy: in Type): Lis
         span = rp.span,
         tyExpr = rp.tyExpr,
         defaultInert = rp.defaultInert,
-        defaultUnavailable = rp.defaultUnavailable,
         dfltExpr = rp.dfltExpr
       )
     )
@@ -2716,10 +2703,9 @@ func reportImplDefaultMismatches(
     val through = "a call on a value of interface type '" + ifaceName + "'"
     val why = match ip.dflt {
       case Some(ie) -> match mp.dflt {
-        // A default declared in a package restored from its contract
-        // metadata is a call to the thunk compiled from it (#7827); its
-        // expression is not known here, so it is not compared.
-        case Some(me) -> if sameDefaultExpr(tbl, ifacePkg, implPkg, ie, me) or isDefaultThunkCall(ie) or isDefaultThunkCall(me) or isUncarriedDefaultMark(ie) or isUncarriedDefaultMark(me) {
+        // A default of a restored package whose expression is not at hand
+        // is not compared.
+        case Some(me) -> if sameDefaultExpr(tbl, ifacePkg, implPkg, ie, me) or isUncarriedDefaultMark(ie) or isUncarriedDefaultMark(me) {
           ""
         } else {
           subject + " has a different default from the one interface '" + ifaceName + "' declares; " + through +

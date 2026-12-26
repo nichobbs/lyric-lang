@@ -16,9 +16,10 @@ import Std.Core
 import Std.Collections
 import Std.File as File
 import Std.String as Str
+import Std.Zip as Zip
+import Msil.MetadataReader as Mdr
 import Lyric.Lexer
 import Lyric.Parser
-import Lyric.ContractMeta as Meta
 import Lyric.Iface.{Iface, decodeIface, declaredIfaceVersion, ifaceSelfHashProblem}
 import Lyric.Symbols.{newDefPathInterner}
 
@@ -84,11 +85,131 @@ pub func errorMessage(e: in RestoredLoadError): String {
 }
 
 /// The oldest package-interface format a consumer reads a library from (D1565): the first to record the package's
-/// imports (D1572), so nothing a consumer needs is left in the contract metadata.
+/// imports (D1572).
 pub val requiredInterfaceFormat: Int = 16
 
 // ─────────────────────────────────────────────────────────────────────────────
-// §2. Loader
+// §2. Embedded resources
+// ─────────────────────────────────────────────────────────────────────────────
+/// One embedded package interface: its package name ("" for a single-package resource without a suffix) and its bytes.
+pub record InterfaceEntry {
+  packageName: String
+  bytes: slice[Byte]
+}
+
+/// Every `Lyric.Interface` / `Lyric.Interface.<Pkg>` resource of the assembly at `path`; empty when it cannot be read.
+/// Read by byte parsing of the CLI metadata (`Msil.MetadataReader`), with no subprocess and no `Assembly.Load`.
+pub func readAllInterfacesFromFile(path: in String): List[InterfaceEntry] {
+  val result: List[InterfaceEntry] = newList()
+  match Mdr.openResourceImage(path) {
+    case None -> result
+    case Some(ri) -> {
+      val prefix = "Lyric.Interface."
+      for name in Mdr.resourceNamesIn(ri) {
+        if name == "Lyric.Interface" or Str.startsWith(name, prefix) {
+          val pkgName = if name == "Lyric.Interface" { "" } else { name.substring(prefix.length, name.length - prefix.length) }
+          match Mdr.tryReadResourceIn(ri, name) {
+            case Some(bytes) -> result.add(InterfaceEntry(packageName = pkgName, bytes = bytes))
+            case None -> ()
+          }
+        }
+      }
+      result
+    }
+  }
+}
+
+/// JAR-resident counterpart of `readAllInterfacesFromFile`: the `META-INF/lyric/<Pkg>.lyri` entries of `jarPath`.  An entry
+/// that fails `Std.Zip`'s size or CRC-32 check is left out.
+pub func readAllInterfacesFromJarFile(jarPath: in String): List[InterfaceEntry] {
+  val result: List[InterfaceEntry] = newList()
+  val prefix = "META-INF/lyric/"
+  match jarEntries(jarPath) {
+    case None -> ()
+    case Some((bytes, entries)) -> {
+      for e in entries {
+        if Str.startsWith(e.name, prefix) and Str.endsWith(e.name, ".lyri") {
+          match Zip.readZipEntry(bytes, e) {
+            case Ok(raw) -> result.add(
+              InterfaceEntry(
+                packageName = e.name.substring(prefix.length, e.name.length - prefix.length - 5),
+                bytes = raw
+              )
+            )
+            case Err(_) -> ()
+          }
+        }
+      }
+    }
+  }
+  result
+}
+
+// The bytes and central directory of the JAR at `jarPath`, or `None` when it cannot be read as a ZIP.
+func jarEntries(jarPath: in String): Option[(slice[Byte], List[Zip.ZipEntryInfo])] {
+  if not File.fileExists(jarPath) {
+    return None
+  }
+  val bytes = match File.readBytes(jarPath) { case Ok(b) -> b; case Err(_) -> return None }
+  val limits = Zip.ZipLimits(
+    maxEntries = 65535,
+    maxEntrySize = 536870912i64,
+    maxTotalSize = 4294967296i64,
+    maxRatio = 1000i64
+  )
+  match Zip.readZipDirectory(bytes, limits) {
+    case Ok(es) -> Some(value = (bytes, es))
+    case Err(_) -> None
+  }
+}
+
+// A library built before package interfaces (v0.7.16 and earlier) carries only `Lyric.Contract` / `Lyric.Contract.<Pkg>`
+// resources.  Nothing reads their content: their names mark the file as a Lyric library, so that it is refused with I0014
+// naming the package rather than taken for a foreign assembly.
+val legacyResourceName: String = "Lyric.Contract"
+
+// The package names the legacy resource names in `names` declare; "" for a bare `Lyric.Contract`.
+func legacyPackagesIn(names: in List[String]): List[String] {
+  val prefix = legacyResourceName + "."
+  val pkgs: List[String] = newList()
+  for name in names {
+    if name == legacyResourceName {
+      pkgs.add("")
+    } else if Str.startsWith(name, prefix) {
+      pkgs.add(name.substring(prefix.length, name.length - prefix.length))
+    }
+  }
+  pkgs
+}
+
+func legacyPackagesOfFile(path: in String): List[String] {
+  match Mdr.openResourceImage(path) {
+    case None -> newList()
+    case Some(ri) -> legacyPackagesIn(Mdr.resourceNamesIn(ri))
+  }
+}
+
+func legacyPackagesOfJar(jarPath: in String): List[String] {
+  val names: List[String] = newList()
+  match jarEntries(jarPath) {
+    case None -> ()
+    case Some((_, entries)) -> {
+      for e in entries {
+        names.add(e.name)
+      }
+    }
+  }
+  legacyPackagesIn(names)
+}
+
+/// Whether the assembly at `path` is a Lyric library: it carries an interface, or a legacy contract resource that
+/// loading it reports as I0014.
+pub func isLyricLibrary(path: in String): Bool {
+  readAllInterfacesFromFile(path).count > 0 or legacyPackagesOfFile(path).count > 0
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// §3. Loader
 // ─────────────────────────────────────────────────────────────────────────────
 /// Load every package of the assembly at `dllPath`, one `RestoredArtifact` for each embedded `Lyric.Interface` /
 /// `Lyric.Interface.<Pkg>` resource.  Returns `Err(DllMissing)` when the file doesn't exist,
@@ -105,11 +226,7 @@ pub func loadRestoredPackage(dllPath: in String): Result[List[RestoredArtifact],
     return Err(error = DllMissing(path = dllPath))
   }
 
-  checkedArtifacts(
-    dllPath,
-    declaredPackages(Meta.readAllContractsFromFile(dllPath)),
-    Meta.readAllInterfacesFromFile(dllPath)
-  )
+  checkedArtifacts(dllPath, legacyPackagesOfFile(dllPath), readAllInterfacesFromFile(dllPath))
 }
 
 /// JAR-resident counterpart of `loadRestoredPackage` (#4994): same artifact and error shapes, read from the JAR's
@@ -120,27 +237,13 @@ pub func loadRestoredPackageJvm(jarPath: in String): Result[List[RestoredArtifac
     return Err(error = DllMissing(path = jarPath))
   }
 
-  checkedArtifacts(
-    jarPath,
-    declaredPackages(Meta.readAllContractsFromJarFile(jarPath)),
-    Meta.readAllInterfacesFromJarFile(jarPath)
-  )
-}
-
-/// The package names the contract metadata of a library names, so a package built without an interface is reported
-/// (I0014) rather than left out.  A bare single-package resource names none ("").
-func declaredPackages(entries: in List[Meta.ContractEntry]): List[String] {
-  val names: List[String] = newList()
-  for e in entries {
-    names.add(e.packageName)
-  }
-  names
+  checkedArtifacts(jarPath, legacyPackagesOfJar(jarPath), readAllInterfacesFromJarFile(jarPath))
 }
 
 /// The artifacts `interfaces` describe, refused when an embedded interface is corrupt (I0013) or a package of `declared`
 /// or of `interfaces` has no interface of `requiredInterfaceFormat` or later (I0014).
 func checkedArtifacts(
-  path: in String, declared: in List[String], interfaces: in List[Meta.InterfaceEntry]
+  path: in String, declared: in List[String], interfaces: in List[InterfaceEntry]
 ): Result[List[RestoredArtifact], RestoredLoadError] {
   match corruptInterface(path, interfaces) {
     case Some(e) -> return Err(error = e)
@@ -184,9 +287,9 @@ func artifactOfIface(path: in String, i: in Iface): RestoredArtifact {
   )
 }
 
-/// The interface of package `pkg` among `interfaces`; a bare declared package or an unnamed interface resource belongs
-/// to the only package.
-func interfaceOf(pkg: in String, interfaces: in List[Meta.InterfaceEntry]): Option[slice[Byte]] {
+/// The interface of package `pkg` among `interfaces`.  An empty `pkg` (a bare legacy `Lyric.Contract`) or an unnamed
+/// interface resource names no package: it belongs to the only package of a single-package assembly, so it matches any.
+func interfaceOf(pkg: in String, interfaces: in List[InterfaceEntry]): Option[slice[Byte]] {
   for i in interfaces {
     if i.packageName == pkg or i.packageName == "" or pkg == "" {
       return Some(value = i.bytes)
@@ -203,7 +306,7 @@ func interfaceVersion(bytes: in slice[Byte]): Int {
 }
 
 /// The first of `interfaces` (the embedded interfaces of the artifact at `path`) whose self-hash does not verify.
-func corruptInterface(path: in String, interfaces: in List[Meta.InterfaceEntry]): Option[RestoredLoadError] {
+func corruptInterface(path: in String, interfaces: in List[InterfaceEntry]): Option[RestoredLoadError] {
   for i in interfaces {
     match ifaceSelfHashProblem(i.bytes) {
       case Some(why) -> return Some(value = CorruptInterface(path = path, pkgKey = i.packageName, why = why))
@@ -214,7 +317,7 @@ func corruptInterface(path: in String, interfaces: in List[Meta.InterfaceEntry])
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// §3. Loaded artifacts
+// §4. Loaded artifacts
 // ─────────────────────────────────────────────────────────────────────────────
 /// One restored package as a build reads it.  `source` carries only the package declaration (with its `[layers]`
 /// class) and, for a package shipped with this compiler, its recorded imports; the bridges fill in its items from

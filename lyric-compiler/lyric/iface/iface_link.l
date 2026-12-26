@@ -1,7 +1,7 @@
 //! iface_link.l - reading the linkage table of a function (docs/70 §9.5, D1552).
 //!
 //! A function's link key is its DefPath key, `Pkg::name(P1,P2)`: the parameter types as the producer wrote them
-//! (D313).  A consumer holds the declaration as the interface or the contract metadata rebuilt it, whose type
+//! (D313).  A consumer holds the declaration as the interface rebuilt it, whose type
 //! spelling can differ from the producer's, so it finds the entry by the package, the name and the arity, and
 //! finds overloads of one arity side by side (their owner and member name are the same).
 package Lyric.Iface
@@ -10,7 +10,6 @@ import Std.Core
 import Std.Collections
 import Std.String as Str
 import Std.Parse as Parse
-import Lyric.Parser.{defaultThunkPrefix}
 import Lyric.Symbols
 
 /// The number of parameters `key` (`Pkg::name(P1,P2)`) records for the function `name` of `pkg`, or -1 when
@@ -18,8 +17,8 @@ import Lyric.Symbols
 pub func funcKeyArity(key: in String, pkg: in String, name: in String): Int {
   val slash = pkg + "::" + name + "/"
   if Str.startsWith(key, slash) {
-    // A function the backend emitted that the interface declares no top-level function for (a lifted method, a companion function of
-    // a distinct type, a default thunk): its key ends in the arity.
+    // A function the backend emitted that the interface declares no top-level function for (a lifted method or a companion function of
+    // a distinct type): its key ends in the arity.
     return match Parse.parseOptInt(Str.substring(key, slash.length)) { case Some(n) -> n; case None -> -1 }
   }
   val head = pkg + "::" + name + "("
@@ -79,7 +78,7 @@ pub func hasLinkTable(i: in Iface, target: in String): Bool {
 
 /// The names of the functions a backend emits that the interface declares no top-level function for, and that another package
 /// may call: the public lifted methods (`Box.triple`), the companion functions of a public distinct or range type
-/// (`Cid.tryFrom`) and the default thunks of D482.  A private function is none of these, so its name never reaches the table.
+/// (`Cid.tryFrom`).  A private function is none of these, so its name never reaches the table.
 pub record ExtraEmittedNames {
   exact: Map[String, Bool]
   prefixes: List[String]
@@ -103,7 +102,7 @@ pub func extraEmittedNames(i: in Iface): ExtraEmittedNames {
 
 /// Whether the emitted function `name` is one `extra` allows a table entry for.
 pub func isExtraEmittedName(extra: in ExtraEmittedNames, name: in String): Bool {
-  if Str.startsWith(name, defaultThunkPrefix()) or extra.exact.containsKey(name) {
+  if extra.exact.containsKey(name) {
     return true
   }
   for p in extra.prefixes {

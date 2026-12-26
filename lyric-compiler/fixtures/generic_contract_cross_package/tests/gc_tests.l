@@ -70,7 +70,7 @@ test "a standard library generic keeps its contract in a consumer (#9571, the St
   assertEqualInt(copy.length, 3, "fromSlice")
 }
 
-test "a clause naming result and old(..) survives the contract metadata round trip" {
+test "a clause naming result and old(..) survives the interface round trip" {
   assertEqualInt(bumped(4, "x"), 5, "satisfied")
   assertPanicsWith(
     "old and result in a restored generic",

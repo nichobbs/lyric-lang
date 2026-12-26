@@ -118,8 +118,7 @@ pub func dotnetFunctionLinkTable(i: in Iface, mpkg: in MPackage, problems: in Li
     }
   }
   // The public functions the interface does not declare as top-level functions are emitted all the same: the lifted methods
-  // (`Box.triple`), the companion functions of a distinct or range type (`Cid.tryFrom`) and the default thunks of D482
-  // (`__lyric_default__...`).  The call that takes one binds it, so each name and arity not recorded above is recorded by
+  // (`Box.triple`) and the companion functions of a distinct or range type (`Cid.tryFrom`).  The call that takes one binds it, so each name and arity not recorded above is recorded by
   // its emitted name: key `Pkg::name/<arity>`.
   val extra = extraEmittedNames(i)
   val recorded: Map[String, Bool] = newMap()

@@ -1,4 +1,4 @@
-//! thunks.l - the thunks of a public callable's parameter defaults are functions of the TIR (docs/70 phase 3c, D1096): `greet`, `Cfg.scaled` and the two `__lyric_default__` functions all lower from TIR.
+//! paramdefaults.l - calls of public callables that leave out a defaulted argument (docs/70 phase 3c): `greet`, `Cfg.scaled` and `main` all lower from TIR.
 package Main
 
 pub func greet(name: in String, punct: in String = "!"): String {

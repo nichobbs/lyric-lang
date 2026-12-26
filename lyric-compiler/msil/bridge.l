@@ -25,7 +25,6 @@ import Lyric.TypeAliasResolve as TAR2
 import Lyric.Resolve.{perFileImports}
 import Lyric.Derives
 import Lyric.RestoredPackages
-import Lyric.ContractMeta as Meta
 import Lyric.AnnotationMetaEmit as AnnotationMeta
 import Std.Encoding as Encoding
 import Lyric.Weaver as Weaver
@@ -940,10 +939,10 @@ func abortOnCodegenDiagnosticsMsilInFiles(
 
 /// Variant of `compileToMsil` that accepts a `[package].version` string.
 /// Empty string means "no version threaded" — falls back to `0.0.0` for
-/// the Assembly row and the embedded `Lyric.Contract` resource, matching
+/// the Assembly row and the package interface's version, matching
 /// the legacy `compileToMsil` behaviour.  Non-empty values are parsed via
 /// `parseSemverMajorMinor` (patch / pre-release segments ignored; the
-/// full string is preserved verbatim in the contract resource).  See
+/// full string is preserved verbatim in the interface).  See
 /// #1364 for the threading plan.
 pub func compileToMsilWithVersion(
   source: in String,
@@ -1036,11 +1035,9 @@ pub func compileToMsilWithVersion(
   val noSingleFileFiles: List[String] = newList()
   // #7198: MSIL's async lowering genuinely suspends (Phase B state
   // machine), so F0045's protected-region hazard applies on this target.
-  val singleFileOptsCheckedOut: List[SourceFile] = newList()
   val singleFileCalleeSites: Map[String, String] = newMap()
   val singleFileRangeSubjects: Map[String, String] = newMap()
   val singleFileTypeArgCallees: Map[String, Bool] = newMap()
-  val singleFileGenericItems: List[Item] = newList()
   val singleFileIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
   // Collect this file's OWN `pub aspect` templates before the weave (#4600),
   // which now runs ahead of the type check (D392): a same-package
@@ -1078,14 +1075,15 @@ pub func compileToMsilWithVersion(
     bindListLiteralTypes = true,
     awaitAsyncCalls = true,
     contractsEnabled = contractsEnabled,
-    checkedSourceOut = singleFileOptsCheckedOut,
+    checkedSourceOut = newList(),
     memberRecvClassesOut = newMap(),
     foreignRecvClasses = true,
     methodCallAritiesOut = newMap(),
     calleeSitesOut = singleFileCalleeSites,
     rangeSubjectsOut = singleFileRangeSubjects,
     typeArgCalleesOut = singleFileTypeArgCallees,
-    genericItemsOut = singleFileGenericItems,
+    genericItemsOut = newList(),
+    collectGenericItems = false,
     foreignValueRecordsOut = newList(),
     arraysAsLists = true,
     stringSurface = SMSClosed,
@@ -1317,29 +1315,12 @@ pub func compileToMsilWithVersion(
   // Determine the entry-point MethodDef token (0 = no entry point / library).
   val entryToken = resolveEntryToken(cctx)
 
-  // Embed the package's Lyric.Contract resource (parsed-by-the-loader
-  // JSON describing this assembly's public surface) so downstream
-  // restored-dep consumers see the contract via the in-process loader.
-  // Empty `packageVersion` falls back to "0.0.0" so ad-hoc compiles
-  // without a manifest behave like the legacy path; callers threading
-  // a manifest version (#1364) pass the declared semver verbatim and
-  // it ends up in the embedded contract.  `file0` is the PRE-mono file
-  // (straight out of `pipeExpandAndRewrite`) — `withGenericFuncsForContract`
-  // re-attaches its pub generic `IFunc` items (mono strips them from
-  // `liftedFile` unconditionally) so the contract carries them, body
-  // included (#6363, #6364, #6365).
-  val resourceVersion = if packageVersion.length == 0 { "0.0.0" } else { packageVersion }
-  val contractSource = if singleFileOptsCheckedOut.count > 0 { singleFileOptsCheckedOut[0] } else { file0 }
-  embedLyricContract(
-    cctx.lctx,
-    withGenericFuncsForContract(contractSource, liftedWithErased),
-    "Lyric.Contract",
-    resourceVersion
-  )
   // #6866, D-progress-941: embed this package's `config { }` field
-  // annotations alongside its contract, so a runtime reader (PR 2) can
+  // annotations, so a runtime reader (PR 2) can
   // recover them without linking the self-hosted lexer/parser.
   embedLyricAnnotationMeta(cctx.lctx, file0, "Lyric.AnnotationMeta")
+  // The version the interface records (#1364): the manifest's, or "0.0.0" for an ad-hoc compile without one.
+  val resourceVersion = if packageVersion.length == 0 { "0.0.0" } else { packageVersion }
   val linkageProblems: List[Diagnostic] = newList()
   embedLyricInterface(
     cctx.lctx,
@@ -1552,8 +1533,7 @@ pub func compileProjectToMsilWithRestored(
 }
 
 /// Like `compileProjectToMsilWithRestored` but accepts a `[package].version`
-/// string used for the bundled Assembly row and the embedded
-/// `Lyric.Contract.<pkg>` resources.  Empty string → legacy `"0.0.0"`
+/// string used for the bundled Assembly row and each package's interface.  Empty string → legacy `"0.0.0"`
 /// default (see #1364 for the threading plan).
 ///
 /// Each package's `paths` name its files: every diagnostic names the file it
@@ -1708,9 +1688,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   val perPkgFiles: List[SourceFile] = newList()
   val perPkgCalleeSites: List[Map[String, String]] = newList()
   val perPkgTypeArgCallees: List[Map[String, Bool]] = newList()
-  // The type-checked, `.copy`-desugared file per package: contract metadata
-  // takes generic bodies from it (see `MiddleEndOptions.checkedSourceOut`).
-  val perPkgChecked: List[SourceFile] = newList()
   val perPkgIface: List[List[IfaceBuild.IfaceOutcome]] = newList()
   val perPkgTir: List[List[TirBuild.PackageBuild]] = newList()
   val perPkgRange: List[Map[String, String]] = newList()
@@ -1814,11 +1791,9 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     // parse-phase diagnostic for the same single-file project package
     // does, instead of falling back to the bare package name.
     // #7198: see the other `MiddleEndOptions` construction site in this file.
-    val projOptsCheckedOut: List[SourceFile] = newList()
     val projCalleeSites: Map[String, String] = newMap()
     val projRangeSubjects: Map[String, String] = newMap()
     val projTypeArgCallees: Map[String, Bool] = newMap()
-    val projGenericItems: List[Item] = newList()
     val projIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
     val projTirOut: List[TirBuild.PackageBuild] = newList()
     val projOpts = MiddleEndOptions(
@@ -1834,14 +1809,15 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       bindListLiteralTypes = true,
       awaitAsyncCalls = true,
       contractsEnabled = contractsEnabled,
-      checkedSourceOut = projOptsCheckedOut,
+      checkedSourceOut = newList(),
       memberRecvClassesOut = newMap(),
       foreignRecvClasses = true,
       methodCallAritiesOut = newMap(),
       calleeSitesOut = projCalleeSites,
       rangeSubjectsOut = projRangeSubjects,
       typeArgCalleesOut = projTypeArgCallees,
-      genericItemsOut = projGenericItems,
+      genericItemsOut = newList(),
+      collectGenericItems = false,
       foreignValueRecordsOut = newList(),
       arraysAsLists = true,
       ioForbiddenReason = pp.ioForbiddenReason,
@@ -1867,8 +1843,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     perPkgFiles.add(monoFile)
     perPkgCalleeSites.add(projCalleeSites)
     perPkgTypeArgCallees.add(projTypeArgCallees)
-    val checkedForGenerics = if projOptsCheckedOut.count > 0 { projOptsCheckedOut[0] } else { pp.file }
-    perPkgChecked.add(pipeWithElaboratedGenerics(checkedForGenerics, projGenericItems))
     perPkgIface.add(projIfaceOut)
     perPkgTir.add(projTirOut)
     perPkgRange.add(projRangeSubjects)
@@ -1879,7 +1853,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   restoreManifestOrder(perPkgFiles, checkOrder)
   restoreManifestOrder(perPkgCalleeSites, checkOrder)
   restoreManifestOrder(perPkgTypeArgCallees, checkOrder)
-  restoreManifestOrder(perPkgChecked, checkOrder)
   restoreManifestOrder(perPkgIface, checkOrder)
   restoreManifestOrder(perPkgTir, checkOrder)
   restoreManifestOrder(perPkgRange, checkOrder)
@@ -2185,25 +2158,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     // functions register (`qualifyDefaultCalleesMsil`).
     useCalleeSitesMsil(cctx, perPkgCalleeSites[li])
     addPackageTokens(cctx, lifted, declaredPkgName)
-    // Project-as-DLL embedding: each package's contract goes in its
-    // own `Lyric.Contract.<Pkg>` resource so the in-process loader can
-    // surface them per-package (matching the F# bundled-DLL layout).
-    // `packageVersion` carries the manifest's `[package].version` for
-    // the bundle; per-package versioning is out of scope for #1364 and
-    // tracked separately.  `perPkgChecked[li]` is this package's
-    // PRE-mono file (type-checked, `.copy` desugared) — `withGenericFuncsForContract` re-attaches its pub
-    // generic `IFunc` items (mono strips them from `lifted`
-    // unconditionally) so the contract carries them, body included
-    // (#6363, #6364, #6365).
-    val bundleVer = if packageVersion.length == 0 { "0.0.0" } else { packageVersion }
-    embedLyricContract(
-      cctx.lctx,
-      withGenericFuncsForContract(perPkgChecked[li], liftedWithErased),
-      "Lyric.Contract." + perPkgNames[li],
-      bundleVer
-    )
-    // #6866, D-progress-941: per-package annotation metadata, matching the
-    // per-package `Lyric.Contract.<Pkg>` embedding above.
+    // #6866, D-progress-941: per-package annotation metadata
+    // (`Lyric.AnnotationMeta.<Pkg>`).
     embedLyricAnnotationMeta(cctx.lctx, parsedPkgs[li].file, "Lyric.AnnotationMeta." + perPkgNames[li])
     liftedFiles.add(lifted)
     li = li + 1
@@ -2705,6 +2661,7 @@ func checkOptions(
     methodCallAritiesOut = newMap(),
     typeArgCalleesOut = newMap(),
     genericItemsOut = newList(),
+    collectGenericItems = false,
     foreignValueRecordsOut = newList(),
     ioForbiddenReason = ioForbiddenReason,
     arraysAsLists = true,
@@ -3569,223 +3526,6 @@ func segmentsToString(segments: in List[String]): String {
   modulePathJoin(segments)
 }
 
-// `Lyric.Mono` unconditionally strips every originally-generic `IFunc` item
-// out of the file it returns (generic functions have no callable MSIL body —
-// only their call-site specialisations survive), so by the time a package's
-// post-mono/woven/lifted file reaches `embedLyricContract`, its generic pub
-// functions are gone and never make it into the contract at all — not even
-// bodyless.  A restored consumer can then never resolve, let alone
-// specialise, a call to that generic function (#6363, #6364, #6365: the
-// exact shape of `Std.Core.unwrapOr`/`isSome`, `Std.Collections.mapKeys`/
-// `mapValues` disappearing from `Lyric.Stdlib.dll`'s embedded contract).
-// Re-attach the PRE-mono file's pub generic `IFunc` items (their real bodies
-// intact) onto the post-mono item list before building the contract.
-//
-// One exception mono does NOT strip: a generic `@externTarget` extern whose
-// target type carries a CLR arity suffix (`` List`1``) survives Phase 2
-// verbatim (`annsKeepGenericExternMono`, `Lyric.Mono` ~4175) because some of
-// its call sites — a zero-arg ctor extern invoked from a module-level `val`
-// initializer — are never walked by the monomorphizer and would resolve to
-// nothing if the generic definition were dropped.  `newList`/`newMap`/
-// `newSet`/`dictGetKeys`/`dictGetValues` are exactly this shape, so they are
-// ALREADY present in `postMono.items` by the time this runs.  Re-adding them
-// unconditionally from `preMono` produced a duplicate `pub func` decl in the
-// embedded contract (#6384), which then declared the same generic twice.  Dedupe by name against what
-// `postMono` already carries so this only ever ADDS the functions mono
-// actually removed.
-//
-// The post-mono file also has every `array[N, T]` lowered to the `List[T]`
-// that represents it (D167).  The contract describes the package's surface
-// as written, so an item whose declaration mentions an array type is taken
-// from `preMono` instead: a restored consumer then sees `array[3, Int]`, and
-// lowers it to the same `List` the DLL's member takes (#8042).
-func withGenericFuncsForContract(preMono: in SourceFile, postMono0: in SourceFile): SourceFile {
-  // A value-generic record is emitted with its value parameters erased
-  // (D173); its contract keeps them, so another package can name `Ints[3]`.
-  val postMono = withValueRecordsAsWritten(preMono, postMono0)
-  val items: List[Item] = newList()
-  val postFuncNames: Map[String, Bool] = newMap()
-  val arrayItems: Map[String, Item] = newMap()
-  for pre in preMono.items {
-    if itemMentionsArrayMsil(pre) {
-      val key = contractItemKeyMsil(pre)
-      if key.length > 0 and not arrayItems.containsKey(key) {
-        arrayItems.add(key, pre)
-      }
-    }
-  }
-  var pi = 0
-  while pi < postMono.items.count {
-    val it = postMono.items[pi]
-    match it.kind {
-      case IFunc(decl) -> {
-        if not postFuncNames.containsKey(decl.name) {
-          postFuncNames.add(decl.name, true)
-        }
-      }
-      case _ -> ()
-    }
-    val key = contractItemKeyMsil(it)
-    val asWritten = match mapGet(arrayItems, key) { case Some(pre) -> pre; case None -> it }
-    items.add(asWritten)
-    pi = pi + 1
-  }
-  var gi = 0
-  while gi < preMono.items.count {
-    val it = preMono.items[gi]
-    match it.kind {
-      case IFunc(decl) -> {
-        val isGeneric = match decl.generics { case Some(_) -> true; case None -> false }
-        if isGeneric and not postFuncNames.containsKey(decl.name) {
-          items.add(it)
-        }
-      }
-      case _ -> ()
-    }
-    gi = gi + 1
-  }
-  SourceFile(
-    moduleDoc = postMono.moduleDoc,
-    files = postMono.files,
-    fileAnnotations = postMono.fileAnnotations,
-    packageDecl = postMono.packageDecl,
-    imports = postMono.imports,
-    items = items,
-    span = postMono.span
-  )
-}
-
-// The kind and name of a declaration (a function's with its arity), or ""
-// for an item the contract does not match by name.
-func contractItemKeyMsil(it: in Item): String {
-  match it.kind {
-    case IFunc(d) -> "f:" + d.name + "/" + toString(d.params.count)
-    case IRecord(d) -> "r:" + d.name
-    case IExposedRec(d) -> "x:" + d.name
-    case IOpaque(d) -> "o:" + d.name
-    case IUnion(d) -> "u:" + d.name
-    case ITypeAlias(d) -> "a:" + d.name
-    case IDistinctType(d) -> "d:" + d.name
-    case _ -> ""
-  }
-}
-
-func itemMentionsArrayMsil(it: in Item): Bool {
-  match it.kind {
-    case IFunc(d) -> funcMentionsArrayMsil(d)
-    case IRecord(d) -> recordMentionsArrayMsil(d)
-    case IExposedRec(d) -> recordMentionsArrayMsil(d)
-    case IOpaque(d) -> {
-      for m in d.members {
-        match m {
-          case OMField(fd) -> if typeMentionsArrayMsil(fd.ty) { return true }
-          case _ -> ()
-        }
-      }
-      false
-    }
-    case IUnion(d) -> {
-      for c in d.cases {
-        for f in c.fields {
-          val ty = match f { case UFNamed(_, t, _) -> t; case UFPos(t, _) -> t }
-          if typeMentionsArrayMsil(ty) {
-            return true
-          }
-        }
-      }
-      false
-    }
-    case ITypeAlias(d) -> typeMentionsArrayMsil(d.rhs)
-    case IDistinctType(d) -> typeMentionsArrayMsil(d.underlying)
-    case _ -> false
-  }
-}
-
-func recordMentionsArrayMsil(d: in RecordDecl): Bool {
-  for m in d.members {
-    match m {
-      case RMField(fd) -> if typeMentionsArrayMsil(fd.ty) { return true }
-      case RMFunc(fn) -> if funcMentionsArrayMsil(fn) { return true }
-      case _ -> ()
-    }
-  }
-  false
-}
-
-func funcMentionsArrayMsil(d: in FunctionDecl): Bool {
-  for p in d.params {
-    if typeMentionsArrayMsil(p.ty) {
-      return true
-    }
-  }
-  match d.ret {
-    case Some(r) -> typeMentionsArrayMsil(r)
-    case None -> false
-  }
-}
-
-func typeMentionsArrayMsil(te: in TypeExpr): Bool {
-  match te.kind {
-    case TArray(_, _) -> true
-    case TGenericApp(_, args) -> {
-      for a in args {
-        match a {
-          case TAType(t) -> if typeMentionsArrayMsil(t) { return true }
-          case TAValue(_) -> ()
-        }
-      }
-      false
-    }
-    case TSlice(e) -> typeMentionsArrayMsil(e)
-    case TTuple(ts) -> {
-      for t in ts {
-        if typeMentionsArrayMsil(t) {
-          return true
-        }
-      }
-      false
-    }
-    case TNullable(i) -> typeMentionsArrayMsil(i)
-    case TFunction(ps, r) -> {
-      for t in ps {
-        if typeMentionsArrayMsil(t) {
-          return true
-        }
-      }
-      typeMentionsArrayMsil(r)
-    }
-    case TParen(i) -> typeMentionsArrayMsil(i)
-    case _ -> false
-  }
-}
-
-// Return the MethodDef token of `main` if it was registered, or 0 for libraries.
-// The first package whose `main()` `addPackageTokens` walked over records
-// its token in `cctx.mainEntryToken[0]` (#1183 Phase 2).
-// Build a `Lyric.Contract` resource payload for `file` and seed the
-// lowering ctx + metadata tables so the assembler emits it into the
-// PE.  Mirrors what the F# emitter's
-// `bootstrap/src/Lyric.Emitter/ContractMeta.fs::embedIntoAssemblyAs`
-// does as a post-process step; the self-hosted bridge does it in-line
-// during emission instead.
-//
-// `resourceName` is typically `"Lyric.Contract"` for single-package
-// assemblies, or `"Lyric.Contract.<Pkg>"` for project-as-DLL bundles
-// (#1183 multi-package emission).  `version` is the manifest-declared
-// semver for the package being emitted; ad-hoc compiles without a
-// manifest pass `"0.0.0"`.
-func embedLyricContract(lctx: in LoweringCtx, file: in SourceFile, resourceName: in String, version: in String): Unit {
-  val contract = Meta.buildContractFromFile(file, version)
-
-  // Emit contract metadata in v2 format.
-  // Phase 1.2b (v3 format with SHA-256 hashing) is shipped in Lyric.ContractMetaEmit
-  // for the self-hosted compiler path and will be integrated here once the
-  // bootstrap path supports loading self-hosted packages (tracked in #2580).
-  val json = Meta.contractToJson(contract)
-  val jsonBytes = Encoding.encodeUtf8(json)
-  embedResourceBytes(lctx, jsonBytes, resourceName)
-}
-
 // Appends `bytes` to the resources region as a length-prefixed slot and
 // registers the ManifestResource row naming it.
 func embedResourceBytes(lctx: in LoweringCtx, bytes: in slice[Byte], resourceName: in String): Unit {
@@ -3869,12 +3609,11 @@ func embedLyricInterface(
 
 // Build a `Lyric.AnnotationMeta`[.`<Pkg>`] resource for `file` and seed
 // the lowering ctx + metadata tables so the assembler emits it into the
-// PE, exactly mirroring `embedLyricContract` above (#6866, D-progress-941).
+// PE (#6866, D-progress-941).
 // `file`'s `config { }` field annotations are collected and serialized
 // unconditionally, even when empty, so the resource is always present —
 // a runtime reader never has to distinguish "no resource" from "no
-// annotated fields". `resourceName` follows the same convention as
-// `embedLyricContract`: `"Lyric.AnnotationMeta"` for a single-package
+// annotated fields". `resourceName` is `"Lyric.AnnotationMeta"` for a single-package
 // assembly, `"Lyric.AnnotationMeta.<Pkg>"` for a project-as-DLL bundle.
 func embedLyricAnnotationMeta(lctx: in LoweringCtx, file: in SourceFile, resourceName: in String): Unit {
   val fields = AnnotationMeta.collectAnnotatedFields(file)

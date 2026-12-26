@@ -30,8 +30,10 @@ import Std.Path as Path
 import Std.String as Str
 import Std.Environment as Environment
 import Std.Uuid
+import Std.Encoding as Encoding
 import Std.Testing
 import Lyric.Cli as Cli
+import Lyric.RestoredPackages as RP
 import Lyric.Manifest as Mf
 import Lyric.Workspace as Ws
 import Lyric.Discovery as Disc
@@ -504,7 +506,7 @@ test "nugetUnresolvedReason: resolved paths present yields no warning" {
 // but a Lyric package's DLL was routed there too, and auto-FFI's raw
 // metadata signature guess could misread a function's arity. This DLL
 // (the running test's own compiled assembly) carries a real embedded
-// `Lyric.Contract`, since every Lyric-emitted assembly does.
+// `Lyric.Interface`, since every Lyric-emitted assembly does.
 func selfDllPath(): String {
   Path.join(Environment.appBaseDirectory(), "cli_shared_self_test.dll")
 }
@@ -528,6 +530,84 @@ test "partitionNugetLyricDeps: Lyric-contract DLL routes to restored deps, third
   )
   assertEqualInt(thirdPartyPaths.count, 1, "partitionNugetLyricDeps: exactly one third-party entry")
   assertEqual(thirdPartyPaths[0], thirdPartyDll, "partitionNugetLyricDeps: the non-Lyric DLL is left for auto-FFI")
+}
+
+// I0014 (D1565): a `[nuget]` Lyric package built before package interfaces carries only `Lyric.Contract*` resources.
+// It must still be routed as a Lyric dependency, so loading it names the missing interface rather than letting auto-FFI
+// guess its signatures.  The assemblies are this test's own, with each interface resource name rewritten to another
+// name of the same length: a legacy contract resource name, or one no Lyric library has.
+func renamedResourceCopy(dir: in String, prefix: in String, fileName: in String): String {
+  val bytes = match File.readBytes(selfDllPath()) { case Ok(b) -> b; case Err(_) -> panic("cannot read own assembly") }
+  val from = Encoding.encodeUtf8("Lyric.Interface.")
+  val to = Encoding.encodeUtf8(prefix)
+  val patched: List[Byte] = newList()
+  for b in bytes {
+    patched.add(b)
+  }
+  var renamed = 0
+  var i = 0
+  while i + from.length <= patched.count {
+    var k = 0
+    while k < from.length and patched[i + k] == from[k] {
+      k = k + 1
+    }
+    if k == from.length {
+      var j = 0
+      while j < to.length {
+        patched[i + j] = to[j]
+        j = j + 1
+      }
+      renamed = renamed + 1
+    }
+    i = i + 1
+  }
+  if renamed == 0 {
+    panic("own assembly carries no interface resource name")
+  }
+  val path = Path.join(dir, fileName)
+  match File.writeBytes(path, patched.toArray()) {
+    case Ok(_) -> ()
+    case Err(_) -> panic("cannot write " + path)
+  }
+  path
+}
+
+test "partitionNugetLyricDeps: a DLL with only legacy contract resources stays a Lyric dependency and is I0014" {
+  val pkgsDir = freshTempDir("partition-legacy")
+  defer {
+    cleanup(pkgsDir)
+  }
+  val legacy = renamedResourceCopy(pkgsDir, "Lyric.Contract.x", "Legacy.Lib.dll")
+  val nugetPaths: List[String] = newList()
+  nugetPaths.add(legacy)
+  val (restoredEntries, thirdPartyPaths) = Cli.partitionNugetLyricDeps(nugetPaths)
+  assertEqualInt(restoredEntries.count, 1, "kept as a Lyric dependency")
+  assertEqualInt(thirdPartyPaths.count, 0, "not handed to auto-FFI")
+  match RP.loadRestoredPackage(legacy) {
+    case Ok(_) -> assertTrue(false, "a library with no interface is refused")
+    case Err(e) -> {
+      assertTrue(Str.contains(RP.errorMessage(e), "I0014"), RP.errorMessage(e))
+      assertTrue(Str.contains(RP.errorMessage(e), "interface format none"), RP.errorMessage(e))
+    }
+  }
+}
+
+// A real .NET assembly with resources but neither an interface nor a legacy contract resource is a third-party library.
+test "partitionNugetLyricDeps: an assembly with neither kind of resource is not a Lyric dependency" {
+  val pkgsDir = freshTempDir("partition-plain")
+  defer {
+    cleanup(pkgsDir)
+  }
+  val plain = renamedResourceCopy(pkgsDir, "Other.Resources.", "Plain.Lib.dll")
+  val nugetPaths: List[String] = newList()
+  nugetPaths.add(plain)
+  val (restoredEntries, thirdPartyPaths) = Cli.partitionNugetLyricDeps(nugetPaths)
+  assertEqualInt(restoredEntries.count, 0, "not a Lyric dependency")
+  assertEqualInt(thirdPartyPaths.count, 1, "left for auto-FFI")
+  match RP.loadRestoredPackage(plain) {
+    case Ok(_) -> assertTrue(false, "there is nothing to load")
+    case Err(e) -> assertFalse(Str.contains(RP.errorMessage(e), "I0014"), RP.errorMessage(e))
+  }
 }
 
 // Direct coverage for `resolveProjectSources` (#5333): the shared

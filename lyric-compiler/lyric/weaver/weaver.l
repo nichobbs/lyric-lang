@@ -3772,8 +3772,7 @@ func bmodeIsUnitReturn(ret: in Option[TypeExpr]): Bool {
 }
 
 /// Canonicalise a `TypeExpr` into an identifier-safe fragment for shape-key
-/// mangling.  Coverage mirrors `Lyric.ContractMeta.renderTypeExpr` (not
-/// reusable here — it isn't `pub`) but every separator is an underscore
+/// mangling.  Every separator is an underscore
 /// instead of the source-level punctuation, since the result feeds a
 /// synthesised function name rather than re-parseable source.
 func bmodeTypeExprKey(te: in TypeExpr): String {

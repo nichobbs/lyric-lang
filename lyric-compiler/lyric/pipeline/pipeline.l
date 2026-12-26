@@ -195,11 +195,11 @@ pub record MiddleEndOptions {
   /// enabled). Controlled by the `[contracts]` table in lyric.toml (docs/63).
   contractsEnabled: Bool
   /// Receives the file as type-checked with its record `.copy(...)` calls
-  /// desugared (`Lyric.Mono.desugarRecordCopiesFile`).  Contract metadata
-  /// must take generic function bodies from this file, not the parsed one,
-  /// so a generic exported to another package carries no `.copy` its
-  /// consumer could not lower.  Pass an empty list; the pipeline appends one
-  /// file per `pipeCheckAndMono` call.
+  /// desugared (`Lyric.Mono.desugarRecordCopiesFile`).  Generic function
+  /// bodies exported to another package (`genericItemsOut`) come from this
+  /// file, not the parsed one, so they carry no `.copy` their consumer could
+  /// not lower.  Pass an empty list; the pipeline appends one file per
+  /// `pipeCheckAndMono` call.
   checkedSourceOut: List[SourceFile]
   /// Receives the type checker's `memberRecvClasses` for the file
   /// (receiver span key -> `Pkg.Name`): the JVM backend narrows a generic
@@ -239,6 +239,8 @@ pub record MiddleEndOptions {
   /// generic of its own package (#8417).  Other backends pass a list and
   /// ignore it.
   genericItemsOut: List[Item]
+  /// False when the backend reads `genericItemsOut` of no package (dotnet): the elaboration that fills it is skipped.
+  collectGenericItems: Bool = true
   /// The `pub` aspect templates every package of the build declares (and
   /// those of path-dependency template sources), collected from the files
   /// before any is checked: the early weave resolves a `from`-instance
@@ -3640,29 +3642,14 @@ pub func pipeTirSource(
   covariant: in Bool,
   recheck: in (SourceFile) -> CheckResult,
 ): TirSource {
-  pipeTirSourceWithThunks(file0, tcRes, covariant, false, recheck)
-}
-
-/// `pipeTirSource` for a package whose public callables' parameter defaults are compiled into thunks (D168, #7827): with
-/// `thunks`, the functions `synthesizeDefaultThunks` writes are added to the source the TIR is built from, so they are
-/// ordinary typed functions of the TIR (D1096) and a backend lowers them as it lowers any function, not from the AST.
-pub func pipeTirSourceWithThunks(
-  file0: in SourceFile,
-  tcRes: in CheckResult,
-  covariant: in Bool,
-  thunks: in Bool,
-  recheck: in (SourceFile) -> CheckResult,
-): TirSource {
   val withCovariant = covariant and tcRes.symbols.covariantSites.count > 0
-  val thunked = if thunks { synthesizeDefaultThunks(file0) } else { file0 }
-  val addsThunks = thunked.items.count > file0.items.count
-  if tcRes.symbols.showSites.count == 0 and not withCovariant and not addsThunks {
+  if tcRes.symbols.showSites.count == 0 and not withCovariant {
     return TirSource(file = file0, check = tcRes)
   }
-  val covered = if withCovariant { applyCovariantSites(thunked, tcRes.symbols) } else { thunked }
+  val covered = if withCovariant { applyCovariantSites(file0, tcRes.symbols) } else { file0 }
   // The renderers and covariant helpers call `Std.Collections` and `Std.String` functions, so the file imports them for the recheck.  A file with
   // neither keeps its own scope: a whole `import Std.String` makes `s.indexOf(x)` the `Option[Int]` function instead of the builtin the first check
-  // typed, the recheck then fails and the thunks it added are dropped from the TIR (D1489).
+  // typed, the recheck then fails and the helpers it added are dropped from the TIR (D1489).
   val rendered = lowerShowSites(covered, tcRes.symbols)
   val withImports = if tcRes.symbols.showSites.count > 0 or withCovariant {
     withShowImports(rendered)
@@ -3753,7 +3740,7 @@ pub func pipeCheckFront(
         tcRes.symbols.interner
       )
     }
-    val tirSrc = pipeTirSourceWithThunks(file0, tcRes, opts.bindListLiteralTypes, not opts.nativeIntrinsics, recheck)
+    val tirSrc = pipeTirSource(file0, tcRes, opts.bindListLiteralTypes, recheck)
     val pb0 = TirBuild.buildPackage(
       TirBuild.newTyConvCtxWith(tirSrc.check.symbols, opts.depDefaults),
       tirSrc.check.symbols,
@@ -3983,12 +3970,6 @@ pub func pipeCheckFront(
   // checker (#7222).  After `.copy` desugaring, so a copy's constructor call
   // is covered too; after `checkedSourceOut` is captured, so generic bodies
   // exported for another package's specialisation stay checker-free.
-  // Each public callable's parameter defaults, as checked and desugared, are
-  // compiled into thunks its contract metadata can name (#7827, D168): here,
-  // before mono drops the public generic functions from the file and while
-  // every default carries its conversions.  A native build emits no contract
-  // metadata (and a `--shape module` build exports every public function to
-  // JavaScript), so it gets none.
   // A target whose generic instantiations are distinct runtime types (MSIL,
   // native) converts each value that flowed into a place of the same generic
   // type over a supertype of its type argument (D211); the JVM erases the
@@ -3998,8 +3979,7 @@ pub func pipeCheckFront(
   } else {
     copyRes.file
   }
-  val withThunks = if opts.nativeIntrinsics { covered } else { synthesizeDefaultThunks(covered) }
-  val invChecked = wrapInvariantConstructions(withThunks, tcRes.symbols.invariantCtorSites)
+  val invChecked = wrapInvariantConstructions(covered, tcRes.symbols.invariantCtorSites)
   // Operators on distinct types go through the underlying value (#7361),
   // which also re-checks a range subtype's derived arithmetic (#7226).
   val distinctLowered = lowerDistinctOps(invChecked, tcRes.symbols.distinctOpSites, tcRes.symbols.distinctCompoundSites)
@@ -4454,7 +4434,7 @@ pub func pipeCheckAndMono(
         opts.genericItemsOut.add(gi)
       }
     }
-  } else {
+  } else if opts.collectGenericItems {
     exportGenericsBeforeLowering(opts, derivedLens, monoIfaceDecls, monoRecordDecls, caseSites, tcRes.symbols)
   }
   if opts.skipAstMono {
