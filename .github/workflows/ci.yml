@@ -3819,10 +3819,10 @@ jobs:
       # the result — proving the self-hosted pipeline works without the CLR
       # JIT.  It then exercises a RESTORED-DEPENDENCY build (the constdep/app
       # cross-package const-inlining scenario) through the same native binary:
-      # reading the dependency DLL's embedded `Lyric.Contract` metadata now
+      # reading the dependency DLL's embedded package interface
       # goes through the metadata-direct reader (`Msil.MetadataReader`, pure
       # byte reading), not `Assembly.Load(byte[])`, so it works under Native
-      # AOT where the IL loader is unavailable (#3201 / docs/45 / docs/42).
+      # AOT where the IL loader is unavailable (#3201 / docs/70 / docs/42).
       - name: Native AOT publish of the lyric CLI (#1494)
         working-directory: ${{ github.workspace }}
         run: bash scripts/ci/native-aot-publish-lyric-cli.sh
@@ -5371,7 +5371,7 @@ jobs:
       # CONSUMER that imports the producer as a restored dep
       # (`EmitProjectRequest.restoredDllPaths`) and runs it under `java -jar`.
       # Pins the new `Jvm.Bridge` restored-dependency pipeline: the producer
-      # JAR embeds its own `Lyric.Contract.<Pkg>` JSON as a ZIP entry,
+      # JAR embeds its own package interface as a ZIP entry,
       # `Lyric.RestoredPackages.loadRestoredPackageJvm` reads it back, and the consumer's cross-package
       # registries (erased `Object` fields — no MSIL-style arity-suffixed
       # TypeRef needed) resolve construction/field-read/match against it.
@@ -6205,15 +6205,11 @@ jobs:
           bash scripts/ci-retry-on-signal.sh bash scripts/ci/self-test.sh lyric-compiler/lyric/jimage_self_test.l
           bash scripts/ci/jvm-no-jmods-e2e.sh "$lyric_bin"
 
-      # Compiled-bundle stdlib-source fallback self-test (#4994, the JVM
-      # counterpart of #4980) — exercises the WRITER half (`Jvm.Bridge` now
-      # embeds one `Lyric.Contract.<Pkg>` ZIP entry per project package,
-      # readable back via `Lyric.ContractMeta.readAllContractsFromJarFile`)
-      # and the READER half (`Lyric.Emitter.stdlibSourcesFromCompiledBundleJvm`
-      # reconstructs declaration-only stdlib source from an installed
-      # `Lyric.Stdlib.Jvm.jar`, mirroring the dotnet-side
-      # `stdlibSourcesFromCompiledBundle`), then compiles a real consumer
-      # against the reconstructed source.
+      # Compiled stdlib bundle self-test (#4994, the JVM counterpart of
+      # #4980): `Jvm.Bridge` embeds one `META-INF/lyric/<Pkg>.lyri` entry per
+      # project package, and a release install with no stdlib source loads
+      # `Lyric.Stdlib.Jvm.jar` as a restored dependency through those
+      # interfaces (D1551), then compiles a real consumer against it.
       - name: JVM stdlib compiled-bundle fallback self-test (native lyric test)
         if: ${{ !cancelled() }}
         working-directory: ${{ github.workspace }}
@@ -7477,14 +7473,14 @@ jobs:
       # initializer is part of a package's ABI: consumers inline its value
       # at compile time (`ldc.i4`).  Under separate compilation (per-package
       # emit), the consumer compiles without the producer's source, so the
-      # value must travel in the producer's embedded `Lyric.Contract`
-      # metadata and be re-registered into the consumer's `constValues` from
+      # value must travel in the producer's embedded package interface
+      # and be re-registered into the consumer's `constValues` from
       # the restored dependency.  This builds a dependency exposing
       # `pub val ANSWER: Int = 0x002A`, then a consumer that prints `ANSWER`
       # across a real assembly boundary (a local-path `[dependencies]`
       # entry, which threads the producer DLL as a restored dep), and
       # asserts the inlined value is `42`.  Before slice 1, `ANSWER` was
-      # absent from the dependency's contract, so the consumer could not
+      # absent from the dependency's metadata, so the consumer could not
       # even resolve it.
       - name: Cross-package const inlining (#2592 restored-dep consts)
         background: true
