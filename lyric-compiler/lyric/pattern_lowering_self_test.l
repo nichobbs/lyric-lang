@@ -331,3 +331,16 @@ test "mixed-width bindings: Float and Int arms get distinct verifier slots" {
   assertEqualInt(floatOrIntToInt(AsFloatV(v = 2.5f32)), 1, "Float arm binds v: Float")
   assertEqualInt(floatOrIntToInt(AsIntV(v = 7)), 7, "Int arm binds v: Int")
 }
+
+// A tuple pattern as the variable of a `for` over a slice: the MSIL lowering bound only a plain name there.
+func sumPairs(pairs: in slice[(String, Int)]): Int {
+  var total = 0
+  for (_, v) in pairs {
+    total = total + v
+  }
+  total
+}
+
+test "a for loop over a slice destructures tuple elements" {
+  assertEqualInt(sumPairs([("a", 1), ("b", 2), ("c", 3)]), 6, "tuple pattern over a slice")
+}

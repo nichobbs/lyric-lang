@@ -176,3 +176,27 @@ test "array extern alias binds as a scored static argument (#7610)" {
   assertEqual(strArrGet(dst, 0), "first", "Array.Copy copied index 0")
   assertEqual(strArrGet(dst, 1), "second", "Array.Copy copied index 1")
 }
+
+// `.new()` on a generic extern alias names the open host type; the closed type is the call's result type (#10046).
+extern type HostList[T] = "System.Collections.Generic.List`1"
+
+extern type HostMap[K, V] = "System.Collections.Generic.Dictionary`2"
+
+func hostListOf[T](xs: in slice[T]): HostList[T] {
+  val l: HostList[T] = HostList.new()
+  for x in xs {
+    l.Add(x)
+  }
+  l
+}
+
+test ".new() on a generic extern alias constructs the closed host type (#10046)" {
+  val l = hostListOf([1, 2, 3])
+  assertEqualInt(l.Count, 3, "every element was added")
+  val sized: HostList[String] = HostList.new(8)
+  sized.Add("a")
+  assertEqualInt(sized.Count, 1, "a constructor with a capacity")
+  val m: HostMap[String, Int] = HostMap.new()
+  m.Add("k", 2)
+  assertEqualInt(m.Count, 1, "a dictionary alias")
+}

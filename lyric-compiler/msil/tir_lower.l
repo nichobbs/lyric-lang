@@ -6055,6 +6055,16 @@ func keyHead(key: in String): String {
   }
 }
 
+/// The element or key and value types of a `List` or `Dictionary` value of type `t`, when `fqn` is that class, appended to `into`
+/// (D1449: the two host collections are typed closed; other generic host types are not).
+func addCollectionOwnerArgs(t: in MsilType, fqn: in String, into: in List[MsilType]): Unit {
+  match t {
+    case MConcreteList(e) -> if fqn == "System.Collections.Generic.List`1" { into.add(e) }
+    case MConcreteMap(k, v) -> if fqn == "System.Collections.Generic.Dictionary`2" { into.add(k); into.add(v) }
+    case _ -> ()
+  }
+}
+
 /// A call of a host member: the receiver (an instance member's first argument) and the arguments are lowered in place, each
 /// followed by the coercion the code generator's plan gives it, then the plan's tail makes the call (D1134).
 func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in List[TArg]): Unit {
@@ -6124,6 +6134,14 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
         fail(c, "a host owner type argument of type " + showTy(c, oa))
         return
       }
+    }
+  }
+  // `ListOf.new()` on a `List` or `Dictionary` alias names the open host type; the closed type it constructs is the call's own
+  // result type, and its arguments close the constructor's signature.
+  if kind == 2 and ownerArgs.count == 0 {
+    match msilTyOf(c.env, e.ty) {
+      case Some(rt) -> addCollectionOwnerArgs(rt, member.owner.name, ownerArgs)
+      case None -> ()
     }
   }
   val q = HostCallQuery(
@@ -12584,6 +12602,20 @@ func emitDisposeEnumerator(c: in LCtx, enumSlot: in Int, disp: in Int): Unit {
   c.dead[0] = false
 }
 
+/// The element of a slice at `idx` on the stack: the erased `List` form is read through `IList`, a genuine array by `ldelem`.
+func emitSliceElemAt(c: in LCtx, el: in MsilType, listBacked: in Bool, arrSlot: in Int, idx: in Int): Unit {
+  emit(c, MLdloc(slot = arrSlot))
+  if listBacked {
+    emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
+    emit(c, MLdloc(slot = idx))
+    emit(c, MCallvirt(methodToken = c.env.tokens.ilistGetItem))
+    emitListSliceElem(c, el)
+  } else {
+    emit(c, MLdloc(slot = idx))
+    emitSliceLdelem(c, el)
+  }
+}
+
 /// `for x in slice { body }` over a `T[]` array: by index up to the array's length, each element read once.  With `listBacked`
 /// the slice is the `List<object>` of `sliceListElemTy`: read through `IList`, its count taken once.
 func lowerForSlice(
@@ -12643,21 +12675,19 @@ func lowerForSlice(
         }
       }
       val ix = declareLocal(c, decl.id, el)
-      emit(c, MLdloc(slot = arrSlot))
-      if listBacked {
-        emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
-        emit(c, MLdloc(slot = idx))
-        emit(c, MCallvirt(methodToken = c.env.tokens.ilistGetItem))
-        emitListSliceElem(c, el)
-      } else {
-        emit(c, MLdloc(slot = idx))
-        emitSliceLdelem(c, el)
-      }
+      emitSliceElemAt(c, el, listBacked, arrSlot, idx)
       emit(c, MStloc(slot = ix))
     }
+    // An irrefutable tuple or record pattern: the element into a local, then the pattern's bindings.
     case _ -> {
-      fail(c, "a for loop pattern")
-      return
+      if not irrefutable(pat) {
+        fail(c, "a for loop pattern")
+        return
+      }
+      val tmp = newLocal(c, el)
+      emitSliceElemAt(c, el, listBacked, arrSlot, idx)
+      emit(c, MStloc(slot = tmp))
+      lowerPatTest(c, pat, tmp, el, freshLabel(c))
     }
   }
   lowerExpr(c, body)
