@@ -9303,15 +9303,19 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
       }
     }
   }
+  // Two arguments of one layout (`Char` and `Int`) read differently (#9186), and a value argument has no layout, so
+  // the arguments' own types and lengths are part of the instance's name.
+  val tags = tirInstNameTags(ii.args)
+  val mark = if tags.length > 0 { "#" + tags } else { "" }
   // A value generic has no generic definition the code generator could instantiate: the instance's own TIR body,
-  // with the lengths already substituted, is lowered under a name that writes them.
+  // with the lengths already substituted, is lowered.
   if hasValueArg {
     return instantiateTirBody(
       ctx,
       maps,
       fsym,
       decl,
-      instIrName(ipkg + "." + bare + "#" + tirInstNameTags(ii.args) + "." + decl.params.count.toString(), envTys)
+      instIrName(ipkg + "." + bare + mark + "." + decl.params.count.toString(), envTys)
     )
   }
   // The AST monomorphiser specialised the generic away (a call made from the body of a generic protected type is
@@ -9324,7 +9328,7 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
       maps,
       fsym,
       decl,
-      instIrName(ipkg + "." + bare + "." + decl.params.count.toString(), envTys)
+      instIrName(ipkg + "." + bare + mark + "." + decl.params.count.toString(), envTys)
     )
   }
   val pkg = match mapGet(ctx.genericFnPkg, gkey) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "105") }
@@ -9334,7 +9338,7 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   }
   // The instance's own TIR body is lowered under the name of the generic definition and the argument layouts; a body that does
   // not lower leaves the instance unregistered, and the call that needs it fails the build with its reason.
-  val tirIr = instIrName(pkg + "." + fd.name + "." + fd.params.count.toString(), envTys)
+  val tirIr = instIrName(pkg + "." + fd.name + mark + "." + fd.params.count.toString(), envTys)
   instantiateTirBody(ctx, maps, fsym, decl, tirIr)
 }
 
