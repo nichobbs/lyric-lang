@@ -1587,6 +1587,18 @@ func keyText(key: in Option[String]): String {
   }
 }
 
+func satellitesText(satellites: in List[LF.LockedSatellite]): String {
+  var text = ""
+  for s in satellites {
+    text = text + (if text.length > 0 { "," } else { "" }) + s.triple + "=" + s.contentSha512
+  }
+  if text.length > 0 {
+    text
+  } else {
+    "none"
+  }
+}
+
 pub func runRestore(mfPath: in String, lockedMode: in Bool): Int {
   runRestoreFor(mfPath, lockedMode, "")
 }
@@ -1930,12 +1942,25 @@ func restoreDependencies(
         source = pkgEntry.source,
         sha512 = nupkgSha,
         path = pkgEntry.path,
-        key = pkgEntry.key
+        key = pkgEntry.key,
+        satellites = pkgEntry.satellites
       )
     )
     ui = ui + 1
   }
   lf = LF.LockFile(formatVersion = lf.formatVersion, packages = upgraded)
+
+  // The satellites of each native library (docs/76 §8.2): every published triple is recorded in the lock, and the
+  // ones a native build of this project needs are downloaded and checked against the index.
+  match restoreSatellites(manifest, mfDir, pkgName, lf, restoreTarget) {
+    case Ok(updated) -> {
+      lf = updated
+    }
+    case Err(why) -> {
+      printErr("restore: " + why)
+      return 1
+    }
+  }
 
   // Third pass: a registry or git dependency whose package carries a plugin
   // artifact is a source generator (D266).  Its signature must verify, and
@@ -1989,7 +2014,8 @@ func restoreDependencies(
                   source = entry.source,
                   sha512 = entry.sha512,
                   path = entry.path,
-                  key = Some(value = gen.keyId)
+                  key = Some(value = gen.keyId),
+                  satellites = entry.satellites
                 )
               )
             }
@@ -2046,6 +2072,13 @@ func restoreDependencies(
               "restore: --locked: '" + resolved.name + "' version changed: locked='" + locked.version + "' resolved='" +
                 resolved.version +
                 "'"
+            )
+            lockMismatch = true
+          } else if satellitesText(locked.satellites) != satellitesText(resolved.satellites) {
+            printErr(
+              "restore: --locked: '" + resolved.name + "' satellites changed: locked=" + satellitesText(locked.satellites) +
+                " resolved=" +
+                satellitesText(resolved.satellites)
             )
             lockMismatch = true
           } else if keyText(locked.key) != keyText(resolved.key) {

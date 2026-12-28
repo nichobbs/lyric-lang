@@ -333,6 +333,10 @@ version = "2.65.0"
 source  = "nuget"
 ```
 
+A registry package that is a native library with satellites (docs/76 §8) also
+carries one `satellite = "<triple> <content_sha512>"` line per published
+satellite, and the file is then `version = 2` (D1582).
+
 Member-level lock files are not supported — workspace resolution is unified.
 The lock file is committed to version control so that CI and contributors
 reproduce the same dep graph.

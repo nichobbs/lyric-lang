@@ -524,6 +524,34 @@ test "lyric.lock keeps a generator's pinned key id" {
   }
 }
 
+test "lyric.lock keeps a native library's satellite records" {
+  val satellites: List[LF.LockedSatellite] = newList()
+  satellites.add(LF.LockedSatellite(triple = "x86_64-unknown-linux-gnu", contentSha512 = "ab12"))
+  satellites.add(LF.LockedSatellite(triple = "aarch64-apple-darwin", contentSha512 = "cd34"))
+  val entry = LF.LockedPackage(
+    name = "Acme.Native",
+    version = "1.0.0",
+    source = "nuget:https://api.nuget.org/v3/index.json",
+    sha512 = Some(value = "AB"),
+    path = None,
+    satellites = satellites
+  )
+  val text = LF.serializeLockFile(LF.addOrUpdatePackage(LF.emptyLockFile(), entry))
+  assertTrue(Str.contains(text, "version = 2"), "a lock with satellites is format 2")
+  assertTrue(Str.contains(text, "satellite = \"aarch64-apple-darwin cd34\""), "one line per satellite")
+  match LF.parseLockFile(text) {
+    case Ok(back) -> match LF.findPackage(back, "Acme.Native") {
+      case Some(p) -> {
+        assertEqualInt(p.satellites.count, 2, "both satellites")
+        assertEqual(p.satellites[1].contentSha512, "cd34", "the hash")
+      }
+      case None -> assertTrue(false, "the package was lost")
+    }
+    case Err(e) -> assertTrue(false, "the lock file does not parse back: " + e)
+  }
+  assertTrue(Str.contains(LF.serializeLockFile(LF.emptyLockFile()), "version = 1"), "a lock without satellites stays 1")
+}
+
 test "runRestore --locked: fails closed when neither lock file nor resolved dependency has a SHA-512 digest" {
   val dir = npmTempDir()
   val depDir = Path.join(dir, "unhashed-dep")

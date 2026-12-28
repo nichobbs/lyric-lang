@@ -712,7 +712,12 @@ pub func nativeStdlibTriple(triple: in String): String {
 /// The triple a satellite package of a build for this host is named for (docs/76 §2.1): without the OS version or the
 /// Linux vendor, and `aarch64` for Apple's `arm64`.
 pub func hostSatelliteTriple(): String {
-  val t = nativeStdlibTriple(detectHostTriple())
+  satelliteTripleFor(detectHostTriple())
+}
+
+/// The triple a satellite package of a build for `triple` is named for.
+pub func satelliteTripleFor(triple: in String): String {
+  val t = nativeStdlibTriple(triple)
   if Str.startsWith(t, "arm64-apple-") {
     "aarch64" + Str.substring(t, 5)
   } else {
