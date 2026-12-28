@@ -26,3 +26,8 @@ differ only in the compiler's build stamp).
 Two tests of `jvm_generic_call_result_cross_package_self_test.l` read the deleted
 `JvmFuncSig.recordRetClass` directly (#7194) and went with it; the three tests
 that build and run the #6929 and #7195 programs stay.
+
+The registry's parameter names and default expressions and the case fields'
+default expressions had no reader either: the typed IR's call and construction
+nodes already carry every defaulted argument. The passes that kept them up to
+date (`refreshOwnDefaultsJvm`, `refreshMethodDefaultsJvm`) are deleted with them.

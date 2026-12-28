@@ -1186,138 +1186,6 @@ func rollbackNewKeys[V](m: in Map[String, V], before: in Map[String, Bool]): Uni
   }
 }
 
-// A package's function signatures and record fields enter the bundle-wide
-// registries from its raw parsed file, before its middle end runs (see
-// `resolveTypeAliases`).  The middle end rewrites declared defaults: a
-// widening a parameter or field default needs becomes an explicit conversion
-// there (`Lyric.Mono.desugarCheckedFile`, #7811).  A call or construction that
-// omits the argument lowers the REGISTERED default, so point the package's own
-// entries at the middle-ended defaults before its code is generated.  The
-// registered lists are shared by every key a declaration is registered under,
-// so updating them in place updates each key.  Methods' `<class>#<method>`
-// signatures are refreshed the same way (`refreshMethodDefaultsJvm`, #7820).
-func refreshOwnDefaultsJvm(
-  file: in SourceFile,
-  registry: in Map[String, JvmFuncSig],
-  caseReg: in Map[String, List[JvmCaseField]],
-): Unit {
-  val owner = pkgJvmOwner(file.packageDecl.path)
-  for it in file.items {
-    match it.kind {
-      case IFunc(decl) -> match mapGet(registry, owner + "::" + decl.name + "@" + toString(decl.params.count)) {
-        case Some(sig) -> if sig.owner == owner and sameParamNamesJvm(sig.paramNames, decl.params) and sig.paramDefaults.count == decl.params.count {
-          var pi = 0
-          while pi < decl.params.count {
-            sig.paramDefaults[pi] = decl.params[pi].dflt
-            pi = pi + 1
-          }
-        }
-        case None -> ()
-      }
-      case IRecord(decl) -> refreshRecordFieldDefaultsJvm(caseReg, owner + "/" + decl.name, decl.members)
-      case IExposedRec(decl) -> refreshRecordFieldDefaultsJvm(caseReg, owner + "/" + decl.name, decl.members)
-      case IOpaque(decl) -> {
-        val names: List[String] = newList()
-        val defaults: List[Option[Expr]] = newList()
-        for m in decl.members {
-          match m {
-            case OMField(fd) -> {
-              names.add(fd.name)
-              defaults.add(fd.dflt)
-            }
-            case OMInvariant(_) -> ()
-          }
-        }
-        refreshCaseFieldDefaultsJvm(caseReg, owner + "/" + decl.name, names, defaults)
-      }
-      case IProtected(decl) -> {
-        val names: List[String] = newList()
-        val defaults: List[Option[Expr]] = newList()
-        for m in decl.members {
-          match m {
-            case PMField(pf) -> match pf {
-              case PFVar(nm, _, init, _, _, _) -> {
-                names.add(nm)
-                defaults.add(init)
-              }
-              case PFLet(nm, _, init, _, _, _) -> {
-                names.add(nm)
-                defaults.add(init)
-              }
-              case PFImmutable(fd) -> {
-                names.add(fd.name)
-                defaults.add(fd.dflt)
-              }
-            }
-            case _ -> ()
-          }
-        }
-        refreshCaseFieldDefaultsJvm(caseReg, owner + "/" + decl.name, names, defaults)
-      }
-      case _ -> ()
-    }
-  }
-  refreshMethodDefaultsJvm(file, registry)
-}
-
-func sameParamNamesJvm(names: in List[String], params: in List[Param]): Bool {
-  if names.count != params.count {
-    return false
-  }
-  var i = 0
-  while i < params.count {
-    if names[i] != params[i].name {
-      return false
-    }
-    i = i + 1
-  }
-  true
-}
-
-func refreshRecordFieldDefaultsJvm(
-  caseReg: in Map[String, List[JvmCaseField]],
-  cls: in String,
-  members: in List[RecordMember],
-): Unit {
-  val names: List[String] = newList()
-  val defaults: List[Option[Expr]] = newList()
-  for m in members {
-    match m {
-      case RMField(fd) -> {
-        names.add(fd.name)
-        defaults.add(fd.dflt)
-      }
-      case _ -> ()
-    }
-  }
-  refreshCaseFieldDefaultsJvm(caseReg, cls, names, defaults)
-}
-
-func refreshCaseFieldDefaultsJvm(
-  caseReg: in Map[String, List[JvmCaseField]],
-  cls: in String,
-  names: in List[String],
-  defaults: in List[Option[Expr]],
-): Unit {
-  match mapGet(caseReg, cls) {
-    case Some(flds) -> {
-      var i = 0
-      while i < flds.count {
-        val f = flds[i]
-        var j = 0
-        while j < names.count {
-          if names[j] == f.name {
-            flds[i] = JvmCaseField(name = f.name, ty = f.ty, dflt = defaults[j])
-          }
-          j = j + 1
-        }
-        i = i + 1
-      }
-    }
-    case None -> ()
-  }
-}
-
 /// The first package of `built` with the functions, symbols and names of the instances package (the last, when `Tir.Mono`
 /// ran) added to it.
 func mergeInstances(built: in List[TirBuild.PackageBuild]): TirBuild.PackageBuild {
@@ -1768,7 +1636,6 @@ func codegenPackageInto(
   // `file` here already has its `alias X = ...` references resolved — see
   // `runMiddleEnd`'s #6404 comment; every caller of `codegenPackageInto`
   // passes `runMiddleEnd`'s result straight through.
-  refreshOwnDefaultsJvm(file, registry, caseReg)
   val pkg = codegenPackageWithSigsSeeded(file, registry, caseReg, autoFfi, externSeed, unsafeFieldLockNames, tir)
   val pool = poolNew()
   val classFiles = lowerPackage(pkg, pool)
@@ -2122,12 +1989,8 @@ func collectDeriveFreeSigs(
           // registered here, and its call site passes the place by the mode.
           val noTypeParams: List[String] = newList()
           val params = holderAwareParamTypes(decl.params, owner, false, noTypeParams, externTypes)
-          val paramNames: List[String] = newList()
-          val paramDefaults: List[Option[Expr]] = newList()
           var pi = 0
           while pi < decl.params.count {
-            paramNames.add(decl.params[pi].name)
-            paramDefaults.add(decl.params[pi].dflt)
             pi = pi + 1
           }
           val ret = match decl.ret { case Some(te) -> typeExprToJvmExtern(te, owner, externTypes); case None -> JVoid }
@@ -2135,8 +1998,6 @@ func collectDeriveFreeSigs(
             owner = owner,
             params = params,
             ret = ret,
-            paramNames = paramNames,
-            paramDefaults = paramDefaults,
             isIface = false,
             // A dot-named derive function is mangled into `TypeName$member`
             // (a range checker has no dot and keeps its name) so it doesn't
@@ -2228,12 +2089,8 @@ func collectWovenSigsMatching(
           // `docs/56`) resolves through the extern-type maps first, falling
           // back to the same-package guess.
           val params: List[JvmType] = holderAwareParamTypes(decl.params, owner, false, newList(), externTypes)
-          val paramNames: List[String] = newList()
-          val paramDefaults: List[Option[Expr]] = newList()
           var pi = 0
           while pi < decl.params.count {
-            paramNames.add(decl.params[pi].name)
-            paramDefaults.add(decl.params[pi].dflt)
             pi = pi + 1
           }
           val ret = match decl.ret { case Some(te) -> typeExprToJvmExtern(te, owner, externTypes); case None -> JVoid }
@@ -2241,8 +2098,6 @@ func collectWovenSigsMatching(
             owner = owner,
             params = params,
             ret = ret,
-            paramNames = paramNames,
-            paramDefaults = paramDefaults,
             isIface = false,
             // `matchName` only ever matches `__aspect_*`/B'-mode-synthesised
             // names, never a dotted `TypeName.member` — always bare, matching
@@ -2499,12 +2354,8 @@ func collectMonoSpecializedSigs(
           // `NoSuchMethodError` at runtime against the real, correctly
           // typed specialised method (#3432).
           val params: List[JvmType] = holderAwareParamTypes(decl.params, owner, false, newList(), externTypes)
-          val paramNames: List[String] = newList()
-          val paramDefaults: List[Option[Expr]] = newList()
           var pi = 0
           while pi < decl.params.count {
-            paramNames.add(decl.params[pi].name)
-            paramDefaults.add(decl.params[pi].dflt)
             pi = pi + 1
           }
           // A specialised async generator's factory returns the synthesised
@@ -2529,8 +2380,6 @@ func collectMonoSpecializedSigs(
             owner = owner,
             params = params,
             ret = ret,
-            paramNames = paramNames,
-            paramDefaults = paramDefaults,
             isIface = false,
             // `Lyric.Mono.specFuncName` appends `__<Args>` to `base` (the
             // original `decl.name`) unconditionally — a specialisation of a
@@ -4361,17 +4210,6 @@ pub func compileProjectToJarBundledWithRestored(
     }
   }
 
-  // The entry package's code is generated before any bundled package's middle
-  // end runs, so the defaults it splices from a bundled package's functions
-  // and records would still be the raw ones, without the conversions the
-  // middle end adds (#7811).  Check and desugar each bundled package that
-  // declares defaults now, and register the result.
-  for bf in toBundle {
-    if pipeFileDeclaresDefaults(bf) {
-      refreshOwnDefaultsJvm(pipeCheckedDefaults(bf, importedPkgs), registry, caseReg)
-    }
-  }
-
   // User package first (its codegen failing is always fatal).  Its type-check
   // errors gate fatally (they are about the program the user actually wrote).
   // #6678: label the gate with the real on-disk path when known (the SAME
@@ -4658,9 +4496,7 @@ pub func compileProjectToJarBundledWithRestored(
   // and therefore missed free functions like `Point.equals` / `Color.show`,
   // causing the call sites to fall through to the `invokevirtual Object`
   // guess — a NoSuchMethodError at runtime (#3139).
-  // Use the narrow `collectDeriveFreeSigs` (only `.`-named items) rather
-  // than the full `collectFileSigs` to avoid the stage-0 bootstrap
-  // List[Option[Expr]] miscompile on paramDefaults.add().
+  // The narrow `collectDeriveFreeSigs` registers only the `.`-named items.
   collectDeriveFreeSigs(
     uf,
     registry,

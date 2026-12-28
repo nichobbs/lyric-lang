@@ -3059,8 +3059,6 @@ pub func registerModuleValSig(
             owner = owner,
             params = newList(),
             ret = vty,
-            paramNames = newList(),
-            paramDefaults = newList(),
             isIface = false,
             // `getstatic`, never `invoke*` — recorded for symmetry.
             jvmMethodName = vname
@@ -3348,12 +3346,8 @@ pub func collectFileSigsSeeded(
         // alias before erasure — see the `aliasTargets` comment above.
         val resolvedParams = resolveParamsFuncAlias(aliasTargets, decl.params)
         val params = holderAwareParamTypes(resolvedParams, owner, false, sigTps, externTypes)
-        val paramNames: List[String] = newList()
-        val paramDefaults: List[Option[Expr]] = newList()
         var pi = 0
         while pi < decl.params.count {
-          paramNames.add(decl.params[pi].name)
-          paramDefaults.add(decl.params[pi].dflt)
           pi = pi + 1
         }
         // The declared return type, through a function-type alias (#6393).
@@ -3378,8 +3372,6 @@ pub func collectFileSigsSeeded(
           owner = owner,
           params = params,
           ret = ret,
-          paramNames = paramNames,
-          paramDefaults = paramDefaults,
           isIface = false,
           // A no-op (returns `decl.name` unchanged) for a plain free
           // function; mangles a dot-named function's name into
@@ -3608,8 +3600,6 @@ pub func collectFileSigsSeeded(
           owner = distClass,
           params = fromParams,
           ret = JRef(className = distClass),
-          paramNames = noParamNames,
-          paramDefaults = noParamDefaults,
           isIface = false,
           // Lives on `distClass`, its OWN dedicated class — nothing to
           // mangle against (#7501).
@@ -3638,8 +3628,6 @@ pub func collectFileSigsSeeded(
           owner = distClass,
           params = tryFromParams,
           ret = JRef(className = "Std/Core/Result"),
-          paramNames = noParamNames,
-          paramDefaults = noParamDefaults,
           isIface = false,
           // Lives on `distClass`, its OWN dedicated class — nothing to
           // mangle against (#7501).
@@ -3864,8 +3852,6 @@ pub func collectFileSigsSeeded(
             owner = enumCls,
             params = newList(),
             ret = JRef(className = enumCls),
-            paramNames = newList(),
-            paramDefaults = newList(),
             isIface = false,
             // `getstatic`, never `invoke*` — recorded for symmetry.
             jvmMethodName = ecn
@@ -4058,12 +4044,8 @@ func registerInstanceSigErased(
     case Some(te) -> typeExprToJvmErasedExtern(te, owner, typeParams, externTypes)
     case None -> JVoid
   }
-  val paramNames: List[String] = newList()
-  val paramDefs: List[Option[Expr]] = newList()
   var pi = 0
   while pi < filteredParams.count {
-    paramNames.add(filteredParams[pi].name)
-    paramDefs.add(filteredParams[pi].dflt)
     pi = pi + 1
   }
   val key = className + "#" + methodName
@@ -4074,8 +4056,6 @@ func registerInstanceSigErased(
       owner = className,
       params = ps,
       ret = ret,
-      paramNames = paramNames,
-      paramDefaults = paramDefs,
       isIface = false,
       // `invokevirtual`/`invokeinterface` under its own plain name —
       // never a dot-named registrant, nothing to mangle.
@@ -4104,12 +4084,8 @@ func registerInstanceSigImplExtern(
   val filteredParams = stripLeadingSelfParam(params)
   val ps = implParamTypesToJvm(filteredParams, owner, externTypes)
   val ret = match retOpt { case Some(te) -> implTypeExprToJvm(te, owner, externTypes); case None -> JVoid }
-  val paramNames: List[String] = newList()
-  val paramDefs: List[Option[Expr]] = newList()
   var pi = 0
   while pi < filteredParams.count {
-    paramNames.add(filteredParams[pi].name)
-    paramDefs.add(filteredParams[pi].dflt)
     pi = pi + 1
   }
   val noTypeParams: List[String] = newList()
@@ -4121,73 +4097,12 @@ func registerInstanceSigImplExtern(
       owner = className,
       params = ps,
       ret = ret,
-      paramNames = paramNames,
-      paramDefaults = paramDefs,
       isIface = false,
       // `invokevirtual`/`invokeinterface` under its own plain name —
       // never a dot-named registrant, nothing to mangle.
       jvmMethodName = methodName
     )
   )
-}
-
-/// Point the `<class>#<method>` signatures `file`'s own record, exposed
-/// record, protected type, `impl` and interface methods registered (from the
-/// raw parsed file, `collectFileSigsSeeded`) at `file`'s parameter defaults:
-/// the middle end rewrites a default that widens into an explicit conversion
-/// (#7811), and a call omitting the argument lowers the registered default
-/// (#7820).  A signature is refreshed only when it is the one registered for
-/// this declaration (same owner and parameter names).
-pub func refreshMethodDefaultsJvm(file: in SourceFile, registry: in Map[String, JvmFuncSig]): Unit {
-  val owner = segmentsToJvmPath(file.packageDecl.path.segments)
-  for it in file.items {
-    match it.kind {
-      case IRecord(decl) -> {
-        for m in decl.members {
-          match m {
-            case RMFunc(fn) -> refreshOneMethodDefaultsJvm(registry, owner + "/" + decl.name, fn.name, fn.params)
-            case _ -> ()
-          }
-        }
-      }
-      case IExposedRec(decl) -> {
-        for m in decl.members {
-          match m {
-            case RMFunc(fn) -> refreshOneMethodDefaultsJvm(registry, owner + "/" + decl.name, fn.name, fn.params)
-            case _ -> ()
-          }
-        }
-      }
-      case IProtected(decl) -> {
-        for m in decl.members {
-          match m {
-            case PMEntry(ed) -> refreshOneMethodDefaultsJvm(registry, owner + "/" + decl.name, ed.name, ed.params)
-            case PMFunc(fn) -> refreshOneMethodDefaultsJvm(registry, owner + "/" + decl.name, fn.name, fn.params)
-            case _ -> ()
-          }
-        }
-      }
-      case IImpl(decl) -> {
-        val tgtClass = typeExprToJvmClass(decl.target, owner)
-        for m in decl.members {
-          match m {
-            case IMplFunc(fn) -> refreshOneMethodDefaultsJvm(registry, tgtClass, fn.name, fn.params)
-            case IMplAssoc(_) -> ()
-          }
-        }
-      }
-      case IInterface(decl) -> {
-        for m in decl.members {
-          match m {
-            case IMSig(sig) -> refreshOneMethodDefaultsJvm(registry, owner + "/" + decl.name, sig.name, sig.params)
-            case IMFunc(fn) -> refreshOneMethodDefaultsJvm(registry, owner + "/" + decl.name, fn.name, fn.params)
-            case IMAssoc(_) -> ()
-          }
-        }
-      }
-      case _ -> ()
-    }
-  }
 }
 
 // Register an instance or interface method's signature under `key`
@@ -4198,45 +4113,9 @@ func addMethodSigJvm(into: in Map[String, JvmFuncSig], key: in String, sig: in J
   if not into.containsKey(key) {
     into.add(key, sig)
   }
-  val arityKey = key + "/" + toString(sig.paramNames.count)
+  val arityKey = key + "/" + toString(sig.params.count)
   if not into.containsKey(arityKey) {
     into.add(arityKey, sig)
-  }
-}
-
-func refreshOneMethodDefaultsJvm(
-  registry: in Map[String, JvmFuncSig],
-  cls: in String,
-  methodName: in String,
-  params: in List[Param],
-): Unit {
-  val real = stripLeadingSelfParam(params)
-  refreshMethodSigDefaultsJvm(mapGet(registry, cls + "#" + methodName + "/" + toString(real.count)), cls, real)
-  refreshMethodSigDefaultsJvm(mapGet(registry, cls + "#" + methodName), cls, real)
-}
-
-// Refresh `found`'s parameter defaults from `real` when it is the method
-// they declare: same owner and the same parameter names.
-func refreshMethodSigDefaultsJvm(found: in Option[JvmFuncSig], cls: in String, real: in List[Param]): Unit {
-  match found {
-    case Some(sig) -> {
-      if sig.owner != cls or sig.paramNames.count != real.count or sig.paramDefaults.count != real.count {
-        return
-      }
-      var i = 0
-      while i < real.count {
-        if sig.paramNames[i] != real[i].name {
-          return
-        }
-        i = i + 1
-      }
-      var k = 0
-      while k < real.count {
-        sig.paramDefaults[k] = real[k].dflt
-        k = k + 1
-      }
-    }
-    case None -> ()
   }
 }
 
@@ -4281,12 +4160,8 @@ func registerIfaceSig(
     case Some(te) -> typeExprToJvmErasedExtern(te, owner, typeParams, externTypes)
     case None -> JVoid
   }
-  val pNames: List[String] = newList()
-  val pDefs: List[Option[Expr]] = newList()
   var pi = 0
   while pi < realParams.count {
-    pNames.add(realParams[pi].name)
-    pDefs.add(realParams[pi].dflt)
     pi = pi + 1
   }
   val key = ifClass + "#" + methodName
@@ -4297,8 +4172,6 @@ func registerIfaceSig(
       owner = ifClass,
       params = ps,
       ret = ret,
-      paramNames = pNames,
-      paramDefaults = pDefs,
       isIface = true,
       // `invokeinterface` under its own plain name — never a dot-named
       // registrant, nothing to mangle.
@@ -4325,8 +4198,6 @@ func registerStaticWireSig(
         owner = wireClass,
         params = params,
         ret = ret,
-        paramNames = newList(),
-        paramDefaults = newList(),
         isIface = false,
         // Lives on `wireClass`, its OWN dedicated class — nothing to
         // mangle against (#7501).
@@ -4400,8 +4271,7 @@ pub func collectFileCasesExtern(
                       tps,
                       externTypes,
                       localTypeNames
-                    ),
-                    dflt = None
+                    )
                   )
                 )
                 case UFPos(ty, _) -> flds.add(
@@ -4413,8 +4283,7 @@ pub func collectFileCasesExtern(
                       tps,
                       externTypes,
                       localTypeNames
-                    ),
-                    dflt = None
+                    )
                   )
                 )
               }
@@ -4442,8 +4311,7 @@ pub func collectFileCasesExtern(
                     tps,
                     externTypes,
                     localTypeNames
-                  ),
-                  dflt = f.dflt
+                  )
                 )
               )
               case _ -> {
@@ -4477,8 +4345,7 @@ pub func collectFileCasesExtern(
                     tps,
                     externTypes,
                     localTypeNames
-                  ),
-                  dflt = f.dflt
+                  )
                 )
               )
               case _ -> {
@@ -4509,22 +4376,19 @@ pub func collectFileCasesExtern(
                   case PFVar(name, ty, init, _, _, _) -> flds.add(
                     JvmCaseField(
                       name = name,
-                      ty = typeExprToJvmErasedExtern(ty, owner, protTps, externTypes),
-                      dflt = init
+                      ty = typeExprToJvmErasedExtern(ty, owner, protTps, externTypes)
                     )
                   )
                   case PFLet(name, ty, init, _, _, _) -> flds.add(
                     JvmCaseField(
                       name = name,
-                      ty = typeExprToJvmErasedExtern(ty, owner, protTps, externTypes),
-                      dflt = init
+                      ty = typeExprToJvmErasedExtern(ty, owner, protTps, externTypes)
                     )
                   )
                   case PFImmutable(f) -> flds.add(
                     JvmCaseField(
                       name = f.name,
-                      ty = typeExprToJvmErasedExtern(f.ty, owner, protTps, externTypes),
-                      dflt = f.dflt
+                      ty = typeExprToJvmErasedExtern(f.ty, owner, protTps, externTypes)
                     )
                   )
                 }
@@ -4556,8 +4420,7 @@ pub func collectFileCasesExtern(
                 case OMField(f) -> flds.add(
                   JvmCaseField(
                     name = f.name,
-                    ty = typeExprToJvmErasedExtern(f.ty, owner, genericParamNames(decl.generics), externTypes),
-                    dflt = f.dflt
+                    ty = typeExprToJvmErasedExtern(f.ty, owner, genericParamNames(decl.generics), externTypes)
                   )
                 )
                 case OMInvariant(_) -> ()

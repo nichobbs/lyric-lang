@@ -41,8 +41,6 @@ pub record JvmFuncSig {
   owner: String          // JVM internal host-class name, e.g. "Std/Testing"
   params: List[JvmType]   // declared parameter types, in order
   ret: JvmType         // declared return type (JVoid for Unit)
-  paramNames: List[String]              // declared parameter names (empty = unknown)
-  paramDefaults: List[Option[Expr]]     // default expr per param (None = no default)
   // True when `owner` is a JVM interface (a Lyric `interface` item), so the
   // call site must emit `invokeinterface` — `invokevirtual` against an
   // interface owner fails class-load verification ("Found interface X, but
@@ -88,13 +86,6 @@ pub record JvmFuncSig {
 pub record JvmCaseField {
   name: String
   ty: JvmType
-  // This field's declared default-value expression (`name: Type = expr`),
-  // when the source `FieldDecl` carries one.  `None` for union-case fields
-  // (no default syntax) and protected-type fields.  A construction call site that omits this
-  // field falls back to lowering `dflt` instead of the JVM zero value
-  // (#5908) — passed explicitly at every construction site, same reason as
-  // `paramIdx` above.
-  dflt: Option[Expr]
 }
 
 // If `ty` is a bare reference to one of `tps` (a generic type parameter), return
