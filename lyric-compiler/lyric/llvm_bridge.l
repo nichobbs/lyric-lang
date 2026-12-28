@@ -948,14 +948,7 @@ func checkBundledStdlibPackage(pkg: in String, file: in SourceFile, stdlib: in N
       return Some(value = file)
     }
     traceStdlibCheckCache("uncacheable", pkg)
-    return Some(
-      value = lowerArraySites(
-        lowerRecordSites(lowerCharOperandSites(file, tcRes.symbols), tcRes.symbols),
-        tcRes.symbols,
-        false,
-        false
-      )
-    )
+    return Some(value = lowerArraySites(lowerRecordSites(file, tcRes.symbols), tcRes.symbols, false, false))
   }
   DiagUtil.diagReportAndAbortInPkg(stdlibDiagLabel(pkg, stdlib), errors)
   None
