@@ -1028,7 +1028,6 @@ pub func compileToMsilWithVersion(
   // Middle end (`Lyric.Pipeline` owns the order).  Type errors in a single-file build are fatal, matching the project path.  The AST
   // monomorphiser does not run on this target (the typed IR monomorphises), so it is given no generic functions; the checker is given the
   // stdlib interface and record declarations for method-call and field-projection return inference (#3813).
-  val noMonoFuncs: List[FunctionDecl] = newList()
   val stdlibIfaces = collectStdlibInterfaceDecls(stdlibPkgs)
   val stdlibRecs = collectStdlibRecordDecls(stdlibPkgs)
   val noDeriveImports: List[Item] = newList()
@@ -1063,7 +1062,6 @@ pub func compileToMsilWithVersion(
   val singleFileTirInterner: List[DefPathInterner] = newList()
   singleFileTirInterner.add(newDefPathInterner())
   val singleFileOpts = MiddleEndOptions(
-    skipAstMono = true,
     genericInterfaces = true,
     carriedFunctionsOnly = true,
     externIterResolver = msilIterResolver(newMsilHostIterIndex(newList())),
@@ -1077,13 +1075,11 @@ pub func compileToMsilWithVersion(
     contractsEnabled = contractsEnabled,
     checkedSourceOut = newList(),
     memberRecvClassesOut = newMap(),
-    foreignRecvClasses = true,
     methodCallAritiesOut = newMap(),
     calleeSitesOut = singleFileCalleeSites,
     rangeSubjectsOut = singleFileRangeSubjects,
     typeArgCalleesOut = singleFileTypeArgCallees,
     genericItemsOut = newList(),
-    collectGenericItems = false,
     foreignValueRecordsOut = newList(),
     arraysAsLists = true,
     stringSurface = SMSClosed,
@@ -1098,7 +1094,7 @@ pub func compileToMsilWithVersion(
     tirOut = singleFileTirOut,
     sharedInterner = singleFileTirInterner
   )
-  val file = match pipeCheckAndMono(file0, importedPkgs, noDeriveImports, noMonoFuncs, stdlibIfaces, stdlibRecs, singleFileOpts) {
+  val file = match pipeCheckAndMono(file0, importedPkgs, noDeriveImports, stdlibIfaces, stdlibRecs, singleFileOpts) {
     case Some(f) -> f
     case None -> return false
   }
@@ -1642,7 +1638,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // package's declared imports.
   // The AST monomorphiser does not run on this target (the typed IR monomorphises, D1527), so it is given no generic functions; the checker is
   // given the interface and record declarations below for method-call and field-projection return inference (#3813).
-  val noMonoFuncs: List[FunctionDecl] = newList()
   // Interface decls (in-bundle + stdlib + restored), fed to the monomorphizer
   // for method-call return inference on interface-typed receivers (#3813).
   val allImportedIfaceDecls: List[InterfaceDecl] = newList()
@@ -1797,7 +1792,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val projIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
     val projTirOut: List[TirBuild.PackageBuild] = newList()
     val projOpts = MiddleEndOptions(
-      skipAstMono = true,
       genericInterfaces = true,
       carriedFunctionsOnly = true,
       externIterResolver = msilIterResolver(hostIterIx),
@@ -1811,13 +1805,11 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       contractsEnabled = contractsEnabled,
       checkedSourceOut = newList(),
       memberRecvClassesOut = newMap(),
-      foreignRecvClasses = true,
       methodCallAritiesOut = newMap(),
       calleeSitesOut = projCalleeSites,
       rangeSubjectsOut = projRangeSubjects,
       typeArgCalleesOut = projTypeArgCallees,
       genericItemsOut = newList(),
-      collectGenericItems = false,
       foreignValueRecordsOut = newList(),
       arraysAsLists = true,
       ioForbiddenReason = pp.ioForbiddenReason,
@@ -1835,7 +1827,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       tirOut = projTirOut,
       sharedInterner = projTirInterner
     )
-    val monoFile = match pipeCheckAndMono(pp.file, importedPkgs, importedItems, noMonoFuncs, allImportedIfaceDecls, allImportedRecordDecls, projOpts) {
+    val monoFile = match pipeCheckAndMono(pp.file, importedPkgs, importedItems, allImportedIfaceDecls, allImportedRecordDecls, projOpts) {
       case Some(f) -> f
       case None -> return false
     }
@@ -2661,7 +2653,6 @@ func checkOptions(
     methodCallAritiesOut = newMap(),
     typeArgCalleesOut = newMap(),
     genericItemsOut = newList(),
-    collectGenericItems = false,
     foreignValueRecordsOut = newList(),
     ioForbiddenReason = ioForbiddenReason,
     arraysAsLists = true,
