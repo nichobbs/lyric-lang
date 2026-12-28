@@ -37,23 +37,26 @@ confirm.
 
 ## 2. The artifact
 
-For each target triple: a static archive of native object files, **and** the
-same code as LLVM bitcode for cross-library link-time optimisation, with one
-`.lyri` per package. A library may be published in several **variants** (§8.3);
-each is a complete, self-describing directory:
+For each target triple: per package of the library, a static archive of native
+object files **and** the same code as LLVM bitcode for cross-library link-time
+optimisation, with its `.lyri` and build record (D1570, D1580). A library may be
+published in several **variants** (§8.3); each is a complete, self-describing
+directory:
 
 ```
-lyric-native/<variant>/lib<Name>.a       native objects (<Name>.lib on Windows)
-lyric-native/<variant>/lib<Name>.lto.a   ThinLTO bitcode (<Name>.lto.lib on Windows)
-lyric-native/<variant>/<Pkg>.lyri        one per package
-lyric-native/<variant>/native.toml       the build record, below
+lyric-native/<variant>/lib<Pkg>.a          native objects
+lyric-native/<variant>/lib<Pkg>.lto.a      ThinLTO bitcode
+lyric-native/<variant>/<Pkg>.lyri          the package interface
+lyric-native/<variant>/<Pkg>.native.toml   the build record, below
 ```
+
+The archive names are the same on every platform, Windows included.
 
 The tree is the content of one per-triple satellite package (§8.1), so the
 triple is in the package name, not in the path.
 
-`native.toml` is written by the producer and read before anything else. It is
-kept outside the interface so that no interface format change is needed for it:
+`<Pkg>.native.toml` is written by the producer and read before anything else. It
+is kept outside the interface so that no interface format change is needed for it:
 
 | Field | Purpose |
 |---|---|
