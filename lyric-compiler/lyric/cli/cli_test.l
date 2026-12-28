@@ -2086,9 +2086,10 @@ func cmdTestManifest(
       noDefaultFeatures,
       testTarget,
       depTemplatePkgsList,
-      depPackageFeatures
+      depPackageFeatures,
+      false
     )
-    if targetNative and (nativeUnsupportedDeps(manifest, lockFileOf(mfDir, wsCtxOpt)) or transitiveUnsupported) {
+    if targetNative and (nativeUnsupportedDeps(manifest, lockFileOf(mfDir, wsCtxOpt), false) or transitiveUnsupported) {
       return 1
     }
     var jdpi = 0

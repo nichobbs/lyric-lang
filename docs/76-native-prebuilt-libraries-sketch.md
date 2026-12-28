@@ -582,8 +582,12 @@ satellite; it does not yet download one back to check it (§8.2 step 3).
 version 2, D1582) and, for a native or targetless restore, downloads and checks
 the ones the project's triples need (B0073 unreadable index, B0074 missing
 satellite, B0075 content mismatch). Downloading every listed satellite to check
-its existence comes with cross-compiled publishing (N-P4). Consuming a restored
-library in a build and variants are still to come.
+its existence comes with cross-compiled publishing (N-P4). `lyric build
+--target native` of an executable links the restored satellite of the target
+triple in the implicit variant of its profile, verified against the lock
+(B0074 to B0077); `lyric restore` follows a library's own dependencies and takes
+`--triple`. `lyric test`, publishing a library that depends on a published one,
+named variants and requested features are still to come.
 
 Not done yet: the record has no dependency versions (N-P3), and `lld` older than
 the bitcode's `llvm_major` is not diagnosed before the link (with `--lto`, N-P3).

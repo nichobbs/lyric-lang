@@ -2967,6 +2967,7 @@ pub func pipeCallsiteTir(
       own.add(pb)
     }
   }
+  // No package outside `own` is visible: a compiled library's functions are called as they are.
   val done = TirCallsite.rewriteCallsites(interner, own, newList())
   val res: List[TirBuild.PackageBuild] = newList()
   var k = 0

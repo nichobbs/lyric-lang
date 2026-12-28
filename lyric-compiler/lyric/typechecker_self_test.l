@@ -125,7 +125,7 @@ func diagMessageFor(cr: in CheckResult, code: in String): String {
 }
 
 // #6418: mirrors the real per-target pipeline's alias-resolution step
-// (`Msil.Bridge.resolveTypeAliasesMsil` / `Jvm.Bridge.resolveTypeAliases`,
+// (`Msil.Bridge.resolveTypeAliasesMsil` and the JVM bridge,
 // both `Lyric.TypeAliasResolve.resolveAliasesInFile` over
 // `Lyric.BareFuncRef.collectFuncAliasTargets`), so a checker-level test can
 // observe its effect. Plain `parseCheck` alone runs only the checker's OWN

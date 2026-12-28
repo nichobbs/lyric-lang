@@ -686,6 +686,7 @@ func cmdRestore(argv: in slice[String]): Int {
   var generateShims = false
   var forceShims = false
   var restoreTarget = ""
+  var requestedTriple = ""
   val updates: List[String] = newList()
 
   var i = 1
@@ -713,6 +714,14 @@ func cmdRestore(argv: in slice[String]): Int {
         i += 2
       } else {
         printErr("restore: --target requires one of dotnet, jvm, native")
+        return 1
+      }
+    } else if arg == "--triple" {
+      if i + 1 < argv.length {
+        requestedTriple = argv[i + 1]
+        i += 2
+      } else {
+        printErr("restore: --triple requires a target triple")
         return 1
       }
     } else if arg == "--locked" {
@@ -743,7 +752,7 @@ func cmdRestore(argv: in slice[String]): Int {
   val mfPath = match discoverManifest(manifestArg) { case Some(p) -> p; case None -> "lyric.toml" }
 
   val noCarried: Map[String, String] = newMap()
-  val rc = runRestoreWith(mfPath, lockedMode, updates, noCarried, restoreTarget)
+  val rc = runRestoreWith(mfPath, lockedMode, updates, noCarried, restoreTarget, requestedTriple)
   if rc != 0 or not generateShims {
     return rc
   }
@@ -1614,7 +1623,7 @@ pub func runRestore(mfPath: in String, lockedMode: in Bool): Int {
 func runRestoreFor(mfPath: in String, lockedMode: in Bool, restoreTarget: in String): Int {
   val noUpdates: List[String] = newList()
   val noCarried: Map[String, String] = newMap()
-  runRestoreWith(mfPath, lockedMode, noUpdates, noCarried, restoreTarget)
+  runRestoreWith(mfPath, lockedMode, noUpdates, noCarried, restoreTarget, "")
 }
 
 /// `runRestore`, accepting a new signing key for each generator in `updates`
@@ -1626,6 +1635,7 @@ func runRestoreWith(
   updates: in List[String],
   carriedKeys: in Map[String, String],
   restoreTarget: in String,
+  requestedTriple: in String,
 ): Int {
   val manifestOpt = match File.readText(mfPath) {
     case Ok(text) -> match Mf.parseManifest(text, mfPath) {
@@ -1646,7 +1656,7 @@ func runRestoreWith(
       case None -> ()
     }
   }
-  val rc = restoreDependencies(mfPath, lockedMode, updates, carriedKeys, restoreTarget)
+  val rc = restoreDependencies(mfPath, lockedMode, updates, carriedKeys, restoreTarget, requestedTriple)
   if rc != 0 or restoreTarget == "" {
     return rc
   }
@@ -1660,12 +1670,20 @@ func runRestoreWith(
   }
 }
 
+func withRequestedTriple(triples: in List[String], requested: in String): List[String] {
+  if requested.length > 0 and not stringListContains(triples, requested) {
+    triples.add(requested)
+  }
+  triples
+}
+
 func restoreDependencies(
   mfPath: in String,
   lockedMode: in Bool,
   updates: in List[String],
   carriedKeys: in Map[String, String],
   restoreTarget: in String,
+  requestedTriple: in String,
 ): Int {
   val mfText = match File.readText(mfPath) {
     case Ok(text) -> text
@@ -1745,7 +1763,7 @@ func restoreDependencies(
     }
   }
   if anyPrebuilt {
-    for e in restoreNativeLibs(nativeDecls, restoreTriples(manifest)) {
+    for e in restoreNativeLibs(nativeDecls, withRequestedTriple(restoreTriples(manifest), requestedTriple)) {
       printErr("restore: " + e)
       exitCode = 1
     }
@@ -1952,7 +1970,7 @@ func restoreDependencies(
 
   // The satellites of each native library (docs/76 §8.2): every published triple is recorded in the lock, and the
   // ones a native build of this project needs are downloaded and checked against the index.
-  match restoreSatellites(manifest, mfDir, pkgName, lf, restoreTarget) {
+  match restoreSatellites(manifest, mfDir, pkgName, lf, restoreTarget, requestedTriple) {
     case Ok(updated) -> {
       lf = updated
     }

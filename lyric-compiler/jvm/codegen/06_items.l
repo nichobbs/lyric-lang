@@ -190,24 +190,6 @@ pub func setupStaticParamSlotsAndHolders(
   }
 }
 
-// The name a registry key registers a callable under, without the key's
-// package/type qualifier (`a/b/f`, `Cls#m`, `pkg::f`) or arity (`f@2`).
-func bareCalleeName(key: in String): String {
-  var stop = key.length
-  var start = 0
-  var i = 0
-  while i < stop {
-    val c = key[i]
-    if c == '@' {
-      stop = i
-    } else if c == '/' or c == '#' or c == ':' {
-      start = i + 1
-    }
-    i = i + 1
-  }
-  key.substring(start, stop - start)
-}
-
 /// An absent host member, built where its type is known: a `None` written in the arm of a `match` over another `Option` is the
 /// scrutinee's own value to the stage-0 emitter, which then fails the cast to this `Option` at run time (#9621).  The emitter
 /// is fixed (D951), but this compiler is built in stage 1 by the last released compiler, so the workaround goes once a release
@@ -6794,7 +6776,6 @@ func makeFloatingStringHelperFunc(
   closureAcc: in List[LClosure],
   usedRuntimeHelpers: in List[String],
   importsStdString: in Bool,
-  aliasTargets: in Map[String, TypeExpr],
   isFloat: in Bool,
 ): LFunc {
   val strTy = JRef(className = "java/lang/String")
@@ -6840,7 +6821,6 @@ func addFloatingStringHelpers(
   closureAcc: in List[LClosure],
   usedRuntimeHelpers: in List[String],
   importsStdString: in Bool,
-  aliasTargets: in Map[String, TypeExpr],
 ): Unit {
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricDStr") {
     fns.add(
@@ -6856,7 +6836,6 @@ func addFloatingStringHelpers(
         closureAcc,
         usedRuntimeHelpers,
         importsStdString,
-        aliasTargets,
         false
       )
     )
@@ -6875,7 +6854,6 @@ func addFloatingStringHelpers(
         closureAcc,
         usedRuntimeHelpers,
         importsStdString,
-        aliasTargets,
         true
       )
     )
@@ -8383,8 +8361,7 @@ pub func codegenPackageWithSigsSeeded(
     opaqueTypes,
     closureAcc,
     usedRuntimeHelpers,
-    importsStdString,
-    aliasTargets
+    importsStdString
   )
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricFfiChar") {
     fns.add(makeFfiCharHelperFunc())

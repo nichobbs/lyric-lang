@@ -597,8 +597,9 @@ top-level function with `requires:` binds its arguments, calls
 `__lyric_pre_<f>` with the caller's site and then `__lyric_body_<f>`; the
 function itself keeps its check for calls within its package, through
 interfaces and function values. The message is the clause's text plus
-`(called at <package>/<file>:<line>:<column>)`. Restored libraries, members of
-types, `async` functions, `out`/`inout` parameters and declaration sites are
+`, declared at <package>/<file>:<line> (called at <package>/<file>:<line>:<column>)`
+(D1604). Restored libraries, members of types, `async` functions and
+`out`/`inout` parameters are
 tracked in #10393.
 
 docs/08 §6.1's premise order is unchanged; only who evaluates the

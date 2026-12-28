@@ -33,7 +33,6 @@ import Lyric.ModeChecker
 import Lyric.ContractElaborator
 import Lyric.Propagate
 import Lyric.AliasRewriter as Aliases
-import Lyric.BareFuncRef as BFR
 import Lyric.TypeAliasResolve as TAR
 import Lyric.Resolve.{perFileImports}
 import Lyric.Weaver as Weaver
@@ -697,30 +696,6 @@ func jvmStringSurface(): StringMethodSurface {
     jvmStringSurfaceCell.add(SMSOpen(hostMethods = instanceMethodNames(buildAutoFfiCtx(), "java.lang.String")))
   }
   jvmStringSurfaceCell[0]
-}
-
-// #6404: resolve `alias X = ...` references in `file` to their underlying
-// `TypeExpr`, structurally, once. Must run BEFORE ANY signature/case/ctor
-// registration reads the file — `compileProjectToJarBundledWithFeatures`
-// pre-registers the user package's own signatures/cases/ctors (bundle-wide,
-// first-wins registries) from the raw parsed file, well before its own
-// `runMiddleEnd` call, so resolving any later (post-middle-end, or only
-// inside `codegenPackageInto`) is too late: those registries would already
-// have cached the unresolved alias name and every consumer — including the
-// package's OWN later, correctly-resolved codegen — loses to the stale
-// first-wins entry. Resolving here, right after parse + wire-expand +
-// import-alias-rewrite and before type-check, is also harmless to
-// type-check diagnostics: `alias` is fully transparent (language reference),
-// so the type checker already treats an alias and its target as the same
-// type — this can only change diagnostic WORDING (`Meters` vs `Long`), never
-// pass/fail. See `Lyric.TypeAliasResolve`'s module doc for the full design
-// rationale. STALE CLAIM CORRECTED (#6413): this pass was originally JVM-only
-// on the belief MSIL's `cctx.aliasTargets` (#3673) covered MSIL universally —
-// the #6410/#6411 review round found a shape it didn't (`alias L = List`
-// used as a generic-application head) and wired this SAME pass into
-// `Msil.Bridge` too (D-progress-748). Both bridges now run it.
-func resolveTypeAliases(file: in SourceFile): SourceFile {
-  TAR.resolveAliasesInFile(BFR.collectFuncAliasTargets(file), file)
 }
 
 // `array[N, T]` is a `List[T]` on this target (D167), except that one of a
@@ -2883,7 +2858,7 @@ func jvmProjectFrontEnd(
     }
     // #6404: resolve every project package's `alias X = ...` references
     // before ANYTHING (type-check, signature/case/ctor registration below,
-    // codegen) reads the file — see `resolveTypeAliases`'s comment.
+    // codegen) reads the file — see `Lyric.TypeAliasResolve`.
     // The checker's copy substitutes only the package's own aliases: it
     // expands an imported alias in the declaring package's scope, where the
     // names in the target need not be imported by this package (#8894).  The

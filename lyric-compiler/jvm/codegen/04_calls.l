@@ -1299,18 +1299,6 @@ func coerceArgTo(insns: in List[LInsn], fromTy: in JvmType, toTy: in JvmType): U
   }
 }
 
-// True when `modes` declares at least one `out`/`inout` parameter.
-func anyHolderMode(modes: in List[ParamMode]): Bool {
-  var i = 0
-  while i < modes.count {
-    if isHolderMode(modes[i]) {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 // Lower a method call on a receiver: recv.memberName(args...).
 // Numeric / character primitives accepted by the conversion intrinsics
 // (`.toInt()` etc., #1901).  `JBoolean` is excluded — not a numeric type.

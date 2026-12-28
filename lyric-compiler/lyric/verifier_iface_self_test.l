@@ -744,3 +744,12 @@ test "the precondition of an imported inout or out function is checked, and the 
   val stale = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  val _ = Lib.inc(y)\n  assert(y == 1)\n}\n")
   assertTrue(summaryHasCounterexample(stale), "the old value is gone after the call")
 }
+
+test "an imported Unit function's contract is applied (#10383)" {
+  val lib = "@axiom\npackage Lib\n\npub func reset(x: out Int): Unit\n  ensures: x == 0\n\npub func take(a: Int): Unit\n  requires: a > 0\n"
+  val i = builtInterface(lib)
+  val ok = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 7\n  Lib.reset(y)\n  assert(y == 0)\n  Lib.take(1)\n}\n")
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveWith(i, "@proof_required\n", "func f(): Unit {\n  Lib.take(0)\n}\n")
+  assertTrue(summaryHasCounterexample(bad), "the precondition fails")
+}
