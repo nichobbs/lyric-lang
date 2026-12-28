@@ -36,6 +36,13 @@ echo "staged the prebuilt native stdlib in $(( $(date +%s) - stage_start ))s"
 du -sh "$release/lib/native-std"
 du -sh "$release/lib/native-std"/*/libLyric.Stdlib.a "$release/lib/native-std"/*/libLyric.Stdlib.lto.a
 
+# Every standard library package must be servable from the set: a `source_only` record makes a program that reaches
+# it compile the whole library from source (#10368).
+if grep -l '^source_only = true' "$release/lib/native-std"/*/*.native.toml; then
+  echo "native-stdlib-prebuilt-e2e: FAILED: the packages above are source_only" >&2
+  exit 1
+fi
+
 mkdir "$work/app"
 cat > "$work/app/app.l" <<'LYRIC'
 package App
@@ -144,8 +151,7 @@ expect_b0070() { # what
   fi
 }
 
-# A package the set cannot serve (Std.Buffer's generics have quantified contracts) builds from the stdlib sources a
-# release also ships.
+# Std.Buffer's generics have quantified contracts; the set still serves them, with no standard library source (#10368).
 cat > "$work/app/buffer.l" <<'LYRIC'
 package BufferApp
 
@@ -158,15 +164,13 @@ func main(): Int {
   0
 }
 LYRIC
-mkdir -p "$release/lib/std" "$work/buffer"
-cp -R "$REPO_ROOT/lyric-stdlib/std/." "$release/lib/std/"
+mkdir -p "$work/buffer"
 cp "$work/app/buffer.l" "$work/buffer/"
 got="$(cd "$work/buffer" && env -u LYRIC_STD_PATH -u LYRIC_RT_PATH "$exe" build --target native buffer.l -o buffer >&2 && ./buffer)"
 if [ "$got" != "10" ]; then
   echo "native-stdlib-prebuilt-e2e: FAILED: the Std.Buffer program printed '$got'" >&2
   exit 1
 fi
-rm -rf "$release/lib/std"
 
 triple_dir="$(echo "$release"/lib/native-std/*)"
 cp "$triple_dir/libLyric.Stdlib.a" "$work/saved.a"

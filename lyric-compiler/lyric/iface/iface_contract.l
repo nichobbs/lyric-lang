@@ -68,6 +68,7 @@ pub func contractCarriable(e: in TExpr): Bool {
         case IkString -> true
         case IkList -> true
         case IkMap -> true
+        case IkBuffer -> true
         case _ -> false
       }
       howOk and contractCarriable(recv) and contractCarriable(idx)
