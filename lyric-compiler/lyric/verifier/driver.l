@@ -587,13 +587,16 @@ func importedCallee(fn: in FunctionDecl): Option[FunctionDecl] {
     }
     match p.mode {
       case PMIn -> ()
-      case _ -> { writes = true }
+      case _ -> {
+        writes = true
+      }
     }
     names.add(p.name)
   }
+  // No written result type is `Unit`.
   match fn.ret {
     case Some(rt) -> if not isUnitType(rt) and not calleeTypeAdmitted(rt, tparams) { return None }
-    case None -> return None
+    case None -> ()
   }
   for tp in tparams {
     var fixed = false
@@ -719,10 +722,6 @@ func namesOnlyIn(e: in Expr, names: in List[String]): Bool {
   true
 }
 
-// A parameter or result type an imported callee may have: a primitive, one
-// of its type parameters, or an array (of literal length), slice or buffer
-// of one.  `buffer` is the built-in buffer as the callee's package has it;
-// the caller's scope decides whether it is modelled (`builtinBufferKey`).
 // A `Unit` result carries no value, so a call is its contract and its effect on `out`/`inout` arguments.
 func isUnitType(te: in TypeExpr): Bool {
   match te.kind {
@@ -731,6 +730,10 @@ func isUnitType(te: in TypeExpr): Bool {
   }
 }
 
+// A parameter or result type an imported callee may have: a primitive, one
+// of its type parameters, or an array (of literal length), slice or buffer
+// of one.  `buffer` is the built-in buffer as the callee's package has it;
+// the caller's scope decides whether it is modelled (`builtinBufferKey`).
 func calleeTypeAdmitted(te: in TypeExpr, tparams: in List[String]): Bool {
   match te.kind {
     case TRef(path) -> primitiveTypeName(te) or (path.segments.count == 1 and tparams.contains(path.segments[0]))

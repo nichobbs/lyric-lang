@@ -544,7 +544,8 @@ func entryOwnerName(owner: in String): String {
   owner
 }
 
-/// Whether the simple name `owner` ends in starts with `prefix`: a user name that merely contains it does not.
+/// Whether the simple name in `owner` (after its last qualifying dot) starts with `prefix`: a user name that merely
+/// contains it does not.
 func namesEntry(owner: in String, prefix: in String): Bool {
   owner.startsWith(prefix) or owner.contains("." + prefix)
 }

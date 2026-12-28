@@ -127,6 +127,15 @@ test "a requires clause is asserted first, with the AST pass's message" {
   assertTrue(ms[0] == "PreconditionViolated: App.f requires x > 0", "the message: " + ms[0])
 }
 
+test "a user name that merely contains a generated entry prefix keeps its own name" {
+  val src = "package App\nfunc my__lyric_pre_f(x: Int): Int\n  requires: x > 0\n{ x }\n"
+  val e = elabOf(src)
+  assertVerifies(e, "requires")
+  val ms = messagesOf(e, "my__lyric_pre_f")
+  assertEqualInt(ms.count, 1, "one assertion")
+  assertTrue(ms[0] == "PreconditionViolated: App.my__lyric_pre_f requires x > 0", "the message: " + ms[0])
+}
+
 test "an ensures clause runs after the body with result bound" {
   val e = elabOf("package App\nfunc f(x: Int): Int\n  ensures: result >= x\n{ x + 1 }\n")
   assertVerifies(e, "ensures")
