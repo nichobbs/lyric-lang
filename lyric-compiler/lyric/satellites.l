@@ -175,18 +175,18 @@ func unquotedArray(value: in String): Option[List[String]] {
     if c != "\"" {
       return None
     }
-    var end = i + 1
-    while end < inner.length and Str.substring(inner, end, 1) != "\"" {
-      end = end + (if Str.substring(inner, end, 1) == "\\" { 2 } else { 1 })
+    var close = i + 1
+    while close < inner.length and Str.substring(inner, close, 1) != "\"" {
+      close = close + (if Str.substring(inner, close, 1) == "\\" { 2 } else { 1 })
     }
-    if end >= inner.length {
+    if close >= inner.length {
       return None
     }
-    match unquoted(Str.substring(inner, i, end - i + 1)) {
+    match unquoted(Str.substring(inner, i, close - i + 1)) {
       case Some(s) -> items.add(s)
       case None -> return None
     }
-    i = end + 1
+    i = close + 1
   }
   Some(value = items)
 }
