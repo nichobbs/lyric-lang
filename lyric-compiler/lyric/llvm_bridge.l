@@ -1564,7 +1564,6 @@ pub func compileToNativeWithFeatures(
   // F0045 accepts and rejects the same programs on every target.
   val optsCheckedOut: List[SourceFile] = newList()
   val optsRecvOut: Map[String, String] = newMap()
-  val optsCallArities: Map[String, Int] = newMap()
   val optsCallees: Map[String, String] = newMap()
   val optsRangeSubjects: Map[String, String] = newMap()
   val optsTirOut: List[TirBuild.PackageBuild] = newList()
@@ -1576,7 +1575,6 @@ pub func compileToNativeWithFeatures(
     noSingleFileFiles,
     optsCheckedOut,
     optsRecvOut,
-    optsCallArities,
     optsGenericItems,
     newList(),
     "",
@@ -1777,7 +1775,7 @@ pub func compileToNativeWithFeatures(
       }
     }
   }
-  units.add(unitOf(userFile, reachable, true, optsCallArities, false, optsCallees, tirInputs))
+  units.add(unitOf(userFile, reachable, true, false, tirInputs))
   appendBundledUnits(toBundle, reachable, units, tirByPkg)
 
   linkAndEmitNative(
@@ -2213,10 +2211,6 @@ func compileNativeProject(
 
   // Middle-end every own file against the shared stdlib+sibling pool.
   val ownFiles: List[SourceFile] = newList()
-  // Each own file's `methodCallAritiesOut` (#7828), parallel to `ownFiles`.
-  val ownCallArities: List[Map[String, Int]] = newList()
-  // Each own file's `calleeSitesOut` (docs/70 phase 2d), parallel to `ownFiles`.
-  val ownCallees: List[Map[String, String]] = newList()
   val ownTir: List[List[LlvmTir.TirUnitInput]] = newList()
   // The built TIR of each own package, with the index of its entry in `ownTir`, and the bundled
   // packages' (`stdBuilds`): all are checked with `projInterner` so `pipeMonoTir` reads the project as
@@ -2263,7 +2257,6 @@ func compileNativeProject(
     // #7198: see the other `MiddleEndOptions` construction site in this file.
     val optsCheckedOut: List[SourceFile] = newList()
     val optsRecvOut: Map[String, String] = newMap()
-    val optsCallArities: Map[String, Int] = newMap()
     val optsCallees: Map[String, String] = newMap()
     val optsRangeSubjects: Map[String, String] = newMap()
     val optsGenericItems: List[Item] = newList()
@@ -2283,7 +2276,6 @@ func compileNativeProject(
       nativePkgFilesAt(pk, mei),
       optsCheckedOut,
       optsRecvOut,
-      optsCallArities,
       optsGenericItems,
       optsForeignRecords,
       if mei < pk.count { pk[mei].ioForbiddenReason } else { "" },
@@ -2342,8 +2334,6 @@ func compileNativeProject(
       }
       case None -> ()
     }
-    ownCallArities.add(optsCallArities)
-    ownCallees.add(optsCallees)
     val ownTirInputs: List[LlvmTir.TirUnitInput] = newList()
     if optsTirOut.count > 0 {
       ownBuilds.add(optsTirOut[0])
@@ -2674,35 +2664,14 @@ func compileNativeProject(
       }
     }
   }
-  val noSites: Map[String, String] = newMap()
   val units: List[CodegenUnit] = newList()
   if mainOwnIdx >= 0 {
-    units.add(
-      unitOf(
-        ownFiles[mainOwnIdx],
-        reachable,
-        true,
-        ownCallArities[mainOwnIdx],
-        false,
-        ownCallees[mainOwnIdx],
-        ownTir[mainOwnIdx]
-      )
-    )
+    units.add(unitOf(ownFiles[mainOwnIdx], reachable, true, false, ownTir[mainOwnIdx]))
   }
   var uoi = 0
   while uoi < ownFiles.count {
     if uoi != mainOwnIdx {
-      units.add(
-        unitOf(
-          ownFiles[uoi],
-          reachable,
-          not prunedPkg[uoi],
-          ownCallArities[uoi],
-          prunedPkg[uoi],
-          if prunedPkg[uoi] { noSites } else { ownCallees[uoi] },
-          ownTir[uoi]
-        )
-      )
+      units.add(unitOf(ownFiles[uoi], reachable, not prunedPkg[uoi], prunedPkg[uoi], ownTir[uoi]))
     }
     uoi = uoi + 1
   }
@@ -3195,7 +3164,6 @@ func nativeMiddleEndOptions(
   files: in List[String],
   checkedOut: in List[SourceFile],
   recvClassesOut: in Map[String, String],
-  aritiesOut: in Map[String, Int],
   genericItemsOut: in List[Item],
   foreignRecordsOut: in List[ForeignValueRecord],
   ioForbiddenReason: in String,
@@ -3228,7 +3196,7 @@ func nativeMiddleEndOptions(
     contractsEnabled = contractsEnabled,
     checkedSourceOut = checkedOut,
     memberRecvClassesOut = recvClassesOut,
-    methodCallAritiesOut = aritiesOut,
+    methodCallAritiesOut = newMap(),
     calleeSitesOut = calleesOut,
     rangeSubjectsOut = rangeSubjectsOut,
     typeArgCalleesOut = newMap(),
@@ -3285,17 +3253,7 @@ func nativeCheckFront(
   ioForbiddenReason: in String,
   sink: in DiagSink,
 ): Unit {
-  val opts = nativeMiddleEndOptions(
-    label,
-    files,
-    newList(),
-    newMap(),
-    newMap(),
-    newList(),
-    newList(),
-    ioForbiddenReason,
-    true
-  )
+  val opts = nativeMiddleEndOptions(label, files, newList(), newMap(), newList(), newList(), ioForbiddenReason, true)
   val _ = pipeCheckFront(file, importedPkgs, opts, sink)
 }
 
@@ -3728,13 +3686,11 @@ func appendBundledUnits(
 ): Unit {
   var bi = 0
   while bi < toBundle.count {
-    val noArities: Map[String, Int] = newMap()
-    val noSites: Map[String, String] = newMap()
     val tir: List[LlvmTir.TirUnitInput] = match mapGet(tirByPkg, dottedPath(toBundle[bi].packageDecl.path)) {
       case Some(t) -> t
       case None -> newList()
     }
-    val u = unitOf(toBundle[bi], reachable, false, noArities, false, noSites, tir)
+    val u = unitOf(toBundle[bi], reachable, false, false, tir)
     if u.fns.count > 0 or u.externs.count > 0 or u.records.count > 0 or u.unions.count > 0 or u.enums.count > 0 or u.distincts.count > 0 or u.interfaces.count > 0 {
       units.add(u)
     }
@@ -6168,9 +6124,7 @@ func unitOf(
   f0: in SourceFile,
   reachable: in Map[String, Bool],
   lowerAll: in Bool,
-  arities: in Map[String, Int],
   isDep: in Bool = false,
-  callees: in Map[String, String] = newMap(),
   tir: in List[LlvmTir.TirUnitInput] = newList(),
 ): CodegenUnit {
   // A member body's bare field references as `self.<name>` (#8264), as
@@ -6318,8 +6272,6 @@ func unitOf(
     importsStdString = fileImportsStdString(f),
     imports = fileImportPackages(f),
     reexports = collectReexportNames(f.imports),
-    methodCallArities = arities,
-    calleeSites = callees,
     deadProtecteds = deadProtecteds,
     tir = tir
   )
@@ -7712,8 +7664,7 @@ func visitForInit(
 /// The codegen unit of a prebuilt package: its declarations, none of them lowered.
 func prebuiltUnitOf(p: in PrebuiltPackage, file: in SourceFile): CodegenUnit {
   val reachable: Map[String, Bool] = newMap()
-  val arities: Map[String, Int] = newMap()
-  val unit = unitOf(hoistModuleValInits(file), reachable, true, arities)
+  val unit = unitOf(hoistModuleValInits(file), reachable, true)
   val dtors: Map[String, String] = newMap()
   for d in p.buildRecord.dtors {
     dtors[d.typeName] = d.symbol

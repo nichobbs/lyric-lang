@@ -68,9 +68,8 @@ pub record TirUnitInput {
   /// On the same unit: the impl methods with type parameters of their own, one row per (interface instance, method,
   /// closed type arguments, implementor) (D901).  The vtable of an implementor has a slot for each row of its interface.
   implMethodInsts: List[TirMono.ImplMethodInst] = newList()
-  /// On the instances unit: the non-generic top-level functions of every package of the bundle, which a unit that
-  /// carries another package's generic (D273) lowers a private helper of from: the AST path copies the helper into the
-  /// asking package as `__priv_<Pkg>_<name>__copy`, and its TIR is the original function's.
+  /// On the instances unit: the non-generic top-level functions of every package of the bundle, whose structural renderers'
+  /// standard-library callees the reachability walk roots (`instanceCalleeRoots`).
   sharedFuncs: List[TFnDecl] = newList()
   /// On the instances unit: the module-level values of every package of the bundle (docs/70 section 6.2, D1035), which a
   /// unit that reads another package's literal value inlines from its typed initialiser.
@@ -1219,89 +1218,6 @@ func branchValue(c: in LCtx, x: in TExpr, wantRef: in Bool): Val {
   val r = if wantRef { own(c, v) } else { discard(c, v); v }
   popTemps(c)
   r
-}
-
-/// The spelling of `t` in the name the AST monomorphiser (`Lyric.Mono.specFuncName`) gives a
-/// specialised function: a scalar or declared type by its bare name, a generic instance as its
-/// head, `_` and its arguments.  The AST path names a specialisation after how the source spelled
-/// the argument, so this is a guess that the caller checks against the names that exist; None for a
-/// shape it does not cover.  A type of a package other than `home`, the package the copy is made in, is
-/// spelled by its whole package path, `.` as `_` (`Std_Core_Option_Int`, #9879, D1280); a type of `home`
-/// keeps its bare name; an empty `home` spells every type bare.
-pub func tirAstTypeKey(
-  names: in Map[Int, String], byInst: in Map[Int, TirMono.InstanceInfo], home: in String, t: in Ty
-): Option[String] {
-  match t {
-    case TPrim(k) -> Some(value = primKindName(k))
-    // The AST specialiser spells a length argument `V3` (`Ints.sum__V3`, D169, D173).
-    case TLen(n) -> Some(value = "V" + toString(n))
-    case TRefined(u, _, _, _, _, _) -> tirAstTypeKey(names, byInst, home, u)
-    case TNamed(sym, args) -> if args.count > 0 {
-      None
-    } else {
-      match mapGet(names, sym.id) {
-        case None -> None
-        case Some(key) -> {
-          val head = match Str.indexOf(key, "[") { case Some(b) -> Str.substring(key, 0, b); case None -> key }
-          val bare0 = match Str.lastIndexOf(head, "::") { case Some(i) -> Str.substring(head, i + 2); case None -> head }
-          val tpkg = match Str.lastIndexOf(head, "::") { case Some(i) -> Str.substring(head, 0, i); case None -> "" }
-          val bare = if home.length > 0 and tpkg.length > 0 and tpkg != home {
-            Str.replace(tpkg, ".", "_") + "_" + bare0
-          } else {
-            bare0
-          }
-          match mapGet(byInst, sym.id) {
-            case None -> Some(value = bare)
-            case Some(ii) -> {
-              var acc = bare
-              for a in ii.args {
-                match tirAstTypeKey(names, byInst, home, a) {
-                  case Some(k) -> {
-                    acc = acc + "_" + k
-                  }
-                  case None -> return None
-                }
-              }
-              Some(value = acc)
-            }
-          }
-        }
-      }
-    }
-    // The AST specialiser spells `array[4, Int]` `ArrV4_Int` (`Lyric.Mono.typeExprKey`).
-    case TArray(len, el) -> match len {
-      case ALKnown(n) -> match tirAstTypeKey(names, byInst, home, el) {
-        case Some(k) -> Some(value = "ArrV" + toString(n) + "_" + k)
-        case None -> None
-      }
-      case _ -> None
-    }
-    case TExtern(h) -> {
-      // `List[Int]` and `Map[K, V]` are the extern `List<T>` and `Dictionary<K, V>`; the AST name spells the
-      // argument as the source did, the surface name and its arguments.
-      var acc = match h.name {
-        case "System.Collections.Generic.List`1" -> "List"
-        case "System.Collections.Generic.Dictionary`2" -> "Map"
-        case n -> {
-          val tick = match Str.indexOf(n, "`") { case Some(i) -> Str.substring(n, 0, i); case None -> n }
-          match Str.lastIndexOf(tick, ".") {
-            case Some(i) -> Str.substring(tick, i + 1)
-            case None -> tick
-          }
-        }
-      }
-      for a in h.args {
-        match tirAstTypeKey(names, byInst, home, a) {
-          case Some(k) -> {
-            acc = acc + "_" + k
-          }
-          case None -> return None
-        }
-      }
-      Some(value = acc)
-    }
-    case _ -> None
-  }
 }
 
 /// The type argument `t` of a generic instance as the code generator instantiates the generic with
