@@ -9217,14 +9217,16 @@ func tirArgSemanticTags(open: in String, ts: in List[Tir.Ty]): String {
 /// The instance `decl` of a generic function lowered from its own TIR body under `irName`, once (`fnInstCache`).
 /// False when the body does not lower: the caller stays on the AST path and nothing is left in the module.
 func instantiateTirBody(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int, decl: in Tir.TFnDecl, irName: in String): Bool {
-  if maps.fnNames.containsKey(fsym) {
+  // An `async` instance is named in the coroutine table, which its call sites read.
+  val table = if decl.isAsync { maps.asyncFns } else { maps.fnNames }
+  if table.containsKey(fsym) {
     return tirInstMiss(fsym, "8")
   }
   if ctx.fnInstCache.containsKey(irName) {
-    maps.fnNames.add(fsym, irName)
+    table.add(fsym, irName)
     return true
   }
-  maps.fnNames.add(fsym, irName)
+  table.add(fsym, irName)
   match lowerWithTuples(ctx, maps, decl) {
     case Err(f) -> {
       if f.hard {
@@ -9233,7 +9235,7 @@ func instantiateTirBody(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int, decl: i
       if LlvmTir.tirTraceRequested() {
         Console.error("native via-TIR: " + irName + " stays on the AST path: " + f.reason)
       }
-      maps.fnNames.remove(fsym)
+      table.remove(fsym)
       false
     }
     case Ok(l) -> {
@@ -9264,7 +9266,10 @@ func instantiateTirBody(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int, decl: i
       for pp in l.fn.params {
         pts.add(pp.ty)
       }
-      ctx.fnInstCache.add(irName, NFnInst(irName = irName, paramTys = pts, retTy = l.fn.retTy, isAsync = false))
+      ctx.fnInstCache.add(irName, NFnInst(irName = irName, paramTys = pts, retTy = l.fn.retTy, isAsync = decl.isAsync))
+      if decl.isAsync and ctx.usesAsync.count == 0 {
+        ctx.usesAsync.add(1)
+      }
       true
     }
   }
@@ -10584,10 +10589,7 @@ pub func codegenNativeBundle(
     // COFF merges the copies only when each is in a COMDAT; Mach-O has none and needs none.
     val coroLinkage = if isSome(separate) { "weak_odr" } else { "" }
     val comdat = isSome(separate) and Str.contains(triple, "windows")
-    for wrapper in [
-      coroWrapperDefine("lyric_coro_resume", "llvm.coro.resume"),
-      coroWrapperDefine("lyric_coro_destroy", "llvm.coro.destroy")
-    ] {
+    for wrapper in [coroWrapperDefine("lyric_coro_resume", "llvm.coro.resume"), coroWrapperDefine("lyric_coro_destroy", "llvm.coro.destroy")] {
       val attributes: List[String] = newList()
       for a in wrapper.attributes {
         attributes.add(a)
