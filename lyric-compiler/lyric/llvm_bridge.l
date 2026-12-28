@@ -2093,12 +2093,32 @@ pub func compileProjectToNativeWithShape(
 ): Bool {
   val mode = Environment.getVarOrDefault(prebuiltSwitch, "")
   val prebuiltDir = Environment.getVarOrDefault(prebuiltDirSwitch, "")
+  val libraryDir = Environment.getVarOrDefault(libraryDirSwitch, "")
   val flags: List[String] = newList()
   for f in extraClangFlags {
     flags.add(f)
   }
   if (mode.length > 0 or prebuiltDir.length > 0) and Environment.getVarOrDefault(prebuiltSanitizeSwitch, "") == "1" {
     flags.add("-fsanitize=address")
+  }
+  if libraryDir.length > 0 {
+    if shape.length > 0 or isWasmTriple(normalizeNativeTriple(triple)) {
+      Console.error("error[N0027]: " + libraryDirSwitch + " builds libraries for native targets only")
+      return false
+    }
+    return compileLibraryArchives(
+      libraryDir,
+      packages,
+      stdlibFiles,
+      triple,
+      optLevel,
+      flags,
+      defines,
+      activeFeatures,
+      declaredFeatures,
+      packageVersion,
+      contractsEnabled
+    )
   }
   // A dependency package given no sources is consumed from `prebuiltDir` (docs/76 N-P1).
   if prebuiltDir.length > 0 and shape.length == 0 and not isWasmTriple(normalizeNativeTriple(triple)) {
@@ -6874,6 +6894,8 @@ record PrebuiltLink {
   builtDeps: List[String] = newList()
   /// For a library: the packages its source imports.
   imports: List[String] = newList()
+  /// For a library set (docs/76 §2): every archive is written twice, as objects and as ThinLTO bitcode.
+  withBitcode: Bool = false
   /// Non-empty for the standard-library build: the directory the archives, interfaces and records go to.
   stdlibDir: String = ""
   /// For the standard-library build: every package each package imports, aliased imports included.
@@ -7198,6 +7220,24 @@ func emitNativeArchive(
   if not archiveObjects(outputPath, objects) {
     return false
   }
+  var bitcodePath = ""
+  if link.withBitcode {
+    bitcodePath = ltoArchivePath(outputPath)
+    val ltoObj = outputPath + ".lto.o"
+    if not compileNativeObject(llPath, ltoObj, triple, optLevel, extraClangFlags, true) {
+      return false
+    }
+    val ltoObjects: List[String] = newList()
+    ltoObjects.add(ltoObj)
+    if not archiveObjects(bitcodePath, ltoObjects) {
+      return false
+    }
+    val _ = File.deleteFile(ltoObj)
+  }
+  val _ = File.deleteFile(objPath)
+  if Environment.getVarOrDefault("LYRIC_KEEP_LL", "").length == 0 {
+    val _ = File.deleteFile(llPath)
+  }
   match (iface, bytes) {
     case (Some(i), Some(b)) -> {
       val tables: List[IfLinkTable] = newList()
@@ -7206,7 +7246,7 @@ func emitNativeArchive(
         case Ok(linked) -> {
           val linkedFiles: List[NativeInterfaceFile] = newList()
           linkedFiles.add(NativeInterfaceFile(pkg = library, bytes = linked))
-          if not writeBuildRecord(part, npkg0, units, link, outputPath, linked) {
+          if not writeBuildRecord(part, npkg0, units, link, outputPath, linked, bitcodePath) {
             return false
           }
           writeNativeInterfaces(linkedFiles, outputPath)
@@ -7268,6 +7308,7 @@ func writeBuildRecord(
   link: in PrebuiltLink,
   outputPath: in String,
   ifaceBytes: in slice[Byte],
+  bitcodePath: in String = "",
 ): Bool {
   val library = link.library
   val dir = Path.dirname(outputPath)
@@ -7344,13 +7385,24 @@ func writeBuildRecord(
       return false
     }
   }
+  var bitcodeHash = ""
+  if bitcodePath.length > 0 {
+    bitcodeHash = match File.readBytes(bitcodePath) {
+      case Ok(b) -> ifaceHash(b)
+      case Err(e) -> {
+        Console.error("error[N0027]: cannot read " + bitcodePath + ": " + IOError.message(e))
+        return false
+      }
+    }
+  }
   val buildRecord = NativeBuildRecord(
     pkg = library,
     rtAbi = runtimeAbiVersion,
     nativeAbi = nativeAbiVersion,
     interfaceHash = ifaceHash(ifaceBytes),
     archiveHash = archiveHash,
-    llvmMajor = if link.lto { clangMajor() } else { 0 },
+    ltoArchiveHash = bitcodeHash,
+    llvmMajor = if link.lto or bitcodePath.length > 0 { clangMajor() } else { 0 },
     compiler = Ver.VERSION() + " " + Ver.BUILD_ID(),
     imports = link.imports,
     stdPackages = link.stdUnits,
@@ -7404,6 +7456,113 @@ func clangMajor(): Int {
     }
     case Err(_) -> 0
   }
+}
+
+// ── A library's archive set (docs/76 §2) ────────────────────────────────────
+/// The internal switch that builds the project's own packages, none of them linked into a program, into the
+/// directory it names: per package `lib<Pkg>.a`, `lib<Pkg>.lto.a`, `<Pkg>.lyri` and `<Pkg>.native.toml`.
+val libraryDirSwitch: String = "LYRIC_NATIVE_LIBRARY_DIR"
+
+/// The ThinLTO twin of the archive at `archive` (`lib<Pkg>.lto.a`).
+func ltoArchivePath(archive: in String): String {
+  if Str.endsWith(archive, ".a") {
+    Str.substring(archive, 0, archive.length - 2) + ".lto.a"
+  } else {
+    archive + ".lto.a"
+  }
+}
+
+func compileLibraryArchives(
+  dir: in String,
+  packages: in List[NativeSourcePackage],
+  stdlibFiles: in List[NativeStdlibFile],
+  triple: in String,
+  optLevel: in String,
+  extraClangFlags: in List[String],
+  defines: in List[String],
+  activeFeatures: in List[String],
+  declaredFeatures: in List[String],
+  packageVersion: in String,
+  contractsEnabled: in Bool,
+): Bool {
+  val fe = match nativeProjectFrontEnd(packages, stdlibFiles, triple, defines, activeFeatures, declaredFeatures, packageVersion, "", printDiagnostics()) {
+    case Some(f) -> f
+    case None -> return false
+  }
+  val order = match pipeDependencyOrder(printDiagnostics(), fe.ownFiles) {
+    case Some(o) -> o
+    case None -> return false
+  }
+  val names: List[String] = newList()
+  val imports: Map[String, List[String]] = newMap()
+  for f in fe.ownFiles {
+    val name = dottedPath(f.packageDecl.path)
+    names.add(name)
+    val deps: List[String] = newList()
+    for im in f.imports {
+      deps.add(dottedPath(im.path))
+    }
+    imports[name] = deps
+  }
+  match File.createDir(dir) {
+    case Ok(_) -> ()
+    case Err(e) -> {
+      Console.error("error[N0027]: cannot create " + dir + ": " + IOError.message(e))
+      return false
+    }
+  }
+  // A dependency is compiled beside the library's packages, as their records hash what they use of it, and its
+  // files are removed afterwards: a consumer supplies it itself.
+  val built: List[String] = newList()
+  val dependencyFiles: List[String] = newList()
+  for oi in order {
+    if oi >= packages.count {
+      continue
+    }
+    val lib = names[oi]
+    val closure = importClosureOf(lib, imports)
+    val subset: List[NativeSourcePackage] = newList()
+    var pi = 0
+    while pi < packages.count {
+      if closure.containsKey(names[pi]) {
+        subset.add(packages[pi])
+      }
+      pi = pi + 1
+    }
+    val builtDeps: List[String] = newList()
+    for d in built {
+      if closure.containsKey(d) {
+        builtDeps.add(d)
+      }
+    }
+    val imported: List[String] = newList()
+    for n in imports[lib] {
+      imported.add(n)
+    }
+    val archive = Path.join(dir, "lib" + lib + ".a")
+    val link = PrebuiltLink(
+      imports = imported,
+      library = lib,
+      elsewhere = newList(),
+      archives = newList(),
+      lto = false,
+      builtDeps = builtDeps,
+      withBitcode = not isDependencyPackage(packages[oi])
+    )
+    if not compileNativeProject(subset, archive, stdlibFiles, triple, optLevel, extraClangFlags, defines, activeFeatures, declaredFeatures, packageVersion, contractsEnabled, "", Some(value = link)) {
+      return false
+    }
+    built.add(lib)
+    if isDependencyPackage(packages[oi]) {
+      dependencyFiles.add(archive)
+      dependencyFiles.add(Path.join(dir, lib + ".lyri"))
+      dependencyFiles.add(Path.join(dir, lib + ".native.toml"))
+    }
+  }
+  for f in dependencyFiles {
+    val _ = File.deleteFile(f)
+  }
+  true
 }
 
 // ── Consuming prebuilt dependencies (docs/76 N-P1) ──────────────────────────
@@ -7474,7 +7633,8 @@ func compileAgainstPrebuilt(
   var lto = false
   for p in ordered {
     names.add(p.name)
-    if p.buildRecord.llvmMajor > 0 {
+    // A set with a separate `.lto.a` links its objects here; a bitcode-only set must be linked with LTO.
+    if p.buildRecord.llvmMajor > 0 and p.buildRecord.ltoArchiveHash.length == 0 {
       lto = true
     }
   }

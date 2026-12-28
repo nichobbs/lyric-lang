@@ -155,4 +155,7 @@ bash scripts/ci/windows-native-e2e.sh "$lyric_bin" "$work/e2e"
 echo "=== panic recovery through prebuilt library archives (lld-link) ==="
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-prebuilt-panic-e2e.sh
 
+echo "=== library archive set ==="
+LYRIC_BIN="$lyric_bin" bash scripts/ci/native-library-set-e2e.sh
+
 echo "Windows native suite passed"

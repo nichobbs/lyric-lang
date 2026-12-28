@@ -570,6 +570,12 @@ interfaces, so the archive finds every symbol its record was checked against. Th
 start-up initialisers of prebuilt and source packages run in one dependency
 order.
 
+A library is built into the per-package archive set of §2 with the internal switch
+`LYRIC_NATIVE_LIBRARY_DIR=<dir>` (N-P3, first slice): `lib<Pkg>.a`, `lib<Pkg>.lto.a`, `<Pkg>.lyri` and
+`<Pkg>.native.toml` for each of the project's own packages, its dependencies compiled beside them and not kept. A
+consumer links the objects unless the record has bitcode only. Satellites, the index, publish and restore are the
+slices still to come.
+
 Not done yet: the record has no dependency versions (N-P3), and `lld` older than
 the bitcode's `llvm_major` is not diagnosed before the link (with `--lto`, N-P3).
 

@@ -258,6 +258,8 @@ run_suite "native-stdlib-prebuilt-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/c
 run_suite "native-prebuilt-link-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/ci/native-prebuilt-link-e2e.sh
 # docs/76 N-P0, #10341: panic recovery through prebuilt library frames.
 run_suite "native-prebuilt-panic-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/ci/native-prebuilt-panic-e2e.sh
+# docs/76 N-P3: a library built into the per-package archive set a satellite holds (D1580).
+run_suite "native-library-set-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/ci/native-library-set-e2e.sh
 run_suite "native-manifest-test-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/ci/native-manifest-test-e2e.sh
 
 echo "=== summary ==="
