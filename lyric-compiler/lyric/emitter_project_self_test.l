@@ -334,6 +334,73 @@ func renamedImportAliasPkgs(): List[Emitter.ProjectPackage] {
   pkgs
 }
 
+// ─── An imported function-type alias over the declaring package's type ──────
+// `import X.{Apply}` brings the alias only; its target names X's own `Box`.
+// The MSIL bridge substitutes imported aliases like the JVM bridge (#8894).
+func importedFuncAliasPkgs(): List[Emitter.ProjectPackage] {
+  val pkgs: List[Emitter.ProjectPackage] = newList()
+  pkgs.add(
+    mkProjectPkg(
+      "AliasImp.Lib",
+      "package AliasImp.Lib\n\npub record Box {\n  n: Int\n}\n\npub alias Apply = (Box) -> Int\n\n" +
+        "pub func run(f: in Apply): Int { f(Box(n = 20)) }\n"
+    )
+  )
+  pkgs.add(
+    mkProjectPkg(
+      "AliasImp.App",
+      "package AliasImp.App\n\nimport AliasImp.Lib.{Apply, run}\n\n" + "func twice(f: in Apply): Int { run(f) * 2 }\n\n" +
+        "func main(): Unit {\n  println(twice({ b -> b.n + 1 }))\n}\n"
+    )
+  )
+  pkgs
+}
+
+test "emitProject imported function alias over the declaring package's type (MSIL)" {
+  val result = runEmitProject("alias-imp-msil", importedFuncAliasPkgs(), "AliasImp")
+  assertEqualInt(result.exitCode, 0, "alias_imported_func_msil: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "42", "alias_imported_func_msil: stdout matches expected")
+}
+
+test "emitProject imported function alias over the declaring package's type (JVM)" {
+  val result = runEmitProjectJvmOpts("alias-imp-jvm", importedFuncAliasPkgs(), "AliasImp")
+  assertEqualInt(result.exitCode, 0, "alias_imported_func_jvm: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "42", "alias_imported_func_jvm: stdout matches expected")
+}
+
+// The same, with a target type from a third package the importer never names.
+func transitiveFuncAliasPkgs(): List[Emitter.ProjectPackage] {
+  val pkgs: List[Emitter.ProjectPackage] = newList()
+  pkgs.add(mkProjectPkg("AliasFar.Base", "package AliasFar.Base\n\npub record Gadget {\n  n: Int\n}\n"))
+  pkgs.add(
+    mkProjectPkg(
+      "AliasFar.Lib",
+      "package AliasFar.Lib\n\nimport AliasFar.Base\n\npub alias Apply = (Gadget) -> Int\n\n" +
+        "pub func run(f: in Apply): Int { f(Gadget(n = 20)) }\n"
+    )
+  )
+  pkgs.add(
+    mkProjectPkg(
+      "AliasFar.App",
+      "package AliasFar.App\n\nimport AliasFar.Lib.{Apply, run}\n\n" + "func twice(f: in Apply): Int { run(f) * 2 }\n\n" +
+        "func main(): Unit {\n  println(twice({ b -> b.n + 1 }))\n}\n"
+    )
+  )
+  pkgs
+}
+
+test "emitProject imported function alias over an unimported package's type (MSIL)" {
+  val result = runEmitProject("alias-far-msil", transitiveFuncAliasPkgs(), "AliasFar")
+  assertEqualInt(result.exitCode, 0, "alias_far_msil: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "42", "alias_far_msil: stdout matches expected")
+}
+
+test "emitProject imported function alias over an unimported package's type (JVM)" {
+  val result = runEmitProjectJvmOpts("alias-far-jvm", transitiveFuncAliasPkgs(), "AliasFar")
+  assertEqualInt(result.exitCode, 0, "alias_far_jvm: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "42", "alias_far_jvm: stdout matches expected")
+}
+
 // ─── Dot-named overloads that both fit by argument count (#8880) ─────────────
 func dotNamedOverloadPkgs(): List[Emitter.ProjectPackage] {
   val pkgs: List[Emitter.ProjectPackage] = newList()

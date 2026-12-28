@@ -2694,3 +2694,34 @@ test "try/catch is refused with its line, function and package (#9136)" {
     { -> val _ = compileAndRunProject(pkgs) }
   )
 }
+
+// `import P.{Apply}` brings the alias only: its target names a record of a
+// third package the entry package does not import (#8894).
+test "an imported function alias whose target type is not imported compiles (ASan)" {
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(
+    NativeSourcePackage(name = "AliasImp.Base", sources = ["package AliasImp.Base\npub record Gadget {\n  n: Int\n}\n"])
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "AliasImp.Lib",
+      sources = [
+        "package AliasImp.Lib\nimport AliasImp.Base\npub alias Apply = (Gadget) -> Int\n" +
+          "pub func run(f: in Apply): Int { f(Gadget(n = 20)) }\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "AliasImp.App",
+      sources = [
+        "package AliasImp.App\nimport AliasImp.Lib.{Apply, run}\nimport Std.Console as Console\n" +
+          "func twice(f: in Apply): Int { run(f) * 2 }\n" +
+          "func main(): Int {\n  Console.println(toString(twice({ b -> b.n + 1 })))\n  0\n}\n"
+      ]
+    )
+  )
+  val outcome = compileAndRunProject(pkgs)
+  assertEqualInt(outcome.exitCode, 0, "imported alias exit code")
+  assertTrue(Str.contains(outcome.stdout, "42"), "imported alias output")
+}

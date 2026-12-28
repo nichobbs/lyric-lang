@@ -747,6 +747,13 @@ func arrayTypesAsLists(file: in SourceFile): SourceFile {
   TAR.resolveAliasesInFile(marker, file)
 }
 
+// `f`, the middle end's output, with the imported aliases it names spelled as
+// their targets: the class headers are built from it, and the middle end was
+// given the package's own aliases only (#8894).
+func spellImportedAliases(f: in SourceFile, projectFiles: in List[SourceFile]): SourceFile {
+  TAR.resolveAliasesInFile(TAR.projectAliasTargets(f, projectFiles), f)
+}
+
 // The array-typed original of `f` (a package's file, registered by package
 // name) when `f` is its list-typed copy, else `f`.
 func arrayTypedOrSelf(originals: in Map[String, SourceFile], f: in SourceFile): SourceFile {
@@ -3219,9 +3226,16 @@ func jvmProjectFrontEnd(
     // #6404: resolve every project package's `alias X = ...` references
     // before ANYTHING (type-check, signature/case/ctor registration below,
     // codegen) reads the file — see `resolveTypeAliases`'s comment.
-    val resolvedUf = TAR.resolveAliasesInFile(TAR.projectAliasTargets(rewritten, projectFilesForAliases), rewritten)
-    arrayTypedByPkg.add(dottedPath(resolvedUf.packageDecl.path), resolvedUf)
-    userFiles[wei] = arrayTypesAsLists(resolvedUf)
+    // The checker's copy substitutes only the package's own aliases: it
+    // expands an imported alias in the declaring package's scope, where the
+    // names in the target need not be imported by this package (#8894).  The
+    // copy the class headers are built from substitutes imported aliases too,
+    // with their targets spelled for this package (`aliasTargetsFor`).
+    val noAliasDeps: List[SourceFile] = newList()
+    val checkedUf = TAR.resolveAliasesInFile(TAR.projectAliasTargets(rewritten, noAliasDeps), rewritten)
+    val headerUf = TAR.resolveAliasesInFile(TAR.projectAliasTargets(rewritten, projectFilesForAliases), rewritten)
+    arrayTypedByPkg.add(dottedPath(checkedUf.packageDecl.path), checkedUf)
+    userFiles[wei] = arrayTypesAsLists(headerUf)
     wei = wei + 1
   }
   val userFile = userFiles[mainIdx]
@@ -4600,7 +4614,7 @@ pub func compileProjectToJarBundledWithRestored(
   var uf = userFile
   match userMid {
     case Some(x) -> {
-      uf = x
+      uf = spellImportedAliases(x, userFiles)
       userOk = true
     }
     case None -> ()
@@ -4728,7 +4742,7 @@ pub func compileProjectToJarBundledWithRestored(
           mids.add(
             BundledMid(
               index = bi,
-              file = ff,
+              file = spellImportedAliases(ff, userFiles),
               recvClasses = siblingRecvClasses,
               callArities = siblingCallArities,
               callees = siblingCallees,
