@@ -1553,7 +1553,6 @@ pub func compileToNativeWithFeatures(
   // are those the pipeline's lowerings read; generics are instantiated from
   // the typed IR (`Lyric.Tir.Mono`), so no imported generic body is fed in.
   val importedDecls = flattenImportedItems(importedPkgs)
-  val noImportedGenFuncs: List[FunctionDecl] = newList()
   val noDeriveImports: List[Item] = newList()
   val noTemplates: Map[String, Weaver.CollectedTemplate] = newMap()
   val noSingleFileFiles: List[String] = newList()
@@ -1590,7 +1589,7 @@ pub func compileToNativeWithFeatures(
     sharedInterner = tirInterner,
     rangeSubjectsOut = optsRangeSubjects
   )
-  val userFileChecked = match pipeMiddleEnd(userFile0, importedPkgs, noDeriveImports, noImportedGenFuncs, pipeInterfaceDecls(importedDecls), pipeRecordDecls(importedDecls), noTemplates, opts, None) {
+  val userFileChecked = match pipeMiddleEnd(userFile0, importedPkgs, noDeriveImports, pipeInterfaceDecls(importedDecls), pipeRecordDecls(importedDecls), noTemplates, opts, None) {
     case Some(f) -> f
     case None -> return false
   }
@@ -2232,7 +2231,6 @@ func compileNativeProject(
   val stdBuilds: List[TirBuild.PackageBuild] = newList()
   // Each own file's `memberRecvClassesOut` (#8413), parallel to `ownFiles`.
   val ownRecvClasses: List[Map[String, String]] = newList()
-  val noImportedGenFuncs: List[FunctionDecl] = newList()
   val noDeriveImports: List[Item] = newList()
   val noTemplates: Map[String, Weaver.CollectedTemplate] = newMap()
   val importedDecls = flattenImportedItems(importedPkgs)
@@ -2304,7 +2302,7 @@ func compileNativeProject(
       // which the mode checker's raw-pointer rules (N0100) leave to them.  Every other file is checked.
       buildsStdlib and mei < pk.count and isNativeKernelPackage(pk[mei])
     )
-    val checked = match pipeMiddleEnd(ownFiles0[mei], importedPkgs, noDeriveImports, noImportedGenFuncs, importedInterfaceDecls, importedRecordDecls, noTemplates, opts, None) {
+    val checked = match pipeMiddleEnd(ownFiles0[mei], importedPkgs, noDeriveImports, importedInterfaceDecls, importedRecordDecls, noTemplates, opts, None) {
       case Some(f) -> f
       case None -> return false
     }
@@ -3217,7 +3215,6 @@ func nativeMiddleEndOptions(
   // #7198, audited in #7201: see `compileToNativeWithFeatures`.
   MiddleEndOptions(
     genericInterfaces = true,
-    skipAstMono = true,
     wantTir = wantTir,
     tirOut = tirOut,
     sharedInterner = sharedInterner,

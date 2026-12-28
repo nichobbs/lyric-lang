@@ -1134,6 +1134,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - `List[T].toList()` (D918): the checker types it as a `List[T]` shallow copy and every backend lowers it, so it builds in TIR (it was I0002 on every target).
   - Mono (D902): the zero value of a record whose field defaults are expressions (`lock: WsLock = newWsLock()`) is built from those defaults, carried per record by the builder (`PackageBuild.fieldDefaults`).
   - A native build no longer runs the AST monomorphiser (D1590): the backend lowers from TIR instances, so no backend reads an AST specialisation.
+  - The specialisation re-check, the foreign-body site recomputation and the bridges' monomorphiser inputs are deleted (D1591); `Lyric.Mono`'s engine, still shared with `desugarCheckedFile`, is next.
 
 3b can run in parallel with 3a; 3c needs 3a.
 

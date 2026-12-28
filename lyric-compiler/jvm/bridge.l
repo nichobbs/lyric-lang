@@ -474,13 +474,6 @@ pub func jvmIterResolver(ix: in JvmHostIterIndex): List[ExternIterResolver] {
 // bundle before the weave loop; `weaveFileWithDiagsAndTemplates` resolves
 // from-instance aspects against it.  Pass an empty map for single-file builds.
 //
-// `stdlibGenFuncs` supplies the stdlib's pure-Lyric `pub func`s to the
-// monomorphizer so cross-package generic calls specialise into this bundle —
-// both the generic funcs themselves and, since #7084, the non-generic ones
-// too (inference evidence only; see `collectStdlibNonGenericFuncsJvm`'s doc
-// comment), each call site's `allMonoFuncs` merges both lists before calling
-// into here.
-//
 // `tcFatalUserPkg` selects the type-check gating policy.  The user's own
 // packages (the main file and sibling project packages) pass `true`:
 // error-severity type diagnostics fail the build, exactly as on the MSIL
@@ -501,7 +494,6 @@ pub func jvmIterResolver(ix: in JvmHostIterIndex): List[ExternIterResolver] {
 func runMiddleEnd(
   file0: in SourceFile,
   importedPkgs: in List[ImportedPackage],
-  stdlibGenFuncs: in List[FunctionDecl],
   templates: in Map[String, Weaver.CollectedTemplate],
   tcFatalUserPkg: in Bool,
   pkgLabel: in String,
@@ -519,7 +511,6 @@ func runMiddleEnd(
   buildInterface: in Bool = false,
   calleesOut: in Map[String, String] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
-  genericItemsOut: in List[Item] = newList(),
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   tirInterner: in List[DefPathInterner] = newList(),
   rangeSubjectsOut: in Map[String, String] = newMap(),
@@ -543,7 +534,6 @@ func runMiddleEnd(
     buildInterface,
     calleesOut,
     depDefaults,
-    genericItemsOut,
     true,
     tirOut,
     tirInterner,
@@ -552,7 +542,7 @@ func runMiddleEnd(
     templateFile
   )
   // `@library` extern funcs become foreign-function downcall methods (D158).
-  match pipeMiddleEnd(file0, importedPkgs, importedItems, stdlibGenFuncs, pipeInterfaceDecls(importedItems), pipeRecordDecls(importedItems), templates, opts, typeIndex) {
+  match pipeMiddleEnd(file0, importedPkgs, importedItems, pipeInterfaceDecls(importedItems), pipeRecordDecls(importedItems), templates, opts, typeIndex) {
     case Some(f) -> Some(value = pipeCBindingsToFuncs(f))
     case None -> None
   }
@@ -603,12 +593,6 @@ func registerRestoredInterfacesJvm(store: in TirBuild.DepDefaults, restoredArtif
   }
 }
 
-/// Whether the package skips the AST monomorphiser (docs/70 phase 4b part 21, D1406): the JVM lowers every function from the typed IR, where
-/// `Lyric.Tir.Mono` makes the instances, so nothing reads an AST specialisation (the MSIL twin is D1383).  Every package skips it (D1438).
-func skipAstMonoJvm(label: in String): Bool {
-  pipeSkipsAstMono(label, true)
-}
-
 // The middle-end options a JVM project build checks and lowers a package
 // with: `runMiddleEnd`'s, and `checkProjectTypesJvm`'s for the passes up to
 // the mode check.
@@ -628,7 +612,6 @@ func jvmMiddleEndOptions(
   buildInterface: in Bool = false,
   calleesOut: in Map[String, String] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
-  genericItemsOut: in List[Item] = newList(),
   wantTir: in Bool = false,
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   sharedInterner: in List[DefPathInterner] = newList(),
@@ -655,11 +638,10 @@ func jvmMiddleEndOptions(
     calleeSitesOut = calleesOut,
     rangeSubjectsOut = rangeSubjectsOut,
     typeArgCalleesOut = newMap(),
-    genericItemsOut = genericItemsOut,
+    genericItemsOut = newList(),
     foreignValueRecordsOut = newList(),
     arraysAsLists = true,
     primitiveArrays = true,
-    foreignRecvClasses = true,
     ioForbiddenReason = ioForbiddenReason,
     quietWarnings = quietWarnings,
     stringSurface = jvmStringSurface(),
@@ -670,7 +652,6 @@ func jvmMiddleEndOptions(
     interfaceOut = ifaceOut,
     depDefaults = depDefaults,
     carriedFunctionsOnly = true,
-    skipAstMono = skipAstMonoJvm(pkgLabel),
     keepGenericExternWrappers = true,
     proofs = proofs,
     wantTir = wantTir,
@@ -773,157 +754,6 @@ func arrayTypedOrSelf(originals: in Map[String, SourceFile], f: in SourceFile): 
     case Some(orig) -> orig
     case None -> f
   }
-}
-
-// Collect every pure-Lyric generic `pub func` from the parsed stdlib source
-// files so the monomorphizer can specialise cross-package generic call sites —
-// e.g. `mapGet(m, "k")` -> a concrete `mapGet__String__String` copy emitted
-// into the bundle — instead of leaving the generic return erased.  Same
-// filter as `Msil.Bridge.collectStdlibGenericFuncs` (shared in
-// `Lyric.Pipeline.pipeAddGenericFuncs`), operating directly on the
-// already-parsed `SourceFile`s this bridge holds.  No `requirePub` — all
-// stdlib items are implicitly public; `excludeIntrinsics` keeps `mapGet`
-// with its codegen intrinsic.
-//
-// Also feeds every stdlib union's inference-only case-constructor synths
-// (`Lyric.Mono.unionCtorInferenceDecls` — `Some`/`None`/`Ok`/`Err`/…) into
-// the SAME list, mirroring `Msil.Bridge.collectStdlibUnionCtorDecls`
-// (#5970 CI follow-up): without these, `Lyric.Mono.bindPatternEnvMono`'s
-// `PConstructor` arm finds `state.ctorCandidates` empty for every stdlib
-// union case on the JVM target, so it can never trust exactly-one-candidate
-// and evicts the match-bound pattern variable's type from `env` instead of
-// tracking it — e.g. `case Some(mm) -> mapKeys(mm)` never learns `mm : Map[K,
-// V]`. Pre-#5970 this stayed invisible: mono's Object-defaulted fallback
-// applied unconditionally, and the JVM backend's own full generic erasure
-// happens to make an `Object`-defaulted specialisation just as runtime-safe
-// as a properly-typed one there. #5970's opacity-vs-erasure-unsafe-shape
-// check now refuses that fallback and raises `M0004` for the very call sites
-// this JVM-only inference gap starves of evidence — the compile-time
-// counterpart of the crash the check exists to prevent, and a real
-// same-source parity break with `Msil.Bridge`'s call sites, which have fed
-// `collectStdlibUnionCtorDecls` since #5604. Fixing the collection gap makes
-// `env` carry the match-bound type correctly on both targets, exactly as
-// `Msil.Bridge` already does, so inference succeeds before the M0004 guard
-// is ever consulted — `match_bound_pattern_type_self_test.l`'s `--target
-// jvm` run is the regression coverage.
-func collectStdlibGenericFuncsJvm(files: in List[SourceFile]): List[FunctionDecl] {
-  val genFuncs: List[FunctionDecl] = newList()
-  var fi = 0
-  while fi < files.count {
-    val f = files[fi]
-    val pkgName = dottedPath(f.packageDecl.path)
-    pipeAddGenericFuncs(f.items, pkgName, pipeOriginImportsOf(f.imports), false, true, genFuncs)
-    fi = fi + 1
-  }
-  genFuncs
-}
-
-func collectRestoredGenericFuncsJvm(artifacts: in List[LoadedArtifact]): List[FunctionDecl] {
-  val genFuncs: List[FunctionDecl] = newList()
-  var ai = 0
-  while ai < artifacts.count {
-    pipeAddGenericFuncs(
-      pipeRestoredItemsWithImports(artifacts[ai].source, artifacts[ai].imports),
-      dottedPath(artifacts[ai].source.packageDecl.path),
-      pipeOriginImportsFrom(artifacts[ai].wholeImports, artifacts[ai].selectedImports),
-      true,
-      false,
-      genFuncs
-    )
-    ai = ai + 1
-  }
-  genFuncs
-}
-
-// Inference-only union-case ctor decls (`Lyric.Mono.unionCtorInferenceDecls`) for
-// every union declared in `files` — mirrors `Msil.Bridge.collectStdlibUnionCtorDecls`
-// (#5970 CI follow-up; see `collectStdlibGenericFuncsJvm`'s doc comment above for the
-// full rationale). Split out from `collectStdlibGenericFuncsJvm` (#7123) so both call
-// sites can append it in the SAME relative position `Msil.Bridge` uses — AFTER the real
-// non-generic stdlib funcs, not folded into the generic-funcs list ahead of them: the
-// two bridges previously built this shared, first-wins-on-name-collision list in
-// different orders at this nested level (real-generic, union-ctor-synth, mapGet-stub,
-// real-non-generic on JVM vs. real-generic, real-non-generic, union-ctor-synth,
-// mapGet-stub on MSIL), a latent cross-target divergence for any future stdlib
-// non-generic function sharing a bare name with a union case constructor.
-func collectStdlibUnionCtorDeclsJvm(files: in List[SourceFile]): List[FunctionDecl] {
-  val ctorDecls: List[FunctionDecl] = newList()
-  var uci = 0
-  while uci < files.count {
-    val uf = files[uci]
-    val synths = unionCtorInferenceDecls(uf.items)
-    var si = 0
-    while si < synths.count {
-      ctorDecls.add(synths[si])
-      si = si + 1
-    }
-    uci = uci + 1
-  }
-  ctorDecls
-}
-
-// `mapGet`'s inference-only stub (`Lyric.Pipeline.pipeAddInferenceOnlyIntrinsicFuncs`) for
-// every file in `files`. Split out from `collectStdlibGenericFuncsJvm` (#7123) so callers
-// can append it LAST, after `collectStdlibUnionCtorDeclsJvm`, matching
-// `Msil.Bridge.collectStdlibGenericFuncs`'s ordering exactly. This JVM path has no separate
-// in-bundle collector of `Std.Collections`'s real `mapGet` to lose the first-wins merge to
-// (unlike the MSIL bridge's stdlib self-build, #6377), so ordering here is purely for
-// cross-target consistency.
-func collectStdlibInferenceOnlyGenericFuncsJvm(files: in List[SourceFile]): List[FunctionDecl] {
-  val stubFuncs: List[FunctionDecl] = newList()
-  var sfi = 0
-  while sfi < files.count {
-    val sf = files[sfi]
-    pipeAddInferenceOnlyIntrinsicFuncs(sf.items, dottedPath(sf.packageDecl.path), stubFuncs)
-    sfi = sfi + 1
-  }
-  stubFuncs
-}
-
-// Counterpart of `collectStdlibGenericFuncsJvm` for non-generic stdlib
-// `pub func`s (parity with `Msil.Bridge.collectStdlibNonGenericFuncs`,
-// #5196/#5970 follow-up). These feed the monomorphizer's inference tables
-// only (never the specialisation worklist — `Lyric.Pipeline.
-// pipeAddNonGenericFuncs`'s filter excludes generics), so a generic call
-// whose type argument only flows through a stdlib function's return (e.g.
-// `unwrapOr(parseOptInt(s), -1)`, `isSome(parseOptInt(s))`) can resolve
-// `parseOptInt`'s declared `Option[Int]` return and specialise, instead of
-// leaving the argument opaque. This JVM bridge fed the MSIL-only half of
-// this pair (`collectStdlibGenericFuncsJvm`) but never called
-// `pipeAddNonGenericFuncs` at all, so every such call previously fell
-// through to `state.funcDecls` finding nothing for `parseOptInt` — silently
-// safe before #6902 (mono's own Object-defaulted fallback, harmless because
-// JVM backend generics are fully erased anyway), but a hard `M0004` compile
-// error after #6902 correctly refused to guess against a `Result`/`Option`
-// (non-covariant) parameter shape with zero evidence. Same failure mode as
-// #5970's stdlib union-ctor-synth gap just above, exposed by the same
-// `Lyric.Mono` safety check; `Std.Parse`/`Std.Uuid`'s JVM test suites are
-// the regression coverage (`lyric build --target jvm` on
-// `lyric-stdlib/tests/{parse,uuid}_tests.l`).
-// `file`'s dotted package name ("" without a package declaration).
-func pkgPathName(file: in SourceFile): String {
-  val segs = file.packageDecl.path.segments
-  var acc = ""
-  var k = 0
-  while k < segs.count {
-    if k > 0 {
-      acc = acc + "."
-    }
-    acc = acc + segs[k]
-    k = k + 1
-  }
-  acc
-}
-
-func collectStdlibNonGenericFuncsJvm(files: in List[SourceFile]): List[FunctionDecl] {
-  val nonGenFuncs: List[FunctionDecl] = newList()
-  var fi = 0
-  while fi < files.count {
-    val f = files[fi]
-    pipeAddNonGenericFuncs(f.items, pkgPathName(f), nonGenFuncs)
-    fi = fi + 1
-  }
-  nonGenFuncs
 }
 
 // Extern-type maps of every parsed package, keyed by dotted package name
@@ -4622,53 +4452,6 @@ pub func compileProjectToJarBundledWithRestored(
   // core every JVM build (single-file `emitJvmInProcess` and true
   // multi-package project builds) funnels through, so this is the one place
   // that must feed both lists.
-  // A project package's generics come from its array-typed original: the list-typed copy has no `buffer[T]` left
-  // in a signature, so a consumer's check of the specialisation could neither find the buffer operations of the
-  // contract assertions the elaborator copied into the body nor lower them (#9571).
-  val genericSourceFiles: List[SourceFile] = newList()
-  for gf in stdlibFiles {
-    genericSourceFiles.add(arrayTypedOrSelf(arrayTypedByPkg, gf))
-  }
-  val stdlibGenFuncs = collectStdlibGenericFuncsJvm(genericSourceFiles)
-  val stdlibNonGenFuncs = collectStdlibNonGenericFuncsJvm(stdlibFiles)
-  val allMonoFuncs: List[FunctionDecl] = newList()
-  var sgfj = 0
-  while sgfj < stdlibGenFuncs.count {
-    allMonoFuncs.add(stdlibGenFuncs[sgfj])
-    sgfj = sgfj + 1
-  }
-  // A restored dependency's generic `pub func` is never emitted into its
-  // JAR (the library's own monomorphisation drops it), so a call from this
-  // bundle specialises a copy of the contract's body here (#8089; parity
-  // with `Msil.Bridge.collectRestoredGenericFuncs`, #1498).
-  val restoredGenFuncs = collectRestoredGenericFuncsJvm(projArtifacts)
-  var rgfj = 0
-  while rgfj < restoredGenFuncs.count {
-    allMonoFuncs.add(restoredGenFuncs[rgfj])
-    rgfj = rgfj + 1
-  }
-  var sgfi = 0
-  while sgfi < stdlibNonGenFuncs.count {
-    allMonoFuncs.add(stdlibNonGenFuncs[sgfi])
-    sgfi = sgfi + 1
-  }
-  // Inference-only union-case ctor decls and the `mapGet` intrinsic stub,
-  // appended AFTER real functions so a real function always wins the
-  // monomorphizer's first-wins name merge — matching
-  // `Msil.Bridge.collectStdlibGenericFuncs`'s exact ordering (#7123).
-  val stdlibUnionCtors = collectStdlibUnionCtorDeclsJvm(stdlibFiles)
-  var sguc = 0
-  while sguc < stdlibUnionCtors.count {
-    allMonoFuncs.add(stdlibUnionCtors[sguc])
-    sguc = sguc + 1
-  }
-  val stdlibInferenceOnlyFuncs = collectStdlibInferenceOnlyGenericFuncsJvm(stdlibFiles)
-  var sgif = 0
-  while sgif < stdlibInferenceOnlyFuncs.count {
-    allMonoFuncs.add(stdlibInferenceOnlyFuncs[sgif])
-    sgif = sgif + 1
-  }
-
   // Collect cross-package aspect templates from every file in the bundle before
   // the weave loop so that from-instance aspects in any package can resolve
   // their template body (#3414; parity with the MSIL bridge).
@@ -4801,7 +4584,6 @@ pub func compileProjectToJarBundledWithRestored(
   val userCallees: Map[String, String] = newMap()
   val userRangeSubjects: Map[String, String] = newMap()
   val userIface: List[IfaceBuild.IfaceOutcome] = newList()
-  val userGenerics: List[Item] = newList()
   val userTirOut: List[TirBuild.PackageBuild] = newList()
   val userTirCensus = TirLower.newTirCensus()
   val userTirInterner: List[DefPathInterner] = newList()
@@ -4809,7 +4591,6 @@ pub func compileProjectToJarBundledWithRestored(
   val userMid = runMiddleEnd(
     arrayTypedOrSelf(arrayTypedByPkg, userFile),
     importedPkgs,
-    allMonoFuncs,
     allTemplates,
     true,
     userPkgLabel,
@@ -4830,7 +4611,6 @@ pub func compileProjectToJarBundledWithRestored(
     depDefaults = projDepDefaults,
     tirOut = userTirOut,
     tirInterner = userTirInterner,
-    genericItemsOut = userGenerics,
     proofs = mapGet(proofsByPkg, userEntryPkgName),
     templateFile = mapGet(fe.templateFiles, dottedPath(userFile.packageDecl.path))
   )
@@ -4847,17 +4627,6 @@ pub func compileProjectToJarBundledWithRestored(
     return false
   }
   val userTirName = if userTirOut.count > 0 { userTirOut[0].pkg.name } else { "" }
-  // The package's generics carry its elaborated checks for the packages that specialise them (D928, #9466).
-  val userCheckedFile = if userChecked.count > 0 { userChecked[0] } else { userFile }
-  val userElaborated: List[FunctionDecl] = newList()
-  pipeAddElaboratedGenericFuncs(
-    userCheckedFile,
-    userGenerics,
-    dottedPath(userFile.packageDecl.path),
-    pipeOriginImportsOf(userFile.imports),
-    userElaborated
-  )
-  pipeReplacePackageGenerics(allMonoFuncs, dottedPath(userFile.packageDecl.path), userElaborated)
   // #6866, D-progress-941: this package's config-block annotation
   // metadata.
   val (fAnnoName, fAnnoData) = annotationMetaZipEntry(userFile, dottedPath(uf.packageDecl.path))
@@ -4936,27 +4705,16 @@ pub func compileProjectToJarBundledWithRestored(
       val siblingCallees: Map[String, String] = newMap()
       val siblingRangeSubjects: Map[String, String] = newMap()
       val siblingIface: List[IfaceBuild.IfaceOutcome] = newList()
-      val siblingGenerics: List[Item] = newList()
       val siblingTirOut: List[TirBuild.PackageBuild] = newList()
       val siblingTirCensus = TirLower.newTirCensus()
       // Stdlib contracts are always enabled (#7748);
       // stdlib authors' contracts run in all cases. Project packages respect
       // the manifest [contracts] enabled setting.
       val pkgContractsEnabled = if isProjectPkg { contractsEnabled } else { true }
-      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allMonoFuncs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults, genericItemsOut = siblingGenerics, tirOut = siblingTirOut, tirInterner = userTirInterner, rangeSubjectsOut = siblingRangeSubjects, proofs = if isProjectPkg { mapGet(proofsByPkg, pkgName) } else { None }, templateFile = mapGet(fe.templateFiles, pkgName)) {
+      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults, tirOut = siblingTirOut, tirInterner = userTirInterner, rangeSubjectsOut = siblingRangeSubjects, proofs = if isProjectPkg { mapGet(proofsByPkg, pkgName) } else { None }, templateFile = mapGet(fe.templateFiles, pkgName)) {
         case Some(ff) -> {
           // Only the project's OWN packages get resources.
           if isProjectPkg {
-            val siblingCheckedFile = if siblingChecked.count > 0 { siblingChecked[0] } else { f }
-            val siblingElaborated: List[FunctionDecl] = newList()
-            pipeAddElaboratedGenericFuncs(
-              siblingCheckedFile,
-              siblingGenerics,
-              pkgName,
-              pipeOriginImportsOf(f.imports),
-              siblingElaborated
-            )
-            pipeReplacePackageGenerics(allMonoFuncs, pkgName, siblingElaborated)
             // #6866, D-progress-941: per-package annotation metadata.
             val (ffAnnoName, ffAnnoData) = annotationMetaZipEntry(f, pkgName)
             resourceEntryNames.add(ffAnnoName)

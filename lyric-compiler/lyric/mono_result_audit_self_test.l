@@ -24,13 +24,10 @@ import Std.Testing
 import Std.File as File
 import Std.Environment as Environment
 
-// The fields of `MonoResult` and the consumers each has today:
-//   file         the specialised items (generics removed, copies appended)
-//   rewrites     none: its own comment says it is not needed for correctness
-//   diagnostics  the M0001 to M0006 gate
-//   unsignedSpecs, structSpecs, charSpecs  the re-check list (M0007, M0009)
-//   foreignSpecs the foreign dot-call, propagate, function-value and
-//                unit-lambda rewrites, call arities, callee sites
+// The fields of `MonoResult` and the consumers each has today.  None has one:
+// D1591 deleted the pipeline's specialisation re-check and its use of the
+// result, and what each carried now comes from the typed IR (`Lyric.Tir.Mono`
+// diagnostics M0007, M0009 and M0010, and the lowerings over TIR instances).
 val expectedFields: String = "file,rewrites,diagnostics,unsignedSpecs,structSpecs,charSpecs,foreignSpecs"
 
 func rootPrefix(): String {
@@ -164,7 +161,7 @@ test "MonoResult has exactly the fields this audit accounts for" {
 test "each MonoResult field has exactly the consumers this audit accounts for" {
   assertEqual(
     fieldUses(scannedCode()),
-    "file=2,rewrites=0,diagnostics=2,unsignedSpecs=1,structSpecs=1,charSpecs=1,foreignSpecs=7",
+    "file=0,rewrites=0,diagnostics=0,unsignedSpecs=0,structSpecs=0,charSpecs=0,foreignSpecs=0",
     "a MonoResult field gained or lost a consumer: show where its information now comes from, then update this test"
   )
 }
@@ -179,7 +176,7 @@ test "the AST mono entry points have the callers this audit accounts for" {
     toString(countOf(code, "desugarRecordCopiesFile("))
   assertEqual(
     calls,
-    "monoFile=0,monoFileWithImports=0,monoFileWithLambdaTypes=2,desugarRecordCopiesFile=0",
+    "monoFile=0,monoFileWithImports=0,monoFileWithLambdaTypes=0,desugarRecordCopiesFile=0",
     "a new caller of an AST mono entry point reads MonoResult outside pipeCheckAndMono: audit it"
   )
 }
