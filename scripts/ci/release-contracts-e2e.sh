@@ -530,7 +530,7 @@ for target in "${targets[@]}"; do
   status=$?
   set -e
   if [[ $status -eq 0 ]] ||
-    ! grep -q "PreconditionViolated: Money.same requires n > 0, declared at Money/money.l:11 (called at App/app.l:9:" "$work/run.log"; then
+    ! grep -q "PreconditionViolated: Money.same requires n > 0, declared at Money/money.l:10 (called at App/app.l:9:" "$work/run.log"; then
     echo "::error::generic caller-check on --target $target: expected the caller's line (exit $status)" >&2
     cat "$work/run.log" >&2
     fail=1
