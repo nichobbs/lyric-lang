@@ -1,14 +1,12 @@
 //! union_case_collision_jvm_self_test.l — JVM regression test for #2535.
 //!
-//! #2535 flagged that the JVM ctors registry (`Jvm.Codegen.collectFileCtors`
-//! / `addCtorKeys`) maps each type's *short* name to its JVM class name with
-//! first-write-wins semantics: when `compileToJarBundled` bundles a
-//! multi-package compile (this test's own package plus its transitive
-//! `Std.*` closure), whichever package registers a colliding short name
-//! FIRST would win, and every other same-named construction/pattern-match
-//! in the bundle would silently resolve to the wrong class
-//! (`ClassCastException` / `NoSuchMethodError` at runtime instead of a
-//! compile-time error).
+//! #2535 flagged that the JVM backend mapped each type's *short* name to its
+//! class with first-write-wins semantics: when `compileToJarBundled` bundles a
+//! multi-package compile (this test's own package plus its transitive `Std.*`
+//! closure), whichever package registered a colliding short name FIRST would
+//! win, and every other same-named construction or pattern match in the bundle
+//! would silently resolve to the wrong class (`ClassCastException` /
+//! `NoSuchMethodError` at runtime instead of a compile-time error).
 //!
 //! This pins own-package precedence (the #4802 fix): a package's own
 //! construction of its own type, or of a case under its own union name,
@@ -28,7 +26,7 @@
 //! construction must resolve to MY case, and `Std.Yaml`'s internal
 //! `InvalidDocument` construction (running in `Std.Yaml`'s own package
 //! context) must resolve to YAML's case — neither should shadow the other,
-//! regardless of which package's `collectFileCtors` pass ran first.
+//! regardless of which package the bundle processed first.
 //!
 //! No JVM-side runtime test locked this in before (only the MSIL analog,
 //! #2899's `union_case_collision_self_test.l`, existed) — this file is that
@@ -48,8 +46,8 @@ import Std.Yaml as Yaml
 
 // Deliberately colliding short case name: `Std.Yaml.YamlError` also
 // declares a case named `InvalidDocument`.  Before the #4802 fix, whichever
-// package's `collectFileCtors` pass ran first would win the bare
-// `InvalidDocument` key bundle-wide.
+// package was processed first would win the bare `InvalidDocument` name
+// bundle-wide.
 pub union MyDocError {
   case InvalidDocument(message: String)
 }

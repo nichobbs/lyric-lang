@@ -137,15 +137,13 @@ test "chained field read on a cross-package generic function's call result resol
   assertEqual(lines[1], "7", "e.value reads the real Int field")
 }
 
-// #7195 (review follow-up): `recordRetClassOfBundle`'s bare-name fallback
-// must never fire for a function whose return type is a same-file
-// `extern type`, even when an UNRELATED package declares its own record
-// sharing that exact bare name. Before this fix, the bundle-wide `ctorReg`
-// bare-key lookup found the unrelated record and wrongly narrowed the
-// extern-typed function's return class to it, producing a bogus
-// `checkcast` and a real ClassCastException at every call site — this is
-// the shape (not #6929's own three-package generic-record shape) that
-// actually caused a mid-PR CI regression in `emitter_project_self_test.l`.
+// #7195 (review follow-up): a function whose return type is a same-file
+// `extern type` keeps that class, even when an UNRELATED package declares its
+// own record sharing that exact bare name.  A bare-name lookup once narrowed
+// the return to the unrelated record, producing a bogus `checkcast` and a
+// ClassCastException at every call site: the shape (not #6929's own
+// three-package generic-record shape) that caused a mid-PR CI regression in
+// `emitter_project_self_test.l`.
 test "extern-typed function return does not collide with an unrelated package's same-named record (#7195)" {
   val pkgSrcs: List[String] = newList()
   pkgSrcs.add(
