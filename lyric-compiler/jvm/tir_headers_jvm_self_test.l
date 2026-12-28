@@ -19,6 +19,15 @@ union Tree[T] {
   case Branch(left: Box[T], right: Box[UInt])
 }
 
+record Slices[T] {
+  items: slice[T]
+}
+
+union Carried[T] {
+  case Has(items: slice[T])
+  case Nothing
+}
+
 record Holder {
   small: Box[Int]
   wide: Box[UInt]
@@ -87,6 +96,17 @@ test "fields of every header shape hold and return their values" {
   assertEqualInt(unwrapOr(h.maybe, 0), 5, "an option")
   val step = h.next
   assertEqualInt(step(h.n), 4, "a function field")
+}
+
+test "a slice over a type parameter is held whatever its element" {
+  val bytes = Slices(items = [1u8, 2u8, 3u8])
+  assertEqualInt(bytes.items.length, 3, "a byte array")
+  val words = Slices(items = ["a", "b"])
+  assertEqualInt(words.items.length, 2, "an object array")
+  match Has(items = [1u8]) {
+    case Has(items) -> assertEqualInt(items.length, 1, "a case field")
+    case Nothing -> assertTrue(false, "a payload")
+  }
 }
 
 test "union case fields hold and return their values" {
