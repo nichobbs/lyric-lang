@@ -70,12 +70,11 @@ record SatelliteLink {
 // The variant of each published library a build for `triple` with the variant `variant` links.  Each satellite must
 // be the one `lyric.lock` records (B0075) and present (B0074).
 func linkSatellites(
-  manifest: in Mf.Manifest, lf: in LF.LockFile, triple: in String, variant: in String
+  closure: in List[RegistryPackage], lf: in LF.LockFile, triple: in String, variant: in String
 ): Result[SatelliteLink, String] {
   val dirs: List[String] = newList()
   val packages: List[String] = newList()
   val libDecls: List[NativeLibDecl] = newList()
-  val closure = match registryClosure(manifest) { case Ok(c) -> c; case Err(why) -> return Err(error = why) }
   for pkg in closure {
     val entries = match restoredSatelliteIndex(pkg.name, pkg.version) {
       case Ok(Some(e)) -> e
@@ -172,6 +171,34 @@ func linkSatellites(
   Ok(value = SatelliteLink(dirs = dirs, packages = packages, libDecls = libDecls))
 }
 
+// What the satellites of a build for `triple` with the variant `variant` add to it, after checking that the build's
+// settings are ones a published variant was built with.
+func prepareSatellites(
+  manifest: in Mf.Manifest,
+  lf: in LF.LockFile,
+  triple: in String,
+  variant: in String,
+  cliFeatures: in List[String],
+  noDefaultFeatures: in Bool,
+  allFeatures: in Bool,
+): Result[SatelliteLink, String] {
+  val closure = match registryClosure(manifest) { case Ok(c) -> c; case Err(why) -> return Err(error = why) }
+  match satelliteSettingsProblem(manifest, closure, lf, cliFeatures, noDefaultFeatures, allFeatures) {
+    case Some(why) -> return Err(error = why)
+    case None -> ()
+  }
+  linkSatellites(closure, lf, triple, variant)
+}
+
+// The value of `LYRIC_NATIVE_PREBUILT_DIR`, one directory per line, with `dirs` after those already in `previous`.
+func withPrebuiltDirs(previous: in String, dirs: in List[String]): String {
+  var joined = previous
+  for d in dirs {
+    joined = if joined.length > 0 { joined + "\n" + d } else { d }
+  }
+  joined
+}
+
 // Whether a registry dependency of the project is a published native library, as its lock records.
 func hasSatelliteDeps(manifest: in Mf.Manifest, lf: in LF.LockFile): Bool {
   var any = false
@@ -187,6 +214,7 @@ func hasSatelliteDeps(manifest: in Mf.Manifest, lf: in LF.LockFile): Bool {
 // Why the settings of this build differ from those the implicit variants were published with (docs/76 §8.3).
 func satelliteSettingsProblem(
   manifest: in Mf.Manifest,
+  closure: in List[RegistryPackage],
   lf: in LF.LockFile,
   cliFeatures: in List[String],
   noDefaultFeatures: in Bool,
@@ -195,7 +223,6 @@ func satelliteSettingsProblem(
   if match manifest.contracts { case Some(cs) -> not cs.enabled; case None -> false } {
     return Some(value = "error[B0077]: published variants are built with contracts; [contracts] disables them")
   }
-  val closure = match registryClosure(manifest) { case Ok(c) -> c; case Err(why) -> return Some(value = why) }
   for pkg in closure {
     val dir = match nugetPackageDir(pkg.name, pkg.version) { case Some(d) -> d; case None -> continue }
     val dep = match manifestAt(dir) { case Some(m) -> m; case None -> continue }

@@ -14,7 +14,6 @@ import Std.Testing
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.ContractElaborator
-import Lyric.Mono
 import Lyric.TypeChecker
 import Lyric.Resolve
 import Lyric.Symbols
@@ -5016,47 +5015,6 @@ test "a generic impl is recorded over its own parameters (#7791)" {
   assertEqualInt(verifyPackage(c.pkg, newList()).count, 0, "the package verifies")
 }
 
-func noteEqAtRecord(acc: in List[Int], e: in TirT.TExpr): TirT.TExpr {
-  match e.kind {
-    case XCall(Intrinsic(op), args) -> {
-      val isEq = match op { case IoEq -> true; case IoNeq -> true; case _ -> false }
-      if isEq and args.count == 2 {
-        match args[0] {
-          case TArgIn(v) -> match v.ty { case TNamed(_, _) -> { acc.add(1) }; case _ -> () }
-          case _ -> ()
-        }
-      }
-    }
-    case _ -> ()
-  }
-  e
-}
-
-test "== at a record in a body the AST monomorphiser copied is built as the structural comparison (D888)" {
-  val src = "package App\nrecord P { x: Int, y: Int }\nref record Cell { var n: Int }\nfunc same[T](a: T, b: T): Bool = a == b\nfunc differ[T](a: T, b: T): Bool = a != b\nfunc main(): Int {\n  val c = Cell(n = 1)\n  if same(P(x = 1, y = 2), P(x = 1, y = 2)) and differ(P(x = 1, y = 2), P(x = 2, y = 2)) and same(c, c) { 1 } else { 0 }\n}\n"
-  val mono = monoFile(parse(src).file).file
-  val file = renumberNodeIds(mono).file
-  val cr = check(file)
-  assertEqualInt(cr.diagnostics.count, 0, "the copies check")
-  val pb = buildPackage(newTyConvCtx(cr.symbols), cr.symbols, file, "App")
-  assertEqualInt(pb.built, pb.total, "every body builds")
-  val acc: List[Int] = newList()
-  val w = Walker(
-    pre = { e: TirT.TExpr -> None },
-    post = { e: TirT.TExpr -> noteEqAtRecord(acc, e) },
-    preStmt = { st: TirT.TStmt -> None }
-  )
-  for f in pb.pkg.funcs {
-    match f.body {
-      case Some(b) -> {
-        walkExpr(w, b)
-      }
-      case None -> ()
-    }
-  }
-  assertEqualInt(acc.count, 1, "only the identity record's comparison is an IoEq at a record type")
-}
-
 func hasForOverCall(pkg: in TPackage): Bool {
   var found = false
   val w = Walker(
@@ -5651,4 +5609,206 @@ test "I0002 names a package supplied to the compiler twice" {
   val twice = buildAgainstApi(2)
   assertEqualInt(twice.env.errors.count, 1, "the call is unresolved")
   assertTrue(Str.contains(twice.env.errors[0], "package 'Std.Api' was supplied more than once"), twice.env.errors[0])
+}
+
+// ── Type declarations (#8894) ───────────────────────────────────────────────
+func declFieldsText(fs: in List[TFieldDecl]): String {
+  var s = ""
+  for f in fs {
+    s = s + (if s.length > 0 { ", " } else { "" }) + (if f.mutable { "var " } else { "" }) + f.name +
+      (if f.hasDefault { "=" } else { "" })
+  }
+  s
+}
+
+func declParamsText(ps: in List[TMemberParam]): String {
+  var s = ""
+  for p in ps {
+    s = s + (if s.length > 0 { ", " } else { "" }) + modeName(p.mode) + " " + p.name
+  }
+  s
+}
+
+func declTypeParamsText(tps: in List[TTypeParam]): String {
+  var s = ""
+  for tp in tps {
+    s = s + (if s.length > 0 { ", " } else { "" }) + tp.name + "/" + toString(tp.bounds.count) +
+      (if tp.valueTy.isSome() { "=" } else { "" })
+  }
+  s
+}
+
+func declKindText(k: in TTypeKind): String {
+  match k {
+    case TdRecord(isExposed, isRef, isForeign) -> (if isExposed { "exposed " } else { "" }) +
+      (if isRef { "ref " } else { "" }) +
+      (if isForeign { "foreign " } else { "" }) +
+      "record"
+    case TdUnion -> "union"
+    case TdEnum -> "enum"
+    case TdOpaque(hasBody, isProjectable, nativeDtor) -> "opaque" + (if hasBody { "" } else { " bodiless" }) +
+      (if isProjectable { " projectable" } else { "" }) +
+      (
+        match nativeDtor {
+          case Some(s) -> " dtor:" + s
+          case None -> ""
+        }
+      )
+    case TdProtected -> "protected"
+    case TdInterface -> "interface"
+    case TdDistinct(under) -> "distinct " + renderTy(under)
+    case TdExtern(host) -> "extern " + host
+  }
+}
+
+/// A declaration on one line: its kind, name and parameters, then its fields, cases and members in order.
+func declText(d: in TTypeDecl): String {
+  var s = (if d.isExported { "exported " } else { "" }) + declKindText(d.kind) + " " + d.name + "[" +
+    declTypeParamsText(d.typeParams) +
+    "] (" +
+    declFieldsText(d.fields) +
+    ")"
+  for c in d.cases {
+    s = s + " | " + c.name + "(" + declFieldsText(c.fields) + ")"
+  }
+  for m in d.members {
+    s = s + " ; " + (if m.isEntry { "entry " } else { "" }) + (if m.isAsync { "async " } else { "" }) + m.name + "[" +
+      declTypeParamsText(m.typeParams) +
+      "](" +
+      declParamsText(m.params) +
+      ")" +
+      (if m.hasBody { "" } else { " abstract" })
+  }
+  for x in d.derives {
+    s = s + " derives " + x
+  }
+  s
+}
+
+func declsText(ds: in List[TTypeDecl]): String {
+  var s = ""
+  for d in ds {
+    s = s + declText(d) + "\n"
+  }
+  s
+}
+
+/// The uncovered kinds of `pb` that are declarations `buildDeclTables` left out.
+func droppedDecls(pb: in PackageBuild): String {
+  var s = ""
+  for k in mapKeys(pb.uncovered) {
+    if k.startsWith("a declaration whose types") {
+      s = s + k + "; "
+    }
+  }
+  s
+}
+
+func assertDeclsVerify(pb: in PackageBuild): Unit {
+  assertEqual(droppedDecls(pb), "", "every declaration converts")
+  val ds = verifyPackage(pb.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+}
+
+test "a package lists its types in source order with their fields, cases and members in order (#8894)" {
+  val pb = packageOf(
+    "package App\n@derive(Hash)\npub record Box[T] {\n  a: T\n  var b: Int = 3\n  func get(k: in Int): T {\n    self.a\n  }\n  func same(other: in Self): Bool {\n    true\n  }\n}\nexposed record E { z: String, y: Int }\nunion U[T] {\n  case Full(value: T, n: Int)\n  case Pos(Int, String)\n  case Empty\n}\nenum Color { case Red; case Green; case Blue }\nopaque type Tok {\n  raw: Long\n}\ntype Age = Int range 0 ..= 150 derives Compare\nalias Years = Age\nextern type Math = \"System.Math\"\nrecord Use { y: Years, c: Color }\n"
+  )
+  assertEqual(
+    declsText(pb.pkg.types),
+    "exported ref record Box[T/0] (a, var b=) ; get[](in k) ; same[](in other) derives Hash\n" +
+      "exposed record E[] (z, y)\n" +
+      "union U[T/0] () | Full(value, n) | Pos(_0, _1) | Empty()\n" +
+      "enum Color[] () | Red() | Green() | Blue()\n" +
+      "opaque Tok[] (raw)\n" +
+      "distinct Int range 0 ..= 150 Age[] () derives Compare\n" +
+      "extern System.Math Math[] ()\n" +
+      "record Use[] (y, c)\n",
+    "the declarations"
+  )
+  assertDeclsVerify(pb)
+}
+
+test "a type's own parameters are the type's in its fields and members, and a written Self stays one (#8894)" {
+  val pb = packageOf(
+    "package App\ninterface Named { func name(): String }\nrecord Box[T]\n  where T: Named + Compare\n{\n  a: T\n  func swap[U](x: in U, y: inout Int): T {\n    self.a\n  }\n  func same(other: in Self): Bool {\n    true\n  }\n}\nunion U[T] {\n  case Full(value: T)\n}\n"
+  )
+  assertDeclsVerify(pb)
+  assertEqualInt(pb.pkg.types.count, 3, "Named, Box and U")
+  val named = pb.pkg.types[0]
+  val box = pb.pkg.types[1]
+  val own = TParam(owner = box.sym, index = 0)
+  assertTrue(tyEq(box.fields[0].ty, own), "the field a: T")
+  assertEqualInt(box.typeParams[0].bounds.count, 2, "both bounds")
+  assertTrue(tyEq(box.typeParams[0].bounds[0], TNamed(sym = named.sym, args = newList())), "the interface bound")
+  val swap = box.members[0]
+  assertTrue(tyEq(swap.ret, own), "the result T")
+  assertTrue(tyEq(swap.params[0].ty, TParam(owner = swap.sym, index = 0)), "the member's own U")
+  assertEqual(modeName(swap.params[1].mode), "inout", "a parameter keeps its mode")
+  assertTrue(tyEq(box.members[1].params[0].ty, tySelfOf(box.sym)), "Self")
+  val u = pb.pkg.types[2]
+  assertTrue(tyEq(u.cases[0].fields[0].ty, TParam(owner = u.sym, index = 0)), "the payload's T")
+  var bodies = 0
+  for f in pb.pkg.funcs {
+    if symbolIdEq(f.sym, swap.sym) or symbolIdEq(f.sym, box.members[1].sym) {
+      bodies = bodies + 1
+    }
+  }
+  assertEqualInt(bodies, 2, "a member has the symbol of its function")
+}
+
+test "interface methods and protected members keep their order, defaults and entries (#8894)" {
+  val pb = packageOf(
+    "package App\ninterface Shape {\n  func area(self: in Self, k: in Int): Int\n  async func load(): String\n  func name(): String {\n    \"s\"\n  }\n  func twin(): Self\n}\nprotected type Cell {\n  let cap: Int = 4\n  var v: Int = 0\n  entry put(x: in Int): Unit {\n    v = x\n  }\n  func get(): Int {\n    v\n  }\n}\n"
+  )
+  assertEqual(
+    declsText(pb.pkg.types),
+    "interface Shape[] () ; area[](in k) abstract ; async load[]() abstract ; name[]() ; twin[]() abstract\n" +
+      "protected Cell[] (cap=, var v=) ; entry put[](in x) ; get[]()\n",
+    "the declarations"
+  )
+  val shape = pb.pkg.types[0]
+  assertTrue(tyEq(shape.members[3].ret, tySelfOf(shape.sym)), "Self")
+  assertDeclsVerify(pb)
+}
+
+test "opaque types, extern funcs and config blocks carry their annotations, symbols and defaults (#8894)" {
+  val pb = packageOf(
+    "package App\nopaque type Gone\nopaque type Handle @nativeDtor(\"handle_free\") {\n  raw: Long\n}\n@library(\"m\")\npub extern func cAbs(v: in Int): Int = \"abs\"\n@wasmImport(\"env\", promise)\nextern func pause(ms: in Int): Unit = \"wait_ms\"\nconfig Settings {\n  port: Int = 8080\n  ratio: Double = 2.5\n  host: String\n}\n"
+  )
+  assertDeclsVerify(pb)
+  assertEqual(
+    declsText(pb.pkg.types),
+    "opaque bodiless Gone[] ()\nopaque dtor:handle_free Handle[] (raw)\n",
+    "the opaque types"
+  )
+  assertEqualInt(pb.pkg.externFuncs.count, 2, "two extern funcs")
+  val abs = pb.pkg.externFuncs[0]
+  assertEqual(abs.name + "=" + abs.symbol, "cAbs=abs", "the C symbol")
+  assertEqualInt(abs.libraries.count, 1, "one library")
+  assertEqual(abs.libraries[0], "m", "its name")
+  assertTrue(abs.wasmImport.isNone(), "no wasm import")
+  match pb.pkg.externFuncs[1].wasmImport {
+    case Some(w) -> {
+      assertEqual(match w.module { case Some(m) -> m; case None -> "" }, "env", "the module")
+      assertEqualInt(w.flags.count, 1, "one flag")
+      assertEqual(w.flags[0], "promise", "the flag")
+    }
+    case None -> assertTrue(false, "a wasm import")
+  }
+  assertEqualInt(pb.pkg.configs.count, 1, "one config block")
+  val cfg = pb.pkg.configs[0]
+  var text = cfg.name
+  for f in cfg.fields {
+    text = text + " " + f.name + ":" + renderTy(f.ty) +
+      (
+        match f.dflt {
+          case Some(TLInt(v)) -> "=" + toString(v)
+          case Some(TLFloat(v)) -> if v == 2.5 { "=2.5" } else { "=?" }
+          case Some(_) -> "=?"
+          case None -> ""
+        }
+      )
+  }
+  assertEqual(text, "Settings port:Int=8080 ratio:Double=2.5 host:String", "the fields")
 }

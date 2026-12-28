@@ -346,6 +346,7 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
   }
   val moduleVals = buildModuleVals(ctx, counter, syms, sums, sites, eqPkg, file)
   val wires = buildWires(ctx, counter, syms, sums, sites, eqPkg, file)
+  val decls = buildDeclTables(ctx, counter, syms, sums, sites, eqPkg, file)
   val all: Map[Int, TSymEntry] = newMap()
   for sk in mapKeys(syms) {
     match mapGet(syms, sk) {
@@ -396,7 +397,10 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
       funcs = funcs,
       impls = buildImplDecls(ctx, tbl, file, implMembers),
       vals = moduleVals,
-      wires = wires
+      wires = wires,
+      types = decls.types,
+      externFuncs = decls.externFuncs,
+      configs = decls.configs
     ),
     failed = failed,
     total = total,

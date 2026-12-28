@@ -352,6 +352,14 @@ is the protected value, passed `in`; `t.add(n)` is a direct `XCall` of it and `T
 over the receiver's fields and the entry's parameters, which the verifier checks. The TIR carries
 no locks: backends lower locking and the barrier wait from the declaration (D553).
 
+A `TPackage` also declares what a backend builds its headers from (#8894): `types`, a `TTypeDecl` per
+declared type (kind, type parameters with bounds, and fields, cases and members in source order, every
+written type a `Ty`), `externFuncs` and `configs`. `Lyric.Tir.Build` makes them for a package of the
+build and `Lyric.Iface.typeDeclsOfIface` makes the same records from a restored package's interface. A
+type's parameters are owned by the type throughout its declaration and `Self` stays the type's `Self`
+parameter. The declarations are the source's, never an instance: the output of `Lyric.Tir.Mono` has
+none. No backend reads them yet.
+
 ### 6.3 Who builds it
 
 The checker builds TIR. The first step (§13 phase 3) has the checker record,
@@ -1144,7 +1152,8 @@ bare-name resolution) read each file's own or receive resolved symbols
   - `List[T].toList()` (D918): the checker types it as a `List[T]` shallow copy and every backend lowers it, so it builds in TIR (it was I0002 on every target).
   - Mono (D902): the zero value of a record whose field defaults are expressions (`lock: WsLock = newWsLock()`) is built from those defaults, carried per record by the builder (`PackageBuild.fieldDefaults`).
   - A native build no longer runs the AST monomorphiser (D1590): the backend lowers from TIR instances, so no backend reads an AST specialisation.
-  - The specialisation re-check, the foreign-body site recomputation and the bridges' monomorphiser inputs are deleted (D1591); `Lyric.Mono`'s engine, still shared with `desugarCheckedFile`, is next.
+  - The specialisation re-check, the foreign-body site recomputation and the bridges' monomorphiser inputs are deleted (D1591).
+  - `Lyric.Mono` and its checked-desugar walker are deleted (D1592): function bodies are lowered from the typed IR, so only the declaration-level expressions the backends read need the checker's conversions (`pipeLowerDeclConversions`), and the type substitution that survives is `Lyric.TypeSubst`.
 
 3b can run in parallel with 3a; 3c needs 3a.
 

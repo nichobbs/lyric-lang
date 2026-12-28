@@ -986,7 +986,17 @@ pub func elaborateBundleWith(
     )
     res.add(
       PackageBuild(
-        pkg = TPackage(name = pb.pkg.name, symbols = syms, funcs = fns, impls = pb.pkg.impls, vals = vals, wires = wires),
+        pkg = TPackage(
+          name = pb.pkg.name,
+          symbols = syms,
+          funcs = fns,
+          impls = pb.pkg.impls,
+          vals = vals,
+          wires = wires,
+          types = pb.pkg.types,
+          externFuncs = pb.pkg.externFuncs,
+          configs = pb.pkg.configs
+        ),
         failed = pb.failed,
         total = pb.total,
         built = pb.built,

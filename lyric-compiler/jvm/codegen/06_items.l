@@ -627,10 +627,9 @@ func hasNoBodyJvm(decl: in FunctionDecl): Bool {
   }
 }
 
-/// The function `decl` lowered from the typed IR when that lowering covers it and agrees with the AST lowering's descriptor, tried BEFORE
-/// the AST lowering so a body the typed IR takes is never lowered from the AST (docs/70 phase 4b part 20, D1395): the AST body of a
-/// function whose generics are not specialised (`skipAstMono`) would otherwise fail to lower for nothing.  None when the AST lowering is
-/// to run; the function is counted in the unit's census either way.
+/// The function `decl` lowered from the typed IR when that lowering covers it and agrees with the descriptor read from the AST
+/// declaration (docs/70 phase 4b part 20, D1395).  None for an `@externTarget` wrapper, a declaration with no body, or a function the
+/// typed IR does not take; the function is counted in the unit's census either way.
 func tirFirstFunc(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,

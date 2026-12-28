@@ -19,7 +19,6 @@ import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
 import Lyric.Propagate
-import Lyric.Mono
 import Lyric.BareFuncRef as BFR2
 import Lyric.TypeAliasResolve as TAR2
 import Lyric.Resolve.{perFileImports}

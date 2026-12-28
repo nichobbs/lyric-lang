@@ -972,3 +972,176 @@ test "a marker bound (a symbol with no declaration) is accepted in a type parame
   val leaked = fnDecl(10, 0, params1(y), markerBound(), ex(2, markerBound(), XLocal(local = y.id)))
   assertTrue(rulesOf(oneFn(entries(), leaked)).contains("symbol-defined"), "a parameter of a marker type is reported")
 }
+
+// ── Declarations (#8894) ───────────────────────────────────────────────────
+func fieldDecl(name: in String, ty: in Ty): TFieldDecl {
+  TFieldDecl(name = name, ty = ty, mutable = false, hasDefault = false)
+}
+
+func typeSym(s: in Int, tp: in Int, fields: in List[TFieldSig]): TSymEntry {
+  TSymEntry(sym = sym(s), kind = TSkType, typeParamCount = tp, sig = None, fields = fields, ty = None, mutable = false)
+}
+
+func fieldSig(name: in String, ty: in Ty): TFieldSig {
+  TFieldSig(name = name, ty = ty, mutable = false)
+}
+
+/// The entries of `record R[T] { a: T, b: Int }` (50), `union U { case K(n: Int) }` (51, 52) and `interface I` (53).
+func declEntries(): List[TSymEntry] {
+  val es: List[TSymEntry] = newList()
+  val fs: List[TFieldSig] = newList()
+  fs.add(fieldSig("a", TParam(owner = sym(50), index = 0)))
+  fs.add(fieldSig("b", tyInt()))
+  es.add(typeSym(50, 1, fs))
+  es.add(typeSym(51, 0, newList()))
+  val payload: List[TFieldSig] = newList()
+  payload.add(fieldSig("n", tyInt()))
+  val ps: List[TParamTy] = newList()
+  ps.add(pty(tyInt()))
+  es.add(
+    TSymEntry(
+      sym = sym(52),
+      kind = TSkCase,
+      typeParamCount = 0,
+      sig = Some(sigOf(0, ps, TNamed(sym = sym(51), args = newList()))),
+      fields = payload,
+      ty = None,
+      mutable = false
+    )
+  )
+  es.add(typeSym(53, 0, newList()))
+  es
+}
+
+func declOf(s: in Int, name: in String, kind: in TTypeKind): TTypeDecl {
+  TTypeDecl(
+    sym = sym(s),
+    name = name,
+    kind = kind,
+    typeParams = newList(),
+    fields = newList(),
+    cases = newList(),
+    members = newList(),
+    derives = newList(),
+    isExported = false
+  )
+}
+
+func recordDecl(first: in String, second: in String): TTypeDecl {
+  val tps: List[TTypeParam] = newList()
+  tps.add(TTypeParam(name = "T", bounds = newList(), valueTy = None))
+  val fs: List[TFieldDecl] = newList()
+  fs.add(fieldDecl(first, TParam(owner = sym(50), index = 0)))
+  fs.add(fieldDecl(second, tyInt()))
+  declOf(50, "R", TdRecord(isExposed = false, isRef = false, isForeign = false)).copy(typeParams = tps, fields = fs)
+}
+
+func caseDecl(s: in Int, name: in String, field: in String): TCaseDecl {
+  val fs: List[TFieldDecl] = newList()
+  fs.add(fieldDecl(field, tyInt()))
+  TCaseDecl(sym = sym(s), name = name, fields = fs)
+}
+
+func memberDecl(s: in Int, name: in String, ownParams: in Int, ret: in Ty): TMemberDecl {
+  val tps: List[TTypeParam] = newList()
+  var i = 0
+  while i < ownParams {
+    tps.add(TTypeParam(name = "U", bounds = newList(), valueTy = None))
+    i = i + 1
+  }
+  TMemberDecl(
+    sym = sym(s),
+    name = name,
+    typeParams = tps,
+    params = newList(),
+    ret = ret,
+    isAsync = false,
+    hasBody = false,
+    isEntry = false
+  )
+}
+
+func declRules(ds: in List[TTypeDecl]): String {
+  rulesOf(verifyPackage(TPackage(name = "P", symbols = declEntries(), funcs = newList(), types = ds), newList()))
+}
+
+func oneDecl(d: in TTypeDecl): String {
+  val ds: List[TTypeDecl] = newList()
+  ds.add(d)
+  declRules(ds)
+}
+
+test "a declaration agrees with its symbol's fields, in name, type and order (#8894)" {
+  assertEqual(oneDecl(recordDecl("a", "b")), "", "the entry's fields")
+  assertEqual(oneDecl(recordDecl("b", "a")), "field-order,field-order", "the fields swapped")
+  assertEqual(oneDecl(recordDecl("a", "a")), "field-unique,field-order", "a name twice")
+  val short: List[TFieldDecl] = newList()
+  short.add(fieldDecl("a", TParam(owner = sym(50), index = 0)))
+  assertEqual(oneDecl(recordDecl("a", "b").copy(fields = short)), "field-order", "a field missing")
+  val twice: List[TTypeDecl] = newList()
+  twice.add(recordDecl("a", "b"))
+  twice.add(recordDecl("a", "b"))
+  assertEqual(declRules(twice), "type-decl-unique", "one type declared twice")
+  assertEqual(oneDecl(declOf(99, "Gone", TdUnion)), "symbol-defined", "a type with no symbol")
+  assertEqual(oneDecl(declOf(52, "K", TdUnion)), "type-decl-kind", "a symbol that is no type")
+}
+
+test "a union's cases are cases of it, each with its symbol's payload (#8894)" {
+  val good: List[TCaseDecl] = newList()
+  good.add(caseDecl(52, "K", "n"))
+  assertEqual(oneDecl(declOf(51, "U", TdUnion).copy(cases = good)), "", "its case")
+  val renamed: List[TCaseDecl] = newList()
+  renamed.add(caseDecl(52, "K", "m"))
+  assertEqual(oneDecl(declOf(51, "U", TdUnion).copy(cases = renamed)), "field-order", "another payload name")
+  val twice: List[TCaseDecl] = newList()
+  twice.add(caseDecl(52, "K", "n"))
+  twice.add(caseDecl(52, "K", "n"))
+  assertEqual(oneDecl(declOf(51, "U", TdUnion).copy(cases = twice)), "case-unique", "a case twice")
+  assertEqual(oneDecl(declOf(53, "I", TdUnion).copy(cases = good)), "case-owner", "a case of another union")
+  assertEqual(oneDecl(declOf(51, "U", TdInterface).copy(cases = good)), "type-decl-shape", "an interface with cases")
+}
+
+test "a member's types are over its type's parameters and its own (#8894)" {
+  val ms: List[TMemberDecl] = newList()
+  ms.add(memberDecl(60, "ofType", 0, TParam(owner = sym(50), index = 0)))
+  ms.add(memberDecl(61, "ofItself", 1, TParam(owner = sym(61), index = 0)))
+  ms.add(memberDecl(62, "self", 0, tySelfOf(sym(50))))
+  assertEqual(oneDecl(recordDecl("a", "b").copy(members = ms)), "", "both owners and Self")
+  val stray: List[TMemberDecl] = newList()
+  stray.add(memberDecl(60, "other", 1, TParam(owner = sym(61), index = 0)))
+  assertEqual(oneDecl(recordDecl("a", "b").copy(members = stray)), "closed-type", "another member's parameter")
+  val past: List[TMemberDecl] = newList()
+  past.add(memberDecl(60, "past", 0, TParam(owner = sym(50), index = 1)))
+  assertEqual(oneDecl(recordDecl("a", "b").copy(members = past)), "closed-type", "a parameter the type does not have")
+  val unknown: List[TMemberDecl] = newList()
+  unknown.add(memberDecl(60, "unknown", 0, TNamed(sym = sym(98), args = newList())))
+  assertEqual(oneDecl(declOf(53, "I", TdInterface).copy(members = unknown)), "symbol-defined", "an undefined type")
+}
+
+test "an extern func has a symbol and closed types, and a config field is declared once (#8894)" {
+  val good = TExternFuncDecl(
+    sym = sym(70),
+    name = "f",
+    symbol = "c_f",
+    params = newList(),
+    ret = tyInt(),
+    libraries = newList(),
+    wasmImport = None
+  )
+  val fns: List[TExternFuncDecl] = newList()
+  fns.add(good)
+  fns.add(good.copy(sym = sym(71), symbol = ""))
+  fns.add(good.copy(sym = sym(72), ret = TNamed(sym = sym(98), args = newList())))
+  fns.add(good)
+  val fields: List[TConfigField] = newList()
+  fields.add(TConfigField(sym = sym(80), name = "port", ty = tyInt(), dflt = None))
+  fields.add(TConfigField(sym = sym(80), name = "port", ty = tyInt(), dflt = None))
+  val cfgs: List[TConfigDecl] = newList()
+  cfgs.add(TConfigDecl(name = "Settings", fields = fields))
+  val pkg = TPackage(name = "P", symbols = declEntries(), funcs = newList(), externFuncs = fns, configs = cfgs)
+  assertEqual(
+    rulesOf(verifyPackage(pkg, newList())),
+    "extern-func-symbol,symbol-defined,extern-func-unique,config-field-unique",
+    "one report per fault"
+  )
+}

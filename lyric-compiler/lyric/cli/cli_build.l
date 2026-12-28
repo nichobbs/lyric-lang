@@ -3292,20 +3292,13 @@ pub func buildProjectFromManifest(
         printErr(mfPath + ": published native libraries are linked into executables only")
         return 1
       }
-      match satelliteSettingsProblem(manifest, lockFile, cliFeatures, noDefaultFeatures, allFeatures) {
-        case Some(why) -> {
-          printErr(mfPath + ": " + why)
-          return 1
-        }
-        case None -> ()
-      }
       val triple = if effTriple.length > 0 {
         LlvmBridge.satelliteTripleFor(effTriple)
       } else {
         LlvmBridge.hostSatelliteTriple()
       }
       val variant = if stringListContains(cliDefines, "build_profile=release") { "release" } else { "debug" }
-      val link = match linkSatellites(manifest, lockFile, triple, variant) {
+      val link = match prepareSatellites(manifest, lockFile, triple, variant, cliFeatures, noDefaultFeatures, allFeatures) {
         case Ok(l) -> l
         case Err(why) -> {
           printErr(mfPath + ": " + why)
@@ -3371,11 +3364,7 @@ pub func buildProjectFromManifest(
   // The bridge links the packages with no sources from these directories (docs/76 N-P1).
   val previousPrebuilt = Environment.getVarOrDefault("LYRIC_NATIVE_PREBUILT_DIR", "")
   if satelliteDirs.count > 0 {
-    var joined = previousPrebuilt
-    for d in satelliteDirs {
-      joined = if joined.length > 0 { joined + "\n" + d } else { d }
-    }
-    Environment.setVar("LYRIC_NATIVE_PREBUILT_DIR", joined)
+    Environment.setVar("LYRIC_NATIVE_PREBUILT_DIR", withPrebuiltDirs(previousPrebuilt, satelliteDirs))
   }
 
   val result = if isNativeTarget {

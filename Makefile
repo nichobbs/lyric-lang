@@ -373,7 +373,6 @@ TEST_EMITTER_FILES := \
 	lyric-compiler/lyric/imported_union_case_ctor_self_test.l \
 	lyric-compiler/lyric/modechecker_self_test.l \
 	lyric-compiler/lyric/module_val_self_test.l \
-	lyric-compiler/lyric/mono_self_test.l \
 	lyric-compiler/lyric/mono_shadow_self_test.l \
 	lyric-compiler/lyric/msil_codegen_diag_self_test.l \
 	lyric-compiler/lyric/msil_project_bridge_self_test.l \

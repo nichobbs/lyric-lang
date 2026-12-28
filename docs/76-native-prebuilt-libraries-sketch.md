@@ -381,6 +381,11 @@ release_contracts = "full"      # release only
 contracts         = true
 ```
 
+- **Declared variants (as built).** `lyric publish` builds each
+  `[native.variants.<name>]` table beside `debug` and `release`, and the index
+  records its settings (`features`, `default_features`, `define`,
+  `release_contracts`, `contracts`, written when they differ from the defaults).
+  A consumer build does not select them yet.
 - **Implicit variants.** `debug` and `release` (default features, no defines)
   always exist. The default profile is `debug` (`readBuildProfileFromSection`),
   so publishing only one of them would break half of all consumer builds.
@@ -586,7 +591,7 @@ its existence comes with cross-compiled publishing (N-P4). `lyric build
 --target native` of an executable links the restored satellite of the target
 triple in the implicit variant of its profile, verified against the lock
 (B0074 to B0077); `lyric restore` follows a library's own dependencies and takes
-`--triple`. `lyric test`, publishing a library that depends on a published one,
+`--triple`. `lyric test` links the `debug` variant. Publishing a library that depends on a published one,
 named variants and requested features are still to come.
 
 Not done yet: the record has no dependency versions (N-P3), and `lld` older than

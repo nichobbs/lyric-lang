@@ -63,6 +63,10 @@ record Ctx {
   frames: List[LambdaFrame]
   /// The nodes of the calls of generators that are the iterable of a `for` (D1038): the one place a generator's call may stand.
   genIters: Map[Int, Bool]
+  /// The type whose member declaration is being checked (`TTypeDecl.members`), and how many parameters it has: they are
+  /// in scope beside the member's own.  No type (id 0) anywhere else.
+  ownerSym: SymbolId
+  ownerTpCount: Int
 }
 
 func report(c: in Ctx, id: in NodeId, rule: in String, msg: in String): Unit {
@@ -172,6 +176,9 @@ func paramInScope(c: in Ctx, owner: in SymbolId, index: in Int): Bool {
   if symbolIdEq(owner, c.fnSym) {
     return index >= 0 and index < c.tpCount
   }
+  if index >= 0 and symbolIdEq(owner, c.ownerSym) {
+    return index < c.ownerTpCount
+  }
   if index == selfParamIndex() {
     match lookupSym(c, owner) {
       case Some(e) -> match e.kind { case TSkType -> return true; case _ -> return false }
@@ -182,7 +189,7 @@ func paramInScope(c: in Ctx, owner: in SymbolId, index: in Int): Bool {
 }
 
 /// A type is closed when every parameter in it belongs to the declaration
-/// being verified (or is the `Self` of an interface) and every symbol exists.
+/// being verified (or is the `Self` of a type) and every symbol exists.
 func checkTy(c: in Ctx, id: in NodeId, t: in Ty, what: in String): Unit {
   match t {
     case TPrim(_) -> {
@@ -1375,7 +1382,9 @@ func verifyFn(shared: in Ctx, f: in TFnDecl): Unit {
     live = newMap(),
     scopeIds = newList(),
     frames = newList(),
-    genIters = shared.genIters
+    genIters = shared.genIters,
+    ownerSym = SymbolId(id = 0),
+    ownerTpCount = 0
   )
   val none = NodeId(id = 0)
   for p in f.params {
@@ -1441,7 +1450,9 @@ pub func verifyPackage(pkg: in TPackage, deps: in List[TSymEntry]): List[VerifyD
     live = newMap(),
     scopeIds = newList(),
     frames = newList(),
-    genIters = newMap()
+    genIters = newMap(),
+    ownerSym = SymbolId(id = 0),
+    ownerTpCount = 0
   )
   for f in pkg.funcs {
     requireSym(shared, NodeId(id = 0), f.sym, "function " + toString(f.sym.id))
@@ -1464,6 +1475,7 @@ pub func verifyPackage(pkg: in TPackage, deps: in List[TSymEntry]): List[VerifyD
   for im in pkg.impls {
     verifyImpl(shared, im, declared)
   }
+  verifyDeclTables(shared, pkg)
   shared.diags
 }
 

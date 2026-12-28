@@ -73,7 +73,7 @@ import Lyric.TypeAliasResolve as TypeAliasResolve
 import Lyric.ImplDefaults as ImplDefaults
 import Lyric.WireExpand as WireExpand
 import Lyric.PluginExpand as PluginExpand
-import Lyric.Mono
+import Lyric.TypeSubst
 import Lyric.Derives
 import Lyric.Expand as Expand
 import Lyric.Weaver as Weaver
@@ -1837,7 +1837,6 @@ func reportTo(sink: in DiagSink, pkgLabel: in String, files: in List[String], di
 /// effect rules, the lowerings the mode check runs on, the mode check.
 pub record CheckFront {
   tcRes: CheckResult
-  valueSites: Map[String, FuncRefSite]
   checked: SourceFile
 }
 
@@ -3857,7 +3856,6 @@ pub func pipeCheckFront(
   // type, which the hoist keeps (#7823),
   // while the type checker's span keys still
   // identify exactly one expression each (D-progress-948, 962, 963).
-  val valueSites = funcValueSites(tcRes.symbols)
   // A call that passes a receiver or argument by reference to a dot-named
   // function becomes a plain call of it (#8179, #8183) before anything binds
   // a call's operands (the D171 argument-order rewrite, the `?`/`await`
@@ -3866,30 +3864,11 @@ pub func pipeCheckFront(
     rewriteByRefDotCalls(file0, tcRes.symbols.byRefDotCallSites),
     tcRes.symbols.dotNameRenames
   )
-  val copyRes = pipeDesugarChecked(
-    byRefCalls,
-    tcRes,
-    valueSites,
-    if opts.bindListLiteralTypes {
-      tcRes.symbols.listLiteralTypeSites
-    } else {
-      shapeRequiredListLiteralSites(tcRes.symbols.listLiteralTypeSites)
-    },
-    // A native build also binds each never-producing `?` operand nothing
-    // typed at the enclosing function's instantiation (#8181).
-    if opts.nativeIntrinsics {
-      withPropagateFallbacks(tcRes.symbols.hoistOperandTypeSites, tcRes.symbols.propagateFallbackSites)
-    } else {
-      tcRes.symbols.hoistOperandTypeSites
-    }
-  )
-  if gateTo(sink, opts.pkgLabel, opts.filePaths, copyRes.diagnostics) {
-    return None
-  }
+  val declFile = pipeLowerDeclConversions(annotateModuleVals(byRefCalls, tcRes.symbols.moduleValTypes), tcRes.symbols)
   if gateTo(sink, opts.pkgLabel, opts.filePaths, effectDiagnostics(file0, tcRes.symbols, opts.ioForbiddenReason)) {
     return None
   }
-  opts.checkedSourceOut.add(copyRes.file)
+  opts.checkedSourceOut.add(declFile)
   // An executable's interface is built too: the compiler's own executable package `Lyric.Cli` is
   // imported by its self-tests, and a call into it that leaves out an argument takes the default its
   // interface carries (D615).  Nothing depends on an executable otherwise, so a declaration its
@@ -3991,9 +3970,9 @@ pub func pipeCheckFront(
   // type over a supertype of its type argument (D211); the JVM erases the
   // arguments and shares the value.
   val covered = if opts.bindListLiteralTypes and tcRes.symbols.covariantSites.count > 0 {
-    applyCovariantSites(copyRes.file, tcRes.symbols)
+    applyCovariantSites(declFile, tcRes.symbols)
   } else {
-    copyRes.file
+    declFile
   }
   val invChecked = wrapInvariantConstructions(covered, tcRes.symbols.invariantCtorSites)
   // Operators on distinct types go through the underlying value (#7361),
@@ -4055,7 +4034,7 @@ pub func pipeCheckFront(
   } else if gateTo(sink, opts.pkgLabel, opts.filePaths, tirCallDiags) {
     return None
   }
-  Some(value = CheckFront(tcRes = tcRes, valueSites = valueSites, checked = checked))
+  Some(value = CheckFront(tcRes = tcRes, checked = checked))
 }
 
 /// Component-wise arithmetic on homogeneous numeric records (D155) and
@@ -4065,41 +4044,13 @@ pub func lowerRecordSites(file: in SourceFile, sym: in SymbolTable): SourceFile 
   lowerRecordEq(lowerRecordArith(file, sym.recordArithSites), sym.recordEqSites, sym.arrayEqSites, sym.wrapEqSites)
 }
 
-/// The stringified `Char` operands the checker marked for a backend that
-/// cannot tell a `Char` from an `Int` (`recordCharOperand`, #9089): the
-/// `.toChar()` entries of `sym.argConversionSites`.
-func charOperandSites(sym: in SymbolTable): Map[String, ArgConversionSite] {
-  val marked: Map[String, ArgConversionSite] = newMap()
-  for k in mapKeys(sym.argConversionSites) {
-    match mapGet(sym.argConversionSites, k) {
-      case Some(site) -> if site.method == "toChar" { marked.add(k, site) }
-      case None -> ()
-    }
-  }
-  marked
-}
-
-/// `file` with each stringified `Char` operand `sym` marks spelled as the
-/// identity `.toChar()`.  A user package gets this from `pipeDesugarChecked`
-/// with every other conversion; a bundled standard library package of a
-/// native build, which is checked but not desugared, gets only this.  `file`
-/// must be the file the check that filled `sym` saw.
-pub func lowerCharOperandSites(file: in SourceFile, sym: in SymbolTable): SourceFile {
-  val sites = charOperandSites(sym)
-  if sites.count == 0 {
-    return file
-  }
-  desugarCheckedFile(file, newMap(), newMap(), sites, newMap(), newMap(), newMap(), newMap(), newMap(), newMap()).file
-}
-
-/// True when `lowerCharOperandSites`, `lowerRecordSites` and
+/// True when `lowerRecordSites` and
 /// `lowerArraySites(.., false, false)` return their input unchanged for `sym`:
 /// the checker recorded none of the sites they read.  The native stdlib check
 /// cache (#7971) relies on this to hand back a parsed package as its lowered
 /// form, so it must list every map those functions consume.
 pub func stdlibLoweringIsIdentity(sym: in SymbolTable): Bool {
-  charOperandSites(sym).count == 0 and sym.recordArithSites.count == 0 and sym.recordEqSites.count == 0 and
-    sym.arrayEqSites.count == 0 and
+  sym.recordArithSites.count == 0 and sym.recordEqSites.count == 0 and sym.arrayEqSites.count == 0 and
     sym.wrapEqSites.count == 0 and
     sym.arrayIndexSites.count == 0 and
     sym.arrayLenSites.count == 0 and
@@ -4302,7 +4253,6 @@ pub func pipeCheckAndMono(
   val file0 = expandEntries(woven, opts.sink.origins)
   val front = match pipeCheckFront(file0, importedPkgs, opts, opts.sink) { case Some(f) -> f; case None -> return None }
   val tcRes = front.tcRes
-  val valueSites = front.valueSites
   val checked = front.checked
 
   // A member body's bare field references become `self.<name>` under the
@@ -4360,8 +4310,6 @@ pub func pipeCheckAndMono(
   // the specialisations another package makes of a generic carry it (#8299).
   val derived = endUnitLambdasInUnit(renameByRefReceivers(propRes.file), tcRes.symbols.lambdaUnitSites)
 
-  val noSpecSites: Map[String, Map[String, ArgConversionSite]] = newMap()
-  val lambdaTypes = funcValueLambdaTypes(valueSites)
   val noUnionSites: Map[String, ValueUnionCtorSite] = newMap()
   val derivedLens0 = markValueUnionCtors(
     markValueRecordCtors(
@@ -6158,31 +6106,6 @@ func callArgExprOf(arg: in CallArg): Expr {
   }
 }
 
-/// `file0` with the rewrites its type check recorded made explicit
-/// (`Lyric.Mono.desugarCheckedFile`): the first step after the check in
-/// `pipeCheckAndMono`.
-pub func pipeDesugarChecked(
-  file0: in SourceFile,
-  tcRes: in CheckResult,
-  valueSites: in Map[String, FuncRefSite],
-  listLiteralSites: in Map[String, ListLiteralTypeSite],
-  hoistOperandSites: in Map[String, HoistOperandTypeSite],
-): MonoResult {
-  desugarCheckedFile(
-    annotateModuleVals(file0, tcRes.symbols.moduleValTypes),
-    tcRes.symbols.recordCopySites,
-    valueSites,
-    tcRes.symbols.argConversionSites,
-    tcRes.symbols.localBindingTypeSites,
-    tcRes.symbols.funcValueCallSites,
-    tcRes.symbols.tuplePatternBindingSites,
-    listLiteralSites,
-    hoistOperandSites,
-    tcRes.symbols.argOrderSites,
-    tcRes.symbols.externHostLoopSites
-  )
-}
-
 /// `file` with each value the type check recorded as flowing into a place of
 /// the same generic type over a supertype of its type argument
 /// (`SymbolTable.covariantSites`, `Result[English, E]` into
@@ -6303,29 +6226,6 @@ func lowerShowSpec(
   )
 }
 
-/// `sites` with each of `fallbacks` whose key it does not already hold.
-func withPropagateFallbacks(
-  sites: in Map[String, HoistOperandTypeSite], fallbacks: in Map[String, HoistOperandTypeSite]
-): Map[String, HoistOperandTypeSite] {
-  if fallbacks.count == 0 {
-    return sites
-  }
-  val merged: Map[String, HoistOperandTypeSite] = newMap()
-  for k in mapKeys(sites) {
-    match mapGet(sites, k) {
-      case Some(v) -> merged.add(k, v)
-      case None -> ()
-    }
-  }
-  for k in mapKeys(fallbacks) {
-    match mapGet(fallbacks, k) {
-      case Some(v) -> if not merged.containsKey(k) { merged.add(k, v) }
-      case None -> ()
-    }
-  }
-  merged
-}
-
 /// `file0`'s declarations with their defaults as the middle end will leave
 /// them: a parameter or field default that widens gets its explicit
 /// conversion (#7811).  For a backend that must know another package's
@@ -6337,7 +6237,7 @@ pub func pipeCheckedDefaults(file0: in SourceFile, importedPkgs: in List[Importe
   // Only the JVM bundle calls this, and the JVM binds only the list literals
   // whose shape their position alone fixes
   // (`MiddleEndOptions.bindListLiteralTypes`).
-  val desugared = pipeDesugarChecked(file0, tcRes, funcValueSites(tcRes.symbols), shapeRequiredListLiteralSites(tcRes.symbols.listLiteralTypeSites), tcRes.symbols.hoistOperandTypeSites).file
+  val desugared = pipeLowerDeclConversions(annotateModuleVals(file0, tcRes.symbols.moduleValTypes), tcRes.symbols)
   qualifyCheckedCallees(desugared, tcRes.symbols.calleeSites)
 }
 
@@ -6489,20 +6389,6 @@ func qualifiedCalleeSegments(dp: in String, name: in String): List[String] {
     }
   }
   segs
-}
-
-/// The sites of `sites` whose literal's position alone fixes its shape
-/// (`ListLiteralTypeSite.shapeRequired`): a backend that binds no other list
-/// literal to its checked type still binds these (#8192).
-pub func shapeRequiredListLiteralSites(sites: in Map[String, ListLiteralTypeSite]): Map[String, ListLiteralTypeSite] {
-  val kept: Map[String, ListLiteralTypeSite] = newMap()
-  for k in mapKeys(sites) {
-    match mapGet(sites, k) {
-      case Some(v) -> if v.shapeRequired and not v.conflicting { kept.add(k, v) }
-      case None -> ()
-    }
-  }
-  kept
 }
 
 /// The full per-file middle end: `pipeCheckAndMono` then `pipeWeave`.
@@ -6699,32 +6585,6 @@ pub func pipeDerivedItemView(file: in SourceFile, deriveImports: in List[Item]):
   val items: List[Item] = newList()
   pipeAddCrossPackageItemsProject(deriveFileWithImports(file, deriveImports), items)
   items
-}
-
-// The function type of each desugared function-value lambda, keyed like its
-// site, for mono's inference (D-progress-963).  A site whose result type has
-// no source spelling is left out.
-func funcValueLambdaTypes(sites: in Map[String, FuncRefSite]): Map[String, TypeExpr] {
-  val types: Map[String, TypeExpr] = newMap()
-  val keys = mapKeys(sites)
-  var i = 0
-  while i < keys.count {
-    match mapGet(sites, keys[i]) {
-      case Some(site) -> match site.retType {
-        case Some(rt) -> types.add(
-          keys[i],
-          TypeExpr(
-            kind = TFunction(parameters = site.paramTypes, retTy = rt),
-            span = rt.span
-          )
-        )
-        case None -> ()
-      }
-      case None -> ()
-    }
-    i = i + 1
-  }
-  types
 }
 
 /// The packages a restored dependency imports: those its synthesised source

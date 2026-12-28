@@ -273,7 +273,10 @@ pub func eraseBundle(bundle: in List[PackageBuild]): List[PackageBuild] {
           funcs = fns,
           impls = pb.pkg.impls,
           vals = vals,
-          wires = wires
+          wires = wires,
+          types = pb.pkg.types,
+          externFuncs = pb.pkg.externFuncs,
+          configs = pb.pkg.configs
         ),
         failed = pb.failed,
         total = pb.total,

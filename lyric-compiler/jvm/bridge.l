@@ -39,7 +39,6 @@ import Lyric.Weaver as Weaver
 import Lyric.WireExpand as WireExpand
 import Lyric.PluginExpand as PluginExpand
 import Lyric.DiagnosticUtil as DiagUtil
-import Lyric.Mono
 import Lyric.Derives
 import Lyric.Pipeline
 import Lyric.RestoredPackages
@@ -1221,7 +1220,10 @@ func mergeInstances(built: in List[TirBuild.PackageBuild]): TirBuild.PackageBuil
       funcs = fns,
       impls = impls,
       vals = first.pkg.vals,
-      wires = first.pkg.wires
+      wires = first.pkg.wires,
+      types = first.pkg.types,
+      externFuncs = first.pkg.externFuncs,
+      configs = first.pkg.configs
     ),
     names = names,
     cases = cases

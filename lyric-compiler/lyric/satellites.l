@@ -56,6 +56,12 @@ pub record SatelliteVariant {
   nativeAbi: Int
   rtAbi: Int
   llvmMajor: Int
+  features: List[String] = newList()
+  defaultFeatures: Bool = true
+  /// `"KEY=VALUE"` entries.
+  defines: List[String] = newList()
+  releaseContracts: String = ""
+  contracts: Bool = true
 }
 
 /// One triple's satellite in the index.
@@ -144,6 +150,58 @@ func quoted(s: in String): String {
   "\"" + Str.replace(Str.replace(s, "\\", "\\\\"), "\"", "\\\"") + "\""
 }
 
+func quotedArray(items: in List[String]): String {
+  var text = "["
+  for i in 0 ..< items.count {
+    text = text + (if i > 0 { ", " } else { "" }) + quoted(items[i])
+  }
+  text + "]"
+}
+
+// The strings of a `["a", "b"]` value, or None.
+func unquotedArray(value: in String): Option[List[String]] {
+  if value.length < 2 or not Str.startsWith(value, "[") or not Str.endsWith(value, "]") {
+    return None
+  }
+  val inner = Str.substring(value, 1, value.length - 2)
+  val items: List[String] = newList()
+  var i = 0
+  while i < inner.length {
+    val c = Str.substring(inner, i, 1)
+    if c == " " or c == "," {
+      i = i + 1
+      continue
+    }
+    if c != "\"" {
+      return None
+    }
+    var close = i + 1
+    while close < inner.length and Str.substring(inner, close, 1) != "\"" {
+      close = close + (if Str.substring(inner, close, 1) == "\\" { 2 } else { 1 })
+    }
+    if close >= inner.length {
+      return None
+    }
+    match unquoted(Str.substring(inner, i, close - i + 1)) {
+      case Some(s) -> items.add(s)
+      case None -> return None
+    }
+    i = close + 1
+  }
+  Some(value = items)
+}
+
+// The boolean of a `true` or `false` value, or None.
+func boolValue(value: in String): Option[Bool] {
+  if value == "true" {
+    Some(value = true)
+  } else if value == "false" {
+    Some(value = false)
+  } else {
+    None
+  }
+}
+
 pub func renderSatelliteIndex(satellites: in List[SatelliteEntry]): String {
   var text = "format = " + toString(satelliteIndexFormat()) + "\n"
   for s in satellites {
@@ -157,6 +215,21 @@ pub func renderSatelliteIndex(satellites: in List[SatelliteEntry]): String {
         "\nllvm_major = " +
         toString(v.llvmMajor) +
         "\n"
+      if v.features.count > 0 {
+        text = text + "features = " + quotedArray(v.features) + "\n"
+      }
+      if not v.defaultFeatures {
+        text = text + "default_features = false\n"
+      }
+      if v.defines.count > 0 {
+        text = text + "define = " + quotedArray(v.defines) + "\n"
+      }
+      if v.releaseContracts.length > 0 {
+        text = text + "release_contracts = " + quoted(v.releaseContracts) + "\n"
+      }
+      if not v.contracts {
+        text = text + "contracts = false\n"
+      }
     }
   }
   text
@@ -202,6 +275,11 @@ pub func parseSatelliteIndex(text: in String): Result[List[SatelliteEntry], Stri
   var rtAbi = -1
   var llvmMajor = -1
   var inVariant = false
+  var features: List[String] = newList()
+  var defaultFeatures = true
+  var defines: List[String] = newList()
+  var releaseContracts = ""
+  var contracts = true
   val lines = Str.split(text, "\n")
   var n = 0
   while n <= lines.length {
@@ -219,8 +297,24 @@ pub func parseSatelliteIndex(text: in String): Result[List[SatelliteEntry], Stri
           return Err(error = "an incomplete [[satellite.variant]] before line " + toString(n))
         }
         variants.add(
-          SatelliteVariant(name = name, profile = profile, nativeAbi = nativeAbi, rtAbi = rtAbi, llvmMajor = llvmMajor)
+          SatelliteVariant(
+            name = name,
+            profile = profile,
+            nativeAbi = nativeAbi,
+            rtAbi = rtAbi,
+            llvmMajor = llvmMajor,
+            features = features,
+            defaultFeatures = defaultFeatures,
+            defines = defines,
+            releaseContracts = releaseContracts,
+            contracts = contracts
+          )
         )
+        features = newList()
+        defaultFeatures = true
+        defines = newList()
+        releaseContracts = ""
+        contracts = true
         name = ""
         profile = ""
         nativeAbi = -1
@@ -272,6 +366,16 @@ pub func parseSatelliteIndex(text: in String): Result[List[SatelliteEntry], Stri
         rtAbi = match Parse.parseOptInt(value) { case Some(v) -> v; case None -> return Err(error = bad) }
       } else if key == "llvm_major" {
         llvmMajor = match Parse.parseOptInt(value) { case Some(v) -> v; case None -> return Err(error = bad) }
+      } else if key == "features" {
+        features = match unquotedArray(value) { case Some(a) -> a; case None -> return Err(error = bad) }
+      } else if key == "default_features" {
+        defaultFeatures = match boolValue(value) { case Some(b) -> b; case None -> return Err(error = bad) }
+      } else if key == "define" {
+        defines = match unquotedArray(value) { case Some(a) -> a; case None -> return Err(error = bad) }
+      } else if key == "release_contracts" {
+        releaseContracts = match unquoted(value) { case Some(s) -> s; case None -> return Err(error = bad) }
+      } else if key == "contracts" {
+        contracts = match boolValue(value) { case Some(b) -> b; case None -> return Err(error = bad) }
       } else {
         return Err(error = "unknown key '" + key + "' in [[satellite.variant]]")
       }

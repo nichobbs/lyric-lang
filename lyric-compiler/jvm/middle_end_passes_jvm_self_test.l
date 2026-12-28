@@ -38,9 +38,7 @@
 //! (e.g. calling `unwrapOr[Int]`) fails with a NoSuchMethodError because the
 //! monomorphized copy is emitted with wrong primitive/erased parameter types
 //! (docs/44 §5 M-1, a MAJOR finding, #2574/#1707; scheduled for band J4).
-//! Until JVM generics land, the M-5 wiring is verified end-to-end on MSIL via
-//! `lyric-compiler/lyric/mono_self_test.l`.  A JVM runtime assertion is deferred
-//! to J4 alongside the generics fix (#2839).
+//! A JVM runtime assertion is deferred to J4 alongside the generics fix (#2839).
 //!
 //! NOTE on `?`/`try` error-propagation (also wired by J2): the `?` pass IS
 //! wired into both JVM bridge paths (and verified against the MSIL bridge by

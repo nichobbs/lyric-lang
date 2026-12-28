@@ -38,6 +38,18 @@ TOML
 }
 
 manifest Np.Pub > "$work/lib/lyric.toml"
+# A declared variant beside the implicit two (docs/76 §8.3).
+cat >> "$work/lib/lyric.toml" <<'TOML'
+
+[features]
+default = []
+tls = []
+
+[native.variants.tls]
+features = ["tls"]
+define = { region = "eu" }
+profile = "release"
+TOML
 cat > "$work/lib/src/lib.l" <<'LYRIC'
 package Np.Pub
 
@@ -77,7 +89,7 @@ unpack() { # package, directory
 unpack "$satellite" "$work/sat"
 unpack "$main" "$work/main"
 [ ! -e "$work/sat/lib" ] || fail "the satellite has a lib/ folder"
-for variant in debug release; do
+for variant in debug release tls; do
   for f in libNp.Pub.a libNp.Pub.lto.a Np.Pub.lyri Np.Pub.native.toml; do
     [ -f "$work/sat/lyric-native/$variant/$f" ] || fail "the satellite lacks lyric-native/$variant/$f"
   done
@@ -93,6 +105,9 @@ expected="$(cd "$work/sat" && find lyric-native -type f | LC_ALL=C sort | while 
 done | perl -MDigest::SHA=sha512_hex -0777 -e 'print sha512_hex(<STDIN>)')"
 grep -qF "content_sha512 = \"$expected\"" "$index" || { cat "$index"; fail "the content hash is not $expected"; }
 grep -q '^name = "release"$' "$index" || { cat "$index"; fail "the index names no release variant"; }
+for line in 'name = "tls"' 'features = ["tls"]' 'define = ["region=eu"]'; do
+  grep -qF "$line" "$index" || { cat "$index"; fail "the index lacks $line"; }
+done
 
 # Restore (docs/76 §8.2): a project that depends on the published library.  Every published satellite is recorded in
 # lyric.lock whatever the target; a native restore also downloads and checks it.
@@ -180,6 +195,27 @@ for flag in "" "--release"; do
   [ "$("$app")" = "42" ] || fail "the program linked against the satellite is wrong ($flag)" "$work/link.log"
 done
 
+# `lyric test` links the satellite too.
+cp "$work/app/lyric.toml" "$work/app.toml"
+printf '\n[project.tests]\n"Np.App.DoublesTests" = "tests/doubles_tests.l"\n' >> "$work/app/lyric.toml"
+mkdir -p "$work/app/tests"
+cat > "$work/app/tests/doubles_tests.l" <<'LYRIC'
+@test_module
+package Np.App.DoublesTests
+
+import Std.Core
+import Std.Testing
+import Np.Pub as Pub
+
+test "the published library doubles" {
+  assertEqualInt(Pub.double(21), 42, "double")
+}
+LYRIC
+"$lyric_bin" test --manifest "$work/app/lyric.toml" --target native >"$work/test.log" 2>&1 \
+  || fail "lyric test against the satellite failed" "$work/test.log"
+grep -q '^ok 1 - the published library doubles' "$work/test.log" || fail "the test did not run" "$work/test.log"
+cp "$work/app.toml" "$work/app/lyric.toml"
+
 # Disabled contracts would change the published code, which no variant has.
 cp "$work/app/lyric.toml" "$work/app.toml"
 printf '\n[contracts]\nenabled = false\n' >> "$work/app/lyric.toml"
@@ -246,6 +282,15 @@ if "$lyric_bin" restore --manifest "$work/app/lyric.toml" --target native --lock
   fail "a tampered satellite was accepted" "$work/tamper.log"
 fi
 grep -q 'B0075' "$work/tamper.log" || fail "B0075 not reported" "$work/tamper.log"
+
+# A variant naming a feature the package does not declare is refused before anything is built.
+manifest Np.Pub > "$work/lib/lyric.toml"
+printf '\n[native.variants.bad]\nfeatures = ["nope"]\n' >> "$work/lib/lyric.toml"
+if LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
+    --api-key local >"$work/variant.log" 2>&1; then
+  fail "a variant with an undeclared feature was accepted" "$work/variant.log"
+fi
+grep -q "is not a feature in" "$work/variant.log" || fail "the undeclared feature was not reported" "$work/variant.log"
 
 manifest Np.lyric-native.x > "$work/lib/lyric.toml"
 if LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \

@@ -231,3 +231,51 @@ test "a call carries its callee, instantiation and moded arguments" {
   val widened = expr(5, TPrim(TPLong), XConvert(kind = CvWiden(to = TPLong), inner = one))
   assertEqual(renderTy(widened.ty), "Long", "the widening is a node with its own type")
 }
+
+test "an instance of a generic declaration has the arguments in its field and case types" {
+  val owner = sym(7)
+  val t = TParam(owner = owner, index = 0)
+  val fields: List[TFieldDecl] = newList()
+  fields.add(TFieldDecl(name = "value", ty = t, mutable = false, hasDefault = false))
+  val cases: List[TCaseDecl] = newList()
+  cases.add(TCaseDecl(sym = sym(8), name = "Just", fields = fields))
+  val typeParams: List[TTypeParam] = newList()
+  typeParams.add(TTypeParam(name = "T", bounds = newList(), valueTy = None))
+  val decl = TTypeDecl(
+    sym = owner,
+    name = "Box",
+    kind = TdUnion,
+    typeParams = typeParams,
+    fields = fields,
+    cases = cases,
+    members = newList(),
+    derives = newList(),
+    isExported = true
+  )
+  val inst = match instantiateTypeDecl(decl, tys(TPrim(kind = TPInt))) { case Ok(v) -> v; case Err(e) -> panic(e) }
+  assertTrue(tyEq(inst.fields[0].ty, TPrim(kind = TPInt)), "field")
+  assertTrue(tyEq(inst.cases[0].fields[0].ty, TPrim(kind = TPInt)), "case field")
+  assertTrue(tyEq(decl.fields[0].ty, t), "the declaration is unchanged")
+  assertEqualInt(inst.typeParams.count, 0, "the instance takes no type parameters")
+}
+
+test "an instance needs one argument for each type parameter of the declaration" {
+  val typeParams: List[TTypeParam] = newList()
+  typeParams.add(TTypeParam(name = "T", bounds = newList(), valueTy = None))
+  val decl = TTypeDecl(
+    sym = sym(7),
+    name = "Box",
+    kind = TdUnion,
+    typeParams = typeParams,
+    fields = newList(),
+    cases = newList(),
+    members = newList(),
+    derives = newList(),
+    isExported = true
+  )
+  val none: List[Ty] = newList()
+  match instantiateTypeDecl(decl, none) {
+    case Ok(_) -> assertTrue(false, "no arguments for one parameter")
+    case Err(e) -> assertEqual(e, "type 'Box' takes 1 type argument(s), given 0", "message")
+  }
+}
