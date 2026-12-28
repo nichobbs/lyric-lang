@@ -827,10 +827,55 @@ func hiddenItem(c: in ItemsCtx, d: in IfDecl): Option[Item] {
   }
 }
 
-func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] {
-  if ifVisCode(d.vis) == ifVisCode(IfHidden) {
-    return hiddenItem(c, d)
+func isValueTypeKind(d: in IfDecl): Bool {
+  match d.kind {
+    case IfKRecord -> segCount(d) == 1
+    case IfKExposedRecord -> segCount(d) == 1
+    case IfKUnion -> segCount(d) == 1
+    case IfKEnum -> segCount(d) == 1
+    case IfKOpaque -> segCount(d) == 1
+    case IfKDistinct -> segCount(d) == 1
+    case _ -> false
   }
+}
+
+func itemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] {
+  // A hidden type (one a carried body, default or clause names) is declared like an exported one, without
+  // visibility and marked `@lyric_hidden_export`, so a code generator emits a reference to it.
+  if ifVisCode(d.vis) == ifVisCode(IfHidden) {
+    if not isValueTypeKind(d) {
+      return hiddenItem(c, d)
+    }
+    return match exportedItemOf(c, decls, d) { case Some(it) -> Some(value = markedHidden(it)); case None -> None }
+  }
+  exportedItemOf(c, decls, d)
+}
+
+/// The annotation on a type a restored package declares only as a hidden export.
+pub val hiddenExportAnnotation: String = "lyric_hidden_export"
+
+/// Whether `it` is a type the library exports only for carried bodies (`itemOf`).
+pub func isHiddenExportType(it: in Item): Bool {
+  for a in it.annotations {
+    if a.name.segments.count == 1 and a.name.segments[0] == hiddenExportAnnotation {
+      return true
+    }
+  }
+  false
+}
+
+func markedHidden(it: in Item): Item {
+  val anns: List[Annotation] = newList()
+  for a in it.annotations {
+    anns.add(a)
+  }
+  val segs: List[String] = newList()
+  segs.add(hiddenExportAnnotation)
+  anns.add(Annotation(name = ModulePath(segments = segs, span = sp()), args = newList(), span = sp()))
+  it.copy(annotations = anns)
+}
+
+func exportedItemOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item] {
   if ifKindCode(d.kind) == ifKindCode(IfKImpl) {
     return implItem(c, decls, d)
   }

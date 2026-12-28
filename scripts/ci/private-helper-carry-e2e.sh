@@ -157,6 +157,24 @@ pub func viaLambda[S](x: S, f: (S) -> Int): Int {
   body(f(x))
 }
 pub func applyIt[S](scale: (S) -> S, x: S): S { scale(x) }
+
+// Private types a `pub` generic names are hidden exports of the interface (#8546).
+record Inner { n: Int }
+record Hidden { inner: Inner }
+union Shape { case Square(s: Int) case Dot }
+enum Color { case Red case Green }
+type Meters = Int
+pub func viaHiddenTypes[T](x: in T): Int {
+  val h = Hidden(inner = Inner(n = 1))
+  val s: Shape = Square(s = 4)
+  val c = Red
+  val m = Meters.from(2)
+  val area = match s {
+    case Square(side) -> side
+    case Dot -> 0
+  }
+  h.inner.n * 1000 + area * 100 + (if c == Red { 10 } else { 0 }) + m.value
+}
 EOF
 write_app "$work/ok/app"
 cat > "$work/ok/app/src/app.l" <<'EOF'
@@ -164,8 +182,17 @@ package CarryApp
 
 import CarryLib
 
+// The library's private `Hidden` is not nameable here and does not shadow this one.
+record Hidden {
+  label: String
+}
+
 pub func run(): Int {
   outer(5, { v: Int -> v * 2 })
+}
+
+pub func ownHidden(): String {
+  Hidden(label = "mine").label
 }
 EOF
 cat > "$work/ok/app/tests/app_tests.l" <<'EOF'
@@ -186,6 +213,11 @@ test "a pub generic reaches a private non-generic helper" {
 
 test "a helper reached from a lambda of a pub generic" {
   assertEqualInt(CarryLib.viaLambda(7, { v: Int -> v + 1 }), 81, "bump(8)")
+}
+
+test "a pub generic names private records, a union, an enum and a distinct type" {
+  assertEqualInt(CarryLib.viaHiddenTypes("x"), 1412, "1000 + 400 + 10 + 2")
+  assertEqual(CarryApp.ownHidden(), "mine", "the consumer's own type of that name is its own")
 }
 
 test "a parameter named like a helper is not a call to it" {

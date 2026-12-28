@@ -504,7 +504,7 @@ A library build validates its own interface before writing it:
 A private declaration that a carried body, default or contract reaches is a
 **hidden export**: it is in the interface with its DefPath and (for bodies)
 its TIR, it can be referenced from carried TIR by `SymbolId`, and the
-resolver never binds a name in consumer source to it. A non-generic hidden
+resolver never binds a name in consumer source to it. Private records, unions, enums, distinct and opaque types a carried body, clause or default names are hidden exports too (D1602). A non-generic hidden
 export is called in place, in the library's binary, through its linkage name
 (emitted public at the ABI level and marked hidden: a `[LyricHidden]`
 attribute on MSIL, the `ACC_SYNTHETIC` flag on the JVM, hidden visibility
