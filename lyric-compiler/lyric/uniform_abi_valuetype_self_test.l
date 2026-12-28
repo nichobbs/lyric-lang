@@ -22,7 +22,7 @@
 //! #5196 repro shape — remains broken. That call never reaches any of the
 //! box/unbox sites this fix touches: `Std.Core.unwrapOr` has no compiled
 //! non-generic fallback (it is always monomorphized from source via
-//! `Lyric.Mono`), and Mono's type-argument inference only reads literals and
+//! the former AST monomorphiser), and Mono's type-argument inference only reads literals and
 //! explicitly-annotated locals, not a bare call expression passed inline as
 //! an argument — so `T` is never inferred and the call is never emitted at
 //! all (confirmed via `ilspycmd`/`ilverify`: the emitted IL has no `call` to

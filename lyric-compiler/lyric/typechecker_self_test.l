@@ -4399,7 +4399,7 @@ test "a hoisted receiver whose type nothing fixes is T0154 (#7844)" {
   )
   val noAwait = decls + "func f(): Int {\n  emptyBox().size(5)\n}\n"
   val noAwaitCr = checkWithImportedPackages(parse(noAwait).file, stdCollectionsHostPackages())
-  // #8038: the same typing applies with no `await`, since `Lyric.Mono` could not
+  // #8038: the same typing applies with no `await`, since the former AST monomorphiser could not
   // build the receiver at an open instantiation either (M0002).
   assertEqualInt(
     countDiagCode(noAwaitCr, "T0154"),
@@ -11500,7 +11500,7 @@ test "a nested return in a lambda is not checked against the enclosing function 
 }
 
 // #7865: the type checker records each generic call's resolved type
-// arguments, keyed by the callee's span, for `Lyric.Mono` to fall back to.
+// arguments, keyed by the callee's span, for the former AST monomorphiser to fall back to.
 test "a generic call's resolved type arguments are recorded (#7865)" {
   val src = "package P\nval B = 9u8\nfunc applyT[T](f: in () -> T): T { f() }\nfunc g(): Byte { applyT({ -> B }) }\n"
   val cr = parseCheck(src)
@@ -11520,7 +11520,7 @@ test "a generic call's resolved type arguments are recorded (#7865)" {
     "package P\nfunc applyT[T](f: in () -> T): T { f() }\nfunc g[U](u: in U): U { applyT({ -> u }) }\n"
   )
   // A type argument naming the enclosing generic's type parameter is recorded
-  // by its name and flagged, for a pass that substitutes it (#8301); `Lyric.Mono`
+  // by its name and flagged, for a pass that substitutes it (#8301); the former AST monomorphiser
   // does not read such a site.
   val openKeys = mapKeys(openCall.symbols.genericCallTypeArgSites)
   assertEqualInt(openKeys.count, 1, "a type argument naming a type parameter is recorded")

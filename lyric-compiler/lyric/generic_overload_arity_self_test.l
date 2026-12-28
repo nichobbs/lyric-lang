@@ -1,6 +1,6 @@
 //! Generic functions of one name that differ in parameter count (#8461).
 //!
-//! `Lyric.Mono` named a specialisation after the generic and its type
+//! The former AST monomorphiser named a specialisation after the generic and its type
 //! arguments alone, so `two[T](x)` and `two[T](x, y)` collapsed onto one
 //! `two__String` and only one body survived. Each overload of a same-package
 //! set is now resolved per call site (by argument count and types, and, between

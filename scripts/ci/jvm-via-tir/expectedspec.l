@@ -1,5 +1,5 @@
 //! expectedspec.l - two specialisations of one generic whose body calls another generic, the call's type argument fixed only by the position's
-//! expected type (docs/70 phase 3c part 14): `Lyric.Mono` keeps the expected types by source span, which every specialisation of the body shares,
+//! expected type (docs/70 phase 3c part 14): the former AST monomorphiser keeps the expected types by source span, which every specialisation of the body shares,
 //! so the second specialisation took the first's (`button__Int` in `panel__String`), and the copy the typed IR instance asks for did not exist.
 package Fixtures.ExpectedSpec
 

@@ -340,7 +340,7 @@ test "F0024: impl target FQN typo (not in reference metadata) fails cleanly" {
 // A function with this shape is rejected at type-check time by T0067
 // (#2355/#3262), so it never reaches `lowerTryCatchExprMsil`.  That holds for
 // a generic function too since type parameters became rigid (D331): `T` is no
-// longer a wildcard that hides the mismatch until `Lyric.Mono` specialises
+// longer a wildcard that hides the mismatch until the former AST monomorphiser specialises
 // `wrap` for `Int`, so the Unit catch arm beside the `T` try body is T0067 at
 // the generic definition.  The codegen-level F0025 check
 // (`lowerTryCatchExprMsil`, the JVM `error[J004]` twin) stays as a backstop

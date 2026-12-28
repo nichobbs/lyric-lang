@@ -14,7 +14,7 @@
 //!     iterate over 'Option[Int]'").
 //!
 //! The checker now takes a generator call's type as the loop's element type
-//! whatever it is, and records the loop variable so `Lyric.Mono` binds it
+//! whatever it is, and records the loop variable so the former AST monomorphiser binds it
 //! through a local annotated with that type, which the JVM narrows the erased
 //! element to.  Every case below reads members of, or matches on, the loop
 //! variable directly.

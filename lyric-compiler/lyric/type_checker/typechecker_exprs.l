@@ -1457,7 +1457,7 @@ func isSomeSuffix(o: in Option[IntSuffix]): Bool {
 // (a binding, an assignment or compound assignment, an argument, a field, a
 // return value, a list element) is of that type when its value fits it
 // (docs/01 §2.1, #7841).  The site is recorded so
-// `Lyric.Mono.desugarCheckedFile` gives the literal the matching suffix,
+// `Lyric.Tir.Build` gives the literal the matching suffix,
 // which every backend sizes the constant by.  A literal that does not fit
 // keeps its own type, and the caller reports T0015 or a type mismatch.
 func adoptUnsignedIntLiteral(tbl: in SymbolTable, e: in Expr, actual: in Type, expected: in Type): Type {
@@ -1513,7 +1513,7 @@ func isPlainDouble(t: in Type): Bool {
 // An unsuffixed float literal where a `Float` is required (a binding, an
 // argument, a field, a return, a default, or the other operand of a `Float`
 // operator) is a `Float` (D155).  The site is recorded so
-// `Lyric.Mono.desugarCheckedFile` rewrites the literal to its `f32` form,
+// `Lyric.Tir.Build` rewrites the literal to its `f32` form,
 // which every backend lowers as binary32.  Returns `expected` when the
 // literal adopts it, `actual` otherwise.
 pub func adoptFloatLiteralType(tbl: in SymbolTable, e: in Expr, actual: in Type, expected: in Type): Type {
@@ -7719,7 +7719,7 @@ func symTablePackageHasMember(tbl: in SymbolTable, pkg: in String, name: in Stri
 // ─── Cross-package function values (D-progress-963) ─────────────────────────
 // A reference to another package's function used as a value (`f = Pkg.fn`,
 // or a bare imported `fn`) is recorded as a `FuncRefSite` and rewritten by
-// `Lyric.Mono.desugarRecordCopiesFile` into the typed forwarding lambda
+// `Lyric.Tir.Build` into the typed forwarding lambda
 // `{ p0: T0, ... -> Pkg.fn(p0, ...) }`, which every backend already lowers.
 func dottedSegsTc(s: in String): List[String] {
   val acc: List[String] = newList()
@@ -8054,7 +8054,7 @@ func numericWidensTo(target: in Type, src: in Type): Bool {
 }
 
 // Record `e`, a value of type `src` implicitly widened to `target`, as a
-// conversion site, so `Lyric.Mono.desugarCheckedFile` rewrites it to
+// conversion site, so `Lyric.Tir.Build` rewrites it to
 // `e.<method>()` before any backend sees it.  With `unsignedOnly`, only a
 // widening to `ULong` is recorded: every backend widens the signed chain
 // correctly at a binding, argument, assignment or operand from the operand
@@ -8316,7 +8316,7 @@ func widensStructurally(target: in Type, src: in Type): Bool {
 
 // The type a constructor argument of `t` takes where `exp` is expected of
 // it: `exp` when `t` widens to it, after recording the widening of `argE`
-// for `Lyric.Mono` to spell out; `t` otherwise.
+// for `Lyric.Tir.Build` to spell out; `t` otherwise.
 func widenedSlotType(tbl: in SymbolTable, exp: in Type, t: in Type, argE: in Expr): Type {
   if numericWidensTo(exp, t) {
     match wideningMethod(exp, t) {
@@ -8409,7 +8409,7 @@ func unsignedIdentityMethod(t: in Type): Option[String] {
 // `UInt` and `ULong` share their machine representation with `Int` and
 // `Long` on every backend, so a backend can only choose unsigned
 // stringification, comparison, division or remainder when the operand says it
-// is unsigned.  `Lyric.Mono.desugarCheckedFile` rewrites the site to the
+// is unsigned.  `Lyric.Tir.Build` rewrites the site to the
 // identity `e.toUInt()` / `e.toULong()`, which the backends recognise.  The
 // positions are: a stringified value (`println`/`print`/`toString`/
 // `format1`–`format4` arguments, a `.toString()` receiver, an interpolated
@@ -8527,7 +8527,7 @@ func recordSigArgConversions(
 }
 
 /// Every recorded cross-package function value that is not a call callee
-/// (D-progress-963), for `Lyric.Mono.desugarRecordCopiesFile`.
+/// (D-progress-963), for `Lyric.Tir.Build`.
 pub func funcValueSites(tbl: in SymbolTable): Map[String, FuncRefSite] {
   val valueSites: Map[String, FuncRefSite] = newMap()
   val keys = mapKeys(tbl.funcRefSites)
@@ -10144,7 +10144,7 @@ func resolvePropagateCallArgs(
       match findDirectSig(sc, tbl, sigs, fn, cargs, holes) {
         case Some(sig) -> {
           // The callee's type arguments, bound from the expected result, are
-          // recorded for `Lyric.Mono` when the arguments left them open.
+          // recorded for `Lyric.Tir.Build` when the arguments left them open.
           match fn.kind {
             case EPath(_) -> if sig.generics.count > 0 {
               val boundArgTys: List[Type] = newList()
@@ -14222,7 +14222,7 @@ func isUnsignedPatternScrutinee(ty: in Type): Bool {
 
 // A literal pattern against a `Byte`, `UInt` or `ULong` scrutinee (#7842).
 // An unsuffixed literal takes the scrutinee's type, recorded so
-// `Lyric.Mono` gives it the matching suffix: every backend compares the
+// `Lyric.Tir.Build` gives it the matching suffix: every backend compares the
 // constant at that width and representation (a `UInt` above 2^31 is a
 // 32-bit pattern, not a `Long`).  A literal the type cannot hold could never
 // match, so it is T0015.
@@ -14536,7 +14536,7 @@ func inferMatchExprCore(
   // join below.
   // A tuple literal matched directly is an open site as a binding's
   // initializer is (#7863): the names the arms bind from it fix its open
-  // elements, and `Lyric.Mono` binds the literal to a local annotated with
+  // elements, and `Lyric.Tir.Build` binds the literal to a local annotated with
   // the resolved type.
   val scrutLocalKey = openSiteOfExpr(sc, scrutinee)
   val scrutKey = if scrutLocalKey != "" { scrutLocalKey } else { registerOpenTupleSite(sc, tbl, scrutinee, st) }
@@ -14621,7 +14621,7 @@ func inferMatchExprCore(
 // type the branches join to, not at the arguments it can fix itself: a
 // backend with reified generics otherwise builds `Option<object>` beside a
 // sibling `Option<string>` (#7516, #8136).  Recorded in
-// `hoistOperandTypeSites`, which `Lyric.Mono` turns into a binding annotated
+// `hoistOperandTypeSites`, which `Lyric.Tir.Build` turns into a binding annotated
 // with that type.
 func recordBranchConstructionType(
   sc: in Scope,
@@ -15797,7 +15797,7 @@ func openSiteOfExpr(sc: in Scope, e: in Expr): String {
 // parameter or an interface-typed field says nothing about the element type
 // the list is built with.  A store's type may also mention `typeParams`, the
 // enclosing function's type parameters: it is the type of an expression in
-// that function, so its `T` is the function's own, which `Lyric.Mono`
+// that function, so its `T` is the function's own, which `Lyric.Tir.Mono`
 // substitutes when it specialises the body.  A sink's never may: a generic
 // callee's parameter `List[T]` names the callee's `T`.  The first sink and
 // the first store win; a later one that disagrees marks the kind
@@ -17073,7 +17073,7 @@ func recordHoistOperandTypeOver(
 // argument open (`Ok(2)`, whose error type only the other operand fixes, or a
 // bare `None`) is built at the type the comparison gives it, the other
 // operand's, so it and the value it is compared with are one runtime type
-// (#8144).  Recorded in `hoistOperandTypeSites`, which `Lyric.Mono` turns into
+// (#8144).  Recorded in `hoistOperandTypeSites`, which `Lyric.Tir.Build` turns into
 // a binding annotated with that type, as for an operand the hoist binds.
 func recordComparedConstructionType(sc: in Scope, tbl: in SymbolTable, e: in Expr, own: in Type, other: in Type): Unit {
   val builds = match e.kind { case ECall(_, _) -> true; case EPath(_) -> true; case _ -> false }
@@ -18944,7 +18944,7 @@ func recordDottedGenericMethodCall(
 // A call to a value-generic function binds each value generic parameter
 // that sizes an array parameter to the length of the array argument (D167
 // item 6), or to the length the call gives explicitly (`total[3](a)`),
-// records an inferred binding for `Lyric.Mono`, and gives the result type
+// records an inferred binding for `Lyric.Tir.Mono`, and gives the result type
 // those lengths.  Two arguments binding one parameter to different lengths,
 // or an argument whose length is not the explicit one, is T0043; a parameter
 // neither the arguments nor the call give a length is T0110.
@@ -20875,7 +20875,7 @@ func inferExprCore(
       }
       // Record `.copy(field = value, ...)` (docs/01 §2.4): a
       // non-destructive update of a record value, checked here and rewritten
-      // into a full constructor call by `Lyric.Mono`.
+      // into a full constructor call by `Lyric.Tir.Build`.
       match fn.kind {
         case EMember(copyRecv, copyName) -> if copyName == "copy" {
           val copyRecvTy = match cachedRecvType { case Some(t) -> t; case None -> inferExpr(sc, tbl, sigs, diag, copyRecv) }
@@ -21384,7 +21384,7 @@ func inferExprCore(
       // by-reference argument (#8179): never hoisted into a temporary.
       // A call receiver whose own type leaves a type argument open
       // (`emptyCell().orDefault(5)`) is typed the same way with no `await` in
-      // the arguments, so `Lyric.Mono` need not infer the generic callee's
+      // the arguments, so `Lyric.Tir.Mono` need not infer the generic callee's
       // type arguments from the call alone (#8038).
       val hoistHazard = callArgsHaveHoistHazard(args)
       if isMemberCallee and (hoistHazard or openCallReceiver(sc, fn, memberRecvTy)) and not isRewrittenDotPick(tbl, methodPick, fn, memberRecvTy) {
@@ -22756,7 +22756,7 @@ func inferLambda(
 
 // A lambda body's value that is a bracket literal (or an `if` / `match` whose
 // branches hold one) checked against the lambda's declared return type `rt` is
-// recorded at the shape `rt` gives it, so `Lyric.Mono` binds it through a local
+// recorded at the shape `rt` gives it, so `Lyric.Tir.Build` binds it through a local
 // annotated with that type (`hoistOperandTypedMono`) and every backend builds a
 // `List[T]` of the right element width (#7878).
 func recordLambdaTailShape(

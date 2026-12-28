@@ -120,7 +120,7 @@ pub ref record RenameCounter {
   // The type each `__lyric_result_<n>` binding is annotated with: the
   // function's declared return type, the type the checker gave `result` in
   // its `ensures:` clauses.  Without it the binding's type is whatever
-  // `Lyric.Mono` can infer from the returned expression, which for an
+  // the former AST monomorphiser can infer from the returned expression, which for an
   // `if`/`match` or a bare `None` is nothing, so a generic call on `result`
   // (`isNone(result)`) could not be specialised (#7466).
   var resultTy: Option[TypeExpr]

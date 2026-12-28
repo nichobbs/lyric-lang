@@ -20,7 +20,7 @@
 //! type-check time whenever the `try` is genuinely in value position.  Until
 //! type parameters became rigid (D331) a **generic** function whose try body
 //! yields the abstract type parameter and whose catch arm yields Unit slipped
-//! past it (the parameter unified with anything, and only `Lyric.Mono`'s
+//! past it (the parameter unified with anything, and only the former AST monomorphiser's
 //! specialised copy exposed the mismatch to the JVM codegen as `error[J004]`);
 //! that shape is now T0067 at the generic definition, so the J004 backstop has
 //! no source-level repro and the first test below pins the earlier rejection.

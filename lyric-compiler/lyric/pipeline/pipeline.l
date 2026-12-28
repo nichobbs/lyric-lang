@@ -184,7 +184,7 @@ pub record MiddleEndOptions {
   /// enabled). Controlled by the `[contracts]` table in lyric.toml (docs/63).
   contractsEnabled: Bool
   /// Receives the file as type-checked with its record `.copy(...)` calls
-  /// desugared (`Lyric.Mono.desugarRecordCopiesFile`).  Generic function
+  /// desugared (`Lyric.Tir.Build`).  Generic function
   /// bodies exported to another package (`genericItemsOut`) come from this
   /// file, not the parsed one, so they carry no `.copy` their consumer could
   /// not lower.  Pass an empty list; the pipeline appends one file per
@@ -4717,7 +4717,7 @@ func isLambdaArg(e: in Expr): Bool {
 
 // A call to a generic dot-named function written as a method call
 // (`b.get()`) or through its type (`Box.get(b)`) becomes a plain call of the
-// function (`Box.get(b)`, one path segment), which `Lyric.Mono` specialises
+// function (`Box.get(b)`, one path segment), which `Lyric.Tir.Mono` specialises
 // like any generic call (#8173).  The callee keeps its span, under which the
 // checker recorded the call's type and value arguments.
 func rewriteDottedGenericCalls(file: in SourceFile, sites: in Map[String, DottedGenericCall]): SourceFile {
@@ -4731,7 +4731,7 @@ func rewriteDottedGenericCalls(file: in SourceFile, sites: in Map[String, Dotted
         case ECall(fn, args) -> match mapGet(sites, recordCopySiteKey(fn.span)) {
           case Some(site) -> {
             // Another package's function is called through that package
-            // (#8179): `Lyric.Mono` specialises it from there, never a
+            // (#8179): `Lyric.Tir.Mono` specialises it from there, never a
             // same-named function of this package.
             val segs: List[String] = newList()
             if site.originPkg.length > 0 {
@@ -4815,7 +4815,7 @@ func valueUnionCaseRef(fn: in Expr, site: in ValueUnionCtorSite): Option[Expr] {
 
 // Before monomorphisation each construction of a value-generic record is
 // spelled with its instance's lengths (`Ints[3](data = a)`, or `Ints[N]()`
-// inside a value-generic body, which `Lyric.Mono` makes concrete in each
+// inside a value-generic body, which `Lyric.Tir.Mono` makes concrete in each
 // specialisation).  After it, `specialiseValueRecords` gives each instance
 // the program names its own record (`Ints__V3`), with the lengths
 // substituted in its fields and methods, and renames every reference.

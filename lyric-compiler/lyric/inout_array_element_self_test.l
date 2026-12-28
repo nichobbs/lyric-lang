@@ -7,7 +7,7 @@
 //! `self: inout`.  Such a call type-checked but failed in codegen on every
 //! backend.  The middle end now copies the element into a temporary the call
 //! writes and stores it back into the element after the call
-//! (`Lyric.Mono.argOrderCallMono`): the array is never copied, each computed
+//! (the former AST monomorphiser's `argOrderCallMono`): the array is never copied, each computed
 //! index runs once, in source order (D171), and the copy is made after every
 //! argument has run, as the JVM fills the holder of any `out`/`inout` place
 //! (D179).  An element that is itself an array is copied into the temporary.

@@ -6,7 +6,7 @@
 //! `two(b = pos(x), a = zero(x))` ran `zero(x)` first and `pos` saw `x = 0`.
 //! The type checker now records each call whose arguments, written out of
 //! parameter order, would run observably differently, and
-//! `Lyric.Mono.desugarCheckedFile` evaluates them into temporaries in source
+//! the former AST monomorphiser's `desugarCheckedFile` evaluates them into temporaries in source
 //! order before the call, so every backend inherits the order.  Each case
 //! logs every evaluation to `trace` and checks the order it ran in, for every
 //! callee shape: free, generic, record-body, `impl`, interface, dot-named,

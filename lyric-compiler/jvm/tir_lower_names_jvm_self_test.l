@@ -1,6 +1,6 @@
 //! tir_lower_names_jvm_self_test.l - the name `Jvm.TirLower` gives an instance of a generic function (docs/70 phase 4b, D947):
 //! `base[A,B]` becomes `base__A__B`, as the AST lowering's `specFuncName` spells it, and an applied, tupled, nullable or slice
-//! argument is mangled like `Lyric.Mono`'s `typeExprKey`.
+//! argument is mangled like the former AST monomorphiser's `typeExprKey`.
 @test_module
 package Jvm.TirLowerNamesJvmSelfTest
 

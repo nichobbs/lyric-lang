@@ -4,7 +4,7 @@
 //! at runtime (#7466).
 //!
 //! The contract elaborator binds `result` to a synthetic `__lyric_result_<n>`
-//! local.  It used to leave that binding unannotated, so `Lyric.Mono` could
+//! local.  It used to leave that binding unannotated, so the former AST monomorphiser could
 //! only type it from the returned expression, which for an `if` over
 //! `Some(...)`/`None` it cannot; `ensures: isNone(result)` then failed with
 //! M0004 and had to be written `isNone[Char](result)`.  The binding is now

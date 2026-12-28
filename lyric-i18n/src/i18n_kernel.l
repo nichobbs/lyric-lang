@@ -26,7 +26,7 @@
 //! read back out through a `match`-bound local produced a JVM-only
 //! `ClassCastException` (the record itself getting cast as if it were the
 //! `java.util.HashMap` backing its field) — see issue #5422 for the
-//! standalone repro. #5422's root cause (`Lyric.Mono` never tracking a
+//! standalone repro. #5422's root cause (the former AST monomorphiser never tracking a
 //! `match`-arm pattern binding's type into its call-site inference `env`,
 //! docs/03-decision-log.md D-progress-833) is now fixed, but the flattened
 //! two-table shape is kept as-is: it sidesteps the whole class of bug and

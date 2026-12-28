@@ -2872,7 +2872,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Val {
   }
 }
 
-/// A declared function used as a value: a closure of no captures whose body calls it, the form `Lyric.Mono`
+/// A declared function used as a value: a closure of no captures whose body calls it, the form the former AST monomorphiser
 /// gives the AST path (`{ p0, p1 -> f(p0, p1) }`).
 func lowerFnValue(c: in LCtx, e: in TExpr, sym: in SymbolId): Val {
   val ps = match e.ty {

@@ -303,7 +303,7 @@ pub record TirFnName {
   /// The AST names an instance by the spelling in the source, which the TIR does not keep, so both are looked up.
   altName: String
   /// The generic's own name without type arguments (`two` for `two[String]`): the AST path names the instance of the second and later
-  /// overloads of a same-package set `two__o1__String` (`Lyric.Mono`'s `specBaseNameMono`).
+  /// overloads of a same-package set `two__o1__String` (`Lyric.Tir.Mono`'s `specBaseNameMono`).
   base: String
   /// The key's function head (`start[Customers.List.Logic::Model]`), kept so a copy's name can be matched against every way the AST
   /// path abbreviates a type argument's package (`astNameAdmits`, D1257).
@@ -393,7 +393,7 @@ func isDigitString(s: in String): Bool {
   true
 }
 
-/// `Lyric.Mono`'s `typeExprKey` of the type written `ty` in a DefPath key: a type of a package is its bare name, an
+/// `Lyric.Tir.Mono`'s `typeExprKey` of the type written `ty` in a DefPath key: a type of a package is its bare name, an
 /// application `Head[A,B]` is `Head_A_B`, `T?` is `Nullable_T`, `slice[T]` is `Slice_T` and `(A,B)` is `Tup_A_B`.  `None`
 /// for a shape this does not mangle (a function type, a type with a space or an array length).
 func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
@@ -406,11 +406,11 @@ func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
   if Str.startsWith(ty, mapHead) and Str.endsWith(ty, "]") {
     return astTypeKey("Map[" + Str.substring(ty, mapHead.length), qualified)
   }
-  // The checker's built-in `Task[T]` handle (symbol -1) is spelled `#-1[T]` in a DefPath key; `Lyric.Mono` names it `Task_<T>`.
+  // The checker's built-in `Task[T]` handle (symbol -1) is spelled `#-1[T]` in a DefPath key; `Lyric.Tir.Mono` names it `Task_<T>`.
   if Str.startsWith(ty, "#-1[") and Str.endsWith(ty, "]") {
     return astTypeKey("Task[" + Str.substring(ty, 4), qualified)
   }
-  // A function type, `func(in A, in B):R`, is `Fn_<A>_<B>_<R>` in `Lyric.Mono`'s `typeExprKey` (no `_` between an empty parameter list and the
+  // A function type, `func(in A, in B):R`, is `Fn_<A>_<B>_<R>` in `Lyric.Tir.Mono`'s `typeExprKey` (no `_` between an empty parameter list and the
   // result's separator is dropped: `Fn__R`).
   if Str.startsWith(ty, "func(") {
     return astFuncKey(ty, qualified)
@@ -418,7 +418,7 @@ func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
   if ty.length == 0 or Str.contains(ty, " ") {
     return None
   }
-  // A value type argument (`first[3, Int]`) is named `V<n>` by `Lyric.Mono`'s `typeExprKey` (D1247).
+  // A value type argument (`first[3, Int]`) is named `V<n>` by `Lyric.Tir.Mono`'s `typeExprKey` (D1247).
   if isDigitString(ty) {
     return Some(value = "V" + ty)
   }
@@ -457,7 +457,7 @@ func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
   }
 }
 
-/// `Lyric.Mono`'s key of `array[N, T]`: `Arr` and the length as a value argument (`V2`), `_`, the element's key.  The length
+/// `Lyric.Tir.Mono`'s key of `array[N, T]`: `Arr` and the length as a value argument (`V2`), `_`, the element's key.  The length
 /// is a literal in the TIR key; an element this does not mangle, or a length that is not a number, gives `None`.
 func astArrayKey(inner: in String, qualified: in Bool = false): Option[String] {
   val parts = splitTopLevel(inner)
@@ -690,7 +690,7 @@ func astArgsAdmit(parts: in List[String], idx: in Int, rest: in String): Bool {
   false
 }
 
-/// The name the AST lowering gives the instance `base[A,B]` of a generic function (`base__A__B`, `Lyric.Mono`'s
+/// The name the AST lowering gives the instance `base[A,B]` of a generic function (`base__A__B`, `Lyric.Tir.Mono`'s
 /// `specFuncName`: one `__` segment per type argument, each mangled by `astTypeKey`).  A key with an argument this does not
 /// mangle is returned unchanged and finds no function.
 pub func astInstanceName(name: in String, qualified: in Bool = false): String {
@@ -7314,7 +7314,7 @@ func instanceCalleeAmong(
   argCount: in Int,
   shortShared: in Bool,
 ): Option[TirCallee] {
-  // The AST names a copy by the whole package path of each type argument (`Lyric.Mono`, #9879): that name is the instance's own.
+  // The AST names a copy by the whole package path of each type argument (`Lyric.Tir.Mono`, #9879): that name is the instance's own.
   match lookups.callee(prefix + n.fullName + "@" + toString(argCount)) {
     case Some(cl) -> if cl.params.count == argCount { return Some(value = cl) }
     case None -> ()
@@ -7327,7 +7327,7 @@ func instanceCalleeAmong(
     case Some(cl) -> if cl.params.count == argCount { return Some(value = cl) }
     case None -> ()
   }
-  // A call whose type arguments the checker did not record keeps the spelling `Lyric.Mono` inferred, which may be shorter: the
+  // A call whose type arguments the checker did not record keeps the spelling `Lyric.Tir.Mono` inferred, which may be shorter: the
   // most qualified registered name among the spellings the AST gives the instance.
   var best: Option[TirCallee] = None
   var bestLen = 0 - 1
@@ -13757,7 +13757,7 @@ func skippedByEnv(pkg: in String, name: in String): Bool {
 }
 
 /// `declName` without the `__in__<Pkg_Path>` alias the AST monomorphiser gives a generic of another package whose bare name another function
-/// of the unit takes (`start__in__Ui_Grid__Customer` for `Ui.Grid::start[Customer]`, `Lyric.Mono`'s `bareIsThis`): `start__Customer`, the
+/// of the unit takes (`start__in__Ui_Grid__Customer` for `Ui.Grid::start[Customer]`, `Lyric.Tir.Mono`'s `bareIsThis`): `start__Customer`, the
 /// name the instance's own spellings are matched against.  `declName` as it is when it carries no alias for `n`'s package.
 pub func withoutInAlias(n: in TirFnName, declName: in String): String {
   val mark = n.base + "__in__" + Str.replace(n.pkg, ".", "_") + "__"
@@ -13916,9 +13916,9 @@ pub func tirTryFunction(
   astParams: in List[JvmType],
   astRet: in JvmType,
 ): Option[LFunc] {
-  // An AST copy is named by the whole package path of each type argument (`Lyric.Mono`, #9879), so the instance a copy stands for is
+  // An AST copy is named by the whole package path of each type argument (`Lyric.Tir.Mono`, #9879), so the instance a copy stands for is
   // the one whose `fullName` is the copy's name.  A call the checker recorded no closed type arguments for keeps the name
-  // `Lyric.Mono` inferred, which may write a type by a shorter path; only when no instance is named exactly does the copy's name
+  // `Lyric.Tir.Mono` inferred, which may write a type by a shorter path; only when no instance is named exactly does the copy's name
   // admit the shorter spellings (`astNameAdmits`), and then instances of one short name are told apart by their descriptors.
   val exact: List[TFnDecl] = newList()
   val candidates: List[TFnDecl] = newList()

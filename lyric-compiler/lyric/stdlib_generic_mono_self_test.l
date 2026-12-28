@@ -152,7 +152,7 @@ test "Map[String, Option[Int]].add(Some) and mapGet roundtrips" {
 // `Std.String` (`toUpper(String): String`) and `Std.Char`
 // (`toUpper(Char): Char`) — the bridges collect every stdlib package's
 // non-generic `pub func`s into one flat inference pool regardless of what
-// this file imports, so both land in `Lyric.Mono`'s name-keyed inference
+// this file imports, so both land in the former AST monomorphiser's name-keyed inference
 // table.  Before the original #5843 fix the monomorphizer picked whichever
 // `toUpper` happened to be collected first (an arbitrary package-iteration-
 // order artefact) and specialised `mapOption` against ITS return type — e.g.
@@ -161,7 +161,7 @@ test "Map[String, Option[Int]].add(Some) and mapGet roundtrips" {
 // hit the wrongly-typed specialisation at runtime.  #5843 fixed this by
 // evicting an ambiguous cross-package name from the inference surface
 // entirely — safe, but overly blunt for common code (a real regression when
-// generalised further, see `Lyric.Mono`'s `ambiguousFuncOverloads` doc
+// generalised further, see the former AST monomorphiser's `ambiguousFuncOverloads` doc
 // comment).  Call-site overload resolution now supersedes that eviction:
 // the lambda's ANNOTATED `s: String` param uniquely matches
 // `Std.String.toUpper(String): String` (not `Std.Char.toUpper(Char): Char`),

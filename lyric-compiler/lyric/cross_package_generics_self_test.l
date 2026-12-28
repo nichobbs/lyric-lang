@@ -23,7 +23,7 @@
 //! a Lyric-level `[T]` function never gets a real cross-assembly MemberRef
 //! in the compiled DLL (no MVAR generic-method support in either backend),
 //! so the only way to call one from a restored consumer is for
-//! `Lyric.Mono.monoFileWithImports` to specialise a concrete copy from its
+//! the former AST monomorphiser's `monoFileWithImports` to specialise a concrete copy from its
 //! ORIGINAL BODY.  Prior to this fix, the producer
 //! never carried a generic function's body into the metadata a consumer reads (only
 //! `@inline_template` aspects carried a body), so a restored generic

@@ -12,7 +12,7 @@
 //! the same way (`InvalidCastException`).
 //!
 //! The type checker now records the type of each such operand's position,
-//! `Lyric.Mono` binds the operand to a local of that type, and the hoist keeps
+//! the former AST monomorphiser binds the operand to a local of that type, and the hoist keeps
 //! the annotation on its fresh local.  A method receiver whose own type is
 //! open takes its type from the resolved method, instantiated from the
 //! other arguments or the expected result (#7844).  Every case really suspends

@@ -679,7 +679,7 @@ pub record SymbolTable {
   showHelperNames: Map[String, String]
   /// The checked type of an unannotated `val`/`var`/`let`, keyed by
   /// `recordCopySiteKey` of the initializer's span, where a backend needs it
-  /// spelled out.  `Lyric.Mono.desugarCheckedFile` writes it onto the binding
+  /// spelled out.  `Lyric.Tir.Build` writes it onto the binding
   /// as its annotation.  Two kinds of binding are recorded:
   ///   * one whose initializer is a function value: a backend that erases
   ///     function values to a uniform boxed delegate must know a call's
@@ -749,7 +749,7 @@ pub record SymbolTable {
   /// Box[T])`), written as a method call (`b.get()`) or through its type
   /// (`Box.get(b)`), keyed by `recordCopySiteKey` of the callee's span.
   /// `Lyric.Pipeline` rewrites such a call into a plain call of the
-  /// function, which `Lyric.Mono` specialises (#8173).
+  /// function, which `Lyric.Tir.Mono` specialises (#8173).
   dottedGenericCallSites: Map[String, DottedGenericCall]
   /// Each call of a dot-named function with an `out`/`inout` parameter
   /// (#8179), and each method call of one on a primitive receiver (#8217),
@@ -774,7 +774,7 @@ pub record SymbolTable {
   enumCasePatternSites: Map[String, String]
   /// Whether each lambda's checked type returns `Unit`, keyed by
   /// `recordCopySiteKey` of the lambda's span: `true` when every check of the
-  /// lambda gave it a `Unit` result, `false` when one did not.  `Lyric.Mono`
+  /// lambda gave it a `Unit` result, `false` when one did not.  `Lyric.Tir.Build`
   /// ends the body of each `true` lambda in `()`, so every backend builds it as
   /// the `Unit`-returning function its type is, wherever it is copied
   /// (#8299).
@@ -1120,7 +1120,7 @@ pub record CallParent {
 
 pub record OpenBindingSite {
   /// The initializer's span; the resolved annotation carries it, so
-  /// `Lyric.Mono.desugarCheckedFile` finds the binding it belongs to.
+  /// `Lyric.Tir.Build` finds the binding it belongs to.
   initSpan: Span
   /// The type the initializer inferred: the constructor, with holes.
   initTy: Type
