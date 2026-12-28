@@ -116,7 +116,7 @@ func variantContents(
       case Ok(b) -> b
       case Err(e) -> return Err(error = "cannot read " + f + ": " + IOError.message(e))
     }
-    files.add(Sat.SatelliteFile(path = Sat.satelliteTreeName + "/" + name + "/" + base, sha512 = Sat.fileDigest(bytes)))
+    files.add(Sat.SatelliteFile(path = Sat.satelliteTreeName() + "/" + name + "/" + base, sha512 = Sat.fileDigest(bytes)))
     if Str.endsWith(base, ".native.toml") {
       val text = match File.readText(f) {
         case Ok(t) -> t
@@ -148,7 +148,7 @@ func packSatellites(
   val triple = LlvmBridge.hostSatelliteTriple()
   val id = Sat.satellitePackageId(pkg.name, triple)
   val work = Path.join(Path.join(Path.join(mfDir, "obj"), "lyric-native"), version)
-  val tree = Path.join(work, Sat.satelliteTreeName)
+  val tree = Path.join(work, Sat.satelliteTreeName())
   val files: List[Sat.SatelliteFile] = newList()
   val variants: List[Sat.SatelliteVariant] = newList()
   for name in implicitVariants() {
@@ -174,7 +174,7 @@ func packSatellites(
   }
   val satellites: List[Sat.SatelliteEntry] = newList()
   satellites.add(Sat.SatelliteEntry(triple = triple, contentSha512 = Sat.contentSha512(files), variants = variants))
-  val indexPath = Path.join(work, Sat.satelliteIndexName)
+  val indexPath = Path.join(work, Sat.satelliteIndexName())
   match File.writeText(indexPath, Sat.renderSatelliteIndex(satellites)) {
     case Ok(_) -> ()
     case Err(e) -> return Err(error = "cannot write " + indexPath + ": " + IOError.message(e))
@@ -189,10 +189,10 @@ func packSatellites(
     case Ok(b) -> b.length.toLong()
     case Err(e) -> return Err(error = "cannot read " + nupkg + ": " + IOError.message(e))
   }
-  if size > Sat.maxSatelliteBytes {
+  if size > Sat.maxSatelliteBytes() {
     return Err(
       error = "error[B0072]: the satellite " + id + " is " + size.toString() + " bytes, more than the " +
-        Sat.maxSatelliteBytes.toString() +
+        Sat.maxSatelliteBytes().toString() +
         " byte package limit"
     )
   }
@@ -205,9 +205,10 @@ func packSatellites(
   packages.add(PackedSatellite(id = id, nupkgPath = nupkg))
   Ok(
     value = SatelliteSet(
-      indexFileElement = "    <file src=\"" + Pack.xmlEscape(absIndex) + "\" target=\"" + Sat.satelliteTreeName +
+      indexFileElement = "    <file src=\"" + Pack.xmlEscape(absIndex) + "\" target=\"" +
+        Sat.satelliteTreeName() +
         "/" +
-        Sat.satelliteIndexName +
+        Sat.satelliteIndexName() +
         "\" />\n",
       packages = packages
     )
@@ -234,12 +235,12 @@ pub func buildSatelliteNuspec(
       "Native archives of " + libraryName + " for lyric restore",
       license,
       repository,
-      Sat.satelliteTag,
+      Sat.satelliteTag(),
       ""
     )
   nuspec = nuspec + "  <files>\n"
   nuspec = nuspec + "    <file src=\"" + Pack.xmlEscape(Path.join(absTreeDir, "**")) + "\" target=\"" +
-    Sat.satelliteTreeName +
+    Sat.satelliteTreeName() +
     "\" />\n"
   nuspec = nuspec + "  </files>\n"
   nuspec = nuspec + "</package>\n"
