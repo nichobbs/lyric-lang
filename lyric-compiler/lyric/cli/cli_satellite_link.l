@@ -115,9 +115,7 @@ func linkSatellites(
         error = "error[B0074]: lyric.lock has no satellite record of '" + pkg.name + "' for " + triple + restoreHint
       )
       case Some(sha) -> if sha != entry.contentSha512 {
-        return Err(
-          error = "error[B0075]: the satellite index of '" + pkg.name + "' does not match lyric.lock for " + triple
-        )
+        return Err(error = "error[B0075]: the satellite index of '" + pkg.name + "' does not match lyric.lock for " + triple)
       }
     }
     var offered = false
@@ -143,9 +141,7 @@ func linkSatellites(
     if not File.dirExists(satDir) {
       return Err(error = "error[B0074]: the satellite " + id + " " + pkg.version + " is not restored" + restoreHint)
     }
-    match verifySatellite(
-      SatelliteRequest(library = pkg.name, version = pkg.version, id = id, contentSha512 = entry.contentSha512)
-    ) {
+    match verifySatellite(SatelliteRequest(library = pkg.name, version = pkg.version, id = id, contentSha512 = entry.contentSha512)) {
       case Ok(_) -> ()
       case Err(why) -> return Err(error = why)
     }
@@ -181,9 +177,7 @@ func hasSatelliteDeps(manifest: in Mf.Manifest, lf: in LF.LockFile): Bool {
   var any = false
   for dep in manifest.deps {
     match dep.source {
-      case Registry(_) -> if restoredSatellites(lf, dep.name) {
-        any = true
-      }
+      case Registry(_) -> if restoredSatellites(lf, dep.name) { any = true }
       case _ -> ()
     }
   }
@@ -219,9 +213,7 @@ func satelliteSettingsProblem(
           }
           for f in cliFeatures {
             if stringListContains(fs.declared, f) and not stringListContains(fs.defaults, f) {
-              return Some(
-                value = "error[B0077]: '" + pkg.name + "' publishes no variant with the feature '" + f + "'"
-              )
+              return Some(value = "error[B0077]: '" + pkg.name + "' publishes no variant with the feature '" + f + "'")
             }
           }
         }
