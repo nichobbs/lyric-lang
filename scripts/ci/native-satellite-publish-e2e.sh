@@ -250,6 +250,11 @@ LYRIC
 "$lyric_bin" test --manifest "$work/app/lyric.toml" --target native >"$work/test.log" 2>&1 \
   || fail "lyric test against the satellite failed" "$work/test.log"
 grep -q '^ok 1 - the published library doubles' "$work/test.log" || fail "the test did not run" "$work/test.log"
+printf '\n[contracts]\nenabled = false\n' >> "$work/app/lyric.toml"
+if "$lyric_bin" test --manifest "$work/app/lyric.toml" --target native >"$work/test-settings.log" 2>&1; then
+  fail "a test with disabled contracts linked a published library" "$work/test-settings.log"
+fi
+grep -q 'B0077' "$work/test-settings.log" || fail "B0077 not reported by lyric test" "$work/test-settings.log"
 cp "$work/app.toml" "$work/app/lyric.toml"
 
 # Disabled contracts would change the published code, which no variant has.

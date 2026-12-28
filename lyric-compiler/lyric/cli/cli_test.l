@@ -2189,10 +2189,6 @@ func cmdTestManifest(
     restoreMavenClasspath(savedFfiJarsOpt)
   }
 
-  // A native test binary links what a native build of the project links:
-  // `[native].extra_libs` and the `[native.libs]` of the manifest and of its
-  // dependencies, at the manifest's `opt_level`.  It is always built for this
-  // machine, which runs it, so `[native].triple` does not apply.
   // The satellites of published libraries (docs/76 §8.2): each job links the `debug` variant of this machine's.
   var satelliteDirs: List[String] = newList()
   var satelliteLibs: List[NativeLibDecl] = newList()
@@ -2232,6 +2228,10 @@ func cmdTestManifest(
     }
   }
 
+  // A native test binary links what a native build of the project links:
+  // `[native].extra_libs` and the `[native.libs]` of the manifest and of its
+  // dependencies, at the manifest's `opt_level`.  It is always built for this
+  // machine, which runs it, so `[native].triple` does not apply.
   var nativeOpt = ""
   val nativeLinkArgs: List[String] = newList()
   var nativeLibPlan = emptyNativeLinkPlan()
