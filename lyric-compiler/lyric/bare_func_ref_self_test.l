@@ -42,7 +42,7 @@
 //!     alias name itself as a nonexistent class
 //!     (`NoClassDefFoundError: <Pkg>/<AliasName>`), fixed by the same
 //!     alias-chain-to-`TFunction` resolution MSIL's `resolveFuncTypeExprMsil`
-//!     performs, threaded through `FuncCtx.aliasTargets` to every erasure
+//!     performs, applied at every erasure
 //!     site (`jvm/codegen/06_items.l`, `05_stmts.l`).  The eligibility
 //!     predicate (#6393's gap 1) and the alias-chain resolver (#6393's gap 2)
 //!     are shared between both backends via `Lyric.BareFuncRef`

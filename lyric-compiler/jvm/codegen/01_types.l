@@ -850,31 +850,6 @@ pub ref record FuncCtx {
   // one. No default per the JVM-codegen no-defaulted-field rule;
   // initialised `newList()` at every construction site.
   ctorExpectClassStack: List[String]
-  // #6393: same-file `alias X = ...` table (simple name -> RHS `TypeExpr`),
-  // consulted by local-binding type-annotation resolution (`LBVal`/`LBLet`/
-  // `LBVar` in `05_stmts.l`) so a function-type alias annotation
-  // (`val f: Handler = ...`) registers exactly like the literal
-  // `(Int) -> Int` form already does — see `Lyric.BareFuncRef`'s module doc
-  // §2.  Threaded from the enclosing function's own `aliasTargets` at every
-  // top-level-function/module-val construction site; a context with no
-  // reachable file (wire-binding inits, generator bodies, instance-method
-  // bodies — out of scope for #6393, tracked as a follow-up) passes an empty
-  // map, the same as before this field existed.
-  //
-  // #6404/D-progress-748 CLOSED the multi-file-same-package visibility gap
-  // this comment used to flag here: `Lyric.TypeAliasResolve` now resolves
-  // every same-file (docs/19-concatenated) alias reference structurally,
-  // upfront, for every user-owned file — so THIS field is a no-op for a
-  // plain user file today. #6413 audited whether it could be deleted as a
-  // result and found it still load-bearing for one reachable, un-resolved
-  // path: `Jvm.Bridge`'s bundled-JAR build feeds STDLIB files (the
-  // transitive import closure) through the exact same `makeFuncCtx`/
-  // `lowerFunc` this field is threaded through, and those files are
-  // deliberately never run through `Lyric.TypeAliasResolve` (see that
-  // module's doc). Cross-package aliases stay out of scope on JVM (no
-  // shared cross-package context exists here, unlike MSIL's `CodegenCtx`)
-  // — see `Lyric.BareFuncRef`'s module doc and D-progress-752.
-  aliasTargets: Map[String, TypeExpr]
   // #7695: the ENCLOSING generic type's own type-parameter names (a generic
   // record/union method's `Box[T]` -> `["T"]`), so a BODY-local `val`/`var`/`let`
   // annotation that bare-names one of them (`var x: T`, `val y: List[T]`)
@@ -885,7 +860,7 @@ pub ref record FuncCtx {
   // params/return/fields were already correct, only body-local annotations
   // were missed).  Empty for every non-generic-method context (top-level
   // functions, non-generic methods, generators, wire-binding inits) — same
-  // "no reachable typeParams" default `aliasTargets` documents above.  No
+  // "no reachable typeParams" default.  No
   // default per the JVM-codegen no-defaulted-field rule; initialised
   // `newList()` at every construction site except `lowerRecordMethod`'s and
   // `lowerImplMethod`'s (an impl for a generic target, #7704), which pass
