@@ -189,9 +189,17 @@ func substOwnerFields(fs: in List[TFieldDecl], owner: in SymbolId, args: in List
 
 /// `d` with its own type parameters replaced by `args`, for a backend that
 /// lays out or names an instance of a generic type.  A member's own type
-/// parameters stay.  Backends call this rather than substituting themselves:
-/// it moves into the monomorphiser when that emits instantiated declarations.
-pub func instantiateTypeDecl(d: in TTypeDecl, args: in List[Ty]): TTypeDecl {
+/// parameters stay.  The instance has no type parameters of its own.  `Err`
+/// when `args` does not have one argument for each of `d`'s parameters.
+/// Backends call this rather than substituting themselves: it moves into the
+/// monomorphiser when that emits instantiated declarations.
+pub func instantiateTypeDecl(d: in TTypeDecl, args: in List[Ty]): Result[TTypeDecl, String] {
+  if args.count != d.typeParams.count {
+    return Err(
+      error = "type '" + d.name + "' takes " + toString(d.typeParams.count) + " type argument(s), given " +
+        toString(args.count)
+    )
+  }
   val cases: List[TCaseDecl] = newList()
   for c in d.cases {
     cases.add(TCaseDecl(sym = c.sym, name = c.name, fields = substOwnerFields(c.fields, d.sym, args)))
@@ -219,15 +227,16 @@ pub func instantiateTypeDecl(d: in TTypeDecl, args: in List[Ty]): TTypeDecl {
     case TdDistinct(underlying) -> TdDistinct(underlying = substOwnerTy(underlying, d.sym, args))
     case other -> other
   }
-  TTypeDecl(
+  val inst = TTypeDecl(
     sym = d.sym,
     name = d.name,
     kind = kind,
-    typeParams = d.typeParams,
+    typeParams = newList(),
     fields = substOwnerFields(d.fields, d.sym, args),
     cases = cases,
     members = members,
     derives = d.derives,
     isExported = d.isExported
   )
+  Ok(value = inst)
 }
