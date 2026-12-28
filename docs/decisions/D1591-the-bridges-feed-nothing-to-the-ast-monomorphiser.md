@@ -14,3 +14,7 @@ With `skipAstMono` set by all three bridges, everything `pipeCheckAndMono` did a
 ## Not covered
 
 `Lyric.Mono`'s specialisation engine is still compiled: `desugarCheckedFile`, which the pipeline still uses, shares its walker. Separating the two and deleting the engine is the next slice.
+
+## What D1590 also changed on native
+
+Once the AST copies stopped existing, the native code generator had to do what they had covered: it lowers value-generic instances and async generic instances from TIR, lays out value-generic records and unions that no AST specialisation declares, names free generic instances by argument types and positions as well as layouts, lowers the structural renderers of generic instances and roots the standard library functions they call, and counts its own generics' on-demand instances in the via-TIR census.
