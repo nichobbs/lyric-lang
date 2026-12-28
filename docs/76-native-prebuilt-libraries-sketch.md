@@ -118,9 +118,9 @@ triple (an N-P0 check, §12).
   the same build without `--lto` succeeds. A newer one links normally. Changing
   the pinned major is not an ABI version bump, since the objects do not depend
   on it.
-- macOS: Apple's `ld64` and Apple clang number their LLVM differently from
-  upstream, so `--lto` requires an upstream `lld` there until N-P0 shows the
-  system linker reads the bitcode.
+- macOS: Apple's linker reads the bitcode Apple clang writes (§12.1), so
+  `--lto` uses the system linker there. A library's `llvm_major` is Apple
+  clang's numbering on macOS, not upstream LLVM's.
 - **Size.** ThinLTO bitcode of six `lyric-rt` C files is 1.1 to 1.5 times their
   `-O2` object size (measured with clang 18). That is a proxy, not Lyric output,
   but it suggests a satellite of roughly 2.1 to 2.5 times the objects alone, per
@@ -516,7 +516,7 @@ The unverified points (clang 18, Linux):
 |---|---|
 | Every triple with no sysroot | The library IR of all six triples compiles with `clang -c`. Windows needed `-fPIC` dropped. |
 | clang recording the input name | Objects record the file's base name only. Archives built in different directories are byte-identical. |
-| Linkers that read the ThinLTO bitcode | On Linux `lld`, and `bfd` and `gold` with LLVMgold, all link it. **Open** (#10340): Apple's linker (needs a macOS host; repeat the e2e `lto` leg without `-fuse-ld=lld`). |
+| Linkers that read the ThinLTO bitcode | On Linux `lld`, and `bfd` and `gold` with LLVMgold, all link it. On macOS Apple's linker links it (#10340, checked on macOS 26 with Apple clang 21, arm64): the `lto` leg of `native-prebuilt-link-e2e.sh` prints what the from-source build prints, without `lld`. Two fixes were needed: the program link no longer passes `-fuse-ld=lld` on macOS (Xcode has no `lld`), and a library archive is written with `libtool -static -D` when `llvm-ar` is missing, which it is under Xcode. |
 | `longjmp` recovery through library frames on Windows | **Open** (#10341): needs a Windows host with the MSVC CRT. Call into an archive that panics from inside `runGuarded` and check the guard recovers. Linking the archives with `lld-link` is also unexercised. |
 
 ### 12.2 N-P1 as built
