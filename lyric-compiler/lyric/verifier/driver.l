@@ -627,6 +627,14 @@ func importedCallee(fn: in FunctionDecl): Option[FunctionDecl] {
   Some(value = withLiteralDefaults(fn).copy(body = None))
 }
 
+func isLiteralValue(e: in Expr): Bool {
+  match e.kind {
+    case ELiteral(_) -> true
+    case EPrefix(PreNeg, operand) -> isLiteralValue(operand)
+    case _ -> false
+  }
+}
+
 // `fn` keeping only its literal parameter defaults: a caller of another package may substitute a literal for an
 // omitted argument, but any other default may name what only the callee's package can read, so a call that
 // omits it fails closed (#10383).
@@ -634,10 +642,7 @@ func withLiteralDefaults(fn: in FunctionDecl): FunctionDecl {
   val params: List[Param] = newList()
   for p in fn.params {
     val kept = match p.dflt {
-      case Some(e) -> match e.kind {
-        case ELiteral(_) -> p.dflt
-        case _ -> None
-      }
+      case Some(e) -> if isLiteralValue(e) { p.dflt } else { None }
       case None -> None
     }
     params.add(p.copy(dflt = kept))

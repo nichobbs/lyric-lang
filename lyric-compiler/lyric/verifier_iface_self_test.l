@@ -753,3 +753,12 @@ test "an imported Unit function's contract is applied (#10383)" {
   val bad = proveWith(i, "@proof_required\n", "func f(): Unit {\n  Lib.take(0)\n}\n")
   assertTrue(summaryHasCounterexample(bad), "the precondition fails")
 }
+
+test "a negative default of an imported function is applied when the argument is omitted (#10383)" {
+  val lib = "@proof_required\npackage Lib\n\npub func step(a: Int, by: Int = -2): Int\n  requires: a >= by\n{\n  a\n}\n"
+  val i = builtInterface(lib)
+  val ok = proveWith(i, "@proof_required\n", "func f(): Int {\n  Lib.step(-2)\n}\n")
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveWith(i, "@proof_required\n", "func f(): Int {\n  Lib.step(-3)\n}\n")
+  assertTrue(summaryHasCounterexample(bad), "the default -2 is substituted")
+}

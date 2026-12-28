@@ -369,13 +369,10 @@ func functionOfDecl(d: in IfDecl): Option[FunctionDecl] {
             modeExplicit = false,
             name = ps[k].name,
             ty = te,
-            // A literal default is what a call that leaves the argument out passes (#10383); any other stays
-            // unknown, so such a call fails closed.
+            // A default over constants alone is what a call that leaves the argument out passes (#10383); one
+            // that names anything has no expression here, so such a call fails closed.
             dflt = match ps[k].dflt {
-              case Some(e) -> match e.kind {
-                case XLit(_) -> exprToAst(e, newMap())
-                case _ -> None
-              }
+              case Some(e) -> exprToAst(e, newMap())
               case None -> None
             },
             annotations = newList(),
