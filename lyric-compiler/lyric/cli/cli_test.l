@@ -8,6 +8,7 @@ import Std.String as Str
 import Std.Path as Path
 import Std.Process as Process
 import Std.Environment as Environment
+import Lyric.LlvmBridge as LlvmBridge
 import Std.Errors
 import Std.Parse
 import Std.ProcessCapture as ProcessCapture
@@ -2087,9 +2088,9 @@ func cmdTestManifest(
       testTarget,
       depTemplatePkgsList,
       depPackageFeatures,
-      false
+      true
     )
-    if targetNative and (nativeUnsupportedDeps(manifest, lockFileOf(mfDir, wsCtxOpt), false) or transitiveUnsupported) {
+    if targetNative and (nativeUnsupportedDeps(manifest, lockFileOf(mfDir, wsCtxOpt), true) or transitiveUnsupported) {
       return 1
     }
     var jdpi = 0
@@ -2192,6 +2193,37 @@ func cmdTestManifest(
   // `[native].extra_libs` and the `[native.libs]` of the manifest and of its
   // dependencies, at the manifest's `opt_level`.  It is always built for this
   // machine, which runs it, so `[native].triple` does not apply.
+  // The satellites of published libraries (docs/76 §8.2): each job links the `debug` variant of this machine's.
+  var satelliteDirs: List[String] = newList()
+  var satelliteLibs: List[NativeLibDecl] = newList()
+  if targetNative {
+    val lockFile = lockFileOf(mfDir, wsCtxOpt)
+    if hasSatelliteDeps(manifest, lockFile) {
+      val link = match prepareSatellites(manifest, lockFile, LlvmBridge.hostSatelliteTriple(), "debug", cliFeatures, noDefaultFeatures, allFeatures) {
+        case Ok(l) -> l
+        case Err(why) -> {
+          printErr(mfPath + ": " + why)
+          return 1
+        }
+      }
+      for name in link.packages {
+        libPkgs.add(prebuiltProjectPackage(name))
+      }
+      satelliteDirs = link.dirs
+      satelliteLibs = link.libDecls
+    }
+  }
+  // The bridge links the packages with no sources from these directories (docs/76 N-P1).
+  val previousPrebuilt = Environment.getVarOrDefault("LYRIC_NATIVE_PREBUILT_DIR", "")
+  if satelliteDirs.count > 0 {
+    Environment.setVar("LYRIC_NATIVE_PREBUILT_DIR", withPrebuiltDirs(previousPrebuilt, satelliteDirs))
+  }
+  defer {
+    if satelliteDirs.count > 0 {
+      Environment.setVar("LYRIC_NATIVE_PREBUILT_DIR", previousPrebuilt)
+    }
+  }
+
   var nativeOpt = ""
   val nativeLinkArgs: List[String] = newList()
   var nativeLibPlan = emptyNativeLinkPlan()
@@ -2207,6 +2239,9 @@ func cmdTestManifest(
     }
     val libDecls = nativeLibDeclsOf(manifest, mfDir)
     for d in depNativeLibDecls(manifest, mfDir) {
+      libDecls.add(d)
+    }
+    for d in satelliteLibs {
       libDecls.add(d)
     }
     nativeLibPlan = resolveNativeLibs(libDecls, "")
