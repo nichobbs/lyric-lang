@@ -325,6 +325,30 @@ if "$lyric_bin" restore --manifest "$work/app/lyric.toml" --target native --lock
 fi
 grep -q 'B0075' "$work/tamper.log" || fail "B0075 not reported" "$work/tamper.log"
 
+# Regression (#10426): a consumer reads the library's manifest, so it sees its `[native.libs]`.  The directory library
+# declared here is not in the package, and the consumer's build says so.
+mkdir -p "$work/libs/src" "$work/libs/vendor" "$work/libs-app/src"
+manifest Np.Libs | sed 's/"Np.Pub"/"Np.Libs"/' > "$work/libs/lyric.toml"
+printf '\n[native.libs.npdep]\ndir = "vendor"\n' >> "$work/libs/lyric.toml"
+printf 'package Np.Libs\n\npub func one(): Int {\n  1\n}\n' > "$work/libs/src/lib.l"
+"${AR:-ar}" rcs "$work/libs/vendor/libnpdep.a"
+: > "$work/libs/vendor/npdep.lib"
+"$lyric_bin" build --manifest "$work/libs/lyric.toml" >"$work/libs.log" 2>&1 \
+  && LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/libs/lyric.toml" --registry "$work/feed" \
+    --api-key local >>"$work/libs.log" 2>&1 || fail "publishing Np.Libs failed" "$work/libs.log"
+cp "$work/app/nuget.config" "$work/libs-app/nuget.config"
+manifest Np.LibsApp | sed 's/"Np.Pub" = "src\/lib.l"/"Np.LibsApp" = "src\/main.l"/; s/^targets = .*/targets = ["native"]/' \
+  > "$work/libs-app/lyric.toml"
+printf '\n[dependencies]\n"Np.Libs" = "0.1.0"\n' >> "$work/libs-app/lyric.toml"
+printf 'package Np.LibsApp\n\nimport Np.Libs as Libs\n\nfunc main(): Int {\n  Libs.one() - 1\n}\n' \
+  > "$work/libs-app/src/main.l"
+"$lyric_bin" restore --manifest "$work/libs-app/lyric.toml" --target native >"$work/libs-app.log" 2>&1 \
+  || fail "restoring Np.Libs failed" "$work/libs-app.log"
+if "$lyric_bin" build --manifest "$work/libs-app/lyric.toml" --target native --no-restore >>"$work/libs-app.log" 2>&1; then
+  fail "the library's [native.libs] were ignored" "$work/libs-app.log"
+fi
+grep -q "native library 'npdep'" "$work/libs-app.log" || fail "the library's [native.libs] were not read" "$work/libs-app.log"
+
 # A variant naming a feature the package does not declare is refused before anything is built.
 manifest Np.Pub > "$work/lib/lyric.toml"
 printf '\n[native.variants.bad]\nfeatures = ["nope"]\n' >> "$work/lib/lyric.toml"
