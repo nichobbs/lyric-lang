@@ -2190,6 +2190,7 @@ func cmdTestManifest(
   }
 
   // The satellites of published libraries (docs/76 §8.2): each job links the `debug` variant of this machine's.
+  // A test build is always a debug one, so it takes the `debug` profile and no release contracts.
   var satelliteDirs: List[String] = newList()
   var satelliteLibs: List[NativeLibDecl] = newList()
   if targetNative {

@@ -229,6 +229,12 @@ if "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --no-res
   fail "a debug build with a feature no debug variant has was accepted" "$work/no-variant.log"
 fi
 grep -q 'B0077' "$work/no-variant.log" || fail "B0077 not reported" "$work/no-variant.log"
+# `--all-features` is scoped to the root manifest (docs/24 §2.3): the library keeps its default features, as a
+# dependency built from source would, so the `debug` variant is linked.
+cp "$work/main.l" "$work/app/src/main.l"
+"$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --no-restore --all-features \
+  >"$work/all-features.log" 2>&1 || fail "the build with --all-features failed" "$work/all-features.log"
+[ "$("$app")" = "42" ] || fail "the program built with --all-features is wrong" "$work/all-features.log"
 cp "$work/app.toml" "$work/app/lyric.toml"
 cp "$work/main.l" "$work/app/src/main.l"
 

@@ -77,7 +77,9 @@ record SatelliteLink {
   libDecls: List[NativeLibDecl]
 }
 
-// The settings this build gives the dependency whose manifest is `dep`: the ones a source build would compile it with.
+// The settings this build gives the dependency whose manifest is `dep`: the ones a source build would compile it with
+// (docs/24 §2.3).  The root's explicit `--features` reach a dependency that declares a feature of that name;
+// `--all-features` is scoped to the root manifest and reaches none.
 func dependencySettings(dep: in Option[Mf.Manifest], build: in SatelliteBuild): Sat.VariantSettings {
   val features: List[String] = newList()
   match dep {
