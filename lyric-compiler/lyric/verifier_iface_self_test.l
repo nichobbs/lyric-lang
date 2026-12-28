@@ -646,7 +646,6 @@ func refusesPre(s: in ProofSummary): Bool {
 test "a call of an imported function the verifier cannot apply fails closed, never silently (#10383)" {
   val i = builtInterface(opaquePreLib())
   val calls: List[String] = newList()
-  calls.add("func f(): Int {\n  var y = -1\n  Lib.bump(y)\n}\n")
   calls.add("func f(): Int {\n  Lib.ofRec(R(v = -1))\n}\n")
   calls.add("func f(r: in R): Int {\n  r.dot(-1)\n}\n")
   calls.add("func f(r: in R): Int {\n  Lib.R.dot(r, -1)\n}\n")
@@ -729,4 +728,13 @@ test "imported overloads one argument count cannot tell apart fail closed (#1038
   val lib = "@proof_required\npackage Lib\n\npub func over(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n\npub func over(a: Bool): Int\n  requires: a\n{\n  1\n}\n"
   val s = proveWith(builtInterface(lib), "@proof_required\n", "func f(): Int {\n  over(1)\n}\n")
   assertTrue(refusesPre(s) or summaryHasErrorDiag(s), "V0033 for the unresolved overload")
+}
+
+test "the precondition of an imported inout or out function is checked, and the argument changes (#10383)" {
+  val lib = "@proof_required\npackage Lib\n\npub func inc(x: inout Int): Unit\n  requires: x >= 0\n  requires: x < 100\n  ensures: x == old(x) + 1\n{\n  x = x + 1\n}\n"
+  val i = builtInterface(lib)
+  val ok = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  Lib.inc(y)\n  assert(y == 2)\n}\n")
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val stale = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  Lib.inc(y)\n  assert(y == 1)\n}\n")
+  assertTrue(summaryHasCounterexample(stale), "the old value is gone after the call")
 }
