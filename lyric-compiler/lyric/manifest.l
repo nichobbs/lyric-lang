@@ -2678,6 +2678,16 @@ func assembleNativeVariants(entries: in List[Entry]): Result[List[NativeVariant]
       }
     }
   }
+  // 8 variants at most, the two implicit ones included.
+  if names.count > 6 {
+    return Err(
+      error = InvalidField(
+        section = "native.variants",
+        field = "name",
+        message = "at most 6 variants can be declared beside debug and release"
+      )
+    )
+  }
   val variants: List[NativeVariant] = newList()
   for name in names {
     val section = prefix + name
@@ -2711,7 +2721,11 @@ func assembleNativeVariants(entries: in List[Entry]): Result[List[NativeVariant]
         case ("define", VTable(pairs)) -> {
           for pair in pairs {
             match pair.tval {
-              case TVStr(v) -> defines.add(pair.key + "=" + v)
+              case TVStr(v) -> if pair.key.length == 0 or Str.contains(pair.key, "=") {
+                problem = "a define name is not empty and has no '='"
+              } else {
+                defines.add(pair.key + "=" + v)
+              }
               case _ -> {
                 problem = "define values are strings"
               }
@@ -2761,16 +2775,6 @@ func assembleNativeVariants(entries: in List[Entry]): Result[List[NativeVariant]
         profile = profile,
         releaseContracts = releaseContracts,
         contracts = contracts
-      )
-    )
-  }
-  // 8 variants at most, the two implicit ones included.
-  if variants.count > 6 {
-    return Err(
-      error = InvalidField(
-        section = "native.variants",
-        field = "name",
-        message = "at most 6 variants can be declared beside debug and release"
       )
     )
   }

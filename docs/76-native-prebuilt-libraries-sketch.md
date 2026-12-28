@@ -385,7 +385,9 @@ contracts         = true
   `[native.variants.<name>]` table beside `debug` and `release`, and the index
   records its settings (`features`, `default_features`, `define`,
   `release_contracts`, `contracts`, written when they differ from the defaults).
-  A consumer build does not select them yet.
+  A consumer build selects the variant whose settings are exactly the ones a
+  source build would give the dependency (`B0077` when none is). Features and
+  defines asked for on a dependency entry are not implemented yet.
 - **Implicit variants.** `debug` and `release` (default features, no defines)
   always exist. The default profile is `debug` (`readBuildProfileFromSection`),
   so publishing only one of them would break half of all consumer builds.

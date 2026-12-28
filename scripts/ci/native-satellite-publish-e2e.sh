@@ -49,12 +49,21 @@ tls = []
 features = ["tls"]
 define = { region = "eu" }
 profile = "release"
+
+[native.variants.secure]
+features = ["tls"]
+profile = "release"
 TOML
 cat > "$work/lib/src/lib.l" <<'LYRIC'
 package Np.Pub
 
 pub func double(n: in Int): Int {
   n * 2
+}
+
+@cfg(feature = "tls")
+pub func secured(): Int {
+  7
 }
 LYRIC
 
@@ -89,7 +98,7 @@ unpack() { # package, directory
 unpack "$satellite" "$work/sat"
 unpack "$main" "$work/main"
 [ ! -e "$work/sat/lib" ] || fail "the satellite has a lib/ folder"
-for variant in debug release tls; do
+for variant in debug release tls secure; do
   for f in libNp.Pub.a libNp.Pub.lto.a Np.Pub.lyri Np.Pub.native.toml; do
     [ -f "$work/sat/lyric-native/$variant/$f" ] || fail "the satellite lacks lyric-native/$variant/$f"
   done
@@ -194,6 +203,33 @@ for flag in "" "--release"; do
     || fail "the native build against the satellite failed ($flag)" "$work/link.log"
   [ "$("$app")" = "42" ] || fail "the program linked against the satellite is wrong ($flag)" "$work/link.log"
 done
+
+# A feature the root asks for selects the declared variant built with it.
+cp "$work/app/lyric.toml" "$work/app.toml"
+printf '\n[features]\ndefault = []\ntls = []\n' >> "$work/app/lyric.toml"
+cp "$work/app/src/main.l" "$work/main.l"
+cat > "$work/app/src/main.l" <<'LYRIC'
+package Np.App
+
+import Std.Core
+import Std.Console as Console
+import Np.Pub as Pub
+
+func main(): Int {
+  Console.println(toString(Pub.secured()))
+  0
+}
+LYRIC
+"$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --no-restore --release --features tls \
+  >"$work/variant-link.log" 2>&1 || fail "the build with a declared variant failed" "$work/variant-link.log"
+[ "$("$app")" = "7" ] || fail "the declared variant was not linked" "$work/variant-link.log"
+if "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --no-restore --features tls \
+    >"$work/no-variant.log" 2>&1; then
+  fail "a debug build with a feature no debug variant has was accepted" "$work/no-variant.log"
+fi
+grep -q 'B0077' "$work/no-variant.log" || fail "B0077 not reported" "$work/no-variant.log"
+cp "$work/app.toml" "$work/app/lyric.toml"
+cp "$work/main.l" "$work/app/src/main.l"
 
 # `lyric test` links the satellite too.
 cp "$work/app/lyric.toml" "$work/app.toml"

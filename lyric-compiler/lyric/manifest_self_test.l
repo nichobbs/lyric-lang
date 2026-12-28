@@ -1646,4 +1646,10 @@ test "[native.variants] tables are read and checked (docs/76 §8.3)" {
     isErr(parseManifest(head + "eu]\nrelease_contracts = \"full\"\n", "lyric.toml")),
     "release_contracts in debug"
   )
+  assertTrue(isErr(parseManifest(head + "Eu_1]\nprofile = \"debug\"\n", "lyric.toml")), "an upper-case name")
+  var many = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
+  for name in ["a", "b", "c", "d", "e", "f", "g"] {
+    many = many + "\n[native.variants." + name + "]\nprofile = \"debug\"\n"
+  }
+  assertTrue(isErr(parseManifest(many, "lyric.toml")), "more than 6 declared")
 }
