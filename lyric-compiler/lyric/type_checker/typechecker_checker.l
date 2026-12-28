@@ -890,8 +890,9 @@ func checkWhereClause(
         var j = 0
         while j < bound.constraints.count {
           val cr = bound.constraints[j]
-          val cname = modulePathJoin(cr.head.segments)
-          val known = if cr.head.segments.count == 1 {
+          val head = canonicalModulePath(tbl, cr.head)
+          val cname = modulePathJoin(head.segments)
+          val known = if head.segments.count == 1 {
             isKnownDeriveMarker(cname) or isPlainMarker(cname) or isSendMarker(cname)
           } else {
             false

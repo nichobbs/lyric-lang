@@ -14221,7 +14221,7 @@ func bindPatternTyped(
       // `PConstructor`'s `unionCaseSymbolForScrutinee` call being the
       // "owner" per the #6540 comment on `checkConstRefPattern`'s own
       // `PConstructor` arm below).
-      checkRecordPatternHead(tbl, diag, head, pat.span, ty)
+      checkRecordPatternHead(tbl, diag, canonicalModulePath(tbl, head), pat.span, ty)
       match unrefine(ty) {
         case TyUser(tid, _, _) -> recordPatSym(tbl, pat, tid)
         case _ -> ()
@@ -14565,7 +14565,8 @@ func inferMatchExpr(
   tailExpected: in Type,
 ): Type {
   val diagsBefore = diag.count
-  val t = inferMatchExprCore(sc, tbl, sigs, diag, e, scrutinee, arms, isValuePosition, tailExpected)
+  val written = canonicalArms(tbl, arms)
+  val t = inferMatchExprCore(sc, tbl, sigs, diag, e, scrutinee, written, isValuePosition, tailExpected)
   // The proof is read after the arms are bound: which bare names are bindings
   // and which are cases is the checker's decision made while binding them.  A
   // T0016 from a `match` nested in an arm also clears this one, which only
@@ -14579,8 +14580,8 @@ func inferMatchExpr(
     di = di + 1
   }
   val scrutTy0 = match mapGet(tbl.exprTypes, scrutinee.nodeId) { case Some(x) -> x; case None -> tyErrorSilent() }
-  val scrutTy = settleSharedCaseScrutinee(tbl, scrutTy0, arms)
-  recordMatchExhaustive(tbl, e, not missing and matchProvedExhaustive(tbl, scrutTy, arms))
+  val scrutTy = settleSharedCaseScrutinee(tbl, scrutTy0, written)
+  recordMatchExhaustive(tbl, e, not missing and matchProvedExhaustive(tbl, scrutTy, written))
   // Typed here without passing through `inferExpr`, so the node's type is
   // recorded here (D366).
   recordExprType(tbl, e, t)
@@ -14834,6 +14835,123 @@ func qualifiedBuiltinCalleeType(tbl: in SymbolTable, fn: in Expr, fnT: in Type):
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Import aliases and renames (docs/70 §4.4).
+// ─────────────────────────────────────────────────────────────────────────────
+// A reference written through an import alias or a renamed import is checked as
+// the package path it names.  A local of the head's name hides the import.  The
+// node keeps its `NodeId`, so what the checker records for it is the written
+// node's.
+func canonicalRef(sc: in Scope, tbl: in SymbolTable, e: in Expr): Expr {
+  match e.kind {
+    case EPath(p) -> {
+      if p.segments.count == 0 or isSome(scopeTryFind(sc, p.segments[0])) {
+        return e
+      }
+      match symTableExpandImportHead(tbl, p.segments) {
+        case Some(full) -> e.copy(kind = EPath(path = p.copy(segments = full)))
+        case None -> e
+      }
+    }
+    case EMember(recv, member) -> match recv.kind {
+      case EPath(p) -> {
+        if p.segments.count == 0 or isSome(scopeTryFind(sc, p.segments[0])) {
+          return e
+        }
+        match symTableExpandImportHead(tbl, p.segments) {
+          case Some(full) -> {
+            val inner = recv.copy(kind = EPath(path = p.copy(segments = full)))
+            e.copy(kind = EMember(receiver = inner, memberName = member))
+          }
+          case None -> {
+            if p.segments.count > 1 {
+              return e
+            }
+            // `A.x` for an alias `A` is the qualified name `P.x`.
+            val joined: List[String] = newList()
+            joined.add(p.segments[0])
+            joined.add(member)
+            match symTableExpandImportHead(tbl, joined) {
+              case Some(full) -> e.copy(kind = EPath(path = p.copy(segments = full, span = e.span)))
+              case None -> e
+            }
+          }
+        }
+      }
+      case _ -> e.copy(
+        kind = EMember(
+          receiver = canonicalRef(sc, tbl, recv),
+          memberName = member
+        )
+      )
+    }
+    case EIndex(base, indices) -> e.copy(kind = EIndex(receiver = canonicalRef(sc, tbl, base), indices = indices))
+    case ETypeApp(fn, args) -> e.copy(kind = ETypeApp(fn = canonicalRef(sc, tbl, fn), args = args))
+    case ECall(fn, args) -> e.copy(kind = ECall(fn = canonicalRef(sc, tbl, fn), args = args))
+    case _ -> e
+  }
+}
+
+func canonicalModulePath(tbl: in SymbolTable, path: in ModulePath): ModulePath {
+  match symTableExpandImportHead(tbl, path.segments) {
+    case Some(full) -> path.copy(segments = full)
+    case None -> path
+  }
+}
+
+// `p` with every constructor and record head expanded as `canonicalRef`
+// expands an expression.
+func canonicalPattern(tbl: in SymbolTable, p: in Pattern): Pattern {
+  match p.kind {
+    case PConstructor(head, args) -> p.copy(
+      kind = PConstructor(
+        head = canonicalModulePath(tbl, head),
+        args = canonicalPatterns(tbl, args)
+      )
+    )
+    case PRecord(head, fields, rest) -> {
+      val fs: List[RecordPatternField] = newList()
+      for f in fields {
+        match f {
+          case RPFNamed(name, sub, span) -> fs.add(RPFNamed(name = name, pattern = canonicalPattern(tbl, sub), span = span))
+          case RPFShort(name, span) -> fs.add(RPFShort(name = name, span = span))
+        }
+      }
+      p.copy(kind = PRecord(head = canonicalModulePath(tbl, head), fields = fs, ignoreRest = rest))
+    }
+    case PTuple(ps) -> p.copy(kind = PTuple(patterns = canonicalPatterns(tbl, ps)))
+    case POr(ps) -> p.copy(kind = POr(patterns = canonicalPatterns(tbl, ps)))
+    case PParen(inner) -> p.copy(kind = PParen(inner = canonicalPattern(tbl, inner)))
+    case PTypeTest(inner, ty) -> p.copy(kind = PTypeTest(inner = canonicalPattern(tbl, inner), ty = ty))
+    case PBinding(name, inner) -> match inner {
+      case Some(ip) -> p.copy(
+        kind = PBinding(
+          name = name,
+          inner = Some(value = canonicalPattern(tbl, ip))
+        )
+      )
+      case None -> p
+    }
+    case _ -> p
+  }
+}
+
+func canonicalPatterns(tbl: in SymbolTable, ps: in List[Pattern]): List[Pattern] {
+  val res: List[Pattern] = newList()
+  for p in ps {
+    res.add(canonicalPattern(tbl, p))
+  }
+  res
+}
+
+func canonicalArms(tbl: in SymbolTable, arms: in List[MatchArm]): List[MatchArm] {
+  val res: List[MatchArm] = newList()
+  for a in arms {
+    res.add(a.copy(pattern = canonicalPattern(tbl, a.pattern)))
+  }
+  res
+}
+
 pub func inferExpr(
   sc: in Scope,
   tbl: in SymbolTable,
@@ -14842,8 +14960,9 @@ pub func inferExpr(
   e: in Expr,
 ): Type {
   val diagsBefore = diag.count
-  noteCalleePosition(sc, tbl, e)
-  val t = inferExprCore(sc, tbl, sigs, diag, e)
+  val ref = canonicalRef(sc, tbl, e)
+  noteCalleePosition(sc, tbl, ref)
+  val t = inferExprCore(sc, tbl, sigs, diag, ref)
   if diag.count == diagsBefore {
     censusLogSilentTyError(e, t)
   }

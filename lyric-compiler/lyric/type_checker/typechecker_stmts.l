@@ -2256,7 +2256,7 @@ func checkLocalValRecordHeads(tbl: in SymbolTable, diag: in List[Diagnostic], pa
       }
     }
     case PRecord(head, fields, _) -> {
-      checkRecordPatternHead(tbl, diag, head, pat.span, ty)
+      checkRecordPatternHead(tbl, diag, canonicalModulePath(tbl, head), pat.span, ty)
       val recFields: List[FieldEntry] = match unrefine(ty) {
         case TyUser(tid, _, targs) -> fieldsOfRecordInstantiated(tbl, tid, targs)
         case _ -> newList()

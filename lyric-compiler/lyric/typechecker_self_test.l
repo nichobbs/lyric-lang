@@ -16565,3 +16565,104 @@ test "wire factory call arguments are checked (#10344)" {
     "an accessor takes no arguments"
   )
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Import aliases and renames (docs/70 §4.4): the checker expands them itself,
+// without `Lyric.AliasRewriter`.  Each program uses one as an `Int` where a
+// `String` is declared, so it must report exactly the T0070 of a typed result.
+// ─────────────────────────────────────────────────────────────────────────────
+func checkAgainstGeo(src: in String): CheckResult {
+  val lib = parse(
+    "package Lib.Geo\npub record Pt { x: Int }\npub union Shape { case Dot(p: Pt)\n case Empty }\npub enum Color { case Red\n case Green }\npub func origin(): Pt { Pt(x = 0) }\npub func Pt.shift(self: in Pt, n: in Int): Pt { Pt(x = self.x + n) }\npub val limit: Int = 3\npub interface Sized { func size(self: in Self): Int }\n"
+  )
+  val packages: List[ImportedPackage] = newList()
+  packages.add(
+    ImportedPackage(
+      name = "Lib.Geo",
+      items = lib.file.items,
+      imports = collectImportNames(lib.file.imports),
+      wholeImports = collectWholeImportNames(lib.file.imports)
+    )
+  )
+  checkWithImportedPackages(parse(src).file, packages)
+}
+
+func assertOnlyMistypedResult(src: in String, label: in String): Unit {
+  val cr = checkAgainstGeo(src)
+  assertEqualInt(diagCount(cr), 1, label + ": one diagnostic")
+  assertEqualInt(countDiagCode(cr, "T0070"), 1, label + ": T0070 only")
+}
+
+test "a call through an import alias is typed without the alias rewriter" {
+  assertOnlyMistypedResult(
+    "package App\nimport Lib.Geo as G\nfunc f(): String { val p = G.origin()\n p.x }\n",
+    "a call through an import alias"
+  )
+}
+
+test "a bare-import tail head is typed without the alias rewriter" {
+  assertOnlyMistypedResult(
+    "package App\nimport Lib.Geo\nfunc f(): String { val p = Geo.origin()\n p.x }\n",
+    "a bare-import tail head"
+  )
+}
+
+test "an aliased enum case and pattern is typed without the alias rewriter" {
+  assertOnlyMistypedResult(
+    "package App\nimport Lib.Geo as G\nfunc f(c: in G.Color): String { match c { case G.Color.Red -> 1\n case G.Green -> 2 } }\nfunc g(): G.Color { G.Color.Red }\n",
+    "an aliased enum case and pattern"
+  )
+}
+
+test "an aliased module val is typed without the alias rewriter" {
+  assertOnlyMistypedResult("package App\nimport Lib.Geo as G\nfunc f(): String { G.limit }\n", "an aliased module val")
+}
+
+test "an aliased where bound is typed without the alias rewriter" {
+  assertOnlyMistypedResult(
+    "package App\nimport Lib.Geo as G\ngeneric[T] func m(x: in T): Int where T: G.Sized { x.size() }\nfunc f(): String { 1 }\n",
+    "an aliased where bound"
+  )
+}
+
+test "a renamed function call is typed without the alias rewriter" {
+  assertOnlyMistypedResult(
+    "package App\nimport Lib.Geo.{origin as o}\nfunc f(): String { val p = o()\n p.x }\n",
+    "a renamed function call"
+  )
+}
+
+test "a renamed record pattern is typed without the alias rewriter" {
+  assertOnlyMistypedResult(
+    "package App\nimport Lib.Geo.{Pt as P}\nfunc f(p: in P): String { match p { case P { x } -> x } }\n",
+    "a renamed record pattern"
+  )
+}
+
+test "a renamed union case is typed without the alias rewriter" {
+  assertOnlyMistypedResult(
+    "package App\nimport Lib.Geo.{Shape, Dot as D, Pt}\nfunc f(s: in Shape): String { match s { case D(p) -> p.x\n case Empty -> 0 } }\nfunc g(): Shape { D(p = Pt(x = 1)) }\n",
+    "a renamed union case"
+  )
+}
+
+test "a renamed union qualifier is typed without the alias rewriter" {
+  assertOnlyMistypedResult(
+    "package App\nimport Lib.Geo.{Shape as S}\nfunc f(s: in S): String { match s { case S.Dot(p) -> p.x\n case S.Empty -> 0 } }\nfunc g(): S { S.Empty }\n",
+    "a renamed union qualifier"
+  )
+}
+
+test "a renamed enum qualifier is typed without the alias rewriter" {
+  assertOnlyMistypedResult(
+    "package App\nimport Lib.Geo.{Color as C}\nfunc f(c: in C): String { match c { case C.Red -> 1\n case C.Green -> 2 } }\nfunc g(): C { C.Red }\n",
+    "a renamed enum qualifier"
+  )
+}
+
+test "a renamed type qualifier of a dot-named function is typed without the alias rewriter" {
+  assertOnlyMistypedResult(
+    "package App\nimport Lib.Geo.{Pt as P, origin}\nfunc f(): String { val p = P.shift(origin(), 1)\n p.x }\n",
+    "a renamed type qualifier of a dot-named function"
+  )
+}

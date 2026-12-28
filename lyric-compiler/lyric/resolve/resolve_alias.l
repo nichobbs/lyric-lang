@@ -268,3 +268,41 @@ pub func aliasTargetsInProject(file: in SourceFile, projectFiles: in List[Source
   }
   merged
 }
+
+/// `segs` with a leading import head (`import P as A`, `A.x`; `import L.Geo`,
+/// `Geo.x`) or renamed selective import (`import P.{x as y}`, `y` or `y.z`) of `fsc` replaced by
+/// the package path it names, or `None` when the head is neither.
+pub func expandImportHead(fsc: in FileScope, segs: in List[String]): Option[List[String]] {
+  if segs.count == 0 {
+    return None
+  }
+  if segs.count >= 2 {
+    match mapGet(fsc.heads, segs[0]) {
+      case Some(pkg) -> if not fsc.names.containsKey(segs[0]) {
+        val full = splitPackage(pkg)
+        var i = 1
+        while i < segs.count {
+          full.add(segs[i])
+          i = i + 1
+        }
+        return Some(value = full)
+      }
+      case None -> ()
+    }
+  }
+  match mapGet(fsc.names, segs[0]) {
+    case Some(bs) -> if bs.count == 1 and bs[0].renamed and bs[0].pkg != "extern" {
+      val full = splitPackage(bs[0].pkg)
+      full.add(bs[0].origName)
+      var i = 1
+      while i < segs.count {
+        full.add(segs[i])
+        i = i + 1
+      }
+      Some(value = full)
+    } else {
+      None
+    }
+    case None -> None
+  }
+}

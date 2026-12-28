@@ -8,7 +8,7 @@ import Std.String
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
-import Lyric.Resolve.{SKMethod, hiddenDecl, ReachDirect, ReachReexport, ResolverContext, bareVia, externVia, qualifiedVia, resolveBare, resolvePath, scopeOfFile, declOfId, funcDefPath, visibleDecls, importHint, ambiguousPackages, winningPackages, NameUse, UseValue, Resolution, RSymbol, ROverloads, RUnresolved, RPackage, RDeferred}
+import Lyric.Resolve.{SKMethod, hiddenDecl, ReachDirect, ReachReexport, ResolverContext, bareVia, externVia, qualifiedVia, resolveBare, resolvePath, scopeOfFile, declOfId, funcDefPath, visibleDecls, importHint, ambiguousPackages, winningPackages, NameUse, UseValue, expandImportHead, Resolution, RSymbol, ROverloads, RUnresolved, RPackage, RDeferred}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. DeclKind — what kind of declaration each symbol represents.
@@ -2990,6 +2990,25 @@ pub func symTableAliasOfPackage(tbl: in SymbolTable, pkg: in String): Option[Str
     for alias in mapKeys(fsc.aliases) {
       if fsc.aliases[alias] == pkg {
         return Some(value = alias)
+      }
+    }
+  }
+  None
+}
+
+/// `segs` with an import alias or renamed import of the file being checked
+/// expanded to the package path it names (`Lyric.Resolve.expandImportHead`,
+/// docs/70 §4.4).  A synthetic item, which lies in no file, reads every
+/// file's imports.
+pub func symTableExpandImportHead(tbl: in SymbolTable, segs: in List[String]): Option[List[String]] {
+  val order = match resolverFileOrder(tbl) { case Some(o) -> o; case None -> return None }
+  val ctx = tbl.resolveCtx[0]
+  val own = symTableCurrentFile(tbl)
+  for fid in order {
+    if own < 0 or fid == own {
+      match expandImportHead(scopeOfFile(ctx, fid), segs) {
+        case Some(full) -> return Some(value = full)
+        case None -> ()
       }
     }
   }
