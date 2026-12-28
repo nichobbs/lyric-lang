@@ -857,3 +857,42 @@ test "an unannotated sibling function writes its inout argument (#10383)" {
   val bad = proveSourceInScope("@proof_required\npackage U\nfunc f(): Unit {\n  var y = 0\n  grow(y)\n}\n", false, sc)
   assertTrue(summaryHasCounterexample(bad), "the precondition fails")
 }
+
+func recordLibSource(): String {
+  "@proof_required\npackage Lib\n\npub record Acct {\n  balance: Int\n}\n\n" +
+    "pub record Holder {\n  acct: Acct\n}\n\n" +
+    "pub record Methodic {\n  v: Int\n\n  func half(self: in Methodic, a: in Int): Int\n    requires: a > 0\n  {\n    a\n  }\n}\n\n" +
+    "pub func pay(a: Acct, amt: Int): Int\n  requires: amt > 0 and amt <= a.balance\n  ensures: result == a.balance - amt\n{\n  a.balance - amt\n}\n\n" +
+    "pub func top(h: Holder): Int\n  requires: h.acct.balance > 0\n{\n  h.acct.balance\n}\n"
+}
+
+func proveWithSources(sources: in List[String], body: in String): ProofSummary {
+  val sc = withImportScope(packageScopeOf(newList()), importScopeWithSources(emptyImportScope(), sources))
+  proveSourceInScope("@proof_required\npackage U\nimport Lib\n" + body, false, sc)
+}
+
+test "an imported package's record is modelled in its functions' signatures (#10383)" {
+  val sources: List[String] = newList()
+  sources.add(recordLibSource())
+  val ok = proveWithSources(sources, "func f(): Unit {\n  val x = pay(Acct(balance = 10), 3)\n  assert(x == 7)\n}\n")
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveWithSources(sources, "func f(): Unit {\n  val x = pay(Acct(balance = 1), 3)\n}\n")
+  assertTrue(summaryHasCounterexample(bad), "the precondition reads the field")
+  val nested = proveWithSources(sources, "func f(h: in Holder): Unit {\n  val x = top(h)\n}\n")
+  assertTrue(summaryHasCounterexample(nested), "a record of a record")
+}
+
+test "a method of an imported record the proof does not model keeps the call closed (#10383)" {
+  val sources: List[String] = newList()
+  sources.add(recordLibSource())
+  val s = proveWithSources(sources, "func f(m: in Methodic): Int {\n  m.half(-1)\n}\n")
+  assertTrue(summaryHasErrorDiag(s) or summaryHasCounterexample(s) or summaryHasFailure(s), "not discharged")
+}
+
+test "an imported record name two packages share is not modelled (#10383)" {
+  val sources: List[String] = newList()
+  sources.add(recordLibSource())
+  sources.add("package Other\n\npub record Acct {\n  balance: Int\n}\n")
+  val s = proveWithSources(sources, "import Other\nfunc f(a: in Acct): Int {\n  pay(a, -1)\n}\n")
+  assertTrue(refusesPre(s), "V0033 where the name is ambiguous")
+}

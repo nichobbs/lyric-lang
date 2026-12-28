@@ -141,6 +141,7 @@ pub func goalsForFileInScope(
     preconditionMarkerDecl(file.packageDecl.path.span),
     bufferBuiltin,
     vlIsProofRequired(fileLevelOf(file)),
+    importedRecords(file, pscope),
     callees
   )
   var i = 0
@@ -209,7 +210,13 @@ pub func goalsForFileInScope(
 
   // The records and distinct types the package's other files declare are in
   // scope here as well as this file's own (#8306).
-  val modelFile = withSiblingTypes(file, pscope.siblings.typeItems)
+  // An imported package's records join them where the name can only mean that record (#10383).
+  val imported = importedRecords(file, pscope)
+  val importedItems: List[Item] = newList()
+  for r in imported {
+    importedItems.add(r.item)
+  }
+  val modelFile = withSiblingTypes(withSiblingTypes(file, pscope.siblings.typeItems), importedItems)
   // Collect distinct-type aliases (`pub type Cents = Long`) so record /
   // protected field-sort lookups and the per-function `sortOfTypeExprE`
   // call sites resolve them to the underlying primitive (#3853).

@@ -558,7 +558,9 @@ func clauseExpr(c: in ContractClause): Option[Expr] {
 // alone; a body-less callee is never unfolded.  The parameter and result
 // types are primitive, the function's own type parameters, or arrays,
 // slices and buffers of them (#8753), and every type parameter is fixed by
-// a parameter, so a call determines the instance it applies.
+// a parameter, so a call determines the instance it applies.  A named type it
+// admits is checked against the caller's scope only at registration
+// (`signatureTypesKnown`), which every path that registers a callee calls.
 func importedCallee(fn: in FunctionDecl): Option[FunctionDecl] {
   val tparams: List[String] = newList()
   match fn.generics {
@@ -587,7 +589,7 @@ func importedCallee(fn: in FunctionDecl): Option[FunctionDecl] {
   val names: List[String] = newList()
   var writes = false
   for p in fn.params {
-    if not calleeTypeAdmitted(p.ty, tparams) {
+    if not calleeTypeAdmitted(p.ty) {
       return None
     }
     match p.mode {
@@ -600,7 +602,7 @@ func importedCallee(fn: in FunctionDecl): Option[FunctionDecl] {
   }
   // No written result type is `Unit`.
   match fn.ret {
-    case Some(rt) -> if not isUnitType(rt) and not calleeTypeAdmitted(rt, tparams) { return None }
+    case Some(rt) -> if not isUnitType(rt) and not calleeTypeAdmitted(rt) { return None }
     case None -> ()
   }
   for tp in tparams {
@@ -649,10 +651,7 @@ func isLiteralValue(e: in Expr): Bool {
 func withLiteralDefaults(fn: in FunctionDecl): FunctionDecl {
   val params: List[Param] = newList()
   for p in fn.params {
-    val kept = match p.dflt {
-      case Some(e) -> if isLiteralValue(e) { p.dflt } else { None }
-      case None -> None
-    }
+    val kept = match p.dflt { case Some(e) -> if isLiteralValue(e) { p.dflt } else { None }; case None -> None }
     params.add(p.copy(dflt = kept))
   }
   fn.copy(params = params)
@@ -738,15 +737,16 @@ func isUnitType(te: in TypeExpr): Bool {
 // A parameter or result type an imported callee may have: a primitive, a named
 // type, one of its type parameters, or an array (of literal length), slice or
 // buffer of one.  A named type is applied only where it names one declaration on
-// both sides (`signatureTypesKnown`, at registration).  `buffer` is the built-in buffer as the callee's package has it;
-// the caller's scope decides whether it is modelled (`builtinBufferKey`).
-func calleeTypeAdmitted(te: in TypeExpr, tparams: in List[String]): Bool {
+// both sides (`signatureTypesKnown`, at registration).  `buffer` is the built-in
+// buffer as the callee's package has it; the caller's scope decides whether it
+// is modelled (`builtinBufferKey`).
+func calleeTypeAdmitted(te: in TypeExpr): Bool {
   match te.kind {
     case TRef(path) -> path.segments.count == 1
-    case TSlice(elt) -> calleeTypeAdmitted(elt, tparams)
+    case TSlice(elt) -> calleeTypeAdmitted(elt)
     case TArray(size, elt) -> match size {
       case TAValue(sz) -> match sz.kind {
-        case ELiteral(_) -> calleeTypeAdmitted(elt, tparams)
+        case ELiteral(_) -> calleeTypeAdmitted(elt)
         case _ -> false
       }
       case TAType(_) -> false
@@ -756,7 +756,7 @@ func calleeTypeAdmitted(te: in TypeExpr, tparams: in List[String]): Bool {
         return false
       }
       match args[0] {
-        case TAType(elt) -> calleeTypeAdmitted(elt, tparams)
+        case TAType(elt) -> calleeTypeAdmitted(elt)
         case TAValue(_) -> false
       }
     }

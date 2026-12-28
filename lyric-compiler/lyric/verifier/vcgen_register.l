@@ -724,6 +724,7 @@ func registerImportedFunctions(
   marker: in FunctionDecl,
   bufferBuiltin: in Bool,
   callerProofRequired: in Bool,
+  importedTypes: in List[ImportedRecord],
   callees: in Map[String, FunctionDecl],
 ): Unit {
   val bare: Map[String, Int] = newMap()
@@ -745,7 +746,6 @@ func registerImportedFunctions(
     own.add(fn)
   }
   val ownTypes = declaredTypesOf(file.items, siblings.typeItems)
-  val noTypes: List[String] = newList()
   for fn in own {
     if ambiguousWithPre(siblings, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, ownTypes) {
       continue
@@ -774,8 +774,9 @@ func registerImportedFunctions(
         markPreconditions(callees, rp.decls.withPre, pkgName, Some(value = imp), marker)
         if pkgName != "Std.Core" {
           imported.add(rp)
+          val known = modelledNames(importedTypes, pkgName)
           for fn in rp.decls.callees {
-            if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, noTypes) {
+            if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, known) {
               continue
             }
             addCalleeIfAbsent(callees, pkgName + "." + fn.name, fn)
@@ -789,8 +790,9 @@ func registerImportedFunctions(
     }
   }
   for rp in imported {
+    val known = modelledNames(importedTypes, rp.name)
     for fn in rp.decls.callees {
-      if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, noTypes) {
+      if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, known) {
         continue
       }
       if countOf(bare, fn.name) == 1 {
@@ -987,6 +989,140 @@ func typeExprKnown(te: in TypeExpr, tparams: in List[String], known: in List[Str
       }
       true
     }
-    case _ -> true
+    case TUnit -> true
+    case _ -> false
   }
+}
+
+/// An imported package's record the proof models as the datatype its name denotes.
+record ImportedRecord {
+  pkg: String
+  name: String
+  item: Item
+}
+
+func modelledNames(records: in List[ImportedRecord], pkg: in String): List[String] {
+  val names: List[String] = newList()
+  for r in records {
+    if r.pkg == pkg {
+      names.add(r.name)
+    }
+  }
+  names
+}
+
+// The records of the packages `file` and its package import that the proof may model (#10383): `pub`, not
+// generic, only fields, of primitive types or other such records of the same package, with literal or no
+// defaults, under a name no other package in scope and no declaration of the proved package uses.  None when
+// a package in scope was not read, since it could declare any name.  A record with methods or an invariant
+// stays unmodelled: a call of a method the proof does not know must not lose the method's precondition.
+func importedRecords(file: in SourceFile, pscope: in PackageScope): List[ImportedRecord] {
+  val none: List[ImportedRecord] = newList()
+  if not pscope.known {
+    return none
+  }
+  val wanted: List[String] = newList()
+  wanted.add("Std.Core")
+  val externNames: List[String] = newList()
+  for imp in file.imports {
+    if imp.isExtern {
+      externNames.add(externImportName(imp))
+    } else {
+      wanted.add(joinPathSegments(imp.path.segments))
+    }
+  }
+  for name in pscope.siblings.imports {
+    wanted.add(name)
+  }
+  val packages: List[ResolvedPackage] = newList()
+  val seen: List[String] = newList()
+  for name in wanted {
+    if seen.contains(name) {
+      continue
+    }
+    seen.add(name)
+    var found = false
+    for rp in pscope.imports.packages {
+      if rp.name == name {
+        packages.add(rp)
+        found = true
+      }
+    }
+    // The prelude is not always read; a proof without it declares nothing of it.
+    if not found and name != "Std.Core" {
+      return none
+    }
+  }
+  val noItems: List[Item] = newList()
+  val taken = declaredTypesOf(file.items, pscope.siblings.typeItems)
+  for n in pscope.typeNames {
+    taken.add(n)
+  }
+  for n in externNames {
+    taken.add(n)
+  }
+  val counts: Map[String, Int] = newMap()
+  for rp in packages {
+    for n in declaredTypesOf(rp.decls.typeItems, noItems) {
+      bumpCount(counts, n)
+    }
+  }
+  val result: List[ImportedRecord] = newList()
+  for rp in packages {
+    val admitted: List[String] = newList()
+    var grew = true
+    while grew {
+      grew = false
+      for it in rp.decls.typeItems {
+        match importedRecordDecl(it) {
+          case Some(decl) -> if not admitted.contains(decl.name) and not taken.contains(decl.name) and countOf(counts, decl.name) == 1 and decl.name != "Result" and decl.name != "Option" and decl.name != "buffer" and recordFieldsKnown(decl, admitted) {
+            admitted.add(decl.name)
+            result.add(ImportedRecord(pkg = rp.name, name = decl.name, item = it))
+            grew = true
+          }
+          case None -> ()
+        }
+      }
+    }
+  }
+  result
+}
+
+func externImportName(imp: in ImportDecl): String {
+  match imp.asAlias {
+    case Some(a) -> a
+    case None -> imp.path.segments[imp.path.segments.count - 1]
+  }
+}
+
+// The declaration of a `pub` record or exposed record without type parameters.
+func importedRecordDecl(it: in Item): Option[RecordDecl] {
+  match it.visibility {
+    case Some(VisPub(_)) -> ()
+    case _ -> return None
+  }
+  val decl = match it.kind { case IRecord(d) -> d; case IExposedRec(d) -> d; case _ -> return None }
+  match decl.generics {
+    case Some(_) -> None
+    case None -> Some(value = decl)
+  }
+}
+
+func recordFieldsKnown(decl: in RecordDecl, records: in List[String]): Bool {
+  val noParams: List[String] = newList()
+  for m in decl.members {
+    match m {
+      case RMField(f) -> {
+        if not typeExprKnown(f.ty, noParams, records) {
+          return false
+        }
+        match f.dflt {
+          case Some(e) -> match e.kind { case ELiteral(_) -> (); case _ -> return false }
+          case None -> ()
+        }
+      }
+      case _ -> return false
+    }
+  }
+  true
 }
