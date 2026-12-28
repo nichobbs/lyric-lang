@@ -19,6 +19,7 @@ type names up itself.
   is a type.
 - A value-generic record's specialisation (`Ring__V3`) has no declaration: its layout is the generic declaration
   instantiated at the lengths its name carries, with `Lyric.Tir.instantiateTypeDecl`.
+- A declaration missing from, or rejected for, a layout is a compiler bug, reported as `N0034`.
 - The emitted LLVM IR is unchanged.
 
 ## Still on the AST, with the native alias pass until then

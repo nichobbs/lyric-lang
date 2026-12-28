@@ -3454,14 +3454,14 @@ func declOfName(decls: in Map[String, Tir.TTypeDecl], name: in String): Option[T
   }
   match Tir.instantiateTypeDecl(base, args) {
     case Ok(d) -> Some(value = d)
-    case Err(why) -> panic("Lyric.LlvmCodegen: internal: the specialisation '" + name + "': " + why)
+    case Err(why) -> panic("error[N0034]: internal: the specialisation '" + name + "': " + why)
   }
 }
 
 func requireDecl(decls: in Map[String, Tir.TTypeDecl], pkg: in String, name: in String): Tir.TTypeDecl {
   match declOfName(decls, name) {
     case Some(d) -> d
-    case None -> panic("Lyric.LlvmCodegen: internal: no typed declaration of '" + pkg + "." + name + "'")
+    case None -> panic("error[N0034]: internal: no typed declaration of '" + pkg + "." + name + "'")
   }
 }
 
@@ -3723,7 +3723,7 @@ func registerDistinct(
       case Tir.TRefined(base, _, _, _, _, _) -> base
       case other -> other
     }
-    case _ -> panic("Lyric.LlvmCodegen: internal: '" + pkg + "." + dd.name + "' is not a distinct type")
+    case _ -> panic("error[N0034]: internal: '" + pkg + "." + dd.name + "' is not a distinct type")
   }
   var under = NVoid
   var underOk = false
@@ -10407,8 +10407,7 @@ pub func codegenNativeBundle(
         val typedExtern = match mapGet(externDeclsByName, ef.name + "/" + ef.params.count.toString()) {
           case Some(d) -> d
           case None -> panic(
-            "Lyric.LlvmCodegen: internal: no typed declaration of extern func '" + ef.name +
-              "'"
+            "error[N0034]: internal: no typed declaration of extern func '" + ef.name + "'"
           )
         }
         val plain = externDeclOf(ctx, ef, typedExtern)
