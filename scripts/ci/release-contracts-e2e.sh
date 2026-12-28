@@ -511,6 +511,32 @@ for target in "${targets[@]}"; do
   done
 done
 
+# A generic callee is checked at the caller too.
+sed -i 's/  println("bad ${withdraw(1, 5)}")/  println("bad ${same("y", 0)}")/' "$work/caller/src/app/app.l"
+for target in "${targets[@]}"; do
+  rm -rf "$work/caller/bin"
+  if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+    echo "::error::generic caller-check build failed on --target $target" >&2
+    cat "$work/build.log" >&2
+    fail=1
+    continue
+  fi
+  set +e
+  case "$target" in
+    dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+    jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+    native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+  esac
+  status=$?
+  set -e
+  if [[ $status -eq 0 ]] ||
+    ! grep -q "PreconditionViolated: Money.same requires n > 0, declared at Money/money.l:11 (called at App/app.l:9:" "$work/run.log"; then
+    echo "::error::generic caller-check on --target $target: expected the caller's line (exit $status)" >&2
+    cat "$work/run.log" >&2
+    fail=1
+  fi
+done
+
 # The same across a path dependency, which JVM and native compile from source into the consumer (native also as
 # separately compiled objects, where the entry points must be exported).  A dotnet path dependency is a built library,
 # which calls the callee as before.
