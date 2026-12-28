@@ -182,7 +182,7 @@ done
 
 # `lyric test` links the satellite too.
 cp "$work/app/lyric.toml" "$work/app.toml"
-printf '\n[project.tests]\n"doubles" = "tests/doubles_tests.l"\n' >> "$work/app/lyric.toml"
+printf '\n[project.tests]\n"Np.App.DoublesTests" = "tests/doubles_tests.l"\n' >> "$work/app/lyric.toml"
 mkdir -p "$work/app/tests"
 cat > "$work/app/tests/doubles_tests.l" <<'LYRIC'
 @test_module

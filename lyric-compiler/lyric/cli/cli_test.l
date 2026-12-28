@@ -2199,15 +2199,7 @@ func cmdTestManifest(
   if targetNative {
     val lockFile = lockFileOf(mfDir, wsCtxOpt)
     if hasSatelliteDeps(manifest, lockFile) {
-      val link = match prepareSatellites(
-        manifest,
-        lockFile,
-        LlvmBridge.hostSatelliteTriple(),
-        "debug",
-        cliFeatures,
-        noDefaultFeatures,
-        allFeatures
-      ) {
+      val link = match prepareSatellites(manifest, lockFile, LlvmBridge.hostSatelliteTriple(), "debug", cliFeatures, noDefaultFeatures, allFeatures) {
         case Ok(l) -> l
         case Err(why) -> {
           printErr(mfPath + ": " + why)
