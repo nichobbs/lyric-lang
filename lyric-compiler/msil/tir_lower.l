@@ -4657,6 +4657,16 @@ record ElemWriteBack {
 func erasedByrefTemp(inner: in MsilType, param: in MsilType): Bool {
   param == MObject and
     match inner {
+      // A map with a tuple in a position holds every element as `object` (`mapElemTys`, D1466), so `tryGetValue` writes a tuple or
+      // value-type value through an `object&`.
+      case MTuple(_) -> true
+      case MInt -> true
+      case MLong -> true
+      case MDouble -> true
+      case MFloat -> true
+      case MBool -> true
+      case MChar -> true
+      case MByte -> true
       case MClass(_) -> true
       case MString -> true
       case MGenericInst(_, _, _) -> true
@@ -5250,12 +5260,20 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
   }
   for wb in wbs {
     if wb.kind == 1 {
+      // A value type is unboxed only when the callee wrote one (a missed lookup leaves the temporary null, and `unbox.any` of
+      // null throws); the caller's local then keeps the value it held.
+      val unwritten = freshLabel(c)
+      if isScalarSliceElem(wb.el) and wb.el != MString {
+        emit(c, MLdloc(slot = wb.tmpSlot))
+        emit(c, MBrFalse(label = unwritten))
+      }
       emit(c, MLdloc(slot = wb.tmpSlot))
       emitUnboxFromErased(c, wb.el)
       match wb.local {
         case Some(id) -> storeLocal(c, id)
         case None -> ()
       }
+      emit(c, MLabel(id = unwritten))
     } else {
       emit(c, MLdloc(slot = wb.recvSlot))
       emit(c, MLdloc(slot = wb.idxSlot))
@@ -5384,7 +5402,9 @@ func lowerStdGeneric(c: in LCtx, e: in TExpr, fullKey: in String, args: in List[
         return true
       }
     }
-    if ol.targs.count != 1 or unitStorageSlotType(ol.targs[0]) != kv[1] {
+    // A map with a tuple in a position holds `object` (`mapElemTys`, D1466); the value is narrowed to the option's type after it is read.
+    val erased = ol.targs.count == 1 and kv[1] == MObject and unitStorageSlotType(ol.targs[0]) != MObject
+    if ol.targs.count != 1 or (unitStorageSlotType(ol.targs[0]) != kv[1] and not erased) {
       fail(c, "the inlined mapGet at a value type that is not the option's")
       return true
     }
@@ -5398,6 +5418,9 @@ func lowerStdGeneric(c: in LCtx, e: in TExpr, fullKey: in String, args: in List[
     emit(c, MDictOp(op = DoTryGetValue, keyTy = kv[0], valTy = kv[1]))
     emit(c, MBrFalse(label = noneL))
     emit(c, MLdloc(slot = tmp))
+    if erased {
+      emitUnboxFromErased(c, unitStorageSlotType(ol.targs[0]))
+    }
     emitGenericCaseNew(c, ol.some, ol.targs)
     emit(c, MStloc(slot = res))
     emit(c, MBr(label = endL))
@@ -6055,6 +6078,16 @@ func keyHead(key: in String): String {
   }
 }
 
+/// The element or key and value types of a `List` or `Dictionary` value of type `t`, when `fqn` is that class, appended to `into`
+/// (D1449: the two host collections are typed closed; other generic host types are not).
+func addCollectionOwnerArgs(t: in MsilType, fqn: in String, into: in List[MsilType]): Unit {
+  match t {
+    case MConcreteList(e) -> if fqn == "System.Collections.Generic.List`1" { into.add(e) }
+    case MConcreteMap(k, v) -> if fqn == "System.Collections.Generic.Dictionary`2" { into.add(k); into.add(v) }
+    case _ -> ()
+  }
+}
+
 /// A call of a host member: the receiver (an instance member's first argument) and the arguments are lowered in place, each
 /// followed by the coercion the code generator's plan gives it, then the plan's tail makes the call (D1134).
 func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in List[TArg]): Unit {
@@ -6124,6 +6157,14 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
         fail(c, "a host owner type argument of type " + showTy(c, oa))
         return
       }
+    }
+  }
+  // `ListOf.new()` on a `List` or `Dictionary` alias names the open host type; the closed type it constructs is the call's own
+  // result type, and its arguments close the constructor's signature.
+  if kind == 2 and ownerArgs.count == 0 {
+    match msilTyOf(c.env, e.ty) {
+      case Some(rt) -> addCollectionOwnerArgs(rt, member.owner.name, ownerArgs)
+      case None -> ()
     }
   }
   val q = HostCallQuery(
@@ -8910,26 +8951,41 @@ func lowerMapElemCompound(
     case AkDiv -> IoDiv
     case _ -> IoMod
   }
+  // A map with a tuple in a position holds `object` (`mapElemTys`, D1466): the value is read and combined as its own type and
+  // boxed to be stored back.
+  val elTy = match msilTyOf(c.env, value.ty) {
+    case Some(t) -> if kv[1] == MObject { t } else { kv[1] }
+    case None -> {
+      fail(c, "a compound assignment of type " + showTy(c, value.ty))
+      return
+    }
+  }
   val m = newLocal(c, mapTy)
   val key = newLocal(c, kv[0])
-  val v = newLocal(c, kv[1])
+  val v = newLocal(c, elTy)
   lowerExpr(c, recv)
   emit(c, MStloc(slot = m))
   lowerElem(c, kv[0], idx, 0)
   emit(c, MStloc(slot = key))
-  lowerElem(c, kv[1], value, 0)
+  lowerElem(c, elTy, value, 0)
   emit(c, MStloc(slot = v))
   emit(c, MLdloc(slot = m))
   emit(c, MLdloc(slot = key))
   emit(c, MLdloc(slot = m))
   emit(c, MLdloc(slot = key))
   emit(c, MDictOp(op = DoGetItem, keyTy = kv[0], valTy = kv[1]))
+  if kv[1] == MObject and elTy != MObject {
+    emitUnboxFromErased(c, elTy)
+  }
   emit(c, MLdloc(slot = v))
   match k {
     case TPString -> emit(c, MCall(methodToken = c.env.tokens.concat2))
     case _ -> lowerArith(c, k, iop)
   }
   guardRefinedResult(c, placeTy, Some(value = "element"))
+  if kv[1] == MObject and elTy != MObject {
+    emitBoxForErased(c, elTy)
+  }
   emit(c, MDictOp(op = DoSetItem, keyTy = kv[0], valTy = kv[1]))
 }
 
@@ -12021,21 +12077,26 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
         }
       }
       val unitMapRead = isUnitTy(e.ty) and kv[1] == MObject
-      match msilTyOf(c.env, e.ty) {
-        case Some(t) -> if t != kv[1] and not unitMapRead {
-          fail(c, "a map element read whose type is not the map's")
-          return
-        }
+      val readTy = match msilTyOf(c.env, e.ty) {
+        case Some(t) -> t
         case None -> {
           fail(c, "a map element read of type " + showTy(c, e.ty))
           return
         }
+      }
+      // A map with a tuple in a position holds `object` (`mapElemTys`, D1466); the value is narrowed after it is read.
+      val narrow = not unitMapRead and kv[1] == MObject and readTy != MObject
+      if readTy != kv[1] and not unitMapRead and not narrow {
+        fail(c, "a map element read whose type is not the map's")
+        return
       }
       lowerExpr(c, recv)
       lowerElem(c, kv[0], idx, 1)
       emit(c, MDictOp(op = DoGetItem, keyTy = kv[0], valTy = kv[1]))
       if unitMapRead {
         emit(c, MPop)
+      } else if narrow {
+        emitUnboxFromErased(c, readTy)
       }
     }
     case IkString -> {
@@ -12584,6 +12645,20 @@ func emitDisposeEnumerator(c: in LCtx, enumSlot: in Int, disp: in Int): Unit {
   c.dead[0] = false
 }
 
+/// The element of a slice at `idx` on the stack: the erased `List` form is read through `IList`, a genuine array by `ldelem`.
+func emitSliceElemAt(c: in LCtx, el: in MsilType, listBacked: in Bool, arrSlot: in Int, idx: in Int): Unit {
+  emit(c, MLdloc(slot = arrSlot))
+  if listBacked {
+    emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
+    emit(c, MLdloc(slot = idx))
+    emit(c, MCallvirt(methodToken = c.env.tokens.ilistGetItem))
+    emitListSliceElem(c, el)
+  } else {
+    emit(c, MLdloc(slot = idx))
+    emitSliceLdelem(c, el)
+  }
+}
+
 /// `for x in slice { body }` over a `T[]` array: by index up to the array's length, each element read once.  With `listBacked`
 /// the slice is the `List<object>` of `sliceListElemTy`: read through `IList`, its count taken once.
 func lowerForSlice(
@@ -12643,21 +12718,19 @@ func lowerForSlice(
         }
       }
       val ix = declareLocal(c, decl.id, el)
-      emit(c, MLdloc(slot = arrSlot))
-      if listBacked {
-        emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
-        emit(c, MLdloc(slot = idx))
-        emit(c, MCallvirt(methodToken = c.env.tokens.ilistGetItem))
-        emitListSliceElem(c, el)
-      } else {
-        emit(c, MLdloc(slot = idx))
-        emitSliceLdelem(c, el)
-      }
+      emitSliceElemAt(c, el, listBacked, arrSlot, idx)
       emit(c, MStloc(slot = ix))
     }
+    // An irrefutable tuple or record pattern: the element into a local, then the pattern's bindings.
     case _ -> {
-      fail(c, "a for loop pattern")
-      return
+      if not irrefutable(pat) {
+        fail(c, "a for loop pattern")
+        return
+      }
+      val tmp = newLocal(c, el)
+      emitSliceElemAt(c, el, listBacked, arrSlot, idx)
+      emit(c, MStloc(slot = tmp))
+      lowerPatTest(c, pat, tmp, el, freshLabel(c))
     }
   }
   lowerExpr(c, body)

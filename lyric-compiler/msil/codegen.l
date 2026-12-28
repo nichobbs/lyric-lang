@@ -15319,7 +15319,7 @@ func hostCallPlanResolverMsil(cctx: in CodegenCtx): (HostCallQuery) -> Option[Ho
 /// method (its type arguments come from the arguments, `emitResolvedGenericAutoFfi`), a value-type receiver (it needs its address).
 func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
   ensureMetadataIndex(cctx)
-  if (q.kind == 1 or q.kind == 3 or q.kind == 8) and q.ownerArgs.count > 0 {
+  if (q.kind == 1 or q.kind == 2 or q.kind == 3 or q.kind == 8) and q.ownerArgs.count > 0 {
     return hostGenericMemberPlanMsil(cctx, q, q.ownerArgs)
   }
   if q.kind == 7 {
@@ -15486,12 +15486,16 @@ func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: 
         case None -> return None
       }
     }
-    name = if q.kind == 3 { "get_" + q.name } else { q.name }
+    val isCtor = q.kind == 2
+    name = if isCtor { ".ctor" } else if q.kind == 3 { "get_" + q.name } else { q.name }
     // The argument-scored resolution first (it tells same-arity overloads apart); a member with no argument to score, or that no overload
     // scores, is found by name and arity as `emitGenericExternMember` finds it.
-    // Both resolutions take the wrapper's whole argument list, the receiver first (scored against the tail alone).
+    // Both resolutions take the wrapper's whole argument list, the receiver first (scored against the tail alone); a constructor
+    // has no receiver.
     val fullArgSigs: List[Mdr.SigType] = newList()
-    fullArgSigs.add(Mdr.STNamed(fqn = "System.Object", valueType = false))
+    if not isCtor {
+      fullArgSigs.add(Mdr.STNamed(fqn = "System.Object", valueType = false))
+    }
     for sg in argSigs {
       fullArgSigs.add(sg)
     }
@@ -15505,7 +15509,7 @@ func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: 
     )
     val sig = match scored {
       case Some(sg) -> sg
-      case None -> match Mdr.decodeExternMethodSig(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, path, q.clrFqn, name, q.argTys.count + 1) {
+      case None -> match Mdr.decodeExternMethodSig(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, path, q.clrFqn, name, fullArgSigs.count) {
         case Some(sg) -> sg
         case None -> return None
       }
@@ -15529,7 +15533,18 @@ func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: 
     coercions.add(newList())
     i = i + 1
   }
-  val stackRet = match closeOwnerTypeVarsMsil(memberRet, targs) { case Some(r) -> r; case None -> return None }
+  val stackRet = if q.kind == 2 {
+    if targs.count == 1 {
+      MConcreteList(elemTy = targs[0])
+    } else {
+      MConcreteMap(keyTy = targs[0], valTy = targs[1])
+    }
+  } else {
+    match closeOwnerTypeVarsMsil(memberRet, targs) {
+      case Some(r) -> r
+      case None -> return None
+    }
+  }
   val typeRefRow = internExternTypeRefMsil(cctx, asmName, q.clrFqn)
   var tsKey = "ts_hostgen_" + q.clrFqn
   for a in targs {
@@ -15552,7 +15567,9 @@ func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: 
     tail.add(MLdfld(fieldToken = 0x0A000000 + mrRow))
   } else {
     val mrRow = ctxAddMemberRefForTypeSpec(cctx.lctx, tsRow, name, mrKey, buildInstanceMethodSig(memberParams, memberRet))
-    if isValType {
+    if q.kind == 2 {
+      tail.add(MNewobj(ctorToken = 0x0A000000 + mrRow))
+    } else if isValType {
       tail.add(MCall(methodToken = 0x0A000000 + mrRow))
     } else {
       tail.add(MCallvirt(methodToken = 0x0A000000 + mrRow))
@@ -15562,7 +15579,8 @@ func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: 
   // converted to the closed type before the call.
   var recvTok = 0
   var recvLocal: Option[MsilType] = None
-  match q.recvTy {
+  val recv = if q.kind == 2 { Some(value = stackRet) } else { q.recvTy }
+  match recv {
     case Some(rt) -> match closedGenericArgsMsil(rt, q.clrFqn) {
       case Some(_) -> ()
       case None -> if isObjectMsilTy(rt) {

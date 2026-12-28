@@ -25,6 +25,7 @@
 package Lyric.PatternLoweringSelfTest
 
 import Std.Core
+import Std.Collections
 import Std.Testing
 
 record Point {
@@ -330,4 +331,66 @@ test "mixed-width bindings: distinct ref classes get distinct slots" {
 test "mixed-width bindings: Float and Int arms get distinct verifier slots" {
   assertEqualInt(floatOrIntToInt(AsFloatV(v = 2.5f32)), 1, "Float arm binds v: Float")
   assertEqualInt(floatOrIntToInt(AsIntV(v = 7)), 7, "Int arm binds v: Int")
+}
+
+// A tuple pattern as the variable of a `for` over a slice: the MSIL lowering bound only a plain name there.
+func sumPairs(pairs: in slice[(String, Int)]): Int {
+  var total = 0
+  for (_, v) in pairs {
+    total = total + v
+  }
+  total
+}
+
+test "a for loop over a slice destructures tuple elements" {
+  assertEqualInt(sumPairs([("a", 1), ("b", 2), ("c", 3)]), 6, "tuple pattern over a slice")
+}
+
+// A `Map` with tuple values is held as `Dictionary<object, object>` on MSIL; `mapGet` narrows the value it reads.
+func tupleMapSum(m: in Map[String, (Int, Int)], key: in String): Int {
+  match mapGet(m, key) {
+    case Some((a, b)) -> a * 10 + b
+    case None -> -1
+  }
+}
+
+test "mapGet on a map with tuple values binds the tuple" {
+  val m: Map[String, (Int, Int)] = newMap()
+  m.add("a", (1, 2))
+  assertEqualInt(tupleMapSum(m, "a"), 12, "found")
+  assertEqualInt(tupleMapSum(m, "z"), -1, "missing")
+}
+
+test "mapGet on a map with tuple keys reads a value-type value" {
+  val m: Map[(Int, Int), Int] = newMap()
+  m.add((1, 2), 7)
+  match mapGet(m, (1, 2)) {
+    case Some(v) -> assertEqualInt(v, 7, "found")
+    case None -> assertEqualInt(0, 1, "missing")
+  }
+  match mapGet(m, (9, 9)) {
+    case Some(_) -> assertEqualInt(0, 1, "a key that is not there")
+    case None -> assertEqualInt(1, 1, "none")
+  }
+}
+
+test "reads and compound assignments on a map with tuple keys" {
+  val m: Map[(Int, Int), Int] = newMap()
+  m.add((1, 2), 7)
+  m[(1, 2)] += 3
+  assertEqualInt(m[(1, 2)], 10, "compound")
+  val t: Map[String, (Int, Int)] = newMap()
+  t.add("a", (4, 5))
+  val (x, y) = t["a"]
+  assertEqualInt(x * 10 + y, 45, "tuple value by index")
+  var sum = 0
+  for k in mapKeys(m) {
+    val (p, q) = k
+    sum = sum + p * 10 + q
+  }
+  for v in mapValues(t) {
+    val (p, q) = v
+    sum = sum + p * 10 + q
+  }
+  assertEqualInt(sum, 57, "keys and values")
 }
