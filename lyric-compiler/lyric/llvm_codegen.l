@@ -7160,6 +7160,9 @@ record TirUnitMaps {
   /// The original of each private helper a carried generic calls, keyed `<AST copy name>/<arity>` (D273).
   privDecls: Map[String, Tir.TFnDecl] = newMap()
   instKeys: Map[Int, String] = newMap()
+  /// The unit's census, which an instance of one of its own generics is counted in when it is lowered on demand.
+  census: LlvmTir.TirCensus = LlvmTir.newTirCensus()
+  unitPkg: String = ""
   symNames: Map[Int, String] = newMap()
   ifaces: Map[Int, LlvmTir.TirIfaceLayout] = newMap()
   ifaceMethods: Map[Int, LlvmTir.TirIfaceMethodRef] = newMap()
@@ -8711,6 +8714,8 @@ func tirUnitMaps(
     instDecls = instDecls,
     privDecls = privDecls,
     instKeys = instKeys,
+    census = if inputs.count > 0 { inputs[0].census } else { LlvmTir.newTirCensus() },
+    unitPkg = unitPkg,
     symNames = input.names,
     checkedArith = input.checkedArith,
     rangeSubjects = input.rangeSubjects,
@@ -9178,7 +9183,8 @@ func instantiateTirOnlyFn(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
       return false
     }
   }
-  if decl.isAsync or decl.typeParams.count > 0 or not (Str.startsWith(n.name, "__lyric_checked_") or Str.startsWith(n.name, "__lyric_eq_")) {
+  // The renderers a structural `toString` of a generic instance calls (D1093) are typed functions too.
+  if decl.isAsync or decl.typeParams.count > 0 or not (Str.startsWith(n.name, "__lyric_checked_") or Str.startsWith(n.name, "__lyric_eq_") or Str.startsWith(n.name, "__lyric_str_")) {
     return false
   }
   if maps.fnNames.containsKey(fsym) {
@@ -9227,6 +9233,11 @@ func instantiateTirOnlyFn(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
           attributes = l.fn.attributes
         )
       )
+      // A renderer of one of the unit's own types is one of its functions (the record equality and construction checkers
+      // are not counted).
+      if Str.startsWith(n.name, "__lyric_str_") and n.pkg == maps.unitPkg {
+        maps.census.lowered.add(irName)
+      }
       true
     }
   }
@@ -9478,8 +9489,10 @@ func instantiateTirBody(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int, decl: i
         pts.add(pp.ty)
       }
       ctx.fnInstCache.add(irName, NFnInst(irName = irName, paramTys = pts, retTy = l.fn.retTy, isAsync = decl.isAsync))
-      if decl.isAsync and ctx.usesAsync.count == 0 {
-        ctx.usesAsync.add(1)
+      // An instance of a generic of the unit's own package is one of its functions.
+      match mapGet(maps.instKeys, fsym) {
+        case Some(k) -> if Str.startsWith(k, maps.unitPkg + "::") { maps.census.lowered.add(irName) }
+        case None -> ()
       }
       true
     }
@@ -10538,7 +10551,7 @@ pub func codegenNativeBundle(
       tix = tix + 1
       for tf in tin.pkg.funcs {
         match mapGet(tin.names, tf.sym.id) {
-          case Some(tk) -> if (Str.contains(tk, "::__lyric_checked_") or Str.contains(tk, "::__lyric_eq_")) and not ctx.tirOnlyDecls.containsKey(tf.sym.id) {
+          case Some(tk) -> if (Str.contains(tk, "::__lyric_checked_") or Str.contains(tk, "::__lyric_eq_") or Str.contains(tk, "::__lyric_str_")) and not ctx.tirOnlyDecls.containsKey(tf.sym.id) {
             ctx.tirOnlyDecls.add(tf.sym.id, tf)
             ctx.tirOnlyKeys.add(tf.sym.id, tk)
           }

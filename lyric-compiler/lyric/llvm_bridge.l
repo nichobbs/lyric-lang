@@ -1748,6 +1748,17 @@ pub func compileToNativeWithFeatures(
       val _ = pipeGateTo(printDiagnostics(), "", monoFiles, monoDiags)
       return false
     }
+    walkReachableFns(
+      instanceCalleeRoots(monoInputs, reachable),
+      canonical,
+      bareTrailing,
+      bodyIndex,
+      pkgOfId,
+      reachable,
+      pkgImports,
+      implTypes,
+      prune1
+    )
     tirInputs = match mapGet(monoInputs, optsTirOut[0].pkg.name) { case Some(t) -> t; case None -> newList() }
     for pb in stdBuilds {
       match mapGet(monoInputs, pb.pkg.name) {
@@ -2575,6 +2586,17 @@ func compileNativeProject(
       val _ = pipeGateTo(printDiagnostics(), "", monoFiles, monoDiags)
       return false
     }
+    walkReachableFns(
+      instanceCalleeRoots(monoInputs, reachable),
+      canonical,
+      bareTrailing,
+      bodyIndex,
+      pkgOfId,
+      reachable,
+      pkgImports,
+      implTypes,
+      prune
+    )
     var obi = 0
     while obi < ownBuilds.count {
       match mapGet(monoInputs, ownBuilds[obi].pkg.name) {
@@ -3719,6 +3741,58 @@ func bundledTirOf(
       traceLabel = "native via-TIR"
     )
   )
+}
+
+/// The standard library functions the typed IR's structural renderers (`__lyric_str_*`, D1093) call, added to
+/// `reachable` as roots of another walk: a renderer of a generic instance has no AST body, so the walk would not
+/// otherwise see that it needs `Std.String.showSeq`.  Other instances are not rooted, since the generic's own body
+/// names their callees and rooting every instance would keep code the program never reaches (#8429).
+func instanceCalleeRoots(
+  monoInputs: in Map[String, List[LlvmTir.TirUnitInput]], reachable: in Map[String, Bool]
+): List[String] {
+  val roots: List[String] = newList()
+  for pkg in mapKeys(monoInputs) {
+    match mapGet(monoInputs, pkg) {
+      case Some(inputs) -> if inputs.count > 1 {
+        val inst = inputs[1]
+        for fs in [inst.pkg.funcs, inst.sharedFuncs] {
+          for f in fs {
+            val isRenderer = match mapGet(inst.names, f.sym.id) {
+              case Some(k) -> Str.contains(k, "::__lyric_str_")
+              case None -> false
+            }
+            if not isRenderer {
+              continue
+            }
+            match f.body {
+              case Some(b) -> {
+                for cid in LlvmTir.tirDirectCalleeIds(b) {
+                  match mapGet(inst.names, cid) {
+                    case Some(key) -> match LlvmTir.tirTopLevelFn(key) {
+                      case Some(n) -> {
+                        val id = n.pkg + "." + n.name + "/" + n.arity.toString()
+                        if Str.startsWith(n.pkg, "Std.") and not reachable.containsKey(id) {
+                          reachable.add(id, true)
+                          roots.add(id)
+                        }
+                      }
+                      case None -> ()
+                    }
+                    case None -> ()
+                  }
+                }
+              }
+              case None -> ()
+            }
+          }
+        }
+        // Every unit shares the one instances input.
+        return roots
+      }
+      case None -> ()
+    }
+  }
+  roots
 }
 
 /// The TIR of a bundle monomorphised (docs/70 section 7.2, D500) as the code generator receives it,
