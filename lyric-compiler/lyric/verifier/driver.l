@@ -592,7 +592,7 @@ func importedCallee(fn: in FunctionDecl): Option[FunctionDecl] {
     names.add(p.name)
   }
   match fn.ret {
-    case Some(rt) -> if not calleeTypeAdmitted(rt, tparams) { return None }
+    case Some(rt) -> if not isUnitType(rt) and not calleeTypeAdmitted(rt, tparams) { return None }
     case None -> return None
   }
   for tp in tparams {
@@ -718,6 +718,14 @@ func namesOnlyIn(e: in Expr, names: in List[String]): Bool {
 // of its type parameters, or an array (of literal length), slice or buffer
 // of one.  `buffer` is the built-in buffer as the callee's package has it;
 // the caller's scope decides whether it is modelled (`builtinBufferKey`).
+// A `Unit` result carries no value, so a call is its contract and its effect on `out`/`inout` arguments.
+func isUnitType(te: in TypeExpr): Bool {
+  match te.kind {
+    case TRef(path) -> path.segments.count == 1 and path.segments[0] == "Unit"
+    case _ -> false
+  }
+}
+
 func calleeTypeAdmitted(te: in TypeExpr, tparams: in List[String]): Bool {
   match te.kind {
     case TRef(path) -> primitiveTypeName(te) or (path.segments.count == 1 and tparams.contains(path.segments[0]))
