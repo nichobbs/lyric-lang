@@ -24,7 +24,7 @@ import Lyric.AnnotationMetaEmit as AnnotationMeta
 import Lyric.IfaceBuild as IfaceBuild
 import Jvm.Linkage.{withJvmFunctionLinkage, packageClassOwner, setRestoredJvmLinks}
 import Jvm.LinkageInst.{InstanceLinkIn, InstanceMember, setInstanceLinkage, withJvmInstanceLinkage}
-import Lyric.Iface.{restoredInstanceGaps, restoredInstanceRows, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys, LinkageProblem}
+import Lyric.Iface.{restoredInstanceGaps, restoredInstanceRows, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys, LinkageProblem, decodeIface, typeDeclsOfIface}
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Lexer
 import Lyric.Parser
@@ -1601,6 +1601,7 @@ func codegenPackageInto(
   autoFfi: in AutoFfiCtx,
   acc: in List[BuiltClass],
   externSeed: in Map[String, String],
+  headers: in JvmHeaders,
   fileName: in String,
   // #6596: see `Jvm.Codegen.lowerRecord`'s matching parameter doc comment.
   unsafeFieldLockNames: in Map[String, Bool],
@@ -1609,7 +1610,7 @@ func codegenPackageInto(
   // `file` here already has its `alias X = ...` references resolved — see
   // `runMiddleEnd`'s #6404 comment; every caller of `codegenPackageInto`
   // passes `runMiddleEnd`'s result straight through.
-  val pkg = codegenPackageWithSigsSeeded(file, registry, caseReg, autoFfi, externSeed, unsafeFieldLockNames, tir)
+  val pkg = codegenPackageWithSigsSeeded(file, registry, caseReg, autoFfi, externSeed, headers, unsafeFieldLockNames, tir)
   val pool = poolNew()
   val classFiles = lowerPackage(pkg, pool)
   // The shared `Lyric/Lyric$Lambda` functional interface (#5388/#5251,
@@ -4429,6 +4430,34 @@ pub func compileProjectToJarBundledWithRestored(
     return false
   }
 
+  // Every record and union layout comes from the typed IR's declarations, read before monomorphisation (which
+  // emits none), and from the interfaces of restored packages.
+  val headers = newJvmHeaders()
+  if userTirInterner.count > 0 {
+    for pb in tirBuilds {
+      addJvmHeaderTypes(headers, userTirInterner[0], pb.pkg.types)
+    }
+    for art in projArtifacts {
+      match mapGet(projDepDefaults.ifaces, art.packageName) {
+        case Some(bytes) -> match decodeIface(bytes, userTirInterner[0]) {
+          case Ok(iface) -> match typeDeclsOfIface(iface, userTirInterner[0]) {
+            case Ok(decls) -> addJvmHeaderTypes(headers, userTirInterner[0], decls.types)
+            case Err(e) -> {
+              jvmBuildReport(sink, DiagError, "error[J029]: restored package '" + art.packageName + "': " + e, "")
+              return false
+            }
+          }
+          case Err(e) -> {
+            jvmBuildReport(sink, DiagError, "error[J029]: restored package '" + art.packageName + "': " + e, "")
+            return false
+          }
+        }
+        case None -> ()
+      }
+    }
+  }
+  registerJvmRecordLayouts(headers, caseReg)
+
   // The user package first (its codegen failing is always fatal), registering the signatures its middle end synthesised.
   // Register sigs synthesised by `deriveFile` (inside `runMiddleEnd`) so
   // that call-site resolution in `codegenPackageInto` can find them.  The
@@ -4500,6 +4529,7 @@ pub func compileProjectToJarBundledWithRestored(
     autoFfi,
     allClasses,
     externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
+    headers,
     userFileName,
     unsafeFieldLockNames,
     tirUnitOf(tirUnits, userTirName)
@@ -4583,6 +4613,7 @@ pub func compileProjectToJarBundledWithRestored(
         autoFfi,
         allClasses,
         externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
+        headers,
         bundledFileName,
         unsafeFieldLockNames,
         tirUnitOf(tirUnits, m.tirName)
