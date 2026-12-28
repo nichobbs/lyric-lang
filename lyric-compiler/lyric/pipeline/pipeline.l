@@ -169,15 +169,9 @@ pub record MiddleEndOptions {
   /// leaves such a loop variable unchecked.
   externIterResolver: List[ExternIterResolver] = newList()
   awaitInTryIsHazard: Bool
-  /// Whether a list literal no collection type is expected of is bound to a
-  /// local of its checked type (`SymbolTable.listLiteralTypeSites`, #7818).
-  /// A backend whose generic instantiations are distinct runtime types (MSIL,
-  /// native) needs it to build `None` beside `Some(1)` at one closed
-  /// instantiation and to read the elements back at it.  The JVM erases
-  /// generics: its literal is an `ArrayList` of erased elements whatever
-  /// their instantiation, and the element types it needs it recovers from the
-  /// literal itself.  Every backend binds a literal whose position alone
-  /// fixes its shape (`ListLiteralTypeSite.shapeRequired`, #8192).
+  /// Whether the target's generic instantiations are distinct runtime types
+  /// (MSIL, native; not the JVM, which erases), so a value flowing into a
+  /// generic type over a supertype is converted (`covariantSites`, D211).
   bindListLiteralTypes: Bool
   /// Whether a direct call to an `async func` must be turned into an
   /// explicit `await` before lowering (#7838): true for MSIL, whose `async
@@ -6098,31 +6092,13 @@ func lowerShowSpec(
   )
 }
 
-/// `file0`'s declarations with their defaults as the middle end will leave
-/// them: a parameter or field default that widens gets its explicit
-/// conversion (#7811).  For a backend that must know another package's
-/// defaults before that package's own middle end has run (the JVM bundle
-/// generates the entry package's code first).  The check's diagnostics are
-/// dropped: the package's real middle end reports them.
-pub func pipeCheckedDefaults(file0: in SourceFile, importedPkgs: in List[ImportedPackage]): SourceFile {
+/// `file0` with each unannotated module `val` annotated with its checked type,
+/// for a backend that must know another package's values before that
+/// package's own middle end has run (the JVM bundle, #7777).  The check's
+/// diagnostics are dropped: the package's real middle end reports them.
+pub func pipeCheckedModuleVals(file0: in SourceFile, importedPkgs: in List[ImportedPackage]): SourceFile {
   val tcRes = checkWithImportedPackages(file0, importedPkgs)
-  // Only the JVM bundle calls this, and the JVM binds only the list literals
-  // whose shape their position alone fixes
-  // (`MiddleEndOptions.bindListLiteralTypes`).
-  val desugared = pipeLowerDeclConversions(annotateModuleVals(file0, tcRes.symbols.moduleValTypes), tcRes.symbols)
-  qualifyCheckedCallees(desugared, tcRes.symbols.calleeSites)
-}
-
-/// `file` with each bare call whose callee the checker resolved (`sites`, keyed
-/// by the callee path's span) written as a call to that function's package-
-/// qualified path.  A default expression is lowered in whichever package
-/// builds the record or calls the function, but means the names of the package
-/// that declares it; qualifying it where the declaring package is checked lets
-/// the caller bind it without that package's imports (docs/70 section 11).
-pub func qualifyCheckedCallees(file: in SourceFile, sites: in Map[String, String]): SourceFile {
-  val qualify = calleeQualifier(sites)
-  val mapped = mapFileNodes(file, qualify, { s: Statement -> s }, { q: Pattern -> q })
-  qualifyItemParamDefaults(mapped, qualify)
+  annotateModuleVals(file0, tcRes.symbols.moduleValTypes)
 }
 
 /// `file` with the bare calls of its parameter defaults (functions and `impl`

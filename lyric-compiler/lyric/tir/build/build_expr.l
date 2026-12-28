@@ -1926,7 +1926,7 @@ func propagateOperandTy(env: in BuildEnv, inner: in Expr, yielded: in Ty): Optio
     case Some(o) -> o
     case None -> return None
   }
-  val fb = match tyOfType(env.ctx, op.fallback) { case Ok(t) -> t; case Err(_) -> return None }
+  val fb = match tyOfType(env.ctx, op) { case Ok(t) -> t; case Err(_) -> return None }
   val sym = match fb { case TNamed(s, _) -> s; case _ -> return None }
   val args = match fb { case TNamed(_, a) -> a; case _ -> return None }
   val operand = unparen(inner)

@@ -3840,7 +3840,7 @@ pub func compileProjectToJarBundledWithRestored(
   for vbf in toBundle {
     if fileHasInferredModuleVal(vbf) {
       registerCheckedModuleVals(
-        pipeCheckedDefaults(vbf, importedPkgs),
+        pipeCheckedModuleVals(vbf, importedPkgs),
         registry,
         externSeedForFileCached(vbf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
       )

@@ -8027,8 +8027,6 @@ func checkWithImportedPackagesCore(
   reportUnsolvedTypeArgs(tbl, diag)
   reportSilentTyErrors(tbl, diag)
   reportUnspellableArrayCopies(tbl, diag)
-  // A `?` operand whose success type nothing fixed (#8181).
-  collectPropagateFallbacks(tbl)
   for w in symTableSiblingImportErrors(tbl) {
     diag.add(w)
   }

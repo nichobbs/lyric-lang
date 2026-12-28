@@ -238,16 +238,6 @@ pub record ValueUnionCtorSite {
   lengths: List[TypeArg]
 }
 
-/// A `?` operand that fixes no success type (see
-/// `SymbolTable.openPropagateOperands`): the operand, the enclosing function's
-/// own monad instantiation it takes when nothing consuming it gives it a
-/// success type, and that function's type parameters.
-pub record OpenPropagateOperand {
-  operand: Expr
-  fallback: Type
-  typeParams: List[String]
-}
-
 /// Which methods a `String` receiver has on the target being checked for
 /// (#7204, docs/01 §12.1).  The two backends do not share a surface: the
 /// `--target dotnet` lowering is a closed cascade, so a name outside it
@@ -584,13 +574,6 @@ pub record SymbolTable {
   /// Span keys of call callees, whose function reference is a call rather
   /// than a value and is never desugared.
   funcRefCallees: Map[String, Bool]
-  /// Every function of the package being checked referenced bare as a value
-  /// (never a call callee), keyed like `funcRefSites`.  A package's own
-  /// function values need no desugar in its own code (a forwarding thunk
-  /// stands for them); this is read for a specialisation of this package's
-  /// generic in another package, whose body must name the function there
-  /// (`Lyric.Pipeline.foreignFuncValueSites`, #8329).
-  ownFuncValueSites: Map[String, FuncRefSite]
   /// Callees of the form `f[A, B]` (an index of a name, as the parser leaves
   /// explicit type arguments written in source) that name a generic
   /// function under type arguments, keyed by `recordCopySiteKey` of the
@@ -694,12 +677,6 @@ pub record SymbolTable {
   showHelpers: List[FunctionDecl]
   /// `showHelpers` by the rendered type.
   showHelperNames: Map[String, String]
-  /// Result types of qualified and method calls and of field reads, keyed
-  /// like `recordCopySites`: evidence for `Lyric.Mono`, which cannot see the
-  /// signatures of other packages' non-generic functions (D-progress-969) or
-  /// the fields of a restored package's records, so `mapKeys(o.inner.m)`
-  /// infers its type arguments from the checked type of `o.inner.m` (#7441).
-  callResultTypes: Map[String, TypeExpr]
   /// The checked type of an unannotated `val`/`var`/`let`, keyed by
   /// `recordCopySiteKey` of the initializer's span, where a backend needs it
   /// spelled out.  `Lyric.Mono.desugarCheckedFile` writes it onto the binding
@@ -733,17 +710,6 @@ pub record SymbolTable {
   /// The type expected of each call, keyed by `recordCopySiteKey` of the
   /// call's span, as `noteExpectedFlow` saw it (D339).
   callExpectedSeen: Map[String, Type]
-  /// Each call through a function value, keyed by `recordCopySiteKey` of the
-  /// call's span (see `Lyric.Parser.FuncValueCallSite`, #7716).
-  funcValueCallSites: Map[String, FuncValueCallSite]
-  /// Each name a tuple pattern binds, and the name a `for` over a generator
-  /// binds, keyed by `recordCopySiteKey` of the binding's span (see
-  /// `Lyric.Parser.TuplePatternBindingSite`, #7728, #7750).
-  tuplePatternBindingSites: Map[String, TuplePatternBindingSite]
-  /// Each list literal checked with no collection type expected of it,
-  /// keyed by `recordCopySiteKey` of the literal's span (see
-  /// `Lyric.Parser.ListLiteralTypeSite`, #7818).
-  listLiteralTypeSites: Map[String, ListLiteralTypeSite]
   /// Each operand evaluated before an `await` or a `?` in the same
   /// expression whose type is a generic instantiation, each argument of
   /// a generic constructor that leaves its own type open (#7844), and each
@@ -753,16 +719,11 @@ pub record SymbolTable {
   hoistOperandTypeSites: Map[String, HoistOperandTypeSite]
   /// Each `?` operand that fixes no success type (`Err(error = x)?`,
   /// `None?`) and has none expected yet, keyed like `hoistOperandTypeSites`:
-  /// what consumes the value gives it one (#8181).
-  openPropagateOperands: Map[String, OpenPropagateOperand]
-  /// The never-taken instantiation each operand left in
-  /// `openPropagateOperands` takes on a native build, keyed like
-  /// `hoistOperandTypeSites` (see `collectPropagateFallbacks`, #8181).
-  propagateFallbackSites: Map[String, HoistOperandTypeSite]
-  /// Each call whose arguments must be evaluated into temporaries to run in
-  /// source order (D171), keyed by `recordCopySiteKey` of the call's span
-  /// (see `Lyric.Parser.ArgOrderSite`).
-  argOrderSites: Map[String, ArgOrderSite]
+  /// what consumes the value gives it one (#8181).  The value is the enclosing
+  /// function's own monad instantiation, which the typed IR builder takes when
+  /// nothing consuming the operand does; `TyError` for an operand that is an
+  /// argument of a generic call, which has none.
+  openPropagateOperands: Map[String, Type]
   /// The type expected of a method call's result, keyed by
   /// `recordCopySiteKey` of the call's span, while the call is checked
   /// against it: the hoisted receiver's type can come from it (#7844).
@@ -811,10 +772,6 @@ pub record SymbolTable {
   /// ordinal resolves a bare case name bundle-wide, first enum wins; the
   /// pipeline qualifies the pattern from this table instead (#8421).
   enumCasePatternSites: Map[String, String]
-  /// The types each lambda's unannotated parameters took from the function
-  /// type it was checked against, keyed by `recordCopySiteKey` of the lambda's
-  /// span (see `Lyric.Parser.LambdaParamTypesSite`, #7865).
-  lambdaParamTypeSites: Map[String, LambdaParamTypesSite]
   /// Whether each lambda's checked type returns `Unit`, keyed by
   /// `recordCopySiteKey` of the lambda's span: `true` when every check of the
   /// lambda gave it a `Unit` result, `false` when one did not.  `Lyric.Mono`
@@ -843,11 +800,6 @@ pub record SymbolTable {
   /// The bridge's lazy answer for an extern type `externIterElems` lacks: a
   /// 0/1-element list holding the resolver (the `scopePkg` idiom).
   externIterResolver: List[ExternIterResolver]
-  /// Span keys (`recordCopySiteKey`) of the `for` iterables whose extern type
-  /// the checker typed from `externIterElems`, each with the iterable's start
-  /// offset: `Lyric.Mono` marks the loop for the backends and binds its loop
-  /// variable through a local annotated with the element type (D302).
-  externHostLoopSites: Map[String, Int]
   /// One entry per enclosing lenient first pass of a deferred call argument
   /// (the scratch-diagnostics pass of `ECall`, A2 / #7865).  A call checked
   /// inside one skips its own lambda-argument second pass: the enclosing
@@ -971,9 +923,6 @@ pub record SymbolTable {
   /// an array whose length is a value generic parameter has no length there,
   /// and each specialisation is checked again with the length bound.
   valueGenericBodies: List[Int]
-  /// The value generic parameters a call binds from its array arguments'
-  /// lengths, keyed by the callee's span, for `Lyric.Mono`.
-  valueGenericCallSites: Map[String, Map[String, Int]]
   /// Values flowing into an inline range type at a position nothing else
   /// checks, keyed by the value's span (`RangeCheckSite`, #8031).
   rangeCheckSites: Map[String, RangeCheckSite]
@@ -1209,12 +1158,6 @@ pub record OpenBindingSite {
   hoistExprs: List[Expr]
   hoistPaths: List[List[Int]]
   typeParams: List[String]
-  /// Each name a tuple pattern binds at a child's position (its pattern's
-  /// span, and the position): once the tuple is typed, the name is recorded
-  /// in `SymbolTable.tuplePatternBindingSites` at its element's type (#7728),
-  /// so a backend that erases the element (the JVM) reads it at that type.
-  patSpans: List[Span]
-  patPaths: List[List[Int]]
   /// A name a `match` arm's constructor pattern binds to a payload typed by a
   /// type parameter of an open union value (`case Err(e)` on `val r = Ok(value = true)`)
   /// is open to that type argument (#8250).  `argKeys[i]` is the site of the
@@ -1284,7 +1227,6 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     invariantCtorSites = newMap(),
     funcRefSites = newMap(),
     funcRefCallees = newMap(),
-    ownFuncValueSites = newMap(),
     typeArgCalleeSites = newMap(),
     calleeSites = newMap(),
     exprTypes = newMap(),
@@ -1310,20 +1252,14 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     showSites = newMap(),
     showHelpers = newList(),
     showHelperNames = newMap(),
-    callResultTypes = newMap(),
     localBindingTypeSites = newMap(),
     openBindingSites = newMap(),
     unsolvedCallSites = newMap(),
     callParents = newMap(),
     operandBranchCtors = newMap(),
     callExpectedSeen = newMap(),
-    funcValueCallSites = newMap(),
-    tuplePatternBindingSites = newMap(),
-    listLiteralTypeSites = newMap(),
     hoistOperandTypeSites = newMap(),
     openPropagateOperands = newMap(),
-    propagateFallbackSites = newMap(),
-    argOrderSites = newMap(),
     methodCallResultExpected = newMap(),
     lambdaReturnFrames = newList(),
     lambdaExpectedReturns = newList(),
@@ -1334,13 +1270,11 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     dotNameRenames = newMap(),
     casePatternSites = newMap(),
     enumCasePatternSites = newMap(),
-    lambdaParamTypeSites = newMap(),
     lambdaUnitSites = newMap(),
     moduleValTypes = newMap(),
     generatorCallSites = newMap(),
     externIterElems = newMap(),
     externIterResolver = newList(),
-    externHostLoopSites = newMap(),
     lenientArgDepth = newList(),
     emptyCollectionCtorSites = newMap(),
     calleePositionSites = newMap(),
@@ -1364,7 +1298,6 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     wrapEqSites = newMap(),
     eqShapeNesting = newList(),
     valueGenericBodies = newList(),
-    valueGenericCallSites = newMap(),
     rangeCheckSites = newMap(),
     rangeCompoundSites = newMap(),
     arrayIndexSites = newMap(),

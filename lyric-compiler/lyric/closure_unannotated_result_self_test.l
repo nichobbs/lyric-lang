@@ -6,19 +6,13 @@
 //! closure's result type.  Codegen learned that type from the binding's
 //! annotation or from a syntactic guess at the lambda body, which fails for a
 //! body that reads a captured local (`{ -> base + 1 }`): the call then
-//! returned the box's object reference as an `Int`.  The type checker now
-//! records each unannotated function-valued local's checked type and
-//! `Lyric.Mono.desugarCheckedFile` writes it onto the binding.
+//! returned the box's object reference as an `Int`.
 //!
 //! A callee bound where no annotation can go failed the same way (#7716): a
 //! `for` loop variable, a `match` pattern binding, a destructured tuple
 //! element, a list element (`fs[0]()`), and a record field read off a
-//! receiver codegen sees only as `object` (`hs[0].get()`).  The type checker
-//! also records the callee type of every call through a function value
-//! (`SymbolTable.funcValueCallSites`), and the desugar calls it through a
-//! local annotated with that type, so the result is unboxed however the
-//! callee was bound.  The JVM rejected the tuple and list-element forms at
-//! compile time (J008) before the same change.
+//! receiver codegen sees only as `object` (`hs[0].get()`).
+//! The JVM rejected the tuple and list-element forms at compile time (J008).
 //!
 //! Runs on both targets:
 //!   lyric test --target dotnet lyric-compiler/lyric/closure_unannotated_result_self_test.l
