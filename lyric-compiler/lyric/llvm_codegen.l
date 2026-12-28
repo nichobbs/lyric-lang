@@ -7498,12 +7498,19 @@ func registerTirInstances(
       if not ok {
         continue
       }
-      // A value-generic type is specialised per length before the code generator sees it (`Ring__V3`, D169): the
-      // instance is the specialisation over its remaining type arguments.
+      // A value-generic type written in source is specialised per length before the code generator sees it
+      // (`Ring__V3`, D169), and the instance is that specialisation over its remaining type arguments.  A length the
+      // source never writes (one only a value-generic function's instance names) has no specialisation: the layout is
+      // built from the instance's own field types, the lengths substituted.
+      val bareKey = gkey
       if lens.count > 0 {
         gkey = tirValueSpecKey(gkey, lens)
       }
-      if ctx.genericUnionDefs.containsKey(gkey) or (lens.count > 0 and argTys.count == 0 and ctx.unionDefs.containsKey(gkey)) {
+      if lens.count > 0 and not ctx.genericUnionDefs.containsKey(gkey) and not ctx.unionDefs.containsKey(gkey) and not ctx.genericRecordDefs.containsKey(gkey) and not ctx.recordDefs.containsKey(gkey) {
+        if registerTirValueType(ctx, inst, ii, known, bareKey, instIrName(gkey, argTys), recs, unions, cases, instIr) {
+          progress = true
+        }
+      } else if ctx.genericUnionDefs.containsKey(gkey) or (lens.count > 0 and argTys.count == 0 and ctx.unionDefs.containsKey(gkey)) {
         val uiOpt = if ctx.genericUnionDefs.containsKey(gkey) {
           instantiateGenericUnionOpt(ctx, gkey, argTys)
         } else {
@@ -7581,6 +7588,173 @@ func registerTirInstances(
       case None -> ()
     }
   }
+}
+
+/// The layout of a value-generic record or union instance that no AST specialisation declares, built from the
+/// instance's entry and case entries (`Tir.Mono` has substituted the lengths in their field types).  False while a field
+/// names a type not laid out yet (the caller retries), and for a protected type, whose lock this does not add.
+func registerTirValueType(
+  ctx: in Ctx,
+  inst: in LlvmTir.TirUnitInput,
+  ii: in TirMono.InstanceInfo,
+  known: in Map[Int, NType],
+  bareKey: in String,
+  irName: in String,
+  recs: in Map[Int, LlvmTir.TirRecLayout],
+  unions: in Map[Int, LlvmTir.TirUnionLayout],
+  cases: in Map[Int, LlvmTir.TirCaseRef],
+  instIr: in Map[Int, String],
+): Bool {
+  val pkg = match Str.lastIndexOf(bareKey, ".") { case Some(i) -> Str.substring(bareKey, 0, i); case None -> "" }
+  val typeName = match Str.lastIndexOf(bareKey, ".") {
+    case Some(i) -> Str.substring(bareKey, i + 1)
+    case None -> bareKey
+  }
+  if ctx.protectedRecNames.containsKey(bareKey) {
+    return false
+  }
+  match mapGet(inst.instCases, ii.inst.id) {
+    case Some(caseSyms) -> {
+      val caseInfos: List[NUnionCaseInfo] = newList()
+      var maxBytes = 0
+      var byValueFields = true
+      // A case field may refer back to this union; a stub lets the reference resolve (as for a generic union).
+      known.add(ii.inst.id, NPtr(pointee = NI8))
+      for cs in caseSyms {
+        val names: List[String] = newList()
+        val tys: List[NType] = newList()
+        match tirEntryOf(inst, cs.id) {
+          case Some(en) -> {
+            for f in en.fields {
+              names.add(f.name)
+              match tirInstArg(ctx, known, f.ty) {
+                case Some(t) -> {
+                  tys.add(t)
+                  if not isByValueFieldNType(t) {
+                    byValueFields = false
+                  }
+                }
+                case None -> {
+                  known.remove(ii.inst.id)
+                  return false
+                }
+              }
+            }
+          }
+          case None -> {
+            known.remove(ii.inst.id)
+            return false
+          }
+        }
+        val sz = structSize(ctx, tys)
+        if sz > maxBytes {
+          maxBytes = sz
+        }
+        val caseKey = match mapGet(inst.names, cs.id) { case Some(k) -> k; case None -> "" }
+        val caseName = match Str.lastIndexOf(caseKey, "::") {
+          case Some(i) -> Str.substring(caseKey, i + 2)
+          case None -> caseKey
+        }
+        caseInfos.add(NUnionCaseInfo(name = caseName, fieldNames = names, fieldTys = tys))
+      }
+      known.remove(ii.inst.id)
+      val inline = byValueFields and not isHeapOnlyRec(ctx, pkg, typeName)
+      val ui = NUnionInfo(irName = irName, cases = caseInfos, payloadWords = (maxBytes + 7) / 8, inline = inline)
+      if not ctx.unionDefs.containsKey(irName) {
+        ctx.unionDefs.add(irName, ui)
+        ctx.moduleTypeDefs.add(NTypeDefn(name = irName, fields = unionStructFields(ui)))
+        for c in caseInfos {
+          if c.fieldTys.count > 0 {
+            ctx.moduleTypeDefs.add(NTypeDefn(name = casePayloadStructName(ui, c.name), fields = layoutFieldTys(c.fieldTys)))
+          }
+        }
+        if unionHasRefFields(ui) and not ui.inline {
+          ctx.moduleFns.add(synthUnionDtor(ctx, ui))
+        }
+      }
+      val lay = tirUnionLayout(ui)
+      unions.add(ii.inst.id, lay)
+      known.add(ii.inst.id, lay.ty)
+      if not ui.inline {
+        instIr.add(ii.inst.id, irName)
+      }
+      var ci = 0
+      while ci < caseSyms.count {
+        cases.add(caseSyms[ci].id, LlvmTir.TirCaseRef(unionId = ii.inst.id, index = ci))
+        ci = ci + 1
+      }
+      true
+    }
+    case None -> match tirEntryOf(inst, ii.inst.id) {
+      case None -> false
+      case Some(en) -> {
+        val names: List[String] = newList()
+        val tys: List[NType] = newList()
+        val dflts: List[Option[Expr]] = newList()
+        var mutable = false
+        var byValueFields = en.fields.count > 0
+        for f in en.fields {
+          names.add(f.name)
+          match tirInstArg(ctx, known, f.ty) {
+            case Some(t) -> {
+              tys.add(t)
+              if not isByValueFieldNType(t) {
+                byValueFields = false
+              }
+            }
+            case None -> return false
+          }
+          if f.mutable {
+            mutable = true
+          }
+          val noDflt: Option[Expr] = None
+          dflts.add(noDflt)
+        }
+        val byValue = byValueFields and not mutable and not isHeapOnlyRec(ctx, pkg, typeName)
+        val ri = NRecInfo(irName = irName, fieldNames = names, fieldTys = tys, fieldDefaults = dflts, byValue = byValue)
+        if not ctx.recordDefs.containsKey(irName) {
+          ctx.recordDefs.add(irName, ri)
+          if not en.identityEq {
+            ctx.heapValueRecords[irName] = true
+          }
+          if byValue {
+            ctx.moduleTypeDefs.add(NTypeDefn(name = irName, fields = layoutFieldTys(tys)))
+          } else {
+            val defnFields: List[NType] = newList()
+            addArcHeader(defnFields)
+            for t in layoutFieldTys(tys) {
+              defnFields.add(t)
+            }
+            ctx.moduleTypeDefs.add(NTypeDefn(name = irName, fields = defnFields))
+            if recHasRefFields(ri) {
+              ctx.moduleFns.add(synthRecordDtor(ctx, ri))
+            }
+          }
+        }
+        val lay = LlvmTir.TirRecLayout(
+          ty = recPtrType(ri),
+          fieldTys = ri.fieldTys,
+          byValue = ri.byValue,
+          dtor = if not ri.byValue and recHasRefFields(ri) { recDtorName(ri) } else { "" },
+          zeroBits = ri.byValue,
+          noDefaults = true
+        )
+        recs.add(ii.inst.id, lay)
+        known.add(ii.inst.id, lay.ty)
+        instIr.add(ii.inst.id, irName)
+        true
+      }
+    }
+  }
+}
+
+func tirEntryOf(inst: in LlvmTir.TirUnitInput, id: in Int): Option[Tir.TSymEntry] {
+  for en in inst.pkg.symbols {
+    if en.sym.id == id {
+      return Some(value = en)
+    }
+  }
+  None
 }
 
 /// The type arguments of each monomorphised instance, by the instance's symbol.
@@ -9117,11 +9291,28 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   val gkey = ipkg + "." + bare + "/" + decl.params.count.toString()
   val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts, maps.protRecs)
   val envTys: List[NType] = newList()
+  var hasValueArg = false
   for a in ii.args {
-    match tirInstArg(ctx, known, a) {
-      case Some(n) -> envTys.add(n)
-      case None -> return tirInstMiss(fsym, "5")
+    match a {
+      case TLen(_) -> {
+        hasValueArg = true
+      }
+      case _ -> match tirInstArg(ctx, known, a) {
+        case Some(n) -> envTys.add(n)
+        case None -> return tirInstMiss(fsym, "5")
+      }
     }
+  }
+  // A value generic has no generic definition the code generator could instantiate: the instance's own TIR body,
+  // with the lengths already substituted, is lowered under a name that writes them.
+  if hasValueArg {
+    return instantiateTirBody(
+      ctx,
+      maps,
+      fsym,
+      decl,
+      instIrName(ipkg + "." + bare + "#" + tirInstNameTags(ii.args) + "." + decl.params.count.toString(), envTys)
+    )
   }
   // The AST monomorphiser specialised the generic away (a call made from the body of a generic protected type is
   // rewritten to a function of the type's parameter), so no generic definition is held: the instance's own TIR
@@ -9163,20 +9354,36 @@ func instantiateTirMemberInst(
   val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts, maps.protRecs)
   val envTys: List[NType] = newList()
   for a in ii.args {
-    match tirInstArg(ctx, known, a) {
-      case Some(n) -> envTys.add(n)
-      case None -> return tirInstMiss(fsym, "member-argument")
+    match a {
+      case TLen(_) -> ()
+      case _ -> match tirInstArg(ctx, known, a) {
+        case Some(n) -> envTys.add(n)
+        case None -> return tirInstMiss(fsym, "member-argument")
+      }
     }
   }
   val name = Str.replace(bare, "::", ".")
-  // Two arguments of one layout read differently (`Char` and `Int` are both `i32`, `UInt` and `Int` differ in how they render and
-  // compare), so the instance is named by the arguments' own types as well as their layouts (#9186).
-  var tags = ""
-  for a in ii.args {
-    tags = tags + tirArgSemanticTag(a)
-  }
+  val tags = tirInstNameTags(ii.args)
   val tagged = if tags.length > 0 { name + "#" + tags } else { name }
   instantiateTirBody(ctx, maps, fsym, decl, instIrName(pkg + "." + tagged + "." + decl.params.count.toString(), envTys))
+}
+
+/// What names an instance beyond its argument layouts.  Two arguments of one layout read differently (`Char` and `Int`
+/// are both `i32`, `UInt` and `Int` differ in how they render and compare), so the arguments' own types are marked
+/// (#9186); a value argument (`Vec[3]`) has no layout, so its length is written.
+func tirInstNameTags(args: in List[Tir.Ty]): String {
+  var tags = ""
+  for a in args {
+    match a {
+      case TLen(n) -> {
+        tags = tags + "V" + n.toString() + ";"
+      }
+      case _ -> {
+        tags = tags + tirArgSemanticTag(a)
+      }
+    }
+  }
+  tags
 }
 
 /// The marks of the types in `t` that share an LLVM layout with another type but not its meaning: `c` for `Char`, `u` for `UInt`,
