@@ -1098,18 +1098,6 @@ func withOwnGenericsJvm(typeParams: in List[String], own: in Option[GenericParam
   all
 }
 
-// Unwrap parens to see whether a param's declared type is (or wraps) the
-// bare `Self` type expression — mirrors MSIL's `isSelfTypeExprMsil`
-// (`msil/codegen.l`).  Used by `emitSelfParamChecksJvm` to find every
-// non-receiver `Self`-typed parameter of an impl/record method.
-func isSelfTypeExprJvm(te: in TypeExpr): Bool {
-  match te.kind {
-    case TSelf -> true
-    case TParen(inner) -> isSelfTypeExprJvm(inner)
-    case _ -> false
-  }
-}
-
 // Build an `impl T for X` interface method as a true non-static instance method
 // (slot 0 = `this`, flags 0x0001) so the JVM class for X actually implements T.
 // Call sites that dispatch through the registered `<targetClass>#<method>` sig
@@ -2890,7 +2878,7 @@ func fileImportsStdString(file: in SourceFile): Bool {
 pub func collectFileSigs(file: in SourceFile, into: in Map[String, JvmFuncSig]): Unit {
   val emptySeed: Map[String, String] = newMap()
   val emptyCtorReg: Map[String, String] = newMap()
-  collectFileSigsSeeded(file, into, emptySeed, emptyCtorReg)
+  collectFileSigsSeeded(file, into, emptySeed)
 }
 
 // Union of a file's own `extern type` declarations and `seed` (the extern
@@ -3290,16 +3278,6 @@ pub func collectFileSigsSeeded(
   file0: in SourceFile,
   into: in Map[String, JvmFuncSig],
   externSeed: in Map[String, String],
-  // #6929: bundle-wide ctor registry, fully populated across every file in
-  // the bundle by the time ANY call to this function runs (`Jvm.Bridge`
-  // now sequences all `collectFileCtors` calls before any
-  // `collectFileSigsSeeded` call) — consulted as a fallback when
-  // `recordRetClassOf`'s same-file-only pre-scan misses a function's
-  // return-type record declared in a DIFFERENT file. Empty for a caller
-  // with no bundle-wide ctor concept (e.g. `collectFileSigs`'s single-file
-  // convenience wrapper) — `recordRetClassOfBundle` degrades to the
-  // pre-existing same-file-only behavior when given an empty map.
-  ctorReg: in Map[String, String],
 ): Unit {
   // A `@library` extern func registers like the body-less function it is
   // lowered to (D158), so calls to it resolve before codegen converts it.
@@ -3333,9 +3311,7 @@ pub func collectFileSigsSeeded(
       case IFunc(decl) -> {
         // An `out`/`inout` parameter is declared as its place reference
         // `Lyric$Ref$<K>` in the JVM descriptor (#1763, D183), so the registry
-        // records that type, the place's own type (`refElems`) and the
-        // declared mode; call sites read the modes to pass places by
-        // reference.
+        // records that type.
         // A generic function's own type parameters erase to Object in the
         // registered sig — the previous empty list let `T` fall to the
         // in-package class guess, so an unmonomorphized call's descriptor
@@ -3566,23 +3542,11 @@ pub func collectFileSigsSeeded(
         // the same `<TypeName>.<member>` dot-key `lowerMethodCall`'s existing
         // dot-named-static-call arm already dispatches through (the
         // `AppWire.bootstrap()` mechanism), so the call site needs no
-        // special-casing of its own. `tryFrom`'s `retGenericArgs` —
-        // pre-resolved via `eagerlyResolveGenericArgs`, exactly like a real
-        // generic function's declared return (#4877) — lets
-        // `scrutineeGenericArgs` recognise `Type.tryFrom(x)` as a
-        // `Result[Type, String]` instantiation, so a `match`/`?`/`let`-bind
-        // on it unboxes the erased `Ok`/`Err` payload back to the real
-        // distinct-type class instead of leaving it `java.lang.Object` — the
-        // JVM-erasure counterpart of `Lyric.Mono`'s front-end recognition of
-        // this same call shape (#5841).
-        val noParamNames: List[String] = newList()
-        val noParamDefaults: List[Option[Expr]] = newList()
-        val noParamModes: List[ParamMode] = newList()
+        // special-casing of its own.
         // #6664: register BOTH the bundle-global bare key (`<TypeName>.from`,
         // legacy first-wins shape, kept for a call site that never shadows)
-        // AND a package-scoped key (`<owner>::<TypeName>.from`) — mirrors
-        // `addCtorKeys`'s scoped-key-wins pattern that fixed
-        // the identical same-simple-name collision for union cases (#5976).
+        // AND a package-scoped key (`<owner>::<TypeName>.from`), the fix for
+        // the same-simple-name collision union cases had (#5976).
         // Without the scoped key, two different packages each declaring
         // their own distinct/range-subtype named e.g. `Age` collide on the
         // bare `"Age.from"` key: whichever package's file this pre-scan
@@ -3692,9 +3656,7 @@ pub func collectFileSigsSeeded(
         // return mirror the abstract-method emission (`IInterface` arm of
         // `codegenPackageWithSigs`) exactly so the descriptors stay in lockstep.
         val ifClass = owner + "/" + decl.name
-        // Generic type params, so retGenericArgs registration can guard against a
-        // bare reference to the interface's OWN type parameter the same way
-        // `recTps` guards `IRecord` above (#5050).
+        // The interface's own type parameters erase like a record's (#5050).
         val ifaceTps = genericParamNames(decl.generics)
         var mi = 0
         while mi < decl.members.count {
@@ -4576,9 +4538,7 @@ pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, S
 // (#4870) to resolve a same-file generic-record-typed union case / record
 // field (`Branch(left: Box[T], …)` inside `union Tree[T]`) to its raw erased
 // class instead of the universal `Object` erasure `typeExprToJvm`'s
-// `TGenericApp` arm otherwise falls back to.  Mirrors `recordRetClassOf`'s
-// `localRecordNames` pre-scan (#6399) — see that function's doc comment for
-// why this stays scoped to same-file declarations.
+// `TGenericApp` arm otherwise falls back to.
 pub func collectFileLocalGenericTypeNames(file: in SourceFile): Map[String, Bool] {
   val into: Map[String, Bool] = newMap()
   var i = 0
@@ -4617,83 +4577,6 @@ func dottedPathOfSegments(segments: in List[String]): String {
     i = i + 1
   }
   out2
-}
-
-pub func collectFileCtors(file: in SourceFile, into: in Map[String, String]): Unit {
-  val owner = segmentsToJvmPath(file.packageDecl.path.segments)
-  var i = 0
-  while i < file.items.count {
-    match file.items[i].kind {
-      case IRecord(decl) -> {
-        addCtorKeys(into, owner, decl.name, owner + "/" + decl.name)
-      }
-      // #6526: `IExposedRec` carries the identical `RecordDecl` shape as
-      // `IRecord` — same ctor registration.  Missing this arm left every
-      // `exposed record`'s constructor unregistered, so `Holder(value =
-      // ...)` resolved to the bogus `()Object`-guess descriptor instead of
-      // the real `<init>` — `NoSuchMethodError` at runtime.
-      case IExposedRec(decl) -> {
-        addCtorKeys(into, owner, decl.name, owner + "/" + decl.name)
-      }
-      case IUnion(decl) -> {
-        var ci = 0
-        while ci < decl.cases.count {
-          val c = decl.cases[ci]
-          val caseCls = owner + "/" + decl.name + "$" + c.name
-          addCtorKeys(into, owner, c.name, caseCls)
-          // Also register the union-name-qualified key (`<Union>$<Case>`,
-          // e.g. "YamlError$InvalidDocument") so `resolveCaseClassJvm` can
-          // resolve an imported union's in-package-guessed static class to
-          // its REAL declaring package's case class via a single `ctors`
-          // lookup instead of a linear scan over every registered case class
-          // (#4802) — same first-wins semantics as the bare/scoped keys above.
-          addCtorKeys(into, owner, decl.name + "$" + c.name, caseCls)
-          ci = ci + 1
-        }
-      }
-      case IProtected(decl) -> {
-        // J3 M-3: protected types are constructed like records (`TokenBucket(…)`).
-        addCtorKeys(into, owner, decl.name, owner + "/" + decl.name)
-      }
-      case IOpaque(decl) -> {
-        // J3 M-3: opaque types are constructed like records (`Counter(value=…)`).
-        if decl.hasBody {
-          addCtorKeys(into, owner, decl.name, owner + "/" + decl.name)
-        }
-      }
-      case _ -> {
-      }
-    }
-    i = i + 1
-  }
-}
-
-// Register a constructable type under its bare name (bundle-global, first
-// wins — the legacy single-package shape), a package-scoped key
-// (`<owner>::<name>`), and a package-DOTTED-qualified key (`<dotted
-// owner>.<name>`, e.g. "IfacePkg.Text").  a constructor lookup tries the scoped
-// key first, so a package's OWN case wins over a same-named case another
-// bundled package registered earlier (`InvalidDocument` exists in both
-// `Std.Xml`'s XmlError and `Std.Yaml`'s YamlError — the bare first-wins
-// entry gave Yaml's code Xml's class: NoClassDefFoundError at runtime).
-// The dotted-qualified key lets a CALL SITE that spells out the declaring
-// package (`IfacePkg.Text(value = ...)`, parsed as a flat multi-segment
-// `EPath`) resolve to the real declaring class even when some OTHER
-// bundled package registered the same bare case/record name first (#5455):
-// `lowerGeneralStaticCall` looks up the full dotted path before falling
-// back to the bare bundle-global entry.
-func addCtorKeys(into: in Map[String, String], owner: in String, name: in String, cls: in String): Unit {
-  if not into.containsKey(name) {
-    into.add(name, cls)
-  }
-  val scopedKey = owner + "::" + name
-  if not into.containsKey(scopedKey) {
-    into.add(scopedKey, cls)
-  }
-  val dottedKey = owner.replace("/", ".") + "." + name
-  if not into.containsKey(dottedKey) {
-    into.add(dottedKey, cls)
-  }
 }
 
 // ── Distinct/range-subtype static factories (#5956) ──────────────────────────

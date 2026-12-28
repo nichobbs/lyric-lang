@@ -31,3 +31,9 @@ The registry's parameter names and default expressions and the case fields'
 default expressions had no reader either: the typed IR's call and construction
 nodes already carry every defaulted argument. The passes that kept them up to
 date (`refreshOwnDefaultsJvm`, `refreshMethodDefaultsJvm`) are deleted with them.
+
+With the record-class fallback gone, the bundle-wide constructor registry
+(`collectFileCtors`) had no reader, so it went too, with the self-recursive
+helpers the deleted fields had fed.
+
+There is no decision record: nothing changes in behaviour or design.

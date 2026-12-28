@@ -88,248 +88,6 @@ pub record JvmCaseField {
   ty: JvmType
 }
 
-// If `ty` is a bare reference to one of `tps` (a generic type parameter), return
-// its index; otherwise `-1`.  Used to record which case/record fields carry a
-// type-parameter payload that erases to `Object` (#4877).
-pub func typeParamIndexOf(ty: in TypeExpr, tps: in List[String]): Int {
-  match ty.kind {
-    case TRef(path) -> {
-      val seg = lastSegment(path)
-      var i = 0
-      while i < tps.count {
-        if tps[i] == seg {
-          return i
-        }
-        i = i + 1
-      }
-      -1
-    }
-    case TParen(inner) -> typeParamIndexOf(inner, tps)
-    case _ -> -1
-  }
-}
-
-// The generic type arguments of a return type when it is a generic instantiation
-// (`Result[Int, String]` → `[Int, String]`), else an empty list.  A `TAValue`
-// (const-generic) argument makes the whole result bail to empty so a payload's
-// `paramIdx` never mis-indexes into a value argument (#4877).
-//
-// A `slice[Elem]` return (`TSlice`) is treated the same way, yielding the
-// single-element list `[Elem]` (docs/59 §4.3, #5439 class): a function
-// returning `slice[Locale]` records `Elem = Locale` here exactly as
-// `List[Locale]`'s `TGenericApp` arm already did, so a call-derived binding
-// (`val locs = store.availableLocales()`, no explicit annotation) recovers the
-// element type through the SAME `retGenericArgs` machinery
-// #4938/#4877 built for match destructuring — `EIndex` then narrows
-// `locs[0]` back to `Locale` instead of the erased `Object` a `slice[T]`'s
-// uniform `Object[]` ABI would otherwise leave it as.  Slices are never
-// matched via constructor patterns, so this addition cannot collide with the
-// `paramIdx`-indexed match-destructure consumers of this same list.
-pub func returnTypeGenericArgs(retOpt: in Option[TypeExpr]): List[TypeExpr] {
-  match retOpt {
-    case Some(te) -> {
-      match te.kind {
-        case TGenericApp(_, args) -> {
-          val acc: List[TypeExpr] = newList()
-          var i = 0
-          while i < args.count {
-            match args[i] {
-              case TAType(ty) -> acc.add(ty)
-              case TAValue(_) -> {
-                return newList()
-              }
-            }
-            i = i + 1
-          }
-          acc
-        }
-        case TSlice(elem) -> {
-          val acc: List[TypeExpr] = newList()
-          acc.add(elem)
-          acc
-        }
-        case _ -> newList()
-      }
-    }
-    case None -> newList()
-  }
-}
-
-// Recursive tree-walk companion to `returnTypeGenericArgsFiltered`'s bail
-// guard: a bare `TRef` at the top level isn't the only shape a function's own
-// type parameter can hide behind — `Option[List[T]]` nests `T` inside a
-// `TGenericApp` arg. Walks every `TypeExprKind` that can carry a nested
-// `TypeExpr` so the guard is exhaustive, not just direct-`TRef`.
-func containsTypeParam(te: in TypeExpr, typeParams: in List[String]): Bool {
-  match te.kind {
-    case TRef(path) -> path.segments.count == 1 and listContains(typeParams, path.segments[0])
-    case TGenericApp(_, args) -> {
-      var i = 0
-      while i < args.count {
-        match args[i] {
-          case TAType(ty) -> {
-            if containsTypeParam(ty, typeParams) {
-              return true
-            }
-          }
-          case TAValue(_) -> ()
-        }
-        i = i + 1
-      }
-      false
-    }
-    case TArray(_, element) -> containsTypeParam(element, typeParams)
-    case TSlice(element) -> containsTypeParam(element, typeParams)
-    case TTuple(types) -> {
-      var i = 0
-      while i < types.count {
-        if containsTypeParam(types[i], typeParams) {
-          return true
-        }
-        i = i + 1
-      }
-      false
-    }
-    case TNullable(inner) -> containsTypeParam(inner, typeParams)
-    case TFunction(parameters, retTy) -> {
-      var i = 0
-      while i < parameters.count {
-        if containsTypeParam(parameters[i], typeParams) {
-          return true
-        }
-        i = i + 1
-      }
-      containsTypeParam(retTy, typeParams)
-    }
-    case TParen(inner) -> containsTypeParam(inner, typeParams)
-    case _ -> false
-  }
-}
-
-// True for the bare Lyric primitive-type keywords, whose JVM mapping is
-// package-independent — left as a bare identifier by `eagerlyResolveGenericArg`
-// rather than rewritten to a marker. Defined here (rather than in
-// `03_match.l`, which also uses it for `resolveConcreteTypeExpr`) because
-// `Jvm.Codegen`'s multi-file loader merges these files in name order and a
-// file may only call a function already defined by an earlier-loaded file —
-// `01_types.l` loads before `03_match.l`, so the single definition lives here
-// (#5052; previously duplicated under two names since this file couldn't
-// call forward into `03_match.l`'s copy).
-//
-// `Object` is reserved here too (#5843 JVM parity fix): `Lyric.Mono`
-// defaults an imported generic's unpinned type parameter to the bare name
-// `Object` when it specialises (mono.l's `singleSegPath("Object")` fill —
-// see `typeExprToJvm`'s own `seg == "Object"` arm, D-progress-658, which
-// already treats it as reserved "like Int / String"). Before this arm,
-// `eagerlyResolveGenericArg` — the ONLY caller of this predicate that also
-// rewrites a non-primitive bare `TRef` into a same-package marker — took
-// the `else` branch for `Object` and guessed a phantom same-package class
-// (`<pkg>/Object`), which the recorded generic arguments of a parameter then
-// carried (#5956) into a monomorphized copy whose unpinned type param
-// erased to `Object`: a later read of that param resolved the phantom
-// class and printed/compared against its (nonexistent-at-runtime) class
-// name instead of the real value, surfacing as a raw JVM-internal-name
-// string (`Lyric/StdlibGenericMonoSelfTest/Object`) where a real value was
-// expected. Leaving `Object` as a bare identifier here routes it back
-// through `typeExprToJvm`'s existing reserved-`Object` arm instead.
-//
-// `UInt`/`ULong` are reserved here too (#6695): the SAME choke-point bug
-// class as the `Object` fix above, but for the two unsigned integer
-// primitives `typeExprToJvm` has mapped to `JInt`/`JLong` since #6661.
-// Before this arm, a generic container instantiated over `UInt`/`ULong`
-// (`List[UInt]`, `Option[ULong]`, …) hit `eagerlyResolveGenericArg`'s
-// `else` branch — the ONLY caller that rewrites a non-primitive bare
-// `TRef` into a same-package marker — and guessed a phantom class
-// (`<pkg>/UInt`), which `resolveConcreteTypeExpr`/`sameTypeExprElemFallback`
-// then propagated into a `checkcast`/type-argument slot expecting the real
-// erased `int`/`long`: `NoClassDefFoundError` at class-load time, the exact
-// #5843/#6660 failure mode this list already exists to close. `Short`/
-// `UShort`/`UByte` are deliberately NOT listed: none has a real `PrimType`
-// (`typechecker_types.l`), so a RANGE subtype over one now fails
-// type-checking with T0091 (`Lyric.TypeChecker.isNumericPrimitiveName`,
-// fixed alongside this entry, #6661 residual, docs/03 D-progress-840) —
-// before that fix the same gate wrongly admitted all three, which is how
-// this bug class was actually discovered: `type Age = UShort range 0 ..=
-// 100` type-checked cleanly and then panicked THIS backend
-// (`Jvm.Lowering.jvmVerifierTypeOfUnderlying`'s non-numeric-underlying
-// defense-in-depth panic), not the generic-arg path this predicate gates.
-// `Never` is likewise omitted: it parses directly to the structurally
-// distinct `TNever` variant (never a `TRef` segment), so it can never
-// reach this string-keyed predicate from real source.
-pub func isPrimitiveTypeKeyword(seg: in String): Bool {
-  seg == "Int" or seg == "Long" or seg == "Double" or seg == "Float" or seg == "Bool" or seg == "String" or
-    seg == "Char" or
-    seg == "Byte" or
-    seg == "Nat" or
-    seg == "Unit" or
-    seg == "Object" or
-    seg == "UInt" or
-    seg == "ULong"
-}
-
-// Rewrite a single `retGenericArgs` `TypeExpr`'s bare, non-primitive `TRef`
-// head into a "pre-resolved" marker: a single path segment holding the full
-// slash-form JVM class name (`Shape` -> `IfaceRepro/Shape`, `Instant` ->
-// `java/time/Instant`), resolved NOW against the DECLARING file's own
-// `pkgName`/`externTypes` — this is the only point in the pipeline that has
-// that context. A retained bare segment would otherwise be re-resolved later
-// against the *caller's* context at a match site in a different file/package
-// (#3613 follow-up: `Std.Time.parseOptInstant(): Option[Instant]`'s `Instant`
-// resolved against a JVM self-test caller's own package produced a phantom
-// class, `NoClassDefFoundError` at the `checkcast` #3613 emits). Lyric
-// identifiers never contain `/`, so a single segment containing `/` is an
-// unambiguous "already resolved" marker that `resolveConcreteTypeExpr` reads
-// back directly, with no re-guessing against the caller's context.
-// Recurses into `TGenericApp` args so a nested instantiation (`Option[Shape]`
-// inside `Result[Option[Shape], String]`) carries its own pre-resolved args
-// forward for a later nested match (#3613 nested-match follow-up, #4938).
-func eagerlyResolveGenericArg(te: in TypeExpr, pkgName: in String, externTypes: in Map[String, String]): TypeExpr {
-  match te.kind {
-    case TRef(path) -> {
-      if path.segments.count == 1 {
-        val seg = path.segments[0]
-        if isPrimitiveTypeKeyword(seg) {
-          te
-        } else {
-          val cls = match mapGet(externTypes, seg) {
-            case Some(javaFqn) -> stripClrAritySuffix(javaFqn).replace(".", "/")
-            case None -> pkgName + "/" + seg
-          }
-          val segs: List[String] = newList()
-          segs.add(cls)
-          TypeExpr(kind = TRef(path = ModulePath(segments = segs, span = path.span)), span = te.span)
-        }
-      } else {
-        te
-      }
-    }
-    case TGenericApp(head, args) -> {
-      val newArgs: List[TypeArg] = newList()
-      var i = 0
-      while i < args.count {
-        match args[i] {
-          case TAType(inner) -> newArgs.add(TAType(ty = eagerlyResolveGenericArg(inner, pkgName, externTypes)))
-          case TAValue(_) -> newArgs.add(args[i])
-        }
-        i = i + 1
-      }
-      TypeExpr(kind = TGenericApp(head = head, args = newArgs), span = te.span)
-    }
-    case TSlice(elem) -> {
-      // A `slice[Elem]` instantiation carries its element forward pre-resolved
-      // for the same reason a nested `TGenericApp` does: the consumer's
-      // match-bind (`emitNormalizeErasedSlice` / `indexedElemClassOverride`,
-      // #5570) must not re-guess `Elem` against the CALLER's package context.
-      TypeExpr(kind = TSlice(element = eagerlyResolveGenericArg(elem, pkgName, externTypes)), span = te.span)
-    }
-    case TParen(inner) -> TypeExpr(
-      kind = TParen(inner = eagerlyResolveGenericArg(inner, pkgName, externTypes)),
-      span = te.span
-    )
-    case _ -> te
-  }
-}
-
 // FuncCtx threads mutable state through expression and statement lowering.
 // `slotTicker` and `labelTicker` are singleton lists whose `.count` is the
 // current next-slot / next-label integer; `.add` advances them.
@@ -426,8 +184,7 @@ pub ref record FuncCtx {
   // (`NoClassDefFoundError: <pkg>/T` at run time; the method's own
   // params/return/fields were already correct, only body-local annotations
   // were missed).  Empty for every non-generic-method context (top-level
-  // functions, non-generic methods, generators, wire-binding inits) — same
-  // "no reachable typeParams" default `aliasTargets` documents above.  No
+  // functions, non-generic methods, generators, wire-binding inits).  No
   // default per the JVM-codegen no-defaulted-field rule; initialised
   // `newList()` at every construction site except `lowerRecordMethod`'s and
   // `lowerImplMethod`'s (an impl for a generic target, #7704), which pass
@@ -778,8 +535,7 @@ pub func isTypeParamExpr(te: in TypeExpr, typeParams: in List[String]): Bool {
 // (`r.item`) resolve through the ordinary (non-erased) member-access path
 // instead of the erased-`Object` bundle-wide fallback.
 //
-// Scoped to same-FILE declarations only (mirrors `recordRetClassOf`'s
-// `localRecordNames`, #6399): resolving a cross-package generic type (e.g. a
+// Scoped to same-FILE declarations only: resolving a cross-package generic type (e.g. a
 // bare `Result`/`Option` used unqualified) would require knowing its
 // DECLARING package, which this per-file pass does not have — guessing wrong
 // would silently corrupt an otherwise-working cross-package field. Those stay
@@ -853,49 +609,6 @@ func typeExprToJvmErasedExternLRaw(
   }
 }
 
-func closureRetTypeOfTe(
-  te: in TypeExpr,
-  owner: in String,
-  typeParams: in List[String],
-  externTypes: in Map[String, String],
-): Option[JvmType] {
-  match te.kind {
-    case TParen(inner) -> closureRetTypeOfTe(inner, owner, typeParams, externTypes)
-    case TFunction(_, innerRet) -> Some(value = typeExprToJvmErasedExtern(innerRet, owner, typeParams, externTypes))
-    case _ -> None
-  }
-}
-
-// Same-file generic-record return-class recovery (#6399): resolve `retOpt`
-// to `Some("<owner>/<RecordName>")` when it is a bare `TGenericApp` naming a
-// record declared in THIS file (`localRecordNames`), so a direct field read
-// on a plain function's call result (`func makeBox(n: Int): Box[Int]`
-// followed by `makeBox(5).value`) need not fall through the erased-Object
-// field-read fallback's bundle-wide `field:<name>` registry — a lookup that
-// can silently collide with an unrelated type's same-named field (the exact
-// `NoClassDefFoundError: Std/Http/Url` shape #6399 reports, since `Std.Http.
-// Url` happens to be the first-registered opaque type with a `value` field
-// anywhere in the stdlib import closure). `List`/`Map` never appear in
-// `localRecordNames` (they are not user records) so need no separate
-// exclusion. Anything not locally declared — including a cross-package
-// generic type such as `Std.Core.Option`/`Result` — returns `None`:
-// resolving those would require knowing their DECLARING package, which this
-// per-file pass does not have, and guessing wrong would silently corrupt an
-// otherwise-working cross-package call. `None` is the safe pre-existing
-// erasure-to-`Object` fallback (#3044) for every such case.
-// The head path of a generic-instantiation return type (see
-// `JvmFuncSig.recordRetHead`); empty for any other shape.
-pub func recordRetHeadOf(retOpt: in Option[TypeExpr]): List[String] {
-  match retOpt {
-    case Some(te) -> match te.kind {
-      case TGenericApp(head, _) -> head.segments
-      case TParen(inner) -> recordRetHeadOf(Some(value = inner))
-      case _ -> newList()
-    }
-    case None -> newList()
-  }
-}
-
 // The built-in `Task[T]` spawn handle (docs/68) is a `Future`, never
 // `Std.Task`'s JVM kernel `record Task` (non-generic, so `Task[X]` cannot
 // mean it).  The bundle-wide bare ctor key `Task` holds that record, so a
@@ -913,118 +626,10 @@ func isBuiltinTaskApp(head: in ModulePath, argCount: in Int): Bool {
   head.segments.count == 1 and head.segments[0] == "Task" and argCount == 1
 }
 
-pub func dropKernelTaskRecordClass(cls: in Option[String]): Option[String] {
-  match cls {
-    case Some(c) -> {
-      if c == kernelTaskRecordClass() {
-        return None
-      }
-      cls
-    }
-    case None -> None
-  }
-}
-
 // True when an extern/import alias resolution of a `Task[X]` application names
 // `Std.Task`'s kernel record (dotted or slashed), which a built-in handle never is.
 func isKernelTaskRecordFqn(head: in ModulePath, argCount: in Int, fqn: in String): Bool {
   isBuiltinTaskApp(head, argCount) and fqn.replace(".", "/") == kernelTaskRecordClass()
-}
-
-func dropKernelTaskRecord(head: in ModulePath, argCount: in Int, cls: in Option[String]): Option[String] {
-  if isBuiltinTaskApp(head, argCount) {
-    return dropKernelTaskRecordClass(cls)
-  }
-  cls
-}
-
-func recordRetClassOfTe(te: in TypeExpr, owner: in String, localRecordNames: in Map[String, Bool]): Option[String] {
-  match te.kind {
-    case TParen(inner) -> recordRetClassOfTe(inner, owner, localRecordNames)
-    case TGenericApp(head, _) -> {
-      if head.segments.count == 1 {
-        val seg = head.segments[0]
-        if localRecordNames.containsKey(seg) {
-          Some(value = owner + "/" + seg)
-        } else {
-          None
-        }
-      } else {
-        None
-      }
-    }
-    case _ -> None
-  }
-}
-
-func recordRetClassOfBundleTe(
-  te: in TypeExpr,
-  owner: in String,
-  ctorReg: in Map[String, String],
-  externTypes: in Map[String, String],
-): Option[String] {
-  match te.kind {
-    case TParen(inner) -> recordRetClassOfBundleTe(inner, owner, ctorReg, externTypes)
-    // A bare single-segment head naming a same-file/imported `extern type`
-    // (e.g. `JDict[K, V] = "java.util.concurrent.ConcurrentHashMap"`) is
-    // NEVER a Lyric record, regardless of what `ctorReg`'s bundle-wide bare
-    // key happens to hold — checked BEFORE consulting `ctorReg` at all, or
-    // an unrelated, differently-packaged record sharing the same bare name
-    // (e.g. an unrelated `record JDict`) silently wins the bare-key lookup
-    // and the extern-typed function gets a bogus `checkcast` to that
-    // record's class, producing a `ClassCastException` at runtime — a real
-    // regression this exact fix closes (see the decision log).
-    case TGenericApp(head, targs) -> {
-      if head.segments.count == 1 and externTypes.containsKey(head.segments[0]) {
-        None
-      } else {
-        dropKernelTaskRecord(head, targs.count, recordRetClassOfBundleHead(head, owner, ctorReg))
-      }
-    }
-    // `Lyric.Mono`'s monomorphizer can rewrite a specialised function's
-    // return type to a BARE `TRef` (type args substituted away entirely,
-    // since a specialisation has no generic params of its own left to
-    // apply them to) rather than keeping the `TGenericApp` shape — handle
-    // both so a mono-specialised copy of a cross-package generic function
-    // (#6929) resolves the same way its unspecialised original does.
-    case TRef(path) -> {
-      // A reserved type keyword (`Unit`, `Int`, `String`, ...) always names the
-      // built-in type, never a constructor that shares its spelling: a union
-      // case `Unit` registers the bare ctor key `Unit`, and resolving the
-      // `Unit` return type through it made the call site `checkcast` a void
-      // result to the case class (J008 stackmap underflow).
-      if path.segments.count == 1 and (isPrimitiveTypeKeyword(path.segments[0]) or externTypes.containsKey(path.segments[0])) {
-        None
-      } else {
-        recordRetClassOfBundleHead(path, owner, ctorReg)
-      }
-    }
-    case _ -> None
-  }
-}
-
-// Shared by `recordRetClassOfBundleTe`'s `TGenericApp`/`TRef` arms: resolve
-// a type reference's `ModulePath` head to its constructible class, either a
-// bare single-segment name (via the owner-scoped-first `ctorClassForBundle`
-// fallback) or a package-QUALIFIED name (`EntryPkg.Entry`, the idiomatic
-// cross-package spelling) via the same DOTTED-qualified key `addCtorKeys`
-// (`06_items.l`) already registers for every constructible type.
-func recordRetClassOfBundleHead(head: in ModulePath, owner: in String, ctorReg: in Map[String, String]): Option[String] {
-  if head.segments.count == 1 {
-    ctorClassForBundle(ctorReg, owner, head.segments[0])
-  } else {
-    mapGet(ctorReg, joinSegments(head.segments, "."))
-  }
-}
-
-// The class `name` constructs as seen from `owner`: the owner's own
-// declaration first, then the bundle-wide bare name. Used at
-// signature-collection time (#6929).
-func ctorClassForBundle(ctorReg: in Map[String, String], owner: in String, name: in String): Option[String] {
-  match mapGet(ctorReg, owner + "::" + name) {
-    case Some(cls) -> Some(value = cls)
-    case None -> mapGet(ctorReg, name)
-  }
 }
 
 // Drop a CLR-convention arity suffix (`` `N ``) from a host type name: the
@@ -1230,26 +835,6 @@ pub func typeExprToJvm(te: in TypeExpr, pkgName: in String): JvmType {
 // ─────────────────────────────────────────────────────────────────────────────
 // §3b. Unsigned-operand tracking (#6748).
 // ─────────────────────────────────────────────────────────────────────────────
-// True when `te` names `UInt`/`ULong` — the two Lyric primitives with no
-// distinct JVM representation (`typeExprToJvm`'s `UInt -> JInt` / `ULong ->
-// JLong` arms).  A range subtype declared directly over one of them
-// (`TRefined`) counts too, mirroring `typeExprToJvm`'s own `TRefined` arm —
-// its underlying representation is exactly its base type's.
-pub func isUnsignedTypeExpr(te: in TypeExpr): Bool {
-  match te.kind {
-    case TRef(path) -> {
-      val seg = lastSegment(path)
-      seg == "UInt" or seg == "ULong"
-    }
-    case TRefined(underlying, _) -> {
-      val seg = lastSegment(underlying)
-      seg == "UInt" or seg == "ULong"
-    }
-    case TParen(inner) -> isUnsignedTypeExpr(inner)
-    case _ -> false
-  }
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // §4. Load / store / return helpers.
 // ─────────────────────────────────────────────────────────────────────────────

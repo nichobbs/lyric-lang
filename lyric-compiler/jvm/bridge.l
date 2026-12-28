@@ -898,9 +898,7 @@ func externSeedForFile(
           // Package-qualified key (`<owningPkgDotted>.<shortName>`) is seeded
           // BUNDLE-WIDE, regardless of `isWanted`: a multi-segment `TRef`/
           // `EPath` — the flattened form `Lyric.AliasRewriter` produces for
-          // `import X as Y` + `Y.Type`, or the shape `eagerlyResolveGenericArg`
-          // leaves untouched for a `retGenericArgs` entry whose head already
-          // spells out its owning package — names its owning package
+          // `import X as Y` + `Y.Type` — names its owning package
           // explicitly and can never legitimately mean a local type, so
           // scoping it to `file`'s own direct imports serves no shadowing
           // purpose and only creates blind spots. Without this, an extern
@@ -1154,7 +1152,7 @@ func builtClassNameExists(acc: in List[BuiltClass], name: in String): Bool {
 // Snapshot the keys currently in `m`, as a `Map[String, Bool]` set — pairs
 // with `rollbackNewKeys` below to undo whatever a package's signature
 // registration contributes to a bundle-wide registry (`registry` / `caseReg`
-// / `ctorReg`) when its subsequent codegen panics and is J003-skipped
+// / `caseReg`) when its subsequent codegen panics and is J003-skipped
 // (#6766).
 func snapshotKeySet[V](m: in Map[String, V]): Map[String, Bool] {
   val keys: Map[String, Bool] = newMap()
@@ -1166,7 +1164,7 @@ func snapshotKeySet[V](m: in Map[String, V]): Map[String, Bool] {
 
 // Remove every key from `m` that is absent from `before` (a `snapshotKeySet`
 // taken earlier) — i.e. undo every addition made to `m` since the snapshot.
-// Used to roll back the bundle-wide registry/caseReg/ctorReg entries a
+// Used to roll back the bundle-wide registry/caseReg entries a
 // package's signature registration contributed when its codegen
 // subsequently panics and the package is skipped as unreached (J003):
 // without this, the entries survive and a LATER bundled package's
@@ -1175,7 +1173,7 @@ func snapshotKeySet[V](m: in Map[String, V]): Map[String, Bool] {
 // `NoClassDefFoundError`/`NoSuchMethodError` on an otherwise-successful
 // build (#6766).  Every one of `collectAspectWovenSigs` /
 // `collectBModeWovenSigs` / `collectMonoSpecializedSigs` /
-// `collectFileCasesExtern` / `collectFileCtors` is first-wins (guarded by
+// `collectFileCasesExtern` is first-wins (guarded by
 // `into.containsKey`), so a key present in `before` was never overwritten by
 // this package's registration and is safe to leave untouched.
 func rollbackNewKeys[V](m: in Map[String, V], before: in Map[String, Bool]): Unit {
@@ -2239,7 +2237,6 @@ func collectProtectedSpecFuncSigs(
   file: in SourceFile,
   into: in Map[String, JvmFuncSig],
   externSeed: in Map[String, String],
-  ctorReg: in Map[String, String],
 ): Unit {
   val specNames: List[String] = newList()
   for it in file.items {
@@ -2274,7 +2271,7 @@ func collectProtectedSpecFuncSigs(
     }
   }
   val fresh: Map[String, JvmFuncSig] = newMap()
-  collectFileSigsSeeded(file.copy(items = items), fresh, externSeed, ctorReg)
+  collectFileSigsSeeded(file.copy(items = items), fresh, externSeed)
   for k in mapKeys(fresh) {
     match mapGet(fresh, k) {
       case Some(sig) -> {
@@ -2321,14 +2318,6 @@ func collectMonoSpecializedSigs(
   file: in SourceFile,
   into: in Map[String, JvmFuncSig],
   externSeed: in Map[String, String],
-  // #6929: bundle-wide ctor registry (see `collectFileSigsSeeded`'s matching
-  // parameter) — a mono-specialised copy of a cross-package generic
-  // function keeps its ORIGINAL declared return type (type args substituted
-  // away, sometimes down to a bare `TRef` — `Lyric.Mono` gives the
-  // specialisation no generic params of its own to re-apply them to), so
-  // resolving it needs the same bundle-wide lookup the original
-  // (unspecialised) registration uses.
-  ctorReg: in Map[String, String],
 ): Unit {
   val owner = pkgJvmOwner(file.packageDecl.path)
   val externTypes = ownAwareExternTypes(file, externSeed)
@@ -3546,7 +3535,7 @@ func visitProjectDependencies(
 /// the MSIL side, which needs arity-suffixed TypeRefs and VAR-form generic
 /// metadata maps): each restored artifact's `SourceFile`, whose record/union/function
 /// declarations are built from the producer's package interface, is fed through the SAME `collectFileSigsSeeded` /
-/// `collectFileCasesExtern` / `collectFileCtors`
+/// `collectFileCasesExtern`
 /// registration calls a stdlib or sibling project file gets — a generic
 /// record/union's fields already erase to `Object` uniformly (JVM has no
 /// reified generics to preserve), so no separate arity-suffixed class-name
@@ -3554,7 +3543,7 @@ func visitProjectDependencies(
 /// `genericCtorParams` / `fieldSigBytes` / `fieldVarIndices` maps require.
 ///
 /// Critically, a restored artifact's file is registered into `registry` /
-/// `caseReg` / `ctorReg` but is deliberately NEVER added to
+/// `caseReg` but is deliberately NEVER added to
 /// `stdlibFiles` / `stdlibByPkg` / `toBundle`: its bytecode already exists in
 /// the producer JAR, so codegen must never re-emit (and thus duplicate) it —
 /// only its call-site SIGNATURES need to be known here.  The producer JAR's
@@ -3725,35 +3714,13 @@ pub func compileProjectToJarBundledWithRestored(
   // instead of recomputing the same BFS per file up to six times.
   val externSeedCache: Map[String, Map[String, String]] = newMap()
 
-  // #6929: collect every file's CONSTRUCTOR registrations first, across the
-  // whole bundle (user + stdlib + restored), before any `collectFileSigsSeeded`
-  // call — so `recordRetClassOfBundle`'s fallback (a function's return type
-  // is a generic record declared in a DIFFERENT file) always sees a fully
-  // populated `ctorReg`, never a partial one from files visited earlier in a
-  // single interleaved pass. `collectFileCtors` has no dependency on the
-  // signature registry, so hoisting it here is a pure reordering, not a
-  // behavior change for anything but the new fallback.
-  val ctorReg: Map[String, String] = newMap()
-  collectFileCtors(userFile, ctorReg)
-  var ctorRi = 0
-  while ctorRi < stdlibFiles.count {
-    collectFileCtors(stdlibFiles[ctorRi], ctorReg)
-    ctorRi = ctorRi + 1
-  }
-  var ctorRai = 0
-  while ctorRai < projArtifacts.count {
-    collectFileCtors(projArtifacts[ctorRai].source, ctorReg)
-    ctorRai = ctorRai + 1
-  }
-
   // Build the cross-package call registry across the user file and *every*
   // stdlib file (resolution is cheap and harmless for packages we don't bundle).
   val registry: Map[String, JvmFuncSig] = newMap()
   collectFileSigsSeeded(
     userFile,
     registry,
-    externSeedForFileCached(userFile, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-    ctorReg
+    externSeedForFileCached(userFile, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
   )
   val caseReg: Map[String, List[JvmCaseField]] = newMap()
   // Field types resolve through own + imported extern types so a field like
@@ -3771,8 +3738,7 @@ pub func compileProjectToJarBundledWithRestored(
     collectFileSigsSeeded(
       stdlibFiles[ri],
       registry,
-      externSeedForFileCached(stdlibFiles[ri], extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-      ctorReg
+      externSeedForFileCached(stdlibFiles[ri], extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
     )
     collectFileCasesExtern(
       stdlibFiles[ri],
@@ -3816,8 +3782,7 @@ pub func compileProjectToJarBundledWithRestored(
     collectFileSigsSeeded(
       rf,
       registry,
-      externSeedForFileCached(rf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-      ctorReg
+      externSeedForFileCached(rf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
     )
     collectFileCasesExtern(
       rf,
@@ -4429,7 +4394,7 @@ pub func compileProjectToJarBundledWithRestored(
         // dropped and why instead of an anonymous count.
         //
         // Roll back whatever this package's signature registration
-        // contributed to the bundle-wide registry/caseReg/ctorReg before it
+        // contributed to the bundle-wide registry/caseReg before it
         // panicked — otherwise a LATER bundled package could still resolve a
         // bare call into a class that was never written to the JAR, since
         // those registrations happened unconditionally above regardless of
@@ -4524,8 +4489,7 @@ pub func compileProjectToJarBundledWithRestored(
   collectMonoSpecializedSigs(
     uf,
     registry,
-    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-    ctorReg
+    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
   )
   // A protected type the middle end specialised per length (`Ring__V3`,
   // #8149) is absent from the pre-middle-end registry: register the
@@ -4533,14 +4497,12 @@ pub func compileProjectToJarBundledWithRestored(
   collectFileSigsSeeded(
     protectedTypesOnly(uf),
     registry,
-    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-    ctorReg
+    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
   )
   collectProtectedSpecFuncSigs(
     uf,
     registry,
-    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-    ctorReg
+    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
   )
   // Register weaver-synthesised record fields (`__LyricBModeCallContext`,
   // `__LyricBModeCfg_*`, `__LyricBModeArgs_*`, docs/55/56) from the
@@ -4555,13 +4517,6 @@ pub func compileProjectToJarBundledWithRestored(
     caseReg,
     externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
   )
-  // Register the SAME weaver-synthesised records as constructable types
-  // (`new + invokespecial <init>` instead of the plain-function-call
-  // guess) — `ctorReg` above was ALSO built from the pre-weave `userFile`
-  // and misses `__LyricBModeCallContext(...)` construction at the B'-mode
-  // call site, producing a NoSuchMethodError for a phantom static method
-  // (#4600).  `collectFileCtors` first-wins-guards the same way.
-  collectFileCtors(uf, ctorReg)
   val userFileName = match mapGet(pkgPathByName, dottedPath(uf.packageDecl.path)) { case Some(p) -> p; case None -> "" }
   codegenPackageInto(
     uf,
@@ -4595,11 +4550,9 @@ pub func compileProjectToJarBundledWithRestored(
     // (#6766).
     var registryBefore: Map[String, Bool] = newMap()
     var caseRegBefore: Map[String, Bool] = newMap()
-    var ctorRegBefore: Map[String, Bool] = newMap()
     if not reachable {
       registryBefore = snapshotKeySet(registry)
       caseRegBefore = snapshotKeySet(caseReg)
-      ctorRegBefore = snapshotKeySet(ctorReg)
     }
     val ok = try {
       // #7502: register THIS bundled/sibling package's own
@@ -4630,27 +4583,23 @@ pub func compileProjectToJarBundledWithRestored(
       collectMonoSpecializedSigs(
         ff,
         registry,
-        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-        ctorReg
+        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
       )
       collectFileSigsSeeded(
         protectedTypesOnly(ff),
         registry,
-        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-        ctorReg
+        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
       )
       collectProtectedSpecFuncSigs(
         ff,
         registry,
-        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-        ctorReg
+        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
       )
       collectFileCasesExtern(
         ff,
         caseReg,
         externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
       )
-      collectFileCtors(ff, ctorReg)
       val bundledFileName = match mapGet(pkgPathByName, pkgName) { case Some(p) -> p; case None -> "" }
       codegenPackageInto(
         ff,
@@ -4696,14 +4645,13 @@ pub func compileProjectToJarBundledWithRestored(
         // dropped and why instead of an anonymous count.
         //
         // Roll back whatever this package's signature registration
-        // contributed to the bundle-wide registry/caseReg/ctorReg before it
+        // contributed to the bundle-wide registry/caseReg before it
         // panicked — otherwise a LATER bundled package could still resolve a
         // bare call into a class that was never written to the JAR, since
         // those registrations happened unconditionally above regardless of
         // whether codegen itself then succeeded (#6766).
         rollbackNewKeys(registry, registryBefore)
         rollbackNewKeys(caseReg, caseRegBefore)
-        rollbackNewKeys(ctorReg, ctorRegBefore)
         skippedCount = skippedCount + 1
         skippedNames.add(pkgName + " (" + b.message + ")")
         true

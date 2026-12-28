@@ -14,16 +14,6 @@ import Jvm.Classfile
 import Jvm.Lowering
 import Jvm.AutoFfi
 
-// The (possibly parenthesised) type arguments of an explicit `TGenericApp`
-// annotation (`Box[Coord]` -> `[Coord]`); empty for every other shape.
-func annotationGenericArgs(te: in TypeExpr): List[TypeExpr] {
-  match te.kind {
-    case TGenericApp(_, args) -> typeArgsToTypeExprs(args)
-    case TParen(inner) -> annotationGenericArgs(inner)
-    case _ -> newList()
-  }
-}
-
 // True when `ty` is a (possibly boxed) reference rather than a stack primitive.
 func isRefJvm(ty: in JvmType): Bool {
   match ty {
@@ -105,22 +95,4 @@ func emitUnboxObjectTo(insns: in List[LInsn], target: in JvmType): JvmType {
     }
     case _ -> JRef(className = "java/lang/Object")
   }
-}
-
-// Unwrap `TAType` args of a `TGenericApp` into their inner `TypeExpr`s
-// (skipping any `TAValue` const-generic arg, which has no JVM type shape).
-// Used to recover a nested generic instantiation (e.g. `Option[Shape]`'s own
-// `Shape` arg) so a bound name carries its OWN args forward for a later
-// match on it (#3613 nested-match follow-up).
-func typeArgsToTypeExprs(args: in List[TypeArg]): List[TypeExpr] {
-  val result: List[TypeExpr] = newList()
-  var i = 0
-  while i < args.count {
-    match args[i] {
-      case TAType(te) -> result.add(te)
-      case TAValue(_) -> ()
-    }
-    i = i + 1
-  }
-  result
 }
