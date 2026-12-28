@@ -104,8 +104,11 @@ pub func jvmSigTy(headers: in JvmHeaders, t: in Ty): JvmType {
     case TPrim(_) -> primHeaderTy(t)
     case TParam(_, _) -> jvmObjectTy()
     case TNamed(sym, args) -> {
-      if sym.id < 0 {
-        // The checker's built-in `Task[T]` and `buffer[T]`, which no declaration names, are `Object` in a header.
+      if sym.id == -2 {
+        // `buffer[T]` is a `List[List[T]]` on the JVM (D1246), so an `ArrayList`.
+        JRef(className = "java/util/ArrayList")
+      } else if sym.id < 0 {
+        // The checker's built-in `Task[T]`, which no declaration names, is `Object` in a header.
         jvmObjectTy()
       } else {
         match mapGet(headers.byId, sym.id) {
