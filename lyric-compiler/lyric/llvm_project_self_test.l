@@ -2725,3 +2725,57 @@ test "an imported function alias whose target type is not imported compiles (ASa
   assertEqualInt(outcome.exitCode, 0, "imported alias exit code")
   assertTrue(Str.contains(outcome.stdout, "42"), "imported alias output")
 }
+
+// The layouts of records and unions come from the TIR declarations (docs/70 §8, #8894): generic records over
+// another package's types, a distinct type and a nested alias written in a field, and a type of a package the
+// entry package does not import, reached through a dependency's record.
+test "record, union and protected layouts of types from unimported packages and aliases (ASan)" {
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(
+    NativeSourcePackage(
+      name = "Hdr.Base",
+      sources = [
+        "package Hdr.Base\n" + "pub type Meters = Long derives Equals\n" + "pub alias Tag = String\n" +
+          "pub record Pair[A, B] {\n  left: A\n  right: B\n}\n" +
+          "pub union Shape {\n  case Dot\n  case Line(len: Meters, label: Tag)\n}\n" +
+          "pub record Leg {\n  var name: Tag\n  shape: Shape\n  sizes: Pair[Int, Meters]\n}\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "Hdr.Mid",
+      sources = [
+        "package Hdr.Mid\n" + "import Hdr.Base\n" + "import Std.Collections\n" +
+          "pub alias Legs = List[Leg]\n" +
+          "pub record Route {\n  var legs: Legs\n  count: Option[Int]\n}\n" +
+          "pub func oneLeg(): Route {\n" +
+          "  val legs: Legs = newList()\n" +
+          "  legs.add(Leg(name = \"a\", shape = Line(len = Meters(3i64), label = \"l\"), " +
+          "sizes = Pair(left = 1, right = Meters(2i64))))\n" +
+          "  Route(legs = legs, count = Some(value = 1))\n}\n" +
+          "pub func describe(r: in Route): Long {\n" +
+          "  var total = 0i64\n" +
+          "  for leg in r.legs {\n" +
+          "    total = total + leg.sizes.right.value + match leg.shape {\n" +
+          "      case Line(n, _) -> n.value\n      case Dot -> 0i64\n    }\n  }\n  total\n}\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "Hdr.App",
+      sources = [
+        "package Hdr.App\n" + "import Hdr.Mid\n" + "import Std.Console as Console\n" +
+          "protected type Tally {\n  var last: Route = oneLeg()\n  func total(): Long {\n    describe(last)\n  }\n}\n" +
+          "func main(): Int {\n" +
+          "  val t = Tally()\n" +
+          "  Console.println(toString(t.total()))\n" +
+          "  0\n}\n"
+      ]
+    )
+  )
+  val outcome = compileAndRunProject(pkgs)
+  assertEqualInt(outcome.exitCode, 0, "unimported header types exit code")
+  assertTrue(Str.contains(outcome.stdout, "5"), "unimported header types output")
+}

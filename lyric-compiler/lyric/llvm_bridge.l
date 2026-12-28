@@ -1774,8 +1774,9 @@ pub func compileToNativeWithFeatures(
       }
     }
   }
-  units.add(unitOf(userFile, reachable, true, false, tirInputs))
-  appendBundledUnits(toBundle, reachable, units, tirByPkg)
+  val userTyped = if optsTirOut.count > 0 { Some(value = declarationsOfBuild(optsTirOut[0])) } else { None }
+  units.add(unitOf(userFile, reachable, true, false, tirInputs, userTyped))
+  appendBundledUnits(toBundle, reachable, units, tirByPkg, declarationsByPkg(stdBuilds))
 
   linkAndEmitNative(
     units,
@@ -2666,23 +2667,35 @@ func compileNativeProject(
       }
     }
   }
+  val ownTyped: List[Option[NativeDeclarations]] = newList()
+  for _ in ownFiles {
+    val none: Option[NativeDeclarations] = None
+    ownTyped.add(none)
+  }
+  var tbi = 0
+  while tbi < ownBuilds.count {
+    ownTyped[ownBuildIdx[tbi]] = Some(value = declarationsOfBuild(ownBuilds[tbi]))
+    tbi = tbi + 1
+  }
   val units: List[CodegenUnit] = newList()
   if mainOwnIdx >= 0 {
-    units.add(unitOf(ownFiles[mainOwnIdx], reachable, true, false, ownTir[mainOwnIdx]))
+    units.add(unitOf(ownFiles[mainOwnIdx], reachable, true, false, ownTir[mainOwnIdx], ownTyped[mainOwnIdx]))
   }
   var uoi = 0
   while uoi < ownFiles.count {
     if uoi != mainOwnIdx {
-      units.add(unitOf(ownFiles[uoi], reachable, not prunedPkg[uoi], prunedPkg[uoi], ownTir[uoi]))
+      units.add(unitOf(ownFiles[uoi], reachable, not prunedPkg[uoi], prunedPkg[uoi], ownTir[uoi], ownTyped[uoi]))
     }
     uoi = uoi + 1
   }
   var pui = 0
   while pui < used.count {
-    units.add(prebuiltUnitOf(used[pui], usedFiles[pui]))
+    units.add(
+      match prebuiltUnitOf(used[pui], usedFiles[pui], projInterner[0]) { case Some(u) -> u; case None -> return false }
+    )
     pui = pui + 1
   }
-  appendBundledUnits(toBundle, reachable, units, tirByPkg)
+  appendBundledUnits(toBundle, reachable, units, tirByPkg, declarationsByPkg(stdBuilds))
 
   val initOrder: List[String] = newList()
   var si = units.count - 1
@@ -3674,6 +3687,25 @@ func configFieldValItem(
   )
 }
 
+/// A package's type and `extern func` declarations (docs/70 §8), which monomorphisation's output does not hold.
+record NativeDeclarations {
+  types: List[Tir.TTypeDecl]
+  externFuncs: List[Tir.TExternFuncDecl]
+}
+
+func declarationsOfBuild(pb: in TirBuild.PackageBuild): NativeDeclarations {
+  NativeDeclarations(types = pb.pkg.types, externFuncs = pb.pkg.externFuncs)
+}
+
+/// The declarations of each build, by package name.
+func declarationsByPkg(builds: in List[TirBuild.PackageBuild]): Map[String, NativeDeclarations] {
+  val res: Map[String, NativeDeclarations] = newMap()
+  for pb in builds {
+    res[pb.pkg.name] = declarationsOfBuild(pb)
+  }
+  res
+}
+
 // Appends one `CodegenUnit` per bundled (stdlib) package in `toBundle` whose
 // reachable slice is non-empty, mutating `units` in place. A unit with no
 // reachable functions still contributes its type declarations (e.g.
@@ -3685,6 +3717,7 @@ func appendBundledUnits(
   reachable: in Map[String, Bool],
   units: in List[CodegenUnit],
   tirByPkg: in Map[String, List[LlvmTir.TirUnitInput]],
+  typedByPkg: in Map[String, NativeDeclarations],
 ): Unit {
   var bi = 0
   while bi < toBundle.count {
@@ -3692,7 +3725,8 @@ func appendBundledUnits(
       case Some(t) -> t
       case None -> newList()
     }
-    val u = unitOf(toBundle[bi], reachable, false, false, tir)
+    val typed = mapGet(typedByPkg, dottedPath(toBundle[bi].packageDecl.path))
+    val u = unitOf(toBundle[bi], reachable, false, false, tir, typed)
     if u.fns.count > 0 or u.externs.count > 0 or u.records.count > 0 or u.unions.count > 0 or u.enums.count > 0 or u.distincts.count > 0 or u.interfaces.count > 0 {
       units.add(u)
     }
@@ -6147,6 +6181,7 @@ func unitOf(
   lowerAll: in Bool,
   isDep: in Bool = false,
   tir: in List[LlvmTir.TirUnitInput] = newList(),
+  typed: in Option[NativeDeclarations] = None,
 ): CodegenUnit {
   // A member body's bare field references as `self.<name>` (#8264), as
   // `unitOfFile` does; a no-op for a file the middle end processed.
@@ -6294,7 +6329,9 @@ func unitOf(
     imports = fileImportPackages(f),
     reexports = collectReexportNames(f.imports),
     deadProtecteds = deadProtecteds,
-    tir = tir
+    tir = tir,
+    typeDecls = match typed { case Some(d) -> d.types; case None -> newList() },
+    externFuncDecls = match typed { case Some(d) -> d.externFuncs; case None -> newList() }
   )
 }
 
@@ -7693,10 +7730,25 @@ func visitForInit(
   }
 }
 
-/// The codegen unit of a prebuilt package: its declarations, none of them lowered.
-func prebuiltUnitOf(p: in PrebuiltPackage, file: in SourceFile): CodegenUnit {
+/// The codegen unit of a prebuilt package: its declarations, none of them lowered.  None, with the reason
+/// reported, when its interface does not give them.
+func prebuiltUnitOf(p: in PrebuiltPackage, file: in SourceFile, interner: in DefPathInterner): Option[CodegenUnit] {
+  val iface = match decodeIface(p.bytes, interner) {
+    case Ok(i) -> i
+    case Err(why) -> {
+      Console.error("error[I0010]: the interface of " + p.name + " cannot be read back: " + why)
+      return None
+    }
+  }
+  val typed = match typeDeclsOfIface(iface, interner) {
+    case Ok(d) -> NativeDeclarations(types = d.types, externFuncs = d.externFuncs)
+    case Err(why) -> {
+      Console.error("error[I0010]: the types of " + p.name + " cannot be read from its interface: " + why)
+      return None
+    }
+  }
   val reachable: Map[String, Bool] = newMap()
-  val unit = unitOf(hoistModuleValInits(file), reachable, true)
+  val unit = unitOf(hoistModuleValInits(file), reachable, true, false, newList(), Some(value = typed))
   val dtors: Map[String, String] = newMap()
   for d in p.buildRecord.dtors {
     dtors[d.typeName] = d.symbol
@@ -7712,7 +7764,7 @@ func prebuiltUnitOf(p: in PrebuiltPackage, file: in SourceFile): CodegenUnit {
       fns.add(f)
     }
   }
-  unit.copy(prebuilt = true, fns = fns, nativeDtors = dtors, nativeLibs = libs, importsStdString = false)
+  Some(value = unit.copy(prebuilt = true, fns = fns, nativeDtors = dtors, nativeLibs = libs, importsStdString = false))
 }
 
 /// Make each standard-library symbol of `record` a root of the reachability walk.  A symbol is `<pkg>.<fn>.<arity>`,
