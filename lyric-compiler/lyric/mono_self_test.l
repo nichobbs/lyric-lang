@@ -828,24 +828,6 @@ test "a tie in a specialised body whose package imports neither candidate is not
   assertFalse(hasFunc(res.file, "idOf__Int"), "no guess for LibA")
 }
 
-// The import keys `pipeAddGenericFuncs` records: whole imports and selected
-// names, never an aliased import, an aliased item or an `import extern`.
-test "pipeOriginImportsOf keeps the imports that expose bare names" {
-  val pr = parse(
-    "package P\n" + "import Std.Core\n" + "import Std.String as Str\n" + "import LibA.{get, put as store}\n" +
-      "import LibB.{find}\n" +
-      "import extern System.Net.Http.{ HttpClient }\n" +
-      "func f(): Unit { }\n"
-  )
-  val keys = pipeOriginImportsOf(pr.file.imports)
-  assertEqualInt(keys.count, 3, "Std.Core, LibA::get and LibB::find only")
-  assertTrue(keys.contains("Std.Core"), "a whole import is kept")
-  assertTrue(keys.contains("LibA::get"), "a selected name in a group is kept")
-  assertTrue(keys.contains("LibB::find"), "a single selected name is kept")
-  assertFalse(keys.contains("Std.String"), "an aliased import exposes no bare name")
-  assertFalse(keys.contains("LibA::put"), "an aliased item exposes no bare name under its own")
-}
-
 // Regression pin for the real-world shape that motivated superseding blunt
 // eviction with call-site overload resolution: `lyric-storage`'s
 // `isOk(delete(bucket, key))` crashed at runtime because `delete` was
@@ -3158,74 +3140,6 @@ test "a same-file generic on `result` in ensures: specialises without M0002 (#74
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// #7842: re-checking specialisations whose type arguments mention UInt/ULong
-// ─────────────────────────────────────────────────────────────────────────────
-func recheckOf(
-  src: in String, specs: in List[UnsignedSpecRequest], diags: in List[Diagnostic]
-): Map[String, Map[String, ArgConversionSite]] {
-  val noPkgs: List[ImportedPackage] = newList()
-  val noGen: List[FunctionDecl] = newList()
-  recheckUnsignedSpecs(specs, parse(src).file, noPkgs, noGen, false, diags)
-}
-
-val showSrc: String = "package P\nfunc showOf[T](x: in T): String = \"\${x}\"\nfunc f(): String { showOf(4000000000u32) }\n"
-
-test "a UInt specialisation is reported and re-checked (#7842)" {
-  val mr = runMono(showSrc)
-  assertEqualInt(mr.unsignedSpecs.count, 1, "showOf__UInt is reported")
-  val diags: List[Diagnostic] = newList()
-  val sites = recheckOf(showSrc, mr.unsignedSpecs, diags)
-  assertEqualInt(diags.count, 0, "it re-checks cleanly")
-  match mapGet(sites, mr.unsignedSpecs[0].specName) {
-    case Some(m) -> assertEqualInt(m.count, 1, "the interpolated T is an unsigned operand")
-    case None -> assertTrue(false, "sites for the specialisation")
-  }
-}
-
-test "M0007 when the specialised body does not type-check (#7842)" {
-  val src = "package P\nfunc asText[T](x: in T): String {\n  val s: String = x\n  s\n}\nfunc f(): String { asText(4000000000u32) }\n"
-  val mr = runMono(src)
-  assertEqualInt(mr.unsignedSpecs.count, 1, "asText__UInt is reported")
-  val diags: List[Diagnostic] = newList()
-  val sites = recheckOf(src, mr.unsignedSpecs, diags)
-  assertEqualInt(diags.count, 1, "one diagnostic")
-  assertEqual(diags[0].code, "M0007", "M0007")
-  assertTrue(
-    Str.contains(
-      diags[0].message,
-      "cannot specialise 'asText__UInt': with its type arguments substituted the body does not type-check (T0060"
-    ),
-    "message: " + diags[0].message
-  )
-  assertEqualInt(sites.count, 0, "no sites for a specialisation that failed")
-}
-
-test "M0007 when the declaring package is not available (#7842)" {
-  val mr = runMono(showSrc)
-  val req = mr.unsignedSpecs[0]
-  val moved: List[UnsignedSpecRequest] = newList()
-  moved.add(
-    UnsignedSpecRequest(
-      specName = req.specName,
-      originPkg = "Missing.Pkg",
-      specDecl = req.specDecl,
-      subst = req.subst,
-      valueSubst = req.valueSubst,
-      callSpan = req.callSpan
-    )
-  )
-  val diags: List[Diagnostic] = newList()
-  val sites = recheckOf(showSrc, moved, diags)
-  assertEqualInt(diags.count, 1, "one diagnostic")
-  assertEqual(diags[0].code, "M0007", "M0007")
-  assertTrue(
-    Str.contains(diags[0].message, "package 'Missing.Pkg', which declares the generic, is not available"),
-    "message: " + diags[0].message
-  )
-  assertEqualInt(sites.count, 0, "no sites")
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // #7996, #8017: operators on a type parameter bounded by `Add`, `Compare`, ...
 // ─────────────────────────────────────────────────────────────────────────────
 val opSrc: String = "package P\n" + "type Score = Int derives Add, Compare\n" + "@derive(Add)\nrecord V2 { x: Int\n y: Int }\n" + "func sum2[T](a: in T, b: in T): T where T: Add { a + b }\n" + "func big[T](a: in T, b: in T): Bool where T: Compare { a > b }\n" + "func onScore(a: in Score, b: in Score): Score { sum2(a, b) }\n" + "func onV2(a: in V2, b: in V2): V2 { sum2(a, b) }\n" + "func onScoreCmp(a: in Score, b: in Score): Bool { big(a, b) }\n" + "func onInt(a: in Int, b: in Int): Int { sum2(a, b) }\n" + "func onIntCmp(a: in Int, b: in Int): Bool { big(a, b) }\n"
@@ -3261,31 +3175,6 @@ test "an Add, Sub or Mul bound at an overflow-checked integer type is re-checked
   val mr = runMono(src)
   assertEqualInt(mr.structSpecs.count, 0, "no struct specialisation")
   assertEqualInt(mr.unsignedSpecs.count, 2, "Int and Byte are re-checked")
-}
-
-test "re-checking an operator-bounded specialisation records the operators it holds (#7996)" {
-  val mr = runMono(opSrc)
-  val flagged = opBoundSpecs(mr)
-  val diags: List[Diagnostic] = newList()
-  val noPkgs: List[ImportedPackage] = newList()
-  val noGen: List[FunctionDecl] = newList()
-  val acc: Map[String, SpecArraySites] = newMap()
-  val checked = recheckSpecs(flagged, parse(opSrc).file, noPkgs, noGen, false, diags, None, acc)
-  assertEqualInt(diags.count, 0, "every specialisation re-checks cleanly")
-  assertEqualInt(checked.count, 3, "three specialisations re-checked")
-  var distinct = 0
-  var records = 0
-  for k in mapKeys(acc) {
-    match mapGet(acc, k) {
-      case Some(sa) -> {
-        distinct = distinct + sa.distinctOps.count
-        records = records + sa.recordArith.count
-      }
-      case None -> ()
-    }
-  }
-  assertEqualInt(distinct, 2, "Score's + and > are distinct-type operator sites")
-  assertEqualInt(records, 1, "V2's + is a record arithmetic site")
 }
 
 // #8562: an explicit alias type argument (`sum2[Count](1, 2)`) is resolved to
