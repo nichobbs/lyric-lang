@@ -11,7 +11,6 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Derives
 import Lyric.Expand
-import Lyric.Mono
 import Lyric.ContractElaborator
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -751,7 +750,6 @@ test "derive and annotation dont duplicate" {
 // fell through and was dropped before codegen — `@derive(Equals/Hash/Show)` /
 // `@generate(Json)` were dead on the self-hosted path.  We force mono into its
 // Phase-2 path with a generic `gid[T]` in the source, then assert the derived
-// `Point.equals` survives `monoFile`.
 func findFuncInFile(sf: in SourceFile, name: in String): Bool {
   var i = 0
   while i < sf.items.count {
@@ -1188,20 +1186,6 @@ test "generate(Json) fromJson returns Err (not a crash) on empty input (#7098)" 
     case Ok(_) -> assertTrue(false, "json-empty: expected Err for empty input, got Ok")
     case Err(_) -> ()
   }
-}
-
-test "mono retains derived helpers" {
-  val src = "package P\n" + "@derive(Equals)\n@derive(Hash)\n@derive(Show)\n" + "record Point { x: Int; y: Int }\n" +
-    "func gid[T](v: in T): T { v }\n"
-  val pr = parse(src)
-  val sf = deriveFile(pr.file)
-  // Sanity: deriveFile produced the helpers.
-  assertTrue(findFuncInFile(sf, "Point.equals"), "mono-retain: deriveFile added Point.equals")
-  // The fix: monoFile must keep the non-generic helpers.
-  val mr = monoFile(sf)
-  assertTrue(findFuncInFile(mr.file, "Point.equals"), "mono-retain: monoFile keeps Point.equals (#1796)")
-  assertTrue(findFuncInFile(mr.file, "Point.hash"), "mono-retain: monoFile keeps Point.hash (#1796)")
-  assertTrue(findFuncInFile(mr.file, "Point.show"), "mono-retain: monoFile keeps Point.show (#1796)")
 }
 
 test "derived items take unique spans mapped back to the deriving type (D370)" {

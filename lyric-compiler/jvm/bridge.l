@@ -39,7 +39,6 @@ import Lyric.Weaver as Weaver
 import Lyric.WireExpand as WireExpand
 import Lyric.PluginExpand as PluginExpand
 import Lyric.DiagnosticUtil as DiagUtil
-import Lyric.Mono
 import Lyric.Derives
 import Lyric.Pipeline
 import Lyric.RestoredPackages

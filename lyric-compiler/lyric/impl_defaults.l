@@ -49,7 +49,7 @@ import Std.Core
 import Std.Collections
 import Lyric.Lexer
 import Lyric.Parser
-import Lyric.Mono
+import Lyric.TypeSubst
 import Lyric.Expand as Expand
 import Lyric.SelfFields as SelfFields
 

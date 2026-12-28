@@ -18,7 +18,6 @@ import Lyric.PackageMerge as PM
 import Lyric.TypeAliasResolve as TAR
 import Lyric.BareFuncRef as BFR
 import Lyric.Weaver as Weaver
-import Lyric.BuildDefines as BD
 import Lyric.WireExpand as WE
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -4760,75 +4759,6 @@ test "conflicting type-parameter bindings across arguments are reported (#8191, 
   assertEqualInt(diagCount(okCr), 0, "widening bindings and unbound literals are clean (" + diagCodesOf(okCr) + ")")
 }
 
-// The returned value of the synthesized `buildInfo()` accessor, and its
-// `features` argument, after `Lyric.Mono.desugarCheckedFile`.
-func buildInfoReturnKinds(file: in SourceFile): String {
-  for it in file.items {
-    match it.kind {
-      case IFunc(d) -> if d.name == "buildInfo" {
-        match d.body {
-          case Some(FBBlock(blk)) -> match blk.statements[0].kind {
-            case SReturn(Some(v)) -> {
-              return exprKindTag(v) + " " + featuresArgKind(v)
-            }
-            case _ -> ()
-          }
-          case _ -> ()
-        }
-      }
-      case _ -> ()
-    }
-  }
-  ""
-}
-
-func featuresArgKind(call: in Expr): String {
-  val cargs = match call.kind { case ECall(_, cs) -> cs; case _ -> return "" }
-  for a in cargs {
-    match a {
-      case CANamed(nm, av, _) -> if nm == "features" { return exprKindTag(av) }
-      case _ -> ()
-    }
-  }
-  ""
-}
-
-// Synthesized code gives one span to an expression and the expressions in
-// it: the `buildInfo()` accessor's `BuildInfo(...)` call and its `features`
-// list literal share the file's span.  The literal's recorded type binds the
-// literal, never the call (the JVM cast the record to an `ArrayList`).
-test "a site recorded for a synthesized literal binds only the literal" {
-  val bi = parse(
-    "package Std.BuildInfo\nimport Std.CollectionsHost\npub union Option[T] {\n  case Some(value: T)\n  case None\n}\n" +
-      "pub record BuildInfo {\n  version: String\n  target: String\n" +
-      "  profile: String\n  gitHash: Option[String]\n  buildTimestamp: Option[String]\n  features: List[String]\n}\n"
-  )
-  val pkgs = stdCollectionsHostPackages()
-  pkgs.add(
-    ImportedPackage(
-      name = "Std.BuildInfo",
-      items = bi.file.items,
-      imports = collectImportNames(bi.file.imports),
-      wholeImports = collectWholeImportNames(bi.file.imports)
-    )
-  )
-  val features: List[String] = newList()
-  features.add("fast")
-  val noDefines: List[BD.Define] = newList()
-  val app = parse("package App\nimport Std.CollectionsHost\nimport Std.BuildInfo\nfunc main(): Unit { }\n")
-  val synthesized = BD.synthesizeBuildInfo(app.file, "jvm", features, noDefines)
-  val cr = checkWithImportedPackages(synthesized, pkgs)
-  assertEqualInt(diagCount(cr), 0, "clean (" + diagCodesOf(cr) + ")")
-  val desugared = pipeDesugarChecked(
-    synthesized,
-    cr,
-    funcValueSites(cr.symbols),
-    cr.symbols.listLiteralTypeSites,
-    cr.symbols.hoistOperandTypeSites
-  )
-  assertEqual(buildInfoReturnKinds(desugared.file), "ECall EBlock", "the call is left as written, the literal bound")
-}
-
 // #8190: a literal bound to a temporary ahead of a `?` is recorded at the
 // shape its position gives it (an array, a widened slice, a tuple holding an
 // array, a branch whose value is one), whatever its element type; an operand
@@ -6262,33 +6192,7 @@ test "for over an extern whose host type is not enumerable emits T0126 (#7809)" 
   )
 }
 
-// The first `for` in function `f`, its iterable wrapped as the middle end
-// leaves it for the backends (D302).
-func firstForIterWrapped(file: in SourceFile): Bool {
-  for it in file.items {
-    match it.kind {
-      case IFunc(d) -> if d.name == "f" {
-        match d.body {
-          case Some(FBBlock(blk)) -> {
-            for st in blk.statements {
-              match st.kind {
-                case SFor(_, _, iter, _) -> {
-                  return match hostIterInner(iter) { case Some(_) -> true; case None -> false }
-                }
-                case _ -> ()
-              }
-            }
-          }
-          case _ -> ()
-        }
-      }
-      case _ -> ()
-    }
-  }
-  false
-}
-
-test "the middle end marks a checker-typed host loop and leaves other loops alone (#7809)" {
+test "the checker marks a checker-typed host loop and leaves other loops alone (#7809)" {
   val iter = iterInfoOf("System.Collections.ArrayList", EIIObject)
   val hostSrc = "package P\n" + bagSrc +
     "extern type Obj = \"System.Object\"\nfunc f(b: in Bag): Int {\n  for o in b {\n  }\n  0\n}\n"
@@ -6297,24 +6201,10 @@ test "the middle end marks a checker-typed host loop and leaves other loops alon
   val noResolver: List[ExternIterResolver] = newList()
   val cr = checkWithImportedPackagesExternIter(pr.file, noPkgs, false, iter, noResolver)
   assertEqualInt(diagCount(cr), 0, "clean (" + diagCodesOf(cr) + ")")
-  val desugared = pipeDesugarChecked(
-    pr.file,
-    cr,
-    funcValueSites(cr.symbols),
-    cr.symbols.listLiteralTypeSites,
-    cr.symbols.hoistOperandTypeSites
-  )
-  assertTrue(firstForIterWrapped(desugared.file), "an extern host loop iterates __lyric_host_iter(b)")
+  assertEqualInt(cr.symbols.externHostLoopSites.count, 1, "an extern host loop is recorded")
   val slicePr = parse("package P\nfunc f(xs: in slice[Int]): Int {\n  for x in xs {\n  }\n  0\n}\n")
   val sliceCr = check(slicePr.file)
-  val sliceDesugared = pipeDesugarChecked(
-    slicePr.file,
-    sliceCr,
-    funcValueSites(sliceCr.symbols),
-    sliceCr.symbols.listLiteralTypeSites,
-    sliceCr.symbols.hoistOperandTypeSites
-  )
-  assertFalse(firstForIterWrapped(sliceDesugared.file), "a slice loop is not marked")
+  assertEqualInt(sliceCr.symbols.externHostLoopSites.count, 0, "a slice loop is not marked")
 }
 
 test "for over an extern the bridge has no answer for leaves the variable unchecked (#7809)" {

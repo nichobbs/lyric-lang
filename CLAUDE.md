@@ -786,12 +786,11 @@ need direction and have nothing else productive to do**.  Specifically:
     deduped cross-package decl-collection families consumed by all three
     backend bridges (`Msil.Bridge`, `Jvm.Bridge`, `Lyric.LlvmBridge`).
     Depends only on front-/middle-end packages, never `Msil.*`/`Jvm.*`.
-  - `mono.l` — `Lyric.Mono` monomorphizer (M5.2 stage 4, D-progress-229).
-    Call-site monomorphizer for generic functions defined in the same
-    compilation unit.  Collects all generic `IFunc` items, walks non-generic
-    bodies to infer concrete type arguments (from literals and explicitly-
-    annotated variables), produces specialised copies (e.g. `mapFoo__Int__String`),
-    and rewrites call sites.  Public entry: `monoFile(file): MonoResult`.
+  - `type_subst.l` — `Lyric.TypeSubst` (D1592): substitutes type and value
+    generic arguments into declarations for `Lyric.ImplDefaults` (inherited
+    interface defaults) and the per-length copies of value-generic records.
+    Generic functions are specialised on the typed IR by `Lyric.Tir.Mono`
+    (`tir/mono/`); the AST monomorphiser `Lyric.Mono` is deleted.
   - `manifest.l` — `Lyric.Manifest` TOML parser for `lyric.toml`
     (M5.3 stage 1, D-progress-129).  Parses the subset of TOML used by the
     Lyric package system (`[package]`, `[project]`, `[dependencies]`,
@@ -905,7 +904,7 @@ need direction and have nothing else productive to do**.  Specifically:
   - `lexer_self_test.l`, `parser_self_test.l`,
     `typechecker_self_test.l`, `modechecker_self_test.l`,
     `contract_elaborator_self_test.l`, `cfg_self_test.l`,
-    `derives_self_test.l`, `mono_self_test.l`, `fmt_self_test.l`,
+    `derives_self_test.l`, `fmt_self_test.l`,
     `result_generic_specialization_self_test.l`, `stubbable_self_test.l` —
     `@test_module` self-tests run in CI via native `lyric test`
     (linking the compiler DLLs as restored deps, #2364 / D-progress-456);
