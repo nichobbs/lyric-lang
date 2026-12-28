@@ -61,11 +61,7 @@ jobs:
         working-directory: bootstrap
         run: dotnet restore src/Lyric.Cli.Aot/Lyric.Cli.Aot.csproj
 
-      - name: Cache stage-0 F# publish
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: .bootstrap/stage0-publish
-          key: ${{ runner.os }}-stage0-${{ hashFiles('bootstrap/src/**/*.fs', 'bootstrap/src/**/*.fsproj', 'bootstrap/global.json', 'bootstrap/Directory.Build.props', 'scripts/bootstrap.sh') }}
+      - uses: ./.github/actions/stage0-cache
 
       - name: Bootstrap stage 1 (F# → self-hosted packages)
         env:
