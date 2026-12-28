@@ -697,3 +697,18 @@ test "a call of a Std.Core function with a requires: the verifier does not model
   val s = proveSourceInScope("@proof_required\npackage U\nimport Std.Core\nfunc f(): Int {\n  pick(-1)\n}\n", false, sc)
   assertTrue(refusesPre(s), "V0033 for the Std.Core call")
 }
+
+test "a literal default of an imported function is applied when the argument is omitted (#10383)" {
+  val lib = "@proof_required\npackage Lib\n\npub func step(a: Int, by: Int = 2): Int\n  requires: a >= by\n  ensures: result >= 0\n{\n  a - by\n}\n"
+  val i = builtInterface(lib)
+  val ok = proveWith(i, "@proof_required\n", "func f(x: in Int): Int\n  requires: x >= 3\n{\n  Lib.step(x)\n}\n")
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveWith(i, "@proof_required\n", "func f(): Int {\n  Lib.step(1)\n}\n")
+  assertTrue(summaryHasCounterexample(bad), "the default 2 is substituted, so 1 >= 2 fails")
+}
+
+test "a default the verifier cannot substitute still fails closed (#10383)" {
+  val lib = "@proof_required\npackage Lib\n\nval base: Int = 5\n\npub func step(a: Int, by: Int = base): Int\n  requires: a >= by\n{\n  a - by\n}\n"
+  val s = proveWith(builtInterface(lib), "@proof_required\n", "func f(): Int {\n  Lib.step(9)\n}\n")
+  assertTrue(refusesPre(s), "V0033 when a non-literal default is omitted")
+}
