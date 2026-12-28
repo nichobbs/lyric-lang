@@ -3587,7 +3587,7 @@ func collectUnresolvedFromDiags(items: in List[Item]): List[Diagnostic] {
 // the fixed parameter name `__lyric_proceed` works unchanged; nothing in
 // `rewriteBlock` / `RewriteCtx` needed to change.
 //
-// This is a weaver-native shape cache, not a the former AST monomorphiser call — see
+// This is a weaver-native shape cache, not a call of the former AST monomorphiser — see
 // Q-bmode-* in docs/55 §6 and the decision-log entry backing this file's
 // B'-mode support for why: the former AST monomorphiser's specialiser instantiates a
 // genuinely generic (`TVar`-typed) function AST at a call site; an
