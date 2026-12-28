@@ -9377,17 +9377,20 @@ func instantiateTirMemberInst(
 /// (#9186); a value argument (`Vec[3]`) has no layout, so its length is written.
 func tirInstNameTags(args: in List[Tir.Ty]): String {
   var tags = ""
+  var marked = false
   for a in args {
-    match a {
-      case TLen(n) -> {
-        tags = tags + "V" + n.toString() + ";"
-      }
-      case _ -> {
-        tags = tags + tirArgSemanticTag(a)
-      }
+    val tag = match a { case TLen(n) -> "V" + n.toString(); case _ -> tirArgSemanticTag(a) }
+    if tag.length > 0 {
+      marked = true
     }
+    // The position of each mark is part of the name: `[Char, Int]` and `[Int, Char]` are two instances.
+    tags = tags + tag + ";"
   }
-  tags
+  if marked {
+    tags
+  } else {
+    ""
+  }
 }
 
 /// The marks of the types in `t` that share an LLVM layout with another type but not its meaning: `c` for `Char`, `u` for `UInt`,
