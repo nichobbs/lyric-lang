@@ -1,0 +1,273 @@
+//! jvm/codegen/07_headers.l - Jvm.Codegen: the type headers (classes, fields, layouts) of a build, derived from the
+//! typed IR's type declarations (docs/70 phase 4, #8894, D1615).
+//!
+//! The declarations are `TPackage.types` for the packages of the build and `Lyric.Iface.typeDeclsOfIface` for
+//! restored and prebuilt ones, over one interner, so a header names exactly the types the lowered bodies do.
+//! The erasure rules are the JVM's: a type parameter is `Object`, a `List`/`Map` is an `ArrayList`/`HashMap`,
+//! a slice of a scalar is its primitive array, and a generic record or union applied to arguments is `Object`
+//! except in a field of its own package (see `jvmFieldTy`).
+package Jvm.Codegen
+
+import Std.Core
+import Std.Collections
+import Std.String
+import Lyric.Symbols
+import Lyric.Tir
+import Jvm.Lowering
+import Jvm.TirLower as TirLower
+
+/// A declared type and where its class lives: `pkg` is the JVM path of its package (`Std/Http`), `cls` the class
+/// (`Std/Http/HttpMethod`).
+pub record JvmHeaderType {
+  decl: TTypeDecl
+  pkg: String
+  cls: String
+}
+
+/// Every declared type of a build, by symbol id and in the order it was added.
+pub record JvmHeaders {
+  byId: Map[Int, JvmHeaderType]
+  byClass: Map[String, JvmHeaderType]
+  all: List[JvmHeaderType]
+}
+
+pub func newJvmHeaders(): JvmHeaders {
+  JvmHeaders(byId = newMap(), byClass = newMap(), all = newList())
+}
+
+/// Adds `types`, each under the package its DefPath in `interner` names.  A symbol already added keeps its first
+/// entry.
+pub func addJvmHeaderTypes(headers: in JvmHeaders, interner: in DefPathInterner, types: in List[TTypeDecl]): Unit {
+  for d in types {
+    if not headers.byId.containsKey(d.sym.id) {
+      val pkg = match defPathKeyOf(interner, d.sym) {
+        case Some(k) -> packageOfDefPathKey(k).replace(".", "/")
+        case None -> panic("error[J028]: a type declaration has no definition path: " + d.name)
+      }
+      val h = JvmHeaderType(decl = d, pkg = pkg, cls = pkg + "/" + d.name)
+      headers.byId.add(d.sym.id, h)
+      headers.all.add(h)
+      if not headers.byClass.containsKey(h.cls) {
+        headers.byClass.add(h.cls, h)
+      }
+    }
+  }
+}
+
+/// The package part of a `Pkg::Name` definition path key.
+func packageOfDefPathKey(key: in String): String {
+  match indexOf(key, "::") {
+    case Some(at) -> substring(key, 0, at)
+    case None -> key
+  }
+}
+
+/// The JVM class of the type `sym`, applied to `args`.  A protected type specialised per value has one class per
+/// value (`Ring__V3`, #8149), named as `Lyric.Mono` names it.
+func jvmClassOfType(h: in JvmHeaderType, args: in List[Ty]): String {
+  match h.decl.kind {
+    case TdProtected -> {
+      var cls = h.cls
+      for a in args {
+        match a {
+          case TLen(n) -> cls = cls + "__V" + toString(n)
+          case _ -> ()
+        }
+      }
+      cls
+    }
+    case _ -> h.cls
+  }
+}
+
+func hasTypeArg(args: in List[Ty]): Bool {
+  for a in args {
+    match a {
+      case TLen(_) -> ()
+      case _ -> return true
+    }
+  }
+  false
+}
+
+/// The type a signature (a parameter, a result, a `val`) declares for `t`.
+pub func jvmSigTy(headers: in JvmHeaders, t: in Ty): JvmType {
+  match t {
+    case TPrim(_) -> primHeaderTy(t)
+    case TParam(_, _) -> jvmObjectTy()
+    case TNamed(sym, args) -> {
+      if sym.id < 0 {
+        // The checker's built-in `Task[T]` and `buffer[T]`, which no declaration names, are `Object` in a header.
+        jvmObjectTy()
+      } else {
+        match mapGet(headers.byId, sym.id) {
+          case Some(h) -> if hasTypeArg(args) and h.decl.typeParams.count > 0 {
+            jvmObjectTy()
+          } else {
+            JRef(className = jvmClassOfType(h, args))
+          }
+          case None -> panic("error[J028]: no type declaration for a type the JVM backend builds a header from")
+        }
+      }
+    }
+    case TRefined(u, _, _, _, _, _) -> jvmSigTy(headers, u)
+    case TFunc(_, _, _) -> jvmObjectTy()
+    case TTuple(_) -> jvmObjectTy()
+    case TNullable(_) -> jvmObjectTy()
+    case TSlice(el) -> match slicePrimElemOfTy(el) {
+      case Some(p) -> JArray(elem = p)
+      case None -> JArray(elem = jvmObjectTy())
+    }
+    case TArray(_, el) -> match arrayPrimElemOfTy(el) {
+      case Some(p) -> JArray(elem = p)
+      case None -> JRef(className = "java/util/ArrayList")
+    }
+    case TExtern(host) -> if host.name == "lyric.native.NativePtr" {
+      JLong
+    } else {
+      JRef(className = stripClrAritySuffix(host.name).replace(".", "/"))
+    }
+    case TNever -> JVoid
+    case TException -> JRef(className = "java/lang/Throwable")
+    case TLen(_) -> jvmObjectTy()
+  }
+}
+
+func jvmObjectTy(): JvmType {
+  JRef(className = "java/lang/Object")
+}
+
+func primHeaderTy(t: in Ty): JvmType {
+  match TirLower.jvmTypeOfTy(t) {
+    case Some(j) -> j
+    case None -> jvmObjectTy()
+  }
+}
+
+func slicePrimElemOfTy(el: in Ty): Option[JvmType] {
+  match el {
+    case TPrim(k) -> match k {
+      case TPUnit -> None
+      case TPString -> None
+      case _ -> TirLower.jvmTypeOfTy(el)
+    }
+    case TRefined(u, _, _, _, _, _) -> slicePrimElemOfTy(u)
+    case _ -> None
+  }
+}
+
+func arrayPrimElemOfTy(el: in Ty): Option[JvmType] {
+  slicePrimElemOfTy(el)
+}
+
+/// Whether a type argument holds a scalar whose meaning its runtime carrier does not tell (`UInt`, `ULong`, `Char`,
+/// `Byte`), at any depth: `Lyric.Tir.Mono`'s divergence test.
+func divergentTy(t: in Ty): Bool {
+  match t {
+    case TPrim(k) -> match k {
+      case TPUInt -> true
+      case TPULong -> true
+      case TPChar -> true
+      case TPByte -> true
+      case _ -> false
+    }
+    case TNamed(_, args) -> anyDivergent(args)
+    case TExtern(host) -> anyDivergent(host.args)
+    case TNullable(i) -> divergentTy(i)
+    case TSlice(e) -> divergentTy(e)
+    case TArray(_, e) -> divergentTy(e)
+    case TTuple(xs) -> anyDivergent(xs)
+    case _ -> false
+  }
+}
+
+func anyDivergent(ts: in List[Ty]): Bool {
+  for t in ts {
+    if divergentTy(t) {
+      return true
+    }
+  }
+  false
+}
+
+/// The type a field of a record or union case of the package `pkg` declares for `t`.  It differs from a signature in
+/// one way: a generic record or union of the same package applied to arguments is its raw class, unless an argument
+/// is divergent (the value may then be an instance class of its own, D1540, #10291).  A `Unit` field is an `Object`.
+pub func jvmFieldTy(headers: in JvmHeaders, pkg: in String, t: in Ty): JvmType {
+  val sig = match t {
+    case TNamed(sym, args) -> if sym.id >= 0 and hasTypeArg(args) {
+      match mapGet(headers.byId, sym.id) {
+        case Some(h) -> if h.pkg == pkg and isRecordOrUnion(h.decl) {
+          if anyDivergent(args) {
+            jvmObjectTy()
+          } else {
+            JRef(className = h.cls)
+          }
+        } else {
+          jvmSigTy(headers, t)
+        }
+        case None -> jvmSigTy(headers, t)
+      }
+    } else {
+      jvmSigTy(headers, t)
+    }
+    case _ -> jvmSigTy(headers, t)
+  }
+  unitStorageType(sig)
+}
+
+func isRecordOrUnion(d: in TTypeDecl): Bool {
+  match d.kind {
+    case TdRecord(_, _, _) -> true
+    case TdUnion -> true
+    case _ -> false
+  }
+}
+
+/// The JVM name of a case field: a positional field, `_<i>` in the typed IR, is `field<i>` in the class.
+pub func jvmCaseFieldName(name: in String, index: in Int): String {
+  if name == "_" + toString(index) {
+    "field" + toString(index)
+  } else {
+    name
+  }
+}
+
+/// Registers the field layout of each record and union case of the build into `into`, by class name; a class
+/// already there keeps its entry.
+pub func registerJvmRecordLayouts(headers: in JvmHeaders, into: in Map[String, List[JvmCaseField]]): Unit {
+  for h in headers.all {
+    match h.decl.kind {
+      case TdRecord(_, _, _) -> if not into.containsKey(h.cls) {
+        into.add(h.cls, jvmLayoutOf(headers, h.pkg, h.decl.fields))
+      }
+      case TdUnion -> {
+        for c in h.decl.cases {
+          val caseClass = h.cls + "$" + c.name
+          if not into.containsKey(caseClass) {
+            into.add(caseClass, jvmLayoutOf(headers, h.pkg, c.fields))
+          }
+        }
+      }
+      case _ -> ()
+    }
+  }
+}
+
+func jvmLayoutOf(headers: in JvmHeaders, pkg: in String, fields: in List[TFieldDecl]): List[JvmCaseField] {
+  val res: List[JvmCaseField] = newList()
+  var i = 0
+  for f in fields {
+    res.add(JvmCaseField(name = jvmCaseFieldName(f.name, i), ty = jvmFieldTy(headers, pkg, f.ty)))
+    i = i + 1
+  }
+  res
+}
+
+/// The declaration behind the class `cls`, which the code generator is about to emit.
+pub func jvmHeaderOfClass(headers: in JvmHeaders, cls: in String): JvmHeaderType {
+  match mapGet(headers.byClass, cls) {
+    case Some(h) -> h
+    case None -> panic("error[J028]: no type declaration for the class " + cls)
+  }
+}
