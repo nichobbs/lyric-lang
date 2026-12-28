@@ -14,48 +14,11 @@
 //! `--target dotnet` was never affected (MSIL reifies the element type
 //! through its own generic-instantiation model).
 //!
-//! Fix: `Jvm.Codegen.indexedElemTypeOverride` (jvm/codegen/02_exprs.l)
-//! resolves the indexed receiver's recorded element type (from
-//! `ctx.varGenericArgs`, populated by `recordDeclaredElemType` at parameter
-//! registration and at annotated local bindings, and by `recordVarGenericArgs`
-//! for a call-derived binding once `returnTypeGenericArgs`
-//! (jvm/codegen/01_types.l) also unwraps a `slice[Elem]` return type) and
-//! narrows the `EIndex` result via `applyIndexedElemOverride` — a `checkcast`
-//! for a concrete reference type, or a `checkcast` + unbox (+ canonical
-//! masked-unsigned re-mask for `Byte`) for a primitive. A same-package
-//! interface/protected/opaque element (not `ctorClassFor`-constructible, not
-//! `externTypes`-seeded — #5444's class) resolves through the additional
-//! `sameTypeExprElemFallback` same-package guess.
-//!
-//! FIELD receivers (#5444, section 6 below): a receiver that is itself a
-//! field access (`self.mws[self.idx]`, the exact shape the real #5444
-//! `lyric-web` `MiddlewareChain` repro hits) resolves through the
-//! `elem:<class>#<field>` funcSigs registry (`registerFieldElemSig`,
-//! jvm/codegen/06_items.l): record/protected/opaque slice/List fields
-//! register their declared element type at signature collection, and
-//! `indexedElemTypeOverride`'s `EMember` / bare-self-field arms consult it
-//! with the base's statically-resolved class (`staticBaseClass`).
-//!
-//! `Map[K, V]` VALUES (#5451, section 7 below) are covered the same way: a
-//! `Map` field's `V` registers under the identical `elem:<class>#<field>`
-//! key (`registerFieldElemSig`'s new `Map`-with-2-args arm records only `V`
-//! at index 1 — `K` is never consulted by a value read); a bare-name/
-//! call-derived `Map[K, V]` receiver records the full `[K, V]` pair into
-//! `ctx.varGenericArgs` (`recordDeclaredElemType`'s new `Map` arm, and
-//! `returnTypeGenericArgs`'s existing generic `TGenericApp` arm for the
-//! call-derived path), and `indexedElemTypeOverride`'s general arm consults
-//! index 1 for a 2-element entry (index 0 remains the 1-element
-//! slice/List convention). The `HashMap.get` `EIndex` arm now applies the
-//! resolved override via `applyIndexedElemOverride`, exactly like the
-//! `ArrayList.get`/array arms already did — before this fix it discarded the
-//! override and always returned an unconditional, un-narrowed erased
-//! `Object`, which meant a Map[String, Record] field sharing a JVM bundle
-//! with an unrelated Map[String, Long] instantiation could — once ANY
-//! downstream consumer of the erased Object guessed a concrete type from
-//! some other coarser source — surface as a `ClassCastException` naming an
-//! entirely unrelated class (the `lyric-session` `InProcessSessionStore`
-//! repro: a `Map[String, SessionData]` field's `self.sessions[id]` read
-//! crashing next to a sibling `ttlSeconds: Long` field).
+//! The sections below pin that the element is narrowed to its declared type
+//! for parameters, annotated locals, call-derived bindings, record/protected/
+//! opaque fields (#5444, section 6) and `Map[K, V]` values (#5451,
+//! section 7).  The original fixes were in AST codegen since deleted; bodies
+//! are lowered from the typed IR (D1438/D1611).
 //!
 //! NOT this fix (found while drafting this file, unrelated pre-existing bug,
 //! reported separately): a UFCS method declared OUTSIDE a record body

@@ -4230,7 +4230,7 @@ pub func collectFileSigsSeeded(
         // store side already panics since m-23, the load side was silent).
         // Registered under `val:`-prefixed keys (same idiom as the `field:`
         // opaque-field keys): the bare `val:<name>` key is import-aware — the
-        // bridge's `importAwareRegistry` re-points `<owner>/<bare>` keys per
+        // bridge's reachability view (`importAwareRegistry`) re-points them per
         // file — and `<owner>/val:<name>` is the qualified form.  Only vals
         // whose emitted static-field type is knowable WITHOUT lowering the
         // initialiser are registered (an explicit annotation, or a literal
@@ -4312,9 +4312,9 @@ pub func collectFileSigsSeeded(
           // packages each declaring an enum with the SAME type name (the
           // stdlib's `Std.Log.LogLevel` and a library's own
           // `Std.Logging.LogLevel`) would share it. The `<owner>/`-qualified
-          // form lets the bridge's `importAwareRegistry` re-point the bare
-          // key at the enum the file actually sees, as it does for
-          // `enumcase:`.
+          // form lets the bridge's reachability view (`importAwareRegistry`)
+          // re-point the bare key at the enum the file actually sees, as it
+          // does for `enumcase:`.
           val eqtkey = owner + "/" + etkey
           if not into.containsKey(eqtkey) {
             into.add(eqtkey, esig)

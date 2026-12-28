@@ -73,11 +73,8 @@
 //! is itself a nested generic-record instantiation over the enclosing
 //! function's own type parameters (`MapEntry[K, V]`), failed to compile
 //! (`error[J007]`, an erased-`Object`-receiver diagnostic).  Fixed in #6708
-//! (`Jvm.Codegen.recordParamClassOf`, resolving a bare generic head through
-//! the `ctx.ctors` construction registry — cross-package aware, closing
-//! exactly this stdlib-record-consumed-from-another-package shape) —
-//! `PersistentMap` is now verified on both targets, same as
-//! `PersistentList[T]` above.
+//! (cross-package aware); `PersistentMap` is verified on both targets, same
+//! as `PersistentList[T]` above.
 @runtime_checked
 @pure
 package Std.Collections.Persistent

@@ -2,18 +2,13 @@
 //! test for by-reference closure capture of a `var` local declared INSIDE a
 //! lambda body and mutated by a closure nested in that lambda (#7694).
 //!
-//! The by-reference capture pre-pass (`runClosureCapturePrePassJvm`, #7690)
-//! hoists a `var` referenced inside a nested lambda to a heap cell so the
-//! closure and the enclosing scope share one mutable location. On the JVM
-//! backend `lowerLambda` built the lambda body's `FuncCtx` via `makeFuncCtx`
-//! (whose `hoistedVarNames` starts empty) and never ran the pre-pass over the
-//! lambda's own body, so a `var` declared inside a lambda was captured BY
-//! VALUE by a closure nested in it: the nested closure's writes went to its
-//! own copy and the enclosing lambda read back the original value — a silent
-//! wrong-value miscompile (`{ -> var x = 0; val inner = { -> x = x + 1 };
-//! inner(); x }()` returned 0, not 1). Fixed by running the pre-pass on every
-//! lambda body `lowerLambda` builds (and on a `spawn` operand's body in
-//! `lowerSpawnCallable`, which builds its own fresh `FuncCtx` the same way).
+//! A captured `var` must be a heap cell so the closure and the enclosing
+//! scope share one mutable location.  On the JVM backend a `var` declared
+//! inside a lambda (or `spawn` operand) was captured BY VALUE by a nested
+//! closure: a silent wrong-value miscompile (`{ -> var x = 0; val inner =
+//! { -> x = x + 1 }; inner(); x }()` returned 0, not 1).  The original fix was
+//! in AST codegen since deleted; bodies are lowered from the typed IR
+//! (D1438/D1611).
 //!
 //! The MSIL backend was already correct: it lifts every lambda to a function
 //! lowered through `lowerFuncMsilScoped`, which has always run the pre-pass.
@@ -24,9 +19,7 @@
 //! entry; several mutations; a closure three lambdas deep mutating a `var` of
 //! the outermost lambda; and a `var` declared in a middle lambda mutated by
 //! the innermost one; a `var` inside a `spawn` operand; and a `var` inside a
-//! branch block of an expression-bodied function (`runClosureCapturePrePassJvm`
-//! skipped mutable-var collection for `= expr` bodies, which the `spawn` fix
-//! made reachable too). The impl-method case shares the file with the other
+//! branch block of an expression-bodied function. The impl-method case shares the file with the other
 //! closures on purpose: that layout is what #7693 desynced on MSIL.
 //!
 //! Every closure-call result is bound with an explicit `Int` annotation to

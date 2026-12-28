@@ -27,14 +27,10 @@
 //! already, so it needed no separate fix — covered here too via `Counter`'s
 //! `doubleOf`.
 //!
-//! The JVM backend had the identical gap for the same three method-lowering
-//! paths (`lowerRecordMethod`, `lowerImplMethod`, `lowerProtectedMethod`, all
-//! built via `makeFuncCtxInstance`, whose `hoistedVarNames` started and
-//! stayed empty) — but silently, with no compile-time panic: a closure that
-//! mutated a captured `var` there wrote straight to the method's own local
-//! slot instead of the heap cell the closure and the method share, so a
-//! WRONG VALUE surfaced at run time instead of a diagnostic. Fixed the same
-//! way via a shared `runClosureCapturePrePassJvm` helper.
+//! The JVM backend had the identical gap for record, impl and protected
+//! methods, but silently: a closure mutating a captured `var` produced a
+//! wrong value at run time.  The original JVM fix was in AST codegen since
+//! deleted; bodies are lowered from the typed IR (D1438/D1611).
 //!
 //! This file deliberately puts top-level `impl <Iface> for <Record>` methods
 //! with capturing closures AFTER record methods with capturing closures, in

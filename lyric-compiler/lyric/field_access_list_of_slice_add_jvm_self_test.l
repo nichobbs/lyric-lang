@@ -183,9 +183,8 @@ test "a bare slice literal added via self.field from an instance method round-tr
 // `Box[T] { items: List[T] }` — single field, no other field's argument to
 // infer `T` from directly — cannot otherwise infer `T` from `items`'s
 // argument alone, an unrelated pre-existing inference gap, not part of this
-// fix); `readFirst`'s `b: in Box[Int]` PARAMETER is where
-// `Jvm.Codegen.recordParamClassOf` (#6691) narrows `b`'s class to the real
-// `Box`, so `b.items[0]` reaches `scrutineeGenericArgs`'s `EMember` arm.
+// fix); `readFirst` takes `b: in Box[Int]` so that `b.items[0]` is read from
+// a parameter of the real `Box` class.
 test "a generic record field typed as the record's OWN type parameter does not leak a bogus checkcast (#7176)" {
   val source = "package OwnTypeParamField\n" + "\n" + "import Std.String\n" + "import Std.Core\n" +
     "import Std.Collections\n" +
