@@ -1300,7 +1300,7 @@ func cmdSearch(argv: in slice[String]): Int {
             }
           }
           val tags = searchResultTags(entry)
-          val supported = not Str.contains(tags, Sat.satelliteTag) and
+          val supported = not Str.contains(tags, Sat.satelliteTag()) and
             (Str.isEmpty(targetFilter) or Mf.tagsSupportTarget(tags, targetFilter))
           if versionVal != "" and supported {
             results.add(idVal + "\t" + versionVal + "\t" + descVal)

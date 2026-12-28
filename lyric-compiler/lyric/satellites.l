@@ -11,27 +11,43 @@ import Std.Hash as Hash
 import Std.Encoding as Encoding
 
 /// The `format` of the index this compiler writes and reads.
-pub val satelliteIndexFormat: Int = 1
+pub func satelliteIndexFormat(): Int {
+  1
+}
 
 /// The directory every file of a satellite is under, and the index's place in the main package.
-pub val satelliteTreeName: String = "lyric-native"
+pub func satelliteTreeName(): String {
+  "lyric-native"
+}
 
-pub val satelliteIndexName: String = "satellites.toml"
+pub func satelliteIndexName(): String {
+  "satellites.toml"
+}
 
 /// The tag that leaves a satellite out of `lyric search`.
-pub val satelliteTag: String = "lyric-native-satellite"
+pub func satelliteTag(): String {
+  "lyric-native-satellite"
+}
 
 /// What separates a library's package id from a satellite's triple.
-pub val satelliteInfix: String = ".lyric-native."
+pub func satelliteInfix(): String {
+  ".lyric-native."
+}
 
 /// NuGet's id limit, and the longest library id: the longest satellite suffix is `.lyric-native.` and the 25
 /// characters of `aarch64-unknown-linux-gnu`.
-pub val maxPackageIdLength: Int = 100
+pub func maxPackageIdLength(): Int {
+  100
+}
 
-pub val maxNativeLibraryIdLength: Int = 61
+pub func maxNativeLibraryIdLength(): Int {
+  61
+}
 
 /// The most a satellite may hold: nuget.org's package size limit.
-pub val maxSatelliteBytes: Long = 250000000i64
+pub func maxSatelliteBytes(): Long {
+  250000000i64
+}
 
 /// The settings one variant of a satellite was built with (docs/76 §8.3).
 pub record SatelliteVariant {
@@ -56,26 +72,26 @@ pub record SatelliteFile {
 }
 
 pub func satellitePackageId(libraryId: in String, triple: in String): String {
-  libraryId + satelliteInfix + triple
+  libraryId + satelliteInfix() + triple
 }
 
 /// Why `id` cannot be published: it reads as a satellite's, or, for a library that supports native, is too long for
 /// one (B0071).
 pub func packageIdProblem(id: in String, nativeLibrary: in Bool): Option[String] {
-  if Str.contains(Str.toLower(id), satelliteInfix) {
+  if Str.contains(Str.toLower(id), satelliteInfix()) {
     return Some(
-      value = "error[B0071]: the package id '" + id + "' contains '" + satelliteInfix +
+      value = "error[B0071]: the package id '" + id + "' contains '" + satelliteInfix() +
         "', which names the satellite packages of a native library"
     )
   }
-  if nativeLibrary and id.length > maxNativeLibraryIdLength {
+  if nativeLibrary and id.length > maxNativeLibraryIdLength() {
     return Some(
       value = "error[B0071]: the package id '" + id + "' is " + toString(id.length) +
         " characters; a library that " +
         "supports native may be at most " +
-        toString(maxNativeLibraryIdLength) +
+        toString(maxNativeLibraryIdLength()) +
         ", so that its satellite package ids fit NuGet's limit of " +
-        toString(maxPackageIdLength)
+        toString(maxPackageIdLength())
     )
   }
   None
@@ -129,7 +145,7 @@ func quoted(s: in String): String {
 }
 
 pub func renderSatelliteIndex(satellites: in List[SatelliteEntry]): String {
-  var text = "format = " + toString(satelliteIndexFormat) + "\n"
+  var text = "format = " + toString(satelliteIndexFormat()) + "\n"
   for s in satellites {
     text = text + "\n[[satellite]]\ntriple = " + quoted(s.triple) + "\ncontent_sha512 = " + quoted(s.contentSha512) + "\n"
     for v in s.variants {
@@ -267,8 +283,8 @@ pub func parseSatelliteIndex(text: in String): Result[List[SatelliteEntry], Stri
       return Err(error = "unknown key '" + key + "' in [[satellite]]")
     }
   }
-  if format != satelliteIndexFormat {
-    return Err(error = "satellite index format " + toString(format) + " is not " + toString(satelliteIndexFormat))
+  if format != satelliteIndexFormat() {
+    return Err(error = "satellite index format " + toString(format) + " is not " + toString(satelliteIndexFormat()))
   }
   Ok(value = satellites)
 }
