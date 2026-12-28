@@ -9532,6 +9532,18 @@ test "a case of another enum is T0129" {
   assertTrue(hasDiagCode(parseCheck(src), "T0129"), "Z against E: T0129")
 }
 
+test "a union case pattern against an interface is T0129" {
+  val src = "package P\nunion U { case A(n: Int); case B }\ninterface I { func f(self: in Self): Int }\nfunc g(i: in I): Int { match i { case A(k) -> k; case _ -> 0 } }\n"
+  assertTrue(hasDiagCode(parseCheck(src), "T0129"), "A(k) against an interface: T0129")
+}
+
+test "a range subtype over an alias of a numeric type checks its bounds against it" {
+  val ok = "package P\nalias N = Long\nalias M = N\ntype Age = M range 0 ..= 150\n"
+  assertEqualInt(diagCount(parseCheck(ok)), 0, "range over an alias chain: no errors")
+  val text = "package P\nalias S = String\ntype Age = S range 0 ..= 150\n"
+  assertTrue(hasDiagCode(parseCheck(text), "T0091"), "range over an alias of String: T0091")
+}
+
 test "a record pattern and a case of the scrutinee's union are not T0129" {
   val src = "package P\nrecord R { x: Int; y: Int }\nunion U { case A(n: Int); case B }\nfunc f(r: in R): Int { match r { case R { x = 0, y } -> y; case R { x, y = _ } -> x } }\nfunc g(u: in U): Int { match u { case A(k) -> k; case B -> 0 } }\n"
   assertTrue(not hasDiagCode(parseCheck(src), "T0129"), "valid record and case patterns: no T0129")

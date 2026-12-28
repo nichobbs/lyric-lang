@@ -280,7 +280,7 @@ pub record TypeExpr {
   span: Span
   /// The `alias` name the user actually wrote at THIS reference site, when
   /// `kind` is the alias's fully-resolved underlying shape (#6418). Set only
-  /// by `Lyric.TypeAliasResolve.resolveTypeExprAt`'s `TRef` substitution arm
+  /// by `Lyric.TypeRewrite.rewriteTypeExprAt`'s `TRef` substitution arm
   /// — every OTHER `TypeExpr` in the compiler (every parser-produced node,
   /// every other AST-transform pass) carries `None` via this field's
   /// default, so the ~250 existing `TypeExpr(kind = ..., span = ...)`
@@ -1555,16 +1555,6 @@ pub func bufferUniqueIntrinsic(): String = "__lyric_buffer_unique"
 
 pub func arrayUncheckedIntrinsic(): String = "__lyric_unchecked"
 
-/// The reserved key that puts `Lyric.TypeAliasResolve.resolveAliasesInFile`
-/// in its array-to-`List` mode: every `array[N, T]` type expression becomes
-/// `List[T]`, for a backend whose arrays are lists.
-pub func arraysAsListsKey(): String = "__lyric_arrays_as_lists"
-
-/// The reserved key that, beside `arraysAsListsKey`, keeps an `array[N, T]`
-/// whose element is a primitive (`primitiveArrayElement`) an array: the JVM
-/// represents it as the matching typed Java array (#8041).
-pub func primitiveArraysKey(): String = "__lyric_primitive_arrays"
-
 /// The intrinsic a backend with typed primitive arrays builds a bracket
 /// literal of an `array[N, T]` with: `__lyric_array_of[array[N, T]](e0, ...)`.
 pub func arrayOfIntrinsic(): String = "__lyric_array_of"
@@ -1586,36 +1576,6 @@ func primitiveArrayElementName(n: in String): Bool {
     n == "ULong" or
     n == "Nat"
 }
-
-/// The prefix of the keys that give `Lyric.TypeAliasResolve.resolveAliasesInFile`
-/// the resolved length of an `array[N, T]` type expression: the key is the
-/// prefix followed by `recordCopySiteKey` of the type expression and the value
-/// an `array[<literal>, ()]` type carrying the length (D167).
-pub func arrayLenMarkerPrefix(): String = "__lyric_alen:"
-
-/// Value-generic records (D169) in `Lyric.TypeAliasResolve`'s alias map:
-/// - `valueRecordMarkerPrefix() + name` marks the record `name`, as a
-///   `name[...]` type whose arguments are a `TAValue` at each value generic
-///   parameter's position and a `TAType` at each type parameter's;
-/// - `valueArgMarkerPrefix() + recordCopySiteKey(span)` gives the length a
-///   constant argument at `span` folds to, as `array[<literal>, ()]`;
-/// - `valueRecordUsePrefix() + specName` is added by the pass for each
-///   specialisation it names, as `name[<lengths>]`.
-/// The pass renames each instance with literal lengths to its
-/// specialisation (`valueRecordSpecName`), and each construction marked
-/// `name[<lengths>](...)` to a construction of it.
-pub func valueRecordMarkerPrefix(): String = "__lyric_vrec:"
-
-pub func valueArgMarkerPrefix(): String = "__lyric_varg:"
-
-pub func valueRecordUsePrefix(): String = "__lyric_vuse:"
-
-/// Present in the alias map when the target erases value parameters (D173):
-/// each instance `name[<args>]` becomes `name` over its type arguments only,
-/// and each marked construction a construction of `name`, with no
-/// specialisation.  The marked records may be declared in another package,
-/// so a qualified head is matched by its last segment.
-pub func valueRecordEraseKey(): String = "__lyric_verase"
 
 /// The specialisation of value-generic record `name` at `lengths` (D169):
 /// `FixedVec__V3`, `Grid__V4__V2`.

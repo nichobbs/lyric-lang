@@ -1,7 +1,7 @@
 //! resolve_alias.l - the `alias X = T` targets a file sees (docs/70 §4.4, #8752).
 //!
 //! `aliasTargetsFor` replaces the backends' own alias scans
-//! (`TypeAliasResolve.projectAliasTargets`, `BareFuncRef.collectFuncAliasTargets`):
+//! (`aliasTargetsInProject`, `BareFuncRef.collectFuncAliasTargets`):
 //! one table per file, from the declaration table, so the answer follows what the
 //! file's imports reach.  A target is returned as the consuming file can read
 //! it: `alias Pick = T.Seed` under `import A.Two as T` gives the target
@@ -235,4 +235,36 @@ pub func aliasTargetsFor(ctx: in ResolverContext, fsc: in FileScope): Map[String
     pass = pass + 1
   }
   targets
+}
+
+/// The alias targets the files of `file`'s package can use in a project build
+/// of `projectFiles` (#8752): its own aliases, then the `pub` aliases of the
+/// project packages its imports reach, its own winning a name both declare.
+/// A package is rewritten as one unit, so the files' tables merge, the first
+/// file's winning a name.
+pub func aliasTargetsInProject(file: in SourceFile, projectFiles: in List[SourceFile]): Map[String, TypeExpr] {
+  val own = modulePathJoin(file.packageDecl.path.segments)
+  val deps: List[DepPackage] = newList()
+  for other in projectFiles {
+    val name = modulePathJoin(other.packageDecl.path.segments)
+    if name != own {
+      deps.add(
+        DepPackage(name = name, items = other.items, reexports = reexportsOf(other.imports), imports = other.imports)
+      )
+    }
+  }
+  val ctx = buildResolverContext(deps, file, newDefPathInterner())
+  val merged: Map[String, TypeExpr] = newMap()
+  for fsc in ctx.scopes {
+    val perFile = aliasTargetsFor(ctx, fsc)
+    for k in mapKeys(perFile) {
+      if not merged.containsKey(k) {
+        match mapGet(perFile, k) {
+          case Some(v) -> merged.add(k, v)
+          case None -> ()
+        }
+      }
+    }
+  }
+  merged
 }

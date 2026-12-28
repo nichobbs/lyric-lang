@@ -69,7 +69,7 @@ import Lyric.AwaitHoist as AwaitHoist
 import Lyric.AliasRewriter as Aliases
 import Lyric.Stubbable as Stubbable
 import Lyric.Projectable as Projectable
-import Lyric.TypeAliasResolve as TypeAliasResolve
+import Lyric.TypeRewrite
 import Lyric.ImplDefaults as ImplDefaults
 import Lyric.WireExpand as WireExpand
 import Lyric.PluginExpand as PluginExpand
@@ -1459,7 +1459,7 @@ pub func canonicalAliasDotNamedAll(files: in List[SourceFile]): List[SourceFile]
 func canonicalAliasDotNamed(file: in SourceFile, files: in List[SourceFile]): SourceFile {
   // The resolver's table: a target that names its type through a renamed
   // import is spelled with the declaring package (#8752).
-  val raw = TypeAliasResolve.projectAliasTargets(file, files)
+  val raw = Resolve.aliasTargetsInProject(file, files)
   if raw.count == 0 {
     return file
   }
@@ -4477,12 +4477,7 @@ func finishMono(file: in SourceFile, opts: in MiddleEndOptions): SourceFile {
 /// `array[N, T]` as a `List[T]` (D167): the fill and copy intrinsics become
 /// loops and every remaining `array[N, T]` type expression becomes `List[T]`.
 func lowerArraysToLists(file: in SourceFile, primitiveArrays: in Bool): SourceFile {
-  val marker: Map[String, TypeExpr] = newMap()
-  marker.add(arraysAsListsKey(), TypeExpr(kind = TUnit, span = file.span))
-  if primitiveArrays {
-    marker.add(primitiveArraysKey(), TypeExpr(kind = TUnit, span = file.span))
-  }
-  TypeAliasResolve.resolveAliasesInFile(marker, lowerArrayIntrinsicsToLists(file, primitiveArrays))
+  rewriteTypesInFile(arraysAsListsRewrite(primitiveArrays), lowerArrayIntrinsicsToLists(file, primitiveArrays))
 }
 
 /// The `array[N, T]` operations (D167) a re-checked specialisation records
@@ -4634,23 +4629,7 @@ func withArrayLens(file: in SourceFile, lens: in Map[String, Int]): SourceFile {
   if lens.count == 0 {
     return file
   }
-  val marker: Map[String, TypeExpr] = newMap()
-  for k in mapKeys(lens) {
-    match mapGet(lens, k) {
-      case Some(n) -> {
-        val lit = Expr(kind = ELiteral(lit = LInt(value = n.toLong(), suffix = I32, raw = "")), span = file.span)
-        marker.add(
-          arrayLenMarkerPrefix() + k,
-          TypeExpr(
-            kind = TArray(size = TAValue(expr = lit), element = TypeExpr(kind = TUnit, span = file.span)),
-            span = file.span
-          )
-        )
-      }
-      case None -> ()
-    }
-  }
-  TypeAliasResolve.resolveAliasesInFile(marker, file)
+  rewriteTypesInFile(arrayLenRewrite(lens), file)
 }
 
 // A bare case name an enum and a union of one package share (#9544) is the case of the type the
@@ -4945,54 +4924,27 @@ func valueGenericDeclFor(it: in Item, protectedOnly: in Bool): Option[RecordDecl
   }
 }
 
-func valueRecordMarkers(items: in List[Item], constArgs: in Map[String, Int], sp: in Span): Map[String, TypeExpr] {
-  val markers: Map[String, TypeExpr] = newMap()
+func valueRecordTable(items: in List[Item], constArgs: in Map[String, Int], erase: in Bool): ValueRecordTable {
+  val params: Map[String, List[Bool]] = newMap()
   for it in items {
     match valueGenericRecordDecl(it) {
       case Some(d) -> match d.generics {
         case Some(g) -> {
-          val kinds: List[TypeArg] = newList()
+          val isValue: List[Bool] = newList()
           for gp in g.params {
             match gp {
-              case GPValue(_, _, gsp) -> kinds.add(TAValue(expr = Expr(kind = ELiteral(lit = LBool(value = true)), span = gsp)))
-              case GPType(_, gsp) -> kinds.add(TAType(ty = TypeExpr(kind = TUnit, span = gsp)))
+              case GPValue(_, _, _) -> isValue.add(true)
+              case GPType(_, _) -> isValue.add(false)
             }
           }
-          val segs: List[String] = newList()
-          segs.add(d.name)
-          markers.add(
-            valueRecordMarkerPrefix() + d.name,
-            TypeExpr(kind = TGenericApp(head = ModulePath(segments = segs, span = d.span), args = kinds), span = d.span)
-          )
+          params.add(d.name, isValue)
         }
         case None -> ()
       }
       case None -> ()
     }
   }
-  for k in mapKeys(constArgs) {
-    match mapGet(constArgs, k) {
-      case Some(n) -> markers.add(
-        valueArgMarkerPrefix() + k,
-        TypeExpr(
-          kind = TArray(
-            size = TAValue(
-              expr = Expr(
-                kind = ELiteral(
-                  lit = LInt(value = n.toLong(), suffix = I32, raw = "")
-                ),
-                span = sp
-              )
-            ),
-            element = TypeExpr(kind = TUnit, span = sp)
-          ),
-          span = sp
-        )
-      )
-      case None -> ()
-    }
-  }
-  markers
+  emptyValueRecordTable().copy(params = params, constArgs = constArgs, erase = erase)
 }
 
 // One specialisation of a value-generic record: `spec` is `recordName` with
@@ -5003,48 +4955,39 @@ record ValueRecordSpec {
   valueSubst: Map[String, Expr]
 }
 
-// The specialisations `markers` recorded under `valueRecordUsePrefix()` that
-// are not yet in `done`, with their value substitutions.
+// The specialisations `table` recorded that are not yet in `done`, with
+// their value substitutions.
 func newValueRecordSpecs(
-  markers: in Map[String, TypeExpr], decls: in Map[String, RecordDecl], done: in List[String]
+  table: in ValueRecordTable, decls: in Map[String, RecordDecl], done: in List[String]
 ): List[ValueRecordSpec] {
   val specs: List[ValueRecordSpec] = newList()
-  val prefix = valueRecordUsePrefix()
-  for k in mapKeys(markers) {
-    if k.startsWith(prefix) {
-      val spec = k.substring(prefix.length, k.length - prefix.length)
-      if not done.contains(spec) {
-        match mapGet(markers, k) {
-          case Some(useTe) -> match useTe.kind {
-            case TGenericApp(head, largs) -> match mapGet(decls, head.segments[0]) {
-              case Some(d) -> {
-                val vs: Map[String, Expr] = newMap()
-                var li = 0
-                match d.generics {
-                  case Some(g) -> {
-                    for gp in g.params {
-                      match gp {
-                        case GPValue(nm, _, _) -> {
-                          match largs[li] {
-                            case TAValue(le) -> vs.add(nm, le)
-                            case TAType(_) -> ()
-                          }
-                          li = li + 1
-                        }
-                        case GPType(_, _) -> ()
-                      }
+  for spec in mapKeys(table.uses) {
+    if not done.contains(spec) {
+      match mapGet(table.uses, spec) {
+        case Some(used) -> match mapGet(decls, used.recordName) {
+          case Some(d) -> {
+            val vs: Map[String, Expr] = newMap()
+            var li = 0
+            match d.generics {
+              case Some(g) -> {
+                for gp in g.params {
+                  match gp {
+                    case GPValue(nm, _, _) -> {
+                      val length = used.lengths[li].toLong()
+                      vs.add(nm, Expr(kind = ELiteral(lit = LInt(value = length, suffix = I32, raw = "")), span = used.span))
+                      li = li + 1
                     }
+                    case GPType(_, _) -> ()
                   }
-                  case None -> ()
                 }
-                specs.add(ValueRecordSpec(spec = spec, recordName = head.segments[0], valueSubst = vs))
               }
               case None -> ()
             }
-            case _ -> ()
+            specs.add(ValueRecordSpec(spec = spec, recordName = used.recordName, valueSubst = vs))
           }
           case None -> ()
         }
+        case None -> ()
       }
     }
   }
@@ -5424,13 +5367,14 @@ func specialiseValueRecords(
   if decls.count == 0 {
     return file
   }
-  val markers = valueRecordMarkers(markerItems, constArgs, file.span)
-  val renamed = TypeAliasResolve.resolveAliasesInFile(markers, file)
+  val table = valueRecordTable(markerItems, constArgs, false)
+  val rewrite = valueRecordRewrite(table)
+  val renamed = rewriteTypesInFile(rewrite, file)
   // A specialisation's fields and methods may name further instances, so
   // specialise until no new one appears.
   val done: List[String] = newList()
   val specItems: Map[String, List[Item]] = newMap()
-  var pending = newValueRecordSpecs(markers, decls, done)
+  var pending = newValueRecordSpecs(table, decls, done)
   while pending.count > 0 {
     for vs in pending {
       done.add(vs.spec)
@@ -5439,7 +5383,7 @@ func specialiseValueRecords(
         case Some(d) -> match mapGet(declItems, vs.recordName) {
           case Some(srcItem) -> {
             val sd = specializeRecordValues(d, vs.spec, vs.valueSubst)
-            val specFile = TypeAliasResolve.resolveAliasesInFile(markers, oneItemFile(file, recordItemLike(srcItem, sd)))
+            val specFile = rewriteTypesInFile(rewrite, oneItemFile(file, recordItemLike(srcItem, sd)))
             if not specItems.containsKey(vs.recordName) {
               val fresh: List[Item] = newList()
               specItems.add(vs.recordName, fresh)
@@ -5453,7 +5397,7 @@ func specialiseValueRecords(
         case None -> ()
       }
     }
-    pending = newValueRecordSpecs(markers, decls, done)
+    pending = newValueRecordSpecs(table, decls, done)
   }
   // Another package's specialisations belong to that package (D173 item 3).
   for name in mapKeys(foreignPkg) {
@@ -5521,7 +5465,7 @@ func lowerValueRecordSpecs(
       case None -> ()
     }
   }
-  val markers = valueRecordMarkers(markedItems, constArgs, file0.span)
+  val rewrite = valueRecordRewrite(valueRecordTable(markedItems, constArgs, false))
   // Every specialisation, from the records' source, in full and as
   // signatures: a round checks some with their method bodies while the
   // others, which they may name, are signatures.
@@ -5531,10 +5475,7 @@ func lowerValueRecordSpecs(
       case Some(rawItem) -> match valueGenericRecordDecl(rawItem) {
         case Some(rawDecl) -> {
           val rawSpec = specializeRecordValues(rawDecl, vs.spec, vs.valueSubst)
-          rawSpecItems.add(
-            vs.spec,
-            TypeAliasResolve.resolveAliasesInFile(markers, oneItemFile(file0, recordItemLike(rawItem, rawSpec))).items[0]
-          )
+          rawSpecItems.add(vs.spec, rewriteTypesInFile(rewrite, oneItemFile(file0, recordItemLike(rawItem, rawSpec))).items[0])
         }
         case None -> ()
       }
@@ -5678,9 +5619,7 @@ func eraseValueRecords(file: in SourceFile, importedPkgs: in List[ImportedPackag
     return file
   }
   val noConstArgs: Map[String, Int] = newMap()
-  val markers = valueRecordMarkers(decls, noConstArgs, file.span)
-  markers.add(valueRecordEraseKey(), TypeExpr(kind = TUnit, span = file.span))
-  val renamed = TypeAliasResolve.resolveAliasesInFile(markers, file)
+  val renamed = rewriteTypesInFile(valueRecordRewrite(valueRecordTable(decls, noConstArgs, true)), file)
   val items: List[Item] = newList()
   for it in renamed.items {
     match it.kind {
