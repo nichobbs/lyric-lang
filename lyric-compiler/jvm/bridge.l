@@ -917,7 +917,7 @@ func importsCacheKey(imports: in List[ImportDecl]): String {
 // (`transitiveWantedPkgs`) was being repeated up to six times per file by
 // `compileProjectToJarBundledWithRestored`'s per-package collectors
 // (`collectDeriveFreeSigs`, `collectAspectWovenSigs`, `collectBModeWovenSigs`,
-// `collectMonoSpecializedSigs`, `collectFileCasesExtern`, `withRecvClasses`'s
+// `collectMonoSpecializedSigs`, `withRecvClasses`'s
 // own seed argument) plus the #7644 derive pre-pass loop — all for the
 // SAME file. Callers pass one `cache` map that lives for the whole bundled
 // build; see `importsCacheKey`'s doc comment for why keying on import
@@ -1143,7 +1143,7 @@ func snapshotKeySet[V](m: in Map[String, V]): Map[String, Bool] {
 // `NoClassDefFoundError`/`NoSuchMethodError` on an otherwise-successful
 // build (#6766).  Every one of `collectAspectWovenSigs` /
 // `collectBModeWovenSigs` / `collectMonoSpecializedSigs` /
-// `collectFileCasesExtern` is first-wins (guarded by
+// `registerJvmProtectedSpecLayouts` is first-wins (guarded by
 // `into.containsKey`), so a key present in `before` was never overwritten by
 // this package's registration and is safe to leave untouched.
 func rollbackNewKeys[V](m: in Map[String, V], before: in Map[String, Bool]): Unit {
@@ -3517,8 +3517,7 @@ func visitProjectDependencies(
 /// Design (JVM's type-erasure model makes this substantially simpler than
 /// the MSIL side, which needs arity-suffixed TypeRefs and VAR-form generic
 /// metadata maps): each restored artifact's `SourceFile`, whose record/union/function
-/// declarations are built from the producer's package interface, is fed through the SAME `collectFileSigsSeeded` /
-/// `collectFileCasesExtern`
+/// declarations are built from the producer's package interface, is fed through the SAME `collectFileSigsSeeded`
 /// registration calls a stdlib or sibling project file gets — a generic
 /// record/union's fields already erase to `Object` uniformly (JVM has no
 /// reified generics to preserve), so no separate arity-suffixed class-name
@@ -3706,30 +3705,12 @@ pub func compileProjectToJarBundledWithRestored(
     externSeedForFileCached(userFile, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
   )
   val caseReg: Map[String, List[JvmCaseField]] = newMap()
-  // Field types resolve through own + imported extern types so a field like
-  // `FileStat.modifiedAt: FileTime` registers the real JVM class.
-  collectFileCasesExtern(
-    userFile,
-    caseReg,
-    ownAwareExternTypes(
-      userFile,
-      externSeedForFileCached(userFile, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-    )
-  )
   var ri = 0
   while ri < stdlibFiles.count {
     collectFileSigsSeeded(
       stdlibFiles[ri],
       registry,
       externSeedForFileCached(stdlibFiles[ri], extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-    )
-    collectFileCasesExtern(
-      stdlibFiles[ri],
-      caseReg,
-      ownAwareExternTypes(
-        stdlibFiles[ri],
-        externSeedForFileCached(stdlibFiles[ri], extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
     )
     ri = ri + 1
   }
@@ -3766,11 +3747,6 @@ pub func compileProjectToJarBundledWithRestored(
       rf,
       registry,
       externSeedForFileCached(rf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-    )
-    collectFileCasesExtern(
-      rf,
-      caseReg,
-      ownAwareExternTypes(rf, externSeedForFileCached(rf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache))
     )
     if not restoredJarPathsSeen.containsKey(synArt.dllPath) {
       restoredJarPathsSeen.add(synArt.dllPath, true)
@@ -4467,7 +4443,7 @@ pub func compileProjectToJarBundledWithRestored(
       }
     }
   }
-  registerJvmRecordLayouts(headers, caseReg)
+  registerJvmTypeLayouts(headers, caseReg)
 
   // The user package first (its codegen failing is always fatal), registering the signatures its middle end synthesised.
   // Register sigs synthesised by `deriveFile` (inside `runMiddleEnd`) so
@@ -4519,19 +4495,8 @@ pub func compileProjectToJarBundledWithRestored(
     registry,
     externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
   )
-  // Register weaver-synthesised record fields (`__LyricBModeCallContext`,
-  // `__LyricBModeCfg_*`, `__LyricBModeArgs_*`, docs/55/56) from the
-  // post-weave file: `caseReg` above was built from the pre-weave
-  // `userFile`, so these types are absent and a `config.<field>` /
-  // row-typed `args.<field>` read inside the shared specialised function
-  // panics with "has no known field or member" (#4600).
-  // `collectFileCasesExtern` first-wins-guards on `into.containsKey`, so
-  // re-running it over the whole post-weave file is a safe additive scan.
-  collectFileCasesExtern(
-    uf,
-    caseReg,
-    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-  )
+  // The per-value classes of a protected type (`Ring__V3`, #8149) exist only after the middle end.
+  registerJvmProtectedSpecLayouts(headers, uf, caseReg)
   val userFileName = match mapGet(pkgPathByName, dottedPath(uf.packageDecl.path)) { case Some(p) -> p; case None -> "" }
   codegenPackageInto(
     uf,
@@ -4611,11 +4576,7 @@ pub func compileProjectToJarBundledWithRestored(
         registry,
         externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
       )
-      collectFileCasesExtern(
-        ff,
-        caseReg,
-        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
+      registerJvmProtectedSpecLayouts(headers, ff, caseReg)
       val bundledFileName = match mapGet(pkgPathByName, pkgName) { case Some(p) -> p; case None -> "" }
       codegenPackageInto(
         ff,

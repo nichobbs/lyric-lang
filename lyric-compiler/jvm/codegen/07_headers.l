@@ -6,12 +6,15 @@
 //! The erasure rules are the JVM's: a type parameter is `Object`, a `List`/`Map` is an `ArrayList`/`HashMap`,
 //! a slice of a scalar is its primitive array, and a generic record or union applied to arguments is `Object`
 //! except in a field of its own package (see `jvmFieldTy`), and a
-//! `slice[T]` over a type parameter is `Object` in a field.
+//! `slice[T]` over a type parameter is `Object` in a field.  A protected or opaque type's field takes no
+//! same-package exception (`jvmDataFieldTy`).
 package Jvm.Codegen
 
 import Std.Core
 import Std.Collections
 import Std.String
+import Std.Parse
+import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir
 import Jvm.Lowering
@@ -242,9 +245,39 @@ pub func jvmCaseFieldName(name: in String, index: in Int): String {
   }
 }
 
-/// Registers the field layout of each record and union case of the build into `into`, by class name; a class
-/// already there keeps its entry.
-pub func registerJvmRecordLayouts(headers: in JvmHeaders, into: in Map[String, List[JvmCaseField]]): Unit {
+/// The type a field of a protected or opaque type declares for `t`.  Unlike a record's, a generic type of the same
+/// package applied to arguments is `Object`.
+pub func jvmDataFieldTy(headers: in JvmHeaders, t: in Ty): JvmType {
+  val sig = match t {
+    // D1521: a `slice[T]` over a type parameter is an `Object` slot, a `byte[]` or an `Object[]` at run time.
+    case TSlice(el) -> match el { case TParam(_, _) -> jvmObjectTy(); case _ -> jvmSigTy(headers, t) }
+    case _ -> jvmSigTy(headers, t)
+  }
+  unitStorageType(sig)
+}
+
+/// The data fields of a protected or opaque type, in declaration order.
+pub func jvmDataLayoutOf(headers: in JvmHeaders, fields: in List[TFieldDecl]): List[JvmCaseField] {
+  val res: List[JvmCaseField] = newList()
+  for f in fields {
+    res.add(JvmCaseField(name = f.name, ty = jvmDataFieldTy(headers, f.ty)))
+  }
+  res
+}
+
+/// Adds the class of each opaque type with a representation to `into`: reads of its fields go through accessors.
+pub func addJvmOpaqueClasses(headers: in JvmHeaders, into: in Map[String, Bool]): Unit {
+  for h in headers.all {
+    match h.decl.kind {
+      case TdOpaque(hasBody, _, _) -> if hasBody and not into.containsKey(h.cls) { into.add(h.cls, true) }
+      case _ -> ()
+    }
+  }
+}
+
+/// Registers the field layout of each record, union case, protected type and opaque type with a representation of
+/// the build into `into`, by class name; a class already there keeps its entry.
+pub func registerJvmTypeLayouts(headers: in JvmHeaders, into: in Map[String, List[JvmCaseField]]): Unit {
   for h in headers.all {
     match h.decl.kind {
       case TdRecord(_, _, _) -> if not into.containsKey(h.cls) {
@@ -258,8 +291,70 @@ pub func registerJvmRecordLayouts(headers: in JvmHeaders, into: in Map[String, L
           }
         }
       }
+      case TdProtected -> if not into.containsKey(h.cls) { into.add(h.cls, jvmDataLayoutOf(headers, h.decl.fields)) }
+      case TdOpaque(hasBody, _, _) -> if hasBody and not into.containsKey(h.cls) {
+        into.add(h.cls, jvmDataLayoutOf(headers, h.decl.fields))
+      }
       case _ -> ()
     }
+  }
+}
+
+/// Registers the layout of each per-value class (`Ring__V3`, #8149) of the protected types `file` holds after the
+/// middle end, which no declaration names; a class already there keeps its entry.
+pub func registerJvmProtectedSpecLayouts(
+  headers: in JvmHeaders,
+  file: in SourceFile,
+  into: in Map[String, List[JvmCaseField]],
+): Unit {
+  val pkg = joinSegments(file.packageDecl.path.segments, "/")
+  for it in file.items {
+    match it.kind {
+      case IProtected(d) -> if d.name.contains("__V") {
+        val h = jvmProtectedHeader(headers, pkg, d.name)
+        if not into.containsKey(h.cls) {
+          into.add(h.cls, jvmDataLayoutOf(headers, h.decl.fields))
+        }
+      }
+      case _ -> ()
+    }
+  }
+}
+
+/// The declaration of the protected type the class `name` of the package `pkg` is built from: the declared type, or
+/// for a per-value class (`Ring__V3`, one `__V<n>` per value parameter) the declared type with those values.
+pub func jvmProtectedHeader(headers: in JvmHeaders, pkg: in String, name: in String): JvmHeaderType {
+  val cls = pkg + "/" + name
+  match mapGet(headers.byClass, cls) {
+    case Some(h) -> return h
+    case None -> ()
+  }
+  val parts = name.split("__V")
+  val base = jvmHeaderOfClass(headers, pkg + "/" + parts[0])
+  val args: List[Ty] = newList()
+  var next = 1
+  var i = 0
+  for tp in base.decl.typeParams {
+    if isValueParam(tp) {
+      if next >= parts.length {
+        panic("error[J030]: the class " + cls + " names too few values for its type")
+      }
+      match tryParseInt(parts[next]) {
+        case Ok(n) -> args.add(TLen(n = n))
+        case Err(_) -> panic("error[J030]: the class " + cls + " does not name a value")
+      }
+      next = next + 1
+    } else {
+      args.add(TParam(owner = base.decl.sym, index = i))
+    }
+    i = i + 1
+  }
+  if next != parts.length {
+    panic("error[J030]: the class " + cls + " names a value its type does not take")
+  }
+  match instantiateTypeDecl(base.decl, args) {
+    case Ok(inst) -> JvmHeaderType(decl = inst, pkg = base.pkg, cls = cls)
+    case Err(e) -> panic("error[J030]: " + cls + ": " + e)
   }
 }
 
@@ -271,6 +366,13 @@ func jvmLayoutOf(headers: in JvmHeaders, pkg: in String, fields: in List[TFieldD
     i = i + 1
   }
   res
+}
+
+func isValueParam(tp: in TTypeParam): Bool {
+  match tp.valueTy {
+    case Some(_) -> true
+    case None -> false
+  }
 }
 
 /// The declaration behind the class `cls`, which the code generator is about to emit.
