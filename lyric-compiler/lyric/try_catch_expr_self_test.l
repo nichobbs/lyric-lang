@@ -189,3 +189,56 @@ test "catch Exception catches a panic, like catch Bug" {
   assertEqual(caughtAsException(false), "ok", "no panic")
   assertEqual(caughtAsException(true), "caught: boom", "the panic is caught with its message")
 }
+
+// ── #10369: a `try` as the value of an `else if` branch of a `val` ──────────
+//
+// The first branch yields `None`, so the value's type comes from the later
+// branches, and the catch records its message through a field of a list
+// element before yielding `None` (the shape of `codegenNativeBundle`).
+record Tried {
+  name: String
+}
+
+ref record TriedLog {
+  var seen: List[String]
+}
+
+record TriedUnit {
+  log: TriedLog
+}
+
+func triedName(s: in String): Option[Tried] {
+  if s == "bad" {
+    panic("nope")
+  }
+  Some(value = Tried(name = s))
+}
+
+func elseIfTry(units: in List[TriedUnit], tolerate: in Bool, s: in String): String {
+  val found = if units.count == 0 {
+    None
+  } else if tolerate {
+    try {
+      triedName(s)
+    } catch Bug as b {
+      units[0].log.seen.add(b.message)
+      None
+    }
+  } else {
+    triedName(s)
+  }
+  match found {
+    case Some(t) -> t.name
+    case None -> "none"
+  }
+}
+
+test "a try is the value of an else-if branch (#10369)" {
+  val units: List[TriedUnit] = newList()
+  assertEqual(elseIfTry(units, true, "a"), "none", "the first branch")
+  units.add(TriedUnit(log = TriedLog(seen = newList())))
+  assertEqual(elseIfTry(units, true, "a"), "a", "the try body")
+  assertEqual(elseIfTry(units, true, "bad"), "none", "the catch")
+  assertEqual(elseIfTry(units, false, "c"), "c", "the else branch")
+  assertEqualInt(units[0].log.seen.count, 1, "the catch ran once")
+}
