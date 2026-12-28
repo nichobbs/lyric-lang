@@ -43,20 +43,6 @@ pub record JvmFuncSig {
   ret: JvmType         // declared return type (JVoid for Unit)
   paramNames: List[String]              // declared parameter names (empty = unknown)
   paramDefaults: List[Option[Expr]]     // default expr per param (None = no default)
-  // Declared parameter modes, index-aligned with `params` (#1763).  An empty
-  // list means "all `in`" (the common case): a call site treats every argument
-  // as by-value.  When non-empty, a `PMOut`/`PMInout` entry tells the call site
-  // to pass that argument as a reference to the caller's place (D183): its
-  // entry in `params` is the place-reference interface `Lyric$Ref$<K>`, and
-  // its entry in `refElems` the type of the place.  Mirrors the MSIL
-  // `funcParamModes`.
-  paramModes: List[ParamMode]
-  // For each `out`/`inout` parameter, the JVM type of the place it refers to
-  // (`params` carries only the erased `Lyric$Ref$<K>` interface); `JVoid` for
-  // an `in` parameter.  Index-aligned with `params` when `paramModes` is
-  // non-empty, empty otherwise.  No default per the JVM-codegen
-  // no-defaulted-field rule (see `isIface` below).
-  refElems: List[JvmType]
   // True when `owner` is a JVM interface (a Lyric `interface` item), so the
   // call site must emit `invokeinterface` — `invokevirtual` against an
   // interface owner fails class-load verification ("Found interface X, but
@@ -64,106 +50,6 @@ pub record JvmFuncSig {
   // construction miscompiles under the current MSIL emitter, so every
   // construction site passes it explicitly.
   isIface: Bool
-  // Generic type arguments of the DECLARED return type, when it is a generic
-  // instantiation (`Result[Int, String]` → `[Int, String]`); empty otherwise.
-  // A `match`/`?` on a call scrutinee recovers a case payload's concrete type
-  // from these args (indexed by the case field's `paramIdx`) so the erased
-  // `Object` payload can be unboxed to its real primitive (#4877).
-  // No default: like `isIface`, a defaulted construction miscompiles under the
-  // current MSIL emitter (InvalidProgramException in `collectDeriveFreeSigs`),
-  // so every construction site passes it explicitly.
-  retGenericArgs: List[TypeExpr]
-  // When the DECLARED return type is itself function-shaped (`(Int) -> Int`),
-  // the erased JvmType of the INNER return — what invoking the produced
-  // closure yields (#6398).  `closureRetTypeOf` computes this; `None` for a
-  // non-function-shaped return or a sig kind where recovering it isn't
-  // meaningful (a field/enum/wire/view accessor is never invoked through the
-  // `ECall(EPath(name), …)` call-chain shape `closureInvokeRetType` peeks).
-  // No default, same rationale as `isIface`/`retGenericArgs` above.
-  closureRetTy: Option[JvmType]
-  // The precise, same-FILE raw JVM class of the DECLARED return type when it
-  // instantiates a LOCAL generic record (`func makeBox(n: Int): Box[Int]`
-  // registers `Some("<owner>/Box")`) — `ret` itself stays the erased
-  // `java/lang/Object` descriptor (must match the callee's actually emitted
-  // method descriptor for linking, docs/44 J4 M-1), so this is a SEPARATE
-  // side-channel a call site narrows the RESULT to via `checkcast` right
-  // after invoking (#6399). Scoped to record types declared in the SAME file
-  // as the function: a cross-package generic type (`Std.Core.Option` used
-  // from another package) cannot be resolved to a raw class here without
-  // risking a wrong-package guess, so it stays `None` — see
-  // `recordRetClassOf`. `None` for every non-generic-record return and every
-  // `JvmFuncSig` construction site other than the top-level free-function
-  // registration, same discipline as `closureRetTy`.
-  recordRetClass: Option[String]
-  // True when the DECLARED return type is (or paren-wraps) the bare `Self`
-  // type expression on an interface/impl/record method signature (#6431,
-  // the JVM analog of MSIL's D-progress-753/755 non-receiver-param fix).
-  // `ret` itself stays the erased `java/lang/Object` (`typeExprToJvm`'s
-  // `TSelf` arm, matching the interface slot's own erased descriptor) — this
-  // is a SEPARATE side-channel a call site consults to narrow the CALL
-  // RESULT with a `checkcast` to the receiver's own known concrete class
-  // right after `invokevirtual`/`invokeinterface`, mirroring how
-  // `recordRetClass` narrows a local-generic-record return, but keyed to the
-  // CALL SITE's receiver class rather than a class name fixed at
-  // registration time — the concrete class a `Self` return actually yields
-  // is whichever class the receiver itself is (`checkImplConformance`
-  // guarantees the impl/record method returns exactly its own target type).
-  // Only consulted when the call site's receiver has a known concrete class
-  // (`not sig.isIface`); an interface-typed receiver leaves the return
-  // erased — unreachable in practice, since the type checker already types
-  // such a call's result as the INTERFACE itself (T0113) before it reaches
-  // codegen. No default, same "no defaulted record field survives the F#
-  // stage-0 seed" constraint `isIface`/`recordRetClass` document above.
-  retIsSelf: Bool
-  // True when the DECLARED return type is `UInt`/`ULong`
-  // (`isUnsignedTypeExpr`).  Consulted where the result is stringified by the
-  // backend itself rather than at a source operand position: a distinct or
-  // range subtype's `$value` accessor (`coerceToStringForConcat`).  A source
-  // call's result is recognised as unsigned from the type checker's operand
-  // sites instead (#7812, `spellsUnsigned`).  Registrations that never reach
-  // such an accessor pass `false`.  No default per the JVM-codegen
-  // no-defaulted-field rule (see `isIface`/`retIsSelf` above).
-  retIsUnsigned: Bool
-  // The head path of the DECLARED return type when it is a generic
-  // instantiation (`Box[Int]` -> `["Box"]`, `Pkg.Box[Int]` ->
-  // `["Pkg", "Box"]`), set only where `recordRetClass` cannot be decided at
-  // registration: a mono-specialised copy of an IMPORTED generic, whose
-  // record belongs to another package that may not be registered yet.
-  // Empty everywhere else. No default, same rule as the fields above.
-  recordRetHead: List[String]
-  // This function's OWN generic type-parameter names (`func mapGet[K, V](…)`
-  // -> `["K", "V"]`), empty for a non-generic function or any non-free-
-  // function sig kind (#7337). Lets `Jvm.Codegen.inferGenericReturnArgsFromCallArgs`
-  // recognise which bare `TRef`s inside `declRetTypeExprRaw`/`declParamTypeExprs`
-  // name the function's own type parameters, as opposed to a genuine
-  // concrete/imported type sharing the same short name.
-  ownTypeParams: List[String]
-  // The RAW (un-erased, un-pre-resolved) declared parameter TypeExprs,
-  // index-aligned with `paramNames` — empty for any sig kind other than the
-  // free-function registration (#7337). `returnTypeGenericArgsFiltered`
-  // already discards a generic function's OWN-type-param return args
-  // (`Option[V]` -> `[]`) at REGISTRATION time, since the substitution the
-  // caller's actual arguments imply isn't visible from the declared
-  // signature alone. `inferGenericReturnArgsFromCallArgs` recovers it at the
-  // CALL SITE instead: unify each of these declared param shapes
-  // (`Map[K, V]`, `slice[T]`, …) against the matching call argument's own
-  // recovered instantiation (`Jvm.Codegen.scrutineeGenericArgs`) to solve for
-  // `K`/`V`/`T`, then substitute into `declRetTypeExprRaw`.
-  declParamTypeExprs: List[TypeExpr]
-  // The RAW (un-filtered, un-pre-resolved) declared return TypeExpr this
-  // sig's `retGenericArgs` was filtered from — `None` for any sig kind other
-  // than the free-function registration, or when the declared return isn't a
-  // generic instantiation at all (#7337). Fed to `returnTypeGenericArgs` at
-  // the call site to recover the exact (possibly own-type-param-bearing) arg
-  // shapes `inferGenericReturnArgsFromCallArgs` then substitutes.
-  declRetTypeExprRaw: Option[TypeExpr]
-  // The declaring file's own `externTypes` map, threaded through so a
-  // substituted return arg that ISN'T one of `ownTypeParams` (e.g. the
-  // `String` in `Result[V, String]`) can still be eagerly resolved against
-  // the DECLARING file's context, exactly as `retGenericArgs` itself is at
-  // registration time (#7337). Empty for any sig kind other than the
-  // free-function registration.
-  declRetExternTypes: Map[String, String]
   // The EXACT classfile method name a call site must `invokestatic`/
   // `invokevirtual`/`invokeinterface` to reach this function (#7501). Set
   // once, at registration time, by whichever code minted this sig's actual
@@ -202,31 +88,6 @@ pub record JvmFuncSig {
 pub record JvmCaseField {
   name: String
   ty: JvmType
-  // Index into the enclosing generic type's type-parameter list when this
-  // field's DECLARED type is a bare type parameter (`Ok(value: T)` → 0 for
-  // `Result[T, E]`); `-1` when the field has a concrete type.  `ty` is always
-  // the erased `Object` for a `paramIdx >= 0` field; the concrete type is
-  // recovered at a match-bind site from the scrutinee's instantiation so the
-  // payload can be unboxed to its real primitive (#4877).
-  // No default (`-1` passed explicitly at every construction site): the pinned
-  // F# stage-0 emitter that mints the CI bootstrap drops a defaulted record
-  // field from its field registry, so `.paramIdx` access fails with `E5
-  // codegen: record 'JvmCaseField' missing field 'paramIdx'`.  Same constraint
-  // the sibling `JvmFuncSig.retGenericArgs`/`isIface` fields observe.
-  paramIdx: Int
-  // For each argument of this field's OWN declared instantiation (`xs:
-  // List[T]` → `[T]`): the index of the enclosing type's type parameter it
-  // names, `-1` for an argument that mentions none, `-2` for one that
-  // mentions a type parameter other than as a bare name (`List[Box[T]]`).
-  // Empty when no argument mentions a type parameter (`genericArgs` below
-  // then carries the instantiation itself).  `declTy` is the field's
-  // declared type, whose arguments these index.  Together they let a field
-  // read on an
-  // instantiated receiver (`b.xs` with `b: Box[Int]`) substitute the
-  // receiver's own arguments, so `b.xs[0]` reads an `Int` (#7918).  No
-  // default, as for `paramIdx`.
-  argParamIdx: List[Int]
-  declTy: Option[TypeExpr]
   // This field's declared default-value expression (`name: Type = expr`),
   // when the source `FieldDecl` carries one.  `None` for union-case fields
   // (no default syntax) and protected-type fields.  A construction call site that omits this
@@ -234,23 +95,6 @@ pub record JvmCaseField {
   // (#5908) — passed explicitly at every construction site, same reason as
   // `paramIdx` above.
   dflt: Option[Expr]
-  // This field's OWN declared-type generic instantiation arguments (#6957),
-  // via the SAME `returnTypeGenericArgs` helper a function's declared return
-  // type already uses (`rows: List[slice[Int]]` records `[slice[Int]]` here
-  // exactly as a function returning `List[slice[Int]]` would). Lets
-  // `Jvm.Codegen.scrutineeGenericArgs`'s field-access arm (03_match.l)
-  // recover a field-typed receiver's instantiation (`c.rows.add(...)`,
-  // `self.rows.add(...)`) the same way a bare local/parameter binding
-  // already does — without this, a field-access
-  // receiver fell through to `newList()` (no recorded args), so `.add()`'s
-  // `List[slice[Elem]]` interception (04_calls.l) and
-  // `applyIndexedElemOverrideNormalizingSlice` (02_exprs.l) never fired for
-  // it. Empty when the field's declared type is not itself a generic
-  // instantiation, or when no source `TypeExpr` is available at the
-  // construction site (the synthesised `@projectable` view-field site).
-  // No default per the JVM-codegen no-defaulted-field rule (see `paramIdx`
-  // above) — passed explicitly at every construction site.
-  genericArgs: List[TypeExpr]
 }
 
 // If `ty` is a bare reference to one of `tps` (a generic type parameter), return
@@ -318,77 +162,6 @@ pub func returnTypeGenericArgs(retOpt: in Option[TypeExpr]): List[TypeExpr] {
     }
     case None -> newList()
   }
-}
-
-// `JvmCaseField.argParamIdx` for a field declared as `ty` in a type with
-// type parameters `tps`: empty unless some argument of `ty`'s own
-// instantiation mentions one of them.
-pub func fieldArgParamIdx(ty: in Option[TypeExpr], tps: in List[String]): List[Int] {
-  val acc: List[Int] = newList()
-  if tps.count == 0 {
-    return acc
-  }
-  val raw = returnTypeGenericArgs(ty)
-  var mentions = false
-  var i = 0
-  while i < raw.count {
-    val idx = typeParamIndexOf(raw[i], tps)
-    if idx >= 0 {
-      acc.add(idx)
-      mentions = true
-    } else if containsTypeParam(raw[i], tps) {
-      acc.add(-2)
-      mentions = true
-    } else {
-      acc.add(-1)
-    }
-    i = i + 1
-  }
-  if not mentions {
-    val none: List[Int] = newList()
-    return none
-  }
-  acc
-}
-
-// Filters `returnTypeGenericArgs`'s result against a function's OWN generic
-// parameter names (#3613 follow-up). A truly generic function's declared
-// return-type args are the type PARAMETERS themselves (`func mapGet<K, V>(…):
-// Option[V]` → `[V]`), not a concrete instantiation — the caller's inferred
-// substitution is not visible from the declared signature alone, so trusting
-// a bare parameter name as if it were a resolved type produces a bogus
-// in-package class reference at a match-bind site (e.g. checkcasting to a
-// nonexistent "V" class). When any returned arg is a bare reference to one of
-// `typeParams`, the whole result is unusable — bail to empty so the payload
-// stays boxed (the safe, pre-#3613 fallback) instead of narrowing to garbage.
-pub func returnTypeGenericArgsFiltered(retOpt: in Option[TypeExpr], typeParams: in List[String]): List[TypeExpr] {
-  val raw = returnTypeGenericArgs(retOpt)
-  if typeParams.count == 0 {
-    return raw
-  }
-  var i = 0
-  while i < raw.count {
-    if containsTypeParam(raw[i], typeParams) {
-      return newList()
-    }
-    i = i + 1
-  }
-  raw
-}
-
-// The generic arguments of an async generator's call, which is the
-// generated `Iterable` of its declared element type `E`: `[E]`, the shape a
-// `List[E]` result has, so `for x in gen()` narrows each element to `E`
-// through `indexedElemTypeOverride` like a loop over a list (#7750).  Empty
-// when `E` mentions one of the function's own type parameters, as
-// `returnTypeGenericArgsFiltered` bails.
-pub func generatorIterableGenericArgs(retOpt: in Option[TypeExpr], typeParams: in List[String]): List[TypeExpr] {
-  val args: List[TypeExpr] = newList()
-  match retOpt {
-    case Some(te) -> if not containsTypeParam(te, typeParams) { args.add(te) }
-    case None -> ()
-  }
-  args
 }
 
 // Recursive tree-walk companion to `returnTypeGenericArgsFiltered`'s bail
@@ -566,19 +339,6 @@ func eagerlyResolveGenericArg(te: in TypeExpr, pkgName: in String, externTypes: 
   }
 }
 
-// As `eagerlyResolveGenericArg`, over a whole `retGenericArgs` list.
-pub func eagerlyResolveGenericArgs(
-  argsIn: in List[TypeExpr], pkgName: in String, externTypes: in Map[String, String]
-): List[TypeExpr] {
-  val result: List[TypeExpr] = newList()
-  var i = 0
-  while i < argsIn.count {
-    result.add(eagerlyResolveGenericArg(argsIn[i], pkgName, externTypes))
-    i = i + 1
-  }
-  result
-}
-
 // FuncCtx threads mutable state through expression and statement lowering.
 // `slotTicker` and `labelTicker` are singleton lists whose `.count` is the
 // current next-slot / next-label integer; `.add` advances them.
@@ -599,50 +359,10 @@ pub ref record FuncCtx {
   types: Map[String, JvmType]  // variable name → JVM type
   slotTicker: List[Int]         // length = next slot index
   labelTicker: List[Int]         // length = next label index
-  loopBreak: List[String]      // stack of loop exit labels (innermost last)
-  loopCont: List[String]      // stack of loop continue labels (innermost last)
   // Generator body context: when Some, EYield emits LYield; when None, EYield panics.
   genClass: Option[String]
-  // The generator's declared element type (`JVoid` outside a generator body).
-  // `lowerAsyncGenerator` boxes each yielded value by this type, so EYield
-  // coerces the yielded expression to it first — an erased `Object` operand
-  // (e.g. an element read from an un-narrowed collection) would otherwise be
-  // handed to a primitive box call (#7718).
-  genElemTy: JvmType
-  // Cross-package free-function call resolution (see JvmFuncSig).  Keyed by
-  // bare function name.  Empty for hand-built / generator-internal contexts.
-  funcSigs: Map[String, JvmFuncSig]
-  // Union case field types for precise match-binding (see JvmCaseField).
-  // Keyed by case class JVM name, e.g. "Pkg/Union$Case".  Record types are
-  // registered here too (keyed by their plain class name, e.g. "Pkg/Point")
-  // so record-field access and record-pattern binding resolve field types.
-  caseFields: Map[String, List[JvmCaseField]]
   // Extern-type alias → Java FQN, e.g. "Math" → "java.lang.Math".
   externTypes: Map[String, String]
-  // Whether the file currently being lowered has `import Std.String` in
-  // scope.  A String receiver's `.indexOf`/`.lastIndexOf` is NOT actually
-  // typed against `Std.String`'s `Option[Int]`-returning signature by the
-  // checker: `typechecker_exprs.l`'s method-call resolution
-  // (`resolveMethodCallPick`, `methodCandidatesFor`, `dotNamedCandidatesFor`)
-  // only ever considers a `TyUser` receiver, and `builtinMember`'s
-  // `TyPrim(PtString)` arm knows only `"length"`/`"isEmpty"` — so
-  // `s.indexOf(x)` types as lenient `TyError` regardless of whether
-  // `Std.String` is imported. `importsStdString` is therefore a purely
-  // codegen-side heuristic implementing the INTENDED per-file import-scoped
-  // UFCS extension (`Std.String.indexOf` should apply when the file imports
-  // it, the raw JDK `String.indexOf(String)I` intrinsic otherwise) — it does
-  // not mirror any checker-side invariant. `Std/String/indexOf@2`/
-  // `Std/String/lastIndexOf@2` are registered in `funcSigs` bundle-wide (any
-  // package pulling in `Std.String` seeds the shared registry for every
-  // OTHER file's `FuncCtx` too), so a bare presence check there cannot tell
-  // "should THIS file's `.indexOf` call resolve to the Option[Int] form" from
-  // "some unrelated file's does" — the two return different erasures on the
-  // stack. #6124: a file that never imports `Std.String` had its plain
-  // `Int`-typed `.indexOf` call silently rerouted through the Option[Int]
-  // form whenever some OTHER file in the same bundle imported `Std.String`,
-  // corrupting the local's runtime value (`ClassCastException: Option$Some
-  // cannot be cast to Integer`).  See `04_calls.l`'s indexOf/lastIndexOf arm.
-  importsStdString: Bool
   // Auto-FFI resolution context for JDK class loading.
   autoFfi: AutoFfiCtx
   // Declared JVM return type of the function being lowered.  An explicit
@@ -650,70 +370,6 @@ pub ref record FuncCtx {
   // method descriptor (e.g. a plain Double literal narrows to Float).  JVoid
   // for void functions and hand-built / generator-internal contexts.
   retTy: JvmType
-  // Pending cleanups for the current lexical scope chain, innermost last: a
-  // `defer { … }` or `finally` block, or the iterator a `for` loop closes
-  // (#7754).  A `defer` pushes its block here; the enclosing `lowerBlock`
-  // replays (and pops) the blocks it pushed on the normal fall-off path, and
-  // `return` / `break` / `continue` replay the still-pending cleanups before
-  // transferring control so they run on every non-exception exit.  The
-  // exception-unwind path is covered by a catch-all handler emitted around the
-  // protected region (#1833, mirrors MSIL #1477).
-  deferStack: List[DeferEntryJvm]
-  // `deferStack.count` captured at each enclosing loop's entry, innermost last.
-  // `break` / `continue` replay the defers pushed inside the loop body (indices
-  // >= this depth) before jumping, so a `defer` declared in a loop body runs on
-  // loop-exit and loop-continue as well as on fall-off.
-  loopDeferDepth: List[Int]
-  // Labelled loops currently being lowered (#7349): label -> the loop's index
-  // in loopBreak/loopCont/loopDeferDepth.
-  loopLabelIndex: Map[String, Int]
-  // Parallel to `deferStack`: the JVM local-variable slot holding the
-  // "already-replayed" flag for each active defer region (#2855).  Entry `i` is
-  // the int slot allocated by `lowerDeferRegion` / `lowerBlockExprWithDefer` and
-  // initialised to 0 at region entry.  `replayDefers` stores 1 to that slot
-  // before emitting each inline early-transfer replay so the catch-all handler
-  // (which covers the same region body) can skip re-running the defer when the
-  // replay itself throws — preventing the double-execution bug.  Always kept the
-  // same length as `deferStack`; `replayDefers` guards access with a list-bounds
-  // check (`i < ctx.deferRanSlots.count`).
-  deferRanSlots: List[Int]
-  // When `Some(cls)`, the function is an instance method whose receiver is at
-  // local slot 0 (a protected-type entry / helper).  `self` and bare field
-  // references (`tokens`, not `self.tokens`) resolve to `getfield`/`putfield`
-  // on `cls` when the name is one of `cls`'s fields (registered in `caseFields`).
-  // None for static functions, where bare unknown names fall back as before.
-  selfClass: Option[String]
-  // False in a member body `Lyric.SelfFields` resolved, or an inherited
-  // interface default: every field reference there is already `self.<name>`
-  // and a bare name is a binding or a module-level name, never a field of
-  // the receiver (#8264).  True elsewhere, where a bare name falls back to
-  // the receiver's field (`selfFieldType`).
-  var bareSelfFields: Bool
-  // True while a `val` or `for` pattern is bound (`lowerBindingPattern`).
-  // Such a pattern always binds its names — the type checker's `bindPattern`
-  // never reads a bare name there as a case — so a name that happens to match
-  // a union case or enum variant still gets its slot (#8264).
-  var bindingPattern: Bool
-  // Module-level `val NAME` declarations of the host package: name → JVM type.
-  // A bare reference to such a name lowers to `getstatic <hostClass>.<name>`
-  // (the `public static final` field emitted by `lowerFuncsToClass`).  The
-  // owning class is the package host class (`pkgName`).  Empty for hand-built
-  // / generator-internal contexts (m-2).
-  moduleVals: Map[String, JvmType]
-  // `config { … }` block fields in scope (docs/25-config-blocks.md, #3228):
-  // "<BlockName>/<fieldName>" -> JVM field type.  A qualified read
-  // (`Settings.port`) resolves through this map to `getstatic
-  // <pkgName>/<BlockName>.<fieldName>` — the field emitted by
-  // `Jvm.Lowering.lowerConfigBlock`'s synthesised `<clinit>`.  Config blocks
-  // are package-private (docs/25 §2.2), so the owning class is always
-  // `pkgName + "/" + BlockName`.  Empty for hand-built / generator-internal
-  // contexts, mirroring `moduleVals`.
-  configFieldTypes: Map[String, JvmType]
-  // JVM class names (e.g. "Pkg/Counter") of `opaque type` declarations in scope.
-  // An opaque type stores its fields privately as `$<name>` and exposes them via
-  // `$<name>()` accessor methods, so a field read on an opaque receiver lowers
-  // to `invokevirtual $<name>()` rather than a direct `getfield` (J3 M-3).
-  opaqueTypes: Map[String, Bool]
   // J2b closures (#2665): the package-shared accumulator of synthesised closure
   // classes.  An `ELambda` lowers to a `new <pkg>$Lambda$<n>` inner class that
   // implements the shared `<pkg>/Lyric$Lambda` functional interface
@@ -747,58 +403,8 @@ pub ref record FuncCtx {
   // no `out`/`inout` parameters.
   refParamSlot: Map[Int, Int]
   refParamElemType: Map[Int, JvmType]
-  // By-reference closure capture (#1479 v2 JVM equivalent, epic #1877 Stage 2).
-  // `hoistedVarNames` is the pre-pass set of names referenced inside any lambda
-  // in this function; a `var` local in this set is hoisted to a one-element
-  // typed array heap cell so the closure and enclosing scope share one mutable
-  // location.  When such a `var` is declared, its cell slot + logical element
-  // type are recorded in `hoistedCellSlot`/`hoistedCellType`; reads/writes of
-  // the name (here and in the closure) route through array element access
-  // (`aaload` / `aastore` + `astore` / `aload`).
-  hoistedVarNames: List[String]
   hoistedCellSlot: Map[String, Int]
   hoistedCellType: Map[String, JvmType]
-  // Method-call site key (`methodCallSiteKey`) -> the generic args of the
-  // call's result, for a call whose result type is decided only while it is
-  // lowered: `.indexOf`/`.lastIndexOf` routes through `Std.String`'s
-  // `Option[Int]` function when the LOWERED receiver is a `String`, which
-  // `scrutineeGenericArgs` cannot tell for a literal, interpolation,
-  // concatenation or call receiver (#8591). Recorded by `lowerMethodCall`,
-  // read by `scrutineeGenericArgs` after the call has been lowered. No
-  // default per the JVM-codegen no-defaulted-field rule; initialised
-  // `newMap()` at every `FuncCtx` construction site.
-  callSiteRetGenericArgs: Map[String, List[TypeExpr]]
-  // Wire-binding resolution (#5013): when lowering a `wire { }` block binding's
-  // init expression, `wireClassName` is the wire's JVM class name (e.g.
-  // "Pkg/WidgetWire") and `wireBindingTypes` maps every already-declared
-  // binding's name to its JVM type. A bare-name reference to an earlier
-  // binding *nested* anywhere inside the init expression (not just as the
-  // whole top-level init) resolves to `getstatic <wireClassName>.<name>`
-  // instead of falling through to the module-val / null fallback. Empty
-  // string / empty map for every non-wire-binding context.
-  wireClassName: String
-  wireBindingTypes: Map[String, JvmType]
-  // Structured concurrency (D119 slice S4 / D120): the stack of virtual-thread
-  // `ExecutorService` local slots for the enclosing `scope { }` blocks, innermost
-  // last.  `SScope` opens `Executors.newVirtualThreadPerTaskExecutor()` into a
-  // fresh slot and pushes it here; a `spawn e` lowered while this is non-empty
-  // submits a synthesized `Callable` closure to the innermost executor
-  // (`scopeExecSlots.last`) and yields a `Future`; a `spawn` outside any scope
-  // stays degenerate (runs `e` synchronously).  Empty for every non-scope
-  // context.  No default per the JVM-codegen no-defaulted-field rule;
-  // initialised `newList()` at every construction site.
-  scopeExecSlots: List[Int]
-  // Structured concurrency (D119 S4 / D120): for a `val t = spawn f(…)` binding
-  // whose slot holds a `Future` (a spawn inside a `scope { }`), the *logical*
-  // result type of the spawned call — `f`'s return JVM type (e.g. `JInt`).
-  // `await t` joins the `Future` (yielding `Object`) then unboxes to this type,
-  // so `await a + await b` sees two primitives rather than the both-`Object`
-  // arithmetic gap (#2862).  Only primitive-returning spawns bound by name are
-  // recorded; reference-returning spawns (used as references, no unboxing) and
-  // bare no-scope spawns (the binding already holds the value) need no entry.
-  // No default per the JVM-codegen no-defaulted-field rule; initialised
-  // `newMap()` at every construction site.
-  spawnResultTypes: Map[String, JvmType]
   // Lexical-scope slot base (general shadowing fix, #5191): the `slotTicker`
   // high-water mark captured when the current nested block was entered (via
   // `enterBlockScope`).  `allocSlot` reuses an existing slot for a re-bound
@@ -820,61 +426,6 @@ pub ref record FuncCtx {
   // `BlockScope`.  No default per the no-defaulted-field rule; initialised
   // `newList()` at every construction site.
   scopeUndo: List[ScopeUndo]
-  // Expected-constructor-owner hint stack (#5976): the JVM package (slash
-  // form, e.g. "Std/RegexSafe") of the parameter type a call argument is
-  // about to be coerced to, pushed by the general static-call argument loop
-  // immediately before lowering each argument and popped after.  A BARE
-  // (unqualified) case/record construction expression lowered while this is
-  // non-empty prefers the owner-scoped `<owner>::<name>` ctors entry over
-  // the bundle-global first-wins bare entry, so `errorMessage(TimedOut(...))`
-  // constructs the SAME package's `RegexError` that `errorMessage`'s own
-  // (now correctly own-package-resolved, #5976) parameter type declares,
-  // instead of whichever OTHER same-named-case package registered first.
-  // Mirrors MSIL's `collExpect`-driven tier in `pickCaseFqnByQualifier`,
-  // narrowly scoped to the one call-argument site that needs it rather than
-  // a full expected-type-propagation mechanism. No default per the
-  // JVM-codegen no-defaulted-field rule; initialised `newList()` at every
-  // construction site.
-  ctorExpectStack: List[String]
-  // #6640: as `ctorExpectStack`, but carries the FULL expected JVM class
-  // name (slash form, e.g. "Std/RegexSafe") instead of just its owning
-  // package — pushed/popped in lockstep with `ctorExpectStack` by the same
-  // `pushCtorExpect`/`popCtorExpect` pair.  `ctorExpectStack`'s package-only
-  // hint is enough to disambiguate a bare CTOR reference (a package can
-  // declare only one ctor/record per simple name), but a bare ENUM CASE
-  // reference needs the expected type's own name too — two different enums
-  // declared in the SAME package can share a case name (`enum Status {
-  // case Ok }` / `enum Health { case Ok }`), so `enumCaseClassForExpecting`
-  // consults this stack to resolve the genuinely unambiguous
-  // (package, TYPE, case)-scoped key instead of the (package, case)-only
-  // one. No default per the JVM-codegen no-defaulted-field rule;
-  // initialised `newList()` at every construction site.
-  ctorExpectClassStack: List[String]
-  // #6393: same-file `alias X = ...` table (simple name -> RHS `TypeExpr`),
-  // consulted by local-binding type-annotation resolution (`LBVal`/`LBLet`/
-  // `LBVar` in `05_stmts.l`) so a function-type alias annotation
-  // (`val f: Handler = ...`) registers exactly like the literal
-  // `(Int) -> Int` form already does — see `Lyric.BareFuncRef`'s module doc
-  // §2.  Threaded from the enclosing function's own `aliasTargets` at every
-  // top-level-function/module-val construction site; a context with no
-  // reachable file (wire-binding inits, generator bodies, instance-method
-  // bodies — out of scope for #6393, tracked as a follow-up) passes an empty
-  // map, the same as before this field existed.
-  //
-  // #6404/D-progress-748 CLOSED the multi-file-same-package visibility gap
-  // this comment used to flag here: `Lyric.TypeAliasResolve` now resolves
-  // every same-file (docs/19-concatenated) alias reference structurally,
-  // upfront, for every user-owned file — so THIS field is a no-op for a
-  // plain user file today. #6413 audited whether it could be deleted as a
-  // result and found it still load-bearing for one reachable, un-resolved
-  // path: `Jvm.Bridge`'s bundled-JAR build feeds STDLIB files (the
-  // transitive import closure) through the exact same `makeFuncCtx`/
-  // `lowerFunc` this field is threaded through, and those files are
-  // deliberately never run through `Lyric.TypeAliasResolve` (see that
-  // module's doc). Cross-package aliases stay out of scope on JVM (no
-  // shared cross-package context exists here, unlike MSIL's `CodegenCtx`)
-  // — see `Lyric.BareFuncRef`'s module doc and D-progress-752.
-  aliasTargets: Map[String, TypeExpr]
   // #7695: the ENCLOSING generic type's own type-parameter names (a generic
   // record/union method's `Box[T]` -> `["T"]`), so a BODY-local `val`/`var`/`let`
   // annotation that bare-names one of them (`var x: T`, `val y: List[T]`)
@@ -1311,28 +862,6 @@ func typeExprToJvmErasedExternLRaw(
   }
 }
 
-// A function's declared return type may itself be function-shaped
-// (`func makeAdder(x: Int): (Int) -> Int { ... }`). Peel one layer of
-// `TFunction`/`TParen` to recover the INNER return type invoking the
-// produced closure yields — e.g. `Int` for `(Int) -> Int` — so a call-chain
-// invocation of the closure (`makeAdder(1)(2)`) can unbox the uniform
-// `Object`-erased invoke ABI (#5563/#6392) back to its real static type
-// instead of leaving it `Object` all the way through arithmetic/comparison
-// lowering, which previously mis-dispatched two such doubly-erased operands
-// to string concatenation (#6398). `None` when the declared return type is
-// not function-shaped (nothing to recover) or absent.
-pub func closureRetTypeOf(
-  retOpt: in Option[TypeExpr],
-  owner: in String,
-  typeParams: in List[String],
-  externTypes: in Map[String, String],
-): Option[JvmType] {
-  match retOpt {
-    case Some(te) -> closureRetTypeOfTe(te, owner, typeParams, externTypes)
-    case None -> None
-  }
-}
-
 func closureRetTypeOfTe(
   te: in TypeExpr,
   owner: in String,
@@ -1373,15 +902,6 @@ pub func recordRetHeadOf(retOpt: in Option[TypeExpr]): List[String] {
       case _ -> newList()
     }
     case None -> newList()
-  }
-}
-
-pub func recordRetClassOf(
-  retOpt: in Option[TypeExpr], owner: in String, localRecordNames: in Map[String, Bool]
-): Option[String] {
-  match retOpt {
-    case Some(te) -> recordRetClassOfTe(te, owner, localRecordNames)
-    case None -> None
   }
 }
 
@@ -1443,54 +963,6 @@ func recordRetClassOfTe(te: in TypeExpr, owner: in String, localRecordNames: in 
       }
     }
     case _ -> None
-  }
-}
-
-// Bundle-wide generic-record return-class recovery (#6929): as
-// `recordRetClassOf`, but consulting the FULLY-POPULATED bundle-wide ctor
-// registry (`Jvm.Bridge.compileProjectToJarBundledWithRestored`'s `ctorReg`)
-// instead of a same-file-only
-// pre-scan, so a function whose return type is a generic record declared in
-// a DIFFERENT file — its own package, or a cross-package callee's package —
-// still resolves. `collectFileSigsSeeded`'s own `recordRetClassOf` call is
-// tried FIRST (same-file is always correct when it hits, and cheaper); this
-// is the fallback for when that same-file scan misses.
-//
-// `owner` is the FUNCTION's OWN declaring package (`collectFileSigsSeeded`'s
-// local `owner`, not a caller's): `ctorClassForBundle` checks a `<owner>::
-// <name>` scoped key first — the overwhelmingly common case where a
-// function returns a record declared in its OWN package — before the bare
-// bundle-global key. The bare fallback carries the accepted risk that two
-// same-named generic records in different packages resolve to the wrong one.
-//
-// Requires the CALLER to have fully populated `ctorReg` across every file
-// in the bundle (user + stdlib + restored) BEFORE calling
-// `collectFileSigsSeeded` for ANY file — `Jvm.Bridge`'s registration passes
-// run all `collectFileCtors` calls first, then all `collectFileSigsSeeded`
-// calls, specifically so this fallback never sees a partially-built
-// registry and silently misses a record declared in a file visited later.
-//
-// `externTypes` (the caller's own file-scoped extern-type alias table, e.g.
-// `ownAwareExternTypes(file, externSeed)`) gates the bare-name lookup: a
-// bare single-segment head that already resolves as a same-file/imported
-// `extern type` is NEVER a Lyric record, so `ctorReg` is never consulted for
-// it — otherwise an unrelated, differently-packaged record sharing that
-// exact bare name (e.g. `extern type JDict[K, V] = "java.util.concurrent.
-// ConcurrentHashMap"` in one package colliding with an unrelated `record
-// JDict` in another) would win the bare-key lookup and the extern-typed
-// function would get a bogus `checkcast` to that record's class — a real
-// regression caught by `emitProject alias-qualified GENERIC extern type
-// signature collision (JVM, TGenericApp)`, fixed alongside the original
-// #6929 fix.
-pub func recordRetClassOfBundle(
-  retOpt: in Option[TypeExpr],
-  owner: in String,
-  ctorReg: in Map[String, String],
-  externTypes: in Map[String, String],
-): Option[String] {
-  match retOpt {
-    case Some(te) -> recordRetClassOfBundleTe(te, owner, ctorReg, externTypes)
-    case None -> None
   }
 }
 

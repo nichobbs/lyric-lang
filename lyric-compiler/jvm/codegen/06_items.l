@@ -37,29 +37,16 @@ record LoweredModuleVal {
 func makeFuncCtx(
   pkgName: in String,
   className: in String,
-  funcSigs: in Map[String, JvmFuncSig],
-  caseFields: in Map[String, List[JvmCaseField]],
   externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   retTy: in JvmType,
-  moduleVals: in Map[String, JvmType],
-  configFieldTypes: in Map[String, JvmType],
-  opaqueTypes: in Map[String, Bool],
   closureAcc: in List[LClosure],
   usedRuntimeHelpers: in List[String],
-  importsStdString: in Bool,
-  // #6393: see `FuncCtx.aliasTargets`.
-  aliasTargets: in Map[String, TypeExpr],
 ): FuncCtx {
   val slots: Map[String, Int] = newMap()
   val types: Map[String, JvmType] = newMap()
   val slotTicker: List[Int] = newList()
   val labelTicker: List[Int] = newList()
-  val loopBreak: List[String] = newList()
-  val loopCont: List[String] = newList()
-  val deferStack: List[DeferEntryJvm] = newList()
-  val loopDeferDepth: List[Int] = newList()
-  val deferRanSlots: List[Int] = newList()
   FuncCtx(
     pkgName = pkgName,
     className = className,
@@ -67,43 +54,18 @@ func makeFuncCtx(
     types = types,
     slotTicker = slotTicker,
     labelTicker = labelTicker,
-    loopBreak = loopBreak,
-    loopCont = loopCont,
     genClass = None,
-    genElemTy = JVoid,
-    funcSigs = funcSigs,
-    caseFields = caseFields,
     externTypes = externTypes,
     autoFfi = autoFfi,
     retTy = retTy,
-    deferStack = deferStack,
-    loopDeferDepth = loopDeferDepth,
-    loopLabelIndex = newMap(),
-    deferRanSlots = deferRanSlots,
-    selfClass = None,
-    bareSelfFields = true,
-    bindingPattern = false,
-    moduleVals = moduleVals,
-    configFieldTypes = configFieldTypes,
-    opaqueTypes = opaqueTypes,
     closureAcc = closureAcc,
     usedRuntimeHelpers = usedRuntimeHelpers,
-    importsStdString = importsStdString,
     refParamSlot = newMap(),
     refParamElemType = newMap(),
-    hoistedVarNames = newList(),
     hoistedCellSlot = newMap(),
     hoistedCellType = newMap(),
-    callSiteRetGenericArgs = newMap(),
-    wireClassName = "",
-    wireBindingTypes = newMap(),
-    scopeExecSlots = newList(),
-    spawnResultTypes = newMap(),
     scopeBase = 0,
     scopeUndo = newList(),
-    ctorExpectStack = newList(),
-    ctorExpectClassStack = newList(),
-    aliasTargets = aliasTargets,
     typeParams = newList()
   )
 }
@@ -141,34 +103,6 @@ pub func holderAwareParamTypes(
       acc.add(holderParamType(elemTy))
     } else {
       acc.add(elemTy)
-    }
-    i = i + 1
-  }
-  acc
-}
-
-// The `JvmFuncSig.refElems` of a function/method: for each `out`/`inout`
-// parameter the JVM type of its place, `JVoid` for an `in` parameter.
-// Index-aligned with `params` and with `holderAwareParamTypes`.
-pub func holderAwareRefElems(
-  params: in List[Param],
-  pkgName: in String,
-  erase: in Bool,
-  typeParams: in List[String],
-  externTypes: in Map[String, String],
-): List[JvmType] {
-  val acc: List[JvmType] = newList()
-  var i = 0
-  while i < params.count {
-    val p = params[i]
-    if isHolderMode(p.mode) {
-      if erase {
-        acc.add(typeExprToJvmErasedExtern(p.ty, pkgName, typeParams, externTypes))
-      } else {
-        acc.add(typeExprToJvmExtern(p.ty, pkgName, externTypes))
-      }
-    } else {
-      acc.add(JVoid)
     }
     i = i + 1
   }
@@ -739,7 +673,7 @@ func tirFirstFunc(
     TirLower.tirNoteExtern(tir[0], decl.name)
     return None
   }
-  val d = astFuncDescriptor(decl, pkgName, originScopedExternTypes(decl, pkgName, externTypes), aliasTargets)
+  val d = astFuncDescriptor(decl, pkgName, externTypes, aliasTargets)
   TirLower.tirTryFunction(tir[0], env, decl.name, decl.params.count, d.name, d.params, d.ret)
 }
 
@@ -768,7 +702,7 @@ pub func lowerFunc(
     className,
     funcSigs,
     caseFields,
-    originScopedExternTypes(decl, pkgName, externTypes),
+    externTypes,
     autoFfi,
     moduleVals,
     configFieldTypes,
@@ -803,22 +737,7 @@ func lowerFuncScoped(
   val retTy = match resolvedRet { case Some(te) -> typeExprToJvmExtern(te, pkgName, externTypes); case None -> JVoid }
   val resolvedParams = resolveParamsFuncAlias(aliasTargets, decl.params)
 
-  val ctx = makeFuncCtx(
-    pkgName,
-    className,
-    funcSigs,
-    caseFields,
-    externTypes,
-    autoFfi,
-    retTy,
-    moduleVals,
-    configFieldTypes,
-    opaqueTypes,
-    closureAcc,
-    usedRuntimeHelpers,
-    importsStdString,
-    aliasTargets
-  )
+  val ctx = makeFuncCtx(pkgName, className, externTypes, autoFfi, retTy, closureAcc, usedRuntimeHelpers)
 
   val insns: List[LInsn] = newList()
 
@@ -1234,23 +1153,6 @@ func implParamTypesToJvm(params: in List[Param], pkgName: in String, externTypes
       acc.add(holderParamType(elemTy))
     } else {
       acc.add(elemTy)
-    }
-    i = i + 1
-  }
-  acc
-}
-
-// `holderAwareRefElems` for an extern-interface impl method, whose parameter
-// types `implTypeExprToJvm` resolves.
-func implParamRefElems(params: in List[Param], pkgName: in String, externTypes: in Map[String, String]): List[JvmType] {
-  val acc: List[JvmType] = newList()
-  var i = 0
-  while i < params.count {
-    val p = params[i]
-    if isHolderMode(p.mode) {
-      acc.add(implTypeExprToJvm(p.ty, pkgName, externTypes))
-    } else {
-      acc.add(JVoid)
     }
     i = i + 1
   }
@@ -3139,77 +3041,6 @@ pub func transitiveImportPathsJvm(markers: in Map[String, String], whole: in Lis
   paths
 }
 
-// As `collectFileSigs`, but resolving extern-type aliases against the file's
-// own declarations UNION `externSeed` — the extern types of the packages the
-// file imports (own declarations win).  A public signature written against an
-// imported extern type (e.g. `Std.Time.now(): Instant`, where `Instant` is an
-// `extern type` in `Std.TimeHost`) must resolve to the real JVM class in both
-// the registered sig and the emitted descriptor, or the method links against a
-// nonexistent `<pkg>/<Alias>` class at runtime.
-// A function-typed record field (`f: (A) -> R`) is called like a method,
-// `r.f(args)` (D-progress-952): register its RESULT under
-// `fnfield:<class>.<field>` so the call site can unbox/narrow the invoked
-// function's boxed result exactly as a declared function's call would.
-func registerFnFieldSig(
-  into: in Map[String, JvmFuncSig],
-  recClass: in String,
-  fieldName: in String,
-  fieldTy: in TypeExpr,
-  owner: in String,
-  recTps: in List[String],
-  externTypes: in Map[String, String],
-): Unit {
-  val key = "fnfield:" + recClass + "." + fieldName
-  if into.containsKey(key) {
-    return
-  }
-  match fnFieldRetTe(fieldTy) {
-    case Some(r) -> {
-      val noPs: List[JvmType] = newList()
-      into.add(
-        key,
-        JvmFuncSig(
-          owner = recClass,
-          params = noPs,
-          ret = typeExprToJvmErasedExtern(r, owner, recTps, externTypes),
-          paramNames = newList(),
-          paramDefaults = newList(),
-          paramModes = newList(),
-          refElems = newList(),
-          isIface = false,
-          retGenericArgs = eagerlyResolveGenericArgs(
-            returnTypeGenericArgsFiltered(Some(value = r), recTps),
-            owner,
-            externTypes
-          ),
-          closureRetTy = None,
-          recordRetClass = None,
-          retIsSelf = false,
-          retIsUnsigned = isUnsignedTypeExpr(r),
-          recordRetHead = recordRetHeadOf(Some(value = r)),
-          ownTypeParams = newList(),
-          declParamTypeExprs = newList(),
-          declRetTypeExprRaw = None,
-          declRetExternTypes = newMap(),
-          // Never `invoke*`'d by name — the call site reads the field's
-          // VALUE then invokes it through the lambda interface (D-progress-
-          // 952). Recorded for symmetry only.
-          jvmMethodName = fieldName
-        )
-      )
-    }
-    case None -> ()
-  }
-}
-
-func fnFieldRetTe(te: in TypeExpr): Option[TypeExpr] {
-  match te.kind {
-    case TFunction(_, r) -> Some(value = r)
-    case TParen(inner) -> fnFieldRetTe(inner)
-    case _ -> None
-  }
-}
-
 // Register the module-level `val` `decl` of package `owner` in the cross-package
 // registry under `val:`-prefixed keys when its emitted static-field type is
 // derivable without lowering the initialiser (see the IVal arm of
@@ -3230,23 +3061,7 @@ pub func registerModuleValSig(
             ret = vty,
             paramNames = newList(),
             paramDefaults = newList(),
-            paramModes = newList(),
-            refElems = newList(),
             isIface = false,
-            // The declared element / type arguments (#8281), so an
-            // indexed or matched read of the val narrows its erased
-            // `Object` element like a local with the same annotation.
-            retGenericArgs = moduleValGenericArgs(decl, owner, externTypes),
-            closureRetTy = None,
-            recordRetClass = None,
-            // A module-level `val`'s type is never `Self`.
-            retIsSelf = false,
-            retIsUnsigned = false,
-            recordRetHead = newList(),
-            ownTypeParams = newList(),
-            declParamTypeExprs = newList(),
-            declRetTypeExprRaw = None,
-            declRetExternTypes = newMap(),
             // `getstatic`, never `invoke*` — recorded for symmetry.
             jvmMethodName = vname
           )
@@ -3514,31 +3329,10 @@ pub func collectFileSigsSeeded(
   // pre-pass — see `Lyric.TypeAliasResolve`'s module doc and
   // `docs/03-decision-log.md` D-progress-752.
   val aliasTargets = BareFuncRef.collectFuncAliasTargets(file)
-  // Same-file record names for `recordRetClassOf` (#6399): a bare pre-scan of
-  // every `record` item declared in this file lets the return-type
-  // computation below recover a LOCAL generic record's own raw class
-  // (`Box[Int]` -> `Some("<owner>/Box")`) regardless of declaration order —
-  // a function may be declared before the record it returns.
-  val localRecordNames: Map[String, Bool] = newMap()
-  var ri = 0
-  while ri < file.items.count {
-    match file.items[ri].kind {
-      case IRecord(rd) -> localRecordNames.add(rd.name, true)
-      // #6528: `IExposedRec` carries the identical `RecordDecl` shape as
-      // `IRecord` — same pre-scan, so a same-file generic `exposed record`
-      // returned by a function declared earlier in the file also resolves.
-      case IExposedRec(rd) -> localRecordNames.add(rd.name, true)
-      case _ -> ()
-    }
-    ri = ri + 1
-  }
   var i = 0
   while i < file.items.count {
     match file.items[i].kind {
       case IFunc(decl) -> {
-        // A specialised copy of another package's generic resolves its type
-        // names in that package's scope (D-progress-967).
-        val fnExternTypes = originScopedExternTypes(decl, dottedPathOfSegments(file.packageDecl.path.segments), externTypes)
         // An `out`/`inout` parameter is declared as its place reference
         // `Lyric$Ref$<K>` in the JVM descriptor (#1763, D183), so the registry
         // records that type, the place's own type (`refElems`) and the
@@ -3553,24 +3347,16 @@ pub func collectFileSigsSeeded(
         // #6393: resolve each param's declared type through a function-type
         // alias before erasure — see the `aliasTargets` comment above.
         val resolvedParams = resolveParamsFuncAlias(aliasTargets, decl.params)
-        val params = holderAwareParamTypes(resolvedParams, owner, false, sigTps, fnExternTypes)
+        val params = holderAwareParamTypes(resolvedParams, owner, false, sigTps, externTypes)
         val paramNames: List[String] = newList()
         val paramDefaults: List[Option[Expr]] = newList()
-        val paramModes: List[ParamMode] = newList()
         var pi = 0
         while pi < decl.params.count {
           paramNames.add(decl.params[pi].name)
           paramDefaults.add(decl.params[pi].dflt)
-          paramModes.add(decl.params[pi].mode)
           pi = pi + 1
         }
-        // #6393: resolve the declared return type through a function-type
-        // alias too, feeding `ret`/`sigClosureRetTy` below — see the
-        // `aliasTargets` comment above.  `retGenericArgs`/`recordRetClass`
-        // stay on the ORIGINAL `decl.ret`: neither ever matches a bare
-        // `TRef` naming a function-type alias (no generic args, no known
-        // record name), so resolving through the alias there would be a
-        // no-op at best.
+        // The declared return type, through a function-type alias (#6393).
         val resolvedRet = match decl.ret {
           case Some(te) -> Some(value = BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, te))
           case None -> None
@@ -3584,59 +3370,9 @@ pub func collectFileSigsSeeded(
           JRef(className = "java/lang/Object")
         } else {
           match resolvedRet {
-            case Some(te) -> typeExprToJvmErasedExtern(te, owner, sigTps, fnExternTypes)
+            case Some(te) -> typeExprToJvmErasedExtern(te, owner, sigTps, externTypes)
             case None -> JVoid
           }
-        }
-        // The async-generator arm above claims `ret` for the synthesised
-        // generator object, not `decl.ret` itself — closureRetTy must come
-        // from the SAME source `ret` was derived from, or a generator
-        // factory declared `(...) -> R` would wrongly register R as its own
-        // invoke-result type.
-        // Explicitly annotated: an un-annotated if/else with a bare `None`
-        // arm degrades to Option<object> under the self-hosted MSIL
-        // emitter's context-free lowering (#4965 family) — caught by the
-        // ilverify gate as a stack-type mismatch in this very function.
-        val sigClosureRetTy: Option[JvmType] = if decl.isAsync and funcBodyContainsYield(decl) {
-          None
-        } else {
-          closureRetTypeOf(resolvedRet, owner, sigTps, fnExternTypes)
-        }
-        // Same generator exclusion as `sigClosureRetTy` above: the actual
-        // runtime return is the synthesised generator object, not `decl.ret`,
-        // so recovering a record class from `decl.ret` would be wrong there.
-        val sigRecordRetClass: Option[String] = if decl.isAsync and funcBodyContainsYield(decl) {
-          None
-        } else {
-          match recordRetClassOf(decl.ret, owner, localRecordNames) {
-            case Some(cls) -> Some(value = cls)
-            case None -> recordRetClassOfBundle(decl.ret, owner, ctorReg, externTypes)
-          }
-        }
-        // #6754 (finding 1.2a): same async-generator exclusion as
-        // `sigClosureRetTy`/`sigRecordRetClass` above — the synthesised
-        // generator object is never `UInt`/`ULong`, only `resolvedRet` (the
-        // ACTUAL declared return, alias-resolved) is.
-        val sigRetIsUnsigned: Bool = if decl.isAsync and funcBodyContainsYield(decl) {
-          false
-        } else {
-          match resolvedRet {
-            case Some(te) -> isUnsignedTypeExpr(te)
-            case None -> false
-          }
-        }
-        // The raw declared parameter TypeExprs, index-aligned with
-        // `paramNames` — feeds `inferGenericReturnArgsFromCallArgs`'s
-        // per-parameter unification at a call site where the DECLARED return
-        // depends on this function's own type params (`Option[V]` for
-        // `mapGet[K, V]`), so `returnTypeGenericArgsFiltered`'s conservative
-        // bail above doesn't leave every such call's match/index-bound
-        // result erased to `Object` (#7337).
-        val declParamTypeExprsForSig: List[TypeExpr] = newList()
-        var dpi = 0
-        while dpi < resolvedParams.count {
-          declParamTypeExprsForSig.add(resolvedParams[dpi].ty)
-          dpi = dpi + 1
         }
         val sig = JvmFuncSig(
           owner = owner,
@@ -3644,38 +3380,7 @@ pub func collectFileSigsSeeded(
           ret = ret,
           paramNames = paramNames,
           paramDefaults = paramDefaults,
-          paramModes = paramModes,
-          refElems = holderAwareRefElems(resolvedParams, owner, false, sigTps, fnExternTypes),
           isIface = false,
-          // An async generator's call is the generated `Iterable`, whose one
-          // type argument is the declared element type -- not the element
-          // type's own arguments, which would narrow each `Option[Int]` a
-          // `for` reads to `Integer` (#7750).
-          retGenericArgs = eagerlyResolveGenericArgs(
-            if decl.isAsync and funcBodyContainsYield(decl) {
-              generatorIterableGenericArgs(decl.ret, sigTps)
-            } else {
-              returnTypeGenericArgsFiltered(decl.ret, sigTps)
-            },
-            owner,
-            fnExternTypes
-          ),
-          closureRetTy = sigClosureRetTy,
-          recordRetClass = sigRecordRetClass,
-          // A free function's return type is never `Self` (only legal on an
-          // interface/impl/record method signature) — always false here.
-          retIsSelf = false,
-          retIsUnsigned = sigRetIsUnsigned,
-          recordRetHead = newList(),
-          ownTypeParams = sigTps,
-          declParamTypeExprs = declParamTypeExprsForSig,
-          // Same async-generator exclusion as `sigClosureRetTy`/
-          // `sigRecordRetClass`/`sigRetIsUnsigned` above: the synthesised
-          // generator object is never a generic instantiation of this
-          // function's own type params, only `resolvedRet` (the actual
-          // declared return) is.
-          declRetTypeExprRaw = if decl.isAsync and funcBodyContainsYield(decl) { None } else { resolvedRet },
-          declRetExternTypes = fnExternTypes,
           // A no-op (returns `decl.name` unchanged) for a plain free
           // function; mangles a dot-named function's name into
           // `TypeName$member` — see `jvmDotMethodName`'s doc comment (#7501).
@@ -3747,15 +3452,6 @@ pub func collectFileSigsSeeded(
         // package-scoped key or its qualified key, so it has no bundle-wide bare
         // key (`siteDotNamedSigJvm`, `resolveGeneralFuncSig`).  Only a wire's
         // factory keeps a bare `Wire.method` key (`registerStaticWireSig`).
-        // #6393: a "bareref:"-prefixed key marks `decl.name` as eligible to
-        // be referenced bare as a first-class function value (`apply(double,
-        // 21)`) — see `Lyric.BareFuncRef.isEligibleBareFuncRefTarget` and the
-        // matching lookup at the `lowerExpr` EPath fallback
-        // (`jvm/codegen/02_exprs.l`).  Reuses `sig` as-is: only its
-        // `params.count` (the forwarding closure's arity) is read back.
-        if BareFuncRef.isEligibleBareFuncRefTarget(decl) and not into.containsKey("bareref:" + scopedKey) {
-          into.add("bareref:" + scopedKey, sig)
-        }
       }
       case IProtected(decl) -> {
         // J3 M-3: register each protected entry / helper method under the
@@ -3771,43 +3467,6 @@ pub func collectFileSigsSeeded(
             }
             case PMFunc(fn) -> {
               registerInstanceSigErased(into, protClass, fn.name, fn.params, fn.ret, owner, protTps, externTypes)
-            }
-            case PMField(pf) -> {
-              match pf {
-                case PFVar(name, ty, _, _, _, _) -> registerFieldElemSig(
-                  into,
-                  protClass,
-                  name,
-                  ty,
-                  owner,
-                  protTps,
-                  externTypes,
-                  ctorReg,
-                  localRecordNames
-                )
-                case PFLet(name, ty, _, _, _, _) -> registerFieldElemSig(
-                  into,
-                  protClass,
-                  name,
-                  ty,
-                  owner,
-                  protTps,
-                  externTypes,
-                  ctorReg,
-                  localRecordNames
-                )
-                case PFImmutable(f) -> registerFieldElemSig(
-                  into,
-                  protClass,
-                  f.name,
-                  f.ty,
-                  owner,
-                  protTps,
-                  externTypes,
-                  ctorReg,
-                  localRecordNames
-                )
-              }
             }
             case _ -> ()
           }
@@ -3838,8 +3497,6 @@ pub func collectFileSigsSeeded(
               )
             }
             case RMField(f) -> {
-              registerFieldElemSig(into, recClass, f.name, f.ty, owner, recTps, externTypes, ctorReg, localRecordNames)
-              registerFnFieldSig(into, recClass, f.name, f.ty, owner, recTps, externTypes)
             }
             case _ -> ()
           }
@@ -3870,8 +3527,6 @@ pub func collectFileSigsSeeded(
               )
             }
             case RMField(f) -> {
-              registerFieldElemSig(into, recClass, f.name, f.ty, owner, recTps, externTypes, ctorReg, localRecordNames)
-              registerFnFieldSig(into, recClass, f.name, f.ty, owner, recTps, externTypes)
             }
             case _ -> ()
           }
@@ -3955,19 +3610,7 @@ pub func collectFileSigsSeeded(
           ret = JRef(className = distClass),
           paramNames = noParamNames,
           paramDefaults = noParamDefaults,
-          paramModes = noParamModes,
-          refElems = newList(),
           isIface = false,
-          retGenericArgs = newList(),
-          closureRetTy = None,
-          recordRetClass = None,
-          retIsSelf = false,
-          retIsUnsigned = false,
-          recordRetHead = newList(),
-          ownTypeParams = newList(),
-          declParamTypeExprs = newList(),
-          declRetTypeExprRaw = None,
-          declRetExternTypes = newMap(),
           // Lives on `distClass`, its OWN dedicated class — nothing to
           // mangle against (#7501).
           jvmMethodName = "from"
@@ -3997,20 +3640,7 @@ pub func collectFileSigsSeeded(
           ret = JRef(className = "Std/Core/Result"),
           paramNames = noParamNames,
           paramDefaults = noParamDefaults,
-          paramModes = noParamModes,
-          refElems = newList(),
           isIface = false,
-          retGenericArgs = eagerlyResolveGenericArgs(rawArgs, owner, externTypes),
-          closureRetTy = None,
-          recordRetClass = None,
-          retIsSelf = false,
-          // `Type.tryFrom(x)` is `ECall(EMember(…), …)` — same as `fromSig`.
-          retIsUnsigned = false,
-          recordRetHead = newList(),
-          ownTypeParams = newList(),
-          declParamTypeExprs = newList(),
-          declRetTypeExprRaw = None,
-          declRetExternTypes = newMap(),
           // Lives on `distClass`, its OWN dedicated class — nothing to
           // mangle against (#7501).
           jvmMethodName = "tryFrom"
@@ -4125,42 +3755,6 @@ pub func collectFileSigsSeeded(
           while mi < decl.members.count {
             match decl.members[mi] {
               case OMField(f) -> {
-                registerFieldElemSig(into, opqCls, f.name, f.ty, owner, opqTps, externTypes, ctorReg, localRecordNames)
-                val fkey = "field:" + f.name
-                if not into.containsKey(fkey) {
-                  val fPs: List[JvmType] = newList()
-                  into.add(
-                    fkey,
-                    JvmFuncSig(
-                      owner = opqCls,
-                      params = fPs,
-                      // Extern-alias + generic-erasure aware (same reason as the
-                      // opaque-field arm of `collectFileCasesExtern`): the
-                      // accessor's declared return otherwise names `<pkg>/<Alias>`.
-                      ret = typeExprToJvmErasedExtern(f.ty, owner, opqTps, externTypes),
-                      paramNames = newList(),
-                      paramDefaults = newList(),
-                      paramModes = newList(),
-                      refElems = newList(),
-                      isIface = false,
-                      retGenericArgs = eagerlyResolveGenericArgs(returnTypeGenericArgsFiltered(Some(f.ty), opqTps), owner, externTypes),
-                      closureRetTy = None,
-                      recordRetClass = None,
-                      // An opaque field accessor's declared type is never `Self`.
-                      retIsSelf = false,
-                      retIsUnsigned = false,
-                      recordRetHead = newList(),
-                      ownTypeParams = newList(),
-                      declParamTypeExprs = newList(),
-                      declRetTypeExprRaw = None,
-                      declRetExternTypes = newMap(),
-                      // The call site (02_exprs.l) derives the accessor name
-                      // itself, as `"$" + memberName`, so this is unused —
-                      // recorded for symmetry/documentation only.
-                      jvmMethodName = "$" + f.name
-                    )
-                  )
-                }
               }
               case OMInvariant(_) -> ()
             }
@@ -4272,22 +3866,7 @@ pub func collectFileSigsSeeded(
             ret = JRef(className = enumCls),
             paramNames = newList(),
             paramDefaults = newList(),
-            paramModes = newList(),
-            refElems = newList(),
             isIface = false,
-            retGenericArgs = newList(),
-            closureRetTy = None,
-            recordRetClass = None,
-            // An enum case value's type is never `Self`.
-            retIsSelf = false,
-            // Keyed `enum:`/`enumcase:`-prefixed, never a bare name, and a
-            // nullary case reference is `EMember`, never `ECall`.
-            retIsUnsigned = false,
-            recordRetHead = newList(),
-            ownTypeParams = newList(),
-            declParamTypeExprs = newList(),
-            declRetTypeExprRaw = None,
-            declRetExternTypes = newMap(),
             // `getstatic`, never `invoke*` — recorded for symmetry.
             jvmMethodName = ecn
           )
@@ -4368,30 +3947,6 @@ pub func collectFileSigsSeeded(
       }
     }
     i = i + 1
-  }
-}
-
-// The generic arguments of a module-level `val`'s explicit annotation
-// (`List[String]` -> `[String]`, `slice[T]`/`array[N, T]` -> `[T]`), resolved
-// in the declaring package's context; empty without an annotation.
-func moduleValGenericArgs(decl: in ValDecl, owner: in String, externTypes: in Map[String, String]): List[TypeExpr] {
-  match decl.ty {
-    case Some(te) -> {
-      val noParams: List[String] = newList()
-      val viaApp = annotationGenericArgsFiltered(te, noParams)
-      if viaApp.count > 0 {
-        eagerlyResolveGenericArgs(viaApp, owner, externTypes)
-      } else {
-        val elems: List[TypeExpr] = newList()
-        match te.kind {
-          case TSlice(elem) -> elems.add(elem)
-          case TArray(_, elem) -> elems.add(elem)
-          case _ -> ()
-        }
-        eagerlyResolveGenericArgs(elems, owner, externTypes)
-      }
-    }
-    case None -> newList()
   }
 }
 
@@ -4505,22 +4060,12 @@ func registerInstanceSigErased(
   }
   val paramNames: List[String] = newList()
   val paramDefs: List[Option[Expr]] = newList()
-  val modes: List[ParamMode] = newList()
   var pi = 0
   while pi < filteredParams.count {
     paramNames.add(filteredParams[pi].name)
     paramDefs.add(filteredParams[pi].dflt)
-    modes.add(filteredParams[pi].mode)
     pi = pi + 1
   }
-  // Declared return is (or paren-wraps) bare `Self` — mirrors
-  // `isSelfTypeExprJvm`'s param usage below, applied to the return slot
-  // (#6431). `retOpt`/`retIsSelf` are computed from the RAW (unstripped)
-  // signature, matching how `retGenericArgs`/`closureRetTy` are derived
-  // above; a call site substitutes this against the receiver's own known
-  // concrete class rather than the erased `ret` (which stays `Object`,
-  // matching the interface slot's descriptor).
-  val retIsSelf = match retOpt { case Some(te) -> isSelfTypeExprJvm(te); case None -> false }
   val key = className + "#" + methodName
   addMethodSigJvm(
     into,
@@ -4531,21 +4076,7 @@ func registerInstanceSigErased(
       ret = ret,
       paramNames = paramNames,
       paramDefaults = paramDefs,
-      paramModes = modes,
-      refElems = holderAwareRefElems(filteredParams, owner, true, typeParams, externTypes),
       isIface = false,
-      retGenericArgs = eagerlyResolveGenericArgs(returnTypeGenericArgsFiltered(retOpt, typeParams), owner, externTypes),
-      closureRetTy = closureRetTypeOf(retOpt, owner, typeParams, externTypes),
-      recordRetClass = None,
-      retIsSelf = retIsSelf,
-      // A distinct type's `$value` accessor carries it so stringification
-      // formats a `UInt`/`ULong` underlying value unsigned (D-progress-968).
-      retIsUnsigned = match retOpt { case Some(te) -> isUnsignedTypeExpr(te); case None -> false },
-      recordRetHead = newList(),
-      ownTypeParams = newList(),
-      declParamTypeExprs = newList(),
-      declRetTypeExprRaw = None,
-      declRetExternTypes = newMap(),
       // `invokevirtual`/`invokeinterface` under its own plain name —
       // never a dot-named registrant, nothing to mangle.
       jvmMethodName = methodName
@@ -4575,16 +4106,13 @@ func registerInstanceSigImplExtern(
   val ret = match retOpt { case Some(te) -> implTypeExprToJvm(te, owner, externTypes); case None -> JVoid }
   val paramNames: List[String] = newList()
   val paramDefs: List[Option[Expr]] = newList()
-  val modes: List[ParamMode] = newList()
   var pi = 0
   while pi < filteredParams.count {
     paramNames.add(filteredParams[pi].name)
     paramDefs.add(filteredParams[pi].dflt)
-    modes.add(filteredParams[pi].mode)
     pi = pi + 1
   }
   val noTypeParams: List[String] = newList()
-  val retIsSelf = match retOpt { case Some(te) -> isSelfTypeExprJvm(te); case None -> false }
   val key = className + "#" + methodName
   addMethodSigJvm(
     into,
@@ -4595,233 +4123,12 @@ func registerInstanceSigImplExtern(
       ret = ret,
       paramNames = paramNames,
       paramDefaults = paramDefs,
-      paramModes = modes,
-      refElems = implParamRefElems(filteredParams, owner, externTypes),
       isIface = false,
-      retGenericArgs = eagerlyResolveGenericArgs(
-        returnTypeGenericArgsFiltered(retOpt, noTypeParams),
-        owner,
-        externTypes
-      ),
-      closureRetTy = closureRetTypeOf(retOpt, owner, noTypeParams, externTypes),
-      recordRetClass = None,
-      retIsSelf = retIsSelf,
-      retIsUnsigned = false,
-      recordRetHead = newList(),
-      ownTypeParams = newList(),
-      declParamTypeExprs = newList(),
-      declRetTypeExprRaw = None,
-      declRetExternTypes = newMap(),
       // `invokevirtual`/`invokeinterface` under its own plain name —
       // never a dot-named registrant, nothing to mangle.
       jvmMethodName = methodName
     )
   )
-}
-
-// Register a record/protected/opaque field's DECLARED `slice[Elem]` /
-// `List[Elem]` element type — or a `Map[K, V]` field's VALUE type `V`
-// (#5451) — under the pseudo-key `elem:<class>#<field>` (#5444, following
-// the `field:` / `enum:` / `enumcase:` funcSigs-key precedents).
-// `indexedElemTypeOverride`'s `EMember` / bare-self-field arms consult it so
-// an indexed element read through a FIELD receiver (`self.mws[self.idx]` —
-// the lyric-web `MiddlewareChain` shape; `self.sessions[id]` — a
-// `Map[String, SessionData]` field, the lyric-session shape) narrows the
-// erased `Object` element back to its concrete class.
-// The element is resolved eagerly against the DECLARING file's own
-// `owner`/`externTypes` (like `retGenericArgs`, #5050), so a cross-package
-// consumer reading the field sees the real class, never its own in-package
-// guess.  Only genuinely-narrowing elements are registered: the declaration's
-// own generic params (erase to Object), `Object` itself, and nested
-// slice/List/Map elements (`JArray` — `coerceArgTo` has no Object→array
-// narrowing arm, mirroring `indexedElemTypeOverride`'s caution) are all
-// skipped, so a registered entry's `ret` can be applied unconditionally at
-// the read site.  Only `V` is ever recorded for a Map field — `K` is never
-// consulted by an indexed VALUE read, and this registry holds a single
-// `JvmFuncSig.ret`, not a `[K, V]` list.
-func registerFieldElemSig(
-  into: in Map[String, JvmFuncSig],
-  className: in String,
-  fieldName: in String,
-  fty: in TypeExpr,
-  owner: in String,
-  typeParams: in List[String],
-  externTypes: in Map[String, String],
-  ctorReg: in Map[String, String],
-  localRecordNames: in Map[String, Bool],
-): Unit {
-  registerFieldRecordClass(into, className, fieldName, fty, owner, externTypes, ctorReg, localRecordNames)
-  val elems: List[TypeExpr] = newList()
-  match fty.kind {
-    case TSlice(elem) -> elems.add(elem)
-    case TArray(_, elem) -> elems.add(elem)
-    case TGenericApp(head, args) -> {
-      if head.segments.count == 1 and lastSegment(head) == "List" and args.count == 1 {
-        match args[0] {
-          case TAType(inner) -> elems.add(inner)
-          case TAValue(_) -> ()
-        }
-      } else if head.segments.count == 1 and lastSegment(head) == "Map" and args.count == 2 {
-        match args[1] {
-          case TAType(v) -> elems.add(v)
-          case TAValue(_) -> ()
-        }
-      }
-    }
-    case TParen(inner) -> {
-      registerFieldElemSig(into, className, fieldName, inner, owner, typeParams, externTypes, ctorReg, localRecordNames)
-      return
-    }
-    case _ -> ()
-  }
-  if elems.count != 1 {
-    return
-  }
-  if typeParamIndexOf(elems[0], typeParams) >= 0 {
-    return
-  }
-  // A generic-record element (`List[DraftRow[D]]`) erases to `Object` in
-  // `typeExprToJvmErasedExtern`, but its raw class is known: resolve it the
-  // way a generic-record return type is resolved (#6929), so a field read on
-  // an element of this field (`for r in rs.rows { r.id }`) narrows to the
-  // record instead of failing J007 on an `Object` receiver (#7378).
-  val elemJvm = match typeExprToJvmErasedExtern(elems[0], owner, typeParams, externTypes) {
-    case JRef(erased) -> {
-      if erased == "java/lang/Object" {
-        match fieldElemRecordClass(elems[0], owner, ctorReg, externTypes, localRecordNames) {
-          case Some(cls) -> JRef(className = cls)
-          case None -> JRef(className = erased)
-        }
-      } else {
-        JRef(className = erased)
-      }
-    }
-    case other -> other
-  }
-  val usable = match elemJvm {
-    case JRef(cls) -> cls != "java/lang/Object"
-    case JArray(_) -> false
-    case JVoid -> false
-    case _ -> true
-  }
-  if not usable {
-    return
-  }
-  addFieldPseudoSig(into, "elem:" + className + "#" + fieldName, className, fieldName, elemJvm)
-}
-
-// Register a field whose declared type is a generic record (`grid:
-// Grid[Customer]`) under `fieldcls:<class>#<field>` with the record's class
-// (#7918).  Such a field's JVM type is the erased `Object` when the record
-// is declared in another package, so a read of it narrows to this class
-// (`lowerExpr`'s record-field arm, `fieldClassOf`), and a field read or
-// indexed element read on the value then resolves against the record.  The
-// class is resolved against the DECLARING file, like `elem:` entries.
-func registerFieldRecordClass(
-  into: in Map[String, JvmFuncSig],
-  className: in String,
-  fieldName: in String,
-  fty: in TypeExpr,
-  owner: in String,
-  externTypes: in Map[String, String],
-  ctorReg: in Map[String, String],
-  localRecordNames: in Map[String, Bool],
-): Unit {
-  match fty.kind {
-    case TGenericApp(head, _) -> {
-      val last = lastSegment(head)
-      if head.segments.count == 1 and (last == "List" or last == "Map" or last == "Option" or last == "Result") {
-        return
-      }
-    }
-    case _ -> return
-  }
-  match fieldElemRecordClass(fty, owner, ctorReg, externTypes, localRecordNames) {
-    case Some(cls) -> addFieldPseudoSig(
-      into,
-      "fieldcls:" + className + "#" + fieldName,
-      className,
-      fieldName,
-      JRef(className = cls)
-    )
-    case None -> ()
-  }
-}
-
-// A field pseudo-key entry (`elem:`/`fieldcls:`), consulted only for its
-// `.ret`; the first registration of a key wins.
-func addFieldPseudoSig(
-  into: in Map[String, JvmFuncSig],
-  key: in String,
-  className: in String,
-  fieldName: in String,
-  ret: in JvmType,
-): Unit {
-  if into.containsKey(key) {
-    return
-  }
-  val noPs: List[JvmType] = newList()
-  val noNames: List[String] = newList()
-  val noDefs: List[Option[Expr]] = newList()
-  val noModes: List[ParamMode] = newList()
-  val noRga: List[TypeExpr] = newList()
-  into.add(
-    key,
-    JvmFuncSig(
-      owner = className,
-      params = noPs,
-      ret = ret,
-      paramNames = noNames,
-      paramDefaults = noDefs,
-      paramModes = noModes,
-      refElems = newList(),
-      isIface = false,
-      retGenericArgs = noRga,
-      closureRetTy = None,
-      recordRetClass = None,
-      // A field's declared element type is never `Self`.
-      retIsSelf = false,
-      retIsUnsigned = false,
-      recordRetHead = newList(),
-      ownTypeParams = newList(),
-      declParamTypeExprs = newList(),
-      declRetTypeExprRaw = None,
-      declRetExternTypes = newMap(),
-      // A pseudo-key entry consulted only for its `.ret`/generic-arg
-      // fields, never `invoke*`'d — recorded for symmetry.
-      jvmMethodName = fieldName
-    )
-  )
-}
-
-// The raw class of a generic-record field element: the bundle-wide
-// constructor registry first (covers a record declared in another file or
-// package), then this file's own records (`collectFileSigs`'s single-file
-// path has an empty registry).
-func fieldElemRecordClass(
-  te: in TypeExpr,
-  owner: in String,
-  ctorReg: in Map[String, String],
-  externTypes: in Map[String, String],
-  localRecordNames: in Map[String, Bool],
-): Option[String] {
-  match te.kind {
-    case TGenericApp(head, _) -> {
-      if head.segments.count == 1 and externTypes.containsKey(head.segments[0]) {
-        return None
-      }
-      match recordRetClassOfBundleTe(te, owner, ctorReg, externTypes) {
-        case Some(cls) -> return Some(value = cls)
-        case None -> ()
-      }
-      if head.segments.count == 1 and localRecordNames.containsKey(head.segments[0]) {
-        return Some(value = owner + "/" + head.segments[0])
-      }
-      None
-    }
-    case TParen(inner) -> fieldElemRecordClass(inner, owner, ctorReg, externTypes, localRecordNames)
-    case _ -> None
-  }
 }
 
 /// Point the `<class>#<method>` signatures `file`'s own record, exposed
@@ -4976,19 +4283,12 @@ func registerIfaceSig(
   }
   val pNames: List[String] = newList()
   val pDefs: List[Option[Expr]] = newList()
-  val pModes: List[ParamMode] = newList()
   var pi = 0
   while pi < realParams.count {
     pNames.add(realParams[pi].name)
     pDefs.add(realParams[pi].dflt)
-    pModes.add(realParams[pi].mode)
     pi = pi + 1
   }
-  // Recorded for symmetry with `registerInstanceSigErased`, even though an
-  // interface-typed receiver's call-site codegen never consults it (an
-  // interface method's `Self` return stays erased — `sig.isIface = true`
-  // gates the call site's checkcast substitution off, #6431).
-  val retIsSelf = match retOpt { case Some(te) -> isSelfTypeExprJvm(te); case None -> false }
   val key = ifClass + "#" + methodName
   addMethodSigJvm(
     into,
@@ -4999,25 +4299,7 @@ func registerIfaceSig(
       ret = ret,
       paramNames = pNames,
       paramDefaults = pDefs,
-      paramModes = pModes,
-      refElems = holderAwareRefElems(realParams, owner, true, typeParams, externTypes),
       isIface = true,
-      // Resolved eagerly against the DECLARING file's own `owner`/`externTypes`
-      // (#5050), same as `collectFileSigsSeeded`/`registerInstanceSigErased` —
-      // filtered against the interface's OWN generic params first so a bare
-      // `T` isn't mistaken for a resolved type (mirrors the `mapGet` guard).
-      retGenericArgs = eagerlyResolveGenericArgs(returnTypeGenericArgsFiltered(retOpt, typeParams), owner, externTypes),
-      closureRetTy = closureRetTypeOf(retOpt, owner, typeParams, externTypes),
-      recordRetClass = None,
-      retIsSelf = retIsSelf,
-      // Keyed `<ifaceClass>#<method>` — interface method calls are
-      // `ECall(EMember(…), …)`, same as `registerInstanceSigErased`.
-      retIsUnsigned = false,
-      recordRetHead = newList(),
-      ownTypeParams = newList(),
-      declParamTypeExprs = newList(),
-      declRetTypeExprRaw = None,
-      declRetExternTypes = newMap(),
       // `invokeinterface` under its own plain name — never a dot-named
       // registrant, nothing to mangle.
       jvmMethodName = methodName
@@ -5045,23 +4327,7 @@ func registerStaticWireSig(
         ret = ret,
         paramNames = newList(),
         paramDefaults = newList(),
-        paramModes = newList(),
-        refElems = newList(),
         isIface = false,
-        retGenericArgs = newList(),
-        closureRetTy = None,
-        recordRetClass = None,
-        // A wire's static factory/accessor return is never `Self`.
-        retIsSelf = false,
-        // Keyed `<wireShortName>.<method>` — called `EMember`-form
-        // (`AppWire.bootstrap()`), and `ret` here is already an erased
-        // `JvmType` with no declared `TypeExpr` on hand to check.
-        retIsUnsigned = false,
-        recordRetHead = newList(),
-        ownTypeParams = newList(),
-        declParamTypeExprs = newList(),
-        declRetTypeExprRaw = None,
-        declRetExternTypes = newMap(),
         // Lives on `wireClass`, its OWN dedicated class — nothing to
         // mangle against (#7501).
         jvmMethodName = methodName
@@ -5135,33 +4401,7 @@ pub func collectFileCasesExtern(
                       externTypes,
                       localTypeNames
                     ),
-                    paramIdx = typeParamIndexOf(ty, tps),
-                    argParamIdx = fieldArgParamIdx(Some(value = ty), tps),
-                    declTy = Some(value = ty),
-                    dflt = None,
-                    // #7176: FILTERED against the union's own generic type
-                    // params (`tps`), never the unfiltered form — a bare
-                    // reference to the union's own type param (e.g.
-                    // `Branch(items: List[T])` inside `union Tree[T]`) is not
-                    // a resolved type, and feeding it through unfiltered
-                    // would let `EMember`'s `scrutineeGenericArgs` field-
-                    // access arm (#6957) pass a bogus `T` down to
-                    // `resolveConcreteTypeExpr`'s `checkcast <pkg>/T`
-                    // against a nonexistent class — see
-                    // `returnTypeGenericArgsFiltered`'s own doc comment.
-                    genericArgs = eagerlyResolveGenericArgs(
-                      returnTypeGenericArgsFiltered(
-                        Some(
-                          value = BareFuncRef.resolveFuncTypeAliasOrSelf(
-                            aliasTargets,
-                            ty
-                          )
-                        ),
-                        tps
-                      ),
-                      owner,
-                      externTypes
-                    )
+                    dflt = None
                   )
                 )
                 case UFPos(ty, _) -> flds.add(
@@ -5174,19 +4414,7 @@ pub func collectFileCasesExtern(
                       externTypes,
                       localTypeNames
                     ),
-                    paramIdx = typeParamIndexOf(ty, tps),
-                    argParamIdx = fieldArgParamIdx(Some(value = ty), tps),
-                    declTy = Some(value = ty),
-                    dflt = None,
-                    // #7176: see the UFNamed arm's comment above.
-                    genericArgs = eagerlyResolveGenericArgs(
-                      returnTypeGenericArgsFiltered(
-                        Some(value = BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, ty)),
-                        tps
-                      ),
-                      owner,
-                      externTypes
-                    )
+                    dflt = None
                   )
                 )
               }
@@ -5215,20 +4443,7 @@ pub func collectFileCasesExtern(
                     externTypes,
                     localTypeNames
                   ),
-                  paramIdx = typeParamIndexOf(f.ty, tps),
-                  argParamIdx = fieldArgParamIdx(Some(value = f.ty), tps),
-                  declTy = Some(value = f.ty),
-                  dflt = f.dflt,
-                  // #7176: see the union arms' comment above — filtered
-                  // against the record's own generic type params.
-                  genericArgs = eagerlyResolveGenericArgs(
-                    returnTypeGenericArgsFiltered(
-                      Some(value = BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, f.ty)),
-                      tps
-                    ),
-                    owner,
-                    externTypes
-                  )
+                  dflt = f.dflt
                 )
               )
               case _ -> {
@@ -5263,20 +4478,7 @@ pub func collectFileCasesExtern(
                     externTypes,
                     localTypeNames
                   ),
-                  paramIdx = typeParamIndexOf(f.ty, tps),
-                  argParamIdx = fieldArgParamIdx(Some(value = f.ty), tps),
-                  declTy = Some(value = f.ty),
-                  dflt = f.dflt,
-                  // #7176: see the union arms' comment above — filtered
-                  // against the exposed record's own generic type params.
-                  genericArgs = eagerlyResolveGenericArgs(
-                    returnTypeGenericArgsFiltered(
-                      Some(value = BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, f.ty)),
-                      tps
-                    ),
-                    owner,
-                    externTypes
-                  )
+                  dflt = f.dflt
                 )
               )
               case _ -> {
@@ -5308,45 +4510,21 @@ pub func collectFileCasesExtern(
                     JvmCaseField(
                       name = name,
                       ty = typeExprToJvmErasedExtern(ty, owner, protTps, externTypes),
-                      paramIdx = typeParamIndexOf(ty, protTps),
-                      argParamIdx = fieldArgParamIdx(Some(value = ty), protTps),
-                      declTy = Some(value = ty),
-                      dflt = init,
-                      genericArgs = eagerlyResolveGenericArgs(
-                        returnTypeGenericArgsFiltered(Some(value = ty), protTps),
-                        owner,
-                        externTypes
-                      )
+                      dflt = init
                     )
                   )
                   case PFLet(name, ty, init, _, _, _) -> flds.add(
                     JvmCaseField(
                       name = name,
                       ty = typeExprToJvmErasedExtern(ty, owner, protTps, externTypes),
-                      paramIdx = typeParamIndexOf(ty, protTps),
-                      argParamIdx = fieldArgParamIdx(Some(value = ty), protTps),
-                      declTy = Some(value = ty),
-                      dflt = init,
-                      genericArgs = eagerlyResolveGenericArgs(
-                        returnTypeGenericArgsFiltered(Some(value = ty), protTps),
-                        owner,
-                        externTypes
-                      )
+                      dflt = init
                     )
                   )
                   case PFImmutable(f) -> flds.add(
                     JvmCaseField(
                       name = f.name,
                       ty = typeExprToJvmErasedExtern(f.ty, owner, protTps, externTypes),
-                      paramIdx = typeParamIndexOf(f.ty, protTps),
-                      argParamIdx = fieldArgParamIdx(Some(value = f.ty), protTps),
-                      declTy = Some(value = f.ty),
-                      dflt = f.dflt,
-                      genericArgs = eagerlyResolveGenericArgs(
-                        returnTypeGenericArgsFiltered(Some(value = f.ty), protTps),
-                        owner,
-                        externTypes
-                      )
+                      dflt = f.dflt
                     )
                   )
                 }
@@ -5379,21 +4557,7 @@ pub func collectFileCasesExtern(
                   JvmCaseField(
                     name = f.name,
                     ty = typeExprToJvmErasedExtern(f.ty, owner, genericParamNames(decl.generics), externTypes),
-                    paramIdx = -1,
-                    argParamIdx = newList(),
-                    declTy = None,
-                    dflt = f.dflt,
-                    // #7176: see the union/record arms' comment above —
-                    // filtered against the opaque type's own generic type
-                    // params.
-                    genericArgs = eagerlyResolveGenericArgs(
-                      returnTypeGenericArgsFiltered(
-                        Some(value = f.ty),
-                        genericParamNames(decl.generics)
-                      ),
-                      owner,
-                      externTypes
-                    )
+                    dflt = f.dflt
                   )
                 )
                 case OMInvariant(_) -> ()
@@ -5408,150 +4572,6 @@ pub func collectFileCasesExtern(
       }
     }
     i = i + 1
-  }
-}
-
-// Collect every constructible nominal type (record + union case) from `file`
-// into `into`, keyed by its short name.  Mirrors `collectFileCases` (which is
-// keyed by JVM class name); this map drives construction-call lowering, which
-// resolves a head name like `Point` / `Circle` to the class to `new`.
-// Register this file's NON-GENERIC declared type names (unions, records,
-// protected and opaque types) as dotted class FQNs (`YamlValue` ->
-// `Std.Yaml.YamlValue`), in the same value format as the extern-type maps.
-// `externSeedForFile` unions these into the seed of every IMPORTING file, so
-// a descriptor written against an imported Lyric type (a record field
-// `node: YamlValue` in Std.JsonHost) resolves to the declaring package's
-// real class instead of the in-package guess (`Std/JsonHost/YamlValue` —
-// NoClassDefFoundError at first use).  Generic declarations are skipped: a
-// bare reference to one erases to Object, and seeding e.g. `Option` would
-// re-type every erased generic field.
-// Reserved keys recording, per package, what a specialised copy of one of its
-// generics needs to resolve its bare type names in the package's own scope
-// (D-progress-967): `~generic~<Name>` for each generic type it declares,
-// `~import~<Pkg>` for each package it imports, `~wimport~<Pkg>` for each it
-// imports whole.  `externSeedForFile` seeds them bundle-wide as
-// `<Pkg>.~generic~<Name>` / `<Pkg>.~import~<Imported>` / ... like any
-// package-qualified key; no type is ever named this way, so the bare keys are
-// inert.  See `originScopedExternTypes`.
-func collectOriginScopeMarkers(file: in SourceFile, into: in Map[String, String]): Unit {
-  val pkgDotted = dottedPathOfSegments(file.packageDecl.path.segments)
-  var i = 0
-  while i < file.items.count {
-    val genName = match file.items[i].kind {
-      case IUnion(decl) -> if genericsHaveTypeParamJvm(decl.generics) { decl.name } else { "" }
-      case IRecord(decl) -> if recordIsGenericJvm(decl) { decl.name } else { "" }
-      case IExposedRec(decl) -> if recordIsGenericJvm(decl) { decl.name } else { "" }
-      case IInterface(decl) -> match decl.generics { case Some(_) -> decl.name; case None -> "" }
-      case _ -> ""
-    }
-    if genName.length > 0 and not into.containsKey("~generic~" + genName) {
-      into.add("~generic~" + genName, pkgDotted + "." + genName)
-    }
-    i = i + 1
-  }
-  var ii = 0
-  while ii < file.imports.count {
-    val imp = file.imports[ii]
-    if not imp.isExtern {
-      val dn = dottedPathOfSegments(imp.path.segments)
-      if not into.containsKey("~import~" + dn) {
-        into.add("~import~" + dn, dn)
-      }
-      if imp.selector.isNone {
-        if imp.asAlias.isNone and not into.containsKey("~wimport~" + dn) {
-          into.add("~wimport~" + dn, dn)
-        }
-      }
-    }
-    ii = ii + 1
-  }
-}
-
-// `externTypes` as seen from inside a specialised copy of another package's
-// generic (its `__lyric_origin`, when that differs from `pkgName`): each bare
-// type name resolves as it did where the generic was written, to the types of
-// the packages it imports and, winning over those, its own (D-progress-967).
-// A generic type there drops a same-named bare entry, so it erases like any
-// generic type instead of naming an unrelated class.
-pub func originScopedExternTypes(
-  decl: in FunctionDecl, pkgName: in String, externTypes: in Map[String, String]
-): Map[String, String] {
-  val origin = originPkgOf(decl.annotations)
-  if origin.length == 0 or origin == pkgName {
-    return externTypes
-  }
-  // The receiver classes and method-call arities describe the file being
-  // generated; the specialised copy's body was written elsewhere, so its spans
-  // do not refer to them.  The method-call arities its body's calls resolved
-  // to were recorded in the origin's scope under `<origin>|<siteKey>`
-  // (`Lyric.Pipeline.foreignMethodCallArities`), as were the callees
-  // (`foreignCalleeSites`), and are seen here under their bare site keys.
-  val view: Map[String, String] = newMap()
-  val originArity = "~arity~" + origin + "|"
-  val originRecv = "~recv~" + origin + "|"
-  val originCallee = "~callee~" + origin + "|"
-  for k in mapKeys(externTypes) {
-    if k.startsWith(originArity) {
-      match mapGet(externTypes, k) {
-        case Some(v) -> view.add("~arity~" + k.substring(originArity.length), v)
-        case None -> ()
-      }
-      continue
-    }
-    if k.startsWith(originRecv) {
-      match mapGet(externTypes, k) {
-        case Some(v) -> view.add("~recv~" + k.substring(originRecv.length), v)
-        case None -> ()
-      }
-      continue
-    }
-    if k.startsWith(originCallee) {
-      match mapGet(externTypes, k) {
-        case Some(v) -> view.add("~callee~" + k.substring(originCallee.length), v)
-        case None -> ()
-      }
-      continue
-    }
-    if k.startsWith("~recv~") or k.startsWith("~arity~") or k.startsWith("~callee~") {
-      continue
-    }
-    match mapGet(externTypes, k) {
-      case Some(v) -> view.add(k, v)
-      case None -> ()
-    }
-  }
-  val importPrefix = origin + ".~import~"
-  for ik in mapKeys(externTypes) {
-    if ik.startsWith(importPrefix) {
-      overlayPackageTypesJvm(view, externTypes, ik.substring(importPrefix.length))
-    }
-  }
-  overlayPackageTypesJvm(view, externTypes, origin)
-  view
-}
-
-func overlayPackageTypesJvm(view: in Map[String, String], externTypes: in Map[String, String], pkg: in String): Unit {
-  val prefix = pkg + "."
-  for k in mapKeys(externTypes) {
-    if k.startsWith(prefix) {
-      val rest = k.substring(prefix.length)
-      if rest.startsWith("~generic~") {
-        val gname = rest.substring(9)
-        if view.containsKey(gname) {
-          view.remove(gname)
-        }
-      } else if not rest.startsWith("~") and String.indexOfRaw(rest, ".") < 0 {
-        match mapGet(externTypes, k) {
-          case Some(v) -> {
-            if view.containsKey(rest) {
-              view.remove(rest)
-            }
-            view.add(rest, v)
-          }
-          case None -> ()
-        }
-      }
-    }
   }
 }
 
@@ -5578,7 +4598,6 @@ func genericsHaveTypeParamJvm(generics: in Option[GenericParams]): Bool {
 
 pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, String]): Unit {
   val pkgDotted = dottedPathOfSegments(file.packageDecl.path.segments)
-  collectOriginScopeMarkers(file, into)
   var i = 0
   while i < file.items.count {
     match file.items[i].kind {
@@ -8034,22 +7053,7 @@ func makeFloatingStringHelperFunc(
 ): LFunc {
   val strTy = JRef(className = "java/lang/String")
   val vTy = if isFloat { JFloat } else { JDouble }
-  val ctx = makeFuncCtx(
-    pkgName,
-    pkgName,
-    funcSigs,
-    caseFields,
-    externTypes,
-    autoFfi,
-    strTy,
-    moduleVals,
-    configFieldTypes,
-    opaqueTypes,
-    closureAcc,
-    usedRuntimeHelpers,
-    importsStdString,
-    aliasTargets
-  )
+  val ctx = makeFuncCtx(pkgName, pkgName, externTypes, autoFfi, strTy, closureAcc, usedRuntimeHelpers)
   allocSlot(ctx, "__fs_v", vTy)
   val insns: List[LInsn] = newList()
   emitLoad(insns, 0, vTy)
@@ -8670,22 +7674,7 @@ pub func codegenPackageWithSigsSeeded(
   // package alongside `closureAcc`; checked below to decide whether the
   // helper method is worth emitting at all.
   val usedRuntimeHelpers: List[String] = newList()
-  val valInitCtx = makeFuncCtx(
-    pkgName,
-    funcsClass,
-    funcSigs,
-    caseFields,
-    externTypes,
-    autoFfi,
-    JVoid,
-    moduleVals,
-    configFieldTypes,
-    opaqueTypes,
-    closureAcc,
-    usedRuntimeHelpers,
-    importsStdString,
-    aliasTargets
-  )
+  val valInitCtx = makeFuncCtx(pkgName, funcsClass, externTypes, autoFfi, JVoid, closureAcc, usedRuntimeHelpers)
   // #2853: lower every module-level `val` once, now, and overwrite `moduleVals`
   // with the real field type before any function (or the `<clinit>` itself) is
   // lowered — so a bare reference's `getstatic` descriptor matches the emitted

@@ -499,8 +499,6 @@ func runMiddleEnd(
   pkgLabel: in String,
   files: in List[String],
   checkedOut: in List[SourceFile],
-  recvClassesOut: in Map[String, String],
-  aritiesOut: in Map[String, Int],
   typeIndex: in Option[Weaver.TypeOwnerIndex],
   ioForbiddenReason: in String,
   contractsEnabled: in Bool = true,
@@ -509,7 +507,6 @@ func runMiddleEnd(
   externIter: in List[ExternIterResolver] = newList(),
   ifaceOut: in List[IfaceBuild.IfaceOutcome] = newList(),
   buildInterface: in Bool = false,
-  calleesOut: in Map[String, String] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
   tirOut: in List[TirBuild.PackageBuild] = newList(),
   tirInterner: in List[DefPathInterner] = newList(),
@@ -523,8 +520,6 @@ func runMiddleEnd(
     pkgLabel,
     files,
     checkedOut,
-    recvClassesOut,
-    aritiesOut,
     ioForbiddenReason,
     contractsEnabled,
     quietWarnings,
@@ -532,7 +527,6 @@ func runMiddleEnd(
     externIter,
     ifaceOut,
     buildInterface,
-    calleesOut,
     depDefaults,
     true,
     tirOut,
@@ -601,8 +595,6 @@ func jvmMiddleEndOptions(
   pkgLabel: in String,
   files: in List[String],
   checkedOut: in List[SourceFile],
-  recvClassesOut: in Map[String, String],
-  aritiesOut: in Map[String, Int],
   ioForbiddenReason: in String,
   contractsEnabled: in Bool,
   quietWarnings: in Bool,
@@ -610,7 +602,6 @@ func jvmMiddleEndOptions(
   externIter: in List[ExternIterResolver] = newList(),
   ifaceOut: in List[IfaceBuild.IfaceOutcome] = newList(),
   buildInterface: in Bool = false,
-  calleesOut: in Map[String, String] = newMap(),
   depDefaults: in TirBuild.DepDefaults = pipeNewDepDefaults(),
   wantTir: in Bool = false,
   tirOut: in List[TirBuild.PackageBuild] = newList(),
@@ -633,9 +624,9 @@ func jvmMiddleEndOptions(
     awaitAsyncCalls = false,
     contractsEnabled = contractsEnabled,
     checkedSourceOut = checkedOut,
-    memberRecvClassesOut = recvClassesOut,
-    methodCallAritiesOut = aritiesOut,
-    calleeSitesOut = calleesOut,
+    memberRecvClassesOut = newMap(),
+    methodCallAritiesOut = newMap(),
+    calleeSitesOut = newMap(),
     rangeSubjectsOut = rangeSubjectsOut,
     typeArgCalleesOut = newMap(),
     genericItemsOut = newList(),
@@ -761,57 +752,6 @@ func arrayTypedOrSelf(originals: in Map[String, SourceFile], f: in SourceFile): 
     case Some(orig) -> orig
     case None -> f
   }
-}
-
-// Extern-type maps of every parsed package, keyed by dotted package name
-// (parallel lists — a record-valued map trips the stage-0 bootstrap
-// emitter).  `externSeedForFile` unions the maps of the packages `file`
-// imports so signatures written against imported extern types (e.g.
-// `Std.Time.now(): Instant` with `Instant` declared in `Std.TimeHost`)
-// resolve to the real JVM class instead of `<pkg>/<Alias>`.
-// `seed` plus the type checker's field-access receiver classes for the file
-// being generated, as `~recv~<span key>` -> JVM class (`Ui/Host/SessionEntry`).
-// `Jvm.Codegen.narrowErasedReceiverJvm` reads them; the `~` prefix keeps them
-// out of every type-name lookup (#7378).  Also the parameter count of the
-// method each call leaving out a defaulted argument resolved to, as
-// `~arity~<methodCallSiteKey>` -> count (`Jvm.Codegen.methodCallArityJvm`,
-// #7828), and the function each call resolved to as `~callee~<site key>` ->
-// rendered DefPath (`Jvm.Codegen.siteFuncSigJvm`, D336).
-func withRecvClasses(
-  seed: in Map[String, String],
-  recvClasses: in Map[String, String],
-  arities: in Map[String, Int],
-  callees: in Map[String, String] = newMap(),
-): Map[String, String] {
-  if recvClasses.count == 0 and arities.count == 0 and callees.count == 0 {
-    return seed
-  }
-  val merged: Map[String, String] = newMap()
-  for k in mapKeys(seed) {
-    match mapGet(seed, k) {
-      case Some(v) -> merged.add(k, v)
-      case None -> ()
-    }
-  }
-  for rk in mapKeys(recvClasses) {
-    match mapGet(recvClasses, rk) {
-      case Some(dotted) -> merged.add("~recv~" + rk, dotted.replace(".", "/"))
-      case None -> ()
-    }
-  }
-  for ak in mapKeys(arities) {
-    match mapGet(arities, ak) {
-      case Some(n) -> merged.add("~arity~" + ak, toString(n))
-      case None -> ()
-    }
-  }
-  for ck in mapKeys(callees) {
-    match mapGet(callees, ck) {
-      case Some(dp) -> merged.add("~callee~" + ck, dp)
-      case None -> ()
-    }
-  }
-  merged
 }
 
 // The TRANSITIVE closure of package names `file` can reach through imports —
@@ -1367,15 +1307,7 @@ func refreshCaseFieldDefaultsJvm(
         var j = 0
         while j < names.count {
           if names[j] == f.name {
-            flds[i] = JvmCaseField(
-              name = f.name,
-              ty = f.ty,
-              paramIdx = f.paramIdx,
-              argParamIdx = f.argParamIdx,
-              declTy = f.declTy,
-              dflt = defaults[j],
-              genericArgs = f.genericArgs
-            )
+            flds[i] = JvmCaseField(name = f.name, ty = f.ty, dflt = defaults[j])
           }
           j = j + 1
         }
@@ -1477,9 +1409,6 @@ func mergeInstances(built: in List[TirBuild.PackageBuild]): TirBuild.PackageBuil
 record BundledMid {
   index: Int
   file: SourceFile
-  recvClasses: Map[String, String]
-  callArities: Map[String, Int]
-  callees: Map[String, String]
   census: TirLower.TirCensus
   tirName: String
   reachable: Bool
@@ -2195,12 +2124,10 @@ func collectDeriveFreeSigs(
           val params = holderAwareParamTypes(decl.params, owner, false, noTypeParams, externTypes)
           val paramNames: List[String] = newList()
           val paramDefaults: List[Option[Expr]] = newList()
-          val paramModes: List[ParamMode] = newList()
           var pi = 0
           while pi < decl.params.count {
             paramNames.add(decl.params[pi].name)
             paramDefaults.add(decl.params[pi].dflt)
-            paramModes.add(decl.params[pi].mode)
             pi = pi + 1
           }
           val ret = match decl.ret { case Some(te) -> typeExprToJvmExtern(te, owner, externTypes); case None -> JVoid }
@@ -2210,33 +2137,7 @@ func collectDeriveFreeSigs(
             ret = ret,
             paramNames = paramNames,
             paramDefaults = paramDefaults,
-            paramModes = paramModes,
-            refElems = holderAwareRefElems(decl.params, owner, false, noTypeParams, externTypes),
             isIface = false,
-            // Eagerly resolved against the DECLARING file's own package/extern
-            // scope (`Jvm.Codegen.eagerlyResolveGenericArg`), exactly like the
-            // plain free-function registration in `collectFileSigsSeeded`
-            // (06_items.l) — otherwise a bare `TRef` naming e.g. the record
-            // itself (`Result[TypeName, String]`'s `TypeName`) is left
-            // unresolved, and a CONSUMER package's call site (`Person.
-            // fromJson(body)` where `Person` lives in another package, #7502)
-            // has no declaring-file context left to re-resolve it against, so
-            // the Ok payload stays erased `Object` unless the caller adds an
-            // explicit type annotation.
-            retGenericArgs = eagerlyResolveGenericArgs(returnTypeGenericArgs(decl.ret), owner, externTypes),
-            // Derive-synthesized free functions (`Point.equals`, `Color.show`)
-            // never return a closure by construction — nothing to recover.
-            closureRetTy = None,
-            recordRetClass = None,
-            // Derive-synthesized free functions never return `Self`.
-            retIsSelf = false,
-            // #6754 (finding 1.2a): computed from the real declared return.
-            retIsUnsigned = match decl.ret { case Some(te) -> isUnsignedTypeExpr(te); case None -> false },
-            recordRetHead = newList(),
-            ownTypeParams = newList(),
-            declParamTypeExprs = newList(),
-            declRetTypeExprRaw = None,
-            declRetExternTypes = newMap(),
             // A dot-named derive function is mangled into `TypeName$member`
             // (a range checker has no dot and keeps its name) so it doesn't
             // collide with another
@@ -2328,12 +2229,10 @@ func collectWovenSigsMatching(
           // back to the same-package guess.
           val params: List[JvmType] = holderAwareParamTypes(decl.params, owner, false, newList(), externTypes)
           val paramNames: List[String] = newList()
-          val paramModes: List[ParamMode] = newList()
           val paramDefaults: List[Option[Expr]] = newList()
           var pi = 0
           while pi < decl.params.count {
             paramNames.add(decl.params[pi].name)
-            paramModes.add(decl.params[pi].mode)
             paramDefaults.add(decl.params[pi].dflt)
             pi = pi + 1
           }
@@ -2344,31 +2243,7 @@ func collectWovenSigsMatching(
             ret = ret,
             paramNames = paramNames,
             paramDefaults = paramDefaults,
-            paramModes = paramModes,
-            refElems = holderAwareRefElems(decl.params, owner, false, newList(), externTypes),
             isIface = false,
-            retGenericArgs = returnTypeGenericArgs(decl.ret),
-            // A closure-returning woven function keeps the pre-fix
-            // Object-erased invoke result (no special-casing added here).
-            closureRetTy = None,
-            recordRetClass = None,
-            // Aspect/B'-mode-woven free functions: no Self-return
-            // substitution support in this synthesized-sig path (#6431 scopes
-            // the checkcast narrowing to `registerInstanceSigErased`'s
-            // impl/record/protected methods only) — conservative `false`
-            // leaves any such call erased, same as before this fix.
-            retIsSelf = false,
-            // #6754 (finding 1.2a): a bare key IS registered below
-            // (`proceed()`/B'-mode call sites are unqualified `ECall(EPath,
-            // …)`), so this one matters — computed from the woven/specialised
-            // function's own declared return, which keeps the original
-            // function's type (the weaver/mono renaming never changes it).
-            retIsUnsigned = match decl.ret { case Some(te) -> isUnsignedTypeExpr(te); case None -> false },
-            recordRetHead = newList(),
-            ownTypeParams = newList(),
-            declParamTypeExprs = newList(),
-            declRetTypeExprRaw = None,
-            declRetExternTypes = newMap(),
             // `matchName` only ever matches `__aspect_*`/B'-mode-synthesised
             // names, never a dotted `TypeName.member` — always bare, matching
             // the unqualified `ECall(EPath, …)` this sig is invoked through.
@@ -2610,7 +2485,6 @@ func collectMonoSpecializedSigs(
         if isMonoSpecializedName(decl.name) {
           // A specialisation of another package's generic names its types as
           // that package does (D-progress-967).
-          val fnExternTypes = originScopedExternTypes(decl, dottedPath(file.packageDecl.path), externTypes)
           // Mono specialisations are fully concrete post-monomorphization
           // (no type params of their own remain to erase), but an `out`/
           // `inout` parameter still needs the place-reference descriptor
@@ -2624,14 +2498,12 @@ func collectMonoSpecializedSigs(
           // producing a MemberRef with the wrong descriptor —
           // `NoSuchMethodError` at runtime against the real, correctly
           // typed specialised method (#3432).
-          val params: List[JvmType] = holderAwareParamTypes(decl.params, owner, false, newList(), fnExternTypes)
+          val params: List[JvmType] = holderAwareParamTypes(decl.params, owner, false, newList(), externTypes)
           val paramNames: List[String] = newList()
-          val paramModes: List[ParamMode] = newList()
           val paramDefaults: List[Option[Expr]] = newList()
           var pi = 0
           while pi < decl.params.count {
             paramNames.add(decl.params[pi].name)
-            paramModes.add(decl.params[pi].mode)
             paramDefaults.add(decl.params[pi].dflt)
             pi = pi + 1
           }
@@ -2648,7 +2520,7 @@ func collectMonoSpecializedSigs(
             JRef(className = "java/lang/Object")
           } else {
             match decl.ret {
-              case Some(te) -> typeExprToJvmExtern(te, owner, fnExternTypes)
+              case Some(te) -> typeExprToJvmExtern(te, owner, externTypes)
               case None -> JVoid
             }
           }
@@ -2659,55 +2531,7 @@ func collectMonoSpecializedSigs(
             ret = ret,
             paramNames = paramNames,
             paramDefaults = paramDefaults,
-            paramModes = paramModes,
-            refElems = holderAwareRefElems(decl.params, owner, false, newList(), fnExternTypes),
             isIface = false,
-            retGenericArgs = if isGenerator {
-              generatorIterableGenericArgs(decl.ret, newList())
-            } else {
-              returnTypeGenericArgs(decl.ret)
-            },
-            closureRetTy = if isGenerator {
-              None
-            } else {
-              closureRetTypeOf(decl.ret, owner, newList(), fnExternTypes)
-            },
-            // #6929: no same-FILE record scan is available here (unlike
-            // `collectFileSigsSeeded`'s `localRecordNames` pre-scan), but the
-            // bundle-wide `ctorReg` fallback resolves a cross-package record
-            // return the same way the specialisation's UN-specialised
-            // original does — a mono-specialised function's own return type
-            // is exactly as concrete as its declared type expr says (no
-            // generic params left to erase), so the same
-            // `recordRetClassOfBundle` lookup applies unchanged.
-            recordRetClass = if isGenerator {
-              None
-            } else {
-              recordRetClassOfBundle(decl.ret, owner, ctorReg, fnExternTypes)
-            },
-            // Mono-specialised functions are free functions (monomorphized
-            // from a generic `func`), never impl/record methods — no `Self`
-            // return possible.
-            retIsSelf = false,
-            // #6754 (finding 1.2a): a bare key IS registered below
-            // (specialised copies are called by bare name) — computed from
-            // the specialised function's own declared return.
-            retIsUnsigned = if isGenerator {
-              false
-            } else {
-              match decl.ret {
-                case Some(te) -> isUnsignedTypeExpr(te)
-                case None -> false
-              }
-            },
-            // The specialised copy of an imported generic returns the declaring
-            // package's generic record; the call site resolves its class through
-            // the complete constructor registry (`narrowStaticCallResult`).
-            recordRetHead = if isGenerator { noRetHead } else { recordRetHeadOf(decl.ret) },
-            ownTypeParams = newList(),
-            declParamTypeExprs = newList(),
-            declRetTypeExprRaw = None,
-            declRetExternTypes = newMap(),
             // `Lyric.Mono.specFuncName` appends `__<Args>` to `base` (the
             // original `decl.name`) unconditionally — a specialisation of a
             // GENERIC dot-named function (`func Type.method[T](...)`) keeps
@@ -3698,8 +3522,6 @@ pub func checkProjectTypesJvm(
       label,
       files,
       newList(),
-      newMap(),
-      newMap(),
       unwrapOr(mapGet(ioForbiddenByPkg, name), ""),
       contractsEnabled,
       fe.depPkgNames.containsKey(name),
@@ -4528,8 +4350,6 @@ pub func compileProjectToJarBundledWithRestored(
         plabel,
         pfiles,
         newList(),
-        newMap(),
-        newMap(),
         unwrapOr(mapGet(ioForbiddenByPkg, pname), ""),
         contractsEnabled,
         true,
@@ -4570,9 +4390,6 @@ pub func compileProjectToJarBundledWithRestored(
   // The type-checked, `.copy`-desugared user file: the exported generic bodies
   // come from it (see `MiddleEndOptions.checkedSourceOut`).
   val userChecked: List[SourceFile] = newList()
-  val userRecvClasses: Map[String, String] = newMap()
-  val userCallArities: Map[String, Int] = newMap()
-  val userCallees: Map[String, String] = newMap()
   val userRangeSubjects: Map[String, String] = newMap()
   val userIface: List[IfaceBuild.IfaceOutcome] = newList()
   val userTirOut: List[TirBuild.PackageBuild] = newList()
@@ -4587,8 +4404,6 @@ pub func compileProjectToJarBundledWithRestored(
     userPkgLabel,
     userPkgFiles,
     userChecked,
-    userRecvClasses,
-    userCallArities,
     Some(value = weaveTypeIndex),
     unwrapOr(mapGet(ioForbiddenByPkg, userEntryPkgName), ""),
     contractsEnabled,
@@ -4597,7 +4412,6 @@ pub func compileProjectToJarBundledWithRestored(
     jvmIterResolver(hostIterIx),
     userIface,
     true,
-    calleesOut = userCallees,
     rangeSubjectsOut = userRangeSubjects,
     depDefaults = projDepDefaults,
     tirOut = userTirOut,
@@ -4691,9 +4505,6 @@ pub func compileProjectToJarBundledWithRestored(
     }
     val midOk = try {
       val siblingChecked: List[SourceFile] = newList()
-      val siblingRecvClasses: Map[String, String] = newMap()
-      val siblingCallArities: Map[String, Int] = newMap()
-      val siblingCallees: Map[String, String] = newMap()
       val siblingRangeSubjects: Map[String, String] = newMap()
       val siblingIface: List[IfaceBuild.IfaceOutcome] = newList()
       val siblingTirOut: List[TirBuild.PackageBuild] = newList()
@@ -4702,7 +4513,7 @@ pub func compileProjectToJarBundledWithRestored(
       // stdlib authors' contracts run in all cases. Project packages respect
       // the manifest [contracts] enabled setting.
       val pkgContractsEnabled = if isProjectPkg { contractsEnabled } else { true }
-      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, siblingRecvClasses, siblingCallArities, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, calleesOut = siblingCallees, depDefaults = projDepDefaults, tirOut = siblingTirOut, tirInterner = userTirInterner, rangeSubjectsOut = siblingRangeSubjects, proofs = if isProjectPkg { mapGet(proofsByPkg, pkgName) } else { None }, templateFile = mapGet(fe.templateFiles, pkgName)) {
+      match runMiddleEnd(arrayTypedOrSelf(arrayTypedByPkg, f), importedPkgs, allTemplates, true, siblingPkgLabel, siblingPkgFiles, siblingChecked, Some(value = weaveTypeIndex), if isProjectPkg { unwrapOr(mapGet(ioForbiddenByPkg, pkgName), "") } else { "" }, pkgContractsEnabled, depPkgNames.containsKey(pkgName) or not isProjectPkg, sink, jvmIterResolver(hostIterIx), siblingIface, isProjectPkg, depDefaults = projDepDefaults, tirOut = siblingTirOut, tirInterner = userTirInterner, rangeSubjectsOut = siblingRangeSubjects, proofs = if isProjectPkg { mapGet(proofsByPkg, pkgName) } else { None }, templateFile = mapGet(fe.templateFiles, pkgName)) {
         case Some(ff) -> {
           // Only the project's OWN packages get resources.
           if isProjectPkg {
@@ -4738,9 +4549,6 @@ pub func compileProjectToJarBundledWithRestored(
             BundledMid(
               index = bi,
               file = spellImportedAliases(ff, userFiles),
-              recvClasses = siblingRecvClasses,
-              callArities = siblingCallArities,
-              callees = siblingCallees,
               census = siblingTirCensus,
               tirName = tirName,
               reachable = reachable
@@ -4925,12 +4733,7 @@ pub func compileProjectToJarBundledWithRestored(
     caseReg,
     autoFfi,
     allClasses,
-    withRecvClasses(
-      externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-      userRecvClasses,
-      userCallArities,
-      userCallees
-    ),
+    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
     userFileName,
     unsafeFieldLockNames,
     tirUnitOf(tirUnits, userTirName)
@@ -5019,12 +4822,7 @@ pub func compileProjectToJarBundledWithRestored(
         caseReg,
         autoFfi,
         allClasses,
-        withRecvClasses(
-          externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-          m.recvClasses,
-          m.callArities,
-          m.callees
-        ),
+        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
         bundledFileName,
         unsafeFieldLockNames,
         tirUnitOf(tirUnits, m.tirName)
