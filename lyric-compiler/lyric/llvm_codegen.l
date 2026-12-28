@@ -9082,9 +9082,6 @@ func instantiateTirFnInst(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
   }
   val decl = match mapGet(maps.instDecls, fsym) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "0a") }
   val key = match mapGet(maps.instKeys, fsym) { case Some(x) -> x; case None -> return tirInstMiss(fsym, "101") }
-  if decl.isAsync {
-    return tirInstMiss(fsym, "1")
-  }
   val sep = match Str.indexOf(key, "::") { case Some(i) -> i; case None -> return tirInstMiss(fsym, "102") }
   val br = match Str.indexOf(key, "[") { case Some(i) -> i; case None -> return tirInstMiss(fsym, "103") }
   if br <= sep + 2 {
