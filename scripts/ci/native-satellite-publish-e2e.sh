@@ -65,8 +65,16 @@ satellite="$(find "$work/out" -name 'Np.Pub.lyric-native.*.0.1.0.nupkg')"
 [ -n "$(find "$work/feed" -iname 'np.pub.0.1.0.nupkg')" ] || fail "the main package was not pushed" "$work/publish.log"
 
 mkdir "$work/sat" "$work/main"
-(cd "$work/sat" && unzip -q "$satellite")
-(cd "$work/main" && unzip -q "$main")
+unpack() { # package, directory
+  # Git Bash on Windows has no unzip; the runner has 7z.
+  if command -v unzip >/dev/null; then
+    (cd "$2" && unzip -q "$1")
+  else
+    (cd "$2" && 7z x -y "$1" >/dev/null)
+  fi
+}
+unpack "$satellite" "$work/sat"
+unpack "$main" "$work/main"
 [ ! -e "$work/sat/lib" ] || fail "the satellite has a lib/ folder"
 for variant in debug release; do
   for f in libNp.Pub.a libNp.Pub.lto.a Np.Pub.lyri Np.Pub.native.toml; do
