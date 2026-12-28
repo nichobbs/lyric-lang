@@ -9606,6 +9606,22 @@ test "an unknown name as a constructor pattern against a union is T0129" {
   assertTrue(hasDiagCode(parseCheck(src), "T0129"), "Nope(k) against U: T0129")
 }
 
+// #10417: a case of a union or enum can never match a record or another enum.
+test "a union case pattern against a record is T0129" {
+  val src = "package P\nunion U { case A(n: Int); case B }\nrecord R { n: Int }\nfunc f(r: in R): Int { match r { case A(k) -> k; case _ -> 0 } }\n"
+  assertTrue(hasDiagCode(parseCheck(src), "T0129"), "A(k) against R: T0129")
+}
+
+test "a nullary union case pattern against a record is T0129" {
+  val src = "package P\nunion U { case A(n: Int); case B }\nrecord R { n: Int }\nfunc f(r: in R): Int { match r { case B -> 1; case _ -> 0 } }\n"
+  assertTrue(hasDiagCode(parseCheck(src), "T0129"), "B against R: T0129")
+}
+
+test "a case of another enum is T0129" {
+  val src = "package P\nenum E { case X; case Y }\nenum F { case Z }\nfunc f(e: in E): Int { match e { case Z -> 1; case _ -> 0 } }\n"
+  assertTrue(hasDiagCode(parseCheck(src), "T0129"), "Z against E: T0129")
+}
+
 test "a record pattern and a case of the scrutinee's union are not T0129" {
   val src = "package P\nrecord R { x: Int; y: Int }\nunion U { case A(n: Int); case B }\nfunc f(r: in R): Int { match r { case R { x = 0, y } -> y; case R { x, y = _ } -> x } }\nfunc g(u: in U): Int { match u { case A(k) -> k; case B -> 0 } }\n"
   assertTrue(not hasDiagCode(parseCheck(src), "T0129"), "valid record and case patterns: no T0129")

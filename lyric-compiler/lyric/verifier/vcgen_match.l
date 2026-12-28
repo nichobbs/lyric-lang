@@ -406,8 +406,7 @@ func matchCondKind(env: in VEnv, scrutSort: in Sort, kind: in PatternKind, subje
 // is in scope — the file's, its package's, the standard library's (the
 // prelude's `Some`/`None`/`Ok`/`Err` included) and its imports' — and
 // rejects a case that can never match the scrutinee (T0129) unless the
-// scrutinee is a record, an enum or a type parameter (docs/01 §2.12,
-// #8264).  So in a well-typed program the name binds:
+// scrutinee is a type parameter (docs/01 §2.12, #8264, #10417).  So in a well-typed program the name binds:
 //   * against a primitive, a slice, a tuple or `Unit`, always;
 //   * against the standard `Option` (`Result`), unless it is `Some` or
 //     `None` (`Ok` or `Err`);
