@@ -1610,7 +1610,16 @@ func codegenPackageInto(
   // `file` here already has its `alias X = ...` references resolved — see
   // `runMiddleEnd`'s #6404 comment; every caller of `codegenPackageInto`
   // passes `runMiddleEnd`'s result straight through.
-  val pkg = codegenPackageWithSigsSeeded(file, registry, caseReg, autoFfi, externSeed, headers, unsafeFieldLockNames, tir)
+  val pkg = codegenPackageWithSigsSeeded(
+    file,
+    registry,
+    caseReg,
+    autoFfi,
+    externSeed,
+    headers,
+    unsafeFieldLockNames,
+    tir
+  )
   val pool = poolNew()
   val classFiles = lowerPackage(pkg, pool)
   // The shared `Lyric/Lyric$Lambda` functional interface (#5388/#5251,
@@ -4441,7 +4450,11 @@ pub func compileProjectToJarBundledWithRestored(
       match mapGet(projDepDefaults.ifaces, art.packageName) {
         case Some(bytes) -> match decodeIface(bytes, userTirInterner[0]) {
           case Ok(iface) -> match typeDeclsOfIface(iface, userTirInterner[0]) {
-            case Ok(decls) -> addJvmHeaderTypes(headers, userTirInterner[0], decls.types)
+            case Ok(decls) -> addJvmHeaderTypes(
+              headers,
+              userTirInterner[0],
+              decls.types
+            )
             case Err(e) -> {
               jvmBuildReport(sink, DiagError, "error[J029]: restored package '" + art.packageName + "': " + e, "")
               return false

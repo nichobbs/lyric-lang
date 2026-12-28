@@ -66,17 +66,24 @@ func packageOfDefPathKey(key: in String): String {
 /// value (`Ring__V3`, #8149), named as `Lyric.Mono` names it.
 func jvmClassOfType(h: in JvmHeaderType, args: in List[Ty]): String {
   match h.decl.kind {
-    case TdProtected -> {
-      var cls = h.cls
-      for a in args {
-        match a {
-          case TLen(n) -> cls = cls + "__V" + toString(n)
-          case _ -> ()
-        }
-      }
-      cls
-    }
+    case TdProtected -> h.cls + valueSuffix(args)
     case _ -> h.cls
+  }
+}
+
+/// `__V<n>` for each value argument, in order.
+func valueSuffix(args: in List[Ty]): String {
+  var suffix = ""
+  for a in args {
+    suffix = suffix + oneValueSuffix(a)
+  }
+  suffix
+}
+
+func oneValueSuffix(a: in Ty): String {
+  match a {
+    case TLen(n) -> "__V" + toString(n)
+    case _ -> ""
   }
 }
 
@@ -146,11 +153,7 @@ func primHeaderTy(t: in Ty): JvmType {
 
 func slicePrimElemOfTy(el: in Ty): Option[JvmType] {
   match el {
-    case TPrim(k) -> match k {
-      case TPUnit -> None
-      case TPString -> None
-      case _ -> TirLower.jvmTypeOfTy(el)
-    }
+    case TPrim(k) -> match k { case TPUnit -> None; case TPString -> None; case _ -> TirLower.jvmTypeOfTy(el) }
     case TRefined(u, _, _, _, _, _) -> slicePrimElemOfTy(u)
     case _ -> None
   }

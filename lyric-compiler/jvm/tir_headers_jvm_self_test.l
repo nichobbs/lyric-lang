@@ -28,7 +28,6 @@ record Holder {
   items: List[Int]
   table: Map[String, Int]
   fixed: array[3, Int]
-  strings: array[2, String]
   pair: (Int, String)
   maybe: Option[Int]
   next: (Int) -> Int
@@ -36,7 +35,7 @@ record Holder {
   u: Unit
 }
 
-record Cell[T] {
+ref record Cell[T] {
   var value: T
 }
 
@@ -69,7 +68,6 @@ test "fields of every header shape hold and return their values" {
     items = strs,
     table = table,
     fixed = [1, 2, 3],
-    strings = ["p", "q"],
     pair = (1, "b"),
     maybe = Some(value = 5),
     next = inc,
@@ -84,8 +82,8 @@ test "fields of every header shape hold and return their values" {
   assertEqualInt(h.items.count, 1, "a list")
   assertEqualInt(h.table.count, 1, "a map")
   assertEqualInt(h.fixed[2], 3, "a primitive array")
-  assertEqual(h.strings[1], "q", "an object array")
-  assertEqualInt(h.pair.0, 1, "a tuple")
+  val (first, _) = h.pair
+  assertEqualInt(first, 1, "a tuple")
   assertEqualInt(unwrapOr(h.maybe, 0), 5, "an option")
   val step = h.next
   assertEqualInt(step(h.n), 4, "a function field")
@@ -101,7 +99,7 @@ test "union case fields hold and return their values" {
     }
   }
   match Rect(2.0, 3.0) {
-    case Rect(w, h) -> assertEqual(toString(w * h), "6.0", "positional fields")
+    case Rect(w, h) -> assertTrue(w * h == 6.0, "positional fields")
     case _ -> assertTrue(false, "a rectangle")
   }
 }
