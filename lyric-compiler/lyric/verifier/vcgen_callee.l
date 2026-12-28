@@ -326,6 +326,16 @@ func translateMethodCall(
   // declaration takes by the call's argument count fails closed (#8341).
   match staticCalleeKey(env, receiver, methodName) {
     case Some(key) -> {
+      if dropsPrecondition(env, key) and not calleeIsOverloaded(env, key) {
+        allArgDiags.add(untranslatableDiag(droppedPreconditionReason(key), callSpan))
+        val dropTR = TranslateResult(
+          term = poisonTerm(freshVar(env, methodName + "!result", SUninterp(name = "call"))),
+          sideConds = argSides,
+          assumed = argAssumed
+        )
+        val dropPair: (TranslateResult, List[Diagnostic]) = (dropTR, allArgDiags)
+        return dropPair
+      }
       if calleeIsOverloaded(env, key) {
         allArgDiags.add(
           untranslatableDiag(
@@ -456,6 +466,16 @@ func translateMethodCall(
         )
         val ambPair: (TranslateResult, List[Diagnostic]) = (ambTR, diags)
         return ambPair
+      }
+      if dotKey.length > 0 and dropsPrecondition(env, dotKey) {
+        diags.add(untranslatableDiag(droppedPreconditionReason(dotKey), callSpan))
+        val dropTR = TranslateResult(
+          term = poisonTerm(freshVar(env, methodName + "!result", SUninterp(name = "call"))),
+          sideConds = sides,
+          assumed = facts
+        )
+        val dropPair: (TranslateResult, List[Diagnostic]) = (dropTR, diags)
+        return dropPair
       }
       // The verifier has no heap model (#8110): a method it does not know may
       // change a collection, a mutable record or any value it holds by

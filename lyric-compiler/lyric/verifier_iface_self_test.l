@@ -627,3 +627,73 @@ test "a direct call of a function of another package is reported once, not also 
   assertEqualInt(countCode(diags, "V0002"), 1, "one refusal for one call")
   assertFalse(diags[0].message.contains("through a function value"), "and it is the call's, not a value's")
 }
+
+// A call whose precondition the verifier cannot apply fails closed (V0033) instead of being proved
+// with no goal at all (#10383).
+func opaquePreLib(): String {
+  "@proof_required\npackage Lib\n\npub func bump(x: inout Int): Int\n  requires: x > 0\n{\n  x\n}\n\n" +
+    "pub func over(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n\n" +
+    "pub func over(a: Int, b: Int): Int\n  requires: a > 0\n{\n  b\n}\n\n" +
+    "pub record R {\n  v: Int\n}\n\n" +
+    "pub func ofRec(r: R): Int\n  requires: r.v > 0\n{\n  r.v\n}\n\n" +
+    "pub func R.dot(self: in R, k: Int): Int\n  requires: k > 0\n{\n  k\n}\n"
+}
+
+func refusesPre(s: in ProofSummary): Bool {
+  summaryHasErrorCode(s, "V0033")
+}
+
+test "a call of an imported function the verifier cannot apply fails closed, never silently (#10383)" {
+  val i = builtInterface(opaquePreLib())
+  val calls: List[String] = newList()
+  calls.add("func f(): Int {\n  var y = -1\n  Lib.bump(y)\n}\n")
+  calls.add("func f(): Int {\n  Lib.over(-1)\n}\n")
+  calls.add("func f(): Int {\n  over(-1)\n}\n")
+  calls.add("func f(): Int {\n  Lib.ofRec(R(v = -1))\n}\n")
+  calls.add("func f(r: in R): Int {\n  r.dot(-1)\n}\n")
+  calls.add("func f(r: in R): Int {\n  Lib.R.dot(r, -1)\n}\n")
+  for c in calls {
+    assertTrue(refusesPre(proveWith(i, "@proof_required\n", c)), "V0033 for:\n" + c)
+  }
+}
+
+test "a selector rename of such a function fails closed too (#10383)" {
+  val i = builtInterface(opaquePreLib())
+  val s = proveCaller(i, "import Lib.{ofRec as g}", "func f(r: in R): Int {\n  g(r)\n}\n")
+  assertTrue(refusesPre(s), "V0033 for the renamed call")
+}
+
+test "a call of a function with a requires: in another file of the package has its precondition goal (#10383)" {
+  val sib = "@proof_required\npackage U\n\npub func sib(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n\n" +
+    "func hidden(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n\n" +
+    "record R {\n  v: Int\n}\n\nfunc readIt(r: R): Int\n  requires: r.v > 0\n{\n  r.v\n}\n"
+  val sources: List[String] = newList()
+  sources.add(sib)
+  val sc = scopeOfSources(sources, "U")
+  for call in listOf2("sib(-1)", "hidden(-1)") {
+    val s = proveSourceInScope("@proof_required\npackage U\nfunc f(): Int {\n  " + call + "\n}\n", false, sc)
+    var seen = ""
+    for d in s.diagnostics.toArray() {
+      seen = seen + d.code + " " + d.message + "\n"
+    }
+    assertTrue(summaryHasCounterexample(s), "the sibling's requires is a goal: " + call + "\n" + seen)
+  }
+  val s = proveSourceInScope("@proof_required\npackage U\nfunc f(r: in R): Int {\n  readIt(r)\n}\n", false, sc)
+  assertTrue(refusesPre(s), "a sibling the verifier cannot apply fails closed")
+}
+
+func listOf2(a: in String, b: in String): List[String] {
+  val xs: List[String] = newList()
+  xs.add(a)
+  xs.add(b)
+  xs
+}
+
+test "a call of a Std.Core function with a requires: the verifier does not model fails closed (#10383)" {
+  val core = "package Std.Core\n\npub func pick(n: Int): Int\n  requires: n > 0\n{\n  n\n}\n"
+  val sources: List[String] = newList()
+  sources.add(core)
+  val sc = withImportScope(packageScopeOf(newList()), importScopeWithPackage(emptyImportScope(), "Std.Core", sources))
+  val s = proveSourceInScope("@proof_required\npackage U\nimport Std.Core\nfunc f(): Int {\n  pick(-1)\n}\n", false, sc)
+  assertTrue(refusesPre(s), "V0033 for the Std.Core call")
+}

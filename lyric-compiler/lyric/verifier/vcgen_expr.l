@@ -744,6 +744,16 @@ pub func translateExpr(env: in VEnv, e: in Expr): (TranslateResult, List[Diagnos
                 }
                 case None -> ()
               }
+              if dropsPrecondition(env, name) and not isSome(envLookup(name, env)) {
+                allArgDiags.add(untranslatableDiag(droppedPreconditionReason(name), e.span))
+                val dropTR = TranslateResult(
+                  term = poisonTerm(freshVar(env, name + "!result", SUninterp(name = "call"))),
+                  sideConds = argSides,
+                  assumed = argAssumed
+                )
+                val dropPair: (TranslateResult, List[Diagnostic]) = (dropTR, allArgDiags)
+                return dropPair
+              }
               if isFileDistinct(env, name) and rawArgTerms.count == 1 {
                 return translateDistinctConstruction(
                   env,
@@ -1033,10 +1043,7 @@ pub func translateExpr(env: in VEnv, e: in Expr): (TranslateResult, List[Diagnos
       val asList: List[Term] = newList()
       val subs = evaluatedSubexprs(e)
       var subEnv = env
-      val isTryOrSpawn = match e.kind {
-        case ETry(_) | ESpawn(_) -> true
-        case _ -> false
-      }
+      val isTryOrSpawn = match e.kind { case ETry(_) | ESpawn(_) -> true; case _ -> false }
       var si = 0
       while si < subs.count {
         val (subR, subDiags) = translateExpr(subEnv, subs[si])

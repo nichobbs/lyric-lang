@@ -617,6 +617,99 @@ func genericTypeParamNames(generics: in Option[GenericParams]): List[String] {
 // `file` imports, so a call to one (`Std.String.isEmpty(s)`) is that function
 // applied to its arguments, with its facts, rather than a value of a sort the
 // verifier does not know (#7532).  `Std.Core` is left to the monad models.
+// The callee-table key marking a function name with a `requires:` clause.
+func preconditionMarkerKey(name: in String): String {
+  "!requires/" + name
+}
+
+/// Whether a call of `name` that reaches no callee would drop a precondition
+/// goal: a function of that name declares a `requires:` (#10383).
+pub func dropsPrecondition(env: in VEnv, name: in String): Bool {
+  env.callees.containsKey(preconditionMarkerKey(name))
+}
+
+// The declaration a marker key holds: only the key is read.
+pub func preconditionMarkerDecl(sp: in Span): FunctionDecl {
+  FunctionDecl(
+    docComments = newList(),
+    annotations = newList(),
+    visibility = None,
+    isAsync = false,
+    name = "!requires",
+    generics = None,
+    params = newList(),
+    ret = None,
+    whereClause = None,
+    contracts = newList(),
+    body = None,
+    span = sp
+  )
+}
+
+// The V0033 message of a call `dropsPrecondition` refuses.
+pub func droppedPreconditionReason(name: in String): String {
+  "a call to '" + name +
+    "', which declares a `requires:` the verifier cannot apply here (another package or file, a parameter or result type, mode or overload it does not model), so the precondition would be skipped"
+}
+
+// Marks `names` (functions with a `requires:`) under every spelling a call
+// of them may use: bare, qualified by `pkgName` or the import's alias, and
+// the name a selector renames it to.
+func markPreconditions(
+  callees: in Map[String, FunctionDecl],
+  names: in List[String],
+  pkgName: in String,
+  imp: in Option[ImportDecl],
+  marker: in FunctionDecl,
+): Unit {
+  for n in names {
+    addCalleeIfAbsent(callees, preconditionMarkerKey(n), marker)
+    addCalleeIfAbsent(callees, preconditionMarkerKey(pkgName + "." + n), marker)
+    match imp {
+      case Some(i) -> {
+        match i.asAlias {
+          case Some(a) -> addCalleeIfAbsent(callees, preconditionMarkerKey(a + "." + n), marker)
+          case None -> ()
+        }
+        val items: List[ImportItem] = match i.selector {
+          case Some(ISSingle(item)) -> {
+            val one: List[ImportItem] = newList()
+            one.add(item)
+            one
+          }
+          case Some(ISGroup(group)) -> group
+          case None -> newList()
+        }
+        for item in items {
+          if item.name == n {
+            match item.asAlias {
+              case Some(a) -> addCalleeIfAbsent(callees, preconditionMarkerKey(a), marker)
+              case None -> ()
+            }
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+}
+
+// Whether `fn` shares its name with another function of `decls` while one of
+// them has a `requires:`: which a call reaches is the checker's to say, so
+// none is applied and the call fails closed.
+func ambiguousWithPre(decls: in ScopeDecls, name: in String): Bool {
+  if not decls.withPre.contains(name) {
+    return false
+  }
+  var n = 0
+  for f in decls.functions {
+    if f.name == name {
+      n = n + 1
+    }
+  }
+  n > 1
+}
+
 // A function is reachable by its package-qualified name, by its alias-
 // qualified name when the import is renamed, and by its bare name when
 // nothing else in scope, own or imported, has that name.  A function over
@@ -626,7 +719,9 @@ func genericTypeParamNames(generics: in Option[GenericParams]): List[String] {
 func registerImportedFunctions(
   file: in SourceFile,
   imports: in ImportScope,
-  siblingFunctions: in List[FunctionArity],
+  siblings: in ScopeDecls,
+  packagePrefix: in String,
+  marker: in FunctionDecl,
   bufferBuiltin: in Bool,
   callerProofRequired: in Bool,
   callees: in Map[String, FunctionDecl],
@@ -638,9 +733,28 @@ func registerImportedFunctions(
       case _ -> ()
     }
   }
-  for sf in siblingFunctions {
+  for sf in siblings.functions {
     bumpCount(bare, sf.name)
   }
+  // The package's other files: their contracts apply as an import's do.
+  val own: List[FunctionDecl] = newList()
+  for fn in siblings.callees {
+    own.add(fn)
+  }
+  for fn in siblings.privateCallees {
+    own.add(fn)
+  }
+  for fn in own {
+    if ambiguousWithPre(siblings, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) {
+      continue
+    }
+    addCalleeIfAbsent(callees, packagePrefix + fn.name, fn)
+    if countOf(bare, fn.name) == 1 {
+      addCalleeIfAbsent(callees, fn.name, fn)
+    }
+  }
+  val ownPackage = if packagePrefix.length > 0 { packagePrefix.substring(0, packagePrefix.length - 1) } else { "" }
+  markPreconditions(callees, siblings.withPre, ownPackage, None, marker)
   val imported: List[ResolvedPackage] = newList()
   for imp in file.imports {
     if imp.isExtern {
@@ -655,10 +769,11 @@ func registerImportedFunctions(
         for sf in rp.decls.functions {
           bumpCount(bare, sf.name)
         }
+        markPreconditions(callees, rp.decls.withPre, pkgName, Some(value = imp), marker)
         if pkgName != "Std.Core" {
           imported.add(rp)
           for fn in rp.decls.callees {
-            if not bufferBuiltin and signatureNamesBuffer(fn) {
+            if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) {
               continue
             }
             addCalleeIfAbsent(callees, pkgName + "." + fn.name, fn)
@@ -673,7 +788,7 @@ func registerImportedFunctions(
   }
   for rp in imported {
     for fn in rp.decls.callees {
-      if not bufferBuiltin and signatureNamesBuffer(fn) {
+      if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) {
         continue
       }
       if countOf(bare, fn.name) == 1 {
@@ -681,7 +796,7 @@ func registerImportedFunctions(
       }
     }
   }
-  registerInterfaceFunctions(file, imports, bufferBuiltin, callerProofRequired, bare, callees)
+  registerInterfaceFunctions(file, imports, bufferBuiltin, callerProofRequired, bare, marker, callees)
 }
 
 // The functions of the imported packages known by their interface only: reachable like the others, with
@@ -693,6 +808,7 @@ func registerInterfaceFunctions(
   bufferBuiltin: in Bool,
   callerProofRequired: in Bool,
   bare: in Map[String, Int],
+  marker: in FunctionDecl,
   callees: in Map[String, FunctionDecl],
 ): Unit {
   val fromInterface: List[InterfaceContracts] = newList()
@@ -712,6 +828,7 @@ func registerInterfaceFunctions(
         for sf in ip.functions {
           bumpCount(bare, sf.name)
         }
+        markPreconditions(callees, ip.withPre, ip.name, Some(value = imp), marker)
       }
     }
   }
