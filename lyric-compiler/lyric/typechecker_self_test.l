@@ -5519,16 +5519,6 @@ test "a `?` operand of another error type or monad is T0169 (#8181)" {
     "func f(): Result[Int, Long] {\n  val s: String = Err(error = 5)?\n  Ok(value = s.length)\n}\n"
   val wideCr = parseCheck(wideSrc)
   assertEqualInt(countDiagCode(wideCr, "T0169"), 0, "an error type that widens (" + diagCodesOf(wideCr) + ")")
-  var widening = ""
-  for k in mapKeys(wideCr.symbols.propagateErrWidenings) {
-    match mapGet(wideCr.symbols.propagateErrWidenings, k) {
-      case Some(w) -> {
-        widening = w.method
-      }
-      case None -> ()
-    }
-  }
-  assertEqual(widening, "toLong", "the re-wrapped error is converted")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

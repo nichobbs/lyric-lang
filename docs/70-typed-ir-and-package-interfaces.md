@@ -1154,6 +1154,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - A native build no longer runs the AST monomorphiser (D1590): the backend lowers from TIR instances, so no backend reads an AST specialisation.
   - The specialisation re-check, the foreign-body site recomputation and the bridges' monomorphiser inputs are deleted (D1591).
   - `Lyric.Mono` and its checked-desugar walker are deleted (D1592): function bodies are lowered from the typed IR, so only the declaration-level expressions the backends read need the checker's conversions (`pipeLowerDeclConversions`), and the type substitution that survives is `Lyric.TypeSubst`.
+  - The AST `?` and `await` hoists (`Lyric.Propagate`, `Lyric.AwaitHoist`, `Lyric.HoistEngine`) are deleted (D1593): `Lyric.Tir.Propagate` and `Lyric.Tir.AwaitHoist` lower both, the type checker reports F0020 and the mode check F0045 and F0046.
 
 3b can run in parallel with 3a; 3c needs 3a.
 

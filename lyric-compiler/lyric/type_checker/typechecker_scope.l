@@ -84,6 +84,8 @@ pub record Scope {
   // Non-empty while a contract clause or loop invariant is being checked
   // (#7228): a call made there must resolve to a `@pure` function (T0133).
   contractDepth: List[Int]
+  // Set for a lambda body, where `?` is F0020.
+  isLambdaBody: Bool = false
   // The enclosing function's resolved `where` bounds, so an operator on a
   // type parameter can be checked against the markers it promises (#7996,
   // #8017).  Empty outside a function body.

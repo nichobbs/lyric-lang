@@ -1,7 +1,7 @@
 //! await_hoist_typed_self_test.l — dual-target runtime regression test for
 //! the operands the await hoist binds (#7823).
 //!
-//! In an `async func`, `Lyric.AwaitHoist` binds every operand evaluated
+//! In an `async func`, `Lyric.Tir.AwaitHoist` binds every operand evaluated
 //! before an `await` in the same expression to a fresh local, so the await
 //! never suspends with operands on the MSIL evaluation stack.  The local had
 //! no annotation, so an operand that carries no evidence of its own type

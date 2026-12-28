@@ -142,7 +142,7 @@ func assertDiagAt(diags: in List[Diagnostic], code: in String, line: in Int, col
 }
 
 // ─── F0034: `impl` target resolves but is not a .NET interface ─────────────
-// Numbered F0034, not F0020, to avoid colliding with propagate.l's
+// Numbered F0034, not F0020, to avoid colliding with the `?` lowering's
 // pre-existing F0020 (`?` used in a function returning neither Result nor
 // Option) — see #6648.
 test "F0034: impl block against a non-interface extern type fails cleanly" {

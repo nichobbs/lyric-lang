@@ -1384,10 +1384,85 @@ func checkImportLevels(
 // Stdlib.Http was restructured to hoist all awaits before try blocks (issue
 // #2985).
 // ─────────────────────────────────────────────────────────────────────────────
+/// The calls that await in place (docs/01 §7.1) and which of them the target
+/// cannot lower inside a protected region.
+pub record ImplicitAwaits {
+  /// `SymbolTable.asyncCallSites`: the calls bound to an `async func`.
+  sites: Map[String, Bool]
+  /// F0045: the operand of `?` awaits in place.
+  propagateHazard: Bool
+  /// F0046: any other direct call awaits in place.
+  callHazard: Bool
+}
+
+pub func noImplicitAwaits(): ImplicitAwaits {
+  val sites: Map[String, Bool] = newMap()
+  ImplicitAwaits(sites = sites, propagateHazard = false, callHazard = false)
+}
+
 record AwaitTryCtx {
   fnName: String
   inTry: Bool
+  implicit: ImplicitAwaits
   diag: List[Diagnostic]
+}
+
+func isImplicitAwait(ctx: in AwaitTryCtx, e: in Expr): Bool = ctx.implicit.sites.containsKey(recordCopySiteKey(e.span))
+
+// The operand of `await`, `spawn` or `?`: a direct call there is consumed by
+// it, so it is not itself reported as awaiting in place.
+func walkConsumedCall(ctx: in AwaitTryCtx, e: in Expr): Unit {
+  match e.kind {
+    case EParen(inner) -> walkConsumedCall(ctx, inner)
+    case ECall(fn, args) -> walkCallParts(ctx, fn, args)
+    case _ -> walkExprForAwaitInTry(ctx, e)
+  }
+}
+
+func walkCallParts(ctx: in AwaitTryCtx, fn: in Expr, args: in List[CallArg]): Unit {
+  walkExprForAwaitInTry(ctx, fn)
+  for a in args {
+    match a {
+      case CANamed(_, v, _) -> walkExprForAwaitInTry(ctx, v)
+      case CAPositional(x) -> walkExprForAwaitInTry(ctx, x)
+    }
+  }
+}
+
+// Whether a value `e` yields comes from a call that awaits in place, through
+// the parentheses, branches and blocks around it.
+func yieldsImplicitAwait(ctx: in AwaitTryCtx, e: in Expr): Bool {
+  match e.kind {
+    case EParen(inner) -> yieldsImplicitAwait(ctx, inner)
+    case ETry(inner) -> yieldsImplicitAwait(ctx, inner)
+    case ECall(_, _) -> isImplicitAwait(ctx, e)
+    case EIf(_, t, eo, _) -> branchYieldsImplicitAwait(ctx, t) or
+      (match eo { case Some(eb) -> branchYieldsImplicitAwait(ctx, eb); case None -> false })
+    case EMatch(_, arms) -> {
+      var found = false
+      for arm in arms {
+        found = found or branchYieldsImplicitAwait(ctx, arm.body)
+      }
+      found
+    }
+    case EBlock(blk) -> branchYieldsImplicitAwait(ctx, EOBBlock(block = blk))
+    case EUnsafe(blk) -> branchYieldsImplicitAwait(ctx, EOBBlock(block = blk))
+    case _ -> false
+  }
+}
+
+func branchYieldsImplicitAwait(ctx: in AwaitTryCtx, b: in ExprOrBlock): Bool {
+  match b {
+    case EOBExpr(e) -> yieldsImplicitAwait(ctx, e)
+    case EOBBlock(blk) -> if blk.statements.count == 0 {
+      false
+    } else {
+      match blk.statements[blk.statements.count - 1].kind {
+        case SExpr(e) -> yieldsImplicitAwait(ctx, e)
+        case _ -> false
+      }
+    }
+  }
 }
 
 func walkExprOrBlockForAwaitInTry(ctx: in AwaitTryCtx, eob: in ExprOrBlock): Unit {
@@ -1410,7 +1485,7 @@ func walkExprForAwaitInTry(ctx: in AwaitTryCtx, e: in Expr): Unit {
           )
         )
       }
-      walkExprForAwaitInTry(ctx, inner)
+      walkConsumedCall(ctx, inner)
     }
     case EParen(inner) -> walkExprForAwaitInTry(ctx, inner)
     case ETuple(exprs) -> {
@@ -1450,10 +1525,24 @@ func walkExprForAwaitInTry(ctx: in AwaitTryCtx, e: in Expr): Unit {
       }
     }
     case EYield(inner) -> walkExprForAwaitInTry(ctx, inner)
-    case ESpawn(inner) -> walkExprForAwaitInTry(ctx, inner)
+    case ESpawn(inner) -> walkConsumedCall(ctx, inner)
     case ETry(inner) -> walkExprForAwaitInTry(ctx, inner)
     case EOld(inner) -> walkExprForAwaitInTry(ctx, inner)
-    case EPropagate(inner) -> walkExprForAwaitInTry(ctx, inner)
+    case EPropagate(inner) -> {
+      if ctx.inTry and ctx.implicit.propagateHazard and yieldsImplicitAwait(ctx, inner) {
+        ctx.diag.add(
+          errorDiagnostic(
+            "F0045",
+            "the `?` operator awaits a call to an async function in place inside a try/catch/finally in async " + "function '" +
+              ctx.fnName +
+              "', which this target cannot lower (a suspend point inside a protected region); await the call " +
+              "explicitly before or after the try block",
+            e.span
+          )
+        )
+      }
+      walkConsumedCall(ctx, inner)
+    }
     case EPrefix(_, operand) -> walkExprForAwaitInTry(ctx, operand)
     case EBinop(_, lhs, rhs) -> {
       walkExprForAwaitInTry(ctx, lhs)
@@ -1464,15 +1553,18 @@ func walkExprForAwaitInTry(ctx: in AwaitTryCtx, e: in Expr): Unit {
       walkExprForAwaitInTry(ctx, value)
     }
     case ECall(fn, args) -> {
-      walkExprForAwaitInTry(ctx, fn)
-      var i = 0
-      while i < args.count {
-        match args[i] {
-          case CANamed(_, v, _) -> walkExprForAwaitInTry(ctx, v)
-          case CAPositional(x) -> walkExprForAwaitInTry(ctx, x)
-        }
-        i = i + 1
+      if ctx.inTry and ctx.implicit.callHazard and isImplicitAwait(ctx, e) {
+        ctx.diag.add(
+          errorDiagnostic(
+            "F0046",
+            "this call to an async function awaits in place inside a try/catch/finally in async function '" + ctx.fnName +
+              "', which this target cannot lower (a suspend point inside a protected region); await the call " +
+              "explicitly before or after the try block and use the result inside it",
+            e.span
+          )
+        )
       }
+      walkCallParts(ctx, fn, args)
     }
     case ETypeApp(fn, _) -> walkExprForAwaitInTry(ctx, fn)
     case EIndex(recv, indices) -> {
@@ -1487,7 +1579,7 @@ func walkExprForAwaitInTry(ctx: in AwaitTryCtx, e: in Expr): Unit {
     case EBlock(blk) -> walkBlockForAwaitInTry(ctx, blk)
     case EUnsafe(blk) -> walkBlockForAwaitInTry(ctx, blk)
     case ELambda(_, body) -> {
-      val lambdaCtx = AwaitTryCtx(fnName = ctx.fnName, inTry = false, diag = ctx.diag)
+      val lambdaCtx = AwaitTryCtx(fnName = ctx.fnName, inTry = false, implicit = ctx.implicit, diag = ctx.diag)
       walkBlockForAwaitInTry(lambdaCtx, body)
     }
     case EInterpolated(segs) -> {
@@ -1573,7 +1665,7 @@ func walkStmtForAwaitInTry(ctx: in AwaitTryCtx, st: in Statement): Unit {
     }
     case SThrow(x) -> walkExprForAwaitInTry(ctx, x)
     case STry(body, catches, finally_) -> {
-      val innerCtx = AwaitTryCtx(fnName = ctx.fnName, inTry = true, diag = ctx.diag)
+      val innerCtx = AwaitTryCtx(fnName = ctx.fnName, inTry = true, implicit = ctx.implicit, diag = ctx.diag)
       walkBlockForAwaitInTry(innerCtx, body)
       var ci = 0
       while ci < catches.count {
@@ -1619,13 +1711,13 @@ func walkBlockForAwaitInTry(ctx: in AwaitTryCtx, blk: in Block): Unit {
   }
 }
 
-func checkFuncForAwaitInTry(fn: in FunctionDecl, diag: in List[Diagnostic]): Unit {
+func checkFuncForAwaitInTry(fn: in FunctionDecl, implicit: in ImplicitAwaits, diag: in List[Diagnostic]): Unit {
   if fn.isAsync {
     match fn.body {
       case None -> {
       }
       case Some(body) -> {
-        val ctx = AwaitTryCtx(fnName = fn.name, inTry = false, diag = diag)
+        val ctx = AwaitTryCtx(fnName = fn.name, inTry = false, implicit = implicit, diag = diag)
         match body {
           case FBExpr(e) -> walkExprForAwaitInTry(ctx, e)
           case FBBlock(blk) -> walkBlockForAwaitInTry(ctx, blk)
@@ -1635,19 +1727,24 @@ func checkFuncForAwaitInTry(fn: in FunctionDecl, diag: in List[Diagnostic]): Uni
   }
 }
 
-func checkAwaitInTry(file: in SourceFile, fileLevel: in VerificationLevel, diag: in List[Diagnostic]): Unit {
+func checkAwaitInTry(
+  file: in SourceFile,
+  fileLevel: in VerificationLevel,
+  implicit: in ImplicitAwaits,
+  diag: in List[Diagnostic],
+): Unit {
   if vlIsAxiom(fileLevel) {
     return
   }
   var i = 0
   while i < file.items.count {
     match file.items[i].kind {
-      case IFunc(fn) -> checkFuncForAwaitInTry(fn, diag)
+      case IFunc(fn) -> checkFuncForAwaitInTry(fn, implicit, diag)
       case IRecord(decl) | IExposedRec(decl) -> {
         var mi = 0
         while mi < decl.members.count {
           match decl.members[mi] {
-            case RMFunc(fn) -> checkFuncForAwaitInTry(fn, diag)
+            case RMFunc(fn) -> checkFuncForAwaitInTry(fn, implicit, diag)
             case _ -> {
             }
           }
@@ -1658,7 +1755,7 @@ func checkAwaitInTry(file: in SourceFile, fileLevel: in VerificationLevel, diag:
         var mi = 0
         while mi < decl.members.count {
           match decl.members[mi] {
-            case IMFunc(fn) -> checkFuncForAwaitInTry(fn, diag)
+            case IMFunc(fn) -> checkFuncForAwaitInTry(fn, implicit, diag)
             case _ -> {
             }
           }
@@ -1669,7 +1766,7 @@ func checkAwaitInTry(file: in SourceFile, fileLevel: in VerificationLevel, diag:
         var mi = 0
         while mi < decl.members.count {
           match decl.members[mi] {
-            case IMplFunc(fn) -> checkFuncForAwaitInTry(fn, diag)
+            case IMplFunc(fn) -> checkFuncForAwaitInTry(fn, implicit, diag)
             case _ -> {
             }
           }
@@ -1680,7 +1777,7 @@ func checkAwaitInTry(file: in SourceFile, fileLevel: in VerificationLevel, diag:
         var mi = 0
         while mi < decl.members.count {
           match decl.members[mi] {
-            case PMFunc(fn) -> checkFuncForAwaitInTry(fn, diag)
+            case PMFunc(fn) -> checkFuncForAwaitInTry(fn, implicit, diag)
             case _ -> {
             }
           }
@@ -5347,11 +5444,14 @@ func checkWritesThroughInParams(file: in SourceFile, diag: in List[Diagnostic]):
 // §11. Public entry points.
 // ─────────────────────────────────────────────────────────────────────────────
 pub func checkFileWithImportsAndExtra(
-  file: in SourceFile, imports: in List[ImportedMeta], extraItems: in List[Item]
+  file: in SourceFile,
+  imports: in List[ImportedMeta],
+  extraItems: in List[Item],
+  implicit: in ImplicitAwaits = noImplicitAwaits(),
 ): ModeCheckResult {
   val diag: List[Diagnostic] = newList()
   val fileLevel = levelOfFile(file, diag)
-  checkAwaitInTry(file, fileLevel, diag)
+  checkAwaitInTry(file, fileLevel, implicit, diag)
   checkSpawnConsumption(file, fileLevel, diag)
   checkNativeFfiBoundary(file, diag)
   checkImmutableFieldWrites(file, diag)

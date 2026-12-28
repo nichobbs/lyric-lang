@@ -909,7 +909,7 @@ test "native project build: `?` used inside a bundled STDLIB-CLOSURE package (no
   // Before the fix, `compileProjectToNativeWithFlags`'s (and
   // `compileToNativeWithFlags`'s) transitive stdlib-closure bundling loop
   // only ran `elaborateFile` on each bundled package pulled in via
-  // `stdlibByPkg` — never `Lyric.Propagate.lowerPropagateFile` — so a `?`
+  // `stdlibByPkg` — never ran the AST `?` lowering of the time — so a `?`
   // inside a package the entry file merely IMPORTS (as opposed to the
   // entry file's own package, which DOES go through `pipeMiddleEnd`'s full
   // propagate step) reached `Lyric.LlvmCodegen` as an un-rewritten

@@ -6,7 +6,7 @@
 //! success type and the result is still read (`val s = None?; s.length`),
 //! the lowered `match` gave `s` a type no path could fill: dotnet ran, but
 //! the verifier rejected the never-taken member read on an `int` slot, and
-//! native reported N0007.  `Lyric.Propagate` now lowers such a statement to
+//! native reported N0007.  `Lyric.Tir.Propagate` now lowers such a statement to
 //! the return itself and drops the statements after it in the block.
 //!
 //!   lyric test --target dotnet lyric-compiler/lyric/propagate_never_value_self_test.l

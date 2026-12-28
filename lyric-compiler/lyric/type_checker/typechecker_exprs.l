@@ -7,7 +7,6 @@ import Std.Collections
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
-import Lyric.HoistEngine as HoistEngine
 import Std.Console as CensusConsole
 import Std.Environment as CensusEnv
 
@@ -9714,9 +9713,8 @@ func visibleBareSig(
 // ─────────────────────────────────────────────────────────────────────────────
 // The success/element type unwrapped by `?` from a `Result[T, E]` / `Option[T]`
 // operand.  Built-ins are recognised by their declared `TyUser` name, matching
-// the established convention in `propagate.l` (`monadOfRet`) and the codegen
-// side.  A non-monadic operand yields TyError (the propagate pass owns the
-// F0020 diagnostic for a `?` in a non-Result/Option context).
+// the codegen.  A non-monadic operand yields TyError (`checkPropagateMonad`
+// reports F0020 for a `?` in a non-Result/Option context).
 func propagateUnwrap(t: in Type): Type {
   match unrefine(t) {
     case TyUser(_, name, args) -> {
@@ -9733,7 +9731,7 @@ func propagateUnwrap(t: in Type): Type {
 }
 
 // `e?` (docs/01 §4.5) unwraps the operand to its success type (`Result[T,
-// E]`/`Option[T]` -> `T`); the `Lyric.Propagate` pass owns the lowering and
+// E]`/`Option[T]` -> `T`); `Lyric.Tir.Propagate` owns the lowering and
 // F0020.  `expected` is the type the `?` expression's own position expects,
 // or `TyError`.
 //
@@ -9883,9 +9881,8 @@ func checkPropagateOperandIsMonad(diag: in List[Diagnostic], own: in Type, sp: i
 // error type assignable to the function's error type — the lowering re-wraps
 // the operand's error in the function's `Err` (or returns `None`), docs/01
 // §4.5.  An error type that widens to the function's (`Int` to `Long`) is
-// recorded in `SymbolTable.propagateErrWidenings`, so the lowering converts
-// it.  A function returning neither `Result` nor `Option` is the lowering's
-// F0020.
+// accepted: `Lyric.Tir.Propagate` converts it.  F0020: `?` needs an enclosing function (not a lambda) returning
+// `Result` or `Option`.
 func checkPropagateMonad(
   sc: in Scope,
   tbl: in SymbolTable,
@@ -9894,9 +9891,31 @@ func checkPropagateMonad(
   e: in Expr,
   sp: in Span,
 ): Unit {
+  if sc.isLambdaBody {
+    diag.add(
+      errorDiagnostic(
+        "F0020",
+        "the `?` operator is not yet supported inside a lambda body (the lambda's return type cannot be " +
+          "inferred; use an explicit `match` instead)",
+        e.span
+      )
+    )
+    return
+  }
   val ret = unrefine(sc.returnTy)
-  val retName = match ret { case TyUser(_, n, _) -> n; case _ -> return }
+  // An unresolved return type was already reported; a module value has none.
+  if isTyErrorValue(ret) {
+    return
+  }
+  val retName = match ret { case TyUser(_, n, _) -> n; case _ -> "" }
   if retName != "Result" and retName != "Option" {
+    diag.add(
+      errorDiagnostic(
+        "F0020",
+        "the `?` operator requires the enclosing function to return Result[T, E] or Option[T]",
+        e.span
+      )
+    )
     return
   }
   match unrefine(own) {
@@ -9939,19 +9958,6 @@ func checkPropagateMonad(
                     sp
                   )
                 )
-              } else if numericWidensTo(rargs[1], ownErr) {
-                match wideningMethod(rargs[1], ownErr) {
-                  case Some(m) -> match typeExprForRef(tbl, ownErr, e.span) {
-                    case Some(fromTe) -> {
-                      val wkey = recordCopySiteKey(e.span)
-                      if not tbl.propagateErrWidenings.containsKey(wkey) {
-                        tbl.propagateErrWidenings.add(wkey, PropagateErrWidening(method = m, fromType = fromTe))
-                      }
-                    }
-                    case None -> ()
-                  }
-                  case None -> ()
-                }
               }
             }
           }
@@ -15554,7 +15560,7 @@ func collectHoistedTupleOperands(
   var last = -1
   var i = 0
   while i < elems.count {
-    if HoistEngine.exprHasHoistHazard(elems[i]) {
+    if exprHasHoistHazard(elems[i]) {
       last = i
     }
     i = i + 1
@@ -17289,9 +17295,8 @@ func markListLiteralConflicting(
 
 // ── Operands the await / `?` hoist binds (#7823) ─────────────────────────────
 //
-// `Lyric.AwaitHoist` and `Lyric.Propagate`'s hoist bind every operand
-// evaluated before an `await` or a `?` in the same expression to a fresh
-// local.  The local had no annotation, so a backend with reified generics
+// `Lyric.Tir.AwaitHoist` binds every operand evaluated before an `await` or
+// a `?` in the same expression to a fresh local.  The local had no annotation, so a backend with reified generics
 // typed it from the value alone: `add(None, await f())` built the `None` as
 // an `Option<object>` and passed it where an `Option<int>` was expected.  The
 // operand's type here is its own type with each hole (`None`'s `T`, `Ok`'s
@@ -17312,7 +17317,7 @@ func recordHoistedOperands(
   var last = -1
   var i = 0
   while i < es.count {
-    if HoistEngine.exprHasHoistHazard(es[i]) {
+    if exprHasHoistHazard(es[i]) {
       last = i
     }
     i = i + 1
@@ -17362,7 +17367,7 @@ func recordHoistedAssignValue(
     case EParen(_) -> true
     case _ -> false
   }
-  if stacks and HoistEngine.exprHasHoistHazard(value) {
+  if stacks and exprHasHoistHazard(value) {
     recordHoistOperandType(sc, tbl, value, valueType, targetType)
   }
 }
@@ -17954,7 +17959,7 @@ func openCallReceiver(sc: in Scope, fn: in Expr, memberRecvTy: in Option[Type]):
 func callArgsHaveHoistHazard(args: in List[CallArg]): Bool {
   var i = 0
   while i < args.count {
-    if HoistEngine.exprHasHoistHazard(callArgExpr(args[i])) {
+    if exprHasHoistHazard(callArgExpr(args[i])) {
       return true
     }
     i = i + 1
@@ -18405,7 +18410,7 @@ func recordArgOrderSite(
     i = 0
     while i < args.count {
       val ae = callArgExpr(args[i])
-      if HoistEngine.exprHasHoistHazard(ae) or (argByRef[i] and placeHasComputedIndex(ae)) {
+      if exprHasHoistHazard(ae) or (argByRef[i] and placeHasComputedIndex(ae)) {
         lastNeed = i
       }
       i = i + 1
@@ -21214,7 +21219,7 @@ func inferExprCore(
       }
       // The hoist binds the left operand of an eagerly evaluated operator
       // whose right one awaits (#7823); its type is the right one's.
-      if not binopShortCircuits(op) and HoistEngine.exprHasHoistHazard(r) {
+      if not binopShortCircuits(op) and exprHasHoistHazard(r) {
         recordHoistOperandType(sc, tbl, l, lt, rt)
         recordHoistedComposite(sc, tbl, r, rt, lt)
       }
@@ -22982,7 +22987,7 @@ func inferExprCore(
       // (#7850).
       var hoistIdx = 0
       while hoistIdx < indices.count {
-        if HoistEngine.exprHasHoistHazard(indices[hoistIdx]) {
+        if exprHasHoistHazard(indices[hoistIdx]) {
           recordHoistOperandType(sc, tbl, recvE, rt, tyErrorSilent())
           hoistIdx = indices.count
         } else {
@@ -23370,6 +23375,7 @@ func inferLambda(
     selfChecked = sc.selfChecked,
     selfType = sc.selfType,
     contractDepth = sc.contractDepth,
+    isLambdaBody = true,
     bounds = sc.bounds
   )
   match declaredRet {

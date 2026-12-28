@@ -40,7 +40,6 @@ import Lyric.NativeStdlibCache as NativeStdlibCache
 import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
-import Lyric.Propagate
 import Lyric.Cfg as Cfg
 import Lyric.AliasRewriter as Aliases
 import Lyric.Weaver as Weaver
@@ -1629,20 +1628,8 @@ pub func compileToNativeWithFeatures(
             case None -> return false
           }
           val stdElaborated = elaborateFileWithInterfaces(stdChecked, newList(), true)
-          // `?`-propagation (#6954): a bundled Std.* package's own body can
-          // use `?` just like the user file's, and `Lyric.LlvmCodegen`
-          // cannot lower an un-rewritten `EPropagate` node — mirrors
-          // `pipeCheckAndMono`'s propagate step for the entry file.
-          val stdProp = lowerPropagateFileWithExtraRecords(
-            stdElaborated,
-            stdlibVisibleRecordDecls(pkg, stdlib),
-            opts.awaitInTryIsHazard
-          )
-          if DiagUtil.diagReportAndAbortInPkg(stdlibDiagLabel(pkg, stdlib), stdProp.diagnostics) {
-            return false
-          }
           // `formatN` lowers here too (#7984), and links `Std.String` in.
-          val stdFormatted = pipeLowerFormatBuiltins(stdProp.file)
+          val stdFormatted = pipeLowerFormatBuiltins(stdElaborated)
           if pipeUsesFormatBuiltin(stdFormatted) {
             worklist.add("Std.String")
           }
@@ -2398,23 +2385,14 @@ func compileNativeProject(
       seen.add(pkg, true)
       match mapGet(stdlibByPkg, pkg) {
         case Some(f) -> {
-          // `?`-propagation (#6954): see the matching comment in
-          // `compileToNativeWithFlags` — bundled Std.* packages need the
-          // same desugar pass the own-project packages above already get.
-          // `awaitInTryIsHazard = true`: F0045 stays on for native (#7198,
-          // #7201; see the `MiddleEndOptions` sites above).
           // Stdlib contracts are always enabled (#7748).
           val stdChecked = match checkBundledStdlibPackage(pkg, f, stdlib) {
             case Some(lowered) -> lowered
             case None -> return false
           }
           val stdElaborated = elaborateFileWithInterfaces(stdChecked, newList(), true)
-          val stdProp = lowerPropagateFileWithExtraRecords(stdElaborated, stdlibVisibleRecordDecls(pkg, stdlib), true)
-          if DiagUtil.diagReportAndAbortInPkg(stdlibDiagLabel(pkg, stdlib), stdProp.diagnostics) {
-            return false
-          }
           // `formatN` lowers here too (#7984), and links `Std.String` in.
-          val stdFormatted = pipeLowerFormatBuiltins(stdProp.file)
+          val stdFormatted = pipeLowerFormatBuiltins(stdElaborated)
           if pipeUsesFormatBuiltin(stdFormatted) {
             worklist.add("Std.String")
           }
@@ -3214,7 +3192,6 @@ func nativeMiddleEndOptions(
     methodCallAritiesOut = newMap(),
     calleeSitesOut = calleesOut,
     rangeSubjectsOut = rangeSubjectsOut,
-    typeArgCalleesOut = newMap(),
     genericItemsOut = genericItemsOut,
     foreignValueRecordsOut = foreignRecordsOut,
     ioForbiddenReason = ioForbiddenReason,

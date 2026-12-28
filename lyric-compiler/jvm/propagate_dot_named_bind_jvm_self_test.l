@@ -2,7 +2,7 @@
 //! (#7631) for an unannotated `val p = <call>?` whose bound value is then read
 //! through a field or method (`p.name`), on `--target jvm`.
 //!
-//! `?` never reaches JVM codegen: `Lyric.Propagate` rewrites
+//! `?` never reaches JVM codegen: `Lyric.Tir.Propagate` rewrites
 //! `val p = f(x)?` into `val p = match f(x) { case Ok(v) -> v; case Err(e)
 //! -> { return Err(e) } }` (the scrutinee wrapped in an implicit `await`
 //! unless the call is a bare same-file sync function).  `p`'s JVM type is
