@@ -123,6 +123,7 @@ func spellForConsumer(sp: in TargetSpelling, path: in ModulePath): ModulePath {
       case None -> ()
     }
   }
+  // Not a type of any declaring scope: a built-in or a type parameter, spelled as written.
   path
 }
 

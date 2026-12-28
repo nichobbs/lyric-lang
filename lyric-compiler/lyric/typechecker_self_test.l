@@ -1252,6 +1252,26 @@ test "cyclic type alias rejected" {
   assertTrue(hasDiagCode(cr, "T0017"), "alias-cycle: T0017 emitted")
 }
 
+// A cycle between another package's aliases is a T0017 at the use, and the
+// checker returns to the using package's scope, so a later bare name of that
+// package still resolves (#8894).
+test "cyclic imported alias is rejected and leaves the caller's scope" {
+  val lib = parse("package Lib\npub alias A = B\npub alias B = A\n")
+  val packages: List[ImportedPackage] = newList()
+  packages.add(
+    ImportedPackage(
+      name = "Lib",
+      items = lib.file.items,
+      imports = collectImportNames(lib.file.imports),
+      wholeImports = collectWholeImportNames(lib.file.imports)
+    )
+  )
+  val src = "package App\nimport Lib\nrecord Mine { n: Int }\nfunc f(a: in A): Int { 0 }\nfunc g(m: in Mine): Int { m.n }\n"
+  val cr = checkWithImportedPackages(parse(src).file, packages)
+  assertTrue(hasDiagCode(cr, "T0017"), "imported alias cycle: T0017 emitted")
+  assertTrue(not hasDiagCode(cr, "T0010"), "the caller's own type still resolves")
+}
+
 // #6418: a diagnostic on an aliased annotation must name the alias the user
 // wrote, not just its resolved underlying type. Covers the two "free"
 // (no signature-registry plumbing needed) wiring points: a function's

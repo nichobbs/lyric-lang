@@ -1423,7 +1423,10 @@ func mergeInstances(built: in List[TirBuild.PackageBuild]): TirBuild.PackageBuil
       funcs = fns,
       impls = impls,
       vals = first.pkg.vals,
-      wires = first.pkg.wires
+      wires = first.pkg.wires,
+      types = first.pkg.types,
+      externFuncs = first.pkg.externFuncs,
+      configs = first.pkg.configs
     ),
     names = names,
     cases = cases

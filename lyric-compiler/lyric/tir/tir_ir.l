@@ -633,6 +633,14 @@ pub record TPackage {
   vals: List[TModuleVal] = newList()
   /// The package's `wire` blocks (D1443).  A pass that rebuilds the package keeps them.
   wires: List[TWireDecl] = newList()
+  /// The types the package declares, in declaration order (#8894), as written: a generic one is over its own parameters
+  /// and names no instance.  A pass that rebuilds the package keeps them, but for `Lyric.Tir.Mono`, whose output has none:
+  /// a backend reads them from the package it gave the pass.
+  types: List[TTypeDecl] = newList()
+  /// The package's `extern func` declarations, in declaration order (#8894); kept and dropped as `types`.
+  externFuncs: List[TExternFuncDecl] = newList()
+  /// The package's `config` blocks, in declaration order (#8894); kept and dropped as `types`.
+  configs: List[TConfigDecl] = newList()
 }
 
 /// A module value's initialiser as the body of a function with no parameters (D1035): a pass written over functions

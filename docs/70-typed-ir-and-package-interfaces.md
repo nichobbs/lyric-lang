@@ -352,6 +352,14 @@ is the protected value, passed `in`; `t.add(n)` is a direct `XCall` of it and `T
 over the receiver's fields and the entry's parameters, which the verifier checks. The TIR carries
 no locks: backends lower locking and the barrier wait from the declaration (D553).
 
+A `TPackage` also declares what a backend builds its headers from (#8894): `types`, a `TTypeDecl` per
+declared type (kind, type parameters with bounds, and fields, cases and members in source order, every
+written type a `Ty`), `externFuncs` and `configs`. `Lyric.Tir.Build` makes them for a package of the
+build and `Lyric.Iface.typeDeclsOfIface` makes the same records from a restored package's interface. A
+type's parameters are owned by the type throughout its declaration and `Self` stays the type's `Self`
+parameter. The declarations are the source's, never an instance: the output of `Lyric.Tir.Mono` has
+none. No backend reads them yet.
+
 ### 6.3 Who builds it
 
 The checker builds TIR. The first step (§13 phase 3) has the checker record,
