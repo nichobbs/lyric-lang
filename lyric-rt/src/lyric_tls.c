@@ -1356,7 +1356,11 @@ struct ossl_fns {
     unsigned long (*ERR_get_error)(void);
     void (*ERR_error_string_n)(unsigned long, char*, size_t);
     unsigned long (*OpenSSL_version_num)(void);
+    int (*OPENSSL_init_crypto)(uint64_t, const void*);
 };
+
+/* OPENSSL_INIT_NO_ATEXIT (openssl/crypto.h; stable ABI since 1.1.1b). */
+#define LYRIC_OPENSSL_INIT_NO_ATEXIT 0x00080000ULL
 
 static struct ossl_fns O;
 static int g_tls_loaded = 0;   /* 1 = symbols resolved, -1 = load failed */
@@ -1471,6 +1475,19 @@ static void load_openssl(void) {
     O.ERR_get_error = (unsigned long (*)(void))resolve(hc, "ERR_get_error", &ok);
     O.ERR_error_string_n = (void (*)(unsigned long, char*, size_t))resolve(hc, "ERR_error_string_n", &ok);
     O.OpenSSL_version_num = (unsigned long (*)(void))resolve(hc, "OpenSSL_version_num", &ok);
+    O.OPENSSL_init_crypto = (int (*)(uint64_t, const void*))resolve(hc, "OPENSSL_init_crypto", &ok);
+
+    /* Never let OpenSSL free its state at process exit (#10349).  Its atexit
+     * handler (OPENSSL_cleanup) runs while other threads may still be inside
+     * a handshake, read or free: a program returns from `main` with server
+     * tasks running (a server blocks forever, so a test or a CLI just exits),
+     * and the cleanup frees what those threads use, which aborted with
+     * "double free or corruption".  The kernel reclaims the memory anyway.
+     * This must be OpenSSL's first initialisation to take effect. */
+    if (ok && !O.OPENSSL_init_crypto(LYRIC_OPENSSL_INIT_NO_ATEXIT, NULL)) {
+        set_load_err("OpenSSL refused to initialise");
+        ok = 0;
+    }
 
     /* Belt-and-suspenders after the versioned-soname load: refuse anything
      * that reports < 3.0.0 (major nibble of the 0xMNNFFPPS version word), so a
