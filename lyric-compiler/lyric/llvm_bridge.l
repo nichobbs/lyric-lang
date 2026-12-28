@@ -7494,6 +7494,17 @@ func compileLibraryArchives(
 /// dependency packages with no sources.  The CLI hands those packages to the bridge with no sources.
 val prebuiltDirSwitch: String = "LYRIC_NATIVE_PREBUILT_DIR"
 
+// The first of the directories `dirs` (one per line) holding the build record of `name`; the first one when none does.
+func prebuiltDirOf(dirs: in String, name: in String): String {
+  val list = Str.split(dirs, "\n")
+  for d in list {
+    if File.fileExists(Path.join(d, name + ".native.toml")) {
+      return d
+    }
+  }
+  list[0]
+}
+
 /// The build of `packages`, those with no sources linked from the archives in `dir` and read from their interfaces.
 func compileAgainstPrebuilt(
   dir: in String,
@@ -7517,7 +7528,7 @@ func compileAgainstPrebuilt(
       sourced.add(pkg)
       continue
     }
-    match loadPrebuiltPackage(dir, pkg.name) {
+    match loadPrebuiltPackage(prebuiltDirOf(dir, pkg.name), pkg.name) {
       case Ok(p) -> loaded.add(p)
       case Err(why) -> {
         Console.error(why)

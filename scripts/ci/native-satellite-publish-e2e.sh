@@ -8,7 +8,7 @@
 # debug and release archive sets and no `lib/`, then the main package with `lyric-native/satellites.toml`.  The
 # index's content hash is recomputed here from the satellite's own files.  An id that names a satellite is refused
 # (B0071).  A consumer's `lyric restore` records every satellite in lyric.lock, and a native one downloads and
-# checks it (B0075 for a tampered one).  Nothing leaves the machine.
+# checks it (B0075 for a tampered one), and its `lyric build --target native` links it.  Nothing leaves the machine.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
@@ -140,6 +140,45 @@ grep -qF "$expected" "$work/app/lyric.lock" || { cat "$work/app/lyric.lock"; fai
 
 "$lyric_bin" restore --manifest "$work/app/lyric.toml" --target native --locked >"$work/locked.log" 2>&1 \
   || fail "restore --locked failed" "$work/locked.log"
+
+# A native build links the restored satellite (docs/76 §8.2), the debug variant or the release one.
+cat > "$work/app/lyric.toml" <<'TOML'
+[package]
+name = "Np.App"
+version = "0.1.0"
+targets = ["native"]
+
+[dependencies]
+"Np.Pub" = "0.1.0"
+
+[project]
+name = "Np.App"
+output_assembly = "app"
+
+[project.packages]
+"Np.App" = "src/main.l"
+TOML
+mkdir -p "$work/app/src"
+cat > "$work/app/src/main.l" <<'LYRIC'
+package Np.App
+
+import Std.Core
+import Std.Console as Console
+import Np.Pub as Pub
+
+func main(): Int {
+  Console.println(toString(Pub.double(21)))
+  0
+}
+LYRIC
+app="$work/app/bin/app"
+command -v cygpath >/dev/null && app="$app.exe"
+for flag in "" "--release"; do
+  rm -rf "$work/app/bin"
+  "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --no-restore $flag >"$work/link.log" 2>&1 \
+    || fail "the native build against the satellite failed ($flag)" "$work/link.log"
+  [ "$("$app")" = "42" ] || fail "the program linked against the satellite is wrong ($flag)" "$work/link.log"
+done
 
 tampered="$(find "$(satellite_dir)" -name 'libNp.Pub.a' | head -1)"
 printf 'x' >> "$tampered"
