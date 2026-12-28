@@ -666,9 +666,8 @@ func showEnumCasePath(te: in TypeExpr, typeName: in String, caseName: in String,
 }
 
 // The name-safe text identifying `t` by its declaring package and name, the
-// same in every check of the same program, so a specialisation re-checked on
-// its own (`Lyric.Pipeline.recheckSpecs`) names the function rendering a type
-// as the file's own check does and the two are one function.  Letters and
+// same in every check of the same program, so two checks that render one type
+// name the same function for it.  Letters and
 // digits are kept; every run of other characters becomes one `_` (a `__` in
 // a name marks a monomorphised copy).
 func showTypeKey(tbl: in SymbolTable, t: in Type): String {
