@@ -4,7 +4,7 @@
 //!
 //! `IExposedRec` was missing from four of the JVM backend's core item
 //! "collect" pre-passes (`collectFileSigsSeeded`, `collectFileCasesExtern`,
-//! `collectFileDeclaredTypeFqns`, `collectFileCtors` in
+//! `collectFileDeclaredTypeFqns`, and the constructor registration, all in
 //! `lyric-compiler/jvm/codegen/06_items.l`) even though `lowerRecord`
 //! itself already emitted a correct class for `exposed record` — the class
 //! was right, but nothing that CONSTRUCTS or READS/WRITES it could find its

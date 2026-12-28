@@ -49,9 +49,7 @@
 //! value path and panicked identically. Fixed by adding a case-constructor
 //! probe right after the #5845 free-function probe: flatten the receiver,
 //! take its LAST segment as the parent union's simple name, and look up
-//! `<Union>$<Case>` in the `ctors` registry that `collectFileCtors`'s
-//! `IUnion` branch already populates for #4802 — reusing that single
-//! registry instead of adding a new one. The non-call analog (a bare nullary
+//! `<Union>$<Case>` for the constructor. The non-call analog (a bare nullary
 //! case VALUE reference with no parens, `AppError.Down`) parses as a plain
 //! `EMember`, never reaching `lowerMethodCall` at all, so a sibling probe
 //! (`tryQualifiedUnionCaseValueJvm`, `jvm/codegen/01_types.l`) was added

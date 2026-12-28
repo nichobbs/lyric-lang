@@ -738,10 +738,9 @@ test "same-package bare call to a package-private function still resolves (JVM, 
 // resolves to the REFERENCING package's own function, never to an unrelated
 // package's private one.  `XRef.Priv` (registered first) declares a
 // package-private two-parameter `helper`; `XRef.App` declares its own
-// one-parameter `helper` and passes it by name.  The "bareref:" registry key
-// is bundle-wide and first-wins, but the forwarding closure re-resolves the
-// call through the caller's own scope, so the private overload never leaks;
-// this test pins that.
+// one-parameter `helper` and passes it by name.  The reference resolves in the
+// caller's own scope, so the private overload never leaks; this test pins
+// that.
 test "bare function reference resolves to the caller's own package, never another's private function (JVM, #7206)" {
   val pkgSrcs: List[String] = newList()
   pkgSrcs.add("package XRef.Priv\n" + "\n" + "func helper(a: in Int, b: in Int): Int {\n" + "  a - b\n" + "}\n")
