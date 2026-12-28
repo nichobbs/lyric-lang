@@ -188,7 +188,7 @@ compiler is detected on its own.
 | Interface box and vtable slot order | `native_abi` | slot order is declaration order; see §3 item 6 |
 | Protected types | `native_abi` | the consumer may construct one (it emits the allocation and mutex setup); entries are called by symbol |
 | Async | `rt_abi` | an async function returns a `LyricTask*`; the coroutine frame stays private to the object that defines it |
-| Panics | none | no unwinding (D-N-003); `lyric_guarded_call` recovery crosses library frames with `longjmp`. On Windows x64 this relies on unwind tables, which clang emits by default **(guess)** |
+| Panics | none | no unwinding (D-N-003); `lyric_guarded_call` recovery crosses library frames with `longjmp`, on Windows x64 too (§12.1) |
 | Panic locations | none | the file field is the package name (`panicFile = ctx.mainPkg`), so no source paths are embedded |
 | Contracts | behaviour | compiled into the library with its `contracts` setting; the native backend has no `__lyric_pre_<f>` entry points yet (docs/70 §10.2), so blame stays callee-side as it is today. Adding them is a `native_abi` bump |
 | Generics | behaviour | carried TIR bodies are specialised in the consumer (`Pipeline.pipeCarriedProvider`, D1208, D1232). Instances are `internal` to each module, so a library and its consumer may both hold `Box[Int]`; no runtime type identity was found in the native lowering that would tell them apart. T0243 (D1553) does not apply to native, which always lays out each instance itself |
@@ -520,7 +520,7 @@ The unverified points (clang 18, Linux):
 | Every triple with no sysroot | The library IR of all six triples compiles with `clang -c`. Windows needed `-fPIC` dropped. |
 | clang recording the input name | Objects record the file's base name only. Archives built in different directories are byte-identical. |
 | Linkers that read the ThinLTO bitcode | On Linux `lld`, and `bfd` and `gold` with LLVMgold, all link it. On macOS Apple's linker links it (#10340, checked on macOS 26 with Apple clang 21, arm64): the `lto` leg of `native-prebuilt-link-e2e.sh` prints what the from-source build prints, without `lld`. Two fixes were needed: the program link no longer passes `-fuse-ld=lld` on macOS (Xcode has no `lld`), and a library archive is written with `libtool -static -D` when `llvm-ar` is missing, which it is under Xcode. |
-| `longjmp` recovery through library frames on Windows | **Open** (#10341): needs a Windows host with the MSVC CRT. Call into an archive that panics from inside `runGuarded` and check the guard recovers. Linking the archives with `lld-link` is also unexercised. |
+| `longjmp` recovery through library frames on Windows | It works (#10341, `native-prebuilt-panic-e2e.sh`, `x86_64-pc-windows-msvc` with the MSVC CRT and clang and `lld-link` 20.1.8): `runGuarded` recovers a panic raised in an `objects` or `lto` archive, the locks the library frames held are free for another thread, and the output is that of the from-source build. The archives link with `lld-link`. macOS and Linux run the same test. |
 
 ### 12.2 N-P1 as built
 
