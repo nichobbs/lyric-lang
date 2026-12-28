@@ -180,6 +180,27 @@ for flag in "" "--release"; do
   [ "$("$app")" = "42" ] || fail "the program linked against the satellite is wrong ($flag)" "$work/link.log"
 done
 
+# `lyric test` links the satellite too.
+cp "$work/app/lyric.toml" "$work/app.toml"
+printf '\n[project.tests]\n"doubles" = "tests/doubles_tests.l"\n' >> "$work/app/lyric.toml"
+mkdir -p "$work/app/tests"
+cat > "$work/app/tests/doubles_tests.l" <<'LYRIC'
+@test_module
+package Np.App.DoublesTests
+
+import Std.Core
+import Std.Testing
+import Np.Pub as Pub
+
+test "the published library doubles" {
+  assertEqualInt(Pub.double(21), 42, "double")
+}
+LYRIC
+"$lyric_bin" test --manifest "$work/app/lyric.toml" --target native >"$work/test.log" 2>&1 \
+  || fail "lyric test against the satellite failed" "$work/test.log"
+grep -q '^ok 1 - the published library doubles' "$work/test.log" || fail "the test did not run" "$work/test.log"
+cp "$work/app.toml" "$work/app/lyric.toml"
+
 # Disabled contracts would change the published code, which no variant has.
 cp "$work/app/lyric.toml" "$work/app.toml"
 printf '\n[contracts]\nenabled = false\n' >> "$work/app/lyric.toml"
