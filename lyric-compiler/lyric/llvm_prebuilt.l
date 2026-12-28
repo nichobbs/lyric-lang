@@ -606,24 +606,53 @@ pub func abiMismatchErrors(r: in NativeBuildRecord, rtAbi: in Int, nativeAbi: in
 }
 
 /// `B0068` for each declaration `r`'s library was compiled against that its dependency (in `deps`) now lacks or has
-/// changed, and for each dependency `deps` does not hold.
-pub func dependencyDriftErrors(r: in NativeBuildRecord, deps: in Map[String, NativeDepIface]): List[String] {
+/// changed, and for each dependency `deps` does not hold.  A dependency in `fromSource` is not held: it is checked by
+/// `sourceDriftErrors` once its interface has been built.
+pub func dependencyDriftErrors(
+  r: in NativeBuildRecord,
+  deps: in Map[String, NativeDepIface],
+  fromSource: in Map[String, Bool] = newMap(),
+): List[String] {
   val errors: List[String] = newList()
   for d in r.depends {
+    if fromSource.containsKey(d.pkg) {
+      continue
+    }
     match mapGet(deps, d.pkg) {
       case Some(dep) -> {
-        for declared in d.decls {
-          val found = mapGet(dep.hashes, declared.key)
-          match found {
-            case Some(h) -> if h != declared.hash { errors.add(driftError(r.pkg, d.pkg, declared.key, "has changed")) }
-            case None -> errors.add(driftError(r.pkg, d.pkg, declared.key, "is no longer declared"))
-          }
+        for e in declarationDriftErrors(r.pkg, d, dep) {
+          errors.add(e)
         }
       }
       case None -> errors.add(
         "error[B0068]: the prebuilt library '" + r.pkg + "' depends on '" + d.pkg +
           "', which this build does not have"
       )
+    }
+  }
+  errors
+}
+
+/// `B0068` for each declaration of `pkg` that `r`'s library was compiled against and that `dep`, the interface of the
+/// copy built from source, now lacks or has changed.
+pub func sourceDriftErrors(r: in NativeBuildRecord, pkg: in String, dep: in NativeDepIface): List[String] {
+  val errors: List[String] = newList()
+  for d in r.depends {
+    if d.pkg == pkg {
+      for e in declarationDriftErrors(r.pkg, d, dep) {
+        errors.add(e)
+      }
+    }
+  }
+  errors
+}
+
+func declarationDriftErrors(library: in String, d: in NativeDependency, dep: in NativeDepIface): List[String] {
+  val errors: List[String] = newList()
+  for declared in d.decls {
+    match mapGet(dep.hashes, declared.key) {
+      case Some(h) -> if h != declared.hash { errors.add(driftError(library, d.pkg, declared.key, "has changed")) }
+      case None -> errors.add(driftError(library, d.pkg, declared.key, "is no longer declared"))
     }
   }
   errors

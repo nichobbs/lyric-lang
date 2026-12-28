@@ -73,6 +73,13 @@ test "a dependency the build does not have is B0068" {
   assertTrue(Str.contains(errors[0], "B0068"), "the code")
 }
 
+test "a dependency built from source is left to the check of its interface" {
+  val none: Map[String, NativeDepIface] = newMap()
+  val fromSource: Map[String, Bool] = newMap()
+  fromSource["Dep"] = true
+  assertEqualInt(dependencyDriftErrors(sample(), none, fromSource).count, 0, "not missing")
+}
+
 test "a key belongs to the group of its top-level declaration" {
   assertEqual(declGroupKey("P::Box::get()"), "P::Box", "a member")
   assertEqual(declGroupKey("P::f(Int)"), "P::f(Int)", "a function")
