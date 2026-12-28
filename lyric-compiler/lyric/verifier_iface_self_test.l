@@ -652,6 +652,9 @@ test "a call of an imported function the verifier cannot apply fails closed, nev
   for c in calls {
     assertTrue(refusesPre(proveWith(i, "@proof_required\n", c)), "V0033 for:\n" + c)
   }
+  // An `inout` argument is modelled, so the precondition of `bump` is a goal.
+  val inoutCall = proveWith(i, "@proof_required\n", "func f(): Int {\n  var y = -1\n  Lib.bump(y)\n}\n")
+  assertTrue(summaryHasCounterexample(inoutCall), "the precondition fails for Lib.bump")
   // The argument count picks the overload, so these carry its precondition goal.
   for c in listOf2("Lib.over(-1)", "over(-1)") {
     val s = proveWith(i, "@proof_required\n", "func f(): Int {\n  " + c + "\n}\n")
@@ -731,10 +734,13 @@ test "imported overloads one argument count cannot tell apart fail closed (#1038
 }
 
 test "the precondition of an imported inout or out function is checked, and the argument changes (#10383)" {
-  val lib = "@proof_required\npackage Lib\n\npub func inc(x: inout Int): Unit\n  requires: x >= 0\n  requires: x < 100\n  ensures: x == old(x) + 1\n{\n  x = x + 1\n}\n"
+  val lib = "@proof_required\npackage Lib\n\npub func inc(x: inout Int): Int\n  requires: x >= 0\n  requires: x < 100\n  ensures: x == old(x) + 1\n{\n  x = x + 1\n  x\n}\n"
   val i = builtInterface(lib)
-  val ok = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  Lib.inc(y)\n  assert(y == 2)\n}\n")
+  val ok = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  val _ = Lib.inc(y)\n}\n")
   assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
-  val stale = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  Lib.inc(y)\n  assert(y == 1)\n}\n")
+  val bad = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = -1\n  val _ = Lib.inc(y)\n}\n")
+  assertTrue(summaryHasCounterexample(bad), "the precondition fails")
+  // The library is not proven, so its postcondition is not assumed; the argument still changes.
+  val stale = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  val _ = Lib.inc(y)\n  assert(y == 1)\n}\n")
   assertTrue(summaryHasCounterexample(stale), "the old value is gone after the call")
 }
