@@ -1,0 +1,7 @@
+[package]
+name = "reject-extern-missing-class-chain"
+version = "0.1.0"
+[project]
+name = "RejectExternMissingClass"
+[project.packages]
+"App" = "app"

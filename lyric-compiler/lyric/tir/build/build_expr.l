@@ -496,6 +496,65 @@ func rejectUnknownHostStatic(env: in BuildEnv, e: in Expr): Bool {
   true
 }
 
+/// The class an `extern type` names cannot be found on the platform this build reads (a JAR missing from
+/// `LYRIC_FFI_JARS`, a .NET reference not on the path), so no member of it can be typed: T0245, recorded as the
+/// body's build error instead of the I0002 the missing types would otherwise give (#10356).  Called only where the
+/// build is already failing.  `e` is a member read, call or assignment target; false, recording nothing, when its
+/// receiver is not a host class or the class is found.
+func rejectUnlocatableHost(env: in BuildEnv, e: in Expr): Bool {
+  val recv = match e.kind {
+    case ECall(f, _) -> match f.kind { case EMember(r, _) -> r; case _ -> return false }
+    case EMember(r, _) -> r
+    case _ -> return false
+  }
+  match hostStaticReceiver(env, recv) {
+    case Some(h) -> return rejectUnlocatableHostName(env, e, h.name)
+    case None -> ()
+  }
+  match exprTy(env.ctx, recv.nodeId) {
+    case Ok(t) -> match t { case TExtern(h) -> rejectUnlocatableHostName(env, e, h.name); case _ -> false }
+    // An untyped receiver is itself a member of something (`X.DEFAULT.after(1)`, `x.make().map(1)`).
+    case Err(_) -> rejectUnlocatableHost(env, recv)
+  }
+}
+
+/// The last resort on a failing body: the first `extern type` of the program whose class cannot be found.  A
+/// value the checker left untyped (a `val` bound to a call on such a class, say) reaches its error far from the
+/// member use that needed the class, so the missing class is named instead of an I0002 about the value.
+func rejectAnyUnlocatableHost(env: in BuildEnv, e: in Expr): Bool {
+  for sym in env.ctx.tbl.symbols {
+    match sym.kind {
+      case DKExternType(_, d) -> if not isSome(d.generics) and rejectUnlocatableHostName(env, e, d.clrName) {
+        return true
+      }
+      case _ -> ()
+    }
+  }
+  false
+}
+
+/// `rejectUnlocatableHost` for the host class `name`.
+func rejectUnlocatableHostName(env: in BuildEnv, e: in Expr, name: in String): Bool {
+  val tbl = env.ctx.tbl
+  if tbl.externIterResolver.count == 0 {
+    return false
+  }
+  val cls = externHostBase(name)
+  if isSome(tbl.externIterResolver[0].resolveBases(cls)) {
+    return false
+  }
+  val text = if isJvmHostMetadata(env) {
+    "cannot find the class '" + cls + "' (or a superclass or interface of it) in the JDK or in any jar on " +
+      "LYRIC_FFI_JARS; add the jar that declares it to LYRIC_FFI_JARS (the jars of `[maven]` dependencies are " +
+      "added by the build)"
+  } else {
+    "cannot find the type '" + cls + "' (or a base type or interface of it) in the .NET reference assemblies " +
+      "of this build or its NuGet packages"
+  }
+  val _ = rejectExpr(env, e, "T0245", text)
+  true
+}
+
 /// `JThread.startVirtualThread(f)` where `JThread` names an `extern type` of a located host class that declares no static method of
 /// that name taking that many arguments, on either host: T0119, recorded as the body's build error.  The class is read from the
 /// platform the build runs against, so this is also how a member a newer Java or .NET added reads on an older one.  False, recording
@@ -3855,7 +3914,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
           if exprNeverCompletes(e) {
             TirT.TNever
           } else {
-            if rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUnknownHostCall(env, e) or rejectUntypedModuleVal(env, e) {
+            if rejectUnlocatableHost(env, e) or rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUnknownHostCall(env, e) or rejectUntypedModuleVal(env, e) or rejectAnyUnlocatableHost(env, e) {
               return None
             }
             env.errors.add(
@@ -6364,6 +6423,9 @@ func buildCall(env: in BuildEnv, e: in Expr, ty: in Ty, fn: in Expr, args: in Li
     case Some(r) -> return r
     case None -> ()
   }
+  if rejectUnlocatableHost(env, e) or rejectAnyUnlocatableHost(env, e) {
+    return None
+  }
   uncoveredExpr(env, e, "a call the checker did not resolve (" + Fmt.exprInline(0, fn) + ")")
 }
 
@@ -7544,7 +7606,12 @@ func buildExternCallAt(
   }
   val cands = match tbl.externIterResolver[0].resolveMemberSigs(site.hostType, site.name, site.argCount, false) {
     case Some(c) -> c
-    case None -> return uncoveredExpr(env, e, "an extern call the host metadata cannot resolve")
+    case None -> {
+      if rejectUnlocatableHostName(env, e, site.hostType) {
+        return None
+      }
+      return uncoveredExpr(env, e, "an extern call the host metadata cannot resolve")
+    }
   }
   if site.name == "new" {
     match tbl.externIterResolver[0].resolveIsAbstract(site.hostType) {
@@ -8112,6 +8179,9 @@ func hostWriteCall(
     }
   }
   if not isSome(found) {
+    if rejectUnlocatableHostName(env, target, host.name) {
+      return None
+    }
     return uncoveredExprDetail(env, target, kind, shown + " (no setter or public field)")
   }
   val ty = match want {

@@ -4345,6 +4345,7 @@ test "a message under a build error's code is a rejection, an I0002 is not (D616
   assertTrue(isRejectionMessage("J005: JVM auto-FFI: cannot construct abstract class 'X' at 6:11"), "J005")
   assertTrue(isRejectionMessage("J008: no matching instance or inherited method at 6:3"), "J008")
   assertTrue(isRejectionMessage("T0119: extern member access 'System.Math.PIE' at 4:11"), "T0119")
+  assertTrue(isRejectionMessage("T0245: cannot find the type 'x.Y' at 4:11"), "T0245")
   assertFalse(isRejectionMessage("I0002: the builder has no case for a call at 4:3"), "I0002")
   assertFalse(isRejectionMessage("the checker recorded no type for expression node #4"), "free text")
   assertFalse(isRejectionMessage("J00"), "too short")
