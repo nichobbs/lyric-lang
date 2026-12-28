@@ -49,7 +49,7 @@
 //! asked whether the OLDER, narrower per-site alias machinery each backend
 //! carried before this pass existed (MSIL's `cctx.aliasTargets`/
 //! `registerTypeAliasMsil`/`resolveFuncTypeExprMsil`; JVM's
-//! `FuncCtx.aliasTargets`/`Lyric.BareFuncRef.collectFuncAliasTargets`
+//! `Lyric.BareFuncRef.collectFuncAliasTargets`
 //! call sites in `jvm/codegen/*.l`) is now fully redundant and could be
 //! deleted. It is NOT — both mechanisms cover real shapes this file-scoped
 //! AST pass structurally cannot reach, because it only ever sees ONE
@@ -73,20 +73,12 @@
 //!     `registerTypeAliasMsil` via `registerRestoredArtifactTokens`'s
 //!     `ITypeAlias` arm, fed from the package interface, not from re-parsed
 //!     Lyric source at all — there is no `SourceFile` for this pass to walk.
-//!   - JVM stdlib-bundled files: `Jvm.Bridge.compileToJarBundledWithFeatures`
-//!     compiles the user's own file(s) (alias-resolved by this pass, per
-//!     `resolveTypeAliases` above) PLUS the transitive closure of imported
-//!     stdlib packages (`toBundle`/`stdlibFiles`), which — per this doc's own
-//!     scope note above — this pass deliberately does NOT touch. Those files
-//!     still flow through the SAME codegen entry points as user files
-//!     (`codegenPackageWithSigsSeeded`, `collectFileSigsSeeded`, `lowerFunc`,
-//!     `makeFuncCtx`), so `FuncCtx.aliasTargets` / `collectFuncAliasTargets`
-//!     remain the only mechanism that would resolve a function-type `pub
-//!     alias` declared and used within one stdlib file. No stdlib `.l` file
-//!     declares such an alias today (verified by grep), so this is currently
-//!     dormant rather than exercised — but it is a real, reachable gap this
-//!     pass does not close, not a hypothetical one, so the JVM per-site
-//!     machinery stays.
+//!   - JVM stdlib-bundled files: the transitive closure of imported stdlib
+//!     packages is not run through this pass, and the JVM builds their
+//!     signatures from the parsed file, so `collectFuncAliasTargets` is what
+//!     resolves a function-type `pub alias` there (function bodies are
+//!     lowered from the typed IR, which has no alias names). No stdlib file
+//!     declares such an alias today.
 //! Both older mechanisms are therefore KEPT, not retired — see
 //! `docs/03-decision-log.md` D-progress-752 for the full per-site audit.
 //!
@@ -1684,8 +1676,7 @@ func resolveFixtureDecl(aliasTargets: in Map[String, TypeExpr], d: in FixtureDec
 // (`docs/26` has no `aspect<T>` form), so the scope is always `noGenerics` —
 // matching `resolveTestDecl`/`resolvePropertyDecl` above. Because each
 // package resolves its OWN file's aliases before its items are collected
-// into `CollectedTemplate` (both bridges: `resolveTypeAliases`/
-// `resolveTypeAliasesMsil` runs before `Weaver.collectAspectTemplates`),
+// into `CollectedTemplate` (both bridges run this pass before `Weaver.collectAspectTemplates`),
 // this also transparently satisfies the "declaring file's alias table, not
 // the consumer's" requirement for `from`-instance library aspect templates
 // (docs/55) without any extra plumbing.

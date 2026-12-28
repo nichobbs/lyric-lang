@@ -49,8 +49,8 @@
 //!      `Lyric.TypeAliasResolve` (#6404/D-progress-748) now resolves this
 //!      SAME same-file scope structurally, upfront, for every user-owned
 //!      file on both targets — the JVM per-file callers below
-//!      (`collectFuncAliasTargets`/`resolveFuncTypeAliasOrSelf`/
-//!      `FuncCtx.aliasTargets`) and MSIL's `cctx.aliasTargets` consultation
+//!      (`collectFuncAliasTargets`/`resolveFuncTypeAliasOrSelf`)
+//!      and MSIL's `cctx.aliasTargets` consultation
 //!      are a no-op for a plain user file today. Both are still
 //!      load-bearing for shapes that pre-pass structurally cannot reach
 //!      (JVM: stdlib files bundled via the transitive import closure, never

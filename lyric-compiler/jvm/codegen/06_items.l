@@ -48,8 +48,6 @@ func makeFuncCtx(
   closureAcc: in List[LClosure],
   usedRuntimeHelpers: in List[String],
   importsStdString: in Bool,
-  // #6393: see `FuncCtx.aliasTargets`.
-  aliasTargets: in Map[String, TypeExpr],
 ): FuncCtx {
   val slots: Map[String, Int] = newMap()
   val types: Map[String, JvmType] = newMap()
@@ -103,7 +101,6 @@ func makeFuncCtx(
     scopeUndo = newList(),
     ctorExpectStack = newList(),
     ctorExpectClassStack = newList(),
-    aliasTargets = aliasTargets,
     typeParams = newList()
   )
 }
@@ -254,24 +251,6 @@ pub func setupStaticParamSlotsAndHolders(
     emitStore(insns, valueSlot, elemTy)
     hi = hi + 1
   }
-}
-
-// The name a registry key registers a callable under, without the key's
-// package/type qualifier (`a/b/f`, `Cls#m`, `pkg::f`) or arity (`f@2`).
-func bareCalleeName(key: in String): String {
-  var stop = key.length
-  var start = 0
-  var i = 0
-  while i < stop {
-    val c = key[i]
-    if c == '@' {
-      stop = i
-    } else if c == '/' or c == '#' or c == ':' {
-      start = i + 1
-    }
-    i = i + 1
-  }
-  key.substring(start, stop - start)
 }
 
 /// An absent host member, built where its type is known: a `None` written in the arm of a `match` over another `Option` is the
@@ -816,8 +795,7 @@ func lowerFuncScoped(
     opaqueTypes,
     closureAcc,
     usedRuntimeHelpers,
-    importsStdString,
-    aliasTargets
+    importsStdString
   )
 
   val insns: List[LInsn] = newList()
@@ -8029,7 +8007,6 @@ func makeFloatingStringHelperFunc(
   closureAcc: in List[LClosure],
   usedRuntimeHelpers: in List[String],
   importsStdString: in Bool,
-  aliasTargets: in Map[String, TypeExpr],
   isFloat: in Bool,
 ): LFunc {
   val strTy = JRef(className = "java/lang/String")
@@ -8047,8 +8024,7 @@ func makeFloatingStringHelperFunc(
     opaqueTypes,
     closureAcc,
     usedRuntimeHelpers,
-    importsStdString,
-    aliasTargets
+    importsStdString
   )
   allocSlot(ctx, "__fs_v", vTy)
   val insns: List[LInsn] = newList()
@@ -8090,7 +8066,6 @@ func addFloatingStringHelpers(
   closureAcc: in List[LClosure],
   usedRuntimeHelpers: in List[String],
   importsStdString: in Bool,
-  aliasTargets: in Map[String, TypeExpr],
 ): Unit {
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricDStr") {
     fns.add(
@@ -8106,7 +8081,6 @@ func addFloatingStringHelpers(
         closureAcc,
         usedRuntimeHelpers,
         importsStdString,
-        aliasTargets,
         false
       )
     )
@@ -8125,7 +8099,6 @@ func addFloatingStringHelpers(
         closureAcc,
         usedRuntimeHelpers,
         importsStdString,
-        aliasTargets,
         true
       )
     )
@@ -8683,8 +8656,7 @@ pub func codegenPackageWithSigsSeeded(
     opaqueTypes,
     closureAcc,
     usedRuntimeHelpers,
-    importsStdString,
-    aliasTargets
+    importsStdString
   )
   // #2853: lower every module-level `val` once, now, and overwrite `moduleVals`
   // with the real field type before any function (or the `<clinit>` itself) is
@@ -9648,8 +9620,7 @@ pub func codegenPackageWithSigsSeeded(
     opaqueTypes,
     closureAcc,
     usedRuntimeHelpers,
-    importsStdString,
-    aliasTargets
+    importsStdString
   )
   if runtimeHelperUsed(usedRuntimeHelpers, "__lyricFfiChar") {
     fns.add(makeFfiCharHelperFunc())
