@@ -155,7 +155,8 @@ pub func expandEntries(file: in SourceFile, origins: in Map[String, Span]): Sour
               span = it.span
             )
           )
-          for g in respanGenerated(file, batch, base, it.span, origins) {
+          // Keeping source lines: a violated clause reports where it is declared.
+          for g in respanGenerated(file, batch, base, it.span, origins, true) {
             items.add(g)
           }
           added = true

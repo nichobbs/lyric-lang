@@ -503,7 +503,7 @@ for target in "${targets[@]}"; do
     status=$?
     set -e
     if [[ $status -eq 0 ]] || ! grep -qx "ok 7" "$work/run.log" || ! grep -qx "same x" "$work/run.log" ||
-      ! grep -q "PreconditionViolated: Money.withdraw requires amount <= balance (called at App/app.l:9:" "$work/run.log"; then
+      ! grep -q "PreconditionViolated: Money.withdraw requires amount <= balance, declared at Money/money.l:4 (called at App/app.l:9:" "$work/run.log"; then
       echo "::error::caller-check ($profile) on --target $target: expected the caller's line in the violation (exit $status)" >&2
       cat "$work/run.log" >&2
       fail=1
@@ -591,7 +591,7 @@ for target in "${targets[@]}"; do
     status=$?
     set -e
     if [[ $status -eq 0 ]] || ! grep -qx "ok 5" "$work/run.log" ||
-      ! grep -q "PreconditionViolated: Lib.half requires n >= 0 (called at CallerDep/app.l:" "$work/run.log"; then
+      ! grep -q "PreconditionViolated: Lib.half requires n >= 0, declared at Lib/lib.l:4 (called at CallerDep/app.l:" "$work/run.log"; then
       echo "::error::path-dependency caller check ($mode) on --target $target: expected the caller's line (exit $status)" >&2
       cat "$work/run.log" >&2
       fail=1
