@@ -127,6 +127,15 @@ test "sort, a generic with an ensures clause that reaches private helpers, runs 
   assertEqual(Str.trim(r.stdout), "5\n1\n9", "sort: length, smallest and largest element")
 }
 
+test "Std.Buffer generics with quantified ensures: clauses specialise from the interface (#10368)" {
+  val src = "package App\n\nimport Std.Core\nimport Std.Buffer\n\nfunc main(): Int {\n" +
+    "  val b: buffer[Int] = filled(3, 7)\n  val s = view(grow(b, 4, 1), 2, 4)\n" +
+    "  println(s[0] * 100 + s[1] * 10 + b.length)\n  0\n}\n"
+  val r = buildAndRun("buffer", src)
+  assertEqualInt(r.exitCode, 0, "buffer: exit 0 (stderr=" + r.stderr + ")")
+  assertEqual(Str.trim(r.stdout), "713", "buffer: the specialised generics run")
+}
+
 test "a derived operator of a stdlib record survives its interface" {
   val src = "package App\n\nimport Std.Core\nimport Std.Linalg\n\n" + "func main(): Int {\n" +
     "  val a = Vec3(x = 1.0, y = 2.0, z = 3.0)\n" +

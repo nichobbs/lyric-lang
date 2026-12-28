@@ -279,6 +279,15 @@ test "quantifiers and old() in clauses round trip with their binders" {
   assertTrue(text.contains("exists j: Int ->"), "the existential:\n" + text)
 }
 
+test "a quantified postcondition over a buffer's elements is recorded (#10368)" {
+  val text = roundTripDump(
+    "package P\n\npub func f(b: in buffer[Int]): buffer[Int]\n  ensures: forall (i: Int) where 0 <= i and i < b.length implies result[i] == b[i]\n{\n  b\n}\n"
+  )
+  assertFalse(text.startsWith("ROUND TRIP") or text.startsWith("UNRECORDABLE"), text)
+  assertTrue(text.contains("ensures forall (i: Int)"), "the universal:\n" + text)
+  assertFalse(text.contains("contract incomplete"), "complete:\n" + text)
+}
+
 test "a method's contract reads its receiver as the first parameter" {
   val text = roundTripDump(
     "package P\n\npub record Acc {\n  n: Int\n  func take(self: in Acc, k: Int): Int\n    requires: k <= self.n\n  { self.n - k }\n}\n"
