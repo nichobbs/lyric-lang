@@ -899,6 +899,15 @@ not `"-lssl"`; a malformed entry (empty, containing space/tab/CR/LF, or
 keys is treated as absent (equivalent to declaring no `[native]` table at
 all), so every default applies.
 
+A library that supports native may declare `[native.variants.<name>]` tables:
+settings `lyric publish` builds it in beside the implicit `debug` and `release`
+variants (docs/76 §8.3). A name is 1 to 32 of `a-z`, `0-9` and `-`; `debug` and
+`release` are reserved; at most 6 can be declared. Keys: `features` (added to the
+defaults, each declared in `[features]`), `default_features` (default `true`),
+`define` (a table of strings), `profile` (`"debug"`, the default, or
+`"release"`), `release_contracts` (`"full"`, release only) and `contracts`
+(default: the package's `[contracts]`). Any other key is a manifest error.
+
 #### C libraries — `[native.libs.<name>]`
 
 A native program that links a C library declares it in the manifest of the

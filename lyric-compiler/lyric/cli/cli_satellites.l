@@ -37,26 +37,78 @@ record PackedSatellite {
   nupkgPath: String
 }
 
-// The variants every library is published in (docs/76 §8.3).
-func implicitVariants(): List[String] {
-  val names: List[String] = newList()
-  names.add("debug")
-  names.add("release")
-  names
+// The variants a library is published in (docs/76 §8.3): the implicit `debug` and `release` ones, then the declared.
+func publishedVariants(manifest: in Mf.Manifest): Result[List[Mf.NativeVariant], String] {
+  val variants: List[Mf.NativeVariant] = newList()
+  for name in ["debug", "release"] {
+    val noStrings: List[String] = newList()
+    val noDefines: List[String] = newList()
+    variants.add(
+      Mf.NativeVariant(
+        name = name,
+        features = noStrings,
+        defaultFeatures = true,
+        defines = noDefines,
+        profile = name,
+        releaseContracts = "",
+        contracts = None
+      )
+    )
+  }
+  val declared = match manifest.native {
+    case Some(nc) -> nc.variants
+    case None -> {
+      val none: List[Mf.NativeVariant] = newList()
+      none
+    }
+  }
+  val known = match manifest.features {
+    case Some(f) -> f.declared
+    case None -> {
+      val none: List[String] = newList()
+      none
+    }
+  }
+  for v in declared {
+    for feature in v.features {
+      if not stringListContains(known, feature) {
+        return Err(error = "[native.variants." + v.name + "]: '" + feature + "' is not a feature in [features]")
+      }
+    }
+    variants.add(v)
+  }
+  Ok(value = variants)
 }
 
-// Builds the project's own packages into `dir` (docs/76 §2) with the settings of the variant `name`.
+// Whether the package's contracts are checked in the variant `v`.
+func variantContracts(manifest: in Mf.Manifest, v: in Mf.NativeVariant): Bool {
+  match v.contracts {
+    case Some(c) -> c
+    case None -> match manifest.contracts { case Some(cs) -> cs.enabled; case None -> true }
+  }
+}
+
+// Builds the project's own packages into `dir` (docs/76 §2) with the settings of the variant `variant`.
 func buildVariant(
   manifest: in Mf.Manifest,
   mfPath: in String,
   mfText: in String,
   version: in String,
-  name: in String,
+  variant: in Mf.NativeVariant,
   dir: in String,
 ): Bool {
-  val noStrings: List[String] = newList()
-  val profile = if name == "release" { ProfRelease } else { ProfDebug }
-  val defines = withProfileDefine(noStrings, profile)
+  val profile = if variant.profile == "release" { ProfRelease } else { ProfDebug }
+  val own: List[String] = newList()
+  for d in variant.defines {
+    own.add(d)
+  }
+  if variant.releaseContracts.length > 0 {
+    own.add("release_contracts=" + variant.releaseContracts)
+  }
+  val defines = withProfileDefine(own, profile)
+  val settings = manifest.copy(
+    contracts = Some(value = Mf.ContractsSection(enabled = variantContracts(manifest, variant)))
+  )
   val none: Option[ResolvedManifestDeps] = None
   val noOut: Option[String] = None
   val previous = Environment.getVarOrDefault("LYRIC_NATIVE_LIBRARY_DIR", "")
@@ -64,11 +116,11 @@ func buildVariant(
   val rc = buildProjectFromManifest(
     mfPath,
     mfText,
-    manifest,
+    settings,
     noOut,
     Emitter.Native,
-    noStrings,
-    false,
+    variant.features,
+    not variant.defaultFeatures,
     false,
     false,
     Some(value = version),
@@ -151,24 +203,31 @@ func packSatellites(
   val tree = Path.join(work, Sat.satelliteTreeName())
   val files: List[Sat.SatelliteFile] = newList()
   val variants: List[Sat.SatelliteVariant] = newList()
-  for name in implicitVariants() {
+  val declared = match publishedVariants(manifest) { case Ok(v) -> v; case Err(why) -> return Err(error = why) }
+  for v in declared {
+    val name = v.name
     val dir = Path.join(tree, name)
     match emptyVariantDir(dir) {
       case Ok(_) -> ()
       case Err(why) -> return Err(error = why)
     }
     Console.println("publish: building the " + name + " variant for " + triple)
-    if not buildVariant(manifest, mfPath, mfText, version, name, dir) {
+    if not buildVariant(manifest, mfPath, mfText, version, v, dir) {
       return Err(error = "building the " + name + " variant for " + triple + " failed")
     }
     val record = match variantContents(dir, name, files) { case Ok(r) -> r; case Err(why) -> return Err(error = why) }
     variants.add(
       Sat.SatelliteVariant(
         name = name,
-        profile = name,
+        profile = v.profile,
         nativeAbi = record.nativeAbi,
         rtAbi = record.rtAbi,
-        llvmMajor = record.llvmMajor
+        llvmMajor = record.llvmMajor,
+        features = v.features,
+        defaultFeatures = v.defaultFeatures,
+        defines = v.defines,
+        releaseContracts = v.releaseContracts,
+        contracts = variantContracts(manifest, v)
       )
     )
   }

@@ -1620,3 +1620,30 @@ test "nuspecDependencies lists the dependency elements (#9031)" {
   assertEqual(deps[1].id, "Newtonsoft.Json", "second id")
   assertEqual(nuspecDependencies("<package></package>").count.toString(), "0", "no dependencies")
 }
+
+test "[native.variants] tables are read and checked (docs/76 §8.3)" {
+  val head = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[native.variants."
+  val m = parseOk(
+    head + "eu]\nfeatures = [\"tls\"]\ndefault_features = false\ndefine = { region = \"eu\" }\n" +
+      "profile = \"release\"\nrelease_contracts = \"full\"\ncontracts = false\n"
+  )
+  match m.native {
+    case None -> assertTrue(false, "expected a [native] configuration")
+    case Some(nc) -> {
+      assertEqualInt(nc.variants.count, 1, "one variant")
+      val v = nc.variants[0]
+      assertEqual(v.name, "eu", "name")
+      assertEqual(v.features[0], "tls", "features")
+      assertEqual(v.defines[0], "region=eu", "define")
+      assertEqual(v.profile, "release", "profile")
+      assertTrue(not v.defaultFeatures, "default_features")
+    }
+  }
+  assertTrue(isErr(parseManifest(head + "release]\nprofile = \"release\"\n", "lyric.toml")), "a reserved name")
+  assertTrue(isErr(parseManifest(head + "eu]\nprofile = \"fast\"\n", "lyric.toml")), "an unknown profile")
+  assertTrue(isErr(parseManifest(head + "eu]\nsurprise = true\n", "lyric.toml")), "an unknown key")
+  assertTrue(
+    isErr(parseManifest(head + "eu]\nrelease_contracts = \"full\"\n", "lyric.toml")),
+    "release_contracts in debug"
+  )
+}

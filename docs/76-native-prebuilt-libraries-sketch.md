@@ -381,6 +381,11 @@ release_contracts = "full"      # release only
 contracts         = true
 ```
 
+- **Declared variants (as built).** `lyric publish` builds each
+  `[native.variants.<name>]` table beside `debug` and `release`, and the index
+  records its settings (`features`, `default_features`, `define`,
+  `release_contracts`, `contracts`, written when they differ from the defaults).
+  A consumer build does not select them yet.
 - **Implicit variants.** `debug` and `release` (default features, no defines)
   always exist. The default profile is `debug` (`readBuildProfileFromSection`),
   so publishing only one of them would break half of all consumer builds.
