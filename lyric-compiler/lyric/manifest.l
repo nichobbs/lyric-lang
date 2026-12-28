@@ -454,6 +454,23 @@ pub record NativeApp {
   version: String
 }
 
+/// `[native.variants.<name>]` (docs/76 §8.3): one more settings combination `lyric publish` builds a native library
+/// in, beside the implicit `debug` and `release` ones.
+pub record NativeVariant {
+  name: String
+  /// Features added to the default ones.
+  features: List[String]
+  defaultFeatures: Bool
+  /// `define` as `"KEY=VALUE"` entries, the form `--define` takes.
+  defines: List[String]
+  /// "debug" or "release".
+  profile: String
+  /// "full" keeps every contract check in a release build, else "".
+  releaseContracts: String
+  /// `contracts`; `None` follows the package's `[contracts]`.
+  contracts: Option[Bool]
+}
+
 pub record NativeConfig {
   triple: String
   optLevel: String
@@ -470,6 +487,8 @@ pub record NativeConfig {
   wasmStack: Int = 0
   /// `[native.app]`: build a macOS `.app` bundle when the target is Darwin.
   app: Option[NativeApp] = None
+  /// `[native.variants.<name>]` tables, in file order.
+  variants: List[NativeVariant] = newList()
 }
 
 /// `[layers]` section (docs/65 §5, D149): assigns project packages to
@@ -2647,10 +2666,158 @@ func assembleNativeLibs(entries: in List[Entry]): Result[List[NativeLibSpec], Ma
   Ok(value = specs)
 }
 
+// The `[native.variants.<name>]` tables (docs/76 §8.3), in file order.
+func assembleNativeVariants(entries: in List[Entry]): Result[List[NativeVariant], ManifestError] {
+  val prefix = "native.variants."
+  val names: List[String] = newList()
+  for e in entries {
+    if Str.startsWith(e.section, prefix) {
+      val name = Str.substring(e.section, prefix.length)
+      if not listHasString(names, name) {
+        names.add(name)
+      }
+    }
+  }
+  val variants: List[NativeVariant] = newList()
+  for name in names {
+    val section = prefix + name
+    if invalidVariantName(name) {
+      return Err(
+        error = InvalidField(
+          section = section,
+          field = "name",
+          message = "a variant name is 1 to 32 of a-z, 0-9 and -, and not \"debug\" or \"release\""
+        )
+      )
+    }
+    var features: List[String] = newList()
+    var defaultFeatures = true
+    val defines: List[String] = newList()
+    var profile = "debug"
+    var releaseContracts = ""
+    var contracts: Option[Bool] = None
+    for e in entries {
+      if e.section != section {
+        continue
+      }
+      var problem = ""
+      match (e.key, e.value) {
+        case ("features", VStrList(items)) -> {
+          features = items
+        }
+        case ("default_features", VBool(b)) -> {
+          defaultFeatures = b
+        }
+        case ("define", VTable(pairs)) -> {
+          for pair in pairs {
+            match pair.tval {
+              case TVStr(v) -> defines.add(pair.key + "=" + v)
+              case _ -> {
+                problem = "define values are strings"
+              }
+            }
+          }
+        }
+        case ("profile", VStr(v)) -> {
+          if v == "debug" or v == "release" {
+            profile = v
+          } else {
+            problem = "must be \"debug\" or \"release\""
+          }
+        }
+        case ("release_contracts", VStr(v)) -> {
+          if v == "full" {
+            releaseContracts = v
+          } else {
+            problem = "must be \"full\""
+          }
+        }
+        case ("contracts", VBool(b)) -> {
+          contracts = Some(value = b)
+        }
+        case _ -> {
+          problem = "unknown key, or a value of the wrong type"
+        }
+      }
+      if problem.length > 0 {
+        return Err(error = InvalidField(section = section, field = e.key, message = problem))
+      }
+    }
+    if releaseContracts.length > 0 and profile != "release" {
+      return Err(
+        error = InvalidField(
+          section = section,
+          field = "release_contracts",
+          message = "applies to profile = \"release\" only"
+        )
+      )
+    }
+    variants.add(
+      NativeVariant(
+        name = name,
+        features = features,
+        defaultFeatures = defaultFeatures,
+        defines = defines,
+        profile = profile,
+        releaseContracts = releaseContracts,
+        contracts = contracts
+      )
+    )
+  }
+  // 8 variants at most, the two implicit ones included.
+  if variants.count > 6 {
+    return Err(
+      error = InvalidField(
+        section = "native.variants",
+        field = "name",
+        message = "at most 6 variants can be declared beside debug and release"
+      )
+    )
+  }
+  Ok(value = variants)
+}
+
+func invalidVariantName(name: in String): Bool {
+  if name.length == 0 or name.length > 32 or name == "debug" or name == "release" {
+    return true
+  }
+  var i = 0
+  while i < name.length {
+    if not Str.contains("abcdefghijklmnopqrstuvwxyz0123456789-", Str.substring(name, i, 1)) {
+      return true
+    }
+    i += 1
+  }
+  false
+}
+
 func assembleNativeWith(entries: in List[Entry], wasm: in Option[WasmCfg]): Result[Option[NativeConfig], ManifestError] {
   match assembleNativeLibs(entries) {
     case Err(e) -> return Err(error = e)
-    case Ok(libs) -> return assembleNativeWithLibs(entries, wasm, libs)
+    case Ok(libs) -> {
+      match assembleNativeVariants(entries) {
+        case Err(e) -> return Err(error = e)
+        case Ok(variants) -> {
+          match assembleNativeWithLibs(entries, wasm, libs) {
+            case Err(e) -> return Err(error = e)
+            case Ok(cfg) -> return Ok(value = withVariants(cfg, variants))
+          }
+        }
+      }
+    }
+  }
+}
+
+// A manifest with only variant tables still has a `[native]` configuration.
+func withVariants(cfg: in Option[NativeConfig], variants: in List[NativeVariant]): Option[NativeConfig] {
+  if variants.count == 0 {
+    return cfg
+  }
+  match cfg {
+    case Some(c) -> Some(value = c.copy(variants = variants))
+    case None -> Some(
+      value = NativeConfig(triple = "", optLevel = "", extraLibs = newList(), variants = variants)
+    )
   }
 }
 

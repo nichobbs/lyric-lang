@@ -66,6 +66,42 @@ test "an index reads back as written" {
   }
 }
 
+test "a variant's settings read back as written" {
+  val features: List[String] = newList()
+  features.add("tls")
+  val defines: List[String] = newList()
+  defines.add("region=eu \"a, b\"")
+  val variants: List[SatelliteVariant] = newList()
+  variants.add(
+    SatelliteVariant(
+      name = "tls",
+      profile = "release",
+      nativeAbi = 1,
+      rtAbi = 2,
+      llvmMajor = 18,
+      features = features,
+      defaultFeatures = false,
+      defines = defines,
+      releaseContracts = "full",
+      contracts = false
+    )
+  )
+  val satellites: List[SatelliteEntry] = newList()
+  satellites.add(SatelliteEntry(triple = "x86_64-unknown-linux-gnu", contentSha512 = "ab", variants = variants))
+  val text = renderSatelliteIndex(satellites)
+  match parseSatelliteIndex(text) {
+    case Ok(read) -> {
+      val v = read[0].variants[0]
+      assertEqual(v.features[0], "tls", "features")
+      assertEqual(v.defines[0], defines[0], "a define with quotes and a comma")
+      assertTrue(not v.defaultFeatures and not v.contracts, "the booleans")
+      assertEqual(v.releaseContracts, "full", "release contracts")
+      assertEqual(renderSatelliteIndex(read), text, "the text is unchanged")
+    }
+    case Err(why) -> assertTrue(false, why)
+  }
+}
+
 test "an index with no satellites reads as none" {
   match parseSatelliteIndex("format = 1\n") {
     case Ok(read) -> assertEqualInt(read.count, 0, "none")
