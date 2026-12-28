@@ -1642,5 +1642,8 @@ test "[native.variants] tables are read and checked (docs/76 §8.3)" {
   assertTrue(isErr(parseManifest(head + "release]\nprofile = \"release\"\n", "lyric.toml")), "a reserved name")
   assertTrue(isErr(parseManifest(head + "eu]\nprofile = \"fast\"\n", "lyric.toml")), "an unknown profile")
   assertTrue(isErr(parseManifest(head + "eu]\nsurprise = true\n", "lyric.toml")), "an unknown key")
-  assertTrue(isErr(parseManifest(head + "eu]\nrelease_contracts = \"full\"\n", "lyric.toml")), "release_contracts in debug")
+  assertTrue(
+    isErr(parseManifest(head + "eu]\nrelease_contracts = \"full\"\n", "lyric.toml")),
+    "release_contracts in debug"
+  )
 }

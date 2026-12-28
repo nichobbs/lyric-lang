@@ -2815,9 +2815,7 @@ func withVariants(cfg: in Option[NativeConfig], variants: in List[NativeVariant]
   }
   match cfg {
     case Some(c) -> Some(value = c.copy(variants = variants))
-    case None -> Some(
-      value = NativeConfig(triple = "", optLevel = "", extraLibs = newList(), variants = variants)
-    )
+    case None -> Some(value = NativeConfig(triple = "", optLevel = "", extraLibs = newList(), variants = variants))
   }
 }
 
