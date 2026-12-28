@@ -786,12 +786,11 @@ need direction and have nothing else productive to do**.  Specifically:
     deduped cross-package decl-collection families consumed by all three
     backend bridges (`Msil.Bridge`, `Jvm.Bridge`, `Lyric.LlvmBridge`).
     Depends only on front-/middle-end packages, never `Msil.*`/`Jvm.*`.
-  - `mono.l` — `Lyric.Mono` monomorphizer (M5.2 stage 4, D-progress-229).
-    Call-site monomorphizer for generic functions defined in the same
-    compilation unit.  Collects all generic `IFunc` items, walks non-generic
-    bodies to infer concrete type arguments (from literals and explicitly-
-    annotated variables), produces specialised copies (e.g. `mapFoo__Int__String`),
-    and rewrites call sites.  Public entry: `monoFile(file): MonoResult`.
+  - `type_subst.l` — `Lyric.TypeSubst` (D1592): substitutes type and value
+    generic arguments into declarations for `Lyric.ImplDefaults` (inherited
+    interface defaults) and the per-length copies of value-generic records.
+    Generic functions are specialised on the typed IR by `Lyric.Tir.Mono`
+    (`tir/mono/`); the AST monomorphiser `Lyric.Mono` is deleted.
   - `manifest.l` — `Lyric.Manifest` TOML parser for `lyric.toml`
     (M5.3 stage 1, D-progress-129).  Parses the subset of TOML used by the
     Lyric package system (`[package]`, `[project]`, `[dependencies]`,
