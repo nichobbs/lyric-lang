@@ -126,6 +126,7 @@ func primName(k: in TPrimKind): Option[String] {
     case TPFloat -> Some(value = "Float")
     case TPDouble -> Some(value = "Double")
     case TPString -> Some(value = "String")
+    case TPUnit -> Some(value = "Unit")
     case _ -> None
   }
 }
