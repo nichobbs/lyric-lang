@@ -773,9 +773,6 @@ func rejectionDiagnosticMsil(msg: in String): String {
   "error[" + code + "] " + rest.substring(at + 4, rest.length - at - 4) + ": " + rest.substring(0, at)
 }
 
-/// An unknown extern static member (`T0119`) or an extern type whose class cannot be found (`T0245`) is the build's coded abort, as it was
-/// when the AST lowering found it, and not an `I0004` for the function the typed IR therefore has no body of.  Panics with the first such
-/// body (the bridge's library contract: `Lyric.Emitter` contains it as a diagnostic).
 /// Records the type declarations of one of the build's own packages for header typing (docs/70 phase 4, #8894).
 func noteHeaderDeclsMsil(
   cctx: in CodegenCtx,
@@ -794,6 +791,9 @@ func noteHeaderDeclsMsil(
   }
 }
 
+/// An unknown extern static member (`T0119`) or an extern type whose class cannot be found (`T0245`) is the build's coded abort, as it was
+/// when the AST lowering found it, and not an `I0004` for the function the typed IR therefore has no body of.  Panics with the first such
+/// body (the bridge's library contract: `Lyric.Emitter` contains it as a diagnostic).
 func abortOnRejectedBuildsMsil(builds: in List[TirBuild.PackageBuild]): Unit {
   for pb in builds {
     for f in pb.failed {

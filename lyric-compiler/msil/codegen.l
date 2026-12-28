@@ -6597,12 +6597,31 @@ func headerNamedMsil(
   pkgName: in String,
   vars: in HeaderVars,
 ): MsilType {
-  val fqn = headerFqnOf(cctx, sym)
+  var fqn = headerFqnOf(cctx, sym)
+  // Value arguments (a length, or a value parameter of the declaring type) are erased from a type (D173), except
+  // that a protected type is a class per length (`Ring[3]` is `Ring__V3`, #8149).
   val typeArgs: List[Ty] = newList()
+  val lengths: List[Int] = newList()
   for a in args {
     match a {
-      case TLen(_) -> ()
+      case TLen(n) -> lengths.add(n)
+      case TParam(o, i) -> if o.id != vars.owner or i < 0 or i >= vars.varIndex.count or vars.varIndex[i] >= 0 {
+        typeArgs.add(a)
+      }
       case _ -> typeArgs.add(a)
+    }
+  }
+  if lengths.count > 0 {
+    match mapGet(cctx.headerDecls, fqn) {
+      case Some(d) -> match d.kind {
+        case TdProtected -> {
+          for n in lengths {
+            fqn = fqn + "__V" + toString(n)
+          }
+        }
+        case _ -> ()
+      }
+      case None -> ()
     }
   }
   if typeArgs.count == 0 {
