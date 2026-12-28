@@ -511,6 +511,94 @@ for target in "${targets[@]}"; do
   done
 done
 
+# The same across a path dependency, which JVM and native compile from source into the consumer (native also as
+# separately compiled objects, where the entry points must be exported).  A dotnet path dependency is a built library,
+# which calls the callee as before.
+mkdir -p "$work/caller-dep/lib/src" "$work/caller-dep/app/src"
+cat > "$work/caller-dep/lib/lyric.toml" <<'EOF2'
+[package]
+name = "Lyric.Lib"
+version = "0.1.0"
+
+[project]
+name = "Lyric.Lib"
+
+[project.packages]
+"Lib" = "src/lib.l"
+EOF2
+cat > "$work/caller-dep/lib/src/lib.l" <<'EOF2'
+package Lib
+
+pub func half(n: Int): Int
+  requires: n >= 0
+{
+  n / 2
+}
+EOF2
+cat > "$work/caller-dep/app/lyric.toml" <<'EOF2'
+[package]
+name = "CallerDep"
+version = "0.1.0"
+
+[project]
+name = "CallerDep"
+output = "single"
+output_assembly = "CallerDep.dll"
+
+[project.packages]
+"CallerDep" = "src/app.l"
+
+[dependencies]
+"Lyric.Lib" = { path = "../lib" }
+EOF2
+cat > "$work/caller-dep/app/src/app.l" <<'EOF2'
+package CallerDep
+
+import Std.Core
+import Lib
+
+func main(): Int {
+  println("ok ${half(10)}")
+  println("bad ${half(-1)}")
+  return 0
+}
+EOF2
+for target in "${targets[@]}"; do
+  [[ "$target" == dotnet ]] && continue
+  modes=(source)
+  [[ "$target" == native ]] && modes+=(objects)
+  for mode in "${modes[@]}"; do
+    rm -rf "$work/caller-dep/app/bin"
+    "$lyric_bin" restore --manifest "$work/caller-dep/app/lyric.toml" >"$work/build.log" 2>&1 || {
+      cat "$work/build.log" >&2
+      fail=1
+      continue
+    }
+    prebuilt=()
+    [[ $mode == objects ]] && prebuilt=(LYRIC_NATIVE_PREBUILT=objects)
+    if ! env "${prebuilt[@]}" "$lyric_bin" build --manifest "$work/caller-dep/app/lyric.toml" --target "$target" \
+      >"$work/build.log" 2>&1; then
+      echo "::error::path-dependency caller check ($mode) build failed on --target $target" >&2
+      cat "$work/build.log" >&2
+      fail=1
+      continue
+    fi
+    set +e
+    case "$target" in
+      jvm) (cd "$work/caller-dep/app/bin" && java -jar CallerDep.dll) >"$work/run.log" 2>&1 ;;
+      native) (cd "$work/caller-dep/app/bin" && ./CallerDep.dll) >"$work/run.log" 2>&1 ;;
+    esac
+    status=$?
+    set -e
+    if [[ $status -eq 0 ]] || ! grep -qx "ok 5" "$work/run.log" ||
+      ! grep -q "PreconditionViolated: Lib.half requires n >= 0 (called at CallerDep/app.l:" "$work/run.log"; then
+      echo "::error::path-dependency caller check ($mode) on --target $target: expected the caller's line (exit $status)" >&2
+      cat "$work/run.log" >&2
+      fail=1
+    fi
+  done
+done
+
 if [[ $fail -ne 0 ]]; then
   exit 1
 fi
