@@ -153,6 +153,25 @@ pub async func later(n: in Int): Int {
 pub func aDescribe(n: in Int): String {
   describe(n) + " from " + aName
 }
+
+// An impl of a shared interface whose default method the library inherits, called through the interface.
+pub record Label {
+  text: String
+}
+
+impl Named for Label {
+  func name(): String {
+    self.text
+  }
+}
+
+func greetNamed(n: in Named): String {
+  n.greet()
+}
+
+pub func aGreet(): String {
+  greetNamed(Label(text = "a"))
+}
 LYRIC
 
 project b Np.B Np.Shared:shared
@@ -231,7 +250,7 @@ func main(): Unit {
   println("squares " + toString(squares(3, 4)))
   println("async " + toString(await run()))
   println(sharedName + aName + bName)
-  println(say(Tag(text = "tag")) + ", " + say(Dog(nick = "rex")))
+  println(say(Tag(text = "tag")) + ", " + say(Dog(nick = "rex")) + ", " + aGreet())
   println(toString(limit) + label + toString(big) + " " + toString(ratio))
   println("token " + toString(readToken(makeToken(9))))
   println("port " + toString(Main.port))
@@ -248,7 +267,7 @@ build() { # output-name, then env assignments
 
 build source LYRIC_NATIVE_PREBUILT=
 cat "$work/source.txt"
-grep -q '^hi tag, hi dog rex$' "$work/source.txt" || { echo "::error::the default method did not dispatch"; exit 1; }
+grep -q '^hi tag, hi dog rex, hi a$' "$work/source.txt" || { echo "::error::the default method did not dispatch"; exit 1; }
 grep -q '^tally 37$' "$work/source.txt" || { echo "::error::unexpected output from the source build"; exit 1; }
 for mode in objects lto; do
   build "$mode" "LYRIC_NATIVE_PREBUILT=$mode"
@@ -295,9 +314,39 @@ for lib in shared a b; do
   mv "$work/$lib/src.deleted" "$work/$lib/src"
 done
 
+echo "=== a dependency of prebuilt libraries built from source, matching what they were compiled against ==="
+mixed="$work/mixed-libs"
+rm -rf "$mixed"
+cp -r "$prebuilt" "$mixed"
+rm "$mixed"/Np.Shared.lyri "$mixed"/Np.Shared.native.toml "$mixed"/libNp.Shared.a
+for lib in a b; do
+  mv "$work/$lib/src" "$work/$lib/src.deleted"
+done
+build mixed "LYRIC_NATIVE_PREBUILT=" "LYRIC_NATIVE_PREBUILT_DIR=$mixed"
+diff "$work/source.txt" "$work/mixed.txt" || { echo "::error::output differs when a dependency of prebuilt libraries is built from source"; exit 1; }
+
+echo "=== the same, with the source changed since the libraries were built (B0068) ==="
+cp "$work/shared/src/lib.l" "$work/shared.orig"
+mixed_fails() { # what, grep pattern
+  if LYRIC_NATIVE_PREBUILT_DIR="$mixed" "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native -o "$work/mixed.bin" >"$work/mixed-drift.log" 2>&1; then
+    echo "::error::$1 was accepted"
+    exit 1
+  fi
+  grep -q "$2" "$work/mixed-drift.log" || { cat "$work/mixed-drift.log"; echo "::error::$1: B0068 not reported"; exit 1; }
+}
+perl -pi -e 's/^  side: Int$/  side: Int\n  tag: Int = 0/' "$work/shared/src/lib.l"
+mixed_fails "a source dependency with a changed record" "B0068.*Np.Shared::Square.*has changed"
+cp "$work/shared.orig" "$work/shared/src/lib.l"
+perl -pi -e 's/^pub func totalArea(first: in Shape, second: in Shape): Int {$/pub func totalArea(first: in Shape, second: in Shape, extra: in Int = 0): Int {/' "$work/shared/src/lib.l"
+mixed_fails "a source dependency with a changed signature" "B0068.*Np.Shared::totalArea"
+cp "$work/shared.orig" "$work/shared/src/lib.l"
+for lib in a b; do
+  mv "$work/$lib/src.deleted" "$work/$lib/src"
+done
+
 echo "=== a dependency that changed after a library was built is refused (B0068) ==="
 cp "$work/shared/src/lib.l" "$work/shared.orig"
-sed -i 's/^  side: Int$/  side: Int\n  tag: Int = 0/' "$work/shared/src/lib.l"
+perl -pi -e 's/^  side: Int$/  side: Int\n  tag: Int = 0/' "$work/shared/src/lib.l"
 build drifted LYRIC_NATIVE_PREBUILT=objects
 drift="$work/drift-libs"
 rm -rf "$drift"

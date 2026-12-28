@@ -701,8 +701,7 @@ pub func normalizeNativeTriple(triple: in String): String {
 pub func nativeStdlibTriple(triple: in String): String {
   val t = normalizeNativeTriple(triple)
   val parts = Str.split(t, "-")
-  if parts.length >= 3 and parts[1] == "apple" and
-    (Str.startsWith(parts[2], "darwin") or Str.startsWith(parts[2], "macos")) {
+  if parts.length >= 3 and parts[1] == "apple" and (Str.startsWith(parts[2], "darwin") or Str.startsWith(parts[2], "macos")) {
     return (if parts[0] == "aarch64" { "arm64" } else { parts[0] }) + "-apple-darwin"
   }
   if parts.length >= 3 and parts[parts.length - 2] == "linux" and parts[parts.length - 1] == "gnu" {
@@ -2153,7 +2152,9 @@ pub func compileProjectToNativeWithShape(
 
 /// Whether the import closure of `packages` reaches a prebuilt package that must be compiled from source.
 func needsStdlibSource(
-  stdlib: in List[PrebuiltPackage], packages: in List[NativeSourcePackage], libraries: in List[PrebuiltPackage]
+  stdlib: in List[PrebuiltPackage],
+  packages: in List[NativeSourcePackage],
+  libraries: in List[PrebuiltPackage],
 ): Bool {
   if stdlib.count == 0 {
     return false
@@ -2312,6 +2313,16 @@ func compileNativeProject(
   // leaves out an argument a sibling package declares reads the default that package's interface
   // carries, as a dotnet or JVM project build does (D617).
   val projDepDefaults = fe.depDefaults
+  // The packages built from source here that a prebuilt library was compiled against: each is checked against what
+  // the library relies on as soon as its interface is built (docs/76 §4.3).
+  val sourceDeps: Map[String, Bool] = newMap()
+  val libraryDeps = dependenciesOfPrebuilt(libraries)
+  for p in pk {
+    if libraryDeps.containsKey(p.name) {
+      sourceDeps[p.name] = true
+    }
+  }
+  val checkedSourceDeps: Map[String, Bool] = newMap()
   var mei = 0
   while mei < ownFiles0.count {
     // #6824 items 1/2: same label/files attribution as the parse and
@@ -2336,6 +2347,8 @@ func compileNativeProject(
       case None -> false
     }
     val ownLibrary = mei < pk.count and (isRootLibrary or not isDependencyPackage(pk[mei]))
+    // A dependency a prebuilt library was compiled against gets an interface too, to be checked, but none written.
+    val checksSource = sourceDeps.containsKey(dottedPath(ownFiles0[mei].packageDecl.path))
     val opts = nativeMiddleEndOptions(
       nativePkgLabelAt(pk, mei),
       nativePkgFilesAt(pk, mei),
@@ -2346,7 +2359,7 @@ func compileNativeProject(
       optsForeignRecords,
       if mei < pk.count { pk[mei].ioForbiddenReason } else { "" },
       contractsEnabled,
-      ownLibrary,
+      ownLibrary or checksSource,
       optsIface,
       optsCallees,
       true,
@@ -2379,12 +2392,18 @@ func compileNativeProject(
     ownFiles.add(lowerConfigBlocksNative(withGenericItems(qualifyDefaultCallees(checked, optsCallees), optsGenericItems)))
     match IfaceBuild.builtBytesOf(optsIface) {
       case Some(bytes) -> match IfaceBuild.withPackageVersionBytes(bytes, packageVersion) {
-        case Ok(versioned) -> ifaceFiles.add(
-          NativeInterfaceFile(
-            pkg = dottedPath(ownFiles0[mei].packageDecl.path),
-            bytes = versioned
-          )
-        )
+        case Ok(versioned) -> {
+          val name = dottedPath(ownFiles0[mei].packageDecl.path)
+          if ownLibrary {
+            ifaceFiles.add(NativeInterfaceFile(pkg = name, bytes = versioned))
+          }
+          if checksSource {
+            if not checkSourceDependency(libraries, name, versioned) {
+              return false
+            }
+            checkedSourceDeps[name] = true
+          }
+        }
         case Err(why) -> {
           val problems: List[Diagnostic] = newList()
           problems.add(
@@ -2416,6 +2435,15 @@ func compileNativeProject(
       foreignRecords.add(fr)
     }
     mei = mei + 1
+  }
+  for name in mapKeys(sourceDeps) {
+    if not checkedSourceDeps.containsKey(name) {
+      Console.error(
+        "error[B0068]: no interface could be built for '" + name + "', which a prebuilt library was compiled against, " +
+          "so the two cannot be checked against each other"
+      )
+      return false
+    }
   }
   withForeignValueRecords(ownFiles, foreignRecords)
 
@@ -2519,6 +2547,10 @@ func compileNativeProject(
       }
     }
     case None -> ()
+  }
+  // An archive names the symbols of a dependency built from source, so all of it is lowered.
+  for n in mapKeys(sourceDeps) {
+    lowerWhole[n] = true
   }
   val prunedPkg: List[Bool] = newList()
   var ppki = 0
@@ -2753,11 +2785,8 @@ func compileNativeProject(
     initOrder.add(units[si].pkgName)
     si = si - 1
   }
-  for p in used {
-    initOrder.add(p.name)
-  }
-  for f in ownFiles {
-    initOrder.add(dottedPath(f.packageDecl.path))
+  for name in initOrderOfPackages(used, ownFiles) {
+    initOrder.add(name)
   }
   val stdUnitNames: List[String] = newList()
   var sui = ownFiles.count + used.count
@@ -3085,10 +3114,14 @@ func nativeProjectFrontEnd(
       }
     }
   }
-  if libraryRoot.length > 0 {
+  // A source dependency of a prebuilt library stands in for the archive it was compiled against, which defines every
+  // default method of its exported interfaces.
+  val sourceDeps = dependenciesOfPrebuilt(prebuilt)
+  if libraryRoot.length > 0 or sourceDeps.count > 0 {
     var lri = 0
     while lri < cfgFiles.count {
-      if libraryRoot == everyPackage or dottedPath(cfgFiles[lri].packageDecl.path) == libraryRoot {
+      val name = dottedPath(cfgFiles[lri].packageDecl.path)
+      if libraryRoot == everyPackage or name == libraryRoot or sourceDeps.containsKey(name) {
         cfgFiles[lri] = ImplDefaults.declareAllDefaultFns(cfgFiles[lri])
       }
       lri = lri + 1
@@ -6719,9 +6752,7 @@ func hasUncarriableGeneric(i: in Iface): Bool {
     match d.detail {
       case IfDFunc(tps, _, _, _, _, _, _) -> if tps.count > 0 {
         match d.contracts {
-          case Some(c) -> if not (c.complete and c.postComplete) {
-            return true
-          }
+          case Some(c) -> if not (c.complete and c.postComplete) { return true }
           case None -> ()
         }
       }
@@ -7409,6 +7440,10 @@ func compileAgainstPrebuilt(
   for p in loaded {
     byName.add(p.name, p.dep)
   }
+  val fromSource: Map[String, Bool] = newMap()
+  for p in sourced {
+    fromSource[p.name] = true
+  }
   // Both checks come before anything is compiled or linked (docs/76 §4.2, §4.3).
   for p in loaded {
     val found = abiMismatchErrors(p.buildRecord, runtimeAbiVersion, nativeAbiVersion)
@@ -7417,7 +7452,7 @@ func compileAgainstPrebuilt(
       errors = errors + 1
     }
     if found.count == 0 {
-      for e in dependencyDriftErrors(p.buildRecord, byName) {
+      for e in dependencyDriftErrors(p.buildRecord, byName, fromSource) {
         Console.error(e)
         errors = errors + 1
       }
@@ -7475,6 +7510,90 @@ func compileAgainstPrebuilt(
     "",
     Some(value = link)
   )
+}
+
+/// The packages the libraries in `prebuilt` were compiled against that are not prebuilt themselves.
+func dependenciesOfPrebuilt(prebuilt: in List[PrebuiltPackage]): Map[String, Bool] {
+  val held: Map[String, Bool] = newMap()
+  for p in prebuilt {
+    held[p.name] = true
+  }
+  val deps: Map[String, Bool] = newMap()
+  for p in prebuilt {
+    for d in p.buildRecord.depends {
+      if not held.containsKey(d.pkg) {
+        deps[d.pkg] = true
+      }
+    }
+  }
+  deps
+}
+
+/// Reports `B0068` for what the libraries in `libraries` rely on of `pkg` that the source built here, whose interface
+/// is `bytes`, lacks or has changed.
+func checkSourceDependency(libraries: in List[PrebuiltPackage], pkg: in String, bytes: in slice[Byte]): Bool {
+  val dep = match nativeDepIface(bytes) {
+    case Ok(d) -> d
+    case Err(why) -> {
+      Console.error("error[I0010]: the interface of " + pkg + " cannot be read back: " + why)
+      return false
+    }
+  }
+  var errors = 0
+  for p in libraries {
+    for e in sourceDriftErrors(p.buildRecord, pkg, dep) {
+      Console.error(e)
+      errors = errors + 1
+    }
+  }
+  errors == 0
+}
+
+/// The names of the prebuilt packages `used` and of `ownFiles`, each after the packages among them it imports, in the
+/// order given where that holds.  A prebuilt library may import a package built from source here.
+func initOrderOfPackages(used: in List[PrebuiltPackage], ownFiles: in List[SourceFile]): List[String] {
+  val names: List[String] = newList()
+  val imports: Map[String, List[String]] = newMap()
+  for p in used {
+    names.add(p.name)
+    imports[p.name] = p.buildRecord.imports
+  }
+  for f in ownFiles {
+    val name = dottedPath(f.packageDecl.path)
+    names.add(name)
+    val deps: List[String] = newList()
+    for im in f.imports {
+      deps.add(dottedPath(im.path))
+    }
+    imports[name] = deps
+  }
+  val order: List[String] = newList()
+  val seen: Map[String, Bool] = newMap()
+  for n in names {
+    visitForInit(n, imports, seen, order)
+  }
+  order
+}
+
+func visitForInit(
+  name: in String,
+  imports: in Map[String, List[String]],
+  seen: in Map[String, Bool],
+  order: in List[String],
+): Unit {
+  if seen.containsKey(name) {
+    return
+  }
+  seen[name] = true
+  match mapGet(imports, name) {
+    case Some(deps) -> {
+      for d in deps {
+        visitForInit(d, imports, seen, order)
+      }
+      order.add(name)
+    }
+    case None -> ()
+  }
 }
 
 /// The codegen unit of a prebuilt package: its declarations, none of them lowered.

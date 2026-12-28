@@ -875,6 +875,16 @@ func crossAddDefaultFns(
   val base = Expand.generatedSpanBase(file)
   val origins: Map[String, Span] = newMap()
   var changed = false
+  // A default function `declareAllDefaultFns` already added is not added again.
+  val declared: Map[String, Bool] = newMap()
+  for it in file.items {
+    match it.kind {
+      case IFunc(fn) -> {
+        declared[fn.name] = true
+      }
+      case _ -> ()
+    }
+  }
   for it in file.items {
     match it.kind {
       case IInterface(id) -> match mapGet(needs, pk + "." + id.name) {
@@ -882,7 +892,7 @@ func crossAddDefaultFns(
           val batch: List[Item] = newList()
           for m in id.members {
             match m {
-              case IMFunc(fn) -> if listContains(methods, fn.name) {
+              case IMFunc(fn) -> if listContains(methods, fn.name) and not declared.containsKey(crossDefaultFn(id, fn).name) {
                 batch.add(
                   Item(
                     docComments = newList(),

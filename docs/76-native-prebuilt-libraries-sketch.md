@@ -546,7 +546,7 @@ Checks before anything is compiled (§4.2, §4.3):
 | Code | Refusal |
 |---|---|
 | B0067 | `rt_abi` or `native_abi` differs from this compiler's |
-| B0068 | a declaration of a dependency the library was compiled against is missing or changed, or the dependency is not prebuilt in this build |
+| B0068 | a declaration of a dependency the library was compiled against is missing or changed, or the dependency is neither prebuilt nor built from source in this build |
 | B0069 | the record, interface or archive is missing or unreadable, the interface or archive is not the one the record was written with (SHA-256), or the interface names no symbol for something the program refers to |
 
 A drifted declaration is compared by the hash of its top-level declaration and of
@@ -559,10 +559,16 @@ including one nothing reads (a source build lowers only what is reachable). Item
 built from an interface keep an interface's methods in declaration order, since a
 native vtable numbers its slots by it.
 
-Not done yet: a prebuilt dependency cannot be mixed with a source dependency it
-was compiled against (B0068), the record has no dependency versions (N-P3), and
-`lld` older than the bitcode's `llvm_major` is not diagnosed before the link
-(with `--lto`, N-P3).
+A dependency a prebuilt library was compiled against may instead be built from
+source (a path, workspace or git override, #10357). Its interface is compared as
+soon as it is built, before anything is compiled against it, and then all of the
+package is lowered, with a function for each default method of its exported
+interfaces, so the archive finds every symbol its record was checked against. The
+start-up initialisers of prebuilt and source packages run in one dependency
+order.
+
+Not done yet: the record has no dependency versions (N-P3), and `lld` older than
+the bitcode's `llvm_major` is not diagnosed before the link (with `--lto`, N-P3).
 
 ### 12.3 N-P2 as built
 
