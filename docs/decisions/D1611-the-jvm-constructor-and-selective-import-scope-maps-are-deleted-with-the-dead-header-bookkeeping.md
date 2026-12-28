@@ -8,11 +8,13 @@
 
 ## Decision
 
-Delete them: the `~ctor-*` and `~selimport~` writers (including the selective-import list of restored packages' markers), `recordParamClassOf` and the constructor-resolution chain behind it, the parameter-narrowing pass of `setupStaticParamSlotsAndHolders` (which also drops a redundant `checkcast` from extern wrappers), the closure-capture pre-pass and its name walkers, `recordDeclaredElemType`, `recordParamGenericArgs`, the annotated-closure-return recording, and the `FuncCtx` fields only they wrote (`varGenericArgs`, `varGenericArgsUndo`, `funcValRetTypes`, `ctors`).
+Delete them: the `~ctor-*` and `~selimport~` writers (including the selective-import list of restored packages' markers), `recordParamClassOf` and the constructor-resolution chain behind it, the parameter-narrowing pass of `setupStaticParamSlotsAndHolders` (which also drops a redundant `checkcast` from extern wrappers), the closure-capture pre-pass and its name walkers, `recordDeclaredElemType`, `recordParamGenericArgs`, the annotated-closure-return recording, and the `FuncCtx` fields only they wrote (`varGenericArgs`, `varGenericArgsUndo` with its log record, `funcValRetTypes`, `ctors`).
 
 ## What remains of #8895
 
 `~import~`, `~wimport~`, `importAwareRegistry`'s overlay and the import narrowing of `externTypes` are still read: method-header types come from the AST `TypeExpr`, and the call-reachability graph built before the middle end binds bare names through the overlay. Replacing those is the next slice.
+
+Other `FuncCtx` fields have had no reader since D1438 too (the loop, defer, structured-concurrency, hoisting and module-value state of the deleted body lowering). Removing them re-threads the signatures of the item lowering and is left to the next slice.
 
 ## Verification
 

@@ -94,8 +94,6 @@ func makeFuncCtx(
     hoistedVarNames = newList(),
     hoistedCellSlot = newMap(),
     hoistedCellType = newMap(),
-    varGenericArgs = newMap(),
-    funcValRetTypes = newMap(),
     callSiteRetGenericArgs = newMap(),
     wireClassName = "",
     wireBindingTypes = newMap(),
@@ -106,7 +104,6 @@ func makeFuncCtx(
     ctorExpectStack = newList(),
     ctorExpectClassStack = newList(),
     aliasTargets = aliasTargets,
-    varGenericArgsUndo = newList(),
     typeParams = newList()
   )
 }
@@ -3982,7 +3979,7 @@ pub func collectFileSigsSeeded(
         // #6664: register BOTH the bundle-global bare key (`<TypeName>.from`,
         // legacy first-wins shape, kept for a call site that never shadows)
         // AND a package-scoped key (`<owner>::<TypeName>.from`) — mirrors
-        // `addCtorKeys`/`ctorClassFor`'s scoped-key-wins pattern that fixed
+        // `addCtorKeys`'s scoped-key-wins pattern that fixed
         // the identical same-simple-name collision for union cases (#5976).
         // Without the scoped key, two different packages each declaring
         // their own distinct/range-subtype named e.g. `Age` collide on the
@@ -4675,8 +4672,7 @@ func registerInstanceSigImplExtern(
 // an indexed element read through a FIELD receiver (`self.mws[self.idx]` —
 // the lyric-web `MiddlewareChain` shape; `self.sessions[id]` — a
 // `Map[String, SessionData]` field, the lyric-session shape) narrows the
-// erased `Object` element back to its concrete class, exactly as the
-// bare-name `varGenericArgs` path already does for parameters and locals.
+// erased `Object` element back to its concrete class.
 // The element is resolved eagerly against the DECLARING file's own
 // `owner`/`externTypes` (like `retGenericArgs`, #5050), so a cross-package
 // consumer reading the field sees the real class, never its own in-package
@@ -5838,7 +5834,7 @@ pub func collectFileCtors(file: in SourceFile, into: in Map[String, String]): Un
 // Register a constructable type under its bare name (bundle-global, first
 // wins — the legacy single-package shape), a package-scoped key
 // (`<owner>::<name>`), and a package-DOTTED-qualified key (`<dotted
-// owner>.<name>`, e.g. "IfacePkg.Text").  `ctorClassFor` tries the scoped
+// owner>.<name>`, e.g. "IfacePkg.Text").  a constructor lookup tries the scoped
 // key first, so a package's OWN case wins over a same-named case another
 // bundled package registered earlier (`InvalidDocument` exists in both
 // `Std.Xml`'s XmlError and `Std.Yaml`'s YamlError — the bare first-wins

@@ -1136,7 +1136,7 @@ func externSeedForFile(
           // (`resolveConcreteTypeExpr`/`typeExprToJvmExtern`), falling back
           // to "user type in my own package" — `NoClassDefFoundError` at
           // class-load (regex_safe_tests.l JVM, #5976 follow-up). Mirrors
-          // `ctx.ctors`'s existing bundle-wide qualified-key registry for
+          // the bundle-wide qualified-key constructor registry for
           // plain declared types; extern types had no equivalent fallback.
           val qualKey = extPkgNames[pi] + "." + k
           if not seed.containsKey(qualKey) {
@@ -4114,8 +4114,8 @@ pub func compileProjectToJarBundledWithRestored(
   // = "java.time.Instant"`) or `import Std.Json` (never `import
   // Std.JsonHost`, which declares the plain record `JsonElement` re-exported
   // through it) has no DIRECT import naming the declaring package, so the
-  // bare name resolved to neither `externTypes` nor `ctx.ctors`'s
-  // owner-scoped tier — falling through to the "declared in my own package"
+  // bare name resolved to neither `externTypes` nor the owner-scoped
+  // constructor tier — falling through to the "declared in my own package"
   // guess (`<consumer pkg>/Instant` / `<consumer pkg>/JsonElement`), a
   // nonexistent class (`NoClassDefFoundError` at class-load, hit by a plain
   // function parameter, a lambda parameter, or a `Lyric.Mono`-specialised

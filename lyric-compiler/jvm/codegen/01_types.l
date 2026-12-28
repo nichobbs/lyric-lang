@@ -129,9 +129,7 @@ pub record JvmFuncSig {
   // `["Pkg", "Box"]`), set only where `recordRetClass` cannot be decided at
   // registration: a mono-specialised copy of an IMPORTED generic, whose
   // record belongs to another package that may not be registered yet.
-  // `narrowStaticCallResult` resolves it at the call site through the
-  // complete `ctx.ctors` registry (`recordParamClassOf`'s lookup). Empty
-  // everywhere else. No default, same rule as the fields above.
+  // Empty everywhere else. No default, same rule as the fields above.
   recordRetHead: List[String]
   // This function's OWN generic type-parameter names (`func mapGet[K, V](…)`
   // -> `["K", "V"]`), empty for a non-generic function or any non-free-
@@ -243,7 +241,7 @@ pub record JvmCaseField {
   // `Jvm.Codegen.scrutineeGenericArgs`'s field-access arm (03_match.l)
   // recover a field-typed receiver's instantiation (`c.rows.add(...)`,
   // `self.rows.add(...)`) the same way a bare local/parameter binding
-  // already does via `ctx.varGenericArgs` — without this, a field-access
+  // already does — without this, a field-access
   // receiver fell through to `newList()` (no recorded args), so `.add()`'s
   // `List[slice[Elem]]` interception (04_calls.l) and
   // `applyIndexedElemOverrideNormalizingSlice` (02_exprs.l) never fired for
@@ -286,7 +284,7 @@ pub func typeParamIndexOf(ty: in TypeExpr, tps: in List[String]): Int {
 // returning `slice[Locale]` records `Elem = Locale` here exactly as
 // `List[Locale]`'s `TGenericApp` arm already did, so a call-derived binding
 // (`val locs = store.availableLocales()`, no explicit annotation) recovers the
-// element type through the SAME `varGenericArgs`/`retGenericArgs` machinery
+// element type through the SAME `retGenericArgs` machinery
 // #4938/#4877 built for match destructuring — `EIndex` then narrows
 // `locs[0]` back to `Locale` instead of the erased `Object` a `slice[T]`'s
 // uniform `Object[]` ABI would otherwise leave it as.  Slices are never
@@ -462,8 +460,8 @@ func containsTypeParam(te: in TypeExpr, typeParams: in List[String]): Bool {
 // `eagerlyResolveGenericArg` — the ONLY caller of this predicate that also
 // rewrites a non-primitive bare `TRef` into a same-package marker — took
 // the `else` branch for `Object` and guessed a phantom same-package class
-// (`<pkg>/Object`), which `recordParamGenericArgs` (#5956) then fed into
-// `ctx.varGenericArgs` for a monomorphized copy whose unpinned type param
+// (`<pkg>/Object`), which the recorded generic arguments of a parameter then
+// carried (#5956) into a monomorphized copy whose unpinned type param
 // erased to `Object`: a later read of that param resolved the phantom
 // class and printed/compared against its (nonexistent-at-runtime) class
 // name instead of the real value, surfacing as a raw JVM-internal-name
@@ -760,45 +758,6 @@ pub ref record FuncCtx {
   hoistedVarNames: List[String]
   hoistedCellSlot: Map[String, Int]
   hoistedCellType: Map[String, JvmType]
-  // Local name → the generic instantiation args of the expression it was bound
-  // to (`let r = getInt(x)` records `r → [Int, String]`).  Lets a `match r { … }`
-  // over a variable-bound scrutinee recover the same instantiation the direct
-  // `match getInt(x) { … }` form gets, so an erased type-parameter payload
-  // unboxes to its concrete primitive (#4877 follow-up #4938).  Populated at
-  // `let`/`var` bindings whose initialiser has recoverable args; empty for a
-  // binding with no generic instantiation.  No default per the JVM-codegen
-  // no-defaulted-field rule (see `JvmFuncSig.retGenericArgs`, D-progress-554);
-  // initialised `newMap()` at every `FuncCtx` construction site.
-  //
-  // Scoped (#6759): every mutation site runs `recordVarGenericArgsUndo`
-  // first, and `exitBlockScope` replays `varGenericArgsUndo` back to the
-  // entering block's mark — see `varGenericArgsUndo` below.
-  varGenericArgs: Map[String, List[TypeExpr]]
-  // #6759: per-function scope undo log for `varGenericArgs`, its own record,
-  // log and `BlockScope.varGenericArgsUndoMark` rather than `ScopeUndo`:
-  // `varGenericArgs` stores a `List[TypeExpr]` VALUE (not a
-  // presence bit), so its undo entry carries the prior `Option[List
-  // [TypeExpr]]` rather than a `Bool`; a shared log format across
-  // differently-shaped values would need a variant type per entry for no
-  // real benefit over one small log per map. Populated by
-  // `recordVarGenericArgsUndo`; replayed by `exitBlockScope` back to
-  // `BlockScope.varGenericArgsUndoMark`. No default per the JVM-codegen
-  // no-defaulted-field rule; initialised `newList()` at every construction
-  // site.
-  varGenericArgsUndo: List[VarGenericArgsUndo]
-  // Local name → the REAL return type invoking the closure it was bound to
-  // yields, when recoverable (`val f = makeAdder(1)` records `f → Int` from
-  // `makeAdder`'s own declared `(Int) -> Int` return, #6398). Populated at
-  // `let`/`var` bindings via `recordFuncValRetType` (same call sites as
-  // `varGenericArgs`) whenever `closureInvokeRetType` resolves the
-  // initialiser; consulted by `lowerLambdaInvoke` so a NAMED closure local's
-  // invoke result is unboxed at the call site instead of staying `Object`
-  // all the way to a consuming arithmetic/comparison op (mirrors MSIL's
-  // `fctx.funcValRetTypes`, #5774). Empty for a binding with no recoverable
-  // closure return type. No default per the JVM-codegen no-defaulted-field
-  // rule (see `varGenericArgs` above); initialised `newMap()` at every
-  // `FuncCtx` construction site.
-  funcValRetTypes: Map[String, JvmType]
   // Method-call site key (`methodCallSiteKey`) -> the generic args of the
   // call's result, for a call whose result type is decided only while it is
   // lowered: `.indexOf`/`.lastIndexOf` routes through `Std.String`'s
@@ -826,8 +785,8 @@ pub ref record FuncCtx {
   // submits a synthesized `Callable` closure to the innermost executor
   // (`scopeExecSlots.last`) and yields a `Future`; a `spawn` outside any scope
   // stays degenerate (runs `e` synchronously).  Empty for every non-scope
-  // context.  No default per the JVM-codegen no-defaulted-field rule (see
-  // `varGenericArgs`); initialised `newList()` at every construction site.
+  // context.  No default per the JVM-codegen no-defaulted-field rule;
+  // initialised `newList()` at every construction site.
   scopeExecSlots: List[Int]
   // Structured concurrency (D119 S4 / D120): for a `val t = spawn f(…)` binding
   // whose slot holds a `Future` (a spawn inside a `scope { }`), the *logical*
@@ -917,8 +876,7 @@ pub ref record FuncCtx {
   // — see `Lyric.BareFuncRef`'s module doc and D-progress-752.
   aliasTargets: Map[String, TypeExpr]
   // #7695: the ENCLOSING generic type's own type-parameter names (a generic
-  // record/union method's `Box[T]` -> `["T"]`), consulted by
-  // `localAnnotatedJvmType` (`05_stmts.l`) so a BODY-local `val`/`var`/`let`
+  // record/union method's `Box[T]` -> `["T"]`), so a BODY-local `val`/`var`/`let`
   // annotation that bare-names one of them (`var x: T`, `val y: List[T]`)
   // erases to `Object` — the same `typeExprToJvmErasedExtern` erasure
   // `lowerRecordMethod` already applies to the method's own params/return —
@@ -962,36 +920,6 @@ pub record ScopeUndo {
   priorType: Option[JvmType]
   priorCellSlot: Option[Int]
   priorCellType: Option[JvmType]
-}
-
-// #6759: `varGenericArgs`' own change-log entry — see
-// `FuncCtx.varGenericArgsUndo` for why this is a separate log.
-// `varGenericArgs` stores a real VALUE per name, so the prior state is the
-// full `Option[List[TypeExpr]]` (`None` = absent, `Some(args)` = present with
-// that value).
-pub record VarGenericArgsUndo {
-  name: String
-  priorArgs: Option[List[TypeExpr]]
-}
-
-pub record BlockScope {
-  prevBase: Int
-  undoMark: Int
-  // #6759: `ctx.varGenericArgsUndo.count` captured at scope entry, mirroring
-  // `undoMark`.
-  varGenericArgsUndoMark: Int
-}
-
-// #6759: record `name`'s current VALUE in `ctx.varGenericArgs` BEFORE a
-// mutation site rebinds it, so `exitBlockScope` can restore the enclosing
-// scope's entry (or drop it) exactly like `recordScopeUndo` does for
-// `slots`/`types` — see `FuncCtx.varGenericArgsUndo`. Called at every
-// `varGenericArgs`-mutating site (`recordVarGenericArgs`,
-// `recordParamGenericArgs`, `recordDeclaredElemType`, and the two
-// match-arm field-binding sites in `lowerPatternBind`).
-pub func recordVarGenericArgsScopeUndo(ctx: in FuncCtx, name: in String): Unit {
-  val prior = mapGet(ctx.varGenericArgs, name)
-  ctx.varGenericArgsUndo.add(VarGenericArgsUndo(name = name, priorArgs = prior))
 }
 
 // Record `name`'s current slot/type binding on the scope undo log BEFORE
@@ -1520,9 +1448,8 @@ func recordRetClassOfTe(te: in TypeExpr, owner: in String, localRecordNames: in 
 
 // Bundle-wide generic-record return-class recovery (#6929): as
 // `recordRetClassOf`, but consulting the FULLY-POPULATED bundle-wide ctor
-// registry (`Jvm.Bridge.compileProjectToJarBundledWithRestored`'s `ctorReg`
-// — the same registry `ctorClassFor`'s `ctx.ctors` is, just not yet wrapped
-// in a `FuncCtx` at signature-collection time) instead of a same-file-only
+// registry (`Jvm.Bridge.compileProjectToJarBundledWithRestored`'s `ctorReg`)
+// instead of a same-file-only
 // pre-scan, so a function whose return type is a generic record declared in
 // a DIFFERENT file — its own package, or a cross-package callee's package —
 // still resolves. `collectFileSigsSeeded`'s own `recordRetClassOf` call is
@@ -1533,11 +1460,8 @@ func recordRetClassOfTe(te: in TypeExpr, owner: in String, localRecordNames: in 
 // local `owner`, not a caller's): `ctorClassForBundle` checks a `<owner>::
 // <name>` scoped key first — the overwhelmingly common case where a
 // function returns a record declared in its OWN package — before the bare
-// bundle-global key. The bare fallback carries the same accepted risk
-// `recordParamClassOf`'s doc comment already documents for #6691/#6708
-// (two same-named generic records in different packages could resolve to
-// the wrong one) — no worse than the risk a plain `RecordName(...)`
-// construction call already carries via the identical registry.
+// bundle-global key. The bare fallback carries the accepted risk that two
+// same-named generic records in different packages resolve to the wrong one.
 //
 // Requires the CALLER to have fully populated `ctorReg` across every file
 // in the bundle (user + stdlib + restored) BEFORE calling
@@ -1630,10 +1554,9 @@ func recordRetClassOfBundleHead(head: in ModulePath, owner: in String, ctorReg: 
   }
 }
 
-// As `ctorClassFor(ctx, name)`, but taking the raw ctor registry + owner
-// package directly instead of a `FuncCtx` — used at signature-collection
-// time (#6929), before a `FuncCtx` exists for the function being
-// registered.
+// The class `name` constructs as seen from `owner`: the owner's own
+// declaration first, then the bundle-wide bare name. Used at
+// signature-collection time (#6929).
 func ctorClassForBundle(ctorReg: in Map[String, String], owner: in String, name: in String): Option[String] {
   match mapGet(ctorReg, owner + "::" + name) {
     case Some(cls) -> Some(value = cls)
@@ -2056,64 +1979,6 @@ pub func emitRefGet(ctx: in FuncCtx, insns: in List[LInsn], elemTy: in JvmType):
 // ─────────────────────────────────────────────────────────────────────────────
 // §4d. Declared slice/List element types (docs/59 §4.3 #5439 class).
 // ─────────────────────────────────────────────────────────────────────────────
-// Record a parameter/local's DECLARED element type when its type is
-// `slice[Elem]` or the bare `List[Elem]`, into `ctx.varGenericArgs` — the same
-// registry a `let r = call()` binding's generic instantiation is recorded in
-// (#4938) and a match-bound generic payload's own args are threaded through
-// (#3613), and the map `EIndex` consults so an indexed element read can
-// `checkcast` the erased `Object` element back to its concrete class.  An
-// element naming one of the enclosing declaration's own type parameters is
-// skipped: it erases to `Object`, so there is nothing concrete to narrow to.
-// `Map[K, V]` is ALSO recorded (#5451), as the `[K, V]` two-element list the
-// call-derived path (`returnTypeGenericArgs`'s `TGenericApp` arm) already
-// produces for a `Map`-returning call: `indexedElemTypeOverride`'s general
-// arm consults index 1 (`V`) for a 2-element list, so a bare-name `Map[K, V]`
-// receiver's `m[k]` read narrows exactly like a `List[Elem]` receiver's
-// `xs[i]` does, instead of staying erased `Object`.
-pub func recordDeclaredElemType(ctx: in FuncCtx, name: in String, ty: in TypeExpr, typeParams: in List[String]): Unit {
-  val elems: List[TypeExpr] = newList()
-  match ty.kind {
-    case TSlice(elem) -> elems.add(elem)
-    case TArray(_, elem) -> elems.add(elem)
-    case TGenericApp(head, args) -> {
-      if head.segments.count == 1 and lastSegment(head) == "List" and args.count == 1 {
-        match args[0] {
-          case TAType(inner) -> elems.add(inner)
-          case TAValue(_) -> ()
-        }
-      } else if head.segments.count == 1 and lastSegment(head) == "Map" and args.count == 2 {
-        match args[0] {
-          case TAType(k) -> elems.add(k)
-          case TAValue(_) -> ()
-        }
-        match args[1] {
-          case TAType(v) -> elems.add(v)
-          case TAValue(_) -> ()
-        }
-      }
-    }
-    case TParen(inner) -> {
-      recordDeclaredElemType(ctx, name, inner, typeParams)
-      return
-    }
-    case _ -> ()
-  }
-  // The consulted index is always the LAST element: index 0 for a 1-element
-  // slice/List entry, index 1 (the value `V`) for a 2-element Map entry.
-  if elems.count == 1 or elems.count == 2 {
-    if typeParamIndexOf(elems[elems.count - 1], typeParams) >= 0 {
-      return
-    }
-    // #6759: capture the prior entry BEFORE the mutation, so `exitBlockScope`
-    // can restore an enclosing binding this rebind shadows.
-    recordVarGenericArgsScopeUndo(ctx, name)
-    if ctx.varGenericArgs.containsKey(name) {
-      ctx.varGenericArgs.remove(name)
-    }
-    ctx.varGenericArgs.add(name, elems)
-  }
-}
-
 // Load local `slot` (of type `ty`).  When `slot` is an `out`/`inout`
 // parameter's value slot, the value is first re-read from the caller's place
 // through the parameter's reference, since the callee may have written the
