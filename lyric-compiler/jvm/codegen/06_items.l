@@ -39,7 +39,6 @@ func makeFuncCtx(
   className: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
   externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   retTy: in JvmType,
@@ -74,7 +73,6 @@ func makeFuncCtx(
     genElemTy = JVoid,
     funcSigs = funcSigs,
     caseFields = caseFields,
-    ctors = ctors,
     externTypes = externTypes,
     autoFfi = autoFfi,
     retTy = retTy,
@@ -96,8 +94,6 @@ func makeFuncCtx(
     hoistedVarNames = newList(),
     hoistedCellSlot = newMap(),
     hoistedCellType = newMap(),
-    varGenericArgs = newMap(),
-    funcValRetTypes = newMap(),
     callSiteRetGenericArgs = newMap(),
     wireClassName = "",
     wireBindingTypes = newMap(),
@@ -108,7 +104,6 @@ func makeFuncCtx(
     ctorExpectStack = newList(),
     ctorExpectClassStack = newList(),
     aliasTargets = aliasTargets,
-    varGenericArgsUndo = newList(),
     typeParams = newList()
   )
 }
@@ -205,32 +200,6 @@ func resolveParamsFuncAlias(aliasTargets: in Map[String, TypeExpr], params: in L
   resolved
 }
 
-// A by-reference parameter typed as a constructible generic record (`c: inout Cell[String]`) is read from its place
-// as the erased `Object`, so a field access through it named `java/lang/Object` (#9466).  Narrow the value to the
-// record's class and rebind the name to a fresh slot of it, carrying the reference bookkeeping, as
-// `emitSelfParamChecksJvm` does for `Self` and pass 3 does for an `in` parameter (#6691).
-func narrowHolderRecordParam(
-  ctx: in FuncCtx,
-  insns: in List[LInsn],
-  p: in Param,
-  valueSlot: in Int,
-  refSlot: in Int,
-  elemTy: in JvmType,
-): Unit {
-  match recordParamClassOf(p.ty, ctx) {
-    case Some(cls) -> {
-      val narrowedTy = JRef(className = cls)
-      insns.add(LAload(slot = valueSlot))
-      insns.add(LCheckcast(className = cls))
-      val narrowed = allocSlot(ctx, p.name, narrowedTy)
-      emitStore(insns, narrowed, narrowedTy)
-      ctx.refParamSlot.add(narrowed, refSlot)
-      ctx.refParamElemType.add(narrowed, elemTy)
-    }
-    case None -> ()
-  }
-}
-
 // Allocate JVM local slots for a static (free) function's parameters, set up
 // `out`/`inout` parameter bindings, and emit the entry-prologue read of each
 // (#1763, D183).  Parameter slots are allocated first, in declaration order,
@@ -249,17 +218,11 @@ pub func setupStaticParamSlotsAndHolders(
   // Pass 1: allocate the ABI slot for every parameter, in order.  An
   // `out`/`inout` parameter's ABI slot holds the incoming place reference; it
   // is bound under a hidden name so the visible parameter name can later map
-  // to the value slot.  `rawSlots`/`rawTypes`/`narrowCls` (#6691) are index-aligned with
-  // `params`, carrying enough for pass 3 (below) to run strictly AFTER every
-  // parameter's real ABI slot is allocated — slots 0..paramCount-1 must stay
-  // contiguous and gap-free, matching the JVM calling convention, so nothing
-  // may allocate a slot in between two params' own ABI slots.
+  // to the value slot.  Slots 0..paramCount-1 stay contiguous and gap-free,
+  // matching the JVM calling convention.
   val holderIdx: List[Int] = newList()
   val holderSlots: List[Int] = newList()
   val holderElems: List[JvmType] = newList()
-  val rawSlots: List[Int] = newList()
-  val rawTypes: List[JvmType] = newList()
-  val narrowCls: List[Option[String]] = newList()
   var pi = 0
   while pi < params.count {
     val p = params[pi]
@@ -269,15 +232,8 @@ pub func setupStaticParamSlotsAndHolders(
       holderIdx.add(pi)
       holderSlots.add(hs)
       holderElems.add(elemTy)
-      rawSlots.add(-1)
-      rawTypes.add(elemTy)
-      narrowCls.add(None)
     } else {
-      val slot = allocSlot(ctx, p.name, elemTy)
-      rawSlots.add(slot)
-      rawTypes.add(elemTy)
-      narrowCls.add(recordParamClassOf(p.ty, ctx))
-      recordAnnotatedFuncValRetType(ctx, p.name, Some(value = p.ty))
+      allocSlot(ctx, p.name, elemTy)
     }
     pi = pi + 1
   }
@@ -296,73 +252,7 @@ pub func setupStaticParamSlotsAndHolders(
     insns.add(LAload(slot = hs))
     emitRefGet(ctx, insns, elemTy)
     emitStore(insns, valueSlot, elemTy)
-    narrowHolderRecordParam(ctx, insns, params[holderIdx[hi]], valueSlot, hs, elemTy)
     hi = hi + 1
-  }
-  // Pass 3 (#6691): for every plain `in`-mode parameter whose declared type
-  // names a constructible generic record (`recordParamClassOf`, backed by
-  // `ctx.ctors` — `b: in Box[Int]`), rebind its name to a FRESH local slot
-  // holding the value narrowed via `checkcast` — mirrors the "narrow at
-  // the bind site" idiom
-  // `narrowStaticCallResult` (#6399) already uses for a return value bound
-  // to a local, extended here to a parameter's own entry binding.  Emitted
-  // strictly after passes 1/2 so the fresh slot's index is >= every ABI
-  // param/holder slot: its class is then tracked via the ordinary
-  // `LAstoreAs`-driven `storeTypes` path (`Jvm.Lowering.lowerFuncImpl`)
-  // rather than the method's real (still-erased, ABI-matching) parameter
-  // descriptor — robust across branches, unlike narrowing the SAME ABI slot
-  // in place would be (the descriptor's own frame type wins at every
-  // StackMapTable branch-target frame, since `frameLocals` for a param slot
-  // index always comes from `f.params`, never from a store instruction).
-  var npi = 0
-  while npi < params.count {
-    match narrowCls[npi] {
-      case Some(cls) -> {
-        emitLoad(insns, rawSlots[npi], rawTypes[npi])
-        insns.add(LCheckcast(className = cls))
-        val freshSlot = allocSlot(ctx, params[npi].name, JRef(className = cls))
-        emitStore(insns, freshSlot, JRef(className = cls))
-      }
-      case None -> ()
-    }
-    npi = npi + 1
-  }
-}
-
-// Shared by-reference closure capture pre-pass entry point (#7690) — the JVM
-// analog of MSIL's `runClosureCapturePrePassMsil`.  Every codegen path that
-// builds a `FuncCtx` for a body containing statements must run this before
-// lowering the body: it walks `body` for every name referenced inside a
-// nested lambda and adds it to `ctx.hoistedVarNames`, which affects only a
-// `var` declaration — so the mutable locals a closure in this body actually
-// captures are hoisted to a heap cell (`emitCellLoadJvm`
-// / `emitCellAssignJvm`) rather than a plain local slot so the closure and
-// the enclosing scope share one mutable location.  Before this was
-// centralised, `lowerFuncScoped` (top-level functions and lifted lambdas)
-// ran an inline copy of this pre-pass while `lowerRecordMethod`,
-// `lowerImplMethod`, and `lowerProtectedMethod` (all built via
-// `makeFuncCtxInstance`, whose `hoistedVarNames` starts and stayed empty)
-// never did — a closure in a record/impl method or a protected-type entry
-// that mutated a captured `var` silently wrote to the method's own local
-// slot instead of the shared cell, a wrong-value miscompile with no
-// diagnostic (unlike MSIL, which panics on the same gap via its
-// `hoistedVarNames`-miss invariant check).
-func runClosureCapturePrePassJvm(ctx: in FuncCtx, body: in Option[FunctionBody]): Unit {
-  val inLambdaNames: List[String] = newList()
-  match body {
-    case Some(b) -> match b {
-      case FBBlock(blk) -> collectInLambdaNamesBlock(blk, inLambdaNames)
-      case FBExpr(e) -> collectInLambdaNamesExpr(e, inLambdaNames)
-    }
-    case None -> ()
-  }
-  var i = 0
-  while i < inLambdaNames.count {
-    val nm = inLambdaNames[i]
-    if not nameInList(ctx.hoistedVarNames, nm) {
-      ctx.hoistedVarNames.add(nm)
-    }
-    i = i + 1
   }
 }
 
@@ -904,7 +794,6 @@ pub func lowerFunc(
   className: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
   externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
@@ -924,7 +813,6 @@ pub func lowerFunc(
     className,
     funcSigs,
     caseFields,
-    ctors,
     originScopedExternTypes(decl, pkgName, externTypes),
     autoFfi,
     moduleVals,
@@ -943,7 +831,6 @@ func lowerFuncScoped(
   className: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
   externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
@@ -966,7 +853,6 @@ func lowerFuncScoped(
     className,
     funcSigs,
     caseFields,
-    ctors,
     externTypes,
     autoFfi,
     retTy,
@@ -979,10 +865,6 @@ func lowerFuncScoped(
     aliasTargets
   )
 
-  // Hoisting pre-pass: detect `var` bindings referenced inside lambdas.
-  // These must be hoisted to heap cells for by-ref capture (epic #1877 Stage
-  // 2 / #7690) — see `runClosureCapturePrePassJvm`.
-  runClosureCapturePrePassJvm(ctx, decl.body)
   val insns: List[LInsn] = newList()
 
   // Allocate slots for parameters and set up any `out`/`inout` parameter
@@ -992,25 +874,6 @@ func lowerFuncScoped(
   // (`h: in Handler`) allocates its slot as `Object`, exactly like the
   // literal `(Int) -> Int` annotation already does (#6393).
   setupStaticParamSlotsAndHolders(ctx, insns, resolvedParams, pkgName, externTypes)
-  // Record each parameter's declared slice/List element type so an indexed
-  // element read narrows to its concrete class (docs/59 §4.3 #5439 class);
-  // the function's own type parameters are filtered — they erase to Object.
-  val fnElemTps = genericParamNames(decl.generics)
-  var rdi = 0
-  while rdi < resolvedParams.count {
-    recordDeclaredElemType(ctx, resolvedParams[rdi].name, resolvedParams[rdi].ty, fnElemTps)
-    // #5956: a `Result[Age, String]`-typed (or any other generic-instantiation-
-    // typed) parameter's own annotation seeds `varGenericArgs` so `match
-    // <param> { … }` on it unboxes the payload — see `recordParamGenericArgs`.
-    // #6660: `fnElemTps` (this function's own generic-parameter names,
-    // already computed above for `recordDeclaredElemType`) is threaded
-    // through so an arg naming an unresolved type param (e.g. `Result[T,
-    // String]` on `func foo[T](...)`) bails instead of registering a
-    // phantom `<pkgName>/T` class.
-    recordParamGenericArgs(ctx, resolvedParams[rdi].name, resolvedParams[rdi].ty, fnElemTps)
-    rdi = rdi + 1
-  }
-
   // Lower the body. @externTarget annotation takes priority over any syntactic
   // body form — a conventional `= ()` stub on an extern declaration must route
   // to lowerExternTargetBody, not the unit-literal path (which leaves the
@@ -1127,7 +990,6 @@ pub func lowerRecord(
   pkgName: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
   externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
@@ -1758,7 +1620,6 @@ func buildProtected(
   pkgName: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
   externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
@@ -1917,7 +1778,6 @@ func buildWire(
   pkgName: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
   externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
@@ -3245,7 +3105,6 @@ pub func ownAwareExternTypes(file: in SourceFile, externSeed: in Map[String, Str
     }
   }
   val merged = mergeExternSeed(collectExternTypesFromFile(file), mergeExternSeed(collidingOwn, externSeed))
-  addCtorImportScope(file, merged)
   addOwnValueRecords(file, merged)
   merged
 }
@@ -3278,72 +3137,6 @@ func addOwnValueRecord(
   if hasParams and not genericsHaveTypeParamJvm(generics) and not into.containsKey(name) {
     into.add(name, pkgDotted + "." + name)
   }
-}
-
-// Records which constructor names `file`'s imports bring into scope, so a
-// bare constructor call resolves the way the type checker resolved it rather
-// than to whichever package registered the name first (#7378), following
-// docs/01 §9.2 (D141):
-// - `~ctor-import~<local>` -> `<pkg>::<Name>` for each selectively imported
-//   name (`import Forms.{OutOfRange}`), which decides first;
-// - `~ctor-sel~` -> comma-separated `<pkg>|<Name>` for the same names, so a
-//   case of a listed union (`import Shapes.{Shape}` then `Square(...)`)
-//   resolves in that package;
-// - `~ctor-pkgs~` -> the JVM paths of the packages imported whole;
-// - `~ctor-tpkgs~` -> the packages those reach transitively, consulted last,
-//   as the checker ranks a transitive name below a direct one.
-// An aliased package's names are reached qualified, a selective import's
-// unlisted names not at all.  The `~` keys name no type, so type lookups
-// never see them; see `ctorClassFromImports`.
-func addCtorImportScope(file: in SourceFile, into: in Map[String, String]): Unit {
-  var wholePkgs = ""
-  var selected = ""
-  val wholeDotted: List[String] = newList()
-  for imp in file.imports {
-    if imp.isExtern {
-      continue
-    }
-    val pkgPath = segmentsToJvmPath(imp.path.segments)
-    match imp.selector {
-      case Some(sel) -> {
-        val items: List[ImportItem] = match sel {
-          case ISSingle(item) -> {
-            val one: List[ImportItem] = newList()
-            one.add(item)
-            one
-          }
-          case ISGroup(group) -> group
-        }
-        for item in items {
-          val local = match item.asAlias { case Some(a) -> a; case None -> item.name }
-          val key = "~ctor-import~" + local
-          if into.containsKey(key) {
-            into.remove(key)
-          }
-          into.add(key, pkgPath + "::" + item.name)
-          val entry = pkgPath + "|" + item.name
-          selected = if selected.length == 0 { entry } else { selected + "," + entry }
-        }
-      }
-      case None -> match imp.asAlias {
-        case Some(_) -> ()
-        case None -> {
-          wholePkgs = if wholePkgs.length == 0 { pkgPath } else { wholePkgs + "," + pkgPath }
-          wholeDotted.add(dottedPathOfSegments(imp.path.segments))
-        }
-      }
-    }
-  }
-  replaceCtorScopeKey(into, "~ctor-pkgs~", wholePkgs)
-  replaceCtorScopeKey(into, "~ctor-sel~", selected)
-  replaceCtorScopeKey(into, "~ctor-tpkgs~", transitiveImportPathsJvm(into, wholeDotted))
-}
-
-func replaceCtorScopeKey(into: in Map[String, String], key: in String, value: in String): Unit {
-  if into.containsKey(key) {
-    into.remove(key)
-  }
-  into.add(key, value)
 }
 
 // The JVM paths of the packages `whole` reaches through their own whole imports,
@@ -4186,7 +3979,7 @@ pub func collectFileSigsSeeded(
         // #6664: register BOTH the bundle-global bare key (`<TypeName>.from`,
         // legacy first-wins shape, kept for a call site that never shadows)
         // AND a package-scoped key (`<owner>::<TypeName>.from`) — mirrors
-        // `addCtorKeys`/`ctorClassFor`'s scoped-key-wins pattern that fixed
+        // `addCtorKeys`'s scoped-key-wins pattern that fixed
         // the identical same-simple-name collision for union cases (#5976).
         // Without the scoped key, two different packages each declaring
         // their own distinct/range-subtype named e.g. `Age` collide on the
@@ -4879,8 +4672,7 @@ func registerInstanceSigImplExtern(
 // an indexed element read through a FIELD receiver (`self.mws[self.idx]` —
 // the lyric-web `MiddlewareChain` shape; `self.sessions[id]` — a
 // `Map[String, SessionData]` field, the lyric-session shape) narrows the
-// erased `Object` element back to its concrete class, exactly as the
-// bare-name `varGenericArgs` path already does for parameters and locals.
+// erased `Object` element back to its concrete class.
 // The element is resolved eagerly against the DECLARING file's own
 // `owner`/`externTypes` (like `retGenericArgs`, #5050), so a cross-package
 // consumer reading the field sees the real class, never its own in-package
@@ -5682,8 +5474,7 @@ pub func collectFileCasesExtern(
 // generics needs to resolve its bare type names in the package's own scope
 // (D-progress-967): `~generic~<Name>` for each generic type it declares,
 // `~import~<Pkg>` for each package it imports, `~wimport~<Pkg>` for each it
-// imports whole, and `~selimport~<local>` -> `<Pkg>::<Name>` for each name it
-// imports selectively (D139).  `externSeedForFile` seeds them bundle-wide as
+// imports whole.  `externSeedForFile` seeds them bundle-wide as
 // `<Pkg>.~generic~<Name>` / `<Pkg>.~import~<Imported>` / ... like any
 // package-qualified key; no type is ever named this way, so the bare keys are
 // inert.  See `originScopedExternTypes`.
@@ -5711,34 +5502,9 @@ func collectOriginScopeMarkers(file: in SourceFile, into: in Map[String, String]
       if not into.containsKey("~import~" + dn) {
         into.add("~import~" + dn, dn)
       }
-      // The selectively imported names a specialised copy of this package's
-      // generics resolves bare constructors through first
-      // (`originScopedExternTypes`), as `addCtorImportScope` records a
-      // file's own.
-      match imp.selector {
-        case Some(sel) -> {
-          val items: List[ImportItem] = match sel {
-            case ISSingle(item) -> {
-              val one: List[ImportItem] = newList()
-              one.add(item)
-              one
-            }
-            case ISGroup(group) -> group
-          }
-          for item in items {
-            val local = match item.asAlias { case Some(a) -> a; case None -> item.name }
-            if not into.containsKey("~selimport~" + local) {
-              into.add("~selimport~" + local, dn + "::" + item.name)
-            }
-          }
-        }
-        case None -> match imp.asAlias {
-          case Some(_) -> ()
-          case None -> {
-            if not into.containsKey("~wimport~" + dn) {
-              into.add("~wimport~" + dn, dn)
-            }
-          }
+      if imp.selector.isNone {
+        if imp.asAlias.isNone and not into.containsKey("~wimport~" + dn) {
+          into.add("~wimport~" + dn, dn)
         }
       }
     }
@@ -5759,17 +5525,12 @@ pub func originScopedExternTypes(
   if origin.length == 0 or origin == pkgName {
     return externTypes
   }
-  // The receiver classes, method-call arities and constructor import scope
-  // describe the file being generated; the specialised copy's body was
-  // written elsewhere, so its spans do not refer to them and its bare
-  // constructor names resolve
-  // in the origin package's scope: the origin itself, the names it imports
-  // selectively, then the packages it imports whole (see
-  // `ctorClassFromImports`).  The method-call arities its body's calls
-  // resolved to were recorded in the origin's scope under
-  // `<origin>|<siteKey>` (`Lyric.Pipeline.foreignMethodCallArities`), as were
-  // the callees (`foreignCalleeSites`), and are seen here under their bare
-  // site keys.
+  // The receiver classes and method-call arities describe the file being
+  // generated; the specialised copy's body was written elsewhere, so its spans
+  // do not refer to them.  The method-call arities its body's calls resolved
+  // to were recorded in the origin's scope under `<origin>|<siteKey>`
+  // (`Lyric.Pipeline.foreignMethodCallArities`), as were the callees
+  // (`foreignCalleeSites`), and are seen here under their bare site keys.
   val view: Map[String, String] = newMap()
   val originArity = "~arity~" + origin + "|"
   val originRecv = "~recv~" + origin + "|"
@@ -5796,7 +5557,7 @@ pub func originScopedExternTypes(
       }
       continue
     }
-    if k.startsWith("~recv~") or k.startsWith("~arity~") or k.startsWith("~callee~") or k.startsWith("~ctor-") {
+    if k.startsWith("~recv~") or k.startsWith("~arity~") or k.startsWith("~callee~") {
       continue
     }
     match mapGet(externTypes, k) {
@@ -5805,38 +5566,11 @@ pub func originScopedExternTypes(
     }
   }
   val importPrefix = origin + ".~import~"
-  val wholePrefix = origin + ".~wimport~"
-  val selPrefix = origin + ".~selimport~"
-  var originImports = ""
-  var originSelected = ""
-  val originWhole: List[String] = newList()
   for ik in mapKeys(externTypes) {
     if ik.startsWith(importPrefix) {
       overlayPackageTypesJvm(view, externTypes, ik.substring(importPrefix.length))
-    } else if ik.startsWith(wholePrefix) {
-      val importedDotted = ik.substring(wholePrefix.length)
-      originWhole.add(importedDotted)
-      val importedPath = importedDotted.replace(".", "/")
-      originImports = if originImports.length == 0 { importedPath } else { originImports + "," + importedPath }
-    } else if ik.startsWith(selPrefix) {
-      match mapGet(externTypes, ik) {
-        case Some(scopedDotted) -> {
-          val sep = String.indexOfRaw(scopedDotted, "::")
-          if sep > 0 {
-            val pkgPath = scopedDotted.substring(0, sep).replace(".", "/")
-            view.add("~ctor-import~" + ik.substring(selPrefix.length), pkgPath + scopedDotted.substring(sep))
-            val entry = pkgPath + "|" + scopedDotted.substring(sep + 2)
-            originSelected = if originSelected.length == 0 { entry } else { originSelected + "," + entry }
-          }
-        }
-        case None -> ()
-      }
     }
   }
-  view.add("~ctor-own~", origin.replace(".", "/"))
-  view.add("~ctor-pkgs~", originImports)
-  view.add("~ctor-sel~", originSelected)
-  view.add("~ctor-tpkgs~", transitiveImportPathsJvm(externTypes, originWhole))
   overlayPackageTypesJvm(view, externTypes, origin)
   view
 }
@@ -6100,7 +5834,7 @@ pub func collectFileCtors(file: in SourceFile, into: in Map[String, String]): Un
 // Register a constructable type under its bare name (bundle-global, first
 // wins — the legacy single-package shape), a package-scoped key
 // (`<owner>::<name>`), and a package-DOTTED-qualified key (`<dotted
-// owner>.<name>`, e.g. "IfacePkg.Text").  `ctorClassFor` tries the scoped
+// owner>.<name>`, e.g. "IfacePkg.Text").  a constructor lookup tries the scoped
 // key first, so a package's OWN case wins over a same-named case another
 // bundled package registered earlier (`InvalidDocument` exists in both
 // `Std.Xml`'s XmlError and `Std.Yaml`'s YamlError — the bare first-wins
@@ -8332,7 +8066,6 @@ func makeFloatingStringHelperFunc(
   pkgName: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
   externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
@@ -8351,7 +8084,6 @@ func makeFloatingStringHelperFunc(
     pkgName,
     funcSigs,
     caseFields,
-    ctors,
     externTypes,
     autoFfi,
     strTy,
@@ -8395,7 +8127,6 @@ func addFloatingStringHelpers(
   pkgName: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
   externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
@@ -8412,7 +8143,6 @@ func addFloatingStringHelpers(
         pkgName,
         funcSigs,
         caseFields,
-        ctors,
         externTypes,
         autoFfi,
         moduleVals,
@@ -8432,7 +8162,6 @@ func addFloatingStringHelpers(
         pkgName,
         funcSigs,
         caseFields,
-        ctors,
         externTypes,
         autoFfi,
         moduleVals,
@@ -8905,7 +8634,6 @@ pub func codegenPackageWithSigsSeeded(
   file: in SourceFile,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
-  ctors: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   externSeed: in Map[String, String],
   // #6596: see `lowerRecord`'s matching parameter doc comment.  Defaults to
@@ -8993,7 +8721,6 @@ pub func codegenPackageWithSigsSeeded(
     funcsClass,
     funcSigs,
     caseFields,
-    ctors,
     externTypes,
     autoFfi,
     JVoid,
@@ -9188,7 +8915,6 @@ pub func codegenPackageWithSigsSeeded(
                     funcsClass,
                     funcSigs,
                     caseFields,
-                    ctors,
                     externTypes,
                     autoFfi,
                     moduleVals,
@@ -9239,7 +8965,6 @@ pub func codegenPackageWithSigsSeeded(
           pkgName,
           funcSigs,
           caseFields,
-          ctors,
           externTypes,
           autoFfi,
           moduleVals,
@@ -9302,7 +9027,6 @@ pub func codegenPackageWithSigsSeeded(
           pkgName,
           funcSigs,
           caseFields,
-          ctors,
           externTypes,
           autoFfi,
           moduleVals,
@@ -9488,7 +9212,6 @@ pub func codegenPackageWithSigsSeeded(
             pkgName,
             funcSigs,
             caseFields,
-            ctors,
             externTypes,
             autoFfi,
             moduleVals,
@@ -9587,7 +9310,6 @@ pub func codegenPackageWithSigsSeeded(
               pkgName,
               funcSigs,
               caseFields,
-              ctors,
               externTypes,
               autoFfi,
               moduleVals,
@@ -9965,7 +9687,6 @@ pub func codegenPackageWithSigsSeeded(
     pkgName,
     funcSigs,
     caseFields,
-    ctors,
     externTypes,
     autoFfi,
     moduleVals,

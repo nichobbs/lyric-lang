@@ -907,14 +907,8 @@ func withRestoredImports(file: in SourceFile, names: in List[String]): SourceFil
 
 // The origin-scope markers `collectOriginScopeMarkers` records from a source
 // file's imports, from a restored package's recorded import lists instead:
-// `~import~<Pkg>` for each import, `~wimport~<Pkg>` for each whole one, and
-// `~selimport~<name>` -> `<Pkg>::<name>` for each selectively imported name.
-func addRestoredImportMarkersJvm(
-  into: in Map[String, String],
-  imports: in List[String],
-  whole: in List[String],
-  selected: in List[String],
-): Unit {
+// `~import~<Pkg>` for each import and `~wimport~<Pkg>` for each whole one.
+func addRestoredImportMarkersJvm(into: in Map[String, String], imports: in List[String], whole: in List[String]): Unit {
   for dn in imports {
     if not into.containsKey("~import~" + dn) {
       into.add("~import~" + dn, dn)
@@ -923,15 +917,6 @@ func addRestoredImportMarkersJvm(
   for dn in whole {
     if not into.containsKey("~wimport~" + dn) {
       into.add("~wimport~" + dn, dn)
-    }
-  }
-  for entry in selected {
-    val sep = Str.indexOfRaw(entry, "::")
-    if sep > 0 {
-      val local = entry.substring(sep + 2)
-      if not into.containsKey("~selimport~" + local) {
-        into.add("~selimport~" + local, entry)
-      }
     }
   }
 }
@@ -981,7 +966,7 @@ func externSeedForFile(
           // (`resolveConcreteTypeExpr`/`typeExprToJvmExtern`), falling back
           // to "user type in my own package" — `NoClassDefFoundError` at
           // class-load (regex_safe_tests.l JVM, #5976 follow-up). Mirrors
-          // `ctx.ctors`'s existing bundle-wide qualified-key registry for
+          // the bundle-wide qualified-key constructor registry for
           // plain declared types; extern types had no equivalent fallback.
           val qualKey = extPkgNames[pi] + "." + k
           if not seed.containsKey(qualKey) {
@@ -1832,7 +1817,6 @@ func codegenPackageInto(
   file: in SourceFile,
   registry: in Map[String, JvmFuncSig],
   caseReg: in Map[String, List[JvmCaseField]],
-  ctorReg: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   acc: in List[BuiltClass],
   externSeed: in Map[String, String],
@@ -1849,7 +1833,6 @@ func codegenPackageInto(
     file,
     importAwareRegistry(file, registry, externSeed),
     caseReg,
-    ctorReg,
     autoFfi,
     externSeed,
     unsafeFieldLockNames,
@@ -3961,8 +3944,8 @@ pub func compileProjectToJarBundledWithRestored(
   // = "java.time.Instant"`) or `import Std.Json` (never `import
   // Std.JsonHost`, which declares the plain record `JsonElement` re-exported
   // through it) has no DIRECT import naming the declaring package, so the
-  // bare name resolved to neither `externTypes` nor `ctx.ctors`'s
-  // owner-scoped tier — falling through to the "declared in my own package"
+  // bare name resolved to neither `externTypes` nor the owner-scoped
+  // constructor tier — falling through to the "declared in my own package"
   // guess (`<consumer pkg>/Instant` / `<consumer pkg>/JsonElement`), a
   // nonexistent class (`NoClassDefFoundError` at class-load, hit by a plain
   // function parameter, a lambda parameter, or a `Lyric.Mono`-specialised
@@ -4017,8 +4000,7 @@ pub func compileProjectToJarBundledWithRestored(
     addRestoredImportMarkersJvm(
       raExtMap,
       pipeRestoredImportNames(raFile, raArt.imports),
-      pipeRestoredWholeImportNames(raFile, raArt.wholeImports),
-      raArt.selectedImports
+      pipeRestoredWholeImportNames(raFile, raArt.wholeImports)
     )
     extPkgMaps.add(raExtMap)
     if not pkgImportNames.containsKey(rapn) {
@@ -4932,7 +4914,6 @@ pub func compileProjectToJarBundledWithRestored(
     uf,
     registry,
     caseReg,
-    ctorReg,
     autoFfi,
     allClasses,
     withRecvClasses(
@@ -5027,7 +5008,6 @@ pub func compileProjectToJarBundledWithRestored(
         ff,
         registry,
         caseReg,
-        ctorReg,
         autoFfi,
         allClasses,
         withRecvClasses(
