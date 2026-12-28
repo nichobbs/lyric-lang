@@ -52,6 +52,9 @@ fail() { # message, log
 }
 
 "$lyric_bin" build --manifest "$work/lib/lyric.toml" >"$work/build.log" 2>&1 || fail "the dotnet build failed" "$work/build.log"
+# A file an earlier publish of the same version left behind must not be packed.
+mkdir -p "$work/lib/obj/lyric-native/0.1.0/lyric-native/debug"
+echo stale > "$work/lib/obj/lyric-native/0.1.0/lyric-native/debug/libGone.a"
 LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
   --api-key local -o "$work/out" >"$work/publish.log" 2>&1 || fail "publish failed" "$work/publish.log"
 
@@ -70,6 +73,7 @@ for variant in debug release; do
     [ -f "$work/sat/lyric-native/$variant/$f" ] || fail "the satellite lacks lyric-native/$variant/$f"
   done
 done
+[ ! -e "$work/sat/lyric-native/debug/libGone.a" ] || fail "a stale file was packed"
 index="$work/main/lyric-native/satellites.toml"
 [ -f "$index" ] || fail "the main package has no index"
 [ -f "$work/main/lib/$(ls "$work/main/lib")/Np.Pub.dll" ] || fail "the main package lost its assembly"

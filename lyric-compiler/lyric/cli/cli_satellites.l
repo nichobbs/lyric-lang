@@ -82,6 +82,25 @@ func buildVariant(
   rc == 0
 }
 
+// Creates `dir` with no files in it: a file left there by an earlier publish of the same version would be packed.
+func emptyVariantDir(dir: in String): Result[Unit, String] {
+  match File.createDir(dir) {
+    case Ok(_) -> ()
+    case Err(e) -> return Err(error = "cannot create " + dir + ": " + IOError.message(e))
+  }
+  val stale = match File.listFiles(dir) {
+    case Ok(f) -> f
+    case Err(e) -> return Err(error = "cannot read " + dir + ": " + IOError.message(e))
+  }
+  for f in stale {
+    match File.deleteFile(f) {
+      case Ok(_) -> ()
+      case Err(e) -> return Err(error = "cannot delete " + f + ": " + IOError.message(e))
+    }
+  }
+  Ok(value = ())
+}
+
 // The files of the variant directory `dir`, as they sit in a satellite, and the record of one of them.
 func variantContents(
   dir: in String, name: in String, files: in List[Sat.SatelliteFile]
@@ -134,9 +153,9 @@ func packSatellites(
   val variants: List[Sat.SatelliteVariant] = newList()
   for name in implicitVariants() {
     val dir = Path.join(tree, name)
-    match File.createDir(dir) {
+    match emptyVariantDir(dir) {
       case Ok(_) -> ()
-      case Err(e) -> return Err(error = "cannot create " + dir + ": " + IOError.message(e))
+      case Err(why) -> return Err(error = why)
     }
     Console.println("publish: building the " + name + " variant for " + triple)
     if not buildVariant(manifest, mfPath, mfText, version, name, dir) {

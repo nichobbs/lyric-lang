@@ -66,6 +66,13 @@ test "an index reads back as written" {
   }
 }
 
+test "an index with no satellites reads as none" {
+  match parseSatelliteIndex("format = 1\n") {
+    case Ok(read) -> assertEqualInt(read.count, 0, "none")
+    case Err(why) -> assertTrue(false, why)
+  }
+}
+
 test "an index of another format, an unknown key or an incomplete table is refused" {
   assertTrue(isErr(parseSatelliteIndex("format = 2\n")), "another format")
   assertTrue(isErr(parseSatelliteIndex("format = 1\nsurprise = 1\n")), "an unknown key")
