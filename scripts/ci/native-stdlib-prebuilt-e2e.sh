@@ -7,7 +7,8 @@
 # Copies the compiler to a directory outside the checkout, stages lib/native-std/ and lib/lyric_rt.a beside it as a
 # release does, and leaves lib/std out.  A program that uses a spread of the standard library is built from source
 # (with the checkout's stdlib) and from the release layout, and both must print the same.  Records the build times
-# and the size of the prebuilt set.  A set from another compiler, and a missing archive, are refused (B0070).
+# and the size of the prebuilt set.  A set from another compiler, and a missing archive, are refused (B0070), and so
+# is a tampered ThinLTO archive, which only a build under the internal prebuilt switch links (docs/76 N-P0).
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
@@ -176,8 +177,91 @@ cp "$work/saved.a" "$triple_dir/libLyric.Stdlib.a"
 printf 'x' >> "$triple_dir/libLyric.Stdlib.a"
 expect_b0070 "an archive the records were not written with"
 cp "$work/saved.a" "$triple_dir/libLyric.Stdlib.a"
+cp "$triple_dir/Std.Core.native.toml" "$work/saved.core.toml"
 sed 's/^compiler = .*/compiler = "0.0.0 other"/' "$triple_dir/Std.Core.native.toml" > "$work/core.toml"
 cp "$work/core.toml" "$triple_dir/Std.Core.native.toml"
 expect_b0070 "a set written by another compiler"
+
+# Only a build under the internal prebuilt switch links libLyric.Stdlib.lto.a, and each archive has its own hash
+# (lto_archive_sha256 against archive_sha256).  The switch needs a path dependency to build.
+cp "$work/saved.a" "$triple_dir/libLyric.Stdlib.a"
+cp "$work/saved.core.toml" "$triple_dir/Std.Core.native.toml"
+mkdir -p "$work/two/lib/src" "$work/two/app/src"
+cat > "$work/two/lib/lyric.toml" <<'TOML'
+[package]
+name = "Np.Lib"
+version = "0.1.0"
+
+[project]
+name = "Np.Lib"
+output_assembly = "Np.Lib.dll"
+
+[project.packages]
+"Np.Lib" = "src/lib.l"
+TOML
+cat > "$work/two/lib/src/lib.l" <<'LYRIC'
+package Np.Lib
+
+import Std.Core
+
+pub func twice(n: in Int): Int {
+  n * 2
+}
+LYRIC
+cat > "$work/two/app/lyric.toml" <<'TOML'
+[package]
+name = "Np.Two"
+version = "0.1.0"
+
+[dependencies]
+"Np.Lib" = { path = "../lib" }
+
+[project]
+name = "Np.Two"
+output_assembly = "Np.Two.dll"
+
+[project.packages]
+"Np.Two" = "src/main.l"
+TOML
+cat > "$work/two/app/src/main.l" <<'LYRIC'
+package Np.Two
+
+import Std.Core
+import Np.Lib
+
+func main(): Unit {
+  println(toString(twice(21)))
+}
+LYRIC
+
+build_lto() {
+  env -u LYRIC_STD_PATH -u LYRIC_RT_PATH LYRIC_NATIVE_PREBUILT=lto \
+    "$exe" build --manifest "$work/two/app/lyric.toml" --target native -o "$work/two/app.bin" > "$work/err.log" 2>&1
+}
+
+build_lto || { cat "$work/err.log"; echo "native-stdlib-prebuilt-e2e: FAILED: the LTO build failed" >&2; exit 1; }
+got="$("$work/two/app.bin")"
+if [ "$got" != "42" ]; then
+  echo "native-stdlib-prebuilt-e2e: FAILED: the LTO build printed '$got'" >&2
+  exit 1
+fi
+
+lto_archive="$triple_dir/libLyric.Stdlib.lto.a"
+cp "$lto_archive" "$work/saved.lto.a"
+printf 'x' >> "$lto_archive"
+if build_lto; then
+  echo "native-stdlib-prebuilt-e2e: FAILED: a tampered LTO archive was accepted" >&2
+  exit 1
+fi
+if ! grep -q 'B0070.*libLyric.Stdlib.lto.a' "$work/err.log"; then
+  echo "native-stdlib-prebuilt-e2e: FAILED: a tampered LTO archive did not report B0070:" >&2
+  cat "$work/err.log" >&2
+  exit 1
+fi
+
+# The plain archive is not what an LTO build links, so tampering with it instead does not stop one.
+cp "$work/saved.lto.a" "$lto_archive"
+printf 'x' >> "$triple_dir/libLyric.Stdlib.a"
+build_lto || { cat "$work/err.log"; echo "native-stdlib-prebuilt-e2e: FAILED: the LTO build was refused over the plain archive" >&2; exit 1; }
 
 echo "native-stdlib-prebuilt-e2e: OK"

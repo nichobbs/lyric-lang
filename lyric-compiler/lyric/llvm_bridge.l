@@ -701,8 +701,7 @@ pub func normalizeNativeTriple(triple: in String): String {
 pub func nativeStdlibTriple(triple: in String): String {
   val t = normalizeNativeTriple(triple)
   val parts = Str.split(t, "-")
-  if parts.length >= 3 and parts[1] == "apple" and
-    (Str.startsWith(parts[2], "darwin") or Str.startsWith(parts[2], "macos")) {
+  if parts.length >= 3 and parts[1] == "apple" and (Str.startsWith(parts[2], "darwin") or Str.startsWith(parts[2], "macos")) {
     return (if parts[0] == "aarch64" { "arm64" } else { parts[0] }) + "-apple-darwin"
   }
   if parts.length >= 3 and parts[parts.length - 2] == "linux" and parts[parts.length - 1] == "gnu" {
@@ -2153,7 +2152,9 @@ pub func compileProjectToNativeWithShape(
 
 /// Whether the import closure of `packages` reaches a prebuilt package that must be compiled from source.
 func needsStdlibSource(
-  stdlib: in List[PrebuiltPackage], packages: in List[NativeSourcePackage], libraries: in List[PrebuiltPackage]
+  stdlib: in List[PrebuiltPackage],
+  packages: in List[NativeSourcePackage],
+  libraries: in List[PrebuiltPackage],
 ): Bool {
   if stdlib.count == 0 {
     return false
@@ -4721,7 +4722,10 @@ func linkAndEmitNative(
       }
       if l.lto {
         clangArgs.add("-flto=thin")
-        clangArgs.add("-fuse-ld=lld")
+        // Apple's linker reads the bitcode Apple clang writes (#10340); elsewhere only lld is known to.
+        if targetOs != "macos" {
+          clangArgs.add("-fuse-ld=lld")
+        }
       }
       for a in l.archives {
         clangArgs.add(a)
@@ -6719,9 +6723,7 @@ func hasUncarriableGeneric(i: in Iface): Bool {
     match d.detail {
       case IfDFunc(tps, _, _, _, _, _, _) -> if tps.count > 0 {
         match d.contracts {
-          case Some(c) -> if not (c.complete and c.postComplete) {
-            return true
-          }
+          case Some(c) -> if not (c.complete and c.postComplete) { return true }
           case None -> ()
         }
       }
@@ -6797,15 +6799,21 @@ func unavailableOf(npkg: in NPackage, unavailable: in Map[String, String], pkg: 
 func archiveObjects(archive: in String, objects: in List[String]): Bool {
   val _ = File.deleteFile(archive)
   val found = llvmAr()
-  // Xcode has no llvm-ar; its `ar` indexes Apple clang's objects and bitcode, and has no `D` modifier.
-  val appleAr = found == "llvm-ar" and nativeTargetOs("") == "macos"
+  // Xcode has no llvm-ar; its `libtool` indexes Apple clang's objects and bitcode, and `-D` keeps it deterministic.
+  val appleTool = found == "llvm-ar" and nativeTargetOs("") == "macos"
   val args: List[String] = newList()
-  args.add(if appleAr { "rcs" } else { "rcsD" })
+  if appleTool {
+    args.add("-static")
+    args.add("-D")
+    args.add("-o")
+  } else {
+    args.add("rcsD")
+  }
   args.add(archive)
   for o in objects {
     args.add(o)
   }
-  runArchiveTool(if appleAr { "ar" } else { found }, args, archive)
+  runArchiveTool(if appleTool { "libtool" } else { found }, args, archive)
 }
 
 // ── Prebuilt dependency archives (docs/76 N-P0) ──────────────────────────────
@@ -7153,12 +7161,9 @@ func emitNativeArchive(
   if not compileNativeObject(llPath, objPath, triple, optLevel, extraClangFlags, link.lto) {
     return false
   }
-  val _ = File.deleteFile(outputPath)
-  val arArgs: List[String] = newList()
-  arArgs.add("rcsD")
-  arArgs.add(outputPath)
-  arArgs.add(objPath)
-  if not runArchiveTool(llvmAr(), arArgs, objPath) {
+  val objects: List[String] = newList()
+  objects.add(objPath)
+  if not archiveObjects(outputPath, objects) {
     return false
   }
   match (iface, bytes) {

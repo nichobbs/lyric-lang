@@ -22,6 +22,16 @@ lyric_bin="$(cd "$(dirname "$LYRIC_BIN")" && pwd)/$(basename "$LYRIC_BIN")"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+# macOS has no llvm-nm and prefixes every C symbol with an underscore.
+if [ "$(uname -s)" = Darwin ]; then
+  nm_defined() { nm -gU "$1" 2>/dev/null | sed 's/ _/ /'; }
+  nm_all() { nm "$1" 2>/dev/null; }
+else
+  llvm_nm="$(clang -print-prog-name=llvm-nm)"
+  nm_defined() { "$llvm_nm" --defined-only --extern-only "$1" 2>/dev/null; }
+  nm_all() { "$llvm_nm" "$1" 2>/dev/null; }
+fi
+
 project() { # dir package deps...
   local dir="$1" pkg="$2"
   shift 2
@@ -187,7 +197,7 @@ pub func bDescribe(s: in String): String {
 LYRIC
 
 project app Np.App Np.A:a Np.B:b Np.Shared:shared
-sed -i 's|^"Np.App" = "src/lib.l"|"Np.App" = "src/main.l"|' "$work/app/lyric.toml"
+perl -pi -e 's|^"Np.App" = "src/lib.l"|"Np.App" = "src/main.l"|' "$work/app/lyric.toml"
 cat > "$work/app/src/main.l" <<'LYRIC'
 package Np.App
 
@@ -260,7 +270,7 @@ done
 
 echo "=== an archive defines only its own package ==="
 for lib in Np.Shared Np.A Np.B; do
-  if "$(clang -print-prog-name=llvm-nm)" --defined-only --extern-only "$work/objects.prebuilt/lib$lib.a" 2>/dev/null \
+  if nm_defined "$work/objects.prebuilt/lib$lib.a" \
       | grep -E ' [A-Z] ' | awk '{print $NF}' | grep -vE "^((mv|mvf|mvensure)\.)?$lib\.|^(lyric_coro_|wire)" ; then
     echo "::error::lib$lib.a defines symbols of another package"
     exit 1
@@ -297,7 +307,7 @@ done
 
 echo "=== a dependency that changed after a library was built is refused (B0068) ==="
 cp "$work/shared/src/lib.l" "$work/shared.orig"
-sed -i 's/^  side: Int$/  side: Int\n  tag: Int = 0/' "$work/shared/src/lib.l"
+perl -pi -e 's/^  side: Int$/  side: Int\n  tag: Int = 0/' "$work/shared/src/lib.l"
 build drifted LYRIC_NATIVE_PREBUILT=objects
 drift="$work/drift-libs"
 rm -rf "$drift"
@@ -324,7 +334,7 @@ make -C lyric-rt BUILD="$asan_rt" CFLAGS="-O1 -g -std=c11 -Wall -Wextra -Werror 
 build asan LYRIC_NATIVE_PREBUILT=objects LYRIC_NATIVE_PREBUILT_ASAN=1 "LYRIC_RT_PATH=$asan_rt/lyric_rt.a"
 diff "$work/source.txt" "$work/asan.txt" || { echo "::error::AddressSanitizer output differs"; exit 1; }
 for lib in Np.Shared Np.A Np.B; do
-  "$(clang -print-prog-name=llvm-nm)" "$work/asan.prebuilt/lib$lib.a" 2>/dev/null | grep -q __asan \
+  nm_all "$work/asan.prebuilt/lib$lib.a" | grep __asan >/dev/null \
     || { echo "::error::lib$lib.a is not instrumented"; exit 1; }
 done
 
@@ -338,7 +348,7 @@ pub interface Maker {
 }
 LYRIC
 project genapp Np.GenApp Np.Gen:gen
-sed -i 's|^"Np.GenApp" = "src/lib.l"|"Np.GenApp" = "src/main.l"|' "$work/genapp/lyric.toml"
+perl -pi -e 's|^"Np.GenApp" = "src/lib.l"|"Np.GenApp" = "src/main.l"|' "$work/genapp/lyric.toml"
 cat > "$work/genapp/src/main.l" <<'LYRIC'
 package Np.GenApp
 
