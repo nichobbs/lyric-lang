@@ -613,9 +613,23 @@ func targetText(targets: in Map[String, TypeExpr], name: in String): String {
     case Some(te) -> match te.kind {
       case TRef(p) -> modulePathJoin(p.segments)
       case TGenericApp(h, _) -> modulePathJoin(h.segments) + "[..]"
+      case TFunction(parameters, retTy) -> {
+        var params = ""
+        for p in parameters {
+          params = params + (if params.length == 0 { "" } else { ", " }) + typeText(p)
+        }
+        "(" + params + ") -> " + typeText(retTy)
+      }
       case _ -> "<other>"
     }
     case None -> "<none>"
+  }
+}
+
+func typeText(te: in TypeExpr): String {
+  match te.kind {
+    case TRef(p) -> modulePathJoin(p.segments)
+    case _ -> "<other>"
   }
 }
 
@@ -647,6 +661,18 @@ test "a file sees the pub aliases of the packages it imports, its own winning a 
   assertEqual(targetText(targets, "Meters"), "Long", "imported pub alias")
   assertEqual(targetText(targets, "Hidden"), "<none>", "a private alias is not reached")
   assertEqual(targetText(targets, "Both"), "Long", "own alias wins")
+}
+
+test "an imported alias's target names are qualified unless the file reads them bare (#8894)" {
+  val lib = "package Lib\npub record Box { n: Int }\npub alias One = (Box) -> Int\n"
+  val deps: List[String] = newList()
+  deps.add(lib)
+  val selective = ctxOf(deps, "package P\nimport Lib.{One}\n")
+  assertEqual(targetText(aliasTargetsFor(selective, scopeOfFile(selective, 0)), "One"), "(Lib.Box) -> Int", "not seen")
+  val whole = ctxOf(deps, "package P\nimport Lib\n")
+  assertEqual(targetText(aliasTargetsFor(whole, scopeOfFile(whole, 0)), "One"), "(Box) -> Int", "seen bare")
+  val shadowed = ctxOf(deps, "package P\nimport Lib\nrecord Box { n: Int }\n")
+  assertEqual(targetText(aliasTargetsFor(shadowed, scopeOfFile(shadowed, 0)), "One"), "(Lib.Box) -> Int", "shadowed")
 }
 
 test "a package the file does not import contributes no alias" {

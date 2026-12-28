@@ -3,9 +3,10 @@
 //! `aliasTargetsFor` replaces the backends' own alias scans
 //! (`TypeAliasResolve.projectAliasTargets`, `BareFuncRef.collectFuncAliasTargets`):
 //! one table per file, from the declaration table, so the answer follows what the
-//! file's imports reach.  A target is returned with its names qualified in the
-//! scope that declares it: `alias Pick = T.Seed` under `import A.Two as T` gives
-//! the target `A.Two.Seed`, never the first `Seed` any package declares.
+//! file's imports reach.  A target is returned as the consuming file can read
+//! it: `alias Pick = T.Seed` under `import A.Two as T` gives the target
+//! `A.Two.Seed`, never the first `Seed` any package declares, and a type the
+//! consumer does not see by the bare name is spelled with its package.
 package Lyric.Resolve
 
 import Std.Core
@@ -63,54 +64,106 @@ func qualifyPathIn(fsc: in FileScope, path: in ModulePath): Option[ModulePath] {
   }
 }
 
-func qualifyPath(scopes: in List[FileScope], path: in ModulePath): ModulePath {
-  for fsc in scopes {
+// How a target written in the `scopes` of the declaring package is spelled for
+// `consumer`, the file that uses the alias.
+record TargetSpelling {
+  tbl: DeclTable
+  scopes: List[FileScope]
+  consumer: FileScope
+}
+
+func qualifyPath(sp: in TargetSpelling, path: in ModulePath): ModulePath {
+  for fsc in sp.scopes {
     match qualifyPathIn(fsc, path) {
       case Some(q) -> return q
+      case None -> ()
+    }
+  }
+  spellForConsumer(sp, path)
+}
+
+func resolvedTypeId(tbl: in DeclTable, fsc: in FileScope, name: in String): Option[SymbolId] {
+  match resolveBare(tbl, fsc, name, UseType) {
+    case RSymbol(id) -> Some(value = id)
+    case _ -> None
+  }
+}
+
+// A bare type name of the declaring package's scope, qualified with its
+// package when the consumer's own scope reads the name as something else, or
+// not at all (`import P.{Apply}` brings the alias, not the types it names).
+func spellForConsumer(sp: in TargetSpelling, path: in ModulePath): ModulePath {
+  if path.segments.count != 1 {
+    return path
+  }
+  val name = path.segments[0]
+  for fsc in sp.scopes {
+    match resolvedTypeId(sp.tbl, fsc, name) {
+      case Some(id) -> {
+        match resolvedTypeId(sp.tbl, sp.consumer, name) {
+          case Some(seen) -> {
+            if seen.id == id.id {
+              return path
+            }
+          }
+          case None -> ()
+        }
+        match declOfId(sp.tbl, id) {
+          case Some(d) -> {
+            if d.pkg == "extern" {
+              return path
+            }
+            val segs = splitPackage(d.pkg)
+            segs.add(d.name)
+            return ModulePath(segments = segs, span = path.span)
+          }
+          case None -> return path
+        }
+      }
       case None -> ()
     }
   }
   path
 }
 
-func qualifyTypeArg(scopes: in List[FileScope], a: in TypeArg): TypeArg {
+func qualifyTypeArg(sp: in TargetSpelling, a: in TypeArg): TypeArg {
   match a {
-    case TAType(ty) -> TAType(ty = qualifyTypeExpr(scopes, ty))
+    case TAType(ty) -> TAType(ty = qualifyTypeExpr(sp, ty))
     case TAValue(_) -> a
   }
 }
 
-func qualifyTypes(scopes: in List[FileScope], xs: in List[TypeExpr]): List[TypeExpr] {
+func qualifyTypes(sp: in TargetSpelling, xs: in List[TypeExpr]): List[TypeExpr] {
   val res: List[TypeExpr] = newList()
   for x in xs {
-    res.add(qualifyTypeExpr(scopes, x))
+    res.add(qualifyTypeExpr(sp, x))
   }
   res
 }
 
-func qualifyTypeExpr(scopes: in List[FileScope], te: in TypeExpr): TypeExpr {
+func qualifyTypeExpr(sp: in TargetSpelling, te: in TypeExpr): TypeExpr {
   val kind = match te.kind {
-    case TRef(path) -> TRef(path = qualifyPath(scopes, path))
+    case TRef(path) -> TRef(path = qualifyPath(sp, path))
     case TGenericApp(head, args) -> {
       val qargs: List[TypeArg] = newList()
       for a in args {
-        qargs.add(qualifyTypeArg(scopes, a))
+        qargs.add(qualifyTypeArg(sp, a))
       }
-      TGenericApp(head = qualifyPath(scopes, head), args = qargs)
+      TGenericApp(head = qualifyPath(sp, head), args = qargs)
     }
     case TArray(size, element) -> TArray(
-      size = qualifyTypeArg(scopes, size),
-      element = qualifyTypeExpr(scopes, element)
+      size = qualifyTypeArg(sp, size),
+      element = qualifyTypeExpr(sp, element)
     )
-    case TSlice(element) -> TSlice(element = qualifyTypeExpr(scopes, element))
-    case TRefined(underlying, range) -> TRefined(underlying = qualifyPath(scopes, underlying), range = range)
-    case TTuple(types) -> TTuple(types = qualifyTypes(scopes, types))
-    case TNullable(inner) -> TNullable(inner = qualifyTypeExpr(scopes, inner))
+    case TSlice(element) -> TSlice(element = qualifyTypeExpr(sp, element))
+    case TRefined(underlying, range) -> TRefined(underlying = qualifyPath(sp, underlying), range = range)
+    case TTuple(types) -> TTuple(types = qualifyTypes(sp, types))
+    case TNullable(inner) -> TNullable(inner = qualifyTypeExpr(sp, inner))
     case TFunction(parameters, retTy) -> TFunction(
-      parameters = qualifyTypes(scopes, parameters),
-      retTy = qualifyTypeExpr(scopes, retTy)
+      parameters = qualifyTypes(sp, parameters),
+      retTy = qualifyTypeExpr(sp, retTy)
     )
-    case TParen(inner) -> TParen(inner = qualifyTypeExpr(scopes, inner))
+    case TParen(inner) -> TParen(inner = qualifyTypeExpr(sp, inner))
     case other -> other
   }
   TypeExpr(kind = kind, span = te.span, aliasName = te.aliasName)
@@ -153,10 +206,10 @@ pub func aliasTargetsFor(ctx: in ResolverContext, fsc: in FileScope): Map[String
         case Some(target) -> {
           val own = d.pkg == fsc.pkg
           if (pass == 0) == own and (own or declCrossPackageVisible(d)) {
-            val scopes = declaringScopes(ctx, fsc, d.pkg)
+            val sp = TargetSpelling(tbl = ctx.tbl, scopes = declaringScopes(ctx, fsc, d.pkg), consumer = fsc)
             if own or reachesAliasPackage(fsc, d.pkg) {
               if not targets.containsKey(d.name) {
-                targets.add(d.name, qualifyTypeExpr(scopes, target))
+                targets.add(d.name, qualifyTypeExpr(sp, target))
               }
             }
             if not own {
@@ -165,7 +218,7 @@ pub func aliasTargetsFor(ctx: in ResolverContext, fsc: in FileScope): Map[String
                   case Some(bs) -> {
                     for b in bs {
                       if b.renamed and b.pkg == d.pkg and b.origName == d.name and not targets.containsKey(b.local) {
-                        targets.add(b.local, qualifyTypeExpr(scopes, target))
+                        targets.add(b.local, qualifyTypeExpr(sp, target))
                       }
                     }
                   }

@@ -2310,7 +2310,10 @@ func compileNativeProject(
     // function called, as the package that declares it
     // (`Lyric.LlvmCodegen.enterDeclaringPkg`); its callees are also written
     // package-qualified here (#8850).
-    ownFiles.add(lowerConfigBlocksNative(withGenericItems(qualifyDefaultCallees(checked, optsCallees), optsGenericItems)))
+    // The codegen reads the types these declarations spell; the checker was
+    // given the package's own aliases only, so imported ones are spelled here.
+    val typed = resolveProjectTypeAliasesNative(checked, ownFiles0)
+    ownFiles.add(lowerConfigBlocksNative(withGenericItems(qualifyDefaultCallees(typed, optsCallees), optsGenericItems)))
     match IfaceBuild.builtBytesOf(optsIface) {
       case Some(bytes) -> match IfaceBuild.withPackageVersionBytes(bytes, packageVersion) {
         case Ok(versioned) -> {
@@ -3087,7 +3090,7 @@ func nativeProjectFrontEnd(
       case None -> return None
     }
     templateFiles.add(resolveProjectTypeAliasesNative(crossFiles[owi], cfgFiles))
-    ownFiles0.add(hoistConfigReaders(hoistModuleValInits(resolveProjectTypeAliasesNative(f0, cfgFiles))))
+    ownFiles0.add(hoistConfigReaders(hoistModuleValInits(resolveTypeAliasesNative(f0))))
     owi = owi + 1
   }
 

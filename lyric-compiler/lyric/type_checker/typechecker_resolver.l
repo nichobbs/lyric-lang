@@ -612,7 +612,7 @@ func symbolToType(
   match sym.kind {
     case DKTypeAlias(decl) -> {
       checkImportedVisibility(tbl, sym, span, diag)
-      resolveAliasRhs(tbl, ctx, diag, decl, 0, args, span)
+      resolveAliasDecl(tbl, ctx, diag, sym, decl, 0, args, span)
     }
     case _ -> match symbolTypeIdOpt(sym) {
       case Some(tid) -> {
@@ -666,6 +666,25 @@ func resolveAliasRhs(
     }
     case _ -> resolveType(tbl, ctx, diag, decl.rhs)
   }
+}
+
+// The target of the alias `sym` declares, read in the scope of the package
+// that declares it: `import P.{Apply}` brings the alias, not the names its
+// target uses (#8894).
+func resolveAliasDecl(
+  tbl: in SymbolTable,
+  ctx: in GenericContext,
+  diag: in List[Diagnostic],
+  sym: in Symbol,
+  decl: in TypeAliasDecl,
+  depth: in Int,
+  args: in List[Type],
+  span: in Span,
+): Type {
+  val saved = enterDeclaringScopeIfForeign(tbl, sym)
+  val result = resolveAliasRhs(tbl, ctx, diag, decl, depth, args, span)
+  restoreScope(tbl, saved)
+  result
 }
 
 // The `TyUser` for `sym` when it is a concrete type symbol, else `None`.
@@ -765,7 +784,7 @@ func resolveAliasPath(
           )
           return tyErrorFor(diag)
         }
-        return resolveAliasRhs(tbl, ctx, diag, d2, depth + 1, args, span)
+        return resolveAliasDecl(tbl, ctx, diag, all[j], d2, depth + 1, args, span)
       }
       case _ -> {
       }
@@ -890,7 +909,7 @@ func resolveQualifiedAliasPath(
               )
               return tyErrorFor(diag)
             }
-            return resolveAliasRhs(tbl, ctx, diag, d2, depth + 1, args, span)
+            return resolveAliasDecl(tbl, ctx, diag, sym, d2, depth + 1, args, span)
           }
           case _ -> ()
         }
