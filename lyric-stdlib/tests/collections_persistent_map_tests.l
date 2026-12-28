@@ -20,8 +20,7 @@
 //! self-hosted-backend generics-erasure gap (`error[J007]: member 'key'
 //! cannot be resolved on an erased (statically Object) receiver`),
 //! unrelated to #6568/#6569 (both scoped to the self-hosted MSIL backend).
-//! Fixed in #6708 (`Jvm.Codegen.recordParamClassOf`, resolving a bare
-//! generic-record head through the `ctx.ctors` construction registry).
+//! Fixed in #6708; this file pins it on both targets.
 package Std.Collections.Persistent.MapTests
 
 import Std.Core

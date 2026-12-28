@@ -29,21 +29,11 @@
 //! (the same helper the method's signature and fields already use) instead
 //! of the MObject-erasing `typeExprToMsilGenBody`.
 //!
-//! On `--target jvm`, `localAnnotatedJvmType` (`lyric-compiler/jvm/codegen/
-//! 05_stmts.l`) resolved a body annotation via the typeParams-BLIND
-//! `typeExprToJvmExtern`, so a bare `T` resolved as an unqualified in-package
-//! class reference too (`<pkg>/T`) — a class that is never emitted, so the
-//! JVM verifier's class loader crashed with `NoClassDefFoundError: <pkg>/T`
-//! the first time the method ran (not at compile time — the JVM loads a
-//! referenced class lazily, the first time a `checkcast`/`new`/etc.
-//! targeting it actually executes). Fixed by threading the method's own
-//! type-parameter names (already computed by `lowerRecordMethod` for its own
-//! params/return, `typeExprToJvmErasedExtern`) through a new
-//! `FuncCtx.typeParams` field into `localAnnotatedJvmType`, so it resolves
-//! `T` the SAME typeParams-aware way the method's own signature already does
-//! — erasing to `Object` (JVM has no reified generics for any type, concrete
-//! or parameter, so no further box/unbox distinction is needed the way the
-//! MSIL fix above needs `MTypeVar`).
+//! On `--target jvm`, a bare `T` in a body annotation resolved to a class
+//! `<pkg>/T` that is never emitted, so the first run of the method failed with
+//! `NoClassDefFoundError`.  It must erase to `Object` like the method's own
+//! signature.  The original JVM fix was in AST codegen since deleted; bodies
+//! are lowered from the typed IR (D1438/D1611).
 //!
 //! `Box[T].pick` is the ORIGINAL issue repro shape: a no-initialiser `var x: T`
 //! assigned on both branches of an `if`/`else` (the no-init `LBVar` path

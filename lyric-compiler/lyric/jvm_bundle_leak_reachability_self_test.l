@@ -7,12 +7,12 @@
 //!   that was never written to the JAR.
 //!
 //!   #6767 — call-reachability resolved a bare call name through the raw,
-//!   non-import-aware registry, while codegen resolves the SAME bare name
-//!   through `importAwareRegistry(file, registry)` (own-imports-last-wins).
-//!   When the two disagreed, reachability could mark the WRONG package
-//!   "referenced", silently J003-skipping the package codegen ACTUALLY
-//!   calls into — shipping an incomplete JAR that throws
-//!   `NoClassDefFoundError` at runtime on an otherwise-"successful" build.
+//!   non-import-aware registry rather than
+//!   `importAwareRegistry(file, registry)` (own-imports-last-wins).  When the
+//!   two disagreed, reachability could mark the WRONG package "referenced",
+//!   silently J003-skipping the package actually called: shipping an
+//!   incomplete JAR that throws `NoClassDefFoundError` at runtime on an
+//!   otherwise-"successful" build.
 //!
 //! J003-skip (a codegen failure silently dropped instead of failing the
 //! build) applies ONLY to packages bundled via the `stdlibSources` list of

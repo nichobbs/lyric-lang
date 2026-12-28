@@ -10,18 +10,11 @@
 //! (`ClassCastException` / `NoSuchMethodError` at runtime instead of a
 //! compile-time error).
 //!
-//! Investigation found `addCtorKeys` had already grown a two-tier key
-//! scheme as part of the #4802 fix (the historical repro there was
-//! `Std.Xml.XmlError` and `Std.Yaml.YamlError` both declaring a case named
-//! `InvalidDocument`): an own-package-scoped `<owner>::<name>` key is tried
-//! before the bare first-wins key via `ctorClassFor`, plus a
-//! union-name-qualified `<Union>$<Case>` key for case classes
-//! (`resolveCaseClassJvm` in `03_match.l`).  That fix already covers the
-//! scenario #2535 describes: a package's own construction of its own type,
-//! or of a case under its own union name, always resolves to the correct
-//! declaring class regardless of what any other bundled package registered
-//! under the bare short-name key first — regardless of bundle processing
-//! order.
+//! This pins own-package precedence (the #4802 fix): a package's own
+//! construction of its own type, or of a case under its own union name,
+//! resolves to the correct declaring class regardless of bundle processing
+//! order.  The original fix was in AST codegen since deleted; bodies are
+//! lowered from the typed IR (D1438/D1611).
 //!
 //! `Std.Xml` compiles with `--target jvm` now (`xml_tests.l` runs in the JVM
 //! generics batch, #7511), but when this test was written it did not (`Jvm.Codegen`

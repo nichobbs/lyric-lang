@@ -15,13 +15,15 @@
 //!     panicked at compile time with the `hoistedVarNames`-miss invariant
 //!     ("captured mutable (`var`) local 'x' was not hoisted to a heap cell").
 //!
-//! Both now run the shared pre-pass (`runClosureCapturePrePassJvm` /
-//! `runClosureCapturePrePassMsil`).  On MSIL the cell local is an ordinary
-//! `MoveNext` local, so the generator's yield save/restore carries the cell
-//! REFERENCE across resumptions; the Pass-1 field-count predictor
-//! (`countGeneratorFieldsMsil`) now counts a captured `var` as the two slots
+//! Both backends must give a captured `var` a heap cell.  On MSIL
+//! (`runClosureCapturePrePassMsil`) the cell local is an ordinary `MoveNext`
+//! local, so the generator's yield save/restore carries the cell REFERENCE
+//! across resumptions; the Pass-1 field-count predictor
+//! (`countGeneratorFieldsMsil`) counts a captured `var` as the two slots
 //! `finishHoistedCellMsil` allocates.  On JVM the body runs to completion on
-//! its own producer thread, so the cell's slot stays live across yields.
+//! its own producer thread, so the cell's slot stays live across yields; the
+//! original JVM fix was in AST codegen since deleted (bodies are lowered from
+//! the typed IR, D1438/D1611).
 //!
 //! The cases cover a mutation before the first yield, mutations between
 //! yields, a closure first called after a yield, a `var` declared inside a

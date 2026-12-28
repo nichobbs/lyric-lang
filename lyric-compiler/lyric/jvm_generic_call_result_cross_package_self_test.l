@@ -24,8 +24,7 @@
 //! restored) runs before any `collectFileSigsSeeded` call, (2) adding
 //! `Jvm.Codegen.recordRetClassOfBundle` — a bundle-wide fallback consulted
 //! when the same-file scan misses, resolving through the now-fully-populated
-//! `ctorReg` the same way `recordParamClassOf`'s `ctorClassFor` lookup
-//! already does for parameters — and (3) threading that same `ctorReg`
+//! `ctorReg`, and (3) threading that same `ctorReg`
 //! into `Jvm.Bridge.collectMonoSpecializedSigs`, which registers a
 //! *mono-specialised* copy of a generic function (see below) and had its
 //! own hardcoded `recordRetClass = None`.

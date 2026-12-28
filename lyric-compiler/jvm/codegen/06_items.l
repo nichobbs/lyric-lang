@@ -256,51 +256,6 @@ pub func setupStaticParamSlotsAndHolders(
   }
 }
 
-// Index every function and method with an `out`/`inout` parameter under
-// `~byref~<name>` in `funcSigs`, by its bare name (the part of the registry
-// key after any package, type or `#` qualifier, and without an `@<arity>`
-// suffix) and, for a dot-named function, by its member name too.  Run once
-// per package before any function is lowered; `collectByRefArgNamesExpr`
-// consults it.  `~`-prefixed keys are the registry's meta entries, never a
-// callable name.
-func indexByRefCallees(funcSigs: in Map[String, JvmFuncSig]): Unit {
-  val keys = mapKeys(funcSigs)
-  var ki = 0
-  while ki < keys.count {
-    val k = keys[ki]
-    if not k.startsWith("~") {
-      match mapGet(funcSigs, k) {
-        case Some(sig) -> {
-          if anyHolderMode(sig.paramModes) {
-            val bare = bareCalleeName(k)
-            addByRefCallee(funcSigs, bare, sig)
-            var dot = 0 - 1
-            var di = 0
-            while di < bare.length {
-              if bare[di] == '.' {
-                dot = di
-              }
-              di = di + 1
-            }
-            if dot >= 0 {
-              addByRefCallee(funcSigs, bare.substring(dot + 1, bare.length - dot - 1), sig)
-            }
-          }
-        }
-        case None -> ()
-      }
-    }
-    ki = ki + 1
-  }
-}
-
-func addByRefCallee(funcSigs: in Map[String, JvmFuncSig], name: in String, sig: in JvmFuncSig): Unit {
-  val key = "~byref~" + name
-  if not funcSigs.containsKey(key) {
-    funcSigs.add(key, sig)
-  }
-}
-
 // The name a registry key registers a callable under, without the key's
 // package/type qualifier (`a/b/f`, `Cls#m`, `pkg::f`) or arity (`f@2`).
 func bareCalleeName(key: in String): String {
@@ -4275,7 +4230,7 @@ pub func collectFileSigsSeeded(
         // store side already panics since m-23, the load side was silent).
         // Registered under `val:`-prefixed keys (same idiom as the `field:`
         // opaque-field keys): the bare `val:<name>` key is import-aware — the
-        // bridge's `importAwareRegistry` re-points `<owner>/<bare>` keys per
+        // bridge's reachability view (`importAwareRegistry`) re-points them per
         // file — and `<owner>/val:<name>` is the qualified form.  Only vals
         // whose emitted static-field type is knowable WITHOUT lowering the
         // initialiser are registered (an explicit annotation, or a literal
@@ -4357,9 +4312,9 @@ pub func collectFileSigsSeeded(
           // packages each declaring an enum with the SAME type name (the
           // stdlib's `Std.Log.LogLevel` and a library's own
           // `Std.Logging.LogLevel`) would share it. The `<owner>/`-qualified
-          // form lets the bridge's `importAwareRegistry` re-point the bare
-          // key at the enum the file actually sees, as it does for
-          // `enumcase:`.
+          // form lets the bridge's reachability view (`importAwareRegistry`)
+          // re-point the bare key at the enum the file actually sees, as it
+          // does for `enumcase:`.
           val eqtkey = owner + "/" + etkey
           if not into.containsKey(eqtkey) {
             into.add(eqtkey, esig)
@@ -8645,7 +8600,6 @@ pub func codegenPackageWithSigsSeeded(
 ): LPackage {
   val pkgName = segmentsToJvmPath(file.packageDecl.path.segments)
   val funcsClass = pkgName
-  indexByRefCallees(funcSigs)
 
   // #6124: whether THIS FILE has `import Std.String` in scope — see
   // `FuncCtx.importsStdString`.  Computed once per file and threaded through

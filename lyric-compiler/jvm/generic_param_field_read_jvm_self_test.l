@@ -17,13 +17,9 @@
 //! collision reproducible without relying on which stdlib types happen to be
 //! bundled.
 //!
-//! The fix (`Jvm.Codegen.recordParamClassOf`, backed by `ctx.ctors` — the
-//! same registry a `RecordName(field = value, …)` construction call already
-//! resolves against) narrows a generic-record-typed parameter's slot to its
-//! real class via a "narrow at the bind site" prologue (`checkcast` +
-//! rebind to a fresh local slot, mirroring `narrowStaticCallResult`'s #6399
-//! return-value narrowing), applied in both `setupStaticParamSlotsAndHolders`
-//! (free functions) and `setupInstanceParamSlotsAndHolders` (methods/impls).
+//! This pins that such a parameter's field is read from its real class.  The
+//! original fix was in AST codegen since deleted; bodies are lowered from the
+//! typed IR (D1438/D1611).
 //!
 //! Scoped strictly to PARAMETER bindings (free-function and instance-method).
 //! A DISTINCT, separate manifestation of the same underlying erasure —
@@ -159,7 +155,7 @@ test "a record's OWN generic-record field resolves via self-access from an insta
 // used to erase to `Object` too, so a field read on it hit the erased-
 // receiver path: J007 at compile time, or, for a field named `count`, the
 // `__lyricCount` helper casting the record to `Object[]` at run time.
-// `localAnnotatedJvmType` now recovers the record's class like a parameter.
+// The local must keep the record's class, like a parameter.
 record Tally[T] {
   items: List[T]
   count: Int

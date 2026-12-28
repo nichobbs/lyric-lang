@@ -282,29 +282,13 @@ test "unsignedVars scope-undo: nested Int shadow is signed, outer UInt survives 
   assertEqual(x.toString(), "3000000000", "the OUTER x's toString is still unsigned after the block exits")
 }
 
-// ── ctx.varGenericArgs scope save/restore (issue #6759, a SIBLING bug in the
-//    same class, unrelated to UInt/ULong) ──────────────────────────────────
+// ── generic-instantiation scoping (issue #6759) ─────────────────────────
 //
-// A code-review pass on #6754 found the exact same "never scope-restored"
-// shape in a DIFFERENT `Jvm.Codegen.FuncCtx` map: `ctx.varGenericArgs`
-// (`String -> List[TypeExpr]`, the declared/inferred generic-instantiation
-// registry `scrutineeGenericArgs`/`indexedElemTypeOverride` consult so a
-// `match`/indexed read on a variable recovers its erased payload's real
-// type). Every mutation site (`recordVarGenericArgs`,
-// `recordParamGenericArgs`, `recordDeclaredElemType`, and the two
-// match-arm field-binding sites in `lowerPatternBind`) used a bare
-// remove-then-add with no scope awareness at all — a nested block/`if`
-// binding that shadowed an outer name with a DIFFERENT (or no) generic
-// instantiation permanently overwrote the outer entry; once the block
-// exited, the outer binding's own `match` no longer recovered ITS args.
-// Fixed with the identical `unsignedUndo`-shaped mechanism above, applied
-// to this map (`FuncCtx.varGenericArgsUndo` / `VarGenericArgsUndo`,
-// replayed by the same `exitBlockScope`). This is genuinely NOT a proxy
-// assertion: before the fix, this exact shape threw a real
-// `ClassCastException` (`Integer cannot be cast to String`) at runtime —
-// the OUTER `Result[Int, String]` binding's `match` incorrectly reused the
-// INNER shadow's `Result[String, String]` args to `checkcast` an `Ok`
-// payload that was actually a boxed `Integer`.
+// A nested block/`if` binding that shadows an outer name with a different (or
+// no) generic instantiation must not affect the outer binding's `match` once
+// the block exits.  Before the fix this threw a real `ClassCastException`
+// (`Integer cannot be cast to String`).  The original fix was in AST codegen
+// since deleted; bodies are lowered from the typed IR (D1438/D1611).
 func makeIntResultUnrelatedToUint(): Result[Int, String] {
   Ok(value = 5)
 }

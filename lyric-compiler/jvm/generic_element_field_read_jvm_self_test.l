@@ -5,26 +5,12 @@
 //! `error[J007]: member '<f>' cannot be resolved on an erased (statically
 //! Object) receiver`.
 //!
-//! Before the fix, `indexedElemTypeOverride`'s general arm resolved the
-//! indexed element's declared type via `resolveConcreteTypeExpr`, which fell
-//! through to `typeExprToJvmExtern`'s blanket erasure for any non-bare-
-//! List/Map `TGenericApp` — so a nested generic-record arg (`Entry[K, V]`)
-//! erased straight to `java/lang/Object`, leaving the indexed element
-//! statically `Object` regardless of how the container itself was declared.
-//! A following field read then panicked with J007 rather than resolving
-//! against the record's real class.
-//!
-//! The fix (`Jvm.Codegen.recordParamClassOf`, shared with #6691's parameter
-//! fix) adds a `TGenericApp` arm to `resolveConcreteTypeExpr` that resolves
-//! a bare generic head through `ctorClassFor` (the SAME `ctx.ctors` registry
-//! a `RecordName(field = value, …)` construction call already resolves
-//! against) — cross-package aware, which is the reported shape's actual
-//! motivating case: `Std.Collections.MapEntry` consumed from an unrelated
-//! package (`Std.Collections.Persistent`'s `PersistentMap[K, V]`, #6570,
-//! whose `pmapLookup`/`pmapInsert`/`pmapDelete` do exactly `m[i].key` on a
-//! `slice[MapEntry[K, V]]` parameter — this module's own `Entry[K, V]`
-//! record exercises the identical shape without depending on stdlib
-//! internals).
+//! This pins that such a read resolves against the record's real class,
+//! including a record declared in another package
+//! (`Std.Collections.MapEntry` as used by `Std.Collections.Persistent`,
+//! #6570; this module's `Entry[K, V]` has the same shape).  The original fix
+//! was in AST codegen since deleted; bodies are lowered from the typed IR
+//! (D1438/D1611).
 //!
 //! A DISTINCT, separate gap remains open and is deliberately NOT covered
 //! here: reading a field directly on a plain local bound to a *cross-file*

@@ -1833,15 +1833,7 @@ func codegenPackageInto(
   // `runMiddleEnd`'s #6404 comment; every caller of `codegenPackageInto`
   // passes `runMiddleEnd`'s result straight through.
   refreshOwnDefaultsJvm(file, registry, caseReg)
-  val pkg = codegenPackageWithSigsSeeded(
-    file,
-    importAwareRegistry(file, registry, externSeed),
-    caseReg,
-    autoFfi,
-    externSeed,
-    unsafeFieldLockNames,
-    tir
-  )
+  val pkg = codegenPackageWithSigsSeeded(file, registry, caseReg, autoFfi, externSeed, unsafeFieldLockNames, tir)
   val pool = poolNew()
   val classFiles = lowerPackage(pkg, pool)
   // The shared `Lyric/Lyric$Lambda` functional interface (#5388/#5251,
@@ -4257,12 +4249,11 @@ pub func compileProjectToJarBundledWithRestored(
   // codegen failure to a silent skip and the build error to a runtime
   // NoClassDefFoundError.
   val userOwner = pkgJvmOwner(userFile.packageDecl.path)
-  // Resolve bare call names through the SAME import-aware view of the
-  // registry `codegenPackageInto` uses (`importAwareRegistry` above).
-  // Otherwise a bare name two bundled packages both export (e.g.
+  // Resolve bare call names through an import-aware view of the registry
+  // (`importAwareRegistry` above).  Otherwise a bare name two bundled packages both export (e.g.
   // `Std.Process` / `Std.ProcessCapture` both exporting `runCapture`,
-  // #2535) can resolve to a different owner here than codegen resolves it
-  // to, marking the wrong package "reachable" and shipping a JAR missing
+  // #2535) can resolve to a different owner here than the call binds to,
+  // marking the wrong package "reachable" and shipping a JAR missing
   // the class actually invoked at runtime (#6767).
   val userRegistry = importAwareRegistry(
     userFile,

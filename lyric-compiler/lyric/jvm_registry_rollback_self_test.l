@@ -15,24 +15,11 @@
 //!
 //! Investigation (documented here rather than dropping the finding
 //! silently, per CLAUDE.md): a black-box JAR test that discriminates
-//! before/after this fix could not be constructed. Every consultation path
-//! for the three registries these five functions populate has its own
-//! independent "check the consuming package's own registration first"
-//! protection: `importAwareRegistry` (own-imports-last-wins) for `registry`,
-//! and `ctorClassFor`'s owner-scoped-key-first lookup for `ctorReg`. Both
-//! shield ANY other package that legitimately needs the identical
-//! compiler-synthesised symbol shape, because such a package always
-//! independently re-derives (and thus re-registers) its own copy before its
-//! own codegen runs — the five functions register ONLY compiler-synthesised,
-//! package-private names (aspect-woven renames, B'-mode shared types,
-//! mono-specialised copies), never something another package could
-//! reference without producing a matching entry of its own. Verified
-//! empirically below: the same-shared-template B'-mode leak+victim JAR
-//! builds and runs identically with the rollback temporarily disabled and
-//! with the fix applied. The fix stands as defense-in-depth per CLAUDE.md's
-//! no-shortcuts standard — a J003-skipped package's stale bundle-wide state
-//! must never persist regardless of whether today's other protections mask
-//! its consequences — and this test pins the real end-to-end interaction
+//! before/after this fix could not be constructed: these five functions
+//! register only compiler-synthesised, package-private names, which any other
+//! package needing the same shape registers for itself.  The rollback stands
+//! as defense-in-depth per CLAUDE.md's no-shortcuts standard: a J003-skipped
+//! package's stale bundle-wide state must never persist, and this test pins the real end-to-end interaction
 //! between J003-skip and the rollback landing in the same PR, at the same
 //! rigor this PR's other multi-package tests use.
 //!

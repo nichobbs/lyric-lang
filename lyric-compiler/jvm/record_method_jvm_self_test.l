@@ -255,26 +255,13 @@ test "17-field record constructor does not overflow the operand stack" {
 // ─────────────────────────────────────────────────────────────────────────────
 // #6660: a record method's own parameter typed as a generic instantiation
 // whose type ARGUMENT is the ENCLOSING record's own unresolved type
-// parameter (`Box[T]` on `record Extractor[T] { ... }`) is exactly the shape
-// `recordParamGenericArgs` must not mistake for a real same-package type
-// name.  Unlike a top-level generic `func`, `Lyric.Mono` never drops or
-// specialises a record method's `T` — the JVM backend compiles it ONCE, with
-// `T` erased to `Object` at runtime — so this method's own params are
-// compiled with `T` still literally present in the AST.  `Box` is a
-// USER-DEFINED generic union (not `Std.Core.Result`, whose cases the
-// backend resolves through a separate, already-guarded kernel path that
-// doesn't reach `recordParamGenericArgs` at all and so cannot exercise this
-// fix) — `match b { case Full(v) -> ... }` below resolves `v`'s checkcast
-// type through the ordinary `ctx.varGenericArgs` / `resolveConcreteTypeExpr`
-// path every user generic goes through. Before this fix,
-// `recordParamGenericArgs` had no guard comparing a generic arg name
-// against the method's own `typeParams` (only `recordDeclaredElemType`, its
-// sibling in the same param-setup loop, had one), so it registered a
-// PHANTOM class guess (`<pkg>/T`) for `b`'s `ctx.varGenericArgs` entry; the
-// `match b { ... }` below would then `checkcast` the `Full` payload against
-// that nonexistent class, panicking `NoClassDefFoundError` (or a JVM
-// `VerifyError` at class load) instead of returning the payload — a
-// runtime crash, not a compile error, on every instantiation.
+// parameter (`Box[T]` on `record Extractor[T] { ... }`).  A record method is
+// compiled once with `T` erased to `Object`, so matching the parameter must
+// not `checkcast` the payload against a phantom `<pkg>/T` class
+// (`NoClassDefFoundError`/`VerifyError` at run time).  `Box6660` is a user
+// generic union, not `Std.Core.Result`, so it takes the ordinary path.  The
+// original fix was in AST codegen since deleted; bodies are lowered from the
+// typed IR (D1438/D1611).
 // ─────────────────────────────────────────────────────────────────────────────
 union Box6660[T] {
   case Full(v: T)
@@ -314,22 +301,9 @@ test "generic record method's user generic union parameter also works for a Stri
 // NESTED inside another generic instantiation instead of appearing as a bare
 // top-level arg — `Box6742[Box6742[T]]` on `record NestedExtractor[T]` nests
 // `T` one level inside the outer parameter's own type argument (`Box6742[T]`).
-// The #6660 fix's guard (`recordParamGenericArgs` in `03_match.l`) only
-// inspected the TOP LEVEL of each arg via `typeParamIndexOf`: `Box6742[T]` is
-// a `TGenericApp`, not a bare `TRef`, so the guard did not recognise it as
-// carrying an unresolved type parameter and let it through to
-// `eagerlyResolveGenericArgs`, which DOES recurse into nested `TGenericApp`
-// args and rewrote the buried `T` to a phantom `<pkg>/T` class reference.
-// That phantom then only surfaces as a `checkcast` target once the OUTER
-// match's bound payload (`inner: Box6742[T]`) is matched a SECOND time —
-// `extractNested` does exactly that (`match b { case Populated(inner) -> match
-// inner { case Populated(v) -> v ... } ... }`), so `v`'s bind previously
-// `checkcast`ed against the nonexistent phantom class and threw
-// `NoClassDefFoundError` at runtime.  The fix widens the guard to a full
-// recursive walk (`containsTypeParam`, mirroring the walk
-// `returnTypeGenericArgsFiltered` already uses for a function's own return
-// type) so a NESTED unresolved type parameter bails registration exactly
-// like a top-level one does.
+// Matching the outer payload a second time (`extractNested`) must not
+// `checkcast` against a phantom `<pkg>/T` class; before the fix this threw
+// `NoClassDefFoundError` at run time.
 // ─────────────────────────────────────────────────────────────────────────────
 union Box6742[T] {
   case Populated(v: T)
