@@ -136,7 +136,9 @@ pub func goalsForFileInScope(
   registerImportedFunctions(
     file,
     pscope.imports,
-    pscope.siblings.functions,
+    pscope.siblings,
+    packagePrefix,
+    preconditionMarkerDecl(file.packageDecl.path.span),
     bufferBuiltin,
     vlIsProofRequired(fileLevelOf(file)),
     callees

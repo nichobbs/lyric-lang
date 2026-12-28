@@ -40,6 +40,9 @@ pub record InterfaceContracts {
   pub level: String = "runtime_checked"
   /// Every public function with its own level and purity: what V0002 is decided from (D1182).
   pub fnLevels: List[IfaceFnLevel] = newList()
+  /// The names of the public functions with a `requires:` clause (or a contract not recorded): a call of one
+  /// the verifier cannot apply fails closed (#10383).
+  pub withPre: List[String] = newList()
 }
 
 /// A public function's own verification level (the package's, or `axiom`) and whether it is `@pure`.
@@ -437,6 +440,10 @@ pub func interfaceContractsOf(i: in Iface): InterfaceContracts {
         match d.detail {
           case IfDFunc(_, ps, _, _, _, isPure, _) -> {
             res.functions.add(IfaceFnArity(name = n, paramCount = ps.count))
+            val preFree = match d.contracts { case Some(c) -> c.complete and c.pre.count == 0; case None -> false }
+            if not preFree {
+              res.withPre.add(n)
+            }
             res.fnLevels.add(IfaceFnLevel(name = n, level = ifVerifString(d.level), pure = isPure))
           }
           case _ -> ()

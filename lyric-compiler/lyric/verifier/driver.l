@@ -348,6 +348,12 @@ pub record ScopeDecls {
   /// them: over primitive types, their own type parameters and sequences of
   /// them (#8753), with contracts naming nothing but their own parameters.
   pub callees: List[FunctionDecl]
+  /// The same for the functions that are not `pub`: a proof of another file
+  /// of the same package applies them too (#10383).
+  pub privateCallees: List[FunctionDecl] = newList()
+  /// The names of the functions that declare a `requires:`.  A call of one
+  /// whose contract the verifier cannot apply fails closed (#10383).
+  pub withPre: List[String] = newList()
 }
 
 /// A function's name and how many parameters it declares.
@@ -444,7 +450,8 @@ pub func importScopeWithInterface(sc: in ImportScope, i: in Iface): ImportScope 
       functions = raw.functions,
       trusted = raw.trusted,
       level = raw.level,
-      fnLevels = raw.fnLevels
+      fnLevels = raw.fnLevels,
+      withPre = raw.withPre
     )
   )
   ImportScope(packages = sc.packages, interfaces = more)
@@ -469,11 +476,12 @@ func appendScopeDecls(acc: in ScopeDecls, file: in SourceFile): Unit {
       }
       case IFunc(fn) -> {
         acc.functions.add(FunctionArity(name = fn.name, paramCount = fn.params.count))
-        if isPublicItem(it) {
-          match importedCallee(fn) {
-            case Some(d) -> acc.callees.add(d)
-            case None -> ()
-          }
+        if declaresRequires(fn) {
+          acc.withPre.add(fn.name)
+        }
+        match importedCallee(fn) {
+          case Some(d) -> if isPublicItem(it) { acc.callees.add(d) } else { acc.privateCallees.add(d) }
+          case None -> ()
         }
       }
       case IRecord(_) -> acc.typeItems.add(it)
@@ -491,6 +499,16 @@ func appendScopeDecls(acc: in ScopeDecls, file: in SourceFile): Unit {
       }
     }
   }
+}
+
+func declaresRequires(fn: in FunctionDecl): Bool {
+  for c in fn.contracts {
+    match c {
+      case CCRequires(_, _) -> return true
+      case _ -> ()
+    }
+  }
+  false
 }
 
 func isPublicItem(it: in Item): Bool {
@@ -745,6 +763,12 @@ func mergeScopeDecls(acc: in ScopeDecls, more: in ScopeDecls): Unit {
   }
   for c in more.callees {
     acc.callees.add(c)
+  }
+  for c in more.privateCallees {
+    acc.privateCallees.add(c)
+  }
+  for n in more.withPre {
+    acc.withPre.add(n)
   }
   for n in more.imports {
     if not acc.imports.contains(n) {
