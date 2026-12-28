@@ -13,10 +13,11 @@ package Lyric.IfaceBuild
 
 import Std.Core
 import Std.Collections
+import Std.String as Str
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
-import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr}
+import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr, TSymEntry}
 import Lyric.Tir.Build.{buildHiddenBodies, buildMemberBodies, calleeKeysOfBody, buildPackageBodies, buildPackageContracts, buildPackageInvariants, buildPackageDefaults, dottedToMemberKey, newDepDefaults, newTyConvCtx, newTyConvCtxWith, DepDefaults}
 import Lyric.Iface
 import Lyric.IfaceConv
@@ -1367,6 +1368,7 @@ func addHiddenExports(
       case None -> ()
     }
   }
+  addHiddenTypes(bc, decls, file, pkg, tbl.interner, namedByCarried(bodies, made, contracts, bc.defaults), fileLevel)
   // A private protected type is named by public signatures (the one kind a `pub` signature may name
   // without being `pub`): it is a hidden declaration, so its name resolves for a consumer.
   for it in file.items {
@@ -1376,6 +1378,112 @@ func addHiddenExports(
     }
   }
   made
+}
+
+// The DefPath keys every carried body, clause and default names (their entries close over fields and cases, D1228).
+func namedByCarried(
+  bodies: in Map[String, IfBody],
+  made: in Map[String, IfBody],
+  contracts: in Map[String, IfContracts],
+  defaults: in Map[String, Map[String, IfDefault]],
+): List[TSymEntry] {
+  val res: List[TSymEntry] = newList()
+  for m in listOfBodies(bodies, made) {
+    for k in mapKeys(m) {
+      match mapGet(m, k) {
+        case Some(b) -> {
+          for e in b.entries {
+            res.add(e)
+          }
+        }
+        case None -> ()
+      }
+    }
+  }
+  for k in mapKeys(contracts) {
+    match mapGet(contracts, k) {
+      case Some(c) -> {
+        for e in c.entries {
+          res.add(e)
+        }
+      }
+      case None -> ()
+    }
+  }
+  for k in mapKeys(defaults) {
+    match mapGet(defaults, k) {
+      case Some(byName) -> {
+        for n in mapKeys(byName) {
+          match mapGet(byName, n) {
+            case Some(d) -> {
+              for e in d.entries {
+                res.add(e)
+              }
+            }
+            case None -> ()
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  res
+}
+
+func listOfBodies(a: in Map[String, IfBody], b: in Map[String, IfBody]): List[Map[String, IfBody]] {
+  val res: List[Map[String, IfBody]] = newList()
+  res.add(a)
+  res.add(b)
+  res
+}
+
+// The private types the carried bodies, clauses and defaults name are hidden exports (docs/70 §9.4): a consumer
+// specialising them needs their layout.  A private protected type is declared by the caller below.
+func addHiddenTypes(
+  bc: in BuildCtx,
+  decls: in List[IfDecl],
+  file: in SourceFile,
+  pkg: in String,
+  it: in DefPathInterner,
+  named: in List[TSymEntry],
+  fileLevel: in VerificationLevel,
+): Unit {
+  val keys: Map[String, Bool] = newMap()
+  for e in named {
+    match defPathKeyOf(it, e.sym) {
+      case Some(k) -> {
+        // A union case or field names its type.
+        val owner = match Str.indexOf(k, "::") {
+          case Some(first) -> {
+            val rest = Str.substring(k, first + 2, k.length - first - 2)
+            match Str.indexOf(rest, "::") {
+              case Some(next) -> Str.substring(k, 0, first + 2 + next)
+              case None -> k
+            }
+          }
+          case None -> k
+        }
+        if not keys.containsKey(owner) {
+          keys.add(owner, true)
+        }
+      }
+      case None -> ()
+    }
+  }
+  for item in file.items {
+    val name = match item.kind {
+      case IRecord(d) -> d.name
+      case IExposedRec(d) -> d.name
+      case IUnion(d) -> d.name
+      case IEnum(d) -> d.name
+      case IOpaque(d) -> d.name
+      case IDistinctType(d) -> d.name
+      case _ -> ""
+    }
+    if name.length > 0 and not isSome(item.visibility) and keys.containsKey(defPathKey(typeDefPath(pkg, name))) {
+      addVisibleItem(bc, decls, item, IfHidden, fileLevel)
+    }
+  }
 }
 
 // The `Proven` status of each function of the package a `--prove` build decided (`resolveProven`), by DefPath key.

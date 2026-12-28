@@ -41,6 +41,7 @@ import Lyric.BareFuncRef as BareFuncRef
 import Lyric.SelfFields as SelfFields
 import Msil.Lowering
 import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
+import Lyric.IfaceItems.{isHiddenExportType}
 import Msil.TirLower as TirLower
 import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl}
 import Lyric.Tir.Build.{InstanceTypeIndex, indexInstance, indexPackageTable, instanceClassOfType, indexRecordedInstance, PackageBuild}
@@ -25591,7 +25592,15 @@ func registerUnionCases(cctx: in CodegenCtx, packageName: in String, unionName: 
 // in `unionCaseCtorByName` (multimap since #2899; same-named cases from
 // different unions are all stored and disambiguated at lookup sites via
 // `pickCaseFqnByScope` / `pickCaseFqnByScrutinee`).  Any other item is ignored.
-func registerRestoredTypeDecl(cctx: in CodegenCtx, packageName: in String, it: in Item, asmRefRow: in Int): Unit {
+// `named` is false for a type the library does not export (a hidden export a carried body names, docs/70 §9.4): it is
+// reached only by its full name, so its bare name is no candidate that could shadow a type of the consumer's.
+func registerRestoredTypeDecl(
+  cctx: in CodegenCtx,
+  packageName: in String,
+  it: in Item,
+  asmRefRow: in Int,
+  named: in Bool,
+): Unit {
   val typeName = match it.kind {
     case IRecord(d) -> d.name
     case IExposedRec(d) -> d.name
@@ -25611,7 +25620,9 @@ func registerRestoredTypeDecl(cctx: in CodegenCtx, packageName: in String, it: i
     cctx.ffiTypeRefs.add(typeRefKey, row)
   }
 
-  registerTypeFqnCandidate(cctx, typeName, typeFqn)
+  if named {
+    registerTypeFqnCandidate(cctx, typeName, typeFqn)
+  }
 
   match it.kind {
     case IUnion(d) -> registerUnionCases(cctx, packageName, typeName, d)
@@ -27275,8 +27286,9 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
       }
     }
     for it in art.source.items {
-      if match it.visibility { case Some(VisPub(_)) -> true; case _ -> false } {
-        registerRestoredTypeDecl(cctx, art.packageName, it, asmRefRow)
+      val named = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
+      if named or isHiddenExportType(it) {
+        registerRestoredTypeDecl(cctx, art.packageName, it, asmRefRow, named)
       }
     }
     ai = ai + 1
