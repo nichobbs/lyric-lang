@@ -25,8 +25,8 @@ record SatelliteRequest {
   contentSha512: String
 }
 
-// The satellite triples a build of this project can need: the host's and `[native].triple`'s.
-func wantedSatelliteTriples(manifest: in Mf.Manifest): List[String] {
+// The satellite triples a build of this project can need: the host's, `[native].triple`'s and `--triple`'s.
+func wantedSatelliteTriples(manifest: in Mf.Manifest, requested: in String): List[String] {
   val wanted: List[String] = newList()
   wanted.add(LlvmBridge.hostSatelliteTriple())
   match manifest.native {
@@ -37,6 +37,12 @@ func wantedSatelliteTriples(manifest: in Mf.Manifest): List[String] {
       }
     }
     case None -> ()
+  }
+  if requested.length > 0 {
+    val t = LlvmBridge.satelliteTripleFor(requested)
+    if not stringListContains(wanted, t) {
+      wanted.add(t)
+    }
   }
   wanted
 }
@@ -58,6 +64,17 @@ func restoredSatelliteIndex(name: in String, version: in String): Result[Option[
   }
 }
 
+// The lock source of a registry package the manifest does not declare.
+func transitiveSource(manifest: in Mf.Manifest): String {
+  match manifest.registry {
+    case Some(rc) -> match rc.dotnet {
+      case Some(url) -> "nuget:" + url
+      case None -> "nuget:https://api.nuget.org/v3/index.json"
+    }
+    case None -> "nuget:https://api.nuget.org/v3/index.json"
+  }
+}
+
 // Records the satellites of every native registry dependency in `lf`, and for a native or targetless restore
 // downloads and verifies the ones this project's triples need.
 func restoreSatellites(
@@ -66,12 +83,14 @@ func restoreSatellites(
   pkgName: in String,
   lf: in LF.LockFile,
   restoreTarget: in String,
+  requestedTriple: in String,
 ): Result[LF.LockFile, String] {
   var updated = lf
-  val wanted = wantedSatelliteTriples(manifest)
+  val wanted = wantedSatelliteTriples(manifest, requestedTriple)
   val requests: List[SatelliteRequest] = newList()
-  for dep in manifest.deps {
-    val version = match dep.source { case Registry(v) -> v; case _ -> continue }
+  val closure = match registryClosure(manifest) { case Ok(c) -> c; case Err(why) -> return Err(error = why) }
+  for dep in closure {
+    val version = dep.version
     val entries = match restoredSatelliteIndex(dep.name, version) {
       case Ok(Some(e)) -> e
       case Ok(None) -> continue
@@ -87,7 +106,20 @@ func restoreSatellites(
       case Some(entry) -> {
         updated = LF.addOrUpdatePackage(updated, entry.copy(satellites = locked))
       }
-      case None -> ()
+      // A library another library depends on is locked too: a native build links it.
+      case None -> {
+        updated = LF.addOrUpdatePackage(
+          updated,
+          LF.LockedPackage(
+            name = dep.name,
+            version = version,
+            source = transitiveSource(manifest),
+            sha512 = lockSha512OfNupkg(dep.name, version),
+            path = None,
+            satellites = locked
+          )
+        )
+      }
     }
     if restoreTarget == "dotnet" or restoreTarget == "jvm" {
       continue

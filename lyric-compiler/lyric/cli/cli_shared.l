@@ -312,7 +312,7 @@ func usageText(): String {
     "                (remove bin/, .lyric-run/, .lyric-test/, .lyric-bench/, .lyric-check/, .lyric-release/)\n" +
     "  lyric bindgen <header.h> --package <Name> --allow <file> [-o <out.l>] [--library <name>] [-I <dir>]... [--clang-arg <arg>]... [--long-bits 32|64] [--check]\n" +
     "                (generate native FFI bindings from a C header with clang; --check fails if -o is out of date)\n" +
-    "  lyric restore [--manifest <lyric.toml>] [--locked]\n" +
+    "  lyric restore [--manifest <lyric.toml>] [--locked] [--triple <llvm-triple>]\n" +
     "  lyric update  [--manifest <lyric.toml>]\n" +
     "                (re-resolve all deps to latest compatible versions and rewrite lyric.lock)\n" +
     "  lyric upgrade [--nuget | --dotnet-tool] [--github] [--version <version>] [--dir <dir>] [--dry-run]\n" +

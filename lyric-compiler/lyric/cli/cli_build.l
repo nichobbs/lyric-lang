@@ -15,6 +15,7 @@ import Lyric.Manifest as Mf
 import Lyric.BuildDefines as BD
 import Lyric.Lexer
 import Lyric.Workspace as Ws
+import Lyric.LlvmBridge as LlvmBridge
 import Lyric.Discovery as Disc
 import Lyric.TestSynth as TestSynth
 import Lyric.Release as Release
@@ -3258,6 +3259,7 @@ pub func buildProjectFromManifest(
   var wasmVersion = projReq.packageVersion
   var wasmWorld = ""
   var wasmStack = 0
+  var satelliteDirs: List[String] = newList()
   if isNativeTarget {
     match manifest.native {
       case Some(nc) -> {
@@ -3277,10 +3279,52 @@ pub func buildProjectFromManifest(
       }
       case None -> ()
     }
+    // The satellites of published libraries (docs/76 §8.2).
+    val wsCtxOpt = Ws.findWorkspaceRoot(mfDir)
+    val lockFile = lockFileOf(mfDir, wsCtxOpt)
+    var satelliteLibs: List[NativeLibDecl] = newList()
+    if hasSatelliteDeps(manifest, lockFile) {
+      if Environment.getVarOrDefault("LYRIC_NATIVE_LIBRARY_DIR", "").length > 0 {
+        printErr(mfPath + ": publishing a native library that depends on a published native library is not supported")
+        return 1
+      }
+      if Str.startsWith(effTriple, "wasm32") or shapeArgBase(wasmShape).length > 0 {
+        printErr(mfPath + ": published native libraries are linked into executables only")
+        return 1
+      }
+      match satelliteSettingsProblem(manifest, lockFile, cliFeatures, noDefaultFeatures, allFeatures) {
+        case Some(why) -> {
+          printErr(mfPath + ": " + why)
+          return 1
+        }
+        case None -> ()
+      }
+      val triple = if effTriple.length > 0 {
+        LlvmBridge.satelliteTripleFor(effTriple)
+      } else {
+        LlvmBridge.hostSatelliteTriple()
+      }
+      val variant = if stringListContains(cliDefines, "build_profile=release") { "release" } else { "debug" }
+      val link = match linkSatellites(manifest, lockFile, triple, variant) {
+        case Ok(l) -> l
+        case Err(why) -> {
+          printErr(mfPath + ": " + why)
+          return 1
+        }
+      }
+      for name in link.packages {
+        pkgs.add(prebuiltProjectPackage(name))
+      }
+      satelliteDirs = link.dirs
+      satelliteLibs = link.libDecls
+    }
     // The project's own `[native.libs]` first, then its dependencies': a library
     // named twice resolves from the first declaration (D191).
     val libDecls = nativeLibDeclsOf(manifest, mfDir)
     for d in resolved.nativeLibs {
+      libDecls.add(d)
+    }
+    for d in satelliteLibs {
       libDecls.add(d)
     }
     val libPlan = resolveNativeLibs(libDecls, effTriple)
@@ -3324,6 +3368,16 @@ pub func buildProjectFromManifest(
     }
   }
 
+  // The bridge links the packages with no sources from these directories (docs/76 N-P1).
+  val previousPrebuilt = Environment.getVarOrDefault("LYRIC_NATIVE_PREBUILT_DIR", "")
+  if satelliteDirs.count > 0 {
+    var joined = previousPrebuilt
+    for d in satelliteDirs {
+      joined = if joined.length > 0 { joined + "\n" + d } else { d }
+    }
+    Environment.setVar("LYRIC_NATIVE_PREBUILT_DIR", joined)
+  }
+
   val result = if isNativeTarget {
     Emitter.emitNativeProjectWithShape(
       pkgs,
@@ -3346,6 +3400,9 @@ pub func buildProjectFromManifest(
   // Restore LYRIC_FFI_JARS immediately — before any early return — so
   // subsequent buildProject calls in the same process start clean (#3554).
   restoreMavenClasspath(savedFfiJars)
+  if satelliteDirs.count > 0 {
+    Environment.setVar("LYRIC_NATIVE_PREBUILT_DIR", previousPrebuilt)
+  }
 
   var hadError = false
   for d in result.diagnostics.toArray() {

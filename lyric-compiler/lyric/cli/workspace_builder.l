@@ -446,6 +446,7 @@ func collectTransitiveDepSources(
   target: in Emitter.CompileTarget,
   pkgs: in List[Emitter.ProjectPackage],
   features: in List[Pipe.PackageFeatureSet],
+  linksSatellites: in Bool,
 ): Bool {
   var unsupported = false
   val wsCtx: Option[Ws.WorkspaceContext] = Ws.findWorkspaceRoot(mfDir)
@@ -487,7 +488,7 @@ func collectTransitiveDepSources(
             collectDepTemplateSources(depDir, depMf.packageSection.name, pkgs, nativePrebuiltDirFor(target))
             collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, features)
           }
-          if targetIsNative(target) and nativeUnsupportedDeps(depMf, lf) {
+          if targetIsNative(target) and nativeUnsupportedDeps(depMf, lf, linksSatellites) {
             unsupported = true
           }
           enqueueLocalDeps(depMf, depDir, wsCtx, lf, visited, queue)
@@ -523,7 +524,7 @@ func warnNativeIgnoresHostTables(mf: in Mf.Manifest): Unit {
 // Reports each registry dependency, and each git dependency not restored,
 // that `mf` declares, which `--target native` cannot compile; true if there
 // was one.
-func nativeUnsupportedDeps(mf: in Mf.Manifest, lf: in LF.LockFile): Bool {
+func nativeUnsupportedDeps(mf: in Mf.Manifest, lf: in LF.LockFile, linksSatellites: in Bool): Bool {
   var any = false
   for dep in mf.deps {
     // `Std` is the standard library, which a native build always compiles
@@ -532,7 +533,8 @@ func nativeUnsupportedDeps(mf: in Mf.Manifest, lf: in LF.LockFile): Bool {
       continue
     }
     match dep.source {
-      case Mf.DepSource.Registry(_) -> {
+      // A published native library is linked from its satellite, which only a build links.
+      case Mf.DepSource.Registry(_) -> if not (linksSatellites and restoredSatellites(lf, dep.name)) {
         printErr(nativeUnsupportedDepMessage(dep.name, "registry"))
         any = true
       }
@@ -1540,7 +1542,7 @@ pub func resolveManifestDependenciesAs(
     }
     di += 1
   }
-  if targetIsNative(target) and nativeUnsupportedDeps(manifest, lockFileOf(mfDir, wsCtxOpt)) {
+  if targetIsNative(target) and nativeUnsupportedDeps(manifest, lockFileOf(mfDir, wsCtxOpt), cmd == "build") {
     hadUnsupportedDep = true
   }
 
@@ -1590,7 +1592,8 @@ pub func resolveManifestDependenciesAs(
       noDefaultFeatures,
       target,
       depTemplatePkgsList,
-      depPackageFeatures
+      depPackageFeatures,
+      cmd == "build"
     )
     if transitiveUnsupported {
       hadUnsupportedDep = true

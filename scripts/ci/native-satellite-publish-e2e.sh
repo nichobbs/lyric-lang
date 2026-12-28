@@ -8,7 +8,7 @@
 # debug and release archive sets and no `lib/`, then the main package with `lyric-native/satellites.toml`.  The
 # index's content hash is recomputed here from the satellite's own files.  An id that names a satellite is refused
 # (B0071).  A consumer's `lyric restore` records every satellite in lyric.lock, and a native one downloads and
-# checks it (B0075 for a tampered one).  Nothing leaves the machine.
+# checks it (B0075 for a tampered one), and its `lyric build --target native` links it.  Nothing leaves the machine.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
@@ -140,6 +140,105 @@ grep -qF "$expected" "$work/app/lyric.lock" || { cat "$work/app/lyric.lock"; fai
 
 "$lyric_bin" restore --manifest "$work/app/lyric.toml" --target native --locked >"$work/locked.log" 2>&1 \
   || fail "restore --locked failed" "$work/locked.log"
+
+# A native build links the restored satellite (docs/76 §8.2), the debug variant or the release one.
+cat > "$work/app/lyric.toml" <<'TOML'
+[package]
+name = "Np.App"
+version = "0.1.0"
+targets = ["native"]
+
+[dependencies]
+"Np.Pub" = "0.1.0"
+
+[project]
+name = "Np.App"
+output_assembly = "app"
+
+[project.packages]
+"Np.App" = "src/main.l"
+TOML
+mkdir -p "$work/app/src"
+cat > "$work/app/src/main.l" <<'LYRIC'
+package Np.App
+
+import Std.Core
+import Std.Console as Console
+import Np.Pub as Pub
+
+func main(): Int {
+  Console.println(toString(Pub.double(21)))
+  0
+}
+LYRIC
+app="$work/app/bin/app"
+command -v cygpath >/dev/null && app="$app.exe"
+for flag in "" "--release"; do
+  rm -rf "$work/app/bin"
+  "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --no-restore $flag >"$work/link.log" 2>&1 \
+    || fail "the native build against the satellite failed ($flag)" "$work/link.log"
+  [ "$("$app")" = "42" ] || fail "the program linked against the satellite is wrong ($flag)" "$work/link.log"
+done
+
+# Disabled contracts would change the published code, which no variant has.
+cp "$work/app/lyric.toml" "$work/app.toml"
+printf '\n[contracts]\nenabled = false\n' >> "$work/app/lyric.toml"
+if "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --no-restore >"$work/settings.log" 2>&1; then
+  fail "a build with disabled contracts linked a published library" "$work/settings.log"
+fi
+grep -q 'B0077' "$work/settings.log" || fail "B0077 not reported" "$work/settings.log"
+cp "$work/app.toml" "$work/app/lyric.toml"
+
+# A library another library depends on is locked too, and two versions of one reached only that way are refused.
+publish_dependent() { # id, version of Np.Pub
+  local dir="$work/$1"
+  mkdir -p "$dir/src"
+  cp "$work/app/nuget.config" "$dir/nuget.config"
+  cat > "$dir/lyric.toml" <<TOML
+[package]
+name = "$1"
+version = "0.1.0"
+
+[dependencies]
+"Np.Pub" = "$2"
+
+[project]
+name = "$1"
+output_assembly = "$1.dll"
+
+[project.packages]
+"$1" = "src/lib.l"
+TOML
+  printf 'package %s\n\npub func zero(): Int {\n  0\n}\n' "$1" > "$dir/src/lib.l"
+  "$lyric_bin" restore --manifest "$dir/lyric.toml" --target dotnet >"$work/$1.log" 2>&1 \
+    && "$lyric_bin" build --manifest "$dir/lyric.toml" >>"$work/$1.log" 2>&1 \
+    && "$lyric_bin" publish --manifest "$dir/lyric.toml" --registry "$work/feed" --api-key local >>"$work/$1.log" 2>&1 \
+    || fail "publishing $1 failed" "$work/$1.log"
+}
+publish_dependent Np.Mid 0.1.0
+
+mkdir "$work/transitive"
+cp "$work/app/nuget.config" "$work/transitive/nuget.config"
+consumer() { # dependency lines
+  printf '[package]\nname = "Np.Transitive"\nversion = "0.1.0"\n\n[dependencies]\n%b' "$1" > "$work/transitive/lyric.toml"
+}
+consumer '"Np.Mid" = "0.1.0"\n'
+"$lyric_bin" restore --manifest "$work/transitive/lyric.toml" --target dotnet >"$work/transitive.log" 2>&1 \
+  || fail "the restore of a transitive library failed" "$work/transitive.log"
+grep -qF "$expected" "$work/transitive/lyric.lock" \
+  || { cat "$work/transitive/lyric.lock"; fail "the transitive library's satellite is not locked"; }
+
+# A second version of Np.Pub, published with satellites of its own, and a library depending on it.
+manifest Np.Pub | sed 's/^version = "0.1.0"$/version = "0.2.0"/' > "$work/lib/lyric.toml"
+"$lyric_bin" build --manifest "$work/lib/lyric.toml" >"$work/build2.log" 2>&1 || fail "the 0.2.0 build failed" "$work/build2.log"
+LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
+  --api-key local >"$work/publish2.log" 2>&1 || fail "publishing 0.2.0 failed" "$work/publish2.log"
+publish_dependent Np.Other 0.2.0
+consumer '"Np.Mid" = "0.1.0"\n"Np.Other" = "0.1.0"\n'
+if "$lyric_bin" restore --manifest "$work/transitive/lyric.toml" --target dotnet >"$work/conflict.log" 2>&1; then
+  fail "two versions of a transitive library were accepted" "$work/conflict.log"
+fi
+grep -q 'B0076' "$work/conflict.log" || fail "B0076 not reported" "$work/conflict.log"
 
 tampered="$(find "$(satellite_dir)" -name 'libNp.Pub.a' | head -1)"
 printf 'x' >> "$tampered"
