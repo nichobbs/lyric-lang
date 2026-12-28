@@ -284,6 +284,30 @@ func filesOf(pb: in PackageBuild): List[String] {
   res
 }
 
+// `pb` whose precondition entries print, after each clause, the file and line it is declared at.
+func withClauseSites(it: in DefPathInterner, pb: in PackageBuild): PackageBuild {
+  val files = filesOf(pb)
+  val fns: List[TFnDecl] = newList()
+  for f in pb.pkg.funcs {
+    val isPre = match simpleName(it, f.sym) { case Some(n) -> n.startsWith(preName("")); case None -> false }
+    if isPre and f.precondTexts.count == f.preconds.count {
+      val pkg = packageOf(it, f.sym)
+      val texts: List[String] = newList()
+      var i = 0
+      while i < f.preconds.count {
+        val at = f.preconds[i].span.startPos
+        val file = if at.fileId >= 0 and at.fileId < files.count { Path.basename(files[at.fileId]) } else { "?" }
+        texts.add(f.precondTexts[i] + ", declared at " + pkg + "/" + file + ":" + toString(at.line))
+        i = i + 1
+      }
+      fns.add(f.copy(precondTexts = texts))
+    } else {
+      fns.add(f)
+    }
+  }
+  pb.copy(pkg = pb.pkg.copy(funcs = fns))
+}
+
 /// `bundle` with every cross-package direct call of an expanded function rewritten. `visible` holds packages of the
 /// build the bundle calls into but does not contain; their functions may be called, not rewritten.
 pub func rewriteCallsites(
@@ -296,12 +320,23 @@ pub func rewriteCallsites(
   for pb in visible {
     all.add(pb)
   }
+  val located: List[PackageBuild] = newList()
+  for pb in bundle {
+    located.add(withClauseSites(interner, pb))
+  }
+  all.clear()
+  for pb in located {
+    all.add(pb)
+  }
+  for pb in visible {
+    all.add(pb)
+  }
   val entries = collectEntries(interner, all)
   if entries.count == 0 {
     return bundle
   }
   val res: List[PackageBuild] = newList()
-  for pb in bundle {
+  for pb in located {
     val nextNode: List[Int] = newList()
     nextNode.add(firstNodeId())
     val nextLocal: List[Int] = newList()

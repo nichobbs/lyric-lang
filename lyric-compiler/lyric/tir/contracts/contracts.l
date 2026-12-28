@@ -535,7 +535,18 @@ pub func ownerNameOf(key0: in String): String {
 
 /// The function a precondition or body entry stands for: `Pkg.__lyric_pre_f` names `Pkg.f`.
 func entryOwnerName(owner: in String): String {
-  Str.replace(Str.replace(owner, "__lyric_pre_", ""), "__lyric_body_", "")
+  if namesEntry(owner, "__lyric_pre_") {
+    return Str.replace(owner, "__lyric_pre_", "")
+  }
+  if namesEntry(owner, "__lyric_body_") {
+    return Str.replace(owner, "__lyric_body_", "")
+  }
+  owner
+}
+
+/// Whether the simple name `owner` ends in starts with `prefix`: a user name that merely contains it does not.
+func namesEntry(owner: in String, prefix: in String): Bool {
+  owner.startsWith(prefix) or owner.contains("." + prefix)
 }
 
 /// `check`, whose message gains the caller's site: the last parameter of a precondition entry.
@@ -605,8 +616,8 @@ pub func elaborateFnWith(
   val c = newCCtx(nextNode)
   val sp = body.span
   // The entry points of a public function (docs/70 §10.2) keep its release policy and boundary checks.
-  val isPreEntry = owner.contains("__lyric_pre_")
-  val isBodyEntry = owner.contains("__lyric_body_")
+  val isPreEntry = namesEntry(owner, "__lyric_pre_")
+  val isBodyEntry = namesEntry(owner, "__lyric_body_")
   val keepPre = enabled and (not release or d.requiresPublic or isPreEntry)
   val keepPost = enabled and not release
   val userPre: List[TExpr] = if keepPre { runtimeCheckableClauses(c, d.preconds) } else { newList() }
