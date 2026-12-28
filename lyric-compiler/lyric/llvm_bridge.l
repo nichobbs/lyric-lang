@@ -3691,10 +3691,13 @@ func configFieldValItem(
 record NativeDeclarations {
   types: List[Tir.TTypeDecl]
   externFuncs: List[Tir.TExternFuncDecl]
+  /// The package's functions and `impl` blocks as written, before monomorphisation drops the generic ones.
+  funcs: List[Tir.TFnDecl] = newList()
+  impls: List[Tir.TImplDecl] = newList()
 }
 
 func declarationsOfBuild(pb: in TirBuild.PackageBuild): NativeDeclarations {
-  NativeDeclarations(types = pb.pkg.types, externFuncs = pb.pkg.externFuncs)
+  NativeDeclarations(types = pb.pkg.types, externFuncs = pb.pkg.externFuncs, funcs = pb.pkg.funcs, impls = pb.pkg.impls)
 }
 
 /// The declarations of each build, by package name.
@@ -6331,7 +6334,9 @@ func unitOf(
     deadProtecteds = deadProtecteds,
     tir = tir,
     typeDecls = match typed { case Some(d) -> d.types; case None -> newList() },
-    externFuncDecls = match typed { case Some(d) -> d.externFuncs; case None -> newList() }
+    externFuncDecls = match typed { case Some(d) -> d.externFuncs; case None -> newList() },
+    typedFuncs = match typed { case Some(d) -> d.funcs; case None -> newList() },
+    typedImpls = match typed { case Some(d) -> d.impls; case None -> newList() }
   )
 }
 

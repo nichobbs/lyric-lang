@@ -2779,3 +2779,47 @@ test "record, union and protected layouts of types from unimported packages and 
   assertEqualInt(outcome.exitCode, 0, "unimported header types exit code")
   assertTrue(Str.contains(outcome.stdout, "5"), "unimported header types output")
 }
+
+// Signatures, interface slots, protected wrappers and module values are typed from the TIR (docs/70 §8, #8894):
+// imported aliases in every position, `Self` in an interface, a member a protected type gets from an `impl`, and a
+// module value of a generic instance.
+test "signatures, interface slots and protected members of imported aliases and generic instances (ASan)" {
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(
+    NativeSourcePackage(
+      name = "Sig.Base",
+      sources = [
+        "package Sig.Base\n" + "pub alias Tag = String\n" + "pub alias Count = Int\n" +
+          "pub record Pair[A, B] {\n  left: A\n  right: B\n}\n" +
+          "pub interface Labelled {\n  func label(t: in Tag): Tag\n  func same(o: in Self): Bool\n" +
+          "  func bump(n: inout Count): Count\n}\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "Sig.App",
+      sources = [
+        "package Sig.App\n" + "import Sig.Base\n" + "import Std.Console as Console\n" +
+          "protected type Counter {\n  var n: Count = 0\n  entry add(by: in Count): Count {\n    n = n + by\n    n\n  }\n}\n" +
+          "impl Labelled for Counter {\n" +
+          "  func label(t: in Tag): Tag {\n    t + \"!\"\n  }\n" +
+          "  func same(o: in Counter): Bool {\n    true\n  }\n" +
+          "  func bump(n: inout Count): Count {\n    n = n + 1\n    n\n  }\n}\n" +
+          "val origin: Pair[Count, Tag] = Pair(left = 7, right = \"at\")\n" +
+          "func describe(l: in Labelled): Tag {\n" +
+          "  var k: Count = 1\n" +
+          "  val _ = l.bump(k)\n" +
+          "  l.label(toString(k))\n}\n" +
+          "func main(): Count {\n" +
+          "  val c = Counter()\n" +
+          "  val _ = c.add(3)\n" +
+          "  Console.println(describe(c) + origin.right + toString(origin.left) + toString(c.add(0)))\n" +
+          "  0\n}\n"
+      ]
+    )
+  )
+  val outcome = compileAndRunProject(pkgs)
+  assertEqualInt(outcome.exitCode, 0, "imported alias signature exit code")
+  assertTrue(Str.contains(outcome.stdout, "2!at73"), "imported alias signature output")
+}
