@@ -1,10 +1,13 @@
 //! benchmarks/bench_parallel.l - Std.Parallel.forChunks scaling (docs/67 G8).
 //!
 //! One buffer of a million elements goes through a per-element kernel heavy enough that the work,
-//! not the copy-in and copy-out of the chunks, dominates.  `benchChunksParallel` runs it with
-//! `forChunks`, which uses every thread the pool has (`LYRIC_THREADS` picks the count); the
-//! `benchChunksSerial` twin runs the same kernel in one loop.  `scripts/ci/parallel-e2e.sh`
-//! compares `benchChunksParallel` at one thread and at all of them and requires it to scale.
+//! not the serial setup of the buffer and the copy-in and merge of the chunks (tens of
+//! milliseconds, whatever the thread count), dominates: the parallel part is well over 90% of a
+//! run, so the measured speedup is the pool's and not Amdahl's limit on the serial part (#10358).
+//! `benchChunksParallel` runs it with `forChunks`, which uses every thread the pool has
+//! (`LYRIC_THREADS` picks the count); the `benchChunksSerial` twin runs the same kernel in one
+//! loop.  `scripts/ci/parallel-e2e.sh` compares `benchChunksParallel` at one thread and at all of
+//! them and requires it to scale.
 //!
 //! Run with: lyric bench benchmarks/bench_parallel.l --target native
 @bench_module
@@ -22,7 +25,7 @@ val chunk: Int = 8192
 func kernel(seed: Int): Int {
   var x = seed
   var k = 0
-  while k < 40 {
+  while k < 200 {
     x = (x * 1103 + 12345) % 1000003
     k = k + 1
   }

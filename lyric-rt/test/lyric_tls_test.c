@@ -25,6 +25,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #if !defined(_WIN32)
 #include <netdb.h>
@@ -32,6 +33,7 @@
 #include <signal.h>
 #include <time.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -1904,7 +1906,48 @@ static void test_tls_bounded_io(void) {
     lyric_tls_ctx_free(client);
 }
 
+#if !defined(_WIN32)
+/* #10349: a program that returns from `main` while its server threads are
+ * still handshaking must not have OpenSSL torn down under them.  OpenSSL's
+ * own atexit handler (OPENSSL_cleanup) frees library state that other threads
+ * are using, which aborted the native serve_tls suite with "double free or
+ * corruption".  The check runs from an atexit handler registered before
+ * OpenSSL is first used, so it runs after anything OpenSSL registered: a
+ * context can still be made there only if OpenSSL was not cleaned up. */
+static void check_openssl_usable_at_exit(void) {
+    void* ctx = lyric_tls_client_new(CA_CRT, 12, 0);
+    if (!ctx) {
+        fprintf(stderr, "FAIL: OpenSSL was torn down before the last atexit handler\n");
+        _exit(1);
+    }
+    lyric_tls_ctx_free(ctx);
+}
+
+static void test_exit_leaves_openssl_usable(void) {
+    fflush(stdout);
+    fflush(stderr);
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        /* No OpenSSL 3.x: nothing to tear down (the TLS scenarios say so). */
+        if (!lyric_tls_available()) _exit(0);
+        if (atexit(check_openssl_usable_at_exit) != 0) _exit(1);
+        void* ctx = lyric_tls_client_new(CA_CRT, 12, 0);
+        if (!ctx) _exit(1);
+        lyric_tls_ctx_free(ctx);
+        exit(0);
+    }
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+#endif
+
 int main(void) {
+#if !defined(_WIN32)
+    /* First, before this process loads OpenSSL: the child loads it itself. */
+    test_exit_leaves_openssl_usable();
+#endif
     test_plain_roundtrip();
     test_sock_peer_string();
     test_alpn_string_null_conn();
