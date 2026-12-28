@@ -904,7 +904,7 @@ need direction and have nothing else productive to do**.  Specifically:
   - `lexer_self_test.l`, `parser_self_test.l`,
     `typechecker_self_test.l`, `modechecker_self_test.l`,
     `contract_elaborator_self_test.l`, `cfg_self_test.l`,
-    `derives_self_test.l`, `mono_self_test.l`, `fmt_self_test.l`,
+    `derives_self_test.l`, `fmt_self_test.l`,
     `result_generic_specialization_self_test.l`, `stubbable_self_test.l` —
     `@test_module` self-tests run in CI via native `lyric test`
     (linking the compiler DLLs as restored deps, #2364 / D-progress-456);

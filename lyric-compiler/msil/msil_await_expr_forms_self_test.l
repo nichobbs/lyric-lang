@@ -36,10 +36,8 @@
 //! reading the parser directly, not inferred) and so cannot be exercised by
 //! a black-box compile-and-run test at all:
 //!   - ETypeApp: Lyric's surface syntax parses `f[T](args)` as `EIndex`
-//!     followed by `ECall`, not as `ETypeApp` — stated explicitly in
-//!     `lyric-compiler/lyric/mono_self_test.l`'s header comment, which
-//!     constructs `ETypeApp` nodes synthetically via direct AST splicing
-//!     to test `Lyric.Mono`. No parser production path builds `ETypeApp`.
+//!     followed by `ECall`, not as `ETypeApp`. No parser production path
+//!     builds `ETypeApp`.
 //!   - EAssign: `lyric-compiler/lyric/parser/parser_exprs.l`'s
 //!     `parseExprStatement` (the ONLY place in the parser that recognises
 //!     `=`/`+=`/`-=`/`*=`/`/=`/`%=`) always constructs `SAssign` — a
