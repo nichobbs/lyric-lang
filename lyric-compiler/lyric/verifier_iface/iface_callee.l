@@ -427,9 +427,8 @@ func functionOfDecl(d: in IfDecl): Option[FunctionDecl] {
 }
 
 /// The functions of `i` a proof of a file that imports its package can use, before the verifier's own
-/// admission (`importedCallee`).  A name two functions of the
-/// package share (overloads) is left out: which one a call reaches is the checker's to say, and the
-/// verifier would pick one.
+/// admission (`importedCallee`).  Overloads are
+/// all listed; a call reaches one only when the verifier can tell which (`resolveOverloadedCallee`).
 pub func interfaceContractsOf(i: in Iface): InterfaceContracts {
   val res = InterfaceContracts(
     name = i.header.pkg,
@@ -439,12 +438,10 @@ pub func interfaceContractsOf(i: in Iface): InterfaceContracts {
     level = ifVerifString(i.header.verification),
     fnLevels = newList()
   )
-  val counts: Map[String, Int] = newMap()
   for d in i.decls {
     match d.detail {
       case IfDFunc(_, _, _, _, _, _, _) -> if d.kind == IfKFunc and d.vis == IfPublic {
         val n = declName(d)
-        counts.add(n, (match mapGet(counts, n) { case Some(c) -> c; case None -> 0 }) + 1)
         match d.detail {
           case IfDFunc(_, ps, _, _, _, isPure, _) -> {
             res.functions.add(IfaceFnArity(name = n, paramCount = ps.count))
@@ -460,12 +457,19 @@ pub func interfaceContractsOf(i: in Iface): InterfaceContracts {
       case _ -> ()
     }
   }
+  // `trusted` is by name, so one overload whose postcondition may not be assumed withholds them all.
+  val untrusted: Map[String, Bool] = newMap()
   for d in i.decls {
-    if (match mapGet(counts, declName(d)) { case Some(c) -> c == 1; case None -> false }) and d.kind == IfKFunc {
+    if d.kind == IfKFunc and d.vis == IfPublic and not postconditionAssumed(true, d.level, d.proof) {
+      untrusted.add(declName(d), true)
+    }
+  }
+  for d in i.decls {
+    if d.kind == IfKFunc {
       match functionOfDecl(d) {
         case Some(fn) -> {
           res.callees.add(fn)
-          if postconditionAssumed(true, d.level, d.proof) {
+          if not untrusted.containsKey(fn.name) and not res.trusted.contains(fn.name) {
             res.trusted.add(fn.name)
           }
         }

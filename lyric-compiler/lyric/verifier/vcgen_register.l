@@ -835,22 +835,62 @@ func registerInterfaceFunctions(
   var k = 0
   while k < fromInterface.count {
     val ip = fromInterface[k]
+    val declared: Map[String, Int] = newMap()
+    for sf in ip.functions {
+      bumpCount(declared, sf.name)
+    }
+    val applied: Map[String, Int] = newMap()
     for fn0 in ip.callees {
       if not bufferBuiltin and signatureNamesBuffer(fn0) {
         continue
       }
       val fn = calleeForCaller(fn0, not callerProofRequired or ip.trusted.contains(fn0.name))
-      addCalleeIfAbsent(callees, ip.name + "." + fn.name, fn)
-      match aliases[k] {
-        case Some(alias) -> addCalleeIfAbsent(callees, alias + "." + fn.name, fn)
-        case None -> ()
+      val overloaded = countOf(declared, fn.name) > 1
+      if overloaded {
+        bumpCount(applied, overloadCalleeKey(fn.name, fn.params.count))
       }
-      if countOf(bare, fn.name) == 1 {
-        addCalleeIfAbsent(callees, fn.name, fn)
+      for key in calleeSpellings(ip.name, aliases[k], fn.name, countOf(bare, fn.name) == countOf(declared, fn.name)) {
+        if overloaded {
+          addOverloadDecl(callees, key, fn)
+        } else {
+          addCalleeIfAbsent(callees, key, fn)
+        }
+      }
+    }
+    // An overload the verifier cannot read blocks the calls it might take (`resolveOverloadedCallee`).
+    for sf in ip.functions {
+      if countOf(declared, sf.name) > 1 {
+        for key in calleeSpellings(ip.name, aliases[k], sf.name, countOf(bare, sf.name) == countOf(declared, sf.name)) {
+          addCalleeIfAbsent(callees, overloadedMarkerKey(key), marker)
+          val arity = overloadCalleeKey(sf.name, sf.paramCount)
+          var unread = 0
+          for other in ip.functions {
+            if other.name == sf.name and other.paramCount == sf.paramCount {
+              unread = unread + 1
+            }
+          }
+          if countOf(applied, arity) < unread {
+            addCalleeIfAbsent(callees, siblingOverloadKey(key, sf.paramCount), marker)
+          }
+        }
       }
     }
     k = k + 1
   }
+}
+
+// The names a call may reach the function `name` of the package `pkg` by.
+func calleeSpellings(pkg: in String, alias: in Option[String], name: in String, bare: in Bool): List[String] {
+  val keys: List[String] = newList()
+  keys.add(pkg + "." + name)
+  match alias {
+    case Some(a) -> keys.add(a + "." + name)
+    case None -> ()
+  }
+  if bare {
+    keys.add(name)
+  }
+  keys
 }
 
 // `fn`'s parameters or result mention a `buffer[...]` type.

@@ -647,13 +647,16 @@ test "a call of an imported function the verifier cannot apply fails closed, nev
   val i = builtInterface(opaquePreLib())
   val calls: List[String] = newList()
   calls.add("func f(): Int {\n  var y = -1\n  Lib.bump(y)\n}\n")
-  calls.add("func f(): Int {\n  Lib.over(-1)\n}\n")
-  calls.add("func f(): Int {\n  over(-1)\n}\n")
   calls.add("func f(): Int {\n  Lib.ofRec(R(v = -1))\n}\n")
   calls.add("func f(r: in R): Int {\n  r.dot(-1)\n}\n")
   calls.add("func f(r: in R): Int {\n  Lib.R.dot(r, -1)\n}\n")
   for c in calls {
     assertTrue(refusesPre(proveWith(i, "@proof_required\n", c)), "V0033 for:\n" + c)
+  }
+  // The argument count picks the overload, so these carry its precondition goal.
+  for c in listOf2("Lib.over(-1)", "over(-1)") {
+    val s = proveWith(i, "@proof_required\n", "func f(): Int {\n  " + c + "\n}\n")
+    assertTrue(summaryHasCounterexample(s), "the precondition fails for " + c)
   }
 }
 
@@ -711,4 +714,19 @@ test "a default the verifier cannot substitute still fails closed (#10383)" {
   val lib = "@proof_required\npackage Lib\n\nval base: Int = 5\n\npub func step(a: Int, by: Int = base): Int\n  requires: a >= by\n{\n  a - by\n}\n"
   val s = proveWith(builtInterface(lib), "@proof_required\n", "func f(): Int {\n  Lib.step(9)\n}\n")
   assertTrue(refusesPre(s), "V0033 when a non-literal default is omitted")
+}
+
+test "an imported overload is applied when the argument count picks it (#10383)" {
+  val lib = "@proof_required\npackage Lib\n\npub func over(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n\npub func over(a: Int, b: Int): Int\n  requires: b > 0\n{\n  b\n}\n"
+  val i = builtInterface(lib)
+  val ok = proveWith(i, "@proof_required\n", "func f(): Int {\n  val _ = Lib.over(1)\n  over(0, 1)\n}\n")
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveWith(i, "@proof_required\n", "func f(): Int {\n  over(1, 0)\n}\n")
+  assertTrue(summaryHasCounterexample(bad), "the two-argument precondition is applied")
+}
+
+test "imported overloads one argument count cannot tell apart fail closed (#10383)" {
+  val lib = "@proof_required\npackage Lib\n\npub func over(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n\npub func over(a: Bool): Int\n  requires: a\n{\n  1\n}\n"
+  val s = proveWith(builtInterface(lib), "@proof_required\n", "func f(): Int {\n  over(1)\n}\n")
+  assertTrue(refusesPre(s) or summaryHasErrorDiag(s), "V0033 for the unresolved overload")
 }
