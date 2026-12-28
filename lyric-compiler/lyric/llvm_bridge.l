@@ -46,7 +46,6 @@ import Lyric.AliasRewriter as Aliases
 import Lyric.Weaver as Weaver
 import Lyric.WireExpand as WireExpand
 import Lyric.PluginExpand as PluginExpand
-import Lyric.Mono
 import Lyric.Derives
 import Lyric.Pipeline
 import Lyric.ImplDefaults as ImplDefaults
@@ -701,8 +700,7 @@ pub func normalizeNativeTriple(triple: in String): String {
 pub func nativeStdlibTriple(triple: in String): String {
   val t = normalizeNativeTriple(triple)
   val parts = Str.split(t, "-")
-  if parts.length >= 3 and parts[1] == "apple" and
-    (Str.startsWith(parts[2], "darwin") or Str.startsWith(parts[2], "macos")) {
+  if parts.length >= 3 and parts[1] == "apple" and (Str.startsWith(parts[2], "darwin") or Str.startsWith(parts[2], "macos")) {
     return (if parts[0] == "aarch64" { "arm64" } else { parts[0] }) + "-apple-darwin"
   }
   if parts.length >= 3 and parts[parts.length - 2] == "linux" and parts[parts.length - 1] == "gnu" {
@@ -1106,109 +1104,6 @@ func typedInitBlock(ty: in TypeExpr, init: in Expr, sp: in Span): Block {
     )
   )
   Block(statements = stmts, span = sp)
-}
-
-/// The generic functions of the other packages of the project, which the
-/// middle end specialises at each call: the value-generic ones (D167, D173),
-/// since codegen has no value-argument form (a method of another package's
-/// value-generic record, `Vec.total[N: Nat]`, is specialised before it), and
-/// the generics of a package that is not the bundled standard library that
-/// may stringify a value, or call one that does (#9131,
-/// `pipeRenderingGenerics`). Codegen instantiates a generic it is handed
-/// keyed by erased types, so one instance serves `Int` and `Char` (both
-/// `i32`) and an operand typed by the type parameter cannot be rendered as
-/// either; a specialisation made by `Lyric.Mono` is checked with the type
-/// argument bound, which marks the `Char` operands (D606, D613). The other
-/// generics stay with codegen: `Lyric.Mono` infers a type argument inside a
-/// specialised body from less than the checker knows, and a generic that
-/// renders nothing has no use for the type argument's identity. The private
-/// helpers a specialised body reaches are copied under package-unique names,
-/// as on the JVM (#8427).
-func siblingGenericFuncs(
-  importedPkgs: in List[ImportedPackage],
-  ownFiles: in List[SourceFile],
-  ownPkg: in String,
-  importsByPkg: in Map[String, List[String]],
-): List[FunctionDecl] {
-  val generics: List[FunctionDecl] = newList()
-  val specialised: List[FunctionDecl] = newList()
-  for ip in importedPkgs {
-    if ip.name != ownPkg and (isStdlibPackageName(ip.name)) {
-      val pkgImports = match mapGet(importsByPkg, ip.name) { case Some(imps) -> imps; case None -> newList() }
-      pipeAddGenericFuncs(ip.items, ip.name, pkgImports, false, false, generics)
-    }
-  }
-  // The project's own packages are read from their files: a private generic
-  // or helper a `pub` generic reaches is not among their cross-package items.
-  for f in ownFiles {
-    val pkg = dottedPath(f.packageDecl.path)
-    if pkg != ownPkg and not isStdlibPackageName(pkg) {
-      val pkgImports = match mapGet(importsByPkg, pkg) { case Some(imps) -> imps; case None -> newList() }
-      pipeAddGenericFuncs(f.items, pkg, pkgImports, false, false, specialised)
-    }
-  }
-  val valueGenerics: List[FunctionDecl] = newList()
-  for g in generics {
-    if hasValueGenericParam(g.generics) {
-      valueGenerics.add(g)
-    }
-  }
-  // A value-generic function is always specialised (codegen has no form for
-  // it); the others only when they can render a value.
-  val typeGenerics: List[FunctionDecl] = newList()
-  for g in specialised {
-    if hasValueGenericParam(g.generics) {
-      valueGenerics.add(g)
-    } else {
-      typeGenerics.add(g)
-    }
-  }
-  val specialisedKept = pipeRenderingGenerics(typeGenerics)
-  for g in specialisedKept {
-    valueGenerics.add(g)
-  }
-  // A specialised body is inferred without the checker's types, so the
-  // union cases it matches on are declared to `Lyric.Mono` as the other
-  // bridges do (`unionCtorInferenceDecls`), last so a real function wins its
-  // first-wins name merge. Only when something is specialised: a build
-  // without such a generic is fed as before.
-  var anySpecialised = false
-  for g in specialisedKept {
-    if isSpecialisableGeneric(g) {
-      anySpecialised = true
-    }
-  }
-  if anySpecialised {
-    for ip in importedPkgs {
-      if ip.name != ownPkg {
-        for ctor in unionCtorInferenceDecls(ip.items) {
-          valueGenerics.add(ctor)
-        }
-      }
-    }
-  }
-  valueGenerics
-}
-
-func isSpecialisableGeneric(g: in FunctionDecl): Bool {
-  val isGen = match g.generics { case Some(_) -> true; case None -> false }
-  val hasBody = match g.body { case Some(_) -> true; case None -> false }
-  isGen and hasBody
-}
-
-func hasValueGenericParam(g: in Option[GenericParams]): Bool {
-  match g {
-    case Some(gp) -> {
-      for p in gp.params {
-        match p {
-          case GPValue(_, _, _) -> return true
-          case GPType(_, _) -> ()
-        }
-      }
-      false
-    }
-    case None -> false
-  }
 }
 
 /// Adds each specialisation of a value-generic record that one package
@@ -1643,18 +1538,10 @@ pub func compileToNativeWithFeatures(
 
   // Middle end (`Lyric.Pipeline` owns the order).  An error from any pass,
   // the type check included, fails the build before codegen, as on the
-  // managed targets (#7910).  Mono is fed the stdlib's interface and
-  // record decls so method-call returns and field projections on imported
-  // types drive same-package call-site inference (#3813).  Imported GENERIC decls
-  // are deliberately NOT fed: unlike MSIL/JVM codegen, the native
-  // backend performs its own whole-bundle generic instantiation at
-  // lowering time (`Lyric.LlvmCodegen.genericFnDefs`, N3.1) over the
-  // never-mono'd bundled stdlib files, so cross-package generic calls
-  // are not erased on native — copying stdlib generic bodies into the
-  // user package here would only duplicate that work and risk dangling
-  // references to intra-stdlib helpers the function-granularity
-  // reachability walk never registered for the user package.
-  val importedItemsForMono = flattenImportedItems(importedPkgs)
+  // managed targets (#7910).  The imported interface and record declarations
+  // are those the pipeline's lowerings read; generics are instantiated from
+  // the typed IR (`Lyric.Tir.Mono`), so no imported generic body is fed in.
+  val importedDecls = flattenImportedItems(importedPkgs)
   val noImportedGenFuncs: List[FunctionDecl] = newList()
   val noDeriveImports: List[Item] = newList()
   val noTemplates: Map[String, Weaver.CollectedTemplate] = newMap()
@@ -1673,13 +1560,14 @@ pub func compileToNativeWithFeatures(
   val optsTirOut: List[TirBuild.PackageBuild] = newList()
   val tirInterner: List[DefPathInterner] = newList()
   tirInterner.add(newDefPathInterner())
+  val optsGenericItems: List[Item] = newList()
   val opts = nativeMiddleEndOptions(
     path,
     noSingleFileFiles,
     optsCheckedOut,
     optsRecvOut,
     optsCallArities,
-    newList(),
+    optsGenericItems,
     newList(),
     "",
     contractsEnabled,
@@ -1691,11 +1579,11 @@ pub func compileToNativeWithFeatures(
     sharedInterner = tirInterner,
     rangeSubjectsOut = optsRangeSubjects
   )
-  val userFileChecked = match pipeMiddleEnd(userFile0, importedPkgs, noDeriveImports, noImportedGenFuncs, pipeInterfaceDecls(importedItemsForMono), pipeRecordDecls(importedItemsForMono), noTemplates, opts, None) {
+  val userFileChecked = match pipeMiddleEnd(userFile0, importedPkgs, noDeriveImports, noImportedGenFuncs, pipeInterfaceDecls(importedDecls), pipeRecordDecls(importedDecls), noTemplates, opts, None) {
     case Some(f) -> f
     case None -> return false
   }
-  val userFile = lowerConfigBlocksNative(userFileChecked)
+  val userFile = lowerConfigBlocksNative(withGenericItems(userFileChecked, optsGenericItems))
   val userPkg = dottedPath(userFile.packageDecl.path)
 
   // Transitive stdlib import closure, in deterministic worklist order.
@@ -2153,7 +2041,9 @@ pub func compileProjectToNativeWithShape(
 
 /// Whether the import closure of `packages` reaches a prebuilt package that must be compiled from source.
 func needsStdlibSource(
-  stdlib: in List[PrebuiltPackage], packages: in List[NativeSourcePackage], libraries: in List[PrebuiltPackage]
+  stdlib: in List[PrebuiltPackage],
+  packages: in List[NativeSourcePackage],
+  libraries: in List[PrebuiltPackage],
 ): Bool {
   if stdlib.count == 0 {
     return false
@@ -2279,7 +2169,6 @@ func compileNativeProject(
     }
   }
   val componentPkgs = fe.componentPkgs
-  val originImportsByPkg = fe.originImportsByPkg
 
   // Middle-end every own file against the shared stdlib+sibling pool.
   val ownFiles: List[SourceFile] = newList()
@@ -2303,9 +2192,9 @@ func compileNativeProject(
   val ownRecvClasses: List[Map[String, String]] = newList()
   val noDeriveImports: List[Item] = newList()
   val noTemplates: Map[String, Weaver.CollectedTemplate] = newMap()
-  val importedItemsForMono = flattenImportedItems(importedPkgs)
-  val importedInterfaceDecls = pipeInterfaceDecls(importedItemsForMono)
-  val importedRecordDecls = pipeRecordDecls(importedItemsForMono)
+  val importedDecls = flattenImportedItems(importedPkgs)
+  val importedInterfaceDecls = pipeInterfaceDecls(importedDecls)
+  val importedRecordDecls = pipeRecordDecls(importedDecls)
   val foreignRecords: List[ForeignValueRecord] = newList()
   val ifaceFiles: List[NativeInterfaceFile] = newList()
   // One store of the defaults the packages carry, shared by the packages of the build, so a call that
@@ -2360,18 +2249,12 @@ func compileNativeProject(
       // which the mode checker's raw-pointer rules (N0100) leave to them.  Every other file is checked.
       buildsStdlib and mei < pk.count and isNativeKernelPackage(pk[mei])
     )
-    val siblingGenerics = siblingGenericFuncs(
-      importedPkgs,
-      ownFiles0,
-      dottedPath(ownFiles0[mei].packageDecl.path),
-      originImportsByPkg
-    )
-    val checked = match pipeMiddleEnd(ownFiles0[mei], importedPkgs, noDeriveImports, siblingGenerics, importedInterfaceDecls, importedRecordDecls, noTemplates, opts, None) {
+    val checked = match pipeMiddleEnd(ownFiles0[mei], importedPkgs, noDeriveImports, noImportedGenFuncs, importedInterfaceDecls, importedRecordDecls, noTemplates, opts, None) {
       case Some(f) -> f
       case None -> return false
     }
-    // Mono erased the package's visible generic functions; put them back so
-    // codegen can instantiate them for a call from another package.
+    // The pipeline drops the generic functions; put the visible ones back so
+    // codegen declares them and the reachability walk reads their bodies.
     // A default expression is lowered where the record is built or the
     // function called, as the package that declares it
     // (`Lyric.LlvmCodegen.enterDeclaringPkg`); its callees are also written
@@ -2915,8 +2798,6 @@ record NativeProjectFrontEnd {
   importedPkgs: List[ImportedPackage]
   stdlib: NativeStdlib
   componentPkgs: List[ComponentPkg]
-  /// Each package's imports, recorded on its generics for Mono.
-  originImportsByPkg: Map[String, List[String]]
   /// The prebuilt packages' declarations (docs/76 N-P1), parallel to the loaded packages.
   prebuiltFiles: List[SourceFile] = newList()
   /// The interfaces of the prebuilt packages, registered for the checker's defaults and the carried bodies.
@@ -3156,21 +3037,6 @@ func nativeProjectFrontEnd(
     importedPkgs.add(ip)
   }
   val stdlibByPkg = stdlib.byPkg
-  // Each package's imports, recorded on its generics so Mono resolves a call
-  // in a specialised body in the declaring package's scope.
-  val originImportsByPkg: Map[String, List[String]] = newMap()
-  for spn in mapKeys(stdlibByPkg) {
-    match mapGet(stdlibByPkg, spn) {
-      case Some(sf) -> {
-        originImportsByPkg[spn] = pipeOriginImportsOf(sf.imports)
-      }
-      case None -> ()
-    }
-  }
-  for ownFile in ownFiles0 {
-    originImportsByPkg[dottedPath(ownFile.packageDecl.path)] = pipeOriginImportsOf(ownFile.imports)
-  }
-
   // Every own package also contributes its cross-package items to the SAME
   // `importedPkgs` pool every OTHER own package (and itself) type-checks
   // against — mirroring `Jvm.Bridge.compileProjectToJarBundledWithRestored`'s
@@ -3212,7 +3078,6 @@ func nativeProjectFrontEnd(
   while pbi < prebuilt.count {
     val p = prebuilt[pbi]
     val deps = p.buildRecord.imports
-    originImportsByPkg[p.name] = deps
     importedPkgs.add(
       ImportedPackage(
         name = p.name,
@@ -3231,7 +3096,6 @@ func nativeProjectFrontEnd(
       importedPkgs = importedPkgs,
       stdlib = stdlib,
       componentPkgs = componentPkgs,
-      originImportsByPkg = originImportsByPkg,
       prebuiltFiles = prebuiltFiles,
       depDefaults = depDefaults,
       templateFiles = templateFiles
@@ -3267,6 +3131,7 @@ func nativeMiddleEndOptions(
   // #7198, audited in #7201: see `compileToNativeWithFeatures`.
   MiddleEndOptions(
     genericInterfaces = true,
+    skipAstMono = true,
     wantTir = wantTir,
     tirOut = tirOut,
     sharedInterner = sharedInterner,
@@ -6719,9 +6584,7 @@ func hasUncarriableGeneric(i: in Iface): Bool {
     match d.detail {
       case IfDFunc(tps, _, _, _, _, _, _) -> if tps.count > 0 {
         match d.contracts {
-          case Some(c) -> if not (c.complete and c.postComplete) {
-            return true
-          }
+          case Some(c) -> if not (c.complete and c.postComplete) { return true }
           case None -> ()
         }
       }

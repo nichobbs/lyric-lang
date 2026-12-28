@@ -1133,6 +1133,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - A case name an enum and a union of one package share (D919): typed from the expected type like a name two enums share, so it no longer reads as the union where the enum is expected.
   - `List[T].toList()` (D918): the checker types it as a `List[T]` shallow copy and every backend lowers it, so it builds in TIR (it was I0002 on every target).
   - Mono (D902): the zero value of a record whose field defaults are expressions (`lock: WsLock = newWsLock()`) is built from those defaults, carried per record by the builder (`PackageBuild.fieldDefaults`).
+  - A native build no longer runs the AST monomorphiser (D1590): the backend lowers from TIR instances, so no backend reads an AST specialisation.
 
 3b can run in parallel with 3a; 3c needs 3a.
 
