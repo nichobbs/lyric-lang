@@ -1309,8 +1309,10 @@ func addHiddenExports(
       case None -> ()
     }
   }
-  for bk in mapKeys(bodies) {
-    match mapGet(contracts, bk) {
+  // A verifier evaluates every exported function's clauses, so their private helpers are exported too (§10.1).
+  val exported = exportedContracts(decls, contracts)
+  for bk in mapKeys(exported) {
+    match mapGet(exported, bk) {
       case Some(c) -> {
         for clause in c.pre {
           for ck in calleeKeysOfBody(tbl, clause.expr) {
@@ -1368,7 +1370,8 @@ func addHiddenExports(
       case None -> ()
     }
   }
-  addHiddenTypes(bc, decls, file, pkg, tbl.interner, namedByCarried(bodies, made, contracts, bc.defaults), fileLevel)
+  val named = namedByCarried(bodies, made, exported, bc.defaults)
+  addHiddenTypes(bc, decls, file, pkg, tbl.interner, named, fileLevel)
   // A private protected type is named by public signatures (the one kind a `pub` signature may name
   // without being `pub`): it is a hidden declaration, so its name resolves for a consumer.
   for it in file.items {
@@ -1377,7 +1380,21 @@ func addHiddenExports(
       case _ -> ()
     }
   }
+  reportUnexportedPrivates(bc, decls, file, pkg, tbl.interner, named)
   made
+}
+
+// The contracts of the declarations the interface already holds (public ones at this point).
+func exportedContracts(decls: in List[IfDecl], contracts: in Map[String, IfContracts]): Map[String, IfContracts] {
+  val res: Map[String, IfContracts] = newMap()
+  for d in decls {
+    val k = defPathKey(d.path)
+    match mapGet(contracts, k) {
+      case Some(c) -> if not res.containsKey(k) { res.add(k, c) }
+      case None -> ()
+    }
+  }
+  res
 }
 
 // The DefPath keys every carried body, clause and default names (their entries close over fields and cases, D1228).
@@ -1483,6 +1500,71 @@ func addHiddenTypes(
     if name.length > 0 and not isSome(item.visibility) and keys.containsKey(defPathKey(typeDefPath(pkg, name))) {
       addVisibleItem(bc, decls, item, IfHidden, fileLevel)
     }
+  }
+}
+
+/// The prefix of a reason `outcomeDiagnostics` reports as T0213 rather than T0223.
+val unexportedMark: String = "private:"
+
+// The producer's own check of §9.3: a private declaration a carried body, clause or default still names, and that no
+// hidden export declares, is one a consumer could not load (T0213).
+func reportUnexportedPrivates(
+  bc: in BuildCtx,
+  decls: in List[IfDecl],
+  file: in SourceFile,
+  pkg: in String,
+  it: in DefPathInterner,
+  named: in List[TSymEntry],
+): Unit {
+  val declared: Map[String, Bool] = newMap()
+  for d in decls {
+    val k = defPathKey(d.path)
+    if not declared.containsKey(k) {
+      declared.add(k, true)
+    }
+  }
+  val private: Map[String, String] = newMap()
+  for item in file.items {
+    if isSome(item.visibility) {
+      continue
+    }
+    match privateKeyOf(pkg, item) {
+      case Some((k, name)) -> if not private.containsKey(k) and not declared.containsKey(k) { private.add(k, name) }
+      case None -> ()
+    }
+  }
+  val reported: Map[String, Bool] = newMap()
+  for e in named {
+    match defPathKeyOf(it, e.sym) {
+      case Some(k) -> match mapGet(private, k) {
+        case Some(name) -> if not reported.containsKey(k) {
+          reported.add(k, true)
+          buildFail(bc, unexportedMark + name)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+}
+
+// The DefPath key and name a private top-level declaration is referenced by.
+func privateKeyOf(pkg: in String, item: in Item): Option[(String, String)] {
+  match item.kind {
+    case IFunc(d) -> if isSome(d.visibility) {
+      None
+    } else {
+      Some(value = (defPathKey(funcDefPath(pkg, d.name, d.params)), d.name))
+    }
+    case IInterface(d) -> Some(value = (defPathKey(typeDefPath(pkg, d.name)), d.name))
+    case IExternType(d) -> Some(value = (defPathKey(typeDefPath(pkg, d.name)), d.name))
+    case IRecord(d) -> Some(value = (defPathKey(typeDefPath(pkg, d.name)), d.name))
+    case IExposedRec(d) -> Some(value = (defPathKey(typeDefPath(pkg, d.name)), d.name))
+    case IUnion(d) -> Some(value = (defPathKey(typeDefPath(pkg, d.name)), d.name))
+    case IEnum(d) -> Some(value = (defPathKey(typeDefPath(pkg, d.name)), d.name))
+    case IOpaque(d) -> Some(value = (defPathKey(typeDefPath(pkg, d.name)), d.name))
+    case IDistinctType(d) -> Some(value = (defPathKey(typeDefPath(pkg, d.name)), d.name))
+    case _ -> None
   }
 }
 
@@ -1878,7 +1960,19 @@ pub func outcomeDiagnostics(
     }
     case IOUnrecordable(reasons) -> {
       for r in reasons {
-        res.add(errorDiagnostic("T0223", "the package interface cannot record " + r, file.span))
+        res.add(
+          if r.startsWith(unexportedMark) {
+            errorDiagnostic(
+              "T0213",
+              "a `pub` generic body, contract or default names the private declaration '" +
+                r.substring(unexportedMark.length, r.length - unexportedMark.length) +
+                "', which the package interface cannot export: make it `pub`, or do not name it there",
+              file.span
+            )
+          } else {
+            errorDiagnostic("T0223", "the package interface cannot record " + r, file.span)
+          }
+        )
       }
     }
     case IORoundTrip(msg) -> res.add(errorDiagnostic("I0005", "internal: " + msg, file.span))

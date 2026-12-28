@@ -1152,3 +1152,19 @@ func decodedOrFail(bytes: in slice[Byte]): Iface {
     }
   }
 }
+
+test "a private helper a public function's requires: names is a hidden export" {
+  val text = roundTripDump(
+    "package P\n\n@pure\nfunc positive(n: Int): Bool {\n  n > 0\n}\n\npub func f(n: Int): Int\n  requires: positive(n)\n{\n  n\n}\n"
+  )
+  assertTrue(text.contains("hidden func P::positive"), "the helper is exported:\n" + text)
+}
+
+test "a private interface a pub generic dispatches on is T0213 (docs/70 §9.3)" {
+  val text = roundTripDump(
+    "package P\n\ninterface Sized {\n  func size(self: in Self): Int\n}\n\nrecord Box {\n  n: Int\n}\n\n" +
+      "impl Sized for Box {\n  func size(self: in Box): Int {\n    self.n\n  }\n}\n\n" +
+      "pub func gen[T](x: in T): Int {\n  val s: Sized = Box(n = 3)\n  s.size()\n}\n"
+  )
+  assertTrue(text.startsWith("UNRECORDABLE") and text.contains("private:Sized"), "T0213:\n" + text)
+}
