@@ -619,14 +619,6 @@ pub ref record FuncCtx {
   // registered here too (keyed by their plain class name, e.g. "Pkg/Point")
   // so record-field access and record-pattern binding resolve field types.
   caseFields: Map[String, List[JvmCaseField]]
-  // Constructible nominal types (records + union cases): short name → JVM class
-  // name (`Point` → `Pkg/Point`, `Circle` → `Pkg/Shape$Circle`).  Drives
-  // construction-call lowering and record/union pattern class resolution; field
-  // lists come from `caseFields` keyed by the resolved class name.  (A plain
-  // `Map[String, String]` rather than a record-valued map — the F# stage-0
-  // bootstrap emitter mis-resolves field access through a `Map[String, <record>]`
-  // in the whole-compiler bundle compile.)
-  ctors: Map[String, String]
   // Extern-type alias → Java FQN, e.g. "Math" → "java.lang.Math".
   externTypes: Map[String, String]
   // Whether the file currently being lowered has `import Std.String` in
@@ -1649,74 +1641,6 @@ func ctorClassForBundle(ctorReg: in Map[String, String], owner: in String, name:
   }
 }
 
-// Generic-record class recovery (#6691, #6708): resolve `ty` to
-// `Some("<owner>/<RecordName>")` when it is a bare `TGenericApp` naming a
-// CONSTRUCTIBLE record — via `ctorClassFor`, the SAME `ctx.ctors` registry
-// every `RecordName(field = value, …)` construction call already resolves
-// against (`collectFileCtors`, unconditional for records: generic or not,
-// same-package or cross-package/stdlib) — instead of leaving it to the
-// blanket `java/lang/Object` erasure `typeExprToJvmErasedExtern`/
-// `typeExprToJvmExtern` assign to any non-bare-List/Map `TGenericApp`.
-//
-// Two call sites:
-//   - a plain field read directly on a generic-record-typed function/method
-//     PARAMETER (`b: in Box[Int]`, `func unboxInt(b: in Box[Int]): Int {
-//     b.value }`, #6691) — without this, `EMember`'s record-field fallback
-//     saw `cls == "java/lang/Object"` and fell through to the
-//     erased-receiver fallback, which resolves the field by bare NAME
-//     across every bundled type's `field:<name>` registry entry — silently
-//     landing on an unrelated same-named field (e.g. `Std.Http`'s `opaque
-//     type Url { value: String }`) and `checkcast`-ing to the WRONG class,
-//     a silent miscompile rather than a compile-time diagnostic.
-//   - a NESTED generic-record instantiation as a container's own element
-//     arg (`List[MapEntry[K, V]]`/`slice[MapEntry[K, V]]`, #6708), via
-//     `resolveConcreteTypeExpr`'s matching `TGenericApp` arm — without
-//     this, `indexedElemTypeOverride` saw the same `Object` erasure for
-//     `MapEntry[K, V]` and left an indexed element statically `Object`, so
-//     a following field read panicked with J007 ("member cannot be
-//     resolved on an erased Object receiver").
-//
-// `ctorClassFor` over a fresh per-file `localRecordNames` pre-scan
-// (`recordRetClassOf`'s #6399 approach) specifically because #6708's
-// motivating case is a STDLIB record (`Std.Collections.MapEntry`) consumed
-// from an unrelated package — `localRecordNames`' same-file-only scope
-// cannot resolve that at all. `ctorClassFor` already carries this exact
-// same-package-first / bundle-global-bare-key-fallback precedent for
-// resolving a bare constructor name across packages (real object
-// construction has relied on it since before this fix), so reusing it here
-// introduces no new collision risk beyond what a `RecordName(...)`
-// constructor call already accepts. A package-qualified head
-// (`Other.Box[Int]`, the form `Lyric.AliasRewriter` gives `import Other as O`
-// + `O.Box[Int]`) resolves only through the registry's dotted
-// package-qualified key (`collectFileCtors`' `<dotted owner>.<name>`), never
-// the bare-name fallback, since it names its owning package explicitly.
-pub func recordParamClassOf(ty: in TypeExpr, ctx: in FuncCtx): Option[String] {
-  match ty.kind {
-    case TParen(inner) -> recordParamClassOf(inner, ctx)
-    case TGenericApp(head, targs) -> {
-      if head.segments.count == 1 {
-        dropKernelTaskRecord(head, targs.count, ctorClassFor(ctx, head.segments[0]))
-      } else {
-        mapGet(ctx.ctors, joinSegsDotted(head.segments))
-      }
-    }
-    case _ -> None
-  }
-}
-
-func joinSegsDotted(segs: in List[String]): String {
-  var acc = ""
-  var i = 0
-  while i < segs.count {
-    if i > 0 {
-      acc = acc + "."
-    }
-    acc = acc + segs[i]
-    i = i + 1
-  }
-  acc
-}
-
 // Drop a CLR-convention arity suffix (`` `N ``) from a host type name: the
 // parser canonicalises a GENERIC `extern type` alias's host name to
 // `Name`<arity>` for the MSIL backend's TypeRef encoding, but a JVM binary
@@ -2127,111 +2051,6 @@ pub func emitRefGet(ctx: in FuncCtx, insns: in List[LInsn], elemTy: in JvmType):
     case JArray(_) -> insns.add(LCheckcast(className = typeDescriptor(elemTy)))
     case _ -> ()
   }
-}
-
-// Resolve a constructable type name (record / union case / protected /
-// opaque) to its JVM class, preferring the current package's own
-// declaration (`<pkg>::<name>` scoped key) over the bundle-global
-// first-wins bare entry — see `addCtorKeys`.
-pub func ctorClassFor(ctx: in FuncCtx, name: in String): Option[String] {
-  match mapGet(ctx.ctors, ctorHomePkg(ctx) + "::" + name) {
-    case Some(cls) -> return Some(value = cls)
-    case None -> ()
-  }
-  match ctorClassFromImports(ctx, name) {
-    case Some(cls) -> return Some(value = cls)
-    case None -> ()
-  }
-  bundleCtorFallback(ctx, name)
-}
-
-// The bundle-global first-wins bare entry, the last resort once the current
-// package and its imports declare nothing called `name`.  A name the file
-// binds to an extern type is never a constructor from a package it does not
-// import: `extern type JObject = "java.lang.Object"` must not resolve to
-// `Std.JsonValue`'s `JObject` case just because the stdlib bundle holds it.
-func bundleCtorFallback(ctx: in FuncCtx, name: in String): Option[String] {
-  if ctx.externTypes.containsKey(name) {
-    return None
-  }
-  mapGet(ctx.ctors, name)
-}
-
-// The constructor a bare `name` means through the current file's imports
-// (recorded by `addCtorImportScope`, or by `originScopedExternTypes` for a
-// specialised copy of another package's generic): a selectively imported
-// name, then the one imported package that declares it (any import form, as
-// the type checker counts them).  `None` when the imports
-// do not decide it (no importing package declares it, or two do), leaving the
-// bundle-wide bare-name fallback.  Without this tier a bare `OutOfRange(...)`
-// in a package importing `Forms.{OutOfRange}` built whichever package's
-// `OutOfRange` registered first (`Std.Errors.ParseError`), a
-// ClassCastException at run time (#7378).
-// The package whose declarations a bare constructor name means first: the
-// package being generated, or, inside a specialised copy of another
-// package's generic, the package that generic was written in
-// (`originScopedExternTypes`).
-func ctorHomePkg(ctx: in FuncCtx): String {
-  return match mapGet(ctx.externTypes, "~ctor-own~") { case Some(own) -> own; case None -> ctx.pkgName }
-}
-
-func ctorClassFromImports(ctx: in FuncCtx, name: in String): Option[String] {
-  match mapGet(ctx.externTypes, "~ctor-import~" + name) {
-    case Some(scopedKey) -> {
-      match mapGet(ctx.ctors, scopedKey) {
-        case Some(cls) -> return Some(value = cls)
-        case None -> ()
-      }
-    }
-    case None -> ()
-  }
-  // A case of a union the file imports selectively (`import P.{Shape}`,
-  // then `Square(...)`): its class is registered as `<pkg>::Shape$Square`.
-  val sel = match mapGet(ctx.externTypes, "~ctor-sel~") { case Some(v) -> v; case None -> "" }
-  if sel.length > 0 {
-    for entry in split(sel, ",") {
-      val bar = String.indexOfRaw(entry, "|")
-      if bar > 0 {
-        match mapGet(ctx.ctors, entry.substring(0, bar) + "::" + entry.substring(bar + 1) + "$" + name) {
-          case Some(cls) -> return Some(value = cls)
-          case None -> ()
-        }
-      }
-    }
-  }
-  match uniqueCtorInPkgsJvm(ctx, "~ctor-pkgs~", name) {
-    case Some(cls) -> return Some(value = cls)
-    case None -> ()
-  }
-  uniqueCtorInPkgsJvm(ctx, "~ctor-tpkgs~", name)
-}
-
-// The one class the packages listed under scope key `key` register for
-// constructor `name`; None when none does or two disagree.
-func uniqueCtorInPkgsJvm(ctx: in FuncCtx, key: in String, name: in String): Option[String] {
-  val pkgs = match mapGet(ctx.externTypes, key) { case Some(v) -> v; case None -> "" }
-  if pkgs.length == 0 {
-    return None
-  }
-  var found: Option[String] = None
-  for p in split(pkgs, ",") {
-    match mapGet(ctx.ctors, p + "::" + name) {
-      case Some(cls) -> {
-        match found {
-          case Some(prev) -> {
-            if prev != cls {
-              return None
-            }
-          }
-          case None -> {
-            found = Some(value = cls)
-          }
-        }
-      }
-      case None -> ()
-    }
-  }
-  found
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
