@@ -6,6 +6,9 @@
 # reachable, while `s.equalsCaseInsensitive(t)` on a `String` still must.  Asserts both on
 # the emitted LLVM IR and on the program output.
 #
+# Also asserts that a stdlib function only a contract clause calls is lowered:
+# `Std.Char.asciiToUpper` names `isAscii` in its `ensures:` and nowhere else.
+#
 # Usage: bash scripts/ci/native-reachability-e2e.sh
 # ---------------------------------------------------------------------------
 set -euo pipefail
@@ -60,9 +63,27 @@ func main(): Unit {
 }
 LYR
 
+cat > "$work/clause.l" <<'LYR'
+package clauseprobe
+
+import Std.Console
+import Std.Char
+
+func main(): Unit {
+  Console.println(toString(asciiToUpper('a')))
+}
+LYR
+
+"$lyric_bin" build --target native "$work/clause.l" -o "$work/clause"
 "$lyric_bin" build --target native "$work/own.l" -o "$work/own"
 "$lyric_bin" build --target native "$work/str.l" -o "$work/str"
 
+out="$("$work/clause")"
+[ "$out" = "A" ] || { echo "::error::clause.l printed '$out', expected A"; exit 1; }
+grep -q '^define .*@"\?Std\.Char\.isAscii' "$work/clause.ll" || {
+  echo "::error::Std.Char.isAscii, called only by an ensures clause, was not lowered"
+  exit 1
+}
 out="$("$work/own")"
 [ "$out" = "7" ] || { echo "::error::own.l printed '$out', expected 7"; exit 1; }
 out="$("$work/str")"
@@ -80,4 +101,4 @@ grep -q '^define .*@"\?ownprobe\.Vec3\.equalsCaseInsensitive' "$work/own.ll" || 
   echo "::error::Vec3.equalsCaseInsensitive was not lowered"
   exit 1
 }
-echo "native reachability by receiver type: ok"
+echo "native reachability by receiver type and contract clause: ok"
