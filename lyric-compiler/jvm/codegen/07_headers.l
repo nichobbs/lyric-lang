@@ -5,7 +5,8 @@
 //! restored and prebuilt ones, over one interner, so a header names exactly the types the lowered bodies do.
 //! The erasure rules are the JVM's: a type parameter is `Object`, a `List`/`Map` is an `ArrayList`/`HashMap`,
 //! a slice of a scalar is its primitive array, and a generic record or union applied to arguments is `Object`
-//! except in a field of its own package (see `jvmFieldTy`).
+//! except in a field of its own package (see `jvmFieldTy`), and a
+//! `slice[T]` over a type parameter is `Object` in a field.
 package Jvm.Codegen
 
 import Std.Core
@@ -214,6 +215,8 @@ pub func jvmFieldTy(headers: in JvmHeaders, pkg: in String, t: in Ty): JvmType {
     } else {
       jvmSigTy(headers, t)
     }
+    // D1521: a `slice[T]` over a type parameter is an `Object` slot, a `byte[]` or an `Object[]` at run time.
+    case TSlice(el) -> match el { case TParam(_, _) -> jvmObjectTy(); case _ -> jvmSigTy(headers, t) }
     case _ -> jvmSigTy(headers, t)
   }
   unitStorageType(sig)
