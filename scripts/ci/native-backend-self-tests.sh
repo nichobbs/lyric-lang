@@ -261,6 +261,7 @@ LYRIC_BIN="$lyric_bin" bash scripts/ci/native-via-tir-census.sh
 "$lyric_bin" test --target native lyric-compiler/lyric/wire_di_self_test.l
 # docs/76 N-P0: path dependencies built to archives and linked, as objects, ThinLTO bitcode and under ASan.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-prebuilt-link-e2e.sh
+LYRIC_BIN="$lyric_bin" bash scripts/ci/native-prebuilt-panic-e2e.sh
 # docs/76 N-P1: consumed from the interface and archive, with each refusal (B0067, B0069, I0013).
 LYRIC_BIN="$lyric_bin" bash scripts/ci/linkage-restored-e2e.sh native
 LYRIC_BIN="$lyric_bin" bash scripts/ci/private-helper-carry-e2e.sh native
