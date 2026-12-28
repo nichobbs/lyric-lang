@@ -14,57 +14,6 @@ import Jvm.Classfile
 import Jvm.Lowering
 import Jvm.AutoFfi
 
-// The (possibly parenthesised) type arguments of an explicit `TGenericApp`
-// annotation (`Box[Coord]` -> `[Coord]`); empty for every other shape.
-func annotationGenericArgs(te: in TypeExpr): List[TypeExpr] {
-  match te.kind {
-    case TGenericApp(_, args) -> typeArgsToTypeExprs(args)
-    case TParen(inner) -> annotationGenericArgs(inner)
-    case _ -> newList()
-  }
-}
-
-// Record the generic instantiation args of a `let`/`var` binding against the
-// bound name, so a later `match <name>` recovers them (#4938).  An explicit
-// `Box[Coord]`-shaped type ANNOTATION is preferred over inferring from the
-// initialiser expression: `scrutineeGenericArgs`'s `ECall` arm resolves a
-// call's instantiation via the callee's registered `JvmFuncSig` (a real
-// `func`), which a record/union-case CONSTRUCTOR call never is — leaving
-// `val b: Box[Coord] = Box(value = ...)` with no recovered args despite the
-// annotation spelling them out directly (#5045).  Falls back to the
-// initialiser-derived args when there is no annotation (or it isn't a
-// `TGenericApp`) — e.g. `val b = Box(value = ...)` with no annotation, or a
-// union case value the annotation doesn't cover.  Remove-then-add keeps a
-// shadowing inner binding from inheriting an outer binding's stale args;
-// only non-empty arg lists are stored.
-// #7695: as `returnTypeGenericArgsFiltered`'s bail guard — an annotation
-// naming the enclosing generic record/union method's OWN type parameter
-// (`val xs: List[T] = ...` inside `Box[T]`) has nothing concrete to narrow
-// to: recording it verbatim (as the pre-fix `annotationGenericArgs` callers
-// below did, unconditionally) lets a later indexed/match read resolve `T` as
-// a bogus in-package class and crash with `NoClassDefFoundError` the first
-// time it runs. Bails to `newList()` (leaving the payload erased-`Object`,
-// the safe fallback) when ANY recovered arg mentions one of `typeParams`.
-func annotationGenericArgsFiltered(te: in TypeExpr, typeParams: in List[String]): List[TypeExpr] {
-  withoutTypeParams(annotationGenericArgs(te), typeParams)
-}
-
-// `raw`, or none when one of them names an enclosing type parameter, whose
-// instantiation is not known here.
-func withoutTypeParams(raw: in List[TypeExpr], typeParams: in List[String]): List[TypeExpr] {
-  if typeParams.count == 0 {
-    return raw
-  }
-  var i = 0
-  while i < raw.count {
-    if containsTypeParam(raw[i], typeParams) {
-      return newList()
-    }
-    i = i + 1
-  }
-  raw
-}
-
 // True when `ty` is a (possibly boxed) reference rather than a stack primitive.
 func isRefJvm(ty: in JvmType): Bool {
   match ty {
@@ -146,22 +95,4 @@ func emitUnboxObjectTo(insns: in List[LInsn], target: in JvmType): JvmType {
     }
     case _ -> JRef(className = "java/lang/Object")
   }
-}
-
-// Unwrap `TAType` args of a `TGenericApp` into their inner `TypeExpr`s
-// (skipping any `TAValue` const-generic arg, which has no JVM type shape).
-// Used to recover a nested generic instantiation (e.g. `Option[Shape]`'s own
-// `Shape` arg) so a bound name carries its OWN args forward for a later
-// match on it (#3613 nested-match follow-up).
-func typeArgsToTypeExprs(args: in List[TypeArg]): List[TypeExpr] {
-  val result: List[TypeExpr] = newList()
-  var i = 0
-  while i < args.count {
-    match args[i] {
-      case TAType(te) -> result.add(te)
-      case TAValue(_) -> ()
-    }
-    i = i + 1
-  }
-  result
 }
