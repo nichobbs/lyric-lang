@@ -100,6 +100,7 @@ declare -A WEIGHT=(
   [lyric-compiler/lyric/app_host_self_test.l]=30
   [lyric-compiler/lyric/cli_npm_shims_self_test.l]=30
   [lyric-compiler/lyric/cli_restore_self_test.l]=30
+  [lyric-compiler/lyric/callsite_self_test.l]=30
   [lyric-compiler/lyric/derives_self_test.l]=30
   [lyric-compiler/lyric/iface_items_self_test.l]=30
   [lyric-compiler/lyric/lexer_self_test.l]=30
@@ -206,6 +207,7 @@ selftest_files=(
   lyric-compiler/lyric/lint_self_test.l
   lyric-compiler/lyric/build_defines_self_test.l
   lyric-compiler/lyric/native_stdlib_cache_self_test.l
+  lyric-compiler/lyric/callsite_self_test.l
   lyric-compiler/lyric/derives_self_test.l
   lyric-compiler/lyric/mono_self_test.l
   lyric-compiler/lyric/mono_result_audit_self_test.l
