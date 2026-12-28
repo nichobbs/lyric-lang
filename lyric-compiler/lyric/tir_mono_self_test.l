@@ -381,7 +381,7 @@ func monoDiagOf(m: in Mono, code: in String): Option[MonoDiag] {
   None
 }
 
-test "an instance whose primitive argument lacks a where-bound marker is M0001 at the call (as Lyric.Mono reports it)" {
+test "an instance whose primitive argument lacks a where-bound marker is M0001 at the call" {
   val m = monoOf(
     "package App\nfunc sub2[T](a: in T, b: in T): T where T: Sub { a - b }\nfunc outer[T](a: in T, b: in T): T where T: Add { sub2(a, b) }\nfunc main(): Int { val s = outer(\"a\", \"b\")\n  0 }\n"
   )
@@ -391,7 +391,7 @@ test "an instance whose primitive argument lacks a where-bound marker is M0001 a
       assertEqual(
         d.message,
         "generic call 'sub2': type argument 'T = String' does not satisfy 'where T: Sub'",
-        "the message of Lyric.Mono"
+        "the M0001 message"
       )
       match d.span {
         case Some(sp) -> {

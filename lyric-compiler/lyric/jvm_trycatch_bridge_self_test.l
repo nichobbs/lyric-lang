@@ -226,4 +226,3 @@ test "known-class-no-field member access on an extern JDK receiver aborts codege
     "diagnostic keeps its explanatory text (got: " + caughtMessage + ")"
   )
 }
-

@@ -45,7 +45,11 @@ import Std.Testing
 test "#5196: match on a restored-returned Some Option[Uuid] (extern value-type T)" {
   val parsed = parseUuidOpt("550e8400-e29b-41d4-a716-446655440000")
   match parsed {
-    case Some(u) -> assertEqual(uuidToString(u), "550e8400-e29b-41d4-a716-446655440000", "parseUuidOpt should return the parsed Uuid")
+    case Some(u) -> assertEqual(
+      uuidToString(u),
+      "550e8400-e29b-41d4-a716-446655440000",
+      "parseUuidOpt should return the parsed Uuid"
+    )
     case None -> assertTrue(false, "parseUuidOpt should return Some for valid input")
   }
 }

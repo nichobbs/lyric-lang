@@ -68,7 +68,11 @@ test "translate falls back to the configured fallback locale" {
     "configured_fallback",
     { path ->
       match loadStore(path, "fr") {
-        case Ok(handle) -> assertEqual(translate(handle, "farewell", "de"), "Au revoir.", "unknown locale de falls back to fr")
+        case Ok(handle) -> assertEqual(
+          translate(handle, "farewell", "de"),
+          "Au revoir.",
+          "unknown locale de falls back to fr"
+        )
         case Err(e) -> panic("loadStore failed: " + e)
       }
     }

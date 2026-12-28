@@ -417,7 +417,7 @@ Phase 6 (examples & docs)
 
 ## Notes
 
-- **Monomorphisation**: Reified CLR generics work for value-typed and reference-typed payloads alike on the self-hosted MSIL path; same-package generic specialisation also runs via `Lyric.Mono` (D-progress-229). The M1.4 "obj-typed Option/Result" carve-out is historical.
+- **Monomorphisation**: Reified CLR generics work for value-typed and reference-typed payloads alike on the self-hosted MSIL path; generic functions are specialised on the typed IR by `Lyric.Tir.Mono` (D1592). The M1.4 "obj-typed Option/Result" carve-out is historical.
 - **FFI strategy**: `extern package` / `extern type` declarations in `.l` files (under `lyric-stdlib/std/_kernel/`) list the BCL surface. The self-hosted MSIL bridge resolves these via reflection-driven token tables (`Msil.Ffi`); the F# bootstrap emitter retains its pre-existing hand-routed FFI as part of stage 0.
 - **Error propagation**: The `?` operator (if implemented) will turn `Result` failures into early returns; currently explicit `unwrapOr` or pattern matching.
 - **Async boundaries**: All async stdlib functions use `async func` and return `Task[T]`. Real `IAsyncStateMachine` synthesis shipped during the C2 chain (D-progress-033..076); the M1.4 blocking shim has been removed.

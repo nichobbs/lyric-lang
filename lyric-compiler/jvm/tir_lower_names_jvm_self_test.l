@@ -140,11 +140,7 @@ test "an AST copy of a generic of another package may carry the __in__ alias of 
         "start__in__Ui_Grid__Customers_Domain_Customer",
         "the alias goes after the base name"
       )
-      assertEqual(
-        withoutInAlias(n, "start__in__Ui_Grid__Customers_Domain_Customer"),
-        n.fullName,
-        "and comes off again"
-      )
+      assertEqual(withoutInAlias(n, "start__in__Ui_Grid__Customers_Domain_Customer"), n.fullName, "and comes off again")
       assertEqual(withoutInAlias(n, "start__Customer"), "start__Customer", "a name without it is unchanged")
     }
     case None -> assertTrue(false, "the key names a top-level function")

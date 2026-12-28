@@ -511,7 +511,12 @@ func boundaryExitChecks(
       match checker {
         case Some(c) -> acc.add(
           SpannedExpr(
-            expr = checkerHolds(c, mkPath(p.name, p.span), p.span, boundaryGenericType(p.ty, selfType).isSome()),
+            expr = checkerHolds(
+              c,
+              mkPath(p.name, p.span),
+              p.span,
+              boundaryGenericType(p.ty, selfType).isSome()
+            ),
             span = p.span,
             message = "InvariantViolated: " + owner + " parameter " + p.name
           )
