@@ -335,9 +335,11 @@ mixed_fails() { # what, grep pattern
   grep -q "$2" "$work/mixed-drift.log" || { cat "$work/mixed-drift.log"; echo "::error::$1: B0068 not reported"; exit 1; }
 }
 perl -pi -e 's/^  side: Int$/  side: Int\n  tag: Int = 0/' "$work/shared/src/lib.l"
+grep -q 'tag: Int = 0' "$work/shared/src/lib.l" || { echo "::error::the record edit did not apply"; exit 1; }
 mixed_fails "a source dependency with a changed record" "B0068.*Np.Shared::Square.*has changed"
 cp "$work/shared.orig" "$work/shared/src/lib.l"
-perl -pi -e 's/^pub func totalArea(first: in Shape, second: in Shape): Int {$/pub func totalArea(first: in Shape, second: in Shape, extra: in Int = 0): Int {/' "$work/shared/src/lib.l"
+perl -pi -e 's/^\Qpub func totalArea(first: in Shape, second: in Shape): Int {\E$/pub func totalArea(first: in Shape, second: in Shape, extra: in Int = 0): Int {/' "$work/shared/src/lib.l"
+grep -q 'extra: in Int = 0' "$work/shared/src/lib.l" || { echo "::error::the signature edit did not apply"; exit 1; }
 mixed_fails "a source dependency with a changed signature" "B0068.*Np.Shared::totalArea"
 cp "$work/shared.orig" "$work/shared/src/lib.l"
 for lib in a b; do
