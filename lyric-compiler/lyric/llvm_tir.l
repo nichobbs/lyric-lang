@@ -6286,11 +6286,16 @@ func lowerCollectionBuiltin(c: in LCtx, name: in String, ins: in List[TExpr]): O
 
 /// `panic(message)`: the message as a C string, the package label and the line, then no way on.
 func lowerPanicCall(c: in LCtx, msg: in TExpr, line: in Int): Val {
+  // The message's temporaries belong to the panic path: released by the enclosing statement, their releases would
+  // run on the paths that never built them (an `assert` or a branch that does not panic).
+  pushTemps(c)
   val m = borrow(c, lowerExpr(c, msg))
   if not isStringN(m.ty) {
+    popTemps(c)
     return unsupported(c, "a panic message that is no string")
   }
   panicWithString(c, m, line)
+  popTemps(c)
   unitVal()
 }
 

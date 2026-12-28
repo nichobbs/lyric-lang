@@ -10230,7 +10230,8 @@ pub func codegenNativeBundle(
       owners[irName] = u.pkgName
       // Every member (a dot-named function, a record, impl or protected method) and every declaration with a
       // visibility is exported; a private top-level function only when the interface names it (the bridge adds those).
-      if isSome(fn.visibility) or isBodyMethodFn(fn) or Str.contains(fn.name, ".") or (ui == 0 and fn.name == "main") {
+      // The caller-side entry points of a `pub` function (docs/70 §10.2) are called from other packages.
+      if isSome(fn.visibility) or isBodyMethodFn(fn) or Str.contains(fn.name, ".") or (ui == 0 and fn.name == "main") or Str.startsWith(fn.name, "__lyric_pre_") or Str.startsWith(fn.name, "__lyric_body_") {
         exported[irName] = true
       }
       if not mapsByPkg.containsKey(u.pkgName) {
