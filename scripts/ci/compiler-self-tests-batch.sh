@@ -260,6 +260,7 @@ selftest_files=(
   lyric-compiler/lyric/test_synth_self_test.l
   lyric-compiler/lyric/coverage_self_test.l
   lyric-compiler/lyric/manifest_self_test.l
+  lyric-compiler/lyric/satellites_self_test.l
   lyric-compiler/lyric/layers_self_test.l
   lyric-compiler/lyric/cli_restore_self_test.l
   lyric-compiler/lyric/cli_npm_shims_self_test.l

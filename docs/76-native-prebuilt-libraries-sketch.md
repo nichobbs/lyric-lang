@@ -292,9 +292,10 @@ A library that supports native (D603) is published as a main package and **one
 satellite NuGet package per triple** (Q-NP-002). Maven is not involved.
 
 - **Naming.** `<PackageId>.lyric-native.<triple>`, at exactly the main package's
-  version. NuGet IDs are at most 100 characters and the longest suffix is 38, so
-  `lyric publish` refuses a native library whose ID is longer than 62, and
-  refuses any ordinary package whose ID contains `.lyric-native.`.
+  version. NuGet IDs are at most 100 characters and the longest suffix is 39, so
+  `lyric publish` refuses a native library whose ID is longer than 61, and
+  refuses any ordinary package whose ID contains `.lyric-native.` (B0071,
+  D1581). A satellite over the 250 MB package limit is B0072.
 - **Satellite content.** Only the `lyric-native/` tree of §2. It has no `lib/`
   folder and no NuGet dependencies, and it is tagged `lyric-native-satellite` so
   `lyric search` leaves it out. It is **not** a NuGet dependency of the main
@@ -314,7 +315,8 @@ satellite NuGet package per triple** (Q-NP-002). Maven is not involved.
 
   `content_sha512` is computed over the sorted `(path, SHA-512)` list of the
   satellite's `lyric-native/` files, not over the `.nupkg`: nuget.org adds a
-  repository signature, which changes the package bytes.
+  repository signature, which changes the package bytes. D1581 fixes the byte
+  form.
 - **Triples.** All supported triples by default, narrowed by
   `[native] publish_triples` (Q-NP-009). Any triple or variant that fails to
   build fails the publish before anything is pushed.
@@ -573,8 +575,11 @@ order.
 A library is built into the per-package archive set of §2 with the internal switch
 `LYRIC_NATIVE_LIBRARY_DIR=<dir>` (N-P3, first slice): `lib<Pkg>.a`, `lib<Pkg>.lto.a`, `<Pkg>.lyri` and
 `<Pkg>.native.toml` for each of the project's own packages, its dependencies compiled beside them and not kept. A
-consumer links the objects unless the record has bitcode only. Satellites, the index, publish and restore are the
-slices still to come.
+consumer links the objects unless the record has bitcode only. `lyric publish` builds, packs and pushes the host triple's satellite and the
+index behind `LYRIC_NATIVE_SATELLITES=1`, off until restore can fetch a
+satellite; it does not yet download one back to check it (§8.2 step 3).
+Restore, the lock records, consuming a restored library and variants are still
+to come.
 
 Not done yet: the record has no dependency versions (N-P3), and `lld` older than
 the bitcode's `llvm_major` is not diagnosed before the link (with `--lto`, N-P3).

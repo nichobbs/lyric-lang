@@ -14,6 +14,7 @@ import Std.Char as Ch
 import Std.ProcessCapture as ProcessCapture
 import Std.Time as Time
 import Lyric.Manifest as Mf
+import Lyric.Satellites as Sat
 import Lyric.Pack as Pack
 import Lyric.Workspace as Ws
 import Lyric.Discovery as Disc
@@ -42,6 +43,7 @@ pub func buildPublishNuspec(
   absDllPath: in String,
   dllBase: in String,
   targetTags: in String,
+  extraFiles: in String = "",
 ): String {
   var nuspec = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
   nuspec = nuspec + "<package>\n"
@@ -60,6 +62,7 @@ pub func buildPublishNuspec(
   nuspec = nuspec + "    <file src=\"" + Pack.xmlEscape(absDllPath) + "\" target=\"lib/" + DT.dotnetTfm() + "/" +
     Pack.xmlEscape(dllBase) +
     "\" />\n"
+  nuspec = nuspec + extraFiles
   nuspec = nuspec + "  </files>\n"
   nuspec = nuspec + "</package>\n"
   nuspec
@@ -680,6 +683,13 @@ func cmdPublish(argv: in slice[String]): Int {
   }
 
   val pkg: Mf.PackageSection = manifest.packageSection
+  match Sat.packageIdProblem(pkg.name, Mf.packageSupportsTarget(pkg, "native")) {
+    case Some(msg) -> {
+      printErr(msg)
+      return 1
+    }
+    case None -> ()
+  }
   match pkg.stability {
     case Some(Incomplete) -> {
       printErr(incompletePublishMessage(pkg.name, mfPath))
@@ -806,6 +816,17 @@ func cmdPublish(argv: in slice[String]): Int {
   // dependencies are pure metadata: pack copies them straight into the
   // package's own <dependencies> without ever contacting the feed, so
   // publishing an interdependent set in one run never blocks on indexing.
+  val satellites = if satellitesRequested(pkg) {
+    match packSatellites(manifest, mfPath, mfText, effectiveVersion, outDir) {
+      case Ok(set) -> Some(value = set)
+      case Err(why) -> {
+        printErr("publish: " + why)
+        return 1
+      }
+    }
+  } else {
+    None
+  }
   val nuspec = buildPublishNuspec(
     pkg.name,
     effectiveVersion,
@@ -816,10 +837,24 @@ func cmdPublish(argv: in slice[String]): Int {
     nuspecDeps,
     absDllPath,
     dllBase,
-    Mf.packageTargetTags(pkg)
+    Mf.packageTargetTags(pkg),
+    match satellites { case Some(set) -> set.indexFileElement; case None -> "" }
   )
 
-  packAndPush(manifest, mfDir, effectiveVersion, nuspec, outDir, registryUrl, apiKey, skipDuplicate)
+  match satellites {
+    case None -> packAndPush(manifest, mfDir, effectiveVersion, nuspec, outDir, registryUrl, apiKey, skipDuplicate)
+    case Some(set) -> pushSatelliteSet(
+      manifest,
+      mfDir,
+      effectiveVersion,
+      nuspec,
+      outDir,
+      set,
+      registryUrl,
+      apiKey,
+      skipDuplicate
+    )
+  }
 }
 
 // Publishes a source generator (D266): packs it as a plugin artifact for
@@ -918,8 +953,7 @@ func publishGenerator(
   packAndPush(manifest, mfDir, effectiveVersion, nuspec, outDir, registryUrl, apiKey, skipDuplicate)
 }
 
-// Packs `nuspec` into `<outDir>/<name>.<version>.nupkg`, signs the package
-// when LYRIC_NUGET_SIGNING_CERT names a certificate, and pushes it.
+// Packs `nuspec` and pushes it (`packPackage`, `pushPackage`).
 func packAndPush(
   manifest: in Mf.Manifest,
   mfDir: in String,
@@ -930,23 +964,36 @@ func packAndPush(
   apiKey: in Option[String],
   skipDuplicate: in Bool,
 ): Int {
-  val pkg: Mf.PackageSection = manifest.packageSection
+  val id = manifest.packageSection.name
+  match packPackage(id, mfDir, effectiveVersion, nuspec, outDir) {
+    case Ok(nupkgPath) -> pushPackage(manifest, id, effectiveVersion, nupkgPath, registryUrl, apiKey, skipDuplicate)
+    case Err(why) -> {
+      printErr("publish: " + why)
+      1
+    }
+  }
+}
+
+// Packs `nuspec` into `<outDir>/<id>.<version>.nupkg` and signs the package when LYRIC_NUGET_SIGNING_CERT names a
+// certificate.  Each id packs in its own directory under `obj/lyric-pack`, so that a set of packages does not share a
+// restore.
+func packPackage(
+  id: in String, mfDir: in String, effectiveVersion: in String, nuspec: in String, outDir: in String
+): Result[String, String] {
   // The pack project lives in its own directory: `dotnet pack` writes
   // `obj/project.assets.json` beside its csproj, and in `mfDir` that would
   // replace the NuGet restore that later builds of this library read (#10352).
-  val packDir = Path.join(Path.join(mfDir, "obj"), "lyric-pack")
+  val packDir = Path.join(Path.join(Path.join(mfDir, "obj"), "lyric-pack"), id)
   match File.createDir(packDir) {
     case Ok(_) -> ()
     case Err(e) -> {
-      printErr("publish: cannot create " + packDir + ": " + IOError.message(e))
-      return 1
+      return Err(error = "cannot create " + packDir + ": " + IOError.message(e))
     }
   }
-  val tmpNuspec = Path.join(packDir, pkg.name + "-" + effectiveVersion + "-publish.nuspec")
+  val tmpNuspec = Path.join(packDir, id + "-" + effectiveVersion + "-publish.nuspec")
   match File.writeText(tmpNuspec, nuspec) {
     case Err(e) -> {
-      printErr("publish: cannot write temp nuspec: " + IOError.message(e))
-      return 1
+      return Err(error = "cannot write temp nuspec: " + IOError.message(e))
     }
     case Ok(_) -> ()
   }
@@ -968,11 +1015,10 @@ func packAndPush(
   csproj = csproj + "  </PropertyGroup>\n"
   csproj = csproj + "</Project>\n"
 
-  val tmpCsproj = Path.join(packDir, pkg.name + "-" + effectiveVersion + "-publish.csproj")
+  val tmpCsproj = Path.join(packDir, id + "-" + effectiveVersion + "-publish.csproj")
   match File.writeText(tmpCsproj, csproj) {
     case Err(e) -> {
-      printErr("publish: cannot write temp csproj: " + IOError.message(e))
-      return 1
+      return Err(error = "cannot write temp csproj: " + IOError.message(e))
     }
     case Ok(_) -> ()
   }
@@ -989,15 +1035,14 @@ func packAndPush(
   val packExit = match Process.run("dotnet", packArgs) {
     case Ok(code) -> code
     case Err(e) -> {
-      printErr("publish: dotnet pack failed: " + IOError.message(e))
-      return 1
+      return Err(error = "dotnet pack failed: " + IOError.message(e))
     }
   }
   if packExit != 0 {
-    return packExit
+    return Err(error = "dotnet pack exited with " + packExit.toString())
   }
 
-  val nupkgPath = Path.join(outDir, pkg.name + "." + effectiveVersion + ".nupkg")
+  val nupkgPath = Path.join(outDir, id + "." + effectiveVersion + ".nupkg")
   Console.println("publish: packed " + nupkgPath)
 
   // Sign the .nupkg if LYRIC_NUGET_SIGNING_CERT points at a PFX file.
@@ -1033,16 +1078,27 @@ func packAndPush(
     val signExit = match Process.run("dotnet", signArgs) {
       case Ok(code) -> code
       case Err(e) -> {
-        printErr("publish: dotnet nuget sign failed: " + IOError.message(e))
-        return 1
+        return Err(error = "dotnet nuget sign failed: " + IOError.message(e))
       }
     }
     if signExit != 0 {
-      return signExit
+      return Err(error = "dotnet nuget sign exited with " + signExit.toString())
     }
     Console.println("publish: signed " + nupkgPath)
   }
+  Ok(value = nupkgPath)
+}
 
+// Pushes the packed `nupkgPath` of `id` to the registry the arguments or the manifest name.
+func pushPackage(
+  manifest: in Mf.Manifest,
+  id: in String,
+  effectiveVersion: in String,
+  nupkgPath: in String,
+  registryUrl: in Option[String],
+  apiKey: in Option[String],
+  skipDuplicate: in Bool,
+): Int {
   // Determine push registry and API key.
   val pushRegistry = match registryUrl {
     case Some(url) -> url
@@ -1088,7 +1144,7 @@ func packAndPush(
     return pushExit
   }
 
-  Console.println("publish: pushed " + pkg.name + " " + effectiveVersion + " to " + pushRegistry)
+  Console.println("publish: pushed " + id + " " + effectiveVersion + " to " + pushRegistry)
   0
 }
 
@@ -1243,7 +1299,9 @@ func cmdSearch(argv: in slice[String]): Int {
               d
             }
           }
-          val supported = Str.isEmpty(targetFilter) or Mf.tagsSupportTarget(searchResultTags(entry), targetFilter)
+          val tags = searchResultTags(entry)
+          val supported = not Str.contains(tags, Sat.satelliteTag) and
+            (Str.isEmpty(targetFilter) or Mf.tagsSupportTarget(tags, targetFilter))
           if versionVal != "" and supported {
             results.add(idVal + "\t" + versionVal + "\t" + descVal)
           }
