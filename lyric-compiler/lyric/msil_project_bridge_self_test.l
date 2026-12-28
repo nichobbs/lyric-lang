@@ -1918,6 +1918,50 @@ test "cross-package non-function `pub alias` resolves via cctx.aliasTargets (#64
   )
 }
 
+// ─── Headers typed from the typed IR (docs/70 phase 4, #8894) ──────────────
+// Record, union and distinct-type headers are built from the resolved declarations: a generic type's parameters,
+// an alias imported from another package, a value type from a package the consumer never imports.
+test "type headers: generic type, imported alias and a type the consumer does not import (#8894)" {
+  val packages: List[ProjectPackagePayload] = newList()
+  packages.add(
+    mkPkg(
+      "Hdr.Base",
+      "package Hdr.Base\n" + "\n" + "pub type Score = Int range 0 ..= 100\n" + "pub record Point { x: Int; y: Int }\n"
+    )
+  )
+  packages.add(
+    mkPkg(
+      "Hdr.Lib",
+      "package Hdr.Lib\n" + "import Std.Core\n" + "import Std.Collections\n" + "import Hdr.Base\n" + "\n" +
+        "pub alias Scores = List[Score]\n" +
+        "pub record Box[T] { item: T; all: List[T]; arr: slice[T] }\n" +
+        "pub record Holder { at: Point; scores: Scores; box: Box[Score]; table: Map[String, Point] }\n" +
+        "pub union Shape[A] {\n  case One(value: A)\n  case Many(values: List[A], at: Point)\n}\n" +
+        "pub func mkHolder(): Holder {\n" +
+        "  val s: Score = Score.from(42)\n" +
+        "  val xs: List[Score] = newList()\n  xs.add(s)\n" +
+        "  val m: Map[String, Point] = newMap()\n  m.add(\"a\", Point(x = 1, y = 2))\n" +
+        "  Holder(at = Point(x = 3, y = 4), scores = xs, box = Box(item = s, all = xs, arr = [s]), table = m)\n}\n"
+    )
+  )
+  packages.add(
+    mkPkg(
+      "Hdr.App",
+      "package Hdr.App\n" + "import Std.Core\n" + "import Std.Collections\n" + "import Hdr.Lib\n" + "\n" +
+        "func main(): Unit {\n" +
+        "  val h = mkHolder()\n" +
+        "  val sh: Shape[Int] = Many(values = newList(), at = h.at)\n" +
+        "  val n = match sh {\n    case Many(_, p) -> p.x + p.y\n    case One(v) -> v\n  }\n" +
+        "  println((h.scores.count + h.box.arr.length + h.table.count + n).toString())\n" +
+        "  println(h.box.item.toInt().toString())\n" +
+        "}\n"
+    )
+  )
+  val result = compileAndRunWithStdlib("hdrtir", packages, "Hdr")
+  assertEqualInt(result.exitCode, 0, "hdrtir: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "10\n42", "hdrtir: stdout")
+}
+
 // ─── Regression: cross-package recursive union field resolution (#4726) ────
 // A consumer package pattern-matching a recursive union case (whose field
 // type references the union itself, e.g. `YSequence(items: List[YamlValue])`)

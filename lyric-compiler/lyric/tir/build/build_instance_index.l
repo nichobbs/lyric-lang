@@ -77,6 +77,11 @@ func resolvedTy(ctx: in TyConvCtx, te: in TypeExpr): Option[Ty] {
 
 /// The class of the instance `t` (read with `ctx`) names, when the index has one.
 func classOfTy(ix: in InstanceTypeIndex, ctx: in TyConvCtx, t: in Ty): Option[String] {
+  instanceClassOfNamed(ix, ctx.tbl.interner, t)
+}
+
+/// The class of the instance the resolved type `t` names, when the index has one.
+pub func instanceClassOfNamed(ix: in InstanceTypeIndex, interner: in DefPathInterner, t: in Ty): Option[String] {
   match t {
     case TNamed(sym, args) -> {
       for inst in ix.instances {
@@ -87,7 +92,7 @@ func classOfTy(ix: in InstanceTypeIndex, ctx: in TyConvCtx, t: in Ty): Option[St
       if ix.recorded.count == 0 {
         None
       } else {
-        mapGet(ix.recorded, canonicalTyKey(ctx.tbl.interner, t))
+        mapGet(ix.recorded, canonicalTyKey(interner, t))
       }
     }
     case _ -> None
