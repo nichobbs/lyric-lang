@@ -5910,10 +5910,14 @@ func lowerSpawn(c: in LCtx, inner: in TExpr): Val {
         } else {
           unsupported(c, "a spawn of a generic call")
         }
-        case None -> unsupported(
-          c,
-          "a spawn of a synchronous call"
-        )
+        case None -> {
+          // An instance of an `async` generic is named when the code generator instantiates it (`needFns`), after
+          // which this function is lowered again.
+          if not isSome(mapGet(c.env.fnNames, sym.id)) and not listContainsInt(c.env.needFns, sym.id) {
+            c.env.needFns.add(sym.id)
+          }
+          unsupported(c, "a spawn of a synchronous call")
+        }
       }
       case _ -> unsupported(c, "a spawn of this call")
     }
