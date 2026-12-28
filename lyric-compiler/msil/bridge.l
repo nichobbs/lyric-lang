@@ -169,8 +169,15 @@ func msilBundleTir(
   }
   // A generic `toString` at a structured type needs the renderer the checker wrote for it (D1093): before the passes.
   val shown = pipeShowHelpersTir(interner, allBuilds)
-  val prop = pipePropagateTir(interner, shown.builds).pkgs
-  val propagated1 = if prop.count == shown.builds.count { prop } else { shown.builds }
+  val ownNames: Map[String, Bool] = newMap()
+  for b in builds {
+    if not depNames.containsKey(b.pkg.name) {
+      ownNames.add(b.pkg.name, true)
+    }
+  }
+  val called = pipeCallsiteTir(interner, shown.builds, ownNames)
+  val prop = pipePropagateTir(interner, called).pkgs
+  val propagated1 = if prop.count == called.count { prop } else { called }
   // `ULong` conversions (D278) are blocks over a `CvReinterpret`; the unsigned types are signed slots here (D1201).
   // A loop's `invariant:` clauses become asserts at the head of the body and after a loop that ends normally (D510); the
   // checks are not gated by the contracts policy (#7645), as the AST elaborator's are not.

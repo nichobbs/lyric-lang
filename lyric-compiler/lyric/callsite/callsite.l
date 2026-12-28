@@ -35,7 +35,7 @@ pub val siteParam: String = "__lyric_site"
 
 /// Whether `decl`, declared `pub`, gets the two entry points.
 pub func expandable(decl: in FunctionDecl): Bool {
-  if decl.isAsync or not isSome(decl.body) or decl.name.startsWith("__") {
+  if decl.isAsync or not isSome(decl.body) or decl.name.startsWith("__") or decl.name.contains(".") {
     return false
   }
   for a in decl.annotations {
@@ -137,8 +137,24 @@ pub func expandEntries(file: in SourceFile, origins: in Map[String, Span]): Sour
         val isPublic = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
         if isPublic and expandable(decl) {
           val batch: List[Item] = newList()
-          batch.add(Item(docComments = newList(), annotations = newList(), visibility = None, kind = IFunc(decl = preDecl(decl)), span = it.span))
-          batch.add(Item(docComments = newList(), annotations = newList(), visibility = None, kind = IFunc(decl = bodyDecl(decl)), span = it.span))
+          batch.add(
+            Item(
+              docComments = newList(),
+              annotations = newList(),
+              visibility = None,
+              kind = IFunc(decl = preDecl(decl)),
+              span = it.span
+            )
+          )
+          batch.add(
+            Item(
+              docComments = newList(),
+              annotations = newList(),
+              visibility = None,
+              kind = IFunc(decl = bodyDecl(decl)),
+              span = it.span
+            )
+          )
           for g in respanGenerated(file, batch, base, it.span, origins) {
             items.add(g)
           }

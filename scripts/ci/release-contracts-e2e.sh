@@ -431,6 +431,86 @@ for target in "${targets[@]}"; do
     fi
   done
 done
+# Caller-side checks (docs/70 section 10.2): a violated `requires:` of another package of the build names the caller's
+# line, in every profile, and a call inside the callee's package keeps the callee's own check.
+mkdir -p "$work/caller/src/money" "$work/caller/src/app"
+cat > "$work/caller/lyric.toml" <<'EOF2'
+[package]
+name = "Caller"
+version = "0.1.0"
+
+[project]
+name = "Caller"
+output = "single"
+output_assembly = "Caller.dll"
+
+[project.packages]
+"Money" = "src/money"
+"App" = "src/app"
+EOF2
+cat > "$work/caller/src/money/money.l" <<'EOF2'
+package Money
+
+pub func withdraw(balance: Int, amount: Int): Int
+  requires: amount <= balance
+{
+  balance - amount
+}
+
+pub func same[T](x: in T, n: Int): T
+  requires: n > 0
+{
+  x
+}
+
+pub func own(a: Int): Int {
+  withdraw(a, a + 1)
+}
+EOF2
+cat > "$work/caller/src/app/app.l" <<'EOF2'
+package App
+
+import Std.Core
+import Money
+
+func main(): Int {
+  println("ok ${withdraw(10, 3)}")
+  println("same ${same("x", 1)}")
+  println("bad ${withdraw(1, 5)}")
+  return 0
+}
+EOF2
+for target in "${targets[@]}"; do
+  for profile in debug release; do
+    flags=(--target "$target")
+    if [[ $profile == release ]]; then
+      flags+=(--release)
+      [[ "$target" != native ]] && flags+=(--shape portable)
+    fi
+    rm -rf "$work/caller/bin"
+    if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" "${flags[@]}" >"$work/build.log" 2>&1; then
+      echo "::error::caller-check ($profile) build failed on --target $target" >&2
+      cat "$work/build.log" >&2
+      fail=1
+      continue
+    fi
+    set +e
+    case "$target" in
+      dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+      jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+      native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+    esac
+    status=$?
+    set -e
+    if [[ $status -eq 0 ]] || ! grep -qx "ok 7" "$work/run.log" || ! grep -qx "same x" "$work/run.log" ||
+      ! grep -q "PreconditionViolated: Money.withdraw requires amount <= balance (called at App/app.l:9:" "$work/run.log"; then
+      echo "::error::caller-check ($profile) on --target $target: expected the caller's line in the violation (exit $status)" >&2
+      cat "$work/run.log" >&2
+      fail=1
+    fi
+  done
+done
+
 if [[ $fail -ne 0 ]]; then
   exit 1
 fi

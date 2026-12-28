@@ -89,6 +89,8 @@ import Lyric.Tir.Loops as TirLoops
 import Lyric.Tir.Unsigned as TirUnsigned
 import Lyric.Tir.AwaitHoist as TirAwaitHoist
 import Lyric.Tir.Contracts as TirContracts
+import Lyric.CallsiteExpand.{expandEntries}
+import Lyric.Tir.Callsite as TirCallsite
 import Lyric.Tir.Erase as TirErase
 import Lyric.Resolve as Resolve
 import Lyric.IfaceBuild as IfaceBuild
@@ -2966,6 +2968,34 @@ func pipeReportPropagateCensus(label: in String, tbl: in SymbolTable, pb: in Tir
   }
 }
 
+/// `bundle` with every cross-package call of a function with preconditions checked at the caller (docs/70 §10.2),
+/// between the packages `ownNames` names (the build's own; a library already compiled, the standard library included,
+/// is called as before). Run on a freshly built bundle, whose packages still hold their file tables.
+pub func pipeCallsiteTir(
+  interner: in DefPathInterner,
+  bundle: in List[TirBuild.PackageBuild],
+  ownNames: in Map[String, Bool],
+): List[TirBuild.PackageBuild] {
+  val own: List[TirBuild.PackageBuild] = newList()
+  for pb in bundle {
+    if ownNames.containsKey(pb.pkg.name) {
+      own.add(pb)
+    }
+  }
+  val done = TirCallsite.rewriteCallsites(interner, own, newList())
+  val res: List[TirBuild.PackageBuild] = newList()
+  var k = 0
+  for pb in bundle {
+    if ownNames.containsKey(pb.pkg.name) {
+      res.add(done[k])
+      k = k + 1
+    } else {
+      res.add(pb)
+    }
+  }
+  res
+}
+
 /// `bundle` with every function's contracts lowered into its body (docs/70 §7.2, D502): the TIR counterpart of
 /// `ContractElaborator.elaborateFile`, run on the output of `pipeMonoTir` or on a built package directly.
 pub func pipeContractsTir(
@@ -4341,7 +4371,10 @@ pub func pipeCheckAndMono(
   val derivedFile = deriveFileWithImports(fileIn, deriveImports, opts.sink.origins)
   // Then the weave, so the checker sees and checks the wrappers like code the
   // user wrote (D391, D392).
-  val file0 = match pipeWeaveEarly(derivedFile, importedPkgs, opts) { case Some(f) -> f; case None -> return None }
+  val woven = match pipeWeaveEarly(derivedFile, importedPkgs, opts) { case Some(f) -> f; case None -> return None }
+  // The precondition and body entries of public functions (docs/70 §10.2), after the weave so they carry the
+  // composed contracts.
+  val file0 = expandEntries(woven, opts.sink.origins)
   val front = match pipeCheckFront(file0, importedPkgs, opts, opts.sink) { case Some(f) -> f; case None -> return None }
   val tcRes = front.tcRes
   val valueSites = front.valueSites

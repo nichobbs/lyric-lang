@@ -1,0 +1,336 @@
+//! callsite_rewrite.l - Lyric.Tir.Callsite: caller-side precondition checks (docs/70 §10.2).
+//!
+//! A direct call of a function of another package of the bundle that has the entry points `Lyric.CallsiteExpand`
+//! appended becomes: bind the arguments, call `__lyric_pre_<f>(args.., site)`, call `__lyric_body_<f>(args..)`.
+//! A precondition failure then names the caller's site, and no precondition is evaluated twice. A call inside the
+//! callee's package, through an interface or a function value, or of a function without the entries, is left alone
+//! and keeps the callee's own check.
+package Lyric.Tir.Callsite
+
+import Std.Core
+import Std.Collections
+import Std.Path as Path
+import Lyric.Symbols
+import Lyric.Tir
+import Lyric.Tir.Build
+import Lyric.Tir.Walk
+import Lyric.CallsiteExpand
+
+record Entry {
+  pre: TFnDecl
+  body: TFnDecl
+  preSym: TSymEntry
+  bodySym: TSymEntry
+}
+
+/// What the rewrite of one package needs: the calling function's package, the file table, the counters, and the
+/// symbols it adds.
+record Ctx {
+  pkg: List[String]
+  files: List[String]
+  nextNode: List[Int]
+  nextLocal: List[Int]
+  used: List[TSymEntry]
+}
+
+func firstNodeId(): Int {
+  800000000
+}
+
+func firstLocalId(): Int {
+  1600000000
+}
+
+// `(package, simple name)` of a DefPath key `Pkg::name(params)`, or None for a member of a type.
+func keyParts(key: in String): Option[(String, String)] {
+  val sep = indexOfSep(key)
+  if sep < 0 {
+    return None
+  }
+  var cut = key.length
+  var i = sep + 2
+  while i < key.length {
+    if key.substring(i, 1) == "(" {
+      cut = i
+      i = key.length
+    }
+    i = i + 1
+  }
+  val name = key.substring(sep + 2, cut - sep - 2)
+  if name.contains("::") {
+    return None
+  }
+  Some(value = (key.substring(0, sep), name))
+}
+
+func indexOfSep(key: in String): Int {
+  var i = 0
+  while i + 1 < key.length {
+    if key.substring(i, 2) == "::" {
+      return i
+    }
+    i = i + 1
+  }
+  -1
+}
+
+func symEntryOf(pb: in PackageBuild, sym: in SymbolId): Option[TSymEntry] {
+  for e in pb.pkg.symbols {
+    if e.sym.id == sym.id {
+      return Some(value = e)
+    }
+  }
+  None
+}
+
+// The helpers of every expanded function of `pkgs`, by the function's symbol id. A name with two helpers of one
+// parameter count is matched by parameter types; a helper that cannot be told apart is left out.
+func collectEntries(it: in DefPathInterner, pkgs: in List[PackageBuild]): Map[Int, Entry] {
+  val res: Map[Int, Entry] = newMap()
+  for pb in pkgs {
+    val pres: List[TFnDecl] = newList()
+    val bodies: List[TFnDecl] = newList()
+    val originals: List[TFnDecl] = newList()
+    for f in pb.pkg.funcs {
+      match simpleName(it, f.sym) {
+        case Some(n) -> {
+          if n.startsWith(preName("")) {
+            pres.add(f)
+          } else if n.startsWith(bodyName("")) {
+            bodies.add(f)
+          } else {
+            originals.add(f)
+          }
+        }
+        case None -> ()
+      }
+    }
+    if pres.count == 0 {
+      continue
+    }
+    for f in originals {
+      val name = match simpleName(it, f.sym) { case Some(n) -> n; case None -> continue }
+      val pre = helperOf(it, pres, preName(name), f, 1)
+      val body = helperOf(it, bodies, bodyName(name), f, 0)
+      match pre {
+        case Some(p) -> match body {
+          case Some(b) -> match symEntryOf(pb, p.sym) {
+            case Some(pe) -> match symEntryOf(pb, b.sym) {
+              case Some(be) -> res.add(
+                f.sym.id,
+                Entry(
+                  pre = p,
+                  body = b,
+                  preSym = pe,
+                  bodySym = be
+                )
+              )
+              case None -> ()
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+  }
+  res
+}
+
+func simpleName(it: in DefPathInterner, sym: in SymbolId): Option[String] {
+  match defPathKeyOf(it, sym) {
+    case Some(k) -> match keyParts(k) { case Some((_, n)) -> Some(value = n); case None -> None }
+    case None -> None
+  }
+}
+
+// The package of any DefPath key, a member of a type included.
+func packageOf(it: in DefPathInterner, sym: in SymbolId): String {
+  match defPathKeyOf(it, sym) {
+    case Some(k) -> {
+      val sep = indexOfSep(k)
+      if sep < 0 {
+        ""
+      } else {
+        k.substring(0, sep)
+      }
+    }
+    case None -> ""
+  }
+}
+
+func helperOf(
+  it: in DefPathInterner, helpers: in List[TFnDecl], name: in String, f: in TFnDecl, extra: in Int
+): Option[TFnDecl] {
+  val found: List[TFnDecl] = newList()
+  for h in helpers {
+    match simpleName(it, h.sym) {
+      case Some(n) -> if n == name and h.params.count == f.params.count + extra and h.typeParams.count == f.typeParams.count {
+        found.add(h)
+      }
+      case None -> ()
+    }
+  }
+  if found.count == 1 {
+    return Some(value = found[0])
+  }
+  for h in found {
+    var same = true
+    var i = 0
+    while i < f.params.count {
+      if not tyEq(h.params[i].local.ty, f.params[i].local.ty) {
+        same = false
+      }
+      i = i + 1
+    }
+    if same {
+      return Some(value = h)
+    }
+  }
+  None
+}
+
+func node(c: in Ctx): NodeId {
+  val n = c.nextNode[0]
+  c.nextNode[0] = n + 1
+  NodeId(id = n)
+}
+
+// The caller's site: `Pkg/file.l:line:column`. Only the file's name, so a build's output does not depend on where it ran.
+func siteText(c: in Ctx, e: in TExpr): String {
+  val at = e.span.startPos
+  val file = if at.fileId >= 0 and at.fileId < c.files.count { Path.basename(c.files[at.fileId]) } else { "?" }
+  c.pkg[0] + "/" + file + ":" + toString(at.line) + ":" + toString(at.column)
+}
+
+func addUsed(c: in Ctx, e: in TSymEntry): Unit {
+  for u in c.used {
+    if u.sym.id == e.sym.id {
+      return
+    }
+  }
+  c.used.add(e)
+}
+
+func rewriteCall(c: in Ctx, it: in DefPathInterner, entries: in Map[Int, Entry], e: in TExpr): TExpr {
+  match e.kind {
+    case XCall(callee, args) -> match callee {
+      case Direct(sym, typeArgs) -> {
+        val entry = match mapGet(entries, sym.id) { case Some(x) -> x; case None -> return e }
+        if packageOf(it, sym) == c.pkg[0] or args.count != entry.body.params.count {
+          return e
+        }
+        val stmts: List[TStmt] = newList()
+        val reads: List[TArg] = newList()
+        for a in args {
+          match a {
+            case TArgIn(value) -> {
+              val n = c.nextLocal[0]
+              c.nextLocal[0] = n + 1
+              val l = LocalDecl(id = LocalId(id = n), name = "__lyric_arg" + toString(reads.count), ty = value.ty, mutable = false)
+              val pat = TPat(id = node(c), ty = l.ty, span = value.span, kind = TpBind(decl = l, inner = None))
+              stmts.add(TStmt(id = node(c), span = value.span, kind = TsLet(pat = pat, init = value)))
+              reads.add(TArgIn(value = TExpr(id = node(c), ty = l.ty, span = value.span, kind = XLocal(local = l.id))))
+            }
+            case _ -> return e
+          }
+        }
+        val preArgs: List[TArg] = newList()
+        for r in reads {
+          match r {
+            case TArgIn(v) -> preArgs.add(TArgIn(value = v.copy(id = node(c))))
+            case _ -> ()
+          }
+        }
+        preArgs.add(
+          TArgIn(
+            value = TExpr(id = node(c), ty = tyString(), span = e.span, kind = XLit(lit = TLString(text = siteText(c, e))))
+          )
+        )
+        val check = TExpr(
+          id = node(c),
+          ty = tyUnit(),
+          span = e.span,
+          kind = XCall(callee = Direct(sym = entry.pre.sym, typeArgs = typeArgs), args = preArgs)
+        )
+        stmts.add(TStmt(id = node(c), span = e.span, kind = TsExpr(expr = check)))
+        val call = TExpr(
+          id = node(c),
+          ty = e.ty,
+          span = e.span,
+          kind = XCall(callee = Direct(sym = entry.body.sym, typeArgs = typeArgs), args = reads)
+        )
+        addUsed(c, entry.preSym)
+        addUsed(c, entry.bodySym)
+        TExpr(id = e.id, ty = e.ty, span = e.span, kind = XBlock(stmts = stmts, tail = Some(value = call)))
+      }
+      case _ -> e
+    }
+    case _ -> e
+  }
+}
+
+func filesOf(pb: in PackageBuild): List[String] {
+  val res: List[String] = newList()
+  match pb.host {
+    case Some(h) -> {
+      for f in h.file.files {
+        res.add(f.path)
+      }
+    }
+    case None -> ()
+  }
+  res
+}
+
+/// `bundle` with every cross-package direct call of an expanded function rewritten. `visible` holds packages of the
+/// build the bundle calls into but does not contain; their functions may be called, not rewritten.
+pub func rewriteCallsites(
+  interner: in DefPathInterner, bundle: in List[PackageBuild], visible: in List[PackageBuild]
+): List[PackageBuild] {
+  val all: List[PackageBuild] = newList()
+  for pb in bundle {
+    all.add(pb)
+  }
+  for pb in visible {
+    all.add(pb)
+  }
+  val entries = collectEntries(interner, all)
+  if entries.count == 0 {
+    return bundle
+  }
+  val res: List[PackageBuild] = newList()
+  for pb in bundle {
+    val nextNode: List[Int] = newList()
+    nextNode.add(firstNodeId())
+    val nextLocal: List[Int] = newList()
+    nextLocal.add(firstLocalId())
+    val caller: List[String] = newList()
+    caller.add("")
+    val c = Ctx(pkg = caller, files = filesOf(pb), nextNode = nextNode, nextLocal = nextLocal, used = newList())
+    val w = newWalker({ x: TExpr -> None }, { x: TExpr -> rewriteCall(c, interner, entries, x) })
+    val fns: List[TFnDecl] = newList()
+    for f in pb.pkg.funcs {
+      c.pkg[0] = packageOf(interner, f.sym)
+      match f.body {
+        case Some(b) -> fns.add(f.copy(body = Some(value = walkExpr(w, b))))
+        case None -> fns.add(f)
+      }
+    }
+    val syms: List[TSymEntry] = newList()
+    val have: Map[Int, Bool] = newMap()
+    for s in pb.pkg.symbols {
+      syms.add(s)
+      have.add(s.sym.id, true)
+    }
+    for u in c.used {
+      if not have.containsKey(u.sym.id) {
+        syms.add(u)
+        have.add(u.sym.id, true)
+      }
+    }
+    res.add(pb.copy(pkg = pb.pkg.copy(funcs = fns, symbols = syms)))
+  }
+  res
+}

@@ -592,6 +592,15 @@ code synthesised after type checking) close because every one of those
 paths now goes through TIR and the interface. docs/08 §9's rule that
 public-boundary checks are never elided stays.
 
+Status (D1600): between the packages of one build, a direct call of a `pub`
+top-level function with `requires:` binds its arguments, calls
+`__lyric_pre_<f>` with the caller's site and then `__lyric_body_<f>`; the
+function itself keeps its check for calls within its package, through
+interfaces and function values. The message is the clause's text plus
+`(called at <package>/<file>:<line>:<column>)`. Restored libraries, members of
+types, `async` functions, `out`/`inout` parameters and declaration sites are
+tracked in #10393.
+
 docs/08 §6.1's premise order is unchanged; only who evaluates the
 precondition premise, and therefore what the failure reports, changes. The
 §6.1 Bug table gains the call site and clause site in the message.

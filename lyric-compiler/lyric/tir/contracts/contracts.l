@@ -10,6 +10,7 @@ package Lyric.Tir.Contracts
 
 import Std.Core
 import Std.Collections
+import Std.String as Str
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -532,6 +533,39 @@ pub func ownerNameOf(key0: in String): String {
   res
 }
 
+/// The function a precondition or body entry stands for: `Pkg.__lyric_pre_f` names `Pkg.f`.
+func entryOwnerName(owner: in String): String {
+  Str.replace(Str.replace(owner, "__lyric_pre_", ""), "__lyric_body_", "")
+}
+
+/// `check`, whose message gains the caller's site: the last parameter of a precondition entry.
+func atCallSite(c: in CCtx, check: in TStmt, message: in String, d: in TFnDecl, sp: in Span): TStmt {
+  val site = d.params[d.params.count - 1].local
+  val parts: List[TExpr] = newList()
+  parts.add(
+    TExpr(id = newNode(c), ty = tyString(), span = sp, kind = XLit(lit = TLString(text = message + " (called at ")))
+  )
+  parts.add(localRead(c, site, sp))
+  parts.add(TExpr(id = newNode(c), ty = tyString(), span = sp, kind = XLit(lit = TLString(text = ")"))))
+  val interp = TExpr(id = newNode(c), ty = tyString(), span = sp, kind = XInterp(parts = parts))
+  match check.kind {
+    case TsExpr(call) -> match call.kind {
+      case XCall(callee, args) -> {
+        val newArgs: List[TArg] = newList()
+        newArgs.add(args[0])
+        newArgs.add(TArgIn(value = interp))
+        TStmt(
+          id = check.id,
+          span = check.span,
+          kind = TsExpr(expr = call.copy(kind = XCall(callee = callee, args = newArgs)))
+        )
+      }
+      case _ -> check
+    }
+    case _ -> check
+  }
+}
+
 func clauseText(texts: in List[String], i: in Int): String {
   if i < texts.count {
     texts[i]
@@ -570,7 +604,10 @@ pub func elaborateFnWith(
   }
   val c = newCCtx(nextNode)
   val sp = body.span
-  val keepPre = enabled and (not release or d.requiresPublic)
+  // The entry points of a public function (docs/70 §10.2) keep its release policy and boundary checks.
+  val isPreEntry = owner.contains("__lyric_pre_")
+  val isBodyEntry = owner.contains("__lyric_body_")
+  val keepPre = enabled and (not release or d.requiresPublic or isPreEntry)
   val keepPost = enabled and not release
   val userPre: List[TExpr] = if keepPre { runtimeCheckableClauses(c, d.preconds) } else { newList() }
   val userPost: List[TExpr] = if keepPost { runtimeCheckableClauses(c, d.postconds) } else { newList() }
@@ -580,7 +617,7 @@ pub func elaborateFnWith(
   val exitPosts: List[TExpr] = newList()
   val exitMessages: List[String] = newList()
   match boundary {
-    case Some(b) -> if d.isPublic and not owner.contains("__lyric_checked_") {
+    case Some(b) -> if (d.isPublic or isBodyEntry) and not owner.contains("__lyric_checked_") {
       boundaryChecks(c, d, owner, b, entryChecks, exitPosts, exitMessages)
     }
     case None -> ()
@@ -644,21 +681,16 @@ pub func elaborateFnWith(
       resultLocal = None,
       exits = None
     )
-    stmts.add(
-      assertStmt(
-        c,
-        cExpr(clone, userPre[pi]),
-        violation("PreconditionViolated", owner, "requires", clauseText(userPreTexts, pi)),
-        userPre[pi].span
-      )
-    )
+    val message = violation("PreconditionViolated", entryOwnerName(owner), "requires", clauseText(userPreTexts, pi))
+    val check = assertStmt(c, cExpr(clone, userPre[pi]), message, userPre[pi].span)
+    stmts.add(if isPreEntry { atCallSite(c, check, message, d, userPre[pi].span) } else { check })
     pi = pi + 1
   }
   val entryCheckCount = stmts.count
   val messages: List[String] = newList()
   var mi = 0
   while mi < userPost.count {
-    messages.add(violation("PostconditionViolated", owner, "ensures", clauseText(userPostTexts, mi)))
+    messages.add(violation("PostconditionViolated", entryOwnerName(owner), "ensures", clauseText(userPostTexts, mi)))
     mi = mi + 1
   }
   val posts: List[TExpr] = newList()

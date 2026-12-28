@@ -3867,7 +3867,11 @@ func monoTirInputs(
   // into asserts (the bundled standard library's always run, the own packages' follow the manifest), then
   // the generics are monomorphised, so an instance carries both.
   val shown = pipeShowHelpersTir(interner, builds)
-  val prop = pipePropagateTir(interner, shown.builds)
+  val ownNames: Map[String, Bool] = newMap()
+  for name in mapKeys(checkedArith) {
+    ownNames.add(name, true)
+  }
+  val prop = pipePropagateTir(interner, pipeCallsiteTir(interner, shown.builds, ownNames))
   val unsignedDone = pipeUnsignedTir(prop.pkgs)
   val loopsDone = pipeLoopsTir(unsignedDone)
   val ownPkgs: List[TirBuild.PackageBuild] = newList()
