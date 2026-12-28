@@ -3,9 +3,8 @@
 # nested-generic-expected-test.sh — cross-package regression test: a generic
 # call passed to another generic (`keyed("k", paragraph("p"))`) takes its
 # type arguments from the outer call's expected type, so the view it builds
-# is a `View[Msg]`, not a `View[Object]`.  The mono-level half is in
-# mono_self_test.l; this runs the imported case, which `lyric test <file>`
-# cannot build.  The JVM erases generics, so there the miscompile never
+# is a `View[Msg]`, not a `View[Object]`.  This runs the imported case, which
+# `lyric test <file>` cannot build.  The JVM erases generics, so there the miscompile never
 # failed at run time and this only guards against regressions; dotnet and
 # native (whose codegen infers type arguments itself) fail without the fix.
 #

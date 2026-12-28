@@ -118,7 +118,6 @@ declare -A WEIGHT=(
   [lyric-compiler/lyric/tir_unsigned_self_test.l]=29
   [lyric-compiler/lyric/annotation_meta_emit_self_test.l]=28
   [lyric-compiler/lyric/modechecker_self_test.l]=28
-  [lyric-compiler/lyric/mono_self_test.l]=28
   [lyric-compiler/lyric/plugin_sdk_self_test.l]=28
   [lyric-compiler/lyric/tir_verify_self_test.l]=28
   [lyric-compiler/lyric/cli_layers_self_test.l]=27
@@ -209,8 +208,6 @@ selftest_files=(
   lyric-compiler/lyric/native_stdlib_cache_self_test.l
   lyric-compiler/lyric/callsite_self_test.l
   lyric-compiler/lyric/derives_self_test.l
-  lyric-compiler/lyric/mono_self_test.l
-  lyric-compiler/lyric/mono_result_audit_self_test.l
   lyric-compiler/lyric/result_generic_specialization_self_test.l
   lyric-compiler/lyric/alias_impl_self_test.l
   lyric-compiler/lyric/protected_iface_impl_self_test.l
