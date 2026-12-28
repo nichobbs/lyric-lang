@@ -12773,7 +12773,7 @@ func checkCasePatternScrutinee(
     case None -> true
     case Some(pid) -> {
       val shown = renderType(scrutineeTy)
-      val mismatched = not caseParentMatchesScrutinee(tbl, pid, scrutineeTy)
+      val mismatched = not caseParentMatchesScrutinee(pid, scrutineeTy)
       if mismatched {
         diag.add(
           errorDiagnostic(
@@ -12828,10 +12828,8 @@ func checkBareCasePatternScrutinee(
   // `unionCaseSymbolForScrutinee`'s `PConstructor` path, so it needs its own
   // privacy check: naming another package's package-private union/enum
   // case, bare or not, is T0097.  The check must run on the scrutinee's OWN
-  // case (#7608): `caseParentMatchesScrutinee` accepts any same-named case
-  // when the scrutinee is an enum (there is no enum-decl index), so a
-  // public case of another enum could otherwise stand in for a private one,
-  // or a private one for a public scrutinee's.
+  // case (#7608), so a same-named case of another union or enum never
+  // stands in for it.
   match unrefine(scrutineeTy) {
     case TyUser(sid, _, _) -> {
       var e = 0
@@ -12856,8 +12854,8 @@ func checkBareCasePatternScrutinee(
   while i < cands.count {
     val cand = cands[i]
     val belongs = match cand.kind {
-      case DKUnionCase(pid, _) -> caseParentMatchesScrutinee(tbl, pid, scrutineeTy)
-      case DKEnumCase(pid, _) -> caseParentMatchesScrutinee(tbl, pid, scrutineeTy)
+      case DKUnionCase(pid, _) -> caseParentMatchesScrutinee(pid, scrutineeTy)
+      case DKEnumCase(pid, _) -> caseParentMatchesScrutinee(pid, scrutineeTy)
       case _ -> true
     }
     if belongs {
@@ -12926,18 +12924,11 @@ func reportUnresolvedCasePattern(
 
 // True unless the scrutinee is a concrete type that the case with parent
 // `pid` can never belong to (see `checkCasePatternScrutinee`).
-func caseParentMatchesScrutinee(tbl: in SymbolTable, pid: in SymbolId, scrutineeTy: in Type): Bool {
+func caseParentMatchesScrutinee(pid: in SymbolId, scrutineeTy: in Type): Bool {
   match unrefine(scrutineeTy) {
-    case TyUser(sid, _, _) -> {
-      if symbolIdEq(sid, pid) {
-        true
-      } else {
-        match parentUnionDeclOf(tbl, sid) {
-          case Some(_) -> false
-          case None -> true
-        }
-      }
-    }
+    // Only the declaring union or enum: a record, another enum or any other
+    // declared type has no such case (#10417).
+    case TyUser(sid, _, _) -> symbolIdEq(sid, pid)
     case TyPrim(_) -> false
     case TyTuple(_) -> false
     case TyFunction(_, _, _) -> false
