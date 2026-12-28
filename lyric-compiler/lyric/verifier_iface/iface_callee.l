@@ -355,15 +355,16 @@ func functionOfDecl(d: in IfDecl): Option[FunctionDecl] {
       val names: Map[Int, String] = newMap()
       var k = 0
       while k < ps.count {
-        match ps[k].mode {
-          case TMIn -> ()
-          case _ -> return None
+        val mode = match ps[k].mode {
+          case TMIn -> PMIn
+          case TMOut -> PMOut
+          case TMInout -> PMInout
         }
         val te = match tyToTypeExpr(ps[k].ty, tnames) { case Some(t) -> t; case None -> return None }
         names.add(c.paramLocals[k], ps[k].name)
         params.add(
           Param(
-            mode = PMIn,
+            mode = mode,
             modeExplicit = false,
             name = ps[k].name,
             ty = te,

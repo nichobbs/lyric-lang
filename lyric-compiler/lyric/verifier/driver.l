@@ -580,13 +580,14 @@ func importedCallee(fn: in FunctionDecl): Option[FunctionDecl] {
     return None
   }
   val names: List[String] = newList()
+  var writes = false
   for p in fn.params {
     if not calleeTypeAdmitted(p.ty, tparams) {
       return None
     }
     match p.mode {
       case PMIn -> ()
-      case _ -> return None
+      case _ -> { writes = true }
     }
     names.add(p.name)
   }
@@ -616,7 +617,8 @@ func importedCallee(fn: in FunctionDecl): Option[FunctionDecl] {
     case Some(FBBlock(blk)) -> not CE.anyInBlock(blk, foreignNamePredicate(names))
     case None -> true
   }
-  if bodyOwn {
+  // A body that writes a parameter is never unfolded: the call is applied by its contract.
+  if bodyOwn and not writes {
     return Some(value = withLiteralDefaults(fn))
   }
   if fn.contracts.count == 0 {
