@@ -1174,6 +1174,11 @@ bare-name resolution) read each file's own or receive resolved symbols
 
   Status of 4c, concluded (D1510, D1515-D1517, D1527-D1529): the typed IR is the MSIL backend's only body lowering. There is no fallback and no tolerated refusal (`strictTolerated` is empty, D1489): a function the typed IR cannot lower is `error[I0004]` naming the function and the construct, `LYRIC_MSIL_VIA_TIR=0`, `LYRIC_MSIL_TIR_STRICT` and `--no-via-tir` are gone (D1510), and `lyric build --via-tir` only asks for the report. The AST body lowering is deleted (D1527): `codegen.l` went from 57,938 to 29,213 lines, lambdas, extern stubs, module values, wires and the state machines of plain `async` functions come from the typed IR, and the AST monomorphiser is fed nothing on MSIL (D1528). What still reads the AST is the declaration headers that assign metadata rows and the registries they fill (D1529 removes the ones nothing reads), the declared return types of functions used for untyped module values and async `Task` wrapping, and the front-end passes the typed IR is built from. `generic_carry.l` was deleted with its carry paths (D1543, nichobbs/lyric-lang#10237).
 
+  Status of 4a headers (D1620, #8894 slice 3): `CodegenUnit` carries the typed declarations (D1615), and
+  non-generic records, unions, protected, distinct and opaque types and `extern func` declarations are laid out
+  from them, with unchanged LLVM IR.  Generic instantiation, interfaces, function signatures and `impl` targets
+  still read the AST, so the native alias pass stays until they move.
+
 ### Phase 5: package interfaces
 
 - **5a** `Lyric.Iface` model, codec and `lyric interface dump`; producer
