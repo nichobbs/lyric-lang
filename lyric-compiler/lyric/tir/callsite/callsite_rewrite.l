@@ -34,11 +34,11 @@ record Ctx {
 }
 
 func firstNodeId(): Int {
-  800000000
+  650000000
 }
 
 func firstLocalId(): Int {
-  1600000000
+  1300000000
 }
 
 // `(package, simple name)` of a DefPath key `Pkg::name(params)`, or None for a member of a type.
@@ -228,7 +228,7 @@ func rewriteCall(c: in Ctx, it: in DefPathInterner, entries: in Map[Int, Entry],
             case TArgIn(value) -> {
               val n = c.nextLocal[0]
               c.nextLocal[0] = n + 1
-              val l = LocalDecl(id = LocalId(id = n), name = "__lyric_arg" + toString(reads.count), ty = value.ty, mutable = false)
+              val l = LocalDecl(id = LocalId(id = n), name = "__lyric_arg" + toString(n - firstLocalId()), ty = value.ty, mutable = false)
               val pat = TPat(id = node(c), ty = l.ty, span = value.span, kind = TpBind(decl = l, inner = None))
               stmts.add(TStmt(id = node(c), span = value.span, kind = TsLet(pat = pat, init = value)))
               reads.add(TArgIn(value = TExpr(id = node(c), ty = l.ty, span = value.span, kind = XLocal(local = l.id))))
