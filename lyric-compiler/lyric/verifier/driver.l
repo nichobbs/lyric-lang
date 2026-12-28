@@ -581,10 +581,6 @@ func importedCallee(fn: in FunctionDecl): Option[FunctionDecl] {
   }
   val names: List[String] = newList()
   for p in fn.params {
-    match p.dflt {
-      case Some(_) -> return None
-      case None -> ()
-    }
     if not calleeTypeAdmitted(p.ty, tparams) {
       return None
     }
@@ -621,12 +617,30 @@ func importedCallee(fn: in FunctionDecl): Option[FunctionDecl] {
     case None -> true
   }
   if bodyOwn {
-    return Some(value = fn)
+    return Some(value = withLiteralDefaults(fn))
   }
   if fn.contracts.count == 0 {
     return None
   }
-  Some(value = fn.copy(body = None))
+  Some(value = withLiteralDefaults(fn).copy(body = None))
+}
+
+// `fn` keeping only its literal parameter defaults: a caller of another package may substitute a literal for an
+// omitted argument, but any other default may name what only the callee's package can read, so a call that
+// omits it fails closed (#10383).
+func withLiteralDefaults(fn: in FunctionDecl): FunctionDecl {
+  val params: List[Param] = newList()
+  for p in fn.params {
+    val kept = match p.dflt {
+      case Some(e) -> match e.kind {
+        case ELiteral(_) -> p.dflt
+        case _ -> None
+      }
+      case None -> None
+    }
+    params.add(p.copy(dflt = kept))
+  }
+  fn.copy(params = params)
 }
 
 // A name the clause or body reaches that is not one of `names`, or a call of
