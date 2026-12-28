@@ -1168,3 +1168,126 @@ test "a private interface a pub generic dispatches on is T0213 (docs/70 §9.3)" 
   )
   assertTrue(text.startsWith("UNRECORDABLE") and text.contains("private:Sized"), "T0213:\n" + text)
 }
+
+// ── Type declarations read from an interface (#8894) ────────────────────────
+func declFieldsText(fs: in List[TFieldDecl]): String {
+  var s = ""
+  for f in fs {
+    s = s + (if s.length > 0 { ", " } else { "" }) + (if f.mutable { "var " } else { "" }) + f.name +
+      (if f.hasDefault { "=" } else { "" }) +
+      ": " +
+      renderTy(f.ty)
+  }
+  s
+}
+
+func declParamsText(ps: in List[TMemberParam]): String {
+  var s = ""
+  for p in ps {
+    s = s + (if s.length > 0 { ", " } else { "" }) + modeName(p.mode) + " " + p.name + ": " + renderTy(p.ty)
+  }
+  s
+}
+
+func boundsText(bs: in List[Ty]): String {
+  var s = ""
+  for b in bs {
+    s = s + " " + renderTy(b)
+  }
+  s
+}
+
+func declTypeParamsText(tps: in List[TTypeParam]): String {
+  var s = ""
+  for tp in tps {
+    s = s + (if s.length > 0 { ", " } else { "" }) + tp.name + "/" + toString(tp.bounds.count) +
+      (if tp.valueTy.isSome() { "=" } else { "" }) +
+      boundsText(tp.bounds)
+  }
+  s
+}
+
+func declKindText(k: in TTypeKind): String {
+  match k {
+    case TdRecord(isExposed, isRef, isForeign) -> (if isExposed { "exposed " } else { "" }) +
+      (if isRef { "ref " } else { "" }) +
+      (if isForeign { "foreign " } else { "" }) +
+      "record"
+    case TdUnion -> "union"
+    case TdEnum -> "enum"
+    case TdOpaque(hasBody, isProjectable, nativeDtor) -> "opaque" + (if hasBody { "" } else { " bodiless" }) +
+      (if isProjectable { " projectable" } else { "" }) +
+      (
+        match nativeDtor {
+          case Some(s) -> " dtor:" + s
+          case None -> ""
+        }
+      )
+    case TdProtected -> "protected"
+    case TdInterface -> "interface"
+    case TdDistinct(under) -> "distinct " + renderTy(under)
+    case TdExtern(host) -> "extern " + host
+  }
+}
+
+/// A declaration on one line: its kind, name and parameters, then its fields, cases and members in order.
+func declText(d: in TTypeDecl): String {
+  var s = (if d.isExported { "exported " } else { "" }) + declKindText(d.kind) + " " + d.name + "[" +
+    declTypeParamsText(d.typeParams) +
+    "] (" +
+    declFieldsText(d.fields) +
+    ")"
+  for c in d.cases {
+    s = s + " | " + c.name + "(" + declFieldsText(c.fields) + ")"
+  }
+  for m in d.members {
+    s = s + " ; " + (if m.isEntry { "entry " } else { "" }) + (if m.isAsync { "async " } else { "" }) + m.name + "[" +
+      declTypeParamsText(m.typeParams) +
+      "](" +
+      declParamsText(m.params) +
+      ")" +
+      ": " +
+      renderTy(m.ret) +
+      (if m.hasBody { "" } else { " abstract" })
+  }
+  for x in d.derives {
+    s = s + " derives " + x
+  }
+  s
+}
+
+func declsText(ds: in List[TTypeDecl]): String {
+  var s = ""
+  for d in ds {
+    s = s + declText(d) + "\n"
+  }
+  s
+}
+
+test "a type declaration read from an interface is the one the package was built with (#8894)" {
+  val res = checked(
+    "package P\n\npub interface Shape {\n  func area(self: in Self, k: in Int): Int\n  func name(): String {\n    \"s\"\n  }\n  func twin(): Self\n}\n\n@derive(Hash)\npub ref record Box[T]\n  where T: Shape\n{\n  z: T\n  var a: Int = 3\n  func get(k: in Int): T {\n    self.z\n  }\n  func same(other: in Self, pair: in (Box[T], Self)): Bool {\n    true\n  }\n  func me(): Self {\n    self\n  }\n}\n\npub union U[T] {\n  case Full(value: T, n: Int)\n  case Empty\n}\n\npub enum Color {\n  case Red\n  case Green\n  case Blue\n}\n\npub type Age = Int range 0 ..= 150 derives Compare\n\npub opaque type Tok {\n  raw: Long\n}\n\npub protected type Cell {\n  var v: Int = 0\n  entry put(x: in Int): Unit {\n    v = x\n  }\n  func get(): Int {\n    v\n  }\n}\n\npub exposed record E {\n  y: String\n  x: Color\n}\n\npub func E.extra(e: in E): Int {\n  1\n}\n"
+  )
+  val it = res.symbols.interner
+  val built = TirBuild.buildPackage(TirBuild.newTyConvCtx(res.symbols), res.symbols, res.file, "P")
+  match buildIface(res, newList(), targets()) {
+    case Err(errs) -> assertTrue(false, joinLines(errs))
+    case Ok(iface) -> match encodeIface(iface, it) {
+      case Err(e) -> assertTrue(false, e)
+      case Ok(bytes) -> match decodeIface(bytes, it) {
+        case Err(e) -> assertTrue(false, e)
+        case Ok(back) -> match typeDeclsOfIface(back, it) {
+          case Err(e) -> assertTrue(false, e)
+          case Ok(tds) -> {
+            assertEqualInt(tds.types.count, 8, "every type")
+            val box = tds.types[1]
+            assertEqualInt(box.members.count, 3, "the methods in its body")
+            assertTrue(tyEq(box.members[1].params[0].ty, tySelfOf(box.sym)), "a parameter written Self")
+            assertTrue(tyEq(box.members[2].ret, tySelfOf(box.sym)), "a result written Self")
+            assertEqual(declsText(tds.types), declsText(built.pkg.types), "the same declarations, in source order")
+          }
+        }
+      }
+    }
+  }
+}

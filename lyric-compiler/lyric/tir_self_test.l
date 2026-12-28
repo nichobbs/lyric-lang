@@ -231,3 +231,27 @@ test "a call carries its callee, instantiation and moded arguments" {
   val widened = expr(5, TPrim(TPLong), XConvert(kind = CvWiden(to = TPLong), inner = one))
   assertEqual(renderTy(widened.ty), "Long", "the widening is a node with its own type")
 }
+
+test "an instance of a generic declaration has the arguments in its field and case types" {
+  val owner = sym(7)
+  val t = TParam(owner = owner, index = 0)
+  val fields: List[TFieldDecl] = newList()
+  fields.add(TFieldDecl(name = "value", ty = t, mutable = false, hasDefault = false))
+  val cases: List[TCaseDecl] = newList()
+  cases.add(TCaseDecl(sym = sym(8), name = "Just", fields = fields))
+  val decl = TTypeDecl(
+    sym = owner,
+    name = "Box",
+    kind = TdUnion,
+    typeParams = newList(),
+    fields = fields,
+    cases = cases,
+    members = newList(),
+    derives = newList(),
+    isExported = true
+  )
+  val inst = instantiateTypeDecl(decl, tys(TPrim(kind = TPInt)))
+  assertTrue(tyEq(inst.fields[0].ty, TPrim(kind = TPInt)), "field")
+  assertTrue(tyEq(inst.cases[0].fields[0].ty, TPrim(kind = TPInt)), "case field")
+  assertTrue(tyEq(decl.fields[0].ty, t), "the declaration is unchanged")
+}

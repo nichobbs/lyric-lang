@@ -38,61 +38,6 @@ pub func synthFnEntry(f: in TFnDecl): TSymEntry {
   ownFnEntry(f)
 }
 
-/// An array length that is a value parameter of `owner` replaced by the known length its argument gives.
-func substOwnerLen(len: in ArrayLen, owner: in SymbolId, args: in List[Ty]): ArrayLen {
-  match len {
-    case ALParam(o, i) -> if symbolIdEq(o, owner) and i >= 0 and i < args.count {
-      match args[i] {
-        case TLen(n) -> ALKnown(n = n)
-        case _ -> len
-      }
-    } else {
-      len
-    }
-    case _ -> len
-  }
-}
-
-/// `t` with the parameters of `owner` replaced by `args`.
-func substOwnerTy(t: in Ty, owner: in SymbolId, args: in List[Ty]): Ty {
-  match t {
-    case TPrim(_) -> t
-    case TTuple(xs) -> TTuple(elems = substOwnerTys(xs, owner, args))
-    case TNullable(i) -> TNullable(inner = substOwnerTy(i, owner, args))
-    case TFunc(ps, r, asy) -> {
-      val nps: List[TParamTy] = newList()
-      for p in ps {
-        nps.add(TParamTy(mode = p.mode, ty = substOwnerTy(p.ty, owner, args)))
-      }
-      TFunc(params = nps, ret = substOwnerTy(r, owner, args), isAsync = asy)
-    }
-    case TArray(len, e) -> TArray(len = substOwnerLen(len, owner, args), element = substOwnerTy(e, owner, args))
-    case TSlice(e) -> TSlice(element = substOwnerTy(e, owner, args))
-    case TNamed(sym, xs) -> TNamed(sym = sym, args = substOwnerTys(xs, owner, args))
-    case TParam(o, i) -> if symbolIdEq(o, owner) and i >= 0 and i < args.count { args[i] } else { t }
-    case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
-      underlying = substOwnerTy(u, owner, args),
-      lo = lo,
-      hi = hi,
-      hiInclusive = inc,
-      loF = lf,
-      hiF = hf
-    )
-    case TLen(_) -> t
-    case TNever -> t
-    case TException -> t
-    case TExtern(h) -> TExtern(host = HostTypeRef(name = h.name, args = substOwnerTys(h.args, owner, args)))
-  }
-}
-
-func substOwnerTys(xs: in List[Ty], owner: in SymbolId, args: in List[Ty]): List[Ty] {
-  val res: List[Ty] = newList()
-  for x in xs {
-    res.add(substOwnerTy(x, owner, args))
-  }
-  res
-}
-
 /// The fields of the generic record `sym` read at the arguments `targs` of a value's type (D889): the declared field
 /// types converted with the record's own parameters bound to `sym`, then replaced by `targs`.  None when a field type
 /// cannot be converted.

@@ -544,7 +544,17 @@ func hoistBundle(bundle: in List[PackageBuild], awaits: in Bool, returns: in Boo
     val vals = mapModuleVals(pb.pkg.vals, { f: TFnDecl -> hoistFn(f, nn, true, returns) })
     res.add(
       PackageBuild(
-        pkg = TPackage(name = pb.pkg.name, symbols = pb.pkg.symbols, funcs = fns, impls = pb.pkg.impls, vals = vals, wires = wires),
+        pkg = TPackage(
+          name = pb.pkg.name,
+          symbols = pb.pkg.symbols,
+          funcs = fns,
+          impls = pb.pkg.impls,
+          vals = vals,
+          wires = wires,
+          types = pb.pkg.types,
+          externFuncs = pb.pkg.externFuncs,
+          configs = pb.pkg.configs
+        ),
         failed = pb.failed,
         total = pb.total,
         built = pb.built,

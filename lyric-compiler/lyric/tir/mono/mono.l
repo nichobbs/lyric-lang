@@ -724,6 +724,8 @@ func monoBundleCore(
       val m = mFnDecl(c, noSubst(), v.sym, moduleValAsFn(v))
       vals.add(moduleValWithBody(v, m).copy(ty = m.ret))
     }
+    // The output has no `types`, `externFuncs` or `configs` (`TPackage.types`): rewriting their types here would ask for the
+    // instance of every generic a signature mentions, which no body may use.
     res.add(
       PackageBuild(
         pkg = TPackage(name = pb.pkg.name, symbols = syms, funcs = fns, impls = impls, vals = vals, wires = wires),
