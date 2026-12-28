@@ -17,8 +17,11 @@ protected wrappers still typed themselves from AST `TypeExpr`s.
   functions and `impl` blocks as written, before monomorphisation.
 - A position that writes `Self` keeps the written type: a slot erases a bare `Self`, and the resolved type does not
   say where `Self` was written.
-- A prebuilt library has no typed functions, and its interface has no function declaration for an `impl` member.
-  Its headers are typed from the declarations synthesised from the interface, which spell resolved types.
+- A prebuilt library's headers, module-value types and protected wrappers are typed from its interface, not from the
+  declarations synthesised from it. `Lyric.Iface.typeDeclsOfIface` also returns the package's functions (a
+  `func Type.name` included), module values and `impl` blocks. An `impl` member's signature is the interface
+  member's, with the interface instantiated at the impl's arguments and the impl's target wherever the interface
+  writes `Self`. The interface format is unchanged.
 - The emitted LLVM IR is unchanged.
 
 ## Still on the AST, with the native alias pass until then
