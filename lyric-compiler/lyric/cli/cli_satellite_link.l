@@ -169,18 +169,18 @@ func linkSatellites(
       }
     }
     val main = nugetPackageDir(pkg.name, pkg.version)
-    val dep = match main { case Some(d) -> manifestAt(d); case None -> None }
+    // The index came from the main package, so its folder is known.
+    val dep = match main { case Some(d) -> manifestAt(Path.join(d, Sat.satelliteTreeName())); case None -> None }
+    if isNone(dep) {
+      return Err(
+        error = "error[B0073]: '" + pkg.name + "' " + pkg.version + " carries no readable " + Sat.satelliteTreeName() +
+          "/lyric.toml"
+      )
+    }
     val wanted = dependencySettings(dep, build)
     val defaults: List[String] = newList()
     match dep {
-      case Some(m) -> match m.features {
-        case Some(fs) -> {
-          for f in fs.defaults {
-            defaults.add(f)
-          }
-        }
-        case None -> ()
-      }
+      case Some(m) -> match m.features { case Some(fs) -> { for f in fs.defaults { defaults.add(f) } }; case None -> () }
       case None -> ()
     }
     val variant = match Sat.selectVariant(entry.variants, defaults, wanted) {
@@ -238,7 +238,9 @@ func linkSatellites(
 }
 
 // What the satellites of `build` add to it.
-func prepareSatellites(manifest: in Mf.Manifest, lf: in LF.LockFile, build: in SatelliteBuild): Result[SatelliteLink, String] {
+func prepareSatellites(
+  manifest: in Mf.Manifest, lf: in LF.LockFile, build: in SatelliteBuild
+): Result[SatelliteLink, String] {
   val closure = match registryClosure(manifest) { case Ok(c) -> c; case Err(why) -> return Err(error = why) }
   linkSatellites(closure, lf, build)
 }

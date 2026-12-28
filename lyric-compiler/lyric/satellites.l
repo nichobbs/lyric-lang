@@ -89,8 +89,7 @@ pub func selectVariant(
     for f in v.features {
       built.add(f)
     }
-    if v.profile == wanted.profile and v.releaseContracts == wanted.releaseContracts and v.contracts == wanted.contracts and
-      v.defines.count == 0 and sameMembers(built, wanted.features) {
+    if v.profile == wanted.profile and v.releaseContracts == wanted.releaseContracts and v.contracts == wanted.contracts and v.defines.count == 0 and sameMembers(built, wanted.features) {
       return Some(value = v)
     }
   }

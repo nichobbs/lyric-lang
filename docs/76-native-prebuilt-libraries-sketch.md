@@ -300,8 +300,10 @@ satellite NuGet package per triple** (Q-NP-002). Maven is not involved.
   folder and no NuGet dependencies, and it is tagged `lyric-native-satellite` so
   `lyric search` leaves it out. It is **not** a NuGet dependency of the main
   package, or .NET consumers would download every triple.
-- **Main package.** Unchanged (the .NET assembly and `lyric.toml`), plus
-  `lyric-native/satellites.toml`, the index of the set. A package whose only
+- **Main package.** Unchanged (the .NET assembly), plus
+  `lyric-native/satellites.toml`, the index of the set, and
+  `lyric-native/lyric.toml`, the library's manifest (its features and
+  `[native.libs]`). A package whose only
   target is native has no `lib/` assembly:
 
   ```

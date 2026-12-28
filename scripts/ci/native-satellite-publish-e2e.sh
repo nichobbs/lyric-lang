@@ -106,6 +106,7 @@ done
 [ ! -e "$work/sat/lyric-native/debug/libGone.a" ] || fail "a stale file was packed"
 index="$work/main/lyric-native/satellites.toml"
 [ -f "$index" ] || fail "the main package has no index"
+[ -f "$work/main/lyric-native/lyric.toml" ] || fail "the main package has no manifest"
 [ -f "$work/main/lib/$(ls "$work/main/lib")/Np.Pub.dll" ] || fail "the main package lost its assembly"
 
 # D1581: recompute the content hash from the satellite's files, independently of the compiler.

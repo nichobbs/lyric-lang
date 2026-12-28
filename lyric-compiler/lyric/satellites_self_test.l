@@ -119,9 +119,7 @@ test "the variant with exactly the build's settings is selected (docs/76 §8.3)"
     case Some(v) -> assertEqual(v.name, "secure", "the features decide")
     case None -> assertTrue(false, "expected a variant")
   }
-  assertTrue(
-    isNone(selectVariant(variants, none, wanted.copy(profile = "debug"))), "no debug variant has the feature"
-  )
+  assertTrue(isNone(selectVariant(variants, none, wanted.copy(profile = "debug"))), "no debug variant has the feature")
   assertTrue(isNone(selectVariant(variants, none, wanted.copy(contracts = false))), "no variant without contracts")
   assertTrue(isNone(selectVariant(variants, tls, wanted.copy(features = none))), "a default feature left out")
   assertTrue(not isVariantName("../x") and not isVariantName("A") and isVariantName("eu-1"), "names")
