@@ -29,6 +29,15 @@ pub record LockedPackage {
   /// The id of the key a restored source generator is signed with (D266),
   /// pinned on first restore.
   key: Option[String] = None
+  /// The satellites the index of a native library names, for every published
+  /// triple, so the lock is the same whichever machine wrote it (D1582).
+  satellites: List[LockedSatellite] = newList()
+}
+
+/// One satellite of a locked native library: its triple and content hash.
+pub record LockedSatellite {
+  triple: String
+  contentSha512: String
 }
 
 pub record LockFile {
@@ -85,7 +94,13 @@ pub func findPackage(lf: in LockFile, name: in String): Option[LockedPackage] {
 // ─────────────────────────────────────────────────────────────────────────────
 /// Render a LockFile to the canonical lyric.lock text format.
 pub func serializeLockFile(lf: in LockFile): String {
-  var buf = "# lyric.lock — machine-generated\n\n[workspace]\nversion = 1\n\n"
+  var version = 1
+  for p in lf.packages {
+    if p.satellites.count > 0 {
+      version = 2
+    }
+  }
+  var buf = "# lyric.lock — machine-generated\n\n[workspace]\nversion = " + Str.fromInt(version) + "\n\n"
   var i = 0
   while i < lf.packages.count {
     val p = lf.packages[i]
@@ -110,6 +125,9 @@ pub func serializeLockFile(lf: in LockFile): String {
         buf = buf + "key = \"" + k + "\"\n"
       }
       case None -> ()
+    }
+    for s in p.satellites {
+      buf = buf + "satellite = \"" + s.triple + " " + s.contentSha512 + "\"\n"
     }
     i += 1
     // Separate blocks with a blank line; no trailing blank line after the last.
@@ -151,6 +169,7 @@ func flushBlock(
   sha512: inout Option[String],
   path: inout Option[String],
   key: inout Option[String],
+  satellites: inout List[LockedSatellite],
   pkgs: in List[LockedPackage],
 ): Result[Unit, String] {
   match name {
@@ -159,7 +178,10 @@ func flushBlock(
     case Some(n) -> {
       val v = unwrapOr(version, "")
       val s = unwrapOr(source, "")
-      pkgs.add(LockedPackage(name = n, version = v, source = s, sha512 = sha512, path = path, key = key))
+      pkgs.add(
+        LockedPackage(name = n, version = v, source = s, sha512 = sha512, path = path, key = key, satellites = satellites)
+      )
+      satellites = newList()
       name = None
       version = None
       source = None
@@ -188,6 +210,7 @@ pub func parseLockFile(text: in String): Result[LockFile, String] {
   var curSha512: Option[String] = None
   var curPath: Option[String] = None
   var curKey: Option[String] = None
+  var curSatellites: List[LockedSatellite] = newList()
 
   var lineNum = 0
   while lineNum < lines.length {
@@ -200,14 +223,14 @@ pub func parseLockFile(text: in String): Result[LockFile, String] {
       // do nothing
     } else if line == "[[package]]" {
       // Flush previous block.
-      match flushBlock(curName, curVersion, curSource, curSha512, curPath, curKey, pkgs) {
+      match flushBlock(curName, curVersion, curSource, curSha512, curPath, curKey, curSatellites, pkgs) {
         case Err(e) -> return Err(error = e)
         case Ok(_) -> ()
       }
       inPackageBlock = true
     } else if line == "[workspace]" or Str.startsWith(line, "[") {
       // Section header that is not [[package]]; exit any package block.
-      match flushBlock(curName, curVersion, curSource, curSha512, curPath, curKey, pkgs) {
+      match flushBlock(curName, curVersion, curSource, curSha512, curPath, curKey, curSatellites, pkgs) {
         case Err(e) -> return Err(error = e)
         case Ok(_) -> ()
       }
@@ -261,6 +284,18 @@ pub func parseLockFile(text: in String): Result[LockFile, String] {
                 curKey = Some(value = s)
               }
             }
+          } else if key == "satellite" {
+            match unquote(value, lineNum) {
+              case Err(e) -> return Err(error = e)
+              case Ok(s) -> {
+                match Str.indexOf(s, " ") {
+                  case Some(at) -> curSatellites.add(
+                    LockedSatellite(triple = Str.substring(s, 0, at), contentSha512 = Str.substring(s, at + 1))
+                  )
+                  case None -> return Err(error = "line " + Str.fromInt(lineNum) + ": satellite needs a triple and a hash")
+                }
+              }
+            }
           }
           // Unknown keys are silently ignored for forward-compatibility.
         }
@@ -270,7 +305,7 @@ pub func parseLockFile(text: in String): Result[LockFile, String] {
   }
 
   // Flush the final block.
-  match flushBlock(curName, curVersion, curSource, curSha512, curPath, curKey, pkgs) {
+  match flushBlock(curName, curVersion, curSource, curSha512, curPath, curKey, curSatellites, pkgs) {
     case Err(e) -> return Err(error = e)
     case Ok(_) -> ()
   }

@@ -578,8 +578,12 @@ A library is built into the per-package archive set of §2 with the internal swi
 consumer links the objects unless the record has bitcode only. `lyric publish` builds, packs and pushes the host triple's satellite and the
 index behind `LYRIC_NATIVE_SATELLITES=1`, off until restore can fetch a
 satellite; it does not yet download one back to check it (§8.2 step 3).
-Restore, the lock records, consuming a restored library and variants are still
-to come.
+`lyric restore` records every published satellite in `lyric.lock` (lock format
+version 2, D1582) and, for a native or targetless restore, downloads and checks
+the ones the project's triples need (B0073 unreadable index, B0074 missing
+satellite, B0075 content mismatch). Downloading every listed satellite to check
+its existence comes with cross-compiled publishing (N-P4). Consuming a restored
+library in a build and variants are still to come.
 
 Not done yet: the record has no dependency versions (N-P3), and `lld` older than
 the bitcode's `llvm_major` is not diagnosed before the link (with `--lto`, N-P3).

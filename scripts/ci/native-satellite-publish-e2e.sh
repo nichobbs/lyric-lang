@@ -7,7 +7,8 @@
 # With the internal switch `LYRIC_NATIVE_SATELLITES=1` the publish pushes a satellite of the host triple holding the
 # debug and release archive sets and no `lib/`, then the main package with `lyric-native/satellites.toml`.  The
 # index's content hash is recomputed here from the satellite's own files.  An id that names a satellite is refused
-# (B0071).  Nothing leaves the machine.
+# (B0071).  A consumer's `lyric restore` records every satellite in lyric.lock, and a native one downloads and
+# checks it (B0075 for a tampered one).  Nothing leaves the machine.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
@@ -92,6 +93,60 @@ expected="$(cd "$work/sat" && find lyric-native -type f | LC_ALL=C sort | while 
 done | perl -MDigest::SHA=sha512_hex -0777 -e 'print sha512_hex(<STDIN>)')"
 grep -qF "content_sha512 = \"$expected\"" "$index" || { cat "$index"; fail "the content hash is not $expected"; }
 grep -q '^name = "release"$' "$index" || { cat "$index"; fail "the index names no release variant"; }
+
+# Restore (docs/76 §8.2): a project that depends on the published library.  Every published satellite is recorded in
+# lyric.lock whatever the target; a native restore also downloads and checks it.
+export NUGET_PACKAGES="$work/packages"
+mkdir "$work/app"
+cat > "$work/app/nuget.config" <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="local" value="$work/feed" />
+  </packageSources>
+</configuration>
+XML
+cat > "$work/app/lyric.toml" <<'TOML'
+[package]
+name = "Np.App"
+version = "0.1.0"
+
+[dependencies]
+"Np.Pub" = "0.1.0"
+TOML
+# Windows: the source path NuGet reads must be a Windows path.
+if command -v cygpath >/dev/null; then
+  perl -pi -e "s|\Q$work/feed\E|$(cygpath -w "$work/feed" | sed 's/\\/\\\\/g')|" "$work/app/nuget.config"
+  export NUGET_PACKAGES="$(cygpath -w "$work/packages")"
+fi
+satellite_dir() {
+  find "$work/packages" -maxdepth 1 -iname 'np.pub.lyric-native.*' | head -1
+}
+
+"$lyric_bin" restore --manifest "$work/app/lyric.toml" --target dotnet >"$work/restore-dotnet.log" 2>&1 \
+  || fail "restore --target dotnet failed" "$work/restore-dotnet.log"
+grep -q '^satellite = "' "$work/app/lyric.lock" || { cat "$work/app/lyric.lock"; fail "the lock has no satellite record"; }
+grep -q '^version = 2$' "$work/app/lyric.lock" || { cat "$work/app/lyric.lock"; fail "the lock format was not bumped"; }
+[ -z "$(satellite_dir)" ] || fail "a dotnet restore downloaded a satellite"
+cp "$work/app/lyric.lock" "$work/lock.dotnet"
+
+"$lyric_bin" restore --manifest "$work/app/lyric.toml" --target native >"$work/restore-native.log" 2>&1 \
+  || fail "restore --target native failed" "$work/restore-native.log"
+diff "$work/lock.dotnet" "$work/app/lyric.lock" || fail "the lock depends on the target"
+[ -n "$(satellite_dir)" ] || fail "a native restore did not download the satellite" "$work/restore-native.log"
+grep -q "lyric-native.* verified" "$work/restore-native.log" || fail "the satellite was not verified" "$work/restore-native.log"
+grep -qF "$expected" "$work/app/lyric.lock" || { cat "$work/app/lyric.lock"; fail "the lock does not record the content hash"; }
+
+"$lyric_bin" restore --manifest "$work/app/lyric.toml" --target native --locked >"$work/locked.log" 2>&1 \
+  || fail "restore --locked failed" "$work/locked.log"
+
+tampered="$(find "$(satellite_dir)" -name 'libNp.Pub.a' | head -1)"
+printf 'x' >> "$tampered"
+if "$lyric_bin" restore --manifest "$work/app/lyric.toml" --target native --locked >"$work/tamper.log" 2>&1; then
+  fail "a tampered satellite was accepted" "$work/tamper.log"
+fi
+grep -q 'B0075' "$work/tamper.log" || fail "B0075 not reported" "$work/tamper.log"
 
 manifest Np.lyric-native.x > "$work/lib/lyric.toml"
 if LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
