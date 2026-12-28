@@ -158,4 +158,7 @@ LYRIC_BIN="$lyric_bin" bash scripts/ci/native-prebuilt-panic-e2e.sh
 echo "=== library archive set ==="
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-library-set-e2e.sh
 
+echo "=== satellite publish ==="
+LYRIC_BIN="$lyric_bin" bash scripts/ci/native-satellite-publish-e2e.sh
+
 echo "Windows native suite passed"
