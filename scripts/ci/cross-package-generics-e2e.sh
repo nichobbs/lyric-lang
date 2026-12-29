@@ -37,7 +37,7 @@ output_assembly = "CgLib.dll"
 [project.packages]
 "Cg.Lib" = "src/lib.l"
 TOML
-cat > "$work/lib/src/lib.l" <<'EOF'
+cat > "$work/lib/src/lib.l" <<'LYRIC'
 @io
 package Cg.Lib
 
@@ -69,3 +69,103 @@ pub protected type Client {
     return Ok(newList())
   }
 }
+LYRIC
+
+cat > "$work/app/lyric.toml" <<'TOML'
+[package]
+name = "Cg.App"
+version = "0.1.0"
+[project]
+name = "Cg.App"
+output = "single"
+output_assembly = "CgApp.dll"
+[project.packages]
+"Cg.App" = "src/app.l"
+[project.tests]
+"Cg.AppTests" = "tests/tests.l"
+[dependencies]
+"Cg.Lib" = { path = "../lib" }
+TOML
+cat > "$work/app/src/app.l" <<'LYRIC'
+@io
+package Cg.App
+
+import Std.Core
+import Std.Collections
+import Cg.Lib as Lib
+
+protected type Slot {
+  var held: List[Lib.NBuilder] = newList()
+  entry hold(b: in Lib.NBuilder) {
+    held.add(b)
+  }
+  entry takeAll(): List[Lib.NBuilder] {
+    val taken: List[Lib.NBuilder] = newList()
+    for b in held {
+      taken.add(b)
+    }
+    held.clear()
+    return taken
+  }
+}
+
+pub func viaList(): Int {
+  val slot = Slot()
+  slot.hold(Lib.make())
+  var n = 0
+  for b in slot.takeAll() {
+    n = n + 1 + Lib.length(b)
+  }
+  n
+}
+
+pub func viaDefault(): Int {
+  val c = Lib.Cfg(name = "a")
+  c.items.add("x")
+  c.items.count
+}
+
+func codeOf[T](r: in Result[T, Lib.MErr]): String {
+  match r {
+    case Ok(_) -> "ok"
+    case Err(_) -> "err"
+  }
+}
+
+pub func viaEntry(): String {
+  val client = Lib.Client()
+  codeOf(client.run())
+}
+LYRIC
+cat > "$work/app/tests/tests.l" <<'LYRIC'
+@test_module
+package Cg.AppTests
+
+import Std.Core
+import Std.Testing
+import Cg.App
+
+test "a List of another package's extern type" {
+  assertEqualInt(Cg.App.viaList(), 1, "list")
+}
+
+test "a newList() field default from another package" {
+  assertEqualInt(Cg.App.viaDefault(), 1, "default")
+}
+
+test "a generic function on an imported protected entry's result" {
+  assertEqual(Cg.App.viaEntry(), "ok", "entry")
+}
+LYRIC
+
+if ! "$lyric_bin" build --manifest "$work/lib/lyric.toml"; then
+  echo "FAIL: the library did not build"
+  exit 1
+fi
+if "$lyric_bin" test --manifest "$work/app/lyric.toml" > "$work/test.log" 2>&1 && grep -q '^# pass  3$' "$work/test.log"; then
+  echo "PASS: cross-package generics"
+else
+  cat "$work/test.log"
+  echo "FAIL: cross-package generics"
+  exit 1
+fi
