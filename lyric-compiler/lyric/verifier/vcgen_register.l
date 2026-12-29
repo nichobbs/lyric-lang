@@ -745,7 +745,7 @@ func registerImportedFunctions(
   for fn in siblings.privateCallees {
     own.add(fn)
   }
-  val ownTypes = declaredTypesOf(file.items, siblings.typeItems)
+  val ownTypes = immutableTypesOf(file.items, siblings.typeItems)
   for fn in own {
     if ambiguousWithPre(siblings, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, ownTypes) {
       continue
@@ -1154,6 +1154,10 @@ func modelledImport(it: in Item, decl: in RecordDecl, records: in List[String]):
   for m in decl.members {
     match m {
       case RMField(f) -> {
+        // A `var` field may change at any call that reaches the record, which the proof does not track.
+        if f.isMutable {
+          return None
+        }
         // Not the record itself: a field of its own type has no value.
         if not typeExprKnown(f.ty, noParams, records) {
           return None
@@ -1188,4 +1192,78 @@ func modelledMethod(fn: in FunctionDecl, known: in List[String]): Option[Functio
     return None
   }
   Some(value = seen.copy(body = None))
+}
+
+// `declaredTypesOf` without the records and opaque types that have a `var` field, or hold such a type: the proof
+// does not track a change to one across a call, so a callee over one is not applied (#10383).
+func immutableTypesOf(items: in List[Item], more: in List[Item]): List[String] {
+  val all: List[Item] = newList()
+  for it in items {
+    all.add(it)
+  }
+  for it in more {
+    all.add(it)
+  }
+  val mutable: List[String] = newList()
+  var grew = true
+  while grew {
+    grew = false
+    for it in all {
+      val (name, changes) = match it.kind {
+        case IRecord(d) -> (d.name, recordChanges(d.members, mutable))
+        case IExposedRec(d) -> (d.name, recordChanges(d.members, mutable))
+        case IOpaque(d) -> (d.name, opaqueChanges(d.members, mutable))
+        case _ -> ("", false)
+      }
+      if changes and not mutable.contains(name) {
+        mutable.add(name)
+        grew = true
+      }
+    }
+  }
+  val result: List[String] = newList()
+  for n in declaredTypesOf(items, more) {
+    if not mutable.contains(n) {
+      result.add(n)
+    }
+  }
+  result
+}
+
+func recordChanges(members: in List[RecordMember], mutable: in List[String]): Bool {
+  for m in members {
+    match m {
+      case RMField(f) -> if f.isMutable or namesAny(f.ty, mutable) { return true }
+      case _ -> ()
+    }
+  }
+  false
+}
+
+func opaqueChanges(members: in List[OpaqueMember], mutable: in List[String]): Bool {
+  for m in members {
+    match m {
+      case OMField(f) -> if f.isMutable or namesAny(f.ty, mutable) { return true }
+      case _ -> ()
+    }
+  }
+  false
+}
+
+func namesAny(te: in TypeExpr, names: in List[String]): Bool {
+  match te.kind {
+    case TRef(path) -> path.segments.count == 1 and names.contains(path.segments[0])
+    case TSlice(elt) -> namesAny(elt, names)
+    case TArray(_, elt) -> namesAny(elt, names)
+    case TGenericApp(_, args) -> {
+      for a in args {
+        match a {
+          case TAType(t) -> if namesAny(t, names) { return true }
+          case TAValue(_) -> ()
+        }
+      }
+      false
+    }
+    case _ -> false
+  }
 }

@@ -977,3 +977,24 @@ test "a restored package's record is not modelled where the name or its default 
   )
   assertTrue(refusesPre(shared), "a record name two packages declare is not modelled")
 }
+
+test "a record with a var field is not modelled in a callee of another file or package (#10383)" {
+  val lib = "@proof_required\npackage Lib\n\npub ref record Cell {\n  var v: Int\n}\n\n" +
+    "@axiom\npub func wipe(c: in Cell): Unit\n  requires: c.v >= 0\n"
+  val sources: List[String] = newList()
+  sources.add(lib)
+  val body = "func f(c: in Cell): Unit {\n  val before = c.v\n  wipe(c)\n  assert(c.v == before)\n}\n"
+  val imported = proveWithSources(sources, body)
+  assertTrue(refusesPre(imported), "an imported package's mutable record is not modelled")
+  val sib: List[String] = newList()
+  sib.add(
+    "@proof_required\npackage U\n\nref record Cell {\n  var v: Int\n}\n\nrecord Wrap {\n  c: Cell\n}\n\n@axiom\nfunc wipe(w: in Wrap): Unit\n  requires: w.c.v >= 0\n"
+  )
+  val sc = scopeOfSources(sib, "U")
+  val s = proveSourceInScope(
+    "@proof_required\npackage U\nfunc f(w: in Wrap): Unit {\n  val before = w.c.v\n  wipe(w)\n  assert(w.c.v == before)\n}\n",
+    false,
+    sc
+  )
+  assertTrue(refusesPre(s), "a sibling type holding a mutable record is not applied")
+}
