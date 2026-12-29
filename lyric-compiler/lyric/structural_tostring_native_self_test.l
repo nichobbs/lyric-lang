@@ -22,6 +22,8 @@ package Lyric.StructuralToStringNativeSelfTest
 import Std.Core
 import Std.Collections
 import Std.String
+// `Std.Errors` is deliberately not imported: `IOError` reaches these tests only through `Std.File` (#10473).
+import Std.File
 import Std.Testing
 
 record P {
@@ -213,4 +215,17 @@ test "a generic function stringifies the type it is specialised at" {
   assertEqual(showIt(newTwo()), "[1, 2]", "list")
   assertEqual(showIt(Some(value = 1)), "Some(value = 1)", "option")
   assertEqual(showIt(5), "5", "scalar")
+}
+
+test "a type that arrives through another package renders like any union" {
+  match readText("lyric-no-such-directory/lyric-no-such-file") {
+    case Ok(_) -> assertTrue(false, "the file must not exist")
+    case Err(e) -> {
+      val text = toString(e)
+      assertTrue(text.contains("(path = lyric-no-such-directory/lyric-no-such-file"), "toString: " + text)
+      assertEqual(e.toString(), text, "method call")
+      assertEqual("${e}", text, "interpolation")
+      assertEqual(showIt(e), text, "through a type parameter")
+    }
+  }
 }
