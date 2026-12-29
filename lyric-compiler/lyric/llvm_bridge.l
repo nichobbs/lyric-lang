@@ -52,8 +52,7 @@ import Lyric.ImplDefaults as ImplDefaults
 import Lyric.IfaceBuild as IfaceBuild
 import Lyric.Iface
 import Lyric.VerifierIface.{PackageProofs}
-import Lyric.TypeAliasResolve as TAR
-import Lyric.BareFuncRef as BFR
+import Lyric.TypeRewrite
 import Lyric.SelfFields as SelfFields
 import Lyric.DiagnosticUtil as DiagUtil
 import Lyric.LlvmTypes
@@ -1315,17 +1314,37 @@ pub func compileToNative(
   compileToNativeWithFlags(source, outputPath, stdlibFiles, triple, optLevel, noFlags, noDefines, "", true)
 }
 
-/// Each `alias X = T` reference resolved to `T` before the checker or the
-/// codegen sees the file, as the MSIL and JVM bridges do (#6404): native
-/// codegen lowers the types an alias names, never the alias itself.
-func resolveTypeAliasesNative(file: in SourceFile): SourceFile {
-  TAR.resolveAliasesInFile(BFR.collectFuncAliasTargets(file), file)
-}
-
-/// `resolveTypeAliasesNative` for a package of a project: the aliases it
-/// declares, then the `pub` aliases of the project packages it imports.
-func resolveProjectTypeAliasesNative(file: in SourceFile, projectFiles: in List[SourceFile]): SourceFile {
-  TAR.resolveAliasesInFile(TAR.projectAliasTargets(file, projectFiles), file)
+/// `file` with each `config` field whose type is a type alias retyped as the
+/// aliased type.  The reader `hoistConfigReaders` writes for a field, and the
+/// checker's G0009 rule, go by the type's written name, so an alias has to be
+/// spelled out before both; `projectFiles` supplies the `pub` aliases of the
+/// project packages `file` imports.
+func resolveConfigFieldAliasesNative(file: in SourceFile, projectFiles: in List[SourceFile]): SourceFile {
+  var hasConfig = false
+  for it in file.items {
+    match it.kind {
+      case IConfig(_) -> hasConfig = true
+      case _ -> ()
+    }
+  }
+  if not hasConfig {
+    return file
+  }
+  val rewrite = aliasRewrite(Resolve.aliasTargetsInProject(file, projectFiles))
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IConfig(decl) -> {
+        val fields: List[ConfigField] = newList()
+        for cf in decl.fields {
+          fields.add(cf.copy(ty = rewriteTypeExpr(rewrite, newList(), cf.ty)))
+        }
+        items.add(it.copy(kind = IConfig(decl = decl.copy(fields = fields))))
+      }
+      case _ -> items.add(it)
+    }
+  }
+  file.copy(items = items)
 }
 
 /// `compileToNative` with extra clang driver flags (e.g.
@@ -2338,10 +2357,7 @@ func compileNativeProject(
     // function called, as the package that declares it
     // (`Lyric.LlvmCodegen.enterDeclaringPkg`); its callees are also written
     // package-qualified here (#8850).
-    // The codegen reads the types these declarations spell; the checker was
-    // given the package's own aliases only, so imported ones are spelled here.
-    val typed = resolveProjectTypeAliasesNative(checked, ownFiles0)
-    ownFiles.add(lowerConfigBlocksNative(withGenericItems(qualifyDefaultCallees(typed, optsCallees), optsGenericItems)))
+    ownFiles.add(lowerConfigBlocksNative(withGenericItems(qualifyDefaultCallees(checked, optsCallees), optsGenericItems)))
     val ownFeatures = match (if mei < pk.count { pk[mei].features } else { None }) {
       case Some(pf) -> pf.active
       case None -> activeFeatures
@@ -2869,7 +2885,9 @@ func nativeSourceFrontEnd(
   val plugins: Map[String, PluginExpand.PluginPackage] = newMap()
   PluginExpand.collectPluginPackage(shimFile, plugins)
   val userFile0 = match pipeExpandAndRewriteForTo(sink, "native", shimFile, noWires, noConfigs, plugins, path, noFiles) {
-    case Some(f) -> hoistConfigReaders(hoistModuleValInits(resolveTypeAliasesNative(f)))
+    case Some(f) -> hoistConfigReaders(
+      hoistModuleValInits(resolveConfigFieldAliasesNative(f, newList()))
+    )
     case None -> return None
   }
 
@@ -3124,8 +3142,8 @@ func nativeProjectFrontEnd(
       case Some(f) -> f
       case None -> return None
     }
-    templateFiles.add(resolveProjectTypeAliasesNative(crossFiles[owi], cfgFiles))
-    ownFiles0.add(hoistConfigReaders(hoistModuleValInits(resolveTypeAliasesNative(f0))))
+    templateFiles.add(Aliases.rewriteFile(crossFiles[owi]))
+    ownFiles0.add(hoistConfigReaders(hoistModuleValInits(resolveConfigFieldAliasesNative(f0, cfgFiles))))
     owi = owi + 1
   }
 

@@ -14559,6 +14559,24 @@ test "T0212: exported signatures name only exported types" {
   assertFalse(hasDiagCode(parseCheck(generics), "T0212"), "a generic parameter is not a declared type")
 }
 
+// An alias is transparent, so a signature naming a private alias exposes what
+// the alias stands for (#8894).
+test "T0212: a private alias in an exported signature is checked as its target" {
+  val builtin = "package P\nalias Count = Int\npub record R {\n  n: Count\n}\npub func f(c: in List[Count]): Count {\n  0\n}\n"
+  assertFalse(hasDiagCode(parseCheck(builtin), "T0212"), "a private alias of a built-in type exposes nothing private")
+  val chain = "package P\nalias A = Int\nalias B = A\npub func f(): B {\n  1\n}\n"
+  assertFalse(hasDiagCode(parseCheck(chain), "T0212"), "a chain of private aliases is followed")
+  val hidden = "package P\nrecord Secret {\n  n: Int\n}\nalias S = Secret\npub func f(): S {\n  Secret(n = 1)\n}\n"
+  assertTrue(
+    diagMessageFor(parseCheck(hidden), "T0212").contains("Secret"),
+    "the private type behind the alias is named"
+  )
+  val inside = "package P\nrecord Secret {\n  n: Int\n}\nalias Ss = List[Secret]\npub record R {\n  s: Ss\n}\n"
+  assertTrue(hasDiagCode(parseCheck(inside), "T0212"), "a private type inside the alias's target")
+  val cycle = "package P\nalias A = B\nalias B = A\npub func f(x: in A): Int {\n  0\n}\n"
+  assertFalse(hasDiagCode(parseCheck(cycle), "T0212"), "a cyclic alias ends (T0017)")
+}
+
 // docs/70 §4.1: imports are per file.  A package of two files assembled from
 // their own parses, the way every build assembles one
 // (`Lyric.PackageMerge.assemblePackageFiles`), alias-rewritten and checked

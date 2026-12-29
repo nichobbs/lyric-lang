@@ -22,8 +22,8 @@
 //! Style constraint: value-position if/else whose other branch panics is
 //! written in return style throughout this file — the self-hosted MSIL
 //! emitter miscompiles that shape (ilverify ReturnMissing/StackUnderflow,
-//! #4625); `typeExprToNType`, `lowerExpr`'s EPath arm, and
-//! `assignTargetName` hit it before the rewrite.
+//! #4625); `lowerExpr`'s EPath arm and `assignTargetName` hit it before the
+//! rewrite.
 //!
 //! Phase N2 (records, unions, enums, distinct types, pattern matching,
 //! ARC insertion) lowers here too:
@@ -259,9 +259,6 @@ record NRecInfo {
   // lowers to a plain LLVM struct VALUE (no ARC header, no allocation, no
   // destructor); every other record is the shared heap form behind a pointer.
   byValue: Bool
-  // A `foreign record`'s callback-typed fields (D193): the field's written type, by
-  // field index, so a construction stores the closure's trampoline there.  Empty
-  // for every other record.
   // The C symbol a `@nativeDtor` opaque type's destructor calls with field 0
   // before releasing the ref-typed fields (#6234 part 2); "" for every other record.
   customDtor: String = ""
@@ -741,126 +738,6 @@ func lastSeg(path: in ModulePath): String {
     ""
   } else {
     path.segments[path.segments.count - 1]
-  }
-}
-
-/// Map a surface type to its LLVM lowering.  Panics (naming the type)
-/// for constructs outside the N1 scalar scope.
-pub func typeExprToNType(te: in TypeExpr): NType {
-  match te.kind {
-    case TRef(path) -> {
-      val n = lastSeg(path)
-      if n == "Int" {
-        return NI32
-      }
-      if n == "Long" {
-        return NI64
-      }
-      // `ULong` and `UInt` share `Long`'s and `Int`'s lowering, as on MSIL and
-      // the JVM: layout, ARC, the C ABI and collections are the signed ones,
-      // and the operations whose result depends on signedness take it from
-      // the operand's type in the typed IR (`isUnsignedTy`, `llvm_tir.l`).
-      if n == "ULong" {
-        return NI64
-      }
-      if n == "UInt" {
-        return NI32
-      }
-      // `Nat` is a non-negative `Long` (language reference, numeric types).
-      if n == "Nat" {
-        return NI64
-      }
-      if n == "Double" {
-        return NDouble
-      }
-      if n == "Float" {
-        return NFloat
-      }
-      if n == "Bool" {
-        return NI1
-      }
-      if n == "Unit" {
-        return NVoid
-      }
-      if n == "Byte" {
-        return NI8
-      }
-      if n == "Char" {
-        return NI32
-      }
-      if n == "NativeUserdata" {
-        return NPtr(pointee = NI8)
-      }
-      if n == "String" {
-        return lyricStringNType()
-      }
-      panic(
-        "Lyric.LlvmCodegen: type '" + n +
-          "' is not yet supported for --target native (Phase N1 lowers scalars and String only)"
-      )
-    }
-    case TGenericApp(head, args) -> {
-      val n = lastSeg(head)
-      if n == "NativePtr" and args.count == 1 {
-        match args[0] {
-          case TAType(inner) -> return NPtr(pointee = typeExprToNType(inner))
-          case TAValue(_) -> panic("Lyric.LlvmCodegen: NativePtr takes a type argument")
-        }
-      }
-      panic("Lyric.LlvmCodegen: generic type '" + n + "' is not yet supported for --target native (Phase N1)")
-    }
-    case TUnit -> NVoid
-    // `Never` (a function that does not return, `Std.Environment.exitCode`): the
-    // function lowers as a void function; its callers use the call as a
-    // statement, and the body ends in a call that does not return.
-    case TNever -> NVoid
-    // A bare `Self` reaching this fallback is always an INTERFACE's own
-    // declared method signature (#7585): a record/protected impl method's
-    // own `Self` is substituted to the concrete type before it ever reaches
-    // codegen (`substSelfInType`/`substSelfInFn`/`collectImplMethods`), so
-    // the only remaining caller is `registerInterfaceTypes` resolving the
-    // vtable slot's param/return types. Every implementer of `Self` on this
-    // backend (record or protected type) is a heap-boxed, pointer-width
-    // object (`03-type-mapping.md`), so erasing to a raw `i8*` — the SAME
-    // erased representation the interface box's own `obj` slot already
-    // uses — is ABI-compatible with any concrete impl's pointer type via
-    // the unchecked function-pointer bitcast `ifaceVtableInitStr` already
-    // performs for every vtable slot (see D-progress-1016).
-    case TSelf -> NPtr(pointee = NI8)
-    case TParen(inner) -> typeExprToNType(inner)
-    // An inline range type (`Int range 0 ..= 3`) is its base type.
-    case TRefined(under, _) -> typeExprToNType(TypeExpr(kind = TRef(path = under), span = te.span))
-    case TFunction(parameters, retTy) -> {
-      // A raw C function-pointer type (N4.5): only meaningful in extern
-      // func parameter positions, where a Lyric closure argument is
-      // wrapped in a synthesised ccc trampoline.
-      val ps: List[NType] = newList()
-      var i = 0
-      while i < parameters.count {
-        ps.add(typeExprToNType(parameters[i]))
-        i = i + 1
-      }
-      NFnPtr(params = ps, ret = typeExprToNType(retTy))
-    }
-    case _ -> panic(
-      "Lyric.LlvmCodegen: " + typeFormName(te) + " at " + te.span.startPos.line.toString() + ":" +
-        te.span.startPos.column.toString() +
-        " is not yet supported for --target native (Phase N1)"
-    )
-  }
-}
-
-// The user-facing name of a type form `typeExprToNType` cannot lower, for its diagnostic.
-func typeFormName(te: in TypeExpr): String {
-  match te.kind {
-    case TArray(_, _) -> "an array type here"
-    case TSlice(_) -> "a slice type here"
-    case TRefined(_, _) -> "a range-refined type"
-    case TTuple(_) -> "a tuple type here"
-    case TNullable(_) -> "a nullable type (T?)"
-    case TNever -> "the Never type"
-    case TError -> "an erroneous type"
-    case _ -> "this type form"
   }
 }
 
@@ -11003,7 +10880,7 @@ func selfTypeRef(recordName: in String, span: in Span): TypeExpr {
 }
 
 /// True for a bare `Self` (optionally paren-wrapped) — the only nesting
-/// depth `typeExprToNType`'s `TSelf` arm erases to `i8*` (#7585, D-progress-1016).
+/// shape the erased interface slot type `i8*` comes from (#7585, D-progress-1016).
 func isBareSelfTypeExpr(te: in TypeExpr): Bool {
   match te.kind {
     case TSelf -> true

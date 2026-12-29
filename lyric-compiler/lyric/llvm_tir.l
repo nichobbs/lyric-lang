@@ -217,7 +217,8 @@ pub func tirImplMember(key: in String): Option[TirImplMember] {
       match Str.indexOf(rest, "::$impl(") {
         case None -> None
         case Some(m) -> {
-          // The AST path names the target by its bare name: `impl I for Pkg.R` registers `R`'s methods (#10454).
+          // The AST path names the target by its bare name: `impl I for Pkg.R` registers `R`'s methods (#10454).  A
+          // generic owner (`Box[Int]`) keeps its spelling: the dots in its type arguments are not a qualifier.
           val written = Str.substring(rest, 0, m)
           val owner = if Str.contains(written, "[") {
             written

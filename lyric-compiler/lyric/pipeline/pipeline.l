@@ -1425,9 +1425,13 @@ pub func pipePrepareForCheckIn(
   CheckReadyFile(file = synthesizeInvariantCheckers(idRes.file), diagnostics = diags)
 }
 
-/// `file` with each `impl` whose target names a `pub` alias of an imported package rewritten to name the aliased
-/// type (#10454).  A file's own aliases are resolved before it gets here.  Only an alias of a plain named type is
-/// followed, as for the dot-named functions of `canonicalAliasDotNamedAll`.
+/// `file` with each `impl` whose target or interface names a type alias rewritten
+/// to name the aliased type (#10454), so backends that key an impl's members by
+/// the names as written see the type itself.  The aliases are the file's own and
+/// the `pub` aliases of the packages it imports.  A target becomes whatever the
+/// alias stands for, so the checker judges the `impl` as if that type had been
+/// written (T0145 for `alias IntBox = Box[Int]`); an interface follows only an
+/// alias of a plain named type.
 pub func canonicalImplTargets(file: in SourceFile, importedPkgs: in List[ImportedPackage]): SourceFile {
   var hasImpl = false
   for it in file.items {
@@ -1458,9 +1462,19 @@ pub func canonicalImplTargets(file: in SourceFile, importedPkgs: in List[Importe
   val items: List[Item] = newList()
   for it in file.items {
     match it.kind {
-      case IImpl(decl) -> match aliasedImplTarget(raw, ownTypes, decl.target) {
-        case Some(t) -> items.add(it.copy(kind = IImpl(decl = decl.copy(target = t))))
-        case None -> items.add(it)
+      case IImpl(decl) -> {
+        val target = match decl.target.kind {
+          case TRef(path) -> match expandedImplAlias(ctx, raw, ownTypes, path) {
+            case Some(t) -> decl.target.copy(kind = t.kind)
+            case None -> decl.target
+          }
+          case _ -> decl.target
+        }
+        val iface = match expandedImplAlias(ctx, raw, ownTypes, decl.iface.head) {
+          case Some(t) -> match t.kind { case TRef(path) -> decl.iface.copy(head = path); case _ -> decl.iface }
+          case None -> decl.iface
+        }
+        items.add(it.copy(kind = IImpl(decl = decl.copy(target = target, iface = iface))))
       }
       case _ -> items.add(it)
     }
@@ -1468,40 +1482,58 @@ pub func canonicalImplTargets(file: in SourceFile, importedPkgs: in List[Importe
   file.copy(items = items)
 }
 
-/// The type the alias `target` names, or None when `target` is not such an alias.
-func aliasedImplTarget(raw: in Map[String, TypeExpr], ownTypes: in List[String], target: in TypeExpr): Option[TypeExpr] {
-  match target.kind {
-    case TRef(path) -> {
-      if path.segments.count == 0 {
-        return None
-      }
-      val name = path.segments[path.segments.count - 1]
-      if ownTypes.contains(name) {
-        return None
-      }
-      val aliased = match aliasPlainTarget(raw, name) { case Some(t) -> t; case None -> return None }
-      val segs: List[String] = newList()
-      if path.segments.count == 1 {
-        match aliasQualifiedPath(raw, name) {
-          case Some(q) -> {
-            for s in q {
-              segs.add(s)
-            }
-          }
-          case None -> segs.add(aliased)
-        }
-      } else {
-        var i = 0
-        while i < path.segments.count - 1 {
-          segs.add(path.segments[i])
-          i = i + 1
-        }
-        segs.add(aliased)
-      }
-      Some(value = target.copy(kind = TRef(path = path.copy(segments = segs))))
+/// What the alias `written` names, following chains of aliases: a `TRef` for a
+/// named type, else the type expression the chain ends in.  `None` when
+/// `written` is not an alias, or its chain does not end (T0017).  A path with
+/// its package is looked up in that package; a bare name in the aliases the
+/// file sees.
+func expandedImplAlias(
+  ctx: in Resolve.ResolverContext,
+  raw: in Map[String, TypeExpr],
+  ownTypes: in List[String],
+  written: in ModulePath,
+): Option[TypeExpr] {
+  var path = written
+  var followed: Option[TypeExpr] = None
+  var steps = 0
+  // Bounded so a cyclic chain ends; the checker reports the cycle (T0017).
+  while steps < 32 {
+    val count = path.segments.count
+    if count == 0 {
+      return None
     }
-    case _ -> None
+    val name = path.segments[count - 1]
+    var found: Option[TypeExpr] = None
+    if count == 1 {
+      if followed.isSome() or not ownTypes.contains(name) {
+        found = mapGet(raw, name)
+      }
+    } else {
+      val qualifier: List[String] = newList()
+      var i = 0
+      while i < count - 1 {
+        qualifier.add(path.segments[i])
+        i = i + 1
+      }
+      for fsc in ctx.scopes {
+        if found.isNone() {
+          found = Resolve.qualifiedAliasTarget(ctx, fsc, modulePathJoin(qualifier), name)
+        }
+      }
+    }
+    match found {
+      case Some(te) -> match te.kind {
+        case TRef(next) -> {
+          path = next
+          followed = Some(value = te)
+        }
+        case _ -> return Some(value = te)
+      }
+      case None -> return match followed { case Some(t) -> Some(value = t.copy(kind = TRef(path = path))); case None -> None }
+    }
+    steps = steps + 1
   }
+  None
 }
 
 /// The names of the types `file` declares.
