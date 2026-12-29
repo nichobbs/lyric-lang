@@ -198,7 +198,7 @@ func main(): Int {
 LYRIC
 app="$work/app/bin/app"
 command -v cygpath >/dev/null && app="$app.exe"
-for flag in "" "--release"; do
+for flag in "" "--release" "--lto"; do
   rm -rf "$work/app/bin"
   "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --no-restore $flag >"$work/link.log" 2>&1 \
     || fail "the native build against the satellite failed ($flag)" "$work/link.log"

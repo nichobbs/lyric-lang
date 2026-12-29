@@ -1447,6 +1447,7 @@ lyric restore                          # download all dependencies declared in l
 lyric restore --locked                 # restore strictly from lyric.lock (fail if lock is stale)
 lyric restore --target native          # restore only what that target links (no Java for a native-only project)
 lyric restore --triple aarch64-unknown-linux-gnu   # also fetch that triple's native libraries
+lyric build --target native --lto      # link with ThinLTO (also [native] lto = true)
 lyric restore --update Gen             # accept a new signing key for the restored source generator Gen
                                        # (lyric.lock pins each generator's key id; D266)
 lyric update                           # re-resolve all deps to latest compatible versions
@@ -1790,6 +1791,7 @@ profile/shape codes); see those docs for their own F-series ranges.
 | `B0075` | `lyric restore` or `build`: a satellite does not match the content hash in the index or `lyric.lock`. |
 | `B0076` | `lyric restore` or `build`: a library is depended on at two versions; declare it in `[dependencies]`. |
 | `B0077` | `lyric build`: no published variant of a native library matches the build's settings. |
+| `B0078` | `lyric build --lto`: a library has no bitcode, or its LLVM is newer than the local clang. |
 | `F0052` | `lyric publish` of a package whose manifest says `stability = "incomplete"`: a headline backend is not implemented, so the package is not published. Raised before any DLL lookup or network access (D552). |
 | `F0050` | `--features` names a feature the governing manifest's `[features]` table does not declare (a manifest with no `[features]` table declares none), from `lyric build`, `run`, `test` or `prove`, in project mode and for a single file. Without the check a misspelt name selects nothing and the build silently lacks the feature; the message names the undeclared features and lists the declared ones (#8362). |
 | `F0049` | `--features` on a single source file no manifest applies to (no `--manifest`, and no `lyric.toml` with a `[package]` section in its directory or any parent), from `lyric build`, `run`, `test` or `prove`. Features are declared in a manifest's `[features]` table, so there is nothing to select; declare them in a `lyric.toml` or pass `--manifest` (D182). |

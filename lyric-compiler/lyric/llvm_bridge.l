@@ -1508,6 +1508,20 @@ pub func compileToNativeWithFeatures(
   activeFeatures: in List[String],
   declaredFeatures: in List[String],
 ): Bool {
+  val clangFlags: List[String] = newList()
+  for f in extraClangFlags {
+    clangFlags.add(f)
+  }
+  if ltoRequested() {
+    if shape.length > 0 or isWasmTriple(normalizeNativeTriple(triple)) {
+      Console.error("error[N0027]: --lto builds native executables only")
+      return false
+    }
+    clangFlags.add("-flto=thin")
+    if nativeTargetOs(triple) != "macos" {
+      clangFlags.add("-fuse-ld=lld")
+    }
+  }
   // The prebuilt standard library is consumed by the project path: a single source is a project of one package.
   if nativeStdlibDirFor(triple, shape).length > 0 {
     val sources: List[String] = newList()
@@ -1526,7 +1540,7 @@ pub func compileToNativeWithFeatures(
       stdlibFiles,
       triple,
       optLevel,
-      extraClangFlags,
+      clangFlags,
       defines,
       activeFeatures,
       declaredFeatures,
@@ -1771,7 +1785,7 @@ pub func compileToNativeWithFeatures(
     outputPath,
     triple,
     optLevel,
-    extraClangFlags,
+    clangFlags,
     shape,
     componentPkgs,
     pluginAbiFingerprint(stdlibFiles),
@@ -2018,6 +2032,11 @@ pub func compileProjectToNativeWithShape(
       contractsEnabled
     )
   }
+  val lto = ltoRequested()
+  if lto and (shape.length > 0 or isWasmTriple(normalizeNativeTriple(triple))) {
+    Console.error("error[N0027]: --lto builds native executables only")
+    return false
+  }
   // A dependency package given no sources is consumed from `prebuiltDir` (docs/76 N-P1).
   if prebuiltDir.length > 0 and shape.length == 0 and not isWasmTriple(normalizeNativeTriple(triple)) {
     return compileAgainstPrebuilt(
@@ -2032,7 +2051,8 @@ pub func compileProjectToNativeWithShape(
       activeFeatures,
       declaredFeatures,
       packageVersion,
-      contractsEnabled
+      contractsEnabled,
+      lto
     )
   }
   if mode.length > 0 and shape.length == 0 and not isWasmTriple(normalizeNativeTriple(triple)) {
@@ -2064,7 +2084,11 @@ pub func compileProjectToNativeWithShape(
     packageVersion,
     contractsEnabled,
     shape,
-    None
+    if lto {
+      Some(value = PrebuiltLink(library = "", elsewhere = newList(), archives = newList(), lto = true))
+    } else {
+      None
+    }
   )
 }
 
@@ -2129,6 +2153,17 @@ func compileNativeProject(
     prebuiltStdlib
   }
   var abiErrors = 0
+  if ltoStdlib {
+    for p in stdlibPackages {
+      match ltoVersionProblem(p.name, p.buildRecord.llvmMajor, clangMajor()) {
+        case Some(why) -> {
+          Console.error(why)
+          return false
+        }
+        case None -> ()
+      }
+    }
+  }
   for p in stdlibPackages {
     for e in abiMismatchErrors(p.buildRecord, runtimeAbiVersion, nativeAbiVersion) {
       Console.error(e)
@@ -7539,6 +7574,26 @@ func prebuiltDirOf(dirs: in String, name: in String): String {
   list[0]
 }
 
+// Why the bitcode of the prebuilt library `p` cannot be linked, or `None`: it needs a `.lto.a` that is the one its
+// record was written with (a set with bitcode only is its own archive), in a version this clang reads.
+func ltoArchiveProblem(p: in PrebuiltPackage): Option[String] {
+  val expected = p.buildRecord.ltoArchiveHash
+  if expected.length == 0 and p.buildRecord.llvmMajor == 0 {
+    return Some(value = "error[B0078]: '" + p.name + "' was published without bitcode; build without --lto")
+  }
+  if expected.length > 0 {
+    val path = ltoArchivePath(p.archive)
+    val bytes = match File.readBytes(path) {
+      case Ok(b) -> b
+      case Err(_) -> return Some(value = "error[B0078]: '" + p.name + "' has no bitcode archive " + path)
+    }
+    if ifaceHash(bytes) != expected {
+      return Some(value = "error[B0078]: " + path + " is not the archive the build record of '" + p.name + "' was written with")
+    }
+  }
+  ltoVersionProblem(p.name, p.buildRecord.llvmMajor, clangMajor())
+}
+
 // The packages of a build split into those with sources and those taken prebuilt from `dirs`.
 record PrebuiltDependencies {
   sourced: List[NativeSourcePackage]
@@ -7591,6 +7646,13 @@ func loadPrebuiltDependencies(dirs: in String, packages: in List[NativeSourcePac
   Some(value = PrebuiltDependencies(sourced = sourced, loaded = loaded))
 }
 
+// The internal switch `lyric build --lto` and `[native] lto = true` set (docs/76 §2.2).
+val ltoSwitch: String = "LYRIC_NATIVE_LTO"
+
+func ltoRequested(): Bool {
+  Environment.getVarOrDefault(ltoSwitch, "") == "1"
+}
+
 /// The build of `packages`, those with no sources linked from the archives in `dir` and read from their interfaces.
 func compileAgainstPrebuilt(
   dir: in String,
@@ -7605,6 +7667,7 @@ func compileAgainstPrebuilt(
   declaredFeatures: in List[String],
   packageVersion: in String,
   contractsEnabled: in Bool,
+  wantLto: in Bool,
 ): Bool {
   val deps = match loadPrebuiltDependencies(dir, packages) { case Some(d) -> d; case None -> return false }
   val sourced = deps.sourced
@@ -7621,9 +7684,23 @@ func compileAgainstPrebuilt(
       lto = true
     }
   }
+  if wantLto {
+    // Every library links its bitcode, which this clang must be able to read (docs/76 §2.2).
+    lto = true
+    for p in ordered {
+      match ltoArchiveProblem(p) {
+        case Some(why) -> {
+          Console.error(why)
+          return false
+        }
+        case None -> ()
+      }
+    }
+  }
   var ai = ordered.count - 1
   while ai >= 0 {
-    archives.add(ordered[ai].archive)
+    val p = ordered[ai]
+    archives.add(if wantLto and p.buildRecord.ltoArchiveHash.length > 0 { ltoArchivePath(p.archive) } else { p.archive })
     ai = ai - 1
   }
   if ordered.count == 0 {
@@ -7640,7 +7717,11 @@ func compileAgainstPrebuilt(
       packageVersion,
       contractsEnabled,
       "",
-      None
+      if lto {
+        Some(value = PrebuiltLink(library = "", elsewhere = newList(), archives = newList(), lto = true))
+      } else {
+        None
+      }
     )
   }
   val link = PrebuiltLink(library = "", elsewhere = names, archives = archives, lto = lto, loaded = ordered)
