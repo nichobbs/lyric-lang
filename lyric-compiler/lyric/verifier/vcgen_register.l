@@ -800,7 +800,7 @@ func registerImportedFunctions(
       }
     }
   }
-  registerInterfaceFunctions(file, imports, bufferBuiltin, callerProofRequired, bare, marker, callees)
+  registerInterfaceFunctions(file, imports, bufferBuiltin, callerProofRequired, bare, marker, importedTypes, callees)
 }
 
 // The functions of the imported packages known by their interface only: reachable like the others, with
@@ -813,6 +813,7 @@ func registerInterfaceFunctions(
   callerProofRequired: in Bool,
   bare: in Map[String, Int],
   marker: in FunctionDecl,
+  importedTypes: in List[ImportedRecord],
   callees: in Map[String, FunctionDecl],
 ): Unit {
   val fromInterface: List[InterfaceContracts] = newList()
@@ -845,7 +846,7 @@ func registerInterfaceFunctions(
     }
     val applied: Map[String, Int] = newMap()
     for fn0 in ip.callees {
-      if not bufferBuiltin and signatureNamesBuffer(fn0) {
+      if (not bufferBuiltin and signatureNamesBuffer(fn0)) or not signatureTypesKnown(fn0, modelledNames(importedTypes, ip.name)) {
         continue
       }
       val fn = calleeForCaller(fn0, not callerProofRequired or ip.trusted.contains(fn0.name))
@@ -1035,6 +1036,7 @@ func importedRecords(file: in SourceFile, pscope: in PackageScope): List[Importe
     wanted.add(name)
   }
   val packages: List[ResolvedPackage] = newList()
+  val interfaces: List[InterfaceContracts] = newList()
   val seen: List[String] = newList()
   for name in wanted {
     if seen.contains(name) {
@@ -1045,6 +1047,15 @@ func importedRecords(file: in SourceFile, pscope: in PackageScope): List[Importe
     for rp in pscope.imports.packages {
       if rp.name == name {
         packages.add(rp)
+        found = true
+      }
+    }
+    for ip in pscope.imports.interfaces {
+      if ip.name == name {
+        if ip.reexportsOthers {
+          return none
+        }
+        interfaces.add(ip)
         found = true
       }
     }
@@ -1067,7 +1078,23 @@ func importedRecords(file: in SourceFile, pscope: in PackageScope): List[Importe
       bumpCount(counts, n)
     }
   }
+  for ip in interfaces {
+    for n in ip.typeNames {
+      bumpCount(counts, n)
+    }
+  }
   val result: List[ImportedRecord] = newList()
+  // An interface's records are already the eligible ones; only their names are left to check.
+  for ip in interfaces {
+    for it in ip.records {
+      match importedRecordDecl(it) {
+        case Some(decl) -> if not taken.contains(decl.name) and countOf(counts, decl.name) == 1 and decl.name != "Result" and decl.name != "Option" and decl.name != "buffer" {
+          result.add(ImportedRecord(pkg = ip.name, name = decl.name, item = it))
+        }
+        case None -> ()
+      }
+    }
+  }
   for rp in packages {
     val admitted: List[String] = newList()
     var grew = true

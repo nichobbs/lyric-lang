@@ -18,6 +18,7 @@ import Lyric.Cfg as Cfg
 import Lyric.Discovery as Disc
 import Lyric.Manifest as Mf
 import Lyric.Iface.{Iface}
+import Lyric.Symbols.{DefPathInterner}
 import Lyric.VerifierIface.{InterfaceContracts, interfaceContractsOf}
 import Std.File as File
 import Std.Path as Path
@@ -421,7 +422,7 @@ pub func importedMetas(sc: in ImportScope): List[ImportedMeta] {
 
 /// `sc` with the contracts of the package interface `i` added: a package already read from source, or
 /// from an interface, is left as it is.
-pub func importScopeWithInterface(sc: in ImportScope, i: in Iface): ImportScope {
+pub func importScopeWithInterface(sc: in ImportScope, i: in Iface, it: in DefPathInterner): ImportScope {
   for p in sc.packages {
     if p.name == i.header.pkg {
       return sc
@@ -436,7 +437,7 @@ pub func importScopeWithInterface(sc: in ImportScope, i: in Iface): ImportScope 
   for p in sc.interfaces {
     more.add(p)
   }
-  val raw = interfaceContractsOf(i)
+  val raw = interfaceContractsOf(i, it)
   val admitted: List[FunctionDecl] = newList()
   for fn in raw.callees {
     match importedCallee(fn) {
@@ -444,17 +445,7 @@ pub func importScopeWithInterface(sc: in ImportScope, i: in Iface): ImportScope 
       case None -> ()
     }
   }
-  more.add(
-    InterfaceContracts(
-      name = raw.name,
-      callees = admitted,
-      functions = raw.functions,
-      trusted = raw.trusted,
-      level = raw.level,
-      fnLevels = raw.fnLevels,
-      withPre = raw.withPre
-    )
-  )
+  more.add(raw.copy(callees = admitted))
   ImportScope(packages = sc.packages, interfaces = more)
 }
 
