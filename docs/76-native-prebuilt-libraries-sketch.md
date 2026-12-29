@@ -595,7 +595,7 @@ its existence comes with cross-compiled publishing (N-P4). `lyric build
 --target native` of an executable links the restored satellite of the target
 triple in the implicit variant of its profile, verified against the lock
 (B0074 to B0077); `lyric restore` follows a library's own dependencies and takes
-`--triple`. `lyric test` links the `debug` variant. Publishing a library that depends on a published one,
+`--triple`. `lyric test` links the `debug` variant. A library may itself depend on published ones, whose interfaces its build reads and whose used declarations its record hashes (§4.3).
 named variants and requested features are still to come.
 
 Not done yet: the record has no dependency versions (N-P3), and `lld` older than
