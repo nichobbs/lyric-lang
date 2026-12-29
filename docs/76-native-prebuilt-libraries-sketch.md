@@ -320,7 +320,8 @@ satellite NuGet package per triple** (Q-NP-002). Maven is not involved.
   repository signature, which changes the package bytes. D1581 fixes the byte
   form.
 - **Triples.** All supported triples by default, narrowed by
-  `[native] publish_triples` (Q-NP-009). Any triple or variant that fails to
+  `[native] publish_triples` (Q-NP-009). The supported ones are those of §2.1 except `wasm32-wasip1`, which joins them
+  once a library can be built for it (`N0027` today). Any triple or variant that fails to
   build fails the publish before anything is pushed.
 
 ### 8.2 Publishing and restoring a set
@@ -586,7 +587,7 @@ order.
 A library is built into the per-package archive set of §2 with the internal switch
 `LYRIC_NATIVE_LIBRARY_DIR=<dir>` (N-P3, first slice): `lib<Pkg>.a`, `lib<Pkg>.lto.a`, `<Pkg>.lyri` and
 `<Pkg>.native.toml` for each of the project's own packages, its dependencies compiled beside them and not kept. A
-consumer links the objects unless the record has bitcode only. `lyric publish` builds, packs and pushes the host triple's satellite and the
+consumer links the objects unless the record has bitcode only. `lyric publish` builds, packs and pushes a satellite per published triple and the
 index behind `LYRIC_NATIVE_SATELLITES=1`, off until restore can fetch a
 satellite; it downloads each satellite back to check it before the main package (§8.2 step 3), and `lyric publish --verify` checks a published set.
 `lyric restore` records every published satellite in `lyric.lock` (lock format

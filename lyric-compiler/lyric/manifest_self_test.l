@@ -1704,3 +1704,22 @@ test "requests for one dependency are unioned and a conflicting define is B0079 
     case Ok(_) -> assertTrue(false, "a conflicting define is an error")
   }
 }
+
+test "[native] publish_triples narrows the published triples and is checked (docs/76 §8.1)" {
+  val head = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[native]\n"
+  match parseOk(head + "publish_triples = [\"aarch64-unknown-linux-gnu\", \"x86_64-pc-windows-msvc\"]\n").native {
+    case Some(nc) -> {
+      assertEqualInt(nc.publishTriples.count, 2, "both")
+      assertEqual(nc.publishTriples[0], "aarch64-unknown-linux-gnu", "in file order")
+    }
+    case None -> assertTrue(false, "expected a [native] configuration")
+  }
+  match parseOk(head + "opt_level = \"2\"\n").native {
+    case Some(nc) -> assertEqualInt(nc.publishTriples.count, 0, "absent means every triple")
+    case None -> assertTrue(false, "expected a [native] configuration")
+  }
+  assertEqualInt(satelliteTriples().count, 5, "the triples a satellite can be built for")
+  for bad in ["publish_triples = []", "publish_triples = \"x86_64-unknown-linux-gnu\"", "publish_triples = [\"wasm32-wasip1\"]", "publish_triples = [\"x86_64-unknown-linux-gnu\", \"x86_64-unknown-linux-gnu\"]"] {
+    assertTrue(isErr(parseManifest(head + bad + "\n", "lyric.toml")), bad)
+  }
+}

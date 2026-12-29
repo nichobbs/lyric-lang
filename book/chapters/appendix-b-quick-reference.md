@@ -720,6 +720,7 @@ target       = "net11.0"           # target framework moniker (default: net11.0)
 triple     = "x86_64-unknown-linux-gnu"  # default: auto-detect host; overridden by --triple
 opt_level  = "2"                          # clang -O level 0|1|2|3|s; overridden by --opt
 extra_libs = ["ssl", "crypto"]            # extra clang -l<name> link flags (manifest-only)
+publish_triples = ["x86_64-unknown-linux-gnu"]   # satellites `lyric publish` builds (default: every supported triple)
 
 [native.variants.tls]                     # one more variant `lyric publish` builds (lang-ref §3.6)
 features   = ["tls"]
