@@ -66,6 +66,12 @@ union Maybe[T] {
   case Nothing
 }
 
+record Program[E, Msg] {
+  classify: (E) -> Msg
+}
+
+func runProgram(p: in Program[Int, Int], x: in Int): Int = p.classify(x)
+
 func innerCount(m: in Map[String, Bool]): Int = m.count
 
 func sumLongs(xs: in List[Long], k: in Long): Long {
@@ -325,4 +331,10 @@ test "an if arm holding None beside Some, and a None arm beside returning arms" 
     case None -> ()
   }
   assertEqualInt(flat, 1, "Flat")
+}
+
+// #9224: `E` and `Msg` come from the lambda and the later use, not erased to `Object`.
+test "a generic record built with a lambda field is instantiated at its use" {
+  val p = Program(classify = { x: Int -> x + 1 })
+  assertEqualInt(runProgram(p, 41), 42, "the lambda field is called at Int")
 }

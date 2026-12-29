@@ -20668,7 +20668,9 @@ func buildStructuralEqualityOverridesMsil(
       selfTypeArgs.add(MTypeVar(index = gi))
       gi = gi + 1
     }
-    eqInsns.add(MIsinstGeneric(className = classFqn, typeArgs = selfTypeArgs))
+    // Both names carry the arity suffix: without it, a generic record called `Program` resolves to the package's own
+    // `<Package>.Program` class and fails IL verification.
+    eqInsns.add(MIsinstGeneric(className = genericBacktickFqn(classFqn, arity), typeArgs = selfTypeArgs))
   } else {
     eqInsns.add(MIsinstByName(className = classFqn))
   }
@@ -20734,7 +20736,7 @@ func buildStructuralEqualityOverridesMsil(
       eqLocalTypeArgs.add(MTypeVar(index = eli))
       eli = eli + 1
     }
-    eqLocals[0] = MGenericInstByName(headFqn = classFqn, typeArgs = eqLocalTypeArgs)
+    eqLocals[0] = MGenericInstByName(headFqn = genericBacktickFqn(classFqn, arity), typeArgs = eqLocalTypeArgs)
   } else {
     eqLocals[0] = MClass(className = classFqn)
   }
