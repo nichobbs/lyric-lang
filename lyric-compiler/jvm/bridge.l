@@ -4556,11 +4556,6 @@ pub func compileProjectToJarBundledWithRestored(
     registry,
     externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
   )
-  collectFileSigsSeeded(
-    callsiteEntriesOnly(uf),
-    registry,
-    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-  )
   collectProtectedSpecFuncSigs(
     uf,
     registry,
@@ -4579,6 +4574,16 @@ pub func compileProjectToJarBundledWithRestored(
     caseReg,
     externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
   )
+  // Every package's caller-side entry points (docs/70 §10.2) are registered before any package is generated: a caller
+  // is generated before or after its callee, and only the callee's signature says that an `inout` parameter is a place
+  // reference (#10393).
+  for m in mids {
+    collectFileSigsSeeded(
+      callsiteEntriesOnly(m.file),
+      registry,
+      externSeedForFileCached(m.file, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+    )
+  }
   val userFileName = match mapGet(pkgPathByName, dottedPath(uf.packageDecl.path)) { case Some(p) -> p; case None -> "" }
   codegenPackageInto(
     uf,
@@ -4650,11 +4655,6 @@ pub func compileProjectToJarBundledWithRestored(
       )
       collectFileSigsSeeded(
         protectedTypesOnly(ff),
-        registry,
-        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
-      collectFileSigsSeeded(
-        callsiteEntriesOnly(ff),
         registry,
         externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
       )
