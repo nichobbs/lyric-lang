@@ -16500,3 +16500,25 @@ test "a sibling file's renamed import is T0219 without the alias rewriter" {
   )
   assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on a.l's rename: one T0219")
 }
+
+test "a qualified path is not a sibling file's import head" {
+  val packages: List[ImportedPackage] = newList()
+  for src in ["package A.Testing\npub func g(): Int { 1 }\n", "package Testing.C\npub func f(): Int { 2 }\n"] {
+    val pr = parse(src)
+    packages.add(
+      ImportedPackage(
+        name = modulePathJoin(pr.file.packageDecl.path.segments),
+        items = pr.file.items,
+        imports = collectImportNames(pr.file.imports),
+        wholeImports = collectWholeImportNames(pr.file.imports)
+      )
+    )
+  }
+  val file = assembleTwo(
+    "package App\nimport A.Testing\nfunc a(): Int { Testing.g() }\n",
+    "package App\nimport Testing.C\nfunc b(): Int { Testing.C.f() }\n"
+  )
+  val ds = checkWithImportedPackages(file, packages).diagnostics
+  assertEqualInt(countCodeIn(ds, "T0219"), 0, "b.l names Testing.C in full")
+  assertEqualInt(ds.count, 0, "and nothing else")
+}
