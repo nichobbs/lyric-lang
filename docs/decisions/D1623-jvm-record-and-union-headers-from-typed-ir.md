@@ -1,4 +1,4 @@
-# D1623: JVM record and union headers are built from the typed IR's declarations (#8894, #8895)
+# D1623: JVM record and union headers are built from the typed IR's declarations (#8894)
 
 **Status:** accepted; records and unions implemented, the other declarations and the signature registry follow.
 
