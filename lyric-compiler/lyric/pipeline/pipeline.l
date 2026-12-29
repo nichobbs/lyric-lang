@@ -4308,9 +4308,7 @@ pub func pipeCheckFront(
 /// cache (#7971) relies on this to hand back a parsed package as its lowered
 /// form, so it must list every map those functions consume.
 pub func stdlibLoweringIsIdentity(sym: in SymbolTable): Bool {
-  sym.arrayIndexSites.count == 0 and
-    sym.arrayLenSites.count == 0 and
-    sym.arraySliceSites.count == 0 and
+  sym.arrayIndexSites.count == 0 and sym.arrayLenSites.count == 0 and sym.arraySliceSites.count == 0 and
     sym.arrayForSites.count == 0 and
     sym.arrayCopySites.count == 0 and
     sym.arrayZeroSites.count == 0 and
