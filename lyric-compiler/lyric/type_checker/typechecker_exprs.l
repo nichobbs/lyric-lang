@@ -14794,7 +14794,16 @@ func canonicalRef(sc: in Scope, tbl: in SymbolTable, e: in Expr): Expr {
         case None -> e
       }
     }
-    case EMember(recv, member) -> match recv.kind {
+    case EMember(recv, member) -> match collapsedQualifier(sc, tbl, recv) {
+      case Some(pkg) -> {
+        val segs: List[String] = newList()
+        for seg in pkg {
+          segs.add(seg)
+        }
+        segs.add(member)
+        e.copy(kind = EPath(path = ModulePath(segments = segs, span = e.span)))
+      }
+      case None -> match recv.kind {
       case EPath(p) -> {
         if p.segments.count == 0 or isSome(scopeTryFind(sc, p.segments[0])) {
           return e
@@ -14826,11 +14835,21 @@ func canonicalRef(sc: in Scope, tbl: in SymbolTable, e: in Expr): Expr {
         )
       )
     }
+    }
     case EIndex(base, indices) -> e.copy(kind = EIndex(receiver = canonicalRef(sc, tbl, base), indices = indices))
     case ETypeApp(fn, args) -> e.copy(kind = ETypeApp(fn = canonicalRef(sc, tbl, fn), args = args))
     case ECall(fn, args) -> e.copy(kind = ECall(fn = canonicalRef(sc, tbl, fn), args = args))
     case _ -> e
   }
+}
+
+// The package `recv` names as a whole qualifier, when `recv` is a path whose head no local shadows.
+func collapsedQualifier(sc: in Scope, tbl: in SymbolTable, recv: in Expr): Option[List[String]] {
+  val segs: List[String] = newList()
+  if not flattenCalleePathSegs(recv, segs) or segs.count == 0 or isSome(scopeTryFind(sc, segs[0])) {
+    return None
+  }
+  symTableQualifierPackage(tbl, segs)
 }
 
 func canonicalModulePath(tbl: in SymbolTable, path: in ModulePath): ModulePath {
@@ -14893,6 +14912,35 @@ func canonicalArms(tbl: in SymbolTable, arms: in List[MatchArm]): List[MatchArm]
   res
 }
 
+// Record the expanded form of `e`, when `ref` differs from it, for the typed-IR builder.
+func recordCanonicalRef(tbl: in SymbolTable, e: in Expr, ref: in Expr): Unit {
+  if e.nodeId <= 0 or not refChanged(e, ref) {
+    return
+  }
+  if tbl.canonicalByNode.containsKey(e.nodeId) {
+    tbl.canonicalByNode.remove(e.nodeId)
+  }
+  tbl.canonicalByNode.add(e.nodeId, ref)
+}
+
+// Whether `canonicalRef` expanded a path of `e`.
+func refChanged(e: in Expr, ref: in Expr): Bool {
+  match e.kind {
+    case EPath(p) -> match ref.kind {
+      case EPath(q) -> p.segments.count != q.segments.count or modulePathJoin(p.segments) != modulePathJoin(q.segments)
+      case _ -> true
+    }
+    case EMember(r, _) -> match ref.kind {
+      case EMember(rr, _) -> refChanged(r, rr)
+      case _ -> true
+    }
+    case EIndex(b, _) -> match ref.kind { case EIndex(rb, _) -> refChanged(b, rb); case _ -> true }
+    case ETypeApp(f, _) -> match ref.kind { case ETypeApp(rf, _) -> refChanged(f, rf); case _ -> true }
+    case ECall(f, _) -> match ref.kind { case ECall(rf, _) -> refChanged(f, rf); case _ -> true }
+    case _ -> false
+  }
+}
+
 pub func inferExpr(
   sc: in Scope,
   tbl: in SymbolTable,
@@ -14903,6 +14951,7 @@ pub func inferExpr(
   val diagsBefore = diag.count
   val savedNodeFile = symTableEnterNodeFile(tbl, e.span)
   val ref = canonicalRef(sc, tbl, e)
+  recordCanonicalRef(tbl, e, ref)
   noteCalleePosition(sc, tbl, ref)
   val t = inferExprCore(sc, tbl, sigs, diag, ref)
   if diag.count == diagsBefore {
