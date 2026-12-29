@@ -445,6 +445,8 @@ record NBindingUndo {
 record Ctx {
   /// Each declared type's symbol id to its package-qualified registry name (`Pkg.Name`).
   typeKeys: Map[Int, String] = newMap()
+  /// Each `impl` member's symbol id to the bare name of the type its typed `impl` block targets (`implMemberAt`).
+  implOwners: Map[Int, String] = newMap()
   /// Each interface by symbol id, and the type of each module value with an initialiser function, or of a prebuilt
   /// library, by `pkg.__lyric_mvinit_name`.
   ifaceDecls: Map[Int, NIfaceDecls] = newMap()
@@ -7395,7 +7397,7 @@ func tirUnitMaps(
         case None -> ()
         case Some(ar) -> {
           var sigKey = ""
-          match LlvmTir.tirImplMember(key) {
+          match implMemberAt(ctx, id, key) {
             case Some(im) -> {
               sigKey = implSigKey(sigs, im, ar)
               // A protected type's members, an `impl` method's included, are registered under the bare name (D1013).
@@ -7437,7 +7439,7 @@ func tirUnitMaps(
         val kn = LlvmTir.tirKeyParamCount(key)
         if kn >= 0 {
           var sigKey = ""
-          match LlvmTir.tirImplMember(key) {
+          match implMemberAt(ctx, id, key) {
             case Some(im) -> {
               val ar = if ctx.protectedRecNames.containsKey(im.pkg + "." + im.owner) { kn + 1 } else { kn }
               sigKey = implSigKey(sigs, im, ar)
@@ -9071,6 +9073,43 @@ func implMemberNameMatches(astName: in String, owner: in String, iface: in Strin
   astName == owner + "." + bare + "." + name
 }
 
+/// Record the target of each typed `impl` block against its members.  Only a target without type arguments is
+/// taken: a generic or value-generic target is named by its instance.
+func registerImplOwners(ctx: in Ctx, units: in List[CodegenUnit]): Unit {
+  for u in units {
+    for d in u.typedImpls {
+      val name = match d.target {
+        case Tir.TNamed(t, args) -> if args.count == 0 {
+          match mapGet(ctx.typeKeys, t.id) {
+            case Some(key) -> Str.substring(key, Str.lastIndexOfRaw(key, ".") + 1)
+            case None -> ""
+          }
+        } else {
+          ""
+        }
+        case Tir.TPrim(k) -> Tir.primKindName(k)
+        case _ -> ""
+      }
+      if name.length > 0 {
+        for m in d.members {
+          ctx.implOwners[m.id] = name
+        }
+      }
+    }
+  }
+}
+
+/// The `impl` member `key` names, its owner being the type the typed `impl` block of member `id` targets.  The
+/// DefPath's owner is the target as written, which is an alias's name when the impl targets one, while the
+/// function is registered under the aliased type (#10454).
+func implMemberAt(ctx: in Ctx, id: in Int, key: in String): Option[LlvmTir.TirImplMember] {
+  val written = match LlvmTir.tirImplMember(key) { case Some(m) -> m; case None -> return None }
+  match mapGet(ctx.implOwners, id) {
+    case Some(owner) -> Some(value = written.copy(owner = owner))
+    case None -> Some(value = written)
+  }
+}
+
 /// The signature-table key of an `impl` method, `Pkg.Target.Iface.name/arity`.  The interface is spelled as the impl wrote
 /// it, so a key that names it qualified (`Mq.QueueConsumer`, #10222) finds the entry the AST path registered under the
 /// bare name too.
@@ -9218,7 +9257,7 @@ func findTirDecl(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Fu
     match mapGet(input.names, f.sym.id) {
       case None -> ()
       case Some(key) -> match LlvmTir.tirTopLevelFn(key) {
-        case None -> match LlvmTir.tirImplMember(key) {
+        case None -> match implMemberAt(ctx, f.sym.id, key) {
           case None -> match LlvmTir.tirTypeMember(key) {
             case None -> ()
             case Some(tm) -> {
@@ -9821,6 +9860,7 @@ pub func codegenNativeBundle(
   for k in mapKeys(keys) {
     ctx.typeKeys[k] = keys[k]
   }
+  registerImplOwners(ctx, units)
   for u in units {
     for v in u.ifaceValues {
       ctx.moduleValueTys[u.pkgName + "." + mvInitFnName(v.name)] = v.ty
