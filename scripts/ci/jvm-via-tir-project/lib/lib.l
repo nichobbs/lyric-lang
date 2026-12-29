@@ -80,3 +80,12 @@ pub interface Sink {
   func put(n: in Int): Int
     requires: n > 0
 }
+
+/// The member type of the entry package's `wire`, a type of another package (#10482).
+pub record Box {
+  n: Int
+}
+
+pub func bonus(): Int {
+  100
+}
