@@ -264,7 +264,11 @@ func placeRead(c: in Ctx, p: in TPlace, sp: in Span): TExpr {
     case PlLocal(local) -> XLocal(local = local)
     case PlGlobal(sym) -> XGlobal(sym = sym, typeArgs = newList())
     case PlField(recv, field) -> XField(recv = recv.copy(id = node(c)), field = field)
-    case PlIndex(recv, idx, how) -> XIndex(recv = recv.copy(id = node(c)), idx = idx.copy(id = node(c)), how = how)
+    case PlIndex(recv, idx, how) -> XIndex(
+      recv = recv.copy(id = node(c)),
+      idx = idx.copy(id = node(c)),
+      how = how
+    )
   }
   TExpr(id = node(c), ty = p.ty, span = sp, kind = kind)
 }

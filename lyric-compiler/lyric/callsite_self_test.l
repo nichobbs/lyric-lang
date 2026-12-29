@@ -71,9 +71,7 @@ test "generated items are private and the file still type-checks" {
   val f = expandOf("package P\n\npub func half(a: Int): Int\n  requires: a >= 0\n{\n  a / 2\n}\n")
   for it in f.items {
     match it.kind {
-      case IFunc(d) -> if d.name.startsWith("__lyric_") {
-        assertFalse(isSome(it.visibility), d.name + " is private")
-      }
+      case IFunc(d) -> if d.name.startsWith("__lyric_") { assertFalse(isSome(it.visibility), d.name + " is private") }
       case _ -> ()
     }
   }
