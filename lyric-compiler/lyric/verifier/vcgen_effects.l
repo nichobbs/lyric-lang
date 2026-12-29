@@ -359,8 +359,7 @@ func callMayWrite(env: in VEnv, fn: in Expr, args: in List[CallArg]): Bool {
       val name = joinPathSegments(path.segments)
       match fileCallee(env, name, args) {
         case Some(decl) -> not isPure(decl)
-        case None -> not (name == "assert" or name == "old" or isFileDistinct(env, name) or
-          isSome(findRecordFields(env, name)) or env.heap.caseNames.containsKey(calleeLeaf(fn)))
+        case None -> not (name == "assert" or name == "old" or isFileDistinct(env, name) or isSome(findRecordFields(env, name)) or env.heap.caseNames.containsKey(calleeLeaf(fn)))
       }
     }
     case EMember(receiver, methodName) -> {
@@ -492,17 +491,17 @@ func effOutParams(
         if slot >= 0 {
           val argExpr = match args[slot] { case CANamed(_, v, _) -> v; case CAPositional(x) -> x }
           if passesOut(env, decl, decl.params[skip + si].mode, argExpr) {
-              match rootVarOf(argExpr) {
-                case Some(n) -> {
-                  if isPlainVarArg(argExpr) {
-                    addName(eff.outArgs, n)
-                    eff.outCalls.add(OutCall(root = n, span = callSpan))
-                  } else {
-                    addOutOther(eff, n)
-                  }
+            match rootVarOf(argExpr) {
+              case Some(n) -> {
+                if isPlainVarArg(argExpr) {
+                  addName(eff.outArgs, n)
+                  eff.outCalls.add(OutCall(root = n, span = callSpan))
+                } else {
+                  addOutOther(eff, n)
                 }
-                case None -> ()
               }
+              case None -> ()
+            }
           }
         }
         si = si + 1

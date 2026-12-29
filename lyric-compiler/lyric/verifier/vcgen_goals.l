@@ -209,19 +209,19 @@ func goalsForFunctionInheriting(
     val p = decl.params[i]
     val info = sortOfTypeExprE(env0, p.ty)
     if paramMayChange(env0, decl, p.mode, info.sort) {
-        val placeholder = freshName(env0, p.name + "!final")
-        paramFinals.add(FinalSlot(varName = p.name, placeholder = placeholder))
-        val finalTerm = TVar(name = placeholder, sort = info.sort)
-        envForPost = envBindTerm(p.name, finalTerm, info, envForPost)
-        // A record written through an `in` parameter keeps its invariant obligations to the writer.
-        match p.mode {
-          case PMIn -> ()
-          case _ -> {
-            outParamFinalVars.add(finalTerm)
-            outParamFinalSorts.add(info.sort)
-            outParamFinalSpans.add(p.span)
-          }
+      val placeholder = freshName(env0, p.name + "!final")
+      paramFinals.add(FinalSlot(varName = p.name, placeholder = placeholder))
+      val finalTerm = TVar(name = placeholder, sort = info.sort)
+      envForPost = envBindTerm(p.name, finalTerm, info, envForPost)
+      // A record written through an `in` parameter keeps its invariant obligations to the writer.
+      match p.mode {
+        case PMIn -> ()
+        case _ -> {
+          outParamFinalVars.add(finalTerm)
+          outParamFinalSorts.add(info.sort)
+          outParamFinalSpans.add(p.span)
         }
+      }
     }
     i = i + 1
   }

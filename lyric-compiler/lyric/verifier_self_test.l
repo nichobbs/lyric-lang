@@ -1858,7 +1858,8 @@ test "a call that may write a var field forgets what was known of it (#10461)" {
     "another-name-may-be-the-same-record"
   )
   assertRefuted(
-    r + "func g(): Unit\n@axiom\nfunc f(r: in R): Unit\n  ensures: r.v == 1\nfunc h(r: in R): Unit\n  ensures: r.v == 1\n{\n  f(r)\n  g()\n}\n",
+    r +
+      "func g(): Unit\n@axiom\nfunc f(r: in R): Unit\n  ensures: r.v == 1\nfunc h(r: in R): Unit\n  ensures: r.v == 1\n{\n  f(r)\n  g()\n}\n",
     "a-call-without-the-record-may-reach-it"
   )
   assertRefuted(
@@ -1876,8 +1877,8 @@ test "a call that may write a var field forgets what was known of it (#10461)" {
     "a-pure-call-writes-nothing"
   )
   assertDischarged(
-    "pub record P {\n  v: Int\n}\n@axiom\nfunc use(p: in P): Unit\n" +
-      "func f(p: in P): Unit\n  requires: p.v == 1\n{\n  use(p)\n  assert(p.v == 1)\n}\n",
+    "pub record P {\n  v: Int\n}\n@axiom\nfunc consume(p: in P): Unit\n" +
+      "func f(p: in P): Unit\n  requires: p.v == 1\n{\n  consume(p)\n  assert(p.v == 1)\n}\n",
     "an-immutable-record-is-kept"
   )
 }

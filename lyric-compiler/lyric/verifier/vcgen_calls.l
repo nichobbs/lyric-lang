@@ -638,19 +638,19 @@ func translateResolvedCall(
   while psi < decl.params.count {
     val pp = decl.params[psi]
     if paramMayChange(env, decl, pp.mode, paramSorts[psi]) {
-        val oldKey = "old." + pp.name
-        resultVars2.add(oldKey, TVar(name = oldKey, sort = paramSorts[psi]))
-        resultSorts2.add(oldKey, calleeSortInfoAt(env, decl, targs, pp.ty))
-        resultVarNames2.add(oldKey)
-        postSubst.add(oldKey, argTerms[psi])
-        postSubstNames.add(oldKey)
-        val postVar = TVar(name = freshName(env, pp.name + "!post"), sort = paramSorts[psi])
-        postSubst.add(pp.name, postVar)
-        outPostTerms.add(postVar)
-        outPostSorts.add(paramSorts[psi])
-        if paired.paired and aliased.length == 0 and psi < outRoots.count and outRoots[psi].length > 0 {
-          env.outPosts.add(outPostKey(outRoots[psi], callSpan), postVar)
-        }
+      val oldKey = "old." + pp.name
+      resultVars2.add(oldKey, TVar(name = oldKey, sort = paramSorts[psi]))
+      resultSorts2.add(oldKey, calleeSortInfoAt(env, decl, targs, pp.ty))
+      resultVarNames2.add(oldKey)
+      postSubst.add(oldKey, argTerms[psi])
+      postSubstNames.add(oldKey)
+      val postVar = TVar(name = freshName(env, pp.name + "!post"), sort = paramSorts[psi])
+      postSubst.add(pp.name, postVar)
+      outPostTerms.add(postVar)
+      outPostSorts.add(paramSorts[psi])
+      if paired.paired and aliased.length == 0 and psi < outRoots.count and outRoots[psi].length > 0 {
+        env.outPosts.add(outPostKey(outRoots[psi], callSpan), postVar)
+      }
     } else {
       postSubst.add(pp.name, argTerms[psi])
     }
