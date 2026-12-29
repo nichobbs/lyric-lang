@@ -670,6 +670,8 @@ pub record CodegenCtx {
   /// The signatures a dependency package declares, from its source or its interface: functions by `Pkg.name/arity` and the
   /// methods of `impl` blocks by `Pkg.Target.name/arity` (`noteDependencyDeclsMsil`).
   headerDepFns: Map[String, DepFuncSig] = newMap()
+  // The same, for generic functions, whose signature only the async pre-seed reads.
+  headerDepGenericFns: Map[String, DepFuncSig] = newMap()
   headerDepImpls: Map[String, DepImplSig] = newMap()
   /// The FQN of every registered enum: in a signature an enum is its `Int` ordinal.
   enumFqns: Map[String, Bool] = newMap()
@@ -2738,27 +2740,55 @@ pub func preSeedBundleAsyncRetTypesMsil(
 // (an uncounted await on a bundle-local/restored async interface method, e.g.
 // `Std.Http.HttpClient.send`) remains open — see docs/59 or the PR description
 // for the known repro.
-func pbSeedRetTy(
-  cctx: in CodegenCtx,
-  key: in String,
-  ret: in Option[TypeExpr],
-  pkgName: in String,
-  dest: in Map[String, MsilType],
-): Unit {
-  if not dest.containsKey(key) {
-    val mty = match ret { case Some(te) -> typeExprToMsilCtx(cctx, te, pkgName); case None -> MVoid }
-    dest.add(key, mty)
+func pbSeedRetTy(cctx: in CodegenCtx, fqn: in String, arity: in Int, ret: in MsilType): Unit {
+  val arityKey = fqn + "/" + toString(arity)
+  if not cctx.pbFuncRetTypes.containsKey(arityKey) {
+    cctx.pbFuncRetTypes.add(arityKey, ret)
+  }
+  if not cctx.pbFuncRetTypes.containsKey(fqn) {
+    cctx.pbFuncRetTypes.add(fqn, ret)
   }
 }
 
+/// Seeds `pbFuncRetTypes` from the functions of one of the build's own packages.  A function the typed IR has no
+/// declaration of (a helper appended after it was built, or one a type error dropped) seeds nothing: the pre-scan is
+/// only a hint, and lowering such a function reports it.
 pub func pbSeedTypeInfoItemsMsil(cctx: in CodegenCtx, pkgName: in String, items: in List[Item]): Unit {
   var ii = 0
   while ii < items.count {
     match items[ii].kind {
       case IFunc(decl) -> {
+        match findHeaderFnSig(cctx, pkgName, decl) {
+          case Some(sig) -> {
+            val ret = match decl.ret { case Some(_) -> msilSigTy(cctx, sig.ret, pkgName, SigDecl); case None -> MVoid }
+            pbSeedRetTy(cctx, pkgName + "." + decl.name, decl.params.count, ret)
+          }
+          case None -> ()
+        }
+      }
+      case _ -> {
+      }
+    }
+    ii = ii + 1
+  }
+}
+
+/// Seeds `pbFuncRetTypes` from the functions of a package the build references.  A function whose signature did not
+/// convert has no typed declaration and seeds nothing: its registration reports it.
+func pbSeedDepTypeInfoItemsMsil(cctx: in CodegenCtx, pkgName: in String, items: in List[Item]): Unit {
+  var ii = 0
+  while ii < items.count {
+    match items[ii].kind {
+      case IFunc(decl) -> {
         val fqn = pkgName + "." + decl.name
-        pbSeedRetTy(cctx, fqn + "/" + toString(decl.params.count), decl.ret, pkgName, cctx.pbFuncRetTypes)
-        pbSeedRetTy(cctx, fqn, decl.ret, pkgName, cctx.pbFuncRetTypes)
+        val from = if isSome(decl.generics) { cctx.headerDepGenericFns } else { cctx.headerDepFns }
+        match mapGet(from, fqn + "/" + toString(decl.params.count)) {
+          case Some(f) -> {
+            val ret = match decl.ret { case Some(_) -> msilSigTy(cctx, f.ret, pkgName, SigDecl); case None -> MVoid }
+            pbSeedRetTy(cctx, fqn, decl.params.count, ret)
+          }
+          case None -> ()
+        }
       }
       case _ -> {
       }
@@ -6421,24 +6451,29 @@ func nativeBytePtrTy(): Ty {
 
 /// The declared signature of the function `decl` of the build's package `pkgName`.
 func headerFnSig(cctx: in CodegenCtx, pkgName: in String, decl: in FunctionDecl): DeclSig {
+  match findHeaderFnSig(cctx, pkgName, decl) {
+    case Some(sig) -> sig
+    case None -> panic(
+      "msil headers: no typed declaration for the function " + pkgName + "." + decl.name + "/" +
+        toString(decl.params.count)
+    )
+  }
+}
+
+/// `headerFnSig`, or `None` when the typed IR has no declaration of `decl`.
+func findHeaderFnSig(cctx: in CodegenCtx, pkgName: in String, decl: in FunctionDecl): Option[DeclSig] {
   val key = pkgName + "." + decl.name
   match mapGet(cctx.headerFns, key + "/" + toString(decl.params.count)) {
-    case Some(fn) -> fnDeclSig(fn, 0)
+    case Some(fn) -> Some(value = fnDeclSig(fn, 0))
     case None -> match mapGet(cctx.headerExternFns, key) {
       case Some(x) -> {
         val ps: List[Ty] = newList()
         for mp in x.params {
           ps.add(cBindingParamTy(mp.ty))
         }
-        DeclSig(params = ps, ret = x.ret)
+        Some(value = DeclSig(params = ps, ret = x.ret))
       }
-      case None -> match synthesisedFnSig(cctx, pkgName, decl) {
-        case Some(sig) -> sig
-        case None -> panic(
-          "msil headers: no typed declaration for the function " + key + "/" +
-            toString(decl.params.count)
-        )
-      }
+      case None -> synthesisedFnSig(cctx, pkgName, decl)
     }
   }
 }
@@ -28213,7 +28248,7 @@ pub func registerStdlibArtifactTokens(cctx: in CodegenCtx, pkgs: in List[StdlibP
   // time.
   var pi3 = 0
   while pi3 < pkgs.count {
-    pbSeedTypeInfoItemsMsil(cctx, pkgs[pi3].name, pkgs[pi3].items)
+    pbSeedDepTypeInfoItemsMsil(cctx, pkgs[pi3].name, pkgs[pi3].items)
     pi3 = pi3 + 1
   }
 }

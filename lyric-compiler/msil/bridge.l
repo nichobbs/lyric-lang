@@ -968,9 +968,12 @@ func noteHeaderTypeMsil(cctx: in CodegenCtx, pkgName: in String, d: in TTypeDecl
 }
 
 func noteDepFnMsil(cctx: in CodegenCtx, pkgName: in String, f: in TirBuild.DepFuncSig): Unit {
+  // A generic function is kept apart: it may share a name and parameter count with a non-generic one, and only the
+  // async pre-seed reads its signature.
   val key = pkgName + "." + f.name + "/" + toString(f.params.count)
-  if not cctx.headerDepFns.containsKey(key) {
-    cctx.headerDepFns.add(key, f)
+  val into = if f.isGeneric { cctx.headerDepGenericFns } else { cctx.headerDepFns }
+  if not into.containsKey(key) {
+    into.add(key, f)
   }
 }
 
@@ -1009,12 +1012,12 @@ func noteInterfaceDeclsMsil(
       }
       case IfDFunc(tps, ps, ret, _, _, _, _) -> {
         match ifaceFunctionNameMsil(iface, d) {
-          case Some(name) -> if tps.count == 0 {
+          case Some(name) -> {
             val params: List[Ty] = newList()
             for p in ps {
               params.add(p.ty)
             }
-            noteDepFnMsil(cctx, pkgName, TirBuild.DepFuncSig(name = name, params = params, ret = ret))
+            noteDepFnMsil(cctx, pkgName, TirBuild.DepFuncSig(name = name, params = params, ret = ret, isGeneric = tps.count > 0))
           }
           case None -> ()
         }
