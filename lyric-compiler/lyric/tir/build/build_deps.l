@@ -13,11 +13,12 @@ import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.Tir
 
-/// The signature of a top-level function that is not generic.
+/// The signature of a top-level function.  A generic one's parameters are `TParam`s of the function itself.
 pub record DepFuncSig {
   name: String
   params: List[Ty]
   ret: Ty
+  isGeneric: Bool = false
 }
 
 /// The parameter types of a method of an `impl` block, the receiver left out.  The impl's type parameters are
@@ -39,8 +40,7 @@ pub record DependencyDecls {
 }
 
 /// The declarations of the package `pkg`, whose items are `items` and whose imports are `imports`, resolved in `tbl`.  A
-/// declaration with a type that does not convert is left out, so a reference to it is reported as missing.  A generic
-/// function has no signature here: nothing registers a cross-assembly reference to one.
+/// declaration with a type that does not convert is left out, so a reference to it is reported as missing.
 pub func buildDependencyDecls(
   tbl: in SymbolTable, pkg: in String, imports: in List[String], items: in List[Item]
 ): DependencyDecls {
@@ -64,15 +64,21 @@ pub func buildDependencyDecls(
           res.externFuncs.add(d)
         }
       }
-      case IFunc(decl) -> if isNone(decl.generics) {
-        val ds = newDeclScope(tbl, None, errs)
+      case IFunc(decl) -> {
+        val isGeneric = isSome(decl.generics)
+        var ds = newDeclScope(tbl, None, errs)
+        if isGeneric {
+          val owner = internDefPath(tbl.interner, memberDefPath(topDefPath(pkg, decl.name), "generic"))
+          ds = newDeclScope(tbl, Some(value = owner), errs)
+          bindDeclParams(ds, "fn", owner, extractGenericNames(decl.generics))
+        }
         val params: List[Ty] = newList()
         for p in decl.params {
           params.add(declTy(ds, p.ty))
         }
         val ret = declRetTy(ds, decl.ret)
         if errs.count == 0 {
-          res.funcs.add(DepFuncSig(name = decl.name, params = params, ret = ret))
+          res.funcs.add(DepFuncSig(name = decl.name, params = params, ret = ret, isGeneric = isGeneric))
         }
       }
       case IImpl(decl) -> buildImplSigs(tbl, pkg, decl, res.impls)
