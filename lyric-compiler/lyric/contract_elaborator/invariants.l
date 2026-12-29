@@ -417,7 +417,7 @@ func boundaryGenericType(t: in TypeExpr, selfType: in Option[TypeExpr] = None): 
 }
 
 /// A call of `checker` on `arg`.  A generic type's checker is called by its bare name, whatever package declares it:
-/// `Lyric.Mono` specialises a call of a generic function only when the callee is a single segment, and takes the type
+/// the former AST monomorphiser specialises a call of a generic function only when the callee is a single segment, and takes the type
 /// arguments from the argument's declared type, so the call is `__lyric_checked_Cell(c)` and becomes
 /// `__lyric_checked_Cell__String(c)` (#9466).
 func checkerCall(checker: in String, arg: in Expr, sp: in Span, isGeneric: in Bool): Expr {
@@ -447,7 +447,7 @@ func checkerHolds(checker: in String, arg: in Expr, sp: in Span, isGeneric: in B
   mkExpr(EBlock(block = Block(statements = stmts, span = sp)), sp)
 }
 
-/// `checkerHolds` on the function's result.  `result` has no type `Lyric.Mono` can read, so a generic type's result is
+/// `checkerHolds` on the function's result.  `result` has no type the former AST monomorphiser can read, so a generic type's result is
 /// first bound to a local declared at the signature's own type, from which the call's type arguments are read.
 func resultCheckerHolds(checker: in String, genericTy: in Option[TypeExpr], sp: in Span): Expr {
   match genericTy {
@@ -511,7 +511,12 @@ func boundaryExitChecks(
       match checker {
         case Some(c) -> acc.add(
           SpannedExpr(
-            expr = checkerHolds(c, mkPath(p.name, p.span), p.span, boundaryGenericType(p.ty, selfType).isSome()),
+            expr = checkerHolds(
+              c,
+              mkPath(p.name, p.span),
+              p.span,
+              boundaryGenericType(p.ty, selfType).isSome()
+            ),
             span = p.span,
             message = "InvariantViolated: " + owner + " parameter " + p.name
           )

@@ -216,7 +216,7 @@ func addHoistedByRefMethods(
 }
 
 // A generic function is specialised into each package that calls it
-// (`Lyric.Mono`), where its body is lowered in the caller's scope, so a
+// (`Lyric.Tir.Mono`), where its body is lowered in the caller's scope, so a
 // hoisted generic method names its own record through the declaring package
 // (`Pkg.Box[T]`, `Pkg.Box(v = v)`): a caller's own `Box` must not capture it
 // (#8179).  Its signature, local and lambda-parameter annotations, and
@@ -390,7 +390,7 @@ func qualifiedOwnType(t: in TypeExpr, name: in String, pkgSegs: in List[String])
 /// the name the function is declared under, for each call the checker
 /// recorded (`SymbolTable.byRefDotCallSites`).  A non-generic function of
 /// another package is named through that package (`Pkg.T.m`); a generic one
-/// is specialised into this package by `Lyric.Mono`, under its own name.  The
+/// is specialised into this package by `Lyric.Tir.Mono`, under its own name.  The
 /// callee keeps its span, under which the checker recorded the call.
 pub func rewriteByRefDotCalls(file: in SourceFile, sites: in Map[String, ByRefDotCall]): SourceFile {
   if sites.count == 0 {

@@ -68,7 +68,7 @@ func cleanup(dir: in String): Unit {
 }
 
 // The `unwrapOr[T]` generic function has NO call site anywhere in this
-// fixture file, deliberately: `Lyric.Mono` (shared, target-agnostic) strips
+// fixture file, deliberately: the former AST monomorphiser (shared, target-agnostic) strips
 // a same-file generic `pub func` once every LOCAL call site is specialised
 // — with zero local call sites, it strips `unwrapOr` unconditionally. This
 // is exactly the #4994-review-caught gap: a fixture with only non-generic

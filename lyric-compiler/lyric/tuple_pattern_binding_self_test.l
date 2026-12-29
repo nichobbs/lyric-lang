@@ -14,11 +14,7 @@
 //!     with no typed operand to infer from (`a * b`, `a - b`, `yield a + b`)
 //!     failed to compile with J008.
 //!
-//! The type checker now records the element type of each name a tuple pattern
-//! binds (`SymbolTable.tuplePatternBindingSites`), and
-//! `Lyric.Mono.desugarCheckedFile` binds the pattern position to a fresh name
-//! and the source name to a local annotated with that type.  Every case below
-//! uses the bindings directly in arithmetic, comparison or string
+//! Every case below uses the bindings directly in arithmetic, comparison or string
 //! concatenation, with no annotated local or typed parameter in between.
 //!
 //! Runs on both targets:

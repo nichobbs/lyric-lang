@@ -181,14 +181,12 @@ The self-hosted emitter stores `UInt` and `ULong` in the same `int32` and
 so explicitly (#7812).  This covers stringification (`println` picks
 `Console.WriteLine(uint32/uint64)`, and boxing for `ToString` targets
 `System.UInt32`/`System.UInt64`), `<`/`<=`/`>`/`>=` (`clt.un`/`cgt.un`),
-`/`/`%` and `/=`/`%=` (`div.un`/`rem.un`).  The type checker records every
-operand whose checked type is `UInt`/`ULong` at those positions, and
-`Lyric.Mono` spells it as the identity `.toUInt()`/`.toULong()`.  For a
-specialised generic body, `Lyric.Mono` does this from the specialisation's
-declared types.  `isUnsignedExprMsil` recognises only that call and a
-`u32`/`u64` literal; it never infers signedness from an operand's shape.
-`.toULong()` from an `int32` value is `conv.u8`; `.toUInt()` from a `Byte`
-is a no-op.
+`/`/`%` and `/=`/`%=` (`div.un`/`rem.un`).  Every typed-IR node carries its
+checked type, and the lowering chooses the unsigned operation from the
+operand's type (`isUnsignedTy`), in specialised generic bodies as well,
+because the typed-IR monomorphiser substitutes the types.  It never infers
+signedness from an operand's shape.  `.toULong()` from an `int32` value is
+`conv.u8`; `.toUInt()` from a `Byte` is a no-op.
 
 ### 4.1 Overflow semantics
 
@@ -539,19 +537,17 @@ at the instantiation its readers test for: a bare `None` built as
 `Option[Int]` does not recognise it. Every construction therefore takes its
 type arguments from the type its position expects. For a list literal, each
 element is built at the literal's element type. A literal with no collection
-type expected of it (`for o in [Some(1), None]`) is first bound by the middle
-end to a local annotated with its checked type, `slice[<joined element
-type>]`, so its elements are built at that type as well
-(`Lyric.Mono.desugarCheckedFile`, #7818). The literal an unannotated `val`,
-`var` or `let` holds is bound the same way whatever its element type, so
-`val parts = ["a", n.toString()]` is built as the `String[]` its checked type
-is, as the annotated form is, and not as a `List<object>` an array-typed
-extern or cross-assembly parameter would misread
-(D-progress-1055). So is any other literal with a call, member-access or
-index element that no collection type is expected of (a lambda's result, a
-tuple element, a generic constructor argument, a method receiver, an element of
-another literal); a literal its position types (`slice[Long]`, an annotation, a
-`List`) is built from that position (D-progress-1056). A `slice` of a class type keeps the
+type expected of it (`for o in [Some(1), None]`) has the type
+`slice[<joined element type>]` on its typed-IR node, so its elements are built
+at that type as well (#7818). The literal an unannotated `val`, `var` or `let`
+holds takes its type the same way, so `val parts = ["a", n.toString()]` is
+built as the `String[]` its checked type is, as the annotated form is, and not
+as a `List<object>` an array-typed extern or cross-assembly parameter would
+misread (D-progress-1055). So does a literal in any other position that no
+collection type is expected of (a lambda's result, a tuple element, a generic
+constructor argument, a method receiver, an element of another literal); a
+literal its position types (`slice[Long]`, an annotation, a `List`) is built
+from that position (D-progress-1056). A `slice` of a class type keeps the
 erased `List<object>` representation, and both reads of an element, `for`
 and indexing, cast it back to the closed element type.
 
@@ -943,34 +939,26 @@ pattern binds (or-pattern alternatives included) plus the scrutinee's,
 from the same predicates the lowering applies.  An `await` in a guard is an
 `await` in the function like any other, so it makes the function suspend.
 
-A compound assignment whose value contains an `await` (`t += await f()`)
-would load the target's current value onto the evaluation stack before the
-suspension, which the CLR does not preserve.  `Lyric.AwaitHoist` binds the
-value to a fresh local first, as it already did for a field or index
-target (#7816), so the target is read after the value is evaluated on
-every backend.
+A suspension does not preserve the evaluation stack, so `Lyric.Tir.AwaitHoist`,
+the last typed-IR pass, leaves every `await` and `try` evaluating on an empty
+stack (#7816).  Where an operand list (call arguments, a construction's
+fields, tuple, list and interpolation elements, an index, a range, a copy) has
+an operand holding an `await` with operands ahead of it, each operand up to
+and including that one is bound, in evaluation order, to a fresh local.  An
+assignment to a field or element binds the target's operands and then the
+value, so a compound assignment such as `t += await f()` reads the target
+after the value is evaluated, as on every backend.  A short-circuit right-hand
+side and the branches of an `if` or `match` keep their bindings inside them.
 
-Each hoisted local is annotated with the type the type checker gave its
-operand's position (#7823).  Without it the local was typed from the
-value alone, and CLR generics are reified (§8.3): `addOpt(None, await
-f())` built the `None` as an `Option_None<object>`, which a `match` on
-`Option[Int]` does not recognise, and `newList()` became a
-`List<object>`.  The checker records the position's type for every operand
+Each hoisted local takes the type of its typed-IR node (#7823), so CLR reified
+generics (§8.3) see the position's type: `addOpt(None, await f())` builds a
+`None` that a `match` on `Option[Int]` recognises, and `newList()` is not a
+`List<object>`.  The type checker records the position's type for every operand
 evaluated before an `await` or a `?` in the same expression
-(`SymbolTable.hoistOperandTypeSites`: a call or constructor argument, a
-method or index receiver, a list element, a tuple element wherever a tuple
-type is expected, the left operand of an eager binary operator), and for the
-operands the hoist binds whole: an `if`, `match` or block whose arms hold
-the `await`, a short-circuit operator, and the value of a field or element
-assignment (#7850);
-`Lyric.Mono.desugarCheckedFile` binds each such operand to a local of that
-type, which a generic body's specialisation substitutes like any other
-annotation; and `Lyric.HoistEngine.hzBind` keeps the annotation on the
-fresh local it binds the operand to.  The same holds for `Lyric.Propagate`'s
-`?` hoist, which shares the engine.  A method receiver whose own type is
-open takes its type from the resolved method's receiver parameter,
-instantiated from the other arguments or the type expected of the result,
-and is T0154 when nothing fixes it (#7844).
+(`SymbolTable.hoistOperandTypeSites`, #7850), and the typed-IR build reads it.
+A method receiver whose own type is open takes its type from the resolved
+method's receiver parameter, instantiated from the other arguments or the type
+expected of the result, and is T0154 when nothing fixes it (#7844).
 
 A generic constructor's arguments are lowered before its instantiation is
 chosen (`buildInBundleGenericCtorTok` infers it from the argument types), so

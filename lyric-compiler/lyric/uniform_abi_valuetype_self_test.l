@@ -22,7 +22,7 @@
 //! #5196 repro shape — remains broken. That call never reaches any of the
 //! box/unbox sites this fix touches: `Std.Core.unwrapOr` has no compiled
 //! non-generic fallback (it is always monomorphized from source via
-//! `Lyric.Mono`), and Mono's type-argument inference only reads literals and
+//! the former AST monomorphiser), and Mono's type-argument inference only reads literals and
 //! explicitly-annotated locals, not a bare call expression passed inline as
 //! an argument — so `T` is never inferred and the call is never emitted at
 //! all (confirmed via `ilspycmd`/`ilverify`: the emitted IL has no `call` to
@@ -45,7 +45,11 @@ import Std.Testing
 test "#5196: match on a restored-returned Some Option[Uuid] (extern value-type T)" {
   val parsed = parseUuidOpt("550e8400-e29b-41d4-a716-446655440000")
   match parsed {
-    case Some(u) -> assertEqual(uuidToString(u), "550e8400-e29b-41d4-a716-446655440000", "parseUuidOpt should return the parsed Uuid")
+    case Some(u) -> assertEqual(
+      uuidToString(u),
+      "550e8400-e29b-41d4-a716-446655440000",
+      "parseUuidOpt should return the parsed Uuid"
+    )
     case None -> assertTrue(false, "parseUuidOpt should return Some for valid input")
   }
 }

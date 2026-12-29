@@ -1309,7 +1309,7 @@ pub func reservedAnnotationPrefix(): String {
 
 /// The reserved annotation naming the package a generic function was
 /// declared in.  Its body is specialised into whichever package calls it, so
-/// `Lyric.Mono` uses the origin to resolve QUALIFIED call sites
+/// `Lyric.Tir.Mono` uses the origin to resolve QUALIFIED call sites
 /// (`Pkg.f(...)`, `Pkg.f[T](...)`) to the right declaration, and codegen uses
 /// it to resolve the unqualified names inside a specialised copy against the
 /// declaring package's scope rather than the calling package's
@@ -1322,7 +1322,7 @@ pub func originAnnotationName(): String {
 /// function was declared in, beside `originAnnotationName()`: one string per
 /// import, `P` for a whole import and `P::f` for each name imported
 /// selectively.  A call in a specialised copy was type-checked in the
-/// declaring package's scope, so `Lyric.Mono` breaks a tie between same-named
+/// declaring package's scope, so `Lyric.Tir.Mono` breaks a tie between same-named
 /// candidates by these imports, as the type checker did.
 pub func originImportsAnnotationName(): String {
   "__lyric_origin_imports"
@@ -1382,7 +1382,7 @@ pub func withMarkerAnnotation(anns: in List[Annotation], name: in String, sp: in
   acc
 }
 
-/// The origin package recorded by `Lyric.Mono.withOriginPkgMono`, or "".
+/// The origin package recorded by `Lyric.Tir.Build`, or "".
 pub func originPkgOf(anns: in List[Annotation]): String {
   var i = 0
   while i < anns.count {
@@ -1400,7 +1400,7 @@ pub func originPkgOf(anns: in List[Annotation]): String {
 
 /// A validated record `.copy(...)` call site, recorded by the type checker
 /// (`SymbolTable.recordCopySites`) and desugared into a full constructor call
-/// by `Lyric.Mono.desugarRecordCopiesFile` (docs/01 §2.4): the record's
+/// by `Lyric.Tir.Build` (docs/01 §2.4): the record's
 /// constructor path (dotted; package-qualified when the record is imported),
 /// its field names in declaration order, and the call's start offset.
 /// `conflicting` marks a key two different validated sites shared (only
@@ -1609,7 +1609,7 @@ pub record CompoundTemps {
 /// A reference to another package's function used as a VALUE (not called),
 /// recorded by the type checker (`SymbolTable.funcRefSites`, keyed by
 /// `recordCopySiteKey` of the reference's span) and desugared by
-/// `Lyric.Mono.desugarRecordCopiesFile` into the typed forwarding lambda
+/// `Lyric.Tir.Build` into the typed forwarding lambda
 /// `{ p0: T0, ... -> Pkg.f(p0, ...) }`: `calleeSegs` is the function's
 /// package path plus its name, `paramTypes` its parameter types rendered
 /// fully qualified.
@@ -1622,7 +1622,7 @@ pub record FuncRefSite {
 }
 
 /// An expression the type checker converted implicitly, made explicit as
-/// `expr.<method>()` by `Lyric.Mono.desugarCheckedFile`: a numeric widening
+/// `expr.<method>()` by `Lyric.Tir.Build`: a numeric widening
 /// the backends cannot see (`Int` for a `Long` parameter of a call through a
 /// function value, D-progress-964; a widening to `ULong`, #7805), or the
 /// identity `.toUInt()`/`.toULong()` on a `UInt`/`ULong` operand whose
@@ -1678,72 +1678,13 @@ pub func intLiteralSiteSuffix(method: in String): Option[IntSuffix] {
   }
 }
 
-/// A call through a function value that the type checker typed: `calleeType`
-/// is the callee's checked function type spelled as source.  A backend that
-/// erases function values to a uniform boxed delegate must know a call's
-/// result type to unbox it, whatever bound the callee (a loop variable, a
-/// pattern, a list element), so `Lyric.Mono.desugarCheckedFile` binds the
-/// callee to a local annotated with this type and calls that (#7716).
-/// `rendered` identifies the type; two checked calls sharing one source
-/// position (synthesized code) with different types are `conflicting` and
-/// left as written.
-pub record FuncValueCallSite {
-  calleeType: TypeExpr
-  rendered: String
-  conflicting: Bool
-  startOffset: Int
-}
-
-/// A name a tuple pattern binds, with the element type the type checker gave
-/// it spelled as source.  Both backends represent a tuple as a list of boxed
-/// elements, so an element read back through a pattern is an erased object
-/// unless the backend can see the tuple's element types at that point (a
-/// `for` over a list, a tuple parameter, a nested tuple); `Lyric.Mono.
-/// desugarCheckedFile` binds the pattern position to a fresh name and the
-/// source name to a local annotated with this type (#7728, #7730).  The
-/// variable of a `for` over a generator is recorded the same way: the JVM
-/// reads each generated element back through an erased iterator (#7750).
-/// `rendered` identifies the type; two checked patterns sharing one source
-/// position (synthesized code) with different types are `conflicting` and
-/// left as written.
-pub record TuplePatternBindingSite {
-  bindingType: TypeExpr
-  rendered: String
-  conflicting: Bool
-  startOffset: Int
-}
-
-/// A list literal the type checker typed with no collection type expected
-/// of it, with its checked type (`slice[<joined element type>]`) spelled as
-/// source.  A backend with reified generics (MSIL) has no type to build such
-/// a literal at, so it built `[Some(1), None]` as a `List<object>` of an
-/// `Option<int>` and an `Option<object>`, and read its elements back as
-/// `object`; `Lyric.Mono.desugarCheckedFile` binds the literal to a local
-/// annotated with this type (#7818).  `rendered` identifies the type; a
-/// literal also checked where a `List` is expected, or two checked literals
-/// sharing one source position (synthesized code) with different types, are
-/// `conflicting` and left as written.  A literal that is an element of
-/// another bracket literal whose elements are slices (`[[1], [5, 6]]` as a
-/// `List[slice[Int]]`) is recorded too, at its slice type, with
-/// `shapeRequired` set: the enclosing literal says nothing of its elements'
-/// shape where it is built, so a backend that builds a bracket literal as a
-/// list until its position says otherwise (the JVM) binds such a literal
-/// even when it binds no other (#8192).
-pub record ListLiteralTypeSite {
-  literalType: TypeExpr
-  rendered: String
-  conflicting: Bool
-  startOffset: Int
-  shapeRequired: Bool
-}
-
 /// An operand evaluated before an `await` or a `?` in the same expression,
 /// with the type the type checker gave its position spelled as source.
 /// `Lyric.Tir.AwaitHoist` and `Lyric.Tir.Propagate`'s hoist bind such an operand to a
 /// fresh local, which had no annotation, so a backend with reified generics
 /// built a hoisted `None`, `Ok(2)` or `newList()` from the value alone
 /// (`Option<object>` for a `None` passed as an `Option[Int]`).
-/// `Lyric.Mono.desugarCheckedFile` binds the operand to a local annotated
+/// `Lyric.Tir.Build` binds the operand to a local annotated
 /// with this type, which the hoist keeps on its fresh local (#7823).  An
 /// argument of a generic constructor whose own type is open (`None` for an
 /// `Option[T]` field) is recorded the same way, since a backend with reified
@@ -1802,44 +1743,9 @@ pub func exprKindTag(e: in Expr): String {
   }
 }
 
-/// A call whose arguments must be evaluated into temporaries, left to right
-/// as written, before they are passed in parameter order (D171): the
-/// backends evaluate them in parameter order, and here that is observably
-/// different (`callArgsNeedSourceOrder`).  `bound[i]` says whether argument
-/// `i` is evaluated into a temporary; an inert one (`exprIsInert`) and the
-/// place an `out`/`inout` argument names are left in the call.  `bindRecv`
-/// says whether the method call's receiver, which runs before every
-/// argument, is evaluated into one too.  `byRef[i]` says whether argument `i`
-/// is passed to an `out`/`inout` parameter: the computed indices of such a
-/// place left in the call are evaluated into temporaries at its position,
-/// while a by-value argument left in the call runs there whole (#8171).
-/// `elemCopy[i]` says whether argument `i` is an element of an array passed
-/// to an `out`/`inout` parameter (#8180): it is copied into a temporary,
-/// typed `elemTypes[i]` when `elemTyped[i]`, after every argument has run,
-/// the call writes the temporary, and the temporary is stored back into the
-/// element after the call.  `resultKind` is the call's result: 0 a value,
-/// kept in a temporary across the store, 1 `Unit`, 2 `Never` (no store).
-/// The temporary is annotated with `resultType`'s one entry, when it has one
-/// (a generic
-/// instantiation, which a backend with reified generics cannot recover from
-/// the call alone, #7823).
-/// `Lyric.Mono.desugarCheckedFile` rewrites the call, keyed by
-/// `recordCopySiteKey` of its span.
-pub record ArgOrderSite {
-  bound: List[Bool]
-  byRef: List[Bool]
-  bindRecv: Bool
-  startOffset: Int
-  elemCopy: List[Bool] = newList()
-  elemTypes: List[TypeExpr] = newList()
-  elemTyped: List[Bool] = newList()
-  resultKind: Int = 0
-  resultType: List[TypeExpr] = newList()
-}
-
 /// The type arguments the type checker resolved for a call to a generic
 /// function, spelled as source, in the order of the callee's `typeParams`.
-/// `Lyric.Mono` infers a call's type arguments from its argument
+/// `Lyric.Tir.Mono` infers a call's type arguments from its argument
 /// expressions, which it cannot always type (a lambda whose body reads an
 /// unannotated module `val`, or ends in an `if` or a block); it falls back to
 /// these, so such a call specialises instead of failing with `M0002` (#7865).
@@ -1847,28 +1753,13 @@ pub record ArgOrderSite {
 /// never used. A call in a generic body whose type arguments name the body's
 /// own type parameters is `mentionsVars`: the arguments are only meaningful
 /// to a pass that substitutes those parameters (the native lambda spelling,
-/// #8301), so `Lyric.Mono`'s fallback does not read it.
+/// #8301), so `Lyric.Tir.Build`'s fallback does not read it.
 pub record GenericCallTypeArgsSite {
   typeParams: List[String]
   typeArgs: List[TypeExpr]
   rendered: String
   conflicting: Bool
   mentionsVars: Bool = false
-}
-
-/// The types a lambda's unannotated parameters took from the function type
-/// the type checker checked the lambda against, spelled as source, in
-/// parameter order; `known[i]` is false for a parameter that is annotated or
-/// whose type is not closed.  A backend that types an unannotated parameter
-/// from the lambda alone erases it (the JVM's `Object`), so a method call or a
-/// widening on it fails there; `Lyric.Mono` writes each known type onto its
-/// parameter as the annotation (#7865).  Two checks of one lambda that type a
-/// parameter differently are `conflicting` and left as written.
-pub record LambdaParamTypesSite {
-  paramTypes: List[TypeExpr]
-  known: List[Bool]
-  rendered: String
-  conflicting: Bool
 }
 
 /// The key of a record-copy call site: its span's start and end offsets.
@@ -2117,7 +2008,7 @@ pub func pairCallArgs(paramNames: in List[String], skip: in Int, args: in List[C
 /// `hasDefault[k]` says whether parameter `k` of `paramNames` has a default.
 /// This is the shape of a call against a declaration, which the overload rule
 /// of calls resolving through defaults compares (#8355, D210): every
-/// consumer (type checker, `Lyric.Mono`, mode, stability and verifier
+/// consumer (type checker, `Lyric.Tir.Build`, mode, stability and verifier
 /// checks) decides which declaration a call binds from it.
 pub func callDefaultsFilled(
   paramNames: in List[String], hasDefault: in List[Bool], skip: in Int, args: in List[CallArg]
@@ -2276,7 +2167,7 @@ pub func isUncarriedDefaultMark(e: in Expr): Bool {
 
 /// `e` with every enclosing `EParen` removed.  The type checker keys an open
 /// tuple site by the parenthesised expression and recognises it through any
-/// depth of parentheses; `Lyric.Mono` must see the same tuple to rewrite it
+/// depth of parentheses; `Lyric.Tir.Build` must see the same tuple to rewrite it
 /// (#7863), so both strip with this one helper.
 pub func stripExprParens(e: in Expr): Expr {
   match e.kind {
@@ -2287,7 +2178,7 @@ pub func stripExprParens(e: in Expr): Expr {
 
 /// True for the builtins that stringify their arguments: the positions where
 /// a `UInt`/`ULong` argument must be stringified unsigned (#7812).  The type
-/// checker records those arguments as conversion sites and `Lyric.Mono`
+/// checker records those arguments as conversion sites and `Lyric.Tir.Build`
 /// respells them, so both passes must agree on this one list (#7861).
 pub func isStringifyingBuiltin(name: in String): Bool {
   name == "println" or name == "print" or name == "toString" or name == "format1" or name == "format2" or
@@ -2315,7 +2206,7 @@ pub func formatBuiltinArity(name: in String): Option[Int] {
 
 /// True when `e` already says it is unsigned: a `u32`/`u64` literal or a
 /// `.toUInt()`/`.toULong()` call, possibly parenthesised.  The type checker
-/// skips recording such an operand, `Lyric.Mono` skips respelling it, and the
+/// skips recording such an operand, `Lyric.Tir.Build` skips respelling it, and the
 /// MSIL and JVM backends lower exactly these as unsigned (#7812, #7861).
 pub func spellsUnsigned(e: in Expr): Bool {
   match e.kind {
@@ -2347,7 +2238,7 @@ pub func argsWithParamDefaults(
   argsWithDefaults(callee, names, defaults, skip, args)
 }
 
-/// The reserved name of the call `Lyric.Mono` wraps the iterable of a `for`
+/// The reserved name of the call `Lyric.Tir.Build` wraps the iterable of a `for`
 /// over an extern type's host collection protocol in (D302).  A backend
 /// lowers `for p in __lyric_host_iter(xs)` as the host's own enumerator loop
 /// over `xs`.

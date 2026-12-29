@@ -1,6 +1,6 @@
 //! tir_lower_names_jvm_self_test.l - the name `Jvm.TirLower` gives an instance of a generic function (docs/70 phase 4b, D947):
 //! `base[A,B]` becomes `base__A__B`, as the AST lowering's `specFuncName` spells it, and an applied, tupled, nullable or slice
-//! argument is mangled like `Lyric.Mono`'s `typeExprKey`.
+//! argument is mangled like the former AST monomorphiser's `typeExprKey`.
 @test_module
 package Jvm.TirLowerNamesJvmSelfTest
 
@@ -140,11 +140,7 @@ test "an AST copy of a generic of another package may carry the __in__ alias of 
         "start__in__Ui_Grid__Customers_Domain_Customer",
         "the alias goes after the base name"
       )
-      assertEqual(
-        withoutInAlias(n, "start__in__Ui_Grid__Customers_Domain_Customer"),
-        n.fullName,
-        "and comes off again"
-      )
+      assertEqual(withoutInAlias(n, "start__in__Ui_Grid__Customers_Domain_Customer"), n.fullName, "and comes off again")
       assertEqual(withoutInAlias(n, "start__Customer"), "start__Customer", "a name without it is unchanged")
     }
     case None -> assertTrue(false, "the key names a top-level function")

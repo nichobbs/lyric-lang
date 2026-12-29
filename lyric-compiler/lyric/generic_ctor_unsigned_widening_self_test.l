@@ -7,7 +7,7 @@
 //! the JVM, so its widening to `ULong` must zero-extend (#7805): every `UInt`
 //! below has its top bit set (`4000000000u32`), so a sign extension would turn
 //! it into 18446744073414584320.  The type checker records each widening and
-//! `Lyric.Mono` spells it out as `.toULong()` / `.toUInt()` (`conv.u8` /
+//! the former AST monomorphiser spells it out as `.toULong()` / `.toUInt()` (`conv.u8` /
 //! `Integer.toUnsignedLong`) before the construction.  Native has no unsigned
 //! integer types yet, so this runs on dotnet and JVM.
 //!

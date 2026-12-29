@@ -5,7 +5,7 @@
 //! #5422: `Std.Collections.mapKeys(mm)` called directly on a `Map` value
 //! bound by `case Some(mm) -> …` (an `Option[Map[K, V]]` destructure) threw
 //! a runtime cast exception on `--target dotnet` (`Dictionary` cannot be
-//! cast to `Dictionary<Object, Object>`). Root cause: `Lyric.Mono`'s
+//! cast to `Dictionary<Object, Object>`). Root cause: the former AST monomorphiser's
 //! call-site type-argument inference tracked a `val`/`var`/`let` binding's
 //! type into its `env`, but never tracked a `match`-arm PATTERN binding —
 //! so a generic call argument sourced from a match-bound name had no known
@@ -13,7 +13,7 @@
 //! assembly; every call site must specialise), so the unresolved type
 //! parameters silently defaulted to `Object` instead of the real `Map[K,
 //! V]` instantiation, producing a specialisation whose body operates on the
-//! WRONG generic instantiation. Fixed in `Lyric.Mono.rewriteMatchArms` /
+//! WRONG generic instantiation. Fixed in the former AST monomorphiser's `rewriteMatchArms` /
 //! `bindPatternEnvMono` (`lyric-compiler/lyric/mono.l`): each arm's pattern
 //! is now typed from the scrutinee's own (possibly generic) instantiation,
 //! mirroring `rewriteBinding`'s existing `val` tracking, before the arm

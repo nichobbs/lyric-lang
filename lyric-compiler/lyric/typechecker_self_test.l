@@ -176,33 +176,6 @@ func stdCollectionsHostPackages(): List[ImportedPackage] {
   packages
 }
 
-// #7702: the type the checker recorded for the qualified/method call that
-// starts at `callText`'s first occurrence in `src` (`SymbolTable.callResultTypes`,
-// keyed by the call's `recordCopySiteKey`), rendered as `Head[Arg, ...]` with
-// every path joined by `.`; "" when no type was recorded. A call whose result
-// degraded to `TyError` records nothing, so a clean diagnostic count alone
-// cannot tell a genuinely resolved `.toList()` from a vacuous one, and this
-// can.
-func recordedCallType(cr: in CheckResult, src: in String, callText: in String): String {
-  val start = Str.indexOfRaw(src, callText)
-  if start < 0 {
-    return ""
-  }
-  val prefix = toString(start) + ":"
-  val keys = mapKeys(cr.symbols.callResultTypes)
-  var i = 0
-  while i < keys.count {
-    if Str.startsWith(keys[i], prefix) {
-      match mapGet(cr.symbols.callResultTypes, keys[i]) {
-        case Some(te) -> return typeExprText(te)
-        case None -> ()
-      }
-    }
-    i = i + 1
-  }
-  ""
-}
-
 func typeExprText(te: in TypeExpr): String {
   match te.kind {
     case TRef(path) -> joinSegments(path.segments)
@@ -249,10 +222,7 @@ func joinSegments(segs: in List[String]): String {
 }
 
 // #7702: the package whose type the bare name `name` resolves to in `cr`'s
-// symbol table ("" when unresolved). `callResultTypes` spells a type by its
-// bare name only when that name denotes the SAME type id at the use site, so
-// pairing a bare `List[...]` recording with this lookup pins the recorded type
-// to `Std.CollectionsHost`'s `List` by identity, not just by name.
+// symbol table ("" when unresolved).
 func bareTypeOrigin(cr: in CheckResult, name: in String): String {
   match symTableTryFindOne(cr.symbols, name) {
     case Some(sym) -> sym.originPackage
@@ -4208,27 +4178,12 @@ test ".toList() bridges a slice value into a List[T] parameter" {
   val src = "package P\nimport Std.CollectionsHost\nfunc g(xs: in List[Int]): Int { 0 }\nfunc f(xs: in slice[Int]): Int { g(xs.toList()) }\n"
   val cr = checkWithImportedPackages(parse(src).file, stdCollectionsHostPackages())
   assertEqualInt(diagCount(cr), 0, ".toList() converts slice[Int] to List[Int] at a call argument")
-  assertEqual(
-    recordedCallType(cr, src, "xs.toList()"),
-    "List[Int]",
-    "the .toList() argument resolves to List[Int], not TyError"
-  )
-  assertEqual(
-    bareTypeOrigin(cr, "List"),
-    "Std.CollectionsHost",
-    "the recorded List is the stdlib Std.CollectionsHost.List"
-  )
 }
 
 test ".toList() of a slice[String] is rejected by a List[Int] parameter (#7702)" {
   val src = "package P\nimport Std.CollectionsHost\nfunc g(xs: in List[Int]): Int { 0 }\nfunc f(xs: in slice[String]): Int { g(xs.toList()) }\n"
   val cr = checkWithImportedPackages(parse(src).file, stdCollectionsHostPackages())
   assertEqualInt(countDiagCode(cr, "T0043"), 1, "List[String] from .toList() does not satisfy a List[Int] parameter")
-  assertEqual(
-    recordedCallType(cr, src, "xs.toList()"),
-    "List[String]",
-    "the rejected argument is the resolved List[String], not TyError"
-  )
 }
 
 test "a list literal in a plain (non-ctor) call argument still types as List[T]" {
@@ -4444,7 +4399,7 @@ test "a hoisted receiver whose type nothing fixes is T0154 (#7844)" {
   )
   val noAwait = decls + "func f(): Int {\n  emptyBox().size(5)\n}\n"
   val noAwaitCr = checkWithImportedPackages(parse(noAwait).file, stdCollectionsHostPackages())
-  // #8038: the same typing applies with no `await`, since `Lyric.Mono` could not
+  // #8038: the same typing applies with no `await`, since the former AST monomorphiser could not
   // build the receiver at an open instantiation either (M0002).
   assertEqualInt(
     countDiagCode(noAwaitCr, "T0154"),
@@ -4471,17 +4426,19 @@ test "a hoisted receiver whose type nothing fixes is T0154 (#7844)" {
   )
 }
 
-// #8181: the native-only fallback type offered for the operand starting at
-// `operandText` in `src` (`SymbolTable.propagateFallbackSites`), or "".
+// #8181: the fallback instantiation of the still-open `?` operand starting at
+// `operandText` in `src` (`SymbolTable.openPropagateOperands`), or "".
 func fallbackOperandType(cr: in CheckResult, src: in String, operandText: in String): String {
   val start = Str.indexOfRaw(src, operandText)
   if start < 0 {
     return ""
   }
-  for k in mapKeys(cr.symbols.propagateFallbackSites) {
-    match mapGet(cr.symbols.propagateFallbackSites, k) {
-      case Some(site) -> if site.startOffset == start { return site.rendered }
-      case None -> ()
+  for k in mapKeys(cr.symbols.openPropagateOperands) {
+    if Str.startsWith(k, toString(start) + ":") {
+      match mapGet(cr.symbols.openPropagateOperands, k) {
+        case Some(t) -> return match t { case TyError(_) -> ""; case _ -> renderType(t) }
+        case None -> ()
+      }
     }
   }
   ""
@@ -4572,46 +4529,8 @@ test "a `?` operand built from context records its type (#8181)" {
   assertEqual(recordedOperandType(callCr, callSrc, "g()?"), "", "a call operand is not recorded")
 }
 
-// #8192: the `slice[T]` type recorded for the bracket literal starting at
-// `litText` in `src` whose position alone fixes its shape
-// (`ListLiteralTypeSite.shapeRequired`), or "" when none is.
-func shapedListLiteralType(cr: in CheckResult, src: in String, litText: in String): String {
-  val start = Str.indexOfRaw(src, litText)
-  if start < 0 {
-    return ""
-  }
-  for k in mapKeys(cr.symbols.listLiteralTypeSites) {
-    match mapGet(cr.symbols.listLiteralTypeSites, k) {
-      case Some(site) -> if site.startOffset == start and site.shapeRequired and not site.conflicting {
-        return site.rendered
-      }
-      case None -> ()
-    }
-  }
-  ""
-}
-
-// D-progress-1055: the slice type recorded for the bracket literal starting at
-// `litText` in `src` as a literal no collection type is expected of, or ""
-// when none is (or the record is `conflicting`).
-func boundListLiteralType(cr: in CheckResult, src: in String, litText: in String): String {
-  val start = Str.indexOfRaw(src, litText)
-  if start < 0 {
-    return ""
-  }
-  for k in mapKeys(cr.symbols.listLiteralTypeSites) {
-    match mapGet(cr.symbols.listLiteralTypeSites, k) {
-      case Some(site) -> if site.startOffset == start and not site.conflicting { return site.rendered }
-      case None -> ()
-    }
-  }
-  ""
-}
-
-// D-progress-1055: the bracket literal an unannotated binding holds is recorded
-// at the binding's checked type, so a backend builds it as that `slice[T]`
-// (a CLR `T[]`) and not, for an element it cannot type from syntax, a `List`.
-test "an unannotated binding's bracket literal is recorded at its checked slice type (D-progress-1055)" {
+// D-progress-1055: bracket literals in unannotated bindings.
+test "unannotated bindings of bracket literals check cleanly (D-progress-1055)" {
   val src = "package P\nfunc mk(n: in Int): String { \"m\" }\n" + "func f(n: in Int): Int {\n" +
     "  val a = [\"a\", mk(n)]\n" +
     "  var b = [1, 2]\n" +
@@ -4621,26 +4540,11 @@ test "an unannotated binding's bracket literal is recorded at its checked slice 
     "  0\n}\n"
   val cr = parseCheck(src)
   assertEqualInt(diagCount(cr), 0, "clean (" + diagCodesOf(cr) + ")")
-  assertEqual(boundListLiteralType(cr, src, "[\"a\", mk(n)]"), "slice[String]", "val with a call element")
-  assertEqual(boundListLiteralType(cr, src, "[1, 2]"), "slice[Int]", "var")
-  assertEqual(boundListLiteralType(cr, src, "[\"x\", mk(n)]"), "slice[String]", "if then branch")
-  assertEqual(boundListLiteralType(cr, src, "[\"y\"]"), "slice[String]", "if else branch")
-  assertEqual(boundListLiteralType(cr, src, "[\"p\", mk(n)]"), "slice[String]", "match arm")
-  assertEqual(boundListLiteralType(cr, src, "[\"q\"]"), "slice[String]", "second match arm")
-  assertEqual(
-    boundListLiteralType(cr, src, "[\"z\", mk(n)]"),
-    "",
-    "an annotated binding names its own type: not recorded"
-  )
 }
 
-// A literal in a position that is not a binding's initializer is recorded at its
-// checked slice type when an element is not itself a literal: a lambda's
-// result, a tuple element, a generic constructor argument, a slice method's
-// receiver, an element of another literal.  Not recorded: a literal of literals
-// (a backend reads the type off them), an open literal (`[]`), a position that
-// names the slice type, and a literal in a contract.
-test "an unhinted bracket literal with a non-literal element is recorded at its checked slice type" {
+// Bracket literals with non-literal elements in positions other than a
+// binding's initializer.
+test "unhinted bracket literals with non-literal elements check cleanly" {
   val src = "package P\nrecord Box[T] { v: T }\nfunc mk(n: in Int): String { \"m\" }\n" + "func f(n: in Int): Int {\n" +
     "  val g = { -> [\"l\", mk(n)] }\n" +
     "  val t = ([\"t\", mk(n)], 1)\n" +
@@ -4654,39 +4558,11 @@ test "an unhinted bracket literal with a non-literal element is recorded at its 
     "  0\n}\n"
   val cr = parseCheck(src)
   assertEqualInt(diagCount(cr), 0, "clean (" + diagCodesOf(cr) + ")")
-  assertEqual(boundListLiteralType(cr, src, "[\"l\", mk(n)]"), "slice[String]", "lambda result")
-  assertEqual(boundListLiteralType(cr, src, "[\"t\", mk(n)]"), "slice[String]", "tuple element")
-  assertEqual(boundListLiteralType(cr, src, "[\"b\", mk(n)]"), "slice[String]", "generic constructor argument")
-  assertEqual(boundListLiteralType(cr, src, "[\"r\", mk(n)]"), "slice[String]", "method receiver")
-  assertEqual(boundListLiteralType(cr, src, "[\"i\", mk(n)]"), "slice[String]", "element of a literal")
-  assertEqual(boundListLiteralType(cr, src, "[\"p\", \"q\"]"), "", "a literal of literals is not recorded here")
-  assertEqual(boundListLiteralType(cr, src, "[1, -2]"), "", "a literal of numbers is not recorded")
-  assertEqual(
-    boundListLiteralType(cr, src, "[\"h\", mk(n)]"),
-    "",
-    "a tuple element the annotation types is not recorded"
-  )
-}
-
-// The early return for a type that is not closed: a binding of the empty literal
-// has an open element type, so no site is recorded for it.
-test "an open bracket literal binding records no list literal type site" {
-  val src = "package P\nfunc f(n: in Int): Int {\n  val xs = []\n  var ys = []\n  0\n}\n"
-  val cr = parseCheck(src)
-  assertEqual(boundListLiteralType(cr, src, "[]"), "", "val xs = []")
-  assertEqualInt(mapKeys(cr.symbols.listLiteralTypeSites).count, 0, "no site recorded at all")
-}
-
-test "a bracket literal in a contract clause is not recorded" {
-  val src = "package P\nfunc mk(n: in Int): String { \"m\" }\n" +
-    "func f(n: in Int): Int\n  requires: [mk(n), \"x\"].length >= 0\n{\n  0\n}\n"
-  val cr = parseCheck(src)
-  assertEqual(boundListLiteralType(cr, src, "[mk(n), \"x\"]"), "", "contract literal")
 }
 
 // #8191, #8192, #8193: a bracket literal argument where a `List` is expected
 // is that `List`, a generic callee's type parameters bound by the other
-// arguments; the literals inside a `List[slice[Int]]` are recorded as slices.
+// arguments.
 test "a bracket literal argument for a List parameter types as that List (#8191, #8192, #8193)" {
   val monads = "union Result[T, E] { case Ok(value: T); case Err(error: E) }\n"
   val defs = "package P\nimport Std.CollectionsHost\n" + monads + "func g(): Result[Int, String] { Ok(value = 1) }\n"
@@ -4711,9 +4587,6 @@ test "a bracket literal argument for a List parameter types as that List (#8191,
     "func m(): List[slice[Long]] { [[7], [8, 9]] }\n"
   val nestCr = checkWithImportedPackages(parse(nestSrc).file, stdCollectionsHostPackages())
   assertEqualInt(diagCount(nestCr), 0, "List of slices: clean (" + diagCodesOf(nestCr) + ")")
-  assertEqual(shapedListLiteralType(nestCr, nestSrc, "[5, 6]"), "slice[Int]", "an element literal of an argument")
-  assertEqual(shapedListLiteralType(nestCr, nestSrc, "[8, 9]"), "slice[Long]", "an element literal of a return")
-  assertEqual(shapedListLiteralType(nestCr, nestSrc, "[[1], [5, 6]]"), "", "the List literal itself is not recorded")
 
   val boxSrc = defs + "record GBox[T] { items: List[T] }\n" +
     "func n(): Int {\n  val b = GBox(items = [1, 2])\n  0\n}\n"
@@ -5393,8 +5266,8 @@ test "a `?` operand's open success type comes from its branches or its consumer 
 }
 
 // #8181: an operand that fixes no success type, where nothing gives it one,
-// never yields a value and is accepted with no recorded type (no guess); a
-// native check gives it the enclosing function's own instantiation.  A
+// never yields a value and is accepted with no recorded type (no guess); the
+// typed IR takes the enclosing function's own instantiation.  A
 // generic parameter takes the type the call's expected result binds.
 test "a `?` operand nothing gives a success type is not guessed (#8181)" {
   val monads = "union Result[T, E] { case Ok(value: T); case Err(error: E) }\n" +
@@ -5404,7 +5277,7 @@ test "a `?` operand nothing gives a success type is not guessed (#8181)" {
   val tupCr = parseCheck(tupSrc)
   assertEqualInt(diagCount(tupCr), 0, "a tuple element: clean (" + diagCodesOf(tupCr) + ")")
   assertEqual(recordedOperandType(tupCr, tupSrc, "Err(error = \"t\")"), "", "a tuple element: not recorded")
-  assertEqual(fallbackOperandType(tupCr, tupSrc, "Err(error = \"t\")"), "Result[Int, String]", "the native fallback")
+  assertEqual(fallbackOperandType(tupCr, tupSrc, "Err(error = \"t\")"), "Result[Int, String]", "the fallback")
   val bindSrc = "package P\n" + monads + "func f(): Option[Int] {\n  val s = None?\n  Some(value = 1)\n}\n"
   val bindCr = parseCheck(bindSrc)
   assertEqualInt(diagCount(bindCr), 0, "an unannotated binding: clean (" + diagCodesOf(bindCr) + ")")
@@ -6182,7 +6055,7 @@ test "for over an extern whose host type is not enumerable emits T0126 (#7809)" 
   )
 }
 
-test "the checker marks a checker-typed host loop and leaves other loops alone (#7809)" {
+test "a checker-typed host loop checks cleanly (#7809)" {
   val iter = iterInfoOf("System.Collections.ArrayList", EIIObject)
   val hostSrc = "package P\n" + bagSrc +
     "extern type Obj = \"System.Object\"\nfunc f(b: in Bag): Int {\n  for o in b {\n  }\n  0\n}\n"
@@ -6191,10 +6064,6 @@ test "the checker marks a checker-typed host loop and leaves other loops alone (
   val noResolver: List[ExternIterResolver] = newList()
   val cr = checkWithImportedPackagesExternIter(pr.file, noPkgs, false, iter, noResolver)
   assertEqualInt(diagCount(cr), 0, "clean (" + diagCodesOf(cr) + ")")
-  assertEqualInt(cr.symbols.externHostLoopSites.count, 1, "an extern host loop is recorded")
-  val slicePr = parse("package P\nfunc f(xs: in slice[Int]): Int {\n  for x in xs {\n  }\n  0\n}\n")
-  val sliceCr = check(slicePr.file)
-  assertEqualInt(sliceCr.symbols.externHostLoopSites.count, 0, "a slice loop is not marked")
 }
 
 test "for over an extern the bridge has no answer for leaves the variable unchecked (#7809)" {
@@ -10644,12 +10513,6 @@ test "slice.toList() type-checks cleanly with no shadowing type in scope (#7665)
   val src = "package App\nimport Std.CollectionsHost\nfunc f(): Unit {\n  val xs: slice[Int] = [1, 2, 3]\n  val lst: List[Int] = xs.toList()\n}\n"
   val cr = checkWithImportedPackages(parse(src).file, stdCollectionsHostPackages())
   assertEqualInt(diagCount(cr), 0, "no shadow, matching declared type: toList() must type-check clean")
-  assertEqual(
-    recordedCallType(cr, src, "xs.toList()"),
-    "List[Int]",
-    "the .toList() initialiser resolves to List[Int], not TyError (#7702)"
-  )
-  assertEqual(bareTypeOrigin(cr, "List"), "Std.CollectionsHost", "the recorded List is the stdlib one (#7702)")
 }
 
 // `&` (cloud-agents docs/lyric/gotchas.md "& is NOT bitwise-and"): neither
@@ -11257,19 +11120,6 @@ func localBindingTypeRecorded(cr: in CheckResult, text: in String): Bool {
   false
 }
 
-func tuplePatternBindingRecorded(cr: in CheckResult, text: in String): Bool {
-  val keys = mapKeys(cr.symbols.tuplePatternBindingSites)
-  var i = 0
-  while i < keys.count {
-    match mapGet(cr.symbols.tuplePatternBindingSites, keys[i]) {
-      case Some(site) -> if typeExprText(site.bindingType) == text { return true }
-      case None -> ()
-    }
-    i = i + 1
-  }
-  false
-}
-
 test "a name bound to a nested sub-tuple fixes its open elements (#7863)" {
   val src = "package P\nimport Std.CollectionsHost\nimport Std.Core\n" +
     "func take(p: in (Option[Int], Int)): Int {\n  0\n}\n" +
@@ -11280,7 +11130,6 @@ test "a name bound to a nested sub-tuple fixes its open elements (#7863)" {
     localBindingTypeRecorded(cr, "((Option[Int], Int), Int)"),
     "the tuple is typed from the use of inner: " + localBindingTypesText(cr)
   )
-  assertTrue(tuplePatternBindingRecorded(cr, "(Option[Int], Int)"), "inner is recorded at its element type")
 }
 
 test "a type parameter fixed through a pattern-bound name is spelled (#7863)" {
@@ -11289,7 +11138,6 @@ test "a type parameter fixed through a pattern-bound name is spelled (#7863)" {
   val cr = checkWithImportedPackages(parse(src).file, stdCtorPackages())
   assertEqualInt(diagCount(cr), 0, "checks cleanly")
   assertTrue(localBindingTypeRecorded(cr, "(List[T], Int)"), "the tuple is typed over T")
-  assertTrue(tuplePatternBindingRecorded(cr, "List[T]"), "xs is recorded as a List[T]")
 }
 
 test "a tuple literal matched directly is typed from its arms (#7863)" {
@@ -11302,7 +11150,6 @@ test "a tuple literal matched directly is typed from its arms (#7863)" {
     localBindingTypeRecorded(cr, "(Option[Int], Int)"),
     "the scrutinee is typed from o's use: " + localBindingTypesText(cr)
   )
-  assertTrue(tuplePatternBindingRecorded(cr, "Option[Int]"), "o is recorded at its element type")
 }
 
 // #7778: a local `val` destructures its initializer with no failure path, so
@@ -11653,7 +11500,7 @@ test "a nested return in a lambda is not checked against the enclosing function 
 }
 
 // #7865: the type checker records each generic call's resolved type
-// arguments, keyed by the callee's span, for `Lyric.Mono` to fall back to.
+// arguments, keyed by the callee's span, for the former AST monomorphiser to fall back to.
 test "a generic call's resolved type arguments are recorded (#7865)" {
   val src = "package P\nval B = 9u8\nfunc applyT[T](f: in () -> T): T { f() }\nfunc g(): Byte { applyT({ -> B }) }\n"
   val cr = parseCheck(src)
@@ -11673,7 +11520,7 @@ test "a generic call's resolved type arguments are recorded (#7865)" {
     "package P\nfunc applyT[T](f: in () -> T): T { f() }\nfunc g[U](u: in U): U { applyT({ -> u }) }\n"
   )
   // A type argument naming the enclosing generic's type parameter is recorded
-  // by its name and flagged, for a pass that substitutes it (#8301); `Lyric.Mono`
+  // by its name and flagged, for a pass that substitutes it (#8301); the former AST monomorphiser
   // does not read such a site.
   val openKeys = mapKeys(openCall.symbols.genericCallTypeArgSites)
   assertEqualInt(openKeys.count, 1, "a type argument naming a type parameter is recorded")
@@ -11690,32 +11537,12 @@ test "a generic call's resolved type arguments are recorded (#7865)" {
   }
 }
 
-// #7865: the types a lambda's unannotated parameters take from the expected
-// function type are recorded for `Lyric.Mono` to write onto the parameters.
-test "a lambda's unannotated parameter types are recorded (#7865)" {
+// #7865: a lambda's unannotated parameters take the expected function type.
+test "a lambda's unannotated parameters take the expected types (#7865)" {
   val cr = parseCheck(
     "package P\nfunc f(): Long {\n  val g: (Int, String) -> Long = { i, s: String -> i.toLong() }\n  g(1, \"x\")\n}\n"
   )
   assertEqualInt(diagCount(cr), 0, "clean")
-  val keys = mapKeys(cr.symbols.lambdaParamTypeSites)
-  assertEqualInt(keys.count, 1, "one lambda")
-  match mapGet(cr.symbols.lambdaParamTypeSites, keys[0]) {
-    case Some(site) -> {
-      assertFalse(site.conflicting, "not conflicting")
-      assertTrue(site.known[0], "the unannotated parameter is known")
-      assertEqual(typeExprText(site.paramTypes[0]), "Int", "typed Int")
-      assertFalse(site.known[1], "the annotated parameter is left as written")
-    }
-    case None -> assertTrue(false, "site present")
-  }
-  val genericLambda = parseCheck(
-    "package P\nfunc h[T](x: in T, f: in (T) -> T): T { f(x) }\nfunc g[U](u: in U): U { h(u, { v -> v }) }\n"
-  )
-  assertEqualInt(
-    genericLambda.symbols.lambdaParamTypeSites.count,
-    0,
-    "a parameter typed by a type parameter is not recorded"
-  )
 }
 
 // #8299: whether each lambda's checked type returns `Unit` is recorded, so
@@ -12020,11 +11847,6 @@ val nativeIntrinsicsSrc: String = "package T\n" + "record Node {\n  n: Int\n}\n"
 test "the native FFI intrinsics type in a native check (#7910)" {
   val cr = checkWithImportedPackagesForNative(parse(nativeIntrinsicsSrc).file, stdCoreOptionPackages())
   assertEqualInt(diagCount(cr), 0, "native check: clean (" + diagCodesOf(cr) + ")")
-  assertEqual(
-    recordedCallType(cr, nativeIntrinsicsSrc, "w.upgrade()"),
-    "Option[Node]",
-    "upgrade() on a NativeWeak[Node] is an Option[Node]"
-  )
 }
 
 test "the native-only intrinsics are unknown to a managed-target check (#7910)" {
@@ -12833,7 +12655,6 @@ test "a value-generic array length is bound per call and checked per specialisat
   val call = "package P\nfunc f[N: Nat](a: in array[N, Int]): array[N, Int] = a\nfunc g(): Int {\n  val a: array[3, Int] = [1, 2, 3]\n  val r: array[3, Int] = f(a)\n  r.length\n}\n"
   val callCr = parseCheck(call)
   assertEqualInt(diagCount(callCr), 0, "the result has the bound length (" + diagCodesOf(callCr) + ")")
-  assertEqualInt(callCr.symbols.valueGenericCallSites.count, 1, "the binding is recorded for Lyric.Mono")
   val clash = "package P\nfunc f[N: Nat](a: in array[N, Int], b: in array[N, Int]): Int = 0\nfunc g(): Int {\n  val a: array[3, Int] = [1, 2, 3]\n  val b: array[4, Int] = [1, 2, 3, 4]\n  f(a, b)\n}\n"
   assertEqualInt(
     countDiagCode(parseCheck(clash), "T0043"),
@@ -15703,19 +15524,6 @@ test "Map and Set size members are Int" {
     stdCollectionsHostPackages()
   )
   assertTrue(diagCodesOf(bad) != "", "Map.count is not a String")
-}
-
-test "a universal method with the wrong arity stays untyped" {
-  val rec = "package P\nrecord R {\n  a: Int\n}\n"
-  assertTrue(
-    recordedCallType(
-      parseCheck(rec + "func f(r: in R): Unit {\n  val s = r.toString(1)\n}\n"),
-      rec + "func f(r: in R): Unit {\n  val s = r.toString(1)\n}\n",
-      "r.toString(1)"
-    ) ==
-      "",
-    "toString(1) has no rule"
-  )
 }
 
 test "default() adopts its expected type, and a user default() is an ordinary call" {

@@ -3830,7 +3830,7 @@ func moduleValRegistryType(decl: in ValDecl, owner: in String, externTypes: in M
   }
 }
 
-// Register the record methods `Lyric.Mono` adds after the sigs of the
+// Register the record methods the monomorphiser adds after the sigs of the
 // pre-middle-end sources are collected: a generic call at a generic record's
 // own type parameter is specialised into a `__spec_` method of the record
 // (`memberSpecCallMono`, #8271).  Without it the call resolves through the

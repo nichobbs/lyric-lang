@@ -1148,7 +1148,7 @@ test "requires and ensures asserts do not share a span" {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // #7466: each `__lyric_result_<n>` binding is annotated with the declared
-// return type, so `Lyric.Mono` can infer a generic call's type argument from
+// return type, so the former AST monomorphiser can infer a generic call's type argument from
 // `result` (`ensures: isNone(result)`) without an explicit `[T]`.
 // ─────────────────────────────────────────────────────────────────────────────
 // The rendered head of the annotation on a `let` binding, "" when it has none.

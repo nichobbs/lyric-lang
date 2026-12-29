@@ -2602,7 +2602,7 @@ func emitProjectInProcessTo(req: in EmitProjectRequest, sink: in Pipe.DiagSink):
 // around an uncoded panic) costs one linear scan and returns `None`, and
 // the caller falls back to the synthetic point span.  `offset` is unknown
 // from a printed message and is set to 0 — the same convention `lsp.l` and
-// `Lyric.Mono` already use for a Position built without a lexer state.
+// the former AST monomorphiser already use for a Position built without a lexer state.
 func charDigitAt(s: in String, idx: in Int): Option[Int] {
   match Str.charAt(s, idx) {
     case Some(c) -> Char.digitValue(c)

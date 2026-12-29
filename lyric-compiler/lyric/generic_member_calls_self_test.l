@@ -1,7 +1,7 @@
 //! generic_member_calls_self_test.l -- runtime regression tests for generic
 //! function calls made from a record's in-body methods (#8271, #8370).
 //!
-//! `Lyric.Mono` used to leave a record method's body untouched, so any
+//! The former AST monomorphiser used to leave a record method's body untouched, so any
 //! generic call in it dangled (T0123 on dotnet, a missing class on the JVM).
 //! A call at the record's own type parameter cannot be a top-level
 //! specialisation, so it is specialised into a method of the record.

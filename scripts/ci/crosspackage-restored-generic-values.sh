@@ -5,7 +5,7 @@
 #
 # 1. A restored generic body containing a block expression.  A library ships
 #    each generic function's body to its consumers (once as source text in
-#    contract metadata, rendered from the post-`Lyric.Mono` AST; now as typed
+#    contract metadata, rendered from the post-the former AST monomorphiser AST; now as typed
 #    TIR in the package interface).  #7716's desugar of a call through a function value (here
 #    `valueOf(spec.name)`, `valueOf` a parameter) is a block expression,
 #    `{ val __lyric_fv_0: (String) -> String = valueOf; __lyric_fv_0(spec.name) }`,

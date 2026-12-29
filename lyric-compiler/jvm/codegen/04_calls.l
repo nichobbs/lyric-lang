@@ -228,7 +228,7 @@ func lowerExternTargetBody(decl: in FunctionDecl, ctx: in FuncCtx, insns: in Lis
         // generic `isNone[T]` here on `Option[ClassMethod]` — a cross-package
         // record type — monomorphizes to a specialization (`isNone__Object`)
         // whose body panics "match not exhaustive" at RUNTIME (a genuine
-        // `Lyric.Mono` generic-inference gap, unrelated to this fix's own
+        // the former AST monomorphiser generic-inference gap, unrelated to this fix's own
         // logic); a plain inline match avoids the generic instantiation
         // entirely.
         val ctorMethodMissing = ctorResolution.classFound and

@@ -758,9 +758,8 @@ pub func typeExprToNType(te: in TypeExpr): NType {
       }
       // `ULong` and `UInt` share `Long`'s and `Int`'s lowering, as on MSIL and
       // the JVM: layout, ARC, the C ABI and collections are the signed ones,
-      // and the operations whose result depends on signedness read it from
-      // the identity `.toULong()` / `.toUInt()` the type checker spells on
-      // each such operand (`isUnsignedExpr`).
+      // and the operations whose result depends on signedness take it from
+      // the operand's type in the typed IR (`isUnsignedTy`, `llvm_tir.l`).
       if n == "ULong" {
         return NI64
       }

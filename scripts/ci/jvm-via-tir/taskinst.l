@@ -1,4 +1,4 @@
-//! taskinst.l - an instance of a generic function over a `Task[T]` handle is named `Task_<T>` as `Lyric.Mono` names it (docs/70 phase 4b
+//! taskinst.l - an instance of a generic function over a `Task[T]` handle is named `Task_<T>` as the former AST monomorphiser names it (docs/70 phase 4b
 //! part 13, D1262).
 package TaskInstViaTirJvm
 

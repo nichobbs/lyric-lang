@@ -5823,7 +5823,7 @@ func checkConfigBlock(diag: in List[Diagnostic], cd: in ConfigDecl): Unit {
 // are checked exactly like an annotated local binding's initialiser: inferred
 // against the declared type (T0060 on a mismatch, T0015 for an integer
 // literal out of range) and any implicit widening recorded as a conversion
-// site, which `Lyric.Mono.desugarCheckedFile` makes explicit.  They are
+// site, which `Lyric.Tir.Build` makes explicit.  They are
 // checked once, here, in the declaring package: a module `val` read only
 // resolves its declared type, and a default is spliced into each call that
 // omits the argument after desugaring.
@@ -8027,8 +8027,6 @@ func checkWithImportedPackagesCore(
   reportUnsolvedTypeArgs(tbl, diag)
   reportSilentTyErrors(tbl, diag)
   reportUnspellableArrayCopies(tbl, diag)
-  // A `?` operand whose success type nothing fixed (#8181).
-  collectPropagateFallbacks(tbl)
   for w in symTableSiblingImportErrors(tbl) {
     diag.add(w)
   }
