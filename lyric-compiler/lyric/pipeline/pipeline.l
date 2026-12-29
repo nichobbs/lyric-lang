@@ -3772,6 +3772,12 @@ pub func pipeTirSource(
 
 // `file` with every path the checker expanded from an import head (`SymbolTable.canonicalByNode`) in its expanded form.
 func applyCheckedRefs(file: in SourceFile, tbl: in SymbolTable): SourceFile {
+  if tirVerifyIrEnabled() {
+    Console.error("XREF " + file.packageDecl.path.segments[0] + " recorded " + toString(tbl.canonicalByNode.count))
+    for k in mapKeys(tbl.canonicalByNode) {
+      Console.error("XREF node " + toString(k))
+    }
+  }
   if tbl.canonicalByNode.count == 0 {
     return file
   }
@@ -3826,6 +3832,9 @@ pub func pipeCheckFront(
     tcRes0.copy(diagnostics = pipeWithoutDiagCode(tcRes0.diagnostics, "T0217"))
   } else {
     tcRes0
+  }
+  if tirVerifyIrEnabled() {
+    Console.error("XREF raw errors " + toString(errorCount(tcResRaw.diagnostics)))
   }
   // Every later pass reads the paths as the checker expanded them (docs/70 §4.4).
   val tcRes = tcResRaw.copy(file = applyCheckedRefs(tcResRaw.file, tcResRaw.symbols))
