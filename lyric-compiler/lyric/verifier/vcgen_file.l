@@ -7,6 +7,7 @@ import Std.Collections
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.ModeChecker
+import Lyric.ContractElaborator as CE
 import Lyric.SelfFields as SelfFields
 
 // #336: aspect weaving (Lyric.Weaver.weaveFile) now runs in the
@@ -534,7 +535,7 @@ func registerRecordDatatype(
           dtDefaults.add(fld.dflt)
         }
         case RMInvariant(inv) -> {
-          dtInvs.add(Some(value = inv.expr))
+          dtInvs.add(Some(value = CE.unqualifySelfFields(inv.expr)))
         }
         case _ -> ()
       }

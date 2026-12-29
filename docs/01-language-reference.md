@@ -1911,6 +1911,8 @@ opaque type Account {
 }
 ```
 
+An invariant reads the type's fields by bare name or as `self.<field>` (the two mean the same).
+
 Invariants must hold:
 - After every public function in the type's package returns
 - At every observation by code outside the package
