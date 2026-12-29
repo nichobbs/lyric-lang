@@ -672,6 +672,8 @@ pub record CodegenCtx {
   headerDepFns: Map[String, DepFuncSig] = newMap()
   // The same, for generic functions, whose signature only the async pre-seed reads.
   headerDepGenericFns: Map[String, DepFuncSig] = newMap()
+  // `Pkg.name/arity` or `Pkg.name` -> why the dependency declaration did not convert.
+  headerDepDrops: Map[String, String] = newMap()
   headerDepImpls: Map[String, DepImplSig] = newMap()
   /// The FQN of every registered enum: in a signature an enum is its `Int` ordinal.
   enumFqns: Map[String, Bool] = newMap()
@@ -6454,7 +6456,8 @@ func headerFnSig(cctx: in CodegenCtx, pkgName: in String, decl: in FunctionDecl)
   match findHeaderFnSig(cctx, pkgName, decl) {
     case Some(sig) -> sig
     case None -> panic(
-      "msil headers: no typed declaration for the function " + pkgName + "." + decl.name + "/" +
+      "error[I0037]: msil headers: no typed declaration for the function " + pkgName + "." + decl.name +
+        "/" +
         toString(decl.params.count)
     )
   }
@@ -6566,7 +6569,7 @@ func implMemberSig(
   val key = pkgName + "." + owner + "." + name + "/" + toString(paramCount)
   match mapGet(cctx.headerImplFns, key) {
     case Some(fn) -> MemberSig(sig = fnDeclSig(fn, 1), vars = implVarsOf(fn))
-    case None -> panic("msil headers: no typed declaration for the impl member " + key)
+    case None -> panic("error[I0037]: msil headers: no typed declaration for the impl member " + key)
   }
 }
 
@@ -6612,7 +6615,10 @@ func depFnSig(cctx: in CodegenCtx, pkgName: in String, name: in String, arity: i
   val key = pkgName + "." + name + "/" + toString(arity)
   match mapGet(cctx.headerDepFns, key) {
     case Some(f) -> DeclSig(params = f.params, ret = f.ret)
-    case None -> panic("msil headers: no typed declaration for the dependency function " + key)
+    case None -> {
+      val why = match mapGet(cctx.headerDepDrops, key) { case Some(w) -> " (" + w + ")"; case None -> "" }
+      panic("error[I0037]: msil headers: no typed declaration for the dependency function " + key + why)
+    }
   }
 }
 
@@ -6691,7 +6697,7 @@ func ifaceMemberSigFor(
 func headerValMsil(cctx: in CodegenCtx, pkgName: in String, name: in String): MsilType {
   match mapGet(cctx.headerVals, pkgName + "." + name) {
     case Some(t) -> msilSigTy(cctx, t, pkgName, SigDecl)
-    case None -> panic("msil headers: no typed declaration for the module value " + pkgName + "." + name)
+    case None -> panic("error[I0037]: msil headers: no typed declaration for the module value " + pkgName + "." + name)
   }
 }
 
@@ -6700,7 +6706,7 @@ func headerConfigMsil(cctx: in CodegenCtx, pkgName: in String, config: in String
   val key = pkgName + "." + config + "." + field
   match mapGet(cctx.headerConfigTys, key) {
     case Some(t) -> msilSigTy(cctx, t, pkgName, SigDecl)
-    case None -> panic("msil headers: no typed declaration for the config field " + key)
+    case None -> panic("error[I0037]: msil headers: no typed declaration for the config field " + key)
   }
 }
 
@@ -6709,7 +6715,7 @@ func headerWireMsil(cctx: in CodegenCtx, pkgName: in String, wire: in String, me
   val key = pkgName + "." + wire + "." + member
   match mapGet(cctx.headerWireTys, key) {
     case Some(t) -> msilSigTy(cctx, t, pkgName, SigDecl)
-    case None -> panic("msil headers: no typed declaration for the wire member " + key)
+    case None -> panic("error[I0037]: msil headers: no typed declaration for the wire member " + key)
   }
 }
 
@@ -6767,7 +6773,7 @@ func headerVarsOf(decl: in TTypeDecl): HeaderVars {
 func headerFqnOf(cctx: in CodegenCtx, sym: in SymbolId): String {
   match defPathKeyOf(cctx.headerInterner[0], sym) {
     case Some(k) -> String.replace(k, "::", ".")
-    case None -> panic("msil headers: no DefPath for symbol " + toString(sym.id))
+    case None -> panic("error[I0037]: msil headers: no DefPath for symbol " + toString(sym.id))
   }
 }
 
@@ -6991,7 +6997,9 @@ func headerDeclOf(cctx: in CodegenCtx, pkgName: in String, declName: in String):
       }
       val genericDecl = match mapGet(cctx.headerDecls, pkgName + "." + base) {
         case Some(d) -> d
-        case None -> panic("msil headers: no typed declaration for " + pkgName + "." + declName)
+        case None -> panic(
+          "error[I0037]: msil headers: no typed declaration for " + pkgName + "." + declName
+        )
       }
       val args: List[Ty] = newList()
       var next = lengths.count - 1
@@ -7000,7 +7008,10 @@ func headerDeclOf(cctx: in CodegenCtx, pkgName: in String, declName: in String):
         match genericDecl.typeParams[i].valueTy {
           case Some(_) -> {
             if next < 0 {
-              panic("msil headers: " + pkgName + "." + declName + " has fewer lengths than " + base + " has value parameters")
+              panic(
+                "error[I0037]: msil headers: " + pkgName + "." + declName + " has fewer lengths than " + base +
+                  " has value parameters"
+              )
             }
             args.add(TLen(n = lengths[next]))
             next = next - 1
@@ -7022,7 +7033,7 @@ func headerDeclOf(cctx: in CodegenCtx, pkgName: in String, declName: in String):
           decl = inst,
           vars = HeaderVars(owner = classVars.owner, varIndex = classVars.varIndex, lengths = perParam)
         )
-        case Err(why) -> panic("msil headers: " + pkgName + "." + declName + ": " + why)
+        case Err(why) -> panic("error[I0037]: msil headers: " + pkgName + "." + declName + ": " + why)
       }
     }
   }
@@ -7042,7 +7053,7 @@ func headerUnderlyingMsil(cctx: in CodegenCtx, pkgName: in String, declName: in 
   val h = headerDeclOf(cctx, pkgName, declName)
   match h.decl.kind {
     case TdDistinct(u) -> msilHeaderTy(cctx, u, pkgName, h.vars)
-    case _ -> panic("msil headers: " + pkgName + "." + declName + " is not a distinct type")
+    case _ -> panic("error[I0037]: msil headers: " + pkgName + "." + declName + " is not a distinct type")
   }
 }
 

@@ -31,12 +31,21 @@ pub record DepImplSig {
   varCount: Int
 }
 
+/// A declaration whose types did not convert: its key (`name/arity` for a function, `name` for a type) and the first
+/// reason.
+pub record DroppedDecl {
+  key: String
+  why: String
+}
+
 /// The declarations of a dependency package, each list in declaration order.
 pub record DependencyDecls {
   types: List[TTypeDecl]
   externFuncs: List[TExternFuncDecl]
   funcs: List[DepFuncSig]
   impls: List[DepImplSig]
+  /// The declarations left out, and why.
+  dropped: List[DroppedDecl] = newList()
 }
 
 /// The declarations of the package `pkg`, whose items are `items` and whose imports are `imports`, resolved in `tbl`.  A
@@ -79,11 +88,15 @@ pub func buildDependencyDecls(
         val ret = declRetTy(ds, decl.ret)
         if errs.count == 0 {
           res.funcs.add(DepFuncSig(name = decl.name, params = params, ret = ret, isGeneric = isGeneric))
+        } else {
+          noteDropped(res.dropped, decl.name + "/" + toString(decl.params.count), errs)
         }
       }
       case IImpl(decl) -> buildImplSigs(tbl, pkg, decl, res.impls)
       case _ -> match buildTypeDecl(tbl, pkg, it, errs) {
-        case Some(d) -> if errs.count == 0 and not seen.containsKey(d.sym.id) {
+        case Some(d) -> if errs.count != 0 {
+          noteDropped(res.dropped, d.name, errs)
+        } else if not seen.containsKey(d.sym.id) {
           seen.add(d.sym.id, true)
           res.types.add(d)
         }
@@ -94,6 +107,12 @@ pub func buildDependencyDecls(
   symTableSetScope(tbl, savedScope, savedImports)
   symTableEnterFile(tbl, savedFile)
   res
+}
+
+func noteDropped(into: in List[DroppedDecl], key: in String, errs: in List[String]): Unit {
+  if errs.count > 0 {
+    into.add(DroppedDecl(key = key, why = errs[0]))
+  }
 }
 
 /// The simple name of an `impl` block's target and the names of its type arguments, in order.

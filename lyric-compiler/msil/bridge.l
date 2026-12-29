@@ -927,7 +927,9 @@ func noteDependencyDeclsMsil(
   if sources.count > 0 {
     val tbl = match checked {
       case Some(h) -> h.symbols
-      case None -> panic("msil headers: no checked package to resolve the dependency declarations in")
+      case None -> panic(
+        "error[I0037]: msil headers: no checked package to resolve the dependency declarations in"
+      )
     }
     for sp in sources {
       val decls = TirBuild.buildDependencyDecls(tbl, sp.name, sp.imports, sp.items)
@@ -939,6 +941,11 @@ func noteDependencyDeclsMsil(
       }
       for m in decls.impls {
         noteDepImplMsil(cctx, sp.name, m)
+      }
+      for d in decls.dropped {
+        if not cctx.headerDepDrops.containsKey(sp.name + "." + d.key) {
+          cctx.headerDepDrops.add(sp.name + "." + d.key, d.why)
+        }
       }
     }
   }
@@ -967,6 +974,8 @@ func noteHeaderTypeMsil(cctx: in CodegenCtx, pkgName: in String, d: in TTypeDecl
   }
 }
 
+// A package cannot declare two functions, or two `impl` members of one type, with one name and parameter count
+// (T0001), so first-wins keys of name and count only skip repeats.
 func noteDepFnMsil(cctx: in CodegenCtx, pkgName: in String, f: in TirBuild.DepFuncSig): Unit {
   // A generic function is kept apart: it may share a name and parameter count with a non-generic one, and only the
   // async pre-seed reads its signature.
@@ -991,7 +1000,9 @@ func noteInterfaceDeclsMsil(
   val iface = match decodeIface(bytes, interner) {
     case Ok(i) -> i
     case Err(why) -> panic(
-      "msil headers: the interface of package '" + pkgName + "' does not decode: " + why
+      "error[I0037]: msil headers: the interface of package '" + pkgName +
+        "' does not decode: " +
+        why
     )
   }
   match typeDeclsOfIface(iface, interner) {
@@ -1000,7 +1011,7 @@ func noteInterfaceDeclsMsil(
         noteHeaderTypeMsil(cctx, pkgName, d)
       }
     }
-    case Err(why) -> panic("msil headers: " + why)
+    case Err(why) -> panic("error[I0037]: msil headers: " + why)
   }
   for d in iface.decls {
     match d.detail {
@@ -1169,7 +1180,7 @@ func noteHeaderDeclsMsil(
 func noteHeaderFnMsil(cctx: in CodegenCtx, interner: in DefPathInterner, f: in TFnDecl, pkgName: in String): Unit {
   val path = match defPathKeyOf(interner, f.sym) {
     case Some(k) -> k
-    case None -> panic("msil headers: no DefPath for symbol " + toString(f.sym.id))
+    case None -> panic("error[I0037]: msil headers: no DefPath for symbol " + toString(f.sym.id))
   }
   match TirLower.tirTopLevelFn(path) {
     case Some(n) -> {
