@@ -601,6 +601,55 @@ test "generic records, unions and interfaces take their field types from their d
   assertEqualInt(outcome.exitCode, 38, "6 + 6 + 4 + 22")
 }
 
+// An `impl` of an imported type alias implements the aliased type (#10454): its methods are found both through
+// the interface and on the concrete value.
+test "an impl of an imported type alias dispatches on the aliased record and union (ASan)" {
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(
+    NativeSourcePackage(
+      name = "A.Base",
+      sources = [
+        "package A.Base\n" + "pub record Cell {\n" + "  v: Int\n" + "}\n" +
+          "pub union Pick {\n" +
+          "  case One\n" +
+          "  case Two\n" +
+          "}\n" +
+          "pub alias Slot = Cell\n" +
+          "pub alias Choice = Pick\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "A.App",
+      sources = [
+        "package A.App\n" + "import A.Base\n" + "import Std.Core\n" +
+          "interface Weighed {\n" +
+          "  func weight(): Int\n" +
+          "}\n" +
+          "impl Weighed for Slot {\n" +
+          "  func weight(): Int = self.v\n" +
+          "}\n" +
+          "impl Weighed for Choice {\n" +
+          "  func weight(): Int {\n" +
+          "    match self {\n" +
+          "      case One -> 1\n" +
+          "      case Two -> 2\n" +
+          "    }\n" +
+          "  }\n" +
+          "}\n" +
+          "func weigh(w: in Weighed): Int = w.weight()\n" +
+          "func main(): Int {\n" +
+          "  val c = Cell(v = 10)\n" +
+          "  weigh(c) + c.weight() + weigh(Two) * 100\n" +
+          "}\n"
+      ]
+    )
+  )
+  val outcome = compileAndRunProject(pkgs)
+  assertEqualInt(outcome.exitCode, 220, "10 + 10 + 2 * 100")
+}
+
 test "project build honors [features]/@cfg(feature = ...) gating on a sibling package's item (#6818)" {
   val pkgs: List[NativeSourcePackage] = newList()
   pkgs.add(
