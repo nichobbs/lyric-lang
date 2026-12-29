@@ -2673,7 +2673,7 @@ func showHelpersIn(
       items.add(funcItem(h))
     }
   }
-  val extended = Resolve.renumberNodeIds(distinctSynthSpans(withShowImports(host.file.copy(items = items)))).file
+  val extended = Resolve.renumberNodeIds(distinctSynthSpans(withShowImports(host.file.copy(items = items), tbl.spelledPackages))).file
   val c2 = host.recheck(extended)
   if errorCount(c2.diagnostics) > 0 {
     if tirVerifyIrEnabled() {
@@ -3673,7 +3673,9 @@ func distinctSynthSpans(file: in SourceFile): SourceFile {
 
 /// `file` importing the packages the synthesised rendering functions name (`List`, `newList` and
 /// `Std.String.showSeq`), so they check as ordinary code; the backends resolve those names without an import.
-func withShowImports(file: in SourceFile): SourceFile {
+/// A package the file reaches only through another (`spelled`, the qualified names of rendered types) is imported
+/// under a generated alias, which makes the qualified name resolve and adds no bare names to the file (#10473).
+func withShowImports(file: in SourceFile, spelled: in Map[String, Bool]): SourceFile {
   val own = modulePathText(file.packageDecl.path)
   val imports: List[ImportDecl] = newList()
   for d in file.imports {
@@ -3688,6 +3690,12 @@ func withShowImports(file: in SourceFile): SourceFile {
     }
     if not have {
       imports.add(wholeImportDecl(dep, file.span))
+    }
+  }
+  for pkg in sortStrings(mapKeys(spelled).toArray()) {
+    if pkg != own and pkg != "Std.Core" and not Resolve.importsPackage(imports, pkg) {
+      val alias = "__lyric_show_" + Str.replace(pkg, ".", "_")
+      imports.add(wholeImportDecl(pkg, file.span).copy(asAlias = Some(value = alias)))
     }
   }
   file.copy(imports = imports)
@@ -3737,7 +3745,7 @@ pub func pipeTirSource(
   // typed, the recheck then fails and the helpers it added are dropped from the TIR (D1489).
   val rendered = lowerShowSites(covered, tcRes.symbols)
   val withImports = if tcRes.symbols.showSites.count > 0 or withCovariant {
-    withShowImports(rendered)
+    withShowImports(rendered, tcRes.symbols.spelledPackages)
   } else {
     rendered
   }

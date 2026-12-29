@@ -7887,6 +7887,9 @@ func typeExprForUserType(
           segs.add(pkgSegs[k])
           k = k + 1
         }
+        if pkgSegs.count > 0 {
+          tbl.spelledPackages[origin] = true
+        }
       }
       segs.add(sym.name)
       if args.count == 0 {
