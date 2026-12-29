@@ -91,7 +91,6 @@ impl Merge for Num {
   func total(): Int = self.n
 }
 
-
 impl[T] Holder[T] for Box[T] {
   func get(): T = self.v
 }
@@ -262,7 +261,6 @@ output_assembly = "FiApp.dll"
 [dependencies]
 "Fi.Lib" = { path = "../lib" }
 TOML
-
 
 cp -R "$work/one" "$work/one-native"
 cp -R "$work/dep" "$work/dep-native"
