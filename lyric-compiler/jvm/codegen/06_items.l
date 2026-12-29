@@ -2923,9 +2923,15 @@ func freeSigTypes(sigs: in Option[JvmHeaders], owner: in String, decl: in Functi
     return placeholderSigTypes(decl.params.count)
   }
   match sigs {
-    case Some(h) -> match jvmFuncSigTypes(h, owner, decl) {
-      case Some(t) -> t
-      case None -> placeholderSigTypes(decl.params.count)
+    // A helper synthesised into the source after the typed IR is built (D1006) has no typed declaration, and nothing
+    // lowered from the typed IR calls it.
+    case Some(h) -> if TirLower.isAstOnlyHelper(decl.name) and not jvmDeclaresSig(h, owner, decl) {
+      placeholderSigTypes(decl.params.count)
+    } else {
+      match jvmFuncSigTypes(h, owner, decl) {
+        case Some(t) -> t
+        case None -> placeholderSigTypes(decl.params.count)
+      }
     }
     case None -> placeholderSigTypes(decl.params.count)
   }

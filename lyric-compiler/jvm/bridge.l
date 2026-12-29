@@ -991,11 +991,13 @@ record JvmRestoredSigs {
 }
 
 /// The cross-package call registry code generation links through, with the signatures of the typed IR (`headers`).
-/// Files are registered in the order the placeholder registry was (the first registration of a key wins): the user's
-/// (as the middle end left it), each stdlib and project file, the restored packages, then the impls whose interface
-/// another file declares.  A package the build does not compile has no typed IR; nothing calls it, so its signatures
+/// Each file is registered as parsed, in the order the placeholder registry was (the first registration of a key
+/// wins): the user's, each stdlib and project file, the restored packages.  Then each compiled file as the middle end
+/// left it adds what it synthesised (derived, woven and per-value names), and the impls whose interface another file
+/// declares are filled in.  A package the build does not compile has no typed IR; nothing calls it, so its signatures
 /// stay placeholders.
 func typedJvmRegistry(
+  userOriginal: in SourceFile,
   userFile: in SourceFile,
   mids: in List[BundledMid],
   toBundle: in List[SourceFile],
@@ -1007,29 +1009,27 @@ func typedJvmRegistry(
   pkgImportNames: in Map[String, List[String]],
   externSeedCache: in Map[String, Map[String, String]],
 ): Map[String, JvmFuncSig] {
-  val compiled: Map[String, SourceFile] = newMap()
+  val compiled: Map[String, Bool] = newMap()
   for m in mids {
-    compiled.add(dottedPath(toBundle[m.index].packageDecl.path), m.file)
+    compiled.add(dottedPath(toBundle[m.index].packageDecl.path), true)
   }
   val registry: Map[String, JvmFuncSig] = newMap()
   val files: List[SourceFile] = newList()
   val typed: List[Option[JvmHeaders]] = newList()
-  files.add(userFile)
+  files.add(userOriginal)
   typed.add(Some(value = headers))
   for sf in stdlibFiles {
-    match mapGet(compiled, dottedPath(sf.packageDecl.path)) {
-      case Some(m) -> {
-        files.add(m)
-        typed.add(Some(value = headers))
-      }
-      case None -> {
-        files.add(sf)
-        typed.add(None)
-      }
-    }
+    files.add(sf)
+    typed.add(if compiled.containsKey(dottedPath(sf.packageDecl.path)) { Some(value = headers) } else { None })
   }
   for art in restored {
     files.add(withRestoredImports(art.source, pipeRestoredImportNames(art.source, art.imports)))
+    typed.add(Some(value = headers))
+  }
+  files.add(userFile)
+  typed.add(Some(value = headers))
+  for m in mids {
+    files.add(m.file)
     typed.add(Some(value = headers))
   }
   var i = 0
@@ -4092,6 +4092,7 @@ pub func compileProjectToJarBundledWithRestored(
   registerJvmTypeLayouts(headers, caseReg)
   // The registry code generation links through, its signatures read from the typed IR.
   val typedRegistry = typedJvmRegistry(
+    userFile,
     uf,
     mids,
     toBundle,
