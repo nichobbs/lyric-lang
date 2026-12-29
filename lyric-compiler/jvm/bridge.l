@@ -963,7 +963,8 @@ func removeSigsOfPackage(registry: in Map[String, JvmFuncSig], owner: in String)
   }
 }
 
-// Reports the signatures that could not be read from the typed IR; true when there was one.
+// Reports the signatures that could not be read from the typed IR; true when there was one.  Reported after code
+// generation, so a function whose body does not build is reported by the diagnostic that says why.
 func reportJvmSigErrors(sink: in DiagSink, headers: in JvmHeaders): Bool {
   for e in headers.sigs.errors {
     jvmBuildReport(sink, DiagError, e, "")
@@ -4088,9 +4089,6 @@ pub func compileProjectToJarBundledWithRestored(
     pkgImportNames,
     externSeedCache
   )
-  if reportJvmSigErrors(sink, headers) {
-    return false
-  }
 
   // The user package first (its codegen failing is always fatal).
   // The per-value classes of a protected type (`Ring__V3`, #8149) exist only after the middle end.
