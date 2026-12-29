@@ -2636,7 +2636,12 @@ func stripExplicitSelfParamMsil(params: in List[Param]): List[Param] {
 // correctly and DOES emit the awaiter field — so the real SM class ends up
 // with one more field than predicted, and every FieldDef/MethodDef token
 // predicted for any later package is silently off by one (#5177).
-func seedAsyncFuncRetTypePlaceholderMsil(cctx: in CodegenCtx, pkgName: in String, decl: in FunctionDecl): Unit {
+func seedAsyncFuncRetTypePlaceholderMsil(
+  cctx: in CodegenCtx,
+  pkgName: in String,
+  declaredPkg: in String,
+  decl: in FunctionDecl,
+): Unit {
   if decl.isAsync {
     val isGen0 = funcBodyContainsYieldMsil(decl)
     val isSm0 = not isGen0 and not hasExternTargetMsil(decl.annotations)
@@ -2646,7 +2651,7 @@ func seedAsyncFuncRetTypePlaceholderMsil(cctx: in CodegenCtx, pkgName: in String
       if not cctx.funcRetTypes.containsKey(arityKey0) {
         val bareRetTy0 = match decl.ret {
           case Some(te) -> {
-            val r = declaredRetMsil(cctx, decl, te, pkgName)
+            val r = declaredRetMsil(cctx, decl, te, declaredPkg)
             if elementTypeByte(r) == 0 {
               MVoid
             } else {
@@ -2701,13 +2706,12 @@ pub func preSeedBundleAsyncRetTypesMsil(
   while fi < files.count {
     val file = files[fi]
     val pkgName = pkgNames[fi]
+    // The typed declarations are recorded under the name the file declares, which a manifest's name may differ from.
+    val declaredPkg = segmentsToStringMsil(file.packageDecl.path.segments, file.packageDecl.path.segments.count)
     var ii = 0
     while ii < file.items.count {
       match file.items[ii].kind {
-        case IFunc(decl) -> {
-          val fqn = pkgName + "." + decl.name
-          seedAsyncFuncRetTypePlaceholderMsil(cctx, pkgName, decl)
-        }
+        case IFunc(decl) -> seedAsyncFuncRetTypePlaceholderMsil(cctx, pkgName, declaredPkg, decl)
         case _ -> {
         }
       }
@@ -3248,7 +3252,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   var pp0 = 0
   while pp0 < file.items.count {
     match file.items[pp0].kind {
-      case IFunc(decl) -> seedAsyncFuncRetTypePlaceholderMsil(cctx, pkgName, decl)
+      case IFunc(decl) -> seedAsyncFuncRetTypePlaceholderMsil(cctx, pkgName, pkgName, decl)
       case _ -> {
       }
     }
