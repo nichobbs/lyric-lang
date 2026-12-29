@@ -12,6 +12,7 @@ package Lyric.Tir.Callsite
 import Std.Core
 import Std.Collections
 import Std.Path as Path
+import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Build
