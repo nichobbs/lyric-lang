@@ -34,6 +34,7 @@ import Lyric.ContractElaborator
 import Lyric.Propagate
 import Lyric.AliasRewriter as Aliases
 import Lyric.TypeAliasResolve as TAR
+import Lyric.TypeRewrite
 import Lyric.Resolve.{perFileImports}
 import Lyric.Weaver as Weaver
 import Lyric.WireExpand as WireExpand
@@ -706,10 +707,7 @@ func jvmStringSurface(): StringMethodSurface {
 // already spelled as lists.  The middle end itself is given the original,
 // which the type checker needs.
 func arrayTypesAsLists(file: in SourceFile): SourceFile {
-  val marker: Map[String, TypeExpr] = newMap()
-  marker.add(arraysAsListsKey(), TypeExpr(kind = TUnit, span = file.span))
-  marker.add(primitiveArraysKey(), TypeExpr(kind = TUnit, span = file.span))
-  TAR.resolveAliasesInFile(marker, file)
+  rewriteTypesInFile(arraysAsListsRewrite(true), file)
 }
 
 // `f`, the middle end's output, with the imported aliases it names spelled as

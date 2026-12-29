@@ -782,7 +782,8 @@ func checkDistinctType(tbl: in SymbolTable, diag: in List[Diagnostic], dt: in Di
       match dt.underlying.kind {
         case TRef(path) -> {
           if path.segments.count == 1 {
-            val uname = path.segments[0]
+            // Through an alias of a numeric type, which is transparent.
+            val uname = canonicalOwnerName(tbl, path.segments[0])
             if not isNumericPrimitiveName(uname) {
               diag.add(
                 errorDiagnostic(
