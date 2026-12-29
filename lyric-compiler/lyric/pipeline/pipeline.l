@@ -1354,11 +1354,7 @@ pub func pipePrepareForCheckIn(
   // this for the aliases its packages import (`canonicalAliasDotNamedAll`).
   val own: List[SourceFile] = newList()
   own.add(mvRes.file)
-  val arRes = Aliases.rewriteFileReporting(hoistByRefReceiverMethods(canonicalAliasDotNamed(mvRes.file, own)))
-  for d in arRes.diagnostics {
-    diags.add(d)
-  }
-  var f = arRes.file
+  var f = hoistByRefReceiverMethods(canonicalAliasDotNamed(mvRes.file, own))
   if runStubbable {
     f = Stubbable.stubbableRewriteFile(f)
     // `@projectable` views and their `toView`/`tryInto` (docs/01 2.9): the
@@ -4297,7 +4293,7 @@ func pipeWeaveEarly(
     // consumer's imports, as its bare names are; the alias rewriter ran before the
     // weave, so the package-qualified chains it holds (`Resilience.sleepMs(ms)`) are
     // folded here, or the checker reads them as a member call on a type.
-    val qualified = Aliases.rewriteFile(res.file.copy(items = batch)).items
+    val qualified = batch
     for g in Expand.respanGenerated(res.file, qualified, base, run.cause, opts.sink.origins, true) {
       items.add(g)
     }
