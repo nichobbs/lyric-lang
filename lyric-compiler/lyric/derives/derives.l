@@ -58,31 +58,18 @@ import Lyric.Expand
 // §1. Annotation predicates.
 // ─────────────────────────────────────────────────────────────────────────────
 // Returns the single bare-name arg of `@outer(Name)` if present; None otherwise.
+// The name an annotation argument spells: a bare `Name` or an identifier literal.
+func annotationArgName(arg: in AnnotationArg): Option[String] {
+  match arg {
+    case ABare(nm, _) -> Some(value = nm)
+    case ALiteral(AVIdent(nm, _), _) -> Some(value = nm)
+    case _ -> None
+  }
+}
+
 func annotationArg1(ann: in Annotation, outer: in String): Option[String] {
-  if ann.name.segments.count == 1 and ann.name.segments[0] == outer {
-    if ann.args.count > 0 {
-      match ann.args[0] {
-        case ABare(nm, _) -> {
-          return Some(nm)
-        }
-        case ALiteral(value, _) -> {
-          match value {
-            case AVIdent(nm, _) -> {
-              return Some(nm)
-            }
-            case _ -> {
-              return None
-            }
-          }
-        }
-        case AAName(_, _, _) -> {
-          return None
-        }
-        case AACall(_, _, _) -> {
-          return None
-        }
-      }
-    }
+  if ann.name.segments.count == 1 and ann.name.segments[0] == outer and ann.args.count > 0 {
+    return annotationArgName(ann.args[0])
   }
   None
 }
@@ -92,12 +79,7 @@ func hasDeriveMarker(anns: in List[Annotation], marker: in String): Bool {
   for ann in anns {
     if ann.name.segments.count == 1 and ann.name.segments[0] == "derive" {
       for arg in ann.args {
-        val name = match arg {
-          case ABare(nm, _) -> Some(value = nm)
-          case ALiteral(AVIdent(nm, _), _) -> Some(value = nm)
-          case _ -> None
-        }
-        if name == Some(value = marker) {
+        if annotationArgName(arg) == Some(value = marker) {
           return true
         }
       }
@@ -384,6 +366,20 @@ func generified(item: in Item, typeName: in String, generics: in Option[GenericP
     }
     case _ -> item
   }
+}
+
+// Adds `item`, a helper synthesised for `typeName`, as `typeName.member`
+// generic over the type's own parameters.
+func addGenerified(
+  synths: in List[Item],
+  existingItems: in List[Item],
+  item: in Item,
+  typeName: in String,
+  generics: in Option[GenericParams],
+  ordered: in Bool,
+  member: in String,
+): Unit {
+  addIfNew(synths, existingItems, generified(item, typeName, generics, ordered), typeName + "." + member)
 }
 
 func funcItem(fd: in FunctionDecl, vis: in Option[Visibility]): Item {
@@ -1673,36 +1669,16 @@ func deriveItem(
   match item.kind {
     case IRecord(decl) -> {
       if hasDeriveMarker(anns, "Equals") {
-        addIfNew(
-          synths,
-          existingItems,
-          generified(synthesizeEqualsRecord(decl.name, decl, vis), decl.name, decl.generics, false),
-          decl.name + ".equals"
-        )
+        addGenerified(synths, existingItems, synthesizeEqualsRecord(decl.name, decl, vis), decl.name, decl.generics, false, "equals")
       }
       if hasDeriveMarker(anns, "Hash") {
-        addIfNew(
-          synths,
-          existingItems,
-          generified(synthesizeHashRecord(decl.name, decl, vis), decl.name, decl.generics, false),
-          decl.name + ".hash"
-        )
+        addGenerified(synths, existingItems, synthesizeHashRecord(decl.name, decl, vis), decl.name, decl.generics, false, "hash")
       }
       if hasDeriveMarker(anns, "Show") {
-        addIfNew(
-          synths,
-          existingItems,
-          generified(synthesizeShowRecord(decl.name, decl, vis), decl.name, decl.generics, false),
-          decl.name + ".show"
-        )
+        addGenerified(synths, existingItems, synthesizeShowRecord(decl.name, decl, vis), decl.name, decl.generics, false, "show")
       }
       if hasDeriveMarker(anns, "Ord") {
-        addIfNew(
-          synths,
-          existingItems,
-          generified(synthesizeOrdRecord(decl.name, decl, vis, distincts), decl.name, decl.generics, true),
-          decl.name + ".compare"
-        )
+        addGenerified(synths, existingItems, synthesizeOrdRecord(decl.name, decl, vis, distincts), decl.name, decl.generics, true, "compare")
       }
       if hasGenerateMarker(anns, "Json") {
         deriveJsonRecord(decl.name, decl, vis, existingItems, synths, jsonTypes)
@@ -1710,36 +1686,16 @@ func deriveItem(
     }
     case IExposedRec(decl) -> {
       if hasDeriveMarker(anns, "Equals") {
-        addIfNew(
-          synths,
-          existingItems,
-          generified(synthesizeEqualsRecord(decl.name, decl, vis), decl.name, decl.generics, false),
-          decl.name + ".equals"
-        )
+        addGenerified(synths, existingItems, synthesizeEqualsRecord(decl.name, decl, vis), decl.name, decl.generics, false, "equals")
       }
       if hasDeriveMarker(anns, "Hash") {
-        addIfNew(
-          synths,
-          existingItems,
-          generified(synthesizeHashRecord(decl.name, decl, vis), decl.name, decl.generics, false),
-          decl.name + ".hash"
-        )
+        addGenerified(synths, existingItems, synthesizeHashRecord(decl.name, decl, vis), decl.name, decl.generics, false, "hash")
       }
       if hasDeriveMarker(anns, "Show") {
-        addIfNew(
-          synths,
-          existingItems,
-          generified(synthesizeShowRecord(decl.name, decl, vis), decl.name, decl.generics, false),
-          decl.name + ".show"
-        )
+        addGenerified(synths, existingItems, synthesizeShowRecord(decl.name, decl, vis), decl.name, decl.generics, false, "show")
       }
       if hasDeriveMarker(anns, "Ord") {
-        addIfNew(
-          synths,
-          existingItems,
-          generified(synthesizeOrdRecord(decl.name, decl, vis, distincts), decl.name, decl.generics, true),
-          decl.name + ".compare"
-        )
+        addGenerified(synths, existingItems, synthesizeOrdRecord(decl.name, decl, vis, distincts), decl.name, decl.generics, true, "compare")
       }
       if hasGenerateMarker(anns, "Json") {
         deriveJsonRecord(decl.name, decl, vis, existingItems, synths, jsonTypes)
@@ -1779,36 +1735,16 @@ func deriveItem(
     }
     case IUnion(decl) -> {
       if hasDeriveMarker(anns, "Equals") {
-        addIfNew(
-          synths,
-          existingItems,
-          generified(synthesizeEqualsUnion(decl.name, decl, vis), decl.name, decl.generics, false),
-          decl.name + ".equals"
-        )
+        addGenerified(synths, existingItems, synthesizeEqualsUnion(decl.name, decl, vis), decl.name, decl.generics, false, "equals")
       }
       if hasDeriveMarker(anns, "Hash") {
-        addIfNew(
-          synths,
-          existingItems,
-          generified(synthesizeHashUnion(decl.name, decl, vis), decl.name, decl.generics, false),
-          decl.name + ".hash"
-        )
+        addGenerified(synths, existingItems, synthesizeHashUnion(decl.name, decl, vis), decl.name, decl.generics, false, "hash")
       }
       if hasDeriveMarker(anns, "Show") {
-        addIfNew(
-          synths,
-          existingItems,
-          generified(synthesizeShowUnion(decl.name, decl, vis), decl.name, decl.generics, false),
-          decl.name + ".show"
-        )
+        addGenerified(synths, existingItems, synthesizeShowUnion(decl.name, decl, vis), decl.name, decl.generics, false, "show")
       }
       if hasDeriveMarker(anns, "Ord") {
-        addIfNew(
-          synths,
-          existingItems,
-          generified(synthesizeOrdUnion(decl.name, decl, vis, distincts), decl.name, decl.generics, true),
-          decl.name + ".compare"
-        )
+        addGenerified(synths, existingItems, synthesizeOrdUnion(decl.name, decl, vis, distincts), decl.name, decl.generics, true, "compare")
       }
     }
     case IEnum(decl) -> {

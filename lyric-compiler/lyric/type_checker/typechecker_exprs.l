@@ -7893,6 +7893,8 @@ func typeExprForUserType(
           segs.add(pkgSegs[k])
           k = k + 1
         }
+        // Recorded for every spelling, not only a show helper's: an aliased import of a package the file
+        // does not otherwise name is harmless, and a missing one is an unresolved name (#10473).
         if pkgSegs.count > 0 {
           tbl.spelledPackages[origin] = true
         }
