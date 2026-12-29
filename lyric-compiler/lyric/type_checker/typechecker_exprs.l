@@ -9736,8 +9736,8 @@ func propagateUnwrap(t: in Type): Type {
 // result), a record field, `Bool` for a condition, the other operand of a
 // binary operator, or the type the branches of an `if`/`match` join to
 // (`resolvePropagateOperand`).  Such an operand can never be `Ok`/`Some`, so
-// the `?` never yields a value; one that nothing fixes is handled by
-// `closeOpenPropagateOperands`.
+// the `?` never yields a value; one that nothing fixes takes its
+// fallback type (`openPropagateOperands`) when the typed IR is built.
 func inferPropagate(
   sc: in Scope,
   tbl: in SymbolTable,
@@ -9774,7 +9774,7 @@ func inferPropagate(
     }
   }
   // A success type nothing fixes yet is the open hole (`None?`, `Err(...)?`):
-  // the consumer or `closeOpenPropagateOperands` settles it (#8181, D359).
+  // the consumer settles it, or the typed-IR build takes the fallback (#8181, D359).
   val unwrapped = propagateUnwrap(closed)
   if isSilentTyError(unwrapped) {
     tyErrorOpen()
