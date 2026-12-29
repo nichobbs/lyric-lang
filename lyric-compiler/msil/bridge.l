@@ -37,7 +37,7 @@ import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotResto
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.Mono as TirMono
-import Lyric.Tir.{TFnDecl, TPackage, moduleValAsFn}
+import Lyric.Tir.{TTypeParam, TFnDecl, TPackage, moduleValAsFn}
 import Lyric.Symbols
 import Msil.TirLower as TirLower
 import Std.Console as TirConsole
@@ -264,6 +264,10 @@ func msilBundleTir(
       if fns.count == 1 {
         res.byHome.add(declaredName, fns)
       }
+      foreignImpls = foreignImpls + 1
+    }
+    for oi in foreignImplOwnerInstsMsil(interner, built.pkg, declaredName) {
+      res.ownerInsts.add(oi)
       foreignImpls = foreignImpls + 1
     }
     res.units.add(
@@ -507,6 +511,29 @@ func foreignImplFnsMsil(interner: in DefPathInterner, pkg: in TPackage): List[TF
           for f in pkg.funcs {
             if f.sym.id == m.id and f.typeParams.count == 0 {
               res.add(f)
+            }
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  res
+}
+
+/// The members of the `impl`s of `pkg` for another package's generic type (#10456): static methods of a class generic
+/// over the `impl`'s own parameters, as the methods of a generic type are.
+func foreignImplOwnerInstsMsil(interner: in DefPathInterner, pkg: in TPackage, home: in String): List[TirOwnerInst] {
+  val res: List[TirOwnerInst] = newList()
+  for im in pkg.impls {
+    val target = match im.target { case TNamed(ts, targs) -> if targs.count > 0 { Some(value = ts) } else { None }; case _ -> None }
+    match target {
+      case Some(ts) -> if isForeignImplMsil(interner, im.sym, ts) {
+        for m in im.members {
+          for f in pkg.funcs {
+            if f.sym.id == m.id {
+              val noTypeParams: List[TTypeParam] = newList()
+              res.add(TirOwnerInst(fn = f.copy(typeParams = noTypeParams), home = home, owner = im.sym, arity = im.typeParams.count))
             }
           }
         }
