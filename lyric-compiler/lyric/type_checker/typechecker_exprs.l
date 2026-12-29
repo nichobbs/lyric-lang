@@ -9185,11 +9185,6 @@ func ambiguousBareEnumCaseMessage(caseName: in String, currentPkg: in String, de
     "`) or import the package that declares the enum you mean."
 }
 
-// The enum a qualified case value `Color.Red` / `Pkg.Color.Red` is a value of
-// (#8254).  Typed as the enum, it is a receiver the method-call resolution
-// binds dot-named functions of; left untyped, `val c = Color.Red; c.num()`
-// reached codegen unresolved.  A local named like the type is a field chain,
-// not a type.
 // The type `name` stands for when it is a type alias of a named type (#10420),
 // or `None`.
 func aliasTargetSymbol(tbl: in SymbolTable, name: in String): Option[Symbol] {
@@ -9201,6 +9196,11 @@ func aliasTargetSymbol(tbl: in SymbolTable, name: in String): Option[Symbol] {
   }
 }
 
+// The enum a qualified case value `Color.Red` / `Pkg.Color.Red` is a value of
+// (#8254).  Typed as the enum, it is a receiver the method-call resolution
+// binds dot-named functions of; left untyped, `val c = Color.Red; c.num()`
+// reached codegen unresolved.  A local named like the type is a field chain,
+// not a type.
 func qualifiedEnumCaseType(sc: in Scope, tbl: in SymbolTable, recv: in Expr, name: in String): Option[Type] {
   val segs: List[String] = newList()
   if not flattenCalleePathSegs(recv, segs) or segs.count == 0 {
@@ -14793,7 +14793,7 @@ func canonicalRef(sc: in Scope, tbl: in SymbolTable, e: in Expr): Expr {
       if p.segments.count == 0 or isSome(scopeTryFind(sc, p.segments[0])) {
         return e
       }
-      match symTableExpandImportHead(tbl, p.segments) {
+      match symTableExpandImportHead(tbl, p.segments, e.span) {
         case Some(full) -> e.copy(kind = EPath(path = p.copy(segments = full)))
         case None -> e
       }
@@ -14803,7 +14803,7 @@ func canonicalRef(sc: in Scope, tbl: in SymbolTable, e: in Expr): Expr {
         if p.segments.count == 0 or isSome(scopeTryFind(sc, p.segments[0])) {
           return e
         }
-        match symTableExpandImportHead(tbl, p.segments) {
+        match symTableExpandImportHead(tbl, p.segments, e.span) {
           case Some(full) -> {
             val inner = recv.copy(kind = EPath(path = p.copy(segments = full)))
             e.copy(kind = EMember(receiver = inner, memberName = member))
@@ -14816,7 +14816,7 @@ func canonicalRef(sc: in Scope, tbl: in SymbolTable, e: in Expr): Expr {
             val joined: List[String] = newList()
             joined.add(p.segments[0])
             joined.add(member)
-            match symTableExpandImportHead(tbl, joined) {
+            match symTableExpandImportHead(tbl, joined, e.span) {
               case Some(full) -> e.copy(kind = EPath(path = p.copy(segments = full, span = e.span)))
               case None -> e
             }
@@ -14838,7 +14838,7 @@ func canonicalRef(sc: in Scope, tbl: in SymbolTable, e: in Expr): Expr {
 }
 
 func canonicalModulePath(tbl: in SymbolTable, path: in ModulePath): ModulePath {
-  match symTableExpandImportHead(tbl, path.segments) {
+  match symTableExpandImportHead(tbl, path.segments, path.span) {
     case Some(full) -> path.copy(segments = full)
     case None -> path
   }

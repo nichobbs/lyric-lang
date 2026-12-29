@@ -16471,3 +16471,54 @@ test "a type alias qualifies union and enum cases" {
   val cr = parseCheck(src)
   assertEqualInt(diagCount(cr), 0, "alias-qualified cases: no errors")
 }
+
+// docs/70 §4.1: a qualified head or a renamed import only a sibling file binds
+// is T0219 from the checker itself, without `Lyric.AliasRewriter`.
+func checkPerFileDirect(file: in SourceFile): List[Diagnostic] {
+  checkWithImportedPackages(file, perFilePackages()).diagnostics
+}
+
+test "a sibling file's import alias is T0219 without the alias rewriter" {
+  val ds = checkPerFileDirect(
+    assembleTwo(
+      "package App\nimport PkgY as Y\nfunc a(): Int { Y.fromY() }\n",
+      "package App\nimport PkgY\nfunc b(): Int { Y.otherY() }\n"
+    )
+  )
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "Y relies on a.l's alias: one T0219")
+  assertEqualInt(ds.count, 1, "and nothing else")
+  val msg = messageWithCode(ds, "T0219")
+  assertTrue(Str.contains(msg, "'Y' is not imported by this file; only `import PkgY as Y` in src/a.l"), msg)
+}
+
+test "a sibling file's renamed import is T0219 without the alias rewriter" {
+  val ds = checkPerFileDirect(
+    assembleTwo(
+      "package App\nimport PkgY.{fromY as g}\nfunc a(): Int { g() }\n",
+      "package App\nimport PkgY\nfunc b(): Int { g() }\n"
+    )
+  )
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on a.l's rename: one T0219")
+}
+
+test "a qualified path is not a sibling file's import head" {
+  val packages: List[ImportedPackage] = newList()
+  for src in ["package A.Testing\npub func g(): Int { 1 }\n", "package Testing.C\npub func f(): Int { 2 }\n"] {
+    val pr = parse(src)
+    packages.add(
+      ImportedPackage(
+        name = modulePathJoin(pr.file.packageDecl.path.segments),
+        items = pr.file.items,
+        imports = collectImportNames(pr.file.imports),
+        wholeImports = collectWholeImportNames(pr.file.imports)
+      )
+    )
+  }
+  val file = assembleTwo(
+    "package App\nimport A.Testing\nfunc a(): Int { Testing.g() }\n",
+    "package App\nimport Testing.C\nfunc b(): Int { Testing.C.f() }\n"
+  )
+  val ds = checkWithImportedPackages(file, packages).diagnostics
+  assertEqualInt(countCodeIn(ds, "T0219"), 0, "b.l names Testing.C in full")
+  assertEqualInt(ds.count, 0, "and nothing else")
+}

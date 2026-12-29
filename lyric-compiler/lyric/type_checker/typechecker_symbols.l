@@ -8,7 +8,7 @@ import Std.String
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
-import Lyric.Resolve.{SKMethod, hiddenDecl, ReachDirect, ReachReexport, ResolverContext, bareVia, externVia, qualifiedVia, resolveBare, resolvePath, scopeOfFile, declOfId, funcDefPath, visibleDecls, importHint, ambiguousPackages, winningPackages, NameUse, UseValue, expandImportHead, Resolution, RSymbol, ROverloads, RUnresolved, RPackage, RDeferred}
+import Lyric.Resolve.{SKMethod, hiddenDecl, ReachDirect, ReachReexport, ResolverContext, bareVia, externVia, qualifiedVia, resolveBare, resolvePath, scopeOfFile, declOfId, funcDefPath, visibleDecls, importHint, ambiguousPackages, winningPackages, NameUse, UseValue, expandImportHead, startsWithImportedPackage, FileScope, Resolution, RSymbol, ROverloads, RUnresolved, RPackage, RDeferred}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. DeclKind — what kind of declaration each symbol represents.
@@ -2927,23 +2927,80 @@ pub func symTableAliasOfPackage(tbl: in SymbolTable, pkg: in String): Option[Str
   None
 }
 
-/// `segs` with an import alias or renamed import of the file being checked
-/// expanded to the package path it names (`Lyric.Resolve.expandImportHead`,
-/// docs/70 §4.4).  A synthetic item, which lies in no file, reads every
-/// file's imports.
-pub func symTableExpandImportHead(tbl: in SymbolTable, segs: in List[String]): Option[List[String]] {
+/// `segs`, written at `sp`, with an import alias or renamed import of the file
+/// being checked expanded to the package path it names
+/// (`Lyric.Resolve.expandImportHead`, docs/70 §4.4).  A head only another file
+/// of the package binds expands too, and is T0219 when this file imports the
+/// package it names (when it does not, the qualified reference is reported
+/// instead).  A synthetic item, which lies in no file, reads every file's
+/// imports.
+pub func symTableExpandImportHead(tbl: in SymbolTable, segs: in List[String], sp: in Span): Option[List[String]] {
   val order = match resolverFileOrder(tbl) { case Some(o) -> o; case None -> return None }
   val ctx = tbl.resolveCtx[0]
   val own = symTableCurrentFile(tbl)
-  for fid in order {
-    if own < 0 or fid == own {
+  if own < 0 {
+    for fid in order {
       match expandImportHead(scopeOfFile(ctx, fid), segs) {
         case Some(full) -> return Some(value = full)
         case None -> ()
       }
     }
+    return None
+  }
+  val ownScope = scopeOfFile(ctx, own)
+  match expandImportHead(ownScope, segs) {
+    case Some(full) -> return Some(value = full)
+    case None -> ()
+  }
+  // A path that names a package this file imports is qualified already.
+  if startsWithImportedPackage(ownScope, segs) {
+    return None
+  }
+  // A head the file gives a meaning of its own is not a sibling's.
+  match resolveBare(ctx.tbl, ownScope, segs[0], UseValue) {
+    case RUnresolved(_, _) -> ()
+    case _ -> return None
+  }
+  for fid in order {
+    if fid != own {
+      val other = scopeOfFile(ctx, fid)
+      match expandImportHead(other, segs) {
+        case Some(full) -> {
+          reportSiblingHead(tbl, ownScope, other, segs[0], own, fid, sp)
+          return Some(value = full)
+        }
+        case None -> ()
+      }
+    }
   }
   None
+}
+
+// T0219 for the head `head` that only the file scope `other` binds, when the
+// file `own` imports the package it names.
+func reportSiblingHead(
+  tbl: in SymbolTable,
+  ownScope: in FileScope,
+  other: in FileScope,
+  head: in String,
+  own: in Int,
+  fid: in Int,
+  sp: in Span,
+): Unit {
+  match mapGet(other.heads, head) {
+    case Some(pkg) -> if ownScope.directPkgs.containsKey(pkg) {
+      match mapGet(other.directPkgs, pkg) {
+        case Some(via) -> reportSiblingImport(tbl, own, fid, head, via, sp)
+        case None -> ()
+      }
+    }
+    case None -> match mapGet(other.names, head) {
+      case Some(bs) -> if bs.count == 1 and ownScope.directPkgs.containsKey(bs[0].pkg) {
+        reportSiblingImport(tbl, own, fid, head, bs[0].via, sp)
+      }
+      case None -> ()
+    }
+  }
 }
 
 // The package the alias `name` of an aliased import (`import P as name`) stands for, in the
