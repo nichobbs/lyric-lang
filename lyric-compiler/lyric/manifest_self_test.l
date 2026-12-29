@@ -1722,4 +1722,8 @@ test "[native] publish_triples narrows the published triples and is checked (doc
   for bad in ["publish_triples = []", "publish_triples = \"x86_64-unknown-linux-gnu\"", "publish_triples = [\"wasm32-wasip1\"]", "publish_triples = [\"x86_64-unknown-linux-gnu\", \"x86_64-unknown-linux-gnu\"]"] {
     assertTrue(isErr(parseManifest(head + bad + "\n", "lyric.toml")), bad)
   }
+  match parseManifest(head + "publish_triples = [\"wasm32-wasip1\"]\n", "lyric.toml") {
+    case Err(e) -> assertTrue(Str.contains(manifestErrorText(e), "not supported yet (#10476)"), manifestErrorText(e))
+    case Ok(_) -> assertTrue(false, "wasm32 is not published yet")
+  }
 }

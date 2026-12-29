@@ -501,7 +501,7 @@ pub record NativeConfig {
 }
 
 /// The triples `lyric publish` can build a native satellite for (docs/76 §2.1).  `wasm32-wasip1` joins them when a
-/// library can be built for it.
+/// library can be built for it (#10476).
 pub func satelliteTriples(): List[String] {
   val triples: List[String] = newList()
   triples.add("x86_64-unknown-linux-gnu")
@@ -3003,7 +3003,9 @@ func publishTriplesOf(entries: in List[Entry]): Result[List[String], ManifestErr
   val supported = satelliteTriples()
   val seen: List[String] = newList()
   for t in triples {
-    if not listContains(supported, t) {
+    if Str.startsWith(t, "wasm32") {
+      problem = "\"" + t + "\": published libraries for wasm32 are not supported yet (#10476)"
+    } else if not listContains(supported, t) {
       problem = "\"" + t + "\" is not a triple lyric publishes; expected one of " + Str.join(", ", supported.toArray())
     } else if listContains(seen, t) {
       problem = "\"" + t + "\" is listed twice"

@@ -2021,7 +2021,10 @@ pub func compileProjectToNativeWithShape(
   }
   if libraryDir.length > 0 {
     if shape.length > 0 or isWasmTriple(normalizeNativeTriple(triple)) {
-      Console.error("error[N0027]: " + libraryDirSwitch + " builds libraries for native targets only")
+      Console.error(
+        "error[N0027]: " + libraryDirSwitch +
+          " builds libraries for native targets only; libraries for wasm32 are not supported yet (#10476)"
+      )
       return false
     }
     // A published library the project depends on is read from its satellite, not built.
