@@ -1485,8 +1485,10 @@ func aliasedImplTarget(
       val segs: List[String] = newList()
       if path.segments.count == 1 {
         match aliasQualifiedPath(raw, name) {
-          case Some(q) -> for s in q {
-            segs.add(s)
+          case Some(q) -> {
+            for s in q {
+              segs.add(s)
+            }
           }
           case None -> segs.add(aliased)
         }
