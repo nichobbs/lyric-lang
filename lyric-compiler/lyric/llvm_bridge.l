@@ -3668,10 +3668,17 @@ func configFieldValItem(
 record NativeDeclarations {
   types: List[Tir.TTypeDecl]
   externFuncs: List[Tir.TExternFuncDecl]
+  /// The package's functions and `impl` blocks as written, before monomorphisation drops the generic ones.
+  funcs: List[Tir.TFnDecl] = newList()
+  impls: List[Tir.TImplDecl] = newList()
+  /// A prebuilt package's function signatures, module value types and `impl` blocks, from its interface.
+  ifaceFuncs: List[Tir.TMemberDecl] = newList()
+  ifaceValues: List[NValueType] = newList()
+  ifaceImpls: List[NImplSig] = newList()
 }
 
 func declarationsOfBuild(pb: in TirBuild.PackageBuild): NativeDeclarations {
-  NativeDeclarations(types = pb.pkg.types, externFuncs = pb.pkg.externFuncs)
+  NativeDeclarations(types = pb.pkg.types, externFuncs = pb.pkg.externFuncs, funcs = pb.pkg.funcs, impls = pb.pkg.impls)
 }
 
 /// The declarations of each build, by package name.
@@ -6308,7 +6315,12 @@ func unitOf(
     deadProtecteds = deadProtecteds,
     tir = tir,
     typeDecls = match typed { case Some(d) -> d.types; case None -> newList() },
-    externFuncDecls = match typed { case Some(d) -> d.externFuncs; case None -> newList() }
+    externFuncDecls = match typed { case Some(d) -> d.externFuncs; case None -> newList() },
+    typedFuncs = match typed { case Some(d) -> d.funcs; case None -> newList() },
+    typedImpls = match typed { case Some(d) -> d.impls; case None -> newList() },
+    ifaceFuncs = match typed { case Some(d) -> d.ifaceFuncs; case None -> newList() },
+    ifaceValues = match typed { case Some(d) -> d.ifaceValues; case None -> newList() },
+    ifaceImpls = match typed { case Some(d) -> d.ifaceImpls; case None -> newList() }
   )
 }
 
@@ -7718,7 +7730,23 @@ func prebuiltUnitOf(p: in PrebuiltPackage, file: in SourceFile, interner: in Def
     }
   }
   val typed = match typeDeclsOfIface(iface, interner) {
-    case Ok(d) -> NativeDeclarations(types = d.types, externFuncs = d.externFuncs)
+    case Ok(d) -> {
+      val values: List[NValueType] = newList()
+      for v in d.values {
+        values.add(NValueType(name = v.name, ty = v.ty))
+      }
+      val impls: List[NImplSig] = newList()
+      for i in d.impls {
+        impls.add(NImplSig(target = i.target, iface = i.iface.id, ifaceArgs = i.ifaceArgs))
+      }
+      NativeDeclarations(
+        types = d.types,
+        externFuncs = d.externFuncs,
+        ifaceFuncs = d.funcs,
+        ifaceValues = values,
+        ifaceImpls = impls
+      )
+    }
     case Err(why) -> {
       Console.error("error[I0010]: the types of " + p.name + " cannot be read from its interface: " + why)
       return None

@@ -174,6 +174,32 @@ pub record CodegenUnit {
   /// built from these; the AST declarations above give names, defaults and annotations.
   typeDecls: List[Tir.TTypeDecl] = newList()
   externFuncDecls: List[Tir.TExternFuncDecl] = newList()
+  /// The package's typed functions and `impl` blocks, as written (empty for a prebuilt library).
+  typedFuncs: List[Tir.TFnDecl] = newList()
+  typedImpls: List[Tir.TImplDecl] = newList()
+  /// A prebuilt library's function signatures, module value types and `impl` blocks, from its interface.
+  ifaceFuncs: List[Tir.TMemberDecl] = newList()
+  ifaceValues: List[NValueType] = newList()
+  ifaceImpls: List[NImplSig] = newList()
+}
+
+/// A module value and its declared type.
+pub record NValueType {
+  name: String
+  ty: Tir.Ty
+}
+
+/// An `impl` block of a prebuilt library: its members are the interface's, at these arguments and this target.
+pub record NImplSig {
+  target: Tir.Ty
+  iface: Int
+  ifaceArgs: List[Tir.Ty]
+}
+
+/// An interface's typed declaration and its written one, which alone says where `Self` stands.
+record NIfaceDecls {
+  typed: Tir.TTypeDecl
+  written: InterfaceDecl
 }
 
 /// A module-level `val`/`const` binding. A literal initializer is inlined at
@@ -420,6 +446,10 @@ record NBindingUndo {
 record Ctx {
   /// Each declared type's symbol id to its package-qualified registry name (`Pkg.Name`).
   typeKeys: Map[Int, String] = newMap()
+  /// Each interface by symbol id, and the type of each module value with an initialiser function, or of a prebuilt
+  /// library, by `pkg.__lyric_mvinit_name`.
+  ifaceDecls: Map[Int, NIfaceDecls] = newMap()
+  moduleValueTys: Map[String, Tir.Ty] = newMap()
   mainPkg: String
   // Target pointer width in bytes (ptrBytesForTriple).
   ptrBytes: Int
@@ -845,13 +875,6 @@ func typeFormName(te: in TypeExpr): String {
     case TNever -> "the Never type"
     case TError -> "an erroneous type"
     case _ -> "this type form"
-  }
-}
-
-func retTypeToNType(ret: in Option[TypeExpr]): NType {
-  match ret {
-    case Some(te) -> typeExprToNType(te)
-    case None -> NVoid
   }
 }
 
@@ -1366,34 +1389,6 @@ val nonEnumScrutHint = "#nonenum"
 
 func distinctUnderlying(di: in NDistinctInfo): NType {
   di.underlying
-}
-
-/// `te`, a type written in `sig`'s declaration, resolved as `sig`'s own package:
-/// a bare `Model` there names that package's `Model`, not a same-named type the
-/// caller's package happens to import (#8155).
-func sigTypeToN(ctx: in Ctx, sig: in NFuncSig, te: in TypeExpr): NType {
-  if ctx.curPkg.count == 0 or ctx.curPkg[0] == sig.pkg {
-    return typeToN(ctx, te)
-  }
-  val callerPkg = ctx.curPkg[0]
-  ctx.curPkg[0] = sig.pkg
-  val t = typeToN(ctx, te)
-  ctx.curPkg[0] = callerPkg
-  t
-}
-
-func sigRetTypeToN(ctx: in Ctx, sig: in NFuncSig): NType {
-  match sig.retTy {
-    case Some(te) -> sigTypeToN(ctx, sig, te)
-    case None -> NVoid
-  }
-}
-
-func retTypeToN(ctx: in Ctx, ret: in Option[TypeExpr]): NType {
-  match ret {
-    case Some(te) -> typeToN(ctx, te)
-    case None -> NVoid
-  }
 }
 
 /// The type of a registered record's value.  A heap record is a pointer whose
@@ -2152,8 +2147,7 @@ pub func mvInitFnName(name: in String): String {
 
 /// Register the static global behind a non-literal module-level `val` (its zero-initialised storage, its
 /// "initialised" flag and its initialiser) on first reference, and give its type.
-func registerModuleGlobal(ctx: in Ctx, sig: in NFuncSig): NType {
-  val ty = sigRetTypeToN(ctx, sig)
+func registerModuleGlobal(ctx: in Ctx, sig: in NFuncSig, ty: in NType): NType {
   val gname = "mv." + sig.irName
   var known = false
   for n in ctx.mvInits {
@@ -6792,6 +6786,8 @@ func freshFnCtx(mod: in Ctx, pkg: in String, retTy: in NType): Ctx {
     pendingGenericVts = mod.pendingGenericVts,
     genericDeclPkg = mod.genericDeclPkg,
     typeKeys = mod.typeKeys,
+    ifaceDecls = mod.ifaceDecls,
+    moduleValueTys = mod.moduleValueTys,
     caseToGenericUnion = mod.caseToGenericUnion,
     moduleTypeDefs = mod.moduleTypeDefs,
     moduleFns = mod.moduleFns,
@@ -6833,46 +6829,6 @@ func freshFnCtx(mod: in Ctx, pkg: in String, retTy: in NType): Ctx {
     taskElems = mod.taskElems,
     curAsyncTask = newList(),
     usesAsync = mod.usesAsync
-  )
-}
-
-/// Lower one function body; a non-empty type env lowers a generic
-/// declaration as one concrete instantiation (N3.1).
-/// The signature `lowerFunctionEnv` gives `fn` (name, parameter and result types, linkage and
-/// attributes) without lowering its body, so the TIR lowering can be tried first and the AST
-/// lowering run only for a function it refuses (docs/70 phase 4a).  A coroutine marks the module
-/// as using async, as its AST lowering does.  Keep in step with `lowerFunctionEnv`.
-func astSignature(modCtx: in Ctx, pkg: in String, fn: in FunctionDecl, irName: in String): NFunc {
-  val ctx = freshFnCtx(modCtx, pkg, NVoid)
-  val retTy = retTypeToN(ctx, fn.ret)
-  val params: List[NParam] = newList()
-  for p in fn.params {
-    val pty = typeToN(ctx, p.ty)
-    val byRef = match p.mode { case PMIn -> false; case _ -> true }
-    val isVoid = match pty { case NVoid -> true; case _ -> false }
-    if byRef and not isVoid {
-      params.add(NParam(name = "arg." + p.name, ty = NPtr(pointee = pty)))
-    } else {
-      params.add(NParam(name = "arg." + p.name, ty = pty))
-    }
-  }
-  val attrs: List[String] = newList()
-  if fn.isAsync {
-    attrs.add("presplitcoroutine")
-    if modCtx.usesAsync.count == 0 {
-      modCtx.usesAsync.add(1)
-    }
-  }
-  val isPub = match fn.visibility { case Some(_) -> true; case None -> pkg == modCtx.mainPkg }
-  val noBody: List[NInsn] = newList()
-  NFunc(
-    name = irName,
-    params = params,
-    retTy = if fn.isAsync { NPtr(pointee = NI8) } else { retTy },
-    isPublic = isPub,
-    isExtern = false,
-    body = noBody,
-    attributes = attrs
   )
 }
 
@@ -7244,34 +7200,6 @@ func synthCMain(
     body = body,
     attributes = attrs
   )
-}
-
-/// The signature the AST path gave `fn` and the one the TIR lowering gave it agree on.
-func nFuncSigText(f: in NFunc): String {
-  var s = "("
-  var i = 0
-  while i < f.params.count {
-    if i > 0 {
-      s = s + ", "
-    }
-    s = s + nTypeToIrString(f.params[i].ty)
-    i = i + 1
-  }
-  s + ") " + nTypeToIrString(f.retTy)
-}
-
-func sameSignature(a: in NFunc, b: in NFunc): Bool {
-  if a.params.count != b.params.count or nTypeToIrString(a.retTy) != nTypeToIrString(b.retTy) {
-    return false
-  }
-  var i = 0
-  while i < a.params.count {
-    if nTypeToIrString(a.params[i].ty) != nTypeToIrString(b.params[i].ty) {
-      return false
-    }
-    i = i + 1
-  }
-  true
 }
 
 /// The case names of the enum `Pkg.Name`, in ordinal order, from the codegen's `Pkg.Name.Case` ordinals.
@@ -8915,10 +8843,13 @@ func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
       case None -> ()
     }
     // A prebuilt library's literal value has no typed initialiser; the literal it inlines is here.
-    match literalGlobal(ctx, mv) {
-      case Some(g) -> {
-        maps.globals.add(sym, g)
-        return true
+    match declaredValueTy(ctx, maps, sym, mv) {
+      case Some(t) -> match literalGlobal(mv, moduleValueNType(ctx, maps, t, mv.name)) {
+        case Some(g) -> {
+          maps.globals.add(sym, g)
+          return true
+        }
+        case None -> ()
       }
       case None -> ()
     }
@@ -8929,15 +8860,40 @@ func resolveTirGlobal(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int): Bool {
     case Some(sg) -> sg
     case None -> return tirGlobalMiss(sym, "7")
   }
-  val ty = registerModuleGlobal(ctx, sig)
+  val valueTy = match declaredValueTy(ctx, maps, sym, mv) {
+    case Some(t) -> t
+    case None -> panic(
+      "error[N0036]: internal: no typed declaration of the value '" + mv.pkg + "." + mv.name +
+        "'"
+    )
+  }
+  val declared = moduleValueNType(ctx, maps, valueTy, mv.name)
+  val ty = registerModuleGlobal(ctx, sig, declared)
   maps.globals.add(sym, LlvmTir.TirGlobalRef(ty = ty, initIr = sig.irName, lit = NUndef(ty = NVoid)))
   true
 }
 
+/// A module value's declared type: from the typed declaration, its initialiser function's, or a prebuilt library's
+/// interface.
+func declaredValueTy(ctx: in Ctx, maps: in TirUnitMaps, sym: in Int, mv: in ModuleValDef): Option[Tir.Ty] {
+  match mapGet(maps.modVals, sym) {
+    case Some(tmv) -> Some(value = tmv.ty)
+    case None -> mapGet(ctx.moduleValueTys, mv.pkg + "." + mvInitFnName(mv.name))
+  }
+}
+
+/// The type of a module-level value; it may name a generic instance, which `maps` lays out.
+func moduleValueNType(ctx: in Ctx, maps: in TirUnitMaps, ty: in Tir.Ty, name: in String): NType {
+  val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts, maps.protRecs)
+  match tirInstArg(ctx, known, ty) {
+    case Some(n) -> n
+    case None -> tyToN(ctx, ty, "module value '" + name + "'")
+  }
+}
+
 /// The constant of a module-level value whose initialiser is a literal, at the value's declared type.
-func literalGlobal(ctx: in Ctx, mv: in ModuleValDef): Option[LlvmTir.TirGlobalRef] {
+func literalGlobal(mv: in ModuleValDef, declared: in NType): Option[LlvmTir.TirGlobalRef] {
   val lit = match mv.init.kind { case ELiteral(l) -> l; case _ -> return None }
-  val declared = match mv.ty { case Some(t) -> typeToN(ctx, t); case None -> return None }
   match lit {
     case LString(text) -> Some(
       value = LlvmTir.TirGlobalRef(
@@ -9891,14 +9847,13 @@ func unavailableStub(ctx: in Ctx, sig: in NFunc, why: in String): NFunc {
 /// The lowering of `fn` from TIR, tried before the AST lowering: `sig` is the signature the AST
 /// path would give it, and None means the function stays on the AST path (the reason is in the
 /// census).  A function the AST lowering cannot lower at all (a record pattern) is reached this way.
-func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in FunctionDecl, sig: in NFunc): Option[NFunc] {
+/// The typed IR declaration the backend lowers for `fn` of `u`: a top-level function, a record, `impl` or protected
+/// member, or a member of a value-generic instance.  None when the unit has no TIR or the builder built no body.
+func findTirDecl(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in FunctionDecl): Option[Tir.TFnDecl] {
   if u.tir.count == 0 {
     return None
   }
-  val ast = sig
   val input = u.tir[0]
-  val census = input.census
-  val fnNames = maps.fnNames
   val arity = fn.params.count
   var decl: Option[Tir.TFnDecl] = None
   var isMember = false
@@ -9964,7 +9919,217 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
       case None -> ()
     }
   }
-  match decl {
+  decl
+}
+
+/// The attributes of the LLVM function `fn` lowers to, an `async` one a coroutine.
+func fnAttrs(ctx: in Ctx, fn: in FunctionDecl): List[String] {
+  val attrs: List[String] = newList()
+  if fn.isAsync {
+    attrs.add("presplitcoroutine")
+    if ctx.usesAsync.count == 0 {
+      ctx.usesAsync.add(1)
+    }
+  }
+  attrs
+}
+
+func isPublicFn(ctx: in Ctx, pkg: in String, fn: in FunctionDecl): Bool {
+  match fn.visibility {
+    case Some(_) -> true
+    case None -> pkg == ctx.mainPkg
+  }
+}
+
+/// The header of a function the backend does not lower: from the typed declaration as written, or from the
+/// interface of the prebuilt library that defines it.
+func declaredSignature(
+  ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in FunctionDecl, irName: in String
+): NFunc {
+  if u.prebuilt {
+    return prebuiltSignature(ctx, u, fn, irName)
+  }
+  // The declaration as written: the monomorphised one names generic instances, which have no layout until a body
+  // that uses them is lowered.
+  match findTirDecl(ctx, u, maps, fn) {
+    case Some(d) -> {
+      for w in u.typedFuncs {
+        if w.sym.id == d.sym.id {
+          return declSignature(ctx, u.pkgName, fn, w, irName)
+        }
+      }
+      panic("error[N0036]: internal: no typed declaration of '" + irName + "'")
+    }
+    case None -> panic("error[N0036]: internal: no typed declaration of '" + irName + "'")
+  }
+}
+
+/// The header of a prebuilt library's function, from its interface.
+func prebuiltSignature(ctx0: in Ctx, u: in CodegenUnit, fn: in FunctionDecl, irName: in String): NFunc {
+  val ctx = freshFnCtx(ctx0, u.pkgName, NVoid)
+  val sig = prebuiltMemberTys(ctx, u, fn)
+  val retTy = tyToN(ctx, sig.ret, "the result of '" + irName + "'")
+  val params: List[NParam] = newList()
+  var i = 0
+  while i < fn.params.count {
+    val pty = tyToN(ctx, sig.params[i], "parameter '" + fn.params[i].name + "' of '" + irName + "'")
+    val byRef = match fn.params[i].mode { case PMIn -> false; case _ -> true }
+    val isVoid = match pty { case NVoid -> true; case _ -> false }
+    params.add(
+      NParam(name = "arg." + fn.params[i].name, ty = if byRef and not isVoid { NPtr(pointee = pty) } else { pty })
+    )
+    i = i + 1
+  }
+  val noBody: List[NInsn] = newList()
+  NFunc(
+    name = irName,
+    params = params,
+    retTy = if fn.isAsync { NPtr(pointee = NI8) } else { retTy },
+    isPublic = isPublicFn(ctx0, u.pkgName, fn),
+    isExtern = false,
+    body = noBody,
+    attributes = fnAttrs(ctx0, fn)
+  )
+}
+
+/// The parameter types, receiver included, and result of the function `fn` of a prebuilt unit: a module value's
+/// initialiser, a free function, or a member of a record, protected type or `impl`, named `Type.m`,
+/// `Type.m.__inner` or `Target.Iface.m` (see `collectRecordMethods`, `collectImplMethods`).
+func prebuiltMemberTys(ctx: in Ctx, u: in CodegenUnit, fn: in FunctionDecl): NMemberTys {
+  val missing = "error[N0035]: internal: the interface of '" + u.pkgName + "' gives no signature for '" + fn.name + "'"
+  if Str.startsWith(fn.name, mvInitFnName("")) {
+    for v in u.ifaceValues {
+      if mvInitFnName(v.name) == fn.name {
+        return NMemberTys(params = newList(), ret = v.ty)
+      }
+    }
+    panic(missing)
+  }
+  for f in u.ifaceFuncs {
+    if f.name == fn.name and f.params.count == fn.params.count {
+      val params: List[Tir.Ty] = newList()
+      for p in f.params {
+        params.add(p.ty)
+      }
+      return NMemberTys(params = params, ret = f.ret)
+    }
+  }
+  val parts = Str.split(fn.name, ".")
+  if parts.length < 2 {
+    panic(missing)
+  }
+  val isInner = parts.length == 3 and parts[2] == "__inner"
+  val decls = unitTypeDecls(u)
+  if parts.length == 2 or isInner {
+    match mapGet(decls, parts[0]) {
+      case Some(decl) -> match declaredMember(decl, parts[1], fn.params.count - 1) {
+        case Some(m) -> {
+          val params: List[Tir.Ty] = newList()
+          params.add(Tir.TNamed(sym = decl.sym, args = newList()))
+          for p in m.params {
+            params.add(p.ty)
+          }
+          return NMemberTys(params = params, ret = m.ret)
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  // A member an `impl` gives its target: the interface's, at the impl's arguments.
+  val owner = parts[0]
+  val member = if isInner { parts[1] } else { parts[parts.length - 1] }
+  for im in u.ifaceImpls {
+    val target = match im.target {
+      case Tir.TNamed(t, _) -> match mapGet(ctx.typeKeys, t.id) { case Some(k) -> k; case None -> "" }
+      case _ -> ""
+    }
+    if target != u.pkgName + "." + owner {
+      continue
+    }
+    match mapGet(ctx.ifaceDecls, im.iface) {
+      case Some(iface) -> {
+        if not isInner and parts.length == 3 and iface.typed.name != parts[1] {
+          continue
+        }
+        match implMemberTys(iface, im, member, fn.params.count - 1) {
+          case Some(sig) -> return sig
+          case None -> ()
+        }
+      }
+      case None -> ()
+    }
+  }
+  panic(missing)
+}
+
+/// The signature `iface.member` has in the `impl` block `im`, receiver included.
+func implMemberTys(iface: in NIfaceDecls, im: in NImplSig, member: in String, arity: in Int): Option[NMemberTys] {
+  val typed = if im.ifaceArgs.count == 0 {
+    iface.typed
+  } else {
+    match Tir.instantiateTypeDecl(iface.typed, im.ifaceArgs) {
+      case Ok(d) -> d
+      case Err(why) -> panic("error[N0036]: internal: the interface '" + iface.typed.name + "': " + why)
+    }
+  }
+  val m = match declaredMember(typed, member, arity) { case Some(x) -> x; case None -> return None }
+  var selfParams: List[Bool] = newList()
+  var selfRet = false
+  for sig in nonGenericVtableSigs(iface.written) {
+    if sig.name == member and sig.params.count == arity {
+      for p in sig.params {
+        selfParams.add(isBareSelfTypeExpr(p.ty))
+      }
+      selfRet = match sig.ret { case Some(r) -> isBareSelfTypeExpr(r); case None -> false }
+    }
+  }
+  val params: List[Tir.Ty] = newList()
+  params.add(im.target)
+  var i = 0
+  while i < m.params.count {
+    params.add(if i < selfParams.count and selfParams[i] { im.target } else { m.params[i].ty })
+    i = i + 1
+  }
+  Some(value = NMemberTys(params = params, ret = if selfRet { im.target } else { m.ret }))
+}
+
+/// The header of a function the backend declares without lowering it (a stub), from its typed declaration.
+func declSignature(modCtx: in Ctx, pkg: in String, fn: in FunctionDecl, decl: in Tir.TFnDecl, irName: in String): NFunc {
+  val ctx = freshFnCtx(modCtx, pkg, NVoid)
+  val retTy = tyToN(ctx, decl.ret, "the result of '" + irName + "'")
+  val params: List[NParam] = newList()
+  for p in decl.params {
+    val pty = tyToN(ctx, p.local.ty, "parameter '" + p.local.name + "' of '" + irName + "'")
+    val byRef = match p.mode { case Tir.TMIn -> false; case _ -> true }
+    val isVoid = match pty { case NVoid -> true; case _ -> false }
+    if byRef and not isVoid {
+      params.add(NParam(name = "arg." + p.local.name, ty = NPtr(pointee = pty)))
+    } else {
+      params.add(NParam(name = "arg." + p.local.name, ty = pty))
+    }
+  }
+  val noBody: List[NInsn] = newList()
+  NFunc(
+    name = irName,
+    params = params,
+    retTy = if fn.isAsync { NPtr(pointee = NI8) } else { retTy },
+    isPublic = isPublicFn(modCtx, pkg, fn),
+    isExtern = false,
+    body = noBody,
+    attributes = fnAttrs(modCtx, fn)
+  )
+}
+
+/// `fn` of `u` lowered from its typed declaration as `irName`, or None (with the reason in the census) when the
+/// lowering refuses it.
+func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in FunctionDecl, irName: in String): Option[NFunc] {
+  if u.tir.count == 0 {
+    return None
+  }
+  val census = u.tir[0].census
+  val fnNames = maps.fnNames
+  match findTirDecl(ctx, u, maps, fn) {
     case None -> {
       census.fallbacks.add(fn.name + ": no TIR body (the builder did not build it)")
       None
@@ -9973,19 +10138,19 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
       // The AST path's name for the function stands: the lowering finds it by symbol.
       if d.isAsync {
         if not maps.asyncFns.containsKey(d.sym.id) {
-          maps.asyncFns.add(d.sym.id, ast.name)
+          maps.asyncFns.add(d.sym.id, irName)
         }
       } else if not fnNames.containsKey(d.sym.id) {
-        fnNames.add(d.sym.id, ast.name)
+        fnNames.add(d.sym.id, irName)
       }
       // A protected member's inner body (`.__inner`) shares the symbol of its wrapper; it is lowered under its own
       // name, or its constants and closures would take the wrapper's names a second time.
       val symTable = if d.isAsync { maps.asyncFns } else { fnNames }
-      val prevName = match mapGet(symTable, d.sym.id) { case Some(n) -> n; case None -> ast.name }
-      val renamed = prevName != ast.name
+      val prevName = match mapGet(symTable, d.sym.id) { case Some(n) -> n; case None -> irName }
+      val renamed = prevName != irName
       if renamed {
         symTable.remove(d.sym.id)
-        symTable.add(d.sym.id, ast.name)
+        symTable.add(d.sym.id, irName)
       }
       val lowered = lowerWithTuples(ctx, maps, d)
       if renamed {
@@ -10001,38 +10166,30 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
           None
         }
         case Ok(l) -> {
-          if not sameSignature(ast, l.fn) {
-            census.fallbacks.add(fn.name + ": the TIR signature differs from the AST lowering's")
-            if LlvmTir.tirTraceRequested() {
-              Console.error("native via-TIR: " + fn.name + ": AST " + nFuncSigText(ast) + " TIR " + nFuncSigText(l.fn))
-            }
-            None
-          } else {
-            for g in l.globals {
-              ctx.globals.add(g)
-            }
-            for xf in l.extraFns {
-              ctx.moduleFns.add(xf)
-            }
-            for cd in l.closures {
-              ctx.moduleTypeDefs.add(NTypeDefn(name = cd.implName, fields = cd.implFields))
-              if cd.dtor.length > 0 {
-                ctx.moduleFns.add(synthClosureDtor(ctx, cd.dtor, cd.implName, cd.implFields, cd.capTys))
-              }
-            }
-            census.lowered.add(fn.name)
-            Some(
-              value = NFunc(
-                name = ast.name,
-                params = l.fn.params,
-                retTy = ast.retTy,
-                isPublic = ast.isPublic,
-                isExtern = ast.isExtern,
-                body = l.fn.body,
-                attributes = ast.attributes
-              )
-            )
+          for g in l.globals {
+            ctx.globals.add(g)
           }
+          for xf in l.extraFns {
+            ctx.moduleFns.add(xf)
+          }
+          for cd in l.closures {
+            ctx.moduleTypeDefs.add(NTypeDefn(name = cd.implName, fields = cd.implFields))
+            if cd.dtor.length > 0 {
+              ctx.moduleFns.add(synthClosureDtor(ctx, cd.dtor, cd.implName, cd.implFields, cd.capTys))
+            }
+          }
+          census.lowered.add(fn.name)
+          Some(
+            value = NFunc(
+              name = irName,
+              params = l.fn.params,
+              retTy = l.fn.retTy,
+              isPublic = isPublicFn(ctx, u.pkgName, fn),
+              isExtern = false,
+              body = l.fn.body,
+              attributes = fnAttrs(ctx, fn)
+            )
+          )
         }
       }
     }
@@ -10041,11 +10198,11 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
 
 /// `tirTry` with a hard refusal (a panic) recorded in the census like any other.
 func tirTryTolerant(
-  ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in FunctionDecl, sig: in NFunc
+  ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in FunctionDecl, irName: in String
 ): Option[NFunc] {
   var lowered: Option[NFunc] = None
   try {
-    lowered = tirTry(ctx, u, maps, fn, sig)
+    lowered = tirTry(ctx, u, maps, fn, irName)
   } catch Bug as b {
     u.tir[0].census.fallbacks.add(fn.name + ": " + b.message)
   }
@@ -10314,6 +10471,29 @@ pub func codegenNativeBundle(
         ctx.typeKeys.add(d.sym.id, u.pkgName + "." + d.name)
       }
     }
+    for v in u.ifaceValues {
+      ctx.moduleValueTys[u.pkgName + "." + mvInitFnName(v.name)] = v.ty
+    }
+    if u.tir.count > 0 {
+      for f in u.typedFuncs {
+        match mapGet(u.tir[0].names, f.sym.id) {
+          case Some(key) -> match LlvmTir.tirTopLevelFn(key) {
+            case Some(n) -> if Str.startsWith(n.name, mvInitFnName("")) {
+              ctx.moduleValueTys[u.pkgName + "." + n.name] = f.ret
+            }
+            case None -> ()
+          }
+          case None -> ()
+        }
+      }
+    }
+    for idecl in u.interfaces {
+      for d in u.typeDecls {
+        if d.name == idecl.name and not ctx.ifaceDecls.containsKey(d.sym.id) {
+          ctx.ifaceDecls.add(d.sym.id, NIfaceDecls(typed = d, written = idecl))
+        }
+      }
+    }
   }
   registerInterfaceNames(ctx, units)
   registerHeapTypes(ctx, units, types, fns)
@@ -10490,7 +10670,7 @@ pub func codegenNativeBundle(
       val irName = match mapGet(sigs, key) { case Some(s) -> s.irName; case None -> u.pkgName + "." + fn.name }
       if u.prebuilt {
         // The archive holds the body; the partition keeps only the declaration (docs/76 N-P1).
-        fns.add(astSignature(ctx, u.pkgName, fn, irName))
+        fns.add(declaredSignature(ctx, u, tirMaps, fn, irName))
         owners[irName] = u.pkgName
         if not mapsByPkg.containsKey(u.pkgName) {
           mapsByPkg.add(u.pkgName, tirMaps)
@@ -10505,9 +10685,9 @@ pub func codegenNativeBundle(
       val viaTir = if u.tir.count == 0 {
         None
       } else if tolerate {
-        tirTryTolerant(ctx, u, tirMaps, fn, astSignature(ctx, u.pkgName, fn, irName))
+        tirTryTolerant(ctx, u, tirMaps, fn, irName)
       } else {
-        tirTry(ctx, u, tirMaps, fn, astSignature(ctx, u.pkgName, fn, irName))
+        tirTry(ctx, u, tirMaps, fn, irName)
       }
       fns.add(
         match viaTir {
@@ -10516,7 +10696,7 @@ pub func codegenNativeBundle(
             case Some(sep) -> if sep.tolerateUnlowerable {
               val why = nativeLoweringReason(u, censusBefore)
               sep.unlowerable[irName] = why
-              unavailableStub(ctx, astSignature(ctx, u.pkgName, fn, irName), why)
+              unavailableStub(ctx, declaredSignature(ctx, u, tirMaps, fn, irName), why)
             } else {
               nativeLoweringFailure(u, fn, censusBefore)
             }
@@ -10535,7 +10715,10 @@ pub func codegenNativeBundle(
         mapsByPkg.add(u.pkgName, tirMaps)
       }
       if ui == 0 and fn.name == "main" and fn.params.count == 0 {
-        mainRet = retTypeToNType(fn.ret)
+        mainRet = match findTirDecl(ctx, u, tirMaps, fn) {
+          case Some(d) -> tyToN(ctx, d.ret, "the result of 'main'")
+          case None -> panic("error[N0036]: internal: 'main' has no typed declaration")
+        }
         mainIr = irName
         mainIsAsync = fn.isAsync
       }
@@ -10583,7 +10766,12 @@ pub func codegenNativeBundle(
           if Str.startsWith(fn.name, mvInitFnName("")) {
             match mapGet(sigs, u.pkgName + "." + fn.name + "/0") {
               case Some(sig) -> {
-                val _ = registerModuleGlobal(ctx, sig)
+                val maps = match mapGet(mapsByPkg, u.pkgName) {
+                  case Some(m) -> m
+                  case None -> panic("error[N0036]: internal: no unit maps for package '" + u.pkgName + "'")
+                }
+                val header = declaredSignature(ctx, u, maps, fn, sig.irName)
+                val _ = registerModuleGlobal(ctx, sig, header.retTy)
               }
               case None -> ()
             }
@@ -11093,7 +11281,9 @@ pub func unitOfFile(pkgName: in String, file0: in SourceFile): CodegenUnit {
     importsStdString = fileImportsStdString(file),
     imports = fileImportPackages(file),
     typeDecls = typed.types,
-    externFuncDecls = typed.externFuncs
+    externFuncDecls = typed.externFuncs,
+    typedFuncs = typed.funcs,
+    typedImpls = typed.impls
   )
 }
 
@@ -12704,6 +12894,7 @@ func registerProtectedMethods(ctx: in Ctx, units: in List[CodegenUnit], fns: in 
   var ui = 0
   while ui < units.count {
     val u = units[ui]
+    val decls = unitTypeDecls(u)
     var pi = 0
     while pi < u.protecteds.count {
       val pd = u.protecteds[pi]
@@ -12712,7 +12903,7 @@ func registerProtectedMethods(ctx: in Ctx, units: in List[CodegenUnit], fns: in 
         }
         case None -> {
           if not isDeadProtected(u, pd.name) {
-            registerProtectedMethodsFor(ctx, u.pkgName, pd, fns)
+            registerProtectedMethodsFor(ctx, u, pd, requireDecl(decls, u.pkgName, pd.name), fns)
           }
         }
       }
@@ -12722,21 +12913,28 @@ func registerProtectedMethods(ctx: in Ctx, units: in List[CodegenUnit], fns: in 
   }
 }
 
-func registerProtectedMethodsFor(ctx: in Ctx, pkg: in String, pd: in ProtectedTypeDecl, fns: in List[NFunc]): Unit {
+func registerProtectedMethodsFor(
+  ctx: in Ctx,
+  u: in CodegenUnit,
+  pd: in ProtectedTypeDecl,
+  decl: in Tir.TTypeDecl,
+  fns: in List[NFunc],
+): Unit {
+  val pkg = u.pkgName
   val riOpt = mapGet(ctx.recordDefs, pkg + "." + pd.name)
   val ri = match riOpt { case Some(r) -> r; case None -> { return } }
   val selfTy = recPtrType(ri)
   var mi = 0
   while mi < pd.members.count {
     match pd.members[mi] {
-      case PMEntry(ed) -> registerProtectedMember(ctx, pkg, pd, ri, selfTy, ed.name, ed.params, ed.ret, fns)
+      case PMEntry(ed) -> registerProtectedMember(ctx, u, pd, decl, ri, selfTy, ed.name, ed.params, ed.ret, fns)
       case PMFunc(fn) -> {
         match fn.generics {
           case Some(_) -> {
           }
           case None -> {
             if not fn.isAsync {
-              registerProtectedMember(ctx, pkg, pd, ri, selfTy, fn.name, fn.params, fn.ret, fns)
+              registerProtectedMember(ctx, u, pd, decl, ri, selfTy, fn.name, fn.params, fn.ret, fns)
             }
           }
         }
@@ -12750,8 +12948,9 @@ func registerProtectedMethodsFor(ctx: in Ctx, pkg: in String, pd: in ProtectedTy
 
 func registerProtectedMember(
   ctx: in Ctx,
-  pkg: in String,
+  u: in CodegenUnit,
   pd: in ProtectedTypeDecl,
+  decl: in Tir.TTypeDecl,
   ri: in NRecInfo,
   selfTy: in NType,
   methodName: in String,
@@ -12759,16 +12958,8 @@ func registerProtectedMember(
   ret: in Option[TypeExpr],
   fns: in List[NFunc],
 ): Unit {
-  // #7585: substitute `Self` in the member's OWN params/return to the
-  // concrete protected type BEFORE building this wrapper's registered
-  // signature — mirrors `collectImplMethods`/`implMethodToFn` for record
-  // impls. Every call site re-resolves a registered `NFuncSig.retTy`/
-  // param types via `typeToN`/`retTypeToN` fresh at each call
-  // (`lowerCallEx`, `lowerUfcsCall`), so storing the substituted TypeExprs
-  // here is what makes every later call site resolve the concrete type,
-  // not a bare `TSelf` (which only the INTERFACE's own erased vtable slot
-  // signature should ever see — that erasure is `typeExprToNType`'s
-  // `TSelf` arm, D-progress-1016).
+  // `Self` in the member's own parameters and result is the protected type (#7585), as `collectImplMethods` does
+  // for record impls.
   // An explicit `self` receiver is the wrapper's own `self` (as in
   // `collectProtectedMethods`).
   val ownParams = withoutExplicitSelf(params)
@@ -12791,6 +12982,7 @@ func registerProtectedMember(
   }
   val sRet = match ret { case Some(r) -> Some(value = substSelfInType(r, pd.name)); case None -> None }
   val arity = 1 + sParams.count
+  val pkg = u.pkgName
   val wrapperIrName = pkg + "." + pd.name + "." + methodName
   val innerIrName = memberIrName(ctx, pkg, pd.name + "." + methodName + ".__inner", arity)
   val sigParamTys: List[TypeExpr] = newList()
@@ -12837,7 +13029,9 @@ func registerProtectedMember(
     addSig(ctx.sigs, pd.name + "." + methodName + "/" + shorter.toString(), sig)
     shorter = shorter + 1
   }
-  val retTyN = retTypeToN(ctx, sRet)
+  // The wrapper's types are the member's resolved ones (`Self` is the protected type there).
+  val member = protectedMemberTys(ctx, u, decl, methodName, sParams.count)
+  val retTyN = tyToN(ctx, member.ret, "the result of '" + wrapperIrName + "'")
   val paramTysN: List[NType] = newList()
   val paramNamesN: List[String] = newList()
   var j = 0
@@ -12848,13 +13042,112 @@ func registerProtectedMember(
     // That pointer may be a call-site temporary (an array element, D179),
     // stored to the caller's place after the call returns (#8184).  A `Unit`
     // one carries no address.
-    val pty = typeToN(ctx, sParams[j].ty)
+    val pty = tyToN(ctx, member.params[j], "parameter '" + sParams[j].name + "' of '" + wrapperIrName + "'")
     val byRef = isByRefMode(sParams[j].mode) and match pty { case NVoid -> false; case _ -> true }
     paramTysN.add(if byRef { NPtr(pointee = pty) } else { pty })
     paramNamesN.add(sParams[j].name)
     j = j + 1
   }
   fns.add(synthProtectedWrapper(ctx, ri, selfTy, wrapperIrName, innerIrName, paramNamesN, paramTysN, retTyN))
+}
+
+/// The parameter types (the receiver aside) and result of a member.
+record NMemberTys {
+  params: List[Tir.Ty]
+  ret: Tir.Ty
+}
+
+/// The member `name` of `decl` with `arity` parameters (the receiver aside).
+func requireMember(decl: in Tir.TTypeDecl, pkg: in String, name: in String, arity: in Int): Tir.TMemberDecl {
+  match declaredMember(decl, name, arity) {
+    case Some(m) -> m
+    case None -> panic(
+      "error[N0035]: internal: no typed declaration of the member '" + pkg + "." + decl.name + "." + name +
+        "'"
+    )
+  }
+}
+
+func declaredMember(decl: in Tir.TTypeDecl, name: in String, arity: in Int): Option[Tir.TMemberDecl] {
+  for m in decl.members {
+    if m.name == name and m.params.count == arity {
+      return Some(value = m)
+    }
+  }
+  None
+}
+
+/// The types of a protected type's member: one its declaration writes, or one an `impl` gives it (#7457), whose
+/// typed function takes the receiver first.  None for a prebuilt unit and the latter, whose synthesised declarations
+/// spell resolved types.
+func protectedMemberTys(
+  ctx: in Ctx, u: in CodegenUnit, decl: in Tir.TTypeDecl, name: in String, arity: in Int
+): NMemberTys {
+  match declaredMember(decl, name, arity) {
+    case Some(m) -> {
+      val params: List[Tir.Ty] = newList()
+      for p in m.params {
+        params.add(p.ty)
+      }
+      return NMemberTys(params = params, ret = m.ret)
+    }
+    case None -> ()
+  }
+  if u.prebuilt {
+    for im in u.ifaceImpls {
+      val isTarget = match im.target { case Tir.TNamed(t, _) -> t.id == decl.sym.id; case _ -> false }
+      if not isTarget {
+        continue
+      }
+      match mapGet(ctx.ifaceDecls, im.iface) {
+        case Some(iface) -> match implMemberTys(iface, im, name, arity) {
+          case Some(sig) -> {
+            val params: List[Tir.Ty] = newList()
+            var i = 1
+            while i < sig.params.count {
+              params.add(sig.params[i])
+              i = i + 1
+            }
+            return NMemberTys(params = params, ret = sig.ret)
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
+    }
+    panic("error[N0035]: internal: no typed declaration of the member '" + decl.name + "." + name + "'")
+  }
+  if u.tir.count == 0 {
+    panic("error[N0035]: internal: no typed declaration of the member '" + decl.name + "." + name + "'")
+  }
+  val names = u.tir[0].names
+  for d in u.typedImpls {
+    val isTarget = match d.target { case Tir.TNamed(t, _) -> t.id == decl.sym.id; case _ -> false }
+    if not isTarget {
+      continue
+    }
+    for id in d.members {
+      val named = match mapGet(names, id.id) {
+        case Some(key) -> match tirImplMemberName(key) { case Some(n) -> n == name; case None -> false }
+        case None -> false
+      }
+      if not named {
+        continue
+      }
+      for f in u.typedFuncs {
+        if f.sym.id == id.id and f.params.count == arity + 1 {
+          val params: List[Tir.Ty] = newList()
+          var i = 1
+          while i < f.params.count {
+            params.add(f.params[i].local.ty)
+            i = i + 1
+          }
+          return NMemberTys(params = params, ret = f.ret)
+        }
+      }
+    }
+  }
+  panic("error[N0035]: internal: no typed declaration of the member '" + decl.name + "." + name + "'")
 }
 
 /// Hand-built wrapper body: GEP+load the mutex field, lock, call the
@@ -13437,6 +13730,53 @@ func registerInterfaceNames(ctx: in Ctx, units: in List[CodegenUnit]): Unit {
   }
 }
 
+/// The type of a parameter or result of an interface method: the resolved one, except where `Self` is written.
+/// The vtable slot erases a bare `Self`, and the resolved type no longer says which occurrences were `Self`.
+func ifaceSigNType(ctx: in Ctx, written: in TypeExpr, resolved: in Tir.Ty, what: in String): NType {
+  if mentionsSelfType(written) {
+    typeToN(ctx, written)
+  } else {
+    tyToN(ctx, resolved, "the signature of '" + what + "'")
+  }
+}
+
+func mentionsSelfType(te: in TypeExpr): Bool {
+  match te.kind {
+    case TSelf -> true
+    case TParen(inner) -> mentionsSelfType(inner)
+    case TRef(_) -> false
+    case TGenericApp(_, args) -> {
+      for a in args {
+        match a {
+          case TAType(t) -> if mentionsSelfType(t) { return true }
+          case TAValue(_) -> ()
+        }
+      }
+      false
+    }
+    case TArray(_, e) -> mentionsSelfType(e)
+    case TSlice(e) -> mentionsSelfType(e)
+    case TNullable(e) -> mentionsSelfType(e)
+    case TTuple(es) -> {
+      for t in es {
+        if mentionsSelfType(t) {
+          return true
+        }
+      }
+      false
+    }
+    case TFunction(ps, r) -> {
+      for t in ps {
+        if mentionsSelfType(t) {
+          return true
+        }
+      }
+      mentionsSelfType(r)
+    }
+    case _ -> false
+  }
+}
+
 /// Fill interface method signatures and emit the vtable/box type definitions
 /// and box destructors (phase B).  Runs AFTER records are registered so a
 /// method parameter/return type that references a record resolves.
@@ -13446,6 +13786,7 @@ func registerInterfaceTypes(
   var ub = 0
   while ub < units.count {
     val u = units[ub]
+    val decls = unitTypeDecls(u)
     var ii = 0
     while ii < u.interfaces.count {
       val idecl = u.interfaces[ii]
@@ -13464,15 +13805,17 @@ func registerInterfaceTypes(
           val rTys: List[NType] = newList()
           val asyncElems: List[Option[NType]] = newList()
           val sigs = nonGenericVtableSigs(idecl)
+          val decl = requireDecl(decls, u.pkgName, idecl.name)
           var mi = 0
           while mi < sigs.count {
             val sig = sigs[mi]
+            val member = requireMember(decl, u.pkgName, sig.name, sig.params.count)
             val ps: List[NType] = newList()
             val byRef: List[Bool] = newList()
             val selfByRef: List[Bool] = newList()
             var pi = 0
             while pi < sig.params.count {
-              val pty = typeToN(ctx, sig.params[pi].ty)
+              val pty = ifaceSigNType(ctx, sig.params[pi].ty, member.params[pi].ty, qualified + "." + sig.name)
               val modeByRef = isByRefMode(sig.params[pi].mode) and match pty { case NVoid -> false; case _ -> true }
               val isSelf = pre.methodParamIsSelf[mi][pi]
               val isRef = modeByRef and not isSelf
@@ -13484,11 +13827,15 @@ func registerInterfaceTypes(
             pTys.add(ps)
             pByRef.add(byRef)
             pSelfByRef.add(selfByRef)
+            val retTy = match sig.ret {
+              case Some(r) -> ifaceSigNType(ctx, r, member.ret, qualified + "." + sig.name)
+              case None -> NVoid
+            }
             if sig.isAsync {
               rTys.add(NPtr(pointee = NI8))
-              asyncElems.add(Some(value = retTypeToN(ctx, sig.ret)))
+              asyncElems.add(Some(value = retTy))
             } else {
-              rTys.add(retTypeToN(ctx, sig.ret))
+              rTys.add(retTy)
               asyncElems.add(None)
             }
             mi = mi + 1
