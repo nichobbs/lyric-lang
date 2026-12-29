@@ -710,9 +710,9 @@ func loadCompiledStdlibPackages(forJvm: in Bool, restrictTo: in Option[List[Stri
 }
 
 /// The package interfaces of the installed compiled standard library when no stdlib source directory is reachable (empty
-/// otherwise): what a proof reads of `Std.*` in a release install (docs/70 phase 5c, D1551).  The `.NET` assembly only: no
+/// otherwise), decoded with `it`: what a proof reads of `Std.*` in a release install (docs/70 phase 5c, D1551).  The `.NET` assembly only: no
 /// compiled JVM standard library ships, so a JVM proof has none to read.
-pub func compiledStdlibInterfaces(): List[Iface] {
+pub func compiledStdlibInterfaces(it: in DefPathInterner): List[Iface] {
   val ifaces: List[Iface] = newList()
   if locateStdlibSourceDir().length > 0 {
     return ifaces
@@ -728,10 +728,7 @@ pub func compiledStdlibInterfaces(): List[Iface] {
       for name in Mdr.resourceNamesIn(ri) {
         if Str.startsWith(name, prefix) {
           match Mdr.tryReadResourceIn(ri, name) {
-            case Some(bytes) -> match decodeIface(bytes, newDefPathInterner()) {
-              case Ok(iface) -> ifaces.add(iface)
-              case Err(_) -> ()
-            }
+            case Some(bytes) -> match decodeIface(bytes, it) { case Ok(iface) -> ifaces.add(iface); case Err(_) -> () }
             case None -> ()
           }
         }

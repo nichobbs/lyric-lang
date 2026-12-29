@@ -25,7 +25,8 @@ func libSource(): String {
   "@proof_required\npackage Lib\n\npub func sub(a: Int, b: Int): Int\n  requires: a >= b\n  ensures: result >= 0\n  ensures: result == a - b\n{\n  a - b\n}\n\npub func plain(a: Int): Int {\n  a\n}\n"
 }
 
-func builtInterface(src: in String): Iface {
+// The interface of `src` as a consumer reads it, decoded with `it`.
+func builtInterface(src: in String, it: in DefPathInterner): Iface {
   val res = check(renumberNodeIds(parse(src).file).file)
   val targets: List[String] = newList()
   targets.add("dotnet")
@@ -52,13 +53,7 @@ func builtInterface(src: in String): Iface {
           assertTrue(false, e)
           i
         }
-        case Ok(bytes) -> match decodeIface(bytes, newDefPathInterner()) {
-          case Ok(back) -> back
-          case Err(e) -> {
-            assertTrue(false, e)
-            i
-          }
-        }
+        case Ok(bytes) -> match decodeIface(bytes, it) { case Ok(back) -> back; case Err(e) -> { assertTrue(false, e); i } }
       }
     }
   }
@@ -72,13 +67,13 @@ func withProof(i: in Iface, proof: in IfProof): Iface {
   Iface(header = i.header, decls = ds, reexports = i.reexports)
 }
 
-func scopeOf(i: in Iface): PackageScope {
+func scopeOf(i: in Iface, it: in DefPathInterner): PackageScope {
   val noSiblings: List[String] = newList()
-  withImportScope(packageScopeOf(noSiblings), importScopeWithInterface(emptyImportScope(), i))
+  withImportScope(packageScopeOf(noSiblings), importScopeWithInterface(emptyImportScope(), i, it))
 }
 
-func proveWith(i: in Iface, header: in String, body: in String): ProofSummary {
-  proveSourceInScope(header + "package U\nimport Lib\n" + body, false, scopeOf(i))
+func proveWith(i: in Iface, it: in DefPathInterner, header: in String, body: in String): ProofSummary {
+  proveSourceInScope(header + "package U\nimport Lib\n" + body, false, scopeOf(i, it))
 }
 
 func caller(call: in String): String {
@@ -86,8 +81,9 @@ func caller(call: in String): String {
 }
 
 test "the contract of an imported function is read from its interface" {
-  val i = builtInterface(libSource())
-  val ic = importScopeWithInterface(emptyImportScope(), i).interfaces[0]
+  val it = newDefPathInterner()
+  val i = builtInterface(libSource(), it)
+  val ic = importScopeWithInterface(emptyImportScope(), i, it).interfaces[0]
   assertEqualInt(ic.callees.count, 1, "only a function with a contract is applied")
   assertEqual(ic.callees[0].name, "sub", "its name is the declaration's, without the signature key")
   assertEqualInt(ic.callees[0].contracts.count, 3, "one requires and two ensures")
@@ -110,49 +106,54 @@ test "the policy: a caller that is not proof-required assumes every postconditio
 }
 
 test "the precondition of an imported function is a goal at the call" {
-  val i = builtInterface(libSource())
-  val ok = proveWith(i, "@proof_required\n", "func g(x: in Int): Int\n  requires: x >= 7\n{\n  Lib.sub(x, 2)\n}\n")
+  val it = newDefPathInterner()
+  val i = builtInterface(libSource(), it)
+  val ok = proveWith(i, it, "@proof_required\n", "func g(x: in Int): Int\n  requires: x >= 7\n{\n  Lib.sub(x, 2)\n}\n")
   assertTrue(summaryTotalCount(ok) > 0, "goals are generated")
   assertTrue(not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
-  val bad = proveWith(i, "@proof_required\n", "func g(): Int {\n  Lib.sub(1, 5)\n}\n")
+  val bad = proveWith(i, it, "@proof_required\n", "func g(): Int {\n  Lib.sub(1, 5)\n}\n")
   assertTrue(summaryHasCounterexample(bad), "the precondition fails at the call")
 }
 
 test "a proof-required caller assumes the postcondition of a proven callee only" {
-  val unproven = builtInterface(libSource())
-  val withheld = proveWith(unproven, "@proof_required\n", caller("Lib.sub(x, 2)"))
+  val it = newDefPathInterner()
+  val unproven = builtInterface(libSource(), it)
+  val withheld = proveWith(unproven, it, "@proof_required\n", caller("Lib.sub(x, 2)"))
   assertTrue(
     summaryHasFailure(withheld),
     "an unproven callee's ensures is not assumed, so the caller's ensures is not proved"
   )
   val proven = withProof(unproven, IfPProven(verifier = verifierVersion(), goalHash = "00"))
-  val assumed = proveWith(proven, "@proof_required\n", caller("Lib.sub(x, 2)"))
+  val assumed = proveWith(proven, it, "@proof_required\n", caller("Lib.sub(x, 2)"))
   assertTrue(
     not summaryHasErrorDiag(assumed) and not summaryHasFailure(assumed),
     "a proven callee's ensures is assumed"
   )
   val axiom = withProof(unproven, IfPAxiom)
-  val trusted = proveWith(axiom, "@proof_required\n", caller("Lib.sub(x, 2)"))
+  val trusted = proveWith(axiom, it, "@proof_required\n", caller("Lib.sub(x, 2)"))
   assertTrue(not summaryHasErrorDiag(trusted) and not summaryHasFailure(trusted), "an axiom's ensures is assumed")
 }
 
 test "the precondition is a goal whatever the callee's status" {
-  val unproven = builtInterface(libSource())
-  val s = proveWith(unproven, "@proof_required\n", "func g(): Int {\n  Lib.sub(1, 5)\n}\n")
+  val it = newDefPathInterner()
+  val unproven = builtInterface(libSource(), it)
+  val s = proveWith(unproven, it, "@proof_required\n", "func g(): Int {\n  Lib.sub(1, 5)\n}\n")
   assertTrue(summaryHasCounterexample(s), "an unproven callee's requires is still checked")
 }
 
 test "a package read from its interface is not resolved for bare patterns" {
-  val i = builtInterface(libSource())
-  val sc = importScopeWithInterface(emptyImportScope(), i)
+  val it = newDefPathInterner()
+  val i = builtInterface(libSource(), it)
+  val sc = importScopeWithInterface(emptyImportScope(), i, it)
   assertEqualInt(sc.packages.count, 0, "no package is claimed resolved")
   assertEqualInt(sc.interfaces.count, 1, "the interface is recorded")
-  val again = importScopeWithInterface(sc, i)
+  val again = importScopeWithInterface(sc, i, it)
   assertEqualInt(again.interfaces.count, 1, "a package is added once")
 }
 
 test "an interface whose contract is incomplete applies nothing" {
-  val i = builtInterface(libSource())
+  val it = newDefPathInterner()
+  val i = builtInterface(libSource(), it)
   val ds: List[IfDecl] = newList()
   for d in i.decls {
     match d.contracts {
@@ -162,7 +163,7 @@ test "an interface whose contract is incomplete applies nothing" {
   }
   val broken = Iface(header = i.header, decls = ds, reexports = i.reexports)
   assertEqualInt(
-    importScopeWithInterface(emptyImportScope(), broken).interfaces[0].callees.count,
+    importScopeWithInterface(emptyImportScope(), broken, it).interfaces[0].callees.count,
     0,
     "an unknown precondition is never absent"
   )
@@ -191,43 +192,47 @@ func v0002Count(s: in ProofSummary): Int {
   n
 }
 
-func proveCaller(i: in Iface, imp: in String, body: in String): ProofSummary {
-  proveSourceInScope("@proof_required\npackage U\n" + imp + "\n" + body, false, scopeOf(i))
+func proveCaller(i: in Iface, it: in DefPathInterner, imp: in String, body: in String): ProofSummary {
+  proveSourceInScope("@proof_required\npackage U\n" + imp + "\n" + body, false, scopeOf(i, it))
 }
 
 test "a proof-required caller may not call a runtime-checked function of an imported package (V0002)" {
-  val i = builtInterface(rtLibSource())
-  val s = proveCaller(i, "import Lib", "func f(x: in Int): Int {\n  Lib.sub(x, 1)\n}\n")
+  val it = newDefPathInterner()
+  val i = builtInterface(rtLibSource(), it)
+  val s = proveCaller(i, it, "import Lib", "func f(x: in Int): Int {\n  Lib.sub(x, 1)\n}\n")
   assertEqualInt(v0002Count(s), 1, "the call is refused")
   assertTrue(summaryHasErrorCode(s, "V0002"), "as V0002")
 }
 
 test "the rule is per function: an axiom and a pure function of the same runtime-checked package are callable" {
-  val i = builtInterface(rtLibSource())
-  val ax = proveCaller(i, "import Lib", "func f(x: in Int): Int\n  ensures: result == x\n{\n  Lib.trusted(x)\n}\n")
+  val it = newDefPathInterner()
+  val i = builtInterface(rtLibSource(), it)
+  val ax = proveCaller(i, it, "import Lib", "func f(x: in Int): Int\n  ensures: result == x\n{\n  Lib.trusted(x)\n}\n")
   assertEqualInt(v0002Count(ax), 0, "an axiom function is admitted")
-  val pure = proveCaller(i, "import Lib", "func f(x: in Int): Int {\n  Lib.twice(x)\n}\n")
+  val pure = proveCaller(i, it, "import Lib", "func f(x: in Int): Int {\n  Lib.twice(x)\n}\n")
   assertEqualInt(v0002Count(pure), 0, "a pure function is admitted")
   assertFalse(summaryHasErrorCode(ax, "V0001"), "the import offers something callable")
 }
 
 test "an alias and a selector name the same callee" {
-  val i = builtInterface(rtLibSource())
-  val aliased = proveCaller(i, "import Lib as L", "func f(x: in Int): Int {\n  L.sub(x, 1)\n}\n")
+  val it = newDefPathInterner()
+  val i = builtInterface(rtLibSource(), it)
+  val aliased = proveCaller(i, it, "import Lib as L", "func f(x: in Int): Int {\n  L.sub(x, 1)\n}\n")
   assertEqualInt(v0002Count(aliased), 1, "through an alias")
-  val bare = proveCaller(i, "import Lib.{sub}", "func f(x: in Int): Int {\n  sub(x, 1)\n}\n")
+  val bare = proveCaller(i, it, "import Lib.{sub}", "func f(x: in Int): Int {\n  sub(x, 1)\n}\n")
   assertEqualInt(v0002Count(bare), 1, "through a selector")
-  val renamed = proveCaller(i, "import Lib.{sub as minus}", "func f(x: in Int): Int {\n  minus(x, 1)\n}\n")
+  val renamed = proveCaller(i, it, "import Lib.{sub as minus}", "func f(x: in Int): Int {\n  minus(x, 1)\n}\n")
   assertEqualInt(v0002Count(renamed), 1, "through a renamed selector")
 }
 
 test "V0001: a proof-required package imports nothing that offers it a callable function" {
-  val onlyRuntime = builtInterface("package Lib\n\npub func a(x: Int): Int {\n  x\n}\n")
-  val s = proveCaller(onlyRuntime, "import Lib", "func f(x: in Int): Int {\n  x\n}\n")
+  val it = newDefPathInterner()
+  val onlyRuntime = builtInterface("package Lib\n\npub func a(x: Int): Int {\n  x\n}\n", it)
+  val s = proveCaller(onlyRuntime, it, "import Lib", "func f(x: in Int): Int {\n  x\n}\n")
   assertTrue(summaryHasErrorCode(s, "V0001"), "no callable function")
-  val offers = builtInterface(rtLibSource())
+  val offers = builtInterface(rtLibSource(), it)
   assertFalse(
-    summaryHasErrorCode(proveCaller(offers, "import Lib", "func f(x: in Int): Int {\n  x\n}\n"), "V0001"),
+    summaryHasErrorCode(proveCaller(offers, it, "import Lib", "func f(x: in Int): Int {\n  x\n}\n"), "V0001"),
     "an axiom function is offered"
   )
 }
@@ -644,27 +649,29 @@ func refusesPre(s: in ProofSummary): Bool {
 }
 
 test "a call of an imported function the verifier cannot apply fails closed, never silently (#10383)" {
-  val i = builtInterface(opaquePreLib())
+  val it = newDefPathInterner()
+  val i = builtInterface(opaquePreLib(), it)
   val calls: List[String] = newList()
   calls.add("func f(): Int {\n  Lib.ofRec(R(v = -1))\n}\n")
   calls.add("func f(r: in R): Int {\n  r.dot(-1)\n}\n")
   calls.add("func f(r: in R): Int {\n  Lib.R.dot(r, -1)\n}\n")
   for c in calls {
-    assertTrue(refusesPre(proveWith(i, "@proof_required\n", c)), "V0033 for:\n" + c)
+    assertTrue(refusesPre(proveWith(i, it, "@proof_required\n", c)), "V0033 for:\n" + c)
   }
   // An `inout` argument is modelled, so the precondition of `bump` is a goal.
-  val inoutCall = proveWith(i, "@proof_required\n", "func f(): Int {\n  var y = -1\n  Lib.bump(y)\n}\n")
+  val inoutCall = proveWith(i, it, "@proof_required\n", "func f(): Int {\n  var y = -1\n  Lib.bump(y)\n}\n")
   assertTrue(summaryHasCounterexample(inoutCall), "the precondition fails for Lib.bump")
   // The argument count picks the overload, so these carry its precondition goal.
   for c in listOf2("Lib.over(-1)", "over(-1)") {
-    val s = proveWith(i, "@proof_required\n", "func f(): Int {\n  " + c + "\n}\n")
+    val s = proveWith(i, it, "@proof_required\n", "func f(): Int {\n  " + c + "\n}\n")
     assertTrue(summaryHasCounterexample(s), "the precondition fails for " + c)
   }
 }
 
 test "a selector rename of such a function fails closed too (#10383)" {
-  val i = builtInterface(opaquePreLib())
-  val s = proveCaller(i, "import Lib.{ofRec as g}", "func f(r: in R): Int {\n  g(r)\n}\n")
+  val it = newDefPathInterner()
+  val i = builtInterface(opaquePreLib(), it)
+  val s = proveCaller(i, it, "import Lib.{ofRec as g}", "func f(r: in R): Int {\n  g(r)\n}\n")
   assertTrue(refusesPre(s), "V0033 for the renamed call")
 }
 
@@ -704,45 +711,51 @@ test "a call of a Std.Core function with a requires: the verifier does not model
 }
 
 test "a literal default of an imported function is applied when the argument is omitted (#10383)" {
+  val it = newDefPathInterner()
   val lib = "@proof_required\npackage Lib\n\npub func step(a: Int, by: Int = 2): Int\n  requires: a >= by\n  ensures: result >= 0\n{\n  a - by\n}\n"
-  val i = builtInterface(lib)
-  val ok = proveWith(i, "@proof_required\n", "func f(x: in Int): Int\n  requires: x >= 3\n{\n  Lib.step(x)\n}\n")
+  val i = builtInterface(lib, it)
+  val ok = proveWith(i, it, "@proof_required\n", "func f(x: in Int): Int\n  requires: x >= 3\n{\n  Lib.step(x)\n}\n")
   assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
-  val bad = proveWith(i, "@proof_required\n", "func f(): Int {\n  Lib.step(1)\n}\n")
+  val bad = proveWith(i, it, "@proof_required\n", "func f(): Int {\n  Lib.step(1)\n}\n")
   assertTrue(summaryHasCounterexample(bad), "the default 2 is substituted, so 1 >= 2 fails")
 }
 
 test "a default the verifier cannot substitute still fails closed (#10383)" {
+  val it = newDefPathInterner()
   val lib = "@proof_required\npackage Lib\n\nval base: Int = 5\n\npub func step(a: Int, by: Int = base): Int\n  requires: a >= by\n{\n  a - by\n}\n"
-  val s = proveWith(builtInterface(lib), "@proof_required\n", "func f(): Int {\n  Lib.step(9)\n}\n")
+  val s = proveWith(builtInterface(lib, it), it, "@proof_required\n", "func f(): Int {\n  Lib.step(9)\n}\n")
   assertTrue(refusesPre(s), "V0033 when a non-literal default is omitted")
 }
 
 test "an imported overload is applied when the argument count picks it (#10383)" {
+  val it = newDefPathInterner()
   val lib = "@proof_required\npackage Lib\n\npub func over(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n\npub func over(a: Int, b: Int): Int\n  requires: b > 0\n{\n  b\n}\n"
-  val i = builtInterface(lib)
-  val ok = proveWith(i, "@proof_required\n", "func f(): Int {\n  val _ = Lib.over(1)\n  over(0, 1)\n}\n")
+  val i = builtInterface(lib, it)
+  val ok = proveWith(i, it, "@proof_required\n", "func f(): Int {\n  val _ = Lib.over(1)\n  over(0, 1)\n}\n")
   assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
-  val bad = proveWith(i, "@proof_required\n", "func f(): Int {\n  over(1, 0)\n}\n")
+  val bad = proveWith(i, it, "@proof_required\n", "func f(): Int {\n  over(1, 0)\n}\n")
   assertTrue(summaryHasCounterexample(bad), "the two-argument precondition is applied")
 }
 
 test "imported overloads one argument count cannot tell apart fail closed (#10383)" {
+  val it = newDefPathInterner()
   val lib = "@proof_required\npackage Lib\n\npub func over(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n\npub func over(a: Bool): Int\n  requires: a\n{\n  1\n}\n"
-  val s = proveWith(builtInterface(lib), "@proof_required\n", "func f(): Int {\n  over(1)\n}\n")
+  val s = proveWith(builtInterface(lib, it), it, "@proof_required\n", "func f(): Int {\n  over(1)\n}\n")
   assertTrue(refusesPre(s) or summaryHasErrorDiag(s), "V0033 for the unresolved overload")
 }
 
 test "the precondition of an imported inout or out function is checked, and the argument changes (#10383)" {
+  val it = newDefPathInterner()
   val lib = "@proof_required\npackage Lib\n\npub func inc(x: inout Int): Int\n  requires: x >= 0\n  requires: x < 100\n  ensures: x == old(x) + 1\n{\n  x = x + 1\n  x\n}\n"
-  val i = builtInterface(lib)
-  val ok = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  val _ = Lib.inc(y)\n}\n")
+  val i = builtInterface(lib, it)
+  val ok = proveWith(i, it, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  val _ = Lib.inc(y)\n}\n")
   assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
-  val bad = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = -1\n  val _ = Lib.inc(y)\n}\n")
+  val bad = proveWith(i, it, "@proof_required\n", "func f(): Unit {\n  var y = -1\n  val _ = Lib.inc(y)\n}\n")
   assertTrue(summaryHasCounterexample(bad), "the precondition fails")
   // The library is not proven, so its postcondition is not assumed; the argument still changes.
   val stale = proveWith(
     i,
+    it,
     "@proof_required\n",
     "func f(): Unit {\n  var y = 1\n  val _ = Lib.inc(y)\n  assert(y == 1)\n}\n"
   )
@@ -750,35 +763,44 @@ test "the precondition of an imported inout or out function is checked, and the 
 }
 
 test "an imported Unit function's contract is applied (#10383)" {
+  val it = newDefPathInterner()
   val lib = "@axiom\npackage Lib\n\npub func reset(x: out Int): Unit\n  ensures: x == 0\n\npub func take(a: Int): Unit\n  requires: a > 0\n"
-  val i = builtInterface(lib)
+  val i = builtInterface(lib, it)
   val ok = proveWith(
     i,
+    it,
     "@proof_required\n",
     "func f(): Unit {\n  var y = 7\n  Lib.reset(y)\n  assert(y == 0)\n  Lib.take(1)\n}\n"
   )
   assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
-  val bad = proveWith(i, "@proof_required\n", "func f(): Unit {\n  Lib.take(0)\n}\n")
+  val bad = proveWith(i, it, "@proof_required\n", "func f(): Unit {\n  Lib.take(0)\n}\n")
   assertTrue(summaryHasCounterexample(bad), "the precondition fails")
 }
 
 test "a negative default of an imported function is applied when the argument is omitted (#10383)" {
+  val it = newDefPathInterner()
   val lib = "@proof_required\npackage Lib\n\npub func step(a: Int, by: Int = -2): Int\n  requires: a >= by\n{\n  a\n}\n"
-  val i = builtInterface(lib)
-  val ok = proveWith(i, "@proof_required\n", "func f(): Int {\n  Lib.step(-2)\n}\n")
+  val i = builtInterface(lib, it)
+  val ok = proveWith(i, it, "@proof_required\n", "func f(): Int {\n  Lib.step(-2)\n}\n")
   assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
-  val bad = proveWith(i, "@proof_required\n", "func f(): Int {\n  Lib.step(-3)\n}\n")
+  val bad = proveWith(i, it, "@proof_required\n", "func f(): Int {\n  Lib.step(-3)\n}\n")
   assertTrue(summaryHasCounterexample(bad), "the default -2 is substituted")
 }
 
 test "an imported inout Unit function's contract is applied (#10383)" {
+  val it = newDefPathInterner()
   val lib = "@axiom\npackage Lib\n\npub func bump(x: inout Int): Unit\n  requires: x > 0\n  ensures: x > 1\n"
-  val i = builtInterface(lib)
-  val ok = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  Lib.bump(y)\n  assert(y > 1)\n}\n")
+  val i = builtInterface(lib, it)
+  val ok = proveWith(i, it, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  Lib.bump(y)\n  assert(y > 1)\n}\n")
   assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
-  val bad = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 0\n  Lib.bump(y)\n}\n")
+  val bad = proveWith(i, it, "@proof_required\n", "func f(): Unit {\n  var y = 0\n  Lib.bump(y)\n}\n")
   assertTrue(summaryHasCounterexample(bad), "the precondition fails")
-  val stale = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  Lib.bump(y)\n  assert(y == 1)\n}\n")
+  val stale = proveWith(
+    i,
+    it,
+    "@proof_required\n",
+    "func f(): Unit {\n  var y = 1\n  Lib.bump(y)\n  assert(y == 1)\n}\n"
+  )
   assertTrue(summaryHasCounterexample(stale), "the old value of an inout argument is not kept")
 }
 
@@ -886,7 +908,11 @@ test "a method of an imported record the proof does not model keeps the call clo
   val sources: List[String] = newList()
   sources.add(recordLibSource())
   val s = proveWithSources(sources, "func f(m: in Methodic): Int {\n  m.half(-1)\n}\n")
-  assertTrue(summaryHasErrorDiag(s) or summaryHasCounterexample(s) or summaryHasFailure(s), "not discharged")
+  var codes = ""
+  for d in s.diagnostics.toArray() {
+    codes = codes + d.code + " "
+  }
+  assertTrue(codes.contains("V0033"), "V0033 for the method call: " + codes)
 }
 
 test "an imported record name two packages share is not modelled (#10383)" {
@@ -895,4 +921,27 @@ test "an imported record name two packages share is not modelled (#10383)" {
   sources.add("package Other\n\npub record Acct {\n  balance: Int\n}\n")
   val s = proveWithSources(sources, "import Other\nfunc f(a: in Acct): Int {\n  pay(a, -1)\n}\n")
   assertTrue(refusesPre(s), "V0033 where the name is ambiguous")
+}
+
+test "a restored package's record is modelled in its functions' signatures (#10383)" {
+  val it = newDefPathInterner()
+  val lib = "@axiom\npackage Lib\n\npub record Acct {\n  balance: Int\n}\n\n" +
+    "pub record Holder {\n  acct: Acct\n}\n\npub record Guarded {\n  v: Int\n  invariant: v > 0\n}\n\n" +
+    "pub func pay(a: Acct, amt: Int): Int\n  requires: amt > 0 and amt <= a.balance\n  ensures: result == a.balance - amt\n\n" +
+    "pub func top(h: Holder): Int\n  requires: h.acct.balance > 0\n\n" +
+    "pub func guarded(g: Guarded, n: Int): Int\n  requires: n > 0\n"
+  val i = builtInterface(lib, it)
+  val ok = proveWith(
+    i,
+    it,
+    "@proof_required\n",
+    "func f(): Unit {\n  val x = Lib.pay(Acct(balance = 10), 3)\n  assert(x == 7)\n}\n"
+  )
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveWith(i, it, "@proof_required\n", "func f(): Unit {\n  val x = Lib.pay(Acct(balance = 1), 3)\n}\n")
+  assertTrue(summaryHasCounterexample(bad), "the precondition reads the field")
+  val nested = proveWith(i, it, "@proof_required\n", "func f(h: in Holder): Unit {\n  val x = Lib.top(h)\n}\n")
+  assertTrue(summaryHasCounterexample(nested), "a record of a record")
+  val inv = proveWith(i, it, "@proof_required\n", "func f(g: in Guarded): Unit {\n  val x = Lib.guarded(g, 0)\n}\n")
+  assertTrue(refusesPre(inv), "a record with an invariant is not modelled")
 }

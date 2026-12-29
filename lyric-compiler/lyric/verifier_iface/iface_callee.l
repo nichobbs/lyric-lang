@@ -43,6 +43,12 @@ pub record InterfaceContracts {
   /// The names of the public functions with a `requires:` clause (or a contract not recorded): a call of one
   /// the verifier cannot apply fails closed (#10383).
   pub withPre: List[String] = newList()
+  /// The `pub` records the verifier may model, as source declarations (#10383).
+  pub records: List[Item] = newList()
+  /// The names of every type the package declares.
+  pub typeNames: List[String] = newList()
+  /// It re-exports other packages (`pub use`), so it may offer names this list does not have.
+  pub reexportsOthers: Bool = false
 }
 
 /// A public function's own verification level (the package's, or `axiom`) and whether it is `@pure`.
@@ -131,7 +137,7 @@ func primName(k: in TPrimKind): Option[String] {
   }
 }
 
-func tyToTypeExpr(t: in Ty, tparams: in List[String]): Option[TypeExpr] {
+func tyToTypeExpr(t: in Ty, tparams: in List[String], naming: in (SymbolId) -> Option[String]): Option[TypeExpr] {
   match t {
     case TPrim(kind) -> match primName(kind) { case Some(n) -> Some(value = typeRef(n)); case None -> None }
     case TParam(_, index) -> if index >= 0 and index < tparams.count {
@@ -139,11 +145,19 @@ func tyToTypeExpr(t: in Ty, tparams: in List[String]): Option[TypeExpr] {
     } else {
       None
     }
-    case TirT.TSlice(element) -> match tyToTypeExpr(element, tparams) {
+    case TirT.TSlice(element) -> match tyToTypeExpr(element, tparams, naming) {
       case Some(e) -> Some(
         value = TypeExpr(kind = Px.TSlice(element = e), span = ifaceSpan())
       )
       case None -> None
+    }
+    case TNamed(sym, args) -> if args.count == 0 {
+      match naming(sym) {
+        case Some(n) -> Some(value = typeRef(n))
+        case None -> None
+      }
+    } else {
+      None
     }
     case _ -> None
   }
@@ -226,7 +240,8 @@ func quantifierToAst(
 ): Option[Expr] {
   val bs: List[PropertyBinder] = newList()
   for b in binders {
-    val te = match tyToTypeExpr(b.ty, newList()) { case Some(t) -> t; case None -> return None }
+    val noParams: List[String] = newList()
+    val te = match tyToTypeExpr(b.ty, noParams, { sym: SymbolId -> None }) { case Some(t) -> t; case None -> return None }
     names.add(b.id.id, b.name)
     bs.add(PropertyBinder(name = b.name, ty = te, span = ifaceSpan()))
   }
@@ -332,7 +347,7 @@ func declName(d: in IfDecl): String {
 
 /// A declaration as the function the verifier applies, or `None` when it is not a plain public function
 /// with a complete contract over types the verifier admits.
-func functionOfDecl(d: in IfDecl): Option[FunctionDecl] {
+func functionOfDecl(d: in IfDecl, naming: in (SymbolId) -> Option[String]): Option[FunctionDecl] {
   match d.detail {
     case IfDFunc(tps, ps, ret, isAsync, _, isPure, isGenerator) -> {
       if d.kind != IfKFunc or d.vis != IfPublic or isAsync or isGenerator {
@@ -356,12 +371,8 @@ func functionOfDecl(d: in IfDecl): Option[FunctionDecl] {
       val names: Map[Int, String] = newMap()
       var k = 0
       while k < ps.count {
-        val mode = match ps[k].mode {
-          case TMIn -> PMIn
-          case TMOut -> PMOut
-          case TMInout -> PMInout
-        }
-        val te = match tyToTypeExpr(ps[k].ty, tnames) { case Some(t) -> t; case None -> return None }
+        val mode = match ps[k].mode { case TMIn -> PMIn; case TMOut -> PMOut; case TMInout -> PMInout }
+        val te = match tyToTypeExpr(ps[k].ty, tnames, naming) { case Some(t) -> t; case None -> return None }
         names.add(c.paramLocals[k], ps[k].name)
         params.add(
           Param(
@@ -371,17 +382,14 @@ func functionOfDecl(d: in IfDecl): Option[FunctionDecl] {
             ty = te,
             // A default over constants alone is what a call that leaves the argument out passes (#10383); one
             // that names anything has no expression here, so such a call fails closed.
-            dflt = match ps[k].dflt {
-              case Some(e) -> exprToAst(e, newMap())
-              case None -> None
-            },
+            dflt = match ps[k].dflt { case Some(e) -> exprToAst(e, newMap()); case None -> None },
             annotations = newList(),
             span = ifaceSpan()
           )
         )
         k = k + 1
       }
-      val rt = match tyToTypeExpr(ret, tnames) { case Some(t) -> t; case None -> return None }
+      val rt = match tyToTypeExpr(ret, tnames, naming) { case Some(t) -> t; case None -> return None }
       val clauses: List[ContractClause] = newList()
       for cl in c.pre {
         match exprToAst(cl.expr, names) {
@@ -428,7 +436,7 @@ func functionOfDecl(d: in IfDecl): Option[FunctionDecl] {
 /// The functions of `i` a proof of a file that imports its package can use, before the verifier's own
 /// admission (`importedCallee`).  Overloads are
 /// all listed; a call reaches one only when the verifier can tell which (`resolveOverloadedCallee`).
-pub func interfaceContractsOf(i: in Iface): InterfaceContracts {
+pub func interfaceContractsOf(i: in Iface, it: in DefPathInterner): InterfaceContracts {
   val res = InterfaceContracts(
     name = i.header.pkg,
     callees = newList(),
@@ -463,9 +471,12 @@ pub func interfaceContractsOf(i: in Iface): InterfaceContracts {
       untrusted.add(declName(d), true)
     }
   }
+  val named: Map[String, String] = newMap()
+  val records = modelledRecords(i, it, named)
+  val naming = { sym: SymbolId -> recordNameOf(it, named, sym) }
   for d in i.decls {
     if d.kind == IfKFunc {
-      match functionOfDecl(d) {
+      match functionOfDecl(d, naming) {
         case Some(fn) -> {
           res.callees.add(fn)
           if not untrusted.containsKey(fn.name) and not res.trusted.contains(fn.name) {
@@ -476,7 +487,121 @@ pub func interfaceContractsOf(i: in Iface): InterfaceContracts {
       }
     }
   }
+  val types: List[String] = newList()
+  for d in i.decls {
+    if d.path.segments.count == 1 and declaresType(d.kind) {
+      types.add(d.path.segments[0])
+    }
+  }
+  res.copy(records = records, typeNames = types, reexportsOthers = i.reexports.count > 0)
+}
+
+func declaresType(k: in IfKind): Bool {
+  match k {
+    case IfKFunc -> false
+    case IfKRecord -> true
+    case IfKExposedRecord -> true
+    case IfKUnion -> true
+    case IfKEnum -> true
+    case IfKInterface -> true
+    case IfKOpaque -> true
+    case IfKProtected -> true
+    case IfKDistinct -> true
+    case IfKAlias -> true
+    case IfKExtern -> true
+    case _ -> false
+  }
+}
+
+func recordNameOf(it: in DefPathInterner, named: in Map[String, String], sym: in SymbolId): Option[String] {
+  match defPathKeyOf(it, sym) {
+    case Some(key) -> mapGet(named, key)
+    case None -> None
+  }
+}
+
+// The `pub` records of `i` the verifier may model, as source declarations, and their def-path keys in `named`:
+// not generic, no members, no invariant, fields of primitive types or other such records, literal or no defaults.
+// A record whose attributes or invariants the interface does not carry is left out.
+func modelledRecords(i: in Iface, it: in DefPathInterner, named: in Map[String, String]): List[Item] {
+  val withMembers: Map[String, Bool] = newMap()
+  for d in i.decls {
+    if d.path.segments.count > 1 {
+      withMembers[d.path.segments[0]] = true
+    }
+  }
+  val res: List[Item] = newList()
+  var grew = true
+  while grew {
+    grew = false
+    for d in i.decls {
+      if d.path.segments.count == 1 and not named.containsKey(defPathKey(d.path)) and not withMembers.containsKey(d.path.segments[0]) {
+        match recordItemOf(d, { sym: SymbolId -> recordNameOf(it, named, sym) }) {
+          case Some(item) -> {
+            res.add(item)
+            named.add(defPathKey(d.path), d.path.segments[0])
+            grew = true
+          }
+          case None -> ()
+        }
+      }
+    }
+  }
   res
+}
+
+func recordItemOf(d: in IfDecl, naming: in (SymbolId) -> Option[String]): Option[Item] {
+  if (d.kind != IfKRecord and d.kind != IfKExposedRecord) or d.vis != IfPublic or not d.attrs.carried {
+    return None
+  }
+  val noInvariant = match d.invariants { case Some(inv) -> inv.complete and inv.clauses.count == 0; case None -> false }
+  if not noInvariant {
+    return None
+  }
+  val fs = match d.detail {
+    case IfDRecord(tps, fields) -> if tps.count == 0 { fields } else { return None }
+    case _ -> return None
+  }
+  val noTypeParams: List[String] = newList()
+  val members: List[RecordMember] = newList()
+  for f in fs {
+    val te = match tyToTypeExpr(f.ty, noTypeParams, naming) { case Some(t) -> t; case None -> return None }
+    var dflt: Option[Expr] = None
+    if f.hasDefault {
+      match f.dflt {
+        case Some(e) -> match e.kind { case XLit(l) -> { dflt = litToExpr(l, e.ty) }; case _ -> return None }
+        case None -> return None
+      }
+      if not isSome(dflt) {
+        return None
+      }
+    }
+    members.add(
+      RMField(
+        field = FieldDecl(
+          docComments = newList(),
+          annotations = newList(),
+          visibility = None,
+          isMutable = f.mutable,
+          name = f.name,
+          ty = te,
+          dflt = dflt,
+          span = ifaceSpan()
+        )
+      )
+    )
+  }
+  val name = d.path.segments[0]
+  val decl = RecordDecl(name = name, generics = None, whereClause = None, members = members, span = ifaceSpan())
+  Some(
+    value = Item(
+      docComments = newList(),
+      annotations = newList(),
+      visibility = Some(value = VisPub(span = ifaceSpan())),
+      kind = IRecord(decl),
+      span = ifaceSpan()
+    )
+  )
 }
 
 /// What the mode checker needs of the package whose interface is `i`: the package's level and each public

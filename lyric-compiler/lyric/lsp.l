@@ -1208,8 +1208,9 @@ func lspDocImports(state: in LspState, ctx: in LspDocContext): ImportScope {
 func lspStdlibScope(state: in LspState): ImportScope {
   if state.stdlibScope.count == 0 {
     var sc = importScopeWithSources(emptyImportScope(), Emitter.findStdlibSources())
-    for i in Emitter.compiledStdlibInterfaces() {
-      sc = importScopeWithInterface(sc, i)
+    val it = newDefPathInterner()
+    for i in Emitter.compiledStdlibInterfaces(it) {
+      sc = importScopeWithInterface(sc, i, it)
     }
     state.stdlibScope.add(sc)
   }
