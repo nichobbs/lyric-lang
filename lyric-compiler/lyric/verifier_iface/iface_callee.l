@@ -565,6 +565,10 @@ func recordItemOf(d: in IfDecl, naming: in (SymbolId) -> Option[String]): Option
   val noTypeParams: List[String] = newList()
   val members: List[RecordMember] = newList()
   for f in fs {
+    // A `var` field may change at any call that reaches the record, which the proof does not track.
+    if f.mutable {
+      return None
+    }
     val te = match tyToTypeExpr(f.ty, noTypeParams, naming) { case Some(t) -> t; case None -> return None }
     var dflt: Option[Expr] = None
     if f.hasDefault {
