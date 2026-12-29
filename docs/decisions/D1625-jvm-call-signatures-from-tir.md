@@ -16,4 +16,4 @@ D1615, D1623 and D1624 built the JVM's classes from the typed IR's type declarat
 
 ## Consequences
 
-`NativePtr` in a header was spelled with the arity suffix of its host type, which the mapping did not strip, so it became a class reference instead of the `long` address. It is fixed here. The alias and extern-name maps and `typeExprToJvm*` still serve code generation and are removed next.
+The host type behind `NativePtr` is spelled with its arity suffix, which the header mapping did not strip, so a signature over it would have named a class instead of the `long` address. The mapping strips it. (A `NativePtr` record field is refused by N0100, so no header was affected.) The alias and extern-name maps and `typeExprToJvm*` still serve code generation and are removed next.

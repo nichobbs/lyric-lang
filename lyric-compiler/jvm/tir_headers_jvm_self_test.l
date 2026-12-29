@@ -204,4 +204,6 @@ test "opaque fields hold and return their values" {
   assertEqual(toString(s.wide.item), "4", "a generic record field at an unsigned argument")
   assertEqualInt(s.names.length, 2, "an object slice")
   assertEqualInt(s.n, 2, "an aliased field")
+  val u: Unit = s.u
+  assertEqual(toString(u), toString(()), "a Unit field reads back")
 }
