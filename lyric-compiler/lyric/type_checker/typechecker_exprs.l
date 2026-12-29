@@ -14871,7 +14871,7 @@ func canonicalRef(sc: in Scope, tbl: in SymbolTable, e: in Expr): Expr {
       if p.segments.count == 0 or isSome(scopeTryFind(sc, p.segments[0])) {
         return e
       }
-      match symTableExpandImportHead(tbl, p.segments) {
+      match symTableExpandImportHead(tbl, p.segments, e.span) {
         case Some(full) -> e.copy(kind = EPath(path = p.copy(segments = full)))
         case None -> e
       }
@@ -14881,7 +14881,7 @@ func canonicalRef(sc: in Scope, tbl: in SymbolTable, e: in Expr): Expr {
         if p.segments.count == 0 or isSome(scopeTryFind(sc, p.segments[0])) {
           return e
         }
-        match symTableExpandImportHead(tbl, p.segments) {
+        match symTableExpandImportHead(tbl, p.segments, e.span) {
           case Some(full) -> {
             val inner = recv.copy(kind = EPath(path = p.copy(segments = full)))
             e.copy(kind = EMember(receiver = inner, memberName = member))
@@ -14894,7 +14894,7 @@ func canonicalRef(sc: in Scope, tbl: in SymbolTable, e: in Expr): Expr {
             val joined: List[String] = newList()
             joined.add(p.segments[0])
             joined.add(member)
-            match symTableExpandImportHead(tbl, joined) {
+            match symTableExpandImportHead(tbl, joined, e.span) {
               case Some(full) -> e.copy(kind = EPath(path = p.copy(segments = full, span = e.span)))
               case None -> e
             }
@@ -14916,7 +14916,7 @@ func canonicalRef(sc: in Scope, tbl: in SymbolTable, e: in Expr): Expr {
 }
 
 func canonicalModulePath(tbl: in SymbolTable, path: in ModulePath): ModulePath {
-  match symTableExpandImportHead(tbl, path.segments) {
+  match symTableExpandImportHead(tbl, path.segments, path.span) {
     case Some(full) -> path.copy(segments = full)
     case None -> path
   }
