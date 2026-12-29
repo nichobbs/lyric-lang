@@ -53,10 +53,7 @@ func addAgreed(into: in Map[String, String], clashes: in Map[String, Bool], key:
     return
   }
   match mapGet(into, key) {
-    case Some(prev) -> if prev != target {
-      into.remove(key)
-      clashes.add(key, true)
-    }
+    case Some(prev) -> if prev != target { into.remove(key); clashes.add(key, true) }
     case None -> into.add(key, target)
   }
 }
