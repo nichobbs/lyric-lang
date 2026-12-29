@@ -1865,14 +1865,6 @@ pub func lowerPropagateFileWithTypeArgCallees(
     newItems.add(rewriteItem(hoisted.items[i], st))
     i = i + 1
   }
-  val newFile = SourceFile(
-    moduleDoc = hoisted.moduleDoc,
-    files = hoisted.files,
-    fileAnnotations = hoisted.fileAnnotations,
-    packageDecl = hoisted.packageDecl,
-    imports = hoisted.imports,
-    items = newItems,
-    span = hoisted.span
-  )
+  val newFile = hoisted.copy(items = newItems)
   PropagateResult(file = newFile, diagnostics = diags)
 }

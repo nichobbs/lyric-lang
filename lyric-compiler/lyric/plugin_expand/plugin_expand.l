@@ -4508,15 +4508,7 @@ func expandFileMode(
     // `offerTrustedPluginServer`, called by the trusted entry point.
     paths.add("Std.PluginTrustedHost")
   }
-  val out2 = SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = withImports(file.imports, paths, file.packageDecl.span),
-    items = items,
-    span = file.span
-  )
+  val out2 = file.copy(imports = withImports(file.imports, paths, file.packageDecl.span), items = items)
   PluginExpandResult(file = out2, diagnostics = st.diags)
 }
 

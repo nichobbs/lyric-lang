@@ -3019,15 +3019,7 @@ pub func weaveFile(file: in SourceFile): SourceFile {
   val file0 = injectWeaveImports(file)
   val noOrigins: Map[String, CollectedTemplate] = newMap()
   val newItems = weaveItemsCore(file0.items, packagePathString(file0), file0.imports, noOrigins, newTypeOwnerIndex()).items
-  SourceFile(
-    moduleDoc = file0.moduleDoc,
-    files = file0.files,
-    fileAnnotations = file0.fileAnnotations,
-    packageDecl = file0.packageDecl,
-    imports = file0.imports,
-    items = newItems,
-    span = file0.span
-  )
+  file0.copy(items = newItems)
 }
 
 /// Result of `weaveFileWithDiags`: the rewritten file plus any
@@ -3090,6 +3082,9 @@ pub record A0047Scope {
   /// Each file's own imports by `Position.fileId` (docs/70 §4.1); empty for a
   /// package of one unnumbered file, when `imports` serves.
   fileImports: List[List[ImportDecl]] = newList()
+  /// Each file's path by `Position.fileId`; empty when unknown (a template
+  /// read from a package interface).
+  paths: List[String] = newList()
 }
 
 /// Collect all `pub` aspect declarations that carry an `around` body from
@@ -3106,6 +3101,7 @@ pub func collectAspectTemplates(
   dest: in Map[String, CollectedTemplate],
   fileImports: in List[List[ImportDecl]] = newList(),
   packageTypes: in Option[List[String]] = None,
+  paths: in List[String] = newList(),
 ): Unit {
   // A restored template is collected alone, with the type names its package's interface records.
   val nameScope = A0047Scope(
@@ -3115,7 +3111,8 @@ pub func collectAspectTemplates(
       case Some(names) -> names
       case None -> a0047LocalTypeNames(items)
     },
-    fileImports = fileImports
+    fileImports = fileImports,
+    paths = paths
   )
   var i = 0
   while i < items.count {
@@ -3402,13 +3399,14 @@ pub record ResolvedFromInstances {
   splices: List[FileHeader]
 }
 
-// `node`'s span moved to the splice file `fid`; a synthetic node (line 0)
-// keeps its own.
-func spliceSpan(sp: in Span, fid: in Int): Span {
-  if sp.startPos.line == 0 {
-    return sp
+// The source file of `tpl`, "" when unknown.
+func templatePath(tpl: in CollectedTemplate): String {
+  val fid = tpl.decl.span.startPos.fileId
+  if fid >= 0 and fid < tpl.nameScope.paths.count {
+    tpl.nameScope.paths[fid]
+  } else {
+    ""
   }
-  Span(startPos = sp.startPos.copy(fileId = fid), endPos = sp.endPos.copy(fileId = fid))
 }
 
 // `decl` with its advice and contract nodes moved to the splice file `fid`,
@@ -3455,7 +3453,16 @@ func resolveFromInstances(
               }
               case None -> {
                 val fid = spliceBase + splices.count
-                splices.add(spliceHeader(found, pkgName, consumerImports))
+                splices.add(
+                  spliceFileHeader(
+                    pkgName,
+                    consumerImports,
+                    found.nameScope.pkg,
+                    found.nameScope.imports,
+                    templatePath(found),
+                    it.span
+                  )
+                )
                 tpl = found.copy(decl = spliceTemplateDecl(found.decl, fid))
                 spliced.add(key, tpl)
               }
@@ -3473,32 +3480,6 @@ func resolveFromInstances(
     j = j + 1
   }
   ResolvedFromInstances(items = result, origins = origins, splices = splices)
-}
-
-// The header of the splice file of `tpl`: the imports its spliced code needs
-// beyond the consumer's own.
-func spliceHeader(tpl: in CollectedTemplate, consumerPkg: in String, consumerImports: in List[ImportDecl]): FileHeader {
-  val one: Map[String, CollectedTemplate] = newMap()
-  one.add(tpl.decl.name, tpl)
-  val all = withTemplateScopeImports(consumerImports, consumerPkg, one)
-  val added: List[ImportDecl] = newList()
-  var i = consumerImports.count
-  while i < all.count {
-    added.add(all[i])
-    i = i + 1
-  }
-  FileHeader(
-    path = "",
-    moduleDoc = newList(),
-    fileAnnotations = newList(),
-    packageDecl = PackageDecl(
-      path = ModulePath(segments = splitPackagePath(tpl.nameScope.pkg), span = tpl.decl.span),
-      span = tpl.decl.span
-    ),
-    imports = added,
-    span = tpl.decl.span,
-    offsetBase = 0
-  )
 }
 
 /// A0048 for a `from`-instance `config { }` field that declares its own
@@ -5125,10 +5106,6 @@ func collectBModeArgsFieldDiags(items: in List[Item]): List[Diagnostic] {
   diags
 }
 
-func importPathKey(imp: in ImportDecl): String {
-  segmentsJoin(imp.path.segments)
-}
-
 /// `imports` plus what the spliced advice of each template in `origins` needs
 /// to resolve in the consuming package (D392): the template's own package and
 /// every package its file imports, as the consumer would have to write them.
@@ -5144,55 +5121,22 @@ func withTemplateScopeImports(
   val seen: Map[String, Bool] = newMap()
   for imp in imports {
     result.add(imp)
-    if not imp.isExtern {
-      seen.add(importPathKey(imp), true)
-    }
+    seen.add(spliceImportKey(imp), true)
   }
   for name in mapKeys(origins) {
     match mapGet(origins, name) {
-      case Some(tpl) -> {
-        val tplScope = tpl.nameScope
-        if tplScope.pkg.length > 0 and tplScope.pkg != consumerPkg and not seen.containsKey(tplScope.pkg) {
-          seen.add(tplScope.pkg, true)
-          result.add(
-            ImportDecl(
-              path = ModulePath(segments = splitPackagePath(tplScope.pkg), span = tpl.decl.span),
-              selector = None,
-              asAlias = None,
-              isPubUse = false,
-              isExtern = false,
-              span = tpl.decl.span
-            )
-          )
-        }
-        for imp in tplScope.imports {
-          if imp.isExtern {
-            result.add(imp)
-          } else if not seen.containsKey(importPathKey(imp)) and importPathKey(imp) != consumerPkg {
-            seen.add(importPathKey(imp), true)
-            result.add(imp.copy(selector = None, asAlias = None, isPubUse = false))
-          }
-        }
-      }
+      case Some(tpl) -> addSpliceImports(
+        result,
+        seen,
+        consumerPkg,
+        tpl.nameScope.pkg,
+        tpl.nameScope.imports,
+        tpl.decl.span
+      )
       case None -> ()
     }
   }
   result
-}
-
-func splitPackagePath(pkg: in String): List[String] {
-  val parts: List[String] = newList()
-  var start = 0
-  var i = 0
-  while i < pkg.length {
-    if pkg.substring(i, 1) == "." {
-      parts.add(pkg.substring(start, i - start))
-      start = i + 1
-    }
-    i = i + 1
-  }
-  parts.add(pkg.substring(start, pkg.length - start))
-  parts
 }
 
 /// Weave a SourceFile with cross-package aspect template resolution (#3414).
@@ -5214,7 +5158,13 @@ pub func weaveFileWithDiagsAndTemplates(
   val file0 = injectWeaveImports(file)
   val pkgPath = packagePathString(file0)
   val ownRangeDiags = collectFromConfigOwnRangeDiags(file0.items)
-  val resolvedFI = resolveFromInstances(file0.items, templates, pkgPath, file0.imports, spliceFileBase(file0))
+  val resolvedFI = resolveFromInstances(
+    file0.items,
+    templates,
+    pkgPath,
+    writtenImports(file0),
+    spliceFileBase(file0) + file0.spliceFiles.count
+  )
   val resolvedItems = resolvedFI.items
   val unresolvedDiags = collectUnresolvedFromDiags(resolvedItems)
   val rangeDiags = collectFromConfigRangeDiags(resolvedItems)
@@ -5254,17 +5204,24 @@ pub func weaveFileWithDiagsAndTemplates(
     di = di + 1
   }
   val imports = if early { withTemplateScopeImports(file0.imports, pkgPath, resolvedFI.origins) } else { file0.imports }
+  val spliceFiles: List[FileHeader] = newList()
+  for h in file0.spliceFiles {
+    spliceFiles.add(h)
+  }
+  if early {
+    for h in resolvedFI.splices {
+      spliceFiles.add(h)
+    }
+  }
   val linkImports: List[ImportDecl] = newList()
+  for imp in file0.linkImports {
+    linkImports.add(imp)
+  }
   var li = file0.imports.count
   while li < imports.count {
     linkImports.add(imports[li])
     li = li + 1
   }
-  val newFile = file0.copy(
-    imports = imports,
-    items = wr.items,
-    spliceFiles = if early { resolvedFI.splices } else { file0.spliceFiles },
-    linkImports = linkImports
-  )
+  val newFile = file0.copy(imports = imports, items = wr.items, spliceFiles = spliceFiles, linkImports = linkImports)
   WeaveFileResult(file = newFile, diagnostics = allDiags, generated = wr.generated)
 }

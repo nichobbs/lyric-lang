@@ -72,6 +72,13 @@ pub func mapBlockNodes(
   mapBlockWith(blk, AstMapper(expr = f, stmt = g, contracts = true, pat = Some(h), params = true))
 }
 
+/// Every expression, statement and pattern of one expression, as `mapFileNodes`.
+pub func mapExprNodes(
+  e: in Expr, f: in (Expr) -> Expr, g: in (Statement) -> Statement, h: in (Pattern) -> Pattern
+): Expr {
+  mapExprWith(e, AstMapper(expr = f, stmt = g, contracts = true, pat = Some(h), params = true))
+}
+
 /// The expressions of contract clauses, each passed to `f` bottom-up.
 pub func mapContractNodes(cs: in List[ContractClause], f: in (Expr) -> Expr): List[ContractClause] {
   mapContracts(cs, AstMapper(expr = f, stmt = { s: Statement -> s }, contracts = true, pat = None))

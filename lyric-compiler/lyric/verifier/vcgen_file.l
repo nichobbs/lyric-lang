@@ -53,15 +53,7 @@ func withSiblingTypes(file: in SourceFile, typeItems: in List[Item]): SourceFile
       items.add(it)
     }
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
+  file.copy(items = items)
 }
 
 // `scope.known` says `scope.typeNames` are all the top-level type names

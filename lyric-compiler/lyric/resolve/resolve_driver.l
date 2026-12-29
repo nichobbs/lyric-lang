@@ -41,46 +41,6 @@ func isWholeImport(imp: in ImportDecl): Bool {
   }
 }
 
-// An import's identity for comparing two lists of imports: its form and text.
-func importKey(imp: in ImportDecl): String {
-  var key = modulePathJoin(imp.path.segments)
-  if imp.isExtern {
-    key = "extern " + key
-  }
-  if imp.isPubUse {
-    key = "pub " + key
-  }
-  match imp.asAlias {
-    case Some(a) -> {
-      key = key + " as " + a
-    }
-    case None -> ()
-  }
-  match imp.selector {
-    case Some(sel) -> {
-      val items: List[ImportItem] = match sel {
-        case ISGroup(g) -> g
-        case ISSingle(one) -> {
-          val l: List[ImportItem] = newList()
-          l.add(one)
-          l
-        }
-      }
-      for it in items {
-        key = key + "|" + it.name
-        match it.asAlias {
-          case Some(a) -> {
-            key = key + " as " + a
-          }
-          case None -> ()
-        }
-      }
-    }
-    case None -> ()
-  }
-  key
-}
-
 /// The packages `imports` re-exports whole (`pub use P`).
 pub func reexportsOf(imports: in List[ImportDecl]): List[String] {
   val acc: List[String] = newList()
@@ -171,12 +131,12 @@ pub func perFileImports(file: in SourceFile): List[List[ImportDecl]] {
   val headerKeys: Map[String, Bool] = newMap()
   for h in file.files {
     for imp in h.imports {
-      headerKeys.add(importKey(imp), true)
+      headerKeys.add(importDeclKey(imp), true)
     }
   }
   val added: List[ImportDecl] = newList()
   for imp in file.imports {
-    if not headerKeys.containsKey(importKey(imp)) {
+    if not headerKeys.containsKey(importDeclKey(imp)) {
       added.add(imp)
     }
   }
@@ -251,24 +211,6 @@ pub func buildResolverContext(
     k = k + 1
   }
   ResolverContext(tbl = tbl, pkg = pkg, scopes = scopes, depScopes = depScopes, ownFiles = ownFiles)
-}
-
-// `file.imports` without the link-only ones.
-func writtenImports(file: in SourceFile): List[ImportDecl] {
-  if file.linkImports.count == 0 {
-    return file.imports
-  }
-  val link: Map[String, Bool] = newMap()
-  for imp in file.linkImports {
-    link.add(importKey(imp), true)
-  }
-  val res: List[ImportDecl] = newList()
-  for imp in file.imports {
-    if not link.containsKey(importKey(imp)) {
-      res.add(imp)
-    }
-  }
-  res
 }
 
 /// The fsc of the file `fileId` of the package; the first file's when the

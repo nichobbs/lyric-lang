@@ -813,15 +813,7 @@ func withRestoredImports(file: in SourceFile, names: in List[String]): SourceFil
       )
     )
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = imports,
-    items = file.items,
-    span = file.span
-  )
+  file.copy(imports = imports)
 }
 
 // The origin-scope markers `collectOriginScopeMarkers` records from a source
@@ -2803,7 +2795,13 @@ func jvmProjectFrontEnd(
       rewrittenForTemplates.items,
       dottedPath(userFiles[wti].packageDecl.path),
       weWires,
-      weConfigs
+      weConfigs,
+      rewrittenForTemplates.imports,
+      perFileImports(rewrittenForTemplates),
+      match mapGet(pkgFilesByName, dottedPath(userFiles[wti].packageDecl.path)) {
+        case Some(o) -> o
+        case None -> newList()
+      }
     )
     wti = wti + 1
   }
@@ -2818,11 +2816,15 @@ func jvmProjectFrontEnd(
     if not depPkgNames.containsKey(depName) {
       depPkgNames.add(depName, true)
     }
+    val wdtRewritten = Aliases.rewriteFile(wdtFile)
     WireExpand.collectWireTemplates(
-      Aliases.rewriteFile(wdtFile).items,
+      wdtRewritten.items,
       dottedPath(wdtFile.packageDecl.path),
       weWires,
-      weConfigs
+      weConfigs,
+      wdtRewritten.imports,
+      perFileImports(wdtRewritten),
+      depTemplates[wtd].paths
     )
     wtd = wtd + 1
   }
@@ -2833,7 +2835,7 @@ func jvmProjectFrontEnd(
   for t in pipeRestoredTemplates(restoredIfaces) {
     val one: List[Item] = newList()
     one.add(t.item)
-    WireExpand.collectWireTemplates(one, t.pkg, weWires, weConfigs)
+    WireExpand.collectWireTemplates(one, t.pkg, weWires, weConfigs, t.imports)
   }
   val arrayTypedByPkg: Map[String, SourceFile] = newMap()
   // The project's packages as parsed, for the `pub` aliases each imports
@@ -3055,15 +3057,7 @@ func jvmProjectFrontEnd(
             mergedImports.add(prFile.imports[mil])
             mil = mil + 1
           }
-          val merged = SourceFile(
-            moduleDoc = existing.moduleDoc,
-            files = existing.files,
-            fileAnnotations = existing.fileAnnotations,
-            packageDecl = existing.packageDecl,
-            imports = mergedImports,
-            items = mergedItems,
-            span = existing.span
-          )
+          val merged = existing.copy(imports = mergedImports, items = mergedItems)
           stdlibByPkg.remove(pn)
           stdlibByPkg.add(pn, merged)
         }
@@ -4082,7 +4076,14 @@ pub func compileProjectToJarBundledWithRestored(
   var ati = 0
   while ati < toBundle.count {
     val tf = toBundle[ati]
-    Weaver.collectAspectTemplates(tf.items, dottedPath(tf.packageDecl.path), tf.imports, allTemplates, perFileImports(tf))
+    Weaver.collectAspectTemplates(
+      tf.items,
+      dottedPath(tf.packageDecl.path),
+      tf.imports,
+      allTemplates,
+      perFileImports(tf),
+      paths = match mapGet(pkgFilesByName, dottedPath(tf.packageDecl.path)) { case Some(o) -> o; case None -> newList() }
+    )
     ati = ati + 1
   }
   // Collect templates from path-dependency source files passed by the caller
@@ -4104,7 +4105,8 @@ pub func compileProjectToJarBundledWithRestored(
       dottedPath(dtRewritten.packageDecl.path),
       dtRewritten.imports,
       allTemplates,
-      perFileImports(dtRewritten)
+      perFileImports(dtRewritten),
+      paths = depTemplates[dti].paths
     )
     // #7497: a path-dependency template's row-typed `args` (docs/56) can
     // reference a type declared only in the dependency's own package —

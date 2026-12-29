@@ -1232,6 +1232,169 @@ pub func spliceFileBase(file: in SourceFile): Int {
   }
 }
 
+/// Appends to `result` the imports that code spliced from package `tplPkg`,
+/// written under `tplImports`, needs in the package `consumerPkg` (D392): the
+/// template's own package and every package its file imports.  An
+/// `import extern` is copied as written (its alias is the type name); any other
+/// import is added whole, without selector or alias, unless `seen` (the paths
+/// already imported) or the consumer itself covers it.
+pub func addSpliceImports(
+  result: in List[ImportDecl],
+  seen: in Map[String, Bool],
+  consumerPkg: in String,
+  tplPkg: in String,
+  tplImports: in List[ImportDecl],
+  span: in Span,
+): Unit {
+  if tplPkg.length > 0 and tplPkg != consumerPkg and not seen.containsKey(tplPkg) {
+    seen.add(tplPkg, true)
+    result.add(
+      ImportDecl(
+        path = ModulePath(segments = splitPackagePath(tplPkg), span = span),
+        selector = None,
+        asAlias = None,
+        isPubUse = false,
+        isExtern = false,
+        span = span
+      )
+    )
+  }
+  for imp in tplImports {
+    val key = spliceImportKey(imp)
+    if not seen.containsKey(key) and key != consumerPkg {
+      seen.add(key, true)
+      if imp.isExtern {
+        result.add(imp)
+      } else {
+        result.add(imp.copy(selector = None, asAlias = None, isPubUse = false))
+      }
+    }
+  }
+}
+
+/// What makes an import already present for `addSpliceImports`: the path of a
+/// package import, and the whole text of an `import extern` (so that a consumer
+/// that writes it keeps it as its own, not as a link-only import).
+pub func spliceImportKey(imp: in ImportDecl): String {
+  if imp.isExtern {
+    importDeclKey(imp)
+  } else {
+    modulePathJoin(imp.path.segments)
+  }
+}
+
+/// An import's identity for comparing two lists of imports: its form and text.
+pub func importDeclKey(imp: in ImportDecl): String {
+  var key = modulePathJoin(imp.path.segments)
+  if imp.isExtern {
+    key = "extern " + key
+  }
+  if imp.isPubUse {
+    key = "pub " + key
+  }
+  match imp.asAlias {
+    case Some(a) -> {
+      key = key + " as " + a
+    }
+    case None -> ()
+  }
+  match imp.selector {
+    case Some(sel) -> {
+      val items: List[ImportItem] = match sel {
+        case ISGroup(g) -> g
+        case ISSingle(one) -> {
+          val l: List[ImportItem] = newList()
+          l.add(one)
+          l
+        }
+      }
+      for it in items {
+        key = key + "|" + it.name
+        match it.asAlias {
+          case Some(a) -> {
+            key = key + " as " + a
+          }
+          case None -> ()
+        }
+      }
+    }
+    case None -> ()
+  }
+  key
+}
+
+/// `file.imports` without the link-only ones.
+pub func writtenImports(file: in SourceFile): List[ImportDecl] {
+  if file.linkImports.count == 0 {
+    return file.imports
+  }
+  val link: Map[String, Bool] = newMap()
+  for imp in file.linkImports {
+    link.add(importDeclKey(imp), true)
+  }
+  val res: List[ImportDecl] = newList()
+  for imp in file.imports {
+    if not link.containsKey(importDeclKey(imp)) {
+      res.add(imp)
+    }
+  }
+  res
+}
+
+/// `sp` moved to the splice file `fid`; a synthetic node (line 0) keeps its
+/// own.
+pub func spliceSpan(sp: in Span, fid: in Int): Span {
+  if sp.startPos.line == 0 {
+    return sp
+  }
+  Span(startPos = sp.startPos.copy(fileId = fid), endPos = sp.endPos.copy(fileId = fid))
+}
+
+/// The segments of the dotted package name `pkg`.
+pub func splitPackagePath(pkg: in String): List[String] {
+  val parts: List[String] = newList()
+  var start = 0
+  var i = 0
+  while i < pkg.length {
+    if pkg.substring(i, 1) == "." {
+      parts.add(pkg.substring(start, i - start))
+      start = i + 1
+    }
+    i = i + 1
+  }
+  parts.add(pkg.substring(start, pkg.length - start))
+  parts
+}
+
+/// The header of the splice file (`SourceFile.spliceFiles`) of a template of
+/// package `tplPkg`: the imports its spliced code needs beyond `consumerImports`.
+/// `tplPath` is the template's source file, "" for one read from a package
+/// interface; `span` is where the consumer asked for the splice.
+pub func spliceFileHeader(
+  consumerPkg: in String,
+  consumerImports: in List[ImportDecl],
+  tplPkg: in String,
+  tplImports: in List[ImportDecl],
+  tplPath: in String,
+  span: in Span,
+): FileHeader {
+  val seen: Map[String, Bool] = newMap()
+  for imp in consumerImports {
+    seen.add(spliceImportKey(imp), true)
+  }
+  val added: List[ImportDecl] = newList()
+  addSpliceImports(added, seen, consumerPkg, tplPkg, tplImports, span)
+  FileHeader(
+    path = tplPath,
+    moduleDoc = newList(),
+    fileAnnotations = newList(),
+    packageDecl = PackageDecl(path = ModulePath(segments = splitPackagePath(tplPkg), span = span), span = span),
+    imports = added,
+    span = span,
+    offsetBase = 0
+  )
+}
+
 pub record ParseResult {
   file: SourceFile
   diagnostics: List[Diagnostic]

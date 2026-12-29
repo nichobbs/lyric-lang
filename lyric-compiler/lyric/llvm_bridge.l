@@ -1181,15 +1181,7 @@ func withGenericItems(file: in SourceFile, generics: in List[Item]): SourceFile 
   for g in generics {
     items.add(g)
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
+  file.copy(items = items)
 }
 
 // Native stores a module-level `val` with a non-literal initializer in a static
@@ -1240,15 +1232,7 @@ func hoistModuleValInits(sf: in SourceFile): SourceFile {
   for h in hoisted {
     items.add(h)
   }
-  SourceFile(
-    moduleDoc = sf.moduleDoc,
-    files = sf.files,
-    fileAnnotations = sf.fileAnnotations,
-    packageDecl = sf.packageDecl,
-    imports = sf.imports,
-    items = items,
-    span = sf.span
-  )
+  sf.copy(items = items)
 }
 
 /// The function computing module-level `val` `vn`'s initial value: `init`
@@ -2831,11 +2815,14 @@ func nativeSourceFrontEnd(
   val noConfigs: Map[String, WireExpand.CollectedConfigTemplate] = newMap()
   // Config-template declarations become `pub record` twins (docs/58 §3); the
   // collection runs over an alias-rewritten copy, as on the managed targets.
+  val shimRewritten = Aliases.rewriteFile(shimFile)
   WireExpand.collectWireTemplates(
-    Aliases.rewriteFile(shimFile).items,
+    shimRewritten.items,
     dottedPath(shimFile.packageDecl.path),
     noWires,
-    noConfigs
+    noConfigs,
+    shimRewritten.imports,
+    Resolve.perFileImports(shimRewritten)
   )
   val plugins: Map[String, PluginExpand.PluginPackage] = newMap()
   PluginExpand.collectPluginPackage(shimFile, plugins)
@@ -2993,11 +2980,15 @@ func nativeProjectFrontEnd(
   var wti = 0
   while wti < cfgFiles.count {
     PluginExpand.collectPluginPackage(cfgFiles[wti], plugins)
+    val wtRewritten = Aliases.rewriteFile(cfgFiles[wti])
     WireExpand.collectWireTemplates(
-      Aliases.rewriteFile(cfgFiles[wti]).items,
+      wtRewritten.items,
       dottedPath(cfgFiles[wti].packageDecl.path),
       noWires,
-      noConfigs
+      noConfigs,
+      wtRewritten.imports,
+      Resolve.perFileImports(wtRewritten),
+      nativePkgFilesAt(packages, wti)
     )
     wti = wti + 1
   }
@@ -3013,7 +3004,7 @@ func nativeProjectFrontEnd(
   for t in pipeRestoredTemplates(depDefaults) {
     val one: List[Item] = newList()
     one.add(t.item)
-    WireExpand.collectWireTemplates(one, t.pkg, noWires, noConfigs)
+    WireExpand.collectWireTemplates(one, t.pkg, noWires, noConfigs, t.imports)
   }
   val prebuiltExterns: Map[String, String] = if prebuilt.count > 0 {
     pipeInterfaceExternNames(depDefaults, stdlib.importedPkgs)
@@ -3402,15 +3393,7 @@ func hoistConfigReaders(file: in SourceFile): SourceFile {
       )
     )
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = imports,
-    items = items,
-    span = file.span
-  )
+  file.copy(imports = imports, items = items)
 }
 
 /// The second step, AFTER the check: each field of a `config` block becomes the module-level `val
@@ -3438,15 +3421,7 @@ func lowerConfigBlocksNative(file: in SourceFile): SourceFile {
       case _ -> items.add(it)
     }
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
+  file.copy(items = items)
 }
 
 /// `LYRIC_CONFIG_<PKG>_<BLOCK>_<FIELD>`, as the dotnet and JVM lowerings derive it.

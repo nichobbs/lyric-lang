@@ -2488,15 +2488,7 @@ pub func rewriteFileReporting(file: in SourceFile): AliasRewriteResult {
     }
     i = i + 1
   }
-  val rewritten = SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
+  val rewritten = file.copy(items = items)
   AliasRewriteResult(file = rewritten, diagnostics = diags)
 }
 

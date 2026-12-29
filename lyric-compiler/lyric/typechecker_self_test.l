@@ -37,7 +37,7 @@ func parseExpandCheck(src: in String): CheckResult {
   for seg in pr.file.packageDecl.path.segments {
     path = if path.length == 0 { seg } else { path + "." + seg }
   }
-  WE.collectWireTemplates(pr.file.items, path, wires, configs)
+  WE.collectWireTemplates(pr.file.items, path, wires, configs, pr.file.imports)
   check(WE.expandFile(pr.file, wires, configs).file)
 }
 

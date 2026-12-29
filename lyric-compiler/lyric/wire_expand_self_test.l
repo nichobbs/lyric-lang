@@ -52,7 +52,7 @@ func expandSrc(src: in String): WireExpandResult {
   val pr = parse(src)
   val wires: Map[String, CollectedWireTemplate] = newMap()
   val configs: Map[String, CollectedConfigTemplate] = newMap()
-  collectWireTemplates(pr.file.items, dotted(pr.file.packageDecl.path), wires, configs)
+  collectWireTemplates(pr.file.items, dotted(pr.file.packageDecl.path), wires, configs, pr.file.imports)
   expandFile(pr.file, wires, configs)
 }
 
@@ -62,8 +62,8 @@ func expandTwo(libSrc: in String, appSrc: in String): WireExpandResult {
   val appPr = parse(appSrc)
   val wires: Map[String, CollectedWireTemplate] = newMap()
   val configs: Map[String, CollectedConfigTemplate] = newMap()
-  collectWireTemplates(libPr.file.items, dotted(libPr.file.packageDecl.path), wires, configs)
-  collectWireTemplates(appPr.file.items, dotted(appPr.file.packageDecl.path), wires, configs)
+  collectWireTemplates(libPr.file.items, dotted(libPr.file.packageDecl.path), wires, configs, libPr.file.imports)
+  collectWireTemplates(appPr.file.items, dotted(appPr.file.packageDecl.path), wires, configs, appPr.file.imports)
   expandFile(appPr.file, wires, configs)
 }
 

@@ -2390,23 +2390,19 @@ func wireFactoryType(
     if isExposed {
       for m in decl.members {
         match m {
-          case WMSingleton(bn, te, _, _) -> if bn == name {
-            result = Some(value = resolveType(tbl, newGenericContext(), scratch, te))
-          }
-          case WMLocal(bn, ann, _, _) -> if bn == name {
+          case WMSingleton(bn, te, _, sp) -> if bn == name { result = Some(value = wireMemberType(tbl, scratch, sp, te)) }
+          case WMLocal(bn, ann, _, sp) -> if bn == name {
             match ann {
               case Some(te) -> {
-                result = Some(value = resolveType(tbl, newGenericContext(), scratch, te))
+                result = Some(value = wireMemberType(tbl, scratch, sp, te))
               }
               case None -> ()
             }
           }
           // An exposed `@provided` member is read back as the value given to `bootstrap`; an exposed `bind` is named by its interface (D1447).
-          case WMProvided(pn, te, _) -> if pn == name {
-            result = Some(value = resolveType(tbl, newGenericContext(), scratch, te))
-          }
-          case WMBind(iface, _, _) -> if wireBindName(iface) == name {
-            result = Some(value = resolveType(tbl, newGenericContext(), scratch, iface))
+          case WMProvided(pn, te, sp) -> if pn == name { result = Some(value = wireMemberType(tbl, scratch, sp, te)) }
+          case WMBind(iface, _, sp) -> if wireBindName(iface) == name {
+            result = Some(value = wireMemberType(tbl, scratch, sp, iface))
           }
           case _ -> ()
         }

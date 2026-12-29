@@ -238,6 +238,8 @@ Everything so far had you hand-assemble each graph. A library can instead
 ship a reusable, typed bundle of bindings — a **wire template** — that you
 splice into your own wire and adjust locally (D121, `docs/58`).
 
+The names a template's members use resolve by the template file's own imports, so a consumer does not repeat them, and they do not leak into the consumer's own code.
+
 A template is a `pub wire`. It is never bootstrapped as the library's own
 graph; it is a parameterized recipe from `@provided` inputs to `expose`d
 outputs:

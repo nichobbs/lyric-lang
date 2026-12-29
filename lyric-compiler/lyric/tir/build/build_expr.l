@@ -3316,7 +3316,7 @@ func wireCallOf(env: in BuildEnv, e: in Expr): Option[WireCall] {
     val names: List[String] = newList()
     for m in decl.members {
       match m {
-        case WMProvided(pn, te, _) -> match annotatedTy(env, te) {
+        case WMProvided(pn, te, sp) -> match memberTy(env, sp, te) {
           case Some(t) -> {
             params.add(t)
             names.add(pn)
@@ -3340,15 +3340,15 @@ func wireCallOf(env: in BuildEnv, e: in Expr): Option[WireCall] {
   }
   for m in decl.members {
     match m {
-      case WMSingleton(bn, te, _, _) -> if bn == name {
-        return match annotatedTy(env, te) {
+      case WMSingleton(bn, te, _, sp) -> if bn == name {
+        return match memberTy(env, sp, te) {
           case Some(t) -> Some(value = WireCall(key = key, member = name, params = params, ret = t))
           case None -> None
         }
       }
-      case WMLocal(bn, ann, _, _) -> if bn == name {
+      case WMLocal(bn, ann, _, sp) -> if bn == name {
         match ann {
-          case Some(te) -> return match annotatedTy(env, te) {
+          case Some(te) -> return match memberTy(env, sp, te) {
             case Some(t) -> Some(value = WireCall(key = key, member = name, params = params, ret = t))
             case None -> None
           }
@@ -3356,14 +3356,14 @@ func wireCallOf(env: in BuildEnv, e: in Expr): Option[WireCall] {
         }
       }
       // An exposed `@provided` member reads back the value given to `bootstrap`; an exposed `bind` is named by its interface (D1447).
-      case WMProvided(pn, te, _) -> if pn == name {
-        return match annotatedTy(env, te) {
+      case WMProvided(pn, te, sp) -> if pn == name {
+        return match memberTy(env, sp, te) {
           case Some(t) -> Some(value = WireCall(key = key, member = name, params = params, ret = t))
           case None -> None
         }
       }
-      case WMBind(iface, _, _) -> if wireBindingName(iface) == name {
-        return match annotatedTy(env, iface) {
+      case WMBind(iface, _, sp) -> if wireBindingName(iface) == name {
+        return match memberTy(env, sp, iface) {
           case Some(t) -> Some(value = WireCall(key = key, member = name, params = params, ret = t))
           case None -> None
         }
@@ -3765,7 +3765,10 @@ func stampErrorPositions(env: in BuildEnv, from: in Int, sp: in Span): Unit {
 /// wrapped in an `XArrayCopy`; the sites a consumer only inspects were removed from the table.
 pub func buildExpr(env: in BuildEnv, e: in Expr): Option[TExpr] {
   val errorsBefore = env.errors.count
+  // A node spliced from a template resolves its names by the template file's scope (#8894).
+  val savedNodeFile = symTableEnterNodeFile(env.ctx.tbl, e.span)
   val built = buildExprBody(env, e)
+  symTableRestoreNodeFile(env.ctx.tbl, savedNodeFile)
   stampErrorPositions(env, errorsBefore, e.span)
   match built {
     case Some(t) -> {
@@ -4966,6 +4969,13 @@ func stmtOf(s: in Statement, kind: in TStmtKind): TStmt {
 }
 
 func buildStmt(env: in BuildEnv, s: in Statement): Option[TStmt] {
+  val savedNodeFile = symTableEnterNodeFile(env.ctx.tbl, s.span)
+  val res = buildStmtHere(env, s)
+  symTableRestoreNodeFile(env.ctx.tbl, savedNodeFile)
+  res
+}
+
+func buildStmtHere(env: in BuildEnv, s: in Statement): Option[TStmt] {
   match s.kind {
     case SExpr(x) -> {
       settleDiscardedHostCall(env, x)
@@ -5333,6 +5343,14 @@ func buildLocalCore(env: in BuildEnv, s: in Statement, binding: in Px.LocalBindi
 }
 
 /// The type an annotation names, as a `Ty`.
+// `annotatedTy` of a wire member's type, resolved in the scope of the member's file.
+func memberTy(env: in BuildEnv, sp: in Span, te: in TypeExpr): Option[Ty] {
+  val savedNodeFile = symTableEnterNodeFile(env.ctx.tbl, sp)
+  val res = annotatedTy(env, te)
+  symTableRestoreNodeFile(env.ctx.tbl, savedNodeFile)
+  res
+}
+
 func annotatedTy(env: in BuildEnv, te: in TypeExpr): Option[Ty] {
   // The checker has already reported an annotation that does not resolve, so the
   // diagnostics of this second resolution are not read.

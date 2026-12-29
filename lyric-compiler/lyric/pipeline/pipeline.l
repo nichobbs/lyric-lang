@@ -573,15 +573,7 @@ func withArrayImports(file: in SourceFile): SourceFile {
       span = file.span
     )
   )
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = imports,
-    items = file.items,
-    span = file.span
-  )
+  file.copy(imports = imports)
 }
 
 /// The file annotation that tells `pipeCheckAndMono` to leave the file's
@@ -608,15 +600,7 @@ func markWrappingArith(file: in SourceFile, defines: in List[BD.Define]): Source
   segs.add(wrappingArithMarker())
   val noArgs: List[AnnotationArg] = newList()
   anns.add(Annotation(name = ModulePath(segments = segs, span = file.span), args = noArgs, span = file.span))
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = anns,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = file.items,
-    span = file.span
-  )
+  file.copy(fileAnnotations = anns)
 }
 
 /// Release builds follow the contract policy of book chapter 17, section
@@ -640,15 +624,7 @@ func markReleaseElide(file: in SourceFile, defines: in List[BD.Define]): SourceF
   segs.add(releaseElideMarker())
   val noArgs: List[AnnotationArg] = newList()
   anns.add(Annotation(name = ModulePath(segments = segs, span = file.span), args = noArgs, span = file.span))
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = anns,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = file.items,
-    span = file.span
-  )
+  file.copy(fileAnnotations = anns)
 }
 
 // `@runtime_checked(release_contracts = full)` on the package.
@@ -907,15 +883,7 @@ pub func pipeCBindingsToFuncs(file: in SourceFile): SourceFile {
   if not changed {
     return file
   }
-  val converted = SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
+  val converted = file.copy(items = items)
   if adapted.count == 0 {
     return converted
   }
@@ -1358,15 +1326,7 @@ pub func fixturesAsModuleVals(file: in SourceFile): SourceFile {
       case _ -> items.add(it)
     }
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
+  file.copy(items = items)
 }
 
 /// The source rewrites the type checker expects to have run: the build
@@ -1830,6 +1790,50 @@ func reportTo(sink: in DiagSink, pkgLabel: in String, files: in List[String], di
   } else {
     DiagUtil.diagReport(diags)
   }
+}
+
+// `paths` (by `Position.fileId`) extended with the files a weave or wire include spliced from.
+func splicedFilePaths(paths: in List[String], file: in SourceFile): List[String] {
+  if file.spliceFiles.count == 0 {
+    return paths
+  }
+  val res: List[String] = newList()
+  for p in paths {
+    res.add(p)
+  }
+  val base = spliceFileBase(file)
+  while res.count < base {
+    res.add("")
+  }
+  for h in file.spliceFiles {
+    res.add(h.path)
+  }
+  res
+}
+
+// A diagnostic in code spliced from a template with no source file (one read from a package interface) is
+// moved to where the consumer asked for the splice, naming the template's package.
+func relocateSplices(file: in SourceFile, diags: in List[Diagnostic]): List[Diagnostic] {
+  if file.spliceFiles.count == 0 {
+    return diags
+  }
+  val base = spliceFileBase(file)
+  val res: List[Diagnostic] = newList()
+  for d in diags {
+    val k = d.span.startPos.fileId - base
+    if k >= 0 and k < file.spliceFiles.count and file.spliceFiles[k].path.length == 0 {
+      val h = file.spliceFiles[k]
+      res.add(
+        d.copy(
+          span = h.span,
+          message = "in a template of '" + modulePathJoin(h.packageDecl.path.segments) + "': " + d.message
+        )
+      )
+    } else {
+      res.add(d)
+    }
+  }
+  res
 }
 
 /// The type check of a file and what a build rejects a file for up to and
@@ -3699,9 +3703,11 @@ pub func pipeTirSource(
 pub func pipeCheckFront(
   file00: in SourceFile,
   importedPkgs: in List[ImportedPackage],
-  opts: in MiddleEndOptions,
+  opts0: in MiddleEndOptions,
   sink: in DiagSink,
 ): Option[CheckFront] {
+  // A diagnostic in code a weave or wire include spliced from a template names the template's own file.
+  val opts = opts0.copy(filePaths = splicedFilePaths(opts0.filePaths, file00))
   // `LYRIC_VERIFY_IR` (docs/70 §6.4, D360): report the census of what the checker recorded and the
   // builder could build, as numbers, after the check.  The gate below does not depend on it.
   val verifyIr = tirVerifyIrEnabled()
@@ -3816,7 +3822,7 @@ pub func pipeCheckFront(
   }
 
   if opts.tcFatal {
-    if gateTo(sink, opts.pkgLabel, opts.filePaths, withoutWarningsIf(opts.quietWarnings, tcRes.diagnostics)) {
+    if gateTo(sink, opts.pkgLabel, opts.filePaths, withoutWarningsIf(opts.quietWarnings, relocateSplices(file00, tcRes.diagnostics))) {
       return None
     }
   } else if opts.tcReport {
@@ -4018,7 +4024,7 @@ pub func pipeCheckFront(
     )
     // A call the mode check's name-based pass already refused is not reported twice.
     val modeDiags = mergeCallDiagnostics(mcRes.diagnostics, tirCallDiags)
-    if gateTo(sink, opts.pkgLabel, opts.filePaths, modeDiags) {
+    if gateTo(sink, opts.pkgLabel, opts.filePaths, relocateSplices(file00, modeDiags)) {
       return None
     }
 
@@ -4373,15 +4379,7 @@ func dropGenericFunctionItems(file: in SourceFile, keepExternWrappers: in Bool):
       kept.add(it)
     }
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = kept,
-    span = file.span
-  )
+  file.copy(items = kept)
 }
 
 /// Whether the member `m` of a record is an in-body method with type parameters of its own.
@@ -4427,15 +4425,7 @@ pub func pipeDropErasedOwnMembers(file: in SourceFile): SourceFile {
       case _ -> kept.add(it)
     }
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = kept,
-    span = file.span
-  )
+  file.copy(items = kept)
 }
 
 /// The file without the helpers the contract elaborator writes for range-typed assignment sites (`__lyric_range_<n>`, D1254): the AST lowering calls one
@@ -4449,15 +4439,7 @@ pub func pipeDropRangeHelpers(file: in SourceFile): SourceFile {
       kept.add(it)
     }
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = kept,
-    span = file.span
-  )
+  file.copy(items = kept)
 }
 
 // The monomorphised file as the backend receives it: negated integer
@@ -6083,15 +6065,7 @@ func applyCovariantSites(file: in SourceFile, syms: in SymbolTable): SourceFile 
   for h in syms.covariantHelpers {
     items.add(funcItem(h))
   }
-  SourceFile(
-    moduleDoc = converted.moduleDoc,
-    files = converted.files,
-    fileAnnotations = converted.fileAnnotations,
-    packageDecl = converted.packageDecl,
-    imports = converted.imports,
-    items = items,
-    span = converted.span
-  )
+  converted.copy(items = items)
 }
 
 /// `file` with each stringified operand of a structured type
@@ -6154,15 +6128,7 @@ func lowerShowSpec(
       items.add(funcItem(h))
     }
   }
-  SourceFile(
-    files = converted.files,
-    moduleDoc = converted.moduleDoc,
-    fileAnnotations = converted.fileAnnotations,
-    packageDecl = converted.packageDecl,
-    imports = converted.imports,
-    items = items,
-    span = converted.span
-  )
+  converted.copy(items = items)
 }
 
 /// `file0`'s declarations with their defaults as the middle end will leave

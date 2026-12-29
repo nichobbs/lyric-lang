@@ -1888,13 +1888,5 @@ pub func deriveFileWithImports(
   if synthsUseJson(synths) and not importsStdPackage(file.imports, "JsonHost") {
     newImports.add(stdPackageImportDecl("JsonHost"))
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = newImports,
-    items = newItems,
-    span = file.span
-  )
+  file.copy(imports = newImports, items = newItems)
 }

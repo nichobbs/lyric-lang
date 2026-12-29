@@ -2880,15 +2880,7 @@ func canonicalizeFileUnitAliases(file: in SourceFile): SourceFile {
         newItems.add(canonicalizeUnitAliasesInItem(file.items[i], aliasName))
         i = i + 1
       }
-      SourceFile(
-        moduleDoc = file.moduleDoc,
-        files = file.files,
-        fileAnnotations = file.fileAnnotations,
-        packageDecl = file.packageDecl,
-        imports = file.imports,
-        items = newItems,
-        span = file.span
-      )
+      file.copy(items = newItems)
     }
   }
 }
@@ -3869,13 +3861,5 @@ pub func elaborateFileWithTypes(
     )
     i = i + 1
   }
-  SourceFile(
-    moduleDoc = canonFile.moduleDoc,
-    files = canonFile.files,
-    fileAnnotations = canonFile.fileAnnotations,
-    packageDecl = canonFile.packageDecl,
-    imports = canonFile.imports,
-    items = newItems,
-    span = canonFile.span
-  )
+  canonFile.copy(items = newItems)
 }

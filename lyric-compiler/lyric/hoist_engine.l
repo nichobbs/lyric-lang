@@ -2498,13 +2498,5 @@ pub func hoistFileWithTypeArgCallees(
     newItems.add(hzRewriteItem(cfg, file.items[j], st))
     j = j + 1
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = newItems,
-    span = file.span
-  )
+  file.copy(items = newItems)
 }

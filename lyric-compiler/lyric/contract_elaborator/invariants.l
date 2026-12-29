@@ -120,15 +120,7 @@ pub func synthesizeInvariantCheckers(file: in SourceFile): SourceFile {
     items.add(added[k])
     k = k + 1
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
+  file.copy(items = items)
 }
 
 func recordFieldNames(members: in List[RecordMember]): List[String] {
@@ -511,7 +503,12 @@ func boundaryExitChecks(
       match checker {
         case Some(c) -> acc.add(
           SpannedExpr(
-            expr = checkerHolds(c, mkPath(p.name, p.span), p.span, boundaryGenericType(p.ty, selfType).isSome()),
+            expr = checkerHolds(
+              c,
+              mkPath(p.name, p.span),
+              p.span,
+              boundaryGenericType(p.ty, selfType).isSome()
+            ),
             span = p.span,
             message = "InvariantViolated: " + owner + " parameter " + p.name
           )

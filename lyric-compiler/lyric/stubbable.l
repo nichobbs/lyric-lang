@@ -436,13 +436,5 @@ func buildImports(file: in SourceFile, stubsAdded: in Bool): List[ImportDecl] {
 pub func stubbableRewriteFile(file: in SourceFile): SourceFile {
   val newItems = synthesiseItemsRespanned(file)
   val stubsAdded = newItems.count > file.items.count
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = buildImports(file, stubsAdded),
-    items = newItems,
-    span = file.span
-  )
+  file.copy(imports = buildImports(file, stubsAdded), items = newItems)
 }
