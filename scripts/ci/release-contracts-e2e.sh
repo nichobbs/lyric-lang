@@ -569,6 +569,54 @@ for target in "${targets[@]}"; do
   fi
 done
 
+# A function with an `out` parameter is checked at the caller too (#10393).
+cat >> "$work/caller/src/money/money.l" <<'EOF2'
+
+pub func fill(n: Int, r: out Int): Unit
+  requires: n > 0
+{
+  r = n
+}
+EOF2
+line=$(grep -n "requires: n > 0" "$work/caller/src/money/money.l" | tail -1 | cut -d: -f1)
+cat > "$work/caller/src/app/app.l" <<'EOF2'
+package App
+
+import Std.Core
+import Money
+
+func main(): Int {
+  var got: Int
+  fill(5, got)
+  println("got ${got}")
+  fill(0, got)
+  return 0
+}
+EOF2
+for target in "${targets[@]}"; do
+  rm -rf "$work/caller/bin"
+  if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+    echo "::error::out caller-check build failed on --target $target" >&2
+    cat "$work/build.log" >&2
+    fail=1
+    continue
+  fi
+  set +e
+  case "$target" in
+    dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+    jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+    native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+  esac
+  status=$?
+  set -e
+  if [[ $status -eq 0 ]] || ! grep -qx "got 5" "$work/run.log" ||
+    ! grep -q "PreconditionViolated: Money.fill requires n > 0, declared at Money/money.l:$line (called at App/app.l:10:" "$work/run.log"; then
+    echo "::error::out caller-check on --target $target: expected the caller's line (exit $status)" >&2
+    cat "$work/run.log" >&2
+    fail=1
+  fi
+done
+
 # The same across a path dependency, which JVM and native compile from source into the consumer (native also as
 # separately compiled objects, where the entry points must be exported).  A dotnet path dependency is a built library,
 # which calls the callee as before.

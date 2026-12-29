@@ -2,7 +2,7 @@
 //!
 //! A direct call of a function of another package of the bundle that has the entry points `Lyric.CallsiteExpand`
 //! appended becomes: bind the arguments, call `__lyric_pre_<f>(args.., site)`, call `__lyric_body_<f>(args..)`.
-//! An `inout` argument is read for the check and passed on as it was, so only a place that can be read twice with no
+//! An `out` argument is passed on unread and an `inout` argument is read for the check and passed on, so only a place that can be read twice with no
 //! effect, and that no later argument can change, is rewritten.
 //! A precondition failure then names the caller's site, and no precondition is evaluated twice. A call inside the
 //! callee's package, through an interface or a function value, or of a function without the entries, is left alone
@@ -113,8 +113,8 @@ func collectEntries(it: in DefPathInterner, pkgs: in List[PackageBuild]): Map[In
     }
     for f in originals {
       val name = match simpleName(it, f.sym) { case Some(n) -> n; case None -> continue }
-      val pre = helperOf(it, pres, preName(name), f, 1)
-      val body = helperOf(it, bodies, bodyName(name), f, 0)
+      val pre = helperOf(it, pres, preName(name), f, valueParams(f), 1)
+      val body = helperOf(it, bodies, bodyName(name), f, f.params, 0)
       match pre {
         case Some(p) -> match body {
           case Some(b) -> match symEntryOf(pb, p.sym) {
@@ -163,13 +163,27 @@ func packageOf(it: in DefPathInterner, sym: in SymbolId): String {
   }
 }
 
+// The parameters a precondition entry takes: all but the `out` ones, which have no value yet.
+func valueParams(f: in TFnDecl): List[TParamDecl] {
+  val res: List[TParamDecl] = newList()
+  for p in f.params {
+    match p.mode {
+      case TMOut -> ()
+      case _ -> res.add(p)
+    }
+  }
+  res
+}
+
+// The helper of `f` called `name` whose parameters are `params` plus `extra` more.
 func helperOf(
-  it: in DefPathInterner, helpers: in List[TFnDecl], name: in String, f: in TFnDecl, extra: in Int
+  it: in DefPathInterner, helpers: in List[TFnDecl], name: in String, f: in TFnDecl, params: in List[TParamDecl],
+  extra: in Int
 ): Option[TFnDecl] {
   val found: List[TFnDecl] = newList()
   for h in helpers {
     match simpleName(it, h.sym) {
-      case Some(n) -> if n == name and h.params.count == f.params.count + extra and h.typeParams.count == f.typeParams.count {
+      case Some(n) -> if n == name and h.params.count == params.count + extra and h.typeParams.count == f.typeParams.count {
         found.add(h)
       }
       case None -> ()
@@ -181,8 +195,8 @@ func helperOf(
   for h in found {
     var same = true
     var i = 0
-    while i < f.params.count {
-      if not tyEq(h.params[i].local.ty, f.params[i].local.ty) {
+    while i < params.count {
+      if not tyEq(h.params[i].local.ty, params[i].local.ty) {
         same = false
       }
       i = i + 1
@@ -237,7 +251,7 @@ func stablePlace(p: in TPlace): Bool {
   }
 }
 
-// Every `inout` place is stable and no argument after it runs code, which could change what the place names.
+// Every `inout` and `out` place is stable and no argument after it runs code, which could change what the place names.
 func inoutPlacesStable(args: in List[TArg]): Bool {
   var seen = false
   for a in args {
@@ -253,7 +267,12 @@ func inoutPlacesStable(args: in List[TArg]): Bool {
           return false
         }
       }
-      case TArgOut(_) -> return false
+      case TArgOut(place) -> {
+        if not stablePlace(place) {
+          return false
+        }
+        seen = true
+      }
     }
   }
   true
@@ -313,7 +332,7 @@ func rewriteCall(c: in Ctx, it: in DefPathInterner, entries: in Map[Int, Entry],
               reads.add(a)
               preArgs.add(TArgIn(value = placeRead(c, place, e.span)))
             }
-            case TArgOut(_) -> return e
+            case TArgOut(_) -> reads.add(a)
           }
         }
         preArgs.add(
