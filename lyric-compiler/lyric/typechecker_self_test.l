@@ -16666,3 +16666,10 @@ test "a renamed type qualifier of a dot-named function is typed without the alia
     "a renamed type qualifier of a dot-named function"
   )
 }
+
+// #10420: a type alias qualifies a union or enum case as the type itself does.
+test "a type alias qualifies union and enum cases" {
+  val src = "package P\nunion U { case A(n: Int); case B }\nalias V = U\nenum E { case X; case Y }\nalias F = E\nfunc f(u: in V): Int { match u { case V.A(n) -> n; case V.B -> 0 } }\nfunc g(): V { V.B }\nfunc h(): Int { f(V.A(n = 1)) }\nfunc k(): F { F.X }\nfunc m(e: in F): Int { match e { case F.X -> 1; case F.Y -> 2 } }\n"
+  val cr = parseCheck(src)
+  assertEqualInt(diagCount(cr), 0, "alias-qualified cases: no errors")
+}

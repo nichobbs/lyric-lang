@@ -9227,6 +9227,17 @@ func ambiguousBareEnumCaseMessage(caseName: in String, currentPkg: in String, de
 // binds dot-named functions of; left untyped, `val c = Color.Red; c.num()`
 // reached codegen unresolved.  A local named like the type is a field chain,
 // not a type.
+// The type `name` stands for when it is a type alias of a named type (#10420),
+// or `None`.
+func aliasTargetSymbol(tbl: in SymbolTable, name: in String): Option[Symbol] {
+  val target = canonicalOwnerName(tbl, name)
+  if target == name {
+    None
+  } else {
+    symTableTryFindOne(tbl, target)
+  }
+}
+
 func qualifiedEnumCaseType(sc: in Scope, tbl: in SymbolTable, recv: in Expr, name: in String): Option[Type] {
   val segs: List[String] = newList()
   if not flattenCalleePathSegs(recv, segs) or segs.count == 0 {
@@ -9272,6 +9283,13 @@ func qualifiedEnumCaseType(sc: in Scope, tbl: in SymbolTable, recv: in Expr, nam
       // The declaration a written `Mode` resolves to, so the case's type is
       // the parameter and annotation type of its own enum.
       found = match symTableTryFindOne(tbl, typeName) {
+        case Some(one) -> match one.kind { case DKEnum(_, _) -> Some(value = one); case _ -> None }
+        case None -> None
+      }
+    }
+    // `F.X` for `alias F = E` names a case of `E` (#10420).
+    if candidates.count == 0 {
+      found = match aliasTargetSymbol(tbl, typeName) {
         case Some(one) -> match one.kind { case DKEnum(_, _) -> Some(value = one); case _ -> None }
         case None -> None
       }
@@ -9415,7 +9433,10 @@ func qualifiedUnionCaseSymbol(sc: in Scope, tbl: in SymbolTable, recv: in Expr, 
   val typeName = segs[segs.count - 1]
   var usym: Option[Symbol] = None
   if segs.count == 1 {
-    usym = symTableTryFindOne(tbl, typeName)
+    usym = match aliasTargetSymbol(tbl, typeName) {
+      case Some(target) -> Some(value = target)
+      case None -> symTableTryFindOne(tbl, typeName)
+    }
   } else {
     usym = symTableTryFindInPackage(tbl, qualifierOfSegs(segs), typeName)
   }
@@ -12478,7 +12499,8 @@ func unionCaseSymbolForScrutinee(
                   }
                   val pkgPrefix = modulePathJoin(pkgSegs)
                   val actualUnionName = match parentUnionDeclOf(tbl, scrParent) { case Some(pu) -> pu.name; case None -> scrCaseName }
-                  val tierB = actualUnionName == unionName and (pkgPrefix.length == 0 or scrCands[sci].originPackage == pkgPrefix)
+                  val tierB = actualUnionName == canonicalOwnerName(tbl, unionName) and
+                    (pkgPrefix.length == 0 or scrCands[sci].originPackage == pkgPrefix)
                   // (c) the qualifier is an alias, or a package that re-exports the declaring one (`pub use`), as the
                   // resolver answers it (#9141): `case L.Dot` with `import Lib as L` and `pub use Lib.Client`.
                   val tierC = match symTableQualifiedCase(tbl, flatSegs) {
@@ -12570,7 +12592,8 @@ func unionCaseSymbolForScrutinee(
                     pj = pj + 1
                   }
                   val pkgPrefix = modulePathJoin(pkgSegs)
-                  val tierB = sname == enumName and (pkgPrefix.length == 0 or scrCands[sci].originPackage == pkgPrefix)
+                  val tierB = sname == canonicalOwnerName(tbl, enumName) and
+                    (pkgPrefix.length == 0 or scrCands[sci].originPackage == pkgPrefix)
                   if not (tierA or tierB) {
                     diag.add(
                       errorDiagnostic(
