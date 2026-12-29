@@ -609,8 +609,7 @@ test "an impl of an imported type alias dispatches on the aliased record and uni
     NativeSourcePackage(
       name = "A.Base",
       sources = [
-        "package A.Base\n" + "pub record Cell {\n" + "  v: Int\n" + "}\n" +
-          "pub union Pick {\n" +
+        "package A.Base\n" + "pub record Cell {\n" + "  v: Int\n" + "}\n" + "pub union Pick {\n" +
           "  case One\n" +
           "  case Two\n" +
           "}\n" +
@@ -623,8 +622,7 @@ test "an impl of an imported type alias dispatches on the aliased record and uni
     NativeSourcePackage(
       name = "A.App",
       sources = [
-        "package A.App\n" + "import A.Base\n" + "import Std.Core\n" +
-          "interface Weighed {\n" +
+        "package A.App\n" + "import A.Base\n" + "import Std.Core\n" + "interface Weighed {\n" +
           "  func weight(): Int\n" +
           "}\n" +
           "impl Weighed for Slot {\n" +

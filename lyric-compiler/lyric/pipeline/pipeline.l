@@ -1469,9 +1469,7 @@ pub func canonicalImplTargets(file: in SourceFile, importedPkgs: in List[Importe
 }
 
 /// The type the alias `target` names, or None when `target` is not such an alias.
-func aliasedImplTarget(
-  raw: in Map[String, TypeExpr], ownTypes: in List[String], target: in TypeExpr
-): Option[TypeExpr] {
+func aliasedImplTarget(raw: in Map[String, TypeExpr], ownTypes: in List[String], target: in TypeExpr): Option[TypeExpr] {
   match target.kind {
     case TRef(path) -> {
       if path.segments.count == 0 {
