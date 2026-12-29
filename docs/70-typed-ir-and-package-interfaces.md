@@ -1179,8 +1179,8 @@ bare-name resolution) read each file's own or receive resolved symbols
   Status of 4a headers (D1620, #8894 slice 3): `CodegenUnit` carries the typed declarations (D1615), and
   non-generic records, unions, protected, distinct and opaque types and `extern func` declarations are laid out
   from them, with unchanged LLVM IR.  Function headers, module values, non-generic interface slots and protected
-  wrappers are typed from TIR too (D1621).  Generic instantiation, generic interfaces and `impl` targets still read
-  the AST, so the native alias pass stays until they move.
+  wrappers are typed from TIR too (D1621), and generic instances and by-value classification are laid out from
+  them (D1622).  `impl` targets still read the AST, so the native alias pass stays until they move.
 
 ### Phase 5: package interfaces
 

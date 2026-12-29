@@ -890,7 +890,7 @@ func primNType(k: in Tir.TPrimKind): NType {
   }
 }
 
-/// `t` as `typeToNOpt` lowers the same written type, or None for a type native has no layout for.
+/// The LLVM type of `t`, or None for a type native has no layout for.
 func tyToNOpt(ctx: in Ctx, t: in Tir.Ty): Option[NType] {
   match t {
     case Tir.TPrim(k) -> Some(value = primNType(k))
@@ -4806,7 +4806,7 @@ func genericQualifiedKey(ctx: in Ctx, key: in String): String {
 
 /// Registry accessors that never bind a pattern under an Option-typed
 /// return context (the stage-0 seed mis-types such bindings, #4631
-/// family — see lookupHeapType's note).
+/// family).
 func mustGetGenericUnion(ctx: in Ctx, key: in String): UnionDecl {
   match mapGet(ctx.genericUnionDefs, key) {
     case Some(d) -> d
@@ -6798,7 +6798,7 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
         }
       }
     }
-    // `Never` is `Unit`'s void in a layout (`typeToN`), so `Result[Never, String]` is laid out as the AST path does.
+    // `Never` is `Unit`'s void in a layout, so `Result[Never, String]` is laid out like `Result[Unit, String]`.
     case Tir.TNever -> Some(value = NVoid)
     case Tir.TFunc(ps, r, isAsync) -> {
       if isAsync {
@@ -9806,7 +9806,7 @@ pub func codegenNativeBundle(
     usesAsync = newList()
   )
   // Type definitions and synthesised functions accumulate on the ctx so
-  // lazy generic instantiation (typeToN during lowering) can append.
+  // lazy generic instantiation during lowering can append.
   val fns = ctx.moduleFns
   val types = ctx.moduleTypeDefs
   val sFields: List[NType] = newList()
@@ -11703,7 +11703,7 @@ func substSelfInFn(fn: in FunctionDecl, recordName: in String): FunctionDecl {
 // self-hosted compiler runs on .NET so it cannot call the target runtime's
 // lyric_mutex_size() at codegen time — see the decision log, D-N-017).
 // `ctx.protectedRecNames` marks which `recordDefs` entries need this
-// treatment; `typeToN` / field access / construction otherwise reuse the
+// treatment; layout / field access / construction otherwise reuse the
 // exact record machinery unchanged (`self: in ProtectedType` resolves
 // through `ctx.recordDefs` exactly like a record receiver).
 //
@@ -11828,8 +11828,7 @@ pub func collectProtectedMethods(pkgName: in String, decl: in ProtectedTypeDecl,
         // #7585: an entry's own `Self`-typed params/return (e.g. `other: in
         // Self`, `fresh(): Self`) are NOT substituted upstream the way a
         // record impl method's are (`collectImplMethods`); substitute here
-        // so the inner function's declared signature — resolved via
-        // `typeToN` like any other function — is the concrete protected
+        // so the inner function's declared signature is the concrete protected
         // type, not a bare `TSelf` (which only the INTERFACE's own erased
         // vtable slot signature should ever see).
         fns.add(
@@ -12761,11 +12760,8 @@ func registerIfaceInfo(ctx: in Ctx, pkg: in String, name: in String, info: in NI
     ctx.ifaceInfos.remove(qualified)
   }
   ctx.ifaceInfos.add(qualified, info)
-  // #4900: `typeToN`'s `TRef` case joins a single-segment type path to
-  // itself (`modulePathJoin` of one segment is that segment), so the bare
-  // name below is not a mere fallback — it is the ONLY key consulted for
-  // the overwhelmingly common unqualified interface reference (`x: in
-  // Shape`, not `x: in Pkg.Shape`).  Silently letting a second same-bare-
+  // #4900: an `impl` names its interface by the written bare name, so the bare
+  // name below is not a mere fallback.  Silently letting a second same-bare-
   // name interface from a different package overwrite it (now reachable
   // via a multi-package `--target native` build, `compileProjectToNativeWithFlags`
   // fully lowers every own package, #6809) would route calls through the
