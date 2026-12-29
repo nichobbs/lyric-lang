@@ -467,6 +467,9 @@ pub record SymbolTable {
   /// Keyed by `SymbolId` (not simple name) so a same-simple-name interface in a
   /// different package can never satisfy the check (#2303 soundness).
   impls: List[ImplPair]
+  /// The members of `impl`s for a type another package declares (#10456), keyed `"<type id>|<method>"`.  A direct
+  /// call on the type is that member, not an interface dispatch.
+  foreignImplMembers: Map[String, ForeignImplMember]
   /// `toString(SymbolId.id)` → declared name of an *imported* opaque type.
   /// Side index populated by `symTableAdd` so `importedOpaqueName` (called
   /// once per `EMatch`) is O(1) instead of a full symbol scan (#2027).
@@ -1168,6 +1171,12 @@ pub record OpenBindingSite {
   argIdx: List[Int]
 }
 
+/// A member of an `impl` for another package's type: the package of the `impl` and the member's symbol.
+pub record ForeignImplMember {
+  pkg: String
+  sym: SymbolId
+}
+
 pub record ImplPair {
   target: SymbolId
   iface: SymbolId
@@ -1208,6 +1217,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     scopePkg = newList(),
     scopeImports = newList(),
     impls = newList(),
+    foreignImplMembers = newMap(),
     importedOpaqueNames = newMap(),
     unionDeclIndex = newMap(),
     unionDeclList = newList(),

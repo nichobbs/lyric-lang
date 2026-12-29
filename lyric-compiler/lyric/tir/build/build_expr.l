@@ -25,6 +25,7 @@ import Lyric.Tir
 import Lyric.Tir as TirT
 import Lyric.Iface
 import Lyric.Tir.Walk
+import Lyric.ImplAdapters.{adapterField, adapterPrefix}
 import Lyric.Fmt as Fmt
 
 /// The builder's state for one function: the lexical scopes of locals, the
@@ -4238,6 +4239,27 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
   }
 }
 
+/// `x is T` on a value of type `ty`.  A `T` an interface reaches through an adapter (#10456) is matched as the
+/// adapter, whose wrapped value `x` then matches.
+func typeTestPat(env: in BuildEnv, p: in Pattern, ty: in Ty, ip: in TPat): TPat {
+  val direct = mkPat(p, ty, TpTypeTest(inner = ip, ty = ip.ty))
+  val iface = match ty { case TNamed(i, _) -> i; case _ -> return direct }
+  match ip.ty {
+    case TNamed(src, args) -> match adapterFor(env, src, args, iface) {
+      case Some(a) -> {
+        val (sym, targs) = a
+        val wrapped = TNamed(sym, targs)
+        val fields: List[TFieldPat] = newList()
+        fields.add(TFieldPat(field = FieldRef(owner = sym, name = adapterField, index = 0), pat = ip))
+        val unwrap = TPat(id = freshNodeId(env), ty = wrapped, span = p.span, kind = TpRecord(sym = sym, fields = fields))
+        mkPat(p, ty, TpTypeTest(inner = unwrap, ty = wrapped))
+      }
+      case None -> direct
+    }
+    case _ -> direct
+  }
+}
+
 func mkPat(p: in Pattern, ty: in Ty, kind: in TPatKind): TPat {
   TPat(id = NodeId(id = p.nodeId), ty = ty, span = p.span, kind = kind)
 }
@@ -4628,7 +4650,7 @@ func buildPat(env: in BuildEnv, p: in Pattern): Option[TPat] {
     // `case x is T`: the checker types the inner pattern at the tested type `T`, so that
     // type is the test's.
     case PTypeTest(inner, _) -> match buildPat(env, inner) {
-      case Some(ip) -> Some(value = mkPat(p, ty, TpTypeTest(inner = ip, ty = ip.ty)))
+      case Some(ip) -> Some(value = typeTestPat(env, p, ty, ip))
       case None -> None
     }
     case PConstRef(_) -> match refSite(env.ctx, p.nodeId) {
@@ -8915,7 +8937,76 @@ pub func convKindOf(from: in Ty, to: in Ty): Option[ConvKind] {
 }
 
 func convertNode(env: in BuildEnv, t: in TExpr, to: in Ty, k: in ConvKind): TExpr {
-  TExpr(id = freshNodeId(env), ty = to, span = t.span, kind = XConvert(kind = k, inner = t))
+  val inner = match k {
+    case CvUpcast(iface) -> wrapForeign(env, t, iface)
+    case _ -> t
+  }
+  TExpr(id = freshNodeId(env), ty = to, span = t.span, kind = XConvert(kind = k, inner = inner))
+}
+
+/// `t` inside its adapter when its type gets `iface` from an `impl` of another package's type (#10456): the adapter
+/// record `Lyric.ImplAdapters` declared is what implements the interface.  `t` itself for any other value.
+func wrapForeign(env: in BuildEnv, t: in TExpr, iface: in SymbolId): TExpr {
+  match t.ty {
+    case TNamed(src, args) -> match adapterFor(env, src, args, iface) {
+      case Some(a) -> {
+        val fields: List[TExpr] = newList()
+        fields.add(t)
+        val (sym, targs) = a
+        TExpr(id = freshNodeId(env), ty = TNamed(sym, targs), span = t.span, kind = XConstruct(sym = sym, fields = fields))
+      }
+      case None -> t
+    }
+    case _ -> t
+  }
+}
+
+/// The adapter record, at its type arguments, that implements `iface` for the type `src` at `args`, or None.
+func adapterFor(env: in BuildEnv, src: in SymbolId, args: in List[Ty], iface: in SymbolId): Option[(SymbolId, List[Ty])] {
+  val tbl = env.ctx.tbl
+  for p in tbl.impls {
+    if symbolIdEq(p.iface, iface) and not symbolIdEq(p.target, src) and isAdapterSym(tbl, p.target) {
+      match recordFieldTysOf(env, p.target) {
+        case Some(fieldTys) -> if fieldTys.count == 1 {
+          match fieldTys[0] {
+            case TNamed(wrapped, params) -> if symbolIdEq(wrapped, src) and params.count == args.count {
+              val names = recordGenericNamesOf(tbl, p.target)
+              val targs: List[Ty] = newList()
+              var i = 0
+              while i < names.count {
+                var found: Option[Ty] = None
+                var j = 0
+                while j < params.count {
+                  match params[j] {
+                    case TParam(_, index) -> if index == i { found = Some(value = args[j]) }
+                    case _ -> ()
+                  }
+                  j = j + 1
+                }
+                match found {
+                  case Some(ty) -> targs.add(ty)
+                  case None -> return None
+                }
+                i = i + 1
+              }
+              return Some(value = (p.target, targs))
+            }
+            case _ -> ()
+          }
+        }
+        case None -> ()
+      }
+    }
+  }
+  None
+}
+
+/// Whether `sym` is an adapter record of `Lyric.ImplAdapters`.
+func isAdapterSym(tbl: in SymbolTable, sym: in SymbolId): Bool {
+  match symbolOfDefId(tbl, sym) {
+    case Some(s) -> Str.startsWith(s.name, adapterPrefix)
+    case None -> false
+  }
 }
 
 /// Whether the integer literal value `v` is in the range of the integer type `k`, for a type no `Int` widens to

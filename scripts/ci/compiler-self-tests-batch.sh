@@ -173,6 +173,7 @@ declare -A WEIGHT=(
   [scripts/ci/msil-impl-inherits-foreign-e2e.sh]=40
   [scripts/ci/package-cycle-e2e.sh]=6
   [scripts/ci/reexported-iface-impl-e2e.sh]=12
+  [scripts/ci/foreign-impl-e2e.sh]=40
 )
 selftest_files=(
   lyric-compiler/lyric/lexer_self_test.l
@@ -473,6 +474,7 @@ e2e_entries=(
   scripts/ci/template-restored-e2e.sh
   scripts/ci/package-cycle-e2e.sh
   scripts/ci/reexported-iface-impl-e2e.sh
+  scripts/ci/foreign-impl-e2e.sh
   scripts/ci/search-consumer-e2e.sh
   scripts/ci/println-stringify-e2e.sh
   scripts/ci/multi-file-package-merge-e2e.sh

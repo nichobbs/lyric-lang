@@ -294,6 +294,8 @@ bash scripts/ci/install-tool.sh apt libx11-dev libxext-dev libxcursor-dev libxi-
 LYRIC_BIN="$lyric_bin" bash scripts/ci/test-package-order-e2e.sh native
 LYRIC_BIN="$lyric_bin" bash scripts/ci/package-cycle-e2e.sh native
 LYRIC_BIN="$lyric_bin" bash scripts/ci/reexported-iface-impl-e2e.sh native
+# #10456: an impl of a local interface for a type another package declares.
+LYRIC_BIN="$lyric_bin" bash scripts/ci/foreign-impl-e2e.sh native
 # #10222: a call to a method of an impl whose interface is written qualified.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-qualified-impl-e2e.sh
 sdl3_prefix="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sdl3"

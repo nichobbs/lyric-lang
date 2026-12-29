@@ -33,6 +33,7 @@ import Std.Core
 import Std.Collections
 import Std.String as String
 import Lyric.Parser
+import Lyric.ImplAdapters.{isForeignImplTarget}
 import Lyric.Lexer
 import Lyric.RestoredPackages
 import Lyric.Weaver as Weaver
@@ -24301,6 +24302,12 @@ pub func collectImplEntriesMsil(cctx: in CodegenCtx, file: in SourceFile, pkgNam
   while i < file.items.count {
     match file.items[i].kind {
       case IImpl(decl) -> {
+        // An impl for another package's type adds nothing to that class: its members are static methods of the
+        // package's `__TirInstances` class (#10456), and the interface is implemented by the adapter record.
+        if isForeignImplTarget(file, decl) {
+          i = i + 1
+          continue
+        }
         val targetName = implTargetNameMsil(decl, pkgName)
         val targetGenerics = implTargetGenericsMsil(decl)
         val ifaceName = implIfaceNameMsil(cctx, decl, pkgName)
