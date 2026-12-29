@@ -170,3 +170,29 @@ test "a protected entry still keeps the type invariant (#7529)" {
   val s = Stock()
   assertPanics("entry driving the level negative", { -> s.add(-9) })
 }
+
+// #10442: `self.<field>` in an invariant names the same field as the bare name.
+record Counted {
+  n: Int
+  invariant: self.n >= 0
+}
+
+opaque type Balance {
+  cents: Long
+  invariant: self.cents >= 0 and cents < 1000
+}
+
+func balance(cents: in Long): Balance {
+  Balance(cents = cents)
+}
+
+test "an invariant that reads self.<field> is checked at construction" {
+  assertEqualInt(Counted(n = 3).n, 3, "a valid value constructs")
+  assertPanicsWith("self.n", "invariant self.n >= 0", { -> val _ = Counted(n = -1) })
+  val _ = balance(5i64)
+  assertPanicsWith(
+    "opaque self.cents",
+    "InvariantViolated: Lyric.InvariantSelfTest.Balance",
+    { -> val _ = balance(-1i64) }
+  )
+}
