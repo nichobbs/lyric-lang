@@ -6036,15 +6036,6 @@ func lowerShowSpec(
   converted.copy(items = items)
 }
 
-/// `file0` with each unannotated module `val` annotated with its checked type,
-/// for a backend that must know another package's values before that
-/// package's own middle end has run (the JVM bundle, #7777).  The check's
-/// diagnostics are dropped: the package's real middle end reports them.
-pub func pipeCheckedModuleVals(file0: in SourceFile, importedPkgs: in List[ImportedPackage]): SourceFile {
-  val tcRes = checkWithImportedPackages(file0, importedPkgs)
-  annotateModuleVals(file0, tcRes.symbols.moduleValTypes)
-}
-
 /// `file` with the bare calls of its parameter defaults (functions and `impl`
 /// methods) written as calls to the package-qualified function the checker
 /// resolved them to (`sites`), and nothing else changed.  A backend that
