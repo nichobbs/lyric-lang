@@ -429,6 +429,33 @@ test "emitProject imported record alias in a consumer signature (JVM)" {
   assertEqual(Str.trim(result.stdout), "3", "alias_rec_jvm: stdout matches expected")
 }
 
+// A woven template's imports do not reach the consumer's own code (#8894).
+func templateImportLeakPkgs(): List[Emitter.ProjectPackage] {
+  val pkgs: List[Emitter.ProjectPackage] = newList()
+  pkgs.add(mkProjectPkg("AspLeak.Help", "package AspLeak.Help\n\npub func bonus(): Int { 100 }\n"))
+  pkgs.add(
+    mkProjectPkg(
+      "AspLeak.Lib",
+      "package AspLeak.Lib\n\nimport AspLeak.Help\n\npub aspect Add {\n  matches: name like \"*\"\n" +
+        "  around(args) -> ret {\n    ret = proceed(args)\n    ret = ret + bonus()\n  }\n}\n"
+    )
+  )
+  pkgs.add(
+    mkProjectPkg(
+      "AspLeak.App",
+      "package AspLeak.App\n\nimport AspLeak.Lib\n\naspect A from AspLeak.Lib.Add {\n  matches: name like \"work\"\n}\n\n" +
+        "func work(): Int { 1 }\n\nfunc direct(): Int { bonus() }\n\nfunc main(): Unit {\n  println(work())\n}\n"
+    )
+  )
+  pkgs
+}
+
+test "emitProject woven template imports do not reach the consumer's own code (MSIL)" {
+  val result = runEmitProject("asp-leak-msil", templateImportLeakPkgs(), "AspLeak")
+  assertTrue(result.exitCode != 0, "asp_leak_msil: the build must reject the unimported name")
+  assertTrue(Str.contains(result.stderr, "T0020"), "asp_leak_msil: T0020 (stderr=" + result.stderr + ")")
+}
+
 // ─── Dot-named overloads that both fit by argument count (#8880) ─────────────
 func dotNamedOverloadPkgs(): List[Emitter.ProjectPackage] {
   val pkgs: List[Emitter.ProjectPackage] = newList()
