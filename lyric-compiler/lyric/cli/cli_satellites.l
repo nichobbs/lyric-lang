@@ -141,7 +141,13 @@ func buildVariant(
 /// What building a library for `triple` needs.  Only objects are compiled, so no SDK or system library of the target
 /// is needed.
 pub func tripleBuildRequirement(triple: in String): String {
-  val backEnd = if Str.startsWith(triple, "aarch64-") { "AArch64" } else { "X86" }
+  val backEnd = if Str.startsWith(triple, "aarch64-") {
+    "AArch64"
+  } else if Str.startsWith(triple, "wasm32-") {
+    "WebAssembly"
+  } else {
+    "X86"
+  }
   val archiver = if Str.contains(triple, "apple") { "llvm-ar (on macOS, Xcode's libtool)" } else { "llvm-ar" }
   "a clang with the " + backEnd + " back end (`clang --print-targets` lists them) and " + archiver
 }

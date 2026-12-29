@@ -1718,12 +1718,9 @@ test "[native] publish_triples narrows the published triples and is checked (doc
     case Some(nc) -> assertEqualInt(nc.publishTriples.count, 0, "absent means every triple")
     case None -> assertTrue(false, "expected a [native] configuration")
   }
-  assertEqualInt(satelliteTriples().count, 5, "the triples a satellite can be built for")
-  for bad in ["publish_triples = []", "publish_triples = \"x86_64-unknown-linux-gnu\"", "publish_triples = [\"wasm32-wasip1\"]", "publish_triples = [\"x86_64-unknown-linux-gnu\", \"x86_64-unknown-linux-gnu\"]"] {
+  assertEqualInt(satelliteTriples().count, 6, "the triples a satellite can be built for")
+  for bad in ["publish_triples = []", "publish_triples = \"x86_64-unknown-linux-gnu\"", "publish_triples = [\"x86_64-unknown-linux-gnu\", \"x86_64-unknown-linux-gnu\"]"] {
     assertTrue(isErr(parseManifest(head + bad + "\n", "lyric.toml")), bad)
   }
-  match parseManifest(head + "publish_triples = [\"wasm32-wasip1\"]\n", "lyric.toml") {
-    case Err(e) -> assertTrue(Str.contains(manifestErrorText(e), "not supported yet (#10476)"), manifestErrorText(e))
-    case Ok(_) -> assertTrue(false, "wasm32 is not published yet")
-  }
+  assertTrue(isOk(parseManifest(head + "publish_triples = [\"wasm32-wasip1\"]\n", "lyric.toml")), "wasm32 is published")
 }

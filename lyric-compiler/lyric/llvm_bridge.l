@@ -727,6 +727,9 @@ pub func hostSatelliteTriple(): String {
 
 /// The triple a satellite package of a build for `triple` is named for.
 pub func satelliteTripleFor(triple: in String): String {
+  if isWasmTriple(triple) {
+    return "wasm32-wasip1"
+  }
   val t = nativeStdlibTriple(triple)
   if Str.startsWith(t, "arm64-apple-") {
     "aarch64" + Str.substring(t, 5)
@@ -2038,11 +2041,8 @@ pub func compileProjectToNativeWithShape(
     flags.add("-fsanitize=address")
   }
   if libraryDir.length > 0 {
-    if shape.length > 0 or isWasmTriple(normalizeNativeTriple(triple)) {
-      Console.error(
-        "error[N0027]: " + libraryDirSwitch +
-          " builds libraries for native targets only; libraries for wasm32 are not supported yet (#10476)"
-      )
+    if shape.length > 0 {
+      Console.error("error[N0027]: " + libraryDirSwitch + " builds libraries, not a wasm32 module or component")
       return false
     }
     // A published library the project depends on is read from its satellite, not built.
@@ -2068,7 +2068,7 @@ pub func compileProjectToNativeWithShape(
     return false
   }
   // A dependency package given no sources is consumed from `prebuiltDir` (docs/76 N-P1).
-  if prebuiltDir.length > 0 and shape.length == 0 and not isWasmTriple(normalizeNativeTriple(triple)) {
+  if prebuiltDir.length > 0 and shape.length == 0 {
     return compileAgainstPrebuilt(
       prebuiltDir,
       packages,
@@ -2085,7 +2085,7 @@ pub func compileProjectToNativeWithShape(
       lto
     )
   }
-  if mode.length > 0 and shape.length == 0 and not isWasmTriple(normalizeNativeTriple(triple)) {
+  if mode.length > 0 and shape.length == 0 {
     return compileWithPrebuiltDependencies(
       packages,
       outputPath,

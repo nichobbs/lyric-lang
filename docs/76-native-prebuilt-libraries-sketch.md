@@ -320,8 +320,8 @@ satellite NuGet package per triple** (Q-NP-002). Maven is not involved.
   repository signature, which changes the package bytes. D1581 fixes the byte
   form.
 - **Triples.** All supported triples by default, narrowed by
-  `[native] publish_triples` (Q-NP-009). The supported ones are those of §2.1 except `wasm32-wasip1`, which joins them
-  once a library can be built for it (#10476; `N0027` today). A triple that cannot be built does not stop the publish at once:
+  `[native] publish_triples` (Q-NP-009). The supported ones are those of §2.1; a `wasm32-wasip1` satellite is linked
+  into wasm32 executables, not the `module` or `component` shapes. A triple that cannot be built does not stop the publish at once:
   every triple is tried, and then `B0084` names each that failed, what it needs (a `clang` with its back end and
   `llvm-ar`; only objects are compiled, so no target SDK) and the `publish_triples` line that keeps the rest.
   Nothing is pushed. Any triple or variant that fails to
