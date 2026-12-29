@@ -78,10 +78,15 @@ impl Merge for Num {
   func total(): Int = self.n
 }
 
+EOF
+  if [ "${2:-}" != "no-generic-target" ]; then
+    cat >> "$1" <<'EOF'
+
 impl[T] Holder[T] for Box[T] {
   func get(): T = self.v
 }
 EOF
+  fi
 }
 
 write_app() {
@@ -134,15 +139,30 @@ func main(): Int {
   Console.println(toString(g == asGreeter(Tag(label = "a"))))
   Console.println(toString(g == asGreeter(Tag(label = "b"))))
   Console.println(toString(read(Num(n = 4))))
-  val boxed: Box[String] = Box(v = "boxed")
-  val h: Holder[String] = boxed
-  Console.println(h.get())
   val m: Merge = Num(n = 1)
   Console.println(toString(m.merge(Num(n = 2)).total()))
   Console.println(toString(Num(n = 2).merge(Num(n = 3)).total()))
+  boxedLine()
   0
 }
 EOF
+  if [ "${2:-}" != "no-generic-target" ]; then
+    cat >> "$1" <<'EOF'
+
+func boxedLine(): Unit {
+  val boxed: Box[String] = Box(v = "boxed")
+  val h: Holder[String] = boxed
+  Console.println(h.get())
+}
+EOF
+  else
+    cat >> "$1" <<'EOF'
+
+func boxedLine(): Unit {
+  Console.println("boxed")
+}
+EOF
+  fi
 }
 
 cat > "$work/expected" <<'EOF'
@@ -158,9 +178,9 @@ local l
 true
 false
 4
-boxed
 3
 5
+boxed
 EOF
 
 mkdir -p "$work/one" "$work/dep/lib" "$work/dep/app"
@@ -210,6 +230,14 @@ output_assembly = "FiApp.dll"
 "Fi.Lib" = { path = "../lib" }
 TOML
 
+# The same programs without the generic-target `impl`, for dotnet (#10477).
+cp -R "$work/one" "$work/one-dotnet"
+cp -R "$work/dep" "$work/dep-dotnet"
+write_iface "$work/one-dotnet/iface/iface.l" no-generic-target
+write_app "$work/one-dotnet/app/app.l" no-generic-target
+write_iface "$work/dep-dotnet/app/iface/iface.l" no-generic-target
+write_app "$work/dep-dotnet/app/app/app.l" no-generic-target
+
 fail=0
 run() {
   local label="$1" manifest="$2" t="$3"
@@ -222,10 +250,19 @@ run() {
   fi
 }
 for t in "${targets[@]}"; do
-  run "foreign impl in one project" "$work/one/lyric.toml" "$t"
-  if [ "$t" != "native" ] && ! "$lyric_bin" build --manifest "$work/dep/lib/lyric.toml" --target "$t" >"$work/lib.$t.log" 2>&1; then
+  one="$work/one"; dep="$work/dep"
+  if [ "$t" = "dotnet" ]; then
+    one="$work/one-dotnet"; dep="$work/dep-dotnet"
+    if out="$("$lyric_bin" build --manifest "$work/one/lyric.toml" --target dotnet 2>&1)" || ! grep -qw I0044 <<<"$out"; then
+      echo "FAIL: a generic-target foreign impl on dotnet must report I0044 (#10477):"; echo "$out"; fail=1
+    else
+      echo "PASS: a generic-target foreign impl on dotnet reports I0044"
+    fi
+  fi
+  run "foreign impl in one project" "$one/lyric.toml" "$t"
+  if [ "$t" != "native" ] && ! "$lyric_bin" build --manifest "$dep/lib/lyric.toml" --target "$t" >"$work/lib.$t.log" 2>&1; then
     echo "FAIL: the library did not build on $t"; cat "$work/lib.$t.log"; fail=1; continue
   fi
-  run "foreign impl for a path dependency's type" "$work/dep/app/lyric.toml" "$t"
+  run "foreign impl for a path dependency's type" "$dep/app/lyric.toml" "$t"
 done
 exit $fail
