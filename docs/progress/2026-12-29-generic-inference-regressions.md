@@ -7,3 +7,7 @@ Neither reproduces on current main (MSIL bodies lower from the typed IR, D1073):
   an unrelated one.
 
 `expected_type_inference_self_test.l` and `generic_arg_collection_ctor_self_test.l` pin both on all three targets.
+
+The #9224 test declares a generic record called `Program`, which exposed invalid IL: the record's `Equals` override named
+the class without its arity suffix, so it resolved to the package's own `<Package>.Program` class. Fixed in
+`buildStructuralEqualityOverridesMsil`.
