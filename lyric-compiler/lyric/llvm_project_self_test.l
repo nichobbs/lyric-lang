@@ -535,11 +535,7 @@ test "generic records, unions and interfaces take their field types from their d
     NativeSourcePackage(
       name = "G.Base",
       sources = [
-        "package G.Base\n" +
-          "pub record Vec2 {\n" +
-          "  x: Int\n" +
-          "  y: Int\n" +
-          "}\n" +
+        "package G.Base\n" + "pub record Vec2 {\n" + "  x: Int\n" + "  y: Int\n" + "}\n" +
           "pub alias Point = Vec2\n"
       ]
     )
@@ -548,11 +544,7 @@ test "generic records, unions and interfaces take their field types from their d
     NativeSourcePackage(
       name = "G.Lib",
       sources = [
-        "package G.Lib\n" +
-          "import G.Base\n" +
-          "pub record Tagged[T] {\n" +
-          "  at: Point\n" +
-          "  item: T\n" +
+        "package G.Lib\n" + "import G.Base\n" + "pub record Tagged[T] {\n" + "  at: Point\n" + "  item: T\n" +
           "}\n" +
           "pub union Shape[T] {\n" +
           "  case Empty\n" +
@@ -590,10 +582,7 @@ test "generic records, unions and interfaces take their field types from their d
     NativeSourcePackage(
       name = "G.App",
       sources = [
-        "package G.App\n" +
-          "import G.Lib\n" +
-          "import Std.Core\n" +
-          "func main(): Int {\n" +
+        "package G.App\n" + "import G.Lib\n" + "import Std.Core\n" + "func main(): Int {\n" +
           "  val t = tagged(1)\n" +
           "  val a = t.at.x + t.at.y + t.item\n" +
           "  val b = match shape(2) {\n" +

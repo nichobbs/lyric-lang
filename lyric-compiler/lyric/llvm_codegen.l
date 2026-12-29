@@ -2267,10 +2267,7 @@ func isByValueFieldNType(t: in NType): Bool {
 func classifyByValueTy(st: in NByValState, t: in Tir.Ty): List[NType] {
   val res: List[NType] = newList()
   match t {
-    case Tir.TPrim(k) -> match k {
-      case Tir.TPString -> ()
-      case _ -> res.add(primNType(k))
-    }
+    case Tir.TPrim(k) -> match k { case Tir.TPString -> (); case _ -> res.add(primNType(k)) }
     case Tir.TRefined(under, _, _, _, _, _) -> return classifyByValueTy(st, under)
     // `array[N, T]` of a by-value element is itself by-value (D167).
     case Tir.TArray(len, elem) -> match len {
@@ -2606,14 +2603,7 @@ func classifyByValueRecord(st: in NByValState, pkg: in String, rd: in RecordDecl
   }
   st.results.add(
     irName,
-    NRecInfo(
-      irName = irName,
-      fieldNames = names,
-      fieldTys = tys,
-      fieldDefaults = dflts,
-      declPkg = pkg,
-      byValue = true
-    )
+    NRecInfo(irName = irName, fieldNames = names, fieldTys = tys, fieldDefaults = dflts, declPkg = pkg, byValue = true)
   )
   st.typeDefs.add(NTypeDefn(name = irName, fields = layoutFieldTys(tys)))
   true
@@ -6944,7 +6934,10 @@ func registerTirInstances(
         match a {
           case TLen(n) -> lens.add(n)
           case _ -> match tirInstArg(ctx, known, a) {
-            case Some(n) -> { argTys.add(n); tyArgs.add(a) }
+            case Some(n) -> {
+              argTys.add(n)
+              tyArgs.add(a)
+            }
             case None -> {
               ok = false
               if rounds == 1 and LlvmTir.tirTraceRequested() {
@@ -8666,7 +8659,13 @@ func instantiateTirProtectedMember(
   for a in ii.args {
     match a {
       case TLen(n) -> lens.add(n)
-      case _ -> match tirInstArg(ctx, known, a) { case Some(n) -> { envTys.add(n); tyArgs.add(a) }; case None -> return false }
+      case _ -> match tirInstArg(ctx, known, a) {
+        case Some(n) -> {
+          envTys.add(n)
+          tyArgs.add(a)
+        }
+        case None -> return false
+      }
     }
   }
   // A value-generic protected type is specialised per length before the code generator sees it (`Slots__V2`, D169).
@@ -13630,10 +13629,7 @@ func typedImplSig(ctx: in Ctx, u: in CodegenUnit, decl: in ImplDecl): NImplSig {
       }
     }
     for im in u.ifaceImpls {
-      val named = match im.target {
-        case Tir.TNamed(t, _) -> mapGet(ctx.typeKeys, t.id)
-        case _ -> None
-      }
+      val named = match im.target { case Tir.TNamed(t, _) -> mapGet(ctx.typeKeys, t.id); case _ -> None }
       val ifaceName = match mapGet(ctx.ifaceDecls, im.iface) { case Some(i) -> i.typed.name; case None -> "" }
       val targetKey = match target { case Some(n) -> Some(value = u.pkgName + "." + n); case None -> None }
       if named == targetKey and ifaceName == implIfaceName(decl.iface) {
@@ -13646,7 +13642,8 @@ func typedImplSig(ctx: in Ctx, u: in CodegenUnit, decl: in ImplDecl): NImplSig {
   }
   panic(
     "error[N0037]: internal: no typed declaration of an impl of '" + implIfaceName(decl.iface) + "' in package '" +
-      u.pkgName + "'"
+      u.pkgName +
+      "'"
   )
 }
 
