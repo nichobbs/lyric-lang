@@ -6,11 +6,12 @@ the packages a build compiles, function, method, `impl`, interface and
 bindings are now typed from the typed IR's declarations instead of re-resolved
 from the AST.
 
-Output was compared before and after over the standard library and about thirty
-ecosystem projects. Projects are byte-identical; the full standard library is
-identical in every type, field, signature, local and instruction, and differs
-only in the order of `TypeRef` rows (host types the token pre-scan now types
-correctly, which are interned earlier).
+Output was compared against `main` over the standard library and about thirty
+ecosystem projects, decoding every type, field, method signature, local,
+instruction and type reference. They are identical except the full standard
+library, where two `TypeRef` rows (`HttpResponseMessage`, `JsonDocument`) come
+earlier: the token pre-scan now types them correctly and so interns them first.
+Repeated builds give the same bytes.
 
 Still typed from the AST: restored and standard-library dependencies, `impl`
 interface arguments and external-interface validation, and declarations the
