@@ -3763,12 +3763,7 @@ func stampErrorPositions(env: in BuildEnv, from: in Int, sp: in Span): Unit {
 /// Build the expression `e`, or `None` after recording why in `env.errors`.  An array the checker
 /// recorded as a copy site (`arrayCopySites`, D167: an array read out of a place and stored) is
 /// wrapped in an `XArrayCopy`; the sites a consumer only inspects were removed from the table.
-pub func buildExpr(env: in BuildEnv, written: in Expr): Option[TExpr] {
-  // A reference through an import head is built as the checker expanded it.
-  val e = match mapGet(env.ctx.tbl.canonicalByNode, written.nodeId) {
-    case Some(c) -> c
-    case None -> written
-  }
+pub func buildExpr(env: in BuildEnv, e: in Expr): Option[TExpr] {
   val errorsBefore = env.errors.count
   // A node spliced from a template resolves its names by the template file's scope (#8894).
   val savedNodeFile = symTableEnterNodeFile(env.ctx.tbl, e.span)

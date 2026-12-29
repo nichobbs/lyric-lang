@@ -14790,7 +14790,7 @@ func canonicalRef(sc: in Scope, tbl: in SymbolTable, e: in Expr): Expr {
         return e
       }
       match symTableExpandImportHead(tbl, p.segments, e.span) {
-        case Some(full) -> e.copy(kind = EPath(path = p.copy(segments = full)))
+        case Some(full) -> expandedRef(tbl, e.copy(kind = EPath(path = p.copy(segments = full))))
         case None -> e
       }
     }
@@ -14801,45 +14801,56 @@ func canonicalRef(sc: in Scope, tbl: in SymbolTable, e: in Expr): Expr {
           segs.add(seg)
         }
         segs.add(member)
-        e.copy(kind = EPath(path = ModulePath(segments = segs, span = e.span)))
+        expandedRef(tbl, e.copy(kind = EPath(path = ModulePath(segments = segs, span = e.span))))
       }
-      case None -> match recv.kind {
-      case EPath(p) -> {
-        if p.segments.count == 0 or isSome(scopeTryFind(sc, p.segments[0])) {
-          return e
-        }
-        match symTableExpandImportHead(tbl, p.segments, e.span) {
-          case Some(full) -> {
-            val inner = recv.copy(kind = EPath(path = p.copy(segments = full)))
-            e.copy(kind = EMember(receiver = inner, memberName = member))
-          }
-          case None -> {
-            if p.segments.count > 1 {
-              return e
-            }
-            // `A.x` for an alias `A` is the qualified name `P.x`.
-            val joined: List[String] = newList()
-            joined.add(p.segments[0])
-            joined.add(member)
-            match symTableExpandImportHead(tbl, joined, e.span) {
-              case Some(full) -> e.copy(kind = EPath(path = p.copy(segments = full, span = e.span)))
-              case None -> e
-            }
-          }
-        }
-      }
-      case _ -> e.copy(
-        kind = EMember(
-          receiver = canonicalRef(sc, tbl, recv),
-          memberName = member
-        )
-      )
-    }
+      case None -> canonicalMember(sc, tbl, e, recv, member)
     }
     case EIndex(base, indices) -> e.copy(kind = EIndex(receiver = canonicalRef(sc, tbl, base), indices = indices))
     case ETypeApp(fn, args) -> e.copy(kind = ETypeApp(fn = canonicalRef(sc, tbl, fn), args = args))
     case ECall(fn, args) -> e.copy(kind = ECall(fn = canonicalRef(sc, tbl, fn), args = args))
     case _ -> e
+  }
+}
+
+// Record the expanded form `ref` of a path under its node, for the passes after the check.
+func expandedRef(tbl: in SymbolTable, ref: in Expr): Expr {
+  if ref.nodeId > 0 {
+    if tbl.canonicalByNode.containsKey(ref.nodeId) {
+      tbl.canonicalByNode.remove(ref.nodeId)
+    }
+    tbl.canonicalByNode.add(ref.nodeId, ref)
+  }
+  ref
+}
+
+// `canonicalRef` of the member `e` = `recv.member` whose receiver is no whole package qualifier.
+func canonicalMember(sc: in Scope, tbl: in SymbolTable, e: in Expr, recv: in Expr, member: in String): Expr {
+  match recv.kind {
+    case EPath(p) -> {
+      if p.segments.count == 0 or isSome(scopeTryFind(sc, p.segments[0])) {
+        return e
+      }
+      match symTableExpandImportHead(tbl, p.segments, e.span) {
+        case Some(full) -> {
+          val inner = recv.copy(kind = EPath(path = p.copy(segments = full)))
+          expandedRef(tbl, e.copy(kind = EMember(receiver = inner, memberName = member)))
+        }
+        case None -> {
+          if p.segments.count > 1 {
+            return e
+          }
+          // `A.x` for an alias `A` is the qualified name `P.x`.
+          val joined: List[String] = newList()
+          joined.add(p.segments[0])
+          joined.add(member)
+          match symTableExpandImportHead(tbl, joined, e.span) {
+            case Some(full) -> expandedRef(tbl, e.copy(kind = EPath(path = p.copy(segments = full, span = e.span))))
+            case None -> e
+          }
+        }
+      }
+    }
+    case _ -> e.copy(kind = EMember(receiver = canonicalRef(sc, tbl, recv), memberName = member))
   }
 }
 
@@ -14912,35 +14923,6 @@ func canonicalArms(tbl: in SymbolTable, arms: in List[MatchArm]): List[MatchArm]
   res
 }
 
-// Record the expanded form of `e`, when `ref` differs from it, for the typed-IR builder.
-func recordCanonicalRef(tbl: in SymbolTable, e: in Expr, ref: in Expr): Unit {
-  if e.nodeId <= 0 or not refChanged(e, ref) {
-    return
-  }
-  if tbl.canonicalByNode.containsKey(e.nodeId) {
-    tbl.canonicalByNode.remove(e.nodeId)
-  }
-  tbl.canonicalByNode.add(e.nodeId, ref)
-}
-
-// Whether `canonicalRef` expanded a path of `e`.
-func refChanged(e: in Expr, ref: in Expr): Bool {
-  match e.kind {
-    case EPath(p) -> match ref.kind {
-      case EPath(q) -> p.segments.count != q.segments.count or modulePathJoin(p.segments) != modulePathJoin(q.segments)
-      case _ -> true
-    }
-    case EMember(r, _) -> match ref.kind {
-      case EMember(rr, _) -> refChanged(r, rr)
-      case _ -> true
-    }
-    case EIndex(b, _) -> match ref.kind { case EIndex(rb, _) -> refChanged(b, rb); case _ -> true }
-    case ETypeApp(f, _) -> match ref.kind { case ETypeApp(rf, _) -> refChanged(f, rf); case _ -> true }
-    case ECall(f, _) -> match ref.kind { case ECall(rf, _) -> refChanged(f, rf); case _ -> true }
-    case _ -> false
-  }
-}
-
 pub func inferExpr(
   sc: in Scope,
   tbl: in SymbolTable,
@@ -14951,7 +14933,6 @@ pub func inferExpr(
   val diagsBefore = diag.count
   val savedNodeFile = symTableEnterNodeFile(tbl, e.span)
   val ref = canonicalRef(sc, tbl, e)
-  recordCanonicalRef(tbl, e, ref)
   noteCalleePosition(sc, tbl, ref)
   val t = inferExprCore(sc, tbl, sigs, diag, ref)
   if diag.count == diagsBefore {
@@ -23803,7 +23784,6 @@ pub func inferExprExpected(
   // Some kinds are typed here rather than through `inferExpr`, so import heads are expanded here too.
   val savedNodeFile = symTableEnterNodeFile(tbl, e.span)
   val ref = canonicalRef(sc, tbl, e)
-  recordCanonicalRef(tbl, e, ref)
   val core = inferExprExpectedCore(sc, tbl, sigs, diag, ref, expected)
   symTableRestoreNodeFile(tbl, savedNodeFile)
   val t = sharedEnumCaseAgainstExpected(tbl, core, expected)

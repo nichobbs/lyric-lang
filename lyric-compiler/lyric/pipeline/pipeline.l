@@ -3770,6 +3770,19 @@ pub func pipeTirSource(
   TirSource(file = f1, check = c2)
 }
 
+// `file` with every path the checker expanded from an import head (`SymbolTable.canonicalByNode`) in its expanded form.
+func applyCheckedRefs(file: in SourceFile, tbl: in SymbolTable): SourceFile {
+  if tbl.canonicalByNode.count == 0 {
+    return file
+  }
+  mapFileNodes(
+    file,
+    { e: Expr -> match mapGet(tbl.canonicalByNode, e.nodeId) { case Some(c) -> c; case None -> e } },
+    { s: Statement -> s },
+    { p: Pattern -> p }
+  )
+}
+
 /// The front of `pipeCheckAndMono`: everything up to and including the mode
 /// check, with its diagnostics sent to `sink`.  None after an error.
 /// `lyric prove` runs exactly this, so it rejects what a build rejects up to
@@ -3809,11 +3822,13 @@ pub func pipeCheckFront(
       opts.externIterResolver
     )
   }
-  val tcRes = if opts.genericInterfaces {
+  val tcResRaw = if opts.genericInterfaces {
     tcRes0.copy(diagnostics = pipeWithoutDiagCode(tcRes0.diagnostics, "T0217"))
   } else {
     tcRes0
   }
+  // Every later pass reads the paths as the checker expanded them (docs/70 §4.4).
+  val tcRes = tcResRaw.copy(file = applyCheckedRefs(tcResRaw.file, tcResRaw.symbols))
   if verifyIr and errorCount(tcRes.diagnostics) == 0 {
     pipeReportTirCensus(opts.pkgLabel, file0, tcRes, opts.depDefaults)
   }
@@ -3835,21 +3850,27 @@ pub func pipeCheckFront(
         tcRes.symbols.interner
       )
     }
-    val tirSrc = pipeTirSource(file0, tcRes, opts.bindListLiteralTypes, recheck)
+    val tirSrc = pipeTirSource(applyCheckedRefs(file0, tcRes.symbols), tcRes, opts.bindListLiteralTypes, recheck)
+    val tirFile = applyCheckedRefs(tirSrc.file, tirSrc.check.symbols)
     val pb0 = TirBuild.buildPackage(
       TirBuild.newTyConvCtxWith(tirSrc.check.symbols, opts.depDefaults),
       tirSrc.check.symbols,
-      tirSrc.file,
+      tirFile,
       opts.pkgLabel
     )
     val pb = pb0.copy(
       host = Some(
         value = TirBuild.ShowHost(
-          file = tirSrc.file,
+          file = tirFile,
           symbols = tirSrc.check.symbols,
           recheck = recheck,
           rebuild = { c2: CheckResult, f2: SourceFile ->
-            TirBuild.buildPackage(TirBuild.newTyConvCtxWith(c2.symbols, opts.depDefaults), c2.symbols, f2, opts.pkgLabel)
+            TirBuild.buildPackage(
+              TirBuild.newTyConvCtxWith(c2.symbols, opts.depDefaults),
+              c2.symbols,
+              applyCheckedRefs(f2, c2.symbols),
+              opts.pkgLabel
+            )
           }
         )
       )
