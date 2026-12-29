@@ -46,6 +46,14 @@ pub record Both[A, B] {
   pub a: A
   pub b: B
 }
+
+pub interface Peek[T] {
+  func peek(): T
+}
+
+impl[T] Peek[T] for Box[T] {
+  func peek(): T = self.v
+}
 EOF
 }
 
@@ -154,6 +162,12 @@ func boxedLine(): Unit {
   val both: Both[String, Int] = Both(a = "x", b = 9)
   val hb: Holder[Int] = both
   Console.println(toString(hb.get()))
+  // Direct calls: of a foreign generic impl, and of a dependency's generic impl beside its type (#10484).
+  Console.println(boxed.get())
+  Console.println(toString(number.get()))
+  Console.println(toString(both.get()))
+  Console.println(boxed.peek())
+  Console.println(toString(number.peek()))
 }
 EOF
   # Native does not lower a type test of an interface value yet (#10480).
@@ -195,6 +209,11 @@ false
 boxed
 7
 9
+boxed
+7
+9
+boxed
+7
 EOF
 
 mkdir -p "$work/one" "$work/dep/lib" "$work/dep/app"
