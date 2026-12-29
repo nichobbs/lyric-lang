@@ -24445,14 +24445,23 @@ func tryImplTyToSigMsil(t: in MsilType): Option[Mdr.SigType] {
   }
 }
 
-func implMethodToSigsMsil(cctx: in CodegenCtx, fn: in FunctionDecl, pkgName: in String): Option[List[Mdr.SigType]] {
+func implMethodToSigsMsil(
+  cctx: in CodegenCtx, fn: in FunctionDecl, pkgName: in String, target: in String
+): Option[List[Mdr.SigType]] {
   // An explicit `self` receiver is the implicit `this`, not a comparable
   // IL parameter (#5566) — exclude it or F0022 miscounts the arity.
   val fnRealParams = stripExplicitSelfParamMsil(fn.params)
+  // An `impl` member is indexed as such; the body of a protected type that names its interface is validated as an impl
+  // block whose members the type itself declares (`protectedImplForValidationMsil`).
+  val member = if cctx.headerImplFns.containsKey(pkgName + "." + target + "." + fn.name + "/" + toString(fnRealParams.count)) {
+    implMemberSig(cctx, pkgName, target, fn.name, fnRealParams.count)
+  } else {
+    typeMemberSig(cctx, pkgName, target, fn.name, fnRealParams.count)
+  }
   val sigs: List[Mdr.SigType] = newList()
   var pi = 0
   while pi < fnRealParams.count {
-    val pTy = typeExprToMsilCtx(cctx, fnRealParams[pi].ty, pkgName)
+    val pTy = memberParamMsil(cctx, member, pi, fnRealParams[pi].ty, pkgName)
     // MByRef params (Lyric `out` / `inout`) are converted to `STByRef` sigs
     // by `msilTypeToSigForIface` so the validation pass can compare against
     // an iface's `STByRef` slot (D105 §A follow-up; lifts F0024 for ref
@@ -24463,7 +24472,7 @@ func implMethodToSigsMsil(cctx: in CodegenCtx, fn: in FunctionDecl, pkgName: in 
     }
     pi = pi + 1
   }
-  val retTy = match fn.ret { case Some(te) -> typeExprToMsilCtx(cctx, te, pkgName); case None -> MVoid }
+  val retTy = match fn.ret { case Some(te) -> memberRetMsil(cctx, member, te, pkgName); case None -> MVoid }
   match tryImplTyToSigMsil(retTy) {
     case None -> {
       val isVoid = match retTy { case MVoid -> true; case _ -> false }
@@ -24727,7 +24736,7 @@ func checkOneInterfaceMethodMsil(
         pj = pj + 1
       }
       if not ifaceHasUnsupported {
-        match implMethodToSigsMsil(cctx, implFn, pkgName) {
+        match implMethodToSigsMsil(cctx, implFn, pkgName, simpleNameOfQualifiedMsil(implTargetNameMsil(decl, pkgName))) {
           case None -> {
           }
           case Some(implSigs) -> {
