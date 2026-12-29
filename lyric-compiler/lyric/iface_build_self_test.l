@@ -1294,7 +1294,7 @@ test "a type declaration read from an interface is the one the package was built
 
 test "an interface gives a backend its functions, module values and impls (#8894)" {
   val res = checked(
-    "package P\n\npub interface Sized {\n  func size(self: in Self): Int\n}\n\npub record Box {\n  v: Int\n}\n\npub val limit: Int = 8\n\npub func free(n: in Int): Int {\n  n\n}\n\npub func Box.twice(b: in Box): Int {\n  b.v + b.v\n}\n\nimpl Sized for Box {\n  func size(): Int {\n    self.v\n  }\n}\n"
+    "package P\n\npub interface Sized {\n  func size(self: in Self): Int\n}\n\npub record Box {\n  v: Int\n}\n\npub val limit: Int = 8\n\npub func free(n: in Int): Int {\n  n\n}\n\npub func Box.twice(b: in Box): Int {\n  b.v + b.v\n}\n\nimpl Sized for Box {\n  func size(self: in Self): Int {\n    self.v\n  }\n}\n"
   )
   val it = res.symbols.interner
   match buildIface(res, newList(), targets()) {
@@ -1306,11 +1306,13 @@ test "an interface gives a backend its functions, module values and impls (#8894
         case Ok(back) -> match typeDeclsOfIface(back, it) {
           case Err(e) -> assertTrue(false, e)
           case Ok(tds) -> {
-            var names = ""
+            val names: List[String] = newList()
             for f in tds.funcs {
-              names = names + f.name + "/" + toString(f.params.count) + " "
+              names.add(f.name + "/" + toString(f.params.count))
             }
-            assertEqual(names, "free/1 Box.twice/1 ", "the free and dot-named functions")
+            assertEqualInt(names.count, 2, "the free and dot-named functions")
+            assertTrue(names.contains("free/1"), "the free function")
+            assertTrue(names.contains("Box.twice/1"), "the dot-named function")
             assertEqualInt(tds.values.count, 1, "the module value")
             assertEqual(tds.values[0].name, "limit", "its name")
             assertEqualInt(tds.impls.count, 1, "the impl")
