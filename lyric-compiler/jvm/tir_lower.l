@@ -6074,6 +6074,29 @@ func lowerBuiltin(c: in LCtx, name: in String, vals: in List[TExpr], resTy: in T
   // `hashCode(x)`, which `@derive(Hash)` writes for every field: the value boxed, then `Object.hashCode()` dispatched virtually so a
   // record's own override is the one that runs.
   if name == "hashCode" and vals.count == 1 {
+    // `Double.hashCode` tells `-0.0` from `0.0`, which `==` and `equals` hold equal (D172): adding `0.0` first makes
+    // them one value, as the .NET and native hashes do.
+    match exprJvmTy(c, vals[0]) {
+      case Some(JDouble) -> {
+        lowerExpr(c, vals[0])
+        emit(c, LDconst(v = 0.0))
+        emit(c, LDadd)
+        val ps: List[JvmType] = newList()
+        ps.add(JDouble)
+        emit(c, LInvokestatic(owner = "java/lang/Double", name = "hashCode", params = ps, ret = JInt))
+        return
+      }
+      case Some(JFloat) -> {
+        lowerExpr(c, vals[0])
+        emit(c, LFconst(v = 0.0))
+        emit(c, LFadd)
+        val ps: List[JvmType] = newList()
+        ps.add(JFloat)
+        emit(c, LInvokestatic(owner = "java/lang/Float", name = "hashCode", params = ps, ret = JInt))
+        return
+      }
+      case _ -> ()
+    }
     lowerBoxed(c, vals[0])
     emit(c, LInvokevirtual(owner = "java/lang/Object", name = "hashCode", params = newList(), ret = JInt))
     return
