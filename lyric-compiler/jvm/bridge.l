@@ -2270,6 +2270,23 @@ func collectProtectedSpecFuncSigs(
   }
 }
 
+// `file` with only the entry points `Lyric.CallsiteExpand` appends (docs/70 §10.2): the pre-middle-end registry has
+// no signature for them, and a caller in another package calls them by key, an `inout` parameter as a place (#10393).
+func callsiteEntriesOnly(file: in SourceFile): SourceFile {
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IFunc(fn) -> {
+        if Str.startsWith(fn.name, "__lyric_pre_") or Str.startsWith(fn.name, "__lyric_body_") {
+          items.add(it)
+        }
+      }
+      case _ -> ()
+    }
+  }
+  file.copy(items = items)
+}
+
 // `file` with only its protected types: what `collectFileSigsSeeded` is run
 // over again after the middle end, to register the per-length specialisations
 // of a value-generic protected type (#8149).
@@ -4539,6 +4556,11 @@ pub func compileProjectToJarBundledWithRestored(
     registry,
     externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
   )
+  collectFileSigsSeeded(
+    callsiteEntriesOnly(uf),
+    registry,
+    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+  )
   collectProtectedSpecFuncSigs(
     uf,
     registry,
@@ -4628,6 +4650,11 @@ pub func compileProjectToJarBundledWithRestored(
       )
       collectFileSigsSeeded(
         protectedTypesOnly(ff),
+        registry,
+        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+      )
+      collectFileSigsSeeded(
+        callsiteEntriesOnly(ff),
         registry,
         externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
       )
