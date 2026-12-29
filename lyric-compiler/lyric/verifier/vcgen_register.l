@@ -744,8 +744,10 @@ func registerImportedFunctions(
   for fn in siblings.privateCallees {
     own.add(fn)
   }
+  val ownTypes = declaredTypesOf(file.items, siblings.typeItems)
+  val noTypes: List[String] = newList()
   for fn in own {
-    if ambiguousWithPre(siblings, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) {
+    if ambiguousWithPre(siblings, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, ownTypes) {
       continue
     }
     addCalleeIfAbsent(callees, packagePrefix + fn.name, fn)
@@ -773,7 +775,7 @@ func registerImportedFunctions(
         if pkgName != "Std.Core" {
           imported.add(rp)
           for fn in rp.decls.callees {
-            if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) {
+            if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, noTypes) {
               continue
             }
             addCalleeIfAbsent(callees, pkgName + "." + fn.name, fn)
@@ -788,7 +790,7 @@ func registerImportedFunctions(
   }
   for rp in imported {
     for fn in rp.decls.callees {
-      if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) {
+      if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, noTypes) {
         continue
       }
       if countOf(bare, fn.name) == 1 {
@@ -923,5 +925,68 @@ func typeExprNamesBuffer(te: in TypeExpr): Bool {
       false
     }
     case _ -> false
+  }
+}
+
+// The names of the types `items` and `more` declare.
+func declaredTypesOf(items: in List[Item], more: in List[Item]): List[String] {
+  val names: List[String] = newList()
+  for it in items {
+    addDeclaredType(names, it)
+  }
+  for it in more {
+    addDeclaredType(names, it)
+  }
+  names
+}
+
+func addDeclaredType(names: in List[String], it: in Item): Unit {
+  match it.kind {
+    case IRecord(d) -> names.add(d.name)
+    case IExposedRec(d) -> names.add(d.name)
+    case IOpaque(d) -> names.add(d.name)
+    case IUnion(d) -> names.add(d.name)
+    case IEnum(d) -> names.add(d.name)
+    case IDistinctType(d) -> names.add(d.name)
+    case _ -> ()
+  }
+}
+
+// Whether every named type `fn`'s signature writes is a primitive, `Unit`, one of its type parameters or one of
+// `known`: a name that could mean another declaration in the caller's scope is not applied (#10383).
+func signatureTypesKnown(fn: in FunctionDecl, known: in List[String]): Bool {
+  val tparams = typeParamNames(fn)
+  for p in fn.params {
+    if not typeExprKnown(p.ty, tparams, known) {
+      return false
+    }
+  }
+  match fn.ret {
+    case Some(rt) -> typeExprKnown(rt, tparams, known)
+    case None -> true
+  }
+}
+
+func typeExprKnown(te: in TypeExpr, tparams: in List[String], known: in List[String]): Bool {
+  match te.kind {
+    case TRef(path) -> {
+      if path.segments.count != 1 {
+        return false
+      }
+      val n = path.segments[0]
+      primitiveTypeName(te) or n == "Unit" or tparams.contains(n) or known.contains(n)
+    }
+    case TSlice(elt) -> typeExprKnown(elt, tparams, known)
+    case TArray(_, elt) -> typeExprKnown(elt, tparams, known)
+    case TGenericApp(_, args) -> {
+      for a in args {
+        match a {
+          case TAType(t) -> if not typeExprKnown(t, tparams, known) { return false }
+          case TAValue(_) -> ()
+        }
+      }
+      true
+    }
+    case _ -> true
   }
 }

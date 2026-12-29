@@ -683,8 +683,8 @@ test "a call of a function with a requires: in another file of the package has i
     }
     assertTrue(summaryHasCounterexample(s), "the sibling's requires is a goal: " + call + "\n" + seen)
   }
-  val s = proveSourceInScope("@proof_required\npackage U\nfunc f(r: in R): Int {\n  readIt(r)\n}\n", false, sc)
-  assertTrue(refusesPre(s), "a sibling the verifier cannot apply fails closed")
+  val bad = proveSourceInScope("@proof_required\npackage U\nfunc f(r: in R): Int {\n  readIt(r)\n}\n", false, sc)
+  assertTrue(summaryHasCounterexample(bad), "a record parameter's precondition is a goal")
 }
 
 func listOf2(a: in String, b: in String): List[String] {
@@ -806,5 +806,54 @@ test "a function with no written result type in another file of the package is U
   val ok = proveSourceInScope("@proof_required\npackage U\nfunc f(): Unit {\n  take(1)\n}\n", false, sc)
   assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
   val bad = proveSourceInScope("@proof_required\npackage U\nfunc f(): Unit {\n  take(0)\n}\n", false, sc)
+  assertTrue(summaryHasCounterexample(bad), "the precondition fails")
+}
+
+test "a sibling function over a type of the package is applied by its contract (#10383)" {
+  val sib = "@proof_required\npackage U\n\nrecord R {\n  v: Int\n}\n\nunion Shape {\n  case Dot\n}\n\n" +
+    "enum Colour {\n  case Red\n}\n\ntype Age = Int range 0 ..= 150\n\n" +
+    "func readIt(r: R): Int\n  requires: r.v > 0\n  ensures: result == r.v\n{\n  r.v\n}\n\n" +
+    "func tag(s: Shape, c: Colour, n: Int): Int\n  requires: n > 0\n{\n  n\n}\n\n" +
+    "func older(a: Age): Int\n  requires: a < 100\n{\n  a + 1\n}\n\n" +
+    "func other(o: Elsewhere, n: Int): Int\n  requires: n > 0\n{\n  n\n}\n"
+  val sources: List[String] = newList()
+  sources.add(sib)
+  val sc = scopeOfSources(sources, "U")
+  val ok = proveSourceInScope(
+    "@proof_required\npackage U\nfunc f(s: in Shape, c: in Colour): Unit {\n  val x = readIt(R(v = 2))\n  assert(x == 2)\n  val y = tag(s, c, 1)\n  val z = older(3)\n}\n",
+    false,
+    sc
+  )
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  for body in listOf2("readIt(R(v = -1))", "older(120)") {
+    val s = proveSourceInScope("@proof_required\npackage U\nfunc f(): Unit {\n  val x = " + body + "\n}\n", false, sc)
+    assertTrue(summaryHasCounterexample(s), "the precondition fails for " + body)
+  }
+  val t = proveSourceInScope(
+    "@proof_required\npackage U\nfunc f(s: in Shape, c: in Colour): Unit {\n  val x = tag(s, c, 0)\n}\n",
+    false,
+    sc
+  )
+  assertTrue(summaryHasCounterexample(t), "a union and an enum parameter")
+  val e = proveSourceInScope(
+    "@proof_required\npackage U\nfunc f(o: in Elsewhere): Unit {\n  val x = other(o, 1)\n}\n",
+    false,
+    sc
+  )
+  assertTrue(refusesPre(e), "a type the package does not declare is not applied")
+}
+
+test "an unannotated sibling function writes its inout argument (#10383)" {
+  val sib = "@proof_required\npackage U\n\nfunc grow(x: inout Int)\n  requires: x > 0\n  ensures: x > 1\n{\n  x = x + 1\n}\n"
+  val sources: List[String] = newList()
+  sources.add(sib)
+  val sc = scopeOfSources(sources, "U")
+  val ok = proveSourceInScope(
+    "@proof_required\npackage U\nfunc f(): Unit {\n  var y = 1\n  grow(y)\n  assert(y > 1)\n}\n",
+    false,
+    sc
+  )
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveSourceInScope("@proof_required\npackage U\nfunc f(): Unit {\n  var y = 0\n  grow(y)\n}\n", false, sc)
   assertTrue(summaryHasCounterexample(bad), "the precondition fails")
 }
