@@ -1,0 +1,7 @@
+[package]
+name = "reject-exported-private-alias"
+version = "0.1.0"
+[project]
+name = "RejectExportedPrivateAlias"
+[project.packages]
+"App" = "app"

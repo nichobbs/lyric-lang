@@ -1183,7 +1183,9 @@ bare-name resolution) read each file's own or receive resolved symbols
   non-generic records, unions, protected, distinct and opaque types and `extern func` declarations are laid out
   from them, with unchanged LLVM IR.  Function headers, module values, non-generic interface slots and protected
   wrappers are typed from TIR too (D1621), and generic instances and by-value classification are laid out from
-  them (D1622).  `impl` targets still read the AST, so the native alias pass stays until they move.
+  them (D1622).  D1650 completes slice 3: the native alias pass is deleted, `impl` targets and interfaces
+  written through aliases are expanded before the check, and only `config` field types are still spelled out
+  early, because the checker and the reader the backend writes go by their written names.
 
 ### Phase 5: package interfaces
 

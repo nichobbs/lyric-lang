@@ -172,6 +172,29 @@ test "a free function with the same name as an impl method resolves independentl
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// An `impl` written with an alias of its own package, on either side, implements
+// the aliased type and interface (#8894).
+// ─────────────────────────────────────────────────────────────────────────────
+test "an impl through same-package aliases of its interface and target dispatches both ways (ASan)" {
+  val src = "package T\n" + "alias Sq = Square\n" + "alias Sh = Shape\n" + "interface Shape {\n" +
+    "  func area(): Int\n" +
+    "}\n" +
+    "record Square {\n" +
+    "  side: Int\n" +
+    "}\n" +
+    "impl Sh for Sq {\n" +
+    "  func area(): Int = self.side * self.side\n" +
+    "}\n" +
+    "func viaShape(s: in Sh): Int = s.area()\n" +
+    "func main(): Int {\n" +
+    "  val sq: Sq = Square(side = 3)\n" +
+    "  viaShape(sq) + sq.area() * 10\n" +
+    "}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 99, "9 through the interface + 9 * 10 on the concrete record")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Two packages each declare a record with the SAME bare name ("Widget"),
 // each implementing its own interface's same-named method ("value") with a
 // DIFFERENT body (#7627): a bare-name-keyed index would alias whichever

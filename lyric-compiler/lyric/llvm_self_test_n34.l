@@ -120,3 +120,16 @@ test "a generic protected type is instantiated per type argument under ASan" {
   val r = compileAndRunAsan(src)
   assertEqualInt(r.exitCode, 0, "30 Int and String cells leak-free; sum(i + 1) == 465")
 }
+
+test "a protected entry whose return type is an alias of Unit runs, generic or not (ASan, #8894)" {
+  val src = "package T\n" + "alias Nothing = Unit\n" +
+    "protected type Counter {\n  var total: Int = 0\n  entry bump(by: in Int): Nothing {\n    total = total + by\n  }\n  func read(): Int = total\n}\n" +
+    "protected type Cell[V] {\n  var value: V\n  entry set(v: in V): Nothing {\n    value = v\n  }\n  func get(): V = value\n}\n" +
+    "func main(): Int {\n" +
+    "  val c = Counter()\n  c.bump(3)\n  c.bump(4)\n" +
+    "  val s = Cell(value = 1)\n  s.set(5)\n" +
+    "  c.read() * 10 + s.get()\n" +
+    "}\n"
+  val r = compileAndRunAsan(src)
+  assertEqualInt(r.exitCode, 75, "7 * 10 + 5")
+}

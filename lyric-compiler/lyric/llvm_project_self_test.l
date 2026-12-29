@@ -664,6 +664,51 @@ test "an impl of an imported alias, chained alias or package-qualified type disp
   assertEqualInt(outcome.exitCode, 232, "10 + 10 + 2 * 100 + 4 + 8")
 }
 
+// A qualified `P.Alias` in an impl header means `P`'s alias even when another imported package declares an alias of
+// the same name, and a `pub` signature may name an alias its own package keeps private (#8894).
+test "qualified aliases resolve in their package and a private alias in a pub signature works (ASan)" {
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(
+    NativeSourcePackage(
+      name = "Q.Left",
+      sources = [
+        "package Q.Left\n" + "pub record Cell {\n" + "  v: Int\n" + "}\n" + "pub alias Slot = Cell\n" +
+          "alias Hidden = Int\n" +
+          "pub func twice(n: in Hidden): Hidden = n * 2\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "Q.Right",
+      sources = ["package Q.Right\n" + "pub record Other {\n" + "  v: Int\n" + "}\n" + "pub alias Slot = Other\n"]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "Q.App",
+      sources = [
+        "package Q.App\n" + "import Q.Left\n" + "import Q.Right\n" + "import Std.Core\n" +
+          "interface Weighed {\n" +
+          "  func weight(): Int\n" +
+          "}\n" +
+          "impl Weighed for Q.Left.Slot {\n" +
+          "  func weight(): Int = self.v\n" +
+          "}\n" +
+          "impl Weighed for Q.Right.Slot {\n" +
+          "  func weight(): Int = self.v * 100\n" +
+          "}\n" +
+          "func weigh(w: in Weighed): Int = w.weight()\n" +
+          "func main(): Int {\n" +
+          "  weigh(Cell(v = 3)) + weigh(Other(v = 1)) + twice(20)\n" +
+          "}\n"
+      ]
+    )
+  )
+  val outcome = compileAndRunProject(pkgs)
+  assertEqualInt(outcome.exitCode, 143, "3 + 100 + 40")
+}
+
 test "project build honors [features]/@cfg(feature = ...) gating on a sibling package's item (#6818)" {
   val pkgs: List[NativeSourcePackage] = newList()
   pkgs.add(
