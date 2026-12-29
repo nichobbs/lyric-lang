@@ -2547,43 +2547,6 @@ func classifyForeignTy(st: in NByValState, t: in Tir.Ty): List[NType] {
 /// `NRecInfo` lands in `st.results` and its struct definition in `st.typeDefs`
 /// (nested by-value records first, so a definition never precedes the ones it
 /// embeds).
-/// A foreign record's field: the by-value classification, plus `NativePtr[T]`
-/// as a raw pointer (a foreign record is a C struct, so a pointer field keeps
-/// it by-value; an ordinary record holding one stays on the heap).
-func classifyForeignField(st: in NByValState, pkg: in String, te: in TypeExpr): List[NType] {
-  match te.kind {
-    case TParen(inner) -> return classifyForeignField(st, pkg, inner)
-    // A callback is stored as a function pointer; a `NativeUserdata` is a `void*`.
-    case TFunction(_, _) -> {
-      val fp: List[NType] = newList()
-      fp.add(NPtr(pointee = NI8))
-      return fp
-    }
-    case TRef(path) -> if lastSeg(path) == "NativeUserdata" {
-      val ud: List[NType] = newList()
-      ud.add(NPtr(pointee = NI8))
-      return ud
-    }
-    case TGenericApp(head, args) -> if lastSeg(head) == "NativePtr" and args.count == 1 {
-      val res: List[NType] = newList()
-      match args[0] {
-        case TAType(inner) -> {
-          val it = classifyByValueField(st, pkg, inner)
-          if it.count == 1 {
-            res.add(NPtr(pointee = it[0]))
-          } else {
-            res.add(NPtr(pointee = NI8))
-          }
-        }
-        case TAValue(_) -> ()
-      }
-      return res
-    }
-    case _ -> ()
-  }
-  classifyByValueField(st, pkg, te)
-}
-
 func classifyByValueRecord(st: in NByValState, pkg: in String, rd: in RecordDecl, typed: in Tir.TTypeDecl): Bool {
   val irName = pkg + "." + rd.name
   if st.results.containsKey(irName) {
