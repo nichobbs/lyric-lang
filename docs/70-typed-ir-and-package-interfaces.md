@@ -1157,6 +1157,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - The AST `?` and `await` hoists (`Lyric.Propagate`, `Lyric.AwaitHoist`, `Lyric.HoistEngine`) are deleted (D1593): `Lyric.Tir.Propagate` and `Lyric.Tir.AwaitHoist` lower both, the type checker reports F0020 and the mode check F0045 and F0046.
   - The checker tables only the desugarer read are deleted, with `JvmFuncSig.paramDefaults`, `JvmCaseField.dflt` and the JVM default refresh (D1594); `pipeCheckedModuleVals` annotates the module `val` types the backends still read.
   - Native reachability walks contract clauses, so the bundled stdlib is no longer elaborated on the AST (D1595).
+  - The middle end no longer runs the AST contract elaborator or the body-only rewrites; native reachability reads the typed IR for the calls contract lowering adds (D1596).
 
 3b can run in parallel with 3a; 3c needs 3a.
 

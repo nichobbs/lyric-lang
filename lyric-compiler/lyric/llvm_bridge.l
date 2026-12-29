@@ -1765,17 +1765,14 @@ pub func compileToNativeWithFeatures(
       val _ = pipeGateTo(printDiagnostics(), "", monoFiles, monoDiags)
       return false
     }
-    walkReachableFns(
-      instanceCalleeRoots(monoInputs, reachable),
-      canonical,
-      bareTrailing,
-      bodyIndex,
-      pkgOfId,
-      reachable,
-      pkgImports,
-      implTypes,
-      prune1
-    )
+    val fullPkgs: Map[String, Bool] = newMap()
+    fullPkgs.add(userPkg, true)
+    val visitedTir: Map[Int, Bool] = newMap()
+    var tirRoots = tirCalleeRoots(monoInputs, reachable, fullPkgs, visitedTir)
+    while tirRoots.count > 0 {
+      walkReachableFns(tirRoots, canonical, bareTrailing, bodyIndex, pkgOfId, reachable, pkgImports, implTypes, prune1)
+      tirRoots = tirCalleeRoots(monoInputs, reachable, fullPkgs, visitedTir)
+    }
     tirInputs = match mapGet(monoInputs, optsTirOut[0].pkg.name) { case Some(t) -> t; case None -> newList() }
     for pb in stdBuilds {
       match mapGet(monoInputs, pb.pkg.name) {
@@ -2668,17 +2665,23 @@ func compileNativeProject(
       val _ = pipeGateTo(printDiagnostics(), "", monoFiles, monoDiags)
       return false
     }
-    walkReachableFns(
-      instanceCalleeRoots(monoInputs, reachable),
-      canonical,
-      bareTrailing,
-      bodyIndex,
-      pkgOfId,
-      reachable,
-      pkgImports,
-      implTypes,
-      prune
-    )
+    val fullPkgs: Map[String, Bool] = newMap()
+    var fpi = 0
+    while fpi < ownFiles.count {
+      if not prunedPkg[fpi] {
+        val own = dottedPath(ownFiles[fpi].packageDecl.path)
+        if not fullPkgs.containsKey(own) {
+          fullPkgs.add(own, true)
+        }
+      }
+      fpi = fpi + 1
+    }
+    val visitedTir: Map[Int, Bool] = newMap()
+    var tirRoots = tirCalleeRoots(monoInputs, reachable, fullPkgs, visitedTir)
+    while tirRoots.count > 0 {
+      walkReachableFns(tirRoots, canonical, bareTrailing, bodyIndex, pkgOfId, reachable, pkgImports, implTypes, prune)
+      tirRoots = tirCalleeRoots(monoInputs, reachable, fullPkgs, visitedTir)
+    }
     var obi = 0
     while obi < ownBuilds.count {
       match mapGet(monoInputs, ownBuilds[obi].pkg.name) {
@@ -3830,56 +3833,105 @@ func bundledTirOf(
   )
 }
 
-/// The standard library functions the typed IR's structural renderers (`__lyric_str_*`, D1093) call, added to
-/// `reachable` as roots of another walk: a renderer of a generic instance has no AST body, so the walk would not
-/// otherwise see that it needs `Std.String.showSeq`.  Other instances are not rooted, since the generic's own body
-/// names their callees and rooting every instance would keep code the program never reaches (#8429).
-func instanceCalleeRoots(
-  monoInputs: in Map[String, List[LlvmTir.TirUnitInput]], reachable: in Map[String, Bool]
+/// Add to `reachable`, and return, what the typed IR's bodies call that the AST walk cannot see: the calls contract
+/// lowering adds (invariant boundary checkers, clauses an `impl` method inherits from its interface) and the standard
+/// library calls of the structural renderers (`__lyric_str_*`, D1093), which have no AST body.  A function or
+/// `impl` method is read when it is reachable; an `impl` method of a `fullPkgs` package is always lowered.  Other
+/// members contribute only their invariant checkers, which cost a function each and nothing else.  Generic
+/// instances are not read, since the generic's own body names their callees and rooting every instance would keep
+/// code the program never reaches (#8429).  `visited` carries the bodies already read between calls; the caller
+/// walks the returned ids and calls again until none are added.
+func tirCalleeRoots(
+  monoInputs: in Map[String, List[LlvmTir.TirUnitInput]],
+  reachable: in Map[String, Bool],
+  fullPkgs: in Map[String, Bool],
+  visited: in Map[Int, Bool],
 ): List[String] {
   val roots: List[String] = newList()
+  var instancesRead = false
   for pkg in mapKeys(monoInputs) {
     match mapGet(monoInputs, pkg) {
-      case Some(inputs) -> if inputs.count > 1 {
-        val inst = inputs[1]
-        for fs in [inst.pkg.funcs, inst.sharedFuncs] {
-          for f in fs {
-            val isRenderer = match mapGet(inst.names, f.sym.id) {
-              case Some(k) -> Str.contains(k, "::__lyric_str_")
-              case None -> false
-            }
-            if not isRenderer {
-              continue
-            }
-            match f.body {
-              case Some(b) -> {
-                for cid in LlvmTir.tirDirectCalleeIds(b) {
-                  match mapGet(inst.names, cid) {
-                    case Some(key) -> match LlvmTir.tirTopLevelFn(key) {
-                      case Some(n) -> {
-                        val id = n.pkg + "." + n.name + "/" + n.arity.toString()
-                        if Str.startsWith(n.pkg, "Std.") and not reachable.containsKey(id) {
-                          reachable.add(id, true)
-                          roots.add(id)
-                        }
-                      }
-                      case None -> ()
-                    }
-                    case None -> ()
-                  }
-                }
+      case Some(inputs) -> {
+        for f in inputs[0].pkg.funcs {
+          addTirCallees(f, inputs[0].names, inputs, reachable, fullPkgs, visited, roots)
+        }
+        if inputs.count > 1 and not instancesRead {
+          instancesRead = true
+          val inst = inputs[1]
+          for fs in [inst.pkg.funcs, inst.sharedFuncs] {
+            for f in fs {
+              val isRenderer = match mapGet(inst.names, f.sym.id) {
+                case Some(k) -> Str.contains(k, "::__lyric_str_")
+                case None -> false
               }
-              case None -> ()
+              if isRenderer {
+                addTirCallees(f, inst.names, inputs, reachable, fullPkgs, visited, roots)
+              }
             }
           }
         }
-        // Every unit shares the one instances input.
-        return roots
       }
       case None -> ()
     }
   }
   roots
+}
+
+/// One function's part of `tirCalleeRoots`: `names` keys `f`'s own symbol and `inputs` names its callees.
+func addTirCallees(
+  f: in Tir.TFnDecl,
+  names: in Map[Int, String],
+  inputs: in List[LlvmTir.TirUnitInput],
+  reachable: in Map[String, Bool],
+  fullPkgs: in Map[String, Bool],
+  visited: in Map[Int, Bool],
+  roots: in List[String],
+): Unit {
+  if visited.containsKey(f.sym.id) {
+    return
+  }
+  val key = match mapGet(names, f.sym.id) { case Some(k) -> k; case None -> return }
+  val isRenderer = Str.contains(key, "::__lyric_str_")
+  var onlyCheckers = false
+  match LlvmTir.tirTopLevelFn(key) {
+    case Some(n) -> if not isRenderer and not reachable.containsKey(n.pkg + "." + n.name + "/" + n.arity.toString()) {
+      return
+    }
+    case None -> match LlvmTir.tirImplMember(key) {
+      case Some(m) -> if not fullPkgs.containsKey(m.pkg) and not reachable.containsKey(implMarker(m.pkg, m.owner)) {
+        return
+      }
+      case None -> {
+        onlyCheckers = true
+      }
+    }
+  }
+  val body = match f.body { case Some(b) -> b; case None -> return }
+  if not onlyCheckers {
+    visited.add(f.sym.id, true)
+  }
+  val calleeNames = if inputs.count > 1 { inputs[1].names } else { names }
+  for cid in LlvmTir.tirDirectCalleeIds(body) {
+    val calleeKey = match mapGet(names, cid) { case Some(k) -> Some(value = k); case None -> mapGet(calleeNames, cid) }
+    match calleeKey {
+      case Some(k) -> match LlvmTir.tirTopLevelFn(k) {
+        case Some(n) -> {
+          val id = n.pkg + "." + n.name + "/" + n.arity.toString()
+          val wanted = if onlyCheckers {
+            Str.startsWith(n.name, "__lyric_checked_")
+          } else {
+            not isRenderer or Str.startsWith(n.pkg, "Std.")
+          }
+          if wanted and not reachable.containsKey(id) {
+            reachable.add(id, true)
+            roots.add(id)
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
 }
 
 /// The TIR of a bundle monomorphised (docs/70 section 7.2, D500) as the code generator receives it,

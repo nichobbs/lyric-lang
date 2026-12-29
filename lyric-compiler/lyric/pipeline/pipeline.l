@@ -75,7 +75,6 @@ import Lyric.TypeSubst
 import Lyric.Derives
 import Lyric.Expand as Expand
 import Lyric.Weaver as Weaver
-import Lyric.SelfFields as SelfFields
 import Lyric.DiagnosticUtil as DiagUtil
 import Lyric.PackageMerge as PM
 import Lyric.Tir as Tir
@@ -4167,96 +4166,6 @@ pub func lowerArraySites(
   )
 }
 
-/// Qualify each bare enum case-name pattern the type checker resolved against
-/// an enum scrutinee (`SymbolTable.enumCasePatternSites`, #8421): `case Select`
-/// becomes `case Ui.Core.WidgetKind.Select`, so a backend that reduces an enum
-/// to its ordinal compares against the scrutinee's own enum even when another
-/// enum in the program has a case of the same name.
-pub func qualifyEnumCasePatterns(file: in SourceFile, sites: in Map[String, String]): SourceFile {
-  if mapKeys(sites).count == 0 {
-    return file
-  }
-  mapExprsInFile(
-    file,
-    { e: Expr ->
-      match e.kind {
-        case EMatch(scrutinee, arms) -> {
-          val qualified: List[MatchArm] = newList()
-          for arm in arms {
-            qualified.add(
-              MatchArm(pattern = qualifyEnumCasePattern(arm.pattern, sites), guard = arm.guard, body = arm.body, span = arm.span)
-            )
-          }
-          Expr(kind = EMatch(scrutinee = scrutinee, arms = qualified), span = e.span)
-        }
-        case _ -> e
-      }
-    }
-  )
-}
-
-func qualifyEnumCasePattern(p: in Pattern, sites: in Map[String, String]): Pattern {
-  match p.kind {
-    case PBinding(name, inner) -> match inner {
-      case Some(ip) -> Pattern(
-        kind = PBinding(
-          name = name,
-          inner = Some(value = qualifyEnumCasePattern(ip, sites))
-        ),
-        span = p.span
-      )
-      case None -> match mapGet(sites, recordCopySiteKey(p.span)) {
-        case Some(enumPath) -> {
-          val segs = dottedSegments(enumPath)
-          segs.add(name)
-          val noArgs: List[Pattern] = newList()
-          Pattern(kind = PConstructor(head = ModulePath(segments = segs, span = p.span), args = noArgs), span = p.span)
-        }
-        case None -> p
-      }
-    }
-    case PConstructor(head, args) -> {
-      val inner: List[Pattern] = newList()
-      for a in args {
-        inner.add(qualifyEnumCasePattern(a, sites))
-      }
-      Pattern(kind = PConstructor(head = head, args = inner), span = p.span)
-    }
-    case PRecord(head, fields, ignoreRest) -> {
-      val fs: List[RecordPatternField] = newList()
-      for f in fields {
-        match f {
-          case RPFNamed(fname, fp, fsp) -> fs.add(
-            RPFNamed(name = fname, pattern = qualifyEnumCasePattern(fp, sites), span = fsp)
-          )
-          case other -> fs.add(other)
-        }
-      }
-      Pattern(kind = PRecord(head = head, fields = fs, ignoreRest = ignoreRest), span = p.span)
-    }
-    case PTuple(ps) -> {
-      val qualifiedTuple: List[Pattern] = newList()
-      for q in ps {
-        qualifiedTuple.add(qualifyEnumCasePattern(q, sites))
-      }
-      Pattern(kind = PTuple(patterns = qualifiedTuple), span = p.span)
-    }
-    case PParen(ip) -> Pattern(kind = PParen(inner = qualifyEnumCasePattern(ip, sites)), span = p.span)
-    case PTypeTest(ip, ty) -> Pattern(
-      kind = PTypeTest(inner = qualifyEnumCasePattern(ip, sites), ty = ty),
-      span = p.span
-    )
-    case POr(ps) -> {
-      val qualifiedAlts: List[Pattern] = newList()
-      for q in ps {
-        qualifiedAlts.add(qualifyEnumCasePattern(q, sites))
-      }
-      Pattern(kind = POr(patterns = qualifiedAlts), span = p.span)
-    }
-    case _ -> p
-  }
-}
-
 /// The weave, before the type check (D391, D392): wrappers for every aspect,
 /// including `from`-instances of library templates (`opts.weaveTemplates`),
 /// each generated run given spans of its own that map back to the function it
@@ -4341,60 +4250,22 @@ pub func pipeCheckAndMono(
   val tcRes = front.tcRes
   val checked = front.checked
 
-  // A member body's bare field references become `self.<name>` under the
-  // type checker's scoping, so no backend decides between a local and a
-  // field itself (#8264).  Before the elaborator, which resolves each
-  // member's own contract clauses itself and inserts its interface's clauses,
-  // whose bare names no field may capture.
-  val caseSites = tcRes.symbols.casePatternSites
-  val selfResolved = SelfFields.resolveSelfFieldsInFile(checked, monoRecordDecls, caseSites)
-  val elaborated0 = elaborateFileWithTypes(
-    selfResolved,
-    monoIfaceDecls,
-    monoRecordDecls,
-    caseSites,
-    opts.contractsEnabled,
-    InvariantBoundary(
-      foreign = invariantBoundaryTypes(tcRes.symbols, true),
-      local = invariantBoundaryTypes(tcRes.symbols, false)
-    )
-  )
-
-  val elaborated = stripMethodTypeApps(
-    qualifySharedCaseReads(elaborated0, tcRes.symbols.qualifiedCaseReads),
-    tcRes.symbols.typeArgCalleeSites
-  )
-
+  // The typed IR, built in the front end, lowers every function body (docs/70
+  // §7.2); the rewrites below change only what a backend reads from the file:
+  // declaration headers and items.
+  //
   // An `inout` receiver becomes an ordinary parameter (#8179) before the
-  // package's generic functions are exported to its siblings and mono.  A
-  // lambda whose checked type returns `Unit` ends in `()` before then too, so
-  // the specialisations another package makes of a generic carry it (#8299).
-  val derived = endUnitLambdasInUnit(renameByRefReceivers(elaborated), tcRes.symbols.lambdaUnitSites)
+  // package's generic functions are exported to its siblings and mono.
+  val derived = renameByRefReceivers(normalizeDeclarations(checked, monoIfaceDecls))
 
   val noUnionSites: Map[String, ValueUnionCtorSite] = newMap()
-  val derivedLens0 = markValueUnionCtors(
+  val derivedLens = markValueUnionCtors(
     markValueRecordCtors(
-      withArrayLens(
-        rewriteDottedGenericCalls(derived, tcRes.symbols.dottedGenericCallSites),
-        tcRes.symbols.arrayTypeLens
-      ),
+      withArrayLens(derived, tcRes.symbols.arrayTypeLens),
       tcRes.symbols.valueRecordCtorSites
     ),
     if opts.arraysAsLists { noUnionSites } else { tcRes.symbols.valueUnionCtorSites }
   )
-  val derivedLens1 = if opts.nativeIntrinsics {
-    spellLambdaGenericCallTypeArgs(derivedLens0, tcRes.symbols.genericCallTypeArgSites)
-  } else {
-    derivedLens0
-  }
-  // Native erases an enum to its ordinal, so a bare case-name pattern would
-  // resolve bundle-wide (first enum wins); the checker knows the scrutinee's
-  // enum, so the pattern is qualified with it here (#8421).
-  val derivedLens = if opts.nativeIntrinsics {
-    qualifyEnumCasePatterns(derivedLens1, tcRes.symbols.enumCasePatternSites)
-  } else {
-    derivedLens1
-  }
   if opts.nativeIntrinsics {
     for gi in derivedLens.items {
       if isGenericItemWithBody(gi) {
@@ -4693,172 +4564,12 @@ func withArrayLens(file: in SourceFile, lens: in Map[String, Int]): SourceFile {
   rewriteTypesInFile(arrayLenRewrite(lens), file)
 }
 
-// A bare case name an enum and a union of one package share (#9544) is the case of the type the
-// checker read it as, written `Type.Case`: the backends resolve a bare name by their own lookup,
-// which cannot see the expected type, and a qualified one is the same on every target.  The
-// node keeps its `NodeId`, so the case the checker recorded for it is still the node's.
-func qualifySharedCaseReads(file: in SourceFile, reads: in Map[Int, String]): SourceFile {
-  if reads.count == 0 {
-    return file
-  }
-  mapFileAndContracts(
-    file,
-    { e: Expr ->
-      match e.kind {
-        case EPath(p) -> match mapGet(reads, e.nodeId) {
-          case Some(typeName) -> if p.segments.count == 1 {
-            val recvSegs: List[String] = newList()
-            recvSegs.add(typeName)
-            val recv = Expr(kind = EPath(path = p.copy(segments = recvSegs)), span = e.span)
-            e.copy(kind = EMember(receiver = recv, memberName = p.segments[0]))
-          } else {
-            e
-          }
-          case None -> e
-        }
-        case _ -> e
-      }
-    },
-    { s: Statement -> s }
-  )
-}
-
-// A method call written with explicit type arguments (`m.map[Int](5)`) is the
-// member call `m.map(5)` once the type checker has resolved its method and
-// recorded the arguments under the call's node (`genericArgsByNode`, D903): the
-// backends lower a member callee, not an index of one.  The call's node is kept.
-func stripMethodTypeApps(file: in SourceFile, sites: in Map[String, Bool]): SourceFile {
-  if sites.count == 0 {
-    return file
-  }
-  mapFileAndContracts(
-    file,
-    { e: Expr ->
-      match e.kind {
-        case ECall(fn, args) -> match fn.kind {
-          case EIndex(inner, _) -> match inner.kind {
-            case EMember(_, _) -> if sites.containsKey(recordCopySiteKey(fn.span)) {
-              e.copy(kind = ECall(fn = inner, args = args))
-            } else {
-              e
-            }
-            case _ -> e
-          }
-          case _ -> e
-        }
-        case _ -> e
-      }
-    },
-    { s: Statement -> s }
-  )
-}
-
-// A generic call with a lambda argument is written with the type arguments
-// the type checker inferred for it (`wrap[Int](41, { n: Int -> n + 1 })`).
-// The native backend types a lambda from its parameter's function type under
-// the type arguments the other arguments bind, so a type parameter only the
-// lambda's own result determines would otherwise be uninferable.  Only a
-// call whose every type argument is closed and unambiguous was recorded.
-func spellLambdaGenericCallTypeArgs(file: in SourceFile, sites: in Map[String, GenericCallTypeArgsSite]): SourceFile {
-  if sites.count == 0 {
-    return file
-  }
-  mapExprsInFile(
-    file,
-    { e: Expr ->
-      match e.kind {
-        case ECall(fn, args) -> match fn.kind {
-          case EPath(_) -> {
-            var hasLambda = false
-            for a in args {
-              match a {
-                case CAPositional(ex) -> if isLambdaArg(ex) { hasLambda = true }
-                case CANamed(_, value, _) -> if isLambdaArg(value) { hasLambda = true }
-              }
-            }
-            if not hasLambda {
-              e
-            } else {
-              match mapGet(sites, recordCopySiteKey(fn.span)) {
-                case Some(site) -> {
-                  if site.conflicting or site.typeArgs.count == 0 {
-                    e
-                  } else {
-                    val targs: List[TypeArg] = newList()
-                    for te in site.typeArgs {
-                      targs.add(TAType(ty = te))
-                    }
-                    Expr(kind = ECall(fn = Expr(kind = ETypeApp(fn = fn, args = targs), span = fn.span), args = args), span = e.span)
-                  }
-                }
-                case None -> e
-              }
-            }
-          }
-          case _ -> e
-        }
-        case _ -> e
-      }
-    }
-  )
-}
-
 func isLambdaArg(e: in Expr): Bool {
   match e.kind {
     case ELambda(_, _) -> true
     case EParen(inner) -> isLambdaArg(inner)
     case _ -> false
   }
-}
-
-// A call to a generic dot-named function written as a method call
-// (`b.get()`) or through its type (`Box.get(b)`) becomes a plain call of the
-// function (`Box.get(b)`, one path segment), which `Lyric.Tir.Mono` specialises
-// like any generic call (#8173).  The callee keeps its span, under which the
-// checker recorded the call's type and value arguments.
-func rewriteDottedGenericCalls(file: in SourceFile, sites: in Map[String, DottedGenericCall]): SourceFile {
-  if sites.count == 0 {
-    return file
-  }
-  mapExprsInFile(
-    file,
-    { e: Expr ->
-      match e.kind {
-        case ECall(fn, args) -> match mapGet(sites, recordCopySiteKey(fn.span)) {
-          case Some(site) -> {
-            // Another package's function is called through that package
-            // (#8179): `Lyric.Tir.Mono` specialises it from there, never a
-            // same-named function of this package.
-            val segs: List[String] = newList()
-            if site.originPkg.length > 0 {
-              for seg in dottedSegments(site.originPkg) {
-                segs.add(seg)
-              }
-            }
-            segs.add(site.name)
-            val target = Expr(kind = EPath(path = ModulePath(segments = segs, span = fn.span)), span = fn.span)
-            if site.receiverFirst {
-              match fn.kind {
-                case EMember(recv, _) -> {
-                  val fullArgs: List[CallArg] = newList()
-                  fullArgs.add(CAPositional(expr = recv))
-                  for a in args {
-                    fullArgs.add(a)
-                  }
-                  Expr(kind = ECall(fn = target, args = fullArgs), span = e.span)
-                }
-                case _ -> e
-              }
-            } else {
-              Expr(kind = ECall(fn = target, args = args), span = e.span)
-            }
-          }
-          case None -> e
-        }
-        case _ -> e
-      }
-    }
-  )
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -6737,35 +6448,6 @@ pub func effectDiagnostics(file: in SourceFile, symbols: in SymbolTable, layerRe
     )
   }
   diags
-}
-
-// End the body of every lambda whose checked type returns `Unit`
-// (`SymbolTable.lambdaUnitSites`) in `()` (#8299).  The lambda's value is
-// `Unit` either way; the trailing `()` states it in the tree itself, so every
-// backend, and every copy of the body a specialisation of its generic makes in
-// this package or another, builds the lambda as the `Unit`-returning function
-// its type is (an `Action` on .NET) however the type checker came to type it
-// (no expected type, an unannotated `val`, an erased generic argument).
-pub func endUnitLambdasInUnit(file: in SourceFile, sites: in Map[String, Bool]): SourceFile {
-  if sites.count == 0 {
-    return file
-  }
-  mapExprsInFile(
-    file,
-    { e: Expr ->
-      match e.kind {
-        case ELambda(ps, body) -> match mapGet(sites, recordCopySiteKey(e.span)) {
-          case Some(isUnit) -> if isUnit {
-            Expr(kind = ELambda(lambdaParams = ps, body = endBlockInUnit(body)), span = e.span)
-          } else {
-            e
-          }
-          case None -> e
-        }
-        case _ -> e
-      }
-    }
-  )
 }
 
 // `body`, ending in `()`.  A body already ending in `()`, a `return` or a
