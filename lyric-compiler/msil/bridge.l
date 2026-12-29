@@ -1144,6 +1144,14 @@ func noteHeaderDeclsMsil(
       cctx.headerVals.add(key, v.ty)
     }
   }
+  for c in pkg.configs {
+    for fd in c.fields {
+      val key = pkgName + "." + c.name + "." + fd.name
+      if not cctx.headerConfigTys.containsKey(key) {
+        cctx.headerConfigTys.add(key, fd.ty)
+      }
+    }
+  }
   for w in pkg.wires {
     for m in w.members {
       val key = pkgName + "." + w.name + "." + m.name
