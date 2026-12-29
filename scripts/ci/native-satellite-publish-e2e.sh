@@ -580,6 +580,23 @@ if [ "$host" = x86_64-unknown-linux-gnu ]; then
   unpack "$(find "$work/all-out" -name 'Np.All.lyric-native.aarch64-unknown-linux-gnu.0.1.0.nupkg')" "$work/all-sat"
   (cd "$work/all-sat" && ar x lyric-native/debug/libNp.All.a)
   file "$work/all-sat"/*.o | grep -q 'aarch64' || fail "the aarch64 satellite does not hold aarch64 objects"
+  # A toolchain that cannot build some triples (here a clang refusing the Darwin targets): the publish tries every
+  # triple, names each it could not build and the line that keeps the rest, and pushes nothing (B0084).
+  mkdir "$work/no-darwin" "$work/none-feed"
+  printf '#!/bin/sh\ncase "$*" in *apple-darwin*) echo "no darwin back end" >&2; exit 1 ;; esac\nexec %s "$@"\n' \
+    "$(command -v clang)" > "$work/no-darwin/clang"
+  chmod +x "$work/no-darwin/clang"
+  if PATH="$work/no-darwin:$PATH" LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/all/lyric.toml" \
+      --registry "$work/none-feed" --api-key local -o "$work/none-out" >"$work/none.log" 2>&1; then
+    fail "a publish with unbuildable triples succeeded" "$work/none.log"
+  fi
+  grep -q 'B0084' "$work/none.log" || fail "B0084 not reported" "$work/none.log"
+  for t in x86_64-apple-darwin aarch64-apple-darwin; do
+    grep -q "  $t: needs a clang" "$work/none.log" || fail "B0084 does not name $t" "$work/none.log"
+  done
+  grep -qF 'publish_triples = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]' \
+    "$work/none.log" || fail "B0084 does not give the narrowing line" "$work/none.log"
+  [ -z "$(find "$work/none-feed" -name '*.nupkg')" ] || fail "something was pushed" "$work/none.log"
 fi
 
 manifest Np.lyric-native.x > "$work/lib/lyric.toml"
