@@ -1475,24 +1475,24 @@ func wireFromTir(
   LWire(className = className, providedParams = providedParams, bindings = bindings, exposes = exposes)
 }
 
-// The JVM type of each member of `decl` the AST gives a declared type, by the member's name (a `bind` by its interface's simple name): the
-// types the registered accessor signatures and the call sites use, which the typed IR's field types must agree with (`tirWireInits`).  A member
-// the AST gives no declared type (an unannotated `val`) has no entry: its field is private to the wire class and nothing outside it reads it.
-func wireAstTypes(decl: in WireDecl, pkgName: in String): Map[String, JvmType] {
-  val astTys: Map[String, JvmType] = newMap()
+// The JVM type of each member of `decl` with a written type, by the member's name (a `bind` by its interface's simple name): the types the
+// registered accessor signatures and the call sites use, from the typed IR's wire members, which `tirWireInits` checks its initialisers against.
+// An unannotated `val` has no entry: its field is private to the wire class and nothing outside it reads it.
+func wireMemberTypes(decl: in WireDecl, pkgName: in String, headers: in JvmHeaders): Map[String, JvmType] {
+  val tys: Map[String, JvmType] = newMap()
   for m in decl.members {
-    match m {
-      case WMProvided(n, te, _) -> astTys.add(n, typeExprToJvm(te, pkgName))
-      case WMSingleton(n, te, _, _) -> astTys.add(n, typeExprToJvm(te, pkgName))
-      case WMLocal(n, Some(te), _, _) -> astTys.add(n, typeExprToJvm(te, pkgName))
-      case WMBind(iface, _, _) -> {
-        val bindName = match iface.kind { case TRef(path) -> lastSegment(path); case _ -> "__bind" }
-        astTys.add(bindName, typeExprToJvm(iface, pkgName))
-      }
-      case _ -> ()
+    val name = match m {
+      case WMProvided(n, _, _) -> n
+      case WMSingleton(n, _, _, _) -> n
+      case WMLocal(n, Some(_), _, _) -> n
+      case WMBind(iface, _, _) -> match iface.kind { case TRef(path) -> lastSegment(path); case _ -> "__bind" }
+      case _ -> ""
+    }
+    if name.length > 0 {
+      tys.add(name, jvmWireMemberSigTy(headers, pkgName, decl.name, name))
     }
   }
-  astTys
+  tys
 }
 
 // Build a wire-block DI factory class.  Each `singleton` / `local` binding's
@@ -1519,6 +1519,7 @@ func buildWire(
   importsStdString: in Bool,
   tir: in List[TirLower.TirUnitInput],
   tirEnv: in TirLower.TirLowerEnv,
+  headers: in JvmHeaders,
 ): LWire {
   val className = pkgName + "/" + decl.name
   if tir.count == 0 {
@@ -1527,7 +1528,7 @@ func buildWire(
   // The typed IR's initialisers (D1444) are the only ones.  `tirWireInits` counts a wire it does not lower in the unit's census
   // (`wireFallbacks`, with the reason), so the build ends in `J0010` naming it, as for a function (D1125, D1438); the placeholder returned
   // for it is never written.
-  match TirLower.tirWireInits(tir[0], tirEnv, decl.name, wireAstTypes(decl, pkgName)) {
+  match TirLower.tirWireInits(tir[0], tirEnv, decl.name, wireMemberTypes(decl, pkgName, headers)) {
     case Some(tw) -> wireFromTir(decl, className, tw, tir[0])
     case None -> LWire(className = className, providedParams = newList(), bindings = newList(), exposes = newList())
   }
@@ -7385,7 +7386,8 @@ pub func codegenPackageWithSigsSeeded(
               usedRuntimeHelpers,
               importsStdString,
               tir,
-              tirEnv
+              tirEnv,
+              headers
             )
           )
         )

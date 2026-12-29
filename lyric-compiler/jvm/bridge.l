@@ -4211,6 +4211,9 @@ pub func compileProjectToJarBundledWithRestored(
       return false
     }
   }
+  if reportJvmSigErrors(sink, headers) {
+    return false
+  }
   if skippedCount > 0 {
     var skippedLines = ""
     var sni = 0
