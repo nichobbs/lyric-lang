@@ -3477,9 +3477,7 @@ func resolveFromInstances(
 
 // The header of the splice file of `tpl`: the imports its spliced code needs
 // beyond the consumer's own.
-func spliceHeader(
-  tpl: in CollectedTemplate, consumerPkg: in String, consumerImports: in List[ImportDecl]
-): FileHeader {
+func spliceHeader(tpl: in CollectedTemplate, consumerPkg: in String, consumerImports: in List[ImportDecl]): FileHeader {
   val one: Map[String, CollectedTemplate] = newMap()
   one.add(tpl.decl.name, tpl)
   val all = withTemplateScopeImports(consumerImports, consumerPkg, one)
@@ -3493,7 +3491,10 @@ func spliceHeader(
     path = "",
     moduleDoc = newList(),
     fileAnnotations = newList(),
-    packageDecl = PackageDecl(path = ModulePath(segments = splitPackagePath(tpl.nameScope.pkg), span = tpl.decl.span), span = tpl.decl.span),
+    packageDecl = PackageDecl(
+      path = ModulePath(segments = splitPackagePath(tpl.nameScope.pkg), span = tpl.decl.span),
+      span = tpl.decl.span
+    ),
     imports = added,
     span = tpl.decl.span,
     offsetBase = 0
