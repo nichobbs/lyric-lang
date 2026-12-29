@@ -5462,7 +5462,7 @@ func indexBundledImpls(f: in SourceFile, idx: in Map[String, BundledImpl]): Unit
   for item in f.items {
     match item.kind {
       case IImpl(decl) -> {
-        match implTargetRecordName(decl.target) {
+        match implTargetRecordName(decl.target, pkg) {
           case Some(recordName) -> {
             val key = pkg + "." + recordName
             val methods: List[FunctionDecl] = match mapGet(idx, key) {
@@ -6391,7 +6391,7 @@ func unitOf(
       case IImpl(decl) -> {
         val isGeneric = match decl.generics { case Some(_) -> true; case None -> false }
         val needed = not isGeneric and
-          match implTargetRecordName(decl.target) {
+          match implTargetRecordName(decl.target, pkg) {
             case Some(recordName) -> reachable.containsKey(implMarker(pkg, recordName))
             case None -> false
           }

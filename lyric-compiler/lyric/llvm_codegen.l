@@ -2085,7 +2085,7 @@ func fillHeapOnlyRecs(heapOnly: in Map[String, Bool], units: in List[CodegenUnit
   // over the union pointer, where an inline union is a value with no object to hand an interface box.
   for u in units {
     for decl in u.impls {
-      val targetName = match implTargetRecordName(decl.target) {
+      val targetName = match implTargetRecordName(decl.target, u.pkgName) {
         case Some(n) -> Some(value = n)
         case None -> genericImplTargetRecord(decl.target)
       }
@@ -2094,7 +2094,7 @@ func fillHeapOnlyRecs(heapOnly: in Map[String, Bool], units: in List[CodegenUnit
         case Some(name) -> {
           for uu in units {
             for ud in uu.unions {
-              if ud.name == name {
+              if ud.name == name or uu.pkgName + "." + ud.name == name {
                 putOnce(heapOnly, uu.pkgName + "." + ud.name)
               }
             }
@@ -10875,7 +10875,9 @@ func isBodyMethodFn(fn: in FunctionDecl): Bool {
 
 func selfTypeRef(recordName: in String, span: in Span): TypeExpr {
   val segs: List[String] = newList()
-  segs.add(recordName)
+  for seg in Str.split(recordName, ".") {
+    segs.add(seg)
+  }
   TypeExpr(kind = TRef(path = ModulePath(segments = segs, span = span)), span = span)
 }
 
@@ -12646,12 +12648,16 @@ func mangleIfaceName(key: in String): String {
   Str.replace(key, ".", "_")
 }
 
-/// The record name an `impl` targets, when it is a plain (non-generic)
-/// record reference; generic targets are deferred (N3.2 first slice).
-pub func implTargetRecordName(target: in TypeExpr): Option[String] {
+/// The record name an `impl` of package `pkg` targets, when it is a plain (non-generic) record reference: its
+/// simple name, or the whole path for a target written qualified with another package, which a type of `pkg` with
+/// the same simple name must not capture (#10499).  Generic targets are deferred (N3.2 first slice).
+pub func implTargetRecordName(target: in TypeExpr, pkg: in String): Option[String] {
   match target.kind {
-    case TRef(path) -> Some(value = lastSeg(path))
-    case TParen(inner) -> implTargetRecordName(inner)
+    case TRef(path) -> {
+      val written = Str.joinList(".", path.segments)
+      Some(value = if Str.startsWith(written, pkg + ".") { lastSeg(path) } else { written })
+    }
+    case TParen(inner) -> implTargetRecordName(inner, pkg)
     case _ -> None
   }
 }
@@ -12752,7 +12758,7 @@ pub func collectImplMethods(pkgName: in String, decl: in ImplDecl, fns: in List[
     case None -> {
     }
   }
-  val recordName = match implTargetRecordName(decl.target) { case Some(n) -> n; case None -> { return } }
+  val recordName = match implTargetRecordName(decl.target, pkgName) { case Some(n) -> n; case None -> { return } }
   val ifaceName = implIfaceName(decl.iface)
   var i = 0
   while i < decl.members.count {
@@ -13692,20 +13698,24 @@ func typedImplSig(ctx: in Ctx, u: in CodegenUnit, decl: in ImplDecl): NImplSig {
       }
     }
   } else {
-    val target = implTargetRecordName(decl.target)
+    val target = implTargetRecordName(decl.target, u.pkgName)
     var nth = 0
     for other in u.impls {
       if other.span == decl.span {
         break
       }
-      if implTargetRecordName(other.target) == target and implIfaceName(other.iface) == implIfaceName(decl.iface) {
+      if implTargetRecordName(other.target, u.pkgName) == target and implIfaceName(other.iface) == implIfaceName(decl.iface) {
         nth = nth + 1
       }
     }
     for im in u.ifaceImpls {
       val named = match im.target { case Tir.TNamed(t, _) -> mapGet(ctx.typeKeys, t.id); case _ -> None }
       val ifaceName = match mapGet(ctx.ifaceDecls, im.iface) { case Some(i) -> i.typed.name; case None -> "" }
-      val targetKey = match target { case Some(n) -> Some(value = u.pkgName + "." + n); case None -> None }
+      // A qualified name is the other package's type's key already.
+      val targetKey = match target {
+        case Some(n) -> Some(value = if Str.contains(n, ".") { n } else { u.pkgName + "." + n })
+        case None -> None
+      }
       if named == targetKey and ifaceName == implIfaceName(decl.iface) {
         if nth == 0 {
           return im
@@ -13735,7 +13745,7 @@ func registerImplVtables(ctx: in Ctx, units: in List[CodegenUnit], fns: in List[
         case Some(_) -> {
         }
         case None -> {
-          match implTargetRecordName(decl.target) {
+          match implTargetRecordName(decl.target, u.pkgName) {
             case None -> {
             }
             case Some(recordName) -> {
@@ -13872,7 +13882,7 @@ func registerImplDirectMethods(ctx: in Ctx, units: in List[CodegenUnit]): Unit {
         case Some(_) -> {
         }
         case None -> {
-          match implTargetRecordName(decl.target) {
+          match implTargetRecordName(decl.target, u.pkgName) {
             case None -> {
             }
             case Some(recordName) -> {
