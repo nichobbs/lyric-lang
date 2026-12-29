@@ -300,8 +300,10 @@ satellite NuGet package per triple** (Q-NP-002). Maven is not involved.
   folder and no NuGet dependencies, and it is tagged `lyric-native-satellite` so
   `lyric search` leaves it out. It is **not** a NuGet dependency of the main
   package, or .NET consumers would download every triple.
-- **Main package.** Unchanged (the .NET assembly and `lyric.toml`), plus
-  `lyric-native/satellites.toml`, the index of the set. A package whose only
+- **Main package.** Unchanged (the .NET assembly), plus
+  `lyric-native/satellites.toml`, the index of the set, and
+  `lyric-native/lyric.toml`, the library's manifest (its features and
+  `[native.libs]`). A package whose only
   target is native has no `lib/` assembly:
 
   ```
@@ -385,7 +387,9 @@ contracts         = true
   `[native.variants.<name>]` table beside `debug` and `release`, and the index
   records its settings (`features`, `default_features`, `define`,
   `release_contracts`, `contracts`, written when they differ from the defaults).
-  A consumer build does not select them yet.
+  A consumer build selects the variant whose settings are exactly the ones a
+  source build would give the dependency (`B0077` when none is). Features and
+  defines asked for on a dependency entry are not implemented yet.
 - **Implicit variants.** `debug` and `release` (default features, no defines)
   always exist. The default profile is `debug` (`readBuildProfileFromSection`),
   so publishing only one of them would break half of all consumer builds.

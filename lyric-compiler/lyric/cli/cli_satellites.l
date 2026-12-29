@@ -260,6 +260,17 @@ func packSatellites(
   } else {
     Path.join(Environment.currentDirectory(), indexPath)
   }
+  // A consumer reads the library's features and `[native.libs]` from its manifest, shipped beside the index.
+  val manifestPath = Path.join(work, "lyric.toml")
+  match File.writeText(manifestPath, mfText) {
+    case Ok(_) -> ()
+    case Err(e) -> return Err(error = "cannot write " + manifestPath + ": " + IOError.message(e))
+  }
+  val absManifest = if Path.isAbsolute(manifestPath) {
+    manifestPath
+  } else {
+    Path.join(Environment.currentDirectory(), manifestPath)
+  }
   val packages: List[PackedSatellite] = newList()
   packages.add(PackedSatellite(id = id, nupkgPath = nupkg))
   Ok(
@@ -268,7 +279,12 @@ func packSatellites(
         Sat.satelliteTreeName() +
         "/" +
         Sat.satelliteIndexName() +
-        "\" />\n",
+        "\" />\n" +
+        "    <file src=\"" +
+        Pack.xmlEscape(absManifest) +
+        "\" target=\"" +
+        Sat.satelliteTreeName() +
+        "/lyric.toml\" />\n",
       packages = packages
     )
   )

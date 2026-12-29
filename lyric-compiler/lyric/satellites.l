@@ -64,6 +64,78 @@ pub record SatelliteVariant {
   contracts: Bool = true
 }
 
+/// The settings a build gives a dependency (docs/76 §8.3): the variant it links must have exactly these.
+pub record VariantSettings {
+  /// The features active in the dependency.
+  features: List[String]
+  profile: String
+  /// "full" when a release build keeps every contract check, else "".
+  releaseContracts: String
+  contracts: Bool
+}
+
+/// The first of `variants` built with `wanted`, given the library's default features.  A variant built with defines
+/// is never chosen: nothing asks a dependency for one.
+pub func selectVariant(
+  variants: in List[SatelliteVariant], defaults: in List[String], wanted: in VariantSettings
+): Option[SatelliteVariant] {
+  for v in variants {
+    val built: List[String] = newList()
+    if v.defaultFeatures {
+      for f in defaults {
+        built.add(f)
+      }
+    }
+    for f in v.features {
+      built.add(f)
+    }
+    if v.profile == wanted.profile and v.releaseContracts == wanted.releaseContracts and v.contracts == wanted.contracts and v.defines.count == 0 and sameMembers(built, wanted.features) {
+      return Some(value = v)
+    }
+  }
+  None
+}
+
+func isMember(items: in List[String], item: in String): Bool {
+  var found = false
+  for x in items {
+    if x == item {
+      found = true
+    }
+  }
+  found
+}
+
+func sameMembers(a: in List[String], b: in List[String]): Bool {
+  var same = true
+  for x in a {
+    if not isMember(b, x) {
+      same = false
+    }
+  }
+  for x in b {
+    if not isMember(a, x) {
+      same = false
+    }
+  }
+  same
+}
+
+/// Whether `name` can name a variant, and so a directory of a satellite.
+pub func isVariantName(name: in String): Bool {
+  if name.length == 0 or name.length > 32 {
+    return false
+  }
+  var i = 0
+  while i < name.length {
+    if not Str.contains("abcdefghijklmnopqrstuvwxyz0123456789-", Str.substring(name, i, 1)) {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
 /// One triple's satellite in the index.
 pub record SatelliteEntry {
   triple: String
@@ -358,6 +430,9 @@ pub func parseSatelliteIndex(text: in String): Result[List[SatelliteEntry], Stri
     } else if inVariant {
       if key == "name" {
         name = match unquoted(value) { case Some(s) -> s; case None -> return Err(error = bad) }
+        if not isVariantName(name) {
+          return Err(error = bad)
+        }
       } else if key == "profile" {
         profile = match unquoted(value) { case Some(s) -> s; case None -> return Err(error = bad) }
       } else if key == "native_abi" {

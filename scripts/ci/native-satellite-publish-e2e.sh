@@ -49,12 +49,21 @@ tls = []
 features = ["tls"]
 define = { region = "eu" }
 profile = "release"
+
+[native.variants.secure]
+features = ["tls"]
+profile = "release"
 TOML
 cat > "$work/lib/src/lib.l" <<'LYRIC'
 package Np.Pub
 
 pub func double(n: in Int): Int {
   n * 2
+}
+
+@cfg(feature = "tls")
+pub func secured(): Int {
+  7
 }
 LYRIC
 
@@ -89,7 +98,7 @@ unpack() { # package, directory
 unpack "$satellite" "$work/sat"
 unpack "$main" "$work/main"
 [ ! -e "$work/sat/lib" ] || fail "the satellite has a lib/ folder"
-for variant in debug release tls; do
+for variant in debug release tls secure; do
   for f in libNp.Pub.a libNp.Pub.lto.a Np.Pub.lyri Np.Pub.native.toml; do
     [ -f "$work/sat/lyric-native/$variant/$f" ] || fail "the satellite lacks lyric-native/$variant/$f"
   done
@@ -97,6 +106,7 @@ done
 [ ! -e "$work/sat/lyric-native/debug/libGone.a" ] || fail "a stale file was packed"
 index="$work/main/lyric-native/satellites.toml"
 [ -f "$index" ] || fail "the main package has no index"
+[ -f "$work/main/lyric-native/lyric.toml" ] || fail "the main package has no manifest"
 [ -f "$work/main/lib/$(ls "$work/main/lib")/Np.Pub.dll" ] || fail "the main package lost its assembly"
 
 # D1581: recompute the content hash from the satellite's files, independently of the compiler.
@@ -195,6 +205,39 @@ for flag in "" "--release"; do
   [ "$("$app")" = "42" ] || fail "the program linked against the satellite is wrong ($flag)" "$work/link.log"
 done
 
+# A feature the root asks for selects the declared variant built with it.
+cp "$work/app/lyric.toml" "$work/app.toml"
+printf '\n[features]\ndefault = []\ntls = []\n' >> "$work/app/lyric.toml"
+cp "$work/app/src/main.l" "$work/main.l"
+cat > "$work/app/src/main.l" <<'LYRIC'
+package Np.App
+
+import Std.Core
+import Std.Console as Console
+import Np.Pub as Pub
+
+func main(): Int {
+  Console.println(toString(Pub.secured()))
+  0
+}
+LYRIC
+"$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --no-restore --release --features tls \
+  >"$work/variant-link.log" 2>&1 || fail "the build with a declared variant failed" "$work/variant-link.log"
+[ "$("$app")" = "7" ] || fail "the declared variant was not linked" "$work/variant-link.log"
+if "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --no-restore --features tls \
+    >"$work/no-variant.log" 2>&1; then
+  fail "a debug build with a feature no debug variant has was accepted" "$work/no-variant.log"
+fi
+grep -q 'B0077' "$work/no-variant.log" || fail "B0077 not reported" "$work/no-variant.log"
+# `--all-features` is scoped to the root manifest (docs/24 §2.3): the library keeps its default features, as a
+# dependency built from source would, so the `debug` variant is linked.
+cp "$work/main.l" "$work/app/src/main.l"
+"$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --no-restore --all-features \
+  >"$work/all-features.log" 2>&1 || fail "the build with --all-features failed" "$work/all-features.log"
+[ "$("$app")" = "42" ] || fail "the program built with --all-features is wrong" "$work/all-features.log"
+cp "$work/app.toml" "$work/app/lyric.toml"
+cp "$work/main.l" "$work/app/src/main.l"
+
 # `lyric test` links the satellite too.
 cp "$work/app/lyric.toml" "$work/app.toml"
 printf '\n[project.tests]\n"Np.App.DoublesTests" = "tests/doubles_tests.l"\n' >> "$work/app/lyric.toml"
@@ -214,6 +257,11 @@ LYRIC
 "$lyric_bin" test --manifest "$work/app/lyric.toml" --target native >"$work/test.log" 2>&1 \
   || fail "lyric test against the satellite failed" "$work/test.log"
 grep -q '^ok 1 - the published library doubles' "$work/test.log" || fail "the test did not run" "$work/test.log"
+printf '\n[contracts]\nenabled = false\n' >> "$work/app/lyric.toml"
+if "$lyric_bin" test --manifest "$work/app/lyric.toml" --target native >"$work/test-settings.log" 2>&1; then
+  fail "a test with disabled contracts linked a published library" "$work/test-settings.log"
+fi
+grep -q 'B0077' "$work/test-settings.log" || fail "B0077 not reported by lyric test" "$work/test-settings.log"
 cp "$work/app.toml" "$work/app/lyric.toml"
 
 # Disabled contracts would change the published code, which no variant has.
@@ -282,6 +330,30 @@ if "$lyric_bin" restore --manifest "$work/app/lyric.toml" --target native --lock
   fail "a tampered satellite was accepted" "$work/tamper.log"
 fi
 grep -q 'B0075' "$work/tamper.log" || fail "B0075 not reported" "$work/tamper.log"
+
+# Regression (#10426): a consumer reads the library's manifest, so it sees its `[native.libs]`.  The directory library
+# declared here is not in the package, and the consumer's build says so.
+mkdir -p "$work/libs/src" "$work/libs/vendor" "$work/libs-app/src"
+manifest Np.Libs | sed 's/"Np.Pub"/"Np.Libs"/' > "$work/libs/lyric.toml"
+printf '\n[native.libs.npdep]\ndir = "vendor"\n' >> "$work/libs/lyric.toml"
+printf 'package Np.Libs\n\npub func one(): Int {\n  1\n}\n' > "$work/libs/src/lib.l"
+"${AR:-ar}" rcs "$work/libs/vendor/libnpdep.a"
+: > "$work/libs/vendor/npdep.lib"
+"$lyric_bin" build --manifest "$work/libs/lyric.toml" >"$work/libs.log" 2>&1 \
+  && LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/libs/lyric.toml" --registry "$work/feed" \
+    --api-key local >>"$work/libs.log" 2>&1 || fail "publishing Np.Libs failed" "$work/libs.log"
+cp "$work/app/nuget.config" "$work/libs-app/nuget.config"
+manifest Np.LibsApp | sed 's/"Np.Pub" = "src\/lib.l"/"Np.LibsApp" = "src\/main.l"/; s/^targets = .*/targets = ["native"]/' \
+  > "$work/libs-app/lyric.toml"
+printf '\n[dependencies]\n"Np.Libs" = "0.1.0"\n' >> "$work/libs-app/lyric.toml"
+printf 'package Np.LibsApp\n\nimport Np.Libs as Libs\n\nfunc main(): Int {\n  Libs.one() - 1\n}\n' \
+  > "$work/libs-app/src/main.l"
+"$lyric_bin" restore --manifest "$work/libs-app/lyric.toml" --target native >"$work/libs-app.log" 2>&1 \
+  || fail "restoring Np.Libs failed" "$work/libs-app.log"
+if "$lyric_bin" build --manifest "$work/libs-app/lyric.toml" --target native --no-restore >>"$work/libs-app.log" 2>&1; then
+  fail "the library's [native.libs] were ignored" "$work/libs-app.log"
+fi
+grep -q "native library 'npdep'" "$work/libs-app.log" || fail "the library's [native.libs] were not read" "$work/libs-app.log"
 
 # A variant naming a feature the package does not declare is refused before anything is built.
 manifest Np.Pub > "$work/lib/lyric.toml"

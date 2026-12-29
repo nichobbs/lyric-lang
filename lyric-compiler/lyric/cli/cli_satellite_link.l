@@ -58,6 +58,16 @@ func registryClosure(manifest: in Mf.Manifest): Result[List[RegistryPackage], St
   Ok(value = found)
 }
 
+/// The triple and settings of a native build that links satellites.
+record SatelliteBuild {
+  triple: String
+  profile: String
+  releaseContracts: String
+  contracts: Bool
+  cliFeatures: List[String]
+  noDefaultFeatures: Bool
+}
+
 /// What the satellites of a native build add to it.
 record SatelliteLink {
   /// The variant directories holding the interfaces and archives.
@@ -67,11 +77,54 @@ record SatelliteLink {
   libDecls: List[NativeLibDecl]
 }
 
-// The variant of each published library a build for `triple` with the variant `variant` links.  Each satellite must
-// be the one `lyric.lock` records (B0075) and present (B0074).
+// The settings this build gives the dependency whose manifest is `dep`: the ones a source build would compile it with
+// (docs/24 §2.3).  The root's explicit `--features` reach a dependency that declares a feature of that name;
+// `--all-features` is scoped to the root manifest and reaches none.
+func dependencySettings(dep: in Option[Mf.Manifest], build: in SatelliteBuild): Sat.VariantSettings {
+  val features: List[String] = newList()
+  match dep {
+    case Some(m) -> match m.features {
+      case Some(fs) -> {
+        if not build.noDefaultFeatures {
+          for f in fs.defaults {
+            features.add(f)
+          }
+        }
+        for f in build.cliFeatures {
+          if stringListContains(fs.declared, f) and not stringListContains(features, f) {
+            features.add(f)
+          }
+        }
+      }
+      case None -> ()
+    }
+    case None -> ()
+  }
+  Sat.VariantSettings(
+    features = features,
+    profile = build.profile,
+    releaseContracts = build.releaseContracts,
+    contracts = build.contracts
+  )
+}
+
+func describeSettings(s: in Sat.VariantSettings): String {
+  var features = ""
+  for f in s.features {
+    features = features + (if features.length > 0 { ", " } else { "" }) + f
+  }
+  "features [" + features + "], profile " + s.profile +
+    (if s.releaseContracts.length > 0 { ", release_contracts " + s.releaseContracts } else { "" }) +
+    ", contracts " +
+    (if s.contracts { "on" } else { "off" })
+}
+
+// The variant of each published library that `build` links.  Each satellite must be the one `lyric.lock` records
+// (B0075) and present (B0074).
 func linkSatellites(
-  closure: in List[RegistryPackage], lf: in LF.LockFile, triple: in String, variant: in String
+  closure: in List[RegistryPackage], lf: in LF.LockFile, build: in SatelliteBuild
 ): Result[SatelliteLink, String] {
+  val triple = build.triple
   val dirs: List[String] = newList()
   val packages: List[String] = newList()
   val libDecls: List[NativeLibDecl] = newList()
@@ -117,20 +170,35 @@ func linkSatellites(
         return Err(error = "error[B0075]: the satellite index of '" + pkg.name + "' does not match lyric.lock for " + triple)
       }
     }
-    var offered = false
-    var names = ""
-    for v in entry.variants {
-      names = names + (if names.length > 0 { ", " } else { "" }) + v.name
-      if v.name == variant {
-        offered = true
-      }
-    }
-    if not offered {
+    val main = nugetPackageDir(pkg.name, pkg.version)
+    // The index came from the main package, so its folder is known.
+    val dep = match main { case Some(d) -> manifestAt(Path.join(d, Sat.satelliteTreeName())); case None -> None }
+    if isNone(dep) {
       return Err(
-        error = "error[B0077]: '" + pkg.name + "' " + pkg.version + " has no '" + variant +
-          "' variant; it publishes " +
-          names
+        error = "error[B0073]: '" + pkg.name + "' " + pkg.version + " carries no readable " + Sat.satelliteTreeName() +
+          "/lyric.toml"
       )
+    }
+    val wanted = dependencySettings(dep, build)
+    val defaults: List[String] = newList()
+    match dep {
+      case Some(m) -> match m.features { case Some(fs) -> { for f in fs.defaults { defaults.add(f) } }; case None -> () }
+      case None -> ()
+    }
+    val variant = match Sat.selectVariant(entry.variants, defaults, wanted) {
+      case Some(v) -> v.name
+      case None -> {
+        var names = ""
+        for v in entry.variants {
+          names = names + (if names.length > 0 { ", " } else { "" }) + v.name
+        }
+        return Err(
+          error = "error[B0077]: '" + pkg.name + "' " + pkg.version + " publishes no variant with " +
+            describeSettings(wanted) +
+            "; it publishes " +
+            names
+        )
+      }
     }
     val id = Sat.satellitePackageId(pkg.name, triple)
     val satDir = match nugetPackageDir(id, pkg.version) {
@@ -156,10 +224,10 @@ func linkSatellites(
       }
     }
     dirs.add(variantDir)
-    match nugetPackageDir(pkg.name, pkg.version) {
-      case Some(main) -> match manifestAt(main) {
+    match main {
+      case Some(mainDir) -> match dep {
         case Some(mf) -> {
-          for d in nativeLibDeclsOf(mf, main) {
+          for d in nativeLibDeclsOf(mf, mainDir) {
             libDecls.add(d)
           }
         }
@@ -171,23 +239,12 @@ func linkSatellites(
   Ok(value = SatelliteLink(dirs = dirs, packages = packages, libDecls = libDecls))
 }
 
-// What the satellites of a build for `triple` with the variant `variant` add to it, after checking that the build's
-// settings are ones a published variant was built with.
+// What the satellites of `build` add to it.
 func prepareSatellites(
-  manifest: in Mf.Manifest,
-  lf: in LF.LockFile,
-  triple: in String,
-  variant: in String,
-  cliFeatures: in List[String],
-  noDefaultFeatures: in Bool,
-  allFeatures: in Bool,
+  manifest: in Mf.Manifest, lf: in LF.LockFile, build: in SatelliteBuild
 ): Result[SatelliteLink, String] {
   val closure = match registryClosure(manifest) { case Ok(c) -> c; case Err(why) -> return Err(error = why) }
-  match satelliteSettingsProblem(manifest, closure, lf, cliFeatures, noDefaultFeatures, allFeatures) {
-    case Some(why) -> return Err(error = why)
-    case None -> ()
-  }
-  linkSatellites(closure, lf, triple, variant)
+  linkSatellites(closure, lf, build)
 }
 
 // The value of `LYRIC_NATIVE_PREBUILT_DIR`, one directory per line, with `dirs` after those already in `previous`.
@@ -209,46 +266,6 @@ func hasSatelliteDeps(manifest: in Mf.Manifest, lf: in LF.LockFile): Bool {
     }
   }
   any
-}
-
-// Why the settings of this build differ from those the implicit variants were published with (docs/76 §8.3).
-func satelliteSettingsProblem(
-  manifest: in Mf.Manifest,
-  closure: in List[RegistryPackage],
-  lf: in LF.LockFile,
-  cliFeatures: in List[String],
-  noDefaultFeatures: in Bool,
-  allFeatures: in Bool,
-): Option[String] {
-  if match manifest.contracts { case Some(cs) -> not cs.enabled; case None -> false } {
-    return Some(value = "error[B0077]: published variants are built with contracts; [contracts] disables them")
-  }
-  for pkg in closure {
-    val dir = match nugetPackageDir(pkg.name, pkg.version) { case Some(d) -> d; case None -> continue }
-    val dep = match manifestAt(dir) { case Some(m) -> m; case None -> continue }
-    if restoredSatellites(lf, pkg.name) {
-      match dep.features {
-        case Some(fs) -> {
-          if noDefaultFeatures and fs.defaults.count > 0 {
-            return Some(
-              value = "error[B0077]: '" + pkg.name + "' is published with its default features; " +
-                "--no-default-features has no variant"
-            )
-          }
-          if allFeatures and fs.declared.count > fs.defaults.count {
-            return Some(value = "error[B0077]: '" + pkg.name + "' publishes no variant with all its features")
-          }
-          for f in cliFeatures {
-            if stringListContains(fs.declared, f) and not stringListContains(fs.defaults, f) {
-              return Some(value = "error[B0077]: '" + pkg.name + "' publishes no variant with the feature '" + f + "'")
-            }
-          }
-        }
-        case None -> ()
-      }
-    }
-  }
-  None
 }
 
 func restoredSatellites(lf: in LF.LockFile, name: in String): Bool {

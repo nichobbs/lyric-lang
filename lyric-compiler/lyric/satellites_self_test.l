@@ -102,6 +102,29 @@ test "a variant's settings read back as written" {
   }
 }
 
+func variant(name: in String, profile: in String, features: in List[String]): SatelliteVariant {
+  SatelliteVariant(name = name, profile = profile, nativeAbi = 1, rtAbi = 2, llvmMajor = 18, features = features)
+}
+
+test "the variant with exactly the build's settings is selected (docs/76 §8.3)" {
+  val none: List[String] = newList()
+  val tls: List[String] = newList()
+  tls.add("tls")
+  val variants: List[SatelliteVariant] = newList()
+  variants.add(variant("debug", "debug", none))
+  variants.add(variant("release", "release", none))
+  variants.add(variant("secure", "release", tls))
+  val wanted = VariantSettings(features = tls, profile = "release", releaseContracts = "", contracts = true)
+  match selectVariant(variants, none, wanted) {
+    case Some(v) -> assertEqual(v.name, "secure", "the features decide")
+    case None -> assertTrue(false, "expected a variant")
+  }
+  assertTrue(isNone(selectVariant(variants, none, wanted.copy(profile = "debug"))), "no debug variant has the feature")
+  assertTrue(isNone(selectVariant(variants, none, wanted.copy(contracts = false))), "no variant without contracts")
+  assertTrue(isNone(selectVariant(variants, tls, wanted.copy(features = none))), "a default feature left out")
+  assertTrue(not isVariantName("../x") and not isVariantName("A") and isVariantName("eu-1"), "names")
+}
+
 test "an index with no satellites reads as none" {
   match parseSatelliteIndex("format = 1\n") {
     case Ok(read) -> assertEqualInt(read.count, 0, "none")

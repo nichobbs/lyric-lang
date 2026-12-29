@@ -3297,8 +3297,20 @@ pub func buildProjectFromManifest(
       } else {
         LlvmBridge.hostSatelliteTriple()
       }
-      val variant = if stringListContains(cliDefines, "build_profile=release") { "release" } else { "debug" }
-      val link = match prepareSatellites(manifest, lockFile, triple, variant, cliFeatures, noDefaultFeatures, allFeatures) {
+      val release = stringListContains(cliDefines, "build_profile=release")
+      val satelliteBuild = SatelliteBuild(
+        triple = triple,
+        profile = if release { "release" } else { "debug" },
+        releaseContracts = if release and stringListContains(cliDefines, "release_contracts=full") {
+          "full"
+        } else {
+          ""
+        },
+        contracts = match manifest.contracts { case Some(cs) -> cs.enabled; case None -> true },
+        cliFeatures = cliFeatures,
+        noDefaultFeatures = noDefaultFeatures
+      )
+      val link = match prepareSatellites(manifest, lockFile, satelliteBuild) {
         case Ok(l) -> l
         case Err(why) -> {
           printErr(mfPath + ": " + why)
