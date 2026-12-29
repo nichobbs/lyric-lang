@@ -1,0 +1,9 @@
+[package]
+name = "reject-impl-orphan-qualified"
+version = "0.1.0"
+[project]
+name = "RejectImplOrphanQualified"
+[project.packages]
+"Orphan.Lib" = "lib"
+"Orphan.Iface" = "iface"
+"Orphan.App" = "app"

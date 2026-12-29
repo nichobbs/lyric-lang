@@ -6483,8 +6483,18 @@ func recordMethodCalleeNode(
       val sig = match mp.fullSig { case Some(full) -> full; case None -> mp.sig }
       val owner = dotNamedOwnerName(unrefine(recvTy))
       var target: Option[SymbolId] = None
+      // A method an `impl` gives a type of another package (#10456) is that member itself.
+      match unrefine(recvTy) {
+        case TyUser(tid, _, _) -> match mapGet(tbl.foreignImplMembers, toString(tid.id) + "|" + memberName) {
+          case Some(entry) -> if entry.pkg == sig.originPackage {
+            target = Some(value = entry.sym)
+          }
+          case None -> ()
+        }
+        case _ -> ()
+      }
       // The dot-named function whose declaration is at the signature's span.
-      if owner.length > 0 {
+      if owner.length > 0 and not isSome(target) {
         match symTableFuncDefPathKey(tbl, sig, owner + "." + memberName, false) {
           case Some(dp) -> {
             target = Some(value = internDefPathKey(tbl.interner, dp))

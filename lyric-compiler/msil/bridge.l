@@ -240,7 +240,28 @@ func msilBundleTir(
       case None -> ()
     }
   }
+  // An `impl` for another package's generic type (#10456) is not lowered on this target yet (#10477).
+  for pb in pkgs {
+    for im in pb.pkg.impls {
+      match im.target {
+        case TNamed(ts, targs) -> if targs.count > 0 and isForeignImplMsil(interner, im.sym, ts) {
+          res.monoDiags.add(
+            errorDiagnostic(
+              "I0044",
+              "`--target dotnet` does not yet build an `impl` of a local interface for another package's generic type (#10477); declare the `impl` in the type's package, or build for `--target jvm` or `native`",
+              im.span
+            )
+          )
+        }
+        case _ -> ()
+      }
+    }
+  }
+  if res.monoDiags.count > 0 {
+    return res
+  }
   val fnList = pipeFunctionList(interner, mono)
+  var foreignImpls = 0
   var i = 0
   while i < own {
     val built = pkgs[i]
@@ -255,6 +276,16 @@ func msilBundleTir(
     // The initialiser of each module-level value is also the body of its `__val_init_<name>()` method (`moduleValInitFuncsMsil`).
     val unitNames: Map[Int, String] = newMap()
     val withInits = valInitFuncsOf(interner, built.pkg, declaredName, built.names, unitNames)
+    // The members of an `impl` for another package's type (#10456) are static methods of the package's `__TirInstances`
+    // class, called by their symbol.
+    for f in foreignImplFnsMsil(interner, built.pkg) {
+      val fns: List[TFnDecl] = match mapGet(res.byHome, declaredName) { case Some(prev) -> prev; case None -> newList() }
+      fns.add(f)
+      if fns.count == 1 {
+        res.byHome.add(declaredName, fns)
+      }
+      foreignImpls = foreignImpls + 1
+    }
     res.units.add(
       declaredName,
       TirLower.TirUnitInput(
@@ -465,7 +496,65 @@ func msilBundleTir(
       heldBack = res.heldBack
     )
   }
+  if foreignImpls > 0 and pkgs.count > 0 {
+    val first = pkgs[0]
+    return res.copy(
+      instUnit = Some(
+        value = TirLower.TirUnitInput(
+          pkg = first.pkg,
+          names = first.names,
+          census = TirLower.newTirCensus(),
+          keyOf = { id: Int -> defPathKeyOf(interner, SymbolId(id = id)) },
+          contractsElaborated = true,
+          checkedArith = true,
+          cases = first.cases
+        )
+      )
+    )
+  }
   res
+}
+
+/// The functions of the `impl`s of `pkg` whose target type another package declares (#10456).  A generic target's
+/// members are not among them.
+func foreignImplFnsMsil(interner: in DefPathInterner, pkg: in TPackage): List[TFnDecl] {
+  val res: List[TFnDecl] = newList()
+  for im in pkg.impls {
+    val target = match im.target {
+      case TNamed(ts, targs) -> if targs.count == 0 { Some(value = ts) } else { None }
+      case _ -> None
+    }
+    match target {
+      case Some(ts) -> if isForeignImplMsil(interner, im.sym, ts) {
+        for m in im.members {
+          for f in pkg.funcs {
+            if f.sym.id == m.id and f.typeParams.count == 0 {
+              res.add(f)
+            }
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  res
+}
+
+// Whether the package of the `impl` `block` differs from that of its target type.
+func isForeignImplMsil(interner: in DefPathInterner, block: in SymbolId, target: in SymbolId): Bool {
+  match (defPathKeyOf(interner, block), defPathKeyOf(interner, target)) {
+    case (Some(b), Some(t)) -> packageOfKeyMsil(b) != packageOfKeyMsil(t)
+    case _ -> false
+  }
+}
+
+func packageOfKeyMsil(key: in String): String {
+  val at = key.indexOf("::")
+  if at < 0 {
+    key
+  } else {
+    key.substring(0, at)
+  }
 }
 
 /// The name of the static method that holds the initialiser of the module-level value `name` (docs/70 phase 4c part 19, D1346).

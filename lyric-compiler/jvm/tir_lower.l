@@ -8868,6 +8868,47 @@ func lowerDivergingArgs(c: in LCtx, args: in List[TArg]): Bool {
   true
 }
 
+/// Whether `owner` is the holder class of an `impl` for another package's type (#10456) called on a receiver of class `recv`:
+/// the class is named after the target type but lives in the `impl`'s package.
+func isForeignImplHolder(owner: in String, recv: in JvmType): Bool {
+  match recv {
+    case JRef(cls) -> cls != owner and simpleClassName(cls) == simpleClassName(owner)
+    case _ -> false
+  }
+}
+
+func simpleClassName(path: in String): String {
+  var start = 0
+  var i = 0
+  while i < path.length {
+    if path[i] == '/' {
+      start = i + 1
+    }
+    i = i + 1
+  }
+  Str.substring(path, start)
+}
+
+/// The class of a value of type `t` as a method receiver, or None for a type with no class of its own.
+func receiverClassOf(c: in LCtx, t: in Ty): Option[String] {
+  match unionRecvClass(c, t) {
+    case Some(base) -> Some(value = base)
+    case None -> match opaqueRecvClass(c, t) {
+      case Some(ocls) -> Some(value = ocls)
+      case None -> match t {
+        case TNamed(sym, args) -> match recordClassOf(c.env, sym) {
+          case Some(rcls) -> match valueClassOf(c.env, sym, args) {
+            case Some(v) -> Some(value = v)
+            case None -> Some(value = rcls)
+          }
+          case None -> None
+        }
+        case _ -> None
+      }
+    }
+  }
+}
+
 func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]): Unit {
   match callee {
     case Intrinsic(op) -> match op {
@@ -9034,6 +9075,21 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
           var ai = 0
           // A protected type over a value is a class per value (`Ring__V3`), its methods those of the generic's name.
           var callOwner = cl.owner
+          // The receiver of a method of an `impl` for another package's type (#10456) is the static method's first argument.
+          var foreignRecv: Option[JvmType] = None
+          if cl.isInstance and not cl.isInterface and args.count > 0 {
+            match args[0] {
+              case TArgIn(v) -> match receiverClassOf(c, v.ty) {
+                // The holder's method declares the receiver as `jvmTyOf` of its type: its class, or `Object` for an
+                // applied generic.
+                case Some(name) -> if isForeignImplHolder(cl.owner, JRef(className = name)) {
+                  foreignRecv = jvmTyOf(c.env, v.ty)
+                }
+                case None -> ()
+              }
+              case _ -> ()
+            }
+          }
           val backs: List[ElemStoreBack] = newList()
           val pins: List[Int] = newList()
           for a in args {
@@ -9048,6 +9104,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                   match exprJvmTy(c, v) {
                     case Some(jt) -> adaptTo(c, jt, cl.params[ai - skip], "an argument")
                     case None -> fail(c, "an argument of type " + showTy(c.env, v.ty))
+                  }
+                } else if isSome(foreignRecv) {
+                  match foreignRecv {
+                    case Some(JRef(name)) -> if name != "java/lang/Object" { emit(c, LCheckcast(className = name)) }
+                    case _ -> ()
                   }
                 } else {
                   // A method call's receiver has the class of the method's owner: the checker types it so, and a value used as
@@ -9104,7 +9165,17 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             }
             emit(c, LInvokeinterface(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret, argCount = slots))
           } else if cl.isInstance {
-            emit(c, LInvokevirtual(owner = callOwner, name = cl.name, params = cl.params, ret = cl.ret))
+            match foreignRecv {
+              case Some(rt) -> {
+                val withRecv: List[JvmType] = newList()
+                withRecv.add(rt)
+                for t in cl.params {
+                  withRecv.add(t)
+                }
+                emit(c, LInvokestatic(owner = cl.owner, name = cl.name, params = withRecv, ret = cl.ret))
+              }
+              case None -> emit(c, LInvokevirtual(owner = callOwner, name = cl.name, params = cl.params, ret = cl.ret))
+            }
           } else {
             emit(c, LInvokestatic(owner = cl.owner, name = cl.name, params = cl.params, ret = cl.ret))
           }
@@ -14095,6 +14166,20 @@ pub func tirTryMethod(
   tryMethodWith(unit, env, owner, declName, astName, astParams, astRet, isImpl, None)
 }
 
+/// The seam for a member of an `impl` of an interface for a type another package declares (#10456): the class of that type
+/// cannot take the method, so it is a static method whose first parameter is the receiver.  `owner` names the holder class
+/// after the target, and `astParams` excludes the receiver.
+pub func tirTryForeignImplMethod(
+  unit: in TirUnitInput,
+  env: in TirLowerEnv,
+  owner: in String,
+  declName: in String,
+  astParams: in List[JvmType],
+  astRet: in JvmType,
+): Option[LFunc] {
+  tryMethodWith(unit, env, owner, declName, declName, astParams, astRet, true, None, false, true)
+}
+
 /// The seam for an `impl` member of an extern interface of the target class `owner`: as `tirTryMethod`, for the member whose descriptor comes from the
 /// host's class metadata.  `None` (counted with its reason) when the typed IR cannot lower it with that descriptor.
 pub func tirTryExternImplMethod(
@@ -14211,6 +14296,7 @@ func tryMethodWith(
   isImpl: in Bool,
   prot: in Option[Bool],
   externImpl: in Bool = false,
+  foreignTarget: in Bool = false,
 ): Option[LFunc] {
   val label = owner + "." + declName
   if skippedByEnv(env.pkg, label) {
@@ -14248,11 +14334,24 @@ func tryMethodWith(
   if isImpl and not chosen[0].inheritsKnown {
     return fallbackOf(unit, label, "an impl method of an interface whose contracts are not known")
   }
-  match lowerTirFunctionWith(env, chosen[0], astName, true, astParams, Some(value = astRet), prot, externImpl) {
+  var wantParams = astParams
+  if foreignTarget {
+    val recv = match jvmTyOf(env, chosen[0].params[0].local.ty) {
+      case Some(t) -> t
+      case None -> return fallbackOf(unit, label, "a receiver of type " + showTy(env, chosen[0].params[0].local.ty))
+    }
+    val withRecv: List[JvmType] = newList()
+    withRecv.add(recv)
+    for t in astParams {
+      withRecv.add(t)
+    }
+    wantParams = withRecv
+  }
+  match lowerTirFunctionWith(env, chosen[0], astName, not foreignTarget, wantParams, Some(value = astRet), prot, externImpl) {
     case Err(fb) -> fallbackOf(unit, label, fb.reason)
     case Ok(lf) -> {
-      if buildDescriptor(lf.params, lf.ret) != buildDescriptor(astParams, astRet) {
-        return fallbackOf(unit, label, descriptorDiffers(lf.params, lf.ret, astParams, astRet))
+      if buildDescriptor(lf.params, lf.ret) != buildDescriptor(wantParams, astRet) {
+        return fallbackOf(unit, label, descriptorDiffers(lf.params, lf.ret, wantParams, astRet))
       }
       unit.census.lowered.add(label)
       Some(value = lf)

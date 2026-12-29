@@ -90,6 +90,7 @@ import Lyric.Tir.Contracts as TirContracts
 import Lyric.CallsiteExpand.{expandEntries}
 import Lyric.Tir.Callsite as TirCallsite
 import Lyric.Tir.Erase as TirErase
+import Lyric.ImplAdapters as ImplAdapters
 import Lyric.Resolve as Resolve
 import Lyric.IfaceBuild as IfaceBuild
 import Lyric.IfaceItems as IfaceItems
@@ -1419,10 +1420,14 @@ pub func pipePrepareForCheckIn(
   if hasErrorDiagnostic(diags) {
     return CheckReadyFile(file = f, diagnostics = diags)
   }
+  // An `impl` of a local interface for another package's type gets its adapter
+  // on the managed targets (#10456); after the interface's defaults have been
+  // copied into the `impl`, so the adapter forwards those too.
+  val adapted = if runStubbable { ImplAdapters.adapterRewriteFile(idRes.file) } else { idRes.file }
   // Record/opaque `invariant:` construction checkers (#7222): synthesized
   // before type checking so they are checked, and exported, like any
   // function of the declaring package.
-  CheckReadyFile(file = synthesizeInvariantCheckers(idRes.file), diagnostics = diags)
+  CheckReadyFile(file = synthesizeInvariantCheckers(adapted), diagnostics = diags)
 }
 
 /// `file` with each `impl` whose target names a `pub` alias of an imported package rewritten to name the aliased
