@@ -354,6 +354,17 @@ func collectFnBodyKeys(decl: in FunctionDecl, acc: in List[String], rc: in Map[S
       }
     }
   }
+  // The typed IR checks a function's contract clauses in its body, so what a
+  // clause calls is reachable whenever the function is.
+  for clause in decl.contracts {
+    match clause {
+      case CCRequires(ex, _) -> collectCallKeys(ex, acc, rc)
+      case CCEnsures(ex, _) -> collectCallKeys(ex, acc, rc)
+      case CCWhen(ex, _) -> collectCallKeys(ex, acc, rc)
+      case CCDecreases(_, _) -> ()
+      case CCRaises(_, _) -> ()
+    }
+  }
   match decl.body {
     case Some(fb) -> {
       match fb {
@@ -1634,16 +1645,14 @@ pub func compileToNativeWithFeatures(
       match mapGet(stdlibByPkg, pkg) {
         case Some(f) -> {
           // Stdlib contracts are always enabled regardless of the consumer's
-          // [contracts] enabled setting (#7748); stdlib authors'
-          // contracts run in all cases. User package contracts are governed
-          // by the manifest setting above (via MiddleEndOptions).
+          // [contracts] enabled setting (#7748); the typed IR lowers them, and
+          // the reachability walk reads the clauses themselves.
           val stdChecked = match checkBundledStdlibPackage(pkg, f, stdlib) {
             case Some(lowered) -> lowered
             case None -> return false
           }
-          val stdElaborated = elaborateFileWithInterfaces(stdChecked, newList(), true)
           // `formatN` lowers here too (#7984), and links `Std.String` in.
-          val stdFormatted = pipeLowerFormatBuiltins(stdElaborated)
+          val stdFormatted = pipeLowerFormatBuiltins(normalizeDeclarations(stdChecked, newList()))
           if pipeUsesFormatBuiltin(stdFormatted) {
             worklist.add("Std.String")
           }
@@ -2433,9 +2442,8 @@ func compileNativeProject(
             case Some(lowered) -> lowered
             case None -> return false
           }
-          val stdElaborated = elaborateFileWithInterfaces(stdChecked, newList(), true)
           // `formatN` lowers here too (#7984), and links `Std.String` in.
-          val stdFormatted = pipeLowerFormatBuiltins(stdElaborated)
+          val stdFormatted = pipeLowerFormatBuiltins(normalizeDeclarations(stdChecked, newList()))
           if pipeUsesFormatBuiltin(stdFormatted) {
             worklist.add("Std.String")
           }
