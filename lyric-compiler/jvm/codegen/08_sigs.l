@@ -390,8 +390,8 @@ func classMemberSpec(
   match mapGet(headers.byClass, cls) {
     case Some(h) -> memberSpecIn(h.decl, name, argc, nth)
     // A per-value class of a protected type (`Ring__V3`, #8149) declares the members of the type it was made from.
-    case None -> match indexOf(cls, "__V") {
-      case Some(at) -> classMemberSpec(headers, substring(cls, 0, at), name, argc, nth)
+    case None -> match splitValueSuffix(cls) {
+      case Some(part) -> classMemberSpec(headers, part.base, name, argc, nth)
       case None -> None
     }
   }
