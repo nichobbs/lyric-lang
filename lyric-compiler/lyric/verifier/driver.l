@@ -341,7 +341,8 @@ pub record ScopeDecls {
   /// type checker would pick another file's of the same name (#8341).
   pub functions: List[FunctionArity]
   /// The records and distinct types, whose fields and underlying types a
-  /// proof of the file reads (#8306).
+  /// proof of the file reads (#8306), and the unions and enums, so that a
+  /// callee's signature naming one of them is known to name it (#10383).
   pub typeItems: List[Item]
   /// The public functions a proof of a file importing the package can apply
   /// the contract and `@pure` body of (#7532), as `importedCallee` admits
@@ -468,8 +469,12 @@ func appendScopeDecls(acc: in ScopeDecls, file: in SourceFile): Unit {
   for it in file.items {
     match it.kind {
       case IInterface(d) -> acc.interfaces.add(d)
-      case IUnion(d) -> acc.unions.add(d)
+      case IUnion(d) -> {
+        acc.unions.add(d)
+        acc.typeItems.add(it)
+      }
       case IEnum(d) -> {
+        acc.typeItems.add(it)
         for c in d.cases {
           acc.enumCases.add(c.name)
         }
@@ -730,13 +735,14 @@ func isUnitType(te: in TypeExpr): Bool {
   }
 }
 
-// A parameter or result type an imported callee may have: a primitive, one
-// of its type parameters, or an array (of literal length), slice or buffer
-// of one.  `buffer` is the built-in buffer as the callee's package has it;
+// A parameter or result type an imported callee may have: a primitive, a named
+// type, one of its type parameters, or an array (of literal length), slice or
+// buffer of one.  A named type is applied only where it names one declaration on
+// both sides (`signatureTypesKnown`, at registration).  `buffer` is the built-in buffer as the callee's package has it;
 // the caller's scope decides whether it is modelled (`builtinBufferKey`).
 func calleeTypeAdmitted(te: in TypeExpr, tparams: in List[String]): Bool {
   match te.kind {
-    case TRef(path) -> primitiveTypeName(te) or (path.segments.count == 1 and tparams.contains(path.segments[0]))
+    case TRef(path) -> path.segments.count == 1
     case TSlice(elt) -> calleeTypeAdmitted(elt, tparams)
     case TArray(size, elt) -> match size {
       case TAValue(sz) -> match sz.kind {
