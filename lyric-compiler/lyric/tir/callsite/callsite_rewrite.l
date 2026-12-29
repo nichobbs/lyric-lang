@@ -177,8 +177,12 @@ func valueParams(f: in TFnDecl): List[TParamDecl] {
 
 // The helper of `f` called `name` whose parameters are `params` plus `extra` more.
 func helperOf(
-  it: in DefPathInterner, helpers: in List[TFnDecl], name: in String, f: in TFnDecl, params: in List[TParamDecl],
-  extra: in Int
+  it: in DefPathInterner,
+  helpers: in List[TFnDecl],
+  name: in String,
+  f: in TFnDecl,
+  params: in List[TParamDecl],
+  extra: in Int,
 ): Option[TFnDecl] {
   val found: List[TFnDecl] = newList()
   for h in helpers {
