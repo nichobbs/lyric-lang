@@ -37,7 +37,7 @@ import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotResto
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.Mono as TirMono
-import Lyric.Tir.{TFnDecl, TPackage, moduleValAsFn}
+import Lyric.Tir.{TTypeParam, TFnDecl, TPackage, moduleValAsFn}
 import Lyric.Symbols
 import Msil.TirLower as TirLower
 import Std.Console as TirConsole
@@ -201,7 +201,17 @@ func msilBundleTir(
   // A generic of a restored package is specialised from the body its interface carries (docs/70 section 9.4, D1232): every private
   // function is emitted public under its normal name (D1205), so a body that reaches one is not held back.
   val carriedProvider: Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]] = if depDefaults.ifaces.count > 0 {
-    Some(value = pipeCarriedProvider(depDefaults, interner, res.heldBack, contracts, false, releaseElided))
+    Some(
+      value = pipeCarriedProvider(
+        depDefaults,
+        interner,
+        res.heldBack,
+        contracts,
+        false,
+        releaseElided,
+        TirBuild.unionShapes(propagated)
+      )
+    )
   } else {
     None
   }
@@ -240,26 +250,6 @@ func msilBundleTir(
       case None -> ()
     }
   }
-  // An `impl` for another package's generic type (#10456) is not lowered on this target yet (#10477).
-  for pb in pkgs {
-    for im in pb.pkg.impls {
-      match im.target {
-        case TNamed(ts, targs) -> if targs.count > 0 and isForeignImplMsil(interner, im.sym, ts) {
-          res.monoDiags.add(
-            errorDiagnostic(
-              "I0044",
-              "`--target dotnet` does not yet build an `impl` of a local interface for another package's generic type (#10477); declare the `impl` in the type's package, or build for `--target jvm` or `native`",
-              im.span
-            )
-          )
-        }
-        case _ -> ()
-      }
-    }
-  }
-  if res.monoDiags.count > 0 {
-    return res
-  }
   val fnList = pipeFunctionList(interner, mono)
   var foreignImpls = 0
   var i = 0
@@ -284,6 +274,10 @@ func msilBundleTir(
       if fns.count == 1 {
         res.byHome.add(declaredName, fns)
       }
+      foreignImpls = foreignImpls + 1
+    }
+    for oi in foreignImplOwnerInstsMsil(interner, built.pkg, declaredName) {
+      res.ownerInsts.add(oi)
       foreignImpls = foreignImpls + 1
     }
     res.units.add(
@@ -530,6 +524,44 @@ func foreignImplFnsMsil(interner: in DefPathInterner, pkg: in TPackage): List[TF
           for f in pkg.funcs {
             if f.sym.id == m.id and f.typeParams.count == 0 {
               res.add(f)
+            }
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  res
+}
+
+/// The members of the `impl`s of `pkg` for another package's generic type (#10456): static methods of a class generic
+/// over the `impl`'s own parameters, as the methods of a generic type are.
+func foreignImplOwnerInstsMsil(interner: in DefPathInterner, pkg: in TPackage, home: in String): List[TirOwnerInst] {
+  val res: List[TirOwnerInst] = newList()
+  for im in pkg.impls {
+    val target = match im.target {
+      case TNamed(ts, targs) -> if targs.count > 0 { Some(value = ts) } else { None }
+      case _ -> None
+    }
+    match target {
+      case Some(ts) -> if isForeignImplMsil(interner, im.sym, ts) {
+        for m in im.members {
+          for f in pkg.funcs {
+            if f.sym.id == m.id {
+              val noTypeParams: List[TTypeParam] = newList()
+              // The class's parameters are the ones the member's signature names, which the receiver carries.
+              val owner = match f.params[0].local.ty {
+                case TNamed(_, args) -> if args.count > 0 {
+                  match args[0] {
+                    case TParam(o, _) -> o
+                    case _ -> im.sym
+                  }
+                } else {
+                  im.sym
+                }
+                case _ -> im.sym
+              }
+              res.add(TirOwnerInst(fn = f.copy(typeParams = noTypeParams), home = home, owner = owner, arity = im.typeParams.count))
             }
           }
         }
@@ -1928,11 +1960,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     dti = dti + 1
   }
   // And the aspect templates restored libraries' interfaces carry (format 15).
-  for t in pipeRestoredTemplates(projDepDefaults) {
-    val one: List[Item] = newList()
-    one.add(t.item)
-    Weaver.collectAspectTemplates(one, t.pkg, t.imports, allTemplates, packageTypes = Some(value = t.localTypes))
-  }
+  pipeCollectRestoredTemplates(projDepDefaults, allTemplates)
 
   // The packages are checked each after the packages it imports, so a call that leaves out an argument a dependency declares reads the
   // default that package's interface carries (D482, #10025); the results below are indexed by the manifest's order again afterwards,

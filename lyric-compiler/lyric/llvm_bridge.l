@@ -52,8 +52,7 @@ import Lyric.ImplDefaults as ImplDefaults
 import Lyric.IfaceBuild as IfaceBuild
 import Lyric.Iface
 import Lyric.VerifierIface.{PackageProofs}
-import Lyric.TypeAliasResolve as TAR
-import Lyric.BareFuncRef as BFR
+import Lyric.TypeRewrite
 import Lyric.SelfFields as SelfFields
 import Lyric.DiagnosticUtil as DiagUtil
 import Lyric.LlvmTypes
@@ -1315,17 +1314,37 @@ pub func compileToNative(
   compileToNativeWithFlags(source, outputPath, stdlibFiles, triple, optLevel, noFlags, noDefines, "", true)
 }
 
-/// Each `alias X = T` reference resolved to `T` before the checker or the
-/// codegen sees the file, as the MSIL and JVM bridges do (#6404): native
-/// codegen lowers the types an alias names, never the alias itself.
-func resolveTypeAliasesNative(file: in SourceFile): SourceFile {
-  TAR.resolveAliasesInFile(BFR.collectFuncAliasTargets(file), file)
-}
-
-/// `resolveTypeAliasesNative` for a package of a project: the aliases it
-/// declares, then the `pub` aliases of the project packages it imports.
-func resolveProjectTypeAliasesNative(file: in SourceFile, projectFiles: in List[SourceFile]): SourceFile {
-  TAR.resolveAliasesInFile(TAR.projectAliasTargets(file, projectFiles), file)
+/// `file` with each `config` field whose type is a type alias retyped as the
+/// aliased type.  The reader `hoistConfigReaders` writes for a field, and the
+/// checker's G0009 rule, go by the type's written name, so an alias has to be
+/// spelled out before both; `projectFiles` supplies the `pub` aliases of the
+/// project packages `file` imports.
+func resolveConfigFieldAliasesNative(file: in SourceFile, projectFiles: in List[SourceFile]): SourceFile {
+  var hasConfig = false
+  for it in file.items {
+    match it.kind {
+      case IConfig(_) -> hasConfig = true
+      case _ -> ()
+    }
+  }
+  if not hasConfig {
+    return file
+  }
+  val rewrite = aliasRewrite(Resolve.aliasTargetsInProject(file, projectFiles))
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IConfig(decl) -> {
+        val fields: List[ConfigField] = newList()
+        for cf in decl.fields {
+          fields.add(cf.copy(ty = rewriteTypeExpr(rewrite, newList(), cf.ty)))
+        }
+        items.add(it.copy(kind = IConfig(decl = decl.copy(fields = fields))))
+      }
+      case _ -> items.add(it)
+    }
+  }
+  file.copy(items = items)
 }
 
 /// `compileToNative` with extra clang driver flags (e.g.
@@ -1577,7 +1596,9 @@ pub func compileToNativeWithFeatures(
   // the typed IR (`Lyric.Tir.Mono`), so no imported generic body is fed in.
   val importedDecls = flattenImportedItems(importedPkgs)
   val noDeriveImports: List[Item] = newList()
-  val noTemplates: Map[String, Weaver.CollectedTemplate] = newMap()
+  val sourceFiles: List[SourceFile] = newList()
+  sourceFiles.add(userFile0)
+  val templates = nativeAspectTemplates(sourceFiles, pipeNewDepDefaults())
   val noSingleFileFiles: List[String] = newList()
   // #7198, audited in #7201: native has no protected region for a suspend
   // to sit inside.  `try`/`catch`/`throw` are not lowered at all (D-N-003: a
@@ -1610,7 +1631,7 @@ pub func compileToNativeWithFeatures(
     sharedInterner = tirInterner,
     rangeSubjectsOut = optsRangeSubjects
   )
-  val userFileChecked = match pipeMiddleEnd(userFile0, importedPkgs, noDeriveImports, pipeInterfaceDecls(importedDecls), pipeRecordDecls(importedDecls), noTemplates, opts, None) {
+  val userFileChecked = match pipeMiddleEnd(userFile0, importedPkgs, noDeriveImports, pipeInterfaceDecls(importedDecls), pipeRecordDecls(importedDecls), templates, opts, None) {
     case Some(f) -> f
     case None -> return false
   }
@@ -1765,17 +1786,14 @@ pub func compileToNativeWithFeatures(
       val _ = pipeGateTo(printDiagnostics(), "", monoFiles, monoDiags)
       return false
     }
-    walkReachableFns(
-      instanceCalleeRoots(monoInputs, reachable),
-      canonical,
-      bareTrailing,
-      bodyIndex,
-      pkgOfId,
-      reachable,
-      pkgImports,
-      implTypes,
-      prune1
-    )
+    val fullPkgs: Map[String, Bool] = newMap()
+    fullPkgs.add(userPkg, true)
+    val visitedTir: Map[Int, Bool] = newMap()
+    var tirRoots = tirCalleeRoots(monoInputs, reachable, fullPkgs, visitedTir)
+    while tirRoots.count > 0 {
+      walkReachableFns(tirRoots, canonical, bareTrailing, bodyIndex, pkgOfId, reachable, pkgImports, implTypes, prune1)
+      tirRoots = tirCalleeRoots(monoInputs, reachable, fullPkgs, visitedTir)
+    }
     tirInputs = match mapGet(monoInputs, optsTirOut[0].pkg.name) { case Some(t) -> t; case None -> newList() }
     for pb in stdBuilds {
       match mapGet(monoInputs, pb.pkg.name) {
@@ -2260,10 +2278,11 @@ func compileNativeProject(
   // Each own file's `memberRecvClassesOut` (#8413), parallel to `ownFiles`.
   val ownRecvClasses: List[Map[String, String]] = newList()
   val noDeriveImports: List[Item] = newList()
-  val noTemplates: Map[String, Weaver.CollectedTemplate] = newMap()
   val importedDecls = flattenImportedItems(importedPkgs)
   val importedInterfaceDecls = pipeInterfaceDecls(importedDecls)
   val importedRecordDecls = pipeRecordDecls(importedDecls)
+  // Collected before any package is checked, since the weave runs ahead of the check (D392).
+  val templates = nativeAspectTemplates(ownFiles0, fe.depDefaults)
   val foreignRecords: List[ForeignValueRecord] = newList()
   val ifaceFiles: List[NativeInterfaceFile] = newList()
   // One store of the defaults the packages carry, shared by the packages of the build, so a call that
@@ -2328,7 +2347,7 @@ func compileNativeProject(
       // which the mode checker's raw-pointer rules (N0100) leave to them.  Every other file is checked.
       buildsStdlib and mei < pk.count and isNativeKernelPackage(pk[mei])
     )
-    val checked = match pipeMiddleEnd(ownFiles0[mei], importedPkgs, noDeriveImports, importedInterfaceDecls, importedRecordDecls, noTemplates, opts, None) {
+    val checked = match pipeMiddleEnd(ownFiles0[mei], importedPkgs, noDeriveImports, importedInterfaceDecls, importedRecordDecls, templates, opts, None) {
       case Some(f) -> f
       case None -> return false
     }
@@ -2338,10 +2357,7 @@ func compileNativeProject(
     // function called, as the package that declares it
     // (`Lyric.LlvmCodegen.enterDeclaringPkg`); its callees are also written
     // package-qualified here (#8850).
-    // The codegen reads the types these declarations spell; the checker was
-    // given the package's own aliases only, so imported ones are spelled here.
-    val typed = resolveProjectTypeAliasesNative(checked, ownFiles0)
-    ownFiles.add(lowerConfigBlocksNative(withGenericItems(qualifyDefaultCallees(typed, optsCallees), optsGenericItems)))
+    ownFiles.add(lowerConfigBlocksNative(withGenericItems(qualifyDefaultCallees(checked, optsCallees), optsGenericItems)))
     val ownFeatures = match (if mei < pk.count { pk[mei].features } else { None }) {
       case Some(pf) -> pf.active
       case None -> activeFeatures
@@ -2639,7 +2655,15 @@ func compileNativeProject(
     val carried: Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]] = if used.count > 0 {
       Some(
         value = withoutHostIntrinsics(
-          pipeCarriedProvider(projDepDefaults, projInterner[0], heldBack, contractsEnabled, false, ownReleaseElided),
+          pipeCarriedProvider(
+            projDepDefaults,
+            projInterner[0],
+            heldBack,
+            contractsEnabled,
+            false,
+            ownReleaseElided,
+            TirBuild.unionShapes(builds)
+          ),
           projInterner[0]
         )
       )
@@ -2668,17 +2692,23 @@ func compileNativeProject(
       val _ = pipeGateTo(printDiagnostics(), "", monoFiles, monoDiags)
       return false
     }
-    walkReachableFns(
-      instanceCalleeRoots(monoInputs, reachable),
-      canonical,
-      bareTrailing,
-      bodyIndex,
-      pkgOfId,
-      reachable,
-      pkgImports,
-      implTypes,
-      prune
-    )
+    val fullPkgs: Map[String, Bool] = newMap()
+    var fpi = 0
+    while fpi < ownFiles.count {
+      if not prunedPkg[fpi] {
+        val own = dottedPath(ownFiles[fpi].packageDecl.path)
+        if not fullPkgs.containsKey(own) {
+          fullPkgs.add(own, true)
+        }
+      }
+      fpi = fpi + 1
+    }
+    val visitedTir: Map[Int, Bool] = newMap()
+    var tirRoots = tirCalleeRoots(monoInputs, reachable, fullPkgs, visitedTir)
+    while tirRoots.count > 0 {
+      walkReachableFns(tirRoots, canonical, bareTrailing, bodyIndex, pkgOfId, reachable, pkgImports, implTypes, prune)
+      tirRoots = tirCalleeRoots(monoInputs, reachable, fullPkgs, visitedTir)
+    }
     var obi = 0
     while obi < ownBuilds.count {
       match mapGet(monoInputs, ownBuilds[obi].pkg.name) {
@@ -2869,7 +2899,9 @@ func nativeSourceFrontEnd(
   val plugins: Map[String, PluginExpand.PluginPackage] = newMap()
   PluginExpand.collectPluginPackage(shimFile, plugins)
   val userFile0 = match pipeExpandAndRewriteForTo(sink, "native", shimFile, noWires, noConfigs, plugins, path, noFiles) {
-    case Some(f) -> hoistConfigReaders(hoistModuleValInits(resolveTypeAliasesNative(f)))
+    case Some(f) -> hoistConfigReaders(
+      hoistModuleValInits(resolveConfigFieldAliasesNative(f, newList()))
+    )
     case None -> return None
   }
 
@@ -2898,6 +2930,20 @@ record NativeProjectFrontEnd {
   /// Each own package as written and alias-resolved, before wire expansion, parallel to `ownFiles`: its
   /// interface records the `pub` templates from it (format 15).
   templateFiles: List[SourceFile] = newList()
+}
+
+/// The `pub` aspect templates a `from`-instance can name (#3414, #10445): those
+/// of every source file of the build (native compiles dependencies from source)
+/// and those the interfaces of prebuilt libraries carry.
+func nativeAspectTemplates(
+  files: in List[SourceFile], depDefaults: in TirBuild.DepDefaults
+): Map[String, Weaver.CollectedTemplate] {
+  val templates: Map[String, Weaver.CollectedTemplate] = newMap()
+  for f in files {
+    pipeCollectFileTemplates(f, templates)
+  }
+  pipeCollectRestoredTemplates(depDefaults, templates)
+  templates
 }
 
 // The project front end, its diagnostics sent to `sink`.  None after an error.
@@ -3124,8 +3170,8 @@ func nativeProjectFrontEnd(
       case Some(f) -> f
       case None -> return None
     }
-    templateFiles.add(resolveProjectTypeAliasesNative(crossFiles[owi], cfgFiles))
-    ownFiles0.add(hoistConfigReaders(hoistModuleValInits(resolveTypeAliasesNative(f0))))
+    templateFiles.add(Aliases.rewriteFile(crossFiles[owi]))
+    ownFiles0.add(hoistConfigReaders(hoistModuleValInits(resolveConfigFieldAliasesNative(f0, cfgFiles))))
     owi = owi + 1
   }
 
@@ -3830,56 +3876,105 @@ func bundledTirOf(
   )
 }
 
-/// The standard library functions the typed IR's structural renderers (`__lyric_str_*`, D1093) call, added to
-/// `reachable` as roots of another walk: a renderer of a generic instance has no AST body, so the walk would not
-/// otherwise see that it needs `Std.String.showSeq`.  Other instances are not rooted, since the generic's own body
-/// names their callees and rooting every instance would keep code the program never reaches (#8429).
-func instanceCalleeRoots(
-  monoInputs: in Map[String, List[LlvmTir.TirUnitInput]], reachable: in Map[String, Bool]
+/// Add to `reachable`, and return, what the typed IR's bodies call that the AST walk cannot see: the calls contract
+/// lowering adds (invariant boundary checkers, clauses an `impl` method inherits from its interface) and the standard
+/// library calls of the structural renderers (`__lyric_str_*`, D1093), which have no AST body.  A function or
+/// `impl` method is read when it is reachable; an `impl` method of a `fullPkgs` package is always lowered.  Other
+/// members contribute only their invariant checkers, which cost a function each and nothing else.  Generic
+/// instances are not read, since the generic's own body names their callees and rooting every instance would keep
+/// code the program never reaches (#8429).  `visited` carries the bodies already read between calls; the caller
+/// walks the returned ids and calls again until none are added.
+func tirCalleeRoots(
+  monoInputs: in Map[String, List[LlvmTir.TirUnitInput]],
+  reachable: in Map[String, Bool],
+  fullPkgs: in Map[String, Bool],
+  visited: in Map[Int, Bool],
 ): List[String] {
   val roots: List[String] = newList()
+  var instancesRead = false
   for pkg in mapKeys(monoInputs) {
     match mapGet(monoInputs, pkg) {
-      case Some(inputs) -> if inputs.count > 1 {
-        val inst = inputs[1]
-        for fs in [inst.pkg.funcs, inst.sharedFuncs] {
-          for f in fs {
-            val isRenderer = match mapGet(inst.names, f.sym.id) {
-              case Some(k) -> Str.contains(k, "::__lyric_str_")
-              case None -> false
-            }
-            if not isRenderer {
-              continue
-            }
-            match f.body {
-              case Some(b) -> {
-                for cid in LlvmTir.tirDirectCalleeIds(b) {
-                  match mapGet(inst.names, cid) {
-                    case Some(key) -> match LlvmTir.tirTopLevelFn(key) {
-                      case Some(n) -> {
-                        val id = n.pkg + "." + n.name + "/" + n.arity.toString()
-                        if Str.startsWith(n.pkg, "Std.") and not reachable.containsKey(id) {
-                          reachable.add(id, true)
-                          roots.add(id)
-                        }
-                      }
-                      case None -> ()
-                    }
-                    case None -> ()
-                  }
-                }
+      case Some(inputs) -> {
+        for f in inputs[0].pkg.funcs {
+          addTirCallees(f, inputs[0].names, inputs, reachable, fullPkgs, visited, roots)
+        }
+        if inputs.count > 1 and not instancesRead {
+          instancesRead = true
+          val inst = inputs[1]
+          for fs in [inst.pkg.funcs, inst.sharedFuncs] {
+            for f in fs {
+              val isRenderer = match mapGet(inst.names, f.sym.id) {
+                case Some(k) -> Str.contains(k, "::__lyric_str_")
+                case None -> false
               }
-              case None -> ()
+              if isRenderer {
+                addTirCallees(f, inst.names, inputs, reachable, fullPkgs, visited, roots)
+              }
             }
           }
         }
-        // Every unit shares the one instances input.
-        return roots
       }
       case None -> ()
     }
   }
   roots
+}
+
+/// One function's part of `tirCalleeRoots`: `names` keys `f`'s own symbol and `inputs` names its callees.
+func addTirCallees(
+  f: in Tir.TFnDecl,
+  names: in Map[Int, String],
+  inputs: in List[LlvmTir.TirUnitInput],
+  reachable: in Map[String, Bool],
+  fullPkgs: in Map[String, Bool],
+  visited: in Map[Int, Bool],
+  roots: in List[String],
+): Unit {
+  if visited.containsKey(f.sym.id) {
+    return
+  }
+  val key = match mapGet(names, f.sym.id) { case Some(k) -> k; case None -> return }
+  val isRenderer = Str.contains(key, "::__lyric_str_")
+  var onlyCheckers = false
+  match LlvmTir.tirTopLevelFn(key) {
+    case Some(n) -> if not isRenderer and not reachable.containsKey(n.pkg + "." + n.name + "/" + n.arity.toString()) {
+      return
+    }
+    case None -> match LlvmTir.tirImplMember(key) {
+      case Some(m) -> if not fullPkgs.containsKey(m.pkg) and not reachable.containsKey(implMarker(m.pkg, m.owner)) {
+        return
+      }
+      case None -> {
+        onlyCheckers = true
+      }
+    }
+  }
+  val body = match f.body { case Some(b) -> b; case None -> return }
+  if not onlyCheckers {
+    visited.add(f.sym.id, true)
+  }
+  val calleeNames = if inputs.count > 1 { inputs[1].names } else { names }
+  for cid in LlvmTir.tirDirectCalleeIds(body) {
+    val calleeKey = match mapGet(names, cid) { case Some(k) -> Some(value = k); case None -> mapGet(calleeNames, cid) }
+    match calleeKey {
+      case Some(k) -> match LlvmTir.tirTopLevelFn(k) {
+        case Some(n) -> {
+          val id = n.pkg + "." + n.name + "/" + n.arity.toString()
+          val wanted = if onlyCheckers {
+            Str.startsWith(n.name, "__lyric_checked_")
+          } else {
+            not isRenderer or Str.startsWith(n.pkg, "Std.")
+          }
+          if wanted and not reachable.containsKey(id) {
+            reachable.add(id, true)
+            roots.add(id)
+          }
+        }
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
 }
 
 /// The TIR of a bundle monomorphised (docs/70 section 7.2, D500) as the code generator receives it,

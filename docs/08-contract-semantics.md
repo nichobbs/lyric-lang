@@ -498,12 +498,16 @@ following are *invariant-check points*:
    is written by the callee, `Inv_T` is checked on the new value
    before the writeback to the caller.
 
-**Implementation status (D284).** Points 1, 2, 3 and 5 are enforced by the
-contract elaborator for non-generic types named directly in the signature of a
-`pub` top-level function; point 5 also applies inside the declaring package.
-The checks call the construction checker, so they raise the same
-`InvariantViolated` panic on every backend. Methods, generic types, wrapped
-types and `tryInto` (§7.4) are not yet covered.
+**Containers (D1652).** A `T`-typed value held in `Option`, `Result`, a tuple or a union case
+payload, at any nesting, counts as a value of type `T` for points 2, 3 and 5, and for the result
+of a `pub` function. The work of one crossing is bounded by the declared types: collections
+(`List`, `Map`, arrays, `slice` and the like), record fields, and a union payload whose type is
+the union itself (directly or through other unions) are **not** checked. That is the rule.
+
+**Implementation status.** Points 1, 2, 3 and 5 are enforced by the TIR contracts pass on every
+backend, including generic types (at the value's type arguments) and the containers above.
+The checks call the construction checker, so they raise the same `InvariantViolated` panic on
+every backend.
 
 ### 7.2 Where invariants are *not* checked
 

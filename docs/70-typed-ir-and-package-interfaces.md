@@ -1157,6 +1157,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - The AST `?` and `await` hoists (`Lyric.Propagate`, `Lyric.AwaitHoist`, `Lyric.HoistEngine`) are deleted (D1593): `Lyric.Tir.Propagate` and `Lyric.Tir.AwaitHoist` lower both, the type checker reports F0020 and the mode check F0045 and F0046.
   - The checker tables only the desugarer read are deleted, with `JvmFuncSig.paramDefaults`, `JvmCaseField.dflt` and the JVM default refresh (D1594); `pipeCheckedModuleVals` annotates the module `val` types the backends still read.
   - Native reachability walks contract clauses, so the bundled stdlib is no longer elaborated on the AST (D1595).
+  - The middle end no longer runs the AST contract elaborator or the body-only rewrites; native reachability reads the typed IR for the calls contract lowering adds (D1596).
 
 3b can run in parallel with 3a; 3c needs 3a.
 
@@ -1182,7 +1183,9 @@ bare-name resolution) read each file's own or receive resolved symbols
   non-generic records, unions, protected, distinct and opaque types and `extern func` declarations are laid out
   from them, with unchanged LLVM IR.  Function headers, module values, non-generic interface slots and protected
   wrappers are typed from TIR too (D1621), and generic instances and by-value classification are laid out from
-  them (D1622).  `impl` targets still read the AST, so the native alias pass stays until they move.
+  them (D1622).  D1650 completes slice 3: the native alias pass is deleted, `impl` targets and interfaces
+  written through aliases are expanded before the check, and only `config` field types are still spelled out
+  early, because the checker and the reader the backend writes go by their written names.
 
 ### Phase 5: package interfaces
 

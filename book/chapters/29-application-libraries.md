@@ -585,8 +585,11 @@ handler or conformance case ends the process instead of being recorded.
 `lyric-db`, `lyric-mail` and `lyric-testing` do not support native and say so
 in `[package] targets`: building one, or an application that depends on one,
 for native fails with `F0054`/`F0055`. Library aspects (`Storage.Aspects`,
-`Jobs.Aspects`, ...) cannot be instantiated from a native project build yet
-(`A0045`, #3498). The other libraries have not been verified on native.
+`Jobs.Aspects`, ...) are woven in a native project build as on the managed
+targets, but `lyric-auth` and `lyric-resilience` have no native backend yet, so
+templates that call them do not build there. In `lyric-web`, a panicking request
+handler, worker tick or accept step is recovered with `runGuarded` and the
+server keeps serving. The other libraries have not been verified on native.
 
 > **Note:** `lyric-jobs`, `lyric-ws`, `lyric-session`, `lyric-auth`, `lyric-resilience`,
 > `lyric-validation`, `lyric-testing`, `lyric-cache`, `lyric-db`, `lyric-health`,
