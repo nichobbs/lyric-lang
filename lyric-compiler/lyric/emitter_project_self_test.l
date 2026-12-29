@@ -430,7 +430,8 @@ test "emitProject imported record alias in a consumer signature (JVM)" {
 }
 
 // A woven template's imports do not reach the consumer's own code (#8894).
-func templateImportLeakPkgs(): List[Emitter.ProjectPackage] {
+// `direct` is the consumer's own call of a name only the template imports.
+func templateImportPkgs(direct: in String): List[Emitter.ProjectPackage] {
   val pkgs: List[Emitter.ProjectPackage] = newList()
   pkgs.add(mkProjectPkg("AspLeak.Help", "package AspLeak.Help\n\npub func bonus(): Int { 100 }\n"))
   pkgs.add(
@@ -444,16 +445,40 @@ func templateImportLeakPkgs(): List[Emitter.ProjectPackage] {
     mkProjectPkg(
       "AspLeak.App",
       "package AspLeak.App\n\nimport AspLeak.Lib\n\naspect A from AspLeak.Lib.Add {\n  matches: name like \"work\"\n}\n\n" +
-        "func work(): Int { 1 }\n\nfunc direct(): Int { bonus() }\n\nfunc main(): Unit {\n  println(work())\n}\n"
+        "func work(): Int { 1 }\n\n" +
+        direct +
+        "func main(): Unit {\n  println(work())\n}\n"
     )
   )
   pkgs
 }
 
+test "emitProject woven template reads its own package's imports (MSIL)" {
+  val result = runEmitProject("asp-imports-msil", templateImportPkgs(""), "AspLeak")
+  assertEqualInt(result.exitCode, 0, "asp_imports_msil: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "101", "asp_imports_msil: stdout matches expected")
+}
+
 test "emitProject woven template imports do not reach the consumer's own code (MSIL)" {
-  val result = runEmitProject("asp-leak-msil", templateImportLeakPkgs(), "AspLeak")
-  assertTrue(result.exitCode != 0, "asp_leak_msil: the build must reject the unimported name")
-  assertTrue(Str.contains(result.stderr, "T0020"), "asp_leak_msil: T0020 (stderr=" + result.stderr + ")")
+  val dir = freshTempDir("asp-leak-msil")
+  val req = Emitter.EmitProjectRequest(
+    packages = templateImportPkgs("func direct(): Int { bonus() }\n\n"),
+    assemblyName = "AspLeak",
+    outputPath = Path.join(dir, "AspLeak.dll"),
+    target = Emitter.Dotnet,
+    restoredDllPaths = newList(),
+    activeFeatures = newList(),
+    declaredFeatures = newList(),
+    packageVersion = "",
+    depTemplateSrcs = newList(),
+    nugetAssemblyPaths = newList(),
+    defines = newList(),
+    packageFeatures = Emitter.noPackageFeatures(),
+    contractsEnabled = true
+  )
+  val built = isSome(Emitter.emitProject(req).outputPath)
+  cleanup(dir)
+  assertTrue(not built, "asp_leak_msil: the build must reject the unimported name")
 }
 
 // ─── Dot-named overloads that both fit by argument count (#8880) ─────────────

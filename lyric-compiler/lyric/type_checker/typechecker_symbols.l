@@ -2548,6 +2548,12 @@ func resolverAllFiles(tbl: in SymbolTable): Option[List[Int]] {
     return None
   }
   val files: List[Int] = newList()
+  // A spliced node is judged by its splice file's scope alone.
+  val cur = symTableCurrentFile(tbl)
+  if symTableIsSpliceFile(tbl, cur) {
+    files.add(cur)
+    return Some(value = files)
+  }
   val n = tbl.resolveCtx[0].ownFiles
   var i = 0
   while i < n {
