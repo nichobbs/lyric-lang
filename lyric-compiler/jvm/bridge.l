@@ -4057,13 +4057,7 @@ pub func compileProjectToJarBundledWithRestored(
   // the weave loop so that from-instance aspects in any package can resolve
   // their template body (#3414; parity with the MSIL bridge).
   val allTemplates: Map[String, Weaver.CollectedTemplate] = newMap()
-  Weaver.collectAspectTemplates(
-    userFile.items,
-    dottedPath(userFile.packageDecl.path),
-    userFile.imports,
-    allTemplates,
-    perFileImports(userFile)
-  )
+  pipeCollectFileTemplates(userFile, allTemplates)
   // #7497: which package declares each type name, for the A0047 row-type
   // check (docs/56) — built ONCE here (over the now-final `importedPkgs`,
   // which already carries the entry package, every stdlib file, every
@@ -4080,14 +4074,10 @@ pub func compileProjectToJarBundledWithRestored(
   val weaveTypeIndex = pipeTypeOwnerIndex(importedPkgs)
   var ati = 0
   while ati < toBundle.count {
-    val tf = toBundle[ati]
-    Weaver.collectAspectTemplates(
-      tf.items,
-      dottedPath(tf.packageDecl.path),
-      tf.imports,
+    pipeCollectFileTemplates(
+      toBundle[ati],
       allTemplates,
-      perFileImports(tf),
-      paths = match mapGet(pkgFilesByName, dottedPath(tf.packageDecl.path)) { case Some(o) -> o; case None -> newList() }
+      match mapGet(pkgFilesByName, dottedPath(toBundle[ati].packageDecl.path)) { case Some(o) -> o; case None -> newList() }
     )
     ati = ati + 1
   }
@@ -4124,11 +4114,7 @@ pub func compileProjectToJarBundledWithRestored(
     dti = dti + 1
   }
   // And the aspect templates restored libraries' interfaces carry (format 15).
-  for t in pipeRestoredTemplates(projDepDefaults) {
-    val one: List[Item] = newList()
-    one.add(t.item)
-    Weaver.collectAspectTemplates(one, t.pkg, t.imports, allTemplates, packageTypes = Some(value = t.localTypes))
-  }
+  pipeCollectRestoredTemplates(projDepDefaults, allTemplates)
 
   // The entry package is built against the interfaces of the project packages it imports (the TIR gate, D347,
   // reads the defaults they declare), but it is checked before them (below), so their interfaces are not in

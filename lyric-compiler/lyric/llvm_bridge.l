@@ -1561,7 +1561,9 @@ pub func compileToNativeWithFeatures(
   // the typed IR (`Lyric.Tir.Mono`), so no imported generic body is fed in.
   val importedDecls = flattenImportedItems(importedPkgs)
   val noDeriveImports: List[Item] = newList()
-  val noTemplates: Map[String, Weaver.CollectedTemplate] = newMap()
+  val sourceFiles: List[SourceFile] = newList()
+  sourceFiles.add(userFile0)
+  val templates = nativeAspectTemplates(sourceFiles, pipeNewDepDefaults())
   val noSingleFileFiles: List[String] = newList()
   // #7198, audited in #7201: native has no protected region for a suspend
   // to sit inside.  `try`/`catch`/`throw` are not lowered at all (D-N-003: a
@@ -1594,7 +1596,7 @@ pub func compileToNativeWithFeatures(
     sharedInterner = tirInterner,
     rangeSubjectsOut = optsRangeSubjects
   )
-  val userFileChecked = match pipeMiddleEnd(userFile0, importedPkgs, noDeriveImports, pipeInterfaceDecls(importedDecls), pipeRecordDecls(importedDecls), noTemplates, opts, None) {
+  val userFileChecked = match pipeMiddleEnd(userFile0, importedPkgs, noDeriveImports, pipeInterfaceDecls(importedDecls), pipeRecordDecls(importedDecls), templates, opts, None) {
     case Some(f) -> f
     case None -> return false
   }
@@ -2241,10 +2243,11 @@ func compileNativeProject(
   // Each own file's `memberRecvClassesOut` (#8413), parallel to `ownFiles`.
   val ownRecvClasses: List[Map[String, String]] = newList()
   val noDeriveImports: List[Item] = newList()
-  val noTemplates: Map[String, Weaver.CollectedTemplate] = newMap()
   val importedDecls = flattenImportedItems(importedPkgs)
   val importedInterfaceDecls = pipeInterfaceDecls(importedDecls)
   val importedRecordDecls = pipeRecordDecls(importedDecls)
+  // Collected before any package is checked, since the weave runs ahead of the check (D392).
+  val templates = nativeAspectTemplates(ownFiles0, fe.depDefaults)
   val foreignRecords: List[ForeignValueRecord] = newList()
   val ifaceFiles: List[NativeInterfaceFile] = newList()
   // One store of the defaults the packages carry, shared by the packages of the build, so a call that
@@ -2309,7 +2312,7 @@ func compileNativeProject(
       // which the mode checker's raw-pointer rules (N0100) leave to them.  Every other file is checked.
       buildsStdlib and mei < pk.count and isNativeKernelPackage(pk[mei])
     )
-    val checked = match pipeMiddleEnd(ownFiles0[mei], importedPkgs, noDeriveImports, importedInterfaceDecls, importedRecordDecls, noTemplates, opts, None) {
+    val checked = match pipeMiddleEnd(ownFiles0[mei], importedPkgs, noDeriveImports, importedInterfaceDecls, importedRecordDecls, templates, opts, None) {
       case Some(f) -> f
       case None -> return false
     }
@@ -2896,6 +2899,20 @@ record NativeProjectFrontEnd {
   /// Each own package as written and alias-resolved, before wire expansion, parallel to `ownFiles`: its
   /// interface records the `pub` templates from it (format 15).
   templateFiles: List[SourceFile] = newList()
+}
+
+/// The `pub` aspect templates a `from`-instance can name (#3414, #10445): those
+/// of every source file of the build (native compiles dependencies from source)
+/// and those the interfaces of prebuilt libraries carry.
+func nativeAspectTemplates(
+  files: in List[SourceFile], depDefaults: in TirBuild.DepDefaults
+): Map[String, Weaver.CollectedTemplate] {
+  val templates: Map[String, Weaver.CollectedTemplate] = newMap()
+  for f in files {
+    pipeCollectFileTemplates(f, templates)
+  }
+  pipeCollectRestoredTemplates(depDefaults, templates)
+  templates
 }
 
 // The project front end, its diagnostics sent to `sink`.  None after an error.

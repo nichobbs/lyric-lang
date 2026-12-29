@@ -5,23 +5,40 @@ package Web.Kernel.Runtime
 import Std.Console
 import Std.Core
 import Std.Collections
+import Std.HttpServerHost.{runGuarded}
 import Web.Jobs
 
 // ─── Crash isolation ─────────────────────────────────────────────────────────
-// Native has no unwinding (D-N-003): a panic ends the process, so there is no
-// failure to catch and each call runs directly. The dotnet twin
-// (`_kernel/net/web_prims.l`) isolates request, tick and accept failures.
-/// Run `job`. (`fail` and `recover` are never reached: nothing is caught.)
+// Native has no unwinding (D-N-003), so each call runs behind the recovery
+// point of `Std.HttpServerHost.runGuarded` (D1509): a panic ends that call and
+// reaches the same handling as the dotnet twin (`_kernel/net/web_prims.l`).
+// Nothing on the abandoned frames runs, so their references leak and a `defer`
+// there does not execute.
+/// Run `job`; on a panic, report it and make a best-effort 500 response.
 func runJobGuarded(job: in RequestJob): Unit {
-  job.run()
+  runGuarded(
+    { -> job.run() },
+    { message: String ->
+      job.fail(message)
+      // The recovery write can itself panic when the failure correlates with a
+      // broken connection; keep it request-local.
+      runGuarded(
+        { -> job.recover() },
+        { second: String -> Console.error("[lyric-web] failed to write the 500 response: " + second) }
+      )
+    }
+  )
 }
 
+/// One worker tick; a failing tick is logged and the loop carries on.
 func tickGuarded(worker: in Worker): Unit {
-  worker.tick()
+  runGuarded({ -> worker.tick() }, { message: String -> Console.error("[lyric-web] worker tick failed: " + message) })
 }
 
+/// One accept step. A failure of the listener itself is reported through the
+/// loop's `fail`, which logs it, stops the listener and sets the exit code.
 pub func runAcceptStep(loop: in AcceptLoop): Unit {
-  loop.step()
+  runGuarded({ -> loop.step() }, { message: String -> loop.fail(message) })
 }
 
 // ─── Canonical paths ─────────────────────────────────────────────────────────

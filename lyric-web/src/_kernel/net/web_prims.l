@@ -10,9 +10,8 @@ import Web.Jobs
 // ─── Crash isolation (#5261, #6222, #6935) ──────────────────────────────────
 // A failure in one request, one worker tick or the accept call must not stop
 // the process silently. These are per-target because `try/catch` is: native has
-// no unwinding (D-N-003), so `_kernel/native/web_prims.l` runs each call
-// directly and a panic ends the process.
-
+// no unwinding (D-N-003), so `_kernel/native/web_prims.l` recovers with
+// `Std.HttpServerHost.runGuarded` instead.
 /// Run `job`; on a `Bug`, report it and make a best-effort 500 response.
 func runJobGuarded(job: in RequestJob): Unit {
   try {
