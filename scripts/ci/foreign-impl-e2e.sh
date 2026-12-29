@@ -156,9 +156,7 @@ func boxedLine(): Unit {
 }
 EOF
   fi
-  # Native does not lower a type test of an interface value yet (#10480).
-  if [ "${2:-}" != "no-type-test" ]; then
-    cat >> "$1" <<'EOF'
+  cat >> "$1" <<'EOF'
 
 func describe(g: in Greeter): String {
   match g {
@@ -167,14 +165,6 @@ func describe(g: in Greeter): String {
   }
 }
 EOF
-  else
-    cat >> "$1" <<'EOF'
-
-func describe(g: in Greeter): String {
-  if g == asGreeter(Tag(label = "a")) { "is a" } else { "no" }
-}
-EOF
-  fi
 }
 
 cat > "$work/expected" <<'EOF'
@@ -250,11 +240,6 @@ write_app "$work/one-dotnet/app/app.l" no-generic-target
 write_iface "$work/dep-dotnet/app/iface/iface.l" no-generic-target
 write_app "$work/dep-dotnet/app/app/app.l" no-generic-target
 
-cp -R "$work/one" "$work/one-native"
-cp -R "$work/dep" "$work/dep-native"
-write_app "$work/one-native/app/app.l" no-type-test
-write_app "$work/dep-native/app/app/app.l" no-type-test
-
 fail=0
 run() {
   local label="$1" manifest="$2" t="$3"
@@ -274,14 +259,6 @@ for t in "${targets[@]}"; do
       echo "FAIL: a generic-target foreign impl on dotnet must report I0044 (#10477):"; echo "$out"; fail=1
     else
       echo "PASS: a generic-target foreign impl on dotnet reports I0044"
-    fi
-  fi
-  if [ "$t" = "native" ]; then
-    one="$work/one-native"; dep="$work/dep-native"
-    if out="$("$lyric_bin" run --manifest "$work/one/lyric.toml" --target native 2>&1)" || ! grep -qw N0007 <<<"$out"; then
-      echo "FAIL: a type test of an interface value on native must report N0007 (#10480):"; echo "$out"; fail=1
-    else
-      echo "PASS: a type test of an interface value on native reports N0007"
     fi
   fi
   run "foreign impl in one project" "$one/lyric.toml" "$t"
