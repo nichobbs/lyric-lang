@@ -61,6 +61,7 @@ ran=""
 for t in \
   lyric-stdlib/tests/http_client_wire_tests.l \
   lyric-compiler/jvm/generic_param_field_read_jvm_self_test.l \
+  lyric-compiler/jvm/tir_headers_jvm_self_test.l \
   lyric-compiler/jvm/slice_byte_jvm_self_test.l \
   lyric-compiler/jvm/slice_prims_jvm_self_test.l \
   lyric-compiler/jvm/slice_prims_host_jvm_self_test.l \
