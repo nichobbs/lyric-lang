@@ -883,7 +883,6 @@ test "an unannotated sibling function writes its inout argument (#10383)" {
 func recordLibSource(): String {
   "@proof_required\npackage Lib\n\npub record Acct {\n  balance: Int\n}\n\n" +
     "pub record Holder {\n  acct: Acct\n}\n\n" +
-    "pub record Methodic {\n  v: Int\n\n  func half(self: in Methodic, a: in Int): Int\n    requires: a > 0\n  {\n    a\n  }\n}\n\n" +
     "pub func pay(a: Acct, amt: Int): Int\n  requires: amt > 0 and amt <= a.balance\n  ensures: result == a.balance - amt\n{\n  a.balance - amt\n}\n\n" +
     "pub func top(h: Holder): Int\n  requires: h.acct.balance > 0\n{\n  h.acct.balance\n}\n"
 }
@@ -902,17 +901,6 @@ test "an imported package's record is modelled in its functions' signatures (#10
   assertTrue(summaryHasCounterexample(bad), "the precondition reads the field")
   val nested = proveWithSources(sources, "func f(h: in Holder): Unit {\n  val x = top(h)\n}\n")
   assertTrue(summaryHasCounterexample(nested), "a record of a record")
-}
-
-test "a method of an imported record the proof does not model keeps the call closed (#10383)" {
-  val sources: List[String] = newList()
-  sources.add(recordLibSource())
-  val s = proveWithSources(sources, "func f(m: in Methodic): Int {\n  m.half(-1)\n}\n")
-  var codes = ""
-  for d in s.diagnostics.toArray() {
-    codes = codes + d.code + " "
-  }
-  assertTrue(codes.contains("V0033"), "V0033 for the method call: " + codes)
 }
 
 test "an imported record name two packages share is not modelled (#10383)" {
@@ -944,4 +932,48 @@ test "a restored package's record is modelled in its functions' signatures (#103
   assertTrue(summaryHasCounterexample(nested), "a record of a record")
   val inv = proveWith(i, it, "@proof_required\n", "func f(g: in Guarded): Unit {\n  val x = Lib.guarded(g, 0)\n}\n")
   assertTrue(refusesPre(inv), "a record with an invariant is not modelled")
+}
+
+test "a method of an imported package's record is applied by its contract (#10383)" {
+  val lib = "@proof_required\npackage Lib\n\npub record Methodic {\n  v: Int\n\n" +
+    "  func half(self: in Methodic, a: in Int): Int\n    requires: a > 0\n    ensures: result == a\n  {\n    a\n  }\n}\n\n" +
+    "pub record Hidden {\n  v: Int\n\n" +
+    "  func over(self: in Hidden, a: in Int): Int\n    requires: a > limit\n  {\n    a\n  }\n}\n\nval limit: Int = 3\n"
+  val sources: List[String] = newList()
+  sources.add(lib)
+  val ok = proveWithSources(sources, "func f(m: in Methodic): Unit {\n  val x = m.half(3)\n  assert(x == 3)\n}\n")
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveWithSources(sources, "func f(m: in Methodic): Unit {\n  val x = m.half(-1)\n}\n")
+  assertTrue(summaryHasCounterexample(bad), "the method's precondition is a goal")
+  val hidden = proveWithSources(sources, "func f(h: in Hidden): Unit {\n  val x = h.over(-1)\n}\n")
+  var codes = ""
+  for d in hidden.diagnostics.toArray() {
+    codes = codes + d.code + " "
+  }
+  assertTrue(codes.contains("V0033"), "a method the proof cannot apply keeps the call closed: " + codes)
+}
+
+test "a restored package's record is not modelled where the name or its default cannot be trusted (#10383)" {
+  val it = newDefPathInterner()
+  val lib = "@axiom\npackage Lib\n\nval base: Int = 5\n\npub record Acct {\n  balance: Int\n}\n\n" +
+    "pub record Defaulted {\n  v: Int = base\n}\n\n" +
+    "pub func pay(a: Acct, amt: Int): Int\n  requires: amt > 0\n\npub func take(d: Defaulted, n: Int): Int\n  requires: n > 0\n"
+  val i = builtInterface(lib, it)
+  val dflt = proveWith(i, it, "@proof_required\n", "func f(d: in Defaulted): Unit {\n  val x = Lib.take(d, 0)\n}\n")
+  assertTrue(refusesPre(dflt), "a record with a default that names a val is not modelled")
+  val reexporting = i.copy(reexports = listOf2("Other", "More"))
+  val re = proveWith(reexporting, it, "@proof_required\n", "func f(a: in Acct): Unit {\n  val x = Lib.pay(a, 0)\n}\n")
+  assertTrue(refusesPre(re), "a package that re-exports models no record")
+  val sources: List[String] = newList()
+  sources.add("package Other\n\npub record Acct {\n  balance: Int\n}\n")
+  val sc = withImportScope(
+    packageScopeOf(newList()),
+    importScopeWithInterface(importScopeWithSources(emptyImportScope(), sources), i, it)
+  )
+  val shared = proveSourceInScope(
+    "@proof_required\npackage U\nimport Lib\nimport Other\nfunc f(a: in Acct): Unit {\n  val x = Lib.pay(a, 0)\n}\n",
+    false,
+    sc
+  )
+  assertTrue(refusesPre(shared), "a record name two packages declare is not modelled")
 }
