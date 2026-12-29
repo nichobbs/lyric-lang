@@ -29,3 +29,11 @@ pub ref record Cell[T] {
 pub func newCell(start: in Int, tag: in String): Cell[String] {
   Cell(n = start, tag = tag)
 }
+
+/// A user union holding an invariant record; `More` holds the union itself, so its payload is not entered again
+/// (docs/08 section 7.1).
+pub union Chain {
+  case Leaf(held: Counter)
+  case Empty
+  case More(next: Chain)
+}

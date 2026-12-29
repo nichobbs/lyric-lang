@@ -612,6 +612,50 @@ pub record CarriedChecker {
   isGeneric: Bool = false
 }
 
+/// A union case's payload types, written over the union's own parameters (`TParam(union, i)`): what the public-boundary
+/// invariant walk (D1652) needs of a union.
+pub record UnionCaseShape {
+  sym: SymbolId
+  payload: List[Ty]
+}
+
+/// The cases of every union the packages hold, by the union's `SymbolId`.  A union with a case no entry describes
+/// (a payload the builder could not convert) is left out.
+pub func unionShapes(pkgs: in List[PackageBuild]): Map[Int, List[UnionCaseShape]] {
+  val res: Map[Int, List[UnionCaseShape]] = newMap()
+  for pb in pkgs {
+    val sigs: Map[Int, TSig] = newMap()
+    for en in pb.pkg.symbols {
+      match en.sig {
+        case Some(s) -> if not sigs.containsKey(en.sym.id) { sigs.add(en.sym.id, s) }
+        case None -> ()
+      }
+    }
+    for u in mapKeys(pb.cases) {
+      if not res.containsKey(u) {
+        val cases = match mapGet(pb.cases, u) { case Some(c) -> c; case None -> newList() }
+        val shapes: List[UnionCaseShape] = newList()
+        for cs in cases {
+          match mapGet(sigs, cs.id) {
+            case Some(sig) -> {
+              val payload: List[Ty] = newList()
+              for p in sig.params {
+                payload.add(p.ty)
+              }
+              shapes.add(UnionCaseShape(sym = cs, payload = payload))
+            }
+            case None -> ()
+          }
+        }
+        if shapes.count == cases.count {
+          res.add(u, shapes)
+        }
+      }
+    }
+  }
+  res
+}
+
 /// What a carried declaration's public boundary needs: the checkers of the invariant types it names, or why it cannot be given
 /// them (`ChecksHeldBack`, with the type's key), in which case the declaration stays on the AST path.
 pub union CarriedChecks {
@@ -619,11 +663,15 @@ pub union CarriedChecks {
   case ChecksPlanned(checkers: List[CarriedChecker])
 }
 
-/// The checkers `fn`'s boundary calls, as `Lyric.Tir.Contracts` places them (D507): one for each distinct named type among its
-/// parameters and result that declares clauses.  A type whose clauses are unknown, not recorded whole, or a generic type's (not
-/// recorded yet) holds the declaration back; a type no interface declares has none.
+/// The checkers `fn`'s boundary calls, as `Lyric.Tir.Contracts` places them (D507, D1652): one for each distinct named type
+/// among its parameters and result, and among the tuple elements and union payloads inside them, that declares clauses.  A
+/// type whose clauses are unknown or not recorded whole holds the declaration back; a type no interface declares has none.
 pub func planCarriedChecks(
-  dep: in DepDefaults, cache: in Map[String, Iface], fn: in TFnDecl, it: in DefPathInterner
+  dep: in DepDefaults,
+  cache: in Map[String, Iface],
+  fn: in TFnDecl,
+  it: in DefPathInterner,
+  unions: in Map[Int, List[UnionCaseShape]],
 ): CarriedChecks {
   val tys: List[Ty] = newList()
   for p in fn.params {
@@ -631,11 +679,32 @@ pub func planCarriedChecks(
   }
   tys.add(fn.ret)
   val seen: Map[Int, Bool] = newMap()
+  val walked: Map[String, Bool] = newMap()
   val res: List[CarriedChecker] = newList()
-  for t in tys {
+  var next = 0
+  while next < tys.count {
+    val t = tys[next]
+    next = next + 1
     match t {
+      case TTuple(elems) -> {
+        for e in elems {
+          tys.add(e)
+        }
+      }
       case TNamed(s, args) -> {
-        if not isBuiltinSymbol(s) and not seen.containsKey(s.id) {
+        if unions.containsKey(s.id) {
+          val key = renderTy(t)
+          // A recursive union's payloads repeat its own type, and polymorphic recursion grows it without bound.
+          if not walked.containsKey(key) and walked.count < 64 {
+            walked.add(key, true)
+            val cases = match mapGet(unions, s.id) { case Some(x) -> x; case None -> newList() }
+            for uc in cases {
+              for p in uc.payload {
+                tys.add(substOwnerArgs(p, s, args))
+              }
+            }
+          }
+        } else if not isBuiltinSymbol(s) and not seen.containsKey(s.id) {
           seen.add(s.id, true)
           match defPathKeyOf(it, s) {
             case Some(key) -> match readTypeInvariants(dep, cache, key, it) {

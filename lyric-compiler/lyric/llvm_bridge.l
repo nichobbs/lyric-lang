@@ -2639,7 +2639,15 @@ func compileNativeProject(
     val carried: Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]] = if used.count > 0 {
       Some(
         value = withoutHostIntrinsics(
-          pipeCarriedProvider(projDepDefaults, projInterner[0], heldBack, contractsEnabled, false, ownReleaseElided),
+          pipeCarriedProvider(
+            projDepDefaults,
+            projInterner[0],
+            heldBack,
+            contractsEnabled,
+            false,
+            ownReleaseElided,
+            TirBuild.unionShapes(builds)
+          ),
           projInterner[0]
         )
       )
