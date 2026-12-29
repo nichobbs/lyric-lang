@@ -28,13 +28,13 @@
 //! container element) is declared as a generic-record instantiation — was
 //! found while developing this test and was NOT fixed here (tracked
 //! separately as #6959): it needs the field-DECLARATION-typing path
-//! (`collectFileCasesExtern`/`lowerRecord`'s own field-type computation), a
+//! (the record layout registry's and `lowerRecord`'s field types), a
 //! different call site than `setupStaticParamSlotsAndHolders`/
 //! `setupInstanceParamSlotsAndHolders`.
 //!
 //! #6959 turned out to already be fixed as a side effect of #4870/#6882
 //! (`Jvm.Codegen.typeExprToJvmErasedExternL`, landed after this file and
-//! #6959 were filed): `collectFileCasesExtern` and `lowerRecord` both resolve
+//! #6959 were filed): the layout registry and `lowerRecord` both resolved
 //! a same-file bare `TGenericApp` field type (e.g. `box: Box[Int]` on
 //! `Holder`) to its raw erased class via the shared `localTypeNames` table,
 //! not the blanket `Object` erasure — so the field DESCRIPTOR and the case-
