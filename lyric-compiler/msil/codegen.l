@@ -6419,12 +6419,36 @@ func msilSigTy(cctx: in CodegenCtx, t: in Ty, pkgName: in String, mode: in SigMo
   }
 }
 
-/// The CLR name `ValueTask`1[T]` of a host type the typed IR holds as `ValueTask`1` over a host class `T`, else its own name.
+/// The CLR name of a type argument of a host generic type, or `None` for one that has no CLR name of its own.
+func hostArgFqnMsil(t: in Ty): Option[String] {
+  match t {
+    case TPrim(k) -> match k {
+      case TPBool -> Some(value = "System.Boolean")
+      case TPByte -> Some(value = "System.Byte")
+      case TPInt -> Some(value = "System.Int32")
+      case TPUInt -> Some(value = "System.UInt32")
+      case TPLong -> Some(value = "System.Int64")
+      case TPULong -> Some(value = "System.UInt64")
+      case TPNat -> Some(value = "System.Int64")
+      case TPFloat -> Some(value = "System.Single")
+      case TPDouble -> Some(value = "System.Double")
+      case TPChar -> Some(value = "System.Char")
+      case TPString -> Some(value = "System.String")
+      case TPUnit -> None
+    }
+    case TExtern(a) -> if a.args.count == 0 { Some(value = a.name) } else { None }
+    case _ -> None
+  }
+}
+
+/// The CLR name `ValueTask`1[T]` of a host type that an `extern type` named with its argument in brackets, else its own
+/// name.  The typed IR holds such a name as its base, without the arity, over the argument (`Lyric.Tir.Build.hostRefOfClrName`);
+/// a generic `extern type` applied to an argument (`Vt[Int]`) keeps the arity and is erased like any host generic.
 func valueTaskFqnOfHost(host: in HostTypeRef): String {
-  if (host.name == "System.Threading.Tasks.ValueTask`1" or host.name == "System.Threading.Tasks.ValueTask") and host.args.count == 1 {
-    match host.args[0] {
-      case TExtern(a) -> if a.args.count == 0 { return "System.Threading.Tasks.ValueTask`1[" + a.name + "]" }
-      case _ -> ()
+  if host.name == "System.Threading.Tasks.ValueTask" and host.args.count == 1 {
+    match hostArgFqnMsil(host.args[0]) {
+      case Some(arg) -> return "System.Threading.Tasks.ValueTask`1[" + arg + "]"
+      case None -> ()
     }
   }
   host.name
