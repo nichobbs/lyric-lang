@@ -22,6 +22,25 @@ record G {
   f: Float
 }
 
+@derive(Hash)
+record Keys {
+  a: String
+  b: String
+  c: String
+  n: Int
+}
+
+@derive(Hash)
+union Shape {
+  case Circle(r: Double)
+  case Named(name: String, tag: String)
+  case Empty
+}
+
+func genericHash[T](v: in T): Int {
+  hashCode(v)
+}
+
 record W {
   inner: F
   label: String
@@ -137,4 +156,35 @@ test "derived Equals and Show on a generic union" {
   assertTrue(a.equals(b), "equal")
   assertTrue(not a.equals(none), "unequal")
   assertEqual(a.show(), "Just(1)", "show")
+}
+
+test "a derived Hash agrees with equality and does not overflow" {
+  var i = 0
+  while i < 50 {
+    val name = "key" + toString(i)
+    val a = Keys(a = name, b = name + name, c = "tail", n = 2000000000)
+    val b = Keys(a = name, b = name + name, c = "tail", n = 2000000000)
+    assertEqualInt(Keys.hash(a), Keys.hash(b), "equal records hash alike")
+    assertEqualInt(
+      Shape.hash(Shape.Named(name = name, tag = name)),
+      Shape.hash(Shape.Named(name = name, tag = name)),
+      "equal union cases hash alike"
+    )
+    i = i + 1
+  }
+  assertEqualInt(Shape.hash(Shape.Circle(r = 0.0)), Shape.hash(Shape.Circle(r = -0.0)), "zero payloads hash alike")
+  assertEqualInt(Shape.hash(Shape.Empty), Shape.hash(Shape.Empty), "a case with no payload")
+}
+
+test "hashCode agrees with equality, through a type parameter too" {
+  assertEqualInt(hashCode("abc"), hashCode("a" + "bc"), "a String by its text")
+  assertEqualInt(hashCode(P(x = 1, y = 2)), hashCode(P(x = 1, y = 2)), "a value record by its fields")
+  assertEqualInt(genericHash("abc"), hashCode("abc"), "generic over String")
+  assertEqualInt(genericHash(P(x = 1, y = 2)), hashCode(P(x = 1, y = 2)), "generic over a record")
+  assertEqualInt(genericHash(7), hashCode(7), "generic over Int")
+  val c = Cell(n = 1)
+  assertEqualInt(hashCode(c), genericHash(c), "a mutable record by identity")
+  val zero: Double = 0.0
+  assertEqualInt(hashCode(zero), hashCode(-zero), "both zeros of a Double hash alike")
+  assertEqualInt(genericHash(zero), genericHash(-zero), "both zeros through a type parameter")
 }
