@@ -915,7 +915,17 @@ func remainingMs(deadlineNanos: in Long): Int {
 /// Queued messages stay queued for `runLoop` in every case, and a response
 /// that arrives after a timeout is dropped when it is later read.
 @stable(since = "1.0")
-pub func callWithin(
+// The start of an inbound line, for an error message: enough to show what the
+// peer wrote (a runtime warning on stdout, say) without logging all of it.
+pub func messageExcerpt(text: in String): String {
+  if text.length <= 200 {
+    text
+  } else {
+    text.substring(0, 200) + "..."
+  }
+}
+
+func callWithin(
   peer: inout RpcPeer, method: in String, params: in Option[JsonValue], timeoutMs: in Int
 ): Result[JsonValue, RpcError]
   requires: isValidOutboundMethod(method) and isValidCallTimeout(timeoutMs)
@@ -956,7 +966,13 @@ pub func callWithin(
           case RpcMessage(text) -> {
             match parseValue(text) {
               case Err(e) -> {
-                settled = Some(value = callFailure("malformed message while awaiting response to '" + method + "': " + e.message()))
+                settled = Some(
+                  value = callFailure(
+                    "malformed message while awaiting response to '" + method + "': " + e.message() +
+                      "; the message was: " +
+                      messageExcerpt(text)
+                  )
+                )
                 waiting = false
               }
               case Ok(v) -> {
