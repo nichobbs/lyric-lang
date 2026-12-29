@@ -1015,8 +1015,8 @@ func modelledNames(records: in List[ImportedRecord], pkg: in String): List[Strin
 // The records of the packages `file` and its package import that the proof may model (#10383): `pub`, not
 // generic, fields of primitive types or other such records of the same package with literal or no defaults,
 // under a name no other package in scope and no declaration of the proved package uses.  A package read from
-// source may give the record methods, each one the proof can apply by its contract; a record with an invariant,
-// or with a method the proof cannot apply, stays unmodelled, so no call of a method loses its precondition.
+// source may give the record methods, each one the proof can apply by its contract; an invariant over its own
+// fields is kept, and a record with another one, or with a method the proof cannot apply, stays unmodelled, so no call of a method loses its precondition.
 // None when a package in scope was not read, since it could declare any name.
 func importedRecords(file: in SourceFile, pscope: in PackageScope): List[ImportedRecord] {
   val none: List[ImportedRecord] = newList()
@@ -1141,6 +1141,22 @@ func importedRecordDecl(it: in Item): Option[RecordDecl] {
   }
 }
 
+// Whether `e` reads nothing but literals and `fields`, bare or through `self`.
+func overFieldsOnly(e: in Expr, fields: in Map[String, Bool]): Bool {
+  match e.kind {
+    case ELiteral(_) -> true
+    case EPath(path) -> path.segments.count == 1 and fields.containsKey(path.segments[0])
+    case EMember(receiver, name) -> match receiver.kind {
+      case ESelf -> fields.containsKey(name)
+      case _ -> overFieldsOnly(receiver, fields)
+    }
+    case EParen(inner) -> overFieldsOnly(inner, fields)
+    case EPrefix(_, operand) -> overFieldsOnly(operand, fields)
+    case EBinop(_, lhs, rhs) -> overFieldsOnly(lhs, fields) and overFieldsOnly(rhs, fields)
+    case _ -> false
+  }
+}
+
 // The record item the proof models for `decl`, its method bodies dropped, or `None` when a field or a method
 // keeps it unmodelled.  `records` are the other records of its package already modelled.
 func modelledImport(it: in Item, decl: in RecordDecl, records: in List[String]): Option[Item] {
@@ -1151,6 +1167,7 @@ func modelledImport(it: in Item, decl: in RecordDecl, records: in List[String]):
   }
   known.add(decl.name)
   val members: List[RecordMember] = newList()
+  val fieldNames = SelfFields.recordFieldNames(decl.members)
   for m in decl.members {
     match m {
       case RMField(f) -> {
@@ -1172,7 +1189,13 @@ func modelledImport(it: in Item, decl: in RecordDecl, records: in List[String]):
         case Some(method) -> members.add(RMFunc(fn = method))
         case None -> return None
       }
-      case RMInvariant(_) -> return None
+      // Only over the record's own fields: a name from its package could bind to something else here.
+      case RMInvariant(inv) -> {
+        if not overFieldsOnly(inv.expr, fieldNames) {
+          return None
+        }
+        members.add(m)
+      }
     }
   }
   Some(value = it.copy(kind = IRecord(decl.copy(members = members))))
