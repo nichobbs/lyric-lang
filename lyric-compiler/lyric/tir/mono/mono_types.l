@@ -690,7 +690,8 @@ func instType(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolId]
           ty = None,
           mutable = false,
           isRecord = en.isRecord,
-          identityEq = en.identityEq
+          identityEq = en.identityEq,
+          isInterface = en.isInterface
         )
       )
     }

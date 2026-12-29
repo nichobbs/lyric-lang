@@ -509,6 +509,8 @@ pub record TSymEntry {
   /// backend gives the class of an instance of it no structural `Equals` and `GetHashCode` (#10261).  Not part of the package interface: the entry of a restored record
   /// reads false, as before.
   identityEq: Bool = false
+  /// True for the entry of an interface type: `==` on two of its values is the value's own equality (D1647).
+  isInterface: Bool = false
 }
 
 /// An `impl Iface[args] for Target { ... }` block (#7791, D860): which interface a type implements at which

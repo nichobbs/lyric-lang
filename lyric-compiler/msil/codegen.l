@@ -16679,7 +16679,11 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
       val genericIfaces: Map[Int, TirLower.TirGenericIface] = newMap()
       val genericMethods: Map[Int, TirLower.TirGenericMethod] = newMap()
       val typeEntryByKey: Map[String, TSymEntry] = newMap()
+      val interfaceSyms: Map[Int, Bool] = newMap()
       for en in unit.pkg.symbols {
+        if en.isInterface {
+          interfaceSyms[en.sym.id] = true
+        }
         match en.kind {
           case TSkType -> match mapGet(unit.names, en.sym.id) { case Some(k) -> typeEntryByKey.add(k, en); case None -> () }
           case _ -> ()
@@ -16992,6 +16996,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
         enums = enums,
         enumCases = enumCaseOrds,
         ifaces = ifaces,
+        interfaceSyms = interfaceSyms,
         genericIfaces = genericIfaces,
         genericMethods = genericMethods,
         genLoops = tirGenLoopEnvMsil(cctx),
