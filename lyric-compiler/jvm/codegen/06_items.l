@@ -1352,6 +1352,7 @@ func tirFirstProtectedMember(
 // `lowerProtected` Path-A constructor.
 func buildProtected(
   decl: in ProtectedTypeDecl,
+  headers: in JvmHeaders,
   pkgName: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
@@ -1370,51 +1371,14 @@ func buildProtected(
   val className = pkgName + "/" + decl.name
   val typeParams = genericParamNames(decl.generics)
   val fields: List[LField] = newList()
+  for f in jvmDataLayoutOf(headers, jvmProtectedHeader(headers, pkgName, decl.name).decl.fields) {
+    fields.add(LField(flags = 0x0001, name = f.name, fieldType = f.ty))
+  }
   val methods: List[LFunc] = newList()
   var mi = 0
   while mi < decl.members.count {
     match decl.members[mi] {
-      case PMField(pf) -> {
-        match pf {
-          case PFVar(name, ty, _, _, _, _) -> fields.add(
-            LField(
-              flags = 0x0001,
-              name = name,
-              fieldType = unitStorageType(
-                typeExprToJvmErasedExtern(
-                  ty,
-                  pkgName,
-                  typeParams,
-                  externTypes
-                )
-              )
-            )
-          )
-          case PFLet(name, ty, _, _, _, _) -> fields.add(
-            LField(
-              flags = 0x0001,
-              name = name,
-              fieldType = unitStorageType(
-                typeExprToJvmErasedExtern(
-                  ty,
-                  pkgName,
-                  typeParams,
-                  externTypes
-                )
-              )
-            )
-          )
-          case PFImmutable(f) -> fields.add(
-            LField(
-              flags = 0x0001,
-              name = f.name,
-              fieldType = unitStorageType(
-                typeExprToJvmErasedExtern(f.ty, pkgName, typeParams, externTypes)
-              )
-            )
-          )
-        }
-      }
+      case PMField(_) -> ()
       case PMEntry(ed) -> {
         // ACC_PUBLIC | ACC_SYNCHRONIZED: every `entry` and `func` holds the
         // instance monitor for its whole body (reentrant, released on an
@@ -4076,100 +4040,6 @@ func wireExposes(decl: in WireDecl, name: in String): Bool {
   false
 }
 
-// Registers the field layouts of the file's protected and opaque types, resolving field types through the
-// file's extern-type table (own declarations + imported seed).  Record and union layouts come from the
-// typed IR's declarations (`registerJvmRecordLayouts`).
-pub func collectFileCasesExtern(
-  file: in SourceFile,
-  into: in Map[String, List[JvmCaseField]],
-  externTypes: in Map[String, String],
-): Unit {
-  val owner = segmentsToJvmPath(file.packageDecl.path.segments)
-  var i = 0
-  while i < file.items.count {
-    match file.items[i].kind {
-      case IProtected(decl) -> {
-        // J3 M-3: a protected type lowers to a record-shaped class (field-args
-        // ctor + instance methods), so register its data fields here too —
-        // otherwise `TokenBucket(...)` construction and bare field reads inside
-        // entries can't resolve the field descriptors.
-        val protClass = owner + "/" + decl.name
-        // A generic protected type's fields erase like a generic record's
-        // (#7830): a bare type parameter is `Object` with its index recorded
-        // so a read through an instantiation checkcasts to the real type.
-        val protTps = genericParamNames(decl.generics)
-        if not into.containsKey(protClass) {
-          val flds: List[JvmCaseField] = newList()
-          var mi = 0
-          while mi < decl.members.count {
-            match decl.members[mi] {
-              case PMField(pf) -> {
-                match pf {
-                  case PFVar(name, ty, init, _, _, _) -> flds.add(
-                    JvmCaseField(
-                      name = name,
-                      ty = typeExprToJvmErasedExtern(ty, owner, protTps, externTypes)
-                    )
-                  )
-                  case PFLet(name, ty, init, _, _, _) -> flds.add(
-                    JvmCaseField(
-                      name = name,
-                      ty = typeExprToJvmErasedExtern(ty, owner, protTps, externTypes)
-                    )
-                  )
-                  case PFImmutable(f) -> flds.add(
-                    JvmCaseField(
-                      name = f.name,
-                      ty = typeExprToJvmErasedExtern(f.ty, owner, protTps, externTypes)
-                    )
-                  )
-                }
-              }
-              case _ -> ()
-            }
-            mi = mi + 1
-          }
-          into.add(protClass, flds)
-        }
-      }
-      case IOpaque(decl) -> {
-        // J3 M-3: an opaque type's field-args ctor lets `Counter(value = …)`
-        // construct it; register its logical fields (the `$`-mangling is applied
-        // only at accessor-emit time) so construction arg-ordering resolves.
-        if decl.hasBody {
-          val opqClass = owner + "/" + decl.name
-          if not into.containsKey(opqClass) {
-            val flds: List[JvmCaseField] = newList()
-            var mi = 0
-            while mi < decl.members.count {
-              match decl.members[mi] {
-                // Resolve through extern aliases + generic erasure like record
-                // fields above: an opaque field typed by an imported extern
-                // alias (`CompiledRegex { handle: RxHost.Regex }`) otherwise
-                // registers as a nonexistent `<pkg>/<Alias>` class, and every
-                // construction site checkcasts to it — NoClassDefFoundError at
-                // first call (the Std.Regex-on-JVM failure shape).
-                case OMField(f) -> flds.add(
-                  JvmCaseField(
-                    name = f.name,
-                    ty = typeExprToJvmErasedExtern(f.ty, owner, genericParamNames(decl.generics), externTypes)
-                  )
-                )
-                case OMInvariant(_) -> ()
-              }
-              mi = mi + 1
-            }
-            into.add(opqClass, flds)
-          }
-        }
-      }
-      case _ -> {
-      }
-    }
-    i = i + 1
-  }
-}
-
 // A record whose only generic parameters are values (`record Vec[N: Nat]`)
 // is one non-generic class: its value parameters are erased (D173).
 func recordIsGenericJvm(decl: in RecordDecl): Bool {
@@ -4229,13 +4099,6 @@ pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, S
         if decl.hasBody and not genericsHaveTypeParamJvm(decl.generics) and not into.containsKey(decl.name) {
           into.add(decl.name, pkgDotted + "." + decl.name)
         }
-        // An opaque type's fields are private, read through `$<name>()`
-        // accessors; another package reads them when it specialises one of
-        // this package's generic functions (D173), so it must know the class
-        // is opaque.  Seeded bundle-wide as `<Pkg>.~opaque~<Name>`.
-        if decl.hasBody and not into.containsKey("~opaque~" + decl.name) {
-          into.add("~opaque~" + decl.name, pkgDotted + "." + decl.name)
-        }
       }
       case IInterface(decl) -> {
         if not into.containsKey("~lyriciface~" + decl.name) {
@@ -4290,7 +4153,7 @@ pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, S
         if not into.containsKey(decl.name) {
           into.add(decl.name, pkgDotted + "." + decl.name)
         }
-        // Synthetic keys (`~enumK~`, `~ifaceK~`, `~opaque~`) share this map with the type names: the `~` cannot start an identifier.
+        // Synthetic keys (`~enumK~`, `~ifaceK~`) share this map with the type names: the `~` cannot start an identifier.
         if not into.containsKey("~enumK~" + pkgDotted + "." + decl.name) {
           into.add("~enumK~" + pkgDotted + "." + decl.name, pkgDotted + "." + decl.name)
         }
@@ -4569,25 +4432,6 @@ pub func collectFileValsExtern(
   }
 }
 
-// The opaque classes of other packages of the bundle (`~opaque~` keys of
-// `collectFileDeclaredTypeFqns`), whose fields a specialised copy of one of
-// their generic functions reads.
-func addSeededOpaqueClasses(externTypes: in Map[String, String], into: in Map[String, Bool]): Unit {
-  for k in mapKeys(externTypes) {
-    if String.indexOfRaw(k, "~opaque~") >= 0 {
-      match mapGet(externTypes, k) {
-        case Some(fqn) -> {
-          val cls = fqn.replace(".", "/")
-          if not into.containsKey(cls) {
-            into.add(cls, true)
-          }
-        }
-        case None -> ()
-      }
-    }
-  }
-}
-
 // The classes of the interfaces or enums of other packages of the bundle (`~ifaceK~` / `~enumK~` keys of
 // `collectFileDeclaredTypeFqns`), as the JVM class names the TIR lowering asks about (D993).
 func seededKindClasses(
@@ -4606,26 +4450,6 @@ func seededKindClasses(
     }
   }
   res
-}
-
-// Collect every `opaque type` declaration's JVM class name into `into` (value
-// is always `true`).  Drives accessor-routed field reads on opaque receivers.
-pub func collectFileOpaque(file: in SourceFile, owner: in String, into: in Map[String, Bool]): Unit {
-  var i = 0
-  while i < file.items.count {
-    match file.items[i].kind {
-      case IOpaque(decl) -> {
-        if decl.hasBody {
-          val cls = owner + "/" + decl.name
-          if not into.containsKey(cls) {
-            into.add(cls, true)
-          }
-        }
-      }
-      case _ -> ()
-    }
-    i = i + 1
-  }
 }
 
 // Collect every `config { … }` block's field types (docs/25-config-blocks.md,
@@ -7112,8 +6936,7 @@ pub func codegenPackageWithSigsSeeded(
   // J3 M-3: collect opaque-type class names so field reads on opaque receivers
   // route through the `$<name>()` accessor methods instead of a direct getfield.
   val opaqueTypes: Map[String, Bool] = newMap()
-  collectFileOpaque(file, pkgName, opaqueTypes)
-  addSeededOpaqueClasses(externTypes, opaqueTypes)
+  addJvmOpaqueClasses(headers, opaqueTypes)
   val tirEnv = tirEnvOfPackage(
     tir,
     pkgName,
@@ -7562,27 +7385,8 @@ pub func codegenPackageWithSigsSeeded(
         // `toView`/`tryInto` are ordinary declarations (`Lyric.Projectable`).
         if decl.hasBody {
           val oFields: List[LOpaqueField] = newList()
-          var ofi = 0
-          while ofi < decl.members.count {
-            match decl.members[ofi] {
-              // Extern-alias + generic-erasure aware so the emitted field /
-              // `$<name>()` accessor descriptor names the real JVM class
-              // (matches the `collectFileCasesExtern` opaque arm).
-              case OMField(f) -> oFields.add(
-                LOpaqueField(
-                  name = f.name,
-                  fieldType = typeExprToJvmErasedExtern(
-                    f.ty,
-                    pkgName,
-                    genericParamNames(decl.generics),
-                    externTypes
-                  ),
-                  isMutable = f.isMutable
-                )
-              )
-              case OMInvariant(_) -> ()
-            }
-            ofi = ofi + 1
+          for f in jvmHeaderOfClass(headers, pkgName + "/" + decl.name).decl.fields {
+            oFields.add(LOpaqueField(name = f.name, fieldType = jvmDataFieldTy(headers, f.ty), isMutable = f.mutable))
           }
           val opqClass = pkgName + "/" + decl.name
           val opqIfaces: List[String] = newList()
@@ -7626,6 +7430,7 @@ pub func codegenPackageWithSigsSeeded(
         items.add(
           buildProtected(
             decl,
+            headers,
             pkgName,
             funcSigs,
             caseFields,
