@@ -4244,10 +4244,6 @@ pub func pipeCheckFront(
       case None -> ()
     }
   }
-  // Route every construction of an invariant-bearing type through its
-  // checker (#7222).  After `.copy` desugaring, so a copy's constructor call
-  // is covered too; after `checkedSourceOut` is captured, so generic bodies
-  // exported for another package's specialisation stay checker-free.
   // A target whose generic instantiations are distinct runtime types (MSIL,
   // native) converts each value that flowed into a place of the same generic
   // type over a supertype of its type argument (D211); the JVM erases the
@@ -4257,33 +4253,15 @@ pub func pipeCheckFront(
   } else {
     declFile
   }
-  val invChecked = wrapInvariantConstructions(covered, tcRes.symbols.invariantCtorSites)
-  // Operators on distinct types go through the underlying value (#7361),
-  // which also re-checks a range subtype's derived arithmetic (#7226).
-  val distinctLowered = lowerDistinctOps(invChecked, tcRes.symbols.distinctOpSites, tcRes.symbols.distinctCompoundSites)
-  // Component-wise arithmetic on homogeneous numeric records (D155), and
-  // field-by-field `==` / `!=` on value records and records deriving
-  // `Equals` (D164).
-  val recordLowered = lowerShowSites(lowerRecordSites(distinctLowered, tcRes.symbols), tcRes.symbols)
   // `array[N, T]` (D167): bounds-checked indexing, `.length`, `.toSlice()`,
   // `for` over an array, copies on store and zero-filled declarations become
-  // forms every backend lowers.  Before the overflow pass, which still finds
-  // a compound assignment's statement and its operators by their own spans.
-  val arraysLowered = lowerArraySites(recordLowered, tcRes.symbols, opts.primitiveArrays, opts.arraysAsLists)
-  // Integer overflow panics in a debug build and wraps in a release build or
-  // in the standard library (D163); `.wrappingAdd(...)` and its siblings
-  // become the plain operator either way.
-  val overflowChecked = lowerOverflowChecks(
-    arraysLowered,
-    tcRes.symbols.overflowSites,
-    tcRes.symbols.overflowCompoundTemps,
-    not hasWrappingArith(recordLowered)
+  // forms every backend lowers.
+  val checked = lowerArraySites(
+    lowerShowSites(covered, tcRes.symbols),
+    tcRes.symbols,
+    opts.primitiveArrays,
+    opts.arraysAsLists
   )
-  // A value reaching an inline range type at a position the elaborator's
-  // range checks do not cover (a field, an element, a function-value
-  // argument) is checked through a synthesized checker (#8031).  After the
-  // overflow pass, which finds compound assignments by their own spans.
-  val checked = insertRangeSiteChecks(overflowChecked, tcRes.symbols.rangeCheckSites, tcRes.symbols.rangeCompoundSites)
 
   // V0001 and V0002 for the packages this file imports that a build holds an interface of (a dependency, or a
   // package built earlier in the same build) are decided per function, from the interface (docs/70 §10.3, D1184).
