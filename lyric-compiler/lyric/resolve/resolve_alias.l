@@ -287,9 +287,10 @@ pub func startsWithImportedPackage(fsc: in FileScope, segs: in List[String]): Bo
 }
 
 /// The package `segs` names as a whole qualifier (an alias, a bare import's last segment or a full path the
-/// file imports), or `None`: `A.f` and `P.Q.f` are then the one qualified name of `f`.
+/// file imports), or `None`: `A.f` and `P.Q.f` are then the one qualified name of `f`.  A head that also
+/// names an imported type (`import Ui.Session` beside `import Ui.Session.{Session}`) is the package here.
 pub func qualifierPackage(fsc: in FileScope, segs: in List[String]): Option[List[String]] {
-  if segs.count == 0 or (segs.count == 1 and fsc.names.containsKey(segs[0])) {
+  if segs.count == 0 {
     return None
   }
   var joined = segs[0]

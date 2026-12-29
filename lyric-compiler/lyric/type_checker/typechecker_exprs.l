@@ -23800,7 +23800,12 @@ pub func inferExprExpected(
   e: in Expr,
   expected: in Type,
 ): Type {
-  val core = inferExprExpectedCore(sc, tbl, sigs, diag, e, expected)
+  // Some kinds are typed here rather than through `inferExpr`, so import heads are expanded here too.
+  val savedNodeFile = symTableEnterNodeFile(tbl, e.span)
+  val ref = canonicalRef(sc, tbl, e)
+  recordCanonicalRef(tbl, e, ref)
+  val core = inferExprExpectedCore(sc, tbl, sigs, diag, ref, expected)
+  symTableRestoreNodeFile(tbl, savedNodeFile)
   val t = sharedEnumCaseAgainstExpected(tbl, core, expected)
   // A case name several enums share, read against the enum the expected type names: the node is
   // that enum's case (docs/70 §6.3).
