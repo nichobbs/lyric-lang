@@ -16522,3 +16522,24 @@ test "a qualified path is not a sibling file's import head" {
   assertEqualInt(countCodeIn(ds, "T0219"), 0, "b.l names Testing.C in full")
   assertEqualInt(ds.count, 0, "and nothing else")
 }
+
+// D1637: the resolver spells a file's own heads in signature types; a sibling file's head there is still T0219.
+test "a sibling file's import alias in a parameter type is T0219" {
+  val ds = checkPerFile(
+    assembleTwo(
+      "package App\nimport PkgY as Y\nfunc a(): Int { Y.fromY() }\n",
+      "package App\nimport PkgY\nfunc b(x: in Y.Missing): Int { 1 }\n"
+    )
+  )
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "Y relies on a.l's alias: one T0219")
+}
+
+test "a sibling file's renamed import in a parameter type is T0219" {
+  val ds = checkPerFile(
+    assembleTwo(
+      "package App\nimport PkgY.{fromY as g}\nfunc a(): Int { g() }\n",
+      "package App\nimport PkgY\nfunc b(x: in g): Int { 1 }\n"
+    )
+  )
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on a.l's rename: one T0219")
+}

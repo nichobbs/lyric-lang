@@ -777,3 +777,19 @@ test "an impl's interface and target are spelled by their package" {
   val src = "package App\nimport Lib.Store as SL\nimpl SL.Sized for SL.Store {\n}\n"
   assertEqual(sigText(src), "Lib.Store.Sized for Lib.Store.Store", "impl spelled")
 }
+
+test "each file's signature types read its own import heads" {
+  val srcs: List[String] = newList()
+  srcs.add("package P\nimport Lib.One as L\nfunc a(x: in L.T): Unit { }\n")
+  srcs.add("package P\nimport Lib.Two as L\nfunc b(x: in L.T): Unit { }\n")
+  val spelled: List[String] = newList()
+  for it in canonicalSignatureTypes(assembled(srcs)).items {
+    match it.kind {
+      case IFunc(fn) -> spelled.add(fn.name + paramsKey(fn.params))
+      case _ -> ()
+    }
+  }
+  assertEqualInt(spelled.count, 2, "two functions")
+  assertEqual(spelled[0], "a(Lib.One.T)", "the first file's alias")
+  assertEqual(spelled[1], "b(Lib.Two.T)", "the second file's alias")
+}
