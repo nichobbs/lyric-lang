@@ -1839,11 +1839,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     dti = dti + 1
   }
   // And the aspect templates restored libraries' interfaces carry (format 15).
-  for t in pipeRestoredTemplates(projDepDefaults) {
-    val one: List[Item] = newList()
-    one.add(t.item)
-    Weaver.collectAspectTemplates(one, t.pkg, t.imports, allTemplates, packageTypes = Some(value = t.localTypes))
-  }
+  pipeCollectRestoredTemplates(projDepDefaults, allTemplates)
 
   // The packages are checked each after the packages it imports, so a call that leaves out an argument a dependency declares reads the
   // default that package's interface carries (D482, #10025); the results below are indexed by the manifest's order again afterwards,

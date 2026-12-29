@@ -516,7 +516,7 @@ background task silently and permanently dying (#6935).
 
 ## JVM target
 
-On `--target jvm`, `Web.serve`, `Web.serveStreaming` and `Web.serveTls` are the same code as on dotnet and native (`src/web.l`, no `@cfg`): a `Std.HttpServer` pull loop (`tryNextContext`) over `Std.HttpEngine` and the `java.nio`-based `Std.TcpHost`, one virtual thread per connection and per request, h2 over ALPN on TLS listeners, `takeConnection` for WebSocket upgrades. The loop ends when the listener stops, which only a listener failure does (the process exit code is then 1). `Web.Kernel.Runtime` (`src/_kernel/net/`) holds the only per-target pieces: crash isolation by `try`/`catch` (`web_prims.l`, dotnet and JVM; native has no unwinding), the rate limiter, `startWorkerLoop` and `spawnRequestJob` (over `Ws.Kernel.Net.runBackground`) and `upgradeWebSocket`. `Web.addWorker`'s registered `Web.Worker`s fire on a background virtual thread with per-tick crash isolation (#6935).
+On `--target jvm`, `Web.serve`, `Web.serveStreaming` and `Web.serveTls` are the same code as on dotnet and native (`src/web.l`, no `@cfg`): a `Std.HttpServer` pull loop (`tryNextContext`) over `Std.HttpEngine` and the `java.nio`-based `Std.TcpHost`, one virtual thread per connection and per request, h2 over ALPN on TLS listeners, `takeConnection` for WebSocket upgrades. The loop ends when the listener stops, which only a listener failure does (the process exit code is then 1). `Web.Kernel.Runtime` (`src/_kernel/net/`) holds the only per-target pieces: crash isolation by `try`/`catch` (`web_prims.l`, dotnet and JVM; native uses `Std.HttpServerHost.runGuarded`, which runs nothing on the abandoned frames), the rate limiter, `startWorkerLoop` and `spawnRequestJob` (over `Ws.Kernel.Net.runBackground`) and `upgradeWebSocket`. `Web.addWorker`'s registered `Web.Worker`s fire on a background virtual thread with per-tick crash isolation (#6935).
 
 `scripts/ci/lyric-web-smoke.sh jvm` builds and drives `tests/web_smoke.l` (endpoints, the 10 MiB body cap, the HTTPS/h2 and mTLS accept/reject self-checks, `curl --http2`), `tests/serve_failure_tests.l` (crash isolation) and `tests/streaming_tests.l` (chunked streaming); `lyric test --manifest lyric-web/lyric.toml --target jvm --no-default-features --features jvm` runs the manifest suite, including `Web.WebSocketTests` over `takeConnection`.
 
@@ -533,7 +533,7 @@ lyric-web/
     _kernel/
       net/web_kernel.l            Web.Kernel.Runtime  (rate limiter, worker loop, request jobs, WebSocket hand-over; all targets)
       net/web_prims.l             Web.Kernel.Runtime  (try/catch crash isolation; dotnet and jvm)
-      native/web_prims.l          Web.Kernel.Runtime  (no unwinding, realpath; native)
+      native/web_prims.l          Web.Kernel.Runtime  (runGuarded crash isolation, realpath; native)
   tests/
     dispatch_tests.l              Web.dispatch: routing, path/query/headers, static files, middleware, CORS
     cors_guard_tests.l            CORS startup-guard validation

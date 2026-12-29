@@ -6378,6 +6378,30 @@ pub func pipeMiddleEnd(
   }
 }
 
+/// Add the `pub` aspect templates `file` declares to `templates`, for a
+/// `from`-instance of another package to name (#3414).
+pub func pipeCollectFileTemplates(file: in SourceFile, templates: in Map[String, Weaver.CollectedTemplate]): Unit {
+  Weaver.collectAspectTemplates(
+    file.items,
+    modulePathJoin(file.packageDecl.path.segments),
+    file.imports,
+    templates,
+    Resolve.perFileImports(file)
+  )
+}
+
+/// Add the aspect templates the interfaces registered in `dep` carry (format 15):
+/// those of restored and prebuilt libraries.
+pub func pipeCollectRestoredTemplates(
+  dep: in TirBuild.DepDefaults, templates: in Map[String, Weaver.CollectedTemplate]
+): Unit {
+  for t in pipeRestoredTemplates(dep) {
+    val one: List[Item] = newList()
+    one.add(t.item)
+    Weaver.collectAspectTemplates(one, t.pkg, t.imports, templates, packageTypes = Some(value = t.localTypes))
+  }
+}
+
 /// The weaver's type-owner index (#7496) over `pkgs` — the same per-package
 /// item lists the type checker resolves against, so a type name resolves to
 /// the package that actually declares it.  Callers add packages the list
