@@ -1056,7 +1056,10 @@ func noteInterfaceImplMsil(
 ): Unit {
   val targetName = match target {
     case TNamed(sym, _) -> match defPathKeyOf(interner, sym) {
-      case Some(k) -> k.substring(String.lastIndexOfRaw(k, ":") + 1, k.length - String.lastIndexOfRaw(k, ":") - 1)
+      case Some(k) -> match k.indexOf("::") {
+        case Some(at) -> k.substring(at + 2, k.length - at - 2)
+        case None -> return
+      }
       case None -> return
     }
     case _ -> return
