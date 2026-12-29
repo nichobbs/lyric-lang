@@ -772,7 +772,13 @@ func rejectionDiagnosticMsil(msg: in String): String {
 }
 
 /// Records the declarations of one of the build's own packages for header typing (docs/70 phase 4, #8894).
-func noteHeaderDeclsMsil(cctx: in CodegenCtx, interner: in DefPathInterner, pkg: in TPackage, pkgName: in String): Unit {
+func noteHeaderDeclsMsil(
+  cctx: in CodegenCtx,
+  interner: in DefPathInterner,
+  build: in TirBuild.PackageBuild,
+  pkgName: in String,
+): Unit {
+  val pkg = build.pkg
   if cctx.headerInterner.count == 0 {
     cctx.headerInterner.add(interner)
   }
@@ -783,6 +789,9 @@ func noteHeaderDeclsMsil(cctx: in CodegenCtx, interner: in DefPathInterner, pkg:
     }
   }
   for f in pkg.funcs {
+    noteHeaderFnMsil(cctx, interner, f, pkgName)
+  }
+  for f in build.bodiless {
     noteHeaderFnMsil(cctx, interner, f, pkgName)
   }
   for x in pkg.externFuncs {
@@ -815,6 +824,7 @@ func noteHeaderFnMsil(cctx: in CodegenCtx, interner: in DefPathInterner, f: in T
   }
   match TirLower.tirTopLevelFn(path) {
     case Some(n) -> {
+      // A package cannot declare two functions of one name and parameter count (T0001), so first-wins only skips repeats.
       val key = pkgName + "." + n.name + "/" + toString(f.params.count)
       if not cctx.headerFns.containsKey(key) {
         cctx.headerFns.add(key, f)
@@ -1217,7 +1227,7 @@ pub func compileToMsilWithVersion(
     val singleRange: Map[String, Map[String, String]] = newMap()
     singleRange.add(singleFileTirOut[0].pkg.name, singleFileRangeSubjects)
     abortOnRejectedBuildsMsil(one)
-    noteHeaderDeclsMsil(cctx, singleFileTirInterner[0], singleFileTirOut[0].pkg, pkgName)
+    noteHeaderDeclsMsil(cctx, singleFileTirInterner[0], singleFileTirOut[0], pkgName)
     val tb = msilBundleTir(
       singleFileTirInterner[0],
       one,
@@ -2061,7 +2071,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   }
   for hb in projTirBuilds {
     match mapGet(projTirDeclared, hb.pkg.name) {
-      case Some(dn) -> noteHeaderDeclsMsil(cctx, projTirInterner[0], hb.pkg, dn)
+      case Some(dn) -> noteHeaderDeclsMsil(cctx, projTirInterner[0], hb, dn)
       case None -> ()
     }
   }
