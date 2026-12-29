@@ -184,14 +184,27 @@ func declaringPath(interner: in DefPathInterner, sym: in SymbolId): String {
   }
 }
 
-/// Adds the signatures of a package of the build.
-pub func addJvmPackageSigs(headers: in JvmHeaders, interner: in DefPathInterner, pkg: in TPackage): Unit {
+func addFnSpec(headers: in JvmHeaders, interner: in DefPathInterner, f: in TFnDecl): Unit {
+  val name = specName(interner, f.sym)
+  val spec = specOfFn(name, f)
+  val path = declaringPath(interner, f.sym)
+  addSpec(headers.sigs.bySpan, spanIndexKey(path, f.span), spec)
+  addSpec(headers.sigs.byName, path + "|" + name, spec)
+}
+
+/// Adds the signatures of a package of the build.  `bodiless` holds its functions with no body (`@axiom`), which are
+/// not part of `pkg`.
+pub func addJvmPackageSigs(
+  headers: in JvmHeaders,
+  interner: in DefPathInterner,
+  pkg: in TPackage,
+  bodiless: in List[TFnDecl],
+): Unit {
   for f in pkg.funcs {
-    val name = specName(interner, f.sym)
-    val spec = specOfFn(name, f)
-    val path = declaringPath(interner, f.sym)
-    addSpec(headers.sigs.bySpan, spanIndexKey(path, f.span), spec)
-    addSpec(headers.sigs.byName, path + "|" + name, spec)
+    addFnSpec(headers, interner, f)
+  }
+  for f in bodiless {
+    addFnSpec(headers, interner, f)
   }
   for x in pkg.externFuncs {
     addSpec(headers.sigs.byName, declaringPath(interner, x.sym) + "|" + x.name, specOfMember(x.name, x.params, x.ret))

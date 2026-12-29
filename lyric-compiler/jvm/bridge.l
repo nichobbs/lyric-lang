@@ -4068,7 +4068,7 @@ pub func compileProjectToJarBundledWithRestored(
     }
     // Signatures need every type registered first: an `impl` row and an instantiation name a type by its symbol.
     for pb in tirBuilds {
-      addJvmPackageSigs(headers, userTirInterner[0], pb.pkg)
+      addJvmPackageSigs(headers, userTirInterner[0], pb.pkg, pb.bodiless)
     }
     for r in restoredSigDecls {
       addJvmRestoredSigs(headers, r.pkgName, r.decls)
