@@ -7675,7 +7675,10 @@ func registerTirInstances(
                 byValue = ri.byValue,
                 dtor = if not ri.byValue and recHasRefFields(ri) { recDtorName(ri) } else { "" },
                 zeroBits = ri.byValue and recHasNoDefaults(ri),
-                noDefaults = recHasNoDefaults(ri)
+                noDefaults = recHasNoDefaults(ri),
+                // An instance of a record that compares by identity does so too (`Cell[Int]`, #10425).
+                identityEq = not ri.byValue and
+                  match tirEntryOf(inst, ii.inst.id) { case Some(en) -> en.identityEq; case None -> false }
               )
               recs.add(ii.inst.id, lay)
               known.add(ii.inst.id, lay.ty)
