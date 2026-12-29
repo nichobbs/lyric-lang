@@ -2001,9 +2001,12 @@ pub func compileProjectToNativeWithShape(
       Console.error("error[N0027]: " + libraryDirSwitch + " builds libraries for native targets only")
       return false
     }
+    // A published library the project depends on is read from its satellite, not built.
+    val deps = match loadPrebuiltDependencies(prebuiltDir, packages) { case Some(d) -> d; case None -> return false }
     return compileLibraryArchives(
       libraryDir,
-      packages,
+      deps.sourced,
+      deps.loaded,
       stdlibFiles,
       triple,
       optLevel,
@@ -7310,6 +7313,9 @@ func writeBuildRecord(
       }
     }
   }
+  for p in link.loaded {
+    deps[p.name] = p.dep
+  }
   // What the library's code names of its dependencies (docs/76 §4.3).
   val referenced: List[String] = newList()
   for u in units {
@@ -7421,6 +7427,7 @@ func ltoArchivePath(archive: in String): String {
 func compileLibraryArchives(
   dir: in String,
   packages: in List[NativeSourcePackage],
+  prebuilt: in List[PrebuiltPackage],
   stdlibFiles: in List[NativeStdlibFile],
   triple: in String,
   optLevel: in String,
@@ -7431,7 +7438,11 @@ func compileLibraryArchives(
   packageVersion: in String,
   contractsEnabled: in Bool,
 ): Bool {
-  val fe = match nativeProjectFrontEnd(packages, stdlibFiles, triple, defines, activeFeatures, declaredFeatures, packageVersion, "", printDiagnostics()) {
+  val prebuiltNames: List[String] = newList()
+  for p in dependencyOrderOfPrebuilt(prebuilt) {
+    prebuiltNames.add(p.name)
+  }
+  val fe = match nativeProjectFrontEnd(packages, stdlibFiles, triple, defines, activeFeatures, declaredFeatures, packageVersion, "", printDiagnostics(), prebuilt) {
     case Some(f) -> f
     case None -> return false
   }
@@ -7489,9 +7500,10 @@ func compileLibraryArchives(
     val link = PrebuiltLink(
       imports = imported,
       library = lib,
-      elsewhere = newList(),
+      elsewhere = prebuiltNames,
       archives = newList(),
       lto = false,
+      loaded = dependencyOrderOfPrebuilt(prebuilt),
       builtDeps = builtDeps,
       withBitcode = not isDependencyPackage(packages[oi])
     )
@@ -7527,21 +7539,15 @@ func prebuiltDirOf(dirs: in String, name: in String): String {
   list[0]
 }
 
-/// The build of `packages`, those with no sources linked from the archives in `dir` and read from their interfaces.
-func compileAgainstPrebuilt(
-  dir: in String,
-  packages: in List[NativeSourcePackage],
-  outputPath: in String,
-  stdlibFiles: in List[NativeStdlibFile],
-  triple: in String,
-  optLevel: in String,
-  extraClangFlags: in List[String],
-  defines: in List[String],
-  activeFeatures: in List[String],
-  declaredFeatures: in List[String],
-  packageVersion: in String,
-  contractsEnabled: in Bool,
-): Bool {
+// The packages of a build split into those with sources and those taken prebuilt from `dirs`.
+record PrebuiltDependencies {
+  sourced: List[NativeSourcePackage]
+  loaded: List[PrebuiltPackage]
+}
+
+// Loads the prebuilt packages and checks them: the ABI (docs/76 §4.2) and, against each other, what they were compiled
+// against (§4.3).  Both checks come before anything is compiled or linked.
+func loadPrebuiltDependencies(dirs: in String, packages: in List[NativeSourcePackage]): Option[PrebuiltDependencies] {
   val sourced: List[NativeSourcePackage] = newList()
   val loaded: List[PrebuiltPackage] = newList()
   var errors = 0
@@ -7550,7 +7556,7 @@ func compileAgainstPrebuilt(
       sourced.add(pkg)
       continue
     }
-    match loadPrebuiltPackage(prebuiltDirOf(dir, pkg.name), pkg.name) {
+    match loadPrebuiltPackage(prebuiltDirOf(dirs, pkg.name), pkg.name) {
       case Ok(p) -> loaded.add(p)
       case Err(why) -> {
         Console.error(why)
@@ -7566,7 +7572,6 @@ func compileAgainstPrebuilt(
   for p in sourced {
     fromSource[p.name] = true
   }
-  // Both checks come before anything is compiled or linked (docs/76 §4.2, §4.3).
   for p in loaded {
     val found = abiMismatchErrors(p.buildRecord, runtimeAbiVersion, nativeAbiVersion)
     for e in found {
@@ -7581,8 +7586,29 @@ func compileAgainstPrebuilt(
     }
   }
   if errors > 0 {
-    return false
+    return None
   }
+  Some(value = PrebuiltDependencies(sourced = sourced, loaded = loaded))
+}
+
+/// The build of `packages`, those with no sources linked from the archives in `dir` and read from their interfaces.
+func compileAgainstPrebuilt(
+  dir: in String,
+  packages: in List[NativeSourcePackage],
+  outputPath: in String,
+  stdlibFiles: in List[NativeStdlibFile],
+  triple: in String,
+  optLevel: in String,
+  extraClangFlags: in List[String],
+  defines: in List[String],
+  activeFeatures: in List[String],
+  declaredFeatures: in List[String],
+  packageVersion: in String,
+  contractsEnabled: in Bool,
+): Bool {
+  val deps = match loadPrebuiltDependencies(dir, packages) { case Some(d) -> d; case None -> return false }
+  val sourced = deps.sourced
+  val loaded = deps.loaded
   val ordered = dependencyOrderOfPrebuilt(loaded)
   // A library goes on the link line before what it was compiled against.
   val archives: List[String] = newList()

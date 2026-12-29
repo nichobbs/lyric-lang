@@ -324,6 +324,61 @@ if "$lyric_bin" restore --manifest "$work/transitive/lyric.toml" --target dotnet
 fi
 grep -q 'B0076' "$work/conflict.log" || fail "B0076 not reported" "$work/conflict.log"
 
+# A library that depends on a published one is published too: its archives are built against the dependency's
+# satellite, and a consumer of it links both.
+mkdir -p "$work/top/src" "$work/top-app/src"
+cp "$work/app/nuget.config" "$work/top/nuget.config"
+cp "$work/app/nuget.config" "$work/top-app/nuget.config"
+manifest Np.Top | sed 's/"Np.Pub" = "src\/lib.l"/"Np.Top" = "src\/lib.l"/' > "$work/top/lyric.toml"
+printf '\n[dependencies]\n"Np.Pub" = "0.1.0"\n' >> "$work/top/lyric.toml"
+cat > "$work/top/src/lib.l" <<'LYRIC'
+package Np.Top
+
+import Np.Pub as Pub
+
+pub func quadruple(n: in Int): Int {
+  Pub.double(Pub.double(n))
+}
+LYRIC
+"$lyric_bin" restore --manifest "$work/top/lyric.toml" >"$work/top.log" 2>&1 \
+  && "$lyric_bin" build --manifest "$work/top/lyric.toml" >>"$work/top.log" 2>&1 \
+  && LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/top/lyric.toml" --registry "$work/feed" \
+    --api-key local >>"$work/top.log" 2>&1 || fail "publishing a library with a published dependency failed" "$work/top.log"
+cat > "$work/top-app/lyric.toml" <<'TOML'
+[package]
+name = "Np.TopApp"
+version = "0.1.0"
+targets = ["native"]
+
+[dependencies]
+"Np.Top" = "0.1.0"
+
+[project]
+name = "Np.TopApp"
+output_assembly = "topapp"
+
+[project.packages]
+"Np.TopApp" = "src/main.l"
+TOML
+cat > "$work/top-app/src/main.l" <<'LYRIC'
+package Np.TopApp
+
+import Std.Core
+import Std.Console as Console
+import Np.Top as Top
+
+func main(): Int {
+  Console.println(toString(Top.quadruple(10)))
+  0
+}
+LYRIC
+topapp="$work/top-app/bin/topapp"
+command -v cygpath >/dev/null && topapp="$topapp.exe"
+"$lyric_bin" restore --manifest "$work/top-app/lyric.toml" --target native >"$work/top-app.log" 2>&1 \
+  && "$lyric_bin" build --manifest "$work/top-app/lyric.toml" --target native --no-restore >>"$work/top-app.log" 2>&1 \
+  || fail "a consumer of a library with a published dependency failed" "$work/top-app.log"
+[ "$("$topapp")" = "40" ] || fail "the program linked against both libraries is wrong" "$work/top-app.log"
+
 tampered="$(find "$(satellite_dir)" -name 'libNp.Pub.a' | head -1)"
 printf 'x' >> "$tampered"
 if "$lyric_bin" restore --manifest "$work/app/lyric.toml" --target native --locked >"$work/tamper.log" 2>&1; then
@@ -337,7 +392,8 @@ mkdir -p "$work/libs/src" "$work/libs/vendor" "$work/libs-app/src"
 manifest Np.Libs | sed 's/"Np.Pub"/"Np.Libs"/' > "$work/libs/lyric.toml"
 printf '\n[native.libs.npdep]\ndir = "vendor"\n' >> "$work/libs/lyric.toml"
 printf 'package Np.Libs\n\npub func one(): Int {\n  1\n}\n' > "$work/libs/src/lib.l"
-"${AR:-ar}" rcs "$work/libs/vendor/libnpdep.a"
+# An archive with no members is its magic alone; macOS `ar` refuses to create one.
+printf '!<arch>\n' > "$work/libs/vendor/libnpdep.a"
 : > "$work/libs/vendor/npdep.lib"
 "$lyric_bin" build --manifest "$work/libs/lyric.toml" >"$work/libs.log" 2>&1 \
   && LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/libs/lyric.toml" --registry "$work/feed" \

@@ -3284,10 +3284,6 @@ pub func buildProjectFromManifest(
     val lockFile = lockFileOf(mfDir, wsCtxOpt)
     var satelliteLibs: List[NativeLibDecl] = newList()
     if hasSatelliteDeps(manifest, lockFile) {
-      if Environment.getVarOrDefault("LYRIC_NATIVE_LIBRARY_DIR", "").length > 0 {
-        printErr(mfPath + ": publishing a native library that depends on a published native library is not supported")
-        return 1
-      }
       if Str.startsWith(effTriple, "wasm32") or shapeArgBase(wasmShape).length > 0 {
         printErr(mfPath + ": published native libraries are linked into executables only")
         return 1
