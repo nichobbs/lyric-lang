@@ -108,7 +108,7 @@ func noFields(index: in Map[String, Map[String, Bool]], name: in String): Unit {
 /// does not declare as any type of its own.  Keyed by bare name, as an
 /// `impl` target is written; two records of one bare name in different
 /// packages of `extraRecords` resolve first-wins, the limitation #7029
-/// tracks for `Lyric.HoistEngine`'s index of the same shape.
+/// tracks for `Lyric.Tir.AwaitHoist`'s index of the same shape.
 pub func typeFieldIndex(file: in SourceFile, extraRecords: in List[RecordDecl]): Map[String, Map[String, Bool]] {
   val index: Map[String, Map[String, Bool]] = newMap()
   for it in file.items {

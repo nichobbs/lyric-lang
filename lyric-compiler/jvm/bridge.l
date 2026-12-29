@@ -31,7 +31,6 @@ import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
-import Lyric.Propagate
 import Lyric.AliasRewriter as Aliases
 import Lyric.TypeAliasResolve as TAR
 import Lyric.TypeRewrite
@@ -627,7 +626,6 @@ func jvmMiddleEndOptions(
     methodCallAritiesOut = newMap(),
     calleeSitesOut = newMap(),
     rangeSubjectsOut = rangeSubjectsOut,
-    typeArgCalleesOut = newMap(),
     genericItemsOut = newList(),
     foreignValueRecordsOut = newList(),
     arraysAsLists = true,

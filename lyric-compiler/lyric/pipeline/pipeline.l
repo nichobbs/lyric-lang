@@ -62,10 +62,8 @@ import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.VerifierIface.{importedMetasOfBytes, crossPackageDiagnostics, callerLevelKeys, mergeCallDiagnostics, PackageProofs, ProofInput, callsOfFunctions, importedTrustFrom}
 import Lyric.ContractElaborator
-import Lyric.Propagate
 import Lyric.Cfg as Cfg
 import Lyric.BuildDefines as BD
-import Lyric.AwaitHoist as AwaitHoist
 import Lyric.AliasRewriter as Aliases
 import Lyric.Stubbable as Stubbable
 import Lyric.Projectable as Projectable
@@ -111,13 +109,13 @@ import Std.Sort.{sortStrings}
 /// diagnostic against the file it is in, at that file's own line; empty
 /// when no path is known, and `pkgLabel` labels every diagnostic.
 /// `awaitInTryIsHazard` (#7198) — whether this target's async lowering has
-/// the CLR-verifier-style hazard `Lyric.Propagate`'s `F0045` diagnostic
+/// the CLR-verifier-style hazard the mode check's `F0045` diagnostic
 /// exists to prevent (a suspend/resume sequence physically inside a
 /// try/catch/finally protected region): true for MSIL and native, whose
 /// async lowering genuinely suspends; false for JVM, whose `async func`
 /// lowering is a synchronous stub with no suspend point at all (docs/44),
 /// so the same diagnostic would be a spurious platform-parity regression
-/// there — see `lowerPropagateFile`'s doc.
+/// there.
 /// The `@cfg` feature set one package of a build is erased with, when it
 /// differs from the build's own.  A dependency compiled from source into the
 /// consumer's bundle (the JVM target has no restored-binary form of a
@@ -222,11 +220,6 @@ pub record MiddleEndOptions {
   /// (`rangeCompoundSites`) is keyed by the assignment's span.  A backend that lowers from TIR, where the
   /// conversion node carries no subject, reads it to word the `RangeViolated` panic as the managed targets do.
   rangeSubjectsOut: Map[String, String] = newMap()
-  /// Receives the type checker's `typeArgCalleeSites` for the file: the
-  /// callees written as a generic function under explicit type arguments
-  /// (`f[Int](...)`), which the `?` and `await` hoists leave in their calls
-  /// (#8279).  The caller passes it to `pipeWeave` for the `await` hoist.
-  typeArgCalleesOut: Map[String, Bool]
   /// Receives every generic function with a body, as it stands just before
   /// monomorphisation, which erases them from the file.  A backend that
   /// instantiates generics itself at the call (native) appends them to the
@@ -2915,8 +2908,7 @@ func pipeReportCarriedCensus(
   }
 }
 
-/// `bundle` with every `?` lowered into a match and an early return (docs/70 §7.2, D503): the TIR counterpart of
-/// `Lyric.Propagate`, run before `pipeMonoTir`.
+/// `bundle` with every `?` lowered into a match and an early return (docs/70 §7.2, D503), run before `pipeMonoTir`.
 pub func pipePropagateTir(interner: in DefPathInterner, bundle: in List[TirBuild.PackageBuild]): TirPropagate.PropResult {
   TirPropagate.lowerPropagateBundle(interner, bundle)
 }
@@ -2999,8 +2991,7 @@ pub func pipeEraseTir(bundle: in List[TirBuild.PackageBuild]): List[TirBuild.Pac
   TirErase.eraseBundle(bundle)
 }
 
-/// `bundle` with every `await` evaluating on an empty stack (docs/70 §7.2, D504): the TIR counterpart of
-/// `Lyric.AwaitHoist`, the last middle-end pass.
+/// `bundle` with every `await` evaluating on an empty stack (docs/70 §7.2, D504): the last middle-end pass.
 pub func pipeHoistAwaitsTir(bundle: in List[TirBuild.PackageBuild]): List[TirBuild.PackageBuild] {
   TirAwaitHoist.hoistAwaitsBundle(bundle)
 }
@@ -4014,7 +4005,12 @@ pub func pipeCheckFront(
     val mcRes = checkFileWithImportsAndExtra(
       checked,
       importedMetasOfBytes(importedNames, opts.depDefaults.ifaces),
-      pipeImportedModeItems(checked, importedPkgs)
+      pipeImportedModeItems(checked, importedPkgs),
+      ImplicitAwaits(
+        sites = tcRes.symbols.asyncCallSites,
+        propagateHazard = opts.awaitInTryIsHazard,
+        callHazard = opts.awaitInTryIsHazard and opts.awaitAsyncCalls
+      )
     )
     // A call the mode check's name-based pass already refused is not reported twice.
     val modeDiags = mergeCallDiagnostics(mcRes.diagnostics, tirCallDiags)
@@ -4279,36 +4275,11 @@ pub func pipeCheckAndMono(
     tcRes.symbols.typeArgCalleeSites
   )
 
-  // Lower `?` error-propagation into match-unwrap + early-return (#1475).
-  // Runs after the elaborator so a propagated Err/None short-circuit is not
-  // forced through the success-shaped `ensures:` rewrite. `monoRecordDecls`
-  // (#6967, mirroring `pipeWeave`'s identical #6702 threading below) lets
-  // the `?`-hoist's `impl`-target field resolution see cross-file/
-  // cross-package records, not just same-file ones. `opts.awaitInTryIsHazard`
-  // (#7198) gates whether F0045's guard fires on this target.
-  val asyncCalls: Map[String, Bool] = if opts.awaitAsyncCalls { tcRes.symbols.asyncCallSites } else { newMap() }
-  for tk in mapKeys(tcRes.symbols.typeArgCalleeSites) {
-    if not opts.typeArgCalleesOut.containsKey(tk) {
-      opts.typeArgCalleesOut.add(tk, true)
-    }
-  }
-  val propRes = lowerPropagateFileWithTypeArgCallees(
-    elaborated,
-    monoRecordDecls,
-    opts.awaitInTryIsHazard,
-    asyncCalls,
-    tcRes.symbols.propagateErrWidenings,
-    tcRes.symbols.typeArgCalleeSites
-  )
-  if gateTo(opts.sink, opts.pkgLabel, opts.filePaths, propRes.diagnostics) {
-    return None
-  }
-
   // An `inout` receiver becomes an ordinary parameter (#8179) before the
   // package's generic functions are exported to its siblings and mono.  A
   // lambda whose checked type returns `Unit` ends in `()` before then too, so
   // the specialisations another package makes of a generic carry it (#8299).
-  val derived = endUnitLambdasInUnit(renameByRefReceivers(propRes.file), tcRes.symbols.lambdaUnitSites)
+  val derived = endUnitLambdasInUnit(renameByRefReceivers(elaborated), tcRes.symbols.lambdaUnitSites)
 
   val noUnionSites: Map[String, ValueUnionCtorSite] = newMap()
   val derivedLens0 = markValueUnionCtors(
@@ -5855,49 +5826,11 @@ func isSignedIntSuffix(sfx: in IntSuffix): Bool {
   }
 }
 
-/// Aspect weaving — after mono, before codegen, on every target.  Resolves
-/// cross-package `from`-instance aspects against `templates` (pass an empty
-/// map on single-file builds — `weaveFileWithDiagsAndTemplates` with no
-/// templates is the documented behaviour-preserving degeneration of
-/// `weaveFileWithDiags`).  Weave-time diagnostics (A0042/A0043/A0044) gate
-/// fatally.
-///
-/// The await-hoist (#5606) runs directly after the weave as the FINAL
-/// middle-end rewrite: `f(a, await e)`-family shapes in `async func` bodies
-/// become hoisted `val` bindings so no await suspends with operands already
-/// on the MSIL evaluation stack.  It is semantics-preserving on every target
-/// (left-to-right evaluation order is kept), and running it here — on the
-/// one tree all backends consume — keeps the MSIL async-SM pre-scan and
-/// emission in lockstep by construction.
-///
-/// `typeIndex` (#7496) says which package declares each type name, for the
-/// A0047 row-type check; build it with `pipeTypeOwnerIndex` from every
-/// package the type checker sees, plus the build's own packages.
-///
-/// `extraRecordDecls` (#6702) is a cross-file/cross-package record list —
-/// the caller's own `monoRecordDecls` — threaded into the await-hoist's
-/// `HoistEngine` invocation so an `impl` block's target type resolves its
-/// own fields even when declared outside `file`; an `impl` targeting a
-/// record declared in this SAME file already resolves without it.
-///
-/// `typeArgCallees` is the type checker's `typeArgCalleeSites` for `file`
-/// (`MiddleEndOptions.typeArgCalleesOut`): callees under explicit type
-/// arguments, which the await hoist leaves in their calls (#8279).
-pub func pipeFinishWeave(
-  file: in SourceFile,
-  pkgLabel: in String,
-  files: in List[String],
-  extraRecordDecls: in List[RecordDecl],
-  typeArgCallees: in Map[String, Bool],
-  sink: in DiagSink = printDiagnostics(),
-): Option[SourceFile] {
-  // The aspect declarations stay through the check, which checks them, and go
-  // here: nothing after the check reads one.
-  val woven = file.copy(items = pipeWithoutAspects(file.items))
-  // After weaving, so advice spliced in from another package is lowered too;
-  // before the await hoist, which must see the tree codegen sees.
-  val formatted = mapExprsInFile(woven, lowerFormatBuiltin)
-  Some(value = AwaitHoist.hoistAwaitsFileWithTypeArgCallees(formatted, extraRecordDecls, typeArgCallees))
+/// The last AST step: aspect declarations stay through the check, which checks
+/// them, and go here since nothing after it reads one; the `formatN` builtins,
+/// which advice may splice in from another package, lower to `formatArgs`.
+pub func pipeFinishWeave(file: in SourceFile): SourceFile {
+  mapExprsInFile(file.copy(items = pipeWithoutAspects(file.items)), lowerFormatBuiltin)
 }
 
 func pipeWithoutAspects(items: in List[Item]): List[Item] {
@@ -6368,14 +6301,7 @@ pub func pipeMiddleEnd(
     )
   )
   match pipeCheckAndMono(file0, importedPkgs, deriveImports, monoIfaceDecls, monoRecordDecls, woveOpts) {
-    case Some(monoFile) -> pipeFinishWeave(
-      monoFile,
-      opts.pkgLabel,
-      opts.filePaths,
-      monoRecordDecls,
-      opts.typeArgCalleesOut,
-      opts.sink
-    )
+    case Some(monoFile) -> Some(value = pipeFinishWeave(monoFile))
     case None -> None
   }
 }

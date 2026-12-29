@@ -1,5 +1,5 @@
 //! await_hoist_self_test.l — dedicated evaluation-order regression test for
-//! `Lyric.AwaitHoist` (#5606/#5628, #5630).
+//! `Lyric.Tir.AwaitHoist` (#5606/#5628, #5630).
 //!
 //! `async_spawn_self_test.l` already exercises every hoist shape (second-
 //! argument awaits, method-call arguments, index expressions, assignment
@@ -12,7 +12,7 @@
 //! final numeric result would otherwise look plausible.
 //!
 //! Shapes covered, each as its own `async func` (only `async func` bodies
-//! are rewritten by `Lyric.AwaitHoist`):
+//! are rewritten by `Lyric.Tir.AwaitHoist`):
 //!   - `f(a, await e, b)` — a 3-arg free-function call, second argument
 //!     awaited, left/right un-hoisted siblings must still evaluate in
 //!     left-to-right order around it.
@@ -24,7 +24,7 @@
 //!     hoist the TARGET's index before the value, matching normal
 //!     left-to-right assignment semantics (`arr[i] = v` reads `arr`/`i`
 //!     first).
-//!   - #6457 (porting `Lyric.Propagate`'s #6456/#6460 fixes): a MEMBER-target
+//!   - #6457 (porting `Lyric.Tir.Propagate`'s #6456/#6460 fixes): a MEMBER-target
 //!     assign whose value is a bare (or binop-of-two) `await` — `b.value =
 //!     await fetchNum()` is exactly `val x = await t`, the shape this pass
 //!     otherwise treats as already safe, but the receiver is still stacked
@@ -36,7 +36,7 @@
 //!
 //! Run in CI via native `lyric test` on BOTH targets (model:
 //! `bitwise_self_test.l`): `--target dotnet` compiles in-process through
-//! `Msil.Bridge` (the load-bearing target — `Lyric.AwaitHoist` exists
+//! `Msil.Bridge` (the load-bearing target — `Lyric.Tir.AwaitHoist` exists
 //! specifically to keep the async-SM `MoveNext` operand stack empty across
 //! a suspension); `--target jvm` compiles in-process through `Jvm.Bridge`
 //! (`compileToJarBundled`) and runs under `java` (already correct without
@@ -163,7 +163,7 @@ test "assignment-target hoisting: target index logs before the value (#5628)" {
 // `b.value = await fetchNum()` — verified crashing with
 // `InvalidProgramException` before this round's fix: the receiver is
 // stacked (`lowerAssignExprMsil` pushes it with no spill) before the value
-// resumes across the suspension. Mirrors `Lyric.Propagate`'s #6456 fix.
+// resumes across the suspension. Mirrors `Lyric.Tir.Propagate`'s #6456 fix.
 ref record Box {
   var value: Int
 }
@@ -187,7 +187,7 @@ test "member-target assign await: stores the awaited value (#6457)" {
 }
 
 // A second-await variant: the value is a binop of two awaits, so even
-// though `Lyric.AwaitHoist`'s own binop-RHS rule already covers a bare
+// though `Lyric.Tir.AwaitHoist`'s own binop-RHS rule already covers a bare
 // `await` in a regular-binop RHS via the emitter's LHS spill
 // (`phaseBSpillToLocal`), the OUTER stacked receiver is a hazard that spill
 // alone cannot fix — the receiver is pushed before the binop even starts
@@ -230,7 +230,7 @@ test "index-target assign await: stores the awaited value (#6457)" {
 // `f(await e)` parses to the identical `ECall(EPath, args)` shape as a free
 // call, but invoking a lambda-typed local value pushes the delegate
 // reference before arguments evaluate on both targets — the old
-// first-free-arg exemption was unsound here. Mirrors `Lyric.Propagate`'s
+// first-free-arg exemption was unsound here. Mirrors `Lyric.Tir.Propagate`'s
 // #6460 fix.
 async func lambdaCalleeAwait(log: in List[String]): Int {
   val f: (Int) -> Int = { x: Int -> x * 10 }
@@ -267,7 +267,7 @@ test "callee-expression call await: invokes with the awaited value (#6457)" {
 // ── #6457: await in operand position inside a loop invariant expression ─────
 // `ahHasAwaitStmt` covered `SInvariant`/`SRule` but `ahNeedsHoistStmt`
 // didn't, so a qualifying await here was detected as present but never
-// hoisted (mirroring `Lyric.Propagate`'s #6463 review fix). Both backends
+// hoisted (mirroring `Lyric.Tir.Propagate`'s #6463 review fix). Both backends
 // compile `SInvariant`/`SRule` as a runtime no-op today (`case
 // SInvariant(_) -> {}` in `msil/codegen.l`; `LNop` in
 // `jvm/codegen/05_stmts.l`), so this is a compiles-and-runs smoke test

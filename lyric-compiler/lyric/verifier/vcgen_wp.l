@@ -749,7 +749,7 @@ func wpBindInit(
 // ─────────────────────────────────────────────────────────────────────────────
 // `e?` splits the path.  When `e` is an `Err`/`None` the function returns
 // it there — `Err(e.error)` or `None` at the function's own result type, as
-// `Lyric.Propagate` lowers it — and its `ensures:` must hold for that
+// `Lyric.Tir.Propagate` lowers it — and its `ensures:` must hold for that
 // result; otherwise the path goes on with `e`'s payload.  A statement's
 // `?`s are first given bindings of their own, in evaluation order
 // (`hoistPropagates`): `val q = e?`, with everything evaluated before it

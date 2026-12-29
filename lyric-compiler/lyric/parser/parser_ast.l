@@ -1739,7 +1739,7 @@ pub record ListLiteralTypeSite {
 
 /// An operand evaluated before an `await` or a `?` in the same expression,
 /// with the type the type checker gave its position spelled as source.
-/// `Lyric.AwaitHoist` and `Lyric.Propagate`'s hoist bind such an operand to a
+/// `Lyric.Tir.AwaitHoist` and `Lyric.Tir.Propagate`'s hoist bind such an operand to a
 /// fresh local, which had no annotation, so a backend with reified generics
 /// built a hoisted `None`, `Ok(2)` or `newList()` from the value alone
 /// (`Option<object>` for a `None` passed as an `Option[Int]`).
@@ -1800,16 +1800,6 @@ pub func exprKindTag(e: in Expr): String {
     case EUnsafe(_) -> "EUnsafe"
     case EError -> "EError"
   }
-}
-
-/// A `?` whose operand's error type widens to the enclosing function's
-/// (`Int` into a `Result[_, Long]`, #8181): `Lyric.Propagate` binds the
-/// operand's error to a local of type `fromType` and re-wraps
-/// `<local>.<method>()`, so every backend converts a value of a known type
-/// (the JVM reads an erased payload as `fromType` first).
-pub record PropagateErrWidening {
-  method: String
-  fromType: TypeExpr
 }
 
 /// A call whose arguments must be evaluated into temporaries, left to right

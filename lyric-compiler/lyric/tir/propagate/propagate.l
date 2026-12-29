@@ -2,7 +2,7 @@
 //!
 //! `XPropagate(e)` becomes a block that binds the operand and matches it: the success case yields its payload,
 //! the failure case `return`s the failure rebuilt at the function's declared type (`Err(x)` of `Result[U, E]`,
-//! `None` of `Option[U]`), as `Lyric.Propagate` does on the AST.  The monad is the operand's: a `Result` operand
+//! `None` of `Option[U]`).  The monad is the operand's: a `Result` operand
 //! needs a `Result` result with the same error type or one it widens to (`Int` to `Long`), an `Option` operand an `Option` result; a lambda's result is
 //! its own function type's.  Any other use is reported and left as written (the checker rejects it with F0020).
 //! Operand-position hoisting, which the stack-machine backends need, is the await-hoisting pass's job (§7.2).

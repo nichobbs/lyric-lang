@@ -759,11 +759,6 @@ pub record SymbolTable {
   /// `openPropagateOperands` takes on a native build, keyed like
   /// `hoistOperandTypeSites` (see `collectPropagateFallbacks`, #8181).
   propagateFallbackSites: Map[String, HoistOperandTypeSite]
-  /// Each `?` whose operand's error type widens to the enclosing function's
-  /// (`Int` into a `Result[_, Long]`), keyed by `recordCopySiteKey` of the
-  /// `?` expression's span: the conversion method (`toLong`) the lowering
-  /// applies to the re-wrapped error (#8181).
-  propagateErrWidenings: Map[String, PropagateErrWidening]
   /// Each call whose arguments must be evaluated into temporaries to run in
   /// source order (D171), keyed by `recordCopySiteKey` of the call's span
   /// (see `Lyric.Parser.ArgOrderSite`).
@@ -879,7 +874,7 @@ pub record SymbolTable {
   /// Span keys (`recordCopySiteKey`) of the calls whose resolved callee is an
   /// `async func` (not a generator), written by the `ECall` arm from the
   /// signature the call binds to.  A direct call to an async function awaits
-  /// in place (docs/01 §7.1); `Lyric.Propagate` makes that await explicit on
+  /// in place (docs/01 §7.1); `Lyric.Tir.Propagate` makes that await explicit on
   /// targets whose lowering needs it (#7838).
   asyncCallSites: Map[String, Bool]
   /// The calls whose resolved callee is an `@io` function or a protected
@@ -1328,7 +1323,6 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     hoistOperandTypeSites = newMap(),
     openPropagateOperands = newMap(),
     propagateFallbackSites = newMap(),
-    propagateErrWidenings = newMap(),
     argOrderSites = newMap(),
     methodCallResultExpected = newMap(),
     lambdaReturnFrames = newList(),

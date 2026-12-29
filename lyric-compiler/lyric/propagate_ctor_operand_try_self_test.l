@@ -4,7 +4,7 @@
 //! target has no `try`/`catch`, D-N-003).
 //!
 //! The type checker binds such an operand to a local annotated with its type
-//! before `Lyric.Propagate` lowers the `?`; the pass looks through that local
+//! before `Lyric.Tir.Propagate` lowers the `?`; the pass looks through that local
 //! when deciding whether the operand awaits, so a constructor operand stays
 //! legal inside the protected region (F0045 fires only for an operand that
 //! may await, `propagate_self_test.l`).

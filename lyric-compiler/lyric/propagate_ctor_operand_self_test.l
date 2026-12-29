@@ -2,7 +2,7 @@
 //! operator applied to a value built at an instantiation of its own (#8181),
 //! on every target.
 //!
-//! `Lyric.Propagate` lowers `e?` to a match on `e` that re-wraps a failure as
+//! `Lyric.Tir.Propagate` lowers `e?` to a match on `e` that re-wraps a failure as
 //! the enclosing function's.  A bare `Ok(value = "bb")` operand in a
 //! `Result[Int, String]` function is a `Result[String, String]`, but the
 //! dotnet backend built it at the function's own `Result<int, string>` and

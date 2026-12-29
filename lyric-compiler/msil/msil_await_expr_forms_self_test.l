@@ -51,7 +51,7 @@
 //!     of var reassignment" test.)
 //!   Both arms exist defensively: every AST-rewriting pass in this repo
 //!   (`Lyric.Mono`, `Lyric.Weaver`, `Lyric.ContractElaborator`, the alias
-//!   rewriter, `propagate.l`) that touches `Expr` trees matches `ETypeApp`
+//!   rewriter, the `?` lowering) that touches `Expr` trees matches `ETypeApp`
 //!   and `EAssign` exhaustively for when a synthetic AST reuses those Expr
 //!   shapes, and `collectAwaitTypesExprPB`/`exprContainsAwaitMsil` mirror
 //!   that same exhaustiveness so a future front-end or middle-end change

@@ -18,7 +18,6 @@ import Lyric.BuildDefines as BD
 import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
-import Lyric.Propagate
 import Lyric.BareFuncRef as BFR2
 import Lyric.TypeAliasResolve as TAR2
 import Lyric.Resolve.{perFileImports}
@@ -1060,7 +1059,6 @@ pub func compileToMsilWithVersion(
   // machine), so F0045's protected-region hazard applies on this target.
   val singleFileCalleeSites: Map[String, String] = newMap()
   val singleFileRangeSubjects: Map[String, String] = newMap()
-  val singleFileTypeArgCallees: Map[String, Bool] = newMap()
   val singleFileIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
   // Collect this file's OWN `pub aspect` templates before the weave (#4600),
   // which now runs ahead of the type check (D392): a same-package
@@ -1102,7 +1100,6 @@ pub func compileToMsilWithVersion(
     methodCallAritiesOut = newMap(),
     calleeSitesOut = singleFileCalleeSites,
     rangeSubjectsOut = singleFileRangeSubjects,
-    typeArgCalleesOut = singleFileTypeArgCallees,
     genericItemsOut = newList(),
     foreignValueRecordsOut = newList(),
     arraysAsLists = true,
@@ -1252,11 +1249,7 @@ pub func compileToMsilWithVersion(
   // consumer.  Verified at runtime on both targets with a `call.elapsed`
   // aspect in a file with no `import Std.Time`.
   //
-  val noWeaveFiles: List[String] = newList()
-  val weavedFile = match pipeFinishWeave(file, path, noWeaveFiles, stdlibRecs, singleFileTypeArgCallees) {
-    case Some(f) -> f
-    case None -> return false
-  }
+  val weavedFile = pipeFinishWeave(file)
 
   // The module-level values whose initialisers are lowered by the typed IR become `__val_init_<name>()` functions (D1346).  A function used as
   // a value, a lambda and a lambda default are built from the typed IR at the place they are used, so the file has no thunk and no lifted
@@ -1707,7 +1700,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   }
   val perPkgFiles: List[SourceFile] = newList()
   val perPkgCalleeSites: List[Map[String, String]] = newList()
-  val perPkgTypeArgCallees: List[Map[String, Bool]] = newList()
   val perPkgIface: List[List[IfaceBuild.IfaceOutcome]] = newList()
   val perPkgTir: List[List[TirBuild.PackageBuild]] = newList()
   val perPkgRange: List[Map[String, String]] = newList()
@@ -1813,7 +1805,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     // #7198: see the other `MiddleEndOptions` construction site in this file.
     val projCalleeSites: Map[String, String] = newMap()
     val projRangeSubjects: Map[String, String] = newMap()
-    val projTypeArgCallees: Map[String, Bool] = newMap()
     val projIfaceOut: List[IfaceBuild.IfaceOutcome] = newList()
     val projTirOut: List[TirBuild.PackageBuild] = newList()
     val projOpts = MiddleEndOptions(
@@ -1833,7 +1824,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       methodCallAritiesOut = newMap(),
       calleeSitesOut = projCalleeSites,
       rangeSubjectsOut = projRangeSubjects,
-      typeArgCalleesOut = projTypeArgCallees,
       genericItemsOut = newList(),
       foreignValueRecordsOut = newList(),
       arraysAsLists = true,
@@ -1859,7 +1849,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
 
     perPkgFiles.add(monoFile)
     perPkgCalleeSites.add(projCalleeSites)
-    perPkgTypeArgCallees.add(projTypeArgCallees)
     perPkgIface.add(projIfaceOut)
     perPkgTir.add(projTirOut)
     perPkgRange.add(projRangeSubjects)
@@ -1869,7 +1858,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   }
   restoreManifestOrder(perPkgFiles, checkOrder)
   restoreManifestOrder(perPkgCalleeSites, checkOrder)
-  restoreManifestOrder(perPkgTypeArgCallees, checkOrder)
   restoreManifestOrder(perPkgIface, checkOrder)
   restoreManifestOrder(perPkgTir, checkOrder)
   restoreManifestOrder(perPkgRange, checkOrder)
@@ -2147,16 +2135,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     // `parsedPkgs[li]` are the SAME index by construction (the loop
     // building `perPkgFiles` above iterates `parsedPkgs` 1:1 with no
     // filtering).
-    // #6702: `allImportedRecordDecls` is the same cross-file/cross-package
-    // record list already threaded into `pipeCheckAndMono` above (it
-    // includes in-bundle sibling packages via `inBundleRecs`), reused here
-    // so a bundle package's `impl` block targeting a record declared in a
-    // DIFFERENT package resolves its target's own fields in the
-    // await-hoist.
-    val weaved = match pipeFinishWeave(perPkgFiles[li], parsedPkgs[li].label, parsedPkgs[li].files, allImportedRecordDecls, perPkgTypeArgCallees[li], sink) {
-      case Some(f) -> f
-      case None -> return false
-    }
+    val weaved = pipeFinishWeave(perPkgFiles[li])
     // See the matching single-file comment above.
     val fnRefPkgFile = moduleValInitFuncsMsil(weaved)
     val liftedWithErased = pipeCBindingsToFuncs(fnRefPkgFile)
@@ -2682,7 +2661,6 @@ func checkOptions(
     checkedSourceOut = newList(),
     memberRecvClassesOut = newMap(),
     methodCallAritiesOut = newMap(),
-    typeArgCalleesOut = newMap(),
     genericItemsOut = newList(),
     foreignValueRecordsOut = newList(),
     ioForbiddenReason = ioForbiddenReason,

@@ -439,7 +439,7 @@ test "async func main returning Unit: process exits 0 after the task completes" 
 
 // ─────────────────────────────────────────────────────────────────────────────
 // `?` on a direct async-call operand (#6920), and its F0045 try/catch
-// safety-net guard (#7170 ff.), on `--target native`.  `Lyric.Propagate`'s
+// safety-net guard (#7170 ff.), on `--target native`.  `Lyric.Tir.Propagate`'s
 // implicit-`EAwait` rewrite and `F0045` are target-agnostic pipeline code
 // shared by every backend; native genuinely lowers `async func` to a real
 // LLVM coroutine, but native has no try/catch to suspend inside (D-N-003:

@@ -5,7 +5,7 @@
 //! only an explicit `await` (or `?`) unwrapped it: a direct call in a lambda
 //! body, a `val`, a `match` scrutinee, an operand or a call argument left
 //! the raw `Task<T>` in place (a cast failure at run time, or T0115 at the
-//! first read of a pattern binding).  `Lyric.Propagate` now makes the await
+//! first read of a pattern binding).  `Lyric.Tir.Propagate` now makes the await
 //! explicit.  Each case runs from a synchronous caller and from an `async`
 //! one, and the file runs on both targets.
 //!

@@ -24108,7 +24108,7 @@ pub func collectImplEntriesMsil(cctx: in CodegenCtx, file: in SourceFile, pkgNam
 //   F0034 — the named extern type exists but is NOT an interface
 //           (e.g. user wrote `impl Math for Foo` against `System.Math`).
 //           (Numbered F0034, not F0020, to avoid colliding with
-//           propagate.l's pre-existing F0020 — `?` used in a function
+//           the `?` lowering's pre-existing F0020 — `?` used in a function
 //           returning neither Result nor Option — see #6648.)
 //   F0021 — an abstract interface method has no matching impl method.
 //   F0022 — an impl method's Nth parameter type / arity does not match.
