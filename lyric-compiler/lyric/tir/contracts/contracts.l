@@ -58,6 +58,8 @@ pub record CheckerRef {
 pub record BoundaryCtx {
   checkers: Map[Int, CheckerRef]
   pkg: String
+  /// The cases of the unions the walk into `Option`, `Result` and union payloads reads (D1652).
+  unions: Map[Int, List[UnionCaseShape]]
   /// The checkers the package's functions call, by function `SymbolId`: their entries join the package's own.
   used: Map[Int, CheckerRef]
 }
@@ -791,20 +793,13 @@ pub func elaborateFnWith(
   )
 }
 
-/// `{ checker(arg); true }`: a postcondition whose evaluation runs the checker (which panics on a violation).
-func checkerHolds(c: in CCtx, ref: in CheckerRef, arg: in TExpr, sp: in Span): TExpr {
-  val args: List[TArg] = newList()
-  args.add(TArgIn(value = arg))
-  val call = TExpr(
+func checkerCall(c: in CCtx, ref: in CheckerRef, args: in List[TArg], ty: in Ty, sp: in Span): TExpr {
+  TExpr(
     id = newNode(c),
-    ty = arg.ty,
+    ty = ty,
     span = sp,
-    kind = XCall(callee = Direct(sym = ref.sym, typeArgs = typeArgsOfTy(arg.ty)), args = args)
+    kind = XCall(callee = Direct(sym = ref.sym, typeArgs = typeArgsOfTy(ty)), args = args)
   )
-  val stmts: List[TStmt] = newList()
-  stmts.add(TStmt(id = newNode(c), span = sp, kind = TsExpr(expr = call)))
-  val yes = TExpr(id = newNode(c), ty = tyBool(), span = sp, kind = XLit(lit = TLBool(value = true)))
-  TExpr(id = newNode(c), ty = tyBool(), span = sp, kind = XBlock(stmts = stmts, tail = Some(value = yes)))
 }
 
 /// The type arguments of a named type: those a generic type's checker is instantiated at.
@@ -822,11 +817,133 @@ func checkerOf(b: in BoundaryCtx, t: in Ty): Option[CheckerRef] {
   }
 }
 
-/// The public-boundary invariant checks of `d` (docs/08 §7.1, D507): the entry statements for each `in` or `inout`
-/// parameter of another package's invariant-carrying type, and the postconditions (with messages) for each
-/// `inout`/`out` parameter of any such type and for the result.  A generic type is checked at the arguments of the
-/// value (its checker is generic).  A type whose checker the bundle does not hold, and a value inside a container,
-/// are not checked here.
+/// A Unit expression that runs the construction checker of every invariant-carrying value `value` holds: `value`
+/// itself, or one inside a tuple or a union payload (`Option`, `Result` and user unions, docs/08 §7.1, D1652), or None
+/// when there is none.  `foreignOnly` leaves out the types of the package being elaborated.  `path` is the union types
+/// being walked: a union that holds its own type is not entered again, so the work of one crossing does not grow with the
+/// value.  The depth cap stops polymorphic recursion.  Collections are not entered.
+func nestedChecks(
+  c: in CCtx,
+  b: in BoundaryCtx,
+  value: in TExpr,
+  foreignOnly: in Bool,
+  path: in List[String],
+  sp: in Span,
+): Option[TExpr] {
+  val ty = value.ty
+  match checkerOf(b, ty) {
+    case Some(ref) -> {
+      if foreignOnly and ref.pkg == b.pkg {
+        return None
+      }
+      b.used.add(ref.sym.id, ref)
+      val args: List[TArg] = newList()
+      args.add(TArgIn(value = value))
+      return Some(value = checkerCall(c, ref, args, ty, sp))
+    }
+    case None -> ()
+  }
+  match ty {
+    case TTuple(elems) -> {
+      val pats: List[TPat] = newList()
+      val checks: List[TStmt] = newList()
+      for e in elems {
+        pats.add(checkedSlot(c, b, e, foreignOnly, path, checks, sp))
+      }
+      if checks.count == 0 {
+        return None
+      }
+      val arms: List[TArm] = newList()
+      arms.add(checkArm(c, TpTuple(elems = pats), ty, checks, sp))
+      Some(value = checkMatch(c, value, arms, sp))
+    }
+    case TNamed(s, targs) -> {
+      val cases = match mapGet(b.unions, s.id) { case Some(x) -> x; case None -> return None }
+      val key = renderTy(ty)
+      if path.count >= 8 or listContains(path, key) {
+        return None
+      }
+      path.add(key)
+      val arms: List[TArm] = newList()
+      var skipped = false
+      for uc in cases {
+        val pats: List[TPat] = newList()
+        val checks: List[TStmt] = newList()
+        for p in uc.payload {
+          pats.add(checkedSlot(c, b, substOwnerArgs(p, s, targs), foreignOnly, path, checks, sp))
+        }
+        if checks.count == 0 {
+          skipped = true
+        } else {
+          arms.add(checkArm(c, TpCtor(sym = uc.sym, args = pats), ty, checks, sp))
+        }
+      }
+      path.removeAt(path.count - 1)
+      if arms.count == 0 {
+        return None
+      }
+      if skipped {
+        arms.add(checkArm(c, TpWild, ty, newList(), sp))
+      }
+      Some(value = checkMatch(c, value, arms, sp))
+    }
+    case _ -> None
+  }
+}
+
+func listContains(xs: in List[String], x: in String): Bool {
+  for y in xs {
+    if y == x {
+      return true
+    }
+  }
+  false
+}
+
+/// The pattern of one tuple element or payload field: a binding, with its checks added to `checks`, when the slot holds
+/// a value to check, and a wildcard otherwise.
+func checkedSlot(
+  c: in CCtx,
+  b: in BoundaryCtx,
+  ty: in Ty,
+  foreignOnly: in Bool,
+  path: in List[String],
+  checks: in List[TStmt],
+  sp: in Span,
+): TPat {
+  val l = newLocal(c, "__inv_held", ty)
+  match nestedChecks(c, b, localRead(c, l, sp), foreignOnly, path, sp) {
+    case Some(e) -> {
+      checks.add(TStmt(id = newNode(c), span = sp, kind = TsExpr(expr = e)))
+      TPat(id = newNode(c), ty = ty, span = sp, kind = TpBind(decl = l, inner = None))
+    }
+    case None -> TPat(id = newNode(c), ty = ty, span = sp, kind = TpWild)
+  }
+}
+
+func checkArm(c: in CCtx, kind: in TPatKind, ty: in Ty, checks: in List[TStmt], sp: in Span): TArm {
+  val pat = TPat(id = newNode(c), ty = ty, span = sp, kind = kind)
+  val body = TExpr(id = newNode(c), ty = tyUnit(), span = sp, kind = XBlock(stmts = checks, tail = None))
+  TArm(pat = pat, guard = None, body = body)
+}
+
+func checkMatch(c: in CCtx, value: in TExpr, arms: in List[TArm], sp: in Span): TExpr {
+  TExpr(id = newNode(c), ty = tyUnit(), span = sp, kind = XMatch(scrutinee = value, arms = arms, exhaustive = true))
+}
+
+/// `{ checks; true }`: a postcondition whose evaluation runs the checkers (which panic on a violation).
+func checksHold(c: in CCtx, checks: in TExpr, sp: in Span): TExpr {
+  val stmts: List[TStmt] = newList()
+  stmts.add(TStmt(id = newNode(c), span = sp, kind = TsExpr(expr = checks)))
+  val yes = TExpr(id = newNode(c), ty = tyBool(), span = sp, kind = XLit(lit = TLBool(value = true)))
+  TExpr(id = newNode(c), ty = tyBool(), span = sp, kind = XBlock(stmts = stmts, tail = Some(value = yes)))
+}
+
+/// The public-boundary invariant checks of `d` (docs/08 §7.1, D507, D1652): the entry statements for each `in` or
+/// `inout` parameter that holds another package's invariant-carrying value, and the postconditions (with messages) for
+/// each `inout`/`out` parameter that holds any such value and for the result.  A generic type is checked at the
+/// arguments of the value (its checker is generic).  A type whose checker the bundle does not hold, and a value inside a
+/// collection, are not checked.
 func boundaryChecks(
   c: in CCtx,
   d: in TFnDecl,
@@ -837,38 +954,29 @@ func boundaryChecks(
   messages: in List[String],
 ): Unit {
   for p in d.params {
-    match checkerOf(b, p.local.ty) {
-      case Some(ref) -> {
-        val foreign = ref.pkg != b.pkg
-        val isOut = match p.mode { case TMOut -> true; case _ -> false }
-        val written = match p.mode { case TMIn -> false; case _ -> true }
-        if foreign and not isOut {
-          val args: List[TArg] = newList()
-          args.add(TArgIn(value = localRead(c, p.local, d.span)))
-          val call = TExpr(
-            id = newNode(c),
-            ty = p.local.ty,
-            span = d.span,
-            kind = XCall(callee = Direct(sym = ref.sym, typeArgs = typeArgsOfTy(p.local.ty)), args = args)
-          )
-          entry.add(TStmt(id = newNode(c), span = d.span, kind = TsExpr(expr = call)))
-          b.used.add(ref.sym.id, ref)
-        }
-        if written {
-          posts.add(checkerHolds(c, ref, localRead(c, p.local, d.span), d.span))
-          messages.add("InvariantViolated: " + owner + " parameter " + p.local.name)
-          b.used.add(ref.sym.id, ref)
-        }
+    val isOut = match p.mode { case TMOut -> true; case _ -> false }
+    val written = match p.mode { case TMIn -> false; case _ -> true }
+    if not isOut {
+      match nestedChecks(c, b, localRead(c, p.local, d.span), true, newList(), d.span) {
+        case Some(e) -> entry.add(TStmt(id = newNode(c), span = d.span, kind = TsExpr(expr = e)))
+        case None -> ()
       }
-      case None -> ()
+    }
+    if written {
+      match nestedChecks(c, b, localRead(c, p.local, d.span), false, newList(), d.span) {
+        case Some(e) -> {
+          posts.add(checksHold(c, e, d.span))
+          messages.add("InvariantViolated: " + owner + " parameter " + p.local.name)
+        }
+        case None -> ()
+      }
     }
   }
-  match checkerOf(b, d.ret) {
-    case Some(ref) -> {
-      val res = TExpr(id = newNode(c), ty = d.ret, span = d.span, kind = XResult)
-      posts.add(checkerHolds(c, ref, res, d.span))
+  val res = TExpr(id = newNode(c), ty = d.ret, span = d.span, kind = XResult)
+  match nestedChecks(c, b, res, false, newList(), d.span) {
+    case Some(e) -> {
+      posts.add(checksHold(c, e, d.span))
       messages.add("InvariantViolated: " + owner + " result")
-      b.used.add(ref.sym.id, ref)
     }
     case None -> ()
   }
@@ -946,12 +1054,13 @@ pub func elaborateBundleWith(
     all.add(pb)
   }
   val checkers = collectCheckers(interner, all)
+  val unions = unionShapes(all)
   val res: List[PackageBuild] = newList()
   for pb in bundle {
     val fns: List[TFnDecl] = newList()
     val nextNode: List[Int] = newList()
     nextNode.add(firstContractNodeId())
-    val ctx = BoundaryCtx(checkers = checkers, pkg = pb.pkg.name, used = newMap())
+    val ctx = BoundaryCtx(checkers = checkers, pkg = pb.pkg.name, unions = unions, used = newMap())
     val release = match mapGet(releaseElided, pb.pkg.name) { case Some(b) -> b; case None -> false }
     for f in pb.pkg.funcs {
       val key = match defPathKeyOf(interner, f.sym) { case Some(k) -> k; case None -> "" }

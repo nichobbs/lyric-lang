@@ -1,0 +1,8 @@
+[package]
+name = "reject-impl-foreign-method-clash"
+version = "0.1.0"
+[project]
+name = "RejectImplForeignMethodClash"
+[project.packages]
+"Clash.Lib" = "lib"
+"Clash.App" = "app"

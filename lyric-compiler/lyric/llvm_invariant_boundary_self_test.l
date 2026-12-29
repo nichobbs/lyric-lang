@@ -52,6 +52,7 @@ func entrySource(): String {
     "  if which == \"valid\" {\n" +
     "    var d = newCounter(3)\n" +
     "    Console.println(\"read=\" + readCount(d).toString() + \" untouched=\" + untouched(d).toString())\n" +
+    "    Console.println(\"held=\" + (readOption(Some(value = d)) + readPair((1, d)) + readChain(Leaf(held = d))).toString())\n" +
     "  }\n" +
     "  if which == \"in\" {\n" +
     "    val b = newCounter(1)\n    b.count = -1\n" +
@@ -67,6 +68,16 @@ func entrySource(): String {
     "  if which == \"local-inout\" {\n" +
     "    var d = newCounter(1)\n    breakLocal(d)\n" +
     "    Console.println(\"unreachable \" + d.count.toString())\n" +
+    "  }\n" +
+    "  if which == \"option\" or which == \"tuple\" or which == \"union\" or which == \"err\" {\n" +
+    "    val b = newCounter(1)\n    b.count = -1\n" +
+    "    if which == \"option\" {\n      Console.println(\"unreachable \" + readOption(Some(value = b)).toString())\n    }\n" +
+    "    if which == \"tuple\" {\n      Console.println(\"unreachable \" + readPair((1, b)).toString())\n    }\n" +
+    "    if which == \"union\" {\n      Console.println(\"unreachable \" + readChain(Leaf(held = b)).toString())\n    }\n" +
+    "    if which == \"err\" {\n      Console.println(\"unreachable \" + readErr(Err(error = b)).toString())\n    }\n" +
+    "  }\n" +
+    "  if which == \"result-option\" {\n" +
+    "    Console.println(\"unreachable \" + readOption(brokenOption()).toString())\n" +
     "  }\n" +
     "  0\n" +
     "}\n"
@@ -114,6 +125,7 @@ test "native: the invariant boundary checks hold on every boundary (ASan, #8656)
   val ok = runCase(exe, "valid")
   assertEqualInt(ok.exitCode, 0, "a valid value crosses every boundary")
   assertTrue(Str.contains(ok.stdout, "read=3 untouched=3"), "valid run output")
+  assertTrue(Str.contains(ok.stdout, "held=10"), "a valid value held in containers crosses")
 
   val inArg = runCase(exe, "in")
   assertTrue(inArg.exitCode != 0, "a broken `in` argument panics before the body")
@@ -137,4 +149,11 @@ test "native: the invariant boundary checks hold on every boundary (ASan, #8656)
     Str.contains(local.stderr, "InvariantViolated: Inv.Types.Counter invariant count >= 0"),
     "local inout message: " + local.stderr
   )
+
+  for which in ["option", "tuple", "union", "err", "result-option"] {
+    val held = runCase(exe, which)
+    assertTrue(held.exitCode != 0, which + ": a broken value inside a container panics")
+    assertTrue(Str.contains(held.stderr, "InvariantViolated: Inv.Types.Counter"), which + " message: " + held.stderr)
+    assertFalse(Str.contains(held.stdout, "unreachable"), which + ": the body did not run")
+  }
 }

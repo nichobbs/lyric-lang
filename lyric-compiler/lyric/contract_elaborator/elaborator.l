@@ -2322,7 +2322,7 @@ func exprOrBlockHasInvariant(eb: in ExprOrBlock): Bool {
 
 /// What a member's own contract clauses see by bare name (#8264): its
 /// type's `fields`, and `cases`, the bare `match`-arm patterns the type
-/// checker resolved as union or enum cases (`SymbolTable.casePatternSites`).  The first `inherited` clauses of the member's
+/// checker resolved as union or enum cases.  The first `inherited` clauses of the member's
 /// contract list come from its interface, whose scope holds no field, and are
 /// left as written.
 record SelfScope {
@@ -3828,8 +3828,7 @@ pub func normalizeDeclarations(file: in SourceFile, importedIfaces: in List[Inte
 /// in other files and packages (`importedRecords`), so an `impl` method's
 /// contract can name its target's fields by bare name when that target is
 /// declared elsewhere, and the bare `match`-arm patterns the type checker
-/// resolved as cases (`caseSites`, `SymbolTable.casePatternSites`), which
-/// bind nothing (#8264).
+/// resolved as cases (`caseSites`), which bind nothing (#8264).
 pub func elaborateFileWithTypes(
   file: in SourceFile,
   importedIfaces: in List[InterfaceDecl],

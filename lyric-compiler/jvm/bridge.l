@@ -1321,7 +1321,17 @@ func jvmBundleTirUnits(
       interner,
       elaborated,
       shown.fns,
-      Some(value = pipeCarriedProvider(depDefaults, interner, heldBackOut, ownContracts, false, releaseElided)),
+      Some(
+        value = pipeCarriedProvider(
+          depDefaults,
+          interner,
+          heldBackOut,
+          ownContracts,
+          false,
+          releaseElided,
+          TirBuild.unionShapes(elaborated)
+        )
+      ),
       restoredSensitiveKeys(restoredInterfaceSnapshot())
     )
   }

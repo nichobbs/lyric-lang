@@ -93,6 +93,38 @@ satellite="$(find "$work/out" -name 'Np.Pub.lyric-native.*.0.1.0.nupkg')"
 [ -n "$main" ] && [ -n "$satellite" ] || fail "the publish did not pack both packages" "$work/publish.log"
 [ -n "$(find "$work/feed" -iname 'np.pub.lyric-native.*.nupkg')" ] || fail "the satellite was not pushed" "$work/publish.log"
 [ -n "$(find "$work/feed" -iname 'np.pub.0.1.0.nupkg')" ] || fail "the main package was not pushed" "$work/publish.log"
+grep -q "lyric-native.* verified on " "$work/publish.log" \
+  || fail "the satellite was not downloaded back before the main package was pushed" "$work/publish.log"
+
+# `publish --verify` downloads the published set and checks it (docs/76 §8.2).
+"$lyric_bin" publish --verify --manifest "$work/lib/lyric.toml" --registry "$work/feed" >"$work/verify.log" 2>&1 \
+  || fail "publish --verify failed on a good feed" "$work/verify.log"
+grep -q "Np.Pub 0.1.0 and its satellites verified" "$work/verify.log" || fail "--verify did not report" "$work/verify.log"
+cp -r "$work/feed" "$work/partial-feed"
+find "$work/partial-feed" -iname 'np.pub.lyric-native.*' -type d -prune -exec rm -rf {} +
+find "$work/partial-feed" -iname 'np.pub.lyric-native.*.nupkg' -delete
+if LYRIC_PUBLISH_VERIFY_TIMEOUT=0 "$lyric_bin" publish --verify --manifest "$work/lib/lyric.toml" \
+    --registry "$work/partial-feed" >"$work/partial.log" 2>&1; then
+  fail "--verify accepted a feed without the satellite" "$work/partial.log"
+fi
+grep -q 'B0083' "$work/partial.log" || fail "B0083 not reported" "$work/partial.log"
+# A feed serving a satellite other than the one the index lists (an earlier publish of the version, say) is refused
+# (B0075), which is what stops the main package being pushed over it.
+cp "$work/lib/src/lib.l" "$work/lib.l.keep"
+printf '\npub func triple(n: in Int): Int {\n  n * 3\n}\n' >> "$work/lib/src/lib.l"
+mkdir "$work/other-feed"
+LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/other-feed" \
+  --api-key local -o "$work/other-out" >"$work/other.log" 2>&1 || fail "publishing to the second feed failed" "$work/other.log"
+cp -r "$work/feed" "$work/mixed-feed"
+other="$(find "$work/other-feed" -iname 'np.pub.lyric-native.*.nupkg' | head -1)"
+target="$(find "$work/mixed-feed" -iname 'np.pub.lyric-native.*.nupkg' | head -1)"
+[ -n "$other" ] && [ -n "$target" ] || fail "no satellite package in a feed"
+cp "$other" "$target"
+if "$lyric_bin" publish --verify --manifest "$work/lib/lyric.toml" --registry "$work/mixed-feed" >"$work/mixed.log" 2>&1; then
+  fail "--verify accepted a satellite the index does not list" "$work/mixed.log"
+fi
+grep -q 'B0075' "$work/mixed.log" || fail "B0075 not reported for a different satellite" "$work/mixed.log"
+cp "$work/lib.l.keep" "$work/lib/src/lib.l"
 
 mkdir "$work/sat" "$work/main"
 unpack() { # package, directory
