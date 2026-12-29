@@ -268,3 +268,61 @@ pub func aliasTargetsInProject(file: in SourceFile, projectFiles: in List[Source
   }
   merged
 }
+
+// Whether `segs` already begins with the whole path of an imported package of
+// two or more segments.  Such a reference is qualified already: its first
+// segment is not the tail or alias of some other import (`Testing.C.x` with
+// `import Std.Testing` in scope names `Testing.C`).
+func startsWithImportedPackage(fsc: in FileScope, segs: in List[String]): Bool {
+  var prefix = segs[0]
+  var i = 1
+  while i + 1 < segs.count {
+    prefix = prefix + "." + segs[i]
+    if fsc.directPkgs.containsKey(prefix) {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+/// `segs` with a leading import head (`import P as A`, `A.x`; `import L.Geo`,
+/// `Geo.x`) or renamed selective import (`import P.{x as y}`, `y` or `y.z`) of `fsc` replaced by
+/// the package path it names, or `None` when the head is neither.
+pub func expandImportHead(fsc: in FileScope, segs: in List[String]): Option[List[String]] {
+  if segs.count == 0 or startsWithImportedPackage(fsc, segs) {
+    return None
+  }
+  if segs.count >= 2 {
+    match mapGet(fsc.heads, segs[0]) {
+      // A head that already spells its package (a bare `import Mq`, or a
+      // dotted path the alias rewriter collapsed into one segment) is not an
+      // alias: the reference stays as written.
+      case Some(pkg) -> if pkg != segs[0] and not fsc.names.containsKey(segs[0]) {
+        val full = splitPackage(pkg)
+        var i = 1
+        while i < segs.count {
+          full.add(segs[i])
+          i = i + 1
+        }
+        return Some(value = full)
+      }
+      case None -> ()
+    }
+  }
+  match mapGet(fsc.names, segs[0]) {
+    case Some(bs) -> if bs.count == 1 and bs[0].renamed and bs[0].pkg != "extern" {
+      val full = splitPackage(bs[0].pkg)
+      full.add(bs[0].origName)
+      var i = 1
+      while i < segs.count {
+        full.add(segs[i])
+        i = i + 1
+      }
+      Some(value = full)
+    } else {
+      None
+    }
+    case None -> None
+  }
+}

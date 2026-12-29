@@ -8,6 +8,8 @@
 //! "Method 'make' ... does not have an implementation" (TypeLoadException) the
 //! moment the record was constructed.
 //!
+//! Also covers cases qualified by a type alias (#10420).
+//!
 //! Run in CI via native `lyric test` on the dotnet target; imports only `Std.*`.
 //! Not wired for `--target jvm`: the JVM backend has a separate, pre-existing
 //! interface-dispatch gap ("Found interface ..., but class was expected") that
@@ -49,4 +51,43 @@ func callThroughStore(s: in Store): String {
 test "alias-typed impl method dispatches through the interface slot (#3673)" {
   val m = M(n = 1)
   assertEqual(callThroughStore(m), "made", "virtual dispatch reaches the alias-typed impl")
+}
+
+// #10420: a type alias qualifies a union or enum case as the type itself does.
+union Shape {
+  case Dot(n: Int)
+  case Blank
+}
+
+enum Color {
+  case Red
+  case Green
+}
+
+alias Figure = Shape
+
+alias Hue = Color
+
+func shapeSize(s: in Figure): Int {
+  match s {
+    case Figure.Dot(n) -> n
+    case Figure.Blank -> 0
+  }
+}
+
+func hueRank(c: in Hue): Int {
+  match c {
+    case Hue.Red -> 1
+    case Hue.Green -> 2
+  }
+}
+
+test "union cases are qualified through an alias (#10420)" {
+  assertEqual(toString(shapeSize(Figure.Dot(n = 3))), "3", "payload case")
+  assertEqual(toString(shapeSize(Figure.Blank)), "0", "nullary case")
+}
+
+test "enum cases are qualified through an alias (#10420)" {
+  assertEqual(toString(hueRank(Hue.Red)), "1", "first case")
+  assertEqual(toString(hueRank(Hue.Green)), "2", "second case")
 }

@@ -207,6 +207,9 @@ pub record FileScope {
   selected: Map[String, String]
   /// Alias -> package, for `import P as A`.
   aliases: Map[String, String]
+  /// Every qualified-reference head of this file's imports -> the package it
+  /// names (`importHeads`): the aliases, and a bare import's last segment.
+  heads: Map[String, String]
   /// Package -> the import that names it in any form, for qualified paths.
   directPkgs: Map[String, String]
 }

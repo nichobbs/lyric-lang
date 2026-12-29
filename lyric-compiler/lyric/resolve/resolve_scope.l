@@ -76,8 +76,14 @@ pub func buildFileScope(
     names = newMap(),
     selected = newMap(),
     aliases = newMap(),
+    heads = newMap(),
     directPkgs = newMap()
   )
+  for h in importHeads(imports) {
+    if not fsc.heads.containsKey(h.head) {
+      fsc.heads.add(h.head, h.target)
+    }
+  }
   for imp in imports {
     if imp.isExtern {
       addExternImport(tbl, fsc, imp)
