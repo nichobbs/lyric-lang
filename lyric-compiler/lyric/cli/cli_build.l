@@ -1227,6 +1227,7 @@ pub func buildOneNativeShaped(
   val effLibs: List[String] = newList()
   var nativeLibPlan = emptyNativeLinkPlan()
   var nativeApp: Option[Mf.NativeApp] = None
+  val previousLto = Environment.getVarOrDefault("LYRIC_NATIVE_LTO", "")
   var wasmVersion = ""
   var wasmWorld = ""
   var wasmStack = 0
@@ -1252,6 +1253,9 @@ pub func buildOneNativeShaped(
           wasmWorld = nc.wasmWorld
           wasmStack = nc.wasmStack
           nativeApp = macAppFor(Some(value = nc), effTriple)
+          if nc.lto {
+            Environment.setVar("LYRIC_NATIVE_LTO", "1")
+          }
         }
         case None -> ()
       }
@@ -1306,6 +1310,7 @@ pub func buildOneNativeShaped(
     resolvedNativePaths = outcome.nativeAssetPaths
     outcome.emitResult
   }
+  Environment.setVar("LYRIC_NATIVE_LTO", previousLto)
   var hadError = false
   for d in result.diagnostics.toArray() {
     match d.severity {
@@ -1419,6 +1424,7 @@ func cmdBuild(argv: in slice[String]): Int {
   var sawAotFlag: Bool = false
   var sawViaTir: Bool = false
   var sawNoViaTir: Bool = false
+  var sawLto: Bool = false
   var sawProve: Bool = false
   var sawStandaloneFlag: Bool = false
   var ridArg: Option[String] = None
@@ -1480,6 +1486,9 @@ func cmdBuild(argv: in slice[String]): Int {
       i += 1
     } else if arg == "--debug" {
       sawDebugFlag = true
+      i += 1
+    } else if arg == "--lto" {
+      sawLto = true
       i += 1
     } else if arg == "--release-contracts" {
       // Keep every contract check in a release build (book chapter 17,
@@ -1679,6 +1688,15 @@ func cmdBuild(argv: in slice[String]): Int {
       case Emitter.Dotnet -> ()
       case _ -> {
         printErr("build: --via-tir and --no-via-tir apply to --target native, --target jvm and --target dotnet")
+        return 1
+      }
+    }
+  }
+  if sawLto {
+    match target {
+      case Emitter.Native -> Environment.setVar("LYRIC_NATIVE_LTO", "1")
+      case _ -> {
+        printErr("build: --lto applies to --target native")
         return 1
       }
     }
@@ -3256,6 +3274,7 @@ pub func buildProjectFromManifest(
   val effLibs: List[String] = newList()
   var nativeLibPlan = emptyNativeLinkPlan()
   var nativeApp: Option[Mf.NativeApp] = None
+  val previousLto = Environment.getVarOrDefault("LYRIC_NATIVE_LTO", "")
   var wasmVersion = projReq.packageVersion
   var wasmWorld = ""
   var wasmStack = 0
@@ -3276,6 +3295,9 @@ pub func buildProjectFromManifest(
         wasmWorld = nc.wasmWorld
         wasmStack = nc.wasmStack
         nativeApp = macAppFor(Some(value = nc), effTriple)
+        if nc.lto {
+          Environment.setVar("LYRIC_NATIVE_LTO", "1")
+        }
       }
       case None -> ()
     }
@@ -3394,6 +3416,7 @@ pub func buildProjectFromManifest(
     Emitter.emitProject(projReq)
   }
 
+  Environment.setVar("LYRIC_NATIVE_LTO", previousLto)
   // Restore LYRIC_FFI_JARS immediately — before any early return — so
   // subsequent buildProject calls in the same process start clean (#3554).
   restoreMavenClasspath(savedFfiJars)

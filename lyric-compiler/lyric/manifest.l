@@ -487,6 +487,8 @@ pub record NativeConfig {
   wasmStack: Int = 0
   /// `[native.app]`: build a macOS `.app` bundle when the target is Darwin.
   app: Option[NativeApp] = None
+  /// `[native] lto`: link native builds with ThinLTO, as `--lto` does (docs/76 §2.2).
+  lto: Bool = false
   /// `[native.variants.<name>]` tables, in file order.
   variants: List[NativeVariant] = newList()
 }
@@ -2899,7 +2901,8 @@ func assembleNativeWithLibs(
         wasmVersion = wasmVersion,
         wasmWorld = wasmWorld,
         wasmStack = wasmStack,
-        app = app
+        app = app,
+        lto = findBool(entries, "native", "lto", false)
       )
     )
   )

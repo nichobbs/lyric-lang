@@ -899,6 +899,11 @@ not `"-lssl"`; a malformed entry (empty, containing space/tab/CR/LF, or
 keys is treated as absent (equivalent to declaring no `[native]` table at
 all), so every default applies.
 
+`lyric build --target native --lto`, or `[native] lto = true`, links with ThinLTO (docs/76 §2.2): the program is
+compiled to bitcode, `lld` links it (the system linker on macOS), and prebuilt libraries and the standard library
+contribute their bitcode archives. It is off by default in both profiles, applies to executables only, and is
+`B0078` when a library was published without bitcode or by a newer LLVM than the local clang.
+
 A library that supports native may declare `[native.variants.<name>]` tables:
 settings `lyric publish` builds it in beside the implicit `debug` and `release`
 variants (docs/76 §8.3). A name is 1 to 32 of `a-z`, `0-9` and `-`; `debug` and
