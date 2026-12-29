@@ -9443,7 +9443,11 @@ func ifaceTypeTest(c: in LCtx, inner: in TPat, ty: in Ty, scrut: in Val, sty: in
     case None -> return unsupported(c, "a type test on " + renderTy(sty))
   }
   val target = match ty {
-    case TNamed(sym, targs) -> if targs.count == 0 { sym.id } else { return unsupported(c, "a type test of " + renderTy(ty)) }
+    case TNamed(sym, targs) -> if targs.count == 0 {
+      sym.id
+    } else {
+      return unsupported(c, "a type test of " + renderTy(ty))
+    }
     case _ -> return unsupported(c, "a type test of " + renderTy(ty))
   }
   match mapGet(c.env.ifaceVts, toString(target) + "|" + toString(iface.id)) {
@@ -9462,17 +9466,11 @@ func ifaceTypeTest(c: in LCtx, inner: in TPat, ty: in Ty, scrut: in Val, sty: in
 /// is read back out of the `__box<R>` the upcast copied it into (#8010). The value is borrowed from the box.
 func ifaceImplementor(c: in LCtx, ty: in Ty, scrut: in Val, sty: in Ty): Option[Val] {
   val il = match sty {
-    case TNamed(sym, _) -> match mapGet(c.env.ifaces, sym.id) {
-      case Some(x) -> x
-      case None -> return None
-    }
+    case TNamed(sym, _) -> match mapGet(c.env.ifaces, sym.id) { case Some(x) -> x; case None -> return None }
     case _ -> return None
   }
   val obj = ifaceBoxField(c, il, scrut, 3i64, i8ptr())
-  val lay = match ty {
-    case TNamed(sym, _) -> mapGet(c.env.recs, sym.id)
-    case _ -> None
-  }
+  val lay = match ty { case TNamed(sym, _) -> mapGet(c.env.recs, sym.id); case _ -> None }
   match lay {
     case Some(rl) -> if rl.byValue {
       val boxSt = match rl.valueBoxTy {

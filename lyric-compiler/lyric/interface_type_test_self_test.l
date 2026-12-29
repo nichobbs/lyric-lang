@@ -52,10 +52,7 @@ func describe(s: in Shape): String {
       c.count = c.count + 1
       "counter " + toString(c.count)
     }
-    case l is Light -> match l {
-      case On(w) -> "on " + toString(w)
-      case Off -> "off"
-    }
+    case l is Light -> match l { case On(w) -> "on " + toString(w); case Off -> "off" }
     case _ -> "other"
   }
 }
