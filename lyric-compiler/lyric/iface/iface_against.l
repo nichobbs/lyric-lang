@@ -40,8 +40,10 @@ pub func surfaceHash(bytes: in slice[Byte]): Option[String] {
         }
       }
       val header = i.header.copy(
-        formatVersion = ifaceFormatVersion,
+        formatVersion = ifaceSurfaceVersion,
         builtAgainst = newList(),
+        features = newList(),
+        defines = newList(),
         targets = newList(),
         verifier = "",
         compilerBuild = "",

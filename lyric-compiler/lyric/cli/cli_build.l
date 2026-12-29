@@ -2842,6 +2842,8 @@ pub func buildProject(
   packageVersionOverride: in Option[String],
   preResolvedDeps: in Option[ResolvedManifestDeps],
   cliDefines: in List[String],
+  // The requirements of the build this project is a source dependency of (D1655); None for a build of its own.
+  depRequirements: in Option[Map[String, Mf.DepRequirement]] = None,
 ): Int {
   buildProjectWithNativeFlags(
     mfPath,
@@ -2855,7 +2857,8 @@ pub func buildProject(
     preResolvedDeps,
     cliDefines,
     "",
-    ""
+    "",
+    depRequirements
   )
 }
 
@@ -2876,6 +2879,7 @@ pub func buildProjectWithNativeFlags(
   cliDefines: in List[String],
   nativeTriple: in String,
   nativeOpt: in String,
+  depRequirements: in Option[Map[String, Mf.DepRequirement]] = None,
 ): Int {
   buildProjectWithNativeFlagsShaped(
     mfPath,
@@ -2890,7 +2894,8 @@ pub func buildProjectWithNativeFlags(
     cliDefines,
     nativeTriple,
     nativeOpt,
-    ""
+    "",
+    depRequirements
   )
 }
 
@@ -2910,6 +2915,7 @@ pub func buildProjectWithNativeFlagsShaped(
   nativeTriple: in String,
   nativeOpt: in String,
   wasmShape: in String,
+  depRequirements: in Option[Map[String, Mf.DepRequirement]] = None,
 ): Int {
   val mfText = match File.readText(mfPath) {
     case Ok(text) -> text
@@ -2940,7 +2946,8 @@ pub func buildProjectWithNativeFlagsShaped(
     cliDefines,
     nativeTriple,
     nativeOpt,
-    wasmShape
+    wasmShape,
+    depRequirements
   )
 }
 
@@ -2972,6 +2979,7 @@ pub func buildProjectFromManifest(
   nativeTriple: in String,
   nativeOpt: in String,
   wasmShape: in String,
+  depRequirements: in Option[Map[String, Mf.DepRequirement]] = None,
 ): Int {
   val buildStart = Time.now()
   val proj: Mf.ProjectSection = match manifest.project {
@@ -3019,10 +3027,16 @@ pub func buildProjectFromManifest(
   // the field type is Option[FeaturesSection]) and scans the raw TOML text
   // directly.  mfText was already read at the top of this function.  Shared
   // with `buildOneNative`'s single-file synthetic project request.
+  // A source dependency is also built with the features its dependents ask of it (D1655); the root's `--features`
+  // still reach its own dependencies unchanged.
+  val ownFeatures = match depRequirements {
+    case Some(r) -> withRequestedFeatures(cliFeatures, r, dirRequirementKey(Path.dirname(mfPath)))
+    case None -> cliFeatures
+  }
   val (activeFeatures, mfDeclared) = resolveManifestFeatures(
     mfText,
     mfPath,
-    cliFeatures,
+    ownFeatures,
     noDefaultFeatures,
     allFeatures,
     target
@@ -3138,7 +3152,14 @@ pub func buildProjectFromManifest(
   // rebuild it triggers — when the caller already ran it.
   val resolved = match preResolvedDeps {
     case Some(r) -> r
-    case None -> resolveManifestDependencies(manifest, mfPath, target, cliFeatures, noDefaultFeatures)
+    case None -> resolveManifestDependencies(
+      manifest,
+      mfPath,
+      target,
+      cliFeatures,
+      noDefaultFeatures,
+      depRequirements
+    )
   }
   if resolved.hadWorkspaceError or resolved.hadUnsupportedDep or resolved.hadUnbuiltLocalDep {
     return 1
@@ -3326,7 +3347,8 @@ pub func buildProjectFromManifest(
         },
         contracts = match manifest.contracts { case Some(cs) -> cs.enabled; case None -> true },
         cliFeatures = cliFeatures,
-        noDefaultFeatures = noDefaultFeatures
+        noDefaultFeatures = noDefaultFeatures,
+        requirements = resolved.requirements
       )
       val link = match prepareSatellites(manifest, lockFile, satelliteBuild) {
         case Ok(l) -> l

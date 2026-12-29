@@ -445,6 +445,10 @@ pub func dumpIface(i: in Iface, it: in DefPathInterner): String {
         ")"
     )
   }
+  if c.header.formatVersion >= 17 {
+    lines.add("features: " + joinList(c.header.features, ", "))
+    lines.add("defines: " + joinList(c.header.defines, ", "))
+  }
   lines.add("annotations: " + joinList(c.header.consumerAnnotations, ", "))
   lines.add("reexports: " + joinList(c.reexports, ", "))
   if c.header.formatVersion >= 16 {

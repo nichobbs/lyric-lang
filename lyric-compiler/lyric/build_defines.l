@@ -14,6 +14,7 @@ package Lyric.BuildDefines
 import Std.Core
 import Std.Collections
 import Std.String as Str
+import Std.Sort as Sort
 import Lyric.Lexer
 import Lyric.Parser
 
@@ -127,6 +128,22 @@ pub func withWellKnownProfile(profile: in String, defines: in List[Define]): Lis
     i = i + 1
   }
   result.add(Define(key = "build_profile", value = profile))
+  result
+}
+
+/// The `"KEY=VALUE"` defines a compile for `targetName` with the encoded defines `kvs` was made with, the well-known
+/// fallbacks included: one entry per key, the one that wins, sorted by key.  A package interface records them (D1655).
+pub func effectiveDefines(targetName: in String, kvs: in List[String]): List[String] {
+  val defines = withWellKnownProfile("debug", withWellKnownTarget(targetName, decodeDefines(kvs)))
+  val entries: List[String] = newList()
+  for d in defines {
+    entries.add(d.key + "=" + d.value)
+  }
+  val sorted = Sort.sort(entries.toArray(), { a, b -> Str.compare(a, b) })
+  val result: List[String] = newList()
+  for e in sorted {
+    result.add(e)
+  }
   result
 }
 

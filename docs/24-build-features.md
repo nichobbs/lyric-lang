@@ -105,7 +105,8 @@ debug   = ["tracing", "metrics"] # umbrella feature
 ### 2.2 No cross-package features in v1
 
 A package's features are private to that package. Importing
-`SomePackage` doesn't let the importer enable `SomePackage`'s features.
+`SomePackage` doesn't let the importer enable `SomePackage`'s features, except that a `[dependencies]` entry may require
+features of a dependency built from source (D1655; docs/01 §3.6).
 This keeps the dependency graph simple and avoids the Cargo-style
 "feature unification across the workspace" tarpit.
 
@@ -376,6 +377,11 @@ is erased without warning).
   precedent in 27 §6.2 is one example for aspects), this
   question may reopen — but that's a different design effort,
   not a "defer until demanded" of this one.
+  **Amended by D1655:** a `[dependencies]` entry may name `features` and `define` as a *requirement*. A source
+  dependency is built with the features; a published binary is checked against what it recorded, or (native) chosen
+  from the variants its publisher built. Selection on a published binary stays closed: the keys never change what a
+  published package contains (docs/01 §3.6).
+
 - **Q-features-002:** Body parsing of erased items. Rust accepts
   syntactic-but-not-semantic garbage inside `#[cfg(false)]` items.
   Stricter behaviour (full parse but no type-check) is plausible;

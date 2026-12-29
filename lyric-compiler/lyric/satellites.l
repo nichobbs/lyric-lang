@@ -15,6 +15,11 @@ pub func satelliteIndexFormat(): Int {
   1
 }
 
+/// Where a main package ships the library's `lyric.toml` when its dependencies carry requirements (D1655).
+pub func publishedManifestDirName(): String {
+  "lyric-manifest"
+}
+
 /// The directory every file of a satellite is under, and the index's place in the main package.
 pub func satelliteTreeName(): String {
   "lyric-native"
@@ -72,13 +77,16 @@ pub record VariantSettings {
   /// "full" when a release build keeps every contract check, else "".
   releaseContracts: String
   contracts: Bool
+  /// `"KEY=VALUE"` entries the dependency must be built with, exactly (D1655).
+  defines: List[String] = newList()
 }
 
-/// The first of `variants` built with `wanted`, given the library's default features.  A variant built with defines
-/// is never chosen: nothing asks a dependency for one.
+/// The variant of `variants` built with `wanted`, given the library's default features: its features, profile,
+/// contract modes and defines all match.  Of several built alike, the first by name, so the index order does not matter.
 pub func selectVariant(
   variants: in List[SatelliteVariant], defaults: in List[String], wanted: in VariantSettings
 ): Option[SatelliteVariant] {
+  var chosen: Option[SatelliteVariant] = None
   for v in variants {
     val built: List[String] = newList()
     if v.defaultFeatures {
@@ -89,11 +97,14 @@ pub func selectVariant(
     for f in v.features {
       built.add(f)
     }
-    if v.profile == wanted.profile and v.releaseContracts == wanted.releaseContracts and v.contracts == wanted.contracts and v.defines.count == 0 and sameMembers(built, wanted.features) {
-      return Some(value = v)
+    if v.profile == wanted.profile and v.releaseContracts == wanted.releaseContracts and v.contracts == wanted.contracts and sameMembers(v.defines, wanted.defines) and sameMembers(built, wanted.features) {
+      val earlier = match chosen { case Some(c) -> Str.compare(v.name, c.name) < 0; case None -> true }
+      if earlier {
+        chosen = Some(value = v)
+      }
     }
   }
-  None
+  chosen
 }
 
 func isMember(items: in List[String], item: in String): Bool {

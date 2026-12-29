@@ -1750,12 +1750,20 @@ func cmdTestManifest(
 
   // Build workspace dependencies first, so their DLLs are available when building
   // path deps and test packages. This mirrors the integration in cli_build.l.
+  val requirements = match collectDepRequirements(manifest, mfDir, testTarget) {
+    case Ok(r) -> r
+    case Err(why) -> {
+      printErr(mfPath + ": " + why)
+      return 1
+    }
+  }
   val (wsDepDlls, wsHadError, wsCtxOpt) = buildWorkspaceDeps(
     manifest,
     mfPath,
     testTarget,
     cliFeatures,
-    noDefaultFeatures
+    noDefaultFeatures,
+    requirements
   )
   if wsHadError {
     return 1
@@ -1887,9 +1895,31 @@ func cmdTestManifest(
       val buildToml = topoOrder[topoIdx]
       match resolveDepDllPath(buildToml, testExt) {
         case Ok(info) -> {
-          if not File.fileExists(info.dllPath) {
+          val depDir = Path.dirname(buildToml)
+          if requirements.containsKey(dirRequirementKey(depDir)) {
+            // Built with the features the build asks of it, and again when they change (D1655).
+            match buildWorkspaceDep(info.pkgName, depDir, testTarget, cliFeatures, noDefaultFeatures, None, newList(), requirements) {
+              case Ok(_) -> ()
+              case Err(msg) -> {
+                printErr("test: failed to build dep '" + info.pkgName + "': " + msg)
+                return 1
+              }
+            }
+          } else if not File.fileExists(info.dllPath) {
             Console.println("test: building dep '" + info.pkgName + "' ...")
-            val buildRc = buildProject(buildToml, None, testTarget, newList(), false, false, false, None, None, newList())
+            val buildRc = buildProject(
+              buildToml,
+              None,
+              testTarget,
+              newList(),
+              false,
+              false,
+              false,
+              None,
+              None,
+              newList(),
+              Some(value = requirements)
+            )
             if buildRc != 0 {
               printErr("test: failed to build dep '" + info.pkgName + "'")
               return 1
@@ -1982,7 +2012,7 @@ func cmdTestManifest(
               printErr("test: local dep '" + dep.name + "': " + e)
             }
           }
-          collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, testTarget, depPackageFeatures)
+          collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, testTarget, depPackageFeatures, requirements)
           // Collect source files from this path dep for cross-package aspect template
           // resolution (parity with cli_build.l; fixes lyric build vs lyric test --manifest
           // inconsistency where A0045 fired for aspects that built cleanly — #3649).
@@ -2035,7 +2065,7 @@ func cmdTestManifest(
           case None -> ()
           case Some(depDir) -> if not isGeneratorDep(depDir) {
             collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
-            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, testTarget, depPackageFeatures)
+            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, testTarget, depPackageFeatures, requirements)
           }
         }
       }
@@ -2046,7 +2076,7 @@ func cmdTestManifest(
           case None -> ()
           case Some(depDir) -> if not isGeneratorDep(depDir) {
             collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList)
-            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, testTarget, depPackageFeatures)
+            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, testTarget, depPackageFeatures, requirements)
           }
         }
       }
@@ -2088,7 +2118,8 @@ func cmdTestManifest(
       testTarget,
       depTemplatePkgsList,
       depPackageFeatures,
-      true
+      true,
+      requirements
     )
     if targetNative and (nativeUnsupportedDeps(manifest, lockFileOf(mfDir, wsCtxOpt), true) or transitiveUnsupported) {
       return 1
@@ -2202,7 +2233,8 @@ func cmdTestManifest(
         releaseContracts = "",
         contracts = match manifest.contracts { case Some(cs) -> cs.enabled; case None -> true },
         cliFeatures = cliFeatures,
-        noDefaultFeatures = noDefaultFeatures
+        noDefaultFeatures = noDefaultFeatures,
+        requirements = requirements
       )
       val link = match prepareSatellites(manifest, lockFile, satelliteBuild) {
         case Ok(l) -> l
