@@ -432,6 +432,37 @@ func implMemberSpec(headers: in JvmHeaders, cls: in String, name: in String, arg
   }
 }
 
+func isWrittenSelf(te: in TypeExpr): Bool {
+  match te.kind {
+    case TSelf -> true
+    case TParen(inner) -> isWrittenSelf(inner)
+    case _ -> false
+  }
+}
+
+/// A parameter or result written `Self` is an `Object` slot: the slot an interface declares is over `Self`, and the typed
+/// IR has already substituted the implementing type into the function.
+func eraseWrittenSelf(decl: in FunctionDecl, types: in JvmSigTypes): JvmSigTypes {
+  val written = stripLeadingSelfParam(decl.params)
+  val params: List[JvmType] = newList()
+  var i = 0
+  while i < types.params.count {
+    params.add(
+      if i < written.count and isWrittenSelf(written[i].ty) and not isHolderMode(written[i].mode) {
+        jvmObjectTy()
+      } else {
+        types.params[i]
+      }
+    )
+    i = i + 1
+  }
+  val ret = match decl.ret {
+    case Some(te) -> if isWrittenSelf(te) { jvmObjectTy() } else { types.ret }
+    case None -> types.ret
+  }
+  JvmSigTypes(params = params, ret = ret)
+}
+
 /// The signature of the method `name` of the class `cls`: from the function behind `decl` (a method with a body), from
 /// the class's own declaration, else from the interface an `impl` of the class names.  `params` is the method as
 /// written, the receiver included.
@@ -446,7 +477,7 @@ pub func jvmMemberSigTypes(
 ): Option[JvmSigTypes] {
   match decl {
     case Some(d) -> match jvmFindSpec(headers, pkg, d) {
-      case Some(s) -> return Some(value = jvmTypesOfSpec(headers, s, true))
+      case Some(s) -> return Some(value = eraseWrittenSelf(d, jvmTypesOfSpec(headers, s, true)))
       case None -> ()
     }
     case None -> ()
