@@ -1308,26 +1308,13 @@ record PerValueClass {
 }
 
 func perValueClass(owner: in String): PerValueClass {
-  val none = PerValueClass(base = owner, value = -1)
-  match owner.indexOf("__V") {
-    case None -> none
-    case Some(cut) -> {
-      val digits = owner.substring(cut + 3, owner.length - cut - 3)
-      if cut == 0 or digits.length == 0 or contains(digits, "__V") {
-        return none
-      }
-      var i = 0
-      var n = 0
-      while i < digits.length {
-        val ch = digits[i]
-        if ch < '0' or ch > '9' {
-          return none
-        }
-        n = n * 10 + (ch.toInt() - '0'.toInt())
-        i = i + 1
-      }
-      PerValueClass(base = owner.substring(0, cut), value = n)
+  match splitValueSuffix(owner) {
+    case Some(part) -> if isNone(splitValueSuffix(part.base)) {
+      PerValueClass(base = part.base, value = part.value)
+    } else {
+      PerValueClass(base = owner, value = -1)
     }
+    case None -> PerValueClass(base = owner, value = -1)
   }
 }
 
