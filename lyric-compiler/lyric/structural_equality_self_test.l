@@ -101,3 +101,40 @@ test "== through a type parameter compares like the bound type" {
   assertTrue(same(F(d = nanOf(0.0)), F(d = nanOf(0.0))), "a NaN record")
   assertFalse(same(nanOf(0.0), nanOf(0.0)), "a bare Double keeps IEEE ==")
 }
+
+// #10447: the derives work on a generic record or union, whose helpers take the type's own parameters.
+@derive(Equals, Show)
+record Labelled[T] {
+  label: T
+}
+
+@derive(Ord)
+record Ranked[T] {
+  rank: T
+}
+
+@derive(Equals, Show)
+union Maybe[T] {
+  case Just(v: T)
+  case Nothing
+}
+
+test "derived Equals and Show on a generic record" {
+  assertTrue(Labelled(label = "a") == Labelled(label = "a"), "equal")
+  assertTrue(Labelled(label = "a") != Labelled(label = "b"), "unequal")
+  assertTrue(Labelled(label = 1).equals(Labelled(label = 1)), "the derived method")
+  assertEqual(Labelled(label = 2).show(), "Labelled { label = 2 }", "show")
+}
+
+test "derived Ord on a generic record" {
+  assertTrue(Ranked(rank = 1).compare(Ranked(rank = 2)) < 0, "ordered by the field")
+}
+
+test "derived Equals and Show on a generic union" {
+  val a: Maybe[Int] = Just(v = 1)
+  val b: Maybe[Int] = Just(v = 1)
+  val none: Maybe[Int] = Nothing
+  assertTrue(a.equals(b), "equal")
+  assertTrue(not a.equals(none), "unequal")
+  assertEqual(a.show(), "Just(1)", "show")
+}

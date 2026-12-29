@@ -65,6 +65,13 @@ pub func double(n: in Int): Int {
 pub func secured(): Int {
   7
 }
+
+@build_const("region")
+val builtRegion: String = "none"
+
+pub func region(): String {
+  builtRegion
+}
 LYRIC
 
 fail() { # message, log
@@ -73,7 +80,8 @@ fail() { # message, log
   exit 1
 }
 
-"$lyric_bin" build --manifest "$work/lib/lyric.toml" >"$work/build.log" 2>&1 || fail "the dotnet build failed" "$work/build.log"
+"$lyric_bin" build --manifest "$work/lib/lyric.toml" --define region=eu >"$work/build.log" 2>&1 \
+  || fail "the dotnet build failed" "$work/build.log"
 # A file an earlier publish of the same version left behind must not be packed.
 mkdir -p "$work/lib/obj/lyric-native/0.1.0/lyric-native/debug"
 echo stale > "$work/lib/obj/lyric-native/0.1.0/lyric-native/debug/libGone.a"
@@ -238,6 +246,40 @@ cp "$work/main.l" "$work/app/src/main.l"
 cp "$work/app.toml" "$work/app/lyric.toml"
 cp "$work/main.l" "$work/app/src/main.l"
 
+# A dependency entry may require features and defines (D1655): a native build links the variant built with exactly
+# them, so `region()` tells which was linked.
+cp "$work/app/lyric.toml" "$work/app.toml"
+cat > "$work/app/src/main.l" <<'LYRIC'
+package Np.App
+
+import Std.Core
+import Std.Console as Console
+import Np.Pub as Pub
+
+func main(): Int {
+  Console.println(Pub.region())
+  0
+}
+LYRIC
+depend() { # dependency entry
+  sed "s|^\"Np.Pub\" = \"0.1.0\"$|\"Np.Pub\" = $1|" "$work/app.toml" > "$work/app/lyric.toml"
+}
+for asked in '{ version = "0.1.0", features = ["tls"], define = { region = "eu" } }|eu' \
+             '{ version = "0.1.0", features = ["tls"] }|none'; do
+  depend "${asked%|*}"
+  rm -rf "$work/app/bin"
+  "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --no-restore --release >"$work/asked.log" 2>&1 \
+    || fail "a build asking the dependency for settings failed (${asked%|*})" "$work/asked.log"
+  [ "$("$app")" = "${asked#*|}" ] || fail "the wrong variant was linked for ${asked%|*}" "$work/asked.log"
+done
+depend '{ version = "0.1.0", features = ["tls"], define = { region = "us" } }'
+if "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --no-restore --release >"$work/asked.log" 2>&1; then
+  fail "a define no variant was built with was accepted" "$work/asked.log"
+fi
+grep -q 'B0077' "$work/asked.log" || fail "B0077 not reported for a requested define" "$work/asked.log"
+cp "$work/app.toml" "$work/app/lyric.toml"
+cp "$work/main.l" "$work/app/src/main.l"
+
 # `lyric test` links the satellite too.
 cp "$work/app/lyric.toml" "$work/app.toml"
 printf '\n[project.tests]\n"Np.App.DoublesTests" = "tests/doubles_tests.l"\n' >> "$work/app/lyric.toml"
@@ -300,6 +342,57 @@ TOML
     || fail "publishing $1 failed" "$work/$1.log"
 }
 publish_dependent Np.Mid 0.1.0
+
+# On .NET the published build is what is checked: it was built with region=eu and without `tls`.
+ask_dependent() { # id, what Np.Pub is asked for
+  local dir="$work/$1"
+  mkdir -p "$dir/src"
+  cp "$work/app/nuget.config" "$dir/nuget.config"
+  cat > "$dir/lyric.toml" <<TOML
+[package]
+name = "$1"
+version = "0.1.0"
+
+[dependencies]
+"Np.Pub" = { version = "0.1.0", $2 }
+
+[project]
+name = "$1"
+output_assembly = "$1.dll"
+
+[project.packages]
+"$1" = "src/lib.l"
+TOML
+  printf 'package %s\n\npub func zero(): Int {\n  0\n}\n' "$1" > "$dir/src/lib.l"
+}
+ask_dependent Np.NoTls 'features = ["tls"]'
+"$lyric_bin" restore --manifest "$work/Np.NoTls/lyric.toml" --target dotnet >"$work/notls.log" 2>&1 \
+  || fail "restoring Np.NoTls failed" "$work/notls.log"
+if "$lyric_bin" build --manifest "$work/Np.NoTls/lyric.toml" >>"$work/notls.log" 2>&1; then
+  fail "a .NET build asking for a feature the published build lacks was accepted" "$work/notls.log"
+fi
+grep -q 'B0081' "$work/notls.log" || fail "B0081 not reported" "$work/notls.log"
+
+# A library that asks of its dependency ships its manifest, and a consumer's requests are unioned with it (B0079).
+ask_dependent Np.Asks 'define = { region = "eu" }'
+"$lyric_bin" restore --manifest "$work/Np.Asks/lyric.toml" --target dotnet >"$work/asks.log" 2>&1 \
+  && "$lyric_bin" build --manifest "$work/Np.Asks/lyric.toml" >>"$work/asks.log" 2>&1 \
+  && "$lyric_bin" publish --manifest "$work/Np.Asks/lyric.toml" --registry "$work/feed" --api-key local >>"$work/asks.log" 2>&1 \
+  || fail "publishing Np.Asks failed" "$work/asks.log"
+mkdir "$work/asks-main" "$work/conflicting"
+unpack "$(find "$work/Np.Asks" -name 'Np.Asks.0.1.0.nupkg' | head -1)" "$work/asks-main"
+[ -f "$work/asks-main/lyric-manifest/lyric.toml" ] || fail "Np.Asks does not ship its manifest"
+cp "$work/app/nuget.config" "$work/conflicting/nuget.config"
+printf '[package]\nname = "Np.Conflicting"\nversion = "0.1.0"\n\n[dependencies]\n"Np.Asks" = "0.1.0"\n"Np.Pub" = { version = "0.1.0", define = { region = "us" } }\n\n[project]\nname = "Np.Conflicting"\noutput_assembly = "c.dll"\n\n[project.packages]\n"Np.Conflicting" = "src/lib.l"\n' \
+  > "$work/conflicting/lyric.toml"
+mkdir -p "$work/conflicting/src"
+printf 'package Np.Conflicting\n\npub func zero(): Int {\n  0\n}\n' > "$work/conflicting/src/lib.l"
+"$lyric_bin" restore --manifest "$work/conflicting/lyric.toml" --target dotnet >"$work/conflicting.log" 2>&1 \
+  || fail "restoring Np.Conflicting failed" "$work/conflicting.log"
+if "$lyric_bin" build --manifest "$work/conflicting/lyric.toml" >>"$work/conflicting.log" 2>&1; then
+  fail "two values for one define were accepted" "$work/conflicting.log"
+fi
+grep -q 'B0079' "$work/conflicting.log" || fail "B0079 not reported" "$work/conflicting.log"
 
 mkdir "$work/transitive"
 cp "$work/app/nuget.config" "$work/transitive/nuget.config"

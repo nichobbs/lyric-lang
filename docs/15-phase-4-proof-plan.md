@@ -587,6 +587,16 @@ the variable takes that symbol, so the callee's `ensures:` about the
 parameter (`x == old(x) + 1`) reach the caller (#8111). Any other argument (a
 field, an element) or a variable also changed by another call in the same
 expression takes an unrelated new value.
+
+A call may also write a `var` field of any record it reaches, and the verifier
+has no heap model (D1654). So any call other than a constructor, `assert`,
+`old` or a `@pure` function forgets what is known of every binding whose type
+holds a record with a `var` field (directly, or through a field, a union
+payload, a type argument or an element), whether or not the binding is passed:
+another name or a global may reach the same record. A parameter of such a type
+is treated like `inout`: the callee's `ensures:` speak of its value after the
+call (`old(p)` the value before), and a function's own `ensures:` about such an
+`in` parameter speak of its value when the body ends.
 An element write `a[i] = v` or `a[i] op= v` to an array or buffer variable
 (a `var` local or an `out`/`inout` parameter) carries the bounds obligation, the
 element type's range and, for a compound operator, the same divisor and

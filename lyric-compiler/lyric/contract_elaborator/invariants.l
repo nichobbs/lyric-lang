@@ -64,6 +64,26 @@ pub func opaqueMembersHaveInvariant(members: in List[OpaqueMember]): Bool {
   false
 }
 
+/// `inv` with each `self.<field>` written as the bare `<field>`, the spelling an invariant's fields are bound under
+/// (#10442).  The prover's datatype invariants are over the bare names.
+pub func unqualifySelfFields(inv: in Expr): Expr {
+  mapExpr(inv, { e: Expr -> bareSelfField(e) })
+}
+
+func bareSelfField(e: in Expr): Expr {
+  match e.kind {
+    case EMember(receiver, name) -> match receiver.kind {
+      case ESelf -> {
+        val segs: List[String] = newList()
+        segs.add(name)
+        mkExpr(EPath(path = ModulePath(segments = segs, span = e.span)), e.span)
+      }
+      case _ -> e
+    }
+    case _ -> e
+  }
+}
+
 // ─── Pass 1: checker synthesis ──────────────────────────────────────────────
 // Not `self`: a parameter of that name in a top-level function is typed as
 // `Self`.
@@ -238,6 +258,8 @@ func checkerItem(
     )
   )
   val renames: Map[String, String] = newMap()
+  // `self.<field>` names the same field as the bare name (#10442).
+  renames.add("self", checkedParam)
   var fi = 0
   while fi < fields.count {
     renames.add(fields[fi], checkedParam + "." + fields[fi])
@@ -281,6 +303,7 @@ pub func invariantErrChecksText(
   pkg: in String, typeName: in String, members: in List[OpaqueMember], recv: in String
 ): List[String] {
   val renames: Map[String, String] = newMap()
+  renames.add("self", recv)
   val fields = opaqueFieldNames(members)
   var fi = 0
   while fi < fields.count {

@@ -3825,7 +3825,7 @@ func instantiateGenericIfaceOpt(
   ctx.ifaceInfos.add(info.irName, info)
   val vtFields: List[NType] = newList()
   var vf = 0
-  while vf < info.methodNames.count {
+  while vf < info.methodNames.count + 1 {
     vtFields.add(NPtr(pointee = NI8))
     vf = vf + 1
   }
@@ -5849,6 +5849,23 @@ func emitValueEqN(ctx: in Ctx, body: in List[NInsn], t: in NType, a: in String, 
     }
     case None -> ()
   }
+  // An interface value is equal when the two hold one concrete type and its
+  // `==` says so (D1647).
+  match ifaceInfoOfType(ctx, t) {
+    case Some(ii) -> {
+      val fnName = ensureIfaceEq(ctx, ii)
+      val ra = freshTmp(ctx)
+      body.add(NBitcast(dest = ra, fromTy = t, value = NLocal(name = a), toTy = NPtr(pointee = NI8)))
+      val rb = freshTmp(ctx)
+      body.add(NBitcast(dest = rb, fromTy = t, value = NLocal(name = b), toTy = NPtr(pointee = NI8)))
+      val args: List[NArg] = newList()
+      args.add(NArg(ty = NPtr(pointee = NI8), value = NLocal(name = ra)))
+      args.add(NArg(ty = NPtr(pointee = NI8), value = NLocal(name = rb)))
+      body.add(NCall(dest = dest, retTy = NI1, fn = NGlobal(name = fnName), args = args))
+      return dest
+    }
+    case None -> ()
+  }
   // A heap record that compares field by field goes through its equality
   // function; a mutable one keeps identity (D164, D172).
   match recInfoOfType(ctx, t) {
@@ -5879,6 +5896,175 @@ func ensureRecordEq(ctx: in Ctx, ri: in NRecInfo): String {
     ctx.recordEqFns.add(ri.irName, true)
     ctx.moduleFns.add(synthRecordEq(ctx, ri))
   }
+  fnName
+}
+
+/// `init` (`{ i8* ..., i8* ... }`) with `slot` as one more member.
+func appendVtableSlot(init: in String, slot: in String): String {
+  val open = Str.substring(init, 0, init.length - 2)
+  if Str.endsWith(Str.trimEnd(open), "{") {
+    Str.trimEnd(open) + " " + slot + " }"
+  } else {
+    open + ", " + slot + " }"
+  }
+}
+
+/// The equality slot of the vtable of the implementer `rir`: the function that
+/// answers `==` for two values of that type when it compares by value (a value
+/// record, a union, a record deriving `Equals`), and null for one that compares
+/// by identity (a record with a `var` field, a protected type), D157/D1647.
+func ifaceEqSlot(ctx: in Ctx, rir: in String): String {
+  if ctx.protectedRecNames.containsKey(rir) {
+    return "i8* null"
+  }
+  var fnName = ""
+  match mapGet(ctx.unionDefs, rir) {
+    case Some(ui) -> {
+      fnName = ensureUnionEq(ctx, ui)
+    }
+    case None -> match mapGet(ctx.recordDefs, rir) {
+      case Some(ri) -> if ri.byValue {
+        fnName = ensureBoxedRecordEq(ctx, ri)
+      } else if ctx.heapValueRecords.containsKey(ri.irName) {
+        fnName = ensureRecordEq(ctx, ri)
+      }
+      case None -> ()
+    }
+  }
+  if fnName == "" {
+    return "i8* null"
+  }
+  val params: List[NType] = newList()
+  params.add(NPtr(pointee = NI8))
+  params.add(NPtr(pointee = NI8))
+  "i8* bitcast (" + nTypeToIrString(NFnPtr(params = params, ret = NI1)) + " @" + quoteIrIdent(fnName) + " to i8*)"
+}
+
+/// `i1 Record.boxeq(i8* a, i8* b)`: two `__box<R>` objects, the form an
+/// interface value holds a by-value record in (#8010), compared as the records.
+func ensureBoxedRecordEq(mctx: in Ctx, ri: in NRecInfo): String {
+  val fnName = ri.irName + ".boxeq"
+  if mctx.recordEqFns.containsKey(fnName) {
+    return fnName
+  }
+  mctx.recordEqFns.add(fnName, true)
+  val ctx = freshFnCtx(mctx, mctx.mainPkg, NI1)
+  val recTy = recPtrType(ri)
+  val boxTy = byValueBoxType(ctx, recTy)
+  val boxStructTy = match boxTy { case NPtr(pointee) -> pointee; case _ -> panic("unreachable") }
+  val body: List[NInsn] = newList()
+  val va = loadFromByValueBox(ctx, body, NLocal(name = "ra"), boxTy, boxStructTy, recTy)
+  val vb = loadFromByValueBox(ctx, body, NLocal(name = "rb"), boxTy, boxStructTy, recTy)
+  val eq = emitValueEqN(ctx, body, recTy, localOfValue(va), localOfValue(vb))
+  body.add(NRet(ty = NI1, value = NLocal(name = eq)))
+  mctx.moduleFns.add(eqFunction(ctx, fnName, body))
+  fnName
+}
+
+/// `i1 (i8* ra, i8* rb)` named `name` with `body` as its code, the stack slots
+/// `ctx` collected hoisted into the entry block.
+func eqFunction(ctx: in Ctx, name: in String, body: in List[NInsn]): NFunc {
+  val params: List[NParam] = newList()
+  params.add(NParam(name = "ra", ty = NPtr(pointee = NI8)))
+  params.add(NParam(name = "rb", ty = NPtr(pointee = NI8)))
+  val finalBody: List[NInsn] = newList()
+  finalBody.add(NLabel(name = "entry"))
+  appendInsns(finalBody, ctx.allocas)
+  appendInsns(finalBody, body)
+  NFunc(
+    name = name,
+    params = params,
+    retTy = NI1,
+    isPublic = false,
+    isExtern = false,
+    body = finalBody,
+    attributes = newList()
+  )
+}
+
+/// The `getelementptr` indices of field `field` of a struct behind a pointer.
+func structFieldIndices(field: in Long): List[NArg] {
+  val indices: List[NArg] = newList()
+  indices.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
+  indices.add(NArg(ty = NI32, value = NLitInt(v = field, ty = NI32)))
+  indices
+}
+
+/// The interface registry entry of the box type `t`, when `t` is an interface value.
+func ifaceInfoOfType(ctx: in Ctx, t: in NType): Option[NIfaceInfo] {
+  val name = match t { case NPtr(pointee) -> match pointee { case NStruct(n, _) -> n; case _ -> "" }; case _ -> "" }
+  if not Str.startsWith(name, "__iface.") {
+    return None
+  }
+  for k in mapKeys(ctx.ifaceInfos) {
+    match mapGet(ctx.ifaceInfos, k) {
+      case Some(ii) -> if ii.irName == name { return Some(value = ii) }
+      case None -> ()
+    }
+  }
+  None
+}
+
+/// `i1 Iface.eq(i8* a, i8* b)` over two interface values (D1647): equal when both
+/// hold the same concrete type (one vtable) and that type's `==` says so.
+func ensureIfaceEq(mctx: in Ctx, ii: in NIfaceInfo): String {
+  val fnName = ii.irName + ".eq"
+  if mctx.recordEqFns.containsKey(fnName) {
+    return fnName
+  }
+  mctx.recordEqFns.add(fnName, true)
+  val ctx = freshFnCtx(mctx, mctx.mainPkg, NI1)
+  val boxStructTy = ifaceBoxStructType(ii)
+  val boxTy = NPtr(pointee = boxStructTy)
+  val vtStructTy = ifaceVtStructType(ii)
+  val i8p = NPtr(pointee = NI8)
+  val body: List[NInsn] = newList()
+  body.add(NBitcast(dest = "oa", fromTy = i8p, value = NLocal(name = "ra"), toTy = boxTy))
+  body.add(NBitcast(dest = "ob", fromTy = i8p, value = NLocal(name = "rb"), toTy = boxTy))
+  val loadSlot = { box: String, field: Long, ty: NType ->
+    val p = freshTmp(ctx)
+    body.add(NGEP(dest = p, ty = boxStructTy, ptr = NLocal(name = box), indices = structFieldIndices(field)))
+    val v = freshTmp(ctx)
+    body.add(NLoad(dest = v, ty = ty, ptr = NLocal(name = p)))
+    v
+  }
+  val vta = loadSlot("oa", ifaceBoxVtblSlot, NPtr(pointee = vtStructTy))
+  val vtb = loadSlot("ob", ifaceBoxVtblSlot, NPtr(pointee = vtStructTy))
+  val sameVt = freshTmp(ctx)
+  body.add(
+    NICmp(dest = sameVt, pred = IEq, ty = NPtr(pointee = vtStructTy), a = NLocal(name = vta), b = NLocal(name = vtb))
+  )
+  body.add(NCondBr(cond = NLocal(name = sameVt), thenLabel = "eq.same", elseLabel = "eq.false"))
+  body.add(NLabel(name = "eq.same"))
+  val objA = loadSlot("oa", ifaceBoxObjSlot, i8p)
+  val objB = loadSlot("ob", ifaceBoxObjSlot, i8p)
+  val slotP = freshTmp(ctx)
+  val slotIdx = (ii.methodNames.count + ii.genericSlots.count).toLong()
+  body.add(NGEP(dest = slotP, ty = vtStructTy, ptr = NLocal(name = vta), indices = structFieldIndices(slotIdx)))
+  val slot = freshTmp(ctx)
+  body.add(NLoad(dest = slot, ty = i8p, ptr = NLocal(name = slotP)))
+  val isNull = freshTmp(ctx)
+  body.add(NICmp(dest = isNull, pred = IEq, ty = i8p, a = NLocal(name = slot), b = NLitNull(ty = i8p)))
+  body.add(NCondBr(cond = NLocal(name = isNull), thenLabel = "eq.identity", elseLabel = "eq.value"))
+  body.add(NLabel(name = "eq.identity"))
+  val sameObj = freshTmp(ctx)
+  body.add(NICmp(dest = sameObj, pred = IEq, ty = i8p, a = NLocal(name = objA), b = NLocal(name = objB)))
+  body.add(NRet(ty = NI1, value = NLocal(name = sameObj)))
+  body.add(NLabel(name = "eq.value"))
+  val fnParams: List[NType] = newList()
+  fnParams.add(i8p)
+  fnParams.add(i8p)
+  val fnp = freshTmp(ctx)
+  body.add(NBitcast(dest = fnp, fromTy = i8p, value = NLocal(name = slot), toTy = NFnPtr(params = fnParams, ret = NI1)))
+  val args: List[NArg] = newList()
+  args.add(NArg(ty = i8p, value = NLocal(name = objA)))
+  args.add(NArg(ty = i8p, value = NLocal(name = objB)))
+  val r = freshTmp(ctx)
+  body.add(NCall(dest = r, retTy = NI1, fn = NLocal(name = fnp), args = args))
+  body.add(NRet(ty = NI1, value = NLocal(name = r)))
+  body.add(NLabel(name = "eq.false"))
+  body.add(NRet(ty = NI1, value = NLitInt(v = 0i64, ty = NI1)))
+  mctx.moduleFns.add(eqFunction(ctx, fnName, body))
   fnName
 }
 
@@ -7015,6 +7201,12 @@ func registerTirInstances(
               noteInstanceType(ctx, known, ii.inst.id, pty)
               progress = true
             } else {
+              // An instance of a structural record compares field by field wherever its `==` is not rewritten
+              // (a list element, an interface value's implementer), D172.
+              val structural = match tirEntryOf(inst, ii.inst.id) { case Some(en) -> not en.identityEq; case None -> false }
+              if structural and not ri.byValue {
+                ctx.heapValueRecords[ri.irName] = true
+              }
               val lay = LlvmTir.TirRecLayout(
                 ty = recPtrType(ri),
                 fieldTys = ri.fieldTys,
@@ -8892,6 +9084,7 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
       first = false
     }
     init = init + " }"
+    init = appendVtableSlot(init, ifaceEqSlot(ctx, pv.recIr))
     ctx.globals.add(
       NGlobalDef(
         name = pv.gname,
@@ -12704,11 +12897,13 @@ pub func collectImplMethods(pkgName: in String, decl: in ImplDecl, fns: in List[
 }
 
 /// The vtable struct type for an interface: `{ i8*, i8*, ... }`, one erased
-/// function-pointer slot per method.
+/// function-pointer slot per method and then the implementer's equality slot
+/// (`ifaceEqSlot`, D1647): `i1 (i8*, i8*)` over the two implementing objects,
+/// null for a type that compares by identity.
 func ifaceVtStructType(ii: in NIfaceInfo): NType {
   val fields: List[NType] = newList()
   var i = 0
-  while i < ii.methodNames.count + ii.genericSlots.count {
+  while i < ii.methodNames.count + ii.genericSlots.count + 1 {
     fields.add(NPtr(pointee = NI8))
     i = i + 1
   }
@@ -13146,7 +13341,7 @@ func registerInterfaceTypes(
           registerIfaceInfo(ctx, u.pkgName, idecl.name, info)
           val vtFields: List[NType] = newList()
           var vf = 0
-          while vf < info.methodNames.count + info.genericSlots.count {
+          while vf < info.methodNames.count + info.genericSlots.count + 1 {
             vtFields.add(NPtr(pointee = NI8))
             vf = vf + 1
           }
@@ -13492,7 +13687,7 @@ func emitGenericImplVtable(
         name = vtName,
         linkage = "internal constant",
         tyStr = nTypeToIrString(ifaceVtStructType(info)),
-        initStr = initStr,
+        initStr = appendVtableSlot(initStr, ifaceEqSlot(ctx, rir)),
         align = 8
       )
     )
@@ -13698,7 +13893,10 @@ func registerImplVtables(ctx: in Ctx, units: in List[CodegenUnit], fns: in List[
                                 name = ugname,
                                 linkage = "internal constant",
                                 tyStr = nTypeToIrString(ifaceVtStructType(info)),
-                                initStr = ifaceVtableInitStr(ctx, u.pkgName, recordName, unionPtrType(ui), ifaceName, info),
+                                initStr = appendVtableSlot(
+                                  ifaceVtableInitStr(ctx, u.pkgName, recordName, unionPtrType(ui), ifaceName, info),
+                                  ifaceEqSlot(ctx, ui.irName)
+                                ),
                                 align = 8
                               )
                             )
@@ -13745,7 +13943,7 @@ func registerImplVtables(ctx: in Ctx, units: in List[CodegenUnit], fns: in List[
                             name = gname,
                             linkage = "internal constant",
                             tyStr = nTypeToIrString(ifaceVtStructType(info)),
-                            initStr = initStr,
+                            initStr = appendVtableSlot(initStr, ifaceEqSlot(ctx, ri.irName)),
                             align = 8
                           )
                         )

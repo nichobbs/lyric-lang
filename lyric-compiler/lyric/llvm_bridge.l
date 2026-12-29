@@ -2333,8 +2333,13 @@ func compileNativeProject(
     // given the package's own aliases only, so imported ones are spelled here.
     val typed = resolveProjectTypeAliasesNative(checked, ownFiles0)
     ownFiles.add(lowerConfigBlocksNative(withGenericItems(qualifyDefaultCallees(typed, optsCallees), optsGenericItems)))
+    val ownFeatures = match (if mei < pk.count { pk[mei].features } else { None }) {
+      case Some(pf) -> pf.active
+      case None -> activeFeatures
+    }
+    val recordedDefines = BD.effectiveDefines("native", BD.withWellKnownDefines(packageVersion, defines))
     match IfaceBuild.builtBytesOf(optsIface) {
-      case Some(bytes) -> match IfaceBuild.withPackageVersionBytes(bytes, packageVersion) {
+      case Some(bytes) -> match IfaceBuild.withBuildInfoBytes(bytes, packageVersion, ownFeatures, recordedDefines) {
         case Ok(versioned) -> {
           val name = dottedPath(ownFiles0[mei].packageDecl.path)
           if ownLibrary {

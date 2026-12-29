@@ -745,7 +745,7 @@ func registerImportedFunctions(
   for fn in siblings.privateCallees {
     own.add(fn)
   }
-  val ownTypes = declaredTypesOf(file.items, siblings.typeItems)
+  val ownTypes = immutableTypesOf(file.items, siblings.typeItems)
   for fn in own {
     if ambiguousWithPre(siblings, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, ownTypes) {
       continue
@@ -1013,10 +1013,11 @@ func modelledNames(records: in List[ImportedRecord], pkg: in String): List[Strin
 }
 
 // The records of the packages `file` and its package import that the proof may model (#10383): `pub`, not
-// generic, only fields, of primitive types or other such records of the same package, with literal or no
-// defaults, under a name no other package in scope and no declaration of the proved package uses.  None when
-// a package in scope was not read, since it could declare any name.  A record with methods or an invariant
-// stays unmodelled: a call of a method the proof does not know must not lose the method's precondition.
+// generic, fields of primitive types or other such records of the same package with literal or no defaults,
+// under a name no other package in scope and no declaration of the proved package uses.  A package read from
+// source may give the record methods, each one the proof can apply by its contract; a record with an invariant,
+// or with a method the proof cannot apply, stays unmodelled, so no call of a method loses its precondition.
+// None when a package in scope was not read, since it could declare any name.
 func importedRecords(file: in SourceFile, pscope: in PackageScope): List[ImportedRecord] {
   val none: List[ImportedRecord] = newList()
   if not pscope.known {
@@ -1102,10 +1103,15 @@ func importedRecords(file: in SourceFile, pscope: in PackageScope): List[Importe
       grew = false
       for it in rp.decls.typeItems {
         match importedRecordDecl(it) {
-          case Some(decl) -> if not admitted.contains(decl.name) and not taken.contains(decl.name) and countOf(counts, decl.name) == 1 and decl.name != "Result" and decl.name != "Option" and decl.name != "buffer" and recordFieldsKnown(decl, admitted) {
-            admitted.add(decl.name)
-            result.add(ImportedRecord(pkg = rp.name, name = decl.name, item = it))
-            grew = true
+          case Some(decl) -> if not admitted.contains(decl.name) and not taken.contains(decl.name) and countOf(counts, decl.name) == 1 and decl.name != "Result" and decl.name != "Option" and decl.name != "buffer" {
+            match modelledImport(it, decl, admitted) {
+              case Some(modelled) -> {
+                admitted.add(decl.name)
+                result.add(ImportedRecord(pkg = rp.name, name = decl.name, item = modelled))
+                grew = true
+              }
+              case None -> ()
+            }
           }
           case None -> ()
         }
@@ -1135,21 +1141,129 @@ func importedRecordDecl(it: in Item): Option[RecordDecl] {
   }
 }
 
-func recordFieldsKnown(decl: in RecordDecl, records: in List[String]): Bool {
+// The record item the proof models for `decl`, its method bodies dropped, or `None` when a field or a method
+// keeps it unmodelled.  `records` are the other records of its package already modelled.
+func modelledImport(it: in Item, decl: in RecordDecl, records: in List[String]): Option[Item] {
   val noParams: List[String] = newList()
+  val known: List[String] = newList()
+  for r in records {
+    known.add(r)
+  }
+  known.add(decl.name)
+  val members: List[RecordMember] = newList()
   for m in decl.members {
     match m {
       case RMField(f) -> {
+        // A `var` field may change at any call that reaches the record, which the proof does not track.
+        if f.isMutable {
+          return None
+        }
+        // Checked against `records`, not `known`: a field of the record's own type has no value.
         if not typeExprKnown(f.ty, noParams, records) {
-          return false
+          return None
         }
         match f.dflt {
-          case Some(e) -> match e.kind { case ELiteral(_) -> (); case _ -> return false }
+          case Some(e) -> match e.kind { case ELiteral(_) -> (); case _ -> return None }
           case None -> ()
         }
+        members.add(m)
       }
-      case _ -> return false
+      case RMFunc(fn) -> match modelledMethod(fn, known) {
+        case Some(method) -> members.add(RMFunc(fn = method))
+        case None -> return None
+      }
+      case RMInvariant(_) -> return None
     }
   }
-  true
+  Some(value = it.copy(kind = IRecord(decl.copy(members = members))))
+}
+
+// A method of an imported record as its caller sees it: a contract the proof can apply, or none, and no body.
+func modelledMethod(fn: in FunctionDecl, known: in List[String]): Option[FunctionDecl] {
+  val seen = if fn.contracts.count == 0 {
+    withLiteralDefaults(fn)
+  } else {
+    match importedCallee(fn) {
+      case Some(applied) -> applied
+      case None -> return None
+    }
+  }
+  if not signatureTypesKnown(seen, known) {
+    return None
+  }
+  Some(value = seen.copy(body = None))
+}
+
+// `declaredTypesOf` without the records and opaque types that have a `var` field, or hold such a type: the proof
+// does not track a change to one across a call, so a callee over one is not applied (#10383).
+func immutableTypesOf(items: in List[Item], more: in List[Item]): List[String] {
+  val all: List[Item] = newList()
+  for it in items {
+    all.add(it)
+  }
+  for it in more {
+    all.add(it)
+  }
+  val mutable: List[String] = newList()
+  var grew = true
+  while grew {
+    grew = false
+    for it in all {
+      val (name, changes) = match it.kind {
+        case IRecord(d) -> (d.name, recordChanges(d.members, mutable))
+        case IExposedRec(d) -> (d.name, recordChanges(d.members, mutable))
+        case IOpaque(d) -> (d.name, opaqueChanges(d.members, mutable))
+        case _ -> ("", false)
+      }
+      if changes and not mutable.contains(name) {
+        mutable.add(name)
+        grew = true
+      }
+    }
+  }
+  val result: List[String] = newList()
+  for n in declaredTypesOf(items, more) {
+    if not mutable.contains(n) {
+      result.add(n)
+    }
+  }
+  result
+}
+
+func recordChanges(members: in List[RecordMember], mutable: in List[String]): Bool {
+  for m in members {
+    match m {
+      case RMField(f) -> if f.isMutable or namesAny(f.ty, mutable) { return true }
+      case _ -> ()
+    }
+  }
+  false
+}
+
+func opaqueChanges(members: in List[OpaqueMember], mutable: in List[String]): Bool {
+  for m in members {
+    match m {
+      case OMField(f) -> if f.isMutable or namesAny(f.ty, mutable) { return true }
+      case _ -> ()
+    }
+  }
+  false
+}
+
+func namesAny(te: in TypeExpr, names: in List[String]): Bool {
+  match te.kind {
+    case TRef(path) -> path.segments.count == 1 and names.contains(path.segments[0])
+    case TSlice(elt) -> namesAny(elt, names)
+    case TArray(_, elt) -> namesAny(elt, names)
+    case TGenericApp(_, args) -> {
+      for a in args {
+        match a {
+          case TAType(t) -> if namesAny(t, names) { return true }
+          case TAValue(_) -> ()
+        }
+      }
+      false
+    }
+    case _ -> false
+  }
 }

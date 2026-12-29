@@ -7,6 +7,7 @@ import Std.Collections
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.ModeChecker
+import Lyric.ContractElaborator as CE
 import Lyric.SelfFields as SelfFields
 
 // #336: aspect weaving (Lyric.Weaver.weaveFile) now runs in the
@@ -422,7 +423,8 @@ pub func goalsForFileInScope(
     cyclic = cyclicNames,
     valueTypes = valueTypesMap,
     typeParams = env0Init.typeParams,
-    outPosts = env0Init.outPosts
+    outPosts = env0Init.outPosts,
+    heap = heapInfoOf(modelFile)
   )
 
   val allGoals: List[Goal] = newList()
@@ -534,7 +536,7 @@ func registerRecordDatatype(
           dtDefaults.add(fld.dflt)
         }
         case RMInvariant(inv) -> {
-          dtInvs.add(Some(value = inv.expr))
+          dtInvs.add(Some(value = CE.unqualifySelfFields(inv.expr)))
         }
         case _ -> ()
       }

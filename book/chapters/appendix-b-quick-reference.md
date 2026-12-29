@@ -1024,6 +1024,7 @@ lyric build --target jvm <file.l>      # writes a runnable foo.jar (NO runtimeco
                                        # self-hosted JVM emitter (`Main-Class` derived from the source
                                        # `package` declaration; runs under `java -jar foo.jar`)
 lyric build --target native <file.l>   # writes a self-contained executable (no extension; <stem>.exe for Windows)
+lyric build --target native --lto <file.l>  # link with ThinLTO (also [native] lto = true)
 lyric build --target native --triple x86_64-pc-windows-msvc <file.l>  # Windows x64 (docs/67 G9); cross-compiles from Linux with INCLUDE/LIB set
                                        # via the LLVM backend + clang; --triple cross-compiles,
                                        # --opt 0|1|2|3|s sets the clang -O level. triple/opt default
@@ -1447,7 +1448,6 @@ lyric restore                          # download all dependencies declared in l
 lyric restore --locked                 # restore strictly from lyric.lock (fail if lock is stale)
 lyric restore --target native          # restore only what that target links (no Java for a native-only project)
 lyric restore --triple aarch64-unknown-linux-gnu   # also fetch that triple's native libraries
-lyric build --target native --lto      # link with ThinLTO (also [native] lto = true)
 lyric restore --update Gen             # accept a new signing key for the restored source generator Gen
                                        # (lyric.lock pins each generator's key id; D266)
 lyric update                           # re-resolve all deps to latest compatible versions
@@ -1716,6 +1716,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `T0147` | Unary minus on an unsigned operand (`Byte`, `UInt`, `ULong`) or a `Nat`, or a range over one, including a negated unsigned constant written in a range bound. No non-zero unsigned value has a negation of its own type, so `-(5u8)` used to wrap (#7854); convert a `Byte` first (`-(b.toInt())`), a `UInt` or `Nat` with `.toLong()` |
 | `T0200` | A call that fills defaults binds several declarations equally well: after the declarations it does not fit, and those whose parameter types its arguments do not satisfy, are set aside, none of the rest is one the call supplies in full, and two or more leave the same number of parameters to their defaults (the same-named methods of two `impl` blocks of one type, for example, which is also `T0139`). Name an argument only one of them declares, or supply the parameters of the one meant (D210). |
 | `T0245` | A member of an extern type was used but its host class cannot be found: on `--target jvm` no class (or superclass or interface of it) of that name is in the JDK or in a jar on `LYRIC_FFI_JARS` (add the jar that declares it); on `--target dotnet` no such type is in the reference assemblies or NuGet packages of the build. |
+| `T0266` | An `impl I for T` declared in a package that declares neither the interface `I` nor the type `T` (the orphan rule, D1657). Move the `impl` into one of those packages. Interfaces and types from `extern type` / `import extern` are not covered, and a protected type has the stricter `T0136`. |
 | `T0190` | A range bound that is not a value of the base type: `Byte range 0 ..= 300`, `UInt range -1 ..= 5`, `Int range 0 ..= 2147483648`, a negative `Nat` or `ULong` bound (#7900). The message names the bound, the base type and its range |
 | `T0191` | A `var` with no initializer and no valid default (a range excluding zero, or a named range subtype) is read before every path has assigned it (#8226) |
 | `T0192` | An `impl` method of a `@pure` interface method is not itself `@pure` (#7410) |
@@ -1792,6 +1793,10 @@ profile/shape codes); see those docs for their own F-series ranges.
 | `B0076` | `lyric restore` or `build`: a library is depended on at two versions; declare it in `[dependencies]`. |
 | `B0077` | `lyric build`: no published variant of a native library matches the build's settings. |
 | `B0078` | `lyric build --lto`: a library has no bitcode, or its LLVM is newer than the local clang. |
+| `B0079` | Two manifests of a build ask for one dependency with different values of one `define` (D1655). |
+| `B0080` | A dependency entry asks for a feature the dependency does not declare in `[features]`. |
+| `B0081` | A published dependency was not built with a requested feature or define (or records none, or has no JVM build to check). |
+| `B0082` | `define` on a path, workspace or git dependency, which takes its defines from its own `[build.define]`. |
 | `F0052` | `lyric publish` of a package whose manifest says `stability = "incomplete"`: a headline backend is not implemented, so the package is not published. Raised before any DLL lookup or network access (D552). |
 | `F0050` | `--features` names a feature the governing manifest's `[features]` table does not declare (a manifest with no `[features]` table declares none), from `lyric build`, `run`, `test` or `prove`, in project mode and for a single file. Without the check a misspelt name selects nothing and the build silently lacks the feature; the message names the undeclared features and lists the declared ones (#8362). |
 | `F0049` | `--features` on a single source file no manifest applies to (no `--manifest`, and no `lyric.toml` with a `[package]` section in its directory or any parent), from `lyric build`, `run`, `test` or `prove`. Features are declared in a manifest's `[features]` table, so there is nothing to select; declare them in a `lyric.toml` or pass `--manifest` (D182). |

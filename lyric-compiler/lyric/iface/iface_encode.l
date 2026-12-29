@@ -74,6 +74,8 @@ pub func canonicalIface(i: in Iface): Iface {
       verifier = i.header.verifier,
       compilerBuild = i.header.compilerBuild,
       compilerBuildId = i.header.compilerBuildId,
+      features = sortedStrings(i.header.features),
+      defines = sortedStrings(i.header.defines),
       packageVersion = i.header.packageVersion
     ),
     decls = outDecls,
@@ -519,6 +521,10 @@ pub func encodeIface(i: in Iface, it: in DefPathInterner): Result[slice[Byte], S
     putStrList(w, c.wholeImports)
     putStrList(w, c.selectedImports)
   }
+  if w.version >= 17 {
+    putStrList(w, c.header.features)
+    putStrList(w, c.header.defines)
+  }
   putU(w, c.decls.count)
   for d in c.decls {
     putDefPath(w, d.path)
@@ -631,6 +637,8 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
   val imports: List[String] = if r.version >= 16 then readStrList(r) else newList()
   val wholeImports: List[String] = if r.version >= 16 then readStrList(r) else newList()
   val selectedImports: List[String] = if r.version >= 16 then readStrList(r) else newList()
+  val features: List[String] = if r.version >= 17 then readStrList(r) else newList()
+  val defines: List[String] = if r.version >= 17 then readStrList(r) else newList()
   val nDecls = readCount(r)
   val decls: List[IfDecl] = newList()
   var d = 0
@@ -703,6 +711,8 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
           verifier = verifier,
           compilerBuild = compilerBuild,
           compilerBuildId = compilerBuildId,
+          features = features,
+          defines = defines,
           packageVersion = packageVersion
         ),
         decls = decls,

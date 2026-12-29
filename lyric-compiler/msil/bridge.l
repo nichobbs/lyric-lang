@@ -37,7 +37,7 @@ import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotResto
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.Mono as TirMono
-import Lyric.Tir.{TFnDecl, TPackage, TTypeDecl, moduleValAsFn}
+import Lyric.Tir.{TFnDecl, TPackage, moduleValAsFn}
 import Lyric.Symbols
 import Msil.TirLower as TirLower
 import Std.Console as TirConsole
@@ -781,20 +781,79 @@ func rejectionDiagnosticMsil(msg: in String): String {
   "error[" + code + "] " + rest.substring(at + 4, rest.length - at - 4) + ": " + rest.substring(0, at)
 }
 
-/// Records the type declarations of one of the build's own packages for header typing (docs/70 phase 4, #8894).
+/// Records the declarations of one of the build's own packages for header typing (docs/70 phase 4, #8894).
 func noteHeaderDeclsMsil(
   cctx: in CodegenCtx,
   interner: in DefPathInterner,
-  types: in List[TTypeDecl],
+  build: in TirBuild.PackageBuild,
   pkgName: in String,
 ): Unit {
+  val pkg = build.pkg
   if cctx.headerInterner.count == 0 {
     cctx.headerInterner.add(interner)
   }
-  for d in types {
+  for d in pkg.types {
     val key = pkgName + "." + d.name
     if not cctx.headerDecls.containsKey(key) {
       cctx.headerDecls.add(key, d)
+    }
+  }
+  for f in pkg.funcs {
+    noteHeaderFnMsil(cctx, interner, f, pkgName)
+  }
+  for f in build.bodiless {
+    noteHeaderFnMsil(cctx, interner, f, pkgName)
+  }
+  for x in pkg.externFuncs {
+    val key = pkgName + "." + x.name
+    if not cctx.headerExternFns.containsKey(key) {
+      cctx.headerExternFns.add(key, x)
+    }
+  }
+  for v in pkg.vals {
+    val key = pkgName + "." + v.name
+    if not cctx.headerVals.containsKey(key) {
+      cctx.headerVals.add(key, v.ty)
+    }
+  }
+  for w in pkg.wires {
+    for m in w.members {
+      val key = pkgName + "." + w.name + "." + m.name
+      if not cctx.headerWireTys.containsKey(key) {
+        cctx.headerWireTys.add(key, m.ty)
+      }
+    }
+  }
+}
+
+/// Indexes a function or `impl` member by the name the code generator looks it up under.
+func noteHeaderFnMsil(cctx: in CodegenCtx, interner: in DefPathInterner, f: in TFnDecl, pkgName: in String): Unit {
+  val path = match defPathKeyOf(interner, f.sym) {
+    case Some(k) -> k
+    case None -> panic("msil headers: no DefPath for symbol " + toString(f.sym.id))
+  }
+  match TirLower.tirTopLevelFn(path) {
+    case Some(n) -> {
+      // A package cannot declare two functions of one name and parameter count (T0001), so first-wins only skips repeats.
+      val key = pkgName + "." + n.name + "/" + toString(f.params.count)
+      if not cctx.headerFns.containsKey(key) {
+        cctx.headerFns.add(key, f)
+      }
+    }
+    case None -> {
+      val member = match TirLower.tirImplMethodKey(path) {
+        case Some(m) -> Some(value = m)
+        case None -> TirLower.tirGenericImplMethodKey(path)
+      }
+      match member {
+        case Some(m) -> {
+          val key = pkgName + "." + m.owner + "." + m.name + "/" + toString(f.params.count - 1)
+          if not cctx.headerImplFns.containsKey(key) {
+            cctx.headerImplFns.add(key, f)
+          }
+        }
+        case None -> ()
+      }
     }
   }
 }
@@ -1178,7 +1237,7 @@ pub func compileToMsilWithVersion(
     val singleRange: Map[String, Map[String, String]] = newMap()
     singleRange.add(singleFileTirOut[0].pkg.name, singleFileRangeSubjects)
     abortOnRejectedBuildsMsil(one)
-    noteHeaderDeclsMsil(cctx, singleFileTirInterner[0], singleFileTirOut[0].pkg.types, pkgName)
+    noteHeaderDeclsMsil(cctx, singleFileTirInterner[0], singleFileTirOut[0], pkgName)
     val tb = msilBundleTir(
       singleFileTirInterner[0],
       one,
@@ -1355,6 +1414,8 @@ pub func compileToMsilWithVersion(
     singleFileLayoutKeys,
     pkg.items,
     resourceVersion,
+    noCfgFeatures,
+    BD.effectiveDefines("dotnet", defines),
     linkageProblems
   )
   if DiagUtil.diagReportAndAbort(linkageProblems) {
@@ -1410,6 +1471,9 @@ record ParsedUserPkg {
   files: List[String]
   ioForbiddenReason: String
   proofs: Option[PackageProofs] = None
+  /// What the package is built with, which its interface records (D1655).
+  features: List[String] = newList()
+  defines: List[String] = newList()
 }
 
 /// Compile a list of packages into ONE bundled .NET PE DLL using the
@@ -2002,6 +2066,31 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     prtpi = prtpi + 1
   }
 
+  // Which functions the typed IR holds, and their signatures, are needed from here on: the async pre-seed types its
+  // placeholders from the declarations.
+  val projTirBuilds: List[TirBuild.PackageBuild] = newList()
+  val projTirWrapping: Map[String, Bool] = newMap()
+  val projTirReleaseElided: Map[String, Bool] = newMap()
+  val projTirDeclared: Map[String, String] = newMap()
+  val projTirRange: Map[String, Map[String, String]] = newMap()
+  var tbi = 0
+  while tbi < perPkgFiles.count {
+    if perPkgTir[tbi].count > 0 and projTirInterner.count > 0 {
+      projTirBuilds.add(perPkgTir[tbi][0])
+      projTirDeclared.add(perPkgTir[tbi][0].pkg.name, segmentsToString(perPkgFiles[tbi].packageDecl.path.segments))
+      projTirWrapping.add(perPkgTir[tbi][0].pkg.name, hasWrappingArith(perPkgFiles[tbi]))
+      projTirRange.add(perPkgTir[tbi][0].pkg.name, perPkgRange[tbi])
+      projTirReleaseElided.add(perPkgTir[tbi][0].pkg.name, releaseElides(perPkgFiles[tbi].fileAnnotations))
+    }
+    tbi = tbi + 1
+  }
+  for hb in projTirBuilds {
+    match mapGet(projTirDeclared, hb.pkg.name) {
+      case Some(dn) -> noteHeaderDeclsMsil(cctx, projTirInterner[0], hb, dn)
+      case None -> ()
+    }
+  }
+
   // Pre-seed cctx.funcRetTypes with a Task/Task<T> placeholder for every
   // async SM function in the WHOLE bundle, before any package's own
   // addPackageTokens pass runs.  Without this, an `async func` that
@@ -2026,22 +2115,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // The bundle's TIR: one `?` pass and one `Tir.Mono` run over every package that built (D975), then the instances of
   // generic functions, lowered once every package's rows are reserved and before any caller is lowered.  It is built before any
   // package is lifted or tokenised, because which functions the typed IR holds decides which lambdas are lifted (D1515).
-  val projTirBuilds: List[TirBuild.PackageBuild] = newList()
-  val projTirWrapping: Map[String, Bool] = newMap()
-  val projTirReleaseElided: Map[String, Bool] = newMap()
-  val projTirDeclared: Map[String, String] = newMap()
-  val projTirRange: Map[String, Map[String, String]] = newMap()
-  var tbi = 0
-  while tbi < perPkgFiles.count {
-    if perPkgTir[tbi].count > 0 and projTirInterner.count > 0 {
-      projTirBuilds.add(perPkgTir[tbi][0])
-      projTirDeclared.add(perPkgTir[tbi][0].pkg.name, segmentsToString(perPkgFiles[tbi].packageDecl.path.segments))
-      projTirWrapping.add(perPkgTir[tbi][0].pkg.name, hasWrappingArith(perPkgFiles[tbi]))
-      projTirRange.add(perPkgTir[tbi][0].pkg.name, perPkgRange[tbi])
-      projTirReleaseElided.add(perPkgTir[tbi][0].pkg.name, releaseElides(perPkgFiles[tbi].fileAnnotations))
-    }
-    tbi = tbi + 1
-  }
   val noDeps: List[TirBuild.PackageBuild] = newList()
   val projTirDeps: List[TirBuild.PackageBuild] = if projTirInterner.count > 0 and projTirBuilds.count > 0 {
     val seeds: List[String] = newList()
@@ -2064,12 +2137,6 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     noDeps
   }
   abortOnRejectedBuildsMsil(projTirBuilds)
-  for hb in projTirBuilds {
-    match mapGet(projTirDeclared, hb.pkg.name) {
-      case Some(dn) -> noteHeaderDeclsMsil(cctx, projTirInterner[0], hb.pkg.types, dn)
-      case None -> ()
-    }
-  }
   val projTirBundle = if projTirInterner.count > 0 {
     msilBundleTir(
       projTirInterner[0],
@@ -2254,6 +2321,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       projTirBundle.layoutTypeKeys,
       projInstItems,
       packageVersion,
+      parsedPkgs[ei].features,
+      parsedPkgs[ei].defines,
       linkageProblems
     )
     if pipeGateTo(sink, parsedPkgs[ei].label, parsedPkgs[ei].files, linkageProblems) {
@@ -2889,7 +2958,9 @@ func projectFrontEnd(
         label = pkgLabel,
         files = pkg.paths,
         ioForbiddenReason = pkg.ioForbiddenReason,
-        proofs = pkg.proofs
+        proofs = pkg.proofs,
+        features = pkgActive,
+        defines = BD.effectiveDefines(targetName, BD.withWellKnownDefines(packageVersion, defines))
       )
     )
     pi = pi + 1
@@ -2984,7 +3055,9 @@ func projectFrontEnd(
       label = wep.label,
       files = wep.files,
       ioForbiddenReason = wep.ioForbiddenReason,
-      proofs = wep.proofs
+      proofs = wep.proofs,
+      features = wep.features,
+      defines = wep.defines
     )
     wei = wei + 1
   }
@@ -3589,6 +3662,8 @@ func embedLyricInterface(
   layoutKeys: in List[String],
   instItems: in List[MPackageItem],
   version: in String,
+  features: in List[String],
+  defines: in List[String],
   problems: in List[Diagnostic],
 ): Unit {
   match IfaceBuild.builtBytesOf(outcomes) {
@@ -3602,12 +3677,12 @@ func embedLyricInterface(
       for problem in withInstances.problems {
         problems.add(errorDiagnostic(problem.code, problem.message, Span(startPos = p, endPos = p)))
       }
-      match IfaceBuild.withPackageVersionBytes(withInstances.bytes, version) {
+      match IfaceBuild.withBuildInfoBytes(withInstances.bytes, version, features, defines) {
         case Ok(versioned) -> embedResourceBytes(lctx, versioned, "Lyric.Interface." + pkgName)
         case Err(why) -> problems.add(
           errorDiagnostic(
             "I0005",
-            "the interface of " + pkgName + " could not record its version: " + why,
+            "the interface of " + pkgName + " could not record its build settings: " + why,
             Span(startPos = p, endPos = p)
           )
         )

@@ -1,5 +1,5 @@
-//! tir_headers_jvm_self_test.l - the JVM backend's record and union classes are built from the typed IR's type
-//! declarations (docs/70 phase 4, #8894).  Each shape below has its own field descriptor rule; a wrong one is a
+//! tir_headers_jvm_self_test.l - the JVM backend's record, union, protected and opaque classes are built from the
+//! typed IR's type declarations (docs/70 phase 4, #8894).  Each shape below has its own field descriptor rule; a wrong one is a
 //! `NoSuchFieldError`, a `VerifyError` or a `ClassCastException` when the value is built or read.
 @test_module
 package Jvm.TirHeadersSelfTest
@@ -57,6 +57,47 @@ union Shape {
 exposed record Point {
   x: Long
   y: Byte
+}
+
+protected type Register[T] {
+  var value: T
+  var writes: Int = 0
+  entry write(v: in T): Unit {
+    value = v
+    writes = writes + 1
+  }
+  func read(): T = value
+  func count(): Int = writes
+}
+
+protected type Window[N: Nat] {
+  var cells: array[N, Int]
+  var head: Box[Int] = Box(item = 0)
+  var bytes: slice[Byte] = [7u8]
+  entry put(v: in Int): Unit {
+    cells[head.item] = v
+    head = Box(item = (head.item + 1) % N)
+  }
+  func sum(): Int {
+    var t = 0
+    for x in cells {
+      t = t + x
+    }
+    t + bytes.length
+  }
+}
+
+protected type Holds[T] {
+  var items: slice[T]
+  func size(): Int = items.length
+}
+
+opaque type Sealed {
+  boxed: Box[Int]
+  wide: Box[UInt]
+  names: slice[String]
+  n: Count
+  u: Unit
 }
 
 func inc(n: in Int): Int {
@@ -133,4 +174,34 @@ test "mutable and exposed records compare as their fields say" {
   val p = Point(x = 5i64, y = 2u8)
   val q = Point(x = 5i64, y = 2u8)
   assertTrue(p == q, "a record without var fields compares by fields")
+}
+
+test "protected fields hold and return their values" {
+  val r = Register(value = 1u32)
+  r.write(5u32)
+  assertEqual(toString(r.read()), "5", "a field over a type parameter")
+  assertEqualInt(r.count(), 1, "a defaulted field")
+  val h = Holds(items = [1u8, 2u8])
+  assertEqualInt(h.size(), 2, "a slice over a type parameter")
+}
+
+test "each value of a value-generic protected type has its own class" {
+  val a: array[2, Int] = [0, 0]
+  val b: array[3, Int] = [0, 0, 0]
+  val x = Window(cells = a)
+  val y = Window(cells = b)
+  x.put(1)
+  x.put(2)
+  x.put(3)
+  y.put(4)
+  assertEqualInt(x.sum(), 6, "the shorter window wrapped")
+  assertEqualInt(y.sum(), 5, "the longer window")
+}
+
+test "opaque fields hold and return their values" {
+  val s = Sealed(boxed = Box(item = 3), wide = Box(item = 4u32), names = ["a", "b"], n = 2, u = ())
+  assertEqualInt(s.boxed.item, 3, "a generic record field")
+  assertEqual(toString(s.wide.item), "4", "a generic record field at an unsigned argument")
+  assertEqualInt(s.names.length, 2, "an object slice")
+  assertEqualInt(s.n, 2, "an aliased field")
 }

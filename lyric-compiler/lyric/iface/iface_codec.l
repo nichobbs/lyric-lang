@@ -40,8 +40,14 @@ pub val ifaceMagic3: Int = 73
 /// (D1544).  Version 14 adds the compiler build that wrote the interface (`IfHeader.compilerBuild`) and a trailing self-hash of
 /// every byte before it, which a reader verifies (D1558).  Version 15 records the field layout of every opaque type with a body,
 /// the printed `pub` aspect, wire and config templates (`IfDTemplate`), and a member's written `Self` return type.
-/// Version 16 records the package's imports, whole imports and selected names (`Iface.imports`, D1572).
-pub val ifaceFormatVersion: Int = 16
+/// Version 16 records the package's imports, whole imports and selected names (`Iface.imports`, D1572).  Version 17 records
+/// the features and defines the build was made with (`IfHeader.features` and `.defines`, D1655).
+pub val ifaceFormatVersion: Int = 17
+
+/// The version the hashes that decide whether two builds present the same surface are written at, so a newer format
+/// that adds build information does not make every older dependency look changed.  Raise it only with a change to what
+/// a consumer compiles against.
+pub val ifaceSurfaceVersion: Int = 16
 
 /// The oldest version a reader decodes (docs/70 §12.2).  Version 8 has no per-function level, proof status or
 /// contracts, and a function read from it is `@runtime_checked` with no recorded contract.  A newer version is never

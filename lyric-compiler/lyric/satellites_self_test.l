@@ -125,6 +125,39 @@ test "the variant with exactly the build's settings is selected (docs/76 §8.3)"
   assertTrue(not isVariantName("../x") and not isVariantName("A") and isVariantName("eu-1"), "names")
 }
 
+test "requested defines choose the variant built with exactly them (D1655)" {
+  val none: List[String] = newList()
+  val eu: List[String] = newList()
+  eu.add("region=eu")
+  val variants: List[SatelliteVariant] = newList()
+  variants.add(variant("release", "release", none))
+  variants.add(variant("eu", "release", none).copy(defines = eu))
+  val wanted = VariantSettings(features = none, profile = "release", releaseContracts = "", contracts = true)
+  match selectVariant(variants, none, wanted.copy(defines = eu)) {
+    case Some(v) -> assertEqual(v.name, "eu", "the define decides")
+    case None -> assertTrue(false, "expected a variant")
+  }
+  match selectVariant(variants, none, wanted) {
+    case Some(v) -> assertEqual(v.name, "release", "no define asked for, none built in")
+    case None -> assertTrue(false, "expected a variant")
+  }
+  val us: List[String] = newList()
+  us.add("region=us")
+  assertTrue(isNone(selectVariant(variants, none, wanted.copy(defines = us))), "no variant built with the value")
+}
+
+test "identical variants resolve to the first by name, whatever the index order (D1655)" {
+  val none: List[String] = newList()
+  val variants: List[SatelliteVariant] = newList()
+  variants.add(variant("b", "release", none))
+  variants.add(variant("a", "release", none))
+  val wanted = VariantSettings(features = none, profile = "release", releaseContracts = "", contracts = true)
+  match selectVariant(variants, none, wanted) {
+    case Some(v) -> assertEqual(v.name, "a", "the first by name")
+    case None -> assertTrue(false, "expected a variant")
+  }
+}
+
 test "an index with no satellites reads as none" {
   match parseSatelliteIndex("format = 1\n") {
     case Ok(read) -> assertEqualInt(read.count, 0, "none")

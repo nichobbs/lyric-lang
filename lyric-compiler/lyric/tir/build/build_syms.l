@@ -895,7 +895,11 @@ pub func typeEntries(tbl: in SymbolTable): List[TSymEntry] {
               res.add(typeEntry(sid, n, newList()))
             }
             // An interface's parameters are what its instances are made at (docs/70 phase 3c, mono slice 2).
-            case DKInterface(_, d) -> res.add(typeEntry(sid, extractGenericNames(d.generics).count, newList()))
+            case DKInterface(_, d) -> res.add(
+              typeEntry(sid, extractGenericNames(d.generics).count, newList()).copy(
+                isInterface = true
+              )
+            )
             // A distinct type records its underlying type (a pass writes its zero as `X.from(zero)`).
             case DKDistinctType(_, _) -> {
               val bare = typeEntry(sid, 0, newList())
