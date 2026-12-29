@@ -16471,3 +16471,32 @@ test "a type alias qualifies union and enum cases" {
   val cr = parseCheck(src)
   assertEqualInt(diagCount(cr), 0, "alias-qualified cases: no errors")
 }
+
+// docs/70 §4.1: a qualified head or a renamed import only a sibling file binds
+// is T0219 from the checker itself, without `Lyric.AliasRewriter`.
+func checkPerFileDirect(file: in SourceFile): List[Diagnostic] {
+  checkWithImportedPackages(file, perFilePackages()).diagnostics
+}
+
+test "a sibling file's import alias is T0219 without the alias rewriter" {
+  val ds = checkPerFileDirect(
+    assembleTwo(
+      "package App\nimport PkgY as Y\nfunc a(): Int { Y.fromY() }\n",
+      "package App\nimport PkgY\nfunc b(): Int { Y.otherY() }\n"
+    )
+  )
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "Y relies on a.l's alias: one T0219")
+  assertEqualInt(ds.count, 1, "and nothing else")
+  val msg = messageWithCode(ds, "T0219")
+  assertTrue(Str.contains(msg, "'Y' is not imported by this file; only `import PkgY as Y` in src/a.l"), msg)
+}
+
+test "a sibling file's renamed import is T0219 without the alias rewriter" {
+  val ds = checkPerFileDirect(
+    assembleTwo(
+      "package App\nimport PkgY.{fromY as g}\nfunc a(): Int { g() }\n",
+      "package App\nimport PkgY\nfunc b(): Int { g() }\n"
+    )
+  )
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on a.l's rename: one T0219")
+}
