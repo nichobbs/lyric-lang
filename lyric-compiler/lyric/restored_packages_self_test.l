@@ -420,6 +420,9 @@ test "every public type kind of a restored package gets a TypeRef" {
   for d in decls.types {
     cctx.headerDecls.add("K." + d.name, d)
   }
+  for f in decls.funcs {
+    cctx.headerDepFns.add("K." + f.name + "/" + toString(f.params.count), f)
+  }
   registerRestoredArtifactTokens(cctx)
   for name in ["R", "E", "U", "N", "I", "O", "P", "D"] {
     assertTrue(cctx.ffiTypeRefs.containsKey("K/K." + name), "TypeRef for " + name)

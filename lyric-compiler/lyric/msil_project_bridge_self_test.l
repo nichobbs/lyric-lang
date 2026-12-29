@@ -2019,12 +2019,13 @@ test "headers: body-less functions, per-length protected types, Self members and
   packages.add(
     mkPkg(
       "Kinds.Lib",
-      "package Kinds.Lib\n" + "import Std.Core\n" + "\n" +
-        "@axiom\n" + "pub func trusted(a: Int): Int\n" + "  ensures: result == a\n\n" +
-        "pub protected type Slots[N: Nat] {\n  var used: Int = 0\n\n  entry fill(): Int {\n    used = used + 1\n    used\n  }\n}\n" +
+      "package Kinds.Lib\n" + "import Std.Core\n" + "\n" + "@axiom\n" + "pub func trusted(a: Int): Int\n" +
+        "  ensures: result == a\n\n" +
+        "protected type Slots[N: Nat] {\n  var used: Int = 0\n\n  entry fill(): Int {\n    used = used + 1\n    used\n  }\n}\n" +
         "pub interface Copies {\n  func copyOf(self: in Self): Self\n}\n" +
         "pub record Cell { v: Int }\n" +
-        "impl Copies for Cell {\n  func copyOf(self: in Cell): Cell = Cell(v = self.v + 1)\n}\n"
+        "impl Copies for Cell {\n  func copyOf(self: in Cell): Cell = Cell(v = self.v + 1)\n}\n" +
+        "pub func firstSlot(): Int {\n  val s: Slots[2] = Slots()\n  s.fill()\n}\n"
     )
   )
   packages.add(
@@ -2032,11 +2033,10 @@ test "headers: body-less functions, per-length protected types, Self members and
       "Kinds.App",
       "package Kinds.App\n" + "import Std.Core\n" + "import Std.Collections\n" + "import Kinds.Lib\n" + "\n" +
         "func main(): Unit {\n" +
-        "  val s: Slots[2] = Slots()\n" +
-        "  println(s.fill().toString())\n" +
+        "  println(firstSlot().toString())\n" +
         "  println(Cell(v = 6).copyOf().v.toString())\n" +
         "  val m: Map[String, Int] = newMap()\n  m.add(\"k\", 9)\n" +
-        "  for e in m {\n    println(e.key + e.value.toString())\n  }\n" +
+        "  for e in mapEntries(m) {\n    println(e.key + e.value.toString())\n  }\n" +
         "}\n"
     )
   )
