@@ -2719,6 +2719,7 @@ func elaborateCarried(
   releaseElided: in Bool,
   nextNode: in List[Int],
   heldBack: in List[HeldBack],
+  unions: in Map[Int, List[TirBuild.UnionCaseShape]],
 ): Option[TirBuild.CarriedBody] {
   val owner = TirContracts.ownerNameOf(key)
   if not b.fn.isPublic {
@@ -2729,7 +2730,7 @@ func elaborateCarried(
       )
     )
   }
-  match TirBuild.planCarriedChecks(dep, cache, b.fn, interner) {
+  match TirBuild.planCarriedChecks(dep, cache, b.fn, interner, unions) {
     case TirBuild.ChecksHeldBack(why) -> {
       heldBack.add(HeldBack(key = key, why = "the checks of its boundary's invariants cannot be written: " + why))
       None
@@ -2740,7 +2741,7 @@ func elaborateCarried(
         refs.add(ck.typeSym.id, TirContracts.CheckerRef(sym = ck.fn.sym, symEntry = ck.decl, pkg = ck.typePkg))
       }
       val home = match Str.indexOf(key, "::") { case Some(k) -> Str.substring(key, 0, k); case None -> "" }
-      val ctx = TirContracts.BoundaryCtx(checkers = refs, pkg = home, used = newMap())
+      val ctx = TirContracts.BoundaryCtx(checkers = refs, pkg = home, unions = unions, used = newMap())
       val fn = TirContracts.elaborateFnWith(b.fn, owner, contracts, nextNode, Some(value = ctx), releaseElided)
       val extraFns: List[Tir.TFnDecl] = newList()
       val extraEntries: List[Tir.TSymEntry] = newList()
@@ -2810,6 +2811,7 @@ pub func pipeCarriedProvider(
   contracts: in Bool = true,
   releaseElided: in Bool = false,
   releaseByConsumer: in Map[String, Bool] = newMap(),
+  unions: in Map[Int, List[TirBuild.UnionCaseShape]] = newMap(),
 ): (SymbolId, String) -> Option[TirBuild.CarriedBody] {
   val cache = TirBuild.newIfaceCache()
   val nextNode: List[Int] = newList()
@@ -2832,7 +2834,9 @@ pub func pipeCarriedProvider(
             heldBack.add(HeldBack(key = key, why = unlowered[0]))
             none
           } else {
-            elaborateCarried(dep, cache, interner, key, b.copy(fn = lowered), contracts, release, nextNode, heldBack)
+            elaborateCarried(
+              dep, cache, interner, key, b.copy(fn = lowered), contracts, release, nextNode, heldBack, unions
+            )
           }
         }
         case TirBuild.CarriedUncarriable(why) -> {
