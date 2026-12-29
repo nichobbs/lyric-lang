@@ -3153,7 +3153,7 @@ test "extern type alias does not hijack an @externTarget parameter's Lyric recor
 }
 
 // #6537 residual site 2: `lookupDeclaredClrFqnForTypeExpr` /
-// `resolveValueTaskGenericMsilType` (the `ValueTask<T>`-shaped extern
+// `valueTaskTypeOfFqnMsil` (the `ValueTask<T>`-shaped extern
 // return-type special case) had the same unscoped bare-name lookup. A
 // plain (non-extern) Lyric function's OWN return type — a genuine record
 // whose bare name happens to collide with an unrelated package's `extern

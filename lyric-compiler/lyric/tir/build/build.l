@@ -159,12 +159,24 @@ func splitTopLevel(body: in String): List[String] {
 }
 
 /// One type argument written in a host name's brackets, as the host metadata would give it: a CLR primitive as
-/// the Lyric scalar, any other as a host type (its own brackets read the same way).
+/// the Lyric scalar, any other as a host type (its own brackets read the same way).  The reflection double-bracket form
+/// (`[System.String]`, or `[System.String, mscorlib, Version=...]` with an assembly qualification) names its type
+/// inside the outer brackets.
 func hostArgOfClrName(arg: in String): Ty {
-  match clrPrimTy(arg) {
+  val name = unwrapAssemblyQualified(arg)
+  match clrPrimTy(name) {
     case Some(t) -> t
-    case None -> TExtern(host = hostRefOfClrName(arg, newList()))
+    case None -> TExtern(host = hostRefOfClrName(name, newList()))
   }
+}
+
+func unwrapAssemblyQualified(arg: in String): String {
+  if not (Str.startsWith(arg, "[") and Str.endsWith(arg, "]")) {
+    return arg
+  }
+  val inner = Str.trim(arg.substring(1, arg.length - 2))
+  val parts = splitTopLevel(inner)
+  parts[0]
 }
 
 /// The host type an `extern type` names.  A name that carries its type arguments in brackets
