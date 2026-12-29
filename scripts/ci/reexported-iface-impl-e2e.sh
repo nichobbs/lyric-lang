@@ -4,8 +4,9 @@
 # declares in one package and re-exports from another (`pub use`), named
 # through the re-exporting package (D1461).  lyric-web's `Web.Worker` is the
 # shape: `Web.Jobs` declares it, `Web` re-exports it, and a consumer writes
-# `impl Web.Worker for ...`.  The library is built on its own and restored by
-# the application.
+# `impl Web.Worker for ...`.  The application also implements the interface for
+# a type it names through the dependency's `pub alias` (#10454).  The library is
+# built on its own and restored by the application.
 #
 #   bash scripts/ci/reexported-iface-impl-e2e.sh [target...]   (default: dotnet jvm; native is run by native-backend-self-tests.sh)
 # LYRIC_BIN overrides the binary (default: the AOT build for BUILD_CONFIG).
@@ -44,6 +45,12 @@ package Rx.Leaf
 pub interface Greeter {
   func greet(): String
 }
+
+pub record Tag {
+  pub label: String
+}
+
+pub alias Label = Tag
 EOF
 cat > "$work/lib/src/facade.l" <<'EOF'
 package Rx.Facade
@@ -79,7 +86,13 @@ impl Rx.Facade.Greeter for Polite {
   func greet(): String = "hello " + self.name
 }
 
+impl Rx.Facade.Greeter for Label {
+  func greet(): String = "tag " + self.label
+}
+
 func main(): Int {
+  val tag = Tag(label = "a")
+  Console.println(greetWith(tag) + ", " + tag.greet())
   Console.println(greetWith(Polite(name = "ann")))
   0
 }
@@ -92,8 +105,8 @@ for t in "${targets[@]}"; do
     echo "FAIL: the library did not build on $t"; cat "$work/lib.$t.log"; fail=1; continue
   fi
   out="$("$lyric_bin" run --manifest "$work/app/lyric.toml" --target "$t" 2>&1)"
-  if [ "$(echo "$out" | tail -1)" != "hello ann" ]; then
-    echo "FAIL: impl of a re-exported interface on $t: expected 'hello ann', got:"; echo "$out"; fail=1
+  if [ "$(echo "$out" | tail -2)" != "$(printf 'tag a, tag a\nhello ann')" ]; then
+    echo "FAIL: impl of a re-exported interface on $t: expected 'tag a, tag a' then 'hello ann', got:"; echo "$out"; fail=1
   else
     echo "PASS: impl of a re-exported interface on $t"
   fi

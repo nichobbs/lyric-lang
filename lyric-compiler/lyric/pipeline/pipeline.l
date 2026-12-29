@@ -1425,6 +1425,103 @@ pub func pipePrepareForCheckIn(
   CheckReadyFile(file = synthesizeInvariantCheckers(idRes.file), diagnostics = diags)
 }
 
+/// `file` with each `impl` whose target names a `pub` alias of an imported package rewritten to name the aliased
+/// type (#10454).  A file's own aliases are resolved before it gets here.  Only an alias of a plain named type is
+/// followed, as for the dot-named functions of `canonicalAliasDotNamedAll`.
+pub func canonicalImplTargets(file: in SourceFile, importedPkgs: in List[ImportedPackage]): SourceFile {
+  var hasImpl = false
+  for it in file.items {
+    match it.kind {
+      case IImpl(_) -> hasImpl = true
+      case _ -> ()
+    }
+  }
+  if not hasImpl {
+    return file
+  }
+  val deps: List[Resolve.DepPackage] = newList()
+  for ip in importedPkgs {
+    deps.add(Resolve.DepPackage(name = ip.name, items = ip.items, reexports = ip.reexports, imports = ip.importDecls))
+  }
+  val ctx = Resolve.buildResolverContext(deps, file, newDefPathInterner())
+  val raw: Map[String, TypeExpr] = newMap()
+  for fsc in ctx.scopes {
+    val perFile = Resolve.aliasTargetsFor(ctx, fsc)
+    for k in mapKeys(perFile) {
+      match mapGet(perFile, k) {
+        case Some(v) -> if not raw.containsKey(k) { raw.add(k, v) }
+        case None -> ()
+      }
+    }
+  }
+  val ownTypes = declaredTypeNames(file)
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IImpl(decl) -> match aliasedImplTarget(raw, ownTypes, decl.target) {
+        case Some(t) -> items.add(it.copy(kind = IImpl(decl = decl.copy(target = t))))
+        case None -> items.add(it)
+      }
+      case _ -> items.add(it)
+    }
+  }
+  file.copy(items = items)
+}
+
+/// The type the alias `target` names, or None when `target` is not such an alias.
+func aliasedImplTarget(
+  raw: in Map[String, TypeExpr], ownTypes: in List[String], target: in TypeExpr
+): Option[TypeExpr] {
+  match target.kind {
+    case TRef(path) -> {
+      if path.segments.count == 0 {
+        return None
+      }
+      val name = path.segments[path.segments.count - 1]
+      if ownTypes.contains(name) {
+        return None
+      }
+      val aliased = match aliasPlainTarget(raw, name) { case Some(t) -> t; case None -> return None }
+      val segs: List[String] = newList()
+      if path.segments.count == 1 {
+        match aliasQualifiedPath(raw, name) {
+          case Some(q) -> for s in q {
+            segs.add(s)
+          }
+          case None -> segs.add(aliased)
+        }
+      } else {
+        var i = 0
+        while i < path.segments.count - 1 {
+          segs.add(path.segments[i])
+          i = i + 1
+        }
+        segs.add(aliased)
+      }
+      Some(value = target.copy(kind = TRef(path = path.copy(segments = segs))))
+    }
+    case _ -> None
+  }
+}
+
+/// The names of the types `file` declares.
+func declaredTypeNames(file: in SourceFile): List[String] {
+  val names: List[String] = newList()
+  for it in file.items {
+    match it.kind {
+      case IRecord(d) -> names.add(d.name)
+      case IExposedRec(d) -> names.add(d.name)
+      case IUnion(d) -> names.add(d.name)
+      case IEnum(d) -> names.add(d.name)
+      case IOpaque(d) -> names.add(d.name)
+      case IProtected(d) -> names.add(d.name)
+      case IDistinctType(d) -> names.add(d.name)
+      case _ -> ()
+    }
+  }
+  names
+}
+
 /// Each file of a build with every dot-named function it declares through a
 /// type alias (`func Num.neg` for `alias Num = Int`) named after the aliased
 /// type (`Int.neg`), and every call written through the alias (`Num.neg(k)`,
@@ -1451,19 +1548,7 @@ func canonicalAliasDotNamed(file: in SourceFile, files: in List[SourceFile]): So
     return file
   }
   // A name the file declares as a type of its own is never an alias here.
-  val ownTypes: List[String] = newList()
-  for it in file.items {
-    match it.kind {
-      case IRecord(d) -> ownTypes.add(d.name)
-      case IExposedRec(d) -> ownTypes.add(d.name)
-      case IUnion(d) -> ownTypes.add(d.name)
-      case IEnum(d) -> ownTypes.add(d.name)
-      case IOpaque(d) -> ownTypes.add(d.name)
-      case IProtected(d) -> ownTypes.add(d.name)
-      case IDistinctType(d) -> ownTypes.add(d.name)
-      case _ -> ()
-    }
-  }
+  val ownTypes = declaredTypeNames(file)
   val targets: Map[String, String] = newMap()
   for name in mapKeys(raw) {
     if not ownTypes.contains(name) {
@@ -4229,12 +4314,15 @@ pub func pipeCheckAndMono(
   monoRecordDecls: in List[RecordDecl],
   opts: in MiddleEndOptions,
 ): Option[SourceFile] {
+  // An `impl` of an alias another package declares implements the aliased type (#10454), so it is named after it
+  // before anything keys the impl's members by its target.
+  val aliasedImpls = canonicalImplTargets(fileIn, importedPkgs)
   // Derives run first, so the checker sees (and checks) what they generate
   // like code the user wrote (D370).
   // `opts.sink` must be the sink every later gate of this build uses: the
   // derive records the spans it generates in `opts.sink.origins`, and a gate
   // given another sink would not relocate a diagnostic found in them.
-  val derivedFile = deriveFileWithImports(fileIn, deriveImports, opts.sink.origins)
+  val derivedFile = deriveFileWithImports(aliasedImpls, deriveImports, opts.sink.origins)
   // Then the weave, so the checker sees and checks the wrappers like code the
   // user wrote (D391, D392).
   val woven = match pipeWeaveEarly(derivedFile, importedPkgs, opts) { case Some(f) -> f; case None -> return None }
