@@ -1,9 +1,9 @@
 # 76. Prebuilt native libraries
 
-_Status: **Specced in D1564; phases N-P0 to N-P2 implemented** (§12.1 to §12.3; D1570). The owner has
+_Status: **Specced in D1564; phases N-P0 to N-P2 implemented and N-P3 implemented apart from downloading a published satellite back** (§12; D1570); N-P4 (cross-compiled publishing) is not started. The owner has
 decided that `--target native` consumes prebuilt Lyric libraries instead of
 compiling every registry dependency from source, and answered Q-NP-001 to
-Q-NP-009 (§11). The only user-visible part so far is the prebuilt stdlib of §12.3; the phases are §12. Extends docs/70 §9 (package interfaces)
+Q-NP-009 (§11). The user-visible parts are the prebuilt stdlib of §12.3, `lyric build --lto`, and the dependency `features` and `define` keys; publishing satellites is still behind `LYRIC_NATIVE_SATELLITES=1`. The phases are §12. Extends docs/70 §9 (package interfaces)
 and D-N-001 to D-N-017 (docs/native-plan). Covers the design side of #10262;
 part of #8615._
 
@@ -388,8 +388,9 @@ contracts         = true
   records its settings (`features`, `default_features`, `define`,
   `release_contracts`, `contracts`, written when they differ from the defaults).
   A consumer build selects the variant whose settings are exactly the ones a
-  source build would give the dependency (`B0077` when none is). Features and
-  defines asked for on a dependency entry are not implemented yet.
+  source build would give the dependency (`B0077` when none is), including the
+  `features` and `define` its manifests ask of it (D1655). Of several variants
+  built alike, the first by name is taken.
 - **Implicit variants.** `debug` and `release` (default features, no defines)
   always exist. The default profile is `debug` (`readBuildProfileFromSection`),
   so publishing only one of them would break half of all consumer builds.
@@ -596,7 +597,7 @@ its existence comes with cross-compiled publishing (N-P4). `lyric build
 triple in the implicit variant of its profile, verified against the lock
 (B0074 to B0077); `lyric restore` follows a library's own dependencies and takes
 `--triple`. `lyric test` links the `debug` variant. A library may itself depend on published ones, whose interfaces its build reads and whose used declarations its record hashes (§4.3).
-`lyric build --lto` (or `[native] lto = true`) links the bitcode archives of the libraries and the standard library, `B0078` when a library has none or its LLVM is newer than the local clang. Features and defines requested on a dependency entry are still to come.
+`lyric build --lto` (or `[native] lto = true`) links the bitcode archives of the libraries and the standard library, `B0078` when a library has none or its LLVM is newer than the local clang. Features and defines requested on a dependency entry take part in choosing the variant (D1655).
 
 Not done yet: the record has no dependency versions (N-P3).
 

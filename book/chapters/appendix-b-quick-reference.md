@@ -1024,7 +1024,7 @@ lyric build --target jvm <file.l>      # writes a runnable foo.jar (NO runtimeco
                                        # self-hosted JVM emitter (`Main-Class` derived from the source
                                        # `package` declaration; runs under `java -jar foo.jar`)
 lyric build --target native <file.l>   # writes a self-contained executable (no extension; <stem>.exe for Windows)
-lyric build --target native --lto      # link with ThinLTO (also [native] lto = true)
+lyric build --target native --lto <file.l>  # link with ThinLTO (also [native] lto = true)
 lyric build --target native --triple x86_64-pc-windows-msvc <file.l>  # Windows x64 (docs/67 G9); cross-compiles from Linux with INCLUDE/LIB set
                                        # via the LLVM backend + clang; --triple cross-compiles,
                                        # --opt 0|1|2|3|s sets the clang -O level. triple/opt default
@@ -1792,6 +1792,10 @@ profile/shape codes); see those docs for their own F-series ranges.
 | `B0076` | `lyric restore` or `build`: a library is depended on at two versions; declare it in `[dependencies]`. |
 | `B0077` | `lyric build`: no published variant of a native library matches the build's settings. |
 | `B0078` | `lyric build --lto`: a library has no bitcode, or its LLVM is newer than the local clang. |
+| `B0079` | Two manifests of a build ask for one dependency with different values of one `define` (D1655). |
+| `B0080` | A dependency entry asks for a feature the dependency does not declare in `[features]`. |
+| `B0081` | A published dependency was not built with a requested feature or define (or records none, or has no JVM build to check). |
+| `B0082` | `define` on a path, workspace or git dependency, which takes its defines from its own `[build.define]`. |
 | `F0052` | `lyric publish` of a package whose manifest says `stability = "incomplete"`: a headline backend is not implemented, so the package is not published. Raised before any DLL lookup or network access (D552). |
 | `F0050` | `--features` names a feature the governing manifest's `[features]` table does not declare (a manifest with no `[features]` table declares none), from `lyric build`, `run`, `test` or `prove`, in project mode and for a single file. Without the check a misspelt name selects nothing and the build silently lacks the feature; the message names the undeclared features and lists the declared ones (#8362). |
 | `F0049` | `--features` on a single source file no manifest applies to (no `--manifest`, and no `lyric.toml` with a `[package]` section in its directory or any parent), from `lyric build`, `run`, `test` or `prove`. Features are declared in a manifest's `[features]` table, so there is nothing to select; declare them in a `lyric.toml` or pass `--manifest` (D182). |

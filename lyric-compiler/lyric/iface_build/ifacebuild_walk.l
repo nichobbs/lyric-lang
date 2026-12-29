@@ -2024,20 +2024,25 @@ pub func withLayoutSensitiveBytes(bytes: in slice[Byte], typeKeys: in List[Strin
   }
 }
 
-/// `bytes`, an interface a package built, with the `[package].version` it was built with recorded (D1573): a backend
-/// knows the version only as it embeds.  An empty `version` records `0.0.0`.  The result is canonical bytes of the same
-/// format; bytes of a format before 16 come back as an error.
-pub func withPackageVersionBytes(bytes: in slice[Byte], version: in String): Result[slice[Byte], String] {
+/// `bytes`, an interface a package built, with what the build was made with recorded: the `[package].version` (D1573,
+/// an empty one records `0.0.0`) and the `@cfg` features and `"KEY=VALUE"` build defines (D1655).  A backend knows these
+/// only as it embeds.  The result is canonical bytes of the same format; bytes of a format before 17 come back as an error.
+pub func withBuildInfoBytes(
+  bytes: in slice[Byte],
+  version: in String,
+  features: in List[String],
+  defines: in List[String],
+): Result[slice[Byte], String] {
   val it = newDefPathInterner()
   match decodeIface(bytes, it) {
     case Ok(i) -> {
-      if i.header.formatVersion < 16 {
+      if i.header.formatVersion < 17 {
         return Err(
-          error = "the interface is format " + toString(i.header.formatVersion) + ", which records no package version"
+          error = "the interface is format " + toString(i.header.formatVersion) + ", which records no build settings"
         )
       }
       val recorded = if version.length == 0 { "0.0.0" } else { version }
-      encodeIface(i.copy(header = i.header.copy(packageVersion = recorded)), it)
+      encodeIface(i.copy(header = i.header.copy(packageVersion = recorded, features = features, defines = defines)), it)
     }
     case Err(msg) -> Err(error = msg)
   }

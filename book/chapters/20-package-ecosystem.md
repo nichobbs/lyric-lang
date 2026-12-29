@@ -33,6 +33,19 @@ The `[package]` fields:
 
 Version constraints are resolved against the NuGet registry (or a compatible private registry).
 
+A dependency entry can also name what the dependency must be built with:
+
+```toml
+[dependencies]
+Store = { version = "1.2.0", features = ["tls"], define = { region = "eu" } }
+```
+
+These are requirements, the same manifest on every target. A source dependency (`path`, `workspace` or `git`) is built
+with the requested features (its `define`s come from its own `[build.define]`). A published one is not rebuilt: a
+native build links the published variant built with exactly those settings, and a `.NET` build checks what the
+published package records and fails (`B0081`) if it was built without them. Requests from every manifest are unioned;
+two values for one define are `B0079`.
+
 ### §20.1.1 Multi-package projects (`[project]`)
 
 A Lyric *project* may contain more than one package — useful when an application is large enough that splitting into `MyApp.Core`, `MyApp.Db`, `MyApp.Web` is clearer than one monolith. Add a `[project]` section to the manifest to declare the project name and choose between two output modes (Phase 5 §M5.1 stage 2c.2 addition):

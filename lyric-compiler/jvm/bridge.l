@@ -659,17 +659,19 @@ func jvmInterfaceTarget(): List[String] {
 func interfaceZipBytes(
   outcomes: in List[IfaceBuild.IfaceOutcome],
   version: in String,
+  features: in List[String],
+  defines: in List[String],
   pkgName: in String,
   problems: in List[Diagnostic],
 ): Option[List[Byte]] {
   match IfaceBuild.builtBytesOf(outcomes) {
-    case Some(bytes) -> match IfaceBuild.withPackageVersionBytes(bytes, version) {
+    case Some(bytes) -> match IfaceBuild.withBuildInfoBytes(bytes, version, features, defines) {
       case Ok(versioned) -> Some(value = utf8SliceToByteList(versioned))
       case Err(why) -> {
         problems.add(
           errorDiagnostic(
             "I0005",
-            "the interface of " + pkgName + " could not record its version: " + why,
+            "the interface of " + pkgName + " could not record its build settings: " + why,
             pointSpan(initialPosition())
           )
         )
@@ -2690,6 +2692,9 @@ record JvmProjectFrontEnd {
   /// Package name -> its file as written and alias-resolved, before wire expansion: where the package's interface takes its
   /// aspect, wire and config templates from (format 15).
   templateFiles: Map[String, SourceFile]
+  /// Package name -> the `@cfg` features it was compiled with, and the build's defines: what its interface records (D1655).
+  featuresByPkg: Map[String, List[String]]
+  recordedDefines: List[String]
 }
 
 // The project front end, its diagnostics sent to `sink`.  None after an error.
@@ -2731,6 +2736,7 @@ func jvmProjectFrontEnd(
   val pkgPathByName: Map[String, String] = newMap()
   // Package name -> its file paths by file id, keyed the same way.
   val pkgFilesByName: Map[String, List[String]] = newMap()
+  val featuresByPkg: Map[String, List[String]] = newMap()
   var psi = 0
   while psi < pkgs.count {
     val psiPkg = pkgs[psi]
@@ -2746,6 +2752,9 @@ func jvmProjectFrontEnd(
     val uf = match pipeParsePackageTo(sink, pipeHeldPackageName(psiPkg.name, psiPkg.sources.count, psiPkg.nameFromManifest), psiPkg.sources, psiPkg.paths, "jvm", psiActive, psiDeclared, jvmProjDefines, pipePackageLabel(psiPkg.name, psiPkg.sources, psiPkg.paths)) {
       case Some(f) -> f
       case None -> return None
+    }
+    if not featuresByPkg.containsKey(dottedPath(uf.packageDecl.path)) {
+      featuresByPkg.add(dottedPath(uf.packageDecl.path), psiActive)
     }
     // A `@plugin` record's package gets its `main` from Lyric.PluginExpand,
     // which runs after this scan.
@@ -3214,7 +3223,9 @@ func jvmProjectFrontEnd(
       stdlibFiles = stdlibFiles,
       stdlibByPkg = stdlibByPkg,
       projectOwners = projectOwners,
-      siblingPackageNames = siblingPackageNames
+      siblingPackageNames = siblingPackageNames,
+      featuresByPkg = featuresByPkg,
+      recordedDefines = BD.effectiveDefines("jvm", defines)
     )
   )
 }
@@ -4224,7 +4235,14 @@ pub func compileProjectToJarBundledWithRestored(
   resourceEntryNames.add(fAnnoName)
   resourceEntryDatas.add(fAnnoData)
   val userIfaceProblems: List[Diagnostic] = newList()
-  val userIfaceBytes = interfaceZipBytes(userIface, jarVersion, dottedPath(uf.packageDecl.path), userIfaceProblems)
+  val userIfaceBytes = interfaceZipBytes(
+    userIface,
+    jarVersion,
+    unwrapOr(mapGet(fe.featuresByPkg, dottedPath(uf.packageDecl.path)), activeFeatures),
+    fe.recordedDefines,
+    dottedPath(uf.packageDecl.path),
+    userIfaceProblems
+  )
   val userNoFiles: List[String] = newList()
   if pipeGateTo(sink, dottedPath(uf.packageDecl.path), userNoFiles, userIfaceProblems) {
     return false
@@ -4308,7 +4326,14 @@ pub func compileProjectToJarBundledWithRestored(
             resourceEntryNames.add(ffAnnoName)
             resourceEntryDatas.add(ffAnnoData)
             val siblingIfaceProblems: List[Diagnostic] = newList()
-            val siblingIfaceBytes = interfaceZipBytes(siblingIface, jarVersion, pkgName, siblingIfaceProblems)
+            val siblingIfaceBytes = interfaceZipBytes(
+              siblingIface,
+              jarVersion,
+              unwrapOr(mapGet(fe.featuresByPkg, pkgName), activeFeatures),
+              fe.recordedDefines,
+              pkgName,
+              siblingIfaceProblems
+            )
             val siblingNoFiles: List[String] = newList()
             if pipeGateTo(sink, pkgName, siblingNoFiles, siblingIfaceProblems) {
               return false

@@ -269,9 +269,11 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 16)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 17)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "verifier: none\n" +
     "compiler:  (unknown build)\n" +
+    "features: \n" +
+    "defines: \n" +
     "annotations: pure\n" +
     "reexports: Std.Collections, Std.Json\n" +
     "version: 0.0.0\n" +
@@ -1059,7 +1061,32 @@ test "a clause that reads a local that is not a parameter fails the write rather
   }
 }
 
-test "format versions 8 to 15 are read, 7 and 16 are not" {
+test "the features and defines of a build round trip, sorted, and are not written before format 17 (D1655)" {
+  val features: List[String] = newList()
+  features.add("zip")
+  features.add("tls")
+  val defines: List[String] = newList()
+  defines.add("region=eu")
+  val i = sample().copy(header = sample().header.copy(features = features, defines = defines))
+  match decodeIface(enc(i, newDefPathInterner()), newDefPathInterner()) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> {
+      assertEqualInt(back.header.features.count, 2, "both features")
+      assertEqual(back.header.features[0], "tls", "sorted")
+      assertEqual(back.header.defines[0], "region=eu", "define")
+    }
+  }
+  val older = i.copy(header = i.header.copy(formatVersion = 16))
+  match decodeIface(enc(older, newDefPathInterner()), newDefPathInterner()) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> {
+      assertEqualInt(back.header.features.count, 0, "format 16 records no features")
+      assertEqualInt(back.header.defines.count, 0, "format 16 records no defines")
+    }
+  }
+}
+
+test "format versions 8 to 16 are read, 7 and 18 are not" {
   val it = newDefPathInterner()
   val i = contractIface(3)
   val v8 = Iface(header = i.header.copy(formatVersion = 8), decls = i.decls, reexports = newList())
@@ -1076,9 +1103,9 @@ test "format versions 8 to 15 are read, 7 and 16 are not" {
     case Ok(_) -> assertTrue(false, "version 7 is not written")
     case Err(_) -> ()
   }
-  val v17 = Iface(header = i.header.copy(formatVersion = 17), decls = i.decls, reexports = newList())
-  match encodeIface(v17, it) {
-    case Ok(_) -> assertTrue(false, "version 17 is not written")
+  val v18 = Iface(header = i.header.copy(formatVersion = 18), decls = i.decls, reexports = newList())
+  match encodeIface(v18, it) {
+    case Ok(_) -> assertTrue(false, "version 18 is not written")
     case Err(_) -> ()
   }
 }

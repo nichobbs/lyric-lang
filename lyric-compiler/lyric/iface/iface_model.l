@@ -97,6 +97,10 @@ pub record IfHeader {
   /// A rule that trusts an interface because the same compiler wrote it treats an empty value, or one ending `-dirty`, as never
   /// equal.
   compilerBuildId: String = ""
+  /// The `@cfg` features the package was built with (format version 17, D1655); empty for an older interface.
+  features: List[String] = newList()
+  /// The `"KEY=VALUE"` build defines it was built with (format version 17, D1655); empty for an older interface.
+  defines: List[String] = newList()
   /// The `[package].version` the package was built with (format version 16, D1573), `0.0.0` when the build had none: what a
   /// consumer records in its assembly references and `builtAgainst` entries.  A format-16 interface with an empty value is
   /// malformed.

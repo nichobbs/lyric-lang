@@ -67,6 +67,7 @@ pub func buildWorkspaceDeps(
   target: in Emitter.CompileTarget,
   cliFeatures: in List[String],
   noDefaultFeatures: in Bool,
+  requirements: in Map[String, Mf.DepRequirement] = newMap(),
 ): (List[String], Bool, Option[Ws.WorkspaceContext]) {
   val result: List[String] = newList()
   var hadError = false
@@ -129,7 +130,16 @@ pub func buildWorkspaceDeps(
         // A source generator is built and run by `resolveGenerators`, not
         // linked (D150).
         case Some(depDir) -> if not isGeneratorDep(depDir) {
-          val buildResult = buildWorkspaceDep(dep.name, depDir, target, cliFeatures, noDefaultFeatures, versionOpt, buildStack)
+          val buildResult = buildWorkspaceDep(
+            dep.name,
+            depDir,
+            target,
+            cliFeatures,
+            noDefaultFeatures,
+            versionOpt,
+            buildStack,
+            requirements
+          )
           match buildResult {
             case Ok(dllPath) -> {
               if not stringListContains(seen, dep.name) {
@@ -398,6 +408,7 @@ func collectDepPackageFeatures(
   noDefaultFeatures: in Bool,
   target: in Emitter.CompileTarget,
   into: in List[Pipe.PackageFeatureSet],
+  requirements: in Map[String, Mf.DepRequirement] = newMap(),
 ): Unit {
   val depToml = Path.join(depDir, "lyric.toml")
   match File.readText(depToml) {
@@ -409,7 +420,8 @@ func collectDepPackageFeatures(
           match depMf.project {
             case None -> ()
             case Some(proj) -> {
-              val (active, declared) = resolveManifestFeatures(depMfText, depToml, cliFeatures, noDefaultFeatures, false, target)
+              val asked = withRequestedFeatures(cliFeatures, requirements, dirRequirementKey(depDir))
+              val (active, declared) = resolveManifestFeatures(depMfText, depToml, asked, noDefaultFeatures, false, target)
               for pkgEntry in proj.packages {
                 var known = false
                 for existing in into {
@@ -447,6 +459,7 @@ func collectTransitiveDepSources(
   pkgs: in List[Emitter.ProjectPackage],
   features: in List[Pipe.PackageFeatureSet],
   linksSatellites: in Bool,
+  requirements: in Map[String, Mf.DepRequirement] = newMap(),
 ): Bool {
   var unsupported = false
   val wsCtx: Option[Ws.WorkspaceContext] = Ws.findWorkspaceRoot(mfDir)
@@ -486,7 +499,7 @@ func collectTransitiveDepSources(
           }
           if not collected {
             collectDepTemplateSources(depDir, depMf.packageSection.name, pkgs, nativePrebuiltDirFor(target))
-            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, features)
+            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, features, requirements)
           }
           if targetIsNative(target) and nativeUnsupportedDeps(depMf, lf, linksSatellites) {
             unsupported = true
@@ -565,6 +578,7 @@ func buildWorkspaceDep(
   noDefaultFeatures: in Bool,
   versionConstraint: in Option[String],
   buildStack: in List[String],
+  requirements: in Map[String, Mf.DepRequirement] = newMap(),
 ): Result[String, String] {
   // Check for circular dependencies: is depName already being built?
   var isCycle = false
@@ -614,11 +628,12 @@ func buildWorkspaceDep(
   }
   val depBinDir = Path.join(depDir, "bin")
   val dllPath = Path.join(depBinDir, dllName)
+  val ownFeatures = withRequestedFeatures(cliFeatures, requirements, dirRequirementKey(depDir))
 
   // Check if DLL exists and is up-to-date (not stale).
   val dllExists = File.fileExists(dllPath)
   if dllExists {
-    val dllIsStale = checkDllIsStale(dllPath, depToml, depDir, cliFeatures, noDefaultFeatures, target)
+    val dllIsStale = checkDllIsStale(dllPath, depToml, depDir, ownFeatures, noDefaultFeatures, target, requirements)
     if not dllIsStale {
       return Ok(value = dllPath)
     }
@@ -666,7 +681,8 @@ func buildWorkspaceDep(
     // this call site, so let buildProject resolve it internally as before.
     None,
     // no user --define for a transitively-built workspace dep
-    newList()
+    newList(),
+    Some(value = requirements)
   )
 
   buildStack.removeAt(buildStack.count - 1)
@@ -680,7 +696,7 @@ func buildWorkspaceDep(
   // `--features`/`--target` change even though nothing on disk under
   // `depDir` was touched.
   if File.fileExists(dllPath) {
-    writeFeatureStamp(dllPath, cliFeatures, noDefaultFeatures, target)
+    writeFeatureStamp(dllPath, ownFeatures, noDefaultFeatures, target, requirements)
     Ok(value = dllPath)
   } else {
     Err(error = "build succeeded but DLL not found at " + dllPath)
@@ -705,13 +721,14 @@ pub func checkDllIsStale(
   cliFeatures: in List[String],
   noDefaultFeatures: in Bool,
   target: in Emitter.CompileTarget,
+  requirements: in Map[String, Mf.DepRequirement] = newMap(),
 ): Bool {
   // Check if DLL exists.
   if not File.fileExists(dllPath) {
     return true
   }
 
-  if featureStampIsStale(dllPath, cliFeatures, noDefaultFeatures, target) {
+  if featureStampIsStale(dllPath, cliFeatures, noDefaultFeatures, target, requirements) {
     return true
   }
 
@@ -776,7 +793,10 @@ func featureStampPath(dllPath: in String): String {
 // line SORTED — so `--features a,b` and `--features b,a` produce an
 // identical stamp and never spuriously invalidate each other's cache.
 func featureStampContents(
-  cliFeatures: in List[String], noDefaultFeatures: in Bool, target: in Emitter.CompileTarget
+  cliFeatures: in List[String],
+  noDefaultFeatures: in Bool,
+  target: in Emitter.CompileTarget,
+  requirements: in Map[String, Mf.DepRequirement],
 ): String {
   val sorted = sortFileList(cliFeatures)
   val noDefFlag = if noDefaultFeatures { "1" } else { "0" }
@@ -785,6 +805,17 @@ func featureStampContents(
   while i < sorted.count {
     body = body + sorted[i] + "\n"
     i += 1
+  }
+  // What the build asks of the dependency's own dependencies changes what it is compiled against (D1655).
+  val asked: List[String] = newList()
+  for key in mapKeys(requirements) {
+    val req = requirements[key]
+    val features = Str.join(",", sortFileList(req.features).toArray())
+    val defines = Str.join(",", sortFileList(req.defines).toArray())
+    asked.add(key + " " + features + " " + defines)
+  }
+  for line in sortFileList(asked) {
+    body = body + "asks " + line + "\n"
   }
   body
 }
@@ -796,8 +827,9 @@ pub func writeFeatureStamp(
   cliFeatures: in List[String],
   noDefaultFeatures: in Bool,
   target: in Emitter.CompileTarget,
+  requirements: in Map[String, Mf.DepRequirement] = newMap(),
 ): Unit {
-  match File.writeText(featureStampPath(dllPath), featureStampContents(cliFeatures, noDefaultFeatures, target)) {
+  match File.writeText(featureStampPath(dllPath), featureStampContents(cliFeatures, noDefaultFeatures, target, requirements)) {
     case Ok(_) -> ()
     // A stamp-write failure degrades to "always stale next time" (the stamp
     // file stays absent/stale), never a build failure — writing a cache
@@ -815,6 +847,7 @@ func featureStampIsStale(
   cliFeatures: in List[String],
   noDefaultFeatures: in Bool,
   target: in Emitter.CompileTarget,
+  requirements: in Map[String, Mf.DepRequirement],
 ): Bool {
   val stampPath = featureStampPath(dllPath)
   if not File.fileExists(stampPath) {
@@ -822,7 +855,7 @@ func featureStampIsStale(
   }
   match File.readText(stampPath) {
     case Err(_) -> true
-    case Ok(existing) -> existing != featureStampContents(cliFeatures, noDefaultFeatures, target)
+    case Ok(existing) -> existing != featureStampContents(cliFeatures, noDefaultFeatures, target, requirements)
   }
 }
 
@@ -913,6 +946,8 @@ pub record ResolvedManifestDeps {
   /// when bundled from source (`collectDepPackageFeatures`); pass as
   /// `EmitProjectRequest.packageFeatures`.
   depPackageFeatures: List[Pipe.PackageFeatureSet]
+  /// What the build's manifests ask of each dependency (D1655).
+  requirements: Map[String, Mf.DepRequirement] = newMap()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1338,8 +1373,9 @@ pub func resolveManifestDependencies(
   target: in Emitter.CompileTarget,
   cliFeatures: in List[String],
   noDefaultFeatures: in Bool,
+  knownRequirements: in Option[Map[String, Mf.DepRequirement]] = None,
 ): ResolvedManifestDeps {
-  resolveManifestDependenciesAs("build", manifest, mfPath, target, cliFeatures, noDefaultFeatures)
+  resolveManifestDependenciesAs("build", manifest, mfPath, target, cliFeatures, noDefaultFeatures, knownRequirements)
 }
 
 /// `resolveManifestDependencies` for the command `cmd` (`"build"`,
@@ -1351,6 +1387,8 @@ pub func resolveManifestDependenciesAs(
   target: in Emitter.CompileTarget,
   cliFeatures: in List[String],
   noDefaultFeatures: in Bool,
+  // The requirements of the build this manifest is a source dependency of; None collects them from this manifest.
+  knownRequirements: in Option[Map[String, Mf.DepRequirement]] = None,
 ): ResolvedManifestDeps {
   val mfDir = Path.dirname(mfPath)
   val restoredDlls: List[String] = newList()
@@ -1360,8 +1398,34 @@ pub func resolveManifestDependenciesAs(
   var hadUnbuiltLocalDep = false
   var hadUnsupportedDep = false
 
-  val (wsDepDlls, wsHadError, wsCtxOpt) = buildWorkspaceDeps(manifest, mfPath, target, cliFeatures, noDefaultFeatures)
-  if wsHadError {
+  var requirements: Map[String, Mf.DepRequirement] = newMap()
+  var requirementError = ""
+  match knownRequirements {
+    case Some(known) -> {
+      requirements = known
+    }
+    case None -> match collectDepRequirements(manifest, mfDir, target) {
+      case Ok(found) -> {
+        requirements = found
+      }
+      case Err(why) -> {
+        requirementError = why
+      }
+    }
+  }
+  if requirementError.length > 0 {
+    printErr(cmd + ": " + requirementError)
+  }
+
+  val (wsDepDlls, wsHadError, wsCtxOpt) = buildWorkspaceDeps(
+    manifest,
+    mfPath,
+    target,
+    cliFeatures,
+    noDefaultFeatures,
+    requirements
+  )
+  if wsHadError or requirementError.length > 0 {
     return ResolvedManifestDeps(
       restoredDlls = restoredDlls,
       depTemplateSrcs = depTemplatePkgsList,
@@ -1417,6 +1481,17 @@ pub func resolveManifestDependenciesAs(
                   // Native, like Jvm, compiles the dependency from the source
                   // collected below (#7833), so its DLL does not matter.
                   val dllMatters = not compilesDepsFromSource(target)
+                  // A path dependency's DLL is the user's to build, unless the build asks features of it (D1655):
+                  // then it is built here with them.
+                  if dllMatters and requirements.containsKey(dirRequirementKey(depDir)) {
+                    match buildWorkspaceDep(dep.name, depDir, target, cliFeatures, noDefaultFeatures, None, newList(), requirements) {
+                      case Ok(_) -> ()
+                      case Err(msg) -> {
+                        printErr(cmd + ": dep '" + dep.name + "': " + msg)
+                        hadUnbuiltLocalDep = true
+                      }
+                    }
+                  }
                   // #6697: `dllMatters` also gates whether an EXISTING `.dll`
                   // is added to `restoredDlls` at all — not just whether a
                   // MISSING one is fatal. `bin/<name>.dll` here is always an
@@ -1460,7 +1535,7 @@ pub func resolveManifestDependenciesAs(
                   // Every caller stops on the flag before compiling (#8574); both the
                   // single-file and `--manifest` paths are exercised by
                   // `jvm_path_dependency_self_test.l`'s "unreadable source" tests.
-                  collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, depPackageFeatures)
+                  collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, depPackageFeatures, requirements)
                   match depMf.project {
                     case Some(proj) -> {
                       var pki = 0
@@ -1523,7 +1598,7 @@ pub func resolveManifestDependenciesAs(
           case None -> ()
           case Some(depDir) -> if not isGeneratorDep(depDir) {
             collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList, nativePrebuiltDirFor(target))
-            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, depPackageFeatures)
+            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, depPackageFeatures, requirements)
           }
         }
       }
@@ -1534,7 +1609,7 @@ pub func resolveManifestDependenciesAs(
           case None -> ()
           case Some(depDir) -> if not isGeneratorDep(depDir) {
             collectDepTemplateSources(depDir, dep.name, depTemplatePkgsList, nativePrebuiltDirFor(target))
-            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, depPackageFeatures)
+            collectDepPackageFeatures(depDir, cliFeatures, noDefaultFeatures, target, depPackageFeatures, requirements)
           }
         }
       }
@@ -1593,7 +1668,8 @@ pub func resolveManifestDependenciesAs(
       target,
       depTemplatePkgsList,
       depPackageFeatures,
-      cmd == "build"
+      cmd == "build",
+      requirements
     )
     if transitiveUnsupported {
       hadUnsupportedDep = true
@@ -1614,7 +1690,8 @@ pub func resolveManifestDependenciesAs(
     hadUnbuiltLocalDep = hadUnbuiltLocalDep,
     hadUnsupportedDep = hadUnsupportedDep,
     nativeLibs = depNativeLibs,
-    depPackageFeatures = depPackageFeatures
+    depPackageFeatures = depPackageFeatures,
+    requirements = requirements
   )
 }
 

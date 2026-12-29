@@ -77,6 +77,17 @@ test "a plain (un-annotated) val is untouched by the pass" {
 }
 
 // ── decodeDefines unit coverage (the CLI/bridge `List[String]` -> Define path) ──
+test "effectiveDefines lists each key once, with the winning value and the fallbacks (D1655)" {
+  val kvs: List[String] = newList()
+  kvs.add("region=us")
+  kvs.add("region=eu")
+  val got = BD.effectiveDefines("dotnet", kvs)
+  assertEqual(got.count.toString(), "3", "region, the target and the profile")
+  assertEqual(got[0], "build_profile=debug", "fallback profile")
+  assertEqual(got[1], "region=eu", "the later value wins")
+  assertEqual(got[2], "target=dotnet", "the target")
+}
+
 test "decodeDefines parses KEY=VALUE" {
   val kvs: List[String] = newList()
   kvs.add("greeting=hello")

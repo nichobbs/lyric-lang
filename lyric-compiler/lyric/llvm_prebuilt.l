@@ -416,7 +416,7 @@ pub func declHashes(i: in Iface, it: in DefPathInterner): Map[String, String] {
           view.add(abiView(d, rank))
         }
         val header = IfHeader(
-          formatVersion = ifaceFormatVersion,
+          formatVersion = ifaceSurfaceVersion,
           pkg = i.header.pkg,
           builtAgainst = newList(),
           verification = IfRuntimeChecked,

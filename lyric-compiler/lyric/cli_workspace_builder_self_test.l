@@ -1144,3 +1144,145 @@ test "duplicatePackageProblems: two dependencies providing one package is B0065,
     "the error names the package: " + problems[0]
   )
 }
+
+// ── `features` and `define` on a dependency entry (D1655) ────────────────────
+func writeFeatureLib(root: in String): String {
+  val libDir = Path.join(root, "lib")
+  match File.createDir(Path.join(libDir, "src")) {
+    case Ok(_) -> ()
+    case Err(e) -> panic("cannot create " + libDir + ": " + IOError.message(e))
+  }
+  writeFileOrPanic(
+    Path.join(libDir, "lyric.toml"),
+    "[package]\nname = \"Fixture.FeatLib\"\nversion = \"1.0.0\"\n\n" +
+      "[project]\nname = \"Fixture.FeatLib\"\noutput = \"single\"\noutput_assembly = \"Fixture.FeatLib.dll\"\n\n" +
+      "[project.packages]\n\"Fixture.FeatLib\" = \"src/lib.l\"\n\n[features]\ndefault = []\ntls = []\n"
+  )
+  writeFileOrPanic(
+    Path.join(libDir, "src/lib.l"),
+    "package Fixture.FeatLib\n\n" + "@cfg(feature = \"tls\")\npub func secured(): String {\n  \"tls\"\n}\n\n" +
+      "pub func plain(): String {\n  \"plain\"\n}\n"
+  )
+  libDir
+}
+
+func appManifestText(dependency: in String): String {
+  "[package]\nname = \"Fixture.FeatApp\"\nversion = \"0.1.0\"\n\n" +
+    "[project]\nname = \"Fixture.FeatApp\"\noutput = \"single\"\noutput_assembly = \"Fixture.FeatApp.dll\"\n\n" +
+    "[project.packages]\n\"Fixture.FeatApp\" = \"src/app.l\"\n\n[dependencies]\n" +
+    dependency +
+    "\n"
+}
+
+func parseFixture(text: in String): Mf.Manifest {
+  match Mf.parseManifest(text, "lyric.toml") {
+    case Ok(m) -> m
+    case Err(e) -> panic("cannot parse fixture manifest: " + Mf.ManifestError.message(e))
+  }
+}
+
+func expectRequirementError(dependency: in String, root: in String, code: in String): Unit {
+  val manifest = parseFixture(appManifestText(dependency))
+  match Cli.collectDepRequirements(manifest, Path.join(root, "app"), Emitter.Dotnet) {
+    case Ok(_) -> assertTrue(false, "expected " + code + " for " + dependency)
+    case Err(why) -> assertTrue(Str.contains(why, code), why)
+  }
+}
+
+test "a source dependency is built with the features asked of it, and define or an unknown feature is an error (D1655)" {
+  val root = freshTempDir("depfeat-source")
+  defer {
+    cleanup(root)
+  }
+  writeFeatureLib(root)
+  val appDir = Path.join(root, "app")
+  match File.createDir(Path.join(appDir, "src")) {
+    case Ok(_) -> ()
+    case Err(e) -> panic("cannot create " + appDir + ": " + IOError.message(e))
+  }
+  writeFileOrPanic(
+    Path.join(appDir, "lyric.toml"),
+    appManifestText("\"Fixture.FeatLib\" = { path = \"../lib\", features = [\"tls\"] }")
+  )
+  writeFileOrPanic(
+    Path.join(appDir, "src/app.l"),
+    "package Fixture.FeatApp\n\nimport Fixture.FeatLib\n\npub func run(): String {\n  secured()\n}\n"
+  )
+  val noFeatures: List[String] = newList()
+  val noDefines: List[String] = newList()
+  val noPre: Option[Cli.ResolvedManifestDeps] = None
+  val rc = Cli.buildProject(
+    Path.join(appDir, "lyric.toml"),
+    None,
+    Emitter.Dotnet,
+    noFeatures,
+    false,
+    false,
+    true,
+    None,
+    noPre,
+    noDefines
+  )
+  assertEqualInt(rc, 0, "the app sees the function gated on the requested feature")
+
+  expectRequirementError("\"Fixture.FeatLib\" = { path = \"../lib\", features = [\"nope\"] }", root, "B0080")
+  expectRequirementError("\"Fixture.FeatLib\" = { path = \"../lib\", define = { region = \"eu\" } }", root, "B0082")
+}
+
+test "a published .NET dependency must have been built with what is asked of it (D1655)" {
+  val root = freshTempDir("depfeat-published")
+  val packages = Path.join(root, "packages")
+  val previous = Environment.getVarOrDefault("NUGET_PACKAGES", "")
+  Environment.setVar("NUGET_PACKAGES", packages)
+  defer {
+    Environment.setVar("NUGET_PACKAGES", previous)
+    cleanup(root)
+  }
+  val libDir = writeFeatureLib(root)
+  val tls: List[String] = newList()
+  tls.add("tls")
+  val defines: List[String] = newList()
+  defines.add("region=eu")
+  val noPre: Option[Cli.ResolvedManifestDeps] = None
+  val rc = Cli.buildProject(
+    Path.join(libDir, "lyric.toml"),
+    None,
+    Emitter.Dotnet,
+    tls,
+    false,
+    false,
+    true,
+    None,
+    noPre,
+    defines
+  )
+  assertEqualInt(rc, 0, "the library builds")
+  val target = Path.join(packages, "fixture.featlib/1.0.0/lib/net11.0")
+  match File.createDir(target) {
+    case Ok(_) -> ()
+    case Err(e) -> panic("cannot create " + target + ": " + IOError.message(e))
+  }
+  val built = File.readBytesOrPanic(Path.join(libDir, "bin/Fixture.FeatLib.dll"))
+  match File.writeBytes(Path.join(target, "Fixture.FeatLib.dll"), built) {
+    case Ok(_) -> ()
+    case Err(e) -> panic("cannot copy the library: " + IOError.message(e))
+  }
+
+  val met = parseFixture(
+    appManifestText(
+      "\"Fixture.FeatLib\" = { version = \"1.0.0\", features = [\"tls\"], define = { region = \"eu\" } }"
+    )
+  )
+  match Cli.collectDepRequirements(met, root, Emitter.Dotnet) {
+    case Ok(_) -> ()
+    case Err(why) -> assertTrue(false, why)
+  }
+  val appDir = Path.join(root, "app")
+  expectRequirementError("\"Fixture.FeatLib\" = { version = \"1.0.0\", define = { region = \"us\" } }", root, "B0081")
+  expectRequirementError("\"Fixture.FeatLib\" = { version = \"1.0.0\", features = [\"zip\"] }", root, "B0081")
+  expectRequirementError("\"Fixture.Missing\" = { version = \"1.0.0\", features = [\"tls\"] }", root, "B0081")
+  match Cli.collectDepRequirements(met, appDir, Emitter.Jvm) {
+    case Ok(_) -> assertTrue(false, "there is no JVM build to check")
+    case Err(why) -> assertTrue(Str.contains(why, "B0081"), why)
+  }
+}

@@ -1,6 +1,6 @@
 # D1655: `features` and `define` on a dependency entry are requirements (docs/76 §8.3)
 
-**Status:** accepted; not implemented. Owner ruling, 2026-12-29. Amends Q-features-001 (docs/24 §8).
+**Status:** accepted; implemented. Owner ruling, 2026-12-29. Amends Q-features-001 (docs/24 §8).
 
 ## Context
 
@@ -14,3 +14,7 @@ D1564 accepted `features` and `define` keys on a `[dependencies]` entry and docs
 4. To check (3), a package interface records the features and defines its build was made with (format 17). Consumers still accept format 16, which records neither.
 5. Feature selection on a published binary stays closed: the keys never change what a published package contains.
 6. A path, workspace or git dependency is built from source (docs/24 §2.3). Requested features are enabled in it, added to its defaults and the root's explicit `--features`, and requests from all dependents are unioned. `define` on such an entry is an error: a source dependency takes its defines from its own `[build.define]`.
+7. Diagnostics: `B0079` conflicting defines, `B0080` a requested feature the dependency does not declare, `B0081` a published build that lacks or does not record a requested setting, `B0082` `define` on a source dependency.
+8. A published library whose dependency entries carry either key ships its `lyric.toml` in its main package as `lyric-manifest/lyric.toml`, and a consumer unions what those ask for with its own requests (a native library already ships `lyric-native/lyric.toml`). Every dependency of a published manifest is read as a registry dependency of that name, whatever form it was written in. Without this a .NET consumer could raise a transitive dependency to a version built without what its dependent needs and nothing would notice.
+9. The hashes that decide whether a dependency's surface or a native record changed are written at format 16, so format 17 does not report every older dependency as changed.
+10. On `--target jvm` a registry dependency is not usable (registry packages are built for .NET only), so any request on one is `B0081`.
