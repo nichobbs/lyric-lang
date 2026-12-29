@@ -1398,6 +1398,8 @@ pub func compileToMsilWithVersion(
     singleFileLayoutKeys,
     pkg.items,
     resourceVersion,
+    noCfgFeatures,
+    BD.effectiveDefines("dotnet", defines),
     linkageProblems
   )
   if DiagUtil.diagReportAndAbort(linkageProblems) {
@@ -1453,6 +1455,9 @@ record ParsedUserPkg {
   files: List[String]
   ioForbiddenReason: String
   proofs: Option[PackageProofs] = None
+  /// What the package is built with, which its interface records (D1655).
+  features: List[String] = newList()
+  defines: List[String] = newList()
 }
 
 /// Compile a list of packages into ONE bundled .NET PE DLL using the
@@ -2302,6 +2307,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       projTirBundle.layoutTypeKeys,
       projInstItems,
       packageVersion,
+      parsedPkgs[ei].features,
+      parsedPkgs[ei].defines,
       linkageProblems
     )
     if pipeGateTo(sink, parsedPkgs[ei].label, parsedPkgs[ei].files, linkageProblems) {
@@ -2939,7 +2946,9 @@ func projectFrontEnd(
         label = pkgLabel,
         files = pkg.paths,
         ioForbiddenReason = pkg.ioForbiddenReason,
-        proofs = pkg.proofs
+        proofs = pkg.proofs,
+        features = pkgActive,
+        defines = BD.effectiveDefines(targetName, BD.withWellKnownDefines(packageVersion, defines))
       )
     )
     pi = pi + 1
@@ -3051,7 +3060,9 @@ func projectFrontEnd(
       label = wep.label,
       files = wep.files,
       ioForbiddenReason = wep.ioForbiddenReason,
-      proofs = wep.proofs
+      proofs = wep.proofs,
+      features = wep.features,
+      defines = wep.defines
     )
     wei = wei + 1
   }
@@ -3656,6 +3667,8 @@ func embedLyricInterface(
   layoutKeys: in List[String],
   instItems: in List[MPackageItem],
   version: in String,
+  features: in List[String],
+  defines: in List[String],
   problems: in List[Diagnostic],
 ): Unit {
   match IfaceBuild.builtBytesOf(outcomes) {
@@ -3669,12 +3682,12 @@ func embedLyricInterface(
       for problem in withInstances.problems {
         problems.add(errorDiagnostic(problem.code, problem.message, Span(startPos = p, endPos = p)))
       }
-      match IfaceBuild.withPackageVersionBytes(withInstances.bytes, version) {
+      match IfaceBuild.withBuildInfoBytes(withInstances.bytes, version, features, defines) {
         case Ok(versioned) -> embedResourceBytes(lctx, versioned, "Lyric.Interface." + pkgName)
         case Err(why) -> problems.add(
           errorDiagnostic(
             "I0005",
-            "the interface of " + pkgName + " could not record its version: " + why,
+            "the interface of " + pkgName + " could not record its build settings: " + why,
             Span(startPos = p, endPos = p)
           )
         )

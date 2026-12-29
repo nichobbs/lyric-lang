@@ -83,6 +83,8 @@ pub record VEnv {
   // instead of an unrelated new value, so the callee's `ensures:` about the
   // parameter reach the caller (#8111).
   pub outPosts: Map[String, Term]
+  // What a call may write through the values it reaches (#10461).
+  pub heap: HeapInfo
   // Copy helpers — use explicit names list to avoid iterating Map.keys on a
   // TypeBuilderInstantiation, which generates invalid IL.
 }
@@ -494,7 +496,8 @@ pub func envEmpty(callees: in Map[String, FunctionDecl], symbols: in List[Symbol
     cyclic = cyclic,
     valueTypes = valueTypes,
     typeParams = typeParams,
-    outPosts = outPosts
+    outPosts = outPosts,
+    heap = emptyHeapInfo()
   )
 }
 
@@ -534,7 +537,8 @@ pub func envBind(name: in String, info: in SortInfo, env: in VEnv): VEnv {
     cyclic = env.cyclic,
     valueTypes = env.valueTypes,
     typeParams = env.typeParams,
-    outPosts = env.outPosts
+    outPosts = env.outPosts,
+    heap = env.heap
   )
 }
 
@@ -573,7 +577,8 @@ pub func envBindTerm(name: in String, term: in Term, info: in SortInfo, env: in 
     cyclic = env.cyclic,
     valueTypes = env.valueTypes,
     typeParams = env.typeParams,
-    outPosts = env.outPosts
+    outPosts = env.outPosts,
+    heap = env.heap
   )
 }
 
@@ -725,7 +730,8 @@ func envUnbind(name: in String, env: in VEnv): VEnv {
     cyclic = env.cyclic,
     valueTypes = env.valueTypes,
     typeParams = env.typeParams,
-    outPosts = env.outPosts
+    outPosts = env.outPosts,
+    heap = env.heap
   )
 }
 
@@ -1339,6 +1345,7 @@ func varlessEnv(env: in VEnv): VEnv {
     cyclic = env.cyclic,
     valueTypes = env.valueTypes,
     typeParams = env.typeParams,
-    outPosts = env.outPosts
+    outPosts = env.outPosts,
+    heap = env.heap
   )
 }

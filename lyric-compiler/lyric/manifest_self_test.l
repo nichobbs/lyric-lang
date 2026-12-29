@@ -1653,3 +1653,54 @@ test "[native.variants] tables are read and checked (docs/76 §8.3)" {
   }
   assertTrue(isErr(parseManifest(many, "lyric.toml")), "more than 6 declared")
 }
+
+test "a dependency entry carries the features and defines it requires (D1655)" {
+  val head = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n"
+  val m = parseOk(
+    head +
+      "\"Acme.Lib\" = { version = \"1.0.0\", features = [\"tls\", \"zip\"], define = { region = \"eu\" } }\n" +
+      "Plain = \"2.0.0\"\n"
+  )
+  assertEqualInt(m.deps.count, 2, "two dependencies")
+  assertEqualInt(m.deps[0].features.count, 2, "both features")
+  assertEqual(m.deps[0].features[1], "zip", "feature name")
+  assertEqual(m.deps[0].defines[0], "region=eu", "define")
+  assertEqualInt(m.deps[1].features.count, 0, "none by default")
+  assertEqualInt(m.deps[1].defines.count, 0, "none by default")
+}
+
+test "a malformed features or define key on a dependency is an error, never ignored (D1655)" {
+  val head = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"A\" = { version = \"1.0.0\", "
+  assertTrue(isErr(parseManifest(head + "features = \"tls\" }\n", "lyric.toml")), "a string for features")
+  assertTrue(isErr(parseManifest(head + "features = [\"\"] }\n", "lyric.toml")), "an empty feature name")
+  assertTrue(isErr(parseManifest(head + "define = \"a\" }\n", "lyric.toml")), "a string for define")
+  assertTrue(isErr(parseManifest(head + "define = { region = true } }\n", "lyric.toml")), "a non-string value")
+  assertTrue(isErr(parseManifest(head + "define = { a = { b = \"c\" } } }\n", "lyric.toml")), "nesting two deep")
+}
+
+func depName(d: in DependencyEntry): Option[String] {
+  Some(value = d.name)
+}
+
+test "requests for one dependency are unioned and a conflicting define is B0079 (D1655)" {
+  val head = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n"
+  val a = parseOk(head + "\"A\" = { version = \"1\", features = [\"x\"], define = { region = \"eu\" } }\n")
+  val b = parseOk(
+    head +
+      "\"A\" = { version = \"1\", features = [\"x\", \"y\"], define = { region = \"eu\", tier = \"1\" } }\n"
+  )
+  val c = parseOk(head + "\"A\" = { version = \"1\", define = { region = \"us\" } }\n")
+  val into: Map[String, DepRequirement] = newMap()
+  assertTrue(isOk(addDepRequirements(into, a.deps, "app", depName)), "first")
+  assertTrue(isOk(addDepRequirements(into, b.deps, "lib", depName)), "second")
+  assertEqualInt(into["A"].features.count, 2, "union of features")
+  assertEqualInt(into["A"].defines.count, 2, "union of defines")
+  match addDepRequirements(into, c.deps, "other", depName) {
+    case Err(why) -> {
+      assertTrue(Str.contains(why, "B0079"), why)
+      assertTrue(Str.contains(why, "'app'"), why)
+      assertTrue(Str.contains(why, "'other'"), why)
+    }
+    case Ok(_) -> assertTrue(false, "a conflicting define is an error")
+  }
+}

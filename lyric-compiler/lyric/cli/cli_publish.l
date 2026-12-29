@@ -838,7 +838,8 @@ func cmdPublish(argv: in slice[String]): Int {
     absDllPath,
     dllBase,
     Mf.packageTargetTags(pkg),
-    match satellites { case Some(set) -> set.indexFileElement; case None -> "" }
+    (match satellites { case Some(set) -> set.indexFileElement; case None -> "" }) +
+      publishedManifestElement(manifest, mfPath)
   )
 
   match satellites {

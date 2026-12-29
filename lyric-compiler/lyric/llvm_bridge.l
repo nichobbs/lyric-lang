@@ -354,6 +354,17 @@ func collectFnBodyKeys(decl: in FunctionDecl, acc: in List[String], rc: in Map[S
       }
     }
   }
+  // The typed IR checks a function's contract clauses in its body, so what a
+  // clause calls is reachable whenever the function is.
+  for clause in decl.contracts {
+    match clause {
+      case CCRequires(ex, _) -> collectCallKeys(ex, acc, rc)
+      case CCEnsures(ex, _) -> collectCallKeys(ex, acc, rc)
+      case CCWhen(ex, _) -> collectCallKeys(ex, acc, rc)
+      case CCDecreases(_, _) -> ()
+      case CCRaises(_, _) -> ()
+    }
+  }
   match decl.body {
     case Some(fb) -> {
       match fb {
@@ -1618,16 +1629,14 @@ pub func compileToNativeWithFeatures(
       match mapGet(stdlibByPkg, pkg) {
         case Some(f) -> {
           // Stdlib contracts are always enabled regardless of the consumer's
-          // [contracts] enabled setting (#7748); stdlib authors'
-          // contracts run in all cases. User package contracts are governed
-          // by the manifest setting above (via MiddleEndOptions).
+          // [contracts] enabled setting (#7748); the typed IR lowers them, and
+          // the reachability walk reads the clauses themselves.
           val stdChecked = match checkBundledStdlibPackage(pkg, f, stdlib) {
             case Some(lowered) -> lowered
             case None -> return false
           }
-          val stdElaborated = elaborateFileWithInterfaces(stdChecked, newList(), true)
           // `formatN` lowers here too (#7984), and links `Std.String` in.
-          val stdFormatted = pipeLowerFormatBuiltins(stdElaborated)
+          val stdFormatted = pipeLowerFormatBuiltins(normalizeDeclarations(stdChecked, newList()))
           if pipeUsesFormatBuiltin(stdFormatted) {
             worklist.add("Std.String")
           }
@@ -2317,8 +2326,13 @@ func compileNativeProject(
     // given the package's own aliases only, so imported ones are spelled here.
     val typed = resolveProjectTypeAliasesNative(checked, ownFiles0)
     ownFiles.add(lowerConfigBlocksNative(withGenericItems(qualifyDefaultCallees(typed, optsCallees), optsGenericItems)))
+    val ownFeatures = match (if mei < pk.count { pk[mei].features } else { None }) {
+      case Some(pf) -> pf.active
+      case None -> activeFeatures
+    }
+    val recordedDefines = BD.effectiveDefines("native", BD.withWellKnownDefines(packageVersion, defines))
     match IfaceBuild.builtBytesOf(optsIface) {
-      case Some(bytes) -> match IfaceBuild.withPackageVersionBytes(bytes, packageVersion) {
+      case Some(bytes) -> match IfaceBuild.withBuildInfoBytes(bytes, packageVersion, ownFeatures, recordedDefines) {
         case Ok(versioned) -> {
           val name = dottedPath(ownFiles0[mei].packageDecl.path)
           if ownLibrary {
@@ -2412,9 +2426,8 @@ func compileNativeProject(
             case Some(lowered) -> lowered
             case None -> return false
           }
-          val stdElaborated = elaborateFileWithInterfaces(stdChecked, newList(), true)
           // `formatN` lowers here too (#7984), and links `Std.String` in.
-          val stdFormatted = pipeLowerFormatBuiltins(stdElaborated)
+          val stdFormatted = pipeLowerFormatBuiltins(normalizeDeclarations(stdChecked, newList()))
           if pipeUsesFormatBuiltin(stdFormatted) {
             worklist.add("Std.String")
           }

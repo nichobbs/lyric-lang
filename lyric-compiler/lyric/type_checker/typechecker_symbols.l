@@ -677,6 +677,9 @@ pub record SymbolTable {
   showHelpers: List[FunctionDecl]
   /// `showHelpers` by the rendered type.
   showHelperNames: Map[String, String]
+  /// Packages whose name a synthesised type spelling carries (`typeExprForUserType`); the file the helpers are written
+  /// into must import each of them, or the qualified name does not resolve (#10473).
+  spelledPackages: Map[String, Bool]
   /// The checked type of an unannotated `val`/`var`/`let`, keyed by
   /// `recordCopySiteKey` of the initializer's span, where a backend needs it
   /// spelled out.  `Lyric.Tir.Build` writes it onto the binding
@@ -1252,6 +1255,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     showSites = newMap(),
     showHelpers = newList(),
     showHelperNames = newMap(),
+    spelledPackages = newMap(),
     localBindingTypeSites = newMap(),
     openBindingSites = newMap(),
     unsolvedCallSites = newMap(),

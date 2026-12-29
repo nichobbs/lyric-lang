@@ -353,6 +353,10 @@ pub record DependencyEntry {
   /// generator must be signed with (D266). Without one, the key the package
   /// ships is trusted on first restore and pinned in `lyric.lock`.
   key: Option[String] = None
+  /// Features the dependency must be built with (D1655): enabled in a source dependency, required of a published one.
+  features: List[String] = newList()
+  /// `"KEY=VALUE"` build defines a published dependency must be built with (D1655).
+  defines: List[String] = newList()
 }
 
 pub record NugetEntry {
@@ -663,6 +667,8 @@ union TVal {
   case TVStr(s: String)
   case TVBool(b: Bool)
   case TVStrList(items: List[String])
+  /// A table one level inside an inline table, as in `define = { region = "eu" }`.
+  case TVTable(pairs: List[InlinePair])
 }
 
 // A single key–value pair inside an inline table.
@@ -896,8 +902,10 @@ func parseStringArray(c: inout Cursor, filePath: in String): Result[List[String]
 }
 
 // Parse a TOML inline table: `{ key = value, ... }`.
-// Values may be quoted strings, booleans (true/false) or string arrays.
-func parseInlineTable(c: inout Cursor, filePath: in String): Result[List[InlinePair], ManifestError] {
+// Values may be quoted strings, booleans (true/false), string arrays or, when `nesting` allows, one more inline table.
+func parseInlineTable(
+  c: inout Cursor, filePath: in String, nesting: in Bool = true
+): Result[List[InlinePair], ManifestError] {
   skipOne(c)  // consume `{`
   val pairs: List[InlinePair] = newList()
   var keepGoing = true
@@ -965,13 +973,18 @@ func parseInlineTable(c: inout Cursor, filePath: in String): Result[List[InlineP
               case Err(e) -> return Err(error = e)
               case Ok(items) -> pairs.add(InlinePair(key = key, tval = TVStrList(items = items)))
             }
+          } else if vc == '{' and nesting {
+            match parseInlineTable(c, filePath, false) {
+              case Err(e) -> return Err(error = e)
+              case Ok(inner) -> pairs.add(InlinePair(key = key, tval = TVTable(pairs = inner)))
+            }
           } else {
             return Err(
               error = ParseError(
                 filePath = filePath,
                 line = c.line,
                 column = c.col,
-                message = "expected a string, bool or string array value in inline table"
+                message = "expected a string, bool, string array or table value in inline table"
               )
             )
           }
@@ -1805,7 +1818,20 @@ func assembleDeps(entries: in List[Entry]): Result[List[DependencyEntry], Manife
                 }
                 case None -> ()
               }
-              depList.add(DependencyEntry(name = e.key, source = src, registry = findInlineStr(pairs, "registry"), key = key))
+              val (features, defines) = match dependencyRequirements(e.key, pairs) {
+                case Ok(r) -> r
+                case Err(me) -> return Err(error = me)
+              }
+              depList.add(
+                DependencyEntry(
+                  name = e.key,
+                  source = src,
+                  registry = findInlineStr(pairs, "registry"),
+                  key = key,
+                  features = features,
+                  defines = defines
+                )
+              )
             }
           }
         }
@@ -1815,6 +1841,119 @@ func assembleDeps(entries: in List[Entry]): Result[List[DependencyEntry], Manife
     i += 1
   }
   Ok(value = depList)
+}
+
+// The `features` and `define` keys of a `[dependencies]` entry (D1655).  Neither is ever dropped: a value of the
+// wrong shape is an error.
+func dependencyRequirements(
+  depName: in String, pairs: in List[InlinePair]
+): Result[(List[String], List[String]), ManifestError] {
+  var features: List[String] = newList()
+  val defines: List[String] = newList()
+  var problem = ""
+  for p in pairs {
+    if p.key == "features" {
+      match p.tval {
+        case TVStrList(items) -> {
+          features = items
+          for f in items {
+            if f.length == 0 {
+              problem = "a feature name is not empty"
+            }
+          }
+        }
+        case _ -> {
+          problem = "features is an array of feature names"
+        }
+      }
+    } else if p.key == "define" {
+      match p.tval {
+        case TVTable(entries) -> {
+          for entry in entries {
+            match entry.tval {
+              case TVStr(v) -> if entry.key.length == 0 or Str.contains(entry.key, "=") {
+                problem = "a define name is not empty and has no '='"
+              } else {
+                defines.add(entry.key + "=" + v)
+              }
+              case _ -> {
+                problem = "define values are strings"
+              }
+            }
+          }
+        }
+        case _ -> {
+          problem = "define is a table of strings, as in define = { region = \"eu\" }"
+        }
+      }
+    }
+  }
+  if problem.length > 0 {
+    return Err(error = InvalidField(section = "dependencies", field = depName, message = problem))
+  }
+  Ok(value = (features, defines))
+}
+
+/// Everything the manifests of one build ask of one dependency (D1655): the union of their features and defines.
+pub record DepRequirement {
+  /// The dependency as the first manifest naming it writes it.
+  name: String
+  features: List[String]
+  /// `"KEY=VALUE"` entries, at most one per key.
+  defines: List[String]
+  /// The manifest that asked for each entry of `defines`, at the same index.
+  defineRequesters: List[String]
+}
+
+/// Add what `deps`, the `[dependencies]` of `requester`, ask for into `into`, whose keys `keyOf` gives (None to leave a
+/// dependency out).  Two requests for one define with different values are error B0079.
+pub func addDepRequirements(
+  into: in Map[String, DepRequirement],
+  deps: in List[DependencyEntry],
+  requester: in String,
+  keyOf: in (DependencyEntry) -> Option[String],
+): Result[Unit, String] {
+  for d in deps {
+    if d.features.count == 0 and d.defines.count == 0 {
+      continue
+    }
+    val key = match keyOf(d) { case Some(k) -> k; case None -> continue }
+    if not into.containsKey(key) {
+      into[key] = DepRequirement(name = d.name, features = newList(), defines = newList(), defineRequesters = newList())
+    }
+    val req = into[key]
+    for f in d.features {
+      if not listContains(req.features, f) {
+        req.features.add(f)
+      }
+    }
+    for entry in d.defines {
+      val eq = Str.indexOfRaw(entry, "=")
+      val prefix = entry.substring(0, eq + 1)
+      var seen = false
+      var i = 0
+      while i < req.defines.count {
+        if Str.startsWith(req.defines[i], prefix) {
+          if req.defines[i] != entry {
+            return Err(
+              error = "error[B0079]: '" + req.defineRequesters[i] + "' asks for '" + d.name + "' with " + req.defines[i] +
+                " and '" +
+                requester +
+                "' asks for it with " +
+                entry
+            )
+          }
+          seen = true
+        }
+        i += 1
+      }
+      if not seen {
+        req.defines.add(entry)
+        req.defineRequesters.add(requester)
+      }
+    }
+  }
+  Ok(value = ())
 }
 
 // Local helpers used by the [features] assembly below.

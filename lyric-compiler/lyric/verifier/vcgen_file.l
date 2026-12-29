@@ -415,7 +415,8 @@ pub func goalsForFileInScope(
     cyclic = cyclicNames,
     valueTypes = valueTypesMap,
     typeParams = env0Init.typeParams,
-    outPosts = env0Init.outPosts
+    outPosts = env0Init.outPosts,
+    heap = heapInfoOf(modelFile)
   )
 
   val allGoals: List[Goal] = newList()

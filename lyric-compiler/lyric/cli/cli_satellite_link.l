@@ -66,6 +66,8 @@ record SatelliteBuild {
   contracts: Bool
   cliFeatures: List[String]
   noDefaultFeatures: Bool
+  /// What the build's manifests ask of each dependency (`collectDepRequirements`, D1655).
+  requirements: Map[String, Mf.DepRequirement] = newMap()
 }
 
 /// What the satellites of a native build add to it.
@@ -77,11 +79,12 @@ record SatelliteLink {
   libDecls: List[NativeLibDecl]
 }
 
-// The settings this build gives the dependency whose manifest is `dep`: the ones a source build would compile it with
-// (docs/24 §2.3).  The root's explicit `--features` reach a dependency that declares a feature of that name;
+// The settings this build gives the dependency `name` whose manifest is `dep`: the ones a source build would compile it
+// with (docs/24 §2.3), plus the features and defines the build's manifests ask of it (D1655).  The root's explicit `--features` reach a dependency that declares a feature of that name;
 // `--all-features` is scoped to the root manifest and reaches none.
-func dependencySettings(dep: in Option[Mf.Manifest], build: in SatelliteBuild): Sat.VariantSettings {
+func dependencySettings(name: in String, dep: in Option[Mf.Manifest], build: in SatelliteBuild): Sat.VariantSettings {
   val features: List[String] = newList()
+  val defines: List[String] = newList()
   match dep {
     case Some(m) -> match m.features {
       case Some(fs) -> {
@@ -100,11 +103,24 @@ func dependencySettings(dep: in Option[Mf.Manifest], build: in SatelliteBuild): 
     }
     case None -> ()
   }
+  val key = registryRequirementKey(name)
+  if build.requirements.containsKey(key) {
+    val wanted = build.requirements[key]
+    for f in wanted.features {
+      if not stringListContains(features, f) {
+        features.add(f)
+      }
+    }
+    for d in wanted.defines {
+      defines.add(d)
+    }
+  }
   Sat.VariantSettings(
     features = features,
     profile = build.profile,
     releaseContracts = build.releaseContracts,
-    contracts = build.contracts
+    contracts = build.contracts,
+    defines = defines
   )
 }
 
@@ -113,7 +129,12 @@ func describeSettings(s: in Sat.VariantSettings): String {
   for f in s.features {
     features = features + (if features.length > 0 { ", " } else { "" }) + f
   }
-  "features [" + features + "], profile " + s.profile +
+  var defines = ""
+  for d in s.defines {
+    defines = defines + (if defines.length > 0 { ", " } else { "" }) + d
+  }
+  "features [" + features + "], " + (if defines.length > 0 { "define [" + defines + "], " } else { "" }) + "profile " +
+    s.profile +
     (if s.releaseContracts.length > 0 { ", release_contracts " + s.releaseContracts } else { "" }) +
     ", contracts " +
     (if s.contracts { "on" } else { "off" })
@@ -179,7 +200,7 @@ func linkSatellites(
           "/lyric.toml"
       )
     }
-    val wanted = dependencySettings(dep, build)
+    val wanted = dependencySettings(pkg.name, dep, build)
     val defaults: List[String] = newList()
     match dep {
       case Some(m) -> match m.features { case Some(fs) -> { for f in fs.defaults { defaults.add(f) } }; case None -> () }

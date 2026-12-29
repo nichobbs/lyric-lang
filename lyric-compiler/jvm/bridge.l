@@ -659,17 +659,19 @@ func jvmInterfaceTarget(): List[String] {
 func interfaceZipBytes(
   outcomes: in List[IfaceBuild.IfaceOutcome],
   version: in String,
+  features: in List[String],
+  defines: in List[String],
   pkgName: in String,
   problems: in List[Diagnostic],
 ): Option[List[Byte]] {
   match IfaceBuild.builtBytesOf(outcomes) {
-    case Some(bytes) -> match IfaceBuild.withPackageVersionBytes(bytes, version) {
+    case Some(bytes) -> match IfaceBuild.withBuildInfoBytes(bytes, version, features, defines) {
       case Ok(versioned) -> Some(value = utf8SliceToByteList(versioned))
       case Err(why) -> {
         problems.add(
           errorDiagnostic(
             "I0005",
-            "the interface of " + pkgName + " could not record its version: " + why,
+            "the interface of " + pkgName + " could not record its build settings: " + why,
             pointSpan(initialPosition())
           )
         )
@@ -909,7 +911,7 @@ func importsCacheKey(imports: in List[ImportDecl]): String {
 // (`transitiveWantedPkgs`) was being repeated up to six times per file by
 // `compileProjectToJarBundledWithRestored`'s per-package collectors
 // (`collectDeriveFreeSigs`, `collectAspectWovenSigs`, `collectBModeWovenSigs`,
-// `collectMonoSpecializedSigs`, `collectFileCasesExtern`, `withRecvClasses`'s
+// `collectMonoSpecializedSigs`, `withRecvClasses`'s
 // own seed argument) plus the #7644 derive pre-pass loop — all for the
 // SAME file. Callers pass one `cache` map that lives for the whole bundled
 // build; see `importsCacheKey`'s doc comment for why keying on import
@@ -1135,7 +1137,7 @@ func snapshotKeySet[V](m: in Map[String, V]): Map[String, Bool] {
 // `NoClassDefFoundError`/`NoSuchMethodError` on an otherwise-successful
 // build (#6766).  Every one of `collectAspectWovenSigs` /
 // `collectBModeWovenSigs` / `collectMonoSpecializedSigs` /
-// `collectFileCasesExtern` is first-wins (guarded by
+// `registerJvmProtectedSpecLayouts` is first-wins (guarded by
 // `into.containsKey`), so a key present in `before` was never overwritten by
 // this package's registration and is safe to leave untouched.
 func rollbackNewKeys[V](m: in Map[String, V], before: in Map[String, Bool]): Unit {
@@ -2682,6 +2684,9 @@ record JvmProjectFrontEnd {
   /// Package name -> its file as written and alias-resolved, before wire expansion: where the package's interface takes its
   /// aspect, wire and config templates from (format 15).
   templateFiles: Map[String, SourceFile]
+  /// Package name -> the `@cfg` features it was compiled with, and the build's defines: what its interface records (D1655).
+  featuresByPkg: Map[String, List[String]]
+  recordedDefines: List[String]
 }
 
 // The project front end, its diagnostics sent to `sink`.  None after an error.
@@ -2723,6 +2728,7 @@ func jvmProjectFrontEnd(
   val pkgPathByName: Map[String, String] = newMap()
   // Package name -> its file paths by file id, keyed the same way.
   val pkgFilesByName: Map[String, List[String]] = newMap()
+  val featuresByPkg: Map[String, List[String]] = newMap()
   var psi = 0
   while psi < pkgs.count {
     val psiPkg = pkgs[psi]
@@ -2738,6 +2744,9 @@ func jvmProjectFrontEnd(
     val uf = match pipeParsePackageTo(sink, pipeHeldPackageName(psiPkg.name, psiPkg.sources.count, psiPkg.nameFromManifest), psiPkg.sources, psiPkg.paths, "jvm", psiActive, psiDeclared, jvmProjDefines, pipePackageLabel(psiPkg.name, psiPkg.sources, psiPkg.paths)) {
       case Some(f) -> f
       case None -> return None
+    }
+    if not featuresByPkg.containsKey(dottedPath(uf.packageDecl.path)) {
+      featuresByPkg.add(dottedPath(uf.packageDecl.path), psiActive)
     }
     // A `@plugin` record's package gets its `main` from Lyric.PluginExpand,
     // which runs after this scan.
@@ -3208,7 +3217,9 @@ func jvmProjectFrontEnd(
       stdlibFiles = stdlibFiles,
       stdlibByPkg = stdlibByPkg,
       projectOwners = projectOwners,
-      siblingPackageNames = siblingPackageNames
+      siblingPackageNames = siblingPackageNames,
+      featuresByPkg = featuresByPkg,
+      recordedDefines = BD.effectiveDefines("jvm", defines)
     )
   )
 }
@@ -3511,8 +3522,7 @@ func visitProjectDependencies(
 /// Design (JVM's type-erasure model makes this substantially simpler than
 /// the MSIL side, which needs arity-suffixed TypeRefs and VAR-form generic
 /// metadata maps): each restored artifact's `SourceFile`, whose record/union/function
-/// declarations are built from the producer's package interface, is fed through the SAME `collectFileSigsSeeded` /
-/// `collectFileCasesExtern`
+/// declarations are built from the producer's package interface, is fed through the SAME `collectFileSigsSeeded`
 /// registration calls a stdlib or sibling project file gets — a generic
 /// record/union's fields already erase to `Object` uniformly (JVM has no
 /// reified generics to preserve), so no separate arity-suffixed class-name
@@ -3700,30 +3710,12 @@ pub func compileProjectToJarBundledWithRestored(
     externSeedForFileCached(userFile, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
   )
   val caseReg: Map[String, List[JvmCaseField]] = newMap()
-  // Field types resolve through own + imported extern types so a field like
-  // `FileStat.modifiedAt: FileTime` registers the real JVM class.
-  collectFileCasesExtern(
-    userFile,
-    caseReg,
-    ownAwareExternTypes(
-      userFile,
-      externSeedForFileCached(userFile, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-    )
-  )
   var ri = 0
   while ri < stdlibFiles.count {
     collectFileSigsSeeded(
       stdlibFiles[ri],
       registry,
       externSeedForFileCached(stdlibFiles[ri], extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-    )
-    collectFileCasesExtern(
-      stdlibFiles[ri],
-      caseReg,
-      ownAwareExternTypes(
-        stdlibFiles[ri],
-        externSeedForFileCached(stdlibFiles[ri], extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
     )
     ri = ri + 1
   }
@@ -3760,11 +3752,6 @@ pub func compileProjectToJarBundledWithRestored(
       rf,
       registry,
       externSeedForFileCached(rf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-    )
-    collectFileCasesExtern(
-      rf,
-      caseReg,
-      ownAwareExternTypes(rf, externSeedForFileCached(rf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache))
     )
     if not restoredJarPathsSeen.containsKey(synArt.dllPath) {
       restoredJarPathsSeen.add(synArt.dllPath, true)
@@ -4226,7 +4213,14 @@ pub func compileProjectToJarBundledWithRestored(
   resourceEntryNames.add(fAnnoName)
   resourceEntryDatas.add(fAnnoData)
   val userIfaceProblems: List[Diagnostic] = newList()
-  val userIfaceBytes = interfaceZipBytes(userIface, jarVersion, dottedPath(uf.packageDecl.path), userIfaceProblems)
+  val userIfaceBytes = interfaceZipBytes(
+    userIface,
+    jarVersion,
+    unwrapOr(mapGet(fe.featuresByPkg, dottedPath(uf.packageDecl.path)), activeFeatures),
+    fe.recordedDefines,
+    dottedPath(uf.packageDecl.path),
+    userIfaceProblems
+  )
   val userNoFiles: List[String] = newList()
   if pipeGateTo(sink, dottedPath(uf.packageDecl.path), userNoFiles, userIfaceProblems) {
     return false
@@ -4310,7 +4304,14 @@ pub func compileProjectToJarBundledWithRestored(
             resourceEntryNames.add(ffAnnoName)
             resourceEntryDatas.add(ffAnnoData)
             val siblingIfaceProblems: List[Diagnostic] = newList()
-            val siblingIfaceBytes = interfaceZipBytes(siblingIface, jarVersion, pkgName, siblingIfaceProblems)
+            val siblingIfaceBytes = interfaceZipBytes(
+              siblingIface,
+              jarVersion,
+              unwrapOr(mapGet(fe.featuresByPkg, pkgName), activeFeatures),
+              fe.recordedDefines,
+              pkgName,
+              siblingIfaceProblems
+            )
             val siblingNoFiles: List[String] = newList()
             if pipeGateTo(sink, pkgName, siblingNoFiles, siblingIfaceProblems) {
               return false
@@ -4469,7 +4470,7 @@ pub func compileProjectToJarBundledWithRestored(
       }
     }
   }
-  registerJvmRecordLayouts(headers, caseReg)
+  registerJvmTypeLayouts(headers, caseReg)
 
   // The user package first (its codegen failing is always fatal), registering the signatures its middle end synthesised.
   // Register sigs synthesised by `deriveFile` (inside `runMiddleEnd`) so
@@ -4521,19 +4522,8 @@ pub func compileProjectToJarBundledWithRestored(
     registry,
     externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
   )
-  // Register weaver-synthesised record fields (`__LyricBModeCallContext`,
-  // `__LyricBModeCfg_*`, `__LyricBModeArgs_*`, docs/55/56) from the
-  // post-weave file: `caseReg` above was built from the pre-weave
-  // `userFile`, so these types are absent and a `config.<field>` /
-  // row-typed `args.<field>` read inside the shared specialised function
-  // panics with "has no known field or member" (#4600).
-  // `collectFileCasesExtern` first-wins-guards on `into.containsKey`, so
-  // re-running it over the whole post-weave file is a safe additive scan.
-  collectFileCasesExtern(
-    uf,
-    caseReg,
-    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-  )
+  // The per-value classes of a protected type (`Ring__V3`, #8149) exist only after the middle end.
+  registerJvmProtectedSpecLayouts(headers, uf, caseReg)
   val userFileName = match mapGet(pkgPathByName, dottedPath(uf.packageDecl.path)) { case Some(p) -> p; case None -> "" }
   codegenPackageInto(
     uf,
@@ -4613,11 +4603,7 @@ pub func compileProjectToJarBundledWithRestored(
         registry,
         externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
       )
-      collectFileCasesExtern(
-        ff,
-        caseReg,
-        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
+      registerJvmProtectedSpecLayouts(headers, ff, caseReg)
       val bundledFileName = match mapGet(pkgPathByName, pkgName) { case Some(p) -> p; case None -> "" }
       codegenPackageInto(
         ff,

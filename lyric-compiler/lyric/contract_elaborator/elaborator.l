@@ -3816,6 +3816,14 @@ pub func elaborateFileWithInterfaces(
   elaborateFileWithTypes(file, importedIfaces, noRecords, noCases, contractsEnabled)
 }
 
+/// The part of elaboration that changes declarations, not bodies: unit aliases are spelled as `Unit`, and an `impl`
+/// of a protected type becomes the type's own locked members (#7457).  A backend reads both from the file even though
+/// the typed IR lowers every body.
+pub func normalizeDeclarations(file: in SourceFile, importedIfaces: in List[InterfaceDecl]): SourceFile {
+  val canon = canonicalizeFileUnitAliases(file)
+  canon.copy(items = mergeProtectedImpls(canon.items, interfaceTable(canon, importedIfaces)))
+}
+
 /// `elaborateFileWithInterfaces`, additionally given the records declared
 /// in other files and packages (`importedRecords`), so an `impl` method's
 /// contract can name its target's fields by bare name when that target is
@@ -3833,7 +3841,7 @@ pub func elaborateFileWithTypes(
   // A `while` whose condition is a compile-time `true` spelled other than
   // the literal is folded to it first, so the loop is classified exactly
   // like `while true` (#7764).
-  val canonFile = canonicalizeConstantLoopConds(canonicalizeFileUnitAliases(file))
+  val canonFile = canonicalizeConstantLoopConds(normalizeDeclarations(file, importedIfaces))
   val ifaces = interfaceTable(canonFile, importedIfaces)
   val newItems: List[Item] = newList()
   // `@proof_required` files always have contracts enabled: their obligations
@@ -3843,7 +3851,7 @@ pub func elaborateFileWithTypes(
   // still carries. #7457: impl methods for a protected type become its locked entries.
   val effectiveContractsEnabled = if isProofRequired(canonFile.fileAnnotations) { true } else { contractsEnabled }
   val releaseElide = hasReleaseElide(canonFile.fileAnnotations) and not isProofRequired(canonFile.fileAnnotations)
-  val items = mergeProtectedImpls(canonFile.items, ifaces)
+  val items = canonFile.items
   val typeFields = SelfFields.typeFieldIndex(canonFile, importedRecords)
   val cases = caseSites
   var i = 0
