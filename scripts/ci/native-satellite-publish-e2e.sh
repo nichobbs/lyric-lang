@@ -392,7 +392,8 @@ mkdir -p "$work/libs/src" "$work/libs/vendor" "$work/libs-app/src"
 manifest Np.Libs | sed 's/"Np.Pub"/"Np.Libs"/' > "$work/libs/lyric.toml"
 printf '\n[native.libs.npdep]\ndir = "vendor"\n' >> "$work/libs/lyric.toml"
 printf 'package Np.Libs\n\npub func one(): Int {\n  1\n}\n' > "$work/libs/src/lib.l"
-"${AR:-ar}" rcs "$work/libs/vendor/libnpdep.a"
+# An archive with no members is its magic alone; macOS `ar` refuses to create one.
+printf '!<arch>\n' > "$work/libs/vendor/libnpdep.a"
 : > "$work/libs/vendor/npdep.lib"
 "$lyric_bin" build --manifest "$work/libs/lyric.toml" >"$work/libs.log" 2>&1 \
   && LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/libs/lyric.toml" --registry "$work/feed" \
