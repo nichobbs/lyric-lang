@@ -3003,6 +3003,10 @@ func publishTriplesOf(entries: in List[Entry]): Result[List[String], ManifestErr
   val supported = satelliteTriples()
   val seen: List[String] = newList()
   for t in triples {
+    // The first bad entry is the one reported.
+    if problem.length > 0 {
+      continue
+    }
     if not listContains(supported, t) {
       problem = "\"" + t + "\" is not a triple lyric publishes; expected one of " + Str.join(", ", supported.toArray())
     } else if listContains(seen, t) {

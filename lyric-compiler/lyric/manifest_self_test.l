@@ -1723,4 +1723,8 @@ test "[native] publish_triples narrows the published triples and is checked (doc
     assertTrue(isErr(parseManifest(head + bad + "\n", "lyric.toml")), bad)
   }
   assertTrue(isOk(parseManifest(head + "publish_triples = [\"wasm32-wasip1\"]\n", "lyric.toml")), "wasm32 is published")
+  match parseManifest(head + "publish_triples = [\"first-bad\", \"second-bad\"]\n", "lyric.toml") {
+    case Err(e) -> assertTrue(Str.contains(manifestErrorText(e), "first-bad"), manifestErrorText(e))
+    case Ok(_) -> assertTrue(false, "unknown triples are an error")
+  }
 }
