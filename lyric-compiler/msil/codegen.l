@@ -43,10 +43,10 @@ import Msil.Lowering
 import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Lyric.IfaceItems.{isHiddenExportType}
 import Msil.TirLower as TirLower
-import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl}
-import Lyric.Tir.Build.{InstanceTypeIndex, indexInstance, indexPackageTable, instanceClassOfType, indexRecordedInstance, PackageBuild}
+import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl, TTypeDecl, TFieldDecl, TPrimKind, TTypeKind}
+import Lyric.Tir.Build.{InstanceTypeIndex, indexInstance, indexPackageTable, instanceClassOfType, instanceClassOfNamed, indexRecordedInstance, PackageBuild}
 import Lyric.Tir.Mono.{InstanceInfo}
-import Lyric.Symbols.{SymbolId}
+import Lyric.Symbols.{SymbolId, DefPathInterner, defPathKeyOf}
 import Lyric.Iface.{restoredInstanceRows, restoredInterfaceSnapshot, IfLink}
 import Msil.Tables
 import Msil.Ffi
@@ -651,6 +651,12 @@ pub record CodegenCtx {
   /// The classes of the layout instances the build's source types name (`Handle[UInt]`, #10291), filled before any signature is typed.
   instanceIndex: InstanceTypeIndex = InstanceTypeIndex()
   tirEnvs: Map[String, TirLower.TirLowerEnv] = newMap()
+  /// The type declarations of the build's own packages by `Pkg.Name`, and the interner their symbols are in (none or one):
+  /// what field headers are typed from (docs/70 phase 4, #8894).
+  headerDecls: Map[String, TTypeDecl] = newMap()
+  headerInterner: List[DefPathInterner] = newList()
+  /// The FQN of every registered enum: in a signature an enum is its `Int` ordinal.
+  enumFqns: Map[String, Bool] = newMap()
   /// The classes of the package's `record` and exposed record declarations, as the AST lowering registered them: not an opaque or
   /// protected type, which register a constructor token too.
   plainRecordClasses: Map[String, Bool] = newMap()
@@ -2462,6 +2468,9 @@ func registerMethodRetTyMsil(cctx: in CodegenCtx, key: in String, mty: in MsilTy
 // registration, like every other simple-name index here); the pkg-qualified
 // form is always recorded.
 pub func registerEnumDeclMsil(cctx: in CodegenCtx, pkgName: in String, decl: in EnumDecl): Unit {
+  if not cctx.enumFqns.containsKey(pkgName + "." + decl.name) {
+    cctx.enumFqns.add(pkgName + "." + decl.name, true)
+  }
   if not cctx.enumTypeNames.containsKey(decl.name) {
     cctx.enumTypeNames.add(decl.name, decl.cases.count)
   }
@@ -3266,20 +3275,10 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
             case RMField(f) -> {
               val tok = 0x04000000 + fieldDefRow
               cctx.fieldTokens.add(className + "/" + f.name, tok)
-              // For a generic record, a field whose declared type is one of the
-              // record's parameters lowers to the VAR form (MTypeVar); `ftyG`
-              // exactly mirrors what `lowerMRecord` records as the field type and
-              // the `.ctor` parameter, so the construction MemberRef signature
-              // byte-matches the TypeDef ctor.  Also used directly as the
-              // registered field type for concrete AND nested-generic fields
-              // (`typeExprToMsilG` delegates to the identical `typeExprToMsilCtx`
-              // result whenever nothing in the field's type references
-              // `recGenerics` — #4870/#6231: recomputing via `typeExprToMsilCtx`
-              // here instead of reusing `ftyG` discarded the `MTypeVar`
-              // substitution `typeExprToMsilGApp` performs for a field type that
-              // is a generic instantiation OVER the record's own parameters,
-              // e.g. `res: Result[T, E]`).
-              val ftyG = typeExprToMsilG(cctx, f.ty, pkgName, recGenerics)
+              // A field whose type is one of the record's parameters is the VAR form (`MTypeVar`).  This is the
+              // field type and the `.ctor` parameter `lowerRecordMsil` records, so the construction MemberRef
+              // signature byte-matches the TypeDef ctor.
+              val ftyG = headerFieldMsil(cctx, pkgName, decl.name, -1, fpos)
               val gIdx = match ftyG { case MTypeVar(ix) -> ix; case _ -> -1 }
               recCtorParams.add(ftyG)
               val fty = ftyG
@@ -3426,7 +3425,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
             case RMField(f) -> {
               val tok = 0x04000000 + fieldDefRow
               cctx.fieldTokens.add(className + "/" + f.name, tok)
-              val ftyG = typeExprToMsilG(cctx, f.ty, pkgName, recGenerics)
+              val ftyG = headerFieldMsil(cctx, pkgName, decl.name, -1, fpos)
               val gIdx = match ftyG { case MTypeVar(ix) -> ix; case _ -> -1 }
               recCtorParams.add(ftyG)
               val fty = ftyG
@@ -3580,7 +3579,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
                 // registered `fieldMsilTypes`/`fieldSigBytes` entries fall
                 // back to the buggy unresolved-identifier `MClass("Pkg.T")`
                 // form (#4870).
-                val ftyG = typeExprToMsilG(cctx, ufTy, pkgName, uGenerics)
+                val ftyG = headerFieldMsil(cctx, pkgName, decl.name, ci, fi)
                 val gIdx = match ftyG { case MTypeVar(ix) -> ix; case _ -> -1 }
                 caseCtorParams.add(ftyG)
                 val ufTyMsil = ftyG
@@ -3610,7 +3609,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
               }
               case UFPos(ufPosTy, _) -> {
                 cctx.fieldTokens.add(caseName + "/field" + toString(fi), 0x04000000 + fieldDefRow)
-                val ftyGp = typeExprToMsilG(cctx, ufPosTy, pkgName, uGenerics)
+                val ftyGp = headerFieldMsil(cctx, pkgName, decl.name, ci, fi)
                 val gIdxP = match ftyGp { case MTypeVar(ix) -> ix; case _ -> -1 }
                 caseCtorParams.add(ftyGp)
                 val ufPosTyMsil = ftyGp
@@ -3762,7 +3761,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
                 if not cctx.fieldTokens.containsKey(ofKey) {
                   cctx.fieldTokens.add(ofKey, ofTok)
                 }
-                val ofTy = typeExprToMsilCtx(cctx, f2.ty, pkgName)
+                val ofTy = headerFieldMsil(cctx, pkgName, decl.name, -1, fpos)
                 if not cctx.fieldMsilTypes.containsKey(ofKey) {
                   cctx.fieldMsilTypes.add(ofKey, unitStorageSlotType(ofTy))
                 }
@@ -3957,7 +3956,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         if not cctx.fieldTokens.containsKey(className + "/value") {
           cctx.fieldTokens.add(className + "/value", valueTok)
         }
-        val innerTy = typeExprToMsilCtx(cctx, decl.underlying, pkgName)
+        val innerTy = headerUnderlyingMsil(cctx, pkgName, decl.name)
         if not cctx.fieldMsilTypes.containsKey(className + "/value") {
           cctx.fieldMsilTypes.add(className + "/value", unitStorageSlotType(innerTy))
         }
@@ -6368,41 +6367,7 @@ pub func typeExprToMsilCtx(cctx: in CodegenCtx, te0: in TypeExpr, pkgName: in St
       // Resolve return type and build the appropriate System.Action / System.Func delegate.
       val retMsil = typeExprToMsilCtx(cctx, ret, pkgName)
       val isVoidRet = match retMsil { case MVoid -> true; case _ -> false }
-      // () -> Unit maps to System.Action (no type parameters)
-      if params.count == 0 and isVoidRet {
-        MClass("System.Action")
-        // () -> TReturn (any return type) maps to System.Func<TReturn>
-      } else if params.count == 0 and not isVoidRet {
-        // Pre-seed the TypeRef so bufMsilTypeWithCtx can resolve MGenericInstByName
-        // during lowering even when no lambda with this arity appears in the body
-        // (e.g. the function type only appears in a record field or return type).
-        val _ = internFuncTypeRef(cctx, 0)
-        val objArgs: List[MsilType] = newList()
-        objArgs.add(MObject)
-        MGenericInstByName("System.Func`1", objArgs)
-        // (T1, ..., Tn) -> Unit maps to System.Action<T1,...,Tn>
-      } else if isVoidRet {
-        val sb: String = "System.Action`" + toString(params.count)
-        val _ = internActionTypeRef(cctx, params.count)
-        val objArgs: List[MsilType] = newList()
-        var ai = 0
-        while ai < params.count {
-          objArgs.add(MObject)
-          ai = ai + 1
-        }
-        MGenericInstByName(sb, objArgs)
-        // (T1, ..., Tn) -> TReturn maps to System.Func<T1,...,Tn,TReturn>
-      } else {
-        val sb: String = "System.Func`" + toString(params.count + 1)
-        val _ = internFuncTypeRef(cctx, params.count)
-        val objArgs: List[MsilType] = newList()
-        var ai = 0
-        while ai < params.count + 1 {
-          objArgs.add(MObject)
-          ai = ai + 1
-        }
-        MGenericInstByName(sb, objArgs)
-      }
+      funcDelegateMsil(cctx, params.count, isVoidRet)
     }
     // `array[N, T]` is a `List[T]` on this target (D167): the middle end
     // lowers every array in a package it compiles, and a restored
@@ -6435,6 +6400,282 @@ pub func typeExprToMsilCtx(cctx: in CodegenCtx, te0: in TypeExpr, pkgName: in St
     case TParen(inner) -> typeExprToMsilCtx(cctx, inner, pkgName)
     case TSelf -> MObject
     case TError -> MObject
+  }
+}
+
+/// The delegate type a function type of `nparams` parameters is, with every argument erased to `object` (#1877 Phase 3).
+/// Interns the delegate's TypeRef even when no lambda of that arity appears in a body, so a field or return type resolves.
+func funcDelegateMsil(cctx: in CodegenCtx, nparams: in Int, isVoidRet: in Bool): MsilType {
+  if nparams == 0 and isVoidRet {
+    return MClass("System.Action")
+  }
+  val objArgs: List[MsilType] = newList()
+  var n = nparams
+  if not isVoidRet {
+    n = nparams + 1
+  }
+  var i = 0
+  while i < n {
+    objArgs.add(MObject)
+    i = i + 1
+  }
+  if isVoidRet {
+    val _ = internActionTypeRef(cctx, nparams)
+    MGenericInstByName("System.Action`" + toString(nparams), objArgs)
+  } else {
+    val _ = internFuncTypeRef(cctx, nparams)
+    MGenericInstByName("System.Func`" + toString(n), objArgs)
+  }
+}
+
+// ── Header types from the typed IR (docs/70 phase 4, #8894) ────────────────
+/// The generic parameters a header is written over: a `TParam(owner, i)` is the CLR type parameter `varIndex[i]` of
+/// the class (a value parameter has none, -1); a parameter of any other declaration is erased to `object`.
+record HeaderVars {
+  owner: Int
+  varIndex: List[Int]
+}
+
+func headerVarsOf(decl: in TTypeDecl): HeaderVars {
+  val ix: List[Int] = newList()
+  var next = 0
+  for p in decl.typeParams {
+    match p.valueTy {
+      case Some(_) -> ix.add(-1)
+      case None -> {
+        ix.add(next)
+        next = next + 1
+      }
+    }
+  }
+  HeaderVars(owner = decl.sym.id, varIndex = ix)
+}
+
+/// The `Pkg.Name` a named type's DefPath key (`Pkg::Name`) is emitted under.
+func headerFqnOf(cctx: in CodegenCtx, sym: in SymbolId): String {
+  match defPathKeyOf(cctx.headerInterner[0], sym) {
+    case Some(k) -> String.replace(k, "::", ".")
+    case None -> panic("msil headers: no DefPath for symbol " + toString(sym.id))
+  }
+}
+
+func headerListMsil(cctx: in CodegenCtx, el: in Ty, pkgName: in String, vars: in HeaderVars): MsilType {
+  val elemTy = msilHeaderTy(cctx, el, pkgName, vars)
+  if vars.varIndex.count > 0 {
+    if collElemConcreteG(elemTy) {
+      MConcreteList(elemTy = elemTy)
+    } else if isValueType(elemTy) {
+      MListOf(elemTy = elemTy)
+    } else {
+      MObject
+    }
+  } else if collElemConcrete(elemTy) {
+    MConcreteList(elemTy = elemTy)
+  } else {
+    MObject
+  }
+}
+
+func headerMapMsil(cctx: in CodegenCtx, k: in Ty, v: in Ty, pkgName: in String, vars: in HeaderVars): MsilType {
+  val keyTy = msilHeaderTy(cctx, k, pkgName, vars)
+  val valTy = msilHeaderTy(cctx, v, pkgName, vars)
+  val isGeneric = vars.varIndex.count > 0
+  val concrete = if isGeneric {
+    collElemConcreteG(keyTy) and collElemConcreteG(valTy)
+  } else {
+    collElemConcrete(keyTy) and collElemConcrete(valTy)
+  }
+  if concrete {
+    MConcreteMap(keyTy = keyTy, valTy = valTy)
+  } else {
+    MMapOf(keyTy = MObject, valTy = if isValueType(valTy) { valTy } else { MObject })
+  }
+}
+
+/// The MSIL type of a host (`extern type`) type.
+func headerExternMsil(
+  cctx: in CodegenCtx, name: in String, args: in List[Ty], pkgName: in String, vars: in HeaderVars
+): MsilType {
+  if name == "System.Collections.Generic.List`1" and args.count == 1 {
+    return headerListMsil(cctx, args[0], pkgName, vars)
+  }
+  if name == "System.Collections.Generic.Dictionary`2" and args.count == 2 {
+    return headerMapMsil(cctx, args[0], args[1], pkgName, vars)
+  }
+  if name == "System.Collections.Generic.HashSet`1" and args.count == 1 {
+    val el = msilHeaderTy(cctx, args[0], pkgName, vars)
+    val isVar = match el { case MTypeVar(_) -> true; case _ -> false }
+    return MSetOf(elemTy = if isValueType(el) or isVar { el } else { MObject })
+  }
+  if name == "lyric.native.NativePtr`1" and args.count == 1 {
+    return MNativeInt
+  }
+  if args.count > 0 {
+    if String.endsWith(name, "KeyCollection") or String.endsWith(name, "ValueCollection") {
+      val i = if String.endsWith(name, "KeyCollection") { 0 } else { 1 }
+      return MExternEnumerable(elemTy = msilHeaderTy(cctx, args[i], pkgName, vars))
+    }
+    // A generic host type over type arguments has no flat TypeRef identity: its values are `object`.
+    return MObject
+  }
+  if String.startsWith(name, "Lyric.") {
+    return MClass(className = name)
+  }
+  if String.contains(name, "[") {
+    return MObject
+  }
+  ensureMetadataIndex(cctx)
+  if Mdr.isValueTypeFqn(cctx.metadataVtypeSet, name) or clrIsValueType(name) {
+    val vrow = internFfiTypeRefNested(cctx, name)
+    return MValueTypeRef(typeRefCode = tdrTypeRef(vrow), clrFqn = name)
+  }
+  val row = internFfiTypeRefNested(cctx, name)
+  MClassRef(typeRefCode = tdrTypeRef(row), clrFqn = name)
+}
+
+/// The MSIL type of a resolved type in a declaration header of the package `pkgName`, over the parameters `vars`.
+func msilHeaderTy(cctx: in CodegenCtx, t: in Ty, pkgName: in String, vars: in HeaderVars): MsilType {
+  match t {
+    case TPrim(k) -> match k {
+      case TPBool -> MBool
+      case TPByte -> MByte
+      case TPInt -> MInt
+      case TPUInt -> MInt
+      case TPLong -> MLong
+      case TPULong -> MLong
+      case TPNat -> MLong
+      case TPFloat -> MFloat
+      case TPDouble -> MDouble
+      case TPChar -> MChar
+      case TPString -> MString
+      case TPUnit -> MVoid
+    }
+    case TNever -> MVoid
+    case TException -> MObject
+    case TLen(_) -> MObject
+    case TNullable(_) -> MObject
+    case TRefined(u, _, _, _, _, _) -> msilHeaderTy(cctx, u, pkgName, vars)
+    case TParam(owner, i) -> if owner.id == vars.owner and i >= 0 and i < vars.varIndex.count and vars.varIndex[i] >= 0 {
+      MTypeVar(index = vars.varIndex[i])
+    } else {
+      MObject
+    }
+    case TTuple(els) -> {
+      val elems: List[MsilType] = newList()
+      for el in els {
+        elems.add(msilHeaderTy(cctx, el, pkgName, vars))
+      }
+      MTuple(elems = elems)
+    }
+    case TFunc(ps, ret, _) -> {
+      val r = msilHeaderTy(cctx, ret, pkgName, vars)
+      funcDelegateMsil(cctx, ps.count, match r { case MVoid -> true; case _ -> false })
+    }
+    case TSlice(el) -> MArray(elemTy = msilHeaderTy(cctx, el, pkgName, vars))
+    case TArray(_, el) -> headerListMsil(cctx, el, pkgName, vars)
+    case TExtern(host) -> headerExternMsil(cctx, host.name, host.args, pkgName, vars)
+    case TNamed(sym, args) -> {
+      if sym.id == -1 and args.count == 1 {
+        match args[0] {
+          case TParam(_, _) -> baseTaskMsil(cctx)
+          case _ -> taskOfResultMsil(cctx, msilHeaderTy(cctx, args[0], pkgName, vars))
+        }
+      } else if sym.id == -2 and args.count == 1 {
+        MConcreteList(elemTy = MConcreteList(elemTy = msilHeaderTy(cctx, args[0], pkgName, vars)))
+      } else {
+        headerNamedMsil(cctx, t, sym, args, pkgName, vars)
+      }
+    }
+  }
+}
+
+func headerNamedMsil(
+  cctx: in CodegenCtx,
+  t: in Ty,
+  sym: in SymbolId,
+  args: in List[Ty],
+  pkgName: in String,
+  vars: in HeaderVars,
+): MsilType {
+  var fqn = headerFqnOf(cctx, sym)
+  // Value arguments (a length, or a value parameter of the declaring type) are erased from a type (D173), except
+  // that a protected type is a class per length (`Ring[3]` is `Ring__V3`, #8149).
+  val typeArgs: List[Ty] = newList()
+  val lengths: List[Int] = newList()
+  for a in args {
+    match a {
+      case TLen(n) -> lengths.add(n)
+      case TParam(o, i) -> if o.id != vars.owner or i < 0 or i >= vars.varIndex.count or vars.varIndex[i] >= 0 {
+        typeArgs.add(a)
+      }
+      case _ -> typeArgs.add(a)
+    }
+  }
+  if lengths.count > 0 {
+    match mapGet(cctx.headerDecls, fqn) {
+      case Some(d) -> match d.kind {
+        case TdProtected -> {
+          for n in lengths {
+            fqn = fqn + "__V" + toString(n)
+          }
+        }
+        case _ -> ()
+      }
+      case None -> ()
+    }
+  }
+  if typeArgs.count == 0 {
+    if cctx.enumFqns.containsKey(fqn) {
+      return MInt
+    }
+    return MClass(className = fqn)
+  }
+  match instanceClassOfNamed(cctx.instanceIndex, cctx.headerInterner[0], t) {
+    case Some(cls) -> return MClass(className = cls)
+    case None -> ()
+  }
+  val targs: List[MsilType] = newList()
+  for a in typeArgs {
+    targs.add(msilHeaderTy(cctx, a, pkgName, vars))
+  }
+  match mapGet(cctx.genericTypeArity, fqn) {
+    case Some(arity) -> MGenericInstByName(headFqn = genericBacktickFqn(fqn, arity), typeArgs = targs)
+    case None -> {
+      val dot = String.lastIndexOfRaw(fqn, ".")
+      match mapGet(cctx.ffiTypeRefs, fqn.substring(0, dot) + "/" + fqn) {
+        case Some(row) -> {
+          val code: Int = tdrTypeRef(row)
+          MGenericInst(typeRefCode = code, headFqn = fqn, typeArgs = targs)
+        }
+        case None -> MObject
+      }
+    }
+  }
+}
+
+/// The declaration of the type `declName` of the build's package `pkgName`, as the typed IR has it.
+func headerDeclOf(cctx: in CodegenCtx, pkgName: in String, declName: in String): TTypeDecl {
+  match mapGet(cctx.headerDecls, pkgName + "." + declName) {
+    case Some(d) -> d
+    case None -> panic("msil headers: no typed declaration for " + pkgName + "." + declName)
+  }
+}
+
+/// The type of field `fieldIx` (of union case `caseIx`, or -1 for a record or opaque type) of a declared type.
+func headerFieldMsil(
+  cctx: in CodegenCtx, pkgName: in String, declName: in String, caseIx: in Int, fieldIx: in Int
+): MsilType {
+  val d = headerDeclOf(cctx, pkgName, declName)
+  val fields = if caseIx < 0 { d.fields } else { d.cases[caseIx].fields }
+  msilHeaderTy(cctx, fields[fieldIx].ty, pkgName, headerVarsOf(d))
+}
+
+/// The representation of a distinct type's underlying type.
+func headerUnderlyingMsil(cctx: in CodegenCtx, pkgName: in String, declName: in String): MsilType {
+  val d = headerDeclOf(cctx, pkgName, declName)
+  match d.kind {
+    case TdDistinct(u) -> msilHeaderTy(cctx, u, pkgName, headerVarsOf(d))
+    case _ -> panic("msil headers: " + pkgName + "." + declName + " is not a distinct type")
   }
 }
 
@@ -20326,7 +20567,11 @@ pub func lowerRecordMsil(cctx: in CodegenCtx, decl: in RecordDecl, pkgName: in S
         val skipLock = f.isMutable or cctx.unsafeFieldLockNames.containsKey(f.name)
         val recordFieldFlags = if skipLock { FDA_PUBLIC } else { FDA_PUBLIC + FDA_INIT_ONLY }
         fields.add(
-          MField(flags = recordFieldFlags, name = f.name, fieldType = recordFieldMsilType(cctx, f.ty, pkgName, generics))
+          MField(
+            flags = recordFieldFlags,
+            name = f.name,
+            fieldType = headerFieldMsil(cctx, pkgName, decl.name, -1, fields.count)
+          )
         )
       }
       case RMFunc(fn) -> {
@@ -21200,14 +21445,14 @@ pub func lowerUnionMsil(cctx: in CodegenCtx, decl: in UnionDecl, pkgName: in Str
     while fi < c.fields.count {
       match c.fields[fi] {
         case UFNamed(name, ty, _) -> {
-          caseFields.add(MField(flags = FDA_PUBLIC, name = name, fieldType = recordFieldMsilType(cctx, ty, pkgName, generics)))
+          caseFields.add(MField(flags = FDA_PUBLIC, name = name, fieldType = headerFieldMsil(cctx, pkgName, decl.name, i, fi)))
         }
         case UFPos(ty, _) -> {
           caseFields.add(
             MField(
               flags = FDA_PUBLIC,
               name = "field" + toString(fi),
-              fieldType = recordFieldMsilType(cctx, ty, pkgName, generics)
+              fieldType = headerFieldMsil(cctx, pkgName, decl.name, i, fi)
             )
           )
         }
@@ -24896,7 +25141,7 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
         )
       }
       case IDistinctType(decl) -> {
-        val inner = typeExprToMsilCtx(cctx, decl.underlying, pkgName)
+        val inner = headerUnderlyingMsil(cctx, pkgName, decl.name)
         val isUnsignedDistinct = isUnsignedTypeExprMsil(decl.underlying)
         items.add(
           MPDistinctType(
@@ -25169,7 +25414,8 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
           while fi < decl.members.count {
             match decl.members[fi] {
               case OMField(f) -> {
-                oFields.add(MField(flags = FDA_PRIVATE, name = f.name, fieldType = typeExprToMsilCtx(cctx, f.ty, pkgName)))
+                val oTy = headerFieldMsil(cctx, pkgName, decl.name, -1, oFields.count)
+                oFields.add(MField(flags = FDA_PRIVATE, name = f.name, fieldType = oTy))
               }
               case OMInvariant(_) -> {
               }

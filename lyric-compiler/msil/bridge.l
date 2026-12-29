@@ -38,7 +38,7 @@ import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotResto
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.Mono as TirMono
-import Lyric.Tir.{TFnDecl, TPackage, moduleValAsFn}
+import Lyric.Tir.{TFnDecl, TPackage, TTypeDecl, moduleValAsFn}
 import Lyric.Symbols
 import Msil.TirLower as TirLower
 import Std.Console as TirConsole
@@ -772,6 +772,24 @@ func rejectionDiagnosticMsil(msg: in String): String {
   "error[" + code + "] " + rest.substring(at + 4, rest.length - at - 4) + ": " + rest.substring(0, at)
 }
 
+/// Records the type declarations of one of the build's own packages for header typing (docs/70 phase 4, #8894).
+func noteHeaderDeclsMsil(
+  cctx: in CodegenCtx,
+  interner: in DefPathInterner,
+  types: in List[TTypeDecl],
+  pkgName: in String,
+): Unit {
+  if cctx.headerInterner.count == 0 {
+    cctx.headerInterner.add(interner)
+  }
+  for d in types {
+    val key = pkgName + "." + d.name
+    if not cctx.headerDecls.containsKey(key) {
+      cctx.headerDecls.add(key, d)
+    }
+  }
+}
+
 /// An unknown extern static member (`T0119`) or an extern type whose class cannot be found (`T0245`) is the build's coded abort, as it was
 /// when the AST lowering found it, and not an `I0004` for the function the typed IR therefore has no body of.  Panics with the first such
 /// body (the bridge's library contract: `Lyric.Emitter` contains it as a diagnostic).
@@ -1153,6 +1171,7 @@ pub func compileToMsilWithVersion(
     val singleRange: Map[String, Map[String, String]] = newMap()
     singleRange.add(singleFileTirOut[0].pkg.name, singleFileRangeSubjects)
     abortOnRejectedBuildsMsil(one)
+    noteHeaderDeclsMsil(cctx, singleFileTirInterner[0], singleFileTirOut[0].pkg.types, pkgName)
     val tb = msilBundleTir(
       singleFileTirInterner[0],
       one,
@@ -2047,6 +2066,12 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     noDeps
   }
   abortOnRejectedBuildsMsil(projTirBuilds)
+  for hb in projTirBuilds {
+    match mapGet(projTirDeclared, hb.pkg.name) {
+      case Some(dn) -> noteHeaderDeclsMsil(cctx, projTirInterner[0], hb.pkg.types, dn)
+      case None -> ()
+    }
+  }
   val projTirBundle = if projTirInterner.count > 0 {
     msilBundleTir(
       projTirInterner[0],
