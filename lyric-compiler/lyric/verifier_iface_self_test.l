@@ -741,14 +741,22 @@ test "the precondition of an imported inout or out function is checked, and the 
   val bad = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = -1\n  val _ = Lib.inc(y)\n}\n")
   assertTrue(summaryHasCounterexample(bad), "the precondition fails")
   // The library is not proven, so its postcondition is not assumed; the argument still changes.
-  val stale = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  val _ = Lib.inc(y)\n  assert(y == 1)\n}\n")
+  val stale = proveWith(
+    i,
+    "@proof_required\n",
+    "func f(): Unit {\n  var y = 1\n  val _ = Lib.inc(y)\n  assert(y == 1)\n}\n"
+  )
   assertTrue(summaryHasCounterexample(stale), "the old value is gone after the call")
 }
 
 test "an imported Unit function's contract is applied (#10383)" {
   val lib = "@axiom\npackage Lib\n\npub func reset(x: out Int): Unit\n  ensures: x == 0\n\npub func take(a: Int): Unit\n  requires: a > 0\n"
   val i = builtInterface(lib)
-  val ok = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 7\n  Lib.reset(y)\n  assert(y == 0)\n  Lib.take(1)\n}\n")
+  val ok = proveWith(
+    i,
+    "@proof_required\n",
+    "func f(): Unit {\n  var y = 7\n  Lib.reset(y)\n  assert(y == 0)\n  Lib.take(1)\n}\n"
+  )
   assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
   val bad = proveWith(i, "@proof_required\n", "func f(): Unit {\n  Lib.take(0)\n}\n")
   assertTrue(summaryHasCounterexample(bad), "the precondition fails")
@@ -761,4 +769,42 @@ test "a negative default of an imported function is applied when the argument is
   assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
   val bad = proveWith(i, "@proof_required\n", "func f(): Int {\n  Lib.step(-3)\n}\n")
   assertTrue(summaryHasCounterexample(bad), "the default -2 is substituted")
+}
+
+test "an imported inout Unit function's contract is applied (#10383)" {
+  val lib = "@axiom\npackage Lib\n\npub func bump(x: inout Int): Unit\n  requires: x > 0\n  ensures: x > 1\n"
+  val i = builtInterface(lib)
+  val ok = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  Lib.bump(y)\n  assert(y > 1)\n}\n")
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 0\n  Lib.bump(y)\n}\n")
+  assertTrue(summaryHasCounterexample(bad), "the precondition fails")
+  val stale = proveWith(i, "@proof_required\n", "func f(): Unit {\n  var y = 1\n  Lib.bump(y)\n  assert(y == 1)\n}\n")
+  assertTrue(summaryHasCounterexample(stale), "the old value of an inout argument is not kept")
+}
+
+test "a Unit function in another file of the package applies its contract (#10383)" {
+  val sib = "@proof_required\npackage U\n\nfunc reset(x: out Int): Unit\n  ensures: x == 0\n{\n  x = 0\n}\n\n" +
+    "func bump(x: inout Int): Unit\n  requires: x > 0\n  ensures: x > 1\n{\n  x = x + 1\n}\n"
+  val sources: List[String] = newList()
+  sources.add(sib)
+  val sc = scopeOfSources(sources, "U")
+  val ok = proveSourceInScope(
+    "@proof_required\npackage U\nfunc f(): Unit {\n  var y = 7\n  reset(y)\n  assert(y == 0)\n  var z = 1\n  bump(z)\n  assert(z > 1)\n}\n",
+    false,
+    sc
+  )
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveSourceInScope("@proof_required\npackage U\nfunc f(): Unit {\n  var y = 0\n  bump(y)\n}\n", false, sc)
+  assertTrue(summaryHasCounterexample(bad), "the sibling's precondition fails")
+}
+
+test "a function with no written result type in another file of the package is Unit (#10383)" {
+  val sib = "@proof_required\npackage U\n\nfunc take(a: Int)\n  requires: a > 0\n{\n}\n"
+  val sources: List[String] = newList()
+  sources.add(sib)
+  val sc = scopeOfSources(sources, "U")
+  val ok = proveSourceInScope("@proof_required\npackage U\nfunc f(): Unit {\n  take(1)\n}\n", false, sc)
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveSourceInScope("@proof_required\npackage U\nfunc f(): Unit {\n  take(0)\n}\n", false, sc)
+  assertTrue(summaryHasCounterexample(bad), "the precondition fails")
 }

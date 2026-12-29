@@ -228,7 +228,12 @@ func rewriteCall(c: in Ctx, it: in DefPathInterner, entries: in Map[Int, Entry],
             case TArgIn(value) -> {
               val n = c.nextLocal[0]
               c.nextLocal[0] = n + 1
-              val l = LocalDecl(id = LocalId(id = n), name = "__lyric_arg" + toString(n - firstLocalId()), ty = value.ty, mutable = false)
+              val l = LocalDecl(
+                id = LocalId(id = n),
+                name = "__lyric_arg" + toString(n - firstLocalId()),
+                ty = value.ty,
+                mutable = false
+              )
               val pat = TPat(id = node(c), ty = l.ty, span = value.span, kind = TpBind(decl = l, inner = None))
               stmts.add(TStmt(id = node(c), span = value.span, kind = TsLet(pat = pat, init = value)))
               reads.add(TArgIn(value = TExpr(id = node(c), ty = l.ty, span = value.span, kind = XLocal(local = l.id))))
@@ -309,22 +314,17 @@ func withClauseSites(it: in DefPathInterner, pb: in PackageBuild): PackageBuild 
 }
 
 /// `bundle` with every cross-package direct call of an expanded function rewritten. `visible` holds packages of the
-/// build the bundle calls into but does not contain; their functions may be called, not rewritten.
+/// build the bundle calls into but does not contain; their functions may be called, not rewritten. Only the clauses
+/// of `bundle` get their declaration site, so a caller check of a `visible` callee names the clause but not where it
+/// is declared.
 pub func rewriteCallsites(
   interner: in DefPathInterner, bundle: in List[PackageBuild], visible: in List[PackageBuild]
 ): List[PackageBuild] {
-  val all: List[PackageBuild] = newList()
-  for pb in bundle {
-    all.add(pb)
-  }
-  for pb in visible {
-    all.add(pb)
-  }
   val located: List[PackageBuild] = newList()
   for pb in bundle {
     located.add(withClauseSites(interner, pb))
   }
-  all.clear()
+  val all: List[PackageBuild] = newList()
   for pb in located {
     all.add(pb)
   }
