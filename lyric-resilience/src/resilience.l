@@ -18,7 +18,7 @@
 //!
 //! Both aspects apply to functions returning Result[T, String].
 //! HTTP handlers (Result[T, ApiError]) should use Web.Aspects.HttpCircuitBreaker
-//! from lyric-web, which calls the same kernel functions.
+//! from lyric-web, which calls the same helper functions.
 //!
 //! Circuit-breaker state design:
 //!
@@ -31,12 +31,9 @@
 //!   deterministic without a real clock.
 //!
 //!   The aspect's runtime path goes through the process-global registry
-//!   exposed by `Resilience.Kernel.Net.{circuitIsOpen, circuitRecordSuccess,
-//!   circuitRecordFailure}`.  The registry is implemented in pure Lyric in
-//!   `lyric-resilience/src/_kernel/net/resilience_kernel.l` using a
-//!   process-global ConcurrentDictionary of CircuitEntry records with
-//!   per-entry Monitor locking — matching the state-machine invariants
-//!   declared on the CircuitBreakerState protected type below.
+//!   exposed by `circuitIsOpen`, `circuitRecordSuccess` and
+//!   `circuitRecordFailure`: one `CircuitBreakerState` per circuit name, the
+//!   same state machine on every target (D1646).
 //!
 //! See docs/26-aspects.md §18, docs/27-aspect-libraries.md, D056.
 @runtime_checked
@@ -47,97 +44,78 @@ import Std.Core
 import Std.Time
 import Std.Log
 import Std.Random
-import Resilience.Kernel.Net as ResKernelNet
-import Resilience.Kernel.Jvm as ResKernelJvm
+import Std.Collections
 
-// ─── Kernel-backed helpers (public so lyric-web can call them) ────────────────
+// ─── Helpers (public so lyric-web can call them) ──────────────────────────────
 /// Block the calling thread for `ms` milliseconds.
 @stable(since = "0.1")
-@cfg(feature = "dotnet")
 pub func sleepMs(ms: in Int): Unit
   requires: ms >= 0
 {
-  ResKernelNet.sleepMs(ms)
-}
-
-@stable(since = "0.1")
-@cfg(feature = "jvm")
-pub func sleepMs(ms: in Int): Unit
-  requires: ms >= 0
-{
-  ResKernelJvm.sleepMs(ms)
+  sleepMillis(ms)
 }
 
 /// True if the named circuit is currently open.
 @stable(since = "0.1")
-@cfg(feature = "dotnet")
 pub func circuitIsOpen(name: in String, cooldownMs: in Int): Bool
   requires: name.length > 0
   requires: cooldownMs > 0
 {
-  return ResKernelNet.circuitIsOpen(name, cooldownMs)
-}
-
-@stable(since = "0.1")
-@cfg(feature = "jvm")
-pub func circuitIsOpen(name: in String, cooldownMs: in Int): Bool
-  requires: name.length > 0
-  requires: cooldownMs > 0
-{
-  return ResKernelJvm.circuitIsOpen(name, cooldownMs)
+  cbStateCheckOpen(circuitRegistry.circuit(name), cooldownMs.toLong(), nowEpochMillis())
 }
 
 /// Record a successful call — closes the circuit and resets failure count.
 @stable(since = "0.1")
-@cfg(feature = "dotnet")
 pub func circuitRecordSuccess(name: in String): Unit
   requires: name.length > 0
 {
-  ResKernelNet.circuitRecordSuccess(name)
-}
-
-@stable(since = "0.1")
-@cfg(feature = "jvm")
-pub func circuitRecordSuccess(name: in String): Unit
-  requires: name.length > 0
-{
-  ResKernelJvm.circuitRecordSuccess(name)
+  cbStateRecordSuccess(circuitRegistry.circuit(name))
 }
 
 /// Record a failed call — opens the circuit when threshold is reached.
 @stable(since = "0.1")
-@cfg(feature = "dotnet")
 pub func circuitRecordFailure(name: in String, failureThreshold: in Int): Unit
   requires: name.length > 0
   requires: failureThreshold > 0
 {
-  ResKernelNet.circuitRecordFailure(name, failureThreshold)
+  cbStateRecordFailure(circuitRegistry.circuit(name), failureThreshold, nowEpochMillis())
 }
 
-@stable(since = "0.1")
-@cfg(feature = "jvm")
-pub func circuitRecordFailure(name: in String, failureThreshold: in Int): Unit
-  requires: name.length > 0
-  requires: failureThreshold > 0
-{
-  ResKernelJvm.circuitRecordFailure(name, failureThreshold)
+// ─── Circuit registry ────────────────────────────────────────────────────────
+// The process-global per-name circuits.  The registry's own lock covers only
+// the lookup or first creation; each circuit's `CircuitBreakerState` is a
+// protected type with its own lock, so calls on different circuits do not
+// wait on each other's state transitions.
+protected type CircuitRegistry {
+  var circuits: Map[String, CircuitBreakerState] = newMap()
+  entry circuit(name: in String): CircuitBreakerState {
+    match mapGet(circuits, name) {
+      case Some(existing) -> return existing
+      case None -> {
+        val created = makeCircuitBreakerState()
+        circuits.add(name, created)
+        return created
+      }
+    }
+  }
 }
+
+val circuitRegistry: CircuitRegistry = CircuitRegistry()
 
 // ─── CircuitBreakerState — formal state machine for one circuit ──────────────
 //
 // The verifier-visible source of truth for the circuit-breaker
 // semantics that lyric-web and lyric-grpc rely on.  An instance carries
-// the four-field state for exactly one circuit; the process-global
-// per-name registry lives in the kernel (see `Resilience.Kernel.Net`)
-// and consults this type one entry at a time.
+// the state for exactly one circuit; `CircuitRegistry` above keeps one per
+// name and consults it one entry at a time.
 //
 // Invariants (carried as `invariant:` clauses and verifier-checkable):
 //   consecutiveFailures >= 0
 //   isOpen ==> openedAtMs > 0
 //
 // `nowMs` is injected as a parameter rather than read from a clock so
-// callers can test the state machine deterministically.  The kernel
-// passes the real wall clock; tests pass a counter.
+// callers can test the state machine deterministically.  The registry
+// helpers pass the real wall clock; tests pass a counter.
 //
 // Issue #365: this type was previously commented-out documentation
 // only.  Promoting it to a real protected type makes the semantics

@@ -87,7 +87,6 @@ if [ -n "$added_stubs" ]; then
   cat <<'NOTE'
 
 Reference:
-  - lyric-auth/src/_kernel/net/auth_kernel.l  (extern package template)
   - lyric-*/src/_kernel/jvm/*_kernel.l        (contract signatures)
 
 If a stub kernel is genuinely needed for an offline / feature-gated

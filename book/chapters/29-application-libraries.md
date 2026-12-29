@@ -553,8 +553,8 @@ This matrix summarises which backends are real on which target; each library's R
 | lyric-jobs | experimental | `InProcessJobScheduler` real; Quartz.NET in `Lyric.Jobs.QuartzNet`, Hangfire in `Lyric.Jobs.Hangfire` | `InProcessJobScheduler` real, suite in CI; Quartz in `Lyric.Jobs.Quartz` | D-progress-633, D552; the scheduler also works on native (D604) |
 | lyric-ws | stable | stable | stable for `Ws.startServer` (the same pure-Lyric RFC 6455 server over `Std.TcpHost` as dotnet, with fragmented messages and keepalive pings; the loopback suite runs in CI); on every target `send`/`broadcast` queue per connection so one slow consumer cannot stall the rest (written by one persistent writer task per connection on the JVM and native, a pooled task per burst on dotnet, D1505), with write, idle and handshake timeouts and a connection cap in `WsServerOptions`, and `Ws.startServerTls` serves wss (docs/73 S8: `permessage-deflate` is opt-in through `WsServerOptions.compression` and keeps no window between messages, D1507; Autobahn not yet in CI); a `Web.addWebSocket` endpoint is served over `Std.HttpServer.takeConnection` on every target, the JVM included, since docs/73 S6 (D791), and `lyric-ws` has no Maven dependency since docs/73 S7b (D796) | D-progress-634, D787, D792 to D796 |
 | lyric-session | stable | stable | stable (`InProcessSessionStore` real, suite in CI); the Redis backend is `Lyric.Session.Redis` in `lyric-ecosystem`; `targets = ["dotnet", "jvm", "native"]` | D-progress-631, D614 |
-| lyric-auth | stable | stable | stable (JWT/API-key verification and `Auth.Aspects.ValidateKey` real, suite in CI) | D-progress-630 |
-| lyric-resilience | experimental | stable | stable (`Resilience.Kernel.Jvm`) | D-progress-225 |
+| lyric-auth | stable | stable | stable (JWT/API-key verification and `Auth.Aspects.ValidateKey` real, suite in CI) | D-progress-630, D1646; one implementation (`Auth.Jwt`) on every target, native included |
+| lyric-resilience | experimental | stable | stable | D-progress-225, D1646; one implementation on every target, native included |
 | lyric-validation | stable | stable | stable (suite in the JVM ecosystem CI job) | — |
 | lyric-testing | stable | stable | stable (suites pass, SQLite run included) | mocks (Db, Jobs, Search, queue consumer, i18n, Ws in `Testing.Ws`) and assertion helpers, and `Testing.Conformance.Db`; `targets = ["dotnet", "jvm"]` (D609), the other conformance suites are `lyric-conformance` (D604) |
 | lyric-conformance | stable | stable | stable (suite passes) | the `Testing.Conformance.*` suites, `I18n` included; every target (D604) |
@@ -586,8 +586,7 @@ handler or conformance case ends the process instead of being recorded.
 in `[package] targets`: building one, or an application that depends on one,
 for native fails with `F0054`/`F0055`. Library aspects (`Storage.Aspects`,
 `Jobs.Aspects`, ...) are woven in a native project build as on the managed
-targets, but `lyric-auth` and `lyric-resilience` have no native backend yet, so
-templates that call them do not build there. In `lyric-web`, a panicking request
+targets, those that call `lyric-auth` and `lyric-resilience` included. In `lyric-web`, a panicking request
 handler, worker tick or accept step is recovered with `runGuarded` and the
 server keeps serving. The other libraries have not been verified on native.
 

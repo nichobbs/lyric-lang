@@ -40,8 +40,7 @@ import Std.Core
 import Std.Encoding
 import Std.String
 import Std.Hash
-import Auth.Kernel.Net as AuthKernelNet
-import Auth.Kernel.Jvm as AuthKernelJvm
+import Auth.Jwt as AuthJwt
 
 // ─── JwtError (#1090) ─────────────────────────────────────────────────────────
 /// Structured error returned by `verifyJwt` and `verifyJwtWithSkew`.
@@ -55,8 +54,7 @@ import Auth.Kernel.Jvm as AuthKernelJvm
 ///   "MALFORMED_HEADER"     — header base64url/UTF-8/JSON parse failed
 ///   "ALG_REJECTED"         — token alg not in allowedAlgorithms
 ///   "ALG_UNSUPPORTED"      — token alg allowed by caller but not implemented
-///                            in this build (e.g. RS256 on the .NET kernel
-///                            until #443 lands)
+///                            in this build (e.g. RS256, until #443 lands)
 ///   "BAD_SIGNATURE"        — signature did not verify under secret
 ///   "MALFORMED_PAYLOAD"    — payload base64url/UTF-8/JSON parse failed
 ///   "ISSUER_MISMATCH"      — iss claim did not match expected issuer
@@ -67,9 +65,8 @@ import Auth.Kernel.Jvm as AuthKernelJvm
 ///   "EXPIRED"              — exp in the past (beyond clockSkewSeconds)
 ///   "NBF_OVERFLOW"         — nbf claim present but malformed/overflowed
 ///   "NOT_YET_VALID"        — nbf in the future (beyond clockSkewSeconds)
-///   "VERIFICATION_FAILED"  — reserved; no longer produced.  Both kernels are
-///                            pure Lyric and report the fine-grained codes
-///                            above on every target.
+///   "VERIFICATION_FAILED"  — reserved; no longer produced.  `Auth.Jwt` reports
+///                            the fine-grained codes above on every target.
 @stable(since = "0.1")
 pub record JwtError {
   code: String
@@ -273,61 +270,14 @@ func extractHeaderAlg(header: in String): String {
 }
 
 // Extract the `alg` value from a JWT's base64url-encoded header segment.
-// Returns "" when the token is malformed or the `alg` key is absent.
-// Uses pure-Lyric base64url decode so no extern is needed — this function
-// provides belt-and-suspenders algorithm enforcement at the Lyric layer in
-// case the host shim has not yet wired `allowedAlgorithms` to the BCL
-// validator's `ValidAlgorithms` list (see lyric-lang #443).
-@cfg(feature = "dotnet")
+// Returns "" when the token is malformed or the `alg` key is absent.  This is
+// belt-and-suspenders algorithm enforcement ahead of the signature check
+// (#443).
 func jwtAlg(token: in String): String {
-  // JWT format: base64url(header).base64url(payload).signature
-  // `Std.String.indexOf`/`lastIndexOf` return `Option[Int]` (#6124); with
-  // `import Std.String` in scope the method spelling routes there on BOTH
-  // backends since #6348 (MSIL previously mis-bound the raw-int BCL
-  // intrinsic here — the #5625 ride this twin used to carry).
-  val dot = match token.indexOf(".") { case Some(i) -> i; case None -> return "" }
-  // Convert base64url to standard base64: - → + and _ → /
-  val seg = token.substring(0, dot)
-  val std64 = seg.replace("-", "+").replace("_", "/")
-  // Add '=' padding so length is a multiple of 4.
-  val rem = std64.length % 4
-  val padded = if rem == 0 { std64 } else if rem == 2 { std64 + "==" } else if rem == 3 { std64 + "=" } else { "" }
-  // rem == 1 is not valid base64url
-  if padded == "" {
-    return ""
-  }
-  // Decode to bytes then to a UTF-8 string.
-  match tryDecodeBase64(padded) {
-    case None -> return ""
-    case Some(bytes) -> {
-      match tryDecodeUtf8(bytes) {
-        case None -> return ""
-        case Some(header) -> extractHeaderAlg(header)
-      }
-    }
-  }
-}
-
-// JVM twin of the `dotnet` `jwtAlg` above: same belt-and-suspenders
-// algorithm extraction, but the base64url decode goes through
-// `AuthKernelJvm.tryFromBase64Url` (a `Bool` + `out slice[Byte]` decoder)
-// instead of `Std.Encoding.tryDecodeBase64`'s `Option[slice[Byte]]`.  On
-// `--target jvm`, a `slice[Byte]` value extracted from a generic
-// `Option`/`Result` match arm stays erased to `java.lang.Object` with no
-// `checkcast` to the array type `[Ljava/lang/Object;` (D-progress-554 only
-// unboxes primitive scalar payloads at the bind site); forwarding such a
-// value to `Std.Encoding.tryDecodeUtf8`'s `slice[Byte]` parameter fails JVM
-// bytecode verification.  See `Auth.Kernel.Jvm.tryFromBase64Url` for the
-// full explanation.
-@cfg(feature = "jvm")
-func jwtAlg(token: in String): String {
-  // `Std.String.indexOf`/`lastIndexOf` return `Option[Int]` on both
-  // targets — the dotnet twin above uses the same Option-matching idiom
-  // since #6348 fixed the #5625 MSIL mis-binding.
   val dot = match token.indexOf(".") { case Some(i) -> i; case None -> return "" }
   val seg = token.substring(0, dot)
   var headerBytes: slice[Byte] = []
-  if not AuthKernelJvm.tryFromBase64Url(seg, headerBytes) {
+  if not AuthJwt.tryFromBase64Url(seg, headerBytes) {
     return ""
   }
   match tryDecodeUtf8(headerBytes) {
@@ -372,7 +322,6 @@ func jwtAlg(token: in String): String {
 /// Reference: RFC 8725 §3.1 (JWT Best Current Practices — algorithm
 /// pinning); RFC 7519 §4.1.4 (clock-skew leeway).
 @stable(since = "0.1")
-@cfg(feature = "dotnet")
 pub func verifyJwt(
   token: in String,
   secret: in String,
@@ -383,22 +332,6 @@ pub func verifyJwt(
   requires: isStrongHmacSecret(secret)
   requires: allowedAlgorithms.length > 0
   // Case-insensitive check: catches "None", "NONE", "nOnE", etc.
-  requires: not allowedAlgorithms.toLower().contains("none")
-{
-  verifyJwtWithSkew(token, secret, issuer, audience, allowedAlgorithms, defaultClockSkewSeconds())
-}
-
-@stable(since = "0.1")
-@cfg(feature = "jvm")
-pub func verifyJwt(
-  token: in String,
-  secret: in String,
-  issuer: in String,
-  audience: in String,
-  allowedAlgorithms: in String,
-): Result[Unit, JwtError]
-  requires: isStrongHmacSecret(secret)
-  requires: allowedAlgorithms.length > 0
   requires: not allowedAlgorithms.toLower().contains("none")
 {
   verifyJwtWithSkew(token, secret, issuer, audience, allowedAlgorithms, defaultClockSkewSeconds())
@@ -418,7 +351,6 @@ pub func verifyJwt(
 /// default; this entry point exists for testing and for callers with
 /// stricter or more permissive operational requirements (#1081).
 @stable(since = "0.1")
-@cfg(feature = "dotnet")
 pub func verifyJwtWithSkew(
   token: in String,
   secret: in String,
@@ -433,50 +365,18 @@ pub func verifyJwtWithSkew(
   requires: not allowedAlgorithms.toLower().contains("none")
   requires: clockSkewSeconds >= 0 and clockSkewSeconds <= maxClockSkewSeconds()
 {
-  // Lyric-level algorithm pinning: reject before reaching the extern if the
-  // token's `alg` header is not in `allowedAlgorithms`.  Guards against host
-  // shims that have not yet wired `allowedAlgorithms` into the BCL validator's
-  // `ValidAlgorithms` restriction (RFC 8725 §3.1; see lyric-lang #443).
+  // Algorithm pinning: reject before the signature check if the token's `alg`
+  // header is not in `allowedAlgorithms` (RFC 8725 §3.1; see lyric-lang #443).
   val alg = jwtAlg(token)
   if alg.length == 0 {
     // Malformed token (no header or header.alg missing) — surface this as
-    // a structural failure rather than the kernel's BAD_SIGNATURE.
+    // a structural failure rather than BAD_SIGNATURE.
     return Err(makeJwtError("MALFORMED_HEADER"))
   }
   if not rolesContain(allowedAlgorithms, alg) {
     return Err(makeJwtError("ALG_REJECTED"))
   }
-  match AuthKernelNet.verifyJwtImpl(token, secret, issuer, audience, allowedAlgorithms, clockSkewSeconds) {
-    case Ok(unit) -> Ok(())
-    case Err(code) -> Err(makeJwtError(code))
-  }
-}
-
-@stable(since = "0.1")
-@cfg(feature = "jvm")
-pub func verifyJwtWithSkew(
-  token: in String,
-  secret: in String,
-  issuer: in String,
-  audience: in String,
-  allowedAlgorithms: in String,
-  clockSkewSeconds: in Int,
-): Result[Unit, JwtError]
-  requires: isStrongHmacSecret(secret)
-  requires: allowedAlgorithms.length > 0
-  // Case-insensitive check: catches "None", "NONE", "nOnE", etc.
-  requires: not allowedAlgorithms.toLower().contains("none")
-  requires: clockSkewSeconds >= 0 and clockSkewSeconds <= maxClockSkewSeconds()
-{
-  // Lyric-level algorithm pinning: same guard as the .NET overload above.
-  val alg = jwtAlg(token)
-  if alg.length == 0 {
-    return Err(makeJwtError("MALFORMED_HEADER"))
-  }
-  if not rolesContain(allowedAlgorithms, alg) {
-    return Err(makeJwtError("ALG_REJECTED"))
-  }
-  match AuthKernelJvm.verifyJwtImpl(token, secret, issuer, audience, allowedAlgorithms, clockSkewSeconds) {
+  match AuthJwt.verifyJwtImpl(token, secret, issuer, audience, allowedAlgorithms, clockSkewSeconds) {
     case Ok(unit) -> Ok(())
     case Err(code) -> Err(makeJwtError(code))
   }
@@ -494,19 +394,10 @@ pub func verifyJwtWithSkew(
 /// Claim values containing JSON escape sequences (`\"`, `\n`, `\uXXXX`) are
 /// decoded to their actual character contents (#1079).
 @stable(since = "0.1")
-@cfg(feature = "dotnet")
 pub func extractClaim(token: in String, claimKey: in String): Option[String]
   requires: claimKey.length > 0
 {
-  return AuthKernelNet.extractClaimImpl(token, claimKey)
-}
-
-@stable(since = "0.1")
-@cfg(feature = "jvm")
-pub func extractClaim(token: in String, claimKey: in String): Option[String]
-  requires: claimKey.length > 0
-{
-  return AuthKernelJvm.extractClaimImpl(token, claimKey)
+  return AuthJwt.extractClaimImpl(token, claimKey)
 }
 
 // ─── API key verification ─────────────────────────────────────────────────────
@@ -522,23 +413,12 @@ pub func extractClaim(token: in String, claimKey: in String): Option[String]
 /// Always supply the expected key as `expected` (not `provided`) to keep
 /// the length-constant guarantee aligned with the fixed expected key.
 @stable(since = "0.1")
-@cfg(feature = "dotnet")
 pub func verifyApiKey(provided: in String, expected: in String): Bool
   requires: expected.length > 0
 {
-  // Compare fixed-length digests: the kernel's constant-time compare still
+  // Compare fixed-length digests: the constant-time compare still
   // returns early on a length mismatch, which would leak the key's length.
-  return AuthKernelNet.verifyApiKeyImpl(sha256OfBytes(encodeUtf8(provided)), sha256OfBytes(encodeUtf8(expected)))
-}
-
-@stable(since = "0.1")
-@cfg(feature = "jvm")
-pub func verifyApiKey(provided: in String, expected: in String): Bool
-  requires: expected.length > 0
-{
-  // Compare fixed-length digests: the kernel's constant-time compare still
-  // returns early on a length mismatch, which would leak the key's length.
-  return AuthKernelJvm.verifyApiKeyImpl(sha256OfBytes(encodeUtf8(provided)), sha256OfBytes(encodeUtf8(expected)))
+  return AuthJwt.verifyApiKeyImpl(sha256OfBytes(encodeUtf8(provided)), sha256OfBytes(encodeUtf8(expected)))
 }
 
 // ─── Role claim helpers ───────────────────────────────────────────────────────

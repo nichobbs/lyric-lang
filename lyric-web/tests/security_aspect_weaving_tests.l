@@ -329,12 +329,6 @@ test "RateLimitByClient aspect: one client's exhausted budget does not deny anot
 // call with 503.  `failureThreshold=2` means two Err returns open the circuit;
 // the third call must be denied without reaching the handler.  `cooldownMs` is
 // set high (60 s) so the circuit stays open for the duration of the test run.
-//
-// Gated to `dotnet` only: `Resilience.Kernel.Jvm` stubs `circuitIsOpen` as
-// always-false and `circuitRecordFailure` as a no-op, so the circuit never
-// opens on JVM and the 503 assertion would fail.  JVM parity is tracked
-// in #3669 (implement `Resilience.Kernel.Jvm` backed by ConcurrentHashMap).
-@cfg(feature = "dotnet")
 aspect BreakerEnforced from Web.Aspects.HttpCircuitBreaker {
   matches: name like "breakerLimited*"
   config {
@@ -344,12 +338,10 @@ aspect BreakerEnforced from Web.Aspects.HttpCircuitBreaker {
 }
 
 // Always returns Err so the woven aspect accumulates consecutive failures.
-@cfg(feature = "dotnet")
 pub func breakerLimitedHandler(): Result[String, Web.ApiError] {
   return Err(Web.internalError("intentional failure for circuit-breaker test"))
 }
 
-@cfg(feature = "dotnet")
 test "HttpCircuitBreaker aspect: call after failureThreshold consecutive failures is denied with 503" {
   // Drive two failures to open the circuit (failureThreshold = 2).
   val _ = breakerLimitedHandler()

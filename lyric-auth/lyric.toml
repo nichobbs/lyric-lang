@@ -20,12 +20,13 @@ description = "Transport-agnostic JWT, claim, and API-key verification."
 authors     = ["Lyric authors"]
 license     = "Apache-2.0"
 
+# `Auth.Jwt` is plain Lyric, so the features only name the target being built
+# (dependents build with `--features <target>`).
 [features]
 default = ["dotnet"]
-# ASP.NET Core backend — System.IdentityModel.Tokens.Jwt.
 dotnet = []
-# JVM backend — io.jsonwebtoken (Phase 6).
 jvm    = []
+native = []
 
 [project]
 name            = "Lyric.Auth"
@@ -35,8 +36,7 @@ output_assembly = "Lyric.Auth.dll"
 [project.packages]
 "Auth"             = "src/auth.l"
 "Auth.Aspects"     = "src/auth_aspects.l"
-"Auth.Kernel.Net"  = "src/_kernel/net/auth_kernel.l"
-"Auth.Kernel.Jvm"  = "src/_kernel/jvm/auth_kernel.l"
+"Auth.Jwt"         = "src/jwt.l"
 
 # Security regression suite — pins the JWT algorithm-pinning (#315) and
 # role allow-list (#360) invariants.  Runs via the multi-package test
