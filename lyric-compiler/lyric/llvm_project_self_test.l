@@ -603,7 +603,7 @@ test "generic records, unions and interfaces take their field types from their d
 
 // An `impl` of an imported type alias implements the aliased type (#10454): its methods are found both through
 // the interface and on the concrete value.
-test "an impl of an imported type alias dispatches on the aliased record and union (ASan)" {
+test "an impl of an imported alias, chained alias or package-qualified type dispatches (ASan)" {
   val pkgs: List[NativeSourcePackage] = newList()
   pkgs.add(
     NativeSourcePackage(
@@ -614,7 +614,15 @@ test "an impl of an imported type alias dispatches on the aliased record and uni
           "  case Two\n" +
           "}\n" +
           "pub alias Slot = Cell\n" +
-          "pub alias Choice = Pick\n"
+          "pub alias Choice = Pick\n" +
+          "pub record Mark {\n" +
+          "  v: Int\n" +
+          "}\n" +
+          "pub alias First = Mark\n" +
+          "pub alias Second = First\n" +
+          "pub record Plain {\n" +
+          "  v: Int\n" +
+          "}\n"
       ]
     )
   )
@@ -636,16 +644,24 @@ test "an impl of an imported type alias dispatches on the aliased record and uni
           "    }\n" +
           "  }\n" +
           "}\n" +
+          "impl Weighed for Second {\n" +
+          "  func weight(): Int = self.v\n" +
+          "}\n" +
+          "impl Weighed for A.Base.Plain {\n" +
+          "  func weight(): Int = self.v\n" +
+          "}\n" +
           "func weigh(w: in Weighed): Int = w.weight()\n" +
           "func main(): Int {\n" +
           "  val c = Cell(v = 10)\n" +
-          "  weigh(c) + c.weight() + weigh(Two) * 100\n" +
+          "  val m = Mark(v = 4)\n" +
+          "  val p = Plain(v = 8)\n" +
+          "  weigh(c) + c.weight() + weigh(Two) * 100 + weigh(m) + p.weight()\n" +
           "}\n"
       ]
     )
   )
   val outcome = compileAndRunProject(pkgs)
-  assertEqualInt(outcome.exitCode, 220, "10 + 10 + 2 * 100")
+  assertEqualInt(outcome.exitCode, 232, "10 + 10 + 2 * 100 + 4 + 8")
 }
 
 test "project build honors [features]/@cfg(feature = ...) gating on a sibling package's item (#6818)" {

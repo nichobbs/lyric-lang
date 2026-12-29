@@ -217,7 +217,13 @@ pub func tirImplMember(key: in String): Option[TirImplMember] {
       match Str.indexOf(rest, "::$impl(") {
         case None -> None
         case Some(m) -> {
-          val owner = Str.substring(rest, 0, m)
+          // The AST path names the target by its bare name: `impl I for Pkg.R` registers `R`'s methods (#10454).
+          val written = Str.substring(rest, 0, m)
+          val owner = if Str.contains(written, "[") {
+            written
+          } else {
+            Str.substring(written, Str.lastIndexOfRaw(written, ".") + 1)
+          }
           val tail = Str.substring(rest, m + 8)
           match Str.indexOf(tail, ")::") {
             case None -> None
