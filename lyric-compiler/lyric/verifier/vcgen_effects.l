@@ -33,6 +33,8 @@ record Effects {
   // post-call value (#8111).
   outOther: List[String]
   outCalls: List[OutCall]
+  // The calls that may write a `var` field (#10461), while any binding holds one.
+  writers: List[Span]
 }
 
 record OutCall {
@@ -47,13 +49,15 @@ func emptyEffects(): Effects {
   val calls: List[String] = newList()
   val outOther: List[String] = newList()
   val outCalls: List[OutCall] = newList()
+  val writers: List[Span] = newList()
   Effects(
     assigned = assigned,
     outArgs = outArgs,
     jumps = jumps,
     calls = calls,
     outOther = outOther,
-    outCalls = outCalls
+    outCalls = outCalls,
+    writers = writers
   )
 }
 
@@ -322,16 +326,69 @@ func effExpr(env: in VEnv, e: in Expr, inLambda: in Bool, eff: in Effects): Unit
   }
 }
 
+// The variables a call may change: those it passes to an `out`/`inout`
+// parameter and, when it may write a `var` field, every binding holding one
+// (#10461), since another name or a global may reach the same record.
+func effOutArgs(env: in VEnv, fn: in Expr, args: in List[CallArg], callSpan: in Span, eff: in Effects): Unit {
+  effPassedOut(env, fn, args, callSpan, eff)
+  val writable: List[String] = newList()
+  for name in env.varNames {
+    if bindingHoldsWritable(env, name) {
+      writable.add(name)
+    }
+  }
+  if writable.count > 0 and callMayWrite(env, fn, args) {
+    addNames(eff.outArgs, writable)
+    eff.writers.add(callSpan)
+  }
+}
+
+// Whether the call may write a `var` field.  A constructor, `assert`, `old`
+// and a `@pure` function write nothing; anything unresolved may.
+func callMayWrite(env: in VEnv, fn: in Expr, args: in List[CallArg]): Bool {
+  match typeAppCallee(env, fn) {
+    case Some(inner) -> return callMayWrite(env, inner, args)
+    case None -> ()
+  }
+  if localCallee(env, fn) {
+    return true
+  }
+  match fn.kind {
+    case EParen(inner) -> callMayWrite(env, inner, args)
+    case EPath(path) -> {
+      val name = joinPathSegments(path.segments)
+      match fileCallee(env, name, args) {
+        case Some(decl) -> not isPure(decl)
+        case None -> not (name == "assert" or name == "old" or isFileDistinct(env, name) or
+          isSome(findRecordFields(env, name)) or env.heap.caseNames.containsKey(calleeLeaf(fn)))
+      }
+    }
+    case EMember(receiver, methodName) -> {
+      match resolveStaticCallee(env, receiver, methodName, args) {
+        case Some(rc) -> not isPure(rc.decl)
+        case None -> match staticSortOfExpr(env, receiver) {
+          case Some(srt) -> match resolveMethodCallee(env, TVar(name = "self", sort = srt), methodName, args) {
+            case Some(rc) -> not isPure(rc.decl)
+            case None -> not isSome(distinctFromCallee(env, fn))
+          }
+          case None -> not (isSome(distinctFromCallee(env, fn)) or env.heap.caseNames.containsKey(methodName))
+        }
+      }
+    }
+    case _ -> true
+  }
+}
+
 // The variables a call passes to an `out`/`inout` parameter.  For a call
 // this file resolves — by path, qualified by the file's own package or not,
 // a dot-named `T.m(...)`, or a method — those are the arguments its non-`in`
 // parameters receive (and a non-`in` receiver).  A call the verifier cannot
 // resolve may have such parameters too: every argument (and receiver)
 // naming a binding a call may store into is taken to change (#8102).
-func effOutArgs(env: in VEnv, fn: in Expr, args: in List[CallArg], callSpan: in Span, eff: in Effects): Unit {
+func effPassedOut(env: in VEnv, fn: in Expr, args: in List[CallArg], callSpan: in Span, eff: in Effects): Unit {
   match typeAppCallee(env, fn) {
     case Some(inner) -> {
-      return effOutArgs(env, inner, args, callSpan, eff)
+      return effPassedOut(env, inner, args, callSpan, eff)
     }
     case None -> ()
   }
@@ -340,11 +397,11 @@ func effOutArgs(env: in VEnv, fn: in Expr, args: in List[CallArg], callSpan: in 
     return ()
   }
   match fn.kind {
-    case EParen(inner) -> effOutArgs(env, inner, args, callSpan, eff)
+    case EParen(inner) -> effPassedOut(env, inner, args, callSpan, eff)
     case EPath(path) -> {
       val name = joinPathSegments(path.segments)
       match fileCallee(env, name, args) {
-        case Some(decl) -> effOutParams(decl, 0, args, callSpan, eff)
+        case Some(decl) -> effOutParams(env, decl, 0, args, callSpan, eff)
         case None -> {
           val known = name == "assert" or env.protectedMembers.contains(name) or isFileDistinct(env, name)
           val isRecord = match findRecordFields(env, name) { case Some(_) -> true; case None -> false }
@@ -356,7 +413,7 @@ func effOutArgs(env: in VEnv, fn: in Expr, args: in List[CallArg], callSpan: in 
     }
     case EMember(receiver, methodName) -> {
       match resolveStaticCallee(env, receiver, methodName, args) {
-        case Some(rc) -> effOutParams(rc.decl, 0, args, callSpan, eff)
+        case Some(rc) -> effOutParams(env, rc.decl, 0, args, callSpan, eff)
         case None -> {
           val methodOpt = match staticSortOfExpr(env, receiver) {
             case Some(srt) -> resolveMethodCallee(env, TVar(name = "self", sort = srt), methodName, args)
@@ -365,10 +422,16 @@ func effOutArgs(env: in VEnv, fn: in Expr, args: in List[CallArg], callSpan: in 
           match methodOpt {
             case Some(rc) -> {
               match rc.decl.params[0].mode {
-                case PMIn -> ()
+                case PMIn -> match rootVarOf(receiver) {
+                  case Some(n) -> if isPlainVarArg(receiver) and not isPure(rc.decl) and bindingHoldsWritable(env, n) {
+                    addName(eff.outArgs, n)
+                    eff.outCalls.add(OutCall(root = n, span = callSpan))
+                  }
+                  case None -> ()
+                }
                 case _ -> match rootVarOf(receiver) { case Some(n) -> addOutOther(eff, n); case None -> () }
               }
-              effOutParams(rc.decl, 1, args, callSpan, eff)
+              effOutParams(env, rc.decl, 1, args, callSpan, eff)
             }
             case None -> {
               match distinctFromCallee(env, fn) {
@@ -407,7 +470,14 @@ func effMutableRoot(env: in VEnv, e: in Expr, eff: in Effects): Unit {
   }
 }
 
-func effOutParams(decl: in FunctionDecl, skip: in Int, args: in List[CallArg], callSpan: in Span, eff: in Effects): Unit {
+func effOutParams(
+  env: in VEnv,
+  decl: in FunctionDecl,
+  skip: in Int,
+  args: in List[CallArg],
+  callSpan: in Span,
+  eff: in Effects,
+): Unit {
   val names: List[String] = newList()
   var k = 0
   while k < decl.params.count {
@@ -420,10 +490,8 @@ func effOutParams(decl: in FunctionDecl, skip: in Int, args: in List[CallArg], c
       while si < slots.count {
         val slot = slots[si]
         if slot >= 0 {
-          match decl.params[skip + si].mode {
-            case PMIn -> ()
-            case _ -> {
-              val argExpr = match args[slot] { case CANamed(_, v, _) -> v; case CAPositional(x) -> x }
+          val argExpr = match args[slot] { case CANamed(_, v, _) -> v; case CAPositional(x) -> x }
+          if passesOut(env, decl, decl.params[skip + si].mode, argExpr) {
               match rootVarOf(argExpr) {
                 case Some(n) -> {
                   if isPlainVarArg(argExpr) {
@@ -435,7 +503,6 @@ func effOutParams(decl: in FunctionDecl, skip: in Int, args: in List[CallArg], c
                 }
                 case None -> ()
               }
-            }
           }
         }
         si = si + 1
@@ -530,7 +597,9 @@ func havocOutArgs(env: in VEnv, e: in Expr): Havoc {
     }
     // A variable one call alone changes holds what that call's `ensures:`
     // say of it afterwards (#8111).
-    if hits == 1 and not eff.outOther.contains(oc.root) {
+    // Another writing call in the same expression may change a record again.
+    val rewritten = eff.writers.count > 1 and bindingHoldsWritable(env, oc.root)
+    if hits == 1 and not eff.outOther.contains(oc.root) and not rewritten {
       match mapGet(env.outPosts, outPostKey(oc.root, oc.span)) {
         case Some(post) -> linked.add(oc.root, post)
         case None -> ()
@@ -580,7 +649,8 @@ func envInOwnContract(env: in VEnv, name: in String): VEnv {
     cyclic = env.cyclic,
     valueTypes = env.valueTypes,
     typeParams = env.typeParams,
-    outPosts = env.outPosts
+    outPosts = env.outPosts,
+    heap = env.heap
   )
 }
 
@@ -606,7 +676,8 @@ func envWithTypeParams(env: in VEnv, names: in List[String]): VEnv {
     cyclic = env.cyclic,
     valueTypes = env.valueTypes,
     typeParams = names,
-    outPosts = env.outPosts
+    outPosts = env.outPosts,
+    heap = env.heap
   )
 }
 
@@ -631,7 +702,8 @@ func envWithDistincts(env: in VEnv, distincts: in Map[String, TypeExpr]): VEnv {
     cyclic = env.cyclic,
     valueTypes = env.valueTypes,
     typeParams = env.typeParams,
-    outPosts = env.outPosts
+    outPosts = env.outPosts,
+    heap = env.heap
   )
 }
 
@@ -662,7 +734,8 @@ func envWithState(
     cyclic = env.cyclic,
     valueTypes = env.valueTypes,
     typeParams = env.typeParams,
-    outPosts = env.outPosts
+    outPosts = env.outPosts,
+    heap = env.heap
   )
 }
 

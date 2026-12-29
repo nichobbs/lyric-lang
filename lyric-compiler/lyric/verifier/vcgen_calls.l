@@ -147,7 +147,7 @@ func forgetOutPosts(env: in VEnv, roots: in List[String], sp: in Span): Unit {
 
 // For each parameter of `decl`, the variable `args` passes to it when it is
 // an `out`/`inout` parameter given just a variable's name, else "".
-func outParamRoots(decl: in FunctionDecl, args: in List[CallArg]): List[String] {
+func outParamRoots(env: in VEnv, decl: in FunctionDecl, args: in List[CallArg]): List[String] {
   val roots: List[String] = newList()
   val names: List[String] = newList()
   var k = 0
@@ -161,18 +161,13 @@ func outParamRoots(decl: in FunctionDecl, args: in List[CallArg]): List[String] 
       var si = 0
       while si < slots.count and si < roots.count {
         if slots[si] >= 0 {
-          match decl.params[si].mode {
-            case PMIn -> ()
-            case _ -> {
-              val argExpr = match args[slots[si]] { case CANamed(_, v, _) -> v; case CAPositional(x) -> x }
-              if isPlainVarArg(argExpr) {
-                match rootVarOf(argExpr) {
-                  case Some(root) -> {
-                    roots[si] = root
-                  }
-                  case None -> ()
-                }
+          val argExpr = match args[slots[si]] { case CANamed(_, v, _) -> v; case CAPositional(x) -> x }
+          if isPlainVarArg(argExpr) and passesOut(env, decl, decl.params[si].mode, argExpr) {
+            match rootVarOf(argExpr) {
+              case Some(root) -> {
+                roots[si] = root
               }
+              case None -> ()
             }
           }
         }
@@ -367,7 +362,7 @@ func translateResolvedCall(
   }
   // What an earlier translation of this call left for `havocOutArgs` is
   // not this one's (#8111).
-  forgetOutPosts(env, outParamRoots(decl, args), callSpan)
+  forgetOutPosts(env, outParamRoots(env, decl, args), callSpan)
   // A backstop on how deep contracts and defaults unfold into one
   // another: past it the call fails closed rather than recursing on.
   if env.contractStack.count >= maxUnfoldDepth() {
@@ -451,7 +446,8 @@ func translateResolvedCall(
     cyclic = env.cyclic,
     valueTypes = env.valueTypes,
     typeParams = typeParamNames(decl),
-    outPosts = env.outPosts
+    outPosts = env.outPosts,
+    heap = env.heap
   )
   // A parameter default sees the names declared at module level, never
   // the callee's other parameters (docs/01): it is translated with no
@@ -635,15 +631,13 @@ func translateResolvedCall(
     }
     case _ -> ()
   }
-  val outRoots = outParamRoots(decl, args)
+  val outRoots = outParamRoots(env, decl, args)
   val outPostTerms: List[Term] = newList()
   val outPostSorts: List[Sort] = newList()
   var psi = 0
   while psi < decl.params.count {
     val pp = decl.params[psi]
-    match pp.mode {
-      case PMIn -> postSubst.add(pp.name, argTerms[psi])
-      case _ -> {
+    if paramMayChange(env, decl, pp.mode, paramSorts[psi]) {
         val oldKey = "old." + pp.name
         resultVars2.add(oldKey, TVar(name = oldKey, sort = paramSorts[psi]))
         resultSorts2.add(oldKey, calleeSortInfoAt(env, decl, targs, pp.ty))
@@ -657,7 +651,8 @@ func translateResolvedCall(
         if paired.paired and aliased.length == 0 and psi < outRoots.count and outRoots[psi].length > 0 {
           env.outPosts.add(outPostKey(outRoots[psi], callSpan), postVar)
         }
-      }
+    } else {
+      postSubst.add(pp.name, argTerms[psi])
     }
     postSubstNames.add(pp.name)
     psi = psi + 1
@@ -681,7 +676,8 @@ func translateResolvedCall(
     cyclic = env.cyclic,
     valueTypes = env.valueTypes,
     typeParams = typeParamNames(decl),
-    outPosts = env.outPosts
+    outPosts = env.outPosts,
+    heap = env.heap
   )
   ci = 0
   while ci < decl.contracts.count {

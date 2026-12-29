@@ -1847,6 +1847,41 @@ test "two out or inout parameters bound to one variable fail closed (#8102)" {
   assertTrue(not summaryHasDiagCode(s, "V0033"), "distinct: no V0033")
 }
 
+test "a call that may write a var field forgets what was known of it (#10461)" {
+  val r = "pub ref record R {\n  var v: Int\n}\n@axiom\nfunc wipe(r: in R): Unit\n"
+  assertRefuted(
+    r + "func f(r: in R): Unit {\n  val before = r.v\n  wipe(r)\n  assert(r.v == before)\n}\n",
+    "value-after-a-call-is-unknown"
+  )
+  assertRefuted(
+    r + "func f(r: in R): Unit\n  requires: r.v == 1\n{\n  val other = r\n  wipe(other)\n  assert(r.v == 1)\n}\n",
+    "another-name-may-be-the-same-record"
+  )
+  assertRefuted(
+    r + "func g(): Unit\n@axiom\nfunc f(r: in R): Unit\n  ensures: r.v == 1\nfunc h(r: in R): Unit\n  ensures: r.v == 1\n{\n  f(r)\n  g()\n}\n",
+    "a-call-without-the-record-may-reach-it"
+  )
+  assertRefuted(
+    r + "func f(r: in R): Unit\n  ensures: r.v == old(r.v)\n{\n  wipe(r)\n}\n",
+    "own-ensures-speaks-of-the-final-value"
+  )
+  assertDischarged(
+    "pub ref record R {\n  var v: Int\n}\n@axiom\nfunc reset(r: in R): Unit\n  ensures: r.v == 0\n" +
+      "func f(r: in R): Unit {\n  reset(r)\n  assert(r.v == 0)\n}\n",
+    "callee-ensures-reach-the-caller"
+  )
+  assertDischarged(
+    "pub ref record R {\n  var v: Int\n}\n@pure\n@axiom\nfunc peek(r: in R): Int\n" +
+      "func f(r: in R): Unit\n  requires: r.v == 1\n{\n  val _ = peek(r)\n  assert(r.v == 1)\n}\n",
+    "a-pure-call-writes-nothing"
+  )
+  assertDischarged(
+    "pub record P {\n  v: Int\n}\n@axiom\nfunc use(p: in P): Unit\n" +
+      "func f(p: in P): Unit\n  requires: p.v == 1\n{\n  use(p)\n  assert(p.v == 1)\n}\n",
+    "an-immutable-record-is-kept"
+  )
+}
+
 test "a parameter default sees no other parameter (#8102)" {
   assertUntranslatable(
     "val a: Int = 7\nfunc f(a: in Int, b: in Int = a): Int\n  ensures: result == b\n{\n  b\n}\n" +
