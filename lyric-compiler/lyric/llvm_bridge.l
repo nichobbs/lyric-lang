@@ -2015,10 +2015,7 @@ pub func compileProjectToNativeWithShape(
       return false
     }
     // A published library the project depends on is read from its satellite, not built.
-    val deps = match loadPrebuiltDependencies(prebuiltDir, packages) {
-      case Some(d) -> d
-      case None -> return false
-    }
+    val deps = match loadPrebuiltDependencies(prebuiltDir, packages) { case Some(d) -> d; case None -> return false }
     return compileLibraryArchives(
       libraryDir,
       deps.sourced,
@@ -7620,10 +7617,7 @@ func compileAgainstPrebuilt(
   packageVersion: in String,
   contractsEnabled: in Bool,
 ): Bool {
-  val deps = match loadPrebuiltDependencies(dir, packages) {
-    case Some(d) -> d
-    case None -> return false
-  }
+  val deps = match loadPrebuiltDependencies(dir, packages) { case Some(d) -> d; case None -> return false }
   val sourced = deps.sourced
   val loaded = deps.loaded
   val ordered = dependencyOrderOfPrebuilt(loaded)

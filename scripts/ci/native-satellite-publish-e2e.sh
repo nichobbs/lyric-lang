@@ -324,13 +324,6 @@ if "$lyric_bin" restore --manifest "$work/transitive/lyric.toml" --target dotnet
 fi
 grep -q 'B0076' "$work/conflict.log" || fail "B0076 not reported" "$work/conflict.log"
 
-tampered="$(find "$(satellite_dir)" -name 'libNp.Pub.a' | head -1)"
-printf 'x' >> "$tampered"
-if "$lyric_bin" restore --manifest "$work/app/lyric.toml" --target native --locked >"$work/tamper.log" 2>&1; then
-  fail "a tampered satellite was accepted" "$work/tamper.log"
-fi
-grep -q 'B0075' "$work/tamper.log" || fail "B0075 not reported" "$work/tamper.log"
-
 # A library that depends on a published one is published too: its archives are built against the dependency's
 # satellite, and a consumer of it links both.
 mkdir -p "$work/top/src" "$work/top-app/src"
@@ -385,6 +378,13 @@ command -v cygpath >/dev/null && topapp="$topapp.exe"
   && "$lyric_bin" build --manifest "$work/top-app/lyric.toml" --target native --no-restore >>"$work/top-app.log" 2>&1 \
   || fail "a consumer of a library with a published dependency failed" "$work/top-app.log"
 [ "$("$topapp")" = "40" ] || fail "the program linked against both libraries is wrong" "$work/top-app.log"
+
+tampered="$(find "$(satellite_dir)" -name 'libNp.Pub.a' | head -1)"
+printf 'x' >> "$tampered"
+if "$lyric_bin" restore --manifest "$work/app/lyric.toml" --target native --locked >"$work/tamper.log" 2>&1; then
+  fail "a tampered satellite was accepted" "$work/tamper.log"
+fi
+grep -q 'B0075' "$work/tamper.log" || fail "B0075 not reported" "$work/tamper.log"
 
 # Regression (#10426): a consumer reads the library's manifest, so it sees its `[native.libs]`.  The directory library
 # declared here is not in the package, and the consumer's build says so.
