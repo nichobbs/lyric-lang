@@ -14983,6 +14983,7 @@ pub func inferExpr(
   e: in Expr,
 ): Type {
   val diagsBefore = diag.count
+  val savedNodeFile = symTableEnterNodeFile(tbl, e.span)
   val ref = canonicalRef(sc, tbl, e)
   noteCalleePosition(sc, tbl, ref)
   val t = inferExprCore(sc, tbl, sigs, diag, ref)
@@ -14996,6 +14997,7 @@ pub func inferExpr(
   noteArrayPlaceRead(sc, tbl, sigs, e, t)
   noteSilentTyError(tbl, e, t, diag.count == diagsBefore)
   recordExprType(tbl, e, t)
+  symTableRestoreNodeFile(tbl, savedNodeFile)
   t
 }
 

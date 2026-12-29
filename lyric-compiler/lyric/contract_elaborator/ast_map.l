@@ -65,6 +65,18 @@ pub func mapBlock(blk: in Block, f: in (Expr) -> Expr): Block {
   mapBlockWith(blk, exprOnly(f))
 }
 
+/// Every expression, statement and pattern of one block, as `mapFileNodes`.
+pub func mapBlockNodes(
+  blk: in Block, f: in (Expr) -> Expr, g: in (Statement) -> Statement, h: in (Pattern) -> Pattern
+): Block {
+  mapBlockWith(blk, AstMapper(expr = f, stmt = g, contracts = true, pat = Some(h), params = true))
+}
+
+/// The expressions of contract clauses, each passed to `f` bottom-up.
+pub func mapContractNodes(cs: in List[ContractClause], f: in (Expr) -> Expr): List[ContractClause] {
+  mapContracts(cs, AstMapper(expr = f, stmt = { s: Statement -> s }, contracts = true, pat = None))
+}
+
 func mapFileWith(file: in SourceFile, m: in AstMapper): SourceFile {
   val items: List[Item] = newList()
   var i = 0
@@ -72,15 +84,7 @@ func mapFileWith(file: in SourceFile, m: in AstMapper): SourceFile {
     items.add(mapItem(file.items[i], m))
     i = i + 1
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
+  file.copy(items = items)
 }
 
 /// A wire member with its initialiser rebuilt (D1443): the typed IR builds those expressions, so they carry node ids like any other.

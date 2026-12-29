@@ -367,6 +367,21 @@ pub func checkStatement(
   diag: in List[Diagnostic],
   stmt: in Statement,
 ): Unit {
+  val savedNodeFile = symTableEnterNodeFile(tbl, stmt.span)
+  checkStatementHere(sc, tbl, sigs, genericNames, returnTy, returnTyExpr, diag, stmt)
+  symTableRestoreNodeFile(tbl, savedNodeFile)
+}
+
+func checkStatementHere(
+  sc: in Scope,
+  tbl: in SymbolTable,
+  sigs: in Map[String, ResolvedSignature],
+  genericNames: in List[String],
+  returnTy: in Type,
+  returnTyExpr: in Option[TypeExpr],
+  diag: in List[Diagnostic],
+  stmt: in Statement,
+): Unit {
   match stmt.kind {
     // A2 (docs/59 §5.1): an annotated binding resolves its declared type
     // *first* and feeds it to `inferExprExpected`, so a lambda initialiser

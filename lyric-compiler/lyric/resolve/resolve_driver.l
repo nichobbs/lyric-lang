@@ -29,6 +29,9 @@ pub record ResolverContext {
   scopes: List[FileScope]
   /// A dependency's scope, by package name: what its signatures resolve in.
   depScopes: Map[String, FileScope] = newMap()
+  /// `scopes` holds the package's own files first, then the splice files
+  /// (`SourceFile.spliceFiles`); this counts the former.
+  ownFiles: Int = 0
 }
 
 func isWholeImport(imp: in ImportDecl): Bool {
@@ -219,18 +222,53 @@ pub func buildResolverContext(
       depScopes.add(d.name, buildFileScope(tbl, d.name, 0, "", d.imports))
     }
   }
+  // What a weave added for linking names nothing in the package's own files.
+  val written = file.copy(imports = writtenImports(file))
   val scopes: List[FileScope] = newList()
   if file.files.count == 0 {
-    scopes.add(buildFileScope(tbl, pkg, 0, "", file.imports))
+    scopes.add(buildFileScope(tbl, pkg, 0, "", written.imports))
   } else {
-    val per = perFileImports(file)
+    val per = perFileImports(written)
     var i = 0
     while i < file.files.count {
       scopes.add(buildFileScope(tbl, pkg, i, file.files[i].path, per[i]))
       i = i + 1
     }
   }
-  ResolverContext(tbl = tbl, pkg = pkg, scopes = scopes, depScopes = depScopes)
+  val ownFiles = scopes.count
+  // A splice file sees what the package sees, plus its template's imports.
+  val base = spliceFileBase(file)
+  var k = 0
+  while k < file.spliceFiles.count {
+    val all: List[ImportDecl] = newList()
+    for imp in written.imports {
+      all.add(imp)
+    }
+    for imp in file.spliceFiles[k].imports {
+      all.add(imp)
+    }
+    scopes.add(buildFileScope(tbl, pkg, base + k, file.spliceFiles[k].path, all))
+    k = k + 1
+  }
+  ResolverContext(tbl = tbl, pkg = pkg, scopes = scopes, depScopes = depScopes, ownFiles = ownFiles)
+}
+
+// `file.imports` without the link-only ones.
+func writtenImports(file: in SourceFile): List[ImportDecl] {
+  if file.linkImports.count == 0 {
+    return file.imports
+  }
+  val link: Map[String, Bool] = newMap()
+  for imp in file.linkImports {
+    link.add(importKey(imp), true)
+  }
+  val res: List[ImportDecl] = newList()
+  for imp in file.imports {
+    if not link.containsKey(importKey(imp)) {
+      res.add(imp)
+    }
+  }
+  res
 }
 
 /// The fsc of the file `fileId` of the package; the first file's when the

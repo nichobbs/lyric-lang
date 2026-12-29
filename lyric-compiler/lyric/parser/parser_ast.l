@@ -1213,6 +1213,23 @@ pub record SourceFile {
   items: List[Item]
   span: Span
   files: List[FileHeader]
+  /// The template files a weave spliced nodes from (#8894): a node of one
+  /// carries `fileId` `spliceFileBase(file) + i` and its names resolve in
+  /// that file's scope, not the consumer's.
+  spliceFiles: List[FileHeader] = newList()
+  /// The imports a weave added to `imports` for linking the spliced code.
+  /// They give no name to the consumer's own files.
+  linkImports: List[ImportDecl] = newList()
+}
+
+/// The first `fileId` of a splice file: after the package's own files (a
+/// package of one unnumbered file keeps 0).
+pub func spliceFileBase(file: in SourceFile): Int {
+  if file.files.count > 1 {
+    file.files.count
+  } else {
+    1
+  }
 }
 
 pub record ParseResult {
