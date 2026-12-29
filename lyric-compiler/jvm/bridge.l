@@ -24,7 +24,7 @@ import Lyric.AnnotationMetaEmit as AnnotationMeta
 import Lyric.IfaceBuild as IfaceBuild
 import Jvm.Linkage.{withJvmFunctionLinkage, packageClassOwner, setRestoredJvmLinks}
 import Jvm.LinkageInst.{InstanceLinkIn, InstanceMember, setInstanceLinkage, withJvmInstanceLinkage}
-import Lyric.Iface.{restoredInstanceGaps, restoredInstanceRows, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys, LinkageProblem, decodeIface, typeDeclsOfIface}
+import Lyric.Iface.{restoredInstanceGaps, restoredInstanceRows, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys, LinkageProblem, decodeIface, typeDeclsOfIface, IfTypeDecls}
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Lexer
 import Lyric.Parser
@@ -945,6 +945,101 @@ func externSeedForFileCached(
       seed
     }
   }
+}
+
+// Drops the signatures of the package whose class is `owner` from `registry`: one
+// whose code generation failed (and is skipped as unreached) has no class for a
+// later package's call to link against (#6766).
+func removeSigsOfPackage(registry: in Map[String, JvmFuncSig], owner: in String): Unit {
+  val doomed: List[String] = newList()
+  for k in mapKeys(registry) {
+    match mapGet(registry, k) {
+      case Some(sig) -> if sig.owner == owner or Str.startsWith(sig.owner, owner + "/") { doomed.add(k) }
+      case None -> ()
+    }
+  }
+  for k in doomed {
+    registry.remove(k)
+  }
+}
+
+// Reports the signatures that could not be read from the typed IR; true when there was one.
+func reportJvmSigErrors(sink: in DiagSink, headers: in JvmHeaders): Bool {
+  for e in headers.sigs.errors {
+    jvmBuildReport(sink, DiagError, e, "")
+  }
+  headers.sigs.errors.count > 0
+}
+
+/// The signatures a restored package's interface records, read once its types are registered.
+record JvmRestoredSigs {
+  pkgName: String
+  decls: IfTypeDecls
+}
+
+/// The cross-package call registry code generation links through, with the signatures of the typed IR (`headers`).
+/// Files are registered in the order the placeholder registry was (the first registration of a key wins): the user's
+/// (as the middle end left it), each stdlib and project file, the restored packages, then the impls whose interface
+/// another file declares.  A package the build does not compile has no typed IR; nothing calls it, so its signatures
+/// stay placeholders.
+func typedJvmRegistry(
+  userFile: in SourceFile,
+  mids: in List[BundledMid],
+  toBundle: in List[SourceFile],
+  stdlibFiles: in List[SourceFile],
+  restored: in List[LoadedArtifact],
+  headers: in JvmHeaders,
+  extPkgNames: in List[String],
+  extPkgMaps: in List[Map[String, String]],
+  pkgImportNames: in Map[String, List[String]],
+  externSeedCache: in Map[String, Map[String, String]],
+): Map[String, JvmFuncSig] {
+  val compiled: Map[String, SourceFile] = newMap()
+  for m in mids {
+    compiled.add(dottedPath(toBundle[m.index].packageDecl.path), m.file)
+  }
+  val registry: Map[String, JvmFuncSig] = newMap()
+  val files: List[SourceFile] = newList()
+  val typed: List[Option[JvmHeaders]] = newList()
+  files.add(userFile)
+  typed.add(Some(value = headers))
+  for sf in stdlibFiles {
+    match mapGet(compiled, dottedPath(sf.packageDecl.path)) {
+      case Some(m) -> {
+        files.add(m)
+        typed.add(Some(value = headers))
+      }
+      case None -> {
+        files.add(sf)
+        typed.add(None)
+      }
+    }
+  }
+  for art in restored {
+    files.add(withRestoredImports(art.source, pipeRestoredImportNames(art.source, art.imports)))
+    typed.add(Some(value = headers))
+  }
+  var i = 0
+  while i < files.count {
+    collectFileSigsSeeded(
+      files[i],
+      registry,
+      externSeedForFileCached(files[i], extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
+      typed[i]
+    )
+    i = i + 1
+  }
+  var j = 0
+  while j < files.count {
+    registerHeadOnlyImplsJvm(
+      files[j],
+      registry,
+      externSeedForFileCached(files[j], extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
+      typed[j]
+    )
+    j = j + 1
+  }
+  registry
 }
 
 // Import-aware view of the cross-package registry for one file: bare-name
@@ -1934,482 +2029,6 @@ func collectFuncCallKeys(decl: in FunctionDecl, registry: in Map[String, JvmFunc
     case None -> ()
   }
   acc
-}
-
-// Detect a derive-synthesised free-function name: `deriveFile` emits names of
-// the form `TypeName.method` (e.g. `Point.equals`, `Color.show`), which always
-// contain a dot.  Bare names (e.g. `classify`, `main`) are not derive-free.
-// A range checker `Lyric.ContractElaborator.insertRangeSiteChecks`
-// synthesizes after type checking (`__lyric_range_<n>`, #8031): registered
-// with the derive-synthesized functions, since the pre-check file lacks it.
-func isRangeCheckerName(name: in String): Bool = Str.startsWith(name, "__lyric_range_")
-
-// A rendering function `Lyric.TypeChecker` synthesizes for a structural
-// `toString` (`__lyric_str_<n>`, D282): registered the same way.
-func isShowHelperName(name: in String): Bool = Str.startsWith(name, "__lyric_str_")
-
-func isDeriveFreeName(name: in String): Bool {
-  Str.contains(name, ".")
-}
-
-// Register IFunc items whose name contains a "." — the `TypeName.method` form
-// (and the `__lyric_range_<n>` range checkers, #8031)
-// that `deriveFile` synthesises for `@derive(Equals/Show/Hash/Ord)` free
-// functions (e.g. `Point.equals`, `Color.show`).  Called after `runMiddleEnd`
-// to patch the registry built from the pre-derive `userFile` (#3139).
-// Only processes new keys (first-wins guard, same as `collectFileSigs`).
-func collectDeriveFreeSigs(
-  file: in SourceFile, into: in Map[String, JvmFuncSig], externSeed: in Map[String, String]
-): Unit {
-  val owner = pkgJvmOwner(file.packageDecl.path)
-  val externTypes = ownAwareExternTypes(file, externSeed)
-  var i = 0
-  while i < file.items.count {
-    match file.items[i].kind {
-      case IFunc(decl) -> {
-        if isDeriveFreeName(decl.name) or isRangeCheckerName(decl.name) or isShowHelperName(decl.name) {
-          // An `out`/`inout` parameter is a place reference with its mode
-          // recorded, as for any function (#1763, D183): a dot-named function
-          // the monomorphiser specialised (`Box.put__Int`, #8179) is first
-          // registered here, and its call site passes the place by the mode.
-          val noTypeParams: List[String] = newList()
-          val params = holderAwareParamTypes(decl.params, owner, false, noTypeParams, externTypes)
-          var pi = 0
-          while pi < decl.params.count {
-            pi = pi + 1
-          }
-          val ret = match decl.ret { case Some(te) -> typeExprToJvmExtern(te, owner, externTypes); case None -> JVoid }
-          val sig = JvmFuncSig(
-            owner = owner,
-            params = params,
-            ret = ret,
-            isIface = false,
-            // A dot-named derive function is mangled into `TypeName$member`
-            // (a range checker has no dot and keeps its name) so it doesn't
-            // collide with another
-            // type's same-named derived member on this package's shared
-            // host class (#7501).
-            jvmMethodName = jvmDotMethodNameFromDeclName(decl.name)
-          )
-          val qkey = owner + "/" + decl.name
-          if not into.containsKey(qkey) {
-            into.add(qkey, sig)
-          }
-          // The keys `collectFileSigs` gives a hand-written dot-named
-          // function, so `Point.fromJson(s)` resolves through the static
-          // `Type.member(...)` path to this descriptor wherever it is called
-          // — in a value-producing `if`/`match` arm too (#7347; the
-          // qualified key alone left such a call typed as void, and the
-          // join's stack depths disagreed).
-          val akey = qkey + "@" + toString(decl.params.count)
-          if not into.containsKey(akey) {
-            into.add(akey, sig)
-          }
-          val scopedKey = owner + "::" + decl.name
-          if not into.containsKey(scopedKey) {
-            into.add(scopedKey, sig)
-          }
-          val scopedAkey = scopedKey + "@" + toString(decl.params.count)
-          if not into.containsKey(scopedAkey) {
-            into.add(scopedAkey, sig)
-          }
-          // Bare key only for a helper callable from another package, as
-          // `collectFileSigs` does (#6853).
-          val bundleCallable = match decl.visibility { case Some(_) -> true; case None -> false }
-          val privateArityKey = owner + "/~private~" + decl.name + "@" + toString(decl.params.count)
-          val privateNameKey = owner + "/~privname~" + decl.name
-          val publicNameKey = owner + "/~public~" + decl.name
-          if not bundleCallable and not into.containsKey(privateArityKey) {
-            into.add(privateArityKey, sig)
-          }
-          if not bundleCallable and not into.containsKey(privateNameKey) {
-            into.add(privateNameKey, sig)
-          }
-          if bundleCallable and not into.containsKey(publicNameKey) {
-            into.add(publicNameKey, sig)
-          }
-          if bundleCallable and not decl.name.contains(".") and not into.containsKey(decl.name) {
-            into.add(decl.name, sig)
-          }
-        }
-      }
-      case _ -> ()
-    }
-    i = i + 1
-  }
-}
-
-// Detect an aspect-weave-synthesised function name.  `Lyric.Weaver` renames a
-// matched target to `<name>__aspect_target` and emits intermediate wrappers
-// `<name>__aspect_<AspectName>` (the outermost wrapper keeps the original
-// name).  All carry the `__aspect_` infix; the original name does not.
-func isAspectWovenName(name: in String): Bool {
-  Str.contains(name, "__aspect_")
-}
-
-// Shared body for `collectAspectWovenSigs` / `collectBModeWovenSigs`: both
-// walk a POST-middle-end file, pick out `IFunc` items whose name matches a
-// synthesis-specific predicate, and register their sigs under both the bare
-// and the qualified `owner/name` key (the callee is invoked unqualified —
-// `proceed(args)` for aspects, the shared specialised function for B'-mode —
-// so both keys must resolve to the same descriptor).  First-wins guard,
-// matching `collectFileSigs`.
-func collectWovenSigsMatching(
-  file: in SourceFile,
-  into: in Map[String, JvmFuncSig],
-  matchName: in (String) -> Bool,
-  externTypes: in Map[String, String],
-): Unit {
-  val owner = pkgJvmOwner(file.packageDecl.path)
-  var i = 0
-  while i < file.items.count {
-    match file.items[i].kind {
-      case IFunc(decl) -> {
-        if matchName(decl.name) {
-          // An `out`/`inout` parameter is a place reference with its mode
-          // recorded, as for any function (D183): a woven target keeps its
-          // original's modes, and the wrapper's call to it passes the place
-          // (#8368).  #7357: a QUALIFIED param type (`Lambda.LambdaContext`,
-          // the row-constrained B'-mode args-record field's declared type,
-          // `docs/56`) resolves through the extern-type maps first, falling
-          // back to the same-package guess.
-          val params: List[JvmType] = holderAwareParamTypes(decl.params, owner, false, newList(), externTypes)
-          var pi = 0
-          while pi < decl.params.count {
-            pi = pi + 1
-          }
-          val ret = match decl.ret { case Some(te) -> typeExprToJvmExtern(te, owner, externTypes); case None -> JVoid }
-          val sig = JvmFuncSig(
-            owner = owner,
-            params = params,
-            ret = ret,
-            isIface = false,
-            // `matchName` only ever matches `__aspect_*`/B'-mode-synthesised
-            // names, never a dotted `TypeName.member` — always bare, matching
-            // the unqualified `ECall(EPath, …)` this sig is invoked through.
-            jvmMethodName = decl.name
-          )
-          val qkey = owner + "/" + decl.name
-          if not into.containsKey(qkey) {
-            into.add(qkey, sig)
-          }
-          // The package-scoped keys `resolveGeneralFuncSigExact` reads: the
-          // call is in this package, so no bare name is needed to find it.
-          val scopedKey = owner + "::" + decl.name
-          if not into.containsKey(scopedKey) {
-            into.add(scopedKey, sig)
-          }
-          val scopedAkey = scopedKey + "@" + toString(decl.params.count)
-          if not into.containsKey(scopedAkey) {
-            into.add(scopedAkey, sig)
-          }
-          if not into.containsKey(decl.name) {
-            into.add(decl.name, sig)
-          }
-        }
-      }
-      case _ -> ()
-    }
-    i = i + 1
-  }
-}
-
-// Register the sigs of aspect-weave-synthesised functions (`__aspect_target`
-// renamed targets + intermediate `__aspect_<Aspect>` wrappers) from the
-// POST-weave file, patching the registry built from the pre-weave `userFile`.
-// `proceed(args)` lowers to an UNQUALIFIED call to the inner target, so both
-// the bare name and the qualified `owner/name` key are registered (unlike
-// `collectDeriveFreeSigs`, whose derive functions are only called qualified).
-// Without this, the proceed call falls through to the `(…)Object` guess and
-// the JVM rejects the descriptor mismatch (NoSuchMethodError / VerifyError) —
-// the JVM analogue of the MSIL #3402 weave breakage.  The synthesised target /
-// wrappers keep the original function's params, defaults and return type.
-// Every sig records its parameters' defaults, one per name, because
-// `Lyric.Parser.argsWithDefaults` pairs each call against them (#7846).
-func collectAspectWovenSigs(
-  file: in SourceFile, into: in Map[String, JvmFuncSig], externTypes: in Map[String, String]
-): Unit {
-  collectWovenSigsMatching(file, into, { name -> isAspectWovenName(name) }, externTypes)
-}
-
-// Detect a B'-mode shape-keyed specialised function name (docs/55 §3.2):
-// `Lyric.Weaver.buildBModeSpecializedFunction` names the shared function
-// `__lyric_bmode_<templateKey>__<shapeKey>`.  Distinct from
-// `isAspectWovenName`'s `__aspect_` infix and `isMonoSpecializedName`'s
-// bare-`__` mono copies (both explicitly exclude the `__lyric_` prefix).
-func isBModeSpecializedName(name: in String): Bool {
-  Str.startsWith(name, "__lyric_bmode_")
-}
-
-// Register the sigs of B'-mode shape-keyed specialised functions
-// (`__lyric_bmode_<template>__<shape>`) from the POST-weave file, patching
-// the registry built from the pre-weave `userFile` (#4600).  Without this,
-// the per-match wrapper's call to the shared specialised function
-// (`Lyric.Weaver.buildBModeCallSite`'s `return <spec>(...)`) falls through
-// to the `(…)Object` guess — the B'-mode analogue of the `__aspect_*` fix
-// `collectAspectWovenSigs` applies for #3402.  The specialised function is
-// called by BARE name (unqualified, same-package), so both the bare and the
-// qualified `owner/name` key are registered, mirroring `collectAspectWovenSigs`.
-func collectBModeWovenSigs(
-  file: in SourceFile, into: in Map[String, JvmFuncSig], externTypes: in Map[String, String]
-): Unit {
-  collectWovenSigsMatching(file, into, { name -> isBModeSpecializedName(name) }, externTypes)
-}
-
-// Detect a monomorphizer-specialised function name.  The monomorphiser mangles a
-// specialised copy as `<base>__<T1>__<T2>` (`specFuncName`), so the name
-// carries a `__` infix.  Aspect-weave names (`__aspect_` infix), B'-mode
-// names and other compiler-synthesized `__lyric_` functions also contain
-// `__` but are handled by their own collectors / the pre-middle-end
-// registry pass; exclude them so this stays the mono-only patch.  A
-// synthesized generic function (an invariant checker
-// `__lyric_checked_Box`, #7222) is itself specialised by mono, so a
-// `__lyric_` name with a further `__` infix after the prefix is a mono copy.
-func isMonoSpecializedName(name: in String): Bool {
-  if Str.contains(name, "__aspect_") or isBModeSpecializedName(name) {
-    return false
-  }
-  if Str.startsWith(name, "__lyric_") {
-    return Str.contains(Str.substring(name, 8), "__")
-  }
-  Str.contains(name, "__")
-}
-
-// Whether `te` names one of `names`, at the head of a type or in its arguments.
-func typeExprMentionsAny(te: in TypeExpr, names: in List[String]): Bool {
-  match te.kind {
-    case TRef(path) -> path.segments.count > 0 and names.contains(path.segments[path.segments.count - 1])
-    case TGenericApp(head, targs) -> {
-      if head.segments.count > 0 and names.contains(head.segments[head.segments.count - 1]) {
-        return true
-      }
-      for ta in targs {
-        match ta {
-          case TAType(t) -> if typeExprMentionsAny(t, names) { return true }
-          case _ -> ()
-        }
-      }
-      false
-    }
-    case TParen(inner) -> typeExprMentionsAny(inner, names)
-    case TNullable(inner) -> typeExprMentionsAny(inner, names)
-    case TSlice(elem) -> typeExprMentionsAny(elem, names)
-    case TArray(_, elem) -> typeExprMentionsAny(elem, names)
-    case TTuple(tys) -> {
-      for t in tys {
-        if typeExprMentionsAny(t, names) {
-          return true
-        }
-      }
-      false
-    }
-    case TFunction(ps, r) -> {
-      for t in ps {
-        if typeExprMentionsAny(t, names) {
-          return true
-        }
-      }
-      typeExprMentionsAny(r, names)
-    }
-    case _ -> false
-  }
-}
-
-// A function whose signature names a protected type the middle end specialised
-// per length (`Ring[3]` became `Ring__V3`, #8149) is registered from the
-// pre-middle-end file with a type no class carries, so its call sites guess a
-// descriptor that does not exist.  Registers it again from the post-mono file,
-// replacing the stale entries.
-func collectProtectedSpecFuncSigs(
-  file: in SourceFile,
-  into: in Map[String, JvmFuncSig],
-  externSeed: in Map[String, String],
-): Unit {
-  val specNames: List[String] = newList()
-  for it in file.items {
-    match it.kind {
-      case IProtected(d) -> if Str.contains(d.name, "__V") { specNames.add(d.name) }
-      case _ -> ()
-    }
-  }
-  if specNames.count == 0 {
-    return
-  }
-  val items: List[Item] = newList()
-  for it in file.items {
-    match it.kind {
-      case IProtected(_) -> items.add(it)
-      case IFunc(fd) -> {
-        var mentions = false
-        for p in fd.params {
-          if typeExprMentionsAny(p.ty, specNames) {
-            mentions = true
-          }
-        }
-        match fd.ret {
-          case Some(r) -> if typeExprMentionsAny(r, specNames) { mentions = true }
-          case None -> ()
-        }
-        if mentions {
-          items.add(it)
-        }
-      }
-      case _ -> ()
-    }
-  }
-  val fresh: Map[String, JvmFuncSig] = newMap()
-  collectFileSigsSeeded(file.copy(items = items), fresh, externSeed)
-  for k in mapKeys(fresh) {
-    match mapGet(fresh, k) {
-      case Some(sig) -> {
-        if into.containsKey(k) {
-          into.remove(k)
-        }
-        into.add(k, sig)
-      }
-      case None -> ()
-    }
-  }
-}
-
-// `file` with only the entry points `Lyric.CallsiteExpand` appends (docs/70 §10.2), and the type aliases their
-// signatures may go through: the pre-middle-end registry has no signature for them, and a caller in another package
-// calls them by key, an `inout` parameter as a place (#10393).  The file's own types are dropped here, so the caller
-// passes `ownAwareExternTypes` of the whole file as the seed.
-func callsiteEntriesOnly(file: in SourceFile): SourceFile {
-  val items: List[Item] = newList()
-  for it in file.items {
-    match it.kind {
-      case IFunc(fn) -> {
-        if Str.startsWith(fn.name, "__lyric_pre_") or Str.startsWith(fn.name, "__lyric_body_") {
-          items.add(it)
-        }
-      }
-      case ITypeAlias(_) -> items.add(it)
-      case _ -> ()
-    }
-  }
-  file.copy(items = items)
-}
-
-// `file` with only its protected types: what `collectFileSigsSeeded` is run
-// over again after the middle end, to register the per-length specialisations
-// of a value-generic protected type (#8149).
-func protectedTypesOnly(file: in SourceFile): SourceFile {
-  val items: List[Item] = newList()
-  for it in file.items {
-    match it.kind {
-      case IProtected(_) -> items.add(it)
-      case _ -> ()
-    }
-  }
-  file.copy(items = items)
-}
-
-// Register the sigs of monomorphizer-specialised functions (`mapKeys__String__Int`,
-// `unwrapOr__Int`, …) from the POST-mono file, patching the registry built from
-// the pre-middle-end sources (#3229).  Mono runs inside `runMiddleEnd`, after
-// the bundle-wide `collectFileSigsSeeded` pass, so without this the specialised
-// copies are emitted but their call sites resolve through the `(…)Object`
-// guess — a descriptor mismatch that fails at class load (the #3676
-// map-iteration symptom).  Specialised copies are called by bare name (the
-// mono call-site rewrite is unqualified), so both the bare and the qualified
-// `owner/name` key are registered — same rationale as `collectAspectWovenSigs`.
-// Param/return types resolve through the file's extern types unioned with the
-// imported `externSeed` (a specialised stdlib sig references `Map[..]` /
-// `List[..]`, whose extern aliases live in `Std.CollectionsHost`).  A
-// specialised copy keeps the generic's parameter defaults, so a call that
-// names its arguments or leaves a defaulted one out pairs as it would
-// against the generic itself (#7846).
-func collectMonoSpecializedSigs(
-  file: in SourceFile,
-  into: in Map[String, JvmFuncSig],
-  externSeed: in Map[String, String],
-): Unit {
-  val owner = pkgJvmOwner(file.packageDecl.path)
-  val externTypes = ownAwareExternTypes(file, externSeed)
-  registerMonoMemberSigsJvm(file, owner, into, externTypes)
-  var i = 0
-  while i < file.items.count {
-    match file.items[i].kind {
-      case IFunc(decl) -> {
-        if isMonoSpecializedName(decl.name) {
-          // A specialisation of another package's generic names its types as
-          // that package does (D-progress-967).
-          // Mono specialisations are fully concrete post-monomorphization
-          // (no type params of their own remain to erase), but an `out`/
-          // `inout` parameter still needs the place-reference descriptor
-          // (`Counter` -> `Lyric$Ref$L`) `holderAwareParamTypes` already gives
-          // every OTHER registration path (`collectFileSigsSeeded` /
-          // `registerFileSigs`, 06_items.l) — this hand-rolled loop skipped
-          // it and always recorded plain types plus an EMPTY `paramModes`,
-          // so a call site to a specialised function with an `out`/`inout`
-          // param (`cdTryGetValue[K, V]` and any other generic helper
-          // wrapping an `out` parameter) passed the argument by value,
-          // producing a MemberRef with the wrong descriptor —
-          // `NoSuchMethodError` at runtime against the real, correctly
-          // typed specialised method (#3432).
-          val params: List[JvmType] = holderAwareParamTypes(decl.params, owner, false, newList(), externTypes)
-          var pi = 0
-          while pi < decl.params.count {
-            pi = pi + 1
-          }
-          // A specialised async generator's factory returns the synthesised
-          // generator object, not its declared element type, exactly as
-          // `collectFileSigsSeeded` registers an unspecialised one: the call
-          // site's descriptor must name `Object`, or it links against a
-          // method that does not exist (`NoSuchMethodError`, #7750).  Its
-          // result's generic arguments are the element type (see
-          // `generatorIterableGenericArgs`), and nothing element-derived
-          // (closure, record, unsigned or head recovery) applies to it.
-          val isGenerator = decl.isAsync and funcBodyContainsYield(decl)
-          val ret = if isGenerator {
-            JRef(className = "java/lang/Object")
-          } else {
-            match decl.ret {
-              case Some(te) -> typeExprToJvmExtern(te, owner, externTypes)
-              case None -> JVoid
-            }
-          }
-          val noRetHead: List[String] = newList()
-          val sig = JvmFuncSig(
-            owner = owner,
-            params = params,
-            ret = ret,
-            isIface = false,
-            // `specFuncName` appends `__<Args>` to `base` (the
-            // original `decl.name`) unconditionally — a specialisation of a
-            // GENERIC dot-named function (`func Type.method[T](...)`) keeps
-            // its `"TypeName."` prefix, becoming e.g. `"Type.method__Int"`
-            // (both a `.` AND a `__` infix), which `lowerFuncScoped` mangles
-            // the exact same way as any other dot-named `decl.name` (#7501).
-            // A specialisation of a plain generic free function has no dot
-            // to begin with, so this is a no-op for the common case.
-            jvmMethodName = jvmDotMethodNameFromDeclName(decl.name)
-          )
-          val qkey = owner + "/" + decl.name
-          if not into.containsKey(qkey) {
-            into.add(qkey, sig)
-          }
-          // The package-scoped keys `resolveGeneralFuncSigExact` reads: the
-          // call is in this package, so no bare name is needed to find it.
-          val scopedKey = owner + "::" + decl.name
-          if not into.containsKey(scopedKey) {
-            into.add(scopedKey, sig)
-          }
-          val scopedAkey = scopedKey + "@" + toString(decl.params.count)
-          if not into.containsKey(scopedAkey) {
-            into.add(scopedAkey, sig)
-          }
-          if not into.containsKey(decl.name) {
-            into.add(decl.name, sig)
-          }
-        }
-      }
-      case _ -> ()
-    }
-    i = i + 1
-  }
 }
 
 // Back-compat forwarder: no feature flags, so no `@cfg` erasure runs.  Callers
@@ -3733,6 +3352,9 @@ pub func compileProjectToJarBundledWithRestored(
 
   // Build the cross-package call registry across the user file and *every*
   // stdlib file (resolution is cheap and harmless for packages we don't bundle).
+  // This pass runs before the middle end, so its signatures are placeholders:
+  // the call-reachability walk below reads only keys and owners, and
+  // `typedRegistry` replaces it for code generation.
   val registry: Map[String, JvmFuncSig] = newMap()
   collectFileSigsSeeded(
     userFile,
@@ -3825,48 +3447,6 @@ pub func compileProjectToJarBundledWithRestored(
   // Transitive import closure: the stdlib packages whose bytecode must be
   // bundled because the user (directly or indirectly) imports them.
   val toBundle = jvmBundleClosure(fe, projArtifacts)
-
-  // #7502: pre-register every bundled/sibling package's own derive-
-  // synthesised dot-named signatures (`Point.fromJson`, `Point.equals`, …)
-  // BEFORE the user's own package is codegen'd below — `codegenPackageInto`
-  // for `userFile` (a few hundred lines down) runs strictly BEFORE the
-  // `toBundle` compile loop that otherwise registers these (the loop this
-  // very fix's sibling-package `collectDeriveFreeSigs` call lives in, at
-  // the bottom of this function), so a CALL FROM the user's own entry
-  // package into a sibling's `@generate`/`@derive` function — the exact
-  // shape of a multi-package project calling a library's `T.fromJson(...)`
-  // — still fell through to the erased auto-FFI guess without this. Plain
-  // `Derives.deriveFile` (not the full `runMiddleEnd` pipeline) is enough
-  // here: a synthesised dot-named function's declared signature comes
-  // straight from its OWN record's field types, needing no cross-package
-  // type-check context — only the LATER real compile (the `toBundle` loop)
-  // needs the full pipeline, for the function BODY's bytecode. First-wins
-  // registration (`collectDeriveFreeSigs`'s own `into.containsKey` guards)
-  // makes running it again there, on the post-middle-end file, a no-op.
-  var dpi = 0
-  while dpi < toBundle.count {
-    collectDeriveFreeSigs(
-      Derives.deriveFile(toBundle[dpi]),
-      registry,
-      externSeedForFileCached(toBundle[dpi], extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-    )
-    dpi = dpi + 1
-  }
-
-  // #7777: an unannotated module `val` with a non-literal initialiser has a
-  // static-field type only the checker knows.  Check each bundled package that
-  // declares one and register its values at the inferred (annotated) type, so
-  // another package can read them without an annotation.  The declaring
-  // package emits the field at the same type from its own middle-ended file.
-  for vbf in toBundle {
-    if fileHasInferredModuleVal(vbf) {
-      registerCheckedModuleVals(
-        pipeCheckedModuleVals(vbf, importedPkgs),
-        registry,
-        externSeedForFileCached(vbf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
-    }
-  }
 
   // ── Call-reachability fixpoint (J1 B-6, #2664) ──────────────────────────
   // Build a function-level call graph over the user package plus every bundled
@@ -4460,6 +4040,7 @@ pub func compileProjectToJarBundledWithRestored(
   // emits none), and from the interfaces of restored packages.
   val headers = newJvmHeaders()
   if userTirInterner.count > 0 {
+    val restoredSigDecls: List[JvmRestoredSigs] = newList()
     for pb in tirBuilds {
       addJvmHeaderTypes(headers, userTirInterner[0], pb.pkg.types)
     }
@@ -4467,11 +4048,10 @@ pub func compileProjectToJarBundledWithRestored(
       match mapGet(projDepDefaults.ifaces, art.packageName) {
         case Some(bytes) -> match decodeIface(bytes, userTirInterner[0]) {
           case Ok(iface) -> match typeDeclsOfIface(iface, userTirInterner[0]) {
-            case Ok(decls) -> addJvmHeaderTypes(
-              headers,
-              userTirInterner[0],
-              decls.types
-            )
+            case Ok(decls) -> {
+              addJvmHeaderTypes(headers, userTirInterner[0], decls.types)
+              restoredSigDecls.add(JvmRestoredSigs(pkgName = art.packageName, decls = decls))
+            }
             case Err(e) -> {
               jvmBuildReport(sink, DiagError, "error[J029]: restored package '" + art.packageName + "': " + e, "")
               return false
@@ -4485,75 +4065,39 @@ pub func compileProjectToJarBundledWithRestored(
         case None -> ()
       }
     }
+    // Signatures need every type registered first: an `impl` row and an instantiation name a type by its symbol.
+    for pb in tirBuilds {
+      addJvmPackageSigs(headers, userTirInterner[0], pb.pkg)
+    }
+    for r in restoredSigDecls {
+      addJvmRestoredSigs(headers, r.pkgName, r.decls)
+    }
   }
   registerJvmTypeLayouts(headers, caseReg)
+  // The registry code generation links through, its signatures read from the typed IR.
+  val typedRegistry = typedJvmRegistry(
+    uf,
+    mids,
+    toBundle,
+    stdlibFiles,
+    projArtifacts,
+    headers,
+    extPkgNames,
+    extPkgMaps,
+    pkgImportNames,
+    externSeedCache
+  )
+  if reportJvmSigErrors(sink, headers) {
+    return false
+  }
 
-  // The user package first (its codegen failing is always fatal), registering the signatures its middle end synthesised.
-  // Register sigs synthesised by `deriveFile` (inside `runMiddleEnd`) so
-  // that call-site resolution in `codegenPackageInto` can find them.  The
-  // `collectFileSigs(userFile, registry)` above ran on the pre-derive file
-  // and therefore missed free functions like `Point.equals` / `Color.show`,
-  // causing the call sites to fall through to the `invokevirtual Object`
-  // guess — a NoSuchMethodError at runtime (#3139).
-  // The narrow `collectDeriveFreeSigs` registers only the `.`-named items.
-  collectDeriveFreeSigs(
-    uf,
-    registry,
-    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-  )
-  // Register aspect-weave-synthesised targets / wrappers (`__aspect_*`)
-  // from the post-weave file so the `proceed(args)` call resolves to the
-  // real descriptor instead of the `(…)Object` guess (#3402, JVM analogue).
-  collectAspectWovenSigs(
-    uf,
-    registry,
-    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-  )
-  // Register B'-mode shape-keyed specialised functions (`__lyric_bmode_*`,
-  // docs/55) from the post-weave file so a per-match wrapper's call to the
-  // shared specialised function resolves to the real descriptor (#4600).
-  collectBModeWovenSigs(
-    uf,
-    registry,
-    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-  )
-  // Register monomorphizer-specialised copies (`mapKeys__String__Int`, …)
-  // from the post-mono file so their call sites resolve to the real
-  // descriptor (#3229; the #3676 map-iteration symptom).
-  collectMonoSpecializedSigs(
-    uf,
-    registry,
-    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-  )
-  // A protected type the middle end specialised per length (`Ring__V3`,
-  // #8149) is absent from the pre-middle-end registry: register the
-  // post-mono file's protected types so calls on them resolve.
-  collectFileSigsSeeded(
-    protectedTypesOnly(uf),
-    registry,
-    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-  )
-  collectProtectedSpecFuncSigs(
-    uf,
-    registry,
-    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-  )
+  // The user package first (its codegen failing is always fatal).
   // The per-value classes of a protected type (`Ring__V3`, #8149) exist only after the middle end.
   registerJvmProtectedSpecLayouts(headers, uf, caseReg)
-  // Every package's caller-side entry points (docs/70 §10.2) are registered before any package is generated: a caller
-  // is generated before or after its callee, and only the callee's signature says that an `inout` parameter is a place
-  // reference (#10393).
-  for m in mids {
-    collectFileSigsSeeded(
-      callsiteEntriesOnly(m.file),
-      registry,
-      ownAwareExternTypes(m.file, externSeedForFileCached(m.file, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache))
-    )
-  }
   val userFileName = match mapGet(pkgPathByName, dottedPath(uf.packageDecl.path)) { case Some(p) -> p; case None -> "" }
   codegenPackageInto(
     uf,
-    registry,
+    typedRegistry,
     caseReg,
     autoFfi,
     allClasses,
@@ -4582,58 +4126,16 @@ pub func compileProjectToJarBundledWithRestored(
     // gets silently J003-skipped and must not leave this package's
     // signatures/cases/ctors behind for a later package to resolve into
     // (#6766).
-    var registryBefore: Map[String, Bool] = newMap()
     var caseRegBefore: Map[String, Bool] = newMap()
     if not reachable {
-      registryBefore = snapshotKeySet(registry)
       caseRegBefore = snapshotKeySet(caseReg)
     }
     val ok = try {
-      // #7502: register THIS bundled/sibling package's own
-      // derive-synthesised free functions (`Point.fromJson`, `Point.
-      // equals`, …) too — `collectFileSigsSeeded` ran earlier on the
-      // PRE-derive `toBundle[bi]` source and therefore missed them
-      // (same #3139 rationale `collectDeriveFreeSigs`'s call for the
-      // user's own file, above, documents), so a call from a DIFFERENT
-      // package to one of this package's `@derive`/`@generate`
-      // functions fell through to the erased `(…)Object` auto-FFI
-      // guess (`auto-FFI: class '<pkg>.<Type>' not found`) instead of
-      // resolving through the registered static call.
-      collectDeriveFreeSigs(
-        ff,
-        registry,
-        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
-      collectAspectWovenSigs(
-        ff,
-        registry,
-        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
-      collectBModeWovenSigs(
-        ff,
-        registry,
-        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
-      collectMonoSpecializedSigs(
-        ff,
-        registry,
-        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
-      collectFileSigsSeeded(
-        protectedTypesOnly(ff),
-        registry,
-        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
-      collectProtectedSpecFuncSigs(
-        ff,
-        registry,
-        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-      )
       registerJvmProtectedSpecLayouts(headers, ff, caseReg)
       val bundledFileName = match mapGet(pkgPathByName, pkgName) { case Some(p) -> p; case None -> "" }
       codegenPackageInto(
         ff,
-        registry,
+        typedRegistry,
         caseReg,
         autoFfi,
         allClasses,
@@ -4681,7 +4183,7 @@ pub func compileProjectToJarBundledWithRestored(
         // bare call into a class that was never written to the JAR, since
         // those registrations happened unconditionally above regardless of
         // whether codegen itself then succeeded (#6766).
-        rollbackNewKeys(registry, registryBefore)
+        removeSigsOfPackage(typedRegistry, pkgJvmOwner(f.packageDecl.path))
         rollbackNewKeys(caseReg, caseRegBefore)
         skippedCount = skippedCount + 1
         skippedNames.add(pkgName + " (" + b.message + ")")

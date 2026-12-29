@@ -33,10 +33,11 @@ pub record JvmHeaders {
   byId: Map[Int, JvmHeaderType]
   byClass: Map[String, JvmHeaderType]
   all: List[JvmHeaderType]
+  sigs: JvmSigs
 }
 
 pub func newJvmHeaders(): JvmHeaders {
-  JvmHeaders(byId = newMap(), byClass = newMap(), all = newList())
+  JvmHeaders(byId = newMap(), byClass = newMap(), all = newList(), sigs = newJvmSigs())
 }
 
 /// Adds `types`, each under the package its DefPath in `interner` names.  A symbol already added keeps its first
@@ -136,7 +137,7 @@ pub func jvmSigTy(headers: in JvmHeaders, t: in Ty): JvmType {
       case Some(p) -> JArray(elem = p)
       case None -> JRef(className = "java/util/ArrayList")
     }
-    case TExtern(host) -> if host.name == "lyric.native.NativePtr" {
+    case TExtern(host) -> if stripClrAritySuffix(host.name) == "lyric.native.NativePtr" {
       JLong
     } else {
       JRef(className = stripClrAritySuffix(host.name).replace(".", "/"))
