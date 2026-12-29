@@ -87,18 +87,21 @@ func annotationArg1(ann: in Annotation, outer: in String): Option[String] {
   None
 }
 
+// Every bare-name arg of `@derive(A, B)` counts, not only the first.
 func hasDeriveMarker(anns: in List[Annotation], marker: in String): Bool {
-  var i = 0
-  while i < anns.count {
-    match annotationArg1(anns[i], "derive") {
-      case Some(nm) -> {
-        if nm == marker {
+  for ann in anns {
+    if ann.name.segments.count == 1 and ann.name.segments[0] == "derive" {
+      for arg in ann.args {
+        val name = match arg {
+          case ABare(nm, _) -> Some(value = nm)
+          case ALiteral(AVIdent(nm, _), _) -> Some(value = nm)
+          case _ -> None
+        }
+        if name == Some(value = marker) {
           return true
         }
       }
-      case None -> ()
     }
-    i = i + 1
   }
   false
 }
@@ -317,6 +320,70 @@ func makeFuncDecl(
     body = Some(FBBlock(block = body)),
     span = sp()
   )
+}
+
+// `T` or `T[A, B]`: the type a helper derived for `typeName` takes, at the type's own parameters.
+func derivedSelfType(typeName: in String, generics: in GenericParams): TypeExpr {
+  val args: List[TypeArg] = newList()
+  for p in generics.params {
+    match p {
+      case GPType(n, _) -> args.add(TAType(ty = typeRef(n)))
+      case GPValue(n, _, _) -> args.add(TAValue(expr = pathExpr(n)))
+    }
+  }
+  val segs: List[String] = newList()
+  segs.add(typeName)
+  TypeExpr(kind = TGenericApp(head = ModulePath(segments = segs, span = sp()), args = args), span = sp())
+}
+
+// `te` written at the type's parameters when it names the bare generic type.
+func generifiedType(te: in TypeExpr, typeName: in String, generics: in GenericParams): TypeExpr {
+  match te.kind {
+    case TRef(path) -> if path.segments.count == 1 and path.segments[0] == typeName {
+      derivedSelfType(typeName, generics)
+    } else {
+      te
+    }
+    case _ -> te
+  }
+}
+
+// `where A: Compare, B: Compare` over the type parameters.
+func compareBounds(generics: in GenericParams): WhereClause {
+  val bounds: List[WhereBound] = newList()
+  for p in generics.params {
+    match p {
+      case GPType(n, _) -> {
+        val segs: List[String] = newList()
+        segs.add("Compare")
+        val constraints: List[ConstraintRef] = newList()
+        constraints.add(ConstraintRef(head = ModulePath(segments = segs, span = sp()), args = newList(), span = sp()))
+        bounds.add(WhereBound(name = n, constraints = constraints, span = sp()))
+      }
+      case GPValue(_, _, _) -> ()
+    }
+  }
+  WhereClause(bounds = bounds, span = sp())
+}
+
+// A derived helper of a generic type is itself generic over the type's parameters (#10447); without them `self: Box` names
+// no instance and the body's field reads have no type.
+func generified(item: in Item, typeName: in String, generics: in Option[GenericParams], ordered: in Bool): Item {
+  val g = match generics { case Some(g) -> g; case None -> return item }
+  match item.kind {
+    case IFunc(fd) -> {
+      val params: List[Param] = newList()
+      for p in fd.params {
+        params.add(p.copy(ty = generifiedType(p.ty, typeName, g)))
+      }
+      val ret = match fd.ret { case Some(t) -> Some(value = generifiedType(t, typeName, g)); case None -> None }
+      // `Ord`'s field-by-field `<` and `>` need each type parameter ordered.
+      val bounds = if ordered { Some(value = compareBounds(g)) } else { fd.whereClause }
+      val decl = fd.copy(generics = Some(value = g), params = params, ret = ret, whereClause = bounds)
+      item.copy(kind = IFunc(decl = decl))
+    }
+    case _ -> item
+  }
 }
 
 func funcItem(fd: in FunctionDecl, vis: in Option[Visibility]): Item {
@@ -1604,16 +1671,36 @@ func deriveItem(
   match item.kind {
     case IRecord(decl) -> {
       if hasDeriveMarker(anns, "Equals") {
-        addIfNew(synths, existingItems, synthesizeEqualsRecord(decl.name, decl, vis), decl.name + ".equals")
+        addIfNew(
+          synths,
+          existingItems,
+          generified(synthesizeEqualsRecord(decl.name, decl, vis), decl.name, decl.generics, false),
+          decl.name + ".equals"
+        )
       }
       if hasDeriveMarker(anns, "Hash") {
-        addIfNew(synths, existingItems, synthesizeHashRecord(decl.name, decl, vis), decl.name + ".hash")
+        addIfNew(
+          synths,
+          existingItems,
+          generified(synthesizeHashRecord(decl.name, decl, vis), decl.name, decl.generics, false),
+          decl.name + ".hash"
+        )
       }
       if hasDeriveMarker(anns, "Show") {
-        addIfNew(synths, existingItems, synthesizeShowRecord(decl.name, decl, vis), decl.name + ".show")
+        addIfNew(
+          synths,
+          existingItems,
+          generified(synthesizeShowRecord(decl.name, decl, vis), decl.name, decl.generics, false),
+          decl.name + ".show"
+        )
       }
       if hasDeriveMarker(anns, "Ord") {
-        addIfNew(synths, existingItems, synthesizeOrdRecord(decl.name, decl, vis, distincts), decl.name + ".compare")
+        addIfNew(
+          synths,
+          existingItems,
+          generified(synthesizeOrdRecord(decl.name, decl, vis, distincts), decl.name, decl.generics, true),
+          decl.name + ".compare"
+        )
       }
       if hasGenerateMarker(anns, "Json") {
         deriveJsonRecord(decl.name, decl, vis, existingItems, synths, jsonTypes)
@@ -1621,16 +1708,36 @@ func deriveItem(
     }
     case IExposedRec(decl) -> {
       if hasDeriveMarker(anns, "Equals") {
-        addIfNew(synths, existingItems, synthesizeEqualsRecord(decl.name, decl, vis), decl.name + ".equals")
+        addIfNew(
+          synths,
+          existingItems,
+          generified(synthesizeEqualsRecord(decl.name, decl, vis), decl.name, decl.generics, false),
+          decl.name + ".equals"
+        )
       }
       if hasDeriveMarker(anns, "Hash") {
-        addIfNew(synths, existingItems, synthesizeHashRecord(decl.name, decl, vis), decl.name + ".hash")
+        addIfNew(
+          synths,
+          existingItems,
+          generified(synthesizeHashRecord(decl.name, decl, vis), decl.name, decl.generics, false),
+          decl.name + ".hash"
+        )
       }
       if hasDeriveMarker(anns, "Show") {
-        addIfNew(synths, existingItems, synthesizeShowRecord(decl.name, decl, vis), decl.name + ".show")
+        addIfNew(
+          synths,
+          existingItems,
+          generified(synthesizeShowRecord(decl.name, decl, vis), decl.name, decl.generics, false),
+          decl.name + ".show"
+        )
       }
       if hasDeriveMarker(anns, "Ord") {
-        addIfNew(synths, existingItems, synthesizeOrdRecord(decl.name, decl, vis, distincts), decl.name + ".compare")
+        addIfNew(
+          synths,
+          existingItems,
+          generified(synthesizeOrdRecord(decl.name, decl, vis, distincts), decl.name, decl.generics, true),
+          decl.name + ".compare"
+        )
       }
       if hasGenerateMarker(anns, "Json") {
         deriveJsonRecord(decl.name, decl, vis, existingItems, synths, jsonTypes)
@@ -1670,16 +1777,36 @@ func deriveItem(
     }
     case IUnion(decl) -> {
       if hasDeriveMarker(anns, "Equals") {
-        addIfNew(synths, existingItems, synthesizeEqualsUnion(decl.name, decl, vis), decl.name + ".equals")
+        addIfNew(
+          synths,
+          existingItems,
+          generified(synthesizeEqualsUnion(decl.name, decl, vis), decl.name, decl.generics, false),
+          decl.name + ".equals"
+        )
       }
       if hasDeriveMarker(anns, "Hash") {
-        addIfNew(synths, existingItems, synthesizeHashUnion(decl.name, decl, vis), decl.name + ".hash")
+        addIfNew(
+          synths,
+          existingItems,
+          generified(synthesizeHashUnion(decl.name, decl, vis), decl.name, decl.generics, false),
+          decl.name + ".hash"
+        )
       }
       if hasDeriveMarker(anns, "Show") {
-        addIfNew(synths, existingItems, synthesizeShowUnion(decl.name, decl, vis), decl.name + ".show")
+        addIfNew(
+          synths,
+          existingItems,
+          generified(synthesizeShowUnion(decl.name, decl, vis), decl.name, decl.generics, false),
+          decl.name + ".show"
+        )
       }
       if hasDeriveMarker(anns, "Ord") {
-        addIfNew(synths, existingItems, synthesizeOrdUnion(decl.name, decl, vis, distincts), decl.name + ".compare")
+        addIfNew(
+          synths,
+          existingItems,
+          generified(synthesizeOrdUnion(decl.name, decl, vis, distincts), decl.name, decl.generics, true),
+          decl.name + ".compare"
+        )
       }
     }
     case IEnum(decl) -> {
