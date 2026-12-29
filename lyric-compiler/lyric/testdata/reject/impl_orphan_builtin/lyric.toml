@@ -1,0 +1,8 @@
+[package]
+name = "reject-impl-orphan-builtin"
+version = "0.1.0"
+[project]
+name = "RejectImplOrphanBuiltin"
+[project.packages]
+"Orphan.Iface" = "iface"
+"Orphan.App" = "app"
