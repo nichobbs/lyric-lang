@@ -360,7 +360,7 @@ deferred to Phase 3 by design.
 | Reflection-driven FFI | **Shipped** | (C4 phase 1 D-progress-026; phase 2 D-progress-061) |
 | `@stubbable` stub builder synthesis | **Shipped** | (D-progress-016; call counters D-progress-073) |
 | Orphan rule for `impl` (T0266) | **Shipped** | D1657, docs/progress/2026-12-29-impl-orphan-rule.md |
-| `impl` of a local interface for another package's type, on every target (adapter and static members on dotnet and the JVM) | **Shipped**; a generic target on `--target dotnet` is open (I0044, #10477) | D1658, docs/progress/2026-12-29-impl-adapters.md |
+| `impl` of a local interface for another package's type, on every target (adapter and static members on dotnet and the JVM) | **Shipped** | D1658, D1659, docs/progress/2026-12-29-impl-adapters.md |
 | Stdlib expansion (collections, time, json, http) | **Shipped** | (Std.Time / Json / Http / Math / Random / Testing — D-progress-027..072) |
 
 ### Phase 3 — package ecosystem + tooling (substantially shipped)
