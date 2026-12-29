@@ -2270,8 +2270,10 @@ func collectProtectedSpecFuncSigs(
   }
 }
 
-// `file` with only the entry points `Lyric.CallsiteExpand` appends (docs/70 §10.2): the pre-middle-end registry has
-// no signature for them, and a caller in another package calls them by key, an `inout` parameter as a place (#10393).
+// `file` with only the entry points `Lyric.CallsiteExpand` appends (docs/70 §10.2), and the type aliases their
+// signatures may go through: the pre-middle-end registry has no signature for them, and a caller in another package
+// calls them by key, an `inout` parameter as a place (#10393).  The file's own types are dropped here, so the caller
+// passes `ownAwareExternTypes` of the whole file as the seed.
 func callsiteEntriesOnly(file: in SourceFile): SourceFile {
   val items: List[Item] = newList()
   for it in file.items {
@@ -2281,6 +2283,7 @@ func callsiteEntriesOnly(file: in SourceFile): SourceFile {
           items.add(it)
         }
       }
+      case ITypeAlias(_) -> items.add(it)
       case _ -> ()
     }
   }
@@ -4546,7 +4549,7 @@ pub func compileProjectToJarBundledWithRestored(
     collectFileSigsSeeded(
       callsiteEntriesOnly(m.file),
       registry,
-      externSeedForFileCached(m.file, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+      ownAwareExternTypes(m.file, externSeedForFileCached(m.file, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache))
     )
   }
   val userFileName = match mapGet(pkgPathByName, dottedPath(uf.packageDecl.path)) { case Some(p) -> p; case None -> "" }
