@@ -336,6 +336,11 @@ func cBindingParams(decl: in FunctionDecl, types: in JvmSigTypes): JvmSigTypes {
   JvmSigTypes(params = params, ret = types.ret)
 }
 
+/// Whether the typed IR declares `decl`.
+pub func jvmDeclaresSig(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Bool {
+  isSome(jvmFindSpec(headers, pkg, decl))
+}
+
 /// The signature of the free function `decl` of `pkg`.
 pub func jvmFuncSigTypes(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Option[JvmSigTypes] {
   match jvmFindSpec(headers, pkg, decl) {
