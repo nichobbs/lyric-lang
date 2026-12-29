@@ -539,12 +539,7 @@ func registerImplsFromItems(
                 tbl,
                 targetId,
                 ifaceId,
-              implIfaceArgTypes(
-                tbl,
-                declGenericContext(decl.generics, implOwnerKey(decl)),
-                diag,
-                decl
-              ),
+                implIfaceArgTypes(tbl, declGenericContext(decl.generics, implOwnerKey(decl)), diag, decl),
                 match targetTy { case TyUser(_, _, a) -> a; case _ -> newList() }
               )
             }
@@ -566,10 +561,7 @@ func registerImplsFromItems(
 // Records the members of `decl` when its target is declared by another package than the one being registered.
 func noteForeignImplMembers(tbl: in SymbolTable, decl: in ImplDecl, targetId: in SymbolId): Unit {
   val pkg = symTableScopePkg(tbl)
-  val foreign = match symTableTypeSymbolOf(tbl, targetId) {
-    case Some(t) -> t.originPackage != pkg
-    case None -> false
-  }
+  val foreign = match symTableTypeSymbolOf(tbl, targetId) { case Some(t) -> t.originPackage != pkg; case None -> false }
   if not foreign {
     return
   }
@@ -2386,12 +2378,7 @@ func checkImplOrphan(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in Im
   }
   // A name that resolves to anything but a Lyric interface is an `extern` one (not covered) or has its own error.
   val ifaceSym = match named {
-    case Some(isym) -> match isym.kind {
-      case DKInterface(_, _) -> isym
-      case _ -> {
-        return
-      }
-    }
+    case Some(isym) -> match isym.kind { case DKInterface(_, _) -> isym; case _ -> { return } }
     case None -> {
       return
     }

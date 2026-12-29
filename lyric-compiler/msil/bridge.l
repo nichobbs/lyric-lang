@@ -520,7 +520,10 @@ func msilBundleTir(
 func foreignImplFnsMsil(interner: in DefPathInterner, pkg: in TPackage): List[TFnDecl] {
   val res: List[TFnDecl] = newList()
   for im in pkg.impls {
-    val target = match im.target { case TNamed(ts, targs) -> if targs.count == 0 { Some(value = ts) } else { None }; case _ -> None }
+    val target = match im.target {
+      case TNamed(ts, targs) -> if targs.count == 0 { Some(value = ts) } else { None }
+      case _ -> None
+    }
     match target {
       case Some(ts) -> if isForeignImplMsil(interner, im.sym, ts) {
         for m in im.members {

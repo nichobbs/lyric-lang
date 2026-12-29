@@ -8937,10 +8937,7 @@ pub func convKindOf(from: in Ty, to: in Ty): Option[ConvKind] {
 }
 
 func convertNode(env: in BuildEnv, t: in TExpr, to: in Ty, k: in ConvKind): TExpr {
-  val inner = match k {
-    case CvUpcast(iface) -> wrapForeign(env, t, iface)
-    case _ -> t
-  }
+  val inner = match k { case CvUpcast(iface) -> wrapForeign(env, t, iface); case _ -> t }
   TExpr(id = freshNodeId(env), ty = to, span = t.span, kind = XConvert(kind = k, inner = inner))
 }
 

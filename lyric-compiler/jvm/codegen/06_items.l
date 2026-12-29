@@ -8290,7 +8290,14 @@ pub func codegenPackageWithSigsSeeded(
   for holder in foreignOrder {
     match mapGet(foreignHolders, holder) {
       case Some(methods) -> items.add(
-        LPRecord(rec = LRecord(className = holder, fields = newList(), methods = methods, implementsIfaces = newList()))
+        LPRecord(
+          rec = LRecord(
+            className = holder,
+            fields = newList(),
+            methods = methods,
+            implementsIfaces = newList()
+          )
+        )
       )
       case None -> ()
     }

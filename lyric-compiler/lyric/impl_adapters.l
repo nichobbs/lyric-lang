@@ -33,8 +33,7 @@ pub val adapterPrefix: String = "__LyricAdapter_"
 pub val adapterField: String = "__target"
 
 func isPrimitiveName(n: in String): Bool {
-  n == "Int" or n == "Long" or n == "UInt" or n == "ULong" or n == "Nat" or n == "Float" or n == "Double" or
-    n == "Bool" or
+  n == "Int" or n == "Long" or n == "UInt" or n == "ULong" or n == "Nat" or n == "Float" or n == "Double" or n == "Bool" or
     n == "Char" or
     n == "Byte" or
     n == "String" or
@@ -118,9 +117,7 @@ func namesLocal(p: in ModulePath, pkg: in String, locals: in Map[String, Bool]):
   locals.containsKey(p.segments[n - 1])
 }
 
-func localInterface(
-  file: in SourceFile, pkg: in String, p: in ModulePath
-): Option[InterfaceDecl] {
+func localInterface(file: in SourceFile, pkg: in String, p: in ModulePath): Option[InterfaceDecl] {
   val n = p.segments.count
   if n == 0 {
     return None
@@ -306,7 +303,11 @@ func adapterItems(decl: in ImplDecl, iface: in InterfaceDecl, targetHead: in Mod
     )
   )
   val record0 = RecordDecl(
-    name = name, generics = decl.generics, whereClause = decl.whereClause, members = fields, span = span
+    name = name,
+    generics = decl.generics,
+    whereClause = decl.whereClause,
+    members = fields,
+    span = span
   )
   val args = genericArgs(decl.generics, span)
   val selfKind = if args.count == 0 {
@@ -320,7 +321,9 @@ func adapterItems(decl: in ImplDecl, iface: in InterfaceDecl, targetHead: in Mod
       case IMplFunc(fn) -> match interfaceMethod(iface, fn.name) {
         // A method the interface does not declare is the original impl's error (T0099).
         case None -> ()
-        case Some(sig) -> methods.add(IMplFunc(fn = forwarder(fn, name, sig.params, sig.ret, sig.isAsync)))
+        case Some(sig) -> methods.add(
+          IMplFunc(fn = forwarder(fn, name, sig.params, sig.ret, sig.isAsync))
+        )
       }
       case IMplAssoc(a) -> methods.add(IMplAssoc(assoc = a))
     }

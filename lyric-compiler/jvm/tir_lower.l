@@ -9084,9 +9084,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                   }
                 } else if isSome(foreignRecv) {
                   match foreignRecv {
-                    case Some(JRef(name)) -> if name != "java/lang/Object" {
-                      emit(c, LCheckcast(className = name))
-                    }
+                    case Some(JRef(name)) -> if name != "java/lang/Object" { emit(c, LCheckcast(className = name)) }
                     case _ -> ()
                   }
                 } else {
