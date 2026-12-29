@@ -4060,6 +4060,8 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             val d = tmp(c)
             c.insns.add(NICmp(dest = d, pred = if isEqOp(op) { IEq } else { INe }, ty = a.ty, a = a.value, b = b.value))
             Val(ty = NI1, value = NLocal(name = d))
+          } else if isEqualityOp(op) and isIfaceN(a.ty) and nTypeToIrString(a.ty) == nTypeToIrString(b.ty) {
+            lowerValueEq(c, op, ins[0].ty, nt, a, b)
           } else if isEqualityOp(op) and listEqOperand(c, ins[0].ty) {
             lowerListEq(c, op, ins[0].ty, a, b)
           } else if isEqualityOp(op) and isMapTy(ins[0].ty) and nTypeToIrString(a.ty) == nTypeToIrString(b.ty) {
@@ -6137,8 +6139,8 @@ func scanFnOf(c: in LCtx, kind: in String, elem: in Ty, elemN: in NType): Option
 }
 
 /// `contains`, `indexOf`, `lastIndexOf` and `remove` of a value on a list or slice of scalars or
-/// strings: the code generator's scan function compares each element with the value under the
-/// element type's `==` (the text of a `String`, the fields of a record or union case).  Other element types keep the AST path.
+/// strings, records, unions or interfaces: the code generator's scan function compares each element with the value under the
+/// element type's `==` (the text of a `String`, the fields of a record or union case, D1647 for an interface).  Other element types keep the AST path.
 func lowerListScan(c: in LCtx, name: in String, ins: in List[TExpr], rty: in Ty): Option[Val] {
   if ins.count != 2 or not isListTy(ins[0].ty) {
     return None
@@ -6162,7 +6164,7 @@ func lowerListScan(c: in LCtx, name: in String, ins: in List[TExpr], rty: in Ty)
     case TTuple(_) -> true
     case _ -> false
   }
-  if not (isScalarN(elN) or isStringN(elN) or structural) or not tyLowers(c.env, ins[0].ty) {
+  if not (isScalarN(elN) or isStringN(elN) or isIfaceN(elN) or structural) or not tyLowers(c.env, ins[0].ty) {
     return None
   }
   val wantInt = name == "List.indexOf" or name == "List.lastIndexOf"
@@ -7766,7 +7768,7 @@ func isEqualityOp(op: in IntrinsicOp): Bool {
 func listEqOperand(c: in LCtx, t: in Ty): Bool {
   match listElemTy(t) {
     case Some(el) -> match tyToN(c.env, el) {
-      case Some(n) -> (isScalarN(n) or isStringN(n)) and tyLowers(c.env, t)
+      case Some(n) -> (isScalarN(n) or isStringN(n) or isIfaceN(n)) and tyLowers(c.env, t)
       case None -> false
     }
     case None -> false
@@ -7800,6 +7802,14 @@ func lowerListEq(c: in LCtx, op: in IntrinsicOp, ty: in Ty, a: in Val, b: in Val
       Val(ty = NI1, value = NLocal(name = ne))
     }
     case _ -> Val(ty = NI1, value = NLocal(name = eq))
+  }
+}
+
+/// Whether `t` is the box of an interface value (`__iface.<name>`).
+func isIfaceN(t: in NType): Bool {
+  match t {
+    case NPtr(pointee) -> match pointee { case NStruct(n, _) -> Str.startsWith(n, "__iface."); case _ -> false }
+    case _ -> false
   }
 }
 

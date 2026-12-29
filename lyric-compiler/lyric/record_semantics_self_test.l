@@ -51,6 +51,58 @@ opaque type Vault[T] {
 
 func distinctSlots[T](a: in Slot[T], b: in Slot[T]): Bool = a != b
 
+interface Shape {
+  func area(): Int
+}
+
+record Square {
+  side: Int
+}
+
+record Rect {
+  side: Int
+}
+
+ref record Pointer {
+  var at: Int
+}
+
+impl Shape for Square {
+  func area(): Int = self.side * self.side
+}
+
+impl Shape for Rect {
+  func area(): Int = self.side
+}
+
+impl Shape for Pointer {
+  func area(): Int = self.at
+}
+
+interface Keeper[T] {
+  func held(): T
+}
+
+record Kept[T] {
+  v: T
+}
+
+impl[T] Keeper[T] for Kept[T] {
+  func held(): T = self.v
+}
+
+record Wrap {
+  s: Shape
+}
+
+func square(n: in Int): Shape = Square(side = n)
+
+func rect(n: in Int): Shape = Rect(side = n)
+
+func cell(n: in Int): Keeper[Int] = Kept(v = n)
+
+func same[T](a: in T, b: in T): Bool = a == b
+
 func identity(c: in Counter): Counter = c
 
 func bump(c: in Counter) {
@@ -151,4 +203,93 @@ test "a generic opaque type with a mutable field compares by identity" {
   val b = Vault(v = 1)
   assertTrue(a != b, "two instances of equal content differ")
   assertTrue(a == a, "one instance equals itself")
+}
+
+test "same concrete type, equal fields" {
+  assertTrue(square(2) == square(2), "eq")
+  assertTrue(not (square(2) != square(2)), "ne")
+}
+
+test "same concrete type, unequal fields" {
+  assertTrue(square(2) != square(3), "ne")
+}
+
+test "different concrete types with equal fields" {
+  assertTrue(square(2) != rect(2), "types differ")
+  assertTrue(not (square(2) == rect(2)), "types differ eq")
+}
+
+test "a mutable record compares by identity" {
+  val c = Pointer(at = 1)
+  val a: Shape = c
+  val b: Shape = c
+  val d: Shape = Pointer(at = 1)
+  assertTrue(a == b, "one instance")
+  assertTrue(a != d, "two instances")
+}
+
+test "generic interface" {
+  assertTrue(cell(1) == cell(1), "eq")
+  assertTrue(cell(1) != cell(2), "ne")
+}
+
+test "inside generic code and inside a record" {
+  assertTrue(same(square(2), square(2)), "generic eq")
+  assertTrue(not same(square(2), rect(2)), "generic ne")
+  assertTrue(Wrap(s = square(2)) == Wrap(s = square(2)), "record field eq")
+  assertTrue(Wrap(s = square(2)) != Wrap(s = rect(2)), "record field ne")
+}
+
+record Named[T] {
+  name: T
+}
+
+impl[T] Keeper[T] for Named[T] {
+  func held(): T = self.name
+}
+
+func label(n: in String): Keeper[String] = Named(name = n)
+
+test "generic interface over a heap generic record" {
+  assertTrue(label("a") == label("a"), "eq")
+  assertTrue(label("a") != label("b"), "ne")
+}
+
+test "lists of interface values" {
+  val xs: List[Shape] = [square(2)]
+  val ys: List[Shape] = [square(2)]
+  val zs: List[Shape] = [rect(2)]
+  assertTrue(xs == ys, "eq")
+  assertTrue(xs != zs, "ne")
+}
+
+opaque type Token {
+  id: Int
+}
+
+impl Shape for Token {
+  func area(): Int = 1
+}
+
+func token(n: in Int): Shape = Token(id = n)
+
+test "an opaque implementer compares by identity" {
+  val t = token(1)
+  assertTrue(t == t, "one instance")
+  assertTrue(t != token(1), "two instances")
+}
+
+test "a list of interface values finds one by equality" {
+  val xs: List[Shape] = [square(2), rect(3)]
+  assertTrue(xs.contains(square(2)), "contains")
+  assertTrue(not xs.contains(square(3)), "not contains")
+}
+
+record Box[T] {
+  value: T
+}
+
+test "a generic record with no var field compares by value" {
+  assertTrue(Box(value = 1) == Box(value = 1), "equal")
+  assertTrue(Box(value = 1) != Box(value = 2), "unequal")
 }

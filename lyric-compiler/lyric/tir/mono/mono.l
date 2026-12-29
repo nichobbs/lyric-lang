@@ -52,7 +52,8 @@ func mEntry(c: in MCtx, en: in TSymEntry): TSymEntry {
     ty = ty,
     mutable = en.mutable,
     isRecord = en.isRecord,
-    identityEq = en.identityEq
+    identityEq = en.identityEq,
+    isInterface = en.isInterface
   )
 }
 
