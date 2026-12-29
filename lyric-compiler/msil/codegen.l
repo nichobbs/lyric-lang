@@ -652,7 +652,8 @@ pub record CodegenCtx {
   instanceIndex: InstanceTypeIndex = InstanceTypeIndex()
   tirEnvs: Map[String, TirLower.TirLowerEnv] = newMap()
   /// The type declarations of the build's own packages by `Pkg.Name`, and the interner their symbols are in (none or one):
-  /// what field headers are typed from (docs/70 phase 4, #8894).
+  /// what field headers are typed from (docs/70 phase 4, #8894).  Every caller of
+  /// `addPackageTokens` records a package's declarations here first (`noteHeaderDeclsMsil`).
   headerDecls: Map[String, TTypeDecl] = newMap()
   headerInterner: List[DefPathInterner] = newList()
   /// The signatures and value types of the build's own packages, as the typed IR declares them: functions by `Pkg.name/arity`,
