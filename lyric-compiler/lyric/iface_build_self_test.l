@@ -1280,7 +1280,12 @@ test "a type declaration read from an interface is the one the package was built
           case Err(e) -> assertTrue(false, e)
           case Ok(tds) -> {
             assertEqualInt(tds.types.count, 8, "every type")
-            val box = tds.types[1]
+            var box = tds.types[0]
+            for td in tds.types {
+              if td.name == "Box" {
+                box = td
+              }
+            }
             assertEqualInt(box.members.count, 3, "the methods in its body")
             assertTrue(tyEq(box.members[1].params[0].ty, tySelfOf(box.sym)), "a parameter written Self")
             assertTrue(tyEq(box.members[2].ret, tySelfOf(box.sym)), "a result written Self")
