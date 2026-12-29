@@ -6878,6 +6878,15 @@ func tirValueSpecKey(gkey: in String, lens: in List[Int]): String {
   Str.substring(gkey, 0, dot + 1) + valueRecordSpecName(Str.substring(gkey, dot + 1), lens)
 }
 
+/// Record the layout of an instance.  It goes into `ctx.tirKnownAll` at once: the fields of a later instance
+/// may name this one's symbol (`Box[Box[Double]]`).
+func noteInstanceType(ctx: in Ctx, known: in Map[Int, NType], id: in Int, ty: in NType): Unit {
+  known.add(id, ty)
+  if not ctx.tirKnownAll.containsKey(id) {
+    ctx.tirKnownAll.add(id, ty)
+  }
+}
+
 /// Register the layouts of the generic records and unions the monomorphiser instantiated (docs/70
 /// section 7.2, D500).  The layout is the one the AST path gives the same instantiation: the code
 /// generator instantiates the generic over the argument types (`instantiateGenericUnionOpt`), so a
@@ -6899,7 +6908,7 @@ func registerTirInstances(
   // An interface value is its box, so `Option[Loader]` is laid out over it.
   for iid in mapKeys(ifaces) {
     match mapGet(ifaces, iid) {
-      case Some(il) -> known.add(iid, il.boxTy)
+      case Some(il) -> noteInstanceType(ctx, known, iid, il.boxTy)
       case None -> ()
     }
   }
@@ -6958,6 +6967,10 @@ func registerTirInstances(
       }
       if lens.count > 0 and not ctx.genericUnionDefs.containsKey(gkey) and not ctx.unionDefs.containsKey(gkey) and not ctx.genericRecordDefs.containsKey(gkey) and not ctx.recordDefs.containsKey(gkey) {
         if registerTirValueType(ctx, inst, ii, known, bareKey, instIrName(gkey, argTys), recs, unions, cases, instIr) {
+          match mapGet(known, ii.inst.id) {
+            case Some(t) -> if not ctx.tirKnownAll.containsKey(ii.inst.id) { ctx.tirKnownAll.add(ii.inst.id, t) }
+            case None -> ()
+          }
           progress = true
         }
       } else if ctx.genericUnionDefs.containsKey(gkey) or (lens.count > 0 and argTys.count == 0 and ctx.unionDefs.containsKey(gkey)) {
@@ -6970,7 +6983,7 @@ func registerTirInstances(
           case Some(ui) -> {
             val lay = tirUnionLayout(ui)
             unions.add(ii.inst.id, lay)
-            known.add(ii.inst.id, lay.ty)
+            noteInstanceType(ctx, known, ii.inst.id, lay.ty)
             if not ui.inline {
               instIr.add(ii.inst.id, ui.irName)
               if not ctx.instMeta.containsKey(ui.irName) {
@@ -7007,7 +7020,7 @@ func registerTirInstances(
                 ii.inst.id,
                 LlvmTir.TirRecLayout(ty = pty, fieldTys = ri.fieldTys, byValue = false, dtor = recDtorName(ri))
               )
-              known.add(ii.inst.id, pty)
+              noteInstanceType(ctx, known, ii.inst.id, pty)
               progress = true
             } else {
               val lay = LlvmTir.TirRecLayout(
@@ -7019,7 +7032,7 @@ func registerTirInstances(
                 noDefaults = recHasNoDefaults(ri)
               )
               recs.add(ii.inst.id, lay)
-              known.add(ii.inst.id, lay.ty)
+              noteInstanceType(ctx, known, ii.inst.id, lay.ty)
               instIr.add(ii.inst.id, ri.irName)
               if not ctx.instMeta.containsKey(ri.irName) {
                 ctx.instMeta.add(ri.irName, NInstInfo(gkey = gkey, argTys = argTys))
