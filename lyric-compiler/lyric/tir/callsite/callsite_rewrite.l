@@ -216,8 +216,8 @@ func addUsed(c: in Ctx, e: in TSymEntry): Unit {
   c.used.add(e)
 }
 
-// A read of a place costs nothing and cannot fail: a local, a global, or a field chain on one of them, indexed
-// (if at all) by a literal or a local.
+// A read of a place has no effect: a local, a global, or a field chain on one of them, indexed (if at all) by a
+// literal or a local.  An out-of-range index panics at the check's read rather than at the call.
 func stableExpr(e: in TExpr): Bool {
   match e.kind {
     case XLit(_) -> true
@@ -259,16 +259,21 @@ func inoutPlacesStable(args: in List[TArg]): Bool {
   true
 }
 
+// `e`, a `stableExpr`, with a node id of its own on every node: the place it came from stays in the body's call.
+func stableCopy(c: in Ctx, e: in TExpr): TExpr {
+  val kind: TExprKind = match e.kind {
+    case XField(recv, field) -> XField(recv = stableCopy(c, recv), field = field)
+    case _ -> e.kind
+  }
+  TExpr(id = node(c), ty = e.ty, span = e.span, kind = kind)
+}
+
 func placeRead(c: in Ctx, p: in TPlace, sp: in Span): TExpr {
   val kind: TExprKind = match p.kind {
     case PlLocal(local) -> XLocal(local = local)
     case PlGlobal(sym) -> XGlobal(sym = sym, typeArgs = newList())
-    case PlField(recv, field) -> XField(recv = recv.copy(id = node(c)), field = field)
-    case PlIndex(recv, idx, how) -> XIndex(
-      recv = recv.copy(id = node(c)),
-      idx = idx.copy(id = node(c)),
-      how = how
-    )
+    case PlField(recv, field) -> XField(recv = stableCopy(c, recv), field = field)
+    case PlIndex(recv, idx, how) -> XIndex(recv = stableCopy(c, recv), idx = stableCopy(c, idx), how = how)
   }
   TExpr(id = node(c), ty = p.ty, span = sp, kind = kind)
 }

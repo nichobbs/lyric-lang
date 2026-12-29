@@ -9,6 +9,12 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.CallsiteExpand
+import Lyric.Resolve
+import Lyric.Symbols
+import Lyric.Tir
+import Lyric.Tir.Build
+import Lyric.Tir.Callsite
+import Lyric.Tir.Verify
 
 func expandOf(src: in String): SourceFile {
   val origins: Map[String, Span] = newMap()
@@ -103,4 +109,54 @@ test "functions that cannot split keep only the in-callee check" {
   for n in names(f) {
     assertFalse(n.startsWith("__lyric_"), "no helper: " + n)
   }
+}
+
+// `App`'s calls of `Lib`, rewritten by the caller-side check, and the verifier's findings over the result.
+func rewrittenAppFindings(libSrc: in String, appSrc: in String): List[String] {
+  val interner = newDefPathInterner()
+  val noIter: Map[String, ExternIterInfo] = newMap()
+  val noResolvers: List[ExternIterResolver] = newList()
+  val noPkgs: List[ImportedPackage] = newList()
+  val origins: Map[String, Span] = newMap()
+  val libFile = renumberNodeIds(expandEntries(parse(libSrc).file, origins)).file
+  val libCr = checkWithImportedPackagesForTargetIterShared(
+    libFile,
+    noPkgs,
+    true,
+    SMSUnchecked,
+    noIter,
+    noResolvers,
+    interner
+  )
+  val libPb = buildPackage(newTyConvCtx(libCr.symbols), libCr.symbols, libFile, "Lib")
+  val pkgs: List[ImportedPackage] = newList()
+  pkgs.add(ImportedPackage(name = "Lib", items = libFile.items, imports = newList(), wholeImports = newList()))
+  val appFile = renumberNodeIds(parse(appSrc).file).file
+  val appCr = checkWithImportedPackagesForTargetIterShared(
+    appFile,
+    pkgs,
+    true,
+    SMSUnchecked,
+    noIter,
+    noResolvers,
+    interner
+  )
+  val bundle: List[PackageBuild] = newList()
+  bundle.add(libPb)
+  bundle.add(buildPackage(newTyConvCtx(appCr.symbols), appCr.symbols, appFile, "App"))
+  val done = rewriteCallsites(interner, bundle, newList())
+  val res: List[String] = newList()
+  for d in verifyPackage(done[1].pkg, libPb.pkg.symbols) {
+    res.add(renderVerifyDiag("callsite", d))
+  }
+  res
+}
+
+test "a rewritten call with a nested or indexed inout place keeps every node unique (#10500)" {
+  val lib = "package Lib\npub func bump(x: inout Int): Unit\n  requires: x > 0\n{\n  x = x + 1\n}\n"
+  val app = "package App\nimport Lib\nrecord Inner {\n  var n: Int\n}\nrecord Outer {\n  var inner: Inner\n}\n" +
+    "func f(): Unit {\n  var o = Outer(inner = Inner(n = 1))\n  var xs: array[2, Int] = [1, 2]\n" +
+    "  var os: array[1, Outer] = [o]\n  val i = 0\n  bump(o.inner.n)\n  bump(xs[i])\n  bump(os[0].inner.n)\n}\n"
+  val found = rewrittenAppFindings(lib, app)
+  assertEqualInt(found.count, 0, if found.count > 0 { found[0] } else { "verifies" })
 }
