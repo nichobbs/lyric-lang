@@ -600,8 +600,8 @@ test "generic records, unions and interfaces take their field types from their d
           "    case Empty -> 0\n" +
           "    case At(p, v) -> p.x + p.y + v\n" +
           "  }\n" +
-          "  val s = Sized(count = 3, v = 4)\n" +
-          "  val c = if s.count == 3 { s.v } else { 0 }\n" +
+          "  val s = Sized(count = 3.toNat(), v = 4)\n" +
+          "  val c = if s.count.toInt() == 3 { s.v } else { 0 }\n" +
           "  val d = held(Box(v = Some(value = 22)))\n" +
           "  a + b + c + d\n" +
           "}\n"
