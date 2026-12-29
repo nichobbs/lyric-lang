@@ -395,7 +395,6 @@ func checkStatementHere(
           val initType = inferExpr(sc, tbl, sigs, diag, init)
           recordLocalFuncType(tbl, init, initType)
           recordLocalBranchType(tbl, init, initType)
-          recordLocalSliceLiteralTypes(sc, tbl, init, initType)
           // A plain name bound to an evidence-free construction is open: its
           // uses fix its type (#7788).
           val openName = match pat.kind {
@@ -419,7 +418,6 @@ func checkStatementHere(
               bindOpenTuplePattern(sc, tbl, pat, tupleKey)
             }
           }
-          recordTuplePatternBindings(tbl, pat, bindTy, false, sc.genericNames)
         }
         case Some(te) -> {
           val ctx = newGenericContext()
@@ -443,7 +441,6 @@ func checkStatementHere(
           checkRefinedLiteralBound(declT, init, diag)
           val bindTy = if checkLocalValPattern(tbl, diag, pat, declT) { tyErrorSilent() } else { declT }
           bindPattern(sc, tbl, sigs, pat, bindTy)
-          recordTuplePatternBindings(tbl, pat, bindTy, false, sc.genericNames)
         }
       }
       case LBVar(name, tyOpt, initOpt) -> match tyOpt {
@@ -456,7 +453,6 @@ func checkStatementHere(
               noteArrayStore(tbl, e, t)
               recordLocalFuncType(tbl, e, t)
               recordLocalBranchType(tbl, e, t)
-              recordLocalSliceLiteralTypes(sc, tbl, e, t)
               t
             }
           }
@@ -499,7 +495,6 @@ func checkStatementHere(
           val initType = inferExpr(sc, tbl, sigs, diag, init)
           recordLocalFuncType(tbl, init, initType)
           recordLocalBranchType(tbl, init, initType)
-          recordLocalSliceLiteralTypes(sc, tbl, init, initType)
           val openKey = registerOpenBindingSite(sc, tbl, init, initType)
           scopeAdd(sc, LocalBinding(name = name, ty = initType, isMutable = false, openSite = openKey))
         }
@@ -819,20 +814,6 @@ func checkStatementHere(
       // parameter or a pattern binding of that type does (`for x in a.many` over a
       // `List[D]` binds `x: D`).
       bindPattern(sc, tbl, sigs, pat, eraseTyParamsExcept(elemType, sc.genericNames))
-      // A generator's elements reach the loop through an erased iterator
-      // (`java.util.Iterator.next()` on the JVM), so the loop variable itself
-      // is recorded like a tuple element: `Lyric.Mono` binds it through a
-      // local annotated with the generator's element type (#7750).
-      // An extern type's elements likewise reach the loop as the erased
-      // `Object` of the host protocol, so its loop variable is narrowed the
-      // same way (D302).
-      recordTuplePatternBindings(
-        tbl,
-        pat,
-        eraseTyParams(elemType),
-        forIterIsGeneratorCall(tbl, iter) or forIterIsExternHostLoop(tbl, iter, elemType),
-        sc.genericNames
-      )
       val _ = checkBlock(sc, tbl, sigs, genericNames, returnTy, returnTyExpr, diag, body, false, tyErrorSilent())
       scopePop(sc)
     }
@@ -2689,9 +2670,9 @@ func externIterLoopElem(
         case EIIObject -> {
           val noArgs: List[Type] = newList()
           match findExternTypeForHost(tbl, "System.Object", noArgs) {
-            case Some(t) -> markExternHostLoop(tbl, iter, t)
+            case Some(t) -> t
             case None -> match findExternTypeForHost(tbl, "java.lang.Object", noArgs) {
-              case Some(t) -> markExternHostLoop(tbl, iter, t)
+              case Some(t) -> t
               case None -> reportExternIterElemUnbound(
                 diag,
                 iter,
@@ -2704,7 +2685,7 @@ func externIterLoopElem(
         case EIIElem(elem) -> {
           val missing: List[String] = newList()
           match externIterElemToType(tbl, iterArgs, elem, missing) {
-            case Some(t) -> markExternHostLoop(tbl, iter, t)
+            case Some(t) -> t
             case None -> if missing.count > 0 {
               reportExternIterElemUnbound(diag, iter, iterType, "the host type '" + missing[0] + "'")
             } else {
@@ -2736,14 +2717,6 @@ func externIterInfoFor(tbl: in SymbolTable, decl: in ExternTypeDecl): Option[Ext
   }
 }
 
-func markExternHostLoop(tbl: in SymbolTable, iter: in Expr, elemType: in Type): Type {
-  val key = recordCopySiteKey(iter.span)
-  if not tbl.externHostLoopSites.containsKey(key) {
-    tbl.externHostLoopSites.add(key, iter.span.startPos.offset)
-  }
-  elemType
-}
-
 func reportExternIterElemUnbound(diag: in List[Diagnostic], iter: in Expr, iterType: in Type, what: in String): Type {
   diag.add(
     errorDiagnostic(
@@ -2755,26 +2728,6 @@ func reportExternIterElemUnbound(diag: in List[Diagnostic], iter: in Expr, iterT
     )
   )
   tyErrorFor(diag)
-}
-
-// True when a `for` iterates an extern type through the host's own protocol
-// (`IEnumerable` / `Iterable`) and the checker typed its elements from the
-// bridge's metadata (D302): the loop variable is then bound through a local
-// annotated with that type, as a generator's is.  The stdlib's own host
-// collections (`List`, `MapKeyCollection`, ...) keep their lowerings.
-func forIterIsExternHostLoop(tbl: in SymbolTable, iter: in Expr, elemType: in Type): Bool {
-  match elemType {
-    case TyError(_) -> return false
-    case _ -> ()
-  }
-  match iter.kind {
-    case ERange(_) -> return false
-    case _ -> ()
-  }
-  match mapGet(tbl.externHostLoopSites, recordCopySiteKey(iter.span)) {
-    case Some(_) -> true
-    case None -> false
-  }
 }
 
 func reportNotIterable(diag: in List[Diagnostic], iter: in Expr, message: in String): Type {

@@ -24,14 +24,13 @@ import Lyric.AnnotationMetaEmit as AnnotationMeta
 import Lyric.IfaceBuild as IfaceBuild
 import Jvm.Linkage.{withJvmFunctionLinkage, packageClassOwner, setRestoredJvmLinks}
 import Jvm.LinkageInst.{InstanceLinkIn, InstanceMember, setInstanceLinkage, withJvmInstanceLinkage}
-import Lyric.Iface.{restoredInstanceGaps, restoredInstanceRows, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys, LinkageProblem}
+import Lyric.Iface.{restoredInstanceGaps, restoredInstanceRows, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys, LinkageProblem, decodeIface, typeDeclsOfIface}
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
-import Lyric.Propagate
 import Lyric.AliasRewriter as Aliases
 import Lyric.TypeAliasResolve as TAR
 import Lyric.TypeRewrite
@@ -140,7 +139,7 @@ func utf8SliceToByteList(bs: in slice[Byte]): List[Byte] {
 // bytes) pair rather than a `Jvm.Zip.ZipEntry` (see
 // `Jvm.Driver.writeJarFromClassesWithResources`'s doc comment). `preMono` is
 // used, like `Msil.Bridge`'s `embedLyricAnnotationMeta`: `config` blocks are
-// untouched by `Lyric.Mono`.
+// untouched by monomorphisation.
 func annotationMetaZipEntry(preMono: in SourceFile, pkgName: in String): (String, List[Byte]) {
   val fields = AnnotationMeta.collectAnnotatedFields(preMono)
   val json = AnnotationMeta.emitAnnotationMetaJson(fields);
@@ -627,7 +626,6 @@ func jvmMiddleEndOptions(
     methodCallAritiesOut = newMap(),
     calleeSitesOut = newMap(),
     rangeSubjectsOut = rangeSubjectsOut,
-    typeArgCalleesOut = newMap(),
     genericItemsOut = newList(),
     foreignValueRecordsOut = newList(),
     arraysAsLists = true,
@@ -1593,6 +1591,7 @@ func codegenPackageInto(
   autoFfi: in AutoFfiCtx,
   acc: in List[BuiltClass],
   externSeed: in Map[String, String],
+  headers: in JvmHeaders,
   fileName: in String,
   // #6596: see `Jvm.Codegen.lowerRecord`'s matching parameter doc comment.
   unsafeFieldLockNames: in Map[String, Bool],
@@ -1601,7 +1600,16 @@ func codegenPackageInto(
   // `file` here already has its `alias X = ...` references resolved — see
   // `runMiddleEnd`'s #6404 comment; every caller of `codegenPackageInto`
   // passes `runMiddleEnd`'s result straight through.
-  val pkg = codegenPackageWithSigsSeeded(file, registry, caseReg, autoFfi, externSeed, unsafeFieldLockNames, tir)
+  val pkg = codegenPackageWithSigsSeeded(
+    file,
+    registry,
+    caseReg,
+    autoFfi,
+    externSeed,
+    headers,
+    unsafeFieldLockNames,
+    tir
+  )
   val pool = poolNew()
   val classFiles = lowerPackage(pkg, pool)
   // The shared `Lyric/Lyric$Lambda` functional interface (#5388/#5251,
@@ -1950,7 +1958,7 @@ func collectDeriveFreeSigs(
         if isDeriveFreeName(decl.name) or isRangeCheckerName(decl.name) or isShowHelperName(decl.name) {
           // An `out`/`inout` parameter is a place reference with its mode
           // recorded, as for any function (#1763, D183): a dot-named function
-          // `Lyric.Mono` specialised (`Box.put__Int`, #8179) is first
+          // the monomorphiser specialised (`Box.put__Int`, #8179) is first
           // registered here, and its call site passes the place by the mode.
           val noTypeParams: List[String] = newList()
           val params = holderAwareParamTypes(decl.params, owner, false, noTypeParams, externTypes)
@@ -2136,7 +2144,7 @@ func collectBModeWovenSigs(
   collectWovenSigsMatching(file, into, { name -> isBModeSpecializedName(name) }, externTypes)
 }
 
-// Detect a monomorphizer-specialised function name.  `Lyric.Mono` mangles a
+// Detect a monomorphizer-specialised function name.  The monomorphiser mangles a
 // specialised copy as `<base>__<T1>__<T2>` (`specFuncName`), so the name
 // carries a `__` infix.  Aspect-weave names (`__aspect_` infix), B'-mode
 // names and other compiler-synthesized `__lyric_` functions also contain
@@ -2337,7 +2345,7 @@ func collectMonoSpecializedSigs(
             params = params,
             ret = ret,
             isIface = false,
-            // `Lyric.Mono.specFuncName` appends `__<Args>` to `base` (the
+            // `specFuncName` appends `__<Args>` to `base` (the
             // original `decl.name`) unconditionally — a specialisation of a
             // GENERIC dot-named function (`func Type.method[T](...)`) keeps
             // its `"TypeName."` prefix, becoming e.g. `"Type.method__Int"`
@@ -3587,7 +3595,7 @@ pub func compileProjectToJarBundledWithRestored(
   // constructor tier — falling through to the "declared in my own package"
   // guess (`<consumer pkg>/Instant` / `<consumer pkg>/JsonElement`), a
   // nonexistent class (`NoClassDefFoundError` at class-load, hit by a plain
-  // function parameter, a lambda parameter, or a `Lyric.Mono`-specialised
+  // function parameter, a lambda parameter, or a monomorphised
   // generic function's substituted parameter type — see
   // `transitiveWantedPkgs`).
   val extPkgNames: List[String] = newList()
@@ -3836,7 +3844,7 @@ pub func compileProjectToJarBundledWithRestored(
   for vbf in toBundle {
     if fileHasInferredModuleVal(vbf) {
       registerCheckedModuleVals(
-        pipeCheckedDefaults(vbf, importedPkgs),
+        pipeCheckedModuleVals(vbf, importedPkgs),
         registry,
         externSeedForFileCached(vbf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
       )
@@ -4431,6 +4439,38 @@ pub func compileProjectToJarBundledWithRestored(
     return false
   }
 
+  // Every record and union layout comes from the typed IR's declarations, read before monomorphisation (which
+  // emits none), and from the interfaces of restored packages.
+  val headers = newJvmHeaders()
+  if userTirInterner.count > 0 {
+    for pb in tirBuilds {
+      addJvmHeaderTypes(headers, userTirInterner[0], pb.pkg.types)
+    }
+    for art in projArtifacts {
+      match mapGet(projDepDefaults.ifaces, art.packageName) {
+        case Some(bytes) -> match decodeIface(bytes, userTirInterner[0]) {
+          case Ok(iface) -> match typeDeclsOfIface(iface, userTirInterner[0]) {
+            case Ok(decls) -> addJvmHeaderTypes(
+              headers,
+              userTirInterner[0],
+              decls.types
+            )
+            case Err(e) -> {
+              jvmBuildReport(sink, DiagError, "error[J029]: restored package '" + art.packageName + "': " + e, "")
+              return false
+            }
+          }
+          case Err(e) -> {
+            jvmBuildReport(sink, DiagError, "error[J029]: restored package '" + art.packageName + "': " + e, "")
+            return false
+          }
+        }
+        case None -> ()
+      }
+    }
+  }
+  registerJvmRecordLayouts(headers, caseReg)
+
   // The user package first (its codegen failing is always fatal), registering the signatures its middle end synthesised.
   // Register sigs synthesised by `deriveFile` (inside `runMiddleEnd`) so
   // that call-site resolution in `codegenPackageInto` can find them.  The
@@ -4502,6 +4542,7 @@ pub func compileProjectToJarBundledWithRestored(
     autoFfi,
     allClasses,
     externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
+    headers,
     userFileName,
     unsafeFieldLockNames,
     tirUnitOf(tirUnits, userTirName)
@@ -4585,6 +4626,7 @@ pub func compileProjectToJarBundledWithRestored(
         autoFfi,
         allClasses,
         externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
+        headers,
         bundledFileName,
         unsafeFieldLockNames,
         tirUnitOf(tirUnits, m.tirName)

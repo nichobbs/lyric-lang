@@ -1926,7 +1926,7 @@ func propagateOperandTy(env: in BuildEnv, inner: in Expr, yielded: in Ty): Optio
     case Some(o) -> o
     case None -> return None
   }
-  val fb = match tyOfType(env.ctx, op.fallback) { case Ok(t) -> t; case Err(_) -> return None }
+  val fb = match tyOfType(env.ctx, op) { case Ok(t) -> t; case Err(_) -> return None }
   val sym = match fb { case TNamed(s, _) -> s; case _ -> return None }
   val args = match fb { case TNamed(_, a) -> a; case _ -> return None }
   val operand = unparen(inner)
@@ -3800,8 +3800,7 @@ func buildAwaitOperand(env: in BuildEnv, inner: in Expr): Option[TExpr] {
 }
 
 /// An unawaited call of an `async func` inside an `async func` awaits in place (docs/01 section 7.1): the checker recorded the call
-/// (`asyncCallSites`, keyed by its span, #7838), and the typed IR makes the await explicit, as `Lyric.Propagate.implicitAwaitCall` does on
-/// the AST, so that a pass or a backend never rediscovers it from the callee (D1377).  A lambda's body is not the function's: its calls
+/// (`asyncCallSites`, keyed by its span, #7838), and the typed IR makes the await explicit, so that a pass or a backend never rediscovers it from the callee (D1377).  A lambda's body is not the function's: its calls
 /// block, as before.
 func wrapImplicitAwait(env: in BuildEnv, e: in Expr, built: in TExpr): TExpr {
   match e.kind {

@@ -73,7 +73,7 @@ func addTwoIntResults(a: String, b: String): Int {
   x + y
 }
 
-// Extract-and-add through the `?` operator (`propagate.l` desugars to a match on
+// Extract-and-add through the `?` operator (the `?` lowering desugars to a match on
 // the same `ECall` scrutinee, so `scrutineeGenericArgs` still recovers the
 // instantiation).  This is the issue's primary repro shape.
 func addTwoViaPropagate(a: String, b: String): Result[Int, String] {

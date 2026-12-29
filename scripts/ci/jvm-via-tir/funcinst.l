@@ -1,4 +1,4 @@
-//! funcinst.l - an instance of a generic function at a function type is named `Fn_<params>_<result>` as `Lyric.Mono` names it, and a
+//! funcinst.l - an instance of a generic function at a function type is named `Fn_<params>_<result>` as the former AST monomorphiser names it, and a
 //! lambda with a `Unit` parameter reads it as a value-less local (docs/70 phase 4b part 13, D1262).
 package FuncInstViaTirJvm
 

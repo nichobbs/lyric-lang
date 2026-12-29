@@ -562,23 +562,11 @@ them:
 
 ---
 
-### G-07  `Lyric.Mono` — same-package generic functions only
+### G-07  Monomorphisation of same-package generics only (closed)
 
-**Current behavior:** `Lyric.Mono` (D-progress-229) monomorphises call sites
-for generic functions defined in the same compilation unit.  It does not handle
-value generic parameters (`GPValue`) or constraint propagation, and it does not
-monomorphise calls to generic functions imported from other packages.
-
-**Impact:** Cross-package generic specialisation (e.g. calling
-`Collections.map[Int, String]` from user code) goes through the reified CLR
-generic path rather than a monomorphised copy.  Performance is identical;
-the gap is relevant only to the self-hosting correctness story.
-
-**Workaround:** No user-visible workaround needed.  The CLR reified-generic
-path is correct for all current stdlib generics.  For the self-hosted pipeline,
-the F# `Emitter.fs` handles cross-package generics correctly.
-
-**Fix target:** Q-mono-001.  Tracked as a Phase-5 M5.2 stage-4 follow-up.
+**Closed** by the typed-IR monomorphiser `Lyric.Tir.Mono` (D1592), which
+specialises generic functions across packages, value generics included, and
+replaced the same-compilation-unit `Lyric.Mono` this gap described.
 
 ---
 

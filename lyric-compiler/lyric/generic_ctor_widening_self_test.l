@@ -7,7 +7,7 @@
 //! expected, `Ok(b)` where a `Result[Int, String]` is, `(i, 1)` where a
 //! `(Long, Int)` is, and every nesting of them.  These were rejected with
 //! T0060.  The type checker now checks each argument against its field at the
-//! expected instantiation and records the widening, which `Lyric.Mono` spells
+//! expected instantiation and records the widening, which the former AST monomorphiser spells
 //! out as `.toLong()` / `.toInt()` / `.toDouble()` before construction:
 //! a generic slot is boxed (JVM, native) or reified at the argument's own type
 //! (dotnet), so no backend could widen the scalar there itself.

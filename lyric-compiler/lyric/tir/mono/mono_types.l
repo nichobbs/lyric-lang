@@ -690,7 +690,8 @@ func instType(c: in MCtx, sym: in SymbolId, args: in List[Ty]): Option[SymbolId]
           ty = None,
           mutable = false,
           isRecord = en.isRecord,
-          identityEq = en.identityEq
+          identityEq = en.identityEq,
+          isInterface = en.isInterface
         )
       )
     }
@@ -766,7 +767,7 @@ func fnInstKey(key: in String, argKeys: in String): String {
 
 /// `M0001`: an instance binds a type parameter that a `where T: Marker` clause bounds by a derive marker to a primitive
 /// type the marker does not hold for.  Only a primitive is judged (a user type may derive the marker, which the type checker's
-/// T0108 owns), as `Lyric.Mono.validateWhereBounds` does; the message is the same.
+/// T0108 owns), as the former AST monomorphiser's `validateWhereBounds` does; the message is the same.
 func checkMarkerBounds(c: in MCtx, d: in TFnDecl, args: in List[Ty]): Unit {
   var i = 0
   while i < d.typeParams.count and i < args.count {

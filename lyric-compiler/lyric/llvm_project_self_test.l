@@ -527,6 +527,143 @@ test "three-package project: a sibling package references another sibling's reco
   assertEqualInt(outcome.exitCode, 42, "cross-package record type reference (Point.x + Point.y == 42)")
 }
 
+// A generic type's instance is laid out from its typed declaration (#8894): field types come from the declaring
+// package even where the user of the instance imports neither them nor an alias they were written with.
+test "generic records, unions and interfaces take their field types from their declarations across packages (ASan)" {
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(
+    NativeSourcePackage(
+      name = "G.Base",
+      sources = [
+        "package G.Base\n" + "pub record Vec2 {\n" + "  x: Int\n" + "  y: Int\n" + "}\n" +
+          "pub alias Point = Vec2\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "G.Lib",
+      sources = [
+        "package G.Lib\n" + "import G.Base\n" + "pub record Tagged[T] {\n" + "  at: Point\n" + "  item: T\n" +
+          "}\n" +
+          "pub union Shape[T] {\n" +
+          "  case Empty\n" +
+          "  case At(p: Point, v: T)\n" +
+          "}\n" +
+          "pub record Sized[T] {\n" +
+          "  count: Nat\n" +
+          "  v: T\n" +
+          "}\n" +
+          "pub interface Holder[T] {\n" +
+          "  func get(): T\n" +
+          "}\n" +
+          "pub record Box[T] {\n" +
+          "  v: T\n" +
+          "}\n" +
+          "impl[T] Holder[T] for Box[T] {\n" +
+          "  func get(): T = self.v\n" +
+          "}\n" +
+          "pub func tagged(n: in Int): Tagged[Int] {\n" +
+          "  Tagged(at = Vec2(x = n, y = n + 1), item = n + 2)\n" +
+          "}\n" +
+          "pub func shape(n: in Int): Shape[Int] {\n" +
+          "  At(Vec2(x = n, y = n), n)\n" +
+          "}\n" +
+          "pub func held(h: in Holder[Option[Int]]): Int {\n" +
+          "  match h.get() {\n" +
+          "    case Some(v) -> v\n" +
+          "    case None -> 0\n" +
+          "  }\n" +
+          "}\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "G.App",
+      sources = [
+        "package G.App\n" + "import G.Lib\n" + "import Std.Core\n" + "func main(): Int {\n" +
+          "  val t = tagged(1)\n" +
+          "  val a = t.at.x + t.at.y + t.item\n" +
+          "  val b = match shape(2) {\n" +
+          "    case Empty -> 0\n" +
+          "    case At(p, v) -> p.x + p.y + v\n" +
+          "  }\n" +
+          "  val s = Sized(count = 3.toNat(), v = 4)\n" +
+          "  val c = if s.count.toInt() == 3 { s.v } else { 0 }\n" +
+          "  val d = held(Box(v = Some(value = 22)))\n" +
+          "  a + b + c + d\n" +
+          "}\n"
+      ]
+    )
+  )
+  val outcome = compileAndRunProject(pkgs)
+  assertEqualInt(outcome.exitCode, 38, "6 + 6 + 4 + 22")
+}
+
+// An `impl` of an imported type alias implements the aliased type (#10454): its methods are found both through
+// the interface and on the concrete value.
+test "an impl of an imported alias, chained alias or package-qualified type dispatches (ASan)" {
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(
+    NativeSourcePackage(
+      name = "A.Base",
+      sources = [
+        "package A.Base\n" + "pub record Cell {\n" + "  v: Int\n" + "}\n" + "pub union Pick {\n" +
+          "  case One\n" +
+          "  case Two\n" +
+          "}\n" +
+          "pub alias Slot = Cell\n" +
+          "pub alias Choice = Pick\n" +
+          "pub record Mark {\n" +
+          "  v: Int\n" +
+          "}\n" +
+          "pub alias First = Mark\n" +
+          "pub alias Second = First\n" +
+          "pub record Plain {\n" +
+          "  v: Int\n" +
+          "}\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "A.App",
+      sources = [
+        "package A.App\n" + "import A.Base\n" + "import Std.Core\n" + "interface Weighed {\n" +
+          "  func weight(): Int\n" +
+          "}\n" +
+          "impl Weighed for Slot {\n" +
+          "  func weight(): Int = self.v\n" +
+          "}\n" +
+          "impl Weighed for Choice {\n" +
+          "  func weight(): Int {\n" +
+          "    match self {\n" +
+          "      case One -> 1\n" +
+          "      case Two -> 2\n" +
+          "    }\n" +
+          "  }\n" +
+          "}\n" +
+          "impl Weighed for Second {\n" +
+          "  func weight(): Int = self.v\n" +
+          "}\n" +
+          "impl Weighed for A.Base.Plain {\n" +
+          "  func weight(): Int = self.v\n" +
+          "}\n" +
+          "func weigh(w: in Weighed): Int = w.weight()\n" +
+          "func main(): Int {\n" +
+          "  val c = Cell(v = 10)\n" +
+          "  val m = Mark(v = 4)\n" +
+          "  val p = Plain(v = 8)\n" +
+          "  weigh(c) + c.weight() + weigh(Two) * 100 + weigh(m) + p.weight()\n" +
+          "}\n"
+      ]
+    )
+  )
+  val outcome = compileAndRunProject(pkgs)
+  assertEqualInt(outcome.exitCode, 232, "10 + 10 + 2 * 100 + 4 + 8")
+}
+
 test "project build honors [features]/@cfg(feature = ...) gating on a sibling package's item (#6818)" {
   val pkgs: List[NativeSourcePackage] = newList()
   pkgs.add(
@@ -909,7 +1046,7 @@ test "native project build: `?` used inside a bundled STDLIB-CLOSURE package (no
   // Before the fix, `compileProjectToNativeWithFlags`'s (and
   // `compileToNativeWithFlags`'s) transitive stdlib-closure bundling loop
   // only ran `elaborateFile` on each bundled package pulled in via
-  // `stdlibByPkg` — never `Lyric.Propagate.lowerPropagateFile` — so a `?`
+  // `stdlibByPkg` — never ran the AST `?` lowering of the time — so a `?`
   // inside a package the entry file merely IMPORTS (as opposed to the
   // entry file's own package, which DOES go through `pipeMiddleEnd`'s full
   // propagate step) reached `Lyric.LlvmCodegen` as an un-rewritten
@@ -2778,4 +2915,48 @@ test "record, union and protected layouts of types from unimported packages and 
   val outcome = compileAndRunProject(pkgs)
   assertEqualInt(outcome.exitCode, 0, "unimported header types exit code")
   assertTrue(Str.contains(outcome.stdout, "5"), "unimported header types output")
+}
+
+// Signatures, interface slots, protected wrappers and module values are typed from the TIR (docs/70 §8, #8894):
+// imported aliases in every position, `Self` in an interface, a member a protected type gets from an `impl`, and a
+// module value of a generic instance.
+test "signatures, interface slots and protected members of imported aliases and generic instances (ASan)" {
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(
+    NativeSourcePackage(
+      name = "Sig.Base",
+      sources = [
+        "package Sig.Base\n" + "pub alias Tag = String\n" + "pub alias Count = Int\n" +
+          "pub record Pair[A, B] {\n  left: A\n  right: B\n}\n" +
+          "pub interface Labelled {\n  func label(t: in Tag): Tag\n  func same(o: in Self): Bool\n" +
+          "  func bump(n: inout Count): Count\n}\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "Sig.App",
+      sources = [
+        "package Sig.App\n" + "import Sig.Base\n" + "import Std.Console as Console\n" +
+          "protected type Counter {\n  var n: Count = 0\n  entry add(by: in Count): Count {\n    n = n + by\n    n\n  }\n}\n" +
+          "impl Labelled for Counter {\n" +
+          "  func label(t: in Tag): Tag {\n    t + \"!\"\n  }\n" +
+          "  func same(o: in Counter): Bool {\n    true\n  }\n" +
+          "  func bump(n: inout Count): Count {\n    n = n + 1\n    n\n  }\n}\n" +
+          "val origin: Pair[Count, Tag] = Pair(left = 7, right = \"at\")\n" +
+          "func describe(l: in Labelled): Tag {\n" +
+          "  var k: Count = 1\n" +
+          "  val _ = l.bump(k)\n" +
+          "  l.label(toString(k))\n}\n" +
+          "func main(): Count {\n" +
+          "  val c = Counter()\n" +
+          "  val _ = c.add(3)\n" +
+          "  Console.println(describe(c) + origin.right + toString(origin.left) + toString(c.add(0)))\n" +
+          "  0\n}\n"
+      ]
+    )
+  )
+  val outcome = compileAndRunProject(pkgs)
+  assertEqualInt(outcome.exitCode, 0, "imported alias signature exit code")
+  assertTrue(Str.contains(outcome.stdout, "2!at73"), "imported alias signature output")
 }

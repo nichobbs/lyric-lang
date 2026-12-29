@@ -70,3 +70,15 @@ test "record field equality through let-binding discharges" {
     "}\n"
   assertTrue(proveOk(src), "round-trip through a Box discharges")
 }
+
+// #10442: an invariant may read a field as `self.<field>`.
+test "a record invariant written with self.<field> discharges" {
+  val src = "@proof_required\n" + "package T9\n" + "pub record Count { n: Int\n invariant: self.n >= 0\n}\n" +
+    "pub func make(x: Int): Count\n" +
+    "  requires: x >= 0\n" +
+    "  ensures: result.n == x\n" +
+    "{\n" +
+    "  return Count(n = x)\n" +
+    "}\n"
+  assertTrue(proveOk(src), "the self.n invariant is translated and discharged")
+}

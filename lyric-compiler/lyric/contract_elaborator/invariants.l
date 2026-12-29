@@ -64,6 +64,26 @@ pub func opaqueMembersHaveInvariant(members: in List[OpaqueMember]): Bool {
   false
 }
 
+/// `inv` with each `self.<field>` written as the bare `<field>`, the spelling an invariant's fields are bound under
+/// (#10442).  The prover's datatype invariants are over the bare names.
+pub func unqualifySelfFields(inv: in Expr): Expr {
+  mapExpr(inv, { e: Expr -> bareSelfField(e) })
+}
+
+func bareSelfField(e: in Expr): Expr {
+  match e.kind {
+    case EMember(receiver, name) -> match receiver.kind {
+      case ESelf -> {
+        val segs: List[String] = newList()
+        segs.add(name)
+        mkExpr(EPath(path = ModulePath(segments = segs, span = e.span)), e.span)
+      }
+      case _ -> e
+    }
+    case _ -> e
+  }
+}
+
 // ─── Pass 1: checker synthesis ──────────────────────────────────────────────
 // Not `self`: a parameter of that name in a top-level function is typed as
 // `Self`.
@@ -230,6 +250,8 @@ func checkerItem(
     )
   )
   val renames: Map[String, String] = newMap()
+  // `self.<field>` names the same field as the bare name (#10442).
+  renames.add("self", checkedParam)
   var fi = 0
   while fi < fields.count {
     renames.add(fields[fi], checkedParam + "." + fields[fi])
@@ -273,6 +295,7 @@ pub func invariantErrChecksText(
   pkg: in String, typeName: in String, members: in List[OpaqueMember], recv: in String
 ): List[String] {
   val renames: Map[String, String] = newMap()
+  renames.add("self", recv)
   val fields = opaqueFieldNames(members)
   var fi = 0
   while fi < fields.count {
@@ -409,7 +432,7 @@ func boundaryGenericType(t: in TypeExpr, selfType: in Option[TypeExpr] = None): 
 }
 
 /// A call of `checker` on `arg`.  A generic type's checker is called by its bare name, whatever package declares it:
-/// `Lyric.Mono` specialises a call of a generic function only when the callee is a single segment, and takes the type
+/// the former AST monomorphiser specialises a call of a generic function only when the callee is a single segment, and takes the type
 /// arguments from the argument's declared type, so the call is `__lyric_checked_Cell(c)` and becomes
 /// `__lyric_checked_Cell__String(c)` (#9466).
 func checkerCall(checker: in String, arg: in Expr, sp: in Span, isGeneric: in Bool): Expr {
@@ -439,7 +462,7 @@ func checkerHolds(checker: in String, arg: in Expr, sp: in Span, isGeneric: in B
   mkExpr(EBlock(block = Block(statements = stmts, span = sp)), sp)
 }
 
-/// `checkerHolds` on the function's result.  `result` has no type `Lyric.Mono` can read, so a generic type's result is
+/// `checkerHolds` on the function's result.  `result` has no type the former AST monomorphiser can read, so a generic type's result is
 /// first bound to a local declared at the signature's own type, from which the call's type arguments are read.
 func resultCheckerHolds(checker: in String, genericTy: in Option[TypeExpr], sp: in Span): Expr {
   match genericTy {

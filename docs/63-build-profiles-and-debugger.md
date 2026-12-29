@@ -146,7 +146,7 @@ independent of which debugger architecture is chosen.
 - `contract_elaborator/elaborator.l` propagates `e.span` when rewriting existing
   expressions (`elaborator.l:342-373`) but injects `__lyric_result_<n>`
   bindings and `assert` statements that have no natural source location.
-- `Lyric.Mono` renames specialisations (`mapFoo` → `mapFoo__Int__String`), so
+- Monomorphisation (`Lyric.Tir.Mono`) gives specialisations mangled names, so
   even a perfect line table yields a stack frame whose *name* is not a name the
   user wrote.
 - `Lyric.WireExpand` splices whole template bodies across package boundaries.

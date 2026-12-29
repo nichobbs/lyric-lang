@@ -50,8 +50,8 @@
 //!     covered by `async_sm_self_test.l`'s "#2367: SAssign: await on RHS
 //!     of var reassignment" test.)
 //!   Both arms exist defensively: every AST-rewriting pass in this repo
-//!   (`Lyric.Mono`, `Lyric.Weaver`, `Lyric.ContractElaborator`, the alias
-//!   rewriter, `propagate.l`) that touches `Expr` trees matches `ETypeApp`
+//!   (`Lyric.Weaver`, `Lyric.ContractElaborator`, the alias
+//!   rewriter, the `?` lowering) that touches `Expr` trees matches `ETypeApp`
 //!   and `EAssign` exhaustively for when a synthetic AST reuses those Expr
 //!   shapes, and `collectAwaitTypesExprPB`/`exprContainsAwaitMsil` mirror
 //!   that same exhaustiveness so a future front-end or middle-end change
@@ -59,7 +59,7 @@
 //!   silently regress back to the catch-all. Neither currently runs ahead
 //!   of `--target dotnet` async lowering for ordinary user code, so there
 //!   is nothing to compile-and-run here; splicing a synthetic AST directly
-//!   (`Lyric.Mono`'s own testing style) is the only way to exercise them,
+//!   is the only way to exercise them,
 //!   and that requires importing `Msil.Codegen`'s internals plus a hand-
 //!   built `FuncCtx`/`CodegenCtx`, which is a materially larger, riskier
 //!   undertaking than this file's black-box tests and is not attempted

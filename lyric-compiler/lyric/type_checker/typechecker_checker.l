@@ -2338,6 +2338,102 @@ func findInterfaceDecl(tbl: in SymbolTable, name: in String): Option[InterfaceDe
   None
 }
 
+// The orphan rule (D1657): `impl I for T` must be declared in the package that
+// declares `I` or in the package that declares `T` (for a generic target, its
+// head type), so two packages can never give one interface to one type twice.
+// A target with no declaring package (`Int`, a slice, a tuple) leaves only the
+// interface's package.  Interfaces and types from `extern type` /
+// `import extern` keep their own rules (docs/51), and a protected target its
+// stricter one (T0136, `checkImplOnProtected`).
+func checkImplOrphan(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in ImplDecl): Unit {
+  val segs = decl.iface.head.segments
+  if segs.count == 0 {
+    return
+  }
+  val ifaceName = segs[segs.count - 1]
+  val named = if segs.count > 1 {
+    symTableTryFindInPackage(tbl, modulePathJoin(listTake(segs, segs.count - 1)), ifaceName)
+  } else {
+    symTableTryFindOne(tbl, ifaceName)
+  }
+  val ifaceSym = match named {
+    case Some(isym) -> match isym.kind {
+      case DKInterface(_, _) -> isym
+      case DKExternType(_, _) -> {
+        return
+      }
+      case _ -> match findInterfaceSymbol(tbl, ifaceName) {
+        case Some(other) -> other
+        case None -> {
+          return
+        }
+      }
+    }
+    case None -> match findInterfaceSymbol(tbl, ifaceName) {
+      case Some(other) -> other
+      case None -> {
+        return
+      }
+    }
+  }
+  val userPkg = symTableScopePkg(tbl)
+  if ifaceSym.originPackage == userPkg {
+    return
+  }
+  val scratch: List[Diagnostic] = newList()
+  val ctx = declGenericContext(decl.generics, implOwnerKey(decl))
+  val targetTy = resolveType(tbl, ctx, scratch, decl.target)
+  if isTyErrorValue(targetTy) {
+    return
+  }
+  val targetPlace = match typeIdOfType(targetTy) {
+    case Some(tid) -> match symTableTypeSymbolOf(tbl, tid) {
+      case Some(tsym) -> {
+        match tsym.kind {
+          case DKExternType(_, _) -> {
+            return
+          }
+          case DKProtected(_, _) -> {
+            return
+          }
+          case _ -> ()
+        }
+        if tsym.originPackage == userPkg {
+          return
+        }
+        "'" + tsym.name + "' (declared in package '" + tsym.originPackage + "')"
+      }
+      case None -> {
+        return
+      }
+    }
+    case None -> "the built-in type " + renderType(targetTy) + " (declared in no package)"
+  }
+  diag.add(
+    errorDiagnostic(
+      "T0266",
+      "impl of interface '" + ifaceSym.name + "' (declared in package '" + ifaceSym.originPackage + "') for " +
+        targetPlace +
+        " cannot be declared in package '" +
+        userPkg +
+        "': declare it in the package of the interface or of the type",
+      decl.span
+    )
+  )
+}
+
+func findInterfaceSymbol(tbl: in SymbolTable, name: in String): Option[Symbol] {
+  var i = 0
+  while i < tbl.symbols.count {
+    match tbl.symbols[i].kind {
+      case DKInterface(_, _) -> if tbl.symbols[i].name == name { return Some(value = tbl.symbols[i]) }
+      case _ -> ()
+    }
+    i = i + 1
+  }
+  None
+}
+
 func findImplMethod(decl: in ImplDecl, name: in String): Option[FunctionDecl] {
   var i = 0
   while i < decl.members.count {
@@ -5824,7 +5920,7 @@ func checkConfigBlock(diag: in List[Diagnostic], cd: in ConfigDecl): Unit {
 // are checked exactly like an annotated local binding's initialiser: inferred
 // against the declared type (T0060 on a mismatch, T0015 for an integer
 // literal out of range) and any implicit widening recorded as a conversion
-// site, which `Lyric.Mono.desugarCheckedFile` makes explicit.  They are
+// site, which `Lyric.Tir.Build` makes explicit.  They are
 // checked once, here, in the declaring package: a module `val` read only
 // resolves its declared type, and a default is spliced into each call that
 // omits the argument after desugaring.
@@ -8001,6 +8097,7 @@ func checkWithImportedPackagesCore(
       }
       case IImpl(decl) -> {
         checkImplGenericTarget(diag, decl)
+        checkImplOrphan(tbl, diag, decl)
         checkImplConformance(tbl, diag, decl)
         checkImplOnProtected(tbl, diag, decl, file.items)
         checkImplMethodNameConflicts(tbl, diag, decl, file.items)
@@ -8048,8 +8145,6 @@ func checkWithImportedPackagesCore(
   reportUnsolvedTypeArgs(tbl, diag)
   reportSilentTyErrors(tbl, diag)
   reportUnspellableArrayCopies(tbl, diag)
-  // A `?` operand whose success type nothing fixed (#8181).
-  collectPropagateFallbacks(tbl)
   for w in symTableSiblingImportErrors(tbl) {
     diag.add(w)
   }

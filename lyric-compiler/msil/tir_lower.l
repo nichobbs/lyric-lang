@@ -235,6 +235,8 @@ pub record TirLowerEnv {
   enumCases: Map[Int, Int] = newMap()
   /// The unit's non-generic interfaces (symbol id to class).
   ifaces: Map[Int, String] = newMap()
+  /// Every interface the unit's types name, generic and imported ones included (symbol ids).
+  interfaceSyms: Map[Int, Bool] = newMap()
   /// The generic declarations whose parameters a member being lowered is written over (`TParam(owner, i)` is the CLR type parameter
   /// `!i` for these owners), set around the lowering of a member of a generic type (D1312).
   genericOwners: List[Int] = newList()
@@ -3041,6 +3043,33 @@ func lowerDerivedRecordArith(c: in LCtx, vals: in List[TExpr], op: in IntrinsicO
   true
 }
 
+func isInterfaceTy(env: in TirLowerEnv, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> env.interfaceSyms.containsKey(sym.id)
+    case _ -> false
+  }
+}
+
+/// Whether `==` on two values of type `t` the earlier cases did not claim is reference identity: a class, or an instance of a generic record
+/// or opaque type, which is a reference type too (`Cell[Int]`, #10425).  A generic union or host generic type is not: a union is structural
+/// and a host instance may be a value type.
+func comparesByReference(c: in LCtx, t: in Ty): Bool {
+  match msilTyOf(c.env, t) {
+    case Some(MClass(_)) -> true
+    case Some(MGenericInst(_, _, _)) -> isGenericReference(c, t)
+    case Some(MGenericInstByName(_, _)) -> isGenericReference(c, t)
+    case _ -> false
+  }
+}
+
+func isGenericReference(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, targs) -> isSome(valueInstOf(c.env, sym, targs)) or
+      match c.env.externOf(sym.id) { case ExGenericRecord(_) -> true; case _ -> false }
+    case _ -> false
+  }
+}
+
 func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   val vals: List[TExpr] = newList()
   for v in vals0 {
@@ -3071,6 +3100,18 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
       return
     }
     case None -> ()
+  }
+  // `==` and `!=` on two interface values use the value's own equality (D1647): `Object.Equals`, which a value record and a union case
+  // override to compare by value and every identity type inherits.
+  if compare and (op == IoEq or op == IoNeq) and tyEq(vals[0].ty, vals[1].ty) and isInterfaceTy(c.env, vals[0].ty) {
+    lowerExpr(c, vals[0])
+    lowerExprAhead(c, vals[1], 1)
+    emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
+    if op == IoNeq {
+      emit(c, MLdcI4(v = 1))
+      emit(c, MXor)
+    }
+    return
   }
   // `==` and `!=` on two slices compare the references (#8218: a slice is immutable and shared).
   match vals[0].ty {
@@ -3223,20 +3264,15 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
   }
   // `==` and `!=` on a record the checker left as an operator (a record with a `var` field that does not derive `Equals`, an opaque or protected
   // type) compare identity: the structural ones were rewritten to calls of their `equals` before the typed IR (D164, D1442).
-  if compare and (op == IoEq or op == IoNeq) and tyEq(vals[0].ty, vals[1].ty) {
-    match msilTyOf(c.env, vals[0].ty) {
-      case Some(MClass(_)) -> {
-        lowerExpr(c, vals[0])
-        lowerExprAhead(c, vals[1], 1)
-        emit(c, MCeq)
-        if op == IoNeq {
-          emit(c, MLdcI4(v = 1))
-          emit(c, MXor)
-        }
-        return
-      }
-      case _ -> ()
+  if compare and (op == IoEq or op == IoNeq) and tyEq(vals[0].ty, vals[1].ty) and comparesByReference(c, vals[0].ty) {
+    lowerExpr(c, vals[0])
+    lowerExprAhead(c, vals[1], 1)
+    emit(c, MCeq)
+    if op == IoNeq {
+      emit(c, MLdcI4(v = 1))
+      emit(c, MXor)
     }
+    return
   }
   // C pointers compare by address (D1162).
   if compare and (op == IoEq or op == IoNeq) {
@@ -14269,12 +14305,12 @@ pub func tirTryProtectedMember(
 }
 
 /// The protected type a class name is a per-length class of, and the length: `Ring__V3` is `Ring` and 3, any other name itself and -1.
-record PerLengthOwner {
+pub record PerLengthOwner {
   base: String
   value: Int
 }
 
-func perLengthOwner(owner: in String): PerLengthOwner {
+pub func perLengthOwner(owner: in String): PerLengthOwner {
   val at = Str.lastIndexOfRaw(owner, "__V")
   if at <= 0 {
     return PerLengthOwner(base = owner, value = -1)

@@ -710,9 +710,9 @@ func loadCompiledStdlibPackages(forJvm: in Bool, restrictTo: in Option[List[Stri
 }
 
 /// The package interfaces of the installed compiled standard library when no stdlib source directory is reachable (empty
-/// otherwise): what a proof reads of `Std.*` in a release install (docs/70 phase 5c, D1551).  The `.NET` assembly only: no
+/// otherwise), decoded with `it`: what a proof reads of `Std.*` in a release install (docs/70 phase 5c, D1551).  The `.NET` assembly only: no
 /// compiled JVM standard library ships, so a JVM proof has none to read.
-pub func compiledStdlibInterfaces(): List[Iface] {
+pub func compiledStdlibInterfaces(it: in DefPathInterner): List[Iface] {
   val ifaces: List[Iface] = newList()
   if locateStdlibSourceDir().length > 0 {
     return ifaces
@@ -728,10 +728,7 @@ pub func compiledStdlibInterfaces(): List[Iface] {
       for name in Mdr.resourceNamesIn(ri) {
         if Str.startsWith(name, prefix) {
           match Mdr.tryReadResourceIn(ri, name) {
-            case Some(bytes) -> match decodeIface(bytes, newDefPathInterner()) {
-              case Ok(iface) -> ifaces.add(iface)
-              case Err(_) -> ()
-            }
+            case Some(bytes) -> match decodeIface(bytes, it) { case Ok(iface) -> ifaces.add(iface); case Err(_) -> () }
             case None -> ()
           }
         }
@@ -2602,7 +2599,7 @@ func emitProjectInProcessTo(req: in EmitProjectRequest, sink: in Pipe.DiagSink):
 // around an uncoded panic) costs one linear scan and returns `None`, and
 // the caller falls back to the synthetic point span.  `offset` is unknown
 // from a printed message and is set to 0 — the same convention `lsp.l` and
-// `Lyric.Mono` already use for a Position built without a lexer state.
+// the former AST monomorphiser already use for a Position built without a lexer state.
 func charDigitAt(s: in String, idx: in Int): Option[Int] {
   match Str.charAt(s, idx) {
     case Some(c) -> Char.digitValue(c)

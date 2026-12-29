@@ -2673,7 +2673,7 @@ test "a record method takes leading annotations (#7383)" {
 }
 
 // The one place the set of stringifying builtins is asserted (#7861): the type
-// checker and `Lyric.Mono` both consult `isStringifyingBuiltin`, so adding a
+// checker and the former AST monomorphiser both consult `isStringifyingBuiltin`, so adding a
 // name here and there keeps unsigned arguments stringified unsigned.
 test "isStringifyingBuiltin is exactly the stringifying builtins (#7861)" {
   val yes = ["println", "print", "toString", "format1", "format2", "format3", "format4"]

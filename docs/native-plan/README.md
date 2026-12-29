@@ -251,7 +251,7 @@ native` too (its `List[Self]` case is now the checker's T0236 on every target, D
 | D-N-007 | FFI extern syntax | New `extern func name(args): Ret = "symbol"` declaration form |
 | D-N-008 | Platform Phase 1 scope | Linux x86-64 + AArch64, macOS AArch64 |
 | D-N-009 | Linking | clang as universal driver (handles opt + link + ABI) |
-| D-N-010 | Generics | Full monomorphization via existing `Lyric.Mono` |
+| D-N-010 | Generics | Full monomorphization (now `Lyric.Tir.Mono`, D1592) |
 | D-N-011 | ARC intrinsics | External C symbols in `lyric-rt` static library |
 | D-N-012 | Collection repr | `List[T]`: RC heap (data + len + cap); `slice[T]`: borrowed (ptr + len) |
 | D-N-013 | `@cfg(target=X)` | Pseudo-feature `"target.X"` injected into `activeFeatures`; no new predicate branch |

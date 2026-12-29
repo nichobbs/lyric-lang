@@ -3,7 +3,7 @@
 //! `emptyCell()` is `Cell[T]` for a `T` nothing in the call fixes by itself;
 //! `.orDefault(5)` fixes it through the method's own parameter. The checker
 //! types the receiver from the method it resolved, as it does for a receiver
-//! hoisted ahead of an `await`, and `Lyric.Mono` builds it at that type.
+//! hoisted ahead of an `await`, and the former AST monomorphiser builds it at that type.
 //!
 //!   lyric test --target dotnet lyric-compiler/lyric/open_receiver_self_test.l
 //!   lyric test --target jvm    lyric-compiler/lyric/open_receiver_self_test.l

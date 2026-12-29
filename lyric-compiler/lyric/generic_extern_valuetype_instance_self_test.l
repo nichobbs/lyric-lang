@@ -42,7 +42,7 @@
 //! This file instead exercises a Lyric-level GENERIC extern type (`VT[T]`)
 //! through the higher-level `Lyric.Emitter.emitProject` entry point, with
 //! no `@externInstance` hint, so the refusal is also proven to survive
-//! `Lyric.Mono`'s monomorphization (`vtResult[T]` specializing to a
+//! the former AST monomorphiser's work (`vtResult[T]` specializing to a
 //! concrete `vtResult__Int` copy) before codegen ever sees it. Keep both —
 //! they are not redundant.
 //!

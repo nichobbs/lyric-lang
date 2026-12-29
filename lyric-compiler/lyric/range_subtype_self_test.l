@@ -35,12 +35,12 @@
 //!
 //! The final section (`isOk`/`isErr`/`unwrapResult` directly over a
 //! `Result[Age, String]`/`Result[DiceRoll, String]`) exercises the #5841
-//! slice of #1498: `Lyric.Mono` now recognises `Type.tryFrom(x)` /
+//! slice of #1498: the former AST monomorphiser now recognises `Type.tryFrom(x)` /
 //! `Type.from(x)` as returning the real `Result[Type, String]` /  `Type`
 //! instantiation (rather than defaulting the unresolved type argument(s) to
 //! `Object`), so these calls monomorphise correctly instead of throwing
 //! "match not exhaustive" at runtime.  Runs on both `--target dotnet` and
-//! `--target jvm` (#5956): `Lyric.Mono`'s `Type.tryFrom`/`Type.from`
+//! `--target jvm` (#5956): the former AST monomorphiser's `Type.tryFrom`/`Type.from`
 //! return-type recognition is shared front-end logic, so once the JVM
 //! backend gained the construction API this monomorphization slice worked
 //! unmodified on both targets.
@@ -191,7 +191,7 @@ test "inline Double range binding preserves the floating-point value" {
 // ─────────────────────────────────────────────────────────────────────────────
 // #5841 — the stdlib `isOk`/`isErr`/`unwrapResult` generics applied DIRECTLY to
 // `Age.tryFrom(...)` / a second, differently-shaped range subtype
-// (`DiceRoll`).  Before the fix, `Lyric.Mono` could not infer `Age.tryFrom`'s
+// (`DiceRoll`).  Before the fix, the former AST monomorphiser could not infer `Age.tryFrom`'s
 // return type and defaulted both `T` and `E` to `Object`, producing an
 // `isOk__Object__Object` specialisation whose match arms did not match the
 // real `Result[Age, String]` runtime value ("match not exhaustive").  Two
@@ -418,7 +418,7 @@ test "toLong on a ULong range subtype keeps the bit pattern, on its .value it pa
 // tracking of the slots and locals declared `UInt`/`ULong`; #7812 replaced
 // that with one type-driven rule: the type checker records every
 // `UInt`/`ULong` operand whose lowering depends on signedness
-// (`recordUnsignedOperand`), `Lyric.Mono` spells it as the identity
+// (`recordUnsignedOperand`), the former AST monomorphiser spells it as the identity
 // `.toUInt()`/`.toULong()`, and both backends recognise that spelling through
 // the shared `Lyric.Parser.spellsUnsigned` at the `BLt`/`BGt`/`BLte`/`BGte`/
 // `BDiv`/`BMod` binop arms and every stringification call site (`println`,

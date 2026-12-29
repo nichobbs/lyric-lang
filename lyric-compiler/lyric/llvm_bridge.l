@@ -40,7 +40,6 @@ import Lyric.NativeStdlibCache as NativeStdlibCache
 import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
-import Lyric.Propagate
 import Lyric.Cfg as Cfg
 import Lyric.AliasRewriter as Aliases
 import Lyric.Weaver as Weaver
@@ -1493,6 +1492,20 @@ pub func compileToNativeWithFeatures(
   activeFeatures: in List[String],
   declaredFeatures: in List[String],
 ): Bool {
+  val clangFlags: List[String] = newList()
+  for f in extraClangFlags {
+    clangFlags.add(f)
+  }
+  if ltoRequested() {
+    if shape.length > 0 or isWasmTriple(normalizeNativeTriple(triple)) {
+      Console.error("error[N0027]: --lto builds native executables only")
+      return false
+    }
+    clangFlags.add("-flto=thin")
+    if nativeTargetOs(triple) != "macos" {
+      clangFlags.add("-fuse-ld=lld")
+    }
+  }
   // The prebuilt standard library is consumed by the project path: a single source is a project of one package.
   if nativeStdlibDirFor(triple, shape).length > 0 {
     val sources: List[String] = newList()
@@ -1511,7 +1524,7 @@ pub func compileToNativeWithFeatures(
       stdlibFiles,
       triple,
       optLevel,
-      extraClangFlags,
+      clangFlags,
       defines,
       activeFeatures,
       declaredFeatures,
@@ -1613,20 +1626,8 @@ pub func compileToNativeWithFeatures(
             case None -> return false
           }
           val stdElaborated = elaborateFileWithInterfaces(stdChecked, newList(), true)
-          // `?`-propagation (#6954): a bundled Std.* package's own body can
-          // use `?` just like the user file's, and `Lyric.LlvmCodegen`
-          // cannot lower an un-rewritten `EPropagate` node — mirrors
-          // `pipeCheckAndMono`'s propagate step for the entry file.
-          val stdProp = lowerPropagateFileWithExtraRecords(
-            stdElaborated,
-            stdlibVisibleRecordDecls(pkg, stdlib),
-            opts.awaitInTryIsHazard
-          )
-          if DiagUtil.diagReportAndAbortInPkg(stdlibDiagLabel(pkg, stdlib), stdProp.diagnostics) {
-            return false
-          }
           // `formatN` lowers here too (#7984), and links `Std.String` in.
-          val stdFormatted = pipeLowerFormatBuiltins(stdProp.file)
+          val stdFormatted = pipeLowerFormatBuiltins(stdElaborated)
           if pipeUsesFormatBuiltin(stdFormatted) {
             worklist.add("Std.String")
           }
@@ -1768,7 +1769,7 @@ pub func compileToNativeWithFeatures(
     outputPath,
     triple,
     optLevel,
-    extraClangFlags,
+    clangFlags,
     shape,
     componentPkgs,
     pluginAbiFingerprint(stdlibFiles),
@@ -1998,9 +1999,12 @@ pub func compileProjectToNativeWithShape(
       Console.error("error[N0027]: " + libraryDirSwitch + " builds libraries for native targets only")
       return false
     }
+    // A published library the project depends on is read from its satellite, not built.
+    val deps = match loadPrebuiltDependencies(prebuiltDir, packages) { case Some(d) -> d; case None -> return false }
     return compileLibraryArchives(
       libraryDir,
-      packages,
+      deps.sourced,
+      deps.loaded,
       stdlibFiles,
       triple,
       optLevel,
@@ -2011,6 +2015,11 @@ pub func compileProjectToNativeWithShape(
       packageVersion,
       contractsEnabled
     )
+  }
+  val lto = ltoRequested()
+  if lto and (shape.length > 0 or isWasmTriple(normalizeNativeTriple(triple))) {
+    Console.error("error[N0027]: --lto builds native executables only")
+    return false
   }
   // A dependency package given no sources is consumed from `prebuiltDir` (docs/76 N-P1).
   if prebuiltDir.length > 0 and shape.length == 0 and not isWasmTriple(normalizeNativeTriple(triple)) {
@@ -2026,7 +2035,8 @@ pub func compileProjectToNativeWithShape(
       activeFeatures,
       declaredFeatures,
       packageVersion,
-      contractsEnabled
+      contractsEnabled,
+      lto
     )
   }
   if mode.length > 0 and shape.length == 0 and not isWasmTriple(normalizeNativeTriple(triple)) {
@@ -2058,7 +2068,11 @@ pub func compileProjectToNativeWithShape(
     packageVersion,
     contractsEnabled,
     shape,
-    None
+    if lto {
+      Some(value = PrebuiltLink(library = "", elsewhere = newList(), archives = newList(), lto = true))
+    } else {
+      None
+    }
   )
 }
 
@@ -2123,6 +2137,17 @@ func compileNativeProject(
     prebuiltStdlib
   }
   var abiErrors = 0
+  if ltoStdlib {
+    for p in stdlibPackages {
+      match ltoVersionProblem(p.name, p.buildRecord.llvmMajor, clangMajor()) {
+        case Some(why) -> {
+          Console.error(why)
+          return false
+        }
+        case None -> ()
+      }
+    }
+  }
   for p in stdlibPackages {
     for e in abiMismatchErrors(p.buildRecord, runtimeAbiVersion, nativeAbiVersion) {
       Console.error(e)
@@ -2382,23 +2407,14 @@ func compileNativeProject(
       seen.add(pkg, true)
       match mapGet(stdlibByPkg, pkg) {
         case Some(f) -> {
-          // `?`-propagation (#6954): see the matching comment in
-          // `compileToNativeWithFlags` — bundled Std.* packages need the
-          // same desugar pass the own-project packages above already get.
-          // `awaitInTryIsHazard = true`: F0045 stays on for native (#7198,
-          // #7201; see the `MiddleEndOptions` sites above).
           // Stdlib contracts are always enabled (#7748).
           val stdChecked = match checkBundledStdlibPackage(pkg, f, stdlib) {
             case Some(lowered) -> lowered
             case None -> return false
           }
           val stdElaborated = elaborateFileWithInterfaces(stdChecked, newList(), true)
-          val stdProp = lowerPropagateFileWithExtraRecords(stdElaborated, stdlibVisibleRecordDecls(pkg, stdlib), true)
-          if DiagUtil.diagReportAndAbortInPkg(stdlibDiagLabel(pkg, stdlib), stdProp.diagnostics) {
-            return false
-          }
           // `formatN` lowers here too (#7984), and links `Std.String` in.
-          val stdFormatted = pipeLowerFormatBuiltins(stdProp.file)
+          val stdFormatted = pipeLowerFormatBuiltins(stdElaborated)
           if pipeUsesFormatBuiltin(stdFormatted) {
             worklist.add("Std.String")
           }
@@ -3205,7 +3221,6 @@ func nativeMiddleEndOptions(
     methodCallAritiesOut = newMap(),
     calleeSitesOut = calleesOut,
     rangeSubjectsOut = rangeSubjectsOut,
-    typeArgCalleesOut = newMap(),
     genericItemsOut = genericItemsOut,
     foreignValueRecordsOut = foreignRecordsOut,
     ioForbiddenReason = ioForbiddenReason,
@@ -3666,10 +3681,17 @@ func configFieldValItem(
 record NativeDeclarations {
   types: List[Tir.TTypeDecl]
   externFuncs: List[Tir.TExternFuncDecl]
+  /// The package's functions and `impl` blocks as written, before monomorphisation drops the generic ones.
+  funcs: List[Tir.TFnDecl] = newList()
+  impls: List[Tir.TImplDecl] = newList()
+  /// A prebuilt package's function signatures, module value types and `impl` blocks, from its interface.
+  ifaceFuncs: List[Tir.TMemberDecl] = newList()
+  ifaceValues: List[NValueType] = newList()
+  ifaceImpls: List[NImplSig] = newList()
 }
 
 func declarationsOfBuild(pb: in TirBuild.PackageBuild): NativeDeclarations {
-  NativeDeclarations(types = pb.pkg.types, externFuncs = pb.pkg.externFuncs)
+  NativeDeclarations(types = pb.pkg.types, externFuncs = pb.pkg.externFuncs, funcs = pb.pkg.funcs, impls = pb.pkg.impls)
 }
 
 /// The declarations of each build, by package name.
@@ -6306,7 +6328,12 @@ func unitOf(
     deadProtecteds = deadProtecteds,
     tir = tir,
     typeDecls = match typed { case Some(d) -> d.types; case None -> newList() },
-    externFuncDecls = match typed { case Some(d) -> d.externFuncs; case None -> newList() }
+    externFuncDecls = match typed { case Some(d) -> d.externFuncs; case None -> newList() },
+    typedFuncs = match typed { case Some(d) -> d.funcs; case None -> newList() },
+    typedImpls = match typed { case Some(d) -> d.impls; case None -> newList() },
+    ifaceFuncs = match typed { case Some(d) -> d.ifaceFuncs; case None -> newList() },
+    ifaceValues = match typed { case Some(d) -> d.ifaceValues; case None -> newList() },
+    ifaceImpls = match typed { case Some(d) -> d.ifaceImpls; case None -> newList() }
   )
 }
 
@@ -7296,6 +7323,9 @@ func writeBuildRecord(
       }
     }
   }
+  for p in link.loaded {
+    deps[p.name] = p.dep
+  }
   // What the library's code names of its dependencies (docs/76 §4.3).
   val referenced: List[String] = newList()
   for u in units {
@@ -7407,6 +7437,7 @@ func ltoArchivePath(archive: in String): String {
 func compileLibraryArchives(
   dir: in String,
   packages: in List[NativeSourcePackage],
+  prebuilt: in List[PrebuiltPackage],
   stdlibFiles: in List[NativeStdlibFile],
   triple: in String,
   optLevel: in String,
@@ -7417,7 +7448,11 @@ func compileLibraryArchives(
   packageVersion: in String,
   contractsEnabled: in Bool,
 ): Bool {
-  val fe = match nativeProjectFrontEnd(packages, stdlibFiles, triple, defines, activeFeatures, declaredFeatures, packageVersion, "", printDiagnostics()) {
+  val prebuiltNames: List[String] = newList()
+  for p in dependencyOrderOfPrebuilt(prebuilt) {
+    prebuiltNames.add(p.name)
+  }
+  val fe = match nativeProjectFrontEnd(packages, stdlibFiles, triple, defines, activeFeatures, declaredFeatures, packageVersion, "", printDiagnostics(), prebuilt) {
     case Some(f) -> f
     case None -> return false
   }
@@ -7475,9 +7510,10 @@ func compileLibraryArchives(
     val link = PrebuiltLink(
       imports = imported,
       library = lib,
-      elsewhere = newList(),
+      elsewhere = prebuiltNames,
       archives = newList(),
       lto = false,
+      loaded = dependencyOrderOfPrebuilt(prebuilt),
       builtDeps = builtDeps,
       withBitcode = not isDependencyPackage(packages[oi])
     )
@@ -7513,21 +7549,37 @@ func prebuiltDirOf(dirs: in String, name: in String): String {
   list[0]
 }
 
-/// The build of `packages`, those with no sources linked from the archives in `dir` and read from their interfaces.
-func compileAgainstPrebuilt(
-  dir: in String,
-  packages: in List[NativeSourcePackage],
-  outputPath: in String,
-  stdlibFiles: in List[NativeStdlibFile],
-  triple: in String,
-  optLevel: in String,
-  extraClangFlags: in List[String],
-  defines: in List[String],
-  activeFeatures: in List[String],
-  declaredFeatures: in List[String],
-  packageVersion: in String,
-  contractsEnabled: in Bool,
-): Bool {
+// Why the bitcode of the prebuilt library `p` cannot be linked, or `None`: it needs a `.lto.a` that is the one its
+// record was written with (a set with bitcode only is its own archive), in a version this clang reads.
+func ltoArchiveProblem(p: in PrebuiltPackage): Option[String] {
+  val expected = p.buildRecord.ltoArchiveHash
+  if expected.length == 0 and p.buildRecord.llvmMajor == 0 {
+    return Some(value = "error[B0078]: '" + p.name + "' was published without bitcode; build without --lto")
+  }
+  if expected.length > 0 {
+    val path = ltoArchivePath(p.archive)
+    val bytes = match File.readBytes(path) {
+      case Ok(b) -> b
+      case Err(_) -> return Some(value = "error[B0078]: '" + p.name + "' has no bitcode archive " + path)
+    }
+    if ifaceHash(bytes) != expected {
+      return Some(
+        value = "error[B0078]: " + path + " is not the archive the build record of '" + p.name + "' was written with"
+      )
+    }
+  }
+  ltoVersionProblem(p.name, p.buildRecord.llvmMajor, clangMajor())
+}
+
+// The packages of a build split into those with sources and those taken prebuilt from `dirs`.
+record PrebuiltDependencies {
+  sourced: List[NativeSourcePackage]
+  loaded: List[PrebuiltPackage]
+}
+
+// Loads the prebuilt packages and checks them: the ABI (docs/76 §4.2) and, against each other, what they were compiled
+// against (§4.3).  Both checks come before anything is compiled or linked.
+func loadPrebuiltDependencies(dirs: in String, packages: in List[NativeSourcePackage]): Option[PrebuiltDependencies] {
   val sourced: List[NativeSourcePackage] = newList()
   val loaded: List[PrebuiltPackage] = newList()
   var errors = 0
@@ -7536,7 +7588,7 @@ func compileAgainstPrebuilt(
       sourced.add(pkg)
       continue
     }
-    match loadPrebuiltPackage(prebuiltDirOf(dir, pkg.name), pkg.name) {
+    match loadPrebuiltPackage(prebuiltDirOf(dirs, pkg.name), pkg.name) {
       case Ok(p) -> loaded.add(p)
       case Err(why) -> {
         Console.error(why)
@@ -7552,7 +7604,6 @@ func compileAgainstPrebuilt(
   for p in sourced {
     fromSource[p.name] = true
   }
-  // Both checks come before anything is compiled or linked (docs/76 §4.2, §4.3).
   for p in loaded {
     val found = abiMismatchErrors(p.buildRecord, runtimeAbiVersion, nativeAbiVersion)
     for e in found {
@@ -7567,8 +7618,37 @@ func compileAgainstPrebuilt(
     }
   }
   if errors > 0 {
-    return false
+    return None
   }
+  Some(value = PrebuiltDependencies(sourced = sourced, loaded = loaded))
+}
+
+// The internal switch `lyric build --lto` and `[native] lto = true` set (docs/76 §2.2).
+val ltoSwitch: String = "LYRIC_NATIVE_LTO"
+
+func ltoRequested(): Bool {
+  Environment.getVarOrDefault(ltoSwitch, "") == "1"
+}
+
+/// The build of `packages`, those with no sources linked from the archives in `dir` and read from their interfaces.
+func compileAgainstPrebuilt(
+  dir: in String,
+  packages: in List[NativeSourcePackage],
+  outputPath: in String,
+  stdlibFiles: in List[NativeStdlibFile],
+  triple: in String,
+  optLevel: in String,
+  extraClangFlags: in List[String],
+  defines: in List[String],
+  activeFeatures: in List[String],
+  declaredFeatures: in List[String],
+  packageVersion: in String,
+  contractsEnabled: in Bool,
+  wantLto: in Bool,
+): Bool {
+  val deps = match loadPrebuiltDependencies(dir, packages) { case Some(d) -> d; case None -> return false }
+  val sourced = deps.sourced
+  val loaded = deps.loaded
   val ordered = dependencyOrderOfPrebuilt(loaded)
   // A library goes on the link line before what it was compiled against.
   val archives: List[String] = newList()
@@ -7581,9 +7661,23 @@ func compileAgainstPrebuilt(
       lto = true
     }
   }
+  if wantLto {
+    // Every library links its bitcode, which this clang must be able to read (docs/76 §2.2).
+    lto = true
+    for p in ordered {
+      match ltoArchiveProblem(p) {
+        case Some(why) -> {
+          Console.error(why)
+          return false
+        }
+        case None -> ()
+      }
+    }
+  }
   var ai = ordered.count - 1
   while ai >= 0 {
-    archives.add(ordered[ai].archive)
+    val p = ordered[ai]
+    archives.add(if wantLto and p.buildRecord.ltoArchiveHash.length > 0 { ltoArchivePath(p.archive) } else { p.archive })
     ai = ai - 1
   }
   if ordered.count == 0 {
@@ -7600,7 +7694,11 @@ func compileAgainstPrebuilt(
       packageVersion,
       contractsEnabled,
       "",
-      None
+      if lto {
+        Some(value = PrebuiltLink(library = "", elsewhere = newList(), archives = newList(), lto = true))
+      } else {
+        None
+      }
     )
   }
   val link = PrebuiltLink(library = "", elsewhere = names, archives = archives, lto = lto, loaded = ordered)
@@ -7716,7 +7814,23 @@ func prebuiltUnitOf(p: in PrebuiltPackage, file: in SourceFile, interner: in Def
     }
   }
   val typed = match typeDeclsOfIface(iface, interner) {
-    case Ok(d) -> NativeDeclarations(types = d.types, externFuncs = d.externFuncs)
+    case Ok(d) -> {
+      val values: List[NValueType] = newList()
+      for v in d.values {
+        values.add(NValueType(name = v.name, ty = v.ty))
+      }
+      val impls: List[NImplSig] = newList()
+      for i in d.impls {
+        impls.add(NImplSig(target = i.target, iface = i.iface.id, ifaceArgs = i.ifaceArgs))
+      }
+      NativeDeclarations(
+        types = d.types,
+        externFuncs = d.externFuncs,
+        ifaceFuncs = d.funcs,
+        ifaceValues = values,
+        ifaceImpls = impls
+      )
+    }
     case Err(why) -> {
       Console.error("error[I0010]: the types of " + p.name + " cannot be read from its interface: " + why)
       return None

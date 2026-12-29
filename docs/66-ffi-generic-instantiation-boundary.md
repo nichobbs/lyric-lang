@@ -357,6 +357,12 @@ every existing `collExpect` push/pop site (not just `SLocal`) to confirm
 none of them rely on the current "one shared value" behavior — real,
 cross-cutting compiler-internals work, not a one-line change.
 
+**Resolved.** MSIL function bodies are lowered from the typed IR only (D1073),
+which carries each local's and expression's own type, so there is no ambient
+per-statement hint for an untyped `val` to overwrite. The `makeStrings` shape,
+with an unrelated `newList()` beside the returned one, is covered on all three
+targets by `generic_arg_collection_ctor_self_test.l`.
+
 ## 8. Issue → design-direction map
 
 | Issue | Gap | Resolved by | Status |
@@ -366,7 +372,7 @@ cross-cutting compiler-internals work, not a one-line change.
 | `#5525` | 2 | §7 Gap 2 | Shipped (D288) — the erasure decision is made once per call from the member's metadata. |
 | `#5800` | 2 | §7 Gap 2 | Shipped (D288) — regression tests in `generic_extern_self_test.l` and `typed_ffi_delegate_self_test.l`. |
 | `#5947` | 2 | §7 Gap 2 | Shipped for the bridge (D288); lifting the Unix-socket TLS gate in `Std.Http` is a follow-up. |
-| `#4601` | 3 | §7 Gap 3 | Not started — per-local `collExpect` threading from the type checker. |
+| `#4601` | 3 | §7 Gap 3 | Resolved by the typed-IR lowering (D1073). |
 | `#5624` | — | §6 | Not part of this family; recommended for a label/issue split, one item (JVM boxed-slice-field read) reconfirmed unreproducible. |
 
 ## 9. What's genuinely new here vs. prior sessions

@@ -771,7 +771,7 @@ test "#4266: SM func returning local union type: match all arms" {
 // An `async func` whose body awaits a call through an interface-typed
 // receiver.  Before the fix the impl-method / interface-slot signatures
 // disagreed whenever the receiver was declared explicitly (`self: in Self`
-// D037 spelling), and Lyric.Mono double-added the `self` key and crashed the
+// D037 spelling), and the former AST monomorphiser double-added the `self` key and crashed the
 // whole compile for any impl method + any in-scope generic.
 interface FetchClient {
   async func fetch(q: in String): String

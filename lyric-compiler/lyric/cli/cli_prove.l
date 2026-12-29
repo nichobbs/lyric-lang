@@ -939,8 +939,9 @@ func proveImportScope(target: in Emitter.CompileTarget, manifests: in List[Strin
   }
   var sc = Verifier.importScopeWithSources(Verifier.emptyImportScope(), stdlib)
   // No stdlib source in a release install: the installed assembly's interfaces are read instead (docs/70 phase 5c, D1551).
-  for i in Emitter.compiledStdlibInterfaces() {
-    sc = Verifier.importScopeWithInterface(sc, i)
+  val it = newDefPathInterner()
+  for i in Emitter.compiledStdlibInterfaces(it) {
+    sc = Verifier.importScopeWithInterface(sc, i, it)
   }
   Verifier.importScopeWithManifests(sc, manifests)
 }
@@ -979,9 +980,10 @@ func proveImportScopeWithDependencies(
       match interfacesOfAs(dllPath, true) {
         case Some(found) -> {
           for f in found {
-            match decodeIface(f.bytes, newDefPathInterner()) {
+            val interner = newDefPathInterner()
+            match decodeIface(f.bytes, interner) {
               case Ok(iface) -> {
-                acc = Verifier.importScopeWithInterface(acc, iface)
+                acc = Verifier.importScopeWithInterface(acc, iface, interner)
               }
               case Err(_) -> ()
             }

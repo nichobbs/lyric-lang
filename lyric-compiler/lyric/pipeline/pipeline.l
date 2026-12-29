@@ -62,10 +62,8 @@ import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.VerifierIface.{importedMetasOfBytes, crossPackageDiagnostics, callerLevelKeys, mergeCallDiagnostics, PackageProofs, ProofInput, callsOfFunctions, importedTrustFrom}
 import Lyric.ContractElaborator
-import Lyric.Propagate
 import Lyric.Cfg as Cfg
 import Lyric.BuildDefines as BD
-import Lyric.AwaitHoist as AwaitHoist
 import Lyric.AliasRewriter as Aliases
 import Lyric.Stubbable as Stubbable
 import Lyric.Projectable as Projectable
@@ -111,13 +109,13 @@ import Std.Sort.{sortStrings}
 /// diagnostic against the file it is in, at that file's own line; empty
 /// when no path is known, and `pkgLabel` labels every diagnostic.
 /// `awaitInTryIsHazard` (#7198) — whether this target's async lowering has
-/// the CLR-verifier-style hazard `Lyric.Propagate`'s `F0045` diagnostic
+/// the CLR-verifier-style hazard the mode check's `F0045` diagnostic
 /// exists to prevent (a suspend/resume sequence physically inside a
 /// try/catch/finally protected region): true for MSIL and native, whose
 /// async lowering genuinely suspends; false for JVM, whose `async func`
 /// lowering is a synchronous stub with no suspend point at all (docs/44),
 /// so the same diagnostic would be a spurious platform-parity regression
-/// there — see `lowerPropagateFile`'s doc.
+/// there.
 /// The `@cfg` feature set one package of a build is erased with, when it
 /// differs from the build's own.  A dependency compiled from source into the
 /// consumer's bundle (the JVM target has no restored-binary form of a
@@ -171,15 +169,9 @@ pub record MiddleEndOptions {
   /// leaves such a loop variable unchecked.
   externIterResolver: List[ExternIterResolver] = newList()
   awaitInTryIsHazard: Bool
-  /// Whether a list literal no collection type is expected of is bound to a
-  /// local of its checked type (`SymbolTable.listLiteralTypeSites`, #7818).
-  /// A backend whose generic instantiations are distinct runtime types (MSIL,
-  /// native) needs it to build `None` beside `Some(1)` at one closed
-  /// instantiation and to read the elements back at it.  The JVM erases
-  /// generics: its literal is an `ArrayList` of erased elements whatever
-  /// their instantiation, and the element types it needs it recovers from the
-  /// literal itself.  Every backend binds a literal whose position alone
-  /// fixes its shape (`ListLiteralTypeSite.shapeRequired`, #8192).
+  /// Whether the target's generic instantiations are distinct runtime types
+  /// (MSIL, native; not the JVM, which erases), so a value flowing into a
+  /// generic type over a supertype is converted (`covariantSites`, D211).
   bindListLiteralTypes: Bool
   /// Whether a direct call to an `async func` must be turned into an
   /// explicit `await` before lowering (#7838): true for MSIL, whose `async
@@ -192,7 +184,7 @@ pub record MiddleEndOptions {
   /// enabled). Controlled by the `[contracts]` table in lyric.toml (docs/63).
   contractsEnabled: Bool
   /// Receives the file as type-checked with its record `.copy(...)` calls
-  /// desugared (`Lyric.Mono.desugarRecordCopiesFile`).  Generic function
+  /// desugared (`Lyric.Tir.Build`).  Generic function
   /// bodies exported to another package (`genericItemsOut`) come from this
   /// file, not the parsed one, so they carry no `.copy` their consumer could
   /// not lower.  Pass an empty list; the pipeline appends one file per
@@ -222,11 +214,6 @@ pub record MiddleEndOptions {
   /// (`rangeCompoundSites`) is keyed by the assignment's span.  A backend that lowers from TIR, where the
   /// conversion node carries no subject, reads it to word the `RangeViolated` panic as the managed targets do.
   rangeSubjectsOut: Map[String, String] = newMap()
-  /// Receives the type checker's `typeArgCalleeSites` for the file: the
-  /// callees written as a generic function under explicit type arguments
-  /// (`f[Int](...)`), which the `?` and `await` hoists leave in their calls
-  /// (#8279).  The caller passes it to `pipeWeave` for the `await` hoist.
-  typeArgCalleesOut: Map[String, Bool]
   /// Receives every generic function with a body, as it stands just before
   /// monomorphisation, which erases them from the file.  A backend that
   /// instantiates generics itself at the call (native) appends them to the
@@ -1398,6 +1385,103 @@ pub func pipePrepareForCheckIn(
   CheckReadyFile(file = synthesizeInvariantCheckers(idRes.file), diagnostics = diags)
 }
 
+/// `file` with each `impl` whose target names a `pub` alias of an imported package rewritten to name the aliased
+/// type (#10454).  A file's own aliases are resolved before it gets here.  Only an alias of a plain named type is
+/// followed, as for the dot-named functions of `canonicalAliasDotNamedAll`.
+pub func canonicalImplTargets(file: in SourceFile, importedPkgs: in List[ImportedPackage]): SourceFile {
+  var hasImpl = false
+  for it in file.items {
+    match it.kind {
+      case IImpl(_) -> hasImpl = true
+      case _ -> ()
+    }
+  }
+  if not hasImpl {
+    return file
+  }
+  val deps: List[Resolve.DepPackage] = newList()
+  for ip in importedPkgs {
+    deps.add(Resolve.DepPackage(name = ip.name, items = ip.items, reexports = ip.reexports, imports = ip.importDecls))
+  }
+  val ctx = Resolve.buildResolverContext(deps, file, newDefPathInterner())
+  val raw: Map[String, TypeExpr] = newMap()
+  for fsc in ctx.scopes {
+    val perFile = Resolve.aliasTargetsFor(ctx, fsc)
+    for k in mapKeys(perFile) {
+      match mapGet(perFile, k) {
+        case Some(v) -> if not raw.containsKey(k) { raw.add(k, v) }
+        case None -> ()
+      }
+    }
+  }
+  val ownTypes = declaredTypeNames(file)
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IImpl(decl) -> match aliasedImplTarget(raw, ownTypes, decl.target) {
+        case Some(t) -> items.add(it.copy(kind = IImpl(decl = decl.copy(target = t))))
+        case None -> items.add(it)
+      }
+      case _ -> items.add(it)
+    }
+  }
+  file.copy(items = items)
+}
+
+/// The type the alias `target` names, or None when `target` is not such an alias.
+func aliasedImplTarget(raw: in Map[String, TypeExpr], ownTypes: in List[String], target: in TypeExpr): Option[TypeExpr] {
+  match target.kind {
+    case TRef(path) -> {
+      if path.segments.count == 0 {
+        return None
+      }
+      val name = path.segments[path.segments.count - 1]
+      if ownTypes.contains(name) {
+        return None
+      }
+      val aliased = match aliasPlainTarget(raw, name) { case Some(t) -> t; case None -> return None }
+      val segs: List[String] = newList()
+      if path.segments.count == 1 {
+        match aliasQualifiedPath(raw, name) {
+          case Some(q) -> {
+            for s in q {
+              segs.add(s)
+            }
+          }
+          case None -> segs.add(aliased)
+        }
+      } else {
+        var i = 0
+        while i < path.segments.count - 1 {
+          segs.add(path.segments[i])
+          i = i + 1
+        }
+        segs.add(aliased)
+      }
+      Some(value = target.copy(kind = TRef(path = path.copy(segments = segs))))
+    }
+    case _ -> None
+  }
+}
+
+/// The names of the types `file` declares.
+func declaredTypeNames(file: in SourceFile): List[String] {
+  val names: List[String] = newList()
+  for it in file.items {
+    match it.kind {
+      case IRecord(d) -> names.add(d.name)
+      case IExposedRec(d) -> names.add(d.name)
+      case IUnion(d) -> names.add(d.name)
+      case IEnum(d) -> names.add(d.name)
+      case IOpaque(d) -> names.add(d.name)
+      case IProtected(d) -> names.add(d.name)
+      case IDistinctType(d) -> names.add(d.name)
+      case _ -> ()
+    }
+  }
+  names
+}
+
 /// Each file of a build with every dot-named function it declares through a
 /// type alias (`func Num.neg` for `alias Num = Int`) named after the aliased
 /// type (`Int.neg`), and every call written through the alias (`Num.neg(k)`,
@@ -1424,19 +1508,7 @@ func canonicalAliasDotNamed(file: in SourceFile, files: in List[SourceFile]): So
     return file
   }
   // A name the file declares as a type of its own is never an alias here.
-  val ownTypes: List[String] = newList()
-  for it in file.items {
-    match it.kind {
-      case IRecord(d) -> ownTypes.add(d.name)
-      case IExposedRec(d) -> ownTypes.add(d.name)
-      case IUnion(d) -> ownTypes.add(d.name)
-      case IEnum(d) -> ownTypes.add(d.name)
-      case IOpaque(d) -> ownTypes.add(d.name)
-      case IProtected(d) -> ownTypes.add(d.name)
-      case IDistinctType(d) -> ownTypes.add(d.name)
-      case _ -> ()
-    }
-  }
+  val ownTypes = declaredTypeNames(file)
   val targets: Map[String, String] = newMap()
   for name in mapKeys(raw) {
     if not ownTypes.contains(name) {
@@ -2919,8 +2991,7 @@ func pipeReportCarriedCensus(
   }
 }
 
-/// `bundle` with every `?` lowered into a match and an early return (docs/70 §7.2, D503): the TIR counterpart of
-/// `Lyric.Propagate`, run before `pipeMonoTir`.
+/// `bundle` with every `?` lowered into a match and an early return (docs/70 §7.2, D503), run before `pipeMonoTir`.
 pub func pipePropagateTir(interner: in DefPathInterner, bundle: in List[TirBuild.PackageBuild]): TirPropagate.PropResult {
   TirPropagate.lowerPropagateBundle(interner, bundle)
 }
@@ -3003,8 +3074,7 @@ pub func pipeEraseTir(bundle: in List[TirBuild.PackageBuild]): List[TirBuild.Pac
   TirErase.eraseBundle(bundle)
 }
 
-/// `bundle` with every `await` evaluating on an empty stack (docs/70 §7.2, D504): the TIR counterpart of
-/// `Lyric.AwaitHoist`, the last middle-end pass.
+/// `bundle` with every `await` evaluating on an empty stack (docs/70 §7.2, D504): the last middle-end pass.
 pub func pipeHoistAwaitsTir(bundle: in List[TirBuild.PackageBuild]): List[TirBuild.PackageBuild] {
   TirAwaitHoist.hoistAwaitsBundle(bundle)
 }
@@ -4020,7 +4090,12 @@ pub func pipeCheckFront(
     val mcRes = checkFileWithImportsAndExtra(
       checked,
       importedMetasOfBytes(importedNames, opts.depDefaults.ifaces),
-      pipeImportedModeItems(checked, importedPkgs)
+      pipeImportedModeItems(checked, importedPkgs),
+      ImplicitAwaits(
+        sites = tcRes.symbols.asyncCallSites,
+        propagateHazard = opts.awaitInTryIsHazard,
+        callHazard = opts.awaitInTryIsHazard and opts.awaitAsyncCalls
+      )
     )
     // A call the mode check's name-based pass already refused is not reported twice.
     val modeDiags = mergeCallDiagnostics(mcRes.diagnostics, tirCallDiags)
@@ -4245,12 +4320,15 @@ pub func pipeCheckAndMono(
   monoRecordDecls: in List[RecordDecl],
   opts: in MiddleEndOptions,
 ): Option[SourceFile] {
+  // An `impl` of an alias another package declares implements the aliased type (#10454), so it is named after it
+  // before anything keys the impl's members by its target.
+  val aliasedImpls = canonicalImplTargets(fileIn, importedPkgs)
   // Derives run first, so the checker sees (and checks) what they generate
   // like code the user wrote (D370).
   // `opts.sink` must be the sink every later gate of this build uses: the
   // derive records the spans it generates in `opts.sink.origins`, and a gate
   // given another sink would not relocate a diagnostic found in them.
-  val derivedFile = deriveFileWithImports(fileIn, deriveImports, opts.sink.origins)
+  val derivedFile = deriveFileWithImports(aliasedImpls, deriveImports, opts.sink.origins)
   // Then the weave, so the checker sees and checks the wrappers like code the
   // user wrote (D391, D392).
   val woven = match pipeWeaveEarly(derivedFile, importedPkgs, opts) { case Some(f) -> f; case None -> return None }
@@ -4285,36 +4363,11 @@ pub func pipeCheckAndMono(
     tcRes.symbols.typeArgCalleeSites
   )
 
-  // Lower `?` error-propagation into match-unwrap + early-return (#1475).
-  // Runs after the elaborator so a propagated Err/None short-circuit is not
-  // forced through the success-shaped `ensures:` rewrite. `monoRecordDecls`
-  // (#6967, mirroring `pipeWeave`'s identical #6702 threading below) lets
-  // the `?`-hoist's `impl`-target field resolution see cross-file/
-  // cross-package records, not just same-file ones. `opts.awaitInTryIsHazard`
-  // (#7198) gates whether F0045's guard fires on this target.
-  val asyncCalls: Map[String, Bool] = if opts.awaitAsyncCalls { tcRes.symbols.asyncCallSites } else { newMap() }
-  for tk in mapKeys(tcRes.symbols.typeArgCalleeSites) {
-    if not opts.typeArgCalleesOut.containsKey(tk) {
-      opts.typeArgCalleesOut.add(tk, true)
-    }
-  }
-  val propRes = lowerPropagateFileWithTypeArgCallees(
-    elaborated,
-    monoRecordDecls,
-    opts.awaitInTryIsHazard,
-    asyncCalls,
-    tcRes.symbols.propagateErrWidenings,
-    tcRes.symbols.typeArgCalleeSites
-  )
-  if gateTo(opts.sink, opts.pkgLabel, opts.filePaths, propRes.diagnostics) {
-    return None
-  }
-
   // An `inout` receiver becomes an ordinary parameter (#8179) before the
   // package's generic functions are exported to its siblings and mono.  A
   // lambda whose checked type returns `Unit` ends in `()` before then too, so
   // the specialisations another package makes of a generic carry it (#8299).
-  val derived = endUnitLambdasInUnit(renameByRefReceivers(propRes.file), tcRes.symbols.lambdaUnitSites)
+  val derived = endUnitLambdasInUnit(renameByRefReceivers(elaborated), tcRes.symbols.lambdaUnitSites)
 
   val noUnionSites: Map[String, ValueUnionCtorSite] = newMap()
   val derivedLens0 = markValueUnionCtors(
@@ -4734,7 +4787,7 @@ func isLambdaArg(e: in Expr): Bool {
 
 // A call to a generic dot-named function written as a method call
 // (`b.get()`) or through its type (`Box.get(b)`) becomes a plain call of the
-// function (`Box.get(b)`, one path segment), which `Lyric.Mono` specialises
+// function (`Box.get(b)`, one path segment), which `Lyric.Tir.Mono` specialises
 // like any generic call (#8173).  The callee keeps its span, under which the
 // checker recorded the call's type and value arguments.
 func rewriteDottedGenericCalls(file: in SourceFile, sites: in Map[String, DottedGenericCall]): SourceFile {
@@ -4748,7 +4801,7 @@ func rewriteDottedGenericCalls(file: in SourceFile, sites: in Map[String, Dotted
         case ECall(fn, args) -> match mapGet(sites, recordCopySiteKey(fn.span)) {
           case Some(site) -> {
             // Another package's function is called through that package
-            // (#8179): `Lyric.Mono` specialises it from there, never a
+            // (#8179): `Lyric.Tir.Mono` specialises it from there, never a
             // same-named function of this package.
             val segs: List[String] = newList()
             if site.originPkg.length > 0 {
@@ -4832,7 +4885,7 @@ func valueUnionCaseRef(fn: in Expr, site: in ValueUnionCtorSite): Option[Expr] {
 
 // Before monomorphisation each construction of a value-generic record is
 // spelled with its instance's lengths (`Ints[3](data = a)`, or `Ints[N]()`
-// inside a value-generic body, which `Lyric.Mono` makes concrete in each
+// inside a value-generic body, which `Lyric.Tir.Mono` makes concrete in each
 // specialisation).  After it, `specialiseValueRecords` gives each instance
 // the program names its own record (`Ints__V3`), with the lengths
 // substituted in its fields and methods, and renames every reference.
@@ -5837,49 +5890,11 @@ func isSignedIntSuffix(sfx: in IntSuffix): Bool {
   }
 }
 
-/// Aspect weaving — after mono, before codegen, on every target.  Resolves
-/// cross-package `from`-instance aspects against `templates` (pass an empty
-/// map on single-file builds — `weaveFileWithDiagsAndTemplates` with no
-/// templates is the documented behaviour-preserving degeneration of
-/// `weaveFileWithDiags`).  Weave-time diagnostics (A0042/A0043/A0044) gate
-/// fatally.
-///
-/// The await-hoist (#5606) runs directly after the weave as the FINAL
-/// middle-end rewrite: `f(a, await e)`-family shapes in `async func` bodies
-/// become hoisted `val` bindings so no await suspends with operands already
-/// on the MSIL evaluation stack.  It is semantics-preserving on every target
-/// (left-to-right evaluation order is kept), and running it here — on the
-/// one tree all backends consume — keeps the MSIL async-SM pre-scan and
-/// emission in lockstep by construction.
-///
-/// `typeIndex` (#7496) says which package declares each type name, for the
-/// A0047 row-type check; build it with `pipeTypeOwnerIndex` from every
-/// package the type checker sees, plus the build's own packages.
-///
-/// `extraRecordDecls` (#6702) is a cross-file/cross-package record list —
-/// the caller's own `monoRecordDecls` — threaded into the await-hoist's
-/// `HoistEngine` invocation so an `impl` block's target type resolves its
-/// own fields even when declared outside `file`; an `impl` targeting a
-/// record declared in this SAME file already resolves without it.
-///
-/// `typeArgCallees` is the type checker's `typeArgCalleeSites` for `file`
-/// (`MiddleEndOptions.typeArgCalleesOut`): callees under explicit type
-/// arguments, which the await hoist leaves in their calls (#8279).
-pub func pipeFinishWeave(
-  file: in SourceFile,
-  pkgLabel: in String,
-  files: in List[String],
-  extraRecordDecls: in List[RecordDecl],
-  typeArgCallees: in Map[String, Bool],
-  sink: in DiagSink = printDiagnostics(),
-): Option[SourceFile] {
-  // The aspect declarations stay through the check, which checks them, and go
-  // here: nothing after the check reads one.
-  val woven = file.copy(items = pipeWithoutAspects(file.items))
-  // After weaving, so advice spliced in from another package is lowered too;
-  // before the await hoist, which must see the tree codegen sees.
-  val formatted = mapExprsInFile(woven, lowerFormatBuiltin)
-  Some(value = AwaitHoist.hoistAwaitsFileWithTypeArgCallees(formatted, extraRecordDecls, typeArgCallees))
+/// The last AST step: aspect declarations stay through the check, which checks
+/// them, and go here since nothing after it reads one; the `formatN` builtins,
+/// which advice may splice in from another package, lower to `formatArgs`.
+pub func pipeFinishWeave(file: in SourceFile): SourceFile {
+  mapExprsInFile(file.copy(items = pipeWithoutAspects(file.items)), lowerFormatBuiltin)
 }
 
 func pipeWithoutAspects(items: in List[Item]): List[Item] {
@@ -6131,31 +6146,13 @@ func lowerShowSpec(
   converted.copy(items = items)
 }
 
-/// `file0`'s declarations with their defaults as the middle end will leave
-/// them: a parameter or field default that widens gets its explicit
-/// conversion (#7811).  For a backend that must know another package's
-/// defaults before that package's own middle end has run (the JVM bundle
-/// generates the entry package's code first).  The check's diagnostics are
-/// dropped: the package's real middle end reports them.
-pub func pipeCheckedDefaults(file0: in SourceFile, importedPkgs: in List[ImportedPackage]): SourceFile {
+/// `file0` with each unannotated module `val` annotated with its checked type,
+/// for a backend that must know another package's values before that
+/// package's own middle end has run (the JVM bundle, #7777).  The check's
+/// diagnostics are dropped: the package's real middle end reports them.
+pub func pipeCheckedModuleVals(file0: in SourceFile, importedPkgs: in List[ImportedPackage]): SourceFile {
   val tcRes = checkWithImportedPackages(file0, importedPkgs)
-  // Only the JVM bundle calls this, and the JVM binds only the list literals
-  // whose shape their position alone fixes
-  // (`MiddleEndOptions.bindListLiteralTypes`).
-  val desugared = pipeLowerDeclConversions(annotateModuleVals(file0, tcRes.symbols.moduleValTypes), tcRes.symbols)
-  qualifyCheckedCallees(desugared, tcRes.symbols.calleeSites)
-}
-
-/// `file` with each bare call whose callee the checker resolved (`sites`, keyed
-/// by the callee path's span) written as a call to that function's package-
-/// qualified path.  A default expression is lowered in whichever package
-/// builds the record or calls the function, but means the names of the package
-/// that declares it; qualifying it where the declaring package is checked lets
-/// the caller bind it without that package's imports (docs/70 section 11).
-pub func qualifyCheckedCallees(file: in SourceFile, sites: in Map[String, String]): SourceFile {
-  val qualify = calleeQualifier(sites)
-  val mapped = mapFileNodes(file, qualify, { s: Statement -> s }, { q: Pattern -> q })
-  qualifyItemParamDefaults(mapped, qualify)
+  annotateModuleVals(file0, tcRes.symbols.moduleValTypes)
 }
 
 /// `file` with the bare calls of its parameter defaults (functions and `impl`
@@ -6334,14 +6331,7 @@ pub func pipeMiddleEnd(
     )
   )
   match pipeCheckAndMono(file0, importedPkgs, deriveImports, monoIfaceDecls, monoRecordDecls, woveOpts) {
-    case Some(monoFile) -> pipeFinishWeave(
-      monoFile,
-      opts.pkgLabel,
-      opts.filePaths,
-      monoRecordDecls,
-      opts.typeArgCalleesOut,
-      opts.sink
-    )
+    case Some(monoFile) -> Some(value = pipeFinishWeave(monoFile))
     case None -> None
   }
 }

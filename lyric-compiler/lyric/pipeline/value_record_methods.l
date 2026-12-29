@@ -3,7 +3,7 @@
 //!
 //! `record Ints[N: Nat] { var data: array[N, Int]; func sum(self: in Ints[N]): Int {...} }`
 //! becomes the record without its methods plus
-//! `func Ints.sum[N: Nat](self: in Ints[N]): Int {...}`, which `Lyric.Mono`
+//! `func Ints.sum[N: Nat](self: in Ints[N]): Int {...}`, which `Lyric.Tir.Mono`
 //! specialises per length at each call, in whichever package makes the call
 //! (#8173).  Runs on the parsed file, before anything reads its items, so the
 //! checker, the interface, in-bundle consumers and every backend see the

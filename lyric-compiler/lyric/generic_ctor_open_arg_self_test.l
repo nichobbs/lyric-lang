@@ -12,7 +12,7 @@
 //!    (`val h = Holder(...)`), --target dotnet built the `None` as an
 //!    `Option<object>` and stored it in an `Option<int>` field ("match not
 //!    exhaustive"), whichever field the `None` was in.  The checker now
-//!    records the open argument's type at its field, and `Lyric.Mono` binds it
+//!    records the open argument's type at its field, and the former AST monomorphiser binds it
 //!    to a local of that type, as for the operands the await hoist binds
 //!    (#7823).
 //!

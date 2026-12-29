@@ -324,6 +324,29 @@ for lib in shared a b; do
   mv "$work/$lib/src.deleted" "$work/$lib/src"
 done
 
+echo "=== --lto links the bitcode archives; it refuses a set without them or one from a newer LLVM (B0078) ==="
+ltolibs="$work/lto-libs"
+rm -rf "$ltolibs"
+cp -r "$work/lto.prebuilt" "$ltolibs"
+lto_build() { # library directory, log
+  LYRIC_NATIVE_PREBUILT_DIR="$1" "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --lto \
+    -o "$work/lto.bin" >"$2" 2>&1
+}
+lto_build "$ltolibs" "$work/lto-flag.log" || { cat "$work/lto-flag.log"; echo "::error::--lto against bitcode archives failed"; exit 1; }
+"$work/lto.bin" >"$work/lto-flag.txt" || { echo "::error::the --lto program exited with $?"; exit 1; }
+diff "$work/source.txt" "$work/lto-flag.txt" || { echo "::error::--lto output differs"; exit 1; }
+if lto_build "$prebuilt" "$work/lto-none.log"; then
+  echo "::error::--lto against a set without bitcode was accepted"
+  exit 1
+fi
+grep -q 'B0078.*without bitcode' "$work/lto-none.log" || { cat "$work/lto-none.log"; echo "::error::B0078 not reported"; exit 1; }
+perl -pi -e 's/^llvm_major = .*/llvm_major = 999/' "$ltolibs/Np.Shared.native.toml"
+if lto_build "$ltolibs" "$work/lto-new.log"; then
+  echo "::error::bitcode from a newer LLVM was accepted"
+  exit 1
+fi
+grep -q 'B0078.*newer than this clang' "$work/lto-new.log" || { cat "$work/lto-new.log"; echo "::error::B0078 not reported"; exit 1; }
+
 echo "=== a dependency of prebuilt libraries built from source, matching what they were compiled against ==="
 mixed="$work/mixed-libs"
 rm -rf "$mixed"

@@ -17,6 +17,7 @@ import Jvm.Classfile
 import Jvm.Lowering
 import Jvm.AutoFfi
 import Jvm.TirLower as TirLower
+import Lyric.Tir.{TTypeDecl, TdRecord}
 import Jvm.ClassReader.{ClassMethod}
 
 // A module-level `val NAME = init` lowered once, up front (#2853).  The init is
@@ -810,38 +811,34 @@ func appendDeriveOverridesJvm(
   methods: in List[LFunc],
   className: in String,
   fields: in List[LField],
-  decl: in RecordDecl,
-  anns: in List[Annotation],
+  decl: in TTypeDecl,
   usedRuntimeHelpers: in List[String],
 ): Unit {
-  if recordComparesByFieldsJvm(decl, anns) {
+  if recordComparesByFieldsJvm(decl) {
     methods.add(buildDeriveEqualsFunc(className, fields))
     methods.add(buildDeriveHashCodeFunc(className, fields))
     markKeyEqHelpers(usedRuntimeHelpers)
-  } else if hasDeriveMarkerJvm(anns, "Hash") {
+  } else if listContains(decl.derives, "Hash") {
     methods.add(buildDeriveHashCodeFunc(className, fields))
     markKeyEqHelpers(usedRuntimeHelpers)
   }
 }
 
-func recordComparesByFieldsJvm(decl: in RecordDecl, anns: in List[Annotation]): Bool {
-  if hasDeriveMarkerJvm(anns, "Equals") {
+// A record compares by its fields when it derives `Equals`, or when its values have no identity (D157, D222).
+func recordComparesByFieldsJvm(decl: in TTypeDecl): Bool {
+  if listContains(decl.derives, "Equals") {
     return true
   }
-  if decl.isRef {
-    return false
+  match decl.kind {
+    case TdRecord(_, isRef, _) -> not isRef
+    case _ -> false
   }
-  for m in decl.members {
-    match m {
-      case RMField(fd) -> if fd.isMutable { return false }
-      case _ -> ()
-    }
-  }
-  true
 }
 
 pub func lowerRecord(
   decl: in RecordDecl,
+  header: in JvmHeaderType,
+  headers: in JvmHeaders,
   pkgName: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
@@ -853,13 +850,6 @@ pub func lowerRecord(
   closureAcc: in List[LClosure],
   usedRuntimeHelpers: in List[String],
   importsStdString: in Bool,
-  // #6393: same-file `alias X = ...` table — see `Lyric.BareFuncRef`'s
-  // module doc §2.  A function-type-aliased field (`record Holder { h:
-  // Handler }`) must erase its FIELD DESCRIPTOR to `Object` exactly like a
-  // literal `(Int) -> Int` field already does, not to the nonexistent
-  // in-package class `<pkgName>/Handler` (`NoClassDefFoundError` at link
-  // time).
-  aliasTargets: in Map[String, TypeExpr],
   // #6596: field NAMES the whole-build write-safety audit found written
   // through a shape V0015 doesn't resolve — see `Msil.Codegen.lowerRecordMsil`'s
   // matching comment and `Lyric.ModeChecker.computeFieldLockSafetyForBuild`'s
@@ -867,13 +857,6 @@ pub func lowerRecord(
   // audit, so an un-audited caller locks every non-`var` field exactly as
   // before this fix.
   unsafeFieldLockNames: in Map[String, Bool],
-  // #4870: same-file generic record/union names (`collectFileLocalGenericTypeNames`)
-  // so a field typed as ANOTHER same-file generic instantiation (`Box[T]`) is
-  // emitted with its raw erased class instead of the universal `Object`
-  // erasure — must match `collectFileCasesExtern`'s registry exactly, or the
-  // registered field type and the real field descriptor disagree
-  // (`NoSuchFieldError` at the getfield the registry drives).
-  localTypeNames: in Map[String, Bool],
   // The unit's typed IR and its lowering environment (zero or one of each): a method the typed IR takes is not lowered from the AST (D1125).
   tir: in List[TirLower.TirUnitInput] = newList(),
   tirEnvs: in List[TirLower.TirLowerEnv] = newList(),
@@ -884,44 +867,20 @@ pub func lowerRecord(
   val tps = genericParamNames(decl.generics)
 
   val fields: List[LField] = newList()
-  var i = 0
-  while i < decl.members.count {
-    match decl.members[i] {
-      case RMField(f) -> {
-        // A non-`var` field (`FieldDecl.isMutable == false`) additionally gets
-        // ACC_FINAL (0x0010, issue #1815 part 2a): the JVM verifier then
-        // rejects any `putfield` outside this class's own `<init>`,
-        // backstopping the mode checker's V0015 diagnostic at the bytecode
-        // level.  See the MSIL twin (`Msil.Codegen.lowerRecordMsil`'s
-        // `RMField` arm) for the full safety rationale (D-progress-706
-        // part 2b widened V0015 + added `var` to every genuinely-mutated
-        // `inout`-threaded field first).  #6596: a field the whole-build
-        // write-safety audit could not vouch for (a write shape V0015 can't
-        // resolve) is also left unlocked, rather than risk emitting a
-        // `putfield` the JVM verifier rejects with `IllegalAccessError`.
-        val skipLock = f.isMutable or unsafeFieldLockNames.containsKey(f.name)
-        val recordFieldFlags = if skipLock { 0x0001 } else { 0x0001 + 0x0010 }
-        // public [+ final]
-        fields.add(
-          LField(
-            flags = recordFieldFlags,
-            name = f.name,
-            fieldType = typeExprToJvmErasedExternL(
-              BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, f.ty),
-              pkgName,
-              tps,
-              externTypes,
-              localTypeNames
-            )
-          )
-        )
-      }
-      case RMInvariant(_) -> {
-      }
-      case RMFunc(_) -> {
-      }
-    }
-    i = i + 1
+  for f in header.decl.fields {
+    // A non-`var` field additionally gets ACC_FINAL (0x0010, issue #1815 part 2a): the JVM verifier then rejects
+    // any `putfield` outside this class's own `<init>`, backstopping the mode checker's V0015 diagnostic (see
+    // `Msil.Codegen.lowerRecordMsil`'s twin for the safety rationale, D-progress-706).  #6596: a field the
+    // whole-build write-safety audit could not vouch for is also left unlocked rather than risk a `putfield` the
+    // verifier rejects with `IllegalAccessError`.
+    val skipLock = f.mutable or unsafeFieldLockNames.containsKey(f.name)
+    fields.add(
+      LField(
+        flags = if skipLock { 0x0001 } else { 0x0001 + 0x0010 },
+        name = f.name,
+        fieldType = jvmFieldTy(headers, pkgName, f.ty)
+      )
+    )
   }
 
   // The record's `<init>(field…)V` constructor is synthesised from the field
@@ -972,70 +931,20 @@ pub func lowerRecord(
 // ─────────────────────────────────────────────────────────────────────────────
 // §10. Union lowering.
 // ─────────────────────────────────────────────────────────────────────────────
-pub func lowerUnion(
-  decl: in UnionDecl,
-  pkgName: in String,
-  externTypes: in Map[String, String],
-  aliasTargets: in Map[String, TypeExpr],
-  // #4870: same-file generic record/union names — see `lowerRecord`'s matching
-  // parameter doc comment.  Must agree with `collectFileCasesExtern`'s
-  // registry exactly.
-  localTypeNames: in Map[String, Bool],
-): LSealedUnion {
-  val baseName = pkgName + "/" + decl.name
-  // Generic type params erase to `Object` (no reified generics on the JVM —
-  // docs/44 M-1 / Q-J001), so a `T`-typed payload field is declared `Object`.
-  val tps = genericParamNames(decl.generics)
-
+pub func lowerUnion(header: in JvmHeaderType, headers: in JvmHeaders, pkgName: in String): LSealedUnion {
   val cases: List[LSealedCase] = newList()
-  var i = 0
-  while i < decl.cases.count {
-    val c = decl.cases[i]
+  for c in header.decl.cases {
     val caseFields: List[LField] = newList()
     var fi = 0
-    while fi < c.fields.count {
-      // Alias-typed function fields must resolve to the underlying
-      // TFunction before erasure, exactly like record fields (#6406) —
-      // otherwise the descriptor embeds the nonexistent alias class.
-      match c.fields[fi] {
-        case UFNamed(name, ty, _) -> {
-          caseFields.add(
-            LField(
-              flags = 0x0001,
-              name = name,
-              fieldType = typeExprToJvmErasedExternL(
-                BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, ty),
-                pkgName,
-                tps,
-                externTypes,
-                localTypeNames
-              )
-            )
-          )
-        }
-        case UFPos(ty, _) -> {
-          caseFields.add(
-            LField(
-              flags = 0x0001,
-              name = "field" + toString(fi),
-              fieldType = typeExprToJvmErasedExternL(
-                BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, ty),
-                pkgName,
-                tps,
-                externTypes,
-                localTypeNames
-              )
-            )
-          )
-        }
-      }
+    for f in c.fields {
+      caseFields.add(
+        LField(flags = 0x0001, name = jvmCaseFieldName(f.name, fi), fieldType = jvmFieldTy(headers, pkgName, f.ty))
+      )
       fi = fi + 1
     }
     cases.add(LSealedCase(caseName = c.name, fields = caseFields))
-    i = i + 1
   }
-
-  LSealedUnion(baseName = baseName, cases = cases)
+  LSealedUnion(baseName = header.cls, cases = cases)
 }
 
 func stripLeadingSelfParam(params: in List[Param]): List[Param] {
@@ -3921,7 +3830,7 @@ func moduleValRegistryType(decl: in ValDecl, owner: in String, externTypes: in M
   }
 }
 
-// Register the record methods `Lyric.Mono` adds after the sigs of the
+// Register the record methods the monomorphiser adds after the sigs of the
 // pre-middle-end sources are collected: a generic call at a generic record's
 // own type parameter is specialised into a `__spec_` method of the record
 // (`memberSpecCallMono`, #8271).  Without it the call resolves through the
@@ -4167,138 +4076,18 @@ func wireExposes(decl: in WireDecl, name: in String): Bool {
   false
 }
 
-// As `collectFileCases`, but resolving field types through the file's
-// extern-type table (own declarations + imported seed) so a field typed by
-// an imported extern type registers the real JVM class.
+// Registers the field layouts of the file's protected and opaque types, resolving field types through the
+// file's extern-type table (own declarations + imported seed).  Record and union layouts come from the
+// typed IR's declarations (`registerJvmRecordLayouts`).
 pub func collectFileCasesExtern(
   file: in SourceFile,
   into: in Map[String, List[JvmCaseField]],
   externTypes: in Map[String, String],
 ): Unit {
   val owner = segmentsToJvmPath(file.packageDecl.path.segments)
-  // #4870: same-file generic record/union names, so a case/record field
-  // typed as ANOTHER same-file generic instantiation (`Box[T]`) registers its
-  // raw erased class instead of the universal `Object` erasure — see
-  // `typeExprToJvmErasedExternL`'s doc comment.
-  val localTypeNames = collectFileLocalGenericTypeNames(file)
-  // #6393: same-file `alias X = ...` table so a function-type-aliased field
-  // (`record Holder { h: Handler }`) registers its binding-site field type
-  // as `Object` exactly like a literal `(Int) -> Int` field already does —
-  // see `Lyric.BareFuncRef`'s module doc §2.  `f.ty`'s registered type here
-  // must agree with the FIELD DESCRIPTOR `lowerRecord` actually emits, or a
-  // field read (`holder.h`) recovers the wrong static type.
-  val aliasTargets = BareFuncRef.collectFuncAliasTargets(file)
   var i = 0
   while i < file.items.count {
     match file.items[i].kind {
-      case IUnion(decl) -> {
-        // A generic union's case fields (`Some(value: T)`, `Ok(value: T)`)
-        // erase their type-param payloads to `Object` so the binding-site field
-        // types match the `Ljava/lang/Object;` fields the class actually emits.
-        val tps = genericParamNames(decl.generics)
-        var ci = 0
-        while ci < decl.cases.count {
-          val c = decl.cases[ci]
-          val caseClass = owner + "/" + decl.name + "$" + c.name
-          if not into.containsKey(caseClass) {
-            val flds: List[JvmCaseField] = newList()
-            var fi = 0
-            while fi < c.fields.count {
-              match c.fields[fi] {
-                case UFNamed(name, ty, _) -> flds.add(
-                  JvmCaseField(
-                    name = name,
-                    ty = typeExprToJvmErasedExternL(
-                      BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, ty),
-                      owner,
-                      tps,
-                      externTypes,
-                      localTypeNames
-                    )
-                  )
-                )
-                case UFPos(ty, _) -> flds.add(
-                  JvmCaseField(
-                    name = "field" + toString(fi),
-                    ty = typeExprToJvmErasedExternL(
-                      BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, ty),
-                      owner,
-                      tps,
-                      externTypes,
-                      localTypeNames
-                    )
-                  )
-                )
-              }
-              fi = fi + 1
-            }
-            into.add(caseClass, flds)
-          }
-          ci = ci + 1
-        }
-      }
-      case IRecord(decl) -> {
-        val recClass = owner + "/" + decl.name
-        val tps = genericParamNames(decl.generics)
-        if not into.containsKey(recClass) {
-          val flds: List[JvmCaseField] = newList()
-          var mi = 0
-          while mi < decl.members.count {
-            match decl.members[mi] {
-              case RMField(f) -> flds.add(
-                JvmCaseField(
-                  name = f.name,
-                  ty = typeExprToJvmErasedExternL(
-                    BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, f.ty),
-                    owner,
-                    tps,
-                    externTypes,
-                    localTypeNames
-                  )
-                )
-              )
-              case _ -> {
-              }
-            }
-            mi = mi + 1
-          }
-          into.add(recClass, flds)
-        }
-      }
-      // #6526: `IExposedRec` carries the identical `RecordDecl` shape as
-      // `IRecord` — same field-collection.  Missing this arm left
-      // `recordFieldType` returning `None` for every `exposed record`
-      // field, erasing reads/writes to `java.lang.Object` and panicking
-      // on compound-assignment (`emitCompoundCombineJvm`'s erased-target
-      // guard).
-      case IExposedRec(decl) -> {
-        val recClass = owner + "/" + decl.name
-        val tps = genericParamNames(decl.generics)
-        if not into.containsKey(recClass) {
-          val flds: List[JvmCaseField] = newList()
-          var mi = 0
-          while mi < decl.members.count {
-            match decl.members[mi] {
-              case RMField(f) -> flds.add(
-                JvmCaseField(
-                  name = f.name,
-                  ty = typeExprToJvmErasedExternL(
-                    BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, f.ty),
-                    owner,
-                    tps,
-                    externTypes,
-                    localTypeNames
-                  )
-                )
-              )
-              case _ -> {
-              }
-            }
-            mi = mi + 1
-          }
-          into.add(recClass, flds)
-        }
-      }
       case IProtected(decl) -> {
         // J3 M-3: a protected type lowers to a record-shaped class (field-args
         // ctor + instance methods), so register its data fields here too —
@@ -4511,40 +4300,6 @@ pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, S
     }
     i = i + 1
   }
-}
-
-// Collect this file's own record/exposed-record/union declaration names
-// (GENERIC or not, unlike `collectFileDeclaredTypeFqns` which deliberately
-// skips generics), keyed by bare short name.  Used by `typeExprToJvmErasedExternL`
-// (#4870) to resolve a same-file generic-record-typed union case / record
-// field (`Branch(left: Box[T], …)` inside `union Tree[T]`) to its raw erased
-// class instead of the universal `Object` erasure `typeExprToJvm`'s
-// `TGenericApp` arm otherwise falls back to.
-pub func collectFileLocalGenericTypeNames(file: in SourceFile): Map[String, Bool] {
-  val into: Map[String, Bool] = newMap()
-  var i = 0
-  while i < file.items.count {
-    match file.items[i].kind {
-      case IRecord(decl) -> {
-        if not into.containsKey(decl.name) {
-          into.add(decl.name, true)
-        }
-      }
-      case IExposedRec(decl) -> {
-        if not into.containsKey(decl.name) {
-          into.add(decl.name, true)
-        }
-      }
-      case IUnion(decl) -> {
-        if not into.containsKey(decl.name) {
-          into.add(decl.name, true)
-        }
-      }
-      case _ -> ()
-    }
-    i = i + 1
-  }
-  into
 }
 
 func dottedPathOfSegments(segments: in List[String]): String {
@@ -7318,9 +7073,9 @@ pub func codegenPackageWithSigsSeeded(
   caseFields: in Map[String, List[JvmCaseField]],
   autoFfi: in AutoFfiCtx,
   externSeed: in Map[String, String],
-  // #6596: see `lowerRecord`'s matching parameter doc comment.  Defaults to
-  // an empty map at every existing caller below except the ones this fix
-  // updates to pass a real, whole-build-computed set.
+  // The declarations of every type of the build (see `jvm/codegen/07_headers.l`).
+  headers: in JvmHeaders,
+  // #6596: see `lowerRecord`'s matching parameter doc comment.
   unsafeFieldLockNames: in Map[String, Bool],
   // docs/70 phase 4b (D930): the package's built TIR, empty unless `--via-tir` asked for it.
   tir: in List[TirLower.TirUnitInput] = newList(),
@@ -7335,12 +7090,6 @@ pub func codegenPackageWithSigsSeeded(
 
   // Collect extern-type declarations: alias → Java FQN.
   val externTypes = ownAwareExternTypes(file, externSeed)
-
-  // #4870: same-file generic record/union names, threaded into `lowerRecord`/
-  // `lowerUnion` below so a case/record field typed as ANOTHER same-file
-  // generic instantiation (`Box[T]`) is emitted with its raw erased class —
-  // see `typeExprToJvmErasedExternL`'s doc comment.
-  val localTypeNames = collectFileLocalGenericTypeNames(file)
 
   // #6393: same-file `alias X = ...` table, threaded through every function /
   // module-val FuncCtx below (mirrors `externTypes`'s own threading a few
@@ -7626,8 +7375,11 @@ pub func codegenPackageWithSigsSeeded(
           }
           ei = ei + 1
         }
+        val recHeader = jvmHeaderOfClass(headers, className)
         val baseRec = lowerRecord(
           decl,
+          recHeader,
+          headers,
           pkgName,
           funcSigs,
           caseFields,
@@ -7639,9 +7391,7 @@ pub func codegenPackageWithSigsSeeded(
           closureAcc,
           usedRuntimeHelpers,
           importsStdString,
-          aliasTargets,
           unsafeFieldLockNames,
-          localTypeNames,
           tir,
           [tirEnv]
         )
@@ -7653,7 +7403,7 @@ pub func codegenPackageWithSigsSeeded(
         for fn in implFuncs.toArray() {
           mergedMethods.add(fn)
         }
-        appendDeriveOverridesJvm(mergedMethods, baseRec.className, baseRec.fields, decl, item.annotations, usedRuntimeHelpers)
+        appendDeriveOverridesJvm(mergedMethods, baseRec.className, baseRec.fields, recHeader.decl, usedRuntimeHelpers)
         items.add(
           LPRecord(
             rec = LRecord(
@@ -7688,8 +7438,11 @@ pub func codegenPackageWithSigsSeeded(
           }
           ei = ei + 1
         }
+        val recHeader = jvmHeaderOfClass(headers, className)
         val baseRec = lowerRecord(
           decl,
+          recHeader,
+          headers,
           pkgName,
           funcSigs,
           caseFields,
@@ -7701,9 +7454,7 @@ pub func codegenPackageWithSigsSeeded(
           closureAcc,
           usedRuntimeHelpers,
           importsStdString,
-          aliasTargets,
           unsafeFieldLockNames,
-          localTypeNames,
           tir,
           [tirEnv]
         )
@@ -7715,7 +7466,7 @@ pub func codegenPackageWithSigsSeeded(
         for fn in implFuncs.toArray() {
           mergedMethods.add(fn)
         }
-        appendDeriveOverridesJvm(mergedMethods, baseRec.className, baseRec.fields, decl, item.annotations, usedRuntimeHelpers)
+        appendDeriveOverridesJvm(mergedMethods, baseRec.className, baseRec.fields, recHeader.decl, usedRuntimeHelpers)
         items.add(
           LPRecord(
             rec = LRecord(
@@ -7742,7 +7493,7 @@ pub func codegenPackageWithSigsSeeded(
             }
           }
         }
-        val baseUnion = lowerUnion(decl, pkgName, externTypes, aliasTargets, localTypeNames)
+        val baseUnion = lowerUnion(jvmHeaderOfClass(headers, unionClass), headers, pkgName)
         items.add(LPSealedUnion(su = baseUnion.copy(implementsIfaces = unionIfaces, implMethods = unionImplFuncs)))
       }
       case IConst(_) -> {

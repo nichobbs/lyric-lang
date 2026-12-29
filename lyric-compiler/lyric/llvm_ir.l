@@ -737,7 +737,7 @@ pub val runtimeAbiVersion: Int = 1
 /// The version of what this code generator does that a prebuilt library's consumer depends on (docs/76 §4.1): the
 /// layouts it computes, the retain and release convention, vtable slot order and symbol naming.  Bump it for any
 /// change to those; libraries compiled for another version are refused (B0067).
-pub val nativeAbiVersion: Int = 1
+pub val nativeAbiVersion: Int = 2
 
 /// `pkg` with every defined function marked for AddressSanitizer: clang instruments an `.ll` input only where the
 /// function says so.

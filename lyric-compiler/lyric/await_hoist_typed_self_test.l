@@ -1,7 +1,7 @@
 //! await_hoist_typed_self_test.l — dual-target runtime regression test for
 //! the operands the await hoist binds (#7823).
 //!
-//! In an `async func`, `Lyric.AwaitHoist` binds every operand evaluated
+//! In an `async func`, `Lyric.Tir.AwaitHoist` binds every operand evaluated
 //! before an `await` in the same expression to a fresh local, so the await
 //! never suspends with operands on the MSIL evaluation stack.  The local had
 //! no annotation, so an operand that carries no evidence of its own type
@@ -12,7 +12,7 @@
 //! the same way (`InvalidCastException`).
 //!
 //! The type checker now records the type of each such operand's position,
-//! `Lyric.Mono` binds the operand to a local of that type, and the hoist keeps
+//! the former AST monomorphiser binds the operand to a local of that type, and the hoist keeps
 //! the annotation on its fresh local.  A method receiver whose own type is
 //! open takes its type from the resolved method, instantiated from the
 //! other arguments or the expected result (#7844).  Every case really suspends

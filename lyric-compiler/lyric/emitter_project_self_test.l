@@ -2229,7 +2229,7 @@ test "emitProject member read on an imported generic call result, consumer first
 // record's own type parameters, so MSIL must not register it as a closed
 // instantiation (it named `Msg` as a class of the record's package and the
 // match emitted an isinst against a nonexistent non-generic case class,
-// T0120), and `Lyric.Mono` must bind `Msg` from the function reference
+// T0120), and the former AST monomorphiser must bind `Msg` from the function reference
 // instead of defaulting it to `Object` (an invalid cast at run time).
 func genericFieldFnPkgs(): List[Emitter.ProjectPackage] {
   val pkgs: List[Emitter.ProjectPackage] = newList()

@@ -183,11 +183,10 @@ follows:
 are selected per operand (#7812).  These are stringification
 (`Integer`/`Long.toUnsignedString`), `<`/`<=`/`>`/`>=`
 (`Integer`/`Long.compareUnsigned`), and `/`/`%`/`/=`/`%=`
-(`divideUnsigned`/`remainderUnsigned`).  The type checker records every
-operand whose checked type is `UInt`/`ULong` at those positions, and
-`Lyric.Mono` spells it as the identity `.toUInt()`/`.toULong()`, including
-in specialised generic bodies.  `isUnsignedExpr` recognises only that call
-and a `u32`/`u64` literal.  A `.toUInt()`/`.toULong()` on a boxed receiver (an
+(`divideUnsigned`/`remainderUnsigned`).  Every typed-IR node carries its
+checked type, and the lowering chooses the unsigned operation from the
+operand's type (`isUnsignedPrim`), in specialised generic bodies as well.  A
+`.toUInt()`/`.toULong()` on a boxed receiver (an
 erased generic payload, element or function-value result) unboxes its
 `Long`, `Byte` or `Integer` box and zero-extends.
 

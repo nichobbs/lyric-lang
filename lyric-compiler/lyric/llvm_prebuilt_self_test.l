@@ -122,3 +122,10 @@ test "methods declared in another order hash differently, so a reordered vtable 
   assertTrue(namedHash(0, 1) != namedHash(1, 0), "swapped methods")
   assertEqual(namedHash(0, 1), namedHash(4, 9), "only the order of the methods counts")
 }
+
+test "--lto refuses bitcode from a newer LLVM only (B0078)" {
+  assertTrue(isSome(ltoVersionProblem("Np.A", 20, 18)), "newer")
+  assertTrue(isNone(ltoVersionProblem("Np.A", 18, 20)), "older is readable")
+  assertTrue(isNone(ltoVersionProblem("Np.A", 18, 18)), "the same")
+  assertTrue(isNone(ltoVersionProblem("Np.A", 18, 0)), "an unknown local version")
+}

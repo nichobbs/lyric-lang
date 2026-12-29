@@ -724,6 +724,7 @@ func registerImportedFunctions(
   marker: in FunctionDecl,
   bufferBuiltin: in Bool,
   callerProofRequired: in Bool,
+  importedTypes: in List[ImportedRecord],
   callees: in Map[String, FunctionDecl],
 ): Unit {
   val bare: Map[String, Int] = newMap()
@@ -744,8 +745,9 @@ func registerImportedFunctions(
   for fn in siblings.privateCallees {
     own.add(fn)
   }
+  val ownTypes = immutableTypesOf(file.items, siblings.typeItems)
   for fn in own {
-    if ambiguousWithPre(siblings, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) {
+    if ambiguousWithPre(siblings, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, ownTypes) {
       continue
     }
     addCalleeIfAbsent(callees, packagePrefix + fn.name, fn)
@@ -772,8 +774,9 @@ func registerImportedFunctions(
         markPreconditions(callees, rp.decls.withPre, pkgName, Some(value = imp), marker)
         if pkgName != "Std.Core" {
           imported.add(rp)
+          val known = modelledNames(importedTypes, pkgName)
           for fn in rp.decls.callees {
-            if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) {
+            if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, known) {
               continue
             }
             addCalleeIfAbsent(callees, pkgName + "." + fn.name, fn)
@@ -787,8 +790,9 @@ func registerImportedFunctions(
     }
   }
   for rp in imported {
+    val known = modelledNames(importedTypes, rp.name)
     for fn in rp.decls.callees {
-      if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) {
+      if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, known) {
         continue
       }
       if countOf(bare, fn.name) == 1 {
@@ -796,7 +800,7 @@ func registerImportedFunctions(
       }
     }
   }
-  registerInterfaceFunctions(file, imports, bufferBuiltin, callerProofRequired, bare, marker, callees)
+  registerInterfaceFunctions(file, imports, bufferBuiltin, callerProofRequired, bare, marker, importedTypes, callees)
 }
 
 // The functions of the imported packages known by their interface only: reachable like the others, with
@@ -809,6 +813,7 @@ func registerInterfaceFunctions(
   callerProofRequired: in Bool,
   bare: in Map[String, Int],
   marker: in FunctionDecl,
+  importedTypes: in List[ImportedRecord],
   callees: in Map[String, FunctionDecl],
 ): Unit {
   val fromInterface: List[InterfaceContracts] = newList()
@@ -841,7 +846,7 @@ func registerInterfaceFunctions(
     }
     val applied: Map[String, Int] = newMap()
     for fn0 in ip.callees {
-      if not bufferBuiltin and signatureNamesBuffer(fn0) {
+      if (not bufferBuiltin and signatureNamesBuffer(fn0)) or not signatureTypesKnown(fn0, modelledNames(importedTypes, ip.name)) {
         continue
       }
       val fn = calleeForCaller(fn0, not callerProofRequired or ip.trusted.contains(fn0.name))
@@ -917,6 +922,343 @@ func typeExprNamesBuffer(te: in TypeExpr): Bool {
       for a in args {
         match a {
           case TAType(t) -> if typeExprNamesBuffer(t) { return true }
+          case TAValue(_) -> ()
+        }
+      }
+      false
+    }
+    case _ -> false
+  }
+}
+
+// The names of the types `items` and `more` declare.
+func declaredTypesOf(items: in List[Item], more: in List[Item]): List[String] {
+  val names: List[String] = newList()
+  for it in items {
+    addDeclaredType(names, it)
+  }
+  for it in more {
+    addDeclaredType(names, it)
+  }
+  names
+}
+
+func addDeclaredType(names: in List[String], it: in Item): Unit {
+  match it.kind {
+    case IRecord(d) -> names.add(d.name)
+    case IExposedRec(d) -> names.add(d.name)
+    case IOpaque(d) -> names.add(d.name)
+    case IUnion(d) -> names.add(d.name)
+    case IEnum(d) -> names.add(d.name)
+    case IDistinctType(d) -> names.add(d.name)
+    case _ -> ()
+  }
+}
+
+// Whether every named type `fn`'s signature writes is a primitive, `Unit`, one of its type parameters or one of
+// `known`: a name that could mean another declaration in the caller's scope is not applied (#10383).
+func signatureTypesKnown(fn: in FunctionDecl, known: in List[String]): Bool {
+  val tparams = typeParamNames(fn)
+  for p in fn.params {
+    if not typeExprKnown(p.ty, tparams, known) {
+      return false
+    }
+  }
+  match fn.ret {
+    case Some(rt) -> typeExprKnown(rt, tparams, known)
+    case None -> true
+  }
+}
+
+func typeExprKnown(te: in TypeExpr, tparams: in List[String], known: in List[String]): Bool {
+  match te.kind {
+    case TRef(path) -> {
+      if path.segments.count != 1 {
+        return false
+      }
+      val n = path.segments[0]
+      primitiveTypeName(te) or n == "Unit" or tparams.contains(n) or known.contains(n)
+    }
+    case TSlice(elt) -> typeExprKnown(elt, tparams, known)
+    case TArray(_, elt) -> typeExprKnown(elt, tparams, known)
+    case TGenericApp(_, args) -> {
+      for a in args {
+        match a {
+          case TAType(t) -> if not typeExprKnown(t, tparams, known) { return false }
+          case TAValue(_) -> ()
+        }
+      }
+      true
+    }
+    case TUnit -> true
+    case _ -> false
+  }
+}
+
+/// An imported package's record the proof models as the datatype its name denotes.
+record ImportedRecord {
+  pkg: String
+  name: String
+  item: Item
+}
+
+func modelledNames(records: in List[ImportedRecord], pkg: in String): List[String] {
+  val names: List[String] = newList()
+  for r in records {
+    if r.pkg == pkg {
+      names.add(r.name)
+    }
+  }
+  names
+}
+
+// The records of the packages `file` and its package import that the proof may model (#10383): `pub`, not
+// generic, fields of primitive types or other such records of the same package with literal or no defaults,
+// under a name no other package in scope and no declaration of the proved package uses.  A package read from
+// source may give the record methods, each one the proof can apply by its contract; a record with an invariant,
+// or with a method the proof cannot apply, stays unmodelled, so no call of a method loses its precondition.
+// None when a package in scope was not read, since it could declare any name.
+func importedRecords(file: in SourceFile, pscope: in PackageScope): List[ImportedRecord] {
+  val none: List[ImportedRecord] = newList()
+  if not pscope.known {
+    return none
+  }
+  val wanted: List[String] = newList()
+  wanted.add("Std.Core")
+  val externNames: List[String] = newList()
+  for imp in file.imports {
+    if imp.isExtern {
+      externNames.add(externImportName(imp))
+    } else {
+      wanted.add(joinPathSegments(imp.path.segments))
+    }
+  }
+  for name in pscope.siblings.imports {
+    wanted.add(name)
+  }
+  val packages: List[ResolvedPackage] = newList()
+  val interfaces: List[InterfaceContracts] = newList()
+  val seen: List[String] = newList()
+  for name in wanted {
+    if seen.contains(name) {
+      continue
+    }
+    seen.add(name)
+    var found = false
+    for rp in pscope.imports.packages {
+      if rp.name == name {
+        packages.add(rp)
+        found = true
+      }
+    }
+    for ip in pscope.imports.interfaces {
+      if ip.name == name {
+        if ip.reexportsOthers {
+          return none
+        }
+        interfaces.add(ip)
+        found = true
+      }
+    }
+    // The prelude is not always read; a proof without it declares nothing of it.
+    if not found and name != "Std.Core" {
+      return none
+    }
+  }
+  val noItems: List[Item] = newList()
+  val taken = declaredTypesOf(file.items, pscope.siblings.typeItems)
+  for n in pscope.typeNames {
+    taken.add(n)
+  }
+  for n in externNames {
+    taken.add(n)
+  }
+  val counts: Map[String, Int] = newMap()
+  for rp in packages {
+    for n in declaredTypesOf(rp.decls.typeItems, noItems) {
+      bumpCount(counts, n)
+    }
+  }
+  for ip in interfaces {
+    for n in ip.typeNames {
+      bumpCount(counts, n)
+    }
+  }
+  val result: List[ImportedRecord] = newList()
+  // An interface's records are already the eligible ones; only their names are left to check.
+  for ip in interfaces {
+    for it in ip.records {
+      match importedRecordDecl(it) {
+        case Some(decl) -> if not taken.contains(decl.name) and countOf(counts, decl.name) == 1 and decl.name != "Result" and decl.name != "Option" and decl.name != "buffer" {
+          result.add(ImportedRecord(pkg = ip.name, name = decl.name, item = it))
+        }
+        case None -> ()
+      }
+    }
+  }
+  for rp in packages {
+    val admitted: List[String] = newList()
+    var grew = true
+    while grew {
+      grew = false
+      for it in rp.decls.typeItems {
+        match importedRecordDecl(it) {
+          case Some(decl) -> if not admitted.contains(decl.name) and not taken.contains(decl.name) and countOf(counts, decl.name) == 1 and decl.name != "Result" and decl.name != "Option" and decl.name != "buffer" {
+            match modelledImport(it, decl, admitted) {
+              case Some(modelled) -> {
+                admitted.add(decl.name)
+                result.add(ImportedRecord(pkg = rp.name, name = decl.name, item = modelled))
+                grew = true
+              }
+              case None -> ()
+            }
+          }
+          case None -> ()
+        }
+      }
+    }
+  }
+  result
+}
+
+func externImportName(imp: in ImportDecl): String {
+  match imp.asAlias {
+    case Some(a) -> a
+    case None -> imp.path.segments[imp.path.segments.count - 1]
+  }
+}
+
+// The declaration of a `pub` record or exposed record without type parameters.
+func importedRecordDecl(it: in Item): Option[RecordDecl] {
+  match it.visibility {
+    case Some(VisPub(_)) -> ()
+    case _ -> return None
+  }
+  val decl = match it.kind { case IRecord(d) -> d; case IExposedRec(d) -> d; case _ -> return None }
+  match decl.generics {
+    case Some(_) -> None
+    case None -> Some(value = decl)
+  }
+}
+
+// The record item the proof models for `decl`, its method bodies dropped, or `None` when a field or a method
+// keeps it unmodelled.  `records` are the other records of its package already modelled.
+func modelledImport(it: in Item, decl: in RecordDecl, records: in List[String]): Option[Item] {
+  val noParams: List[String] = newList()
+  val known: List[String] = newList()
+  for r in records {
+    known.add(r)
+  }
+  known.add(decl.name)
+  val members: List[RecordMember] = newList()
+  for m in decl.members {
+    match m {
+      case RMField(f) -> {
+        // A `var` field may change at any call that reaches the record, which the proof does not track.
+        if f.isMutable {
+          return None
+        }
+        // Checked against `records`, not `known`: a field of the record's own type has no value.
+        if not typeExprKnown(f.ty, noParams, records) {
+          return None
+        }
+        match f.dflt {
+          case Some(e) -> match e.kind { case ELiteral(_) -> (); case _ -> return None }
+          case None -> ()
+        }
+        members.add(m)
+      }
+      case RMFunc(fn) -> match modelledMethod(fn, known) {
+        case Some(method) -> members.add(RMFunc(fn = method))
+        case None -> return None
+      }
+      case RMInvariant(_) -> return None
+    }
+  }
+  Some(value = it.copy(kind = IRecord(decl.copy(members = members))))
+}
+
+// A method of an imported record as its caller sees it: a contract the proof can apply, or none, and no body.
+func modelledMethod(fn: in FunctionDecl, known: in List[String]): Option[FunctionDecl] {
+  val seen = if fn.contracts.count == 0 {
+    withLiteralDefaults(fn)
+  } else {
+    match importedCallee(fn) {
+      case Some(applied) -> applied
+      case None -> return None
+    }
+  }
+  if not signatureTypesKnown(seen, known) {
+    return None
+  }
+  Some(value = seen.copy(body = None))
+}
+
+// `declaredTypesOf` without the records and opaque types that have a `var` field, or hold such a type: the proof
+// does not track a change to one across a call, so a callee over one is not applied (#10383).
+func immutableTypesOf(items: in List[Item], more: in List[Item]): List[String] {
+  val all: List[Item] = newList()
+  for it in items {
+    all.add(it)
+  }
+  for it in more {
+    all.add(it)
+  }
+  val mutable: List[String] = newList()
+  var grew = true
+  while grew {
+    grew = false
+    for it in all {
+      val (name, changes) = match it.kind {
+        case IRecord(d) -> (d.name, recordChanges(d.members, mutable))
+        case IExposedRec(d) -> (d.name, recordChanges(d.members, mutable))
+        case IOpaque(d) -> (d.name, opaqueChanges(d.members, mutable))
+        case _ -> ("", false)
+      }
+      if changes and not mutable.contains(name) {
+        mutable.add(name)
+        grew = true
+      }
+    }
+  }
+  val result: List[String] = newList()
+  for n in declaredTypesOf(items, more) {
+    if not mutable.contains(n) {
+      result.add(n)
+    }
+  }
+  result
+}
+
+func recordChanges(members: in List[RecordMember], mutable: in List[String]): Bool {
+  for m in members {
+    match m {
+      case RMField(f) -> if f.isMutable or namesAny(f.ty, mutable) { return true }
+      case _ -> ()
+    }
+  }
+  false
+}
+
+func opaqueChanges(members: in List[OpaqueMember], mutable: in List[String]): Bool {
+  for m in members {
+    match m {
+      case OMField(f) -> if f.isMutable or namesAny(f.ty, mutable) { return true }
+      case _ -> ()
+    }
+  }
+  false
+}
+
+func namesAny(te: in TypeExpr, names: in List[String]): Bool {
+  match te.kind {
+    case TRef(path) -> path.segments.count == 1 and names.contains(path.segments[0])
+    case TSlice(elt) -> namesAny(elt, names)
+    case TArray(_, elt) -> namesAny(elt, names)
+    case TGenericApp(_, args) -> {
+      for a in args {
+        match a {
+          case TAType(t) -> if namesAny(t, names) { return true }
           case TAValue(_) -> ()
         }
       }

@@ -811,7 +811,8 @@ func opaqueEntry(tbl: in SymbolTable, sid: in SymbolId, s: in Symbol, d: in Opaq
       case Err(_) -> return None
     }
   }
-  Some(value = typeEntry(sid, names.count, fs))
+  // An opaque type is never a structural record, so `==` on it (and on an instance of a generic one) is identity.
+  Some(value = typeEntry(sid, names.count, fs).copy(identityEq = true))
 }
 
 /// The entry of every type the table declares, records with their fields: the
@@ -894,7 +895,11 @@ pub func typeEntries(tbl: in SymbolTable): List[TSymEntry] {
               res.add(typeEntry(sid, n, newList()))
             }
             // An interface's parameters are what its instances are made at (docs/70 phase 3c, mono slice 2).
-            case DKInterface(_, d) -> res.add(typeEntry(sid, extractGenericNames(d.generics).count, newList()))
+            case DKInterface(_, d) -> res.add(
+              typeEntry(sid, extractGenericNames(d.generics).count, newList()).copy(
+                isInterface = true
+              )
+            )
             // A distinct type records its underlying type (a pass writes its zero as `X.from(zero)`).
             case DKDistinctType(_, _) -> {
               val bare = typeEntry(sid, 0, newList())

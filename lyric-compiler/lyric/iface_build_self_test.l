@@ -1280,11 +1280,60 @@ test "a type declaration read from an interface is the one the package was built
           case Err(e) -> assertTrue(false, e)
           case Ok(tds) -> {
             assertEqualInt(tds.types.count, 8, "every type")
-            val box = tds.types[1]
+            var box = tds.types[0]
+            for td in tds.types {
+              if td.name == "Box" {
+                box = td
+              }
+            }
             assertEqualInt(box.members.count, 3, "the methods in its body")
             assertTrue(tyEq(box.members[1].params[0].ty, tySelfOf(box.sym)), "a parameter written Self")
             assertTrue(tyEq(box.members[2].ret, tySelfOf(box.sym)), "a result written Self")
             assertEqual(declsText(tds.types), declsText(built.pkg.types), "the same declarations, in source order")
+          }
+        }
+      }
+    }
+  }
+}
+
+test "an interface gives a backend its functions, module values and impls (#8894)" {
+  val res = checked(
+    "package P\n\npub interface Sized {\n  func size(self: in Self): Int\n}\n\npub record Box {\n  v: Int\n}\n\npub val limit: Int = 8\n\npub func free(n: in Int): Int {\n  n\n}\n\npub func Box.twice(b: in Box): Int {\n  b.v + b.v\n}\n\nimpl Sized for Box {\n  func size(self: in Self): Int {\n    self.v\n  }\n}\n"
+  )
+  val it = res.symbols.interner
+  match buildIface(res, newList(), targets()) {
+    case Err(errs) -> assertTrue(false, joinLines(errs))
+    case Ok(iface) -> match encodeIface(iface, it) {
+      case Err(e) -> assertTrue(false, e)
+      case Ok(bytes) -> match decodeIface(bytes, it) {
+        case Err(e) -> assertTrue(false, e)
+        case Ok(back) -> match typeDeclsOfIface(back, it) {
+          case Err(e) -> assertTrue(false, e)
+          case Ok(tds) -> {
+            val names: List[String] = newList()
+            for f in tds.funcs {
+              names.add(f.name + "/" + toString(f.params.count))
+            }
+            assertEqualInt(names.count, 2, "the free and dot-named functions")
+            assertTrue(names.contains("free/1"), "the free function")
+            assertTrue(names.contains("Box.twice/1"), "the dot-named function")
+            assertEqualInt(tds.values.count, 1, "the module value")
+            assertEqual(tds.values[0].name, "limit", "its name")
+            assertEqualInt(tds.impls.count, 1, "the impl")
+            var box = 0
+            var sized = 0
+            for d in tds.types {
+              if d.name == "Box" {
+                box = d.sym.id
+              }
+              if d.name == "Sized" {
+                sized = d.sym.id
+              }
+            }
+            assertEqualInt(tds.impls[0].iface.id, sized, "its interface")
+            assertTrue(tyEq(tds.impls[0].target, TNamed(sym = tds.types[1].sym, args = newList())), "its target")
+            assertEqualInt(tds.types[1].sym.id, box, "the target is the record")
           }
         }
       }

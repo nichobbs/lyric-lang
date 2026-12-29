@@ -7,7 +7,6 @@ import Std.Collections
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
-import Lyric.HoistEngine as HoistEngine
 import Std.Console as CensusConsole
 import Std.Environment as CensusEnv
 
@@ -1458,7 +1457,7 @@ func isSomeSuffix(o: in Option[IntSuffix]): Bool {
 // (a binding, an assignment or compound assignment, an argument, a field, a
 // return value, a list element) is of that type when its value fits it
 // (docs/01 §2.1, #7841).  The site is recorded so
-// `Lyric.Mono.desugarCheckedFile` gives the literal the matching suffix,
+// `Lyric.Tir.Build` gives the literal the matching suffix,
 // which every backend sizes the constant by.  A literal that does not fit
 // keeps its own type, and the caller reports T0015 or a type mismatch.
 func adoptUnsignedIntLiteral(tbl: in SymbolTable, e: in Expr, actual: in Type, expected: in Type): Type {
@@ -1514,7 +1513,7 @@ func isPlainDouble(t: in Type): Bool {
 // An unsuffixed float literal where a `Float` is required (a binding, an
 // argument, a field, a return, a default, or the other operand of a `Float`
 // operator) is a `Float` (D155).  The site is recorded so
-// `Lyric.Mono.desugarCheckedFile` rewrites the literal to its `f32` form,
+// `Lyric.Tir.Build` rewrites the literal to its `f32` form,
 // which every backend lowers as binary32.  Returns `expected` when the
 // literal adopts it, `actual` otherwise.
 pub func adoptFloatLiteralType(tbl: in SymbolTable, e: in Expr, actual: in Type, expected: in Type): Type {
@@ -7716,7 +7715,7 @@ func symTablePackageHasMember(tbl: in SymbolTable, pkg: in String, name: in Stri
 // ─── Cross-package function values (D-progress-963) ─────────────────────────
 // A reference to another package's function used as a value (`f = Pkg.fn`,
 // or a bare imported `fn`) is recorded as a `FuncRefSite` and rewritten by
-// `Lyric.Mono.desugarRecordCopiesFile` into the typed forwarding lambda
+// `Lyric.Tir.Build` into the typed forwarding lambda
 // `{ p0: T0, ... -> Pkg.fn(p0, ...) }`, which every backend already lowers.
 func dottedSegsTc(s: in String): List[String] {
   val acc: List[String] = newList()
@@ -7924,44 +7923,6 @@ func typeExprsForRefV(
   Some(value = acc)
 }
 
-// Record `sig`, a function of the package being checked, referenced bare as a
-// value at `sp` (see `SymbolTable.ownFuncValueSites`).  A function a
-// forwarding lambda cannot stand for (generic, async, a non-`in` parameter, a
-// parameter type not nameable here) is left out: its specialised use keeps
-// the bare name, as before (#8329).
-func recordOwnFuncValueSite(tbl: in SymbolTable, sig: in ResolvedSignature, name: in String, sp: in Span): Unit {
-  if tbl.funcRefCallees.containsKey(recordCopySiteKey(sp)) or sig.isAsync or sig.generics.count > 0 {
-    return
-  }
-  val ptys: List[Type] = newList()
-  for p in sig.params {
-    match p.mode {
-      case PMIn -> ptys.add(p.ty)
-      case _ -> return
-    }
-  }
-  match typeExprsForRef(tbl, ptys, sp) {
-    case Some(ptes) -> {
-      val segs = dottedSegsTc(symTableScopePkg(tbl))
-      segs.add(name)
-      val key = recordCopySiteKey(sp)
-      if tbl.ownFuncValueSites.containsKey(key) {
-        tbl.ownFuncValueSites.remove(key)
-      }
-      tbl.ownFuncValueSites.add(
-        key,
-        FuncRefSite(
-          calleeSegs = segs,
-          paramTypes = ptes,
-          retType = typeExprForRef(tbl, sig.returnTy, sp),
-          startOffset = sp.startPos.offset
-        )
-      )
-    }
-    case None -> ()
-  }
-}
-
 // Record `sig` (the function `name` of another package) referenced as a value
 // at `sp`.  Only a function a forwarding lambda can stand for is recorded:
 // non-generic, synchronous, every parameter `in`.
@@ -8089,7 +8050,7 @@ func numericWidensTo(target: in Type, src: in Type): Bool {
 }
 
 // Record `e`, a value of type `src` implicitly widened to `target`, as a
-// conversion site, so `Lyric.Mono.desugarCheckedFile` rewrites it to
+// conversion site, so `Lyric.Tir.Build` rewrites it to
 // `e.<method>()` before any backend sees it.  With `unsignedOnly`, only a
 // widening to `ULong` is recorded: every backend widens the signed chain
 // correctly at a binding, argument, assignment or operand from the operand
@@ -8351,7 +8312,7 @@ func widensStructurally(target: in Type, src: in Type): Bool {
 
 // The type a constructor argument of `t` takes where `exp` is expected of
 // it: `exp` when `t` widens to it, after recording the widening of `argE`
-// for `Lyric.Mono` to spell out; `t` otherwise.
+// for `Lyric.Tir.Build` to spell out; `t` otherwise.
 func widenedSlotType(tbl: in SymbolTable, exp: in Type, t: in Type, argE: in Expr): Type {
   if numericWidensTo(exp, t) {
     match wideningMethod(exp, t) {
@@ -8444,7 +8405,7 @@ func unsignedIdentityMethod(t: in Type): Option[String] {
 // `UInt` and `ULong` share their machine representation with `Int` and
 // `Long` on every backend, so a backend can only choose unsigned
 // stringification, comparison, division or remainder when the operand says it
-// is unsigned.  `Lyric.Mono.desugarCheckedFile` rewrites the site to the
+// is unsigned.  `Lyric.Tir.Build` rewrites the site to the
 // identity `e.toUInt()` / `e.toULong()`, which the backends recognise.  The
 // positions are: a stringified value (`println`/`print`/`toString`/
 // `format1`–`format4` arguments, a `.toString()` receiver, an interpolated
@@ -8562,7 +8523,7 @@ func recordSigArgConversions(
 }
 
 /// Every recorded cross-package function value that is not a call callee
-/// (D-progress-963), for `Lyric.Mono.desugarRecordCopiesFile`.
+/// (D-progress-963), for `Lyric.Tir.Build`.
 pub func funcValueSites(tbl: in SymbolTable): Map[String, FuncRefSite] {
   val valueSites: Map[String, FuncRefSite] = newMap()
   val keys = mapKeys(tbl.funcRefSites)
@@ -9059,7 +9020,6 @@ func resolveExprPath(
         pts.add(sig.params[i].ty)
         i = i + 1
       }
-      recordOwnFuncValueSite(tbl, sig, name, span)
       if not tbl.funcRefCallees.containsKey(recordCopySiteKey(span)) {
         recordFuncRefNode(tbl, node, sig, name)
       }
@@ -9731,9 +9691,8 @@ func visibleBareSig(
 // ─────────────────────────────────────────────────────────────────────────────
 // The success/element type unwrapped by `?` from a `Result[T, E]` / `Option[T]`
 // operand.  Built-ins are recognised by their declared `TyUser` name, matching
-// the established convention in `propagate.l` (`monadOfRet`) and the codegen
-// side.  A non-monadic operand yields TyError (the propagate pass owns the
-// F0020 diagnostic for a `?` in a non-Result/Option context).
+// the codegen.  A non-monadic operand yields TyError (`checkPropagateMonad`
+// reports F0020 for a `?` in a non-Result/Option context).
 func propagateUnwrap(t: in Type): Type {
   match unrefine(t) {
     case TyUser(_, name, args) -> {
@@ -9750,7 +9709,7 @@ func propagateUnwrap(t: in Type): Type {
 }
 
 // `e?` (docs/01 §4.5) unwraps the operand to its success type (`Result[T,
-// E]`/`Option[T]` -> `T`); the `Lyric.Propagate` pass owns the lowering and
+// E]`/`Option[T]` -> `T`); `Lyric.Tir.Propagate` owns the lowering and
 // F0020.  `expected` is the type the `?` expression's own position expects,
 // or `TyError`.
 //
@@ -9760,9 +9719,8 @@ func propagateUnwrap(t: in Type): Type {
 // the position takes.  An operand the backend would otherwise build at an
 // instantiation it infers from context — a bare `Ok(...)`/`Err(...)`/
 // `Some(...)`/`None`, possibly behind an `if`/`match`/block — or one whose
-// own type leaves a slot open is recorded with its closed type, so
-// `Lyric.Mono.desugarCheckedFile` binds it to a local annotated with that
-// type before the lowering (#8181).  Without that, a backend with reified
+// own type leaves a slot open is recorded with its closed type, which the typed
+// IR builder gives it (`hoistOperandTypeSites`, #8181).  Without that, a backend with reified
 // generics built `Ok(value = "bb")` in a `Result[Int, String]` function at
 // `Result<int, string>` (the function's own instantiation) and the match read
 // a `string` payload as an `int`.
@@ -9808,10 +9766,7 @@ func inferPropagate(
   } else if takesContext and hoistBindsOperand(sc, inner) {
     if not tbl.hoistOperandTypeSites.containsKey(key) and not tbl.openPropagateOperands.containsKey(key) {
       val fallback = joinOpenTypes(closed, propagateOperandContext(own, sc.returnTy, propagateUnwrap(sc.returnTy)))
-      tbl.openPropagateOperands.add(
-        key,
-        OpenPropagateOperand(operand = inner, fallback = fallback, typeParams = sc.genericNames)
-      )
+      tbl.openPropagateOperands.add(key, fallback)
     }
   }
   // A success type nothing fixes yet is the open hole (`None?`, `Err(...)?`):
@@ -9900,9 +9855,8 @@ func checkPropagateOperandIsMonad(diag: in List[Diagnostic], own: in Type, sp: i
 // error type assignable to the function's error type — the lowering re-wraps
 // the operand's error in the function's `Err` (or returns `None`), docs/01
 // §4.5.  An error type that widens to the function's (`Int` to `Long`) is
-// recorded in `SymbolTable.propagateErrWidenings`, so the lowering converts
-// it.  A function returning neither `Result` nor `Option` is the lowering's
-// F0020.
+// accepted: `Lyric.Tir.Propagate` converts it.  F0020: `?` needs an enclosing function (not a lambda) returning
+// `Result` or `Option`.
 func checkPropagateMonad(
   sc: in Scope,
   tbl: in SymbolTable,
@@ -9911,9 +9865,31 @@ func checkPropagateMonad(
   e: in Expr,
   sp: in Span,
 ): Unit {
+  if sc.isLambdaBody {
+    diag.add(
+      errorDiagnostic(
+        "F0020",
+        "the `?` operator is not yet supported inside a lambda body (the lambda's return type cannot be " +
+          "inferred; use an explicit `match` instead)",
+        e.span
+      )
+    )
+    return
+  }
   val ret = unrefine(sc.returnTy)
-  val retName = match ret { case TyUser(_, n, _) -> n; case _ -> return }
+  // An unresolved return type was already reported; a module value has none.
+  if isTyErrorValue(ret) {
+    return
+  }
+  val retName = match ret { case TyUser(_, n, _) -> n; case _ -> "" }
   if retName != "Result" and retName != "Option" {
+    diag.add(
+      errorDiagnostic(
+        "F0020",
+        "the `?` operator requires the enclosing function to return Result[T, E] or Option[T]",
+        e.span
+      )
+    )
     return
   }
   match unrefine(own) {
@@ -9956,19 +9932,6 @@ func checkPropagateMonad(
                     sp
                   )
                 )
-              } else if numericWidensTo(rargs[1], ownErr) {
-                match wideningMethod(rargs[1], ownErr) {
-                  case Some(m) -> match typeExprForRef(tbl, ownErr, e.span) {
-                    case Some(fromTe) -> {
-                      val wkey = recordCopySiteKey(e.span)
-                      if not tbl.propagateErrWidenings.containsKey(wkey) {
-                        tbl.propagateErrWidenings.add(wkey, PropagateErrWidening(method = m, fromType = fromTe))
-                      }
-                    }
-                    case None -> ()
-                  }
-                  case None -> ()
-                }
               }
             }
           }
@@ -10010,65 +9973,6 @@ pub func resolvePropagateOperand(sc: in Scope, tbl: in SymbolTable, e: in Expr, 
   }
 }
 
-// A `?` operand still open once the file is checked never yields a value
-// (see `inferPropagate`), so no type is recorded for it: the JVM erases the
-// success type and the dotnet backend builds a construction with no type
-// expected of it at the enclosing function's instantiation, as for any such
-// construction.  The native backend builds every construction at a closed
-// instantiation (D-N-010: full monomorphization), so each such operand's
-// fallback — the enclosing function's own instantiation, which types only the
-// success path the `?` never takes — is offered in
-// `SymbolTable.propagateFallbackSites`, which the middle end binds only for a
-// native build (`MiddleEndOptions.nativeIntrinsics`).  An operand that is an
-// argument of a generic call has none: there it would instantiate the callee.
-pub func collectPropagateFallbacks(tbl: in SymbolTable): Unit {
-  for k in mapKeys(tbl.openPropagateOperands) {
-    match mapGet(tbl.openPropagateOperands, k) {
-      case Some(op) -> {
-        val t = op.fallback
-        if typeIsClosedOver(t, op.typeParams) and typeMentionsGenericInst(t) and not tbl.hoistOperandTypeSites.containsKey(k) and not tbl.propagateFallbackSites.containsKey(k) {
-          match typeExprForOpenBinding(tbl, t, op.operand.span, op.typeParams) {
-            case Some(te) -> tbl.propagateFallbackSites.add(
-              k,
-              HoistOperandTypeSite(
-                operandType = te,
-                rendered = renderType(t),
-                conflicting = false,
-                startOffset = op.operand.span.startPos.offset,
-                operandKind = exprKindTag(op.operand)
-              )
-            )
-            case None -> ()
-          }
-        }
-      }
-      case None -> ()
-    }
-  }
-}
-
-// The open `?` argument `e` of a generic call gets no fallback (see
-// `collectPropagateFallbacks`).
-func dropPropagateFallback(tbl: in SymbolTable, e: in Expr): Unit {
-  match e.kind {
-    case EParen(inner) -> dropPropagateFallback(tbl, inner)
-    case EPropagate(inner) -> {
-      val key = recordCopySiteKey(inner.span)
-      match mapGet(tbl.openPropagateOperands, key) {
-        case Some(op) -> {
-          tbl.openPropagateOperands.remove(key)
-          tbl.openPropagateOperands.add(
-            key,
-            OpenPropagateOperand(operand = op.operand, fallback = tyErrorSilent(), typeParams = op.typeParams)
-          )
-        }
-        case None -> ()
-      }
-    }
-    case _ -> ()
-  }
-}
-
 // Record the closed type `t` for the open `?` operand `operand` keyed `key`.
 func recordPropagateOperandType(
   tbl: in SymbolTable,
@@ -10085,6 +9989,22 @@ func recordPropagateOperandType(
       }
       case None -> ()
     }
+  }
+}
+
+// The open `?` argument `e` of a generic call gets no fallback instantiation
+// (see `SymbolTable.openPropagateOperands`).
+func dropPropagateFallback(tbl: in SymbolTable, e: in Expr): Unit {
+  match e.kind {
+    case EParen(inner) -> dropPropagateFallback(tbl, inner)
+    case EPropagate(inner) -> {
+      val key = recordCopySiteKey(inner.span)
+      if tbl.openPropagateOperands.containsKey(key) {
+        tbl.openPropagateOperands.remove(key)
+        tbl.openPropagateOperands.add(key, tyErrorSilent())
+      }
+    }
+    case _ -> ()
   }
 }
 
@@ -10241,7 +10161,7 @@ func resolvePropagateCallArgs(
       match findDirectSig(sc, tbl, sigs, fn, cargs, holes) {
         case Some(sig) -> {
           // The callee's type arguments, bound from the expected result, are
-          // recorded for `Lyric.Mono` when the arguments left them open.
+          // recorded for `Lyric.Tir.Build` when the arguments left them open.
           match fn.kind {
             case EPath(_) -> if sig.generics.count > 0 {
               val boundArgTys: List[Type] = newList()
@@ -14321,7 +14241,7 @@ func isUnsignedPatternScrutinee(ty: in Type): Bool {
 
 // A literal pattern against a `Byte`, `UInt` or `ULong` scrutinee (#7842).
 // An unsuffixed literal takes the scrutinee's type, recorded so
-// `Lyric.Mono` gives it the matching suffix: every backend compares the
+// `Lyric.Tir.Build` gives it the matching suffix: every backend compares the
 // constant at that width and representation (a `UInt` above 2^31 is a
 // 32-bit pattern, not a `Long`).  A literal the type cannot hold could never
 // match, so it is T0015.
@@ -14636,7 +14556,7 @@ func inferMatchExprCore(
   // join below.
   // A tuple literal matched directly is an open site as a binding's
   // initializer is (#7863): the names the arms bind from it fix its open
-  // elements, and `Lyric.Mono` binds the literal to a local annotated with
+  // elements, and `Lyric.Tir.Build` binds the literal to a local annotated with
   // the resolved type.
   val scrutLocalKey = openSiteOfExpr(sc, scrutinee)
   val scrutKey = if scrutLocalKey != "" { scrutLocalKey } else { registerOpenTupleSite(sc, tbl, scrutinee, st) }
@@ -14649,7 +14569,6 @@ func inferMatchExprCore(
     bindOpenTuplePattern(sc, tbl, arms[ai].pattern, scrutKey)
     bindOpenCasePattern(sc, tbl, arms[ai].pattern, scrutKey)
     checkConstRefPattern(tbl, sigs, diag, arms[ai].pattern, st)
-    recordTuplePatternBindings(tbl, arms[ai].pattern, st, false, sc.genericNames)
     match arms[ai].guard {
       case Some(g) -> {
         val guardT = inferExpr(sc, tbl, sigs, diag, g)
@@ -14722,7 +14641,7 @@ func inferMatchExprCore(
 // type the branches join to, not at the arguments it can fix itself: a
 // backend with reified generics otherwise builds `Option<object>` beside a
 // sibling `Option<string>` (#7516, #8136).  Recorded in
-// `hoistOperandTypeSites`, which `Lyric.Mono` turns into a binding annotated
+// `hoistOperandTypeSites`, which `Lyric.Tir.Build` turns into a binding annotated
 // with that type.
 func recordBranchConstructionType(
   sc: in Scope,
@@ -14986,10 +14905,6 @@ pub func inferExpr(
   if diag.count == diagsBefore {
     censusLogSilentTyError(e, t)
   }
-  match e.kind {
-    case ECall(fn, _) -> recordCallResultType(tbl, fn, t, e.span)
-    case _ -> ()
-  }
   noteArrayPlaceRead(sc, tbl, sigs, e, t)
   noteSilentTyError(tbl, e, t, diag.count == diagsBefore)
   recordExprType(tbl, e, t)
@@ -15128,52 +15043,6 @@ pub func reportSilentTyErrors(tbl: in SymbolTable, diag: in List[Diagnostic]): U
   }
 }
 
-// Record a qualified or method call's result type for `Lyric.Mono`
-// (D-progress-969). A bare call's callee is either local (Mono sees its
-// declaration) or imported generic (Mono specialises it), so only the other
-// callee shapes are recorded.
-func recordCallResultType(tbl: in SymbolTable, fn: in Expr, t: in Type, sp: in Span): Unit {
-  val qualified = match fn.kind { case EPath(p) -> p.segments.count > 1; case EMember(_, _) -> true; case _ -> false }
-  if not qualified {
-    return
-  }
-  recordResultTypeAt(tbl, t, sp)
-}
-
-// Record `t` as the result type of the expression at `sp` (see
-// `SymbolTable.callResultTypes`).
-// The one place a `Task[R]` handle is given a source spelling for the middle
-// end (docs/68 §3): `typeExprForRef` refuses the built-in id, so a spawn
-// handle's type reaches `Lyric.Mono` only through this record, keyed like any
-// call result.  Written as `Task[R]` when `R` itself has a source spelling.
-func recordTaskHandleTypeAt(tbl: in SymbolTable, result: in Type, sp: in Span): Unit {
-  val key = recordCopySiteKey(sp)
-  if tbl.callResultTypes.containsKey(key) or isNoSourceSpan(sp) {
-    return
-  }
-  match typeExprForRef(tbl, result, sp) {
-    case Some(rte) -> {
-      val segs: List[String] = newList()
-      segs.add("Task")
-      val targs: List[TypeArg] = newList()
-      targs.add(TAType(ty = rte))
-      tbl.callResultTypes.add(key, TypeExpr(kind = TGenericApp(head = refTypePath(segs, sp), args = targs), span = sp))
-    }
-    case None -> ()
-  }
-}
-
-func recordResultTypeAt(tbl: in SymbolTable, t: in Type, sp: in Span): Unit {
-  val key = recordCopySiteKey(sp)
-  if tbl.callResultTypes.containsKey(key) {
-    return
-  }
-  match typeExprForRef(tbl, t, sp) {
-    case Some(te) -> tbl.callResultTypes.add(key, te)
-    case None -> ()
-  }
-}
-
 // Record the checked type of an unannotated local binding whose initializer
 // is an `if` or `match` expression of a closed generic type (`val r = match
 // o { case Some(x) -> x; case None -> Ok(value = 1) }`), as its annotation
@@ -15206,65 +15075,6 @@ func recordLocalBranchType(tbl: in SymbolTable, init: in Expr, t: in Type): Unit
       }
     }
     case _ -> ()
-  }
-}
-
-// Record the checked type of each bracket literal an unannotated local
-// binding's initializer evaluates to, in `SymbolTable.listLiteralTypeSites`:
-// the initializer itself (`val parts = ["a", n.toString()]`), or a branch of
-// an `if`/`match` that is one.  The binding names no collection type, so the
-// literal is checked with none expected, and a backend that builds a literal
-// from its elements alone cannot always tell the type: an element that is a
-// call, a member access or an index has no type the backend can peek, and the
-// literal was built as an erased `List` where a later use of the binding wants
-// a `slice[String]`, a real `String[]` at an extern or cross-assembly boundary.
-// The binding's own checked type is the type of each such literal: the
-// branches of one `if`/`match` agree on a type.  A literal whose element type
-// holds a generic instantiation is recorded by `recordListLiteralType`, and
-// one whose element type is not closed keeps being built from its elements.
-func recordLocalSliceLiteralTypes(sc: in Scope, tbl: in SymbolTable, init: in Expr, t: in Type): Unit {
-  if typeMentionsGenericInst(t) or not typeIsClosed(t) {
-    return
-  }
-  match unrefine(t) {
-    case TySlice(_) -> {
-      val lits: List[Expr] = newList()
-      collectBindingLiterals(init, lits)
-      for lit in lits {
-        recordListLiteralSite(sc, tbl, lit, unrefine(t), false)
-      }
-    }
-    case _ -> ()
-  }
-}
-
-// The bracket literals `e` evaluates to: `e` itself under any parentheses, or
-// the literals of the branches of an `if`/`match` (see
-// `recordLocalSliceLiteralTypes`).
-func collectBindingLiterals(e: in Expr, acc: in List[Expr]): Unit {
-  val v = stripExprParens(e)
-  match v.kind {
-    case EList(_) -> acc.add(v)
-    case EIf(_, thenBranch, elseBranch, _) -> {
-      collectBranchLiterals(thenBranch, acc)
-      match elseBranch {
-        case Some(eb) -> collectBranchLiterals(eb, acc)
-        case None -> ()
-      }
-    }
-    case EMatch(_, arms) -> {
-      for arm in arms {
-        collectBranchLiterals(arm.body, acc)
-      }
-    }
-    case _ -> ()
-  }
-}
-
-func collectBranchLiterals(b: in ExprOrBlock, acc: in List[Expr]): Unit {
-  match branchValueExpr(b) {
-    case Some(ve) -> collectBindingLiterals(ve, acc)
-    case None -> ()
   }
 }
 
@@ -15382,8 +15192,6 @@ func registerOpenAliasSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, ini
           hoistExprs = newList(),
           hoistPaths = newList(),
           typeParams = typeParams,
-          patSpans = newList(),
-          patPaths = newList(),
           argKeys = newList(),
           argIdx = newList()
         )
@@ -15472,8 +15280,6 @@ func addOpenBindingSite(tbl: in SymbolTable, init: in Expr, ty: in Type, parentK
         hoistExprs = newList(),
         hoistPaths = newList(),
         typeParams = newList(),
-        patSpans = newList(),
-        patPaths = newList(),
         argKeys = newList(),
         argIdx = newList()
       )
@@ -15553,8 +15359,6 @@ func registerOpenTupleSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, ini
             hoistExprs = hoistExprs,
             hoistPaths = hoistPaths,
             typeParams = typeParams,
-            patSpans = newList(),
-            patPaths = newList(),
             argKeys = newList(),
             argIdx = newList()
           )
@@ -15694,7 +15498,7 @@ func collectHoistedTupleOperands(
   var last = -1
   var i = 0
   while i < elems.count {
-    if HoistEngine.exprHasHoistHazard(elems[i]) {
+    if exprHasHoistHazard(elems[i]) {
       last = i
     }
     i = i + 1
@@ -15890,8 +15694,6 @@ func bindOpenCaseArg(
             hoistExprs = newList(),
             hoistPaths = newList(),
             typeParams = newList(),
-            patSpans = newList(),
-            patPaths = newList(),
             argKeys = newList(),
             argIdx = newList()
           )
@@ -15999,10 +15801,6 @@ func bindOpenTuplePatternAt(
       match scopeTryFind(sc, name) {
         case Some(b) -> {
           scopeAdd(sc, LocalBinding(name = name, ty = b.ty, isMutable = b.isMutable, openSite = nameKey))
-          if path.count > 0 {
-            site.patSpans.add(pat.span)
-            site.patPaths.add(path)
-          }
         }
         case None -> ()
       }
@@ -16059,8 +15857,6 @@ func openSiteAtPath(
           hoistExprs = newList(),
           hoistPaths = newList(),
           typeParams = site.typeParams,
-          patSpans = newList(),
-          patPaths = newList(),
           argKeys = newList(),
           argIdx = newList()
         )
@@ -16141,7 +15937,7 @@ func openSiteOfExpr(sc: in Scope, e: in Expr): String {
 // parameter or an interface-typed field says nothing about the element type
 // the list is built with.  A store's type may also mention `typeParams`, the
 // enclosing function's type parameters: it is the type of an expression in
-// that function, so its `T` is the function's own, which `Lyric.Mono`
+// that function, so its `T` is the function's own, which `Lyric.Tir.Mono`
 // substitutes when it specialises the body.  A sink's never may: a generic
 // callee's parameter `List[T]` names the callee's `T`.  The first sink and
 // the first store win; a later one that disagrees marks the kind
@@ -17021,177 +16817,9 @@ func resolveOpenTupleSite(tbl: in SymbolTable, site: in OpenBindingSite): Option
         }
         hi = hi + 1
       }
-      var pi = 0
-      while pi < site.patSpans.count {
-        match tupleTypeAt(t, site.patPaths[pi]) {
-          case Some(et) -> recordTuplePatternBinding(tbl, site.patSpans[pi], et, site.typeParams)
-          case None -> ()
-        }
-        pi = pi + 1
-      }
       typeExprForOpenBinding(tbl, t, site.initSpan, site.typeParams)
     }
     case None -> None
-  }
-}
-
-// Record a call through a function value (see `SymbolTable.funcValueCallSites`).
-// Only a callee that is certainly a value is recorded: a local binding, a
-// record field, or any other value-producing expression (a call, an index, a
-// block) — never a function or builtin name, which the call reaches by name.
-// A call whose function is async, returns `Unit` (the result is discarded,
-// and a `() -> Unit` binding is a real `Action` the erased value is not) or
-// never returns, or whose type has no source spelling, is left as written.  A
-// type parameter of the enclosing declaration is spelled by its name, as
-// `recordLocalFuncType` spells it (#8292).
-func recordFuncValueCall(
-  sc: in Scope,
-  tbl: in SymbolTable,
-  fn: in Expr,
-  memberRecvTy: in Option[Type],
-  memberName: in String,
-  fnT: in Type,
-  argCount: in Int,
-  sp: in Span,
-): Unit {
-  if isNoSourceSpan(sp) or sp.endPos.offset <= sp.startPos.offset {
-    return
-  }
-  match unrefine(fnT) {
-    case TyFunction(ps, ret, isAsync) -> {
-      val noValue = match unrefine(ret) {
-        case TyPrim(pt) -> match pt { case PtUnit -> true; case PtNever -> true; case _ -> false }
-        case _ -> false
-      }
-      if isAsync or noValue or ps.count != argCount {
-        return
-      }
-      if not calleeIsFuncValue(sc, tbl, fn, memberRecvTy, memberName) {
-        return
-      }
-      match typeExprForRefWithVars(tbl, unrefine(fnT), fn.span) {
-        case Some(te) -> {
-          val key = recordCopySiteKey(sp)
-          val rendered = renderType(fnT)
-          match mapGet(tbl.funcValueCallSites, key) {
-            case Some(prev) -> if prev.rendered != rendered and not prev.conflicting {
-              tbl.funcValueCallSites.remove(key)
-              tbl.funcValueCallSites.add(
-                key,
-                FuncValueCallSite(
-                  calleeType = prev.calleeType,
-                  rendered = prev.rendered,
-                  conflicting = true,
-                  startOffset = prev.startOffset
-                )
-              )
-            }
-            case None -> tbl.funcValueCallSites.add(
-              key,
-              FuncValueCallSite(
-                calleeType = te,
-                rendered = rendered,
-                conflicting = false,
-                startOffset = sp.startPos.offset
-              )
-            )
-          }
-        }
-        case None -> ()
-      }
-    }
-    case _ -> ()
-  }
-}
-
-// Record the names a tuple pattern binds (see
-// `SymbolTable.tuplePatternBindingSites`).  `pat` is matched against a value
-// of type `ty`, which may name `typeParams`, the enclosing function's type
-// parameters (#7863); `inTuple` is whether `pat` is an element of an
-// enclosing tuple pattern, or the loop pattern of a `for` over a generator,
-// whose elements arrive just as erased (#7750).  Only a name bound to such an element is
-// recorded: any other name is bound to a value whose type the backend already
-// sees.  An or-pattern is
-// not entered, because every alternative must bind the same names, and a
-// nullary union-case name is a test rather than a binding.
-func recordTuplePatternBindings(
-  tbl: in SymbolTable,
-  pat: in Pattern,
-  ty: in Type,
-  inTuple: in Bool,
-  typeParams: in List[String],
-): Unit {
-  match pat.kind {
-    case PBinding(name, innerOpt) -> {
-      if inTuple and name != "_" and not isConstructorPatternName(tbl, name) and not scrutineeHasCaseNamed(tbl, ty, name) {
-        recordTuplePatternBinding(tbl, pat.span, ty, typeParams)
-      }
-      match innerOpt {
-        case Some(inner) -> recordTuplePatternBindings(tbl, inner, ty, false, typeParams)
-        case None -> ()
-      }
-    }
-    case PTuple(patterns) -> match unrefine(ty) {
-      case TyTuple(elems) -> if elems.count == patterns.count {
-        var i = 0
-        while i < patterns.count {
-          recordTuplePatternBindings(tbl, patterns[i], elems[i], true, typeParams)
-          i = i + 1
-        }
-      }
-      case _ -> ()
-    }
-    case PParen(inner) -> recordTuplePatternBindings(tbl, inner, ty, inTuple, typeParams)
-    case _ -> ()
-  }
-}
-
-// Record one tuple-element binding at `sp` with checked type `ty`.  A type
-// with no value (`Unit`, `Never`) or no source spelling (an element the
-// checker could not type, a type variable other than one of `typeParams`) is
-// left as written.  One of `typeParams` is spelled by its name: `Lyric.Mono`
-// substitutes it where it specialises the body, as it does the function's
-// own annotations (#7863).
-func recordTuplePatternBinding(tbl: in SymbolTable, sp: in Span, ty: in Type, typeParams: in List[String]): Unit {
-  if isNoSourceSpan(sp) or sp.endPos.offset <= sp.startPos.offset {
-    return
-  }
-  val noValue = match unrefine(ty) {
-    case TyPrim(pt) -> match pt { case PtUnit -> true; case PtNever -> true; case _ -> false }
-    case _ -> false
-  }
-  if noValue {
-    return
-  }
-  match typeExprForOpenBinding(tbl, ty, sp, typeParams) {
-    case Some(te) -> {
-      val key = recordCopySiteKey(sp)
-      val rendered = renderType(ty)
-      match mapGet(tbl.tuplePatternBindingSites, key) {
-        case Some(prev) -> if prev.rendered != rendered and not prev.conflicting {
-          tbl.tuplePatternBindingSites.remove(key)
-          tbl.tuplePatternBindingSites.add(
-            key,
-            TuplePatternBindingSite(
-              bindingType = prev.bindingType,
-              rendered = prev.rendered,
-              conflicting = true,
-              startOffset = prev.startOffset
-            )
-          )
-        }
-        case None -> tbl.tuplePatternBindingSites.add(
-          key,
-          TuplePatternBindingSite(
-            bindingType = te,
-            rendered = rendered,
-            conflicting = false,
-            startOffset = sp.startPos.offset
-          )
-        )
-      }
-    }
-    case None -> ()
   }
 }
 
@@ -17248,70 +16876,6 @@ func joinOpenTypeLists(xs: in List[Type], ys: in List[Type]): List[Type] {
   acc
 }
 
-// Record the checked type `t` of a list literal typed with no collection type
-// expected of it (see `SymbolTable.listLiteralTypeSites`).  A literal whose
-// element type is or contains a generic instantiation is always recorded: a
-// backend cannot build it from the elements alone.  A literal of any other
-// closed slice type is recorded when an element is not itself a literal: the
-// backend then builds it from the elements' syntax, which names no type for a
-// call, a member access or an index, and the literal was built as an erased
-// `List` that reaches a `T[]` boundary (an `@externTarget` binding, a function
-// of another assembly) unconverted.  `[1, 2]` and `["a", "b"]` have element
-// types the backend reads off the literals, so they are left alone, as is any
-// literal in a contract (a clause is read by the verifier as written).  A
-// literal checked where a collection type is expected (`inferExprExpected`: an
-// annotated binding or tuple element, a `slice[Long]` an integer literal widens
-// into, a `List`, an `array[N, T]`) is built at the type that position gives it,
-// which its own bottom-up type may not be, so those arms withdraw the site with
-// `noteListLiteralInListContext` (unless a generic instantiation needs it).  `t`
-// may name the enclosing
-// function's type parameters, which `Lyric.Mono` substitutes when it
-// specialises the body; a type the join leaves open (`[None, None]`) is left
-// as written.
-func recordListLiteralType(sc: in Scope, tbl: in SymbolTable, lit: in Expr, t: in Type, elems: in List[Expr]): Unit {
-  if typeMentionsGenericInst(t) {
-    recordListLiteralSite(sc, tbl, lit, t, false)
-    return
-  }
-  if sc.contractDepth.count > 0 or not typeIsClosed(t) or allLiteralElements(elems) {
-    return
-  }
-  recordListLiteralSite(sc, tbl, lit, t, false)
-}
-
-// True when every element is a literal value (a number, string, character or
-// boolean, possibly negated), whose type a backend reads off its syntax.
-func allLiteralElements(elems: in List[Expr]): Bool {
-  for el in elems {
-    val plain = match stripExprParens(el).kind {
-      case ELiteral(_) -> true
-      case EPrefix(PreNeg, inner) -> match stripExprParens(inner).kind {
-        case ELiteral(_) -> true
-        case _ -> false
-      }
-      case _ -> false
-    }
-    if not plain {
-      return false
-    }
-  }
-  true
-}
-
-// Record a bracket literal `elem` that is an element of another bracket
-// literal whose elements are expected to have type `elemTy`, when that is a
-// slice: the literal is built as that slice, which the enclosing literal does
-// not say where it is built (#8192).
-func recordSliceShapedElement(sc: in Scope, tbl: in SymbolTable, elem: in Expr, elemTy: in Type): Unit {
-  match unrefine(elemTy) {
-    case TySlice(_) -> match bracketLiteralOf(elem) {
-      case Some(lit) -> recordListLiteralSite(sc, tbl, lit, unrefine(elemTy), true)
-      case None -> ()
-    }
-    case _ -> ()
-  }
-}
-
 // The bracket literal `e` is, under any parentheses.
 func bracketLiteralOf(e: in Expr): Option[Expr] {
   match e.kind {
@@ -17321,122 +16885,14 @@ func bracketLiteralOf(e: in Expr): Option[Expr] {
   }
 }
 
-// Record the list literal `lit` in `SymbolTable.listLiteralTypeSites` at the
-// type `t`, which may name the enclosing function's type parameters
-// (`Lyric.Mono` substitutes them when it specialises the body); a type the
-// join leaves open (`[None, None]`) is left as written.  `shapeRequired`
-// marks a literal whose position alone fixes its shape
-// (`recordSliceShapedElement`).
-func recordListLiteralSite(sc: in Scope, tbl: in SymbolTable, lit: in Expr, t: in Type, shapeRequired: in Bool): Unit {
-  val sp = lit.span
-  if isNoSourceSpan(sp) or sp.endPos.offset <= sp.startPos.offset {
-    return
-  }
-  if not typeIsClosedOver(t, sc.genericNames) {
-    return
-  }
-  match typeExprForOpenBinding(tbl, t, sp, sc.genericNames) {
-    case Some(te) -> {
-      val key = recordCopySiteKey(sp)
-      val rendered = renderType(t)
-      match mapGet(tbl.listLiteralTypeSites, key) {
-        case Some(prev) -> if prev.conflicting and not (shapeRequired and prev.rendered == "") {
-          // (A literal its position built, withdrawn by `noteListLiteralInListContext`
-          // before the enclosing literal names its shape, takes that shape.)
-          ()
-        } else if prev.conflicting {
-          tbl.listLiteralTypeSites.remove(key)
-          tbl.listLiteralTypeSites.add(
-            key,
-            ListLiteralTypeSite(
-              literalType = te,
-              rendered = rendered,
-              conflicting = false,
-              startOffset = sp.startPos.offset,
-              shapeRequired = true
-            )
-          )
-        } else if prev.rendered != rendered {
-          markListLiteralConflicting(tbl, key, prev.literalType, prev.rendered, prev.startOffset)
-        } else if shapeRequired and not prev.shapeRequired {
-          tbl.listLiteralTypeSites.remove(key)
-          tbl.listLiteralTypeSites.add(
-            key,
-            ListLiteralTypeSite(
-              literalType = prev.literalType,
-              rendered = prev.rendered,
-              conflicting = false,
-              startOffset = prev.startOffset,
-              shapeRequired = true
-            )
-          )
-        }
-        case None -> tbl.listLiteralTypeSites.add(
-          key,
-          ListLiteralTypeSite(
-            literalType = te,
-            rendered = rendered,
-            conflicting = false,
-            startOffset = sp.startPos.offset,
-            shapeRequired = shapeRequired
-          )
-        )
-      }
-    }
-    case None -> ()
-  }
-}
-
-// A list literal checked where a `List` is expected (an annotated binding, a
-// `List` parameter or field) is built as that `List`, so it is never
-// recorded in `SymbolTable.listLiteralTypeSites`, even when another pass
-// typed it with nothing expected (#7818).
-func noteListLiteralInListContext(tbl: in SymbolTable, lit: in Expr): Unit {
-  val sp = lit.span
-  if isNoSourceSpan(sp) or sp.endPos.offset <= sp.startPos.offset {
-    return
-  }
-  val key = recordCopySiteKey(sp)
-  match mapGet(tbl.listLiteralTypeSites, key) {
-    case Some(prev) -> if not prev.conflicting {
-      markListLiteralConflicting(tbl, key, prev.literalType, prev.rendered, prev.startOffset)
-    }
-    case None -> markListLiteralConflicting(tbl, key, TypeExpr(kind = TUnit, span = sp), "", sp.startPos.offset)
-  }
-}
-
-func markListLiteralConflicting(
-  tbl: in SymbolTable,
-  key: in String,
-  te: in TypeExpr,
-  rendered: in String,
-  startOffset: in Int,
-): Unit {
-  if tbl.listLiteralTypeSites.containsKey(key) {
-    tbl.listLiteralTypeSites.remove(key)
-  }
-  tbl.listLiteralTypeSites.add(
-    key,
-    ListLiteralTypeSite(
-      literalType = te,
-      rendered = rendered,
-      conflicting = true,
-      startOffset = startOffset,
-      shapeRequired = false
-    )
-  )
-}
-
 // ── Operands the await / `?` hoist binds (#7823) ─────────────────────────────
 //
-// `Lyric.AwaitHoist` and `Lyric.Propagate`'s hoist bind every operand
-// evaluated before an `await` or a `?` in the same expression to a fresh
-// local.  The local had no annotation, so a backend with reified generics
+// `Lyric.Tir.AwaitHoist` binds every operand evaluated before an `await` or
+// a `?` in the same expression to a fresh local.  The local had no annotation, so a backend with reified generics
 // typed it from the value alone: `add(None, await f())` built the `None` as
 // an `Option<object>` and passed it where an `Option<int>` was expected.  The
 // operand's type here is its own type with each hole (`None`'s `T`, `Ok`'s
-// `E`) filled from the type its position expects; `Lyric.Mono` binds the
-// operand to a local of that type, and the hoist keeps the annotation.
+// `E`) filled from the type its position expects.
 // Record the operands of `es` evaluated before the last one containing an
 // `await` or a `?`: operand `i` has its own type `owns[i]` and sits where
 // `expected[i]` is expected (`TyError` when nothing is).  A tuple literal
@@ -17452,7 +16908,7 @@ func recordHoistedOperands(
   var last = -1
   var i = 0
   while i < es.count {
-    if HoistEngine.exprHasHoistHazard(es[i]) {
+    if exprHasHoistHazard(es[i]) {
       last = i
     }
     i = i + 1
@@ -17502,7 +16958,7 @@ func recordHoistedAssignValue(
     case EParen(_) -> true
     case _ -> false
   }
-  if stacks and HoistEngine.exprHasHoistHazard(value) {
+  if stacks and exprHasHoistHazard(value) {
     recordHoistOperandType(sc, tbl, value, valueType, targetType)
   }
 }
@@ -17757,7 +17213,7 @@ func recordHoistOperandTypeOver(
 // argument open (`Ok(2)`, whose error type only the other operand fixes, or a
 // bare `None`) is built at the type the comparison gives it, the other
 // operand's, so it and the value it is compared with are one runtime type
-// (#8144).  Recorded in `hoistOperandTypeSites`, which `Lyric.Mono` turns into
+// (#8144).  Recorded in `hoistOperandTypeSites`, which `Lyric.Tir.Build` turns into
 // a binding annotated with that type, as for an operand the hoist binds.
 func recordComparedConstructionType(sc: in Scope, tbl: in SymbolTable, e: in Expr, own: in Type, other: in Type): Unit {
   val builds = match e.kind { case ECall(_, _) -> true; case EPath(_) -> true; case _ -> false }
@@ -18094,7 +17550,7 @@ func openCallReceiver(sc: in Scope, fn: in Expr, memberRecvTy: in Option[Type]):
 func callArgsHaveHoistHazard(args: in List[CallArg]): Bool {
   var i = 0
   while i < args.count {
-    if HoistEngine.exprHasHoistHazard(callArgExpr(args[i])) {
+    if exprHasHoistHazard(callArgExpr(args[i])) {
       return true
     }
     i = i + 1
@@ -18363,9 +17819,8 @@ func recordHoistedCallArgs(
 // the arguments in parameter order, which is the same thing unless named
 // arguments are written out of that order (or before an omitted parameter
 // whose default has an effect).  When the difference is observable
-// (`Lyric.Parser.callArgsNeedSourceOrder`), the call is recorded in
-// `argOrderSites` and `Lyric.Mono.desugarCheckedFile` evaluates its
-// arguments into temporaries first, so every backend inherits the order.
+// (`Lyric.Parser.callArgsNeedSourceOrder`), the arguments bound ahead of the
+// call have their types recorded (`recordArgOrderOperandTypes`).
 // Whether evaluating `e` as an argument can neither cause nor observe an
 // effect: `Lyric.Parser.exprIsInert`, where a local name is inert only when
 // it can never be reassigned.  `self` is the call's own receiver binding.
@@ -18401,8 +17856,7 @@ func argIsPlace(e: in Expr): Bool {
 }
 
 // Whether the place `e` has an index that is not a literal (`xs[i()]`,
-// `r.xs[j].v`): `Lyric.Mono.bindPlaceIndicesMono` evaluates each such index
-// into a temporary at the place's position.
+// `r.xs[j].v`): such an index is evaluated at the place's position.
 func placeHasComputedIndex(e: in Expr): Bool {
   match e.kind {
     case EParen(inner) -> placeHasComputedIndex(inner)
@@ -18419,7 +17873,7 @@ func placeHasComputedIndex(e: in Expr): Bool {
   }
 }
 
-// A literal or a negated literal, which `bindPlaceIndicesMono` leaves in place.
+// A literal or a negated literal, whose evaluation order is unobservable.
 func exprIsLiteralIndex(e: in Expr): Bool {
   match e.kind {
     case ELiteral(_) -> true
@@ -18444,8 +17898,8 @@ func callArgsHaveNamed(args: in List[CallArg]): Bool {
   false
 }
 
-// Record the call at `callSpan` in `argOrderSites` when its arguments must be
-// evaluated into temporaries to run in source order.  `slotNames` are the
+// Record the types of the operands a call evaluates ahead of itself to run in
+// source order (`SymbolTable.hoistOperandTypeSites`).  `slotNames` are the
 // parameters (or fields) the arguments pair with, `defaultEffect[k]` whether
 // leaving out parameter `k` runs a default that may cause or observe an
 // effect, `byRef[k]` whether parameter `k` is `out`/`inout`, and
@@ -18454,30 +17908,16 @@ func callArgsHaveNamed(args: in List[CallArg]): Bool {
 // `@pure` functions, whose order is unobservable, and is left alone.
 //
 // A call that passes a place to an `out`/`inout` parameter and has a `?` or
-// `await` in an argument is recorded too, in whatever order its arguments
-// are written (#8171).  The `?` and `await` hoists bind every operand
-// evaluated before such an argument to a fresh local, and a local bound to
-// the place is a copy: the callee would write the copy, never the caller's
-// variable, field or element.  Here the arguments run into temporaries in
-// source order instead, the place stays in the call, and the call itself no
-// longer has an argument the hoists need to move.
+// `await` in an argument counts too, in whatever order its arguments are
+// written (#8171): a local bound to the place would be a copy, so the other
+// arguments run ahead and the place stays in the call.
 //
-// A call that passes an element of an array (`a[i]`, `r.a[i][j]`) to an
-// `out`/`inout` parameter is recorded too (#8180): every argument that is
-// not inert runs into a temporary in source order, the element's computed
-// indices at its own turn, and then the element is copied into a temporary
-// that the call writes and that is stored back into the element after it,
-// so each index runs once and the write lands on the element on every
-// target.  The copy is made after every argument has run, as the JVM fills
-// the holder of any `out`/`inout` place; `resultTy` is the call's result
-// type, which says whether the call's value is kept across the store and is
-// the annotation of the temporary that keeps it when it is a generic
-// instantiation (#7823).  `resultIsTask` is set for an `async` or generator
-// callee, whose call yields its task or sequence rather than `resultTy`.
-func recordArgOrderSite(
+// So does a call that passes an element of an array (`a[i]`, `r.a[i][j]`) to
+// an `out`/`inout` parameter (#8180): every argument that is not inert runs
+// in source order.
+func recordArgOrderOperandTypes(
   sc: in Scope,
   tbl: in SymbolTable,
-  callSpan: in Span,
   fn: in Expr,
   args: in List[CallArg],
   argTypes: in List[Type],
@@ -18486,8 +17926,6 @@ func recordArgOrderSite(
   byRef: in List[Bool],
   expected: in List[Type],
   recvTy: in Option[Type],
-  resultTy: in Type,
-  resultIsTask: in Bool,
 ): Unit {
   if sc.contractDepth.count > 0 {
     return
@@ -18513,7 +17951,6 @@ func recordArgOrderSite(
     k = k + 1
   }
   val bound: List[Bool] = newList()
-  val elemCopy: List[Bool] = newList()
   var placeByRef = false
   var hasElem = false
   i = 0
@@ -18526,7 +17963,6 @@ func recordArgOrderSite(
     if isElem {
       hasElem = true
     }
-    elemCopy.add(isElem)
     bound.add(if argByRef[i] { not argIsPlace(ae) } else { not argIsInert(sc, ae) })
     i = i + 1
   }
@@ -18536,8 +17972,7 @@ func recordArgOrderSite(
   }
   // Written in parameter order, the call needs temporaries only up to the
   // last argument holding a `?` or `await`, or the last by-reference place
-  // with an index the rewrite evaluates into a temporary
-  // (`bindPlaceIndicesMono`), whichever comes later: the arguments after
+  // with a computed index, whichever comes later: the arguments after
   // both run after them either way, while an argument left in the call
   // before such an index would run after it.
   if not reordered and not hasElem {
@@ -18545,7 +17980,7 @@ func recordArgOrderSite(
     i = 0
     while i < args.count {
       val ae = callArgExpr(args[i])
-      if HoistEngine.exprHasHoistHazard(ae) or (argByRef[i] and placeHasComputedIndex(ae)) {
+      if exprHasHoistHazard(ae) or (argByRef[i] and placeHasComputedIndex(ae)) {
         lastNeed = i
       }
       i = i + 1
@@ -18565,83 +18000,22 @@ func recordArgOrderSite(
     }
     i = i + 1
   }
-  var bindRecv = false
   match fn.kind {
     case EMember(recv, _) -> match recvTy {
       case Some(rt) -> if not argIsInert(sc, recv) and not argIsPlace(recv) {
-        bindRecv = true
         recordHoistOperandType(sc, tbl, recv, rt, tyErrorSilent())
       }
       case None -> ()
     }
     case _ -> ()
   }
-  val key = recordCopySiteKey(callSpan)
-  if tbl.argOrderSites.containsKey(key) {
-    tbl.argOrderSites.remove(key)
-  }
-  val elemTypes: List[TypeExpr] = newList()
-  val elemTyped: List[Bool] = newList()
-  i = 0
-  while i < args.count {
-    val ae = callArgExpr(args[i])
-    val te: Option[TypeExpr] = if elemCopy[i] and i < argTypes.count {
-      typeExprForOpenBinding(tbl, argTypes[i], ae.span, sc.genericNames)
-    } else {
-      None
-    }
-    match te {
-      case Some(t) -> {
-        elemTypes.add(t)
-        elemTyped.add(true)
-      }
-      case None -> {
-        elemTypes.add(TypeExpr(kind = TUnit, span = ae.span))
-        elemTyped.add(false)
-      }
-    }
-    i = i + 1
-  }
-  val resultKind = if resultIsTask {
-    0
-  } else {
-    match unrefine(resultTy) {
-      case TyPrim(pt) -> match pt { case PtUnit -> 1; case PtNever -> 2; case _ -> 0 }
-      case _ -> 0
-    }
-  }
-  val resultTe: Option[TypeExpr] = if hasElem and not resultIsTask and typeMentionsGenericInst(resultTy) and typeIsClosedOver(resultTy, sc.genericNames) {
-    typeExprForOpenBinding(tbl, resultTy, callSpan, sc.genericNames)
-  } else {
-    None
-  }
-  val resultTypes: List[TypeExpr] = newList()
-  match resultTe {
-    case Some(t) -> resultTypes.add(t)
-    case None -> ()
-  }
-  tbl.argOrderSites.add(
-    key,
-    ArgOrderSite(
-      bound = bound,
-      byRef = argByRef,
-      bindRecv = bindRecv,
-      startOffset = callSpan.startPos.offset,
-      elemCopy = elemCopy,
-      elemTypes = elemTypes,
-      elemTyped = elemTyped,
-      resultKind = resultKind,
-      resultType = resultTypes
-    )
-  )
 }
 
-// `recordArgOrderSite` for a call to `sig`, whose parameters the arguments
-// pair with as `checkCallArgsAgainstSig` pairs them.
-func recordSigArgOrderSite(
+// `recordArgOrderOperandTypes` for a call to `sig`, whose parameters the
+// arguments pair with as `checkCallArgsAgainstSig` pairs them.
+func recordSigArgOrderOperandTypes(
   sc: in Scope,
   tbl: in SymbolTable,
-  callSpan: in Span,
   fn: in Expr,
   args: in List[CallArg],
   argTypes: in List[Type],
@@ -18657,31 +18031,16 @@ func recordSigArgOrderSite(
     defaultEffect.add(p.hasDefault and not p.defaultInert)
     byRef.add(modeNeedsLValue(p.mode))
   }
-  recordArgOrderSite(
-    sc,
-    tbl,
-    callSpan,
-    fn,
-    args,
-    argTypes,
-    names,
-    defaultEffect,
-    byRef,
-    expected,
-    recvTy,
-    instantiateReturnType(sig, 0, args, argTypes),
-    sig.isAsync or sig.isGenerator
-  )
+  recordArgOrderOperandTypes(sc, tbl, fn, args, argTypes, names, defaultEffect, byRef, expected, recvTy)
 }
 
-// `recordArgOrderSite` for the construction `fn(args)` of `ctorTy`: a
+// `recordArgOrderOperandTypes` for the construction `fn(args)` of `ctorTy`: a
 // record, exposed record, opaque or protected type (`ctorSym`) or a union
 // case (`caseSym`), whose fields the arguments pair with by name and then
 // in order.  A union case's fields have no defaults.
-func recordCtorArgOrderSite(
+func recordCtorArgOrderOperandTypes(
   sc: in Scope,
   tbl: in SymbolTable,
-  callSpan: in Span,
   fn: in Expr,
   args: in List[CallArg],
   argTypes: in List[Type],
@@ -18715,21 +18074,7 @@ func recordCtorArgOrderSite(
     case None -> newList()
   }
   val noRecv: Option[Type] = None
-  recordArgOrderSite(
-    sc,
-    tbl,
-    callSpan,
-    fn,
-    args,
-    argTypes,
-    names,
-    defaultEffect,
-    byRef,
-    expected,
-    noRecv,
-    ctorTy,
-    false
-  )
+  recordArgOrderOperandTypes(sc, tbl, fn, args, argTypes, names, defaultEffect, byRef, expected, noRecv)
 }
 
 // The construction `fn(args)` of `ctorTy`: each argument is expected to have
@@ -19054,7 +18399,7 @@ func recordExplicitTypeArgCall(
   if hazard {
     recordHoistedCallArgs(sc, tbl, args, argTypes, expected)
   }
-  recordSigArgOrderSite(sc, tbl, callSpan, fn, args, argTypes, sig, expected, noRecv)
+  recordSigArgOrderOperandTypes(sc, tbl, fn, args, argTypes, sig, expected, noRecv)
 }
 
 // The types the explicit type arguments of the callee `fn` give `sig`'s type
@@ -19585,7 +18930,7 @@ func byRefReceiverProblem(
 // `array[N, T]` is a place (whether its array may be written is T0157's
 // business); an element of a `List`, `Map`, slice, `String` or extern type is
 // not one (docs/01 §2.7): the call is lowered as a copy into a temporary and
-// a store back into the element (`Lyric.Mono.argOrderCallMono`), and a host
+// a store back into the element, and a host
 // collection may change length or key set while the callee runs.
 func elementByRefProblem(sc: in Scope, tbl: in SymbolTable, sigs: in Map[String, ResolvedSignature], e: in Expr): String {
   match peelParens(e).kind {
@@ -19605,7 +18950,7 @@ func elementByRefProblem(sc: in Scope, tbl: in SymbolTable, sigs: in Map[String,
 
 // Whether `e` is an element of a place (`a[i]`, `r.a[i][j]`): passed to an
 // `out`/`inout` parameter, it is copied into a temporary the call writes and
-// stored back after the call (`Lyric.Mono.argOrderCallMono`, #8180).
+// stored back after the call (#8180).
 func argIsElementPlace(e: in Expr): Bool {
   match peelParens(e).kind {
     case EIndex(_, _) -> argIsPlace(e)
@@ -19739,7 +19084,7 @@ func recordDottedGenericMethodCall(
 // A call to a value-generic function binds each value generic parameter
 // that sizes an array parameter to the length of the array argument (D167
 // item 6), or to the length the call gives explicitly (`total[3](a)`),
-// records an inferred binding for `Lyric.Mono`, and gives the result type
+// records an inferred binding for `Lyric.Tir.Mono`, and gives the result type
 // those lengths.  Two arguments binding one parameter to different lengths,
 // or an argument whose length is not the explicit one, is T0043; a parameter
 // neither the arguments nor the call give a length is T0110.
@@ -19753,7 +19098,6 @@ func bindValueGenericCall(
 ): Type {
   val decl = match valueGenericCallee(tbl, fn, args.count) { case Some(d) -> d; case None -> return instRet }
   val vps = valueGenericNames(decl.generics)
-  val isExplicit = explicitGenericArgs(fn).count > 0
   val bound = explicitValueGenericBindings(tbl, decl, fn)
   val explicitNames = mapKeys(bound)
   val paramNames: List[String] = newList()
@@ -19807,12 +19151,6 @@ func bindValueGenericCall(
       return tyErrorSilent()
     }
     return instRet
-  }
-  if not isExplicit and not isNoSourceSpan(fn.span) {
-    val key = recordCopySiteKey(fn.span)
-    if not tbl.valueGenericCallSites.containsKey(key) {
-      tbl.valueGenericCallSites.add(key, bound)
-    }
   }
   match decl.ret {
     case Some(rte) -> withBoundArrayLengths(rte, instRet, vps, bound)
@@ -20866,8 +20204,7 @@ func fieldTypeKeepingBinders(tbl: in SymbolTable, recv: in Type, name: in String
   }
 }
 
-// Whether a call's callee `fn` evaluates to a function value (see
-// `recordFuncValueCall`).  A member callee is one only when the receiver's
+// Whether a call's callee `fn` evaluates to a function value.  A member callee is one only when the receiver's
 // record declares a field of that name (a builtin or method is called by
 // name); a bare name only when it is a local binding in scope.
 func calleeIsFuncValue(
@@ -21283,7 +20620,6 @@ func inferExprCore(
         joined = joinOpenTypes(joined, elemTs[k])
         k = k + 1
       }
-      recordListLiteralType(sc, tbl, e, TySlice(element = joined), elems)
       var ni = 0
       while ni < elems.count {
         noteCallExpected(tbl, elems[ni], joined)
@@ -21354,7 +20690,7 @@ func inferExprCore(
       }
       // The hoist binds the left operand of an eagerly evaluated operator
       // whose right one awaits (#7823); its type is the right one's.
-      if not binopShortCircuits(op) and HoistEngine.exprHasHoistHazard(r) {
+      if not binopShortCircuits(op) and exprHasHoistHazard(r) {
         recordHoistOperandType(sc, tbl, l, lt, rt)
         recordHoistedComposite(sc, tbl, r, rt, lt)
       }
@@ -21679,7 +21015,7 @@ func inferExprCore(
       }
       // Record `.copy(field = value, ...)` (docs/01 §2.4): a
       // non-destructive update of a record value, checked here and rewritten
-      // into a full constructor call by `Lyric.Mono`.
+      // into a full constructor call by `Lyric.Tir.Build`.
       match fn.kind {
         case EMember(copyRecv, copyName) -> if copyName == "copy" {
           val copyRecvTy = match cachedRecvType { case Some(t) -> t; case None -> inferExpr(sc, tbl, sigs, diag, copyRecv) }
@@ -22188,7 +21524,7 @@ func inferExprCore(
       // by-reference argument (#8179): never hoisted into a temporary.
       // A call receiver whose own type leaves a type argument open
       // (`emptyCell().orDefault(5)`) is typed the same way with no `await` in
-      // the arguments, so `Lyric.Mono` need not infer the generic callee's
+      // the arguments, so `Lyric.Tir.Mono` need not infer the generic callee's
       // type arguments from the call alone (#8038).
       val hoistHazard = callArgsHaveHoistHazard(args)
       if isMemberCallee and (hoistHazard or openCallReceiver(sc, fn, memberRecvTy)) and not isRewrittenDotPick(tbl, methodPick, fn, memberRecvTy) {
@@ -22293,10 +21629,9 @@ func inferExprCore(
           checkContractCallPure(sc, diag, sig, fn, e.span)
           checkCallArgsAgainstSig(sc, tbl, sigs, diag, sig, args, argTypes, e.span)
           if callArgsHaveNamed(args) or callArgsHaveHoistHazard(args) or callArgsHaveElementPlace(args) {
-            recordSigArgOrderSite(
+            recordSigArgOrderOperandTypes(
               sc,
               tbl,
-              e.span,
               fn,
               args,
               argTypes,
@@ -22345,16 +21680,11 @@ func inferExprCore(
               // The call is the method call `x.m(args)`: its callee and shape under the call's node, which the
               // typed IR builder reads as it does for a call written that way.
               recordMethodCalleeNode(tbl, e.nodeId, Some(value = MethodCallPick(sig = bm, fullSig = None)), argTypes[0], member)
-              val siteKey = recordCopySiteKey(e.span)
-              if tbl.argOrderSites.containsKey(siteKey) {
-                tbl.argOrderSites.remove(siteKey)
-              }
               if callArgsHaveNamed(restArgs) or callArgsHaveHoistHazard(restArgs) or callArgsHaveElementPlace(restArgs) {
                 val asMember = Expr(kind = EMember(receiver = callArgExpr(args[0]), memberName = member), span = fn.span)
-                recordSigArgOrderSite(
+                recordSigArgOrderOperandTypes(
                   sc,
                   tbl,
-                  e.span,
                   asMember,
                   restArgs,
                   restTypes,
@@ -22393,10 +21723,7 @@ func inferExprCore(
               }
             }
           }
-          // A generic call's result type is evidence for `Lyric.Mono` where
-          // it cannot infer the call's type arguments itself (#7865).
           if sig.generics.count > 0 {
-            recordResultTypeAt(tbl, instRet, e.span)
             // A result no argument fixes (`default()`, typed by where it is
             // used) is an erased generic value, not an unreported error.
             if isSilentTyError(instRet) {
@@ -22414,7 +21741,7 @@ func inferExprCore(
             noteUnsolvedCaseCtor(sc, tbl, fn, caseSym, args, argTypes, caseTy, e.span)
             noteCtorArgFlows(sc, tbl, fn, args, caseTy)
             recordCtorArgOperandTypes(sc, tbl, fn, args, argTypes, caseTy)
-            recordCtorArgOrderSite(sc, tbl, e.span, fn, args, argTypes, caseSym, caseTy)
+            recordCtorArgOrderOperandTypes(sc, tbl, fn, args, argTypes, caseSym, caseTy)
             caseTy
           }
           case None -> match constructorSymbolOf(tbl, fn) {
@@ -22426,7 +21753,7 @@ func inferExprCore(
               noteArrayStores(tbl, args, argTypes)
               noteCtorArgFlows(sc, tbl, fn, args, ctorTy)
               recordCtorArgOperandTypes(sc, tbl, fn, args, argTypes, ctorTy)
-              recordCtorArgOrderSite(sc, tbl, e.span, fn, args, argTypes, ctorSym, ctorTy)
+              recordCtorArgOrderOperandTypes(sc, tbl, fn, args, argTypes, ctorSym, ctorTy)
               ctorTy
             }
             // #6838: the callee names a union/enum TYPE itself, not one of its
@@ -22522,9 +21849,9 @@ func inferExprCore(
                             val noSegs: List[String] = newList()
                             val plainCallee = Expr(kind = EPath(path = ModulePath(segments = noSegs, span = fn.span)), span = fn.span)
                             val noRecvTy: Option[Type] = None
-                            recordSigArgOrderSite(sc, tbl, e.span, plainCallee, fullArgs, fullArgTypes, fullS, fullExpected, noRecvTy)
+                            recordSigArgOrderOperandTypes(sc, tbl, plainCallee, fullArgs, fullArgTypes, fullS, fullExpected, noRecvTy)
                           }
-                          case None -> recordSigArgOrderSite(sc, tbl, e.span, fn, args, argTypes, mp.sig, mpExpected, memberRecvTy)
+                          case None -> recordSigArgOrderOperandTypes(sc, tbl, fn, args, argTypes, mp.sig, mpExpected, memberRecvTy)
                         }
                       }
                     }
@@ -22686,7 +22013,6 @@ func inferExprCore(
                             }
                             k = k + 1
                           }
-                          recordFuncValueCall(sc, tbl, fn, memberRecvTy, memberName, fnT, args.count, e.span)
                           if callArgsHaveHoistHazard(args) {
                             recordHoistedCallArgs(sc, tbl, args, argTypes, paramTypes)
                           }
@@ -22806,7 +22132,6 @@ func inferExprCore(
       // its declared type.  A name a local shadows is a value, not the block.
       match configFieldReadType(sc, tbl, recv, name) {
         case Some(ct) -> {
-          recordResultTypeAt(tbl, ct, e.span)
           return ct
         }
         case None -> ()
@@ -23060,7 +22385,6 @@ func inferExprCore(
       } else {
         readTy
       }
-      recordResultTypeAt(tbl, typedRead, e.span)
       typedRead
     }
 
@@ -23082,7 +22406,6 @@ func inferExprCore(
     case ESpawn(inner) -> {
       val result = inferExpr(sc, tbl, sigs, diag, inner)
       checkSpawnSendable(sc, tbl, diag, inner)
-      recordTaskHandleTypeAt(tbl, result, e.span)
       taskType(result)
     }
     case EOld(inner) -> inferExpr(sc, tbl, sigs, diag, inner)
@@ -23122,7 +22445,7 @@ func inferExprCore(
       // (#7850).
       var hoistIdx = 0
       while hoistIdx < indices.count {
-        if HoistEngine.exprHasHoistHazard(indices[hoistIdx]) {
+        if exprHasHoistHazard(indices[hoistIdx]) {
           recordHoistOperandType(sc, tbl, recvE, rt, tyErrorSilent())
           hoistIdx = indices.count
         } else {
@@ -23510,6 +22833,7 @@ func inferLambda(
     selfChecked = sc.selfChecked,
     selfType = sc.selfType,
     contractDepth = sc.contractDepth,
+    isLambdaBody = true,
     bounds = sc.bounds
   )
   match declaredRet {
@@ -23572,7 +22896,7 @@ func inferLambda(
 
 // A lambda body's value that is a bracket literal (or an `if` / `match` whose
 // branches hold one) checked against the lambda's declared return type `rt` is
-// recorded at the shape `rt` gives it, so `Lyric.Mono` binds it through a local
+// recorded at the shape `rt` gives it, so `Lyric.Tir.Build` binds it through a local
 // annotated with that type (`hoistOperandTypedMono`) and every backend builds a
 // `List[T]` of the right element width (#7878).
 func recordLambdaTailShape(
@@ -23591,21 +22915,6 @@ func recordLambdaTailShape(
   }
 }
 
-// Record the types the unannotated parameters of the lambda at `sp` took from
-// the function type expected of it (see `SymbolTable.lambdaParamTypeSites`,
-// #7865).  A parameter whose type is not closed (an unbound type parameter,
-// an error) or has no source spelling here is left unannotated; two checks of
-// one lambda that type a parameter differently are `conflicting`.
-func recordLambdaParamTypes(tbl: in SymbolTable, ps: in List[LambdaParam], lt: in Type, sp: in Span): Unit {
-  if isNoSourceSpan(sp) or sp.endPos.offset <= sp.startPos.offset {
-    return
-  }
-  match lt {
-    case TyFunction(pts, _, _) -> recordLambdaParamTypesOf(tbl, ps, pts, sp)
-    case _ -> ()
-  }
-}
-
 // Record whether the lambda at `sp`, checked as `lt`, returns `Unit`
 // (`SymbolTable.lambdaUnitSites`).  A lambda checked more than once keeps
 // `true` only while every check agrees.
@@ -23621,57 +22930,6 @@ pub func recordLambdaUnitSite(tbl: in SymbolTable, lt: in Type, sp: in Span): Un
   match mapGet(tbl.lambdaUnitSites, key) {
     case Some(prev) -> if prev and not isUnit { tbl.lambdaUnitSites.remove(key); tbl.lambdaUnitSites.add(key, false) }
     case None -> tbl.lambdaUnitSites.add(key, isUnit)
-  }
-}
-
-func recordLambdaParamTypesOf(tbl: in SymbolTable, ps: in List[LambdaParam], pts: in List[Type], sp: in Span): Unit {
-  if pts.count != ps.count {
-    return
-  }
-  val tes: List[TypeExpr] = newList()
-  val known: List[Bool] = newList()
-  var rendered = ""
-  var anyKnown = false
-  var i = 0
-  while i < ps.count {
-    var te = TypeExpr(kind = TUnit, span = sp)
-    var isKnown = false
-    match ps[i].ty {
-      case Some(_) -> ()
-      case None -> if typeIsClosed(pts[i]) {
-        match typeExprForRef(tbl, pts[i], sp) {
-          case Some(pte) -> {
-            te = pte
-            isKnown = true
-          }
-          case None -> ()
-        }
-      }
-    }
-    tes.add(te)
-    known.add(isKnown)
-    rendered = rendered + (if isKnown { renderType(pts[i]) } else { "_" }) + ";"
-    if isKnown {
-      anyKnown = true
-    }
-    i = i + 1
-  }
-  if not anyKnown {
-    return
-  }
-  val key = recordCopySiteKey(sp)
-  match mapGet(tbl.lambdaParamTypeSites, key) {
-    case Some(prev) -> if prev.rendered != rendered and not prev.conflicting {
-      tbl.lambdaParamTypeSites.remove(key)
-      tbl.lambdaParamTypeSites.add(
-        key,
-        LambdaParamTypesSite(paramTypes = prev.paramTypes, known = prev.known, rendered = prev.rendered, conflicting = true)
-      )
-    }
-    case None -> tbl.lambdaParamTypeSites.add(
-      key,
-      LambdaParamTypesSite(paramTypes = tes, known = known, rendered = rendered, conflicting = false)
-    )
   }
 }
 
@@ -24641,7 +23899,6 @@ func inferExprExpectedCore(
     case ELambda(ps, body) -> match unrefine(expected) {
       case TyFunction(eps, eret, _) -> {
         val lt = inferLambda(sc, tbl, sigs, diag, ps, body, eps, Some(value = eret))
-        recordLambdaParamTypes(tbl, ps, lt, e.span)
         recordLambdaUnitSite(tbl, lt, e.span)
         lt
       }
@@ -24856,14 +24113,12 @@ func inferExprExpectedCore(
         // codegen actually constructs, never a same-named local shadow.
         val isStdList = isStdCollectionsHostType(tbl, eid, "List")
         if isStdList and eargs.count == 1 {
-          noteListLiteralInListContext(tbl, e)
           val elemTy = eargs[0]
           val elemOwn: List[Type] = newList()
           val elemAt: List[Type] = newList()
           var li = 0
           while li < elems.count {
             val et = inferExprExpected(sc, tbl, sigs, diag, elems[li], elemTy)
-            recordSliceShapedElement(sc, tbl, elems[li], elemTy)
             elemOwn.add(et)
             elemAt.add(elemTy)
             recordWideningSite(tbl, elemTy, et, elems[li], false)
@@ -24904,7 +24159,6 @@ func inferExprExpectedCore(
         var ai = 0
         while ai < elems.count {
           val et = inferExprExpected(sc, tbl, sigs, diag, elems[ai], elemTy)
-          recordSliceShapedElement(sc, tbl, elems[ai], elemTy)
           recordWideningSite(tbl, elemTy, et, elems[ai], false)
           noteRangeSlot(tbl, elemTy, elems[ai], "element")
           if not argSatisfiesParam(tbl, elemTy, et) {
@@ -24918,9 +24172,6 @@ func inferExprExpectedCore(
             )
           }
           ai = ai + 1
-        }
-        if not typeMentionsGenericInst(elemTy) {
-          noteListLiteralInListContext(tbl, e)
         }
         val litKey = recordCopySiteKey(e.span)
         if not tbl.arrayLiteralSites.containsKey(litKey) {
@@ -24941,7 +24192,6 @@ func inferExprExpectedCore(
         var si = 0
         while si < elems.count {
           val et = inferExprExpected(sc, tbl, sigs, diag, elems[si], elemTy)
-          recordSliceShapedElement(sc, tbl, elems[si], elemTy)
           recordWideningSite(tbl, elemTy, et, elems[si], false)
           if not argSatisfiesParam(tbl, elemTy, et) {
             diag.add(
@@ -24955,12 +24205,6 @@ func inferExprExpectedCore(
           }
           si = si + 1
         }
-        // Each element widens to the slice's element type here, which the
-        // literal's own bottom-up type (`slice[Int]` for a `slice[Long]`
-        // position) does not say: the position builds it, not a recorded type.
-        if not typeMentionsGenericInst(TySlice(element = elemTy)) {
-          noteListLiteralInListContext(tbl, e)
-        }
         TySlice(element = elemTy)
       } else {
         // The literal is typed bottom-up, but each element is still a value
@@ -24970,14 +24214,7 @@ func inferExprExpectedCore(
             noteCallExpected(tbl, el, elemTy)
           }
         }
-        val own = inferExpr(sc, tbl, sigs, diag, e)
-        // The position names the slice type, which a backend builds the literal
-        // at: leave it out of `listLiteralTypeSites` unless its element type
-        // holds a generic instantiation (`recordListLiteralType`).
-        if not typeMentionsGenericInst(own) {
-          noteListLiteralInListContext(tbl, e)
-        }
-        own
+        inferExpr(sc, tbl, sigs, diag, e)
       }
       case _ -> inferExpr(sc, tbl, sigs, diag, e)
     }
@@ -25777,7 +25014,6 @@ func literalArgSatisfiesParam(tbl: in SymbolTable, fieldTy: in Type, argTy: in T
       case TyUser(pid, _, pArgs) -> {
         val isStdList = isStdCollectionsHostType(tbl, pid, "List")
         if isStdList and pArgs.count == 1 {
-          noteListLiteralInListContext(tbl, argExpr)
           match unrefine(elemTy) {
             case TyError(_) -> true
             case _ -> argSatisfiesParam(tbl, pArgs[0], elemTy)

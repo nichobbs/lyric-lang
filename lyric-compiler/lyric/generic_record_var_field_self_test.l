@@ -118,7 +118,7 @@ test "generic record: two sequential String writes both take effect" {
 }
 
 // ── Non-generic function, generic record (isolate the field-write path
-// from the `Lyric.Mono` monomorphizer, #7663) ────────────────────────────
+// from the the former AST monomorphiser monomorphizer, #7663) ────────────────────────────
 func overwriteConcrete(seed: in Int, other: in Int): Int {
   val box = MyBox(value = seed)
   box.value = other

@@ -39,7 +39,7 @@
 //!   - the #5606 operand-stack family (second-argument and both-argument
 //!     spawn joins, constructor/method-call arguments, nested awaits,
 //!     interpolation segments, list elements, index expressions, `while`
-//!     conditions), which the `Lyric.AwaitHoist` middle-end pass rewrites
+//!     conditions), which the `Lyric.Tir.AwaitHoist` middle-end pass rewrites
 //!     into hoisted `val` bindings on every target;
 //!   - a scope body that panics while a spawned task is still running: the
 //!     Throwable propagates instead of hanging in the executor close
@@ -232,7 +232,7 @@ async func awaitInCallArg(a: in Int, b: in Int): Int {
 }
 
 // ── #5606: operand-stack values live across an await ─────────────────────────
-// Before the statement-level await hoist (`Lyric.AwaitHoist`, the last
+// Before the statement-level await hoist (`Lyric.Tir.AwaitHoist`, the last
 // middle-end pass), any await in an operand position with values already
 // evaluated — a second-argument spawn join (`combineTwo(5, await t)`), two
 // joins in one argument list, a constructor argument, a method-call argument

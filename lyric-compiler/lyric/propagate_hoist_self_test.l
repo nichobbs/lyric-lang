@@ -1,13 +1,13 @@
 //! propagate_hoist_self_test.l — dedicated regression test for the `?`
-//! operand-position hoist in `Lyric.Propagate` (#6448).
+//! operand-position hoist in `Lyric.Tir.Propagate` (#6448).
 //!
 //! `?` in a method-call argument (the receiver is a stacked operand ahead of
 //! it) or a non-first argument of a free call desugars — via the pre-existing
 //! `e?` -> `match ... case Err(x) -> { return Err(x) }` rewrite — into an
 //! expression-position early return that fires with operands already pushed
 //! on the evaluation stack: `InvalidProgramException` on MSIL, inconsistent
-//! stackmap frames on JVM.  `Lyric.Propagate`'s statement-level hoist
-//! (mirroring `Lyric.AwaitHoist`, #5606) rewrites these shapes into hoisted
+//! stackmap frames on JVM.  `Lyric.Tir.Propagate`'s statement-level hoist
+//! (mirroring `Lyric.Tir.AwaitHoist`, #5606) rewrites these shapes into hoisted
 //! `val` bindings BEFORE the match rewrite, so the early return lands as a
 //! safe statement-level initializer on both targets.
 //!
@@ -26,7 +26,7 @@
 //!
 //! #6458 addendum: a `?` reachable only through a value-position `try`
 //! expression used as a stacked call argument (`xs.add(try { e? } catch …)`)
-//! is covered too — verified NOT to be a gap (see `propagate.l`'s §2b module
+//! is covered too — verified NOT to be a gap (see the `?` lowering's §2b module
 //! doc).
 //!
 //! #6471 addendum: a `try` expression with NO `?` anywhere still crashed in
@@ -35,7 +35,7 @@
 //! `VerifyError` on JVM) because nothing gated the hoist on an `STry`'s mere
 //! PRESENCE, only on a `?` found inside one.  Fixed by broadening
 //! `phHasHazardStmt`'s `STry` case (renamed from `phHasPropStmt`, see
-//! `propagate.l`'s §2b module doc) to report a hazard unconditionally.  The
+//! D-progress-762) to report a hazard unconditionally.  The
 //! previously-uncompilable shapes below are now embedded directly in this
 //! shared `@test_module`, since they compile validly post-fix.
 //!
@@ -667,7 +667,7 @@ test "try-expression call argument: ? inside the try body still propagates Err (
 //    the fix, embedding any of the cases below would crash the whole module
 //    at method-load time (`InvalidProgramException` on MSIL, `VerifyError`
 //    on JVM), so none of them could live in this shared `@test_module`; see
-//    `propagate.l`'s §2b module doc for the standalone `lyric run` evidence
+//    D-progress-762 for the standalone `lyric run` evidence
 //    that motivated filing #6471 in the first place.  `phHasHazardStmt`'s
 //    `STry` case now reports presence unconditionally (not gated on a
 //    nested `?`), so the SAME `EBlock`-binds-the-whole-block rewrite #6458

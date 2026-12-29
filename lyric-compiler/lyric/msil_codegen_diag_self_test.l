@@ -142,7 +142,7 @@ func assertDiagAt(diags: in List[Diagnostic], code: in String, line: in Int, col
 }
 
 // ─── F0034: `impl` target resolves but is not a .NET interface ─────────────
-// Numbered F0034, not F0020, to avoid colliding with propagate.l's
+// Numbered F0034, not F0020, to avoid colliding with the `?` lowering's
 // pre-existing F0020 (`?` used in a function returning neither Result nor
 // Option) — see #6648.
 test "F0034: impl block against a non-interface extern type fails cleanly" {
@@ -340,7 +340,7 @@ test "F0024: impl target FQN typo (not in reference metadata) fails cleanly" {
 // A function with this shape is rejected at type-check time by T0067
 // (#2355/#3262), so it never reaches `lowerTryCatchExprMsil`.  That holds for
 // a generic function too since type parameters became rigid (D331): `T` is no
-// longer a wildcard that hides the mismatch until `Lyric.Mono` specialises
+// longer a wildcard that hides the mismatch until the former AST monomorphiser specialises
 // `wrap` for `Int`, so the Unit catch arm beside the `T` try body is T0067 at
 // the generic definition.  The codegen-level F0025 check
 // (`lowerTryCatchExprMsil`, the JVM `error[J004]` twin) stays as a backstop

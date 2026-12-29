@@ -19,6 +19,25 @@ import Lyric.Tir
 pub record IfTypeDecls {
   types: List[TTypeDecl]
   externFuncs: List[TExternFuncDecl]
+  /// The package's own functions, hidden ones included, with their parameters as written (a receiver too).  The
+  /// methods of a type are its `TTypeDecl.members`.
+  funcs: List[TMemberDecl] = newList()
+  /// The package's module values and their types.
+  values: List[IfValueType] = newList()
+  /// The `impl` blocks of the package's exported types.  An `impl`'s members are the interface's, so a consumer
+  /// takes their signatures from the interface's declaration at these arguments and this target.
+  impls: List[IfImplType] = newList()
+}
+
+pub record IfValueType {
+  name: String
+  ty: Ty
+}
+
+pub record IfImplType {
+  target: Ty
+  iface: SymbolId
+  ifaceArgs: List[Ty]
 }
 
 /// The declarations of `i`, whose symbols are those of `it`, the interner it was decoded with.  `Err` when the
@@ -42,6 +61,24 @@ pub func typeDeclsOfIface(i: in Iface, it: in DefPathInterner): Result[IfTypeDec
     }
   }
   for d in inOrder {
+    match d.detail {
+      case IfDImpl(_, iface, target) -> match iface {
+        case TNamed(sym, args) -> res.impls.add(
+          IfImplType(
+            target = target,
+            iface = sym,
+            ifaceArgs = args
+          )
+        )
+        case _ -> ()
+      }
+      case IfDFunc(_, _, _, _, _, _, _) -> if d.path.segments.count == 2 and isDottedSegment(d.path.segments[1]) {
+        addFunc(d, d.path.segments[0] + "." + segmentName(d.path.segments[1]), it, res)
+      }
+      case _ -> ()
+    }
+  }
+  for d in inOrder {
     if d.path.segments.count == 1 {
       val nested = match mapGet(children, defPathKey(d.path)) { case Some(ds) -> ds; case None -> newList() }
       match typeDeclOf(d, nested, it, errs) {
@@ -51,7 +88,10 @@ pub func typeDeclsOfIface(i: in Iface, it: in DefPathInterner): Result[IfTypeDec
           }
           res.types.add(td)
         }
-        case None -> match externFuncOf(d, it) { case Some(x) -> res.externFuncs.add(x); case None -> () }
+        case None -> match externFuncOf(d, it) {
+          case Some(x) -> res.externFuncs.add(x)
+          case None -> addValueOrFunc(d, it, res)
+        }
       }
     }
   }
@@ -231,6 +271,45 @@ func memberDeclOf(
     }
     case _ -> None
   }
+}
+
+/// A function or module value of `d`, which declares no type.
+func addValueOrFunc(d: in IfDecl, it: in DefPathInterner, res: in IfTypeDecls): Unit {
+  match d.detail {
+    case IfDFunc(_, _, _, _, _, _, _) -> addFunc(d, segmentName(d.path.segments[0]), it, res)
+    case IfDValue(ty, _, _) -> res.values.add(IfValueType(name = segmentName(d.path.segments[0]), ty = ty))
+    case _ -> ()
+  }
+}
+
+/// A function `name` of the package: a top-level one, or a `func Type.name`.
+func addFunc(d: in IfDecl, name: in String, it: in DefPathInterner, res: in IfTypeDecls): Unit {
+  match d.detail {
+    case IfDFunc(tps, ps, ret, isAsync, _, _, _) -> {
+      val params: List[TMemberParam] = newList()
+      for p in ps {
+        params.add(TMemberParam(name = p.name, mode = p.mode, ty = p.ty))
+      }
+      res.funcs.add(
+        TMemberDecl(
+          sym = internDefPath(it, d.path),
+          name = name,
+          typeParams = tps,
+          params = params,
+          ret = ret,
+          isAsync = isAsync,
+          hasBody = true,
+          isEntry = false
+        )
+      )
+    }
+    case _ -> ()
+  }
+}
+
+/// Whether the path segment names a `func Type.name` (`Symbols.dottedSegmentMark`).
+func isDottedSegment(segment: in String): Bool {
+  segment.substring(0, paramListStart(segment)).endsWith(dottedSegmentMark())
 }
 
 func externFuncOf(d: in IfDecl, it: in DefPathInterner): Option[TExternFuncDecl] {

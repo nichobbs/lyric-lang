@@ -366,7 +366,7 @@ the type checker (T0236, D1488), so it never reaches native.
 
 ## Generics (after monomorphization)
 
-`Lyric.Mono` produces concrete types with mangled names:
+The monomorphiser (`Lyric.Tir.Mono`) produces concrete types with mangled names:
 
 - `List[Int]` → `Lyric.List__Int`
 - `Map[String, Int]` → `Lyric.Map__String__Int`

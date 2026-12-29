@@ -1918,6 +1918,99 @@ test "cross-package non-function `pub alias` resolves via cctx.aliasTargets (#64
   )
 }
 
+// ─── Headers typed from the typed IR (docs/70 phase 4, #8894) ──────────────
+// Record, union and distinct-type headers are built from the resolved declarations: a generic type's parameters,
+// an alias imported from another package, a value type from a package the consumer never imports.
+test "type headers: generic type, imported alias and a type the consumer does not import (#8894)" {
+  val packages: List[ProjectPackagePayload] = newList()
+  packages.add(
+    mkPkg(
+      "Hdr.Base",
+      "package Hdr.Base\n" + "\n" + "pub type Score = Int range 0 ..= 100\n" + "pub record Point { x: Int; y: Int }\n"
+    )
+  )
+  packages.add(
+    mkPkg(
+      "Hdr.Lib",
+      "package Hdr.Lib\n" + "import Std.Core\n" + "import Std.Collections\n" + "import Hdr.Base\n" + "\n" +
+        "pub alias Scores = List[Score]\n" +
+        "pub record Box[T] { item: T; all: List[T]; arr: slice[T] }\n" +
+        "pub record Holder { at: Point; scores: Scores; box: Box[Score]; table: Map[String, Point] }\n" +
+        "pub union Shape[A] {\n  case One(value: A)\n  case Many(values: List[A], at: Point)\n}\n" +
+        "pub func mkHolder(): Holder {\n" +
+        "  val s: Score = Score.from(42)\n" +
+        "  val xs: List[Score] = newList()\n  xs.add(s)\n" +
+        "  val m: Map[String, Point] = newMap()\n  m.add(\"a\", Point(x = 1, y = 2))\n" +
+        "  Holder(at = Point(x = 3, y = 4), scores = xs, box = Box(item = s, all = xs, arr = [s]), table = m)\n}\n"
+    )
+  )
+  packages.add(
+    mkPkg(
+      "Hdr.App",
+      "package Hdr.App\n" + "import Std.Core\n" + "import Std.Collections\n" + "import Hdr.Lib\n" + "\n" +
+        "func main(): Unit {\n" +
+        "  val h = mkHolder()\n" +
+        "  val sh: Shape[Int] = Many(values = newList(), at = h.at)\n" +
+        "  val n = match sh {\n    case Many(_, p) -> p.x + p.y\n    case One(v) -> v\n  }\n" +
+        "  println((h.scores.count + h.box.arr.length + h.table.count + n).toString())\n" +
+        "  println(h.box.item.toInt().toString())\n" +
+        "}\n"
+    )
+  )
+  val result = compileAndRunWithStdlib("hdrtir", packages, "Hdr")
+  assertEqualInt(result.exitCode, 0, "hdrtir: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "10\n42", "hdrtir: stdout")
+}
+
+// The kernel is listed after the package that uses it, as `lyric-db` lists `Db` before `Db.Kernel.Net`: the headers are
+// tokenised before the kernel registers its externs and enums, so they must be typed from the resolved declarations.
+test "type and signature headers over a later package's extern type and enum (#8894)" {
+  val packages: List[ProjectPackagePayload] = newList()
+  packages.add(
+    mkPkg(
+      "Ord.Lib",
+      "package Ord.Lib\n" + "import Std.Core\n" + "import Ord.Kernel as K\n" + "\n" +
+        "pub record Writer { sb: K.Sb; mode: K.Mode }\n" +
+        "pub union Step {\n  case Set(mode: K.Mode)\n  case Out(sb: K.Sb)\n}\n" +
+        "pub val start: K.Mode = K.Loud\n" +
+        "pub func open(mode: in K.Mode): Writer = Writer(sb = K.newSb(), mode = mode)\n" +
+        "pub func Writer.put(self: in Writer, s: in String): K.Sb = K.append(self.sb, s)\n" +
+        "pub func pick(step: in Step, other: in K.Sb): K.Sb = match step {\n  case Set(_) -> other\n  case Out(sb) -> sb\n}\n"
+    )
+  )
+  packages.add(
+    mkPkg(
+      "Ord.Kernel",
+      "package Ord.Kernel\n" + "\n" + "pub enum Mode { case Quiet; case Loud }\n" +
+        "pub extern type Sb = \"System.Text.StringBuilder\"\n" +
+        "@externTarget(\"System.Text.StringBuilder..ctor\")\n" +
+        "pub func newSb(): Sb = ()\n" +
+        "@externInstance\n" +
+        "@externTarget(\"System.Text.StringBuilder.Append\")\n" +
+        "pub func append(sb: in Sb, s: in String): Sb = ()\n" +
+        "@externInstance\n" +
+        "@externTarget(\"System.Text.StringBuilder.ToString\")\n" +
+        "pub func text(sb: in Sb): String = ()\n"
+    )
+  )
+  packages.add(
+    mkPkg(
+      "Ord.App",
+      "package Ord.App\n" + "import Std.Core\n" + "import Ord.Kernel\n" + "import Ord.Lib\n" + "\n" +
+        "func main(): Unit {\n" +
+        "  val w = open(start)\n" +
+        "  val sb = w.put(\"a\")\n" +
+        "  val res = pick(Out(sb = sb), newSb())\n" +
+        "  println(text(res))\n" +
+        "  println(if w.mode == Loud { \"loud\" } else { \"quiet\" })\n" +
+        "}\n"
+    )
+  )
+  val result = compileAndRunWithStdlib("ordtir", packages, "Ord")
+  assertEqualInt(result.exitCode, 0, "ordtir: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "a\nloud", "ordtir: stdout")
+}
+
 // ─── Regression: cross-package recursive union field resolution (#4726) ────
 // A consumer package pattern-matching a recursive union case (whose field
 // type references the union itself, e.g. `YSequence(items: List[YamlValue])`)

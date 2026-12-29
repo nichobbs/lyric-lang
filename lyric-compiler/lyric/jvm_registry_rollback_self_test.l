@@ -1,11 +1,11 @@
 //! jvm_registry_rollback_self_test.l — regression test for `Jvm.Bridge`'s
-//! bundle-wide registry rollback (review finding #6766, PR #6631):
+//! bundle-wide registry rollback (review finding #6766, PR #6631).
 //!
 //! Inside `compileToJarBundled`'s bundling loop, a bundled package's
 //! `collectAspectWovenSigs` / `collectBModeWovenSigs` /
-//! `collectMonoSpecializedSigs` / `collectFileCasesExtern` /
-//! `collectFileCtors` calls mutate the shared, bundle-wide, first-wins
-//! `registry` / `caseReg` / `ctorReg` maps BEFORE `codegenPackageInto` runs.
+//! `collectMonoSpecializedSigs` / `collectFileCasesExtern` calls mutate the
+//! shared, bundle-wide, first-wins `registry` / `caseReg` maps BEFORE
+//! `codegenPackageInto` runs.
 //! When codegen then panics and the package is not call-reachable, the
 //! catch arm records a J003 note and skips the package silently — but
 //! nothing previously rolled back the registrations already made, leaving
@@ -15,7 +15,7 @@
 //!
 //! Investigation (documented here rather than dropping the finding
 //! silently, per CLAUDE.md): a black-box JAR test that discriminates
-//! before/after this fix could not be constructed: these five functions
+//! before/after this fix could not be constructed: these four functions
 //! register only compiler-synthesised, package-private names, which any other
 //! package needing the same shape registers for itself.  The rollback stands
 //! as defense-in-depth per CLAUDE.md's no-shortcuts standard: a J003-skipped
@@ -63,9 +63,7 @@ func cleanup(dir: in String): Unit {
 // `LeakPkg` and `VictimPkg` both consume the SAME cross-package aspect
 // template (`LibTpl.Tap`), which is B'-mode by default (no `@inline_template`
 // — docs/27 §6.1) and synthesises a shared `__LyricBModeCallContext` record
-// PLUS its constructor into EVERY weaving file's own registry entries
-// (`collectFileCtors`/`collectFileCasesExtern`, one of the five #6766
-// registration paths).  `LeakPkg.poison()` is matched by the template and
+// into EVERY weaving file's own registry entries.  `LeakPkg.poison()` is matched by the template and
 // deliberately panics in JVM codegen (`old(...)` is unsupported there); it
 // is never called from anywhere, so it is genuinely, correctly unreachable
 // and gets silently J003-skipped.  `VictimPkg.greet()` is ALSO matched by

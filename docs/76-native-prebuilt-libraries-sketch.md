@@ -185,7 +185,7 @@ compiler is detected on its own.
 | Record and union layout, inline unions, by-value records (D157, docs/67 §4.2) | `native_abi` | the consumer computes layouts from the interface with the same algorithm; opaque types need their layout in the interface (§8) |
 | Destructors | none | release goes through the header's `dtor`, so a consumer frees a library object without naming a symbol; each module emits its own `internal` destructors |
 | Closures `{rc, weak, dtor, fnptr}`, C calling convention | `native_abi` | the only `fastcc` functions are coroutine frame internals, reached through the wrappers of §3 item 5 |
-| Interface box and vtable slot order | `native_abi` | slot order is declaration order; see §3 item 6 |
+| Interface box and vtable slot order | `native_abi` | slot order is declaration order, then generic-method slots (§3 item 6), then one equality slot (D1647); adding the latter took `native_abi` to 2 |
 | Protected types | `native_abi` | the consumer may construct one (it emits the allocation and mutex setup); entries are called by symbol |
 | Async | `rt_abi` | an async function returns a `LyricTask*`; the coroutine frame stays private to the object that defines it |
 | Panics | none | no unwinding (D-N-003); `lyric_guarded_call` recovery crosses library frames with `longjmp`, on Windows x64 too (§12.1) |
@@ -595,11 +595,10 @@ its existence comes with cross-compiled publishing (N-P4). `lyric build
 --target native` of an executable links the restored satellite of the target
 triple in the implicit variant of its profile, verified against the lock
 (B0074 to B0077); `lyric restore` follows a library's own dependencies and takes
-`--triple`. `lyric test` links the `debug` variant. Publishing a library that depends on a published one,
-named variants and requested features are still to come.
+`--triple`. `lyric test` links the `debug` variant. A library may itself depend on published ones, whose interfaces its build reads and whose used declarations its record hashes (§4.3).
+`lyric build --lto` (or `[native] lto = true`) links the bitcode archives of the libraries and the standard library, `B0078` when a library has none or its LLVM is newer than the local clang. Features and defines requested on a dependency entry are still to come.
 
-Not done yet: the record has no dependency versions (N-P3), and `lld` older than
-the bitcode's `llvm_major` is not diagnosed before the link (with `--lto`, N-P3).
+Not done yet: the record has no dependency versions (N-P3).
 
 ### 12.3 N-P2 as built
 

@@ -495,7 +495,7 @@ pub func markerKeyPrefix(): String {
   "Lyric.Marker."
 }
 
-/// The well-known derive markers a `where` clause may bound a type parameter by (`Lyric.Mono.isKnownMarker`, the checker's derive markers).
+/// The well-known derive markers a `where` clause may bound a type parameter by (the former AST monomorphiser's `isKnownMarker`, the checker's derive markers).
 pub func markerNames(): List[String] {
   val names: List[String] = newList()
   for n in ["Add", "Sub", "Mul", "Div", "Mod", "Compare", "Hash", "Equals", "Default"] {

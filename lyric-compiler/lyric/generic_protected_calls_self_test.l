@@ -1,7 +1,7 @@
 //! generic_protected_calls_self_test.l -- generic function calls made from the
 //! members of a generic protected type (#8271).
 //!
-//! `Lyric.Mono` skipped generic protected types altogether, so a generic call
+//! The former AST monomorphiser skipped generic protected types altogether, so a generic call
 //! in an entry or function dangled.  A call at the type's own parameter is
 //! specialised into a function of the type.  Runs on dotnet and the JVM;
 //! `--target native` defers generic protected types (D-N-017).

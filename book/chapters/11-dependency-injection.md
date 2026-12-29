@@ -51,6 +51,12 @@ One detail worth knowing: if you have a synchronous function that satisfies an `
 **Note:** Interfaces appear here in Chapter 11 because the wire block is their primary use case. They also work as ordinary polymorphism outside of wires — a function can accept an `AccountRepository` parameter directly, without a wire — but the DI context is where they matter most.
 :::
 
+### Where an `impl` may live
+
+An `impl` belongs next to the interface or next to the type. `impl I for T` must be declared in the package that declares `I` or the package that declares `T`; anywhere else the compiler rejects it (T0266). Without this rule, two libraries could each give your interface to the same third-party type, and nothing would say which one a call should use. A built-in type such as `Int` has no package, so only the interface's package satisfies the rule; such an `impl` does not work yet (issue #10462).
+
+One case is not finished: implementing your own interface for a type from another package builds on `--target native`, but `--target dotnet` and `--target jvm` do not build it yet (issue #10456).
+
 ### Generic interfaces
 
 An interface can take type parameters. `impl` closes them for one type, or stays generic over a generic record:

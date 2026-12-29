@@ -66,7 +66,7 @@ func spellsChar(e: in Expr): Bool {
 // an `Int` (`SymbolTable.markCharOperands`, #9089).  Native lowers both to an
 // `i32` and keeps no static types, so the text of `"" + c`, `c.toString()`,
 // `"${c}"` or `println(c)` (the character, not its code point) depends on the
-// operand saying it is a `Char`.  `Lyric.Mono.desugarCheckedFile` rewrites the
+// operand saying it is a `Char`.  `Lyric.Tir.Build` rewrites the
 // site to the identity `e.toChar()`, which that backend recognises, whatever
 // bound the operand: a pattern, a `for`, a lambda parameter, a field, a call.
 func recordCharOperand(tbl: in SymbolTable, t: in Type, e: in Expr): Unit {

@@ -68,7 +68,11 @@ test "translate falls back to the configured fallback locale" {
     "configured_fallback",
     { path ->
       match loadStore(path, "fr") {
-        case Ok(handle) -> assertEqual(translate(handle, "farewell", "de"), "Au revoir.", "unknown locale de falls back to fr")
+        case Ok(handle) -> assertEqual(
+          translate(handle, "farewell", "de"),
+          "Au revoir.",
+          "unknown locale de falls back to fr"
+        )
         case Err(e) -> panic("loadStore failed: " + e)
       }
     }
@@ -135,7 +139,7 @@ test "parseTranslationsJson produces a flat array of locale/key/value triples" {
       // D-progress-833 investigation could not reproduce #5423 against
       // HEAD (the JVM backend already resolves a match-bound payload's
       // concrete type correctly) and #5422's real root cause
-      // (Lyric.Mono never tracking a match-arm pattern binding's type)
+      // (the former AST monomorphiser never tracking a match-arm pattern binding's type)
       // is now fixed, so this re-bind is no longer load-bearing — kept
       // as harmless defensive code.
       val jsonStr: String = json

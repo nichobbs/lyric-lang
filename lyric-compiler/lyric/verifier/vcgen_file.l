@@ -7,6 +7,7 @@ import Std.Collections
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.ModeChecker
+import Lyric.ContractElaborator as CE
 import Lyric.SelfFields as SelfFields
 
 // #336: aspect weaving (Lyric.Weaver.weaveFile) now runs in the
@@ -125,6 +126,7 @@ pub func goalsForFileInScope(
   )
   val bufferBuiltin = not monadNameShadowed(file, "buffer") and siblingsKnown and
     not siblingTypeNames.contains("buffer")
+  val imported = importedRecords(file, pscope)
   registerImportedFunctions(
     file,
     pscope.imports,
@@ -133,6 +135,7 @@ pub func goalsForFileInScope(
     preconditionMarkerDecl(file.packageDecl.path.span),
     bufferBuiltin,
     vlIsProofRequired(fileLevelOf(file)),
+    imported,
     callees
   )
   var i = 0
@@ -201,7 +204,12 @@ pub func goalsForFileInScope(
 
   // The records and distinct types the package's other files declare are in
   // scope here as well as this file's own (#8306).
-  val modelFile = withSiblingTypes(file, pscope.siblings.typeItems)
+  // An imported package's records join them where the name can only mean that record (#10383).
+  val importedItems: List[Item] = newList()
+  for r in imported {
+    importedItems.add(r.item)
+  }
+  val modelFile = withSiblingTypes(withSiblingTypes(file, pscope.siblings.typeItems), importedItems)
   // Collect distinct-type aliases (`pub type Cents = Long`) so record /
   // protected field-sort lookups and the per-function `sortOfTypeExprE`
   // call sites resolve them to the underlying primitive (#3853).
@@ -519,7 +527,7 @@ func registerRecordDatatype(
           dtDefaults.add(fld.dflt)
         }
         case RMInvariant(inv) -> {
-          dtInvs.add(Some(value = inv.expr))
+          dtInvs.add(Some(value = CE.unqualifySelfFields(inv.expr)))
         }
         case _ -> ()
       }

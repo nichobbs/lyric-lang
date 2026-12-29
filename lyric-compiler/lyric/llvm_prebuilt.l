@@ -581,6 +581,20 @@ pub func referencedDependencies(
 }
 
 // ── The checks a consumer makes (docs/76 §4.2, §4.3) ─────────────────────────
+/// Why `--lto` cannot read the bitcode of `library`, written by LLVM `written`, with LLVM `local` (B0078): LLVM reads
+/// bitcode of older releases only (docs/76 §2.2).  `None` also when either version is unknown.
+pub func ltoVersionProblem(library: in String, written: in Int, local: in Int): Option[String] {
+  if written > 0 and local > 0 and written > local {
+    return Some(
+      value = "error[B0078]: the bitcode of '" + library + "' was written by LLVM " + toString(written) +
+        ", newer than this clang (" +
+        toString(local) +
+        "); build without --lto or update LLVM"
+    )
+  }
+  None
+}
+
 /// `B0067` for each ABI integer of `r` that differs from this compiler's.
 pub func abiMismatchErrors(r: in NativeBuildRecord, rtAbi: in Int, nativeAbi: in Int): List[String] {
   val errors: List[String] = newList()

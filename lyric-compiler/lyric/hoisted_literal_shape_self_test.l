@@ -5,7 +5,7 @@
 //! A bracket literal is built as an `array[N, T]`, a `List[T]` or a `slice[T]`
 //! of the expected element type according to the position it is written in,
 //! not from its elements alone (D167, docs/01 §4.1). When an argument after it
-//! holds a `?` or an `await`, the hoist (`Lyric.HoistEngine`) or the D171
+//! holds a `?` or an `await`, the hoist (`Lyric.Tir.AwaitHoist`) or the D171
 //! argument-order rewrite binds the literal to a fresh local so it still runs
 //! first; that local must be built as the parameter expects, or the callee
 //! reads an array as a list (InvalidCastException on dotnet, N0007 on native).
