@@ -211,3 +211,14 @@ test "a tuple built in a generic function is a key" {
   l.add((5, 6))
   assertTrue(l.contains((5, 6)), "List.contains")
 }
+
+// #10447: `derive(Hash)` on a generic record.  Not on --target native, which has no `hashCode`.
+@derive(Equals, Hash)
+record Hashed[T] {
+  value: T
+}
+
+test "derived Hash on a generic record agrees for equal values" {
+  assertEqualInt(Hashed(value = 3).hash(), Hashed(value = 3).hash(), "equal values hash alike")
+  assertEqualInt(Hashed(value = "a").hash(), Hashed(value = "a").hash(), "a reference type argument too")
+}
