@@ -28,6 +28,7 @@ package Lyric.CliPublishSelfTest
 
 import Std.Core
 import Std.Collections
+import Std.String as Str
 import Std.Testing
 import Lyric.Cli as Cli
 import Lyric.Manifest as Mf
@@ -394,4 +395,29 @@ test "searchResultTags reads only the entry it is given (#9031)" {
 test "searchTotalHits reads the totalHits count (#9031)" {
   assertEqual(Cli.searchTotalHits("{\"totalHits\":1234,\"data\":[]}").toString(), "1234", "count")
   assertEqual(Cli.searchTotalHits("{\"data\":[]}").toString(), "0", "absent")
+}
+
+test "publish --verify waits only for a feed that is still indexing (docs/76 §8.2)" {
+  assertTrue(Cli.isFeedDelay("error NU1101: Unable to find package A"), "not indexed yet")
+  assertTrue(Cli.isFeedDelay("error NU1102: Unable to find package A with version"), "version not indexed yet")
+  assertTrue(Cli.isFeedDelay("error NU1301: Unable to load the service index"), "feed unreachable")
+  assertTrue(not Cli.isFeedDelay("error MSB4025: The project file could not be loaded"), "not a delay")
+}
+
+test "a relative feed folder is read from the current directory, a URL is kept (docs/76 §8.2)" {
+  val url = "https://api.nuget.org/v3/index.json"
+  assertEqual(Cli.feedSource(url), url, "a URL")
+  assertTrue(Str.endsWith(Cli.feedSource("feed"), "feed"), "made absolute")
+  assertTrue(Cli.feedSource("feed") != "feed", "not left relative")
+}
+
+test "B0084 names each triple that cannot be built and the publish_triples line that keeps the rest (docs/76 §8.1)" {
+  val failed: List[String] = newList()
+  failed.add("aarch64-apple-darwin")
+  val built: List[String] = newList()
+  built.add("x86_64-unknown-linux-gnu")
+  val message = Cli.unbuildableTriplesMessage(failed, built)
+  assertTrue(Str.contains(message, "B0084"), message)
+  assertTrue(Str.contains(message, "aarch64-apple-darwin: needs a clang with the AArch64 back end"), message)
+  assertTrue(Str.contains(message, "publish_triples = [\"x86_64-unknown-linux-gnu\"]"), message)
 }

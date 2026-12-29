@@ -495,6 +495,21 @@ pub record NativeConfig {
   lto: Bool = false
   /// `[native.variants.<name>]` tables, in file order.
   variants: List[NativeVariant] = newList()
+  /// `[native] publish_triples`: the triples `lyric publish` builds satellites for; empty means every one of
+  /// `satelliteTriples()` (docs/76 §8.1, Q-NP-009).
+  publishTriples: List[String] = newList()
+}
+
+/// The triples `lyric publish` can build a native satellite for (docs/76 §2.1).  `wasm32-wasip1` joins them when a
+/// library can be built for it (#10476).
+pub func satelliteTriples(): List[String] {
+  val triples: List[String] = newList()
+  triples.add("x86_64-unknown-linux-gnu")
+  triples.add("aarch64-unknown-linux-gnu")
+  triples.add("x86_64-apple-darwin")
+  triples.add("aarch64-apple-darwin")
+  triples.add("x86_64-pc-windows-msvc")
+  triples
 }
 
 /// `[layers]` section (docs/65 §5, D149): assigns project packages to
@@ -2964,6 +2979,45 @@ func withVariants(cfg: in Option[NativeConfig], variants: in List[NativeVariant]
   }
 }
 
+// `[native] publish_triples`: absent gives no names; present it must be a non-empty array of distinct
+// `satelliteTriples()`.
+func publishTriplesOf(entries: in List[Entry]): Result[List[String], ManifestError] {
+  val none: List[String] = newList()
+  var present = false
+  for e in entries {
+    if e.section == "native" and e.key == "publish_triples" {
+      present = true
+    }
+  }
+  if not present {
+    return Ok(value = none)
+  }
+  var problem = ""
+  val triples: List[String] = match findStringList(entries, "native", "publish_triples") {
+    case Some(items) -> items
+    case None -> none
+  }
+  if triples.count == 0 {
+    problem = "is a non-empty array of triples"
+  }
+  val supported = satelliteTriples()
+  val seen: List[String] = newList()
+  for t in triples {
+    if Str.startsWith(t, "wasm32") {
+      problem = "\"" + t + "\": published libraries for wasm32 are not supported yet (#10476)"
+    } else if not listContains(supported, t) {
+      problem = "\"" + t + "\" is not a triple lyric publishes; expected one of " + Str.join(", ", supported.toArray())
+    } else if listContains(seen, t) {
+      problem = "\"" + t + "\" is listed twice"
+    }
+    seen.add(t)
+  }
+  if problem.length > 0 {
+    return Err(error = InvalidField(section = "native", field = "publish_triples", message = problem))
+  }
+  Ok(value = triples)
+}
+
 func assembleNativeWithLibs(
   entries: in List[Entry], wasm: in Option[WasmCfg], nativeLibs: in List[NativeLibSpec]
 ): Result[Option[NativeConfig], ManifestError] {
@@ -3030,6 +3084,7 @@ func assembleNativeWithLibs(
     }
     li = li + 1
   }
+  val publishTriples = match publishTriplesOf(entries) { case Ok(t) -> t; case Err(e) -> return Err(error = e) }
   Ok(
     value = Some(
       value = NativeConfig(
@@ -3041,7 +3096,8 @@ func assembleNativeWithLibs(
         wasmWorld = wasmWorld,
         wasmStack = wasmStack,
         app = app,
-        lto = findBool(entries, "native", "lto", false)
+        lto = findBool(entries, "native", "lto", false),
+        publishTriples = publishTriples
       )
     )
   )

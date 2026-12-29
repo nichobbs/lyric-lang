@@ -100,6 +100,12 @@ lyric build --manifest lyric.toml
 
 `lyric test` runs every `test` and `property` declaration in `@test_module` packages found under the project root. Dev-dependencies are on the compilation path during test builds.
 
+A library that supports native also publishes prebuilt satellites, one per triple (every supported one, or those in
+`[native] publish_triples`), and `lyric publish --verify` checks a published set. Building them needs a `clang` with each
+target's back end and `llvm-ar`, not the targets' SDKs; a triple that cannot be built fails the publish with `B0084`,
+which names it and shows the `publish_triples` line to set. (Satellite publishing is behind
+`LYRIC_NATIVE_SATELLITES=1` for now.)
+
 `lyric publish` builds a `.nupkg` from your pre-built DLL and uploads it to NuGet. It writes a hand-authored `.nuspec` that attaches the DLL under `lib/net11.0/`, wires up the manifest metadata (`name`, `version`, `authors`, and so on), and forwards `[dependencies]` as `<dependency>` metadata so NuGet records the transitive dependency graph correctly. Those dependencies are pure package metadata — they are never restored at pack time — so publishing an interdependent set of libraries in a single run never blocks on NuGet.org indexing a sibling that was pushed moments earlier. The nuspec is packed via a minimal dependency-free `.csproj` whose implicit restore stays offline.
 
 ## §20.3 Package interfaces
