@@ -4585,7 +4585,7 @@ func specArraySitesNonEmpty(sa: in SpecArraySites): Bool {
     sa.lens.count > 0 or
     sa.valueCtors.count > 0 or
     sa.valueUnionCtors.count > 0 or
-    sa.show.count > 0 or
+    sa.show.count > 0
 }
 
 func specArraySitesOf(
