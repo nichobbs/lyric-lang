@@ -22,6 +22,17 @@ func firstOr[T](xs: in List[T], fallback: in T): T {
   }
 }
 
+// #4601: an unannotated `newList()` local takes its element type from its own uses, not from the return
+// type of the function that also holds an unrelated one.
+func scratchAndStrings(): List[String] {
+  val scratch = newList()
+  scratch.add(1)
+  val result = newList()
+  result.add("a")
+  result.add("b")
+  result
+}
+
 func sizeOf[K, V](m: in Map[K, V], label: in String): String {
   label + "=" + m.count.toString()
 }
@@ -72,4 +83,10 @@ test "a match arm that passes newList() to a generic function" {
   val o: Option[Option[List[String]]] = Some(value = None)
   val keys: List[String] = match o { case Some(inner) -> unwrapOr(inner, newList()); case None -> newList() }
   assertEqualInt(keys.count, 0, "an empty list")
+}
+
+test "unannotated newList() locals keep their own element types through a return" {
+  val xs = scratchAndStrings()
+  assertEqualInt(xs.count, 2, "two Strings")
+  assertEqual(xs[0] + xs[1], "ab", "the returned list holds Strings")
 }
