@@ -4193,9 +4193,6 @@ pub func compileProjectToJarBundledWithRestored(
       return false
     }
   }
-  if reportJvmSigErrors(sink, headers) {
-    return false
-  }
   if skippedCount > 0 {
     var skippedLines = ""
     var sni = 0
@@ -4259,6 +4256,9 @@ pub func compileProjectToJarBundledWithRestored(
         "  the JVM backend lowers every function from the typed IR (docs/70 phase 4b); file the construct named above"
       )
     }
+    return false
+  }
+  if reportJvmSigErrors(sink, headers) {
     return false
   }
 
