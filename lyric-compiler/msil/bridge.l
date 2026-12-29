@@ -201,7 +201,17 @@ func msilBundleTir(
   // A generic of a restored package is specialised from the body its interface carries (docs/70 section 9.4, D1232): every private
   // function is emitted public under its normal name (D1205), so a body that reaches one is not held back.
   val carriedProvider: Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]] = if depDefaults.ifaces.count > 0 {
-    Some(value = pipeCarriedProvider(depDefaults, interner, res.heldBack, contracts, false, releaseElided, TirBuild.unionShapes(propagated)))
+    Some(
+      value = pipeCarriedProvider(
+        depDefaults,
+        interner,
+        res.heldBack,
+        contracts,
+        false,
+        releaseElided,
+        TirBuild.unionShapes(propagated)
+      )
+    )
   } else {
     None
   }

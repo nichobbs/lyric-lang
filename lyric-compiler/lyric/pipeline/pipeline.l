@@ -2834,9 +2834,7 @@ pub func pipeCarriedProvider(
             heldBack.add(HeldBack(key = key, why = unlowered[0]))
             none
           } else {
-            elaborateCarried(
-              dep, cache, interner, key, b.copy(fn = lowered), contracts, release, nextNode, heldBack, unions
-            )
+            elaborateCarried(dep, cache, interner, key, b.copy(fn = lowered), contracts, release, nextNode, heldBack, unions)
           }
         }
         case TirBuild.CarriedUncarriable(why) -> {

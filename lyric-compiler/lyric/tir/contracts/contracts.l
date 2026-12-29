@@ -823,7 +823,12 @@ func checkerOf(b: in BoundaryCtx, t: in Ty): Option[CheckerRef] {
 /// being walked: a union that holds its own type is not entered again, so the work of one crossing does not grow with the
 /// value.  The depth cap stops polymorphic recursion.  Collections are not entered.
 func nestedChecks(
-  c: in CCtx, b: in BoundaryCtx, value: in TExpr, foreignOnly: in Bool, path: in List[String], sp: in Span
+  c: in CCtx,
+  b: in BoundaryCtx,
+  value: in TExpr,
+  foreignOnly: in Bool,
+  path: in List[String],
+  sp: in Span,
 ): Option[TExpr] {
   val ty = value.ty
   match checkerOf(b, ty) {
