@@ -7588,7 +7588,9 @@ func ltoArchiveProblem(p: in PrebuiltPackage): Option[String] {
       case Err(_) -> return Some(value = "error[B0078]: '" + p.name + "' has no bitcode archive " + path)
     }
     if ifaceHash(bytes) != expected {
-      return Some(value = "error[B0078]: " + path + " is not the archive the build record of '" + p.name + "' was written with")
+      return Some(
+        value = "error[B0078]: " + path + " is not the archive the build record of '" + p.name + "' was written with"
+      )
     }
   }
   ltoVersionProblem(p.name, p.buildRecord.llvmMajor, clangMajor())
