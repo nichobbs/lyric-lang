@@ -5992,18 +5992,13 @@ func structFieldIndices(field: in Long): List[NArg] {
 
 /// The interface registry entry of the box type `t`, when `t` is an interface value.
 func ifaceInfoOfType(ctx: in Ctx, t: in NType): Option[NIfaceInfo] {
-  val name = match t {
-    case NPtr(pointee) -> match pointee { case NStruct(n, _) -> n; case _ -> "" }
-    case _ -> ""
-  }
+  val name = match t { case NPtr(pointee) -> match pointee { case NStruct(n, _) -> n; case _ -> "" }; case _ -> "" }
   if not Str.startsWith(name, "__iface.") {
     return None
   }
   for k in mapKeys(ctx.ifaceInfos) {
     match mapGet(ctx.ifaceInfos, k) {
-      case Some(ii) -> if ii.irName == name {
-        return Some(value = ii)
-      }
+      case Some(ii) -> if ii.irName == name { return Some(value = ii) }
       case None -> ()
     }
   }
@@ -6036,7 +6031,9 @@ func ensureIfaceEq(mctx: in Ctx, ii: in NIfaceInfo): String {
   val vta = loadSlot("oa", ifaceBoxVtblSlot, NPtr(pointee = vtStructTy))
   val vtb = loadSlot("ob", ifaceBoxVtblSlot, NPtr(pointee = vtStructTy))
   val sameVt = freshTmp(ctx)
-  body.add(NICmp(dest = sameVt, pred = IEq, ty = NPtr(pointee = vtStructTy), a = NLocal(name = vta), b = NLocal(name = vtb)))
+  body.add(
+    NICmp(dest = sameVt, pred = IEq, ty = NPtr(pointee = vtStructTy), a = NLocal(name = vta), b = NLocal(name = vtb))
+  )
   body.add(NCondBr(cond = NLocal(name = sameVt), thenLabel = "eq.same", elseLabel = "eq.false"))
   body.add(NLabel(name = "eq.same"))
   val objA = loadSlot("oa", ifaceBoxObjSlot, i8p)
@@ -7204,6 +7201,12 @@ func registerTirInstances(
               noteInstanceType(ctx, known, ii.inst.id, pty)
               progress = true
             } else {
+              // An instance of a structural record compares field by field wherever its `==` is not rewritten
+              // (a list element, an interface value's implementer), D172.
+              val structural = match tirEntryOf(inst, ii.inst.id) { case Some(en) -> not en.identityEq; case None -> false }
+              if structural and not ri.byValue {
+                ctx.heapValueRecords[ri.irName] = true
+              }
               val lay = LlvmTir.TirRecLayout(
                 ty = recPtrType(ri),
                 fieldTys = ri.fieldTys,
@@ -13892,7 +13895,7 @@ func registerImplVtables(ctx: in Ctx, units: in List[CodegenUnit], fns: in List[
                                 tyStr = nTypeToIrString(ifaceVtStructType(info)),
                                 initStr = appendVtableSlot(
                                   ifaceVtableInitStr(ctx, u.pkgName, recordName, unionPtrType(ui), ifaceName, info),
-                                  ifaceEqSlot(ctx, ui.irName),
+                                  ifaceEqSlot(ctx, ui.irName)
                                 ),
                                 align = 8
                               )
