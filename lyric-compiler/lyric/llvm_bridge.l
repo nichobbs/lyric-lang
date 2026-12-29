@@ -1652,7 +1652,7 @@ pub func compileToNativeWithFeatures(
             case None -> return false
           }
           // `formatN` lowers here too (#7984), and links `Std.String` in.
-          val stdFormatted = pipeLowerFormatBuiltins(stdChecked)
+          val stdFormatted = pipeLowerFormatBuiltins(normalizeDeclarations(stdChecked, newList()))
           if pipeUsesFormatBuiltin(stdFormatted) {
             worklist.add("Std.String")
           }
@@ -2438,7 +2438,7 @@ func compileNativeProject(
             case None -> return false
           }
           // `formatN` lowers here too (#7984), and links `Std.String` in.
-          val stdFormatted = pipeLowerFormatBuiltins(stdChecked)
+          val stdFormatted = pipeLowerFormatBuiltins(normalizeDeclarations(stdChecked, newList()))
           if pipeUsesFormatBuiltin(stdFormatted) {
             worklist.add("Std.String")
           }
