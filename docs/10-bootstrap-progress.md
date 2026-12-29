@@ -355,6 +355,7 @@ deferred to Phase 3 by design.
 | Real async state machines | **Shipped** | (C2 chain D-progress-033..076; closed out by PR #62) |
 | Reflection-driven FFI | **Shipped** | (C4 phase 1 D-progress-026; phase 2 D-progress-061) |
 | `@stubbable` stub builder synthesis | **Shipped** | (D-progress-016; call counters D-progress-073) |
+| Orphan rule for `impl` (T0266) | **Shipped**; the dotnet and JVM lowering of a foreign target is open (#10456) | D1657, docs/progress/2026-12-29-impl-orphan-rule.md |
 | Stdlib expansion (collections, time, json, http) | **Shipped** | (Std.Time / Json / Http / Math / Random / Testing — D-progress-027..072) |
 
 ### Phase 3 — package ecosystem + tooling (substantially shipped)
