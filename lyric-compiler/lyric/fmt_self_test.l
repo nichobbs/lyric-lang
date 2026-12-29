@@ -1280,7 +1280,7 @@ test "match arm explicit brace preserved" {
 
 test "match arm throw round trips" {
   // `case P -> throw E` is a single-statement block whose statement is
-  // SThrow; the formatter's isKeywordExprStmt path must emit it bare.
+  // SThrow; the formatter's isBraceOptionalStmt path must emit it bare.
   val src = "package P\n\nfunc f(o: in Option[Int]): Int {\n  match o {\n    case None -> throw RuntimeError(\"missing\")\n    case Some(v) -> v\n  }\n}\n"
   val c = formatSourceChecked(src)
   assertTrue(fmtCheckIsOk(c), "match-arm throw: round-trips")
@@ -2979,5 +2979,21 @@ test "a comment after a binary operator stays on the operator's line (#2280)" {
   val src = "package P\n\nfunc f(a: in Int): Int {\n  val x = a + // plus\n    1\n  x\n}\n"
   val once = format(parse(src))
   assertEqual(once, src, "the comment stays after the operator")
+  assertTrue(fmtCheckIsOk(formatSourceChecked(src)), "round-trips")
+}
+
+// #10424: `case p -> x = v` is parsed as a one-statement block with the
+// statement's span, so it must render without braces.
+test "assignment match-arm bodies keep no braces (#10424)" {
+  val src = "package P\n\nfunc f(k: in Int, cls0: in String): String {\n  match k {\n    case 0 -> {\n      var cls = cls0\n      for a in 0 ..< 2 {\n        match a {\n          case 1 -> cls = cls + \"x\"\n          case 2 -> cls += \"y\"\n          case _ -> ()\n        }\n      }\n      cls\n    }\n    case _ -> cls0\n  }\n}\n"
+  val once = format(parse(src))
+  assertEqual(once, src, "the assignment arms stay brace-free")
+  assertTrue(fmtCheckIsOk(formatSourceChecked(src)), "round-trips")
+}
+
+test "a braced assignment match-arm body keeps its braces (#10424)" {
+  val src = "package P\n\nfunc f(a: in Int): Unit {\n  var x = 0\n  match a {\n    case 1 -> {\n      x = x + 1\n    }\n    case _ -> ()\n  }\n}\n"
+  val once = format(parse(src))
+  assertEqual(once, src, "author-written braces survive")
   assertTrue(fmtCheckIsOk(formatSourceChecked(src)), "round-trips")
 }

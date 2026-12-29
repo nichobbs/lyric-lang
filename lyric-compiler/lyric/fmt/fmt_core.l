@@ -977,51 +977,54 @@ func harvestedItemOffset(h: in HarvestedItem): Int {
 }
 
 /// True when `s` is a statement the parser wraps in a single-statement
-/// `EBlock` to use it in expression position (see parser_exprs.l: the
-/// `return` / `throw` / `try` / `break` / `continue` keyword-as-expression
-/// forms).  Rendering such a wrapper as `{ <stmt> }` would inject braces
-/// the author never wrote and collapse a multi-statement `try` body onto
-/// one line; instead we unwrap and render the bare statement.
+/// `EBlock` / `EOBBlock` to use it where an expression is expected (see
+/// parser_exprs.l: the `return` / `throw` / `try` / `break` / `continue`
+/// keyword-as-expression forms, and an assignment as a match-arm body,
+/// `case p -> x = v`, #9390).  Rendering such a wrapper as `{ <stmt> }`
+/// would inject braces the author never wrote (the loss guard refuses the
+/// file, #10424) and collapse a multi-statement `try` body onto one line;
+/// instead we unwrap and render the bare statement.
 @pure
-func isKeywordExprStmt(s: in Statement): Bool {
+func isBraceOptionalStmt(s: in Statement): Bool {
   match s.kind {
     case STry(_, _, _) -> true
     case SThrow(_) -> true
     case SBreak(_) -> true
     case SContinue(_) -> true
     case SReturn(_) -> true
+    case SAssign(_, _, _) -> true
     case _ -> false
   }
 }
 
-/// True when `b` is a parser-synthesised wrapper around a single
-/// keyword-as-expression statement *and the source wrote no braces*.  The
-/// parser gives such a wrapper the bare statement's span (parser_exprs.l),
-/// whereas an author-written `{ return e }` block's span starts at the `{`
-/// before the statement.  Comparing the two start offsets distinguishes
-/// `return e` (unwrap) from `{ return e }` (keep the braces) even though
-/// both share the `Block`-of-one-statement shape.
+/// True when `b` is a parser-synthesised wrapper around a single such
+/// statement *and the source wrote no braces*.  The parser gives such a
+/// wrapper the bare statement's span (parser_exprs.l), whereas an
+/// author-written `{ return e }` block's span starts at the `{` before the
+/// statement.  Comparing the two start offsets distinguishes `return e`
+/// (unwrap) from `{ return e }` (keep the braces) even though both share
+/// the `Block`-of-one-statement shape.
 @pure
-func isBareKeywordExprBlock(b: in Block): Bool {
-  b.statements.count == 1 and isKeywordExprStmt(b.statements[0]) and
+func isBareStatementBlock(b: in Block): Bool {
+  b.statements.count == 1 and isBraceOptionalStmt(b.statements[0]) and
     b.span.startPos.offset == b.statements[0].span.startPos.offset
 }
 
-/// Multi-line rendering of an `EBlock` expression.  A bare keyword-as-
-/// expression wrapper is unwrapped to the statement (round-tripping
+/// Multi-line rendering of an `EBlock` expression.  A bare-statement
+/// wrapper is unwrapped to the statement (round-tripping
 /// `return try { … } catch { … }`); any other block renders as a normal
 /// brace-delimited multi-line block.
 func blockExprDoc(ctx: inout FmtCtx, b: in Block): List[String] {
-  if isBareKeywordExprBlock(b) {
+  if isBareStatementBlock(b) {
     return stmtLines(b.statements[0], ctx)
   }
   concatDoc3(singleLineDoc("{"), indentDoc(2, blockLines(b, ctx)), singleLineDoc("}"))
 }
 
-/// Inline rendering of an `EBlock`: unwrap a bare keyword-as-expression
-/// wrapper to its bare form, mirroring `blockExprDoc`.
+/// Inline rendering of an `EBlock`: unwrap a bare-statement wrapper to
+/// its bare form, mirroring `blockExprDoc`.
 func blockExprInline(b: in Block): String {
-  if isBareKeywordExprBlock(b) {
+  if isBareStatementBlock(b) {
     return stmtInline(b.statements[0])
   }
   "{ " + blockInline(b) + " }"
@@ -2183,7 +2186,7 @@ func matchLines(col: in Int, scrut: in Expr, arms: in List[MatchArm], matchEnd: 
         }
       }
       case EOBBlock(blk) -> {
-        if isBareKeywordExprBlock(blk) {
+        if isBareStatementBlock(blk) {
           // Bare statement-as-arm-body: the parser wraps `-> return e` /
           // `-> throw …` in a single-statement block.  Render the bare
           // statement without injecting braces the source never had.
