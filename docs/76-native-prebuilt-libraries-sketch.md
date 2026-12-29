@@ -354,12 +354,13 @@ version; NuGet versions are immutable. A published set can later be checked with
 
 1. reads `satellites.toml` from the main package. A package whose `targets`
    include native but has no index is an error;
-2. asks the feed whether **every** listed satellite exists at that version, and
-   refuses the dependency if any is missing (a partial set: deleted, unlisted
-   without content, or a feed mirror that copied only part);
-3. downloads the satellites for the triples the project builds (the host,
-   `[native].triple`, and `--triple`, as `restoreTriples` does for C
-   prebuilts) and refuses any whose content hash differs from the index;
+2. downloads **every** listed satellite at that version, and refuses the
+   dependency if any cannot be had (a partial set: deleted, unlisted without
+   content, or a feed mirror that copied only part);
+3. refuses a library that publishes no satellite for a triple the project
+   builds (the host, `[native].triple`, and `--triple`, as `restoreTriples`
+   does for C prebuilts), and any downloaded satellite whose content hash
+   differs from the index;
 4. writes the lock only if all of that succeeded.
 
 A build for a triple that was not restored says to run
@@ -597,8 +598,9 @@ satellite; it downloads each satellite back to check it before the main package 
 `lyric restore` records every published satellite in `lyric.lock` (lock format
 version 2, D1582) and, for a native or targetless restore, downloads and checks
 the ones the project's triples need (B0073 unreadable index, B0074 missing
-satellite, B0075 content mismatch). Downloading every listed satellite to check
-its existence comes with cross-compiled publishing (N-P4). `lyric build
+satellite, B0075 content mismatch). Step 2 is done by downloading every listed
+satellite, and verifying each, with the same sources and credentials as the
+dependencies themselves; a partial set is B0085 (D1656). `lyric build
 --target native` of an executable links the restored satellite of the target
 triple in the implicit variant of its profile, verified against the lock
 (B0074 to B0077); `lyric restore` follows a library's own dependencies and takes

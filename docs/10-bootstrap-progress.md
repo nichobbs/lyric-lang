@@ -259,6 +259,7 @@ deferred to Phase 3 by design.
 | docs/76 N-P4 first slice: `lyric publish` builds a satellite for every supported triple, or those of `[native] publish_triples`, cross-compiled from one machine (including wasm32-wasip1, #10476; behind `LYRIC_NATIVE_SATELLITES=1`) | **Shipped** | docs/76 §8.1 |
 | docs/76 §2: a native build record names the library's version and each dependency's, which `B0068` reports | **Shipped** | docs/76 §2 |
 | docs/76 §2.2: `--lto` builds wasm32 command modules (wasm-ld ThinLTO) | **Shipped** | docs/76 §2.2 |
+| docs/76 §8.2 step 2: a native `lyric restore` downloads and checks every listed satellite and refuses a partial set (B0085, D1656) | **Shipped** | docs/76 §8.2 |
 | docs/76 N-P0 native separate compilation (D1564) — a path dependency builds to a static archive (objects or ThinLTO) with its `.lyri` native linkage table and links into the program; internal switch only | **Shipped** |
 | docs/76 N-P1 native consumes a dependency from its interface and prebuilt archive (D1570), with B0067-B0069, a dependency of a prebuilt library built from source allowed when its declarations match (#10357); internal switch only | **Shipped** |
 | docs/76 N-P2 prebuilt native standard library — `--internal-native-stdlib` builds archives, interfaces and records per package; a native build with `lib/native-std/` needs no stdlib source (B0070). Release archives ship the set for their own platform | **Shipped** |

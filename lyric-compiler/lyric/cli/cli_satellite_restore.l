@@ -1,6 +1,7 @@
 //! cli_satellite_restore.l - `lyric restore` for the satellites of native libraries (docs/76 §8.2): the index a
 //! restored main package carries gives the lock its records, and the satellites a native build needs are downloaded
-//! and their content hashes checked.
+//! and their content hashes checked.  Every satellite the index lists is downloaded, not only those this machine
+//! links, so that a set the feed serves only part of is refused before the lock is written (B0085, D1656).
 package Lyric.Cli
 
 import Std.Core
@@ -75,8 +76,9 @@ func transitiveSource(manifest: in Mf.Manifest): String {
   }
 }
 
-// Records the satellites of every native registry dependency in `lf`, and for a native or targetless restore
-// downloads and verifies the ones this project's triples need.
+// Records the satellites of every native registry dependency in `lf`.  A restore that can lead to a native build
+// (`--target native`, or no `--target` for a project whose `targets` include native) also downloads and verifies
+// every one of them.
 func restoreSatellites(
   manifest: in Mf.Manifest,
   mfDir: in String,
@@ -86,6 +88,8 @@ func restoreSatellites(
   requestedTriple: in String,
 ): Result[LF.LockFile, String] {
   var updated = lf
+  val download = restoreTarget == "native" or
+    (restoreTarget == "" and Mf.packageSupportsTarget(manifest.packageSection, "native"))
   val wanted = wantedSatelliteTriples(manifest, requestedTriple)
   val requests: List[SatelliteRequest] = newList()
   val closure = match registryClosure(manifest) { case Ok(c) -> c; case Err(why) -> return Err(error = why) }
@@ -121,22 +125,22 @@ func restoreSatellites(
         )
       }
     }
-    if restoreTarget == "dotnet" or restoreTarget == "jvm" {
+    if not download {
       continue
     }
     var found = false
     for s in entries {
       if stringListContains(wanted, s.triple) {
         found = true
-        requests.add(
-          SatelliteRequest(
-            library = dep.name,
-            version = version,
-            id = Sat.satellitePackageId(dep.name, s.triple),
-            contentSha512 = s.contentSha512
-          )
-        )
       }
+      requests.add(
+        SatelliteRequest(
+          library = dep.name,
+          version = version,
+          id = Sat.satellitePackageId(dep.name, s.triple),
+          contentSha512 = s.contentSha512
+        )
+      )
     }
     if not found and restoreTarget == "native" {
       var needed = ""
@@ -207,13 +211,34 @@ func downloadSatellites(
   val exit = runRestoreWithRetry(args, "restore")
   val _ = File.deleteFile(path)
   if exit != 0 {
-    return Err(
-      error = "error[B0074]: a satellite package is missing or cannot be downloaded (dotnet restore exited with " +
-        exit.toString() +
-        ")"
-    )
+    return Err(error = incompleteSetMessage(requests, exit))
   }
   Ok(value = ())
+}
+
+// `B0085`: names the satellites `dotnet restore` left unrestored.  NuGet installs the packages it could resolve even
+// when it fails, so the ones with no package folder are those the feed did not serve.
+func incompleteSetMessage(requests: in List[SatelliteRequest], exit: in Int): String {
+  var missing = ""
+  for r in requests {
+    if not isRestored(r) {
+      missing = missing + (if missing.length > 0 { ", " } else { "" }) + r.id + " " + r.version
+    }
+  }
+  val cause = " (dotnet restore exited with " + exit.toString() + "; its output is above)"
+  if missing.length == 0 {
+    "error[B0085]: the satellite packages could not be restored" + cause
+  } else {
+    "error[B0085]: a satellite set is incomplete: the index lists packages that cannot be downloaded: " + missing + cause
+  }
+}
+
+// NuGet writes `.nupkg.metadata` last, when a package is completely unpacked.
+func isRestored(r: in SatelliteRequest): Bool {
+  match nugetPackageDir(r.id, r.version) {
+    case Some(dir) -> File.fileExists(Path.join(dir, ".nupkg.metadata"))
+    case None -> false
+  }
 }
 
 // Checks that the downloaded satellite's `lyric-native/` files hash to what the index records.

@@ -1800,7 +1800,7 @@ profile/shape codes); see those docs for their own F-series ranges.
 | `F0059` | `lyric publish` of a package whose `backend_of` names an interface package it does not depend on, or depends on without a bounded version range (`"[1.2.0,2.0.0)"`: bare, `*`, exact and open-ended versions are refused). Raised before any DLL lookup or network access (D1514). |
 | `B0071` | `lyric publish` of a package whose id contains `.lyric-native.`, or of a native library whose id is over 61 characters (both are reserved for, or too long for, its satellite package ids). |
 | `B0073` | `lyric restore`: a native library's `lyric-native/satellites.toml` cannot be read. |
-| `B0074` | `lyric restore`: a satellite the build needs is not published or cannot be downloaded. |
+| `B0074` | `lyric restore` or `build`: a library publishes no satellite for a triple the build needs, or a needed one is not restored. |
 | `B0075` | `lyric restore` or `build`: a satellite does not match the content hash in the index or `lyric.lock`. |
 | `B0076` | `lyric restore` or `build`: a library is depended on at two versions; declare it in `[dependencies]`. |
 | `B0077` | `lyric build`: no published variant of a native library matches the build's settings. |
@@ -1811,6 +1811,7 @@ profile/shape codes); see those docs for their own F-series ranges.
 | `B0082` | `define` on a path, workspace or git dependency, which takes its defines from its own `[build.define]`. |
 | `B0083` | `lyric publish`: the feed does not serve a published satellite (or main package) within the timeout. |
 | `B0084` | `lyric publish`: a satellite could not be built for a published triple; the message names each and the `publish_triples` line that keeps the rest. |
+| `B0085` | `lyric restore`: a library's index lists satellite packages that cannot be downloaded (a partial set). The message names them. |
 | `F0052` | `lyric publish` of a package whose manifest says `stability = "incomplete"`: a headline backend is not implemented, so the package is not published. Raised before any DLL lookup or network access (D552). |
 | `F0050` | `--features` names a feature the governing manifest's `[features]` table does not declare (a manifest with no `[features]` table declares none), from `lyric build`, `run`, `test` or `prove`, in project mode and for a single file. Without the check a misspelt name selects nothing and the build silently lacks the feature; the message names the undeclared features and lists the declared ones (#8362). |
 | `F0049` | `--features` on a single source file no manifest applies to (no `--manifest`, and no `lyric.toml` with a `[package]` section in its directory or any parent), from `lyric build`, `run`, `test` or `prove`. Features are declared in a manifest's `[features]` table, so there is nothing to select; declare them in a `lyric.toml` or pass `--manifest` (D182). |
