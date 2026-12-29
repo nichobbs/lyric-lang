@@ -200,18 +200,6 @@ pub record SendSpawnSite {
   span: Span
 }
 
-/// A call to a generic dot-named function: the function's name, and whether
-/// it was written as a method call, whose receiver becomes the first
-/// argument (`b.get()`), rather than through the type (`Box.get(b)`).
-pub record DottedGenericCall {
-  name: String
-  receiverFirst: Bool
-  /// The declaring package when it is not the calling one, so the call is
-  /// written through it and a caller's same-named function or type cannot
-  /// capture it (#8179); "" for the calling package's own function.
-  originPkg: String
-}
-
 /// A call of a dot-named function with an `out`/`inout` parameter (#8179,
 /// #8183), written as a method call (`p.m(x)`, `receiverFirst`) or through
 /// its type (`T.m(p, x)`): the function's name (`T.m`), and the package that
@@ -574,14 +562,6 @@ pub record SymbolTable {
   /// Span keys of call callees, whose function reference is a call rather
   /// than a value and is never desugared.
   funcRefCallees: Map[String, Bool]
-  /// Callees of the form `f[A, B]` (an index of a name, as the parser leaves
-  /// explicit type arguments written in source) that name a generic
-  /// function under type arguments, keyed by `recordCopySiteKey` of the
-  /// callee's span (#8279).  The `?` and `await` hoists leave such a callee
-  /// in its call: it evaluates nothing.  Any other indexed callee
-  /// (`handlers[i](x)`, including an imported `pub val`) is a value, read
-  /// before the arguments.
-  typeArgCalleeSites: Map[String, Bool]
   /// The function each bare or package-qualified call resolved to, keyed by
   /// `Lyric.Parser.methodCallSiteKey` of its callee, as the rendered DefPath of
   /// the declaration (`Pkg::name(paramTypes)`, docs/70 §4.2).  The backends
@@ -608,10 +588,6 @@ pub record SymbolTable {
   /// of that type fits the parameters of the enums that own the case and no
   /// others (#8872).
   sharedCaseOwners: List[List[SymbolId]]
-  /// The type a bare case name an enum and a union of one package share was read as,
-  /// keyed by the node's `NodeId` (#9544): the pipeline writes the read as `Type.Case`, which
-  /// every backend resolves, where a bare name each would resolve by its own lookup.
-  qualifiedCaseReads: Map[Int, String]
   /// The function type the checker gave a built-in member call's callee (`s.substring`),
   /// keyed by the call's `NodeId`: its parameters are what the call's arguments meet.
   builtinFnTyByNode: Map[Int, Type]
@@ -748,12 +724,6 @@ pub record SymbolTable {
   /// in order (docs/70 6.3, D394): only a call with no value generic parameter whose
   /// arguments are closed or mention only the enclosing function's own parameters.
   genericArgsByNode: Map[Int, List[Type]]
-  /// Each call to a generic dot-named function (`func Box.get[T](self: in
-  /// Box[T])`), written as a method call (`b.get()`) or through its type
-  /// (`Box.get(b)`), keyed by `recordCopySiteKey` of the callee's span.
-  /// `Lyric.Pipeline` rewrites such a call into a plain call of the
-  /// function, which `Lyric.Tir.Mono` specialises (#8173).
-  dottedGenericCallSites: Map[String, DottedGenericCall]
   /// Each call of a dot-named function with an `out`/`inout` parameter
   /// (#8179), and each method call of one on a primitive receiver (#8217),
   /// keyed by `recordCopySiteKey` of the callee's span: `Lyric.Pipeline`
@@ -764,24 +734,6 @@ pub record SymbolTable {
   /// it is registered and compiled under, the aliased type's (`Int.neg`,
   /// #8217): `Lyric.Pipeline` renames the declaration.
   dotNameRenames: Map[String, String]
-  /// Each bare identifier pattern in a `match` arm that names a union or
-  /// enum case rather than binding a name, keyed by `recordCopySiteKey` of
-  /// the pattern's span.  `Lyric.SelfFields` reads it: such a pattern hides
-  /// no field of a member's type (#8264).
-  casePatternSites: Map[String, Bool]
-  /// The enum a bare case-name pattern matches (`case Select ->` against a
-  /// `WidgetKind`), keyed by `recordCopySiteKey` of the pattern's span, as
-  /// `<originPackage>.<EnumName>`.  A backend that erases an enum to its
-  /// ordinal resolves a bare case name bundle-wide, first enum wins; the
-  /// pipeline qualifies the pattern from this table instead (#8421).
-  enumCasePatternSites: Map[String, String]
-  /// Whether each lambda's checked type returns `Unit`, keyed by
-  /// `recordCopySiteKey` of the lambda's span: `true` when every check of the
-  /// lambda gave it a `Unit` result, `false` when one did not.  `Lyric.Tir.Build`
-  /// ends the body of each `true` lambda in `()`, so every backend builds it as
-  /// the `Unit`-returning function its type is, wherever it is copied
-  /// (#8299).
-  lambdaUnitSites: Map[String, Bool]
   /// The checked type of each unannotated module `val` the destructuring
   /// desugaring synthesized, keyed by its name; `annotateModuleVals` writes
   /// it onto the declaration (#7763).
@@ -1230,13 +1182,11 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     invariantCtorSites = newMap(),
     funcRefSites = newMap(),
     funcRefCallees = newMap(),
-    typeArgCalleeSites = newMap(),
     calleeSites = newMap(),
     exprTypes = newMap(),
     calleeByNode = newMap(),
     builtinByNode = newMap(),
     sharedCaseOwners = newList(),
-    qualifiedCaseReads = newMap(),
     builtinFnTyByNode = newMap(),
     indirectByNode = newMap(),
     callSigByNode = newMap(),
@@ -1269,12 +1219,8 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     lambdaExpectedReturns = newList(),
     genericCallTypeArgSites = newMap(),
     genericArgsByNode = newMap(),
-    dottedGenericCallSites = newMap(),
     byRefDotCallSites = newMap(),
     dotNameRenames = newMap(),
-    casePatternSites = newMap(),
-    enumCasePatternSites = newMap(),
-    lambdaUnitSites = newMap(),
     moduleValTypes = newMap(),
     generatorCallSites = newMap(),
     externIterElems = newMap(),
