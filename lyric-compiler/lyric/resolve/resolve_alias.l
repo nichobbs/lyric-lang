@@ -273,10 +273,10 @@ pub func aliasTargetsInProject(file: in SourceFile, projectFiles: in List[Source
 // two or more segments.  Such a reference is qualified already: its first
 // segment is not the tail or alias of some other import (`Testing.C.x` with
 // `import Std.Testing` in scope names `Testing.C`).
-func startsWithImportedPackage(fsc: in FileScope, segs: in List[String]): Bool {
+pub func startsWithImportedPackage(fsc: in FileScope, segs: in List[String]): Bool {
   var prefix = segs[0]
   var i = 1
-  while i + 1 < segs.count {
+  while i < segs.count {
     prefix = prefix + "." + segs[i]
     if fsc.directPkgs.containsKey(prefix) {
       return true

@@ -8,7 +8,7 @@ import Std.String
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
-import Lyric.Resolve.{SKMethod, hiddenDecl, ReachDirect, ReachReexport, ResolverContext, bareVia, externVia, qualifiedVia, resolveBare, resolvePath, scopeOfFile, declOfId, funcDefPath, visibleDecls, importHint, ambiguousPackages, winningPackages, NameUse, UseValue, expandImportHead, FileScope, Resolution, RSymbol, ROverloads, RUnresolved, RPackage, RDeferred}
+import Lyric.Resolve.{SKMethod, hiddenDecl, ReachDirect, ReachReexport, ResolverContext, bareVia, externVia, qualifiedVia, resolveBare, resolvePath, scopeOfFile, declOfId, funcDefPath, visibleDecls, importHint, ambiguousPackages, winningPackages, NameUse, UseValue, expandImportHead, startsWithImportedPackage, FileScope, Resolution, RSymbol, ROverloads, RUnresolved, RPackage, RDeferred}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. DeclKind — what kind of declaration each symbol represents.
@@ -2947,6 +2947,10 @@ pub func symTableExpandImportHead(tbl: in SymbolTable, segs: in List[String], sp
   match expandImportHead(ownScope, segs) {
     case Some(full) -> return Some(value = full)
     case None -> ()
+  }
+  // A path that names a package this file imports is qualified already.
+  if startsWithImportedPackage(ownScope, segs) {
+    return None
   }
   // A head the file gives a meaning of its own is not a sibling's.
   match resolveBare(ctx.tbl, ownScope, segs[0], UseValue) {

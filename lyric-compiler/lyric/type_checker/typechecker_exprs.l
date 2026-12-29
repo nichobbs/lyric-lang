@@ -9182,11 +9182,6 @@ func ambiguousBareEnumCaseMessage(caseName: in String, currentPkg: in String, de
     "`) or import the package that declares the enum you mean."
 }
 
-// The enum a qualified case value `Color.Red` / `Pkg.Color.Red` is a value of
-// (#8254).  Typed as the enum, it is a receiver the method-call resolution
-// binds dot-named functions of; left untyped, `val c = Color.Red; c.num()`
-// reached codegen unresolved.  A local named like the type is a field chain,
-// not a type.
 // The type `name` stands for when it is a type alias of a named type (#10420),
 // or `None`.
 func aliasTargetSymbol(tbl: in SymbolTable, name: in String): Option[Symbol] {
@@ -9198,6 +9193,11 @@ func aliasTargetSymbol(tbl: in SymbolTable, name: in String): Option[Symbol] {
   }
 }
 
+// The enum a qualified case value `Color.Red` / `Pkg.Color.Red` is a value of
+// (#8254).  Typed as the enum, it is a receiver the method-call resolution
+// binds dot-named functions of; left untyped, `val c = Color.Red; c.num()`
+// reached codegen unresolved.  A local named like the type is a field chain,
+// not a type.
 func qualifiedEnumCaseType(sc: in Scope, tbl: in SymbolTable, recv: in Expr, name: in String): Option[Type] {
   val segs: List[String] = newList()
   if not flattenCalleePathSegs(recv, segs) or segs.count == 0 {
