@@ -207,17 +207,20 @@ func goalsForFunctionInheriting(
   i = 0
   while i < decl.params.count {
     val p = decl.params[i]
-    match p.mode {
-      case PMIn -> ()
-      case _ -> {
-        val info = sortOfTypeExprE(env0, p.ty)
-        val placeholder = freshName(env0, p.name + "!final")
-        paramFinals.add(FinalSlot(varName = p.name, placeholder = placeholder))
-        val finalTerm = TVar(name = placeholder, sort = info.sort)
-        envForPost = envBindTerm(p.name, finalTerm, info, envForPost)
-        outParamFinalVars.add(finalTerm)
-        outParamFinalSorts.add(info.sort)
-        outParamFinalSpans.add(p.span)
+    val info = sortOfTypeExprE(env0, p.ty)
+    if paramMayChange(env0, decl, p.mode, info.sort) {
+      val placeholder = freshName(env0, p.name + "!final")
+      paramFinals.add(FinalSlot(varName = p.name, placeholder = placeholder))
+      val finalTerm = TVar(name = placeholder, sort = info.sort)
+      envForPost = envBindTerm(p.name, finalTerm, info, envForPost)
+      // A record written through an `in` parameter keeps its invariant obligations to the writer.
+      match p.mode {
+        case PMIn -> ()
+        case _ -> {
+          outParamFinalVars.add(finalTerm)
+          outParamFinalSorts.add(info.sort)
+          outParamFinalSpans.add(p.span)
+        }
       }
     }
     i = i + 1
@@ -595,7 +598,8 @@ func freshSymbolsEnv(env: in VEnv): VEnv {
     cyclic = env.cyclic,
     valueTypes = env.valueTypes,
     typeParams = env.typeParams,
-    outPosts = env.outPosts
+    outPosts = env.outPosts,
+    heap = env.heap
   )
 }
 
