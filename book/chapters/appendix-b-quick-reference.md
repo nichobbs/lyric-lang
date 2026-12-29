@@ -1476,6 +1476,7 @@ lyric publish                          # publish package to the configured regis
 lyric publish --registry <url>         # publish to a specific registry feed URL
 lyric publish --api-key <key>          # supply an API key (NuGet push token / GitHub PAT)
 lyric publish --skip-duplicate         # silently succeed if this version already exists on the registry
+lyric publish --verify                 # check a published native library's satellites against its index
 lyric publish --sign-key acme.key      # a kind = "source-generator" package: pack, sign and push its
                                        # plugin artifact (or LYRIC_PLUGIN_SIGNING_KEY; required)
 lyric publish --package-version <ver>  # override the NuGet <version>, .nupkg filename, and
@@ -1797,6 +1798,7 @@ profile/shape codes); see those docs for their own F-series ranges.
 | `B0080` | A dependency entry asks for a feature the dependency does not declare in `[features]`. |
 | `B0081` | A published dependency was not built with a requested feature or define (or records none, or has no JVM build to check). |
 | `B0082` | `define` on a path, workspace or git dependency, which takes its defines from its own `[build.define]`. |
+| `B0083` | `lyric publish`: the feed does not serve a published satellite (or main package) within the timeout. |
 | `F0052` | `lyric publish` of a package whose manifest says `stability = "incomplete"`: a headline backend is not implemented, so the package is not published. Raised before any DLL lookup or network access (D552). |
 | `F0050` | `--features` names a feature the governing manifest's `[features]` table does not declare (a manifest with no `[features]` table declares none), from `lyric build`, `run`, `test` or `prove`, in project mode and for a single file. Without the check a misspelt name selects nothing and the build silently lacks the feature; the message names the undeclared features and lists the declared ones (#8362). |
 | `F0049` | `--features` on a single source file no manifest applies to (no `--manifest`, and no `lyric.toml` with a `[package]` section in its directory or any parent), from `lyric build`, `run`, `test` or `prove`. Features are declared in a manifest's `[features]` table, so there is nothing to select; declare them in a `lyric.toml` or pass `--manifest` (D182). |

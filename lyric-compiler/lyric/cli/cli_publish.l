@@ -542,6 +542,7 @@ func cmdPublish(argv: in slice[String]): Int {
   var registryUrl: Option[String] = None
   var apiKey: Option[String] = None
   var skipDuplicate = false
+  var verifyOnly = false
   var packageVersionArg: Option[String] = None
   var wasmMode = false
   var wasmFileArg: Option[String] = None
@@ -609,6 +610,9 @@ func cmdPublish(argv: in slice[String]): Int {
         printErr("publish: --sign-key requires an argument")
         return 1
       }
+    } else if arg == "--verify" {
+      verifyOnly = true
+      i += 1
     } else if arg == "--skip-duplicate" {
       skipDuplicate = true
       i += 1
@@ -706,6 +710,13 @@ func cmdPublish(argv: in slice[String]): Int {
   }
   val effectiveVersion = match packageVersionArg { case Some(v) -> v; case None -> pkg.version }
   val mfDir = Path.dirname(mfPath)
+  if verifyOnly {
+    if wasmMode or isSome(outputDir) or isSome(dllOverride) or signKeyArg.length > 0 or skipDuplicate {
+      printErr("publish: --verify takes only --manifest, --registry and --package-version")
+      return 1
+    }
+    return verifyPublished(manifest, mfDir, effectiveVersion, pushRegistryOf(manifest, registryUrl))
+  }
   if wasmMode {
     return publishWasmBundle(manifest, mfDir, effectiveVersion, wasmFileArg, outputDir)
   }
@@ -1091,17 +1102,9 @@ func packPackage(
 }
 
 // Pushes the packed `nupkgPath` of `id` to the registry the arguments or the manifest name.
-func pushPackage(
-  manifest: in Mf.Manifest,
-  id: in String,
-  effectiveVersion: in String,
-  nupkgPath: in String,
-  registryUrl: in Option[String],
-  apiKey: in Option[String],
-  skipDuplicate: in Bool,
-): Int {
-  // Determine push registry and API key.
-  val pushRegistry = match registryUrl {
+// The feed a publish pushes to: `--registry`, else `[registry] dotnet`, else nuget.org.
+func pushRegistryOf(manifest: in Mf.Manifest, registryUrl: in Option[String]): String {
+  match registryUrl {
     case Some(url) -> url
     case None -> match manifest.registry {
       case Some(rc) -> match rc.dotnet {
@@ -1111,6 +1114,18 @@ func pushPackage(
       case None -> "https://api.nuget.org/v3/index.json"
     }
   }
+}
+
+func pushPackage(
+  manifest: in Mf.Manifest,
+  id: in String,
+  effectiveVersion: in String,
+  nupkgPath: in String,
+  registryUrl: in Option[String],
+  apiKey: in Option[String],
+  skipDuplicate: in Bool,
+): Int {
+  val pushRegistry = pushRegistryOf(manifest, registryUrl)
 
   val pushKey = match apiKey {
     case Some(k) -> k
