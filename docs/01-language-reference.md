@@ -906,8 +906,9 @@ keys is treated as absent (equivalent to declaring no `[native]` table at
 all), so every default applies.
 
 `lyric build --target native --lto`, or `[native] lto = true`, links with ThinLTO (docs/76 §2.2): the program is
-compiled to bitcode, `lld` links it (the system linker on macOS), and prebuilt libraries and the standard library
-contribute their bitcode archives. It is off by default in both profiles, applies to executables only, and is
+compiled to bitcode, `lld` links it (the system linker on macOS, wasi-sdk's `wasm-ld` for wasm32), and prebuilt
+libraries and the standard library contribute their bitcode archives. It is off by default in both profiles, applies
+to executables only (a wasm32 command module included; `--shape` builds are refused with `N0027`), and is
 `B0078` when a library was published without bitcode or by a newer LLVM than the local clang.
 
 `[native] publish_triples` is the array of triples `lyric publish` builds a native library's satellites for (docs/76

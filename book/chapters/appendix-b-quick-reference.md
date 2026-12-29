@@ -1025,7 +1025,7 @@ lyric build --target jvm <file.l>      # writes a runnable foo.jar (NO runtimeco
                                        # self-hosted JVM emitter (`Main-Class` derived from the source
                                        # `package` declaration; runs under `java -jar foo.jar`)
 lyric build --target native <file.l>   # writes a self-contained executable (no extension; <stem>.exe for Windows)
-lyric build --target native --lto <file.l>  # link with ThinLTO (also [native] lto = true)
+lyric build --target native --lto <file.l>  # link with ThinLTO (also [native] lto = true; wasm32 too, not with --shape)
 lyric build --target native --triple x86_64-pc-windows-msvc <file.l>  # Windows x64 (docs/67 G9); cross-compiles from Linux with INCLUDE/LIB set
                                        # via the LLVM backend + clang; --triple cross-compiles,
                                        # --opt 0|1|2|3|s sets the clang -O level. triple/opt default

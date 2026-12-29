@@ -1530,12 +1530,13 @@ pub func compileToNativeWithFeatures(
     clangFlags.add(f)
   }
   if ltoRequested() {
-    if shape.length > 0 or isWasmTriple(normalizeNativeTriple(triple)) {
-      Console.error("error[N0027]: --lto builds native executables only")
+    if shape.length > 0 {
+      Console.error(ltoShapeError)
       return false
     }
     clangFlags.add("-flto=thin")
-    if nativeTargetOs(triple) != "macos" {
+    // wasi-sdk's clang already links with wasm-ld, which reads the bitcode.
+    if not isWasmTriple(normalizeNativeTriple(triple)) and nativeTargetOs(triple) != "macos" {
       clangFlags.add("-fuse-ld=lld")
     }
   }
@@ -2047,8 +2048,8 @@ pub func compileProjectToNativeWithShape(
     )
   }
   val lto = ltoRequested()
-  if lto and (shape.length > 0 or isWasmTriple(normalizeNativeTriple(triple))) {
-    Console.error("error[N0027]: --lto builds native executables only")
+  if lto and shape.length > 0 {
+    Console.error(ltoShapeError)
     return false
   }
   // A dependency package given no sources is consumed from `prebuiltDir` (docs/76 N-P1).
@@ -4841,7 +4842,7 @@ func linkAndEmitNative(
       if l.lto {
         clangArgs.add("-flto=thin")
         // Apple's linker reads the bitcode Apple clang writes (#10340); elsewhere only lld is known to.
-        if targetOs != "macos" {
+        if targetOs != "macos" and not isWasm {
           clangArgs.add("-fuse-ld=lld")
         }
       }
@@ -7744,6 +7745,8 @@ func loadPrebuiltDependencies(dirs: in String, packages: in List[NativeSourcePac
   }
   Some(value = PrebuiltDependencies(sourced = sourced, loaded = loaded))
 }
+
+val ltoShapeError: String = "error[N0027]: --lto builds executables only; a --shape build does not take it"
 
 // The internal switch `lyric build --lto` and `[native] lto = true` set (docs/76 §2.2).
 val ltoSwitch: String = "LYRIC_NATIVE_LTO"
