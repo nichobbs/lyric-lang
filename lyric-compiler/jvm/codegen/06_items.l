@@ -17,6 +17,7 @@ import Jvm.Classfile
 import Jvm.Lowering
 import Jvm.AutoFfi
 import Jvm.TirLower as TirLower
+import Lyric.ImplAdapters.{isForeignImplTarget}
 import Lyric.Tir.{TTypeDecl, TdRecord}
 import Jvm.ClassReader.{ClassMethod}
 
@@ -472,6 +473,29 @@ func tirFirstImplMethod(
   } else {
     TirLower.tirTryMethod(tir[0], env, owner, fn.name, fn.name, paramTypes, retTy, true)
   }
+}
+
+/// The member `fn` of an `impl` for another package's type (#10456), lowered from the typed IR as a static method of the
+/// holder class `targetClass` whose first parameter is the receiver.
+func tirFirstForeignImplMethod(
+  tir: in List[TirLower.TirUnitInput],
+  env: in TirLower.TirLowerEnv,
+  pkgName: in String,
+  targetClass: in String,
+  fn: in FunctionDecl,
+  implTypeParams: in List[String],
+  externTypes: in Map[String, String],
+): Option[LFunc] {
+  if tir.count == 0 or not startsWith(targetClass, pkgName + "/") {
+    return None
+  }
+  val typeParams = withOwnGenericsJvm(implTypeParams, fn.generics)
+  val retTy = match fn.ret {
+    case Some(te) -> typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
+    case None -> JVoid
+  }
+  val paramTypes = holderAwareParamTypes(stripLeadingSelfParam(fn.params), pkgName, true, typeParams, externTypes)
+  TirLower.tirTryForeignImplMethod(tir[0], env, implOwnerName(pkgName, targetClass), fn.name, paramTypes, retTy)
 }
 
 /// The default method `fn` of the (generic or not) interface `ifaceName`, lowered from the typed IR as the interface's own
@@ -6996,6 +7020,10 @@ pub func codegenPackageWithSigsSeeded(
   // Collect all IImpl blocks before the main item loop so that when IRecord
   // is processed, its ClassFile can include the correct `implements` list.
   val implEntries: List[ImplEntry] = newList()
+  // The members of the `impl`s for types of other packages (#10456), keyed by the holder class that gets them as static
+  // methods: the class named after the target in this package.
+  val foreignHolders: Map[String, List[LFunc]] = newMap()
+  val foreignOrder: List[String] = newList()
   var pi = 0
   while pi < file.items.count {
     match file.items[pi].kind {
@@ -7027,6 +7055,26 @@ pub func codegenPackageWithSigsSeeded(
               // `lowerVirtualCallWithHolders` at the call site (#1763).
               if isExternIfaceHere {
                 validateExternImplMemberJvm(targetClass, fn)
+              }
+              if isForeignImplTarget(file, decl) {
+                match tirFirstForeignImplMethod(tir, tirEnv, pkgName, targetClass, fn, genericParamNames(decl.generics), externTypes) {
+                  case None -> noteNoTirLowering(tir, implOwnerName(pkgName, targetClass), fn.name)
+                  case Some(lf) -> {
+                    drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
+                    val held = match mapGet(foreignHolders, targetClass) {
+                      case Some(l) -> l
+                      case None -> {
+                        val l: List[LFunc] = newList()
+                        foreignHolders.add(targetClass, l)
+                        foreignOrder.add(targetClass)
+                        l
+                      }
+                    }
+                    held.add(lf.copy(flags = ACC_PUBLIC + ACC_STATIC))
+                  }
+                }
+                mi2 = mi2 + 1
+                continue
               }
               match tirFirstImplMethod(tir, tirEnv, pkgName, targetClass, fn, isExternIfaceHere, genericParamNames(decl.generics), externTypes) {
                 case None -> noteNoTirLowering(tir, implOwnerName(pkgName, targetClass), fn.name)
@@ -8044,6 +8092,21 @@ pub func codegenPackageWithSigsSeeded(
   // The C callback handle table (D229), shared across the bundle likewise.
   callbacksRuntimeItems(usedRuntimeHelpers, items)
 
+  for holder in foreignOrder {
+    match mapGet(foreignHolders, holder) {
+      case Some(methods) -> items.add(
+        LPRecord(
+          rec = LRecord(
+            className = holder,
+            fields = newList(),
+            methods = methods,
+            implementsIfaces = newList()
+          )
+        )
+      )
+      case None -> ()
+    }
+  }
   LPackage(packageName = pkgName, items = items)
 }
 

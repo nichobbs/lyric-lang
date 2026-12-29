@@ -401,6 +401,34 @@ test "emitProject imported function alias over an unimported package's type (JVM
   assertEqual(Str.trim(result.stdout), "42", "alias_far_jvm: stdout matches expected")
 }
 
+// An imported alias of a record in the consumer's own signature (#10441).
+func importedRecordAliasPkgs(): List[Emitter.ProjectPackage] {
+  val pkgs: List[Emitter.ProjectPackage] = newList()
+  pkgs.add(
+    mkProjectPkg("AliasRec.Lib", "package AliasRec.Lib\n\npub record Box {\n  n: Int\n}\n\npub alias Alias = Box\n")
+  )
+  pkgs.add(
+    mkProjectPkg(
+      "AliasRec.App",
+      "package AliasRec.App\n\nimport AliasRec.Lib\n\nfunc read(a: in Alias): Int { a.n }\n\n" +
+        "func main(): Unit {\n  println(read(Box(n = 3)))\n}\n"
+    )
+  )
+  pkgs
+}
+
+test "emitProject imported record alias in a consumer signature (MSIL)" {
+  val result = runEmitProject("alias-rec-msil", importedRecordAliasPkgs(), "AliasRec")
+  assertEqualInt(result.exitCode, 0, "alias_rec_msil: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "3", "alias_rec_msil: stdout matches expected")
+}
+
+test "emitProject imported record alias in a consumer signature (JVM)" {
+  val result = runEmitProjectJvmOpts("alias-rec-jvm", importedRecordAliasPkgs(), "AliasRec")
+  assertEqualInt(result.exitCode, 0, "alias_rec_jvm: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "3", "alias_rec_jvm: stdout matches expected")
+}
+
 // ─── Dot-named overloads that both fit by argument count (#8880) ─────────────
 func dotNamedOverloadPkgs(): List[Emitter.ProjectPackage] {
   val pkgs: List[Emitter.ProjectPackage] = newList()

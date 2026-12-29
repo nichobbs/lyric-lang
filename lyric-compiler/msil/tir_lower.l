@@ -9696,7 +9696,21 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       case Some(tt) -> if tt == t {
         lowerPatTest(c, inner, slot, t, onFail)
       } else {
-        fail(c, "a type test of a scrutinee that is not of the tested type")
+        // An interface value tested for the class that implements it: the test, then the inner pattern on the value
+        // cast to that class.
+        match (t, tt) {
+          case (MClass(_), MClass(cls)) -> {
+            emit(c, MLdloc(slot = slot))
+            emit(c, MIsinstByName(className = cls))
+            emit(c, MBrFalse(label = onFail))
+            val narrowed = newLocal(c, tt)
+            emit(c, MLdloc(slot = slot))
+            emit(c, MCastclassByName(className = cls))
+            emit(c, MStloc(slot = narrowed))
+            lowerPatTest(c, inner, narrowed, tt, onFail)
+          }
+          case _ -> fail(c, "a type test of a scrutinee that is not of the tested type")
+        }
       }
       case None -> fail(c, "a type test against " + showTy(c, ty))
     }

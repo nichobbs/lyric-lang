@@ -4675,7 +4675,6 @@ test "a literal its position shapes records that shape ahead of a `?` (#8190)" {
   val taCr = parseCheck(taSrc)
   assertEqualInt(diagCount(taCr), 0, "explicit type arguments: clean (" + diagCodesOf(taCr) + ")")
   assertEqual(recordedOperandType(taCr, taSrc, "[7, 8]"), "array[2, Long]", "explicit type argument")
-  assertEqualInt(taCr.symbols.typeArgCalleeSites.count, 1, "the callee under type arguments is recorded")
 
   // An index of a value is not a type application, whether the value is a
   // parameter or a module-level `val`.
@@ -4686,7 +4685,6 @@ test "a literal its position shapes records that shape ahead of a `?` (#8190)" {
     "  Ok(value = table[1](g()?))\n}\n"
   val ixCr = parseCheck(ixSrc)
   assertEqualInt(diagCount(ixCr), 0, "indexed values: clean (" + diagCodesOf(ixCr) + ")")
-  assertEqualInt(ixCr.symbols.typeArgCalleeSites.count, 0, "an indexed value is not recorded")
 
   // The callee's name resolves as written: a `val` of a package the file
   // does not import does not hide the file's own generic function, and an
@@ -4719,13 +4717,11 @@ test "a literal its position shapes records that shape ahead of a `?` (#8190)" {
     "  Ok(value = 0)\n}\n"
   val ownCr = checkWithImportedPackages(parse(ownSrc).file, pkgs)
   assertEqualInt(diagCount(ownCr), 0, "own generic beside an unimported val: clean (" + diagCodesOf(ownCr) + ")")
-  assertEqualInt(ownCr.symbols.typeArgCalleeSites.count, 1, "an unimported package's val does not hide the function")
   val impSrc = "package App\nimport Lib\n" + monads + "func g(): Result[Int, String] { Ok(value = 1) }\n" +
     "func k(): Result[Int, String] {\n" +
     "  Ok(value = fns[1](g()?))\n}\n"
   val impCr = checkWithImportedPackages(parse(impSrc).file, pkgs)
   assertEqualInt(diagCount(impCr), 0, "imported val: clean (" + diagCodesOf(impCr) + ")")
-  assertEqualInt(impCr.symbols.typeArgCalleeSites.count, 0, "an imported val is a value")
 }
 
 // D339: a call to an imported generic whose type argument nothing fixes is T0224
@@ -11545,44 +11541,6 @@ test "a lambda's unannotated parameters take the expected types (#7865)" {
   assertEqualInt(diagCount(cr), 0, "clean")
 }
 
-// #8299: whether each lambda's checked type returns `Unit` is recorded, so
-// `Lyric.Pipeline` can build it as a `Unit`-returning function; a lambda
-// checked more than once is recorded as `Unit` only while every check agrees.
-func unitSiteState(tbl: in SymbolTable, sp: in Span): String {
-  match mapGet(tbl.lambdaUnitSites, recordCopySiteKey(sp)) {
-    case Some(isUnit) -> if isUnit { "unit" } else { "not unit" }
-    case None -> "absent"
-  }
-}
-
-test "a lambda's Unit result is recorded only while every check agrees (#8299)" {
-  val cr = parseCheck(
-    "package P\nfunc f(): Int {\n  val u = { a: Int -> println(toString(a)) }\n  val g = { a: Int -> a + 1 }\n  u(1)\n  g(2)\n}\n"
-  )
-  assertEqualInt(diagCount(cr), 0, "clean")
-  var units = 0
-  var others = 0
-  for k in mapKeys(cr.symbols.lambdaUnitSites) {
-    match mapGet(cr.symbols.lambdaUnitSites, k) {
-      case Some(isUnit) -> if isUnit { units = units + 1 } else { others = others + 1 }
-      case None -> ()
-    }
-  }
-  assertEqualInt(units, 1, "the println lambda returns Unit")
-  assertEqualInt(others, 1, "the Int lambda does not")
-  val tbl = newSymbolTable()
-  val sp = makeSpan(Position(offset = 10, line = 1, column = 11), Position(offset = 20, line = 1, column = 21))
-  val noParams: List[Type] = newList()
-  val unitFn = TyFunction(params = noParams, ret = TyPrim(pt = PtUnit), isAsync = false)
-  val intFn = TyFunction(params = noParams, ret = TyPrim(pt = PtInt), isAsync = false)
-  recordLambdaUnitSite(tbl, unitFn, sp)
-  assertEqual(unitSiteState(tbl, sp), "unit", "one Unit check")
-  recordLambdaUnitSite(tbl, intFn, sp)
-  assertEqual(unitSiteState(tbl, sp), "not unit", "a disagreeing check clears it")
-  recordLambdaUnitSite(tbl, unitFn, sp)
-  assertEqual(unitSiteState(tbl, sp), "not unit", "and it stays cleared")
-}
-
 // #7854: unary minus on an unsigned operand (`Byte`, `UInt`, `ULong`) is
 // T0147.  It used to type as the unsigned type and wrap at runtime
 // (`-(5u8)` was the Byte 251).
@@ -16470,4 +16428,55 @@ test "a type alias qualifies union and enum cases" {
   val src = "package P\nunion U { case A(n: Int); case B }\nalias V = U\nenum E { case X; case Y }\nalias F = E\nfunc f(u: in V): Int { match u { case V.A(n) -> n; case V.B -> 0 } }\nfunc g(): V { V.B }\nfunc h(): Int { f(V.A(n = 1)) }\nfunc k(): F { F.X }\nfunc m(e: in F): Int { match e { case F.X -> 1; case F.Y -> 2 } }\n"
   val cr = parseCheck(src)
   assertEqualInt(diagCount(cr), 0, "alias-qualified cases: no errors")
+}
+
+// docs/70 §4.1: a qualified head or a renamed import only a sibling file binds
+// is T0219 from the checker itself, without `Lyric.AliasRewriter`.
+func checkPerFileDirect(file: in SourceFile): List[Diagnostic] {
+  checkWithImportedPackages(file, perFilePackages()).diagnostics
+}
+
+test "a sibling file's import alias is T0219 without the alias rewriter" {
+  val ds = checkPerFileDirect(
+    assembleTwo(
+      "package App\nimport PkgY as Y\nfunc a(): Int { Y.fromY() }\n",
+      "package App\nimport PkgY\nfunc b(): Int { Y.otherY() }\n"
+    )
+  )
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "Y relies on a.l's alias: one T0219")
+  assertEqualInt(ds.count, 1, "and nothing else")
+  val msg = messageWithCode(ds, "T0219")
+  assertTrue(Str.contains(msg, "'Y' is not imported by this file; only `import PkgY as Y` in src/a.l"), msg)
+}
+
+test "a sibling file's renamed import is T0219 without the alias rewriter" {
+  val ds = checkPerFileDirect(
+    assembleTwo(
+      "package App\nimport PkgY.{fromY as g}\nfunc a(): Int { g() }\n",
+      "package App\nimport PkgY\nfunc b(): Int { g() }\n"
+    )
+  )
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on a.l's rename: one T0219")
+}
+
+test "a qualified path is not a sibling file's import head" {
+  val packages: List[ImportedPackage] = newList()
+  for src in ["package A.Testing\npub func g(): Int { 1 }\n", "package Testing.C\npub func f(): Int { 2 }\n"] {
+    val pr = parse(src)
+    packages.add(
+      ImportedPackage(
+        name = modulePathJoin(pr.file.packageDecl.path.segments),
+        items = pr.file.items,
+        imports = collectImportNames(pr.file.imports),
+        wholeImports = collectWholeImportNames(pr.file.imports)
+      )
+    )
+  }
+  val file = assembleTwo(
+    "package App\nimport A.Testing\nfunc a(): Int { Testing.g() }\n",
+    "package App\nimport Testing.C\nfunc b(): Int { Testing.C.f() }\n"
+  )
+  val ds = checkWithImportedPackages(file, packages).diagnostics
+  assertEqualInt(countCodeIn(ds, "T0219"), 0, "b.l names Testing.C in full")
+  assertEqualInt(ds.count, 0, "and nothing else")
 }

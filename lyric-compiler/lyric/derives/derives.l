@@ -581,7 +581,13 @@ func synthesizeEqualsDistinct(typeName: in String, vis: in Option[Visibility]): 
 // ─────────────────────────────────────────────────────────────────────────────
 // §5. @derive(Hash) synthesis.
 // ─────────────────────────────────────────────────────────────────────────────
-// FNV-style: `var h: Int = 17; h = h * 31 + hashCode(self.f); ...`
+// `h * 31 + hc`, wrapping: a hash is modular arithmetic, so the checked `*` and `+` of a debug build (D163) would
+// panic on it.
+func mixHash(hc: in Expr): Expr {
+  methodCall1(methodCall1(pathExpr("h"), "wrappingMul", longLitOf(31i64)), "wrappingAdd", hc)
+}
+
+// FNV-style: `var h: Int = 17; h = h.wrappingMul(31).wrappingAdd(hashCode(self.f)); ...`
 func hashBodyForFields(fields: in List[FieldDecl]): Block {
   val stmts: List[Statement] = newList()
   stmts.add(stmtLocal("h", Some(typeRef("Int")), longLitOf(17i64)))
@@ -597,9 +603,7 @@ func hashBodyForFields(fields: in List[FieldDecl]): Block {
       fieldVal
     }
     val hc = call1("hashCode", hashed)
-    val h31 = binop(BMul, pathExpr("h"), longLitOf(31i64))
-    val next = binop(BAdd, h31, hc)
-    stmts.add(stmtAssign(pathExpr("h"), next))
+    stmts.add(stmtAssign(pathExpr("h"), mixHash(hc)))
     i = i + 1
   }
   blockStmtsReturn(stmts, pathExpr("h"))
@@ -1274,7 +1278,7 @@ func synthesizeEqualsUnion(typeName: in String, decl: in UnionDecl, vis: in Opti
 
 // Build `Hash` for a union type.
 // Each case arm starts the hash at its 0-based case index, then folds field
-// hash codes using the FNV-style `h = h * 31 + hashCode(field)` chain.
+// hash codes using the FNV-style `h = h * 31 + hashCode(field)` chain (`mixHash`).
 func synthesizeHashUnion(typeName: in String, decl: in UnionDecl, vis: in Option[Visibility]): Item {
   val outerArms: List[MatchArm] = newList()
   var caseIdx = 0i64
@@ -1288,9 +1292,7 @@ func synthesizeHashUnion(typeName: in String, decl: in UnionDecl, vis: in Option
     var fi = 0
     while fi < names.count {
       val hc = call1("hashCode", pathExpr(names[fi]))
-      val h31 = binop(BMul, pathExpr("h"), longLitOf(31i64))
-      val next = binop(BAdd, h31, hc)
-      stmts.add(stmtAssign(pathExpr("h"), next))
+      stmts.add(stmtAssign(pathExpr("h"), mixHash(hc)))
       fi = fi + 1
     }
     val armBody = blockStmtsReturn(stmts, pathExpr("h"))

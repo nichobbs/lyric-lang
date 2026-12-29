@@ -197,6 +197,14 @@ pub func ifaceOfImplMember(env: in BuildEnv, sym: in SymbolId): Option[ImplIface
   if marker < 0 {
     return None
   }
+  // A member of an `impl` for another package's type (#10456) is called itself: the backends emit it as a static
+  // method, and dispatch through the interface would need an adapter around the receiver.
+  for k in mapKeys(tbl.foreignImplMembers) {
+    match mapGet(tbl.foreignImplMembers, k) {
+      case Some(entry) -> if symbolIdEq(entry.sym, sym) { return None }
+      case None -> ()
+    }
+  }
   val pkgEnd = findSub(key, "::", 0)
   val nameStart = marker + 8
   val nameEnd = findSub(key, ")::", nameStart)

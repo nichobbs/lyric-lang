@@ -33,8 +33,11 @@ record SatelliteSet {
 }
 
 record PackedSatellite {
+  triple: String
   id: String
   nupkgPath: String
+  /// The content hash the index records, which the feed's copy must have (B0075).
+  contentSha512: String
 }
 
 // The variants a library is published in (docs/76 §8.3): the implicit `debug` and `release` ones, then the declared.
@@ -272,7 +275,7 @@ func packSatellites(
     Path.join(Environment.currentDirectory(), manifestPath)
   }
   val packages: List[PackedSatellite] = newList()
-  packages.add(PackedSatellite(id = id, nupkgPath = nupkg))
+  packages.add(PackedSatellite(triple = triple, id = id, nupkgPath = nupkg, contentSha512 = Sat.contentSha512(files)))
   Ok(
     value = SatelliteSet(
       indexFileElement = "    <file src=\"" + Pack.xmlEscape(absIndex) + "\" target=\"" +
@@ -346,6 +349,25 @@ func pushSatelliteSet(
     val rc = pushPackage(manifest, s.id, version, s.nupkgPath, registryUrl, apiKey, skipDuplicate)
     if rc != 0 {
       return rc
+    }
+  }
+  // The index is the commit point, so it is pushed only once the feed serves what it lists (docs/76 §8.2).
+  val entries: List[Sat.SatelliteEntry] = newList()
+  for s in set.packages {
+    val noVariants: List[Sat.SatelliteVariant] = newList()
+    entries.add(Sat.SatelliteEntry(triple = s.triple, contentSha512 = s.contentSha512, variants = noVariants))
+  }
+  val work = Path.join(Path.join(mfDir, "obj"), "lyric-verify")
+  match File.deleteDirRecursive(work) {
+    case Ok(_) -> ()
+    case Err(_) -> ()
+  }
+  match verifyPublishedSatellites(pushRegistryOf(manifest, registryUrl), manifest.packageSection.name, version, entries, work) {
+    case Ok(_) -> ()
+    case Err(why) -> {
+      printErr("publish: " + why)
+      printErr("publish: the main package was not pushed; rerun to check again, or publish a new version")
+      return 1
     }
   }
   pushPackage(manifest, manifest.packageSection.name, version, main, registryUrl, apiKey, skipDuplicate)
