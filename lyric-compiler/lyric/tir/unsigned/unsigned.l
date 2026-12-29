@@ -2,8 +2,7 @@
 //!
 //! `w.toLong()`, `w.toDouble()` and `w.toFloat()` on a `ULong` (D278) are the built-ins `ULong.toLong`,
 //! `ULong.toDouble` and `ULong.toFloat` in the TIR; a backend sees the same 64 bits as a `Long` and could not tell
-//! the checked or corrected conversion from the plain one.  This pass rewrites each into the block the AST pass
-//! (`Lyric.ContractElaborator.lowerOverflowChecks`) builds, with the plain reading of the bits as a `CvReinterpret`:
+//! the checked or corrected conversion from the plain one.  This pass rewrites each into the block below, with the plain reading of the bits as a `CvReinterpret`:
 //!
 //!   toLong    { val u = w; val s = reinterpret(u); if s < 0 { panic("ULong value is above Long.MaxValue and ...") }; s }
 //!   toDouble  { val u = w; val s = reinterpret(u);

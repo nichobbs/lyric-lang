@@ -4303,22 +4303,12 @@ pub func pipeCheckFront(
   Some(value = CheckFront(tcRes = tcRes, checked = checked))
 }
 
-/// Component-wise arithmetic on homogeneous numeric records (D155) and
-/// field-by-field `==` / `!=` on value records and records deriving `Equals`
-/// (D164), lowered from the sites the checker recorded in `sym`.
-pub func lowerRecordSites(file: in SourceFile, sym: in SymbolTable): SourceFile {
-  lowerRecordEq(lowerRecordArith(file, sym.recordArithSites), sym.recordEqSites, sym.arrayEqSites, sym.wrapEqSites)
-}
-
-/// True when `lowerRecordSites` and
-/// `lowerArraySites(.., false, false)` return their input unchanged for `sym`:
+/// True when `lowerArraySites(.., false, false)` returns its input unchanged for `sym`:
 /// the checker recorded none of the sites they read.  The native stdlib check
 /// cache (#7971) relies on this to hand back a parsed package as its lowered
 /// form, so it must list every map those functions consume.
 pub func stdlibLoweringIsIdentity(sym: in SymbolTable): Bool {
-  sym.recordArithSites.count == 0 and sym.recordEqSites.count == 0 and sym.arrayEqSites.count == 0 and
-    sym.wrapEqSites.count == 0 and
-    sym.arrayIndexSites.count == 0 and
+  sym.arrayIndexSites.count == 0 and
     sym.arrayLenSites.count == 0 and
     sym.arraySliceSites.count == 0 and
     sym.arrayForSites.count == 0 and
@@ -4538,20 +4528,6 @@ pub func pipeDropErasedOwnMembers(file: in SourceFile): SourceFile {
   file.copy(items = kept)
 }
 
-/// The file without the helpers the contract elaborator writes for range-typed assignment sites (`__lyric_range_<n>`, D1254): the AST lowering calls one
-/// where a compound assignment to a range-typed place needs a check.  A backend whose typed IR checks the range inline at the assignment (`CvRangeCheck`)
-/// calls none of them, so they have no typed body and no caller once the AST bodies are discarded (D1489).
-pub func pipeDropRangeHelpers(file: in SourceFile): SourceFile {
-  val kept: List[Item] = newList()
-  for it in file.items {
-    val isHelper = match it.kind { case IFunc(d) -> Str.startsWith(d.name, "__lyric_range_"); case _ -> false }
-    if not isHelper {
-      kept.add(it)
-    }
-  }
-  file.copy(items = kept)
-}
-
 // The monomorphised file as the backend receives it: negated integer
 // literals folded, and on a target that represents `array[N, T]` as a
 // `List[T]` (D167), the array intrinsics and types lowered to lists.
@@ -4590,20 +4566,6 @@ pub record SpecArraySites {
   /// Each construction of a case of a union with value generic parameters,
   /// for a target with one union per length (#8149).
   valueUnionCtors: Map[String, ValueUnionCtorSite]
-  /// The operators on distinct types (#7361), compound assignments to them,
-  /// and the derived component-wise operators on records (D155) the
-  /// specialised body holds, which its generic body, checked over a type
-  /// parameter, could not record (#7996, #8017).
-  distinctOps: Map[String, String]
-  distinctCompound: Map[String, String]
-  recordArith: Map[String, RecordArithSite]
-  /// The `+`, `-`, `*` and unary `-` on `Int`, `Long`, `UInt`, `ULong` and
-  /// `Byte` the specialised body holds, which its generic body, checked over
-  /// a type parameter, could not record, so a specialisation at `Int` panics
-  /// on overflow in a debug build as the same code written at `Int` does
-  /// (D163, #8532).  Empty for the standard library, which always wraps.
-  overflow: Map[String, String]
-  overflowTemps: Map[String, CompoundTemps]
   /// The stringified operands of a structured type the specialised body holds
   /// (D282), which its generic body, checked over a type parameter, could not
   /// record, and the functions rendering them.
@@ -4623,11 +4585,7 @@ func specArraySitesNonEmpty(sa: in SpecArraySites): Bool {
     sa.lens.count > 0 or
     sa.valueCtors.count > 0 or
     sa.valueUnionCtors.count > 0 or
-    sa.distinctOps.count > 0 or
-    sa.distinctCompound.count > 0 or
-    sa.recordArith.count > 0 or
     sa.show.count > 0 or
-    sa.overflow.count > 0
 }
 
 func specArraySitesOf(
@@ -4637,7 +4595,6 @@ func specArraySitesOf(
   hi: in Int,
   fnLo: in Int,
   fnHi: in Int,
-  withOverflow: in Bool,
 ): SpecArraySites {
   val none = newSymbolTable()
   val p = match prior { case Some(t) -> t; case None -> none }
@@ -4660,15 +4617,6 @@ func specArraySitesOf(
     lens = siteSlice(syms.arrayTypeLens, p.arrayTypeLens, usePrior, fnLo, fnHi),
     valueCtors = siteSlice(syms.valueRecordCtorSites, p.valueRecordCtorSites, usePrior, lo, hi),
     valueUnionCtors = siteSlice(syms.valueUnionCtorSites, p.valueUnionCtorSites, usePrior, lo, hi),
-    distinctOps = siteSlice(syms.distinctOpSites, p.distinctOpSites, usePrior, lo, hi),
-    distinctCompound = siteSlice(syms.distinctCompoundSites, p.distinctCompoundSites, usePrior, lo, hi),
-    recordArith = siteSlice(syms.recordArithSites, p.recordArithSites, usePrior, lo, hi),
-    overflow = if withOverflow { siteSlice(syms.overflowSites, p.overflowSites, usePrior, lo, hi) } else { newMap() },
-    overflowTemps = if withOverflow {
-      siteSlice(syms.overflowCompoundTemps, p.overflowCompoundTemps, usePrior, lo, hi)
-    } else {
-      newMap()
-    },
     show = siteSlice(syms.showSites, p.showSites, usePrior, lo, hi),
     showHelpers = syms.showHelpers
   )
@@ -5489,7 +5437,7 @@ func lowerValueRecordSpecs(
               )
             )
           } else {
-            val sa = specArraySitesOf(res.symbols, Some(value = known), lo, hi, lo, hi, false)
+            val sa = specArraySitesOf(res.symbols, Some(value = known), lo, hi, lo, hi)
             if specArraySitesNonEmpty(sa) {
               specArrays.add(vs.spec, sa)
             }

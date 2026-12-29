@@ -11662,22 +11662,11 @@ test "unary minus on a Nat is T0147 (#7901)" {
   assertTrue(Str.contains(msg, "-(n.toLong())"), "the message suggests a signed conversion: " + msg)
 }
 
-test "a ULong converts to Long, Double and Float through an overflow site (#8450)" {
+test "a ULong converts to Long, Double and Float (#8450)" {
   for m in ["toLong", "toDouble", "toFloat"] {
     val cr = parseCheck(negSrc("func f(w: in ULong): Unit {\n  val v = w." + m + "()\n}\n"))
     assertEqualInt(diagCount(cr), 0, "ULong." + m + ": clean (" + diagCodesOf(cr) + ")")
-    assertEqualInt(cr.symbols.overflowSites.count, 1, "ULong." + m + ": one site")
-    for k in mapKeys(cr.symbols.overflowSites) {
-      match mapGet(cr.symbols.overflowSites, k) {
-        case Some(kind) -> assertTrue(kind == "ulong:" + m, "the site kind names the method: " + kind)
-        case None -> ()
-      }
-    }
   }
-  val noSite = parseCheck(
-    negSrc("func f(u: in UInt, l: in Long): Unit {\n  val a = u.toLong()\n  val b = l.toDouble()\n}\n")
-  )
-  assertEqualInt(noSite.symbols.overflowSites.count, 0, "UInt and Long conversions record no ulong site")
 }
 
 test "UInt and Byte convert by value, ULong truncates with toInt (#7901)" {

@@ -69,7 +69,7 @@ pub record TirUnitInput {
   /// closed type arguments, implementor) (D901).  The vtable of an implementor has a slot for each row of its interface.
   implMethodInsts: List[TirMono.ImplMethodInst] = newList()
   /// On the instances unit: the non-generic top-level functions of every package of the bundle, whose structural renderers'
-  /// standard-library callees the reachability walk roots (`instanceCalleeRoots`).
+  /// standard-library callees the reachability walk roots (`tirCalleeRoots`).
   sharedFuncs: List[TFnDecl] = newList()
   /// On the instances unit: the module-level values of every package of the bundle (docs/70 section 6.2, D1035), which a
   /// unit that reads another package's literal value inlines from its typed initialiser.

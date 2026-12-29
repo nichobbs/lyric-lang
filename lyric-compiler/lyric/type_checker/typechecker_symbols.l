@@ -561,7 +561,7 @@ pub record SymbolTable {
   /// opaque type that declares `invariant:` clauses, keyed by
   /// `recordCopySiteKey` of the call's span, mapped to the dotted path of
   /// the type's synthesized construction checker (#7222).  Consumed by
-  /// `Lyric.ContractElaborator.wrapInvariantConstructions`.
+  /// `Lyric.Tir.Build`.
   invariantCtorSites: Map[String, String]
   /// Every cross-package function reference used as a value, keyed like
   /// `recordCopySites` (see `Lyric.Parser.FuncRefSite`).
@@ -860,21 +860,10 @@ pub record SymbolTable {
   /// A one-element cursor: how many of `symbols` have been folded into
   /// `stdCollectionsHostTypeIds`.
   stdCollectionsHostIndexed: List[Int]
-  /// Every operator applied to distinct-typed operands, keyed by
-  /// `recordCopySiteKey` of the binop's span: `arith:<T>.from` for derived
-  /// arithmetic (`a + b` via `derives Add`), `cmp` for `==`/`!=` and the
-  /// derived comparisons.  A distinct value is a wrapper on the managed
-  /// targets, so `Lyric.ContractElaborator.lowerDistinctOps` rewrites each
-  /// site through `.value` and `T.from`, which also re-checks a range
-  /// subtype's result (#7361, #7226).
-  distinctOpSites: Map[String, String]
-  /// A compound assignment (`c += d`) whose target is distinct-typed, keyed
-  /// by the statement's span, mapped to `<T>.from`.
-  distinctCompoundSites: Map[String, String]
   /// Derived component-wise arithmetic on a homogeneous numeric record
   /// (`a + b` on a `Vec3` that derives `Add`, D155), keyed by the binop's
-  /// span, or by the statement's span for `a += b`.  Lowered by
-  /// `Lyric.ContractElaborator.lowerRecordArith`.
+  /// span, or by the statement's span for `a += b`.  Consumed by
+  /// `Lyric.Tir.Build`.
   recordArithSites: Map[String, RecordArithSite]
   recordEqSites: Map[String, RecordEqSite]
   /// `==` / `!=` on two `array[N, T]` operands (D167), keyed by the binop's
@@ -966,16 +955,6 @@ pub record SymbolTable {
   /// A value-generic record's length argument written as a constant
   /// (`Grid[Width, 2]`), keyed by the argument's span: its value.
   valueTypeArgSites: Map[String, Int]
-  /// Integer arithmetic that can overflow (D163), keyed by span:
-  /// `add:<T>` / `sub:<T>` / `mul:<T>` for a binop, `neg:<T>` for unary
-  /// minus, `compound:<T>` for `x += y` / `-=` / `*=` (keyed by the
-  /// statement), and `wrap:<T>` for a `.wrappingAdd(...)`-style call.  `<T>` is
-  /// `Int`, `Long`, `UInt`, `ULong` or `Byte`.  Lowered by
-  /// `Lyric.ContractElaborator.lowerOverflowChecks`.
-  overflowSites: Map[String, String]
-  /// For a `compound:<T>` site whose target is not a side-effect-free path,
-  /// the types of its receiver and index temporaries (D163).
-  overflowCompoundTemps: Map[String, CompoundTemps]
   /// The package whose bare-name lookups obey its file's import list
   /// (docs/01 §9.2, #7463), boxed as a 0/1-element list; empty = no
   /// restriction.  Set for the file being checked only: an imported
@@ -1266,8 +1245,6 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     methodDeclIndexed = newList(),
     stdCollectionsHostTypeIds = newMap(),
     stdCollectionsHostIndexed = stdCollectionsHostIndexed,
-    distinctOpSites = newMap(),
-    distinctCompoundSites = newMap(),
     recordArithSites = newMap(),
     recordEqSites = newMap(),
     arrayEqSites = newMap(),
@@ -1295,8 +1272,6 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     valueRecordCtorSites = newMap(),
     valueUnionCtorSites = newMap(),
     valueTypeArgSites = newMap(),
-    overflowSites = newMap(),
-    overflowCompoundTemps = newMap(),
     importRulePkg = newList(),
     qualifiedRuleLifted = newList(),
     curFile = newList(),
