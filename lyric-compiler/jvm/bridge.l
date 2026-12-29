@@ -139,7 +139,7 @@ func utf8SliceToByteList(bs: in slice[Byte]): List[Byte] {
 // bytes) pair rather than a `Jvm.Zip.ZipEntry` (see
 // `Jvm.Driver.writeJarFromClassesWithResources`'s doc comment). `preMono` is
 // used, like `Msil.Bridge`'s `embedLyricAnnotationMeta`: `config` blocks are
-// untouched by `Lyric.Mono`.
+// untouched by monomorphisation.
 func annotationMetaZipEntry(preMono: in SourceFile, pkgName: in String): (String, List[Byte]) {
   val fields = AnnotationMeta.collectAnnotatedFields(preMono)
   val json = AnnotationMeta.emitAnnotationMetaJson(fields);
@@ -1956,7 +1956,7 @@ func collectDeriveFreeSigs(
         if isDeriveFreeName(decl.name) or isRangeCheckerName(decl.name) or isShowHelperName(decl.name) {
           // An `out`/`inout` parameter is a place reference with its mode
           // recorded, as for any function (#1763, D183): a dot-named function
-          // `Lyric.Mono` specialised (`Box.put__Int`, #8179) is first
+          // the monomorphiser specialised (`Box.put__Int`, #8179) is first
           // registered here, and its call site passes the place by the mode.
           val noTypeParams: List[String] = newList()
           val params = holderAwareParamTypes(decl.params, owner, false, noTypeParams, externTypes)
@@ -2142,7 +2142,7 @@ func collectBModeWovenSigs(
   collectWovenSigsMatching(file, into, { name -> isBModeSpecializedName(name) }, externTypes)
 }
 
-// Detect a monomorphizer-specialised function name.  `Lyric.Mono` mangles a
+// Detect a monomorphizer-specialised function name.  The monomorphiser mangles a
 // specialised copy as `<base>__<T1>__<T2>` (`specFuncName`), so the name
 // carries a `__` infix.  Aspect-weave names (`__aspect_` infix), B'-mode
 // names and other compiler-synthesized `__lyric_` functions also contain
@@ -2343,7 +2343,7 @@ func collectMonoSpecializedSigs(
             params = params,
             ret = ret,
             isIface = false,
-            // `Lyric.Mono.specFuncName` appends `__<Args>` to `base` (the
+            // `specFuncName` appends `__<Args>` to `base` (the
             // original `decl.name`) unconditionally — a specialisation of a
             // GENERIC dot-named function (`func Type.method[T](...)`) keeps
             // its `"TypeName."` prefix, becoming e.g. `"Type.method__Int"`
@@ -3591,7 +3591,7 @@ pub func compileProjectToJarBundledWithRestored(
   // constructor tier — falling through to the "declared in my own package"
   // guess (`<consumer pkg>/Instant` / `<consumer pkg>/JsonElement`), a
   // nonexistent class (`NoClassDefFoundError` at class-load, hit by a plain
-  // function parameter, a lambda parameter, or a `Lyric.Mono`-specialised
+  // function parameter, a lambda parameter, or a monomorphised
   // generic function's substituted parameter type — see
   // `transitiveWantedPkgs`).
   val extPkgNames: List[String] = newList()
