@@ -811,7 +811,8 @@ func opaqueEntry(tbl: in SymbolTable, sid: in SymbolId, s: in Symbol, d: in Opaq
       case Err(_) -> return None
     }
   }
-  Some(value = typeEntry(sid, names.count, fs))
+  // An opaque type is never a structural record, so `==` on it (and on an instance of a generic one) is identity.
+  Some(value = typeEntry(sid, names.count, fs).copy(identityEq = true))
 }
 
 /// The entry of every type the table declares, records with their fields: the

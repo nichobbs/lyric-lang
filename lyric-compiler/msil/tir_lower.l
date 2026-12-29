@@ -3041,6 +3041,26 @@ func lowerDerivedRecordArith(c: in LCtx, vals: in List[TExpr], op: in IntrinsicO
   true
 }
 
+/// Whether `==` on two values of type `t` the earlier cases did not claim is reference identity: a class, or an instance of a generic record
+/// or opaque type, which is a reference type too (`Cell[Int]`, #10425).  A generic union or host generic type is not: a union is structural
+/// and a host instance may be a value type.
+func comparesByReference(c: in LCtx, t: in Ty): Bool {
+  match msilTyOf(c.env, t) {
+    case Some(MClass(_)) -> true
+    case Some(MGenericInst(_, _, _)) -> isGenericReference(c, t)
+    case Some(MGenericInstByName(_, _)) -> isGenericReference(c, t)
+    case _ -> false
+  }
+}
+
+func isGenericReference(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, targs) -> isSome(valueInstOf(c.env, sym, targs)) or
+      match c.env.externOf(sym.id) { case ExGenericRecord(_) -> true; case _ -> false }
+    case _ -> false
+  }
+}
+
 func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare: in Bool): Unit {
   val vals: List[TExpr] = newList()
   for v in vals0 {
@@ -3223,20 +3243,15 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
   }
   // `==` and `!=` on a record the checker left as an operator (a record with a `var` field that does not derive `Equals`, an opaque or protected
   // type) compare identity: the structural ones were rewritten to calls of their `equals` before the typed IR (D164, D1442).
-  if compare and (op == IoEq or op == IoNeq) and tyEq(vals[0].ty, vals[1].ty) {
-    match msilTyOf(c.env, vals[0].ty) {
-      case Some(MClass(_)) -> {
-        lowerExpr(c, vals[0])
-        lowerExprAhead(c, vals[1], 1)
-        emit(c, MCeq)
-        if op == IoNeq {
-          emit(c, MLdcI4(v = 1))
-          emit(c, MXor)
-        }
-        return
-      }
-      case _ -> ()
+  if compare and (op == IoEq or op == IoNeq) and tyEq(vals[0].ty, vals[1].ty) and comparesByReference(c, vals[0].ty) {
+    lowerExpr(c, vals[0])
+    lowerExprAhead(c, vals[1], 1)
+    emit(c, MCeq)
+    if op == IoNeq {
+      emit(c, MLdcI4(v = 1))
+      emit(c, MXor)
     }
+    return
   }
   // C pointers compare by address (D1162).
   if compare and (op == IoEq or op == IoNeq) {

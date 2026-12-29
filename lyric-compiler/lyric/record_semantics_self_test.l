@@ -41,6 +41,16 @@ ref record Holder {
   tag: String
 }
 
+ref record Slot[T] {
+  var value: T
+}
+
+opaque type Vault[T] {
+  var v: T
+}
+
+func distinctSlots[T](a: in Slot[T], b: in Slot[T]): Bool = a != b
+
 func identity(c: in Counter): Counter = c
 
 func bump(c: in Counter) {
@@ -108,4 +118,37 @@ test "copy on a mutable record makes an independent instance" {
   var c = a.copy(n = 7)
   c.n = 8
   assertEqualInt(a.n, 1, "a copy with an override is independent too")
+}
+
+// #10425: `==` / `!=` on an instance of a generic record with a `var` field
+// compares identity, as on a non-generic one.
+test "a generic mutable record compares by identity" {
+  val a = Slot(value = 1)
+  val b = Slot(value = 1)
+  val c = a
+  assertTrue(a != b, "two instances of equal content differ")
+  assertTrue(not (a == b), "and are not equal")
+  assertTrue(a == c, "one instance equals itself")
+  assertTrue(not (a != c), "and does not differ from itself")
+}
+
+test "a generic mutable record of a reference type argument compares by identity" {
+  val a = Slot(value = "x")
+  val b = Slot(value = "x")
+  assertTrue(a != b, "two instances of equal content differ")
+  assertTrue(a == a, "one instance equals itself")
+}
+
+test "identity of a generic mutable record holds inside generic code" {
+  val a = Slot(value = 1)
+  val b = Slot(value = 1)
+  assertTrue(distinctSlots(a, b), "two instances differ")
+  assertTrue(not distinctSlots(a, a), "one instance does not")
+}
+
+test "a generic opaque type with a mutable field compares by identity" {
+  val a = Vault(v = 1)
+  val b = Vault(v = 1)
+  assertTrue(a != b, "two instances of equal content differ")
+  assertTrue(a == a, "one instance equals itself")
 }
