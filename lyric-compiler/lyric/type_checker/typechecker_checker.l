@@ -2458,7 +2458,7 @@ func checkImplBuiltinTarget(tbl: in SymbolTable, diag: in List[Diagnostic], decl
     errorDiagnostic(
       "T0268",
       "impl of interface '" + implIfaceName(decl) + "' for the built-in type " + renderType(targetTy) +
-        " is not supported: declare a record or a distinct type that holds the value, and implement the interface for it",
+        " is not supported: declare a record that holds the value, and implement the interface for it",
       decl.span
     )
   )

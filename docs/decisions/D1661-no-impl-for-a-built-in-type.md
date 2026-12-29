@@ -7,8 +7,9 @@
 `impl I for T`, where `T` is a type the language builds in (a primitive, `String`
 included, a slice, an array, a tuple, a function type or a nullable, also through
 an `alias`), is **T0268** at the `impl` on every target, whichever package
-declares `I`. To give such a value an interface, declare a record or a distinct
-type that holds it and implement the interface for that.
+declares `I`. To give such a value an interface, declare a record that holds it and
+implement the interface for that. (An `impl` for a distinct type is not
+covered here; it does not build yet, #10509.)
 
 ## Why
 
