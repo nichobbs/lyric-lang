@@ -6650,7 +6650,11 @@ record MemberTys {
 
 /// The types of `params` and `ret` under the member signature `m`, whose spellings say where `Self` was written.
 func memberTysMsil(
-  cctx: in CodegenCtx, m: in MemberSig, params: in List[Param], ret: in Option[TypeExpr], pkgName: in String
+  cctx: in CodegenCtx,
+  m: in MemberSig,
+  params: in List[Param],
+  ret: in Option[TypeExpr],
+  pkgName: in String,
 ): MemberTys {
   val tys: List[MsilType] = newList()
   var i = 0
@@ -6658,10 +6662,7 @@ func memberTysMsil(
     tys.add(memberParamMsil(cctx, m, i, params[i].ty, pkgName))
     i = i + 1
   }
-  MemberTys(
-    params = tys,
-    ret = match ret { case Some(te) -> memberRetMsil(cctx, m, te, pkgName); case None -> MVoid }
-  )
+  MemberTys(params = tys, ret = match ret { case Some(te) -> memberRetMsil(cctx, m, te, pkgName); case None -> MVoid })
 }
 
 /// The member `name` of the interface `ifaceName` of `ifacePkg` as a class that implements it over the type parameters
@@ -27276,7 +27277,13 @@ func registerRestoredRecordBodyMethods(cctx: in CodegenCtx, packageName: in Stri
         fn.ret,
         memberTysMsil(
           cctx,
-          typeMemberSig(cctx, packageName, decl.name, fn.name, stripExplicitSelfParamMsil(fn.params).count),
+          typeMemberSig(
+            cctx,
+            packageName,
+            decl.name,
+            fn.name,
+            stripExplicitSelfParamMsil(fn.params).count
+          ),
           stripExplicitSelfParamMsil(fn.params),
           fn.ret,
           packageName

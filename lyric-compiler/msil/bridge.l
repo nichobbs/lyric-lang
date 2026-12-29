@@ -893,16 +893,18 @@ func rejectionDiagnosticMsil(msg: in String): String {
 }
 
 /// Records the typed declarations of the packages the build only references (docs/70 phase 4, #8894): the standard
-/// library's from its source, checked once against itself, and a restored or interface-backed package's from the
-/// interface registered in `dep`.  Called before any of them is registered.
+/// library's from its source, resolved in the symbol table of `checked` (the check of one of the build's packages, which
+/// imported the whole library), and a restored or interface-backed package's from the interface registered in `dep`.
+/// Called before any of them is registered.  `referenced` are the library packages the build does not compile itself: the
+/// build's own declarations are recorded from its typed IR, and must not be recorded here first.
 func noteDependencyDeclsMsil(
   cctx: in CodegenCtx,
   interner: in DefPathInterner,
-  stdlibPkgs: in List[StdlibPkg],
+  checked: in Option[TirBuild.ShowHost],
+  referenced: in List[StdlibPkg],
   interfaceStdlib: in List[String],
   restored: in List[LoadedArtifact],
   dep: in TirBuild.DepDefaults,
-  iterResolver: in List[ExternIterResolver],
 ): Unit {
   if cctx.headerInterner.count == 0 {
     cctx.headerInterner.add(interner)
@@ -917,24 +919,18 @@ func noteDependencyDeclsMsil(
     }
   }
   val sources: List[StdlibPkg] = newList()
-  for sp in stdlibPkgs {
+  for sp in referenced {
     if not containsName(fromIface, sp.name) {
       sources.add(sp)
     }
   }
   if sources.count > 0 {
-    val noIterElems: Map[String, ExternIterInfo] = newMap()
-    val checked = checkWithImportedPackagesForTargetIterShared(
-      parse("package __lyric_dependency_decls__\n").file,
-      stdlibImportedPackages(stdlibPkgs),
-      false,
-      SMSClosed,
-      noIterElems,
-      iterResolver,
-      interner
-    )
+    val tbl = match checked {
+      case Some(h) -> h.symbols
+      case None -> panic("msil headers: no checked package to resolve the dependency declarations in")
+    }
     for sp in sources {
-      val decls = TirBuild.buildDependencyDecls(checked.symbols, sp.name, sp.imports, sp.items)
+      val decls = TirBuild.buildDependencyDecls(tbl, sp.name, sp.imports, sp.items)
       for d in decls.types {
         noteHeaderTypeMsil(cctx, sp.name, d)
       }
@@ -952,6 +948,16 @@ func noteDependencyDeclsMsil(
       case None -> ()
     }
   }
+}
+
+/// The check of the first of the build's packages that has one.
+func checkedPackageMsil(builds: in List[List[TirBuild.PackageBuild]]): Option[TirBuild.ShowHost] {
+  for b in builds {
+    if b.count > 0 and isSome(b[0].host) {
+      return b[0].host
+    }
+  }
+  None
 }
 
 func noteHeaderTypeMsil(cctx: in CodegenCtx, pkgName: in String, d: in TTypeDecl): Unit {
@@ -981,7 +987,9 @@ func noteInterfaceDeclsMsil(
 ): Unit {
   val iface = match decodeIface(bytes, interner) {
     case Ok(i) -> i
-    case Err(why) -> panic("msil headers: the interface of package '" + pkgName + "' does not decode: " + why)
+    case Err(why) -> panic(
+      "msil headers: the interface of package '" + pkgName + "' does not decode: " + why
+    )
   }
   match typeDeclsOfIface(iface, interner) {
     case Ok(decls) -> {
@@ -1056,9 +1064,10 @@ func noteInterfaceImplMsil(
 ): Unit {
   val targetName = match target {
     case TNamed(sym, _) -> match defPathKeyOf(interner, sym) {
-      case Some(k) -> match k.indexOf("::") {
-        case Some(at) -> k.substring(at + 2, k.length - at - 2)
-        case None -> return
+      case Some(k) -> {
+        // A DefPath key is `Pkg::Name`.
+        val at = k.indexOf("::")
+        k.substring(at + 2, k.length - at - 2)
       }
       case None -> return
     }
@@ -1616,11 +1625,11 @@ pub func compileToMsilWithVersion(
   noteDependencyDeclsMsil(
     cctx,
     if singleFileTirInterner.count > 0 { singleFileTirInterner[0] } else { newDefPathInterner() },
+    if singleFileTirOut.count > 0 { singleFileTirOut[0].host } else { None },
     stdlibPkgs,
     interfaceStdlib,
     emptyArtifacts,
-    ifaceDefaults,
-    msilIterResolver(newMsilHostIterIndex(newList()))
+    ifaceDefaults
   )
   registerStdlibArtifactTokens(cctx, stdlibPkgs)
   seedResultTypeRefs(cctx)
@@ -2321,11 +2330,11 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   noteDependencyDeclsMsil(
     cctx,
     if projTirInterner.count > 0 { projTirInterner[0] } else { newDefPathInterner() },
-    stdlibPkgs,
+    checkedPackageMsil(perPkgTir),
+    filterStdlibPkgsByBundle(stdlibPkgs, perPkgNames),
     fe.interfaceStdlib,
     projArtifacts,
-    projDepDefaults,
-    msilIterResolver(newMsilHostIterIndex(newList()))
+    projDepDefaults
   )
   registerStdlibArtifactTokens(cctx, filterStdlibPkgsByBundle(stdlibPkgs, perPkgNames))
   seedResultTypeRefs(cctx)

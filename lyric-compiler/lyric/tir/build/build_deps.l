@@ -3,7 +3,7 @@
 //! `Lyric.Iface.typeDeclsOfIface`.
 //!
 //! The package's bodies are not built: the declarations are resolved against the symbol table of a check that imported
-//! the package, in the package's own scope.
+//! the package (the build's own check of one of its packages), in the package's own scope.
 package Lyric.Tir.Build
 
 import Std.Core
@@ -54,7 +54,8 @@ pub func buildDependencyDecls(
   val savedFile = symTableCurrentFile(tbl)
   symTableSetScope(tbl, pkg, imports)
   for it in items {
-    symTableEnterSpanFile(tbl, it.span)
+    // No file of the checked package: a dependency's spans index its own files, and its names resolve by its imports.
+    symTableEnterFile(tbl, -1)
     val errs: List[String] = newList()
     match it.kind {
       case IExternFunc(decl) -> {
@@ -96,10 +97,7 @@ func implTargetShape(te: in TypeExpr, args: in List[String]): String {
     case TGenericApp(head, targs) -> {
       for a in targs {
         match a {
-          case TAType(t) -> match t.kind {
-            case TRef(p) -> args.add(p.segments[p.segments.count - 1])
-            case _ -> ()
-          }
+          case TAType(t) -> match t.kind { case TRef(p) -> args.add(p.segments[p.segments.count - 1]); case _ -> () }
           case TAValue(_) -> ()
         }
       }
