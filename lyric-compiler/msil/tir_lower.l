@@ -14284,12 +14284,12 @@ pub func tirTryProtectedMember(
 }
 
 /// The protected type a class name is a per-length class of, and the length: `Ring__V3` is `Ring` and 3, any other name itself and -1.
-record PerLengthOwner {
+pub record PerLengthOwner {
   base: String
   value: Int
 }
 
-func perLengthOwner(owner: in String): PerLengthOwner {
+pub func perLengthOwner(owner: in String): PerLengthOwner {
   val at = Str.lastIndexOfRaw(owner, "__V")
   if at <= 0 {
     return PerLengthOwner(base = owner, value = -1)

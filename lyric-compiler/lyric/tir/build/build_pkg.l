@@ -58,6 +58,9 @@ pub record PackageBuild {
   /// value of the record (`T.default()`), where a field's default is any expression, not a literal.  Present only
   /// for a record every one of whose defaults built.
   fieldDefaults: Map[Int, Map[String, TExpr]] = newMap()
+  /// The signatures of the package's top-level functions that have no body (`@axiom`).  Not part of `pkg`, which holds
+  /// what a backend lowers: a backend that types a header for one reads it here.
+  bodiless: List[TFnDecl] = newList()
   /// What the pipeline needs to build the package again with the structural renderers an instance asks for (D1093).
   /// None for a package built without a checked file to extend.
   host: Option[ShowHost] = None
@@ -174,6 +177,7 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
   ctx.curPkg.clear()
   ctx.curPkg.add(modulePathJoin(file.packageDecl.path.segments))
   noteImplOwners(ctx, tbl, file)
+  val bodiless: List[TFnDecl] = newList()
   for it in file.items {
     match it.kind {
       case IFunc(decl) -> match decl.body {
@@ -215,7 +219,10 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
           }
           absorbEnv(env, syms, sums, sites)
         }
-        case None -> ()
+        case None -> match buildFnSigDecl(newBuildEnvSharing(ctx, counter), decl, tbl) {
+          case Some(fd) -> bodiless.add(fd)
+          case None -> ()
+        }
       }
       case _ -> ()
     }
@@ -410,7 +417,8 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
     uncovered = sums,
     sites = sites,
     eqFns = eqFns,
-    fieldDefaults = fieldDefaults
+    fieldDefaults = fieldDefaults,
+    bodiless = bodiless
   )
 }
 
