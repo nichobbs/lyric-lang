@@ -2,6 +2,8 @@
 //!
 //! A direct call of a function of another package of the bundle that has the entry points `Lyric.CallsiteExpand`
 //! appended becomes: bind the arguments, call `__lyric_pre_<f>(args.., site)`, call `__lyric_body_<f>(args..)`.
+//! An `inout` argument is read for the check and passed on as it was, so only a place that can be read twice with no
+//! effect, and that no later argument can change, is rewritten.
 //! A precondition failure then names the caller's site, and no precondition is evaluated twice. A call inside the
 //! callee's package, through an interface or a function value, or of a function without the entries, is left alone
 //! and keeps the callee's own check.
@@ -213,6 +215,59 @@ func addUsed(c: in Ctx, e: in TSymEntry): Unit {
   c.used.add(e)
 }
 
+// A read of a place costs nothing and cannot fail: a local, a global, or a field chain on one of them, indexed
+// (if at all) by a literal or a local.
+func stableExpr(e: in TExpr): Bool {
+  match e.kind {
+    case XLit(_) -> true
+    case XLocal(_) -> true
+    case XGlobal(_, _) -> true
+    case XField(recv, _) -> stableExpr(recv)
+    case _ -> false
+  }
+}
+
+func stablePlace(p: in TPlace): Bool {
+  match p.kind {
+    case PlLocal(_) -> true
+    case PlGlobal(_) -> true
+    case PlField(recv, _) -> stableExpr(recv)
+    case PlIndex(recv, idx, _) -> stableExpr(recv) and stableExpr(idx)
+  }
+}
+
+// Every `inout` place is stable and no argument after it runs code, which could change what the place names.
+func inoutPlacesStable(args: in List[TArg]): Bool {
+  var seen = false
+  for a in args {
+    match a {
+      case TArgInout(place) -> {
+        if not stablePlace(place) {
+          return false
+        }
+        seen = true
+      }
+      case TArgIn(value) -> {
+        if seen and not stableExpr(value) {
+          return false
+        }
+      }
+      case TArgOut(_) -> return false
+    }
+  }
+  true
+}
+
+func placeRead(c: in Ctx, p: in TPlace, sp: in Span): TExpr {
+  val kind: TExprKind = match p.kind {
+    case PlLocal(local) -> XLocal(local = local)
+    case PlGlobal(sym) -> XGlobal(sym = sym, typeArgs = newList())
+    case PlField(recv, field) -> XField(recv = recv.copy(id = node(c)), field = field)
+    case PlIndex(recv, idx, how) -> XIndex(recv = recv.copy(id = node(c)), idx = idx.copy(id = node(c)), how = how)
+  }
+  TExpr(id = node(c), ty = p.ty, span = sp, kind = kind)
+}
+
 func rewriteCall(c: in Ctx, it: in DefPathInterner, entries: in Map[Int, Entry], e: in TExpr): TExpr {
   match e.kind {
     case XCall(callee, args) -> match callee {
@@ -221,8 +276,12 @@ func rewriteCall(c: in Ctx, it: in DefPathInterner, entries: in Map[Int, Entry],
         if packageOf(it, sym) == c.pkg[0] or args.count != entry.body.params.count {
           return e
         }
+        if not inoutPlacesStable(args) {
+          return e
+        }
         val stmts: List[TStmt] = newList()
         val reads: List[TArg] = newList()
+        val preArgs: List[TArg] = newList()
         for a in args {
           match a {
             case TArgIn(value) -> {
@@ -236,16 +295,15 @@ func rewriteCall(c: in Ctx, it: in DefPathInterner, entries: in Map[Int, Entry],
               )
               val pat = TPat(id = node(c), ty = l.ty, span = value.span, kind = TpBind(decl = l, inner = None))
               stmts.add(TStmt(id = node(c), span = value.span, kind = TsLet(pat = pat, init = value)))
-              reads.add(TArgIn(value = TExpr(id = node(c), ty = l.ty, span = value.span, kind = XLocal(local = l.id))))
+              val read = TExpr(id = node(c), ty = l.ty, span = value.span, kind = XLocal(local = l.id))
+              reads.add(TArgIn(value = read))
+              preArgs.add(TArgIn(value = read.copy(id = node(c))))
             }
-            case _ -> return e
-          }
-        }
-        val preArgs: List[TArg] = newList()
-        for r in reads {
-          match r {
-            case TArgIn(v) -> preArgs.add(TArgIn(value = v.copy(id = node(c))))
-            case _ -> ()
+            case TArgInout(place) -> {
+              reads.add(a)
+              preArgs.add(TArgIn(value = placeRead(c, place, e.span)))
+            }
+            case TArgOut(_) -> return e
           }
         }
         preArgs.add(

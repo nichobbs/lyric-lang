@@ -83,10 +83,23 @@ test "generated items are private and the file still type-checks" {
   }
 }
 
+test "an inout parameter is checked by value and passed by reference to the body" {
+  val f = expandOf("package P\n\npub func byRef(a: inout Int): Int\n  requires: a > 0\n{\n  a\n}\n")
+  assertTrue(isInMode(funcNamed(f, "__lyric_pre_byRef").params[0].mode), "the check takes the value")
+  assertFalse(isInMode(funcNamed(f, "__lyric_body_byRef").params[0].mode), "the body takes the reference")
+}
+
+func isInMode(m: in ParamMode): Bool {
+  match m {
+    case PMIn -> true
+    case _ -> false
+  }
+}
+
 test "functions that cannot split keep only the in-callee check" {
   val f = expandOf(
     "package P\n\nfunc priv(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n\npub func noPre(a: Int): Int {\n  a\n}\n\n" +
-      "pub func byRef(a: inout Int): Int\n  requires: a > 0\n{\n  a\n}\n\npub async func later(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n\n" +
+      "pub func byOut(a: out Int): Int\n  requires: true\n{\n  a = 1\n  a\n}\n\npub async func later(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n\n" +
       "@axiom\npub func ax(a: Int): Int\n  requires: a > 0\n"
   )
   for n in names(f) {
