@@ -16515,3 +16515,24 @@ test "an impl for a built-in type is T0268" {
   val aliased = parseCheck(head + "alias N = Int\nimpl G for N { func g(): String = \"x\" }\n")
   assertEqualInt(countDiagCode(aliased, "T0268"), 1, "through an alias: " + diagCodesOf(aliased))
 }
+
+// D1637: the resolver spells a file's own heads in signature types; a sibling file's head there is still T0219.
+test "a sibling file's import alias in a parameter type is T0219" {
+  val ds = checkPerFile(
+    assembleTwo(
+      "package App\nimport PkgY as Y\nfunc a(): Int { Y.fromY() }\n",
+      "package App\nimport PkgY\nfunc b(x: in Y.Missing): Int { 1 }\n"
+    )
+  )
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "Y relies on a.l's alias: one T0219")
+}
+
+test "a sibling file's renamed import in a parameter type is T0219" {
+  val ds = checkPerFile(
+    assembleTwo(
+      "package App\nimport PkgY.{fromY as g}\nfunc a(): Int { g() }\n",
+      "package App\nimport PkgY\nfunc b(x: in g): Int { 1 }\n"
+    )
+  )
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on a.l's rename: one T0219")
+}

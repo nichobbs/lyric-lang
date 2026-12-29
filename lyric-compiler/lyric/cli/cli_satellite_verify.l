@@ -31,7 +31,7 @@ record FeedPackage {
   version: String
 }
 
-func verifyTimeoutSeconds(): Int {
+pub func verifyTimeoutSeconds(): Int {
   match Parse.parseOptInt(Environment.getVarOrDefault("LYRIC_PUBLISH_VERIFY_TIMEOUT", "")) {
     case Some(n) -> if n >= 0 { n } else { verifyTimeoutDefaultSeconds }
     case None -> verifyTimeoutDefaultSeconds
@@ -39,7 +39,7 @@ func verifyTimeoutSeconds(): Int {
 }
 
 // `dotnet` resolves a relative feed folder against the project that names it, not the current directory.
-func feedSource(registry: in String): String {
+pub func feedSource(registry: in String): String {
   if Str.contains(registry, "://") or Path.isAbsolute(registry) {
     registry
   } else {
@@ -87,7 +87,7 @@ func downloadFromFeed(registry: in String, packages: in List[FeedPackage], work:
   val started = Time.nowEpochMillis()
   val timeout = verifyTimeoutSeconds().toLong() * 1000i64
   var done = false
-  var lastOutput = ""
+  var attempts = 0
   while not done {
     val result = try {
       ProcessCapture.runCaptureWithDiagnosticsTimeout("dotnet", args, "", 300000)
@@ -97,9 +97,19 @@ func downloadFromFeed(registry: in String, packages: in List[FeedPackage], work:
     if result.exitCode == 0 {
       done = true
     } else {
-      lastOutput = result.stdout + result.stderr
-      if Time.nowEpochMillis() - started >= timeout {
-        Console.error(lastOutput)
+      val output = result.stdout + result.stderr
+      // Only a package or service that is not there yet is worth waiting for.
+      if not isFeedDelay(output) {
+        Console.error(output)
+        return Err(error = "error[B0083]: cannot download from " + registry + " (dotnet restore failed)")
+      }
+      attempts += 1
+      if attempts == 1 {
+        Console.error(output)
+      }
+      val left = timeout - (Time.nowEpochMillis() - started)
+      if left <= 0i64 {
+        Console.error(output)
         var names = ""
         for p in packages {
           names = names + (if names.length > 0 { ", " } else { "" }) + p.id + " " + p.version
@@ -107,10 +117,16 @@ func downloadFromFeed(registry: in String, packages: in List[FeedPackage], work:
         return Err(error = "error[B0083]: " + registry + " does not serve " + names)
       }
       Console.println("publish: waiting for " + registry + " to serve the packages ...")
-      Time.sleepMillis(verifyRetryMillis)
+      Time.sleepMillis(if left < verifyRetryMillis.toLong() { left.toInt() } else { verifyRetryMillis })
     }
   }
   Ok(value = ())
+}
+
+/// Whether a failed restore's `output` is one a feed still indexing a push gives (NU1101, NU1102) or cannot serve
+/// yet (NU1301).
+pub func isFeedDelay(output: in String): Bool {
+  Str.contains(output, "NU1101") or Str.contains(output, "NU1102") or Str.contains(output, "NU1301")
 }
 
 func downloadedDir(work: in String, p: in FeedPackage): String {
@@ -150,10 +166,7 @@ func verifyPublished(manifest: in Mf.Manifest, mfDir: in String, version: in Str
   val name = manifest.packageSection.name
   val work = Path.join(Path.join(mfDir, "obj"), "lyric-verify")
   val main = FeedPackage(id = name, version = version)
-  match File.deleteDirRecursive(work) {
-    case Ok(_) -> ()
-    case Err(_) -> ()
-  }
+  removeWork(work)
   match downloadFromFeed(registry, singlePackage(main), work) {
     case Ok(_) -> ()
     case Err(why) -> {
@@ -181,6 +194,7 @@ func verifyPublished(manifest: in Mf.Manifest, mfDir: in String, version: in Str
   }
   match verifyPublishedSatellites(registry, name, version, entries, work) {
     case Ok(_) -> {
+      removeWork(work)
       Console.println("publish: " + name + " " + version + " and its satellites verified")
       0
     }
@@ -188,6 +202,14 @@ func verifyPublished(manifest: in Mf.Manifest, mfDir: in String, version: in Str
       printErr("publish: " + why)
       1
     }
+  }
+}
+
+// Removes the downloads of an earlier or finished check.
+func removeWork(work: in String): Unit {
+  match File.deleteDirRecursive(work) {
+    case Ok(_) -> ()
+    case Err(_) -> ()
   }
 }
 
