@@ -6987,6 +6987,9 @@ record PrebuiltLink {
   stdUnits: List[String] = newList()
   /// For a library: the dependencies of this project already built to their own archives beside this one.
   builtDeps: List[String] = newList()
+  /// For a library: its version, and the version of each dependency compiled from source beside it.
+  version: String = ""
+  builtVersions: Map[String, String] = newMap()
   /// For a library: the packages its source imports.
   imports: List[String] = newList()
   /// For a library set (docs/76 §2): every archive is written twice, as objects and as ThinLTO bitcode.
@@ -7101,7 +7104,9 @@ func compileWithPrebuiltDependencies(
         elsewhere = newList(),
         archives = newList(),
         lto = mode == "lto",
-        builtDeps = builtDeps
+        builtDeps = builtDeps,
+        version = packageVersion,
+        builtVersions = dependencyVersions(subset)
       )
       if not compileNativeProject(subset, archive, stdlibFiles, triple, optLevel, extraClangFlags, defines, activeFeatures, declaredFeatures, packageVersion, contractsEnabled, "", Some(value = link)) {
         return false
@@ -7452,7 +7457,10 @@ func writeBuildRecord(
       }
     }
     match nativeDepIface(bytes) {
-      case Ok(dep) -> deps.add(name, dep)
+      case Ok(dep) -> {
+        val version = match mapGet(link.builtVersions, name) { case Some(v) -> v; case None -> "" }
+        deps.add(name, dep.copy(version = version))
+      }
       case Err(why) -> {
         Console.error("error[I0010]: the interface " + path + " cannot be read: " + why)
         return false
@@ -7495,6 +7503,7 @@ func writeBuildRecord(
   }
   val buildRecord = NativeBuildRecord(
     pkg = library,
+    version = link.version,
     rtAbi = runtimeAbiVersion,
     nativeAbi = nativeAbiVersion,
     interfaceHash = ifaceHash(ifaceBytes),
@@ -7651,6 +7660,8 @@ func compileLibraryArchives(
       lto = false,
       loaded = dependencyOrderOfPrebuilt(prebuilt),
       builtDeps = builtDeps,
+      version = packageVersion,
+      builtVersions = dependencyVersions(subset),
       withBitcode = not isDependencyPackage(packages[oi])
     )
     if not compileNativeProject(subset, archive, stdlibFiles, triple, optLevel, extraClangFlags, defines, activeFeatures, declaredFeatures, packageVersion, contractsEnabled, "", Some(value = link)) {
@@ -7853,6 +7864,18 @@ func compileAgainstPrebuilt(
     "",
     Some(value = link)
   )
+}
+
+/// The version of each dependency package of `packages`, by name.
+func dependencyVersions(packages: in List[NativeSourcePackage]): Map[String, String] {
+  val versions: Map[String, String] = newMap()
+  for source in packages {
+    match source.features {
+      case Some(f) -> versions[source.name] = f.version
+      case None -> ()
+    }
+  }
+  versions
 }
 
 /// The packages the libraries in `prebuilt` were compiled against that are not prebuilt themselves.

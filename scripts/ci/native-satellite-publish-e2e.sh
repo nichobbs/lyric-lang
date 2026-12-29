@@ -517,6 +517,12 @@ command -v cygpath >/dev/null && topapp="$topapp.exe"
   && "$lyric_bin" build --manifest "$work/top-app/lyric.toml" --target native --no-restore >>"$work/top-app.log" 2>&1 \
   || fail "a consumer of a library with a published dependency failed" "$work/top-app.log"
 [ "$("$topapp")" = "40" ] || fail "the program linked against both libraries is wrong" "$work/top-app.log"
+# The build record of a library names its own version and that of each dependency it was compiled against
+# (docs/76 §2).
+mkdir "$work/top-sat"
+unpack "$(find "$work/feed" -iname 'np.top.lyric-native.*.nupkg' | head -1)" "$work/top-sat"
+record="$work/top-sat/lyric-native/debug/Np.Top.native.toml"
+[ "$(grep -c '^version = "0.1.0"$' "$record")" = "2" ] || { cat "$record"; fail "the record lacks the versions"; }
 
 tampered="$(find "$(satellite_dir)" -name 'libNp.Pub.a' | head -1)"
 printf 'x' >> "$tampered"

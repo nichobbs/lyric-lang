@@ -123,6 +123,8 @@ import Std.Sort.{sortStrings}
 /// resolves to, exactly as a separately built dependency does (#7378).
 pub record PackageFeatureSet {
   packageName: String
+  /// The version the dependency's manifest declares; "" for the project's own packages or when it declares none.
+  version: String = ""
   active: List[String]
   declared: List[String]
 }

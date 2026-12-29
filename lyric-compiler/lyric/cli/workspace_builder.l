@@ -430,7 +430,14 @@ func collectDepPackageFeatures(
                   }
                 }
                 if not known {
-                  into.add(Pipe.PackageFeatureSet(packageName = pkgEntry.name, active = active, declared = declared))
+                  into.add(
+                    Pipe.PackageFeatureSet(
+                      packageName = pkgEntry.name,
+                      version = depMf.packageSection.version,
+                      active = active,
+                      declared = declared
+                    )
+                  )
                 }
               }
             }
