@@ -41,11 +41,9 @@ func isPrimitiveName(n: in String): Bool {
     n == "Never"
 }
 
-// The names of the types the package declares, a local `alias` of another
-// package's type excluded: an impl for the alias is an impl for that type.
+// The names of the types the package declares.
 func localTypeNames(file: in SourceFile): Map[String, Bool] {
   val names: Map[String, Bool] = newMap()
-  val aliases: Map[String, TypeExpr] = newMap()
   for it in file.items {
     match it.kind {
       case IRecord(d) -> markName(names, d.name)
@@ -57,30 +55,67 @@ func localTypeNames(file: in SourceFile): Map[String, Bool] {
       case IDistinctType(d) -> markName(names, d.name)
       case IExternType(d) -> markName(names, d.name)
       case IInterface(d) -> markName(names, d.name)
-      case ITypeAlias(d) -> if not aliases.containsKey(d.name) { aliases.add(d.name, d.rhs) }
       case _ -> ()
     }
   }
-  // An alias names a local type when its chain ends at one.
-  var changed = true
-  while changed {
-    changed = false
-    for name in mapKeys(aliases) {
-      if not names.containsKey(name) {
-        match mapGet(aliases, name) {
-          case Some(rhs) -> match headPath(rhs) {
-            case Some(p) -> if p.segments.count > 0 and names.containsKey(p.segments[p.segments.count - 1]) {
-              markName(names, name)
-              changed = true
-            }
-            case None -> ()
-          }
-          case None -> ()
-        }
-      }
+  names
+}
+
+// The package's `alias` declarations without type parameters, by name.
+func localAliases(file: in SourceFile): Map[String, TypeExpr] {
+  val aliases: Map[String, TypeExpr] = newMap()
+  for it in file.items {
+    match it.kind {
+      case ITypeAlias(d) -> if not isSome(d.generics) and not aliases.containsKey(d.name) { aliases.add(d.name, d.rhs) }
+      case _ -> ()
     }
   }
-  names
+  aliases
+}
+
+/// `te` with every local `alias` it names replaced by what the alias stands for, so an `impl` for an alias is
+/// classified and adapted as an `impl` for the aliased type (#10490).  A cycle of aliases is left as written.
+func unaliased(file: in SourceFile, te: in TypeExpr): TypeExpr {
+  val aliases = localAliases(file)
+  val pkg = Str.joinList(".", file.packageDecl.path.segments)
+  val seen: Map[String, Bool] = newMap()
+  var cur = te
+  while true {
+    val name = match cur.kind {
+      case TRef(p) -> if p.segments.count > 0 and namesPackage(p, pkg) {
+        p.segments[p.segments.count - 1]
+      } else {
+        ""
+      }
+      case _ -> ""
+    }
+    if seen.containsKey(name) {
+      return te
+    }
+    match mapGet(aliases, name) {
+      case Some(rhs) -> {
+        seen.add(name, true)
+        cur = rhs
+      }
+      case None -> return cur
+    }
+  }
+  cur
+}
+
+// True when `p` is unqualified or qualified with `pkg`.
+func namesPackage(p: in ModulePath, pkg: in String): Bool {
+  val n = p.segments.count
+  if n <= 1 {
+    return true
+  }
+  val prefix: List[String] = newList()
+  var i = 0
+  while i < n - 1 {
+    prefix.add(p.segments[i])
+    i = i + 1
+  }
+  Str.joinList(".", prefix) == pkg
 }
 
 func markName(names: in Map[String, Bool], name: in String): Unit {
@@ -100,21 +135,7 @@ func headPath(te: in TypeExpr): Option[ModulePath] {
 // True when `p` names one of the package's own declarations.
 func namesLocal(p: in ModulePath, pkg: in String, locals: in Map[String, Bool]): Bool {
   val n = p.segments.count
-  if n == 0 {
-    return false
-  }
-  if n > 1 {
-    val prefix: List[String] = newList()
-    var i = 0
-    while i < n - 1 {
-      prefix.add(p.segments[i])
-      i = i + 1
-    }
-    if Str.joinList(".", prefix) != pkg {
-      return false
-    }
-  }
-  locals.containsKey(p.segments[n - 1])
+  n > 0 and namesPackage(p, pkg) and locals.containsKey(p.segments[n - 1])
 }
 
 func localInterface(file: in SourceFile, pkg: in String, p: in ModulePath): Option[InterfaceDecl] {
@@ -368,12 +389,12 @@ pub func adapterRewriteFile(file: in SourceFile): SourceFile {
     match it.kind {
       case IImpl(decl) -> match localInterface(file, pkg, decl.iface.head) {
         case None -> ()
-        case Some(iface) -> match headPath(decl.target) {
+        case Some(iface) -> match headPath(unaliased(file, decl.target)) {
           case None -> ()
           case Some(head) -> {
             val simple = head.segments.count == 1
             if not namesLocal(head, pkg, locals) and not (simple and isPrimitiveName(head.segments[0])) {
-              val batch = adapterItems(decl, iface, head, it.span)
+              val batch = adapterItems(decl.copy(target = unaliased(file, decl.target)), iface, head, it.span)
               val respanned = Expand.respanGenerated(file, batch, base, it.span, origins)
               for g in Expand.respanImplMethods(respanned, base, it.span, origins) {
                 items.add(g)
@@ -395,7 +416,7 @@ pub func adapterRewriteFile(file: in SourceFile): SourceFile {
 /// Whether `decl`, an `impl` of `file`, names a target type the package does not declare: the managed backends give its
 /// members to a holder class of the package as static methods (#10456).
 pub func isForeignImplTarget(file: in SourceFile, decl: in ImplDecl): Bool {
-  match headPath(decl.target) {
+  match headPath(unaliased(file, decl.target)) {
     case Some(head) -> {
       val pkg = Str.joinList(".", file.packageDecl.path.segments)
       val simple = head.segments.count == 1

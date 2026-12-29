@@ -3188,6 +3188,11 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   while ipi < file.items.count {
     match file.items[ipi].kind {
       case IImpl(idecl) -> {
+        // Another package's type has no members of its own here: a call of one is the static holder method (#10456).
+        if isForeignImplTarget(file, idecl) {
+          ipi = ipi + 1
+          continue
+        }
         val targetName = implTargetNameMsil(idecl, pkgName)
         // A generic target's methods name its parameters in the VAR form its
         // signature carries (#7704), like a generic record's own methods.
