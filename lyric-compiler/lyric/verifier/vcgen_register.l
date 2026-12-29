@@ -1158,7 +1158,7 @@ func modelledImport(it: in Item, decl: in RecordDecl, records: in List[String]):
         if f.isMutable {
           return None
         }
-        // Not the record itself: a field of its own type has no value.
+        // Checked against `records`, not `known`: a field of the record's own type has no value.
         if not typeExprKnown(f.ty, noParams, records) {
           return None
         }

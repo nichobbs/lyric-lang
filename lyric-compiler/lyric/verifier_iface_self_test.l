@@ -998,3 +998,12 @@ test "a record with a var field is not modelled in a callee of another file or p
   )
   assertTrue(refusesPre(s), "a sibling type holding a mutable record is not applied")
 }
+
+test "an imported method with no contract does not keep its inout argument (#10383)" {
+  val lib = "@proof_required\npackage Lib\n\npub record Grower {\n  v: Int\n\n" +
+    "  func grow(self: in Grower, x: inout Int): Unit {\n    x = x + 1\n  }\n}\n"
+  val sources: List[String] = newList()
+  sources.add(lib)
+  val s = proveWithSources(sources, "func f(g: in Grower): Unit {\n  var y = 1\n  g.grow(y)\n  assert(y == 1)\n}\n")
+  assertTrue(summaryHasCounterexample(s), "the argument changes")
+}
