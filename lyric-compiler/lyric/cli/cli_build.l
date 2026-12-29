@@ -1227,7 +1227,7 @@ pub func buildOneNativeShaped(
   val effLibs: List[String] = newList()
   var nativeLibPlan = emptyNativeLinkPlan()
   var nativeApp: Option[Mf.NativeApp] = None
-  val previousLto = Environment.getVarOrDefault("LYRIC_NATIVE_LTO", "")
+  var manifestLto = false
   var wasmVersion = ""
   var wasmWorld = ""
   var wasmStack = 0
@@ -1253,9 +1253,7 @@ pub func buildOneNativeShaped(
           wasmWorld = nc.wasmWorld
           wasmStack = nc.wasmStack
           nativeApp = macAppFor(Some(value = nc), effTriple)
-          if nc.lto {
-            Environment.setVar("LYRIC_NATIVE_LTO", "1")
-          }
+          manifestLto = nc.lto
         }
         case None -> ()
       }
@@ -1275,6 +1273,10 @@ pub func buildOneNativeShaped(
   var resolvedRestoredDlls: List[String] = newList()
   var resolvedNugetPaths: List[String] = newList()
   var resolvedNativePaths: List[String] = newList()
+  val previousLto = Environment.getVarOrDefault("LYRIC_NATIVE_LTO", "")
+  if manifestLto {
+    Environment.setVar("LYRIC_NATIVE_LTO", "1")
+  }
   val result = if isNativeTarget {
     // A native build compiles the file alone (D123), with the features the
     // other targets select for it (D182).
@@ -3274,7 +3276,7 @@ pub func buildProjectFromManifest(
   val effLibs: List[String] = newList()
   var nativeLibPlan = emptyNativeLinkPlan()
   var nativeApp: Option[Mf.NativeApp] = None
-  val previousLto = Environment.getVarOrDefault("LYRIC_NATIVE_LTO", "")
+  var manifestLto = false
   var wasmVersion = projReq.packageVersion
   var wasmWorld = ""
   var wasmStack = 0
@@ -3295,9 +3297,7 @@ pub func buildProjectFromManifest(
         wasmWorld = nc.wasmWorld
         wasmStack = nc.wasmStack
         nativeApp = macAppFor(Some(value = nc), effTriple)
-        if nc.lto {
-          Environment.setVar("LYRIC_NATIVE_LTO", "1")
-        }
+        manifestLto = nc.lto
       }
       case None -> ()
     }
@@ -3395,6 +3395,10 @@ pub func buildProjectFromManifest(
   val previousPrebuilt = Environment.getVarOrDefault("LYRIC_NATIVE_PREBUILT_DIR", "")
   if satelliteDirs.count > 0 {
     Environment.setVar("LYRIC_NATIVE_PREBUILT_DIR", withPrebuiltDirs(previousPrebuilt, satelliteDirs))
+  }
+  val previousLto = Environment.getVarOrDefault("LYRIC_NATIVE_LTO", "")
+  if manifestLto {
+    Environment.setVar("LYRIC_NATIVE_LTO", "1")
   }
 
   val result = if isNativeTarget {
