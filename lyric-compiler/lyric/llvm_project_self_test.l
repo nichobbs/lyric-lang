@@ -527,6 +527,80 @@ test "three-package project: a sibling package references another sibling's reco
   assertEqualInt(outcome.exitCode, 42, "cross-package record type reference (Point.x + Point.y == 42)")
 }
 
+// A generic type's instance is laid out from its typed declaration (#8894): field types come from the declaring
+// package even where the user of the instance imports neither them nor an alias they were written with.
+test "generic records, unions and interfaces take their field types from their declarations across packages (ASan)" {
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(
+    NativeSourcePackage(
+      name = "G.Base",
+      sources = [
+        "package G.Base\n" + "pub record Vec2 {\n" + "  x: Int\n" + "  y: Int\n" + "}\n" +
+          "pub alias Point = Vec2\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "G.Lib",
+      sources = [
+        "package G.Lib\n" + "import G.Base\n" + "pub record Tagged[T] {\n" + "  at: Point\n" + "  item: T\n" +
+          "}\n" +
+          "pub union Shape[T] {\n" +
+          "  case Empty\n" +
+          "  case At(p: Point, v: T)\n" +
+          "}\n" +
+          "pub record Sized[T] {\n" +
+          "  count: Nat\n" +
+          "  v: T\n" +
+          "}\n" +
+          "pub interface Holder[T] {\n" +
+          "  func get(): T\n" +
+          "}\n" +
+          "pub record Box[T] {\n" +
+          "  v: T\n" +
+          "}\n" +
+          "impl[T] Holder[T] for Box[T] {\n" +
+          "  func get(): T = self.v\n" +
+          "}\n" +
+          "pub func tagged(n: in Int): Tagged[Int] {\n" +
+          "  Tagged(at = Vec2(x = n, y = n + 1), item = n + 2)\n" +
+          "}\n" +
+          "pub func shape(n: in Int): Shape[Int] {\n" +
+          "  At(Vec2(x = n, y = n), n)\n" +
+          "}\n" +
+          "pub func held(h: in Holder[Option[Int]]): Int {\n" +
+          "  match h.get() {\n" +
+          "    case Some(v) -> v\n" +
+          "    case None -> 0\n" +
+          "  }\n" +
+          "}\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "G.App",
+      sources = [
+        "package G.App\n" + "import G.Lib\n" + "import Std.Core\n" + "func main(): Int {\n" +
+          "  val t = tagged(1)\n" +
+          "  val a = t.at.x + t.at.y + t.item\n" +
+          "  val b = match shape(2) {\n" +
+          "    case Empty -> 0\n" +
+          "    case At(p, v) -> p.x + p.y + v\n" +
+          "  }\n" +
+          "  val s = Sized(count = 3.toNat(), v = 4)\n" +
+          "  val c = if s.count.toInt() == 3 { s.v } else { 0 }\n" +
+          "  val d = held(Box(v = Some(value = 22)))\n" +
+          "  a + b + c + d\n" +
+          "}\n"
+      ]
+    )
+  )
+  val outcome = compileAndRunProject(pkgs)
+  assertEqualInt(outcome.exitCode, 38, "6 + 6 + 4 + 22")
+}
+
 test "project build honors [features]/@cfg(feature = ...) gating on a sibling package's item (#6818)" {
   val pkgs: List[NativeSourcePackage] = newList()
   pkgs.add(

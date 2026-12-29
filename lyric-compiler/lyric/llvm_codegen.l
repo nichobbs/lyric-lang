@@ -262,7 +262,6 @@ record NRecInfo {
   // A `foreign record`'s callback-typed fields (D193): the field's written type, by
   // field index, so a construction stores the closure's trampoline there.  Empty
   // for every other record.
-  fieldCallbackTys: List[Option[TypeExpr]] = newList()
   // The C symbol a `@nativeDtor` opaque type's destructor calls with field 0
   // before releasing the ref-typed fields (#6234 part 2); "" for every other record.
   customDtor: String = ""
@@ -540,6 +539,9 @@ record Ctx {
   // inference; `genericDeclPkg` records the declaring package.
   genericRecordDefs: Map[String, RecordDecl]
   genericUnionDefs: Map[String, UnionDecl]
+  /// The typed declaration of each generic record, union and interface, by package-qualified name: an instance's
+  /// member types are this declaration's, with the type arguments substituted (`Tir.instantiateTypeDecl`, D1615).
+  genericTyped: Map[String, Tir.TTypeDecl] = newMap()
   /// Generic interface declarations (#7791): `instantiateGenericIfaceOpt` lays one out per concrete argument tuple.
   genericIfaceDefs: Map[String, InterfaceDecl] = newMap()
   /// The LLVM type of every record, union, enum and distinct type the TIR lowering has laid out in any unit
@@ -582,10 +584,6 @@ record Ctx {
   // argument is lowered, so only that call's own generic instantiation can
   // use it to bind type parameters that appear only in its return type (#7413).
   pendingCallRetWant: List[NType]
-  // Per-function type-parameter environment (set when lowering a
-  // generic function instantiation; consulted by typeToN).
-  fnTyEnvNames: List[String]
-  fnTyEnvTys: List[NType]
   // Closure signatures by closure-struct name (N2.6).
   closureSigs: Map[String, NClosureSig]
   // Callback trampolines by raw C-callback signature (N4.5): the ccc
@@ -734,17 +732,6 @@ val unionPayloadSlot: Long = 5i64
 func isStringNType(t: in NType): Bool {
   match t {
     case NPtr(pointee) -> match pointee { case NStruct(name, _) -> name == "LyricString"; case _ -> false }
-    case _ -> false
-  }
-}
-
-/// Whether a surface `TypeExpr` names `Char` (#6237's Char/Int erasure
-/// tracking — see `Ctx.varIsChar`'s header comment).
-func isCharTypeExpr(te: in TypeExpr): Bool {
-  match te.kind {
-    case TRef(path) -> path.segments.count == 1 and path.segments[0] == "Char"
-    case TParen(inner) -> isCharTypeExpr(inner)
-    case TRefined(under, _) -> isCharTypeExpr(TypeExpr(kind = TRef(path = under), span = te.span))
     case _ -> false
   }
 }
@@ -903,12 +890,14 @@ func primNType(k: in Tir.TPrimKind): NType {
   }
 }
 
-/// `t` as `typeToNOpt` lowers the same written type, or None for a type native has no layout for.
+/// The LLVM type of `t`, or None for a type native has no layout for.
 func tyToNOpt(ctx: in Ctx, t: in Tir.Ty): Option[NType] {
   match t {
     case Tir.TPrim(k) -> Some(value = primNType(k))
     case Tir.TRefined(u, _, _, _, _, _) -> tyToNOpt(ctx, u)
     case Tir.TNever -> Some(value = NVoid)
+    // A bare `Self` in an interface's signature (index -1) is the erased object pointer of every implementer.
+    case Tir.TParam(_, index) -> if index == Tir.selfParamIndex() { Some(value = NPtr(pointee = NI8)) } else { None }
     case Tir.TTuple(es) -> match tysToNOpt(ctx, es) {
       case Some(tys) -> Some(value = recPtrType(tupleRecInfo(ctx, tys)))
       case None -> None
@@ -996,7 +985,8 @@ func namedTyToNOpt(ctx: in Ctx, id: in Int, args: in List[Tir.Ty]): Option[NType
       case None -> None
     }
   }
-  var key = match mapGet(ctx.typeKeys, id) { case Some(k) -> k; case None -> return None }
+  // A symbol no declaration has is an instance the monomorphiser named (`registerTirInstances`).
+  var key = match mapGet(ctx.typeKeys, id) { case Some(k) -> k; case None -> return mapGet(ctx.tirKnownAll, id) }
   val lens: List[Int] = newList()
   val typeArgs: List[Tir.Ty] = newList()
   for a in args {
@@ -1013,19 +1003,19 @@ func namedTyToNOpt(ctx: in Ctx, id: in Int, args: in List[Tir.Ty]): Option[NType
   }
   val argTys = match tysToNOpt(ctx, typeArgs) { case Some(a) -> a; case None -> return None }
   if ctx.genericUnionDefs.containsKey(key) {
-    return match instantiateGenericUnionOpt(ctx, key, argTys) {
+    return match instantiateGenericUnionOpt(ctx, key, typeArgs, argTys) {
       case Some(ui) -> Some(value = unionPtrType(ui))
       case None -> None
     }
   }
   if ctx.genericRecordDefs.containsKey(key) {
-    return match instantiateGenericRecordOpt(ctx, key, argTys) {
+    return match instantiateGenericRecordOpt(ctx, key, typeArgs, argTys) {
       case Some(ri) -> Some(value = recPtrType(ri))
       case None -> None
     }
   }
   if ctx.genericIfaceDefs.containsKey(key) {
-    return match instantiateGenericIfaceOpt(ctx, key, argTys) {
+    return match instantiateGenericIfaceOpt(ctx, key, typeArgs, argTys) {
       case Some(info) -> Some(value = ifaceBoxPtrType(info))
       case None -> None
     }
@@ -1071,315 +1061,6 @@ func tyToN(ctx: in Ctx, t: in Tir.Ty, what: in String): NType {
 // ─────────────────────────────────────────────────────────────────────────────
 // §2.5. Heap types: registries, layout, and ARC bookkeeping (Phase N2).
 // ─────────────────────────────────────────────────────────────────────────────
-/// Registry-aware type resolution: scalars first, then records, unions,
-/// enums (i32), and distinct types (their underlying representation).
-func typeToN(ctx: in Ctx, te: in TypeExpr): NType {
-  match te.kind {
-    case TRef(path) -> {
-      if path.segments.count == 1 {
-        val envIdx = envIndexOf(ctx.fnTyEnvNames, path.segments[0])
-        if envIdx >= 0 {
-          return ctx.fnTyEnvTys[envIdx]
-        }
-      }
-      val joined = qualifiedPathJoin(ctx, path)
-      val n = lastSeg(path)
-      match lookupHeapType(ctx, joined, n) {
-        case Some(t) -> return t
-        case None -> {
-        }
-      }
-      typeExprToNType(te)
-    }
-    case TGenericApp(_, _) -> {
-      // Generic applications (Option[Int], user generics) instantiate
-      // lazily (N3.1); NativePtr passes through typeExprToNType.
-      val emptyNames: List[String] = newList()
-      val emptyTys: List[NType] = newList()
-      match typeToNEnvOpt(ctx, te, emptyNames, emptyTys) {
-        case Some(t) -> return t
-        case None -> {
-        }
-      }
-      match te.kind {
-        case TGenericApp(gh, _) -> {
-          if lastSeg(gh) != "NativePtr" {
-            panic(
-              "Lyric.LlvmCodegen: generic type '" + lastSeg(gh) + "' (in " + ctx.curPkg[0] + " at line " +
-                te.span.startPos.line.toString() +
-                ") cannot be instantiated for --target native: a field or argument type of it has no native lowering"
-            )
-          }
-        }
-        case _ -> {
-        }
-      }
-      typeExprToNType(te)
-    }
-    case TFunction(_, _) -> {
-      val emptyNames: List[String] = newList()
-      val emptyTys: List[NType] = newList()
-      match typeToNEnvOpt(ctx, te, emptyNames, emptyTys) {
-        case Some(t) -> return t
-        case None -> {
-        }
-      }
-      typeExprToNType(te)
-    }
-    case TTuple(_) -> {
-      val emptyNames: List[String] = newList()
-      val emptyTys: List[NType] = newList()
-      match typeToNEnvOpt(ctx, te, emptyNames, emptyTys) {
-        case Some(t) -> return t
-        case None -> {
-        }
-      }
-      typeExprToNType(te)
-    }
-    case TSlice(_) -> {
-      val emptyNames: List[String] = newList()
-      val emptyTys: List[NType] = newList()
-      match typeToNEnvOpt(ctx, te, emptyNames, emptyTys) {
-        case Some(t) -> return t
-        case None -> {
-        }
-      }
-      typeExprToNType(te)
-    }
-    case TArray(_, _) -> {
-      val emptyNames: List[String] = newList()
-      val emptyTys: List[NType] = newList()
-      match typeToNEnvOpt(ctx, te, emptyNames, emptyTys) {
-        case Some(t) -> return t
-        case None -> panic(
-          "error[N0020] " + te.span.startPos.line.toString() + ":" + te.span.startPos.column.toString() +
-            ": this `array[N, T]` has no native layout: its length must be a compile-time constant (a value-generic length is not supported) and its element type must have a native lowering (docs/67 §4.3)"
-        )
-      }
-    }
-    case TParen(inner) -> typeToN(ctx, inner)
-    case TRefined(under, _) -> typeToN(ctx, TypeExpr(kind = TRef(path = under), span = te.span))
-    case _ -> typeExprToNType(te)
-  }
-}
-
-/// `typeToN` / `typeToNOpt` for a type written inside a declaration of package
-/// `pkg`: a bare name there is that package's own, not a same-named type of
-/// another package (`Customers.List.Logic.Status` vs `Customers.Edit.Logic`'s,
-/// #8155).  Registration runs on the module-wide context, whose current
-/// package is not the declaring one.
-func typeToNIn(ctx: in Ctx, pkg: in String, te: in TypeExpr): NType {
-  val had = ctx.curPkg.count > 0
-  var saved = ""
-  if had {
-    saved = ctx.curPkg[0]
-    ctx.curPkg[0] = pkg
-  } else {
-    ctx.curPkg.add(pkg)
-  }
-  val t = typeToN(ctx, te)
-  if had {
-    ctx.curPkg[0] = saved
-  } else {
-    ctx.curPkg.clear()
-  }
-  t
-}
-
-func typeToNOptIn(ctx: in Ctx, pkg: in String, te: in TypeExpr): Option[NType] {
-  val had = ctx.curPkg.count > 0
-  var saved = ""
-  if had {
-    saved = ctx.curPkg[0]
-    ctx.curPkg[0] = pkg
-  } else {
-    ctx.curPkg.add(pkg)
-  }
-  val t = typeToNOpt(ctx, te)
-  if had {
-    ctx.curPkg[0] = saved
-  } else {
-    ctx.curPkg.clear()
-  }
-  t
-}
-
-/// Non-panicking variant of `typeToN`, used when registering bundled
-/// (stdlib) type declarations: a bundled record whose field types the
-/// native backend cannot lower yet must not break unrelated programs —
-/// it stays unregistered, so a *use* panics with the resolution
-/// message while non-users compile fine.
-func typeToNOpt(ctx: in Ctx, te: in TypeExpr): Option[NType] {
-  match te.kind {
-    case TRef(path) -> {
-      if path.segments.count == 1 {
-        val envIdx = envIndexOf(ctx.fnTyEnvNames, path.segments[0])
-        if envIdx >= 0 {
-          return Some(value = ctx.fnTyEnvTys[envIdx])
-        }
-      }
-      val joined = qualifiedPathJoin(ctx, path)
-      val n = lastSeg(path)
-      match lookupHeapType(ctx, joined, n) {
-        case Some(t) -> return Some(value = t)
-        case None -> {
-        }
-      }
-      if n == "Int" or n == "Char" or n == "UInt" {
-        return Some(value = NI32)
-      }
-      if n == "Long" or n == "ULong" {
-        return Some(value = NI64)
-      }
-      if n == "Double" {
-        return Some(value = NDouble)
-      }
-      if n == "Float" {
-        return Some(value = NFloat)
-      }
-      if n == "Bool" {
-        return Some(value = NI1)
-      }
-      if n == "Unit" {
-        return Some(value = NVoid)
-      }
-      if n == "Byte" {
-        return Some(value = NI8)
-      }
-      if n == "NativeUserdata" {
-        return Some(value = NPtr(pointee = NI8))
-      }
-      if n == "String" {
-        return Some(value = lyricStringNType())
-      }
-      None
-    }
-    case TGenericApp(_, _) -> {
-      val emptyNames: List[String] = newList()
-      val emptyTys: List[NType] = newList()
-      typeToNEnvOpt(ctx, te, emptyNames, emptyTys)
-    }
-    case TFunction(_, _) -> {
-      val emptyNames: List[String] = newList()
-      val emptyTys: List[NType] = newList()
-      typeToNEnvOpt(ctx, te, emptyNames, emptyTys)
-    }
-    case TTuple(_) -> {
-      val emptyNames: List[String] = newList()
-      val emptyTys: List[NType] = newList()
-      typeToNEnvOpt(ctx, te, emptyNames, emptyTys)
-    }
-    case TSlice(_) -> {
-      val emptyNames: List[String] = newList()
-      val emptyTys: List[NType] = newList()
-      typeToNEnvOpt(ctx, te, emptyNames, emptyTys)
-    }
-    case TArray(_, _) -> {
-      val emptyNames: List[String] = newList()
-      val emptyTys: List[NType] = newList()
-      typeToNEnvOpt(ctx, te, emptyNames, emptyTys)
-    }
-    case TUnit -> Some(value = NVoid)
-    case TParen(inner) -> typeToNOpt(ctx, inner)
-    case TRefined(under, _) -> typeToNOpt(ctx, TypeExpr(kind = TRef(path = under), span = te.span))
-    case _ -> None
-  }
-}
-
-/// `modulePathJoin(path.segments)`, except a single-segment (unqualified)
-/// path is qualified with the CALLER's OWN `ctx.curPkg[0]` instead of
-/// being left bare (#7627). An unqualified type reference such as `self:
-/// Widget` or `Widget(n = 10)` always means the record named `Widget` IN
-/// THE CURRENT PACKAGE — `modulePathJoin` alone returns just `"Widget"`
-/// for a one-segment path, which is indistinguishable from the GLOBAL
-/// bare `"Widget"` key every package's `Widget` record also registers
-/// (`addRecKey`'s "first-wins shadowing across packages" fallback slot);
-/// `lookupHeapType(ctx, joined, bare)` tries `joined` first, so passing
-/// the truly qualified name here means the caller's OWN package's
-/// `Widget` is always preferred, and the plain bare key is only ever
-/// reached as a last resort (kept for forms this function does not
-/// itself qualify, e.g. a name synthesised without any package context).
-func qualifiedPathJoin(ctx: in Ctx, path: in ModulePath): String {
-  if path.segments.count == 1 and ctx.curPkg.count > 0 {
-    ctx.curPkg[0] + "." + path.segments[0]
-  } else {
-    canonReexport(ctx, modulePathJoin(path.segments))
-  }
-}
-
-func lookupHeapType(ctx: in Ctx, joined: in String, bare: in String): Option[NType] {
-  match mapGet(ctx.recordDefs, joined) {
-    case Some(ri) -> return Some(value = recPtrType(ri))
-    case None -> {
-    }
-  }
-  match mapGet(ctx.unionDefs, joined) {
-    case Some(ui) -> return Some(value = unionPtrType(ui))
-    case None -> {
-    }
-  }
-  // A bare name the own package does not declare: prefer the declaration in
-  // a package the caller imports over the first-registered same-named type
-  // elsewhere in the bundle (`Customers.Routes.Route` vs `Web.Route`, #8155).
-  if ctx.curPkg.count > 0 {
-    match mapGet(ctx.pkgImports, ctx.curPkg[0]) {
-      case Some(imps) -> {
-        for p in imps {
-          match mapGet(ctx.recordDefs, p + "." + bare) {
-            case Some(ri) -> return Some(value = recPtrType(ri))
-            case None -> {
-            }
-          }
-          match mapGet(ctx.unionDefs, p + "." + bare) {
-            case Some(ui) -> return Some(value = unionPtrType(ui))
-            case None -> {
-            }
-          }
-        }
-      }
-      case None -> {
-      }
-    }
-  }
-  match mapGet(ctx.recordDefs, bare) {
-    case Some(ri) -> return Some(value = recPtrType(ri))
-    case None -> {
-    }
-  }
-  match mapGet(ctx.unionDefs, bare) {
-    case Some(ui) -> return Some(value = unionPtrType(ui))
-    case None -> {
-    }
-  }
-  if ctx.enumDefs.containsKey(joined + ".__enum") or ctx.enumDefs.containsKey(bare + ".__enum") {
-    return Some(value = NI32)
-  }
-  // Field access goes through a helper: the stage-0 seed mis-infers
-  // the `Some(di)` binding against this function's Option[NType]
-  // return type and rejects `di.underlying` (#4631 family).
-  match mapGet(ctx.distinctDefs, joined) {
-    case Some(di) -> return Some(value = distinctUnderlying(di))
-    case None -> {
-    }
-  }
-  match mapGet(ctx.distinctDefs, bare) {
-    case Some(di) -> return Some(value = distinctUnderlying(di))
-    case None -> {
-    }
-  }
-  match mapGet(ctx.ifaceInfos, joined) {
-    case Some(info) -> return Some(value = ifaceBoxPtrType(info))
-    case None -> {
-    }
-  }
-  match mapGet(ctx.ifaceInfos, bare) {
-    case Some(info) -> return Some(value = ifaceBoxPtrType(info))
-    case None -> {
-    }
-  }
-  None
-}
-
 /// The reserved `Ctx.varEnumTypes`/`scrutineeHasCase` sentinel meaning
 /// "this scrutinee's declared type is `Int` or `Char` — concretely
 /// known NOT to be any enum." Never collides with a real enum's bare
@@ -2440,13 +2121,6 @@ func unionFieldName(f: in UnionField, idx: in Int): String {
   }
 }
 
-func unionFieldTy(f: in UnionField): TypeExpr {
-  match f {
-    case UFNamed(_, ty, _) -> ty
-    case UFPos(ty, _) -> ty
-  }
-}
-
 /// Literal Long value of a range bound expression, or None when the
 /// bound is not an integer literal.
 func rangeBoundLit(e: in Expr): Option[Long] {
@@ -2484,33 +2158,33 @@ func rangeBoundLit(e: in Expr): Option[Long] {
 // mapping agree.  Records with a `var` field keep the shared heap form (D157);
 // so do opaque types and the target of an `impl I for R` (an interface box
 // holds a heap object).
+record NByValRec {
+  pkg: String
+  written: RecordDecl
+  typed: Tir.TTypeDecl
+}
+
+record NByValUnion {
+  pkg: String
+  written: UnionDecl
+  typed: Tir.TTypeDecl
+}
+
 record NByValState {
-  decls: Map[String, RecordDecl]
-  declPkgs: Map[String, String]
-  distincts: Map[String, DistinctTypeDecl]
-  distinctPkgs: Map[String, String]
+  // Records and unions, generic ones included, by package-qualified name.
+  records: Map[String, NByValRec]
+  unions: Map[String, NByValUnion]
+  distincts: Map[String, Tir.TTypeDecl]
   enums: Map[String, Bool]
-  // Names that resolve to a non-record heap type, prefixed by kind: "r:" for a
-  // protected type or generic record, "u:" for a union, "i:" for an interface.
-  heapNames: Map[String, Bool]
+  // `Ctx.typeKeys`: the registry name of a declared type's symbol.
+  typeKeys: Map[Int, String]
   heapOnly: Map[String, Bool]
   results: Map[String, NRecInfo]
   failed: Map[String, Bool]
   visiting: Map[String, Bool]
   typeDefs: List[NTypeDefn]
-  // `Ctx.reexportAlias`, for a field type written through a facade.
-  reexportAlias: Map[String, String]
-  // Non-generic unions: declarations by qualified and bare name, and the ones
-  // that classify as inline (docs/67 §4.2) by IR name.
-  unionDecls: Map[String, UnionDecl]
-  unionPkgs: Map[String, String]
+  // The non-generic unions that classify as inline (docs/67 §4.2), by IR name.
   uresults: Map[String, NUnionInfo]
-  // Generic declarations by qualified and bare name (first wins, as the
-  // generic registries), for classifying instantiated field types.
-  genUnionDecls: Map[String, UnionDecl]
-  genUnionPkgs: Map[String, String]
-  genRecDecls: Map[String, RecordDecl]
-  genRecPkgs: Map[String, String]
   // The generic instantiations classified by-value, in registration order:
   // their layouts and metadata, registered with the other by-value types
   // before any layout, exactly as codegen's lazy instantiation would.
@@ -2588,329 +2262,108 @@ func isByValueFieldNType(t: in NType): Bool {
   }
 }
 
-func byValuePathKey(st: in NByValState, pkg: in String, path: in ModulePath): String {
-  if path.segments.count == 1 {
-    pkg + "." + path.segments[0]
-  } else {
-    reexportCanonical(st.reexportAlias, modulePathJoin(path.segments))
-  }
-}
-
-/// The NType of a by-value field written as `te`, as a zero- or one-element
-/// list (empty: the field is not by-value, so the record keeps the heap form).
-func classifyByValueField(st: in NByValState, pkg: in String, te: in TypeExpr): List[NType] {
-  val noNames: List[String] = newList()
-  val noTys: List[NType] = newList()
-  classifyByValueFieldEnv(st, pkg, te, noNames, noTys)
-}
-
-/// `classifyByValueField` under a generic environment: `envNames[i]` stands for
-/// the by-value type `envTys[i]` (the substituted arguments of an instantiation).
-func classifyByValueFieldEnv(
-  st: in NByValState,
-  pkg: in String,
-  te: in TypeExpr,
-  envNames: in List[String],
-  envTys: in List[NType],
-): List[NType] {
+/// The NType of a by-value field of type `t`, as a zero- or one-element list
+/// (empty: the field is not by-value, so the record keeps the heap form).
+func classifyByValueTy(st: in NByValState, t: in Tir.Ty): List[NType] {
   val res: List[NType] = newList()
-  match te.kind {
-    case TParen(inner) -> return classifyByValueFieldEnv(st, pkg, inner, envNames, envTys)
-    case TRefined(under, _) -> return classifyByValueFieldEnv(st, pkg, TypeExpr(kind = TRef(path = under), span = te.span), envNames, envTys)
-    case TUnit -> {
-      res.add(NVoid)
-      return res
-    }
-    case TGenericApp(head, args) -> return classifyGenericApp(st, pkg, head, args, envNames, envTys)
+  match t {
+    case Tir.TPrim(k) -> match k { case Tir.TPString -> (); case _ -> res.add(primNType(k)) }
+    case Tir.TRefined(under, _, _, _, _, _) -> return classifyByValueTy(st, under)
     // `array[N, T]` of a by-value element is itself by-value (D167).
-    case TArray(size, elem) -> {
-      match arrayLenOfSize(size) {
-        case Some(n) -> {
-          val ft = classifyByValueFieldEnv(st, pkg, elem, envNames, envTys)
-          if ft.count == 1 and isByValueFieldNType(ft[0]) and not isVoidNType(ft[0]) {
-            res.add(NArray(elem = ft[0], size = n))
+    case Tir.TArray(len, elem) -> match len {
+      case Tir.ALKnown(n) -> {
+        val ft = classifyByValueTy(st, elem)
+        if ft.count == 1 and isByValueFieldNType(ft[0]) and not isVoidNType(ft[0]) {
+          res.add(NArray(elem = ft[0], size = n))
+        }
+      }
+      case _ -> ()
+    }
+    case Tir.TNamed(sym, args) -> {
+      var key = match mapGet(st.typeKeys, sym.id) { case Some(k) -> k; case None -> return res }
+      val lens: List[Int] = newList()
+      val typeArgs: List[Tir.Ty] = newList()
+      for a in args {
+        match a {
+          case Tir.TLen(n) -> lens.add(n)
+          case other -> typeArgs.add(other)
+        }
+      }
+      if lens.count > 0 {
+        key = tirValueSpecKey(key, lens)
+      }
+      if typeArgs.count > 0 {
+        return classifyGenericApp(st, key, typeArgs)
+      }
+      match mapGet(st.records, key) {
+        case Some(r) -> {
+          if classifyByValueRecord(st, r.pkg, r.written, r.typed) {
+            val ri = st.results[key]
+            res.add(NStruct(name = ri.irName, fields = layoutFieldTys(ri.fieldTys)))
           }
+          return res
         }
         case None -> ()
       }
-      return res
-    }
-    case TRef(path) -> {
-      if path.segments.count == 1 {
-        val ei = envIndexOf(envNames, path.segments[0])
-        if ei >= 0 {
-          res.add(envTys[ei])
+      match mapGet(st.unions, key) {
+        case Some(u) -> {
+          if classifyInlineUnion(st, u.pkg, u.written, u.typed) {
+            val ui = st.uresults[key]
+            res.add(NStruct(name = ui.irName, fields = unionInlineFields(ui.payloadWords)))
+          }
           return res
         }
+        case None -> ()
       }
-      val joined = byValuePathKey(st, pkg, path)
-      val bare = lastSeg(path)
-      // The same precedence as `lookupHeapType`: records (protected types
-      // included), unions, enums, distinct types, interfaces — each tried by
-      // the qualified name, then the bare one — before the scalar names.
-      var declKey = ""
-      if st.decls.containsKey(joined) {
-        declKey = joined
-      } else if st.heapNames.containsKey("r:" + joined) {
-        return res
-      } else if st.decls.containsKey(bare) {
-        declKey = bare
-      } else if st.heapNames.containsKey("r:" + bare) {
-        return res
-      }
-      if declKey.length > 0 {
-        val rd = st.decls[declKey]
-        val rpkg = st.declPkgs[declKey]
-        if classifyByValueRecord(st, rpkg, rd) {
-          val ri = st.results[rpkg + "." + rd.name]
-          res.add(NStruct(name = ri.irName, fields = layoutFieldTys(ri.fieldTys)))
-        }
-        return res
-      }
-      var unionKey = ""
-      if st.unionDecls.containsKey(joined) {
-        unionKey = joined
-      } else if st.unionDecls.containsKey(bare) {
-        unionKey = bare
-      }
-      if unionKey.length > 0 {
-        val ud = st.unionDecls[unionKey]
-        val upkg = st.unionPkgs[unionKey]
-        if classifyInlineUnion(st, upkg, ud) {
-          val ui = st.uresults[upkg + "." + ud.name]
-          res.add(NStruct(name = ui.irName, fields = unionInlineFields(ui.payloadWords)))
-        }
-        return res
-      }
-      if st.enums.containsKey(joined) or st.enums.containsKey(bare) {
+      if st.enums.containsKey(key) {
         res.add(NI32)
         return res
       }
-      var distKey = ""
-      if st.distincts.containsKey(joined) {
-        distKey = joined
-      } else if st.distincts.containsKey(bare) {
-        distKey = bare
-      }
-      if distKey.length > 0 {
-        val dd = st.distincts[distKey]
-        match dd.generics {
-          case Some(_) -> return res
-          case None -> return classifyByValueField(st, st.distinctPkgs[distKey], dd.underlying)
+      match mapGet(st.distincts, key) {
+        case Some(d) -> match d.kind {
+          case Tir.TdDistinct(underlying) -> return classifyByValueTy(st, underlying)
+          case _ -> ()
         }
+        case None -> ()
       }
-      if st.heapNames.containsKey("i:" + joined) or st.heapNames.containsKey("i:" + bare) {
-        return res
-      }
-      if bare == "Int" or bare == "Char" or bare == "UInt" {
-        res.add(NI32)
-      } else if bare == "Long" or bare == "ULong" {
-        res.add(NI64)
-      } else if bare == "Double" {
-        res.add(NDouble)
-      } else if bare == "Float" {
-        res.add(NFloat)
-      } else if bare == "Bool" {
-        res.add(NI1)
-      } else if bare == "Byte" {
-        res.add(NI8)
-      }
-      res
-    }
-    case _ -> res
-  }
-}
-
-/// Classify one non-generic record declaration; a by-value record's full
-/// `NRecInfo` lands in `st.results` and its struct definition in `st.typeDefs`
-/// (nested by-value records first, so a definition never precedes the ones it
-/// embeds).
-/// A foreign record's field: the by-value classification, plus `NativePtr[T]`
-/// as a raw pointer (a foreign record is a C struct, so a pointer field keeps
-/// it by-value; an ordinary record holding one stays on the heap).
-func classifyForeignField(st: in NByValState, pkg: in String, te: in TypeExpr): List[NType] {
-  match te.kind {
-    case TParen(inner) -> return classifyForeignField(st, pkg, inner)
-    // A callback is stored as a function pointer; a `NativeUserdata` is a `void*`.
-    case TFunction(_, _) -> {
-      val fp: List[NType] = newList()
-      fp.add(NPtr(pointee = NI8))
-      return fp
-    }
-    case TRef(path) -> if lastSeg(path) == "NativeUserdata" {
-      val ud: List[NType] = newList()
-      ud.add(NPtr(pointee = NI8))
-      return ud
-    }
-    case TGenericApp(head, args) -> if lastSeg(head) == "NativePtr" and args.count == 1 {
-      val res: List[NType] = newList()
-      match args[0] {
-        case TAType(inner) -> {
-          val it = classifyByValueField(st, pkg, inner)
-          if it.count == 1 {
-            res.add(NPtr(pointee = it[0]))
-          } else {
-            res.add(NPtr(pointee = NI8))
-          }
-        }
-        case TAValue(_) -> ()
-      }
-      return res
     }
     case _ -> ()
   }
-  classifyByValueField(st, pkg, te)
+  res
 }
 
-func classifyByValueRecord(st: in NByValState, pkg: in String, rd: in RecordDecl): Bool {
-  val irName = pkg + "." + rd.name
-  if st.results.containsKey(irName) {
-    return true
-  }
-  if st.failed.containsKey(irName) or st.visiting.containsKey(irName) {
-    return false
-  }
-  match rd.generics {
-    case Some(_) -> return false
-    case None -> {
-    }
-  }
-  if recordHasVarField(rd) or st.heapOnly.containsKey(irName) {
-    st.failed.add(irName, true)
-    return false
-  }
-  val fields = recFieldsOf(rd)
-  if fields.count == 0 and rd.isForeign {
-    panic("Lyric.LlvmCodegen: foreign record '" + irName + "' has no fields: a C struct needs at least one")
-  }
-  if fields.count == 0 {
-    st.failed.add(irName, true)
-    return false
-  }
-  st.visiting.add(irName, true)
-  val names: List[String] = newList()
-  val tys: List[NType] = newList()
-  val dflts: List[Option[Expr]] = newList()
-  var ok = true
-  var i = 0
-  while i < fields.count and ok {
-    val ft = if rd.isForeign {
-      classifyForeignField(st, pkg, fields[i].ty)
-    } else {
-      classifyByValueField(st, pkg, fields[i].ty)
-    }
-    if ft.count == 0 {
-      if rd.isForeign {
-        panic(
-          "Lyric.LlvmCodegen: field '" + fields[i].name + "' of foreign record '" + irName +
-            "' has no C layout on --target native"
-        )
-      }
-      ok = false
-    } else {
-      names.add(fields[i].name)
-      tys.add(ft[0])
-      dflts.add(fields[i].dflt)
-    }
-    i = i + 1
-  }
-  st.visiting.remove(irName)
-  if not ok {
-    st.failed.add(irName, true)
-    return false
-  }
-  val callbackTys: List[Option[TypeExpr]] = newList()
-  if rd.isForeign {
-    for f in fields {
-      match f.ty.kind {
-        case TFunction(_, _) -> callbackTys.add(Some(value = f.ty))
-        case _ -> {
-          val none: Option[TypeExpr] = None
-          callbackTys.add(none)
-        }
-      }
-    }
-  }
-  st.results.add(
-    irName,
-    NRecInfo(
-      irName = irName,
-      fieldNames = names,
-      fieldTys = tys,
-      fieldDefaults = dflts,
-      declPkg = pkg,
-      byValue = true,
-      fieldCallbackTys = callbackTys
-    )
-  )
-  st.typeDefs.add(NTypeDefn(name = irName, fields = layoutFieldTys(tys)))
-  true
-}
-
-/// A generic application written as a field type: resolved like
-/// `typeToNEnvOpt` (generic unions, then generic records, by the written name
-/// then the bare one) and, when every argument is by-value, instantiated and
+/// A generic application: when every argument is by-value, instantiated and
 /// classified by the per-instantiation rule, so a record or union holding
 /// `Option[Vec3]` or `Option[Int]` embeds it inline.
-func classifyGenericApp(
-  st: in NByValState,
-  pkg: in String,
-  head: in ModulePath,
-  args: in List[TypeArg],
-  envNames: in List[String],
-  envTys: in List[NType],
-): List[NType] {
+func classifyGenericApp(st: in NByValState, key: in String, args: in List[Tir.Ty]): List[NType] {
   val res: List[NType] = newList()
-  val joined = reexportCanonical(st.reexportAlias, modulePathJoin(head.segments))
-  val bare = lastSeg(head)
-  if bare == "NativePtr" or bare == "NativeWeak" {
-    return res
-  }
   val argTys: List[NType] = newList()
   for a in args {
-    match a {
-      case TAType(inner) -> {
-        val ft = classifyByValueFieldEnv(st, pkg, inner, envNames, envTys)
-        if ft.count == 0 {
-          return res
-        }
-        argTys.add(ft[0])
+    val ft = classifyByValueTy(st, a)
+    if ft.count == 0 {
+      return res
+    }
+    argTys.add(ft[0])
+  }
+  val instName = instIrName(key, argTys)
+  match mapGet(st.unions, key) {
+    case Some(u) -> {
+      if classifyGenericUnionInst(st, key, u, instName, args, argTys) {
+        val ui = st.uresults[instName]
+        res.add(NStruct(name = instName, fields = unionInlineFields(ui.payloadWords)))
       }
-      case TAValue(_) -> return res
+      return res
     }
+    case None -> ()
   }
-  var uKey = ""
-  if st.genUnionDecls.containsKey(joined) {
-    uKey = joined
-  } else if st.genUnionDecls.containsKey(bare) {
-    uKey = bare
-  }
-  if uKey.length > 0 {
-    val ud = st.genUnionDecls[uKey]
-    val upkg = st.genUnionPkgs[uKey]
-    val gkey = upkg + "." + ud.name
-    val instName = instIrName(gkey, argTys)
-    if classifyGenericUnionInst(st, upkg, gkey, ud, instName, argTys) {
-      val ui = st.uresults[instName]
-      res.add(NStruct(name = instName, fields = unionInlineFields(ui.payloadWords)))
+  match mapGet(st.records, key) {
+    case Some(r) -> {
+      if classifyGenericRecordInst(st, key, r, instName, args, argTys) {
+        val ri = st.results[instName]
+        res.add(NStruct(name = instName, fields = layoutFieldTys(ri.fieldTys)))
+      }
     }
-    return res
-  }
-  var rKey = ""
-  if st.genRecDecls.containsKey(joined) {
-    rKey = joined
-  } else if st.genRecDecls.containsKey(bare) {
-    rKey = bare
-  }
-  if rKey.length > 0 {
-    val rd = st.genRecDecls[rKey]
-    val rpkg = st.genRecPkgs[rKey]
-    val gkey = rpkg + "." + rd.name
-    val instName = instIrName(gkey, argTys)
-    if classifyGenericRecordInst(st, rpkg, gkey, rd, instName, argTys) {
-      val ri = st.results[instName]
-      res.add(NStruct(name = instName, fields = layoutFieldTys(ri.fieldTys)))
-    }
+    case None -> ()
   }
   res
 }
@@ -2920,14 +2373,22 @@ func recordInstMeta(st: in NByValState, instName: in String, gkey: in String, ar
   st.instMetaInfos.add(NInstInfo(gkey = gkey, argTys = argTys))
 }
 
+/// `typed` with its type parameters replaced by `args`.
+func byValInstanceDecl(typed: in Tir.TTypeDecl, key: in String, args: in List[Tir.Ty]): Tir.TTypeDecl {
+  match Tir.instantiateTypeDecl(typed, args) {
+    case Ok(d) -> d
+    case Err(why) -> panic("error[N0037]: internal: the instance of '" + key + "': " + why)
+  }
+}
+
 /// One instantiation of a generic union: inline when it is not an `impl`
 /// target and every case field, with the arguments substituted, is by-value.
 func classifyGenericUnionInst(
   st: in NByValState,
-  pkg: in String,
   gkey: in String,
-  ud: in UnionDecl,
+  u: in NByValUnion,
   instName: in String,
+  args: in List[Tir.Ty],
   argTys: in List[NType],
 ): Bool {
   if st.uresults.containsKey(instName) {
@@ -2936,23 +2397,23 @@ func classifyGenericUnionInst(
   if st.failed.containsKey(instName) or st.visiting.containsKey(instName) {
     return false
   }
-  val envNames = genericParamNamesOf(ud.generics)
-  if envNames.count != argTys.count or st.heapOnly.containsKey(pkg + "." + ud.name) {
+  if st.heapOnly.containsKey(gkey) {
     st.failed.add(instName, true)
     return false
   }
+  val inst = byValInstanceDecl(u.typed, gkey, args)
   st.visiting.add(instName, true)
   val cases: List[NUnionCaseInfo] = newList()
   var maxBytes = 0
   var ok = true
   var ci = 0
-  while ci < ud.cases.count and ok {
-    val cd = ud.cases[ci]
+  while ci < u.written.cases.count and ok {
+    val cd = u.written.cases[ci]
     val names: List[String] = newList()
     val tys: List[NType] = newList()
     var fi = 0
     while fi < cd.fields.count and ok {
-      val ft = classifyByValueFieldEnv(st, pkg, unionFieldTy(cd.fields[fi]), envNames, argTys)
+      val ft = classifyByValueTy(st, inst.cases[ci].fields[fi].ty)
       if ft.count == 0 {
         ok = false
       } else {
@@ -2993,10 +2454,10 @@ func classifyGenericUnionInst(
 /// at least one field, is not an `impl` target, and every field is by-value.
 func classifyGenericRecordInst(
   st: in NByValState,
-  pkg: in String,
   gkey: in String,
-  rd: in RecordDecl,
+  r: in NByValRec,
   instName: in String,
+  args: in List[Tir.Ty],
   argTys: in List[NType],
 ): Bool {
   if st.results.containsKey(instName) {
@@ -3005,12 +2466,12 @@ func classifyGenericRecordInst(
   if st.failed.containsKey(instName) or st.visiting.containsKey(instName) {
     return false
   }
-  val envNames = genericParamNamesOf(rd.generics)
-  val fields = recFieldsOf(rd)
-  if envNames.count != argTys.count or fields.count == 0 or recordHasVarField(rd) or st.heapOnly.containsKey(pkg + "." + rd.name) {
+  val fields = recFieldsOf(r.written)
+  if fields.count == 0 or recordHasVarField(r.written) or st.heapOnly.containsKey(gkey) {
     st.failed.add(instName, true)
     return false
   }
+  val inst = byValInstanceDecl(r.typed, gkey, args)
   st.visiting.add(instName, true)
   val names: List[String] = newList()
   val tys: List[NType] = newList()
@@ -3018,7 +2479,7 @@ func classifyGenericRecordInst(
   var ok = true
   var i = 0
   while i < fields.count and ok {
-    val ft = classifyByValueFieldEnv(st, pkg, fields[i].ty, envNames, argTys)
+    val ft = classifyByValueTy(st, inst.fields[i].ty)
     if ft.count == 0 {
       ok = false
     } else {
@@ -3038,13 +2499,113 @@ func classifyGenericRecordInst(
     fieldNames = names,
     fieldTys = tys,
     fieldDefaults = dflts,
-    declPkg = pkg,
+    declPkg = r.pkg,
     byValue = true
   )
   st.results.add(instName, ri)
   st.instRecs.add(ri)
   recordInstMeta(st, instName, gkey, argTys)
   st.typeDefs.add(NTypeDefn(name = instName, fields = layoutFieldTys(tys)))
+  true
+}
+
+/// A foreign record's field: the by-value classification, plus `NativePtr[T]`
+/// as a raw pointer (a foreign record is a C struct, so a pointer field keeps
+/// it by-value; an ordinary record holding one stays on the heap).
+func classifyForeignTy(st: in NByValState, t: in Tir.Ty): List[NType] {
+  val res: List[NType] = newList()
+  match t {
+    // A callback is stored as a function pointer; a `NativeUserdata` is a `void*`.
+    case Tir.TFunc(_, _, _) -> {
+      res.add(NPtr(pointee = NI8))
+      return res
+    }
+    case Tir.TExtern(h) -> {
+      if h.name == "lyric.native.NativeUserdata" {
+        res.add(NPtr(pointee = NI8))
+        return res
+      }
+      if h.name == "lyric.native.NativePtr`1" and h.args.count == 1 {
+        val it = classifyByValueTy(st, h.args[0])
+        if it.count == 1 {
+          res.add(NPtr(pointee = it[0]))
+        } else {
+          res.add(NPtr(pointee = NI8))
+        }
+        return res
+      }
+    }
+    case _ -> ()
+  }
+  classifyByValueTy(st, t)
+}
+
+/// Classify one non-generic record declaration; a by-value record's full
+/// `NRecInfo` lands in `st.results` and its struct definition in `st.typeDefs`
+/// (nested by-value records first, so a definition never precedes the ones it
+/// embeds).
+func classifyByValueRecord(st: in NByValState, pkg: in String, rd: in RecordDecl, typed: in Tir.TTypeDecl): Bool {
+  val irName = pkg + "." + rd.name
+  if st.results.containsKey(irName) {
+    return true
+  }
+  if st.failed.containsKey(irName) or st.visiting.containsKey(irName) {
+    return false
+  }
+  match rd.generics {
+    case Some(_) -> return false
+    case None -> {
+    }
+  }
+  if recordHasVarField(rd) or st.heapOnly.containsKey(irName) {
+    st.failed.add(irName, true)
+    return false
+  }
+  val fields = recFieldsOf(rd)
+  if fields.count == 0 and rd.isForeign {
+    panic("Lyric.LlvmCodegen: foreign record '" + irName + "' has no fields: a C struct needs at least one")
+  }
+  if fields.count == 0 {
+    st.failed.add(irName, true)
+    return false
+  }
+  st.visiting.add(irName, true)
+  val names: List[String] = newList()
+  val tys: List[NType] = newList()
+  val dflts: List[Option[Expr]] = newList()
+  var ok = true
+  var i = 0
+  while i < fields.count and ok {
+    val ft = if rd.isForeign {
+      classifyForeignTy(st, typed.fields[i].ty)
+    } else {
+      classifyByValueTy(st, typed.fields[i].ty)
+    }
+    if ft.count == 0 {
+      if rd.isForeign {
+        panic(
+          "Lyric.LlvmCodegen: field '" + fields[i].name + "' of foreign record '" + irName +
+            "' has no C layout on --target native"
+        )
+      }
+      ok = false
+    } else {
+      names.add(fields[i].name)
+      tys.add(ft[0])
+      dflts.add(fields[i].dflt)
+    }
+    i = i + 1
+  }
+  st.visiting.remove(irName)
+  if not ok {
+    st.failed.add(irName, true)
+    return false
+  }
+  st.results.add(
+    irName,
+    NRecInfo(irName = irName, fieldNames = names, fieldTys = tys, fieldDefaults = dflts, declPkg = pkg, byValue = true)
+  )
+  st.typeDefs.add(NTypeDefn(name = irName, fields = layoutFieldTys(tys)))
   true
 }
 
@@ -3111,7 +2672,7 @@ func stStructSize(st: in NByValState, fields: in List[NType]): Int {
 /// directly or through another union, is a cycle and stays heap.  The full
 /// `NUnionInfo` lands in `st.uresults` and its struct definitions in
 /// `st.typeDefs`, inner types first.
-func classifyInlineUnion(st: in NByValState, pkg: in String, ud: in UnionDecl): Bool {
+func classifyInlineUnion(st: in NByValState, pkg: in String, ud: in UnionDecl, typed: in Tir.TTypeDecl): Bool {
   val irName = pkg + "." + ud.name
   if st.uresults.containsKey(irName) {
     return true
@@ -3139,7 +2700,7 @@ func classifyInlineUnion(st: in NByValState, pkg: in String, ud: in UnionDecl): 
     val tys: List[NType] = newList()
     var fi = 0
     while fi < cd.fields.count and ok {
-      val ft = classifyByValueField(st, pkg, unionFieldTy(cd.fields[fi]))
+      val ft = classifyByValueTy(st, typed.cases[ci].fields[fi].ty)
       if ft.count == 0 {
         ok = false
       } else {
@@ -3184,129 +2745,64 @@ func putOnce(m: in Map[String, Bool], key: in String): Unit {
 }
 
 func classifyByValueRecords(
-  heapOnly: in Map[String, Bool], units: in List[CodegenUnit], typeDefs: in List[NTypeDefn]
+  heapOnly: in Map[String, Bool],
+  typeKeys: in Map[Int, String],
+  units: in List[CodegenUnit],
+  typeDefs: in List[NTypeDefn],
 ): NByValState {
   val st = NByValState(
-    decls = newMap(),
-    declPkgs = newMap(),
+    records = newMap(),
+    unions = newMap(),
     distincts = newMap(),
-    distinctPkgs = newMap(),
     enums = newMap(),
-    heapNames = newMap(),
+    typeKeys = typeKeys,
     heapOnly = heapOnly,
     results = newMap(),
     failed = newMap(),
     visiting = newMap(),
     typeDefs = typeDefs,
-    reexportAlias = buildReexportAlias(units),
-    unionDecls = newMap(),
-    unionPkgs = newMap(),
     uresults = newMap(),
-    genUnionDecls = newMap(),
-    genUnionPkgs = newMap(),
-    genRecDecls = newMap(),
-    genRecPkgs = newMap(),
     instRecs = newList(),
     instUnions = newList(),
     instMetaNames = newList(),
     instMetaInfos = newList()
   )
   for u in units {
+    val decls = unitTypeDecls(u)
     for rd in u.records {
-      match rd.generics {
-        case Some(_) -> {
-          // Resolved through the generic registry, never `recordDefs`.
-          continue
-        }
-        case None -> {
-        }
-      }
-      if not st.decls.containsKey(u.pkgName + "." + rd.name) {
-        st.decls.add(u.pkgName + "." + rd.name, rd)
-        st.declPkgs.add(u.pkgName + "." + rd.name, u.pkgName)
-      }
-      if not st.decls.containsKey(rd.name) {
-        st.decls.add(rd.name, rd)
-        st.declPkgs.add(rd.name, u.pkgName)
+      val key = u.pkgName + "." + rd.name
+      if not st.records.containsKey(key) {
+        st.records.add(key, NByValRec(pkg = u.pkgName, written = rd, typed = requireDecl(decls, u.pkgName, rd.name)))
       }
     }
     for dd in u.distincts {
-      if not st.distincts.containsKey(u.pkgName + "." + dd.name) {
-        st.distincts.add(u.pkgName + "." + dd.name, dd)
-        st.distinctPkgs.add(u.pkgName + "." + dd.name, u.pkgName)
-      }
-      if not st.distincts.containsKey(dd.name) {
-        st.distincts.add(dd.name, dd)
-        st.distinctPkgs.add(dd.name, u.pkgName)
-      }
-    }
-    for gd in u.records {
-      match gd.generics {
-        case Some(_) -> {
-          if not st.genRecDecls.containsKey(u.pkgName + "." + gd.name) {
-            st.genRecDecls.add(u.pkgName + "." + gd.name, gd)
-            st.genRecPkgs.add(u.pkgName + "." + gd.name, u.pkgName)
-          }
-          if not st.genRecDecls.containsKey(gd.name) {
-            st.genRecDecls.add(gd.name, gd)
-            st.genRecPkgs.add(gd.name, u.pkgName)
-          }
-        }
-        case None -> {
-        }
-      }
-    }
-    for gu in u.unions {
-      match gu.generics {
-        case Some(_) -> {
-          if not st.genUnionDecls.containsKey(u.pkgName + "." + gu.name) {
-            st.genUnionDecls.add(u.pkgName + "." + gu.name, gu)
-            st.genUnionPkgs.add(u.pkgName + "." + gu.name, u.pkgName)
-          }
-          if not st.genUnionDecls.containsKey(gu.name) {
-            st.genUnionDecls.add(gu.name, gu)
-            st.genUnionPkgs.add(gu.name, u.pkgName)
-          }
-        }
-        case None -> {
-        }
+      val key = u.pkgName + "." + dd.name
+      if dd.generics.isNone() and not st.distincts.containsKey(key) {
+        st.distincts.add(key, requireDecl(decls, u.pkgName, dd.name))
       }
     }
     for ed in u.enums {
       putOnce(st.enums, u.pkgName + "." + ed.name)
-      putOnce(st.enums, ed.name)
     }
     for ud in u.unions {
-      match ud.generics {
-        case Some(_) -> {
-        }
-        case None -> {
-          if not st.unionDecls.containsKey(u.pkgName + "." + ud.name) {
-            st.unionDecls.add(u.pkgName + "." + ud.name, ud)
-            st.unionPkgs.add(u.pkgName + "." + ud.name, u.pkgName)
-          }
-          if not st.unionDecls.containsKey(ud.name) {
-            st.unionDecls.add(ud.name, ud)
-            st.unionPkgs.add(ud.name, u.pkgName)
-          }
-        }
+      val key = u.pkgName + "." + ud.name
+      if not st.unions.containsKey(key) {
+        st.unions.add(key, NByValUnion(pkg = u.pkgName, written = ud, typed = requireDecl(decls, u.pkgName, ud.name)))
       }
-    }
-    for pd in u.protecteds {
-      putOnce(st.heapNames, "r:" + u.pkgName + "." + pd.name)
-      putOnce(st.heapNames, "r:" + pd.name)
-    }
-    for idl in u.interfaces {
-      putOnce(st.heapNames, "i:" + u.pkgName + "." + idl.name)
-      putOnce(st.heapNames, "i:" + idl.name)
     }
   }
   for u in units {
     for rd in u.records {
-      val _ = classifyByValueRecord(st, u.pkgName, rd)
+      if rd.generics.isNone() {
+        val r = st.records[u.pkgName + "." + rd.name]
+        val _ = classifyByValueRecord(st, u.pkgName, rd, r.typed)
+      }
     }
     for ud in u.unions {
-      val _ = classifyInlineUnion(st, u.pkgName, ud)
+      if ud.generics.isNone() {
+        val un = st.unions[u.pkgName + "." + ud.name]
+        val _ = classifyInlineUnion(st, u.pkgName, ud, un.typed)
+      }
     }
   }
   st
@@ -3337,48 +2833,6 @@ func genericRecordByValue(ctx: in Ctx, gkey: in String, rd: in RecordDecl, tys: 
 // the three intrinsics (`arrayFillIntrinsic`, `arrayCopyIntrinsic`,
 // `arrayUncheckedIntrinsic`).
 // ─────────────────────────────────────────────────────────────────────────────
-/// The integer a (possibly parenthesised, possibly negated) literal expression is.
-func literalIntOfExpr(e: in Expr): Option[Int] {
-  match e.kind {
-    case ELiteral(lit) -> match lit { case LInt(v, _, _) -> Some(value = v.toInt()); case _ -> None }
-    case EParen(inner) -> literalIntOfExpr(inner)
-    case EPrefix(op, operand) -> match op {
-      case PreNeg -> match literalIntOfExpr(operand) {
-        case Some(v) -> Some(value = 0 - v)
-        case None -> None
-      }
-      case _ -> None
-    }
-    case _ -> None
-  }
-}
-
-/// The compile-time length written in an `array[N, T]` type: an integer
-/// literal.  The pipeline rewrites every length it resolved (a constant, an
-/// expression that folds) to its literal before a backend runs, so codegen
-/// never looks a name up.
-func arrayLenOfSize(size: in TypeArg): Option[Int] {
-  match size {
-    case TAValue(ve) -> literalIntOfExpr(ve)
-    case TAType(_) -> None
-  }
-}
-
-/// `array[N, T]`: the inline LLVM array `[N x T]` when `T` is by-value, so an
-/// array of by-value elements is itself by-value (and can sit in a by-value
-/// record, with no allocation); otherwise the reference-counted `List`
-/// representation, which shares its index, assignment and iteration paths.
-func arrayNType(ctx: in Ctx, size: in TypeArg, el: in NType): Option[NType] {
-  match arrayLenOfSize(size) {
-    case Some(n) -> if isByValueFieldNType(el) and not isVoidNType(el) {
-      Some(value = NArray(elem = el, size = n))
-    } else {
-      Some(value = listNType(ctx, el))
-    }
-    case None -> None
-  }
-}
-
 /// An aggregate stored by value that a `List` / `Map` / `Task` slot holds boxed:
 /// a by-value record or union's struct, or an inline array.
 func isBoxedValueNType(t: in NType): Bool {
@@ -3405,6 +2859,35 @@ func byValueRecName(t: in NType): String {
   }
 }
 
+/// The registry name (`Pkg.Name`) of every declared type, by symbol.
+func typeKeysOf(units: in List[CodegenUnit]): Map[Int, String] {
+  val keys: Map[Int, String] = newMap()
+  for u in units {
+    for d in u.typeDecls {
+      if not keys.containsKey(d.sym.id) {
+        keys.add(d.sym.id, u.pkgName + "." + d.name)
+      }
+    }
+  }
+  keys
+}
+
+/// A unit's typed `extern func` declarations by name and arity.
+func externDeclsByName(u: in CodegenUnit): Map[String, Tir.TExternFuncDecl] {
+  val res: Map[String, Tir.TExternFuncDecl] = newMap()
+  for d in u.externFuncDecls {
+    res[d.name + "/" + d.params.count.toString()] = d
+  }
+  res
+}
+
+func requireExternDecl(decls: in Map[String, Tir.TExternFuncDecl], ef: in ExternFuncDecl): Tir.TExternFuncDecl {
+  match mapGet(decls, ef.name + "/" + ef.params.count.toString()) {
+    case Some(d) -> d
+    case None -> panic("error[N0034]: internal: no typed declaration of extern func '" + ef.name + "'")
+  }
+}
+
 /// A unit's type declarations by name.
 func unitTypeDecls(u: in CodegenUnit): Map[String, Tir.TTypeDecl] {
   val res: Map[String, Tir.TTypeDecl] = newMap()
@@ -3414,8 +2897,9 @@ func unitTypeDecls(u: in CodegenUnit): Map[String, Tir.TTypeDecl] {
   res
 }
 
-/// The declaration of `name` in `decls`, or None.  A value-generic record's specialisation (`Ring__V3`, D169)
-/// has no declaration of its own: it is the generic one instantiated at the lengths its name carries.
+/// The declaration of `name` in `decls`, or None.  A value-generic specialisation (`Ring__V3`, D169) has no
+/// declaration of its own: it is the generic one with its value parameters replaced by the lengths its name
+/// carries.  Its type parameters, if it has any, stay, renumbered in their own order.
 func declOfName(decls: in Map[String, Tir.TTypeDecl], name: in String): Option[Tir.TTypeDecl] {
   match mapGet(decls, name) {
     case Some(d) -> return Some(value = d)
@@ -3427,6 +2911,7 @@ func declOfName(decls: in Map[String, Tir.TTypeDecl], name: in String): Option[T
   }
   val base = match mapGet(decls, parts[0]) { case Some(d) -> d; case None -> return None }
   val args: List[Tir.Ty] = newList()
+  val kept: List[Tir.TTypeParam] = newList()
   var next = 1
   var i = 0
   while i < base.typeParams.count {
@@ -3439,7 +2924,10 @@ func declOfName(decls: in Map[String, Tir.TTypeDecl], name: in String): Option[T
         args.add(Tir.TLen(n = len))
         next = next + 1
       }
-      case None -> return None
+      case None -> {
+        args.add(Tir.TParam(owner = base.sym, index = kept.count))
+        kept.add(base.typeParams[i])
+      }
     }
     i = i + 1
   }
@@ -3447,8 +2935,38 @@ func declOfName(decls: in Map[String, Tir.TTypeDecl], name: in String): Option[T
     return None
   }
   match Tir.instantiateTypeDecl(base, args) {
-    case Ok(d) -> Some(value = d)
+    case Ok(d) -> Some(value = d.copy(typeParams = kept))
     case Err(why) -> panic("error[N0034]: internal: the specialisation '" + name + "': " + why)
+  }
+}
+
+/// The declaration of the generic type registered under `gkey` with its type parameters replaced by `args`.
+func genericInstanceDecl(ctx: in Ctx, gkey: in String, args: in List[Tir.Ty]): Tir.TTypeDecl {
+  val typed = match mapGet(ctx.genericTyped, gkey) {
+    case Some(d) -> d
+    case None -> panic("error[N0037]: internal: no typed declaration of the generic type '" + gkey + "'")
+  }
+  match Tir.instantiateTypeDecl(typed, args) {
+    case Ok(d) -> d
+    case Err(why) -> panic("error[N0037]: internal: the instance of '" + gkey + "': " + why)
+  }
+}
+
+/// The type of the field `name` of `decl`.
+func fieldTyNamed(decl: in Tir.TTypeDecl, name: in String): Tir.Ty {
+  for f in decl.fields {
+    if f.name == name {
+      return f.ty
+    }
+  }
+  panic("error[N0034]: internal: no typed field '" + name + "' in '" + decl.name + "'")
+}
+
+func isCharTy(t: in Tir.Ty): Bool {
+  match t {
+    case Tir.TPrim(k) -> match k { case Tir.TPChar -> true; case _ -> false }
+    case Tir.TRefined(under, _, _, _, _, _) -> isCharTy(under)
+    case _ -> false
   }
 }
 
@@ -3475,7 +2993,7 @@ func registerHeapTypes(
       }
     }
   }
-  val byValState = classifyByValueRecords(ctx.heapOnlyRecs, units, typeDefs)
+  val byValState = classifyByValueRecords(ctx.heapOnlyRecs, ctx.typeKeys, units, typeDefs)
   val byVal = byValState.results
   val byValU = byValState.uresults
   // Generic instantiations classified by-value are registered up front, like
@@ -3495,14 +3013,15 @@ func registerHeapTypes(
   var ui = 0
   while ui < units.count {
     val u = units[ui]
+    val genDecls = unitTypeDecls(u)
     var ri = 0
     while ri < u.records.count {
       val rd = u.records[ri]
       match rd.generics {
-        case Some(_) -> registerGenericRecord(ctx, u.pkgName, rd)
+        case Some(_) -> registerGenericRecord(ctx, u.pkgName, rd, requireDecl(genDecls, u.pkgName, rd.name))
         case None -> {
           for cf in recFieldsOf(rd) {
-            if isCharTypeExpr(cf.ty) {
+            if isCharTy(fieldTyNamed(requireDecl(genDecls, u.pkgName, rd.name), cf.name)) {
               ctx.recFieldChars[u.pkgName + "." + rd.name + "." + cf.name] = true
             }
           }
@@ -3532,7 +3051,7 @@ func registerHeapTypes(
     while ci < u.unions.count {
       val ud = u.unions[ci]
       match ud.generics {
-        case Some(_) -> registerGenericUnion(ctx, u.pkgName, ud)
+        case Some(_) -> registerGenericUnion(ctx, u.pkgName, ud, requireDecl(genDecls, u.pkgName, ud.name))
         case None -> {
           val emptyCases: List[NUnionCaseInfo] = newList()
           // An inline union is registered with its full layout up front, like a
@@ -3559,7 +3078,7 @@ func registerHeapTypes(
     while pdi < u.protecteds.count {
       val pd = u.protecteds[pdi]
       match pd.generics {
-        case Some(_) -> registerGenericProtected(ctx, u.pkgName, pd)
+        case Some(_) -> registerGenericProtected(ctx, u.pkgName, pd, requireDecl(genDecls, u.pkgName, pd.name))
         case None -> {
           val emptyNames: List[String] = newList()
           val emptyTys: List[NType] = newList()
@@ -4150,8 +3669,11 @@ func registerUnionCaseRefs(ctx: in Ctx, pkg: in String, unionName: in String, ui
 
 // ── Generic type instantiation (N3.1) ────────────────────────────────────────
 /// Remember a generic interface's declaration under its package-qualified and bare names (#7791).
-func registerGenericIface(ctx: in Ctx, pkg: in String, idecl: in InterfaceDecl): Unit {
+func registerGenericIface(ctx: in Ctx, pkg: in String, idecl: in InterfaceDecl, typed: in Tir.TTypeDecl): Unit {
   val qualified = pkg + "." + idecl.name
+  if not ctx.genericTyped.containsKey(qualified) {
+    ctx.genericTyped.add(qualified, typed)
+  }
   if not ctx.genericIfaceDefs.containsKey(qualified) {
     ctx.genericIfaceDefs.add(qualified, idecl)
     ctx.genericDeclPkg.add(qualified, pkg)
@@ -4174,17 +3696,13 @@ func resolveGenericIfaceKey(ctx: in Ctx, joined: in String, bare: in String): Op
   None
 }
 
-/// The type of a parameter or result of a generic interface's method at the interface's arguments: a type the
-/// instantiation cannot lay out is None, so the interface stays uninstantiated and its users report it.
-func ifaceSigTyOpt(ctx: in Ctx, te: in TypeExpr, envNames: in List[String], envTys: in List[NType]): Option[NType] {
-  typeToNEnvOpt(ctx, te, envNames, envTys)
-}
-
 /// A generic interface laid out at `argTys` (#7791): the box and vtable types, the box destructor and each
 /// method's erased signature with the interface's parameters replaced by the arguments, registered under the
 /// instance's name like a generic record.  Mirrors `registerInterfaceNames` and `registerInterfaceTypes`, which
 /// lay out a non-generic interface in two phases because records refer to it; an instance is laid out on first use.
-func instantiateGenericIfaceOpt(ctx: in Ctx, gkey: in String, argTys: in List[NType]): Option[NIfaceInfo] {
+func instantiateGenericIfaceOpt(
+  ctx: in Ctx, gkey: in String, args: in List[Tir.Ty], argTys: in List[NType]
+): Option[NIfaceInfo] {
   val idecl = match mapGet(ctx.genericIfaceDefs, gkey) { case Some(d) -> d; case None -> return None }
   val instKey = instIrName(gkey, argTys)
   match mapGet(ctx.ifaceInfos, instKey) {
@@ -4192,10 +3710,8 @@ func instantiateGenericIfaceOpt(ctx: in Ctx, gkey: in String, argTys: in List[NT
     case None -> {
     }
   }
-  val envNames = genericParamNamesOf(idecl.generics)
-  if envNames.count != argTys.count {
-    return None
-  }
+  val typed = genericInstanceDecl(ctx, gkey, args)
+  val declPkg = match mapGet(ctx.genericDeclPkg, gkey) { case Some(p) -> p; case None -> "" }
   val mangled = mangleIfaceName(instKey)
   val sigs = nonGenericVtableSigs(idecl)
   val mnames: List[String] = newList()
@@ -4244,12 +3760,13 @@ func instantiateGenericIfaceOpt(ctx: in Ctx, gkey: in String, argTys: in List[NT
   var mi = 0
   while mi < sigs.count {
     val sig = sigs[mi]
+    val member = requireMember(typed, declPkg, sig.name, sig.params.count)
     val ps: List[NType] = newList()
     val byRef: List[Bool] = newList()
     val selfByRef: List[Bool] = newList()
     var pi = 0
     while pi < sig.params.count {
-      val pty = match ifaceSigTyOpt(ctx, sig.params[pi].ty, envNames, argTys) {
+      val pty = match tyToNOpt(ctx, member.params[pi].ty) {
         case Some(t) -> t
         case None -> {
           ctx.ifaceInfos.remove(instKey)
@@ -4266,7 +3783,7 @@ func instantiateGenericIfaceOpt(ctx: in Ctx, gkey: in String, argTys: in List[NT
       pi = pi + 1
     }
     val retTy: NType = match sig.ret {
-      case Some(te) -> match ifaceSigTyOpt(ctx, te, envNames, argTys) {
+      case Some(_) -> match tyToNOpt(ctx, member.ret) {
         case Some(t) -> t
         case None -> {
           ctx.ifaceInfos.remove(instKey)
@@ -4323,8 +3840,11 @@ func instantiateGenericIfaceOpt(ctx: in Ctx, gkey: in String, argTys: in List[NT
   Some(value = info)
 }
 
-func registerGenericRecord(ctx: in Ctx, pkg: in String, rd: in RecordDecl): Unit {
+func registerGenericRecord(ctx: in Ctx, pkg: in String, rd: in RecordDecl, typed: in Tir.TTypeDecl): Unit {
   val qualified = pkg + "." + rd.name
+  if not ctx.genericTyped.containsKey(qualified) {
+    ctx.genericTyped.add(qualified, typed)
+  }
   if not ctx.genericRecordDefs.containsKey(qualified) {
     ctx.genericRecordDefs.add(qualified, rd)
     ctx.genericDeclPkg.add(qualified, pkg)
@@ -4408,7 +3928,7 @@ func registerGenericRecordMethods(ctx: in Ctx, pkg: in String, rd: in RecordDecl
 /// `instantiateGenericRecordOpt` adds the mutex field and destructor and
 /// `lowerGenericRecordConstruct` allocates the mutex.  Its entries and funcs
 /// are generic functions (`collectGenericProtectedMethods`).
-func registerGenericProtected(ctx: in Ctx, pkg: in String, pd: in ProtectedTypeDecl): Unit {
+func registerGenericProtected(ctx: in Ctx, pkg: in String, pd: in ProtectedTypeDecl, typed: in Tir.TTypeDecl): Unit {
   val members: List[RecordMember] = newList()
   for f in protFieldsOf(pd) {
     members.add(RMField(field = f))
@@ -4420,7 +3940,7 @@ func registerGenericProtected(ctx: in Ctx, pkg: in String, pd: in ProtectedTypeD
     members = members,
     span = pd.span
   )
-  registerGenericRecord(ctx, pkg, rd)
+  registerGenericRecord(ctx, pkg, rd, typed)
   val qualified = pkg + "." + pd.name
   if not ctx.protectedRecNames.containsKey(qualified) {
     ctx.protectedRecNames.add(qualified, true)
@@ -4438,8 +3958,11 @@ func substSelfWith(te: in TypeExpr, replacement: in TypeExpr): TypeExpr {
   }
 }
 
-func registerGenericUnion(ctx: in Ctx, pkg: in String, ud: in UnionDecl): Unit {
+func registerGenericUnion(ctx: in Ctx, pkg: in String, ud: in UnionDecl, typed: in Tir.TTypeDecl): Unit {
   val qualified = pkg + "." + ud.name
+  if not ctx.genericTyped.containsKey(qualified) {
+    ctx.genericTyped.add(qualified, typed)
+  }
   if not ctx.genericUnionDefs.containsKey(qualified) {
     ctx.genericUnionDefs.add(qualified, ud)
     ctx.genericDeclPkg.add(qualified, pkg)
@@ -5260,197 +4783,6 @@ func tupleRecInfo(ctx: in Ctx, elemTys: in List[NType]): NRecInfo {
   ri
 }
 
-func envIndexOf(envNames: in List[String], name: in String): Int {
-  var i = 0
-  while i < envNames.count {
-    if envNames[i] == name {
-      return i
-    }
-    i = i + 1
-  }
-  0 - 1
-}
-
-/// `typeToNOpt` with a type-parameter environment: `T` resolves through
-/// the env; generic applications instantiate recursively.
-func typeToNEnvOpt(ctx: in Ctx, te: in TypeExpr, envNames: in List[String], envTys: in List[NType]): Option[NType] {
-  match te.kind {
-    case TRef(path) -> {
-      if path.segments.count == 1 {
-        val idx = envIndexOf(envNames, path.segments[0])
-        if idx >= 0 {
-          return Some(value = envTys[idx])
-        }
-      }
-      typeToNOpt(ctx, te)
-    }
-    case TGenericApp(head, args) -> {
-      val joined = canonReexport(ctx, modulePathJoin(head.segments))
-      val bare = lastSeg(head)
-      if bare == "NativePtr" and args.count == 1 {
-        match args[0] {
-          case TAType(inner) -> {
-            match typeToNEnvOpt(ctx, inner, envNames, envTys) {
-              case Some(t) -> return Some(value = NPtr(pointee = t))
-              case None -> return None
-            }
-          }
-          case TAValue(_) -> return None
-        }
-      }
-      if bare == "NativeWeak" and args.count == 1 {
-        match args[0] {
-          case TAType(inner) -> {
-            match typeToNEnvOpt(ctx, inner, envNames, envTys) {
-              case Some(t) -> return Some(value = weakNType(ctx, t))
-              case None -> return None
-            }
-          }
-          case TAValue(_) -> return None
-        }
-      }
-      val argTys: List[NType] = newList()
-      var ai = 0
-      while ai < args.count {
-        match args[ai] {
-          case TAType(inner) -> {
-            match typeToNEnvOpt(ctx, inner, envNames, envTys) {
-              case Some(t) -> argTys.add(t)
-              case None -> return None
-            }
-          }
-          case TAValue(_) -> return None
-        }
-        ai = ai + 1
-      }
-      match resolveGenericUnionKey(ctx, joined, bare) {
-        case Some(gkey) -> {
-          match instantiateGenericUnionOpt(ctx, gkey, argTys) {
-            case Some(ui) -> return Some(value = unionPtrType(ui))
-            case None -> return None
-          }
-        }
-        case None -> {
-        }
-      }
-      match resolveGenericRecordKey(ctx, joined, bare) {
-        case Some(gkey) -> {
-          match instantiateGenericRecordOpt(ctx, gkey, argTys) {
-            case Some(ri) -> return Some(value = recPtrType(ri))
-            case None -> return None
-          }
-        }
-        case None -> {
-        }
-      }
-      match resolveGenericIfaceKey(ctx, joined, bare) {
-        case Some(gkey) -> {
-          match instantiateGenericIfaceOpt(ctx, gkey, argTys) {
-            case Some(info) -> return Some(value = ifaceBoxPtrType(info))
-            case None -> return None
-          }
-        }
-        case None -> {
-        }
-      }
-      // The reserved stdlib collections (N5.8) — user-declared generic
-      // records/unions of the same name win above.
-      if bare == "List" and argTys.count == 1 {
-        return Some(value = listNType(ctx, argTys[0]))
-      }
-      if bare == "Map" and argTys.count == 2 {
-        return Some(value = mapNType(ctx, argTys[0], argTys[1]))
-      }
-      // The built-in `buffer[T]` (D185): `T` is `Plain`, so it has no
-      // ownership of its own.
-      if bare == "buffer" and argTys.count == 1 {
-        if isRefNType(argTys[0]) {
-          panic(
-            "error[N0021] " + te.span.startPos.line.toString() + ":" + te.span.startPos.column.toString() +
-              ": a buffer element must be a `Plain` value type with no native reference (docs/67 §4.4)"
-          )
-        }
-        return Some(value = bufferNType(ctx, argTys[0]))
-      }
-      // NativePtr[T] with a registry-resolved pointee (kernel out-params
-      // like NativePtr[slice[Byte]]; the plain-scalar cases also resolve
-      // here identically to typeExprToNType's arm).
-      if bare == "NativePtr" and argTys.count == 1 {
-        return Some(value = NPtr(pointee = argTys[0]))
-      }
-      None
-    }
-    case TFunction(parameters, retTy) -> {
-      val ptys: List[NType] = newList()
-      var pi = 0
-      while pi < parameters.count {
-        match typeToNEnvOpt(ctx, parameters[pi], envNames, envTys) {
-          case Some(t) -> ptys.add(t)
-          case None -> return None
-        }
-        pi = pi + 1
-      }
-      match typeToNEnvOpt(ctx, retTy, envNames, envTys) {
-        case Some(rt) -> Some(value = closureNType(ctx, ptys, rt))
-        case None -> None
-      }
-    }
-    case TTuple(types) -> {
-      val etys: List[NType] = newList()
-      var tti = 0
-      while tti < types.count {
-        match typeToNEnvOpt(ctx, types[tti], envNames, envTys) {
-          case Some(t) -> etys.add(t)
-          case None -> return None
-        }
-        tti = tti + 1
-      }
-      Some(value = recPtrType(tupleRecInfo(ctx, etys)))
-    }
-    case TSlice(element) -> {
-      // `slice[T]` shares the RC'd LyricList kernel representation,
-      // immutable by construction (D-N-015 — the plan's borrowed
-      // {ptr,len} fat pointer cannot safely back a returned slice
-      // without lifetime checking; the RC'd repr is memory-safe under
-      // the existing ARC rules with no new runtime code).  The type
-      // checker owns the mutability distinction; here `for`, indexing,
-      // and `.length` reuse the list paths wholesale.
-      match typeToNEnvOpt(ctx, element, envNames, envTys) {
-        case Some(el) -> Some(value = listNType(ctx, el))
-        case None -> None
-      }
-    }
-    case TArray(size, element) -> {
-      match typeToNEnvOpt(ctx, element, envNames, envTys) {
-        case Some(el) -> arrayNType(ctx, size, el)
-        case None -> None
-      }
-    }
-    case TParen(inner) -> typeToNEnvOpt(ctx, inner, envNames, envTys)
-    case _ -> typeToNOpt(ctx, te)
-  }
-}
-
-func resolveGenericUnionKey(ctx: in Ctx, joined: in String, bare: in String): Option[String] {
-  if ctx.genericUnionDefs.containsKey(joined) {
-    return Some(value = genericQualifiedKey(ctx, joined))
-  }
-  if ctx.genericUnionDefs.containsKey(bare) {
-    return Some(value = genericQualifiedKey(ctx, bare))
-  }
-  None
-}
-
-func resolveGenericRecordKey(ctx: in Ctx, joined: in String, bare: in String): Option[String] {
-  if ctx.genericRecordDefs.containsKey(joined) {
-    return Some(value = genericQualifiedKey(ctx, joined))
-  }
-  if ctx.genericRecordDefs.containsKey(bare) {
-    return Some(value = genericQualifiedKey(ctx, bare))
-  }
-  None
-}
-
 /// Normalise a generic registry key to its declaring-package qualified
 /// form so every instantiation of the same declaration shares a cache
 /// entry regardless of how the source spelled the reference.
@@ -5464,7 +4796,7 @@ func genericQualifiedKey(ctx: in Ctx, key: in String): String {
 
 /// Registry accessors that never bind a pattern under an Option-typed
 /// return context (the stage-0 seed mis-types such bindings, #4631
-/// family — see lookupHeapType's note).
+/// family).
 func mustGetGenericUnion(ctx: in Ctx, key: in String): UnionDecl {
   match mapGet(ctx.genericUnionDefs, key) {
     case Some(d) -> d
@@ -5497,7 +4829,9 @@ func genericUnionInline(ctx: in Ctx, gkey: in String, ud: in UnionDecl, cases: i
   true
 }
 
-func instantiateGenericUnionOpt(ctx: in Ctx, gkey: in String, argTys: in List[NType]): Option[NUnionInfo] {
+func instantiateGenericUnionOpt(
+  ctx: in Ctx, gkey: in String, args: in List[Tir.Ty], argTys: in List[NType]
+): Option[NUnionInfo] {
   if not ctx.genericUnionDefs.containsKey(gkey) {
     return None
   }
@@ -5508,10 +4842,7 @@ func instantiateGenericUnionOpt(ctx: in Ctx, gkey: in String, argTys: in List[NT
     case None -> {
     }
   }
-  val envNames = genericParamNamesOf(ud.generics)
-  if envNames.count != argTys.count {
-    return None
-  }
+  val typed = genericInstanceDecl(ctx, gkey, args)
   // A self-referential case field (`tail: PersistentList[T]`) instantiates
   // this same union again while its fields are being lowered. Register a
   // zero-payload stub first so that recursion finds it instead of
@@ -5524,12 +4855,13 @@ func instantiateGenericUnionOpt(ctx: in Ctx, gkey: in String, argTys: in List[NT
   var ci = 0
   while ci < ud.cases.count {
     val cd = ud.cases[ci]
+    val caseTys = typed.cases[ci].fields
     val names: List[String] = newList()
     val tys: List[NType] = newList()
     var fi = 0
     while fi < cd.fields.count {
       names.add(unionFieldName(cd.fields[fi], fi))
-      match typeToNEnvOpt(ctx, unionFieldTy(cd.fields[fi]), envNames, argTys) {
+      match tyToNOpt(ctx, caseTys[fi].ty) {
         case Some(t) -> tys.add(t)
         case None -> {
           ctx.unionDefs.remove(instName)
@@ -5567,7 +4899,9 @@ func instantiateGenericUnionOpt(ctx: in Ctx, gkey: in String, argTys: in List[NT
   Some(value = ui)
 }
 
-func instantiateGenericRecordOpt(ctx: in Ctx, gkey: in String, argTys: in List[NType]): Option[NRecInfo] {
+func instantiateGenericRecordOpt(
+  ctx: in Ctx, gkey: in String, args: in List[Tir.Ty], argTys: in List[NType]
+): Option[NRecInfo] {
   if not ctx.genericRecordDefs.containsKey(gkey) {
     return None
   }
@@ -5578,10 +4912,7 @@ func instantiateGenericRecordOpt(ctx: in Ctx, gkey: in String, argTys: in List[N
     case None -> {
     }
   }
-  val envNames = genericParamNamesOf(rd.generics)
-  if envNames.count != argTys.count {
-    return None
-  }
+  val typed = genericInstanceDecl(ctx, gkey, args)
   val fields = recFieldsOf(rd)
   val names: List[String] = newList()
   val tys: List[NType] = newList()
@@ -5598,7 +4929,7 @@ func instantiateGenericRecordOpt(ctx: in Ctx, gkey: in String, argTys: in List[N
   var i = 0
   while i < fields.count {
     names.add(fields[i].name)
-    match typeToNEnvOpt(ctx, fields[i].ty, envNames, argTys) {
+    match tyToNOpt(ctx, typed.fields[i].ty) {
       case Some(t) -> tys.add(t)
       case None -> {
         ctx.recordDefs.remove(instName)
@@ -6778,6 +6109,7 @@ func freshFnCtx(mod: in Ctx, pkg: in String, retTy: in NType): Ctx {
     genericRecordDefs = mod.genericRecordDefs,
     genericUnionDefs = mod.genericUnionDefs,
     genericIfaceDefs = mod.genericIfaceDefs,
+    genericTyped = mod.genericTyped,
     tirKnownAll = mod.tirKnownAll,
     tirOnlyFns = mod.tirOnlyFns,
     tirOnlyDecls = mod.tirOnlyDecls,
@@ -6798,8 +6130,6 @@ func freshFnCtx(mod: in Ctx, pkg: in String, retTy: in NType): Ctx {
     genericFnPkg = mod.genericFnPkg,
     fnInstCache = mod.fnInstCache,
     instMeta = mod.instMeta,
-    fnTyEnvNames = newList(),
-    fnTyEnvTys = newList(),
     pendingCallRetWant = newList(),
     closureSigs = mod.closureSigs,
     trampolines = mod.trampolines,
@@ -7458,7 +6788,7 @@ func tirInstArg(ctx: in Ctx, known: in Map[Int, NType], t: in Tir.Ty): Option[NT
         }
       }
     }
-    // `Never` is `Unit`'s void in a layout (`typeToN`), so `Result[Never, String]` is laid out as the AST path does.
+    // `Never` is `Unit`'s void in a layout, so `Result[Never, String]` is laid out like `Result[Unit, String]`.
     case Tir.TNever -> Some(value = NVoid)
     case Tir.TFunc(ps, r, isAsync) -> {
       if isAsync {
@@ -7538,6 +6868,15 @@ func tirValueSpecKey(gkey: in String, lens: in List[Int]): String {
   Str.substring(gkey, 0, dot + 1) + valueRecordSpecName(Str.substring(gkey, dot + 1), lens)
 }
 
+/// Record the layout of an instance.  It goes into `ctx.tirKnownAll` at once: the fields of a later instance
+/// may name this one's symbol (`Box[Box[Double]]`).
+func noteInstanceType(ctx: in Ctx, known: in Map[Int, NType], id: in Int, ty: in NType): Unit {
+  known.add(id, ty)
+  if not ctx.tirKnownAll.containsKey(id) {
+    ctx.tirKnownAll.add(id, ty)
+  }
+}
+
 /// Register the layouts of the generic records and unions the monomorphiser instantiated (docs/70
 /// section 7.2, D500).  The layout is the one the AST path gives the same instantiation: the code
 /// generator instantiates the generic over the argument types (`instantiateGenericUnionOpt`), so a
@@ -7559,7 +6898,7 @@ func registerTirInstances(
   // An interface value is its box, so `Option[Loader]` is laid out over it.
   for iid in mapKeys(ifaces) {
     match mapGet(ifaces, iid) {
-      case Some(il) -> known.add(iid, il.boxTy)
+      case Some(il) -> noteInstanceType(ctx, known, iid, il.boxTy)
       case None -> ()
     }
   }
@@ -7588,13 +6927,17 @@ func registerTirInstances(
         continue
       }
       val argTys: List[NType] = newList()
+      val tyArgs: List[Tir.Ty] = newList()
       val lens: List[Int] = newList()
       var ok = true
       for a in ii.args {
         match a {
           case TLen(n) -> lens.add(n)
           case _ -> match tirInstArg(ctx, known, a) {
-            case Some(n) -> argTys.add(n)
+            case Some(n) -> {
+              argTys.add(n)
+              tyArgs.add(a)
+            }
             case None -> {
               ok = false
               if rounds == 1 and LlvmTir.tirTraceRequested() {
@@ -7617,11 +6960,15 @@ func registerTirInstances(
       }
       if lens.count > 0 and not ctx.genericUnionDefs.containsKey(gkey) and not ctx.unionDefs.containsKey(gkey) and not ctx.genericRecordDefs.containsKey(gkey) and not ctx.recordDefs.containsKey(gkey) {
         if registerTirValueType(ctx, inst, ii, known, bareKey, instIrName(gkey, argTys), recs, unions, cases, instIr) {
+          match mapGet(known, ii.inst.id) {
+            case Some(t) -> if not ctx.tirKnownAll.containsKey(ii.inst.id) { ctx.tirKnownAll.add(ii.inst.id, t) }
+            case None -> ()
+          }
           progress = true
         }
       } else if ctx.genericUnionDefs.containsKey(gkey) or (lens.count > 0 and argTys.count == 0 and ctx.unionDefs.containsKey(gkey)) {
         val uiOpt = if ctx.genericUnionDefs.containsKey(gkey) {
-          instantiateGenericUnionOpt(ctx, gkey, argTys)
+          instantiateGenericUnionOpt(ctx, gkey, tyArgs, argTys)
         } else {
           mapGet(ctx.unionDefs, gkey)
         }
@@ -7629,7 +6976,7 @@ func registerTirInstances(
           case Some(ui) -> {
             val lay = tirUnionLayout(ui)
             unions.add(ii.inst.id, lay)
-            known.add(ii.inst.id, lay.ty)
+            noteInstanceType(ctx, known, ii.inst.id, lay.ty)
             if not ui.inline {
               instIr.add(ii.inst.id, ui.irName)
               if not ctx.instMeta.containsKey(ui.irName) {
@@ -7652,7 +6999,7 @@ func registerTirInstances(
         }
       } else if ctx.genericRecordDefs.containsKey(gkey) or (lens.count > 0 and argTys.count == 0 and ctx.recordDefs.containsKey(gkey)) {
         val riOpt = if ctx.genericRecordDefs.containsKey(gkey) {
-          instantiateGenericRecordOpt(ctx, gkey, argTys)
+          instantiateGenericRecordOpt(ctx, gkey, tyArgs, argTys)
         } else {
           mapGet(ctx.recordDefs, gkey)
         }
@@ -7666,7 +7013,7 @@ func registerTirInstances(
                 ii.inst.id,
                 LlvmTir.TirRecLayout(ty = pty, fieldTys = ri.fieldTys, byValue = false, dtor = recDtorName(ri))
               )
-              known.add(ii.inst.id, pty)
+              noteInstanceType(ctx, known, ii.inst.id, pty)
               progress = true
             } else {
               val lay = LlvmTir.TirRecLayout(
@@ -7678,7 +7025,7 @@ func registerTirInstances(
                 noDefaults = recHasNoDefaults(ri)
               )
               recs.add(ii.inst.id, lay)
-              known.add(ii.inst.id, lay.ty)
+              noteInstanceType(ctx, known, ii.inst.id, lay.ty)
               instIr.add(ii.inst.id, ri.irName)
               if not ctx.instMeta.containsKey(ri.irName) {
                 ctx.instMeta.add(ri.irName, NInstInfo(gkey = gkey, argTys = argTys))
@@ -8760,7 +8107,7 @@ func registerTirIfaceInstances(
     if not ok {
       continue
     }
-    match instantiateGenericIfaceOpt(ctx, genericQualifiedKey(ctx, gkey), argTys) {
+    match instantiateGenericIfaceOpt(ctx, genericQualifiedKey(ctx, gkey), ii.args, argTys) {
       case None -> ()
       case Some(info) -> {
         ifaces.add(ii.inst.id, tirIfaceLayout(info))
@@ -9307,11 +8654,18 @@ func instantiateTirProtectedMember(
   val pkg = Str.substring(key, 0, sep)
   val known = tirKnownTypes(maps.recs, maps.unions, maps.enums, maps.distincts, maps.protRecs)
   val envTys: List[NType] = newList()
+  val tyArgs: List[Tir.Ty] = newList()
   val lens: List[Int] = newList()
   for a in ii.args {
     match a {
       case TLen(n) -> lens.add(n)
-      case _ -> match tirInstArg(ctx, known, a) { case Some(n) -> envTys.add(n); case None -> return false }
+      case _ -> match tirInstArg(ctx, known, a) {
+        case Some(n) -> {
+          envTys.add(n)
+          tyArgs.add(a)
+        }
+        case None -> return false
+      }
     }
   }
   // A value-generic protected type is specialised per length before the code generator sees it (`Slots__V2`, D169).
@@ -9320,7 +8674,7 @@ func instantiateTirProtectedMember(
   if not ctx.protectedRecNames.containsKey(gkey) or not ctx.genericRecordDefs.containsKey(gkey) or decl.params.count == 0 {
     return false
   }
-  val ri = match instantiateGenericRecordOpt(ctx, gkey, envTys) { case Some(r) -> r; case None -> return false }
+  val ri = match instantiateGenericRecordOpt(ctx, gkey, tyArgs, envTys) { case Some(r) -> r; case None -> return false }
   val arity = decl.params.count.toString()
   val wrapperIr = instIrName(gkey + "." + member + "." + arity, envTys)
   val innerIr = instIrName(gkey + "." + member + ".__inner." + arity, envTys)
@@ -10420,8 +9774,6 @@ pub func codegenNativeBundle(
     genericFnPkg = emptyGenFnPkg,
     fnInstCache = emptyFnInsts,
     instMeta = emptyInstMeta,
-    fnTyEnvNames = newList(),
-    fnTyEnvTys = newList(),
     pendingCallRetWant = newList(),
     closureSigs = emptyClosureSigs,
     trampolines = newMap(),
@@ -10453,7 +9805,7 @@ pub func codegenNativeBundle(
     usesAsync = newList()
   )
   // Type definitions and synthesised functions accumulate on the ctx so
-  // lazy generic instantiation (typeToN during lowering) can append.
+  // lazy generic instantiation during lowering can append.
   val fns = ctx.moduleFns
   val types = ctx.moduleTypeDefs
   val sFields: List[NType] = newList()
@@ -10465,12 +9817,11 @@ pub func codegenNativeBundle(
   // field resolves the interface during layout (#4917); then records; then
   // interface method sigs + type defs (may reference records); then impl
   // vtables (reference registered records).
+  val keys = typeKeysOf(units)
+  for k in mapKeys(keys) {
+    ctx.typeKeys[k] = keys[k]
+  }
   for u in units {
-    for d in u.typeDecls {
-      if not ctx.typeKeys.containsKey(d.sym.id) {
-        ctx.typeKeys.add(d.sym.id, u.pkgName + "." + d.name)
-      }
-    }
     for v in u.ifaceValues {
       ctx.moduleValueTys[u.pkgName + "." + mvInitFnName(v.name)] = v.ty
     }
@@ -10574,23 +9925,14 @@ pub func codegenNativeBundle(
   var ui = 0
   while ui < units.count {
     val u = units[ui]
-    val externDeclsByName: Map[String, Tir.TExternFuncDecl] = newMap()
-    for d in u.externFuncDecls {
-      externDeclsByName[d.name + "/" + d.params.count.toString()] = d
-    }
+    val typedExterns = externDeclsByName(u)
     var ei = 0
     while ei < u.externs.count {
       val ef = u.externs[ei]
       val llName = externLlName(u.wasmImports, ef.symbol)
       if not declaredExterns.containsKey(llName) {
         declaredExterns.add(llName, true)
-        val typedExtern = match mapGet(externDeclsByName, ef.name + "/" + ef.params.count.toString()) {
-          case Some(d) -> d
-          case None -> panic(
-            "error[N0034]: internal: no typed declaration of extern func '" + ef.name + "'"
-          )
-        }
-        val plain = externDeclOf(ctx, ef, typedExtern)
+        val plain = externDeclOf(ctx, ef, requireExternDecl(typedExterns, ef))
         val importModule = wasmImportModule(u.wasmImports, ef.symbol)
         if importModule.length > 0 {
           val attrs: List[String] = newList()
@@ -11475,25 +10817,23 @@ func isBareSelfTypeExpr(te: in TypeExpr): Bool {
   }
 }
 
-/// The by-value record a type written as `te` names, or "" when it names
-/// anything else.
-func byValueRecordNameOf(st: in NByValState, pkg: in String, te: in TypeExpr): String {
-  match te.kind {
+/// The by-value record a type `t` names, or "" when it names anything else.
+func byValueRecordNameOf(st: in NByValState, t: in Tir.Ty): String {
+  match t {
     // A callback type: its parameters and return cross the C boundary too.
-    case TFunction(parameters, retTy) -> {
+    case Tir.TFunc(parameters, retTy, _) -> {
       for pt in parameters {
-        val n = byValueRecordNameOf(st, pkg, pt)
+        val n = byValueRecordNameOf(st, pt.ty)
         if n.length > 0 {
           return n
         }
       }
-      return byValueRecordNameOf(st, pkg, retTy)
+      return byValueRecordNameOf(st, retTy)
     }
-    case TParen(inner) -> return byValueRecordNameOf(st, pkg, inner)
     case _ -> {
     }
   }
-  val ft = classifyByValueField(st, pkg, te)
+  val ft = classifyByValueTy(st, t)
   if ft.count == 1 {
     match ft[0] {
       case NArray(_, _) -> return "array"
@@ -12259,8 +11599,8 @@ func byValueExternMessage(fnName: in String, recName: in String, isUnion: in Boo
 // The by-value aggregate `te` names that cannot cross the C boundary: a
 // record, at a parameter, the result or in a callback type, crosses when
 // `lowered`; an inline array or union never does.
-func uncoveredByValueName(st: in NByValState, pkg: in String, te: in TypeExpr, lowered: in Bool): String {
-  val n = byValueRecordNameOf(st, pkg, te)
+func uncoveredByValueName(st: in NByValState, t: in Tir.Ty, lowered: in Bool): String {
+  val n = byValueRecordNameOf(st, t)
   if n.length == 0 or not lowered or n == "array" or st.uresults.containsKey(n) {
     return n
   }
@@ -12279,23 +11619,19 @@ pub func nativeByValueExternDiagnostics(units: in List[CodegenUnit], triple: in 
   val heapOnly: Map[String, Bool] = newMap()
   fillHeapOnlyRecs(heapOnly, units)
   val sink: List[NTypeDefn] = newList()
-  val st = classifyByValueRecords(heapOnly, units, sink)
+  val st = classifyByValueRecords(heapOnly, typeKeysOf(units), units, sink)
   for u in units {
+    val typedExterns = externDeclsByName(u)
     for ef in u.externs {
       var bad = ""
-      for p in ef.params {
+      val typed = requireExternDecl(typedExterns, ef)
+      for p in typed.params {
         if bad.length == 0 {
-          bad = uncoveredByValueName(st, u.pkgName, p.ty, lowered)
+          bad = uncoveredByValueName(st, p.ty, lowered)
         }
       }
-      match ef.ret {
-        case Some(rt) -> {
-          if bad.length == 0 {
-            bad = uncoveredByValueName(st, u.pkgName, rt, lowered)
-          }
-        }
-        case None -> {
-        }
+      if ef.ret.isSome() and bad.length == 0 {
+        bad = uncoveredByValueName(st, typed.ret, lowered)
       }
       if bad.length > 0 {
         diags.add(errorDiagnostic("N0010", byValueExternMessage(ef.name, bad, st.uresults.containsKey(bad)), ef.span))
@@ -12366,7 +11702,7 @@ func substSelfInFn(fn: in FunctionDecl, recordName: in String): FunctionDecl {
 // self-hosted compiler runs on .NET so it cannot call the target runtime's
 // lyric_mutex_size() at codegen time — see the decision log, D-N-017).
 // `ctx.protectedRecNames` marks which `recordDefs` entries need this
-// treatment; `typeToN` / field access / construction otherwise reuse the
+// treatment; layout / field access / construction otherwise reuse the
 // exact record machinery unchanged (`self: in ProtectedType` resolves
 // through `ctx.recordDefs` exactly like a record receiver).
 //
@@ -12491,8 +11827,7 @@ pub func collectProtectedMethods(pkgName: in String, decl: in ProtectedTypeDecl,
         // #7585: an entry's own `Self`-typed params/return (e.g. `other: in
         // Self`, `fresh(): Self`) are NOT substituted upstream the way a
         // record impl method's are (`collectImplMethods`); substitute here
-        // so the inner function's declared signature — resolved via
-        // `typeToN` like any other function — is the concrete protected
+        // so the inner function's declared signature is the concrete protected
         // type, not a bare `TSelf` (which only the INTERFACE's own erased
         // vtable slot signature should ever see).
         fns.add(
@@ -13424,11 +12759,8 @@ func registerIfaceInfo(ctx: in Ctx, pkg: in String, name: in String, info: in NI
     ctx.ifaceInfos.remove(qualified)
   }
   ctx.ifaceInfos.add(qualified, info)
-  // #4900: `typeToN`'s `TRef` case joins a single-segment type path to
-  // itself (`modulePathJoin` of one segment is that segment), so the bare
-  // name below is not a mere fallback — it is the ONLY key consulted for
-  // the overwhelmingly common unqualified interface reference (`x: in
-  // Shape`, not `x: in Pkg.Shape`).  Silently letting a second same-bare-
+  // #4900: an `impl` names its interface by the written bare name, so the bare
+  // name below is not a mere fallback.  Silently letting a second same-bare-
   // name interface from a different package overwrite it (now reachable
   // via a multi-package `--target native` build, `compileProjectToNativeWithFlags`
   // fully lowers every own package, #6809) would route calls through the
@@ -13661,7 +12993,7 @@ func registerInterfaceNames(ctx: in Ctx, units: in List[CodegenUnit]): Unit {
       val idecl = u.interfaces[ii]
       match idecl.generics {
         case Some(_) -> {
-          registerGenericIface(ctx, u.pkgName, idecl)
+          registerGenericIface(ctx, u.pkgName, idecl, requireDecl(unitTypeDecls(u), u.pkgName, idecl.name))
         }
         case None -> {
           val qualified = u.pkgName + "." + idecl.name
@@ -13730,53 +13062,6 @@ func registerInterfaceNames(ctx: in Ctx, units: in List[CodegenUnit]): Unit {
   }
 }
 
-/// The type of a parameter or result of an interface method: the resolved one, except where `Self` is written.
-/// The vtable slot erases a bare `Self`, and the resolved type no longer says which occurrences were `Self`.
-func ifaceSigNType(ctx: in Ctx, written: in TypeExpr, resolved: in Tir.Ty, what: in String): NType {
-  if mentionsSelfType(written) {
-    typeToN(ctx, written)
-  } else {
-    tyToN(ctx, resolved, "the signature of '" + what + "'")
-  }
-}
-
-func mentionsSelfType(te: in TypeExpr): Bool {
-  match te.kind {
-    case TSelf -> true
-    case TParen(inner) -> mentionsSelfType(inner)
-    case TRef(_) -> false
-    case TGenericApp(_, args) -> {
-      for a in args {
-        match a {
-          case TAType(t) -> if mentionsSelfType(t) { return true }
-          case TAValue(_) -> ()
-        }
-      }
-      false
-    }
-    case TArray(_, e) -> mentionsSelfType(e)
-    case TSlice(e) -> mentionsSelfType(e)
-    case TNullable(e) -> mentionsSelfType(e)
-    case TTuple(es) -> {
-      for t in es {
-        if mentionsSelfType(t) {
-          return true
-        }
-      }
-      false
-    }
-    case TFunction(ps, r) -> {
-      for t in ps {
-        if mentionsSelfType(t) {
-          return true
-        }
-      }
-      mentionsSelfType(r)
-    }
-    case _ -> false
-  }
-}
-
 /// Fill interface method signatures and emit the vtable/box type definitions
 /// and box destructors (phase B).  Runs AFTER records are registered so a
 /// method parameter/return type that references a record resolves.
@@ -13815,7 +13100,7 @@ func registerInterfaceTypes(
             val selfByRef: List[Bool] = newList()
             var pi = 0
             while pi < sig.params.count {
-              val pty = ifaceSigNType(ctx, sig.params[pi].ty, member.params[pi].ty, qualified + "." + sig.name)
+              val pty = tyToN(ctx, member.params[pi].ty, "the signature of '" + qualified + "." + sig.name + "'")
               val modeByRef = isByRefMode(sig.params[pi].mode) and match pty { case NVoid -> false; case _ -> true }
               val isSelf = pre.methodParamIsSelf[mi][pi]
               val isRef = modeByRef and not isSelf
@@ -13828,7 +13113,7 @@ func registerInterfaceTypes(
             pByRef.add(byRef)
             pSelfByRef.add(selfByRef)
             val retTy = match sig.ret {
-              case Some(r) -> ifaceSigNType(ctx, r, member.ret, qualified + "." + sig.name)
+              case Some(_) -> tyToN(ctx, member.ret, "the signature of '" + qualified + "." + sig.name + "'")
               case None -> NVoid
             }
             if sig.isAsync {
@@ -14262,7 +13547,8 @@ func checkImplDefinesEveryMethod(
 /// An `impl` of a generic interface this backend cannot lay out is `N0105`, so the build stops instead of
 /// producing a program whose interface calls have no vtable (#7791): the checker's `T0217` is dropped for
 /// native, which lays out the impls it reports nothing for.
-func checkGenericIfaceImpl(ctx: in Ctx, pkg: in String, decl: in ImplDecl): Unit {
+func checkGenericIfaceImpl(ctx: in Ctx, u: in CodegenUnit, decl: in ImplDecl): Unit {
+  val pkg = u.pkgName
   if decl.iface.args.count == 0 {
     return
   }
@@ -14297,7 +13583,7 @@ func checkGenericIfaceImpl(ctx: in Ctx, pkg: in String, decl: in ImplDecl): Unit
     }
     case None -> ()
   }
-  if not isSome(implIfaceInfo(ctx, pkg, decl.iface)) {
+  if not isSome(implIfaceInfo(ctx, u, decl)) {
     panic(
       "error[N0105] " + where_ + ": an argument of the generic interface '" + bare +
         "' in this impl has no native layout (a value argument, or a type the backend cannot lay out) (#7791)"
@@ -14308,21 +13594,57 @@ func checkGenericIfaceImpl(ctx: in Ctx, pkg: in String, decl: in ImplDecl): Unit
 /// The interface an `impl` names: the registered interface, or a generic one laid out at the arguments the
 /// impl gives it (`impl Holder[Int] for IntBox`, #7791).  None when it is neither, or an argument has no native
 /// layout.
-func implIfaceInfo(ctx: in Ctx, pkg: in String, iface: in ConstraintRef): Option[NIfaceInfo] {
-  val bare = implIfaceName(iface)
-  if iface.args.count == 0 {
-    return mapGet(ctx.ifaceInfos, bare)
+func implIfaceInfo(ctx: in Ctx, u: in CodegenUnit, decl: in ImplDecl): Option[NIfaceInfo] {
+  if decl.iface.args.count == 0 {
+    return mapGet(ctx.ifaceInfos, implIfaceName(decl.iface))
   }
-  val joined = canonReexport(ctx, modulePathJoin(iface.head.segments))
-  val gkey = match resolveGenericIfaceKey(ctx, joined, bare) { case Some(k) -> k; case None -> return None }
-  val argTys: List[NType] = newList()
-  for a in iface.args {
-    match a {
-      case TAType(te) -> match typeToNOptIn(ctx, pkg, te) { case Some(t) -> argTys.add(t); case None -> return None }
-      case TAValue(_) -> return None
+  val sig = typedImplSig(ctx, u, decl)
+  val gkey = match mapGet(ctx.typeKeys, sig.iface) { case Some(k) -> k; case None -> return None }
+  if not ctx.genericIfaceDefs.containsKey(gkey) {
+    return None
+  }
+  val argTys = match tysToNOpt(ctx, sig.ifaceArgs) { case Some(a) -> a; case None -> return None }
+  instantiateGenericIfaceOpt(ctx, gkey, sig.ifaceArgs, argTys)
+}
+
+/// The typed target, interface and interface arguments of the `impl` block `decl` of unit `u`: a package of the
+/// build pairs them by source span; a prebuilt one, which has no spans, by target and interface name, the n-th
+/// block of a pair with the n-th record of it.
+func typedImplSig(ctx: in Ctx, u: in CodegenUnit, decl: in ImplDecl): NImplSig {
+  if not u.prebuilt {
+    for d in u.typedImpls {
+      if d.span.startPos.offset == decl.span.startPos.offset and d.span.startPos.line == decl.span.startPos.line {
+        return NImplSig(target = d.target, iface = d.iface.id, ifaceArgs = d.ifaceArgs)
+      }
+    }
+  } else {
+    val target = implTargetRecordName(decl.target)
+    var nth = 0
+    for other in u.impls {
+      if other.span == decl.span {
+        break
+      }
+      if implTargetRecordName(other.target) == target and implIfaceName(other.iface) == implIfaceName(decl.iface) {
+        nth = nth + 1
+      }
+    }
+    for im in u.ifaceImpls {
+      val named = match im.target { case Tir.TNamed(t, _) -> mapGet(ctx.typeKeys, t.id); case _ -> None }
+      val ifaceName = match mapGet(ctx.ifaceDecls, im.iface) { case Some(i) -> i.typed.name; case None -> "" }
+      val targetKey = match target { case Some(n) -> Some(value = u.pkgName + "." + n); case None -> None }
+      if named == targetKey and ifaceName == implIfaceName(decl.iface) {
+        if nth == 0 {
+          return im
+        }
+        nth = nth - 1
+      }
     }
   }
-  instantiateGenericIfaceOpt(ctx, gkey, argTys)
+  panic(
+    "error[N0037]: internal: no typed declaration of an impl of '" + implIfaceName(decl.iface) + "' in package '" +
+      u.pkgName +
+      "'"
+  )
 }
 
 /// Emit a vtable constant global for every `impl I for R` and record the
@@ -14334,7 +13656,7 @@ func registerImplVtables(ctx: in Ctx, units: in List[CodegenUnit], fns: in List[
     var ii = 0
     while ii < u.impls.count {
       val decl = u.impls[ii]
-      checkGenericIfaceImpl(ctx, u.pkgName, decl)
+      checkGenericIfaceImpl(ctx, u, decl)
       match decl.generics {
         case Some(_) -> {
         }
@@ -14344,7 +13666,7 @@ func registerImplVtables(ctx: in Ctx, units: in List[CodegenUnit], fns: in List[
             }
             case Some(recordName) -> {
               val ifaceName = implIfaceName(decl.iface)
-              match implIfaceInfo(ctx, u.pkgName, decl.iface) {
+              match implIfaceInfo(ctx, u, decl) {
                 case None -> {
                 }
                 case Some(info) -> {
