@@ -458,7 +458,7 @@ Pattern kinds:
 | Const reference | `@NAME` (compares against the value of `val`/`const NAME`) |
 | Alternative | `A \| B` |
 | Guard | `case … where condition` or `case … if condition` |
-| Type test (reserved) | `x is T` |
+| Type test | `x is T` (binds the value as a `T`; a `T` with type arguments only when it is the scrutinee's own type, else T0269) |
 
 Match must be exhaustive; add `case _ ->` to opt out of exhaustiveness.
 
@@ -1721,6 +1721,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `T0266` | An `impl I for T` declared in a package that declares neither the interface `I` nor the type `T` (the orphan rule, D1657). Move the `impl` into one of those packages. Interfaces and types from `extern type` / `import extern` are not covered, and a protected type has the stricter `T0136`. |
 | `T0267` | An `impl` of a local interface for another package's type gives a method a name the type already uses (a method in its body, or a `func T.m` of its package). A direct call would mean the type's method and a call through the interface the `impl`'s. Rename the interface's method (D1658). |
 | `T0268` | An `impl` for a built-in type: a primitive (`String` included), a slice, array, tuple, function type or nullable. Declare a record that holds the value and implement the interface for it (D1661). |
+| `T0269` | A type pattern names a type with type arguments (`case b is Box[String]`) that the scrutinee's type is not: the arguments cannot be tested at run time. Match a type without arguments, or ask through a method of the interface (D1662). |
 | `T0190` | A range bound that is not a value of the base type: `Byte range 0 ..= 300`, `UInt range -1 ..= 5`, `Int range 0 ..= 2147483648`, a negative `Nat` or `ULong` bound (#7900). The message names the bound, the base type and its range |
 | `T0191` | A `var` with no initializer and no valid default (a range excluding zero, or a named range subtype) is read before every path has assigned it (#8226) |
 | `T0192` | An `impl` method of a `@pure` interface method is not itself `@pure` (#7410) |
