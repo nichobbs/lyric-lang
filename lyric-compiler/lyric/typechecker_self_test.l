@@ -16498,3 +16498,20 @@ test "a qualified path is not a sibling file's import head" {
   assertEqualInt(countCodeIn(ds, "T0219"), 0, "b.l names Testing.C in full")
   assertEqualInt(ds.count, 0, "and nothing else")
 }
+
+// #10462: an `impl` for a built-in type had no effect on any backend, so it is rejected at the impl.
+test "an impl for a built-in type is T0268" {
+  val head = "package P\ninterface G { func g(self: in Self): String }\n"
+  for target in ["Int", "Long", "Bool", "String", "Char", "Double", "slice[Int]", "(Int, String)", "Int?", "(Int) -> Int", "Int range 0 ..= 9"] {
+    val ds = parseCheck(head + "impl G for " + target + " { func g(): String = \"x\" }\n")
+    assertEqualInt(countDiagCode(ds, "T0268"), 1, target + ": " + diagCodesOf(ds))
+    assertEqualInt(countDiagCode(ds, "T0266"), 0, target + " is not an orphan error: " + diagCodesOf(ds))
+  }
+  val ok = parseCheck(
+    head +
+      "record R { n: Int }\ntype Age = Int\nimpl G for R { func g(): String = \"r\" }\nimpl G for Age { func g(): String = \"a\" }\n"
+  )
+  assertEqualInt(countDiagCode(ok, "T0268"), 0, "declared types: " + diagCodesOf(ok))
+  val aliased = parseCheck(head + "alias N = Int\nimpl G for N { func g(): String = \"x\" }\n")
+  assertEqualInt(countDiagCode(aliased, "T0268"), 1, "through an alias: " + diagCodesOf(aliased))
+}
