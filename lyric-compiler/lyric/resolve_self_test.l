@@ -697,3 +697,41 @@ test "a parameterized alias and a self-named alias have no target" {
   assertEqual(targetText(targets, "MyList"), "<none>", "parameterized")
   assertEqual(targetText(targets, "Random"), "<none>", "self-named")
 }
+
+test "expandImportHead leaves a head that already spells its package (#8894)" {
+  val lib = "package A.B\npub func f(): Int = 0\n"
+  val deps: List[String] = newList()
+  deps.add(lib)
+  deps.add("package Mq\npub func g(): Int = 0\n")
+  val ctx = ctxOf(deps, "package P\nimport Mq\nimport A.B as Ab\n")
+  val fsc = scopeOfFile(ctx, 0)
+  val spelled: List[String] = newList()
+  spelled.add("Mq")
+  spelled.add("g")
+  assertTrue(not isSome(expandImportHead(fsc, spelled)), "a bare import is not an alias")
+  val collapsed: List[String] = newList()
+  collapsed.add("A.B")
+  collapsed.add("f")
+  assertTrue(not isSome(expandImportHead(fsc, collapsed)), "a collapsed dotted head is not an alias")
+  val aliased: List[String] = newList()
+  aliased.add("Ab")
+  aliased.add("f")
+  assertTrue(isSome(expandImportHead(fsc, aliased)), "an alias expands")
+}
+
+test "expandImportHead leaves a qualified path whose first segment is another import's tail (#8894)" {
+  val deps: List[String] = newList()
+  deps.add("package A.Testing\npub func g(): Int = 0\n")
+  deps.add("package Testing.C\npub func f(): Int = 0\n")
+  val ctx = ctxOf(deps, "package P\nimport A.Testing\nimport Testing.C\n")
+  val fsc = scopeOfFile(ctx, 0)
+  val qualified: List[String] = newList()
+  qualified.add("Testing")
+  qualified.add("C")
+  qualified.add("f")
+  assertTrue(not isSome(expandImportHead(fsc, qualified)), "Testing.C is the package, not A.Testing")
+  val tail: List[String] = newList()
+  tail.add("Testing")
+  tail.add("g")
+  assertTrue(isSome(expandImportHead(fsc, tail)), "the tail head still expands")
+}
