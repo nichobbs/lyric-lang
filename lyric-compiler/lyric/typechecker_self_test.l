@@ -16543,7 +16543,8 @@ test "a type pattern that needs a run-time type argument test is T0269" {
   val bad = parseCheck(head + "func f(x: in G): String { match x { case b is Box[String] -> b.v  case _ -> \"\" } }\n")
   assertEqualInt(countDiagCode(bad, "T0269"), 1, "from an interface: " + diagCodesOf(bad))
   val implied = parseCheck(
-    head + "func f(x: in H[String]): String { match x { case b is Box[String] -> b.v  case _ -> \"\" } }\n"
+    head +
+      "func f(x: in H[String]): String { match x { case b is Box[String] -> b.v  case _ -> \"\" } }\n"
   )
   assertEqualInt(countDiagCode(implied, "T0269"), 1, "even when the interface implies them: " + diagCodesOf(implied))
   val second = parseCheck(

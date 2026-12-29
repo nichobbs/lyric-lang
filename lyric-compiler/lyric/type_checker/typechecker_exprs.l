@@ -14149,14 +14149,8 @@ func bindPatternTyped(
 // backend does (#10487, T0269).  Naming the scrutinee's own type tests nothing and stays.
 func checkTypeTestArguments(diag: in List[Diagnostic], testTy: in Type, scrutineeTy: in Type, span: in Span): Unit {
   val tested = unrefine(testTy)
-  val hasArgs = match tested {
-    case TyUser(_, _, args) -> args.count > 0
-    case _ -> false
-  }
-  val actual = match unrefine(scrutineeTy) {
-    case TyNullable(inner) -> unrefine(inner)
-    case t -> t
-  }
+  val hasArgs = match tested { case TyUser(_, _, args) -> args.count > 0; case _ -> false }
+  val actual = match unrefine(scrutineeTy) { case TyNullable(inner) -> unrefine(inner); case t -> t }
   if not hasArgs or isTyErrorValue(actual) or typeEquiv(tested, actual) {
     return
   }
