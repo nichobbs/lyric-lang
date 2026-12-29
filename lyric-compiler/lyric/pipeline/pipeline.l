@@ -3783,7 +3783,18 @@ func applyCheckedRefs(file: in SourceFile, tbl: in SymbolTable): SourceFile {
   }
   mapFileNodes(
     file,
-    { e: Expr -> match mapGet(tbl.canonicalByNode, e.nodeId) { case Some(c) -> c; case None -> e } },
+    { e: Expr ->
+      if tirVerifyIrEnabled() {
+        val kind = match e.kind {
+          case EPath(p) -> "path " + modulePathJoin(p.segments)
+          case EMember(_, n) -> "member " + n
+          case ECall(_, _) -> "call"
+          case _ -> "other"
+        }
+        Console.error("XREF visit " + toString(e.nodeId) + " " + kind)
+      }
+      match mapGet(tbl.canonicalByNode, e.nodeId) { case Some(c) -> c; case None -> e }
+    },
     { s: Statement -> s },
     { p: Pattern -> p }
   )
