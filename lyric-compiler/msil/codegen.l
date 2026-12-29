@@ -170,7 +170,7 @@ pub record CodegenCtx {
   tokStringCompareOrdinal: Int
   // Async support (Phase A, Band 3).
   // Task and Task`1 TypeRef rows — used to build TypeSpec+MemberRef tokens lazily
-  // in `emitExternTargetBody` for `@externTarget async func` unwrapping.
+  // in `emitExternStubResolved` for `@externTarget async func` unwrapping.
   trTask: Int  // System.Threading.Tasks.Task (non-generic)
   trTask1: Int  // System.Threading.Tasks.Task`1 (open generic)
   tokTaskWait: Int  // Task::Wait(): void  instance HASTHIS (void async externs)
@@ -327,7 +327,7 @@ pub record CodegenCtx {
   // the loader rejected the type with "method has no implementation" (#3673).
   aliasTargets: Map[String, TypeExpr]
   // FFI caches (#370 + Phase R6).  Populated lazily by
-  // emitExternTargetBody as `@externTarget` declarations are walked.
+  // emitExternStubResolved as `@externTarget` declarations are walked.
   ffiAsmRefs: Map[String, Int]  // assembly simple name → AssemblyRef row index
   ffiTypeRefs: Map[String, Int]  // "asm/ns.name" key → TypeRef row index
   // Auto-FFI metadata resolution (epic #1622, Phase 3c + 4).  Lazily-built
@@ -2360,7 +2360,7 @@ pub func newCodegenCtx(
   )
   // Seed `ffiTypeRefs`' cache with the `ValueTask`1` TypeRef already
   // registered above (`trValueTask1`) so every `internFfiTypeRef` caller —
-  // not just the ones that route through `resolveValueTaskGenericMsilType`
+  // not just the ones that route through `valueTaskTypeOfFqnMsil`
   // — reuses this ONE row instead of interning a second, DUPLICATE TypeRef
   // for the same nominal type. Two structurally-valid-but-distinct TypeRef
   // rows for `System.Threading.Tasks.ValueTask`1` (both correctly resolving
@@ -8938,7 +8938,7 @@ func buildActionNTypedCtorTok(cctx: in CodegenCtx, nparams: in Int, paramTypes: 
 // Build a strongly-typed System.Func<T1,...,Tn,TReturn> / System.Action<T1,...,Tn>
 // MsilType from real (non-erased) parameter/return types — the FFI-signature
 // counterpart to buildFuncNTypedCtorTok/buildActionNTypedCtorTok (used at
-// lambda-construction sites). Used only by emitExternTargetBody's own
+// lambda-construction sites). Used only by emitExternStubResolved's own
 // param/return-type resolution for a `TFunction`-typed `@externTarget`
 // parameter (Epic #1877/#3923 FFI-boundary slice — see
 // CodegenCtx.funcParamIsExternTargetDelegate's doc comment). Mirrors the
@@ -8947,7 +8947,7 @@ func buildActionNTypedCtorTok(cctx: in CodegenCtx, nparams: in Int, paramTypes: 
 // typeExprToMsilCtx itself, so no existing caller is affected.
 func buildTypedFuncOrActionMsilType(cctx: in CodegenCtx, paramTys: in List[MsilType], retTy: in MsilType): MsilType {
   // MGenericInst (not MGenericInstByName) is required here: the context-free
-  // signature encoder emitExternTargetBody's MemberRef signature goes through
+  // signature encoder emitExternStubResolved's MemberRef signature goes through
   // (bufMsilType in lowering.l) degrades MGenericInstByName to plain `object`
   // — it has no LoweringCtx to resolve a TypeRef by name, so it only fully
   // encodes the GENERICINST blob when the TypeRef row is already resolved
@@ -8978,46 +8978,11 @@ func buildTypedFuncOrActionMsilType(cctx: in CodegenCtx, paramTys: in List[MsilT
   }
 }
 
-// Looks up a `TypeExpr`'s declared CLR FQN string (the extern type's mapped
-// name, e.g. "System.Threading.Tasks.ValueTask`1[System.IO.Stream]"), or ""
-// if it isn't a simple `TRef` to a known extern type. Split out as its own
-// `String`-returning function (no `MsilType`/`Option[MsilType]` anywhere in
-// its signature or body) so `resolveValueTaskGenericMsilType` doesn't do its
-// own `String` field access (`.length` etc.) nested inside a branch of a
-// match whose overall type is `Option[MsilType]` — that nesting shape is
-// exactly what confused the retiring F# bootstrap emitter's (much weaker)
-// type inference into treating the string local as `MsilType` itself
-// ("receiver type MsilType is not a known record or distinct type"); the
-// self-hosted stage-0 compiler has no such issue. Mirrors the same
-// hoist-to-a-dedicated-function workaround already applied to
-// buildValueTaskGenericMsilTypeFromClrFqn below.
-func lookupDeclaredClrFqnForTypeExpr(cctx: in CodegenCtx, te: in TypeExpr, pkgName: in String): String {
-  match te.kind {
-    case TRef(path) -> {
-      val seg = lastSegmentMsil(path)
-      // `cctx.externTypeNames` is bundle-global, not package-scoped: a
-      // Lyric record/union/interface named `seg` in `pkgName`'s own scope
-      // must never be hijacked by an unrelated package's `extern type`
-      // alias of the same bare name — the same bug class #6536 fixed at
-      // 6 other call sites (#6537 residual site 2).
-      if hasLyricTypeCandidateInScope(cctx, pkgName, seg) {
-        ""
-      } else {
-        match mapGet(cctx.externTypeNames, seg) {
-          case Some(fqn) -> fqn
-          case None -> ""
-        }
-      }
-    }
-    case _ -> ""
-  }
-}
-
 // Builds the closed `MValueTypeGenericInst` for `System.Threading.Tasks.
 // ValueTask`1<InnerFqn>` given the extern type's already-extracted, plain
 // `declaredClrFqn: String` (assumed to already match the
 // `System.Threading.Tasks.ValueTask`1[...]` shape — the caller,
-// `resolveValueTaskGenericMsilType`, checks that before calling this). Split
+// `valueTaskTypeOfFqnMsil`, checks that before calling this). Split
 // out as its own function with an unambiguous `String -> MsilType`
 // signature — nesting this directly inside a match arm whose enclosing
 // function returns `Option[MsilType]` confused the retiring F# bootstrap
@@ -9061,27 +9026,6 @@ func buildValueTaskGenericMsilTypeFromClrFqn(cctx: in CodegenCtx, declaredClrFqn
   MValueTypeGenericInst(typeRefCode = (vtRow * 4) + 1, headFqn = "System.Threading.Tasks.ValueTask`1", typeArgs = args)
 }
 
-// Resolve a `System.Threading.Tasks.ValueTask`1[InnerFqn]`-shaped extern type's
-// real closed MsilType (a GENERICINST value type), bypassing
-// typeExprToMsilCtx's deliberate erasure of any extern type whose declared
-// CLR name contains `[` (#4025 — erased there to avoid a malformed
-// flat-bracket TypeRef name for the general case). Narrowly scoped to this
-// one shape (needed for `SocketsHttpHandler.ConnectCallback`'s
-// `ValueTask<Stream>` return, Epic #1877/#3923 FFI-boundary slice) rather
-// than a general bracket-string parser — every other TFunction/extern-type
-// resolution is unaffected. Returns None for anything else, so callers fall
-// back to the normal (possibly erased) resolution unchanged.
-//
-// Deliberately resolves `declaredClrFqn` via lookupDeclaredClrFqnForTypeExpr
-// (a plain String-returning call) rather than matching on `te.kind` directly
-// in this function's body: the latter nests `String` field access inside a
-// branch of a match whose overall type is `Option[MsilType]`, which is the
-// exact shape that crashed the mint-only F# emitter (see
-// lookupDeclaredClrFqnForTypeExpr's doc comment).
-func resolveValueTaskGenericMsilType(cctx: in CodegenCtx, te: in TypeExpr, pkgName: in String): Option[MsilType] {
-  valueTaskTypeOfFqnMsil(cctx, lookupDeclaredClrFqnForTypeExpr(cctx, te, pkgName))
-}
-
 /// The closed `ValueTask<T>` of the extern type whose CLR name is `declaredClrFqn`, or `None` when it is not one.
 func valueTaskTypeOfFqnMsil(cctx: in CodegenCtx, declaredClrFqn: in String): Option[MsilType] {
   val prefix = "System.Threading.Tasks.ValueTask`1["
@@ -9089,25 +9033,6 @@ func valueTaskTypeOfFqnMsil(cctx: in CodegenCtx, declaredClrFqn: in String): Opt
     Some(value = buildValueTaskGenericMsilTypeFromClrFqn(cctx, declaredClrFqn))
   } else {
     None
-  }
-}
-
-// Shared non-generic-function return-type resolution: a
-// `System.Threading.Tasks.ValueTask`1[...]`-shaped `extern type` return uses
-// the real closed-generic MsilType `resolveValueTaskGenericMsilType` builds;
-// every other return type falls back to the ordinary bracket-erasing
-// `typeExprToMsilCtx`. Two independent call sites — `addPackageTokens`'s
-// call-site return-type registry and `lowerFuncMsil`'s own `.method`
-// signature return type — used to hand-duplicate this exact match
-// expression and once silently drifted out of sync (one kept the
-// ValueTask special-case, the other didn't), producing a callee/caller
-// TypeRef-assembly mismatch invisible at build time and surfacing only as
-// a runtime `TypeLoadException` (D-progress-686/#5823). Both now call this
-// single shared helper so they cannot diverge again.
-func resolveFuncRetTypeMsil(cctx: in CodegenCtx, te: in TypeExpr, pkgName: in String): MsilType {
-  match resolveValueTaskGenericMsilType(cctx, te, pkgName) {
-    case Some(rt) -> rt
-    case None -> typeExprToMsilCtx(cctx, te, pkgName)
   }
 }
 
@@ -9447,7 +9372,7 @@ func hasArrayRankSuffix(fqn: in String): Bool {
 // and interns a bogus TypeRef named literally `[System.String]` — the
 // resulting instantiation blob loads with `TypeLoadException: Could not load
 // type '[System.String]'`. Silently a latent bug until this fix's own
-// `externTargetBracketGenericInstMsil` (#6029) started parsing a
+// `bracketGenericInstOfFqnMsil` (#6029) started parsing a
 // double-bracket-form alias for the first time — every existing caller of
 // `parseBracketArgFqns` had only ever fed it the plain, single-bracket form.
 func normalizeGenericArgToken(raw: in String): String {
@@ -9622,84 +9547,9 @@ func argFqnToMsil(cctx: in CodegenCtx, fqn: in String): MsilType {
   }
 }
 
-// Resolve a `@externTarget` parameter/return type expression that names a
-// CLOSED generic-instantiation extern-type alias (e.g. `extern type ProtoList
-// = "System.Collections.Generic.List`1[System.Net.Security.
-// SslApplicationProtocol]"`) to its real `MGenericInst`/`MValueTypeGenericInst`
-// instead of the `MObject` erasure `typeExprToMsilCtx`'s `TRef` branch applies
-// to every other use of a bracket-suffixed extern-type alias.
-//
-// That erasure is correct when the alias is used as the RECEIVER of its own
-// generic-declaring-type member call: `emitGenericExternMember` routes around
-// it entirely, re-deriving the real TypeSpec from the `@externTarget` target
-// string itself. But a bracket-suffixed alias used as a PARAMETER or RETURN
-// type of an unrelated (non-generic-declaring) `@externTarget` member — e.g.
-// `SslServerAuthenticationOptions.set_ApplicationProtocols(List<
-// SslApplicationProtocol>)` — never reaches that path, so the erased `MObject`
-// flows straight into the MemberRef signature and the call can never bind
-// (#6029 Gap A). This helper recovers the real closed instantiation for
-// exactly that shape, scoped to `@externTarget` signatures only (mirroring the
-// existing `TFunction` special case in `emitExternTargetBody`) so the general
-// erasure convention every other `typeExprToMsilCtx` caller relies on
-// (locals, fields, non-`@externTarget` functions, generic-declaring-type
-// receivers) is completely untouched.
-//
-// None when `te` isn't a bare single-segment extern-type-alias reference, the
-// alias resolves to a Lyric-internal package (never bracket-erased in the
-// first place), its CLR FQN is not a closed generic instantiation (no bracket
-// suffix, or an array alias such as `System.String[]` — see
-// `isClosedGenericInstFqn`; nothing to recover), or the bare name is shadowed by an active generic type parameter or an
-// in-scope local Lyric type of the same name — the caller falls back to the
-// ordinary `typeExprToMsilCtx` conversion (which already applies both
-// shadowing checks correctly) in every such case.
-//
-// `cctx.externTypeNames` is bundle-global, not package-scoped (its own
-// comments say so), so a same-named local generic parameter or Lyric type in
-// ONE package can collide with an unrelated package's bracket-suffixed
-// extern-type alias elsewhere in the same compiled bundle. Skipping these two
-// guards — the same ones `typeExprToMsilCtx`'s `TRef` branch applies for the
-// same reason (an active generic type parameter; `#6041`'s
-// `hasLyricTypeCandidateInScope`) — would let this helper resolve to the
-// wrong type before the correctly-guarded fallback path ever got a chance,
-// a silent miscompile rather than a build error.
-//
-// The generic-parameter check takes the CALLER's own `declGenerics` (the
-// current function's `genericNamesOf(decl.generics)`), not `cctx.pbGenerics`
-// — that field is populated exclusively inside the self-contained async
-// pre-scan `collectAwaitTypesPhaseBMsil` and is stale/empty at every other
-// call site, `emitExternTargetBody` included; consulting it here would have
-// made the guard permanently dead code (#7456).
-func externTargetBracketGenericInstMsil(
-  cctx: in CodegenCtx,
-  te: in TypeExpr,
-  pkgName: in String,
-  declGenerics: in List[String],
-): Option[MsilType] {
-  match te.kind {
-    case TRef(path) -> {
-      if path.segments.count != 1 {
-        return None
-      }
-      val seg = path.segments[0]
-      if nameListContains(declGenerics, seg) {
-        return None
-      }
-      if hasLyricTypeCandidateInScope(cctx, pkgName, seg) {
-        return None
-      }
-      match mapGet(cctx.externTypeNames, seg) {
-        case Some(clrFqn) -> bracketGenericInstOfFqnMsil(cctx, clrFqn)
-        case None -> None
-      }
-    }
-    case _ -> None
-  }
-}
-
 /// The closed `GENERICINST` of the extern type whose CLR name is the bracket-suffixed `clrFqn`
 /// (`System.Collections.Generic.List`1[System.String]`), or `None` for any other name.  What an `@externTarget`
-/// parameter or result declared with such an alias maps to, for the AST (`externTargetBracketGenericInstMsil`) and
-/// the TIR (`externStubOfTirMsil`) front halves alike.
+/// parameter or result declared with such an alias maps to.
 func bracketGenericInstOfFqnMsil(cctx: in CodegenCtx, clrFqn: in String): Option[MsilType] {
   if String.startsWith(clrFqn, "Lyric.") or not isClosedGenericInstFqn(clrFqn) {
     None
@@ -9934,7 +9784,7 @@ func emitGenericExternMember(
         //
         //  - ctor: `func newValueTaskOfStream(...): ValueTaskOfStream` where
         //    `ValueTaskOfStream = "...ValueTask`1[System.IO.Stream]"`
-        //    resolves (upstream, via `resolveValueTaskGenericMsilType`) to a
+        //    resolves (upstream, via `valueTaskTypeOfFqnMsil`) to a
         //    real `ValueTask`1<Stream>` MsilType — reusing it is required so
         //    the `newobj`'s TypeSpec parent matches the function's declared
         //    return type exactly, or the two disagree at the metadata level
@@ -9945,7 +9795,7 @@ func emitGenericExternMember(
         //    the RECEIVER position (e.g. `func invokeMemStreamFunc(cb: in
         //    (MemoryStream) -> ValueTaskOfMemStream, ...)` bound to
         //    `System.Func`2.Invoke`) is resolved by
-        //    `emitExternTargetBody`'s own param-type loop (D122/docs/50,
+        //    `externStubOfTirMsil`'s own param-type loop (D122/docs/50,
         //    `buildTypedFuncOrActionMsilType`) to a real closed
         //    `MGenericInst("System.Func`2", [MemoryStream, ValueTaskOfMemStream])`
         //    in `paramTypes[0]` *before* this function is ever called —
@@ -10331,7 +10181,7 @@ func listIndexOfInt(xs: in List[Int], v: in Int): Int {
 }
 
 // Push the type default for an unsupplied trailing optional BCL parameter
-// (see the fill loop in `emitExternTargetBody`).  Reference types default to
+// (see the fill loop in `emitExternStubResolved`).  Reference types default to
 // `null`; primitives/enums to their zero bit pattern — matching the
 // overwhelmingly common `= null` / `= 0` / `= false` / `= default` BCL
 // optional defaults.  A value-type struct optional (rare) panics rather than
@@ -10393,7 +10243,7 @@ func emitExternOptionalDefault(
 }
 
 // Whether the metadata-direct `@externTarget` resolver (the lenient scorer
-// `emitExternTargetBody` binds the call with) finds a STATIC overload of
+// `emitExternStubResolved` binds the call with) finds a STATIC overload of
 // `typeFqn.member` for `argSigs`.  Used by the F0015 explicit-static
 // pre-check so it never rejects a call the emission path would bind (#7610).
 func externTargetResolvesStaticLenient(
@@ -10511,16 +10361,6 @@ func emitExternTargetConstMsil(
   }
 }
 
-func typeExprToMsilGenBodyOrCtx(
-  cctx: in CodegenCtx, te: in TypeExpr, pkgName: in String, generics: in List[String]
-): MsilType {
-  if generics.count > 0 {
-    typeExprToMsilGenBody(cctx, te, pkgName, generics)
-  } else {
-    typeExprToMsilCtx(cctx, te, pkgName)
-  }
-}
-
 // Whether the receiver (an instance call) or the returned value (a ctor) of an
 // `@externTarget` member of generic type `cleanFqn` already carries a real
 // closed instantiation, so `emitGenericExternMember` reuses it instead of
@@ -10534,7 +10374,7 @@ func externGenericReifiedMsil(
   isInstance: in Bool,
 ): Bool {
   if isCtor {
-    match info.retTy() {
+    match info.retTy {
       case MValueTypeGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
       case MGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
       case MConcreteList(_) -> cleanFqn == "System.Collections.Generic.List`1"
@@ -10545,7 +10385,7 @@ func externGenericReifiedMsil(
     if info.fnArity[0] >= 0 {
       true
     } else {
-      match info.param0Ty() {
+      match info.param0Ty {
         case MGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
         case MConcreteList(_) -> cleanFqn == "System.Collections.Generic.List`1"
         case MConcreteMap(_, _) -> cleanFqn == "System.Collections.Generic.Dictionary`2"
@@ -10557,75 +10397,81 @@ func externGenericReifiedMsil(
   }
 }
 
-/// What the resolution of an `@externTarget` function's delegate parameters reads of the function (D1163): its target and
-/// hint, how many parameters it has and which are function-typed (their arity, else -1), the MSIL type the general mapping
-/// gives each parameter (the overload scoring compares it), the result type, and the type of the first parameter (the
-/// receiver of an instance call).  Built from the AST (`externSigInfoOfDecl`) or from the TIR (`externStubOfTirMsil`), so
-/// the slot logic is shared.
+/// What the delegate-slot resolution reads of an `@externTarget` function, built from its `TFnDecl`
+/// (`externSigInfoOfFnMsil`): the target and hint, how many parameters it has and which are function-typed (their arity,
+/// else -1), the MSIL type of each other parameter (the overload scoring compares it), the result type, and the type of
+/// the first parameter (the receiver of an instance call).
 record ExternSigInfo {
   target: String
   hint: ResolveHint
   paramCount: Int
   fnArity: List[Int]
-  argTy: (Int) -> MsilType
-  param0Ty: () -> MsilType
-  retTy: () -> MsilType
+  argTys: List[MsilType]
+  param0Ty: MsilType
+  retTy: MsilType
 }
 
-func constArgTyFnMsil(tys: in List[MsilType]): (Int) -> MsilType {
-  { i: Int -> tys[i] }
-}
-
-func constTyFnMsil(t: in MsilType): () -> MsilType {
-  { -> t }
-}
-
-func declArgTyFnMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): (Int) -> MsilType {
-  { i: Int -> typeExprToMsilCtx(cctx, decl.params[i].ty, pkgName) }
-}
-
-func declParam0TyFnMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): () -> MsilType {
-  { ->
-    val declGenerics = genericNamesOf(decl.generics)
-    val p0 = decl.params[0].ty
-    match externTargetBracketGenericInstMsil(cctx, p0, pkgName, declGenerics) {
-      case Some(gi) -> gi
-      case None -> typeExprToMsilGenBodyOrCtx(cctx, p0, pkgName, declGenerics)
-    }
+func externHintOfFnMsil(fn: in TFnDecl): ResolveHint {
+  if fn.externHint == "static" {
+    RHStaticOnly
+  } else if fn.externHint == "instance" {
+    RHInstanceOnly
+  } else {
+    RHEither
   }
 }
 
-func declRetTyFnMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): () -> MsilType {
-  { ->
-    val declGenerics = genericNamesOf(decl.generics)
-    match decl.ret {
-      case None -> MVoid
-      case Some(te) -> match resolveValueTaskGenericMsilType(cctx, te, pkgName) {
-        case Some(rt) -> rt
-        case None -> match externTargetBracketGenericInstMsil(cctx, te, pkgName, declGenerics) {
-          case Some(gi) -> gi
-          case None -> typeExprToMsilGenBodyOrCtx(cctx, te, pkgName, declGenerics)
+/// The `ExternSigInfo` of `fn`, with `plain` the general mapping of a type: the header builders map through `msilSigTy`,
+/// the stub body through its `TirLowerEnv`.
+func externSigInfoOfFnMsil(
+  cctx: in CodegenCtx, fn: in TFnDecl, plain: (Ty) -> Option[MsilType], aliases: in Bool
+): Result[ExternSigInfo, String] {
+  val fnArity: List[Int] = newList()
+  val argTys: List[MsilType] = newList()
+  for p in fn.params {
+    match p.local.ty {
+      case TFunc(ps, _, isAsync) -> {
+        if isAsync {
+          return Err(error = "an async function-typed parameter")
+        }
+        fnArity.add(ps.count)
+        argTys.add(MObject)
+      }
+      case _ -> {
+        fnArity.add(-1)
+        match plain(p.local.ty) {
+          case Some(t) -> argTys.add(t)
+          case None -> return Err(error = "a parameter type with no MSIL type")
         }
       }
     }
   }
-}
-
-/// The `ExternSigInfo` of `decl`, read from its annotations and type expressions.  The type mappings are read on demand, as
-/// the slot resolution asks for them: building the info interns nothing.
-func externSigInfoOfDecl(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): ExternSigInfo {
-  val fnArity: List[Int] = newList()
-  for p in decl.params {
-    fnArity.add(match p.ty.kind { case TFunction(fnParams, _) -> fnParams.count; case _ -> -1 })
+  val param0Ty = if fn.params.count > 0 and fnArity[0] < 0 {
+    match externParamTyOfTirMsil(cctx, plain, aliases, fn.params[0].local.ty) {
+      case Some(t) -> t
+      case None -> return Err(error = "a parameter type with no MSIL type")
+    }
+  } else {
+    MVoid
   }
-  ExternSigInfo(
-    target = externTargetStringMsil(decl.annotations),
-    hint = hintFromAnnotations(decl.annotations),
-    paramCount = decl.params.count,
-    fnArity = fnArity,
-    argTy = declArgTyFnMsil(cctx, decl, pkgName),
-    param0Ty = declParam0TyFnMsil(cctx, decl, pkgName),
-    retTy = declRetTyFnMsil(cctx, decl, pkgName)
+  // A nullable result is `object` in the wrapper's MethodDef: the member's own type is the stub's `ffiRetTy`.
+  val retTy = match fn.ret {
+    case TNullable(_) -> MObject
+    case _ -> match externRetTyOfTirMsil(cctx, plain, aliases, fn.ret) {
+      case Some(t) -> t
+      case None -> return Err(error = "a result type with no MSIL type")
+    }
+  }
+  Ok(
+    value = ExternSigInfo(
+      target = fn.externTarget,
+      hint = externHintOfFnMsil(fn),
+      paramCount = fn.params.count,
+      fnArity = fnArity,
+      argTys = argTys,
+      param0Ty = param0Ty,
+      retTy = retTy
+    )
   )
 }
 
@@ -10729,7 +10575,7 @@ func externDelegateSlotOfInfoMsil(
                     while pj < m.paramTypes.count and ok {
                       val lyricIdx = pj + declOffset
                       if lyricIdx != idx {
-                        match argTyToSig(info.argTy(lyricIdx)) {
+                        match argTyToSig(info.argTys[lyricIdx]) {
                           case Some(sg) -> {
                             val sc = Mdr.scoreSigTypeLenient(sg, m.paramTypes[pj])
                             if sc < 0 {
@@ -10894,7 +10740,7 @@ func closeDeclaringArgsMsil(
   isInstance: in Bool,
   targs: in List[MsilType],
 ): List[MsilType] {
-  val carrier = if isCtor { info.retTy() } else if isInstance and info.paramCount > 0 { info.param0Ty() } else { MVoid }
+  val carrier = if isCtor { info.retTy } else if isInstance and info.paramCount > 0 { info.param0Ty } else { MVoid }
   val closed: List[MsilType] = newList()
   match carrier {
     case MConcreteList(el) -> if cleanFqn == "System.Collections.Generic.List`1" { closed.add(el) }
@@ -11011,10 +10857,20 @@ func externDelegateSlotMsil(
   if externTargetStringMsil(decl.annotations) == "" {
     return None
   }
-  match decl.params[idx].ty.kind {
-    case TFunction(_, _) -> externDelegateSlotOfInfoMsil(cctx, externSigInfoOfDecl(cctx, decl, pkgName), idx)
-    case _ -> None
+  match mapGet(cctx.headerFns, pkgName + "." + decl.name + "/" + toString(decl.params.count)) {
+    case Some(fn) -> match fn.params[idx].local.ty {
+      case TFunc(_, _, _) -> match externSigInfoOfFnMsil(cctx, fn, headerPlainTyMsil(cctx, pkgName), true) {
+        case Ok(info) -> externDelegateSlotOfInfoMsil(cctx, info, idx)
+        case Err(_) -> None
+      }
+      case _ -> None
+    }
+    case None -> None
   }
+}
+
+func headerPlainTyMsil(cctx: in CodegenCtx, pkgName: in String): (Ty) -> Option[MsilType] {
+  { t: Ty -> Some(value = msilSigTy(cctx, t, pkgName, SigDecl)) }
 }
 
 func erasedDelegateMaskOfInfoMsil(cctx: in CodegenCtx, info: in ExternSigInfo, idx: in Int): List[Bool] {
@@ -11446,29 +11302,6 @@ func msilTypeListMentionsMethodVarMsil(tys: in List[MsilType], k: in Int): Bool 
   false
 }
 
-// The type an `@externTarget` wrapper's own MethodDef declares for parameter
-// `pi` — the general signature mapping, under which an extern-type alias
-// erases to `object` (unlike `emitExternTargetBody`'s `paramTypes`, which
-// recover a bracket alias's real GENERICINST for the MemberRef).  A
-// `TFunction` parameter reports `MVoid` so `castErasedExternArgMsil` leaves
-// delegates alone.
-func externWrapperDefParamTyMsil(
-  cctx: in CodegenCtx,
-  decl: in FunctionDecl,
-  pi: in Int,
-  pkgName: in String,
-  declGenerics: in List[String],
-): MsilType {
-  match decl.params[pi].ty.kind {
-    case TFunction(_, _) -> MVoid
-    case _ -> if isByrefMode(decl.params[pi].mode) {
-      MVoid
-    } else {
-      typeExprToMsilGenBodyOrCtx(cctx, decl.params[pi].ty, pkgName, declGenerics)
-    }
-  }
-}
-
 // Emit a call to a BCL method that is itself declared with method-level
 // generics (e.g. `CallInvoker.BlockingUnaryCall<TRequest,TResponse>`) — a
 // non-generic-declaring-type member whose signature nonetheless can't be
@@ -11802,11 +11635,11 @@ func emitUnwrapValueTaskMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in Li
 // method-level generics (the shape `emitGenericMethodExternCall` above
 // handles, needing a MethodSpec-instantiated OPEN MemberRef) AND (b)
 // wrapped by an `async func` @externTarget (needing the Task<T>-unwrap
-// machinery the plain, non-generic `decl.isAsync` branch of
-// `emitExternTargetBody` below relies on). Neither path alone is correct
+// machinery the plain, non-generic `stub.isAsync` branch of
+// `emitExternStubResolved` below relies on). Neither path alone is correct
 // for this shape (#7023): `emitGenericMethodExternCall` has no Task-unwrap
 // logic at all (it always emits a synchronous `ret` straight off the
-// MethodSpec call), and the plain `decl.isAsync` branch has no MethodSpec
+// MethodSpec call), and the plain `stub.isAsync` branch has no MethodSpec
 // logic (it would build a plain, non-instantiated MemberRef for a
 // method-own-generic BCL member — syntactically valid but UNINSTANTIATED,
 // which the #7022 investigation found compiles clean and then faults with a
@@ -11836,14 +11669,14 @@ func emitUnwrapValueTaskMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in Li
 // distinct from, the value-type-RECEIVER handling #5809 already covers
 // (`isValueTypeReceiverMsil` below declines a value-type RECEIVER, a
 // different signature position from a value-type RETURN). The plain
-// (non-generic) `decl.isAsync` branch of `emitExternTargetBody` is still
+// (non-generic) `stub.isAsync` branch of `emitExternStubResolved` is still
 // hardcoded to `Task`/`Task`1<T>` (see its `bclRetTy` construction).
 //
 // Returns `false` — having emitted nothing — for every shape outside this
 // scope (param/return conversion failure, arity mismatch, a value-type
 // receiver, or a BCL return that isn't a `Task` or `ValueTask`), matching
 // `emitGenericMethodExternCall`'s "decline, don't panic" contract; the
-// caller (`emitExternTargetBody`) turns a `false` here into the same clear
+// caller (`emitExternStubResolved`) turns a `false` here into the same clear
 // build-time panic the unimplemented combination used to raise
 // unconditionally before this change.
 func emitGenericAsyncMethodExternCall(
@@ -11978,7 +11811,7 @@ func emitGenericAsyncMethodExternCall(
   } else {
     insns.add(MCall(methodToken = tok))
   }
-  // Task/Task<T>-unwrap, mirroring `emitExternTargetBody`'s plain-extern
+  // Task/Task<T>-unwrap, mirroring `emitExternStubResolved`'s plain-extern
   // async unwrap (the non-generic `stub.isAsync` branch below) — appended
   // here rather than left to the caller because the CLOSED (post-witness)
   // inner type is only knowable here, where the OPEN `msig` and its
@@ -12043,168 +11876,8 @@ func emitGenericAsyncMethodExternCall(
   true
 }
 
-func emitExternTargetBody(
-  cctx: in CodegenCtx,
-  fctx: in FuncCtx,
-  insns: in List[MInsn],
-  decl: in FunctionDecl,
-  pkgName: in String,
-): Bool {
-  val target = externTargetStringMsil(decl.annotations)
-  if target == "" {
-    return false
-  }
-
-  // F0002 (also emitted by the type checker for proof/lint paths,
-  // but Msil.Bridge skips type checking — panic here so the user
-  // build sees the diagnostic).
-  if hasConflictingHints(decl.annotations) {
-    panic(
-      "Msil.Codegen: function '" + decl.name + "' has both " + "@externStatic and @externInstance — pick one (the FFI " +
-        "resolver cannot honour both)."
-    )
-  }
-
-  val hint = hintFromAnnotations(decl.annotations)
-  match resolveExternTarget(target, hint) {
-    case None -> {
-      // The FFI resolver could not locate `target` in any loaded
-      // reference assembly.  Falling through with a bare `MRet`
-      // produced invalid IL for non-void returns and a runtime
-      // VerificationException with no build-time signal (#1041).
-      // Emit a runtime stub that throws on call so smoke-test
-      // builds (declare-but-never-call) still build cleanly and
-      // actual call sites get a clear runtime error.
-      val msg = "FFI extern '" + target + "' on '" + decl.name + "' could not be resolved to a method on any loaded " +
-        "reference assembly; check the @externTarget annotation."
-      val msgTok = ctxInternUs(cctx.lctx, msg)
-      insns.add(MLdStr(token = msgTok))
-      insns.add(MNewobj(ctorToken = cctx.tokExceptionCtor))
-      insns.add(MThrow)
-      true
-    }
-    case Some(r) -> {
-      // Map every Lyric param + return type to MSIL.  Use the ctx-aware
-      // variant so cross-package type references in the signature
-      // (e.g. `func describe(m: in Maybe[Int])` where `Maybe` lives in
-      // an imported package) resolve to the correct FQN instead of the
-      // legacy `<currentPkg>.<seg>` placeholder.
-      val declGenerics = genericNamesOf(decl.generics)
-      val paramTypes: List[MsilType] = newList()
-      var pi = 0
-      while pi < decl.params.count {
-        // A `TFunction`-typed `@externTarget` parameter needs its real (non-erased)
-        // closed System.Func/Action so the FFI call's argument genuinely matches the
-        // real BCL method's delegate parameter type — typeExprToMsilCtx's shared
-        // TFunction case hardcodes MObject for every type argument (Epic #1877/#3923's
-        // remaining, still-open scope; see docs/50). Bounded to `@externTarget`
-        // functions only: every other TFunction usage is unaffected.
-        val baseTy = match decl.params[pi].ty.kind {
-          case TFunction(fnParams, fnRetTe) -> {
-            val innerParamTys: List[MsilType] = newList()
-            var ipi2 = 0
-            while ipi2 < fnParams.count {
-              innerParamTys.add(typeExprToMsilGenBodyOrCtx(cctx, fnParams[ipi2], pkgName, declGenerics))
-              ipi2 = ipi2 + 1
-            }
-            val innerRetTy = match resolveValueTaskGenericMsilType(cctx, fnRetTe, pkgName) {
-              case Some(rt) -> rt
-              case None -> typeExprToMsilGenBodyOrCtx(cctx, fnRetTe, pkgName, declGenerics)
-            }
-            match namedDelegateParamTypeMsil(cctx, decl, pkgName, pi) {
-              case Some(namedTy) -> namedTy
-              case None -> {
-                val erasedMask = erasedDelegateMaskMsil(cctx, decl, pkgName, pi)
-                buildTypedFuncOrActionMsilType(
-                  cctx,
-                  eraseMaskedParamsMsil(erasedMask, innerParamTys),
-                  eraseMaskedRetMsil(erasedMask, innerParamTys.count, innerRetTy)
-                )
-              }
-            }
-          }
-          // A bracket-suffixed extern-type-alias parameter (`List<
-          // SslApplicationProtocol>`-shaped, #6029 Gap A) needs its real closed
-          // GENERICINST — the shared `typeExprToMsilCtx` erasure to `MObject`
-          // is correct for a generic-declaring-type's own RECEIVER (handled by
-          // `emitGenericExternMember` instead) but loses the type entirely for
-          // an unrelated method's argument. Bounded to `@externTarget`
-          // parameters only, mirroring the `TFunction` case above.
-          case _ -> match externTargetBracketGenericInstMsil(cctx, decl.params[pi].ty, pkgName, declGenerics) {
-            case Some(gi) -> gi
-            case None -> typeExprToMsilGenBodyOrCtx(cctx, decl.params[pi].ty, pkgName, declGenerics)
-          }
-        }
-        val finalTy = if isByrefMode(decl.params[pi].mode) { MByRef(inner = baseTy) } else { baseTy }
-        paramTypes.add(finalTy)
-        pi = pi + 1
-      }
-      val retTy = match decl.ret {
-        case Some(te) -> match resolveValueTaskGenericMsilType(cctx, te, pkgName) {
-          case Some(rt) -> rt
-          case None -> match externTargetBracketGenericInstMsil(cctx, te, pkgName, declGenerics) {
-            case Some(gi) -> gi
-            case None -> typeExprToMsilGenBodyOrCtx(
-              cctx,
-              te,
-              pkgName,
-              declGenerics
-            )
-          }
-        }
-        case None -> MVoid
-      }
-      // For the FFI/BCL MemberRef signature a nullable *reference* return
-      // (`String?`) is just the underlying reference type at the CLR level —
-      // nullability is an annotation, not a distinct type (`System.IO.Path.
-      // GetDirectoryName` returns `System.String`).  Without unwrapping, the
-      // `TNullable -> MObject` mapping degrades the MemberRef return to `object`
-      // and the call mis-binds with MissingMethodException.  The Lyric MethodDef
-      // return stays `object` (assignable from the reference type on `ret`).
-      val ffiRetTy = match decl.ret {
-        case Some(te) -> match te.kind {
-          case TNullable(inner) -> match externTargetBracketGenericInstMsil(cctx, inner, pkgName, declGenerics) {
-            case Some(gi) -> gi
-            case None -> typeExprToMsilGenBodyOrCtx(
-              cctx,
-              inner,
-              pkgName,
-              declGenerics
-            )
-          }
-          case _ -> retTy
-        }
-        case None -> MVoid
-      }
-
-      val defParamTys: List[MsilType] = newList()
-      val byref: List[Bool] = newList()
-      var dpi = 0
-      while dpi < decl.params.count {
-        defParamTys.add(externWrapperDefParamTyMsil(cctx, decl, dpi, pkgName, declGenerics))
-        byref.add(isByrefMode(decl.params[dpi].mode))
-        dpi = dpi + 1
-      }
-      val stub = ExternStub(
-        name = decl.name,
-        span = decl.span,
-        isAsync = decl.isAsync,
-        target = target,
-        hint = hint,
-        byref = byref,
-        defParamTys = defParamTys,
-        paramTypes = paramTypes,
-        retTy = retTy,
-        ffiRetTy = ffiRetTy
-      )
-      emitExternStubResolved(cctx, fctx, insns, externStubViaTirMsil(cctx, decl, pkgName, stub), r)
-    }
-  }
-}
-
-/// The record both front halves of an `@externTarget` stub fill (D1163): the Lyric function's name, span, async-ness and
-/// target, the MemberRef-side parameter and result types, and the types its own MethodDef declares per parameter.  The
-/// resolved-target emission reads this alone, so the AST (`FunctionDecl`) and the TIR (`TFnDecl`) front halves share it.
+/// What the resolved-target emission of an `@externTarget` stub reads (D1163): the Lyric function's name, span, async-ness
+/// and target, the MemberRef-side parameter and result types, and the types its own MethodDef declares per parameter.
 record ExternStub {
   name: String
   span: Span
@@ -12219,47 +11892,47 @@ record ExternStub {
 }
 
 /// The MSIL type of an `@externTarget` parameter of TIR type `t`: the closed `GENERICINST` of a bracket-suffixed extern alias
-/// (as `externTargetBracketGenericInstMsil` gives the AST's), otherwise the general mapping.
+/// (`bracketGenericInstOfFqnMsil`), otherwise the general mapping.
 func externParamTyOfTirMsil(
-  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, aliases: in Bool, t: in Ty
+  cctx: in CodegenCtx, plain: (Ty) -> Option[MsilType], aliases: in Bool, t: in Ty
 ): Option[MsilType] {
   match t {
     case TExtern(host) -> if host.args.count == 0 {
       match bracketGenericInstOfFqnMsil(cctx, host.name) {
         case Some(g) -> Some(value = g)
-        case None -> TirLower.msilTyOf(env, t)
+        case None -> plain(t)
       }
     } else {
-      externGenericParamTyOfTirMsil(cctx, env, aliases, t)
+      externGenericParamTyOfTirMsil(cctx, plain, aliases, t)
     }
-    case _ -> TirLower.msilTyOf(env, t)
+    case _ -> plain(t)
   }
 }
 
 /// A bracket-suffixed extern alias the checker keeps with its arguments (`List<SslApplicationProtocol>`, `IEnumerable<string>`):
-/// where the lowering erases it to `object`, the closed `GENERICINST` the AST lowering gives (D1105, #6029); every other type as `msilTyOf`.
+/// where the lowering erases it to `object`, its closed `GENERICINST` (D1105, #6029); every other type as `plain`.
 func externGenericParamTyOfTirMsil(
-  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, aliases: in Bool, t: in Ty
+  cctx: in CodegenCtx, plain: (Ty) -> Option[MsilType], aliases: in Bool, t: in Ty
 ): Option[MsilType] {
-  val plain = TirLower.msilTyOf(env, t)
+  val general = plain(t)
   if not aliases {
-    return plain
+    return general
   }
-  val erased = match plain { case Some(MObject) -> true; case Some(MConcreteList(_)) -> true; case _ -> false }
+  val erased = match general { case Some(MObject) -> true; case Some(MConcreteList(_)) -> true; case _ -> false }
   if not erased {
-    return plain
+    return general
   }
   match hostBracketFqn(t) {
     case Some(fqn) -> {
       if not declaresBracketAliasMsil(cctx, fqn) {
-        return plain
+        return general
       }
       match bracketGenericInstOfFqnMsil(cctx, fqn) {
         case Some(g) -> Some(value = g)
-        case None -> plain
+        case None -> general
       }
     }
-    case None -> plain
+    case None -> general
   }
 }
 
@@ -12303,41 +11976,64 @@ func hostBracketFqn(t: in Ty): Option[String] {
   }
 }
 
-/// Whether an `extern type` of the program declares exactly the bracket-suffixed CLR name `fqn`: a bracket-suffixed alias, as opposed to
-/// an application of a generic extern type (`AsyncLocal[T]` at `CancellationToken`), which the AST lowering keeps `object`.
+/// Whether an `extern type` of the program declares the instantiation the bracket-suffixed CLR name `fqn` names: a
+/// bracket-suffixed alias, as opposed to an application of a generic extern type (`AsyncLocal[T]` at
+/// `CancellationToken`), which stays `object`.  The two names are compared by head and parsed arguments, since an alias
+/// may write them in the reflection double-bracket form (`Dictionary`2[[System.String],[System.String]]`).
 func declaresBracketAliasMsil(cctx: in CodegenCtx, fqn: in String): Bool {
+  val head = stripBracketSuffix(fqn)
+  val args = parseBracketArgFqns(fqn)
   for k in mapKeys(cctx.externTypeNames) {
     match mapGet(cctx.externTypeNames, k) {
-      case Some(v) -> if v == fqn { return true }
+      case Some(v) -> if isClosedGenericInstFqn(v) and stripBracketSuffix(v) == head and sameStringsMsil(parseBracketArgFqns(v), args) {
+        return true
+      }
       case None -> ()
     }
   }
   false
 }
 
-/// The MSIL type of an `@externTarget` result of TIR type `t`: a `ValueTask<T>` alias as `resolveValueTaskGenericMsilType`
-/// gives the AST's, then as a parameter.
+func sameStringsMsil(a: in List[String], b: in List[String]): Bool {
+  if a.count != b.count {
+    return false
+  }
+  var i = 0
+  while i < a.count {
+    if a[i] != b[i] {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+/// The MSIL type of an `@externTarget` result of TIR type `t`: a `ValueTask<T>` alias the closed `ValueTask<T>`, then as a parameter.
 func externRetTyOfTirMsil(
-  cctx: in CodegenCtx, env: in TirLower.TirLowerEnv, aliases: in Bool, t: in Ty
+  cctx: in CodegenCtx, plain: (Ty) -> Option[MsilType], aliases: in Bool, t: in Ty
 ): Option[MsilType] {
   match t {
     case TExtern(host) -> if host.args.count == 0 {
       match valueTaskTypeOfFqnMsil(cctx, host.name) {
         case Some(v) -> Some(value = v)
-        case None -> externParamTyOfTirMsil(cctx, env, aliases, t)
+        case None -> externParamTyOfTirMsil(cctx, plain, aliases, t)
       }
     } else {
       // A `ValueTask<T>` alias the checker keeps with its argument (`ValueTask<Stream>`): the closed type of its bracket-suffixed name.
       match hostBracketFqn(t) {
         case Some(fqn) -> match valueTaskTypeOfFqnMsil(cctx, fqn) {
           case Some(v) -> Some(value = v)
-          case None -> externParamTyOfTirMsil(cctx, env, aliases, t)
+          case None -> externParamTyOfTirMsil(cctx, plain, aliases, t)
         }
-        case None -> externParamTyOfTirMsil(cctx, env, aliases, t)
+        case None -> externParamTyOfTirMsil(cctx, plain, aliases, t)
       }
     }
-    case _ -> externParamTyOfTirMsil(cctx, env, aliases, t)
+    case _ -> externParamTyOfTirMsil(cctx, plain, aliases, t)
   }
+}
+
+func envPlainTyMsil(env: in TirLower.TirLowerEnv): (Ty) -> Option[MsilType] {
+  { t: Ty -> TirLower.msilTyOf(env, t) }
 }
 
 /// The closed `GENERICINST VALUETYPE` of a generic host struct `t` (`ValueTask<int>`) that is held as `object` (`plain`), from the bracket-suffixed
@@ -12367,10 +12063,9 @@ func structReceiverTyOfTirMsil(cctx: in CodegenCtx, t: in Ty, plain: in MsilType
 }
 
 /// The stub of the `@externTarget` function `fn` read from its TIR types and its `externTarget`/`externHint` (D1095,
-/// D1097), named `name` in messages, or why those do not describe it.  The TIR front half of `ExternStub` (D1163): a
-/// function-typed parameter becomes the typed `Func`/`Action` or named delegate the member's metadata asks for, a
-/// bracket-suffixed extern alias a closed `GENERICINST`, a `ValueTask<T>` result its closed type.  A generic stub, an
-/// `async` delegate and a type with no MSIL type stay on the AST front half.
+/// D1097), named `name` in messages, or why those do not describe it (D1163): a function-typed parameter becomes the
+/// typed `Func`/`Action` or named delegate the member's metadata asks for, a bracket-suffixed extern alias a closed
+/// `GENERICINST`, a `ValueTask<T>` result its closed type.
 func externStubOfTirMsil(
   cctx: in CodegenCtx,
   env: in TirLower.TirLowerEnv,
@@ -12384,59 +12079,15 @@ func externStubOfTirMsil(
   if fn.typeParams.count > 0 {
     return Err(error = "a generic extern stub")
   }
-  val hint = if fn.externHint == "static" {
-    RHStaticOnly
-  } else if fn.externHint == "instance" {
-    RHInstanceOnly
-  } else {
-    RHEither
+  val plain = envPlainTyMsil(env)
+  val info = match externSigInfoOfFnMsil(cctx, fn, plain, aliases) {
+    case Ok(i) -> i
+    case Err(why) -> return Err(error = why)
   }
-  val fnArity: List[Int] = newList()
-  val argTys: List[MsilType] = newList()
-  for p in fn.params {
-    match p.local.ty {
-      case TFunc(ps, _, isAsync) -> {
-        if isAsync {
-          return Err(error = "an async function-typed parameter")
-        }
-        fnArity.add(ps.count)
-        argTys.add(MObject)
-      }
-      case _ -> {
-        fnArity.add(-1)
-        match TirLower.msilTyOf(env, p.local.ty) {
-          case Some(t) -> argTys.add(t)
-          case None -> return Err(error = "a parameter type with no MSIL type")
-        }
-      }
-    }
-  }
-  val param0Ty = if fn.params.count > 0 and fnArity[0] < 0 {
-    match externParamTyOfTirMsil(cctx, env, aliases, fn.params[0].local.ty) {
-      case Some(t) -> t
-      case None -> return Err(error = "a parameter type with no MSIL type")
-    }
-  } else {
-    MVoid
-  }
-  // A nullable result is `object` in the wrapper's MethodDef while the AST lowering supplies the header (D1163): the member's own
-  // type is `ffiRetTy` below.
-  val retTy = match fn.ret {
-    case TNullable(_) -> MObject
-    case _ -> match externRetTyOfTirMsil(cctx, env, aliases, fn.ret) {
-      case Some(t) -> t
-      case None -> return Err(error = "a result type with no MSIL type")
-    }
-  }
-  val info = ExternSigInfo(
-    target = fn.externTarget,
-    hint = hint,
-    paramCount = fn.params.count,
-    fnArity = fnArity,
-    argTy = constArgTyFnMsil(argTys),
-    param0Ty = constTyFnMsil(param0Ty),
-    retTy = constTyFnMsil(retTy)
-  )
+  val fnArity = info.fnArity
+  val argTys = info.argTys
+  val retTy = info.retTy
+  val hint = info.hint
   val byref: List[Bool] = newList()
   val defParamTys: List[MsilType] = newList()
   val paramTypes: List[MsilType] = newList()
@@ -12452,7 +12103,7 @@ func externStubOfTirMsil(
             case None -> return Err(error = "a function-typed parameter with a type that has no MSIL type")
           }
         }
-        val innerRetTy = match externRetTyOfTirMsil(cctx, env, aliases, r) {
+        val innerRetTy = match externRetTyOfTirMsil(cctx, plain, aliases, r) {
           case Some(t) -> t
           case None -> return Err(error = "a function-typed parameter with a result that has no MSIL type")
         }
@@ -12468,7 +12119,7 @@ func externStubOfTirMsil(
           }
         }
       }
-      case _ -> match externParamTyOfTirMsil(cctx, env, aliases, p.local.ty) {
+      case _ -> match externParamTyOfTirMsil(cctx, plain, aliases, p.local.ty) {
         case Some(t) -> t
         case None -> return Err(error = "a parameter type with no MSIL type")
       }
@@ -12487,7 +12138,7 @@ func externStubOfTirMsil(
     pi = pi + 1
   }
   val ffiRetTy = match fn.ret {
-    case TNullable(inner) -> match externParamTyOfTirMsil(cctx, env, aliases, inner) {
+    case TNullable(inner) -> match externParamTyOfTirMsil(cctx, plain, aliases, inner) {
       case Some(t) -> t
       case None -> return Err(error = "a nullable result with no MSIL type")
     }
@@ -12509,165 +12160,9 @@ func externStubOfTirMsil(
   )
 }
 
-/// Whether two stubs emit the same body: everything but the name and span, which only messages read.
-func externStubsAgree(a: in ExternStub, b: in ExternStub): Bool {
-  a.isAsync == b.isAsync and a.target == b.target and a.hint == b.hint and a.byref == b.byref and
-    a.defParamTys == b.defParamTys and
-    a.paramTypes == b.paramTypes and
-    a.retTy == b.retTy and
-    a.ffiRetTy == b.ffiRetTy
-}
-
-/// Whether two types are the same, or one is `object` and the other a host reference type (a closed generic host class, a host class, a
-/// concrete list or map): the AST lowering erases some of them to `object` where the typed IR names them.
-func externTyAgreesErased(a: in MsilType, b: in MsilType): Bool {
-  if a == b {
-    return true
-  }
-  if a == MObject {
-    return msilTypeIsHostReference(b)
-  }
-  if b == MObject {
-    return msilTypeIsHostReference(a)
-  }
-  false
-}
-
-func msilTypeIsHostReference(t: in MsilType): Bool {
-  match t {
-    case MGenericInst(_, _, _) -> true
-    case MGenericInstByName(_, _) -> true
-    case MClassRef(_, _) -> true
-    case MConcreteList(_) -> true
-    case MConcreteMap(_, _) -> true
-    case _ -> false
-  }
-}
-
-/// The header parameter types of two stubs: as `externTysAgreeErased`, and a closed generic struct (`ValueTask<object>`) against the `object` the AST
-/// lowering's header gives it.  The AST lowering supplies the header (D1163) and a value of a generic host struct crosses a signature boxed, so the
-/// body the typed IR emits reads the argument as the boxed struct (D1465).
-func externHeaderTysAgree(a: in List[MsilType], b: in List[MsilType]): Bool {
-  if a.count != b.count {
-    return false
-  }
-  var i = 0
-  while i < a.count {
-    val structVsObject = match a[i] {
-      case MValueTypeGenericInst(_, _, _) -> b[i] == MObject
-      case MObject -> match b[i] { case MValueTypeGenericInst(_, _, _) -> true; case _ -> false }
-      case _ -> false
-    }
-    if not (externTyAgreesErased(a[i], b[i]) or structVsObject) {
-      return false
-    }
-    i = i + 1
-  }
-  true
-}
-
-func externTysAgreeErased(a: in List[MsilType], b: in List[MsilType]): Bool {
-  if a.count != b.count {
-    return false
-  }
-  var i = 0
-  while i < a.count {
-    if not externTyAgreesErased(a[i], b[i]) {
-      return false
-    }
-    i = i + 1
-  }
-  true
-}
-
-/// Whether two stubs emit the same body up to `externTyAgreesErased` in the types they name.
-func externStubsAgreeErased(a: in ExternStub, b: in ExternStub): Bool {
-  a.isAsync == b.isAsync and a.target == b.target and a.hint == b.hint and a.byref == b.byref and
-    externHeaderTysAgree(a.defParamTys, b.defParamTys) and
-    externTysAgreeErased(a.paramTypes, b.paramTypes) and
-    externTyAgreesErased(a.retTy, b.retTy) and
-    externTyAgreesErased(a.ffiRetTy, b.ffiRetTy)
-}
-
-/// The first part in which two stubs differ, named with both values: what the census prints for a stub that stays on the AST path.
-func externStubDiff(tirStub: in ExternStub, astStub: in ExternStub): String {
-  if tirStub.defParamTys != astStub.defParamTys {
-    return "the header parameter types " + joinMsilTypeKeys(tirStub.defParamTys) + " against " +
-      joinMsilTypeKeys(astStub.defParamTys)
-  }
-  if tirStub.paramTypes != astStub.paramTypes {
-    return "the call parameter types " + joinMsilTypeKeys(tirStub.paramTypes) + " against " +
-      joinMsilTypeKeys(astStub.paramTypes)
-  }
-  if tirStub.retTy != astStub.retTy {
-    return "the result type " + msilTypeKey(tirStub.retTy) + " against " + msilTypeKey(astStub.retTy)
-  }
-  if tirStub.ffiRetTy != astStub.ffiRetTy {
-    return "the member's result type " + msilTypeKey(tirStub.ffiRetTy) + " against " + msilTypeKey(astStub.ffiRetTy)
-  }
-  if tirStub.byref != astStub.byref {
-    return "the by-reference flags"
-  }
-  "the target, hint or async flag"
-}
-
-func joinMsilTypeKeys(ts: in List[MsilType]): String {
-  var acc = "("
-  var first = true
-  for t in ts {
-    if not first {
-      acc = acc + ", "
-    }
-    first = false
-    acc = acc + msilTypeKey(t)
-  }
-  acc + ")"
-}
-
-/// The stub to emit for `decl`: with the TIR lowering requested, the one read from the function's `TFnDecl` when it agrees
-/// with `astStub`, the AST front half's (counted with its reason) otherwise.  Counts the function in its unit's census.
-func externStubViaTirMsil(
-  cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, astStub: in ExternStub
-): ExternStub {
-  match mapGet(cctx.tirUnits, pkgName) {
-    case None -> astStub
-    case Some(unit) -> {
-      val env = tirEnvMsil(cctx, unit, pkgName)
-      match TirLower.tirFindFunction(unit, env, decl.name, decl.params.count) {
-        case Err(why) -> {
-          TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub: " + why)
-          astStub
-        }
-        case Ok(fn) -> match externStubOfTirMsil(cctx, env, fn, decl.name, true) {
-          case Err(why) -> {
-            TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub: " + why)
-            astStub
-          }
-          case Ok(tirStub) -> if externStubsAgree(tirStub, astStub) {
-            TirLower.tirCountStubLowered(unit, decl.name)
-            tirStub
-          } else if externStubsAgreeErased(tirStub, astStub) {
-            // The two differ only where one has the host reference type and the other the `object` the AST lowering erases it to: the stub is
-            // emitted from the AST's types, which every caller uses, and counts as lowered (D1442).
-            TirLower.tirCountStubLowered(unit, decl.name)
-            astStub
-          } else {
-            TirLower.tirNoteStubFallback(
-              unit,
-              decl.name,
-              "an extern stub whose TIR types differ from the AST lowering's: " + externStubDiff(tirStub, astStub)
-            )
-            astStub
-          }
-        }
-      }
-    }
-  }
-}
-
 /// Emits the body of the stub `stub`: the call of the host member its target names, or, when the target resolves to no member
-/// of any loaded reference assembly, a body that throws on call (the AST front half does the same, so a program that declares
-/// and never calls the stub still builds, #1041).
+/// of any loaded reference assembly, a body that throws on call (so a program that declares and never calls the stub still
+/// builds, #1041).
 func emitExternStubBody(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MInsn], stub: in ExternStub): Bool {
   match resolveExternTarget(stub.target, stub.hint) {
     case None -> {
@@ -18232,7 +17727,7 @@ func tirTryProtectedMemberMsil(
 /// the body lowered from the package's TIR when the TIR covers the function and its types are the AST lowering's.
 func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, astFn: in MFunc): MFunc {
   // An `@externTarget` stub has its body emitted from the host member, not lowered from a TIR body: it is counted where its
-  // stub is built (`externStubViaTirMsil`, D1163).
+  // stub is built (`emitExternStubOfDeclMsil`, D1163).
   if hasExternTargetMsil(decl.annotations) {
     return astFn
   }
@@ -19908,8 +19403,65 @@ func returnStubMsil(header: in MFunc): MFunc {
   )
 }
 
-/// An `@externTarget` stub: the header of the function and the host call its target names (D1163).  The body of a stub is built from its
-/// declaration (and the typed IR's description of it, `externStubViaTirMsil`), not lowered from an expression.
+/// The types the stub's own MethodDef declares: the header's, except a function-typed or by-reference parameter, which
+/// the stub does not describe (`MVoid`).
+func declaredStubParamTysMsil(stubTys: in List[MsilType], headerTys: in List[MsilType]): List[MsilType] {
+  val tys: List[MsilType] = newList()
+  var i = 0
+  while i < stubTys.count {
+    tys.add(if stubTys[i] == MVoid { MVoid } else { headerTys[i] })
+    i = i + 1
+  }
+  tys
+}
+
+/// Emits the body of the `@externTarget` function `decl` from its typed declaration (D1163).  A declaration the typed IR
+/// does not describe is counted as a fallback, which fails the build (I0004), and gets no body.
+func emitExternStubOfDeclMsil(
+  cctx: in CodegenCtx,
+  fctx: in FuncCtx,
+  insns: in List[MInsn],
+  decl: in FunctionDecl,
+  pkgName: in String,
+  headerParamTys: in List[MsilType],
+): Bool {
+  // F0002 (also emitted by the type checker for proof/lint paths, but Msil.Bridge skips type checking).
+  if hasConflictingHints(decl.annotations) {
+    panic(
+      "Msil.Codegen: function '" + decl.name + "' has both " + "@externStatic and @externInstance — pick one (the FFI " +
+        "resolver cannot honour both)."
+    )
+  }
+  match mapGet(cctx.tirUnits, pkgName) {
+    case None -> panic("error[I0037]: msil headers: no typed declaration for the function " + pkgName + "." + decl.name)
+    case Some(unit) -> {
+      val env = tirEnvMsil(cctx, unit, pkgName)
+      match TirLower.tirFindFunction(unit, env, decl.name, decl.params.count) {
+        case Err(why) -> {
+          TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub: " + why)
+          false
+        }
+        case Ok(fn) -> match externStubOfTirMsil(cctx, env, fn, decl.name, true) {
+          case Err(why) -> {
+            TirLower.tirNoteStubFallback(unit, decl.name, "an extern stub: " + why)
+            false
+          }
+          case Ok(stub) -> {
+            TirLower.tirCountStubLowered(unit, decl.name)
+            emitExternStubBody(
+              cctx,
+              fctx,
+              insns,
+              stub.copy(defParamTys = declaredStubParamTysMsil(stub.defParamTys, headerParamTys))
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+/// An `@externTarget` stub: the header of the function and the host call its target names (D1163).
 func lowerExternFuncMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): MFunc {
   enterTypeScopeOriginMsil(cctx, decl, pkgName)
   val fnGenerics = genericNamesOf(decl.generics)
@@ -19922,15 +19474,15 @@ func lowerExternFuncMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
     fctx.slotTicker.add(0)
     pi = pi + 1
   }
-  val insns: List[MInsn] = newList()
-  if not emitExternTargetBody(cctx, fctx, insns, decl, pkgName) {
-    insns.add(MRet)
-  }
   val paramTypes: List[MsilType] = newList()
-  var pi = 0
-  while pi < decl.params.count {
-    paramTypes.add(funcDeclParamMsil(cctx, decl, pkgName, fnGenerics, pi))
-    pi = pi + 1
+  var ti = 0
+  while ti < decl.params.count {
+    paramTypes.add(funcDeclParamMsil(cctx, decl, pkgName, fnGenerics, ti))
+    ti = ti + 1
+  }
+  val insns: List[MInsn] = newList()
+  if not emitExternStubOfDeclMsil(cctx, fctx, insns, decl, pkgName, paramTypes) {
+    insns.add(MRet)
   }
   exitTypeScopeOriginMsil(cctx)
   MFunc(
@@ -20697,19 +20249,6 @@ func typeExprToMsilGenSig(
       }
     }
     case _ -> typeExprToMsilCtx(cctx, te, pkgName)
-  }
-}
-
-// Field type for a record/union case field on the PRODUCER side (the TypeDef
-// FieldDef and the `.ctor` parameter, both emitted by `lowerMRecord` /
-// `lowerMUnion`).
-//
-// Non-generic: ctx-aware `typeExprToMsilCtx` for concrete List/Map fields (DEF matches REF; D-progress-469). Generic: context-free `typeExprToMsilG` so fields erase to object (#2845; D-progress-469).
-func recordFieldMsilType(cctx: in CodegenCtx, te: in TypeExpr, pkgName: in String, generics: in List[String]): MsilType {
-  if generics.count > 0 {
-    typeExprToMsilG(cctx, te, pkgName, generics)
-  } else {
-    typeExprToMsilCtx(cctx, te, pkgName)
   }
 }
 
@@ -22457,7 +21996,7 @@ func resolvedSigToMsil(cctx: in CodegenCtx, sig: in Mdr.SigType): Option[MsilTyp
   // Not on the hot path `emitGenericExternMember` takes for D-progress-686 (it
   // converts via `genericMemberSigToMsil`, which already preserved `STVar`) —
   // added defensively so this OTHER metadata-scored resolution path (used by
-  // non-generic-declaring-type externs, `emitExternTargetBody`'s "plain
+  // non-generic-declaring-type externs, `emitExternStubResolved`'s "plain
   // method" branch below) doesn't regress the same way if it ever resolves a
   // signature carrying a bare `!0` (D122/docs/50).
   match Mdr.sigVarIndex(sig) {
@@ -22495,7 +22034,7 @@ func resolvedSigToMsil(cctx: in CodegenCtx, sig: in Mdr.SigType): Option[MsilTyp
   // `resolvedSigToMsil` returns None for any array-shaped signature, silently
   // aborting metadata-direct resolution: `emitResolvedInstanceAutoFfi` (pure
   // auto-FFI instance calls) falls back to the "no matching instance method"
-  // runtime throw stub, and `emitExternTargetBody`'s metadata-scored path
+  // runtime throw stub, and `emitExternStubResolved`'s metadata-scored path
   // never reaches the `emitIsStatic = not msig.hasThis` correction, leaving an
   // `@externTarget` wrapper with no explicit `@externInstance` hint emitted as
   // a static call with the receiver as an extra parameter (MissingMethodException
@@ -22701,7 +22240,7 @@ func argTyToSig(t: in MsilType): Option[Mdr.SigType] {
     }
     // A real closed generic instantiation over an extern type (e.g.
     // `List<SslApplicationProtocol>`, recovered from erasure by
-    // `externTargetBracketGenericInstMsil` / D-progress-999) — as opposed to
+    // `bracketGenericInstOfFqnMsil` / D-progress-999) — as opposed to
     // Lyric's own object-erased `List[T]`/`Map[K,V]` above. Recurse into
     // `typeArgs` so the resulting `STNamedGenericInst` carries real per-
     // position type arguments the scorer can structurally match exactly
@@ -22753,7 +22292,7 @@ func argTyToSig(t: in MsilType): Option[Mdr.SigType] {
 // wrappers naming the same `Type.Member` but binding different overloads get
 // distinct #Blob entries; keying on `target` alone made `internBlob` alias the
 // second wrapper onto the first's blob (#3943).  Mirrors the per-branch sig
-// construction in `emitExternTargetBody`: ctors encode `paramTypes -> void`,
+// construction in `emitExternStubResolved`: ctors encode `paramTypes -> void`,
 // other calls encode `sigParams -> sigRet`.
 func ffiMemberRefSigKey(
   target: in String,
@@ -23668,7 +23207,7 @@ func emitExternConstMsil(
 // by `tryAutoFfiFromMetadata`'s getter probe): a static property getter
 // (`get_<Member>`), a literal constant inlined from the Constant table, or a
 // genuine (non-literal) static field read via `ldsfld` — the same three
-// shapes `emitExternTargetBody` resolves for `@externTarget`, ported to the
+// shapes `emitExternStubResolved` resolves for `@externTarget`, ported to the
 // auto-FFI call-site path (docs/59 §6).  Returns None when the member matches
 // none of the three; the caller decides how loud to fail.
 func tryExternStaticMemberReadMsil(
@@ -24855,7 +24394,7 @@ func checkOneInterfaceMethodMsil(
 // convention F0015 (auto-FFI signature validation) uses for the same
 // reference-pack-absent case.
 // F0027 is now a build-gating `errorDiagnostic` appended to `cctx.diagnostics`
-// at its call site in `emitExternTargetBody` (D-progress-981, #5704
+// at its call site in `emitExternStubResolved` (D-progress-981, #5704
 // enforcement) rather than a standalone warn helper — see that call site's
 // comment for the full rationale.
 func warnFfiIndexEmptyOnceMsil(cctx: in CodegenCtx): Unit {
@@ -26649,15 +26188,6 @@ func ensureCaseClassTypeRefRow(
   val row = ctxAddTypeRef(cctx.lctx, packageName, typeRefName, asmRefRow)
   cctx.ffiTypeRefs.add(typeRefKey, row)
   row
-}
-
-// Extract a UnionField's type expression.  Both UFNamed and UFPos
-// carry a TypeExpr; this helper unifies the access.
-func unionFieldType(uf: in UnionField): TypeExpr {
-  match uf {
-    case UFNamed(_, ty, _) -> ty
-    case UFPos(ty, _) -> ty
-  }
 }
 
 // Register ctor + field MemberRefs for one union case; fields registered under both declared name and positional key for alias-binding resolution. Generic cases use MTypeVar so sigs byte-match DLL FIELD VAR(n) declarations; arity-suffixed TypeRef for TypeSpec-parented instructions (#3099).

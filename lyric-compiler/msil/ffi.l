@@ -181,7 +181,7 @@ pub func clrAssemblyResolvable(typeFqn: in String): Bool {
 // `System.Net.Security.SslApplicationProtocol` is also a GENERICINST type
 // *argument* (`List<SslApplicationProtocol>`, `_kernel/tcp_host.l`), not
 // just a bare parameter/return/field type like the rest of this list —
-// `argFqnToMsil` and `externTargetBracketGenericInstMsil` (codegen.l) fall
+// `argFqnToMsil` and `bracketGenericInstOfFqnMsil` (codegen.l) fall
 // back to this same list for that shape in an SDK-less build (#7484).
 pub func clrIsValueType(typeFqn: in String): Bool {
   typeFqn == "System.Guid" or typeFqn == "System.DateTime" or typeFqn == "System.TimeSpan" or

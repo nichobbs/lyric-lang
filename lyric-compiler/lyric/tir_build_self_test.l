@@ -4457,6 +4457,17 @@ test "an extern type named with bracketed type arguments is the structured host 
   assertEqualInt(n.args.count, 1, "a nested argument is one argument")
 }
 
+test "the reflection double-bracket form names the same type arguments" {
+  val d = hostRefOfClrName(
+    "System.Collections.Generic.Dictionary`2[[System.String],[System.Int32, mscorlib, Version=4.0.0.0]]",
+    newList()
+  )
+  assertEqual(d.name, "System.Collections.Generic.Dictionary", "the class")
+  assertEqualInt(d.args.count, 2, "two type arguments")
+  assertTrue(tyEq(d.args[0], TPrim(kind = TPString)), "a bracketed CLR string is String")
+  assertTrue(tyEq(d.args[1], TPrim(kind = TPInt)), "an assembly-qualified CLR Int32 is Int")
+}
+
 test "an extern type name that ends in an empty bracket pair stands as written" {
   val h = hostRefOfClrName("System.Byte[]", newList())
   assertEqual(h.name, "System.Byte[]", "an array type name")
