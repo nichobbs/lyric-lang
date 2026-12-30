@@ -326,6 +326,29 @@ pub func qualifierPackage(fsc: in FileScope, segs: in List[String]): Option[List
   }
 }
 
+/// Whether package `pkg` declares a module-level value, `config` or `wire` called `name`.  Such a name hides an
+/// import head of the same spelling (#6312, #6327).
+pub func declaresModuleValue(tbl: in DeclTable, pkg: in String, name: in String): Bool {
+  match mapGet(tbl.byName, name) {
+    case None -> false
+    case Some(ixs) -> {
+      for ix in ixs {
+        val d = tbl.decls[ix]
+        if d.pkg == pkg {
+          match d.kind {
+            case SKVal -> return true
+            case SKConst -> return true
+            case SKConfig -> return true
+            case SKWire -> return true
+            case _ -> ()
+          }
+        }
+      }
+      false
+    }
+  }
+}
+
 /// `segs` with a leading import head (`import P as A`, `A.x`; `import L.Geo`,
 /// `Geo.x`) or renamed selective import (`import P.{x as y}`, `y` or `y.z`) of `fsc` replaced by
 /// the package path it names, or `None` when the head is neither.
