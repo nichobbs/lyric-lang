@@ -8,7 +8,7 @@ import Std.String
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
-import Lyric.Resolve.{SKMethod, hiddenDecl, ReachDirect, ReachReexport, ResolverContext, bareVia, externVia, qualifiedVia, resolveBare, resolvePath, scopeOfFile, declOfId, funcDefPath, visibleDecls, importHint, ambiguousPackages, winningPackages, NameUse, UseValue, expandImportHead, qualifierPackage, startsWithImportedPackage, FileScope, Resolution, RSymbol, ROverloads, RUnresolved, RPackage, RDeferred}
+import Lyric.Resolve.{SKMethod, hiddenDecl, ReachDirect, ReachReexport, ResolverContext, bareVia, externVia, qualifiedVia, resolveBare, resolvePath, scopeOfFile, declOfId, funcDefPath, visibleDecls, importHint, ambiguousPackages, winningPackages, NameUse, UseValue, expandImportHead, qualifierPackage, declaresModuleValue, startsWithImportedPackage, FileScope, Resolution, RSymbol, ROverloads, RUnresolved, RPackage, RDeferred}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. DeclKind — what kind of declaration each symbol represents.
@@ -2947,6 +2947,9 @@ pub func symTableExpandImportHead(tbl: in SymbolTable, segs: in List[String], sp
   val order = match resolverFileOrder(tbl) { case Some(o) -> o; case None -> return None }
   val ctx = tbl.resolveCtx[0]
   val own = symTableCurrentFile(tbl)
+  if segs.count > 0 and not (own >= 0 and symTableIsSpliceFile(tbl, own)) and declaresModuleValue(ctx.tbl, ctx.pkg, segs[0]) {
+    return None
+  }
   if own < 0 {
     for fid in order {
       match expandImportHead(scopeOfFile(ctx, fid), segs) {
@@ -3017,6 +3020,9 @@ pub func symTableQualifierPackage(tbl: in SymbolTable, segs: in List[String]): O
   val order = match resolverFileOrder(tbl) { case Some(o) -> o; case None -> return None }
   val ctx = tbl.resolveCtx[0]
   val own = symTableCurrentFile(tbl)
+  if segs.count > 0 and not (own >= 0 and symTableIsSpliceFile(tbl, own)) and declaresModuleValue(ctx.tbl, ctx.pkg, segs[0]) {
+    return None
+  }
   for fid in order {
     if own < 0 or fid == own {
       match qualifierPackage(scopeOfFile(ctx, fid), segs) {
