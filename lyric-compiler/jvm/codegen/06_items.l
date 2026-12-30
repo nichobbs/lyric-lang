@@ -7431,16 +7431,19 @@ pub func codegenPackageWithSigsSeeded(
       }
       case IDistinctType(decl) -> {
         val inner = typeExprToJvm(decl.underlying, pkgName)
-        items.add(
-          LPDistinctType(
-            dt = mkJvmDistinctTypeIR(
-              pkgName + "/" + decl.name,
-              inner,
-              decl.rangeClause,
-              isUnsignedNumericBaseType(decl.underlying)
-            )
-          )
-        )
+        val distClass = pkgName + "/" + decl.name
+        val distIfaces: List[String] = newList()
+        val distImplFuncs: List[LFunc] = newList()
+        for ie in implEntries.toArray() {
+          if ie.targetClass == distClass {
+            distIfaces.add(ie.ifaceClass)
+            for m in ie.methods.toArray() {
+              distImplFuncs.add(m)
+            }
+          }
+        }
+        val dt = mkJvmDistinctTypeIR(distClass, inner, decl.rangeClause, isUnsignedNumericBaseType(decl.underlying))
+        items.add(LPDistinctType(dt = dt.copy(implementsIfaces = distIfaces, implMethods = distImplFuncs)))
       }
       case IEnum(decl) -> {
         val className2 = pkgName + "/" + decl.name

@@ -8988,15 +8988,22 @@ func receiverClassOf(c: in LCtx, t: in Ty): Option[String] {
     case Some(base) -> Some(value = base)
     case None -> match opaqueRecvClass(c, t) {
       case Some(ocls) -> Some(value = ocls)
-      case None -> match t {
-        case TNamed(sym, args) -> match recordClassOf(c.env, sym) {
-          case Some(rcls) -> match valueClassOf(c.env, sym, args) {
-            case Some(v) -> Some(value = v)
-            case None -> Some(value = rcls)
+      case None -> match distinctRecvClass(c, t) {
+        case Some(dcls) -> Some(value = dcls)
+        case None -> match t {
+          case TNamed(sym, args) -> match recordClassOf(c.env, sym) {
+            case Some(rcls) -> match valueClassOf(c.env, sym, args) {
+              case Some(v) -> Some(
+                value = v
+              )
+              case None -> Some(
+                value = rcls
+              )
+            }
+            case None -> None
           }
-          case None -> None
+          case _ -> None
         }
-        case _ -> None
       }
     }
   }
@@ -9218,21 +9225,27 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                       case Some(ocls) -> if ocls != cl.owner {
                         fail(c, "a receiver of class " + ocls + " for a method of " + cl.owner)
                       }
-                      case None -> match recordOf(c, v.ty, "a receiver") {
-                        case Some(info) -> if info.cls != cl.owner and Str.startsWith(info.cls, cl.owner + "__V") {
-                          callOwner = info.cls
-                        } else if info.cls != cl.owner {
-                          fail(c, "a receiver of class " + info.cls + " for a method of " + cl.owner)
-                        } else if info.applied {
-                          // A generic application is an `Object` on the stack.  A type with a value argument is a class per value on
-                          // the AST path, not the one class `cl.owner` names.
-                          if hasLenArg(v.ty) {
-                            fail(c, "a receiver of a type with a value argument: " + showTy(c.env, v.ty))
-                          } else {
-                            emit(c, LCheckcast(className = cl.owner))
-                          }
+                      // A distinct type's `impl` methods are methods of its wrapper class (#10509).
+                      case None -> match distinctRecvClass(c, v.ty) {
+                        case Some(dcls) -> if dcls != cl.owner {
+                          fail(c, "a receiver of class " + dcls + " for a method of " + cl.owner)
                         }
-                        case None -> ()
+                        case None -> match recordOf(c, v.ty, "a receiver") {
+                          case Some(info) -> if info.cls != cl.owner and Str.startsWith(info.cls, cl.owner + "__V") {
+                            callOwner = info.cls
+                          } else if info.cls != cl.owner {
+                            fail(c, "a receiver of class " + info.cls + " for a method of " + cl.owner)
+                          } else if info.applied {
+                            // A generic application is an `Object` on the stack.  A type with a value argument is a class per value on
+                            // the AST path, not the one class `cl.owner` names.
+                            if hasLenArg(v.ty) {
+                              fail(c, "a receiver of a type with a value argument: " + showTy(c.env, v.ty))
+                            } else {
+                              emit(c, LCheckcast(className = cl.owner))
+                            }
+                          }
+                          case None -> ()
+                        }
                       }
                     }
                   }
@@ -9590,6 +9603,14 @@ func recordOf(c: in LCtx, t: in Ty, what: in String): Option[RecInfo] {
 func opaqueRecvClass(c: in LCtx, t: in Ty): Option[String] {
   match t {
     case TNamed(sym, args) -> if args.count == 0 { opaqueClassOf(c.env, sym) } else { None }
+    case _ -> None
+  }
+}
+
+/// The wrapper class of a distinct or range type a receiver of type `t` is a value of.
+func distinctRecvClass(c: in LCtx, t: in Ty): Option[String] {
+  match t {
+    case TNamed(sym, _) -> match distinctRepOf(c.env, sym) { case Some(d) -> Some(value = d.cls); case None -> None }
     case _ -> None
   }
 }
