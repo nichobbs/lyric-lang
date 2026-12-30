@@ -570,6 +570,52 @@ pub func jvmDistinctUnderlying(headers: in JvmHeaders, cls: in String): Option[J
   }
 }
 
+/// The signature of the C callback trampoline `__lyric_cbt_<f>_<i>` of `pkg` (D158): that of the function type the
+/// `extern func` `<f>` declares for its parameter `<i>`, its userdata an address as the trampoline writes it.
+pub func jvmCallbackSigTypes(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Option[JvmSigTypes] {
+  val trampoline = decl.name
+  val prefix = "__lyric_cbt_"
+  val rest = trampoline.substring(prefix.length, trampoline.length - prefix.length)
+  match lastIndexOf(rest, "_") {
+    case Some(at) -> match mapGet(headers.sigs.byName, pkg + "|" + substring(rest, 0, at)) {
+      case Some(specs) -> {
+        val index = rest.substring(at + 1, rest.length - at - 1)
+        for spec in specs {
+          var i = 0
+          while i < spec.tys.count {
+            if toString(i) == index {
+              match spec.tys[i] {
+                case TFunc(ps, ret, _) -> {
+                  val params: List[JvmType] = newList()
+                  for p in ps {
+                    params.add(jvmSigTy(headers, p.ty))
+                  }
+                  return Some(value = cBindingParams(decl, JvmSigTypes(params = params, ret = jvmSigTy(headers, ret))))
+                }
+                case _ -> ()
+              }
+            }
+            i = i + 1
+          }
+        }
+      }
+      case None -> ()
+    }
+    case None -> ()
+  }
+  headers.sigs.errors.add("error[J031]: the typed IR declares no callback type for " + trampoline + " of " + pkg)
+  None
+}
+
+/// The type each value of the async generator `decl` of `pkg` has.  A missing signature is reported by
+/// `jvmFuncSigTypes`.
+pub func jvmGeneratorElemTy(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): JvmType {
+  match jvmFindSpec(headers, pkg, decl) {
+    case Some(s) -> jvmSigTy(headers, s.ret)
+    case None -> jvmObjectTy()
+  }
+}
+
 /// The type of the module value `name` of `pkg`, as its static field declares it.
 pub func jvmValSigTy(headers: in JvmHeaders, pkg: in String, name: in String): Option[JvmType] {
   match mapGet(headers.sigs.vals, pkg + "|" + name) {

@@ -72,45 +72,6 @@ func makeFuncCtx(
   )
 }
 
-// Build the JVM descriptor parameter types for a function/method, honouring
-// `out`/`inout` modes: such a parameter, whose place has type T, is declared
-// as the place reference `Lyric$Ref$<K>` (`holderParamType`, D183), while
-// `in` parameters keep their value type.  `erase` selects the erasing type
-// mapper.  Index-aligned with `params`.
-pub func holderAwareParamTypes(
-  params: in List[Param],
-  pkgName: in String,
-  erase: in Bool,
-  typeParams: in List[String],
-  externTypes: in Map[String, String],
-): List[JvmType] {
-  val acc: List[JvmType] = newList()
-  var i = 0
-  while i < params.count {
-    val p = params[i]
-    // Resolve through `externTypes` on both arms (an earlier fix covered the
-    // return-type side of this gap but left params on the `erase` arm calling
-    // the plain `typeExprToJvmErased`, silently ignoring the `externTypes`
-    // argument this function already takes — an extern-typed impl-method
-    // param resolved to the in-package `<pkg>/<Name>` guess instead of the
-    // real JVM class).
-    val elemTy = unitStorageType(
-      if erase {
-        typeExprToJvmErasedExtern(p.ty, pkgName, typeParams, externTypes)
-      } else {
-        typeExprToJvmExtern(p.ty, pkgName, externTypes)
-      }
-    )
-    if isHolderMode(p.mode) {
-      acc.add(holderParamType(elemTy))
-    } else {
-      acc.add(elemTy)
-    }
-    i = i + 1
-  }
-  acc
-}
-
 // Allocate JVM local slots for a static (free) function's parameters, set up
 // `out`/`inout` parameter bindings, and emit the entry-prologue read of each
 // (#1763, D183).  Parameter slots are allocated first, in declaration order,
@@ -894,55 +855,6 @@ func withOwnGenericsJvm(typeParams: in List[String], own: in Option[GenericParam
   all
 }
 
-// Build an `impl T for X` interface method as a true non-static instance method
-// (slot 0 = `this`, flags 0x0001) so the JVM class for X actually implements T.
-// Call sites that dispatch through the registered `<targetClass>#<method>` sig
-// emit `invokevirtual targetClass.method`; bare sibling calls inside the body
-// (`m()` or `self.m()`) both reach here via `selfClass = Some(targetClass)`.
-// #5931: `impl <ExternInterface> for X` must match the extern interface's
-// REAL JVM method descriptor bind-for-bind (JVMS binary compatibility — an
-// override is recognized only when the descriptor matches exactly, or the
-// JVM's OWN dispatch through the interface throws `AbstractMethodError`
-// even though two Lyric-side call sites can silently agree with each
-// other). Unlike an ordinary Lyric function signature — which keeps the
-// uniform, erased `Object[]` `slice[T]` ABI ON PURPOSE, since every
-// Lyric-to-Lyric slice call site agrees on it regardless of element type —
-// a slice-shaped extern-impl parameter/return must resolve to the REAL
-// array type the FOREIGN, JVM-verified interface declares, whatever its
-// element type (a primitive slice element needs the real primitive array
-// too, not just an extern one). Used by both the method BODY
-// (`lowerImplMethod`) and its signature REGISTRATION (the `IImpl` arm's
-// registration (`externImplSigTypes`) so the two stay in lockstep — letting
-// them diverge breaks in-package Lyric callers even once the JVM-dispatch
-// side is fixed. Never applied to a plain (non-extern) Lyric interface impl,
-// whose OWN interface method descriptor is registered via the ordinary,
-// uniform-erasure path (`registerIfaceSig`) — diverging only the impl body
-// from that would make the concrete method fail to override the interface's
-// abstract one at all.
-func implTypeExprToJvm(te: in TypeExpr, pkgName: in String, externTypes: in Map[String, String]): JvmType {
-  match te.kind {
-    case TSlice(elem) -> JArray(elem = implTypeExprToJvm(elem, pkgName, externTypes))
-    case TParen(inner) -> implTypeExprToJvm(inner, pkgName, externTypes)
-    case _ -> typeExprToJvmExtern(te, pkgName, externTypes)
-  }
-}
-
-func implParamTypesToJvm(params: in List[Param], pkgName: in String, externTypes: in Map[String, String]): List[JvmType] {
-  val acc: List[JvmType] = newList()
-  var i = 0
-  while i < params.count {
-    val p = params[i]
-    val elemTy = implTypeExprToJvm(p.ty, pkgName, externTypes)
-    if isHolderMode(p.mode) {
-      acc.add(holderParamType(elemTy))
-    } else {
-      acc.add(elemTy)
-    }
-    i = i + 1
-  }
-  acc
-}
-
 // The load opcode for a parameter of JVM type `t` read from local `slot`.
 func bridgeLoadInsnJvm(t: in JvmType, slot: in Int): LInsn {
   match t {
@@ -1657,16 +1569,6 @@ pub func funcBodyContainsYield(decl: in FunctionDecl): Bool {
 // Lower a generator function body to a flat list of LInsn.
 // Params are accessed as fields on `this` (slot 0); the preamble loads
 // each param field into a local slot so the body can use them normally.
-// The JVM type each value an async generator yields is boxed from — shared by
-// the generator body's `FuncCtx.genElemTy` (EYield coerces to it) and the
-// `LGenFunc.elemType` `lowerAsyncGenerator` boxes by, so the two can't drift.
-func generatorElemJvmType(decl: in FunctionDecl, pkgName: in String): JvmType {
-  match decl.ret {
-    case Some(te) -> typeExprToJvm(te, pkgName)
-    case None -> JRef(className = "java/lang/Object")
-  }
-}
-
 // Synthesise the static factory LFunc that constructs a generator instance.
 // `public static Object name(params...) { return new GenClass(params...); }`
 // This is added to LPFuncs so it lands in the same class file as main().
@@ -1737,8 +1639,7 @@ pub func makeCBindingDowncall(
   decl: in FunctionDecl,
   binding: in CBinding,
   funcsClass: in String,
-  pkgName: in String,
-  externTypes: in Map[String, String],
+  types: in JvmSigTypes,
 ): LFunc {
   val mh = JRef(className = "java/lang/invoke/MethodHandle")
   val linkerTy = JRef(className = "java/lang/foreign/Linker")
@@ -1747,13 +1648,12 @@ pub func makeCBindingDowncall(
   val layoutTy = JRef(className = "java/lang/foreign/MemoryLayout")
   val fdTy = JRef(className = "java/lang/foreign/FunctionDescriptor")
   val cacheField = cBindingCacheField(decl)
-  val params: List[JvmType] = newList()
+  val params = types.params
+  val ret = types.ret
   val ptrs: List[Bool] = newList()
   for p in decl.params {
-    params.add(typeExprToJvmExtern(p.ty, pkgName, externTypes))
     ptrs.add(isNativePtrTe(p.ty))
   }
-  val ret = match decl.ret { case Some(te) -> typeExprToJvmExtern(te, pkgName, externTypes); case None -> JVoid }
   val retPtr = match decl.ret { case Some(te) -> isNativePtrTe(te); case None -> false }
   val none: List[JvmType] = newList()
   val insns: List[LInsn] = newList()
@@ -1941,18 +1841,10 @@ func emitLoadTyped(insns: in List[LInsn], slot: in Int, t: in JvmType): Unit {
 // boxing each other argument and unboxing the result.  An exception escaping
 // the closure terminates the JVM, as the FFM API does for every upcall: a
 // panic in a C callback ends the process on every target.
-pub func makeCBTrampolineJvm(
-  decl: in FunctionDecl,
-  slot: in Int,
-  pkgName: in String,
-  externTypes: in Map[String, String],
-): LFunc {
+pub func makeCBTrampolineJvm(decl: in FunctionDecl, slot: in Int, types: in JvmSigTypes): LFunc {
   val objTy = JRef(className = "java/lang/Object")
-  val params: List[JvmType] = newList()
-  for p in decl.params {
-    params.add(typeExprToJvmExtern(p.ty, pkgName, externTypes))
-  }
-  val ret = match decl.ret { case Some(te) -> typeExprToJvmExtern(te, pkgName, externTypes); case None -> JVoid }
+  val params = types.params
+  val ret = types.ret
   val slots: List[Int] = newList()
   var next = 0
   for pt in params {
@@ -2018,17 +1910,9 @@ pub func makeCBTrampolineJvm(
 // The address of a trampoline's upcall stub, made on first use and cached in
 // `cbStubField`.  Two threads racing the first use may each make a stub; both
 // stay valid (the global arena never frees one), and the cache keeps one.
-pub func makeCBStubGetterJvm(
-  decl: in FunctionDecl,
-  funcsClass: in String,
-  pkgName: in String,
-  externTypes: in Map[String, String],
-): LFunc {
-  val params: List[JvmType] = newList()
-  for p in decl.params {
-    params.add(typeExprToJvmExtern(p.ty, pkgName, externTypes))
-  }
-  val ret = match decl.ret { case Some(te) -> typeExprToJvmExtern(te, pkgName, externTypes); case None -> JVoid }
+pub func makeCBStubGetterJvm(decl: in FunctionDecl, funcsClass: in String, types: in JvmSigTypes): LFunc {
+  val params = types.params
+  val ret = types.ret
   val field = cbStubField(decl)
   val none: List[JvmType] = newList()
   val lookupTy = JRef(className = "java/lang/invoke/MethodHandles$Lookup")
@@ -2763,10 +2647,16 @@ pub func transitiveImportPathsJvm(markers: in Map[String, String], whole: in Lis
 
 // Registers the module-level `val` `decl` of package `owner` under `val:`-prefixed keys, typed as its static field.
 func freeSigTypes(sigs: in Option[JvmHeaders], owner: in String, decl: in FunctionDecl): JvmSigTypes {
-  // A C callback trampoline is synthesised from the `extern func` (D158) and called only through its stub address, so
-  // no typed declaration describes it and nothing reads this signature.
+  // A C callback trampoline is synthesised from the `extern func` (D158): its signature is that of the callback
+  // parameter it serves.
   if decl.name.startsWith("__lyric_cbt_") {
-    return placeholderSigTypes(decl.params.count)
+    return match sigs {
+      case Some(h) -> match jvmCallbackSigTypes(h, owner, decl) {
+        case Some(t) -> t
+        case None -> placeholderSigTypes(decl.params.count)
+      }
+      case None -> placeholderSigTypes(decl.params.count)
+    }
   }
   match sigs {
     // A helper synthesised into the source after the typed IR is built (D1006) has no typed declaration, and nothing
@@ -2789,6 +2679,7 @@ func externImplSigTypes(
   sigs: in Option[JvmHeaders], owner: in String, fn: in FunctionDecl, types: in JvmSigTypes
 ): JvmSigTypes {
   match sigs {
+    // `None` means the typed IR declares no such function: `types`, looked up already, has reported that (J031).
     case Some(h) -> match jvmHostMemberSigTypes(h, owner, fn) { case Some(t) -> t; case None -> types }
     case None -> types
   }
@@ -6721,7 +6612,7 @@ pub func codegenPackageWithSigsSeeded(
         val isCBinding = match cbinding { case Some(_) -> true; case None -> false }
         if isCBinding {
           val cb = match cbinding { case Some(b) -> b; case None -> CBinding(library = "", symbol = "") }
-          fns.add(makeCBindingDowncall(decl, cb, funcsClass, pkgName, externTypes))
+          fns.add(makeCBindingDowncall(decl, cb, funcsClass, freeSigTypes(Some(value = headers), pkgName, decl)))
           val noInit: List[LInsn] = newList()
           staticVals.add(
             LStaticVal(
@@ -6734,8 +6625,9 @@ pub func codegenPackageWithSigsSeeded(
         } else if (match cBindingTrampolineSlot(decl) { case Some(_) -> true; case None -> false }) {
           // A C callback trampoline (D229) and the getter of its upcall stub.
           val slot = match cBindingTrampolineSlot(decl) { case Some(s) -> s; case None -> 0 }
-          fns.add(makeCBTrampolineJvm(decl, slot, pkgName, externTypes))
-          fns.add(makeCBStubGetterJvm(decl, funcsClass, pkgName, externTypes))
+          val cbTypes = freeSigTypes(Some(value = headers), pkgName, decl)
+          fns.add(makeCBTrampolineJvm(decl, slot, cbTypes))
+          fns.add(makeCBStubGetterJvm(decl, funcsClass, cbTypes))
           val noInit: List[LInsn] = newList()
           staticVals.add(LStaticVal(name = cbStubField(decl), valType = JLong, initInsns = noInit, cache = true))
           if not runtimeHelperUsed(usedRuntimeHelpers, callbacksClassJvm()) {
@@ -6746,12 +6638,13 @@ pub func codegenPackageWithSigsSeeded(
           val genClass = pkgName + "$" + decl.name + "$Gen"
           val genParams: List[LGenParam] = newList()
           var pi = 0
+          val genTys = freeSigTypes(Some(value = headers), pkgName, decl).params
           while pi < decl.params.count {
-            val p = decl.params[pi]
-            genParams.add(LGenParam(paramName = p.name, paramType = typeExprToJvmExtern(p.ty, pkgName, externTypes)))
+            genParams.add(LGenParam(paramName = decl.params[pi].name, paramType = genTys[pi]))
             pi = pi + 1
           }
-          val elemTy = generatorElemJvmType(decl, pkgName)
+          // Shared by the producer body and the generator class, so the two agree on what is boxed.
+          val elemTy = jvmGeneratorElemTy(headers, pkgName, decl)
           // The producer's body is lowered from TIR when it covers it (docs/70 phase 4b); the generator class, its fields and its
           // factory are the AST lowering's either way, so the TIR lowering must agree with their types.
           val tirBody: Option[List[LInsn]] = if tir.count > 0 {
@@ -6810,9 +6703,8 @@ pub func codegenPackageWithSigsSeeded(
           if isMainFunc(decl) {
             hasMain = true
             mainHasArgs = decl.params.count == 1
-            // Resolve the Lyric main's declared return type so the JVM
-            // wrapper can call it with the matching descriptor.
-            mainRet = match decl.ret { case Some(te) -> typeExprToJvm(te, pkgName); case None -> JVoid }
+            // The JVM wrapper calls the Lyric main with the matching descriptor.
+            mainRet = freeSigTypes(Some(value = headers), pkgName, decl).ret
           }
         }
       }
@@ -6989,7 +6881,7 @@ pub func codegenPackageWithSigsSeeded(
       case ITypeAlias(_) -> {
       }
       case IDistinctType(decl) -> {
-        val inner = typeExprToJvm(decl.underlying, pkgName)
+        val inner = distinctSigTy(Some(value = headers), pkgName + "/" + decl.name)
         val distClass = pkgName + "/" + decl.name
         val distIfaces: List[String] = newList()
         val distImplFuncs: List[LFunc] = newList()
@@ -7094,29 +6986,30 @@ pub func codegenPackageWithSigsSeeded(
         val abstractMethods: List[MethodInfo] = newList()
         val concreteFuncs: List[LFunc] = newList()
         val emptyAttrs: List[Attribute] = newList()
-        // The interface's own generic params must erase here exactly as they
-        // do in registerIfaceSig, or the emitted abstract descriptor and the
-        // registered call-site descriptor diverge (#5534).
-        val ifaceEmitTps = genericParamNames(decl.generics)
+        val names: List[String] = newList()
+        val argcs: List[Int] = newList()
         var imi = 0
         while imi < decl.members.count {
           match decl.members[imi] {
             case IMSig(sig) -> {
-              // Strip an explicit `self: in Self` receiver exactly as
-              // `registerIfaceSig` does — the emitted abstract descriptor
-              // and the registered call-site descriptor must stay in
-              // lockstep (#5607, same invariant as #5534).
-              val sigRealParams = stripLeadingSelfParam(sig.params)
-              val sigEmitTps = withOwnGenericNames(ifaceEmitTps, sig.generics)
-              val params = holderAwareParamTypes(sigRealParams, pkgName, true, sigEmitTps, externTypes)
-              val ret = match sig.ret {
-                case Some(te) -> typeExprToJvmErasedExtern(te, pkgName, sigEmitTps, externTypes)
-                case None -> JVoid
-              }
-              val desc = buildDescriptor(params, ret)
+              names.add(sig.name)
+              argcs.add(stripLeadingSelfParam(sig.params).count)
+              // The signature the registry records, so the abstract method and its call sites agree (#5534, #5607).
+              val types = memberSigTypes(
+                Some(value = headers),
+                pkgName,
+                ifClassName,
+                sig.name,
+                None,
+                sig.params,
+                sameShapeBefore(names, argcs, names.count - 1)
+              )
+              val desc = buildDescriptor(types.params, types.ret)
               abstractMethods.add(makeMethodInfo(ACC_PUBLIC + ACC_ABSTRACT, sig.name, desc, emptyAttrs))
             }
             case IMFunc(fn) -> {
+              names.add(fn.name)
+              argcs.add(stripLeadingSelfParam(fn.params).count)
               // #3604: an interface default method (a body-bearing `IMFunc`,
               // as opposed to the abstract `IMSig` case above) must be emitted
               // as a true non-static instance method (slot 0 = `this`, flags
@@ -7227,7 +7120,7 @@ pub func codegenPackageWithSigsSeeded(
           var cfi = 0
           while cfi < decl.fields.count {
             val cf = decl.fields[cfi]
-            val fTy = typeExprToJvm(cf.ty, pkgName)
+            val fTy = jvmConfigFieldSigTy(headers, pkgName, decl.name, cf.name)
             val envVarName = deriveConfigEnvVarNameJvm(pkgName, decl.name, cf.name)
             val hasDefault = match cf.default { case Some(_) -> true; case None -> false }
             val defaultInsnsList: List[LInsn] = newList()
