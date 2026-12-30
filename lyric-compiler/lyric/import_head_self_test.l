@@ -1,40 +1,9 @@
-//! alias_rewriter_self_test.l — #1834: the package-alias rewriter
-//! (`Lyric.AliasRewriter`) must descend into the compound item kinds
-//! (IImpl / IInterface / IUnion and friends), not just IFunc / IRecord /
-//! IConst / IVal.
+//! import_head_self_test.l — how the type checker reads names written through an import head (docs/70 §4.3-§4.4).
 //!
-//! Before #1834, `rewriteItem` passed every other item kind through
-//! unrewritten.  That meant an `import X as Y` reference inside an `impl`
-//! method body, an interface method signature, or a union case payload type
-//! survived the rewrite as the bare alias segment `Y` and tripped T0020
-//! ("unknown name 'Y'") at type-check — even though the headline top-level
-//! `Y.foo(...)` call form was already handled.
-//!
-//! This module places aliased references in exactly those positions:
-//!   * `Str.repeat(...)` inside an `impl` method body               (IImpl body)
-//!   * `Core.Option[Int]` as an interface method's parameter type    (IInterface IMSig)
-//!   * `Core.Option[Int]` as an `impl` method's parameter type       (IImpl signature)
-//!   * `Core.Option[Int]` as a union case payload type               (IUnion payload)
-//!   * `Core.Some(..)` construction in expression position           (alias collapse)
-//! If the descent were missing, the file would fail to compile.  The runtime
-//! assertions then prove the rewritten calls, constructors, and matches produce
-//! the right values.
-//!
-//! Run in CI via native `lyric test --target dotnet`, which compiles this
-//! module in-process through the self-hosted `Msil.Bridge` (so the
-//! alias-rewriter pass under test is the one that runs).  The `#2930`
-//! single-segment implicit alias test imports `Lyric.AliasRewriter` directly
-//! (resolved as restored deps via #2364, same mechanism as weaver_self_test.l).
-//!
-//! Two collision/codegen footnotes (pre-existing, unrelated to #1834):
-//!   * `length`/`repeat` are used rather than `toUpper`/`toLower`/`fromInt`
-//!     because those also exist on `Std.Char`, and the alias collapse drops
-//!     the package qualifier — cross-module name-collision resolution is
-//!     tracked in #1127.
-//!   * impl methods here return simple types (String/Int), and Option matches
-//!     place the `None` arm first, to sidestep a self-hosted MSIL match/member
-//!     codegen miscompile on function-/method-returned generic unions
-//!     (tracked in #1855).
+//! A path written through an alias (`import P as A`, `A.x`), a bare import's last segment or the full package path
+//! is expanded to the package path the typed IR names, in every position: `impl` bodies and signatures, contract
+//! clauses, `where` bounds, union payloads, wires, configs and default expressions. A local, parameter, or
+//! module-level value, `config` or `wire` of the same name hides the head.
 @test_module
 package Lyric.ImportHeadSelfTest
 
@@ -45,13 +14,15 @@ import Std.Console
 import Std.Testing
 import Lyric.Lexer
 import Lyric.Parser
+import Lyric.Resolve.{renumberNodeIds}
 import Lyric.TypeChecker
 import Lyric.Pipeline.{applyCheckedRefs}
 import Lyric.PackageMerge as PM
 
 // `file` as the checker leaves it: paths written through an import head are expanded.
 func expandRefs(file: in SourceFile): SourceFile {
-  applyCheckedRefs(file, check(file).symbols)
+  val numbered = renumberNodeIds(file).file
+  applyCheckedRefs(numbered, check(numbered).symbols)
 }
 
 // ── Control: IFunc bodies were already descended pre-#1834 ────────────────────
@@ -307,20 +278,13 @@ test "bare multi-segment import referenced by its full Foo.Bar.baz() form rewrit
   val pr = parse(src)
   val rewritten = expandRefs(pr.file)
   assertEqualInt(rewritten.items.count, pr.file.items.count, "full-path form: item count preserved after rewrite")
-  // Pre-rewrite receiver span, navigated from the UNREWRITTEN tree: the
-  // synthesized `ModulePath`'s own span must match this exactly (just
-  // `Foo.Bar`), not the whole call's span (`Foo.Bar.baz()`) — a synthesized
-  // node using too wide a span is a real (if currently inert) regression
-  // risk for any diagnostic or LSP feature that keys off it directly.
-  val origReceiverSpan = match pr.file.items[0].kind {
+  // The expanded path stands for the whole written callee, so it takes its span.
+  val origCalleeSpan = match pr.file.items[0].kind {
     case IFunc(origDecl) -> match origDecl.body {
       case Some(origFb) -> match origFb {
         case FBBlock(origBlock) -> match origBlock.statements[0].kind {
           case SExpr(origCallExpr) -> match origCallExpr.kind {
-            case ECall(origFn, _) -> match origFn.kind {
-              case EMember(origReceiver, _) -> origReceiver.span
-              case _ -> origFn.span
-            }
+            case ECall(origFn, _) -> origFn.span
             case _ -> origCallExpr.span
           }
           case _ -> origBlock.span
@@ -350,16 +314,8 @@ test "bare multi-segment import referenced by its full Foo.Bar.baz() form rewrit
                           assertEqual(p.segments[0], "Foo", "rewritten path keeps the real package's first segment")
                           assertEqual(p.segments[1], "Bar", "rewritten path keeps the real package's second segment")
                           assertEqual(p.segments[2], "baz", "rewritten path keeps the call's own member name")
-                          assertEqualInt(
-                            p.span.startPos.offset,
-                            origReceiverSpan.startPos.offset,
-                            "synthesized ModulePath span starts where the original Foo.Bar receiver started, not the whole call"
-                          )
-                          assertEqualInt(
-                            p.span.endPos.offset,
-                            origReceiverSpan.endPos.offset,
-                            "synthesized ModulePath span ends where the original Foo.Bar receiver ended (excludes .baz() entirely)"
-                          )
+                          assertEqualInt(p.span.startPos.offset, origCalleeSpan.startPos.offset, "expanded path starts at the callee")
+                          assertEqualInt(p.span.endPos.offset, origCalleeSpan.endPos.offset, "expanded path ends at the callee")
                         }
                         case EMember(_, _) -> assertTrue(
                           false,
@@ -538,7 +494,7 @@ test "unimported multi-segment package receiver is left untouched (#7495)" {
 // package's `pub val secret`, silently reading the wrong value. This test
 // asserts the non-call chain survives `rewriteFile` completely unchanged
 // (still the original nested `EMember`s) so that regression can't resurface.
-test "bare multi-segment import referenced by its full form as a non-call value reference is left untouched (#6294)" {
+test "bare multi-segment import referenced by its full form as a non-call value reference is expanded (#6294)" {
   val src = "package Test\nimport Foo.Bar\nfunc f(): Int {\n  val x = Foo.Bar.someConst\n  0\n}\n"
   val pr = parse(src)
   val rewritten = expandRefs(pr.file)
@@ -556,31 +512,11 @@ test "bare multi-segment import referenced by its full form as a non-call value 
                   match lb {
                     case LBVal(_, _, initExpr) -> {
                       match initExpr.kind {
-                        case EMember(recv1, m1) -> {
-                          assertEqual(m1, "someConst", "outermost node is still EMember (unrewritten) for a non-call chain")
-                          match recv1.kind {
-                            case EMember(recv0, m0) -> {
-                              assertEqual(m0, "Bar", "middle node is still EMember (unrewritten)")
-                              match recv0.kind {
-                                case EPath(p0) -> {
-                                  assertEqualInt(p0.segments.count, 1, "innermost node is still the bare single-segment EPath")
-                                  assertEqual(p0.segments[0], "Foo", "innermost EPath still names the first raw segment")
-                                }
-                                case _ -> assertTrue(false, "innermost receiver is not EPath — chain was rewritten (#6294 regression)")
-                              }
-                            }
-                            case EPath(_) -> assertTrue(
-                              false,
-                              "chain was flattened into EPath — non-call qualified reference must stay untouched (#6294 regression)"
-                            )
-                            case _ -> assertTrue(false, "middle receiver is unexpected ExprKind")
-                          }
+                        case EPath(p) -> {
+                          assertEqualInt(p.segments.count, 3, "the reference is the fully-qualified path")
+                          assertEqual(p.segments[2], "someConst", "expanded path keeps the member name")
                         }
-                        case EPath(_) -> assertTrue(
-                          false,
-                          "chain was flattened into EPath — non-call qualified reference must stay untouched (#6294 regression)"
-                        )
-                        case _ -> assertTrue(false, "val initializer is unexpected ExprKind after rewrite")
+                        case _ -> assertTrue(false, "val initializer was not expanded to a path")
                       }
                     }
                     case _ -> assertTrue(false, "local binding is not LBVal")
@@ -1905,7 +1841,7 @@ test "a local shadowing a bare-imported package's tail alias also leaves a non-c
 // test exists so a future attempt at real per-block scoping has a concrete
 // case to compare against, and so this over-suppression doesn't get
 // "fixed" into a regression by accident.
-test "a name bound only inside one branch still suppresses an unrelated call site elsewhere in the same function (accepted coarse-scoping tradeoff)" {
+test "a name bound only inside one branch hides the import head only in that branch" {
   val src = "package Test\nimport Foo.Bar\nfunc f(): Int {\n  if true {\n    val Foo = 0\n  }\n  Foo.Bar.baz()\n}\n"
   val pr = parse(src)
   val rewritten = expandRefs(pr.file)
@@ -1923,14 +1859,7 @@ test "a name bound only inside one branch still suppresses an unrelated call sit
                   match callExpr.kind {
                     case ECall(fn, _) -> {
                       match fn.kind {
-                        case EMember(_, _) -> assertTrue(
-                          true,
-                          "callee stays a nested EMember — the branch-local `Foo` conservatively suppressed the collapse here too"
-                        )
-                        case EPath(_) -> assertTrue(
-                          false,
-                          "callee was collapsed into a flat EPath — the coarse-scoping tradeoff should have suppressed this"
-                        )
+                        case EPath(p) -> assertEqualInt(p.segments.count, 3, "outside the branch the path names the package")
                         case _ -> assertTrue(false, "callee is unexpected ExprKind after rewrite")
                       }
                     }
