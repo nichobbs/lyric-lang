@@ -839,6 +839,52 @@ for target in "${targets[@]}"; do
   fi
 done
 
+# A construction that breaks an invariant names where it was written (#10393).
+cat >> "$work/caller/src/money/money.l" <<'EOF2'
+
+pub record Positive {
+  v: Int
+  invariant: v > 0
+}
+EOF2
+cat > "$work/caller/src/app/app.l" <<'EOF2'
+package App
+
+import Std.Core
+import Money
+
+func main(): Int {
+  val p = Positive(v = 3)
+  println("v ${p.v}")
+  val q = Positive(v = 0)
+  return q.v
+}
+EOF2
+for target in "${targets[@]}"; do
+  rm -rf "$work/caller/bin"
+  if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+    echo "::error::construction-site build failed on --target $target" >&2
+    cat "$work/build.log" >&2
+    fail=1
+    continue
+  fi
+  set +e
+  case "$target" in
+    dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+    jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+    native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+  esac
+  status=$?
+  set -e
+  # App/app.l:9 is the `Positive(v = 0)` line of the program above.
+  if [[ $status -eq 0 ]] || ! grep -qx "v 3" "$work/run.log" ||
+    ! grep -q "InvariantViolated: Money.Positive invariant v > 0 (constructed at App/app.l:9:" "$work/run.log"; then
+    echo "::error::construction-site check on --target $target: expected the construction's line (exit $status)" >&2
+    cat "$work/run.log" >&2
+    fail=1
+  fi
+done
+
 # The same across a path dependency, which JVM and native compile from source into the consumer (native also as
 # separately compiled objects, where the entry points must be exported).  A dotnet path dependency is a built library,
 # which calls the callee as before.
