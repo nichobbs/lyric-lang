@@ -6080,6 +6080,11 @@ func checkDeclaredInitIn(
   val declT = resolveType(tbl, ctx, scratch, te)
   symTableRestoreNodeFile(tbl, savedNodeFile)
   val initType = inferExprExpected(sc, tbl, sigs, diag, init, declT)
+  // The declaration's own type parameters are fixed here, so a declared type over them settles what the
+  // initialiser leaves open (a `None` default of a parameter of type `Option[T]`, #8076).
+  if typeMentionsHole(initType) and typeIsClosedOver(declT, sc.genericNames) {
+    recordExprType(tbl, init, declT)
+  }
   val literalOutOfRange = reportIntLiteralOutOfRange(declT, init, diag)
   if not literalOutOfRange and not argSatisfiesParam(tbl, declT, initType) {
     diag.add(

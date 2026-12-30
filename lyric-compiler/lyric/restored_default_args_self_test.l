@@ -10,8 +10,8 @@
 //! interface member's on an interface-typed value, the `impl` method's on
 //! the concrete type.  Two overloads of one method each keep their own
 //! default (#8085), and so do a record method and a dot-named function of
-//! the same type and name (#8097).  A generic `impl` exports no defaults
-//! (#8099).  A restored record method and dot-named function of the same
+//! the same type and name (#8097).  A generic `impl`'s defaults are exported too
+//! (#8099, #8076).  A restored record method and dot-named function of the same
 //! name and different arity each answer the calls the checker resolved to
 //! them (#8098), and a public generic function whose body leaves out an
 //! overloaded method's default binds the checker's overload when another
@@ -594,42 +594,26 @@ test "a record method and a same-named dot-named function keep their own default
   )
 }
 
-// #8099: a generic impl exports no defaults (its method heads would name type
-// parameters the interface's `impl` head does not declare), so a consumer
-// passes the argument; leaving it out does not compile.
+// #8099, #8076: a generic impl's method defaults are exported, so a consumer may leave the argument out and takes
+// the impl's default.
 func genericImplLib(): String {
-  "package Rd.Lib\n\n" + "pub interface Sized {\n  func size(self: in Self, scale: in Int): Int\n}\n\n" +
+  "package Rd.Lib\n\n" + "pub interface Sized {\n  func size(self: in Self, scale: in Int = 2): Int\n}\n\n" +
     "pub record Box[T] {\n  v: T\n}\n\n" +
     "impl[T] Sized for Box[T] {\n  func size(self: in Box[T], scale: in Int = 3): Int {\n    scale * 2\n  }\n}\n"
 }
 
-func genericImplOmitsApp(): String {
+func genericImplApp(): String {
   "package Rd.App\n\n" + "import Rd.Lib\n\n" + "func main(): Unit {\n" + "  println(toString(Box(v = 1).size()))\n" +
+    "  println(toString(Box(v = 1).size(4)))\n" +
     "}\n"
 }
 
-func genericImplPassesApp(): String {
-  "package Rd.App\n\n" + "import Rd.Lib\n\n" + "func main(): Unit {\n" + "  println(toString(Box(v = 1).size(4)))\n" +
-    "}\n"
-}
-
-test "a generic impl's default is not exported (#8099)" {
-  assertTrue(
-    not consumerCompiles("genimpl-omits-dotnet", false, genericImplLib(), genericImplOmitsApp()),
-    "dotnet: leaving out the generic impl's argument does not compile"
-  )
-  assertTrue(
-    consumerCompiles("genimpl-passes-dotnet", false, genericImplLib(), genericImplPassesApp()),
-    "dotnet: passing it does"
-  )
-  assertTrue(
-    not consumerCompiles("genimpl-omits-jvm", true, genericImplLib(), genericImplOmitsApp()),
-    "jvm: leaving out the generic impl's argument does not compile"
-  )
-  assertTrue(
-    consumerCompiles("genimpl-passes-jvm", true, genericImplLib(), genericImplPassesApp()),
-    "jvm: passing it does"
-  )
+test "a generic impl's default is exported, not the interface's (#8099, #8076)" {
+  val e: List[String] = newList()
+  e.add("6")
+  e.add("8")
+  assertLines("dotnet generic impl", runRestored("genimpl", false, genericImplLib(), genericImplApp()), e)
+  assertLines("jvm generic impl", runRestored("genimpl", true, genericImplLib(), genericImplApp()), e)
 }
 
 // #8098: a restored record method and dot-named function of the same name
@@ -992,4 +976,35 @@ test "an omitted default the restored interface does not carry is I0017 at compi
   assertTrue(Str.contains(codes, "I0017"), "I0017: " + codes)
   val passed = head + "func main(): Unit {\n  println(toString(f(7)))\n}\n"
   assertTrue(emitOne("Rd.App", passed, Path.join(dir, "pass.jar"), Emitter.Jvm, restored), "passing it builds")
+}
+
+// #8076: defaults whose type names a type parameter or `Self`, and the defaults of a generic `impl`'s methods.
+func typedDefaultLib(): String {
+  "package Rd.Lib\n\nimport Std.Core\n\n" +
+    "pub func pick[T](a: in T, b: in Option[T] = None): T {\n  match b {\n    case Some(v) -> v\n    case None -> a\n  }\n}\n\n" +
+    "pub interface Scaled {\n  func scaled(self: in Self, k: in Int = 2): Int\n}\n\n" +
+    "pub record Box[T] {\n  item: T\n  size: Int\n}\n\n" +
+    "impl[T] Scaled for Box[T] {\n  func scaled(self: in Box[T], k: in Int = 3): Int {\n    self.size * k\n  }\n}\n"
+}
+
+func typedDefaultApp(): String {
+  "package Rd.App\n\nimport Std.Core\nimport Rd.Lib\n\nfunc main(): Unit {\n" +
+    "  println(toString(pick(4)))\n  println(toString(pick(4, Some(5))))\n" +
+    "  val b = Box(item = \"x\", size = 7)\n  println(toString(b.scaled()))\n}\n"
+}
+
+func typedDefaultLines(): List[String] {
+  val e: List[String] = newList()
+  e.add("4")
+  e.add("5")
+  e.add("21")
+  e
+}
+
+test "a restored type-parameter, Self and generic-impl default is filled on dotnet (#8076)" {
+  assertLines("dotnet typed", runRestored("typed", false, typedDefaultLib(), typedDefaultApp()), typedDefaultLines())
+}
+
+test "a restored type-parameter, Self and generic-impl default is filled on the JVM (#8076)" {
+  assertLines("jvm typed", runRestored("typed", true, typedDefaultLib(), typedDefaultApp()), typedDefaultLines())
 }
