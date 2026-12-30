@@ -57,7 +57,6 @@ import Lyric.Expand
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. Annotation predicates.
 // ─────────────────────────────────────────────────────────────────────────────
-// Returns the single bare-name arg of `@outer(Name)` if present; None otherwise.
 // The name an annotation argument spells: a bare `Name` or an identifier literal.
 func annotationArgName(arg: in AnnotationArg): Option[String] {
   match arg {
@@ -67,6 +66,7 @@ func annotationArgName(arg: in AnnotationArg): Option[String] {
   }
 }
 
+// Returns the single bare-name arg of `@outer(Name)` if present; None otherwise.
 func annotationArg1(ann: in Annotation, outer: in String): Option[String] {
   if ann.name.segments.count == 1 and ann.name.segments[0] == outer and ann.args.count > 0 {
     return annotationArgName(ann.args[0])
