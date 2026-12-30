@@ -17,7 +17,7 @@
 //! threw `MissingMethodException` at run time, because the setter's own
 //! parameter degraded to `System.Object`.
 //!
-//! `externTargetBracketGenericInstMsil` (`Msil.Codegen`) recovers the real
+//! `bracketGenericInstOfFqnMsil` (`Msil.Codegen`) recovers the real
 //! closed `MGenericInst`/`MValueTypeGenericInst` for exactly this shape,
 //! scoped to `@externTarget` parameter/return positions so the general
 //! erasure convention every other caller relies on is untouched.  As a side
@@ -36,7 +36,7 @@
 //!
 //! A second case below covers a real regression found while validating this
 //! fix against `lyric-aws-secrets`: `parseBracketArgFqns` (reused by
-//! `externTargetBracketGenericInstMsil` to read an alias's own bracket
+//! `bracketGenericInstOfFqnMsil` to read an alias's own bracket
 //! suffix) had a latent bug for the .NET reflection "double-bracket"
 //! assembly-qualified generic-argument form (`Type`2[[Arg1],[Arg2]]`, as
 //! opposed to the plain `Type`2[Arg1,Arg2]` form) — every existing caller
