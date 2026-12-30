@@ -17950,7 +17950,8 @@ func externGenericAtResolverMsil(
 ): (Int, Int) -> Option[TirLower.TirGenericMethod] {
   { id: Int, argc: Int ->
     match unit.keyOf(id) {
-      case Some(key) -> match TirLower.tirMethodKey(key) {
+      // A member of a generic `impl` of a dependency beside its type is a method of the type's class (#10484).
+      case Some(key) -> match match TirLower.tirGenericImplMethodKey(key) { case Some(m) -> Some(value = m); case None -> TirLower.tirMethodKey(key) } {
         case Some(mn) -> {
           val ownerArity: Option[Int] = match mapGet(cctx.genericTypeArity, mn.pkg + "." + mn.owner) {
             case Some(n) -> Some(value = n)

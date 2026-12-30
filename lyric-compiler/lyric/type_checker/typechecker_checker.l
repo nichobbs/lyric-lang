@@ -529,6 +529,7 @@ func registerImplsFromItems(
     symTableEnterSpanFile(tbl, items[i].span)
     match items[i].kind {
       case IImpl(decl) -> {
+        noteImplParams(tbl, decl)
         val ifaceTy = resolveType(tbl, ctx, diag, mkTypeRef(decl.iface.head, decl.span))
         val targetTy = resolveType(tbl, declGenericContext(decl.generics, implOwnerKey(decl)), diag, decl.target)
         match typeIdOfType(ifaceTy) {
@@ -556,6 +557,16 @@ func registerImplsFromItems(
     i = i + 1
   }
   symTableEnterFile(tbl, -1)
+}
+
+func noteImplParams(tbl: in SymbolTable, decl: in ImplDecl): Unit {
+  val names = extractGenericNames(decl.generics)
+  if names.count > 0 {
+    val key = defPathKey(implDefPath(symTableScopePkg(tbl), decl))
+    if not tbl.implParams.containsKey(key) {
+      tbl.implParams.add(key, names)
+    }
+  }
 }
 
 // Records the members of `decl` when its target is declared by another package than the one being registered.
@@ -2027,6 +2038,7 @@ func addRecordMethodSigs(tbl: in SymbolTable, pkgName: in String, decl: in Recor
                 owner = tid,
                 ownerName = decl.name,
                 ownerGenerics = ownerGen,
+                ownerKey = decl.name,
                 name = fn.name,
                 sig = resolveMethodSigParts(
                   tbl,
@@ -2089,6 +2101,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                     owner = tid,
                     ownerName = simpleTypeNameOf(targetTy),
                     ownerGenerics = implGenerics,
+                    ownerKey = implOwnerKey(decl),
                     name = fn.name,
                     sig = resolveMethodSigParts(
                       tbl,
@@ -2131,6 +2144,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                       owner = tid,
                       ownerName = decl.name,
                       ownerGenerics = ifaceGen,
+                      ownerKey = decl.name,
                       name = sig.name,
                       sig = resolveMethodSigParts(
                         tbl,
@@ -2155,6 +2169,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                       owner = tid,
                       ownerName = decl.name,
                       ownerGenerics = ifaceGen,
+                      ownerKey = decl.name,
                       name = fn.name,
                       sig = resolveMethodSigParts(
                         tbl,
@@ -2211,6 +2226,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                       owner = tid,
                       ownerName = decl.name,
                       ownerGenerics = protGen,
+                      ownerKey = decl.name,
                       name = ed.name,
                       sig = resolveMethodSigParts(
                         tbl,
@@ -2235,6 +2251,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                       owner = tid,
                       ownerName = decl.name,
                       ownerGenerics = protGen,
+                      ownerKey = decl.name,
                       name = fn.name,
                       sig = resolveMethodSigParts(
                         tbl,
