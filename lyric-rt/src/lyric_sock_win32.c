@@ -101,8 +101,75 @@ static int wsa_ready(void) {
     return 1;
 }
 
+/* ── Listener descriptors ──────────────────────────────────────────
+ *
+ * lyric_sock_listener_refuse must release the listening socket while the
+ * descriptor number stays taken until lyric_sock_close (#9184).  POSIX dup2s
+ * a placeholder over the number; a Winsock handle cannot be replaced, so a
+ * listener's descriptor is an id into this table instead.  Ids are never
+ * reused, and are told apart from socket handles (small kernel handle values)
+ * by one bit. */
+
+#define LYRIC_LISTENER_BIT 0x40000000
+
+typedef struct {
+    int32_t id;
+    SOCKET s; /* INVALID_SOCKET once refused */
+} listener_entry;
+
+static SRWLOCK g_listener_lock = SRWLOCK_INIT;
+static listener_entry* g_listeners;
+static size_t g_listener_len;
+static size_t g_listener_cap;
+static int32_t g_listener_next;
+
+/* The descriptor for listening socket `s`, or -1 when memory runs out. */
+static int32_t listener_add(SOCKET s) {
+    int32_t id = -1;
+    AcquireSRWLockExclusive(&g_listener_lock);
+    if (g_listener_len == g_listener_cap) {
+        size_t cap = g_listener_cap ? g_listener_cap * 2 : 8;
+        listener_entry* p = (listener_entry*)realloc(g_listeners, cap * sizeof *p);
+        if (p) {
+            g_listeners = p;
+            g_listener_cap = cap;
+        }
+    }
+    if (g_listener_len < g_listener_cap) {
+        id = LYRIC_LISTENER_BIT | (g_listener_next++ & (LYRIC_LISTENER_BIT - 1));
+        g_listeners[g_listener_len].id = id;
+        g_listeners[g_listener_len].s = s;
+        g_listener_len++;
+    }
+    ReleaseSRWLockExclusive(&g_listener_lock);
+    return id;
+}
+
+/* The socket of listener `id`, INVALID_SOCKET when refused or closed.  With
+ * `take`, the entry gives the socket up (for the caller to close); with
+ * `drop` as well, the entry is removed. */
+static SOCKET listener_lookup(int32_t id, int take, int drop) {
+    SOCKET s = INVALID_SOCKET;
+    AcquireSRWLockExclusive(&g_listener_lock);
+    for (size_t i = 0; i < g_listener_len; i++) {
+        if (g_listeners[i].id != id) continue;
+        s = g_listeners[i].s;
+        if (take) g_listeners[i].s = INVALID_SOCKET;
+        if (drop) g_listeners[i] = g_listeners[--g_listener_len];
+        break;
+    }
+    ReleaseSRWLockExclusive(&g_listener_lock);
+    return s;
+}
+
 static SOCKET to_socket(int32_t fd) {
-    return fd < 0 ? INVALID_SOCKET : (SOCKET)(intptr_t)fd;
+    if (fd < 0) return INVALID_SOCKET;
+    if (fd & LYRIC_LISTENER_BIT) return listener_lookup(fd, 0, 0);
+    return (SOCKET)(intptr_t)fd;
+}
+
+uintptr_t lyric_win32_socket(int32_t fd) {
+    return (uintptr_t)to_socket(fd);
 }
 
 static int32_t from_socket(SOCKET s) {
@@ -312,6 +379,12 @@ int lyric_win32_sock_recv(uintptr_t sock, char* buf, int len) {
 }
 
 int32_t lyric_sock_close(int32_t fd) {
+    if (fd >= 0 && (fd & LYRIC_LISTENER_BIT)) {
+        SOCKET l = listener_lookup(fd, 1, 1);
+        if (l == INVALID_SOCKET) return 0; /* refused, or already closed */
+        down_clear(l);
+        return closesocket(l) == 0 ? 0 : -1;
+    }
     if (fd < 0) return 0;
     down_clear(to_socket(fd));
     return closesocket(to_socket(fd)) == 0 ? 0 : -1;
@@ -470,7 +543,12 @@ int32_t lyric_sock_listen(const char* ip, int32_t port, int32_t backlog) {
         closesocket(s);
         return -1;
     }
-    return from_socket(s);
+    int32_t fd = listener_add(s);
+    if (fd < 0) {
+        closesocket(s);
+        lyric_net_set_err("%s: out of memory", what);
+    }
+    return fd;
 }
 
 int32_t lyric_sock_local_port(int32_t fd) {
@@ -627,7 +705,13 @@ fail:
 }
 
 int32_t lyric_sock_listener_refuse(int32_t listen_fd) {
-    (void)listen_fd;
+    if (listen_fd < 0 || !(listen_fd & LYRIC_LISTENER_BIT)) return 0;
+    SOCKET l = listener_lookup(listen_fd, 1, 0);
+    if (l == INVALID_SOCKET) return 0;
+    if (closesocket(l) != 0) {
+        set_wsa_err("closesocket (refused listener)", WSAGetLastError());
+        return -1;
+    }
     return 0;
 }
 
@@ -1041,10 +1125,13 @@ static void resolve_job_release(resolve_job* j) {
     free(j);
 }
 
+/* The lookup the helper thread calls: the test swaps in one that blocks. */
+int (*lyric_resolve_lookup_hook)(const char*, int32_t, int, ADDRINFOW**) = resolve;
+
 static DWORD WINAPI resolve_thread(LPVOID param) {
     resolve_job* j = (resolve_job*)param;
     ADDRINFOW* res = NULL;
-    int ok = resolve(j->host, j->port, 0, &res) == 0;
+    int ok = lyric_resolve_lookup_hook(j->host, j->port, 0, &res) == 0;
     if (!ok) lyric_tls_last_error(j->err, (int32_t)sizeof j->err);
     InterlockedDecrement(&g_resolve_inflight);
     j->res = res;

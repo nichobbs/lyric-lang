@@ -35,6 +35,9 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#else
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #endif
 
 #if !defined(_WIN32)
@@ -1481,40 +1484,86 @@ static void test_connect_bounded_failures(void) {
     lyric_sock_close(wfd);
 }
 
-#if !defined(_WIN32)
 /* ── Name lookups in flight are capped (#9137, D608) ───────────────────
  * A resolver that never answers leaves one abandoned helper thread per
  * attempt.  The lookup is swapped for one that blocks until released, so the
  * cap is reached without a real blocking resolver. */
-extern int (*lyric_resolve_lookup_hook)(const char*, const char*, const struct addrinfo*, struct addrinfo**);
 
-/* LYRIC_RESOLVE_MAX_INFLIGHT in src/lyric_tls.c. */
+/* LYRIC_RESOLVE_MAX_INFLIGHT in src/lyric_tls.c and src/lyric_sock_win32.c. */
 #define RESOLVE_CAP 32
 
-static pthread_mutex_t hook_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t hook_cv = PTHREAD_COND_INITIALIZER;
 static int hook_release = 0;
 static int hook_entered = 0;
 static int hook_returned = 0;
 
-static int blocking_lookup(const char* host, const char* port, const struct addrinfo* hints, struct addrinfo** res) {
+#if defined(_WIN32)
+extern int (*lyric_resolve_lookup_hook)(const char*, int32_t, int, ADDRINFOW**);
+static int (*real_lookup)(const char*, int32_t, int, ADDRINFOW**);
+
+static SRWLOCK hook_mu = SRWLOCK_INIT;
+static CONDITION_VARIABLE hook_cv = CONDITION_VARIABLE_INIT;
+
+static void hook_lock(void) { AcquireSRWLockExclusive(&hook_mu); }
+static void hook_unlock(void) { ReleaseSRWLockExclusive(&hook_mu); }
+static void hook_wait(void) { SleepConditionVariableSRW(&hook_cv, &hook_mu, INFINITE, 0); }
+static void hook_wake_all(void) { WakeAllConditionVariable(&hook_cv); }
+static void pause_ms(int ms) { Sleep((DWORD)ms); }
+
+static int blocking_lookup(const char* host, int32_t port, int passive, ADDRINFOW** res) {
     (void)host;
-    pthread_mutex_lock(&hook_mu);
+    hook_lock();
     hook_entered++;
-    while (!hook_release) pthread_cond_wait(&hook_cv, &hook_mu);
-    pthread_mutex_unlock(&hook_mu);
-    int rc = getaddrinfo("127.0.0.1", port, hints, res);
-    pthread_mutex_lock(&hook_mu);
+    while (!hook_release) hook_wait();
+    hook_unlock();
+    int rc = real_lookup("127.0.0.1", port, passive, res);
+    hook_lock();
     hook_returned++;
-    pthread_mutex_unlock(&hook_mu);
+    hook_unlock();
     return rc;
 }
+
+static void install_blocking_lookup(void) {
+    real_lookup = lyric_resolve_lookup_hook;
+    lyric_resolve_lookup_hook = blocking_lookup;
+}
+static void restore_lookup(void) { lyric_resolve_lookup_hook = real_lookup; }
+#else
+extern int (*lyric_resolve_lookup_hook)(const char*, const char*, const struct addrinfo*, struct addrinfo**);
+
+static pthread_mutex_t hook_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t hook_cv = PTHREAD_COND_INITIALIZER;
+
+static void hook_lock(void) { pthread_mutex_lock(&hook_mu); }
+static void hook_unlock(void) { pthread_mutex_unlock(&hook_mu); }
+static void hook_wait(void) { pthread_cond_wait(&hook_cv, &hook_mu); }
+static void hook_wake_all(void) { pthread_cond_broadcast(&hook_cv); }
+static void pause_ms(int ms) {
+    struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000 * 1000};
+    nanosleep(&ts, NULL);
+}
+
+static int blocking_lookup(const char* host, const char* port, const struct addrinfo* hints, struct addrinfo** res) {
+    (void)host;
+    hook_lock();
+    hook_entered++;
+    while (!hook_release) hook_wait();
+    hook_unlock();
+    int rc = getaddrinfo("127.0.0.1", port, hints, res);
+    hook_lock();
+    hook_returned++;
+    hook_unlock();
+    return rc;
+}
+
+static void install_blocking_lookup(void) { lyric_resolve_lookup_hook = blocking_lookup; }
+static void restore_lookup(void) { lyric_resolve_lookup_hook = getaddrinfo; }
+#endif
 
 static void test_resolve_inflight_cap(void) {
     int listen_fd = lyric_sock_listen("127.0.0.1", 0, 16);
     CHECK(listen_fd >= 0);
     int port = lyric_sock_local_port(listen_fd);
-    lyric_resolve_lookup_hook = blocking_lookup;
+    install_blocking_lookup();
 
     /* Each lookup outlives its waiter's short deadline and stays in flight.
      * Helpers an earlier test abandoned may still be finishing and hold slots
@@ -1548,17 +1597,16 @@ static void test_resolve_inflight_cap(void) {
     lyric_sock_close(server_fd);
 
     /* Let the held lookups return: each frees its slot, and a name resolves. */
-    pthread_mutex_lock(&hook_mu);
+    hook_lock();
     hook_release = 1;
-    pthread_cond_broadcast(&hook_cv);
-    pthread_mutex_unlock(&hook_mu);
+    hook_wake_all();
+    hook_unlock();
     int resolved = -1;
     for (int attempt = 0; attempt < 500 && resolved < 0; attempt++) {
         resolved = lyric_sock_connect_bounded("released.invalid", port, deadline_in_ms(5000), -1);
         if (resolved < 0) {
             CHECK(last_error_contains("too many name lookups in flight"));
-            struct timespec ts = {0, 10 * 1000 * 1000};
-            nanosleep(&ts, NULL);
+            pause_ms(10);
         }
     }
     CHECK(resolved >= 0);
@@ -1570,19 +1618,29 @@ static void test_resolve_inflight_cap(void) {
     /* The abandoned helpers finish and free their jobs before the process
      * (and a leak checker) looks. */
     for (int attempt = 0; attempt < 500; attempt++) {
-        pthread_mutex_lock(&hook_mu);
+        hook_lock();
         int done = hook_returned == hook_entered;
-        pthread_mutex_unlock(&hook_mu);
+        hook_unlock();
         if (done) break;
-        struct timespec ts = {0, 10 * 1000 * 1000};
-        nanosleep(&ts, NULL);
+        pause_ms(10);
     }
-    struct timespec settle = {0, 200 * 1000 * 1000};
-    nanosleep(&settle, NULL);
-    lyric_resolve_lookup_hook = getaddrinfo;
+    pause_ms(200);
+    restore_lookup();
     lyric_sock_close(listen_fd);
 }
-#endif /* !_WIN32: the Windows lookup has no test seam yet */
+
+/* A refused listener stops accepting at once (#9184), while its descriptor
+ * stays valid to close. */
+static void test_listener_refuse(void) {
+    int listen_fd = lyric_sock_listen("127.0.0.1", 0, 16);
+    CHECK(listen_fd >= 0);
+    int port = lyric_sock_local_port(listen_fd);
+    CHECK(port > 0);
+    CHECK(lyric_sock_listener_refuse(listen_fd) == 0);
+    CHECK(lyric_sock_connect("127.0.0.1", port) < 0);
+    CHECK(lyric_sock_listener_refuse(listen_fd) == 0);
+    CHECK(lyric_sock_close(listen_fd) == 0);
+}
 
 #if defined(__linux__)
 /* A connect that the peer never answers.  Linux drops a SYN that arrives
@@ -1961,11 +2019,10 @@ int main(void) {
     test_sock_read_timeout();
     test_sock_shutdown_wakes_blocked_read();
     test_sock_shutdown_before_read();
+    test_listener_refuse();
     test_connect_bounded_ok();
     test_connect_bounded_failures();
-#if !defined(_WIN32)
     test_resolve_inflight_cap();
-#endif
 #if defined(__linux__)
     test_connect_bounded_deadline();
 #endif
