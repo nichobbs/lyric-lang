@@ -46,6 +46,10 @@ pub type Code = Int range 0 ..= 100
 
 pub type Nick = String
 
+pub record Cell[T] {
+  pub v: T
+}
+
 pub record Both[A, B] {
   pub a: A
   pub b: B
@@ -114,6 +118,13 @@ impl Merge for Fi.Types.Num {
 }
 
 impl[T] Holder[T] for Box[T] {
+  func get(): T = self.v
+}
+
+// A generic alias of another package's type as the target (#10516).
+alias CellOf[T] = Fi.Types.Cell[T]
+
+impl[T] Holder[T] for CellOf[T] {
   func get(): T = self.v
 }
 
@@ -275,6 +286,8 @@ func boxedLine(): Unit {
   val both: Both[String, Int] = Both(a = "x", b = 9)
   val hb: Holder[Int] = both
   Console.println(toString(hb.get()))
+  val cell: Holder[Int] = Cell(v = 3)
+  Console.println(toString(cell.get()))
   // Direct calls: of a foreign generic impl, and of a dependency's generic impl beside its type (#10484).
   Console.println(boxed.get())
   Console.println(toString(number.get()))
@@ -312,6 +325,7 @@ false
 boxed
 7
 9
+3
 boxed
 7
 9

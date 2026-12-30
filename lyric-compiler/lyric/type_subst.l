@@ -12,14 +12,14 @@ import Std.String as Str
 import Lyric.Lexer
 import Lyric.Parser
 
-func singleSegPathExpr(name: in String, span: in Span): Expr {
+pub func singleSegPathExpr(name: in String, span: in Span): Expr {
   val segs: List[String] = newList()
   segs.add(name)
   val path = ModulePath(segments = segs, span = span)
   Expr(kind = EPath(path = path), span = span)
 }
 
-func substTypeExpr(subst: in Map[String, TypeExpr], valueSubst: in Map[String, Expr], te: in TypeExpr): TypeExpr {
+pub func substTypeExpr(subst: in Map[String, TypeExpr], valueSubst: in Map[String, Expr], te: in TypeExpr): TypeExpr {
   val s = te.span
   match te.kind {
     case TRef(path) -> {
