@@ -16583,7 +16583,7 @@ test "a generic alias stands for its target with the arguments written (#10530)"
     "func f(c: in B[Int]): Int = c.v\n" +
     "func g(c: in Sw[Int, String]): String = c.v\n" +
     "func h(x: in Id[Int]): Int = x\n"
-  val ds = parseCheck(src)
+  val ds = parseCheck(src).diagnostics
   assertEqualInt(countCodeIn(ds, "T0010"), 0, "alias parameters are bound")
   assertEqualInt(countCodeIn(ds, "T0043"), 0, "members have the substituted types")
 }
