@@ -408,22 +408,17 @@ func drainTirEmitted(
 func tirFirstRecordMethod(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,
+  headers: in JvmHeaders,
   recordName: in String,
   fn: in FunctionDecl,
   pkgName: in String,
-  recordTypeParams: in List[String],
-  externTypes: in Map[String, String],
 ): Option[LFunc] {
   if tir.count == 0 {
     return None
   }
-  val typeParams = withOwnGenericsJvm(recordTypeParams, fn.generics)
-  val retTy = match fn.ret {
-    case Some(te) -> typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
-    case None -> JVoid
-  }
-  val paramTypes = holderAwareParamTypes(stripLeadingSelfParam(fn.params), pkgName, true, typeParams, externTypes)
-  TirLower.tirTryMethod(tir[0], env, recordName, fn.name, fn.name, paramTypes, retTy, false)
+  val cls = pkgName + "/" + recordName
+  val types = memberSigTypes(Some(value = headers), pkgName, cls, fn.name, Some(value = fn), fn.params, 0)
+  TirLower.tirTryMethod(tir[0], env, recordName, fn.name, fn.name, types.params, types.ret, false)
 }
 
 /// The owner an `impl` member is labelled with in the typed-IR census: the target class without its package.
@@ -457,36 +452,22 @@ func implOwnerName(pkgName: in String, targetClass: in String): String {
 func tirFirstImplMethod(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,
+  headers: in JvmHeaders,
   pkgName: in String,
   targetClass: in String,
   fn: in FunctionDecl,
   isExternIface: in Bool,
-  implTypeParams: in List[String],
-  externTypes: in Map[String, String],
 ): Option[LFunc] {
   if tir.count == 0 or not startsWith(targetClass, pkgName + "/") {
     return None
   }
-  val typeParams = withOwnGenericsJvm(implTypeParams, fn.generics)
-  val retTy = match fn.ret {
-    case Some(te) -> if isExternIface {
-      implTypeExprToJvm(te, pkgName, externTypes)
-    } else {
-      typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
-    }
-    case None -> JVoid
-  }
-  val realParams = stripLeadingSelfParam(fn.params)
-  val paramTypes = if isExternIface {
-    implParamTypesToJvm(realParams, pkgName, externTypes)
-  } else {
-    holderAwareParamTypes(realParams, pkgName, true, typeParams, externTypes)
-  }
+  val written = memberSigTypes(Some(value = headers), pkgName, targetClass, fn.name, Some(value = fn), fn.params, 0)
   val owner = implOwnerName(pkgName, targetClass)
   if isExternIface {
-    TirLower.tirTryExternImplMethod(tir[0], env, owner, fn.name, paramTypes, retTy)
+    val types = externImplSigTypes(Some(value = headers), pkgName, fn, written)
+    TirLower.tirTryExternImplMethod(tir[0], env, owner, fn.name, types.params, types.ret)
   } else {
-    TirLower.tirTryMethod(tir[0], env, owner, fn.name, fn.name, paramTypes, retTy, true)
+    TirLower.tirTryMethod(tir[0], env, owner, fn.name, fn.name, written.params, written.ret, true)
   }
 }
 
@@ -495,22 +476,18 @@ func tirFirstImplMethod(
 func tirFirstForeignImplMethod(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,
+  headers: in JvmHeaders,
   pkgName: in String,
   targetClass: in String,
   fn: in FunctionDecl,
-  implTypeParams: in List[String],
-  externTypes: in Map[String, String],
 ): Option[LFunc] {
   if tir.count == 0 or not startsWith(targetClass, pkgName + "/") {
     return None
   }
-  val typeParams = withOwnGenericsJvm(implTypeParams, fn.generics)
-  val retTy = match fn.ret {
-    case Some(te) -> typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
-    case None -> JVoid
-  }
-  val paramTypes = holderAwareParamTypes(stripLeadingSelfParam(fn.params), pkgName, true, typeParams, externTypes)
-  TirLower.tirTryForeignImplMethod(tir[0], env, implOwnerName(pkgName, targetClass), fn.name, paramTypes, retTy)
+  val types = memberSigTypes(Some(value = headers), pkgName, targetClass, fn.name, Some(value = fn), fn.params, 0)
+  TirLower.tirTryForeignImplMethod(
+    tir[0], env, implOwnerName(pkgName, targetClass), fn.name, types.params, types.ret
+  )
 }
 
 /// The default method `fn` of the (generic or not) interface `ifaceName`, lowered from the typed IR as the interface's own
@@ -519,22 +496,17 @@ func tirFirstForeignImplMethod(
 func tirFirstInterfaceDefault(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,
+  headers: in JvmHeaders,
   pkgName: in String,
   ifaceName: in String,
   fn: in FunctionDecl,
-  ifaceTypeParams: in List[String],
-  externTypes: in Map[String, String],
 ): Option[LFunc] {
   if tir.count == 0 {
     return None
   }
-  val typeParams = withOwnGenericsJvm(ifaceTypeParams, fn.generics)
-  val retTy = match fn.ret {
-    case Some(te) -> typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
-    case None -> JVoid
-  }
-  val paramTypes = holderAwareParamTypes(stripLeadingSelfParam(fn.params), pkgName, true, typeParams, externTypes)
-  TirLower.tirTryMethod(tir[0], env, ifaceName, fn.name, fn.name, paramTypes, retTy, false)
+  val cls = pkgName + "/" + ifaceName
+  val types = memberSigTypes(Some(value = headers), pkgName, cls, fn.name, Some(value = fn), fn.params, 0)
+  TirLower.tirTryMethod(tir[0], env, ifaceName, fn.name, fn.name, types.params, types.ret, false)
 }
 
 /// A member or function the typed IR did not lower is counted in the unit's census when it was not already, so the build ends in `J0010` for it
@@ -946,7 +918,7 @@ pub func lowerRecord(
         match fn.body {
           case Some(b) -> {
             val taken = if tirEnvs.count > 0 {
-              tirFirstRecordMethod(tir, tirEnvs[0], decl.name, fn, pkgName, tps, externTypes)
+              tirFirstRecordMethod(tir, tirEnvs[0], headers, decl.name, fn, pkgName)
             } else {
               None
             }
@@ -1324,13 +1296,12 @@ func perValueClass(owner: in String): PerValueClass {
 func tirFirstProtectedMember(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,
+  headers: in JvmHeaders,
   owner: in String,
   name: in String,
+  decl: in Option[FunctionDecl],
   params: in List[Param],
-  retOpt: in Option[TypeExpr],
   pkgName: in String,
-  typeParams: in List[String],
-  externTypes: in Map[String, String],
 ): Option[LFunc] {
   // A protected type over a value is a class per value (`Ring__V3`), whose members the AST lowering emits; the typed IR has the one generic
   // member (`Ring.push`), which the calls of a class per value are linked to (`TirLower`, D1262).
@@ -1341,12 +1312,9 @@ func tirFirstProtectedMember(
   if perValue.value < 0 and contains(owner, "__V") {
     return None
   }
-  val retTy = match retOpt {
-    case Some(te) -> typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
-    case None -> JVoid
-  }
-  val realParams = stripLeadingSelfParam(params)
-  val paramTypes = holderAwareParamTypes(realParams, pkgName, true, typeParams, externTypes)
+  val types = memberSigTypes(Some(value = headers), pkgName, pkgName + "/" + owner, name, decl, params, 0)
+  val paramTypes = types.params
+  val retTy = types.ret
   val lowered = if perValue.value >= 0 {
     TirLower.tirTryProtectedMemberAt(tir[0], env, perValue.base, name, paramTypes, retTy, perValue.value)
   } else {
@@ -1410,7 +1378,7 @@ func buildProtected(
         // instance monitor for its whole body (reentrant, released on an
         // exception), the JVM counterpart of MSIL's Monitor.Enter/Exit
         // wrapper.  Without it concurrent entries lost updates (#7363).
-        match tirFirstProtectedMember(tir, tirEnv, decl.name, ed.name, ed.params, ed.ret, pkgName, typeParams, externTypes) {
+        match tirFirstProtectedMember(tir, tirEnv, headers, decl.name, ed.name, None, ed.params, pkgName) {
           case Some(f) -> methods.add(f)
           case None -> noteNoTirLowering(tir, decl.name, ed.name)
         }
@@ -1418,7 +1386,7 @@ func buildProtected(
       case PMFunc(fn) -> {
         match fn.body {
           case Some(b) -> {
-            match tirFirstProtectedMember(tir, tirEnv, decl.name, fn.name, fn.params, fn.ret, pkgName, typeParams, externTypes) {
+            match tirFirstProtectedMember(tir, tirEnv, headers, decl.name, fn.name, Some(value = fn), fn.params, pkgName) {
               case Some(f) -> methods.add(f)
               case None -> noteNoTirLowering(tir, decl.name, fn.name)
             }
@@ -6824,7 +6792,7 @@ pub func codegenPackageWithSigsSeeded(
                 validateExternImplMemberJvm(targetClass, fn)
               }
               if isForeignImplTarget(file, decl) {
-                match tirFirstForeignImplMethod(tir, tirEnv, pkgName, targetClass, fn, genericParamNames(decl.generics), externTypes) {
+                match tirFirstForeignImplMethod(tir, tirEnv, headers, pkgName, targetClass, fn) {
                   case None -> noteNoTirLowering(tir, implOwnerName(pkgName, targetClass), fn.name)
                   case Some(lf) -> {
                     drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
@@ -6843,7 +6811,7 @@ pub func codegenPackageWithSigsSeeded(
                 mi2 = mi2 + 1
                 continue
               }
-              match tirFirstImplMethod(tir, tirEnv, pkgName, targetClass, fn, isExternIfaceHere, genericParamNames(decl.generics), externTypes) {
+              match tirFirstImplMethod(tir, tirEnv, headers, pkgName, targetClass, fn, isExternIfaceHere) {
                 case None -> noteNoTirLowering(tir, implOwnerName(pkgName, targetClass), fn.name)
                 case Some(tirImpl) -> {
                   drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
@@ -7314,7 +7282,7 @@ pub func codegenPackageWithSigsSeeded(
               // `stripLeadingSelfParam` discipline `registerIfaceSig` already
               // applies (#5607) — so the emitted descriptor stays in lockstep
               // with the registered call-site descriptor.
-              val tirDefault = tirFirstInterfaceDefault(tir, tirEnv, pkgName, decl.name, fn, ifaceEmitTps, externTypes)
+              val tirDefault = tirFirstInterfaceDefault(tir, tirEnv, headers, pkgName, decl.name, fn)
               drainTirEmitted(tirEnv, closureAcc, usedRuntimeHelpers)
               match tirDefault {
                 case Some(f) -> concreteFuncs.add(f)
