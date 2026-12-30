@@ -429,7 +429,7 @@ impl ExternIterResolver for JvmHostIterIndex {
               ps.add(jvmElemOfDesc(pd))
             }
             val ret = match jvmMemberTypeOfDesc(d.ret) { case Some(m) -> m; case None -> EMTType(elem = jvmElemOfDesc(d.ret)) }
-            sigs.add(ExternMemberSig(isStatic = d.isStatic, params = ps, ret = ret))
+            sigs.add(ExternMemberSig(isStatic = d.isStatic, params = ps, ret = ret, isField = d.isField))
           }
           self.memberSigs.add(key, sigs)
         }
@@ -4547,7 +4547,10 @@ pub func compileProjectToJarBundledWithRestored(
     collectFileSigsSeeded(
       callsiteEntriesOnly(m.file),
       registry,
-      ownAwareExternTypes(m.file, externSeedForFileCached(m.file, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache))
+      ownAwareExternTypes(
+        m.file,
+        externSeedForFileCached(m.file, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+      )
     )
   }
   val userFileName = match mapGet(pkgPathByName, dottedPath(uf.packageDecl.path)) { case Some(p) -> p; case None -> "" }

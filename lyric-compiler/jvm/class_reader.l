@@ -45,6 +45,9 @@ pub record ClassMethod {
   // `default` and not `static`).  Drives functional-interface (SAM) detection
   // in `Jvm.AutoFfi.findSamMethod`; always false for fields and constructors.
   isAbstract: Bool
+  // ACC_FINAL (0x0010), recorded for fields only: a write to one is refused at
+  // compile time, since `putfield` on a final field throws at run time.
+  isFinal: Bool = false
 }
 
 pub record ClassInfo {
@@ -338,12 +341,15 @@ pub func parseClassWith(b: in slice[Byte], includeSynthetic: in Bool): Option[Cl
     // ACC_PUBLIC=1; ACC_STATIC=8; ACC_SYNTHETIC=4096.
     val fIsPublic = fAccess % 2 != 0
     val fIsStatic = (fAccess / 8) % 2 != 0
+    val fIsFinal = (fAccess / 16) % 2 != 0
     val fIsSynthetic = (fAccess / 4096) % 2 != 0
     if fIsPublic and not fIsSynthetic {
       val fName = getSStr(utf8Map, toString(fNameIdx))
       val fDesc = getSStr(utf8Map, toString(fDescIdx))
       if fName.length > 0 and fDesc.length > 0 {
-        fields.add(ClassMethod(name = fName, descriptor = fDesc, isStatic = fIsStatic, isAbstract = false))
+        fields.add(
+          ClassMethod(name = fName, descriptor = fDesc, isStatic = fIsStatic, isAbstract = false, isFinal = fIsFinal)
+        )
       }
     }
     var ai = 0

@@ -38,6 +38,10 @@ extern type JStringBuilder = "java.lang.StringBuilder"
 
 extern type JArrayList = "java.util.ArrayList"
 
+extern type JTokenizer = "java.io.StreamTokenizer"
+
+extern type JStringReader = "java.io.StringReader"
+
 // Unquoted dotted path declarations
 extern type UnquotedJMath = java.lang.Math
 
@@ -896,4 +900,17 @@ test "auto-FFI passes a scalar Char result through (#8225)" {
 test "auto-FFI passes a scalar static char field through the boundary check (#8225)" {
   assertEqualInt(JCharacter.MAX_VALUE.toInt(), 65535, "Character.MAX_VALUE")
   assertEqualInt(JCharacter.MIN_VALUE.toInt(), 0, "Character.MIN_VALUE")
+}
+
+// #9164: a write to a public instance field of a host class (`putfield`).
+test "auto-FFI writes public instance fields (#9164)" {
+  val t = JTokenizer.new(JStringReader.new(""))
+  t.ttype = 7
+  t.nval = 2.5
+  t.sval = "word"
+  assertEqualInt(t.ttype, 7, "StreamTokenizer.ttype")
+  assertEqual(toString(t.nval), "2.5", "StreamTokenizer.nval")
+  assertEqual(t.sval, "word", "StreamTokenizer.sval")
+  t.ttype += 3
+  assertEqualInt(t.ttype, 10, "compound write of StreamTokenizer.ttype")
 }
