@@ -58,7 +58,7 @@ pub func writeJarFromClasses(req: in BuildRequest, classes: in List[BuiltClass])
 // own declaring package — the JVM symptom was fixed by this type-checker
 // change alone (JVM codegen resolves types through the checker's own
 // already-correct resolved `Type`, never by re-deriving FQNs from raw
-// source text as MSIL codegen's separate `typeExprToMsilCtx` fix does).
+// source text).
 // This parallel-list
 // representation is kept regardless — it remains a legitimate, harmless
 // representation on its own merits, not a workaround needed for the fix. A
