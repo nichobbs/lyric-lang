@@ -32,7 +32,9 @@ for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu arm64-apple-macosx11
 done
 
 # Apple clang has no WebAssembly backend; Homebrew's LLVM does.
-if clang --print-targets | grep -q wasm32; then
+# Captured first: `grep -q` closing a pipe early would fail it under pipefail.
+targets="$(clang --print-targets)"
+if grep -q wasm32 <<<"$targets"; then
   stage wasm32-wasip1
 else
   command -v brew >/dev/null || { echo "::error::clang has no wasm32 backend and there is no Homebrew to get one"; exit 1; }

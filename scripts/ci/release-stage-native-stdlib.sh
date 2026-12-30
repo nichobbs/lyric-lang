@@ -4,8 +4,9 @@
 #
 #   VERSION=<x.y.z> bash scripts/ci/release-stage-native-stdlib.sh <rid> <archive-dir>
 #
-# Every archive carries a set for every supported triple (Q-NP-006), built by the archive's own compiler.  The linux-arm64 archive is cross-built on an x86-64 runner that
-# cannot run it, so a linux-x64 compiler of the same sources and version is published for the purpose.
+# Every archive carries a set for every supported triple (Q-NP-006), built by the archive's own compiler.  The
+# linux-arm64 archive is cross-built on an x86-64 runner that cannot run it, so a linux-x64 compiler of the same
+# sources and version is published for the purpose.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 

@@ -30,8 +30,9 @@ for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu arm64-apple-darwin x
   x86_64-pc-windows-msvc wasm32-wasip1; do
   dir="$work/lib/native-std/$t"
   [ -s "$dir/libLyric.Stdlib.a" ] && [ -s "$dir/libLyric.Stdlib.lto.a" ] || fail "$t lacks an archive"
-  packages="$(cd "$dir" && ls ./*.lyri | sed 's/\.lyri$//')"
-  records="$(cd "$dir" && ls ./*.native.toml | sed 's/\.native\.toml$//')"
+  # Sorted after the suffix is stripped: `ls` order depends on the suffix under a case-insensitive locale (macOS).
+  packages="$(cd "$dir" && ls ./*.lyri | sed 's/\.lyri$//' | LC_ALL=C sort)"
+  records="$(cd "$dir" && ls ./*.native.toml | sed 's/\.native\.toml$//' | LC_ALL=C sort)"
   [ "$packages" = "$records" ] || fail "$t has records and interfaces for different packages"
   [ "$(printf '%s\n' "$packages" | wc -l | tr -d ' ')" -ge 90 ] || fail "$t has only a few packages"
 done
