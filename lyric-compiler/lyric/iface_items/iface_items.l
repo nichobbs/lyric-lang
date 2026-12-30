@@ -443,6 +443,17 @@ func funcOf(c: in ItemsCtx, name: in String, vis: in IfVis, d: in IfDecl): Optio
       for p in params {
         ps.add(paramOf(c, p))
       }
+      val written = d.attrs.paramSpellings
+      if written.count == ps.count {
+        var i = 0
+        while i < ps.count {
+          match writtenRet(written[i], Some(value = ps[i].ty)) {
+            case Some(ty) -> ps[i] = ps[i].copy(ty = ty)
+            case None -> ()
+          }
+          i = i + 1
+        }
+      }
       val anns: List[Annotation] = newList()
       if isPure {
         anns.add(annotation("pure"))

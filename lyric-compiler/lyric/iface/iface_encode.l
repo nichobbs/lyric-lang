@@ -393,6 +393,9 @@ func putAttrs(w: in IfaceWriter, a: in IfAttrs) {
   if w.version >= 16 {
     putStr(w, a.stability)
   }
+  if w.version >= 18 {
+    putStrList(w, a.paramSpellings)
+  }
 }
 
 func readAttrs(r: in IfaceReader): IfAttrs {
@@ -408,6 +411,7 @@ func readAttrs(r: in IfaceReader): IfAttrs {
   val symbol = readStr(r)
   val retSpelling = if r.version >= 15 then readStr(r) else ""
   val stability = if r.version >= 16 then readStr(r) else ""
+  val paramSpellings = if r.version >= 18 then readStrList(r) else newList()
   IfAttrs(
     carried = true,
     position = position,
@@ -426,7 +430,8 @@ func readAttrs(r: in IfaceReader): IfAttrs {
     symbol = symbol,
     stability = stability,
     layoutSensitive = r.version >= 13 and flags.and(attrFlagLayoutSensitive) != 0,
-    retSpelling = retSpelling
+    retSpelling = retSpelling,
+    paramSpellings = paramSpellings
   )
 }
 

@@ -917,6 +917,7 @@ func funcAttrs(fn: in FunctionDecl, inBody: in Bool): IfAttrs {
     isIo = annotationNamed(fn.annotations, "io"),
     inBody = inBody,
     retSpelling = if inBody { selfReturnOf(fn) } else { "" },
+    paramSpellings = if inBody { selfParamsOf(fn) } else { newList() },
     externTarget = externTargetOfAnns(fn.annotations),
     externHint = externHintOfAnns(fn.annotations)
   )
@@ -935,6 +936,25 @@ func selfReturnOf(fn: in FunctionDecl): String {
     }
     case None -> ""
   }
+}
+
+// The parameter types a member writes that mention `Self`, by position; empty when none does.
+func selfParamsOf(fn: in FunctionDecl): List[String] {
+  val res: List[String] = newList()
+  var found = false
+  for p in fn.params {
+    val written = Fmt.typeStr(p.ty)
+    if mentionsSelf(written) {
+      found = true
+      res.add(written)
+    } else {
+      res.add("")
+    }
+  }
+  if not found {
+    res.clear()
+  }
+  res
 }
 
 // Whether a written type names `Self` as a word of its own.
@@ -1784,7 +1804,7 @@ func addTemplates(decls: in List[IfDecl], templates: in List[IfDecl]): Unit {
     var at = -1
     var i = 0
     while i < decls.count and at < 0 {
-      if ifKindCode(decls[i].kind) == ifKindCode(t.kind) and sameKey(defPathKey(decls[i].path), defPathKey(t.path)) {
+      if ifKindCode(decls[i].kind) == ifKindCode(t.kind) and defPathKey(decls[i].path) == defPathKey(t.path) {
         at = i
       }
       i = i + 1
