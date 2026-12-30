@@ -358,7 +358,9 @@ written type a `Ty`), `externFuncs` and `configs`. `Lyric.Tir.Build` makes them 
 build and `Lyric.Iface.typeDeclsOfIface` makes the same records from a restored package's interface. A
 type's parameters are owned by the type throughout its declaration and `Self` stays the type's `Self`
 parameter. The declarations are the source's, never an instance: the output of `Lyric.Tir.Mono` has
-none. No backend reads them yet.
+none. The MSIL backend types its declaration headers from them (D1615, D1640, D1641), the standard library's
+from its source through `Lyric.Tir.Build.buildDependencyDecls`; the headers it synthesises itself and its async
+pre-seed still read the AST.
 
 ### 6.3 Who builds it
 

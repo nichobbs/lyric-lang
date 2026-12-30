@@ -20,6 +20,8 @@ import Lyric.RestoredAgainst as Against
 import Lyric.Iface.{Iface, IfHeader, IfRuntimeChecked, builtAgainstFor, encodeIface}
 import Lyric.Symbols.{newDefPathInterner}
 import Lyric.Parser
+import Lyric.TypeChecker
+import Lyric.Tir.Build as TirBuild
 import Msil.Codegen.{newCodegenCtx, registerRestoredArtifactTokens}
 
 func selfDllPath(): String {
@@ -400,6 +402,27 @@ test "every public type kind of a restored package gets a TypeRef" {
     )
   )
   val cctx = newCodegenCtx("App", artifacts, newList(), 1, 0)
+  // Headers are typed from the typed declarations of the package, which a build records before registering it.
+  val interner = newDefPathInterner()
+  val noImports: List[ImportedPackage] = newList()
+  val noIterElems: Map[String, ExternIterInfo] = newMap()
+  val checked = checkWithImportedPackagesForTargetIterShared(
+    pr.file,
+    noImports,
+    false,
+    SMSClosed,
+    noIterElems,
+    newList(),
+    interner
+  )
+  cctx.headerInterner.add(interner)
+  val decls = TirBuild.buildDependencyDecls(checked.symbols, "K", none, pr.file.items)
+  for d in decls.types {
+    cctx.headerDecls.add("K." + d.name, d)
+  }
+  for f in decls.funcs {
+    cctx.headerDepFns.add("K." + f.name + "/" + toString(f.params.count), f)
+  }
   registerRestoredArtifactTokens(cctx)
   for name in ["R", "E", "U", "N", "I", "O", "P", "D"] {
     assertTrue(cctx.ffiTypeRefs.containsKey("K/K." + name), "TypeRef for " + name)
