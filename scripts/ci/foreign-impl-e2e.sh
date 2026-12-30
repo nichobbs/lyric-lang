@@ -82,11 +82,14 @@ impl Greeter for Tag {
   func greet(): String = "tag " + self.label
 }
 
-impl Holder[Int] for Num {
+// The targets below are spelled through an alias and qualified (#10490).
+alias Number = Fi.Types.Num
+
+impl Holder[Int] for Number {
   func get(): Int = self.n
 }
 
-impl Merge for Num {
+impl Merge for Fi.Types.Num {
   func merge(other: in Self): Self = Num(n = self.n + other.n)
   func total(): Int = self.n
 }
@@ -122,7 +125,7 @@ record Local {
   name: String
 }
 
-impl Greeter for Local {
+impl Greeter for FiApp.Local {
   func greet(): String = "local " + self.name
 }
 

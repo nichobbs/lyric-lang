@@ -729,6 +729,16 @@ pub record TirMethodName {
   arity: Int
 }
 
+/// `target`, an `impl` target as written, without its package's own prefix: the type is named by its simple name
+/// wherever the backend keys it (#10490).
+func ownImplTarget(target: in String, pkg: in String): String {
+  if Str.startsWith(target, pkg + ".") {
+    Str.substring(target, pkg.length + 1)
+  } else {
+    target
+  }
+}
+
 /// An `impl` member's DefPath key, `Pkg::Target::$impl(Iface)::name(P1,P2)`, read; `None` for any other key, and for an
 /// impl of a generic target.  The interface may be a closed generic one (`Holder[Int]`, D1299).
 pub func tirImplMethodKey(key: in String): Option[TirMethodName] {
@@ -740,7 +750,7 @@ pub func tirImplMethodKey(key: in String): Option[TirMethodName] {
       match Str.indexOf(rest, "::$impl(") {
         case None -> None
         case Some(m) -> {
-          val target = Str.substring(rest, 0, m)
+          val target = ownImplTarget(Str.substring(rest, 0, m), pkg)
           val after = Str.substring(rest, m + 8)
           match Str.indexOf(after, ")::") {
             case None -> None
@@ -777,7 +787,7 @@ pub func tirGenericImplMethodKey(key: in String): Option[TirMethodName] {
       match Str.indexOf(rest, "::$impl(") {
         case None -> None
         case Some(m) -> {
-          val target = Str.substring(rest, 0, m)
+          val target = ownImplTarget(Str.substring(rest, 0, m), pkg)
           val after = Str.substring(rest, m + 8)
           match Str.indexOf(target, "[") {
             case None -> None

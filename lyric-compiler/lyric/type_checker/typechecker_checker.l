@@ -2407,7 +2407,8 @@ func checkImplOrphan(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in Im
   val scratch: List[Diagnostic] = newList()
   val ctx = declGenericContext(decl.generics, implOwnerKey(decl))
   val targetTy = resolveType(tbl, ctx, scratch, decl.target)
-  if isTyErrorValue(targetTy) {
+  // A built-in target is `checkImplBuiltinTarget`'s (T0268).
+  if isTyErrorValue(targetTy) or isBuiltinImplTarget(targetTy) {
     return
   }
   val targetPlace = match typeIdOfType(targetTy) {
@@ -2431,7 +2432,9 @@ func checkImplOrphan(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in Im
         return
       }
     }
-    case None -> "the built-in type " + renderType(targetTy) + " (declared in no package)"
+    case None -> {
+      return
+    }
   }
   diag.add(
     errorDiagnostic(
@@ -2441,6 +2444,38 @@ func checkImplOrphan(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in Im
         " cannot be declared in package '" +
         userPkg +
         "': declare it in the package of the interface or of the type",
+      decl.span
+    )
+  )
+}
+
+// Whether `t`, an `impl` target, is a type the language builds in rather than one a package declares: a primitive
+// (`String` included, ranges too), a slice, an array, a tuple, a function type or a nullable.
+func isBuiltinImplTarget(t: in Type): Bool {
+  match unrefine(t) {
+    case TyPrim(_) -> true
+    case TySlice(_) -> true
+    case TyArray(_, _, _) -> true
+    case TyTuple(_) -> true
+    case TyFunction(_, _, _) -> true
+    case TyNullable(_) -> true
+    case _ -> false
+  }
+}
+
+// A built-in type cannot be given an interface: no backend can add one to it (#10462, T0268).
+func checkImplBuiltinTarget(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in ImplDecl): Unit {
+  val scratch: List[Diagnostic] = newList()
+  val ctx = declGenericContext(decl.generics, implOwnerKey(decl))
+  val targetTy = resolveType(tbl, ctx, scratch, decl.target)
+  if not isBuiltinImplTarget(targetTy) {
+    return
+  }
+  diag.add(
+    errorDiagnostic(
+      "T0268",
+      "impl of interface '" + implIfaceName(decl) + "' for the built-in type " + renderType(targetTy) +
+        " is not supported: declare a record that holds the value, and implement the interface for it",
       decl.span
     )
   )
@@ -8138,6 +8173,7 @@ func checkWithImportedPackagesCore(
       }
       case IImpl(decl) -> {
         checkImplGenericTarget(diag, decl)
+        checkImplBuiltinTarget(tbl, diag, decl)
         checkImplOrphan(tbl, diag, decl)
         checkForeignImplClash(tbl, diag, decl)
         checkImplConformance(tbl, diag, decl)

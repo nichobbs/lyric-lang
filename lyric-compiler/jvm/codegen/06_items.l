@@ -427,6 +427,21 @@ func tirFirstRecordMethod(
 }
 
 /// The owner an `impl` member is labelled with in the typed-IR census: the target class without its package.
+/// The class the members of `decl` belong to: the target's own class, or for another package's type the holder
+/// class in `pkgName` named after the target as written (`implClassNameJvm`), which the typed IR's calls name.
+func implTargetClassJvm(file: in SourceFile, decl: in ImplDecl, pkgName: in String): String {
+  val target = typeExprToJvmClass(decl.target, pkgName)
+  if not isForeignImplTarget(file, decl) {
+    return target
+  }
+  val written = match decl.target.kind {
+    case TRef(path) -> joinList(".", path.segments)
+    case TGenericApp(head, _) -> joinList(".", head.segments)
+    case _ -> return target
+  }
+  pkgName + "/" + TirLower.implClassNameJvm(written, TirLower.dottedOfJvmPath(pkgName))
+}
+
 func implOwnerName(pkgName: in String, targetClass: in String): String {
   if startsWith(targetClass, pkgName + "/") {
     substring(targetClass, pkgName.length + 1)
@@ -3487,7 +3502,7 @@ pub func collectFileSigsSeeded(
         // Register each impl method under `<targetClass>#<methodName>` so that
         // call sites (`lowerMethodCall` J3 M-3 path) emit a precisely-typed
         // `invokevirtual` rather than the `()Object` guess (#1722).
-        val tgtClass = typeExprToJvmClass(decl.target, owner)
+        val tgtClass = implTargetClassJvm(file, decl, owner)
         // #5931: an extern-interface impl registers through the impl-aware,
         // slice-narrowing path so this registration stays in lockstep with
         // what `lowerImplMethod` (below) actually emits for the SAME impl —
@@ -7029,7 +7044,7 @@ pub func codegenPackageWithSigsSeeded(
     match file.items[pi].kind {
       case IImpl(decl) -> {
         validateImplTargetIsInterfaceJvm(decl, pkgName, externTypes, autoFfi)
-        val targetClass = typeExprToJvmClass(decl.target, pkgName)
+        val targetClass = implTargetClassJvm(file, decl, pkgName)
         val ifaceClass = reexportedIfaceClassJvm(
           decl.iface,
           file.imports,
