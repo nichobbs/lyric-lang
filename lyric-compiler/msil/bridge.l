@@ -27,7 +27,6 @@ import Std.Encoding as Encoding
 import Lyric.Weaver as Weaver
 import Lyric.WireExpand as WireExpand
 import Lyric.PluginExpand as PluginExpand
-import Lyric.AliasRewriter as Aliases
 import Lyric.Pipeline
 import Lyric.IfaceBuild as IfaceBuild
 import Msil.Linkage.{withDotnetFunctionLinkage, restoredFuncLinksOf}
@@ -1529,7 +1528,7 @@ pub func compileToMsilWithVersion(
     stringSurface = SMSClosed,
     buildInterface = true,
     interfaceTargets = dotnetTarget(),
-    templateFile = Some(value = Aliases.rewriteFile(cfgFile)),
+    templateFile = Some(value = cfgFile),
     interfaceOut = singleFileIfaceOut,
     weaveTemplates = singleFileTemplates,
     weaveTypeIndex = Some(value = weaveTypeIndex),
@@ -2204,7 +2203,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     // "unsupported method" runtime-throw stub — a silent miscompile of
     // every cross-package aspect error path (caught when the T0115
     // ldnull backstop made the class loud).
-    val dtRewritten = Aliases.rewriteFile(dtParsed)
+    val dtRewritten = dtParsed
     Weaver.collectAspectTemplates(
       dtRewritten.items,
       dtPkg.name,
@@ -3400,7 +3399,7 @@ func projectFrontEnd(
   var wti = 0
   while wti < parsedPkgs.count {
     val wpp: ParsedUserPkg = parsedPkgs[wti]
-    val rewrittenForTemplates = Aliases.rewriteFile(wpp.file)
+    val rewrittenForTemplates = wpp.file
     if not templateFiles.containsKey(wpp.name) {
       templateFiles.add(wpp.name, rewrittenForTemplates)
     }
@@ -3420,7 +3419,7 @@ func projectFrontEnd(
   while wtd < depTemplatePkgs.count {
     val wdtPkg = depTemplatePkgs[wtd]
     val wdtFile = parseDepTemplate(wdtPkg, targetName, activeFeatures)
-    val wdtRewritten = Aliases.rewriteFile(wdtFile)
+    val wdtRewritten = wdtFile
     WireExpand.collectWireTemplates(
       wdtRewritten.items,
       wdtPkg.name,

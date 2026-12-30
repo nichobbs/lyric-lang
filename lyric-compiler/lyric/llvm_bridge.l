@@ -41,7 +41,6 @@ import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
 import Lyric.Cfg as Cfg
-import Lyric.AliasRewriter as Aliases
 import Lyric.Weaver as Weaver
 import Lyric.WireExpand as WireExpand
 import Lyric.PluginExpand as PluginExpand
@@ -866,7 +865,7 @@ func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in Stri
     // With invariant construction checkers (#7222) the caller-side entry points (docs/70 §10.2), as the other packages
     // of a build have them.
     val entryOrigins: Map[String, Span] = newMap()
-    val stdFile = expandEntries(synthesizeInvariantCheckers(Aliases.rewriteFile(stdCfg.file)), entryOrigins)
+    val stdFile = expandEntries(synthesizeInvariantCheckers(stdCfg.file), entryOrigins)
     val pkgItems: List[Item] = newList()
     for it in stdFile.items {
       if pipeIsCrossPackageItemProject(it) {
@@ -2887,7 +2886,7 @@ func nativeSourceFrontEnd(
   val noConfigs: Map[String, WireExpand.CollectedConfigTemplate] = newMap()
   // Config-template declarations become `pub record` twins (docs/58 §3); the
   // collection runs over an alias-rewritten copy, as on the managed targets.
-  val shimRewritten = Aliases.rewriteFile(shimFile)
+  val shimRewritten = shimFile
   WireExpand.collectWireTemplates(
     shimRewritten.items,
     dottedPath(shimFile.packageDecl.path),
@@ -3068,7 +3067,7 @@ func nativeProjectFrontEnd(
   var wti = 0
   while wti < cfgFiles.count {
     PluginExpand.collectPluginPackage(cfgFiles[wti], plugins)
-    val wtRewritten = Aliases.rewriteFile(cfgFiles[wti])
+    val wtRewritten = cfgFiles[wti]
     WireExpand.collectWireTemplates(
       wtRewritten.items,
       dottedPath(cfgFiles[wti].packageDecl.path),
@@ -3174,7 +3173,7 @@ func nativeProjectFrontEnd(
       case Some(f) -> f
       case None -> return None
     }
-    templateFiles.add(Aliases.rewriteFile(crossFiles[owi]))
+    templateFiles.add(crossFiles[owi])
     ownFiles0.add(hoistConfigReaders(hoistModuleValInits(resolveConfigFieldAliasesNative(f0, cfgFiles))))
     owi = owi + 1
   }
