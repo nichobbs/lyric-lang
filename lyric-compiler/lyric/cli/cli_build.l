@@ -3327,7 +3327,7 @@ pub func buildProjectFromManifest(
     val lockFile = lockFileOf(mfDir, wsCtxOpt)
     var satelliteLibs: List[NativeLibDecl] = newList()
     if hasSatelliteDeps(manifest, lockFile) {
-      if Str.startsWith(effTriple, "wasm32") or shapeArgBase(wasmShape).length > 0 {
+      if shapeArgBase(wasmShape).length > 0 {
         printErr(mfPath + ": published native libraries are linked into executables only")
         return 1
       }

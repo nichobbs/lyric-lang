@@ -570,7 +570,7 @@ if [ "$host" = x86_64-unknown-linux-gnu ]; then
       --api-key local -o "$work/all-out" >>"$work/all.log" 2>&1 || fail "publishing every triple failed" "$work/all.log"
   mkdir "$work/all-main"
   unpack "$(find "$work/all-out" -name 'Np.All.0.1.0.nupkg')" "$work/all-main"
-  for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-msvc; do
+  for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-msvc wasm32-wasip1; do
     grep -qF "triple = \"$t\"" "$work/all-main/lyric-native/satellites.toml" \
       || fail "the index lacks the $t satellite" "$work/all-main/lyric-native/satellites.toml"
     [ -n "$(find "$work/all-feed" -iname "np.all.lyric-native.$t.*.nupkg")" ] || fail "the $t satellite was not pushed" "$work/all.log"
@@ -594,7 +594,7 @@ if [ "$host" = x86_64-unknown-linux-gnu ]; then
   for t in x86_64-apple-darwin aarch64-apple-darwin; do
     grep -q "  $t: needs a clang" "$work/none.log" || fail "B0084 does not name $t" "$work/none.log"
   done
-  grep -qF 'publish_triples = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]' \
+  grep -qF 'publish_triples = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "wasm32-wasip1"]' \
     "$work/none.log" || fail "B0084 does not give the narrowing line" "$work/none.log"
   [ -z "$(find "$work/none-feed" -name '*.nupkg')" ] || fail "something was pushed" "$work/none.log"
 fi
