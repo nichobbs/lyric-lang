@@ -46,7 +46,7 @@ func firstLocalId(): Int {
   1300000000
 }
 
-// `(package, simple name)` of a DefPath key `Pkg::name(params)`, or None for a member of a type.
+// `(package, name)` of a DefPath key; the name of a member keeps its type, `Type::name`.
 func keyParts(key: in String): Option[(String, String)] {
   val sep = indexOfSep(key)
   if sep < 0 {
@@ -61,11 +61,7 @@ func keyParts(key: in String): Option[(String, String)] {
     }
     i = i + 1
   }
-  val name = key.substring(sep + 2, cut - sep - 2)
-  if name.contains("::") {
-    return None
-  }
-  Some(value = (key.substring(0, sep), name))
+  Some(value = (key.substring(0, sep), key.substring(sep + 2, cut - sep - 2)))
 }
 
 func indexOfSep(key: in String): Int {
@@ -77,6 +73,23 @@ func indexOfSep(key: in String): Int {
     i = i + 1
   }
   -1
+}
+
+// The type part of a member's name, separator included, or "".
+func ownerPart(name: in String): String {
+  var at = 0
+  var i = 0
+  while i + 1 < name.length {
+    if name.substring(i, 2) == "::" {
+      at = i + 2
+    }
+    i = i + 1
+  }
+  name.substring(0, at)
+}
+
+func leafName(name: in String): String {
+  name.substring(ownerPart(name).length, name.length - ownerPart(name).length)
 }
 
 func symEntryOf(pb: in PackageBuild, sym: in SymbolId): Option[TSymEntry] {
@@ -99,9 +112,9 @@ func collectEntries(it: in DefPathInterner, pkgs: in List[PackageBuild]): Map[In
     for f in pb.pkg.funcs {
       match simpleName(it, f.sym) {
         case Some(n) -> {
-          if n.startsWith(preName("")) {
+          if leafName(n).startsWith(preName("")) {
             pres.add(f)
-          } else if n.startsWith(bodyName("")) {
+          } else if leafName(n).startsWith(bodyName("")) {
             bodies.add(f)
           } else {
             originals.add(f)
@@ -115,8 +128,10 @@ func collectEntries(it: in DefPathInterner, pkgs: in List[PackageBuild]): Map[In
     }
     for f in originals {
       val name = match simpleName(it, f.sym) { case Some(n) -> n; case None -> continue }
-      val pre = helperOf(it, pres, preName(name), f, valueParams(f), 1)
-      val body = helperOf(it, bodies, bodyName(name), f, f.params, 0)
+      val owner = ownerPart(name)
+      val leaf = leafName(name)
+      val pre = helperOf(it, pres, owner + preName(leaf), f, valueParams(f), 1)
+      val body = helperOf(it, bodies, owner + bodyName(leaf), f, f.params, 0)
       match pre {
         case Some(p) -> match body {
           case Some(b) -> match symEntryOf(pb, p.sym) {
@@ -425,7 +440,7 @@ func withClauseSites(it: in DefPathInterner, pb: in PackageBuild): PackageBuild 
   val files = filesOf(pb)
   val fns: List[TFnDecl] = newList()
   for f in pb.pkg.funcs {
-    val isPre = match simpleName(it, f.sym) { case Some(n) -> n.startsWith(preName("")); case None -> false }
+    val isPre = match simpleName(it, f.sym) { case Some(n) -> leafName(n).startsWith(preName("")); case None -> false }
     if isPre and f.precondTexts.count == f.preconds.count {
       val pkg = packageOf(it, f.sym)
       val texts: List[String] = newList()
