@@ -381,6 +381,8 @@ pub record TirLowerEnv {
   fnNames: Map[Int, String]
   /// The package label a panic reports as its file, as the AST path does.
   panicFile: String
+  /// The target triple: a `try` calls the platform's `_setjmp`, and wasm32 has no recovery.
+  target: String = ""
   /// The by-value records, keyed by `SymbolId.id`.  The code generator owns record layout
   /// (docs/70 phase 4a): it hands over the type and the field types it chose, and this
   /// lowering never decides between the heap and the by-value form.
@@ -790,6 +792,11 @@ record LCtx {
   closures: List[TirClosureDef]
   /// Lowering the body of an async function: a return completes the task and joins `coro.final`.
   coro: Bool = false
+  /// The open scopes that hold a `try`'s recovery record, popped on every way out of them.
+  tryScopes: List[TryScope] = newList()
+  /// Non-empty once the function has a recovery point, which the optimiser must not keep locals in registers
+  /// across.
+  hasTry: List[Bool] = newList()
   /// Non-empty while the alternatives of an or-pattern bind their shared locals: a local already declared keeps its slot.
   reuseSlots: List[Bool] = newList()
   /// A protected member's `when:` guard: the body waits on the receiver's lock until it holds.
@@ -1177,7 +1184,26 @@ func releaseSlot(c: in LCtx, slot: in Slot): Unit {
   releaseRef(c, slot.ty, NLocal(name = d))
 }
 
+/// One scope that holds a `try`'s recovery record.
+record TryScope {
+  index: Int
+}
+
+/// Pop the recovery record of scope `idx`, if it holds one, on a way out of it.
+func leaveTryScope(c: in LCtx, idx: in Int): Unit {
+  for t in c.tryScopes {
+    if t.index == idx {
+      val none: List[NArg] = newList()
+      callRtVoid(c, "lyric_try_exit", none)
+    }
+  }
+}
+
 func popRefScope(c: in LCtx): Unit {
+  leaveTryScope(c, c.refScopes.count - 1)
+  if c.tryScopes.count > 0 and c.tryScopes[c.tryScopes.count - 1].index == c.refScopes.count - 1 {
+    c.tryScopes.removeAt(c.tryScopes.count - 1)
+  }
   runScopeDefers(c, c.defers.count - 1)
   val top = c.refScopes[c.refScopes.count - 1]
   var i = top.count - 1
@@ -1204,6 +1230,7 @@ func releaseDownTo(c: in LCtx, scopeDepth: in Int, tempDepth: in Int): Unit {
   }
   var s = c.refScopes.count - 1
   while s >= scopeDepth {
+    leaveTryScope(c, s)
     runScopeDefers(c, s)
     val ss = c.refScopes[s]
     var k = ss.count - 1
@@ -1268,6 +1295,8 @@ func tyToN(env: in TirLowerEnv, t: in Ty): Option[NType] {
     case TPrim(k) -> Some(value = primN(k))
     case TRefined(u, _, _, _, _, _) -> tyToN(env, u)
     case TNever -> Some(value = NVoid)
+    // A caught panic is its message: `typeName` is always "Bug".
+    case TException -> Some(value = lyricStringNType())
     case TNamed(sym, args) -> if sym.id == -1 and args.count == 1 {
       taskType(env, args[0])
     } else if sym.id == -2 and args.count == 1 {
@@ -4498,7 +4527,7 @@ func assembleFn(
     isPublic = false,
     isExtern = false,
     body = all,
-    attributes = coroAttrs(c.coro)
+    attributes = fnAttrs(c.coro, c.hasTry.count > 0)
   )
 }
 
@@ -4506,6 +4535,17 @@ func coroAttrs(coro: in Bool): List[String] {
   val xs: List[String] = newList()
   if coro {
     xs.add("presplitcoroutine")
+  }
+  xs
+}
+
+/// The attributes of a lowered function.  One with a `try` is not optimised: after a recovered panic the handler
+/// reads locals the block assigned, which a register allocation across `_setjmp` would lose.
+func fnAttrs(coro: in Bool, hasTry: in Bool): List[String] {
+  val xs = coroAttrs(coro)
+  if hasTry {
+    xs.add("noinline")
+    xs.add("optnone")
   }
   xs
 }
@@ -5030,6 +5070,13 @@ func scalarToString(c: in LCtx, ty: in Ty, v: in Val): Val {
 /// method form) and `String.length`.
 /// Any other name is outside this slice.
 func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int, rty: in Ty): Val {
+  if name == "Exception.message" and ins.count == 1 {
+    return lowerExpr(c, ins[0])
+  }
+  if name == "Exception.typeName" and ins.count == 1 {
+    discard(c, lowerExpr(c, ins[0]))
+    return stringLiteral(c, "Bug")
+  }
   if name == "panic" and ins.count == 1 {
     return lowerPanicCall(c, ins[0], line)
   }
@@ -8080,10 +8127,7 @@ func lowerUpcast(c: in LCtx, e: in TExpr, iface0: in SymbolId, inner: in TExpr):
 func valueBoxOf(c: in LCtx, id: in Int): Option[NType] {
   match mapGet(c.env.recs, id) {
     case Some(lay) -> Some(value = lay.valueBoxTy)
-    case None -> match mapGet(c.env.distinctInfos, id) {
-      case Some(d) -> Some(value = d.valueBoxTy)
-      case None -> None
-    }
+    case None -> match mapGet(c.env.distinctInfos, id) { case Some(d) -> Some(value = d.valueBoxTy); case None -> None }
   }
 }
 
@@ -10201,18 +10245,87 @@ func lowerStmtInner(c: in LCtx, s: in TStmt): Unit {
     case TsThrow(_) -> {
       val _ = refuse(c, "N0007", s.span, "'throw' is not supported for --target native (D-N-003: panics abort)" + c.where_)
     }
-    case TsTry(_, _, _) -> {
-      val _ = refuse(
-        c,
-        "N0007",
-        s.span,
-        "try/catch is not supported for --target native (D-N-003: no unwinding)" + c.where_
-      )
-    }
+    case TsTry(body, catches, fin) -> lowerTry(c, s.span, body, catches, fin)
     case _ -> {
       c.problems.add("statement " + stmtKindName(s.kind))
     }
   }
+}
+
+/// `try { } catch Bug as b { } finally { }` (D1584).  The block runs behind a recovery point: a panic raised by
+/// compiled code inside it, on this thread, comes back here with its message.  What the abandoned frames held
+/// stays held except locks, and their `defer` blocks do not run.  wasm32 has no recovery, so a panic there ends
+/// the program.
+func lowerTry(c: in LCtx, span: in Lex.Span, body: in TExpr, catches: in List[TCatch], fin: in Option[TExpr]): Unit {
+  for k in catches {
+    if k.exceptionType != "Bug" and k.exceptionType != "Exception" {
+      val _ = refuse(
+        c,
+        "N0041",
+        span,
+        "'catch " + k.exceptionType + "' is not supported for --target native: only 'catch Bug' and " +
+          "'catch Exception' (every panic)" +
+          c.where_
+      )
+      return
+    }
+  }
+  pushRefScope(c)
+  match fin {
+    case Some(f) -> c.defers[c.defers.count - 1].add(f)
+    case None -> ()
+  }
+  if catches.count == 0 or c.env.target.startsWith("wasm32") {
+    discard(c, lowerExpr(c, body))
+    popRefScope(c)
+    return
+  }
+  c.hasTry.add(true)
+  val noArgs: List[NArg] = newList()
+  val buf = callRt(c, "lyric_try_enter", i8ptr(), noArgs)
+  val jumpArgs = arg1(i8ptr(), buf)
+  if c.env.target.contains("windows") {
+    // The MSVC `_setjmp` takes the frame for an unwinding `longjmp`; a null one only restores the registers.
+    jumpArgs.add(NArg(ty = i8ptr(), value = NLitNull(ty = i8ptr())))
+  }
+  val jumped = tmp(c)
+  c.insns.add(NCall(dest = jumped, retTy = NI32, fn = NGlobal(name = "_setjmp"), args = jumpArgs))
+  val first = tmp(c)
+  c.insns.add(NICmp(dest = first, pred = IEq, ty = NI32, a = NLocal(name = jumped), b = NLitInt(v = 0i64, ty = NI32)))
+  val bodyL = newLabel(c, "try.body")
+  val handlerL = newLabel(c, "try.catch")
+  val endL = newLabel(c, "try.end")
+  c.insns.add(NCondBr(cond = NLocal(name = first), thenLabel = bodyL, elseLabel = handlerL))
+  startBlock(c, bodyL)
+  pushRefScope(c)
+  c.tryScopes.add(TryScope(index = c.refScopes.count - 1))
+  discard(c, lowerExpr(c, body))
+  popRefScope(c)
+  c.insns.add(NBr(label = endL))
+  startBlock(c, handlerL)
+  val message = Val(ty = lyricStringNType(), value = callRt(c, "lyric_try_caught", lyricStringNType(), noArgs))
+  pushRefScope(c)
+  // Every `catch` names every panic, so the first one handles it.
+  var bound = false
+  match catches[0].binding {
+    case Some(decl) -> match declareSlot(c, decl) {
+      case Some(slot) -> {
+        c.insns.add(NStore(ty = slot.ty, value = message.value, ptr = NLocal(name = slot.ptr)))
+        trackRef(c, slot)
+        bound = true
+      }
+      case None -> ()
+    }
+    case None -> ()
+  }
+  if not bound {
+    releaseRef(c, message.ty, message.value)
+  }
+  discard(c, lowerExpr(c, catches[0].body))
+  popRefScope(c)
+  c.insns.add(NBr(label = endL))
+  startBlock(c, endL)
+  popRefScope(c)
 }
 
 /// `, in function '<name>' of package '<package>'` for a function, from its DefPath key (`Pkg::Owner::name(..)`).

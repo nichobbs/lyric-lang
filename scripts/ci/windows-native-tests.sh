@@ -109,7 +109,8 @@ for t in \
   lyric-stdlib/tests/secure_random_native_tests.l \
   lyric-stdlib/tests/json_native_tests.l \
   lyric-stdlib/tests/json_value_tests.l \
-  lyric-stdlib/tests/linalg_tests.l ; do
+  lyric-stdlib/tests/linalg_tests.l \
+  lyric-stdlib/tests/try_catch_tests.l ; do
   echo "--- $t"
   "$lyric_bin" test --target native "$t"
 done

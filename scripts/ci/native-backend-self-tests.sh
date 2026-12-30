@@ -233,10 +233,15 @@ for t in \
   lyric-stdlib/tests/json_native_tests.l \
   lyric-stdlib/tests/json_value_tests.l \
   lyric-stdlib/tests/annotation_meta_native_tests.l \
-  lyric-stdlib/tests/linalg_tests.l ; do
+  lyric-stdlib/tests/linalg_tests.l \
+  lyric-stdlib/tests/try_catch_tests.l ; do
   echo "=== $t (--target native) ==="
   "$lyric_bin" test --target native "$t"
 done
+# D1584: native `catch` names only Bug or Exception.
+LYRIC_BIN="$lyric_bin" bash scripts/ci/native-catch-type-e2e.sh
+# D1584: native `catch` names only Bug or Exception.
+LYRIC_BIN="$lyric_bin" bash scripts/ci/native-catch-type-e2e.sh
 # docs/72 slice 7 (D803): native Std.Http negotiates h2 (nghttpd) and falls back to HTTP/1.x (openssl s_server).
 LYRIC="$lyric_bin" bash scripts/ci/native-h2-client-interop.sh
 # docs/72 slice 7 (D803): the pure-Lyric gRPC client on native.

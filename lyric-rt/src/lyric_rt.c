@@ -378,6 +378,8 @@ LyricString* lyric_panic_trap_join(int64_t handle) {
 typedef struct lyric_guard_rec {
     struct lyric_guard_rec* prev;
     int held_mark;
+    int from_try; /* a compiled `try`: on the heap, entered with `_setjmp` by the compiled frame */
+    char* message; /* the raw panic message of a recovered `try`, taken by lyric_try_caught */
     jmp_buf env;
 } lyric_guard_rec;
 
@@ -391,6 +393,8 @@ static _Thread_local lyric_guard_held tl_held[LYRIC_GUARD_HELD_MAX];
 static _Thread_local int tl_held_n = 0;
 static _Thread_local int tl_held_overflow = 0;
 static _Thread_local char tl_guard_message[LYRIC_GUARD_MESSAGE_MAX];
+/* The record of the `try` whose handler is about to run: set by the recovery, freed by lyric_try_caught. */
+static _Thread_local lyric_guard_rec* tl_caught = NULL;
 
 static void lyric_guard_push_held(void* m) {
     if (!tl_guard) return;
@@ -438,6 +442,8 @@ int32_t lyric_guarded_call(void* (*start)(void*), void* arg) {
     lyric_guard_rec rec;
     rec.prev = tl_guard;
     rec.held_mark = tl_held_n;
+    rec.from_try = 0;
+    rec.message = NULL;
     if (setjmp(rec.env) == 0) {
         tl_guard = &rec;
         tl_guard_entering = 1;
@@ -453,6 +459,49 @@ int32_t lyric_guarded_call(void* (*start)(void*), void* arg) {
         return 0;
     }
     return 1;
+}
+
+/* Once no record is left, nothing tracks locks, and a table that overflowed inside one must not make later
+ * calls on this thread unrecoverable. */
+static void lyric_guard_reset_if_idle(void) {
+    if (!tl_guard) {
+        tl_held_n = 0;
+        tl_held_overflow = 0;
+    }
+}
+
+void* lyric_try_enter(void) {
+    lyric_guard_rec* rec = (lyric_guard_rec*)lyric_alloc(sizeof *rec);
+    rec->prev = tl_guard;
+    rec->held_mark = tl_held_n;
+    rec->from_try = 1;
+    rec->message = NULL;
+    tl_guard = rec;
+    return &rec->env;
+}
+
+void lyric_try_exit(void) {
+    lyric_guard_rec* rec = tl_guard;
+    if (!rec || !rec->from_try) {
+        lyric_panic_abort("lyric_try_exit with no active try", __FILE__, __LINE__);
+    }
+    tl_guard = rec->prev;
+    lyric_free(rec);
+    lyric_guard_reset_if_idle();
+}
+
+LyricString* lyric_try_caught(void) {
+    lyric_guard_rec* rec = tl_caught;
+    if (!rec) {
+        lyric_panic_abort("lyric_try_caught with no recovered panic", __FILE__, __LINE__);
+    }
+    tl_caught = NULL;
+    const char* text = rec->message ? rec->message : "";
+    LyricString* s = lyric_string_from_literal((const uint8_t*)text, (int64_t)strlen(text));
+    free(rec->message);
+    lyric_free(rec);
+    lyric_guard_reset_if_idle();
+    return s;
 }
 
 LyricString* lyric_guarded_message(void) {
@@ -481,6 +530,17 @@ static void lyric_guard_recover(const char* msg, const char* file, int32_t line)
         else lyric_gate_unlock();
     }
     tl_guard = rec->prev;
+    if (rec->from_try) {
+        const char* text = msg ? msg : "";
+        size_t n = strlen(text) + 1;
+        rec->message = (char*)malloc(n);
+        if (rec->message) memcpy(rec->message, text, n);
+        tl_caught = rec;
+#if !defined(_WIN32)
+        /* The compiled frame saved no signal mask (`_setjmp`), so none is restored. */
+        _longjmp(rec->env, 1);
+#endif
+    }
     longjmp(rec->env, 1);
 }
 #else
