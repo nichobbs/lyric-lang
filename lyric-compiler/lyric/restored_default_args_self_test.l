@@ -989,8 +989,7 @@ func typedDefaultLib(): String {
 }
 
 func typedDefaultApp(): String {
-  "package Rd.App\n\nimport Std.Core\nimport Rd.Lib\n\nfunc main(): Unit {\n" +
-    "  println(toString(count(4)))\n" +
+  "package Rd.App\n\nimport Std.Core\nimport Rd.Lib\n\nfunc main(): Unit {\n" + "  println(toString(count(4)))\n" +
     "  println(toString(pick(4)))\n  println(toString(pick(4, Some(5))))\n" +
     "  val b = Box(item = \"x\", size = 7)\n  println(toString(b.scaled()))\n}\n"
 }
@@ -1010,4 +1009,32 @@ test "a restored type-parameter and generic-impl default is filled on dotnet (#8
 
 test "a restored type-parameter and generic-impl default is filled on the JVM (#8076)" {
   assertLines("jvm typed", runRestored("typed", true, typedDefaultLib(), typedDefaultApp()), typedDefaultLines())
+}
+
+// A method default that mentions its generic record's own parameter.
+func genericRecordDefaultLib(): String {
+  "package Rd.Lib\n\nimport Std.Core\n\n" +
+    "pub record Box[T] {\n  item: T\n\n  func orElse(self: in Box[T], o: in Option[T] = None): T {\n" +
+    "    match o {\n      case Some(x) -> x\n      case None -> self.item\n    }\n  }\n}\n"
+}
+
+func genericRecordDefaultApp(): String {
+  "package Rd.App\n\nimport Std.Core\nimport Rd.Lib\n\nfunc main(): Unit {\n" +
+    "  println(toString(Box(item = 3).orElse()))\n  println(toString(Box(item = 3).orElse(Some(8))))\n}\n"
+}
+
+test "a restored default over a generic record's parameter is filled on both targets (#8076)" {
+  val e: List[String] = newList()
+  e.add("3")
+  e.add("8")
+  assertLines(
+    "dotnet record default",
+    runRestored("genrec", false, genericRecordDefaultLib(), genericRecordDefaultApp()),
+    e
+  )
+  assertLines(
+    "jvm record default",
+    runRestored("genrec", true, genericRecordDefaultLib(), genericRecordDefaultApp()),
+    e
+  )
 }
