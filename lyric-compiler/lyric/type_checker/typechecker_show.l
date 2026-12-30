@@ -25,6 +25,8 @@ func showKind(tbl: in SymbolTable, t: in Type): Int {
   match unrefine(t) {
     case TyTuple(_) -> 1
     case TySlice(_) -> 2
+    // A `slice` of the array is walked, so only a length known here has a renderer.
+    case TyArray(Some(_), _, _) -> 2
     case TyUser(tid, _, targs) -> {
       if targs.count == 1 and isStdCollectionsHostType(tbl, tid, "List") {
         return 2
@@ -413,7 +415,12 @@ func showHelperBody(tbl: in SymbolTable, ty: in Type, te: in TypeExpr, sp: in Sp
     val loopBody: List[Statement] = newList()
     loopBody.add(showPartsAdd(showExprFor(tbl, elemTy, covNameExpr("e", sp), sp), sp))
     val elemPat = Pattern(kind = PBinding(name = "e", inner = None), span = sp)
-    stmts.add(covStmt(SFor(label = None, pat = elemPat, iter = x, body = Block(statements = loopBody, span = sp)), sp))
+    // `for` over an array needs the array lowering's site record, which a synthesised loop has none of (#8652).
+    val iter = match unrefine(ty) {
+      case TyArray(_, _, _) -> showMethodCall(x, "toSlice", newExprList(), sp)
+      case _ -> x
+    }
+    stmts.add(covStmt(SFor(label = None, pat = elemPat, iter = iter, body = Block(statements = loopBody, span = sp)), sp))
     stmts.add(showExprStmt(showJoined("[", "]", sp), sp))
   } else if kind == 3 {
     showMapBody(tbl, ty, stmts, sp)
@@ -742,6 +749,7 @@ func showTypeText(tbl: in SymbolTable, t: in Type): String {
     case TyPrim(pt) -> primName(pt)
     case TyTuple(elems) -> "Tuple" + showTypeListText(tbl, elems)
     case TySlice(e) -> "Slice" + showTypeListText(tbl, showSingleType(e))
+    case TyArray(Some(n), e, _) -> "Array" + toString(n) + showTypeListText(tbl, showSingleType(e))
     case TyUser(tid, name, args) -> {
       val pkg = match symTableTypeSymbolOf(tbl, tid) { case Some(sym) -> sym.originPackage; case None -> "" }
       pkg + "." + name + (if args.count > 0 { showTypeListText(tbl, args) } else { "" })
