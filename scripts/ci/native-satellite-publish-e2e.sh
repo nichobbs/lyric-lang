@@ -21,6 +21,17 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/lib/src" "$work/feed"
 
+# This machine's triple: the libraries below publish it alone, since the consumer is this machine (the default,
+# every triple, has its own leg).
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) host=x86_64-unknown-linux-gnu ;;
+  Linux-aarch64) host=aarch64-unknown-linux-gnu ;;
+  Darwin-x86_64) host=x86_64-apple-darwin ;;
+  Darwin-arm64) host=aarch64-apple-darwin ;;
+  MINGW*-x86_64 | MSYS*-x86_64) host=x86_64-pc-windows-msvc ;;
+  *) echo "::error::unknown host $(uname -s)-$(uname -m)"; exit 1 ;;
+esac
+
 manifest() { # id
   cat <<TOML
 [package]
@@ -34,6 +45,9 @@ output_assembly = "$1.dll"
 
 [project.packages]
 "Np.Pub" = "src/lib.l"
+
+[native]
+publish_triples = ["$host"]
 TOML
 }
 
@@ -93,6 +107,38 @@ satellite="$(find "$work/out" -name 'Np.Pub.lyric-native.*.0.1.0.nupkg')"
 [ -n "$main" ] && [ -n "$satellite" ] || fail "the publish did not pack both packages" "$work/publish.log"
 [ -n "$(find "$work/feed" -iname 'np.pub.lyric-native.*.nupkg')" ] || fail "the satellite was not pushed" "$work/publish.log"
 [ -n "$(find "$work/feed" -iname 'np.pub.0.1.0.nupkg')" ] || fail "the main package was not pushed" "$work/publish.log"
+grep -q "lyric-native.* verified on " "$work/publish.log" \
+  || fail "the satellite was not downloaded back before the main package was pushed" "$work/publish.log"
+
+# `publish --verify` downloads the published set and checks it (docs/76 §8.2).
+"$lyric_bin" publish --verify --manifest "$work/lib/lyric.toml" --registry "$work/feed" >"$work/verify.log" 2>&1 \
+  || fail "publish --verify failed on a good feed" "$work/verify.log"
+grep -q "Np.Pub 0.1.0 and its satellites verified" "$work/verify.log" || fail "--verify did not report" "$work/verify.log"
+cp -r "$work/feed" "$work/partial-feed"
+find "$work/partial-feed" -iname 'np.pub.lyric-native.*' -type d -prune -exec rm -rf {} +
+find "$work/partial-feed" -iname 'np.pub.lyric-native.*.nupkg' -delete
+if LYRIC_PUBLISH_VERIFY_TIMEOUT=0 "$lyric_bin" publish --verify --manifest "$work/lib/lyric.toml" \
+    --registry "$work/partial-feed" >"$work/partial.log" 2>&1; then
+  fail "--verify accepted a feed without the satellite" "$work/partial.log"
+fi
+grep -q 'B0083' "$work/partial.log" || fail "B0083 not reported" "$work/partial.log"
+# A feed serving a satellite other than the one the index lists (an earlier publish of the version, say) is refused
+# (B0075), which is what stops the main package being pushed over it.
+cp "$work/lib/src/lib.l" "$work/lib.l.keep"
+printf '\npub func triple(n: in Int): Int {\n  n * 3\n}\n' >> "$work/lib/src/lib.l"
+mkdir "$work/other-feed"
+LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/other-feed" \
+  --api-key local -o "$work/other-out" >"$work/other.log" 2>&1 || fail "publishing to the second feed failed" "$work/other.log"
+cp -r "$work/feed" "$work/mixed-feed"
+other="$(find "$work/other-feed" -iname 'np.pub.lyric-native.*.nupkg' | head -1)"
+target="$(find "$work/mixed-feed" -iname 'np.pub.lyric-native.*.nupkg' | head -1)"
+[ -n "$other" ] && [ -n "$target" ] || fail "no satellite package in a feed"
+cp "$other" "$target"
+if "$lyric_bin" publish --verify --manifest "$work/lib/lyric.toml" --registry "$work/mixed-feed" >"$work/mixed.log" 2>&1; then
+  fail "--verify accepted a satellite the index does not list" "$work/mixed.log"
+fi
+grep -q 'B0075' "$work/mixed.log" || fail "B0075 not reported for a different satellite" "$work/mixed.log"
+cp "$work/lib.l.keep" "$work/lib/src/lib.l"
 
 mkdir "$work/sat" "$work/main"
 unpack() { # package, directory
@@ -512,6 +558,46 @@ if LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.to
   fail "a variant with an undeclared feature was accepted" "$work/variant.log"
 fi
 grep -q "is not a feature in" "$work/variant.log" || fail "the undeclared feature was not reported" "$work/variant.log"
+
+# With no `publish_triples` every supported triple is built and listed, cross-compiled from this machine.  Only the
+# Linux x86-64 runner is known to have the tools for all of them.
+if [ "$host" = x86_64-unknown-linux-gnu ]; then
+  mkdir -p "$work/all/src" "$work/all-feed"
+  manifest Np.All | sed 's/"Np.Pub" = "src\/lib.l"/"Np.All" = "src\/lib.l"/; /^\[native\]$/,$d' > "$work/all/lyric.toml"
+  printf 'package Np.All\n\npub func one(): Int {\n  1\n}\n' > "$work/all/src/lib.l"
+  "$lyric_bin" build --manifest "$work/all/lyric.toml" >"$work/all.log" 2>&1 \
+    && LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/all/lyric.toml" --registry "$work/all-feed" \
+      --api-key local -o "$work/all-out" >>"$work/all.log" 2>&1 || fail "publishing every triple failed" "$work/all.log"
+  mkdir "$work/all-main"
+  unpack "$(find "$work/all-out" -name 'Np.All.0.1.0.nupkg')" "$work/all-main"
+  for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-msvc; do
+    grep -qF "triple = \"$t\"" "$work/all-main/lyric-native/satellites.toml" \
+      || fail "the index lacks the $t satellite" "$work/all-main/lyric-native/satellites.toml"
+    [ -n "$(find "$work/all-feed" -iname "np.all.lyric-native.$t.*.nupkg")" ] || fail "the $t satellite was not pushed" "$work/all.log"
+  done
+  # The objects in a cross-built satellite are for its triple.
+  mkdir "$work/all-sat"
+  unpack "$(find "$work/all-out" -name 'Np.All.lyric-native.aarch64-unknown-linux-gnu.0.1.0.nupkg')" "$work/all-sat"
+  (cd "$work/all-sat" && ar x lyric-native/debug/libNp.All.a)
+  file "$work/all-sat"/*.o | grep -q 'aarch64' || fail "the aarch64 satellite does not hold aarch64 objects"
+  # A toolchain that cannot build some triples (here a clang refusing the Darwin targets): the publish tries every
+  # triple, names each it could not build and the line that keeps the rest, and pushes nothing (B0084).
+  mkdir "$work/no-darwin" "$work/none-feed"
+  printf '#!/bin/sh\ncase "$*" in *apple-darwin*) echo "no darwin back end" >&2; exit 1 ;; esac\nexec %s "$@"\n' \
+    "$(command -v clang)" > "$work/no-darwin/clang"
+  chmod +x "$work/no-darwin/clang"
+  if PATH="$work/no-darwin:$PATH" LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/all/lyric.toml" \
+      --registry "$work/none-feed" --api-key local -o "$work/none-out" >"$work/none.log" 2>&1; then
+    fail "a publish with unbuildable triples succeeded" "$work/none.log"
+  fi
+  grep -q 'B0084' "$work/none.log" || fail "B0084 not reported" "$work/none.log"
+  for t in x86_64-apple-darwin aarch64-apple-darwin; do
+    grep -q "  $t: needs a clang" "$work/none.log" || fail "B0084 does not name $t" "$work/none.log"
+  done
+  grep -qF 'publish_triples = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]' \
+    "$work/none.log" || fail "B0084 does not give the narrowing line" "$work/none.log"
+  [ -z "$(find "$work/none-feed" -name '*.nupkg')" ] || fail "something was pushed" "$work/none.log"
+fi
 
 manifest Np.lyric-native.x > "$work/lib/lyric.toml"
 if LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \

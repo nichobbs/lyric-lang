@@ -131,6 +131,30 @@ pub func respanGenerated(
   res
 }
 
+/// `items` with a fresh declaration span on every method of an `impl`, for a generated `impl` whose methods stand
+/// beside declarations they were copied from: the checker finds a dependency's method by package, name and span.
+pub func respanImplMethods(
+  items: in List[Item], base: in Int, cause: in Span, origins: in Map[String, Span]
+): List[Item] {
+  val res: List[Item] = newList()
+  for it in items {
+    match it.kind {
+      case IImpl(decl) -> {
+        val members: List[ImplMember] = newList()
+        for m in decl.members {
+          match m {
+            case IMplFunc(fn) -> members.add(IMplFunc(fn = respanFunc(fn, freshSpan(base, fn.span, cause, origins, false))))
+            case IMplAssoc(a) -> members.add(IMplAssoc(assoc = a))
+          }
+        }
+        res.add(it.copy(kind = IImpl(decl = decl.copy(members = members))))
+      }
+      case _ -> res.add(it)
+    }
+  }
+  res
+}
+
 /// `diags` with a diagnostic found in generated code (its span a key of
 /// `origins` that package `pkg` generated, `originPkgs`) reported at the
 /// declaration that caused the code, and a warning there dropped: the user

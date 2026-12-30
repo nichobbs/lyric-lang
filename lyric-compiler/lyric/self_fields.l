@@ -180,8 +180,8 @@ record Members {
   fields: Map[String, Bool]
   methods: Map[String, Bool]
   /// The spans (`recordCopySiteKey`) of the bare identifier patterns in
-  /// `match` arms the type checker resolved as union or enum cases
-  /// (`SymbolTable.casePatternSites`): such a pattern binds nothing.
+  /// `match` arms the type checker resolved as union or enum cases: such a
+  /// pattern binds nothing.
   caseSites: Map[String, Bool]
 }
 
@@ -531,8 +531,7 @@ func rwStmt(cx: in Members, shadowed: in Map[String, Bool], s: in Statement): St
 // ─────────────────────────────────────────────────────────────────────────────
 /// `e`, a contract clause of a member with `params` whose type has
 /// `fields`, with each bare field reference written `self.<name>`.
-/// `caseSites` are the bare `match`-arm patterns the type checker resolved
-/// as cases (`SymbolTable.casePatternSites`).
+/// `caseSites` are the bare `match`-arm patterns resolved as cases.
 pub func resolveSelfFieldsInExpr(
   fields: in Map[String, Bool],
   caseSites: in Map[String, Bool],
@@ -551,8 +550,7 @@ pub func resolveSelfFieldsInExpr(
 /// reference that resolves to a field written `self.<name>`, and each bare
 /// call of one of `methods` — the type's sibling members, for a backend that
 /// lowers such a call as a call on `self` — written as one.  `caseSites`
-/// are the bare `match`-arm patterns the type checker resolved as cases
-/// (`SymbolTable.casePatternSites`).
+/// are the bare `match`-arm patterns resolved as cases.
 pub func resolveSelfMembersInBody(
   fields: in Map[String, Bool],
   methods: in Map[String, Bool],
@@ -707,9 +705,8 @@ func resolveImpl(index: in Map[String, Map[String, Bool]], caseSites: in Map[Str
 /// type checker's scoping, and each such member marked resolved
 /// (`selfResolvedAnnotationName`).  `extraRecords` supplies the fields of an
 /// `impl` target declared outside `file`; `caseSites` the bare `match`-arm
-/// patterns the type checker resolved as cases
-/// (`SymbolTable.casePatternSites`; empty for a file it did not check, where
-/// every bare pattern binds).  A member already marked is left as it is, so
+/// patterns resolved as cases (empty for a file that was not type checked,
+/// where every bare pattern binds).  A member already marked is left as it is, so
 /// applying it twice is applying it once.
 pub func resolveSelfFieldsInFile(
   file: in SourceFile, extraRecords: in List[RecordDecl], caseSites: in Map[String, Bool]

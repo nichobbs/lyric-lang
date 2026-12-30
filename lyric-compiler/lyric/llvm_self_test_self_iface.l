@@ -4,7 +4,7 @@
 //! Before this feature, ANY interface whose method mentions `Self` (as a
 //! parameter, a return, or the implicit receiver's own type) failed to
 //! compile: `registerInterfaceTypes` resolves every interface method's
-//! declared param/return types through `typeExprToNType`, whose fallback
+//! declared param/return types through the AST type lowering, whose fallback
 //! arm panicked ("this type form is not yet supported for --target
 //! native") on a bare `TSelf` — a hard compile-time failure at interface
 //! registration, before any record- or protected-type-specific lowering

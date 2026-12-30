@@ -1,0 +1,7 @@
+[package]
+name = "reject-impl-alias-single-instance"
+version = "0.1.0"
+[project]
+name = "RejectImplAliasSingleInstance"
+[project.packages]
+"App" = "app"

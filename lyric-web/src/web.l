@@ -2000,8 +2000,8 @@ pub func parseCorsMaxAge(maxAgeStr: in String, defaultValue: in Int): Int {
 // One accept loop for every target, over `Std.HttpServer` (the shared
 // pure-Lyric driver since docs/73 S3 to S5: sans-IO `Std.HttpEngine` over
 // `Std.TcpHost`).  The only per-target code is `Web.Kernel.Runtime`: the
-// crash-isolation primitives (`try`/`catch` exists on dotnet and the JVM,
-// not on native), the background task, and the rate limiter.
+// crash-isolation primitives (`try`/`catch` on dotnet and the JVM,
+// `runGuarded` on native), the background task, and the rate limiter.
 func headerValueOr(rawHeaders: in Map[String, String], name: in String, fallback: in String): String {
   match mapGet(rawHeaders, name) {
     case Some(value) -> return value
@@ -2067,8 +2067,8 @@ func writeResponse(ctx: in HttpContext, resp: in Response): Unit {
 // isolation (#5261, #6222) runs this job through the kernel's guarded runner
 // (`Web.Kernel.Runtime.spawnRequestJob`, `fail`/`recover` below), so a failure
 // on one request still cannot stop the listener or any other in-flight
-// request. On `--target native` there is no unwinding (D-N-003), so a panic in
-// a handler ends the process instead.
+// request. On `--target native` a recovered panic runs nothing on the
+// abandoned frames (D-N-003, D1509), so their references leak.
 record PlainRequestJob {
   router: Router
   streaming: StreamingRoutes

@@ -217,7 +217,8 @@ pub func tirImplMember(key: in String): Option[TirImplMember] {
       match Str.indexOf(rest, "::$impl(") {
         case None -> None
         case Some(m) -> {
-          // The AST path names the target by its bare name: `impl I for Pkg.R` registers `R`'s methods (#10454).
+          // The AST path names the target by its bare name: `impl I for Pkg.R` registers `R`'s methods (#10454).  A
+          // generic owner (`Box[Int]`) keeps its spelling: the dots in its type arguments are not a qualifier.
           val written = Str.substring(rest, 0, m)
           val owner = if Str.contains(written, "[") {
             written
@@ -5205,6 +5206,9 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
     )
     return unitVal()
   }
+  if name == "hashCode" {
+    return lowerHashCode(c, arg)
+  }
   if name == "toString" or Str.endsWith(name, ".toString") {
     // An enum prints its case name, not its ordinal.
     match arg.ty {
@@ -5234,6 +5238,20 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
     return lowerStringNormalize(c, name, line)
   }
   unsupported(c, "builtin " + name)
+}
+
+/// `hashCode(x)`: the hash function the code generator synthesises for `x` as a map key (kind `mapKeyHash`), so values
+/// that compare equal hash alike (D172), narrowed to `Int`.
+func lowerHashCode(c: in LCtx, arg: in TExpr): Val {
+  val a = borrow(c, lowerExpr(c, arg))
+  val fn = match scanFnOf(c, "mapKeyHash", arg.ty, a.ty) {
+    case Some(f) -> f
+    case None -> return unsupported(c, "the hash of " + renderTy(arg.ty))
+  }
+  val h = callRt(c, fn, NI64, arg1(NI64, slotOf(c, a)))
+  val d = tmp(c)
+  c.insns.add(NTrunc(dest = d, fromTy = NI64, value = h, toTy = NI32))
+  Val(ty = NI32, value = NLocal(name = d))
 }
 
 /// `s.normalize()` and `s.isNormalized()`: Unicode normalisation is not ported to `lyric-rt` (#7304), so native refuses

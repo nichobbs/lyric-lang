@@ -8,7 +8,7 @@ import Std.String
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
-import Lyric.Resolve.{DepPackage, buildResolverContext, shadowedImports, funcDefPath}
+import Lyric.Resolve.{DepPackage, buildResolverContext, shadowedImports, funcDefPath, implDefPath, methodDefPath}
 import Std.Environment.{getVarOrDefault}
 import Lyric.Fmt as Fmt
 
@@ -533,18 +533,16 @@ func registerImplsFromItems(
         val targetTy = resolveType(tbl, declGenericContext(decl.generics, implOwnerKey(decl)), diag, decl.target)
         match typeIdOfType(ifaceTy) {
           case Some(ifaceId) -> match typeIdOfType(targetTy) {
-            case Some(targetId) -> symTableAddImplWithArgs(
-              tbl,
-              targetId,
-              ifaceId,
-              implIfaceArgTypes(
+            case Some(targetId) -> {
+              noteForeignImplMembers(tbl, decl, targetId)
+              symTableAddImplWithArgs(
                 tbl,
-                declGenericContext(decl.generics, implOwnerKey(decl)),
-                diag,
-                decl
-              ),
-              match targetTy { case TyUser(_, _, a) -> a; case _ -> newList() }
-            )
+                targetId,
+                ifaceId,
+                implIfaceArgTypes(tbl, declGenericContext(decl.generics, implOwnerKey(decl)), diag, decl),
+                match targetTy { case TyUser(_, _, a) -> a; case _ -> newList() }
+              )
+            }
             case None -> {
             }
           }
@@ -558,6 +556,28 @@ func registerImplsFromItems(
     i = i + 1
   }
   symTableEnterFile(tbl, -1)
+}
+
+// Records the members of `decl` when its target is declared by another package than the one being registered.
+func noteForeignImplMembers(tbl: in SymbolTable, decl: in ImplDecl, targetId: in SymbolId): Unit {
+  val pkg = symTableScopePkg(tbl)
+  val foreign = match symTableTypeSymbolOf(tbl, targetId) { case Some(t) -> t.originPackage != pkg; case None -> false }
+  if not foreign {
+    return
+  }
+  val owner = implDefPath(pkg, decl)
+  for m in decl.members {
+    match m {
+      case IMplFunc(fn) -> {
+        val key = toString(targetId.id) + "|" + fn.name
+        if not tbl.foreignImplMembers.containsKey(key) {
+          val sym = internDefPath(tbl.interner, methodDefPath(owner, fn.name, fn.params))
+          tbl.foreignImplMembers.add(key, ForeignImplMember(pkg = pkg, sym = sym))
+        }
+      }
+      case IMplAssoc(_) -> ()
+    }
+  }
 }
 
 // Wrap a `ModulePath` as a `TypeExpr` reference so `resolveType` can resolve an
@@ -2356,24 +2376,11 @@ func checkImplOrphan(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in Im
   } else {
     symTableTryFindOne(tbl, ifaceName)
   }
+  // A name that resolves to anything but a Lyric interface is an `extern` one (not covered) or has its own error.
   val ifaceSym = match named {
-    case Some(isym) -> match isym.kind {
-      case DKInterface(_, _) -> isym
-      case DKExternType(_, _) -> {
-        return
-      }
-      case _ -> match findInterfaceSymbol(tbl, ifaceName) {
-        case Some(other) -> other
-        case None -> {
-          return
-        }
-      }
-    }
-    case None -> match findInterfaceSymbol(tbl, ifaceName) {
-      case Some(other) -> other
-      case None -> {
-        return
-      }
+    case Some(isym) -> match isym.kind { case DKInterface(_, _) -> isym; case _ -> { return } }
+    case None -> {
+      return
     }
   }
   val userPkg = symTableScopePkg(tbl)
@@ -2422,16 +2429,53 @@ func checkImplOrphan(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in Im
   )
 }
 
-func findInterfaceSymbol(tbl: in SymbolTable, name: in String): Option[Symbol] {
-  var i = 0
-  while i < tbl.symbols.count {
-    match tbl.symbols[i].kind {
-      case DKInterface(_, _) -> if tbl.symbols[i].name == name { return Some(value = tbl.symbols[i]) }
-      case _ -> ()
-    }
-    i = i + 1
+// An `impl` for another package's type (#10456) cannot reuse the name of a method that type already has, its own or a
+// `func T.m` of its package: a direct call would mean the type's method while the interface's means the `impl`'s
+// (T0267).
+func checkForeignImplClash(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in ImplDecl): Unit {
+  val scratch: List[Diagnostic] = newList()
+  val ctx = declGenericContext(decl.generics, implOwnerKey(decl))
+  val targetTy = resolveType(tbl, ctx, scratch, decl.target)
+  val userPkg = symTableScopePkg(tbl)
+  val tid = match typeIdOfType(targetTy) { case Some(t) -> t; case None -> { return } }
+  val tsym = match symTableTypeSymbolOf(tbl, tid) { case Some(s) -> s; case None -> { return } }
+  if tsym.originPackage == userPkg {
+    return
   }
-  None
+  val ifaceName = if decl.iface.head.segments.count == 0 {
+    ""
+  } else {
+    decl.iface.head.segments[decl.iface.head.segments.count - 1]
+  }
+  for m in decl.members {
+    match m {
+      case IMplFunc(fn) -> {
+        var has = match findRecordDeclByTypeId(tbl, tid) {
+          case Some(rd) -> recordBodyDeclaresMethod(rd, fn.name)
+          case None -> false
+        }
+        for s in symTableTryFindAllNamed(tbl, tsym.name + "." + fn.name) {
+          match s.kind {
+            case DKFunc(_) -> if s.originPackage == tsym.originPackage { has = true }
+            case _ -> ()
+          }
+        }
+        if has {
+          diag.add(
+            errorDiagnostic(
+              "T0267",
+              "impl method '" + fn.name + "' of '" + ifaceName + "' has the same name as a method of '" + tsym.name +
+                "' (declared in package '" +
+                tsym.originPackage +
+                "'); rename the interface's method",
+              fn.span
+            )
+          )
+        }
+      }
+      case IMplAssoc(_) -> ()
+    }
+  }
 }
 
 func findImplMethod(decl: in ImplDecl, name: in String): Option[FunctionDecl] {
@@ -8078,6 +8122,7 @@ func checkWithImportedPackagesCore(
       case IImpl(decl) -> {
         checkImplGenericTarget(diag, decl)
         checkImplOrphan(tbl, diag, decl)
+        checkForeignImplClash(tbl, diag, decl)
         checkImplConformance(tbl, diag, decl)
         checkImplOnProtected(tbl, diag, decl, file.items)
         checkImplMethodNameConflicts(tbl, diag, decl, file.items)

@@ -14,9 +14,10 @@
 //! Checked positions: function and method parameters and return types,
 //! record and exposed-record fields, union case payloads, interface method
 //! signatures, a distinct type's underlying type, a type alias's target, and
-//! the annotated type of a `pub val`.  An opaque type's fields and a
-//! protected type's state are its own representation, never exposed, and are
-//! not checked.
+//! the annotated type of a `pub val`.  A less visible alias named in one of
+//! them is checked as its target, since an alias is transparent.  An opaque
+//! type's fields and a protected type's state are its own representation,
+//! never exposed, and are not checked.
 package Lyric.TypeChecker
 
 import Std.Core
@@ -77,9 +78,22 @@ func declaredTypeRanks(items: in List[Item]): Map[String, Int] {
   ranks
 }
 
+/// The targets of the package's own unparameterised type aliases, by name.
+func declaredAliasTargets(items: in List[Item]): Map[String, TypeExpr] {
+  val targets: Map[String, TypeExpr] = newMap()
+  for item in items {
+    match item.kind {
+      case ITypeAlias(d) -> if d.generics.isNone() and not targets.containsKey(d.name) { targets.add(d.name, d.rhs) }
+      case _ -> ()
+    }
+  }
+  targets
+}
+
 record ExportCheck {
   pkg: String
   ranks: Map[String, Int]
+  aliases: Map[String, TypeExpr]
   diag: List[Diagnostic]
 }
 
@@ -133,6 +147,7 @@ func ownTypeName(ec: in ExportCheck, path: in ModulePath, generics: in List[Stri
   }
 }
 
+/// `following` holds the aliases already followed, so a cyclic chain (T0017) ends.
 func checkExportedPath(
   ec: in ExportCheck,
   path: in ModulePath,
@@ -140,10 +155,26 @@ func checkExportedPath(
   what: in String,
   generics: in List[String],
   span: in Span,
+  following: in List[String],
 ): Unit {
   val name = ownTypeName(ec, path, generics)
   if name.length == 0 {
     return
+  }
+  // An alias is transparent: a signature that names a less visible one exposes
+  // what it stands for, not the alias.
+  match mapGet(ec.aliases, name) {
+    case Some(target) -> match mapGet(ec.ranks, name) {
+      case Some(tr) -> if tr < rank {
+        if not exportVisListHas(following, name) {
+          following.add(name)
+          checkExportedTypeAt(ec, target, rank, what, generics, span, following)
+        }
+        return
+      }
+      case None -> ()
+    }
+    case None -> ()
   }
   match mapGet(ec.ranks, name) {
     case Some(tr) -> if tr < rank {
@@ -165,36 +196,52 @@ func checkExportedPath(
 func checkExportedType(
   ec: in ExportCheck, te: in TypeExpr, rank: in Int, what: in String, generics: in List[String]
 ): Unit {
+  checkExportedTypeAt(ec, te, rank, what, generics, te.span, newList())
+}
+
+/// `checkExportedType`, reporting at `span` when `te` is the target of an alias
+/// named there.
+func checkExportedTypeAt(
+  ec: in ExportCheck,
+  te: in TypeExpr,
+  rank: in Int,
+  what: in String,
+  generics: in List[String],
+  span: in Span,
+  following: in List[String],
+): Unit {
   if rank == 0 {
     return
   }
+  // Only the span of an alias reference is carried into its target.
+  val at = if following.count == 0 { te.span } else { span }
   match te.kind {
-    case TRef(path) -> checkExportedPath(ec, path, rank, what, generics, te.span)
+    case TRef(path) -> checkExportedPath(ec, path, rank, what, generics, at, following)
     case TGenericApp(head, args) -> {
-      checkExportedPath(ec, head, rank, what, generics, te.span)
+      checkExportedPath(ec, head, rank, what, generics, at, following)
       for a in args {
         match a {
-          case TAType(t) -> checkExportedType(ec, t, rank, what, generics)
+          case TAType(t) -> checkExportedTypeAt(ec, t, rank, what, generics, at, following)
           case TAValue(_) -> ()
         }
       }
     }
-    case TArray(_, el) -> checkExportedType(ec, el, rank, what, generics)
-    case TSlice(el) -> checkExportedType(ec, el, rank, what, generics)
-    case TRefined(u, _) -> checkExportedPath(ec, u, rank, what, generics, te.span)
+    case TArray(_, el) -> checkExportedTypeAt(ec, el, rank, what, generics, at, following)
+    case TSlice(el) -> checkExportedTypeAt(ec, el, rank, what, generics, at, following)
+    case TRefined(u, _) -> checkExportedPath(ec, u, rank, what, generics, at, following)
     case TTuple(ts) -> {
       for t in ts {
-        checkExportedType(ec, t, rank, what, generics)
+        checkExportedTypeAt(ec, t, rank, what, generics, at, following)
       }
     }
-    case TNullable(inner) -> checkExportedType(ec, inner, rank, what, generics)
+    case TNullable(inner) -> checkExportedTypeAt(ec, inner, rank, what, generics, at, following)
     case TFunction(ps, r) -> {
       for p in ps {
-        checkExportedType(ec, p, rank, what, generics)
+        checkExportedTypeAt(ec, p, rank, what, generics, at, following)
       }
-      checkExportedType(ec, r, rank, what, generics)
+      checkExportedTypeAt(ec, r, rank, what, generics, at, following)
     }
-    case TParen(inner) -> checkExportedType(ec, inner, rank, what, generics)
+    case TParen(inner) -> checkExportedTypeAt(ec, inner, rank, what, generics, at, following)
     case _ -> ()
   }
 }
@@ -270,7 +317,7 @@ func valWhat(p: in Pattern): String {
 
 /// T0212 over the items of package `pkg` (docs/70 §9.3).
 pub func checkExportedSignatureVisibility(pkg: in String, items: in List[Item], diag: in List[Diagnostic]): Unit {
-  val ec = ExportCheck(pkg = pkg, ranks = declaredTypeRanks(items), diag = diag)
+  val ec = ExportCheck(pkg = pkg, ranks = declaredTypeRanks(items), aliases = declaredAliasTargets(items), diag = diag)
   val none: List[String] = newList()
   for item in items {
     val rank = itemRank(item)

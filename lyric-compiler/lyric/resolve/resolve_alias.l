@@ -237,6 +237,27 @@ pub func aliasTargetsFor(ctx: in ResolverContext, fsc: in FileScope): Map[String
   targets
 }
 
+/// The target of the alias `name` that package `pkg` declares, as `fsc` can read
+/// it, or `None` when `pkg` declares no such alias `fsc` may name.  A reference
+/// written with its package (`P.Name`) means that package's alias, which the bare
+/// name keys of `aliasTargetsFor` cannot tell apart from another package's.
+pub func qualifiedAliasTarget(
+  ctx: in ResolverContext, fsc: in FileScope, pkg: in String, name: in String
+): Option[TypeExpr] {
+  for d in ctx.tbl.decls {
+    if d.pkg == pkg and d.name == name {
+      match d.aliasTarget {
+        case Some(target) -> if pkg == fsc.pkg or declCrossPackageVisible(d) {
+          val sp = TargetSpelling(tbl = ctx.tbl, scopes = declaringScopes(ctx, fsc, pkg), consumer = fsc)
+          return Some(value = qualifyTypeExpr(sp, target))
+        }
+        case None -> ()
+      }
+    }
+  }
+  None
+}
+
 /// The alias targets the files of `file`'s package can use in a project build
 /// of `projectFiles` (#8752): its own aliases, then the `pub` aliases of the
 /// project packages its imports reach, its own winning a name both declare.
@@ -273,10 +294,10 @@ pub func aliasTargetsInProject(file: in SourceFile, projectFiles: in List[Source
 // two or more segments.  Such a reference is qualified already: its first
 // segment is not the tail or alias of some other import (`Testing.C.x` with
 // `import Std.Testing` in scope names `Testing.C`).
-func startsWithImportedPackage(fsc: in FileScope, segs: in List[String]): Bool {
+pub func startsWithImportedPackage(fsc: in FileScope, segs: in List[String]): Bool {
   var prefix = segs[0]
   var i = 1
-  while i + 1 < segs.count {
+  while i < segs.count {
     prefix = prefix + "." + segs[i]
     if fsc.directPkgs.containsKey(prefix) {
       return true

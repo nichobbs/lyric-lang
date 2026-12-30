@@ -5665,6 +5665,17 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       if (typeArgs.count > 0 or Str.contains(keyHead(keyOfSym(c, sym)), "[")) and lowerStdGeneric(c, e, keyOfSym(c, sym), args) {
         return
       }
+      // A method of an `impl` for another package's generic type is a static method of a class generic over the
+      // `impl`'s parameters (#10456).
+      if typeArgs.count > 0 {
+        match mapGet(c.env.ownerCallees, sym.id) {
+          case Some(gm) -> {
+            lowerOwnerInstanceCall(c, e, gm, args, typeArgs)
+            return
+          }
+          case None -> ()
+        }
+      }
       if typeArgs.count > 0 {
         match mapGet(c.env.genericMethods, sym.id) {
           case Some(gm) -> {
@@ -6031,10 +6042,35 @@ func lowerErasedGenericCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in 
 /// A call of an owner instance (D1425): the arguments in order, each of the instance's own parameter type (the caller is itself a member of
 /// the same generic type, or another owner instance, so its `!i` are the class's), then a `call` of the static method through the open
 /// instantiation of its generic class.
-func lowerOwnerInstanceCall(c: in LCtx, e: in TExpr, gm: in TirGenericMethod, args: in List[TArg]): Unit {
-  if ownerArity(c.env) != gm.arity or gm.params.count != args.count {
+func lowerOwnerInstanceCall(
+  c: in LCtx,
+  e: in TExpr,
+  gm: in TirGenericMethod,
+  args: in List[TArg],
+  closedArgs: in List[Ty] = newList(),
+): Unit {
+  // From inside the generic type the class arguments are its own parameters; from outside they are the call's type
+  // arguments (a method of an `impl` for another package's generic type, #10456).
+  val inside = ownerArity(c.env) == gm.arity
+  if (not inside and closedArgs.count != gm.arity) or gm.params.count != args.count {
     fail(c, "a call of an owner instance from outside its generic type")
     return
+  }
+  val classArgs: List[MsilType] = newList()
+  if inside {
+    for t in ownerOpenArgs(gm.arity) {
+      classArgs.add(t)
+    }
+  } else {
+    for t in closedArgs {
+      match msilTyOf(c.env, t) {
+        case Some(mt) -> classArgs.add(mt)
+        case None -> {
+          fail(c, "a type argument " + showTy(c, t) + " of an owner instance")
+          return
+        }
+      }
+    }
   }
   var ai = 0
   for a in args {
@@ -6043,7 +6079,7 @@ func lowerOwnerInstanceCall(c: in LCtx, e: in TExpr, gm: in TirGenericMethod, ar
         lowerExprAhead(c, v, ai)
         val want = gm.params[ai]
         match msilTyOf(c.env, v.ty) {
-          case Some(mt) -> if not (slotTyAgrees(c.env, want, mt) or erasedParamTakes(want, mt)) {
+          case Some(mt) -> if inside and not (slotTyAgrees(c.env, want, mt) or erasedParamTakes(want, mt)) {
             fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(want))
             return
           }
@@ -6061,7 +6097,7 @@ func lowerOwnerInstanceCall(c: in LCtx, e: in TExpr, gm: in TirGenericMethod, ar
     ai = ai + 1
   }
   match msilTyOf(c.env, e.ty) {
-    case Some(rt) -> if not slotTyAgrees(c.env, gm.ret, rt) {
+    case Some(rt) -> if inside and not slotTyAgrees(c.env, gm.ret, rt) {
       fail(c, "a call of an owner instance whose result type " + msilTypeKey(rt) + " is not " + msilTypeKey(gm.ret))
       return
     }
@@ -6074,7 +6110,7 @@ func lowerOwnerInstanceCall(c: in LCtx, e: in TExpr, gm: in TirGenericMethod, ar
     c,
     MCallStaticGeneric(
       baseClassName = closureHeadOf(gm.className, gm.arity),
-      typeArgs = ownerOpenArgs(gm.arity),
+      typeArgs = classArgs,
       methodName = gm.name,
       paramTypes = gm.params,
       retType = gm.ret
@@ -9696,7 +9732,21 @@ func lowerPatTest(c: in LCtx, pat: in TPat, slot: in Int, t: in MsilType, onFail
       case Some(tt) -> if tt == t {
         lowerPatTest(c, inner, slot, t, onFail)
       } else {
-        fail(c, "a type test of a scrutinee that is not of the tested type")
+        // An interface value tested for the class that implements it: the test, then the inner pattern on the value
+        // cast to that class.
+        match (t, tt) {
+          case (MClass(_), MClass(cls)) -> {
+            emit(c, MLdloc(slot = slot))
+            emit(c, MIsinstByName(className = cls))
+            emit(c, MBrFalse(label = onFail))
+            val narrowed = newLocal(c, tt)
+            emit(c, MLdloc(slot = slot))
+            emit(c, MCastclassByName(className = cls))
+            emit(c, MStloc(slot = narrowed))
+            lowerPatTest(c, inner, narrowed, tt, onFail)
+          }
+          case _ -> fail(c, "a type test of a scrutinee that is not of the tested type")
+        }
       }
       case None -> fail(c, "a type test against " + showTy(c, ty))
     }

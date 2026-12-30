@@ -218,10 +218,14 @@ func downloadSatellites(
 
 // Checks that the downloaded satellite's `lyric-native/` files hash to what the index records.
 func verifySatellite(r: in SatelliteRequest): Result[Unit, String] {
-  val dir = match nugetPackageDir(r.id, r.version) {
-    case Some(d) -> d
-    case None -> return Err(error = "error[B0074]: the NuGet package folder is unknown for " + r.id)
+  match nugetPackageDir(r.id, r.version) {
+    case Some(dir) -> verifySatelliteAt(r, dir)
+    case None -> Err(error = "error[B0074]: the NuGet package folder is unknown for " + r.id)
   }
+}
+
+// `verifySatellite` for the satellite unpacked at `dir`.
+func verifySatelliteAt(r: in SatelliteRequest, dir: in String): Result[Unit, String] {
   val tree = Path.join(dir, Sat.satelliteTreeName())
   val listed = match File.listFilesRecursive(tree) {
     case Ok(f) -> f

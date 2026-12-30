@@ -8,7 +8,7 @@ import Std.String
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
-import Lyric.Resolve.{SKMethod, hiddenDecl, ReachDirect, ReachReexport, ResolverContext, bareVia, externVia, qualifiedVia, resolveBare, resolvePath, scopeOfFile, declOfId, funcDefPath, visibleDecls, importHint, ambiguousPackages, winningPackages, NameUse, UseValue, expandImportHead, Resolution, RSymbol, ROverloads, RUnresolved, RPackage, RDeferred}
+import Lyric.Resolve.{SKMethod, hiddenDecl, ReachDirect, ReachReexport, ResolverContext, bareVia, externVia, qualifiedVia, resolveBare, resolvePath, scopeOfFile, declOfId, funcDefPath, visibleDecls, importHint, ambiguousPackages, winningPackages, NameUse, UseValue, expandImportHead, startsWithImportedPackage, FileScope, Resolution, RSymbol, ROverloads, RUnresolved, RPackage, RDeferred}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. DeclKind — what kind of declaration each symbol represents.
@@ -198,18 +198,6 @@ pub record SendSpawnSite {
   calleeKey: String
   calleeName: String
   span: Span
-}
-
-/// A call to a generic dot-named function: the function's name, and whether
-/// it was written as a method call, whose receiver becomes the first
-/// argument (`b.get()`), rather than through the type (`Box.get(b)`).
-pub record DottedGenericCall {
-  name: String
-  receiverFirst: Bool
-  /// The declaring package when it is not the calling one, so the call is
-  /// written through it and a caller's same-named function or type cannot
-  /// capture it (#8179); "" for the calling package's own function.
-  originPkg: String
 }
 
 /// A call of a dot-named function with an `out`/`inout` parameter (#8179,
@@ -467,6 +455,9 @@ pub record SymbolTable {
   /// Keyed by `SymbolId` (not simple name) so a same-simple-name interface in a
   /// different package can never satisfy the check (#2303 soundness).
   impls: List[ImplPair]
+  /// The members of `impl`s for a type another package declares (#10456), keyed `"<type id>|<method>"`.  A direct
+  /// call on the type is that member, not an interface dispatch.
+  foreignImplMembers: Map[String, ForeignImplMember]
   /// `toString(SymbolId.id)` → declared name of an *imported* opaque type.
   /// Side index populated by `symTableAdd` so `importedOpaqueName` (called
   /// once per `EMatch`) is O(1) instead of a full symbol scan (#2027).
@@ -574,14 +565,6 @@ pub record SymbolTable {
   /// Span keys of call callees, whose function reference is a call rather
   /// than a value and is never desugared.
   funcRefCallees: Map[String, Bool]
-  /// Callees of the form `f[A, B]` (an index of a name, as the parser leaves
-  /// explicit type arguments written in source) that name a generic
-  /// function under type arguments, keyed by `recordCopySiteKey` of the
-  /// callee's span (#8279).  The `?` and `await` hoists leave such a callee
-  /// in its call: it evaluates nothing.  Any other indexed callee
-  /// (`handlers[i](x)`, including an imported `pub val`) is a value, read
-  /// before the arguments.
-  typeArgCalleeSites: Map[String, Bool]
   /// The function each bare or package-qualified call resolved to, keyed by
   /// `Lyric.Parser.methodCallSiteKey` of its callee, as the rendered DefPath of
   /// the declaration (`Pkg::name(paramTypes)`, docs/70 §4.2).  The backends
@@ -608,10 +591,6 @@ pub record SymbolTable {
   /// of that type fits the parameters of the enums that own the case and no
   /// others (#8872).
   sharedCaseOwners: List[List[SymbolId]]
-  /// The type a bare case name an enum and a union of one package share was read as,
-  /// keyed by the node's `NodeId` (#9544): the pipeline writes the read as `Type.Case`, which
-  /// every backend resolves, where a bare name each would resolve by its own lookup.
-  qualifiedCaseReads: Map[Int, String]
   /// The function type the checker gave a built-in member call's callee (`s.substring`),
   /// keyed by the call's `NodeId`: its parameters are what the call's arguments meet.
   builtinFnTyByNode: Map[Int, Type]
@@ -677,6 +656,9 @@ pub record SymbolTable {
   showHelpers: List[FunctionDecl]
   /// `showHelpers` by the rendered type.
   showHelperNames: Map[String, String]
+  /// Packages whose name a synthesised type spelling carries (`typeExprForUserType`); the file the helpers are written
+  /// into must import each of them, or the qualified name does not resolve (#10473).
+  spelledPackages: Map[String, Bool]
   /// The checked type of an unannotated `val`/`var`/`let`, keyed by
   /// `recordCopySiteKey` of the initializer's span, where a backend needs it
   /// spelled out.  `Lyric.Tir.Build` writes it onto the binding
@@ -745,12 +727,6 @@ pub record SymbolTable {
   /// in order (docs/70 6.3, D394): only a call with no value generic parameter whose
   /// arguments are closed or mention only the enclosing function's own parameters.
   genericArgsByNode: Map[Int, List[Type]]
-  /// Each call to a generic dot-named function (`func Box.get[T](self: in
-  /// Box[T])`), written as a method call (`b.get()`) or through its type
-  /// (`Box.get(b)`), keyed by `recordCopySiteKey` of the callee's span.
-  /// `Lyric.Pipeline` rewrites such a call into a plain call of the
-  /// function, which `Lyric.Tir.Mono` specialises (#8173).
-  dottedGenericCallSites: Map[String, DottedGenericCall]
   /// Each call of a dot-named function with an `out`/`inout` parameter
   /// (#8179), and each method call of one on a primitive receiver (#8217),
   /// keyed by `recordCopySiteKey` of the callee's span: `Lyric.Pipeline`
@@ -761,24 +737,6 @@ pub record SymbolTable {
   /// it is registered and compiled under, the aliased type's (`Int.neg`,
   /// #8217): `Lyric.Pipeline` renames the declaration.
   dotNameRenames: Map[String, String]
-  /// Each bare identifier pattern in a `match` arm that names a union or
-  /// enum case rather than binding a name, keyed by `recordCopySiteKey` of
-  /// the pattern's span.  `Lyric.SelfFields` reads it: such a pattern hides
-  /// no field of a member's type (#8264).
-  casePatternSites: Map[String, Bool]
-  /// The enum a bare case-name pattern matches (`case Select ->` against a
-  /// `WidgetKind`), keyed by `recordCopySiteKey` of the pattern's span, as
-  /// `<originPackage>.<EnumName>`.  A backend that erases an enum to its
-  /// ordinal resolves a bare case name bundle-wide, first enum wins; the
-  /// pipeline qualifies the pattern from this table instead (#8421).
-  enumCasePatternSites: Map[String, String]
-  /// Whether each lambda's checked type returns `Unit`, keyed by
-  /// `recordCopySiteKey` of the lambda's span: `true` when every check of the
-  /// lambda gave it a `Unit` result, `false` when one did not.  `Lyric.Tir.Build`
-  /// ends the body of each `true` lambda in `()`, so every backend builds it as
-  /// the `Unit`-returning function its type is, wherever it is copied
-  /// (#8299).
-  lambdaUnitSites: Map[String, Bool]
   /// The checked type of each unannotated module `val` the destructuring
   /// desugaring synthesized, keyed by its name; `annotateModuleVals` writes
   /// it onto the declaration (#7763).
@@ -1168,6 +1126,12 @@ pub record OpenBindingSite {
   argIdx: List[Int]
 }
 
+/// A member of an `impl` for another package's type: the package of the `impl` and the member's symbol.
+pub record ForeignImplMember {
+  pkg: String
+  sym: SymbolId
+}
+
 pub record ImplPair {
   target: SymbolId
   iface: SymbolId
@@ -1208,6 +1172,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     scopePkg = newList(),
     scopeImports = newList(),
     impls = newList(),
+    foreignImplMembers = newMap(),
     importedOpaqueNames = newMap(),
     unionDeclIndex = newMap(),
     unionDeclList = newList(),
@@ -1227,13 +1192,11 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     invariantCtorSites = newMap(),
     funcRefSites = newMap(),
     funcRefCallees = newMap(),
-    typeArgCalleeSites = newMap(),
     calleeSites = newMap(),
     exprTypes = newMap(),
     calleeByNode = newMap(),
     builtinByNode = newMap(),
     sharedCaseOwners = newList(),
-    qualifiedCaseReads = newMap(),
     builtinFnTyByNode = newMap(),
     indirectByNode = newMap(),
     callSigByNode = newMap(),
@@ -1252,6 +1215,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     showSites = newMap(),
     showHelpers = newList(),
     showHelperNames = newMap(),
+    spelledPackages = newMap(),
     localBindingTypeSites = newMap(),
     openBindingSites = newMap(),
     unsolvedCallSites = newMap(),
@@ -1265,12 +1229,8 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     lambdaExpectedReturns = newList(),
     genericCallTypeArgSites = newMap(),
     genericArgsByNode = newMap(),
-    dottedGenericCallSites = newMap(),
     byRefDotCallSites = newMap(),
     dotNameRenames = newMap(),
-    casePatternSites = newMap(),
-    enumCasePatternSites = newMap(),
-    lambdaUnitSites = newMap(),
     moduleValTypes = newMap(),
     generatorCallSites = newMap(),
     externIterElems = newMap(),
@@ -2923,23 +2883,80 @@ pub func symTableAliasOfPackage(tbl: in SymbolTable, pkg: in String): Option[Str
   None
 }
 
-/// `segs` with an import alias or renamed import of the file being checked
-/// expanded to the package path it names (`Lyric.Resolve.expandImportHead`,
-/// docs/70 §4.4).  A synthetic item, which lies in no file, reads every
-/// file's imports.
-pub func symTableExpandImportHead(tbl: in SymbolTable, segs: in List[String]): Option[List[String]] {
+/// `segs`, written at `sp`, with an import alias or renamed import of the file
+/// being checked expanded to the package path it names
+/// (`Lyric.Resolve.expandImportHead`, docs/70 §4.4).  A head only another file
+/// of the package binds expands too, and is T0219 when this file imports the
+/// package it names (when it does not, the qualified reference is reported
+/// instead).  A synthetic item, which lies in no file, reads every file's
+/// imports.
+pub func symTableExpandImportHead(tbl: in SymbolTable, segs: in List[String], sp: in Span): Option[List[String]] {
   val order = match resolverFileOrder(tbl) { case Some(o) -> o; case None -> return None }
   val ctx = tbl.resolveCtx[0]
   val own = symTableCurrentFile(tbl)
-  for fid in order {
-    if own < 0 or fid == own {
+  if own < 0 {
+    for fid in order {
       match expandImportHead(scopeOfFile(ctx, fid), segs) {
         case Some(full) -> return Some(value = full)
         case None -> ()
       }
     }
+    return None
+  }
+  val ownScope = scopeOfFile(ctx, own)
+  match expandImportHead(ownScope, segs) {
+    case Some(full) -> return Some(value = full)
+    case None -> ()
+  }
+  // A path that names a package this file imports is qualified already.
+  if startsWithImportedPackage(ownScope, segs) {
+    return None
+  }
+  // A head the file gives a meaning of its own is not a sibling's.
+  match resolveBare(ctx.tbl, ownScope, segs[0], UseValue) {
+    case RUnresolved(_, _) -> ()
+    case _ -> return None
+  }
+  for fid in order {
+    if fid != own {
+      val other = scopeOfFile(ctx, fid)
+      match expandImportHead(other, segs) {
+        case Some(full) -> {
+          reportSiblingHead(tbl, ownScope, other, segs[0], own, fid, sp)
+          return Some(value = full)
+        }
+        case None -> ()
+      }
+    }
   }
   None
+}
+
+// T0219 for the head `head` that only the file scope `other` binds, when the
+// file `own` imports the package it names.
+func reportSiblingHead(
+  tbl: in SymbolTable,
+  ownScope: in FileScope,
+  other: in FileScope,
+  head: in String,
+  own: in Int,
+  fid: in Int,
+  sp: in Span,
+): Unit {
+  match mapGet(other.heads, head) {
+    case Some(pkg) -> if ownScope.directPkgs.containsKey(pkg) {
+      match mapGet(other.directPkgs, pkg) {
+        case Some(via) -> reportSiblingImport(tbl, own, fid, head, via, sp)
+        case None -> ()
+      }
+    }
+    case None -> match mapGet(other.names, head) {
+      case Some(bs) -> if bs.count == 1 and ownScope.directPkgs.containsKey(bs[0].pkg) {
+        reportSiblingImport(tbl, own, fid, head, bs[0].via, sp)
+      }
+      case None -> ()
+    }
+  }
 }
 
 // The package the alias `name` of an aliased import (`import P as name`) stands for, in the

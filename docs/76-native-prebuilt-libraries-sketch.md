@@ -1,6 +1,6 @@
 # 76. Prebuilt native libraries
 
-_Status: **Specced in D1564; phases N-P0 to N-P2 implemented and N-P3 implemented apart from downloading a published satellite back** (§12; D1570); N-P4 (cross-compiled publishing) is not started. The owner has
+_Status: **Specced in D1564; phases N-P0 to N-P2 implemented and N-P3 implemented apart from dependency versions in the build record** (§12; D1570); N-P4 (cross-compiled publishing) is started. The owner has
 decided that `--target native` consumes prebuilt Lyric libraries instead of
 compiling every registry dependency from source, and answered Q-NP-001 to
 Q-NP-009 (§11). The user-visible parts are the prebuilt stdlib of §12.3, `lyric build --lto`, and the dependency `features` and `define` keys; publishing satellites is still behind `LYRIC_NATIVE_SATELLITES=1`. The phases are §12. Extends docs/70 §9 (package interfaces)
@@ -320,7 +320,11 @@ satellite NuGet package per triple** (Q-NP-002). Maven is not involved.
   repository signature, which changes the package bytes. D1581 fixes the byte
   form.
 - **Triples.** All supported triples by default, narrowed by
-  `[native] publish_triples` (Q-NP-009). Any triple or variant that fails to
+  `[native] publish_triples` (Q-NP-009). The supported ones are those of §2.1 except `wasm32-wasip1`, which joins them
+  once a library can be built for it (#10476; `N0027` today). A triple that cannot be built does not stop the publish at once:
+  every triple is tried, and then `B0084` names each that failed, what it needs (a `clang` with its back end and
+  `llvm-ar`; only objects are compiled, so no target SDK) and the `publish_triples` line that keeps the rest.
+  Nothing is pushed. Any triple or variant that fails to
   build fails the publish before anything is pushed.
 
 ### 8.2 Publishing and restoring a set
@@ -338,7 +342,8 @@ point**: nothing refers to a satellite until the main package's index does.
    timeout) and compares its content hash with the index;
 4. pushes the main package.
 
-A failure before step 4 leaves satellites nothing points at. If a rerun cannot
+Step 3 waits up to `LYRIC_PUBLISH_VERIFY_TIMEOUT` seconds (default 900, `B0083`), downloading into a folder of its
+own so nothing cached stands in for the feed. A failure before step 4 leaves satellites nothing points at. If a rerun cannot
 reproduce an already-published satellite's content (the staged files are gone
 and the build is not byte-identical), step 3 fails and the publisher bumps the
 version; NuGet versions are immutable. A published set can later be checked with
@@ -585,9 +590,9 @@ order.
 A library is built into the per-package archive set of §2 with the internal switch
 `LYRIC_NATIVE_LIBRARY_DIR=<dir>` (N-P3, first slice): `lib<Pkg>.a`, `lib<Pkg>.lto.a`, `<Pkg>.lyri` and
 `<Pkg>.native.toml` for each of the project's own packages, its dependencies compiled beside them and not kept. A
-consumer links the objects unless the record has bitcode only. `lyric publish` builds, packs and pushes the host triple's satellite and the
+consumer links the objects unless the record has bitcode only. `lyric publish` builds, packs and pushes a satellite per published triple and the
 index behind `LYRIC_NATIVE_SATELLITES=1`, off until restore can fetch a
-satellite; it does not yet download one back to check it (§8.2 step 3).
+satellite; it downloads each satellite back to check it before the main package (§8.2 step 3), and `lyric publish --verify` checks a published set.
 `lyric restore` records every published satellite in `lyric.lock` (lock format
 version 2, D1582) and, for a native or targetless restore, downloads and checks
 the ones the project's triples need (B0073 unreadable index, B0074 missing

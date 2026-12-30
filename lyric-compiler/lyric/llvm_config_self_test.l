@@ -113,6 +113,30 @@ test "every field type takes its declared default when the vars are unset (#7435
   assertEqual(r.stdout, "8080\n5000000000\n0.5\n2.25\ntrue\nfalse\nsvc\n-3\n", "defaults")
 }
 
+test "a field typed by an alias, a range alias included, reads and checks as the aliased type (#8894)" {
+  val src = "package CfgAlias\n" + "import Std.Console\n" + "alias Port = Int\n" + "alias Level = Int range 1 ..= 9\n" +
+    "alias Label = String\n" +
+    "alias Flag = Bool\n" +
+    "config Server {\n" +
+    "  port: Port = 8080\n" +
+    "  level: Level = 3\n" +
+    "  host: Label = \"localhost\"\n" +
+    "  on: Flag = true\n" +
+    "}\n" +
+    "func main(): Int {\n" +
+    "  println(Server.port.toString())\n" +
+    "  println(Server.level.toString())\n" +
+    "  println(Server.host)\n" +
+    "  println(Server.on.toString())\n" +
+    "  0\n" +
+    "}\n"
+  val r = compileAndRunNative(src)
+  assertEqualInt(r.exitCode, 0, "exit code; stderr: " + r.stderr)
+  assertEqual(r.stdout, "8080\n3\nlocalhost\ntrue\n", "defaults")
+  val bad = runWith1(src, "LYRIC_CONFIG_CFGALIAS_SERVER_LEVEL", "12")
+  assertEqualInt(bad.exitCode, 78, "a value outside the aliased range; stderr: " + bad.stderr)
+}
+
 test "a set var overrides the default for every field type (#7435)" {
   val names: List[String] = newList()
   val values: List[String] = newList()

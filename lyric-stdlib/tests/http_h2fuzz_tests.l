@@ -79,7 +79,9 @@ func baseSeed(): Int {
 }
 
 /// Run one generated case under `trapPanic` so a panic or failed assertion
-/// carries the suite name and seed that reproduce it.
+/// carries the suite name and the `LYRIC_H2_FUZZ_SEED` that reproduces it
+/// with `LYRIC_H2_FUZZ_ITERS=1`: the case's generator seed less its
+/// property's offset.
 func runCase(suite: in String, seed: in Int, body: in () -> Unit): Unit {
   match trapPanic(body) {
     case PtRan -> ()
@@ -304,6 +306,10 @@ func genServerScript(r: in Rng): slice[Byte] {
   val enc = newEncoder(4096, rndBool(r))
   var open: List[Int] = newList()
   var nextSid = 1
+  // A client may not send more DATA than the server's windows allow, and the
+  // script is written before the server says anything, so it gets no credit
+  // back: the whole script stays within the initial connection window.
+  var window = 65535
   val ops = 3 + rnd(r, 14)
   var i = 0
   while i < ops {
@@ -319,7 +325,9 @@ func genServerScript(r: in Rng): slice[Byte] {
     } else if k < 7 and open.count > 0 {
       val idx = rnd(r, open.count)
       val endS = rnd(r, 3) == 0
-      val len = if rnd(r, 12) == 0 { 16384 } else { rnd(r, 3000) }
+      val wanted = if rnd(r, 12) == 0 { 16384 } else { rnd(r, 3000) }
+      val len = if wanted > window { window } else { wanted }
+      window = window - len
       appendAll(acc0, dataFrame(open[idx], fillBytes(len, rnd(r, 256)), endS))
       if endS {
         open = without(open, idx)
@@ -648,7 +656,7 @@ test "frame codec: random valid frames round-trip and decode identically under a
 func frameMutationCase(seed: in Int): Unit {
   runCase(
     "frame mutation",
-    seed,
+    seed - 1000,
     { ->
       val r = newRng(seed)
       val n = 1 + rnd(r, 10)
@@ -743,7 +751,7 @@ test "hpack: encode then decode round-trips across blocks sharing a dynamic tabl
     val seed = baseSeed() + 2000 + it
     runCase(
       "hpack round-trip",
-      seed,
+      seed - 2000,
       { ->
         val r = newRng(seed)
         val sizes = [0, 64, 256, 4096]
@@ -778,7 +786,7 @@ test "hpack: mutated and random blocks never panic and respect the list and tabl
     val seed = baseSeed() + 3000 + it
     runCase(
       "hpack mutation",
-      seed,
+      seed - 3000,
       { ->
         val r = newRng(seed)
         val enc = newEncoder(4096, rndBool(r))
@@ -1041,39 +1049,49 @@ func newServer(): H2.H2Connection {
   H2.newServerConnection(H2.h2DefaultServerSettings())
 }
 
+func chunkingCase(role: in String, seedBase: in Int, seed: in Int, mutated: in Bool): Unit {
+  runCase(
+    role + (if mutated { " mutation" } else { " chunking" }),
+    seed - seedBase,
+    { ->
+      val r = newRng(seed)
+      val server = role == "server"
+      val streams = clientStreamCount(r)
+      val kind = rnd(r, 4)
+      val valid = if server { genServerScript(r) } else { genClientScript(r, streams) }
+      val input = if mutated { if kind == 0 { genRawFrames(r, server) } else { mutate(r, valid) } } else { valid }
+      val whole = driveRun(r, if server { newServer() } else { newClientWithStreams(streams) }, input, 0)
+      var mode = 1
+      while mode <= 3 {
+        val run = driveRun(r, if server { newServer() } else { newClientWithStreams(streams) }, input, mode)
+        assertSameRun(whole, run, "chunk mode " + mode.toString())
+        mode = mode + 1
+      }
+      if not mutated {
+        assertFalse(whole.failed, "a valid script never fails the connection")
+        assertEqualInt(whole.consumed, input.length, "a valid script is consumed whole")
+      }
+    }
+  )
+}
+
 func chunkingInvariance(role: in String, seedBase: in Int, mutated: in Bool): Unit {
   var it = 0
   while it < iterations() {
-    val seed = baseSeed() + seedBase + it
-    runCase(
-      role + (if mutated { " mutation" } else { " chunking" }),
-      seed,
-      { ->
-        val r = newRng(seed)
-        val server = role == "server"
-        val streams = clientStreamCount(r)
-        val kind = rnd(r, 4)
-        val valid = if server { genServerScript(r) } else { genClientScript(r, streams) }
-        val input = if mutated { if kind == 0 { genRawFrames(r, server) } else { mutate(r, valid) } } else { valid }
-        val whole = driveRun(r, if server { newServer() } else { newClientWithStreams(streams) }, input, 0)
-        var mode = 1
-        while mode <= 3 {
-          val run = driveRun(r, if server { newServer() } else { newClientWithStreams(streams) }, input, mode)
-          assertSameRun(whole, run, "chunk mode " + mode.toString())
-          mode = mode + 1
-        }
-        if not mutated {
-          assertFalse(whole.failed, "a valid script never fails the connection")
-          assertEqualInt(whole.consumed, input.length, "a valid script is consumed whole")
-        }
-      }
-    )
+    chunkingCase(role, seedBase, baseSeed() + seedBase + it, mutated)
     it = it + 1
   }
 }
 
 test "server role: valid scripts are chunking-invariant and never fail" {
   chunkingInvariance("server", 4000, false)
+}
+
+// A seed the nightly long run found failing (#10479): the server script
+// generator sent more DATA than the connection receive window allows, which
+// the engine rightly refuses with FLOW_CONTROL_ERROR.
+test "server role: a script stays within the connection receive window" {
+  chunkingCase("server", 4000, 36306736, false)
 }
 
 test "client role: valid scripts are chunking-invariant and never fail" {
