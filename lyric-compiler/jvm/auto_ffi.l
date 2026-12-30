@@ -1814,9 +1814,7 @@ pub func hostMemberSigDescsOfExternJvm(
     if isProperty {
       for f in ci.fields {
         if f.name == member {
-          found.add(
-            JvmMemberSigDesc(isStatic = f.isStatic, params = newList(), ret = f.descriptor, isField = true)
-          )
+          found.add(JvmMemberSigDesc(isStatic = f.isStatic, params = newList(), ret = f.descriptor, isField = true))
         }
       }
     } else if isCtor {

@@ -16302,7 +16302,10 @@ func hostFieldWritePlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[Ho
     case None -> return None
   }
   val asmPath = match Mdr.assemblyForType(cctx.metadataTypeIndex, q.clrFqn) {
-    case Some(asmName) -> match mapGet(cctx.metadataPathIndex, asmName) { case Some(p) -> p; case None -> return None }
+    case Some(asmName) -> match mapGet(cctx.metadataPathIndex, asmName) {
+      case Some(p) -> p
+      case None -> return None
+    }
     case None -> return None
   }
   val fi = match Mdr.findFieldExtern(asmPath, q.clrFqn, q.name) { case Some(f) -> f; case None -> return None }
@@ -16310,7 +16313,10 @@ func hostFieldWritePlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[Ho
     return None
   }
   val fty = match resolvedSigToMsil(cctx, fi.fieldType) { case Some(t) -> t; case None -> return None }
-  val coercion = match externSetterCoercion(cctx, q.argTys[0], fi.fieldType, fty) { case Some(c) -> c; case None -> return None }
+  val coercion = match externSetterCoercion(cctx, q.argTys[0], fi.fieldType, fty) {
+    case Some(c) -> c
+    case None -> return None
+  }
   val tRefRow = internExternTypeRefMsil(cctx, assemblyForTypeMsil(cctx, q.clrFqn), q.clrFqn)
   val fldSig = buildFieldSigWithCtx(fty, cctx.lctx)
   val frRow = ctxAddMemberRef(cctx.lctx, tRefRow, q.name, "autoffi_ifld_" + q.clrFqn + "." + q.name, fldSig)
