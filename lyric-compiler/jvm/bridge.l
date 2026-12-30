@@ -4096,7 +4096,10 @@ pub func compileProjectToJarBundledWithRestored(
     pipeCollectFileTemplates(
       toBundle[ati],
       allTemplates,
-      match mapGet(pkgFilesByName, dottedPath(toBundle[ati].packageDecl.path)) { case Some(o) -> o; case None -> newList() }
+      match mapGet(pkgFilesByName, dottedPath(toBundle[ati].packageDecl.path)) {
+        case Some(o) -> o
+        case None -> newList()
+      }
     )
     ati = ati + 1
   }
@@ -4546,7 +4549,10 @@ pub func compileProjectToJarBundledWithRestored(
     collectFileSigsSeeded(
       callsiteEntriesOnly(m.file),
       registry,
-      ownAwareExternTypes(m.file, externSeedForFileCached(m.file, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache))
+      ownAwareExternTypes(
+        m.file,
+        externSeedForFileCached(m.file, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+      )
     )
   }
   val userFileName = match mapGet(pkgPathByName, dottedPath(uf.packageDecl.path)) { case Some(p) -> p; case None -> "" }
