@@ -1381,7 +1381,7 @@ func buildUnionEqShape(
     val ftys = unionCaseFieldTypes(tbl, scratch, uc, ud.name, gnames, sym.originPackage)
     val shapes: List[EqShape] = newList()
     for ft in ftys {
-      match buildEqShape(tbl, span, substituteTyParams(ft, gnames, targs), depth + 1) {
+      match buildEqShape(tbl, span, substituteTyParamsOwned(ft, gnames, ownersOfKey(gnames, ud.name), targs), depth + 1) {
         case Err(bad) -> return Err(error = bad)
         case Ok(sh) -> shapes.add(sh)
       }
