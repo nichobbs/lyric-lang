@@ -34,6 +34,8 @@ record Ctx {
   nextNode: List[Int]
   nextLocal: List[Int]
   used: List[TSymEntry]
+  /// The calls replaced by a check-then-call block, by the block's node id.
+  rewritten: Map[Int, TExpr]
 }
 
 func firstNodeId(): Int {
@@ -296,7 +298,11 @@ func placeRead(c: in Ctx, p: in TPlace, sp: in Span): TExpr {
     case PlLocal(local) -> XLocal(local = local)
     case PlGlobal(sym) -> XGlobal(sym = sym, typeArgs = newList())
     case PlField(recv, field) -> XField(recv = stableCopy(c, recv), field = field)
-    case PlIndex(recv, idx, how) -> XIndex(recv = stableCopy(c, recv), idx = stableCopy(c, idx), how = how)
+    case PlIndex(recv, idx, how) -> XIndex(
+      recv = stableCopy(c, recv),
+      idx = stableCopy(c, idx),
+      how = how
+    )
   }
   TExpr(id = node(c), ty = p.ty, span = sp, kind = kind)
 }
@@ -359,9 +365,43 @@ func rewriteCall(c: in Ctx, it: in DefPathInterner, entries: in Map[Int, Entry],
         )
         addUsed(c, entry.preSym)
         addUsed(c, entry.bodySym)
+        c.rewritten[e.id.id] = e
         TExpr(id = e.id, ty = e.ty, span = e.span, kind = XBlock(stmts = stmts, tail = Some(value = call)))
       }
       case _ -> e
+    }
+    case XAwait(inner) -> awaitOutside(c, e, inner)
+    // The walker visits the call before this node, so a rewritten operand is already recorded.
+    // A `spawn` keeps the callee's own check: its operand has to stay a call.
+    case XSpawn(inner) -> match mapGet(c.rewritten, inner.id.id) {
+      case Some(call) -> e.copy(kind = XSpawn(inner = call))
+      case None -> e
+    }
+    case _ -> e
+  }
+}
+
+// `await` of a rewritten call becomes the check followed by the `await` of the body call.
+func awaitOutside(c: in Ctx, e: in TExpr, inner: in TExpr): TExpr {
+  if not c.rewritten.containsKey(inner.id.id) {
+    return e
+  }
+  match inner.kind {
+    case XBlock(stmts, tail) -> match tail {
+      case Some(call) -> e.copy(
+        kind = XBlock(
+          stmts = stmts,
+          tail = Some(
+            value = TExpr(
+              id = node(c),
+              ty = e.ty,
+              span = e.span,
+              kind = XAwait(inner = call)
+            )
+          )
+        )
+      )
+      case None -> e
     }
     case _ -> e
   }
@@ -434,7 +474,14 @@ pub func rewriteCallsites(
     nextLocal.add(firstLocalId())
     val caller: List[String] = newList()
     caller.add("")
-    val c = Ctx(pkg = caller, files = filesOf(pb), nextNode = nextNode, nextLocal = nextLocal, used = newList())
+    val c = Ctx(
+      pkg = caller,
+      files = filesOf(pb),
+      nextNode = nextNode,
+      nextLocal = nextLocal,
+      used = newList(),
+      rewritten = newMap()
+    )
     val w = newWalker({ x: TExpr -> None }, { x: TExpr -> rewriteCall(c, interner, entries, x) })
     val rewrite = { f: TFnDecl ->
       c.pkg[0] = packageOf(interner, f.sym)

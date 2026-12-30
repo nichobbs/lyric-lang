@@ -13,7 +13,7 @@
 //! The precondition entry takes an `inout` parameter by value, since a `requires:` only reads it, and leaves an
 //! `out` parameter out, since it has no value before the body runs.
 //!
-//! Not expanded (they keep the in-callee check only): async functions, functions without a body (`@axiom`,
+//! Not expanded (they keep the in-callee check only): async generators, functions without a body (`@axiom`,
 //! `@externTarget`), functions whose `requires:` mentions an `out` parameter, and members of types.
 package Lyric.CallsiteExpand
 
@@ -22,7 +22,7 @@ import Std.Collections
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Expand
-import Lyric.ContractElaborator.{anyInExpr}
+import Lyric.ContractElaborator.{anyInBlock, anyInExpr}
 
 /// The name of the precondition entry of `name`.
 pub func preName(name: in String): String {
@@ -37,9 +37,19 @@ pub func bodyName(name: in String): String {
 /// The extra parameter of a precondition entry: the caller's call site.
 pub val siteParam: String = "__lyric_site"
 
+// An `async func` that yields is a generator: a call of it is the iterable of a `for`, so it cannot be split.
+func yields(decl: in FunctionDecl): Bool {
+  val isYield = { e: Expr -> match e.kind { case EYield(_) -> true; case _ -> false } }
+  match decl.body {
+    case Some(FBBlock(blk)) -> anyInBlock(blk, isYield)
+    case Some(FBExpr(e)) -> anyInExpr(e, isYield)
+    case None -> false
+  }
+}
+
 /// Whether `decl`, declared `pub`, gets the two entry points.
 pub func expandable(decl: in FunctionDecl): Bool {
-  if decl.isAsync or not isSome(decl.body) or decl.name.startsWith("__") or decl.name.contains(".") {
+  if (decl.isAsync and yields(decl)) or not isSome(decl.body) or decl.name.startsWith("__") or decl.name.contains(".") {
     return false
   }
   for a in decl.annotations {
@@ -134,6 +144,7 @@ func preDecl(decl: in FunctionDecl): FunctionDecl {
     docComments = newList(),
     annotations = newList(),
     visibility = None,
+    isAsync = false,
     name = preName(decl.name),
     params = params,
     ret = None,
