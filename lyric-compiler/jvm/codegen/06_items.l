@@ -426,7 +426,6 @@ func tirFirstRecordMethod(
   TirLower.tirTryMethod(tir[0], env, recordName, fn.name, fn.name, paramTypes, retTy, false)
 }
 
-/// The owner an `impl` member is labelled with in the typed-IR census: the target class without its package.
 /// The class the members of `decl` belong to: the target's own class, or for another package's type the holder
 /// class in `pkgName` named after the target as written (`implClassNameJvm`), which the typed IR's calls name.
 func implTargetClassJvm(file: in SourceFile, decl: in ImplDecl, pkgName: in String): String {
@@ -442,6 +441,7 @@ func implTargetClassJvm(file: in SourceFile, decl: in ImplDecl, pkgName: in Stri
   pkgName + "/" + TirLower.implClassNameJvm(written, TirLower.dottedOfJvmPath(pkgName))
 }
 
+/// The owner an `impl` member is labelled with in the typed-IR census: the target class without its package.
 func implOwnerName(pkgName: in String, targetClass: in String): String {
   if startsWith(targetClass, pkgName + "/") {
     substring(targetClass, pkgName.length + 1)
