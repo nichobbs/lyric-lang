@@ -684,6 +684,7 @@ for target in "${targets[@]}"; do
   esac
   status=$?
   set -e
+  # App/app.l:10 is the `fill(0, got)` line of the program above.
   if [[ $status -eq 0 ]] || ! grep -qx "got 5" "$work/run.log" ||
     ! grep -q "PreconditionViolated: Money.fill requires n > 0, declared at Money/money.l:$line (called at App/app.l:10:" "$work/run.log"; then
     echo "::error::out caller-check on --target $target: expected the caller's line (exit $status)" >&2
@@ -729,6 +730,110 @@ for target in "${targets[@]}"; do
   if [[ $status -eq 0 ]] || [[ $(grep -cx "picked" "$work/run.log") -ne 1 ]] ||
     ! grep -q "PreconditionViolated: Money.fill requires n > 0" "$work/run.log" || grep -q "called at App/app.l" "$work/run.log"; then
     echo "::error::unstable-place caller-check on --target $target: expected the callee's own check (exit $status)" >&2
+    cat "$work/run.log" >&2
+    fail=1
+  fi
+done
+
+# An `async` function is checked at the caller; a `spawn` of one keeps its own check (#10393).
+cat >> "$work/caller/src/money/money.l" <<'EOF2'
+
+pub async func later(k: Int): Int
+  requires: k > 0
+{
+  k + 1
+}
+EOF2
+line=$(grep -n "requires: k > 0" "$work/caller/src/money/money.l" | tail -1 | cut -d: -f1)
+cat > "$work/caller/src/app/app.l" <<'EOF2'
+package App
+
+import Std.Core
+import Money
+
+func main(): Int {
+  println("got ${await later(4)}")
+  scope {
+    val t = spawn later(5)
+    println("spawned ${await t}")
+  }
+  println("bare ${later(6)}")
+  println("bad ${await later(0)}")
+  return 0
+}
+EOF2
+for target in "${targets[@]}"; do
+  rm -rf "$work/caller/bin"
+  if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+    echo "::error::async caller-check build failed on --target $target" >&2
+    cat "$work/build.log" >&2
+    fail=1
+    continue
+  fi
+  set +e
+  case "$target" in
+    dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+    jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+    native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+  esac
+  status=$?
+  set -e
+  if [[ $status -eq 0 ]] || ! grep -qx "got 5" "$work/run.log" || ! grep -qx "spawned 6" "$work/run.log" ||
+    ! grep -qx "bare 7" "$work/run.log" ||
+    ! grep -q "PreconditionViolated: Money.later requires k > 0, declared at Money/money.l:$line (called at App/app.l:13:" "$work/run.log"; then
+    echo "::error::async caller-check on --target $target: expected the caller's line (exit $status)" >&2
+    cat "$work/run.log" >&2
+    fail=1
+  fi
+done
+
+# A method of a `pub` record is checked at the caller too (#10393).
+cat >> "$work/caller/src/money/money.l" <<'EOF2'
+
+pub record Till {
+  cash: Int
+
+  func take(self: in Till, q: in Int): Int
+    requires: q <= self.cash
+  {
+    cash - q
+  }
+}
+EOF2
+line=$(grep -n "requires: q <= self.cash" "$work/caller/src/money/money.l" | tail -1 | cut -d: -f1)
+cat > "$work/caller/src/app/app.l" <<'EOF2'
+package App
+
+import Std.Core
+import Money
+
+func main(): Int {
+  val t = Till(cash = 10)
+  println("left ${t.take(4)}")
+  println("bad ${t.take(11)}")
+  return 0
+}
+EOF2
+for target in "${targets[@]}"; do
+  rm -rf "$work/caller/bin"
+  if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+    echo "::error::method caller-check build failed on --target $target" >&2
+    cat "$work/build.log" >&2
+    fail=1
+    continue
+  fi
+  set +e
+  case "$target" in
+    dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+    jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+    native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+  esac
+  status=$?
+  set -e
+  # App/app.l:9 is the `t.take(11)` line of the program above.
+  if [[ $status -eq 0 ]] || ! grep -qx "left 6" "$work/run.log" ||
+    ! grep -q "PreconditionViolated: Money.Till.take requires q <= self.cash, declared at Money/money.l:$line (called at App/app.l:9:" "$work/run.log"; then
+    echo "::error::method caller-check on --target $target: expected the caller's line (exit $status)" >&2
     cat "$work/run.log" >&2
     fail=1
   fi

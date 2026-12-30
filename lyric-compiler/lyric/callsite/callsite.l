@@ -13,7 +13,7 @@
 //! The precondition entry takes an `inout` parameter by value, since a `requires:` only reads it, and leaves an
 //! `out` parameter out, since it has no value before the body runs.
 //!
-//! Not expanded (they keep the in-callee check only): async functions, functions without a body (`@axiom`,
+//! Not expanded (they keep the in-callee check only): async generators, functions without a body (`@axiom`,
 //! `@externTarget`), functions whose `requires:` mentions an `out` parameter, and members of types.
 package Lyric.CallsiteExpand
 
@@ -22,7 +22,7 @@ import Std.Collections
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Expand
-import Lyric.ContractElaborator.{anyInExpr}
+import Lyric.ContractElaborator.{anyInBlock, anyInExpr}
 
 /// The name of the precondition entry of `name`.
 pub func preName(name: in String): String {
@@ -37,9 +37,19 @@ pub func bodyName(name: in String): String {
 /// The extra parameter of a precondition entry: the caller's call site.
 pub val siteParam: String = "__lyric_site"
 
+// An `async func` that yields is a generator: a call of it is the iterable of a `for`, so it cannot be split.
+func yields(decl: in FunctionDecl): Bool {
+  val isYield = { e: Expr -> match e.kind { case EYield(_) -> true; case _ -> false } }
+  match decl.body {
+    case Some(FBBlock(blk)) -> anyInBlock(blk, isYield)
+    case Some(FBExpr(e)) -> anyInExpr(e, isYield)
+    case None -> false
+  }
+}
+
 /// Whether `decl`, declared `pub`, gets the two entry points.
 pub func expandable(decl: in FunctionDecl): Bool {
-  if decl.isAsync or not isSome(decl.body) or decl.name.startsWith("__") or decl.name.contains(".") {
+  if (decl.isAsync and yields(decl)) or not isSome(decl.body) or decl.name.startsWith("__") or decl.name.contains(".") {
     return false
   }
   for a in decl.annotations {
@@ -134,6 +144,7 @@ func preDecl(decl: in FunctionDecl): FunctionDecl {
     docComments = newList(),
     annotations = newList(),
     visibility = None,
+    isAsync = false,
     name = preName(decl.name),
     params = params,
     ret = None,
@@ -159,15 +170,88 @@ func bodyDecl(decl: in FunctionDecl): FunctionDecl {
   )
 }
 
-/// `file` with the two entry points of every expandable `pub` function appended. Each generated node takes a span of its
+// A record's methods take the type's visibility; a method is split when it has a `self` receiver and its record is not
+// generic.
+func splittableMethod(fn: in FunctionDecl): Bool {
+  fn.params.count >= 1 and fn.params[0].name == "self" and expandable(fn)
+}
+
+// `fn`'s two entry points, each with a span of its own.
+func entryDecls(
+  file: in SourceFile, fn: in FunctionDecl, base: in Int, at: in Span, origins: in Map[String, Span]
+): List[FunctionDecl] {
+  val batch: List[Item] = newList()
+  for d in [preDecl(fn), bodyDecl(fn)] {
+    batch.add(
+      Item(docComments = newList(), annotations = newList(), visibility = None, kind = IFunc(decl = d), span = at)
+    )
+  }
+  val res: List[FunctionDecl] = newList()
+  // Keeping source lines: a violated clause reports where it is declared.
+  for g in respanGenerated(file, batch, base, at, origins, true) {
+    match g.kind {
+      case IFunc(d) -> res.add(d)
+      case _ -> ()
+    }
+  }
+  res
+}
+
+func withEntryMethods(
+  file: in SourceFile, decl: in RecordDecl, base: in Int, origins: in Map[String, Span]
+): Option[RecordDecl] {
+  if isSome(decl.generics) {
+    return None
+  }
+  val members: List[RecordMember] = newList()
+  var added = false
+  for m in decl.members {
+    members.add(m)
+  }
+  for m in decl.members {
+    match m {
+      case RMFunc(fn) -> if splittableMethod(fn) {
+        for d in entryDecls(file, fn, base, fn.span, origins) {
+          members.add(RMFunc(fn = d))
+        }
+        added = true
+      }
+      case _ -> ()
+    }
+  }
+  if added {
+    Some(value = decl.copy(members = members))
+  } else {
+    None
+  }
+}
+
+/// `file` with the two entry points of every expandable `pub` function and `pub` record method appended. Each generated node takes a span of its
 /// own that maps back to the function that caused it (D370), recorded in `origins`.
 pub func expandEntries(file: in SourceFile, origins: in Map[String, Span]): SourceFile {
   val items: List[Item] = newList()
-  for it in file.items {
-    items.add(it)
-  }
   var added = false
   val base = generatedSpanBase(file)
+  for it in file.items {
+    val public = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
+    val record = match it.kind {
+      case IRecord(d) -> Some(value = d)
+      case IExposedRec(d) -> Some(value = d)
+      case _ -> None
+    }
+    val withMethods = match record {
+      case Some(d) -> if public { withEntryMethods(file, d, base, origins) } else { None }
+      case None -> None
+    }
+    match withMethods {
+      case Some(d) -> {
+        val kind = match it.kind { case IExposedRec(_) -> IExposedRec(decl = d); case _ -> IRecord(decl = d) }
+        items.add(it.copy(kind = kind))
+        added = true
+      }
+      case None -> items.add(it)
+    }
+  }
   for it in file.items {
     match it.kind {
       case IFunc(decl) -> {

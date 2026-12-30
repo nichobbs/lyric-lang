@@ -1870,24 +1870,15 @@ test "function returning non-generic alias over Result matches correctly downstr
 // ─── Regression: cross-package `pub alias` still resolves after #6404/#6413
 // retired the file-scoped `Lyric.TypeAliasResolve` pre-pass's older,
 // narrower per-site cousin (D-progress-748/D-progress-752) ────────────────
-// `Lyric.TypeAliasResolve` resolves `alias` references structurally, but it
-// only ever walks ONE already-parsed `SourceFile` — `resolveTypeAliasesMsil`
-// runs per-package, in isolation, before any sibling package's file exists
-// in memory (Phase 1a of `compileProjectToMsilWithRestoredAndVersion`). A
-// package B referencing package A's `pub alias` (bare, via `import A`, OR
-// fully qualified `A.Alias`) can therefore ONLY resolve through MSIL's
-// OLDER `cctx.aliasTargets` mechanism (`registerTypeAliasMsil`, populated
-// by Phase 3's `addPackageTokens` loop running for EVERY package before
-// Phase 4 codegens ANY of them) — #6413 audited this and kept it rather
-// than deleting it as "redundant" with the pre-pass. This test pins BOTH
-// the bare-name AND the return-type-flow shapes for a NON-function alias
-// (`pub alias Meters = Long`, package Kernel) referenced from a sibling
-// package (App): a bare local annotation, a bare function return type, and
-// arithmetic on a value bigger than Int32's range (proving `Meters` erased
-// to the real 64-bit `Long` representation rather than falling through to a
-// bogus in-package `MClass("...Meters")` guess, which would fail to BUILD,
-// not merely miscompute).
-test "cross-package non-function `pub alias` resolves via cctx.aliasTargets (#6413)" {
+// A package referencing another package's `pub alias` (bare, via `import A`, or
+// fully qualified `A.Alias`) takes the checker's resolved type, since the typed
+// IR carries no alias name (#6413).  This pins both the bare-name and the
+// return-type-flow shapes for a non-function alias (`pub alias Meters = Long`,
+// package Kernel) referenced from a sibling package (App): a local annotation, a
+// function return type, and arithmetic on a value past Int32's range, which
+// proves `Meters` is the 64-bit `Long` and not a bogus in-package
+// `MClass("...Meters")`, which would fail to build.
+test "cross-package non-function `pub alias` resolves to its target (#6413)" {
   val packages: List[ProjectPackagePayload] = newList()
   packages.add(
     mkPkg(

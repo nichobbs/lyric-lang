@@ -54,6 +54,10 @@ on:
       - 'lyric-compiler/lyric/cli/**'
       - 'lyric-stdlib/std/_kernel_native/**'
       - 'scripts/ci/windows-native-*.sh'
+      - 'scripts/ci/native-satellite-cross-e2e.sh'
+      - 'lyric-compiler/lyric/satellites.l'
+      - 'lyric-compiler/lyric/manifest.l'
+      - 'lyric-compiler/lyric/lockfile/**'
       - 'scripts/ci/access-platform-e2e.sh'
       - 'scripts/ci/uia-smoke.ps1'
       - 'scripts/ci/build-accesskit.sh'
@@ -274,8 +278,65 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: gh release upload "$RELEASE_TAG" "$ARCHIVE" --repo "${{ github.repository }}" --clobber
 
+  # docs/76 N-P4: a native library published here, on Linux x86-64, and consumed on the hosts below.
+  cross-satellites:
+    needs: [managed]
+    if: inputs.release_tag == ''
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          global-json-file: bootstrap/global.json
+
+      - name: Download managed compiler closure
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: managed-stage2
+          path: managed
+
+      - name: Install the native AOT toolchain
+        run: bash scripts/ci/install-tool.sh aot-prereqs
+
+      - name: Publish self-contained AOT binary (linux-x64)
+        shell: bash
+        working-directory: bootstrap
+        run: |
+          set -euo pipefail
+          STAGE="$GITHUB_WORKSPACE/managed/lib"
+          test -f "$STAGE/Lyric.Stdlib.dll" || { echo "::error::Lyric.Stdlib.dll not found in managed artifact"; exit 1; }
+          dotnet publish src/Lyric.Cli.Aot/Lyric.Cli.Aot.csproj \
+            --configuration Release \
+            --runtime linux-x64 \
+            --self-contained true \
+            -p:PublishSingleFile=true \
+            -p:Version=0.0.0-dryrun \
+            -p:StageDir="$STAGE" \
+            --output publish/linux-x64
+          out=publish/linux-x64
+          mkdir -p "$out/lib"
+          cp "$STAGE"/Lyric.Stdlib*.dll "$out/lib/"
+          echo "LYRIC_BIN=$GITHUB_WORKSPACE/bootstrap/$out/lyric" >> "$GITHUB_ENV"
+
+      - name: Cross-publish a native library
+        shell: bash
+        run: bash scripts/ci/native-satellite-cross-e2e.sh publish cross-satellites
+
+      - name: Upload the published feed
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: cross-satellites
+          if-no-files-found: error
+          retention-days: 7
+          path: cross-satellites
+
   native-tests:
-    needs: [windows]
+    needs: [windows, cross-satellites]
     # A release only attaches the archive; the native suite gates pull
     # requests and dry runs.
     if: inputs.release_tag == ''
@@ -330,6 +391,16 @@ jobs:
       - name: Native suite (x86_64-pc-windows-msvc)
         shell: bash
         run: bash scripts/ci/windows-native-tests.sh
+
+      - name: Download the cross-published feed
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: cross-satellites
+          path: cross-satellites
+
+      - name: Consume a library published on Linux x86-64
+        shell: bash
+        run: bash scripts/ci/native-satellite-cross-e2e.sh consume cross-satellites
 
   # docs/67 G9: the G4-G7 graphics examples on Windows (SDL3 and wgpu-native
   # from their pinned Windows archives, FreeType and HarfBuzz built from

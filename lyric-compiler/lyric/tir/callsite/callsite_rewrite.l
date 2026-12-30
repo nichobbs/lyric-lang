@@ -34,6 +34,8 @@ record Ctx {
   nextNode: List[Int]
   nextLocal: List[Int]
   used: List[TSymEntry]
+  /// The calls replaced by a check-then-call block, by the block's node id.
+  rewritten: Map[Int, TExpr]
 }
 
 func firstNodeId(): Int {
@@ -44,7 +46,7 @@ func firstLocalId(): Int {
   1300000000
 }
 
-// `(package, simple name)` of a DefPath key `Pkg::name(params)`, or None for a member of a type.
+// `(package, name)` of a DefPath key; the name of a member keeps its type, `Type::name`.
 func keyParts(key: in String): Option[(String, String)] {
   val sep = indexOfSep(key)
   if sep < 0 {
@@ -59,11 +61,7 @@ func keyParts(key: in String): Option[(String, String)] {
     }
     i = i + 1
   }
-  val name = key.substring(sep + 2, cut - sep - 2)
-  if name.contains("::") {
-    return None
-  }
-  Some(value = (key.substring(0, sep), name))
+  Some(value = (key.substring(0, sep), key.substring(sep + 2, cut - sep - 2)))
 }
 
 func indexOfSep(key: in String): Int {
@@ -75,6 +73,23 @@ func indexOfSep(key: in String): Int {
     i = i + 1
   }
   -1
+}
+
+// The type part of a member's name, separator included, or "".
+func ownerPart(name: in String): String {
+  var at = 0
+  var i = 0
+  while i + 1 < name.length {
+    if name.substring(i, 2) == "::" {
+      at = i + 2
+    }
+    i = i + 1
+  }
+  name.substring(0, at)
+}
+
+func leafName(name: in String): String {
+  name.substring(ownerPart(name).length, name.length - ownerPart(name).length)
 }
 
 func symEntryOf(pb: in PackageBuild, sym: in SymbolId): Option[TSymEntry] {
@@ -97,9 +112,9 @@ func collectEntries(it: in DefPathInterner, pkgs: in List[PackageBuild]): Map[In
     for f in pb.pkg.funcs {
       match simpleName(it, f.sym) {
         case Some(n) -> {
-          if n.startsWith(preName("")) {
+          if leafName(n).startsWith(preName("")) {
             pres.add(f)
-          } else if n.startsWith(bodyName("")) {
+          } else if leafName(n).startsWith(bodyName("")) {
             bodies.add(f)
           } else {
             originals.add(f)
@@ -113,8 +128,10 @@ func collectEntries(it: in DefPathInterner, pkgs: in List[PackageBuild]): Map[In
     }
     for f in originals {
       val name = match simpleName(it, f.sym) { case Some(n) -> n; case None -> continue }
-      val pre = helperOf(it, pres, preName(name), f, valueParams(f), 1)
-      val body = helperOf(it, bodies, bodyName(name), f, f.params, 0)
+      val owner = ownerPart(name)
+      val leaf = leafName(name)
+      val pre = helperOf(it, pres, owner + preName(leaf), f, valueParams(f), 1)
+      val body = helperOf(it, bodies, owner + bodyName(leaf), f, f.params, 0)
       match pre {
         case Some(p) -> match body {
           case Some(b) -> match symEntryOf(pb, p.sym) {
@@ -296,7 +313,11 @@ func placeRead(c: in Ctx, p: in TPlace, sp: in Span): TExpr {
     case PlLocal(local) -> XLocal(local = local)
     case PlGlobal(sym) -> XGlobal(sym = sym, typeArgs = newList())
     case PlField(recv, field) -> XField(recv = stableCopy(c, recv), field = field)
-    case PlIndex(recv, idx, how) -> XIndex(recv = stableCopy(c, recv), idx = stableCopy(c, idx), how = how)
+    case PlIndex(recv, idx, how) -> XIndex(
+      recv = stableCopy(c, recv),
+      idx = stableCopy(c, idx),
+      how = how
+    )
   }
   TExpr(id = node(c), ty = p.ty, span = sp, kind = kind)
 }
@@ -359,9 +380,43 @@ func rewriteCall(c: in Ctx, it: in DefPathInterner, entries: in Map[Int, Entry],
         )
         addUsed(c, entry.preSym)
         addUsed(c, entry.bodySym)
+        c.rewritten[e.id.id] = e
         TExpr(id = e.id, ty = e.ty, span = e.span, kind = XBlock(stmts = stmts, tail = Some(value = call)))
       }
       case _ -> e
+    }
+    case XAwait(inner) -> awaitOutside(c, e, inner)
+    // The walker visits the call before this node, so a rewritten operand is already recorded.
+    // A `spawn` keeps the callee's own check: its operand has to stay a call.
+    case XSpawn(inner) -> match mapGet(c.rewritten, inner.id.id) {
+      case Some(call) -> e.copy(kind = XSpawn(inner = call))
+      case None -> e
+    }
+    case _ -> e
+  }
+}
+
+// `await` of a rewritten call becomes the check followed by the `await` of the body call.
+func awaitOutside(c: in Ctx, e: in TExpr, inner: in TExpr): TExpr {
+  if not c.rewritten.containsKey(inner.id.id) {
+    return e
+  }
+  match inner.kind {
+    case XBlock(stmts, tail) -> match tail {
+      case Some(call) -> e.copy(
+        kind = XBlock(
+          stmts = stmts,
+          tail = Some(
+            value = TExpr(
+              id = node(c),
+              ty = e.ty,
+              span = e.span,
+              kind = XAwait(inner = call)
+            )
+          )
+        )
+      )
+      case None -> e
     }
     case _ -> e
   }
@@ -385,7 +440,7 @@ func withClauseSites(it: in DefPathInterner, pb: in PackageBuild): PackageBuild 
   val files = filesOf(pb)
   val fns: List[TFnDecl] = newList()
   for f in pb.pkg.funcs {
-    val isPre = match simpleName(it, f.sym) { case Some(n) -> n.startsWith(preName("")); case None -> false }
+    val isPre = match simpleName(it, f.sym) { case Some(n) -> leafName(n).startsWith(preName("")); case None -> false }
     if isPre and f.precondTexts.count == f.preconds.count {
       val pkg = packageOf(it, f.sym)
       val texts: List[String] = newList()
@@ -434,7 +489,14 @@ pub func rewriteCallsites(
     nextLocal.add(firstLocalId())
     val caller: List[String] = newList()
     caller.add("")
-    val c = Ctx(pkg = caller, files = filesOf(pb), nextNode = nextNode, nextLocal = nextLocal, used = newList())
+    val c = Ctx(
+      pkg = caller,
+      files = filesOf(pb),
+      nextNode = nextNode,
+      nextLocal = nextLocal,
+      used = newList(),
+      rewritten = newMap()
+    )
     val w = newWalker({ x: TExpr -> None }, { x: TExpr -> rewriteCall(c, interner, entries, x) })
     val rewrite = { f: TFnDecl ->
       c.pkg[0] = packageOf(interner, f.sym)

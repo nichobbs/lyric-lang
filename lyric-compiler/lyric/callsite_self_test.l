@@ -106,10 +106,16 @@ test "an out parameter is left out of the check and passed by reference to the b
   assertFalse(isInMode(funcNamed(f, "__lyric_body_fill").params[1].mode), "the body takes the reference")
 }
 
+test "an async function gets a synchronous check and an async body" {
+  val f = expandOf("package P\n\npub async func later(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n")
+  assertFalse(funcNamed(f, "__lyric_pre_later").isAsync, "the check runs at the call")
+  assertTrue(funcNamed(f, "__lyric_body_later").isAsync, "the body stays async")
+}
+
 test "functions that cannot split keep only the in-callee check" {
   val f = expandOf(
     "package P\n\nfunc priv(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n\npub func noPre(a: Int): Int {\n  a\n}\n\n" +
-      "pub func byOut(a: out Int): Int\n  requires: a == 0\n{\n  a = 1\n  a\n}\n\npub async func later(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n\n" +
+      "pub func byOut(a: out Int): Int\n  requires: a == 0\n{\n  a = 1\n  a\n}\n\npub async func gen(a: Int): Int\n  requires: a > 0\n{\n  yield a\n}\n\n" +
       "@axiom\npub func ax(a: Int): Int\n  requires: a > 0\n"
   )
   for n in names(f) {

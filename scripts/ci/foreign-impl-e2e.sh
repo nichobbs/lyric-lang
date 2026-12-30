@@ -124,10 +124,16 @@ impl Named for Fi.Types.Tag {
   func name(): String = "named " + self.label
 }
 
+// The local `Tag` and `Fi.Types.Tag` are different impl targets (#10512).
+impl Named for Tag {
+  func name(): String = "own " + toString(self.n)
+}
+
 pub func shadowLine(): String {
   val own = Tag(n = 2)
   val foreign: Named = Fi.Types.Tag(label = "s")
-  foreign.name() + " " + toString(own.n)
+  val local: Named = own
+  foreign.name() + " " + local.name()
 }
 EOF
 }
@@ -236,7 +242,7 @@ boxed
 9
 boxed
 7
-named s 2
+named s own 2
 EOF
 
 mkdir -p "$work/one" "$work/dep/lib" "$work/dep/app"

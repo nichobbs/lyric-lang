@@ -2610,7 +2610,7 @@ pub record ShowHelpers {
 /// function).
 pub func pipeShowHelpersTir(interner: in DefPathInterner, builds: in List[TirBuild.PackageBuild]): ShowHelpers {
   val fns: Map[String, SymbolId] = newMap()
-  if not TirMono.holdsGenericToString(builds) {
+  if not TirMono.holdsGenericToString(builds) and not TirMono.holdsGenericEquality(builds) {
     return ShowHelpers(builds = builds, fns = fns)
   }
   val requests = TirMono.monoBundle(interner, builds).showRequests
@@ -2682,7 +2682,7 @@ func showHelpersIn(
   val byKey: Map[String, String] = newMap()
   for r in requests {
     match TirBuild.checkerTypeOf(tbl, r.ty) {
-      case Some(t) -> match showHelperFor(tbl, t) {
+      case Some(t) -> match if r.isEq { eqHelperFor(tbl, t) } else { showHelperFor(tbl, t) } {
         case Some(name) -> byKey.add(r.key, name)
         case None -> {
           if tirVerifyIrEnabled() {

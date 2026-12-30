@@ -1892,6 +1892,8 @@ test "the prebuilt standard library's directory does not depend on how a host sp
   assertEqual(nativeStdlibTriple("arm64-apple-macosx15.0.0"), "arm64-apple-darwin", "the macOS version")
   assertEqual(nativeStdlibTriple("x86_64-apple-darwin23.1.0"), "x86_64-apple-darwin", "darwin")
   assertEqual(nativeStdlibTriple("x86_64-pc-windows-msvc19.40.33811"), "x86_64-pc-windows-msvc", "Windows")
+  assertEqual(nativeStdlibTriple("wasm32-wasi"), "wasm32-wasip1", "the wasi spelling")
+  assertEqual(nativeStdlibTriple("wasm32-unknown-wasip1"), "wasm32-wasip1", "the vendor spelling")
 }
 
 test "a Windows triple other than x86_64-pc-windows-msvc stops the build (N0025)" {

@@ -613,8 +613,11 @@ interfaces and function values. The message is the clause's text plus
 and the call is rewritten only when the argument is a place that can be read for the check without effect (a local,
 global or field chain, indexed at most by a literal or local) and no later argument runs code; otherwise the callee's own
 check applies. An `out` parameter is left out of the precondition entry, its place meeting the same rule; a
-function whose `requires:` mentions an `out` parameter is not expanded. Restored libraries, members of types and
-`async` functions are tracked in #10393.
+function whose `requires:` mentions an `out` parameter is not expanded. An `async` function is checked at the call too: the precondition entry is synchronous and runs before the
+body's task is awaited; a `spawn` of one keeps the callee's own check, and async generators are not expanded.
+A method of a non-generic `pub` record with a `self` receiver is split the same way (the entries are hidden
+from the package interface). Restored libraries, `impl` methods and generic records' methods are tracked in
+#10393; protected-type members keep the callee's own check, since their state can only be read under the lock.
 
 docs/08 §6.1's premise order is unchanged; only who evaluates the
 precondition premise, and therefore what the failure reports, changes. The

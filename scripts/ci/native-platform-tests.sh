@@ -254,6 +254,7 @@ run_suite "inout-receiver-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/ci/inout-
 run_suite "hoisted-callee-cross-package-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/ci/hoisted-callee-cross-package-e2e.sh native
 # #6815 item 3(b): `lyric test --manifest --target native`.
 run_suite "native-stdlib-prebuilt-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/ci/native-stdlib-prebuilt-e2e.sh
+run_suite "native-stdlib-all-triples-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/ci/native-stdlib-all-triples-e2e.sh
 # docs/76 N-P0: the `lto` leg links with the platform's default linker on macOS (#10340).
 run_suite "native-prebuilt-link-e2e" env LYRIC_BIN="$lyric_bin" bash scripts/ci/native-prebuilt-link-e2e.sh
 # docs/76 N-P0, #10341: panic recovery through prebuilt library frames.

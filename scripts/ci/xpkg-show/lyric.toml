@@ -1,0 +1,10 @@
+[package]
+name = "XpkgShow"
+version = "0.1.0"
+[project]
+name = "XpkgShow"
+output = "single"
+output_assembly = "XpkgShow.dll"
+[project.packages]
+"XpkgShow.Lib" = "src/lib.l"
+"XpkgShow.App" = "src/app.l"

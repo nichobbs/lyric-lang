@@ -153,6 +153,17 @@ test "tuple: (a, b)" {
   assertEqual(toString(nested), "((1, 2), P(x = 3, y = 4))", "nested")
 }
 
+test "fixed array: [a, b]" {
+  val xs: array[3, Int] = [1, 2, 3]
+  assertEqual(toString(xs), "[1, 2, 3]", "ints")
+  val ps: array[2, P] = [P(x = 1, y = 2), P(x = 3, y = 4)]
+  assertEqual("${ps}", "[P(x = 1, y = 2), P(x = 3, y = 4)]", "records")
+  val grid: array[2, array[2, Int]] = [[1, 2], [3, 4]]
+  assertEqual(toString(grid), "[[1, 2], [3, 4]]", "nested")
+  assertEqual(toString(Box(v = xs)), "Box(v = [1, 2, 3])", "record field")
+  assertEqual(showIt(xs), "[1, 2, 3]", "through a type parameter")
+}
+
 test "List and slice: [a, b]" {
   val xs: List[Int] = newList()
   assertEqual(toString(xs), "[]", "empty list")

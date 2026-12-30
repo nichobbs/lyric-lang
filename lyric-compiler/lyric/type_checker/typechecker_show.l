@@ -25,6 +25,8 @@ func showKind(tbl: in SymbolTable, t: in Type): Int {
   match unrefine(t) {
     case TyTuple(_) -> 1
     case TySlice(_) -> 2
+    // A `slice` of the array is walked, so only a length known here has a renderer.
+    case TyArray(Some(_), _, _) -> 2
     case TyUser(tid, _, targs) -> {
       if targs.count == 1 and isStdCollectionsHostType(tbl, tid, "List") {
         return 2
@@ -106,7 +108,70 @@ func recordShowOperand(tbl: in SymbolTable, t: in Type, e: in Expr): Unit {
 /// `showHelperName` for the pipeline (D1093): the function rendering `t`, which a monomorphised instance
 /// stringifies at a type the checker saw only as a parameter.
 pub func showHelperFor(tbl: in SymbolTable, t: in Type): Option[String] {
-  showHelperName(tbl, t)
+  tbl.helperSpelling.add(true)
+  val name = showHelperName(tbl, t)
+  tbl.helperSpelling.removeAt(tbl.helperSpelling.count - 1)
+  name
+}
+
+/// The name of the function comparing two values of type `t` (`a == b`), creating it on first use: a monomorphised
+/// instance compares at a type the checker saw only as a parameter.  None when the host's own comparison is already right
+/// (`t` needs no `EqShape` and is no applied record), when `t` has no finite shape, or when `t` cannot be spelled.
+pub func eqHelperFor(tbl: in SymbolTable, t: in Type): Option[String] {
+  tbl.helperSpelling.add(true)
+  val name = eqHelperName(tbl, t)
+  tbl.helperSpelling.removeAt(tbl.helperSpelling.count - 1)
+  name
+}
+
+func eqHelperName(tbl: in SymbolTable, t: in Type): Option[String] {
+  val ut = unrefine(t)
+  val applied = match ut {
+    case TyUser(_, _, targs) -> targs.count > 0 and isStructuralEqRecord(tbl, ut)
+    case _ -> false
+  }
+  if not (applied or typeNeedsEqShape(tbl, ut)) {
+    return None
+  }
+  val sp = noSourceSpan()
+  match buildEqShape(tbl, sp, ut, 0) {
+    case Err(_) -> return None
+    case Ok(_) -> ()
+  }
+  val key = showTypeKey(tbl, ut)
+  val name = "__lyric_eqat_" + key
+  for h in tbl.showHelpers {
+    if h.name == name {
+      return Some(value = name)
+    }
+  }
+  val te = match typeExprForRef(tbl, ut, sp) { case Some(x) -> x; case None -> return None }
+  val params: List[Param] = newList()
+  params.add(covParam("a", te, sp))
+  params.add(covParam("b", te, sp))
+  val same = mkExpr(EBinop(op = BEq, lhs = covNameExpr("a", sp), rhs = covNameExpr("b", sp)), sp)
+  val stmts: List[Statement] = newList()
+  stmts.add(covStmt(SReturn(value = Some(value = same)), sp))
+  val noDocs: List[DocComment] = newList()
+  val noAnns: List[Annotation] = newList()
+  val noContracts: List[ContractClause] = newList()
+  tbl.showHelpers.add(
+    FunctionDecl(
+      docComments = noDocs,
+      annotations = noAnns,
+      visibility = None,
+      isAsync = false,
+      name = name,
+      generics = None,
+      params = params,
+      ret = Some(value = showPrimTypeExpr("Bool", sp)),
+      whereClause = None,
+      contracts = noContracts,
+      body = Some(value = FBBlock(block = Block(statements = stmts, span = sp))),
+      span = sp
+    )
+  )
+  Some(value = name)
 }
 
 // The name of the synthesized function rendering a `t`, creating it (and the
@@ -350,7 +415,12 @@ func showHelperBody(tbl: in SymbolTable, ty: in Type, te: in TypeExpr, sp: in Sp
     val loopBody: List[Statement] = newList()
     loopBody.add(showPartsAdd(showExprFor(tbl, elemTy, covNameExpr("e", sp), sp), sp))
     val elemPat = Pattern(kind = PBinding(name = "e", inner = None), span = sp)
-    stmts.add(covStmt(SFor(label = None, pat = elemPat, iter = x, body = Block(statements = loopBody, span = sp)), sp))
+    // `for` over an array needs the array lowering's site record, which a synthesised loop has none of (#8652).
+    val iter = match unrefine(ty) {
+      case TyArray(_, _, _) -> showMethodCall(x, "toSlice", newExprList(), sp)
+      case _ -> x
+    }
+    stmts.add(covStmt(SFor(label = None, pat = elemPat, iter = iter, body = Block(statements = loopBody, span = sp)), sp))
     stmts.add(showExprStmt(showJoined("[", "]", sp), sp))
   } else if kind == 3 {
     showMapBody(tbl, ty, stmts, sp)
@@ -679,6 +749,7 @@ func showTypeText(tbl: in SymbolTable, t: in Type): String {
     case TyPrim(pt) -> primName(pt)
     case TyTuple(elems) -> "Tuple" + showTypeListText(tbl, elems)
     case TySlice(e) -> "Slice" + showTypeListText(tbl, showSingleType(e))
+    case TyArray(Some(n), e, _) -> "Array" + toString(n) + showTypeListText(tbl, showSingleType(e))
     case TyUser(tid, name, args) -> {
       val pkg = match symTableTypeSymbolOf(tbl, tid) { case Some(sym) -> sym.originPackage; case None -> "" }
       pkg + "." + name + (if args.count > 0 { showTypeListText(tbl, args) } else { "" })

@@ -625,6 +625,10 @@ pub func mapWires(wires: in List[TWireDecl], f: in (TFnDecl) -> TFnDecl): List[T
   res
 }
 
+/// Whether `name` is a function the pipeline had the checker write for a generic body's `toString` or `==` (D1093,
+/// `showHelperFor`, `eqHelperFor`): it has no declaration in the source, only in the typed IR.
+pub func isPipelineHelperName(name: in String): Bool = name.startsWith("__lyric_str_") or name.startsWith("__lyric_eqat_")
+
 pub record TPackage {
   name: String
   symbols: List[TSymEntry]

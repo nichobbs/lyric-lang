@@ -1461,7 +1461,7 @@ func restoredFuncCallee(c: in LCtx, n: in TirFnName, found: in TirCallee, argCou
 /// A structural renderer the typed IR synthesises for a generic type (`__lyric_str_<type>`): a function with no AST copy, emitted from the
 /// typed IR into the class of the unit that calls it, as a closed instance is (D1304 stage 3, D1396).
 func isShowHelper(n: in TirFnName): Bool {
-  not n.isInstance and Str.startsWith(n.name, "__lyric_str_")
+  not n.isInstance and isPipelineHelperName(n.name)
 }
 
 func hostInstancesOf(unit: in TirUnitInput): Map[Int, Bool] {
@@ -13787,7 +13787,7 @@ func typeDescriptorClass(t: in JvmType): String {
 
 /// A function the checker or the contract elaborator synthesises into the AST after the TIR is built (D1006).
 pub func isAstOnlyHelper(name: in String): Bool {
-  Str.startsWith(name, "__lyric_str_") or Str.startsWith(name, "__lyric_cov_") or Str.startsWith(name, "__lyric_range_")
+  isPipelineHelperName(name) or Str.startsWith(name, "__lyric_cov_") or Str.startsWith(name, "__lyric_range_")
 }
 
 /// A function (`owner` "") or a member of the type `owner` called `name` that the typed IR did not lower and the lowering recorded no

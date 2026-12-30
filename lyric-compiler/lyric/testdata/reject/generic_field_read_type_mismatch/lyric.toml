@@ -1,0 +1,7 @@
+[package]
+name = "reject-generic-field-read-type-mismatch"
+version = "0.1.0"
+[project]
+name = "RejectGenericFieldReadTypeMismatch"
+[project.packages]
+"App" = "app"

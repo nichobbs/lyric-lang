@@ -524,6 +524,48 @@ unpack "$(find "$work/feed" -iname 'np.top.lyric-native.*.nupkg' | head -1)" "$w
 record="$work/top-sat/lyric-native/debug/Np.Top.native.toml"
 [ "$(grep -c '^version = "0.1.0"$' "$record")" = "2" ] || { cat "$record"; fail "the record lacks the versions"; }
 
+# A partial set (docs/76 §8.2 step 2): the index lists two satellites and the feed serves one, not the one this machine
+# links.  A native restore refuses it (B0085) and writes no lock; a dotnet restore, which builds nothing native,
+# downloads no satellite and succeeds.
+second=aarch64-unknown-linux-gnu
+[ "$host" = "$second" ] && second=x86_64-unknown-linux-gnu
+mkdir -p "$work/part/src" "$work/part-app"
+manifest Np.Part | sed 's/"Np.Pub"/"Np.Part"/' \
+  | sed "s/^publish_triples = .*/publish_triples = [\"$host\", \"$second\"]/" > "$work/part/lyric.toml"
+printf 'package Np.Part\n\npub func one(): Int {\n  1\n}\n' > "$work/part/src/lib.l"
+"$lyric_bin" build --manifest "$work/part/lyric.toml" >"$work/part.log" 2>&1 \
+  && LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/part/lyric.toml" --registry "$work/feed" \
+    --api-key local >>"$work/part.log" 2>&1 || fail "publishing Np.Part failed" "$work/part.log"
+cp -r "$work/feed" "$work/part-feed"
+find "$work/part-feed" -iname "np.part.lyric-native.$second*" -type d -prune -exec rm -rf {} +
+find "$work/part-feed" -iname "np.part.lyric-native.$second*.nupkg" -delete
+part_feed="$work/part-feed"
+command -v cygpath >/dev/null && part_feed="$(cygpath -w "$part_feed")"
+printf '<?xml version="1.0" encoding="utf-8"?>\n<configuration><packageSources><clear /><add key="local" value="%s" /></packageSources></configuration>\n' \
+  "$part_feed" > "$work/part-app/nuget.config"
+printf '[package]\nname = "Np.PartApp"\nversion = "0.1.0"\n\n[dependencies]\n"Np.Part" = "0.1.0"\n' \
+  > "$work/part-app/lyric.toml"
+kept_packages="$NUGET_PACKAGES"
+export NUGET_PACKAGES="$work/part-packages"
+command -v cygpath >/dev/null && NUGET_PACKAGES="$(cygpath -w "$NUGET_PACKAGES")"
+"$lyric_bin" restore --manifest "$work/part-app/lyric.toml" --target dotnet >"$work/part-dotnet.log" 2>&1 \
+  || fail "a dotnet restore of a partial set failed" "$work/part-dotnet.log"
+rm -f "$work/part-app/lyric.lock"
+for target in "--target native" ""; do
+  if "$lyric_bin" restore --manifest "$work/part-app/lyric.toml" $target >"$work/part-restore.log" 2>&1; then
+    fail "a partial satellite set was accepted (${target:-no --target})" "$work/part-restore.log"
+  fi
+  grep -i "B0085.*np\.part\.lyric-native\.$second" "$work/part-restore.log" >/dev/null \
+    || fail "B0085 does not name the missing satellite (${target:-no --target})" "$work/part-restore.log"
+  [ ! -e "$work/part-app/lyric.lock" ] || fail "a partial set was locked (${target:-no --target})" "$work/part-restore.log"
+done
+# A project that cannot build native downloads no satellite.
+printf '[package]\nname = "Np.PartApp"\nversion = "0.1.0"\ntargets = ["dotnet"]\n\n[dependencies]\n"Np.Part" = "0.1.0"\n' \
+  > "$work/part-app/lyric.toml"
+"$lyric_bin" restore --manifest "$work/part-app/lyric.toml" >"$work/part-managed.log" 2>&1 \
+  || fail "a restore of a dotnet-only project failed on a partial set" "$work/part-managed.log"
+export NUGET_PACKAGES="$kept_packages"
+
 tampered="$(find "$(satellite_dir)" -name 'libNp.Pub.a' | head -1)"
 printf 'x' >> "$tampered"
 if "$lyric_bin" restore --manifest "$work/app/lyric.toml" --target native --locked >"$work/tamper.log" 2>&1; then

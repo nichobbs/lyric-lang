@@ -354,12 +354,13 @@ version; NuGet versions are immutable. A published set can later be checked with
 
 1. reads `satellites.toml` from the main package. A package whose `targets`
    include native but has no index is an error;
-2. asks the feed whether **every** listed satellite exists at that version, and
-   refuses the dependency if any is missing (a partial set: deleted, unlisted
-   without content, or a feed mirror that copied only part);
-3. downloads the satellites for the triples the project builds (the host,
-   `[native].triple`, and `--triple`, as `restoreTriples` does for C
-   prebuilts) and refuses any whose content hash differs from the index;
+2. downloads **every** listed satellite at that version, and refuses the
+   dependency if any cannot be had (a partial set: deleted, unlisted without
+   content, or a feed mirror that copied only part);
+3. refuses a library that publishes no satellite for a triple the project
+   builds (the host, `[native].triple`, and `--triple`, as `restoreTriples`
+   does for C prebuilts), and any downloaded satellite whose content hash
+   differs from the index;
 4. writes the lock only if all of that succeeded.
 
 A build for a triple that was not restored says to run
@@ -597,8 +598,9 @@ satellite; it downloads each satellite back to check it before the main package 
 `lyric restore` records every published satellite in `lyric.lock` (lock format
 version 2, D1582) and, for a native or targetless restore, downloads and checks
 the ones the project's triples need (B0073 unreadable index, B0074 missing
-satellite, B0075 content mismatch). Downloading every listed satellite to check
-its existence comes with cross-compiled publishing (N-P4). `lyric build
+satellite, B0075 content mismatch). Step 2 is done by downloading every listed
+satellite, and verifying each, with the same sources and credentials as the
+dependencies themselves; a partial set is B0085 (D1656). `lyric build
 --target native` of an executable links the restored satellite of the target
 triple in the implicit variant of its profile, verified against the lock
 (B0074 to B0077); `lyric restore` follows a library's own dependencies and takes
@@ -607,6 +609,9 @@ triple in the implicit variant of its profile, verified against the lock
 
 The record names the library's own `version` and, on each `[[depends]]` entry, the version of the dependency it was
 compiled against; `B0068` names that version and, when the build knows it, the one the build has.
+
+CI publishes a library on Linux x86-64 with `scripts/ci/native-satellite-cross-e2e.sh` and links and runs it on macOS
+arm64, Linux arm64 and Windows.
 
 ### 12.3 N-P2 as built
 
@@ -618,11 +623,13 @@ its ThinLTO bitcode twin `libLyric.Stdlib.lto.a`, and a `<Pkg>.lyri` and
 all packages and splits the module into objects, so generic instances and
 literals are copied into each object that uses them.
 
-A native build uses the set in `lib/native-std/` beside the compiler (or in
+A release archive carries one set per supported triple, `wasm32-wasip1` included (Q-NP-006, D1583), all built by the
+archive's own compiler and its host's clang (Apple clang has no WebAssembly backend, so a macOS release uses
+Homebrew's `llvm@23`, the LLVM of the pinned wasi-sdk, for that one set). A native build uses the set in `lib/native-std/` beside the compiler (or in
 `LYRIC_NATIVE_STDLIB_DIR`) through the N-P1 path: the checker reads `Std.*` from
 the interfaces, generics are specialised from carried bodies, and only the
 program's import closure is loaded and initialised. Setting `LYRIC_STD_PATH`
-compiles the stdlib from source instead, as do wasm32 and shaped
+compiles the stdlib from source instead, as do shaped
 (`--shape`) builds and any triple with no set. A set that is incomplete, or was
 written by another compiler, is `B0070`. Each record holds the SHA-256 of both
 archives (`archive_sha256`, `lto_archive_sha256`), and the one a build links
@@ -644,8 +651,8 @@ Where this differs from §7:
   closure reaches it compiles the whole standard library from source. No
   standard library package is `source_only` (`Std.Buffer` was until #10368, and
   `native-stdlib-prebuilt-e2e.sh` checks it).
-- **Scope.** A release archive carries only its own host triple. wasm32 and
-  cross triples compile from source until N-P4, so releases keep `lib/std/`.
+- **Scope.** Every release archive carries a set for each supported triple; shaped builds still compile from source,
+  so releases keep `lib/std/`.
 - **Unbuildable packages.** The .NET-only kernels and what wraps them
   (`Std.Format`, `Std.FormatHost`, `Std.Regex`, `Std.RegexSafe`,
   `Std.RegexHost`, `Std.UnicodeHost`) are not in the set. A source build only

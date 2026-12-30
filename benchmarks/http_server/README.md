@@ -11,7 +11,7 @@ nightly job. The recorded numbers are in `docs/progress/2026-11-24-http-server-b
 | File | Role |
 |---|---|
 | `server.l` | The server under test over `Std.HttpServer` (the shared driver on dotnet and the JVM, the native kernel until docs/73 S5). Routes `GET /hello` ("ok") and `POST /echo`. A pool of `BENCH_WORKERS` (32) tasks pulls with `nextContext`. `BENCH_CERT`/`BENCH_KEY` make the listener TLS. |
-| `server_web.l` | The same routes through `lyric-web`, which serves over `Std.HttpServer` on every target. Built inside the lyric-web manifest. |
+| `server_web.l` | The same routes through `lyric-web`, which serves over `Std.HttpServer` on every target. Built inside the lyric-web manifest; `web_native/lyric.toml` builds it for `--target native`. |
 | `loadgen.l` | HTTP/1.1 load generator in Lyric over `Std.TcpHost` and `Std.Task` (runs on dotnet). Modes `keepalive`, `connclose`, `echo`, `idle`, `soak`. |
 | `ws_server.l`, `ws_clients.l` | B7: a `lyric-ws` broadcast server and a client fleet that measures delivery latency (build inside the lyric-ws manifest). |
 | `../../scripts/ci/http-server-benchmark.sh` | Driver: builds, starts the server, samples its RSS, threads and fds once a second, runs the scenarios, prints `target.scenario.key=value` lines. |

@@ -489,16 +489,10 @@ func addRecordLike(
   )
   for m in decl.members {
     match m {
-      case RMFunc(fn) -> addMethod(
-        bc,
-        acc,
-        frames,
-        Some(value = selfOfType(frame.owner, frame.names.count)),
-        path,
-        fn,
-        vis,
-        fileLevel
-      )
+      // The caller-side entry points (docs/70 §10.2) are not part of the record's surface.
+      case RMFunc(fn) -> if not fn.name.startsWith("__lyric_") {
+        addMethod(bc, acc, frames, Some(value = selfOfType(frame.owner, frame.names.count)), path, fn, vis, fileLevel)
+      }
       case _ -> ()
     }
   }

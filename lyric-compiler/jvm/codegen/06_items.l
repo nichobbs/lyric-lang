@@ -192,14 +192,6 @@ pub func setupStaticParamSlotsAndHolders(
   }
 }
 
-/// An absent host member, built where its type is known: a `None` written in the arm of a `match` over another `Option` is the
-/// scrutinee's own value to the stage-0 emitter, which then fails the cast to this `Option` at run time (#9621).  The emitter
-/// is fixed (D951), but this compiler is built in stage 1 by the last released compiler, so the workaround goes once a release
-/// carrying D951 is the stage-0 seed (#9630).
-func noHostMember(): Option[TirLower.TirHostMember] {
-  None
-}
-
 /// A public field of the host class `fqn` as the JDK metadata gives it, looked up on the class and its superclasses.
 func tirHostField(autoFfi: in AutoFfiCtx, fqn: in String, name: in String): Option[TirLower.TirHostField] {
   match loadClass(autoFfi, fqn) {
@@ -298,7 +290,7 @@ func tirEnvOfPackage(
     isInterface = { cls: String -> ifaceClasses.containsKey(cls) },
     hostMember = { fqn: String, name: String, kind: Int, argTys: List[JvmType] ->
       match loadClass(autoFfi, fqn) {
-        case None -> noHostMember()
+        case None -> None
         case Some(ci) -> {
           val descs: List[String] = newList()
           for t in argTys {
@@ -313,7 +305,7 @@ func tirEnvOfPackage(
             findBestInstanceMethod(autoFfi, ci, name, descs, noFlags)
           }
           match found {
-            case None -> noHostMember()
+            case None -> None
             case Some(mm) -> {
               val ps: List[JvmType] = newList()
               for d in parseDescriptorParams(mm.descriptor) {
