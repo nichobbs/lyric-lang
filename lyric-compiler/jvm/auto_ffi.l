@@ -1781,6 +1781,8 @@ pub record JvmMemberSigDesc {
   isStatic: Bool
   params: List[String]
   ret: String
+  /// A public field found by a property lookup, not a method.
+  isField: Bool = false
 }
 
 /// The overloads of `member` on `binaryName` and every supertype with their
@@ -1812,7 +1814,9 @@ pub func hostMemberSigDescsOfExternJvm(
     if isProperty {
       for f in ci.fields {
         if f.name == member {
-          found.add(JvmMemberSigDesc(isStatic = f.isStatic, params = newList(), ret = f.descriptor))
+          found.add(
+            JvmMemberSigDesc(isStatic = f.isStatic, params = newList(), ret = f.descriptor, isField = true)
+          )
         }
       }
     } else if isCtor {
