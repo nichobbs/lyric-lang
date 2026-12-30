@@ -6,7 +6,7 @@
 #     bash scripts/ci/native-stdlib-wasm32-e2e.sh
 #
 # Stages the wasm32 set and builds a program that imports every package of it, so a standard-library function that
-# refers to a symbol the wasm32 runtime lacks fails the link.  A set from another compiler is refused (B0070),
+# refers to a symbol the wasm32 runtime lacks fails the link, with and without `--lto`.  A set from another compiler is refused (B0070),
 # which shows the build read the set.  Run by wasm32-wasi-rt-tests.sh.
 # ---------------------------------------------------------------------------
 set -euo pipefail
@@ -46,12 +46,18 @@ LYRIC
 
 build() {
   env -u LYRIC_STD_PATH LYRIC_NATIVE_STDLIB_DIR="$work/lib/native-std" "$lyric_bin" build "$work/all.l" \
-    --target native --triple wasm32-wasi -o "$work/all.wasm" >"$work/build.log" 2>&1
+    --target native --triple wasm32-wasi -o "$work/all.wasm" "$@" >"$work/build.log" 2>&1
 }
 
 build || fail "the build against the prebuilt set failed" "$work/build.log"
 out="$("$WASMTIME" run "$work/all.wasm")"
 [ "$out" = "prebuilt wasm32 42" ] || fail "the program printed '$out'"
+
+# The set's bitcode archive links with wasm-ld's ThinLTO.
+rm "$work/all.wasm"
+build --lto || fail "the --lto build against the prebuilt set failed" "$work/build.log"
+out="$("$WASMTIME" run "$work/all.wasm")"
+[ "$out" = "prebuilt wasm32 42" ] || fail "the --lto program printed '$out'"
 
 sed 's/^compiler = .*/compiler = "0.0.0 other"/' "$set_dir/Std.Core.native.toml" > "$work/core.toml"
 cp "$work/core.toml" "$set_dir/Std.Core.native.toml"

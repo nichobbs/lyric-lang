@@ -620,7 +620,7 @@ literals are copied into each object that uses them.
 
 A release archive carries one set per supported triple, `wasm32-wasip1` included (Q-NP-006, D1583), all built by the
 archive's own compiler and its host's clang (Apple clang has no WebAssembly backend, so a macOS release uses
-Homebrew's LLVM for that one set). A native build uses the set in `lib/native-std/` beside the compiler (or in
+Homebrew's `llvm@23`, the LLVM of the pinned wasi-sdk, for that one set). A native build uses the set in `lib/native-std/` beside the compiler (or in
 `LYRIC_NATIVE_STDLIB_DIR`) through the N-P1 path: the checker reads `Std.*` from
 the interfaces, generics are specialised from carried bodies, and only the
 program's import closure is loaded and initialised. Setting `LYRIC_STD_PATH`
