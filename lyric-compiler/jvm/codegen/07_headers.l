@@ -33,10 +33,11 @@ pub record JvmHeaders {
   byId: Map[Int, JvmHeaderType]
   byClass: Map[String, JvmHeaderType]
   all: List[JvmHeaderType]
+  sigs: JvmSigs
 }
 
 pub func newJvmHeaders(): JvmHeaders {
-  JvmHeaders(byId = newMap(), byClass = newMap(), all = newList())
+  JvmHeaders(byId = newMap(), byClass = newMap(), all = newList(), sigs = newJvmSigs())
 }
 
 /// Adds `types`, each under the package its DefPath in `interner` names.  A symbol already added keeps its first
@@ -136,7 +137,7 @@ pub func jvmSigTy(headers: in JvmHeaders, t: in Ty): JvmType {
       case Some(p) -> JArray(elem = p)
       case None -> JRef(className = "java/util/ArrayList")
     }
-    case TExtern(host) -> if host.name == "lyric.native.NativePtr" {
+    case TExtern(host) -> if stripClrAritySuffix(host.name) == "lyric.native.NativePtr" {
       JLong
     } else {
       JRef(className = stripClrAritySuffix(host.name).replace(".", "/"))
@@ -321,6 +322,46 @@ pub func registerJvmProtectedSpecLayouts(
   }
 }
 
+/// A class name ending in one `__V<n>`, split.
+pub record ValueSuffix {
+  base: String
+  value: Int
+}
+
+/// `name` without its last `__V<n>`, and `n`; None when it does not end in one.
+pub func splitValueSuffix(name: in String): Option[ValueSuffix] {
+  match lastIndexOf(name, "__V") {
+    case None -> None
+    case Some(cut) -> {
+      val digits = name.substring(cut + 3, name.length - cut - 3)
+      if cut == 0 or digits.length == 0 {
+        return None
+      }
+      var i = 0
+      var n = 0
+      while i < digits.length {
+        val ch = digits[i]
+        if ch < '0' or ch > '9' {
+          return None
+        }
+        n = n * 10 + (ch.toInt() - '0'.toInt())
+        i = i + 1
+      }
+      Some(value = ValueSuffix(base = substring(name, 0, cut), value = n))
+    }
+  }
+}
+
+func valueParamCount(d: in TTypeDecl): Int {
+  var n = 0
+  for tp in d.typeParams {
+    if isValueParam(tp) {
+      n = n + 1
+    }
+  }
+  n
+}
+
 /// The declaration of the protected type the class `name` of the package `pkg` is built from: the declared type, or
 /// for a per-value class (`Ring__V3`, one `__V<n>` per value parameter) the declared type with those values.
 pub func jvmProtectedHeader(headers: in JvmHeaders, pkg: in String, name: in String): JvmHeaderType {
@@ -329,28 +370,39 @@ pub func jvmProtectedHeader(headers: in JvmHeaders, pkg: in String, name: in Str
     case Some(h) -> return h
     case None -> ()
   }
-  val parts = name.split("__V")
-  val base = jvmHeaderOfClass(headers, pkg + "/" + parts[0])
+  // A declared name may hold `__V` itself, so the value suffixes are peeled from the end until what is left is a
+  // declared type that takes exactly that many values.
+  val values: List[Int] = newList()
+  var cur = name
+  var found: Option[JvmHeaderType] = None
+  while isNone(found) {
+    match splitValueSuffix(cur) {
+      case None -> panic("error[J030]: the class " + cls + " names no declared type")
+      case Some(part) -> {
+        values.add(part.value)
+        cur = part.base
+        match mapGet(headers.byClass, pkg + "/" + cur) {
+          case Some(h) -> if valueParamCount(h.decl) == values.count { found = Some(value = h) }
+          case None -> ()
+        }
+      }
+    }
+  }
+  val base = match found {
+    case Some(h) -> h
+    case None -> panic("error[J030]: the class " + cls + " names no declared type")
+  }
   val args: List[Ty] = newList()
-  var next = 1
+  var next = values.count - 1
   var i = 0
   for tp in base.decl.typeParams {
     if isValueParam(tp) {
-      if next >= parts.length {
-        panic("error[J030]: the class " + cls + " names too few values for its type")
-      }
-      match tryParseInt(parts[next]) {
-        case Ok(n) -> args.add(TLen(n = n))
-        case Err(_) -> panic("error[J030]: the class " + cls + " does not name a value")
-      }
-      next = next + 1
+      args.add(TLen(n = values[next]))
+      next = next - 1
     } else {
       args.add(TParam(owner = base.decl.sym, index = i))
     }
     i = i + 1
-  }
-  if next != parts.length {
-    panic("error[J030]: the class " + cls + " names a value its type does not take")
   }
   match instantiateTypeDecl(base.decl, args) {
     case Ok(inst) -> JvmHeaderType(decl = inst, pkg = base.pkg, cls = cls)

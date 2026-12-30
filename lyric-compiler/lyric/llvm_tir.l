@@ -9395,6 +9395,7 @@ func patTest(c: in LCtx, pat: in TPat, scrut: in Val, sty: in Ty): Val {
         acc
       }
     }
+    case TpTypeTest(inner, ty) -> ifaceTypeTest(c, inner, ty, scrut, sty)
     case TpOr(alts) -> {
       var acc = patTest(c, alts[0], scrut, sty)
       var i = 1
@@ -9405,6 +9406,104 @@ func patTest(c: in LCtx, pat: in TPat, scrut: in Val, sty: in Ty): Val {
       acc
     }
     case _ -> unsupported(c, "a pattern of this kind")
+  }
+}
+
+/// Whether `t` is an interface the program declares, whose values a type test can tell apart (#10480).
+func isInterfaceScrut(c: in LCtx, t: in Ty): Bool {
+  match t {
+    case TNamed(sym, _) -> c.env.ifaces.containsKey(sym.id)
+    case _ -> false
+  }
+}
+
+/// The pointer in field `index` of the interface box `scrut` (3 the object, 4 the vtable), typed `fieldTy`.
+func ifaceBoxField(c: in LCtx, il: in TirIfaceLayout, scrut: in Val, index: in Long, fieldTy: in NType): NValue {
+  val slot = tmp(c)
+  val gi: List[NArg] = newList()
+  gi.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
+  gi.add(NArg(ty = NI32, value = NLitInt(v = index, ty = NI32)))
+  c.insns.add(NGEP(dest = slot, ty = il.structTy, ptr = scrut.value, indices = gi))
+  val d = tmp(c)
+  c.insns.add(NLoad(dest = d, ty = fieldTy, ptr = NLocal(name = slot)))
+  NLocal(name = d)
+}
+
+/// `x is T` for an interface value: its vtable is the vtable of `T` for the interface. A `T` with no vtable for the
+/// interface implements it nowhere in the program, so no value of the interface is one.
+func ifaceTypeTest(c: in LCtx, inner: in TPat, ty: in Ty, scrut: in Val, sty: in Ty): Val {
+  if not patIrrefutable(inner) {
+    return unsupported(c, "a type test with a refutable inner pattern")
+  }
+  val iface = match sty {
+    case TNamed(sym, _) -> sym
+    case _ -> return unsupported(c, "a type test on " + renderTy(sty))
+  }
+  val il = match mapGet(c.env.ifaces, iface.id) {
+    case Some(x) -> x
+    case None -> return unsupported(c, "a type test on " + renderTy(sty))
+  }
+  val target = match ty {
+    case TNamed(sym, targs) -> if targs.count == 0 {
+      sym.id
+    } else {
+      return unsupported(c, "a type test of " + renderTy(ty))
+    }
+    case _ -> return unsupported(c, "a type test of " + renderTy(ty))
+  }
+  match mapGet(c.env.ifaceVts, toString(target) + "|" + toString(iface.id)) {
+    case None -> Val(ty = NI1, value = NLitInt(v = 0i64, ty = NI1))
+    case Some(vt) -> {
+      val vtPtrTy = NPtr(pointee = il.vtTy)
+      val held = ifaceBoxField(c, il, scrut, 4i64, vtPtrTy)
+      val d = tmp(c)
+      c.insns.add(NICmp(dest = d, pred = IEq, ty = vtPtrTy, a = held, b = NGlobal(name = vt)))
+      Val(ty = NI1, value = NLocal(name = d))
+    }
+  }
+}
+
+/// The object an interface value holds, as a value of the implementing type `ty` it was tested to be. A by-value record
+/// is read back out of the `__box<R>` the upcast copied it into (#8010). The value is borrowed from the box.
+func ifaceImplementor(c: in LCtx, ty: in Ty, scrut: in Val, sty: in Ty): Option[Val] {
+  val il = match sty {
+    case TNamed(sym, _) -> match mapGet(c.env.ifaces, sym.id) { case Some(x) -> x; case None -> return None }
+    case _ -> return None
+  }
+  val obj = ifaceBoxField(c, il, scrut, 3i64, i8ptr())
+  val lay = match ty { case TNamed(sym, _) -> mapGet(c.env.recs, sym.id); case _ -> None }
+  match lay {
+    case Some(rl) -> if rl.byValue {
+      val boxSt = match rl.valueBoxTy {
+        case NPtr(pointee) -> pointee
+        case _ -> {
+          c.problems.add("a type test of a by-value record with no box")
+          return None
+        }
+      }
+      val box = tmp(c)
+      c.insns.add(NBitcast(dest = box, fromTy = i8ptr(), value = obj, toTy = rl.valueBoxTy))
+      val slot = tmp(c)
+      val gi: List[NArg] = newList()
+      gi.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
+      gi.add(NArg(ty = NI32, value = NLitInt(v = 3i64, ty = NI32)))
+      c.insns.add(NGEP(dest = slot, ty = boxSt, ptr = NLocal(name = box), indices = gi))
+      val d = tmp(c)
+      c.insns.add(NLoad(dest = d, ty = rl.ty, ptr = NLocal(name = slot)))
+      return Some(value = Val(ty = rl.ty, value = NLocal(name = d)))
+    }
+    case None -> ()
+  }
+  match tyToN(c.env, ty) {
+    case Some(nt) -> {
+      val d = tmp(c)
+      c.insns.add(NBitcast(dest = d, fromTy = i8ptr(), value = obj, toTy = nt))
+      Some(value = Val(ty = nt, value = NLocal(name = d)))
+    }
+    case None -> {
+      c.problems.add("a type test of " + renderTy(ty))
+      None
+    }
   }
 }
 
@@ -9454,6 +9553,12 @@ func patBind(c: in LCtx, pat: in TPat, scrut: in Val): Unit {
             }
           }
         }
+      }
+    }
+    case TpTypeTest(inner, ty) -> if patBinds(inner) {
+      match ifaceImplementor(c, ty, scrut, pat.ty) {
+        case Some(v) -> patBindAny(c, inner, v, ty)
+        case None -> ()
       }
     }
     case TpOr(alts) -> bindOrAlts(
@@ -9587,9 +9692,10 @@ func lowerMatch(c: in LCtx, e: in TExpr, scrutE: in TExpr, arms: in List[TArm], 
   }
   val isTuple = match scrutE.ty { case TTuple(_) -> true; case _ -> false }
   val isRecord = match scrutE.ty { case TNamed(rs, _) -> c.env.recs.containsKey(rs.id); case _ -> false }
-  val scrut = if isStringN(scrut0.ty) or isTuple or isRecord { borrow(c, scrut0) } else { scrut0 }
+  val isIface = isInterfaceScrut(c, scrutE.ty)
+  val scrut = if isStringN(scrut0.ty) or isTuple or isRecord or isIface { borrow(c, scrut0) } else { scrut0 }
   val isUnion = match us { case Some(_) -> true; case None -> false }
-  if isRefN(scrut.ty) and not isUnion and not isStringN(scrut.ty) and not isTuple and not isRecord {
+  if isRefN(scrut.ty) and not isUnion and not isStringN(scrut.ty) and not isTuple and not isRecord and not isIface {
     return unsupported(c, "a match on a reference value")
   }
   val wantRef = match tyToN(c.env, e.ty) { case Some(nt) -> isRefN(nt); case None -> false }

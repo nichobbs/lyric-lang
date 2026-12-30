@@ -1,0 +1,572 @@
+//! jvm/codegen/08_sigs.l - Jvm.Codegen: the signatures of the functions, methods, values and wire members of a build,
+//! derived from the typed IR's declarations (docs/70 phase 4, #8894, D1625).
+//!
+//! The declarations are `TPackage` for the packages of the build and `Lyric.Iface.typeDeclsOfIface` for restored and
+//! prebuilt ones.  A declaration is found by the span of its source (a package of the build), else by its name and
+//! parameter count (a restored package's, a synthesised one, an `extern func`).  An `impl` member with no body of its
+//! own takes the signature of the interface member it implements, instantiated with the `impl`'s arguments.
+package Jvm.Codegen
+
+import Std.Core
+import Std.Collections
+import Std.String
+import Lyric.Parser
+import Lyric.Symbols
+import Lyric.Tir
+import Jvm.Lowering
+import Lyric.Lexer as Lex
+import Lyric.Lexer.{Span}
+import Lyric.Iface.{IfTypeDecls}
+
+/// One declared signature, over the typed IR's types.  `names` and `modes` are parallel to `tys`.
+pub record JvmSigSpec {
+  name: String
+  names: List[String]
+  modes: List[TMode]
+  tys: List[Ty]
+  ret: Ty
+  isGenerator: Bool
+}
+
+/// An `impl` of an interface by a class: the interface and its arguments.
+pub record JvmImplRow {
+  iface: SymbolId
+  args: List[Ty]
+}
+
+/// The signatures of a build, keyed by the JVM path of the declaring package.
+pub record JvmSigs {
+  bySpan: Map[String, List[JvmSigSpec]]
+  byName: Map[String, List[JvmSigSpec]]
+  vals: Map[String, Ty]
+  wireMembers: Map[String, Ty]
+  configFields: Map[String, Ty]
+  impls: Map[String, List[JvmImplRow]]
+  /// The problems met while reading a signature, reported by the bridge as build errors.
+  errors: List[String]
+}
+
+pub func newJvmSigs(): JvmSigs {
+  JvmSigs(
+    bySpan = newMap(),
+    byName = newMap(),
+    vals = newMap(),
+    wireMembers = newMap(),
+    configFields = newMap(),
+    impls = newMap(),
+    errors = newList()
+  )
+}
+
+func spanIndexKey(pkg: in String, sp: in Span): String {
+  pkg + "|" + toString(sp.startPos.fileId) + ":" + Lex.spanKey(sp)
+}
+
+func addSpec(into: in Map[String, List[JvmSigSpec]], key: in String, spec: in JvmSigSpec): Unit {
+  match mapGet(into, key) {
+    case Some(l) -> l.add(spec)
+    case None -> {
+      val l: List[JvmSigSpec] = newList()
+      l.add(spec)
+      into.add(key, l)
+    }
+  }
+}
+
+/// Where the parameter list that ends `key` starts, or the length of `key` when it has none.
+func parameterListStart(key: in String): Int {
+  if not key.endsWith(")") {
+    return key.length
+  }
+  var depth = 0
+  var i = key.length - 1
+  while i >= 0 {
+    if key[i] == ')' {
+      depth = depth + 1
+    } else if key[i] == '(' {
+      depth = depth - 1
+      if depth == 0 {
+        return i
+      }
+    }
+    i = i - 1
+  }
+  key.length
+}
+
+/// The name a DefPath key declares: its last segment without the parameter list, the type arguments or the mark of a
+/// dot-named function.
+func declaredNameOfKey(key: in String): String {
+  // The parameter list is the last parenthesised group: an `impl` key spells its interface in one too
+  // (`Pkg::Target::$impl(Iface)::name(P)`).
+  var head = substring(key, 0, parameterListStart(key))
+  match lastIndexOf(head, "::") {
+    case Some(at) -> head = head.substring(at + 2, head.length - at - 2)
+    case None -> ()
+  }
+  match indexOf(head, "[") {
+    case Some(at) -> head = substring(head, 0, at)
+    case None -> ()
+  }
+  val mark = dottedSegmentMark()
+  if head.endsWith(mark) {
+    head = head.substring(0, head.length - mark.length)
+  }
+  head
+}
+
+func specName(interner: in DefPathInterner, sym: in SymbolId): String {
+  match defPathKeyOf(interner, sym) {
+    case Some(k) -> declaredNameOfKey(k)
+    case None -> ""
+  }
+}
+
+func specOfFn(name: in String, f: in TFnDecl): JvmSigSpec {
+  val names: List[String] = newList()
+  val modes: List[TMode] = newList()
+  val tys: List[Ty] = newList()
+  for p in f.params {
+    names.add(p.local.name)
+    modes.add(p.mode)
+    tys.add(p.local.ty)
+  }
+  JvmSigSpec(name = name, names = names, modes = modes, tys = tys, ret = f.ret, isGenerator = f.isGenerator)
+}
+
+func specOfMember(name: in String, ps: in List[TMemberParam], ret: in Ty): JvmSigSpec {
+  val names: List[String] = newList()
+  val modes: List[TMode] = newList()
+  val tys: List[Ty] = newList()
+  for p in ps {
+    names.add(p.name)
+    modes.add(p.mode)
+    tys.add(p.ty)
+  }
+  JvmSigSpec(name = name, names = names, modes = modes, tys = tys, ret = ret, isGenerator = false)
+}
+
+/// The JVM class an `impl` of `target` puts its members on, when the target names a declared type.
+func implTargetClass(headers: in JvmHeaders, target: in Ty): Option[String] {
+  match target {
+    case TNamed(sym, args) -> match mapGet(headers.byId, sym.id) {
+      case Some(h) -> Some(value = jvmClassOfType(h, args))
+      case None -> None
+    }
+    case _ -> None
+  }
+}
+
+func addImplRow(headers: in JvmHeaders, target: in Ty, iface: in SymbolId, args: in List[Ty]): Unit {
+  match implTargetClass(headers, target) {
+    case Some(cls) -> {
+      val row = JvmImplRow(iface = iface, args = args)
+      match mapGet(headers.sigs.impls, cls) {
+        case Some(l) -> l.add(row)
+        case None -> {
+          val l: List[JvmImplRow] = newList()
+          l.add(row)
+          headers.sigs.impls.add(cls, l)
+        }
+      }
+    }
+    case None -> ()
+  }
+}
+
+/// The JVM path of the package `sym` is declared in, read from its definition path (a package of the build is labelled
+/// by its file, not by its name).
+func declaringPath(interner: in DefPathInterner, sym: in SymbolId): String {
+  match defPathKeyOf(interner, sym) {
+    case Some(k) -> match indexOf(k, "::") {
+      case Some(at) -> substring(k, 0, at).replace(".", "/")
+      case None -> k.replace(".", "/")
+    }
+    case None -> ""
+  }
+}
+
+func addFnSpec(headers: in JvmHeaders, interner: in DefPathInterner, f: in TFnDecl): Unit {
+  val name = specName(interner, f.sym)
+  val spec = specOfFn(name, f)
+  val path = declaringPath(interner, f.sym)
+  addSpec(headers.sigs.bySpan, spanIndexKey(path, f.span), spec)
+  addSpec(headers.sigs.byName, path + "|" + name, spec)
+}
+
+/// Adds the signatures of a package of the build.  `bodiless` holds its functions with no body (`@axiom`), which are
+/// not part of `pkg`.
+pub func addJvmPackageSigs(
+  headers: in JvmHeaders,
+  interner: in DefPathInterner,
+  pkg: in TPackage,
+  bodiless: in List[TFnDecl],
+): Unit {
+  for f in pkg.funcs {
+    addFnSpec(headers, interner, f)
+  }
+  for f in bodiless {
+    addFnSpec(headers, interner, f)
+  }
+  for x in pkg.externFuncs {
+    addSpec(headers.sigs.byName, declaringPath(interner, x.sym) + "|" + x.name, specOfMember(x.name, x.params, x.ret))
+  }
+  for v in pkg.vals {
+    headers.sigs.vals.add(declaringPath(interner, v.sym) + "|" + v.name, v.ty)
+  }
+  for w in pkg.wires {
+    val path = declaringPath(interner, w.sym)
+    for m in w.members {
+      headers.sigs.wireMembers.add(path + "|" + w.name + "|" + m.name, m.ty)
+    }
+  }
+  for c in pkg.configs {
+    for f in c.fields {
+      headers.sigs.configFields.add(declaringPath(interner, f.sym) + "|" + c.name + "|" + f.name, f.ty)
+    }
+  }
+  for im in pkg.impls {
+    addImplRow(headers, im.target, im.iface, im.ifaceArgs)
+  }
+}
+
+/// Adds the signatures a restored or prebuilt package's interface records.
+pub func addJvmRestoredSigs(headers: in JvmHeaders, pkgName: in String, decls: in IfTypeDecls): Unit {
+  val path = pkgName.replace(".", "/")
+  for f in decls.funcs {
+    addSpec(headers.sigs.byName, path + "|" + f.name, specOfMember(f.name, f.params, f.ret))
+  }
+  for x in decls.externFuncs {
+    addSpec(headers.sigs.byName, path + "|" + x.name, specOfMember(x.name, x.params, x.ret))
+  }
+  for v in decls.values {
+    headers.sigs.vals.add(path + "|" + v.name, v.ty)
+  }
+  for im in decls.impls {
+    addImplRow(headers, im.target, im.iface, im.ifaceArgs)
+  }
+}
+
+/// Whether the parameters of `spec` are those of `decl`: the typed IR gives an `impl` member its receiver even when it
+/// is not written.
+func sameParamCount(s: in JvmSigSpec, decl: in FunctionDecl): Bool {
+  if s.tys.count == decl.params.count {
+    return true
+  }
+  s.names.count > 0 and s.names[0] == "self" and s.tys.count - 1 == stripLeadingSelfParam(decl.params).count
+}
+
+/// The signature of the function or method `decl` of the package `pkg`, found by its source and name, else by its name
+/// and parameter count.  `None` when the typed IR declares none.
+func jvmFindSpec(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Option[JvmSigSpec] {
+  match mapGet(headers.sigs.bySpan, spanIndexKey(pkg, decl.span)) {
+    case Some(l) -> {
+      val wanted = lastSegmentOfDotted(decl.name)
+      for s in l {
+        if (s.name == decl.name or s.name == wanted) and sameParamCount(s, decl) {
+          return Some(value = s)
+        }
+      }
+    }
+    case None -> ()
+  }
+  match mapGet(headers.sigs.byName, pkg + "|" + decl.name) {
+    case Some(l) -> {
+      for s in l {
+        if sameParamCount(s, decl) {
+          return Some(value = s)
+        }
+      }
+      None
+    }
+    case None -> None
+  }
+}
+
+func lastSegmentOfDotted(name: in String): String {
+  match lastIndexOf(name, ".") {
+    case Some(at) -> name.substring(at + 1, name.length - at - 1)
+    case None -> name
+  }
+}
+
+/// A signature as the registry records it: the JVM parameter types and result.
+pub record JvmSigTypes {
+  params: List[JvmType]
+  ret: JvmType
+}
+
+/// A member's `slice[T]` over a type parameter is an `Object` slot (D1521); elsewhere the slot is as `jvmSigTy`.
+func sigSlotTy(headers: in JvmHeaders, t: in Ty, erased: in Bool): JvmType {
+  match t {
+    case TSlice(el) -> if erased {
+      match el {
+        case TParam(_, _) -> jvmObjectTy()
+        case _ -> jvmSigTy(headers, t)
+      }
+    } else {
+      jvmSigTy(headers, t)
+    }
+    case _ -> jvmSigTy(headers, t)
+  }
+}
+
+/// The JVM signature of `spec`.  A member's receiver is no parameter.  A generator's factory returns the generator
+/// object.  An `out` or `inout` parameter is its place reference (D183).
+func jvmTypesOfSpec(headers: in JvmHeaders, spec: in JvmSigSpec, isMember: in Bool): JvmSigTypes {
+  val params: List[JvmType] = newList()
+  var i = if isMember and spec.names.count > 0 and spec.names[0] == "self" { 1 } else { 0 }
+  while i < spec.tys.count {
+    val elem = unitStorageType(sigSlotTy(headers, spec.tys[i], isMember))
+    params.add(match spec.modes[i] { case TMIn -> elem; case _ -> holderParamType(elem) })
+    i = i + 1
+  }
+  val ret = if spec.isGenerator { jvmObjectTy() } else { sigSlotTy(headers, spec.ret, true) }
+  JvmSigTypes(params = params, ret = ret)
+}
+
+/// Whether `decl` is the function `@library` turns an `extern func` into (D158).
+func isCBindingFunc(decl: in FunctionDecl): Bool {
+  for a in decl.annotations {
+    if a.name.segments.count == 1 and a.name.segments[0] == "__cbinding" {
+      return true
+    }
+  }
+  false
+}
+
+/// A C binding passes a callback and a userdata parameter as the address it holds (`NativePtr[Byte]` in the function
+/// synthesised from it), where the `extern func` it was made from names the callback's function type.
+func cBindingParams(decl: in FunctionDecl, types: in JvmSigTypes): JvmSigTypes {
+  val params: List[JvmType] = newList()
+  var i = 0
+  while i < types.params.count {
+    params.add(
+      match decl.params[i].ty.kind {
+        case TGenericApp(head, _) -> if head.segments.count == 1 and head.segments[0] == "NativePtr" {
+          JLong
+        } else {
+          types.params[i]
+        }
+        case _ -> types.params[i]
+      }
+    )
+    i = i + 1
+  }
+  JvmSigTypes(params = params, ret = types.ret)
+}
+
+/// Whether the typed IR declares `decl`.
+pub func jvmDeclaresSig(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Bool {
+  isSome(jvmFindSpec(headers, pkg, decl))
+}
+
+/// The signature of the free function `decl` of `pkg`.
+pub func jvmFuncSigTypes(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Option[JvmSigTypes] {
+  match jvmFindSpec(headers, pkg, decl) {
+    case Some(s) -> {
+      val types = jvmTypesOfSpec(headers, s, false)
+      Some(value = if isCBindingFunc(decl) { cBindingParams(decl, types) } else { types })
+    }
+    case None -> {
+      headers.sigs.errors.add(
+        "error[J031]: the typed IR declares no signature for the function " + decl.name + " of " + pkg
+      )
+      None
+    }
+  }
+}
+
+/// The type each parameter of the free function `decl` of `pkg` holds as a value: for an `out` or `inout` parameter,
+/// what its place reference refers to.
+pub func jvmFuncElemTypes(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Option[List[JvmType]] {
+  match jvmFindSpec(headers, pkg, decl) {
+    case Some(s) -> {
+      val elems: List[JvmType] = newList()
+      for t in s.tys {
+        elems.add(unitStorageType(sigSlotTy(headers, t, false)))
+      }
+      Some(value = elems)
+    }
+    case None -> None
+  }
+}
+
+/// The slot of a member of a host interface: a slice is an array of its element's own type.
+func hostSigTy(headers: in JvmHeaders, t: in Ty): JvmType {
+  match t {
+    case TSlice(el) -> JArray(elem = hostSigTy(headers, el))
+    case _ -> jvmSigTy(headers, t)
+  }
+}
+
+/// The signature of the member `decl` of an `impl` of a host interface.
+pub func jvmHostMemberSigTypes(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Option[JvmSigTypes] {
+  match jvmFindSpec(headers, pkg, decl) {
+    case Some(s) -> {
+      val params: List[JvmType] = newList()
+      var i = if s.names.count > 0 and s.names[0] == "self" { 1 } else { 0 }
+      while i < s.tys.count {
+        val elem = hostSigTy(headers, s.tys[i])
+        params.add(match s.modes[i] { case TMIn -> elem; case _ -> holderParamType(elem) })
+        i = i + 1
+      }
+      Some(value = JvmSigTypes(params = params, ret = hostSigTy(headers, s.ret)))
+    }
+    case None -> None
+  }
+}
+
+/// The member `name` of the class `cls` with `argc` parameters (its receiver aside), the `nth` of them in declaration
+/// order.
+func classMemberSpec(
+  headers: in JvmHeaders, cls: in String, name: in String, argc: in Int, nth: in Int
+): Option[JvmSigSpec] {
+  match mapGet(headers.byClass, cls) {
+    case Some(h) -> memberSpecIn(h.decl, name, argc, nth)
+    // A per-value class of a protected type (`Ring__V3`, #8149) declares the members of the type it was made from.
+    case None -> match splitValueSuffix(cls) {
+      case Some(part) -> classMemberSpec(headers, part.base, name, argc, nth)
+      case None -> None
+    }
+  }
+}
+
+func memberSpecIn(d: in TTypeDecl, name: in String, argc: in Int, nth: in Int): Option[JvmSigSpec] {
+  var seen = 0
+  for m in d.members {
+    if m.name == name and m.params.count == argc {
+      if seen == nth {
+        return Some(value = specOfMember(name, m.params, m.ret))
+      }
+      seen = seen + 1
+    }
+  }
+  None
+}
+
+/// The member `name` of an interface the class `cls` implements, at the `impl`'s arguments.
+func implMemberSpec(headers: in JvmHeaders, cls: in String, name: in String, argc: in Int): Option[JvmSigSpec] {
+  match mapGet(headers.sigs.impls, cls) {
+    case Some(rows) -> {
+      for row in rows {
+        match mapGet(headers.byId, row.iface.id) {
+          case Some(h) -> match instantiateTypeDecl(h.decl, row.args) {
+            case Ok(inst) -> match memberSpecIn(inst, name, argc, 0) {
+              case Some(s) -> return Some(value = s)
+              case None -> ()
+            }
+            case Err(e) -> headers.sigs.errors.add("error[J032]: " + h.cls + ": " + e)
+          }
+          case None -> ()
+        }
+      }
+      None
+    }
+    case None -> None
+  }
+}
+
+func isWrittenSelf(te: in TypeExpr): Bool {
+  match te.kind {
+    case TSelf -> true
+    case TParen(inner) -> isWrittenSelf(inner)
+    case _ -> false
+  }
+}
+
+/// A parameter or result written `Self` is an `Object` slot: the slot an interface declares is over `Self`, and the typed
+/// IR has already substituted the implementing type into the function.
+func eraseWrittenSelf(decl: in FunctionDecl, types: in JvmSigTypes): JvmSigTypes {
+  val written = stripLeadingSelfParam(decl.params)
+  val params: List[JvmType] = newList()
+  var i = 0
+  while i < types.params.count {
+    params.add(
+      if i < written.count and isWrittenSelf(written[i].ty) and not isHolderMode(written[i].mode) {
+        jvmObjectTy()
+      } else {
+        types.params[i]
+      }
+    )
+    i = i + 1
+  }
+  val ret = match decl.ret {
+    case Some(te) -> if isWrittenSelf(te) { jvmObjectTy() } else { types.ret }
+    case None -> types.ret
+  }
+  JvmSigTypes(params = params, ret = ret)
+}
+
+/// The signature of the method `name` of the class `cls`: from the function behind `decl` (a method with a body), from
+/// the class's own declaration, else from the interface an `impl` of the class names.  `params` is the method as
+/// written, the receiver included.
+pub func jvmMemberSigTypes(
+  headers: in JvmHeaders,
+  pkg: in String,
+  cls: in String,
+  name: in String,
+  decl: in Option[FunctionDecl],
+  params: in List[Param],
+  nth: in Int,
+): Option[JvmSigTypes] {
+  match decl {
+    case Some(d) -> match jvmFindSpec(headers, pkg, d) {
+      case Some(s) -> return Some(value = eraseWrittenSelf(d, jvmTypesOfSpec(headers, s, true)))
+      case None -> ()
+    }
+    case None -> ()
+  }
+  val argc = stripLeadingSelfParam(params).count
+  match classMemberSpec(headers, cls, name, argc, nth) {
+    case Some(s) -> Some(value = jvmTypesOfSpec(headers, s, true))
+    case None -> match implMemberSpec(headers, cls, name, argc) {
+      case Some(s) -> Some(value = jvmTypesOfSpec(headers, s, true))
+      case None -> {
+        headers.sigs.errors.add("error[J031]: the typed IR declares no signature for " + cls + "#" + name)
+        None
+      }
+    }
+  }
+}
+
+/// The underlying type of the distinct type whose class is `cls`, as a signature declares it.
+pub func jvmDistinctUnderlying(headers: in JvmHeaders, cls: in String): Option[JvmType] {
+  match mapGet(headers.byClass, cls) {
+    case Some(h) -> match h.decl.kind {
+      case TdDistinct(underlying) -> Some(value = jvmSigTy(headers, underlying))
+      case _ -> None
+    }
+    case None -> None
+  }
+}
+
+/// The type of the module value `name` of `pkg`, as its static field declares it.
+pub func jvmValSigTy(headers: in JvmHeaders, pkg: in String, name: in String): Option[JvmType] {
+  match mapGet(headers.sigs.vals, pkg + "|" + name) {
+    case Some(t) -> Some(value = jvmSigTy(headers, t))
+    case None -> None
+  }
+}
+
+/// The type of the field `field` of the `config` block `block` of `pkg`.
+pub func jvmConfigFieldSigTy(headers: in JvmHeaders, pkg: in String, block: in String, field: in String): JvmType {
+  match mapGet(headers.sigs.configFields, pkg + "|" + block + "|" + field) {
+    case Some(t) -> jvmSigTy(headers, t)
+    case None -> {
+      headers.sigs.errors.add("error[J031]: the typed IR declares no type for the config field " + block + "." + field)
+      jvmObjectTy()
+    }
+  }
+}
+
+/// The type of the member `name` of the wire `wire` of `pkg`.
+pub func jvmWireMemberSigTy(headers: in JvmHeaders, pkg: in String, wire: in String, name: in String): JvmType {
+  match mapGet(headers.sigs.wireMembers, pkg + "|" + wire + "|" + name) {
+    case Some(t) -> jvmSigTy(headers, t)
+    case None -> {
+      headers.sigs.errors.add("error[J031]: the typed IR declares no type for the member " + wire + "." + name)
+      jvmObjectTy()
+    }
+  }
+}
