@@ -318,14 +318,6 @@ pub record CodegenCtx {
   // type with that SIMPLE name (in registration order).
   // Read by `isExternEnumMsil`.
   enumTypeDeclarers: Map[String, List[String]]
-  // User type-alias targets (`alias Sid = String`).  Key = alias simple name and
-  // its pkg-qualified form; value = the alias RHS TypeExpr.  `typeExprToMsilCtx`
-  // resolves a `TRef` to an alias through this map so an alias-to-primitive
-  // (`Sid` → `String`) lowers to the underlying MsilType.  Without it the alias
-  // degraded to `MClass("…Sid")`, so an interface-impl method typed with the
-  // alias (`func make(): Sid`) didn't match the interface slot (`: String`) and
-  // the loader rejected the type with "method has no implementation" (#3673).
-  aliasTargets: Map[String, TypeExpr]
   // FFI caches (#370 + Phase R6).  Populated lazily by
   // emitExternStubResolved as `@externTarget` declarations are walked.
   ffiAsmRefs: Map[String, Int]  // assembly simple name → AssemblyRef row index
@@ -334,7 +326,7 @@ pub record CodegenCtx {
   // once per package over the reference pack; `metadataReady` is a one-shot
   // flag holder (empty = not yet built) since record scalar fields can't be
   // reassigned.  `metadataVtypeSet` maps public value-type FQNs (structs /
-  // enums) to true — used by externValueTypeMsil to detect value types from
+  // enums) to true — used to detect value types from
   // metadata instead of the retired clrIsValueType hardcoded list (#1802).
   metadataTypeIndex: Map[String, String]
   metadataPathIndex: Map[String, String]
@@ -387,8 +379,7 @@ pub record CodegenCtx {
   // method is (or paren-wraps) bare `Self`, keyed identically to
   // `methodRetTypes` (#6434/#6435, the MSIL analog of JVM's `retIsSelf` on
   // `JvmFuncSig`, D-progress-756).  `methodRetTypes[key]` itself stays the
-  // erased `MObject` for a `Self` return (matching `typeExprToMsilCtx`'s
-  // unconditional `TSelf -> MObject`, needed so the registered type still
+  // erased `MObject` for a `Self` return (as the header mapping gives `Self`, needed so the registered type still
   // matches the real emitted signature); this side table lets a call site
   // that already knows its own receiver's concrete `MClass(cls)` narrow the
   // CALL RESULT's tracked type to that same `cls` instead of leaving it
@@ -542,7 +533,7 @@ pub record CodegenCtx {
   // In-bundle generic type arity (#2362 / docs/43).  Key = the type's dotted
   // FQN (e.g. "Pkg.Box", "Pkg.Maybe"); value = its type-parameter count (the
   // number of `GPType` params).  Populated by `addPackageTokens` for every
-  // in-bundle generic record / union.  `typeExprToMsilCtx` consults this BEFORE
+  // in-bundle generic record / union.  The header mapping consults this before
   // the `ffiTypeRefs` lookup so an in-bundle `Box[Int]` lowers to
   // `MGenericInstByName` (resolved to the in-bundle TypeDef at lowering) rather
   // than erasing to `MObject`; construction / field / match sites route through
@@ -2234,7 +2225,6 @@ pub func newCodegenCtx(
     constValueTypes = newMap(),
     constBareClaimed = newMap(),
     enumTypeNames = newMap(),
-    aliasTargets = newMap(),
     enumCaseOrdinalsByPkgType = newMap(),
     enumTypeDeclarers = newMap(),
     ffiAsmRefs = newMap(),
@@ -2410,10 +2400,8 @@ func registerMethodParamModes(cctx: in CodegenCtx, key: in String, params: in Li
 }
 
 // Generics-aware variant of `registerMethodRetTy` for a generic record's own
-// body method: a bare `T` return resolves to the VAR-form `MTypeVar` via
-// `typeExprToMsilG` instead of the erasing `typeExprToMsilCtx` fallback,
-// which would otherwise treat `T` as a bogus in-package type reference
-// (`MClass("<pkg>.T")`) — #6442.  `generics` is the OWNING record's own
+// body method: a bare `T` return is the VAR-form `MTypeVar`, not a bogus
+// in-package type reference (`MClass("<pkg>.T")`, #6442).  `generics` is the OWNING record's own
 // type-parameter names (empty for a non-generic record, in which case this
 // is identical to `registerMethodRetTy`).
 func registerMethodRetTyG(
@@ -2490,7 +2478,7 @@ func registerMethodRetTyMsil(cctx: in CodegenCtx, key: in String, mty: in MsilTy
 //      IVal has a non-literal initialiser), then one row per IFunc item.
 // Register a Lyric enum's ordinal model (F#-emitter parity: enum values ARE
 // I4 ordinals at the IL level).  The simple type name maps type positions to
-// MInt in `typeExprToMsilCtx`; each case name maps to its declaration-order
+// MInt; each case name maps to its declaration-order
 // ordinal for expression references (`ldc.i4`) and `case X` pattern tests.
 // Simple names are first-wins (cross-package collisions keep the first
 // registration, like every other simple-name index here); the pkg-qualified
@@ -2538,53 +2526,6 @@ pub func registerEnumDeclMsil(cctx: in CodegenCtx, pkgName: in String, decl: in 
   }
 }
 
-// Record a user type alias so `typeExprToMsilCtx` can follow `alias Name = RHS`
-// to its target type.  Both the simple name and the pkg-qualified form are
-// keyed (first-wins, like the other simple-name indices), so a cross-package
-// alias referenced by its qualified name (`Session.SessionId`) resolves too.
-//
-// #6413 audit: `Lyric.TypeAliasResolve` (#6404/D-progress-748) resolves a
-// SAME-FILE alias reference structurally before this ever runs, so for a
-// single in-bundle file's own aliases this whole mechanism (this function,
-// `cctx.aliasTargets`, `resolveFuncTypeExprMsil`, `typeExprToMsilCtx`'s
-// alias branch) is redundant. It is NOT redundant overall — KEEP — because
-// it is also fed from two sources that pre-pass can never see, since that
-// pass only ever walks one already-parsed `SourceFile`:
-//   1. Sibling packages in the SAME bundle: `cctx` is one `CodegenCtx`
-//      shared across the whole `compileProjectToMsilWithRestoredAndVersion`
-//      build, and Phase 3's `addPackageTokens` loop (which calls this
-//      function via `scanExternTypesMsil`) runs for EVERY package before
-//      Phase 4 codegens ANY of them — so a package B referencing package
-//      A's `pub alias` (bare or qualified, `typeExprToMsilCtx` keys by
-//      simple name) resolves here. Live-verified by
-//      `msil_project_bridge_self_test.l`'s "two packages each defining
-//      their own lambda index 0..." test (`XPkgLambda0.A.Handler`
-//      referenced from package B).
-//   2. Restored (cross-assembly) dependencies: `registerRestoredArtifactTokens`
-//      calls this from the package interface of an already-compiled DLL's
-//      `pub alias` — there is no Lyric source for the AST pre-pass to walk
-//      at all.
-// See `docs/03-decision-log.md` D-progress-752 for the full site-by-site
-// audit.
-pub func registerTypeAliasMsil(cctx: in CodegenCtx, pkgName: in String, decl: in TypeAliasDecl): Unit {
-  // Skip a re-export whose RHS names a type with the same simple name (the
-  // stdlib's `pub alias Random = <extern Random>` pattern).  Registering it
-  // would make `typeExprToMsilCtx` recurse on the same `seg` forever; leaving
-  // it unregistered routes the name through the normal extern / MClass path,
-  // exactly as before this resolution existed.
-  val rhsSelfNamed = match decl.rhs.kind { case TRef(path) -> lastSegmentMsil(path) == decl.name; case _ -> false }
-  if rhsSelfNamed {
-    return
-  }
-  if not cctx.aliasTargets.containsKey(decl.name) {
-    cctx.aliasTargets.add(decl.name, decl.rhs)
-  }
-  val qn = pkgName + "." + decl.name
-  if not cctx.aliasTargets.containsKey(qn) {
-    cctx.aliasTargets.add(qn, decl.rhs)
-  }
-}
-
 // An in-body method's `decl.params[0]` is the injected `self: in Type`
 // (`injectSelfIfNeeded`, parser_items.l) — the receiver, mapping to the
 // CLR's implicit `this`.  Everywhere a real-argument count/type/mode is
@@ -2626,7 +2567,7 @@ func stripExplicitSelfParamMsil(params: in List[Param]): List[Param] {
 // irrelevant for field counting; whichever package's own pass reaches this
 // declaration later always overwrites the placeholder with the correct
 // Task/Task<T> type once `enumTypeNames` is fully populated for that package
-// (calling `typeExprToMsilCtx` before that would produce `MClass` instead of
+// (mapping the type before that would produce `MClass` instead of
 // `MInt` for a local-enum return type, corrupting the awaiter TypeSpec /
 // MemberRef signature if the later overwrite were ever missing).
 //
@@ -2968,14 +2909,6 @@ func preRegisterGenericTypeName(cctx: in CodegenCtx, name: in String, pkgName: i
   }
 }
 
-// The built-in `Task[T]` spawn handle (docs/68) lowers to the BCL task
-// type: `Task[Unit]` to the non-generic `Task`, `Task[X]` to `Task<X>`.  A
-// Lyric type or extern named `Task` in scope shadows it, as in the checker.
-func builtinTaskHeadMsil(cctx: in CodegenCtx, head: in ModulePath, args: in List[TypeArg], pkgName: in String): Bool {
-  head.segments.count == 1 and args.count == 1 and lastSegmentMsil(head) == "Task" and
-    not hasLyricTypeCandidateInScope(cctx, pkgName, "Task")
-}
-
 func taskOfResultMsil(cctx: in CodegenCtx, res: in MsilType): MsilType {
   if res == MVoid {
     MClassRef(typeRefCode = tdrTypeRef(cctx.trTask), clrFqn = "System.Threading.Tasks.Task")
@@ -3272,7 +3205,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         // (mirroring the union registration a few lines below, which already
         // gets this order right).  A field whose type is the enclosing record
         // itself — directly (`tail: Box[T]`) or nested inside another generic
-        // (`tail: Option[Box[T]]`) — is resolved via `typeExprToMsilG`, which
+        // (`tail: Option[Box[T]]`) — is typed against the type's parameters, which
         // looks the head FQN up in `cctx.genericTypeArity`.  Registering the
         // arity only AFTER the field loop left every self-referential field on
         // a RECORD (unlike a union case, which already registered first)
@@ -3589,8 +3522,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
                   cctx.fieldTokens.add(caseName + "/field" + toString(fi), 0x04000000 + fieldDefRow)
                 }
                 // Registered field type is `ftyG` unconditionally, not
-                // recomputed via the generics-blind `typeExprToMsilCtx` —
-                // mirrors the record-field registration fix above.  A field
+                // recomputed generics-blind: it mirrors the record-field registration fix above.  A field
                 // whose type nests the union's own parameter inside another
                 // generic instantiation (`left: Box[T]` on `Tree[T]`) needs
                 // `ftyG`'s `MTypeVar`-carrying shape here too, or the
@@ -5032,13 +4964,12 @@ pub ref record FuncCtx {
   // #7695: the ENCLOSING generic type's own type-parameter names (a generic
   // record/union method's `Box[T]` -> `["T"]`) — DISTINCT from `generics`
   // above, which names a generic FUNCTION's own type params and erases a
-  // body reference to `MObject` (`typeExprToMsilGenBody`, correct there: a
+  // body reference to `MObject` (correct there: a
   // top-level generic function's `T` is never reified as a real CLR generic
   // parameter). A generic RECORD's own `T` IS reified (the method signature
   // and `self.<field>` reads already use `MTypeVar`, #6442), so a body
-  // annotation naming it must resolve the SAME way — `typeExprToMsilBodyCtx`
-  // prefers this field (via `typeExprToMsilG`) over `generics` when both are
-  // non-empty. Without it, `var x: T` inside `Box[T]`'s own method fell
+  // annotation naming it must resolve the SAME way: the body prefers this
+  // field over `generics` when both are non-empty. Without it, `var x: T` inside `Box[T]`'s own method fell
   // through to the plain in-package-class guess (`MClass("<pkg>.T")`),
   // producing a `!0`-vs-`object` local/field mismatch `ilverify` flags as
   // `StackUnexpected` (the method's own params/`self.value` were already
@@ -5659,52 +5590,6 @@ pub func registerTypeFqnCandidate(cctx: in CodegenCtx, typeName: in String, type
   }
 }
 
-// #6689: a genuinely QUALIFIED type reference (`Pkg.Item`, already expanded
-// to its full dotted owner by `Lyric.AliasRewriter.rewritePath` by the time
-// this runs — even a bare `import Pkg` alias-expands `Pkg.Item` to
-// `Owner.Sub.Pkg.Item`) must resolve to the type declared in the EXPLICITLY
-// NAMED owning package, never through `resolveTypeFqn`'s scope-priority walk
-// (which is keyed by the REFERENCING package's own imports and knows
-// nothing about which import the user actually qualified with). Without
-// this, `path`'s qualifier segments were discarded entirely — every caller
-// computed `seg` via `lastSegmentMsil(path)` (the bare tail name only) and
-// called `resolveTypeFqn(cctx, pkgName, seg)`, so `List[PkgA.Item]` written
-// in a package that imports BOTH `PkgA` and an unrelated `PkgB` (also
-// declaring `Item`) resolved to whichever candidate happened to win
-// `resolveTypeFqn`'s scope-priority walk over the REFERENCING package's
-// imports (last-registered-wins among "any imported package"), not
-// necessarily `PkgA` — silently building a `List<PkgB.Item>`-shaped
-// generic instantiation and miscompiling every read/write of it into an
-// `ArrayTypeMismatchException`/`InvalidCastException` at runtime. Falls
-// back to the ordinary scope-priority `resolveTypeFqn` for a genuinely bare
-// (single-segment) reference, unchanged.
-//
-// #6992: the identical hazard applies to a qualified generic type's own
-// HEAD, not just its type arguments — `PkgA.Box[Int]` where an unrelated
-// `PkgB` also declares `Box[T]` must resolve `Box` to `PkgA`'s declaration.
-// Every `TGenericApp` fallback branch (`typeExprToMsilCtx`,
-// `typeExprToMsilG`, `typeExprToMsilGenBody`, `typeExprToMsilGenSig`) now
-// calls this function with the generic application's own `head` path
-// instead of the bare-tail-only `resolveTypeFqn`.
-func resolveTypeFqnQualified(cctx: in CodegenCtx, pkgName: in String, path: in ModulePath, seg: in String): String {
-  if path.segments.count > 1 {
-    val quals: List[String] = newList()
-    var qi = 0
-    while qi < path.segments.count - 1 {
-      quals.add(path.segments[qi])
-      qi = qi + 1
-    }
-    val qualPkg = modulePathJoin(quals)
-    val qualFqn = qualPkg + "." + seg
-    match mapGet(cctx.typeFqnCandidates, seg) {
-      case Some(cands) -> if cands.contains(qualFqn) { return qualFqn }
-      case None -> {
-      }
-    }
-  }
-  resolveTypeFqn(cctx, pkgName, seg)
-}
-
 // Enter / leave the type scope of `decl`'s declaring package (see
 // `CodegenCtx.typeScopeOrigin`).
 func enterTypeScopeOriginMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): Unit {
@@ -5847,81 +5732,6 @@ func hasLyricTypeCandidateInScope(cctx: in CodegenCtx, pkgName: in String, seg: 
   }
 }
 
-// Map a `slice[T]` element type to its MSIL element type.  `Byte` lowers to
-// `MByte` (U1) rather than the scalar `MInt` so a `slice[Byte]` serialises as
-// `byte[]` (U1[]), matching the F#-compiled stdlib (`Std.Encoding.tryDecodeBase64
-// -> Option[byte[]]`).  Other element types use the normal mapping.
-//
-// ASSUMPTION: the bare name `Byte` is reserved for the stdlib primitive (no
-// user package may shadow it).  A user-defined `MyPkg.Byte` would also match
-// the terminal-segment check and be mis-encoded as U1 — preventing that is
-// the type checker's job via the reserved-name table.
-func sliceElemMsilCtx(cctx: in CodegenCtx, elem: in TypeExpr, pkgName: in String): MsilType {
-  match elem.kind {
-    case TRef(path) -> if lastSegmentMsil(path) == "Byte" { MByte } else { typeExprToMsilCtx(cctx, elem, pkgName) }
-    case _ -> typeExprToMsilCtx(cctx, elem, pkgName)
-  }
-}
-
-// Like `sliceElemMsilCtx` but for use inside generic-function BODY lowering.
-// Erases a generic type variable to MObject (via typeExprToMsilGenBody) while
-// preserving the `Byte → MByte` mapping so `List[Byte]` in a generic function
-// body emits as `List`1<uint8>` (MConcreteList(MByte)) not
-// `List`1<int32>` (MConcreteList(MInt)) (#3472).
-func sliceElemMsilGenBody(
-  cctx: in CodegenCtx, elem: in TypeExpr, pkgName: in String, generics: in List[String]
-): MsilType {
-  match elem.kind {
-    case TRef(path) -> if lastSegmentMsil(path) == "Byte" {
-      MByte
-    } else {
-      typeExprToMsilGenBody(cctx, elem, pkgName, generics)
-    }
-    case _ -> typeExprToMsilGenBody(cctx, elem, pkgName, generics)
-  }
-}
-
-// Like `sliceElemMsilCtx` but for use inside generic-function SIGNATURE
-// lowering.  Erases a generic type variable to MObject (via
-// typeExprToMsilGenSig) while preserving the `Byte → MByte` mapping so
-// `List[Byte]` in a generic-function return type signature encodes as
-// GENERICINST<uint8> not GENERICINST<int32> (#3473).
-func sliceElemMsilGenSig(
-  cctx: in CodegenCtx, elem: in TypeExpr, pkgName: in String, generics: in List[String]
-): MsilType {
-  match elem.kind {
-    case TRef(path) -> if lastSegmentMsil(path) == "Byte" {
-      MByte
-    } else {
-      typeExprToMsilGenSig(cctx, elem, pkgName, generics)
-    }
-    case _ -> typeExprToMsilGenSig(cctx, elem, pkgName, generics)
-  }
-}
-
-// Map a Lyric TypeExpr to an MsilType, resolving cross-package
-// Resolve a simple type name to an `MValueTypeRef` when it is an extern type
-// mapping to a known BCL value type (struct or enum).  Returns `None` for
-// reference-typed externs and non-extern names (the caller then uses MClass).
-// Allocates / reuses a TypeRef for the CLR struct so the VALUETYPE signature
-// entry points at the right type identity (#1602).
-func externValueTypeMsil(cctx: in CodegenCtx, seg: in String): Option[MsilType] {
-  match mapGet(cctx.externTypeNames, seg) {
-    case None -> None
-    case Some(clrFqn) -> {
-      ensureMetadataIndex(cctx)
-      val isVtype = Mdr.isValueTypeFqn(cctx.metadataVtypeSet, clrFqn)
-      // Fall back to the hardcoded list when the ref pack isn't available
-      // so value-type externs still encode correctly in SDK-less environments.
-      if not isVtype and not clrIsValueType(clrFqn) {
-        return None
-      }
-      val refRow = internFfiTypeRefNested(cctx, clrFqn)
-      Some(value = MValueTypeRef(typeRefCode = tdrTypeRef(refRow), clrFqn = clrFqn))
-    }
-  }
-}
-
 // Intern a TypeRef row for a (possibly nested) CLR type FQN.  A nested type
 // ("Enclosing+Nested", ECMA-335 §II.22.38) is encoded as a TypeRef whose
 // ResolutionScope is the enclosing type's TypeRef row — NOT a flat TypeRef
@@ -5953,8 +5763,8 @@ func internFfiTypeRefNested(cctx: in CodegenCtx, clrFqn: in String): Int {
 }
 
 // True when `te` names `UInt`/`ULong` — the two Lyric primitives with no
-// distinct MSIL representation (`typeExprToMsilCtx`'s `UInt -> MInt` /
-// `ULong -> MLong` erasure, #6756).  Mirrors the JVM backend's identical
+// distinct MSIL representation (`UInt` is `MInt` and
+// `ULong` is `MLong`, #6756).  Mirrors the JVM backend's identical
 // `isUnsignedTypeExpr` (`jvm/codegen/01_types.l`).  Consulted wherever a
 // declared type needs to select unsigned-aware IL (comparison/division/
 // stringification) rather than the plain signed instructions `MInt`/`MLong`
@@ -5971,384 +5781,6 @@ func isUnsignedTypeExprMsil(te: in TypeExpr): Bool {
     }
     case TParen(inner) -> isUnsignedTypeExprMsil(inner)
     case _ -> false
-  }
-}
-
-/// A value-generic record's instance (`Vec[3]`, D169) names the record's
-/// one CLR type with its value arguments erased (D173): `Vec`, or
-/// `FixedVec<T>` for `FixedVec[T, 3]`.  The middle end erases them in the
-/// file it lowers; a signature read from another package's contract still
-/// spells them.
-func withoutValueTypeArgsMsil(te: in TypeExpr): TypeExpr {
-  match te.kind {
-    case TGenericApp(head, args) -> {
-      var anyValue = false
-      for a in args {
-        match a {
-          case TAValue(_) -> {
-            anyValue = true
-          }
-          case TAType(_) -> ()
-        }
-      }
-      if not anyValue {
-        return te
-      }
-      val kept: List[TypeArg] = newList()
-      for a in args {
-        match a {
-          case TAType(_) -> kept.add(a)
-          case TAValue(_) -> ()
-        }
-      }
-      if kept.count == 0 {
-        te.copy(kind = TRef(path = head))
-      } else {
-        te.copy(kind = TGenericApp(head = head, args = kept))
-      }
-    }
-    case _ -> te
-  }
-}
-
-// type references via the codegen context (#1183 codegen port).
-pub func typeExprToMsilCtx(cctx: in CodegenCtx, te0: in TypeExpr, pkgName: in String): MsilType {
-  val te = withoutValueTypeArgsMsil(te0)
-  match te.kind {
-    case TUnit -> MVoid
-    case TNever -> MVoid
-    case TRef(path) -> {
-      val seg = lastSegmentMsil(path)
-      // A bare, single-segment reference is the only shape a genuine
-      // type-parameter reference can take (there is no dotted-path syntax
-      // for naming one) — gating on `segments.count == 1` here prevents a
-      // fully-qualified reference to an unrelated concrete type whose bare
-      // name happens to collide with an active generic parameter (e.g.
-      // `Std.CollectionsHost.V` colliding with a `func f[V](...)`) from
-      // being erased to `MObject` too (#5771).
-      if seg == "Int" {
-        MInt
-      } else if seg == "Long" {
-        MLong
-      } else if seg == "Nat" {
-        // `Nat` (non-negative Long, docs/01 §2 "Nat") has no distinct CLR
-        // representation — it erases to the same `int64` as `Long`. Without
-        // this arm a `Nat`-typed parameter/return/field fell through to the
-        // generic `MClass(...)` case below, treating it as an in-package
-        // reference-type class named "Nat"; a cross-package call against the
-        // real (int64) signature the metadata reader decodes then mismatched
-        // and crashed with InvalidProgramException.
-        MLong
-      } else if seg == "UInt" {
-        // `UInt` (32-bit unsigned, docs/01 §2.1) has no distinct MSIL
-        // representation any more than `Nat` above does — it erases to the
-        // SAME 32-bit `Int32` slot a signed `Int` uses (#6756), mirroring
-        // the JVM backend's identical `UInt -> JInt` erasure (#6661/#6695).
-        // Without this arm a `UInt`-typed field/param/local/return fell
-        // through to "user type in this package" (`MClass`), a nonexistent
-        // class that crashed the CLR loader with "Common Language Runtime
-        // detected an invalid program" at run time. Unsigned comparison,
-        // division and stringification are selected per operand by
-        // `spellsUnsigned` (#7812); a `UInt`/`ULong`-backed distinct or
-        // range subtype's bounds check uses `MDistinctType.isUnsigned`.
-        MInt
-      } else if seg == "ULong" {
-        // `ULong` (64-bit unsigned) mirrors `UInt`: erases to the same
-        // 64-bit `Int64` slot a signed `Long` uses (#6756/#6661).
-        MLong
-      } else if seg == "Double" {
-        MDouble
-      } else if seg == "Float" {
-        MFloat
-      } else if seg == "Bool" {
-        MBool
-      } else if seg == "String" {
-        MString
-      } else if seg == "Char" {
-        MChar
-      } else if seg == "Byte" {
-        MByte
-      } else if seg == "Unit" {
-        MVoid
-      } else if seg == "Object" {
-        MObject
-      } else if cctx.aliasTargets.containsKey(seg) {
-        // Follow `alias Name = RHS` to its target so an alias-to-primitive
-        // (`Sid` → `String`) lowers to the underlying MsilType rather than a
-        // bogus `MClass("…Sid")` (#3673).  Alias chains resolve via the
-        // recursion; the type checker has already rejected cyclic aliases.
-        match mapGet(cctx.aliasTargets, seg) {
-          case Some(rhs) -> typeExprToMsilCtx(cctx, rhs, pkgName)
-          // Unreachable: the `containsKey(seg)` guard above guarantees Some.
-          case None -> panic("typeExprToMsilCtx: aliasTargets.containsKey returned true but mapGet returned None for " + seg)
-        }
-      } else if cctx.enumTypeNames.containsKey(seg) {
-        // Lyric enum: ordinal-int representation (F# parity).  Encoding the
-        // enum as CLASS + TypeDef would name a value type with reference
-        // semantics — a loader-level "value type mismatch" (#3196).
-        MInt
-      } else {
-        // An extern type that maps to a BCL value type (e.g.
-        // `extern type Uuid = "System.Guid"`) must carry its valuetype
-        // identity so cross-package signatures encode VALUETYPE + TypeRef
-        // rather than degrading to `object` (#1602).  Reference-typed
-        // externs (e.g. `extern type SB = "System.Text.StringBuilder"`)
-        // similarly must carry their identity so field/method signatures
-        // encode CLASS + TypeRef rather than degrading to `object` (#1576).
-        // Ordinary user types fall through to MClass.  #6041: a Lyric type
-        // actually in scope for THIS package always wins over an unrelated
-        // package's extern-type alias of the same BARE (unqualified) name —
-        // skip both extern-type consultations entirely when one is.  Gated
-        // on `path.segments.count == 1`: a QUALIFIED reference (`H.SW`,
-        // already flattened by `Lyric.AliasRewriter` to the aliased
-        // package's full FQN by the time this runs) explicitly names the
-        // OTHER package's type and must never be redirected to a same-named
-        // local type just because the bare tail segment happens to match
-        // (the `emitProject alias-qualified extern type signature collision
-        // (MSIL)` self-test pins this).
-        if path.segments.count == 1 and hasLyricTypeCandidateInScope(cctx, pkgName, seg) {
-          return MClass(className = resolveTypeFqn(cctx, pkgName, seg))
-        }
-        match externValueTypeMsil(cctx, seg) {
-          case Some(vt) -> vt
-          case None -> {
-            match mapGet(cctx.externTypeNames, seg) {
-              case Some(clrFqn) -> {
-                // Lyric-internal extern types (CLR FQN starts with "Lyric.") are
-                // in-process Lyric packages, not BCL assemblies.  assemblyForTypeMsil
-                // returns "Lyric.Emitter" for them as a fallback, and internFfiAssemblyRef
-                // would then create AssemblyRef with the Microsoft signing key (Version=10.0,
-                // PublicKeyToken=b03f5f7f11d50a3a), which is wrong for a Lyric DLL.
-                // Fall through to MClass for these — MClass is the correct encoding for
-                // in-bundle and cross-Lyric-package types.
-                if String.startsWith(clrFqn, "Lyric.") {
-                  MClass(className = resolveTypeFqn(cctx, pkgName, seg))
-                } else if String.contains(clrFqn, "[") {
-                  // A closed generic-instantiation FQN (`Task`1[System.String]`)
-                  // has no flat TypeRef identity — `internFfiTypeRefNested` would
-                  // mint a TypeRef literally named `Task`1[System.String]`, which
-                  // faults at load with TypeLoadException (#4025).  Erase the
-                  // reference-typed value to `object`; member calls on it route
-                  // through `emitGenericExternMember`, which builds the proper
-                  // closed GENERICINST TypeSpec and `castclass`es the receiver.
-                  MObject
-                } else {
-                  ensureMetadataIndex(cctx)
-                  val refRow = internFfiTypeRefNested(cctx, clrFqn)
-                  MClassRef(typeRefCode = tdrTypeRef(refRow), clrFqn = clrFqn)
-                }
-              }
-              case None -> MClass(className = resolveTypeFqnQualified(cctx, pkgName, path, seg))
-            }
-          }
-        }
-      }
-    }
-    case TGenericApp(head, args) -> {
-      match instanceClassOfType(cctx.instanceIndex, pkgName, te) {
-        case Some(cls) -> return MClass(className = cls)
-        case None -> ()
-      }
-      val headSeg = lastSegmentMsil(head)
-      if builtinTaskHeadMsil(cctx, head, args, pkgName) {
-        match args[0] {
-          case TAType(inner) -> {
-            // An erased type-parameter result has no usable `Task<X>`
-            // instantiation (CLR generics are invariant), so it lowers to the
-            // base `Task` every `Task<X>` converts to.
-            return taskOfResultMsil(cctx, typeExprToMsilCtx(cctx, inner, pkgName))
-          }
-          case TAValue(_) -> return MObject
-        }
-      }
-      // A C pointer (D158) is a `native int` on .NET, whatever it points at.
-      if headSeg == "NativePtr" and args.count == 1 {
-        return MNativeInt
-      }
-      // Special case: List[T] — carry the element type so EIndex can
-      // narrow each element to T.  For a user-defined `MClass` element this
-      // enables castclass + ldfld on list-element field access (#1442); for a
-      // *value-type* element (`Int`/`Long`/`Double`/`Bool`/`Char`) it lets
-      // EIndex `unbox.any` the boxed `List<object>` slot back to the value so
-      // a subsequent numeric op / comparison (`xs[i] <= 0`) sees the real
-      // value rather than the object reference (#1779).  String / generic /
-      // untyped elements stay plain `MObject` (their string/object operations
-      // already treat the slot as a reference).
-      if headSeg == "List" and args.count == 1 {
-        match args[0] {
-          case TAType(elemTe) -> {
-            // `Byte` elements map to `MByte` (U1) — not the scalar `MInt`
-            // mapping — so a `List[Byte]` encodes as `List`1<uint8>`, matching
-            // the F#-emitted producer ABI (`Msil.Kernel.bufToList` returns
-            // `List`1[System.Byte]`); a `List`1<int32>` MemberRef faults with
-            // MissingMethodException at the call site.  Mirrors the
-            // `slice[Byte]` special case (`sliceElemMsilCtx`).
-            val elemTy = sliceElemMsilCtx(cctx, elemTe, pkgName)
-            // A reference, value-primitive, or concrete-collection/array
-            // element gets a closed generic `List`1<elem>` — construction,
-            // operation tokens, and signatures all match the instantiation and
-            // bind against any consumer (`collElemConcrete` includes the value
-            // primitives, stored unboxed).  The residue — extern value-type
-            // structs (`MValueTypeRef`), tuples, and erased generics — stays
-            // the legacy `List<object>`-as-`MObject`; concretising those is
-            // tracked as docs/59 §3 F10.
-            if collElemConcrete(elemTy) {
-              MConcreteList(elemTy = elemTy)
-            } else {
-              MObject
-            }
-          }
-          case TAValue(_) -> MObject
-        }
-      } else if headSeg == "Map" and args.count == 2 {
-        // Map[K, V] — a concrete `Dictionary`2<K,V>` instance when BOTH key and
-        // value are reference types; value-typed keys/values keep
-        // the legacy `Dictionary<object,object>` (box/unbox is Stage B).  In the
-        // legacy form only a *value-type* V is tracked (so the boxed `get_Item`
-        // result is unboxed back); reference V stays `object`; the key is always
-        // boxed for `Dictionary<object,_>`, so K is not tracked.
-        // Byte key/value must map to MByte, not the scalar path's MInt — same
-        // `sliceElemMsilCtx` special-case #3472 applied to `List[Byte]` (#3647).
-        val keyTy = match args[0] { case TAType(kte) -> sliceElemMsilCtx(cctx, kte, pkgName); case TAValue(_) -> MObject }
-        val valTyRaw = match args[1] { case TAType(vte) -> sliceElemMsilCtx(cctx, vte, pkgName); case TAValue(_) -> MObject }
-        if collElemConcrete(keyTy) and collElemConcrete(valTyRaw) {
-          MConcreteMap(keyTy = keyTy, valTy = valTyRaw)
-        } else {
-          val mapValTy = if isValueType(valTyRaw) { valTyRaw } else { MObject }
-          MMapOf(keyTy = MObject, valTy = mapValTy)
-        }
-      } else if headSeg == "Map" {
-        MMapOf(keyTy = MObject, valTy = MObject)
-      } else if headSeg == "Set" and args.count == 1 {
-        // Set[T] — legacy erased `HashSet<object>`, tracked so `.count`
-        // dispatch can distinguish it from `List`/`Map`, and so a value-type
-        // T (e.g. `Set[Int]`) is unboxed back on iteration read (#5711):
-        // elements are always boxed in the erased `HashSet<object>` storage,
-        // but the loop variable of `for x in s` must come out as a genuine
-        // unboxed `Int` for consumers like `List[Int].add(x)` (a concrete
-        // list, which expects the value already unboxed) to accept it.
-        val setElemTyRaw = match args[0] {
-          case TAType(ete) -> sliceElemMsilCtx(cctx, ete, pkgName)
-          case TAValue(_) -> MObject
-        }
-        val setElemTy = if isValueType(setElemTyRaw) { setElemTyRaw } else { MObject }
-        MSetOf(elemTy = setElemTy)
-      } else if headSeg == "MapKeyCollection" and args.count == 2 {
-        // Extern key-collection view — implements IEnumerable<K>, not IList.
-        // Use IEnumerator protocol in emitCollectionForMsil (#3511).
-        val keyTy = match args[0] { case TAType(te2) -> typeExprToMsilCtx(cctx, te2, pkgName); case TAValue(_) -> MObject }
-        MExternEnumerable(elemTy = keyTy)
-      } else if headSeg == "MapValueCollection" and args.count == 2 {
-        // Extern value-collection view — implements IEnumerable<V>, not IList.
-        val valTy = match args[1] { case TAType(te2) -> typeExprToMsilCtx(cctx, te2, pkgName); case TAValue(_) -> MObject }
-        MExternEnumerable(elemTy = valTy)
-      } else {
-        // Silent `MObject` fallback for unresolved/unregistered generic heads.
-        // Audit assumption: in-bundle generic types are always reached after
-        // their `addPackageTokens` registration (single-package compile order),
-        // and cross-package generics arrive via `registerStdlibArtifactTokens`
-        // / `registerRestoredArtifactTokens` before user code references them.
-        // A registration-ordering shift would surface here as a silent miscompile;
-        // a diagnostic-grade rejection is a tracked follow-up under epic #1622.
-        val headFqn = resolveTypeFqnQualified(cctx, pkgName, head, headSeg)
-        // In-bundle generic type (#2362): `Box[Int]` resolves to a by-name
-        // GENERICINST over the in-bundle TypeDef (resolved at lowering), checked
-        // BEFORE the cross-assembly `ffiTypeRefs` path so an in-bundle head wins.
-        match mapGet(cctx.genericTypeArity, headFqn) {
-          case Some(arity) -> {
-            val inBundleArgs: List[MsilType] = newList()
-            var iai = 0
-            while iai < args.count {
-              match args[iai] {
-                case TAType(te2) -> inBundleArgs.add(typeExprToMsilCtx(cctx, te2, pkgName))
-                case TAValue(_) -> inBundleArgs.add(MObject)
-              }
-              iai = iai + 1
-            }
-            MGenericInstByName(headFqn = genericBacktickFqn(headFqn, arity), typeArgs = inBundleArgs)
-          }
-          case None -> {
-            val dotIdx = String.lastIndexOfRaw(headFqn, ".")
-            if dotIdx < 0 {
-              MObject
-            } else {
-              val headPkg = headFqn.substring(0, dotIdx)
-              val typeRefKey = headPkg + "/" + headFqn
-              match mapGet(cctx.ffiTypeRefs, typeRefKey) {
-                case None -> MObject
-                case Some(row) -> {
-                  val codedIdx: Int = tdrTypeRef(row)
-                  val resolvedArgs: List[MsilType] = newList()
-                  var ai = 0
-                  while ai < args.count {
-                    match args[ai] {
-                      case TAType(te2) -> resolvedArgs.add(typeExprToMsilCtx(cctx, te2, pkgName))
-                      case TAValue(_) -> resolvedArgs.add(MObject)
-                    }
-                    ai = ai + 1
-                  }
-                  MGenericInst(typeRefCode = codedIdx, headFqn = headFqn, typeArgs = resolvedArgs)
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-    case TSlice(elem) -> MArray(elemTy = sliceElemMsilCtx(cctx, elem, pkgName))
-    case TNullable(_) -> MObject
-    case TTuple(tupTypes) -> {
-      // Tuples lower to `List<object>` at runtime (erased to MObject in every
-      // signature), but the element types are tracked so PTuple destructuring
-      // can `castclass` each `get_Item` result to its declared element type
-      // rather than leaving it as `object` (which desynced the verifier at
-      // tuple binding sites).  See MTuple in lowering.l.
-      val tupElems: List[MsilType] = newList()
-      var tti = 0
-      while tti < tupTypes.count {
-        tupElems.add(typeExprToMsilCtx(cctx, tupTypes[tti], pkgName))
-        tti = tti + 1
-      }
-      MTuple(elems = tupElems)
-    }
-    case TFunction(params, ret) -> {
-      // Map Lyric function types to the CLR delegate types (#1877 Phase 3 — Strongly-typed invoke).
-      // Resolve return type and build the appropriate System.Action / System.Func delegate.
-      val retMsil = typeExprToMsilCtx(cctx, ret, pkgName)
-      val isVoidRet = match retMsil { case MVoid -> true; case _ -> false }
-      funcDelegateMsil(cctx, params.count, isVoidRet)
-    }
-    // `array[N, T]` is a `List[T]` on this target (D167): the middle end
-    // lowers every array in a package it compiles, and a restored
-    // dependency's signature, spelled from its contract, must map the same way.
-    case TArray(_, arrElem) -> {
-      val listSegs: List[String] = newList()
-      listSegs.add("List")
-      val listArgs: List[TypeArg] = newList()
-      listArgs.add(TAType(ty = arrElem))
-      typeExprToMsilCtx(
-        cctx,
-        TypeExpr(
-          kind = TGenericApp(head = ModulePath(segments = listSegs, span = te.span), args = listArgs),
-          span = te.span
-        ),
-        pkgName
-      )
-    }
-    // Inline refined type (`Long range 0 ..= n`): the runtime representation
-    // is the refinement's UNDERLYING type — hard-wiring MInt truncated Long /
-    // Double bases (docs/59 §3 F2).  Named range subtypes already resolve
-    // their base the same way (`mkDistinctTypeIR` lowers `decl.underlying`
-    // into MRangeType/MDistinctType `inner`); the range bounds themselves are
-    // a type-checker concern, not a representation concern.
-    case TRefined(underlying, _) -> typeExprToMsilCtx(
-      cctx,
-      TypeExpr(kind = TRef(path = underlying), span = te.span),
-      pkgName
-    )
-    case TParen(inner) -> typeExprToMsilCtx(cctx, inner, pkgName)
-    case TSelf -> MObject
-    case TError -> MObject
   }
 }
 
@@ -8178,8 +7610,7 @@ func bareImportOrderMsil(imports: in List[ImportDecl], wholeOnly: in Bool): List
 }
 
 // The MSIL type of a `Unit`-returning function type of `arity` parameters:
-// `System.Action` or `System.Action`N<object, ...>`, as `typeExprToMsilCtx`
-// builds it.
+// `System.Action` or `System.Action`N<object, ...>`.
 func actionTypeOfArityMsil(arity: in Int): MsilType {
   if arity == 0 {
     return MClass(className = "System.Action")
@@ -8948,10 +8379,8 @@ func buildActionNTypedCtorTok(cctx: in CodegenCtx, nparams: in Int, paramTypes: 
 // lambda-construction sites). Used only by emitExternStubResolved's own
 // param/return-type resolution for a `TFunction`-typed `@externTarget`
 // parameter (Epic #1877/#3923 FFI-boundary slice — see
-// CodegenCtx.funcParamIsExternTargetDelegate's doc comment). Mirrors the
-// shared (erasing) TFunction branch of typeExprToMsilCtx, but with real
-// argument types instead of hardcoded MObject; never called from
-// typeExprToMsilCtx itself, so no existing caller is affected.
+// CodegenCtx.funcParamIsExternTargetDelegate's doc comment). Unlike the
+// erased delegate of a function value, the argument types are the real ones.
 func buildTypedFuncOrActionMsilType(cctx: in CodegenCtx, paramTys: in List[MsilType], retTy: in MsilType): MsilType {
   // MGenericInst (not MGenericInstByName) is required here: the context-free
   // signature encoder emitExternStubResolved's MemberRef signature goes through
@@ -9297,8 +8726,8 @@ func genericArityOfName(name: in String): Int {
 // TypeSpec parent and a `!0`/`!1`-encoded member signature.
 //
 // The type arguments are erased to `<object,…>`, matching how
-// `typeExprToMsilCtx` already erases the Lyric extern wrapper type
-// (`ConcurrentDict[K, V]`) to `MObject` — so the receiver value, the field that
+// a Lyric extern wrapper type
+// (`ConcurrentDict[K, V]`) is already `MObject` — so the receiver value, the field that
 // stores it, and every call site are all `object`-shaped, and the runtime
 // instance produced by the `..ctor` extern is `T<object,…>`.  VAR positions are
 // read from reference-assembly metadata (so they are exact, not guessed); a
@@ -9542,7 +8971,7 @@ func argFqnToMsil(cctx: in CodegenCtx, fqn: in String): MsilType {
     ensureMetadataIndex(cctx)
     val refRow = internFfiTypeRefNested(cctx, fqn)
     // Fall back to the hardcoded `clrIsValueType` list when no reference pack
-    // is on disk, mirroring `externValueTypeMsil`'s identical fallback — an
+    // is on disk, an
     // SDK-less build has an empty `metadataVtypeSet`, which would otherwise
     // silently mistag every value-type argument as `MClassRef` and reproduce
     // the exact TypeLoadException this function exists to prevent (#7484).
@@ -10051,8 +9480,8 @@ func emitGenericExternMember(
               // exercises it — the three independent Lyric-side mechanisms
               // that populate a closed instantiation's type ARGS
               // (`argFqnToMsil`, `buildValueTaskGenericMsilTypeFromClrFqn`'s
-              // inner-type handling, and `typeExprToMsilCtx`'s `TGenericApp`
-              // extern-generic-alias fallback) all unconditionally tag the
+              // inner-type handling, and the extern-generic-alias
+              // fallback) all unconditionally tag the
               // result as reference-type-flavored, so this arm could not be
               // verified against a real runtime repro. Panicking loudly here
               // (matching the `isValType and isInstance` precedent just
@@ -12218,8 +11647,8 @@ func emitExternStubResolved(
   // with a concrete-typed signature — ECMA-335 §II.22.25 requires a closed
   // GENERICINST TypeSpec parent and a `!0`/`!1`-encoded member signature.
   // Route these through the dedicated emitter, which erases the type
-  // arguments to `<object,…>` (matching how `typeExprToMsilCtx` already
-  // erases the Lyric `ConcurrentDict[K,V]` value to `MObject`) and marshals
+  // arguments to `<object,…>` (the Lyric
+  // `ConcurrentDict[K,V]` value is already `MObject`) and marshals
   // `out`/value-type arguments across the erasure boundary (#3392).
   if isKnownFqn and String.contains(r.typeName, "`") {
     if emitGenericExternMember(cctx, fctx, insns, stub, r, resolvedFqn, paramTypes, retTy) {
@@ -12300,7 +11729,7 @@ func emitExternStubResolved(
           }
           // The strict resolver is the auto-FFI scorer: it rejects an
           // erased `object` argument (an array or closed-generic extern
-          // alias, `typeExprToMsilCtx`'s `MObject` erasure) for a named
+          // alias, erased to `MObject`) for a named
           // reference parameter such as `System.Array`.  The call itself
           // is emitted through the metadata-direct pass below, which
           // scores with `scoreSigTypeLenient` and binds that upcast, so
@@ -15109,7 +14538,7 @@ func funcInvokeTokensMsil(cctx: in CodegenCtx): List[Int] {
   toks
 }
 
-/// The MSIL type of the extern type `clrFqn` as `typeExprToMsilCtx` gives a parameter or result declared with it (docs/66, D1105),
+/// The MSIL type of a parameter or result declared with the extern type `clrFqn` (docs/66, D1105),
 /// for the TIR lowering: the `valuetype` of a struct or enum, `object` for a closed generic instantiation, a class reference
 /// otherwise.  A CLR name no `extern type` declares is a type the checker read off a host member's signature (a property or a result
 /// of another host call): it resolves from the metadata like a declared one.  `None` for a package of Lyric itself (which the AST
@@ -19699,255 +19128,15 @@ func genericIndexOf(generics: in List[String], name: in String): Int {
   -1
 }
 
-// Generics-aware field/parameter type lowering (#2362).  A bare type reference
-// whose last segment is one of the enclosing type's parameters lowers to
-// ELEMENT_TYPE_VAR (`MTypeVar(index)`); everything else delegates to
-// `typeExprToMsilCtx`.  Used for the fields of an in-bundle generic record/union so
-// `value: T` encodes `FIELD VAR(0)` (`06 13 00`), byte-matching the F# emitter.
-//
-// `TGenericApp` is handled by `typeExprToMsilGApp` (#4870/#6231) so a field
-// whose type is itself a generic instantiation OVER one of `generics` (e.g.
-// `left: Box[T]` on `Tree[T]`, `res: Result[T, E]` on `Holder[T, E]`) carries
-// `MTypeVar` at the NESTED argument position, not just when the field type
-// IS literally the bare parameter.
-// A member signature type of a type whose own parameters are `generics`:
-// VAR-form through `typeExprToMsilG` for a generic type, the plain ctx-aware
-// resolution otherwise (#6442, #7704).
-func memberTypeExprToMsil(cctx: in CodegenCtx, te: in TypeExpr, pkgName: in String, generics: in List[String]): MsilType {
-  if generics.count > 0 {
-    typeExprToMsilG(cctx, te, pkgName, generics)
-  } else {
-    typeExprToMsilCtx(cctx, te, pkgName)
-  }
-}
-
-func typeExprToMsilG(cctx: in CodegenCtx, te0: in TypeExpr, pkgName: in String, generics: in List[String]): MsilType {
-  val te = withoutValueTypeArgsMsil(te0)
-  match te.kind {
-    case TRef(path) -> {
-      val seg = lastSegmentMsil(path)
-      // Single-segment gate (#5771): a qualified path can never denote a
-      // bare type-parameter reference, so only a lone unqualified segment
-      // may resolve against `generics` — see the matching comment on
-      // `typeExprToMsilCtx`'s `cctx.pbGenerics` check.
-      val idx = if path.segments.count == 1 { genericIndexOf(generics, seg) } else { -1 }
-      if idx >= 0 {
-        MTypeVar(index = idx)
-      } else {
-        typeExprToMsilCtx(cctx, te, pkgName)
-      }
-    }
-    case TParen(inner) -> typeExprToMsilG(cctx, inner, pkgName, generics)
-    case TGenericApp(head, args) -> typeExprToMsilGApp(cctx, head, args, pkgName, generics)
-    // #6568 repro-3: a `slice[T]` field on a generic record/union case (a
-    // CONTAINER of the enclosing type's own parameter, not a bare `T`) fell
-    // through to the generics-blind `typeExprToMsilCtx`, which resolves `T`
-    // via `cctx.pbGenerics` to plain `MObject` — so the FIELD/ctor-param
-    // signature registered `object[]` instead of the VAR-carrying `!0[]`
-    // (`MArray(elemTy = MTypeVar(n))`).  A `Box[Int]` instance then stored a
-    // real `int32[]` into a field statically typed `object[]`, corrupting
-    // reads (garbage values / `MissingFieldException`) at every consumer.
-    // Recurse the element through `sliceElemMsilG` — mirrors the `List`/`Map`/
-    // `Set` arms in `typeExprToMsilGApp` just below, and the array element
-    // then encodes correctly via `bufMsilTypeSigSlot`'s `MArray` handling
-    // (which already special-cases an `MTypeVar` element, e.g. `!0[]` on the
-    // stdlib `List<T>.ToArray()`).
-    case TSlice(elem) -> MArray(elemTy = sliceElemMsilG(cctx, elem, pkgName, generics))
-    // `array[N, T]` is a `List[T]` (D167).  A restored generic record's field
-    // is spelled from its contract, unlowered, and its element may be the
-    // record's own parameter: `List<!0>`, as the dependency declared it (#8042).
-    case TArray(_, arrElem) -> {
-      val listSegs: List[String] = newList()
-      listSegs.add("List")
-      val listArgs: List[TypeArg] = newList()
-      listArgs.add(TAType(ty = arrElem))
-      typeExprToMsilGApp(cctx, ModulePath(segments = listSegs, span = te.span), listArgs, pkgName, generics)
-    }
-    // A tuple is `object` in every signature, but its tracked element types
-    // decide the `castclass`/`unbox.any` each destructured element gets: an
-    // element naming the enclosing type's own parameter must be its `!n`, not
-    // the nonexistent in-package class the generics-blind resolution guesses
-    // (`val (p, q): (T, T)` in a `Box[T]` method read a boxed `Int` back as a
-    // raw pointer, #7705).
-    case TTuple(tupTypes) -> {
-      val tupElems: List[MsilType] = newList()
-      var tti = 0
-      while tti < tupTypes.count {
-        tupElems.add(typeExprToMsilG(cctx, tupTypes[tti], pkgName, generics))
-        tti = tti + 1
-      }
-      MTuple(elems = tupElems)
-    }
-    case _ -> typeExprToMsilCtx(cctx, te, pkgName)
-  }
-}
-
-// Like `sliceElemMsilCtx` but recurses through `typeExprToMsilG` so a
-// collection element that is itself one of the enclosing generic type's
-// parameters reifies to `MTypeVar` instead of falling to the generics-blind
-// `typeExprToMsilCtx` (#4870/#6231 companion for `List[T]`/`Map[K,V]`/`Set[T]`
-// fields on a generic record/union case).
-func sliceElemMsilG(cctx: in CodegenCtx, elem: in TypeExpr, pkgName: in String, generics: in List[String]): MsilType {
-  match elem.kind {
-    case TRef(path) -> if lastSegmentMsil(path) == "Byte" {
-      MByte
-    } else {
-      typeExprToMsilG(cctx, elem, pkgName, generics)
-    }
-    case _ -> typeExprToMsilG(cctx, elem, pkgName, generics)
-  }
-}
-
-// TGenericApp arm of `typeExprToMsilG` (#4870/#6231).  Mirrors
-// `typeExprToMsilCtx`'s own TGenericApp handling — same special cases for
-// `List`/`Map`/`Set`/`MapKeyCollection`/`MapValueCollection`, same
-// in-bundle-vs-cross-assembly generic-head resolution — but recurses every
-// type ARGUMENT (and collection element) through `typeExprToMsilG` instead of
-// `typeExprToMsilCtx`, so a nested reference to one of the enclosing type's
-// OWN parameters reifies to `MTypeVar` rather than resolving as an
-// unrecognised user-type identifier (`MClass(pkgName + "." + "T")`) — the
-// root cause of the #4870 union-case MissingFieldException/ClassCastException
-// and the #6231 match-on-nested-generic-field crash.  Not an exact mirror,
-// though: the `List[T]` arm deliberately adds an `isValueType(elemTy) ->
-// MListOf(elemTy)` branch `typeExprToMsilCtx`'s own List arm lacks, following
-// `typeExprToMsilGenBody`'s precedent (~line 23818) so a non-concrete
-// value-typed element (e.g. a bare type-variable element erased to a
-// value-typed context, or a nested generic-parameter struct) still gets an
-// unboxed-element `List<T>` rather than falling all the way to `List<object>`.
-// `collElemConcrete` plus `MTypeVar` — used ONLY by `typeExprToMsilGApp`
-// below (#6568 List[T]/Map[K,V] field-container follow-on for the slice[T]
-// fix above).  A `List[T]`/`Map[K,V]` field on a generic record/union case
-// whose element/key/value is the enclosing type's OWN parameter must reify
-// as a genuine open `List`1<!0>`/`Dictionary`2<!K,!V>` (`MConcreteList`/
-// `MConcreteMap` carrying an `MTypeVar` element) — not erase to `object` —
-// so the FIELD/ctor signature stays generic instead of degrading to
-// `List<object>`/`Dictionary<object,object>` (which corrupts every
-// concrete instantiation's stored element, same root cause as the
-// `slice[T]` bug).  `bufMsilTypeWithCtx`'s `MConcreteList`/`MConcreteMap`
-// arms already encode an `MTypeVar` element/key/value correctly (plain
-// `bufMsilTypeWithCtx` recursion, no extra casing needed), and
-// `substituteTypeVarsMsil` already recurses into `MConcreteList`/
-// `MConcreteMap` to resolve the field's concrete type at each read site —
-// this is purely widening WHICH representation gets chosen, not new
-// encoding/substitution machinery.  Never used for the generic-FUNCTION
-// body/signature erasure paths (`typeExprToMsilGenBody`/`typeExprToMsilGenSig`),
-// which erase a type variable to `MObject` before this would ever see it.
+// `collElemConcrete` plus `MTypeVar` (#6568): a `List[T]` or `Map[K,V]` field of a generic record or union case whose
+// element is the enclosing type's own parameter stays an open `List`1<!0>` or `Dictionary`2<!K,!V>` rather than erasing
+// to `object`, so the field and constructor signatures stay generic.  `bufMsilTypeWithCtx` encodes such an element and
+// `substituteTypeVarsMsil` resolves it at each read site.  Signatures of generic functions erase a type variable to
+// `MObject` before this would see it.
 func collElemConcreteG(t: in MsilType): Bool {
   match t {
     case MTypeVar(_) -> true
     case _ -> collElemConcrete(t)
-  }
-}
-
-func typeExprToMsilGApp(
-  cctx: in CodegenCtx,
-  head: in ModulePath,
-  args: in List[TypeArg],
-  pkgName: in String,
-  generics: in List[String],
-): MsilType {
-  match instanceClassOfType(cctx.instanceIndex, pkgName, TypeExpr(kind = TGenericApp(head = head, args = args), span = head.span)) {
-    case Some(cls) -> return MClass(className = cls)
-    case None -> ()
-  }
-  val headSeg = lastSegmentMsil(head)
-  if builtinTaskHeadMsil(cctx, head, args, pkgName) {
-    match args[0] {
-      case TAType(inner) -> return taskOfResultMsil(cctx, typeExprToMsilG(cctx, inner, pkgName, generics))
-      case TAValue(_) -> return MObject
-    }
-  }
-  if headSeg == "List" and args.count == 1 {
-    match args[0] {
-      case TAType(elemTe) -> {
-        val elemTy = sliceElemMsilG(cctx, elemTe, pkgName, generics)
-        if collElemConcreteG(elemTy) {
-          MConcreteList(elemTy = elemTy)
-        } else if isValueType(elemTy) {
-          MListOf(elemTy = elemTy)
-        } else {
-          MObject
-        }
-      }
-      case TAValue(_) -> MObject
-    }
-  } else if headSeg == "Map" and args.count == 2 {
-    val keyTy = match args[0] {
-      case TAType(kte) -> sliceElemMsilG(cctx, kte, pkgName, generics)
-      case TAValue(_) -> MObject
-    }
-    val valTyRaw = match args[1] {
-      case TAType(vte) -> sliceElemMsilG(cctx, vte, pkgName, generics)
-      case TAValue(_) -> MObject
-    }
-    if collElemConcreteG(keyTy) and collElemConcreteG(valTyRaw) {
-      MConcreteMap(keyTy = keyTy, valTy = valTyRaw)
-    } else {
-      val mapValTy = if isValueType(valTyRaw) { valTyRaw } else { MObject }
-      MMapOf(keyTy = MObject, valTy = mapValTy)
-    }
-  } else if headSeg == "Map" {
-    MMapOf(keyTy = MObject, valTy = MObject)
-  } else if headSeg == "Set" and args.count == 1 {
-    val setElemTyRaw = match args[0] {
-      case TAType(ete) -> sliceElemMsilG(cctx, ete, pkgName, generics)
-      case TAValue(_) -> MObject
-    }
-    val setElemTy = if isValueType(setElemTyRaw) { setElemTyRaw } else { MObject }
-    MSetOf(elemTy = setElemTy)
-  } else if headSeg == "MapKeyCollection" and args.count == 2 {
-    val keyTy2 = match args[0] {
-      case TAType(te2) -> typeExprToMsilG(cctx, te2, pkgName, generics)
-      case TAValue(_) -> MObject
-    }
-    MExternEnumerable(elemTy = keyTy2)
-  } else if headSeg == "MapValueCollection" and args.count == 2 {
-    val valTy2 = match args[1] {
-      case TAType(te2) -> typeExprToMsilG(cctx, te2, pkgName, generics)
-      case TAValue(_) -> MObject
-    }
-    MExternEnumerable(elemTy = valTy2)
-  } else {
-    val headFqn = resolveTypeFqnQualified(cctx, pkgName, head, headSeg)
-    match mapGet(cctx.genericTypeArity, headFqn) {
-      case Some(arity) -> {
-        val inBundleArgs: List[MsilType] = newList()
-        var iai = 0
-        while iai < args.count {
-          match args[iai] {
-            case TAType(te2) -> inBundleArgs.add(typeExprToMsilG(cctx, te2, pkgName, generics))
-            case TAValue(_) -> inBundleArgs.add(MObject)
-          }
-          iai = iai + 1
-        }
-        MGenericInstByName(headFqn = genericBacktickFqn(headFqn, arity), typeArgs = inBundleArgs)
-      }
-      case None -> {
-        val dotIdx = String.lastIndexOfRaw(headFqn, ".")
-        if dotIdx < 0 {
-          MObject
-        } else {
-          val headPkg = headFqn.substring(0, dotIdx)
-          val typeRefKey = headPkg + "/" + headFqn
-          match mapGet(cctx.ffiTypeRefs, typeRefKey) {
-            case None -> MObject
-            case Some(row) -> {
-              val codedIdx: Int = tdrTypeRef(row)
-              val resolvedArgs: List[MsilType] = newList()
-              var ai = 0
-              while ai < args.count {
-                match args[ai] {
-                  case TAType(te2) -> resolvedArgs.add(typeExprToMsilG(cctx, te2, pkgName, generics))
-                  case TAValue(_) -> resolvedArgs.add(MObject)
-                }
-                ai = ai + 1
-              }
-              MGenericInst(typeRefCode = codedIdx, headFqn = headFqn, typeArgs = resolvedArgs)
-            }
-          }
-        }
-      }
-    }
   }
 }
 
@@ -19957,305 +19146,11 @@ func typeExprToMsilGApp(
 // erased generic-slice representation (#2557).
 func isGenericTypeVar(te: in TypeExpr, generics: in List[String]): Bool {
   match te.kind {
-    // Single-segment gate: see the matching comment on `typeExprToMsilCtx`'s
-    // `cctx.pbGenerics` check (#5771) — a qualified path can never denote a
+    // Single-segment gate (#5771): a qualified path can never denote a
     // bare type-parameter reference.
     case TRef(path) -> path.segments.count == 1 and genericIndexOf(generics, lastSegmentMsil(path)) >= 0
     case TParen(inner) -> isGenericTypeVar(inner, generics)
     case _ -> false
-  }
-}
-
-// Generic-function BODY-tracking type lowering (#2557).  Inside a generic
-// function a bare type variable `T` and a `slice[T]` cannot name a concrete CLR
-// type, so they reuse the List-backed slice representation that #2558 made the
-// non-generic slice path route through: a `slice[T]` value is tracked as
-// `MArray(MObject)` so `.length` / indexing / `for` dispatch through the
-// (already-correct) non-generic `IList`/`ICollection` path, and a bare `T` is
-// tracked as `MObject` (the erased element).  For generic apps like
-// `Result[T, slice[VErr]]` the outer head is concrete but any type arg that is
-// a generic type variable must also be erased (#3332): the stored MsilType is
-// used as-is in `MIsinstGeneric` at the consumer's match site, so a
-// `MClass("Lib.T")` arg would build a TypeSpec referencing a non-existent CLR
-// type and make every `isinst` return null — "match not exhaustive" at runtime.
-// Non-type-variable annotations delegate to the legacy context-aware lowering
-// so a generic function over concrete types is unaffected.
-func typeExprToMsilGenBody(
-  cctx: in CodegenCtx, te0: in TypeExpr, pkgName: in String, generics: in List[String]
-): MsilType {
-  val te = withoutValueTypeArgsMsil(te0)
-  match te.kind {
-    case TRef(_) -> {
-      if isGenericTypeVar(te, generics) {
-        MObject
-      } else {
-        typeExprToMsilCtx(cctx, te, pkgName)
-      }
-    }
-    case TSlice(elem) -> {
-      if isGenericTypeVar(elem, generics) {
-        MArray(elemTy = MObject)
-      } else {
-        typeExprToMsilCtx(cctx, te, pkgName)
-      }
-    }
-    case TParen(inner) -> typeExprToMsilGenBody(cctx, inner, pkgName, generics)
-    case TGenericApp(head, args) -> {
-      match instanceClassOfType(cctx.instanceIndex, pkgName, te) {
-        case Some(cls) -> return MClass(className = cls)
-        case None -> ()
-      }
-      // Mirror typeExprToMsilCtx's TGenericApp handler but recurse each type
-      // arg through typeExprToMsilGenBody so generic type variables erase to
-      // MObject (#3332).  The outer head is always a concrete type (Result,
-      // Option, a user union…); only the args may carry generic vars.
-      val headSeg = lastSegmentMsil(head)
-      if builtinTaskHeadMsil(cctx, head, args, pkgName) {
-        match args[0] {
-          case TAType(te2) -> {
-            if typeExprMentionsNamesMsil(te2, generics) {
-              return baseTaskMsil(cctx)
-            }
-            return taskOfResultMsil(cctx, typeExprToMsilGenBody(cctx, te2, pkgName, generics))
-          }
-          case TAValue(_) -> return MObject
-        }
-      }
-      if headSeg == "List" and args.count == 1 {
-        match args[0] {
-          case TAType(te2) -> {
-            val elemTy = sliceElemMsilGenBody(cctx, te2, pkgName, generics)
-            if collElemConcrete(elemTy) {
-              MConcreteList(elemTy = elemTy)
-            } else if isValueType(elemTy) {
-              MListOf(elemTy = elemTy)
-            } else {
-              MObject
-            }
-          }
-          case TAValue(_) -> MObject
-        }
-      } else if headSeg == "Map" and args.count == 2 {
-        // Byte key/value must map to MByte, not the scalar path's MInt — same
-        // `sliceElemMsilGenBody` special-case #3472 applied to `List[Byte]` (#3647).
-        val keyTy = match args[0] {
-          case TAType(kte) -> sliceElemMsilGenBody(cctx, kte, pkgName, generics)
-          case TAValue(_) -> MObject
-        }
-        val valTyRaw = match args[1] {
-          case TAType(vte) -> sliceElemMsilGenBody(cctx, vte, pkgName, generics)
-          case TAValue(_) -> MObject
-        }
-        if collElemConcrete(keyTy) and collElemConcrete(valTyRaw) {
-          MConcreteMap(keyTy = keyTy, valTy = valTyRaw)
-        } else {
-          val mapValTy = if isValueType(valTyRaw) { valTyRaw } else { MObject }
-          MMapOf(keyTy = MObject, valTy = mapValTy)
-        }
-      } else if headSeg == "Map" {
-        MMapOf(keyTy = MObject, valTy = MObject)
-      } else if headSeg == "Set" and args.count == 1 {
-        // Set[T] — legacy erased `HashSet<object>`, tracked so `.count`
-        // dispatch can distinguish it from `List`/`Map`, and so a value-type
-        // T (e.g. `Set[Int]`) is unboxed back on iteration read (#5711):
-        // elements are always boxed in the erased `HashSet<object>` storage,
-        // but the loop variable of `for x in s` must come out as a genuine
-        // unboxed `Int` for consumers like `List[Int].add(x)` (a concrete
-        // list, which expects the value already unboxed) to accept it.
-        val setElemTyRaw = match args[0] {
-          case TAType(ete) -> sliceElemMsilGenBody(cctx, ete, pkgName, generics)
-          case TAValue(_) -> MObject
-        }
-        val setElemTy = if isValueType(setElemTyRaw) { setElemTyRaw } else { MObject }
-        MSetOf(elemTy = setElemTy)
-      } else if headSeg == "MapKeyCollection" and args.count == 2 {
-        // Extern key-collection view — implements IEnumerable<K>, not IList.
-        // Use IEnumerator protocol in emitCollectionForMsil (#3511).
-        val keyTy = match args[0] {
-          case TAType(kte) -> typeExprToMsilGenBody(cctx, kte, pkgName, generics)
-          case TAValue(_) -> MObject
-        }
-        MExternEnumerable(elemTy = keyTy)
-      } else if headSeg == "MapValueCollection" and args.count == 2 {
-        // Extern value-collection view — implements IEnumerable<V>, not IList.
-        // Use IEnumerator protocol in emitCollectionForMsil (#3511).
-        val valTy = match args[1] {
-          case TAType(vte) -> typeExprToMsilGenBody(cctx, vte, pkgName, generics)
-          case TAValue(_) -> MObject
-        }
-        MExternEnumerable(elemTy = valTy)
-      } else {
-        val headFqn = resolveTypeFqnQualified(cctx, pkgName, head, headSeg)
-        match mapGet(cctx.genericTypeArity, headFqn) {
-          case Some(arity) -> {
-            val inBundleArgs: List[MsilType] = newList()
-            var iai = 0
-            while iai < args.count {
-              match args[iai] {
-                case TAType(te2) -> inBundleArgs.add(typeExprToMsilGenBody(cctx, te2, pkgName, generics))
-                case TAValue(_) -> inBundleArgs.add(MObject)
-              }
-              iai = iai + 1
-            }
-            MGenericInstByName(headFqn = genericBacktickFqn(headFqn, arity), typeArgs = inBundleArgs)
-          }
-          case None -> {
-            val dotIdx = String.lastIndexOfRaw(headFqn, ".")
-            if dotIdx < 0 {
-              MObject
-            } else {
-              val headPkg = headFqn.substring(0, dotIdx)
-              val typeRefKey = headPkg + "/" + headFqn
-              match mapGet(cctx.ffiTypeRefs, typeRefKey) {
-                case None -> MObject
-                case Some(row) -> {
-                  val codedIdx: Int = tdrTypeRef(row)
-                  val resolvedArgs: List[MsilType] = newList()
-                  var ai = 0
-                  while ai < args.count {
-                    match args[ai] {
-                      case TAType(te2) -> resolvedArgs.add(typeExprToMsilGenBody(cctx, te2, pkgName, generics))
-                      case TAValue(_) -> resolvedArgs.add(MObject)
-                    }
-                    ai = ai + 1
-                  }
-                  MGenericInst(typeRefCode = codedIdx, headFqn = headFqn, typeArgs = resolvedArgs)
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-    case _ -> typeExprToMsilCtx(cctx, te, pkgName)
-  }
-}
-
-// Generic-function SIGNATURE type lowering (#2557).  A bare type variable `T`
-// or `slice[T]` parameter/return is emitted as plain `object` in the method
-// signature so a List-backed argument value (the runtime representation of a
-// slice) matches the parameter slot directly — the body never performs genuine
-// array ops on it, so the `object[]` shape would be a lie that buys nothing.
-// Non-type-variable annotations delegate to the legacy (erasure) signature
-// lowering, preserving every existing signature byte.
-func typeExprToMsilGenSig(
-  cctx: in CodegenCtx, te0: in TypeExpr, pkgName: in String, generics: in List[String]
-): MsilType {
-  val te = withoutValueTypeArgsMsil(te0)
-  match te.kind {
-    case TRef(_) -> {
-      if isGenericTypeVar(te, generics) {
-        MObject
-      } else {
-        typeExprToMsilCtx(cctx, te, pkgName)
-      }
-    }
-    case TSlice(elem) -> {
-      if isGenericTypeVar(elem, generics) {
-        MObject
-      } else {
-        typeExprToMsilCtx(cctx, te, pkgName)
-      }
-    }
-    case TParen(inner) -> typeExprToMsilGenSig(cctx, inner, pkgName, generics)
-    case TGenericApp(head, args) -> {
-      match instanceClassOfType(cctx.instanceIndex, pkgName, te) {
-        case Some(cls) -> return MClass(className = cls)
-        case None -> ()
-      }
-      // Mirror typeExprToMsilGenBody's TGenericApp handler: recurse each type
-      // arg through typeExprToMsilGenSig so generic vars erase to MObject and
-      // List[Byte] uses sliceElemMsilGenSig (Byte→MByte) not the scalar path
-      // (Byte→MInt) (#3473).
-      val headSeg = lastSegmentMsil(head)
-      if builtinTaskHeadMsil(cctx, head, args, pkgName) {
-        match args[0] {
-          case TAType(te2) -> {
-            if typeExprMentionsNamesMsil(te2, generics) {
-              return baseTaskMsil(cctx)
-            }
-            return taskOfResultMsil(cctx, typeExprToMsilGenSig(cctx, te2, pkgName, generics))
-          }
-          case TAValue(_) -> return MObject
-        }
-      }
-      if headSeg == "List" and args.count == 1 {
-        match args[0] {
-          case TAType(te2) -> {
-            val elemTy = sliceElemMsilGenSig(cctx, te2, pkgName, generics)
-            if collElemConcrete(elemTy) {
-              MConcreteList(elemTy = elemTy)
-            } else if isValueType(elemTy) {
-              MListOf(elemTy = elemTy)
-            } else {
-              MObject
-            }
-          }
-          case TAValue(_) -> MObject
-        }
-      } else if headSeg == "Map" and args.count == 2 {
-        // Byte key/value must map to MByte, not the scalar path's MInt — same
-        // `sliceElemMsilGenSig` special-case #3473 applied to `List[Byte]` (#3647).
-        val keyTy = match args[0] {
-          case TAType(kte) -> sliceElemMsilGenSig(cctx, kte, pkgName, generics)
-          case TAValue(_) -> MObject
-        }
-        val valTyRaw = match args[1] {
-          case TAType(vte) -> sliceElemMsilGenSig(cctx, vte, pkgName, generics)
-          case TAValue(_) -> MObject
-        }
-        if collElemConcrete(keyTy) and collElemConcrete(valTyRaw) {
-          MConcreteMap(keyTy = keyTy, valTy = valTyRaw)
-        } else {
-          val mapValTy = if isValueType(valTyRaw) { valTyRaw } else { MObject }
-          MMapOf(keyTy = MObject, valTy = mapValTy)
-        }
-      } else if headSeg == "Map" {
-        MMapOf(keyTy = MObject, valTy = MObject)
-      } else {
-        val headFqn = resolveTypeFqnQualified(cctx, pkgName, head, headSeg)
-        match mapGet(cctx.genericTypeArity, headFqn) {
-          case Some(arity) -> {
-            val inBundleArgs: List[MsilType] = newList()
-            var iai = 0
-            while iai < args.count {
-              match args[iai] {
-                case TAType(te2) -> inBundleArgs.add(typeExprToMsilGenSig(cctx, te2, pkgName, generics))
-                case TAValue(_) -> inBundleArgs.add(MObject)
-              }
-              iai = iai + 1
-            }
-            MGenericInstByName(headFqn = genericBacktickFqn(headFqn, arity), typeArgs = inBundleArgs)
-          }
-          case None -> {
-            val dotIdx = String.lastIndexOfRaw(headFqn, ".")
-            if dotIdx < 0 {
-              MObject
-            } else {
-              val headPkg = headFqn.substring(0, dotIdx)
-              val typeRefKey = headPkg + "/" + headFqn
-              match mapGet(cctx.ffiTypeRefs, typeRefKey) {
-                case None -> MObject
-                case Some(row) -> {
-                  val codedIdx: Int = tdrTypeRef(row)
-                  val resolvedArgs: List[MsilType] = newList()
-                  var ai = 0
-                  while ai < args.count {
-                    match args[ai] {
-                      case TAType(te2) -> resolvedArgs.add(typeExprToMsilGenSig(cctx, te2, pkgName, generics))
-                      case TAValue(_) -> resolvedArgs.add(MObject)
-                    }
-                    ai = ai + 1
-                  }
-                  MGenericInst(typeRefCode = codedIdx, headFqn = headFqn, typeArgs = resolvedArgs)
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-    case _ -> typeExprToMsilCtx(cctx, te, pkgName)
   }
 }
 
@@ -21289,7 +20184,7 @@ pub func lowerUnionMsil(cctx: in CodegenCtx, decl: in UnionDecl, pkgName: in Str
     // In-bundle generic unions are reified (#2362): every case re-declares the
     // union's full type-parameter list (matching the F# emitter — `Option_Some`
     // and `Option_None` both carry `[T]`), and type-parameter fields lower to
-    // VAR(n) via typeExprToMsilG.
+    // VAR(n).
     val caseEqMethods = buildUnionCaseEqualityOverridesMsil(cctx, caseName, caseFields, generics, i)
     cases.add(MUnionCase(name = caseName, fields = caseFields, generics = generics, methods = caseEqMethods))
     i = i + 1
@@ -21699,9 +20594,6 @@ func scanExternTypesMsil(cctx: in CodegenCtx, file: in SourceFile): Unit {
         if not cctx.externTypeNames.containsKey(decl.name) {
           cctx.externTypeNames.add(decl.name, decl.clrName)
         }
-      }
-      case ITypeAlias(decl) -> {
-        registerTypeAliasMsil(cctx, joinSegsMsil(file.packageDecl.path.segments, "."), decl)
       }
       case _ -> {
       }
@@ -23320,8 +22212,8 @@ func tryExternStaticMemberReadMsil(
 // — but a value produced by an untyped local binding (`val l = newProtoList()`,
 // no annotation) or any other erasure-producing path is tracked as plain
 // `MObject` even though its real runtime type is the correct closed
-// instantiation (the general `typeExprToMsilCtx` erasure convention every
-// OTHER caller relies on, D-progress-999's own decision doc). `MCastclassGeneric`
+// instantiation (the general erasure convention every
+// other caller relies on, D-progress-999's own decision doc). `MCastclassGeneric`
 // (not `MCastclassByName`, which only builds a plain non-generic TypeRef
 // token) builds the real closed TypeSpec so the narrowing check is genuine,
 // not dropped (#7444).
@@ -23643,8 +22535,7 @@ func implIfaceNameMsil(cctx: in CodegenCtx, decl: in ImplDecl, pkgName: in Strin
 // `cctx.externTypeNames` to an external .NET CLR FQN.  `Lyric.*` extern
 // targets (in-process Lyric packages re-exposed through `extern`) are NOT
 // external — they fall back to the normal Lyric TypeDef / cross-package
-// TypeRef path, matching how `typeExprToMsilCtx` treats them in
-// `scanExternTypesMsil` (#1602).  #6041: a Lyric interface genuinely in
+// TypeRef path, matching how `scanExternTypesMsil` treats them (#1602).  #6041: a Lyric interface genuinely in
 // scope for `pkgName` always wins over an unrelated package's extern alias
 // of the same bare name — mirrors `implIfaceNameMsil`'s guard so the two
 // stay in agreement (a `False` here must never pair with an extern FQN
@@ -25838,7 +24729,7 @@ func registerRestoredRecordCtor(cctx: in CodegenCtx, packageName: in String, rec
 
   val recGenerics = genericNamesOf(rec.generics)
 
-  // Generic records: CLR name needs arity suffix (Box`1); seeds genericTypeArity so typeExprToMsilCtx returns MGenericInstByName (#3099).
+  // Generic records: CLR name needs arity suffix (Box`1); seeds genericTypeArity so a use of it is MGenericInstByName (#3099).
   if recGenerics.count > 0 {
     ensureRestoredGenericTypeRef(
       cctx,
@@ -26356,7 +25247,7 @@ func registerRestoredUnionCase(
   }
 }
 
-// The arity-suffixed TypeRef of a restored generic type and its `genericTypeArity` entry, which make `typeExprToMsilCtx` encode
+// The arity-suffixed TypeRef of a restored generic type and its `genericTypeArity` entry, which make the header mapping encode
 // `Name[..]` as `MGenericInstByName`.  Idempotent: the type pass registers every restored generic type before any member
 // signature names one (a signature of one package may name a generic type of a package registered after it).
 func ensureRestoredGenericTypeRef(
@@ -26375,7 +25266,7 @@ func ensureRestoredGenericTypeRef(
 
 // Walk every case of a union and register its case-class ctor.
 // For generic unions, also seeds the arity-suffixed TypeRef for the union base
-// and genericTypeArity so typeExprToMsilCtx returns MGenericInstByName for
+// and genericTypeArity so it is MGenericInstByName for
 // type annotations like `val m: Maybe[Int]`.
 func registerRestoredUnion(
   cctx: in CodegenCtx,
@@ -26551,12 +25442,6 @@ func registerRestoredMembers(cctx: in CodegenCtx, art: in LoadedArtifact, scan: 
         // (#3196): the type name maps signature positions to I4 and each
         // case resolves to its ldc.i4 ordinal at consumer call sites.
         registerEnumDeclMsil(cctx, art.packageName, decl)
-      }
-      case ITypeAlias(decl) -> {
-        // Restored type aliases (carried in the interface) so a consumer's signature that names a cross-package
-        // alias (`Session.SessionId`) resolves to its underlying type, matching
-        // the interface slot it implements (#3673).
-        registerTypeAliasMsil(cctx, art.packageName, decl)
       }
       case _ -> ()
     }
@@ -28062,10 +26947,6 @@ func registerStdlibTypeItemRefs(cctx: in CodegenCtx, packageName: in String, it:
       registerEnumDeclMsil(cctx, packageName, decl)
       return
     }
-    case ITypeAlias(decl) -> {
-      registerTypeAliasMsil(cctx, packageName, decl)
-      return
-    }
     case _ -> {
     }
   }
@@ -28570,7 +27451,7 @@ func splitDottedName(name: in String): List[String] {
 //     package, restored artifact, or earlier stdlib pass already
 //     registered it — first-in-wins).
 //
-// Reuses `buildStaticMethodSigWithCtx` + `typeExprToMsilCtx` so the
+// Reuses `buildStaticMethodSigWithCtx` so the
 // signature blob matches the encoding the F# emitter would emit on
 // the producer side.  The ctx-aware encoder is required so a generic
 // return whose type argument is a reference type (`MClass`) — e.g.
