@@ -111,31 +111,6 @@ pub func holderAwareParamTypes(
   acc
 }
 
-// #6393: rebuild `params` with each param's declared type resolved through a
-// function-type alias (`h: in Handler` -> `h: in (Int) -> Int`) — see
-// `Lyric.BareFuncRef.resolveFuncTypeAliasOrSelf`.  A no-op copy for every
-// param whose type is not (through an alias chain) function-shaped.
-func resolveParamsFuncAlias(aliasTargets: in Map[String, TypeExpr], params: in List[Param]): List[Param] {
-  val resolved: List[Param] = newList()
-  var i = 0
-  while i < params.count {
-    val p = params[i]
-    resolved.add(
-      Param(
-        mode = p.mode,
-        modeExplicit = p.modeExplicit,
-        name = p.name,
-        ty = BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, p.ty),
-        dflt = p.dflt,
-        annotations = p.annotations,
-        span = p.span
-      )
-    )
-    i = i + 1
-  }
-  resolved
-}
-
 // Allocate JVM local slots for a static (free) function's parameters, set up
 // `out`/`inout` parameter bindings, and emit the entry-prologue read of each
 // (#1763, D183).  Parameter slots are allocated first, in declaration order,
@@ -148,8 +123,7 @@ pub func setupStaticParamSlotsAndHolders(
   ctx: in FuncCtx,
   insns: in List[LInsn],
   params: in List[Param],
-  pkgName: in String,
-  externTypes: in Map[String, String],
+  elemTypes: in List[JvmType],
 ): Unit {
   // Pass 1: allocate the ABI slot for every parameter, in order.  An
   // `out`/`inout` parameter's ABI slot holds the incoming place reference; it
@@ -162,7 +136,7 @@ pub func setupStaticParamSlotsAndHolders(
   var pi = 0
   while pi < params.count {
     val p = params[pi]
-    val elemTy = unitStorageType(typeExprToJvmExtern(p.ty, pkgName, externTypes))
+    val elemTy = elemTypes[pi]
     if isHolderMode(p.mode) {
       val hs = allocSlot(ctx, "__ref$" + p.name, holderParamType(elemTy))
       holderIdx.add(pi)
@@ -605,33 +579,6 @@ func markHiddenExport(decl: in FunctionDecl, lf: in LFunc): LFunc {
   )
 }
 
-/// The name, parameter and result descriptor `lowerFuncScoped` gives `decl`, without lowering its body: the part of the AST lowering the
-/// typed IR's own lowering must agree with (`TirLower.tirTryFunction`).  Everything here repeats `lowerFuncScoped`'s own derivation.
-func astFuncDescriptor(
-  decl: in FunctionDecl,
-  pkgName: in String,
-  externTypes: in Map[String, String],
-  aliasTargets: in Map[String, TypeExpr],
-): LFunc {
-  val resolvedRet = match decl.ret {
-    case Some(te) -> Some(value = BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, te))
-    case None -> None
-  }
-  val retTy = match resolvedRet { case Some(te) -> typeExprToJvmExtern(te, pkgName, externTypes); case None -> JVoid }
-  val resolvedParams = resolveParamsFuncAlias(aliasTargets, decl.params)
-  val noTypeParams: List[String] = newList()
-  val paramTypes = holderAwareParamTypes(resolvedParams, pkgName, false, noTypeParams, externTypes)
-  LFunc(
-    flags = 0x0009,
-    name = jvmDotMethodNameFromDeclName(decl.name),
-    params = paramTypes,
-    ret = retTy,
-    insns = newList(),
-    maxStack = 0,
-    maxLocals = 0
-  )
-}
-
 func hasNoBodyJvm(decl: in FunctionDecl): Bool {
   match decl.body {
     case None -> true
@@ -645,10 +592,9 @@ func hasNoBodyJvm(decl: in FunctionDecl): Bool {
 func tirFirstFunc(
   tir: in List[TirLower.TirUnitInput],
   env: in TirLower.TirLowerEnv,
+  headers: in JvmHeaders,
   decl: in FunctionDecl,
   pkgName: in String,
-  externTypes: in Map[String, String],
-  aliasTargets: in Map[String, TypeExpr],
 ): Option[LFunc] {
   if tir.count == 0 {
     return None
@@ -666,69 +612,28 @@ func tirFirstFunc(
     TirLower.tirNoteExtern(tir[0], decl.name)
     return None
   }
-  val d = astFuncDescriptor(decl, pkgName, externTypes, aliasTargets)
-  TirLower.tirTryFunction(tir[0], env, decl.name, decl.params.count, d.name, d.params, d.ret)
-}
-
-pub func lowerFunc(
-  decl: in FunctionDecl,
-  pkgName: in String,
-  className: in String,
-  funcSigs: in Map[String, JvmFuncSig],
-  caseFields: in Map[String, List[JvmCaseField]],
-  externTypes: in Map[String, String],
-  autoFfi: in AutoFfiCtx,
-  moduleVals: in Map[String, JvmType],
-  configFieldTypes: in Map[String, JvmType],
-  opaqueTypes: in Map[String, Bool],
-  closureAcc: in List[LClosure],
-  usedRuntimeHelpers: in List[String],
-  importsStdString: in Bool,
-  // #6393: same-file `alias X = ...` table — see `Lyric.BareFuncRef`'s
-  // module doc §2 and `codegenPackageWithSigsSeeded`'s `aliasTargets`.
-  // #6413 audit: kept for the stdlib-bundled-file gap, D-progress-752.
-  aliasTargets: in Map[String, TypeExpr],
-): LFunc {
-  lowerFuncScoped(
-    decl,
-    pkgName,
-    className,
-    funcSigs,
-    caseFields,
-    externTypes,
-    autoFfi,
-    moduleVals,
-    configFieldTypes,
-    opaqueTypes,
-    closureAcc,
-    usedRuntimeHelpers,
-    importsStdString,
-    aliasTargets
+  val types = freeSigTypes(Some(value = headers), pkgName, decl)
+  TirLower.tirTryFunction(
+    tir[0], env, decl.name, decl.params.count, jvmDotMethodNameFromDeclName(decl.name), types.params, types.ret
   )
 }
 
-func lowerFuncScoped(
+pub func lowerFunc(
+  headers: in JvmHeaders,
   decl: in FunctionDecl,
   pkgName: in String,
   className: in String,
-  funcSigs: in Map[String, JvmFuncSig],
-  caseFields: in Map[String, List[JvmCaseField]],
   externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
-  moduleVals: in Map[String, JvmType],
-  configFieldTypes: in Map[String, JvmType],
-  opaqueTypes: in Map[String, Bool],
   closureAcc: in List[LClosure],
   usedRuntimeHelpers: in List[String],
-  importsStdString: in Bool,
-  aliasTargets: in Map[String, TypeExpr],
 ): LFunc {
-  val resolvedRet = match decl.ret {
-    case Some(te) -> Some(value = BareFuncRef.resolveFuncTypeAliasOrSelf(aliasTargets, te))
-    case None -> None
+  val types = freeSigTypes(Some(value = headers), pkgName, decl)
+  val retTy = types.ret
+  val elemTypes = match jvmFuncElemTypes(headers, pkgName, decl) {
+    case Some(e) -> e
+    case None -> placeholderSigTypes(decl.params.count).params
   }
-  val retTy = match resolvedRet { case Some(te) -> typeExprToJvmExtern(te, pkgName, externTypes); case None -> JVoid }
-  val resolvedParams = resolveParamsFuncAlias(aliasTargets, decl.params)
 
   val ctx = makeFuncCtx(pkgName, className, externTypes, autoFfi, retTy, closureAcc, usedRuntimeHelpers)
 
@@ -737,10 +642,7 @@ func lowerFuncScoped(
   // Allocate slots for parameters and set up any `out`/`inout` parameter
   // bindings; their prologue reads (if any) are emitted into `insns` first
   // (#1763, D183).
-  // `resolvedParams` (not `decl.params`) so a function-type alias param
-  // (`h: in Handler`) allocates its slot as `Object`, exactly like the
-  // literal `(Int) -> Int` annotation already does (#6393).
-  setupStaticParamSlotsAndHolders(ctx, insns, resolvedParams, pkgName, externTypes)
+  setupStaticParamSlotsAndHolders(ctx, insns, decl.params, elemTypes)
   // Lower the body. @externTarget annotation takes priority over any syntactic
   // body form — a conventional `= ()` stub on an extern declaration must route
   // to lowerExternTargetBody, not the unit-literal path (which leaves the
@@ -756,13 +658,6 @@ func lowerFuncScoped(
     case None -> emitReturn(insns, retTy)
   }
 
-  // Determine param types for the LFunc descriptor.  An `out`/`inout`
-  // parameter is declared as its place reference `Lyric$Ref$<K>` (D183).
-  // `resolvedParams` so the emitted descriptor matches the registered
-  // `JvmFuncSig.params` in `collectFileSigsSeeded` exactly (#6393).
-  val noTypeParams: List[String] = newList()
-  val paramTypes = holderAwareParamTypes(resolvedParams, pkgName, false, noTypeParams, externTypes)
-
   // A dot-named function ("Point.equals", "Point.fromJson" — hand-written or
   // synthesised by `@derive`/`@generate`) carries a "TypeName." prefix that
   // JVMS §4.2.2 forbids in an unqualified method name, AND every dot-named
@@ -776,7 +671,7 @@ func lowerFuncScoped(
   LFunc(
     flags = 0x0009,
     name = jvmDotMethodNameFromDeclName(decl.name),
-    params = paramTypes,
+    params = types.params,
     ret = retTy,
     insns = insns,
     maxStack = 16,
@@ -2439,20 +2334,10 @@ func callbacksRuntimeItems(used: in List[String], items: in List[LPackageItem]):
 }
 
 func makeGeneratorFactory(
-  decl: in FunctionDecl,
-  genClass: in String,
-  pkgName: in String,
-  externTypes: in Map[String, String],
+  headers: in JvmHeaders, decl: in FunctionDecl, genClass: in String, pkgName: in String
 ): LFunc {
-  val ctorParams: List[JvmType] = newList()
-  var pi = 0
-  while pi < decl.params.count {
-    // Extern/import-resolving (#5610): the generator ctor descriptor derives
-    // from LGenParam, which resolves the same way — keep them in lockstep.
-    ctorParams.add(typeExprToJvmExtern(decl.params[pi].ty, pkgName, externTypes))
-    pi = pi + 1
-  }
-  makeGeneratorFactoryOf(decl.name, genClass, ctorParams)
+  // The generator constructor's descriptor comes from the same signature (#5610).
+  makeGeneratorFactoryOf(decl.name, genClass, freeSigTypes(Some(value = headers), pkgName, decl).params)
 }
 
 /// The static factory `name` of the generator class `genClass`, whose constructor takes `ctorParams`: it loads its arguments, constructs the
@@ -6674,13 +6559,6 @@ pub func codegenPackageWithSigsSeeded(
   // Collect extern-type declarations: alias → Java FQN.
   val externTypes = ownAwareExternTypes(file, externSeed)
 
-  // #6393: same-file `alias X = ...` table, threaded through every function /
-  // module-val FuncCtx below (mirrors `externTypes`'s own threading a few
-  // lines up) — see `Lyric.BareFuncRef`'s module doc §2. #6413 audit: kept
-  // for the stdlib-bundled-file gap — see `collectFileSigsSeeded`'s
-  // matching comment above and D-progress-752.
-  val aliasTargets = BareFuncRef.collectFuncAliasTargets(file)
-
   // m-2: collect the module-level `val NAME` declarations up front (name → JVM
   // type) so a bare reference to one resolves to `getstatic <hostClass>.<name>`
   // in every function of this package.
@@ -6919,11 +6797,11 @@ pub func codegenPackageWithSigsSeeded(
               )
               items.add(LPAsyncGenerator(g = genFunc))
               // Factory method lives alongside main() in the functions class.
-              fns.add(makeGeneratorFactory(decl, genClass, pkgName, externTypes))
+              fns.add(makeGeneratorFactory(headers, decl, genClass, pkgName))
             }
           }
         } else {
-          match tirFirstFunc(tir, tirEnv, decl, pkgName, externTypes, aliasTargets) {
+          match tirFirstFunc(tir, tirEnv, headers, decl, pkgName) {
             case Some(f) -> fns.add(markHiddenExport(decl, f))
             case None -> match (if hasNoBodyJvm(decl) { Some("") } else { findExternTarget(decl) }) {
               // A wrapper of a host member, or a function with no body, is emitted from its declaration: it has no expression to lower.
@@ -6931,20 +6809,7 @@ pub func codegenPackageWithSigsSeeded(
                 markHiddenExport(
                   decl,
                   lowerFunc(
-                    decl,
-                    pkgName,
-                    funcsClass,
-                    funcSigs,
-                    caseFields,
-                    externTypes,
-                    autoFfi,
-                    moduleVals,
-                    configFieldTypes,
-                    opaqueTypes,
-                    closureAcc,
-                    usedRuntimeHelpers,
-                    importsStdString,
-                    aliasTargets
+                    headers, decl, pkgName, funcsClass, externTypes, autoFfi, closureAcc, usedRuntimeHelpers
                   )
                 )
               )
