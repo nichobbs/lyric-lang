@@ -149,6 +149,21 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/a_tir.ll" lyric-rt/b
 diff -u "$work/a_tir.out" "$work/a_asan.out"
 echo "generic record == with Double and List arguments under AddressSanitizer: clean"
 
+# `==` through a type parameter at a tuple, union, distinct type or array, alone or in a generic record (#10245).
+ssrc=scripts/ci/native-via-tir/shapeeqargs.l
+LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$ssrc" -o "$work/s_tir" 2> "$work/s_census.txt" >/dev/null
+cat "$work/s_census.txt"
+"$work/s_tir" > "$work/s_tir.out"
+printf 'true\nfalse\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\n' | diff -u - "$work/s_tir.out"
+if grep -q '^  fallback:' "$work/s_census.txt"; then
+  echo "::error::shapeeqargs.l has a TIR fallback"
+  exit 1
+fi
+clang -O1 -g -fsanitize=address -Wno-override-module "$work/s_tir.ll" lyric-rt/build-asan-tir/lyric_rt.a -lm -lpthread -ldl -o "$work/s_asan"
+"$work/s_asan" > "$work/s_asan.out"
+diff -u "$work/s_tir.out" "$work/s_asan.out"
+echo "generic == at shape-compared types under AddressSanitizer: clean"
+
 # `List[T].toList()` (docs/70 phase 3c, D918): a shallow copy lowered from TIR, so later writes to either list do not reach the
 # other, then the same IR under AddressSanitizer.
 lsrc=scripts/ci/native-via-tir/listtolist.l

@@ -677,6 +677,8 @@ check_fixture eq_helper "3 of 3" 'true\nfalse\nexit 0\n'
 # `a == b` at a type parameter instantiated at a generic record whose argument is a `Double`, a `List` or a record of them: the instantiated equality function, with the `NaN` rule on a
 # `Float`/`Double` leaf (D172) and a `List` compared by contents (docs/70 phase 3c, #9500).
 check_fixture recordeqargs "14 of 14" 'true\ntrue\nfalse\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\nexit 0\n'
+# `==` through a type parameter at a tuple, union, distinct type or array, alone or in a generic record (#10245).
+check_fixture shapeeqargs "14 of 14" 'true\nfalse\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\nexit 0\n'
 # An `out` or `inout` local ahead of an argument that returns (`?`) or awaits (docs/70 phase 4c part 25, D1441).
 check_fixture byref_before_exit "11 of 11" 'ok 7\nok 4\nerr bad\n8\nexit 0\n'
 

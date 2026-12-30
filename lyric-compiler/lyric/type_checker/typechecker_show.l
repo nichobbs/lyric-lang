@@ -109,6 +109,59 @@ pub func showHelperFor(tbl: in SymbolTable, t: in Type): Option[String] {
   showHelperName(tbl, t)
 }
 
+/// The name of the function comparing two values of type `t` (`a == b`), creating it on first use: a monomorphised
+/// instance compares at a type the checker saw only as a parameter.  None when the host's own comparison is already right
+/// (`t` needs no `EqShape` and is no applied record), when `t` has no finite shape, or when `t` cannot be spelled.
+pub func eqHelperFor(tbl: in SymbolTable, t: in Type): Option[String] {
+  val ut = unrefine(t)
+  val applied = match ut {
+    case TyUser(_, _, targs) -> targs.count > 0 and isStructuralEqRecord(tbl, ut)
+    case _ -> false
+  }
+  if not (applied or typeNeedsEqShape(tbl, ut)) {
+    return None
+  }
+  val sp = noSourceSpan()
+  match buildEqShape(tbl, sp, ut, 0) {
+    case Err(_) -> return None
+    case Ok(_) -> ()
+  }
+  val key = showTypeKey(tbl, ut)
+  val name = "__lyric_eqat_" + key
+  for h in tbl.showHelpers {
+    if h.name == name {
+      return Some(value = name)
+    }
+  }
+  val te = match typeExprForRef(tbl, ut, sp) { case Some(x) -> x; case None -> return None }
+  val params: List[Param] = newList()
+  params.add(covParam("a", te, sp))
+  params.add(covParam("b", te, sp))
+  val same = mkExpr(EBinop(op = BEq, lhs = covNameExpr("a", sp), rhs = covNameExpr("b", sp)), sp)
+  val stmts: List[Statement] = newList()
+  stmts.add(covStmt(SReturn(value = Some(value = same)), sp))
+  val noDocs: List[DocComment] = newList()
+  val noAnns: List[Annotation] = newList()
+  val noContracts: List[ContractClause] = newList()
+  tbl.showHelpers.add(
+    FunctionDecl(
+      docComments = noDocs,
+      annotations = noAnns,
+      visibility = None,
+      isAsync = false,
+      name = name,
+      generics = None,
+      params = params,
+      ret = Some(value = showPrimTypeExpr("Bool", sp)),
+      whereClause = None,
+      contracts = noContracts,
+      body = Some(value = FBBlock(block = Block(statements = stmts, span = sp))),
+      span = sp
+    )
+  )
+  Some(value = name)
+}
+
 // The name of the synthesized function rendering a `t`, creating it (and the
 // functions it calls) on first use; None when `t` cannot be spelled.
 func showHelperName(tbl: in SymbolTable, t: in Type): Option[String] {

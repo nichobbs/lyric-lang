@@ -110,6 +110,8 @@ pub record MonoResult {
 /// A builtin `toString` of a value whose type, in an instance, is `ty`: its `tyKey` is the name a renderer is found by.
 pub record ShowRequest {
   key: String
+  /// The request is for the function comparing two values of the type (`a == b`), not the one rendering it.
+  isEq: Bool = false
   ty: Ty
 }
 

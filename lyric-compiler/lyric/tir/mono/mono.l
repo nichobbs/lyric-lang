@@ -569,6 +569,51 @@ pub func holdsGenericToString(bundle: in List[PackageBuild]): Bool {
   found.count > 0
 }
 
+/// Whether a generic function of `bundle` compares two values of a type that is a parameter or mentions one: an instance
+/// can hold an `==` on a tuple, union, distinct type, array or record the checker wrote no comparison for.
+pub func holdsGenericEquality(bundle: in List[PackageBuild]): Bool {
+  val found: List[Bool] = newList()
+  val w = newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XCall(callee, args) -> match callee {
+          case Intrinsic(op) -> match op {
+            case IoEq -> noteParamOperand(found, args)
+            case IoNeq -> noteParamOperand(found, args)
+            case _ -> ()
+          }
+          case _ -> ()
+        }
+        case _ -> ()
+      }
+      None
+    },
+    { e: TExpr -> e }
+  )
+  for pb in bundle {
+    for f in pb.pkg.funcs {
+      if f.typeParams.count > 0 {
+        match f.body {
+          case Some(b) -> {
+            walkExpr(w, b)
+          }
+          case None -> ()
+        }
+      }
+    }
+  }
+  found.count > 0
+}
+
+func noteParamOperand(found: in List[Bool], args: in List[TArg]): Unit {
+  if args.count == 2 {
+    match args[0] {
+      case TArgIn(v) -> if hasParam(v.ty) { found.add(true) }
+      case _ -> ()
+    }
+  }
+}
+
 /// `monoBundle` given the renderer of each structured type a generic body's `toString` is instantiated at, by `tyKey`
 /// (D1093).  `MonoResult.showRequests` lists the types it was asked for.
 pub func monoBundleShown(

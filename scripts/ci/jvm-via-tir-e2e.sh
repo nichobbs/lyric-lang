@@ -219,6 +219,8 @@ check_fixture recordeq "3 of 3" 'true\nfalse\n'
 check_fixture recordeqgeneric "2 of 2" 'true\nfalse\n'
 # The same comparison at a generic record with a `Double`, a `List` or a record of them as its argument (#9500).
 check_fixture recordeqargs "9 of 9" 'true\ntrue\nfalse\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\n'
+# `==` through a type parameter at a tuple, union, distinct type or array, alone or in a generic record (#10245).
+check_fixture shapeeqargs "14 of 14" 'true\nfalse\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\n'
 # A function that returns `Never` and calls of one in a branch (D1114).
 check_fixture nevers "4 of 4" '42\nok5\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
