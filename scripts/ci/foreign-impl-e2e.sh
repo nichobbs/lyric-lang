@@ -50,6 +50,12 @@ pub record Cell[T] {
   pub v: T
 }
 
+pub record Crate[T] {
+  pub v: T
+}
+
+pub alias CrateOf[T] = Crate[T]
+
 pub record Both[A, B] {
   pub a: A
   pub b: B
@@ -125,6 +131,11 @@ impl[T] Holder[T] for Box[T] {
 alias CellOf[T] = Fi.Types.Cell[T]
 
 impl[T] Holder[T] for CellOf[T] {
+  func get(): T = self.v
+}
+
+// A generic alias another package declares, whose right-hand side is written in that package's scope (#10516).
+impl[T] Holder[T] for CrateOf[T] {
   func get(): T = self.v
 }
 
@@ -288,6 +299,8 @@ func boxedLine(): Unit {
   Console.println(toString(hb.get()))
   val cell: Holder[Int] = Cell(v = 3)
   Console.println(toString(cell.get()))
+  val crate: Holder[Int] = Crate(v = 11)
+  Console.println(toString(crate.get()))
   // Direct calls: of a foreign generic impl, and of a dependency's generic impl beside its type (#10484).
   Console.println(boxed.get())
   Console.println(toString(number.get()))
@@ -326,6 +339,7 @@ boxed
 7
 9
 3
+11
 boxed
 7
 9
