@@ -170,8 +170,7 @@ func bodyDecl(decl: in FunctionDecl): FunctionDecl {
   )
 }
 
-// A record's methods take the type's visibility; a method is split when it has a `self` receiver and its record is not
-// generic.
+// A record's methods take the type's visibility; a method is split when it has a `self` receiver.
 func splittableMethod(fn: in FunctionDecl): Bool {
   fn.params.count >= 1 and fn.params[0].name == "self" and expandable(fn)
 }
@@ -200,9 +199,6 @@ func entryDecls(
 func withEntryMethods(
   file: in SourceFile, decl: in RecordDecl, base: in Int, origins: in Map[String, Span]
 ): Option[RecordDecl] {
-  if isSome(decl.generics) {
-    return None
-  }
   val members: List[RecordMember] = newList()
   var added = false
   for m in decl.members {
