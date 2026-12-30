@@ -425,15 +425,7 @@ val boundedInterrupted: Int = 3
 // The server's ALPN preference list — `h2` first, matching docs/61 §6.4
 // phase 4.4 and the dotnet twin's `setApplicationProtocols`; a peer that
 // offers only `http/1.1` (or no ALPN) falls back to HTTP/1.1.
-@cfg(not(target_os = "windows"))
 val alpnPreference: String = "h2,http/1.1"
-
-// Schannel's connection state is not safe for the concurrent read and write an
-// HTTP/2 server does on one connection (its reader task against its connection
-// task), and the Windows transport has no per-connection lock yet, so a Windows
-// server offers HTTP/1.1 only.
-@cfg(target_os = "windows")
-val alpnPreference: String = "http/1.1"
 
 // =====================================================================
 // Public API.

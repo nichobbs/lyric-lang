@@ -38,13 +38,11 @@
 //!     `llvm_tls_self_test.l` already verified parses with real OpenSSL and
 //!     completes a real `openssl s_server`/`s_client` handshake).
 //!   - item C: HTTP/2 over TLS (docs/73 S5, closing #6106). The client
-//!     offers `h2,http/1.1` against a real TLS handshake and speaks whatever
-//!     ALPN selected: on Linux and macOS that is `h2`, so it sends the
-//!     connection preface, an empty SETTINGS frame and a HEADERS frame for
-//!     `GET /` and checks the server's SETTINGS frame, a `:status 200`
-//!     HEADERS frame and a DATA frame carrying the handler's body; on Windows
-//!     (whose server offers HTTP/1.1 only, see `alpnPreference` in
-//!     `_kernel_native/tcp_host.l`) the same case does an HTTP/1.1 request.
+//!     offers `h2,http/1.1` against a real TLS handshake, requires ALPN to
+//!     select `h2`, sends the connection preface, an empty SETTINGS frame and
+//!     a HEADERS frame for `GET /` and checks the server's SETTINGS frame, a
+//!     `:status 200` HEADERS frame and a DATA frame carrying the handler's
+//!     body.
 //!   - item D: a keep-alive round trip — two requests over the SAME
 //!     connection, neither one carrying `Connection: close`, so both stay
 //!     open under HTTP/1.1's default keep-alive semantics
@@ -493,17 +491,7 @@ test "native Std.HttpServer TLS round trip: request headers/body, JSON response 
   assertEqualInt(r.exitCode, 42, "Std.HttpServer native TLS round trip (item B)")
 }
 
-// `h2` where the server offers it, `http/1.1` on Windows: Schannel's connection state is not safe for the
-// concurrent read and write an h2 server does (see `alpnPreference` in `_kernel_native/tcp_host.l`).
-func expectedAlpn(): String {
-  if Environment.getVarOrDefault("OS", "") == "Windows_NT" {
-    "http/1.1"
-  } else {
-    "h2"
-  }
-}
-
-test "native Std.HttpServer serves a TLS request in the protocol ALPN selects, HTTP/2 where offered (item C)" {
+test "native Std.HttpServer serves a TLS request over HTTP/2 selected by ALPN (item C)" {
   val src = "package C\n" + "import Std.Core\n" + "import Std.Collections\n" + "import Std.Encoding\n" +
     "import Std.Tls\n" +
     "import Std.HttpServer\n" +
@@ -546,8 +534,6 @@ test "native Std.HttpServer serves a TLS request in the protocol ALPN selects, H
     "  }\n" +
     "  acc\n" +
     "}\n" +
-    "// The client speaks whatever ALPN selected, so the same case runs where the\n" +
-    "// server offers h2 and where it offers HTTP/1.1 only (Windows).\n" +
     "@unsafe_ffi\n" +
     "func clientNegotiated(certPem: in String): NativePtr[Byte] {\n" +
     "  val conn = match hostConnectTls(\"127.0.0.1\", 19722, TlsTrustExclusive(caPem = certPem), None, TlsVersion.Tls12, \"h2,http/1.1\", 0) {\n" +
@@ -576,22 +562,6 @@ test "native Std.HttpServer serves a TLS request in the protocol ALPN selects, H
     "      toC(\"FAIL:no-data\")\n" +
     "    } else {\n" +
     "      toC(\"PASS:h2\")\n" +
-    "    }\n" +
-    "  } else if proto == \"http/1.1\" {\n" +
-    "    val req = \"GET / HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n\"\n" +
-    "    match hostWrite(conn, encodeUtf8(req)) {\n" +
-    "      case Ok(_) -> ()\n" +
-    "      case Err(_) -> {\n" +
-    "        hostClose(conn)\n" +
-    "        return toC(\"FAIL:write\")\n" +
-    "      }\n" +
-    "    }\n" +
-    "    val acc = readHexUntil(conn, \"6869\")\n" +
-    "    hostClose(conn)\n" +
-    "    if acc.startsWith(encodeHex(encodeUtf8(\"HTTP/1.1 200\"))) and acc.endsWith(\"6869\") {\n" +
-    "      toC(\"PASS:http/1.1\")\n" +
-    "    } else {\n" +
-    "      toC(\"FAIL:h1-response\")\n" +
     "    }\n" +
     "  } else {\n" +
     "    hostClose(conn)\n" +
@@ -637,9 +607,7 @@ test "native Std.HttpServer serves a TLS request in the protocol ALPN selects, H
     "    return 6\n" +
     "  }\n" +
     "  stopListener(listener)\n" +
-    "  val passC = toC(\"PASS:" +
-    expectedAlpn() +
-    "\")\n" +
+    "  val passC = toC(\"PASS:h2\")\n" +
     "  val clientOk = cStrcmp(outp, passC) == 0\n" +
     "  freeC(passC)\n" +
     "  freeC(outp)\n" +
@@ -652,7 +620,7 @@ test "native Std.HttpServer serves a TLS request in the protocol ALPN selects, H
     "  42\n" +
     "}\n"
   val r = compileAndRunNative(src)
-  assertEqualInt(r.exitCode, 42, "Std.HttpServer native ALPN-selected round trip (item C)")
+  assertEqualInt(r.exitCode, 42, "Std.HttpServer native h2 round trip (item C)")
 }
 
 test "native Std.HttpServer keep-alive round trip: two requests over one connection (item D)" {
