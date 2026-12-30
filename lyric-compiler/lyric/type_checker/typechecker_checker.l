@@ -6044,6 +6044,23 @@ func checkDeclaredInit(
   checkDeclaredInitIn(sc, tbl, sigs, diag, te, init, subject, initNoun, sp)
 }
 
+// Whether `t` leaves nothing open inside the declaration that wrote it: `Self` and the declaration's own type
+// parameters `names` are fixed there.
+func typeIsSettledInDecl(t: in Type, names: in List[String]): Bool {
+  match t {
+    case TySelf -> true
+    case TyUser(_, _, args) -> {
+      for a in args {
+        if not typeIsSettledInDecl(a, names) {
+          return false
+        }
+      }
+      true
+    }
+    case _ -> typeIsClosedOver(t, names)
+  }
+}
+
 // `checkDeclaredInit` against a caller-supplied scope, for initialisers that
 // read sibling bindings (a wire member reads the other members, #8539).
 func checkDeclaredInitIn(
@@ -6068,7 +6085,7 @@ func checkDeclaredInitIn(
   val initType = inferExprExpected(sc, tbl, sigs, diag, init, declT)
   // The declaration's own type parameters are fixed here, so a declared type over them settles what the
   // initialiser leaves open (a `None` default of a parameter of type `Option[T]`, #8076).
-  if typeMentionsHole(initType) and typeIsClosedOver(declT, sc.genericNames) {
+  if typeMentionsHole(initType) and typeIsSettledInDecl(declT, sc.genericNames) {
     recordExprType(tbl, init, declT)
   }
   val literalOutOfRange = reportIntLiteralOutOfRange(declT, init, diag)
