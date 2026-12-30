@@ -3678,7 +3678,10 @@ pub func compileProjectToJarBundledWithRestored(
     pipeCollectFileTemplates(
       toBundle[ati],
       allTemplates,
-      match mapGet(pkgFilesByName, dottedPath(toBundle[ati].packageDecl.path)) { case Some(o) -> o; case None -> newList() }
+      match mapGet(pkgFilesByName, dottedPath(toBundle[ati].packageDecl.path)) {
+        case Some(o) -> o
+        case None -> newList()
+      }
     )
     ati = ati + 1
   }

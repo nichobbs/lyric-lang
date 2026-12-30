@@ -459,9 +459,7 @@ func tirFirstForeignImplMethod(
     return None
   }
   val types = memberSigTypes(Some(value = headers), pkgName, targetClass, fn.name, Some(value = fn), fn.params, 0)
-  TirLower.tirTryForeignImplMethod(
-    tir[0], env, implOwnerName(pkgName, targetClass), fn.name, types.params, types.ret
-  )
+  TirLower.tirTryForeignImplMethod(tir[0], env, implOwnerName(pkgName, targetClass), fn.name, types.params, types.ret)
 }
 
 /// The default method `fn` of the (generic or not) interface `ifaceName`, lowered from the typed IR as the interface's own
@@ -614,7 +612,13 @@ func tirFirstFunc(
   }
   val types = freeSigTypes(Some(value = headers), pkgName, decl)
   TirLower.tirTryFunction(
-    tir[0], env, decl.name, decl.params.count, jvmDotMethodNameFromDeclName(decl.name), types.params, types.ret
+    tir[0],
+    env,
+    decl.name,
+    decl.params.count,
+    jvmDotMethodNameFromDeclName(decl.name),
+    types.params,
+    types.ret
   )
 }
 
@@ -2333,9 +2337,7 @@ func callbacksRuntimeItems(used: in List[String], items: in List[LPackageItem]):
   items.add(LPFuncs(funcsClass = cls, fns = fns, staticVals = statics))
 }
 
-func makeGeneratorFactory(
-  headers: in JvmHeaders, decl: in FunctionDecl, genClass: in String, pkgName: in String
-): LFunc {
+func makeGeneratorFactory(headers: in JvmHeaders, decl: in FunctionDecl, genClass: in String, pkgName: in String): LFunc {
   // The generator constructor's descriptor comes from the same signature (#5610).
   makeGeneratorFactoryOf(decl.name, genClass, freeSigTypes(Some(value = headers), pkgName, decl).params)
 }
@@ -6809,7 +6811,14 @@ pub func codegenPackageWithSigsSeeded(
                 markHiddenExport(
                   decl,
                   lowerFunc(
-                    headers, decl, pkgName, funcsClass, externTypes, autoFfi, closureAcc, usedRuntimeHelpers
+                    headers,
+                    decl,
+                    pkgName,
+                    funcsClass,
+                    externTypes,
+                    autoFfi,
+                    closureAcc,
+                    usedRuntimeHelpers
                   )
                 )
               )
