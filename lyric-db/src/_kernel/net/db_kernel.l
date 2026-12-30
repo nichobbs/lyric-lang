@@ -350,12 +350,20 @@ func jsonEscapeString(s: in String): String {
       acc = acc + "\\r"
     } else if c == '\t' {
       acc = acc + "\\t"
+    } else if Str.codeUnitAt(s, i) < 32 {
+      // JSON forbids raw control characters in a string (RFC 8259 §7).
+      val code = Str.codeUnitAt(s, i)
+      acc = acc + "\\u00" + hexDigit(code / 16) + hexDigit(code % 16)
     } else {
       acc = acc + Str.substring(s, i, 1)
     }
     i = i + 1
   }
   acc + "\""
+}
+
+func hexDigit(n: in Int): String {
+  Str.substring("0123456789abcdef", n, 1)
 }
 
 func serializeValue(r: in DbReader, i: in Int): String {

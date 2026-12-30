@@ -11,6 +11,7 @@ package Db.SqliteTests
 
 import Std.Core
 import Std.Testing
+import Std.String as Str
 import Db
 
 test "connectSqlite: opens an in-memory database" {
@@ -54,6 +55,30 @@ test "SQLite: create table, parameterised insert, and typed value extraction" {
             }
           }
         }
+      }
+      conn.close()
+    }
+  }
+}
+
+test "SQLite: text holding control characters reads back unchanged (#10374)" {
+  match Db.connectSqlite("sqlite::memory:", 5000) {
+    case Err(e) -> assertTrue(false, "connect failed: " + e.message)
+    case Ok(conn) -> {
+      var code = 1
+      while code < 32 {
+        val sql = "SELECT 'a' || char(" + toString(code) + ") || 'b' AS v"
+        match conn.query(Db.sql(sql), []) {
+          case Err(e) -> assertTrue(false, "query failed for code " + toString(code) + ": " + e.message)
+          case Ok(rows) -> {
+            val got = Db.dbGetString(rows[0], "v")
+            assertEqualInt(got.length, 3, "length for code " + toString(code))
+            if got.length == 3 {
+              assertEqualInt(Str.codeUnitAt(got, 1), code, "character " + toString(code))
+            }
+          }
+        }
+        code = code + 1
       }
       conn.close()
     }
