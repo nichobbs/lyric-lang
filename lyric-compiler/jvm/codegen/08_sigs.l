@@ -40,6 +40,7 @@ pub record JvmSigs {
   byName: Map[String, List[JvmSigSpec]]
   vals: Map[String, Ty]
   wireMembers: Map[String, Ty]
+  configFields: Map[String, Ty]
   impls: Map[String, List[JvmImplRow]]
   /// The problems met while reading a signature, reported by the bridge as build errors.
   errors: List[String]
@@ -51,6 +52,7 @@ pub func newJvmSigs(): JvmSigs {
     byName = newMap(),
     vals = newMap(),
     wireMembers = newMap(),
+    configFields = newMap(),
     impls = newMap(),
     errors = newList()
   )
@@ -216,6 +218,11 @@ pub func addJvmPackageSigs(
     val path = declaringPath(interner, w.sym)
     for m in w.members {
       headers.sigs.wireMembers.add(path + "|" + w.name + "|" + m.name, m.ty)
+    }
+  }
+  for c in pkg.configs {
+    for f in c.fields {
+      headers.sigs.configFields.add(declaringPath(interner, f.sym) + "|" + c.name + "|" + f.name, f.ty)
     }
   }
   for im in pkg.impls {
@@ -539,6 +546,17 @@ pub func jvmValSigTy(headers: in JvmHeaders, pkg: in String, name: in String): O
   match mapGet(headers.sigs.vals, pkg + "|" + name) {
     case Some(t) -> Some(value = jvmSigTy(headers, t))
     case None -> None
+  }
+}
+
+/// The type of the field `field` of the `config` block `block` of `pkg`.
+pub func jvmConfigFieldSigTy(headers: in JvmHeaders, pkg: in String, block: in String, field: in String): JvmType {
+  match mapGet(headers.sigs.configFields, pkg + "|" + block + "|" + field) {
+    case Some(t) -> jvmSigTy(headers, t)
+    case None -> {
+      headers.sigs.errors.add("error[J031]: the typed IR declares no type for the config field " + block + "." + field)
+      jvmObjectTy()
+    }
   }
 }
 
