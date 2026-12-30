@@ -37,7 +37,7 @@ import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotResto
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.Mono as TirMono
-import Lyric.Tir.{TTypeParam, TFnDecl, TPackage, TTypeDecl, Ty, moduleValAsFn}
+import Lyric.Tir.{TTypeParam, TFnDecl, TPackage, TTypeDecl, TImplDecl, Ty, moduleValAsFn}
 import Lyric.Symbols
 import Msil.TirLower as TirLower
 import Std.Console as TirConsole
@@ -1164,6 +1164,19 @@ func noteHeaderDeclsMsil(
       if not cctx.headerConfigTys.containsKey(key) {
         cctx.headerConfigTys.add(key, fd.ty)
       }
+    }
+  }
+  if pkg.impls.count > 0 {
+    val impls = match mapGet(cctx.headerImpls, pkgName) {
+      case Some(l) -> l
+      case None -> {
+        val l: List[TImplDecl] = newList()
+        cctx.headerImpls.add(pkgName, l)
+        l
+      }
+    }
+    for im in pkg.impls {
+      impls.add(im)
     }
   }
   for w in pkg.wires {
