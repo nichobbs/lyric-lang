@@ -610,6 +610,9 @@ triple in the implicit variant of its profile, verified against the lock
 The record names the library's own `version` and, on each `[[depends]]` entry, the version of the dependency it was
 compiled against; `B0068` names that version and, when the build knows it, the one the build has.
 
+CI publishes a library on Linux x86-64 with `scripts/ci/native-satellite-cross-e2e.sh` and links and runs it on macOS
+arm64, Linux arm64 and Windows.
+
 ### 12.3 N-P2 as built
 
 `lyric --internal-native-stdlib <dir> [--triple <t>]` (not user-facing;
