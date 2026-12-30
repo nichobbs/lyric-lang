@@ -4059,36 +4059,28 @@ pub func mkJvmDistinctTypeIR(
   }
 }
 
-// As `collectFileVals`, but resolving a module val's declared type through the
-// file's extern-type table so `val rdr: JBufferedReader = …` carries the real
-// JVM class (`java/io/BufferedReader`) instead of the in-package
-// `<pkg>/JBufferedReader` guess (NoClassDefFoundError at <clinit>).
-pub func collectFileValsExtern(
-  file: in SourceFile,
-  owner: in String,
-  into: in Map[String, JvmType],
-  externTypes: in Map[String, String],
+// The JVM type of each module-level `val NAME`, keyed by name.  `prelowerModuleVals` replaces it with the type of the
+// lowered initialiser.
+pub func collectFileVals(
+  file: in SourceFile, owner: in String, headers: in JvmHeaders, into: in Map[String, JvmType]
 ): Unit {
-  var i = 0
-  while i < file.items.count {
-    match file.items[i].kind {
-      case IVal(decl) -> {
-        match decl.pattern.kind {
-          case PBinding(name, _) -> {
-            if not into.containsKey(name) {
-              val vty = match decl.ty {
-                case Some(te) -> typeExprToJvmExtern(te, owner, externTypes)
-                case None -> inferValType(decl.init, owner)
+  for item in file.items {
+    match item.kind {
+      case IVal(decl) -> match decl.pattern.kind {
+        case PBinding(name, _) -> {
+          if not into.containsKey(name) {
+            match jvmValSigTy(headers, owner, name) {
+              case Some(t) -> into.add(name, t)
+              case None -> {
+                headers.sigs.errors.add("error[J031]: the typed IR declares no type for the value " + owner + "." + name)
               }
-              into.add(name, vty)
             }
           }
-          case _ -> ()
         }
+        case _ -> ()
       }
       case _ -> ()
     }
-    i = i + 1
   }
 }
 
@@ -4112,35 +4104,28 @@ func seededKindClasses(
   res
 }
 
-// Collect every `config { … }` block's field types (docs/25-config-blocks.md,
-// #3228) into `into`, keyed `"<BlockName>/<fieldName>"`.  Drives qualified
-// reads (`Settings.port`) resolving to `getstatic <owner>/<BlockName>.<field>`
-// — see `FuncCtx.configFieldTypes`.  By the time codegen sees the file,
-// `Lyric.WireExpand` has already materialised every `config … from …`
-// template instantiation and hoisted every wire-embedded config instance out
-// to a top-level `IConfig` item with a concrete field list (docs/58 §12), so
-// this pre-pass only needs to walk `file.items` once, exactly like
-// `collectFileValsExtern` — no template/`from` resolution happens here.
-// Config field types are restricted to Bool/Int/Long/Float/Double/String
-// (G0009), so `typeExprToJvm` (no extern-type resolution needed) is enough.
-pub func collectFileConfigFieldTypes(file: in SourceFile, owner: in String, into: in Map[String, JvmType]): Unit {
-  var i = 0
-  while i < file.items.count {
-    match file.items[i].kind {
+// The field types of every `config { … }` block (docs/25-config-blocks.md, #3228), keyed `"<BlockName>/<fieldName>"`, so
+// a qualified read (`Settings.port`) resolves to `getstatic <owner>/<BlockName>.<field>` (`FuncCtx.configFieldTypes`).
+// `Lyric.WireExpand` has already made every template instantiation and wire-embedded instance a top-level `IConfig`
+// item (docs/58 §12).
+pub func collectFileConfigFieldTypes(
+  file: in SourceFile,
+  owner: in String,
+  headers: in JvmHeaders,
+  into: in Map[String, JvmType],
+): Unit {
+  for item in file.items {
+    match item.kind {
       case IConfig(decl) -> {
-        var fi = 0
-        while fi < decl.fields.count {
-          val f = decl.fields[fi]
+        for f in decl.fields {
           val key = decl.name + "/" + f.name
           if not into.containsKey(key) {
-            into.add(key, typeExprToJvm(f.ty, owner))
+            into.add(key, jvmConfigFieldSigTy(headers, owner, decl.name, f.name))
           }
-          fi = fi + 1
         }
       }
       case _ -> ()
     }
-    i = i + 1
   }
 }
 
@@ -4231,33 +4216,10 @@ func emitConfigDefaultLiteralJvm(fieldTy: in JvmType, lit: in Literal, neg: in B
   }
 }
 
-// Best-effort static type of a module-level `val` initialiser without a
-// declared annotation: literals map to their JVM type; everything else falls
-// back to a `java/lang/Object` reference.  The field type only needs to be the
-// JVM *kind* (the codegen coerces the init value to it); annotated vals (the
-// common case) bypass this.
-func inferValType(e: in Expr, owner: in String): JvmType {
-  match e.kind {
-    case ELiteral(lit) -> {
-      match lit {
-        case LInt(_, suffix, _) -> match suffix { case I64 -> JLong; case U64 -> JLong; case _ -> JInt }
-        case LFloat(_, suffix, _) -> match suffix { case F32 -> JFloat; case _ -> JDouble }
-        case LBool(_) -> JBoolean
-        case LString(_) -> JRef(className = "java/lang/String")
-        case LChar(_) -> JChar
-        case _ -> JRef(className = "java/lang/Object")
-      }
-    }
-    case _ -> JRef(className = "java/lang/Object")
-  }
-}
-
 // Pre-lower every module-level `val NAME = init` (PBinding form) once, against
 // the shared `<clinit>` ctx, and **overwrite** `moduleVals[NAME]` with the real
-// field type the value carries (#2853).  `collectFileVals`'s `inferValType`
-// guess disagrees with the emitted field in two cases — an F32 float literal
-// (`D` vs `F`) and any non-literal init (`Object` vs the concrete type) — which
-// made the bare-reference `getstatic <owner>.<name>:<desc>` mismatch the
+// field type the value carries (#2853).  A `collectFileVals`
+// type that differs from the lowered initialiser's would make the bare-reference `getstatic <owner>.<name>:<desc>` mismatch the
 // declared field and fail class load with `NoSuchFieldError`.  Lowering here,
 // before any function body or the `<clinit>` itself, means the `getstatic`
 // descriptor and the `LStaticVal` field are derived from the identical `field`
@@ -6579,13 +6541,13 @@ pub func codegenPackageWithSigsSeeded(
   // type) so a bare reference to one resolves to `getstatic <hostClass>.<name>`
   // in every function of this package.
   val moduleVals: Map[String, JvmType] = newMap()
-  collectFileValsExtern(file, pkgName, moduleVals, externTypes)
+  collectFileVals(file, pkgName, headers, moduleVals)
   // #3228: collect `config { … }` block field types up front (mirrors
   // `moduleVals` above) so a qualified read (`Settings.port`) anywhere in the
   // package resolves to `getstatic <pkgName>/<BlockName>.<fieldName>` — see
   // `FuncCtx.configFieldTypes`.
   val configFieldTypes: Map[String, JvmType] = newMap()
-  collectFileConfigFieldTypes(file, pkgName, configFieldTypes)
+  collectFileConfigFieldTypes(file, pkgName, headers, configFieldTypes)
   // J3 M-3: collect opaque-type class names so field reads on opaque receivers
   // route through the `$<name>()` accessor methods instead of a direct getfield.
   val opaqueTypes: Map[String, Bool] = newMap()
