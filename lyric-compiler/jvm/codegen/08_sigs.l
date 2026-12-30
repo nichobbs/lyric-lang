@@ -370,6 +370,21 @@ pub func jvmFuncSigTypes(headers: in JvmHeaders, pkg: in String, decl: in Functi
   }
 }
 
+/// The type each parameter of the free function `decl` of `pkg` holds as a value: for an `out` or `inout` parameter,
+/// what its place reference refers to.
+pub func jvmFuncElemTypes(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Option[List[JvmType]] {
+  match jvmFindSpec(headers, pkg, decl) {
+    case Some(s) -> {
+      val elems: List[JvmType] = newList()
+      for t in s.tys {
+        elems.add(unitStorageType(sigSlotTy(headers, t, false)))
+      }
+      Some(value = elems)
+    }
+    case None -> None
+  }
+}
+
 /// The slot of a member of a host interface: a slice is an array of its element's own type.
 func hostSigTy(headers: in JvmHeaders, t: in Ty): JvmType {
   match t {
