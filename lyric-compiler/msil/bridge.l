@@ -18,7 +18,7 @@ import Lyric.BuildDefines as BD
 import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
-import Lyric.Resolve.{perFileImports}
+import Lyric.Resolve.{perFileImports, canonicalSignatureTypes}
 import Lyric.Derives
 import Lyric.RestoredPackages
 import Lyric.AnnotationMetaEmit as AnnotationMeta
@@ -1516,7 +1516,7 @@ pub func compileToMsilWithVersion(
     stringSurface = SMSClosed,
     buildInterface = true,
     interfaceTargets = dotnetTarget(),
-    templateFile = Some(value = cfgFile),
+    templateFile = Some(value = canonicalSignatureTypes(cfgFile)),
     interfaceOut = singleFileIfaceOut,
     weaveTemplates = singleFileTemplates,
     weaveTypeIndex = Some(value = weaveTypeIndex),
@@ -2188,7 +2188,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     // "unsupported method" runtime-throw stub — a silent miscompile of
     // every cross-package aspect error path (caught when the T0115
     // ldnull backstop made the class loud).
-    val dtRewritten = dtParsed
+    val dtRewritten = canonicalSignatureTypes(dtParsed)
     Weaver.collectAspectTemplates(
       dtRewritten.items,
       dtPkg.name,
@@ -3375,7 +3375,7 @@ func projectFrontEnd(
   var wti = 0
   while wti < parsedPkgs.count {
     val wpp: ParsedUserPkg = parsedPkgs[wti]
-    val rewrittenForTemplates = wpp.file
+    val rewrittenForTemplates = canonicalSignatureTypes(wpp.file)
     if not templateFiles.containsKey(wpp.name) {
       templateFiles.add(wpp.name, rewrittenForTemplates)
     }
@@ -3395,7 +3395,7 @@ func projectFrontEnd(
   while wtd < depTemplatePkgs.count {
     val wdtPkg = depTemplatePkgs[wtd]
     val wdtFile = parseDepTemplate(wdtPkg, targetName, activeFeatures)
-    val wdtRewritten = wdtFile
+    val wdtRewritten = canonicalSignatureTypes(wdtFile)
     WireExpand.collectWireTemplates(
       wdtRewritten.items,
       wdtPkg.name,

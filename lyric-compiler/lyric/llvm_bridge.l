@@ -863,7 +863,7 @@ func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in Stri
     // here: the packages a build does not reach cannot block it.
     val stdCfg = Cfg.applyCfgErasure(nativeFeatures, noFeatures, pr.file)
     // Invariant construction checkers (#7222), as the other bridges add them.
-    val stdFile = synthesizeInvariantCheckers(stdCfg.file)
+    val stdFile = synthesizeInvariantCheckers(Resolve.canonicalSignatureTypes(stdCfg.file))
     val pkgItems: List[Item] = newList()
     for it in stdFile.items {
       if pipeIsCrossPackageItemProject(it) {
@@ -2888,7 +2888,7 @@ func nativeSourceFrontEnd(
   val noConfigs: Map[String, WireExpand.CollectedConfigTemplate] = newMap()
   // Config-template declarations become `pub record` twins (docs/58 §3); the
   // collection runs over an alias-rewritten copy, as on the managed targets.
-  val shimRewritten = shimFile
+  val shimRewritten = Resolve.canonicalSignatureTypes(shimFile)
   WireExpand.collectWireTemplates(
     shimRewritten.items,
     dottedPath(shimFile.packageDecl.path),
@@ -3069,7 +3069,7 @@ func nativeProjectFrontEnd(
   var wti = 0
   while wti < cfgFiles.count {
     PluginExpand.collectPluginPackage(cfgFiles[wti], plugins)
-    val wtRewritten = cfgFiles[wti]
+    val wtRewritten = Resolve.canonicalSignatureTypes(cfgFiles[wti])
     WireExpand.collectWireTemplates(
       wtRewritten.items,
       dottedPath(cfgFiles[wti].packageDecl.path),
@@ -3175,7 +3175,7 @@ func nativeProjectFrontEnd(
       case Some(f) -> f
       case None -> return None
     }
-    templateFiles.add(crossFiles[owi])
+    templateFiles.add(Resolve.canonicalSignatureTypes(crossFiles[owi]))
     ownFiles0.add(hoistConfigReaders(hoistModuleValInits(resolveConfigFieldAliasesNative(f0, cfgFiles))))
     owi = owi + 1
   }
