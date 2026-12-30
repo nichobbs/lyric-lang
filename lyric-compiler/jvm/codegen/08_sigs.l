@@ -257,7 +257,9 @@ func sameParamCount(s: in JvmSigSpec, decl: in FunctionDecl): Bool {
 }
 
 /// The signature of the function or method `decl` of the package `pkg`, found by its source and name, else by its name
-/// and parameter count.  `None` when the typed IR declares none.
+/// and parameter count.  The second lookup, for declarations with no source span in the typed IR (restored, synthesised
+/// and `extern func`), cannot meet two overloads: each overload of a name is specialised under a name of its own
+/// (docs/01, "Functions of one name").  `None` when the typed IR declares none.
 func jvmFindSpec(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Option[JvmSigSpec] {
   match mapGet(headers.sigs.bySpan, spanIndexKey(pkg, decl.span)) {
     case Some(l) -> {
@@ -387,6 +389,33 @@ pub func jvmFuncElemTypes(headers: in JvmHeaders, pkg: in String, decl: in Funct
         elems.add(unitStorageType(sigSlotTy(headers, t, false)))
       }
       Some(value = elems)
+    }
+    case None -> None
+  }
+}
+
+/// The types an `@externTarget` body passes to the host and takes from it.  `params` are the parameters' value types,
+/// `ret` the function's result slot and `retArg` the result's first type argument (the `T` of `Option[T]` or
+/// `Result[T, E]`).
+pub record JvmExternSig {
+  params: List[JvmType]
+  ret: JvmType
+  retArg: Option[JvmType]
+}
+
+/// The types of the `@externTarget` function `decl` of `pkg`.  A missing signature is reported by `jvmFuncSigTypes`.
+pub func jvmExternSigTypes(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Option[JvmExternSig] {
+  match jvmFindSpec(headers, pkg, decl) {
+    case Some(s) -> {
+      val params: List[JvmType] = newList()
+      for t in s.tys {
+        params.add(unitStorageType(sigSlotTy(headers, t, false)))
+      }
+      val retArg = match s.ret {
+        case TNamed(_, args) -> if args.count > 0 { Some(value = jvmSigTy(headers, args[0])) } else { None }
+        case _ -> None
+      }
+      Some(value = JvmExternSig(params = params, ret = sigSlotTy(headers, s.ret, true), retArg = retArg))
     }
     case None -> None
   }

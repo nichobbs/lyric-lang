@@ -646,9 +646,12 @@ pub func lowerFunc(
   // operand stack empty and causes a VerifyError on the typed return).
   // Mirrors the MSIL hasExternTargetMsil guard in the MSIL emitter.
   match findExternTarget(decl) {
-    case Some(target) -> {
-      lowerExternTargetBody(decl, ctx, insns, target);
-      ()
+    case Some(target) -> match jvmExternSigTypes(headers, pkgName, decl) {
+      case Some(sig) -> {
+        lowerExternTargetBody(decl, sig, ctx, insns, target);
+        ()
+      }
+      case None -> emitReturn(insns, retTy)
     }
     // A function with no body (an `@axiom` function) is the default-return stub: the typed IR lowers every function that has one
     // (D1125, D1438).
