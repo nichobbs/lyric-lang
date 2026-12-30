@@ -23531,7 +23531,9 @@ pub func inferExprExpected(
   // `inferExpr`; the type settled on is the node's type (D366).  An expression with
   // no evidence of its own for a type argument (`newList()`, a bare `None`) is typed
   // with a hole, and a closed expected type is what settles it (docs/70 §6.3).
-  recordExprType(tbl, e, if typeMentionsHole(t) and typeIsClosed(expected) { expected } else { t })
+  // The enclosing declaration's own type parameters are fixed here, so an expected type over them settles it too
+  // (a `None` parameter default of `Option[T]`, #8076).
+  recordExprType(tbl, e, if typeMentionsHole(t) and typeIsClosedOver(expected, sc.genericNames) { expected } else { t })
   t
 }
 
