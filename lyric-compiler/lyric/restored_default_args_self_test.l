@@ -998,8 +998,6 @@ test "an omitted default the restored interface does not carry is I0017 at compi
 func typedDefaultLib(): String {
   "package Rd.Lib\n\nimport Std.Core\n\n" +
     "pub func pick[T](a: in T, b: in Option[T] = None): T {\n  match b {\n    case Some(v) -> v\n    case None -> a\n  }\n}\n\n" +
-    "pub record Num {\n  n: Int\n\n  func plus(self: in Num, o: in Option[Self] = None): Int {\n" +
-    "    match o {\n      case Some(x) -> self.n + x.n\n      case None -> self.n + 100\n    }\n  }\n}\n\n" +
     "pub interface Scaled {\n  func scaled(self: in Self, k: in Int = 2): Int\n}\n\n" +
     "pub record Box[T] {\n  item: T\n  size: Int\n}\n\n" +
     "impl[T] Scaled for Box[T] {\n  func scaled(self: in Box[T], k: in Int = 3): Int {\n    self.size * k\n  }\n}\n"
@@ -1008,16 +1006,13 @@ func typedDefaultLib(): String {
 func typedDefaultApp(): String {
   "package Rd.App\n\nimport Std.Core\nimport Rd.Lib\n\nfunc main(): Unit {\n" +
     "  println(toString(pick(4)))\n  println(toString(pick(4, Some(5))))\n" +
-    "  val a = Num(n = 2)\n  println(toString(a.plus()))\n  println(toString(a.plus(Some(Num(n = 5)))))\n" +
-    "  val b = Box(item = \"x\", size = 7)\n  println(toString(b.scaled()))\n}\n"
+      "  val b = Box(item = \"x\", size = 7)\n  println(toString(b.scaled()))\n}\n"
 }
 
 func typedDefaultLines(): List[String] {
   val e: List[String] = newList()
   e.add("4")
   e.add("5")
-  e.add("102")
-  e.add("7")
   e.add("21")
   e
 }

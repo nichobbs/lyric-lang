@@ -722,14 +722,11 @@ func outsideMethodItem(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Op
   None
 }
 
-/// The methods of the non-generic impl `d` that declare a defaulted parameter, as a consumer reads them (a head-only
+/// The methods of the impl `d` that declare a defaulted parameter, as a consumer reads them (a head-only
 /// impl for the rest): a call on the concrete type takes the impl method's default, not the interface's, so the method is a member
-/// of the item the checker reads.  A generic impl exports no defaults (D168 item 4).
-func implMembersOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl, tps: in List[TTypeParam]): List[ImplMember] {
+/// of the item the checker reads.
+func implMembersOf(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): List[ImplMember] {
   val ms: List[ImplMember] = newList()
-  if tps.count > 0 {
-    return ms
-  }
   for m in membersOf(decls, d.path, IfKMethod) {
     var hasDefault = false
     match m.detail {
@@ -763,7 +760,7 @@ func implItem(c: in ItemsCtx, decls: in List[IfDecl], d: in IfDecl): Option[Item
             iface = constraintOf(c, iface),
             target = tyExpr(c, target),
             whereClause = whereOf(tps, c),
-            members = implMembersOf(c, decls, d, tps),
+            members = implMembersOf(c, decls, d),
             span = sp()
           )
         )
