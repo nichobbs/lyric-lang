@@ -304,9 +304,16 @@ pub func serializeClassWithPool(cf: in ClassFile, pool: in Pool): List[Byte] {
   writerU2(body, poolClass(pool, cf.thisClass))
   writerU2(body, poolClass(pool, superName))
 
-  // interfaces
-  writerU2(body, cf.interfaces.count)
+  // interfaces.  A class may name an interface once (JVMS 4.1), and two `impl`s of one erased interface for a type
+  // (`Marker[Int]`, `Marker[String]`) name it twice (#10491).
+  val named: List[String] = newList()
   for iface in cf.interfaces.toArray() {
+    if not named.contains(iface) {
+      named.add(iface)
+    }
+  }
+  writerU2(body, named.count)
+  for iface in named {
     writerU2(body, poolClass(pool, iface))
   }
 

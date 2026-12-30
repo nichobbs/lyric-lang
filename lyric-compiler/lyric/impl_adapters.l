@@ -301,13 +301,29 @@ func genericArgs(g: in Option[GenericParams], span: in Span): List[TypeArg] {
   res
 }
 
-func adapterName(ifaceName: in String, target: in ModulePath): String {
-  adapterPrefix + ifaceName + "_" + Str.joinList("_", target.segments)
+// `taken` holds the names already given: a second `impl` of one interface for one type, at other arguments, gets a
+// numbered one (#10491).
+func adapterName(ifaceName: in String, target: in ModulePath, taken: in Map[String, Bool]): String {
+  val base = adapterPrefix + ifaceName + "_" + Str.joinList("_", target.segments)
+  var name = base
+  var n = 2
+  while taken.containsKey(name) {
+    name = base + "__" + toString(n)
+    n = n + 1
+  }
+  taken.add(name, true)
+  name
 }
 
 // The adapter record and its `impl` for the foreign `impl` `decl`.
-func adapterItems(decl: in ImplDecl, iface: in InterfaceDecl, targetHead: in ModulePath, span: in Span): List[Item] {
-  val name = adapterName(iface.name, targetHead)
+func adapterItems(
+  decl: in ImplDecl,
+  iface: in InterfaceDecl,
+  targetHead: in ModulePath,
+  span: in Span,
+  taken: in Map[String, Bool],
+): List[Item] {
+  val name = adapterName(iface.name, targetHead, taken)
   val fields: List[RecordMember] = newList()
   fields.add(
     RMField(
@@ -385,6 +401,7 @@ pub func adapterRewriteFile(file: in SourceFile): SourceFile {
   val origins: Map[String, Span] = newMap()
   val base = Expand.generatedSpanBase(file)
   var added = false
+  val taken: Map[String, Bool] = newMap()
   for it in file.items {
     match it.kind {
       case IImpl(decl) -> match localInterface(file, pkg, decl.iface.head) {
@@ -394,7 +411,7 @@ pub func adapterRewriteFile(file: in SourceFile): SourceFile {
           case Some(head) -> {
             val simple = head.segments.count == 1
             if not namesLocal(head, pkg, locals) and not (simple and isPrimitiveName(head.segments[0])) {
-              val batch = adapterItems(decl.copy(target = unaliased(file, decl.target)), iface, head, it.span)
+              val batch = adapterItems(decl.copy(target = unaliased(file, decl.target)), iface, head, it.span, taken)
               val respanned = Expand.respanGenerated(file, batch, base, it.span, origins)
               for g in Expand.respanImplMethods(respanned, base, it.span, origins) {
                 items.add(g)

@@ -73,6 +73,13 @@ pub interface Greeter {
   func shout(): String = self.greet() + "!"
 }
 
+// A generic marker interface, implemented twice for one type (#10491).
+pub interface Marker[T] { }
+
+impl Marker[Int] for Tag { }
+
+impl Marker[String] for Tag { }
+
 pub interface Holder[T] {
   func get(): T
 }
@@ -168,9 +175,17 @@ func callGreet(g: in Greeter): String = g.greet()
 
 func read(h: in Holder[Int]): Int = h.get()
 
+func intMarked(m: in Marker[Int]): String = "int"
+
+func stringMarked(m: in Marker[String]): String = "string"
+
 record Local {
   name: String
 }
+
+impl Marker[Int] for Local { }
+
+impl Marker[String] for Local { }
 
 impl Greeter for FiApp.Local {
   func greet(): String = "local " + self.name
@@ -200,6 +215,9 @@ func main(): Int {
   boxedLine()
   distinctLines()
   Console.println(shadowLine())
+  Console.println(intMarked(t) + " " + stringMarked(t))
+  val own = Local(name = "m")
+  Console.println(intMarked(own) + " " + stringMarked(own))
   0
 }
 
@@ -312,6 +330,8 @@ true
 42
 45
 named s own 2
+int string
+int string
 EOF
 
 mkdir -p "$work/one" "$work/dep/lib" "$work/dep/app"
