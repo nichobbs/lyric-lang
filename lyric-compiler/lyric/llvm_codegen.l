@@ -8388,7 +8388,7 @@ func instantiateTirOnlyFn(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
     }
   }
   // The renderers a structural `toString` of a generic instance calls (D1093) are typed functions too.
-  if decl.isAsync or decl.typeParams.count > 0 or not (Str.startsWith(n.name, "__lyric_checked_") or Str.startsWith(n.name, "__lyric_eq_") or Str.startsWith(n.name, "__lyric_str_")) {
+  if decl.isAsync or decl.typeParams.count > 0 or not (Str.startsWith(n.name, "__lyric_checked_") or Str.startsWith(n.name, "__lyric_eq_") or Tir.isPipelineHelperName(n.name)) {
     return false
   }
   if maps.fnNames.containsKey(fsym) {
@@ -8439,7 +8439,7 @@ func instantiateTirOnlyFn(ctx: in Ctx, maps: in TirUnitMaps, fsym: in Int): Bool
       )
       // A renderer of one of the unit's own types is one of its functions (the record equality and construction checkers
       // are not counted).
-      if Str.startsWith(n.name, "__lyric_str_") and n.pkg == maps.unitPkg {
+      if Tir.isPipelineHelperName(n.name) and n.pkg == maps.unitPkg {
         maps.census.lowered.add(irName)
       }
       true
@@ -9956,7 +9956,7 @@ pub func codegenNativeBundle(
       tix = tix + 1
       for tf in tin.pkg.funcs {
         match mapGet(tin.names, tf.sym.id) {
-          case Some(tk) -> if (Str.contains(tk, "::__lyric_checked_") or Str.contains(tk, "::__lyric_eq_") or Str.contains(tk, "::__lyric_str_")) and not ctx.tirOnlyDecls.containsKey(tf.sym.id) {
+          case Some(tk) -> if (Str.contains(tk, "::__lyric_checked_") or Str.contains(tk, "::__lyric_eq_") or Str.contains(tk, "::__lyric_str_") or Str.contains(tk, "::__lyric_eqat_")) and not ctx.tirOnlyDecls.containsKey(tf.sym.id) {
             ctx.tirOnlyDecls.add(tf.sym.id, tf)
             ctx.tirOnlyKeys.add(tf.sym.id, tk)
           }

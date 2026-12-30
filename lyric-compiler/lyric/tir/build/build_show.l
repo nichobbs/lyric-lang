@@ -33,13 +33,13 @@ func checkerPrimOf(k: in TirT.TPrimKind): PrimType {
 /// The `Std.Collections` name (`List`, `Map`, `Set`) of the host type a collection is on a target: its extern type in
 /// `Std.CollectionsHost`, whose TIR type is the host's.  None for any other host type.
 pub func collectionNameOfHost(host: in String): Option[String] {
-  if host == "System.Collections.Generic.List`1" or host == "java.util.ArrayList" {
+  if host == "System.Collections.Generic.List`1" or host == "java.util.ArrayList" or host == "java.util.ArrayList`1" {
     return Some(value = "List")
   }
-  if host == "System.Collections.Generic.Dictionary`2" or host == "java.util.HashMap" {
+  if host == "System.Collections.Generic.Dictionary`2" or host == "java.util.HashMap" or host == "java.util.HashMap`2" {
     return Some(value = "Map")
   }
-  if host == "System.Collections.Generic.HashSet`1" or host == "java.util.HashSet" {
+  if host == "System.Collections.Generic.HashSet`1" or host == "java.util.HashSet" or host == "java.util.HashSet`1" {
     return Some(value = "Set")
   }
   None
@@ -108,6 +108,19 @@ pub func checkerTypeOf(tbl: in SymbolTable, t: in TirT.Ty): Option[Type] {
         }
         case None -> None
       }
+    }
+    case TirT.TArray(len, e) -> match len {
+      case TirT.ALKnown(n) -> match checkerTypeOf(tbl, e) {
+        case Some(x) -> Some(
+          value = TyArray(
+            size = Some(value = n),
+            element = x,
+            sizeVar = None
+          )
+        )
+        case None -> None
+      }
+      case _ -> None
     }
     case TirT.TLen(n) -> Some(value = TyLen(n = n))
     case TirT.TExtern(h) -> match collectionNameOfHost(h.name) {

@@ -743,6 +743,58 @@ func eqAtRecord(c: in MCtx, e: in TExpr, callee: in Callee, args: in List[TArg])
   Some(value = XCall(callee = Intrinsic(op = IoNot), args = one))
 }
 
+/// `a == b` or `a != b` in a generic body whose operands, once the parameters are replaced, are a tuple, union, distinct
+/// type, array or generic record that neither backend compares by contents on its own: the checker wrote no `EqShape` for
+/// it, because it saw no concrete type.  The pair is noted for the pipeline (`MonoResult.showRequests`), and when the
+/// pipeline has written the comparing function (`MCtx.showFns`) the comparison becomes a call of it, negated for `!=`.
+func eqAtShape(
+  c: in MCtx,
+  s: in Subst,
+  e: in TExpr,
+  callee: in Callee,
+  args: in List[TArg],
+  mc: in Callee,
+  mapped: in List[TArg],
+): Option[TExprKind] {
+  val negate = match mc {
+    case Intrinsic(op) -> match op { case IoEq -> false; case IoNeq -> true; case _ -> return None }
+    case _ -> return None
+  }
+  if args.count != 2 or mapped.count != 2 {
+    return None
+  }
+  val orig = match args[0] { case TArgIn(v) -> v; case _ -> return None }
+  if not hasParam(orig.ty) {
+    return None
+  }
+  val st = uTy(c, sTy(s, orig.ty))
+  if hasParam(st) or not isShapeCompared(st) {
+    return None
+  }
+  val key = "==" + tyKey(c, st)
+  if not c.showSeen.containsKey(key) {
+    c.showSeen.add(key, true)
+    c.showRequests.add(ShowRequest(key = key, ty = st, isEq = true))
+  }
+  val helper = match mapGet(c.showFns, key) { case Some(h) -> h; case None -> return None }
+  val call = XCall(callee = Direct(sym = helper, typeArgs = newList()), args = mapped)
+  if not negate {
+    return Some(value = call)
+  }
+  val inner = TExpr(id = freshNode(c), ty = tyBool(), span = e.span, kind = call)
+  Some(value = XCall(callee = Intrinsic(op = IoNot), args = singleArgIn(inner)))
+}
+
+/// Whether `==` on a `t` can depend on how the type is shaped: a tuple, an array or a named type that is not a scalar.
+func isShapeCompared(t: in Ty): Bool {
+  match t {
+    case TTuple(_) -> true
+    case TArray(_, _) -> true
+    case TNamed(sym, _) -> not isBuiltinSymbol(sym)
+    case _ -> false
+  }
+}
+
 /// Whether `t`, an instance's type, is one a structural renderer is written for: a record, a union, an enum, a collection, a
 /// tuple or a slice.  A scalar, a `String`, an extern, a function or an array is rendered by the host.
 func isShowable(t: in Ty): Bool {
@@ -1124,9 +1176,12 @@ func mExprCore(c: in MCtx, s: in Subst, e: in TExpr): TExpr {
           case Some(rewritten) -> rewritten
           case None -> match eqAtRecord(c, e, mc, argList) {
             case Some(rewritten) -> rewritten
-            case None -> {
-              noteArrayEqRecords(c, mc, argList)
-              XCall(callee = mc, args = argList)
+            case None -> match eqAtShape(c, s, e, callee, args, mc, argList) {
+              case Some(rewritten) -> rewritten
+              case None -> {
+                noteArrayEqRecords(c, mc, argList)
+                XCall(callee = mc, args = argList)
+              }
             }
           }
         }

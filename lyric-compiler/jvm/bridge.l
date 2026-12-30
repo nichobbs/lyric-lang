@@ -15,7 +15,7 @@ import Std.Path as Path
 import Std.File as File
 import Std.Zip as Zip
 import Lyric.Tir.Build as TirBuild
-import Lyric.Tir.{TSymEntry, TFnDecl, TImplDecl, TPackage}
+import Lyric.Tir.{TSymEntry, TFnDecl, TImplDecl, TPackage, isPipelineHelperName}
 import Lyric.Tir.Mono as TirMono
 import Lyric.Tir.Mono.{instancesPackageName}
 import Lyric.Symbols
@@ -1959,7 +1959,7 @@ func isRangeCheckerName(name: in String): Bool = Str.startsWith(name, "__lyric_r
 
 // A rendering function `Lyric.TypeChecker` synthesizes for a structural
 // `toString` (`__lyric_str_<n>`, D282): registered the same way.
-func isShowHelperName(name: in String): Bool = Str.startsWith(name, "__lyric_str_")
+func isShowHelperName(name: in String): Bool = isPipelineHelperName(name)
 
 func isDeriveFreeName(name: in String): Bool {
   Str.contains(name, ".")

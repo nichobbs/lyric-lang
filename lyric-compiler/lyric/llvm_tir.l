@@ -1489,6 +1489,13 @@ func lowerMapEq(c: in LCtx, op: in IntrinsicOp, ty: in Ty, a: in Val, b: in Val)
   Val(ty = NI1, value = NLocal(name = eq))
 }
 
+func isTupleTy(t: in Ty): Bool {
+  match t {
+    case TTuple(_) -> true
+    case _ -> false
+  }
+}
+
 /// Whether `t` is a by-value record the lowering has a layout for (a generic instance included).
 func isByValueRecordTy(c: in LCtx, t: in Ty): Bool {
   match t {
@@ -4075,7 +4082,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
             lowerListEq(c, op, ins[0].ty, a, b)
           } else if isEqualityOp(op) and isMapTy(ins[0].ty) and nTypeToIrString(a.ty) == nTypeToIrString(b.ty) {
             lowerMapEq(c, op, ins[0].ty, a, b)
-          } else if isEqualityOp(op) and isByValueRecordTy(c, ins[0].ty) and nTypeToIrString(a.ty) == nTypeToIrString(b.ty) {
+          } else if isEqualityOp(op) and (isByValueRecordTy(c, ins[0].ty) or isTupleTy(ins[0].ty)) and nTypeToIrString(a.ty) == nTypeToIrString(b.ty) {
             lowerValueEq(c, op, ins[0].ty, nt, a, b)
           } else if isStructN(nt) or isRefN(nt) {
             unsupported(c, "an operator on " + renderTy(ins[0].ty))

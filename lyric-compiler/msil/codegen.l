@@ -44,7 +44,7 @@ import Msil.Lowering
 import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Lyric.IfaceItems.{isHiddenExportType}
 import Msil.TirLower as TirLower
-import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl, TTypeDecl, TFieldDecl, TPrimKind, TTypeKind, TExternFuncDecl, HostTypeRef, instantiateTypeDecl}
+import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl, TTypeDecl, TFieldDecl, TPrimKind, TTypeKind, TExternFuncDecl, HostTypeRef, instantiateTypeDecl, isPipelineHelperName}
 import Lyric.Tir.Build.{InstanceTypeIndex, indexInstance, indexPackageTable, instanceClassOfType, instanceClassOfNamed, indexRecordedInstance, PackageBuild, DepFuncSig, DepImplSig}
 import Lyric.Tir.Mono.{InstanceInfo}
 import Lyric.Symbols.{SymbolId, DefPathInterner, defPathKeyOf}
@@ -18849,6 +18849,47 @@ func asyncInstSynthesisMsil(
   Ok(value = TirLower.TirBody(insns = newList(), locals = newList()))
 }
 
+/// `byHome` with the rendering and comparing functions `pipeShowHelpersTir` wrote for a generic body's `toString` or `==`:
+/// no AST function declares them, so no token was reserved, and they are emitted as closed instances of their package.
+func withPipelineHelpersMsil(cctx: in CodegenCtx, byHome: in Map[String, List[TFnDecl]]): Map[String, List[TFnDecl]] {
+  val res: Map[String, List[TFnDecl]] = newMap()
+  for home in mapKeys(byHome) {
+    match mapGet(byHome, home) {
+      case Some(fns) -> {
+        val copy: List[TFnDecl] = newList()
+        for f in fns {
+          copy.add(f)
+        }
+        res.add(home, copy)
+      }
+      case None -> ()
+    }
+  }
+  for pkgName in sortedNamesMsil(mapKeys(cctx.tirUnits)) {
+    match mapGet(cctx.tirUnits, pkgName) {
+      case Some(unit) -> {
+        for f in unit.pkg.funcs {
+          match mapGet(unit.names, f.sym.id) {
+            case Some(key) -> match TirLower.tirTopLevelFn(key) {
+              case Some(n) -> if isPipelineHelperName(n.name) and not cctx.funcTokens.containsKey(pkgName + "." + n.name + "/" + toString(f.params.count)) {
+                val fns: List[TFnDecl] = match mapGet(res, pkgName) { case Some(prev) -> prev; case None -> newList() }
+                fns.add(f)
+                if fns.count == 1 {
+                  res.add(pkgName, fns)
+                }
+              }
+              case None -> ()
+            }
+            case None -> ()
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  res
+}
+
 /// The `__TirInstances` host classes of the instances `Tir.Mono` made of generic functions (docs/70 phase 4c, D975).  An
 /// instance has no AST function to take its header from, so TIR is its contract: its signature is the TIR types'
 /// (`msilTyOf`), its name is mangled from its DefPath key and its position in the sorted key list (deterministic across
@@ -18877,6 +18918,7 @@ pub func tirInstancesMsil(
   // The record types made at layout-divergent arguments are registered before any instance header is typed (D1539).
   val typeCands = planTypeInstsMsil(cctx, instUnit, envs, typeInsts)
   var typeItems: List[MPackageItem] = newList()
+  val byHome = withPipelineHelpersMsil(cctx, byHome)
   val homes = sortedNamesMsil(mapKeys(byHome))
   val cands: List[TirInstCand] = newList()
   for home in homes {
