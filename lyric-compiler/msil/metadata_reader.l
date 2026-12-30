@@ -4936,6 +4936,14 @@ pub func hostSupertypeChain(
       i = i + 1
     }
   }
+  // An interface's metadata names no base type, but every interface value is a `System.Object` (#9068): the walk
+  // above reaches it from a class or a value type through `Extends`, so this adds it for an interface only.
+  if fqn != "System.Object" and not listContains(seen, "System.Object") {
+    match declaringAssemblyPath(typeIndex, pathIndex, "System.Object", "") {
+      case Some(pp) -> acc.add(HostSuperLink(name = "System.Object", asmPath = pp))
+      case None -> return None
+    }
+  }
   Some(value = acc)
 }
 
