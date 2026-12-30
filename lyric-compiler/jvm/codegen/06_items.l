@@ -4100,7 +4100,28 @@ func genericsHaveTypeParamJvm(generics: in Option[GenericParams]): Bool {
   }
 }
 
+/// The key marking a declared type name as private to its package, so that another package's bare use of the name does not
+/// resolve to it (#10499).
+pub func privateTypeNameKey(name: in String): String = "~private~" + name
+
+func markPrivateTypeName(item: in Item, into: in Map[String, String]): Unit {
+  val name = match item.kind {
+    case IUnion(d) -> d.name
+    case IRecord(d) -> d.name
+    case IExposedRec(d) -> d.name
+    case IProtected(d) -> d.name
+    case IOpaque(d) -> d.name
+    case _ -> return
+  }
+  into.add(privateTypeNameKey(name), "")
+}
+
 pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, String]): Unit {
+  for item in file.items {
+    if not isSome(item.visibility) {
+      markPrivateTypeName(item, into)
+    }
+  }
   val pkgDotted = dottedPathOfSegments(file.packageDecl.path.segments)
   var i = 0
   while i < file.items.count {
