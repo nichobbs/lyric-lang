@@ -5240,15 +5240,24 @@ func earlierProtectedImplWithMethod(
   None
 }
 
-// True when a record or exposed record named `targetName` declares an
-// own-body (D037) method called `method` among `items`.
-func recordDeclaresOwnBodyMethod(items: in List[Item], targetName: in String, method: in String): Bool {
+// True when the impl target is a record of the package being checked that
+// declares an own-body (D037) method called `method`.
+func recordDeclaresOwnBodyMethod(tbl: in SymbolTable, targetId: in SymbolId, method: in String): Bool {
+  if isImportedTypeId(tbl, targetId) {
+    return false
+  }
+  match findRecordDeclByTypeId(tbl, targetId) {
+    case Some(decl) -> recordBodyDeclaresMethod(decl, method)
+    case None -> false
+  }
+}
+
+func isImportedTypeId(tbl: in SymbolTable, tid: in SymbolId): Bool {
   var i = 0
-  while i < items.count {
-    match items[i].kind {
-      case IRecord(decl) -> if decl.name == targetName and recordBodyDeclaresMethod(decl, method) { return true }
-      case IExposedRec(decl) -> if decl.name == targetName and recordBodyDeclaresMethod(decl, method) { return true }
-      case _ -> ()
+  while i < tbl.symbols.count {
+    match symbolTypeIdOpt(tbl.symbols[i]) {
+      case Some(id) -> if symbolIdEq(id, tid) { return tbl.symbols[i].isImported }
+      case None -> ()
     }
     i = i + 1
   }
@@ -5267,19 +5276,19 @@ func recordBodyDeclaresMethod(decl: in RecordDecl, method: in String): Bool {
   false
 }
 
-// The interface of an impl for the type named `targetName`, declared in
+// The interface of an impl for the type `targetId`, declared in
 // `items` before `decl`, that already has a method called `method`.
 // Generalizes `earlierProtectedImplWithMethod` (whose own-package,
 // non-generic, non-aliased restrictions are specific to the
 // contract-elaborator move protected types need) to any impl target:
-// matched by the RESOLVED type name rather than raw target-AST text, so a
+// matched by the RESOLVED type id rather than raw target-AST text, so a
 // `type X = R; impl I for X` alias still matches an `impl J for R` for the
 // same underlying `R`.
 func earlierImplWithMethodForTarget(
   tbl: in SymbolTable,
   items: in List[Item],
   decl: in ImplDecl,
-  targetName: in String,
+  targetId: in SymbolId,
   method: in String,
 ): Option[String] {
   var i = 0
@@ -5292,7 +5301,11 @@ func earlierImplWithMethodForTarget(
         val scratch: List[Diagnostic] = newList()
         val octx = declGenericContext(other.generics, implOwnerKey(other))
         val otherTy = resolveType(tbl, octx, scratch, other.target)
-        if simpleTypeNameOf(otherTy) == targetName {
+        val sameTarget = match typeIdOfType(otherTy) {
+          case Some(otherId) -> symbolIdEq(otherId, targetId)
+          case None -> false
+        }
+        if sameTarget {
           var m = 0
           while m < other.members.count {
             match other.members[m] {
@@ -5347,15 +5360,15 @@ func checkImplMethodNameConflicts(
   }
   match pdOpt {
     case Some(_) -> ()
-    case None -> {
-      val targetName = simpleTypeNameOf(targetTy)
-      if targetName.length > 0 {
+    case None -> match typeIdOfType(targetTy) {
+      case Some(targetId) -> {
+        val targetName = simpleTypeNameOf(targetTy)
         val ifaceName = implIfaceName(decl)
         var i = 0
         while i < decl.members.count {
           match decl.members[i] {
             case IMplFunc(fn) -> {
-              if recordDeclaresOwnBodyMethod(items, targetName, fn.name) {
+              if recordDeclaresOwnBodyMethod(tbl, targetId, fn.name) {
                 diag.add(
                   errorDiagnostic(
                     "T0139",
@@ -5366,7 +5379,7 @@ func checkImplMethodNameConflicts(
                   )
                 )
               } else {
-                match earlierImplWithMethodForTarget(tbl, items, decl, targetName, fn.name) {
+                match earlierImplWithMethodForTarget(tbl, items, decl, targetId, fn.name) {
                   case Some(otherIface) -> diag.add(
                     errorDiagnostic(
                       "T0139",
@@ -5389,6 +5402,7 @@ func checkImplMethodNameConflicts(
           i = i + 1
         }
       }
+      case None -> ()
     }
   }
 }

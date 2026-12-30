@@ -10059,6 +10059,25 @@ test "protected types still report the clash as T0136, not T0139 (#7626/#7627)" 
   assertTrue(not hasDiagCode(twoImplCr, "T0139"), "not double-reported as T0139")
 }
 
+// #10512: impl targets are compared by type, not by simple name.
+test "a local type and another package's type of the same name are two impl targets" {
+  val pr = parse("package Al.Lib\npub record Tag { pub label: String }\n")
+  val packages: List[ImportedPackage] = newList()
+  packages.add(
+    ImportedPackage(
+      name = "Al.Lib",
+      items = pr.file.items,
+      imports = collectImportNames(pr.file.imports),
+      wholeImports = collectWholeImportNames(pr.file.imports)
+    )
+  )
+  val app = parse(
+    "package App\nimport Al.Lib\nrecord Tag { n: Int }\ninterface Greeter { func greet(): String }\nimpl Greeter for Al.Lib.Tag { func greet(): String = self.label }\nimpl Greeter for Tag { func greet(): String = toString(self.n) }\n"
+  )
+  val ds = checkWithImportedPackages(app.file, packages).diagnostics
+  assertEqualInt(countCodeIn(ds, "T0139"), 0, "two different types")
+}
+
 test "a free function sharing an impl method's name is accepted (T0139 targets impl/own-body clashes only)" {
   val src = "package P\ninterface Shape {\n  func area(): Int\n}\nrecord Square {\n  side: Int\n}\nimpl Shape for Square {\n  func area(): Int {\n    self.side * self.side\n  }\n}\nfunc area(x: in Int): Int {\n  x + 3\n}\n"
   assertTrue(not hasDiagCode(parseCheck(src), "T0139"), "a free function is not a member of Square")
