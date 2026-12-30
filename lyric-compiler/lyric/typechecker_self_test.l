@@ -16536,3 +16536,23 @@ test "a sibling file's renamed import in a parameter type is T0219" {
   )
   assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on a.l's rename: one T0219")
 }
+
+// #10487: type arguments cannot be tested at run time, so a type pattern that would need it is rejected.
+test "a type pattern that needs a run-time type argument test is T0269" {
+  val head = "package P\ninterface G { func g(self: in Self): String }\ninterface H[T] { func h(self: in Self): T }\nrecord Box[T] { v: T }\nrecord R { n: Int }\nimpl[T] G for Box[T] { func g(): String = \"b\" }\nimpl[T] H[T] for Box[T] { func h(): T = self.v }\nimpl G for R { func g(): String = \"r\" }\n"
+  val bad = parseCheck(head + "func f(x: in G): String { match x { case b is Box[String] -> b.v  case _ -> \"\" } }\n")
+  assertEqualInt(countDiagCode(bad, "T0269"), 1, "from an interface: " + diagCodesOf(bad))
+  val implied = parseCheck(
+    head +
+      "func f(x: in H[String]): String { match x { case b is Box[String] -> b.v  case _ -> \"\" } }\n"
+  )
+  assertEqualInt(countDiagCode(implied, "T0269"), 1, "even when the interface implies them: " + diagCodesOf(implied))
+  val second = parseCheck(
+    head + "func f(x: in G): String { match x { case _ is R or _ is Box[Int] -> \"\"  case _ -> \"\" } }\n"
+  )
+  assertEqualInt(countDiagCode(second, "T0269"), 1, "in a later alternative: " + diagCodesOf(second))
+  val own = parseCheck(head + "func f(x: in Box[String]): String { match x { case b is Box[String] -> b.v } }\n")
+  assertEqualInt(countDiagCode(own, "T0269"), 0, "the scrutinee's own type: " + diagCodesOf(own))
+  val plain = parseCheck(head + "func f(x: in G): String { match x { case r is R -> \"r\"  case _ -> \"\" } }\n")
+  assertEqualInt(countDiagCode(plain, "T0269"), 0, "a type with no arguments: " + diagCodesOf(plain))
+}

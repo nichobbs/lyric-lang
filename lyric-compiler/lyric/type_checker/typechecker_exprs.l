@@ -13807,6 +13807,7 @@ func checkConstRefPattern(
     case PTypeTest(inner, tyExpr) -> {
       val ctx = newGenericContext()
       val testTy = resolveType(tbl, ctx, diag, tyExpr)
+      checkTypeTestArguments(diag, testTy, scrutineeTy, pat.span)
       checkConstRefPattern(tbl, sigs, diag, inner, testTy)
     }
     case PConstructor(head, args) -> {
@@ -14138,6 +14139,25 @@ func bindPatternTyped(
     case _ -> {
     }
   }
+}
+
+// `case x is Box[String]` on a value of another type would have to test type arguments at run time, which no
+// backend does (#10487, T0269).  Naming the scrutinee's own type tests nothing and stays.
+func checkTypeTestArguments(diag: in List[Diagnostic], testTy: in Type, scrutineeTy: in Type, span: in Span): Unit {
+  val tested = unrefine(testTy)
+  val hasArgs = match tested { case TyUser(_, _, args) -> args.count > 0; case _ -> false }
+  val actual = match unrefine(scrutineeTy) { case TyNullable(inner) -> unrefine(inner); case t -> t }
+  if not hasArgs or isTyErrorValue(actual) or typeEquiv(tested, actual) {
+    return
+  }
+  diag.add(
+    errorDiagnostic(
+      "T0269",
+      "a value of type " + renderType(scrutineeTy) + " cannot be tested for " + renderType(testTy) +
+        ": type arguments are not known at run time; match on a type without arguments, or on a method of the interface",
+      span
+    )
+  )
 }
 
 // A `Byte`, `UInt` or `ULong` scrutinee: its literal and range patterns are

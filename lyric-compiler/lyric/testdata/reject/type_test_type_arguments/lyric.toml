@@ -1,0 +1,7 @@
+[package]
+name = "reject-type-test-type-arguments"
+version = "0.1.0"
+[project]
+name = "RejectTypeTestTypeArguments"
+[project.packages]
+"TypeTest.App" = "app"
