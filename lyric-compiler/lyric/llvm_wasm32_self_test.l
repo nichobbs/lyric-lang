@@ -305,3 +305,19 @@ test "wasm32: a panic aborts with a nonzero exit and its message" {
   assertTrue(r.exitCode != 0, "a panic must not exit 0")
   assertTrue(Str.contains(r.stderr, "boom-wasm"), "the panic message reaches stderr: " + r.stderr)
 }
+
+test "wasm32: --lto links with ThinLTO" {
+  val previous = Environment.getVarOrDefault("LYRIC_NATIVE_LTO", "")
+  Environment.setVar("LYRIC_NATIVE_LTO", "1")
+  defer {
+    Environment.setVar("LYRIC_NATIVE_LTO", previous)
+  }
+  val run = runWasm(
+    "package Wl\n" + "import Std.Core\n" + "import Std.Console as Console\n" + "func main(): Int {\n" +
+      "  Console.println(\"lto \" + toString(6 * 7))\n" +
+      "  0\n" +
+      "}\n"
+  )
+  assertEqualInt(run.exitCode, 0, run.stderr)
+  assertTrue(Str.contains(run.stdout, "lto 42"), run.stdout)
+}

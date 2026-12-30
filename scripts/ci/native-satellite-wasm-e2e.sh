@@ -67,6 +67,13 @@ LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml"
 [ -n "$(find "$work/feed" -iname 'np.wasm.lyric-native.wasm32-wasip1.*.nupkg')" ] \
   || fail "no wasm32 satellite was pushed" "$work/publish.log"
 
+# The record names the LLVM that wrote the bitcode: the host clang, which compiles wasm32 objects too, not wasi-sdk's.
+mkdir "$work/sat"
+(cd "$work/sat" && unzip -q "$(find "$work/feed" -iname 'np.wasm.lyric-native.wasm32-wasip1.*.nupkg' | head -1)")
+host_major="$(clang -dumpversion | cut -d. -f1)"
+grep -qx "llvm_major = $host_major" "$work/sat/lyric-native/release/Np.Wasm.native.toml" \
+  || fail "the record does not name the host clang's LLVM $host_major" "$work/sat/lyric-native/release/Np.Wasm.native.toml"
+
 cat > "$work/app/nuget.config" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <configuration>
@@ -116,6 +123,20 @@ for flag in "" "--release"; do
   [ "$("$WASMTIME" run "$wasm")" = "p42" ] \
     || fail "the wasm32 program linked against the satellite is wrong ($flag)" "$work/link.log"
 done
+
+# Under `--lto` wasi-sdk's `wasm-ld` reads the bitcode, so it is wasi-sdk's clang the library's LLVM is compared with
+# (B0078), not the host's: a host `clang` reporting an older version than the publisher's does not refuse it.
+real_clang="$(command -v clang)"
+mkdir -p "$work/oldclang"
+printf '#!/usr/bin/env bash\n[ "$1" = -dumpversion ] && { echo 1.0.0; exit 0; }\nexec "%s" "$@"\n' "$real_clang" \
+  > "$work/oldclang/clang"
+chmod +x "$work/oldclang/clang"
+rm -rf "$work/app/bin"
+PATH="$work/oldclang:$PATH" "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --triple wasm32-wasi \
+  --no-restore --release --lto >"$work/lto.log" 2>&1 || fail "the --lto build against the satellite failed" "$work/lto.log"
+wasm="$(find "$work/app/bin" -maxdepth 1 -type f \( -name 'app' -o -name 'app.wasm' \) | head -1)"
+[ -n "$wasm" ] && [ "$("$WASMTIME" run "$wasm")" = "p42" ] \
+  || fail "the wasm32 program linked with --lto is wrong" "$work/lto.log"
 
 # Published libraries are linked into executables only: a wasm32 module or component is refused.
 if "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --triple wasm32-wasi --shape module --no-restore \
