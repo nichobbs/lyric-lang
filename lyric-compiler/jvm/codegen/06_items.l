@@ -39,7 +39,6 @@ record LoweredModuleVal {
 func makeFuncCtx(
   pkgName: in String,
   className: in String,
-  externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   retTy: in JvmType,
   closureAcc: in List[LClosure],
@@ -57,7 +56,6 @@ func makeFuncCtx(
     slotTicker = slotTicker,
     labelTicker = labelTicker,
     genClass = None,
-    externTypes = externTypes,
     autoFfi = autoFfi,
     retTy = retTy,
     closureAcc = closureAcc,
@@ -581,7 +579,6 @@ pub func lowerFunc(
   decl: in FunctionDecl,
   pkgName: in String,
   className: in String,
-  externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   closureAcc: in List[LClosure],
   usedRuntimeHelpers: in List[String],
@@ -593,7 +590,7 @@ pub func lowerFunc(
     case None -> placeholderSigTypes(decl.params.count).params
   }
 
-  val ctx = makeFuncCtx(pkgName, className, externTypes, autoFfi, retTy, closureAcc, usedRuntimeHelpers)
+  val ctx = makeFuncCtx(pkgName, className, autoFfi, retTy, closureAcc, usedRuntimeHelpers)
 
   val insns: List[LInsn] = newList()
 
@@ -709,7 +706,6 @@ pub func lowerRecord(
   pkgName: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
-  externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
   configFieldTypes: in Map[String, JvmType],
@@ -1157,7 +1153,6 @@ func buildProtected(
   pkgName: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
-  externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
   configFieldTypes: in Map[String, JvmType],
@@ -1278,7 +1273,6 @@ func buildWire(
   pkgName: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
-  externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
   configFieldTypes: in Map[String, JvmType],
@@ -1636,10 +1630,7 @@ func pushCBindingLayout(insns: in List[LInsn], t: in JvmType, isPtr: in Bool): U
 }
 
 pub func makeCBindingDowncall(
-  decl: in FunctionDecl,
-  binding: in CBinding,
-  funcsClass: in String,
-  types: in JvmSigTypes,
+  decl: in FunctionDecl, binding: in CBinding, funcsClass: in String, types: in JvmSigTypes
 ): LFunc {
   val mh = JRef(className = "java/lang/invoke/MethodHandle")
   val linkerTy = JRef(className = "java/lang/foreign/Linker")
@@ -2326,9 +2317,8 @@ func typeExprToJvmClass(te: in TypeExpr, pkgName: in String): String {
 // name first checks `externTypes` (populated from the file's `extern type`
 // declarations) so `impl JHandler for MyHandler` with
 // `extern type JHandler = "io.grpc.ServerCallHandler"` resolves to the
-// real JDK interface instead of a same-package `<pkg>/JHandler` guess — the
-// same resolution `typeExprToJvmExtern` already applies to ordinary type
-// positions (#3334).  Without this, the `implements` clause for an extern
+// real JDK interface instead of a same-package `<pkg>/JHandler` guess
+// (#3334).  Without this, the `implements` clause for an extern
 // interface silently pointed at a nonexistent in-package class, so the JDK
 // caller (e.g. grpc-java's `ServerCalls.asyncUnaryCall(...)`) could never
 // dispatch into the Lyric impl (confirmed via `javap`: emits `implements
@@ -2527,7 +2517,7 @@ pub func mergeExternSeed(own: in Map[String, String], seed: in Map[String, Strin
 // declarations win such a collision), and `file`'s own `extern type` alias
 // declarations on top of that.
 //
-// Every one of `typeExprToJvmExtern`'s callers used to build this seed as
+// Callers used to build this seed as
 // plain `mergeExternSeed(collectExternTypesFromFile(file), externSeed)` —
 // which only merges the file's own `extern type` ALIASES over the seed, not
 // its own plain type DECLARATIONS.  A file that both imports a package and
@@ -2540,19 +2530,8 @@ pub func mergeExternSeed(own: in Map[String, String], seed: in Map[String, Strin
 // the emitted method, `ClassCastException`/`NoSuchMethodError` at runtime,
 // #5976).
 //
-// Only a COLLIDING own declaration is added — not every own-declared type
-// unconditionally — because `ctx.externTypes` (the map this seed becomes)
-// is ALSO read by `lowerMethodCall`'s auto-FFI receiver gate (docs/44 m-58):
-// any key present there is treated as "this EPath receiver names a foreign
-// JDK type", so injecting a NON-colliding own type (say `StoreError`, which
-// no import shares) made `StoreError.UserNotFound(...)` — an ordinary
-// same-package qualified union-case construction — misroute through
-// `lowerAutoFfiStaticCall` and panic looking it up in the JDK, instead of
-// falling through to the qualified-case-construction path a few lines
-// below that already handles this exact shape.  Restricting the override to
-// genuine collisions keeps every non-colliding own type entirely absent from
-// `externTypes`, preserving that gate's existing behaviour for the
-// overwhelming common case while still fixing the #5976 collision.
+// Only a colliding own declaration is added: a key present in the map is read as naming a foreign type by the
+// `impl` interface lookups, so an own type no import shares stays out of it.
 pub func ownAwareExternTypes(file: in SourceFile, externSeed: in Map[String, String]): Map[String, String] {
   val ownDeclared: Map[String, String] = newMap()
   collectFileDeclaredTypeFqns(file, ownDeclared)
@@ -5862,7 +5841,6 @@ func makeFloatingStringHelperFunc(
   pkgName: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
-  externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
   configFieldTypes: in Map[String, JvmType],
@@ -5874,7 +5852,7 @@ func makeFloatingStringHelperFunc(
 ): LFunc {
   val strTy = JRef(className = "java/lang/String")
   val vTy = if isFloat { JFloat } else { JDouble }
-  val ctx = makeFuncCtx(pkgName, pkgName, externTypes, autoFfi, strTy, closureAcc, usedRuntimeHelpers)
+  val ctx = makeFuncCtx(pkgName, pkgName, autoFfi, strTy, closureAcc, usedRuntimeHelpers)
   allocSlot(ctx, "__fs_v", vTy)
   val insns: List[LInsn] = newList()
   emitLoad(insns, 0, vTy)
@@ -5907,7 +5885,6 @@ func addFloatingStringHelpers(
   pkgName: in String,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
-  externTypes: in Map[String, String],
   autoFfi: in AutoFfiCtx,
   moduleVals: in Map[String, JvmType],
   configFieldTypes: in Map[String, JvmType],
@@ -5922,7 +5899,6 @@ func addFloatingStringHelpers(
         pkgName,
         funcSigs,
         caseFields,
-        externTypes,
         autoFfi,
         moduleVals,
         configFieldTypes,
@@ -5940,7 +5916,6 @@ func addFloatingStringHelpers(
         pkgName,
         funcSigs,
         caseFields,
-        externTypes,
         autoFfi,
         moduleVals,
         configFieldTypes,
@@ -6478,7 +6453,7 @@ pub func codegenPackageWithSigsSeeded(
   // package alongside `closureAcc`; checked below to decide whether the
   // helper method is worth emitting at all.
   val usedRuntimeHelpers: List[String] = newList()
-  val valInitCtx = makeFuncCtx(pkgName, funcsClass, externTypes, autoFfi, JVoid, closureAcc, usedRuntimeHelpers)
+  val valInitCtx = makeFuncCtx(pkgName, funcsClass, autoFfi, JVoid, closureAcc, usedRuntimeHelpers)
   // #2853: lower every module-level `val` once, now, and overwrite `moduleVals`
   // with the real field type before any function (or the `<clinit>` itself) is
   // lowered — so a bare reference's `getstatic` descriptor matches the emitted
@@ -6687,7 +6662,6 @@ pub func codegenPackageWithSigsSeeded(
                     decl,
                     pkgName,
                     funcsClass,
-                    externTypes,
                     autoFfi,
                     closureAcc,
                     usedRuntimeHelpers
@@ -6734,7 +6708,6 @@ pub func codegenPackageWithSigsSeeded(
           pkgName,
           funcSigs,
           caseFields,
-          externTypes,
           autoFfi,
           moduleVals,
           configFieldTypes,
@@ -6797,7 +6770,6 @@ pub func codegenPackageWithSigsSeeded(
           pkgName,
           funcSigs,
           caseFields,
-          externTypes,
           autoFfi,
           moduleVals,
           configFieldTypes,
@@ -6965,7 +6937,6 @@ pub func codegenPackageWithSigsSeeded(
             pkgName,
             funcSigs,
             caseFields,
-            externTypes,
             autoFfi,
             moduleVals,
             configFieldTypes,
@@ -7064,7 +7035,6 @@ pub func codegenPackageWithSigsSeeded(
               pkgName,
               funcSigs,
               caseFields,
-              externTypes,
               autoFfi,
               moduleVals,
               configFieldTypes,
@@ -7442,7 +7412,6 @@ pub func codegenPackageWithSigsSeeded(
     pkgName,
     funcSigs,
     caseFields,
-    externTypes,
     autoFfi,
     moduleVals,
     configFieldTypes,

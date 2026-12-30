@@ -872,7 +872,7 @@ func externSeedForFile(
           // imports `Std.RegexSafe` but never `Std.RegexHost` directly)
           // resolves through neither the bare key (not wanted) nor the
           // qualified key (also gated on wanted) at the match-bind site
-          // (`resolveConcreteTypeExpr`/`typeExprToJvmExtern`), falling back
+          // (`resolveConcreteTypeExpr`), falling back
           // to "user type in my own package" — `NoClassDefFoundError` at
           // class-load (regex_safe_tests.l JVM, #5976 follow-up). Mirrors
           // the bundle-wide qualified-key constructor registry for
