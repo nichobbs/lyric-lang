@@ -248,6 +248,8 @@ done
 "$lyric_bin" run --target native lyric-stdlib/tests/regex_tests.l
 "$lyric_bin" run --target native lyric-stdlib/tests/regex_safe_tests.l
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-regex-parity-e2e.sh
+# lyric-validation on native (D1585), whose string walks must agree with the managed targets.
+"$lyric_bin" test --target native --manifest lyric-validation/lyric.toml
 # D1584: native `catch` names only Bug or Exception.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-catch-type-e2e.sh
 # Std.Format on native (a program, not a test module).

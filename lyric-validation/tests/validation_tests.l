@@ -158,17 +158,26 @@ test "notBlank: string with leading whitespace but non-whitespace content passes
   assertTrue(Validation.isValid(errs), "string with interior content must pass notBlank")
 }
 
+test "email: a trailing non-ASCII space is refused" {
+  val errs = Validation.email("a@example.org\u{00a0}", "mail")
+  assertTrue(not Validation.isValid(errs), "a trailing no-break space must fail")
+}
+
+test "isHttpUrl: a non-ASCII host letter is a letter" {
+  assertTrue(Validation.isHttpUrl("https://bücher.example/x"), "an internationalised host passes")
+}
+
 test "notBlank: all-NBSP string returns error" {
   // Three U+00A0 (NO-BREAK SPACE) characters — `fmt` normalizes the
   // `\u{00A0}` escape to the literal character.
-  val errs = Validation.notBlank("   ", "title")
+  val errs = Validation.notBlank("\u{00a0}\u{00a0}\u{00a0}", "title")
   assertTrue(not Validation.isValid(errs), "no-break-space-only string must fail notBlank")
 }
 
 test "notBlank: all-ideographic-space string returns error" {
   // Two U+3000 (IDEOGRAPHIC SPACE) characters — `fmt` normalizes the
   // `\u{3000}` escape to the literal character.
-  val errs = Validation.notBlank("　　", "title")
+  val errs = Validation.notBlank("\u{3000}\u{3000}", "title")
   assertTrue(not Validation.isValid(errs), "ideographic-space-only string must fail notBlank")
 }
 

@@ -117,18 +117,24 @@ pub func exactLength(value: in String, field: in String, length: in Int): slice[
 /// (0x20), tab (0x09), carriage return (0x0D), and newline (0x0A), this
 /// also rejects values made up solely of characters such as U+00A0
 /// (no-break space), U+2003 (em space), and U+3000 (ideographic space).
+/// The character of code point `cp`, or U+FFFD outside the basic plane.  Strings are walked by code point, not by
+/// index, since `--target native` indexes bytes.
+func charOf(cp: in Int): Char {
+  match Char.tryFromInt(cp) {
+    case Some(c) -> c
+    case None -> '\u{fffd}'
+  }
+}
+
 @stable(since = "0.1")
 pub func notBlank(value: in String, field: in String): slice[ValidationError] {
   if value.length == 0 {
     return err(field, "notBlank", field + " must not be blank")
   }
-  var i = 0
-  while i < value.length {
-    val ch: Char = charAtOrReplacement(value, i)
-    if not Char.isWhiteSpace(ch) {
+  for cp in codePoints(value) {
+    if not Char.isWhiteSpace(charOf(cp)) {
       return []
     }
-    i = i + 1
   }
   return err(field, "notBlank", field + " must not be blank")
 }
@@ -214,9 +220,8 @@ pub func email(value: in String, field: in String): slice[ValidationError] {
     k = k + 1
   }
   // Reject leading/trailing whitespace.
-  val first: Char = charAtOrReplacement(value, 0)
-  val last: Char = charAtOrReplacement(value, value.length - 1)
-  if Char.isWhiteSpace(first) or Char.isWhiteSpace(last) {
+  val points = codePoints(value)
+  if Char.isWhiteSpace(charOf(points[0])) or Char.isWhiteSpace(charOf(points[points.length - 1])) {
     return badEmail
   }
   // Find the "@" — must appear exactly once.
@@ -365,14 +370,12 @@ pub func isHttpUrl(value: in String): Bool {
   if host.length == 0 or host.startsWith(".") or host.startsWith("-") {
     return false
   }
-  var j = 0
-  while j < host.length {
-    val c = charAtOrReplacement(host, j)
+  for cp in codePoints(host) {
+    val c = charOf(cp)
     val ok = Char.isLetterOrDigit(c) or c == '-' or c == '.'
     if not ok {
       return false
     }
-    j = j + 1
   }
   true
 }
