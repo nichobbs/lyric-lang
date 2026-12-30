@@ -53,7 +53,7 @@ One detail worth knowing: if you have a synchronous function that satisfies an `
 
 ### Where an `impl` may live
 
-An `impl` belongs next to the interface or next to the type. `impl I for T` must be declared in the package that declares `I` or the package that declares `T`; anywhere else the compiler rejects it (T0266). Without this rule, two libraries could each give your interface to the same third-party type, and nothing would say which one a call should use. A built-in type such as `Int` has no package, so only the interface's package satisfies the rule; such an `impl` does not work yet (issue #10462).
+An `impl` belongs next to the interface or next to the type. `impl I for T` must be declared in the package that declares `I` or the package that declares `T`; anywhere else the compiler rejects it (T0266). Without this rule, two libraries could each give your interface to the same third-party type, and nothing would say which one a call should use. A built-in type such as `Int` or `String` cannot have an `impl` at all (T0268): wrap the value in a record and implement the interface for that.
 
 You can implement your own interface for a type from another package. On `--target dotnet` and `--target jvm` a value is wrapped in a small adapter when it is used as the interface; a method called directly on the value still costs nothing extra, and matching it back with `case x is T` gives you the original value. The `impl` cannot reuse the name of a method the type already has (T0267).
 

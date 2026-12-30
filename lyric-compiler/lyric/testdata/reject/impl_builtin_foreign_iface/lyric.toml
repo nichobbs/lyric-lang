@@ -1,8 +1,8 @@
 [package]
-name = "reject-impl-orphan-builtin"
+name = "reject-impl-builtin-foreign-iface"
 version = "0.1.0"
 [project]
-name = "RejectImplOrphanBuiltin"
+name = "RejectImplBuiltinForeignIface"
 [project.packages]
 "Orphan.Iface" = "iface"
 "Orphan.App" = "app"
