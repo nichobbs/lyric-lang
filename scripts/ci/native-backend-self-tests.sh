@@ -111,6 +111,7 @@ for t in \
   lyric-compiler/lyric/generic_ctor_widening_self_test.l \
   lyric-compiler/lyric/named_arg_eval_order_self_test.l \
   lyric-compiler/lyric/inout_receiver_self_test.l \
+  lyric-compiler/lyric/inout_receiver_closure_self_test.l \
   lyric-compiler/lyric/inout_array_element_self_test.l \
   lyric-compiler/lyric/dot_named_byref_self_test.l \
   lyric-compiler/lyric/dot_named_receivers_self_test.l \

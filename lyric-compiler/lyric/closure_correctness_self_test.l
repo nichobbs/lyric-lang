@@ -268,3 +268,59 @@ test "a generic record and union parameter captured (#8317)" {
   val r: CurryEither[Int, String] = CurryRight(b = "r")
   assertEqual(show(l)() + show(r)(), "3r", "CurryEither[Int, String]")
 }
+
+func bumpInOut(x: inout Int): Unit {
+  x += 1
+}
+
+func makeCounter(): () -> Int {
+  var n = 0
+  { -> n += 1; n }
+}
+
+test "a lambda assigns a captured variable, and the declaring function reads it (#10539)" {
+  var n = 0
+  var seen = ""
+  val add: (Int) -> () = { k: Int -> n = n + k; seen = seen + toString(k) }
+  add(3)
+  add(4)
+  assertEqualInt(n, 7, "the lambda's writes are seen outside")
+  assertEqual(seen, "34", "a captured reference variable is written too")
+}
+
+test "a lambda sees a later assignment of a variable it captured (#10539)" {
+  var n = 1
+  var s = "a"
+  val read: () -> String = { -> toString(n) + s }
+  n = 2
+  s = s + "b"
+  assertEqual(read(), "2ab", "the lambda reads the variable, not a copy")
+}
+
+test "a captured variable outlives the function that declared it (#10539)" {
+  val c = makeCounter()
+  val d = makeCounter()
+  assertEqualInt(c() + c(), 3, "one counter")
+  assertEqualInt(d(), 1, "each call has its own variable")
+}
+
+test "nested lambdas and by-reference arguments share a captured variable (#10539)" {
+  var n = 10
+  val outer: () -> () = { -> val inner: () -> () = { -> n += 5 }; inner(); bumpInOut(n) }
+  outer()
+  assertEqualInt(n, 16, "both writes land in the one variable")
+}
+
+test "each loop iteration has its own captured variable (#10539)" {
+  var fs: List[() -> Int] = newList()
+  var i = 0
+  while i < 3 {
+    var mine = i * 10
+    fs.add({ -> mine })
+    mine += 1
+    i += 1
+  }
+  val f0 = fs[0]
+  val f2 = fs[2]
+  assertEqualInt(f0() + f2(), 22, "1 and 21")
+}
