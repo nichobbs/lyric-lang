@@ -358,7 +358,9 @@ written type a `Ty`), `externFuncs` and `configs`. `Lyric.Tir.Build` makes them 
 build and `Lyric.Iface.typeDeclsOfIface` makes the same records from a restored package's interface. A
 type's parameters are owned by the type throughout its declaration and `Self` stays the type's `Self`
 parameter. The declarations are the source's, never an instance: the output of `Lyric.Tir.Mono` has
-none. No backend reads them yet.
+none. The MSIL backend types its declaration headers from them (D1615, D1640, D1641), the standard library's
+from its source through `Lyric.Tir.Build.buildDependencyDecls`; the headers it synthesises itself and its async
+pre-seed still read the AST.
 
 ### 6.3 Who builds it
 
@@ -606,8 +608,10 @@ top-level function with `requires:` binds its arguments, calls
 function itself keeps its check for calls within its package, through
 interfaces and function values. The message is the clause's text plus
 `, declared at <package>/<file>:<line> (called at <package>/<file>:<line>:<column>)`
-(D1604). Restored libraries, members of types, `async` functions and
-`out`/`inout` parameters are
+(D1604). A function with `inout` parameters is checked the same way: the precondition entry takes them by value,
+and the call is rewritten only when the argument is a place that can be read for the check without effect (a local,
+global or field chain, indexed at most by a literal or local) and no later argument runs code; otherwise the callee's own
+check applies. Restored libraries, members of types, `async` functions and `out` parameters are
 tracked in #10393.
 
 docs/08 §6.1's premise order is unchanged; only who evaluates the
@@ -1183,7 +1187,9 @@ bare-name resolution) read each file's own or receive resolved symbols
   non-generic records, unions, protected, distinct and opaque types and `extern func` declarations are laid out
   from them, with unchanged LLVM IR.  Function headers, module values, non-generic interface slots and protected
   wrappers are typed from TIR too (D1621), and generic instances and by-value classification are laid out from
-  them (D1622).  `impl` targets still read the AST, so the native alias pass stays until they move.
+  them (D1622).  D1650 completes slice 3: the native alias pass is deleted, `impl` targets and interfaces
+  written through aliases are expanded before the check, and only `config` field types are still spelled out
+  early, because the checker and the reader the backend writes go by their written names.
 
 ### Phase 5: package interfaces
 

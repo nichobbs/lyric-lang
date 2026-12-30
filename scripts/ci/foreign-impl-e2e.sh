@@ -41,6 +41,19 @@ pub record Num {
 pub record Box[T] {
   pub v: T
 }
+
+pub record Both[A, B] {
+  pub a: A
+  pub b: B
+}
+
+pub interface Peek[T] {
+  func peek(): T
+}
+
+impl[T] Peek[T] for Box[T] {
+  func peek(): T = self.v
+}
 EOF
 }
 
@@ -78,15 +91,14 @@ impl Merge for Num {
   func total(): Int = self.n
 }
 
-EOF
-  if [ "${2:-}" != "no-generic-target" ]; then
-    cat >> "$1" <<'EOF'
-
 impl[T] Holder[T] for Box[T] {
   func get(): T = self.v
 }
+
+impl[A, B] Holder[B] for Both[A, B] {
+  func get(): B = self.b
+}
 EOF
-  fi
 }
 
 write_app() {
@@ -138,24 +150,25 @@ func main(): Int {
   boxedLine()
   0
 }
-EOF
-  if [ "${2:-}" != "no-generic-target" ]; then
-    cat >> "$1" <<'EOF'
 
 func boxedLine(): Unit {
   val boxed: Box[String] = Box(v = "boxed")
   val h: Holder[String] = boxed
   Console.println(h.get())
+  val number: Box[Int] = Box(v = 7)
+  val hn: Holder[Int] = number
+  Console.println(toString(hn.get()))
+  val both: Both[String, Int] = Both(a = "x", b = 9)
+  val hb: Holder[Int] = both
+  Console.println(toString(hb.get()))
+  // Direct calls: of a foreign generic impl, and of a dependency's generic impl beside its type (#10484).
+  Console.println(boxed.get())
+  Console.println(toString(number.get()))
+  Console.println(toString(both.get()))
+  Console.println(boxed.peek())
+  Console.println(toString(number.peek()))
 }
 EOF
-  else
-    cat >> "$1" <<'EOF'
-
-func boxedLine(): Unit {
-  Console.println("boxed")
-}
-EOF
-  fi
   # Native does not lower a type test of an interface value yet (#10480).
   if [ "${2:-}" != "no-type-test" ]; then
     cat >> "$1" <<'EOF'
@@ -193,6 +206,13 @@ false
 3
 5
 boxed
+7
+9
+boxed
+7
+9
+boxed
+7
 EOF
 
 mkdir -p "$work/one" "$work/dep/lib" "$work/dep/app"
@@ -242,14 +262,6 @@ output_assembly = "FiApp.dll"
 "Fi.Lib" = { path = "../lib" }
 TOML
 
-# The same programs without the generic-target `impl`, for dotnet (#10477).
-cp -R "$work/one" "$work/one-dotnet"
-cp -R "$work/dep" "$work/dep-dotnet"
-write_iface "$work/one-dotnet/iface/iface.l" no-generic-target
-write_app "$work/one-dotnet/app/app.l" no-generic-target
-write_iface "$work/dep-dotnet/app/iface/iface.l" no-generic-target
-write_app "$work/dep-dotnet/app/app/app.l" no-generic-target
-
 cp -R "$work/one" "$work/one-native"
 cp -R "$work/dep" "$work/dep-native"
 write_app "$work/one-native/app/app.l" no-type-test
@@ -268,14 +280,6 @@ run() {
 }
 for t in "${targets[@]}"; do
   one="$work/one"; dep="$work/dep"
-  if [ "$t" = "dotnet" ]; then
-    one="$work/one-dotnet"; dep="$work/dep-dotnet"
-    if out="$("$lyric_bin" build --manifest "$work/one/lyric.toml" --target dotnet 2>&1)" || ! grep -qw I0044 <<<"$out"; then
-      echo "FAIL: a generic-target foreign impl on dotnet must report I0044 (#10477):"; echo "$out"; fail=1
-    else
-      echo "PASS: a generic-target foreign impl on dotnet reports I0044"
-    fi
-  fi
   if [ "$t" = "native" ]; then
     one="$work/one-native"; dep="$work/dep-native"
     if out="$("$lyric_bin" run --manifest "$work/one/lyric.toml" --target native 2>&1)" || ! grep -qw N0007 <<<"$out"; then

@@ -154,15 +154,15 @@ func isSiblingImplMember(env: in BuildEnv, sym: in SymbolId): Bool {
   }
 }
 
-/// Whether the callee `sym` is a member of an in-package `impl` whose target is written over exactly the
-/// impl's own parameters in the order it declares them (`impl[T] Shows for Pair[T]`), called from anywhere:
+/// Whether the callee `sym` is a member of a generic `impl`, of this package or a dependency, whose target is
+/// written over exactly the impl's own parameters in the order it declares them (`impl[T] Shows for Pair[T]`):
 /// the receiver's type arguments are then the impl's, position by position (the sibling rule
 /// `isSiblingImplMember` needs the caller to be in the same impl).  The impl's declared parameters are the
-/// ones `buildPackage` recorded for it in `TyConvCtx.implOwners`.
+/// ones the checker recorded for it (`SymbolTable.implParams`).
 func isImplMemberOverOwnParams(env: in BuildEnv, sym: in SymbolId, recvArgs: in Int): Bool {
   val key = match defPathKeyOf(env.ctx.tbl.interner, sym) { case Some(k) -> k; case None -> return false }
   val owner = memberOwnerKey(key)
-  val declared = match mapGet(env.ctx.implOwners, owner) { case Some(d) -> d; case None -> return false }
+  val declared = match mapGet(env.ctx.tbl.implParams, owner) { case Some(d) -> d; case None -> return false }
   val names = match implTargetNames(owner) { case Some(n) -> n; case None -> return false }
   if names.count != declared.count or names.count != recvArgs {
     return false

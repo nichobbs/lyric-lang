@@ -2011,6 +2011,40 @@ test "type and signature headers over a later package's extern type and enum (#8
   assertEqual(Str.trim(result.stdout), "a\nloud", "ordtir: stdout")
 }
 
+// Headers the typed package alone does not describe: an `@axiom` function has no body, a value-generic protected type
+// is a class per length, and an interface's `Self` is an erased slot.  A map entry's fields are those of the standard
+// library's generic record.
+test "headers: body-less functions, per-length protected types, Self members and library generics (#8894)" {
+  val packages: List[ProjectPackagePayload] = newList()
+  packages.add(
+    mkPkg(
+      "Kinds.Lib",
+      "package Kinds.Lib\n" + "import Std.Core\n" + "\n" + "@axiom\n" + "pub func trusted(a: Int): Int\n" +
+        "  ensures: result == a\n\n" +
+        "protected type Slots[N: Nat] {\n  var used: Int = 0\n\n  entry fill(): Int {\n    used = used + 1\n    used\n  }\n}\n" +
+        "pub interface Copies {\n  func copyOf(self: in Self): Self\n}\n" +
+        "pub record Cell { v: Int }\n" +
+        "impl Copies for Cell {\n  func copyOf(self: in Cell): Cell = Cell(v = self.v + 1)\n}\n" +
+        "pub func firstSlot(): Int {\n  val s: Slots[2] = Slots()\n  s.fill()\n}\n"
+    )
+  )
+  packages.add(
+    mkPkg(
+      "Kinds.App",
+      "package Kinds.App\n" + "import Std.Core\n" + "import Std.Collections\n" + "import Kinds.Lib\n" + "\n" +
+        "func main(): Unit {\n" +
+        "  println(firstSlot().toString())\n" +
+        "  println(Cell(v = 6).copyOf().v.toString())\n" +
+        "  val m: Map[String, Int] = newMap()\n  m.add(\"k\", 9)\n" +
+        "  for e in mapEntries(m) {\n    println(e.key + e.value.toString())\n  }\n" +
+        "}\n"
+    )
+  )
+  val result = compileAndRunWithStdlib("hdrkinds", packages, "Kinds")
+  assertEqualInt(result.exitCode, 0, "hdrkinds: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "1\n7\nk9", "hdrkinds: stdout")
+}
+
 // ─── Regression: cross-package recursive union field resolution (#4726) ────
 // A consumer package pattern-matching a recursive union case (whose field
 // type references the union itself, e.g. `YSequence(items: List[YamlValue])`)

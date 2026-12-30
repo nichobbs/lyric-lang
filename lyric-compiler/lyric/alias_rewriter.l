@@ -29,7 +29,7 @@ import Std.Collections
 import Std.String as Str
 import Lyric.Lexer
 import Lyric.Parser
-import Lyric.Resolve.{importHeads, importRenames, importsPackage, renderImport}
+import Lyric.Resolve.{importHeads, importRenames, importsPackage, renderImport, canonicalSignatureTypes}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. Alias collection.
@@ -75,6 +75,8 @@ pub record AliasEnv {
   entries: List[String]
   siblings: List[SiblingEntry]
   used: List[SiblingUse]
+  /// Set while rewriting a type whose paths the resolver has spelled (D1637).
+  keepTypePaths: Bool = false
 }
 
 // An environment of `entries` alone, with no sibling entries.
@@ -344,9 +346,26 @@ func rewritePath(aliases: in AliasEnv, p: in ModulePath): ModulePath {
 // ─────────────────────────────────────────────────────────────────────────────
 // §3. TypeExpr / TypeArg / RangeBound / ConstraintRef.
 // ─────────────────────────────────────────────────────────────────────────────
+// A type's path: as written where the resolver has already spelled it (`AliasEnv.keepTypePaths`).  The resolver
+// spells a file's own heads only; a head that only a sibling file binds is still rewritten here, which records the
+// use for T0219.
+func typePath(aliases: in AliasEnv, p: in ModulePath): ModulePath =
+  if aliases.keepTypePaths and not siblingHead(aliases, p) { p } else { rewritePath(aliases, p) }
+
+// Whether the head of `p` is an alias or rename that only another file of the package binds.
+func siblingHead(aliases: in AliasEnv, p: in ModulePath): Bool {
+  if p.segments.count == 0 {
+    return false
+  }
+  val alias = p.segments[0] + "="
+  val rename = "^" + alias
+  (p.segments.count >= 2 and entryIndex(aliases.entries, alias) < 0 and siblingIndex(aliases.siblings, alias) >= 0) or
+    (entryIndex(aliases.entries, rename) < 0 and siblingIndex(aliases.siblings, rename) >= 0)
+}
+
 func rewriteTypeExpr(aliases: in AliasEnv, te: in TypeExpr): TypeExpr {
   val kind = match te.kind {
-    case TRef(path) -> TRef(path = rewritePath(aliases, path))
+    case TRef(path) -> TRef(path = typePath(aliases, path))
     case TGenericApp(head, args) -> {
       val args2: List[TypeArg] = newList()
       var i = 0
@@ -354,7 +373,7 @@ func rewriteTypeExpr(aliases: in AliasEnv, te: in TypeExpr): TypeExpr {
         args2.add(rewriteTypeArg(aliases, args[i]))
         i = i + 1
       }
-      TGenericApp(head = rewritePath(aliases, head), args = args2)
+      TGenericApp(head = typePath(aliases, head), args = args2)
     }
     case TArray(size, element) -> TArray(
       size = rewriteTypeArg(aliases, size),
@@ -362,7 +381,7 @@ func rewriteTypeExpr(aliases: in AliasEnv, te: in TypeExpr): TypeExpr {
     )
     case TSlice(element) -> TSlice(element = rewriteTypeExpr(aliases, element))
     case TRefined(underlying, range) -> TRefined(
-      underlying = rewritePath(aliases, underlying),
+      underlying = typePath(aliases, underlying),
       range = rewriteRangeBound(aliases, range)
     )
     case TTuple(types) -> {
@@ -1499,7 +1518,7 @@ func rewriteParam(aliases: in AliasEnv, p: in Param): Param {
     mode = p.mode,
     modeExplicit = p.modeExplicit,
     name = p.name,
-    ty = rewriteTypeExpr(aliases, p.ty),
+    ty = rewriteTypeExpr(aliases.copy(keepTypePaths = true), p.ty),
     dflt = d,
     annotations = p.annotations,
     span = p.span
@@ -1654,7 +1673,7 @@ func rewriteConstraintRef(aliases: in AliasEnv, cr: in ConstraintRef): Constrain
     as2.add(rewriteTypeArg(aliases, cr.args[i]))
     i = i + 1
   }
-  ConstraintRef(head = rewritePath(aliases, cr.head), args = as2, span = cr.span)
+  ConstraintRef(head = typePath(aliases, cr.head), args = as2, span = cr.span)
 }
 
 // `where T: Alias.Trait` bounds reference aliased traits via ConstraintRef
@@ -1816,8 +1835,9 @@ func rewriteImplDecl(aliases: in AliasEnv, d: in ImplDecl): ImplDecl {
   }
   ImplDecl(
     generics = d.generics,
-    iface = rewriteConstraintRef(aliases, d.iface),
-    target = rewriteTypeExpr(aliases, d.target),
+    // The resolver has spelled the interface and target (D1637).
+    iface = rewriteConstraintRef(aliases.copy(keepTypePaths = true), d.iface),
+    target = rewriteTypeExpr(aliases.copy(keepTypePaths = true), d.target),
     whereClause = rewriteWhereClauseOpt(aliases, d.whereClause),
     members = ms,
     span = d.span
@@ -2443,7 +2463,9 @@ pub record AliasRewriteResult {
 /// import it at all, the type checker reports the qualified reference the
 /// rewrite produced, naming the same import.  A synthesised item, and a
 /// package of one file, use the union of the imports.
-pub func rewriteFileReporting(file: in SourceFile): AliasRewriteResult {
+pub func rewriteFileReporting(written: in SourceFile): AliasRewriteResult {
+  // Signature types are spelled by the resolver (D1637); the rewrite below leaves their paths alone.
+  val file = canonicalSignatureTypes(written)
   val diags: List[Diagnostic] = newList()
   val aliases = collectAliases(file.imports)
   for r in collectRenames(file.imports) {

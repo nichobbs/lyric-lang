@@ -33,11 +33,11 @@ import Lyric.Pipeline
 import Lyric.IfaceBuild as IfaceBuild
 import Msil.Linkage.{withDotnetFunctionLinkage, restoredFuncLinksOf}
 import Msil.LinkageInst.{MsilInstanceLinkIn, withDotnetInstanceLinkage}
-import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys}
+import Lyric.Iface.{restoredInstanceGaps, resetRestoredInterfaces, snapshotRestoredInterface, restoredInterfaceSnapshot, restoredSensitiveKeys, decodeIface, typeDeclsOfIface, Iface, IfDecl, IfDetail, IfKind}
 import Lyric.VerifierIface.{PackageProofs}
 import Lyric.Tir.Build as TirBuild
 import Lyric.Tir.Mono as TirMono
-import Lyric.Tir.{TFnDecl, TPackage, moduleValAsFn}
+import Lyric.Tir.{TTypeParam, TFnDecl, TPackage, TTypeDecl, Ty, moduleValAsFn}
 import Lyric.Symbols
 import Msil.TirLower as TirLower
 import Std.Console as TirConsole
@@ -250,26 +250,6 @@ func msilBundleTir(
       case None -> ()
     }
   }
-  // An `impl` for another package's generic type (#10456) is not lowered on this target yet (#10477).
-  for pb in pkgs {
-    for im in pb.pkg.impls {
-      match im.target {
-        case TNamed(ts, targs) -> if targs.count > 0 and isForeignImplMsil(interner, im.sym, ts) {
-          res.monoDiags.add(
-            errorDiagnostic(
-              "I0044",
-              "`--target dotnet` does not yet build an `impl` of a local interface for another package's generic type (#10477); declare the `impl` in the type's package, or build for `--target jvm` or `native`",
-              im.span
-            )
-          )
-        }
-        case _ -> ()
-      }
-    }
-  }
-  if res.monoDiags.count > 0 {
-    return res
-  }
   val fnList = pipeFunctionList(interner, mono)
   var foreignImpls = 0
   var i = 0
@@ -294,6 +274,10 @@ func msilBundleTir(
       if fns.count == 1 {
         res.byHome.add(declaredName, fns)
       }
+      foreignImpls = foreignImpls + 1
+    }
+    for oi in foreignImplOwnerInstsMsil(interner, built.pkg, declaredName) {
+      res.ownerInsts.add(oi)
       foreignImpls = foreignImpls + 1
     }
     res.units.add(
@@ -540,6 +524,44 @@ func foreignImplFnsMsil(interner: in DefPathInterner, pkg: in TPackage): List[TF
           for f in pkg.funcs {
             if f.sym.id == m.id and f.typeParams.count == 0 {
               res.add(f)
+            }
+          }
+        }
+      }
+      case None -> ()
+    }
+  }
+  res
+}
+
+/// The members of the `impl`s of `pkg` for another package's generic type (#10456): static methods of a class generic
+/// over the `impl`'s own parameters, as the methods of a generic type are.
+func foreignImplOwnerInstsMsil(interner: in DefPathInterner, pkg: in TPackage, home: in String): List[TirOwnerInst] {
+  val res: List[TirOwnerInst] = newList()
+  for im in pkg.impls {
+    val target = match im.target {
+      case TNamed(ts, targs) -> if targs.count > 0 { Some(value = ts) } else { None }
+      case _ -> None
+    }
+    match target {
+      case Some(ts) -> if isForeignImplMsil(interner, im.sym, ts) {
+        for m in im.members {
+          for f in pkg.funcs {
+            if f.sym.id == m.id {
+              val noTypeParams: List[TTypeParam] = newList()
+              // The class's parameters are the ones the member's signature names, which the receiver carries.
+              val owner = match f.params[0].local.ty {
+                case TNamed(_, args) -> if args.count > 0 {
+                  match args[0] {
+                    case TParam(o, _) -> o
+                    case _ -> im.sym
+                  }
+                } else {
+                  im.sym
+                }
+                case _ -> im.sym
+              }
+              res.add(TirOwnerInst(fn = f.copy(typeParams = noTypeParams), home = home, owner = owner, arity = im.typeParams.count))
             }
           }
         }
@@ -860,6 +882,223 @@ func rejectionDiagnosticMsil(msg: in String): String {
     return "error[" + code + "]: " + rest
   }
   "error[" + code + "] " + rest.substring(at + 4, rest.length - at - 4) + ": " + rest.substring(0, at)
+}
+
+/// Records the typed declarations of the packages the build only references (docs/70 phase 4, #8894): the standard
+/// library's from its source, resolved in the symbol table of `checked` (the check of one of the build's packages, which
+/// imported the whole library), and a restored or interface-backed package's from the interface registered in `dep`.
+/// Called before any of them is registered.  `referenced` are the library packages the build does not compile itself: the
+/// build's own declarations are recorded from its typed IR, and must not be recorded here first.
+func noteDependencyDeclsMsil(
+  cctx: in CodegenCtx,
+  interner: in DefPathInterner,
+  checked: in Option[TirBuild.ShowHost],
+  referenced: in List[StdlibPkg],
+  interfaceStdlib: in List[String],
+  restored: in List[LoadedArtifact],
+  dep: in TirBuild.DepDefaults,
+): Unit {
+  if cctx.headerInterner.count == 0 {
+    cctx.headerInterner.add(interner)
+  }
+  val fromIface: List[String] = newList()
+  for name in interfaceStdlib {
+    fromIface.add(name)
+  }
+  for art in restored {
+    if not containsName(fromIface, art.packageName) {
+      fromIface.add(art.packageName)
+    }
+  }
+  val sources: List[StdlibPkg] = newList()
+  for sp in referenced {
+    if not containsName(fromIface, sp.name) {
+      sources.add(sp)
+    }
+  }
+  if sources.count > 0 {
+    val tbl = match checked {
+      case Some(h) -> h.symbols
+      case None -> panic("msil headers: no checked package to resolve the dependency declarations in")
+    }
+    for sp in sources {
+      val decls = TirBuild.buildDependencyDecls(tbl, sp.name, sp.imports, sp.items)
+      for d in decls.types {
+        noteHeaderTypeMsil(cctx, sp.name, d)
+      }
+      for f in decls.funcs {
+        noteDepFnMsil(cctx, sp.name, f)
+      }
+      for m in decls.impls {
+        noteDepImplMsil(cctx, sp.name, m)
+      }
+    }
+  }
+  for name in fromIface {
+    match mapGet(dep.ifaces, name) {
+      case Some(bytes) -> noteInterfaceDeclsMsil(cctx, interner, name, bytes)
+      case None -> ()
+    }
+  }
+}
+
+/// The check of the first of the build's packages that has one.
+func checkedPackageMsil(builds: in List[List[TirBuild.PackageBuild]]): Option[TirBuild.ShowHost] {
+  for b in builds {
+    if b.count > 0 and isSome(b[0].host) {
+      return b[0].host
+    }
+  }
+  None
+}
+
+func noteHeaderTypeMsil(cctx: in CodegenCtx, pkgName: in String, d: in TTypeDecl): Unit {
+  val key = pkgName + "." + d.name
+  if not cctx.headerDecls.containsKey(key) {
+    cctx.headerDecls.add(key, d)
+  }
+}
+
+func noteDepFnMsil(cctx: in CodegenCtx, pkgName: in String, f: in TirBuild.DepFuncSig): Unit {
+  val key = pkgName + "." + f.name + "/" + toString(f.params.count)
+  if not cctx.headerDepFns.containsKey(key) {
+    cctx.headerDepFns.add(key, f)
+  }
+}
+
+func noteDepImplMsil(cctx: in CodegenCtx, pkgName: in String, m: in TirBuild.DepImplSig): Unit {
+  val key = pkgName + "." + m.target + "." + m.name + "/" + toString(m.params.count)
+  if not cctx.headerDepImpls.containsKey(key) {
+    cctx.headerDepImpls.add(key, m)
+  }
+}
+
+/// The declarations of the package `pkgName` that its interface `bytes` record.
+func noteInterfaceDeclsMsil(
+  cctx: in CodegenCtx, interner: in DefPathInterner, pkgName: in String, bytes: in slice[Byte]
+): Unit {
+  val iface = match decodeIface(bytes, interner) {
+    case Ok(i) -> i
+    case Err(why) -> panic(
+      "msil headers: the interface of package '" + pkgName + "' does not decode: " + why
+    )
+  }
+  match typeDeclsOfIface(iface, interner) {
+    case Ok(decls) -> {
+      for d in decls.types {
+        noteHeaderTypeMsil(cctx, pkgName, d)
+      }
+    }
+    case Err(why) -> panic("msil headers: " + why)
+  }
+  for d in iface.decls {
+    match d.detail {
+      case IfDValue(ty, _, _) -> if d.path.segments.count == 1 {
+        val key = pkgName + "." + d.path.segments[0]
+        if not cctx.headerVals.containsKey(key) {
+          cctx.headerVals.add(key, ty)
+        }
+      }
+      case IfDFunc(tps, ps, ret, _, _, _, _) -> {
+        match ifaceFunctionNameMsil(iface, d) {
+          case Some(name) -> if tps.count == 0 {
+            val params: List[Ty] = newList()
+            for p in ps {
+              params.add(p.ty)
+            }
+            noteDepFnMsil(cctx, pkgName, TirBuild.DepFuncSig(name = name, params = params, ret = ret))
+          }
+          case None -> ()
+        }
+      }
+      case IfDImpl(tps, _, target) -> if tps.count == 0 {
+        noteInterfaceImplMsil(cctx, interner, pkgName, iface, d, target)
+      }
+      case _ -> ()
+    }
+  }
+}
+
+/// The name `IfaceItems.itemsOfIface` gives the function `d` of `iface`, when it declares one: its own name, or
+/// `Owner.name` for a method written outside the body of a type that is not an interface.
+func ifaceFunctionNameMsil(iface: in Iface, d: in IfDecl): Option[String] {
+  if d.path.segments.count == 1 {
+    return match d.kind { case IfKFunc -> Some(value = segmentName(d.path.segments[0])); case _ -> None }
+  }
+  if d.path.segments.count != 2 or not d.attrs.carried or d.attrs.inBody {
+    return None
+  }
+  match d.kind {
+    case IfKMethod -> {
+      for o in iface.decls {
+        if o.path.segments.count == 1 and o.path.segments[0] == d.path.segments[0] {
+          match o.kind {
+            case IfKInterface -> return None
+            case _ -> ()
+          }
+        }
+      }
+      Some(value = d.path.segments[0] + "." + segmentName(d.path.segments[1]))
+    }
+    case _ -> None
+  }
+}
+
+/// The methods of the non-generic impl `d` that declare a defaulted parameter, which a consumer's item carries
+/// (`IfaceItems.implItem`): a call on the concrete type takes the impl method's parameters.
+func noteInterfaceImplMsil(
+  cctx: in CodegenCtx,
+  interner: in DefPathInterner,
+  pkgName: in String,
+  iface: in Iface,
+  d: in IfDecl,
+  target: in Ty,
+): Unit {
+  val targetName = match target {
+    case TNamed(sym, _) -> match defPathKeyOf(interner, sym) {
+      case Some(k) -> {
+        // A DefPath key is `Pkg::Name`.
+        val at = k.indexOf("::")
+        k.substring(at + 2, k.length - at - 2)
+      }
+      case None -> return
+    }
+    case _ -> return
+  }
+  for m in iface.decls {
+    if m.path.segments.count == 2 and m.path.segments[0] == d.path.segments[0] {
+      match m.detail {
+        case IfDFunc(_, ps, _, _, _, _, _) -> {
+          var hasDefault = false
+          val params: List[Ty] = newList()
+          var i = 0
+          while i < ps.count {
+            if ps[i].hasDefault {
+              hasDefault = true
+            }
+            if not (i == 0 and ps[i].name == "self") {
+              params.add(ps[i].ty)
+            }
+            i = i + 1
+          }
+          if hasDefault {
+            noteDepImplMsil(
+              cctx,
+              pkgName,
+              TirBuild.DepImplSig(
+                target = targetName,
+                name = segmentName(m.path.segments[1]),
+                params = params,
+                owner = internDefPath(interner, m.path),
+                varCount = 0
+              )
+            )
+          }
+        }
+        case _ -> ()
+      }
+    }
+  }
 }
 
 /// Records the declarations of one of the build's own packages for header typing (docs/70 phase 4, #8894).
@@ -1377,6 +1616,15 @@ pub func compileToMsilWithVersion(
   // `emitAssembly` import-table population).
   // Stdlib is always the self-hosted single `Lyric.Stdlib` bundle (D111), so the
   // arity-suffix convention is fixed — no probe of the installed DLL is needed.
+  noteDependencyDeclsMsil(
+    cctx,
+    if singleFileTirInterner.count > 0 { singleFileTirInterner[0] } else { newDefPathInterner() },
+    if singleFileTirOut.count > 0 { singleFileTirOut[0].host } else { None },
+    stdlibPkgs,
+    interfaceStdlib,
+    emptyArtifacts,
+    ifaceDefaults
+  )
   registerStdlibArtifactTokens(cctx, stdlibPkgs)
   seedResultTypeRefs(cctx)
 
@@ -2075,6 +2323,15 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // through the in-process path.
   // Stdlib is always the self-hosted single `Lyric.Stdlib` bundle (D111): the
   // arity-suffix convention is fixed, so no installed-DLL probe is needed.
+  noteDependencyDeclsMsil(
+    cctx,
+    if projTirInterner.count > 0 { projTirInterner[0] } else { newDefPathInterner() },
+    checkedPackageMsil(perPkgTir),
+    filterStdlibPkgsByBundle(stdlibPkgs, perPkgNames),
+    fe.interfaceStdlib,
+    projArtifacts,
+    projDepDefaults
+  )
   registerStdlibArtifactTokens(cctx, filterStdlibPkgsByBundle(stdlibPkgs, perPkgNames))
   seedResultTypeRefs(cctx)
   // Seed cross-package symbol tables with the restored artifacts' type

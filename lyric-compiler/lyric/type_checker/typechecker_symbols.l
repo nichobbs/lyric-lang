@@ -458,6 +458,10 @@ pub record SymbolTable {
   /// The members of `impl`s for a type another package declares (#10456), keyed `"<type id>|<method>"`.  A direct
   /// call on the type is that member, not an interface dispatch.
   foreignImplMembers: Map[String, ForeignImplMember]
+  /// The declared type parameters of every generic `impl`, the checked package's and its dependencies', by
+  /// the DefPath key of the `impl` (`Pkg::Pair[T]::$impl(Shows)`), so a call of one of its members can be
+  /// instantiated from the receiver's type arguments (#10484).
+  implParams: Map[String, List[String]]
   /// `toString(SymbolId.id)` → declared name of an *imported* opaque type.
   /// Side index populated by `symTableAdd` so `importedOpaqueName` (called
   /// once per `EMatch`) is O(1) instead of a full symbol scan (#2027).
@@ -1154,6 +1158,8 @@ pub record MethodEntry {
   /// The owning type's generic parameter names (`Box[T]` → `["T"]`), so a
   /// call site can substitute the receiver's type args into `sig`.
   ownerGenerics: List[String]
+  /// The key `sig` binds `ownerGenerics` under: the type's or interface's name, or the `impl`'s own key.
+  ownerKey: String
   name: String
   sig: ResolvedSignature
 }
@@ -1173,6 +1179,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     scopeImports = newList(),
     impls = newList(),
     foreignImplMembers = newMap(),
+    implParams = newMap(),
     importedOpaqueNames = newMap(),
     unionDeclIndex = newMap(),
     unionDeclList = newList(),

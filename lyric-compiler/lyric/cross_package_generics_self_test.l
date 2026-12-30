@@ -1198,3 +1198,88 @@ test "cross-package record copy with a named field (#7203)" {
   assertEqual(lines[1], "42", "cpcopy: seed overridden")
   assertEqual(lines[2], "100", "cpcopy: default kept")
 }
+
+// ─── Signature types written through import aliases (D1637) ──────────────────
+// A consumer reads a library's parameter types back out of each function's `DefPath`, so the producer spells an
+// import alias or renamed import by its package path there.  `Sig.Lib`'s signatures write both.
+func buildSigProducer(tmpDir: in String): String {
+  val dllPath = Path.join(tmpDir, "Sig.Lib.dll")
+  val pkgs: List[Emitter.ProjectPackage] = newList()
+  pkgs.add(
+    mkPkg(
+      "Sig.Types",
+      "package Sig.Types\n\npub interface Sized {\n  func size(): Int\n}\n\npub record Box {\n  n: Int\n}\n\n" +
+        "impl Sized for Box {\n  func size(): Int { self.n }\n}\n"
+    )
+  )
+  pkgs.add(
+    mkPkg(
+      "Sig.Lib",
+      "package Sig.Lib\n\nimport Sig.Types as T\nimport Sig.Types.{Box as B}\n\n" +
+        "pub func viaAlias(b: in T.Box): Int { b.n }\n\npub func viaRename(b: in B): Int { b.n + 1 }\n\n" +
+        "pub func viaLambda(f: () -> T.Box): Int { f().n + 2 }\n"
+    )
+  )
+  val req = Emitter.EmitProjectRequest(
+    packages = pkgs,
+    assemblyName = "Sig.Lib",
+    outputPath = dllPath,
+    target = Emitter.Dotnet,
+    restoredDllPaths = newList(),
+    activeFeatures = newList(),
+    declaredFeatures = newList(),
+    packageVersion = "",
+    depTemplateSrcs = newList(),
+    nugetAssemblyPaths = newList(),
+    defines = newList(),
+    packageFeatures = Emitter.noPackageFeatures(),
+    contractsEnabled = true
+  )
+  match Emitter.emitProject(req).outputPath {
+    case None -> panic("buildSigProducer: compilation failed")
+    case Some(_) -> ()
+  }
+  dllPath
+}
+
+test "a consumer calls a library whose signatures write import aliases" {
+  val tmpDir = freshTempDir("sig-alias")
+  val producerDll = buildSigProducer(tmpDir)
+  val dllPath = Path.join(tmpDir, "Sig.App.dll")
+  val pkgs: List[Emitter.ProjectPackage] = newList()
+  pkgs.add(
+    mkPkg(
+      "Sig.App",
+      "package Sig.App\n\nimport Sig.Lib\nimport Sig.Types\n\nfunc main(): Unit {\n" +
+        "  val a = viaAlias(Box(n = 1))\n  val r = viaRename(Box(n = 1))\n  val l = viaLambda({ -> Box(n = 1) })\n" +
+        "  println(toString(a) + toString(r) + toString(l))\n}\n"
+    )
+  )
+  val restored: List[String] = newList()
+  restored.add("Sig.Types\t" + producerDll)
+  restored.add("Sig.Lib\t" + producerDll)
+  val req = Emitter.EmitProjectRequest(
+    packages = pkgs,
+    assemblyName = "Sig.App",
+    outputPath = dllPath,
+    target = Emitter.Dotnet,
+    restoredDllPaths = restored,
+    activeFeatures = newList(),
+    declaredFeatures = newList(),
+    packageVersion = "",
+    depTemplateSrcs = newList(),
+    nugetAssemblyPaths = newList(),
+    defines = newList(),
+    packageFeatures = Emitter.noPackageFeatures(),
+    contractsEnabled = true
+  )
+  assertTrue(isSome(Emitter.emitProject(req).outputPath), "sig_alias: the consumer builds")
+  writeRuntimeConfig(dllPath)
+  val args: List[String] = newList()
+  args.add("exec")
+  args.add(dllPath)
+  val captured = Capture.runCaptureWithDiagnostics("dotnet", args, "")
+  cleanup(tmpDir)
+  assertEqualInt(captured.exitCode, 0, "sig_alias: exit 0 (stderr=" + captured.stderr + ")")
+  assertEqual(Str.trim(captured.stdout), "123", "sig_alias: stdout")
+}

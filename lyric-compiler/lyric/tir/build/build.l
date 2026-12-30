@@ -43,10 +43,6 @@ pub record TyConvCtx {
   dep: DepDefaults = newDepDefaults()
   /// The interfaces of `dep` read so far, by package, in this table's numbering.
   depRead: Map[String, Iface] = newMap()
-  /// The declared type parameters of each generic in-package `impl`, by the DefPath key of its members' owner
-  /// (`Pkg::Pair[T]::$impl(Shows)`), recorded before any body is built so a call of an impl member from
-  /// another function can read them.
-  implOwners: Map[String, List[String]] = newMap()
   /// The package being built (a one-element stack, set by `buildPackage`), so a function is found among the table's
   /// functions of that package (D1036).
   curPkg: List[String] = newList()
@@ -240,7 +236,9 @@ func paramIndex(ctx: in TyConvCtx, name: in String, owner: in String): Option[In
 /// (`Int range 0 ..= maxSteps`): its folded value, so the range check the builder writes is not weaker than the source.  A bound that is
 /// absent in the source stays absent; one that does not fold is an I0002 message, so the function keeps the AST path, which asserts the
 /// expression, instead of lowering with the check dropped.
-func foldedIntBound(tbl: in SymbolTable, folded: in Option[Long], written: in Option[Expr]): Result[Option[Long], String] {
+func foldedIntBound(
+  tbl: in SymbolTable, folded: in Option[Long], written: in Option[Expr]
+): Result[Option[Long], String] {
   match folded {
     case Some(_) -> Ok(value = folded)
     case None -> match written {
@@ -249,7 +247,9 @@ func foldedIntBound(tbl: in SymbolTable, folded: in Option[Long], written: in Op
         case FoldOk(v) -> Ok(value = Some(value = v))
         case FoldErr(_) -> match foldNamedBound(tbl, e) {
           case Some(v) -> Ok(value = Some(value = v))
-          case None -> Err(error = "a range bound that is not a literal and does not fold")
+          case None -> Err(
+            error = "a range bound that is not a literal and does not fold"
+          )
         }
       }
     }
@@ -275,11 +275,7 @@ func foldNamedBound(tbl: in SymbolTable, e: in Expr): Option[Long] {
       if found.count != 1 {
         return None
       }
-      val init = match found[0].kind {
-        case DKConst(cd) -> cd.init
-        case DKVal(vd) -> vd.init
-        case _ -> return None
-      }
+      val init = match found[0].kind { case DKConst(cd) -> cd.init; case DKVal(vd) -> vd.init; case _ -> return None }
       match tryFoldIntInPackage(tbl, found[0].originPackage, init) {
         case FoldOk(v) -> Some(value = v)
         case FoldErr(_) -> None
@@ -305,7 +301,12 @@ func floatBound(written: in Option[Expr], single: in Bool): Result[Option[Double
 /// `Double` or `Float` carries the bounds as `Double`s read from the type as written (`Double range 0.0 ..= 1.0`), never as `Long`s
 /// (D1327).
 pub func refinedTy(
-  tbl: in SymbolTable, x: in TirT.Ty, lo: in Option[Long], hi: in Option[Long], hiInclusive: in Bool, src: in TypeExpr
+  tbl: in SymbolTable,
+  x: in TirT.Ty,
+  lo: in Option[Long],
+  hi: in Option[Long],
+  hiInclusive: in Bool,
+  src: in TypeExpr,
 ): Result[TirT.Ty, String] {
   val isFloat = match x {
     case TirT.TPrim(TirT.TPDouble) -> true
@@ -321,7 +322,14 @@ pub func refinedTy(
       case Ok(loF) -> match floatBound(upperExpr, isSingle) {
         case Err(e) -> Err(error = e)
         case Ok(hiF) -> Ok(
-          value = TirT.TRefined(underlying = x, lo = None, hi = None, hiInclusive = hiInclusive, loF = loF, hiF = hiF)
+          value = TirT.TRefined(
+            underlying = x,
+            lo = None,
+            hi = None,
+            hiInclusive = hiInclusive,
+            loF = loF,
+            hiF = hiF
+          )
         )
       }
     }
@@ -331,7 +339,14 @@ pub func refinedTy(
       case Ok(loI) -> match foldedIntBound(tbl, hi, upperExpr) {
         case Err(e) -> Err(error = e)
         case Ok(hiI) -> Ok(
-          value = TirT.TRefined(underlying = x, lo = loI, hi = hiI, hiInclusive = hiInclusive, loF = None, hiF = None)
+          value = TirT.TRefined(
+            underlying = x,
+            lo = loI,
+            hi = hiI,
+            hiInclusive = hiInclusive,
+            loF = None,
+            hiF = None
+          )
         )
       }
     }
@@ -437,7 +452,14 @@ pub func tyOfType(ctx: in TyConvCtx, t: in Type): Result[Ty, String] {
       }
     }
     case TyRefined(underlying, lo, hi, hiInclusive, src) -> match tyOfType(ctx, underlying) {
-      case Ok(x) -> refinedTy(ctx.tbl, x, lo, hi, hiInclusive, src)
+      case Ok(x) -> refinedTy(
+        ctx.tbl,
+        x,
+        lo,
+        hi,
+        hiInclusive,
+        src
+      )
       case Err(e) -> Err(error = e)
     }
     case TySelf -> match ctx.selfIface {

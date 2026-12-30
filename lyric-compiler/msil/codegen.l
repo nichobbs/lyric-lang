@@ -45,7 +45,7 @@ import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Lyric.IfaceItems.{isHiddenExportType}
 import Msil.TirLower as TirLower
 import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl, TTypeDecl, TFieldDecl, TPrimKind, TTypeKind, TExternFuncDecl, HostTypeRef, instantiateTypeDecl}
-import Lyric.Tir.Build.{InstanceTypeIndex, indexInstance, indexPackageTable, instanceClassOfType, instanceClassOfNamed, indexRecordedInstance, PackageBuild}
+import Lyric.Tir.Build.{InstanceTypeIndex, indexInstance, indexPackageTable, instanceClassOfType, instanceClassOfNamed, indexRecordedInstance, PackageBuild, DepFuncSig, DepImplSig}
 import Lyric.Tir.Mono.{InstanceInfo}
 import Lyric.Symbols.{SymbolId, DefPathInterner, defPathKeyOf}
 import Lyric.Iface.{restoredInstanceRows, restoredInterfaceSnapshot, IfLink}
@@ -665,6 +665,10 @@ pub record CodegenCtx {
   headerExternFns: Map[String, TExternFuncDecl] = newMap()
   headerVals: Map[String, Ty] = newMap()
   headerWireTys: Map[String, Ty] = newMap()
+  /// The signatures a dependency package declares, from its source or its interface: functions by `Pkg.name/arity` and the
+  /// methods of `impl` blocks by `Pkg.Target.name/arity` (`noteDependencyDeclsMsil`).
+  headerDepFns: Map[String, DepFuncSig] = newMap()
+  headerDepImpls: Map[String, DepImplSig] = newMap()
   /// The FQN of every registered enum: in a signature an enum is its `Int` ordinal.
   enumFqns: Map[String, Bool] = newMap()
   /// The classes of the package's `record` and exposed record declarations, as the AST lowering registered them: not an opaque or
@@ -2440,20 +2444,13 @@ func registerMethodParamTypesG(
   }
 }
 
-/// `registerMethodParamTypesG` for a restored dependency's members, whose declarations are the interface's syntax.
-func registerRestoredMethodParamTypes(
-  cctx: in CodegenCtx,
-  keyBase: in String,
-  params: in List[Param],
-  pkgName: in String,
-  generics: in List[String],
-  methodGenerics: in List[String],
-): Unit {
+/// `registerMethodParamTypesG` for a dependency's members, whose types are already resolved.
+func registerRestoredMethodParamTypes(cctx: in CodegenCtx, keyBase: in String, tys: in List[MsilType]): Unit {
   var i = 0
-  while i < params.count {
+  while i < tys.count {
     val pk = keyBase + "#" + toString(i)
     if not cctx.methodParamTypes.containsKey(pk) {
-      cctx.methodParamTypes.add(pk, memberSigTypeMsil(cctx, params[i].ty, pkgName, generics, methodGenerics))
+      cctx.methodParamTypes.add(pk, tys[i])
     }
     i = i + 1
   }
@@ -6613,6 +6610,86 @@ func memberParamMsil(cctx: in CodegenCtx, m: in MemberSig, i: in Int, te: in Typ
 
 func memberRetMsil(cctx: in CodegenCtx, m: in MemberSig, te: in TypeExpr, pkgName: in String): MsilType {
   msilHeaderTy(cctx, eraseSelfTy(te, m.sig.ret), pkgName, m.vars)
+}
+
+/// The signature of the function `name` with `arity` parameters that the dependency package `pkgName` declares.
+func depFnSig(cctx: in CodegenCtx, pkgName: in String, name: in String, arity: in Int): DeclSig {
+  val key = pkgName + "." + name + "/" + toString(arity)
+  match mapGet(cctx.headerDepFns, key) {
+    case Some(f) -> DeclSig(params = f.params, ret = f.ret)
+    case None -> panic("msil headers: no typed declaration for the dependency function " + key)
+  }
+}
+
+/// The member signature of an `impl` method that the dependency package `pkgName` declares for `target`, with the impl's
+/// type parameters as the class's own.
+func depImplSig(
+  cctx: in CodegenCtx, pkgName: in String, target: in String, name: in String, arity: in Int, ret: in Ty
+): Option[MemberSig] {
+  match mapGet(cctx.headerDepImpls, pkgName + "." + target + "." + name + "/" + toString(arity)) {
+    case Some(f) -> {
+      val ix: List[Int] = newList()
+      var i = 0
+      while i < f.varCount {
+        ix.add(i)
+        i = i + 1
+      }
+      Some(
+        value = MemberSig(sig = DeclSig(params = f.params, ret = ret), vars = HeaderVars(owner = f.owner.id, varIndex = ix))
+      )
+    }
+    case None -> None
+  }
+}
+
+/// The MSIL types of a member's parameters (the receiver left out) and return.
+record MemberTys {
+  params: List[MsilType]
+  ret: MsilType
+}
+
+/// The types of `params` and `ret` under the member signature `m`, whose spellings say where `Self` was written.
+func memberTysMsil(
+  cctx: in CodegenCtx,
+  m: in MemberSig,
+  params: in List[Param],
+  ret: in Option[TypeExpr],
+  pkgName: in String,
+): MemberTys {
+  val tys: List[MsilType] = newList()
+  var i = 0
+  while i < params.count {
+    tys.add(memberParamMsil(cctx, m, i, params[i].ty, pkgName))
+    i = i + 1
+  }
+  MemberTys(params = tys, ret = match ret { case Some(te) -> memberRetMsil(cctx, m, te, pkgName); case None -> MVoid })
+}
+
+/// The member `name` of the interface `ifaceName` of `ifacePkg` as a class that implements it over the type parameters
+/// `implGenerics` sees it: a parameter of the interface that one of them shares a name with is that class's `!i`.
+func ifaceMemberSigFor(
+  cctx: in CodegenCtx,
+  ifacePkg: in String,
+  ifaceName: in String,
+  name: in String,
+  count: in Int,
+  implGenerics: in List[String],
+): MemberSig {
+  val m = typeMemberSig(cctx, ifacePkg, ifaceName, name, count)
+  val h = headerDeclOf(cctx, ifacePkg, ifaceName)
+  val ix: List[Int] = newList()
+  for p in h.decl.typeParams {
+    var at = -1
+    var i = 0
+    while i < implGenerics.count {
+      if implGenerics[i] == p.name {
+        at = i
+      }
+      i = i + 1
+    }
+    ix.add(at)
+  }
+  MemberSig(sig = m.sig, vars = HeaderVars(owner = h.decl.sym.id, varIndex = ix))
 }
 
 /// The type of the module value `name` of the build's package `pkgName`.
@@ -17950,7 +18027,8 @@ func externGenericAtResolverMsil(
 ): (Int, Int) -> Option[TirLower.TirGenericMethod] {
   { id: Int, argc: Int ->
     match unit.keyOf(id) {
-      case Some(key) -> match TirLower.tirMethodKey(key) {
+      // A member of a generic `impl` of a dependency beside its type is a method of the type's class (#10484).
+      case Some(key) -> match match TirLower.tirGenericImplMethodKey(key) { case Some(m) -> Some(value = m); case None -> TirLower.tirMethodKey(key) } {
         case Some(mn) -> {
           val ownerArity: Option[Int] = match mapGet(cctx.genericTypeArity, mn.pkg + "." + mn.owner) {
             case Some(n) -> Some(value = n)
@@ -20115,70 +20193,6 @@ func memberTypeExprToMsil(cctx: in CodegenCtx, te: in TypeExpr, pkgName: in Stri
     typeExprToMsilG(cctx, te, pkgName, generics)
   } else {
     typeExprToMsilCtx(cctx, te, pkgName)
-  }
-}
-
-// The type a member's signature declares for `te`, where `methodGenerics`
-// are the member's own type parameters (`func pairWith[U]`).  A method is
-// not a CLR generic method, so each `U` is `object` wherever it occurs
-// (`U` is `object`, `List[U]` is `List<object>`).  The emitted MethodDef
-// (`lowerRecordMethodMsil`, `lowerImplMethodMsil`), the call-site
-// registrations and a restored record method's MemberRef all encode through
-// this one function, so they cannot disagree.
-func memberSigTypeMsil(
-  cctx: in CodegenCtx,
-  te: in TypeExpr,
-  pkgName: in String,
-  generics: in List[String],
-  methodGenerics: in List[String],
-): MsilType {
-  memberTypeExprToMsil(cctx, methodGenericsAsObjectMsil(te, methodGenerics), pkgName, generics)
-}
-
-// `te` with each reference to one of `names` replaced by `Object`.
-func methodGenericsAsObjectMsil(te: in TypeExpr, names: in List[String]): TypeExpr {
-  if names.count == 0 {
-    return te
-  }
-  match te.kind {
-    case TRef(path) -> if path.segments.count == 1 and nameListContains(names, path.segments[0]) {
-      val objSegs: List[String] = newList()
-      objSegs.add("Object")
-      te.copy(kind = TRef(path = path.copy(segments = objSegs)))
-    } else {
-      te
-    }
-    case TGenericApp(head, args) -> {
-      val mapped: List[TypeArg] = newList()
-      for a in args {
-        match a {
-          case TAType(t) -> mapped.add(TAType(ty = methodGenericsAsObjectMsil(t, names)))
-          case TAValue(_) -> mapped.add(a)
-        }
-      }
-      te.copy(kind = TGenericApp(head = head, args = mapped))
-    }
-    case TArray(size, element) -> te.copy(
-      kind = TArray(size = size, element = methodGenericsAsObjectMsil(element, names))
-    )
-    case TSlice(element) -> te.copy(kind = TSlice(element = methodGenericsAsObjectMsil(element, names)))
-    case TTuple(types) -> {
-      val mapped: List[TypeExpr] = newList()
-      for t in types {
-        mapped.add(methodGenericsAsObjectMsil(t, names))
-      }
-      te.copy(kind = TTuple(types = mapped))
-    }
-    case TNullable(inner) -> te.copy(kind = TNullable(inner = methodGenericsAsObjectMsil(inner, names)))
-    case TFunction(parameters, retTy) -> {
-      val mapped: List[TypeExpr] = newList()
-      for t in parameters {
-        mapped.add(methodGenericsAsObjectMsil(t, names))
-      }
-      te.copy(kind = TFunction(parameters = mapped, retTy = methodGenericsAsObjectMsil(retTy, names)))
-    }
-    case TParen(inner) -> te.copy(kind = TParen(inner = methodGenericsAsObjectMsil(inner, names)))
-    case _ -> te
   }
 }
 
@@ -26282,15 +26296,12 @@ func registerRestoredRecordCtor(cctx: in CodegenCtx, packageName: in String, rec
 
   val ctorParams: List[MsilType] = newList()
   var fi = 0
+  var fpos = 0
   while fi < rec.members.count {
     match rec.members[fi] {
-      case RMField(f) -> {
-        val fty = if recGenerics.count > 0 {
-          typeExprToMsilG(cctx, f.ty, packageName, recGenerics)
-        } else {
-          typeExprToMsilCtx(cctx, f.ty, packageName)
-        }
-        ctorParams.add(fty)
+      case RMField(_) -> {
+        ctorParams.add(headerFieldMsil(cctx, packageName, rec.name, -1, fpos))
+        fpos = fpos + 1
       }
       case _ -> ()
     }
@@ -26324,7 +26335,7 @@ func registerRestoredDistinct(cctx: in CodegenCtx, packageName: in String, decl:
   }
   val key = className + "/value"
   if not cctx.fieldTokens.containsKey(key) {
-    val innerTy = typeExprToMsilCtx(cctx, decl.underlying, packageName)
+    val innerTy = headerUnderlyingMsil(cctx, packageName, decl.name)
     val fSig = buildFieldSigWithCtx(innerTy, cctx.lctx)
     val memberRow = ctxAddMemberRef(cctx.lctx, typeRefRow, "value", "restored_field_" + key, fSig)
     cctx.fieldTokens.add(key, 0x0A000000 + memberRow)
@@ -26342,7 +26353,7 @@ func registerRestoredDistinct(cctx: in CodegenCtx, packageName: in String, decl:
   // in-bundle distinct type) and the `toX` projection.  Without them
   // `Score.from(40)` on a restored `Score` lowered to the unsupported-method
   // stub and threw at run time (#8648).
-  val innerTy = typeExprToMsilCtx(cctx, decl.underlying, packageName)
+  val innerTy = headerUnderlyingMsil(cctx, packageName, decl.name)
   val single: List[MsilType] = newList()
   single.add(innerTy)
   if not cctx.recordCtorTokens.containsKey(className) {
@@ -26409,11 +26420,7 @@ func registerRestoredRecordFields(cctx: in CodegenCtx, packageName: in String, r
       case RMField(f) -> {
         val key = className + "/" + f.name
         if not cctx.fieldTokens.containsKey(key) {
-          val fty = if recGenerics.count > 0 {
-            typeExprToMsilG(cctx, f.ty, packageName, recGenerics)
-          } else {
-            typeExprToMsilCtx(cctx, f.ty, packageName)
-          }
+          val fty = headerFieldMsil(cctx, packageName, rec.name, -1, fpos)
           // MTypeVar fields: VAR-form sig to byte-match the DLL declaration; seeds fieldSigBytes/fieldVarIndices for the MLdfldGeneric Phase 5 path (#3099).
           val gIdx = match fty { case MTypeVar(idx) -> idx; case _ -> -1 }
           val fSig = if gIdx >= 0 { buildGenericParamFieldSig(gIdx) } else { buildFieldSigWithCtx(fty, cctx.lctx) }
@@ -26549,13 +26556,12 @@ func registerRestoredFunc(
     }
   }
 
+  val sig = depFnSig(cctx, packageName, fn.name, fn.params.count)
   val paramTypes: List[MsilType] = newList()
-  var pi = 0
-  while pi < fn.params.count {
-    paramTypes.add(typeExprToMsilCtx(cctx, fn.params[pi].ty, packageName))
-    pi = pi + 1
+  for t in sig.params {
+    paramTypes.add(msilSigTy(cctx, t, packageName, SigDecl))
   }
-  val declRetType = match fn.ret { case Some(te) -> typeExprToMsilCtx(cctx, te, packageName); case None -> MVoid }
+  val declRetType = match fn.ret { case Some(_) -> msilRetSigTy(cctx, sig.ret, packageName); case None -> MVoid }
   // Contract-metadata reprs do not carry asyncness (`reprForFunc` renders a
   // bodyless `pub func` head), so `fn.isAsync` is always false here — and
   // DLLs built by older compilers would lack the flag even if the repr grew
@@ -26677,6 +26683,7 @@ func registerRestoredUnionCase(
   packageName: in String,
   unionName: in String,
   c: in UnionCase,
+  caseIx: in Int,
   asmRefRow: in Int,
   uGenerics: in List[String],
   instKind: in Mdr.InstanceFieldKind,
@@ -26696,12 +26703,7 @@ func registerRestoredUnionCase(
   var fi = 0
   while fi < c.fields.count {
     val uf = c.fields[fi]
-    val rawTy = unionFieldType(uf)
-    val fty = if uGenerics.count > 0 {
-      typeExprToMsilG(cctx, rawTy, packageName, uGenerics)
-    } else {
-      typeExprToMsilCtx(cctx, rawTy, packageName)
-    }
+    val fty = headerFieldMsil(cctx, packageName, unionName, caseIx, fi)
     val gIdx = match fty { case MTypeVar(idx) -> idx; case _ -> -1 }
     val fSig = if gIdx >= 0 { buildGenericParamFieldSig(gIdx) } else { buildFieldSigWithCtx(fty, cctx.lctx) }
     ctorParams.add(fty)
@@ -26844,7 +26846,7 @@ func registerRestoredUnion(
 
   var ci = 0
   while ci < decl.cases.count {
-    registerRestoredUnionCase(cctx, packageName, decl.name, decl.cases[ci], asmRefRow, uGenerics, instKind)
+    registerRestoredUnionCase(cctx, packageName, decl.name, decl.cases[ci], ci, asmRefRow, uGenerics, instKind)
     ci = ci + 1
   }
 }
@@ -27098,6 +27100,7 @@ func registerRestoredImpl(
       idecl,
       ix,
       art.packageName,
+      art.packageName,
       targetName,
       recordTypeRefRow,
       implGenerics
@@ -27107,7 +27110,16 @@ func registerRestoredImpl(
         if other.packageName != art.packageName {
           match restoredIfaceDeclIn(other.source.items, ifaceSimple) {
             case Some(ix) -> {
-              registerRestoredImplMethods(cctx, idecl, ix, other.packageName, targetName, recordTypeRefRow, implGenerics)
+              registerRestoredImplMethods(
+                cctx,
+                idecl,
+                ix,
+                art.packageName,
+                other.packageName,
+                targetName,
+                recordTypeRefRow,
+                implGenerics
+              )
               return
             }
             case None -> ()
@@ -27128,12 +27140,13 @@ func restoredIfaceDeclIn(items: in List[Item], name: in String): Option[Interfac
   None
 }
 
-// Each method of `ix` registered on the restored record `targetName`, its
-// types resolved in `ifacePkg`, the package that declares `ix`.
+// Each method of `ix` registered on the restored record `targetName` of the package `implPkg`, its types those of the
+// `impl`'s own method where it declares one, else those of the member of `ix`, the interface that `ifacePkg` declares.
 func registerRestoredImplMethods(
   cctx: in CodegenCtx,
   idecl: in ImplDecl,
   ix: in InterfaceDecl,
+  implPkg: in String,
   ifacePkg: in String,
   targetName: in String,
   recordTypeRefRow: in Int,
@@ -27141,31 +27154,73 @@ func registerRestoredImplMethods(
 ): Unit {
   for m in ix.members {
     match m {
-      case IMSig(sig) -> registerRestoredRecordMethod(
+      case IMSig(sig) -> registerRestoredImplMethod(
         cctx,
+        idecl,
+        ix.name,
+        implPkg,
+        ifacePkg,
         targetName,
         recordTypeRefRow,
-        ifacePkg,
+        implGenerics,
         sig.name,
-        restoredImplMethodParams(idecl, sig.name, sig.params),
-        sig.ret,
-        implGenerics,
-        genericNamesOf(sig.generics)
+        sig.params,
+        sig.ret
       )
-      case IMFunc(fn) -> registerRestoredRecordMethod(
+      case IMFunc(fn) -> registerRestoredImplMethod(
         cctx,
+        idecl,
+        ix.name,
+        implPkg,
+        ifacePkg,
         targetName,
         recordTypeRefRow,
-        ifacePkg,
-        fn.name,
-        restoredImplMethodParams(idecl, fn.name, fn.params),
-        fn.ret,
         implGenerics,
-        genericNamesOf(fn.generics)
+        fn.name,
+        fn.params,
+        fn.ret
       )
       case IMAssoc(_) -> ()
     }
   }
+}
+
+func registerRestoredImplMethod(
+  cctx: in CodegenCtx,
+  idecl: in ImplDecl,
+  ifaceName: in String,
+  implPkg: in String,
+  ifacePkg: in String,
+  targetName: in String,
+  recordTypeRefRow: in Int,
+  implGenerics: in List[String],
+  name: in String,
+  ifaceParams: in List[Param],
+  ret: in Option[TypeExpr],
+): Unit {
+  val params = restoredImplMethodParams(idecl, name, ifaceParams)
+  val realParams = stripExplicitSelfParamMsil(params)
+  val iface = ifaceMemberSigFor(cctx, ifacePkg, ifaceName, name, realParams.count, implGenerics)
+  val target = targetName.substring(implPkg.length + 1, targetName.length - implPkg.length - 1)
+  val retTy = match ret { case Some(te) -> memberRetMsil(cctx, iface, te, ifacePkg); case None -> MVoid }
+  val own = depImplSig(cctx, implPkg, target, name, realParams.count, iface.sig.ret)
+  val paramSig = match own { case Some(s) -> s; case None -> iface }
+  val tys: List[MsilType] = newList()
+  var i = 0
+  while i < realParams.count {
+    tys.add(memberParamMsil(cctx, paramSig, i, realParams[i].ty, ifacePkg))
+    i = i + 1
+  }
+  registerRestoredRecordMethod(
+    cctx,
+    targetName,
+    recordTypeRefRow,
+    ifacePkg,
+    name,
+    params,
+    ret,
+    MemberTys(params = tys, ret = retTy)
+  )
 }
 
 // The parameters a restored `impl`'s method `name` declares when the contract
@@ -27201,14 +27256,7 @@ func registerRestoredRecordBodyMethods(cctx: in CodegenCtx, packageName: in Stri
   if recordTypeRefRow == 0 {
     return
   }
-  // A restored generic record's own body method (`func get(self: in Box[T]):
-  // T`) must thread the record's type-parameter names through the
-  // VAR-form-aware `typeExprToMsilG` path, exactly as
-  // `registerRestoredRecordCtor`/`registerRestoredRecordFields` already do
-  // for the ctor and fields (#6442) — otherwise a bare `T` param/return
-  // resolves via the erasing `typeExprToMsilCtx` as a bogus in-package type
-  // reference (`MClass("<pkg>.T")`) rather than `MTypeVar`.
-  val recGenerics = genericNamesOf(decl.generics)
+  // The record's own type parameters are the class's `!i` (#6442), as for the constructor and fields.
   var mi = 0
   while mi < decl.members.count {
     match decl.members[mi] {
@@ -27220,8 +27268,19 @@ func registerRestoredRecordBodyMethods(cctx: in CodegenCtx, packageName: in Stri
         fn.name,
         fn.params,
         fn.ret,
-        recGenerics,
-        genericNamesOf(fn.generics)
+        memberTysMsil(
+          cctx,
+          typeMemberSig(
+            cctx,
+            packageName,
+            decl.name,
+            fn.name,
+            stripExplicitSelfParamMsil(fn.params).count
+          ),
+          stripExplicitSelfParamMsil(fn.params),
+          fn.ret,
+          packageName
+        )
       )
       case _ -> ()
     }
@@ -27248,8 +27307,7 @@ func registerRestoredRecordMethod(
   methodName: in String,
   params: in List[Param],
   ret: in Option[TypeExpr],
-  generics: in List[String],
-  methodGenerics: in List[String],
+  tys: in MemberTys,
 ): Unit {
   // The producer's method MethodDef never encodes the receiver (`self` maps
   // to the implicit `this` — `realMethodParamsOf` / #5566); mirror that here
@@ -27268,22 +27326,8 @@ func registerRestoredRecordMethod(
   if cctx.methodTokens.containsKey(arityKey) {
     return
   }
-  // Thread the owning record's type-parameter names through the VAR-form
-  // path, matching `registerRestoredRecordCtor`/`registerRestoredRecordFields`
-  // (#6442) — a bare `T` param/return otherwise resolves via the erasing
-  // `typeExprToMsilCtx` as a bogus in-package type reference rather than
-  // `MTypeVar`.  The method's own type parameters are encoded as the
-  // producer's MethodDef encodes them (`memberSigTypeMsil`).
-  val sigParamTypes: List[MsilType] = newList()
-  var spi = 0
-  while spi < realParams.count {
-    sigParamTypes.add(memberSigTypeMsil(cctx, realParams[spi].ty, packageName, generics, methodGenerics))
-    spi = spi + 1
-  }
-  val sigRetType = match ret {
-    case Some(te) -> memberSigTypeMsil(cctx, te, packageName, generics, methodGenerics)
-    case None -> MVoid
-  }
+  val sigParamTypes = tys.params
+  val sigRetType = tys.ret
   // An `out`/`inout` parameter is a managed pointer in the producer's
   // MethodDef (`byrefWrapSigTypes`, as `lowerImplMethodMsil` and the record
   // method lowering build it), so the MemberRef must encode `T&` too; a
@@ -27325,9 +27369,9 @@ func registerRestoredRecordMethod(
   // InvalidProgramException (the DeadLetter aspect's `consumer.nack(id, false)`
   // shape, #5503).  Idempotent; safe for the reference-arg-only methods that
   // previously worked by luck.
-  registerRestoredMethodParamTypes(cctx, arityKey, realParams, packageName, generics, methodGenerics)
+  registerRestoredMethodParamTypes(cctx, arityKey, sigParamTypes)
   registerMethodParamModes(cctx, arityKey, realParams)
-  registerRestoredMethodParamTypes(cctx, key, realParams, packageName, generics, methodGenerics)
+  registerRestoredMethodParamTypes(cctx, key, sigParamTypes)
   registerMethodParamModes(cctx, key, realParams)
 }
 
@@ -27388,7 +27432,7 @@ func registerRestoredInterface(cctx: in CodegenCtx, packageName: in String, decl
         sig.params,
         sig.ret,
         ifaceGenerics,
-        genericNamesOf(sig.generics)
+        decl.name
       )
       case IMFunc(fn) -> registerRestoredIfaceMethod(
         cctx,
@@ -27399,7 +27443,7 @@ func registerRestoredInterface(cctx: in CodegenCtx, packageName: in String, decl
         fn.params,
         fn.ret,
         ifaceGenerics,
-        genericNamesOf(fn.generics)
+        decl.name
       )
       case IMAssoc(_) -> ()
     }
@@ -27419,7 +27463,7 @@ func registerRestoredIfaceMethod(
   params: in List[Param],
   ret: in Option[TypeExpr],
   ifaceGenerics: in List[String],
-  methodGenerics: in List[String],
+  ifaceName: in String,
 ): Unit {
   val key = ifaceFqn + "/" + methodName
   if cctx.methodTokens.containsKey(key) or (ifaceGenerics.count > 0 and cctx.methodRetTypes.containsKey(key)) {
@@ -27440,16 +27484,15 @@ func registerRestoredIfaceMethod(
   // failed at run time whenever a signature mentioned a user record or a
   // concrete collection (docs/59 §3 F1).  Mirrors `registerRestoredFunc` /
   // `registerStdlibFunc`, which already use the ctx-aware builders.
-  val sigParamTypes: List[MsilType] = newList()
-  var spi = 0
-  while spi < realParams.count {
-    sigParamTypes.add(memberSigTypeMsil(cctx, realParams[spi].ty, packageName, ifaceGenerics, methodGenerics))
-    spi = spi + 1
-  }
-  val sigRetType = match ret {
-    case Some(te) -> memberSigTypeMsil(cctx, te, packageName, ifaceGenerics, methodGenerics)
-    case None -> MVoid
-  }
+  val tys = memberTysMsil(
+    cctx,
+    typeMemberSig(cctx, packageName, ifaceName, methodName, realParams.count),
+    realParams,
+    ret,
+    packageName
+  )
+  val sigParamTypes = tys.params
+  val sigRetType = tys.ret
   // `out`/`inout` slots are managed pointers in the interface's MethodDef
   // (#8210; see `registerRestoredRecordMethod`).
   // A generic interface has no plain MemberRef: every call goes through the closed TypeSpec's
@@ -27489,7 +27532,7 @@ func registerRestoredIfaceMethod(
   // signature declares the unboxed primitive — invalid IL the JIT rejects with
   // InvalidProgramException (the DeadLetter aspect's `consumer.nack(id, false)`
   // shape, #5503).  Idempotent; safe for reference-arg-only methods too.
-  registerRestoredMethodParamTypes(cctx, key, realParams, packageName, ifaceGenerics, methodGenerics)
+  registerRestoredMethodParamTypes(cctx, key, sigParamTypes)
   registerMethodParamModes(cctx, key, realParams)
 }
 
@@ -28030,14 +28073,16 @@ func isRestoredRuntimeValMsil(init: in Expr): Bool {
 
 /// A restored package's runtime `val` is the public static field of the same name on its host class, read through a MemberRef.
 func registerRestoredRuntimeVal(cctx: in CodegenCtx, packageName: in String, name: in String, decl: in ValDecl): Unit {
-  val te = match decl.ty { case Some(t) -> t; case None -> return }
+  if isNone(decl.ty) {
+    return
+  }
   val key = packageName + "." + name
   if cctx.staticValTokens.containsKey(key) or String.startsWith(packageName, "Std.") {
     return
   }
   val asmRefRow = ensureAssemblyRefForArtifact(cctx, packageName)
   val hostRefRow = ensureHostClassTypeRefRow(cctx, packageName, asmRefRow)
-  val fty = typeExprToMsilCtx(cctx, te, packageName)
+  val fty = headerValMsil(cctx, packageName, name)
   val memberRow = ctxAddMemberRef(
     cctx.lctx,
     hostRefRow,
@@ -28267,33 +28312,7 @@ func registerStdlibImplMsil(cctx: in CodegenCtx, pkgs: in List[StdlibPkg], pkg: 
         for it in owner.items {
           match it.kind {
             case IInterface(ix) -> if ix.name == ifaceSimple {
-              for member in ix.members {
-                match member {
-                  case IMSig(sig) -> registerRestoredRecordMethod(
-                    cctx,
-                    targetName,
-                    recordTypeRefRow,
-                    owner.name,
-                    sig.name,
-                    restoredImplMethodParams(idecl, sig.name, sig.params),
-                    sig.ret,
-                    implGenerics,
-                    genericNamesOf(sig.generics)
-                  )
-                  case IMFunc(fn) -> registerRestoredRecordMethod(
-                    cctx,
-                    targetName,
-                    recordTypeRefRow,
-                    owner.name,
-                    fn.name,
-                    restoredImplMethodParams(idecl, fn.name, fn.params),
-                    fn.ret,
-                    implGenerics,
-                    genericNamesOf(fn.generics)
-                  )
-                  case IMAssoc(_) -> ()
-                }
-              }
+              registerRestoredImplMethods(cctx, idecl, ix, pkg.name, owner.name, targetName, recordTypeRefRow, implGenerics)
               return
             }
             case _ -> ()
@@ -28638,33 +28657,21 @@ func registerStdlibTypeItemMembers(cctx: in CodegenCtx, packageName: in String, 
   val typeRefKey = packageName + "/" + typeFqn
   match it.kind {
     case IUnion(decl) -> {
-      // Stdlib types compiled by the F# bootstrap emitter use `_` as the
-      // separator between union name and case name (e.g. `Option_Some`,
-      // `Result_Ok`).  Build a type-param name → VAR index map so that
-      // fields whose type is a generic parameter (e.g. `value: T` on
-      // `Option_Some<T>`) get the correct FIELD+VAR(n) signature blob
-      // rather than the incorrect FIELD+Object blob.
-      // A value generic parameter is erased from the CLR type (#8149), so
-      // only type parameters count toward its arity and `!n` indices.
-      val typeParamVarIdx: Map[String, Int] = newMap()
-      val unionTypeParamCount = match decl.generics {
+      // Union case classes are named `<Union>_<Case>`.  A value generic parameter is erased from the CLR type (#8149),
+      // so only type parameters count toward its arity.
+      var unionTypeParamCount = 0
+      match decl.generics {
         case Some(gps) -> {
-          var gi = 0
-          var typeIdx = 0
-          while gi < gps.params.count {
-            match gps.params[gi] {
-              case GPType(tpName, _) -> {
-                typeParamVarIdx.add(tpName, typeIdx)
-                typeIdx = typeIdx + 1
+          for gp in gps.params {
+            match gp {
+              case GPType(_, _) -> {
+                unionTypeParamCount = unionTypeParamCount + 1
               }
-              case _ -> {
-              }
+              case _ -> ()
             }
-            gi = gi + 1
           }
-          typeIdx
         }
-        case None -> 0
+        case None -> ()
       }
       val caseArity = genericNamesOf(decl.generics).count
       var ci = 0
@@ -28695,66 +28702,17 @@ func registerStdlibTypeItemMembers(cctx: in CodegenCtx, packageName: in String, 
           while fi < decl.cases[ci].fields.count {
             val field = decl.cases[ci].fields[fi]
             val declaredName = match field { case UFNamed(name, _, _) -> name; case UFPos(_, _) -> "field" + toString(fi) }
-            // For generic-parameter fields (e.g. `value: T`), emit VAR(n) in the
-            // field sig to match the F# bootstrap emitter's output.  For concrete
-            // types, fall back to Object.  Also track the VAR index (-1 for
-            // non-generic fields) in fieldVarIdx so lowerPatternBindMsil can
-            // recover the concrete bound-variable type without byte-level access.
-            var fieldVarIdx = -1
-            val fieldTyExpr = match field { case UFNamed(_, ty, _) -> ty; case UFPos(ty, _) -> ty }
-            val fieldSig = match field {
-              case UFNamed(_, ty, _) -> {
-                val seg = match ty.kind {
-                  case TRef(path) -> if path.segments.count == 1 { path.segments[0] } else { "" }
-                  case _ -> ""
-                }
-                if seg.length > 0 {
-                  match mapGet(typeParamVarIdx, seg) {
-                    case Some(varIdx) -> {
-                      fieldVarIdx = varIdx
-                      buildGenericParamFieldSig(varIdx)
-                    }
-                    case None -> buildFieldSigWithCtx(typeExprToMsilCtx(cctx, ty, packageName), cctx.lctx)
-                  }
-                } else {
-                  buildFieldSigWithCtx(typeExprToMsilCtx(cctx, ty, packageName), cctx.lctx)
-                }
-              }
-              case UFPos(ty, _) -> {
-                val seg = match ty.kind {
-                  case TRef(path) -> if path.segments.count == 1 { path.segments[0] } else { "" }
-                  case _ -> ""
-                }
-                if seg.length > 0 {
-                  match mapGet(typeParamVarIdx, seg) {
-                    case Some(varIdx) -> {
-                      fieldVarIdx = varIdx
-                      buildGenericParamFieldSig(varIdx)
-                    }
-                    case None -> buildFieldSigWithCtx(typeExprToMsilCtx(cctx, ty, packageName), cctx.lctx)
-                  }
-                } else {
-                  buildFieldSigWithCtx(typeExprToMsilCtx(cctx, ty, packageName), cctx.lctx)
-                }
-              }
+            // A field of a type parameter is `VAR(n)`, one that nests it references the producer's open field type, or the
+            // FieldRef never binds (#7280).  `fieldVarIdx` (-1 otherwise) lets `lowerPatternBindMsil` recover the bound
+            // variable's type.
+            val fieldTy = headerFieldMsil(cctx, packageName, decl.name, ci, fi)
+            val fieldVarIdx = match fieldTy { case MTypeVar(idx) -> idx; case _ -> -1 }
+            val concreteFieldMsilTy = if fieldVarIdx >= 0 { MObject } else { fieldTy }
+            val fieldSigFinal = if fieldVarIdx >= 0 {
+              buildGenericParamFieldSig(fieldVarIdx)
+            } else {
+              buildFieldSigWithCtx(fieldTy, cctx.lctx)
             }
-            // A field whose type NESTS one of the union's own parameters
-            // (`tail: PersistentList[T]`, `items: List[T]`) must reference the
-            // producer's open field type (`PersistentList`1<!0>`), not the
-            // generics-blind erasure (`PersistentList`1<object>`), or the
-            // FieldRef never binds (`MissingFieldException`, #7280). Mirrors
-            // `registerRestoredUnionCase`, which already lowers through
-            // `typeExprToMsilG`.
-            val nestedFieldTy = stdlibNestedGenericFieldTyMsil(cctx, fieldTyExpr, packageName, decl.generics, fieldVarIdx)
-            val concreteFieldMsilTy = match nestedFieldTy {
-              case Some(t) -> t
-              case None -> if fieldVarIdx >= 0 {
-                MObject
-              } else {
-                typeExprToMsilCtx(cctx, fieldTyExpr, packageName)
-              }
-            }
-            val fieldSigFinal = match nestedFieldTy { case Some(t) -> buildFieldSigWithCtx(t, cctx.lctx); case None -> fieldSig }
             val sigKey = "stdlib_field_" + ctorKey + "_" + declaredName
             val fieldMrRow = ctxAddMemberRef(cctx.lctx, caseRow, declaredName, sigKey, fieldSigFinal)
             val fieldTok = 0x0A000000 + fieldMrRow
@@ -28795,30 +28753,7 @@ func registerStdlibTypeItemMembers(cctx: in CodegenCtx, packageName: in String, 
           val ctorParams2: List[MsilType] = newList()
           var cpi = 0
           while cpi < decl.cases[ci].fields.count {
-            val cpField = decl.cases[ci].fields[cpi]
-            val cpTy = match cpField { case UFNamed(_, ty, _) -> ty; case UFPos(ty, _) -> ty }
-            val cpSeg = match cpTy.kind {
-              case TRef(path) -> if path.segments.count == 1 { path.segments[0] } else { "" }
-              case _ -> ""
-            }
-            // Generic-parameter fields use MTypeVar(n); concrete fields use their
-            // declared MSIL type (e.g. `IoError(path: String, message: String)` →
-            // `.ctor(string, string)`) to match the producer's ctor MethodDef
-            // (`typeExprToMsilG` → `buildInstanceMethodSig`).  Erasing concrete
-            // fields to `object` here made the consumer's newobj MemberRef
-            // (`(object, object)`) diverge from the producer and fault at run time.
-            val cpMsilTy: MsilType = if cpSeg.length > 0 {
-              match mapGet(typeParamVarIdx, cpSeg) {
-                case Some(varIdx) -> MTypeVar(index = varIdx)
-                case None -> typeExprToMsilCtx(cctx, cpTy, packageName)
-              }
-            } else {
-              match stdlibNestedGenericFieldTyMsil(cctx, cpTy, packageName, decl.generics, 0 - 1) {
-                case Some(t) -> t
-                case None -> typeExprToMsilCtx(cctx, cpTy, packageName)
-              }
-            }
-            ctorParams2.add(cpMsilTy)
+            ctorParams2.add(headerFieldMsil(cctx, packageName, decl.name, ci, cpi))
             cpi = cpi + 1
           }
           // Context-aware sig builder: a concrete class-typed field (e.g.
@@ -28907,30 +28842,6 @@ func registerStdlibTypeItemMembers(cctx: in CodegenCtx, packageName: in String, 
 // the ctor MemberRef.  The exposed/opaque distinction does not change what a
 // cross-assembly consumer references.  Assumes the type's own TypeRef was
 // already registered by `registerStdlibTypeItemRefs`.
-// The open field type of a stdlib generic type's field whose type NESTS one
-// of the type's own parameters (`tail: PersistentList[T]`, `prefix: List[T]`),
-// lowered through `typeExprToMsilG` so the parameter stays `!n`; `None` for a
-// non-generic owner, a bare-parameter field (`varIdx >= 0`, which has its own
-// VAR handling) or a field that does not mention a parameter (#7280).
-func stdlibNestedGenericFieldTyMsil(
-  cctx: in CodegenCtx,
-  te: in TypeExpr,
-  packageName: in String,
-  generics: in Option[GenericParams],
-  varIdx: in Int,
-): Option[MsilType] {
-  val names = genericNamesOf(generics)
-  if names.count == 0 or varIdx >= 0 {
-    return None
-  }
-  val t = typeExprToMsilG(cctx, te, packageName, names)
-  if msilTypeHasDanglingTypeVarMsil(t) {
-    Some(value = t)
-  } else {
-    None
-  }
-}
-
 func registerStdlibRecordLikeType(
   cctx: in CodegenCtx,
   decl: in RecordDecl,
@@ -28938,28 +28849,21 @@ func registerStdlibRecordLikeType(
   typeFqn: in String,
   packageName: in String,
 ): Unit {
-  // For generic records (MapEntry[K, V], etc.), build a type-parameter index
-  // so buildGenericCaseCtorTok can emit TypeSpec-based newobj (#3512).
-  val recTypeParamVarIdx: Map[String, Int] = newMap()
-  // A value generic parameter (D169) is erased from the CLR type (D173), so
-  // only type parameters count toward its arity and `!n` indices.
-  val recGenericArity = match decl.generics {
+  // A value generic parameter (D169) is erased from the CLR type (D173), so only type parameters count toward its
+  // arity, which lets `buildGenericCaseCtorTok` emit a TypeSpec-based newobj (#3512).
+  var recGenericArity = 0
+  match decl.generics {
     case Some(gps) -> {
-      var rgi = 0
-      var typeIdx = 0
-      while rgi < gps.params.count {
-        match gps.params[rgi] {
-          case GPType(tpName, _) -> {
-            recTypeParamVarIdx.add(tpName, typeIdx)
-            typeIdx = typeIdx + 1
+      for gp in gps.params {
+        match gp {
+          case GPType(_, _) -> {
+            recGenericArity = recGenericArity + 1
           }
           case _ -> ()
         }
-        rgi = rgi + 1
       }
-      typeIdx
     }
-    case None -> 0
+    case None -> ()
   }
   val typeRefRow = match mapGet(cctx.ffiTypeRefs, typeRefKey) { case Some(r) -> r; case None -> 0 }
   if typeRefRow > 0 {
@@ -28969,28 +28873,11 @@ func registerStdlibRecordLikeType(
       match decl.members[fi] {
         case RMField(f) -> {
           val key = typeFqn + "/" + f.name
-          // For generic-param fields (e.g. `key: K`), the var index tells
-          // buildGenericCaseCtorTok which type-arg slot this field resolves.
-          // Shared by both the by-name and by-position field registrations below.
-          val ftySeg = match f.ty.kind {
-            case TRef(path) -> if path.segments.count == 1 { path.segments[0] } else { "" }
-            case _ -> ""
-          }
-          val ftyVarIdx = if ftySeg.length > 0 {
-            match mapGet(recTypeParamVarIdx, ftySeg) {
-              case Some(vi) -> vi
-              case None -> -1
-            }
-          } else {
-            -1
-          }
+          // The type-parameter index (-1 otherwise) tells `buildGenericCaseCtorTok` which type argument the field takes.
+          val fieldTy = headerFieldMsil(cctx, packageName, decl.name, -1, fpos)
+          val ftyVarIdx = match fieldTy { case MTypeVar(idx) -> idx; case _ -> -1 }
           if not cctx.fieldTokens.containsKey(key) {
-            // Nested-generic field (`prefix: List[T]`): the producer's open
-            // field type, as in the union-case path above (#7280).
-            val fty = match stdlibNestedGenericFieldTyMsil(cctx, f.ty, packageName, decl.generics, ftyVarIdx) {
-              case Some(t) -> t
-              case None -> typeExprToMsilCtx(cctx, f.ty, packageName)
-            }
+            val fty = fieldTy
             val fSig = buildFieldSigWithCtx(fty, cctx.lctx)
             val sigKey = "stdlib_field_" + key
             val memberRow = ctxAddMemberRef(cctx.lctx, typeRefRow, f.name, sigKey, fSig)
@@ -29018,16 +28905,8 @@ func registerStdlibRecordLikeType(
     }
     val ctorParams: List[MsilType] = newList()
     var ci = 0
-    while ci < decl.members.count {
-      match decl.members[ci] {
-        case RMField(f) -> ctorParams.add(
-          match stdlibNestedGenericFieldTyMsil(cctx, f.ty, packageName, decl.generics, 0 - 1) {
-            case Some(t) -> t
-            case None -> typeExprToMsilCtx(cctx, f.ty, packageName)
-          }
-        )
-        case _ -> ()
-      }
+    while ci < fpos {
+      ctorParams.add(headerFieldMsil(cctx, packageName, decl.name, -1, ci))
       ci = ci + 1
     }
     // Ctx-aware for the same reason as the union-case ctor above (#5604):
@@ -29179,13 +29058,12 @@ func registerStdlibFunc(cctx: in CodegenCtx, packageName: in String, hostRefRow:
   // `Unit`/`Never` generic argument is `object` end-to-end (def, ctor, and match
   // all agree), so the return type is taken as-is (the F# `System.ValueTuple`
   // convention no longer occurs).
+  val sig = depFnSig(cctx, packageName, fn.name, fn.params.count)
   val paramTypes: List[MsilType] = newList()
-  var pi = 0
-  while pi < fn.params.count {
-    paramTypes.add(typeExprToMsilCtx(cctx, fn.params[pi].ty, packageName))
-    pi = pi + 1
+  for t in sig.params {
+    paramTypes.add(msilSigTy(cctx, t, packageName, SigDecl))
   }
-  val declRetType = match fn.ret { case Some(te) -> typeExprToMsilCtx(cctx, te, packageName); case None -> MVoid }
+  val declRetType = match fn.ret { case Some(_) -> msilRetSigTy(cctx, sig.ret, packageName); case None -> MVoid }
   // An `async func` (no @externTarget, no yield) is emitted as a
   // state-machine kickoff returning Task / Task`1<T>, never the bare T —
   // encode that shape in the cross-assembly MemberRef and record it in
