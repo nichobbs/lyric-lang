@@ -187,4 +187,7 @@ test "hashCode agrees with equality, through a type parameter too" {
   val zero: Double = 0.0
   assertEqualInt(hashCode(zero), hashCode(-zero), "both zeros of a Double hash alike")
   assertEqualInt(genericHash(zero), genericHash(-zero), "both zeros through a type parameter")
+  val fzero: Float = 0.0f32
+  assertEqualInt(hashCode(fzero), hashCode(-fzero), "both zeros of a Float hash alike")
+  assertEqualInt(genericHash(fzero), genericHash(-fzero), "both Float zeros through a type parameter")
 }

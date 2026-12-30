@@ -174,6 +174,7 @@ declare -A WEIGHT=(
   [scripts/ci/package-cycle-e2e.sh]=6
   [scripts/ci/reexported-iface-impl-e2e.sh]=12
   [scripts/ci/foreign-impl-e2e.sh]=40
+  [scripts/ci/cross-package-generics-e2e.sh]=10
 )
 selftest_files=(
   lyric-compiler/lyric/lexer_self_test.l
@@ -476,6 +477,7 @@ e2e_entries=(
   scripts/ci/package-cycle-e2e.sh
   scripts/ci/reexported-iface-impl-e2e.sh
   scripts/ci/foreign-impl-e2e.sh
+  scripts/ci/cross-package-generics-e2e.sh
   scripts/ci/search-consumer-e2e.sh
   scripts/ci/println-stringify-e2e.sh
   scripts/ci/multi-file-package-merge-e2e.sh
@@ -837,6 +839,12 @@ if run_here "scripts/ci/reexported-iface-impl-e2e.sh"; then
   echo "=== scripts/ci/reexported-iface-impl-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/reexported-iface-impl-e2e.sh dotnet jvm
   ran="$ran reexported-iface-impl-e2e"
+fi
+# #9094, #9204, #9077: generics whose types cross a package boundary, dotnet.
+if run_here "scripts/ci/cross-package-generics-e2e.sh"; then
+  echo "=== scripts/ci/cross-package-generics-e2e.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/cross-package-generics-e2e.sh
+  ran="$ran cross-package-generics-e2e"
 fi
 # #7668: a project depending on Lyric.Search builds, runs and tests on both targets.
 if run_here "scripts/ci/search-consumer-e2e.sh"; then
