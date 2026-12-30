@@ -241,6 +241,9 @@ done
 LYRIC="$lyric_bin" bash scripts/ci/native-h2-client-interop.sh
 # docs/72 slice 7 (D803): the pure-Lyric gRPC client on native.
 "$lyric_bin" test --manifest lyric-grpc/lyric.toml --target native
+# #9090: the cache and message-queue suites, aspect weaving included.
+"$lyric_bin" test --manifest lyric-cache/lyric.toml --target native
+"$lyric_bin" test --manifest lyric-mq/lyric.toml --target native
 # #10467: auth and resilience are one implementation on every target, their aspect suites included.
 "$lyric_bin" test --manifest lyric-auth/lyric.toml --target native --no-default-features --features native
 "$lyric_bin" test --manifest lyric-resilience/lyric.toml --target native --no-default-features --features native

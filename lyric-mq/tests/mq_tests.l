@@ -95,6 +95,15 @@ test "AckMode.Manual can be matched" {
 // the dispatch stubs never reached any kernel, so `Mq.connect()` returned
 // `Err` on every backend and none of this was reachable.  Runs on both
 // targets (the in-process broker is pure Lyric).
+// What the consumer saw. A record, because a native lambda cannot assign a captured variable (#10539).
+ref record Received {
+  var id: String
+  var body: String
+  var headerCount: Int
+  var headerKey: String
+  var deliveryCount: Int
+}
+
 test "in-memory broker round-trips a published message (#6511)" {
   match Mq.connectTo("inmemory://local", "roundtrip-q") {
     case Err(e) -> assertTrue(false, "connectTo failed: " + e)
@@ -105,21 +114,19 @@ test "in-memory broker round-trips a published message (#6511)" {
         case Err(e2) -> assertTrue(false, "publish failed: " + e2)
         case Ok(_) -> ()
       }
-      var gotId = ""
-      var gotBody = ""
-      var gotHeaderCount = 0
+      val got = Received(id = "", body = "", headerCount = 0, headerKey = "", deliveryCount = 0)
       val consumed = Mq.consume(
         queue,
         0,
-        { m -> gotId = m.id; gotBody = m.body; gotHeaderCount = m.headers.length; Ok(()) }
+        { m -> got.id = m.id; got.body = m.body; got.headerCount = m.headers.length; Ok(()) }
       )
       match consumed {
         case Err(e3) -> assertTrue(false, "consume failed: " + e3)
         case Ok(_) -> ()
       }
-      assertEqual(gotId, "rt-001", "consumed message id")
-      assertEqual(gotBody, "{\"n\":42}", "consumed message body")
-      assertEqualInt(gotHeaderCount, 1, "consumed header count")
+      assertEqual(got.id, "rt-001", "consumed message id")
+      assertEqual(got.body, "{\"n\":42}", "consumed message body")
+      assertEqualInt(got.headerCount, 1, "consumed header count")
       match Mq.ack(queue, "rt-001") {
         case Err(e4) -> assertTrue(false, "ack failed: " + e4)
         case Ok(_) -> ()
@@ -163,14 +170,13 @@ test "control characters in a body round-trip instead of breaking the wire JSON 
         case Err(e) -> assertTrue(false, "publish failed: " + e)
         case Ok(_) -> ()
       }
-      var got = ""
-      var gotKey = ""
-      match Mq.consume(queue, 0, { m -> got = m.body; gotKey = m.headers[0].key; Ok(()) }) {
+      val got = Received(id = "", body = "", headerCount = 0, headerKey = "", deliveryCount = 0)
+      match Mq.consume(queue, 0, { m -> got.body = m.body; got.headerKey = m.headers[0].key; Ok(()) }) {
         case Err(e) -> assertTrue(false, "consume failed: " + e)
         case Ok(_) -> ()
       }
-      assertEqual(got, body, "body with control characters survives")
-      assertEqual(gotKey, "k\u{0002}", "header key with a control character survives")
+      assertEqual(got.body, body, "body with control characters survives")
+      assertEqual(got.headerKey, "k\u{0002}", "header key with a control character survives")
     }
   )
 }
@@ -183,16 +189,16 @@ test "deliveryCount is 0 on first delivery and counts redeliveries (#7239)" {
         case Err(e) -> assertTrue(false, "publish failed: " + e)
         case Ok(_) -> ()
       }
-      var first = -1
-      val _ = Mq.consume(queue, 0, { m -> first = m.deliveryCount; Ok(()) })
-      assertEqualInt(first, 0, "first delivery")
+      val got = Received(id = "", body = "", headerCount = 0, headerKey = "", deliveryCount = -1)
+      val _ = Mq.consume(queue, 0, { m -> got.deliveryCount = m.deliveryCount; Ok(()) })
+      assertEqualInt(got.deliveryCount, 0, "first delivery")
       match Mq.nack(queue, "cnt-1", true) {
         case Err(e) -> assertTrue(false, "nack failed: " + e)
         case Ok(_) -> ()
       }
-      var second = -1
-      val _ = Mq.consume(queue, 0, { m -> second = m.deliveryCount; Ok(()) })
-      assertEqualInt(second, 1, "one earlier delivery")
+      got.deliveryCount = -1
+      val _ = Mq.consume(queue, 0, { m -> got.deliveryCount = m.deliveryCount; Ok(()) })
+      assertEqualInt(got.deliveryCount, 1, "one earlier delivery")
     }
   )
 }
