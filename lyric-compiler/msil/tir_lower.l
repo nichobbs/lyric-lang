@@ -14201,7 +14201,7 @@ pub func tirCountAsyncLowered(unit: in TirUnitInput, declName: in String): Unit 
   unit.census.lowered.add(declName)
 }
 
-/// Counts an `@externTarget` stub the code generator emitted from the AST types after the TIR could not describe it, with its reason.
+/// Counts an `@externTarget` stub the TIR does not describe, with its reason.
 pub func tirNoteStubFallback(unit: in TirUnitInput, declName: in String, reason: in String): Unit {
   unit.census.fallbacks.add(declName + ": " + reason)
 }

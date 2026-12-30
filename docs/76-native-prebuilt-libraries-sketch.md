@@ -603,7 +603,7 @@ its existence comes with cross-compiled publishing (N-P4). `lyric build
 triple in the implicit variant of its profile, verified against the lock
 (B0074 to B0077); `lyric restore` follows a library's own dependencies and takes
 `--triple`. `lyric test` links the `debug` variant. A library may itself depend on published ones, whose interfaces its build reads and whose used declarations its record hashes (§4.3).
-`lyric build --lto` (or `[native] lto = true`) links the bitcode archives of the libraries and the standard library, `B0078` when a library has none or its LLVM is newer than the local clang. Features and defines requested on a dependency entry take part in choosing the variant (D1655).
+`lyric build --lto` (or `[native] lto = true`, wasm32 command modules included; `--shape` builds take no `--lto`) links the bitcode archives of the libraries and the standard library, `B0078` when a library has none or its LLVM is newer than the local clang. Features and defines requested on a dependency entry take part in choosing the variant (D1655).
 
 The record names the library's own `version` and, on each `[[depends]]` entry, the version of the dependency it was
 compiled against; `B0068` names that version and, when the build knows it, the one the build has.

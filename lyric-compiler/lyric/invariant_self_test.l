@@ -196,3 +196,20 @@ test "an invariant that reads self.<field> is checked at construction" {
     { -> val _ = balance(-1i64) }
   )
 }
+
+// `self.a.b` reads a field of a field; only the `self.a` part names a field of the type.
+record Inner {
+  n: Int
+}
+
+record Outer {
+  inner: Inner
+  invariant: self.inner.n >= 0 and inner.n < 100
+}
+
+test "an invariant that reads a field of a field through self is checked" {
+  assertEqualInt(Outer(inner = Inner(n = 3)).inner.n, 3, "a valid value constructs")
+  assertPanicsWith(
+    "self.inner.n", "invariant self.inner.n >= 0 and inner.n < 100", { -> val _ = Outer(inner = Inner(n = -1)) }
+  )
+}

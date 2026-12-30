@@ -1530,12 +1530,13 @@ pub func compileToNativeWithFeatures(
     clangFlags.add(f)
   }
   if ltoRequested() {
-    if shape.length > 0 or isWasmTriple(normalizeNativeTriple(triple)) {
-      Console.error("error[N0027]: --lto builds native executables only")
+    if shape.length > 0 {
+      Console.error(ltoShapeError)
       return false
     }
     clangFlags.add("-flto=thin")
-    if nativeTargetOs(triple) != "macos" {
+    // wasi-sdk's clang already links with wasm-ld, which reads the bitcode.
+    if not isWasmTriple(normalizeNativeTriple(triple)) and nativeTargetOs(triple) != "macos" {
       clangFlags.add("-fuse-ld=lld")
     }
   }
@@ -2047,8 +2048,8 @@ pub func compileProjectToNativeWithShape(
     )
   }
   val lto = ltoRequested()
-  if lto and (shape.length > 0 or isWasmTriple(normalizeNativeTriple(triple))) {
-    Console.error("error[N0027]: --lto builds native executables only")
+  if lto and shape.length > 0 {
+    Console.error(ltoShapeError)
     return false
   }
   // A dependency package given no sources is consumed from `prebuiltDir` (docs/76 N-P1).
@@ -2169,7 +2170,7 @@ func compileNativeProject(
   var abiErrors = 0
   if ltoStdlib {
     for p in stdlibPackages {
-      match ltoVersionProblem(p.name, p.buildRecord.llvmMajor, clangMajor()) {
+      match ltoVersionProblem(p.name, p.buildRecord.llvmMajor, linkerClangMajor(triple)) {
         case Some(why) -> {
           Console.error(why)
           return false
@@ -4841,7 +4842,7 @@ func linkAndEmitNative(
       if l.lto {
         clangArgs.add("-flto=thin")
         // Apple's linker reads the bitcode Apple clang writes (#10340); elsewhere only lld is known to.
-        if targetOs != "macos" {
+        if targetOs != "macos" and not isWasm {
           clangArgs.add("-fuse-ld=lld")
         }
       }
@@ -5462,7 +5463,7 @@ func indexBundledImpls(f: in SourceFile, idx: in Map[String, BundledImpl]): Unit
   for item in f.items {
     match item.kind {
       case IImpl(decl) -> {
-        match implTargetRecordName(decl.target) {
+        match implTargetRecordName(decl.target, pkg) {
           case Some(recordName) -> {
             val key = pkg + "." + recordName
             val methods: List[FunctionDecl] = match mapGet(idx, key) {
@@ -6391,7 +6392,7 @@ func unitOf(
       case IImpl(decl) -> {
         val isGeneric = match decl.generics { case Some(_) -> true; case None -> false }
         val needed = not isGeneric and
-          match implTargetRecordName(decl.target) {
+          match implTargetRecordName(decl.target, pkg) {
             case Some(recordName) -> reachable.containsKey(implMarker(pkg, recordName))
             case None -> false
           }
@@ -7372,7 +7373,7 @@ func compileNativeObject(
   args.add(llPath)
   args.add("-o")
   args.add(objPath)
-  runArchiveTool("clang", args, llPath)
+  runArchiveTool(objectClang, args, llPath)
 }
 
 /// `<Pkg>.native.toml` beside the archive at `outputPath` (docs/76 §2): what a consumer checks and roots.
@@ -7523,11 +7524,32 @@ func stringInList(xs: in List[String], x: in String): Bool {
   false
 }
 
-/// The major version of the `clang` that compiles the objects, 0 when it does not say.
+/// The clang that compiles a library's objects and ThinLTO bitcode, on every triple: wasm32 included, where wasi-sdk's
+/// clang only links the program.
+val objectClang: String = "clang"
+
+/// The major version of `objectClang`, 0 when it does not say.  It is the LLVM a build record names as `llvm_major`,
+/// having written the bitcode.
 func clangMajor(): Int {
+  clangMajorOf(objectClang)
+}
+
+/// The major version of the LLVM that reads bitcode when linking for `triple` under `--lto`: wasi-sdk's clang (whose
+/// `wasm-ld` links) for wasm32, else the host's.
+func linkerClangMajor(triple: in String): Int {
+  if isWasmTriple(normalizeNativeTriple(triple)) {
+    val wasiSdk = findWasiSdk()
+    if wasiSdk.length > 0 {
+      return clangMajorOf(Path.join(Path.join(wasiSdk, "bin"), "clang"))
+    }
+  }
+  clangMajor()
+}
+
+func clangMajorOf(clang: in String): Int {
   val args: List[String] = newList()
   args.add("-dumpversion")
-  match Process.runCapture("clang", args, 60000) {
+  match Process.runCapture(clang, args, 60000) {
     case Ok(res) -> {
       val v = Str.trim(res.stdout)
       val major = match Str.indexOf(v, ".") { case Some(dot) -> Str.substring(v, 0, dot); case None -> v }
@@ -7672,8 +7694,8 @@ func prebuiltDirOf(dirs: in String, name: in String): String {
 }
 
 // Why the bitcode of the prebuilt library `p` cannot be linked, or `None`: it needs a `.lto.a` that is the one its
-// record was written with (a set with bitcode only is its own archive), in a version this clang reads.
-func ltoArchiveProblem(p: in PrebuiltPackage): Option[String] {
+// record was written with (a set with bitcode only is its own archive), in a version the linker for `triple` reads.
+func ltoArchiveProblem(p: in PrebuiltPackage, triple: in String): Option[String] {
   val expected = p.buildRecord.ltoArchiveHash
   if expected.length == 0 and p.buildRecord.llvmMajor == 0 {
     return Some(value = "error[B0078]: '" + p.name + "' was published without bitcode; build without --lto")
@@ -7690,7 +7712,7 @@ func ltoArchiveProblem(p: in PrebuiltPackage): Option[String] {
       )
     }
   }
-  ltoVersionProblem(p.name, p.buildRecord.llvmMajor, clangMajor())
+  ltoVersionProblem(p.name, p.buildRecord.llvmMajor, linkerClangMajor(triple))
 }
 
 // The packages of a build split into those with sources and those taken prebuilt from `dirs`.
@@ -7745,6 +7767,8 @@ func loadPrebuiltDependencies(dirs: in String, packages: in List[NativeSourcePac
   Some(value = PrebuiltDependencies(sourced = sourced, loaded = loaded))
 }
 
+val ltoShapeError: String = "error[N0027]: --lto builds executables only; a --shape build does not take it"
+
 // The internal switch `lyric build --lto` and `[native] lto = true` set (docs/76 §2.2).
 val ltoSwitch: String = "LYRIC_NATIVE_LTO"
 
@@ -7787,7 +7811,7 @@ func compileAgainstPrebuilt(
     // Every library links its bitcode, which this clang must be able to read (docs/76 §2.2).
     lto = true
     for p in ordered {
-      match ltoArchiveProblem(p) {
+      match ltoArchiveProblem(p, triple) {
         case Some(why) -> {
           Console.error(why)
           return false

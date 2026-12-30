@@ -854,7 +854,7 @@ func externSeedForFile(
           // plausibly mean by an unqualified name — `ownAwareExternTypes`
           // (06_items.l) layers the caller's own colliding local type over
           // this, #5976).
-          if isWanted {
+          if isWanted and not extPkgMaps[pi].containsKey(privateTypeNameKey(k)) {
             if not seed.containsKey(k) {
               seed.add(k, v)
             }
@@ -886,6 +886,19 @@ func externSeedForFile(
       }
     }
     pi = pi + 1
+  }
+  // A private name is bare only where no exported one claims it: the declaring package's own files resolve it either way.
+  var qi = 0
+  while qi < extPkgNames.count {
+    if wanted.containsKey(extPkgNames[qi]) {
+      for k in mapKeys(extPkgMaps[qi]) {
+        match mapGet(extPkgMaps[qi], k) {
+          case Some(v) -> if not seed.containsKey(k) { seed.add(k, v) }
+          case None -> ()
+        }
+      }
+    }
+    qi = qi + 1
   }
   seed
 }
@@ -4097,7 +4110,10 @@ pub func compileProjectToJarBundledWithRestored(
     pipeCollectFileTemplates(
       toBundle[ati],
       allTemplates,
-      match mapGet(pkgFilesByName, dottedPath(toBundle[ati].packageDecl.path)) { case Some(o) -> o; case None -> newList() }
+      match mapGet(pkgFilesByName, dottedPath(toBundle[ati].packageDecl.path)) {
+        case Some(o) -> o
+        case None -> newList()
+      }
     )
     ati = ati + 1
   }

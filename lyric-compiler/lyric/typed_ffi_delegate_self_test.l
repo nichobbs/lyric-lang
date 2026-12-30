@@ -169,8 +169,8 @@ test "#5315: a lambda binds to Task.ContinueWith's Action<Task> parameter (non-g
 //   1. `addPackageTokens`'s call-site return-type registry (`cctx.
 //      funcRetTypes`, consulted by every CALLER of the extern function) used
 //      the same bracket-erasing `typeExprToMsilCtx` as any ordinary function,
-//      instead of the `resolveValueTaskGenericMsilType` construction
-//      `emitExternTargetBody` already used for the function's own BODY.
+//      instead of the `valueTaskTypeOfFqnMsil` construction
+//      `the extern stub emission` already used for the function's own BODY.
 //   2. `lowerFuncMsil`'s own return-type computation (what the `.method`
 //      SIGNATURE itself declares) had the identical gap — a SEPARATE
 //      computation from `addPackageTokens`, so fixing only one left the
