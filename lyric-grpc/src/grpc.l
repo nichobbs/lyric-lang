@@ -209,6 +209,7 @@ pub func openServerStream(
 
 /// Read the next message from a server-streaming response.
 /// Returns Some(bytes) for each message; None when the stream ends cleanly.
+/// A read of a stream closed before its end, including one that races closeStream, is Err(Cancelled).
 @stable(since = "0.1")
 pub func nextMessage(stream: in GrpcStream): Result[Option[slice[Byte]], GrpcStatus] {
   return Grpc.Client.nextMessage(stream)

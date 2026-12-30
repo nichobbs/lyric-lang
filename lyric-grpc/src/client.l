@@ -861,6 +861,42 @@ func rpcFinished(rpc: in Rpc): Bool {
   rpc.finished
 }
 
+// What a read of a handle closed before its call ended reports. Never a clean end: the caller cancelled the
+// call, and a reader that raced the close (it had not started reading when the handle went) must not take that
+// for the server finishing.
+func readAfterClose(): GrpcStatus {
+  status(GrpcStatusCode.Cancelled, "the stream was closed")
+}
+
+// A read with nothing left: `Ok(None)` for a call that ended on its own, `Err(Cancelled)` for one that was
+// closed first. `flag` is read under `registry.guard`, where `closeHandle` sets it.
+func endedRead(flag: in Types.CloseFlag): Result[Option[slice[Byte]], GrpcStatus] {
+  lock(registry.guard)
+  val cancelled = flag.cancelled
+  unlock(registry.guard)
+  if cancelled {
+    Err(error = readAfterClose())
+  } else {
+    Ok(value = None)
+  }
+}
+
+// Drop the handle `id` and release its call; dropping it again is a no-op.
+func closeHandle(id: in Int, flag: in Types.CloseFlag): Unit {
+  lock(registry.guard)
+  val found = mapGet(registry.streams, id)
+  val _ = registry.streams.remove(id)
+  match found {
+    case Some(rpc) -> if not rpc.finished { flag.cancelled = true }
+    case None -> ()
+  }
+  unlock(registry.guard)
+  match found {
+    case Some(rpc) -> releaseRpc(rpc)
+    case None -> ()
+  }
+}
+
 func releaseRpc(rpc: in Rpc): Unit {
   rpc.finished = true
   match rpc.call {
@@ -1047,10 +1083,10 @@ pub func nextMessage(stream: in GrpcStream): Result[Option[slice[Byte]], GrpcSta
   val found = mapGet(registry.streams, Types.streamHandleId(stream))
   unlock(registry.guard)
   match found {
-    case None -> Ok(value = None)
+    case None -> endedRead(Types.streamCloseFlag(stream))
     case Some(rpc) -> {
       if rpcFinished(rpc) {
-        return Ok(value = None)
+        return endedRead(Types.streamCloseFlag(stream))
       }
       match rpcNext(rpc) {
         case StepMessage(m) -> Ok(value = Some(value = m))
@@ -1069,14 +1105,7 @@ pub func nextMessage(stream: in GrpcStream): Result[Option[slice[Byte]], GrpcSta
 
 /// Cancel (if still running) and release the call; closing twice is a no-op.
 pub func closeStream(stream: in GrpcStream): Unit {
-  lock(registry.guard)
-  val found = mapGet(registry.streams, Types.streamHandleId(stream))
-  val _ = registry.streams.remove(Types.streamHandleId(stream))
-  unlock(registry.guard)
-  match found {
-    case Some(rpc) -> releaseRpc(rpc)
-    case None -> ()
-  }
+  closeHandle(Types.streamHandleId(stream), Types.streamCloseFlag(stream))
 }
 
 /// How many HTTP/2 connections the channel holds open (test and diagnostic
@@ -1202,14 +1231,14 @@ pub func halfClose(call: in GrpcCall): Unit {
 
 /// The next response message: `Ok(Some)` per message, `Ok(None)` at a clean
 /// end, `Err` with the call's final status otherwise (once; later reads are
-/// `Ok(None)`). Blocks until a message, the end or a failure arrives, which a
+/// `Ok(None)`). After `closeCall` on a call that had not ended, `Err(Cancelled)`. Blocks until a message, the end or a failure arrives, which a
 /// deadline, `cancelCall` and a lost connection all guarantee.
 pub func receiveMessage(call: in GrpcCall): Result[Option[slice[Byte]], GrpcStatus] {
   match lookupCallRpc(call) {
-    case None -> Ok(value = None)
+    case None -> endedRead(Types.callCloseFlag(call))
     case Some(rpc) -> {
       if rpcFinished(rpc) {
-        return Ok(value = None)
+        return endedRead(Types.callCloseFlag(call))
       }
       match rpcNext(rpc) {
         case StepMessage(m) -> Ok(value = Some(value = m))
@@ -1261,14 +1290,7 @@ pub func cancelCall(call: in GrpcCall): Unit {
 
 /// Cancel (if still running) and release the call; closing twice is a no-op.
 pub func closeCall(call: in GrpcCall): Unit {
-  lock(registry.guard)
-  val found = mapGet(registry.streams, Types.callHandleId(call))
-  val _ = registry.streams.remove(Types.callHandleId(call))
-  unlock(registry.guard)
-  match found {
-    case Some(rpc) -> releaseRpc(rpc)
-    case None -> ()
-  }
+  closeHandle(Types.callHandleId(call), Types.callCloseFlag(call))
 }
 
 /// A blocking client-streaming call: send every message of `requests`, end the

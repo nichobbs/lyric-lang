@@ -332,7 +332,7 @@ pub func nextMessage(stream: in GrpcStream): Result[Option[slice[Byte]], GrpcSta
 Returns:
 - `Ok(Some(bytes))` — next message (protobuf-encoded)
 - `Ok(None)` — stream ended cleanly
-- `Err(status)` — stream error (check `status.code`)
+- `Err(status)` — stream error (check `status.code`); `Cancelled` for a stream `closeStream` closed before its end, including a read that races the close
 
 #### `closeStream`
 
