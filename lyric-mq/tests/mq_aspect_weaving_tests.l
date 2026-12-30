@@ -109,6 +109,9 @@ pub func idemGuardedPanics(message: in Message): Result[Unit, String] {
   return Ok(())
 }
 
+// Not on native: a panic there ends the process, so `defer` never runs and there
+// is no claim left to release (D-N-003).
+@cfg(not(target = "native"))
 test "Idempotent: a panicking handler releases its claim" {
   panicCalls.count = 0
   assertPanics("first attempt", { -> val _ = idemGuardedPanics(mkMsg("panics-1")) })

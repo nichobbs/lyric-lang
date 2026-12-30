@@ -3754,6 +3754,9 @@ pub record LDistinctType {
   // and the numeric conversion methods stay bit-identical either way, only
   // the comparison semantics differ.
   isUnsigned: Bool
+  // The interfaces the `impl`s for this type implement, and their methods (#10509).
+  implementsIfaces: List[String] = newList()
+  implMethods: List[LFunc] = newList()
 }
 
 // Simple (unqualified) class name from a "pkg/pkg/Name" JVM binary name, for
@@ -4292,6 +4295,9 @@ pub func lowerDistinctType(d: in LDistinctType, pool: in Pool): ClassFile {
   // so without these a HashMap / HashSet keyed by it compares identity.
   methods.add(lowerDistinctEquals(d, pool, fieldIdx))
   methods.add(lowerDistinctHashCode(d, pool, fieldIdx))
+  for fn in d.implMethods.toArray() {
+    methods.add(lowerFunc(fn, pool))
+  }
 
   ClassFile(
     minorVersion = 0,
@@ -4299,7 +4305,7 @@ pub func lowerDistinctType(d: in LDistinctType, pool: in Pool): ClassFile {
     flags = ACC_PUBLIC + ACC_SUPER + ACC_FINAL,
     thisClass = d.wrapperClass,
     superClass = "java/lang/Object",
-    interfaces = newList(),
+    interfaces = d.implementsIfaces,
     fields = fields,
     methods = methods,
     attrs = newList()

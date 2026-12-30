@@ -726,8 +726,8 @@ func isUnitType(te: in TypeExpr): Bool {
 }
 
 // A parameter or result type an imported callee may have: a primitive, a named
-// type, one of its type parameters, or an array (of literal length), slice or
-// buffer of one.  A named type is applied only where it names one declaration on
+// type, one of its type parameters, an application of a named type to such, or an
+// array (of literal length), slice or buffer of one.  A named type is applied only where it names one declaration on
 // both sides (`signatureTypesKnown`, at registration).  `buffer` is the built-in
 // buffer as the callee's package has it; the caller's scope decides whether it
 // is modelled (`builtinBufferKey`).
@@ -743,13 +743,16 @@ func calleeTypeAdmitted(te: in TypeExpr): Bool {
       case TAType(_) -> false
     }
     case TGenericApp(head, args) -> {
-      if head.segments.count != 1 or head.segments[0] != "buffer" or args.count != 1 {
+      if head.segments.count != 1 or (head.segments[0] == "buffer" and args.count != 1) {
         return false
       }
-      match args[0] {
-        case TAType(elt) -> calleeTypeAdmitted(elt)
-        case TAValue(_) -> false
+      for a in args {
+        match a {
+          case TAType(elt) -> if not calleeTypeAdmitted(elt) { return false }
+          case TAValue(_) -> return false
+        }
       }
+      true
     }
     case _ -> false
   }

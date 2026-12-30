@@ -3,7 +3,7 @@
 # foreign-impl-e2e.sh: an `impl` of a local interface for a type another
 # package declares (#10456, D1657): upcast, direct call, call through the
 # interface, a list holding such a value, matching back to the type, `==`, a
-# default method, a generic interface and `Self`.  Once as two packages of one
+# default method, a generic interface and `Self`.  Also impls for distinct and range types, local and foreign (#10509).  Once as two packages of one
 # project with a third that only consumes them, and once with the type in a
 # path dependency.
 #
@@ -42,6 +42,10 @@ pub record Box[T] {
   pub v: T
 }
 
+pub type Code = Int range 0 ..= 100
+
+pub type Nick = String
+
 pub record Both[A, B] {
   pub a: A
   pub b: B
@@ -69,6 +73,13 @@ pub interface Greeter {
   func shout(): String = self.greet() + "!"
 }
 
+// A generic marker interface, implemented twice for one type (#10491).
+pub interface Marker[T] { }
+
+impl Marker[Int] for Tag { }
+
+impl Marker[String] for Tag { }
+
 pub interface Holder[T] {
   func get(): T
 }
@@ -87,6 +98,14 @@ alias Number = Fi.Types.Num
 
 impl Holder[Int] for Number {
   func get(): Int = self.n
+}
+
+impl Greeter for Code {
+  func greet(): String = "code " + toString(self)
+}
+
+impl Greeter for Nick {
+  func greet(): String = "nick " + toString(self)
 }
 
 impl Merge for Fi.Types.Num {
@@ -156,9 +175,17 @@ func callGreet(g: in Greeter): String = g.greet()
 
 func read(h: in Holder[Int]): Int = h.get()
 
+func intMarked(m: in Marker[Int]): String = "int"
+
+func stringMarked(m: in Marker[String]): String = "string"
+
 record Local {
   name: String
 }
+
+impl Marker[Int] for Local { }
+
+impl Marker[String] for Local { }
 
 impl Greeter for FiApp.Local {
   func greet(): String = "local " + self.name
@@ -186,8 +213,56 @@ func main(): Int {
   Console.println(toString(m.merge(Num(n = 2)).total()))
   Console.println(toString(Num(n = 2).merge(Num(n = 3)).total()))
   boxedLine()
+  distinctLines()
   Console.println(shadowLine())
+  Console.println(intMarked(t) + " " + stringMarked(t))
+  val own = Local(name = "m")
+  Console.println(intMarked(own) + " " + stringMarked(own))
   0
+}
+
+type Score = Long
+
+type Alias = String
+
+impl Greeter for Score {
+  func greet(): String = "score " + toString(self)
+}
+
+impl Greeter for Alias {
+  func greet(): String = "alias " + toString(self)
+}
+
+impl Merge for Score {
+  func merge(other: in Self): Self = Score.from(self.toLong() + other.toLong())
+  func total(): Int = self.toLong().toInt()
+}
+
+func distinctLines(): Unit {
+  val code = Code.from(7)
+  val score = Score.from(40i64)
+  Console.println(code.greet())
+  Console.println(score.shout())
+  Console.println(Alias.from("z").greet())
+  val gs: List[Greeter] = newList()
+  gs.add(code)
+  gs.add(score)
+  gs.add(Nick.from("n"))
+  gs.add(Alias.from("a"))
+  for each in gs {
+    Console.println(callGreet(each))
+  }
+  val g: Greeter = code
+  val h: Greeter = Code.from(7)
+  val i: Greeter = Code.from(8)
+  Console.println(toString(g == h))
+  Console.println(toString(g == i))
+  val a: Greeter = Alias.from("a")
+  val b: Greeter = Alias.from("a")
+  Console.println(toString(a == b))
+  val m: Merge = score
+  Console.println(toString(m.merge(Score.from(2i64)).total()))
+  Console.println(toString(score.merge(Score.from(5i64)).total()))
 }
 
 func boxedLine(): Unit {
@@ -242,7 +317,21 @@ boxed
 9
 boxed
 7
+code 7
+score 40!
+alias z
+code 7
+score 40
+nick n
+alias a
+true
+false
+true
+42
+45
 named s own 2
+int string
+int string
 EOF
 
 mkdir -p "$work/one" "$work/dep/lib" "$work/dep/app"

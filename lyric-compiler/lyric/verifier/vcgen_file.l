@@ -126,7 +126,7 @@ pub func goalsForFileInScope(
   )
   val bufferBuiltin = not monadNameShadowed(file, "buffer") and siblingsKnown and
     not siblingTypeNames.contains("buffer")
-  val imported = importedRecords(file, pscope)
+  val imported = importedRecords(file, pscope, vlIsProofRequired(fileLevelOf(file)))
   registerImportedFunctions(
     file,
     pscope.imports,
