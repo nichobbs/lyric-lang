@@ -4033,6 +4033,16 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         // Methods 4-5: value `Equals(object)` / `GetHashCode()` overrides, so
         // a distinct value works as a Map/Set key (#7375).
         methodDefRow = methodDefRow + 2
+        // Then the methods of any `impl` for this type (#10509).
+        var di = 0
+        while di < implImplTargets.count {
+          if implImplTargets[di] == className {
+            cctx.methodTokens.add(className + "/" + implImplNames[di], 0x06000000 + methodDefRow)
+            registerMethodRetTyMsil(cctx, className + "/" + implImplNames[di], implImplRetTys[di], implImplRetIsSelf[di])
+            methodDefRow = methodDefRow + 1
+          }
+          di = di + 1
+        }
       }
       case IConfig(decl) -> {
         // Config block: N FieldDef rows (one per field) + 1 MethodDef row (.cctor),
@@ -24716,6 +24726,17 @@ pub func injectImplMethodsIntoRecord(cctx: in CodegenCtx, rec: in MRecord, targe
   )
 }
 
+// Append the methods of every `impl` whose target is `targetFqn` to `into`.
+pub func addImplMethodsMsil(cctx: in CodegenCtx, into: in List[MFunc], targetFqn: in String): Unit {
+  for implEntry in cctx.implEntries {
+    if implEntry.targetTypeName == targetFqn {
+      for m in implEntry.methods {
+        into.add(m)
+      }
+    }
+  }
+}
+
 // The methods of every `impl` whose target is the union `targetFqn`, added to the union's abstract base, which
 // implements the interface for each of its cases (#9470).
 pub func injectImplMethodsIntoUnion(cctx: in CodegenCtx, u: in MUnion, targetFqn: in String): MUnion {
@@ -25078,11 +25099,9 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
       case IDistinctType(decl) -> {
         val inner = headerUnderlyingMsil(cctx, pkgName, decl.name)
         val isUnsignedDistinct = isUnsignedTypeExprMsil(decl.underlying)
-        items.add(
-          MPDistinctType(
-            d = mkDistinctTypeIR(pkgName + "." + decl.name, pkgName, inner, decl.rangeClause, isUnsignedDistinct)
-          )
-        )
+        val d = mkDistinctTypeIR(pkgName + "." + decl.name, pkgName, inner, decl.rangeClause, isUnsignedDistinct)
+        addImplMethodsMsil(cctx, d.methods, pkgName + "." + decl.name)
+        items.add(MPDistinctType(d = d))
       }
       case IConst(decl) -> {
         // Module-level compile-time constant → static field on the host class.
@@ -27314,7 +27333,8 @@ func mkDistinctRanged(
       minF32 = lo.f32,
       maxF32 = hi.f32,
       upperExclusive = upperExcl,
-      isUnsigned = isUnsigned
+      isUnsigned = isUnsigned,
+      methods = newList()
     )
   } else {
     MDistinctType(
@@ -27328,7 +27348,8 @@ func mkDistinctRanged(
       minF = 0.0,
       maxF = 0.0,
       upperExclusive = false,
-      isUnsigned = isUnsigned
+      isUnsigned = isUnsigned,
+      methods = newList()
     )
   }
 }
@@ -27357,7 +27378,8 @@ func mkDistinctTypeIR(
     minF = 0.0,
     maxF = 0.0,
     upperExclusive = false,
-    isUnsigned = isUnsigned
+    isUnsigned = isUnsigned,
+    methods = newList()
   )
   match rangeClause {
     case Some(rb) -> {

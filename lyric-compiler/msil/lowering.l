@@ -1280,6 +1280,8 @@ pub record MDistinctType {
   // `UInt` bound's magnitude exceeds Int32.MaxValue. Mirrors the JVM
   // backend's identical `LDistinctType.isUnsigned` (#6661).
   isUnsigned: Bool
+  // The methods of the `impl`s whose target is this type (#10509).
+  methods: List[MFunc]
 }
 
 pub record MRangeType {
@@ -3649,11 +3651,19 @@ pub func lowerMRecord(r: in MRecord, ctx: in LoweringCtx): Int {
     recordPredictedMethodRow(ctx, r.className, ".ctor", r.fields.count, mRow)
   }
 
-  // Emit explicit instance methods — TypeDef and FieldDefs are already registered
-  // above, so MLdfldByName/MStfldByName inside lowerMFunc resolve correctly.
+  lowerDeclaredMethods(r.methods, r.className, ctx)
+  selfTypeDefRow
+}
+
+// Emit a type's explicit methods (instance, or static by flag) as MethodDef rows of the type being lowered.  Its
+// TypeDef and FieldDefs are already registered, so MLdfldByName/MStfldByName inside `lowerMFunc` resolve.
+func lowerDeclaredMethods(methods: in List[MFunc], className: in String, ctx: in LoweringCtx): Unit {
+  val sh = ctx.strings
+  val bh = ctx.blobs
+  val t = ctx.tables
   var mi = 0
-  while mi < r.methods.count {
-    val m = r.methods[mi]
+  while mi < methods.count {
+    val m = methods[mi]
     val mbM = lowerMFunc(m, ctx)
     ctx.bodies.add(mbM)
     val rvasM = methodBodyRvas(ctx.bodies)
@@ -3665,24 +3675,16 @@ pub func lowerMRecord(r: in MRecord, ctx: in LoweringCtx): Int {
       buildInstanceMethodSigWithCtx(m.params, m.ret, ctx)
     }
     // Arity-qualify the intern key (#1536) so same-name overloads don't collide in `internBlob`'s dedup.
-    val bMSig = internBlob(bh, "meth_" + r.className + "_" + m.name + "/" + toString(m.params.count), mSig)
+    val bMSig = internBlob(bh, "meth_" + className + "_" + m.name + "/" + toString(m.params.count), mSig)
     val fp = t.params_.count + 1
     addParamRows(t, sh, m.paramNames, m.params.count)
     val mRow = addMethodDef(
       t,
-      MethodDefRow(
-        rva = mRva,
-        implFlags = 0,
-        flags = m.flags,
-        name = sName2,
-        signature = bMSig,
-        paramList = fp
-      )
+      MethodDefRow(rva = mRva, implFlags = 0, flags = m.flags, name = sName2, signature = bMSig, paramList = fp)
     )
-    recordPredictedMethodRow(ctx, r.className, m.name, m.params.count, mRow)
+    recordPredictedMethodRow(ctx, className, m.name, m.params.count, mRow)
     mi = mi + 1
   }
-  selfTypeDefRow
 }
 
 // ── Union lowering ────────────────────────────────────────────────────────────
@@ -4210,7 +4212,7 @@ func distinctRangeDesc(d: in MDistinctType): String {
 // so a distinct value works as a collection key (#7375).
 //
 // Method emission order is fixed — `.ctor`, `from`, `tryFrom`, `toX`,
-// `Equals`, `GetHashCode` — and the
+// `Equals`, `GetHashCode`, then `impl` methods — and the
 // codegen pass-1 token budget (`addPackageTokens`, IDistinctType arm) reserves
 // MethodDef rows in exactly this order so call sites resolve to the right token.
 pub func lowerMDistinctType(d: in MDistinctType, ctx: in LoweringCtx): Int {
@@ -4463,6 +4465,9 @@ pub func lowerMDistinctType(d: in MDistinctType, ctx: in LoweringCtx): Int {
   }
   addSynthMethodDef(ctx, d.className, mbEq, "Equals", bEqSig, MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG, 1)
   addSynthMethodDef(ctx, d.className, mbHash, "GetHashCode", bHashSig, MDA_PUBLIC + MDA_VIRTUAL + MDA_HIDE_BY_SIG, 0)
+
+  // Methods of the `impl`s whose target is this distinct type (#10509).
+  lowerDeclaredMethods(d.methods, d.className, ctx)
 
   val typeRow = addTypeDef(
     t,

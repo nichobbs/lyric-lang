@@ -9218,7 +9218,12 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                       case Some(ocls) -> if ocls != cl.owner {
                         fail(c, "a receiver of class " + ocls + " for a method of " + cl.owner)
                       }
-                      case None -> match recordOf(c, v.ty, "a receiver") {
+                      // A distinct type's `impl` methods are methods of its wrapper class (#10509).
+                      case None -> match distinctRecvClass(c, v.ty) {
+                        case Some(dcls) -> if dcls != cl.owner {
+                          fail(c, "a receiver of class " + dcls + " for a method of " + cl.owner)
+                        }
+                        case None -> match recordOf(c, v.ty, "a receiver") {
                         case Some(info) -> if info.cls != cl.owner and Str.startsWith(info.cls, cl.owner + "__V") {
                           callOwner = info.cls
                         } else if info.cls != cl.owner {
@@ -9233,6 +9238,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
                           }
                         }
                         case None -> ()
+                      }
                       }
                     }
                   }
@@ -9590,6 +9596,17 @@ func recordOf(c: in LCtx, t: in Ty, what: in String): Option[RecInfo] {
 func opaqueRecvClass(c: in LCtx, t: in Ty): Option[String] {
   match t {
     case TNamed(sym, args) -> if args.count == 0 { opaqueClassOf(c.env, sym) } else { None }
+    case _ -> None
+  }
+}
+
+/// The wrapper class of a distinct or range type a receiver of type `t` is a value of.
+func distinctRecvClass(c: in LCtx, t: in Ty): Option[String] {
+  match t {
+    case TNamed(sym, _) -> match distinctRepOf(c.env, sym) {
+      case Some(d) -> Some(value = d.cls)
+      case None -> None
+    }
     case _ -> None
   }
 }
