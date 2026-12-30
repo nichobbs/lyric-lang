@@ -981,7 +981,10 @@ func typeExprKnown(te: in TypeExpr, tparams: in List[String], known: in List[Str
     }
     case TSlice(elt) -> typeExprKnown(elt, tparams, known)
     case TArray(_, elt) -> typeExprKnown(elt, tparams, known)
-    case TGenericApp(_, args) -> {
+    case TGenericApp(head, args) -> {
+      if head.segments.count != 1 or (head.segments[0] != "buffer" and not known.contains(head.segments[0])) {
+        return false
+      }
       for a in args {
         match a {
           case TAType(t) -> if not typeExprKnown(t, tparams, known) { return false }
@@ -1012,13 +1015,17 @@ func modelledNames(records: in List[ImportedRecord], pkg: in String): List[Strin
   names
 }
 
-// The records of the packages `file` and its package import that the proof may model (#10383): `pub`, not
-// generic, fields of primitive types or other such records of the same package with literal or no defaults,
-// under a name no other package in scope and no declaration of the proved package uses.  A package read from
-// source may give the record methods, each one the proof can apply by its contract; an invariant over its own
-// fields is kept, and a record with another one, or with a method the proof cannot apply, stays unmodelled, so no call of a method loses its precondition.
-// None when a package in scope was not read, since it could declare any name.
-func importedRecords(file: in SourceFile, pscope: in PackageScope): List[ImportedRecord] {
+// The records of the packages `file` and its package import that the proof may model
+// (#10383): `pub`, fields of primitive types, their own type parameters or other such
+// records of the same package with literal or no defaults, under a name no other package in
+// scope and no declaration of the proved package uses.  A record may have methods, each one
+// the proof can apply by its contract; an invariant over its own fields is kept, and a record
+// with another one, or with a method the proof cannot apply, stays unmodelled, so no call of a
+// method loses its precondition.  None when a package in scope was not read, since it could
+// declare any name.
+func importedRecords(
+  file: in SourceFile, pscope: in PackageScope, callerProofRequired: in Bool
+): List[ImportedRecord] {
   val none: List[ImportedRecord] = newList()
   if not pscope.known {
     return none
@@ -1085,40 +1092,74 @@ func importedRecords(file: in SourceFile, pscope: in PackageScope): List[Importe
     }
   }
   val result: List[ImportedRecord] = newList()
-  // An interface's records are already the eligible ones; only their names are left to check.
+  // An interface's records are source declarations too: the same admission applies, and a method's
+  // postcondition is withheld as a function's is (`postconditionAssumed`).
   for ip in interfaces {
+    val items: List[Item] = newList()
     for it in ip.records {
+      items.add(if callerProofRequired { withoutEnsures(it, ip.untrustedMethods) } else { it })
+    }
+    admitRecords(ip.name, items, taken, counts, result)
+  }
+  for rp in packages {
+    admitRecords(rp.name, rp.decls.typeItems, taken, counts, result)
+  }
+  result
+}
+
+// Adds to `result` the records of `pkg` among `items` the proof may model, each admitted after the records its
+// fields and methods name.
+func admitRecords(
+  pkg: in String,
+  items: in List[Item],
+  taken: in List[String],
+  counts: in Map[String, Int],
+  result: in List[ImportedRecord],
+): Unit {
+  val admitted: List[String] = newList()
+  var grew = true
+  while grew {
+    grew = false
+    for it in items {
       match importedRecordDecl(it) {
-        case Some(decl) -> if not taken.contains(decl.name) and countOf(counts, decl.name) == 1 and decl.name != "Result" and decl.name != "Option" and decl.name != "buffer" {
-          result.add(ImportedRecord(pkg = ip.name, name = decl.name, item = it))
+        case Some(decl) -> if not admitted.contains(decl.name) and not taken.contains(decl.name) and countOf(counts, decl.name) == 1 and decl.name != "Result" and decl.name != "Option" and decl.name != "buffer" {
+          match modelledImport(it, decl, admitted) {
+            case Some(modelled) -> {
+              admitted.add(decl.name)
+              result.add(ImportedRecord(pkg = pkg, name = decl.name, item = modelled))
+              grew = true
+            }
+            case None -> ()
+          }
         }
         case None -> ()
       }
     }
   }
-  for rp in packages {
-    val admitted: List[String] = newList()
-    var grew = true
-    while grew {
-      grew = false
-      for it in rp.decls.typeItems {
-        match importedRecordDecl(it) {
-          case Some(decl) -> if not admitted.contains(decl.name) and not taken.contains(decl.name) and countOf(counts, decl.name) == 1 and decl.name != "Result" and decl.name != "Option" and decl.name != "buffer" {
-            match modelledImport(it, decl, admitted) {
-              case Some(modelled) -> {
-                admitted.add(decl.name)
-                result.add(ImportedRecord(pkg = rp.name, name = decl.name, item = modelled))
-                grew = true
-              }
-              case None -> ()
-            }
+}
+
+// `it` with the `ensures:` clauses of the methods `untrusted` names (`Record.method`) dropped.
+func withoutEnsures(it: in Item, untrusted: in List[String]): Item {
+  val decl = match it.kind { case IRecord(d) -> d; case _ -> return it }
+  val members: List[RecordMember] = newList()
+  for m in decl.members {
+    match m {
+      case RMFunc(fn) -> if untrusted.contains(decl.name + "." + fn.name) {
+        val kept: List[ContractClause] = newList()
+        for c in fn.contracts {
+          match c {
+            case CCEnsures(_, _) -> ()
+            case _ -> kept.add(c)
           }
-          case None -> ()
         }
+        members.add(RMFunc(fn = fn.copy(contracts = kept)))
+      } else {
+        members.add(m)
       }
+      case _ -> members.add(m)
     }
   }
-  result
+  it.copy(kind = IRecord(decl.copy(members = members)))
 }
 
 func externImportName(imp: in ImportDecl): String {
@@ -1128,7 +1169,7 @@ func externImportName(imp: in ImportDecl): String {
   }
 }
 
-// The declaration of a `pub` record or exposed record without type parameters.
+// The declaration of a `pub` record or exposed record without value parameters.
 func importedRecordDecl(it: in Item): Option[RecordDecl] {
   match it.visibility {
     case Some(VisPub(_)) -> ()
@@ -1136,7 +1177,15 @@ func importedRecordDecl(it: in Item): Option[RecordDecl] {
   }
   val decl = match it.kind { case IRecord(d) -> d; case IExposedRec(d) -> d; case _ -> return None }
   match decl.generics {
-    case Some(_) -> None
+    case Some(gp) -> {
+      for g in gp.params {
+        match g {
+          case GPType(_, _) -> ()
+          case GPValue(_, _, _) -> return None
+        }
+      }
+      Some(value = decl)
+    }
     case None -> Some(value = decl)
   }
 }
@@ -1160,7 +1209,7 @@ func overFieldsOnly(e: in Expr, fields: in Map[String, Bool]): Bool {
 // The record item the proof models for `decl`, its method bodies dropped, or `None` when a field or a method
 // keeps it unmodelled.  `records` are the other records of its package already modelled.
 func modelledImport(it: in Item, decl: in RecordDecl, records: in List[String]): Option[Item] {
-  val noParams: List[String] = newList()
+  val tparams = genericTypeParamNames(decl.generics)
   val known: List[String] = newList()
   for r in records {
     known.add(r)
@@ -1176,7 +1225,7 @@ func modelledImport(it: in Item, decl: in RecordDecl, records: in List[String]):
           return None
         }
         // Checked against `records`, not `known`: a field of the record's own type has no value.
-        if not typeExprKnown(f.ty, noParams, records) {
+        if not typeExprKnown(f.ty, tparams, records) {
           return None
         }
         match f.dflt {
@@ -1185,7 +1234,7 @@ func modelledImport(it: in Item, decl: in RecordDecl, records: in List[String]):
         }
         members.add(m)
       }
-      case RMFunc(fn) -> match modelledMethod(fn, known) {
+      case RMFunc(fn) -> match modelledMethod(fn, known, tparams) {
         case Some(method) -> members.add(RMFunc(fn = method))
         case None -> return None
       }
@@ -1202,7 +1251,9 @@ func modelledImport(it: in Item, decl: in RecordDecl, records: in List[String]):
 }
 
 // A method of an imported record as its caller sees it: a contract the proof can apply, or none, and no body.
-func modelledMethod(fn: in FunctionDecl, known: in List[String]): Option[FunctionDecl] {
+func modelledMethod(
+  fn: in FunctionDecl, known: in List[String], recordParams: in List[String]
+): Option[FunctionDecl] {
   val seen = if fn.contracts.count == 0 {
     withLiteralDefaults(fn)
   } else {
@@ -1211,7 +1262,14 @@ func modelledMethod(fn: in FunctionDecl, known: in List[String]): Option[Functio
       case None -> return None
     }
   }
-  if not signatureTypesKnown(seen, known) {
+  val named: List[String] = newList()
+  for n in known {
+    named.add(n)
+  }
+  for p in recordParams {
+    named.add(p)
+  }
+  if not signatureTypesKnown(seen, named) {
     return None
   }
   Some(value = seen.copy(body = None))
@@ -1278,7 +1336,10 @@ func namesAny(te: in TypeExpr, names: in List[String]): Bool {
     case TRef(path) -> path.segments.count == 1 and names.contains(path.segments[0])
     case TSlice(elt) -> namesAny(elt, names)
     case TArray(_, elt) -> namesAny(elt, names)
-    case TGenericApp(_, args) -> {
+    case TGenericApp(head, args) -> {
+      if head.segments.count == 1 and names.contains(head.segments[0]) {
+        return true
+      }
       for a in args {
         match a {
           case TAType(t) -> if namesAny(t, names) { return true }
