@@ -2170,7 +2170,7 @@ func compileNativeProject(
   var abiErrors = 0
   if ltoStdlib {
     for p in stdlibPackages {
-      match ltoVersionProblem(p.name, p.buildRecord.llvmMajor, clangMajor()) {
+      match ltoVersionProblem(p.name, p.buildRecord.llvmMajor, linkerClangMajor(triple)) {
         case Some(why) -> {
           Console.error(why)
           return false
@@ -7526,9 +7526,25 @@ func stringInList(xs: in List[String], x: in String): Bool {
 
 /// The major version of the `clang` that compiles the objects, 0 when it does not say.
 func clangMajor(): Int {
+  clangMajorOf("clang")
+}
+
+/// The major version of the LLVM that reads bitcode when linking for `triple` under `--lto`: wasi-sdk's clang (whose
+/// `wasm-ld` links) for wasm32, else the host's.
+func linkerClangMajor(triple: in String): Int {
+  if isWasmTriple(normalizeNativeTriple(triple)) {
+    val wasiSdk = findWasiSdk()
+    if wasiSdk.length > 0 {
+      return clangMajorOf(Path.join(Path.join(wasiSdk, "bin"), "clang"))
+    }
+  }
+  clangMajor()
+}
+
+func clangMajorOf(clang: in String): Int {
   val args: List[String] = newList()
   args.add("-dumpversion")
-  match Process.runCapture("clang", args, 60000) {
+  match Process.runCapture(clang, args, 60000) {
     case Ok(res) -> {
       val v = Str.trim(res.stdout)
       val major = match Str.indexOf(v, ".") { case Some(dot) -> Str.substring(v, 0, dot); case None -> v }
@@ -7673,8 +7689,8 @@ func prebuiltDirOf(dirs: in String, name: in String): String {
 }
 
 // Why the bitcode of the prebuilt library `p` cannot be linked, or `None`: it needs a `.lto.a` that is the one its
-// record was written with (a set with bitcode only is its own archive), in a version this clang reads.
-func ltoArchiveProblem(p: in PrebuiltPackage): Option[String] {
+// record was written with (a set with bitcode only is its own archive), in a version the linker for `triple` reads.
+func ltoArchiveProblem(p: in PrebuiltPackage, triple: in String): Option[String] {
   val expected = p.buildRecord.ltoArchiveHash
   if expected.length == 0 and p.buildRecord.llvmMajor == 0 {
     return Some(value = "error[B0078]: '" + p.name + "' was published without bitcode; build without --lto")
@@ -7691,7 +7707,7 @@ func ltoArchiveProblem(p: in PrebuiltPackage): Option[String] {
       )
     }
   }
-  ltoVersionProblem(p.name, p.buildRecord.llvmMajor, clangMajor())
+  ltoVersionProblem(p.name, p.buildRecord.llvmMajor, linkerClangMajor(triple))
 }
 
 // The packages of a build split into those with sources and those taken prebuilt from `dirs`.
@@ -7790,7 +7806,7 @@ func compileAgainstPrebuilt(
     // Every library links its bitcode, which this clang must be able to read (docs/76 §2.2).
     lto = true
     for p in ordered {
-      match ltoArchiveProblem(p) {
+      match ltoArchiveProblem(p, triple) {
         case Some(why) -> {
           Console.error(why)
           return false
