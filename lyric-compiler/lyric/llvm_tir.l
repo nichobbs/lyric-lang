@@ -217,13 +217,15 @@ pub func tirImplMember(key: in String): Option[TirImplMember] {
       match Str.indexOf(rest, "::$impl(") {
         case None -> None
         case Some(m) -> {
-          // The AST path names the target by its bare name: `impl I for Pkg.R` registers `R`'s methods (#10454).  A
-          // generic owner (`Box[Int]`) keeps its spelling: the dots in its type arguments are not a qualifier.
+          // The AST path names the target as `implTargetRecordName` does: `impl I for Pkg.R` in `Pkg` registers `R`'s
+          // methods (#10454), and another package's type keeps its path (#10499).  A generic owner (`Box[Int]`) keeps
+          // its spelling: the dots in its type arguments are not a qualifier.
           val written = Str.substring(rest, 0, m)
-          val owner = if Str.contains(written, "[") {
-            written
+          val own = Str.substring(key, 0, sep) + "."
+          val owner = if not Str.contains(written, "[") and Str.startsWith(written, own) {
+            Str.substring(written, own.length)
           } else {
-            Str.substring(written, Str.lastIndexOfRaw(written, ".") + 1)
+            written
           }
           val tail = Str.substring(rest, m + 8)
           match Str.indexOf(tail, ")::") {

@@ -427,7 +427,6 @@ func tirFirstRecordMethod(
   TirLower.tirTryMethod(tir[0], env, recordName, fn.name, fn.name, paramTypes, retTy, false)
 }
 
-/// The owner an `impl` member is labelled with in the typed-IR census: the target class without its package.
 /// The class the members of `decl` belong to: the target's own class, or for another package's type the holder
 /// class in `pkgName` named after the target as written (`implClassNameJvm`), which the typed IR's calls name.
 func implTargetClassJvm(file: in SourceFile, decl: in ImplDecl, pkgName: in String): String {
@@ -443,6 +442,7 @@ func implTargetClassJvm(file: in SourceFile, decl: in ImplDecl, pkgName: in Stri
   pkgName + "/" + TirLower.implClassNameJvm(written, TirLower.dottedOfJvmPath(pkgName))
 }
 
+/// The owner an `impl` member is labelled with in the typed-IR census: the target class without its package.
 func implOwnerName(pkgName: in String, targetClass: in String): String {
   if startsWith(targetClass, pkgName + "/") {
     substring(targetClass, pkgName.length + 1)
@@ -4101,7 +4101,28 @@ func genericsHaveTypeParamJvm(generics: in Option[GenericParams]): Bool {
   }
 }
 
+/// The key marking a declared type name as private to its package, so that another package's bare use of the name does not
+/// resolve to it (#10499).
+pub func privateTypeNameKey(name: in String): String = "~private~" + name
+
+func markPrivateTypeName(item: in Item, into: in Map[String, String]): Unit {
+  val name = match item.kind {
+    case IUnion(d) -> d.name
+    case IRecord(d) -> d.name
+    case IExposedRec(d) -> d.name
+    case IProtected(d) -> d.name
+    case IOpaque(d) -> d.name
+    case _ -> return
+  }
+  into.add(privateTypeNameKey(name), "")
+}
+
 pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, String]): Unit {
+  for item in file.items {
+    if not isSome(item.visibility) {
+      markPrivateTypeName(item, into)
+    }
+  }
   val pkgDotted = dottedPathOfSegments(file.packageDecl.path.segments)
   var i = 0
   while i < file.items.count {

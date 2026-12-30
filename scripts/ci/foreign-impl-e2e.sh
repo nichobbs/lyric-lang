@@ -104,6 +104,34 @@ impl[A, B] Holder[B] for Both[A, B] {
 EOF
 }
 
+# A package with its own `Tag` implementing for another package's `Tag`: the qualified target stays the foreign one (#10499).
+write_shadow() {
+  mkdir -p "$(dirname "$1")"
+  cat > "$1" <<'EOF'
+package Fi.Shadow
+
+import Fi.Types
+
+record Tag {
+  n: Int
+}
+
+interface Named {
+  func name(): String
+}
+
+impl Named for Fi.Types.Tag {
+  func name(): String = "named " + self.label
+}
+
+pub func shadowLine(): String {
+  val own = Tag(n = 2)
+  val foreign: Named = Fi.Types.Tag(label = "s")
+  foreign.name() + " " + toString(own.n)
+}
+EOF
+}
+
 write_app() {
   mkdir -p "$(dirname "$1")"
   cat > "$1" <<'EOF'
@@ -114,6 +142,7 @@ import Std.Collections
 import Std.Console as Console
 import Fi.Iface
 import Fi.Types
+import Fi.Shadow
 
 func asGreeter(t: in Tag): Greeter = t
 
@@ -151,6 +180,7 @@ func main(): Int {
   Console.println(toString(m.merge(Num(n = 2)).total()))
   Console.println(toString(Num(n = 2).merge(Num(n = 3)).total()))
   boxedLine()
+  Console.println(shadowLine())
   0
 }
 
@@ -206,11 +236,13 @@ boxed
 9
 boxed
 7
+named s 2
 EOF
 
 mkdir -p "$work/one" "$work/dep/lib" "$work/dep/app"
 write_types "$work/one/types/types.l"
 write_iface "$work/one/iface/iface.l"
+write_shadow "$work/one/shadow/shadow.l"
 write_app "$work/one/app/app.l"
 cat > "$work/one/lyric.toml" <<'TOML'
 [package]
@@ -223,6 +255,7 @@ output_assembly = "FiOne.dll"
 [project.packages]
 "Fi.Types" = "types"
 "Fi.Iface" = "iface"
+"Fi.Shadow" = "shadow"
 "FiApp" = "app"
 TOML
 
@@ -239,6 +272,7 @@ output_assembly = "FiLib.dll"
 "Fi.Types" = "src/types.l"
 TOML
 write_iface "$work/dep/app/iface/iface.l"
+write_shadow "$work/dep/app/shadow/shadow.l"
 write_app "$work/dep/app/app/app.l"
 cat > "$work/dep/app/lyric.toml" <<'TOML'
 [package]
@@ -250,6 +284,7 @@ output = "single"
 output_assembly = "FiApp.dll"
 [project.packages]
 "Fi.Iface" = "iface"
+"Fi.Shadow" = "shadow"
 "FiApp" = "app"
 [dependencies]
 "Fi.Lib" = { path = "../lib" }
