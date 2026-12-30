@@ -541,7 +541,8 @@ func rejectUnlocatableHostName(env: in BuildEnv, e: in Expr, name: in String): B
     return false
   }
   val cls = externHostBase(name)
-  if isSome(tbl.externIterResolver[0].resolveBases(cls)) {
+  // The compiler's own intrinsics (`NativePtr`, `NativeUserdata`) name no host class.
+  if Str.startsWith(cls, "lyric.native.") or isSome(tbl.externIterResolver[0].resolveBases(cls)) {
     return false
   }
   val text = if isJvmHostMetadata(env) {
