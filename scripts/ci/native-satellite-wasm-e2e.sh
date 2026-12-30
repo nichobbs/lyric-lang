@@ -67,6 +67,13 @@ LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml"
 [ -n "$(find "$work/feed" -iname 'np.wasm.lyric-native.wasm32-wasip1.*.nupkg')" ] \
   || fail "no wasm32 satellite was pushed" "$work/publish.log"
 
+# The record names the LLVM that wrote the bitcode: the host clang, which compiles wasm32 objects too, not wasi-sdk's.
+mkdir "$work/sat"
+(cd "$work/sat" && unzip -q "$(find "$work/feed" -iname 'np.wasm.lyric-native.wasm32-wasip1.*.nupkg' | head -1)")
+host_major="$(clang -dumpversion | cut -d. -f1)"
+grep -qx "llvm_major = $host_major" "$work/sat/lyric-native/release/Np.Wasm.native.toml" \
+  || fail "the record does not name the host clang's LLVM $host_major" "$work/sat/lyric-native/release/Np.Wasm.native.toml"
+
 cat > "$work/app/nuget.config" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <configuration>

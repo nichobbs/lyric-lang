@@ -7373,7 +7373,7 @@ func compileNativeObject(
   args.add(llPath)
   args.add("-o")
   args.add(objPath)
-  runArchiveTool("clang", args, llPath)
+  runArchiveTool(objectClang, args, llPath)
 }
 
 /// `<Pkg>.native.toml` beside the archive at `outputPath` (docs/76 §2): what a consumer checks and roots.
@@ -7524,9 +7524,14 @@ func stringInList(xs: in List[String], x: in String): Bool {
   false
 }
 
-/// The major version of the `clang` that compiles the objects, 0 when it does not say.
+/// The clang that compiles a library's objects and ThinLTO bitcode, on every triple: wasm32 included, where wasi-sdk's
+/// clang only links the program.
+val objectClang: String = "clang"
+
+/// The major version of `objectClang`, 0 when it does not say.  It is the LLVM a build record names as `llvm_major`,
+/// having written the bitcode.
 func clangMajor(): Int {
-  clangMajorOf("clang")
+  clangMajorOf(objectClang)
 }
 
 /// The major version of the LLVM that reads bitcode when linking for `triple` under `--lto`: wasi-sdk's clang (whose
