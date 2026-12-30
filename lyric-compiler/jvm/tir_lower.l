@@ -71,6 +71,7 @@ pub record TirHostField {
   owner: String
   ty: JvmType
   isStatic: Bool
+  isFinal: Bool
 }
 
 /// What the code generator answers from its own registries (docs/70 section 9.5): the invocation of a function by
@@ -8551,6 +8552,10 @@ func lowerHostCall(c: in LCtx, e: in TExpr, m: in HostMemberRef, args: in List[T
       lowerHostFieldGet(c, m, args)
       return
     }
+    case HMFieldSet -> {
+      lowerHostFieldSet(c, m, args)
+      return
+    }
     case _ -> {
       fail(c, "a host member that is a property, field or indexer")
       return
@@ -8783,6 +8788,68 @@ func lowerHostFieldGet(c: in LCtx, m: in HostMemberRef, args: in List[TArg]): Un
     }
     case None -> fail(c, "a host field of type " + showTy(c.env, m.ret))
   }
+}
+
+/// A write to a public instance field of a host class (`recv.name = value`): `putfield`.  The receiver and the value wait in
+/// temporaries so the value is made with an empty operand stack.
+func lowerHostFieldSet(c: in LCtx, m: in HostMemberRef, args: in List[TArg]): Unit {
+  val bare = match Str.indexOf(m.owner.name, "`") {
+    case Some(i) -> Str.substring(m.owner.name, 0, i)
+    case None -> m.owner.name
+  }
+  val hf = match c.env.lookups.hostField(bare, m.name) {
+    case Some(x) -> x
+    case None -> {
+      fail(c, "a host field the metadata does not resolve: " + bare + "." + m.name)
+      return
+    }
+  }
+  if hf.isStatic {
+    fail(c, "a write of a static host field")
+    return
+  }
+  if hf.isFinal {
+    fail(c, "a write of a read-only (final) host field: " + bare + "." + m.name)
+    return
+  }
+  if args.count != 2 {
+    fail(c, "a host field write without a receiver and a value")
+    return
+  }
+  val recvTy = JRef(className = hf.owner)
+  val recvSlot = allocTemp(c, recvTy)
+  match args[0] {
+    case TArgIn(v) -> {
+      lowerExpr(c, v)
+      adaptTo(c, match exprJvmTy(c, v) { case Some(t) -> t; case None -> objectJvm() }, recvTy, "a host receiver")
+      emitStore(c, recvSlot, recvTy)
+    }
+    case _ -> {
+      fail(c, "an out or inout receiver of a host field")
+      return
+    }
+  }
+  val valueSlot = allocTemp(c, hf.ty)
+  match args[1] {
+    case TArgIn(v) -> match exprJvmTy(c, v) {
+      case Some(vt) -> {
+        lowerExpr(c, v)
+        adaptHostArg(c, vt, hf.ty)
+        emitStore(c, valueSlot, hf.ty)
+      }
+      case None -> {
+        fail(c, "a host field value of type " + showTy(c.env, v.ty))
+        return
+      }
+    }
+    case _ -> {
+      fail(c, "an out or inout value of a host field")
+      return
+    }
+  }
+  emitLoad(c, recvSlot, recvTy)
+  emitLoad(c, valueSlot, hf.ty)
+  emit(c, LPutfield(owner = hf.owner, name = m.name, t = hf.ty))
 }
 
 /// An argument of JVM type `from` passed for a host parameter of type `to`: a reference is cast when it is not already the

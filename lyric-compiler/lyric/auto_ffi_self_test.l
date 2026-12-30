@@ -50,6 +50,10 @@ extern type NetCharT = "System.Char"
 
 extern type Enc = "System.Text.Encoding"
 
+extern type Layout = "System.Runtime.InteropServices.StructLayoutAttribute"
+
+extern type LayoutKind = "System.Runtime.InteropServices.LayoutKind"
+
 // Unquoted dotted path declarations
 extern type UnquotedMath = System.Math
 
@@ -496,4 +500,16 @@ test "auto-FFI range-checks a narrowed integer argument (#8482)" {
   assertPanics("UInt16.IsEvenInteger(-1)", { -> val _ = UInt16T.IsEvenInteger(negative) })
   assertPanics("UInt32.IsPow2(-1)", { -> val _ = UInt32T.IsPow2(negative) })
   assertPanics("UInt32.IsPow2(2^32)", { -> val _ = UInt32T.IsPow2(tooLong) })
+}
+
+// #9164: a write to a public instance field of a host class (`stfld`), on a
+// plain class and on a generic one.
+test "auto-FFI writes public instance fields (#9164)" {
+  val a = Layout.new(LayoutKind.Sequential)
+  a.Pack = 4
+  a.Size = 24
+  assertEqualInt(a.Pack, 4, "StructLayoutAttribute.Pack")
+  assertEqualInt(a.Size, 24, "StructLayoutAttribute.Size")
+  a.Pack += 4
+  assertEqualInt(a.Pack, 8, "compound write of StructLayoutAttribute.Pack")
 }

@@ -1409,6 +1409,8 @@ pub func getLiteralFieldConst(asmPath: in String, typeFqn: in String, fieldName:
 pub record ExternFieldInfo {
   isStatic: Bool
   isLiteral: Bool
+  isPublic: Bool
+  isInitOnly: Bool
   fieldType: SigType
 }
 
@@ -1446,6 +1448,8 @@ pub func findFieldExternIn(
         value = ExternFieldInfo(
           isStatic = (flags / 16) % 2 == 1,
           isLiteral = (flags / 64) % 2 == 1,
+          isPublic = flags % 8 == 6,
+          isInitOnly = (flags / 32) % 2 == 1,
           fieldType = resolved
         )
       )

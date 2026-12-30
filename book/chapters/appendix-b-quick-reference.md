@@ -619,6 +619,11 @@ Typ.GetType("System.Int32").ToString()    // class return + instance dispatch (c
 extern type SBld = "System.Text.StringBuilder"
 SBld.new()                                // constructor shorthand (docs/48) -> empty StringBuilder
 SBld.new(64).Length                       // constructor + property access -> 0
+
+extern type Layout = "System.Runtime.InteropServices.StructLayoutAttribute"
+extern type Kind   = "System.Runtime.InteropServices.LayoutKind"
+val a = Layout.new(Kind.Sequential)
+a.Pack = 4                                // public instance field write (stfld)
 ```
 
 **`--target jvm`** — signature read from JDK `.jmod` metadata (epic #1622):

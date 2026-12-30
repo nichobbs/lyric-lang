@@ -15914,7 +15914,7 @@ func hostCallPlanResolverMsil(cctx: in CodegenCtx): (HostCallQuery) -> Option[Ho
 /// method (its type arguments come from the arguments, `emitResolvedGenericAutoFfi`), a value-type receiver (it needs its address).
 func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
   ensureMetadataIndex(cctx)
-  if (q.kind == 1 or q.kind == 2 or q.kind == 3 or q.kind == 8) and q.ownerArgs.count > 0 {
+  if (q.kind == 1 or q.kind == 2 or q.kind == 3 or q.kind == 8 or q.kind == 9) and q.ownerArgs.count > 0 {
     return hostGenericMemberPlanMsil(cctx, q, q.ownerArgs)
   }
   if q.kind == 7 {
@@ -15922,6 +15922,9 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
   }
   if q.kind == 8 {
     return hostFieldReadPlanMsil(cctx, q)
+  }
+  if q.kind == 9 {
+    return hostFieldWritePlanMsil(cctx, q)
   }
   val argSigs: List[Mdr.SigType] = newList()
   for t in q.argTys {
@@ -16066,12 +16069,21 @@ func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: 
   var memberRet: MsilType = MVoid
   var name = q.name
   var isField = false
-  if q.kind == 8 {
+  if q.kind == 8 or q.kind == 9 {
     val fi = match Mdr.findFieldExtern(path, q.clrFqn, q.name) { case Some(f) -> f; case None -> return None }
     if fi.isStatic or fi.isLiteral {
       return None
     }
-    memberRet = match genericMemberSigToMsil(cctx, fi.fieldType) { case Some(m) -> m; case None -> return None }
+    if q.kind == 9 {
+      // A struct receiver is a copy here: the write would be lost.
+      if not fi.isPublic or fi.isInitOnly or isValType {
+        return None
+      }
+      memberParams.add(match genericMemberSigToMsil(cctx, fi.fieldType) { case Some(m) -> m; case None -> return None })
+      memberRet = MVoid
+    } else {
+      memberRet = match genericMemberSigToMsil(cctx, fi.fieldType) { case Some(m) -> m; case None -> return None }
+    }
     isField = true
   } else {
     val argSigs: List[Mdr.SigType] = newList()
@@ -16158,8 +16170,13 @@ func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: 
   }
   mrKey = mrKey + "_ret_" + msilTypeKeyStr(memberRet)
   if isField {
-    val mrRow = ctxAddMemberRefForTypeSpec(cctx.lctx, tsRow, name, mrKey, buildFieldSigWithCtx(memberRet, cctx.lctx))
-    tail.add(MLdfld(fieldToken = 0x0A000000 + mrRow))
+    val fieldTy = if q.kind == 9 { memberParams[0] } else { memberRet }
+    val mrRow = ctxAddMemberRefForTypeSpec(cctx.lctx, tsRow, name, mrKey, buildFieldSigWithCtx(fieldTy, cctx.lctx))
+    if q.kind == 9 {
+      tail.add(MStfld(fieldToken = 0x0A000000 + mrRow))
+    } else {
+      tail.add(MLdfld(fieldToken = 0x0A000000 + mrRow))
+    }
   } else {
     val mrRow = ctxAddMemberRefForTypeSpec(cctx.lctx, tsRow, name, mrKey, buildInstanceMethodSig(memberParams, memberRet))
     if q.kind == 2 {
@@ -16271,6 +16288,38 @@ func hostFieldReadPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[Hos
       }
     }
   }
+}
+
+/// The plan of a write to a public instance field of a host class (`q.kind` 9): `stfld` after the value's coercion to the
+/// field's type.  None for a field that is not writable (not public, `static`, `const`, `readonly`), for a value-type receiver
+/// (the lowering holds a copy, so the write would be lost), or for a value that does not convert.
+func hostFieldWritePlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
+  if q.argTys.count != 1 {
+    return None
+  }
+  match q.recvTy {
+    case Some(rt) -> if isValueTypeReceiverMsil(rt) { return None }
+    case None -> return None
+  }
+  val asmPath = match Mdr.assemblyForType(cctx.metadataTypeIndex, q.clrFqn) {
+    case Some(asmName) -> match mapGet(cctx.metadataPathIndex, asmName) { case Some(p) -> p; case None -> return None }
+    case None -> return None
+  }
+  val fi = match Mdr.findFieldExtern(asmPath, q.clrFqn, q.name) { case Some(f) -> f; case None -> return None }
+  if not fi.isPublic or fi.isStatic or fi.isLiteral or fi.isInitOnly or Mdr.isValueTypeFqn(cctx.metadataVtypeSet, q.clrFqn) {
+    return None
+  }
+  val fty = match resolvedSigToMsil(cctx, fi.fieldType) { case Some(t) -> t; case None -> return None }
+  val coercion = match externSetterCoercion(cctx, q.argTys[0], fi.fieldType, fty) { case Some(c) -> c; case None -> return None }
+  val tRefRow = internExternTypeRefMsil(cctx, assemblyForTypeMsil(cctx, q.clrFqn), q.clrFqn)
+  val fldSig = buildFieldSigWithCtx(fty, cctx.lctx)
+  val frRow = ctxAddMemberRef(cctx.lctx, tRefRow, q.name, "autoffi_ifld_" + q.clrFqn + "." + q.name, fldSig)
+  val coercions: List[List[MInsn]] = newList()
+  coercions.add(coercion)
+  val tail: List[MInsn] = newList()
+  tail.add(MStfld(fieldToken = 0x0A000000 + frRow))
+  val noFctx: Option[FuncCtx] = None
+  hostCallPlanOf(cctx, noFctx, coercions, tail, newList(), MVoid)
 }
 
 /// The plan of an assignment to a host property (`q.kind` 5, an instance property, 6, a static one): the setter is resolved
