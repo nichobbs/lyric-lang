@@ -413,14 +413,20 @@ pub func rewriteCallsites(
     caller.add("")
     val c = Ctx(pkg = caller, files = filesOf(pb), nextNode = nextNode, nextLocal = nextLocal, used = newList())
     val w = newWalker({ x: TExpr -> None }, { x: TExpr -> rewriteCall(c, interner, entries, x) })
-    val fns: List[TFnDecl] = newList()
-    for f in pb.pkg.funcs {
+    val rewrite = { f: TFnDecl ->
       c.pkg[0] = packageOf(interner, f.sym)
       match f.body {
-        case Some(b) -> fns.add(f.copy(body = Some(value = walkExpr(w, b))))
-        case None -> fns.add(f)
+        case Some(b) -> f.copy(body = Some(value = walkExpr(w, b)))
+        case None -> f
       }
     }
+    val fns: List[TFnDecl] = newList()
+    for f in pb.pkg.funcs {
+      fns.add(rewrite(f))
+    }
+    // Module values and `wire` bindings call across packages too.
+    val vals = mapModuleVals(pb.pkg.vals, rewrite)
+    val wires = mapWires(pb.pkg.wires, rewrite)
     val syms: List[TSymEntry] = newList()
     val have: Map[Int, Bool] = newMap()
     for s in pb.pkg.symbols {
@@ -433,7 +439,7 @@ pub func rewriteCallsites(
         have.add(u.sym.id, true)
       }
     }
-    res.add(pb.copy(pkg = pb.pkg.copy(funcs = fns, symbols = syms)))
+    res.add(pb.copy(pkg = pb.pkg.copy(funcs = fns, symbols = syms, vals = vals, wires = wires)))
   }
   res
 }
