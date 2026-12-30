@@ -10,12 +10,9 @@
 # HTTP-specific variants (returning Web.ApiError) live in lyric-web:
 #   Web.Aspects.HttpCircuitBreaker
 #
-# Circuit-breaker state is process-global, keyed by circuit name.  The
-# kernel manages a thread-safe store (ConcurrentDictionary on .NET;
-# ConcurrentHashMap on JVM); the protected type below models the state
-# machine for documentation and future wire-singleton support:
-#
-#   protected type CircuitBreakerState { ... }
+# Circuit-breaker state is process-global, keyed by circuit name: one
+# `CircuitBreakerState` protected type per circuit, the same code on every
+# target.
 #
 # See docs/26-aspects.md §18, docs/27-aspect-libraries.md.
 
@@ -31,6 +28,7 @@ license     = "Apache-2.0"
 default = ["dotnet"]
 dotnet = []
 jvm    = []
+native = []
 
 [project]
 name            = "Lyric.Resilience"
@@ -39,8 +37,6 @@ output_assembly = "Lyric.Resilience.dll"
 
 [project.packages]
 "Resilience"             = "src/resilience.l"
-"Resilience.Kernel.Net"  = "src/_kernel/net/resilience_kernel.l"
-"Resilience.Kernel.Jvm"  = "src/_kernel/jvm/resilience_kernel.l"
 
 [project.tests]
 "Resilience.ResilienceTests" = "tests/resilience_tests.l"
