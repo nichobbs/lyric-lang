@@ -34,7 +34,7 @@ import Lyric.ModeChecker
 import Lyric.ContractElaborator
 import Lyric.TypeAliasResolve as TAR
 import Lyric.TypeRewrite
-import Lyric.Resolve.{perFileImports}
+import Lyric.Resolve.{perFileImports, canonicalSignatureTypes}
 import Lyric.Weaver as Weaver
 import Lyric.WireExpand as WireExpand
 import Lyric.PluginExpand as PluginExpand
@@ -1950,7 +1950,7 @@ func jvmProjectFrontEnd(
   var wti = 0
   while wti < userFiles.count {
     PluginExpand.collectPluginPackage(userFiles[wti], plugins)
-    val rewrittenForTemplates = userFiles[wti]
+    val rewrittenForTemplates = canonicalSignatureTypes(userFiles[wti])
     if not templateFiles.containsKey(dottedPath(userFiles[wti].packageDecl.path)) {
       templateFiles.add(dottedPath(userFiles[wti].packageDecl.path), rewrittenForTemplates)
     }
@@ -1979,7 +1979,7 @@ func jvmProjectFrontEnd(
     if not depPkgNames.containsKey(depName) {
       depPkgNames.add(depName, true)
     }
-    val wdtRewritten = wdtFile
+    val wdtRewritten = canonicalSignatureTypes(wdtFile)
     WireExpand.collectWireTemplates(
       wdtRewritten.items,
       dottedPath(wdtFile.packageDecl.path),
@@ -2138,7 +2138,7 @@ func jvmProjectFrontEnd(
     // to the instance-FFI guess and the whole package was silently
     // J003-skipped (Std.Char and Std.Parse — and with them every JVM
     // consumer of char classification and string→number parsing).
-    val prFile = prInv
+    val prFile = canonicalSignatureTypes(prInv)
     val pkgItems: List[Item] = newList()
     var ii = 0
     while ii < prFile.items.count {
@@ -2845,7 +2845,7 @@ pub func compileProjectToJarBundledWithRestored(
     // dependency's own imports — parity with the MSIL bridge's
     // depTemplatePkgs loop and with every in-bundle file (rewritten via
     // `pipeExpandAndRewrite` before collection).
-    val dtRewritten = dtFile
+    val dtRewritten = canonicalSignatureTypes(dtFile)
     Weaver.collectAspectTemplates(
       dtRewritten.items,
       dottedPath(dtRewritten.packageDecl.path),

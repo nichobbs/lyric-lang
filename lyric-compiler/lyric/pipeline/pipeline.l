@@ -1357,7 +1357,7 @@ pub func pipePrepareForCheckIn(
   // this for the aliases its packages import (`canonicalAliasDotNamedAll`).
   val own: List[SourceFile] = newList()
   own.add(mvRes.file)
-  var f = hoistByRefReceiverMethods(canonicalAliasDotNamed(mvRes.file, own))
+  var f = Resolve.canonicalSignatureTypes(hoistByRefReceiverMethods(canonicalAliasDotNamed(mvRes.file, own)))
   if runStubbable {
     f = Stubbable.stubbableRewriteFile(f)
     // `@projectable` views and their `toView`/`tryInto` (docs/01 2.9): the
