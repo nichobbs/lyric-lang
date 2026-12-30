@@ -3680,7 +3680,14 @@ func lowerDeclaredMethods(methods: in List[MFunc], className: in String, ctx: in
     addParamRows(t, sh, m.paramNames, m.params.count)
     val mRow = addMethodDef(
       t,
-      MethodDefRow(rva = mRva, implFlags = 0, flags = m.flags, name = sName2, signature = bMSig, paramList = fp)
+      MethodDefRow(
+        rva = mRva,
+        implFlags = 0,
+        flags = m.flags,
+        name = sName2,
+        signature = bMSig,
+        paramList = fp
+      )
     )
     recordPredictedMethodRow(ctx, className, m.name, m.params.count, mRow)
     mi = mi + 1
