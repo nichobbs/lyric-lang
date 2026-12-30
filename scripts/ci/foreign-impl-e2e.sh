@@ -172,9 +172,7 @@ func boxedLine(): Unit {
   Console.println(toString(number.peek()))
 }
 EOF
-  # Native does not lower a type test of an interface value yet (#10480).
-  if [ "${2:-}" != "no-type-test" ]; then
-    cat >> "$1" <<'EOF'
+  cat >> "$1" <<'EOF'
 
 func describe(g: in Greeter): String {
   match g {
@@ -183,14 +181,6 @@ func describe(g: in Greeter): String {
   }
 }
 EOF
-  else
-    cat >> "$1" <<'EOF'
-
-func describe(g: in Greeter): String {
-  if g == asGreeter(Tag(label = "a")) { "is a" } else { "no" }
-}
-EOF
-  fi
 }
 
 cat > "$work/expected" <<'EOF'
@@ -265,10 +255,6 @@ output_assembly = "FiApp.dll"
 "Fi.Lib" = { path = "../lib" }
 TOML
 
-cp -R "$work/one" "$work/one-native"
-cp -R "$work/dep" "$work/dep-native"
-write_app "$work/one-native/app/app.l" no-type-test
-write_app "$work/dep-native/app/app/app.l" no-type-test
 
 fail=0
 run() {
@@ -283,14 +269,6 @@ run() {
 }
 for t in "${targets[@]}"; do
   one="$work/one"; dep="$work/dep"
-  if [ "$t" = "native" ]; then
-    one="$work/one-native"; dep="$work/dep-native"
-    if out="$("$lyric_bin" run --manifest "$work/one/lyric.toml" --target native 2>&1)" || ! grep -qw N0007 <<<"$out"; then
-      echo "FAIL: a type test of an interface value on native must report N0007 (#10480):"; echo "$out"; fail=1
-    else
-      echo "PASS: a type test of an interface value on native reports N0007"
-    fi
-  fi
   run "foreign impl in one project" "$one/lyric.toml" "$t"
   if [ "$t" != "native" ] && ! "$lyric_bin" build --manifest "$dep/lib/lyric.toml" --target "$t" >"$work/lib.$t.log" 2>&1; then
     echo "FAIL: the library did not build on $t"; cat "$work/lib.$t.log"; fail=1; continue
