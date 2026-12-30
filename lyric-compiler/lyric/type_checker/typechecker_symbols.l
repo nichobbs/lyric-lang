@@ -881,6 +881,9 @@ pub record SymbolTable {
   /// One entry per `buildEqShape` call in progress: the nesting across the
   /// record and array sites it builds, which restart their own depth.
   eqShapeNesting: List[Int]
+  /// One entry while a pipeline helper is being written (`showHelperFor`, `eqHelperFor`): its file gets
+  /// `import Std.Collections` added, so a `List`, `Map` or `Set` the checked file does not import can be spelled.
+  helperSpelling: List[Bool]
   /// One entry per value-generic function body being checked (D167 item 6):
   /// an array whose length is a value generic parameter has no length there,
   /// and each specialisation is checked again with the length bound.
@@ -1264,6 +1267,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     arrayEqSites = newMap(),
     wrapEqSites = newMap(),
     eqShapeNesting = newList(),
+    helperSpelling = newList(),
     valueGenericBodies = newList(),
     rangeCheckSites = newMap(),
     rangeCompoundSites = newMap(),

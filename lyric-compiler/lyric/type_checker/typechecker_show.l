@@ -106,13 +106,23 @@ func recordShowOperand(tbl: in SymbolTable, t: in Type, e: in Expr): Unit {
 /// `showHelperName` for the pipeline (D1093): the function rendering `t`, which a monomorphised instance
 /// stringifies at a type the checker saw only as a parameter.
 pub func showHelperFor(tbl: in SymbolTable, t: in Type): Option[String] {
-  showHelperName(tbl, t)
+  tbl.helperSpelling.add(true)
+  val name = showHelperName(tbl, t)
+  tbl.helperSpelling.removeAt(tbl.helperSpelling.count - 1)
+  name
 }
 
 /// The name of the function comparing two values of type `t` (`a == b`), creating it on first use: a monomorphised
 /// instance compares at a type the checker saw only as a parameter.  None when the host's own comparison is already right
 /// (`t` needs no `EqShape` and is no applied record), when `t` has no finite shape, or when `t` cannot be spelled.
 pub func eqHelperFor(tbl: in SymbolTable, t: in Type): Option[String] {
+  tbl.helperSpelling.add(true)
+  val name = eqHelperName(tbl, t)
+  tbl.helperSpelling.removeAt(tbl.helperSpelling.count - 1)
+  name
+}
+
+func eqHelperName(tbl: in SymbolTable, t: in Type): Option[String] {
   val ut = unrefine(t)
   val applied = match ut {
     case TyUser(_, _, targs) -> targs.count > 0 and isStructuralEqRecord(tbl, ut)

@@ -164,6 +164,11 @@ clang -O1 -g -fsanitize=address -Wno-override-module "$work/s_tir.ll" lyric-rt/b
 diff -u "$work/s_tir.out" "$work/s_asan.out"
 echo "generic == at shape-compared types under AddressSanitizer: clean"
 
+# `toString` of a consumer's record through a library's generics, a `List` among them (#8652).
+"$lyric_bin" build --manifest scripts/ci/xpkg-show/lyric.toml --target native -o "$work/xs" >/dev/null
+printf 'P(x = 1)\n[P(x = 2)]\nWrap(value = P(x = 3))\nSome(value = P(x = 4))\n(P(x = 5), a)\n' | diff -u - <("$work/xs")
+echo "xpkg-show: output as specified"
+
 # `List[T].toList()` (docs/70 phase 3c, D918): a shallow copy lowered from TIR, so later writes to either list do not reach the
 # other, then the same IR under AddressSanitizer.
 lsrc=scripts/ci/native-via-tir/listtolist.l

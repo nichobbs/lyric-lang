@@ -221,6 +221,11 @@ check_fixture recordeqgeneric "2 of 2" 'true\nfalse\n'
 check_fixture recordeqargs "9 of 9" 'true\ntrue\nfalse\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\n'
 # `==` through a type parameter at a tuple, union, distinct type or array, alone or in a generic record (#10245).
 check_fixture shapeeqargs "14 of 14" 'true\nfalse\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\n'
+
+# `toString` of a consumer's record through a library's generics, a `List` among them (#8652).
+"$lyric_bin" build --manifest scripts/ci/xpkg-show/lyric.toml --target jvm -o "$work/xs.jar" >/dev/null
+printf 'P(x = 1)\n[P(x = 2)]\nWrap(value = P(x = 3))\nSome(value = P(x = 4))\n(P(x = 5), a)\n' | diff -u - <(java -jar "$work/xs.jar")
+echo "xpkg-show: output as specified"
 # A function that returns `Never` and calls of one in a branch (D1114).
 check_fixture nevers "4 of 4" '42\nok5\n'
 # `String + Char` and the checked narrowings to `Char` (D1056).
@@ -349,8 +354,8 @@ check_fixture kinds "3 of 3" 'get\n'
 check_fixture selfimpl "3 of 3" '3\n1\n4\n'
 # Structural `toString` (docs/70 phase 3c, D1034): the synthesised rendering functions are typed functions in the TIR.
 check_fixture structtostring "7 of 7" 'p=Point(x = 1, name = a)\nCircle(r = 1.5)\nPair(a = 1, b = 2)\nNothing\nGreen\n[1, 2]\nBox(v = Point(x = 1, name = a))\nc=Red\n'
-# Structural `toString` of a generic function's instance (D1093): `showIt[T]` at a record and an `Int`.
-check_fixture structtostring_generic "10 of 10" 'P(x = 1, y = 2)\n[1, 2]\nSome(value = 1)\n5\n(1, a)\n<P(x = 3, y = 4)|P(x = 3, y = 4)>\n'
+# Structural `toString` of a generic function's instance (D1093): `showIt[T]` at a record and an `Int`.  The `List` instance takes a renderer too (#8652).
+check_fixture structtostring_generic "11 of 11" 'P(x = 1, y = 2)\n[1, 2]\nSome(value = 1)\n5\n(1, a)\n<P(x = 3, y = 4)|P(x = 3, y = 4)>\n'
 # Instances of a generic that is not the first of an overload set, Std.Core's `Option` and `Result` predicates and `unwrapOr`, and
 # `inout` arguments of a method and an `impl` member, and methods overloaded by parameter count (docs/70 phase 4b part 13, D1260).
 check_fixture overloads "9 of 9" '1\n2\n1\n1114\nw\n7\nw2\n10\n101\n103\n'

@@ -33,13 +33,13 @@ func checkerPrimOf(k: in TirT.TPrimKind): PrimType {
 /// The `Std.Collections` name (`List`, `Map`, `Set`) of the host type a collection is on a target: its extern type in
 /// `Std.CollectionsHost`, whose TIR type is the host's.  None for any other host type.
 pub func collectionNameOfHost(host: in String): Option[String] {
-  if host == "System.Collections.Generic.List`1" or host == "java.util.ArrayList" {
+  if host == "System.Collections.Generic.List`1" or host == "java.util.ArrayList" or host == "java.util.ArrayList`1" {
     return Some(value = "List")
   }
-  if host == "System.Collections.Generic.Dictionary`2" or host == "java.util.HashMap" {
+  if host == "System.Collections.Generic.Dictionary`2" or host == "java.util.HashMap" or host == "java.util.HashMap`2" {
     return Some(value = "Map")
   }
-  if host == "System.Collections.Generic.HashSet`1" or host == "java.util.HashSet" {
+  if host == "System.Collections.Generic.HashSet`1" or host == "java.util.HashSet" or host == "java.util.HashSet`1" {
     return Some(value = "Set")
   }
   None
