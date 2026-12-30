@@ -451,8 +451,8 @@ pub func memberSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile
 /// The `impl` blocks of `file` as TIR (#7791, D860): each block's DefPath symbol, its own type parameters, the
 /// target type and the interface with its arguments, all written over `TParam(owner = the block's symbol, i)`,
 /// and the members it declares (`membersByBlock`: the symbols of its built members, keyed by the checker's
-/// `implOwnerKey`).  A block with no member has no symbol of its own and is left out, as is one whose types
-/// cannot be converted: a pass that needs the block then finds the interface through its members' paths.
+/// `implOwnerKey`).  A block whose types cannot be converted is left out: a pass that needs it then finds the
+/// interface through its members' paths.
 pub func buildImplDecls(
   ctx: in TyConvCtx,
   tbl: in SymbolTable,
@@ -465,11 +465,9 @@ pub func buildImplDecls(
     match it.kind {
       case IImpl(decl) -> {
         val members = match mapGet(membersByBlock, implOwnerKey(decl)) { case Some(ms) -> ms; case None -> newList() }
-        if members.count > 0 {
-          match buildImplDecl(tbl, pkg, decl, members) {
-            case Some(d) -> res.add(d)
-            case None -> ()
-          }
+        match buildImplDecl(tbl, pkg, decl, members) {
+          case Some(d) -> res.add(d)
+          case None -> ()
         }
       }
       case _ -> ()

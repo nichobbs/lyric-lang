@@ -662,6 +662,8 @@ pub record CodegenCtx {
   /// `Pkg.name` and wire members by `Pkg.Wire.member`.
   headerFns: Map[String, TFnDecl] = newMap()
   headerImplFns: Map[String, TFnDecl] = newMap()
+  /// The `impl` blocks of the build's own packages, by package name (`noteHeaderDeclsMsil`).
+  headerImpls: Map[String, List[TImplDecl]] = newMap()
   headerExternFns: Map[String, TExternFuncDecl] = newMap()
   headerVals: Map[String, Ty] = newMap()
   headerWireTys: Map[String, Ty] = newMap()
@@ -6540,11 +6542,16 @@ record MemberSig {
 /// The class type parameters an `impl` member is written over, read from its receiver (`fn.params[0]`): the owner of the
 /// receiver's type arguments is the declaration the member's `TParam`s name, and each is the class's parameter at its position.
 func implVarsOf(fn: in TFnDecl): HeaderVars {
-  val noVars = HeaderVars(owner = -999, varIndex = newList())
   if fn.params.count == 0 {
-    return noVars
+    return HeaderVars(owner = -999, varIndex = newList())
   }
-  match fn.params[0].local.ty {
+  implVarsOfTarget(fn.params[0].local.ty)
+}
+
+/// The class type parameters of an `impl` whose target is `target`: each `TParam` among the target's type arguments is the
+/// class's parameter at its position among them.
+func implVarsOfTarget(target: in Ty): HeaderVars {
+  match target {
     case TNamed(_, rargs) -> {
       var owner = -999
       val ix: List[Int] = newList()
@@ -6564,7 +6571,7 @@ func implVarsOf(fn: in TFnDecl): HeaderVars {
       }
       HeaderVars(owner = owner, varIndex = ix)
     }
-    case _ -> noVars
+    case _ -> HeaderVars(owner = -999, varIndex = newList())
   }
 }
 
@@ -23748,22 +23755,46 @@ func implIfaceIsExternalClr(cctx: in CodegenCtx, decl: in ImplDecl, pkgName: in 
   }
 }
 
-// Convert a Lyric `decl.iface.args` (the iface's type-argument list, as
-// `List[TypeArg]`) to `List[MsilType]` for use with `buildGenericInstBlobWithCtx`.
-// `None` is returned when any arg can't be lowered (e.g. an associated-type
-// or value argument that the v1 cut doesn't carry through).
+// The interface's type arguments of the `impl` block `decl`, over the class type parameters of its target, for use with
+// `buildGenericInstBlobWithCtx`.  They come from the block's typed declaration, matched by source span.  `None` when an
+// argument is a value, which no interface declares.
 func lowerImplIfaceTypeArgsMsil(cctx: in CodegenCtx, decl: in ImplDecl, pkgName: in String): Option[List[MsilType]] {
-  val args = decl.iface.args
-  val tys: List[MsilType] = newList()
-  var i = 0
-  while i < args.count {
-    match args[i] {
-      case TAType(te) -> tys.add(typeExprToMsilCtx(cctx, te, pkgName))
+  for a in decl.iface.args {
+    match a {
       case TAValue(_) -> return None
+      case TAType(_) -> ()
     }
-    i = i + 1
+  }
+  val tys: List[MsilType] = newList()
+  if decl.iface.args.count == 0 {
+    return Some(value = tys)
+  }
+  val im = headerImplOfMsil(cctx, decl, pkgName)
+  val vars = implVarsOfTarget(im.target)
+  for a in im.ifaceArgs {
+    tys.add(msilHeaderTy(cctx, a, pkgName, vars))
   }
   Some(value = tys)
+}
+
+/// The typed declaration of the `impl` block `decl` of the package `pkgName`.
+func headerImplOfMsil(cctx: in CodegenCtx, decl: in ImplDecl, pkgName: in String): TImplDecl {
+  match mapGet(cctx.headerImpls, pkgName) {
+    case Some(impls) -> {
+      for im in impls {
+        if spanEqMsil(im.span, decl.span) {
+          return im
+        }
+      }
+    }
+    case None -> ()
+  }
+  panic("error[I0037]: msil headers: no typed declaration for an impl of " + pkgName)
+}
+
+func spanEqMsil(a: in Span, b: in Span): Bool {
+  a.startPos.offset == b.startPos.offset and a.endPos.offset == b.endPos.offset and
+    a.startPos.fileId == b.startPos.fileId
 }
 
 // Build a TypeSpec for a closed generic instantiation of an external iface
@@ -23998,12 +24029,14 @@ pub func collectImplEntriesMsil(cctx: in CodegenCtx, file: in SourceFile, pkgNam
           }
         }
         val inBundleIfaceArgs: List[MsilType] = newList()
-        if not isExternal and decl.iface.args.count > 0 {
-          for ia in decl.iface.args {
-            match ia {
-              case TAType(te) -> inBundleIfaceArgs.add(memberTypeExprToMsil(cctx, te, pkgName, targetGenerics))
-              case TAValue(_) -> inBundleIfaceArgs.add(MObject)
+        if not isExternal {
+          match lowerImplIfaceTypeArgsMsil(cctx, decl, pkgName) {
+            case Some(argTys) -> {
+              for t in argTys {
+                inBundleIfaceArgs.add(t)
+              }
             }
+            case None -> panic("error[I0037]: msil headers: an impl of " + pkgName + " with a value interface argument")
           }
         }
         cctx.implEntries.add(
