@@ -41,7 +41,6 @@ import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
 import Lyric.Cfg as Cfg
-import Lyric.AliasRewriter as Aliases
 import Lyric.Weaver as Weaver
 import Lyric.WireExpand as WireExpand
 import Lyric.PluginExpand as PluginExpand
@@ -860,7 +859,7 @@ func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in Stri
     // here: the packages a build does not reach cannot block it.
     val stdCfg = Cfg.applyCfgErasure(nativeFeatures, noFeatures, pr.file)
     // Invariant construction checkers (#7222), as the other bridges add them.
-    val stdFile = synthesizeInvariantCheckers(Aliases.rewriteFile(stdCfg.file))
+    val stdFile = synthesizeInvariantCheckers(stdCfg.file)
     val pkgItems: List[Item] = newList()
     for it in stdFile.items {
       if pipeIsCrossPackageItemProject(it) {
@@ -2877,7 +2876,7 @@ func nativeSourceFrontEnd(
   val noConfigs: Map[String, WireExpand.CollectedConfigTemplate] = newMap()
   // Config-template declarations become `pub record` twins (docs/58 §3); the
   // collection runs over an alias-rewritten copy, as on the managed targets.
-  val shimRewritten = Aliases.rewriteFile(shimFile)
+  val shimRewritten = shimFile
   WireExpand.collectWireTemplates(
     shimRewritten.items,
     dottedPath(shimFile.packageDecl.path),
@@ -3058,7 +3057,7 @@ func nativeProjectFrontEnd(
   var wti = 0
   while wti < cfgFiles.count {
     PluginExpand.collectPluginPackage(cfgFiles[wti], plugins)
-    val wtRewritten = Aliases.rewriteFile(cfgFiles[wti])
+    val wtRewritten = cfgFiles[wti]
     WireExpand.collectWireTemplates(
       wtRewritten.items,
       dottedPath(cfgFiles[wti].packageDecl.path),
@@ -3164,7 +3163,7 @@ func nativeProjectFrontEnd(
       case Some(f) -> f
       case None -> return None
     }
-    templateFiles.add(Aliases.rewriteFile(crossFiles[owi]))
+    templateFiles.add(crossFiles[owi])
     ownFiles0.add(hoistConfigReaders(hoistModuleValInits(resolveConfigFieldAliasesNative(f0, cfgFiles))))
     owi = owi + 1
   }

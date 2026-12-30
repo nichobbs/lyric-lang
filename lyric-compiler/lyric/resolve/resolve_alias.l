@@ -307,6 +307,25 @@ pub func startsWithImportedPackage(fsc: in FileScope, segs: in List[String]): Bo
   false
 }
 
+/// The package `segs` names as a whole qualifier (an alias, a bare import's last segment or a full path the
+/// file imports), or `None`: `A.f` and `P.Q.f` are then the one qualified name of `f`.  A head that also
+/// names an imported type (`import Ui.Session` beside `import Ui.Session.{Session}`) is the package here.
+pub func qualifierPackage(fsc: in FileScope, segs: in List[String]): Option[List[String]] {
+  if segs.count == 0 {
+    return None
+  }
+  var joined = segs[0]
+  var i = 1
+  while i < segs.count {
+    joined = joined + "." + segs[i]
+    i = i + 1
+  }
+  match mapGet(fsc.heads, joined) {
+    case Some(pkg) -> Some(value = splitPackage(pkg))
+    case None -> None
+  }
+}
+
 /// `segs` with a leading import head (`import P as A`, `A.x`; `import L.Geo`,
 /// `Geo.x`) or renamed selective import (`import P.{x as y}`, `y` or `y.z`) of `fsc` replaced by
 /// the package path it names, or `None` when the head is neither.
