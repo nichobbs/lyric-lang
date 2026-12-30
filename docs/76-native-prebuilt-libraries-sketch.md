@@ -620,11 +620,13 @@ its ThinLTO bitcode twin `libLyric.Stdlib.lto.a`, and a `<Pkg>.lyri` and
 all packages and splits the module into objects, so generic instances and
 literals are copied into each object that uses them.
 
-A native build uses the set in `lib/native-std/` beside the compiler (or in
+A release archive carries one set per supported triple, `wasm32-wasip1` included (Q-NP-006, D1583), all built by the
+archive's own compiler and its host's clang (Apple clang has no WebAssembly backend, so a macOS release uses
+Homebrew's `llvm@23`, the LLVM of the pinned wasi-sdk, for that one set). A native build uses the set in `lib/native-std/` beside the compiler (or in
 `LYRIC_NATIVE_STDLIB_DIR`) through the N-P1 path: the checker reads `Std.*` from
 the interfaces, generics are specialised from carried bodies, and only the
 program's import closure is loaded and initialised. Setting `LYRIC_STD_PATH`
-compiles the stdlib from source instead, as do wasm32 and shaped
+compiles the stdlib from source instead, as do shaped
 (`--shape`) builds and any triple with no set. A set that is incomplete, or was
 written by another compiler, is `B0070`. Each record holds the SHA-256 of both
 archives (`archive_sha256`, `lto_archive_sha256`), and the one a build links
@@ -646,8 +648,8 @@ Where this differs from §7:
   closure reaches it compiles the whole standard library from source. No
   standard library package is `source_only` (`Std.Buffer` was until #10368, and
   `native-stdlib-prebuilt-e2e.sh` checks it).
-- **Scope.** A release archive carries only its own host triple. wasm32 and
-  cross triples compile from source until N-P4, so releases keep `lib/std/`.
+- **Scope.** Every release archive carries a set for each supported triple; shaped builds still compile from source,
+  so releases keep `lib/std/`.
 - **Unbuildable packages.** The .NET-only kernels and what wraps them
   (`Std.Format`, `Std.FormatHost`, `Std.Regex`, `Std.RegexSafe`,
   `Std.RegexHost`, `Std.UnicodeHost`) are not in the set. A source build only

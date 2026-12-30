@@ -94,6 +94,8 @@ if [ ! -x "$lyric_bin" ]; then
 fi
 export WASI_SDK_PATH="$wasi_dir" WASMTIME="$wasmtime_dir/wasmtime"
 export LYRIC_RT_WASM32_PATH="$PWD/lyric-rt/build-wasm32-wasi/lyric_rt.a"
+# The prebuilt standard library a release ships for wasm32 (docs/76 §7).
+LYRIC_BIN="$lyric_bin" bash scripts/ci/native-stdlib-wasm32-e2e.sh
 LYRIC_LOAD_COMPILER=1 "$lyric_bin" test lyric-compiler/lyric/llvm_wasm32_self_test.l
 # The in-memory WASI filesystem behind the module shape's preopened root (no toolchain needed).
 node --test lyric-compiler/lyric/wasm/memfs_test.mjs

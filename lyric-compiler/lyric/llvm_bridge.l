@@ -709,6 +709,10 @@ pub func normalizeNativeTriple(triple: in String): String {
 /// `darwin`/`macosx`), so that a set built on one machine is found on another (docs/76 §12.3).
 pub func nativeStdlibTriple(triple: in String): String {
   val t = normalizeNativeTriple(triple)
+  // Every wasm32 spelling is the one WASI target (`wasm32-wasi`, `wasm32-unknown-wasip1`).
+  if Str.startsWith(t, "wasm32") {
+    return "wasm32-wasip1"
+  }
   val parts = Str.split(t, "-")
   if parts.length >= 3 and parts[1] == "apple" and (Str.startsWith(parts[2], "darwin") or Str.startsWith(parts[2], "macos")) {
     return (if parts[0] == "aarch64" { "arm64" } else { parts[0] }) + "-apple-darwin"
@@ -6513,7 +6517,7 @@ func nativeStdlibRoot(): String {
 }
 
 /// The directory of the prebuilt standard library a build for `triple` with output `shape` uses, or "" when it
-/// compiles the standard library from source: a wasm32 or shaped build, or a triple with no prebuilt set.
+/// compiles the standard library from source: a shaped build, or a triple with no prebuilt set.
 func nativeStdlibDirFor(triple: in String, shape: in String): String {
   if shape.length > 0 {
     return ""
@@ -6523,7 +6527,7 @@ func nativeStdlibDirFor(triple: in String, shape: in String): String {
     effTriple = normalizeNativeTriple(detectHostTriple())
   }
   val root = nativeStdlibRoot()
-  if root.length == 0 or effTriple.length == 0 or isWasmTriple(effTriple) {
+  if root.length == 0 or effTriple.length == 0 {
     return ""
   }
   val dir = Path.join(root, nativeStdlibTriple(effTriple))
@@ -6626,10 +6630,6 @@ pub func buildNativeStdlibArchives(
   var effTriple = normalizeNativeTriple(triple)
   if effTriple.length == 0 {
     effTriple = normalizeNativeTriple(detectHostTriple())
-  }
-  if isWasmTriple(effTriple) {
-    Console.error("error[B0070]: a prebuilt standard library is not built for " + effTriple + " (docs/76 section 12)")
-    return false
   }
   if stdlibFiles.count == 0 {
     Console.error("error[B0070]: there are no standard library sources to build")

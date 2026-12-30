@@ -1999,7 +1999,7 @@ Reported against the file at fault (`<path>: error[B0013] line:col: ...`) before
 | `B0062` | A shim's `@wasmImport("npm:<package>")` binds a name the installed package does not export (or the package cannot be loaded under `node`); the message lists the exports it has. |
 | `B0063` | A shim in `_extern_npm/` lost its `@axiom("from npm <name> ...")` header; restore will not treat it as the shim for that package. |
 | `B0064` | A project package imports `@wasmImport("npm:<package>")` for a package `[npm]` does not declare. |
-| `B0070` | The prebuilt native standard library (`lib/native-std/<triple>/`) is incomplete or was written by another compiler, or cannot be built for the triple asked for (docs/76 §12.3). Reinstall the compiler, or set `LYRIC_STD_PATH` to compile the standard library from source. |
+| `B0070` | The prebuilt native standard library (`lib/native-std/<triple>/`) is incomplete or was written by another compiler (docs/76 §12.3). Reinstall the compiler, or set `LYRIC_STD_PATH` to compile the standard library from source. |
 
 ### Bench (B-series)
 
