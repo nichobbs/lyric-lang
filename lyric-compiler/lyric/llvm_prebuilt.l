@@ -37,11 +37,15 @@ pub record NativeDeclRef {
 
 pub record NativeDependency {
   pkg: String
+  /// The dependency's version when the library was compiled; "" when it declares none.
+  version: String = ""
   decls: List[NativeDeclRef]
 }
 
 pub record NativeBuildRecord {
   pkg: String
+  /// The library's version; "" for a package that declares none, the standard library included.
+  version: String = ""
   rtAbi: Int
   nativeAbi: Int
   /// The SHA-256 of the `.lyri` and of the archive written with this record: a file taken from another build of the
@@ -90,7 +94,9 @@ func quotedList(xs: in List[String]): String {
 }
 
 pub func renderNativeRecord(r: in NativeBuildRecord): String {
-  var text = "format = " + toString(nativeRecordFormat) + "\n" + "package = " + quoted(r.pkg) + "\n" + "rt_abi = " +
+  var text = "format = " + toString(nativeRecordFormat) + "\n" + "package = " + quoted(r.pkg) + "\n" +
+    (if r.version.length > 0 { "version = " + quoted(r.version) + "\n" } else { "" }) +
+    "rt_abi = " +
     toString(r.rtAbi) +
     "\n" +
     "native_abi = " +
@@ -133,7 +139,11 @@ pub func renderNativeRecord(r: in NativeBuildRecord): String {
     for d in dep.decls {
       entries.add(d.key + "=" + d.hash)
     }
-    text = text + "\n[[depends]]\npackage = " + quoted(dep.pkg) + "\ndeclarations = " + quotedList(entries) + "\n"
+    text = text + "\n[[depends]]\npackage = " + quoted(dep.pkg) + "\n" +
+      (if dep.version.length > 0 { "version = " + quoted(dep.version) + "\n" } else { "" }) +
+      "declarations = " +
+      quotedList(entries) +
+      "\n"
   }
   text
 }
@@ -215,6 +225,8 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
   val depends: List[NativeDependency] = newList()
   var table = ""
   var depPkg = ""
+  var depVersion = ""
+  var version = ""
   var dtorType = ""
   val lines = Str.split(text, "\n")
   var n = 0
@@ -226,6 +238,7 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
     }
     if Str.startsWith(line, "[[") {
       table = line
+      depVersion = ""
       if table != "[[native_dtor]]" and table != "[[depends]]" {
         return Err(error = "unknown table " + line)
       }
@@ -239,6 +252,8 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
     if table == "[[depends]]" {
       if key == "package" {
         depPkg = match parseString(value) { case Some(s) -> s; case None -> return Err(error = bad) }
+      } else if key == "version" {
+        depVersion = match parseString(value) { case Some(s) -> s; case None -> return Err(error = bad) }
       } else if key == "declarations" {
         val entries = match parseList(value) { case Some(l) -> l; case None -> return Err(error = bad) }
         val decls: List[NativeDeclRef] = newList()
@@ -248,7 +263,7 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
             case None -> return Err(error = bad)
           }
         }
-        depends.add(NativeDependency(pkg = depPkg, decls = decls))
+        depends.add(NativeDependency(pkg = depPkg, version = depVersion, decls = decls))
       } else {
         return Err(error = "unknown key '" + key + "' in [[depends]]")
       }
@@ -265,6 +280,8 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
       format = match Parse.parseOptInt(value) { case Some(v) -> v; case None -> return Err(error = bad) }
     } else if key == "package" {
       pkg = match parseString(value) { case Some(s) -> s; case None -> return Err(error = bad) }
+    } else if key == "version" {
+      version = match parseString(value) { case Some(s) -> s; case None -> return Err(error = bad) }
     } else if key == "rt_abi" {
       rtAbi = match Parse.parseOptInt(value) { case Some(v) -> v; case None -> return Err(error = bad) }
     } else if key == "native_abi" {
@@ -304,6 +321,7 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
   Ok(
     value = NativeBuildRecord(
       pkg = pkg,
+      version = version,
       rtAbi = rtAbi,
       nativeAbi = nativeAbi,
       llvmMajor = llvmMajor,
@@ -518,6 +536,8 @@ pub record NativeDepIface {
   iface: Iface
   interner: DefPathInterner
   hashes: Map[String, String]
+  /// The dependency's version, "" when unknown.
+  version: String = ""
 }
 
 pub func nativeDepIface(bytes: in slice[Byte]): Result[NativeDepIface, String] {
@@ -573,7 +593,10 @@ pub func referencedDependencies(
   val result: List[NativeDependency] = newList()
   for pkg in pkgs {
     match mapGet(byPkg, pkg) {
-      case Some(l) -> result.add(NativeDependency(pkg = pkg, decls = l))
+      case Some(l) -> {
+        val version = match mapGet(deps, pkg) { case Some(dep) -> dep.version; case None -> "" }
+        result.add(NativeDependency(pkg = pkg, version = version, decls = l))
+      }
       case None -> ()
     }
   }
@@ -639,8 +662,8 @@ pub func dependencyDriftErrors(
         }
       }
       case None -> errors.add(
-        "error[B0068]: the prebuilt library '" + r.pkg + "' depends on '" + d.pkg +
-          "', which this build does not have"
+        "error[B0068]: the prebuilt library '" + r.pkg + "' depends on " + atVersion(d.pkg, d.version) +
+          ", which this build does not have"
       )
     }
   }
@@ -665,20 +688,34 @@ func declarationDriftErrors(library: in String, d: in NativeDependency, dep: in 
   val errors: List[String] = newList()
   for declared in d.decls {
     match mapGet(dep.hashes, declared.key) {
-      case Some(h) -> if h != declared.hash { errors.add(driftError(library, d.pkg, declared.key, "has changed")) }
-      case None -> errors.add(driftError(library, d.pkg, declared.key, "is no longer declared"))
+      case Some(h) -> if h != declared.hash { errors.add(driftError(library, d, dep, declared.key, "has changed")) }
+      case None -> errors.add(driftError(library, d, dep, declared.key, "is no longer declared"))
     }
   }
   errors
 }
 
-func driftError(library: in String, pkg: in String, key: in String, what: in String): String {
-  "error[B0068]: the prebuilt library '" + library + "' was compiled against '" + key + "' of '" + pkg + "', which " +
+func atVersion(pkg: in String, version: in String): String {
+  if version.length > 0 {
+    "'" + pkg + "' " + version
+  } else {
+    "'" + pkg + "'"
+  }
+}
+
+func driftError(
+  library: in String, d: in NativeDependency, dep: in NativeDepIface, key: in String, what: in String
+): String {
+  val here = if dep.version.length > 0 { " (this build has " + atVersion(d.pkg, dep.version) + ")" } else { "" }
+  "error[B0068]: the prebuilt library '" + library + "' was compiled against '" + key + "' of " +
+    atVersion(d.pkg, d.version) +
+    ", which " +
     what +
+    here +
     "; rebuild '" +
     library +
     "' against the restored '" +
-    pkg +
+    d.pkg +
     "', or restore the version it was built against"
 }
 
@@ -736,7 +773,7 @@ pub func loadPrebuiltPackage(dir: in String, name: in String): Result[PrebuiltPa
         archive = archive,
         bytes = bytes,
         buildRecord = buildRecord,
-        dep = dep
+        dep = dep.copy(version = buildRecord.version)
       )
     )
     case Err(why) -> Err(error = loadError(name, ifacePath + ": " + why))

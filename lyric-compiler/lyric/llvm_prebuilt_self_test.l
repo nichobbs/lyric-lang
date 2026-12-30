@@ -23,9 +23,10 @@ func sample(): NativeBuildRecord {
   val refs: List[NativeDeclRef] = newList()
   refs.add(NativeDeclRef(key = "Dep::f(Int,Int)", hash = "abc"))
   val deps: List[NativeDependency] = newList()
-  deps.add(NativeDependency(pkg = "Dep", decls = refs))
+  deps.add(NativeDependency(pkg = "Dep", version = "1.2.0", decls = refs))
   NativeBuildRecord(
     pkg = "Lib",
+    version = "2.1.0",
     rtAbi = 1,
     nativeAbi = 1,
     interfaceHash = "1f",
@@ -49,6 +50,8 @@ test "a build record reads back as written" {
       assertEqual(r.compiler, "0.1.0 \"quoted\" \\ back", "quotes and backslashes")
       assertEqual(r.depends[0].decls[0].key, "Dep::f(Int,Int)", "the declaration key")
       assertEqual(r.dtors[0].symbol, "close_handle", "the destructor symbol")
+      assertEqual(r.version, "2.1.0", "the library version")
+      assertEqual(r.depends[0].version, "1.2.0", "the dependency version")
     }
     case Err(why) -> assertTrue(false, why)
   }
@@ -71,6 +74,49 @@ test "a dependency the build does not have is B0068" {
   val errors = dependencyDriftErrors(sample(), none)
   assertEqualInt(errors.count, 1, "one error")
   assertTrue(Str.contains(errors[0], "B0068"), "the code")
+}
+
+func emptyIface(): Iface {
+  val header = IfHeader(
+    formatVersion = ifaceFormatVersion,
+    pkg = "Dep",
+    builtAgainst = newList(),
+    verification = IfRuntimeChecked,
+    consumerAnnotations = newList(),
+    targets = newList()
+  )
+  Iface(header = header, decls = newList(), reexports = newList(), linkage = newList())
+}
+
+func depAt(version: in String, hash: in String): Map[String, NativeDepIface] {
+  val hashes: Map[String, String] = newMap()
+  hashes["Dep::f(Int,Int)"] = hash
+  val deps: Map[String, NativeDepIface] = newMap()
+  deps["Dep"] = NativeDepIface(
+    iface = emptyIface(),
+    interner = newDefPathInterner(),
+    hashes = hashes,
+    version = version
+  )
+  deps
+}
+
+test "B0068 names the version the library was compiled against and the one this build has" {
+  val none: Map[String, NativeDepIface] = newMap()
+  assertTrue(Str.contains(dependencyDriftErrors(sample(), none)[0], "'Dep' 1.2.0"), "a missing dependency")
+  val changed = dependencyDriftErrors(sample(), depAt("1.3.0", "def"))
+  assertEqualInt(changed.count, 1, "one changed declaration")
+  assertTrue(Str.contains(changed[0], "'Dep' 1.2.0"), changed[0])
+  assertTrue(Str.contains(changed[0], "this build has 'Dep' 1.3.0"), changed[0])
+  val unknown = dependencyDriftErrors(sample(), depAt("", "def"))
+  assertTrue(not Str.contains(unknown[0], "this build has"), unknown[0])
+}
+
+test "a dependency record carries the version of the dependency referenced" {
+  val referenced = one("Dep::f(Int,Int)")
+  val recorded = referencedDependencies(referenced, depAt("1.3.0", "def"))
+  assertEqualInt(recorded.count, 1, "one dependency")
+  assertEqual(recorded[0].version, "1.3.0", "its version")
 }
 
 test "a dependency built from source is left to the check of its interface" {
