@@ -122,6 +122,24 @@ func sigType(h: in SigHeads, te: in TypeExpr): TypeExpr {
   TypeExpr(kind = kind, span = te.span)
 }
 
+// A `where` bound names its interface by the same path, which later passes read off the declaration.
+func sigWhere(h: in SigHeads, wc: in Option[WhereClause]): Option[WhereClause] {
+  match wc {
+    case None -> None
+    case Some(w) -> {
+      val bounds: List[WhereBound] = newList()
+      for b in w.bounds {
+        val cs: List[ConstraintRef] = newList()
+        for c in b.constraints {
+          cs.add(c.copy(head = sigPath(h, c.head), args = sigTypeArgs(h, c.args)))
+        }
+        bounds.add(b.copy(constraints = cs))
+      }
+      Some(value = w.copy(bounds = bounds))
+    }
+  }
+}
+
 func sigFunc(h: in SigHeads, fn: in FunctionDecl): FunctionDecl =
   fn.copy(whereClause = sigWhere(h, fn.whereClause))
 
