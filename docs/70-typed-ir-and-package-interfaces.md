@@ -1172,6 +1172,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - Native reachability walks contract clauses, so the bundled stdlib is no longer elaborated on the AST (D1595).
   - The middle end no longer runs the AST contract elaborator or the body-only rewrites; native reachability reads the typed IR for the calls contract lowering adds (D1596).
   - The invariant-construction, distinct-operator, record, overflow and range rewrites are gone from `pipeCheckFront`, with their passes and checker tables; covariant, show and array lowering remain (D1597).
+  - The render and covariant helpers are appended without rewriting their call sites, which only the typed IR makes (D1598).
 
 3b can run in parallel with 3a; 3c needs 3a.
 
