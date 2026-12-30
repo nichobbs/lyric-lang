@@ -218,6 +218,7 @@ for t in \
   lyric-stdlib/tests/tcp_host_bounded_native_tests.l \
   lyric-stdlib/tests/http_server_host_tests.l \
   lyric-stdlib/tests/http_server_stop_tests.l \
+  lyric-stdlib/tests/http_server_tests.l \
   lyric-stdlib/tests/tcp_host_tests.l \
   lyric-stdlib/tests/tcp_host_tls_tests.l \
   lyric-stdlib/tests/http_timeout_tests.l \
