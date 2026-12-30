@@ -2,8 +2,8 @@
 //!
 //! A direct call of a function of another package of the bundle that has the entry points `Lyric.CallsiteExpand`
 //! appended becomes: bind the arguments, call `__lyric_pre_<f>(args.., site)`, call `__lyric_body_<f>(args..)`.
-//! An `out` argument is passed on unread and an `inout` argument is read for the check and passed on, so only a place that can be read twice with no
-//! effect, and that no later argument can change, is rewritten.
+//! An `out` argument is passed on unread and an `inout` argument is read for the check and passed on, so only a
+//! place that can be read twice with no effect, and that no later argument can change, is rewritten.
 //! A precondition failure then names the caller's site, and no precondition is evaluated twice. A call inside the
 //! callee's package, through an interface or a function value, or of a function without the entries, is left alone
 //! and keeps the callee's own check.
@@ -256,7 +256,7 @@ func stablePlace(p: in TPlace): Bool {
 }
 
 // Every `inout` and `out` place is stable and no argument after it runs code, which could change what the place names.
-func inoutPlacesStable(args: in List[TArg]): Bool {
+func byRefPlacesStable(args: in List[TArg]): Bool {
   var seen = false
   for a in args {
     match a {
@@ -309,7 +309,7 @@ func rewriteCall(c: in Ctx, it: in DefPathInterner, entries: in Map[Int, Entry],
         if packageOf(it, sym) == c.pkg[0] or args.count != entry.body.params.count {
           return e
         }
-        if not inoutPlacesStable(args) {
+        if not byRefPlacesStable(args) {
           return e
         }
         val stmts: List[TStmt] = newList()
