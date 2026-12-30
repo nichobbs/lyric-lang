@@ -109,6 +109,19 @@ pub func checkerTypeOf(tbl: in SymbolTable, t: in TirT.Ty): Option[Type] {
         case None -> None
       }
     }
+    case TirT.TArray(len, e) -> match len {
+      case TirT.ALKnown(n) -> match checkerTypeOf(tbl, e) {
+        case Some(x) -> Some(
+          value = TyArray(
+            size = Some(value = n),
+            element = x,
+            sizeVar = None
+          )
+        )
+        case None -> None
+      }
+      case _ -> None
+    }
     case TirT.TLen(n) -> Some(value = TyLen(n = n))
     case TirT.TExtern(h) -> match collectionNameOfHost(h.name) {
       case Some(nm) -> match symTableStdCollectionsHostTypeId(tbl, nm) {

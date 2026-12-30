@@ -744,11 +744,12 @@ func eqAtRecord(c: in MCtx, e: in TExpr, callee: in Callee, args: in List[TArg])
 }
 
 /// Whether `t`, an instance's type, is one a structural renderer is written for: a record, a union, an enum, a collection, a
-/// tuple or a slice.  A scalar, a `String`, an extern, a function or an array is rendered by the host.
+/// tuple, a slice or an array.  A scalar, a `String`, an extern or a function is rendered by the host.
 func isShowable(t: in Ty): Bool {
   match t {
     case TTuple(_) -> true
     case TSlice(_) -> true
+    case TArray(_, _) -> true
     case TNamed(sym, _) -> not isBuiltinSymbol(sym)
     case TExtern(h) -> isSome(collectionNameOfHost(h.name))
     case _ -> false
