@@ -8988,15 +8988,22 @@ func receiverClassOf(c: in LCtx, t: in Ty): Option[String] {
     case Some(base) -> Some(value = base)
     case None -> match opaqueRecvClass(c, t) {
       case Some(ocls) -> Some(value = ocls)
-      case None -> match t {
-        case TNamed(sym, args) -> match recordClassOf(c.env, sym) {
-          case Some(rcls) -> match valueClassOf(c.env, sym, args) {
-            case Some(v) -> Some(value = v)
-            case None -> Some(value = rcls)
+      case None -> match distinctRecvClass(c, t) {
+        case Some(dcls) -> Some(value = dcls)
+        case None -> match t {
+          case TNamed(sym, args) -> match recordClassOf(c.env, sym) {
+            case Some(rcls) -> match valueClassOf(c.env, sym, args) {
+              case Some(v) -> Some(
+                value = v
+              )
+              case None -> Some(
+                value = rcls
+              )
+            }
+            case None -> None
           }
-          case None -> None
+          case _ -> None
         }
-        case _ -> None
       }
     }
   }

@@ -356,6 +356,8 @@ record NCaseRef {
 /// Registered distinct type: the underlying representation plus the
 /// optional literal range bounds (range subtypes check on construction).
 record NDistinctInfo {
+  /// The package-qualified name of the declaration, whichever package names it.
+  irName: String
   underlying: NType
   hasRange: Bool
   lo: Long
@@ -3255,6 +3257,7 @@ func registerDistinct(
     case _ -> false
   }
   val info = NDistinctInfo(
+    irName = pkg + "." + dd.name,
     underlying = under,
     hasRange = hasRange,
     lo = lo,
@@ -13752,12 +13755,11 @@ func registerDistinctImplVtable(
   fns: in List[NFunc],
 ): Unit {
   // The impl's own package's type of that name before the first one declared anywhere, as for records.
-  val owner = if ctx.distinctDefs.containsKey(pkg + "." + name) { pkg } else { "" }
-  val di = match mapGet(ctx.distinctDefs, if owner == "" { name } else { pkg + "." + name }) {
+  val di = match mapGet(ctx.distinctDefs, pkg + "." + name) {
     case Some(d) -> d
-    case None -> return
+    case None -> match mapGet(ctx.distinctDefs, name) { case Some(d) -> d; case None -> return }
   }
-  val rir = pkg + "." + name
+  val rir = di.irName
   if ctx.ifaceVtables.containsKey(rir + "|" + info.key) {
     return
   }
