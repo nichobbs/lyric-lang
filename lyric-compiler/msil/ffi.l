@@ -170,7 +170,7 @@ pub func clrAssemblyResolvable(typeFqn: in String): Bool {
 // but this hardcoded fallback is what keeps them encoding as VALUETYPE in
 // SDK-less builds.  When a new value-typed extern is added to the kernel, it
 // must be added here too; an omission re-introduces the signature mismatch
-// in SDK-less builds.  `codegen.l::externValueTypeMsil` consults the
+// in SDK-less builds.  The callers in `codegen.l` consult the
 // metadata-derived vtypeSet first and only falls back to this list when no
 // reference pack is available.  The list is kept in lockstep with the
 // `_kernel/` externs by the `clr value-type audit` test in

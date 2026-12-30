@@ -5823,3 +5823,20 @@ test "opaque types, extern funcs and config blocks carry their annotations, symb
   }
   assertEqual(text, "Settings port:Int=8080 ratio:Double=2.5 host:String", "the fields")
 }
+
+test "an impl block with no members keeps its interface arguments (D1667)" {
+  val src = "package App\ninterface Tag[T] {\n}\nrecord R { x: Int }\nrecord Box[T] { v: T }\nimpl Tag[Long] for R {\n}\nimpl[U] Tag[U] for Box[U] {\n}\n"
+  val file = renumberNodeIds(parse(src).file).file
+  val cr = check(file)
+  // The code generators take no generic interface yet (T0217); the typed IR records the blocks all the same.
+  assertEqualInt(cr.diagnostics.count, 2, "one per block")
+  for d in cr.diagnostics {
+    assertEqual(d.code, "T0217", "only the generic-interface refusal")
+  }
+  val members: Map[String, List[SymbolId]] = newMap()
+  val impls = buildImplDecls(newTyConvCtx(cr.symbols), cr.symbols, file, members)
+  assertEqualInt(impls.count, 2, "both member-less blocks are recorded")
+  assertEqualInt(impls[0].ifaceArgs.count, 1, "the concrete block's argument")
+  assertTrue(tyEq(impls[0].ifaceArgs[0], TPrim(kind = TPLong)), "is Long")
+  assertEqualInt(impls[1].ifaceArgs.count, 1, "the generic block's argument")
+}
