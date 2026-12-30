@@ -226,6 +226,7 @@ for t in \
   lyric-stdlib/tests/assert_panics_native_tests.l \
   lyric-stdlib/tests/char_native_tests.l \
   lyric-stdlib/tests/path_tests.l \
+  lyric-compiler/lyric/const_pattern_self_test.l \
   lyric-stdlib/tests/directory_tests.l \
   lyric-stdlib/tests/plugin_manifest_tests.l \
   lyric-stdlib/tests/plugin_sign_tests.l \
@@ -237,6 +238,10 @@ for t in \
   echo "=== $t (--target native) ==="
   "$lyric_bin" test --target native "$t"
 done
+# Std.Format on native (a program, not a test module).
+"$lyric_bin" run --target native lyric-stdlib/tests/format_tests.l
+# A library may name its own packages under `Std.` (lyric-logging's `Std.Logging`).
+LYRIC_BIN="$lyric_bin" bash scripts/ci/native-std-head-package-e2e.sh
 # docs/72 slice 7 (D803): native Std.Http negotiates h2 (nghttpd) and falls back to HTTP/1.x (openssl s_server).
 LYRIC="$lyric_bin" bash scripts/ci/native-h2-client-interop.sh
 # docs/72 slice 7 (D803): the pure-Lyric gRPC client on native.

@@ -12,6 +12,7 @@ func testToHexString(): Unit {
   assertEqual(toHexString(255), "ff", "hex 255")
   assertEqual(toHexString(16), "10", "hex 16")
   assertEqual(toHexString(256), "100", "hex 256")
+  assertEqual(toHexString(-1), "ffffffff", "hex two's complement")
 }
 
 func testToHexStringUpper(): Unit {
@@ -25,6 +26,14 @@ func testFormatFixed(): Unit {
   assertEqual(formatFixed(1.0, 4), "1.0000", "fixed 4dp")
   assertEqual(formatFixed(0.0, 0), "0", "fixed 0dp")
   assertEqual(formatFixed(100.5, 1), "100.5", "fixed 1dp 100.5")
+  // The exact binary value is rounded half to even, and the sign of a negative that rounds to zero is kept.
+  assertEqual(formatFixed(2.5, 0), "2", "fixed half to even")
+  assertEqual(formatFixed(2.675, 2), "2.67", "fixed over the binary value")
+  assertEqual(formatFixed(-0.4, 0), "-0", "fixed negative zero result")
+  assertEqual(formatFixed(-1.25, 1), "-1.2", "fixed negative")
+  assertEqual(formatFixed(1.0 / 0.0, 2), "Infinity", "fixed infinity")
+  assertEqual(formatFixed((0.0 - 1.0) / 0.0, 2), "-Infinity", "fixed negative infinity")
+  assertEqual(formatFixed(0.0 / 0.0, 2), "NaN", "fixed NaN")
 }
 
 func testPadLeft(): Unit {
