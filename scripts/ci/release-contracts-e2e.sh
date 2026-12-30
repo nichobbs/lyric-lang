@@ -973,6 +973,107 @@ for target in "${targets[@]}"; do
   done
 done
 
+# An interface's `requires:` and `ensures:` may call a private helper of the interface's own package, which the
+# implementing package cannot name, on every target and through a built dependency (#9162).
+mkdir -p "$work/iface-dep/lib/src" "$work/iface-dep/app/src"
+cat > "$work/iface-dep/lib/lyric.toml" <<'EOF2'
+[package]
+name = "Lyric.IfaceLib"
+version = "0.1.0"
+
+[project]
+name = "Lyric.IfaceLib"
+
+[project.packages]
+"Iface" = "src/iface.l"
+EOF2
+cat > "$work/iface-dep/lib/src/iface.l" <<'EOF2'
+package Iface
+
+@pure
+func positive(n: Int): Bool {
+  n > 0
+}
+
+@pure
+func small(n: Int): Bool {
+  n < 100
+}
+
+pub interface Store {
+  func put(self: in Self, n: Int): Int
+    requires: positive(n)
+    ensures: small(result)
+}
+EOF2
+cat > "$work/iface-dep/app/lyric.toml" <<'EOF2'
+[package]
+name = "IfaceDep"
+version = "0.1.0"
+
+[project]
+name = "IfaceDep"
+output = "single"
+output_assembly = "IfaceDep.dll"
+
+[project.packages]
+"IfaceDep" = "src/app.l"
+
+[dependencies]
+"Lyric.IfaceLib" = { path = "../lib" }
+EOF2
+for case in "0:PreconditionViolated: IfaceDep.Counter.put requires positive(n)" \
+  "200:PostconditionViolated: IfaceDep.Counter.put ensures small(result)"; do
+  arg="${case%%:*}"
+  expected="${case#*:}"
+  cat > "$work/iface-dep/app/src/app.l" <<EOF2
+package IfaceDep
+
+import Std.Core
+import Iface
+
+record Counter {
+  base: Int
+}
+
+impl Store for Counter {
+  func put(self: in Counter, n: Int): Int {
+    self.base + n
+  }
+}
+
+func main(): Int {
+  val s: Store = Counter(base = 1)
+  println("ok \${s.put(2)}")
+  println("bad \${s.put($arg)}")
+  return 0
+}
+EOF2
+  for target in "${targets[@]}"; do
+    rm -rf "$work/iface-dep/app/bin"
+    if ! { "$lyric_bin" build --manifest "$work/iface-dep/lib/lyric.toml" &&
+      "$lyric_bin" build --manifest "$work/iface-dep/app/lyric.toml" --target "$target"; } >"$work/build.log" 2>&1; then
+      echo "::error::interface private-helper build failed on --target $target" >&2
+      cat "$work/build.log" >&2
+      fail=1
+      continue
+    fi
+    set +e
+    case "$target" in
+      dotnet) (cd "$work/iface-dep/app/bin" && dotnet exec IfaceDep.dll) >"$work/run.log" 2>&1 ;;
+      jvm) (cd "$work/iface-dep/app/bin" && java -jar IfaceDep.dll) >"$work/run.log" 2>&1 ;;
+      native) (cd "$work/iface-dep/app/bin" && ./IfaceDep.dll) >"$work/run.log" 2>&1 ;;
+    esac
+    status=$?
+    set -e
+    if [[ $status -eq 0 ]] || ! grep -qx "ok 3" "$work/run.log" || ! grep -qF "$expected" "$work/run.log"; then
+      echo "::error::interface private-helper check on --target $target: expected '$expected' (exit $status)" >&2
+      cat "$work/run.log" >&2
+      fail=1
+    fi
+  done
+done
+
 if [[ $fail -ne 0 ]]; then
   exit 1
 fi
