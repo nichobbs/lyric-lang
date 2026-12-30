@@ -86,7 +86,7 @@ pub func errorMessage(e: in RestoredLoadError): String {
 
 /// The oldest package-interface format a consumer reads a library from (D1565): the first to record the package's
 /// imports (D1572).
-pub val requiredInterfaceFormat: Int = 16
+pub val requiredInterfaceFormat: Int = 18
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §2. Embedded resources

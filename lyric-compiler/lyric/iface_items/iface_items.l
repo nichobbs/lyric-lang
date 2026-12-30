@@ -16,7 +16,6 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Parser as Px
 import Lyric.Symbols
-import Lyric.Resolve.{paramsKey}
 import Lyric.Tir
 import Lyric.Tir as TirT
 import Lyric.Iface
@@ -421,75 +420,6 @@ func retOf(c: in ItemsCtx, ret: in Ty): Option[TypeExpr] {
   }
 }
 
-/// The parameter types of the function declared at `key`, as the key spells them, split at the commas outside
-/// brackets: `Box::set(ByrefLib.Box[T],T)` gives `["ByrefLib.Box[T]", "T"]`.  Empty when the key has no list.
-func keyParamSpellings(key: in String): List[String] {
-  val res: List[String] = newList()
-  val last = lastSegment(key)
-  val open = paramListStart(last)
-  if open == last.length or not Str.endsWith(last, ")") {
-    return res
-  }
-  val inner = last.substring(open + 1, last.length - open - 2)
-  var depth = 0
-  var start = 0
-  var i = 0
-  while i < inner.length {
-    val ch = inner.substring(i, 1)
-    if ch == "[" or ch == "(" {
-      depth = depth + 1
-    } else if ch == "]" or ch == ")" {
-      depth = depth - 1
-    } else if ch == "," and depth == 0 {
-      res.add(inner.substring(start, i - start))
-      start = i + 1
-    }
-    i = i + 1
-  }
-  if inner.length > 0 {
-    res.add(inner.substring(start))
-  }
-  res
-}
-
-/// `ps` with each parameter's type spelled as the declaration's DefPath key spells it.  A key records the
-/// spelling the producer's checker gave the parameter types (a lifted method names its receiver by its
-/// qualified path, `ByrefLib.Box[T]`), and the checker of a consumer derives the key of a dependency's function
-/// from the spelling of the items it is given, so the items must spell as the key does for the two to be the
-/// same declaration.  The spelled list is parsed back as parameters; one that does not parse, or does not
-/// render to the same key, leaves the parameters as the types gave them.
-func respelledParams(ps: in List[Param], key: in String): List[Param] {
-  val spelled = keyParamSpellings(key)
-  if spelled.count != ps.count or paramsKey(ps) == "(" + joinWith(spelled, ",") + ")" {
-    return ps
-  }
-  val decls: List[String] = newList()
-  var i = 0
-  while i < spelled.count {
-    decls.add("p" + toString(i) + ": " + spelled[i])
-    i = i + 1
-  }
-  val pr = parse("package K\n\nfunc k(" + joinWith(decls, ", ") + ") {\n}\n")
-  if pr.diagnostics.count > 0 or pr.file.items.count != 1 {
-    return ps
-  }
-  match pr.file.items[0].kind {
-    case IFunc(fn) -> {
-      if fn.params.count != ps.count or paramsKey(fn.params) != "(" + joinWith(spelled, ",") + ")" {
-        return ps
-      }
-      val res: List[Param] = newList()
-      var j = 0
-      while j < ps.count {
-        res.add(ps[j].copy(ty = fn.params[j].ty))
-        j = j + 1
-      }
-      res
-    }
-    case _ -> ps
-  }
-}
-
 // The return type a member writes when it mentions `Self` (format 15, `IfAttrs.retSpelling`), so the member keeps the
 // signature its producer emitted; `resolved` otherwise.
 func writtenRet(spelled: in String, resolved: in Option[TypeExpr]): Option[TypeExpr] {
@@ -509,11 +439,10 @@ func writtenRet(spelled: in String, resolved: in Option[TypeExpr]): Option[TypeE
 func funcOf(c: in ItemsCtx, name: in String, vis: in IfVis, d: in IfDecl): Option[FunctionDecl] {
   match d.detail {
     case IfDFunc(typeParams, params, ret, isAsync, _, isPure, _) -> {
-      val ps0: List[Param] = newList()
+      val ps: List[Param] = newList()
       for p in params {
-        ps0.add(paramOf(c, p))
+        ps.add(paramOf(c, p))
       }
-      val ps = respelledParams(ps0, defPathKey(d.path))
       val anns: List[Annotation] = newList()
       if isPure {
         anns.add(annotation("pure"))

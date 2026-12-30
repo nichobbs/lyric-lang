@@ -1518,7 +1518,7 @@ func rewriteParam(aliases: in AliasEnv, p: in Param): Param {
     mode = p.mode,
     modeExplicit = p.modeExplicit,
     name = p.name,
-    ty = rewriteTypeExpr(aliases.copy(keepTypePaths = true), p.ty),
+    ty = rewriteTypeExpr(aliases, p.ty),
     dflt = d,
     annotations = p.annotations,
     span = p.span

@@ -42,7 +42,8 @@ pub val ifaceMagic3: Int = 73
 /// the printed `pub` aspect, wire and config templates (`IfDTemplate`), and a member's written `Self` return type.
 /// Version 16 records the package's imports, whole imports and selected names (`Iface.imports`, D1572).  Version 17 records
 /// the features and defines the build was made with (`IfHeader.features` and `.defines`, D1655).
-pub val ifaceFormatVersion: Int = 17
+/// Version 18 keys a function by its name and parameter count rather than its parameter types (D1678).
+pub val ifaceFormatVersion: Int = 18
 
 /// The version the hashes that decide whether two builds present the same surface are written at, so a newer format
 /// that adds build information does not make every older dependency look changed.  Raise it only with a change to what

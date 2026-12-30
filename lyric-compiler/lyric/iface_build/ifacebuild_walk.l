@@ -1872,6 +1872,15 @@ pub func isExecutable(file: in SourceFile): Bool {
   false
 }
 
+// `path` as a message names it: its key without the parameter list that tells overloads apart.
+func declaredName(path: in DefPath): String {
+  val key = defPathKey(path)
+  match key.indexOf("(") {
+    case Some(at) -> key.substring(0, at)
+    case None -> key
+  }
+}
+
 /// The `pub` parameter and field defaults of `i` that it records without their expression (`I0015`): a consumer
 /// cannot take such a default.
 func uncarriedPubDefaults(i: in Iface): List[String] {
@@ -1883,14 +1892,14 @@ func uncarriedPubDefaults(i: in Iface): List[String] {
         case IfDFunc(_, params, _, _, _, _, _) -> {
           for p in params {
             if p.hasDefault and not isSome(p.dflt) {
-              res.add("parameter '" + p.name + "' of " + defPathKey(d.path))
+              res.add("parameter '" + p.name + "' of " + declaredName(d.path))
             }
           }
         }
         case IfDRecord(_, fields) -> {
           for f in fields {
             if f.hasDefault and not isSome(f.dflt) {
-              res.add("field '" + f.name + "' of " + defPathKey(d.path))
+              res.add("field '" + f.name + "' of " + declaredName(d.path))
             }
           }
         }

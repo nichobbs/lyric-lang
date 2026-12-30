@@ -1,9 +1,9 @@
-//! The canonical spelling of signature types (D1637).
+//! The canonical spelling of the types that identify an `impl` (D1637, narrowed by D1678).
 //!
-//! A function's `DefPath` carries its parameter types as spelled, an `impl`'s its interface and target, and a
-//! consumer of a package interface reads those spellings back.  A spelling through an import alias or a
-//! renamed import means nothing outside the file that wrote it, so the types that identify a declaration are
-//! spelled by the package path they name.  Paths written any other way stay as written.
+//! An `impl`'s `DefPath` carries its interface and target as spelled, and a package interface's consumer reads those
+//! spellings back, so one written through an import alias or a renamed import is spelled by the package path it names.
+//! `where` bounds are spelled the same way, because later passes read their interface names off the declaration.
+//! Functions are identified by name and parameter count and need no spelling.
 package Lyric.Resolve
 
 import Std.Core
@@ -122,17 +122,11 @@ func sigType(h: in SigHeads, te: in TypeExpr): TypeExpr {
   TypeExpr(kind = kind, span = te.span)
 }
 
-func sigParams(h: in SigHeads, ps: in List[Param]): List[Param] {
-  val res: List[Param] = newList()
-  for p in ps {
-    res.add(p.copy(ty = sigType(h, p.ty)))
-  }
-  res
-}
+func sigFunc(h: in SigHeads, fn: in FunctionDecl): FunctionDecl =
+  fn.copy(whereClause = sigWhere(h, fn.whereClause))
 
-func sigFunc(h: in SigHeads, fn: in FunctionDecl): FunctionDecl = fn.copy(params = sigParams(h, fn.params))
-
-func sigFuncSig(h: in SigHeads, sig: in FunctionSig): FunctionSig = sig.copy(params = sigParams(h, sig.params))
+func sigFuncSig(h: in SigHeads, sig: in FunctionSig): FunctionSig =
+  sig.copy(whereClause = sigWhere(h, sig.whereClause))
 
 func sigRecord(h: in SigHeads, d: in RecordDecl): RecordDecl {
   val ms: List[RecordMember] = newList()
@@ -148,14 +142,12 @@ func sigRecord(h: in SigHeads, d: in RecordDecl): RecordDecl {
 func sigItemKind(h: in SigHeads, kind: in ItemKind): ItemKind {
   match kind {
     case IFunc(fn) -> IFunc(decl = sigFunc(h, fn))
-    case IExternFunc(d) -> IExternFunc(decl = d.copy(params = sigParams(h, d.params)))
     case IRecord(d) -> IRecord(decl = sigRecord(h, d))
     case IExposedRec(d) -> IExposedRec(decl = sigRecord(h, d))
     case IProtected(d) -> {
       val ms: List[ProtectedMember] = newList()
       for m in d.members {
         match m {
-          case PMEntry(e) -> ms.add(PMEntry(entryDecl = e.copy(params = sigParams(h, e.params))))
           case PMFunc(fn) -> ms.add(PMFunc(fn = sigFunc(h, fn)))
           case other -> ms.add(other)
         }
