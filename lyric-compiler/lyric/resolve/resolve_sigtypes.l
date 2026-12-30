@@ -122,6 +122,24 @@ func sigType(h: in SigHeads, te: in TypeExpr): TypeExpr {
   TypeExpr(kind = kind, span = te.span)
 }
 
+// A `where` bound names its interface by the same path, which later passes read off the declaration.
+func sigWhere(h: in SigHeads, wc: in Option[WhereClause]): Option[WhereClause] {
+  match wc {
+    case None -> None
+    case Some(w) -> {
+      val bounds: List[WhereBound] = newList()
+      for b in w.bounds {
+        val cs: List[ConstraintRef] = newList()
+        for c in b.constraints {
+          cs.add(c.copy(head = sigPath(h, c.head), args = sigTypeArgs(h, c.args)))
+        }
+        bounds.add(b.copy(constraints = cs))
+      }
+      Some(value = w.copy(bounds = bounds))
+    }
+  }
+}
+
 func sigParams(h: in SigHeads, ps: in List[Param]): List[Param] {
   val res: List[Param] = newList()
   for p in ps {
@@ -130,9 +148,11 @@ func sigParams(h: in SigHeads, ps: in List[Param]): List[Param] {
   res
 }
 
-func sigFunc(h: in SigHeads, fn: in FunctionDecl): FunctionDecl = fn.copy(params = sigParams(h, fn.params))
+func sigFunc(h: in SigHeads, fn: in FunctionDecl): FunctionDecl =
+  fn.copy(params = sigParams(h, fn.params), whereClause = sigWhere(h, fn.whereClause))
 
-func sigFuncSig(h: in SigHeads, sig: in FunctionSig): FunctionSig = sig.copy(params = sigParams(h, sig.params))
+func sigFuncSig(h: in SigHeads, sig: in FunctionSig): FunctionSig =
+  sig.copy(params = sigParams(h, sig.params), whereClause = sigWhere(h, sig.whereClause))
 
 func sigRecord(h: in SigHeads, d: in RecordDecl): RecordDecl {
   val ms: List[RecordMember] = newList()
@@ -142,7 +162,7 @@ func sigRecord(h: in SigHeads, d: in RecordDecl): RecordDecl {
       case other -> ms.add(other)
     }
   }
-  d.copy(members = ms)
+  d.copy(members = ms, whereClause = sigWhere(h, d.whereClause))
 }
 
 func sigItemKind(h: in SigHeads, kind: in ItemKind): ItemKind {
@@ -160,7 +180,7 @@ func sigItemKind(h: in SigHeads, kind: in ItemKind): ItemKind {
           case other -> ms.add(other)
         }
       }
-      IProtected(decl = d.copy(members = ms))
+      IProtected(decl = d.copy(members = ms, whereClause = sigWhere(h, d.whereClause)))
     }
     case IInterface(d) -> {
       val ms: List[InterfaceMember] = newList()
@@ -171,7 +191,7 @@ func sigItemKind(h: in SigHeads, kind: in ItemKind): ItemKind {
           case other -> ms.add(other)
         }
       }
-      IInterface(decl = d.copy(members = ms))
+      IInterface(decl = d.copy(members = ms, whereClause = sigWhere(h, d.whereClause)))
     }
     case IImpl(d) -> {
       val ms: List[ImplMember] = newList()
@@ -182,7 +202,9 @@ func sigItemKind(h: in SigHeads, kind: in ItemKind): ItemKind {
         }
       }
       val iface = d.iface.copy(head = sigPath(h, d.iface.head), args = sigTypeArgs(h, d.iface.args))
-      IImpl(decl = d.copy(iface = iface, target = sigType(h, d.target), members = ms))
+      IImpl(
+        decl = d.copy(iface = iface, target = sigType(h, d.target), members = ms, whereClause = sigWhere(h, d.whereClause))
+      )
     }
     case IExtern(d) -> {
       val ms: List[ExternMemberDecl] = newList()
@@ -194,12 +216,14 @@ func sigItemKind(h: in SigHeads, kind: in ItemKind): ItemKind {
       }
       IExtern(decl = d.copy(members = ms))
     }
+    case IUnion(d) -> IUnion(decl = d.copy(whereClause = sigWhere(h, d.whereClause)))
+    case IOpaque(d) -> IOpaque(decl = d.copy(whereClause = sigWhere(h, d.whereClause)))
     case other -> other
   }
 }
 
-/// `file` with the types that identify its declarations (parameter types, and the interface and target of an
-/// `impl`) spelled by the package path each import head names, by the imports of the declaring file (D1637).
+/// `file` with the types that identify its declarations (parameter types, the interface and target of an
+/// `impl`, and `where` bounds) spelled by the package path each import head names, by the imports of the declaring file (D1637).
 /// Run before anything reads a `DefPath` off the file.
 pub func canonicalSignatureTypes(file: in SourceFile): SourceFile {
   val perFile: List[SigHeads] = newList()
