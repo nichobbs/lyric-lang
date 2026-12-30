@@ -120,10 +120,12 @@ test "a method of a generic record gets the two entry points as members" {
   var members = 0
   for it in f.items {
     match it.kind {
-      case IRecord(d) -> for m in d.members {
-        match m {
-          case RMFunc(fn) -> if fn.name.startsWith("__lyric_") { members = members + 1 }
-          case _ -> ()
+      case IRecord(d) -> {
+        for m in d.members {
+          match m {
+            case RMFunc(fn) -> if fn.name.startsWith("__lyric_") { members = members + 1 }
+            case _ -> ()
+          }
         }
       }
       case _ -> ()

@@ -14,7 +14,7 @@
 //! `out` parameter out, since it has no value before the body runs.
 //!
 //! Not expanded (they keep the in-callee check only): async generators, functions without a body (`@axiom`,
-//! `@externTarget`), functions whose `requires:` mentions an `out` parameter, and members of types.
+//! `@externTarget`), functions whose `requires:` mentions an `out` parameter, `impl` methods and protected-type members.
 package Lyric.CallsiteExpand
 
 import Std.Core
