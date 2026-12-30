@@ -11435,7 +11435,14 @@ func buildForeignDefaultArg(
   val noParams: List[TParamDecl] = newList()
   val placed = placeClause(env.nextLocal, env.nextNode, noParams, rd.expr)
   val w = newWalker({ x: TExpr -> None }, { x: TExpr -> TExpr(id = x.id, ty = x.ty, span = call.span, kind = x.kind) })
-  match coerceArg(env, walkExpr(w, placed), pty) {
+  val walked = walkExpr(w, placed)
+  // A default typed over the callee's type parameters (`[]` of `List[T]`) takes the parameter's type at this call (#8076).
+  val atCall = if tyMentionsParam(walked.ty) {
+    TExpr(id = walked.id, ty = pty, span = walked.span, kind = walked.kind)
+  } else {
+    walked
+  }
+  match coerceArg(env, atCall, pty) {
     case Some(c) -> Some(value = c)
     case None -> uncoveredExpr(env, call, "a default argument needing a conversion")
   }

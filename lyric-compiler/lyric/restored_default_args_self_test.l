@@ -978,9 +978,10 @@ test "an omitted default the restored interface does not carry is I0017 at compi
   assertTrue(emitOne("Rd.App", passed, Path.join(dir, "pass.jar"), Emitter.Jvm, restored), "passing it builds")
 }
 
-// #8076: defaults whose type names a type parameter or `Self`, and the defaults of a generic `impl`'s methods.
+// #8076: defaults whose type names a type parameter, and the defaults of a generic `impl`'s methods.
 func typedDefaultLib(): String {
-  "package Rd.Lib\n\nimport Std.Core\n\n" +
+  "package Rd.Lib\n\nimport Std.Core\nimport Std.Collections\n\n" +
+    "pub func count[T](a: in T, b: in List[T] = []): Int {\n  b.count\n}\n\n" +
     "pub func pick[T](a: in T, b: in Option[T] = None): T {\n  match b {\n    case Some(v) -> v\n    case None -> a\n  }\n}\n\n" +
     "pub interface Scaled {\n  func scaled(self: in Self, k: in Int = 2): Int\n}\n\n" +
     "pub record Box[T] {\n  item: T\n  size: Int\n}\n\n" +
@@ -989,22 +990,24 @@ func typedDefaultLib(): String {
 
 func typedDefaultApp(): String {
   "package Rd.App\n\nimport Std.Core\nimport Rd.Lib\n\nfunc main(): Unit {\n" +
+    "  println(toString(count(4)))\n" +
     "  println(toString(pick(4)))\n  println(toString(pick(4, Some(5))))\n" +
     "  val b = Box(item = \"x\", size = 7)\n  println(toString(b.scaled()))\n}\n"
 }
 
 func typedDefaultLines(): List[String] {
   val e: List[String] = newList()
+  e.add("0")
   e.add("4")
   e.add("5")
   e.add("21")
   e
 }
 
-test "a restored type-parameter, Self and generic-impl default is filled on dotnet (#8076)" {
+test "a restored type-parameter and generic-impl default is filled on dotnet (#8076)" {
   assertLines("dotnet typed", runRestored("typed", false, typedDefaultLib(), typedDefaultApp()), typedDefaultLines())
 }
 
-test "a restored type-parameter, Self and generic-impl default is filled on the JVM (#8076)" {
+test "a restored type-parameter and generic-impl default is filled on the JVM (#8076)" {
   assertLines("jvm typed", runRestored("typed", true, typedDefaultLib(), typedDefaultApp()), typedDefaultLines())
 }
