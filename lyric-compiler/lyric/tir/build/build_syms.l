@@ -279,19 +279,31 @@ func noteGenericOwnerMethodSym(
   if entry.ownerGenerics.count == 0 {
     return
   }
+  // The owner's parameters lead the member's generic space, bound under the key the signature uses (an
+  // `impl`'s own key, not the type's name).
   val ownerArgs: List[Type] = newList()
+  val names: List[String] = newList()
+  val owners: List[String] = newList()
   for g in entry.ownerGenerics {
-    ownerArgs.add(TyParam(name = g, owner = entry.ownerName))
+    ownerArgs.add(TyParam(name = g, owner = entry.ownerKey))
+    names.add(g)
+    owners.add(entry.ownerKey)
+  }
+  for g in entry.sig.generics {
+    names.add(g)
+  }
+  for o in entry.sig.genericOwners {
+    owners.add(o)
   }
   val openRecv: Type = TyUser(id = ownerId, name = entry.ownerName, args = ownerArgs)
   noteFuncSymN(
     env,
     sym,
-    entry.sig,
+    entry.sig.copy(generics = names, genericOwners = owners),
     Some(value = openRecv),
     recvMode,
     kind,
-    entry.ownerGenerics.count + entry.sig.generics.count
+    names.count
   )
 }
 

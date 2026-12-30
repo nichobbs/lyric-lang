@@ -2280,6 +2280,26 @@ func collectProtectedSpecFuncSigs(
   }
 }
 
+// `file` with only the entry points `Lyric.CallsiteExpand` appends (docs/70 §10.2), and the type aliases their
+// signatures may go through: the pre-middle-end registry has no signature for them, and a caller in another package
+// calls them by key, an `inout` parameter as a place (#10393).  The file's own types are dropped here, so the caller
+// passes `ownAwareExternTypes` of the whole file as the seed.
+func callsiteEntriesOnly(file: in SourceFile): SourceFile {
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IFunc(fn) -> {
+        if Str.startsWith(fn.name, "__lyric_pre_") or Str.startsWith(fn.name, "__lyric_body_") {
+          items.add(it)
+        }
+      }
+      case ITypeAlias(_) -> items.add(it)
+      case _ -> ()
+    }
+  }
+  file.copy(items = items)
+}
+
 // `file` with only its protected types: what `collectFileSigsSeeded` is run
 // over again after the middle end, to register the per-length specialisations
 // of a value-generic protected type (#8149).
@@ -4521,6 +4541,16 @@ pub func compileProjectToJarBundledWithRestored(
   )
   // The per-value classes of a protected type (`Ring__V3`, #8149) exist only after the middle end.
   registerJvmProtectedSpecLayouts(headers, uf, caseReg)
+  // Every package's caller-side entry points (docs/70 §10.2) are registered before any package is generated: a caller
+  // is generated before or after its callee, and only the callee's signature says that an `inout` parameter is a place
+  // reference (#10393).
+  for m in mids {
+    collectFileSigsSeeded(
+      callsiteEntriesOnly(m.file),
+      registry,
+      ownAwareExternTypes(m.file, externSeedForFileCached(m.file, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache))
+    )
+  }
   val userFileName = match mapGet(pkgPathByName, dottedPath(uf.packageDecl.path)) { case Some(p) -> p; case None -> "" }
   codegenPackageInto(
     uf,

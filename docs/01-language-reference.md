@@ -910,6 +910,13 @@ compiled to bitcode, `lld` links it (the system linker on macOS), and prebuilt l
 contribute their bitcode archives. It is off by default in both profiles, applies to executables only, and is
 `B0078` when a library was published without bitcode or by a newer LLVM than the local clang.
 
+`[native] publish_triples` is the array of triples `lyric publish` builds a native library's satellites for (docs/76
+§8.1). Without it every supported triple is built: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
+`x86_64-apple-darwin`, `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`. Cross-building needs only a `clang` with
+those targets and `llvm-ar`, not the targets' system libraries or SDKs. When a triple cannot be built, the others are
+still tried and the publish then fails with `B0084`, naming each triple, what it needs and the `publish_triples` line
+that keeps the rest; nothing is pushed. An empty array, a repeated entry or an unsupported triple is a manifest error. `wasm32` triples are not supported yet (#10476).
+
 A library that supports native may declare `[native.variants.<name>]` tables:
 settings `lyric publish` builds it in beside the implicit `debug` and `release`
 variants (docs/76 §8.3). A name is 1 to 32 of `a-z`, `0-9` and `-`; `debug` and

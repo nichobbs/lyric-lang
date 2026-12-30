@@ -536,6 +536,7 @@ lyric-web/
       native/web_prims.l          Web.Kernel.Runtime  (runGuarded crash isolation, realpath; native)
   tests/
     dispatch_tests.l              Web.dispatch: routing, path/query/headers, static files, middleware, CORS
+    static_files_tests.l          static files and directory links out of the root, Windows included (#8584)
     cors_guard_tests.l            CORS startup-guard validation
     rate_limit_tests.l            Web.Kernel.Runtime.checkRateLimit
     security_aspect_weaving_tests.l  Web.Aspects templates, woven

@@ -248,7 +248,7 @@ LYRIC="$lyric_bin" bash scripts/ci/native-h2-client-interop.sh
 LYRIC_CONFIG_WEB_WEBTLSCONFIGTESTS_ENVWEBTLS_CERTPATH=/from-env/server.pem \
   "$lyric_bin" test --manifest lyric-web/lyric.toml --target native --no-default-features --features native \
   --suite Web.AspectWeavingTests --suite Web.CorsGuardTests --suite Web.RateLimitTests --suite Web.DispatchTests \
-  --suite Web.ServeTlsTests --suite Web.WebTlsConfigTests --suite Web.ServeCrashIsolationTests \
+  --suite Web.StaticFilesTests --suite Web.ServeTlsTests --suite Web.WebTlsConfigTests --suite Web.ServeCrashIsolationTests \
   --suite Web.WorkerDispatchTests --suite Web.WebSocketTests --suite Web.ConcurrentDispatchTests
 # docs/73 S5 (D790): the shared HTTP server driver on native serves h2 over TLS (curl --http2, h2load, the scheduler checks).
 LYRIC="$lyric_bin" bash scripts/ci/h2-smoke.sh native
