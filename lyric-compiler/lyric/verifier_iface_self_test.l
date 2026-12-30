@@ -969,7 +969,12 @@ test "a generic record read from a package interface is modelled (#10383)" {
     "func f(): Unit {\n  val x = Lib.room(Box(value = 1, size = 10), 3)\n  assert(x == 7)\n}\n"
   )
   assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
-  val bad = proveWith(i, it, "@proof_required\n", "func f(): Unit {\n  val x = Lib.room(Box(value = 1, size = 2), 3)\n}\n")
+  val bad = proveWith(
+    i,
+    it,
+    "@proof_required\n",
+    "func f(): Unit {\n  val x = Lib.room(Box(value = 1, size = 2), 3)\n}\n"
+  )
   assertTrue(summaryHasCounterexample(bad), "the precondition reads the field")
 }
 

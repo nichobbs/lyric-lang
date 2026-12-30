@@ -261,7 +261,10 @@ func quantifierToAst(
   val bs: List[PropertyBinder] = newList()
   for b in binders {
     val noParams: List[String] = newList()
-    val te = match tyToTypeExpr(b.ty, paramsNamed(noParams), { sym: SymbolId -> None }) { case Some(t) -> t; case None -> return None }
+    val te = match tyToTypeExpr(b.ty, paramsNamed(noParams), { sym: SymbolId -> None }) {
+      case Some(t) -> t
+      case None -> return None
+    }
     names.add(b.id.id, b.name)
     bs.add(PropertyBinder(name = b.name, ty = te, span = ifaceSpan()))
   }
@@ -391,10 +394,12 @@ func functionOfDecl(
         gps.add(GPType(name = tp.name, span = ifaceSpan()))
       }
       val own = paramsNamed(tnames)
-      val tparams = { owner: SymbolId, index: Int -> match outer(owner, index) {
-        case Some(n) -> Some(value = n)
-        case None -> own(owner, index)
-      } }
+      val tparams = { owner: SymbolId, index: Int ->
+        match outer(owner, index) {
+          case Some(n) -> Some(value = n)
+          case None -> own(owner, index)
+        }
+      }
       val params: List[Param] = newList()
       val names: Map[Int, String] = newMap()
       var k = 0
@@ -527,7 +532,12 @@ pub func interfaceContractsOf(i: in Iface, it: in DefPathInterner): InterfaceCon
       types.add(d.path.segments[0])
     }
   }
-  res.copy(records = records, untrustedMethods = untrustedMethods, typeNames = types, reexportsOthers = i.reexports.count > 0)
+  res.copy(
+    records = records,
+    untrustedMethods = untrustedMethods,
+    typeNames = types,
+    reexportsOthers = i.reexports.count > 0
+  )
 }
 
 func declaresType(k: in IfKind): Bool {
@@ -605,11 +615,13 @@ func methodOfDecl(
   val key = defPathKey(rec.path)
   val name = rec.path.segments[0]
   val isRecord = { sym: SymbolId -> match defPathKeyOf(it, sym) { case Some(k) -> k == key; case None -> false } }
-  val outer = { owner: SymbolId, index: Int -> if isRecord(owner) and index >= 0 and index < recParams.count {
-    Some(value = recParams[index])
-  } else {
-    None
-  } }
+  val outer = { owner: SymbolId, index: Int ->
+    if isRecord(owner) and index >= 0 and index < recParams.count {
+      Some(value = recParams[index])
+    } else {
+      None
+    }
+  }
   // A method's signature may name its own record, which is not yet among the modelled ones.
   val withSelf = { sym: SymbolId -> if isRecord(sym) { Some(value = name) } else { naming(sym) } }
   val fn = match functionOfDecl(m, withSelf, outer) { case Some(f) -> f; case None -> return None }
@@ -662,10 +674,7 @@ func recordItemOf(
     case Some(inv) -> match invariantMembers(inv) { case Some(ms) -> ms; case None -> return None }
     case None -> return None
   }
-  val (tps, fs) = match d.detail {
-    case IfDRecord(tps, fields) -> (tps, fields)
-    case _ -> return None
-  }
+  val (tps, fs) = match d.detail { case IfDRecord(tps, fields) -> (tps, fields); case _ -> return None }
   val recParams: List[String] = newList()
   val gps: List[GenericParam] = newList()
   for tp in tps {
@@ -679,14 +688,16 @@ func recordItemOf(
   val key = defPathKey(d.path)
   val ownName = d.path.segments[0]
   // A field of the record's own type has no value, so its name is not offered to the fields.
-  val fieldParams = { owner: SymbolId, index: Int -> match defPathKeyOf(it, owner) {
-    case Some(k) -> if k == key and index >= 0 and index < recParams.count {
-      Some(value = recParams[index])
-    } else {
-      None
+  val fieldParams = { owner: SymbolId, index: Int ->
+    match defPathKeyOf(it, owner) {
+      case Some(k) -> if k == key and index >= 0 and index < recParams.count {
+        Some(value = recParams[index])
+      } else {
+        None
+      }
+      case None -> None
     }
-    case None -> None
-  } }
+  }
   val members: List[RecordMember] = newList()
   for f in fs {
     // A `var` field may change at any call that reaches the record, which the proof does not track.

@@ -1023,9 +1023,7 @@ func modelledNames(records: in List[ImportedRecord], pkg: in String): List[Strin
 // with another one, or with a method the proof cannot apply, stays unmodelled, so no call of a
 // method loses its precondition.  None when a package in scope was not read, since it could
 // declare any name.
-func importedRecords(
-  file: in SourceFile, pscope: in PackageScope, callerProofRequired: in Bool
-): List[ImportedRecord] {
+func importedRecords(file: in SourceFile, pscope: in PackageScope, callerProofRequired: in Bool): List[ImportedRecord] {
   val none: List[ImportedRecord] = newList()
   if not pscope.known {
     return none
@@ -1251,9 +1249,7 @@ func modelledImport(it: in Item, decl: in RecordDecl, records: in List[String]):
 }
 
 // A method of an imported record as its caller sees it: a contract the proof can apply, or none, and no body.
-func modelledMethod(
-  fn: in FunctionDecl, known: in List[String], recordParams: in List[String]
-): Option[FunctionDecl] {
+func modelledMethod(fn: in FunctionDecl, known: in List[String], recordParams: in List[String]): Option[FunctionDecl] {
   val seen = if fn.contracts.count == 0 {
     withLiteralDefaults(fn)
   } else {
