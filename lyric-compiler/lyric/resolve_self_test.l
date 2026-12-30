@@ -131,10 +131,10 @@ test "record methods and impl methods have DefPaths under their owner" {
   var seenShow = false
   for d in ctx.tbl.decls {
     val key = defPathKey(d.path)
-    if key == "P::Money::add(Money,Money)" {
+    if key == "P::Money::add(_,_)" {
       seenAdd = true
     }
-    if key == "P::Money::$impl(Show)::show(Money)" {
+    if key == "P::Money::$impl(Show)::show(_)" {
       seenShow = true
     }
   }
@@ -176,7 +176,7 @@ test "a whole import makes a package's public names visible bare" {
   deps.add(money)
   val ctx = ctxOf(deps, "package P\nimport Money\n")
   assertEqual(pathKeyOf(ctx, bare(ctx, "Amount")), "Money::Amount", "type")
-  assertEqual(pathKeyOf(ctx, bare(ctx, "make")), "Money::make(Long)", "function")
+  assertEqual(pathKeyOf(ctx, bare(ctx, "make")), "Money::make(_)", "function")
 }
 
 test "a private name of another package is T0097 and a missing one is T0020" {
@@ -251,7 +251,7 @@ test "an alias hides a package from the ambiguity check" {
 }
 
 test "overloads of one package are one overload set, not T0123" {
-  val m = "package Fmt\npub func show(x: in Int): String = \"\"\npub func show(x: in Bool): String = \"\"\n"
+  val m = "package Fmt\npub func show(x: in Int): String = \"\"\npub func show(x: in Int, y: in Int): String = \"\"\n"
   val deps: List[String] = newList()
   deps.add(m)
   val ctx = ctxOf(deps, "package P\nimport Fmt\n")

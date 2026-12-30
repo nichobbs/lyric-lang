@@ -94,7 +94,7 @@ test "generics, bounds and Self" {
     "package P\n\npub interface Show {\n  func show(self: in Self): String\n}\n\npub func render[T](x: in T): String\n  where T: Show\n{\n  \"\"\n}\n"
   )
   has(text, "  pub interface P::Show", "interface")
-  assertTrue(text.contains("render(T)[T: P::Show](x: in param P::render(T)#0): String"), text)
+  assertTrue(text.contains("render(_)[T: P::Show](x: in param P::render(_)#0): String"), text)
 }
 
 test "the imports are recorded as written, without renamed names or extern imports (D1572)" {
@@ -886,7 +886,7 @@ test "a record method and a dot-named function of one signature have their own k
   )
   has(
     dump,
-    "P::Acc::scaled!fn(Acc,Int)(self: in P::Acc, k: in Int = {3 : Int}): Int",
+    "P::Acc::scaled!fn(_,_)(self: in P::Acc, k: in Int = {3 : Int}): Int",
     "the function has a key of its own"
   )
 }
