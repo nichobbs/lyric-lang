@@ -365,7 +365,7 @@ deferred to Phase 3 by design.
 | Reflection-driven FFI | **Shipped** | (C4 phase 1 D-progress-026; phase 2 D-progress-061) |
 | `@stubbable` stub builder synthesis | **Shipped** | (D-progress-016; call counters D-progress-073) |
 | Orphan rule for `impl` (T0266) | **Shipped** | D1657, docs/progress/2026-12-29-impl-orphan-rule.md |
-| A type pattern whose type arguments cannot be tested at run time is rejected (T0269) | **Shipped** | D1662, docs/progress/2026-12-29-reject-untestable-type-patterns.md |
+| A type pattern whose type arguments cannot be tested at run time is rejected (T0269) | **Shipped** | D1662, docs/progress/2026-12-30-reject-untestable-type-patterns.md |
 | `impl` of a local interface for another package's type, on every target (adapter and static members on dotnet and the JVM) | **Shipped** | D1658, D1659, docs/progress/2026-12-29-impl-adapters.md |
 | `impl` for a built-in type is rejected (T0268) | **Shipped** | D1661, docs/progress/2026-12-29-no-impl-for-built-in-types.md |
 | Stdlib expansion (collections, time, json, http) | **Shipped** | (Std.Time / Json / Http / Math / Random / Testing — D-progress-027..072) |
