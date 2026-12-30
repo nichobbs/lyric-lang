@@ -8,7 +8,7 @@
 #      lyric_tls_test, lyric_parallel_test).
 #   2. Runs the cross-target @test_module suites and the stdlib suites the
 #      Linux native lane runs (scripts/ci/native-backend-self-tests.sh) with
-#      `lyric test --target native`.
+#      `lyric test --target native`, and lyric-web's static-file suite (#8584).
 #   3. Stages the compiler bundle beside lyric.exe and runs the
 #      compiler-hosted native suites (`llvm_*_self_test.l` and friends, as
 #      dotnet-target tests that codegen, link and run Windows executables),
@@ -113,6 +113,10 @@ for t in \
   "$lyric_bin" test --target native "$t"
 done
 "$lyric_bin" run --target native lyric-stdlib/tests/parse_tests.l
+
+echo "=== lyric-web static files (--target native) ==="
+"$lyric_bin" test --manifest lyric-web/lyric.toml --target native --no-default-features --features native \
+  --suite Web.StaticFilesTests
 
 echo "=== compiler-hosted native suites ==="
 bash scripts/stage-selfhosted-compiler.sh "$lyric_bin" "$(dirname "$lyric_bin")/lib"

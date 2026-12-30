@@ -3098,6 +3098,11 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   while ipi < file.items.count {
     match file.items[ipi].kind {
       case IImpl(idecl) -> {
+        // Another package's type has no members of its own here: a call of one is the static holder method (#10456).
+        if isForeignImplTarget(file, idecl) {
+          ipi = ipi + 1
+          continue
+        }
         val targetName = implTargetNameMsil(idecl, pkgName)
         // A generic target's methods name its parameters in the VAR form its
         // signature carries (#7704), like a generic record's own methods.
@@ -16390,7 +16395,8 @@ func externGenericAtResolverMsil(
 ): (Int, Int) -> Option[TirLower.TirGenericMethod] {
   { id: Int, argc: Int ->
     match unit.keyOf(id) {
-      case Some(key) -> match TirLower.tirMethodKey(key) {
+      // A member of a generic `impl` of a dependency beside its type is a method of the type's class (#10484).
+      case Some(key) -> match match TirLower.tirGenericImplMethodKey(key) { case Some(m) -> Some(value = m); case None -> TirLower.tirMethodKey(key) } {
         case Some(mn) -> {
           val ownerArity: Option[Int] = match mapGet(cctx.genericTypeArity, mn.pkg + "." + mn.owner) {
             case Some(n) -> Some(value = n)
@@ -18643,15 +18649,7 @@ pub func reifyGenericOpaquesMsil(cctx: in CodegenCtx, file: in SourceFile, pkgNa
       case _ -> items.add(it)
     }
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
+  file.copy(items = items)
 }
 
 func isReifiableOpaqueMsil(d: in OpaqueTypeDecl): Bool {

@@ -529,6 +529,7 @@ func registerImplsFromItems(
     symTableEnterSpanFile(tbl, items[i].span)
     match items[i].kind {
       case IImpl(decl) -> {
+        noteImplParams(tbl, decl)
         val ifaceTy = resolveType(tbl, ctx, diag, mkTypeRef(decl.iface.head, decl.span))
         val targetTy = resolveType(tbl, declGenericContext(decl.generics, implOwnerKey(decl)), diag, decl.target)
         match typeIdOfType(ifaceTy) {
@@ -556,6 +557,16 @@ func registerImplsFromItems(
     i = i + 1
   }
   symTableEnterFile(tbl, -1)
+}
+
+func noteImplParams(tbl: in SymbolTable, decl: in ImplDecl): Unit {
+  val names = extractGenericNames(decl.generics)
+  if names.count > 0 {
+    val key = defPathKey(implDefPath(symTableScopePkg(tbl), decl))
+    if not tbl.implParams.containsKey(key) {
+      tbl.implParams.add(key, names)
+    }
+  }
 }
 
 // Records the members of `decl` when its target is declared by another package than the one being registered.
@@ -2027,6 +2038,7 @@ func addRecordMethodSigs(tbl: in SymbolTable, pkgName: in String, decl: in Recor
                 owner = tid,
                 ownerName = decl.name,
                 ownerGenerics = ownerGen,
+                ownerKey = decl.name,
                 name = fn.name,
                 sig = resolveMethodSigParts(
                   tbl,
@@ -2089,6 +2101,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                     owner = tid,
                     ownerName = simpleTypeNameOf(targetTy),
                     ownerGenerics = implGenerics,
+                    ownerKey = implOwnerKey(decl),
                     name = fn.name,
                     sig = resolveMethodSigParts(
                       tbl,
@@ -2131,6 +2144,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                       owner = tid,
                       ownerName = decl.name,
                       ownerGenerics = ifaceGen,
+                      ownerKey = decl.name,
                       name = sig.name,
                       sig = resolveMethodSigParts(
                         tbl,
@@ -2155,6 +2169,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                       owner = tid,
                       ownerName = decl.name,
                       ownerGenerics = ifaceGen,
+                      ownerKey = decl.name,
                       name = fn.name,
                       sig = resolveMethodSigParts(
                         tbl,
@@ -2211,6 +2226,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                       owner = tid,
                       ownerName = decl.name,
                       ownerGenerics = protGen,
+                      ownerKey = decl.name,
                       name = ed.name,
                       sig = resolveMethodSigParts(
                         tbl,
@@ -2235,6 +2251,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                       owner = tid,
                       ownerName = decl.name,
                       ownerGenerics = protGen,
+                      ownerKey = decl.name,
                       name = fn.name,
                       sig = resolveMethodSigParts(
                         tbl,
@@ -2390,7 +2407,8 @@ func checkImplOrphan(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in Im
   val scratch: List[Diagnostic] = newList()
   val ctx = declGenericContext(decl.generics, implOwnerKey(decl))
   val targetTy = resolveType(tbl, ctx, scratch, decl.target)
-  if isTyErrorValue(targetTy) {
+  // A built-in target is `checkImplBuiltinTarget`'s (T0268).
+  if isTyErrorValue(targetTy) or isBuiltinImplTarget(targetTy) {
     return
   }
   val targetPlace = match typeIdOfType(targetTy) {
@@ -2414,7 +2432,9 @@ func checkImplOrphan(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in Im
         return
       }
     }
-    case None -> "the built-in type " + renderType(targetTy) + " (declared in no package)"
+    case None -> {
+      return
+    }
   }
   diag.add(
     errorDiagnostic(
@@ -2424,6 +2444,38 @@ func checkImplOrphan(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in Im
         " cannot be declared in package '" +
         userPkg +
         "': declare it in the package of the interface or of the type",
+      decl.span
+    )
+  )
+}
+
+// Whether `t`, an `impl` target, is a type the language builds in rather than one a package declares: a primitive
+// (`String` included, ranges too), a slice, an array, a tuple, a function type or a nullable.
+func isBuiltinImplTarget(t: in Type): Bool {
+  match unrefine(t) {
+    case TyPrim(_) -> true
+    case TySlice(_) -> true
+    case TyArray(_, _, _) -> true
+    case TyTuple(_) -> true
+    case TyFunction(_, _, _) -> true
+    case TyNullable(_) -> true
+    case _ -> false
+  }
+}
+
+// A built-in type cannot be given an interface: no backend can add one to it (#10462, T0268).
+func checkImplBuiltinTarget(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in ImplDecl): Unit {
+  val scratch: List[Diagnostic] = newList()
+  val ctx = declGenericContext(decl.generics, implOwnerKey(decl))
+  val targetTy = resolveType(tbl, ctx, scratch, decl.target)
+  if not isBuiltinImplTarget(targetTy) {
+    return
+  }
+  diag.add(
+    errorDiagnostic(
+      "T0268",
+      "impl of interface '" + implIfaceName(decl) + "' for the built-in type " + renderType(targetTy) +
+        " is not supported: declare a record that holds the value, and implement the interface for it",
       decl.span
     )
   )
@@ -6010,7 +6062,9 @@ func checkDeclaredInitIn(
     gctxPushScope(ctx, sc)
   }
   val scratch: List[Diagnostic] = newList()
+  val savedNodeFile = symTableEnterNodeFile(tbl, sp)
   val declT = resolveType(tbl, ctx, scratch, te)
+  symTableRestoreNodeFile(tbl, savedNodeFile)
   val initType = inferExprExpected(sc, tbl, sigs, diag, init, declT)
   val literalOutOfRange = reportIntLiteralOutOfRange(declT, init, diag)
   if not literalOutOfRange and not argSatisfiesParam(tbl, declT, initType) {
@@ -6138,6 +6192,27 @@ func wireBindName(iface: in TypeExpr): String {
   }
 }
 
+// A wire member's type, resolved by the scope of the file the member was written in (a template's for a
+// spliced one, #8894).
+func wireMemberType(tbl: in SymbolTable, diag: in List[Diagnostic], sp: in Span, te: in TypeExpr): Type {
+  val saved = symTableEnterNodeFile(tbl, sp)
+  val ty = resolveType(tbl, newGenericContext(), diag, te)
+  symTableRestoreNodeFile(tbl, saved)
+  ty
+}
+
+// The diagnostics list of a wire member: a member spliced from a template is checked in the template's own scope, so
+// all of its diagnostics are reported; one written by the includer reports only a type mismatch (`quiet`).
+func wireDiags(
+  tbl: in SymbolTable, sp: in Span, diag: in List[Diagnostic], quiet: in List[Diagnostic]
+): List[Diagnostic] {
+  if symTableIsSpliceFile(tbl, symTableFileOfSpan(tbl, sp)) {
+    diag
+  } else {
+    quiet
+  }
+}
+
 // #8539: every wire member's initialiser is checked against its declared
 // type.  The expander has already turned each `contributes` entry, the
 // synthesised `List[T]` collection and the `<T>ByKey` map into typed locals,
@@ -6157,11 +6232,8 @@ func checkWireInits(
   val sc = newScopeForFunction(tyErrorSilent(), noGenerics, noRte, noSelfFields, false, tyErrorSilent())
   val ctx = newGenericContext()
   val scratch: List[Diagnostic] = newList()
-  // A member spliced from a wire template carries references qualified for
-  // the template's own imports, which the including package's scope cannot
-  // always resolve (#6505): only a type mismatch is reported, never a name
-  // the including file cannot see.  An unresolved reference types as
-  // `TyError`, which matches anything.
+  // Every name of a spliced member resolves in its template's scope (`wireDiags`).  The includer's own members report
+  // only a type mismatch, as their names are reported where the checker infers them elsewhere.
   val quiet: List[Diagnostic] = newList()
   for p in decl.params {
     scopeAdd(sc, LocalBinding(name = p.name, ty = resolveType(tbl, ctx, scratch, p.ty), isMutable = false))
@@ -6170,39 +6242,39 @@ func checkWireInits(
   var i = 0
   while i < decl.members.count {
     match decl.members[i] {
-      case WMProvided(n, ty, _) -> scopeAdd(
+      case WMProvided(n, ty, sp) -> scopeAdd(
         sc,
-        LocalBinding(name = n, ty = resolveType(tbl, ctx, scratch, ty), isMutable = false)
+        LocalBinding(name = n, ty = wireMemberType(tbl, scratch, sp, ty), isMutable = false)
       )
-      case WMSingleton(n, ty, _, _) -> scopeAdd(
-        sc,
-        LocalBinding(
-          name = n,
-          ty = resolveType(tbl, ctx, scratch, ty),
-          isMutable = false
-        )
-      )
-      case WMScoped(_, n, ty, _, _) -> scopeAdd(
+      case WMSingleton(n, ty, _, sp) -> scopeAdd(
         sc,
         LocalBinding(
           name = n,
-          ty = resolveType(tbl, ctx, scratch, ty),
+          ty = wireMemberType(tbl, scratch, sp, ty),
           isMutable = false
         )
       )
-      case WMBind(iface, _, _) -> scopeAdd(
+      case WMScoped(_, n, ty, _, sp) -> scopeAdd(
+        sc,
+        LocalBinding(
+          name = n,
+          ty = wireMemberType(tbl, scratch, sp, ty),
+          isMutable = false
+        )
+      )
+      case WMBind(iface, _, sp) -> scopeAdd(
         sc,
         LocalBinding(
           name = wireBindName(iface),
-          ty = resolveType(tbl, ctx, scratch, iface),
+          ty = wireMemberType(tbl, scratch, sp, iface),
           isMutable = false
         )
       )
-      case WMLocal(n, Some(ty), _, _) -> scopeAdd(
+      case WMLocal(n, Some(ty), _, sp) -> scopeAdd(
         sc,
         LocalBinding(
           name = n,
-          ty = resolveType(tbl, ctx, scratch, ty),
+          ty = wireMemberType(tbl, scratch, sp, ty),
           isMutable = false
         )
       )
@@ -6237,8 +6309,8 @@ func checkWireInits(
   }
   for idx in pending {
     match decl.members[idx] {
-      case WMLocal(n, _, init, _) -> {
-        val t = inferExpr(sc, tbl, sigs, quiet, init)
+      case WMLocal(n, _, init, sp) -> {
+        val t = inferExpr(sc, tbl, sigs, wireDiags(tbl, sp, diag, quiet), init)
         scopeAdd(sc, LocalBinding(name = n, ty = t, isMutable = false))
       }
       case _ -> {
@@ -6252,7 +6324,7 @@ func checkWireInits(
         sc,
         tbl,
         sigs,
-        quiet,
+        wireDiags(tbl, sp, diag, quiet),
         ty,
         init,
         "wire member '" + n + "'",
@@ -6263,7 +6335,7 @@ func checkWireInits(
         sc,
         tbl,
         sigs,
-        quiet,
+        wireDiags(tbl, sp, diag, quiet),
         ty,
         init,
         "wire member '" + n + "'",
@@ -6274,7 +6346,7 @@ func checkWireInits(
         sc,
         tbl,
         sigs,
-        quiet,
+        wireDiags(tbl, sp, diag, quiet),
         iface,
         provider,
         "wire binding '" + wireBindName(iface) + "'",
@@ -6285,7 +6357,7 @@ func checkWireInits(
         sc,
         tbl,
         sigs,
-        quiet,
+        wireDiags(tbl, sp, diag, quiet),
         ty,
         init,
         "wire member '" + n + "'",
@@ -8121,6 +8193,7 @@ func checkWithImportedPackagesCore(
       }
       case IImpl(decl) -> {
         checkImplGenericTarget(diag, decl)
+        checkImplBuiltinTarget(tbl, diag, decl)
         checkImplOrphan(tbl, diag, decl)
         checkForeignImplClash(tbl, diag, decl)
         checkImplConformance(tbl, diag, decl)

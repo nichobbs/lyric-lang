@@ -399,15 +399,7 @@ pub func inheritDefaultsFile(file: in SourceFile): ImplDefaultsResult {
   val conflicted: Map[String, Bool] = newMap()
   val diags: List[Diagnostic] = newList()
   collectTargetNamespace(file.items, overridden, conflicted, diags)
-  val rewritten = SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = synthesiseItems(file.items, overridden, conflicted),
-    span = file.span
-  )
+  val rewritten = file.copy(items = synthesiseItems(file.items, overridden, conflicted))
   ImplDefaultsResult(file = rewritten, diagnostics = diags)
 }
 

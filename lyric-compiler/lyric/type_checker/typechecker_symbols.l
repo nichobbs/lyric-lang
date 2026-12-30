@@ -458,6 +458,10 @@ pub record SymbolTable {
   /// The members of `impl`s for a type another package declares (#10456), keyed `"<type id>|<method>"`.  A direct
   /// call on the type is that member, not an interface dispatch.
   foreignImplMembers: Map[String, ForeignImplMember]
+  /// The declared type parameters of every generic `impl`, the checked package's and its dependencies', by
+  /// the DefPath key of the `impl` (`Pkg::Pair[T]::$impl(Shows)`), so a call of one of its members can be
+  /// instantiated from the receiver's type arguments (#10484).
+  implParams: Map[String, List[String]]
   /// `toString(SymbolId.id)` → declared name of an *imported* opaque type.
   /// Side index populated by `symTableAdd` so `importedOpaqueName` (called
   /// once per `EMatch`) is O(1) instead of a full symbol scan (#2027).
@@ -1154,6 +1158,8 @@ pub record MethodEntry {
   /// The owning type's generic parameter names (`Box[T]` → `["T"]`), so a
   /// call site can substitute the receiver's type args into `sig`.
   ownerGenerics: List[String]
+  /// The key `sig` binds `ownerGenerics` under: the type's or interface's name, or the `impl`'s own key.
+  ownerKey: String
   name: String
   sig: ResolvedSignature
 }
@@ -1173,6 +1179,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     scopeImports = newList(),
     impls = newList(),
     foreignImplMembers = newMap(),
+    implParams = newMap(),
     importedOpaqueNames = newMap(),
     unionDeclIndex = newMap(),
     unionDeclList = newList(),
@@ -2100,6 +2107,11 @@ func resolverFileOrder(tbl: in SymbolTable): Option[List[Int]] {
     case None -> None
     case Some(all) -> {
       val cur = symTableCurrentFile(tbl)
+      if symTableIsSpliceFile(tbl, cur) {
+        val splice: List[Int] = newList()
+        splice.add(cur)
+        return Some(value = splice)
+      }
       if cur >= 0 and cur < all.count {
         val order: List[Int] = newList()
         order.add(cur)
@@ -2123,6 +2135,11 @@ func resolverVisibleFiles(tbl: in SymbolTable): Option[List[Int]] {
     case None -> None
     case Some(all) -> {
       val cur = symTableCurrentFile(tbl)
+      if symTableIsSpliceFile(tbl, cur) {
+        val splice: List[Int] = newList()
+        splice.add(cur)
+        return Some(value = splice)
+      }
       if cur >= 0 and cur < all.count {
         val one: List[Int] = newList()
         one.add(cur)
@@ -2425,7 +2442,13 @@ func resolverAllFiles(tbl: in SymbolTable): Option[List[Int]] {
     return None
   }
   val files: List[Int] = newList()
-  val n = tbl.resolveCtx[0].scopes.count
+  // A spliced node is judged by its splice file's scope alone.
+  val cur = symTableCurrentFile(tbl)
+  if symTableIsSpliceFile(tbl, cur) {
+    files.add(cur)
+    return Some(value = files)
+  }
+  val n = tbl.resolveCtx[0].ownFiles
   var i = 0
   while i < n {
     files.add(i)
@@ -2494,12 +2517,17 @@ func fileTableSize(tbl: in SymbolTable): Int {
   if tbl.resolveCtx.count == 0 {
     return 0
   }
-  val n = tbl.resolveCtx[0].scopes.count
+  val n = tbl.resolveCtx[0].ownFiles
   if n >= 2 {
     n
   } else {
     0
   }
+}
+
+/// Whether `f` is the id of a splice file (`SourceFile.spliceFiles`).
+pub func symTableIsSpliceFile(tbl: in SymbolTable, f: in Int): Bool {
+  tbl.resolveCtx.count > 0 and f >= tbl.resolveCtx[0].ownFiles and f < tbl.resolveCtx[0].scopes.count
 }
 
 /// Enter the scope of file `fileId` of the package being checked: a name
@@ -2512,7 +2540,7 @@ pub func symTableEnterFile(tbl: in SymbolTable, fileId: in Int): Unit {
   while tbl.curFile.count > 0 {
     tbl.curFile.removeAt(tbl.curFile.count - 1)
   }
-  if fileId == -2 or (fileId >= 0 and fileId < fileTableSize(tbl)) {
+  if fileId == -2 or (fileId >= 0 and fileId < fileTableSize(tbl)) or symTableIsSpliceFile(tbl, fileId) {
     tbl.curFile.add(fileId)
   }
 }
@@ -2531,11 +2559,11 @@ pub func symTableCurrentFile(tbl: in SymbolTable): Int {
 /// span has no source position (a synthesised item or node: an empty span,
 /// or line 0) or the package has no file table.
 pub func symTableFileOfSpan(tbl: in SymbolTable, sp: in Span): Int {
-  if fileTableSize(tbl) == 0 or sp.startPos.line == 0 or sp.startPos.offset == sp.endPos.offset {
+  if sp.startPos.line == 0 or sp.startPos.offset == sp.endPos.offset {
     return -1
   }
   val f = sp.startPos.fileId
-  if f >= 0 and f < fileTableSize(tbl) {
+  if (f >= 0 and f < fileTableSize(tbl)) or symTableIsSpliceFile(tbl, f) {
     f
   } else {
     -1
@@ -2557,6 +2585,30 @@ pub func symTableEnterSpanFile(tbl: in SymbolTable, sp: in Span): Unit {
   }
 }
 
+/// Enter the file a node was written in when it differs from the entered one:
+/// the advice and contract nodes a weave copied from a template are judged by
+/// that file's imports (docs/70 §4.1, #8894).  Returns the file to restore
+/// with `symTableRestoreNodeFile`, or -3 when nothing changed.
+pub func symTableEnterNodeFile(tbl: in SymbolTable, sp: in Span): Int {
+  val cur = symTableCurrentFile(tbl)
+  val f = symTableFileOfSpan(tbl, sp)
+  if f < 0 or f == cur or cur == -2 {
+    return -3
+  }
+  if cur < 0 and not symTableIsSpliceFile(tbl, f) {
+    return -3
+  }
+  symTableEnterFile(tbl, f)
+  cur
+}
+
+/// Undo `symTableEnterNodeFile`.
+pub func symTableRestoreNodeFile(tbl: in SymbolTable, saved: in Int): Unit {
+  if saved != -3 {
+    symTableEnterFile(tbl, saved)
+  }
+}
+
 // The file whose imports judge a name written at `sp`, when T0219 applies:
 // the file the span lies in, else the entered file; -1 when no per-file rule
 // applies (fewer than two files, a synthetic item, or a scope other than the
@@ -2570,7 +2622,7 @@ func useFileForSiblingCheck(tbl: in SymbolTable, sp: in Span): Int {
     return -1
   }
   val cur = symTableCurrentFile(tbl)
-  if cur == -2 {
+  if cur == -2 or symTableIsSpliceFile(tbl, cur) {
     return -1
   }
   val f = symTableFileOfSpan(tbl, sp)
@@ -2909,7 +2961,7 @@ pub func symTableExpandImportHead(tbl: in SymbolTable, segs: in List[String], sp
     case None -> ()
   }
   // A path that names a package this file imports is qualified already.
-  if startsWithImportedPackage(ownScope, segs) {
+  if symTableIsSpliceFile(tbl, own) or startsWithImportedPackage(ownScope, segs) {
     return None
   }
   // A head the file gives a meaning of its own is not a sibling's.

@@ -2157,15 +2157,7 @@ pub func componentRewriteFile(file: in SourceFile, peers: in List[SourceFile]): 
     }
   }
   if exports.count == 0 and not hasImage {
-    val importOnly = SourceFile(
-      moduleDoc = file.moduleDoc,
-      files = file.files,
-      fileAnnotations = file.fileAnnotations,
-      packageDecl = file.packageDecl,
-      imports = file.imports,
-      items = baseItems,
-      span = file.span
-    )
+    val importOnly = file.copy(items = baseItems)
     return ComponentRewrite(file = importOnly, info = info, error = "")
   }
   val text = "package " + pkg + "\nimport Std.Collections\n" + externPreamble() + "\n" + Str.joinList("\n", g.chunks) +
@@ -2204,15 +2196,7 @@ pub func componentRewriteFile(file: in SourceFile, peers: in List[SourceFile]): 
       imports.add(im)
     }
   }
-  val merged = SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = imports,
-    items = items,
-    span = file.span
-  )
+  val merged = file.copy(imports = imports, items = items)
   ComponentRewrite(file = merged, info = info, error = "")
 }
 

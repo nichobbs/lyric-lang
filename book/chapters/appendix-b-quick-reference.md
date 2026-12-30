@@ -720,6 +720,7 @@ target       = "net11.0"           # target framework moniker (default: net11.0)
 triple     = "x86_64-unknown-linux-gnu"  # default: auto-detect host; overridden by --triple
 opt_level  = "2"                          # clang -O level 0|1|2|3|s; overridden by --opt
 extra_libs = ["ssl", "crypto"]            # extra clang -l<name> link flags (manifest-only)
+publish_triples = ["x86_64-unknown-linux-gnu"]   # satellites `lyric publish` builds (default: every supported triple)
 
 [native.variants.tls]                     # one more variant `lyric publish` builds (lang-ref §3.6)
 features   = ["tls"]
@@ -1721,6 +1722,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `T0245` | A member of an extern type was used but its host class cannot be found: on `--target jvm` no class (or superclass or interface of it) of that name is in the JDK or in a jar on `LYRIC_FFI_JARS` (add the jar that declares it); on `--target dotnet` no such type is in the reference assemblies or NuGet packages of the build. |
 | `T0266` | An `impl I for T` declared in a package that declares neither the interface `I` nor the type `T` (the orphan rule, D1657). Move the `impl` into one of those packages. Interfaces and types from `extern type` / `import extern` are not covered, and a protected type has the stricter `T0136`. |
 | `T0267` | An `impl` of a local interface for another package's type gives a method a name the type already uses (a method in its body, or a `func T.m` of its package). A direct call would mean the type's method and a call through the interface the `impl`'s. Rename the interface's method (D1658). |
+| `T0268` | An `impl` for a built-in type: a primitive (`String` included), a slice, array, tuple, function type or nullable. Declare a record that holds the value and implement the interface for it (D1661). |
 | `T0190` | A range bound that is not a value of the base type: `Byte range 0 ..= 300`, `UInt range -1 ..= 5`, `Int range 0 ..= 2147483648`, a negative `Nat` or `ULong` bound (#7900). The message names the bound, the base type and its range |
 | `T0191` | A `var` with no initializer and no valid default (a range excluding zero, or a named range subtype) is read before every path has assigned it (#8226) |
 | `T0192` | An `impl` method of a `@pure` interface method is not itself `@pure` (#7410) |
@@ -1802,6 +1804,7 @@ profile/shape codes); see those docs for their own F-series ranges.
 | `B0081` | A published dependency was not built with a requested feature or define (or records none, or has no JVM build to check). |
 | `B0082` | `define` on a path, workspace or git dependency, which takes its defines from its own `[build.define]`. |
 | `B0083` | `lyric publish`: the feed does not serve a published satellite (or main package) within the timeout. |
+| `B0084` | `lyric publish`: a satellite could not be built for a published triple; the message names each and the `publish_triples` line that keeps the rest. |
 | `F0052` | `lyric publish` of a package whose manifest says `stability = "incomplete"`: a headline backend is not implemented, so the package is not published. Raised before any DLL lookup or network access (D552). |
 | `F0050` | `--features` names a feature the governing manifest's `[features]` table does not declare (a manifest with no `[features]` table declares none), from `lyric build`, `run`, `test` or `prove`, in project mode and for a single file. Without the check a misspelt name selects nothing and the build silently lacks the feature; the message names the undeclared features and lists the declared ones (#8362). |
 | `F0049` | `--features` on a single source file no manifest applies to (no `--manifest`, and no `lyric.toml` with a `[package]` section in its directory or any parent), from `lyric build`, `run`, `test` or `prove`. Features are declared in a manifest's `[features]` table, so there is nothing to select; declare them in a `lyric.toml` or pass `--manifest` (D182). |

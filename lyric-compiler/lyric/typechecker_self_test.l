@@ -37,7 +37,7 @@ func parseExpandCheck(src: in String): CheckResult {
   for seg in pr.file.packageDecl.path.segments {
     path = if path.length == 0 { seg } else { path + "." + seg }
   }
-  WE.collectWireTemplates(pr.file.items, path, wires, configs)
+  WE.collectWireTemplates(pr.file.items, path, wires, configs, pr.file.imports)
   check(WE.expandFile(pr.file, wires, configs).file)
 }
 
@@ -16497,4 +16497,42 @@ test "a qualified path is not a sibling file's import head" {
   val ds = checkWithImportedPackages(file, packages).diagnostics
   assertEqualInt(countCodeIn(ds, "T0219"), 0, "b.l names Testing.C in full")
   assertEqualInt(ds.count, 0, "and nothing else")
+}
+
+// #10462: an `impl` for a built-in type had no effect on any backend, so it is rejected at the impl.
+test "an impl for a built-in type is T0268" {
+  val head = "package P\ninterface G { func g(self: in Self): String }\n"
+  for target in ["Int", "Long", "Bool", "String", "Char", "Double", "slice[Int]", "(Int, String)", "Int?", "(Int) -> Int", "Int range 0 ..= 9"] {
+    val ds = parseCheck(head + "impl G for " + target + " { func g(): String = \"x\" }\n")
+    assertEqualInt(countDiagCode(ds, "T0268"), 1, target + ": " + diagCodesOf(ds))
+    assertEqualInt(countDiagCode(ds, "T0266"), 0, target + " is not an orphan error: " + diagCodesOf(ds))
+  }
+  val ok = parseCheck(
+    head +
+      "record R { n: Int }\ntype Age = Int\nimpl G for R { func g(): String = \"r\" }\nimpl G for Age { func g(): String = \"a\" }\n"
+  )
+  assertEqualInt(countDiagCode(ok, "T0268"), 0, "declared types: " + diagCodesOf(ok))
+  val aliased = parseCheck(head + "alias N = Int\nimpl G for N { func g(): String = \"x\" }\n")
+  assertEqualInt(countDiagCode(aliased, "T0268"), 1, "through an alias: " + diagCodesOf(aliased))
+}
+
+// D1637: the resolver spells a file's own heads in signature types; a sibling file's head there is still T0219.
+test "a sibling file's import alias in a parameter type is T0219" {
+  val ds = checkPerFile(
+    assembleTwo(
+      "package App\nimport PkgY as Y\nfunc a(): Int { Y.fromY() }\n",
+      "package App\nimport PkgY\nfunc b(x: in Y.Missing): Int { 1 }\n"
+    )
+  )
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "Y relies on a.l's alias: one T0219")
+}
+
+test "a sibling file's renamed import in a parameter type is T0219" {
+  val ds = checkPerFile(
+    assembleTwo(
+      "package App\nimport PkgY.{fromY as g}\nfunc a(): Int { g() }\n",
+      "package App\nimport PkgY\nfunc b(x: in g): Int { 1 }\n"
+    )
+  )
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on a.l's rename: one T0219")
 }

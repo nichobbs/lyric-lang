@@ -11,6 +11,7 @@ import Std.Testing
 import Std.String as Str
 import Lyric.Lexer
 import Lyric.Parser
+import Lyric.ContractElaborator.{synthesizeInvariantCheckers}
 import Lyric.Resolve.{renumberNodeIds}
 import Lyric.Symbols
 import Lyric.Iface
@@ -27,7 +28,7 @@ func libSource(): String {
 
 // The interface of `src` as a consumer reads it, decoded with `it`.
 func builtInterface(src: in String, it: in DefPathInterner): Iface {
-  val res = check(renumberNodeIds(parse(src).file).file)
+  val res = check(renumberNodeIds(synthesizeInvariantCheckers(parse(src).file)).file)
   val targets: List[String] = newList()
   targets.add("dotnet")
   match buildIface(res, newList(), targets) {
@@ -903,6 +904,29 @@ test "an imported package's record is modelled in its functions' signatures (#10
   assertTrue(summaryHasCounterexample(nested), "a record of a record")
 }
 
+func invariantLibSource(): String {
+  "@proof_required\npackage Lib\n\nval limit: Int = 0\n\n" +
+    "pub record Guarded {\n  v: Int\n  invariant: self.v > 0\n}\n\n" +
+    "pub record Named {\n  v: Int\n  invariant: v > limit\n}\n\n" +
+    "pub func make(): Guarded\n  ensures: result.v != -1\n{\n  Guarded(v = 5)\n}\n\n" +
+    "pub func over(g: Guarded): Int\n  requires: g.v > 1\n{\n  g.v\n}\n\n" +
+    "pub func named(n: Named): Int\n  requires: n.v > 0\n{\n  n.v\n}\n"
+}
+
+test "an imported record's invariant is checked and assumed (#10383)" {
+  val sources: List[String] = newList()
+  sources.add(invariantLibSource())
+  val ok = proveWithSources(
+    sources,
+    "func f(): Unit {\n  val m = make()\n  assert(m.v > 0)\n  val x = over(Guarded(v = 2))\n}\n"
+  )
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveWithSources(sources, "func f(): Unit {\n  val g = Guarded(v = 0)\n}\n")
+  assertTrue(summaryHasCounterexample(bad), "construction must satisfy the invariant")
+  val outside = proveWithSources(sources, "func f(n: in Named): Unit {\n  val x = named(n)\n}\n")
+  assertTrue(refusesPre(outside), "an invariant naming the package's value keeps the record unmodelled")
+}
+
 test "an imported record name two packages share is not modelled (#10383)" {
   val sources: List[String] = newList()
   sources.add(recordLibSource())
@@ -931,7 +955,7 @@ test "a restored package's record is modelled in its functions' signatures (#103
   val nested = proveWith(i, it, "@proof_required\n", "func f(h: in Holder): Unit {\n  val x = Lib.top(h)\n}\n")
   assertTrue(summaryHasCounterexample(nested), "a record of a record")
   val inv = proveWith(i, it, "@proof_required\n", "func f(g: in Guarded): Unit {\n  val x = Lib.guarded(g, 0)\n}\n")
-  assertTrue(refusesPre(inv), "a record with an invariant is not modelled")
+  assertTrue(summaryHasCounterexample(inv), "a record with an invariant over its fields is modelled")
 }
 
 test "a method of an imported package's record is applied by its contract (#10383)" {

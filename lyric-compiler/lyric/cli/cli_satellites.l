@@ -1,5 +1,5 @@
-//! cli_satellites.l - the satellite packages of a native library that `lyric publish` builds (docs/76 §8.1): the
-//! host triple's archive sets in the two implicit variants, one package per triple, and the index in the main
+//! cli_satellites.l - the satellite packages of a native library that `lyric publish` builds (docs/76 §8.1): one
+//! package per published triple, holding that triple's archive sets in every variant, and the index in the main
 //! package.
 package Lyric.Cli
 
@@ -97,6 +97,7 @@ func buildVariant(
   mfPath: in String,
   mfText: in String,
   version: in String,
+  triple: in String,
   variant: in Mf.NativeVariant,
   dir: in String,
 ): Bool {
@@ -129,12 +130,58 @@ func buildVariant(
     Some(value = version),
     none,
     defines,
-    "",
+    triple,
     "",
     ""
   )
   Environment.setVar("LYRIC_NATIVE_LIBRARY_DIR", previous)
   rc == 0
+}
+
+/// What building a library for `triple` needs.  Only objects are compiled, so no SDK or system library of the target
+/// is needed.
+pub func tripleBuildRequirement(triple: in String): String {
+  val backEnd = if Str.startsWith(triple, "aarch64-") {
+    "AArch64"
+  } else if Str.startsWith(triple, "wasm32-") {
+    "WebAssembly"
+  } else {
+    "X86"
+  }
+  val archiver = if Str.contains(triple, "apple") { "llvm-ar (on macOS, Xcode's libtool)" } else { "llvm-ar" }
+  "a clang with the " + backEnd + " back end (`clang --print-targets` lists them) and " + archiver
+}
+
+/// The `B0084` report of the triples in `failed`: what each needs, and the `publish_triples` line that keeps the ones
+/// in `built`.
+pub func unbuildableTriplesMessage(failed: in List[String], built: in List[String]): String {
+  var lines = "error[B0084]: nothing was pushed: a satellite could not be built for"
+  for t in failed {
+    lines = lines + "\n  " + t + ": needs " + tripleBuildRequirement(t)
+  }
+  var quoted = ""
+  val keep: List[String] = if built.count > 0 {
+    built
+  } else {
+    val one: List[String] = newList()
+    one.add("<a triple this machine can build>")
+    one
+  }
+  for t in keep {
+    quoted = quoted + (if quoted.length > 0 { ", " } else { "" }) + "\"" + t + "\""
+  }
+  lines +
+    "\nThe build errors are above. To publish only what this machine can build, set in [native]:\n  publish_triples = [" +
+    quoted +
+    "]"
+}
+
+// `[native] publish_triples`, or every triple a satellite can be built for (docs/76 §8.1).
+func publishedTriples(manifest: in Mf.Manifest): List[String] {
+  match manifest.native {
+    case Some(nc) -> if nc.publishTriples.count > 0 { nc.publishTriples } else { Mf.satelliteTriples() }
+    case None -> Mf.satelliteTriples()
+  }
 }
 
 // Creates `dir` with no files in it: a file left there by an earlier publish of the same version would be packed.
@@ -189,8 +236,8 @@ func variantContents(
   }
 }
 
-// Builds every implicit variant for the host triple, packs the satellite and writes the index of the set into
-// `outDir`.  Nothing is pushed.
+// Builds every variant of every published triple, packs one satellite per triple into `outDir` and writes the index
+// of the set.  Nothing is pushed, so a triple or variant that cannot be built fails the publish before anything leaves.
 func packSatellites(
   manifest: in Mf.Manifest,
   mfPath: in String,
@@ -200,63 +247,83 @@ func packSatellites(
 ): Result[SatelliteSet, String] {
   val pkg = manifest.packageSection
   val mfDir = Path.dirname(mfPath)
-  val triple = LlvmBridge.hostSatelliteTriple()
-  val id = Sat.satellitePackageId(pkg.name, triple)
   val work = Path.join(Path.join(Path.join(mfDir, "obj"), "lyric-native"), version)
-  val tree = Path.join(work, Sat.satelliteTreeName())
-  val files: List[Sat.SatelliteFile] = newList()
-  val variants: List[Sat.SatelliteVariant] = newList()
   val declared = match publishedVariants(manifest) { case Ok(v) -> v; case Err(why) -> return Err(error = why) }
-  for v in declared {
-    val name = v.name
-    val dir = Path.join(tree, name)
-    match emptyVariantDir(dir) {
-      case Ok(_) -> ()
+  val satellites: List[Sat.SatelliteEntry] = newList()
+  val packages: List[PackedSatellite] = newList()
+  // Every triple is tried, so one publish reports all that cannot be built.
+  val built: List[String] = newList()
+  val failed: List[String] = newList()
+  for triple in publishedTriples(manifest) {
+    val id = Sat.satellitePackageId(pkg.name, triple)
+    val tree = Path.join(Path.join(work, triple), Sat.satelliteTreeName())
+    val files: List[Sat.SatelliteFile] = newList()
+    val variants: List[Sat.SatelliteVariant] = newList()
+    var buildFailed = false
+    for v in declared {
+      if buildFailed {
+        continue
+      }
+      val name = v.name
+      val dir = Path.join(tree, name)
+      match emptyVariantDir(dir) {
+        case Ok(_) -> ()
+        case Err(why) -> return Err(error = why)
+      }
+      Console.println("publish: building the " + name + " variant for " + triple)
+      if not buildVariant(manifest, mfPath, mfText, version, triple, v, dir) {
+        buildFailed = true
+        continue
+      }
+      val record = match variantContents(dir, name, files) { case Ok(r) -> r; case Err(why) -> return Err(error = why) }
+      variants.add(
+        Sat.SatelliteVariant(
+          name = name,
+          profile = v.profile,
+          nativeAbi = record.nativeAbi,
+          rtAbi = record.rtAbi,
+          llvmMajor = record.llvmMajor,
+          features = v.features,
+          defaultFeatures = v.defaultFeatures,
+          defines = v.defines,
+          releaseContracts = v.releaseContracts,
+          contracts = variantContracts(manifest, v)
+        )
+      )
+    }
+    if buildFailed {
+      failed.add(triple)
+      continue
+    }
+    built.add(triple)
+    val contentSha512 = Sat.contentSha512(files)
+    satellites.add(Sat.SatelliteEntry(triple = triple, contentSha512 = contentSha512, variants = variants))
+    val absTree = if Path.isAbsolute(tree) { tree } else { Path.join(Environment.currentDirectory(), tree) }
+    val nuspec = buildSatelliteNuspec(id, version, pkg.authors, pkg.name, pkg.license, pkg.repository, absTree)
+    val nupkg = match packPackage(id, mfDir, version, nuspec, outDir) {
+      case Ok(p) -> p
       case Err(why) -> return Err(error = why)
     }
-    Console.println("publish: building the " + name + " variant for " + triple)
-    if not buildVariant(manifest, mfPath, mfText, version, v, dir) {
-      return Err(error = "building the " + name + " variant for " + triple + " failed")
+    val size = match File.readBytes(nupkg) {
+      case Ok(b) -> b.length.toLong()
+      case Err(e) -> return Err(error = "cannot read " + nupkg + ": " + IOError.message(e))
     }
-    val record = match variantContents(dir, name, files) { case Ok(r) -> r; case Err(why) -> return Err(error = why) }
-    variants.add(
-      Sat.SatelliteVariant(
-        name = name,
-        profile = v.profile,
-        nativeAbi = record.nativeAbi,
-        rtAbi = record.rtAbi,
-        llvmMajor = record.llvmMajor,
-        features = v.features,
-        defaultFeatures = v.defaultFeatures,
-        defines = v.defines,
-        releaseContracts = v.releaseContracts,
-        contracts = variantContracts(manifest, v)
+    if size > Sat.maxSatelliteBytes() {
+      return Err(
+        error = "error[B0072]: the satellite " + id + " is " + size.toString() + " bytes, more than the " +
+          Sat.maxSatelliteBytes().toString() +
+          " byte package limit"
       )
-    )
+    }
+    packages.add(PackedSatellite(triple = triple, id = id, nupkgPath = nupkg, contentSha512 = contentSha512))
   }
-  val satellites: List[Sat.SatelliteEntry] = newList()
-  satellites.add(Sat.SatelliteEntry(triple = triple, contentSha512 = Sat.contentSha512(files), variants = variants))
+  if failed.count > 0 {
+    return Err(error = unbuildableTriplesMessage(failed, built))
+  }
   val indexPath = Path.join(work, Sat.satelliteIndexName())
   match File.writeText(indexPath, Sat.renderSatelliteIndex(satellites)) {
     case Ok(_) -> ()
     case Err(e) -> return Err(error = "cannot write " + indexPath + ": " + IOError.message(e))
-  }
-  val absTree = if Path.isAbsolute(tree) { tree } else { Path.join(Environment.currentDirectory(), tree) }
-  val nuspec = buildSatelliteNuspec(id, version, pkg.authors, pkg.name, pkg.license, pkg.repository, absTree)
-  val nupkg = match packPackage(id, mfDir, version, nuspec, outDir) {
-    case Ok(p) -> p
-    case Err(why) -> return Err(error = why)
-  }
-  val size = match File.readBytes(nupkg) {
-    case Ok(b) -> b.length.toLong()
-    case Err(e) -> return Err(error = "cannot read " + nupkg + ": " + IOError.message(e))
-  }
-  if size > Sat.maxSatelliteBytes() {
-    return Err(
-      error = "error[B0072]: the satellite " + id + " is " + size.toString() + " bytes, more than the " +
-        Sat.maxSatelliteBytes().toString() +
-        " byte package limit"
-    )
   }
   val absIndex = if Path.isAbsolute(indexPath) {
     indexPath
@@ -274,8 +341,6 @@ func packSatellites(
   } else {
     Path.join(Environment.currentDirectory(), manifestPath)
   }
-  val packages: List[PackedSatellite] = newList()
-  packages.add(PackedSatellite(triple = triple, id = id, nupkgPath = nupkg, contentSha512 = Sat.contentSha512(files)))
   Ok(
     value = SatelliteSet(
       indexFileElement = "    <file src=\"" + Pack.xmlEscape(absIndex) + "\" target=\"" +
@@ -358,12 +423,9 @@ func pushSatelliteSet(
     entries.add(Sat.SatelliteEntry(triple = s.triple, contentSha512 = s.contentSha512, variants = noVariants))
   }
   val work = Path.join(Path.join(mfDir, "obj"), "lyric-verify")
-  match File.deleteDirRecursive(work) {
-    case Ok(_) -> ()
-    case Err(_) -> ()
-  }
+  removeWork(work)
   match verifyPublishedSatellites(pushRegistryOf(manifest, registryUrl), manifest.packageSection.name, version, entries, work) {
-    case Ok(_) -> ()
+    case Ok(_) -> removeWork(work)
     case Err(why) -> {
       printErr("publish: " + why)
       printErr("publish: the main package was not pushed; rerun to check again, or publish a new version")

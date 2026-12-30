@@ -609,8 +609,10 @@ top-level function with `requires:` binds its arguments, calls
 function itself keeps its check for calls within its package, through
 interfaces and function values. The message is the clause's text plus
 `, declared at <package>/<file>:<line> (called at <package>/<file>:<line>:<column>)`
-(D1604). Restored libraries, members of types, `async` functions and
-`out`/`inout` parameters are
+(D1604). A function with `inout` parameters is checked the same way: the precondition entry takes them by value,
+and the call is rewritten only when the argument is a place that can be read for the check without effect (a local,
+global or field chain, indexed at most by a literal or local) and no later argument runs code; otherwise the callee's own
+check applies. Restored libraries, members of types, `async` functions and `out` parameters are
 tracked in #10393.
 
 docs/08 §6.1's premise order is unchanged; only who evaluates the

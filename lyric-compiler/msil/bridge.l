@@ -663,15 +663,7 @@ func moduleValInitFuncsMsil(file: in SourceFile): SourceFile {
       case _ -> items.add(it)
     }
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
+  file.copy(items = items)
 }
 
 /// `pkg` with, for each module-level value, a function `__val_init_<name>()` returning the value's initialiser.
@@ -1452,7 +1444,9 @@ pub func compileToMsilWithVersion(
     cfgFile.items,
     segmentsToString(cfgFile.packageDecl.path.segments),
     weWires,
-    weConfigs
+    weConfigs,
+    cfgFile.imports,
+    perFileImports(cfgFile)
   )
   val plugins: Map[String, PluginExpand.PluginPackage] = newMap()
   PluginExpand.collectPluginPackage(cfgFile, plugins)
@@ -2170,7 +2164,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       parsedPkgs[tpi].name,
       parsedPkgs[tpi].file.imports,
       allTemplates,
-      perFileImports(parsedPkgs[tpi].file)
+      perFileImports(parsedPkgs[tpi].file),
+      paths = parsedPkgs[tpi].files
     )
     Weaver.typeOwnerIndexAddFile(weaveTypeIndex, parsedPkgs[tpi].file)
     tpi = tpi + 1
@@ -2200,7 +2195,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       dtPkg.name,
       dtRewritten.imports,
       allTemplates,
-      perFileImports(dtRewritten)
+      perFileImports(dtRewritten),
+      paths = dtPkg.paths
     )
     Weaver.typeOwnerIndexAddFile(weaveTypeIndex, dtRewritten)
     dti = dti + 1
@@ -3009,7 +3005,9 @@ pub func checkSourceTypesForFeatures(
     cfgFile.items,
     segmentsToString(cfgFile.packageDecl.path.segments),
     weWires,
-    weConfigs
+    weConfigs,
+    cfgFile.imports,
+    perFileImports(cfgFile)
   )
   val plugins: Map[String, PluginExpand.PluginPackage] = newMap()
   PluginExpand.collectPluginPackage(cfgFile, plugins)
@@ -3382,7 +3380,15 @@ func projectFrontEnd(
     if not templateFiles.containsKey(wpp.name) {
       templateFiles.add(wpp.name, rewrittenForTemplates)
     }
-    WireExpand.collectWireTemplates(rewrittenForTemplates.items, wpp.name, weWires, weConfigs)
+    WireExpand.collectWireTemplates(
+      rewrittenForTemplates.items,
+      wpp.name,
+      weWires,
+      weConfigs,
+      rewrittenForTemplates.imports,
+      perFileImports(rewrittenForTemplates),
+      wpp.files
+    )
     PluginExpand.collectPluginPackage(wpp.file, plugins)
     wti = wti + 1
   }
@@ -3390,7 +3396,16 @@ func projectFrontEnd(
   while wtd < depTemplatePkgs.count {
     val wdtPkg = depTemplatePkgs[wtd]
     val wdtFile = parseDepTemplate(wdtPkg, targetName, activeFeatures)
-    WireExpand.collectWireTemplates(Aliases.rewriteFile(wdtFile).items, wdtPkg.name, weWires, weConfigs)
+    val wdtRewritten = Aliases.rewriteFile(wdtFile)
+    WireExpand.collectWireTemplates(
+      wdtRewritten.items,
+      wdtPkg.name,
+      weWires,
+      weConfigs,
+      wdtRewritten.imports,
+      perFileImports(wdtRewritten),
+      wdtPkg.paths
+    )
     PluginExpand.collectPluginPackage(wdtFile, plugins)
     wtd = wtd + 1
   }
@@ -3398,7 +3413,7 @@ func projectFrontEnd(
   for t in pipeRestoredTemplates(restoredIfaces) {
     val one: List[Item] = newList()
     one.add(t.item)
-    WireExpand.collectWireTemplates(one, t.pkg, weWires, weConfigs)
+    WireExpand.collectWireTemplates(one, t.pkg, weWires, weConfigs, t.imports)
   }
   var wei = 0
   while wei < parsedPkgs.count {

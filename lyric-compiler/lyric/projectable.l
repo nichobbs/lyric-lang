@@ -457,15 +457,7 @@ pub func projectableRewriteFileIn(
   }
   imports = withViewImports(imports, sc.viewImports, file.span)
   ProjectableResult(
-    file = SourceFile(
-      moduleDoc = file.moduleDoc,
-      files = withHeaderViewImports(file.files, sc),
-      fileAnnotations = file.fileAnnotations,
-      packageDecl = file.packageDecl,
-      imports = imports,
-      items = items,
-      span = file.span
-    ),
+    file = file.copy(files = withHeaderViewImports(file.files, sc), imports = imports, items = items),
     diagnostics = diags
   )
 }

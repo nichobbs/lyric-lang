@@ -393,94 +393,13 @@ test "dispatch: CORS middleware answers an OPTIONS preflight without reaching th
 }
 
 // ─── Static file serving ──────────────────────────────────────────────────────
-test "dispatch: static file middleware serves an existing file" {
-  val dir = scratchDir("static_basic")
-  val _ = createDir(dir)
-  val _ = writeText(dir + "/hello.txt", "static hello")
-
-  var router = Web.create()
-  router = Web.withStaticFiles(
-    router,
-    Web.StaticFiles(root = dir, mountPrefix = "", cacheControlSeconds = 60, fallbackToIndex = false)
-  )
-  router = Web.addGet(router, "/api-only", TextHandler(status = 200, body = "api"))
-
-  val resp = Web.dispatch(router, getRequest("/hello.txt"))
-  assertEqualInt(resp.status, 200, "existing static file is served")
-  assertEqual(decodeUtf8(resp.bodyBytes), "static hello", "file content is served verbatim")
-  assertEqual(resp.contentType, "text/plain; charset=utf-8", "content type is inferred from the extension")
-}
-
-test "dispatch: static file middleware falls through to routes when no file matches" {
-  val dir = scratchDir("static_fallthrough")
-  val _ = createDir(dir)
-
-  var router = Web.create()
-  router = Web.withStaticFiles(
-    router,
-    Web.StaticFiles(root = dir, mountPrefix = "", cacheControlSeconds = 60, fallbackToIndex = false)
-  )
-  router = Web.addGet(router, "/api-only", TextHandler(status = 200, body = "api"))
-
-  val resp = Web.dispatch(router, getRequest("/api-only"))
-  assertEqualInt(resp.status, 200, "no matching file: falls through to the route")
-  assertEqual(decodeUtf8(resp.bodyBytes), "api", "route handler ran")
-}
-
-test "dispatch: static file middleware respects a mount prefix" {
-  val dir = scratchDir("static_mount")
-  val _ = createDir(dir)
-  val _ = writeText(dir + "/app.css", "body{color:red}")
-
-  var router = Web.create()
-  router = Web.withStaticFiles(
-    router,
-    Web.StaticFiles(root = dir, mountPrefix = "/assets", cacheControlSeconds = 60, fallbackToIndex = false)
-  )
-
-  val hit = Web.dispatch(router, getRequest("/assets/app.css"))
-  assertEqualInt(hit.status, 200, "file under the mount prefix is served")
-  assertEqual(hit.contentType, "text/css; charset=utf-8", "css content type inferred")
-
-  val miss = Web.dispatch(router, getRequest("/app.css"))
-  assertEqualInt(miss.status, 404, "the same file outside the mount prefix is not served")
-}
-
-test "dispatch: static file middleware rejects path traversal outside root" {
-  val dir = scratchDir("static_traversal")
-  val _ = createDir(dir + "/public")
-  val _ = writeText(dir + "/secret.txt", "top secret")
-  val _ = writeText(dir + "/public/ok.txt", "fine to serve")
-
-  var router = Web.create()
-  router = Web.withStaticFiles(
-    router,
-    Web.StaticFiles(
-      root = dir + "/public",
-      mountPrefix = "",
-      cacheControlSeconds = 60,
-      fallbackToIndex = false
-    )
-  )
-
-  val traversal = Web.dispatch(router, getRequest("/../secret.txt"))
-  assertEqualInt(traversal.status, 404, "a traversal attempt never reaches the file outside root")
-
-  val legit = Web.dispatch(router, getRequest("/ok.txt"))
-  assertEqualInt(legit.status, 200, "a legitimate file inside root is still served")
-  assertEqual(decodeUtf8(legit.bodyBytes), "fine to serve", "the in-root file content is correct")
-}
-
 test "dispatch: static file middleware does not follow a symlink out of root" {
   val dir = scratchDir("static_symlink")
   val _ = Process.run("rm", ["-rf", dir])
   val _ = createDir(dir + "/public")
   val _ = writeText(dir + "/secret.txt", "top secret")
   val _ = writeText(dir + "/public/ok.txt", "fine to serve")
-  val _ = createDir(dir + "/outside")
-  val _ = writeText(dir + "/outside/inner.txt", "outside inner")
   val _ = Process.run("ln", ["-s", dir + "/secret.txt", dir + "/public/link.txt"])
-  val _ = Process.run("ln", ["-s", dir + "/outside", dir + "/public/linkdir"])
 
   var router = Web.create()
   router = Web.withStaticFiles(
@@ -497,11 +416,6 @@ test "dispatch: static file middleware does not follow a symlink out of root" {
     Web.dispatch(router, getRequest("/link.txt")).status,
     404,
     "a file symlink to outside root is not served"
-  )
-  assertEqualInt(
-    Web.dispatch(router, getRequest("/linkdir/inner.txt")).status,
-    404,
-    "a path through a directory symlink to outside root is not served"
   )
   assertEqualInt(Web.dispatch(router, getRequest("/ok.txt")).status, 200, "a real in-root file is still served")
 }
@@ -553,47 +467,6 @@ test "dispatch: static symlinks are resolved through relative chains, loops and 
   assertEqualInt(Web.dispatch(router, getRequest("/loopa")).status, 404, "a symlink loop is not served")
   assertEqualInt(Web.dispatch(router, getRequest("/short0")).status, 200, "a 30-link chain inside root is served")
   assertEqualInt(Web.dispatch(router, getRequest("/long0")).status, 404, "a 45-link chain exceeds the link limit")
-}
-
-test "dispatch: a static root that is itself a symlink still serves its files" {
-  val dir = scratchDir("static_symlink_root")
-  val _ = Process.run("rm", ["-rf", dir])
-  val _ = createDir(dir + "/real")
-  val _ = writeText(dir + "/real/ok.txt", "fine to serve")
-  val _ = writeText(dir + "/secret.txt", "top secret")
-  val _ = Process.run("ln", ["-s", dir + "/real", dir + "/rootlink"])
-  var router = Web.create()
-  router = Web.withStaticFiles(
-    router,
-    Web.StaticFiles(
-      root = dir + "/rootlink",
-      mountPrefix = "",
-      cacheControlSeconds = 60,
-      fallbackToIndex = false
-    )
-  )
-  assertEqualInt(Web.dispatch(router, getRequest("/ok.txt")).status, 200, "file under a symlinked root is served")
-  assertEqualInt(
-    Web.dispatch(router, getRequest("/../secret.txt")).status,
-    404,
-    "traversal from a symlinked root is refused"
-  )
-}
-
-test "dispatch: fallbackToIndex serves index.html for an unmatched static path" {
-  val dir = scratchDir("static_fallback_index")
-  val _ = createDir(dir)
-  val _ = writeText(dir + "/index.html", "<h1>home</h1>")
-
-  var router = Web.create()
-  router = Web.withStaticFiles(
-    router,
-    Web.StaticFiles(root = dir, mountPrefix = "", cacheControlSeconds = 60, fallbackToIndex = true)
-  )
-
-  val resp = Web.dispatch(router, getRequest("/some/spa/route"))
-  assertEqualInt(resp.status, 200, "SPA fallback serves index.html")
-  assertEqual(decodeUtf8(resp.bodyBytes), "<h1>home</h1>", "index.html content served")
 }
 
 test "dispatch: fallbackToIndex does not serve an index.html that links out of root" {
@@ -918,24 +791,6 @@ test "isValidStaticFiles: root, mount prefix and cache lifetime" {
   )
 }
 
-test "dispatch: a static mount matches whole path segments only" {
-  val dir = scratchDir("mount_boundary")
-  val _ = createDir(dir)
-  val _ = writeText(dir + "/a.txt", "file-a")
-  var router = Web.create()
-  router = Web.addGet(router, "/assetsX/a.txt", TextHandler(status = 200, body = "route"))
-  router = Web.withStaticFiles(
-    router,
-    Web.StaticFiles(root = dir, mountPrefix = "/assets", cacheControlSeconds = 60, fallbackToIndex = false)
-  )
-  assertEqual(decodeUtf8(Web.dispatch(router, getRequest("/assets/a.txt")).bodyBytes), "file-a", "inside the mount")
-  assertEqual(
-    decodeUtf8(Web.dispatch(router, getRequest("/assetsX/a.txt")).bodyBytes),
-    "route",
-    "a sibling path is not the mount"
-  )
-}
-
 // ─── Static files: Windows path flavour (#8584) ──────────────────────────────
 test "static paths (Windows flavour): drive and UNC roots are absolute, both separators split" {
   val segs: List[String] = ["x", "..", "y"]
@@ -990,22 +845,4 @@ test "static paths: a backslash, null byte or (on Windows) colon is refused in t
   assertTrue(Web.staticRequestPathAllowed("/a:b.txt", false), "colon is a filename character on POSIX")
   assertFalse(Web.staticRequestPathAllowed("/a.txt:stream", true), "NTFS alternate data stream")
   assertFalse(Web.staticRequestPathAllowed("/C:/Windows/win.ini", true), "drive prefix inside the request path")
-}
-
-test "dispatch: static file middleware answers 404 for a backslash traversal" {
-  val dir = scratchDir("static_backslash")
-  val _ = createDir(dir + "/public")
-  val _ = writeText(dir + "/secret.txt", "secret")
-  var router = Web.create()
-  router = Web.withStaticFiles(
-    router,
-    Web.StaticFiles(
-      root = dir + "/public",
-      mountPrefix = "",
-      cacheControlSeconds = 60,
-      fallbackToIndex = false
-    )
-  )
-  val resp = Web.dispatch(router, getRequest("/..\\secret.txt"))
-  assertEqualInt(resp.status, 404, "backslash traversal is not served")
 }

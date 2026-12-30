@@ -1,115 +1,32 @@
-//! Auth.Kernel.Jvm — JVM authentication extern boundary.
+//! Auth.Jwt — the JWT and API-key machinery behind `Auth`, one implementation
+//! for every target (dotnet, JVM, native; D1646).
 //!
-//! JVM counterpart of `Auth.Kernel.Net`.  Every JWT/API-key operation that
-//! does not need a real cryptographic primitive is implemented here in pure
-//! Lyric — base64url decoding, JSON claim scanning, `exp`/`nbf` validation,
-//! algorithm allow-list enforcement, and constant-time byte comparison —
-//! ported verbatim from `Auth.Kernel.Net` (it depends only on cross-platform
-//! `Std.*` modules, not BCL specifics, so the two kernels' logic is
-//! identical).  The ONE truly host-bound operation, HMAC-SHA256, binds to
-//! the JDK's own `javax.crypto.Mac` / `javax.crypto.spec.SecretKeySpec` via
-//! JVM auto-FFI (`extern type`, JDK metadata resolved at compile time) —
-//! the same `_kernel_jvm` idiom already used by `Std.HashHost`
-//! (`java.security.MessageDigest`) and `Storage.Kernel.Jvm`.  No Maven
-//! dependency is needed: `javax.crypto` ships in `java.base`.
+//! Base64url decoding, JSON claim parsing, `exp`/`nbf`/`iss`/`aud` validation
+//! and algorithm pinning are plain Lyric.  The only cryptographic primitive is
+//! HMAC-SHA256, taken from `Std.Hash` (RFC 2104 over the platform's SHA-256:
+//! the BCL on dotnet, the JDK on JVM, pure Lyric on native), and tags are
+//! compared with `Std.Hash.constantTimeEquals`.
 //!
-//! This replaces the former `extern package io.jsonwebtoken { ... }` /
-//! `extern package java.security { ... }` declarations.  `extern package`
-//! is a confirmed no-op in both the type checker and the MSIL/JVM codegens
-//! (it parses but generates no real binding), so the previous kernel was
-//! dead code — it could never have verified a real JWT or compared a real
-//! API key at runtime, regardless of the `jvm` feature flag.
+//! Algorithm support:
+//!   HS256 — supported.
+//!   RS256 and other public-key algorithms — fail closed
+//!   (Err("ALG_UNSUPPORTED")); tracked in #443.
 //!
-//! Algorithm support matches `Auth.Kernel.Net`:
-//!   HS256 — JDK `Mac` with algorithm "HmacSHA256" (no Maven dependency).
-//!   RS256 and other public-key algorithms — fail closed (Err("ALG_UNSUPPORTED")).
-//!   Full JJWT / public-key integration remains tracked in #443.
-//!
-//! base64url decoding is a from-scratch pure-Lyric decoder here rather than
-//! a thin wrapper over `Std.Encoding.tryDecodeBase64` — see `tryFromBase64Url`
-//! below for why: extracting a `slice[Byte]` payload from a generic
-//! `Option`/`Result` match binding is a known incomplete area of the
-//! self-hosted JVM backend (D-progress-554 unboxes primitive scalar
-//! payloads at the bind site but explicitly leaves reference/array payloads
-//! boxed as `java.lang.Object`), so `Std.Encoding.tryDecodeBase64`'s
-//! `Option[slice[Byte]]` result cannot be safely consumed here today.
-//!
-//! Only active when compiled with feature = "jvm".
-//! See docs/14-native-stdlib-plan.md for the kernel boundary contract.
-@axiom("javax.crypto.Mac with algorithm \"HmacSHA256\" conforms to documented JDK HMAC-SHA256 semantics; it is a pure function of (key, message)")
-@cfg(feature = "jvm")
+//! base64url decoding is a from-scratch decoder rather than a wrapper over
+//! `Std.Encoding.tryDecodeBase64`: a `slice[Byte]` bound out of a generic
+//! `Option` match arm is not yet unboxed by the JVM backend (D-progress-554),
+//! so the decoder returns `Bool` with an `out` slice.
 @io
-package Auth.Kernel.Jvm
+package Auth.Jwt
 
 import Std.Core
+import Std.Collections
 import Std.Encoding
 import Std.String
 import Std.Char
+import Std.Hash
 import Std.Math
 import Std.Time
-import Std.Collections
-
-// ─── JDK extern boundary ─────────────────────────────────────────────────────
-extern type JMac = "javax.crypto.Mac"
-
-extern type JSecretKeySpec = "javax.crypto.spec.SecretKeySpec"
-
-/// Compute HMAC-SHA256 of `message` using `key`.
-/// Returns the raw 32-byte MAC as a byte array.
-///
-/// `SecretKeySpec.new(key, "HmacSHA256")` builds the key material,
-/// `Mac.getInstance("HmacSHA256")` selects the algorithm, `.init(keySpec)`
-/// binds the key to the `Mac` instance, and `.doFinal(message)` computes
-/// the MAC — the standard three-step JCE HMAC lifecycle.  Mirrors the same
-/// static-factory → instance-method chaining already proven by
-/// `Std.HashHost.hostSha256Bytes` (`MessageDigest.getInstance(...).digest(...)`)
-/// and `Storage.Kernel.Jvm.hostWriteAllBytes` (`val fos = ...; fos.write(...);
-/// fos.close()`) for a `val`-bound instance receiving two sequential calls.
-func hmacSha256(key: in slice[Byte], message: in slice[Byte]): slice[Byte]
-  requires: key.length > 0
-{
-  val keySpec = JSecretKeySpec.new(key, "HmacSHA256")
-  val mac = JMac.getInstance("HmacSHA256")
-  mac.init(keySpec)
-  mac.doFinal(message)
-}
-
-/// Byte-content-constant-time comparison of `a` and `b`.
-///
-/// Branchless XOR-accumulate: every byte position is compared and the
-/// differences are OR-folded into an accumulator, so the running time
-/// depends only on the input length — never on the byte values or on the
-/// position of the first mismatch.  Ported verbatim from
-/// `Auth.Kernel.Net.fixedTimeEqualBytes` — pure Lyric, no BCL/JDK
-/// dependency, so both kernels share byte-identical semantics.
-///
-/// Length is treated as non-secret: the function exits early on a length
-/// mismatch.  For fixed-format secrets such as HMAC tags and API keys the
-/// length is not sensitive.
-func fixedTimeEqualBytes(a: in slice[Byte], b: in slice[Byte]): Bool {
-  if a.length != b.length {
-    return false
-  }
-  var diff: Int = 0
-  var i = 0
-  while i < a.length {
-    // `val a0: Byte = a[i]` (not `a[i].toInt()` inline): the JVM backend's
-    // numeric-conversion intrinsic (`.toInt()`) only recognizes a receiver
-    // whose static type is a genuine numeric `JvmType`; an un-annotated
-    // slice-index expression used directly as a method receiver loses its
-    // `Byte` element type before that check runs and falls through to
-    // auto-FFI against `java.lang.Object`, which has no `toInt()` method.
-    // Binding the indexed element to an explicitly `Byte`-typed local first
-    // keeps the receiver's static type intact for the intrinsic.
-    val a0: Byte = a[i]
-    val b0: Byte = b[i]
-    val ai: Int = a0.toInt()
-    val bi: Int = b0.toInt()
-    diff = diff.or(ai.xor(bi))
-    i = i + 1
-  }
-  diff == 0
-}
 
 // ─── Base64url decoding ───────────────────────────────────────────────────────
 // Decode a single base64 alphabet character to its 0..63 value, or -1 for a
@@ -153,7 +70,7 @@ func base64Val(c: in Char): Int {
 // the match bind site; reference/array payloads are explicitly documented
 // as staying boxed).  Forwarding such a value to any function expecting a
 // concrete `slice[Byte]` parameter — `Std.Encoding.tryDecodeUtf8`,
-// `fixedTimeEqualBytes`, `getStringClaim` below — then fails JVM bytecode
+// `constantTimeEquals`, `getStringClaim` below — then fails JVM bytecode
 // verification with `VerifyError: ... not assignable to
 // '[Ljava/lang/Object;'`.  Writing through an `out slice[Byte]` parameter
 // instead assigns the concretely-typed local directly from this function's
@@ -162,10 +79,8 @@ func base64Val(c: in Char): Int {
 // same `List` + `newList` + `.toArray()` construction already proven
 // working by `Std.EncodingHost.hostFromBase64` and `Std.HashHost`.
 //
-// `pub` (unlike the .NET kernel's private `fromBase64Url`): `Auth.jwtAlg`'s
-// jvm-cfg branch (auth.l) hits the same erasure limitation for its own
-// belt-and-suspenders header decode and reuses this function rather than
-// duplicating the decoder a third time.
+// `pub`: `Auth.jwtAlg`'s belt-and-suspenders header decode (auth.l) reuses
+// this decoder.
 pub func tryFromBase64Url(seg: in String, result: out slice[Byte]): Bool {
   val std64 = seg.replace("-", "+").replace("_", "/")
   val rem = std64.length % 4
@@ -409,8 +324,7 @@ func scanJsonString(json: in String, quotePos: in Int): Int {
 // which could false-positive when a claim VALUE happened to embed those
 // exact bytes (e.g. a `sub` claim whose content contains the substring
 // `"aud":"`) and incorrectly reject a valid token (#3144, follow-up to
-// #2714).  Ported verbatim from `Auth.Kernel.Net` — pure Lyric, no
-// BCL/JDK dependency, so both kernels share byte-identical semantics.
+// #2714).
 //
 // Deliberately narrow: only what's needed to walk a JWT header/payload
 // object and extract or skip its top-level claims — not a general-purpose
@@ -424,16 +338,6 @@ func scanJsonString(json: in String, quotePos: in Int): Int {
 // every claim (not just `aud`) would be a broader behavior change than
 // this fix calls for.  `audHasDuplicates` below applies the JWT-specific
 // duplicate-`aud`-key policy explicitly, against the parsed field list.
-//
-// CI coverage gap (pre-existing, not introduced by #3165): this JVM port
-// has no functional CI test running the parser under `--target jvm`
-// specifically — `auth_security_tests.l` runs on `dotnet` only; the only
-// JVM exercise of this file today is a compile-only build check
-// (ci.yml's compiler-self-tests-jvm gate comment). `docs/59` §4.1
-// documents JVM-specific miscompiles the self-hosted backend has shown
-// for recursive-union code — exactly this file's `JsonValue` shape — so a
-// JVM-specific run is worth adding rather than assuming byte-for-byte
-// behavior parity with `Auth.Kernel.Net`.  Tracked in #6583.
 union JsonValue {
   case JVString(value: String)
   case JVNumber(raw: String)
@@ -775,7 +679,7 @@ func getStringClaim(payloadBytes: in slice[Byte], key: in String): String {
 // semantics: rejects empty input and any non-digit character, and treats
 // any input longer than 18 digits as overflow.  Designed for JWT
 // exp/nbf claims and intentionally narrower than `Std.Parse.parseLong`;
-// not part of the kernel public API (package-private, #1159).
+// package-private (#1159).
 //
 // Returns:
 //   Ok(value)            — successfully parsed
@@ -1002,8 +906,8 @@ func validatePayload(
 // ─── JWT verification ─────────────────────────────────────────────────────────
 /// Validate a Bearer JWT against an explicit allow-list of algorithms.
 ///
-/// This kernel enforces that the token's `alg` header is `"HS256"`, since
-/// HS256 is the only algorithm supported by the JDK extern boundary.  RS256
+/// Enforces that the token's `alg` header is `"HS256"`, the only
+/// algorithm implemented.  RS256
 /// and other public-key algorithms return Err("ALG_UNSUPPORTED"); full
 /// public-key support is tracked in #443.
 ///
@@ -1011,7 +915,7 @@ func validatePayload(
 ///   Ok(())                   — token well-formed, signature verified, all claims passed
 ///   Err("MALFORMED_TOKEN")   — wrong number of dot-separated segments
 ///   Err("MALFORMED_HEADER")  — header base64url/UTF-8/JSON parse failed
-///   Err("ALG_UNSUPPORTED")   — token alg is not HS256 (kernel limitation)
+///   Err("ALG_UNSUPPORTED")   — token alg is not HS256 (not implemented)
 ///   Err("ALG_REJECTED")      — alg not in allowedAlgorithms
 ///   Err("BAD_SIGNATURE")     — HMAC verification failed
 ///   Err("MALFORMED_PAYLOAD") — payload base64url/UTF-8/JSON parse failed
@@ -1024,12 +928,10 @@ func validatePayload(
 ///
 /// `clockSkewSeconds` adds symmetric leeway to exp and nbf checks (#1081).
 ///
-/// Named verifyJwtImpl (not verifyJwt), matching `Auth.Kernel.Net`, to avoid
-/// a same-name collision with the `Auth.verifyJwt` wrapper in auth.l when
-/// compiled in project mode: `Lyric.AliasRewriter` rewrites
-/// `AuthKernelJvm.verifyJwt(...)` to bare `verifyJwt(...)`, which would
-/// resolve to the current package's own function (`Auth.verifyJwt`) rather
-/// than this kernel function (#1127, #1094).
+/// Named verifyJwtImpl (not verifyJwt) to avoid a same-name collision with
+/// the `Auth.verifyJwt` wrapper when compiled in project mode:
+/// `Lyric.AliasRewriter` rewrites `AuthJwt.verifyJwt(...)` to bare
+/// `verifyJwt(...)`, which would resolve to `Auth.verifyJwt` (#1127, #1094).
 @stable(since = "0.1")
 pub func verifyJwtImpl(
   token: in String,
@@ -1062,7 +964,7 @@ pub func verifyJwtImpl(
     return Err("ALG_REJECTED")
   }
 
-  // This kernel only implements HS256.  When the caller-allowed alg is
+  // Only HS256 is implemented.  When the caller-allowed alg is
   // something else (e.g. RS256), return ALG_UNSUPPORTED to make the
   // limitation explicit rather than masking it as BAD_SIGNATURE (#1090).
   if alg != "HS256" {
@@ -1078,7 +980,7 @@ pub func verifyJwtImpl(
   if not tryFromBase64Url(parts[2], providedSig) {
     return Err("BAD_SIGNATURE")
   }
-  if not fixedTimeEqualBytes(expectedSig, providedSig) {
+  if not constantTimeEquals(expectedSig, providedSig) {
     return Err("BAD_SIGNATURE")
   }
 
@@ -1117,11 +1019,6 @@ pub func tryExtractClaim(token: in String, claimKey: in String, value: out Strin
 /// Extract a named claim from a JWT payload without re-verifying the signature.
 /// Call only on tokens already accepted by verifyJwt.
 /// Returns None if the claim is absent or the token is malformed.
-///
-/// Named extractClaimImpl (not extractClaim), matching `Auth.Kernel.Net`, to
-/// avoid the same alias-rewriter same-name collision described on
-/// `verifyJwtImpl` above — `Auth.extractClaim` (the jvm-cfg branch) calls
-/// `AuthKernelJvm.extractClaimImpl`, not `extractClaim` (#1127, #1094).
 @stable(since = "0.1")
 pub func extractClaimImpl(token: in String, claimKey: in String): Option[String]
   requires: claimKey.length > 0
@@ -1139,16 +1036,11 @@ pub func extractClaimImpl(token: in String, claimKey: in String): Option[String]
 /// Constant-time with respect to content when both encode to the same byte
 /// length, preventing value-oracle timing attacks.  Length mismatches exit
 /// early; for fixed-format keys the length is not secret so this is acceptable.
-///
-/// Named verifyApiKeyImpl (not verifyApiKey), matching `Auth.Kernel.Net`, to
-/// avoid the same alias-rewriter same-name collision described on
-/// `verifyJwtImpl` above — `Auth.verifyApiKey` (the jvm-cfg branch) calls
-/// `AuthKernelJvm.verifyApiKeyImpl`, not `verifyApiKey` (#1127, #1094).
 @stable(since = "0.1")
 pub func verifyApiKeyImpl(provided: in String, expected: in String): Bool
   requires: expected.length > 0
 {
   val a = encodeUtf8(provided)
   val b = encodeUtf8(expected)
-  fixedTimeEqualBytes(a, b)
+  constantTimeEquals(a, b)
 }

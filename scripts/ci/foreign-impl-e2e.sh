@@ -46,6 +46,14 @@ pub record Both[A, B] {
   pub a: A
   pub b: B
 }
+
+pub interface Peek[T] {
+  func peek(): T
+}
+
+impl[T] Peek[T] for Box[T] {
+  func peek(): T = self.v
+}
 EOF
 }
 
@@ -74,15 +82,17 @@ impl Greeter for Tag {
   func greet(): String = "tag " + self.label
 }
 
-impl Holder[Int] for Num {
+// The targets below are spelled through an alias and qualified (#10490).
+alias Number = Fi.Types.Num
+
+impl Holder[Int] for Number {
   func get(): Int = self.n
 }
 
-impl Merge for Num {
+impl Merge for Fi.Types.Num {
   func merge(other: in Self): Self = Num(n = self.n + other.n)
   func total(): Int = self.n
 }
-
 
 impl[T] Holder[T] for Box[T] {
   func get(): T = self.v
@@ -115,7 +125,7 @@ record Local {
   name: String
 }
 
-impl Greeter for Local {
+impl Greeter for FiApp.Local {
   func greet(): String = "local " + self.name
 }
 
@@ -154,6 +164,12 @@ func boxedLine(): Unit {
   val both: Both[String, Int] = Both(a = "x", b = 9)
   val hb: Holder[Int] = both
   Console.println(toString(hb.get()))
+  // Direct calls: of a foreign generic impl, and of a dependency's generic impl beside its type (#10484).
+  Console.println(boxed.get())
+  Console.println(toString(number.get()))
+  Console.println(toString(both.get()))
+  Console.println(boxed.peek())
+  Console.println(toString(number.peek()))
 }
 EOF
   # Native does not lower a type test of an interface value yet (#10480).
@@ -195,6 +211,11 @@ false
 boxed
 7
 9
+boxed
+7
+9
+boxed
+7
 EOF
 
 mkdir -p "$work/one" "$work/dep/lib" "$work/dep/app"
@@ -243,7 +264,6 @@ output_assembly = "FiApp.dll"
 [dependencies]
 "Fi.Lib" = { path = "../lib" }
 TOML
-
 
 cp -R "$work/one" "$work/one-native"
 cp -R "$work/dep" "$work/dep-native"

@@ -10,8 +10,10 @@
 //! The function itself is untouched, so a call inside its own package, through an interface or from host code keeps the
 //! in-callee check. Both helpers are private: the interface lists them only as hidden exports.
 //!
+//! The precondition entry takes an `inout` parameter by value, since a `requires:` only reads it.
+//!
 //! Not expanded (they keep the in-callee check only): async functions, functions without a body (`@axiom`,
-//! `@externTarget`), functions with an `out` or `inout` parameter, and members of types.
+//! `@externTarget`), functions with an `out` parameter, and members of types.
 package Lyric.CallsiteExpand
 
 import Std.Core
@@ -46,8 +48,8 @@ pub func expandable(decl: in FunctionDecl): Bool {
   }
   for p in decl.params {
     match p.mode {
-      case PMIn -> ()
-      case _ -> return false
+      case PMOut -> return false
+      case _ -> ()
     }
   }
   for c in decl.contracts {
@@ -74,7 +76,10 @@ func withoutDefaults(params: in List[Param]): List[Param] {
 }
 
 func preDecl(decl: in FunctionDecl): FunctionDecl {
-  val params = withoutDefaults(decl.params)
+  val params: List[Param] = newList()
+  for p in withoutDefaults(decl.params) {
+    params.add(p.copy(mode = PMIn, modeExplicit = false))
+  }
   params.add(
     Param(
       mode = PMIn,

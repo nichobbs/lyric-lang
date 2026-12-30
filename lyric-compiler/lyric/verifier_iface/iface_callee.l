@@ -20,6 +20,7 @@ import Lyric.Tir as TirT
 import Lyric.Iface
 import Lyric.ModeChecker.{ImportedMeta, ImportedFnMeta, VerificationLevel, VLRuntimeChecked, VLProofRequired, VLProofRequiredUnsafe, VLProofRequiredChecked, VLAxiom, vlDominates, vlDisplay, vlIsProofRequired}
 import Lyric.Tir.Walk
+import Lyric.ContractElaborator.{mapExpr}
 
 /// A function's name and how many parameters it declares.
 pub record IfaceFnArity {
@@ -521,8 +522,8 @@ func recordNameOf(it: in DefPathInterner, named: in Map[String, String], sym: in
 }
 
 // The `pub` records of `i` the verifier may model, as source declarations, and their def-path keys in `named`:
-// not generic, no members, no invariant, fields of primitive types or other such records, literal or no defaults.
-// A record whose attributes or invariants the interface does not carry is left out.
+// not generic, no members, fields of primitive types or other such records, literal or no defaults.
+// An invariant must have a source equivalent over `self`.  A record whose attributes or invariants the interface does not carry is left out.
 func modelledRecords(i: in Iface, it: in DefPathInterner, named: in Map[String, String]): List[Item] {
   val withMembers: Map[String, Bool] = newMap()
   for d in i.decls {
@@ -550,13 +551,36 @@ func modelledRecords(i: in Iface, it: in DefPathInterner, named: in Map[String, 
   res
 }
 
+// A record's recorded invariants as members over `self`, or `None` when one has no source equivalent.
+func invariantMembers(inv: in IfInvariants): Option[List[RecordMember]] {
+  if not inv.complete {
+    return None
+  }
+  val names: Map[Int, String] = newMap()
+  names.add(inv.selfLocal, "self")
+  val res: List[RecordMember] = newList()
+  for c in inv.clauses {
+    val e = match exprToAst(c.expr, names) { case Some(x) -> x; case None -> return None }
+    val own = mapExpr(e, { x: Expr -> selfPathAsSelf(x) })
+    res.add(RMInvariant(inv = InvariantClause(expr = own, span = ifaceSpan())))
+  }
+  Some(value = res)
+}
+
+func selfPathAsSelf(e: in Expr): Expr {
+  match e.kind {
+    case EPath(path) -> if path.segments.count == 1 and path.segments[0] == "self" { mkExpr(ESelf) } else { e }
+    case _ -> e
+  }
+}
+
 func recordItemOf(d: in IfDecl, naming: in (SymbolId) -> Option[String]): Option[Item] {
   if (d.kind != IfKRecord and d.kind != IfKExposedRecord) or d.vis != IfPublic or not d.attrs.carried {
     return None
   }
-  val noInvariant = match d.invariants { case Some(inv) -> inv.complete and inv.clauses.count == 0; case None -> false }
-  if not noInvariant {
-    return None
+  val invariants = match d.invariants {
+    case Some(inv) -> match invariantMembers(inv) { case Some(ms) -> ms; case None -> return None }
+    case None -> return None
   }
   val fs = match d.detail {
     case IfDRecord(tps, fields) -> if tps.count == 0 { fields } else { return None }
@@ -594,6 +618,9 @@ func recordItemOf(d: in IfDecl, naming: in (SymbolId) -> Option[String]): Option
         )
       )
     )
+  }
+  for m in invariants {
+    members.add(m)
   }
   val name = d.path.segments[0]
   val decl = RecordDecl(name = name, generics = None, whereClause = None, members = members, span = ifaceSpan())

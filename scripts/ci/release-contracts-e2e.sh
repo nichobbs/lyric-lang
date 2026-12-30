@@ -466,6 +466,12 @@ pub func same[T](x: in T, n: Int): T
 pub func own(a: Int): Int {
   withdraw(a, a + 1)
 }
+
+pub func drain(balance: inout Int, amount: Int): Unit
+  requires: amount <= balance
+{
+  balance = balance - amount
+}
 EOF2
 cat > "$work/caller/src/app/app.l" <<'EOF2'
 package App
@@ -532,6 +538,101 @@ for target in "${targets[@]}"; do
   if [[ $status -eq 0 ]] ||
     ! grep -q "PreconditionViolated: Money.same requires n > 0, declared at Money/money.l:10 (called at App/app.l:9:" "$work/run.log"; then
     echo "::error::generic caller-check on --target $target: expected the caller's line (exit $status)" >&2
+    cat "$work/run.log" >&2
+    fail=1
+  fi
+done
+
+# A function with an `inout` parameter is checked at the caller too (#10393).
+sed -i 's/  println("bad ${same("y", 0)}")/  var left = 3\n  drain(left, 9)/' "$work/caller/src/app/app.l"
+for target in "${targets[@]}"; do
+  rm -rf "$work/caller/bin"
+  if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+    echo "::error::inout caller-check build failed on --target $target" >&2
+    cat "$work/build.log" >&2
+    fail=1
+    continue
+  fi
+  set +e
+  case "$target" in
+    dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+    jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+    native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+  esac
+  status=$?
+  set -e
+  if [[ $status -eq 0 ]] ||
+    ! grep -q "PreconditionViolated: Money.drain requires amount <= balance, declared at Money/money.l:20 (called at App/app.l:" "$work/run.log"; then
+    echo "::error::inout caller-check on --target $target: expected the caller's line (exit $status)" >&2
+    cat "$work/run.log" >&2
+    fail=1
+  fi
+done
+
+# A call in a module value's initialiser is checked at the caller too (#10393).
+sed -i 's/^func main(): Int {$/val boot: Int = withdraw(1, 9)\n\nfunc main(): Int {/; s/  println("ok ${withdraw(10, 3)}")/  println("boot ${boot}")\n&/' "$work/caller/src/app/app.l"
+for target in "${targets[@]}"; do
+  rm -rf "$work/caller/bin"
+  if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+    echo "::error::module-value caller-check build failed on --target $target" >&2
+    cat "$work/build.log" >&2
+    fail=1
+    continue
+  fi
+  set +e
+  case "$target" in
+    dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+    jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+    native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+  esac
+  status=$?
+  set -e
+  if [[ $status -eq 0 ]] ||
+    ! grep -q "PreconditionViolated: Money.withdraw requires amount <= balance, declared at Money/money.l:4 (called at App/app.l:" "$work/run.log"; then
+    echo "::error::module-value caller-check on --target $target: expected the caller's line (exit $status)" >&2
+    cat "$work/run.log" >&2
+    fail=1
+  fi
+done
+
+# And a call in a `wire` binding (#10393).
+cat > "$work/caller/src/app/app.l" <<'EOF2'
+package App
+
+import Std.Core
+import Money
+
+wire Boot {
+  singleton boot: Int = withdraw(1, 9)
+  expose boot
+}
+
+func main(): Int {
+  println("ok")
+  Boot.bootstrap()
+  println("boot ${Boot.boot()}")
+  return 0
+}
+EOF2
+for target in "${targets[@]}"; do
+  rm -rf "$work/caller/bin"
+  if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+    echo "::error::wire-binding caller-check build failed on --target $target" >&2
+    cat "$work/build.log" >&2
+    fail=1
+    continue
+  fi
+  set +e
+  case "$target" in
+    dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+    jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+    native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+  esac
+  status=$?
+  set -e
+  if [[ $status -eq 0 ]] || ! grep -qx "ok" "$work/run.log" ||
+    ! grep -q "PreconditionViolated: Money.withdraw requires amount <= balance, declared at Money/money.l:4 (called at App/app.l:7:" "$work/run.log"; then
+    echo "::error::wire-binding caller-check on --target $target: expected the caller's line (exit $status)" >&2
     cat "$work/run.log" >&2
     fail=1
   fi

@@ -5,28 +5,29 @@
 Transport-agnostic authentication library for [Lyric](https://github.com/nichobbs/lyric-lang). Ships JWT verification with algorithm pinning, claim extraction, constant-time API key comparison, and role-based access control helpers.
 
 > **Status**: `Auth` (JWT verification, claim extraction, API-key comparison,
-> role checks) is production-ready on both `.NET` and JVM via
-> `Auth.Kernel.Net` / `Auth.Kernel.Jvm`. `Auth.Aspects.ValidateKey` (the
-> B′-mode API-key aspect template) is verified on both targets; the JVM
-> suite runs in CI through `scripts/ci/jvm-ecosystem-suites.sh`.
+> role checks) is production-ready on `.NET`, JVM and native: one
+> implementation (`Auth.Jwt`) over `Std.Hash`. `Auth.Aspects.ValidateKey` (the
+> B′-mode API-key aspect template) is verified on all three; the suites run in
+> CI.
 
 ## Platform parity
 
-| Feature flag | Backend | Status |
+| Feature flag | Target | Status |
 |---|---|---|
-| `dotnet` | .NET via `Auth.Kernel.Net` | Available — `Auth` and `Auth.Aspects` both verified |
-| `jvm` | JVM via `Auth.Kernel.Jvm` | Available — `Auth` and `Auth.Aspects` both verified (HMAC-SHA256 via `javax.crypto.Mac`/`SecretKeySpec`) |
+| `dotnet` | .NET | Available |
+| `jvm` | JVM | Available |
+| `native` | Native | Available |
 
-`jvm` is opt-in (`[features] default = ["dotnet"]` in `lyric.toml`); build
-with `--target jvm --no-default-features --features jvm` to select it.
+The features only name the target being built. `dotnet` is the default; a
+dependent build for another target passes
+`--no-default-features --features <target>`.
 
 ## Packages
 
 | Package | Description |
 |---|---|
 | `Auth` | Core: `verifyJwt`, `extractClaim`, `verifyApiKey`, `rolesContain` |
-| `Auth.Kernel.Net` | .NET extern boundary — HMAC-SHA256 via `System.Security.Cryptography.HMACSHA256.HashData` |
-| `Auth.Kernel.Jvm` | JVM extern boundary — HMAC-SHA256 via `javax.crypto.Mac`/`SecretKeySpec` (JVM auto-FFI, no Maven dependency); all other JWT/claim/API-key logic is a pure-Lyric port shared in spirit with `Auth.Kernel.Net` |
+| `Auth.Jwt` | Base64url, JSON claim parsing, claim validation and HS256 verification behind `Auth`, the same code on every target |
 
 ## Installation
 
@@ -122,9 +123,9 @@ match Auth.verifyJwt(token, secret, issuer, audience, "HS256") {
 | Algorithm | Secret type | Use case |
 |---|---|---|
 | `HS256` | Shared secret (String) | Symmetric; both parties share the same key |
-| `RS256` | Public key (String, PEM format) | Asymmetric; only the public key is needed for verification |
-| `HS512` | Shared secret (String) | Higher security variant of HS256 |
-| `RS512` | Public key (String, PEM format) | Higher security variant of RS256 |
+
+Public-key algorithms (`RS256` and others) are not implemented: a token using
+one fails with `ALG_UNSUPPORTED` (#443).
 
 ### Claims extraction
 
@@ -205,14 +206,14 @@ pub func verifyJwt(
 | Parameter | Description |
 |---|---|
 | `token` | The JWT string to verify |
-| `secret` | The secret (for HS256/HS512) or public key PEM (for RS256/RS512) |
+| `secret` | The HS256 shared secret |
 | `issuer` | Expected `iss` claim value. An empty string skips the check; pass the expected value whenever your tokens carry one (RFC 8725 §3.8). |
 | `audience` | Expected `aud` claim value. An empty string skips the check (RFC 8725 §3.9). |
-| `allowedAlgorithms` | Comma-separated allow-list of JWT `alg` values (e.g., `"HS256"` or `"HS256,RS256"`). Tokens with `alg: none` are always rejected. |
+| `allowedAlgorithms` | Comma-separated allow-list of JWT `alg` values (e.g., `"HS256"`). Tokens with `alg: none` are always rejected. |
 
 **Preconditions:**
 - `secret` must be at least 32 bytes of UTF-8 (`isStrongHmacSecret`; RFC 7518 §3.2 requires a 256-bit key for HS256)
-- `allowedAlgorithms` must be a non-empty, comma-separated list of algorithms the caller is prepared to accept (e.g., `"HS256"` or `"RS256,RS512"`)
+- `allowedAlgorithms` must be a non-empty, comma-separated list of algorithms the caller is prepared to accept (e.g., `"HS256"`)
 - `allowedAlgorithms` must NOT contain the `"none"` algorithm (case-insensitive). Passing `"HS256,none"` violates this precondition and will raise a contract violation at runtime.
 
 Returns `Ok(Unit)` if signature and claims are valid; `Err(JwtError)` otherwise. The `JwtError.code` field contains fine-grained error information (`ALG_REJECTED`, `BAD_SIGNATURE`, `EXPIRED`, etc.). A token without an `exp` claim is rejected with `MISSING_EXP` (RFC 8725 §3.10).
@@ -312,12 +313,8 @@ lyric-auth/
   README.md               this file
   src/
     auth.l                Auth  (JWT, claims, API key, roles)
-    auth_aspects.l        Auth.Aspects  (planned aspect templates)
-    _kernel/
-      net/
-        auth_kernel.l     Auth.Kernel.Net  (.NET extern boundary)
-      jvm/
-        auth_kernel.l     Auth.Kernel.Jvm  (JVM extern boundary)
+    auth_aspects.l        Auth.Aspects  (aspect templates)
+    jwt.l                 Auth.Jwt  (verification internals)
   tests/
     *_tests.l             test modules
 ```

@@ -1,0 +1,7 @@
+[package]
+name = "reject-impl-builtin-local-iface"
+version = "0.1.0"
+[project]
+name = "RejectImplBuiltinLocalIface"
+[project.packages]
+"Builtin.App" = "app"

@@ -140,15 +140,7 @@ pub func synthesizeInvariantCheckers(file: in SourceFile): SourceFile {
     items.add(added[k])
     k = k + 1
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
+  file.copy(items = items)
 }
 
 func recordFieldNames(members: in List[RecordMember]): List[String] {

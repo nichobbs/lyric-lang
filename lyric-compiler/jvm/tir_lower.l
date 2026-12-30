@@ -902,6 +902,24 @@ func closingParen(s: in String, open: in Int): Int {
   -1
 }
 
+/// The simple name of the class of `pkg` that holds the members of an `impl` whose target is written `target`: the
+/// target's name without `pkg`'s own prefix, a target of another package written qualified keeping its path with `_`
+/// for `.` (#10490).
+pub func implClassNameJvm(target: in String, pkg: in String): String {
+  val local = if Str.startsWith(target, pkg + ".") { Str.substring(target, pkg.length + 1) } else { target }
+  var res = ""
+  var i = 0
+  while i < local.length {
+    if local[i] == '.' {
+      res = res + "_"
+    } else {
+      res = res + local.substring(i, 1)
+    }
+    i = i + 1
+  }
+  res
+}
+
 /// Reads a method's DefPath key (see `TirMethodName`); `None` for anything else.
 pub func tirMethodKey(key: in String): Option[TirMethodName] {
   match Str.indexOf(key, "::") {
@@ -914,7 +932,11 @@ pub func tirMethodKey(key: in String): Option[TirMethodName] {
           // The type of an `impl` of a generic type is written with its parameters (`Box[T]::$impl(Named)`), and an `impl` can have
           // arguments of its own (`Label::$impl[Int](Echo)`); the class the member belongs to is the type's name.
           val ownerKey = Str.substring(rest, 0, ix)
-          val owner = match Str.indexOf(ownerKey, "[") { case Some(b) -> Str.substring(ownerKey, 0, b); case None -> ownerKey }
+          val written = match Str.indexOf(ownerKey, "[") {
+            case Some(b) -> Str.substring(ownerKey, 0, b)
+            case None -> ownerKey
+          }
+          val owner = implClassNameJvm(written, pkg)
           if Str.contains(owner, "::") {
             return None
           }
@@ -968,7 +990,7 @@ pub func tirMethodKey(key: in String): Option[TirMethodName] {
   }
 }
 
-func dottedOfJvmPath(path: in String): String {
+pub func dottedOfJvmPath(path: in String): String {
   var res = ""
   var i = 0
   while i < path.length {
@@ -8872,7 +8894,11 @@ func lowerDivergingArgs(c: in LCtx, args: in List[TArg]): Bool {
 /// the class is named after the target type but lives in the `impl`'s package.
 func isForeignImplHolder(owner: in String, recv: in JvmType): Bool {
   match recv {
-    case JRef(cls) -> cls != owner and simpleClassName(cls) == simpleClassName(owner)
+    // The holder is named after the target, by its simple name or, for a target written qualified, its whole path.
+    case JRef(cls) -> {
+      val held = simpleClassName(owner)
+      cls != owner and (simpleClassName(cls) == held or implClassNameJvm(dottedOfJvmPath(cls), "") == held)
+    }
     case _ -> false
   }
 }

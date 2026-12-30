@@ -1,8 +1,7 @@
 //! tests/aspect_weaving_tests.l — `from`-instances of lyric-web's own rate-limit
 //! templates, woven from another package.  These need nothing but
-//! `Web.Kernel.Runtime`, so they also run on `--target native` (#10445), where
-//! `security_aspect_weaving_tests.l` cannot: lyric-auth and lyric-resilience
-//! have no native backend.
+//! `Web.Kernel.Runtime`; `security_aspect_weaving_tests.l` covers the templates
+//! that also call lyric-auth and lyric-resilience.
 @test_module
 package Web.AspectWeavingTests
 
