@@ -330,8 +330,9 @@ record PendingGenericVt {
   selfPtrTy: NType
   ifaceName: String
   info: NIfaceInfo
-  /// Some(layout) for a by-value implementer: each slot is a thunk reading the record out of the interface value's box.
-  byValueRec: Option[NRecInfo] = None
+  /// The value type of a by-value implementer (a record or a distinct type): each slot is a thunk reading it out of the
+  /// interface value's box.
+  byValueTy: Option[NType] = None
 }
 
 /// Registered (non-generic) union type: cases plus the payload area
@@ -7630,7 +7631,12 @@ func tirUnitMaps(
                           hiF = di.hiF,
                           hiExclusive = di.hiExclusive,
                           boundsText = di.boundsText,
-                          name = rest
+                          name = rest,
+                          valueBoxTy = if not isRefNType(di.underlying) and recImplementsInterface(ctx, pkg + "." + rest) {
+                            byValueBoxType(ctx, di.underlying)
+                          } else {
+                            NVoid
+                          }
                         )
                       )
                     }
@@ -7721,10 +7727,13 @@ func tirUnitMaps(
                     recIrById.add(id, ri.irName)
                   }
                 }
-                // A heap union that implements an interface (#9470) is keyed like a record.
+                // A heap union that implements an interface (#9470) is keyed like a record, and so is a distinct type, by its
+                // qualified name (#10509).
                 case None -> match mapGet(ctx.unionDefs, pkg + "." + rest) {
                   case Some(ui) -> if not ui.inline { recIrById.add(id, ui.irName) }
-                  case None -> ()
+                  case None -> if ctx.distinctDefs.containsKey(pkg + "." + rest) {
+                    recIrById.add(id, pkg + "." + rest)
+                  }
                 }
               }
             }
@@ -8843,11 +8852,11 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
   var genericVtFnCount = 0
   for pv in ctx.pendingGenericVts {
     val info = pv.info
-    var init = match pv.byValueRec {
-      case Some(bri) -> byValueVtableInitStr(
+    var init = match pv.byValueTy {
+      case Some(bty) -> byValueVtableInitStr(
         ctx,
         nonGenericImplIrs(ctx, pv.pkg, pv.recordName, pv.ifaceName, info),
-        bri,
+        bty,
         info,
         ctx.moduleFns
       )
@@ -8932,13 +8941,13 @@ func finishGenericVtables(ctx: in Ctx, units: in List[CodegenUnit], mapsByPkg: i
               }
               var slotFn = fname
               var slotRet = l.fn.retTy
-              match pv.byValueRec {
-                case Some(bri) -> {
+              match pv.byValueTy {
+                case Some(bty) -> {
                   // The slot receives the interface value's box as `self`: the thunk reads the record out of it and
                   // calls the instance with the record and the remaining arguments.
                   val thunkName = fname + ".vthunk"
                   val sf = match mapGet(ctx.ifaceSelfFacts, ik + "." + mname) { case Some(f) -> f; case None -> LlvmTir.TirSelfFacts() }
-                  ctx.moduleFns.add(genericByValueThunk(ctx, thunkName, fname, l.fn.params, l.fn.retTy, bri, sf.params, sf.ret))
+                  ctx.moduleFns.add(genericByValueThunk(ctx, thunkName, fname, l.fn.params, l.fn.retTy, bty, sf.params, sf.ret))
                   slotFn = thunkName
                   slotRet = if sf.ret { NPtr(pointee = NI8) } else { l.fn.retTy }
                   pts.clear()
@@ -13293,11 +13302,10 @@ func genericByValueThunk(
   target: in String,
   instParams: in List[NParam],
   retTy: in NType,
-  ri: in NRecInfo,
+  recTy: in NType,
   selfParams: in List[Bool],
   retIsSelf: in Bool,
 ): NFunc {
-  val recTy = recPtrType(ri)
   val boxTy = byValueBoxType(ctx, recTy)
   val boxStructTy = match boxTy { case NPtr(pointee) -> pointee; case _ -> panic("unreachable") }
   val i8p = NPtr(pointee = NI8)
@@ -13356,9 +13364,8 @@ func genericByValueThunk(
 /// `Self` parameter, calls the impl method with the values, and boxes a
 /// `Self` result, which the caller owns.
 func byValueVtableInitStr(
-  ctx: in Ctx, implIrs: in List[String], ri: in NRecInfo, ii: in NIfaceInfo, fns: in List[NFunc]
+  ctx: in Ctx, implIrs: in List[String], recTy: in NType, ii: in NIfaceInfo, fns: in List[NFunc]
 ): String {
-  val recTy = recPtrType(ri)
   val boxTy = byValueBoxType(ctx, recTy)
   val boxStructTy = match boxTy { case NPtr(pointee) -> pointee; case _ -> panic("unreachable") }
   val i8p = NPtr(pointee = NI8)
@@ -13542,9 +13549,12 @@ func emitGenericImplVtable(
 ): String {
   val vtName = ifaceVtableGlobalName(rir, info)
   if not ctx.ifaceVtables.containsKey(rir + "|" + info.key) {
-    val byValueRec = match recOpt { case Some(ri) -> if ri.byValue { Some(value = ri) } else { None }; case None -> None }
-    val initStr = match byValueRec {
-      case Some(bri) -> byValueVtableInitStr(ctx, implIrs, bri, info, ctx.moduleFns)
+    val byValueTy = match recOpt {
+      case Some(ri) -> if ri.byValue { Some(value = recPtrType(ri)) } else { None }
+      case None -> None
+    }
+    val initStr = match byValueTy {
+      case Some(bty) -> byValueVtableInitStr(ctx, implIrs, bty, info, ctx.moduleFns)
       case None -> {
         var acc = "{ "
         var k = 0
@@ -13731,6 +13741,90 @@ func typedImplSig(ctx: in Ctx, u: in CodegenUnit, decl: in ImplDecl): NImplSig {
   )
 }
 
+/// The vtable of `impl I for D` where `D` is a distinct or range type (#10509), keyed by its qualified name.  A
+/// reference-backed value is the interface value's object itself; a scalar is held in a `__box<T>` its slots read.
+func registerDistinctImplVtable(
+  ctx: in Ctx,
+  pkg: in String,
+  name: in String,
+  ifaceName: in String,
+  info: in NIfaceInfo,
+  fns: in List[NFunc],
+): Unit {
+  // The impl's own package's type of that name before the first one declared anywhere, as for records.
+  val owner = if ctx.distinctDefs.containsKey(pkg + "." + name) { pkg } else { "" }
+  val di = match mapGet(ctx.distinctDefs, if owner == "" { name } else { pkg + "." + name }) {
+    case Some(d) -> d
+    case None -> return
+  }
+  val rir = pkg + "." + name
+  if ctx.ifaceVtables.containsKey(rir + "|" + info.key) {
+    return
+  }
+  val gname = ifaceVtableGlobalName(rir, info)
+  val under = di.underlying
+  val byValue = not isRefNType(under)
+  ctx.ifaceVtables.add(rir + "|" + info.key, gname)
+  if info.genericSlots.count > 0 {
+    ctx.pendingGenericVts.add(
+      PendingGenericVt(
+        gname = gname,
+        pkg = pkg,
+        recordName = name,
+        recIr = rir,
+        selfPtrTy = under,
+        ifaceName = ifaceName,
+        info = info,
+        byValueTy = if byValue { Some(value = under) } else { None }
+      )
+    )
+    return
+  }
+  val initStr = if byValue {
+    byValueVtableInitStr(ctx, nonGenericImplIrs(ctx, pkg, name, ifaceName, info), under, info, fns)
+  } else {
+    ifaceVtableInitStr(ctx, pkg, name, under, ifaceName, info)
+  }
+  ctx.globals.add(
+    NGlobalDef(
+      name = gname,
+      linkage = "internal constant",
+      tyStr = nTypeToIrString(ifaceVtStructType(info)),
+      initStr = appendVtableSlot(initStr, distinctEqSlot(ctx, rir, under)),
+      align = 8
+    )
+  )
+}
+
+/// The equality slot of a distinct type's vtable: it compares the underlying values (docs/01 section 2.3).
+func distinctEqSlot(mctx: in Ctx, rir: in String, under: in NType): String {
+  val fnName = rir + ".distincteq"
+  if not mctx.recordEqFns.containsKey(fnName) {
+    mctx.recordEqFns.add(fnName, true)
+    val ctx = freshFnCtx(mctx, mctx.mainPkg, NI1)
+    val body: List[NInsn] = newList()
+    val i8p = NPtr(pointee = NI8)
+    var va = freshTmp(ctx)
+    var vb = freshTmp(ctx)
+    if isRefNType(under) {
+      body.add(NBitcast(dest = va, fromTy = i8p, value = NLocal(name = "ra"), toTy = under))
+      body.add(NBitcast(dest = vb, fromTy = i8p, value = NLocal(name = "rb"), toTy = under))
+    } else {
+      val boxTy = byValueBoxType(ctx, under)
+      val boxStructTy = match boxTy { case NPtr(pointee) -> pointee; case _ -> panic("unreachable") }
+      va = localOfValue(loadFromByValueBox(ctx, body, NLocal(name = "ra"), boxTy, boxStructTy, under))
+      vb = localOfValue(loadFromByValueBox(ctx, body, NLocal(name = "rb"), boxTy, boxStructTy, under))
+    }
+    val eq = emitValueEqN(ctx, body, under, va, vb)
+    body.add(NRet(ty = NI1, value = NLocal(name = eq)))
+    mctx.moduleFns.add(eqFunction(ctx, fnName, body))
+  }
+  val params: List[NType] = newList()
+  params.add(NPtr(pointee = NI8))
+  params.add(NPtr(pointee = NI8))
+  "i8* bitcast (" + nTypeToIrString(NFnPtr(params = params, ret = NI1)) + " @" + quoteIrIdent(fnName) + " to i8*)"
+}
+
 /// Emit a vtable constant global for every `impl I for R` and record the
 /// `<recordIr>|<ifaceKey>` -> global-name mapping consulted at upcast sites.
 func registerImplVtables(ctx: in Ctx, units: in List[CodegenUnit], fns: in List[NFunc]): Unit {
@@ -13770,8 +13864,7 @@ func registerImplVtables(ctx: in Ctx, units: in List[CodegenUnit], fns: in List[
                         case None -> mapGet(ctx.unionDefs, recordName)
                       }
                       match unionTarget {
-                        case None -> {
-                        }
+                        case None -> registerDistinctImplVtable(ctx, u.pkgName, recordName, ifaceName, info, fns)
                         case Some(ui) -> {
                           if not ui.inline and not ctx.ifaceVtables.containsKey(ui.irName + "|" + info.key) {
                             val ugname = ifaceVtableGlobalName(ui.irName, info)
@@ -13815,13 +13908,13 @@ func registerImplVtables(ctx: in Ctx, units: in List[CodegenUnit], fns: in List[
                               selfPtrTy = selfPtrTy,
                               ifaceName = ifaceName,
                               info = info,
-                              byValueRec = if ri.byValue { Some(value = ri) } else { None }
+                              byValueTy = if ri.byValue { Some(value = recPtrType(ri)) } else { None }
                             )
                           )
                         }
                       } else if not ctx.ifaceVtables.containsKey(ri.irName + "|" + info.key) {
                         val initStr = if ri.byValue {
-                          byValueVtableInitStr(ctx, nonGenericImplIrs(ctx, u.pkgName, recordName, ifaceName, info), ri, info, fns)
+                          byValueVtableInitStr(ctx, nonGenericImplIrs(ctx, u.pkgName, recordName, ifaceName, info), selfPtrTy, info, fns)
                         } else {
                           ifaceVtableInitStr(ctx, u.pkgName, recordName, selfPtrTy, ifaceName, info)
                         }

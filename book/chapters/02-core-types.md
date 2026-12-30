@@ -88,6 +88,22 @@ The `derives` clause (covered in §2.3) applies to range subtypes too. `type Cen
 
 The result of derived arithmetic is checked like a construction: `Cents.from(5) - Cents.from(10)` panics exactly as `Cents.from(-5)` would. `==` and `!=` work on every distinct type and compare the underlying values, and `x.value` reads the underlying value when you need it. A distinct type does not expose its underlying type's members: for `type Tagged = Entry`, write `t.value.owner`, not `t.owner`, which is a compile error (T0113).
 
+A distinct type can implement an interface, exactly as a record can:
+
+```lyric
+interface Describe { func describe(): String }
+
+type Age = Int range 0 ..= 150
+
+impl Describe for Age {
+  func describe(): String = "age " + toString(self)
+}
+
+val who: Describe = Age.from(30)
+```
+
+Each distinct type has its own impls, even when two of them wrap the same primitive.
+
 ## §2.3 Distinct types and aliases
 
 Lyric distinguishes between two kinds of type declarations:

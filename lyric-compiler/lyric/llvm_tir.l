@@ -94,6 +94,9 @@ pub record TirDistinct {
   boundsText: String
   /// The type's own name, for the same message.
   name: String
+  /// The `__box<T>` (pointer type) an interface value holds a scalar-backed value in, when the type implements an
+  /// interface (#10509); `NVoid` otherwise, and for a reference-backed one, whose reference the interface value holds.
+  valueBoxTy: NType = NVoid
 }
 
 /// A module-level value's initialiser as the constant a read inlines (D1076): its type and value, or, for a `String`, its
@@ -8044,10 +8047,11 @@ func lowerUpcast(c: in LCtx, e: in TExpr, iface0: in SymbolId, inner: in TExpr):
     c.insns.add(NBitcast(dest = objI8, fromTy = v.ty, value = v.value, toTy = i8ptr()))
     callRtVoid(c, "lyric_retain", arg1(i8ptr(), NLocal(name = objI8)))
   } else {
-    // A by-value record is copied into a fresh `__box<R>` the interface value owns (#8010), as the AST path does.
-    val boxTy = match mapGet(c.env.recs, recId) {
-      case Some(lay) -> lay.valueBoxTy
-      case None -> return unsupported(c, "an upcast of a by-value record with no box")
+    // A by-value record or distinct value is copied into a fresh `__box<R>` the interface value owns (#8010, #10509),
+    // as the AST path does.
+    val boxTy = match valueBoxOf(c, recId) {
+      case Some(bt) -> bt
+      case None -> return unsupported(c, "an upcast of a by-value value with no box")
     }
     val hb = match byValueHeldBox(c, v, boxTy) {
       case Some(x) -> x
@@ -8070,6 +8074,17 @@ func lowerUpcast(c: in LCtx, e: in TExpr, iface0: in SymbolId, inner: in TExpr):
   c.insns.add(NGEP(dest = vtSlot, ty = il.structTy, ptr = box, indices = vi))
   c.insns.add(NStore(ty = NPtr(pointee = il.vtTy), value = NGlobal(name = vt), ptr = NLocal(name = vtSlot)))
   Val(ty = il.boxTy, value = box, owned = true)
+}
+
+/// The box an interface value holds a by-value record or scalar-backed distinct value of type `id` in.
+func valueBoxOf(c: in LCtx, id: in Int): Option[NType] {
+  match mapGet(c.env.recs, id) {
+    case Some(lay) -> Some(value = lay.valueBoxTy)
+    case None -> match mapGet(c.env.distinctInfos, id) {
+      case Some(d) -> Some(value = d.valueBoxTy)
+      case None -> None
+    }
+  }
 }
 
 /// Whether `t` is an interface type the program declares, so a `Self` result is held as an interface value.
@@ -8098,8 +8113,8 @@ func unboxSelfResult(c: in LCtx, t: in Ty, d: in NValue): Val {
     case TNamed(sym, _) -> sym.id
     case _ -> return unsupported(c, "a Self result of " + renderTy(t))
   }
-  val boxTy = match mapGet(c.env.recs, recId) {
-    case Some(lay) -> lay.valueBoxTy
+  val boxTy = match valueBoxOf(c, recId) {
+    case Some(bt) -> bt
     case None -> return unsupported(c, "a Self result of " + renderTy(t))
   }
   val boxSt = match boxTy {
@@ -8159,6 +8174,19 @@ func selfSlotArg(c: in LCtx, av: in Val, held: in List[Val]): Option[NArg] {
   for lay in mapValues(c.env.recs) {
     if lay.byValue and nTypeToIrString(lay.ty) == want and nTypeToIrString(lay.valueBoxTy) != nTypeToIrString(NVoid) {
       match byValueHeldBox(c, av, lay.valueBoxTy) {
+        case Some(hb) -> {
+          held.add(hb)
+          val cast = tmp(c)
+          c.insns.add(NBitcast(dest = cast, fromTy = hb.ty, value = hb.value, toTy = i8ptr()))
+          return Some(value = NArg(ty = i8ptr(), value = NLocal(name = cast)))
+        }
+        case None -> ()
+      }
+    }
+  }
+  for d in mapValues(c.env.distinctInfos) {
+    if nTypeToIrString(d.ty) == want and nTypeToIrString(d.valueBoxTy) != nTypeToIrString(NVoid) {
+      match byValueHeldBox(c, av, d.valueBoxTy) {
         case Some(hb) -> {
           held.add(hb)
           val cast = tmp(c)
