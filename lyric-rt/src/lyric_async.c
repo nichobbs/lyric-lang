@@ -125,6 +125,9 @@
 #endif
 
 #include "lyric_rt.h"
+#if defined(_WIN32)
+#include "lyric_win32_internal.h"
+#endif
 
 #include <stddef.h>
 #include <stdint.h>

@@ -121,7 +121,7 @@ static SRWLOCK g_listener_lock = SRWLOCK_INIT;
 static listener_entry* g_listeners;
 static size_t g_listener_len;
 static size_t g_listener_cap;
-static int32_t g_listener_next;
+static uint32_t g_listener_next;
 
 /* The descriptor for listening socket `s`, or -1 when memory runs out. */
 static int32_t listener_add(SOCKET s) {
@@ -136,7 +136,7 @@ static int32_t listener_add(SOCKET s) {
         }
     }
     if (g_listener_len < g_listener_cap) {
-        id = LYRIC_LISTENER_BIT | (g_listener_next++ & (LYRIC_LISTENER_BIT - 1));
+        id = (int32_t)(LYRIC_LISTENER_BIT | (g_listener_next++ & (LYRIC_LISTENER_BIT - 1)));
         g_listeners[g_listener_len].id = id;
         g_listeners[g_listener_len].s = s;
         g_listener_len++;
