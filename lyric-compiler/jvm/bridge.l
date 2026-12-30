@@ -2285,6 +2285,21 @@ func collectProtectedSpecFuncSigs(
   }
 }
 
+func isCallsiteEntry(name: in String): Bool {
+  Str.startsWith(name, "__lyric_pre_") or Str.startsWith(name, "__lyric_body_")
+}
+
+func callsiteEntryMethods(members: in List[RecordMember]): List[RecordMember] {
+  val res: List[RecordMember] = newList()
+  for m in members {
+    match m {
+      case RMFunc(fn) -> if isCallsiteEntry(fn.name) { res.add(m) }
+      case _ -> ()
+    }
+  }
+  res
+}
+
 // `file` with only the entry points `Lyric.CallsiteExpand` appends (docs/70 §10.2), and the type aliases their
 // signatures may go through: the pre-middle-end registry has no signature for them, and a caller in another package
 // calls them by key, an `inout` parameter as a place (#10393).  The file's own types are dropped here, so the caller
@@ -2293,11 +2308,11 @@ func callsiteEntriesOnly(file: in SourceFile): SourceFile {
   val items: List[Item] = newList()
   for it in file.items {
     match it.kind {
-      case IFunc(fn) -> {
-        if Str.startsWith(fn.name, "__lyric_pre_") or Str.startsWith(fn.name, "__lyric_body_") {
-          items.add(it)
-        }
-      }
+      case IFunc(fn) -> if isCallsiteEntry(fn.name) { items.add(it) }
+      case IRecord(d) -> items.add(it.copy(kind = IRecord(decl = d.copy(members = callsiteEntryMethods(d.members)))))
+      case IExposedRec(d) -> items.add(
+        it.copy(kind = IExposedRec(decl = d.copy(members = callsiteEntryMethods(d.members))))
+      )
       case ITypeAlias(_) -> items.add(it)
       case _ -> ()
     }
