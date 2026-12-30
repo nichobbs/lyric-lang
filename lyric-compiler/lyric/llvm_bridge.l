@@ -931,11 +931,8 @@ func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in Stri
 /// stdlib warning is not the user's to act on.  The package is checked
 /// against the packages its own import closure reaches rather than the
 /// whole stdlib, which bounds the signature resolution each check repeats.
-/// Returns None after reporting an error, else the package with its stringified
-/// `Char` operands marked (#9089) and the checker's
-/// record-arithmetic, record-equality and `array[N, T]` sites lowered, as the
-/// user package gets from `pipeCheckFront`: the stdlib's own `Vec3 + Vec3` or
-/// `m.m[i]` would otherwise reach codegen as an operator on a record.
+/// Returns None after reporting an error, else the package as parsed: its
+/// bodies are lowered from the typed IR.
 func checkBundledStdlibPackage(pkg: in String, file: in SourceFile, stdlib: in NativeStdlib): Option[SourceFile] {
   match mapGet(stdlib.parseErrorsByPkg, pkg) {
     case Some(parseErrors) -> {
@@ -958,13 +955,9 @@ func checkBundledStdlibPackage(pkg: in String, file: in SourceFile, stdlib: in N
     }
   }
   if errors.count == 0 {
-    if stdlibLoweringIsIdentity(tcRes.symbols) {
-      val stored = NativeStdlibCache.store(stdlib.cacheDir, key)
-      traceStdlibCheckCache(if stored { "miss-stored" } else { "miss" }, pkg)
-      return Some(value = file)
-    }
-    traceStdlibCheckCache("uncacheable", pkg)
-    return Some(value = lowerArraySites(file, tcRes.symbols, false, false))
+    val stored = NativeStdlibCache.store(stdlib.cacheDir, key)
+    traceStdlibCheckCache(if stored { "miss-stored" } else { "miss" }, pkg)
+    return Some(value = file)
   }
   DiagUtil.diagReportAndAbortInPkg(stdlibDiagLabel(pkg, stdlib), errors)
   None
@@ -993,7 +986,7 @@ func stdlibPkgHash(stdlib: in NativeStdlib, pkg: in String): String {
 }
 
 /// `LYRIC_TRACE_STDLIB_CHECK_CACHE=1` reports each package's cache outcome on
-/// stderr (`hit`, `miss`, `miss-stored`, `uncacheable`), for diagnosing build
+/// stderr (`hit`, `miss`, `miss-stored`), for diagnosing build
 /// time and for the cache's tests.
 func traceStdlibCheckCache(outcome: in String, pkg: in String) {
   if Environment.getVarOrDefault("LYRIC_TRACE_STDLIB_CHECK_CACHE", "") == "1" {

@@ -3,18 +3,11 @@
 //! A native build type-checks every bundled `Std.*` package its program
 //! reaches (#7933).  Most of those checks are repeated unchanged build after
 //! build, so this package records, per package, that a check against an exact
-//! set of inputs succeeded and lowered nothing, and lets the next build skip it.
+//! set of inputs succeeded, and lets the next build skip it.
 //!
-//! What a hit stands for.  `checkBundledStdlibPackage` returns the package
-//! after its stringified `Char` operands are marked (#9089) and the checker's
-//! record-arithmetic, record-equality and `array[N, T]` sites are lowered,
-//! and those passes are the identity when the checker
-//! recorded no such site (`Lyric.Pipeline.stdlibLoweringIsIdentity`).  An entry
-//! is therefore written only for a package whose check reported no error and
-//! recorded no site, and a hit hands the already-parsed package back as the
-//! lowered one.  A package with sites is always checked in full: its lowered
-//! tree has no serialised form, and replaying a verdict alone would drop the
-//! lowering.
+//! What a hit stands for.  An entry is written only for a package whose check
+//! reported no error, and a hit hands the already-parsed package back, which is
+//! what a full check would return.
 //!
 //! Key.  An entry's name is the SHA-256 of: the format tag, the compiler
 //! fingerprint (`compilerFingerprint`), the target OS (the checker reads no
@@ -151,7 +144,7 @@ pub func entryKey(compilerId: in String, target: in String, pkg: in String, part
 }
 
 func entryText(key: in String): String {
-  CACHE_FORMAT_TAG + "\nkey=" + key + "\nverdict=clean-no-lowering-sites\n"
+  CACHE_FORMAT_TAG + "\nkey=" + key + "\nverdict=clean\n"
 }
 
 func entryPath(dir: in String, key: in String): String {

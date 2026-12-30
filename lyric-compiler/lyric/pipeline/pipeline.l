@@ -4281,9 +4281,6 @@ pub func pipeCheckFront(
     tcRes.symbols,
     opts.bindListLiteralTypes and tcRes.symbols.covariantSites.count > 0
   )
-  // `array[N, T]` (D167): bounds-checked indexing, `.length`, `.toSlice()`,
-  // `for` over an array, copies on store and zero-filled declarations become
-  // forms every backend lowers.
   val checked = withHelpers
 
   // V0001 and V0002 for the packages this file imports that a build holds an interface of (a dependency, or a
@@ -4324,41 +4321,6 @@ pub func pipeCheckFront(
     return None
   }
   Some(value = CheckFront(tcRes = tcRes, checked = checked))
-}
-
-/// True when `lowerArraySites(.., false, false)` returns its input unchanged for `sym`:
-/// the checker recorded none of the sites they read.  The native stdlib check
-/// cache (#7971) relies on this to hand back a parsed package as its lowered
-/// form, so it must list every map those functions consume.
-pub func stdlibLoweringIsIdentity(sym: in SymbolTable): Bool {
-  sym.arrayIndexSites.count == 0 and sym.arrayLenSites.count == 0 and sym.arraySliceSites.count == 0 and
-    sym.arrayForSites.count == 0 and
-    sym.arrayCopySites.count == 0 and
-    sym.arrayZeroSites.count == 0 and
-    sym.arrayCtorZeroArgs.count == 0 and
-    sym.bufferPointerSites.count == 0
-}
-
-/// `array[N, T]` (D167) and `buffer[T]` pointer-closure sites recorded in
-/// `sym`, lowered to forms every backend handles.
-pub func lowerArraySites(
-  file: in SourceFile, sym: in SymbolTable, primitiveArrays: in Bool, bufferHandles: in Bool
-): SourceFile {
-  lowerArrays(
-    file,
-    ArraySites(
-      index = sym.arrayIndexSites,
-      len = sym.arrayLenSites,
-      slice = sym.arraySliceSites,
-      forIter = sym.arrayForSites,
-      copy = sym.arrayCopySites,
-      zero = sym.arrayZeroSites,
-      ctorZero = sym.arrayCtorZeroArgs,
-      literal = if primitiveArrays { sym.arrayLiteralSites } else { newMap() },
-      pointerClosures = sym.bufferPointerSites,
-      bufferHandles = bufferHandles
-    )
-  )
 }
 
 /// The weave, before the type check (D391, D392): wrappers for every aspect,
