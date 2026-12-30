@@ -645,6 +645,10 @@ A call site whose precondition the verifier discharges records that fact;
 using it to drop the runtime pre-check in a `@proof_required` package is a
 later optimisation (§15, Q-TIR-003), not part of this plan.
 
+Status: imported functions' contracts are applied (#10383). A call the verifier cannot apply is V0033, never
+dropped. Imported records, including generic ones, records with invariants over their own fields and the methods
+of records read from an interface are modelled (D1631, D1660, D1664).
+
 ### 10.4 Why not plugins
 
 The suggestion that a library's own code could be called to verify uses of

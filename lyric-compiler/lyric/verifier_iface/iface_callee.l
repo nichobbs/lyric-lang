@@ -46,6 +46,8 @@ pub record InterfaceContracts {
   pub withPre: List[String] = newList()
   /// The `pub` records the verifier may model, as source declarations (#10383).
   pub records: List[Item] = newList()
+  /// The methods of `records`, as `Record.method`, whose postcondition a proof-required caller may not assume.
+  pub untrustedMethods: List[String] = newList()
   /// The names of every type the package declares.
   pub typeNames: List[String] = newList()
   /// It re-exports other packages (`pub use`), so it may offer names this list does not have.
@@ -138,13 +140,14 @@ func primName(k: in TPrimKind): Option[String] {
   }
 }
 
-func tyToTypeExpr(t: in Ty, tparams: in List[String], naming: in (SymbolId) -> Option[String]): Option[TypeExpr] {
+func tyToTypeExpr(
+  t: in Ty, tparams: in (SymbolId, Int) -> Option[String], naming: in (SymbolId) -> Option[String]
+): Option[TypeExpr] {
   match t {
     case TPrim(kind) -> match primName(kind) { case Some(n) -> Some(value = typeRef(n)); case None -> None }
-    case TParam(_, index) -> if index >= 0 and index < tparams.count {
-      Some(value = typeRef(tparams[index]))
-    } else {
-      None
+    case TParam(owner, index) -> match tparams(owner, index) {
+      case Some(n) -> Some(value = typeRef(n))
+      case None -> None
     }
     case TirT.TSlice(element) -> match tyToTypeExpr(element, tparams, naming) {
       case Some(e) -> Some(
@@ -152,16 +155,32 @@ func tyToTypeExpr(t: in Ty, tparams: in List[String], naming: in (SymbolId) -> O
       )
       case None -> None
     }
-    case TNamed(sym, args) -> if args.count == 0 {
-      match naming(sym) {
-        case Some(n) -> Some(value = typeRef(n))
-        case None -> None
+    case TNamed(sym, args) -> match naming(sym) {
+      case Some(n) -> if args.count == 0 {
+        Some(value = typeRef(n))
+      } else {
+        val targs: List[TypeArg] = newList()
+        for a in args {
+          match tyToTypeExpr(a, tparams, naming) {
+            case Some(te) -> targs.add(TAType(ty = te))
+            case None -> return None
+          }
+        }
+        Some(value = TypeExpr(kind = Px.TGenericApp(head = pathOf(n), args = targs), span = ifaceSpan()))
       }
-    } else {
-      None
+      case None -> None
     }
     case _ -> None
   }
+}
+
+func noOuterParams(): (SymbolId, Int) -> Option[String] {
+  { owner: SymbolId, index: Int -> None }
+}
+
+// The type parameters `names` of the declaration that owns them, by their index.
+func paramsNamed(names: in List[String]): (SymbolId, Int) -> Option[String] {
+  { owner: SymbolId, index: Int -> if index >= 0 and index < names.count { Some(value = names[index]) } else { None } }
 }
 
 func mkExpr(kind: in ExprKind): Expr {
@@ -242,7 +261,10 @@ func quantifierToAst(
   val bs: List[PropertyBinder] = newList()
   for b in binders {
     val noParams: List[String] = newList()
-    val te = match tyToTypeExpr(b.ty, noParams, { sym: SymbolId -> None }) { case Some(t) -> t; case None -> return None }
+    val te = match tyToTypeExpr(b.ty, paramsNamed(noParams), { sym: SymbolId -> None }) {
+      case Some(t) -> t
+      case None -> return None
+    }
     names.add(b.id.id, b.name)
     bs.add(PropertyBinder(name = b.name, ty = te, span = ifaceSpan()))
   }
@@ -348,10 +370,13 @@ func declName(d: in IfDecl): String {
 
 /// A declaration as the function the verifier applies, or `None` when it is not a plain public function
 /// with a complete contract over types the verifier admits.
-func functionOfDecl(d: in IfDecl, naming: in (SymbolId) -> Option[String]): Option[FunctionDecl] {
+// `outer` names the type parameters of the record a method is declared in.
+func functionOfDecl(
+  d: in IfDecl, naming: in (SymbolId) -> Option[String], outer: in (SymbolId, Int) -> Option[String]
+): Option[FunctionDecl] {
   match d.detail {
     case IfDFunc(tps, ps, ret, isAsync, _, isPure, isGenerator) -> {
-      if d.kind != IfKFunc or d.vis != IfPublic or isAsync or isGenerator {
+      if (d.kind != IfKFunc and d.kind != IfKMethod) or d.vis != IfPublic or isAsync or isGenerator {
         return None
       }
       val c = match d.contracts { case Some(x) -> x; case None -> return None }
@@ -368,12 +393,19 @@ func functionOfDecl(d: in IfDecl, naming: in (SymbolId) -> Option[String]): Opti
         tnames.add(tp.name)
         gps.add(GPType(name = tp.name, span = ifaceSpan()))
       }
+      val own = paramsNamed(tnames)
+      val tparams = { owner: SymbolId, index: Int ->
+        match outer(owner, index) {
+          case Some(n) -> Some(value = n)
+          case None -> own(owner, index)
+        }
+      }
       val params: List[Param] = newList()
       val names: Map[Int, String] = newMap()
       var k = 0
       while k < ps.count {
         val mode = match ps[k].mode { case TMIn -> PMIn; case TMOut -> PMOut; case TMInout -> PMInout }
-        val te = match tyToTypeExpr(ps[k].ty, tnames, naming) { case Some(t) -> t; case None -> return None }
+        val te = match tyToTypeExpr(ps[k].ty, tparams, naming) { case Some(t) -> t; case None -> return None }
         names.add(c.paramLocals[k], ps[k].name)
         params.add(
           Param(
@@ -390,7 +422,7 @@ func functionOfDecl(d: in IfDecl, naming: in (SymbolId) -> Option[String]): Opti
         )
         k = k + 1
       }
-      val rt = match tyToTypeExpr(ret, tnames, naming) { case Some(t) -> t; case None -> return None }
+      val rt = match tyToTypeExpr(ret, tparams, naming) { case Some(t) -> t; case None -> return None }
       val clauses: List[ContractClause] = newList()
       for cl in c.pre {
         match exprToAst(cl.expr, names) {
@@ -472,12 +504,18 @@ pub func interfaceContractsOf(i: in Iface, it: in DefPathInterner): InterfaceCon
       untrusted.add(declName(d), true)
     }
   }
+  val untrustedMethods: List[String] = newList()
+  for d in i.decls {
+    if d.kind == IfKMethod and d.path.segments.count == 2 and not postconditionAssumed(true, d.level, d.proof) {
+      untrustedMethods.add(d.path.segments[0] + "." + declName(d))
+    }
+  }
   val named: Map[String, String] = newMap()
   val records = modelledRecords(i, it, named)
   val naming = { sym: SymbolId -> recordNameOf(it, named, sym) }
   for d in i.decls {
     if d.kind == IfKFunc {
-      match functionOfDecl(d, naming) {
+      match functionOfDecl(d, naming, noOuterParams()) {
         case Some(fn) -> {
           res.callees.add(fn)
           if not untrusted.containsKey(fn.name) and not res.trusted.contains(fn.name) {
@@ -494,7 +532,12 @@ pub func interfaceContractsOf(i: in Iface, it: in DefPathInterner): InterfaceCon
       types.add(d.path.segments[0])
     }
   }
-  res.copy(records = records, typeNames = types, reexportsOthers = i.reexports.count > 0)
+  res.copy(
+    records = records,
+    untrustedMethods = untrustedMethods,
+    typeNames = types,
+    reexportsOthers = i.reexports.count > 0
+  )
 }
 
 func declaresType(k: in IfKind): Bool {
@@ -522,13 +565,22 @@ func recordNameOf(it: in DefPathInterner, named: in Map[String, String], sym: in
 }
 
 // The `pub` records of `i` the verifier may model, as source declarations, and their def-path keys in `named`:
-// not generic, no members, fields of primitive types or other such records, literal or no defaults.
-// An invariant must have a source equivalent over `self`.  A record whose attributes or invariants the interface does not carry is left out.
+// fields of primitive types, their own type parameters or other such records, literal or no defaults, methods
+// whose signatures and preconditions have source equivalents, and no other members.  An invariant must have a
+// source equivalent over `self`.  A record whose attributes or invariants the interface does not carry is left out.
 func modelledRecords(i: in Iface, it: in DefPathInterner, named: in Map[String, String]): List[Item] {
-  val withMembers: Map[String, Bool] = newMap()
+  val methods: Map[String, List[IfDecl]] = newMap()
+  val withOtherMembers: Map[String, Bool] = newMap()
   for d in i.decls {
     if d.path.segments.count > 1 {
-      withMembers[d.path.segments[0]] = true
+      val owner = d.path.segments[0]
+      if d.path.segments.count == 2 and d.kind == IfKMethod {
+        val known: List[IfDecl] = match mapGet(methods, owner) { case Some(ms) -> ms; case None -> newList() }
+        known.add(d)
+        methods[owner] = known
+      } else {
+        withOtherMembers[owner] = true
+      }
     }
   }
   val res: List[Item] = newList()
@@ -536,8 +588,9 @@ func modelledRecords(i: in Iface, it: in DefPathInterner, named: in Map[String, 
   while grew {
     grew = false
     for d in i.decls {
-      if d.path.segments.count == 1 and not named.containsKey(defPathKey(d.path)) and not withMembers.containsKey(d.path.segments[0]) {
-        match recordItemOf(d, { sym: SymbolId -> recordNameOf(it, named, sym) }) {
+      if d.path.segments.count == 1 and not named.containsKey(defPathKey(d.path)) and not withOtherMembers.containsKey(d.path.segments[0]) {
+        val own: List[IfDecl] = match mapGet(methods, d.path.segments[0]) { case Some(ms) -> ms; case None -> newList() }
+        match recordItemOf(d, own, it, { sym: SymbolId -> recordNameOf(it, named, sym) }) {
           case Some(item) -> {
             res.add(item)
             named.add(defPathKey(d.path), d.path.segments[0])
@@ -549,6 +602,40 @@ func modelledRecords(i: in Iface, it: in DefPathInterner, named: in Map[String, 
     }
   }
   res
+}
+
+// The method `m` of the record `rec`, whose type parameters are `recParams`, as a source method over `self`.
+func methodOfDecl(
+  m: in IfDecl,
+  rec: in IfDecl,
+  recParams: in List[String],
+  it: in DefPathInterner,
+  naming: in (SymbolId) -> Option[String],
+): Option[FunctionDecl] {
+  val key = defPathKey(rec.path)
+  val name = rec.path.segments[0]
+  val isRecord = { sym: SymbolId -> match defPathKeyOf(it, sym) { case Some(k) -> k == key; case None -> false } }
+  val outer = { owner: SymbolId, index: Int ->
+    if isRecord(owner) and index >= 0 and index < recParams.count {
+      Some(value = recParams[index])
+    } else {
+      None
+    }
+  }
+  // A method's signature may name its own record, which is not yet among the modelled ones.
+  val withSelf = { sym: SymbolId -> if isRecord(sym) { Some(value = name) } else { naming(sym) } }
+  val fn = match functionOfDecl(m, withSelf, outer) { case Some(f) -> f; case None -> return None }
+  val clauses: List[ContractClause] = newList()
+  for c in fn.contracts {
+    clauses.add(
+      match c {
+        case CCRequires(e, sp) -> CCRequires(expr = mapExpr(e, { x: Expr -> selfPathAsSelf(x) }), span = sp)
+        case CCEnsures(e, sp) -> CCEnsures(expr = mapExpr(e, { x: Expr -> selfPathAsSelf(x) }), span = sp)
+        case _ -> c
+      }
+    )
+  }
+  Some(value = fn.copy(contracts = clauses))
 }
 
 // A record's recorded invariants as members over `self`, or `None` when one has no source equivalent.
@@ -574,7 +661,12 @@ func selfPathAsSelf(e: in Expr): Expr {
   }
 }
 
-func recordItemOf(d: in IfDecl, naming: in (SymbolId) -> Option[String]): Option[Item] {
+func recordItemOf(
+  d: in IfDecl,
+  methods: in List[IfDecl],
+  it: in DefPathInterner,
+  naming: in (SymbolId) -> Option[String],
+): Option[Item] {
   if (d.kind != IfKRecord and d.kind != IfKExposedRecord) or d.vis != IfPublic or not d.attrs.carried {
     return None
   }
@@ -582,18 +674,37 @@ func recordItemOf(d: in IfDecl, naming: in (SymbolId) -> Option[String]): Option
     case Some(inv) -> match invariantMembers(inv) { case Some(ms) -> ms; case None -> return None }
     case None -> return None
   }
-  val fs = match d.detail {
-    case IfDRecord(tps, fields) -> if tps.count == 0 { fields } else { return None }
-    case _ -> return None
+  val (tps, fs) = match d.detail { case IfDRecord(tps, fields) -> (tps, fields); case _ -> return None }
+  val recParams: List[String] = newList()
+  val gps: List[GenericParam] = newList()
+  for tp in tps {
+    match tp.valueTy {
+      case Some(_) -> return None
+      case None -> ()
+    }
+    recParams.add(tp.name)
+    gps.add(GPType(name = tp.name, span = ifaceSpan()))
   }
-  val noTypeParams: List[String] = newList()
+  val key = defPathKey(d.path)
+  val ownName = d.path.segments[0]
+  // A field of the record's own type has no value, so its name is not offered to the fields.
+  val fieldParams = { owner: SymbolId, index: Int ->
+    match defPathKeyOf(it, owner) {
+      case Some(k) -> if k == key and index >= 0 and index < recParams.count {
+        Some(value = recParams[index])
+      } else {
+        None
+      }
+      case None -> None
+    }
+  }
   val members: List[RecordMember] = newList()
   for f in fs {
     // A `var` field may change at any call that reaches the record, which the proof does not track.
     if f.mutable {
       return None
     }
-    val te = match tyToTypeExpr(f.ty, noTypeParams, naming) { case Some(t) -> t; case None -> return None }
+    val te = match tyToTypeExpr(f.ty, fieldParams, naming) { case Some(t) -> t; case None -> return None }
     var dflt: Option[Expr] = None
     if f.hasDefault {
       match f.dflt {
@@ -619,11 +730,21 @@ func recordItemOf(d: in IfDecl, naming: in (SymbolId) -> Option[String]): Option
       )
     )
   }
+  for m in methods {
+    match methodOfDecl(m, d, recParams, it, naming) {
+      case Some(fn) -> members.add(RMFunc(fn = fn))
+      case None -> return None
+    }
+  }
   for m in invariants {
     members.add(m)
   }
-  val name = d.path.segments[0]
-  val decl = RecordDecl(name = name, generics = None, whereClause = None, members = members, span = ifaceSpan())
+  val generics: Option[GenericParams] = if gps.count > 0 {
+    Some(value = GenericParams(params = gps, span = ifaceSpan(), legacyPrefixForm = false))
+  } else {
+    None
+  }
+  val decl = RecordDecl(name = ownName, generics = generics, whereClause = None, members = members, span = ifaceSpan())
   Some(
     value = Item(
       docComments = newList(),

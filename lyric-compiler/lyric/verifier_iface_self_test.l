@@ -927,6 +927,103 @@ test "an imported record's invariant is checked and assumed (#10383)" {
   assertTrue(refusesPre(outside), "an invariant naming the package's value keeps the record unmodelled")
 }
 
+test "an invariant over bare field names is checked like one over self (#10383)" {
+  val lib = "@proof_required\npackage Lib\n\npub record Bare {\n  v: Int\n  invariant: v > 0\n}\n"
+  val sources: List[String] = newList()
+  sources.add(lib)
+  val ok = proveWithSources(sources, "func f(): Unit {\n  val b = Bare(v = 2)\n}\n")
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveWithSources(sources, "func f(): Unit {\n  val b = Bare(v = 0)\n}\n")
+  assertTrue(summaryHasCounterexample(bad), "construction must satisfy the invariant")
+}
+
+func genericLibSource(): String {
+  "@proof_required\npackage Lib\n\npub record Box[T] {\n  value: T\n  size: Int\n}\n\n" +
+    "pub func room(b: Box[Int], n: Int): Int\n  requires: n <= b.size\n  ensures: result == b.size - n\n{\n  b.size - n\n}\n\n" +
+    "pub func first[T](b: Box[T]): Int\n  requires: b.size > 0\n{\n  b.size\n}\n"
+}
+
+test "an imported generic record is modelled in its functions' signatures (#10383)" {
+  val sources: List[String] = newList()
+  sources.add(genericLibSource())
+  val ok = proveWithSources(
+    sources,
+    "func f(): Unit {\n  val b = Box(value = 1, size = 10)\n  val x = room(b, 3)\n  assert(x == 7)\n  val y = first(b)\n}\n"
+  )
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveWithSources(sources, "func f(): Unit {\n  val x = room(Box(value = 1, size = 2), 3)\n}\n")
+  assertTrue(summaryHasCounterexample(bad), "the precondition reads the field")
+  val own = proveWithSources(sources, "func f(): Unit {\n  val x = first(Box(value = true, size = 0))\n}\n")
+  assertTrue(summaryHasCounterexample(own), "at its own type parameter")
+}
+
+test "a generic record read from a package interface is modelled (#10383)" {
+  val it = newDefPathInterner()
+  val lib = "@axiom\npackage Lib\n\npub record Box[T] {\n  value: T\n  size: Int\n}\n\n" +
+    "pub func room(b: Box[Int], n: Int): Int\n  requires: n <= b.size\n  ensures: result == b.size - n\n"
+  val i = builtInterface(lib, it)
+  val ok = proveWith(
+    i,
+    it,
+    "@proof_required\n",
+    "func f(): Unit {\n  val x = Lib.room(Box(value = 1, size = 10), 3)\n  assert(x == 7)\n}\n"
+  )
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveWith(
+    i,
+    it,
+    "@proof_required\n",
+    "func f(): Unit {\n  val x = Lib.room(Box(value = 1, size = 2), 3)\n}\n"
+  )
+  assertTrue(summaryHasCounterexample(bad), "the precondition reads the field")
+}
+
+func methodIfaceSource(header: in String): String {
+  header + "package Lib\n\npub record Methodic {\n  v: Int\n\n" +
+    "  func over(self: in Methodic, a: in Int): Int\n    requires: a > self.v\n    ensures: result == a\n  {\n    a\n  }\n}\n"
+}
+
+test "a method of a record read from a package interface is applied by its contract (#10383)" {
+  val it = newDefPathInterner()
+  val i = builtInterface(methodIfaceSource("@axiom\n"), it)
+  val ok = proveWith(
+    i,
+    it,
+    "@proof_required\n",
+    "func f(): Unit {\n  val x = Methodic(v = 1).over(3)\n  assert(x == 3)\n}\n"
+  )
+  assertTrue(summaryTotalCount(ok) > 0 and not summaryHasErrorDiag(ok) and not summaryHasFailure(ok), "discharged")
+  val bad = proveWith(i, it, "@proof_required\n", "func f(): Unit {\n  val x = Methodic(v = 5).over(3)\n}\n")
+  assertTrue(summaryHasCounterexample(bad), "the method's precondition reads self")
+}
+
+test "a proof-required caller does not assume an unproven interface method's postcondition (#10383)" {
+  val it = newDefPathInterner()
+  val i = builtInterface(methodIfaceSource("@proof_required\n"), it)
+  val s = proveWith(
+    i,
+    it,
+    "@proof_required\n",
+    "func f(): Unit {\n  val x = Methodic(v = 1).over(3)\n  assert(x == 3)\n}\n"
+  )
+  assertTrue(summaryHasCounterexample(s), "the postcondition is withheld")
+}
+
+test "a sibling generic record type in a callee's signature is applied (#10383)" {
+  val sib: List[String] = newList()
+  sib.add(
+    "@proof_required\npackage U\n\nrecord Box[T] {\n  value: T\n  size: Int\n}\n\n" +
+      "@axiom\nfunc room(b: Box[Int], n: Int): Int\n  requires: n <= b.size\n"
+  )
+  val sc = scopeOfSources(sib, "U")
+  val bad = proveSourceInScope(
+    "@proof_required\npackage U\nfunc f(): Unit {\n  val x = room(Box(value = 1, size = 2), 3)\n}\n",
+    false,
+    sc
+  )
+  assertTrue(summaryHasCounterexample(bad), "the precondition is a goal")
+}
+
 test "an imported record name two packages share is not modelled (#10383)" {
   val sources: List[String] = newList()
   sources.add(recordLibSource())
