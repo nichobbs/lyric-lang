@@ -57,6 +57,12 @@ else
   "$LYRIC_BIN" build "$fixture" --target "$PLUGIN_TARGET" -o "$plugin_dir/$file"
 fi
 
+# A JVM plugin whose JVM logs must still speak the protocol (#10400). Only when the
+# host is not itself a JVM, which would log onto the suite's own output.
+if [ "$PLUGIN_TARGET" = jvm ] && [ "$HOST_TARGET" != jvm ]; then
+  export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Xlog:gc+init"
+fi
+
 LYRIC_PLUGIN_FIXTURE_DIR="$plugin_dir" \
 LYRIC_PLUGIN_FIXTURE_RUNTIME="$PLUGIN_TARGET" \
 LYRIC_PLUGIN_FIXTURE_FILE="$file" \

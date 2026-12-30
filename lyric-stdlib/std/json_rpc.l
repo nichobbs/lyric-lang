@@ -903,6 +903,16 @@ func remainingMs(deadlineNanos: in Long): Int {
   }
 }
 
+// The start of an inbound line, for an error message: enough to show what the
+// peer wrote (a runtime warning on stdout, say) without logging all of it.
+func messageExcerpt(text: in String): String {
+  if text.length <= 200 {
+    text
+  } else {
+    text.substring(0, 200) + "..."
+  }
+}
+
 /// Issue an outbound request and wait at most `timeoutMs` milliseconds for
 /// its response. Any requests/notifications the peer sends while we wait
 /// are queued for `runLoop` (or the next call) to dispatch afterwards — see
@@ -956,7 +966,13 @@ pub func callWithin(
           case RpcMessage(text) -> {
             match parseValue(text) {
               case Err(e) -> {
-                settled = Some(value = callFailure("malformed message while awaiting response to '" + method + "': " + e.message()))
+                settled = Some(
+                  value = callFailure(
+                    "malformed message while awaiting response to '" + method + "': " + e.message() +
+                      "; the message was: " +
+                      messageExcerpt(text)
+                  )
+                )
                 waiting = false
               }
               case Ok(v) -> {

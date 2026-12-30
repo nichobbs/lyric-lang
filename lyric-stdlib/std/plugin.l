@@ -1665,7 +1665,8 @@ func plWithin(dir: in String, relative: in String): Result[String, String] {
 
 /// The command line that runs `payload` from plugin directory `dir`: the
 /// payload's artifact path resolved inside `dir`, `java` taken from
-/// `$JAVA_HOME/bin` when that is set, and a wasm module run as
+/// `$JAVA_HOME/bin` when that is set and run with its logging kept off stdout
+/// (stdout is the protocol channel), and a wasm module run as
 /// `wasmtime run -W max-memory-size=<bytes> <module>` with no directories,
 /// environment or network (D207 Decision 6).
 @experimental
@@ -1702,6 +1703,12 @@ pub func pluginLaunchCommand(
         }
       } else {
         argv.add(command[0])
+      }
+      if runtime == "jvm" {
+        // stdout carries the protocol, and HotSpot writes its unified-logging
+        // warnings there by default (#10400): send them to stderr instead.
+        argv.add("-Xlog:all=off:stdout")
+        argv.add("-Xlog:all=warning:stderr")
       }
       argv.add(command[1])
       match plWithin(dir, command[2]) {

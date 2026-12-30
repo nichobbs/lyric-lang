@@ -457,6 +457,23 @@ test "call: an error response resolves as Err with the wire error" {
   }
 }
 
+test "call: a line that is not JSON is quoted in the error, truncated" {
+  val t = newInMemoryTransport()
+  var peer = newPeer(t, newRecordingHandler())
+  var long = "[0.005s][warning] "
+  while long.length < 400 {
+    long = long + "x"
+  }
+  feed(t, long)
+  match call(peer, "doThing", None) {
+    case Ok(_) -> assertTrue(false, "a line that is not JSON fails the call")
+    case Err(e) -> {
+      assertTrue(e.message.contains("[0.005s][warning] xxx"), "quotes the line: " + e.message)
+      assertTrue(e.message.length < 400, "truncated")
+    }
+  }
+}
+
 test "notify: sends a request object with no id and never blocks on a response" {
   val t = newInMemoryTransport()
   var peer = newPeer(t, newRecordingHandler())

@@ -467,6 +467,18 @@ test "launch commands resolve paths inside the plugin directory" {
       assertEqual(argv[3], "--x", "extra argument")
     }
   }
+  match pluginLaunchCommand(ManagedPayload(runtime = "jvm", command = ["java", "-jar", "p.jar", "--x"]), "/plugins/p", None, 1024i64) {
+    case Err(e) -> assertTrue(false, "jvm: " + e)
+    case Ok(argv) -> {
+      assertEqualInt(argv.count, 6, "jvm argv")
+      // stdout is the protocol channel, so HotSpot's logging is kept off it (#10400)
+      assertEqual(argv[1], "-Xlog:all=off:stdout", "no log lines on stdout")
+      assertEqual(argv[2], "-Xlog:all=warning:stderr", "warnings go to stderr")
+      assertEqual(argv[3], "-jar", "-jar")
+      assertTrue(argv[4].endsWith("p.jar") and argv[4].startsWith("/plugins/p"), "jar resolved: " + argv[4])
+      assertEqual(argv[5], "--x", "extra argument")
+    }
+  }
   match pluginLaunchCommand(NativePayload(os = "linux", arch = "x86_64", command = ["bin/p"]), "/plugins/p", None, 1024i64) {
     case Err(e) -> assertTrue(false, "native: " + e)
     case Ok(argv) -> assertTrue(
