@@ -210,7 +210,8 @@ func tirHostField(autoFfi: in AutoFfiCtx, fqn: in String, name: in String): Opti
         value = TirLower.TirHostField(
           owner = ci.binaryName,
           ty = descStrToJvmType(f.descriptor),
-          isStatic = f.isStatic
+          isStatic = f.isStatic,
+          isFinal = f.isFinal
         )
       )
     }

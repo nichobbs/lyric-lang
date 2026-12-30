@@ -6178,6 +6178,7 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
       case HMMethod -> true
       case HMPropertyGet -> true
       case HMFieldGet -> true
+      case HMFieldSet -> true
       case _ -> false
     }
   if member.owner.args.count > 0 and not instanceMember {
@@ -6190,8 +6191,11 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
     case HMPropertyGet -> if member.isStatic { 4 } else { 3 }
     case HMFieldGet -> if member.isStatic { 7 } else { 8 }
     case HMFieldSet -> {
-      fail(c, "a write of a host field")
-      return
+      if member.isStatic {
+        fail(c, "a write of a static host field")
+        return
+      }
+      9
     }
     case HMPropertySet -> if member.isStatic { 6 } else { 5 }
     case _ -> {
@@ -6199,7 +6203,7 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
       return
     }
   }
-  val skip = if kind == 1 or kind == 3 or kind == 5 or kind == 8 { 1 } else { 0 }
+  val skip = if kind == 1 or kind == 3 or kind == 5 or kind == 8 or kind == 9 { 1 } else { 0 }
   val tys: List[MsilType] = newList()
   for a in args {
     match a {
@@ -6259,6 +6263,16 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
   )
   val plan = match c.env.hostCall(q) {
     case Some(p) -> p
+    case None if kind == 9 -> {
+      fail(
+        c,
+        "a write of a host field that is not writable (not public, read-only, of a value type, or taking a value of another type): " +
+          member.owner.name +
+          "." +
+          member.name
+      )
+      return
+    }
     case None -> {
       fail(
         c,

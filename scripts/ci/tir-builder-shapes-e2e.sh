@@ -621,19 +621,22 @@ func contentHeaders(content: in ByteArrayContent): HttpHeaders {
 func main(): Int { 0 }
 LYRIC
 
-# The TIR builds a write to a public host field (D478); the MSIL emitter does not lower one yet
-# (T0120), so the program is judged by the census alone and not run.
-check host_field_write "" <<'LYRIC'
+# A write to a public host field (D478) is a `stfld` of the host's field (#9164).
+check host_field_write 4 <<'LYRIC'
 package Shapes13
 extern type Sla = "System.Runtime.InteropServices.StructLayoutAttribute"
+extern type LayoutKind = "System.Runtime.InteropServices.LayoutKind"
 
 func pack(a: in Sla): Unit {
   a.Pack = 4
 }
 
-func main(): Int = 0
+func main(): Int {
+  val a = Sla.new(LayoutKind.Sequential)
+  pack(a)
+  a.Pack
+}
 LYRIC
-
 
 
 # A bare case name two enums share (`On` of `Beam` and `Ray`), read where the expected type decides

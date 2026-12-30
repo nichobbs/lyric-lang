@@ -359,8 +359,9 @@ build and `Lyric.Iface.typeDeclsOfIface` makes the same records from a restored 
 type's parameters are owned by the type throughout its declaration and `Self` stays the type's `Self`
 parameter. The declarations are the source's, never an instance: the output of `Lyric.Tir.Mono` has
 none. The MSIL backend types its declaration headers from them (D1615, D1640, D1641), the standard library's
-from its source through `Lyric.Tir.Build.buildDependencyDecls`; the headers it synthesises itself and its async
-pre-seed still read the AST.
+from its source through `Lyric.Tir.Build.buildDependencyDecls`, and so are the headers of the functions it adds
+itself, module values, `config` fields, wires, the validation of external `impl` members and the async pre-seed
+(D1642). Its `@externTarget` stubs and the type arguments of `impl` interfaces still read the AST.
 
 ### 6.3 Who builds it
 
@@ -611,9 +612,10 @@ interfaces and function values. The message is the clause's text plus
 (D1604). A function with `inout` parameters is checked the same way: the precondition entry takes them by value,
 and the call is rewritten only when the argument is a place that can be read for the check without effect (a local,
 global or field chain, indexed at most by a literal or local) and no later argument runs code; otherwise the callee's own
-check applies. An `async` function is checked at the call too: the precondition entry is synchronous and runs before the
+check applies. An `out` parameter is left out of the precondition entry, its place meeting the same rule; a
+function whose `requires:` mentions an `out` parameter is not expanded. An `async` function is checked at the call too: the precondition entry is synchronous and runs before the
 body's task is awaited; a `spawn` of one keeps the callee's own check, and async generators are not expanded.
-Restored libraries, members of types and `out` parameters are tracked in #10393.
+Restored libraries and members of types are tracked in #10393.
 
 docs/08 §6.1's premise order is unchanged; only who evaluates the
 precondition premise, and therefore what the failure reports, changes. The

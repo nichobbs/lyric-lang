@@ -619,6 +619,11 @@ Typ.GetType("System.Int32").ToString()    // class return + instance dispatch (c
 extern type SBld = "System.Text.StringBuilder"
 SBld.new()                                // constructor shorthand (docs/48) -> empty StringBuilder
 SBld.new(64).Length                       // constructor + property access -> 0
+
+extern type Layout = "System.Runtime.InteropServices.StructLayoutAttribute"
+extern type Kind   = "System.Runtime.InteropServices.LayoutKind"
+val a = Layout.new(Kind.Sequential)
+a.Pack = 4                                // public instance field write (stfld)
 ```
 
 **`--target jvm`** — signature read from JDK `.jmod` metadata (epic #1622):
@@ -1134,6 +1139,8 @@ lyric build --target dotnet --via-tir <file.l>  # the MSIL backend lowers every 
                                        # A function the typed IR refuses is the error I0004 (D1510), in every
                                        # package; a call of a restored generic whose invariants or contract
                                        # the package interface cannot carry is I0008, with the reason (D1548).
+                                       # A declaration header with no typed declaration is the internal
+                                       # error I0037 (#8894).
                                        # No package runs the AST monomorphiser (D1383):
                                        # `Tir.Mono` makes every instance.
                                        # (a compound assignment to a range-refined variable or field is range-checked
