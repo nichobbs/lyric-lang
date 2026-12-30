@@ -1367,7 +1367,8 @@ pub func splitPackagePath(pkg: in String): List[String] {
 }
 
 /// The header of the splice file (`SourceFile.spliceFiles`) of a template of
-/// package `tplPkg`: the imports its spliced code needs beyond `consumerImports`.
+/// package `tplPkg`: its package and the imports of its file that the consumer
+/// does not write identically.
 /// `tplPath` is the template's source file, "" for one read from a package
 /// interface; `span` is where the consumer asked for the splice.
 pub func spliceFileHeader(
@@ -1378,12 +1379,21 @@ pub func spliceFileHeader(
   tplPath: in String,
   span: in Span,
 ): FileHeader {
+  // The template's imports are kept as written, aliases and selectors included:
+  // the spliced code is spelled in their terms.
   val seen: Map[String, Bool] = newMap()
   for imp in consumerImports {
-    seen.add(spliceImportKey(imp), true)
+    seen.add(importDeclKey(imp), true)
   }
   val added: List[ImportDecl] = newList()
-  addSpliceImports(added, seen, consumerPkg, tplPkg, tplImports, span)
+  addSpliceImports(added, seen, consumerPkg, tplPkg, newList(), span)
+  for imp in tplImports {
+    val key = importDeclKey(imp)
+    if not seen.containsKey(key) and modulePathJoin(imp.path.segments) != consumerPkg {
+      seen.add(key, true)
+      added.add(imp.copy(isPubUse = false))
+    }
+  }
   FileHeader(
     path = tplPath,
     moduleDoc = newList(),
