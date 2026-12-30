@@ -13806,9 +13806,9 @@ func typeDescriptorClass(t: in JvmType): String {
   }
 }
 
-/// A function the checker or the contract elaborator synthesises into the AST after the TIR is built (D1006).
+/// A function the checker synthesises into the AST after the TIR is built (D1006).
 pub func isAstOnlyHelper(name: in String): Bool {
-  isPipelineHelperName(name) or Str.startsWith(name, "__lyric_cov_") or Str.startsWith(name, "__lyric_range_")
+  isPipelineHelperName(name) or Str.startsWith(name, "__lyric_cov_")
 }
 
 /// A function (`owner` "") or a member of the type `owner` called `name` that the typed IR did not lower and the lowering recorded no
