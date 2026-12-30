@@ -36,6 +36,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #else
+/* Keeps windows.h from pulling in rpcndr.h, whose `small` macro breaks ordinary names. */
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #endif
