@@ -4284,7 +4284,7 @@ pub func pipeCheckFront(
   // `array[N, T]` (D167): bounds-checked indexing, `.length`, `.toSlice()`,
   // `for` over an array, copies on store and zero-filled declarations become
   // forms every backend lowers.
-  val checked = lowerArraySites(withHelpers, tcRes.symbols, opts.primitiveArrays, opts.arraysAsLists)
+  val checked = withHelpers
 
   // V0001 and V0002 for the packages this file imports that a build holds an interface of (a dependency, or a
   // package built earlier in the same build) are decided per function, from the interface (docs/70 §10.3, D1184).
