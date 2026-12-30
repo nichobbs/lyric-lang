@@ -32,15 +32,7 @@ pub func pipeLowerDeclConversions(file: in SourceFile, sym: in SymbolTable): Sou
   for it in file.items {
     items.add(it.copy(kind = declConversionsInKind(pending, it.kind)))
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
+  file.copy(items = items)
 }
 
 // A site is taken once: a synthesised expression can share its source

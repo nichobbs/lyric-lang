@@ -6062,7 +6062,9 @@ func checkDeclaredInitIn(
     gctxPushScope(ctx, sc)
   }
   val scratch: List[Diagnostic] = newList()
+  val savedNodeFile = symTableEnterNodeFile(tbl, sp)
   val declT = resolveType(tbl, ctx, scratch, te)
+  symTableRestoreNodeFile(tbl, savedNodeFile)
   val initType = inferExprExpected(sc, tbl, sigs, diag, init, declT)
   val literalOutOfRange = reportIntLiteralOutOfRange(declT, init, diag)
   if not literalOutOfRange and not argSatisfiesParam(tbl, declT, initType) {
@@ -6190,6 +6192,27 @@ func wireBindName(iface: in TypeExpr): String {
   }
 }
 
+// A wire member's type, resolved by the scope of the file the member was written in (a template's for a
+// spliced one, #8894).
+func wireMemberType(tbl: in SymbolTable, diag: in List[Diagnostic], sp: in Span, te: in TypeExpr): Type {
+  val saved = symTableEnterNodeFile(tbl, sp)
+  val ty = resolveType(tbl, newGenericContext(), diag, te)
+  symTableRestoreNodeFile(tbl, saved)
+  ty
+}
+
+// The diagnostics list of a wire member: a member spliced from a template is checked in the template's own scope, so
+// all of its diagnostics are reported; one written by the includer reports only a type mismatch (`quiet`).
+func wireDiags(
+  tbl: in SymbolTable, sp: in Span, diag: in List[Diagnostic], quiet: in List[Diagnostic]
+): List[Diagnostic] {
+  if symTableIsSpliceFile(tbl, symTableFileOfSpan(tbl, sp)) {
+    diag
+  } else {
+    quiet
+  }
+}
+
 // #8539: every wire member's initialiser is checked against its declared
 // type.  The expander has already turned each `contributes` entry, the
 // synthesised `List[T]` collection and the `<T>ByKey` map into typed locals,
@@ -6209,11 +6232,8 @@ func checkWireInits(
   val sc = newScopeForFunction(tyErrorSilent(), noGenerics, noRte, noSelfFields, false, tyErrorSilent())
   val ctx = newGenericContext()
   val scratch: List[Diagnostic] = newList()
-  // A member spliced from a wire template carries references qualified for
-  // the template's own imports, which the including package's scope cannot
-  // always resolve (#6505): only a type mismatch is reported, never a name
-  // the including file cannot see.  An unresolved reference types as
-  // `TyError`, which matches anything.
+  // Every name of a spliced member resolves in its template's scope (`wireDiags`).  The includer's own members report
+  // only a type mismatch, as their names are reported where the checker infers them elsewhere.
   val quiet: List[Diagnostic] = newList()
   for p in decl.params {
     scopeAdd(sc, LocalBinding(name = p.name, ty = resolveType(tbl, ctx, scratch, p.ty), isMutable = false))
@@ -6222,39 +6242,39 @@ func checkWireInits(
   var i = 0
   while i < decl.members.count {
     match decl.members[i] {
-      case WMProvided(n, ty, _) -> scopeAdd(
+      case WMProvided(n, ty, sp) -> scopeAdd(
         sc,
-        LocalBinding(name = n, ty = resolveType(tbl, ctx, scratch, ty), isMutable = false)
+        LocalBinding(name = n, ty = wireMemberType(tbl, scratch, sp, ty), isMutable = false)
       )
-      case WMSingleton(n, ty, _, _) -> scopeAdd(
-        sc,
-        LocalBinding(
-          name = n,
-          ty = resolveType(tbl, ctx, scratch, ty),
-          isMutable = false
-        )
-      )
-      case WMScoped(_, n, ty, _, _) -> scopeAdd(
+      case WMSingleton(n, ty, _, sp) -> scopeAdd(
         sc,
         LocalBinding(
           name = n,
-          ty = resolveType(tbl, ctx, scratch, ty),
+          ty = wireMemberType(tbl, scratch, sp, ty),
           isMutable = false
         )
       )
-      case WMBind(iface, _, _) -> scopeAdd(
+      case WMScoped(_, n, ty, _, sp) -> scopeAdd(
+        sc,
+        LocalBinding(
+          name = n,
+          ty = wireMemberType(tbl, scratch, sp, ty),
+          isMutable = false
+        )
+      )
+      case WMBind(iface, _, sp) -> scopeAdd(
         sc,
         LocalBinding(
           name = wireBindName(iface),
-          ty = resolveType(tbl, ctx, scratch, iface),
+          ty = wireMemberType(tbl, scratch, sp, iface),
           isMutable = false
         )
       )
-      case WMLocal(n, Some(ty), _, _) -> scopeAdd(
+      case WMLocal(n, Some(ty), _, sp) -> scopeAdd(
         sc,
         LocalBinding(
           name = n,
-          ty = resolveType(tbl, ctx, scratch, ty),
+          ty = wireMemberType(tbl, scratch, sp, ty),
           isMutable = false
         )
       )
@@ -6289,8 +6309,8 @@ func checkWireInits(
   }
   for idx in pending {
     match decl.members[idx] {
-      case WMLocal(n, _, init, _) -> {
-        val t = inferExpr(sc, tbl, sigs, quiet, init)
+      case WMLocal(n, _, init, sp) -> {
+        val t = inferExpr(sc, tbl, sigs, wireDiags(tbl, sp, diag, quiet), init)
         scopeAdd(sc, LocalBinding(name = n, ty = t, isMutable = false))
       }
       case _ -> {
@@ -6304,7 +6324,7 @@ func checkWireInits(
         sc,
         tbl,
         sigs,
-        quiet,
+        wireDiags(tbl, sp, diag, quiet),
         ty,
         init,
         "wire member '" + n + "'",
@@ -6315,7 +6335,7 @@ func checkWireInits(
         sc,
         tbl,
         sigs,
-        quiet,
+        wireDiags(tbl, sp, diag, quiet),
         ty,
         init,
         "wire member '" + n + "'",
@@ -6326,7 +6346,7 @@ func checkWireInits(
         sc,
         tbl,
         sigs,
-        quiet,
+        wireDiags(tbl, sp, diag, quiet),
         iface,
         provider,
         "wire binding '" + wireBindName(iface) + "'",
@@ -6337,7 +6357,7 @@ func checkWireInits(
         sc,
         tbl,
         sigs,
-        quiet,
+        wireDiags(tbl, sp, diag, quiet),
         ty,
         init,
         "wire member '" + n + "'",

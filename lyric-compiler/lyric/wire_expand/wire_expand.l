@@ -47,6 +47,7 @@ import Std.Core
 import Std.Collections
 import Lyric.Lexer
 import Lyric.Parser
+import Lyric.ContractElaborator as CE
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. Collected templates.
@@ -56,6 +57,11 @@ import Lyric.Parser
 pub record CollectedWireTemplate {
   decl: WireDecl
   pkgName: String
+  /// The imports of the file that declares the template: what its members'
+  /// names resolve by once spliced into another package (#8894).
+  imports: List[ImportDecl] = newList()
+  /// The declaring file, "" when the template was read from an interface.
+  path: String = ""
 }
 
 /// One `pub config` template collected before expansion, keyed by FQN.
@@ -75,6 +81,9 @@ pub func collectWireTemplates(
   pkgName: in String,
   destWires: in Map[String, CollectedWireTemplate],
   destConfigs: in Map[String, CollectedConfigTemplate],
+  imports: in List[ImportDecl],
+  fileImports: in List[List[ImportDecl]] = newList(),
+  paths: in List[String] = newList(),
 ): Unit {
   var i = 0
   while i < items.count {
@@ -85,7 +94,10 @@ pub func collectWireTemplates(
         case IWire(decl) -> {
           val fqn = pkgName + "." + decl.name
           if not destWires.containsKey(fqn) {
-            destWires.add(fqn, CollectedWireTemplate(decl = decl, pkgName = pkgName))
+            val fid = it.span.startPos.fileId
+            val own = if fid >= 0 and fid < fileImports.count { fileImports[fid] } else { imports }
+            val path = if fid >= 0 and fid < paths.count { paths[fid] } else { "" }
+            destWires.add(fqn, CollectedWireTemplate(decl = decl, pkgName = pkgName, imports = own, path = path))
           }
         }
         case IConfig(decl) -> {
@@ -524,6 +536,114 @@ func substExpr(ctx: in SubstCtx, e: in Expr): Expr {
 /// One config-template instantiation visible to a file's wires: the local
 /// (config-block) name plus the template's record-constructor name and
 /// ordered field list, for the value-position record-construction rewrite.
+/// The splice files of one consumer file (`SourceFile.spliceFiles`): one per
+/// template package file whose members were spliced into its wires.
+record SpliceTable {
+  consumerPkg: String
+  consumerImports: List[ImportDecl]
+  base: Int
+  headers: List[FileHeader]
+  /// Template FQN to the `fileId` of its splice file.
+  ids: Map[String, Int]
+}
+
+// The template as the includer reads it: a template of another package has
+// its member spans moved to a splice file of its own, so that its names
+// resolve by the imports of the file that wrote it (docs/70 §4.1, #8894).
+func spliceTemplate(splices: in SpliceTable, tmpl: in CollectedWireTemplate, span: in Span): CollectedWireTemplate {
+  if tmpl.pkgName == splices.consumerPkg {
+    return tmpl
+  }
+  val fqn = tmpl.pkgName + "." + tmpl.decl.name
+  val fid = match mapGet(splices.ids, fqn) {
+    case Some(n) -> n
+    case None -> {
+      val n = splices.base + splices.headers.count
+      splices.headers.add(
+        spliceFileHeader(splices.consumerPkg, splices.consumerImports, tmpl.pkgName, tmpl.imports, tmpl.path, span)
+      )
+      splices.ids.add(fqn, n)
+      n
+    }
+  }
+  val members: List[WireMember] = newList()
+  for m in tmpl.decl.members {
+    members.add(spliceMember(m, fid))
+  }
+  tmpl.copy(decl = tmpl.decl.copy(members = members))
+}
+
+func spliceExpr(e: in Expr, fid: in Int): Expr {
+  CE.mapExprNodes(
+    e,
+    { x: Expr -> x.copy(span = spliceSpan(x.span, fid)) },
+    { s: Statement -> s.copy(span = spliceSpan(s.span, fid)) },
+    { p: Pattern -> p.copy(span = spliceSpan(p.span, fid)) }
+  )
+}
+
+func spliceAdjust(a: in IncludeAdjust, fid: in Int): IncludeAdjust {
+  match a {
+    case IAProvided(n, value, sp) -> IAProvided(name = n, value = spliceExpr(value, fid), span = spliceSpan(sp, fid))
+    case IAReplace(n, value, sp) -> IAReplace(name = n, value = spliceExpr(value, fid), span = spliceSpan(sp, fid))
+    case IAConfigOverride(n, fields, sp) -> {
+      val res: List[ConfigFieldOverride] = newList()
+      for f in fields {
+        res.add(f.copy(value = spliceExpr(f.value, fid), span = spliceSpan(f.span, fid)))
+      }
+      IAConfigOverride(name = n, fields = res, span = spliceSpan(sp, fid))
+    }
+    case other -> other
+  }
+}
+
+func spliceMember(m: in WireMember, fid: in Int): WireMember {
+  match m {
+    case WMProvided(n, ty, sp) -> WMProvided(name = n, ty = ty, span = spliceSpan(sp, fid))
+    case WMSingleton(n, ty, init, sp) -> WMSingleton(
+      name = n,
+      ty = ty,
+      init = spliceExpr(init, fid),
+      span = spliceSpan(sp, fid)
+    )
+    case WMLocal(n, ty, init, sp) -> WMLocal(
+      name = n,
+      ty = ty,
+      init = spliceExpr(init, fid),
+      span = spliceSpan(sp, fid)
+    )
+    case WMScoped(scopeName, n, ty, init, sp) -> WMScoped(
+      scopeName = scopeName,
+      name = n,
+      ty = ty,
+      init = spliceExpr(init, fid),
+      span = spliceSpan(sp, fid)
+    )
+    case WMBind(iface, provider, sp) -> WMBind(
+      iface = iface,
+      provider = spliceExpr(provider, fid),
+      span = spliceSpan(sp, fid)
+    )
+    case WMContributes(iface, n, init, ordering, isSealed, form, sp) -> WMContributes(
+      iface = iface,
+      name = n,
+      init = spliceExpr(init, fid),
+      ordering = ordering,
+      isSealed = isSealed,
+      form = form,
+      span = spliceSpan(sp, fid)
+    )
+    case WMInclude(path, alias, adjustments, ord, sp) -> {
+      val res: List[IncludeAdjust] = newList()
+      for a in adjustments {
+        res.add(spliceAdjust(a, fid))
+      }
+      WMInclude(path, alias, res, ord, spliceSpan(sp, fid))
+    }
+    case other -> other
+  }
+}
+
 record ConfigInstance {
   localName: String
   ctorName: String
@@ -841,6 +961,7 @@ record WireScope {
   // scheme (`ordinal * 100 + memberIndex + 1`) collided for templates with
   // ≥ 100 members, weakening the sealed-origin check (#5286).
   inclTicker: List[Int]
+  splices: SpliceTable
 }
 
 func scopeAddName(sc: in WireScope, name: in String, span: in Span): Unit {
@@ -967,20 +1088,21 @@ func expandInclude(
   }
   val emptyParams: List[Param] = newList()
   val emptyMembers: List[WireMember] = newList()
-  val tmpl = match tmplOpt {
+  val found = match tmplOpt {
     case Some(t) -> t
     case None -> CollectedWireTemplate(
       decl = WireDecl(name = "", params = emptyParams, members = emptyMembers, span = span),
       pkgName = ""
     )
   }
-  val fqn = tmpl.pkgName + "." + tmpl.decl.name
+  val fqn = found.pkgName + "." + found.decl.name
   if listContainsWE(includeStack, fqn) {
     sc.diags.add(
       errorDiagnostic("W0016", "include cycle detected: wire template '" + fqn + "' transitively includes itself", span)
     )
     return ()
   }
+  val tmpl = spliceTemplate(sc.splices, found, span)
 
   val exposedNames = templateExposedNames(tmpl.decl)
   val overridable = templateOverridableNames(tmpl.decl)
@@ -1938,6 +2060,7 @@ func expandWireDecl(
   wires: in Map[String, CollectedWireTemplate],
   configs: in Map[String, CollectedConfigTemplate],
   moduleConfigInstances: in List[ConfigInstance],
+  splices: in SpliceTable,
 ): ExpandedWire {
   val diags: List[Diagnostic] = newList()
   val helperItems: List[Item] = newList()
@@ -1951,7 +2074,8 @@ func expandWireDecl(
     names = newMap(),
     pendingProvided = newList(),
     diags = diags,
-    inclTicker = newList()
+    inclTicker = newList(),
+    splices = splices
   )
   // Module-level config instantiations are in scope for this wire's
   // value-position rewrite.
@@ -2492,6 +2616,13 @@ pub func expandFile(
   // Pass 2 — wires: drop pub templates, expand plain wires.
   val finalItems: List[Item] = newList()
   var needsCollections = false
+  val splices = SpliceTable(
+    consumerPkg = pkgName,
+    consumerImports = writtenImports(file),
+    base = spliceFileBase(file) + file.spliceFiles.count,
+    headers = newList(),
+    ids = newMap()
+  )
   var j = 0
   while j < outItems.count {
     val it = outItems[j]
@@ -2502,7 +2633,7 @@ pub func expandFile(
           // A pub wire is a template: collected before expansion, never
           // bootstrapped as this package's own graph.
         } else {
-          val expanded = expandWireDecl(decl, pkgName, wires, configs, moduleConfigInstances)
+          val expanded = expandWireDecl(decl, pkgName, wires, configs, moduleConfigInstances, splices)
           var di = 0
           while di < expanded.diags.count {
             diags.add(expanded.diags[di])
@@ -2535,16 +2666,35 @@ pub func expandFile(
     j = j + 1
   }
 
+  val imports = if needsCollections { withCollectionsImport(file.imports, file.span) } else { file.imports }
+  val spliceFiles: List[FileHeader] = newList()
+  for h in file.spliceFiles {
+    spliceFiles.add(h)
+  }
+  val linkImports: List[ImportDecl] = newList()
+  for imp in file.linkImports {
+    linkImports.add(imp)
+  }
+  // The spliced packages' imports, for linking: they name nothing in the file's own code.
+  val seen: Map[String, Bool] = newMap()
+  val linked: List[ImportDecl] = newList()
+  for imp in imports {
+    linked.add(imp)
+    seen.add(spliceImportKey(imp), true)
+  }
+  for h in splices.headers {
+    spliceFiles.add(h)
+    for imp in h.imports {
+      val key = spliceImportKey(imp)
+      if not seen.containsKey(key) {
+        seen.add(key, true)
+        linked.add(imp)
+        linkImports.add(imp)
+      }
+    }
+  }
   WireExpandResult(
-    file = SourceFile(
-      moduleDoc = file.moduleDoc,
-      files = file.files,
-      fileAnnotations = file.fileAnnotations,
-      packageDecl = file.packageDecl,
-      imports = if needsCollections { withCollectionsImport(file.imports, file.span) } else { file.imports },
-      items = finalItems,
-      span = file.span
-    ),
+    file = file.copy(imports = linked, items = finalItems, spliceFiles = spliceFiles, linkImports = linkImports),
     diagnostics = diags
   )
 }

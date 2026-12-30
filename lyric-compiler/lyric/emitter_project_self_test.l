@@ -429,6 +429,163 @@ test "emitProject imported record alias in a consumer signature (JVM)" {
   assertEqual(Str.trim(result.stdout), "3", "alias_rec_jvm: stdout matches expected")
 }
 
+// A woven template's imports do not reach the consumer's own code (#8894).
+// `direct` is the consumer's own call of a name only the template imports.
+func templateImportPkgs(direct: in String): List[Emitter.ProjectPackage] {
+  val pkgs: List[Emitter.ProjectPackage] = newList()
+  pkgs.add(mkProjectPkg("AspLeak.Help", "package AspLeak.Help\n\npub func bonus(): Int { 100 }\n"))
+  pkgs.add(
+    mkProjectPkg(
+      "AspLeak.Lib",
+      "package AspLeak.Lib\n\nimport AspLeak.Help\n\npub aspect Add {\n  matches: name like \"*\"\n" +
+        "  around(args) -> ret {\n    ret = proceed(args)\n    ret = ret + bonus()\n  }\n}\n"
+    )
+  )
+  pkgs.add(
+    mkProjectPkg(
+      "AspLeak.App",
+      "package AspLeak.App\n\nimport AspLeak.Lib\n\naspect A from AspLeak.Lib.Add {\n  matches: name like \"work\"\n}\n\n" +
+        "func work(): Int { 1 }\n\n" +
+        direct +
+        "func main(): Unit {\n  println(work())\n}\n"
+    )
+  )
+  pkgs
+}
+
+test "emitProject woven template reads its own package's imports (MSIL)" {
+  val result = runEmitProject("asp-imports-msil", templateImportPkgs(""), "AspLeak")
+  assertEqualInt(result.exitCode, 0, "asp_imports_msil: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "101", "asp_imports_msil: stdout matches expected")
+}
+
+test "emitProject woven template imports do not reach the consumer's own code (MSIL)" {
+  val dir = freshTempDir("asp-leak-msil")
+  val req = Emitter.EmitProjectRequest(
+    packages = templateImportPkgs("func direct(): Int { bonus() }\n\n"),
+    assemblyName = "AspLeak",
+    outputPath = Path.join(dir, "AspLeak.dll"),
+    target = Emitter.Dotnet,
+    restoredDllPaths = newList(),
+    activeFeatures = newList(),
+    declaredFeatures = newList(),
+    packageVersion = "",
+    depTemplateSrcs = newList(),
+    nugetAssemblyPaths = newList(),
+    defines = newList(),
+    packageFeatures = Emitter.noPackageFeatures(),
+    contractsEnabled = true
+  )
+  val built = isSome(Emitter.emitProject(req).outputPath)
+  cleanup(dir)
+  assertTrue(not built, "asp_leak_msil: the build must reject the unimported name")
+}
+
+// A wire template's members resolve their names by the template file's imports, which do not reach the consumer
+// (#8894).  `direct` is the consumer's own use of a name only the template imports.
+func wireImportPkgs(direct: in String, members: in String): List[Emitter.ProjectPackage] {
+  val pkgs: List[Emitter.ProjectPackage] = newList()
+  pkgs.add(
+    mkProjectPkg(
+      "WireLeak.Help",
+      "package WireLeak.Help\n\npub record Box {\n  n: Int\n}\n\npub func bonus(): Int { 100 }\n"
+    )
+  )
+  pkgs.add(
+    mkProjectPkg(
+      "WireLeak.Lib",
+      "package WireLeak.Lib\n\nimport WireLeak.Help\n\npub wire Base {\n" + members + "  expose num\n}\n"
+    )
+  )
+  pkgs.add(
+    mkProjectPkg(
+      "WireLeak.App",
+      "package WireLeak.App\n\nimport WireLeak.Lib\n\nwire Main {\n  include WireLeak.Lib.Base\n  expose num\n}\n\n" +
+        direct +
+        "func main(): Unit {\n  Main.bootstrap()\n  println(Main.num())\n}\n"
+    )
+  )
+  pkgs
+}
+
+// The template's members: a type and a function of a package only the template imports.
+func typedWireMembers(): String {
+  "  singleton box: Box = Box(n = bonus())\n  singleton num: Int = box.n + 1\n"
+}
+
+test "emitProject wire template reads its own package's imports (MSIL)" {
+  val result = runEmitProject("wire-imports-msil", wireImportPkgs("", typedWireMembers()), "WireLeak")
+  assertEqualInt(result.exitCode, 0, "wire_imports_msil: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "101", "wire_imports_msil: stdout matches expected")
+}
+
+// A member of an imported type does not build on the JVM (#10482), so this one reads the imported function only.
+test "emitProject wire template reads its own package's imports (JVM)" {
+  val result = runEmitProjectJvmOpts(
+    "wire-imports-jvm",
+    wireImportPkgs("", "  singleton num: Int = bonus() + 1\n"),
+    "WireLeak"
+  )
+  assertEqualInt(result.exitCode, 0, "wire_imports_jvm: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "101", "wire_imports_jvm: stdout matches expected")
+}
+
+test "emitProject wire template imports do not reach the consumer's own code (MSIL)" {
+  val dir = freshTempDir("wire-leak-msil")
+  val req = Emitter.EmitProjectRequest(
+    packages = wireImportPkgs("func direct(): Int { bonus() }\n\n", typedWireMembers()),
+    assemblyName = "WireLeak",
+    outputPath = Path.join(dir, "WireLeak.dll"),
+    target = Emitter.Dotnet,
+    restoredDllPaths = newList(),
+    activeFeatures = newList(),
+    declaredFeatures = newList(),
+    packageVersion = "",
+    depTemplateSrcs = newList(),
+    nugetAssemblyPaths = newList(),
+    defines = newList(),
+    packageFeatures = Emitter.noPackageFeatures(),
+    contractsEnabled = true
+  )
+  val built = isSome(Emitter.emitProject(req).outputPath)
+  cleanup(dir)
+  assertTrue(not built, "wire_leak_msil: the build must reject the unimported name")
+}
+
+// Woven advice that writes a type only the template imports (its annotation resolves in the template file in the
+// checker and in the TIR builder).
+func templateTypeAnnotationPkgs(): List[Emitter.ProjectPackage] {
+  val pkgs: List[Emitter.ProjectPackage] = newList()
+  pkgs.add(mkProjectPkg("AspTy.Help", "package AspTy.Help\n\npub record Box {\n  n: Int\n}\n"))
+  pkgs.add(
+    mkProjectPkg(
+      "AspTy.Lib",
+      "package AspTy.Lib\n\nimport AspTy.Help\n\npub aspect Add {\n  matches: name like \"*\"\n" +
+        "  around(args) -> ret {\n    val b: Box = Box(n = 100)\n    ret = proceed(args)\n    ret = ret + b.n\n  }\n}\n"
+    )
+  )
+  pkgs.add(
+    mkProjectPkg(
+      "AspTy.App",
+      "package AspTy.App\n\nimport AspTy.Lib\n\naspect A from AspTy.Lib.Add {\n  matches: name like \"work\"\n}\n\n" +
+        "func work(): Int { 1 }\n\nfunc main(): Unit {\n  println(work())\n}\n"
+    )
+  )
+  pkgs
+}
+
+test "emitProject woven advice writes a type only the template imports (MSIL)" {
+  val result = runEmitProject("asp-type-msil", templateTypeAnnotationPkgs(), "AspTy")
+  assertEqualInt(result.exitCode, 0, "asp_type_msil: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "101", "asp_type_msil: stdout matches expected")
+}
+
+test "emitProject woven advice writes a type only the template imports (JVM)" {
+  val result = runEmitProjectJvmOpts("asp-type-jvm", templateTypeAnnotationPkgs(), "AspTy")
+  assertEqualInt(result.exitCode, 0, "asp_type_jvm: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "101", "asp_type_jvm: stdout matches expected")
+}
+
 // ─── Dot-named overloads that both fit by argument count (#8880) ─────────────
 func dotNamedOverloadPkgs(): List[Emitter.ProjectPackage] {
   val pkgs: List[Emitter.ProjectPackage] = newList()

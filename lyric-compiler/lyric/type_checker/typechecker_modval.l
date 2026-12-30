@@ -43,18 +43,7 @@ pub record ModuleValDesugarResult {
 pub func desugarModuleValPatterns(file: in SourceFile): ModuleValDesugarResult {
   val diag: List[Diagnostic] = newList()
   val items = desugarModuleValItems(file.items, diag)
-  ModuleValDesugarResult(
-    file = SourceFile(
-      moduleDoc = file.moduleDoc,
-      files = file.files,
-      fileAnnotations = file.fileAnnotations,
-      packageDecl = file.packageDecl,
-      imports = file.imports,
-      items = items,
-      span = file.span
-    ),
-    diagnostics = diag
-  )
+  ModuleValDesugarResult(file = file.copy(items = items), diagnostics = diag)
 }
 
 /// The item-list form of `desugarModuleValPatterns`, for items gathered from
@@ -546,15 +535,7 @@ pub func annotateModuleVals(file: in SourceFile, types: in Map[String, TypeExpr]
       case None -> items.add(it)
     }
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
+  file.copy(items = items)
 }
 
 record ProjectedTemp {

@@ -149,7 +149,10 @@ func buildWireDecl(
   val members: List[TWireMember] = newList()
   for s in srcs {
     val msym = symTableInternDefPath(tbl, memberDefPath(wirePath, s.name))
-    val ty = match wireMemberTy(env, s.ann, s.init) {
+    val savedNodeFile = symTableEnterNodeFile(tbl, s.span)
+    val memberTyRes = wireMemberTy(env, s.ann, s.init)
+    symTableRestoreNodeFile(tbl, savedNodeFile)
+    val ty = match memberTyRes {
       case Some(t) -> t
       case None -> {
         noteUncovered(env, "a wire member whose type does not resolve")
@@ -170,15 +173,20 @@ func buildWireDecl(
     val m = members[i]
     match s.init {
       case None -> built.add(m)
-      case Some(ix) -> match buildInitAt(env, s.span, s.ann, ix) {
-        case Some(t0) -> built.add(m.copy(init = Some(value = t0)))
-        case None -> {
-          noteUncovered(
-            env,
-            "a wire member whose initialiser does not build" + (if env.errors.count > 0 { ": " + env.errors[0] } else { "" })
-          )
-          absorbEnv(env, syms, sums, sites)
-          return None
+      case Some(ix) -> {
+        val savedNodeFile = symTableEnterNodeFile(tbl, s.span)
+        val initRes = buildInitAt(env, s.span, s.ann, ix)
+        symTableRestoreNodeFile(tbl, savedNodeFile)
+        match initRes {
+          case Some(t0) -> built.add(m.copy(init = Some(value = t0)))
+          case None -> {
+            noteUncovered(
+              env,
+              "a wire member whose initialiser does not build" + (if env.errors.count > 0 { ": " + env.errors[0] } else { "" })
+            )
+            absorbEnv(env, syms, sums, sites)
+            return None
+          }
         }
       }
     }

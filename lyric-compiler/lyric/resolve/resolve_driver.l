@@ -29,6 +29,9 @@ pub record ResolverContext {
   scopes: List[FileScope]
   /// A dependency's scope, by package name: what its signatures resolve in.
   depScopes: Map[String, FileScope] = newMap()
+  /// `scopes` holds the package's own files first, then the splice files
+  /// (`SourceFile.spliceFiles`); this counts the former.
+  ownFiles: Int = 0
 }
 
 func isWholeImport(imp: in ImportDecl): Bool {
@@ -36,46 +39,6 @@ func isWholeImport(imp: in ImportDecl): Bool {
     case Some(_) -> false
     case None -> match imp.asAlias { case Some(_) -> false; case None -> true }
   }
-}
-
-// An import's identity for comparing two lists of imports: its form and text.
-func importKey(imp: in ImportDecl): String {
-  var key = modulePathJoin(imp.path.segments)
-  if imp.isExtern {
-    key = "extern " + key
-  }
-  if imp.isPubUse {
-    key = "pub " + key
-  }
-  match imp.asAlias {
-    case Some(a) -> {
-      key = key + " as " + a
-    }
-    case None -> ()
-  }
-  match imp.selector {
-    case Some(sel) -> {
-      val items: List[ImportItem] = match sel {
-        case ISGroup(g) -> g
-        case ISSingle(one) -> {
-          val l: List[ImportItem] = newList()
-          l.add(one)
-          l
-        }
-      }
-      for it in items {
-        key = key + "|" + it.name
-        match it.asAlias {
-          case Some(a) -> {
-            key = key + " as " + a
-          }
-          case None -> ()
-        }
-      }
-    }
-    case None -> ()
-  }
-  key
 }
 
 /// The packages `imports` re-exports whole (`pub use P`).
@@ -168,12 +131,12 @@ pub func perFileImports(file: in SourceFile): List[List[ImportDecl]] {
   val headerKeys: Map[String, Bool] = newMap()
   for h in file.files {
     for imp in h.imports {
-      headerKeys.add(importKey(imp), true)
+      headerKeys.add(importDeclKey(imp), true)
     }
   }
   val added: List[ImportDecl] = newList()
   for imp in file.imports {
-    if not headerKeys.containsKey(importKey(imp)) {
+    if not headerKeys.containsKey(importDeclKey(imp)) {
       added.add(imp)
     }
   }
@@ -219,18 +182,35 @@ pub func buildResolverContext(
       depScopes.add(d.name, buildFileScope(tbl, d.name, 0, "", d.imports))
     }
   }
+  // What a weave added for linking names nothing in the package's own files.
+  val written = file.copy(imports = writtenImports(file))
   val scopes: List[FileScope] = newList()
   if file.files.count == 0 {
-    scopes.add(buildFileScope(tbl, pkg, 0, "", file.imports))
+    scopes.add(buildFileScope(tbl, pkg, 0, "", written.imports))
   } else {
-    val per = perFileImports(file)
+    val per = perFileImports(written)
     var i = 0
     while i < file.files.count {
       scopes.add(buildFileScope(tbl, pkg, i, file.files[i].path, per[i]))
       i = i + 1
     }
   }
-  ResolverContext(tbl = tbl, pkg = pkg, scopes = scopes, depScopes = depScopes)
+  val ownFiles = scopes.count
+  // A splice file sees what the package sees, plus its template's imports.
+  val base = spliceFileBase(file)
+  var k = 0
+  while k < file.spliceFiles.count {
+    val all: List[ImportDecl] = newList()
+    for imp in written.imports {
+      all.add(imp)
+    }
+    for imp in file.spliceFiles[k].imports {
+      all.add(imp)
+    }
+    scopes.add(buildFileScope(tbl, pkg, base + k, file.spliceFiles[k].path, all))
+    k = k + 1
+  }
+  ResolverContext(tbl = tbl, pkg = pkg, scopes = scopes, depScopes = depScopes, ownFiles = ownFiles)
 }
 
 /// The fsc of the file `fileId` of the package; the first file's when the

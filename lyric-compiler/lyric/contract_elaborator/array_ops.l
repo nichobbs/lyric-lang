@@ -154,15 +154,7 @@ func fillFieldZeros(file: in SourceFile, zeros: in Map[String, Expr]): SourceFil
       )
     )
   }
-  SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
+  file.copy(items = items)
 }
 
 func zeroProtectedField(pf: in ProtectedField, zeros: in Map[String, Expr]): ProtectedField {

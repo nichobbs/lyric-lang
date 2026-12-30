@@ -279,15 +279,7 @@ pub func applyCfgErasure(active: in List[String], declared: in List[String], sf:
   if not fileClass.keep {
     val emptyItems: List[Item] = newList()
     val emptyImports: List[ImportDecl] = newList()
-    val emptied = SourceFile(
-      moduleDoc = sf.moduleDoc,
-      files = sf.files,
-      fileAnnotations = sf.fileAnnotations,
-      packageDecl = sf.packageDecl,
-      imports = emptyImports,
-      items = emptyItems,
-      span = sf.span
-    )
+    val emptied = sf.copy(imports = emptyImports, items = emptyItems)
     return CfgErasureResult(file = emptied, diagnostics = allDiags)
   }
 
@@ -307,15 +299,7 @@ pub func applyCfgErasure(active: in List[String], declared: in List[String], sf:
     i = i + 1
   }
 
-  val filtered = SourceFile(
-    moduleDoc = sf.moduleDoc,
-    files = sf.files,
-    fileAnnotations = sf.fileAnnotations,
-    packageDecl = sf.packageDecl,
-    imports = sf.imports,
-    items = kept,
-    span = sf.span
-  )
+  val filtered = sf.copy(items = kept)
   CfgErasureResult(file = filtered, diagnostics = allDiags)
 }
 
