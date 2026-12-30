@@ -8,7 +8,7 @@ import Std.String
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
-import Lyric.Resolve.{SKMethod, hiddenDecl, ReachDirect, ReachReexport, ResolverContext, bareVia, externVia, qualifiedVia, resolveBare, resolvePath, scopeOfFile, declOfId, funcDefPath, visibleDecls, importHint, ambiguousPackages, winningPackages, NameUse, UseValue, expandImportHead, startsWithImportedPackage, FileScope, Resolution, RSymbol, ROverloads, RUnresolved, RPackage, RDeferred}
+import Lyric.Resolve.{SKMethod, hiddenDecl, ReachDirect, ReachReexport, ResolverContext, bareVia, externVia, qualifiedVia, resolveBare, resolvePath, scopeOfFile, declOfId, funcDefPath, visibleDecls, importHint, ambiguousPackages, winningPackages, NameUse, UseValue, expandImportHead, qualifierPackage, startsWithImportedPackage, FileScope, Resolution, RSymbol, ROverloads, RUnresolved, RPackage, RDeferred}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. DeclKind — what kind of declaration each symbol represents.
@@ -589,6 +589,9 @@ pub record SymbolTable {
   /// The built-in a call resolved to, keyed by the call's `NodeId` (D362): its
   /// name in TIR's built-in table, `println` or `List.add`.
   builtinByNode: Map[Int, String]
+  /// A reference written through an import head, by node: the expanded form the checker judged, which the
+  /// typed-IR builder reads instead of the written one (docs/70 §4.4).
+  canonicalByNode: Map[Int, Expr] = newMap()
   /// The enums that own each shared case name read as a value (`Lib.On` for
   /// `Beam.On` and `Ray.On`): a `TyError` whose `DiagId` index is
   /// `sharedCaseIndexBase - k` stands for `sharedCaseOwners[k]`, so an argument
@@ -3007,6 +3010,22 @@ func reportSiblingHead(
       case None -> ()
     }
   }
+}
+
+/// `Lyric.Resolve.qualifierPackage` over the file being checked.
+pub func symTableQualifierPackage(tbl: in SymbolTable, segs: in List[String]): Option[List[String]] {
+  val order = match resolverFileOrder(tbl) { case Some(o) -> o; case None -> return None }
+  val ctx = tbl.resolveCtx[0]
+  val own = symTableCurrentFile(tbl)
+  for fid in order {
+    if own < 0 or fid == own {
+      match qualifierPackage(scopeOfFile(ctx, fid), segs) {
+        case Some(pkg) -> return Some(value = pkg)
+        case None -> ()
+      }
+    }
+  }
+  None
 }
 
 // The package the alias `name` of an aliased import (`import P as name`) stands for, in the
