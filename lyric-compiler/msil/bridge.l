@@ -18,8 +18,6 @@ import Lyric.BuildDefines as BD
 import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
-import Lyric.BareFuncRef as BFR2
-import Lyric.TypeAliasResolve as TAR2
 import Lyric.Resolve.{perFileImports}
 import Lyric.Derives
 import Lyric.RestoredPackages
@@ -78,18 +76,6 @@ func writeBytesAtomic(path: in String, bytes: in List[Byte]): Bool {
       }
     }
   }
-}
-
-// Resolve `alias X = ...` references to their underlying types before any
-// registry or checker sees the file — the same whole-file pre-pass the JVM
-// bridge runs (#6404/#6410), giving both targets ONE alias-resolution
-// mechanism. MSIL's own `cctx.aliasTargets` machinery (#3673) remains as a
-// harmless no-op layer on the already-resolved AST; the pass additionally
-// covers shapes that machinery never did (an alias as a bare
-// generic-application head, `alias L = List` then `L[Int]`, previously a
-// SILENT miscompile on this target).
-func resolveTypeAliasesMsil(file: in SourceFile): SourceFile {
-  TAR2.resolveAliasesInFile(BFR2.collectFuncAliasTargets(file), file)
 }
 
 /// Compile `source` to a .NET PE DLL at `outputPath` using the self-hosted
@@ -1464,7 +1450,7 @@ pub func compileToMsilWithVersion(
   )
   val plugins: Map[String, PluginExpand.PluginPackage] = newMap()
   PluginExpand.collectPluginPackage(cfgFile, plugins)
-  val file0pre = match pipeExpandAndRewriteFor("dotnet", cfgFile, weWires, weConfigs, plugins, path, noFiles) {
+  val file0 = match pipeExpandAndRewriteFor("dotnet", cfgFile, weWires, weConfigs, plugins, path, noFiles) {
     case Some(f) -> f
     case None -> return false
   }
@@ -1472,7 +1458,6 @@ pub func compileToMsilWithVersion(
   // bridge's placement) so alias references introduced by a docs/58
   // wire/config-template splice resolve too, and before any registry or
   // the checker sees the file.
-  val file0 = resolveTypeAliasesMsil(file0pre)
 
   // Middle end (`Lyric.Pipeline` owns the order).  Type errors in a single-file build are fatal, matching the project path.  The AST
   // monomorphiser does not run on this target (the typed IR monomorphises), so it is given no generic functions; the checker is given the
@@ -3030,11 +3015,10 @@ pub func checkSourceTypesForFeatures(
     case Some(f) -> f
     case None -> return located
   }
-  val checkedFile = resolveTypeAliasesMsil(rewritten)
   val ifaceDefaults = pipeNewDepDefaults()
   val stdPkgs = stdlibImportedPackagesWithArtifacts(stdlibSources, stdlibArtifacts, ifaceDefaults)
   val _ = pipeCheckFront(
-    checkedFile,
+    rewritten,
     stdPkgs,
     checkOptions(path, noFiles, "", msilIterResolver(newMsilHostIterIndex(newList()))).copy(
       depDefaults = ifaceDefaults
@@ -3434,13 +3418,12 @@ func projectFrontEnd(
   var wei = 0
   while wei < parsedPkgs.count {
     val wep: ParsedUserPkg = parsedPkgs[wei]
-    val rewritten0 = match frontEndExpand(collect, targetName, wep.file, weWires, weConfigs, plugins, wep.label, wep.files, located) {
+    val rewritten = match frontEndExpand(collect, targetName, wep.file, weWires, weConfigs, plugins, wep.label, wep.files, located) {
       case Some(f) -> f
       case None -> return None
     }
     // After template expansion, matching the JVM bridge — see the
     // single-file pipeline's placement comment.
-    val rewritten = resolveTypeAliasesMsil(rewritten0)
     parsedPkgs[wei] = ParsedUserPkg(
       name = wep.name,
       file = rewritten,
