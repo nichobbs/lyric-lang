@@ -1219,32 +1219,6 @@ pub func typeMentionsGenericParam(t: in Type): Bool {
   }
 }
 
-/// Whether `t` names `Self` anywhere in it.
-pub func typeMentionsSelf(t: in Type): Bool {
-  match t {
-    case TySelf -> true
-    case TyUser(_, _, args) -> {
-      for a in args {
-        if typeMentionsSelf(a) {
-          return true
-        }
-      }
-      false
-    }
-    case TySlice(e) -> typeMentionsSelf(e)
-    case TyNullable(inner) -> typeMentionsSelf(inner)
-    case TyTuple(elems) -> {
-      for e in elems {
-        if typeMentionsSelf(e) {
-          return true
-        }
-      }
-      false
-    }
-    case _ -> false
-  }
-}
-
 /// Whether `t` mentions a type variable anywhere.
 pub func typeMentionsTyParam(t: in Type): Bool {
   match t {
