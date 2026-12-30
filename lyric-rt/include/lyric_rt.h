@@ -281,6 +281,9 @@ int32_t      lyric_char_is_upper(int32_t cp);
 int32_t      lyric_char_is_lower(int32_t cp);
 int32_t      lyric_char_is_punctuation(int32_t cp);
 int32_t      lyric_char_is_control(int32_t cp);
+/* The Unicode general category of `cp`, numbered Lu Ll Lt Lm Lo Mn Mc Me Nd Nl No Pc Pd Ps Pe Pi Pf Po Sm Sc Sk
+ * So Zs Zl Zp Cc Cf Cs Co from 0, and 29 when unassigned (Std.RegexEngine). */
+int32_t      lyric_char_category(int32_t cp);
 int32_t      lyric_char_to_upper(int32_t cp);
 int32_t      lyric_char_to_lower(int32_t cp);
 int64_t      lyric_string_index_of(LyricString* haystack, LyricString* needle);

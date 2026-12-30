@@ -244,6 +244,10 @@ done
 # The libraries that isolate handler panics with `catch Bug` (D1584).
 "$lyric_bin" test --target native --manifest lyric-health/lyric.toml
 "$lyric_bin" test --target native --manifest lyric-mcp/lyric.toml
+# D1585: the native regex engine, against its tests and against .NET.
+"$lyric_bin" run --target native lyric-stdlib/tests/regex_tests.l
+"$lyric_bin" run --target native lyric-stdlib/tests/regex_safe_tests.l
+LYRIC_BIN="$lyric_bin" bash scripts/ci/native-regex-parity-e2e.sh
 # D1584: native `catch` names only Bug or Exception.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-catch-type-e2e.sh
 # Std.Format on native (a program, not a test module).

@@ -144,7 +144,8 @@ func classifyBug(msg: in String): RegexError {
   }
 }
 
-// Best-effort classifier: scans for "time-out" (en-US BCL / JVM shim phrase).
+// Best-effort classifier: scans for "time-out" (the JVM and native kernels) and "timed out" (.NET's
+// `RegexMatchTimeoutException`).
 // The BCL message is satellite-resource-localised in non-en-US runtimes; when
 // the phrase is absent we conservatively map to InvalidPattern.  Callers that
 // distinguish TimedOut from InvalidPattern for retry/reporting logic will make
@@ -155,5 +156,5 @@ func classifyBug(msg: in String): RegexError {
 // Public so the compatibility shim Std.RegexSafe can reuse it (#1108).
 @stable(since = "1.0")
 pub func isTimeout(msg: in String): Bool {
-  Str.indexOfFromRaw(msg, "time-out", 0) >= 0
+  Str.indexOfFromRaw(msg, "time-out", 0) >= 0 or Str.indexOfFromRaw(msg, "timed out", 0) >= 0
 }
