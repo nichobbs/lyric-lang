@@ -23,7 +23,7 @@ import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Walk
-import Lyric.Tir.Build.{hostArrayName, recordEqFnKey}
+import Lyric.Tir.Build.{hostArrayName, recordEqFnKey, isHostSliceCollection, hostSliceNeedsArray}
 import Msil.Lowering
 
 /// Why a function stayed on the AST path.
@@ -7758,7 +7758,10 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
     }
     // A value passed where a host member wants its own type: a slice as the host array it is, a scalar boxed where the host
     // wants an `Object`, anything else as it is when the two lower alike.
-    case CvBoxToHost(_) -> {
+    case CvBoxToHost(host) -> {
+      if lowerSliceAsHostCollection(c, inner, host) {
+        return
+      }
       val from = match msilTyOf(c.env, inner.ty) {
         case Some(t) -> t
         case None -> {
@@ -11624,6 +11627,54 @@ func emitObjectToElem(c: in LCtx, el: in MsilType): Unit {
     case MString -> emit(c, MCastclass(typeToken = c.env.tokens.elemString))
     case _ -> emit(c, MUnboxAny(typeToken = arrayElemTok(c.env, el)))
   }
+}
+
+/// A slice passed as a host collection interface (D1680).  A scalar or `String` slice is the CLR array, which
+/// implements the generic interfaces.  A `List`-backed slice (#2539) is its `List<object>`, which implements the
+/// non-generic ones and `IEnumerable<object>`; for a generic interface at a host class it is copied into a `T[]`.
+/// False when `inner` is not a slice.
+func lowerSliceAsHostCollection(c: in LCtx, inner: in TExpr, host: in HostTypeRef): Bool {
+  val isSlice = match inner.ty { case TSlice(_) -> true; case _ -> false }
+  if not isSlice or not isHostSliceCollection(host) {
+    return false
+  }
+  match sliceElemTy(c.env, inner.ty) {
+    case Some(el) -> {
+      lowerExpr(c, inner)
+      val dest = newLocal(c, MArray(elemTy = el))
+      narrowSliceInto(c, el, dest)
+      emit(c, MLdloc(slot = dest))
+    }
+    case None -> {
+      lowerExpr(c, inner)
+      match sliceListElemTy(c.env, inner.ty) {
+        case Some(MClassRef(code, f)) -> if hostSliceNeedsArray(host) {
+          emitSliceCopyToHostArray(c, MClassRef(typeRefCode = code, clrFqn = f), 0x01000000 + code / 4)
+        }
+        case _ -> ()
+      }
+    }
+  }
+  true
+}
+
+/// The `List`-backed slice on the stack copied into a new `T[]` of the host class `el`, whose TypeRef token is `tok`
+/// (`ICollection.CopyTo` casts each element).
+func emitSliceCopyToHostArray(c: in LCtx, el: in MsilType, tok: in Int): Unit {
+  val obj = newLocal(c, MObject)
+  val dest = newLocal(c, MArray(elemTy = el))
+  emit(c, MStloc(slot = obj))
+  emit(c, MLdloc(slot = obj))
+  emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
+  emit(c, MCallvirt(methodToken = c.env.tokens.icollGetCount))
+  emit(c, MNewarr(typeToken = tok))
+  emit(c, MStloc(slot = dest))
+  emit(c, MLdloc(slot = obj))
+  emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
+  emit(c, MLdloc(slot = dest))
+  emit(c, MLdcI4(v = 0))
+  emit(c, MCallvirt(methodToken = c.env.tokens.icollCopyTo))
+  emit(c, MLdloc(slot = dest))
 }
 
 /// The `object` on the stack, which the checker types as a slice, as the genuine array `dest`: the value itself when it is an

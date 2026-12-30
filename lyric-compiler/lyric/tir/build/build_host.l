@@ -230,3 +230,24 @@ pub func hostBoxKind(from: in Ty, to: in Ty): Option[ConvKind] {
     case _ -> None
   }
 }
+
+/// Whether `h` is one of the host collection interfaces a slice is accepted for (D1680).
+pub func isHostSliceCollection(h: in HostTypeRef): Bool {
+  isHostSliceInterface(externHostBase(h.name))
+}
+
+/// Whether a `List`-backed slice of host class values must be copied into a genuine `T[]` to be `h`: a generic
+/// CLR collection interface at an element type other than `object`, which `List<object>` does not implement (D1680).
+pub func hostSliceNeedsArray(h: in HostTypeRef): Bool {
+  if not h.name.contains("`") {
+    return false
+  }
+  if h.args.count == 1 {
+    match h.args[0] {
+      case TExtern(a) -> return not isHostObject(a.name)
+      case _ -> return true
+    }
+  }
+  val arg = hostSliceElementArg(h.name)
+  arg.length > 0 and not isHostObject(arg)
+}

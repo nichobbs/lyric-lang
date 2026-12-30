@@ -4802,6 +4802,59 @@ func makeAsPrimHelperFunc(elem: in JvmType, funcsClass: in String): LFunc {
   )
 }
 
+/// The shared class that views a primitive array as a read-only `java.util.List` (D1680): one per bundle, like
+/// `Lyric$Lambda`.  `java.lang.reflect.Array` reads and boxes an element of any primitive array type.
+pub func primListViewClassJvm(): String = "Lyric/Lyric$PrimListView"
+
+func primListViewItems(used: in List[String], items: in List[LPackageItem]): Unit {
+  if not runtimeHelperUsed(used, primListViewClassJvm()) {
+    return
+  }
+  val cls = primListViewClassJvm()
+  val objTy = JRef(className = "java/lang/Object")
+  val reflectArray = "java/lang/reflect/Array"
+  val getPs: List[JvmType] = newList()
+  getPs.add(objTy)
+  getPs.add(JInt)
+  val lenPs: List[JvmType] = newList()
+  lenPs.add(objTy)
+
+  val get: List[LInsn] = newList()
+  get.add(LAload(slot = 0))
+  get.add(LGetfield(owner = cls, name = "array", t = objTy))
+  get.add(LIload(slot = 1))
+  get.add(LInvokestatic(owner = reflectArray, name = "get", params = getPs, ret = objTy))
+  get.add(LAreturn)
+  val size: List[LInsn] = newList()
+  size.add(LAload(slot = 0))
+  size.add(LGetfield(owner = cls, name = "array", t = objTy))
+  size.add(LInvokestatic(owner = reflectArray, name = "getLength", params = lenPs, ret = JInt))
+  size.add(LIreturn)
+
+  val indexPs: List[JvmType] = newList()
+  indexPs.add(JInt)
+  val methods: List[LFunc] = newList()
+  methods.add(
+    LFunc(flags = ACC_PUBLIC, name = "get", params = indexPs, ret = objTy, insns = get, maxStack = 2, maxLocals = 2)
+  )
+  methods.add(
+    LFunc(flags = ACC_PUBLIC, name = "size", params = newList(), ret = JInt, insns = size, maxStack = 1, maxLocals = 1)
+  )
+  val fields: List[LField] = newList()
+  fields.add(LField(flags = ACC_PRIVATE + ACC_FINAL, name = "array", fieldType = objTy))
+  items.add(
+    LPRecord(
+      rec = LRecord(
+        className = cls,
+        fields = fields,
+        methods = methods,
+        implementsIfaces = newList(),
+        superClass = "java/util/AbstractList"
+      )
+    )
+  )
+}
+
 // `static Object[] __lyricAsObjs(Object o)`: a `slice[T]` that is erased or a slice of a scalar read as the `Object[]` of boxed elements the
 // element operations use (D1521, D1524): a primitive array is boxed (a copy), a `List` is copied to an array, an `Object[]` is itself.
 func makeAsObjsHelperFunc(funcsClass: in String): LFunc {
@@ -7876,6 +7929,7 @@ pub func codegenPackageWithSigsSeeded(
   refIfaceItems(usedRuntimeHelpers, items)
   // The C callback handle table (D229), shared across the bundle likewise.
   callbacksRuntimeItems(usedRuntimeHelpers, items)
+  primListViewItems(usedRuntimeHelpers, items)
 
   for holder in foreignOrder {
     match mapGet(foreignHolders, holder) {
