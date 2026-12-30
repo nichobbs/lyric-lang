@@ -368,8 +368,7 @@ func lastSegment(path: in ModulePath): String {
 //
 // Called ONLY at registration time (`lowerFuncScoped`'s own definition-site
 // computation, and every `JvmFuncSig` construction site that registers a
-// dot-named IFunc — `collectFileSigsSeeded`'s `IFunc` arm,
-// `collectDeriveFreeSigs`), which is also where the result is stashed as
+// dot-named IFunc: `collectFileSigsSeeded`'s `IFunc` arm), which is also where the result is stashed as
 // `JvmFuncSig.jvmMethodName` — see that field's own doc comment for why a
 // CALL SITE must never recompute or guess this name (a synthesised per-type
 // static that shares this exact `TypeName.member` lookup shape, but lives
@@ -383,7 +382,7 @@ pub func jvmDotMethodName(typeName: in String, memberName: in String): String {
 // ("TypeName.member") and splitting it at the last `.` first. Returns
 // `declName` unchanged when it carries no dot (a defensive fallback — every
 // call site here is already gated on a dot being present, e.g.
-// `isDeriveFreeName`/`lastIndexOf(decl.name, ".") -> Some(_)`).
+// `lastIndexOf(decl.name, ".") -> Some(_)`).
 pub func jvmDotMethodNameFromDeclName(declName: in String): String {
   match lastIndexOf(declName, ".") {
     case Some(dotIdx) -> {

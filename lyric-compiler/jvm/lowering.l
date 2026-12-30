@@ -3744,7 +3744,7 @@ pub record LDistinctType {
   upperExclusive: Bool
   // #6661: true for a `UInt`/`ULong`-backed distinct/range subtype.  JVM has
   // no unsigned integer primitive — `UInt`/`ULong` erase to plain `JInt`/
-  // `JLong` (`Jvm.Codegen.typeExprToJvm`), the same two's-complement bit
+  // `JLong` (`jvmSigTy`), the same two's-complement bit
   // pattern a signed `Int`/`Long` of the same width uses.  A bound or an
   // in-range value at or above 2^31 (`UInt`) / a magnitude the folded `Long`
   // literal can't express unsigned (`ULong`) reads as NEGATIVE under a plain
@@ -3861,7 +3861,7 @@ func emitJvmDistinctArgLoad(asm: in MethodAssembler, ty: in JvmType): Unit {
 //     `d.isUnsigned` (a `ULong`/`UInt`-backed range subtype) — JVM has no
 //     unsigned integer primitive, so `UInt`/`ULong` erase to the same
 //     two's-complement `JInt`/`JLong` bit pattern a signed `Int`/`Long` of
-//     the same width uses (`Jvm.Codegen.typeExprToJvm`).  A signed compare
+//     the same width uses (`jvmSigTy`).  A signed compare
 //     of a bound or an in-range value at/above 2^31 (`UInt`) reads as
 //     NEGATIVE, so an unsigned base type instead calls
 //     `Integer.compareUnsigned`/`Long.compareUnsigned` and branches on the
@@ -4108,7 +4108,7 @@ func lowerDistinctTryFrom(d: in LDistinctType, pool: in Pool): MethodInfo {
 // MSIL erases every `Float`-backed distinct/range subtype to `MDouble` (no
 // distinct MSIL representation), so `distinctConvName` never sees an
 // `MFloat` case to mirror — but the JVM backend DOES give `Float` its own
-// `JFloat` representation (`typeExprToJvm`), so a `Float`-backed distinct
+// `JFloat` representation, so a `Float`-backed distinct
 // type built via `Type.from`/`Type.tryFrom` needs its OWN projection method
 // to read the wrapped value back out. Before this arm, `Float` fell to the
 // `case _ -> ""` sentinel: `lowerDistinctType` (below) skips emitting ANY

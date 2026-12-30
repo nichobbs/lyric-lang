@@ -3840,7 +3840,7 @@ func foldRangeBoundJvm(e: in Expr): JvmRangeBoundVal {
   }
 }
 
-// `UInt`/`ULong` have no distinct JVM primitive (`typeExprToJvm` erases both
+// `UInt`/`ULong` have no distinct JVM primitive (both erase
 // to `JInt`/`JLong`, #6661), so `LDistinctType.isUnsigned` can't be derived
 // from the erased `JvmType` alone — it's read off the SOURCE `TypeExpr`
 // before erasure, at `mkJvmDistinctTypeIR`'s call site below.
@@ -6496,8 +6496,8 @@ pub func codegenPackageWithSigsSeeded(
           externTypes,
           constraintRefToJvmClass(decl.iface, pkgName, externTypes)
         )
-        // #5931: see `implTypeExprToJvm`'s doc comment — only an EXTERN
-        // interface impl needs the slice-narrowing type resolution.
+        // #5931: an extern interface's members take and return the host's own
+        // array types, so only its impl narrows slices.
         val isExternIfaceHere = match implIfaceExternDottedFqn(decl.iface, externTypes) {
           case Some(_) -> true
           case None -> false

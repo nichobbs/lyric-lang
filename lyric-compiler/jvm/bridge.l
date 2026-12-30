@@ -921,12 +921,9 @@ func importsCacheKey(imports: in List[ImportDecl]): String {
 }
 
 // #7503: memoised wrapper over `externSeedForFile`. Its per-file BFS
-// (`transitiveWantedPkgs`) was being repeated up to six times per file by
-// `compileProjectToJarBundledWithRestored`'s per-package collectors
-// (`collectDeriveFreeSigs`, `collectAspectWovenSigs`, `collectBModeWovenSigs`,
-// `collectMonoSpecializedSigs`, `withRecvClasses`'s
-// own seed argument) plus the #7644 derive pre-pass loop — all for the
-// SAME file. Callers pass one `cache` map that lives for the whole bundled
+// (`transitiveWantedPkgs`) was being repeated up to six times per file by the
+// per-package collectors of `compileProjectToJarBundledWithRestored`, all for
+// the SAME file. Callers pass one `cache` map that lives for the whole bundled
 // build; see `importsCacheKey`'s doc comment for why keying on import
 // content (not package name or file identity) is safe across the
 // pre-middle-end and post-middle-end calls both make.

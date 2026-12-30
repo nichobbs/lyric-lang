@@ -1683,7 +1683,7 @@ pub func tirCensusLines(c: in TirCensus): List[String] {
   lines
 }
 
-/// The JVM type of a scalar `Ty`; `None` for a type the slice does not lower.  Mirrors `typeExprToJvm`: `UInt` and
+/// The JVM type of a scalar `Ty`; `None` for a type the slice does not lower.  Matches `jvmSigTy`: `UInt` and
 /// `ULong` erase to `int` and `long`, `Nat` to `long`.
 pub func jvmTypeOfTy(t: in Ty): Option[JvmType] {
   match t {
