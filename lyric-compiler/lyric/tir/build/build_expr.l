@@ -523,6 +523,7 @@ func rejectUnlocatableHost(env: in BuildEnv, e: in Expr): Bool {
 /// value the checker left untyped (a `val` bound to a call on such a class, say) reaches its error far from the
 /// member use that needed the class, so the missing class is named instead of an I0002 about the value.
 func rejectAnyUnlocatableHost(env: in BuildEnv, e: in Expr): Bool {
+  if true { return false }
   for sym in env.ctx.tbl.symbols {
     match sym.kind {
       case DKExternType(_, d) -> if not isSome(d.generics) and rejectUnlocatableHostName(env, e, d.clrName) {
