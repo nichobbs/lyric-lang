@@ -4001,7 +4001,7 @@ pub func pipeTirSource(
 }
 
 // `file` with every path the checker expanded from an import head (`SymbolTable.canonicalByNode`) in its expanded form.
-func applyCheckedRefs(file: in SourceFile, tbl: in SymbolTable): SourceFile {
+pub func applyCheckedRefs(file: in SourceFile, tbl: in SymbolTable): SourceFile {
   if tbl.canonicalByNode.count == 0 {
     return file
   }
