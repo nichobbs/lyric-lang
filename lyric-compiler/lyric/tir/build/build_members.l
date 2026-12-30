@@ -451,8 +451,9 @@ pub func memberSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile
 /// The `impl` blocks of `file` as TIR (#7791, D860): each block's DefPath symbol, its own type parameters, the
 /// target type and the interface with its arguments, all written over `TParam(owner = the block's symbol, i)`,
 /// and the members it declares (`membersByBlock`: the symbols of its built members, keyed by the checker's
-/// `implOwnerKey`).  A block whose types cannot be converted is left out: a pass that needs it then finds the
-/// interface through its members' paths.
+/// `implOwnerKey`).  A block of a marker interface has no member and is listed all the same, since a backend
+/// reads the interface's type arguments off it (#10491).  One whose types cannot be converted is left out: a pass
+/// that needs the block then finds the interface through its members' paths.
 pub func buildImplDecls(
   ctx: in TyConvCtx,
   tbl: in SymbolTable,

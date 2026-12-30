@@ -4246,9 +4246,9 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
 /// adapter, whose wrapped value `x` then matches.
 func typeTestPat(env: in BuildEnv, p: in Pattern, ty: in Ty, ip: in TPat): TPat {
   val direct = mkPat(p, ty, TpTypeTest(inner = ip, ty = ip.ty))
-  val iface = match ty { case TNamed(i, _) -> i; case _ -> return direct }
+  val (iface, ifaceArgs) = match ty { case TNamed(i, a) -> (i, a); case _ -> return direct }
   match ip.ty {
-    case TNamed(src, args) -> match adapterFor(env, src, args, iface) {
+    case TNamed(src, args) -> match adapterFor(env, src, args, iface, ifaceArgs) {
       case Some(a) -> {
         val (sym, targs) = a
         val wrapped = TNamed(sym, targs)
@@ -8955,15 +8955,16 @@ pub func convKindOf(from: in Ty, to: in Ty): Option[ConvKind] {
 }
 
 func convertNode(env: in BuildEnv, t: in TExpr, to: in Ty, k: in ConvKind): TExpr {
-  val inner = match k { case CvUpcast(iface) -> wrapForeign(env, t, iface); case _ -> t }
+  val ifaceArgs: List[Ty] = match to { case TNamed(_, a) -> a; case _ -> newList() }
+  val inner = match k { case CvUpcast(iface) -> wrapForeign(env, t, iface, ifaceArgs); case _ -> t }
   TExpr(id = freshNodeId(env), ty = to, span = t.span, kind = XConvert(kind = k, inner = inner))
 }
 
 /// `t` inside its adapter when its type gets `iface` from an `impl` of another package's type (#10456): the adapter
 /// record `Lyric.ImplAdapters` declared is what implements the interface.  `t` itself for any other value.
-func wrapForeign(env: in BuildEnv, t: in TExpr, iface: in SymbolId): TExpr {
+func wrapForeign(env: in BuildEnv, t: in TExpr, iface: in SymbolId, ifaceArgs: in List[Ty]): TExpr {
   match t.ty {
-    case TNamed(src, args) -> match adapterFor(env, src, args, iface) {
+    case TNamed(src, args) -> match adapterFor(env, src, args, iface, ifaceArgs) {
       case Some(a) -> {
         val fields: List[TExpr] = newList()
         fields.add(t)
@@ -8976,11 +8977,14 @@ func wrapForeign(env: in BuildEnv, t: in TExpr, iface: in SymbolId): TExpr {
   }
 }
 
-/// The adapter record, at its type arguments, that implements `iface` for the type `src` at `args`, or None.
-func adapterFor(env: in BuildEnv, src: in SymbolId, args: in List[Ty], iface: in SymbolId): Option[(SymbolId, List[Ty])] {
+/// The adapter record, at its type arguments, that implements `iface` at `ifaceArgs` for the type `src` at `args`, or
+/// None.
+func adapterFor(
+  env: in BuildEnv, src: in SymbolId, args: in List[Ty], iface: in SymbolId, ifaceArgs: in List[Ty]
+): Option[(SymbolId, List[Ty])] {
   val tbl = env.ctx.tbl
   for p in tbl.impls {
-    if symbolIdEq(p.iface, iface) and not symbolIdEq(p.target, src) and isAdapterSym(tbl, p.target) {
+    if symbolIdEq(p.iface, iface) and not symbolIdEq(p.target, src) and isAdapterSym(tbl, p.target) and implIfaceArgsFit(env, p.ifaceArgs, ifaceArgs) {
       match recordFieldTysOf(env, p.target) {
         case Some(fieldTys) -> if fieldTys.count == 1 {
           match fieldTys[0] {
@@ -9014,6 +9018,40 @@ func adapterFor(env: in BuildEnv, src: in SymbolId, args: in List[Ty], iface: in
     }
   }
   None
+}
+
+/// Whether an `impl` written at the interface arguments `written` can give the interface at `wanted`.  An argument
+/// that names a type parameter of the `impl` fits anything; two `impl`s of a marker interface for one type differ in
+/// closed arguments (#10491).
+func implIfaceArgsFit(env: in BuildEnv, written: in List[Type], wanted: in List[Ty]): Bool {
+  if written.count != wanted.count {
+    return true
+  }
+  var i = 0
+  while i < written.count {
+    match tyOfType(env.ctx, written[i]) {
+      case Ok(t) -> if not mentionsParam(t) and not tyEq(t, wanted[i]) { return false }
+      case Err(_) -> ()
+    }
+    i = i + 1
+  }
+  true
+}
+
+func mentionsParam(t: in Ty): Bool {
+  match t {
+    case TParam(_, _) -> true
+    case TNamed(_, args) -> {
+      for a in args {
+        if mentionsParam(a) {
+          return true
+        }
+      }
+      false
+    }
+    case TNullable(inner) -> mentionsParam(inner)
+    case _ -> false
+  }
 }
 
 /// Whether `sym` is an adapter record of `Lyric.ImplAdapters`.
