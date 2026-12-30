@@ -4244,20 +4244,11 @@ pub func pipeCheckFront(
       case None -> ()
     }
   }
-  // A target whose generic instantiations are distinct runtime types (MSIL,
-  // native) converts each value that flowed into a place of the same generic
-  // type over a supertype of its type argument (D211); the JVM erases the
-  // arguments and shares the value.
-  val covered = if opts.bindListLiteralTypes and tcRes.symbols.covariantSites.count > 0 {
-    applyCovariantSites(declFile, tcRes.symbols)
-  } else {
-    declFile
-  }
   // `array[N, T]` (D167): bounds-checked indexing, `.length`, `.toSlice()`,
   // `for` over an array, copies on store and zero-filled declarations become
   // forms every backend lowers.
   val checked = lowerArraySites(
-    lowerShowSites(covered, tcRes.symbols),
+    declFile,
     tcRes.symbols,
     opts.primitiveArrays,
     opts.arraysAsLists
