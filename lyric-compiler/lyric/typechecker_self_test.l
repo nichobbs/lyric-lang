@@ -16575,3 +16575,29 @@ test "a type pattern that needs a run-time type argument test is T0269" {
   val plain = parseCheck(head + "func f(x: in G): String { match x { case r is R -> \"r\"  case _ -> \"\" } }\n")
   assertEqualInt(countDiagCode(plain, "T0269"), 0, "a type with no arguments: " + diagCodesOf(plain))
 }
+
+// #10530: a generic alias's parameters are bound in its target and replaced by the arguments written.
+test "a generic alias stands for its target with the arguments written (#10530)" {
+  val src = "package P\n" + "record Box[T] { v: T }\n" + "alias B[T] = Box[T]\n" + "alias Sw[A, C] = Box[C]\n" +
+    "alias Id[T] = T\n" +
+    "func f(c: in B[Int]): Int = c.v\n" +
+    "func g(c: in Sw[Int, String]): String = c.v\n" +
+    "func h(x: in Id[Int]): Int = x\n"
+  val ds = parseCheck(src)
+  assertEqualInt(countCodeIn(ds, "T0010"), 0, "alias parameters are bound")
+  assertEqualInt(countCodeIn(ds, "T0043"), 0, "members have the substituted types")
+}
+
+test "a generic alias argument is checked against the value (#10530)" {
+  val src = "package P\n" + "record Box[T] { v: T }\n" + "alias B[T] = Box[T]\n" + "func main(): Int {\n" +
+    "  val x: B[Int] = Box(v = \"s\")\n" +
+    "  0\n" +
+    "}\n"
+  assertTrue(hasDiagCode(parseCheck(src), "T0060"), "B[Int] is Box[Int]")
+}
+
+test "a generic alias with the wrong number of arguments is T0270 (#10530)" {
+  val src = "package P\n" + "record Box[T] { v: T }\n" + "alias B[T] = Box[T]\n" +
+    "func f(c: in B[Int, String]): Unit = ()\n"
+  assertTrue(hasDiagCode(parseCheck(src), "T0270"), "one parameter, two arguments")
+}
