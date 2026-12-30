@@ -370,15 +370,17 @@ func atConstruction(c: in Ctx, site: in SiteChecker, typeArgs: in List[Ty], valu
 }
 
 func rewriteCall(
-  c: in Ctx, it: in DefPathInterner, entries: in Map[Int, Entry], sites: in Map[Int, SiteChecker], e: in TExpr
+  c: in Ctx,
+  it: in DefPathInterner,
+  entries: in Map[Int, Entry],
+  sites: in Map[Int, SiteChecker],
+  e: in TExpr,
 ): TExpr {
   match e.kind {
     case XCall(callee, args) -> match callee {
       case Direct(sym, typeArgs) -> {
         match mapGet(sites, sym.id) {
-          case Some(site) -> if args.count == 1 {
-            return atConstruction(c, site, typeArgs, args[0], e)
-          }
+          case Some(site) -> if args.count == 1 { return atConstruction(c, site, typeArgs, args[0], e) }
           case None -> ()
         }
         val entry = match mapGet(entries, sym.id) { case Some(x) -> x; case None -> return e }

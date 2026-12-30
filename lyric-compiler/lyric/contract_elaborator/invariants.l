@@ -97,6 +97,7 @@ func bareSelfField(e: in Expr): Expr {
 // Not `self`: a parameter of that name in a top-level function is typed as
 // `Self`.
 val checkedParam: String = "__lyric_value"
+
 val siteParam: String = "__lyric_site"
 
 pub func synthesizeInvariantCheckers(file: in SourceFile): SourceFile {
@@ -312,9 +313,7 @@ func checkerItem(
     val inv = invariants[ii]
     val cond = substResult(inv.expr, "", renames)
     val message = "InvariantViolated: " + qualify(pkg, name) + " invariant " + Fmt.exprInline(0, inv.expr)
-    stmts.add(
-      if atSite { mkSiteAssertCall(cond, message, inv.span) } else { mkAssertCall(cond, message, inv.span) }
-    )
+    stmts.add(if atSite { mkSiteAssertCall(cond, message, inv.span) } else { mkAssertCall(cond, message, inv.span) })
     ii = ii + 1
   }
   stmts.add(mkStmt(SExpr(expr = mkPath(checkedParam, sp)), sp))
