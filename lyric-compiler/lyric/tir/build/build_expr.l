@@ -11355,7 +11355,10 @@ func buildDefaultArg(
     case Ok(t) -> t
     case Err(msg) -> match d.kind {
       case EPath(_) -> pty
-      case ELiteral(_) -> { env.errors.add(msg); return None }
+      case ELiteral(_) -> {
+        env.errors.add(msg)
+        return None
+      }
       case _ -> pty
     }
   }
