@@ -612,8 +612,9 @@ interfaces and function values. The message is the clause's text plus
 (D1604). A function with `inout` parameters is checked the same way: the precondition entry takes them by value,
 and the call is rewritten only when the argument is a place that can be read for the check without effect (a local,
 global or field chain, indexed at most by a literal or local) and no later argument runs code; otherwise the callee's own
-check applies. Restored libraries, members of types, `async` functions and `out` parameters are
-tracked in #10393.
+check applies. An `out` parameter is left out of the precondition entry, its place meeting the same rule; a
+function whose `requires:` mentions an `out` parameter is not expanded. Restored libraries, members of types and
+`async` functions are tracked in #10393.
 
 docs/08 §6.1's premise order is unchanged; only who evaluates the
 precondition premise, and therefore what the failure reports, changes. The

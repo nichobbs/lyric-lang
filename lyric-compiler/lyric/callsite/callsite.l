@@ -10,10 +10,11 @@
 //! The function itself is untouched, so a call inside its own package, through an interface or from host code keeps the
 //! in-callee check. Both helpers are private: the interface lists them only as hidden exports.
 //!
-//! The precondition entry takes an `inout` parameter by value, since a `requires:` only reads it.
+//! The precondition entry takes an `inout` parameter by value, since a `requires:` only reads it, and leaves an
+//! `out` parameter out, since it has no value before the body runs.
 //!
 //! Not expanded (they keep the in-callee check only): async functions, functions without a body (`@axiom`,
-//! `@externTarget`), functions with an `out` parameter, and members of types.
+//! `@externTarget`), functions whose `requires:` mentions an `out` parameter, and members of types.
 package Lyric.CallsiteExpand
 
 import Std.Core
@@ -21,6 +22,7 @@ import Std.Collections
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Expand
+import Lyric.ContractElaborator.{anyInExpr}
 
 /// The name of the precondition entry of `name`.
 pub func preName(name: in String): String {
@@ -46,19 +48,47 @@ pub func expandable(decl: in FunctionDecl): Bool {
       return false
     }
   }
-  for p in decl.params {
-    match p.mode {
-      case PMOut -> return false
-      case _ -> ()
-    }
-  }
+  var hasRequires = false
   for c in decl.contracts {
     match c {
-      case CCRequires(_, _) -> return true
+      case CCRequires(clause, _) -> {
+        if mentionsOutParam(decl.params, clause) {
+          return false
+        }
+        hasRequires = true
+      }
       case _ -> ()
     }
   }
-  false
+  hasRequires
+}
+
+func isOut(p: in Param): Bool {
+  match p.mode {
+    case PMOut -> true
+    case _ -> false
+  }
+}
+
+// A name that shadows an `out` parameter inside the clause also counts, which only keeps the in-callee check.
+func mentionsOutParam(params: in List[Param], clause: in Expr): Bool {
+  anyInExpr(
+    clause,
+    { e: Expr ->
+      match e.kind {
+        case EPath(path) -> {
+          var found = false
+          for p in params {
+            if isOut(p) and path.segments.count == 1 and path.segments[0] == p.name {
+              found = true
+            }
+          }
+          found
+        }
+        case _ -> false
+      }
+    }
+  )
 }
 
 func stringType(sp: in Span): TypeExpr {
@@ -78,7 +108,9 @@ func withoutDefaults(params: in List[Param]): List[Param] {
 func preDecl(decl: in FunctionDecl): FunctionDecl {
   val params: List[Param] = newList()
   for p in withoutDefaults(decl.params) {
-    params.add(p.copy(mode = PMIn, modeExplicit = false))
+    if not isOut(p) {
+      params.add(p.copy(mode = PMIn, modeExplicit = false))
+    }
   }
   params.add(
     Param(
