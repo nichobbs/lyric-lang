@@ -1,0 +1,28 @@
+# The lyric-web benchmark server (../server_web.l) as an application, for `--target native`: a native build compiles one
+# file alone (D123), so the program needs a manifest that depends on lyric-web.  Used by
+# scripts/ci/http-server-benchmark.sh (web-native).
+
+[package]
+name        = "Lyric.BenchWebNative"
+version     = "0.1.0"
+description = "lyric-web HTTP benchmark server on the native backend."
+authors     = ["Lyric authors"]
+license     = "Apache-2.0"
+
+[project]
+name            = "Lyric.BenchWebNative"
+output          = "single"
+output_assembly = "BenchWebNative.dll"
+
+[project.packages]
+"Web.BenchServer" = "../server_web.l"
+
+[features]
+default = ["dotnet"]
+dotnet  = []
+native  = []
+
+[dependencies]
+"Lyric.Web"        = { path = "../../../lyric-web" }
+"Lyric.Auth"       = { path = "../../../lyric-auth" }
+"Lyric.Resilience" = { path = "../../../lyric-resilience" }

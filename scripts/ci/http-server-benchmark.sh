@@ -105,15 +105,9 @@ build_server() {
       [ "$wt" = native ] && out="$OUT/server-web-native"
       local rc=0
       if [ "$wt" = native ]; then
-        # A native build needs an application manifest that depends on lyric-web (a file inside the library's own
-        # manifest does not resolve `Web` on native, T0215), so a throwaway one is generated beside the examples.
-        mkdir -p examples/zz_bench_web_native/src
-        cp benchmarks/http_server/server_web.l examples/zz_bench_web_native/src/main.l
-        sed -e 's/Lyric.NativeWeb/Lyric.BenchWebNative/g' -e 's/"NativeWeb"/"Web.BenchServer"/' -e 's/NativeWeb.dll/BenchWebNative.dll/' \
-          examples/native-web/lyric.toml > examples/zz_bench_web_native/lyric.toml
-        "$LYRIC" build --manifest examples/zz_bench_web_native/lyric.toml --target native -o "$out" \
+        # A native build compiles one file alone (D123), so the program is built through its application manifest.
+        "$LYRIC" build --manifest benchmarks/http_server/web_native/lyric.toml --target native -o "$out" \
           >"$OUT/build-server.log" 2>&1 || rc=$?
-        rm -rf examples/zz_bench_web_native
       else
         # The file must sit inside the manifest's directory to resolve lyric-web's dependencies (a path outside it
         # fails with T0211), so it is copied in for the build and removed again.
@@ -140,7 +134,7 @@ stop_server() {
   [ -n "$server_pid" ] && { kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; }
   server_pid=""; sampler_pid=""
 }
-trap 'stop_server; rm -f lyric-web/tests/zz_bench_server_web.l; rm -rf examples/zz_bench_web_native' EXIT
+trap 'stop_server; rm -f lyric-web/tests/zz_bench_server_web.l' EXIT
 
 start_server() { # [env assignments...]
   stop_server
