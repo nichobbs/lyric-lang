@@ -56,6 +56,8 @@ pub record Crate[T] {
 
 pub alias CrateOf[T] = Crate[T]
 
+pub func makeCrate(v: in Int): Crate[Int] = Crate(v = v)
+
 pub record Both[A, B] {
   pub a: A
   pub b: B
@@ -179,6 +181,35 @@ pub func shadowLine(): String {
 EOF
 }
 
+# A package that imports a generic alias and not the type it stands for, beside a type of that name of its own (#10516).
+write_only() {
+  mkdir -p "$(dirname "$1")"
+  cat > "$1" <<'EOF'
+package Fi.Only
+
+import Fi.Types.{CrateOf, makeCrate}
+
+record Crate[T] {
+  other: T
+}
+
+interface Boxed[T] {
+  func unbox(): T
+}
+
+impl[T] Boxed[T] for CrateOf[T] {
+  func unbox(): T = self.v
+}
+
+pub func onlyLine(): String {
+  val own: Crate[Int] = Crate(other = 1)
+  val c = makeCrate(17)
+  val b: Boxed[Int] = c
+  toString(b.unbox()) + " " + toString(c.unbox() + own.other - 1)
+}
+EOF
+}
+
 write_app() {
   mkdir -p "$(dirname "$1")"
   cat > "$1" <<'EOF'
@@ -190,6 +221,7 @@ import Std.Console as Console
 import Fi.Iface
 import Fi.Types
 import Fi.Shadow
+import Fi.Only
 
 func asGreeter(t: in Tag): Greeter = t
 
@@ -240,6 +272,7 @@ func main(): Int {
   Console.println(intMarked(t) + " " + stringMarked(t))
   val own = Local(name = "m")
   Console.println(intMarked(own) + " " + stringMarked(own))
+  Console.println(onlyLine())
   0
 }
 
@@ -360,12 +393,14 @@ true
 named s own 2
 int string
 int string
+17 17
 EOF
 
 mkdir -p "$work/one" "$work/dep/lib" "$work/dep/app"
 write_types "$work/one/types/types.l"
 write_iface "$work/one/iface/iface.l"
 write_shadow "$work/one/shadow/shadow.l"
+write_only "$work/one/only/only.l"
 write_app "$work/one/app/app.l"
 cat > "$work/one/lyric.toml" <<'TOML'
 [package]
@@ -379,6 +414,7 @@ output_assembly = "FiOne.dll"
 "Fi.Types" = "types"
 "Fi.Iface" = "iface"
 "Fi.Shadow" = "shadow"
+"Fi.Only" = "only"
 "FiApp" = "app"
 TOML
 
@@ -396,6 +432,7 @@ output_assembly = "FiLib.dll"
 TOML
 write_iface "$work/dep/app/iface/iface.l"
 write_shadow "$work/dep/app/shadow/shadow.l"
+write_only "$work/dep/app/only/only.l"
 write_app "$work/dep/app/app/app.l"
 cat > "$work/dep/app/lyric.toml" <<'TOML'
 [package]
@@ -408,6 +445,7 @@ output_assembly = "FiApp.dll"
 [project.packages]
 "Fi.Iface" = "iface"
 "Fi.Shadow" = "shadow"
+"Fi.Only" = "only"
 "FiApp" = "app"
 [dependencies]
 "Fi.Lib" = { path = "../lib" }

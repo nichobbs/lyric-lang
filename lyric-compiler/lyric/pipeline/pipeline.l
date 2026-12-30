@@ -1426,7 +1426,7 @@ pub func canonicalImplTargets(file: in SourceFile, importedPkgs: in List[Importe
     }
   }
   val ownTypes = declaredTypeNames(file)
-  val generics = genericAliases(file, importedPkgs, ownTypes)
+  val generics = genericAliases(file, importedPkgs, ownTypes, Some(value = ctx))
   val items: List[Item] = newList()
   for it in file.items {
     match it.kind {
@@ -1506,9 +1506,13 @@ func expandedImplAlias(
 }
 
 /// The generic aliases `file` can name an `impl` target through (#10516), keyed as written: its own, bare and with its
-/// package, and the `pub` ones of the packages it imports, with theirs.
+/// package, and the `pub` ones of the packages it imports, with theirs.  An imported alias's right-hand side is spelled
+/// for `file` (through `ctx`), which need not import the names it was written with.
 func genericAliases(
-  file: in SourceFile, importedPkgs: in List[ImportedPackage], ownTypes: in List[String]
+  file: in SourceFile,
+  importedPkgs: in List[ImportedPackage],
+  ownTypes: in List[String],
+  ctx: in Option[Resolve.ResolverContext],
 ): Map[String, TypeAliasDecl] {
   val found: Map[String, TypeAliasDecl] = newMap()
   val pkg = modulePathJoin(file.packageDecl.path.segments)
@@ -1522,9 +1526,10 @@ func genericAliases(
     for it in ip.items {
       match it.kind {
         case ITypeAlias(d) -> if isSome(d.generics) and isSome(it.visibility) {
-          found.add(ip.name + "." + d.name, d)
+          val spelled = spelledImportedAlias(ctx, ip.name, d)
+          found.add(ip.name + "." + d.name, spelled)
           if not ownTypes.contains(d.name) and not found.containsKey(d.name) {
-            found.add(d.name, d)
+            found.add(d.name, spelled)
           }
         }
         case _ -> ()
@@ -1532,6 +1537,27 @@ func genericAliases(
     }
   }
   found
+}
+
+func spelledImportedAlias(
+  ctx: in Option[Resolve.ResolverContext], pkg: in String, decl: in TypeAliasDecl
+): TypeAliasDecl {
+  val params: List[String] = newList()
+  match decl.generics {
+    case Some(g) -> {
+      for p in g.params {
+        match p {
+          case GPType(name, _) -> params.add(name)
+          case GPValue(name, _, _) -> params.add(name)
+        }
+      }
+    }
+    case None -> ()
+  }
+  match ctx {
+    case Some(c) -> decl.copy(rhs = Resolve.spelledGenericAliasTarget(c, c.scopes[0], pkg, params, decl.rhs))
+    case None -> decl
+  }
 }
 
 // What the alias `decl` stands for where it is written with `args`: its right-hand side with its parameters replaced by
@@ -1568,7 +1594,7 @@ func aliasedWith(decl: in TypeAliasDecl, args: in List[TypeArg]): Option[TypeExp
 /// `file` with each `impl` target written through one of the file's own generic aliases replaced by what the alias
 /// stands for (#10516), before the adapters and the backends' signature tables are keyed by the target as written.
 func expandOwnGenericImplAliases(file: in SourceFile): SourceFile {
-  val own = genericAliases(file, newList(), declaredTypeNames(file))
+  val own = genericAliases(file, newList(), declaredTypeNames(file), None)
   if own.count == 0 {
     return file
   }
