@@ -2751,7 +2751,7 @@ func msilBridgePanicDiagnostic(message: in String): Diagnostic {
 // diagnostics are collected (`emitProjectCollecting`).
 func msilBridgePanicDiagnosticQuiet(message: in String): Diagnostic {
   val sp = spanForPanicMessage(message)
-  if message.startsWith("error[T0") {
+  if message.startsWith("error[T0") or message.startsWith("error[I0") {
     val code = match Str.indexOf(message, "]") {
       case Some(closeIdx) -> if closeIdx > 6 { Str.substring(message, 6, closeIdx - 6) } else { "T0120" }
       case None -> "T0120"

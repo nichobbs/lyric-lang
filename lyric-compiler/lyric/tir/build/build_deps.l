@@ -13,11 +13,12 @@ import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.Tir
 
-/// The signature of a top-level function that is not generic.
+/// The signature of a top-level function.  A generic one's parameters are `TParam`s of the function itself.
 pub record DepFuncSig {
   name: String
   params: List[Ty]
   ret: Ty
+  isGeneric: Bool = false
 }
 
 /// The parameter types of a method of an `impl` block, the receiver left out.  The impl's type parameters are
@@ -30,17 +31,25 @@ pub record DepImplSig {
   varCount: Int
 }
 
+/// A declaration whose types did not convert: its key (`name/arity` for a function, `name` for a type) and the first
+/// reason.
+pub record DroppedDecl {
+  key: String
+  why: String
+}
+
 /// The declarations of a dependency package, each list in declaration order.
 pub record DependencyDecls {
   types: List[TTypeDecl]
   externFuncs: List[TExternFuncDecl]
   funcs: List[DepFuncSig]
   impls: List[DepImplSig]
+  /// The declarations left out, and why.
+  dropped: List[DroppedDecl] = newList()
 }
 
 /// The declarations of the package `pkg`, whose items are `items` and whose imports are `imports`, resolved in `tbl`.  A
-/// declaration with a type that does not convert is left out, so a reference to it is reported as missing.  A generic
-/// function has no signature here: nothing registers a cross-assembly reference to one.
+/// declaration with a type that does not convert is left out, so a reference to it is reported as missing.
 pub func buildDependencyDecls(
   tbl: in SymbolTable, pkg: in String, imports: in List[String], items: in List[Item]
 ): DependencyDecls {
@@ -64,20 +73,30 @@ pub func buildDependencyDecls(
           res.externFuncs.add(d)
         }
       }
-      case IFunc(decl) -> if isNone(decl.generics) {
-        val ds = newDeclScope(tbl, None, errs)
+      case IFunc(decl) -> {
+        val isGeneric = isSome(decl.generics)
+        var ds = newDeclScope(tbl, None, errs)
+        if isGeneric {
+          val owner = internDefPath(tbl.interner, memberDefPath(topDefPath(pkg, decl.name), "generic"))
+          ds = newDeclScope(tbl, Some(value = owner), errs)
+          bindDeclParams(ds, "fn", owner, extractGenericNames(decl.generics))
+        }
         val params: List[Ty] = newList()
         for p in decl.params {
           params.add(declTy(ds, p.ty))
         }
         val ret = declRetTy(ds, decl.ret)
         if errs.count == 0 {
-          res.funcs.add(DepFuncSig(name = decl.name, params = params, ret = ret))
+          res.funcs.add(DepFuncSig(name = decl.name, params = params, ret = ret, isGeneric = isGeneric))
+        } else {
+          noteDropped(res.dropped, decl.name + "/" + toString(decl.params.count), errs)
         }
       }
       case IImpl(decl) -> buildImplSigs(tbl, pkg, decl, res.impls)
       case _ -> match buildTypeDecl(tbl, pkg, it, errs) {
-        case Some(d) -> if errs.count == 0 and not seen.containsKey(d.sym.id) {
+        case Some(d) -> if errs.count != 0 {
+          noteDropped(res.dropped, d.name, errs)
+        } else if not seen.containsKey(d.sym.id) {
           seen.add(d.sym.id, true)
           res.types.add(d)
         }
@@ -88,6 +107,12 @@ pub func buildDependencyDecls(
   symTableSetScope(tbl, savedScope, savedImports)
   symTableEnterFile(tbl, savedFile)
   res
+}
+
+func noteDropped(into: in List[DroppedDecl], key: in String, errs: in List[String]): Unit {
+  if errs.count > 0 {
+    into.add(DroppedDecl(key = key, why = errs[0]))
+  }
 }
 
 /// The simple name of an `impl` block's target and the names of its type arguments, in order.

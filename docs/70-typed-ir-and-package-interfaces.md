@@ -359,8 +359,9 @@ build and `Lyric.Iface.typeDeclsOfIface` makes the same records from a restored 
 type's parameters are owned by the type throughout its declaration and `Self` stays the type's `Self`
 parameter. The declarations are the source's, never an instance: the output of `Lyric.Tir.Mono` has
 none. The MSIL backend types its declaration headers from them (D1615, D1640, D1641), the standard library's
-from its source through `Lyric.Tir.Build.buildDependencyDecls`; the headers it synthesises itself and its async
-pre-seed still read the AST.
+from its source through `Lyric.Tir.Build.buildDependencyDecls`, and so are the headers of the functions it adds
+itself, module values, `config` fields, wires, the validation of external `impl` members and the async pre-seed
+(D1642). Its `@externTarget` stubs and the type arguments of `impl` interfaces still read the AST.
 
 ### 6.3 Who builds it
 
