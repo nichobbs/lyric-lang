@@ -153,6 +153,25 @@ pub func perFileImports(file: in SourceFile): List[List[ImportDecl]] {
   res
 }
 
+// Whether `imp` gives an alias that one of `tplImports` gives to another package,
+// so that in a splice file the template's binding stands.
+func rebindsAlias(imp: in ImportDecl, tplImports: in List[ImportDecl]): Bool {
+  match imp.asAlias {
+    case Some(a) -> {
+      for t in tplImports {
+        match t.asAlias {
+          case Some(b) -> if a == b and modulePathJoin(t.path.segments) != modulePathJoin(imp.path.segments) {
+            return true
+          }
+          case None -> ()
+        }
+      }
+      false
+    }
+    case None -> false
+  }
+}
+
 /// Build the context for `file`, a package assembled from its files
 /// (docs/70 §4.1), against `deps`.  A dependency with the package's own name
 /// is dropped: a package is not its own import (D306).
@@ -202,7 +221,9 @@ pub func buildResolverContext(
   while k < file.spliceFiles.count {
     val all: List[ImportDecl] = newList()
     for imp in written.imports {
-      all.add(imp)
+      if not rebindsAlias(imp, file.spliceFiles[k].imports) {
+        all.add(imp)
+      }
     }
     for imp in file.spliceFiles[k].imports {
       all.add(imp)
