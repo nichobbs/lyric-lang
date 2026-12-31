@@ -346,7 +346,7 @@ LyricString* lyric_panic_trap_join(int64_t handle) {
 }
 #else
 /* No fork on this target.  Windows returns -4: Std.PanicTrapHost runs the body
- * under lyric_guarded_call instead (D1693).  wasm32-wasi returns -3: nothing
+ * inside `try`/`catch Bug` instead (D1693).  wasm32-wasi returns -3: nothing
  * there can be recovered, and the assertion fails saying so. */
 int64_t lyric_panic_trap_enter(void) {
 #if defined(_WIN32)
