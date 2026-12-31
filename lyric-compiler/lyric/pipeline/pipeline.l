@@ -647,10 +647,9 @@ pub func hasWrappingArith(file: in SourceFile): Bool {
 
 /// The pre-typecheck rewrite chain, in the one authoritative order:
 /// docs/58 wire/config-template expansion FIRST (so an include alias's
-/// qualified access is consumed by the expander, not collapsed by the
-/// import-alias rewriter when the alias name matches an imported package's
-/// last segment), then module-level destructuring `val` desugaring (#7763),
-/// then the import-alias rewrite, then `@stubbable` stub
+/// qualified access is consumed by the expander, not read as an import head
+/// when the alias name matches an imported package's last segment), then
+/// module-level destructuring `val` desugaring (#7763), then `@stubbable` stub
 /// synthesis, then same-file interface-default-method inheritance (#6433 —
 /// runs AFTER `@stubbable` so a synthesized `<Iface>Stub` impl also
 /// inherits any default methods, and unconditionally on every target: it is
@@ -4381,12 +4380,7 @@ func pipeWeaveEarly(
       batch.add(res.file.items[cursor])
       cursor = cursor + 1
     }
-    // Aspect advice copied from another package's template is written in terms of the
-    // consumer's imports, as its bare names are; the alias rewriter ran before the
-    // weave, so the package-qualified chains it holds (`Resilience.sleepMs(ms)`) are
-    // folded here, or the checker reads them as a member call on a type.
-    val qualified = batch
-    for g in Expand.respanGenerated(res.file, qualified, base, run.cause, opts.sink.origins, true) {
+    for g in Expand.respanGenerated(res.file, batch, base, run.cause, opts.sink.origins, true) {
       items.add(g)
     }
   }

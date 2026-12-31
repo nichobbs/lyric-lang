@@ -860,7 +860,7 @@ func externSeedForFile(
           }
           // Package-qualified key (`<owningPkgDotted>.<shortName>`) is seeded
           // BUNDLE-WIDE, regardless of `isWanted`: a multi-segment `TRef`/
-          // `EPath` — the flattened form `Lyric.AliasRewriter` produces for
+          // `EPath` — the flattened form the checker expands
           // `import X as Y` + `Y.Type` — names its owning package
           // explicitly and can never legitimately mean a local type, so
           // scoping it to `file`'s own direct imports serves no shadowing

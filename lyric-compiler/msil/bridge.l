@@ -3345,10 +3345,10 @@ func projectFrontEnd(
   // in-bundle package's docs/58 constructs (config-template
   // materialisation, contributes[T] lists, wire-template inclusion) before
   // anything indexes or typechecks the items.  Expansion runs BEFORE the
-  // alias/stubbable rewrites so an include alias's qualified access
-  // (`Core.router`) is consumed by the expander rather than collapsed by
-  // the import-alias rewriter when the alias name matches an imported
-  // package's last segment.
+  // stubbable rewrite so an include alias's qualified access
+  // (`Core.router`) is consumed by the expander rather than read as an
+  // import head when the alias name matches an imported package's last
+  // segment.
   // #6505: collect from ALIAS-REWRITTEN copies — collection-only (the
   // rewritten file is discarded; pipeExpandAndRewrite later re-rewrites the
   // originals): a deliberate, correctness-neutral duplicate pass; revisit
