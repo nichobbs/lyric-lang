@@ -30,8 +30,13 @@ pub func translateExpr(env: in VEnv, e: in Expr): (TranslateResult, List[Diagnos
       if isCaseRef(path) {
         return translateCaseValue(env, path.segments[1], path.segments[2], e.span)
       }
-      if path.segments.count == 2 and not isSome(envLookup(path.segments[0], env)) and isSome(findCaseCtor(env, path.segments[0], path.segments[1])) {
-        return translateCaseValue(env, path.segments[0], path.segments[1], e.span)
+      if path.segments.count >= 2 {
+        match caseTypeOfPath(env, path.segments, path.segments.count - 1) {
+          case Some(t) -> if isSome(findCaseCtor(env, t, path.segments[path.segments.count - 1])) {
+            return translateCaseValue(env, t, path.segments[path.segments.count - 1], e.span)
+          }
+          case None -> ()
+        }
       }
       if path.segments.count == 1 {
         val name = path.segments[0]
@@ -868,11 +873,11 @@ pub func translateExpr(env: in VEnv, e: in Expr): (TranslateResult, List[Diagnos
     case EExists(binders, whereExprOpt, body, _) -> translateQuantifier(env, binders, whereExprOpt, body, false)
 
     case EMember(receiver, memberName) -> {
-      match receiver.kind {
-        case EPath(upath) -> if upath.segments.count == 1 and not isSome(envLookup(upath.segments[0], env)) and isSome(findCaseCtor(env, upath.segments[0], memberName)) {
-          return translateCaseValue(env, upath.segments[0], memberName, e.span)
+      match caseTypeOfExpr(env, receiver) {
+        case Some(t) -> if isSome(findCaseCtor(env, t, memberName)) {
+          return translateCaseValue(env, t, memberName, e.span)
         }
-        case _ -> ()
+        case None -> ()
       }
       val (rR, rDiags) = translateExpr(env, receiver)
       // If the receiver's sort is a registered record datatype and `memberName`

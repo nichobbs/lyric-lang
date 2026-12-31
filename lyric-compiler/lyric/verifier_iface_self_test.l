@@ -1256,3 +1256,31 @@ test "a bare case name that a module-level value also has is not read as the cas
   val s = proveWithSources(sources, "val Green = 3\n" + useOf("bare(Green)"))
   assertTrue(not proved(s), "unproved")
 }
+
+func shapeLib(): String {
+  "@proof_required\npackage Lib\n\npub union Shape {\n  case Dot\n  case Circle(r: Int)\n  case Square(Int)\n}\n\n" +
+    "pub func pick(n: Int): Shape\n  requires: n > 0\n{\n  Shape.Circle(n)\n}\n"
+}
+
+test "a match over an imported union's cases is modelled (#10592)" {
+  val sources: List[String] = newList()
+  sources.add(shapeLib())
+  val size = "func size(s: in Shape): Int\n  requires: s == Shape.Circle(4)\n  ensures: result == 4\n{\n" +
+    "  match s {\n    case Dot -> 0\n    case Circle(r) -> r\n    case Shape.Square(w) -> w\n  }\n}\n"
+  assertTrue(proved(proveWithSources(sources, size)), "the arms are exhaustive and bind the payload")
+  val wrong = "func size(s: in Shape): Int\n  ensures: result == 4\n{\n" +
+    "  match s {\n    case Circle(r) -> r\n    case _ -> 0\n  }\n}\n"
+  assertTrue(summaryHasCounterexample(proveWithSources(sources, wrong)), "a case the test allows refutes it")
+  val literal = "func f(s: in Shape): Int\n  requires: s == Shape.Circle(2)\n  ensures: result == 1\n{\n" +
+    "  match s {\n    case Circle(2) -> 1\n    case _ -> 0\n  }\n}\n"
+  assertTrue(proved(proveWithSources(sources, literal)), "a payload literal")
+}
+
+test "a case written with its package or alias is the case (#10592)" {
+  val sources: List[String] = newList()
+  sources.add(caseLibSource("@proof_required\n"))
+  for c in listOf2("over(Lib.Colour.Green)", "round(Lib.Shape.Circle(1))") {
+    assertTrue(proved(proveWithSources(sources, useOf(c))), "discharged: " + c)
+  }
+  assertTrue(summaryHasCounterexample(proveWithSources(sources, useOf("over(Lib.Colour.Red)"))), "the wrong case")
+}
