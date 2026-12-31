@@ -7415,7 +7415,10 @@ func scoreOverload(
             }
             case None -> match hostBoxKind(argTys[i], p) {
               case Some(_) -> if ownElementArray(argTys[i], p) {
-                score = score + 1
+                // The slice's own `T[]` is the parameter itself, so it ranks as an exact match, above a
+                // collection interface the slice converts to (`String.Join(String, String[])` over
+                // `String.Join(String, IEnumerable<String>)`, D1680).
+                score = score + 2
               } else if isFloatForHostSingle(argTys[i], p) {
                 score = score + 2
               }

@@ -6209,8 +6209,6 @@ func addCollectionOwnerArgs(t: in MsilType, fqn: in String, into: in List[MsilTy
   }
 }
 
-/// A call of a host member: the receiver (an instance member's first argument) and the arguments are lowered in place, each
-/// followed by the coercion the code generator's plan gives it, then the plan's tail makes the call (D1134).
 /// The type of an argument that is a slice passed as a generic collection interface (D1680), for choosing the
 /// member: the closed interface, so that `Sum(IEnumerable<int>)` is told from `Sum(IEnumerable<long>)`.  Such a
 /// type is otherwise erased to `object` (D1166).  None for any other argument.
@@ -6239,6 +6237,8 @@ func hostSliceArgTy(c: in LCtx, v: in TExpr): Option[MsilType] {
   }
 }
 
+/// A call of a host member: the receiver (an instance member's first argument) and the arguments are lowered in place, each
+/// followed by the coercion the code generator's plan gives it, then the plan's tail makes the call (D1134).
 func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in List[TArg]): Unit {
   val instanceMember = not member.isStatic and
     match member.kind {
