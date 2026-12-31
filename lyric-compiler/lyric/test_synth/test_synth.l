@@ -554,11 +554,9 @@ func tryBuildPropertyDriver(
   Ok(value = sb)
 }
 
-// `nativeMode` has no per-test isolation.  Each test calls straight through;
-// a passing test prints its "ok" line and execution continues to the next,
-// but an assertion failure `panic`s the whole process immediately (no
-// "not ok" line, no summary).  N7.2.  Native `catch Bug` (D1584) can now
-// isolate tests; doing so is #10573.
+// Each test runs inside `try`/`catch Bug` on every target (#10573).  Natively the
+// recovery has D1509's limits: a panic in a task the scheduler resumed, and any
+// panic on wasm32, still ends the process, which the runner reports.
 func synthesizeMain(
   tests: in List[TestSlot], skipped: in List[SkipSlot], filter: in Option[String], nativeMode: in Bool
 ): String {
@@ -581,10 +579,6 @@ func synthesizeMain(
     if not filterAccepts(filter, t.title) {
       sb = sb + "  " + pfn + "(\"# skip " + nStr + " - " + titleEsc + " (filter)\")\n"
       sb = sb + "  __lyric_skipped = __lyric_skipped + 1\n"
-    } else if nativeMode {
-      sb = sb + "  " + t.funcName + "()\n"
-      sb = sb + "  " + pfn + "(\"ok " + nStr + " - " + titleEsc + "\")\n"
-      sb = sb + "  __lyric_passed = __lyric_passed + 1\n"
     } else {
       sb = sb + "  try {\n"
       sb = sb + "    " + t.funcName + "()\n"
@@ -679,10 +673,9 @@ pub func synthesize(source: in String, filter: in Option[String]): Outcome {
   synthesizeFor(source, filter, false, false, PropertyRunConfig(), noFeatures(), noFeatures())
 }
 
-// Native variant (N7.2): synthesises straight-through test calls instead of
-// try/catch isolation (see `synthesizeMain`'s nativeMode branch).  Not
-// `@stable` — `synthesize` is the stable dotnet/jvm entry point; this is a
-// separate, additive entry point rather than a breaking signature change.
+// Native variant (N7.2): the report is printed through `Std.Console`, which the
+// synthesised file imports.  Not `@stable` — `synthesize` is the stable
+// dotnet/jvm entry point; this is a separate, additive entry point.
 pub func synthesizeNative(source: in String, filter: in Option[String]): Outcome {
   synthesizeFor(source, filter, true, false, PropertyRunConfig(), noFeatures(), noFeatures())
 }

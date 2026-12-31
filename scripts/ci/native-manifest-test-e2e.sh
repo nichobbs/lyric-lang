@@ -16,10 +16,11 @@
 #   - `--filter` runs the matching tests and does not compile an entry none of
 #     whose tests match;
 #   - `--doctests` runs the doc-comment examples of the project's packages;
-#   - a failing assertion: the entry's later tests cannot run (native has no
-#     exception unwinding), so the command prints `not ok <n> - <title>` for
-#     the test the binary stopped in and how many did not run, counts the
-#     entry as failed and exits 1, and the other entries still run;
+#   - a failing assertion: the test is reported `not ok`, the entry's later
+#     tests still run (#10573), the entry counts as failed and the command
+#     exits 1;
+#   - a test that ends the process: the command prints `not ok <n> - <title>`
+#     for the test the binary stopped in and how many did not run;
 #   - `--fail-fast` stops after that entry;
 #   - a package whose `[package] targets` leaves native out is refused (F0054);
 #   - a registry dependency is refused, as `lyric build --target native` does.
@@ -285,7 +286,7 @@ expect_line "filter" "ok 2 - the path dependency doubles it"
 expect_line "filter" "1 test(s), none match --filter; not compiled"
 expect_line "filter" "== summary: 1 passed, 0 failed, 2 not run (no test matches --filter)"
 
-# --- a failing assertion ends its entry; the others still run ----------------
+# --- a failing assertion fails its test and entry; the rest still run --------
 cat > "$ws/app/tests/app_tests.l" <<'EOF'
 @test_module
 package Nmt.App.Tests
@@ -303,11 +304,11 @@ test "the path dependency doubles it" {
   assertEqualInt(doubledArea(3, 4), 25, "doubledArea")
 }
 
-test "never reached" {
+test "after the failure" {
   assertEqualInt(1, 1, "one")
 }
 
-test "never reached either" {
+test "after the failure too" {
   assertEqualInt(2, 2, "two")
 }
 EOF
@@ -315,8 +316,8 @@ expect_run "failing test" 1 "$ws" test --manifest app/lyric.toml --target native
 expect_line "failing test" "ok 1 - area of a rectangle"
 expect_line "failing test" "not ok 2 - the path dependency doubles it"
 expect_text "failing test" "doubledArea"
-expect_text "failing test" "--target native has no exception unwinding, so a failed assertion or panic ends the whole test module; 2 later test(s) of it did not run"
-expect_no_text "failing test" "ok 3 - never reached"
+expect_line "failing test" "ok 3 - after the failure"
+expect_line "failing test" "ok 4 - after the failure too"
 expect_line "failing test" "ok 1 - one more"
 expect_line "failing test" "== summary: 2 passed, 1 failed"
 
@@ -325,13 +326,14 @@ expect_line "fail fast" "not ok 2 - the path dependency doubles it"
 expect_no_text "fail fast" "ok 1 - one more"
 expect_line "fail fast" "== summary: 0 passed, 1 failed (stopped early)"
 
-# --- a single test file reports a stopped binary the same way ----------------
+# --- a single test file: a failure is caught, an exit stops the binary -------
 cat > "$work/single_tests.l" <<'EOF'
 @test_module
 package Nmt.Single
 
 import Std.Core
 import Std.Testing
+import Std.Environment
 
 test "first" {
   assertEqualInt(1, 1, "one")
@@ -340,12 +342,22 @@ test "first" {
 test "second" {
   assertTrue(false, "second fails")
 }
+
+test "third" {
+  Std.Environment.exitCode(7)
+}
+
+test "fourth" {
+  assertTrue(true, "not run")
+}
 EOF
-# Its exit code is the binary's own, which a panic sets per platform.
 expect_run "single file" nonzero "$work" test single_tests.l --target native
 expect_line "single file" "ok 1 - first"
 expect_line "single file" "not ok 2 - second"
 expect_text "single file" "second fails"
+expect_line "single file" "not ok 3 - third"
+expect_text "single file" "the process ended inside this test"
+expect_text "single file" "1 later test(s) of it did not run"
 
 # --- [package] targets -------------------------------------------------------
 mkdir -p "$work/jvmonly/src" "$work/jvmonly/tests"

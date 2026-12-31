@@ -1160,6 +1160,11 @@ test "nativeTapProgress recognises a finished run" {
   assertTrue(done.finished, "summary seen")
 }
 
+test "nativeTapProgress counts a caught failure as a finished test" {
+  val p = Cli.nativeTapProgress("1..3\nok 1 - a\nnot ok 2 - b\n  why\n")
+  assertEqualInt(p.stoppedIn, 3, "the third test stopped the binary")
+}
+
 test "nativeTapProgress ignores lines a test printed itself" {
   val noisy = Cli.nativeTapProgress("1..3\nok 1 - a\nok then\nok 7 - not ours\n# skip this\n")
   assertEqualInt(noisy.stoppedIn, 2, "only the runner's numbered lines count")

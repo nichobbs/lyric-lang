@@ -1302,9 +1302,9 @@ pub record NativeTapProgress {
   finished: Bool
 }
 
-/// Reads `1..N`, the `ok <n> -`/`# skip <n> -` lines and the `# tests` summary line of a
-/// native test binary's output.  A native test runs straight through with no
-/// exception unwinding (D-N-003), so a failed assertion or a panic ends the
+/// Reads `1..N`, the `ok <n> -`/`not ok <n> -`/`# skip <n> -` lines and the `# tests` summary line of a
+/// native test binary's output.  A failed test is caught and reported, but a crash,
+/// an `exit` or a panic the recovery cannot catch (a scheduler task, D1584) ends the
 /// process in the middle of a test: every test before it printed its line,
 /// and the next number is the test that stopped it.
 pub func nativeTapProgress(stdout: in String): NativeTapProgress {
@@ -1320,7 +1320,7 @@ pub func nativeTapProgress(stdout: in String): NativeTapProgress {
         }
         case None -> ()
       }
-    } else if Str.startsWith(line, "ok " + toString(done + 1) + " - ") or Str.startsWith(line, "# skip " + toString(done + 1) + " - ") {
+    } else if Str.startsWith(line, "ok " + toString(done + 1) + " - ") or Str.startsWith(line, "not ok " + toString(done + 1) + " - ") or Str.startsWith(line, "# skip " + toString(done + 1) + " - ") {
       // The synthesised `main` numbers its lines in order, which tells them
       // from a line a test printed itself.
       done += 1
@@ -1335,8 +1335,7 @@ pub func nativeTapProgress(stdout: in String): NativeTapProgress {
 // `source`, echoes its output and returns the exit code of the run (1 when it
 // could not start, timed out or wrote nothing).  A binary that stops before
 // its summary gets a `not ok` line for the test it stopped in, and a note of
-// the tests that therefore never ran: on dotnet and the JVM a failing test is
-// caught and the next one runs, which native cannot do.
+// the tests that therefore never ran.
 func runNativeTestBinary(exePath: in String, source: in String, active: in List[String], declared: in List[String]): Int {
   val noArgs: List[String] = newList()
   val res = ProcessCapture.runCaptureWithDiagnosticsTimeout(exePath, noArgs, "", 600000)
@@ -1364,7 +1363,7 @@ func runNativeTestBinary(exePath: in String, source: in String, active: in List[
     val notRun = progress.declared - progress.stoppedIn
     Console.println(
       "  the test binary stopped here (exit code " + toString(res.exitCode) +
-        "): --target native has no exception unwinding, so a failed assertion or panic ends the whole test module" +
+        "): the process ended inside this test (a crash, an exit, or a panic in a scheduler task, which native cannot catch)" +
         (if notRun > 0 { "; " + toString(notRun) + " later test(s) of it did not run" } else { "" })
     )
   }
