@@ -4871,20 +4871,19 @@ func inferMemberBase(tbl: in SymbolTable, recvRaw: in Type, name: in String): Ty
   }
 }
 
-// #7771: note whether the call at `span` binds to a generator (a yield-bearing
+// #7771: note whether the call at `nodeId` binds to a generator (a yield-bearing
 // `async func`).  The `ECall` arm clears the entry, then sets it from the
 // signature it actually binds -- the direct signature or the method pick --
 // so a call that binds to neither (a function value, a constructor, an
 // unresolved callee) is never a generator call, and a re-inference of the
 // same call (the deferred-argument pass) leaves the last resolution's answer.
-func recordGeneratorCallSite(tbl: in SymbolTable, span: in Span, isGen: in Bool): Unit {
-  val key = recordCopySiteKey(span)
+func recordGeneratorCallSite(tbl: in SymbolTable, nodeId: in Int, isGen: in Bool): Unit {
   if isGen {
-    if not tbl.generatorCallSites.containsKey(key) {
-      tbl.generatorCallSites.add(key, true)
+    if not tbl.generatorCallSites.containsKey(nodeId) {
+      tbl.generatorCallSites.add(nodeId, true)
     }
-  } else if tbl.generatorCallSites.containsKey(key) {
-    tbl.generatorCallSites.remove(key)
+  } else if tbl.generatorCallSites.containsKey(nodeId) {
+    tbl.generatorCallSites.remove(nodeId)
   }
 }
 
@@ -4945,14 +4944,13 @@ func calleeText(e: in Expr): String {
 // `SymbolTable.emptyCollectionCtorSites`).  Cleared and set by the `ECall`
 // arm exactly like `recordGeneratorCallSite`, so a re-inference of the same
 // call leaves the last resolution's answer.
-func recordEmptyCollectionCtorSite(tbl: in SymbolTable, span: in Span, isCtor: in Bool): Unit {
-  val key = recordCopySiteKey(span)
+func recordEmptyCollectionCtorSite(tbl: in SymbolTable, nodeId: in Int, isCtor: in Bool): Unit {
   if isCtor {
-    if not tbl.emptyCollectionCtorSites.containsKey(key) {
-      tbl.emptyCollectionCtorSites.add(key, true)
+    if not tbl.emptyCollectionCtorSites.containsKey(nodeId) {
+      tbl.emptyCollectionCtorSites.add(nodeId, true)
     }
-  } else if tbl.emptyCollectionCtorSites.containsKey(key) {
-    tbl.emptyCollectionCtorSites.remove(key)
+  } else if tbl.emptyCollectionCtorSites.containsKey(nodeId) {
+    tbl.emptyCollectionCtorSites.remove(nodeId)
   }
 }
 
@@ -15207,9 +15205,8 @@ func isQualifierShape(sc: in Scope, e: in Expr): Bool {
 }
 
 func markCalleePosition(tbl: in SymbolTable, callee: in Expr): Unit {
-  val key = recordCopySiteKey(callee.span)
-  if not tbl.calleePositionSites.containsKey(key) {
-    tbl.calleePositionSites.add(key, true)
+  if not tbl.calleePositionSites.containsKey(callee.nodeId) {
+    tbl.calleePositionSites.add(callee.nodeId, true)
   }
 }
 
@@ -15221,9 +15218,8 @@ func noteSilentTyError(tbl: in SymbolTable, e: in Expr, t: in Type, addedNoDiagn
   if isNoSourceSpan(e.span) {
     return
   }
-  val key = recordCopySiteKey(e.span) + "|" + exprKindTag(e)
-  val silent = addedNoDiagnostic and isSilentTyError(t) and
-    not tbl.calleePositionSites.containsKey(recordCopySiteKey(e.span))
+  val key = toString(e.nodeId) + "|" + exprKindTag(e)
+  val silent = addedNoDiagnostic and isSilentTyError(t) and not tbl.calleePositionSites.containsKey(e.nodeId)
   if silent {
     if not tbl.silentTyErrorSites.containsKey(key) {
       tbl.silentTyErrorSites.add(key, SilentTyErrorSite(kind = exprKindTag(e), span = e.span))
@@ -15472,7 +15468,7 @@ func isEvidenceFreeOpenInit(tbl: in SymbolTable, init: in Expr, initTy: in Type)
     return false
   }
   val evidenceFree = match init.kind {
-    case ECall(fn, _) -> tbl.emptyCollectionCtorSites.containsKey(recordCopySiteKey(init.span)) or
+    case ECall(fn, _) -> tbl.emptyCollectionCtorSites.containsKey(init.nodeId) or
       isStdMonadCaseCtor(tbl, fn, initTy)
     case EPath(_) -> isStdOptionNone(tbl, init, initTy)
     case EMember(_, _) -> isStdOptionNone(tbl, init, initTy)
@@ -21863,8 +21859,8 @@ func inferExprCore(
         case Some(cps) -> recordCollectionArgWidenings(tbl, cps, args, argTypes)
         case None -> ()
       }
-      recordGeneratorCallSite(tbl, e.span, false)
-      recordEmptyCollectionCtorSite(tbl, e.span, false)
+      recordGeneratorCallSite(tbl, e.nodeId, false)
+      recordEmptyCollectionCtorSite(tbl, e.nodeId, false)
       recordAsyncCallSite(tbl, e.span, false)
       clearEffectCallSite(tbl, e.span)
       match directSig {
@@ -21884,11 +21880,11 @@ func inferExprCore(
             }
             case _ -> ()
           }
-          recordGeneratorCallSite(tbl, e.span, sig.isGenerator)
+          recordGeneratorCallSite(tbl, e.nodeId, sig.isGenerator)
           recordAsyncCallSite(tbl, e.span, sig.isAsync and not sig.isGenerator)
           recordEffectCallSite(tbl, e.span, sig, fn)
           sendNoteCall(tbl, e.span, sig, calleeText(fn), args, argTypes, memberRecvTy, false)
-          recordEmptyCollectionCtorSite(tbl, e.span, isStdEmptyCollectionCtor(sig, fn))
+          recordEmptyCollectionCtorSite(tbl, e.nodeId, isStdEmptyCollectionCtor(sig, fn))
           if callArgsHaveHoistHazard(args) {
             recordHoistedCallArgs(sc, tbl, args, argTypes, sigExpectedArgTypes(sig, None, args, argTypes))
           }
@@ -22052,7 +22048,7 @@ func inferExprCore(
                     if not mp.plain {
                       recordMethodCallArity(tbl, fn, args.count, mp.sig.params.count, pickedDotNamed)
                     }
-                    recordGeneratorCallSite(tbl, e.span, mp.sig.isGenerator)
+                    recordGeneratorCallSite(tbl, e.nodeId, mp.sig.isGenerator)
                     recordAsyncCallSite(tbl, e.span, mp.sig.isAsync and not mp.sig.isGenerator)
                     recordEffectCallSite(tbl, e.span, mp.sig, fn)
                     match memberRecvTy {
@@ -22572,7 +22568,7 @@ func inferExprCore(
       recordMonadAccessorCallee(tbl, sigs, rt, name, e.nodeId)
       // Another package's opaque type has no readable representation (docs/01, opaque types): a member that is not a
       // call reads it.
-      if isSilentTyError(memberTy) and not tbl.calleePositionSites.containsKey(recordCopySiteKey(e.span)) {
+      if isSilentTyError(memberTy) and not tbl.calleePositionSites.containsKey(e.nodeId) {
         match importedOpaqueName(tbl, rt) {
           case Some(opaqueName) -> {
             diag.add(
@@ -22591,7 +22587,7 @@ func inferExprCore(
         case TyError(_) -> rigidTypeParamField(tbl, rt, name, sc.genericNames)
         case _ -> memberTy
       }
-      val typedRead = if isSilentTyError(readTy) and not tbl.calleePositionSites.containsKey(recordCopySiteKey(e.span)) {
+      val typedRead = if isSilentTyError(readTy) and not tbl.calleePositionSites.containsKey(e.nodeId) {
         match externMemberReceiver(tbl, recv, rt) {
           case Some(er) -> externMemberResult(tbl, er, name, newList(), true)
           case None -> match unrefine(rt) {

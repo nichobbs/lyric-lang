@@ -2680,7 +2680,7 @@ func distinctIterNote(tbl: in SymbolTable, tid: in SymbolId): String {
 // another package's function -- as the generator (#7771).
 func forIterIsGeneratorCall(tbl: in SymbolTable, iter: in Expr): Bool {
   match iter.kind {
-    case ECall(_, _) -> tbl.generatorCallSites.containsKey(recordCopySiteKey(iter.span))
+    case ECall(_, _) -> tbl.generatorCallSites.containsKey(iter.nodeId)
     case _ -> false
   }
 }
