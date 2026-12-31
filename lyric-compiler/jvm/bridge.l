@@ -1749,7 +1749,7 @@ func codegenPackageInto(
   while j < classFiles.count {
     val cf = classFiles[j]
     val shared = cf.thisClass == sharedLambdaIface or isRefIfaceName(cf.thisClass) or cf.thisClass == callbacksClassJvm() or
-      cf.thisClass == primListViewClassJvm()
+      cf.thisClass == TirLower.primListViewClassJvm()
     if shared and builtClassNameExists(acc, cf.thisClass) {
       ()
     } else {

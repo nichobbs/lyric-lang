@@ -914,3 +914,28 @@ test "auto-FFI writes public instance fields (#9164)" {
   t.ttype += 3
   assertEqualInt(t.ttype, 10, "compound write of StreamTokenizer.ttype")
 }
+
+extern type JIterable = "java.lang.Iterable"
+
+extern type JCollection = "java.util.Collection"
+
+func listText(c: in JCollection): String = JString.valueOf(c)
+
+// D1680 (#10542): a slice is a read-only `java.util` view over its array, primitives boxed on each read.
+test "a slice passes as a host collection interface (#10542)" {
+  val words: slice[String] = ["a", "b"]
+  val it: JIterable = words
+  assertEqual(JString.join(",", it), "a,b", "slice[String] as Iterable")
+  val numbers: slice[Int] = [1, 2, 3]
+  val ns: JCollection = numbers
+  assertEqualInt(ns.size(), 3, "size of an int view")
+  assertEqual(listText(ns), "[1, 2, 3]", "the elements of an int view")
+  val longs: slice[Long] = [4i64]
+  val ls: JList = longs
+  assertEqual(listText(ls), "[4]", "a long view as a List argument")
+  val refs: JList = words
+  assertPanics("set on a reference view", { -> val _ = refs.set(0, "z") })
+  val prims: JList = numbers
+  assertPanics("set on a primitive view", { -> val _ = prims.set(0, 9) })
+  assertEqualInt(numbers[0], 1, "the slice is unchanged")
+}

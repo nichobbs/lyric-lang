@@ -7867,6 +7867,10 @@ func loadInsnFor(slot: in Int, t: in JvmType): LInsn {
   }
 }
 
+/// The shared class that views a primitive array as a read-only `java.util.List` (D1680): one per bundle, like
+/// `Lyric$Lambda`.  `java.lang.reflect.Array` reads and boxes an element of any primitive array type.
+pub func primListViewClassJvm(): String = "Lyric/Lyric$PrimListView"
+
 /// A slice passed as a host `java.util.List`, `Collection` or `Iterable` (D1680): a read-only view over its array,
 /// no copy.  A primitive array is viewed through `Lyric$PrimListView`, which boxes on each read; a reference array
 /// through `Collections.unmodifiableList(Arrays.asList(..))`.  An erased `slice[T]` is read as an `Object[]` first.

@@ -7285,8 +7285,8 @@ func hostUpcastKind(env: in BuildEnv, from: in Ty, to: in Ty): Option[ConvKind] 
   }
   match from {
     // D1680: a slice as a host collection interface (the CLR array it is, or the view or copy the backend makes).
-    case TSlice(_) -> match to {
-      case TExtern(t) -> if isHostSliceInterface(externHostBase(t.name)) {
+    case TSlice(el) -> match to {
+      case TExtern(t) -> if hostSliceFits(el, t) {
         Some(value = CvBoxToHost(host = t))
       } else {
         None

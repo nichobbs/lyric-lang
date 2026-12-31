@@ -6211,6 +6211,32 @@ func addCollectionOwnerArgs(t: in MsilType, fqn: in String, into: in List[MsilTy
 
 /// A call of a host member: the receiver (an instance member's first argument) and the arguments are lowered in place, each
 /// followed by the coercion the code generator's plan gives it, then the plan's tail makes the call (D1134).
+/// The type of an argument that is a slice passed as a generic collection interface (D1680), for choosing the
+/// member: the closed interface, so that `Sum(IEnumerable<int>)` is told from `Sum(IEnumerable<long>)`.  Such a
+/// type is otherwise erased to `object` (D1166).  None for any other argument.
+func hostSliceArgTy(c: in LCtx, v: in TExpr): Option[MsilType] {
+  match v.kind {
+    case XConvert(k, inner) -> match k {
+      case CvBoxToHost(h) -> {
+        val isSlice = match inner.ty { case TSlice(_) -> true; case _ -> false }
+        if not isSlice or h.args.count != 1 or not h.name.contains("`") or not isHostSliceCollection(h) {
+          return None
+        }
+        match (c.env.hostTy(h.name), msilTyOf(c.env, h.args[0])) {
+          case (Some(MClassRef(code, _)), Some(el)) -> {
+            val targs: List[MsilType] = newList()
+            targs.add(hostPrimitive(el))
+            Some(value = MGenericInst(typeRefCode = code, headFqn = h.name, typeArgs = targs))
+          }
+          case _ -> None
+        }
+      }
+      case _ -> None
+    }
+    case _ -> None
+  }
+}
+
 func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in List[TArg]): Unit {
   val instanceMember = not member.isStatic and
     match member.kind {
@@ -6251,7 +6277,12 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
           fail(c, "a Unit argument of a host call")
           return
         }
-        case Some(t) -> tys.add(hostPrimitive(t))
+        case Some(t) -> tys.add(
+          match hostSliceArgTy(c, v) {
+            case Some(it) -> it
+            case None -> hostPrimitive(t)
+          }
+        )
         case None -> {
           fail(c, "a host call argument of type " + showTy(c, v.ty))
           return

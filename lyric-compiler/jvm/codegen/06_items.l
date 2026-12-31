@@ -4802,15 +4802,11 @@ func makeAsPrimHelperFunc(elem: in JvmType, funcsClass: in String): LFunc {
   )
 }
 
-/// The shared class that views a primitive array as a read-only `java.util.List` (D1680): one per bundle, like
-/// `Lyric$Lambda`.  `java.lang.reflect.Array` reads and boxes an element of any primitive array type.
-pub func primListViewClassJvm(): String = "Lyric/Lyric$PrimListView"
-
 func primListViewItems(used: in List[String], items: in List[LPackageItem]): Unit {
-  if not runtimeHelperUsed(used, primListViewClassJvm()) {
+  if not runtimeHelperUsed(used, TirLower.primListViewClassJvm()) {
     return
   }
-  val cls = primListViewClassJvm()
+  val cls = TirLower.primListViewClassJvm()
   val objTy = JRef(className = "java/lang/Object")
   val reflectArray = "java/lang/reflect/Array"
   val getPs: List[JvmType] = newList()
