@@ -13735,7 +13735,8 @@ func isLiteralInit(e: in Expr): Bool {
 // Validate PConstRef patterns inside a match arm against the scrutinee type.
 // Emits T0068 (type mismatch), T0069 (non-constant val), T0071 (generic type),
 // or T0072 (name not a val/const).  Recurses into POr/PParen/PTypeTest
-// sub-patterns.  Pure diagnostics — does not modify the AST.
+// sub-patterns, and reports T0269 for a type pattern that would need a run-time
+// test of type arguments.  Pure diagnostics: does not modify the AST.
 func checkConstRefPattern(
   tbl: in SymbolTable,
   sigs: in Map[String, ResolvedSignature],

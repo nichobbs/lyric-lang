@@ -280,6 +280,12 @@ type Score = Long
 
 type Alias = String
 
+type Weight = Float
+
+impl Greeter for Weight {
+  func greet(): String = "weight " + toString(self)
+}
+
 impl Greeter for Score {
   func greet(): String = "score " + toString(self)
 }
@@ -318,6 +324,7 @@ func distinctLines(): Unit {
   val m: Merge = score
   Console.println(toString(m.merge(Score.from(2i64)).total()))
   Console.println(toString(score.merge(Score.from(5i64)).total()))
+  Console.println(callGreet(Weight.from(2.5f32)))
 }
 
 func boxedLine(): Unit {
@@ -390,6 +397,7 @@ false
 true
 42
 45
+weight 2.5
 named s own 2
 int string
 int string
