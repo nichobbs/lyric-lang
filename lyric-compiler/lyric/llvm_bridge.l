@@ -2437,6 +2437,13 @@ func compileNativeProject(
       worklist.add(sp0)
     }
   }
+  // A library may declare packages under `Std.` itself (`Std.Logging` in lyric-logging): they are the project's
+  // own, not the standard library's, which the standard library's own build is the one exception to.
+  if not buildsStdlib {
+    for own in ownFiles {
+      seen.add(dottedPath(own.packageDecl.path), true)
+    }
+  }
   var wi = 0
   while wi < worklist.count {
     val pkg = worklist[wi]

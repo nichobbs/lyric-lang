@@ -866,6 +866,12 @@ typedef struct {
     int eof;
     int renegotiating; /* a post-handshake message is being processed */
     char alpn[256];
+    /* Serializes the use of `h` and of the socket's send side: an HTTP/2
+     * server reads a connection on one thread while another writes it, and a
+     * read can send (a post-handshake message).  Never held while waiting for
+     * the peer: lyric_tls_read receives outside it.  `in` and `plain` belong
+     * to the reading thread. */
+    SRWLOCK lock;
 } TlsConn;
 
 static int in_reserve(TlsConn* t, size_t extra) {
@@ -1274,7 +1280,12 @@ int64_t lyric_tls_read(void* raw, uint8_t* buf, int64_t n) {
             return (int64_t)take;
         }
         if (t->eof) return 0;
+        AcquireSRWLockExclusive(&t->lock);
         int r = decrypt_one(t);
+        /* A post-handshake message is finished before a writer gets the
+         * context back, as far as the received bytes allow. */
+        while (r == 1 && t->renegotiating) r = decrypt_one(t);
+        ReleaseSRWLockExclusive(&t->lock);
         if (r < 0) return -1;
         if (r == 2) {
             t->eof = 1;
@@ -1319,13 +1330,19 @@ int64_t lyric_tls_write(void* raw, const uint8_t* buf, int64_t n) {
         b[3].pvBuffer = NULL;
         b[3].cbBuffer = 0;
         SecBufferDesc desc = {SECBUFFER_VERSION, 4, b};
+        /* Records go out in the order they were encrypted, so the send stays
+         * under the lock too. */
+        AcquireSRWLockExclusive(&t->lock);
         SECURITY_STATUS st = EncryptMessage(&t->h, 0, &desc, 0);
         if (st != SEC_E_OK) {
+            ReleaseSRWLockExclusive(&t->lock);
             free(msg);
             set_status_err("TLS write", st);
             return -1;
         }
-        if (send_all(t->s, msg, (size_t)b[0].cbBuffer + b[1].cbBuffer + b[2].cbBuffer, "TLS write") != 0) {
+        int sent = send_all(t->s, msg, (size_t)b[0].cbBuffer + b[1].cbBuffer + b[2].cbBuffer, "TLS write");
+        ReleaseSRWLockExclusive(&t->lock);
+        if (sent != 0) {
             free(msg);
             return -1;
         }
@@ -1431,10 +1448,18 @@ LyricString* lyric_tls_alpn_string(void* conn) {
     return lyric_string_from_literal((const uint8_t*)buf, (int64_t)n);
 }
 
+static void send_close_notify(TlsConn* t);
+
 /* Sends close_notify (best effort). */
 void lyric_tls_shutdown(void* raw) {
     TlsConn* t = (TlsConn*)raw;
     if (!t || !t->have_h) return;
+    AcquireSRWLockExclusive(&t->lock);
+    send_close_notify(t);
+    ReleaseSRWLockExclusive(&t->lock);
+}
+
+static void send_close_notify(TlsConn* t) {
     DWORD type = SCHANNEL_SHUTDOWN;
     SecBuffer b = {sizeof type, SECBUFFER_TOKEN, &type};
     SecBufferDesc desc = {SECBUFFER_VERSION, 1, &b};

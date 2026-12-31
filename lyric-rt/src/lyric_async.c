@@ -125,6 +125,9 @@
 #endif
 
 #include "lyric_rt.h"
+#if defined(_WIN32)
+#include "lyric_win32_internal.h"
+#endif
 
 #include <stddef.h>
 #include <stdint.h>
@@ -307,7 +310,7 @@ static int io_sys_poll(io_pollfd* fds, int n, int timeout_ms) {
     return WSAPoll(fds, (ULONG)n, timeout_ms);
 }
 static void io_set_fd(io_pollfd* p, int64_t fd) {
-    p->fd = (SOCKET)(intptr_t)fd;
+    p->fd = (SOCKET)lyric_win32_socket((int32_t)fd);
 }
 static void io_wake_init(void) {
     if (lyric_sock_wake_pipe_new(&g_wake_r, &g_wake_w) != 0) {

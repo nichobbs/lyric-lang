@@ -18,6 +18,13 @@ import Lyric.Tir
 import Lyric.Tir.Build
 import Lyric.Tir.Walk
 import Lyric.CallsiteExpand
+import Lyric.ContractElaborator.{invariantCheckerName, invariantSiteCheckerName}
+
+// A type's construction checker that also reports the construction site (`Lyric.ContractElaborator`).
+record SiteChecker {
+  fn: TFnDecl
+  sym: TSymEntry
+}
 
 record Entry {
   pre: TFnDecl
@@ -150,6 +157,36 @@ func collectEntries(it: in DefPathInterner, pkgs: in List[PackageBuild]): Map[In
             case None -> ()
           }
           case None -> ()
+        }
+        case None -> ()
+      }
+    }
+  }
+  res
+}
+
+// The site-reporting checker of every construction checker of `pkgs`, by the latter's symbol id.
+func collectSiteCheckers(it: in DefPathInterner, pkgs: in List[PackageBuild]): Map[Int, SiteChecker] {
+  val res: Map[Int, SiteChecker] = newMap()
+  for pb in pkgs {
+    val sites: Map[String, TFnDecl] = newMap()
+    for f in pb.pkg.funcs {
+      match simpleName(it, f.sym) {
+        case Some(n) -> if n.startsWith(invariantSiteCheckerName("")) { sites.add(n, f) }
+        case None -> ()
+      }
+    }
+    for f in pb.pkg.funcs {
+      match simpleName(it, f.sym) {
+        case Some(n) -> if n.startsWith(invariantCheckerName("")) and f.params.count == 1 {
+          val typeName = n.substring(invariantCheckerName("").length, n.length - invariantCheckerName("").length)
+          match mapGet(sites, invariantSiteCheckerName(typeName)) {
+            case Some(s) -> match symEntryOf(pb, s.sym) {
+              case Some(e) -> res.add(f.sym.id, SiteChecker(fn = s, sym = e))
+              case None -> ()
+            }
+            case None -> ()
+          }
         }
         case None -> ()
       }
@@ -322,10 +359,30 @@ func placeRead(c: in Ctx, p: in TPlace, sp: in Span): TExpr {
   TExpr(id = node(c), ty = p.ty, span = sp, kind = kind)
 }
 
-func rewriteCall(c: in Ctx, it: in DefPathInterner, entries: in Map[Int, Entry], e: in TExpr): TExpr {
+// A construction (`__lyric_checked_T(value)`) passes its site to the checker that reports it.
+func atConstruction(c: in Ctx, site: in SiteChecker, typeArgs: in List[Ty], value: in TArg, e: in TExpr): TExpr {
+  val text = TExpr(id = node(c), ty = tyString(), span = e.span, kind = XLit(lit = TLString(text = siteText(c, e))))
+  val args: List[TArg] = newList()
+  args.add(value)
+  args.add(TArgIn(value = text))
+  addUsed(c, site.sym)
+  e.copy(kind = XCall(callee = Direct(sym = site.fn.sym, typeArgs = typeArgs), args = args))
+}
+
+func rewriteCall(
+  c: in Ctx,
+  it: in DefPathInterner,
+  entries: in Map[Int, Entry],
+  sites: in Map[Int, SiteChecker],
+  e: in TExpr,
+): TExpr {
   match e.kind {
     case XCall(callee, args) -> match callee {
       case Direct(sym, typeArgs) -> {
+        match mapGet(sites, sym.id) {
+          case Some(site) -> if args.count == 1 { return atConstruction(c, site, typeArgs, args[0], e) }
+          case None -> ()
+        }
         val entry = match mapGet(entries, sym.id) { case Some(x) -> x; case None -> return e }
         if packageOf(it, sym) == c.pkg[0] or args.count != entry.body.params.count {
           return e
@@ -478,7 +535,8 @@ pub func rewriteCallsites(
     all.add(pb)
   }
   val entries = collectEntries(interner, all)
-  if entries.count == 0 {
+  val sites = collectSiteCheckers(interner, all)
+  if entries.count == 0 and sites.count == 0 {
     return bundle
   }
   val res: List[PackageBuild] = newList()
@@ -497,7 +555,7 @@ pub func rewriteCallsites(
       used = newList(),
       rewritten = newMap()
     )
-    val w = newWalker({ x: TExpr -> None }, { x: TExpr -> rewriteCall(c, interner, entries, x) })
+    val w = newWalker({ x: TExpr -> None }, { x: TExpr -> rewriteCall(c, interner, entries, sites, x) })
     val rewrite = { f: TFnDecl ->
       c.pkg[0] = packageOf(interner, f.sym)
       match f.body {

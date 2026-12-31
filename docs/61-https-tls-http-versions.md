@@ -533,6 +533,9 @@ core. Considerations codified now so phase 5 doesn't rediscover them:
    every socket sets `TCP_NODELAY` (h2 frames are written in pieces: without it
    h2 over TLS served 1.8k requests/s, with it 25k to 34k). The Windows server
    offers `http/1.1` only (Schannel has no such lock yet; D790 lists the follow-up).
+   _Update (#9348):_ the Schannel connection now has the same per-connection
+   lock (held over `DecryptMessage` and over `EncryptMessage` with its send,
+   never while waiting for the peer), so the Windows server offers `h2` too.
    _Update (#10349, D1576):_ OpenSSL is initialised with
    `OPENSSL_INIT_NO_ATEXIT`: a program may return from `main` while server
    threads are inside a handshake, and OpenSSL's exit cleanup freed what they

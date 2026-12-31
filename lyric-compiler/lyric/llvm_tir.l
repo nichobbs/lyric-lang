@@ -3005,16 +3005,47 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, targs: in List[Ty]):
       if not sameResultType(c, e.ty, g.ty) {
         return unsupported(c, "a module-level value whose type differs from its declaration's")
       }
-      if g.hasText {
-        stringLiteral(c, g.text)
-      } else if g.initIr.length == 0 {
-        Val(ty = g.ty, value = g.lit)
+      globalValue(c, g)
+    }
+  }
+}
+
+/// The value of a resolved module-level `val` or `const`.
+func globalValue(c: in LCtx, g: in TirGlobalRef): Val {
+  if g.hasText {
+    stringLiteral(c, g.text)
+  } else if g.initIr.length == 0 {
+    Val(ty = g.ty, value = g.lit)
+  } else {
+    val noArgs: List[NArg] = newList()
+    c.insns.add(NCallVoid(fn = NGlobal(name = "mvensure." + g.initIr), args = noArgs))
+    val d = tmp(c)
+    c.insns.add(NLoad(dest = d, ty = g.ty, ptr = NGlobal(name = "mv." + g.initIr)))
+    Val(ty = g.ty, value = NLocal(name = d))
+  }
+}
+
+/// The `i1` that says whether the scalar `scrut` equals the constant a `@NAME` pattern names.
+func constPatTest(c: in LCtx, sym: in SymbolId, scrut: in Val, sty: in Ty): Val {
+  match mapGet(c.env.globals, sym.id) {
+    case None -> {
+      if not listContainsInt(c.env.needGlobals, sym.id) {
+        c.env.needGlobals.add(sym.id)
+      }
+      unsupported(c, "the module-level value " + renderGlobalName(c.env, sym))
+    }
+    case Some(g) -> {
+      val k = globalValue(c, g)
+      if isStringN(scrut.ty) {
+        stringEq(c, scrut, k, false)
       } else {
-        val noArgs: List[NArg] = newList()
-        c.insns.add(NCallVoid(fn = NGlobal(name = "mvensure." + g.initIr), args = noArgs))
         val d = tmp(c)
-        c.insns.add(NLoad(dest = d, ty = g.ty, ptr = NGlobal(name = "mv." + g.initIr)))
-        Val(ty = g.ty, value = NLocal(name = d))
+        if isFloatTy(sty) {
+          c.insns.add(NFCmp(dest = d, pred = FOeq, ty = scrut.ty, a = scrut.value, b = k.value))
+        } else {
+          c.insns.add(NICmp(dest = d, pred = IEq, ty = scrut.ty, a = scrut.value, b = k.value))
+        }
+        Val(ty = NI1, value = NLocal(name = d))
       }
     }
   }
@@ -9432,6 +9463,7 @@ func patTest(c: in LCtx, pat: in TPat, scrut: in Val, sty: in Ty): Val {
         case None -> unsupported(c, "a literal pattern of this kind")
       }
     }
+    case TpConst(sym) -> constPatTest(c, sym, scrut, sty)
     case TpRange(lo, hi, inclusive) -> if isFloatTy(sty) {
       match floatBound(lo) {
         case None -> unsupported(c, "a range pattern with a bound that is no number")
