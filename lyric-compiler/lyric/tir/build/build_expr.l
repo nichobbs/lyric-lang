@@ -522,7 +522,10 @@ func rejectUnlocatableHost(env: in BuildEnv, e: in Expr): Bool {
 /// `T.new(..)` on a generic `extern type` with nothing to say what it constructs (#10588).
 func rejectUninferredHostCtor(env: in BuildEnv, e: in Expr): Bool {
   val recv = match e.kind {
-    case ECall(f, _) -> match f.kind { case EMember(r, m) -> if m == "new" { r } else { return false }; case _ -> return false }
+    case ECall(f, _) -> match f.kind {
+      case EMember(r, m) -> if m == "new" { r } else { return false }
+      case _ -> return false
+    }
     case _ -> return false
   }
   val name = match recv.kind {
@@ -540,7 +543,9 @@ func rejectUninferredHostCtor(env: in BuildEnv, e: in Expr): Bool {
           e,
           "T0272",
           "cannot tell which type arguments of '" + name + "' this constructs; annotate the result (`val x: " + name +
-            "[...] = " + name + ".new(...)`)"
+            "[...] = " +
+            name +
+            ".new(...)`)"
         )
         return true
       }
@@ -7750,15 +7755,15 @@ func buildExternCallAt(
       }
     }
   }
-  // `val t: Tup[Int, Int] = Tup.new(1, 2)`: the receiver names the open type, so the constructed type's arguments are
-  // the result's (#10588).
+  // `val t: Tup[Int, Int] = Tup.new(1, 2)`: the receiver names the open type, so the arguments its parameters are
+  // typed with are the result's (#10588).  The member's owner stays open, as the backends construct the result type.
+  val ownerArgs: List[Ty] = newList()
+  for t in targs {
+    ownerArgs.add(t)
+  }
   if site.name == "new" and targs.count == 0 {
     match ty {
-      case TExtern(h) -> if externHostBase(h.name) == externHostBase(site.hostType) {
-        for x in h.args {
-          targs.add(x)
-        }
-      }
+      case TExtern(h) -> if externHostBase(h.name) == externHostBase(site.hostType) { for x in h.args { targs.add(x) } }
       case _ -> ()
     }
   }
@@ -7909,7 +7914,7 @@ func buildExternCallAt(
       }
     }
   }
-  val owner = HostTypeRef(name = site.hostType, args = targs)
+  val owner = HostTypeRef(name = site.hostType, args = ownerArgs)
   val params: List[TParamTy] = newList()
   val targsOut: List[TArg] = newList()
   if not sig.isStatic {

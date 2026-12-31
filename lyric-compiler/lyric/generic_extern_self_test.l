@@ -111,6 +111,11 @@ test "non-zero-arg generic ctor: Tuple`2(T1, T2) constructs and round-trips (#34
   assertEqual(tupToString(t), "(1, hi)", "Tuple(1, \"hi\").ToString()")
 }
 
+test "a generic extern's .new() takes its type arguments from the result (#10588)" {
+  val t: Tup[Int, String] = Tup.new(2, "b")
+  assertEqual(tupToString(t), "(2, b)", "Tuple`2(Int, String)")
+}
+
 test "value-type key (Int) is boxed at the call boundary" {
   val _ = cdAdd(mapInt, 42, Counter(n = 5))
   var got: Counter = default()

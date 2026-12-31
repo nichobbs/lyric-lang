@@ -20664,6 +20664,39 @@ func inferExprCore(
     }
 
     case ECall(fn0, args) -> {
+      // `Tup[Int, Int].new(..)` on an `extern type` (#10588): an expression cannot instantiate one, only the type
+      // its result is used at can.  `Tup[..]` is a type application or an index, by how the parser read it.
+      val appliedBase = match fn0.kind {
+        case EMember(recv, member) -> match recv.kind {
+          case EIndex(base, _) -> Some(value = (base, member))
+          case ETypeApp(base, _) -> Some(value = (base, member))
+          case _ -> None
+        }
+        case _ -> None
+      }
+      match appliedBase {
+        case Some((base, member)) -> match externTypeSymbolOfExpr(tbl, base) {
+          case Some(sym) -> if not scopeHasName(sc, sym.name) {
+            diag.add(
+              errorDiagnostic(
+                "T0272",
+                "an expression cannot give type arguments to the extern type '" + sym.name +
+                  "'; write them on the result's type instead (`val x: " +
+                  sym.name +
+                  "[...] = " +
+                  sym.name +
+                  "." +
+                  member +
+                  "(...)`)",
+                e.span
+              )
+            )
+            return tyErrorFor(diag)
+          }
+          case None -> ()
+        }
+        case None -> ()
+      }
       // `A.B.f(...)` where a local shadows only `A` still names the package's
       // function or record: the callee is read as the path it spells, so the
       // normal direct-call and construction checks run (#6838, D359).
@@ -21978,26 +22011,6 @@ func inferExprCore(
     }
 
     case EMember(recv, name) -> {
-      // `Tup[Int, Int].new(..)` on an `extern type` (#10588): an expression cannot instantiate one, only the type
-      // its result is used at can.
-      match recv.kind {
-        case EIndex(base, _) -> match externTypeSymbolOfExpr(tbl, base) {
-          case Some(sym) -> if not scopeHasName(sc, sym.name) {
-            diag.add(
-              errorDiagnostic(
-                "T0272",
-                "an expression cannot give type arguments to the extern type '" + sym.name +
-                  "'; write them on the result's type instead (`val x: " + sym.name + "[...] = " + sym.name + "." + name +
-                  "(...)`)",
-                e.span
-              )
-            )
-            return tyErrorFor(diag)
-          }
-          case None -> ()
-        }
-        case _ -> ()
-      }
       // #6485/#6487: `self.field` inside a protected-type entry/func body,
       // a record-body method, or an impl method.  `self` is a keyword —
       // every occurrence parses to the dedicated `ESelf` node, never

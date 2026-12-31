@@ -120,3 +120,10 @@ test "Int key round-trips through the erased Object-typed slot" {
   var miss: Counter = default()
   assertFalse(cdTryGetValue(mapInt, 99, miss), "absent Int key returns false")
 }
+
+extern type JvmEntry[K, V] = "java.util.AbstractMap$SimpleEntry"
+
+test "a generic extern's .new() takes its type arguments from the result (#10588)" {
+  val e: JvmEntry[Int, String] = JvmEntry.new(1, "b")
+  assertEqual(e.toString(), "1=b", "SimpleEntry")
+}

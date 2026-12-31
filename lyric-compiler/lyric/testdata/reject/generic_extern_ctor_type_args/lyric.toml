@@ -1,0 +1,7 @@
+[package]
+name = "reject-generic-extern-ctor-type-args"
+version = "0.1.0"
+[project]
+name = "RejectGenericExternCtorTypeArgs"
+[project.packages]
+"App" = "app"
