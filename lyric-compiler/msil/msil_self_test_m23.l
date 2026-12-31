@@ -29,6 +29,9 @@
 //! BSJB at 0x258 + 5 = 0x25D.
 //!
 //! CLR execution: Add(20, 22) = 42 → prints "42".
+//!
+//! Also checks that a `BodyLayout` extended one body at a time, as the lowering does, gives the RVAs of a
+//! one-shot `methodBodyRvas` over tiny and FAT bodies (#9852).
 package Msil.SelfTestM23
 
 import Msil.Assembler
@@ -48,7 +51,48 @@ func check(label: in String, ok: in Bool): Unit {
   }
 }
 
+// A tiny body, or with `fat` one whose stack depth forces the FAT header.
+func layoutProbeBody(fat: in Bool, nops: in Int): MethodBody {
+  val mb = newMethodBody()
+  if fat {
+    mbSetMaxStack(mb, 9)
+  }
+  var i = 0
+  while i < nops {
+    emitNop(mb)
+    i = i + 1
+  }
+  emitRet(mb)
+  mb
+}
+
+func incrementalLayoutMatches(): Bool {
+  val bodies: List[MethodBody] = newList()
+  val layout = newBodyLayout()
+  var i = 0
+  var same = true
+  while i < 24 {
+    bodies.add(layoutProbeBody(i % 3 == 1, i % 7))
+    // Every third body is laid out together with the one before it.
+    if i % 3 != 0 {
+      val grown = layoutBodyRvas(layout, bodies)
+      val whole = methodBodyRvas(bodies)
+      var k = 0
+      while k < whole.count {
+        if grown.count != whole.count or grown[k] != whole[k] {
+          same = false
+        }
+        k = k + 1
+      }
+    }
+    i = i + 1
+  }
+  same
+}
+
 func main(): Unit {
+  check("incremental_layout_ok", incrementalLayoutMatches())
+
   val outPath = "/tmp/lyric_msil_m23_multimeth.dll"
 
   val sh = newStringHeap()

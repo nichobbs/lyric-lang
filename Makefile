@@ -163,7 +163,7 @@ endif
 
 # Re-stage only the self-hosted compiler DLLs (after `make lyric
 # SKIP_SELFHOSTED_COMPILER=1`, or to refresh them without a full rebuild).
-selfhosted-compiler: ## Re-stage the self-hosted compiler bundle (Lyric.Compiler.dll) under <libdir>/selfhosted (#3086)
+selfhosted-compiler: ## Re-stage the self-hosted compiler bundle (Lyric.Compiler.dll) under <libdir>/selfhosted, printing phase timings (#3086, #9852)
 	@bash scripts/stage-selfhosted-compiler.sh ./bin/lyric "$(dir $(AOT_BIN))" .bootstrap/stage1
 
 # ── Isolated self-hosted ship/test toolchain (stage 2) ──────────────────────

@@ -1101,6 +1101,9 @@ lyric build <file.l>                   # single-file mode also resolves dependen
                                        # manifest is found, or one is found with nothing
                                        # dependency/feature-relevant to contribute.
 lyric build --no-restore               # build against the lock as-is (skip auto-restore)
+LYRIC_TIMINGS=1 lyric build --manifest lyric.toml  # project builds for dotnet: print each compile
+                                       # phase's duration on stderr (parse, check per package, typed IR,
+                                       # codegen per package, PE lowering)
 lyric build --package-version <ver>   # override the version string recorded in the package interfaces
                                        # metadata resources (instead of the version in lyric.toml);
                                        # used by publish pipelines to stamp the git release version

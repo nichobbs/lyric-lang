@@ -49,7 +49,9 @@ func main(): Unit { }
 EOF
 
 bundle="$emit_dir/Lyric.Compiler.dll"
-if ! "$LYRIC_BIN" --internal-compiler-bundle-build "$driver" "$bundle" 2>&1; then
+# Phase timings go to stderr: the build takes many minutes and is otherwise silent (#9852).
+echo "stage-selfhosted-compiler: building Lyric.Compiler.dll (tens of minutes on one core)"
+if ! LYRIC_TIMINGS="${LYRIC_TIMINGS:-1}" "$LYRIC_BIN" --internal-compiler-bundle-build "$driver" "$bundle" 2>&1; then
   echo "stage-selfhosted-compiler: --internal-compiler-bundle-build failed (see above)." >&2
   exit 1
 fi

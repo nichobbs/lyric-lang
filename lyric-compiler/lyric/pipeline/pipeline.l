@@ -56,6 +56,7 @@ import Std.Collections
 import Std.String as Str
 import Std.Environment as Environment
 import Std.Console as Console
+import Std.Time as Time
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
@@ -2083,6 +2084,31 @@ func relocateSplices(file: in SourceFile, diags: in List[Diagnostic]): List[Diag
 pub record CheckFront {
   tcRes: CheckResult
   checked: SourceFile
+}
+
+/// Phase timing of one build (#9852): with `LYRIC_TIMINGS=1`, each `pipeLap` writes to stderr how long the
+/// phase since the previous one took and the time since the timer started, so a long build shows what it is doing.
+pub ref record PipeTimer {
+  enabled: Bool
+  startNanos: Long
+  var lastNanos: Long
+}
+
+pub func pipeStartTimer(): PipeTimer {
+  val now = Time.monotonicNanos()
+  PipeTimer(enabled = Environment.getVarOrDefault("LYRIC_TIMINGS", "") == "1", startNanos = now, lastNanos = now)
+}
+
+pub func pipeLap(timer: in PipeTimer, phase: in String): Unit {
+  if not timer.enabled {
+    return ()
+  }
+  val now = Time.monotonicNanos()
+  Console.error(
+    "lyric timing: " + phase + ": " + toString((now - timer.lastNanos) / 1000000i64) + " ms (total " +
+      toString((now - timer.startNanos) / 1000000i64) + " ms)"
+  )
+  timer.lastNanos = now
 }
 
 /// Whether `LYRIC_VERIFY_IR` asks this build to build and verify TIR, which makes each package's interface
