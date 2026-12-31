@@ -2312,27 +2312,6 @@ func typeExprToJvmClass(te: in TypeExpr, pkgName: in String): String {
   }
 }
 
-// True iff `cr` (an `impl <cr> for …` interface reference) resolves through
-// `externTypes` to a real JDK type — i.e. it is a single-segment name that
-// was declared via `extern type` / `import extern`.  A multi-segment path is
-// either a cross-package native Lyric interface or an explicit FQN written
-// out in full; neither is validated against JDK metadata here.  Mirrors
-// `implIfaceIsExternalClr` on the MSIL side (`msil/codegen.l`).
-func implIfaceExternDottedFqn(cr: in ConstraintRef, externTypes: in Map[String, String]): Option[String] {
-  if cr.head.segments.count == 1 {
-    // `externTypes` also maps the Lyric types of the imported packages, so a bare name an
-    // imported package declares as a Lyric interface (`collectFileDeclaredTypeFqns`
-    // marks it) is not a JDK interface (#9069).
-    if externTypes.containsKey("~lyriciface~" + cr.head.segments[0]) {
-      None
-    } else {
-      mapGet(externTypes, cr.head.segments[0])
-    }
-  } else {
-    None
-  }
-}
-
 // Reject `impl <ExternType> for Record` at compile time when `<ExternType>`
 // resolves to a JDK CLASS (concrete or abstract) rather than an interface
 // (#5930).  Before this check, such a block silently emitted an `implements`
@@ -2675,9 +2654,7 @@ pub func registerHeadOnlyImplsJvm(
   val externTypes = ownAwareExternTypes(file, externSeed)
   for it in file.items {
     match it.kind {
-      // Not gated on `implIfaceExternDottedFqn`: `externTypes` also maps the
-      // imported packages' Lyric types, so it reports another package's Lyric
-      // interface as extern.  A host interface has no `<class>#` keys to copy.
+      // A host interface has no `<class>#` keys to copy.
       case IImpl(decl) -> {
         // An impl with members of an interface declared in another package gets the interface's
         // default methods the same way (`Lyric.ImplDefaults` sees one file, #9428); the copy
@@ -2725,7 +2702,14 @@ pub func registerHeadOnlyImplsJvm(
                 }
               }
             }
-            case None -> copyIfaceSigsToClassJvm(into, implIfaceClassJvm(decl.iface, owner, externTypes), tgtClass)
+            // Without typed IR the package is not compiled, so nothing calls these methods.
+            case None -> match sigs {
+              case Some(headers) -> match jvmImplIface(headers, owner, decl) {
+                case Some(iface) -> copyIfaceSigsToClassJvm(into, iface.cls, tgtClass)
+                case None -> ()
+              }
+              case None -> ()
+            }
           }
           if implTargetIsFileUnionJvm(file, decl) {
             markUnionTargetSigsIfaceJvm(into, tgtClass)
@@ -2733,24 +2717,6 @@ pub func registerHeadOnlyImplsJvm(
         }
       }
       case _ -> ()
-    }
-  }
-}
-
-// The JVM class of the interface an `impl` names: a qualified path as
-// written, a bare name through the file's imported declared types
-// (`collectFileDeclaredTypeFqns`), else the file's own package.
-func implIfaceClassJvm(iface: in ConstraintRef, owner: in String, externTypes: in Map[String, String]): String {
-  val segs = iface.head.segments
-  if segs.count > 1 {
-    return segmentsToJvmPath(segs)
-  }
-  val name = if segs.count == 1 { segs[0] } else { "" }
-  match mapGet(externTypes, name) {
-    case Some(dotted) -> String.replace(dotted, ".", "/")
-    case None -> match mapGet(externTypes, "~iface~" + name) {
-      case Some(dotted) -> String.replace(dotted, ".", "/")
-      case None -> owner + "/" + name
     }
   }
 }
@@ -3088,8 +3054,11 @@ pub func collectFileSigsSeeded(
         // `invokevirtual` rather than the `()Object` guess (#1722).
         val tgtClass = implTargetClassJvm(file, decl, owner)
         // #5931: a member of an extern interface takes and returns the host's own array types.
-        val isExternIfaceReg = match implIfaceExternDottedFqn(decl.iface, externTypes) {
-          case Some(_) -> true
+        val isExternIfaceReg = match sigs {
+          case Some(headers) -> match jvmImplIface(headers, owner, decl) {
+            case Some(iface) -> iface.isHost
+            case None -> false
+          }
           case None -> false
         }
         var mi = 0
@@ -3567,9 +3536,6 @@ pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, S
         }
       }
       case IInterface(decl) -> {
-        if not into.containsKey("~lyriciface~" + decl.name) {
-          into.add("~lyriciface~" + decl.name, pkgDotted + "." + decl.name)
-        }
         // Interfaces are emitted as real JVM interfaces; a consumer's
         // interface-typed binding (`bucket: StorageBucket` in a test module)
         // otherwise carries the in-package guess.
@@ -3585,13 +3551,8 @@ pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, S
             }
           }
           // A generic interface erases in every signature (a bare reference to one is `Object`),
-          // so it is not seeded under its bare name; `impl Holder[Int] for X` finds its class
-          // under `~iface~` (`implIfaceClassJvm`, #7791).
-          case Some(_) -> {
-            if not into.containsKey("~iface~" + decl.name) {
-              into.add("~iface~" + decl.name, pkgDotted + "." + decl.name)
-            }
-          }
+          // so it is not seeded under its bare name.
+          case Some(_) -> ()
         }
       }
       // A distinct/range-subtype type is emitted as its own wrapper class
