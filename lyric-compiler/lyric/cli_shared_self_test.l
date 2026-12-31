@@ -1233,3 +1233,32 @@ test "nugetAssetsNeedRestore: recorded at the declared version, or a range by na
   assert(not Cli.nugetAssetsNeedRestore(mfDir, widgetManifest("[1.0.0]")))
   assert(not Cli.nugetAssetsNeedRestore(mfDir, widgetManifest("1.*")))
 }
+
+// A path dependency's `[nuget]` entries are the application's too (docs/38 §4).
+test "nugetAssetsNeedRestore: an entry declared by a path dependency" {
+  val root = freshTempDir("assets-dep")
+  defer {
+    cleanup(root)
+  }
+  val libDir = Path.join(root, "lib")
+  val appDir = Path.join(root, "app")
+  for dir in [libDir, appDir] {
+    match File.createDir(dir) {
+      case Ok(_) -> ()
+      case Err(e) -> panic("cannot create " + dir + ": " + IOError.message(e))
+    }
+  }
+  writeFileOrPanic(
+    Path.join(libDir, "lyric.toml"),
+    "[package]\nname = \"Lib\"\nversion = \"0.1.0\"\n[nuget]\n\"Widget\" = \"1.0.0\"\n"
+  )
+  val app = "[package]\nname = \"App\"\nversion = \"0.1.0\"\n[dependencies]\n\"Lib\" = { path = \"../lib\" }\n"
+  val manifest = match Mf.parseManifest(app, "lyric.toml") {
+    case Ok(m) -> m
+    case Err(e) -> panic(Mf.ManifestError.message(e))
+  }
+  writeAssets(appDir, "")
+  assert(Cli.nugetAssetsNeedRestore(appDir, manifest), "the dependency's package is not restored")
+  writeAssets(appDir, "\"Widget\":{\"target\":\"Package\",\"version\":\"[1.0.0, )\"}")
+  assert(not Cli.nugetAssetsNeedRestore(appDir, manifest), "restored")
+}
