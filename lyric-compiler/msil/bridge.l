@@ -3711,17 +3711,18 @@ func perPackageImportedPackages(
 // Return true if `diags` contains any error-severity entry.  Used to
 // short-circuit item collection from a stdlib source whose parse
 // produced errors — see the rationale at `collectStdlibPackages`.
-func hasParseError(diags: in List[Diagnostic]): Bool {
-  var i = 0
-  while i < diags.count {
-    match diags[i].severity {
-      case DiagError -> return true
-      case _ -> {
-      }
+// Panics with the first parse error of a standard-library source (the bridge's library contract: `Lyric.Emitter`
+// contains it as a diagnostic).  A source that does not parse would lose declarations without a word (#8715).
+func abortOnStdlibParseError(pkgName: in String, diags: in List[Diagnostic]): Unit {
+  for d in diags {
+    match d.severity {
+      case DiagError -> panic(
+        "error[" + d.code + "] " + toString(d.span.startPos.line) + ":" + toString(d.span.startPos.column) + ": " +
+          d.message + " (in standard library package '" + pkgName + "')"
+      )
+      case _ -> ()
     }
-    i = i + 1
   }
-  false
 }
 
 // `StdlibPkg` record is defined in `Msil.Codegen` so the codegen-side
@@ -3733,10 +3734,7 @@ func hasParseError(diags: in List[Diagnostic]): Bool {
 // `pub func`s, so the per-package map is a strict subset of the flat
 // `baseItems` view.
 //
-// Parse-error files are dropped wholesale so partial / malformed items
-// don't pollute the downstream codegen registration (#914: stdlib parse
-// diagnostics stay advisory; aborting would block every user build
-// until the parser reaches stdlib parity).
+// A source that does not parse fails the build (`abortOnStdlibParseError`).
 pub func collectStdlibPackages(stdlibSources: in List[String]): List[StdlibPkg] {
   val pkgs: List[StdlibPkg] = newList()
   var si = 0
@@ -3745,14 +3743,8 @@ pub func collectStdlibPackages(stdlibSources: in List[String]): List[StdlibPkg] 
     // Invariant construction checkers (#7222): the compiled stdlib carries
     // them, so code built against these sources must see them as well.
     val stdPrInv = synthesizeInvariantCheckers(stdPr.file)
-    // Stdlib parse diagnostics are intentionally not echoed on the MSIL
-    // paths (they are advisory self-hosted-parser-gap noise, #914);
-    // parse-error files are dropped below instead.
-    if hasParseError(stdPr.diagnostics) {
-      si = si + 1
-      continue
-    }
     val pkgName = segmentsToString(stdPrInv.packageDecl.path.segments)
+    abortOnStdlibParseError(pkgName, stdPr.diagnostics)
     val items: List[Item] = newList()
     val privateGenericItems: List[Item] = newList()
     var ii = 0
