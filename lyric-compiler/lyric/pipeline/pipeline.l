@@ -2106,7 +2106,8 @@ pub func pipeLap(timer: in PipeTimer, phase: in String): Unit {
   val now = Time.monotonicNanos()
   Console.error(
     "lyric timing: " + phase + ": " + toString((now - timer.lastNanos) / 1000000i64) + " ms (total " +
-      toString((now - timer.startNanos) / 1000000i64) + " ms)"
+      toString((now - timer.startNanos) / 1000000i64) +
+      " ms)"
   )
   timer.lastNanos = now
 }

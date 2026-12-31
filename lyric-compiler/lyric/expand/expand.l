@@ -49,10 +49,15 @@ pub func generatedSpanKey(sp: in Span): String {
 /// those of the passes that share a build's map (derives, the weaver, entry points; `sharedPass`), or each other's
 /// (D1707).
 pub val sharedPass: Int = 0
+
 pub val stubbablePass: Int = 1
+
 pub val implDefaultsPass: Int = 2
+
 pub val inheritedDefaultsPass: Int = 3
+
 pub val implAdaptersPass: Int = 4
+
 pub val projectablePass: Int = 5
 
 /// The span `gen` of the next node pass `pass` records in `origins`.  It depends only on the build's input and the pass

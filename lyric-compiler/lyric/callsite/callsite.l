@@ -432,9 +432,7 @@ func entryDecls(
   res
 }
 
-func withEntryMethods(
-  file: in SourceFile, decl: in RecordDecl, origins: in Map[String, Span]
-): Option[RecordDecl] {
+func withEntryMethods(file: in SourceFile, decl: in RecordDecl, origins: in Map[String, Span]): Option[RecordDecl] {
   val members: List[RecordMember] = newList()
   var added = false
   for m in decl.members {

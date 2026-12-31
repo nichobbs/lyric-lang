@@ -1098,8 +1098,7 @@ func arrayShapeOf(te: in TypeExpr): Option[ArrayShape] {
 //   { val l: List[T] = newList(); var i = 0; while i < N { l.add(z); i = i + 1 }; l }
 func fillList(arr: in ArrayShape, z: in Expr, sp: in Span): Expr {
   val wsp = syntheticSpan(sp)
-  val base = "__lyric_af_" + spanTag(sp) + "_" +
-    toString(arrayDepth(arr.elem))
+  val base = "__lyric_af_" + spanTag(sp) + "_" + toString(arrayDepth(arr.elem))
   val lName = base + "_l"
   val iName = base + "_i"
   val stmts: List[Statement] = newList()
@@ -1158,8 +1157,7 @@ func copyList(arr: in ArrayShape, a: in Expr, keepPrimitive: in Bool, sp: in Spa
 // other handle has been dropped: one copy more than native, never a wrong one.
 func shareHandle(arr: in ArrayShape, h: in Expr, sp: in Span): Expr {
   val wsp = syntheticSpan(sp)
-  val base = "__lyric_ac_" + spanTag(sp) + "_" +
-    toString(arrayDepth(arr.elem))
+  val base = "__lyric_ac_" + spanTag(sp) + "_" + toString(arrayDepth(arr.elem))
   val sName = base + "_s"
   val dName = base + "_d"
   val handleTy = Some(value = handleTypeOf(arr.elem, wsp))
@@ -1200,8 +1198,7 @@ func ifThen(cond: in Expr, thenStmts: in List[Statement], sp: in Span): Statemen
 // with each element of a nested array copied in turn.
 func copyItems(arr: in ArrayShape, a: in Expr, keepPrimitive: in Bool, sp: in Span): Expr {
   val wsp = syntheticSpan(sp)
-  val base = "__lyric_ac_" + spanTag(sp) + "_" +
-    toString(arrayDepth(arr.elem))
+  val base = "__lyric_ac_" + spanTag(sp) + "_" + toString(arrayDepth(arr.elem))
   val sName = base + "_s"
   val dName = base + "_d"
   val iName = base + "_i"
