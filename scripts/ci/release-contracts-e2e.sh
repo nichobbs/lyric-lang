@@ -894,7 +894,7 @@ pub record Held[T] {
   invariant: n > 0
 }
 EOF2
-# Each case is the statements of `main` (the failing one on line 8 or 9) and the type and clause the message names.
+# Each case is the statements of `main` (the failing one on line 7 or 8) and the type and clause the message names.
 site_cases=('val q = Held(item = "a", n = 0)|Money.Held invariant n > 0 (constructed at App/app.l:7:'
   'val p = Positive(v = 3)\n  val q = p.copy(v = 0)|Money.Positive invariant v > 0 (constructed at App/app.l:8:'
   'val p = Held(item = 1, n = 2)\n  val q = p.copy(n = 0)|Money.Held invariant n > 0 (constructed at App/app.l:8:')
