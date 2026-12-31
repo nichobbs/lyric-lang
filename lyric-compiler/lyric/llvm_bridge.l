@@ -2675,7 +2675,9 @@ func compileNativeProject(
     )
     if heldBack.count > 0 {
       for h in heldBack {
-        Console.error("error[I0008]: the generic '" + keyWithoutParams(h.key) + "' of a prebuilt library cannot be specialised: " + h.why)
+        Console.error(
+          "error[I0008]: the generic '" + keyWithoutParams(h.key) + "' of a prebuilt library cannot be specialised: " + h.why
+        )
       }
       return false
     }

@@ -88,19 +88,28 @@ pub func makeSpan(startP: in Position, endP: in Position): Span {
 /// are unique across the package's files (see `Position`).
 pub func spanKey(sp: in Span): String {
   val range = toString(sp.startPos.offset) + ":" + toString(sp.endPos.offset)
-  if sp.gen == 0 { range } else { range + "#" + toString(sp.gen) }
+  if sp.gen == 0 {
+    range
+  } else {
+    range + "#" + toString(sp.gen)
+  }
 }
 
 /// `sp` as part of a name a pass synthesizes: distinct for distinct spans of a package, generated ones included.
 pub func spanTag(sp: in Span): String {
   val range = toString(sp.startPos.offset) + "_" + toString(sp.endPos.offset)
-  if sp.gen == 0 { range } else { range + "_" + toString(sp.gen) }
+  if sp.gen == 0 {
+    range
+  } else {
+    range + "_" + toString(sp.gen)
+  }
 }
 
 /// Whether `a` and `b` cover the same source range of the same file.
 pub func sameSpan(a: in Span, b: in Span): Bool {
   a.startPos.fileId == b.startPos.fileId and a.startPos.offset == b.startPos.offset and
-    a.endPos.offset == b.endPos.offset and a.gen == b.gen
+    a.endPos.offset == b.endPos.offset and
+    a.gen == b.gen
 }
 
 /// Whether `inner` lies within `outer`, in the same file.

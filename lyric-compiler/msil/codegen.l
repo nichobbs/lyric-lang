@@ -22189,7 +22189,8 @@ func headerImplOfMsil(cctx: in CodegenCtx, decl: in ImplDecl, pkgName: in String
 
 func spanEqMsil(a: in Span, b: in Span): Bool {
   a.startPos.offset == b.startPos.offset and a.endPos.offset == b.endPos.offset and
-    a.startPos.fileId == b.startPos.fileId and a.gen == b.gen
+    a.startPos.fileId == b.startPos.fileId and
+    a.gen == b.gen
 }
 
 // Build a TypeSpec for a closed generic instantiation of an external iface
