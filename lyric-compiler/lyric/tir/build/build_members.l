@@ -222,7 +222,7 @@ func atImplArgs(
     }
     i = i + 1
   }
-  InheritedClauses(clauses = substContractClauses(types, values, clauses), names = names, unsound = false)
+  InheritedClauses(clauses = clauses, names = names, unsound = false)
 }
 
 /// An entry as the function the builder builds: its `when:` clause stays among the contracts.
