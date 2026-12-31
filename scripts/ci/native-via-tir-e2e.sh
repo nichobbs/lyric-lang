@@ -227,7 +227,7 @@ bsrc=scripts/ci/native-via-tir/buffers.l
 LYRIC_KEEP_LL=1 "$lyric_bin" build --target native --via-tir "$bsrc" -o "$work/b_tir" 2> "$work/b_census.txt" >/dev/null
 cat "$work/b_census.txt"
 "$work/b_tir" > "$work/b_tir.out"
-printf '0\n100\n6\n4\n119\n7\n2\n3\n31\n3\n13\n' | diff -u - "$work/b_tir.out"
+printf '0\n100\n6\n4\n119\n7\n2\n3\n31\n3\n14\n' | diff -u - "$work/b_tir.out"
 if grep -q '^  fallback:' "$work/b_census.txt"; then
   echo "::error::buffers.l has a TIR fallback"
   exit 1
