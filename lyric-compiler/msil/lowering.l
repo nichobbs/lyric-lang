@@ -1399,6 +1399,8 @@ pub record LoweringCtx {
   guids: GuidHeap
   tables: MetadataTables
   bodies: List[MethodBody]
+  /// Where each of `bodies` will sit in the PE, extended as they are added.
+  bodyLayout: BodyLayout = newBodyLayout()
   // Pre-interned well-known string indices
   sModule: Int
   sObject: Int
@@ -3578,7 +3580,7 @@ pub func lowerMRecord(r: in MRecord, ctx: in LoweringCtx): Int {
     emitCall(mbCtor2, recBaseCtorTok2)
     emitRet(mbCtor2)
     ctx.bodies.add(mbCtor2)
-    val rvasC2 = methodBodyRvas(ctx.bodies)
+    val rvasC2 = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
     val ctorRva2 = rvasC2[ctx.bodies.count - 1]
     val firstPrm2 = t.params_.count + 1
     val mRow = addMethodDef(
@@ -3631,7 +3633,7 @@ pub func lowerMRecord(r: in MRecord, ctx: in LoweringCtx): Int {
     emitRet(mbCtor)
     ctx.bodies.add(mbCtor)
 
-    val rvas = methodBodyRvas(ctx.bodies)
+    val rvas = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
     val ctorRva = rvas[ctx.bodies.count - 1]
     val firstParam = t.params_.count + 1
 
@@ -3666,7 +3668,7 @@ func lowerDeclaredMethods(methods: in List[MFunc], className: in String, ctx: in
     val m = methods[mi]
     val mbM = lowerMFunc(m, ctx)
     ctx.bodies.add(mbM)
-    val rvasM = methodBodyRvas(ctx.bodies)
+    val rvasM = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
     val mRva = rvasM[ctx.bodies.count - 1]
     val sName2 = internString(sh, m.name)
     val mSig = if m.flags.and(0x0010) != 0 {
@@ -3753,7 +3755,7 @@ pub func lowerMNullaryUnionCase(r: in MRecord, ctx: in LoweringCtx): Int {
   emitCall(mbCtor, baseCtorTok)
   emitRet(mbCtor)
   ctx.bodies.add(mbCtor)
-  val rvasCtor = methodBodyRvas(ctx.bodies)
+  val rvasCtor = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
   val ctorRva = rvasCtor[ctx.bodies.count - 1]
   val fpCtor = t.params_.count + 1
   val sCtor = internString(sh, ".ctor")
@@ -3781,7 +3783,7 @@ pub func lowerMNullaryUnionCase(r: in MRecord, ctx: in LoweringCtx): Int {
   emitStsfld(mbCctor, 0x04000000 + firstField)
   emitRet(mbCctor)
   ctx.bodies.add(mbCctor)
-  val rvasCctor = methodBodyRvas(ctx.bodies)
+  val rvasCctor = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
   val cctorRva = rvasCctor[ctx.bodies.count - 1]
   val fpCctor = t.params_.count + 1
   val sCctor = internString(sh, ".cctor")
@@ -3809,7 +3811,7 @@ pub func lowerMNullaryUnionCase(r: in MRecord, ctx: in LoweringCtx): Int {
     val nm = r.methods[nmi]
     val mbNm = lowerMFunc(nm, ctx)
     ctx.bodies.add(mbNm)
-    val rvasNm = methodBodyRvas(ctx.bodies)
+    val rvasNm = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
     val nmRva = rvasNm[ctx.bodies.count - 1]
     val sNm = internString(sh, nm.name)
     val nmSig = buildInstanceMethodSigWithCtx(nm.params, nm.ret, ctx)
@@ -3899,7 +3901,7 @@ pub func lowerMUnion(u: in MUnion, ctx: in LoweringCtx): Int {
     val m = u.methods[mi]
     val mb = lowerMFunc(m, ctx)
     ctx.bodies.add(mb)
-    val rvas = methodBodyRvas(ctx.bodies)
+    val rvas = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
     val mRva = rvas[ctx.bodies.count - 1]
     val sN = internString(sh, m.name)
     // An instance method (an `impl` method of the union, #9470) has the receiver in its signature; a static
@@ -3935,7 +3937,7 @@ pub func lowerMUnion(u: in MUnion, ctx: in LoweringCtx): Int {
   emitCall(mbBaseCtor, 0x0A000000 + ctx.mrObjectCtor)
   emitRet(mbBaseCtor)
   ctx.bodies.add(mbBaseCtor)
-  val rvasBaseCtor = methodBodyRvas(ctx.bodies)
+  val rvasBaseCtor = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
   val baseCtorRva = rvasBaseCtor[ctx.bodies.count - 1]
   val fpBaseCtor = t.params_.count + 1
   val mRow2 = addMethodDef(
@@ -4029,7 +4031,7 @@ func addSynthMethodDef(
   paramCount: in Int,
 ): Unit {
   ctx.bodies.add(mb)
-  val rvas = methodBodyRvas(ctx.bodies)
+  val rvas = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
   val rva = rvas[ctx.bodies.count - 1]
   val fp = ctx.tables.params_.count + 1
   addParamRows(ctx.tables, ctx.strings, newList(), paramCount)
@@ -4584,7 +4586,7 @@ pub func lowerMRangeType(r: in MRangeType, ctx: in LoweringCtx): Int {
   emitRet(mbCtor)
   ctx.bodies.add(mbCtor)
 
-  val rvas = methodBodyRvas(ctx.bodies)
+  val rvas = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
   val ctorRva = rvas[ctx.bodies.count - 1]
   val sCtor = internString(sh, ".ctor")
   val firstParam = t.params_.count + 1
@@ -4756,7 +4758,7 @@ pub func lowerMInterface(iface: in MInterface, ctx: in LoweringCtx): Int {
     }
     mi = mi + 1
   }
-  val dimRvas: List[Int] = if hasDim { methodBodyRvas(ctx.bodies) } else { newList() }
+  val dimRvas: List[Int] = if hasDim { layoutBodyRvas(ctx.bodyLayout, ctx.bodies) } else { newList() }
 
   // Pass 2: emit one MethodDef per member in declaration order so token
   // numbers agree with the addPackageTokens pre-pass (which also walks
@@ -5707,7 +5709,7 @@ pub func lowerMOpaque(op: in MOpaque, ctx: in LoweringCtx): Int {
   }
   ctx.bodies.add(mbCtor)
 
-  val rvas = methodBodyRvas(ctx.bodies)
+  val rvas = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
   val ctorRva = rvas[ctx.bodies.count - 1]
   val fp = t.params_.count + 1
   addParamRows(t, sh, fieldParamNames(op.fields), op.fields.count)
@@ -5729,7 +5731,7 @@ pub func lowerMOpaque(op: in MOpaque, ctx: in LoweringCtx): Int {
     val m = op.methods[mi]
     val mbM = lowerMFunc(m, ctx)
     ctx.bodies.add(mbM)
-    val rvasM = methodBodyRvas(ctx.bodies)
+    val rvasM = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
     val mRva = rvasM[ctx.bodies.count - 1]
     val sN = internString(sh, m.name)
     val mSig = buildInstanceMethodSigWithCtx(m.params, m.ret, ctx)
@@ -5958,7 +5960,7 @@ pub func lowerMFuncsToHostClass(
       }
     }
     ctx.bodies.add(mbCctor)
-    val rvasC = methodBodyRvas(ctx.bodies)
+    val rvasC = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
     val cRva = rvasC[ctx.bodies.count - 1]
     val sCctor = internString(sh, ".cctor")
     val cctorSig = buildStaticMethodSig(newList(), MVoid)
@@ -6011,7 +6013,7 @@ pub func lowerMFuncsToHostClass(
     }
     val mb = lowerMFunc(f, ctx)
     ctx.bodies.add(mb)
-    val rvas = methodBodyRvas(ctx.bodies)
+    val rvas = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
     val fRva = rvas[ctx.bodies.count - 1]
     val mRow = addMethodDef(
       t,
@@ -6491,7 +6493,7 @@ func lowerMConfig(
       insnIdx = insnIdx + 1
     }
     ctx.bodies.add(mbCctor)
-    val cctorRvas = methodBodyRvas(ctx.bodies)
+    val cctorRvas = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
     val cctorRva = cctorRvas[ctx.bodies.count - 1]
 
     val sCctor = internString(sh, ".cctor")

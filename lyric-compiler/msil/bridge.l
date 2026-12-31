@@ -2065,10 +2065,12 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // emit a real `call <memberref>` instruction instead of the
   // `MObject` fall-through that produced `InvalidProgramException`
   // at runtime.
+  val timer = pipeStartTimer()
   val fe = match projectFrontEnd(packages, stdlibSources, activeFeatures, declaredFeatures, restoredArtifacts, packageVersion, depTemplatePkgs, defines, "dotnet", sink.collect, sink.located) {
     case Some(f) -> f
     case None -> return false
   }
+  pipeLap(timer, "front end (parse and expand)")
   val stdlibPkgs = fe.stdlibPkgs
   val projArtifacts = fe.restoredArtifacts
   val baseImportedPkgs = fe.baseImportedPkgs
@@ -2276,6 +2278,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     perPkgTir.add(projTirOut)
     perPkgRange.add(projRangeSubjects)
     perPkgNames.add(pp.name)
+    pipeLap(timer, "check " + pp.name)
 
     ti = ti + 1
   }
@@ -2546,6 +2549,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     case None -> ()
   }
 
+  pipeLap(timer, "typed IR (`?`, monomorphisation)")
   val liftedFiles: List[SourceFile] = newList()
   var li = 0
   while li < perPkgFiles.count {
@@ -2602,6 +2606,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     li = li + 1
   }
 
+  pipeLap(timer, "weave, lambda lift and token pre-scan")
+
   // Phase 4: codegen each package into an MPackage against the same cctx.
   // #6449/#6459: codegen panics escape (the bridge's library contract) —
   // see the single-file call site's comment above.  #4898: F0021–F0027, F0034
@@ -2654,6 +2660,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     }
     addTirStrictDiagnosticsMsil(cctx, tirPkgName, tirCensus, projTirBundle.heldBack)
     mpkgs.add(mpkg)
+    pipeLap(timer, "codegen " + tirPkgName)
     if abortOnCodegenDiagnosticsMsilInFiles(cctx, parsedPkgs[ci].label, parsedPkgs[ci].files, sink) {
       var cdi = 0
       while cdi < cctx.diagnostics.count {
@@ -2724,12 +2731,16 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   // Phase 5: pick an entry point.  When any package defined a `main` function
   // the pre-scan stored its MethodDef token on `cctx.funcTokens` under the
   // simple name "main"; otherwise the bundle is a library (token 0).
+  pipeLap(timer, "interfaces and deferred classes")
   val entryToken = resolveEntryToken(cctx)
 
   // Phase 6: lower all MPackages into a single PE against the shared lctx.
   val bytes = lowerMPackagesWithCtx(mpkgs, cctx.lctx, entryToken)
 
-  writeBytesAtomic(outputPath, bytes)
+  pipeLap(timer, "lower to PE")
+  val written = writeBytesAtomic(outputPath, bytes)
+  pipeLap(timer, "write")
+  written
 }
 
 // ── Host iteration protocol of extern types (D302) ───────────────────────────
