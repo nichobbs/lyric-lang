@@ -822,7 +822,10 @@ func rewriteArrayStmt(s: in Statement, sites: in ArraySites): Statement {
     case SAssign(target, op, value) -> {
       if sites.bufferHandles {
         match findBufferWrite(target, sites, 0, true) {
-          case Some(w) -> return mkStmt(SExpr(expr = blockOf(bufferWriteStmts(target, op, value, w, s.span), syntheticSpanFrom(s.span))), s.span)
+          case Some(w) -> return mkStmt(
+            SExpr(expr = blockOf(bufferWriteStmts(target, op, value, w, s.span), syntheticSpanFrom(s.span))),
+            s.span
+          )
           case None -> ()
         }
       }

@@ -154,7 +154,8 @@ pub func levelOfFile(file: in SourceFile, diag: in List[Diagnostic]): Verificati
           diag.add(
             errorDiagnostic(
               "V0011",
-              "unknown @proof_required modifier '" + mod + "'; expected unsafe_blocks_allowed, checked_arithmetic, or unbounded_arithmetic",
+              "unknown @proof_required modifier '" + mod +
+                "'; expected unsafe_blocks_allowed, checked_arithmetic, or unbounded_arithmetic",
               p.span
             )
           )

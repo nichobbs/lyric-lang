@@ -188,7 +188,10 @@ func caseStr(c: in UnionCase): String {
     val parts: List[String] = newList()
     var i = 0
     while i < c.fields.count {
-      val fs = match c.fields[i] { case UFNamed(n, te, _) -> n + ": " + docTypeStr(te); case UFPos(te, _) -> docTypeStr(te) }
+      val fs = match c.fields[i] {
+        case UFNamed(n, te, _) -> n + ": " + docTypeStr(te)
+        case UFPos(te, _) -> docTypeStr(te)
+      }
       parts.add(fs)
       i = i + 1
     }
