@@ -3007,3 +3007,31 @@ test "signatures, interface slots and protected members of imported aliases and 
   assertEqualInt(outcome.exitCode, 0, "imported alias signature exit code")
   assertTrue(Str.contains(outcome.stdout, "2!at73"), "imported alias signature output")
 }
+
+test "a standard-library function only an inherited interface clause calls is linked (ASan)" {
+  // `Str.equalsCaseInsensitive` is reached only through the `requires:` that
+  // `Named`'s `impl` method inherits, which no AST body of the impl spells.
+  val iface = "package Proj.Iface\n" + "import Std.Core\n" + "import Std.String as Str\n" + "pub interface Named {\n" +
+    "  func greet(self: in Self, who: in String): Int\n" +
+    "    requires: Str.equalsCaseInsensitive(who, \"ada\")\n" +
+    "}\n"
+  val app = "package Proj.App\n" + "import Std.Core\n" + "import Std.Console as Console\n" + "import Proj.Iface\n" +
+    "record Greeter { n: Int }\n" +
+    "impl Named for Greeter {\n" +
+    "  func greet(self: in Greeter, who: in String): Int {\n    self.n\n  }\n" +
+    "}\n" +
+    "func main(): Int {\n" +
+    "  val g = Greeter(n = 7)\n" +
+    "  Console.println(\"ok=\" + g.greet(\"ADA\").toString())\n" +
+    "  Console.println(\"unreachable \" + g.greet(\"bob\").toString())\n" +
+    "  0\n" +
+    "}\n"
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(NativeSourcePackage(name = "Proj.App", sources = [app]))
+  pkgs.add(NativeSourcePackage(name = "Proj.Iface", sources = [iface]))
+  val ran = compileAndRunProject(pkgs)
+  assertTrue(Str.contains(ran.stdout, "ok=7"), "the inherited clause holds: " + ran.stdout + ran.stderr)
+  assertTrue(ran.exitCode != 0, "the inherited clause rejects a wrong argument")
+  assertTrue(Str.contains(ran.stderr, "PreconditionViolated"), "message: " + ran.stderr)
+  assertFalse(Str.contains(ran.stdout, "unreachable"), "the body did not run")
+}

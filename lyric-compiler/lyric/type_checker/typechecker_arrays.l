@@ -685,52 +685,6 @@ pub func checkArrayByRefArg(
   }
 }
 
-/// The temporaries an overflow-checked compound assignment to an array
-/// element binds (D163): only the index of each level (and an impure record
-/// the array is a field of), never the array, which a native `val` would copy.
-pub func arrayCompoundTemps(
-  sc: in Scope,
-  tbl: in SymbolTable,
-  sigs: in Map[String, ResolvedSignature],
-  target: in Expr,
-  span: in Span,
-): Option[CompoundTemps] {
-  val scratch: List[Diagnostic] = newList()
-  match target.kind {
-    case EIndex(recv, _) -> {
-      val rt = inferExpr(sc, tbl, sigs, scratch, recv)
-      if not isStorageType(rt) {
-        return None
-      }
-      // The array chain's root: `c.hits` in `c.hits[i][j]`.
-      var root = recv
-      var going = true
-      while going {
-        match root.kind {
-          case EIndex(inner, _) -> {
-            root = inner
-          }
-          case EParen(inner) -> {
-            root = inner
-          }
-          case _ -> {
-            going = false
-          }
-        }
-      }
-      var rootRecvType: Option[TypeExpr] = None
-      match root.kind {
-        case EMember(owner, _) -> if not isOverflowPureTarget(owner) {
-          rootRecvType = typeExprForRef(tbl, inferExpr(sc, tbl, sigs, scratch, owner), span)
-        }
-        case _ -> ()
-      }
-      Some(value = CompoundTemps(recvType = rootRecvType, indexType = None, arrayChain = true))
-    }
-    case _ -> None
-  }
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // The zero value (T0156).
 // ─────────────────────────────────────────────────────────────────────────────

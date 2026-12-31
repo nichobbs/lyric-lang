@@ -1677,7 +1677,7 @@ pub func compileToMsilWithVersion(
   val fnRefFile = moduleValInitFuncsMsil(weavedFile)
   val liftedWithErased = pipeCBindingsToFuncs(fnRefFile)
   // A package builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
-  val liftedFile = pipeDropRangeHelpers(pipeCBindingsToFuncs(pipeDropErasedOwnMembers(fnRefFile)))
+  val liftedFile = pipeCBindingsToFuncs(pipeDropErasedOwnMembers(fnRefFile))
 
   // Pre-scan the AST to assign deterministic MethodDef / FieldDef tokens for
   // same-package types and functions.  The async pre-scan inside it types the
@@ -2575,7 +2575,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val fnRefPkgFile = moduleValInitFuncsMsil(weaved)
     val liftedWithErased = pipeCBindingsToFuncs(fnRefPkgFile)
     // A package builds no erased member for an in-body method with type parameters of its own (D1485); its contract keeps the member.
-    val lifted = pipeDropRangeHelpers(pipeCBindingsToFuncs(pipeDropErasedOwnMembers(fnRefPkgFile)))
+    val lifted = pipeCBindingsToFuncs(pipeDropErasedOwnMembers(fnRefPkgFile))
     // #6547: key every token this pre-scan registers by the package's OWN
     // `package X` declaration, not `perPkgNames[li]` (the caller-supplied
     // `ProjectPackagePayload.name`/label).  `codegenMPackage` independently

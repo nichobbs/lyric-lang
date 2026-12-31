@@ -22,9 +22,9 @@
 //!
 //! 2. The type checker records every construction of such a type — a
 //!    constructor call or a `.copy(...)` — keyed by span, with the checker
-//!    path to call (`SymbolTable.invariantCtorSites`).  After `.copy`
-//!    desugaring, `wrapInvariantConstructions` rewrites each recorded
-//!    construction `T(...)` into `__lyric_checked_T(T(...))`.
+//!    path to call (`SymbolTable.invariantCtorSites`).  `Lyric.Tir.Build`
+//!    builds each recorded construction `T(...)` as
+//!    `__lyric_checked_T(T(...))`.
 //!
 //! Protected-type invariants are handled separately by `elaborateItem`
 //! (checked when each entry returns).
@@ -383,41 +383,6 @@ func escapeStringLiteral(s: in String): String {
     i = i + 1
   }
   res
-}
-
-// ─── Pass 2: construction wrapping ──────────────────────────────────────────
-/// Rewrite every construction the type checker recorded in `sites` (span key
-/// → dotted checker path) into a call through the type's checker.
-pub func wrapInvariantConstructions(file: in SourceFile, sites: in Map[String, String]): SourceFile {
-  if sites.count == 0 {
-    return file
-  }
-  mapExprsInFile(file, { e: Expr -> wrapIfConstruction(e, sites) })
-}
-
-func wrapIfConstruction(e: in Expr, sites: in Map[String, String]): Expr {
-  match e.kind {
-    case ECall(_, _) -> match mapGet(sites, recordCopySiteKey(e.span)) {
-      case Some(checker) -> {
-        val parts = Str.split(checker, ".")
-        val segs: List[String] = newList()
-        var i = 0
-        while i < parts.length {
-          segs.add(parts[i])
-          i = i + 1
-        }
-        val callee = mkExpr(EPath(path = ModulePath(segments = segs, span = e.span)), e.span)
-        val args: List[CallArg] = newList()
-        args.add(CAPositional(expr = e))
-        // Zero-width span: the wrapper must not share the construction's
-        // span key, which later passes use to identify that one call.
-        val wrapSpan = Span(startPos = e.span.startPos, endPos = e.span.startPos)
-        mkExpr(ECall(fn = callee, args = args), wrapSpan)
-      }
-      case None -> e
-    }
-    case _ -> e
-  }
 }
 
 // ─── Pass 3: public-boundary and `inout` re-checks ──────────────────────────

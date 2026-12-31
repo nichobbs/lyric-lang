@@ -2542,7 +2542,7 @@ func typeName(k: in TPrimKind): String {
 }
 
 /// `a op b` on `Int` or `Long` with D163's overflow panic: both operands are on the stack.  The wrapping result is
-/// computed and tested, as the AST path's rewrite does (`contract_elaborator/overflow.l`).
+/// computed and tested.
 func lowerCheckedArith(c: in LCtx, k: in TPrimKind, op: in IntrinsicOp): Unit {
   val ty = match k { case TPLong -> MLong; case _ -> MInt }
   val long = match k { case TPLong -> true; case _ -> false }
@@ -2836,8 +2836,7 @@ func isOrdering(op: in IntrinsicOp): Bool {
 }
 
 /// An operator on two `Byte`s (unsigned values 0..255 on the stack as `int`s), as the AST lowering does it: `+`, `-` and `*` are
-/// computed in an `int` and a result outside 0..255 panics in a checked unit (`arithmetic overflow: Byte addition`, the rewrite
-/// of `contract_elaborator/overflow.l`) or wraps modulo 256 (`conv.u1`, `wrapByteArithMsil`) in an unchecked one; `/` and `%`
+/// computed in an `int` and a result outside 0..255 panics in a checked unit (`arithmetic overflow: Byte addition`) or wraps modulo 256 (`conv.u1`, `wrapByteArithMsil`) in an unchecked one; `/` and `%`
 /// are unsigned and stay in range (D1143).
 func lowerByteArith(c: in LCtx, op: in IntrinsicOp): Unit {
   match op {

@@ -3828,8 +3828,8 @@ func wrapImplicitAwait(env: in BuildEnv, e: in Expr, built: in TExpr): TExpr {
 }
 
 /// A construction of a record or opaque type that declares `invariant:` clauses, as the checker recorded it
-/// (`invariantCtorSites`, keyed by the call's span), is the type's construction checker called on the built value:
-/// the form `Lyric.ContractElaborator.wrapInvariantConstructions` gives it on the AST (#7222, D505).  The checker
+/// (`invariantCtorSites`, keyed by the call's span), is the type's construction checker called on the built value
+/// (#7222, D505).  The checker
 /// is an ordinary function of the declaring package, so the wrap is a direct call.
 func wrapInvariantConstruction(env: in BuildEnv, e: in Expr, built: in TExpr): Option[TExpr] {
   match e.kind {
@@ -5086,8 +5086,8 @@ func buildStmtHere(env: in BuildEnv, s: in Statement): Option[TStmt] {
           // `r += s` is `r = r + s` on a record that derives `Add` (D155): the sum is built as the
           // operator is, at the target's type.
           val tty = match exprTy(env.ctx, t.nodeId) { case Ok(x) -> x; case Err(msg) -> { env.errors.add(msg); return None } }
-          // The target is built twice, as the place assigned and as the left operand, as the AST
-          // lowering reads it twice (`lowerRecordArith`): a target with a side effect would run twice.
+          // The target is built twice, as the place assigned and as the left operand: a target with a
+          // side effect would run twice.
           val sum = Expr(kind = EBinop(op = site.op, lhs = t, rhs = v), span = s.span, nodeId = freshNodeId(env).id)
           env.settled.add(sum.nodeId, tty)
           val ae = Expr(kind = EAssign(target = t, op = AssEq, value = sum), span = s.span, nodeId = freshNodeId(env).id)

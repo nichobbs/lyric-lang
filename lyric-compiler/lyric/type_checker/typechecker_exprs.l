@@ -2563,23 +2563,6 @@ pub func distinctFromPath(tbl: in SymbolTable, t: in Type): Option[String] {
   }
 }
 
-func recordDistinctSite(tbl: in SymbolTable, span: in Span, kind: in String): Unit {
-  val key = recordCopySiteKey(span)
-  if not tbl.distinctOpSites.containsKey(key) {
-    tbl.distinctOpSites.add(key, kind)
-  }
-}
-
-// Derived arithmetic on a distinct type.
-func recordDistinctArith(tbl: in SymbolTable, lhs: in Type, rhs: in Type, span: in Span): Unit {
-  if typeEquiv(lhs, rhs) {
-    match distinctFromPath(tbl, lhs) {
-      case Some(path) -> recordDistinctSite(tbl, span, "arith:" + path)
-      case None -> ()
-    }
-  }
-}
-
 // Derived component-wise arithmetic on a homogeneous numeric record (D155):
 // both operands are one record type that derives `Add` / `Sub`.  The
 // declaration's own shape is checked by `checkRecordArithDerives` (T0152).
@@ -2834,37 +2817,8 @@ pub func overflowTypeName(t: in Type): String {
   }
 }
 
-pub func recordOverflowSite(tbl: in SymbolTable, span: in Span, kind: in String): Unit {
-  val key = recordCopySiteKey(span)
-  if tbl.overflowSites.containsKey(key) {
-    tbl.overflowSites.remove(key)
-  }
-  tbl.overflowSites.add(key, kind)
-}
-
 func isWrappingMethodName(n: in String): Bool {
   n == "wrappingAdd" or n == "wrappingSub" or n == "wrappingMul" or n == "wrappingNeg"
-}
-
-// `+`, `-` or `*` whose result is an overflow-checked integer type (D163).
-func recordOverflowBinop(tbl: in SymbolTable, op: in BinOp, result: in Type, span: in Span): Unit {
-  val opName = match op { case BAdd -> "add"; case BSub -> "sub"; case BMul -> "mul"; case _ -> return }
-  val tn = overflowTypeName(result)
-  if tn.length > 0 {
-    recordOverflowSite(tbl, span, opName + ":" + tn)
-  }
-}
-
-// `==`/`!=` or a derived comparison on two values of one distinct type.
-func recordDistinctCompare(tbl: in SymbolTable, lhs: in Type, rhs: in Type, span: in Span): Unit {
-  // A distinct type holding an array is compared by `recordWrapEq`, which
-  // reads its `.value` and compares the array element by element.
-  if typeEquiv(lhs, rhs) and not isEqWrapperType(tbl, lhs) {
-    match distinctFromPath(tbl, lhs) {
-      case Some(_) -> recordDistinctSite(tbl, span, "cmp")
-      case None -> ()
-    }
-  }
 }
 
 // The `where` marker an arithmetic or relational operator is valid under on a
@@ -2974,7 +2928,6 @@ func inferBinop(
       }
       val lhsOk = isNumericType(lhs) or hasDerive(tbl, "Add", lhs) or tyVarBoundedBy(sc, lhs, "Add")
       if not isNumericType(lhs) and hasDerive(tbl, "Add", lhs) {
-        recordDistinctArith(tbl, lhs, rhs, span)
         recordRecordArith(tbl, lhs, rhs, BAdd, span)
       }
       if not lhsOk {
@@ -3005,7 +2958,6 @@ func inferBinop(
     case BSub -> {
       val lhsOk = isNumericType(lhs) or hasDerive(tbl, "Sub", lhs) or tyVarBoundedBy(sc, lhs, "Sub")
       if not isNumericType(lhs) and hasDerive(tbl, "Sub", lhs) {
-        recordDistinctArith(tbl, lhs, rhs, span)
         recordRecordArith(tbl, lhs, rhs, BSub, span)
       }
       if not lhsOk {
@@ -3032,9 +2984,6 @@ func inferBinop(
     }
     case BMul -> {
       val lhsOk = isNumericType(lhs) or hasDerive(tbl, "Mul", lhs) or tyVarBoundedBy(sc, lhs, "Mul")
-      if not isNumericType(lhs) and hasDerive(tbl, "Mul", lhs) {
-        recordDistinctArith(tbl, lhs, rhs, span)
-      }
       if not lhsOk {
         diag.add(
           errorDiagnostic("T0030", "left operand of arithmetic operator is not numeric (got " + renderType(lhs) + ")", span)
@@ -3059,9 +3008,6 @@ func inferBinop(
     }
     case BDiv -> {
       val lhsOk = isNumericType(lhs) or hasDerive(tbl, "Div", lhs) or tyVarBoundedBy(sc, lhs, "Div")
-      if not isNumericType(lhs) and hasDerive(tbl, "Div", lhs) {
-        recordDistinctArith(tbl, lhs, rhs, span)
-      }
       if not lhsOk {
         diag.add(
           errorDiagnostic("T0030", "left operand of arithmetic operator is not numeric (got " + renderType(lhs) + ")", span)
@@ -3086,9 +3032,6 @@ func inferBinop(
     }
     case BMod -> {
       val lhsOk = isNumericType(lhs) or hasDerive(tbl, "Mod", lhs) or tyVarBoundedBy(sc, lhs, "Mod")
-      if not isNumericType(lhs) and hasDerive(tbl, "Mod", lhs) {
-        recordDistinctArith(tbl, lhs, rhs, span)
-      }
       if not lhsOk {
         diag.add(
           errorDiagnostic("T0030", "left operand of arithmetic operator is not numeric (got " + renderType(lhs) + ")", span)
@@ -3121,7 +3064,6 @@ func inferBinop(
           )
         )
       }
-      recordDistinctCompare(tbl, lhs, rhs, span)
       recordRecordEq(tbl, diag, lhs, rhs, false, span)
       recordArrayEq(tbl, diag, lhs, rhs, false, span)
       recordWrapEq(tbl, diag, lhs, rhs, false, span)
@@ -3137,7 +3079,6 @@ func inferBinop(
           )
         )
       }
-      recordDistinctCompare(tbl, lhs, rhs, span)
       recordRecordEq(tbl, diag, lhs, rhs, true, span)
       recordArrayEq(tbl, diag, lhs, rhs, true, span)
       recordWrapEq(tbl, diag, lhs, rhs, true, span)
@@ -3156,7 +3097,6 @@ func inferBinop(
           )
         )
       }
-      recordDistinctCompare(tbl, lhs, rhs, span)
       TyPrim(pt = PtBool)
     }
     case BLte -> {
@@ -3172,7 +3112,6 @@ func inferBinop(
           )
         )
       }
-      recordDistinctCompare(tbl, lhs, rhs, span)
       TyPrim(pt = PtBool)
     }
     case BGt -> {
@@ -3188,7 +3127,6 @@ func inferBinop(
           )
         )
       }
-      recordDistinctCompare(tbl, lhs, rhs, span)
       TyPrim(pt = PtBool)
     }
     case BGte -> {
@@ -3204,7 +3142,6 @@ func inferBinop(
           )
         )
       }
-      recordDistinctCompare(tbl, lhs, rhs, span)
       TyPrim(pt = PtBool)
     }
     case BAnd -> {
@@ -3781,9 +3718,8 @@ func isNumericPrimType(t: in Type): Bool {
 // bit as a sign: the `UInt` is zero-extended to a `ULong` first (a lossless
 // widening, whose pattern is a non-negative `Long`).  A `ULong` shares the
 // 64-bit representation of `Long`, so its `toLong` (checked: it panics above
-// `Long.MaxValue`), `toDouble` and `toFloat` (the unsigned value) are recorded
-// as overflow sites that `Lyric.ContractElaborator.lowerOverflowChecks`
-// lowers to plain `Long` operations on every target (#8450).
+// `Long.MaxValue`), `toDouble` and `toFloat` (the unsigned value) are
+// rewritten on the typed IR (`Lyric.Tir.Unsigned`, #8450).
 func noteUnsignedSourceConversion(
   tbl: in SymbolTable,
   diag: in List[Diagnostic],
@@ -3797,12 +3733,6 @@ func noteUnsignedSourceConversion(
       recordWideningSite(tbl, TyPrim(pt = PtULong), rt, recvE, false)
     }
     return true
-  }
-  if isPrimOf(rt, PtULong) and (mname == "toLong" or mname == "toDouble" or mname == "toFloat") {
-    // The lowering's own conversions on the `Long` it binds are plain ones.
-    if callSpan.startPos.offset != callSpan.endPos.offset {
-      recordOverflowSite(tbl, callSpan, "ulong:" + mname)
-    }
   }
   true
 }
@@ -20658,18 +20588,6 @@ func inferExprCore(
         case None -> ()
       }
       val prefixT = inferPrefix(diag, op, it, e.span)
-      // Negating a non-literal `Int` / `Long` overflows on its minimum value
-      // (D163).  A negated literal is folded at its own type.
-      match op {
-        case PreNeg -> {
-          val tn = overflowTypeName(prefixT)
-          val isLit = match inner.kind { case ELiteral(_) -> true; case _ -> false }
-          if (tn == "Int" or tn == "Long") and not isLit {
-            recordOverflowSite(tbl, e.span, "neg:" + tn)
-          }
-        }
-        case _ -> ()
-      }
       prefixT
     }
 
@@ -20716,7 +20634,6 @@ func inferExprCore(
         }
         case _ -> ()
       }
-      recordOverflowBinop(tbl, op, binT, e.span)
       val signSensitive = match op {
         case BLt -> true
         case BLte -> true
@@ -20934,8 +20851,7 @@ func inferExprCore(
       }
       // `.wrappingAdd(y)` / `.wrappingSub(y)` / `.wrappingMul(y)` /
       // `.wrappingNeg()` on an integer: the arithmetic wraps whatever the
-      // build profile (D163).  Lowered to the plain operator by
-      // `Lyric.ContractElaborator.lowerOverflowChecks`.
+      // build profile (D163).
       match fn.kind {
         case EMember(wRecv, wName) -> if isWrappingMethodName(wName) {
           val wt = match cachedRecvType { case Some(t) -> t; case None -> inferExpr(sc, tbl, sigs, diag, wRecv) }
@@ -20965,7 +20881,6 @@ func inferExprCore(
                 )
               }
             }
-            recordOverflowSite(tbl, e.span, "wrap:" + tn)
             recordBuiltinCallee(tbl, e.nodeId, builtinRecvHead(wt) + "." + wName)
             return wt
           }

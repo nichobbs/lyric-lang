@@ -3,9 +3,8 @@
 //! A record whose fields all have one numeric type may derive `Add` and
 //! `Sub`; `a + b` and `a - b` then apply field by field to two values of that
 //! record type, and `a += b` / `a -= b` assign the result.  The checker
-//! records each such operator and `Lyric.ContractElaborator.lowerRecordArith`
-//! rewrites it before any backend runs, so these cases pin the same behaviour
-//! on every target.
+//! records each such operator and the typed IR lowers it, so these cases pin
+//! the same behaviour on every target.
 //!
 //!   lyric test --target dotnet lyric-compiler/lyric/record_arith_self_test.l
 //!   lyric test --target jvm    lyric-compiler/lyric/record_arith_self_test.l

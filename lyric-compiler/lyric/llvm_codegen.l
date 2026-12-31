@@ -9196,15 +9196,12 @@ func instanceTypeHasBarrier(maps: in TirUnitMaps, fsym: in Int): Bool {
   false
 }
 
-/// `__lyric_str_N` and `__lyric_range_N`: the numbered helpers appended to the AST after the TIR is built.  A
+/// `__lyric_str_N`: the numbered helpers appended to the AST after the TIR is built.  A
 /// monomorphised renderer (`__lyric_str_<mangled instance>`) is a typed function of the TIR with a body, so only the
 /// all-digit suffix names the AST-only helper.
 func isAstOnlyHelperName(name: in String): Bool {
-  val prefix = if Str.startsWith(name, "__lyric_str_") {
-    "__lyric_str_"
-  } else if Str.startsWith(name, "__lyric_range_") {
-    "__lyric_range_"
-  } else {
+  val prefix = "__lyric_str_"
+  if not Str.startsWith(name, prefix) {
     return false
   }
   if name.length == prefix.length {
@@ -10076,10 +10073,9 @@ pub func codegenNativeBundle(
         fi = fi + 1
         continue
       }
-      // The helpers the checker (`__lyric_str_N`, structural `toString`, D282) and the contract elaborator
-      // (`__lyric_range_N`, #8031) append to the AST after the TIR is built have no TIR body and no caller: the TIR
-      // carries the rendering and the range check as nodes at the use (D1093, `CvRangeCheck`).  They are not emitted,
-      // so a stray reference to one is a link error, never a silent success.
+      // The helpers the checker (`__lyric_str_N`, structural `toString`, D282) appends to the AST after the TIR is
+      // built have no TIR body and no caller: the TIR carries the rendering as nodes at the use (D1093).  They are not
+      // emitted, so a stray reference to one is a link error, never a silent success.
       if isAstOnlyHelperName(fn.name) {
         fi = fi + 1
         continue
