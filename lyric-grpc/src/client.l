@@ -1231,8 +1231,9 @@ pub func halfClose(call: in GrpcCall): Unit {
 
 /// The next response message: `Ok(Some)` per message, `Ok(None)` at a clean
 /// end, `Err` with the call's final status otherwise (once; later reads are
-/// `Ok(None)`). After `closeCall` on a call that had not ended, `Err(Cancelled)`. Blocks until a message, the end or a failure arrives, which a
-/// deadline, `cancelCall` and a lost connection all guarantee.
+/// `Ok(None)`). After `closeCall` on a call that had not ended,
+/// `Err(Cancelled)`. Blocks until a message, the end or a failure arrives,
+/// which a deadline, `cancelCall` and a lost connection all guarantee.
 pub func receiveMessage(call: in GrpcCall): Result[Option[slice[Byte]], GrpcStatus] {
   match lookupCallRpc(call) {
     case None -> endedRead(Types.callCloseFlag(call))
