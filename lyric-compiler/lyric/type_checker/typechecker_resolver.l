@@ -1100,7 +1100,7 @@ func resolveTypePath(
   // was imported.  Fall through to primitive check, then T0014.
   val last = path.segments[path.segments.count - 1]
   // A multi-segment path names its owning package EXPLICITLY — either
-  // written literally, or flattened by `Lyric.AliasRewriter` from
+  // written literally, or expanded by the checker from
   // `import X as Y` + `Y.Type`.  When `symTableTryFindOne`'s scope-priority
   // tie-break below would pick a symbol from a DIFFERENT package (it prefers
   // the CURRENT package's own same-short-name symbol — correct only for a
