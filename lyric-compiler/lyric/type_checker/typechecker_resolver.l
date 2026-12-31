@@ -670,7 +670,8 @@ func resolveAliasRhs(
 
 // The target of the alias `sym` declares, read in the scope of the package
 // that declares it: `import P.{Apply}` brings the alias, not the names its
-// target uses (#8894).
+// target uses (#8894).  A generic alias's target is read with its parameters
+// bound, then the arguments written at the use replace them (#10530).
 func resolveAliasDecl(
   tbl: in SymbolTable,
   ctx: in GenericContext,
@@ -681,10 +682,56 @@ func resolveAliasDecl(
   args: in List[Type],
   span: in Span,
 ): Type {
+  val names = extractGenericNames(decl.generics)
+  if names.count > 0 and args.count != names.count {
+    diag.add(
+      errorDiagnostic(
+        "T0270",
+        "type alias '" + decl.name + "' takes " + toString(names.count) + " type argument(s) but " + toString(args.count) +
+          " are given",
+        span
+      )
+    )
+    return tyErrorFor(diag)
+  }
   val saved = enterDeclaringScopeIfForeign(tbl, sym)
-  val result = resolveAliasRhs(tbl, ctx, diag, decl, depth, args, span)
+  val result = if names.count == 0 {
+    resolveAliasRhs(tbl, ctx, diag, decl, depth, args, span)
+  } else {
+    val owner = sym.originPackage + "." + decl.name
+    val aliasCtx = newGenericContext()
+    gctxPushOwned(aliasCtx, names, owner)
+    val noArgs: List[Type] = newList()
+    val target = resolveGenericAliasRhs(tbl, aliasCtx, diag, decl, depth, noArgs, span)
+    val owners: List[String] = newList()
+    for _ in names {
+      owners.add(owner)
+    }
+    substituteTyParamsOwned(target, names, owners, args)
+  }
   restoreScope(tbl, saved)
   result
+}
+
+// `resolveAliasRhs` for a generic alias, whose target may be one of its own
+// parameters (`alias Id[T] = T`).
+func resolveGenericAliasRhs(
+  tbl: in SymbolTable,
+  ctx: in GenericContext,
+  diag: in List[Diagnostic],
+  decl: in TypeAliasDecl,
+  depth: in Int,
+  args: in List[Type],
+  span: in Span,
+): Type {
+  match decl.rhs.kind {
+    case TRef(path) -> if path.segments.count == 1 and gctxIsTypeParam(ctx, path.segments[0]) {
+      resolveType(tbl, ctx, diag, decl.rhs)
+    } else {
+      resolveAliasRhs(tbl, ctx, diag, decl, depth, args, span)
+    }
+    case _ -> resolveAliasRhs(tbl, ctx, diag, decl, depth, args, span)
+  }
 }
 
 // The `TyUser` for `sym` when it is a concrete type symbol, else `None`.
