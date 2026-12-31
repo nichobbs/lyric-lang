@@ -2344,34 +2344,6 @@ func fileImportsStdString(file: in SourceFile): Bool {
   false
 }
 
-// The JVM paths of the packages `whole` reaches through their own whole imports,
-// transitively, excluding `whole` itself.  `importsOf` holds the whole imports of the
-// restored packages, whose sources declare none (docs/01 §9.2, D141).
-pub func transitiveImportPathsJvm(importsOf: in Map[String, List[String]], whole: in List[String]): String {
-  val seen: List[String] = newList()
-  for w in whole {
-    seen.add(w)
-  }
-  var paths = ""
-  var qi = 0
-  while qi < seen.count {
-    match mapGet(importsOf, seen[qi]) {
-      case Some(lst) -> {
-        for r in lst {
-          if not seen.contains(r) {
-            seen.add(r)
-            val path = r.replace(".", "/")
-            paths = if paths.length == 0 { path } else { paths + "," + path }
-          }
-        }
-      }
-      case None -> ()
-    }
-    qi = qi + 1
-  }
-  paths
-}
-
 // Registers the module-level `val` `decl` of package `owner` under `val:`-prefixed keys, typed as its static field.
 func freeSigTypes(sigs: in Option[JvmHeaders], owner: in String, decl: in FunctionDecl): JvmSigTypes {
   // A C callback trampoline is synthesised from the `extern func` (D158): its signature is that of the callback
@@ -2694,34 +2666,6 @@ pub func collectFileSigs(
         if not into.containsKey(scopedAkey) {
           into.add(scopedAkey, sig)
         }
-        // Bare key kept for unqualified intra-package calls (first-wins on
-        // collision, matching pre-1680 behaviour for compatibility) — but ONLY
-        // for a function legally callable from another package (an explicit
-        // `pub`/`internal` modifier, #6853). A package-private function
-        // (`visibility == None`) is reachable only within its own declaring
-        // package, and that same-package path is now covered by the scoped
-        // key above; registering it here too would let an unscoped bare call
-        // from an UNRELATED, unimported package silently resolve to it — a
-        // candidate the type checker's own `checkImportedVisibility`/T0097
-        // gate would reject — mirroring the MSIL fix for the identical gap
-        // (the visibility gate MSIL's former bundle-wide name map had, #6851).
-        val bundleCallable = match decl.visibility { case Some(_) -> true; case None -> false }
-        // Another package's bare-name overlay never re-points at a
-        // package-private function (`Jvm.Bridge.overlayOwnerNamesJvm`): the
-        // marker names the private overload's arity, and a name-only marker
-        // counts only while no overload of the name is exported.
-        val privateArityKey = owner + "/~private~" + decl.name + "@" + toString(decl.params.count)
-        val privateNameKey = owner + "/~privname~" + decl.name
-        val publicNameKey = owner + "/~public~" + decl.name
-        if not bundleCallable and not into.containsKey(privateArityKey) {
-          into.add(privateArityKey, sig)
-        }
-        if not bundleCallable and not into.containsKey(privateNameKey) {
-          into.add(privateNameKey, sig)
-        }
-        if bundleCallable and not into.containsKey(publicNameKey) {
-          into.add(publicNameKey, sig)
-        }
         // A function, dot-named ones included, is called by its site, its
         // package-scoped key or its qualified key, so it has no bundle-wide bare
         // key (`siteDotNamedSigJvm`, `resolveGeneralFuncSig`).  Only a wire's
@@ -3036,12 +2980,11 @@ pub func collectFileSigs(
         // Register module-level `val`s so a consumer package's bare
         // reference emits `getstatic <owner>.<name>` instead of the silent
         // `aconst_null` fallback (docs/59 §4.4).  Registered under
-        // `val:`-prefixed keys: the bare `val:<name>` key is import-aware
-        // (`importAwareRegistry`), `<owner>/val:<name>` is the qualified form.
+        // `val:`-prefixed keys: the bare `val:<name>` key and the qualified
+        // `<owner>/val:<name>` form.
         registerModuleValSig(decl, owner, sigs, into)
       }
       case IEnum(decl) -> {
-        val enumExported = match file.items[i].visibility { case Some(_) -> true; case None -> false }
         // Enum-case value/pattern resolution (docs/59 §4.4): register each
         // variant under the type-scoped `enumty:<Enum>.<Case>` key and the bare
         // `enumcase:<Case>` key (plus its `<owner>/`-qualified form so the
@@ -3090,12 +3033,8 @@ pub func collectFileSigs(
             into.add(etkey, esig)
           }
           // The bare `enumty:` key is bundle-global first-wins, so two
-          // packages each declaring an enum with the SAME type name (the
-          // stdlib's `Std.Log.LogLevel` and a library's own
-          // `Std.Logging.LogLevel`) would share it. The `<owner>/`-qualified
-          // form lets the bridge's reachability view (`importAwareRegistry`)
-          // re-point the bare key at the enum the file actually sees, as it
-          // does for `enumcase:`.
+          // packages each declaring an enum with the same type name share it:
+          // the `<owner>/`-qualified form tells them apart.
           val eqtkey = owner + "/" + etkey
           if not into.containsKey(eqtkey) {
             into.add(eqtkey, esig)
@@ -3137,10 +3076,6 @@ pub func collectFileSigs(
           val eqkey = owner + "/enumcase:" + ecn
           if not into.containsKey(eqkey) {
             into.add(eqkey, esig)
-          }
-          val privateCaseKey = owner + "/~privname~enumcase:" + ecn
-          if not enumExported and not into.containsKey(privateCaseKey) {
-            into.add(privateCaseKey, esig)
           }
           eci = eci + 1
         }
