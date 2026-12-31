@@ -19,7 +19,7 @@ import Lyric.Discovery as Disc
 import Lyric.Manifest as Mf
 import Lyric.Iface.{Iface}
 import Lyric.Symbols.{DefPathInterner}
-import Lyric.VerifierIface.{InterfaceContracts, interfaceContractsOf}
+import Lyric.VerifierIface.{InterfaceContracts, interfaceContractsOf, isCaseRef}
 import Std.File as File
 import Std.Path as Path
 import Std.String as Str
@@ -356,6 +356,8 @@ pub record ScopeDecls {
   /// The names of the functions that declare a `requires:`.  A call of one
   /// whose contract the verifier cannot apply fails closed (#10383).
   pub withPre: List[String] = newList()
+  /// The names of the module-level `val`s and `const`s, which a bare case name may be read as instead (#10583).
+  pub values: List[String] = newList()
 }
 
 /// A function's name and how many parameters it declares.
@@ -475,7 +477,7 @@ func appendScopeDecls(acc: in ScopeDecls, file: in SourceFile): Unit {
         if declaresRequires(fn) {
           acc.withPre.add(fn.name)
         }
-        match importedCallee(fn) {
+        match importedCallee(withCaseRefs(fn)) {
           case Some(d) -> if isPublicItem(it) { acc.callees.add(d) } else { acc.privateCallees.add(d) }
           case None -> ()
         }
@@ -484,6 +486,8 @@ func appendScopeDecls(acc: in ScopeDecls, file: in SourceFile): Unit {
       case IExposedRec(_) -> acc.typeItems.add(it)
       case IOpaque(_) -> acc.typeItems.add(it)
       case IDistinctType(_) -> acc.typeItems.add(it)
+      case IConst(d) -> acc.values.add(d.name)
+      case IVal(d) -> match simpleBindingName(d.pattern) { case Some(n) -> acc.values.add(n); case None -> () }
       case _ -> ()
     }
   }
@@ -653,8 +657,8 @@ func withLiteralDefaults(fn: in FunctionDecl): FunctionDecl {
 func foreignNamePredicate(names: in List[String]): (Expr) -> Bool {
   { e: Expr ->
     match e.kind {
-      case EPath(path) -> not names.contains(path.segments[0])
-      case ECall(callee, _) -> match callee.kind { case EPath(_) -> true; case _ -> false }
+      case EPath(path) -> not isCaseRef(path) and not names.contains(path.segments[0])
+      case ECall(callee, _) -> match callee.kind { case EPath(path) -> not isCaseRef(path); case _ -> false }
       case _ -> false
     }
   }
@@ -801,6 +805,9 @@ func mergeScopeDecls(acc: in ScopeDecls, more: in ScopeDecls): Unit {
   }
   for n in more.withPre {
     acc.withPre.add(n)
+  }
+  for n in more.values {
+    acc.values.add(n)
   }
   for n in more.imports {
     if not acc.imports.contains(n) {

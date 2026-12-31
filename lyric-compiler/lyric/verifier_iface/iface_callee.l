@@ -44,12 +44,14 @@ pub record InterfaceContracts {
   /// The names of the public functions with a `requires:` clause (or a contract not recorded): a call of one
   /// the verifier cannot apply fails closed (#10383).
   pub withPre: List[String] = newList()
-  /// The `pub` records the verifier may model, as source declarations (#10383).
+  /// The `pub` records, unions and enums the verifier may model, as source declarations (#10383, #10583).
   pub records: List[Item] = newList()
   /// The methods of `records`, as `Record.method`, whose postcondition a proof-required caller may not assume.
   pub untrustedMethods: List[String] = newList()
   /// The names of every type the package declares.
   pub typeNames: List[String] = newList()
+  /// Every union and enum case name the package declares, once per declaration.
+  pub caseNames: List[String] = newList()
   /// It re-exports other packages (`pub use`), so it may offer names this list does not have.
   pub reexportsOthers: Bool = false
 }
@@ -240,10 +242,12 @@ func conversionIsTransparent(k: in ConvKind): Bool {
   }
 }
 
-func exprsToAst(es: in List[TExpr], names: in Map[Int, String]): Option[List[Expr]] {
+func exprsToAst(
+  es: in List[TExpr], names: in Map[Int, String], caseOf: in (SymbolId) -> Option[CaseName]
+): Option[List[Expr]] {
   val res: List[Expr] = newList()
   for e in es {
-    match exprToAst(e, names) {
+    match exprToAst(e, names, caseOf) {
       case Some(x) -> res.add(x)
       case None -> return None
     }
@@ -257,6 +261,7 @@ func quantifierToAst(
   wh: in Option[TExpr],
   body: in TExpr,
   names: in Map[Int, String],
+  caseOf: in (SymbolId) -> Option[CaseName],
 ): Option[Expr] {
   val bs: List[PropertyBinder] = newList()
   for b in binders {
@@ -270,10 +275,15 @@ func quantifierToAst(
   }
   var guard: Option[Expr] = None
   match wh {
-    case Some(w) -> match exprToAst(w, names) { case Some(g) -> { guard = Some(value = g) }; case None -> return None }
+    case Some(w) -> match exprToAst(w, names, caseOf) {
+      case Some(g) -> {
+        guard = Some(value = g)
+      }
+      case None -> return None
+    }
     case None -> ()
   }
-  val bd = match exprToAst(body, names) { case Some(x) -> x; case None -> return None }
+  val bd = match exprToAst(body, names, caseOf) { case Some(x) -> x; case None -> return None }
   if isForall {
     Some(value = mkExpr(EForall(binders = bs, whereExpr = guard, body = bd, bodyForm = QBodyBraced)))
   } else {
@@ -283,7 +293,7 @@ func quantifierToAst(
 
 /// A recorded clause as a parser expression over the parameters' names, or `None` for a form with no
 /// source equivalent the verifier translates.
-pub func exprToAst(e: in TExpr, names: in Map[Int, String]): Option[Expr] {
+pub func exprToAst(e: in TExpr, names: in Map[Int, String], caseOf: in (SymbolId) -> Option[CaseName]): Option[Expr] {
   match e.kind {
     case XLit(l) -> litToExpr(l, e.ty)
     case XLocal(l) -> match mapGet(names, l.id) {
@@ -291,21 +301,41 @@ pub func exprToAst(e: in TExpr, names: in Map[Int, String]): Option[Expr] {
       case None -> None
     }
     case XResult -> Some(value = mkExpr(EResult))
-    case XOld(inner) -> match exprToAst(inner, names) {
+    case XOld(inner) -> match exprToAst(inner, names, caseOf) {
       case Some(x) -> Some(value = mkExpr(EOld(inner = x)))
       case None -> None
     }
-    case XField(recv, f) -> match exprToAst(recv, names) {
+    case XField(recv, f) -> match exprToAst(recv, names, caseOf) {
       case Some(x) -> Some(value = mkExpr(EMember(receiver = x, memberName = f.name)))
       case None -> None
     }
-    case XConvert(k, inner) -> if conversionIsTransparent(k) { exprToAst(inner, names) } else { None }
+    case XConstruct(sym, fields) -> match caseOf(sym) {
+      case Some(c) -> {
+        val path = mkExpr(EPath(path = caseRefPath(c.typeName, c.caseName, ifaceSpan())))
+        if fields.count == 0 {
+          Some(value = path)
+        } else {
+          match exprsToAst(fields, names, caseOf) {
+            case Some(xs) -> {
+              val args: List[CallArg] = newList()
+              for x in xs {
+                args.add(CAPositional(expr = x))
+              }
+              Some(value = mkExpr(ECall(fn = path, args = args)))
+            }
+            case None -> None
+          }
+        }
+      }
+      case None -> None
+    }
+    case XConvert(k, inner) -> if conversionIsTransparent(k) { exprToAst(inner, names, caseOf) } else { None }
     case XIf(c, t, el) -> {
-      val ce = match exprToAst(c, names) { case Some(x) -> x; case None -> return None }
-      val te = match exprToAst(t, names) { case Some(x) -> x; case None -> return None }
+      val ce = match exprToAst(c, names, caseOf) { case Some(x) -> x; case None -> return None }
+      val te = match exprToAst(t, names, caseOf) { case Some(x) -> x; case None -> return None }
       var ee: Option[ExprOrBlock] = None
       match el {
-        case Some(x) -> match exprToAst(x, names) {
+        case Some(x) -> match exprToAst(x, names, caseOf) {
           case Some(y) -> {
             ee = Some(value = EOBExpr(expr = y))
           }
@@ -316,14 +346,14 @@ pub func exprToAst(e: in TExpr, names: in Map[Int, String]): Option[Expr] {
       Some(value = mkExpr(EIf(cond = ce, thenBranch = EOBExpr(expr = te), elseBranch = ee, thenForm = true)))
     }
     case XShort(op, lhs, rhs) -> {
-      val l = match exprToAst(lhs, names) { case Some(x) -> x; case None -> return None }
-      val r = match exprToAst(rhs, names) { case Some(x) -> x; case None -> return None }
+      val l = match exprToAst(lhs, names, caseOf) { case Some(x) -> x; case None -> return None }
+      val r = match exprToAst(rhs, names, caseOf) { case Some(x) -> x; case None -> return None }
       val bo = match op { case ShAnd -> BAnd; case ShOr -> BOr; case ShImplies -> BImplies; case ShCoalesce -> BCoalesce }
       Some(value = mkExpr(EBinop(op = bo, lhs = l, rhs = r)))
     }
     case XIndex(recv, idx, _) -> {
-      val r = match exprToAst(recv, names) { case Some(x) -> x; case None -> return None }
-      val i = match exprToAst(idx, names) { case Some(x) -> x; case None -> return None }
+      val r = match exprToAst(recv, names, caseOf) { case Some(x) -> x; case None -> return None }
+      val i = match exprToAst(idx, names, caseOf) { case Some(x) -> x; case None -> return None }
       val ix: List[Expr] = newList()
       ix.add(i)
       Some(value = mkExpr(EIndex(receiver = r, indices = ix)))
@@ -336,7 +366,7 @@ pub func exprToAst(e: in TExpr, names: in Map[Int, String]): Option[Expr] {
           case _ -> return None
         }
       }
-      val xs = match exprsToAst(operands, names) { case Some(x) -> x; case None -> return None }
+      val xs = match exprsToAst(operands, names, caseOf) { case Some(x) -> x; case None -> return None }
       match op {
         case IoNeg -> if xs.count == 1 { Some(value = mkExpr(EPrefix(op = PreNeg, operand = xs[0]))) } else { None }
         case IoNot -> if xs.count == 1 { Some(value = mkExpr(EPrefix(op = PreNot, operand = xs[0]))) } else { None }
@@ -350,9 +380,51 @@ pub func exprToAst(e: in TExpr, names: in Map[Int, String]): Option[Expr] {
         }
       }
     }
-    case XForall(binders, wh, body) -> quantifierToAst(true, binders, wh, body, names)
-    case XExists(binders, wh, body) -> quantifierToAst(false, binders, wh, body, names)
+    case XForall(binders, wh, body) -> quantifierToAst(true, binders, wh, body, names, caseOf)
+    case XExists(binders, wh, body) -> quantifierToAst(false, binders, wh, body, names, caseOf)
     case _ -> None
+  }
+}
+
+// The first segment of a canonical case reference, which no source can spell.
+func caseRefHead(): String {
+  "!case"
+}
+
+/// The reference a contract of another package names a case by: `!case.<Type>.<Case>` (#10583).
+pub func caseRefPath(typeName: in String, caseName: in String, span: in Span): ModulePath {
+  val segs: List[String] = newList()
+  segs.add(caseRefHead())
+  segs.add(typeName)
+  segs.add(caseName)
+  ModulePath(segments = segs, span = span)
+}
+
+pub func isCaseRef(path: in ModulePath): Bool {
+  path.segments.count == 3 and path.segments[0] == caseRefHead()
+}
+
+/// A union or enum case by the name of its type and its own.
+pub record CaseName {
+  pub typeName: String
+  pub caseName: String
+}
+
+// The cases of the unions and enums of `i`, by def-path key: what a clause's constructed value names.
+func casesOf(i: in Iface): Map[String, CaseName] {
+  val res: Map[String, CaseName] = newMap()
+  for d in i.decls {
+    if (d.kind == IfKUnionCase or d.kind == IfKEnumCase) and d.path.segments.count == 2 {
+      res.add(defPathKey(d.path), CaseName(typeName = d.path.segments[0], caseName = d.path.segments[1]))
+    }
+  }
+  res
+}
+
+func caseNameOf(it: in DefPathInterner, cases: in Map[String, CaseName], sym: in SymbolId): Option[CaseName] {
+  match defPathKeyOf(it, sym) {
+    case Some(key) -> mapGet(cases, key)
+    case None -> None
   }
 }
 
@@ -372,7 +444,10 @@ func declName(d: in IfDecl): String {
 /// with a complete contract over types the verifier admits.
 // `outer` names the type parameters of the record a method is declared in.
 func functionOfDecl(
-  d: in IfDecl, naming: in (SymbolId) -> Option[String], outer: in (SymbolId, Int) -> Option[String]
+  d: in IfDecl,
+  naming: in (SymbolId) -> Option[String],
+  outer: in (SymbolId, Int) -> Option[String],
+  caseOf: in (SymbolId) -> Option[CaseName],
 ): Option[FunctionDecl] {
   match d.detail {
     case IfDFunc(tps, ps, ret, isAsync, _, isPure, isGenerator) -> {
@@ -415,7 +490,7 @@ func functionOfDecl(
             ty = te,
             // A default over constants alone is what a call that leaves the argument out passes (#10383); one
             // that names anything has no expression here, so such a call fails closed.
-            dflt = match ps[k].dflt { case Some(e) -> exprToAst(e, newMap()); case None -> None },
+            dflt = match ps[k].dflt { case Some(e) -> exprToAst(e, newMap(), caseOf); case None -> None },
             annotations = newList(),
             span = ifaceSpan()
           )
@@ -425,13 +500,13 @@ func functionOfDecl(
       val rt = match tyToTypeExpr(ret, tparams, naming) { case Some(t) -> t; case None -> return None }
       val clauses: List[ContractClause] = newList()
       for cl in c.pre {
-        match exprToAst(cl.expr, names) {
+        match exprToAst(cl.expr, names, caseOf) {
           case Some(x) -> clauses.add(CCRequires(expr = x, span = ifaceSpan()))
           case None -> return None
         }
       }
       for cl in c.post {
-        match exprToAst(cl.expr, names) {
+        match exprToAst(cl.expr, names, caseOf) {
           case Some(x) -> clauses.add(CCEnsures(expr = x, span = ifaceSpan()))
           case None -> ()
         }
@@ -513,9 +588,11 @@ pub func interfaceContractsOf(i: in Iface, it: in DefPathInterner): InterfaceCon
   val named: Map[String, String] = newMap()
   val records = modelledRecords(i, it, named)
   val naming = { sym: SymbolId -> recordNameOf(it, named, sym) }
+  val cases = casesOf(i)
+  val caseOf = { sym: SymbolId -> caseNameOf(it, cases, sym) }
   for d in i.decls {
     if d.kind == IfKFunc {
-      match functionOfDecl(d, naming, noOuterParams()) {
+      match functionOfDecl(d, naming, noOuterParams(), caseOf) {
         case Some(fn) -> {
           res.callees.add(fn)
           if not untrusted.containsKey(fn.name) and not res.trusted.contains(fn.name) {
@@ -532,7 +609,12 @@ pub func interfaceContractsOf(i: in Iface, it: in DefPathInterner): InterfaceCon
       types.add(d.path.segments[0])
     }
   }
+  val caseNames: List[String] = newList()
+  for k in mapKeys(cases) {
+    caseNames.add(cases[k].caseName)
+  }
   res.copy(
+    caseNames = caseNames,
     records = records,
     untrustedMethods = untrustedMethods,
     typeNames = types,
@@ -564,15 +646,19 @@ func recordNameOf(it: in DefPathInterner, named: in Map[String, String], sym: in
   }
 }
 
-// The `pub` records of `i` the verifier may model, as source declarations, and their def-path keys in `named`:
+// The `pub` records, unions and enums of `i` the verifier may model, as source declarations, and their def-path keys in `named`:
 // fields of primitive types, their own type parameters or other such records, literal or no defaults, methods
-// whose signatures and preconditions have source equivalents, and no other members.  An invariant must have a
+// whose signatures and preconditions have source equivalents, and no other members; unions and enums without
+// type parameters whose payloads are such types.  An invariant must have a
 // source equivalent over `self`.  A record whose attributes or invariants the interface does not carry is left out.
 func modelledRecords(i: in Iface, it: in DefPathInterner, named: in Map[String, String]): List[Item] {
   val methods: Map[String, List[IfDecl]] = newMap()
   val withOtherMembers: Map[String, Bool] = newMap()
   for d in i.decls {
     if d.path.segments.count > 1 {
+      if d.kind == IfKUnionCase or d.kind == IfKEnumCase {
+        continue
+      }
       val owner = d.path.segments[0]
       if d.path.segments.count == 2 and d.kind == IfKMethod {
         val known: List[IfDecl] = match mapGet(methods, owner) { case Some(ms) -> ms; case None -> newList() }
@@ -583,14 +669,24 @@ func modelledRecords(i: in Iface, it: in DefPathInterner, named: in Map[String, 
       }
     }
   }
+  val cases = casesOf(i)
+  val caseOf = { sym: SymbolId -> caseNameOf(it, cases, sym) }
   val res: List[Item] = newList()
+  for d in i.decls {
+    if d.path.segments.count == 1 and d.kind == IfKEnum and d.vis == IfPublic {
+      res.add(enumItemOf(d, i))
+      named.add(defPathKey(d.path), d.path.segments[0])
+    }
+  }
   var grew = true
   while grew {
     grew = false
     for d in i.decls {
       if d.path.segments.count == 1 and not named.containsKey(defPathKey(d.path)) and not withOtherMembers.containsKey(d.path.segments[0]) {
         val own: List[IfDecl] = match mapGet(methods, d.path.segments[0]) { case Some(ms) -> ms; case None -> newList() }
-        match recordItemOf(d, own, it, { sym: SymbolId -> recordNameOf(it, named, sym) }) {
+        val naming = { sym: SymbolId -> recordNameOf(it, named, sym) }
+        val item = if d.kind == IfKUnion { unionItemOf(d, i, it, naming) } else { recordItemOf(d, own, it, naming, caseOf) }
+        match item {
           case Some(item) -> {
             res.add(item)
             named.add(defPathKey(d.path), d.path.segments[0])
@@ -604,6 +700,82 @@ func modelledRecords(i: in Iface, it: in DefPathInterner, named: in Map[String, 
   res
 }
 
+func typeItem(name: in IfDecl, kind: in ItemKind): Item {
+  Item(
+    docComments = newList(),
+    annotations = newList(),
+    visibility = Some(value = VisPub(span = ifaceSpan())),
+    kind = kind,
+    span = ifaceSpan()
+  )
+}
+
+// The cases of the union or enum `d` of `i`, in declaration order.
+func caseDecls(d: in IfDecl, i: in Iface): List[IfDecl] {
+  val res: List[IfDecl] = newList()
+  for c in i.decls {
+    if (c.kind == IfKUnionCase or c.kind == IfKEnumCase) and c.path.segments.count == 2 and c.path.segments[0] == d.path.segments[0] {
+      res.add(c)
+    }
+  }
+  res
+}
+
+func enumItemOf(d: in IfDecl, i: in Iface): Item {
+  val cases: List[EnumCase] = newList()
+  for c in caseDecls(d, i) {
+    cases.add(EnumCase(docComments = newList(), annotations = newList(), name = c.path.segments[1], span = ifaceSpan()))
+  }
+  typeItem(d, IEnum(decl = EnumDecl(name = d.path.segments[0], cases = cases, span = ifaceSpan())))
+}
+
+// `None` for a generic union or one with a payload type that has no source equivalent yet.
+func unionItemOf(
+  d: in IfDecl, i: in Iface, it: in DefPathInterner, naming: in (SymbolId) -> Option[String]
+): Option[Item] {
+  if d.vis != IfPublic {
+    return None
+  }
+  match d.detail {
+    case IfDType(tps) -> if tps.count > 0 { return None }
+    case _ -> return None
+  }
+  val key = defPathKey(d.path)
+  val name = d.path.segments[0]
+  val withSelf = { sym: SymbolId ->
+    match defPathKeyOf(it, sym) {
+      case Some(k) -> if k == key { Some(value = name) } else { naming(sym) }
+      case None -> None
+    }
+  }
+  val cases: List[UnionCase] = newList()
+  for c in caseDecls(d, i) {
+    val fs = match c.detail { case IfDCase(fields) -> fields; case _ -> return None }
+    val fields: List[UnionField] = newList()
+    for f in fs {
+      val te = match tyToTypeExpr(f.ty, noOuterParams(), withSelf) { case Some(t) -> t; case None -> return None }
+      fields.add(UFNamed(name = f.name, ty = te, span = ifaceSpan()))
+    }
+    cases.add(
+      UnionCase(
+        docComments = newList(),
+        annotations = newList(),
+        name = c.path.segments[1],
+        fields = fields,
+        span = ifaceSpan()
+      )
+    )
+  }
+  Some(
+    value = typeItem(
+      d,
+      IUnion(
+        decl = UnionDecl(name = name, generics = None, whereClause = None, cases = cases, span = ifaceSpan())
+      )
+    )
+  )
+}
+
 // The method `m` of the record `rec`, whose type parameters are `recParams`, as a source method over `self`.
 func methodOfDecl(
   m: in IfDecl,
@@ -611,6 +783,7 @@ func methodOfDecl(
   recParams: in List[String],
   it: in DefPathInterner,
   naming: in (SymbolId) -> Option[String],
+  caseOf: in (SymbolId) -> Option[CaseName],
 ): Option[FunctionDecl] {
   val key = defPathKey(rec.path)
   val name = rec.path.segments[0]
@@ -624,7 +797,7 @@ func methodOfDecl(
   }
   // A method's signature may name its own record, which is not yet among the modelled ones.
   val withSelf = { sym: SymbolId -> if isRecord(sym) { Some(value = name) } else { naming(sym) } }
-  val fn = match functionOfDecl(m, withSelf, outer) { case Some(f) -> f; case None -> return None }
+  val fn = match functionOfDecl(m, withSelf, outer, caseOf) { case Some(f) -> f; case None -> return None }
   val clauses: List[ContractClause] = newList()
   for c in fn.contracts {
     clauses.add(
@@ -639,7 +812,7 @@ func methodOfDecl(
 }
 
 // A record's recorded invariants as members over `self`, or `None` when one has no source equivalent.
-func invariantMembers(inv: in IfInvariants): Option[List[RecordMember]] {
+func invariantMembers(inv: in IfInvariants, caseOf: in (SymbolId) -> Option[CaseName]): Option[List[RecordMember]] {
   if not inv.complete {
     return None
   }
@@ -647,7 +820,7 @@ func invariantMembers(inv: in IfInvariants): Option[List[RecordMember]] {
   names.add(inv.selfLocal, "self")
   val res: List[RecordMember] = newList()
   for c in inv.clauses {
-    val e = match exprToAst(c.expr, names) { case Some(x) -> x; case None -> return None }
+    val e = match exprToAst(c.expr, names, caseOf) { case Some(x) -> x; case None -> return None }
     val own = mapExpr(e, { x: Expr -> selfPathAsSelf(x) })
     res.add(RMInvariant(inv = InvariantClause(expr = own, span = ifaceSpan())))
   }
@@ -666,12 +839,16 @@ func recordItemOf(
   methods: in List[IfDecl],
   it: in DefPathInterner,
   naming: in (SymbolId) -> Option[String],
+  caseOf: in (SymbolId) -> Option[CaseName],
 ): Option[Item] {
   if (d.kind != IfKRecord and d.kind != IfKExposedRecord) or d.vis != IfPublic or not d.attrs.carried {
     return None
   }
   val invariants = match d.invariants {
-    case Some(inv) -> match invariantMembers(inv) { case Some(ms) -> ms; case None -> return None }
+    case Some(inv) -> match invariantMembers(inv, caseOf) {
+      case Some(ms) -> ms
+      case None -> return None
+    }
     case None -> return None
   }
   val (tps, fs) = match d.detail { case IfDRecord(tps, fields) -> (tps, fields); case _ -> return None }
@@ -731,7 +908,7 @@ func recordItemOf(
     )
   }
   for m in methods {
-    match methodOfDecl(m, d, recParams, it, naming) {
+    match methodOfDecl(m, d, recParams, it, naming, caseOf) {
       case Some(fn) -> members.add(RMFunc(fn = fn))
       case None -> return None
     }

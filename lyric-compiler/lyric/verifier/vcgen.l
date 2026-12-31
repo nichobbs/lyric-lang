@@ -917,7 +917,8 @@ func findRecordFields(env: in VEnv, name: in String): Option[List[DatatypeField]
   while i < env.symbols.count {
     match env.symbols[i] {
       case DeclDatatype(rName, ctors, _) -> {
-        if rName == name and ctors.count >= 1 {
+        // A record's constructor bears its name; a union's or enum's cases do not.
+        if rName == name and ctors.count >= 1 and ctors[0].name == rName {
           val fieldsOpt: Option[List[DatatypeField]] = Some(value = ctors[0].fields)
           return fieldsOpt
         }

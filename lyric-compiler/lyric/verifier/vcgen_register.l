@@ -746,7 +746,9 @@ func registerImportedFunctions(
     own.add(fn)
   }
   val ownTypes = immutableTypesOf(file.items, siblings.typeItems)
-  for fn in own {
+  val ownCases = packageCases(file.items, siblings.typeItems, siblings.functions, siblings.values)
+  for fn0 in own {
+    val fn = resolveCaseRefs(fn0, ownCases)
     if ambiguousWithPre(siblings, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, ownTypes) {
       continue
     }
@@ -757,7 +759,7 @@ func registerImportedFunctions(
   }
   val ownPackage = if packagePrefix.length > 0 { packagePrefix.substring(0, packagePrefix.length - 1) } else { "" }
   markPreconditions(callees, siblings.withPre, ownPackage, None, marker)
-  val imported: List[ResolvedPackage] = newList()
+  val imported: List[ImportedFunctions] = newList()
   for imp in file.imports {
     if imp.isExtern {
       continue
@@ -773,88 +775,55 @@ func registerImportedFunctions(
         }
         markPreconditions(callees, rp.decls.withPre, pkgName, Some(value = imp), marker)
         if pkgName != "Std.Core" {
-          imported.add(rp)
-          val known = modelledNames(importedTypes, pkgName)
+          val cases = packageCases(rp.decls.typeItems, newList(), rp.decls.functions, rp.decls.values)
+          val fns: List[FunctionDecl] = newList()
           for fn in rp.decls.callees {
-            if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, known) {
-              continue
-            }
-            addCalleeIfAbsent(callees, pkgName + "." + fn.name, fn)
-            match imp.asAlias {
-              case Some(alias) -> addCalleeIfAbsent(callees, alias + "." + fn.name, fn)
-              case None -> ()
-            }
+            fns.add(resolveCaseRefs(fn, cases))
           }
+          imported.add(ImportedFunctions(pkg = pkgName, importAlias = imp.asAlias, arities = rp.decls.functions, fns = fns))
         }
       }
     }
   }
-  for rp in imported {
-    val known = modelledNames(importedTypes, rp.name)
-    for fn in rp.decls.callees {
-      if ambiguousWithPre(rp.decls, fn.name) or (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, known) {
-        continue
-      }
-      if countOf(bare, fn.name) == 1 {
-        addCalleeIfAbsent(callees, fn.name, fn)
-      }
-    }
-  }
-  registerInterfaceFunctions(file, imports, bufferBuiltin, callerProofRequired, bare, marker, importedTypes, callees)
+  collectInterfaceFunctions(file, imports, callerProofRequired, bare, marker, callees, imported)
+  registerPackageFunctions(imported, bufferBuiltin, bare, marker, importedTypes, callees)
 }
 
-// The functions of the imported packages known by their interface only: reachable like the others, with
-// the postcondition withheld where the caller may not assume it (`postconditionAssumed`).  A package
-// read from source is not read twice.
-func registerInterfaceFunctions(
-  file: in SourceFile,
-  imports: in ImportScope,
+/// The functions of one imported package as a caller may apply them, and every function it declares.
+record ImportedFunctions {
+  pkg: String
+  importAlias: Option[String]
+  arities: List[FunctionArity]
+  fns: List[FunctionDecl]
+}
+
+// Registers each imported package's functions under the names a call may reach them by.  A name a package
+// declares more than once is reached by its argument count (`resolveOverloadedCallee`), and a call the
+// verifier cannot tell apart fails closed (#10383).
+func registerPackageFunctions(
+  imported: in List[ImportedFunctions],
   bufferBuiltin: in Bool,
-  callerProofRequired: in Bool,
   bare: in Map[String, Int],
   marker: in FunctionDecl,
   importedTypes: in List[ImportedRecord],
   callees: in Map[String, FunctionDecl],
 ): Unit {
-  val fromInterface: List[InterfaceContracts] = newList()
-  val aliases: List[Option[String]] = newList()
-  for imp in file.imports {
-    if imp.isExtern {
-      continue
-    }
-    val pkgName = joinPathSegments(imp.path.segments)
-    if importResolved(imports, pkgName) {
-      continue
-    }
-    for ip in imports.interfaces {
-      if ip.name == pkgName and pkgName != "Std.Core" {
-        fromInterface.add(ip)
-        aliases.add(imp.asAlias)
-        for sf in ip.functions {
-          bumpCount(bare, sf.name)
-        }
-        markPreconditions(callees, ip.withPre, ip.name, Some(value = imp), marker)
-      }
-    }
-  }
-  var k = 0
-  while k < fromInterface.count {
-    val ip = fromInterface[k]
+  for ip in imported {
     val declared: Map[String, Int] = newMap()
-    for sf in ip.functions {
+    for sf in ip.arities {
       bumpCount(declared, sf.name)
     }
     val applied: Map[String, Int] = newMap()
-    for fn0 in ip.callees {
-      if (not bufferBuiltin and signatureNamesBuffer(fn0)) or not signatureTypesKnown(fn0, modelledNames(importedTypes, ip.name)) {
+    val known = modelledNames(importedTypes, ip.pkg)
+    for fn in ip.fns {
+      if (not bufferBuiltin and signatureNamesBuffer(fn)) or not signatureTypesKnown(fn, known) {
         continue
       }
-      val fn = calleeForCaller(fn0, not callerProofRequired or ip.trusted.contains(fn0.name))
       val overloaded = countOf(declared, fn.name) > 1
       if overloaded {
         bumpCount(applied, overloadCalleeKey(fn.name, fn.params.count))
       }
-      for key in calleeSpellings(ip.name, aliases[k], fn.name, countOf(bare, fn.name) == countOf(declared, fn.name)) {
+      for key in calleeSpellings(ip.pkg, ip.importAlias, fn.name, countOf(bare, fn.name) == countOf(declared, fn.name)) {
         if overloaded {
           addOverloadDecl(callees, key, fn)
         } else {
@@ -863,13 +832,13 @@ func registerInterfaceFunctions(
       }
     }
     // An overload the verifier cannot read blocks the calls it might take (`resolveOverloadedCallee`).
-    for sf in ip.functions {
+    for sf in ip.arities {
       if countOf(declared, sf.name) > 1 {
-        for key in calleeSpellings(ip.name, aliases[k], sf.name, countOf(bare, sf.name) == countOf(declared, sf.name)) {
+        for key in calleeSpellings(ip.pkg, ip.importAlias, sf.name, countOf(bare, sf.name) == countOf(declared, sf.name)) {
           addCalleeIfAbsent(callees, overloadedMarkerKey(key), marker)
           val arity = overloadCalleeKey(sf.name, sf.paramCount)
           var unread = 0
-          for other in ip.functions {
+          for other in ip.arities {
             if other.name == sf.name and other.paramCount == sf.paramCount {
               unread = unread + 1
             }
@@ -880,7 +849,45 @@ func registerInterfaceFunctions(
         }
       }
     }
-    k = k + 1
+  }
+}
+
+// Adds the functions of the imported packages known by their interface only, with the postcondition withheld
+// where the caller may not assume it (`postconditionAssumed`).  A package read from source is not read twice.
+func collectInterfaceFunctions(
+  file: in SourceFile,
+  imports: in ImportScope,
+  callerProofRequired: in Bool,
+  bare: in Map[String, Int],
+  marker: in FunctionDecl,
+  callees: in Map[String, FunctionDecl],
+  imported: in List[ImportedFunctions],
+): Unit {
+  for imp in file.imports {
+    if imp.isExtern {
+      continue
+    }
+    val pkgName = joinPathSegments(imp.path.segments)
+    if importResolved(imports, pkgName) {
+      continue
+    }
+    for ip in imports.interfaces {
+      if ip.name == pkgName and pkgName != "Std.Core" {
+        val arities: List[FunctionArity] = newList()
+        for sf in ip.functions {
+          bumpCount(bare, sf.name)
+          arities.add(FunctionArity(name = sf.name, paramCount = sf.paramCount))
+        }
+        markPreconditions(callees, ip.withPre, ip.name, Some(value = imp), marker)
+        val cases = packageCases(ip.records, newList(), arities, newList())
+        val fns: List[FunctionDecl] = newList()
+        for fn in ip.callees {
+          val own = calleeForCaller(fn, not callerProofRequired or ip.trusted.contains(fn.name))
+          fns.add(resolveCaseRefs(own, cases))
+        }
+        imported.add(ImportedFunctions(pkg = ip.name, importAlias = imp.asAlias, arities = arities, fns = fns))
+      }
+    }
   }
 }
 
@@ -958,6 +965,10 @@ func addDeclaredType(names: in List[String], it: in Item): Unit {
 // Whether every named type `fn`'s signature writes is a primitive, `Unit`, one of its type parameters or one of
 // `known`: a name that could mean another declaration in the caller's scope is not applied (#10383).
 func signatureTypesKnown(fn: in FunctionDecl, known: in List[String]): Bool {
+  // A case named in the contract must be one of a type the proof reads as that declaration (#10583).
+  if not caseRefsKnown(fn, known) {
+    return false
+  }
   val tparams = typeParamNames(fn)
   for p in fn.params {
     if not typeExprKnown(p.ty, tparams, known) {
@@ -998,7 +1009,7 @@ func typeExprKnown(te: in TypeExpr, tparams: in List[String], known: in List[Str
   }
 }
 
-/// An imported package's record the proof models as the datatype its name denotes.
+/// An imported package's record, union or enum the proof models as the type its name denotes.
 record ImportedRecord {
   pkg: String
   name: String
@@ -1078,6 +1089,15 @@ func importedRecords(file: in SourceFile, pscope: in PackageScope, callerProofRe
   for n in externNames {
     taken.add(n)
   }
+  // A declaration of the proved package takes its name from an import whatever kind it is.
+  for it in file.items {
+    match it.kind {
+      case ITypeAlias(d) -> taken.add(d.name)
+      case IInterface(d) -> taken.add(d.name)
+      case IProtected(d) -> taken.add(d.name)
+      case _ -> ()
+    }
+  }
   val counts: Map[String, Int] = newMap()
   for rp in packages {
     for n in declaredTypesOf(rp.decls.typeItems, noItems) {
@@ -1105,8 +1125,8 @@ func importedRecords(file: in SourceFile, pscope: in PackageScope, callerProofRe
   result
 }
 
-// Adds to `result` the records of `pkg` among `items` the proof may model, each admitted after the records its
-// fields and methods name.
+// Adds to `result` the records, unions and enums of `pkg` among `items` the proof may model, each admitted
+// after the types its fields, payloads and methods name.
 func admitRecords(
   pkg: in String,
   items: in List[Item],
@@ -1119,12 +1139,12 @@ func admitRecords(
   while grew {
     grew = false
     for it in items {
-      match importedRecordDecl(it) {
-        case Some(decl) -> if not admitted.contains(decl.name) and not taken.contains(decl.name) and countOf(counts, decl.name) == 1 and decl.name != "Result" and decl.name != "Option" and decl.name != "buffer" {
-          match modelledImport(it, decl, admitted) {
+      match importedTypeName(it) {
+        case Some(name) -> if not admitted.contains(name) and not taken.contains(name) and countOf(counts, name) == 1 and name != "Result" and name != "Option" and name != "buffer" {
+          match modelledType(it, admitted) {
             case Some(modelled) -> {
-              admitted.add(decl.name)
-              result.add(ImportedRecord(pkg = pkg, name = decl.name, item = modelled))
+              admitted.add(name)
+              result.add(ImportedRecord(pkg = pkg, name = name, item = modelled))
               grew = true
             }
             case None -> ()
@@ -1133,6 +1153,48 @@ func admitRecords(
         case None -> ()
       }
     }
+  }
+}
+
+// The name of a `pub` record, exposed record, union or enum without type or value parameters a proof may model.
+func importedTypeName(it: in Item): Option[String] {
+  match importedRecordDecl(it) {
+    case Some(decl) -> return Some(value = decl.name)
+    case None -> ()
+  }
+  match it.visibility {
+    case Some(VisPub(_)) -> ()
+    case _ -> return None
+  }
+  match it.kind {
+    case IUnion(d) -> if isNone(d.generics) { Some(value = d.name) } else { None }
+    case IEnum(d) -> Some(value = d.name)
+    case _ -> None
+  }
+}
+
+// The item the proof models for `it` given the types `admitted` of its package.
+func modelledType(it: in Item, admitted: in List[String]): Option[Item] {
+  match it.kind {
+    case IEnum(_) -> Some(value = it)
+    case IUnion(d) -> {
+      val known: List[String] = newList()
+      for a in admitted {
+        known.add(a)
+      }
+      known.add(d.name)
+      val noParams: List[String] = newList()
+      for c in d.cases {
+        for f in c.fields {
+          val te = match f { case UFNamed(_, t, _) -> t; case UFPos(t, _) -> t }
+          if not typeExprKnown(te, noParams, known) {
+            return None
+          }
+        }
+      }
+      Some(value = it)
+    }
+    case _ -> match importedRecordDecl(it) { case Some(decl) -> modelledImport(it, decl, admitted); case None -> None }
   }
 }
 

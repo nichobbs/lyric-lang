@@ -1,0 +1,459 @@
+//! verifier/vcgen_cases.l — union and enum cases as datatype constructors (#10583).
+//! Part of the Lyric.Verifier vcgen split.
+//!
+//! A non-generic union or enum whose payloads are integers, `Bool`, `String` or other such types is an SMT
+//! datatype with one constructor per case, so distinct cases are distinct values.  A contract of another
+//! package names a case in that package's scope, so it is rewritten to the canonical reference
+//! `!case.<Type>.<Case>`, which no source can spell, before the caller's scope reads it.
+package Lyric.Verifier
+
+import Std.Core
+import Std.Collections
+import Lyric.Lexer
+import Lyric.Parser
+import Lyric.ContractElaborator as CE
+import Lyric.VerifierIface.{caseRefPath, isCaseRef}
+
+func caseCtorName(typeName: in String, caseName: in String): String {
+  typeName + "!" + caseName
+}
+
+func caseSelectorName(typeName: in String, caseName: in String, field: in String): String {
+  typeName + "!" + caseName + "!" + field
+}
+
+// The key under which `valueTypes` records that more than one union or enum in scope has a case `name`.
+func ambiguousCaseKey(name: in String): String {
+  "!ambiguouscase!" + name
+}
+
+// ─── Datatypes ───────────────────────────────────────────────────────────────
+record CaseType {
+  name: String
+  cases: List[String]
+  fieldNames: List[List[String]]
+  fieldTypes: List[List[TypeExpr]]
+}
+
+func caseTypeOfItem(it: in Item): Option[CaseType] {
+  val cases: List[String] = newList()
+  val names: List[List[String]] = newList()
+  val types: List[List[TypeExpr]] = newList()
+  match it.kind {
+    case IEnum(d) -> {
+      for c in d.cases {
+        cases.add(c.name)
+        val noNames: List[String] = newList()
+        val noTypes: List[TypeExpr] = newList()
+        names.add(noNames)
+        types.add(noTypes)
+      }
+      Some(value = CaseType(name = d.name, cases = cases, fieldNames = names, fieldTypes = types))
+    }
+    case IUnion(d) -> {
+      if isSome(d.generics) {
+        return None
+      }
+      for c in d.cases {
+        cases.add(c.name)
+        val fns: List[String] = newList()
+        val tys: List[TypeExpr] = newList()
+        var i = 0
+        for f in c.fields {
+          match f {
+            case UFNamed(n, t, _) -> {
+              fns.add(n)
+              tys.add(t)
+            }
+            case UFPos(t, _) -> {
+              fns.add("_" + toString(i))
+              tys.add(t)
+            }
+          }
+          i = i + 1
+        }
+        names.add(fns)
+        types.add(tys)
+      }
+      Some(value = CaseType(name = d.name, cases = cases, fieldNames = names, fieldTypes = types))
+    }
+    case _ -> None
+  }
+}
+
+// A payload sort a datatype may hold: its equality in the solver is the runtime's.
+func casePayloadSort(s: in Sort, declared: in Map[String, Bool]): Bool {
+  match s {
+    case SBool -> true
+    case SInt -> true
+    case SBitVec(_) -> true
+    case SString -> true
+    case SDatatype(n, args) -> args.count == 0 and declared.containsKey(n)
+    case _ -> false
+  }
+}
+
+// Whether a type named `name` can be declared as a datatype without taking a name the preamble or the
+// standard library's `Result`/`Option` hold.
+func caseTypeNameFree(name: in String): Bool {
+  not isBuiltinSortName(name) and name != "Result" and name != "Option" and name != "buffer"
+}
+
+// Declares a datatype in `symbols` for each union and enum of `file` whose payloads allow it, each after the
+// types its payloads name.  A union may hold itself when a case of it does not.
+func registerCaseDatatypes(file: in SourceFile, distincts: in Map[String, TypeExpr], symbols: in List[SymbolDecl]): Unit {
+  val declared: Map[String, Bool] = newMap()
+  val candidates: List[CaseType] = newList()
+  for it in file.items {
+    match caseTypeOfItem(it) {
+      case Some(ct) -> if caseTypeNameFree(ct.name) and ct.cases.count > 0 { candidates.add(ct) }
+      case None -> ()
+    }
+  }
+  var grew = true
+  while grew {
+    grew = false
+    for ct in candidates {
+      if declared.containsKey(ct.name) {
+        continue
+      }
+      match caseDatatypeOf(ct, distincts, declared) {
+        case Some(sym) -> {
+          symbols.add(sym)
+          declared.add(ct.name, true)
+          grew = true
+        }
+        case None -> ()
+      }
+    }
+  }
+}
+
+func caseDatatypeOf(
+  ct: in CaseType, distincts: in Map[String, TypeExpr], declared: in Map[String, Bool]
+): Option[SymbolDecl] {
+  val withSelf: Map[String, Bool] = newMap()
+  for k in mapKeys(declared) {
+    withSelf.add(k, true)
+  }
+  withSelf.add(ct.name, true)
+  val ctors: List[DatatypeCtor] = newList()
+  var baseCase = false
+  var ci = 0
+  while ci < ct.cases.count {
+    val fields: List[DatatypeField] = newList()
+    var recursive = false
+    var fi = 0
+    while fi < ct.fieldTypes[ci].count {
+      val sort = sortOfTypeExprWith(distincts, ct.fieldTypes[ci][fi]).sort
+      if not casePayloadSort(sort, withSelf) {
+        return None
+      }
+      match sort {
+        case SDatatype(n, _) -> if n == ct.name { recursive = true }
+        case _ -> ()
+      }
+      fields.add(DatatypeField(name = caseSelectorName(ct.name, ct.cases[ci], ct.fieldNames[ci][fi]), sort = sort))
+      fi = fi + 1
+    }
+    if not recursive {
+      baseCase = true
+    }
+    ctors.add(DatatypeCtor(name = caseCtorName(ct.name, ct.cases[ci]), fields = fields))
+    ci = ci + 1
+  }
+  if not baseCase {
+    return None
+  }
+  val noParams: List[String] = newList()
+  Some(value = DeclDatatype(name = ct.name, constructors = ctors, params = noParams))
+}
+
+// ─── Case values in the proved file's scope ──────────────────────────────────
+// The constructor of the case `caseName` of the declared datatype `typeName`.
+func findCaseCtor(env: in VEnv, typeName: in String, caseName: in String): Option[DatatypeCtor] {
+  val wanted = caseCtorName(typeName, caseName)
+  for sym in env.symbols {
+    match sym {
+      case DeclDatatype(name, ctors, _) -> if name == typeName {
+        for c in ctors {
+          if c.name == wanted {
+            return Some(value = c)
+          }
+        }
+        return None
+      }
+      case _ -> ()
+    }
+  }
+  None
+}
+
+// The type whose case the bare name `caseName` reads: the only one in scope with that case, when the verifier
+// read every package in scope and nothing else the file reaches by that name.
+func bareCaseType(env: in VEnv, caseName: in String): Option[String] {
+  if not env.valueTypes.containsKey(scopeCasesKnownKey()) or env.valueTypes.containsKey(ambiguousCaseKey(caseName)) or env.callees.containsKey(caseName) or env.distincts.containsKey(globalTypeKey(caseName)) {
+    return None
+  }
+  var found: Option[String] = None
+  for sym in env.symbols {
+    match sym {
+      case DeclDatatype(name, ctors, _) -> {
+        for c in ctors {
+          if c.name == caseCtorName(name, caseName) {
+            if isSome(found) {
+              return None
+            }
+            found = Some(value = name)
+          }
+        }
+      }
+      case _ -> ()
+    }
+  }
+  found
+}
+
+// The value of case `caseName` of `typeName` over `args`, its payload in declaration order.
+func caseTerm(typeName: in String, caseName: in String, args: in List[Term]): Term {
+  val noArgs: List[Sort] = newList()
+  TApp(name = caseCtorName(typeName, caseName), args = args, retSort = SDatatype(name = typeName, args = noArgs))
+}
+
+// The payload of a construction of `ctor` from `args`, whose terms are `terms` in argument order: positional
+// arguments fill the first fields, named ones the field of that name.  `None` when they do not fit the case.
+func casePayload(ctor: in DatatypeCtor, args: in List[CallArg], terms: in List[Term]): Option[List[Term]] {
+  if args.count != ctor.fields.count or terms.count != args.count {
+    return None
+  }
+  var positional = 0
+  for a in args {
+    match a {
+      case CAPositional(_) -> {
+        positional = positional + 1
+      }
+      case CANamed(_, _, _) -> ()
+    }
+  }
+  val res: List[Term] = newList()
+  var fi = 0
+  while fi < ctor.fields.count {
+    var found: Option[Term] = None
+    var i = 0
+    var seen = 0
+    while i < args.count {
+      match args[i] {
+        case CANamed(n, _, _) -> if fi >= positional and ctor.fields[fi].name == ctor.name + "!" + n {
+          found = Some(value = terms[i])
+        }
+        case CAPositional(_) -> {
+          if seen == fi {
+            found = Some(value = terms[i])
+          }
+          seen = seen + 1
+        }
+      }
+      i = i + 1
+    }
+    match found {
+      case Some(t) -> {
+        if smtRenderSort(sortOf(t)) != smtRenderSort(ctor.fields[fi].sort) {
+          return None
+        }
+        res.add(t)
+      }
+      case None -> return None
+    }
+    fi = fi + 1
+  }
+  Some(value = res)
+}
+
+// ─── Case references in another package's contracts ──────────────────────────
+// `fn` with every name in its contracts that may read a case written as a reference: a bare one `!case..C`,
+// its type found later (`resolveCaseRefs`), and a qualified one `!case.U.C`.  A parameter or quantifier
+// variable is left alone.
+func withCaseRefs(fn: in FunctionDecl): FunctionDecl {
+  val bound: List[String] = newList()
+  for p in fn.params {
+    bound.add(p.name)
+  }
+  for c in fn.contracts {
+    match clauseExpr(c) {
+      case Some(e) -> collectBinders(e, bound)
+      case None -> ()
+    }
+  }
+  val rewrite = { e: Expr -> caseRefOf(e, bound) }
+  val clauses: List[ContractClause] = newList()
+  var changed = false
+  for c in fn.contracts {
+    match c {
+      case CCRequires(e, sp) -> {
+        changed = true
+        clauses.add(CCRequires(expr = CE.mapExpr(e, rewrite), span = sp))
+      }
+      case CCEnsures(e, sp) -> {
+        changed = true
+        clauses.add(CCEnsures(expr = CE.mapExpr(e, rewrite), span = sp))
+      }
+      case _ -> clauses.add(c)
+    }
+  }
+  if changed {
+    fn.copy(contracts = clauses)
+  } else {
+    fn
+  }
+}
+
+func collectBinders(e: in Expr, bound: in List[String]): Unit {
+  val _ = CE.anyInExpr(
+    e,
+    { x: Expr ->
+      match x.kind {
+        case EForall(bs, _, _, _) -> {
+          for b in bs {
+            bound.add(b.name)
+          }
+        }
+        case EExists(bs, _, _, _) -> {
+          for b in bs {
+            bound.add(b.name)
+          }
+        }
+        case _ -> ()
+      }
+      false
+    }
+  )
+}
+
+// One node of `withCaseRefs`, its children already rewritten.
+func caseRefOf(e: in Expr, bound: in List[String]): Expr {
+  match e.kind {
+    case EPath(path) -> {
+      if path.segments.count == 1 and not bound.contains(path.segments[0]) {
+        return e.copy(kind = EPath(path = caseRefPath("", path.segments[0], path.span)))
+      }
+      if path.segments.count == 2 and not bound.contains(path.segments[0]) {
+        return e.copy(kind = EPath(path = caseRefPath(path.segments[0], path.segments[1], path.span)))
+      }
+      e
+    }
+    // `U.C`: the receiver was rewritten as a bare name.
+    case EMember(receiver, name) -> match receiver.kind {
+      case EPath(path) -> if isCaseRef(path) and path.segments[1] == "" {
+        e.copy(kind = EPath(path = caseRefPath(path.segments[2], name, path.span)))
+      } else {
+        e
+      }
+      case _ -> e
+    }
+    case _ -> e
+  }
+}
+
+/// The unions and enums a package declares, and the other names a bare case name could mean there.
+record PackageCases {
+  types: List[CaseType]
+  otherNames: List[String]
+}
+
+func packageCases(
+  items: in List[Item], more: in List[Item], functions: in List[FunctionArity], values: in List[String]
+): PackageCases {
+  val types: List[CaseType] = newList()
+  val others: List[String] = newList()
+  for it in items {
+    addPackageCase(types, others, it)
+  }
+  for it in more {
+    addPackageCase(types, others, it)
+  }
+  for f in functions {
+    others.add(f.name)
+  }
+  for v in values {
+    others.add(v)
+  }
+  PackageCases(types = types, otherNames = others)
+}
+
+func addPackageCase(types: in List[CaseType], others: in List[String], it: in Item): Unit {
+  match it.kind {
+    case IVal(d) -> match simpleBindingName(d.pattern) { case Some(n) -> others.add(n); case None -> () }
+    case IConst(d) -> others.add(d.name)
+    // A generic union has no datatype, but its case names still collide.
+    case IUnion(d) -> {
+      val cases: List[String] = newList()
+      for c in d.cases {
+        cases.add(c.name)
+      }
+      val noNames: List[List[String]] = newList()
+      val noTypes: List[List[TypeExpr]] = newList()
+      types.add(CaseType(name = d.name, cases = cases, fieldNames = noNames, fieldTypes = noTypes))
+    }
+    case _ -> match caseTypeOfItem(it) { case Some(ct) -> types.add(ct); case None -> () }
+  }
+}
+
+// `fn`, whose contracts `withCaseRefs` rewrote in its own package `pkg`, with each reference naming a case
+// of a type of that package.  A name that is no such case, or a bare name more than one could mean, is left
+// unnamed, which keeps `signatureTypesKnown` from admitting it.
+func resolveCaseRefs(fn: in FunctionDecl, pkg: in PackageCases): FunctionDecl {
+  val clauses: List[ContractClause] = newList()
+  val rewrite = { e: Expr -> resolvedCaseRef(e, pkg) }
+  for c in fn.contracts {
+    match c {
+      case CCRequires(e, sp) -> clauses.add(CCRequires(expr = CE.mapExpr(e, rewrite), span = sp))
+      case CCEnsures(e, sp) -> clauses.add(CCEnsures(expr = CE.mapExpr(e, rewrite), span = sp))
+      case _ -> clauses.add(c)
+    }
+  }
+  fn.copy(contracts = clauses)
+}
+
+func resolvedCaseRef(e: in Expr, pkg: in PackageCases): Expr {
+  val path = match e.kind { case EPath(p) -> if isCaseRef(p) { p } else { return e }; case _ -> return e }
+  val typeName = path.segments[1]
+  val caseName = path.segments[2]
+  var found = ""
+  var count = 0
+  for t in pkg.types {
+    if (typeName == "" or t.name == typeName) and t.cases.contains(caseName) {
+      found = t.name
+      count = count + 1
+    }
+  }
+  val resolved = if count == 1 and (typeName != "" or not pkg.otherNames.contains(caseName)) {
+    found
+  } else {
+    "!unresolved"
+  }
+  e.copy(kind = EPath(path = caseRefPath(resolved, caseName, path.span)))
+}
+
+// Whether every case reference in `fn`'s contracts names a type in `known`.
+func caseRefsKnown(fn: in FunctionDecl, known: in List[String]): Bool {
+  for c in fn.contracts {
+    match clauseExpr(c) {
+      case Some(e) -> {
+        val unknown = CE.anyInExpr(
+          e,
+          { x: Expr ->
+            match x.kind {
+              case EPath(p) -> isCaseRef(p) and not known.contains(p.segments[1])
+              case _ -> false
+            }
+          }
+        )
+        if unknown {
+          return false
+        }
+      }
+      case None -> ()
+    }
+  }
+  true
+}

@@ -2,6 +2,7 @@
 //! Part of the Lyric.Verifier vcgen split (#8160); no behaviour of its own.
 package Lyric.Verifier
 
+import Lyric.VerifierIface.{isCaseRef}
 import Std.Core
 import Std.Collections
 import Lyric.Lexer
@@ -26,6 +27,12 @@ pub func translateExpr(env: in VEnv, e: in Expr): (TranslateResult, List[Diagnos
 
     case EPath(path) -> {
       val diags: List[Diagnostic] = newList()
+      if isCaseRef(path) {
+        return translateCaseValue(env, path.segments[1], path.segments[2], e.span)
+      }
+      if path.segments.count == 2 and not isSome(envLookup(path.segments[0], env)) and isSome(findCaseCtor(env, path.segments[0], path.segments[1])) {
+        return translateCaseValue(env, path.segments[0], path.segments[1], e.span)
+      }
       if path.segments.count == 1 {
         val name = path.segments[0]
         match envLookup(name, env) {
@@ -35,6 +42,10 @@ pub func translateExpr(env: in VEnv, e: in Expr): (TranslateResult, List[Diagnos
               val noArgs: List[Term] = newList()
               val nonePair: (TranslateResult, List[Diagnostic]) = (singleTR(mkPendingCtor("None", noArgs)), diags)
               return nonePair
+            }
+            match bareCaseType(env, name) {
+              case Some(t) -> return translateCaseValue(env, t, name, e.span)
+              case None -> ()
             }
             // A function this file declares, named as a value: one value
             // per function, of the sort function-typed values have.
@@ -481,6 +492,36 @@ pub func translateExpr(env: in VEnv, e: in Expr): (TranslateResult, List[Diagnos
       }
       match fn.kind {
         case EPath(path) -> {
+          // `C(args)`: a case with a payload, written bare or as a canonical reference.
+          if isCaseRef(path) {
+            return translateCaseConstruction(
+              env,
+              path.segments[1],
+              path.segments[2],
+              args,
+              rawArgTerms,
+              e.span,
+              argSides,
+              argAssumed,
+              allArgDiags
+            )
+          }
+          if path.segments.count == 1 and not isSome(envLookup(path.segments[0], env)) {
+            match bareCaseType(env, path.segments[0]) {
+              case Some(t) -> return translateCaseConstruction(
+                env,
+                t,
+                path.segments[0],
+                args,
+                rawArgTerms,
+                e.span,
+                argSides,
+                argAssumed,
+                allArgDiags
+              )
+              case None -> ()
+            }
+          }
           // Build callee name.
           var name = ""
           if path.segments.count == 1 {
@@ -827,6 +868,12 @@ pub func translateExpr(env: in VEnv, e: in Expr): (TranslateResult, List[Diagnos
     case EExists(binders, whereExprOpt, body, _) -> translateQuantifier(env, binders, whereExprOpt, body, false)
 
     case EMember(receiver, memberName) -> {
+      match receiver.kind {
+        case EPath(upath) -> if upath.segments.count == 1 and not isSome(envLookup(upath.segments[0], env)) and isSome(findCaseCtor(env, upath.segments[0], memberName)) {
+          return translateCaseValue(env, upath.segments[0], memberName, e.span)
+        }
+        case _ -> ()
+      }
       val (rR, rDiags) = translateExpr(env, receiver)
       // If the receiver's sort is a registered record datatype and `memberName`
       // names one of its fields, emit the SMT datatype selector
@@ -1475,4 +1522,21 @@ func blockLastExpr(blk: in Block): Option[Expr] {
       None
     }
   }
+}
+
+// The value of a case with no payload.  A reference to a case no datatype here has, and a case that takes a
+// payload written without one, are not modelled.
+func translateCaseValue(
+  env: in VEnv, typeName: in String, caseName: in String, span: in Span
+): (TranslateResult, List[Diagnostic]) {
+  val diags: List[Diagnostic] = newList()
+  match findCaseCtor(env, typeName, caseName) {
+    case Some(ctor) -> if ctor.fields.count == 0 {
+      val noArgs: List[Term] = newList()
+      return (singleTR(caseTerm(typeName, caseName, noArgs)), diags)
+    }
+    case None -> ()
+  }
+  diags.add(untranslatableDiag("the case '" + caseName + "', whose type the verifier does not model", span));
+  (singleTR(poisonTerm(freshVar(env, caseName, SUninterp(name = "case")))), diags)
 }

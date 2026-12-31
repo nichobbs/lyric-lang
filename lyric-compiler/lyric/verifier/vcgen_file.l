@@ -38,6 +38,8 @@ func withSiblingTypes(file: in SourceFile, typeItems: in List[Item]): SourceFile
       case IExposedRec(d) -> declared.add(d.name)
       case IOpaque(d) -> declared.add(d.name)
       case IDistinctType(d) -> declared.add(d.name)
+      case IUnion(d) -> declared.add(d.name)
+      case IEnum(d) -> declared.add(d.name)
       case _ -> ()
     }
   }
@@ -47,6 +49,8 @@ func withSiblingTypes(file: in SourceFile, typeItems: in List[Item]): SourceFile
       case IExposedRec(d) -> d.name
       case IOpaque(d) -> d.name
       case IDistinctType(d) -> d.name
+      case IUnion(d) -> d.name
+      case IEnum(d) -> d.name
       case _ -> ""
     }
     if name.length > 0 and not declared.contains(name) {
@@ -239,6 +243,9 @@ pub func goalsForFileInScope(
   if bufferBuiltin {
     distinctMap.add(builtinBufferKey(), TypeExpr(kind = TUnit, span = file.packageDecl.path.span))
   }
+
+  // Unions and enums come first: a record's field may name one.
+  registerCaseDatatypes(modelFile, distinctMap, sharedSymbols)
 
   val fieldInfosMap: Map[String, SortInfo] = newMap()
   val recordDefaultsMap: Map[String, List[Option[Expr]]] = newMap()

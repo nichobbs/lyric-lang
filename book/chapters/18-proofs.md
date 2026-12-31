@@ -144,6 +144,8 @@ The key mechanism that makes module-level proof tractable is the Hoare call rule
 
 In both steps each parameter in the contract stands for the argument passed to it. A named argument goes to the parameter it names, whatever order the call writes it in (`debit(amount = a, from = acct)` binds `from` to `acct`), and a parameter the call leaves out stands for its default value.
 
+Enums, and unions whose payloads are integers, `Bool`, `String` or other such types, are proved with their cases: `requires: c != Colour.Red` holds for a call passing `Colour.Green` and fails for one passing `Colour.Red`, whether the function is in your file or in a package you import. Write a case as `Colour.Red`, or bare as `Red` when no other type in scope has a case of that name. The cases of a generic union, or of one carrying a record or a floating-point value, are not modelled yet, so an obligation that depends on one is not proved.
+
 When a package declares two functions of one name with different numbers of parameters, a call reaches the one that takes exactly the arguments it passes. If that function is in another file of the package, or the call would reach one only by filling in default arguments, the call is not resolved, and the proof reports `V0033` there instead of guessing.
 
 The same rule covers any `requires:` the proof cannot apply. A function in another file of your package is applied by its contract, like an imported one. A function with a `requires:` that the verifier cannot apply (an `inout` parameter, a record parameter, several functions sharing the name, `unwrapOption`) makes the call `V0033`: the precondition is never skipped.
