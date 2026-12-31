@@ -139,42 +139,25 @@ func globMatchAt(glob: in String, gi: in Int, name: in String, ni: in Int): Bool
   globMatchAt(glob, gi + 1, name, ni + 1)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// §2. Synthetic AST nodes built at a zero span.
-// ─────────────────────────────────────────────────────────────────────────────
-//
-// This used to return `initialPosition()`, which is line 1 column 1 — a
-// position that looks real and points at the package declaration. Nothing
-// consumed spans closely enough to notice until the JVM backend started
-// emitting line tables (docs/63 band B2) and every woven wrapper grew
-// spurious `line 1` rows. `noSourceSpan()` says "no source position" instead
-// of naming a real one.
-//
-// The name matters: this file imports `Lyric.Lexer` and `Lyric.Parser` both
-// unqualified, and `Lyric.Parser` exports its own `syntheticSpan()` returning
-// line 1 for an unrelated purpose. Calling a name defined in both would have
-// resolved by registration order with no ambiguity diagnostic, so a bundling
-// change could silently restore the old behaviour (#6286). `noSourceSpan` is
-// defined in exactly one package.
-//
-// Still a stopgap: it records that a node was synthesized, not what caused
-// the synthesis. docs/63 §9.5 surveys the ~24 call sites below that already
-// have a real span in scope and should simply use it; `SpanOrigin` (§9.3)
-// covers the rest.
-func synSpan(): Span {
-  noSourceSpan()
+/// The span a node the weaver generates for the function declared at `cause`
+/// carries until `Lyric.Expand.respanGenerated` gives it a number of its own
+/// (D1707): the cause's positions with column 0, which `isGeneratedSpan` reads
+/// as "no line-table row".  A caller that does not respan (the verifier) sees
+/// generated code at the function that caused it.
+func placeholderSpan(cause: in Span): Span {
+  Span(startPos = cause.startPos.copy(column = 0), endPos = cause.endPos)
 }
 
-func makePathExpr(segments: in List[String]): Expr {
-  val sp = synSpan()
+func makePathExpr(at: in Span, segments: in List[String]): Expr {
+  val sp = at
   val mp = ModulePath(segments = segments, span = sp)
   Expr(kind = EPath(path = mp), span = sp)
 }
 
-func singleSegPathExpr(name: in String): Expr {
+func singleSegPathExpr(at: in Span, name: in String): Expr {
   val segs: List[String] = newList()
   segs.add(name)
-  makePathExpr(segs)
+  makePathExpr(at, segs)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -193,6 +176,8 @@ func singleSegPathExpr(name: in String): Expr {
 /// Per-weave-site rewrite state.  All four substitutions consult this
 /// record; unused features are signalled by empty lists.
 record RewriteCtx {
+  /// The placeholder span of the nodes the rewrite generates (`placeholderSpan`).
+  at: Span
   /// Name of the renamed `__aspect_target` (or the next-inner wrapper)
   /// that `proceed(args)` substitutes to.
   targetName: String
@@ -295,6 +280,7 @@ record WeaveDiagEntry {
 }
 
 func newRewriteCtx(
+  at: in Span,
   targetName: in String,
   paramNames: in List[String],
   configFields: in Map[String, Bool],
@@ -310,6 +296,7 @@ func newRewriteCtx(
   targetIsAsync: in Bool,
 ): RewriteCtx {
   RewriteCtx(
+    at = at,
     targetName = targetName,
     paramNames = paramNames,
     configFields = configFields,
@@ -359,32 +346,32 @@ func isProceedCall(expr: in Expr): Bool {
   }
 }
 
-func proceedSubstitution(targetName: in String, paramNames: in List[String], targetIsAsync: in Bool): Expr {
+func proceedSubstitution(at: in Span, targetName: in String, paramNames: in List[String], targetIsAsync: in Bool): Expr {
   val argExprs: List[CallArg] = newList()
   var i = 0
   while i < paramNames.count {
-    argExprs.add(CAPositional(expr = singleSegPathExpr(paramNames[i])))
+    argExprs.add(CAPositional(expr = singleSegPathExpr(at, paramNames[i])))
     i = i + 1
   }
-  val call = Expr(kind = ECall(fn = singleSegPathExpr(targetName), args = argExprs), span = synSpan())
+  val call = Expr(kind = ECall(fn = singleSegPathExpr(at, targetName), args = argExprs), span = at)
   if targetIsAsync {
-    Expr(kind = EAwait(inner = call), span = synSpan())
+    Expr(kind = EAwait(inner = call), span = at)
   } else {
     call
   }
 }
 
 /// `<name>()` no-arg call at a zero span.
-func mkCallNoArgs(name: in String): Expr {
+func mkCallNoArgs(at: in Span, name: in String): Expr {
   val noArgs: List[CallArg] = newList()
-  Expr(kind = ECall(fn = singleSegPathExpr(name), args = noArgs), span = synSpan())
+  Expr(kind = ECall(fn = singleSegPathExpr(at, name), args = noArgs), span = at)
 }
 
 /// `Some(value = <e>)` call at a zero span.
-func mkSomeCall(e: in Expr): Expr {
+func mkSomeCall(at: in Span, e: in Expr): Expr {
   val args: List[CallArg] = newList()
-  args.add(CANamed(name = "value", value = e, span = synSpan()))
-  Expr(kind = ECall(fn = singleSegPathExpr("Some"), args = args), span = synSpan())
+  args.add(CANamed(name = "value", value = e, span = at))
+  Expr(kind = ECall(fn = singleSegPathExpr(at, "Some"), args = args), span = at)
 }
 
 /// `((monotonicNanos() - __lyric_call_start) / 1000000).toInt()` —
@@ -395,45 +382,42 @@ func mkSomeCall(e: in Expr): Expr {
 /// negative duration.  `.toInt()` truncation is safe — an around
 /// body would have to run for ~24 days before the millisecond count
 /// overflows Int.
-func mkElapsedMillisExpr(): Expr {
+func mkElapsedMillisExpr(at: in Span): Expr {
   val sub = Expr(
     kind = EBinop(
       op = BSub,
-      lhs = mkCallNoArgs("monotonicNanos"),
-      rhs = singleSegPathExpr("__lyric_call_start")
+      lhs = mkCallNoArgs(at, "monotonicNanos"),
+      rhs = singleSegPathExpr(at, "__lyric_call_start")
     ),
-    span = synSpan()
+    span = at
   )
-  val divisor = Expr(kind = ELiteral(lit = LInt(value = 1000000i64, suffix = I64, raw = "")), span = synSpan())
+  val divisor = Expr(kind = ELiteral(lit = LInt(value = 1000000i64, suffix = I64, raw = "")), span = at)
   val divided = Expr(
-    kind = EBinop(op = BDiv, lhs = Expr(kind = EParen(inner = sub), span = synSpan()), rhs = divisor),
-    span = synSpan()
+    kind = EBinop(op = BDiv, lhs = Expr(kind = EParen(inner = sub), span = at), rhs = divisor),
+    span = at
   )
   val noArgs: List[CallArg] = newList()
   Expr(
     kind = ECall(
       fn = Expr(
-        kind = EMember(
-          receiver = Expr(kind = EParen(inner = divided), span = synSpan()),
-          memberName = "toInt"
-        ),
-        span = synSpan()
+        kind = EMember(receiver = Expr(kind = EParen(inner = divided), span = at), memberName = "toInt"),
+        span = at
       ),
       args = noArgs
     ),
-    span = synSpan()
+    span = at
   )
 }
 
 /// `__lyric_call_elapsed = Some(value = <elapsed-ms>)` statement.
-func mkElapsedAssignStmt(): Statement {
+func mkElapsedAssignStmt(at: in Span): Statement {
   Statement(
     kind = SAssign(
-      target = singleSegPathExpr("__lyric_call_elapsed"),
+      target = singleSegPathExpr(at, "__lyric_call_elapsed"),
       op = AssEq,
-      value = mkSomeCall(mkElapsedMillisExpr())
+      value = mkSomeCall(at, mkElapsedMillisExpr(at))
     ),
-    span = synSpan()
+    span = at
   )
 }
 
@@ -455,23 +439,24 @@ func mkElapsedAssignStmt(): Statement {
 /// `Unit`-typed).  Locals are block-scoped, so multiple `proceed`
 /// sites in one body each get their own `__lyric_call_start`.
 func proceedSubstitutionTimed(
+  at: in Span,
   targetName: in String,
   paramNames: in List[String],
   targetReturnsUnit: in Bool,
   targetIsAsync: in Bool,
 ): Expr {
   val stmts: List[Statement] = newList()
-  stmts.add(mkValStmt("__lyric_call_start", None, mkCallNoArgs("monotonicNanos")))
-  val targetCall = proceedSubstitution(targetName, paramNames, targetIsAsync)
+  stmts.add(mkValStmt(at, "__lyric_call_start", None, mkCallNoArgs(at, "monotonicNanos")))
+  val targetCall = proceedSubstitution(at, targetName, paramNames, targetIsAsync)
   if targetReturnsUnit {
-    stmts.add(Statement(kind = SExpr(expr = targetCall), span = synSpan()))
-    stmts.add(mkElapsedAssignStmt())
+    stmts.add(Statement(kind = SExpr(expr = targetCall), span = at))
+    stmts.add(mkElapsedAssignStmt(at))
   } else {
-    stmts.add(mkValStmt("__lyric_call_proceed_ret", None, targetCall))
-    stmts.add(mkElapsedAssignStmt())
-    stmts.add(Statement(kind = SExpr(expr = singleSegPathExpr("__lyric_call_proceed_ret")), span = synSpan()))
+    stmts.add(mkValStmt(at, "__lyric_call_proceed_ret", None, targetCall))
+    stmts.add(mkElapsedAssignStmt(at))
+    stmts.add(Statement(kind = SExpr(expr = singleSegPathExpr(at, "__lyric_call_proceed_ret")), span = at))
   }
-  Expr(kind = EBlock(block = Block(statements = stmts, span = synSpan())), span = synSpan())
+  Expr(kind = EBlock(block = Block(statements = stmts, span = at)), span = at)
 }
 
 /// Detect `receiver.<member>` where `receiver` is a bare `name`
@@ -576,7 +561,7 @@ func tryMemberRewrite(ctx: in RewriteCtx, expr: in Expr): Option[Expr] {
       if ctx.argsRowFields.containsKey(name) {
         return Some(
           value = Expr(
-            kind = EMember(receiver = singleSegPathExpr("__lyric_args"), memberName = name),
+            kind = EMember(receiver = singleSegPathExpr(ctx.at, "__lyric_args"), memberName = name),
             span = expr.span
           )
         )
@@ -688,9 +673,9 @@ func paramListContains(paramNames: in List[String], name: in String): Bool {
 func rewriteExpr(ctx: in RewriteCtx, expr: in Expr): Expr {
   if isProceedCall(expr) {
     if ctx.callFields.containsKey("elapsed") {
-      return proceedSubstitutionTimed(ctx.targetName, ctx.paramNames, ctx.targetReturnsUnit, ctx.targetIsAsync)
+      return proceedSubstitutionTimed(ctx.at, ctx.targetName, ctx.paramNames, ctx.targetReturnsUnit, ctx.targetIsAsync)
     }
-    return proceedSubstitution(ctx.targetName, ctx.paramNames, ctx.targetIsAsync)
+    return proceedSubstitution(ctx.at, ctx.targetName, ctx.paramNames, ctx.targetIsAsync)
   }
   match tryMemberRewrite(ctx, expr) {
     case Some(replaced) -> return replaced
@@ -898,6 +883,7 @@ func rewriteBlock(ctx: in RewriteCtx, blk: in Block): Block {
 /// / `call.*` / already-declared-row `args.*` accesses simply pass through
 /// unmatched rather than being (incorrectly) resolved here.
 func rewriteContractClauseArgs(
+  at: in Span,
   paramNames: in List[String],
   aspectName: in String,
   funcName: in String,
@@ -906,6 +892,7 @@ func rewriteContractClauseArgs(
 ): ContractClause {
   val emptyFields: Map[String, Bool] = newMap()
   val ctx = newRewriteCtx(
+    at,
     "",
     paramNames,
     emptyFields,
@@ -931,6 +918,7 @@ func rewriteContractClauseArgs(
 
 /// Apply `rewriteContractClauseArgs` to every clause in `contracts`.
 func rewriteContractClauseListArgs(
+  at: in Span,
   paramNames: in List[String],
   aspectName: in String,
   funcName: in String,
@@ -940,7 +928,7 @@ func rewriteContractClauseListArgs(
   val rewritten: List[ContractClause] = newList()
   var i = 0
   while i < contracts.count {
-    rewritten.add(rewriteContractClauseArgs(paramNames, aspectName, funcName, weaveDiags, contracts[i]))
+    rewritten.add(rewriteContractClauseArgs(at, paramNames, aspectName, funcName, weaveDiags, contracts[i]))
     i = i + 1
   }
   rewritten
@@ -1043,7 +1031,10 @@ func rewriteStmt(ctx: in RewriteCtx, stmt: in Statement): Statement {
       // silently discarded, is eligible for auto-capture.
       if not ctx.targetReturnsUnit and isProceedCall(e) {
         match ctx.retVarOpt {
-          case Some(rv) -> return Statement(kind = SAssign(target = singleSegPathExpr(rv), op = AssEq, value = rewriteExpr(ctx, e)), span = s)
+          case Some(rv) -> return Statement(
+            kind = SAssign(target = singleSegPathExpr(ctx.at, rv), op = AssEq, value = rewriteExpr(ctx, e)),
+            span = s
+          )
           case None -> {
           }
         }
@@ -1143,16 +1134,16 @@ func makeWeaveSite(packagePath: in String, isInlineTemplate: in Bool, weaveDiags
 /// Build a synthetic `val <name>: <ty> = <init>` statement at a zero
 /// span.  Used by both the config-field prelude (#683) and the
 /// call-context prelude (#682).
-func mkValStmt(name: in String, ty: in Option[TypeExpr], init: in Expr): Statement {
-  val pat = Pattern(kind = PBinding(name = name, inner = None), span = synSpan())
-  Statement(kind = SLocal(binding = LBVal(pat = pat, ty = ty, init = init)), span = synSpan())
+func mkValStmt(at: in Span, name: in String, ty: in Option[TypeExpr], init: in Expr): Statement {
+  val pat = Pattern(kind = PBinding(name = name, inner = None), span = at)
+  Statement(kind = SLocal(binding = LBVal(pat = pat, ty = ty, init = init)), span = at)
 }
 
 /// Build a synthetic `var <name>: <ty> = <init>` statement at a zero
 /// span.  Used by the `call.elapsed` prelude (#1298), which needs a
 /// mutable local so the timed proceed substitution can assign into it.
-func mkVarStmt(name: in String, ty: in Option[TypeExpr], init: in Expr): Statement {
-  Statement(kind = SLocal(binding = LBVar(name = name, ty = ty, init = Some(value = init))), span = synSpan())
+func mkVarStmt(at: in Span, name: in String, ty: in Option[TypeExpr], init: in Expr): Statement {
+  Statement(kind = SLocal(binding = LBVar(name = name, ty = ty, init = Some(value = init))), span = at)
 }
 
 /// Build a synthetic `var <name>: <ty>` statement (no initializer) at a
@@ -1166,9 +1157,9 @@ func mkVarStmt(name: in String, ty: in Option[TypeExpr], init: in Expr): Stateme
 /// type context) into a value that matches neither `Some` nor `None`,
 /// so the `LBVar` `case None` arm never fires and `return ret` reads zero.
 /// Bootstrap-emitter workaround; see docs/23-fsharp-shim-elimination.md.
-func mkVarStmtNoInit(name: in String, ty: in Option[TypeExpr]): Statement {
+func mkVarStmtNoInit(at: in Span, name: in String, ty: in Option[TypeExpr]): Statement {
   val noInit: Option[Expr] = None
-  Statement(kind = SLocal(binding = LBVar(name = name, ty = ty, init = noInit)), span = synSpan())
+  Statement(kind = SLocal(binding = LBVar(name = name, ty = ty, init = noInit)), span = at)
 }
 
 /// True iff the block (or any nested statement body) contains a
@@ -1445,8 +1436,8 @@ func stripRetAssignmentsEOB(eob: in ExprOrBlock, name: in String): ExprOrBlock {
 }
 
 /// `Option[Int]` type expression for the `__lyric_call_elapsed` var.
-func mkOptionIntTypeExpr(): TypeExpr {
-  val sp = synSpan()
+func mkOptionIntTypeExpr(at: in Span): TypeExpr {
+  val sp = at
   val intTy = TypeExpr(kind = TRef(path = ModulePath(segments = singleSeg("Int"), span = sp)), span = sp)
   val targs: List[TypeArg] = newList()
   targs.add(TAType(ty = intTy))
@@ -1454,25 +1445,25 @@ func mkOptionIntTypeExpr(): TypeExpr {
 }
 
 /// `ELiteral(LString(text))` at a zero span.
-func mkStringLit(text: in String): Expr {
-  Expr(kind = ELiteral(lit = LString(text = text)), span = synSpan())
+func mkStringLit(at: in Span, text: in String): Expr {
+  Expr(kind = ELiteral(lit = LString(text = text)), span = at)
 }
 
 /// `EList(["a", "b", ...])` at a zero span.
-func mkStringSliceLit(items: in List[String]): Expr {
+func mkStringSliceLit(at: in Span, items: in List[String]): Expr {
   val exprs: List[Expr] = newList()
   var i = 0
   while i < items.count {
-    exprs.add(mkStringLit(items[i]))
+    exprs.add(mkStringLit(at, items[i]))
     i = i + 1
   }
-  Expr(kind = EList(exprs = exprs), span = synSpan())
+  Expr(kind = EList(exprs = exprs), span = at)
 }
 
 /// `slice[<elemName>]` type expression for a synthetic val annotation.
 /// `elemName` is a bare type name (e.g. "String", "Int").
-func mkSliceTypeExpr(elemName: in String): TypeExpr {
-  val sp = synSpan()
+func mkSliceTypeExpr(at: in Span, elemName: in String): TypeExpr {
+  val sp = at
   val segs: List[String] = newList()
   segs.add(elemName)
   val mp = ModulePath(segments = segs, span = sp)
@@ -1503,7 +1494,9 @@ func mkSliceTypeExpr(elemName: in String): TypeExpr {
 ///     emitted (rewriter substitutes those);
 ///   - `noDefault`: subset of `materialised` that used the panic stub
 ///     because the field had no default (drives A0044 emission).
-func buildConfigPrelude(aspect: in AspectDecl, body: in Block): (List[Statement], Map[String, Bool], Map[String, Bool]) {
+func buildConfigPrelude(
+  at: in Span, aspect: in AspectDecl, body: in Block
+): (List[Statement], Map[String, Bool], Map[String, Bool]) {
   val stmts: List[Statement] = newList()
   val materialised: Map[String, Bool] = newMap()
   val noDefault: Map[String, Bool] = newMap()
@@ -1537,7 +1530,7 @@ func buildConfigPrelude(aspect: in AspectDecl, body: in Block): (List[Statement]
     if refs.containsKey(f.name) and not materialised.containsKey(f.name) {
       match f.default {
         case Some(init) -> {
-          stmts.add(mkValStmt("__aspect_cfg_" + f.name, Some(value = f.ty), init))
+          stmts.add(mkValStmt(at, "__aspect_cfg_" + f.name, Some(value = f.ty), init))
           materialised.add(f.name, true)
         }
         case None -> {
@@ -1547,7 +1540,7 @@ func buildConfigPrelude(aspect: in AspectDecl, body: in Block): (List[Statement]
           // panic is ever reached at runtime.
           val msg = "config '" + f.name + "' has no default value and runtime env-var " +
             "resolution is not yet wired (see todo/06 #683)"
-          stmts.add(mkValStmt("__aspect_cfg_" + f.name, Some(value = f.ty), mkPanicCall(msg)))
+          stmts.add(mkValStmt(at, "__aspect_cfg_" + f.name, Some(value = f.ty), mkPanicCall(at, msg)))
           materialised.add(f.name, true)
           noDefault.add(f.name, true)
         }
@@ -1562,10 +1555,10 @@ func buildConfigPrelude(aspect: in AspectDecl, body: in Block): (List[Statement]
 /// built-in returning `Never`, so this expression unifies with any
 /// expected type — usable as a synthesised initializer for a `val` of
 /// arbitrary declared type.
-func mkPanicCall(text: in String): Expr {
+func mkPanicCall(at: in Span, text: in String): Expr {
   val args: List[CallArg] = newList()
-  args.add(CAPositional(expr = mkStringLit(text)))
-  Expr(kind = ECall(fn = singleSegPathExpr("panic"), args = args), span = synSpan())
+  args.add(CAPositional(expr = mkStringLit(at, text)))
+  Expr(kind = ECall(fn = singleSegPathExpr(at, "panic"), args = args), span = at)
 }
 
 /// Discriminates the leaf check `collectRefsExpr` applies: either
@@ -1814,7 +1807,11 @@ func collectCallRefsBlock(blk: in Block, into: in Map[String, Bool]): Unit {
 /// field here without removing it from that list yields a diagnostic
 /// that names the field as unrecognised even after it works.
 func buildCallPrelude(
-  originalFn: in FunctionDecl, aspect: in AspectDecl, site: in WeaveSite, body: in Block
+  at: in Span,
+  originalFn: in FunctionDecl,
+  aspect: in AspectDecl,
+  site: in WeaveSite,
+  body: in Block,
 ): (List[Statement], Map[String, Bool]) {
   val stmts: List[Statement] = newList()
   val present: Map[String, Bool] = newMap()
@@ -1828,20 +1825,20 @@ func buildCallPrelude(
 
   // shortName : String
   if refs.containsKey("shortName") {
-    stmts.add(mkValStmt("__lyric_call_shortName", None, mkStringLit(originalFn.name)))
+    stmts.add(mkValStmt(at, "__lyric_call_shortName", None, mkStringLit(at, originalFn.name)))
     present.add("shortName", true)
   }
 
   // qualifiedName : String
   if refs.containsKey("qualifiedName") {
     val qualified = if site.packagePath.length > 0 { site.packagePath + "." + originalFn.name } else { originalFn.name }
-    stmts.add(mkValStmt("__lyric_call_qualifiedName", None, mkStringLit(qualified)))
+    stmts.add(mkValStmt(at, "__lyric_call_qualifiedName", None, mkStringLit(at, qualified)))
     present.add("qualifiedName", true)
   }
 
   // modulePath : String
   if refs.containsKey("modulePath") {
-    stmts.add(mkValStmt("__lyric_call_modulePath", None, mkStringLit(site.packagePath)))
+    stmts.add(mkValStmt(at, "__lyric_call_modulePath", None, mkStringLit(at, site.packagePath)))
     present.add("modulePath", true)
   }
 
@@ -1852,7 +1849,7 @@ func buildCallPrelude(
     } else {
       "<unknown>:" + toString(originalFn.span.startPos.line)
     }
-    stmts.add(mkValStmt("__lyric_call_sourceLocation", None, mkStringLit(locText)))
+    stmts.add(mkValStmt(at, "__lyric_call_sourceLocation", None, mkStringLit(at, locText)))
     present.add("sourceLocation", true)
   }
 
@@ -1873,13 +1870,20 @@ func buildCallPrelude(
     // allows a string-list literal `["a", "b"]` to coerce to `slice[String]` at
     // a typed binding site (the empty-list path would otherwise infer a
     // `List[T]`-shaped type and reject the synthetic statement).
-    stmts.add(mkValStmt("__lyric_call_annotations", Some(value = mkSliceTypeExpr("String")), mkStringSliceLit(annNames)))
+    stmts.add(
+      mkValStmt(
+        at,
+        "__lyric_call_annotations",
+        Some(value = mkSliceTypeExpr(at, "String")),
+        mkStringSliceLit(at, annNames)
+      )
+    )
     present.add("annotations", true)
   }
 
   // aspect : String  (the current aspect's name)
   if refs.containsKey("aspect") {
-    stmts.add(mkValStmt("__lyric_call_aspect", None, mkStringLit(aspect.name)))
+    stmts.add(mkValStmt(at, "__lyric_call_aspect", None, mkStringLit(at, aspect.name)))
     present.add("aspect", true)
   }
 
@@ -1891,7 +1895,7 @@ func buildCallPrelude(
   // explicit `Option[Int]` annotation is mandatory — a bare `None`
   // initializer carries no inferable payload type.
   if refs.containsKey("elapsed") {
-    stmts.add(mkVarStmt("__lyric_call_elapsed", Some(value = mkOptionIntTypeExpr()), singleSegPathExpr("None")))
+    stmts.add(mkVarStmt(at, "__lyric_call_elapsed", Some(value = mkOptionIntTypeExpr(at)), singleSegPathExpr(at, "None")))
     present.add("elapsed", true)
   }
 
@@ -1899,6 +1903,7 @@ func buildCallPrelude(
 }
 
 func buildWrapper(
+  at: in Span,
   originalFn: in FunctionDecl,
   aspect: in AspectDecl,
   callTargetName: in String,
@@ -1912,8 +1917,8 @@ func buildWrapper(
       argsName = "args",
       retName = None,
       argsRow = None,
-      body = Block(statements = newList(), span = synSpan()),
-      span = synSpan()
+      body = Block(statements = newList(), span = at),
+      span = at
     )
   }
   val paramNames: List[String] = newList()
@@ -1931,8 +1936,8 @@ func buildWrapper(
   // Both preludes are lazy: they pre-scan `around.body` for
   // `config.<x>` / `call.<x>` refs and emit only the locals the
   // body actually reads.
-  val (cfgStmts, cfgPresent, cfgNoDefault) = buildConfigPrelude(aspect, around.body)
-  val (callStmts, callPresent) = buildCallPrelude(originalFn, aspect, site, around.body)
+  val (cfgStmts, cfgPresent, cfgNoDefault) = buildConfigPrelude(at, aspect, around.body)
+  val (callStmts, callPresent) = buildCallPrelude(at, originalFn, aspect, site, around.body)
 
   // `: Unit` parses as a TRef named "Unit" (TUnit is only the literal
   // `()` form), so both spellings must be recognised here.
@@ -1949,6 +1954,7 @@ func buildWrapper(
 
   val noArgsRowFields: Map[String, Bool] = newMap()
   val ctx = newRewriteCtx(
+    at,
     callTargetName,
     paramNames,
     cfgPresent,
@@ -2023,13 +2029,13 @@ func buildWrapper(
     case Some(retVar) -> {
       if assignsRet and not targetReturnsUnit {
         val withRet: List[Statement] = newList()
-        withRet.add(mkVarStmtNoInit(retVar, originalFn.ret))
+        withRet.add(mkVarStmtNoInit(at, retVar, originalFn.ret))
         var ri = 0
         while ri < finalStmts.count {
           withRet.add(finalStmts[ri])
           ri = ri + 1
         }
-        withRet.add(Statement(kind = SReturn(value = Some(value = singleSegPathExpr(retVar))), span = synSpan()))
+        withRet.add(Statement(kind = SReturn(value = Some(value = singleSegPathExpr(at, retVar))), span = at))
         withRet
       } else {
         finalStmts
@@ -2045,6 +2051,7 @@ func buildWrapper(
   // against the target's own parameter names directly) so they pass
   // through unchanged.
   val rewrittenAspectContracts = rewriteContractClauseListArgs(
+    at,
     paramNames,
     aspect.name,
     originalFn.name,
@@ -2870,6 +2877,7 @@ func weaveItemsCore(
             )
           )
           val generatedStart = result.count
+          val at = placeholderSpan(item.span)
           // Build wrappers from innermost to outermost; outermost keeps the
           // public name, intermediates get __aspect_<AspectName>.
           val n = ordered.count
@@ -2887,7 +2895,7 @@ func weaveItemsCore(
             val isBMode = match aspect.from { case Some(_) -> not isTpl; case None -> false }
             val wrapper0 = if isBMode {
               if not bmodeCtxEmitted {
-                result.add(bmodeSynthCallCtxRecordItem(fn.span))
+                result.add(bmodeSynthCallCtxRecordItem(at, fn.span))
                 bmodeCtxEmitted = true
               }
               val templateKey = match aspect.from { case Some(fp) -> bmodeTemplateKey(fp); case None -> aspect.name }
@@ -2904,6 +2912,7 @@ func weaveItemsCore(
                 }
                 val targetReturnsUnit = bmodeIsUnitReturn(fn.ret)
                 val specFn = buildBModeSpecializedFunction(
+                  at,
                   aspect,
                   specName,
                   paramTypes,
@@ -2925,6 +2934,7 @@ func weaveItemsCore(
                 bmodeSpecEmitted.add(specKey, true)
               }
               buildBModeCallSite(
+                at,
                 fn,
                 aspect,
                 callTarget,
@@ -2941,7 +2951,7 @@ func weaveItemsCore(
                 contractsEnabled
               )
             } else {
-              buildWrapper(fn, aspect, callTarget, site, contractsEnabled)
+              buildWrapper(at, fn, aspect, callTarget, site, contractsEnabled)
             }
             val wrapper = FunctionDecl(
               docComments = wrapper0.docComments,
@@ -3676,8 +3686,8 @@ func bmodeCallCtxRecordName(): String {
   "__LyricBModeCallContext"
 }
 
-func bmodeStringField(name: in String): RecordMember {
-  val sp = synSpan()
+func bmodeStringField(at: in Span, name: in String): RecordMember {
+  val sp = at
   RMField(
     field = FieldDecl(
       docComments = newList(),
@@ -3692,8 +3702,8 @@ func bmodeStringField(name: in String): RecordMember {
   )
 }
 
-func bmodeSliceStringField(name: in String): RecordMember {
-  val sp = synSpan()
+func bmodeSliceStringField(at: in Span, name: in String): RecordMember {
+  val sp = at
   RMField(
     field = FieldDecl(
       docComments = newList(),
@@ -3701,29 +3711,26 @@ func bmodeSliceStringField(name: in String): RecordMember {
       visibility = Some(value = VisPub(span = sp)),
       isMutable = false,
       name = name,
-      ty = mkSliceTypeExpr("String"),
+      ty = mkSliceTypeExpr(at, "String"),
       dflt = None,
       span = sp
     )
   )
 }
 
-// Synthesised top-level declarations (records, specialised functions) each
-// take the matched function's real span (`span`) rather than a shared zero
-// span (`synSpan()`) — unlike statements/exprs *inside* an existing
-// function body (where every wrapper in this file already reuses a zero
-// span safely), a woven file can now carry SEVERAL brand-new top-level
-// items in one weave (the call-context record, a per-template cfg record,
-// one specialised function per shape) where previously at most one
-// synthesised wrapper function ever existed per match.
-func bmodeSynthCallCtxRecordItem(span: in Span): Item {
+// Synthesised top-level declarations (records, specialised functions) take the
+// matched function's span (`span`) and the nodes inside them its placeholder
+// (`at`); `Lyric.Expand.respanGenerated` then numbers all of them apart, which a
+// woven file needs because one weave adds several new items (the call-context
+// record, a per-template cfg record, one specialised function per shape).
+func bmodeSynthCallCtxRecordItem(at: in Span, span: in Span): Item {
   val members: List[RecordMember] = newList()
-  members.add(bmodeStringField("shortName"))
-  members.add(bmodeStringField("qualifiedName"))
-  members.add(bmodeStringField("modulePath"))
-  members.add(bmodeStringField("sourceLocation"))
-  members.add(bmodeSliceStringField("annotations"))
-  members.add(bmodeStringField("aspectName"))
+  members.add(bmodeStringField(at, "shortName"))
+  members.add(bmodeStringField(at, "qualifiedName"))
+  members.add(bmodeStringField(at, "modulePath"))
+  members.add(bmodeStringField(at, "sourceLocation"))
+  members.add(bmodeSliceStringField(at, "annotations"))
+  members.add(bmodeStringField(at, "aspectName"))
   val rd = RecordDecl(
     name = bmodeCallCtxRecordName(),
     generics = None,
@@ -3772,13 +3779,13 @@ func bmodeSynthCfgRecordItem(recordName: in String, fields: in List[ConfigField]
 }
 
 /// `<paramName>.<field>` member-read expression at a zero span.
-func mkCtxFieldRead(paramName: in String, field: in String): Expr {
-  Expr(kind = EMember(receiver = singleSegPathExpr(paramName), memberName = field), span = synSpan())
+func mkCtxFieldRead(at: in Span, paramName: in String, field: in String): Expr {
+  Expr(kind = EMember(receiver = singleSegPathExpr(at, paramName), memberName = field), span = at)
 }
 
 /// `<name> = <value>` named call-arg node at a zero span, for `mkRecordCtor`.
-func mkNamedArg(name: in String, value: in Expr): CallArg {
-  CANamed(name = name, value = value, span = synSpan())
+func mkNamedArg(at: in Span, name: in String, value: in Expr): CallArg {
+  CANamed(name = name, value = value, span = at)
 }
 
 /// `<typeName>(<name1> = <expr1>, ...)` record-construction call at a zero
@@ -3790,8 +3797,8 @@ func mkNamedArg(name: in String, value: in Expr): CallArg {
 /// hits a self-hosted MSIL emitter stack-typing bug on tuple-list element
 /// reads (tracked in #3943); building the named-arg AST node directly at
 /// each call site avoids it.
-func mkRecordCtor(typeName: in String, fields: in List[CallArg]): Expr {
-  Expr(kind = ECall(fn = singleSegPathExpr(typeName), args = fields), span = synSpan())
+func mkRecordCtor(at: in Span, typeName: in String, fields: in List[CallArg]): Expr {
+  Expr(kind = ECall(fn = singleSegPathExpr(at, typeName), args = fields), span = at)
 }
 
 func singleStmtList(s: in Statement): List[Statement] {
@@ -4568,7 +4575,7 @@ func bmodeGetOrBuildTemplateInfo(
 /// but every value (`elapsed` excepted) is read off the `ctxParamName`
 /// parameter instead of baked in as a literal — the specialised function
 /// has no single matched target to bake literals from.
-func buildCallPreludeShared(body: in Block, ctxParamName: in String): (List[Statement], Map[String, Bool]) {
+func buildCallPreludeShared(at: in Span, body: in Block, ctxParamName: in String): (List[Statement], Map[String, Bool]) {
   val stmts: List[Statement] = newList()
   val present: Map[String, Bool] = newMap()
   val refs: Map[String, Bool] = newMap()
@@ -4577,37 +4584,38 @@ func buildCallPreludeShared(body: in Block, ctxParamName: in String): (List[Stat
     return (stmts, present)
   }
   if refs.containsKey("shortName") {
-    stmts.add(mkValStmt("__lyric_call_shortName", None, mkCtxFieldRead(ctxParamName, "shortName")))
+    stmts.add(mkValStmt(at, "__lyric_call_shortName", None, mkCtxFieldRead(at, ctxParamName, "shortName")))
     present.add("shortName", true)
   }
   if refs.containsKey("qualifiedName") {
-    stmts.add(mkValStmt("__lyric_call_qualifiedName", None, mkCtxFieldRead(ctxParamName, "qualifiedName")))
+    stmts.add(mkValStmt(at, "__lyric_call_qualifiedName", None, mkCtxFieldRead(at, ctxParamName, "qualifiedName")))
     present.add("qualifiedName", true)
   }
   if refs.containsKey("modulePath") {
-    stmts.add(mkValStmt("__lyric_call_modulePath", None, mkCtxFieldRead(ctxParamName, "modulePath")))
+    stmts.add(mkValStmt(at, "__lyric_call_modulePath", None, mkCtxFieldRead(at, ctxParamName, "modulePath")))
     present.add("modulePath", true)
   }
   if refs.containsKey("sourceLocation") {
-    stmts.add(mkValStmt("__lyric_call_sourceLocation", None, mkCtxFieldRead(ctxParamName, "sourceLocation")))
+    stmts.add(mkValStmt(at, "__lyric_call_sourceLocation", None, mkCtxFieldRead(at, ctxParamName, "sourceLocation")))
     present.add("sourceLocation", true)
   }
   if refs.containsKey("annotations") {
     stmts.add(
       mkValStmt(
+        at,
         "__lyric_call_annotations",
-        Some(value = mkSliceTypeExpr("String")),
-        mkCtxFieldRead(ctxParamName, "annotations")
+        Some(value = mkSliceTypeExpr(at, "String")),
+        mkCtxFieldRead(at, ctxParamName, "annotations")
       )
     )
     present.add("annotations", true)
   }
   if refs.containsKey("aspect") {
-    stmts.add(mkValStmt("__lyric_call_aspect", None, mkCtxFieldRead(ctxParamName, "aspectName")))
+    stmts.add(mkValStmt(at, "__lyric_call_aspect", None, mkCtxFieldRead(at, ctxParamName, "aspectName")))
     present.add("aspect", true)
   }
   if refs.containsKey("elapsed") {
-    stmts.add(mkVarStmt("__lyric_call_elapsed", Some(value = mkOptionIntTypeExpr()), singleSegPathExpr("None")))
+    stmts.add(mkVarStmt(at, "__lyric_call_elapsed", Some(value = mkOptionIntTypeExpr(at)), singleSegPathExpr(at, "None")))
     present.add("elapsed", true)
   }
   return (stmts, present)
@@ -4619,7 +4627,7 @@ func buildCallPreludeShared(body: in Block, ctxParamName: in String): (List[Stat
 /// is a per-call-site question here, checked where the cfg record is
 /// constructed, not inside the shared body).
 func buildConfigPreludeShared(
-  aspect: in AspectDecl, body: in Block, cfgParamName: in String
+  at: in Span, aspect: in AspectDecl, body: in Block, cfgParamName: in String
 ): (List[Statement], Map[String, Bool]) {
   val referenced = computeReferencedConfigFields(aspect, body)
   val stmts: List[Statement] = newList()
@@ -4627,7 +4635,7 @@ func buildConfigPreludeShared(
   var i = 0
   while i < referenced.count {
     val f = referenced[i]
-    stmts.add(mkValStmt("__aspect_cfg_" + f.name, Some(value = f.ty), mkCtxFieldRead(cfgParamName, f.name)))
+    stmts.add(mkValStmt(at, "__aspect_cfg_" + f.name, Some(value = f.ty), mkCtxFieldRead(at, cfgParamName, f.name)))
     materialised.add(f.name, true)
     i = i + 1
   }
@@ -4643,6 +4651,7 @@ func buildConfigPreludeShared(
 /// static call target — `rewriteBlock` needs no changes for either since
 /// both substitutions are already just "reference to a name in scope."
 func buildBModeSpecializedFunction(
+  at: in Span,
   aspect: in AspectDecl,
   specName: in String,
   paramTypes: in List[TypeExpr],
@@ -4674,14 +4683,14 @@ func buildBModeSpecializedFunction(
         ty = paramTypes[pi],
         dflt = None,
         annotations = newList(),
-        span = synSpan()
+        span = at
       )
     )
     pi = pi + 1
   }
 
-  val (callStmts, callPresent) = buildCallPreludeShared(around.body, "__lyric_callctx")
-  val (cfgStmts, cfgPresent) = buildConfigPreludeShared(aspect, around.body, "__lyric_cfg")
+  val (callStmts, callPresent) = buildCallPreludeShared(at, around.body, "__lyric_callctx")
+  val (cfgStmts, cfgPresent) = buildConfigPreludeShared(at, aspect, around.body, "__lyric_cfg")
   val emptyNoDefault: Map[String, Bool] = newMap()
   val emptyDiags: List[WeaveDiagEntry] = newList()
   val argsRowFieldsMap: Map[String, Bool] = newMap()
@@ -4699,6 +4708,7 @@ func buildBModeSpecializedFunction(
   }
 
   val ctx = newRewriteCtx(
+    at,
     "__lyric_proceed",
     paramNames,
     cfgPresent,
@@ -4752,13 +4762,13 @@ func buildBModeSpecializedFunction(
     case Some(retVar) -> {
       if assignsRet and not targetReturnsUnit {
         val withRet: List[Statement] = newList()
-        withRet.add(mkVarStmtNoInit(retVar, retTy))
+        withRet.add(mkVarStmtNoInit(at, retVar, retTy))
         var ri = 0
         while ri < finalStmts.count {
           withRet.add(finalStmts[ri])
           ri = ri + 1
         }
-        withRet.add(Statement(kind = SReturn(value = Some(value = singleSegPathExpr(retVar))), span = synSpan()))
+        withRet.add(Statement(kind = SReturn(value = Some(value = singleSegPathExpr(at, retVar))), span = at))
         withRet
       } else {
         finalStmts
@@ -4766,22 +4776,22 @@ func buildBModeSpecializedFunction(
     }
     case None -> finalStmts
   }
-  val finalBody = Block(statements = loweredStmts, span = synSpan())
+  val finalBody = Block(statements = loweredStmts, span = at)
 
-  val retTyOrUnit = match retTy { case Some(t) -> t; case None -> TypeExpr(kind = TUnit, span = synSpan()) }
-  val proceedTy = TypeExpr(kind = TFunction(parameters = paramTypes, retTy = retTyOrUnit), span = synSpan())
+  val retTyOrUnit = match retTy { case Some(t) -> t; case None -> TypeExpr(kind = TUnit, span = at) }
+  val proceedTy = TypeExpr(kind = TFunction(parameters = paramTypes, retTy = retTyOrUnit), span = at)
   params.add(
     Param(
       mode = PMIn,
       modeExplicit = false,
       name = "__lyric_callctx",
       ty = TypeExpr(
-        kind = TRef(path = ModulePath(segments = singleSeg(bmodeCallCtxRecordName()), span = synSpan())),
-        span = synSpan()
+        kind = TRef(path = ModulePath(segments = singleSeg(bmodeCallCtxRecordName()), span = at)),
+        span = at
       ),
       dflt = None,
       annotations = newList(),
-      span = synSpan()
+      span = at
     )
   )
   match cfgRecordName {
@@ -4791,10 +4801,10 @@ func buildBModeSpecializedFunction(
           mode = PMIn,
           modeExplicit = false,
           name = "__lyric_cfg",
-          ty = TypeExpr(kind = TRef(path = ModulePath(segments = singleSeg(rn), span = synSpan())), span = synSpan()),
+          ty = TypeExpr(kind = TRef(path = ModulePath(segments = singleSeg(rn), span = at)), span = at),
           dflt = None,
           annotations = newList(),
-          span = synSpan()
+          span = at
         )
       )
     }
@@ -4807,10 +4817,10 @@ func buildBModeSpecializedFunction(
           mode = PMIn,
           modeExplicit = false,
           name = "__lyric_args",
-          ty = TypeExpr(kind = TRef(path = ModulePath(segments = singleSeg(rn), span = synSpan())), span = synSpan()),
+          ty = TypeExpr(kind = TRef(path = ModulePath(segments = singleSeg(rn), span = at)), span = at),
           dflt = None,
           annotations = newList(),
-          span = synSpan()
+          span = at
         )
       )
     }
@@ -4824,7 +4834,7 @@ func buildBModeSpecializedFunction(
       ty = proceedTy,
       dflt = None,
       annotations = newList(),
-      span = synSpan()
+      span = at
     )
   )
 
@@ -4862,6 +4872,7 @@ func bmodeFindParamByName(params: in List[Param], name: in String): Option[Param
 /// wrapper's body never touches `config`/`call`/`args` directly — those
 /// all live inside the (already-built) specialised function.
 func buildBModeCallSite(
+  at: in Span,
   fn: in FunctionDecl,
   aspect: in AspectDecl,
   callTarget: in String,
@@ -4891,23 +4902,23 @@ func buildBModeCallSite(
   }
 
   val ctxFields: List[CallArg] = newList()
-  ctxFields.add(mkNamedArg("shortName", mkStringLit(fn.name)))
-  ctxFields.add(mkNamedArg("qualifiedName", mkStringLit(qualified)))
-  ctxFields.add(mkNamedArg("modulePath", mkStringLit(site.packagePath)))
-  ctxFields.add(mkNamedArg("sourceLocation", mkStringLit(locText)))
-  ctxFields.add(mkNamedArg("annotations", mkStringSliceLit(annNames)))
-  ctxFields.add(mkNamedArg("aspectName", mkStringLit(aspect.name)))
+  ctxFields.add(mkNamedArg(at, "shortName", mkStringLit(at, fn.name)))
+  ctxFields.add(mkNamedArg(at, "qualifiedName", mkStringLit(at, qualified)))
+  ctxFields.add(mkNamedArg(at, "modulePath", mkStringLit(at, site.packagePath)))
+  ctxFields.add(mkNamedArg(at, "sourceLocation", mkStringLit(at, locText)))
+  ctxFields.add(mkNamedArg(at, "annotations", mkStringSliceLit(at, annNames)))
+  ctxFields.add(mkNamedArg(at, "aspectName", mkStringLit(at, aspect.name)))
 
   val stmts: List[Statement] = newList()
-  stmts.add(mkValStmt("__lyric_callctx", None, mkRecordCtor(bmodeCallCtxRecordName(), ctxFields)))
+  stmts.add(mkValStmt(at, "__lyric_callctx", None, mkRecordCtor(at, bmodeCallCtxRecordName(), ctxFields)))
 
   val callArgs: List[CallArg] = newList()
   var pj = 0
   while pj < fn.params.count {
-    callArgs.add(CAPositional(expr = singleSegPathExpr(fn.params[pj].name)))
+    callArgs.add(CAPositional(expr = singleSegPathExpr(at, fn.params[pj].name)))
     pj = pj + 1
   }
-  callArgs.add(CAPositional(expr = singleSegPathExpr("__lyric_callctx")))
+  callArgs.add(CAPositional(expr = singleSegPathExpr(at, "__lyric_callctx")))
 
   match cfgRecordName {
     case Some(rn) -> {
@@ -4931,15 +4942,16 @@ func buildBModeCallSite(
           case None -> {
             addWeaveDiagOnce(weaveDiags, WDConfigNoDefault, aspect.name, fn.name, f.name, fn.span)
             mkPanicCall(
+              at,
               "config '" + f.name + "' has no default value and runtime env-var resolution is not yet wired (see todo/06 #683)"
             )
           }
         }
-        cfgFields.add(mkNamedArg(f.name, valExpr))
+        cfgFields.add(mkNamedArg(at, f.name, valExpr))
         ci = ci + 1
       }
-      stmts.add(mkValStmt("__lyric_cfg", None, mkRecordCtor(rn, cfgFields)))
-      callArgs.add(CAPositional(expr = singleSegPathExpr("__lyric_cfg")))
+      stmts.add(mkValStmt(at, "__lyric_cfg", None, mkRecordCtor(at, rn, cfgFields)))
+      callArgs.add(CAPositional(expr = singleSegPathExpr(at, "__lyric_cfg")))
     }
     case None -> ()
   }
@@ -4972,7 +4984,7 @@ func buildBModeCallSite(
             // which case it shares the consumer's own imports).
             val templateScope = match templateOrigin { case Some(tpl) -> tpl.nameScope; case None -> consumerScope }
             if a0047TypeExprEqual(p.ty, consumerScope, rf.ty, templateScope, typeIndex) {
-              argFields.add(mkNamedArg(rf.name, singleSegPathExpr(rf.name)))
+              argFields.add(mkNamedArg(at, rf.name, singleSegPathExpr(at, rf.name)))
             } else {
               addWeaveDiagOnce(weaveDiags, WDArgsRowTypeMismatch, aspect.name, fn.name, rf.name, fn.span)
             }
@@ -4981,8 +4993,8 @@ func buildBModeCallSite(
         }
         ri = ri + 1
       }
-      stmts.add(mkValStmt("__lyric_args", None, mkRecordCtor(rn, argFields)))
-      callArgs.add(CAPositional(expr = singleSegPathExpr("__lyric_args")))
+      stmts.add(mkValStmt(at, "__lyric_args", None, mkRecordCtor(at, rn, argFields)))
+      callArgs.add(CAPositional(expr = singleSegPathExpr(at, "__lyric_args")))
     }
     case None -> ()
   }
@@ -4993,24 +5005,22 @@ func buildBModeCallSite(
   while lp < fn.params.count {
     val lname = "q" + toString(lp)
     val qty = TypeExpr(kind = fn.params[lp].ty.kind, span = fn.params[lp].ty.span)
-    lambdaParams.add(LambdaParam(name = lname, ty = Some(value = qty), span = synSpan()))
-    lambdaArgs.add(CAPositional(expr = singleSegPathExpr(lname)))
+    lambdaParams.add(LambdaParam(name = lname, ty = Some(value = qty), span = at))
+    lambdaArgs.add(CAPositional(expr = singleSegPathExpr(at, lname)))
     lp = lp + 1
   }
-  val lambdaCallExpr = Expr(kind = ECall(fn = singleSegPathExpr(callTarget), args = lambdaArgs), span = synSpan())
+  val lambdaCallExpr = Expr(kind = ECall(fn = singleSegPathExpr(at, callTarget), args = lambdaArgs), span = at)
   val lambdaBody = Block(
-    statements = singleStmtList(Statement(kind = SExpr(expr = lambdaCallExpr), span = synSpan())),
-    span = synSpan()
+    statements = singleStmtList(Statement(kind = SExpr(expr = lambdaCallExpr), span = at)),
+    span = at
   )
-  callArgs.add(
-    CAPositional(expr = Expr(kind = ELambda(lambdaParams = lambdaParams, body = lambdaBody), span = synSpan()))
-  )
+  callArgs.add(CAPositional(expr = Expr(kind = ELambda(lambdaParams = lambdaParams, body = lambdaBody), span = at)))
 
-  val specCallExpr = Expr(kind = ECall(fn = singleSegPathExpr(specName), args = callArgs), span = synSpan())
+  val specCallExpr = Expr(kind = ECall(fn = singleSegPathExpr(at, specName), args = callArgs), span = at)
   if bmodeIsUnitReturn(fn.ret) {
-    stmts.add(Statement(kind = SExpr(expr = specCallExpr), span = synSpan()))
+    stmts.add(Statement(kind = SExpr(expr = specCallExpr), span = at))
   } else {
-    stmts.add(Statement(kind = SReturn(value = Some(value = specCallExpr)), span = synSpan()))
+    stmts.add(Statement(kind = SReturn(value = Some(value = specCallExpr)), span = at))
   }
 
   // Composed contract: aspect.contracts ++ fn.contracts (§5), with the
@@ -5026,6 +5036,7 @@ func buildBModeCallSite(
     bcpi = bcpi + 1
   }
   val rewrittenBModeAspectContracts = rewriteContractClauseListArgs(
+    at,
     bmodeContractParamNames,
     aspect.name,
     fn.name,
@@ -5044,7 +5055,7 @@ func buildBModeCallSite(
     cci = cci + 1
   }
 
-  val rawBody = Block(statements = stmts, span = synSpan())
+  val rawBody = Block(statements = stmts, span = at)
   val elaboratedBody = elaborateWrapperBodyForAspectContracts(
     fn.params,
     fn.ret,
