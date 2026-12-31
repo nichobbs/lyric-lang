@@ -23,3 +23,4 @@ This does not reach D370's end state, in which the checker's tables are keyed by
 - The offset allocator is gone. `generatedSpanBase` remains only for `shiftGenerated`, which places separately parsed text.
 - Diagnostics are unchanged: `relocateDiagnostics` still reports generated code at its cause, and no diagnostic, interface or debug output prints `gen`.
 - Re-keying the checker's span-keyed tables by `NodeId` remains a docs/70 item (#8613). It is no longer a condition for removing `synSpan()`.
+- The weaver's `synSpan()` is to be removed in a following PR: a woven node will take a placeholder, its cause's positions with column 0, until `freshSpan` numbers it, so line tables stay unchanged.
