@@ -8974,9 +8974,12 @@ func emitGenericExternMember(
       while pj < memberParams.count {
         val lyIdx = if isInstance { pj + 1 } else { pj }
         match memberParams[pj] {
-          case MByRef(_) -> {
+          case MByRef(memberInner) -> {
             val lyInner = match paramTypes[lyIdx] { case MByRef(inner) -> inner; case other -> other }
-            match lyInner {
+            // A member of a closed instantiation takes the caller's own slot when its type is the slot's: an `object`
+            // temporary there would be written through as the closed type (#10387).
+            val direct = not objArgsErased and substituteTypeVarsMsil(memberInner, objArgs) == lyInner
+            match if direct { MObject } else { lyInner } {
               case MObject -> {
               }
               case _ -> {

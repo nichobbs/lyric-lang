@@ -265,3 +265,14 @@ test "a generic host alias built by .new() is the closed class (#10387)" {
   r.Push(Parcel(weight = 9))
   assertEqualInt(r.Pop().weight, 9, "a record element")
 }
+
+test "an out value of a closed generic host class is written directly, a default on a miss (#10387)" {
+  val d: CD[String, Int] = newCD()
+  assertTrue(cdAdd(d, "a", 7), "add")
+  var found = 0
+  assertTrue(cdGet(d, "a", found), "present key")
+  assertEqualInt(found, 7, "value")
+  var missing = 5
+  assertFalse(cdGet(d, "zz", missing), "absent key")
+  assertEqualInt(missing, 0, "default(Int)")
+}
