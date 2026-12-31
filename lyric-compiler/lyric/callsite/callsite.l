@@ -47,9 +47,43 @@ func yields(decl: in FunctionDecl): Bool {
   }
 }
 
-/// The name of the precondition entry of the method `method` of the interface `iface` (docs/70 §10.2).
+/// What the name of an interface method's precondition entry starts with.
+pub val ifacePrePrefix: String = "__lyric_ipre_"
+
+/// The name of the precondition entry of the method `method` of the interface `iface` (docs/70 §10.2). The interface
+/// name's length is written before it, so names holding `_` stay apart (`ifacePreParts` reads them back).
 pub func ifacePreName(iface: in String, method: in String): String {
-  "__lyric_ipre_" + iface + "__" + method
+  ifacePrePrefix + toString(iface.length) + "_" + iface + "_" + method
+}
+
+/// The interface and method of an `ifacePreName`, or `None` for any other name.
+pub func ifacePreParts(name: in String): Option[(String, String)] {
+  if not name.startsWith(ifacePrePrefix) {
+    return None
+  }
+  var i = ifacePrePrefix.length
+  var len = 0
+  while i < name.length and isDigit(name.substring(i, 1)) {
+    len = len * 10 + digitValue(name.substring(i, 1))
+    i = i + 1
+  }
+  // `_`, the interface, `_`, then at least one character of the method.
+  if len == 0 or i + len + 2 >= name.length or name.substring(i, 1) != "_" or name.substring(i + 1 + len, 1) != "_" {
+    return None
+  }
+  Some(value = (name.substring(i + 1, len), name.substring(i + len + 2, name.length - i - len - 2)))
+}
+
+func digitValue(c: in String): Int {
+  var d = 0
+  while d < 9 and toString(d) != c {
+    d = d + 1
+  }
+  d
+}
+
+func isDigit(c: in String): Bool {
+  c >= "0" and c <= "9"
 }
 
 // The receiver parameter of an interface method's precondition entry: `self` is typed as `Self` in a top-level

@@ -15,9 +15,6 @@ import Std.File as File
 import Std.Path as Path
 import Std.Time
 import Std.Environment as Environment
-import Lyric.Parser
-import Lyric.TypeChecker
-import Lyric.Pipeline
 import Lyric.NativeStdlibCache as C
 
 func scratch(label: in String): String {
@@ -140,19 +137,4 @@ test "the compiler fingerprint follows the compiler files and nothing else" {
   assertEqual(C.compilerFingerprint(dir), f1, "and restoring it restores it")
   val _ = File.writeText(Path.join(dir, "lyric"), "exe2")
   assertTrue(C.compilerFingerprint(dir) != f1, "a changed executable changes it")
-}
-
-func sitesFor(src: in String): Bool {
-  val pr = parse(src)
-  val noPkgs: List[ImportedPackage] = newList()
-  val res = checkWithImportedPackagesForNative(pr.file, noPkgs)
-  stdlibLoweringIsIdentity(res.symbols)
-}
-
-test "only a package the lowering passes leave unchanged is cacheable" {
-  assertTrue(sitesFor("package P\npub func f(x: in Int): Int { x + 1 }\n"), "plain code has no sites")
-  assertFalse(
-    sitesFor("package P\npub func f(a: in array[4, Int], i: in Int): Int { a[i] }\n"),
-    "array indexing is lowered, so the package is checked in full"
-  )
 }

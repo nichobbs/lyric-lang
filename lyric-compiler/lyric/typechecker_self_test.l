@@ -9856,6 +9856,17 @@ test "a clause calling a @pure interface method is accepted (#7410)" {
   assertTrue(hasDiagCode(parseCheck(impureSrc), "T0133"), "an interface method without @pure is still T0133")
 }
 
+test "an interface clause's self call and bare call bind to the interface method (#10566)" {
+  val head = "package P\n@pure\nfunc limit(): Int { 0 }\ninterface L {\n"
+  val tail = "  func limit(self: in Self): Int\n  func get(self: in Self): Int\n    ensures: result >= "
+  val bare = head + tail + "limit()\n}\n"
+  val viaSelf = head + tail + "self.limit()\n}\n"
+  assertEqualInt(countDiagCode(parseCheck(bare), "T0133"), 1, "a bare call is the method, not the @pure free function")
+  assertEqualInt(countDiagCode(parseCheck(viaSelf), "T0133"), 1, "self.limit() is the same call")
+  val pureBare = head + "  @pure\n" + tail + "limit()\n}\n"
+  assertEqualInt(diagCount(parseCheck(pureBare)), 0, "a @pure interface method is accepted")
+}
+
 test "an impl of a @pure interface method must be @pure (#7410)" {
   val bad = "package P\nrecord Box {\n  v: Int\n}\ninterface Signed {\n  @pure\n  func positive(): Bool\n}\nimpl Signed for Box {\n  func positive(): Bool { self.v > 0 }\n}\n"
   assertEqualInt(countDiagCode(parseCheck(bad), "T0192"), 1, "an impure impl is T0192")

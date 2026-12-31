@@ -89,3 +89,12 @@ pub record Box {
 pub func bonus(): Int {
   100
 }
+
+/// Named as the entry package's block, with a field of another type.
+config Knobs {
+  size: String = "big"
+}
+
+pub func libKnob(): String {
+  Knobs.size
+}

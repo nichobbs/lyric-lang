@@ -1263,6 +1263,49 @@ test "nugetAssetsNeedRestore: an entry declared by a path dependency" {
   assert(not Cli.nugetAssetsNeedRestore(appDir, manifest), "restored")
 }
 
+// Collecting prints nothing: what the restore should say comes back with the entries (#10590).
+test "collectTransitiveNuget: returns version overrides and unreadable dependency manifests" {
+  val root = freshTempDir("nuget-notes")
+  defer {
+    cleanup(root)
+  }
+  val libDir = Path.join(root, "lib")
+  val badDir = Path.join(root, "bad")
+  val appDir = Path.join(root, "app")
+  for dir in [libDir, badDir, appDir] {
+    match File.createDir(dir) {
+      case Ok(_) -> ()
+      case Err(e) -> panic("cannot create " + dir + ": " + IOError.message(e))
+    }
+  }
+  writeFileOrPanic(
+    Path.join(libDir, "lyric.toml"),
+    "[package]\nname = \"Lib\"\nversion = \"0.1.0\"\n[nuget]\n\"Widget\" = \"2.0.0\"\n"
+  )
+  writeFileOrPanic(Path.join(badDir, "lyric.toml"), "[package\n")
+  val app = "[package]\nname = \"App\"\nversion = \"0.1.0\"\n[dependencies]\n\"Lib\" = { path = \"../lib\" }\n" +
+    "\"Bad\" = { path = \"../bad\" }\n[nuget]\n\"Widget\" = \"1.0.0\"\n"
+  val manifest = match Mf.parseManifest(app, "lyric.toml") {
+    case Ok(m) -> m
+    case Err(e) -> panic(Mf.ManifestError.message(e))
+  }
+  val collected = Cli.collectTransitiveNuget(manifest, appDir)
+  assert(collected.entries.count == 1)
+  assert(collected.entries[0].version == "1.0.0")
+  var overridden = 0
+  var unread = 0
+  for note in collected.notes {
+    if note.contains("overridden by 1.0.0") {
+      overridden += 1
+    }
+    if note.startsWith("restore: warning: cannot read the dependency manifest ") and note.contains("[nuget]") {
+      unread += 1
+    }
+  }
+  assert(overridden == 1, "the override is reported")
+  assert(unread == 1, "the unreadable manifest is reported")
+}
+
 // W0045 (#9068): a `@test_module` under `tests/` that the manifest does not name is reported.
 test "unlistedTestModules: reports only the test modules nothing names" {
   val root = freshTempDir("unlisted-tests")

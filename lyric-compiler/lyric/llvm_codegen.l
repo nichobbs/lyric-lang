@@ -75,6 +75,7 @@ import Lyric.LlvmTir as LlvmTir
 import Lyric.Tir as Tir
 import Lyric.Tir.Mono as TirMono
 import Lyric.SelfFields as SelfFields
+import Lyric.CallsiteExpand.{ifacePrePrefix}
 import Lyric.Resolve as Resolve
 import Lyric.TypeChecker
 import Lyric.Tir.Build as TirBuild
@@ -3291,7 +3292,7 @@ func recHasNoDefaults(ri: in NRecInfo): Bool {
   true
 }
 
-/// The default `lowerArrays` gives an array field the source left without one: a call of the array-fill intrinsic, so the
+/// The default `lowerArrays` gives a value-generic copy's array field the source left without one: a call of the array-fill intrinsic, so the
 /// field is zero-filled like the zero value of its type.
 func isSynthArrayZero(e: in Expr): Bool {
   match e.kind {
@@ -10160,8 +10161,8 @@ pub func codegenNativeBundle(
       owners[irName] = u.pkgName
       // Every member (a dot-named function, a record, impl or protected method) and every declaration with a
       // visibility is exported; a private top-level function only when the interface names it (the bridge adds those).
-      // The caller-side entry points of a `pub` function (docs/70 §10.2) are called from other packages.
-      if isSome(fn.visibility) or isBodyMethodFn(fn) or Str.contains(fn.name, ".") or (ui == 0 and fn.name == "main") or Str.startsWith(fn.name, "__lyric_pre_") or Str.startsWith(fn.name, "__lyric_body_") {
+      // The caller-side entry points of a `pub` function or interface (docs/70 §10.2) are called from other packages.
+      if isSome(fn.visibility) or isBodyMethodFn(fn) or Str.contains(fn.name, ".") or (ui == 0 and fn.name == "main") or Str.startsWith(fn.name, "__lyric_pre_") or Str.startsWith(fn.name, "__lyric_body_") or Str.startsWith(fn.name, ifacePrePrefix) {
         exported[irName] = true
       }
       if not mapsByPkg.containsKey(u.pkgName) {

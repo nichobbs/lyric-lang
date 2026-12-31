@@ -16,6 +16,7 @@ import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Build
 import Lyric.Tir.Walk
+import Lyric.CallsiteExpand.{ifacePrePrefix, ifacePreParts}
 
 /// The traversal's state.  `fresh` renumbers every node it produces (a postcondition cloned per exit needs unique
 /// node ids); `collectOld` makes the traversal gather each `old(e)` operand instead of rewriting; `oldLocals` and
@@ -540,9 +541,15 @@ func entryOwnerName(owner: in String): String {
   if namesEntry(owner, "__lyric_pre_") {
     return Str.replace(owner, "__lyric_pre_", "")
   }
-  if namesEntry(owner, "__lyric_ipre_") {
-    // `__lyric_ipre_<Interface>__<method>` names the interface's method.
-    return Str.replace(Str.replace(owner, "__lyric_ipre_", ""), "__", ".")
+  if namesEntry(owner, ifacePrePrefix) {
+    // The interface's method, qualified as the owner was.
+    match Str.indexOf(owner, ifacePrePrefix) {
+      case Some(at) -> match ifacePreParts(Str.substring(owner, at)) {
+        case Some((iface, method)) -> return Str.substring(owner, 0, at) + iface + "." + method
+        case None -> ()
+      }
+      case None -> ()
+    }
   }
   if namesEntry(owner, "__lyric_body_") {
     return Str.replace(owner, "__lyric_body_", "")
@@ -623,7 +630,7 @@ pub func elaborateFnWith(
   val c = newCCtx(nextNode)
   val sp = body.span
   // The entry points of a public function (docs/70 §10.2) keep its release policy and boundary checks.
-  val isPreEntry = namesEntry(owner, "__lyric_pre_") or namesEntry(owner, "__lyric_ipre_")
+  val isPreEntry = namesEntry(owner, "__lyric_pre_") or namesEntry(owner, ifacePrePrefix)
   val isBodyEntry = namesEntry(owner, "__lyric_body_")
   val keepPre = enabled and (not release or d.requiresPublic or isPreEntry)
   val keepPost = enabled and not release

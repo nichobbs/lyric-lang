@@ -1,8 +1,8 @@
 //! ffi_iface_impl_jvm_self_test.l — JVM regression test for `impl <ExternInterface>
 //! for Record` (the JVM analog of D105 / docs/51, which shipped MSIL-only).
 //!
-//! `constraintRefToJvmClass` (jvm/codegen/06_items.l) previously resolved every
-//! single-segment `impl` interface name to the in-package `<pkg>/<Name>` guess,
+//! The JVM backend once resolved every single-segment `impl` interface name to
+//! the in-package `<pkg>/<Name>` guess,
 //! ignoring the file's `extern type` alias table entirely.  `impl <ExternInterface>
 //! for Record` therefore emitted a JVM `implements <pkg>/<IfaceName>` entry
 //! pointing at a class that does not exist, faulting with `NoClassDefFoundError`
