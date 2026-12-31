@@ -220,3 +220,48 @@ test "AddOrUpdate: Func<K,V,V> lambda over two erased positions (#5800)" {
   val updated = cdAddOrUpdate(mapStrInt, "acc", 1, { k: String, previous: Int -> previous + 10 })
   assertEqualInt(updated, 11, "an existing key runs the update factory with the boxed old value")
 }
+
+extern type HostStack[T] = "System.Collections.Generic.Stack`1"
+
+extern type HostQueue[T] = "System.Collections.Generic.Queue`1"
+
+record Parcel {
+  weight: Int
+}
+
+@externTarget("System.Collections.Generic.Stack`1..ctor")
+func newHostStack(): HostStack[Int] = ()
+
+@externTarget("System.Collections.Generic.Queue`1..ctor")
+func newHostQueue(): HostQueue[String] = ()
+
+@externTarget("System.Collections.Generic.Stack`1.Push")
+func stackPush(s: in HostStack[Int], v: in Int): Unit = ()
+
+@externTarget("System.Collections.Generic.Stack`1.Pop")
+func stackPop(s: in HostStack[Int]): Int = ()
+
+test "a generic host alias built by an extern constructor is the closed class (#10387)" {
+  val s = newHostStack()
+  s.Push(5)
+  stackPush(s, 6)
+  assertEqualInt(stackPop(s), 6, "extern member")
+  assertEqualInt(s.Peek(), 5, "host member")
+  assertEqualInt(s.Count, 1, "Count")
+  val q = newHostQueue()
+  q.Enqueue("a")
+  q.Enqueue("b")
+  assertEqual(q.Dequeue(), "a", "Queue<String>")
+  assertEqualInt(q.Count, 1, "Queue count")
+}
+
+test "a generic host alias built by .new() is the closed class (#10387)" {
+  val s: HostStack[Int] = HostStack.new()
+  s.Push(4)
+  stackPush(s, 3)
+  assertEqualInt(stackPop(s), 3, "extern member")
+  assertEqualInt(s.Pop(), 4, "host member")
+  val r: HostStack[Parcel] = HostStack.new()
+  r.Push(Parcel(weight = 9))
+  assertEqualInt(r.Pop().weight, 9, "a record element")
+}

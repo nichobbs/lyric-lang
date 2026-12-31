@@ -8883,6 +8883,16 @@ func emitGenericExternMember(
             case _ -> ()
           }
         }
+        // A class held as `object` is the closed class the stub's own signature names (#10387).
+        if isNone(retArgs) {
+          val declared = if not r.isCtor and isInstance { stub.recvOwner } else { stub.retOwner }
+          match declared {
+            case Some(o) -> if o.head == cleanFqn and o.args.count == arity {
+              retArgs = Some(value = o.args)
+            }
+            case None -> ()
+          }
+        }
         match retArgs {
           case Some(targs) -> {
             objArgsErased = false
@@ -10894,6 +10904,26 @@ record ExternStub {
   paramTypes: List[MsilType]
   retTy: MsilType
   ffiRetTy: MsilType
+  /// The generic host class the first parameter is, and the one the result is, with the arguments to call or construct
+  /// it at when the stub holds it as `object` (#10387).
+  recvOwner: Option[HostOwnerArgs]
+  retOwner: Option[HostOwnerArgs]
+}
+
+/// A generic host class and its type arguments.
+record HostOwnerArgs {
+  head: String
+  args: List[MsilType]
+}
+
+func hostOwnerArgsOfTirMsil(env: in TirLower.TirLowerEnv, t: in Ty): Option[HostOwnerArgs] {
+  match t {
+    case TExtern(host) -> match TirLower.closedHostClassArgs(env, t) {
+      case Some(args) -> Some(value = HostOwnerArgs(head = host.name, args = args))
+      case None -> None
+    }
+    case _ -> None
+  }
 }
 
 /// The MSIL type of an `@externTarget` parameter of TIR type `t`: the closed `GENERICINST` of a bracket-suffixed extern alias
@@ -11160,7 +11190,9 @@ func externStubOfTirMsil(
       defParamTys = defParamTys,
       paramTypes = paramTypes,
       retTy = retTy,
-      ffiRetTy = ffiRetTy
+      ffiRetTy = ffiRetTy,
+      recvOwner = if fn.params.count > 0 { hostOwnerArgsOfTirMsil(env, fn.params[0].local.ty) } else { None },
+      retOwner = hostOwnerArgsOfTirMsil(env, fn.ret)
     )
   )
 }
@@ -14480,7 +14512,9 @@ func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: 
     for t in q.argTys {
       match argTyToSig(t) {
         case Some(sg) -> argSigs.add(sg)
-        case None -> return None
+        // A class of this program has no host signature: it scores as `object`, and the exact comparison below, against
+        // the member's parameter closed over `targs`, decides (`Push(!0)` of a `Stack<Item>`).
+        case None -> argSigs.add(Mdr.STNamed(fqn = "System.Object", valueType = false))
       }
     }
     val isCtor = q.kind == 2
@@ -14530,11 +14564,14 @@ func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: 
     coercions.add(newList())
     i = i + 1
   }
+  val typeRefRow = internExternTypeRefMsil(cctx, asmName, q.clrFqn)
   val stackRet = if q.kind == 2 {
-    if targs.count == 1 {
+    if q.clrFqn == "System.Collections.Generic.List`1" and targs.count == 1 {
       MConcreteList(elemTy = targs[0])
-    } else {
+    } else if q.clrFqn == "System.Collections.Generic.Dictionary`2" and targs.count == 2 {
       MConcreteMap(keyTy = targs[0], valTy = targs[1])
+    } else {
+      MGenericInst(typeRefCode = tdrTypeRef(typeRefRow), headFqn = q.clrFqn, typeArgs = targs)
     }
   } else {
     match closeOwnerTypeVarsMsil(memberRet, targs) {
@@ -14542,7 +14579,6 @@ func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: 
       case None -> return None
     }
   }
-  val typeRefRow = internExternTypeRefMsil(cctx, asmName, q.clrFqn)
   var tsKey = "ts_hostgen_" + q.clrFqn
   for a in targs {
     tsKey = tsKey + "_" + msilTypeKeyStr(a)
