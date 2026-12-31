@@ -10,7 +10,9 @@ The checker records sites in tables keyed by `spanKey`, so every node an expansi
 
 `Span` gains `gen: Int`, zero for parsed source. A generated node takes the positions of the declaration that caused it (or, for advice copied from an aspect, its own source position) and a non-zero `gen`. `spanKey`, `sameSpan`, and the new `spanTag` (the form used inside synthesized names) include `gen`, so a generated node never shares a key or a name with a source node.
 
-`gen` is assigned in one place, `Lyric.Expand.freshSpan`, from one process-wide sequence. It does not restart for a pass, an `origins` map or a package, so two expansions of the same cause cannot collide. Every span-keyed table is unique for that reason: its keys differ either in offsets (source nodes) or in `gen` (generated nodes).
+`gen` is assigned in one place, `Lyric.Expand.freshSpan`, as the count of the pass's `origins` map plus a number for the pass. Derives, the weaver and entry points share a build's map, so the count runs on across them and across packages. The passes with a map of their own (stubbable, the two interface-default passes, impl adapters, projectable) each take their own pass number. Within a pass, two nodes from the same cause are recorded in the same map and so differ in `gen`; nodes from different causes differ in offsets, as source nodes do. So every span-keyed table stays unique.
+
+`gen` depends only on the build's input and the pass order, not on what the process compiled before. It reaches output only through synthesized local names, which are therefore the same from run to run. Nothing is global, so a long-lived process (the language server, `lyric test`, the REPL) has nothing to reset, overflow or leak between compilations.
 
 Code that builds a key or a name from a span must use `spanKey` or `spanTag`, never the offsets alone.
 

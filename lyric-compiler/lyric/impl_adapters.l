@@ -413,8 +413,8 @@ pub func adapterRewriteFile(file: in SourceFile): SourceFile {
             val simple = head.segments.count == 1
             if not namesLocal(head, pkg, locals) and not (simple and isPrimitiveName(head.segments[0])) {
               val batch = adapterItems(decl.copy(target = unaliased(file, decl.target)), iface, head, it.span, taken)
-              val respanned = Expand.respanGenerated(file, batch, it.span, origins)
-              for g in Expand.respanImplMethods(respanned, it.span, origins) {
+              val respanned = Expand.respanGenerated(file, batch, it.span, origins, pass = Expand.implAdaptersPass)
+              for g in Expand.respanImplMethods(respanned, it.span, origins, Expand.implAdaptersPass) {
                 items.add(g)
               }
               added = true

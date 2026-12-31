@@ -366,7 +366,7 @@ pub func synthesiseItemsRespanned(file: in SourceFile): List[Item] {
         val batch: List[Item] = newList()
         appendStubsForInterface(batch, items[j], id)
         if batch.count > 0 {
-          for g in Expand.respanGenerated(file, batch, items[j].span, origins) {
+          for g in Expand.respanGenerated(file, batch, items[j].span, origins, pass = Expand.stubbablePass) {
             result.add(g)
           }
         }
