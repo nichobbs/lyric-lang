@@ -615,8 +615,8 @@ global or field chain, indexed at most by a literal or local) and no later argum
 check applies. An `out` parameter is left out of the precondition entry, its place meeting the same rule; a
 function whose `requires:` mentions an `out` parameter is not expanded. An `async` function is checked at the call too: the precondition entry is synchronous and runs before the
 body's task is awaited; a `spawn` of one keeps the callee's own check, and async generators are not expanded.
-A construction of a type with invariants in the packages of one build passes its site to a second checker, `__lyric_sitechecked_<Type>` (D1665), so the message ends `(constructed at <package>/<file>:<line>:<column>)`; a library already compiled reports the clause alone. A method of a non-generic `pub` record with a `self` receiver is split the same way (the entries are hidden
-from the package interface). Restored libraries, `impl` methods and generic records' methods are tracked in
+A construction of a type with invariants in the packages of one build passes its site to a second checker, `__lyric_sitechecked_<Type>` (D1665), so the message ends `(constructed at <package>/<file>:<line>:<column>)`; a library already compiled reports the clause alone. A method of a `pub` record, generic or not, with a `self` receiver is split the same way (the entries are hidden
+from the package interface). Restored libraries and `impl` methods are tracked in
 #10393; protected-type members keep the callee's own check, since their state can only be read under the lock.
 
 docs/08 §6.1's premise order is unchanged; only who evaluates the
