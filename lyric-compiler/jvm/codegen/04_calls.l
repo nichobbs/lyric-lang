@@ -166,6 +166,15 @@ func resolvedParamDescsOr(resolution: in ExternTargetResolution, declared: in Li
   }
 }
 
+func panicMissingExternTargetClass(fnName: in String, target: in String, className: in String): Unit {
+  // A `..ctor` target splits at its second dot, leaving one on the class name.
+  val shown = if endsWith(className, ".") { substring(className, 0, length(className) - 1) } else { className }
+  panic(
+    "error[T0245]: cannot find the class '" + shown + "' named by @externTarget '" + target + "' on '" + fnName +
+      "' in the JDK or in any jar on LYRIC_FFI_JARS"
+  )
+}
+
 // Emit the body of a body-less function that has `@externTarget("java.Class.method")`.
 // Loads all params, emits invokestatic or invokevirtual, and wraps the result in
 // Result$Ok / Result$Err when the declared return type is Result[T, JvmException].
@@ -201,6 +210,10 @@ func lowerExternTargetBody(decl: in FunctionDecl, ctx: in FuncCtx, insns: in Lis
         apdI = apdI + 1
       }
       val targetFqnDot = replace(javaClass, "/", ".")
+      // A backtick is a .NET generic arity, which no JVM class name has (#10581).
+      if contains(targetFqnDot, "`") {
+        panicMissingExternTargetClass(decl.name, target, targetFqnDot)
+      }
       // A constructor target (`@externTarget("java.util.ArrayList.<init>")`)
       // is `new; dup; <args>; invokespecial <init>; areturn` — neither the
       // static nor the instance method shapes fit it (treating the first
@@ -373,6 +386,11 @@ func lowerExternTargetBody(decl: in FunctionDecl, ctx: in FuncCtx, insns: in Lis
       val javaFqnDot = replace(javaClass, "/", ".")
       val f5Resolution = resolveExternTargetJvm(ctx.autoFfi, javaFqnDot, methodName, f5ArgDescs, isStatic)
       // Inline `match`, not `isNone` — see the ctor-form comment above (#6745).
+      // A class the build cannot find leaves staticness to the name: an instance call with no receiver cannot be
+      // emitted at all (`System.Linq.Enumerable.Empty` on the JVM, #10581).
+      if not f5Resolution.classFound and not isStatic and decl.params.count == 0 {
+        panicMissingExternTargetClass(decl.name, target, javaFqnDot)
+      }
       val f5MethodMissing = f5Resolution.classFound and
         match f5Resolution.method { case Some(_) -> false; case None -> true }
       if f5MethodMissing {

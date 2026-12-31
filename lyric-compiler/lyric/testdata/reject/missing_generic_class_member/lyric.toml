@@ -1,0 +1,7 @@
+[package]
+name = "reject-missing-generic-class-member"
+version = "0.1.0"
+[project]
+name = "RejectMissingGenericClassMember"
+[project.packages]
+"App" = "app"

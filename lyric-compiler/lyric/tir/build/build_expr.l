@@ -525,9 +525,7 @@ func rejectUnlocatableHost(env: in BuildEnv, e: in Expr): Bool {
 func rejectAnyUnlocatableHost(env: in BuildEnv, e: in Expr): Bool {
   for sym in env.ctx.tbl.symbols {
     match sym.kind {
-      case DKExternType(_, d) -> if not isSome(d.generics) and rejectUnlocatableHostName(env, e, d.clrName) {
-        return true
-      }
+      case DKExternType(_, d) -> if rejectUnlocatableHostName(env, e, d.clrName) { return true }
       case _ -> ()
     }
   }
@@ -8410,12 +8408,12 @@ func buildFieldRead(env: in BuildEnv, e: in Expr, ty: in Ty, recv: in Expr, name
         }
         case None -> match buildAccessorCall(env, e, ty, rt, name) {
           case Some(x) -> Some(value = x)
-          case None -> uncoveredExprDetail(
-            env,
-            e,
-            "a member access that is not a record field",
-            renderTy(rt.ty) + "." + name
-          )
+          // A member of a host class this build cannot find is that class being missing, not a builder gap (#10581).
+          case None -> if rejectUnlocatableHost(env, e) {
+            None
+          } else {
+            uncoveredExprDetail(env, e, "a member access that is not a record field", renderTy(rt.ty) + "." + name)
+          }
         }
       }
     }
