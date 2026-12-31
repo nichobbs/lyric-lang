@@ -51,36 +51,14 @@ import Jvm.Codegen
 import Jvm.TirLower as TirLower
 import Jvm.Driver
 
-// Every TRUE reserved-keyword diagnostic in `diags` — "'<keyword>' is a
-// reserved keyword and cannot be used as a <X> name/binding name/identifier
-// or value here" (#5550).  Unlike other parser diagnostics that can be a
-// self-hosted-parser-gap false positive against stdlib source (the reason
-// stdlib parse diagnostics are otherwise advisory, see the call site in
-// `compileProjectToJarBundledWithRestored`), a genuine reserved-keyword
-// diagnostic is never a false positive: it fires only when
-// `readIdent`/pattern/expression parsing could not bind a real identifier at
-// all, so the offending AST node carries a synthetic "<error>" name that is
-// guaranteed to reach codegen malformed (e.g. as an unsupported
-// assignment-target shape) and panic with a message that does not name the
-// real cause.
-//
-// Correction (review finding #6953): code alone is NOT a safe filter.
-// `parser_exprs.l` reuses the P0051 code for three unrelated "expected ')' to
-// close a parenthesised/tuple/type expression" diagnostics that have nothing
-// to do with reserved keywords and CAN be a self-hosted-parser-gap false
-// positive against stdlib source — matching on code alone would hard-abort
-// the JVM bundle build for those too. All three genuine reserved-keyword call
-// sites (`parser_core.l`, `parser_exprs.l` pattern and expression position)
-// share the substring "reserved keyword" in their message; the three
-// unrelated sites do not. Filter on both.
-func reservedKeywordDiags(diags: in List[Diagnostic]): List[Diagnostic] {
+// The errors among `diags`.
+func parseErrorDiags(diags: in List[Diagnostic]): List[Diagnostic] {
   val matched: List[Diagnostic] = newList()
-  var i = 0
-  while i < diags.count {
-    if diags[i].code == "P0051" and Str.contains(diags[i].message, "reserved keyword") {
-      matched.add(diags[i])
+  for d in diags {
+    match d.severity {
+      case DiagError -> matched.add(d)
+      case _ -> ()
     }
-    i = i + 1
   }
   matched
 }
@@ -2635,26 +2613,13 @@ func jvmProjectFrontEnd(
     // Invariant construction checkers (#7222): the compiled stdlib carries
     // them, so code built against these sources must see them as well.
     val prInv = synthesizeInvariantCheckers(pr.file)
-    // Stdlib parse diagnostics are advisory and never gate the bundle (only the
-    // user file's parse and the per-package codegen are fatal).  Echoing them
-    // here leaked self-hosted-parser-gap noise (e.g. `spawn`/`var` keyword
-    // P0051s from std/process.l) onto every successful JVM build's output;
-    // suppress it so a clean build stays clean.
-    //
-    // EXCEPTION (#5550): a P0051 ("reserved keyword used as a name") is never
-    // a self-hosted-parser-gap false positive — see `reservedKeywordDiags`.
-    // Left advisory, it silently hands codegen a malformed AST (a synthetic
-    // "<error>" identifier) that later panics with an unrelated-looking
-    // internal message (e.g. "unsupported assignment-target expression
-    // shape") instead of naming the real cause.  Promote it to a fatal build
-    // error here so a reserved-keyword-as-identifier bug in a bundled stdlib
-    // source produces the exact same diagnostic a user file would get,
-    // regardless of which package declares the file.
-    val reservedDiags = reservedKeywordDiags(pr.diagnostics)
-    if reservedDiags.count > 0 {
+    // A source that does not parse would lose declarations without a word (#8715), so its errors fail the build,
+    // reached or not, as a user file's do.
+    val parseDiags = parseErrorDiags(pr.diagnostics)
+    if parseDiags.count > 0 {
       val stdPkgLabel = dottedPath(prInv.packageDecl.path)
       val noStdFiles: List[String] = newList()
-      val _ = pipeGateTo(sink, stdPkgLabel, noStdFiles, reservedDiags)
+      val _ = pipeGateTo(sink, stdPkgLabel, noStdFiles, parseDiags)
       return None
     }
     //

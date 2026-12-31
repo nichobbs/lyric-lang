@@ -38,6 +38,7 @@ import Std.ProcessCapture as Capture
 import Std.Testing
 import Std.Uuid
 import Std.Environment as Environment
+import Msil.Bridge as MsilBridge
 import Jvm.Bridge
 
 func tempBase(): String {
@@ -174,4 +175,25 @@ test "a reserved keyword as a local name in a bundled (even unreached) stdlib so
   val ok = compileToJarBundled(source, jarPath, "reserved-kw", stdlibSources, "0.1.0")
   cleanup(dir)
   assertTrue(not ok, "reserved_kw: compileToJarBundled must fail (return false) for a P0051 in a bundled source")
+}
+
+// #8715: any parse error of a bundled stdlib source fails the build, rather than dropping the file's declarations.
+func unparsableStdlib(): List[String] {
+  val sources: List[String] = newList()
+  sources.add("package BrokenStdPkg\n\npub func f(): Int {\n  (1 + 2\n}\n")
+  sources
+}
+
+test "a parse error in an unreached bundled stdlib source fails the JVM build (#8715)" {
+  val source = "package BrokenEntryPkg\n\nfunc main(): Int {\n  0\n}\n"
+  val dir = freshTempDir("broken-std")
+  val jarPath = Path.join(dir, "broken-std.jar")
+  val ok = compileToJarBundled(source, jarPath, "broken-std", unparsableStdlib(), "0.1.0")
+  cleanup(dir)
+  assertTrue(not ok, "compileToJarBundled must fail for a bundled source that does not parse")
+}
+
+test "a parse error in a stdlib source stops the MSIL build's package collection (#8715)" {
+  val sources = unparsableStdlib()
+  assertPanics("a source that does not parse", { -> val _ = MsilBridge.collectStdlibPackages(sources) })
 }
