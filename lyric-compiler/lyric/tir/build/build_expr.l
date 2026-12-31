@@ -534,6 +534,14 @@ func rejectAnyUnlocatableHost(env: in BuildEnv, e: in Expr): Bool {
   false
 }
 
+/// `name` without its bracketed type arguments, keeping a `` `N `` arity suffix.
+func externHostArityName(name: in String): String {
+  match name.indexOf("[") {
+    case Some(i) -> name.substring(0, i)
+    case None -> name
+  }
+}
+
 /// `rejectUnlocatableHost` for the host class `name`.
 func rejectUnlocatableHostName(env: in BuildEnv, e: in Expr, name: in String): Bool {
   val tbl = env.ctx.tbl
@@ -541,8 +549,9 @@ func rejectUnlocatableHostName(env: in BuildEnv, e: in Expr, name: in String): B
     return false
   }
   val cls = externHostBase(name)
-  // The compiler's own intrinsics (`NativePtr`, `NativeUserdata`) name no host class.
-  if Str.startsWith(cls, "lyric.native.") or isSome(tbl.externIterResolver[0].resolveBases(cls)) {
+  // The compiler's own intrinsics (`NativePtr`, `NativeUserdata`) name no host class. A generic type is declared
+  // under its arity suffix (`List`1`), which `externHostBase` strips.
+  if Str.startsWith(cls, "lyric.native.") or isSome(tbl.externIterResolver[0].resolveBases(cls)) or isSome(tbl.externIterResolver[0].resolveBases(externHostArityName(name))) {
     return false
   }
   val text = if isJvmHostMetadata(env) {
@@ -11378,12 +11387,11 @@ func buildDefaultArg(
     }
   }
   val simple = match d.kind { case ELiteral(_) -> true; case EPath(_) -> true; case _ -> false }
-  // A default the checker left open (`None` for a field of type `Option[T]` of a generic type) has the
-  // parameter's type at this call.
-  // A type recorded over the callee's type parameters means nothing at the call: the parameter's type at this
-  // call stands in for it while the default is built (#8076).
+  // A default the checker left open (`None` for a field of type `Option[T]`) has the parameter's type at this call,
+  // as does one whose recorded type names the callee's type parameters or `Self` and so means nothing here (#8076):
+  // that record is set aside while the default is built.
   val written = match mapGet(env.ctx.tbl.exprTypes, d.nodeId) {
-    case Some(t) -> if typeMentionsTyParam(t) { Some(value = t) } else { None }
+    case Some(t) -> if typeMentionsTyParam(t) or typeMentionsSelf(t) { Some(value = t) } else { None }
     case None -> None
   }
   if isSome(written) {
@@ -11393,11 +11401,14 @@ func buildDefaultArg(
     case Ok(t) -> t
     case Err(msg) -> match d.kind {
       case EPath(_) -> pty
-      case ELiteral(_) -> {
-        env.errors.add(msg)
-        return None
+      case _ -> {
+        val emptyList = match d.kind { case EList(items) -> items.count == 0; case _ -> false }
+        if isNone(written) and not emptyList {
+          env.errors.add(msg)
+          return None
+        }
+        pty
       }
-      case _ -> pty
     }
   }
   val built = match d.kind {

@@ -16032,6 +16032,64 @@ func typeIsClosedOver(t: in Type, typeParams: in List[String]): Bool {
   }
 }
 
+// A length parameter of the enclosing declaration is rigid inside its body: `array[N, T]` holds an array of that
+// very length, not one of any length (#10571).  An argument checked against a callee's parameter is not judged here:
+// the call binds the callee's lengths (`bindValueGenericCall`).
+func rigidLengthClash(expected: in Type, actual: in Type, names: in List[String]): Bool {
+  if names.count == 0 {
+    return false
+  }
+  match unrefine(expected) {
+    case TyArray(es, ee, ev) -> match unrefine(actual) {
+      case TyArray(asz, ae, av) -> {
+        val em = sizeVarName(ev)
+        val am = sizeVarName(av)
+        val rigid = (em != "" and names.contains(em)) or (am != "" and names.contains(am))
+        if rigid and (em != am or isSome(es) != isSome(asz)) {
+          return true
+        }
+        rigidLengthClash(ee, ae, names)
+      }
+      case _ -> false
+    }
+    case TySlice(ee) -> match unrefine(actual) { case TySlice(ae) -> rigidLengthClash(ee, ae, names); case _ -> false }
+    case TyNullable(ei) -> match unrefine(actual) {
+      case TyNullable(ai) -> rigidLengthClash(ei, ai, names)
+      case a -> rigidLengthClash(ei, a, names)
+    }
+    case TyTuple(es) -> match unrefine(actual) {
+      case TyTuple(as1) -> {
+        var i = 0
+        while i < es.count and i < as1.count {
+          if rigidLengthClash(es[i], as1[i], names) {
+            return true
+          }
+          i = i + 1
+        }
+        false
+      }
+      case _ -> false
+    }
+    case TyUser(eid, _, eargs) -> match unrefine(actual) {
+      case TyUser(aid, _, aargs) -> {
+        if not symbolIdEq(eid, aid) {
+          return false
+        }
+        var i = 0
+        while i < eargs.count and i < aargs.count {
+          if rigidLengthClash(eargs[i], aargs[i], names) {
+            return true
+          }
+          i = i + 1
+        }
+        false
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
 // A type parameter of the enclosing generic is rigid inside its body: it is
 // the same type only as itself.  `typeEquiv` still treats every `TyParam` as a
 // wildcard, because the same variable stands for an instantiation variable
@@ -19003,6 +19061,58 @@ func recordDottedGenericMethodCall(
   bindValueGenericCall(tbl, diag, dottedFn, fullArgs, fullArgTypes, instRet)
 }
 
+// An explicit length that names a length parameter of the enclosing declaration binds it symbolically.  One that
+// is any other expression over such a parameter (`total[N + 1](a)`) has no value until the body is specialised: a
+// function or a record's method is checked only here, so it is T0160; a protected type is checked again per length.
+func noteExplicitSymbolicLengths(
+  tbl: in SymbolTable,
+  diag: in List[Diagnostic],
+  decl: in FunctionDecl,
+  fn: in Expr,
+  bound: in Map[String, Int],
+  symbolic: in Map[String, String],
+): Unit {
+  if not inValueGenericBody(tbl) {
+    return
+  }
+  val rechecked = tbl.perLengthBodies.count > 0
+  val targs = explicitGenericArgs(fn)
+  match decl.generics {
+    case Some(gp) -> if targs.count == gp.params.count {
+      var i = 0
+      while i < gp.params.count {
+        match gp.params[i] {
+          case GPValue(n, _, _) -> if not bound.containsKey(n) {
+            match explicitSymbolicLength(targs[i]) {
+              case Some(m) -> symbolic.add(n, m)
+              case None -> if not rechecked {
+                diag.add(
+                  errorDiagnostic(
+                    "T0160",
+                    "the length '" + n + "' of '" + decl.name +
+                      "' is not known at compile time: give a constant or one of the enclosing length parameters",
+                    fn.span
+                  )
+                )
+              }
+            }
+          }
+          case _ -> ()
+        }
+        i = i + 1
+      }
+    }
+    case None -> ()
+  }
+}
+
+func explicitLengthText(bound: in Map[String, Int], symbolic: in Map[String, String], name: in String): String {
+  match mapGet(bound, name) {
+    case Some(n) -> toString(n)
+    case None -> match mapGet(symbolic, name) { case Some(m) -> m; case None -> "?" }
+  }
+}
+
 // A call to a value-generic function binds each value generic parameter
 // that sizes an array parameter to the length of the array argument (D167
 // item 6), or to the length the call gives explicitly (`total[3](a)`),
@@ -19021,7 +19131,12 @@ func bindValueGenericCall(
   val decl = match valueGenericCallee(tbl, fn, args.count) { case Some(d) -> d; case None -> return instRet }
   val vps = valueGenericNames(decl.generics)
   val bound = explicitValueGenericBindings(tbl, decl, fn)
+  val symbolic: Map[String, String] = newMap()
+  noteExplicitSymbolicLengths(tbl, diag, decl, fn, bound, symbolic)
   val explicitNames = mapKeys(bound)
+  for k in mapKeys(symbolic) {
+    explicitNames.add(k)
+  }
   val paramNames: List[String] = newList()
   for p in decl.params {
     paramNames.add(p.name)
@@ -19032,14 +19147,13 @@ func bindValueGenericCall(
   while i < decl.params.count and i < order.count {
     val ai = order[i]
     if ai >= 0 and ai < argTypes.count {
-      bindArrayLengths(decl.params[i].ty, argTypes[ai], vps, bound, conflicts)
+      bindArrayLengths(decl.params[i].ty, argTypes[ai], vps, bound, symbolic, conflicts)
     }
     i = i + 1
   }
   for c in conflicts {
     val msg = if explicitNames.contains(c) {
-      "an argument of this call does not have the length '" + c + "' = " +
-        toString(match mapGet(bound, c) { case Some(n) -> n; case None -> 0 }) +
+      "an argument of this call does not have the length '" + c + "' = " + explicitLengthText(bound, symbolic, c) +
         " that the call gives '" +
         decl.name +
         "'"
@@ -19054,10 +19168,16 @@ func bindValueGenericCall(
   if conflicts.count > 0 {
     return instRet
   }
-  if bound.count != vps.count {
+  var unbound = false
+  for vp in vps {
+    if not bound.containsKey(vp) and not symbolic.containsKey(vp) {
+      unbound = true
+    }
+  }
+  if unbound {
     if not inValueGenericBody(tbl) and not anyErrorType(argTypes) {
       for vp in vps {
-        if not bound.containsKey(vp) {
+        if not bound.containsKey(vp) and not symbolic.containsKey(vp) {
           diag.add(
             errorDiagnostic(
               "T0110",
@@ -22544,7 +22664,7 @@ func inferExprCore(
       recordHoistedAssignValue(sc, tbl, target, value, valueType, targetType)
       noteOpenBindingAssign(sc, tbl, sigs, target, valueType)
       val stringPlusAssign = isStringPlusVarAssign(target, op, targetType)
-      if not stringPlusAssign and not argFlowSatisfies(tbl, targetType, valueType, value) {
+      if not stringPlusAssign and (not argFlowSatisfies(tbl, targetType, valueType, value) or rigidLengthClash(targetType, valueType, sc.genericNames)) {
         diag.add(
           errorDiagnostic(
             "T0063",

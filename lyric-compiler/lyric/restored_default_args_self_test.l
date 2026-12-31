@@ -1038,3 +1038,23 @@ test "a restored default over a generic record's parameter is filled on both tar
     e
   )
 }
+
+// A `Self`-typed default of a record method (#8076).
+func selfDefaultLib(): String {
+  "package Rd.Lib\n\nimport Std.Core\n\n" +
+    "pub record Num {\n  n: Int\n\n  func plus(self: in Num, o: in Option[Self] = None): Int {\n" +
+    "    match o {\n      case Some(x) -> self.n + x.n\n      case None -> self.n + 100\n    }\n  }\n}\n"
+}
+
+func selfDefaultApp(): String {
+  "package Rd.App\n\nimport Std.Core\nimport Rd.Lib\n\nfunc main(): Unit {\n" +
+    "  val a = Num(n = 2)\n  println(toString(a.plus()))\n  println(toString(a.plus(Some(Num(n = 5)))))\n}\n"
+}
+
+test "a restored Self-typed default of a record method is filled on both targets (#8076)" {
+  val e: List[String] = newList()
+  e.add("102")
+  e.add("7")
+  assertLines("dotnet self default", runRestored("selfdflt", false, selfDefaultLib(), selfDefaultApp()), e)
+  assertLines("jvm self default", runRestored("selfdflt", true, selfDefaultLib(), selfDefaultApp()), e)
+}

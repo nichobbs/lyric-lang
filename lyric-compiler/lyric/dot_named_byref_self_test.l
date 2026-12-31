@@ -16,10 +16,8 @@
 //! expression position and as a `?` operand, and, for comparison, the same
 //! parameters on an interface method called through the interface.
 //!
-//! A captured `var` passed by reference inside a closure is covered, on
-//! dotnet and the JVM, by `inout_receiver_closure_self_test.l`; native
-//! rejects it with N0024 until its closures share a captured variable's cell
-//! (#7891), which `llvm_inout_self_test.l` asserts.  Calls into another package and
+//! A captured `var` passed by reference inside a closure is covered by
+//! `inout_receiver_closure_self_test.l`.  Calls into another package and
 //! a restored dependency are covered by `scripts/ci/inout-receiver-e2e.sh`.
 //!
 //!   lyric test --target dotnet lyric-compiler/lyric/dot_named_byref_self_test.l

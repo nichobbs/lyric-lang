@@ -740,8 +740,10 @@ record Slot {
   ty: NType
   /// The source name of the local the slot holds, for diagnostics ("" for a temporary).
   name: String = ""
-  /// A variable a closure captured: its name (the capture is a copy of the value, `N0024` for a by-reference argument).
-  capName: String = ""
+  /// A variable in a shared heap cell (`LCtx.cells`): the alloca holding the cell's pointer ("" for a plain slot) and the
+  /// pointer's type.  `ptr` is then the address of the value inside the cell.
+  cell: String = ""
+  cellTy: NType = NVoid
 }
 
 record LoopLabels {
@@ -790,6 +792,9 @@ record LCtx {
   fnName: String
   extraFns: List[NFunc]
   closures: List[TirClosureDef]
+  /// The locals a lambda captures and something assigns: they live in a reference-counted cell that the function and
+  /// its lambdas share, so each sees the other's writes (#10539).
+  cells: Map[Int, Bool] = newMap()
   /// Lowering the body of an async function: a return completes the task and joins `coro.final`.
   coro: Bool = false
   /// The open scopes that hold a `try`'s recovery record, popped on every way out of them.
@@ -903,16 +908,6 @@ func refuse(c: in LCtx, code: in String, sp: in Lex.Span, why: in String): Val {
   c.hard.add(msg)
   c.problems.add(msg)
   Val(ty = NI32, value = NUndef(ty = NI32))
-}
-
-/// The message of `N0024` (#7891): a variable a closure captures, passed by reference from inside the closure.
-/// Native captures a `var` by value, so the closure body holds a borrowed copy of the value: passing that copy's
-/// cell would let the callee release a value the closure's environment still owns, and the write would never reach
-/// the variable.  Rejected at the argument until captured variables share one cell.
-pub func capturedByRefArgMessage(name: in String): String {
-  "'" + name + "' is a variable this closure captures, which --target native cannot pass to an out/inout " +
-    "parameter yet: native closures capture a variable's value, not the variable (#7891), so the call would " +
-    "write a copy the variable never sees; pass a local of the closure, or call outside the closure"
 }
 
 /// The N0007 text for an interface method the native lowering cannot dispatch yet: one spelling for every refusal
@@ -1179,6 +1174,12 @@ func emitBarrierWait(c: in LCtx): Unit {
 }
 
 func releaseSlot(c: in LCtx, slot: in Slot): Unit {
+  if slot.cell.length > 0 {
+    val cp = tmp(c)
+    c.insns.add(NLoad(dest = cp, ty = slot.cellTy, ptr = NLocal(name = slot.cell)))
+    releaseRef(c, slot.cellTy, NLocal(name = cp))
+    return
+  }
   val d = tmp(c)
   c.insns.add(NLoad(dest = d, ty = slot.ty, ptr = NLocal(name = slot.ptr)))
   releaseRef(c, slot.ty, NLocal(name = d))
@@ -1270,7 +1271,7 @@ func releaseDownTo(c: in LCtx, scopeDepth: in Int, tempDepth: in Int): Unit {
 
 /// Note that the local `slot` is released when the innermost scope closes.
 func trackRef(c: in LCtx, slot: in Slot): Unit {
-  if isRefN(slot.ty) {
+  if isRefN(slot.ty) or slot.cell.length > 0 {
     c.refScopes[c.refScopes.count - 1].add(slot)
   }
 }
@@ -2885,9 +2886,13 @@ func declareSlot(c: in LCtx, d: in LocalDecl): Option[Slot] {
         None
       }
       case _ -> {
-        val name = "s" + toString(d.id.id) + "." + d.name
-        c.allocas.add(NAlloca(dest = name, ty = nt))
-        val slot = Slot(ptr = name, ty = nt, name = d.name)
+        val slot = if c.cells.containsKey(d.id.id) {
+          newCellSlot(c, d, nt)
+        } else {
+          val name = "s" + toString(d.id.id) + "." + d.name
+          c.allocas.add(NAlloca(dest = name, ty = nt))
+          Slot(ptr = name, ty = nt, name = d.name)
+        }
         if c.slots.containsKey(d.id.id) {
           c.slots.remove(d.id.id)
         }
@@ -2896,6 +2901,76 @@ func declareSlot(c: in LCtx, d: in LocalDecl): Option[Slot] {
       }
     }
   }
+}
+
+/// The layout of a variable cell: the ARC header, the slot a closure object keeps its function pointer in (unused, so
+/// the closure destructor's field numbering applies), and the value.
+func cellStruct(implName: in String, valueTy: in NType): NType {
+  val fields: List[NType] = newList()
+  addArcHeader(fields)
+  fields.add(i8ptr())
+  fields.add(valueTy)
+  NStruct(name = implName, fields = fields)
+}
+
+/// The address of the value field of the cell the value `cellPtr` points to.
+func cellValueAddr(dest: in String, structTy: in NType, cellPtr: in NValue): NInsn {
+  val idx: List[NArg] = newList()
+  idx.add(NArg(ty = NI32, value = NLitInt(v = 0i64, ty = NI32)))
+  idx.add(NArg(ty = NI32, value = NLitInt(v = 4i64, ty = NI32)))
+  NGEP(dest = dest, ty = structTy, ptr = cellPtr, indices = idx)
+}
+
+/// Allocate the cell of the local `d`, whose value has type `valueTy`, and the slot that reaches it.  The declaring
+/// scope releases the cell; a lambda that captured it keeps it alive (#10539).
+func newCellSlot(c: in LCtx, d: in LocalDecl, valueTy: in NType): Slot {
+  c.ticker.add(0)
+  val n = c.ticker.count
+  val implName = "__closureimpl.tir.cell." + c.fnName + "." + toString(n)
+  val structTy = cellStruct(implName, valueTy)
+  val cellTy = NPtr(pointee = structTy)
+  val dtor = if isRefN(valueTy) { implName + ".dtor" } else { "" }
+  val fields = match structTy { case NStruct(_, fs) -> fs; case _ -> newList() }
+  val values: List[NType] = newList()
+  values.add(valueTy)
+  c.closures.add(TirClosureDef(implName = implName, implFields = fields, capTys = values, dtor = dtor))
+  val cellName = "s" + toString(d.id.id) + "." + d.name + ".cell"
+  c.allocas.add(NAlloca(dest = cellName, ty = cellTy))
+  val obj = allocObject(c, cellTy, structTy, dtor)
+  c.insns.add(NStore(ty = cellTy, value = obj, ptr = NLocal(name = cellName)))
+  val valuePtr = tmp(c)
+  c.insns.add(cellValueAddr(valuePtr, structTy, obj))
+  Slot(ptr = valuePtr, ty = valueTy, name = d.name, cell = cellName, cellTy = cellTy)
+}
+
+/// The locals `body` needs cells for: captured by reference by a lambda, and assigned (by the function or a lambda).
+func cellLocals(body: in TExpr): Map[Int, Bool] {
+  val captured: List[Int] = newList()
+  val w = TirWalk.newWalker(
+    { e: TExpr ->
+      match e.kind {
+        case XLambda(_, captures, _) -> {
+          for cap in captures {
+            match cap.mode {
+              case CmByRef -> captured.add(cap.local.id)
+              case CmByValue -> ()
+            }
+          }
+        }
+        case _ -> ()
+      }
+      None
+    },
+    { e: TExpr -> e }
+  )
+  val _ = TirWalk.walkExpr(w, body)
+  val cells: Map[Int, Bool] = newMap()
+  for id in captured {
+    if not cells.containsKey(id) and lambdaWritesLocal(body, id) {
+      cells.add(id, true)
+    }
+  }
+  cells
 }
 
 func lowerExpr(c: in LCtx, e: in TExpr): Val {
@@ -4132,7 +4207,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       }
       match op {
         case IoTryFrom -> return lowerTryFrom(c, e, ins, line)
-        case IoBuiltin(name) -> return lowerBuiltin(c, name, ins, line, e.ty)
+        case IoBuiltin(name) -> return lowerBuiltin(c, name, ins, e.span, e.ty)
         case IoWire(w, m) -> return lowerWireCall(c, e, w, m, ins)
         case _ -> ()
       }
@@ -4621,15 +4696,6 @@ func placeWritesLocal(p: in TPlace, id: in Int): Bool {
   }
 }
 
-/// Whether `p` is the local `id` itself.  A captured local passed by reference is the lambda body's own refusal
-/// (`byRefArg`: N0024 at the argument), not a reason to refuse the lambda before its body is lowered.
-func placeIsLocal(p: in TPlace, id: in Int): Bool {
-  match p.kind {
-    case PlLocal(l) -> l.id == id
-    case _ -> false
-  }
-}
-
 /// The symbols a body calls directly (`Callee.Direct`), nested lambdas included.
 pub func tirDirectCalleeIds(body: in TExpr): List[Int] {
   val ids: List[Int] = newList()
@@ -4647,9 +4713,8 @@ pub func tirDirectCalleeIds(body: in TExpr): List[Int] {
   ids
 }
 
-/// Whether a lambda body writes the captured local `id`.  Native closures capture by value (the AST path
-/// rejects such a lambda), so a lambda that writes one stays unsupported; one that only reads a `var` is a
-/// by-value capture of its current value.
+/// Whether `body`, the lambdas nested in it included, assigns the local `id`, passes it as an `out` or `inout`
+/// argument, or writes an element of the buffer it holds.
 func lambdaWritesLocal(body: in TExpr, id: in Int): Bool {
   val hit: List[Bool] = newList()
   val w = TirWalk.newWalker(
@@ -4664,12 +4729,12 @@ func lambdaWritesLocal(body: in TExpr, id: in Int): Bool {
           for a in args {
             match a {
               case TArgOut(pl) -> {
-                if placeWritesLocal(pl, id) and not placeIsLocal(pl, id) {
+                if placeWritesLocal(pl, id) {
                   hit.add(true)
                 }
               }
               case TArgInout(pl) -> {
-                if placeWritesLocal(pl, id) and not placeIsLocal(pl, id) {
+                if placeWritesLocal(pl, id) {
                   hit.add(true)
                 }
               }
@@ -4722,19 +4787,23 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
   val liveCaps: List[Capture] = newList()
   val unitCaps: List[Capture] = newList()
   for cap in captures {
-    match cap.mode {
-      case CmByValue -> ()
-      case CmByRef -> if lambdaWritesLocal(body, cap.local.id) {
-        return unsupported(c, "a lambda that mutates a captured variable")
-      }
-    }
     match mapGet(c.slots, cap.local.id) {
       case Some(sl) -> {
         match sl.ty {
           case NVoid -> unitCaps.add(cap)
           case _ -> {
-            capTys.add(sl.ty)
-            capSlots.add(sl)
+            if sl.cell.length > 0 {
+              // The cell itself: the closure reads and writes the variable through it.
+              capTys.add(sl.cellTy)
+              capSlots.add(Slot(ptr = sl.cell, ty = sl.cellTy, name = sl.name))
+            } else {
+              val writes = match cap.mode { case CmByRef -> lambdaWritesLocal(body, cap.local.id); case CmByValue -> false }
+              if writes {
+                return unsupported(c, "a lambda that mutates a captured out or inout parameter")
+              }
+              capTys.add(sl.ty)
+              capSlots.add(sl)
+            }
             liveCaps.add(cap)
           }
         }
@@ -4781,6 +4850,7 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     fnName = bodyName,
     extraFns = c.extraFns,
     closures = c.closures,
+    cells = c.cells,
     where_ = c.where_,
     rangeOwner = c.rangeOwner
   )
@@ -4805,14 +4875,22 @@ func lowerLambda(c: in LCtx, e: in TExpr, params: in List[LocalDecl], captures: 
     val sname = "s" + toString(liveCaps[ci].local.id) + ".cap"
     ch.allocas.add(NAlloca(dest = sname, ty = capTys[ci]))
     stores.add(NStore(ty = capTys[ci], value = NLocal(name = lv), ptr = NLocal(name = sname)))
-    ch.slots.add(
-      liveCaps[ci].local.id,
-      Slot(
-        ptr = sname,
-        ty = capTys[ci],
-        capName = if capSlots[ci].name.length > 0 { capSlots[ci].name } else { "a variable" }
+    val outer = match mapGet(c.slots, liveCaps[ci].local.id) {
+      case Some(sl) -> sl
+      case None -> return unsupported(c, "a capture with no slot")
+    }
+    if outer.cell.length > 0 {
+      // The closure object keeps the cell alive, so the body reaches the value through it without counting it.
+      val structTy2 = match capTys[ci] { case NPtr(st) -> st; case _ -> NVoid }
+      val valuePtr = "capp" + toString(ci)
+      stores.add(cellValueAddr(valuePtr, structTy2, NLocal(name = lv)))
+      ch.slots.add(
+        liveCaps[ci].local.id,
+        Slot(ptr = valuePtr, ty = outer.ty, name = outer.name, cell = sname, cellTy = capTys[ci])
       )
-    )
+    } else {
+      ch.slots.add(liveCaps[ci].local.id, Slot(ptr = sname, ty = capTys[ci], name = capSlots[ci].name))
+    }
     ci = ci + 1
   }
   val ptys: List[NType] = newList()
@@ -5001,14 +5079,12 @@ func byRefArg(c: in LCtx, place: in TPlace): NArg {
   val none = NArg(ty = NI8, value = NLitInt(v = 0i64, ty = NI8))
   match place.kind {
     case PlLocal(id) -> match mapGet(c.slots, id.id) {
-      case Some(slot) -> if slot.capName.length > 0 {
-        val _ = refuse(c, "N0024", place.span, capturedByRefArgMessage(slot.capName))
-        none
-      } else {
-        match slot.ty {
-          case NVoid -> NArg(ty = NVoid, value = NUndef(ty = NVoid))
-          case _ -> NArg(ty = NPtr(pointee = slot.ty), value = NLocal(name = slot.ptr))
-        }
+      case Some(slot) -> match slot.ty {
+        case NVoid -> NArg(ty = NVoid, value = NUndef(ty = NVoid))
+        case _ -> NArg(
+          ty = NPtr(pointee = slot.ty),
+          value = NLocal(name = slot.ptr)
+        )
       }
       case None -> {
         c.problems.add("a by-reference argument with no slot")
@@ -5126,7 +5202,8 @@ func scalarToString(c: in LCtx, ty: in Ty, v: in Val): Val {
 /// The compiler's named built-ins (`IoBuiltin`): `println`, `print`, `toString` (also spelled `<Type>.toString` for the
 /// method form) and `String.length`.
 /// Any other name is outside this slice.
-func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int, rty: in Ty): Val {
+func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], sp: in Lex.Span, rty: in Ty): Val {
+  val line = sp.startPos.line
   if name == "Exception.message" and ins.count == 1 {
     return lowerExpr(c, ins[0])
   }
@@ -5351,7 +5428,7 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
     return lowerBufferToSlice(c, arg, rty)
   }
   if name == "String.normalize" or name == "String.isNormalized" {
-    return lowerStringNormalize(c, name, line)
+    return lowerStringNormalize(c, name, sp)
   }
   unsupported(c, "builtin " + name)
 }
@@ -5374,23 +5451,26 @@ func lowerHashCode(c: in LCtx, arg: in TExpr): Val {
 /// them as the AST path does.  Inside `Std.String` (the two wrappers' own bodies, which reachability marks for any
 /// `x.normalize()` by its bare name) the refusal is a runtime panic, so a program that never calls the String method still
 /// builds; anywhere else it is a compile-time failure naming the method.
-func lowerStringNormalize(c: in LCtx, name: in String, line: in Int): Val {
+func lowerStringNormalize(c: in LCtx, name: in String, sp: in Lex.Span): Val {
   val method = Str.substring(name, 7)
   if Str.startsWith(c.fnName, "Std.String.") {
     emitPanic(
       c,
       "String ." + method +
         "() is not yet supported for --target native (Unicode normalization tables not yet ported to lyric-rt)",
-      line
+      sp.startPos.line
     )
     val trapTy = if method == "normalize" { lyricStringNType() } else { NI1 }
     return Val(ty = trapTy, value = NUndef(ty = trapTy))
   }
-  val msg = "Lyric.LlvmCodegen: String member '." + method +
-    "' is not yet supported for --target native (Unicode normalization tables not yet ported to lyric-rt)"
-  c.hard.add(msg)
-  c.problems.add(msg)
-  Val(ty = NI32, value = NUndef(ty = NI32))
+  refuse(
+    c,
+    "N0007",
+    sp,
+    "String member '." + method +
+      "' is not yet supported for --target native (Unicode normalization tables not yet ported to lyric-rt)" +
+      c.where_
+  )
 }
 
 /// `a.toSlice()` on an array: a fresh slice holding a copy of the elements.  A heap array is a list, so
@@ -10569,6 +10649,7 @@ func lowerTirFunctionInner(env: in TirLowerEnv, fn: in TFnDecl): Result[TirLower
     closures = newList(),
     coro = fn.isAsync,
     barrier = fn.barrier,
+    cells = cellLocals(body),
     notify = env.notifyFns.containsKey(fn.sym.id),
     where_ = fnWhere(env, fn.sym),
     rangeOwner = rangeOwnerOfFn(env, fn.sym)

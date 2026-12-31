@@ -1603,6 +1603,14 @@ test "emit(target = Native) contains a codegen refusal as an EmitResult failure,
     "the contained refusal carries its N0007 code in EmitResult.diagnostics (got: " + diagText + ")"
   )
   assertTrue(Str.contains(diagText, "normalize"), "the diagnostic names the refused member (got: " + diagText + ")")
+  // The span is the refused call's, not the synthetic file start (#9172).
+  var line = -1
+  for d in result.diagnostics {
+    if d.code == "N0007" {
+      line = d.span.startPos.line
+    }
+  }
+  assertEqualInt(line, 7, "N0007 points at the refused call (got: " + diagText + ")")
 }
 
 // #6464: direct unit coverage for `Emitter.parsePanicSpan` — the T0119

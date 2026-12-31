@@ -1,0 +1,7 @@
+[package]
+name = "reject-m0007-value-generic-length"
+version = "0.1.0"
+[project]
+name = "RejectM0007ValueGenericLength"
+[project.packages]
+"App" = "app"
