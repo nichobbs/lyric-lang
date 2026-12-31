@@ -236,7 +236,7 @@ pub record TPlace {
   kind: TPlaceKind
   /// The source span of the place as written (the argument of an `out`/`inout` parameter, the target of an
   /// assignment); no source for a place the builder or a pass makes.  A backend reports a diagnostic about the place
-  /// (native N0024) here (docs/70 phase 4a, #9605).
+  /// here (docs/70 phase 4a, #9605).
   span: Span = noSourceSpan()
 }
 

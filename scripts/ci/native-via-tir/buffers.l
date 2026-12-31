@@ -1,7 +1,7 @@
 //! buffers.l - the built-in `buffer[T]` (docs/70 phase 4a, D899): element reads and writes with the bounds
 //! check, copy on write against a second binding, `length`, `for x in b` over the buffer it started with while the
 //! body writes, an `inout` buffer, `Std.Buffer`'s `grow`, `truncate` and `toSlice`, a `Float` buffer and a closure
-//! that reads a `var` it captures. `native-via-tir-e2e.sh` requires every function from TIR, the same output as the
+//! that reads a `var` it captures, which sees an assignment made after the closure was built (#10539). `native-via-tir-e2e.sh` requires every function from TIR, the same output as the
 //! AST path, and a clean AddressSanitizer run.
 package BuffersViaTir
 

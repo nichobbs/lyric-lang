@@ -60,10 +60,9 @@
 //!     through an interface value, on a heap and a by-value implementer, under
 //!     ASan (#8252); `N0023`, positioned at the argument, when the argument
 //!     is a place of another type than the interface;
-//!   - `N0024` (#7891), positioned at the argument, for a variable a
-//!     closure captures passed by reference from inside the closure (a
-//!     closure-local variable, and a field of a captured record, still
-//!     work);
+//!   - a variable a closure captures, passed by reference from inside the
+//!     closure, is written through to the one variable (#10539), as are a
+//!     closure-local variable and a field of a captured record;
 //!   - `out`/`inout` `String` and record parameters of protected-type
 //!     entries, funcs and interface impls, and a protected object passed
 //!     as the by-ref place of its own entry (`c.replace(c)`: the receiver
@@ -590,14 +589,15 @@ test "an out/inout Self parameter through an interface value, other argument sha
   assertEqualInt(compileAndRunAsan(direct).exitCode, 3, "the same call on the implementing type")
 }
 
-test "a captured variable passed by reference inside a closure is N0024 at the argument (#7891)" {
+test "a captured variable passed by reference inside a closure is written through (#10539)" {
   val src = "package T\n" + "func incr(x: inout Int): Unit {\n" + "  x = x + 1\n" + "}\n" + "func main(): Int {\n" +
     "  var k = 1\n" +
     "  val f: () -> Unit = { -> incr(k) }\n" +
     "  f()\n" +
+    "  f()\n" +
     "  k\n" +
     "}\n"
-  assertPanicsWith("captured Int", "error[N0024] 7:33:", { -> codegenOnly(src) })
+  assertEqualInt(compileAndRunAsan(src).exitCode, 3, "captured Int")
   val rec = "package T\n" + "record C {\n  t: String\n}\n" + "func reset(x: inout C): Unit {\n" +
     "  x = C(t = \"new\" + \"!\")\n" +
     "}\n" +
@@ -605,9 +605,9 @@ test "a captured variable passed by reference inside a closure is N0024 at the a
     "  var k = C(t = \"orig\" + \"!\")\n" +
     "  val f: () -> Unit = { -> reset(k) }\n" +
     "  f()\n" +
-    "  0\n" +
+    "  if k.t == \"new!\" { 0 } else { 1 }\n" +
     "}\n"
-  assertPanicsWith("captured record", "error[N0024] 10:34:", { -> codegenOnly(rec) })
+  assertEqualInt(compileAndRunAsan(rec).exitCode, 0, "captured record")
   val fine = "package T\n" + "ref record H {\n  var n: Int\n}\n" + "func incr(x: inout Int): Unit {\n" + "  x = x + 1\n" +
     "}\n" +
     "func main(): Int {\n" +

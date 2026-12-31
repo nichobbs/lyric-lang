@@ -1,18 +1,17 @@
 //! inout_receiver_closure_self_test.l — runtime regression test for an
 //! `inout`-receiver method call (`self: inout T`, #8179) whose receiver is a
-//! `var` a closure captures, on `--target dotnet` and `--target jvm`.
+//! `var` a closure captures, on every target.
 //!
 //! The call passes the captured variable's shared cell by reference (#8189),
 //! so the closure sees the method's write and the caller sees the write of a
 //! method the closure calls.  The same holds for a captured `var` passed to
-//! an `out`/`inout` parameter of a dot-named method (#8183).  `--target
-//! native` captures a `var` by value (#7891 item 1) and rejects passing a
-//! captured variable by reference (N0024), so this file is not run there; the rest of the `inout`-receiver coverage, native
-//! included, is `inout_receiver_self_test.l`, and of dot-named methods'
-//! by-reference arguments `dot_named_byref_self_test.l`.
+//! an `out`/`inout` parameter of a dot-named method (#8183).  The rest
+//! of the `inout`-receiver coverage is `inout_receiver_self_test.l`, and of
+//! dot-named methods' by-reference arguments `dot_named_byref_self_test.l`.
 //!
 //!   lyric test --target dotnet lyric-compiler/lyric/inout_receiver_closure_self_test.l
 //!   lyric test --target jvm    lyric-compiler/lyric/inout_receiver_closure_self_test.l
+//!   lyric test --target native lyric-compiler/lyric/inout_receiver_closure_self_test.l
 //!
 //! Imports only `Std.*`, so no `LYRIC_LOAD_COMPILER=1` is needed.
 @test_module
