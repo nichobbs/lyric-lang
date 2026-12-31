@@ -550,6 +550,9 @@ func checkStatementHere(
         recordUnsignedWidening(tbl, targetType, valueType, value)
       }
       noteRangeAssign(sc, tbl, target, op, targetType, value, stmt.span)
+      if stringPlusAssign {
+        reportNullableUse(diag, valueType, "concatenation", value.span)
+      }
       recordUnsignedCompoundValue(tbl, op, targetType, valueType, value, stringPlusAssign)
       // #1487 (§5.2): an `in` parameter — like a `val`/`let` binding — is
       // immutable and cannot be reassigned.  The checker records this as

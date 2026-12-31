@@ -16680,3 +16680,30 @@ test "a length parameter passed on to a call that binds it is accepted (#10571)"
   )
   assertEqualInt(errorCount(cr), 0, diagCodesOf(cr))
 }
+
+test "every use of a `T?` but `??` is T0276 (#10613, #10616)" {
+  val head = "package P\nimport Std.Core\n"
+  val some = parseCheck(
+    "package P\nunion U { case Full(v: Int)\n case Empty }\n" +
+      "func f(o: in String?): Unit { match o { case Full(_) -> () case Empty -> () } }\n"
+  )
+  assertEqualInt(countDiagCode(some, "T0276"), 2, "payload and bare cases: " + diagCodesOf(some))
+  val bound = parseCheck(head + "func f(o: in Int?): Int { match o { case Some(v) -> v case _ -> 0 } }\n")
+  assertEqualInt(countDiagCode(bound, "T0276"), 1, "a payload binding: " + diagCodesOf(bound))
+  val prop = parseCheck(head + "func f(o: in String?): Option[Int] {\n  val s = o?\n  None\n}\n")
+  assertEqualInt(countDiagCode(prop, "T0276"), 1, "`?`: " + diagCodesOf(prop))
+  val member = parseCheck(head + "func f(o: in String?): Int { o.length }\n")
+  assertEqualInt(countDiagCode(member, "T0276"), 1, "a member: " + diagCodesOf(member))
+  val call = parseCheck(head + "func f(o: in String?): Bool { o.startsWith(\"a\") }\n")
+  assertEqualInt(countDiagCode(call, "T0276"), 1, "a method: " + diagCodesOf(call))
+  val eq = parseCheck(head + "func f(o: in String?, p: in String?): Bool { o == p or o != p }\n")
+  assertEqualInt(countDiagCode(eq, "T0276"), 2, "equality: " + diagCodesOf(eq))
+  val text = parseCheck(
+    head + "func f(o: in String?): Unit {\n  println(o)\n  val a = toString(o)\n  val b = o.toString()\n" +
+      "  val c = \"x\" + o\n  val d = \"$" +
+      "{o}\"\n  var e = \"\"\n  e += o\n}\n"
+  )
+  assertEqualInt(countDiagCode(text, "T0276"), 6, "text: " + diagCodesOf(text))
+  val coalesce = parseCheck(head + "func f(o: in String?): String { o ?? \"d\" }\n")
+  assertEqualInt(coalesce.diagnostics.count, 0, "`??` reads it: " + diagCodesOf(coalesce))
+}

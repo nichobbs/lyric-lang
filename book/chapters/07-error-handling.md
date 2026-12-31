@@ -123,7 +123,7 @@ val displayName = user.nickname ?? user.email
 
 If `user.nickname` is `Some(name)`, the expression evaluates to `name`. If it is `None`, it evaluates to `user.email`. `??` also works with nullable `T?` types — a `String?` that is `null` falls through to the right-hand side.
 
-`?` on an `Option[T]` propagates `None` from the enclosing function if the option is absent. The enclosing function must return a compatible `Option` or nullable type.
+`?` on an `Option[T]` propagates `None` from the enclosing function if the option is absent. The enclosing function must return a compatible `Option`.
 
 ## Bugs
 
