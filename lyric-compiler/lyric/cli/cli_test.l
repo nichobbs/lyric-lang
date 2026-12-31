@@ -2458,8 +2458,8 @@ func cmdTestManifest(
     // feature set `EmitProjectRequest` below will actually compile with —
     // not an empty set that could disagree with a manifest that activates
     // the gating feature.
-    // Native has no exception unwinding, so its tests run straight through
-    // (`--properties` was refused for it in `cmdTest`).
+    // Native reports through `Std.Console` (`synthesizeFor`'s native mode);
+    // `--properties` was refused for it in `cmdTest`.
     val testSynthResult = if runProperties {
       TestSynth.synthesizeFor(testSourceRun, filterArg, false, true, propCfg, cfgActiveWithTarget, mfDeclared)
     } else {
