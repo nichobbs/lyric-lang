@@ -948,3 +948,9 @@ test "auto-FFI: a member of a host String result is a String member (#10584)" {
   val t = s.toString()
   assertEqualInt(t.length, 2, "length through a val")
 }
+
+// #10584: a host scalar result takes the widening its position needs.
+test "auto-FFI: a host int result widens to Long (#10584)" {
+  val x: Long = JMath.max(1, 2)
+  assert(x == 2i64)
+}

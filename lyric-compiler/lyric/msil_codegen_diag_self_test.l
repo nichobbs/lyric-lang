@@ -632,3 +632,13 @@ test "T0060: disagreeing host overloads are judged by the one the call binds (#1
     "}\n"
   assertPanicsWith("an Int as a String", "error[T0060] 6:19", { -> val _ = compiles("T0060Overload", src) })
 }
+
+test "T0060: a host scalar result bound to a distinct type is refused (#10584)" {
+  val src = "package T0060Distinct\n" + "\n" + "extern type Math = \"System.Math\"\n" + "\n" +
+    "type Age = Int range 0 ..= 150\n" +
+    "\n" +
+    "func main(): Unit {\n" +
+    "  val a: Age = Math.Max(1, 2)\n" +
+    "}\n"
+  assertPanicsWith("an Int as a distinct type", "error[T0060] 8:16", { -> val _ = compiles("T0060Distinct", src) })
+}

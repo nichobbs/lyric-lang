@@ -2879,7 +2879,7 @@ func boundedOperandsClash(sc: in Scope, op: in BinOp, lhs: in Type, rhs: in Type
 // (`tyErrorHost`), or one no checker rule resolves although the backends do.
 func isUncheckedHostOperand(t: in Type): Bool {
   match t {
-    case TyError(d) -> d.index == 0 or d.index == -1 or d.index == -3 or d.index == -5
+    case TyError(d) -> d.index == 0 or d.index == -3 or isUncheckedHostResultTy(t)
     case _ -> false
   }
 }
@@ -5205,7 +5205,14 @@ func externMemberResult(
         case None -> ()
       }
       match elem {
-        case EIEHost(h, _) -> if isHostStringTypeName(h) { return tyErrorHostString() }
+        case EIEHost(h, args) -> if isHostStringTypeName(h) {
+          return tyErrorHostString()
+        } else if args.count > 0 {
+          match declaredExternInstantiation(tbl, er.targs, h, args) {
+            case Some(t) -> return t
+            case None -> ()
+          }
+        }
         case _ -> ()
       }
       if isHostObjectElem(elem) or isHostClassElem(elem) {
@@ -5218,6 +5225,75 @@ func externMemberResult(
       }
     }
   }
+}
+
+// The declared `extern type` for the host instantiation `hostName<args>`: one that spells the arguments in its
+// brackets, else an open one of that arity applied to them.  None leaves the result unchecked, as any host class is.
+func declaredExternInstantiation(
+  tbl: in SymbolTable,
+  receiverArgs: in List[Type],
+  hostName: in String,
+  args: in List[ExternIterElem],
+): Option[Type] {
+  val argTys: List[Type] = newList()
+  for a in args {
+    var ty: Option[Type] = None
+    match a {
+      case EIEHost(h, inner) -> if inner.count == 0 and isHostStringTypeName(h) {
+        ty = Some(value = TyPrim(pt = PtString))
+      }
+      case _ -> ()
+    }
+    if isNone(ty) {
+      val missing: List[String] = newList()
+      ty = externIterElemToType(tbl, receiverArgs, a, missing)
+    }
+    match ty {
+      case Some(t) -> argTys.add(t)
+      case None -> return None
+    }
+  }
+  // As `findExternTypeForHost` ranks them: the checked package's declaration, then an imported one, then any.
+  val scopePkg = symTableScopePkg(tbl)
+  var best: Option[Type] = None
+  var bestRank = 0
+  for i in 0 ..< tbl.symbols.count {
+    match tbl.symbols[i].kind {
+      case DKExternType(tid, decl) -> if externDeclIsInstantiation(decl) and externHostBase(beforeBracket(decl.clrName)) == hostName {
+        match bracketedExternArgs(tbl, decl.clrName) {
+          case Some(declared) -> if declared.count == argTys.count and listTypesSame(declared, argTys) {
+            val origin = tbl.symbols[i].originPackage
+            val rank = if scopePkg.length > 0 and origin == scopePkg {
+              3
+            } else if symTableScopeAllows(tbl, origin) {
+              2
+            } else {
+              1
+            }
+            if rank >= bestRank {
+              bestRank = rank
+              best = Some(value = TyUser(id = tid, name = decl.name, args = newList()))
+            }
+          }
+          case None -> ()
+        }
+      }
+      case _ -> ()
+    }
+  }
+  if isSome(best) {
+    return best
+  }
+  findExternTypeForHost(tbl, hostName, argTys)
+}
+
+func listTypesSame(a: in List[Type], b: in List[Type]): Bool {
+  for i in 0 ..< a.count {
+    if renderType(a[i]) != renderType(b[i]) {
+      return false
+    }
+  }
+  true
 }
 
 // The host name up to its instantiation brackets.
@@ -6278,9 +6354,24 @@ func recordExternMemberCall(
           if tbl.externByNode.containsKey(callNode) {
             tbl.externByNode.remove(callNode)
           }
+          // The metadata names the open type: an `extern type` that spells its instantiation in brackets is that
+          // type applied to the bracketed arguments, as `externMemberResult` reads it.
+          var hostType = er.decl.clrName
+          var targs = er.targs
+          // Only for a member of a value: a constructor or static of the alias keeps its bracketed name, which the
+          // code generator binds as written.
+          if externDeclIsInstantiation(er.decl) and isNone(externTypeSymbolOfExpr(tbl, recvE)) {
+            match bracketedExternArgs(tbl, er.decl.clrName) {
+              case Some(bracketArgs) -> {
+                hostType = beforeBracket(er.decl.clrName)
+                targs = bracketArgs
+              }
+              case None -> ()
+            }
+          }
           tbl.externByNode.add(
             callNode,
-            ExternCallSite(hostType = er.decl.clrName, targs = er.targs, name = memberName, argCount = argCount)
+            ExternCallSite(hostType = hostType, targs = targs, name = memberName, argCount = argCount)
           )
         }
         case None -> ()

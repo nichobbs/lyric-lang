@@ -547,7 +547,6 @@ extern type VersionT = "System.Version"
 
 extern type Linq = "System.Linq.Enumerable"
 
-
 // D1680 (#10542): a slice is accepted where a host collection interface is wanted.
 test "a slice passes as a host collection interface (#10542)" {
   val words: slice[String] = ["a", "b"]
@@ -578,4 +577,26 @@ test "auto-FFI: a member of a host String result is a String member (#10584)" {
 test "auto-FFI: a host scalar result widens where its position asks (#10584)" {
   val x: Long = Math.Max(1, 2)
   assert(x == 2i64)
+}
+
+extern type ProcessStartInfoT = "System.Diagnostics.ProcessStartInfo"
+
+extern type EnvMapT = "System.Collections.Generic.IDictionary`2[System.String,System.String]"
+
+extern type IDictT[K, V] = "System.Collections.Generic.IDictionary`2"
+
+func hasEnv(m: in EnvMapT, key: in String): Bool = m.ContainsKey(key)
+
+// #10541: a generic host instantiation is the declared `extern type` at those arguments.
+test "auto-FFI: a generic instantiation result is the extern type declared for it (#10541)" {
+  val p = ProcessStartInfoT.new()
+  val env = p.Environment
+  env.Add("LYRIC_10541", "1")
+  assert(hasEnv(env, "LYRIC_10541"), "bracketed alias parameter")
+  assert(env.Count > 0, "Count declared on ICollection<KeyValuePair<K, V>>")
+}
+
+test "auto-FFI: an open generic extern interface takes a generic base interface's members (#10541)" {
+  val d: IDictT[String, String] = ProcessStartInfoT.new().Environment
+  assert(d.Count > 0, "Count through the open alias")
 }
