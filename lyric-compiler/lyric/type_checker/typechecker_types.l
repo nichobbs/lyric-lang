@@ -342,6 +342,15 @@ pub func tyParamOwnersMatch(a: in String, b: in String): Bool {
   a == b
 }
 
+// Two lengths that are each a parameter are the same length only for the same parameter (`array[N, T]` is not
+// `array[M, T]`); an unknown one matches anything.
+func sizeVarsAgree(a: in Option[Type], b: in Option[Type]): Bool {
+  match a {
+    case Some(x) -> match b { case Some(y) -> typeEquiv(x, y); case None -> true }
+    case None -> true
+  }
+}
+
 pub func typeEquiv(a: in Type, b: in Type): Bool {
   // Refinements are transparent: a refined type is equivalent to its
   // underlying representation (and vice versa).  Unwrap both sides first
@@ -396,8 +405,8 @@ func typeEquivCore(a: in Type, b: in Type): Bool {
       }
       case _ -> false
     }
-    case TyArray(sz1, e1, _) -> match b {
-      case TyArray(sz2, e2, _) -> if not optIntEq(sz1, sz2) {
+    case TyArray(sz1, e1, sv1) -> match b {
+      case TyArray(sz2, e2, sv2) -> if not optIntEq(sz1, sz2) or not sizeVarsAgree(sv1, sv2) {
         false
       } else {
         typeEquiv(e1, e2)

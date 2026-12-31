@@ -1,0 +1,7 @@
+[package]
+name = "reject-value-generic-length-argument"
+version = "0.1.0"
+[project]
+name = "RejectValueGenericLengthArgument"
+[project.packages]
+"App" = "app"

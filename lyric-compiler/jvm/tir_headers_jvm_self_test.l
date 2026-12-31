@@ -87,6 +87,11 @@ protected type Window[N: Nat] {
   }
 }
 
+protected type Ring__Vx[N: Nat] {
+  var cells: array[N, Int]
+  func size(): Int = cells.length
+}
+
 protected type Holds[T] {
   var items: slice[T]
   func size(): Int = items.length
@@ -196,6 +201,8 @@ test "each value of a value-generic protected type has its own class" {
   y.put(4)
   assertEqualInt(x.sum(), 6, "the shorter window wrapped")
   assertEqualInt(y.sum(), 5, "the longer window")
+  val c: array[4, Int] = [0, 0, 0, 0]
+  assertEqualInt(Ring__Vx(cells = c).size(), 4, "a declared name that holds __V")
 }
 
 test "opaque fields hold and return their values" {
@@ -204,4 +211,6 @@ test "opaque fields hold and return their values" {
   assertEqual(toString(s.wide.item), "4", "a generic record field at an unsigned argument")
   assertEqualInt(s.names.length, 2, "an object slice")
   assertEqualInt(s.n, 2, "an aliased field")
+  val u: Unit = s.u
+  assertEqual(toString(u), toString(()), "a Unit field reads back")
 }

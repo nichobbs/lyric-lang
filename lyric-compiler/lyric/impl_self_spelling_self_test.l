@@ -154,3 +154,21 @@ test "a generic record method takes Self inside a type argument (#10547)" {
   assertEqual(a.pick(Some(Wrap(v = "b"))), "b", "Some")
   assertEqual(a.pick(None), "a", "None")
 }
+
+protected type Gate {
+  var seen: Int = 0
+  entry note(o: in Option[Self]): Int {
+    match o {
+      case Some(_) -> 1
+      case None -> 2
+    }
+  }
+}
+
+test "a protected type's entry takes Self inside a type argument (#10547)" {
+  val g = Gate()
+  val none: Int = g.note(None)
+  assertEqualInt(none, 2, "None")
+  val some: Int = g.note(Some(Gate()))
+  assertEqualInt(some, 1, "Some")
+}

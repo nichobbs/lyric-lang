@@ -1465,6 +1465,45 @@ func hostGenericErased(env: in TirLowerEnv, host: in HostTypeRef): Option[MsilTy
   }
 }
 
+/// The type arguments to construct and call a generic host class of type `t` at, when its values are held as `object`
+/// (`hostGenericErased`): the instance is the closed class (`Stack<int>`), so a constructor and every member of it name
+/// the same one (#10387).  `plain` is the MSIL type a value of a type has, `isClass` whether a host name is a class.
+/// `None` for a type the lowering types closed itself (a `List`, `Dictionary` or `HashSet`), a struct (D1465), an
+/// `AsyncLocal` (its `.cctor` builds the erased one) or an argument with no MSIL type.
+pub func closedHostClassArgsWith(
+  plain: (Ty) -> Option[MsilType], isClass: (String) -> Bool, t: in Ty
+): Option[List[MsilType]] {
+  match t {
+    case TExtern(host) -> {
+      if host.args.count == 0 or host.name == "System.Threading.AsyncLocal`1" or not isClass(host.name) {
+        return None
+      }
+      match plain(t) {
+        case Some(MObject) -> ()
+        case _ -> return None
+      }
+      val res: List[MsilType] = newList()
+      for a in host.args {
+        match plain(a) {
+          case Some(MVoid) -> return None
+          case Some(m) -> res.add(hostPrimitive(m))
+          case None -> return None
+        }
+      }
+      Some(value = res)
+    }
+    case _ -> None
+  }
+}
+
+pub func closedHostClassArgs(env: in TirLowerEnv, t: in Ty): Option[List[MsilType]] {
+  closedHostClassArgsWith(
+    { x: Ty -> msilTyOf(env, x) },
+    { name: String -> match env.hostTy(name) { case Some(MClassRef(_, _)) -> true; case _ -> false } },
+    t
+  )
+}
+
 pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
     case TNamed(sym, args) -> {
@@ -6245,12 +6284,22 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
       }
     }
   }
-  // `ListOf.new()` on a `List` or `Dictionary` alias names the open host type; the closed type it constructs is the call's own
-  // result type, and its arguments close the constructor's signature.
+  // `ListOf.new()` on a generic alias names the open host type; the closed type it constructs is the call's own result
+  // type, and its arguments close the constructor's signature.
   if kind == 2 and ownerArgs.count == 0 {
     match msilTyOf(c.env, e.ty) {
       case Some(rt) -> addCollectionOwnerArgs(rt, member.owner.name, ownerArgs)
       case None -> ()
+    }
+    if ownerArgs.count == 0 {
+      match closedHostClassArgs(c.env, e.ty) {
+        case Some(cargs) -> {
+          for ca in cargs {
+            ownerArgs.add(ca)
+          }
+        }
+        case None -> ()
+      }
     }
   }
   val q = HostCallQuery(

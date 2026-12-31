@@ -1,0 +1,7 @@
+[package]
+name = "reject-value-generic-length-assignment"
+version = "0.1.0"
+[project]
+name = "RejectValueGenericLengthAssignment"
+[project.packages]
+"App" = "app"

@@ -2772,15 +2772,21 @@ func checkImplConformance(tbl: in SymbolTable, diag: in List[Diagnostic], decl: 
                   var pi = 0
                   while pi < sig.params.count {
                     val ifacePTy = substitutesSelf(
-                      substituteTyParams(
+                      substituteTyParamsOwned(
                         resolveIfaceType(tbl, ifaceSym, ictx, diag, sig.params[pi].ty),
                         ifaceGenNames,
+                        ownersOfKey(ifaceGenNames, ifaceName),
                         ifaceArgTys
                       ),
                       selfTy
                     )
                     val implPTy = substitutesSelf(
-                      substituteTyParams(resolveType(tbl, ctx, diag, fn.params[pi].ty), fnGenNames, sigGenVars),
+                      substituteTyParamsOwned(
+                        resolveType(tbl, ctx, diag, fn.params[pi].ty),
+                        fnGenNames,
+                        ownersOfKey(fnGenNames, implOwnerKey(decl) + "." + fn.name),
+                        sigGenVars
+                      ),
                       selfTy
                     )
                     if not argSatisfiesParam(tbl, ifacePTy, implPTy) {
@@ -2799,23 +2805,25 @@ func checkImplConformance(tbl: in SymbolTable, diag: in List[Diagnostic], decl: 
                   }
                   // C11: check return type matches (with Self substitution).
                   val ifaceRetTy = substitutesSelf(
-                    substituteTyParams(
+                    substituteTyParamsOwned(
                       match sig.ret {
                         case None -> TyPrim(pt = PtUnit)
                         case Some(te) -> resolveIfaceType(tbl, ifaceSym, ictx, diag, te)
                       },
                       ifaceGenNames,
+                      ownersOfKey(ifaceGenNames, ifaceName),
                       ifaceArgTys
                     ),
                     selfTy
                   )
                   val implRetTy = substitutesSelf(
-                    substituteTyParams(
+                    substituteTyParamsOwned(
                       match fn.ret {
                         case None -> TyPrim(pt = PtUnit)
                         case Some(te) -> resolveType(tbl, ctx, diag, te)
                       },
                       fnGenNames,
+                      ownersOfKey(fnGenNames, implOwnerKey(decl) + "." + fn.name),
                       sigGenVars
                     ),
                     selfTy
@@ -4465,6 +4473,7 @@ func checkProtectedMemberBodies(
           body = syntheticBody,
           span = entryDecl.span
         )
+        tbl.perLengthBodies.add(1)
         checkFunctionBody(
           tbl,
           sigs,
@@ -4476,6 +4485,7 @@ func checkProtectedMemberBodies(
           true,
           selfTy
         )
+        tbl.perLengthBodies.removeAt(tbl.perLengthBodies.count - 1)
       }
       case PMFunc(fn) -> {
         val ownFnGenerics = extractGenericNames(fn.generics)
@@ -4521,6 +4531,7 @@ func checkProtectedMemberBodies(
           isEntry = sig0.isEntry,
           isExternFunc = sig0.isExternFunc
         )
+        tbl.perLengthBodies.add(1)
         checkFunctionBody(
           tbl,
           sigs,
@@ -4532,6 +4543,7 @@ func checkProtectedMemberBodies(
           true,
           selfTy
         )
+        tbl.perLengthBodies.removeAt(tbl.perLengthBodies.count - 1)
       }
       case PMInvariant(inv) -> {
         // The invariant sees the type's value generic parameters as `Int`
@@ -5448,7 +5460,7 @@ func protectedDeclaresMember(pd: in ProtectedTypeDecl, name: in String): Bool {
 // block itself — resolve the target's own fields (via
 // `findRecordDeclByTypeId` + `recordFieldLocals`, in the target record's OWN
 // generic-parameter names) and substitute those names for `selfTy`'s actual
-// type arguments (`substituteTyParams`, the same mechanism
+// type arguments (`substituteTyParamsOwned`, the same mechanism
 // `substituteMethodSig` uses for a call-site method signature) so `impl
 // Container[T] for Box[T] { func get(self: in Self): T { self.v } }` types
 // `self.v` as the IMPL's own `T`, not the record's. Non-record targets
@@ -5484,7 +5496,11 @@ func implTargetFieldLocals(tbl: in SymbolTable, selfTy: in Type): List[LocalBind
         var i = 0
         while i < raw.count {
           substituted.add(
-            LocalBinding(name = raw[i].name, ty = substituteTyParams(raw[i].ty, gnames, targs), isMutable = raw[i].isMutable)
+            LocalBinding(
+              name = raw[i].name,
+              ty = substituteTyParamsOwned(raw[i].ty, gnames, ownersOfKey(gnames, rd.name), targs),
+              isMutable = raw[i].isMutable
+            )
           )
           i = i + 1
         }
@@ -8260,6 +8276,7 @@ func checkWithImportedPackagesCore(
   // The uses of each open local binding fix its annotation (#7788).
   resolveOpenBindingSites(tbl)
   reportUnsolvedTypeArgs(tbl, diag)
+  reportUnreadHierarchies(tbl, diag, file.packageDecl.span)
   reportSilentTyErrors(tbl, diag)
   reportUnspellableArrayCopies(tbl, diag)
   for w in symTableSiblingImportErrors(tbl) {

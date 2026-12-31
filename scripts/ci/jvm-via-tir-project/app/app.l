@@ -28,6 +28,11 @@ func runSink(s: in Sink, k: in Int): Int {
   s.put(k)
 }
 
+wire Main {
+  singleton box: Box = Box(n = bonus())
+  expose box
+}
+
 func main(): Unit {
   Console.println(toString(twice(8, 9)))
   Console.println(toString(libTwice(6)))
@@ -45,4 +50,6 @@ func main(): Unit {
     case Err(e) -> Console.println(e)
   }
   Console.println(toString(runSink(Plain(n = 1), SINKARG)))
+  Main.bootstrap()
+  Console.println(toString(Main.box().n))
 }

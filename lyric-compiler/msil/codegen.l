@@ -8883,6 +8883,14 @@ func emitGenericExternMember(
             case _ -> ()
           }
         }
+        // A class held as `object` is the closed class the stub's own signature names (#10387).
+        if isNone(retArgs) {
+          val declared = if not r.isCtor and isInstance { stub.recvOwner } else { stub.retOwner }
+          match declared {
+            case Some(o) -> if o.head == cleanFqn and o.args.count == arity { retArgs = Some(value = o.args) }
+            case None -> ()
+          }
+        }
         match retArgs {
           case Some(targs) -> {
             objArgsErased = false
@@ -8966,9 +8974,12 @@ func emitGenericExternMember(
       while pj < memberParams.count {
         val lyIdx = if isInstance { pj + 1 } else { pj }
         match memberParams[pj] {
-          case MByRef(_) -> {
+          case MByRef(memberInner) -> {
             val lyInner = match paramTypes[lyIdx] { case MByRef(inner) -> inner; case other -> other }
-            match lyInner {
+            // A member of a closed instantiation takes the caller's own slot when its type is the slot's: an `object`
+            // temporary there would be written through as the closed type (#10387).
+            val direct = not objArgsErased and substituteTypeVarsMsil(memberInner, objArgs) == lyInner
+            match if direct { MObject } else { lyInner } {
               case MObject -> {
               }
               case _ -> {
@@ -9378,7 +9389,9 @@ func externGenericReifiedMsil(
   isCtor: in Bool,
   isInstance: in Bool,
 ): Bool {
-  if isCtor {
+  if isSome(closedOwnerArgsMsil(info, cleanFqn, arity, isCtor, isInstance)) {
+    true
+  } else if isCtor {
     match info.retTy {
       case MValueTypeGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
       case MGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
@@ -9414,6 +9427,8 @@ record ExternSigInfo {
   argTys: List[MsilType]
   param0Ty: MsilType
   retTy: MsilType
+  recvOwner: Option[HostOwnerArgs]
+  retOwner: Option[HostOwnerArgs]
 }
 
 func externHintOfFnMsil(fn: in TFnDecl): ResolveHint {
@@ -9475,7 +9490,13 @@ func externSigInfoOfFnMsil(
       fnArity = fnArity,
       argTys = argTys,
       param0Ty = param0Ty,
-      retTy = retTy
+      retTy = retTy,
+      recvOwner = if fn.params.count > 0 {
+        hostOwnerArgsOfTirMsil(cctx, plain, fn.params[0].local.ty)
+      } else {
+        None
+      },
+      retOwner = hostOwnerArgsOfTirMsil(cctx, plain, fn.ret)
     )
   )
 }
@@ -9736,6 +9757,22 @@ func delegateParamFitsMsil(cctx: in CodegenCtx, pt: in Mdr.SigType, nparams: in 
   }
 }
 
+/// The arguments of the closed class `cleanFqn` a member held as `object` is called or constructed at (#10387): the
+/// receiver's for an instance call, the result's otherwise.
+func closedOwnerArgsMsil(
+  info: in ExternSigInfo,
+  cleanFqn: in String,
+  arity: in Int,
+  isCtor: in Bool,
+  isInstance: in Bool,
+): Option[List[MsilType]] {
+  val owner = if isInstance and not isCtor { info.recvOwner } else { info.retOwner }
+  match owner {
+    case Some(o) -> if o.head == cleanFqn and o.args.count == arity { Some(value = o.args) } else { None }
+    case None -> None
+  }
+}
+
 /// `targs` with each `MTypeVar(k)` replaced by the k-th type argument of the concrete `List`/`Dictionary` the member's receiver (an
 /// instance call) or result (a constructor) is, when it is one of `cleanFqn`; `targs` unchanged otherwise.
 func closeDeclaringArgsMsil(
@@ -9745,6 +9782,10 @@ func closeDeclaringArgsMsil(
   isInstance: in Bool,
   targs: in List[MsilType],
 ): List[MsilType] {
+  match closedOwnerArgsMsil(info, cleanFqn, genericArityOfName(cleanFqn), isCtor, isInstance) {
+    case Some(args) -> return substituteTypeVarListMsil(targs, args)
+    case None -> ()
+  }
   val carrier = if isCtor { info.retTy } else if isInstance and info.paramCount > 0 { info.param0Ty } else { MVoid }
   val closed: List[MsilType] = newList()
   match carrier {
@@ -10894,6 +10935,30 @@ record ExternStub {
   paramTypes: List[MsilType]
   retTy: MsilType
   ffiRetTy: MsilType
+  /// The generic host class the first parameter is, and the one the result is, with the arguments to call or construct
+  /// it at when the stub holds it as `object` (#10387).
+  recvOwner: Option[HostOwnerArgs]
+  retOwner: Option[HostOwnerArgs]
+}
+
+/// A generic host class and its type arguments.
+record HostOwnerArgs {
+  head: String
+  args: List[MsilType]
+}
+
+func hostOwnerArgsOfTirMsil(cctx: in CodegenCtx, plain: (Ty) -> Option[MsilType], t: in Ty): Option[HostOwnerArgs] {
+  match t {
+    case TExtern(host) -> {
+      ensureMetadataIndex(cctx)
+      val isClass = { name: String -> not Mdr.isValueTypeFqn(cctx.metadataVtypeSet, name) }
+      match TirLower.closedHostClassArgsWith(plain, isClass, t) {
+        case Some(args) -> Some(value = HostOwnerArgs(head = host.name, args = args))
+        case None -> None
+      }
+    }
+    case _ -> None
+  }
 }
 
 /// The MSIL type of an `@externTarget` parameter of TIR type `t`: the closed `GENERICINST` of a bracket-suffixed extern alias
@@ -11160,7 +11225,9 @@ func externStubOfTirMsil(
       defParamTys = defParamTys,
       paramTypes = paramTypes,
       retTy = retTy,
-      ffiRetTy = ffiRetTy
+      ffiRetTy = ffiRetTy,
+      recvOwner = info.recvOwner,
+      retOwner = info.retOwner
     )
   )
 }
@@ -14336,6 +14403,8 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
     case Some(r) -> Some(value = r)
     case None -> if (q.kind == 1 or q.kind == 3) and isValueTypeReceiverRecv(q.recvTy) {
       Mdr.resolveExternThroughValueBases(cctx.metadataTypeIndex, cctx.metadataPathIndex, q.clrFqn, resolveName, argSigs)
+    } else if q.kind == 1 or q.kind == 3 {
+      resolveInterfaceInherited(cctx, q.clrFqn, resolveName, argSigs)
     } else {
       None
     }
@@ -14384,6 +14453,27 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
       }
     }
   }
+}
+
+/// An instance member an interface inherits: from a base interface, or `System.Object` (#9095, #9068).  A class reaches its
+/// inherited members through its `Extends` chain, which an interface does not have.  A generic base interface is not searched,
+/// since its member would need the type arguments the reference to it was closed with.
+func resolveInterfaceInherited(
+  cctx: in CodegenCtx, clrFqn: in String, member: in String, argSigs: in List[Mdr.SigType]
+): Option[Mdr.ResolvedExtern] {
+  val supers = match Mdr.hostSupertypesOfExtern(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, cctx.metadataTypeIndex, cctx.metadataPathIndex, clrFqn) {
+    case Some(names) -> names
+    case None -> return None
+  }
+  for name in supers {
+    if not name.contains("`") {
+      match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, name, member, argSigs) {
+        case Some(r) -> return Some(value = r)
+        case None -> ()
+      }
+    }
+  }
+  None
 }
 
 /// The type arguments of `t` when it is a closed instantiation of the host generic type `fqn` (`ValueTuple`2<int, int>`, `List`1<int>`).
@@ -14480,7 +14570,9 @@ func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: 
     for t in q.argTys {
       match argTyToSig(t) {
         case Some(sg) -> argSigs.add(sg)
-        case None -> return None
+        // A class of this program has no host signature: it scores as `object`, and the exact comparison below, against
+        // the member's parameter closed over `targs`, decides (`Push(!0)` of a `Stack<Item>`).
+        case None -> argSigs.add(Mdr.STNamed(fqn = "System.Object", valueType = false))
       }
     }
     val isCtor = q.kind == 2
@@ -14530,11 +14622,14 @@ func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: 
     coercions.add(newList())
     i = i + 1
   }
+  val typeRefRow = internExternTypeRefMsil(cctx, asmName, q.clrFqn)
   val stackRet = if q.kind == 2 {
-    if targs.count == 1 {
+    if q.clrFqn == "System.Collections.Generic.List`1" and targs.count == 1 {
       MConcreteList(elemTy = targs[0])
-    } else {
+    } else if q.clrFqn == "System.Collections.Generic.Dictionary`2" and targs.count == 2 {
       MConcreteMap(keyTy = targs[0], valTy = targs[1])
+    } else {
+      MGenericInst(typeRefCode = tdrTypeRef(typeRefRow), headFqn = q.clrFqn, typeArgs = targs)
     }
   } else {
     match closeOwnerTypeVarsMsil(memberRet, targs) {
@@ -14542,7 +14637,6 @@ func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: 
       case None -> return None
     }
   }
-  val typeRefRow = internExternTypeRefMsil(cctx, asmName, q.clrFqn)
   var tsKey = "ts_hostgen_" + q.clrFqn
   for a in targs {
     tsKey = tsKey + "_" + msilTypeKeyStr(a)
@@ -23071,30 +23165,17 @@ func protectedImplForValidationMsil(decl: in ImplDecl, file: in SourceFile): Imp
 // the record's method list, producing a new `MRecord`.  The original record
 // is left untouched.
 pub func injectImplMethodsIntoRecord(cctx: in CodegenCtx, rec: in MRecord, targetFqn: in String): MRecord {
-  val mergedMethods: List[MFunc] = newList()
-  var bi = 0
-  while bi < rec.methods.count {
-    mergedMethods.add(rec.methods[bi])
-    bi = bi + 1
+  val merged: List[MFunc] = newList()
+  for m in rec.methods {
+    merged.add(m)
   }
-  var ei = 0
-  while ei < cctx.implEntries.count {
-    val implEntry = cctx.implEntries[ei]
-    if implEntry.targetTypeName == targetFqn {
-      var mi = 0
-      while mi < implEntry.methods.count {
-        mergedMethods.add(implEntry.methods[mi])
-        mi = mi + 1
-      }
-    }
-    ei = ei + 1
-  }
+  addImplMethodsMsil(cctx, merged, targetFqn)
   MRecord(
     className = rec.className,
     namespace = rec.namespace,
     baseClass = rec.baseClass,
     fields = rec.fields,
-    methods = mergedMethods,
+    methods = merged,
     useDefaultCtor = rec.useDefaultCtor,
     generics = rec.generics
   )
@@ -23118,13 +23199,7 @@ pub func injectImplMethodsIntoUnion(cctx: in CodegenCtx, u: in MUnion, targetFqn
   for m in u.methods {
     merged.add(m)
   }
-  for implEntry in cctx.implEntries {
-    if implEntry.targetTypeName == targetFqn {
-      for m in implEntry.methods {
-        merged.add(m)
-      }
-    }
-  }
+  addImplMethodsMsil(cctx, merged, targetFqn)
   MUnion(baseName = u.baseName, namespace = u.namespace, cases = u.cases, methods = merged, generics = u.generics)
 }
 

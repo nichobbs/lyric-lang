@@ -4029,6 +4029,20 @@ pub func recordGenericNamesOf(tbl: in SymbolTable, tid: in SymbolId): List[Strin
   empty
 }
 
+// The binders of `recordGenericNamesOf(tbl, tid)`: the record's name, which its
+// field types are resolved under (`extractRecordFields`).
+pub func recordGenericOwnersOf(tbl: in SymbolTable, tid: in SymbolId): List[String] {
+  for sym in tbl.symbols {
+    match sym.kind {
+      case DKRecord(did, rd) -> if symbolIdEq(did, tid) { return ownersOfKey(recordDeclGenericNames(rd), rd.name) }
+      case DKExposedRec(did, rd) -> if symbolIdEq(did, tid) { return ownersOfKey(recordDeclGenericNames(rd), rd.name) }
+      case _ -> ()
+    }
+  }
+  val empty: List[String] = newList()
+  empty
+}
+
 // The record's fields *instantiated* against the receiver's type args
 // (mirrors `caseFieldTypesInstantiated` for union cases): `value: T` on
 // `Box[Int]` → `Int`.  Type params left unresolved after substitution
@@ -4045,7 +4059,7 @@ pub func fieldsOfRecordInstantiated(tbl: in SymbolTable, tid: in SymbolId, targs
     result.add(
       FieldEntry(
         name = raw[i].name,
-        ty = eraseTyParams(substituteTyParams(raw[i].ty, gnames, targs)),
+        ty = eraseTyParams(substituteTyParamsOwned(raw[i].ty, gnames, recordGenericOwnersOf(tbl, tid), targs)),
         isMutable = raw[i].isMutable
       )
     )
@@ -4059,9 +4073,12 @@ pub func fieldsOfRecordInstantiated(tbl: in SymbolTable, tid: in SymbolId, targs
 func fieldsOfRecordSubstituted(tbl: in SymbolTable, tid: in SymbolId, targs: in List[Type]): List[FieldEntry] {
   val raw = fieldsOfRecord(tbl, tid)
   val gnames = recordGenericNamesOf(tbl, tid)
+  val owners = recordGenericOwnersOf(tbl, tid)
   val result: List[FieldEntry] = newList()
   for f in raw {
-    result.add(FieldEntry(name = f.name, ty = substituteTyParams(f.ty, gnames, targs), isMutable = f.isMutable))
+    result.add(
+      FieldEntry(name = f.name, ty = substituteTyParamsOwned(f.ty, gnames, owners, targs), isMutable = f.isMutable)
+    )
   }
   result
 }
@@ -4124,7 +4141,10 @@ func rigidRecordFieldType(
             case TyParam(_, _) -> return None
             case _ -> ()
           }
-          val kept = eraseTyParamsExcept(substituteTyParams(f.ty, gnames, targs), genericNames)
+          val kept = eraseTyParamsExcept(
+            substituteTyParamsOwned(f.ty, gnames, recordGenericOwnersOf(tbl, tid), targs),
+            genericNames
+          )
           if typeMentionsTyParam(kept) {
             return Some(value = kept)
           }
@@ -4176,7 +4196,8 @@ func protectedFieldType(tbl: in SymbolTable, tid: in SymbolId, targs: in List[Ty
             val fd = protectedFieldAsFieldDecl(pf)
             if fd.name == name and not have {
               have = true
-              val substituted = substituteTyParams(resolveType(tbl, ctx, scratch, fd.ty), gnames, targs)
+              val owners = ownersOfKey(gnames, pd.name)
+              val substituted = substituteTyParamsOwned(resolveType(tbl, ctx, scratch, fd.ty), gnames, owners, targs)
               // A receiver of `Cell[T]` in a generic body reads its `value: T` as
               // that `T`, rigid; only a raw receiver erases (D359).
               found = Some(value = if targs.count == gnames.count { substituted } else { eraseTyParams(substituted) })
@@ -4203,7 +4224,8 @@ func opaqueFieldTypeOf(tbl: in SymbolTable, od: in OpaqueTypeDecl, targs: in Lis
   for m in od.members {
     match m {
       case OMField(fd) -> if fd.name == name {
-        return Some(value = eraseTyParams(substituteTyParams(resolveType(tbl, ctx, scratch, fd.ty), gnames, targs)))
+        val fty = resolveType(tbl, ctx, scratch, fd.ty)
+        return Some(value = eraseTyParams(substituteTyParamsOwned(fty, gnames, ownersOfKey(gnames, od.name), targs)))
       }
       case OMInvariant(_) -> ()
     }
@@ -5458,13 +5480,14 @@ func reportInoutSelfThroughInterface(
 // receiver leaves them as `TyParam` wildcards — lenient).
 func substituteMethodSig(entry: in MethodEntry, recv: in Type, targs: in List[Type]): ResolvedSignature {
   val doSub = entry.ownerGenerics.count > 0 and entry.ownerGenerics.count == targs.count
+  val owners = ownersOfKey(entry.ownerGenerics, entry.ownerKey)
   val np: List[ResolvedParam] = newList()
   var i = 0
   while i < entry.sig.params.count {
     val p = entry.sig.params[i]
     var ty = substitutesSelf(p.ty, recv)
     if doSub {
-      ty = substituteTyParams(ty, entry.ownerGenerics, targs)
+      ty = substituteTyParamsOwned(ty, entry.ownerGenerics, owners, targs)
     }
     // #6467: `p.tyExpr` threads through Self/generic substitution unchanged —
     // substitution only ever rewrites a `Self` or owner-generic reference,
@@ -5486,7 +5509,7 @@ func substituteMethodSig(entry: in MethodEntry, recv: in Type, targs: in List[Ty
   }
   var rty = substitutesSelf(entry.sig.returnTy, recv)
   if doSub {
-    rty = substituteTyParams(rty, entry.ownerGenerics, targs)
+    rty = substituteTyParamsOwned(rty, entry.ownerGenerics, owners, targs)
   }
   ResolvedSignature(
     generics = entry.sig.generics,
@@ -6093,7 +6116,8 @@ func recordCtorSigNode(
       val scratch: List[Diagnostic] = newList()
       val saved = enterDeclaringScope(tbl, sym)
       for fd in ctorAllFields(sym) {
-        val fty = substituteTyParams(resolveType(tbl, ctx, scratch, fd.ty), gnames, targs)
+        val rawTy = resolveType(tbl, ctx, scratch, fd.ty)
+        val fty = substituteTyParamsOwned(rawTy, gnames, ownersOfKey(gnames, pd.name), targs)
         params.add(
           ResolvedParam(
             name = fd.name,
@@ -6119,7 +6143,8 @@ func recordCtorSigNode(
       val scratch: List[Diagnostic] = newList()
       val saved = enterDeclaringScope(tbl, sym)
       for fd in ctorAllFields(sym) {
-        val fty = substituteTyParams(resolveType(tbl, ctx, scratch, fd.ty), gnames, targs)
+        val rawTy = resolveType(tbl, ctx, scratch, fd.ty)
+        val fty = substituteTyParamsOwned(rawTy, gnames, ownersOfKey(gnames, od.name), targs)
         params.add(
           ResolvedParam(
             name = fd.name,
@@ -8155,7 +8180,9 @@ func noteCaseRangeAgainstExpected(
         while k < ftypes.count and k < order.count {
           val ai = order[k]
           if ai >= 0 and ai < args.count {
-            noteRangeSlot(tbl, substituteTyParams(ftypes[k], gnames, eargs), callArgExpr(args[ai]), uc.name + " payload")
+            val owners = ownersOfKey(gnames, decl.name)
+            val slotTy = substituteTyParamsOwned(ftypes[k], gnames, owners, eargs)
+            noteRangeSlot(tbl, slotTy, callArgExpr(args[ai]), uc.name + " payload")
           }
           k = k + 1
         }
@@ -8361,6 +8388,7 @@ func ctorArgsExpected(
   slotNames: in List[String],
   slotTypes: in List[Type],
   gnames: in List[String],
+  gowners: in List[String],
   eargs: in List[Type],
 ): List[Type] {
   val exps: List[Type] = newList()
@@ -8377,7 +8405,7 @@ func ctorArgsExpected(
   while k < srcIdx.count {
     val ai = srcIdx[k]
     if ai >= 0 and ai < exps.count {
-      val st = substituteTyParams(slotTypes[k], gnames, eargs)
+      val st = substituteTyParamsOwned(slotTypes[k], gnames, gowners, eargs)
       if typeIsClosed(st) {
         exps[ai] = st
       }
@@ -10095,7 +10123,7 @@ func genericArgFromResultExpected(
   var k = 0
   while k < srcIdx.count {
     if srcIdx[k] == ai {
-      return substituteTyParams(sig.params[k].ty, sig.generics, targs)
+      return substituteTyParamsOwned(sig.params[k].ty, sig.generics, sig.genericOwners, targs)
     }
     k = k + 1
   }
@@ -10727,6 +10755,7 @@ func instantiatedFieldType(
   fieldNames: in List[String],
   fieldTypes: in List[Type],
   gnames: in List[String],
+  gowners: in List[String],
   targs: in List[Type],
   name: in String,
   fallback: in Type,
@@ -10734,7 +10763,7 @@ func instantiatedFieldType(
   var i = 0
   while i < fieldNames.count and i < fieldTypes.count {
     if fieldNames[i] == name {
-      return substituteTyParams(fieldTypes[i], gnames, targs)
+      return substituteTyParamsOwned(fieldTypes[i], gnames, gowners, targs)
     }
     i = i + 1
   }
@@ -11490,6 +11519,7 @@ func inferConstructionExpected(
     // Reuse the field list collected for the missing-field check above (#3162):
     // both calls traverse the same symbol and produce identical results.
     val fields = prelimFields
+    val gowners = ownersOfKey(gnames, ctorBinderKey(sym))
     var posIdx = 0
     var i = 0
     while i < args.count {
@@ -11499,7 +11529,7 @@ func inferConstructionExpected(
           if not fieldHasName(fields, nm) {
             diag.add(errorDiagnostic("T0101", "'" + sym.name + "' has no field '" + nm + "'", asp))
           } else {
-            val fieldTy = instantiatedFieldType(fieldNames, fieldTypes, gnames, targs, nm, fieldTypeByName(fields, nm))
+            val fieldTy = instantiatedFieldType(fieldNames, fieldTypes, gnames, gowners, targs, nm, fieldTypeByName(fields, nm))
             recordUnsignedWidening(tbl, fieldTy, argTy, valE)
             noteCallExpected(tbl, valE, fieldTy)
             noteRangeSlot(tbl, fieldTy, valE, sym.name + " field " + nm)
@@ -11528,7 +11558,15 @@ func inferConstructionExpected(
               )
             )
           } else {
-            val fieldTy = instantiatedFieldType(fieldNames, fieldTypes, gnames, targs, fields[posIdx].name, fields[posIdx].ty)
+            val fieldTy = instantiatedFieldType(
+              fieldNames,
+              fieldTypes,
+              gnames,
+              gowners,
+              targs,
+              fields[posIdx].name,
+              fields[posIdx].ty
+            )
             recordUnsignedWidening(tbl, fieldTy, argTy, ae)
             noteCallExpected(tbl, ae, fieldTy)
             noteRangeSlot(tbl, fieldTy, ae, sym.name + " field " + fields[posIdx].name)
@@ -11558,7 +11596,9 @@ func inferConstructionExpected(
       fields,
       args,
       span,
-      { name: String, declared: Type -> instantiatedFieldType(fieldNames, fieldTypes, gnames, targs, name, declared) }
+      { name: String, declared: Type ->
+        instantiatedFieldType(fieldNames, fieldTypes, gnames, gowners, targs, name, declared)
+      }
     )
     return inferredTy
   }
@@ -12013,7 +12053,11 @@ func distinctCtorType(
           oneParam.add(rawUnderlying)
           inferGenericArgsDeep(gnames, oneParam, argTypes)
         }
-        val underlying = if gnames.count == 0 { rawUnderlying } else { substituteTyParams(rawUnderlying, gnames, targs) }
+        val underlying = if gnames.count == 0 {
+          rawUnderlying
+        } else {
+          substituteTyParamsOwned(rawUnderlying, gnames, ownersOfKey(gnames, sym.name), targs)
+        }
         val dty = TyUser(id = did, name = sym.name, args = targs)
         if not argFlowSatisfies(tbl, underlying, argTypes[0], callArgExpr(args[0])) {
           diag.add(
@@ -12901,6 +12945,7 @@ func recordCaseFieldWidenings(
   uc: in UnionCase,
   ftypes: in List[Type],
   gnames: in List[String],
+  gowners: in List[String],
   targs: in List[Type],
   args: in List[CallArg],
   argTypes: in List[Type],
@@ -12919,7 +12964,7 @@ func recordCaseFieldWidenings(
   while k < srcIdx.count and k < ftypes.count {
     val ai = srcIdx[k]
     if ai >= 0 and ai < argTypes.count {
-      val fieldTy = substituteTyParams(ftypes[k], gnames, targs)
+      val fieldTy = substituteTyParamsOwned(ftypes[k], gnames, gowners, targs)
       val _ = covariantFlow(tbl, fieldTy, argTypes[ai], callArgExpr(args[ai]))
       recordUnsignedWidening(tbl, fieldTy, argTypes[ai], callArgExpr(args[ai]))
       noteCallExpected(tbl, callArgExpr(args[ai]), fieldTy)
@@ -12980,19 +13025,15 @@ func recordGenericArgWidenings(
     val p = sig.params[j + offset]
     val isIn = match p.mode { case PMIn -> true; case _ -> false }
     if ai >= 0 and ai < argTypes.count and isIn {
-      recordUnsignedWidening(tbl, substituteTyParams(p.ty, sig.generics, targs), argTypes[ai], callArgExpr(args[ai]))
-      noteCallExpected(tbl, callArgExpr(args[ai]), substituteTyParams(p.ty, sig.generics, targs))
+      val paramTy = substituteTyParamsOwned(p.ty, sig.generics, sig.genericOwners, targs)
+      recordUnsignedWidening(tbl, paramTy, argTypes[ai], callArgExpr(args[ai]))
+      noteCallExpected(tbl, callArgExpr(args[ai]), paramTy)
       // A type parameter instantiated with an inline range type is checked
       // at the call: the generic body knows nothing of the range (#8031).
       // A parameter declared with a range is checked by the callee.
       match p.ty {
         case TyRefined(_, _, _, _, _) -> ()
-        case _ -> noteRangeSlot(
-          tbl,
-          substituteTyParams(p.ty, sig.generics, targs),
-          callArgExpr(args[ai]),
-          "argument " + toString(j + 1)
-        )
+        case _ -> noteRangeSlot(tbl, paramTy, callArgExpr(args[ai]), "argument " + toString(j + 1))
       }
     }
     j = j + 1
@@ -13091,7 +13132,7 @@ func inferUnionCaseConstruction(
         // Named arguments bind by field name, in any order (#7844).
         val orderedArgTypes = argTypesInFieldOrder(args, argTypes, unionCaseSlotNames(uc))
         val targs = inferGenericArgs(gnames, ftypes, orderedArgTypes)
-        recordCaseFieldWidenings(tbl, uc, ftypes, gnames, targs, args, argTypes)
+        recordCaseFieldWidenings(tbl, uc, ftypes, gnames, ownersOfKey(gnames, decl.name), targs, args, argTypes)
         val caseTy = TyUser(id = parentId, name = decl.name, args = targs)
         val _ = noteValueUnionCtor(tbl, caseTy, span, false)
         noteNestedCtorFlow(tbl, uc, decl.name, parentId, gnames, ftypes, targs, args, span)
@@ -13139,6 +13180,7 @@ func noteNestedCtorFlow(
             CallParent(
               parentKey = recordCopySiteKey(span),
               generics = gnames,
+              genericOwners = ownersOfKey(gnames, unionName),
               returnTy = TyUser(id = parentId, name = unionName, args = selfArgs),
               ownTargs = targs,
               paramTy = ftypes[k]
@@ -13160,13 +13202,13 @@ func noteNestedCtorFlow(
 // `EMatch` arm so arm-body types are correct for branch unification.
 // Replace generic type variables in `t`: each `TyParam(names[i], owners[i])`
 // becomes `args[i]`.  A parameter of the same name bound by another declaration
-// is left alone (docs/70 §5.1); `owners` shorter than `names` matches by name.
+// is left alone (docs/70 §5.1).
 pub func substituteTyParamsOwned(t: in Type, names: in List[String], owners: in List[String], args: in List[Type]): Type {
   match t {
     case TyParam(nm, own) -> {
       var i = 0
-      while i < names.count and i < args.count {
-        if names[i] == nm and (i >= owners.count or tyParamOwnersMatch(owners[i], own)) {
+      while i < names.count and i < owners.count and i < args.count {
+        if names[i] == nm and tyParamOwnersMatch(owners[i], own) {
           return args[i]
         }
         i = i + 1
@@ -13224,11 +13266,6 @@ pub func substituteTyParamsOwned(t: in Type, names: in List[String], owners: in 
     }
     case _ -> t
   }
-}
-
-func substituteTyParams(t: in Type, names: in List[String], args: in List[Type]): Type {
-  val noOwners: List[String] = newList()
-  substituteTyParamsOwned(t, names, noOwners, args)
 }
 
 // Deep generic-argument inference (#1488 category B): structurally match a
@@ -13458,7 +13495,7 @@ func instantiateReturnType(
     i = i + 1
   }
   val targs = inferGenericArgsForSig(sig, paramTys, argTypesInSigOrder(sig, skip, args, argTypes))
-  substituteTyParams(sig.returnTy, sig.generics, targs)
+  substituteTyParamsOwned(sig.returnTy, sig.generics, sig.genericOwners, targs)
 }
 
 // `argTypes` (the types of `skip` leading receiver arguments, then of `args`
@@ -13627,7 +13664,7 @@ func caseFieldTypesInstantiated(
         val result: List[Type] = newList()
         var i = 0
         while i < ftypes.count {
-          result.add(substituteTyParams(ftypes[i], gnames, targs))
+          result.add(substituteTyParamsOwned(ftypes[i], gnames, ownersOfKey(gnames, decl.name), targs))
           i = i + 1
         }
         result
@@ -13698,7 +13735,8 @@ func isLiteralInit(e: in Expr): Bool {
 // Validate PConstRef patterns inside a match arm against the scrutinee type.
 // Emits T0068 (type mismatch), T0069 (non-constant val), T0071 (generic type),
 // or T0072 (name not a val/const).  Recurses into POr/PParen/PTypeTest
-// sub-patterns.  Pure diagnostics — does not modify the AST.
+// sub-patterns, and reports T0269 for a type pattern that would need a run-time
+// test of type arguments.  Pure diagnostics: does not modify the AST.
 func checkConstRefPattern(
   tbl: in SymbolTable,
   sigs: in Map[String, ResolvedSignature],
@@ -14953,6 +14991,35 @@ func isTyErrorValue(t: in Type): Bool {
   }
 }
 
+// T0271 (#8787, D1671): one warning per host type whose supertypes the bridge
+// could not read where an assignment from it had to be decided.  It points at
+// the `extern type` when the checked file declares it, else at the file's
+// `package` line.
+pub func reportUnreadHierarchies(tbl: in SymbolTable, diag: in List[Diagnostic], fileSpan: in Span): Unit {
+  for actual in mapKeys(tbl.unreadHierarchies) {
+    var at = fileSpan
+    for sym in tbl.symbols {
+      match sym.kind {
+        case DKExternType(_, d) -> if d.clrName == actual and sym.declSpan.startPos.fileId == fileSpan.startPos.fileId and not sym.isImported {
+          at = sym.declSpan
+        }
+        case _ -> ()
+      }
+    }
+    match mapGet(tbl.unreadHierarchies, actual) {
+      case Some(expected) -> diag.add(
+        warningDiagnostic(
+          "T0271",
+          "cannot read the host hierarchy of '" + actual + "', so assigning it to '" + expected +
+            "' is not checked: add the library that declares it to the build",
+          at
+        )
+      )
+      case None -> ()
+    }
+  }
+}
+
 // I0001 (docs/70 5.3, Q-TIR-001, D341, D359): each non-callee expression typed
 // `TyError` with no diagnostic is an internal error that always stops the
 // build, unless the file already has an error: then the `TyError` is a cascade
@@ -15965,6 +16032,64 @@ func typeIsClosedOver(t: in Type, typeParams: in List[String]): Bool {
   }
 }
 
+// A length parameter of the enclosing declaration is rigid inside its body: `array[N, T]` holds an array of that
+// very length, not one of any length (#10571).  An argument checked against a callee's parameter is not judged here:
+// the call binds the callee's lengths (`bindValueGenericCall`).
+func rigidLengthClash(expected: in Type, actual: in Type, names: in List[String]): Bool {
+  if names.count == 0 {
+    return false
+  }
+  match unrefine(expected) {
+    case TyArray(es, ee, ev) -> match unrefine(actual) {
+      case TyArray(asz, ae, av) -> {
+        val em = sizeVarName(ev)
+        val am = sizeVarName(av)
+        val rigid = (em != "" and names.contains(em)) or (am != "" and names.contains(am))
+        if rigid and (em != am or isSome(es) != isSome(asz)) {
+          return true
+        }
+        rigidLengthClash(ee, ae, names)
+      }
+      case _ -> false
+    }
+    case TySlice(ee) -> match unrefine(actual) { case TySlice(ae) -> rigidLengthClash(ee, ae, names); case _ -> false }
+    case TyNullable(ei) -> match unrefine(actual) {
+      case TyNullable(ai) -> rigidLengthClash(ei, ai, names)
+      case a -> rigidLengthClash(ei, a, names)
+    }
+    case TyTuple(es) -> match unrefine(actual) {
+      case TyTuple(as1) -> {
+        var i = 0
+        while i < es.count and i < as1.count {
+          if rigidLengthClash(es[i], as1[i], names) {
+            return true
+          }
+          i = i + 1
+        }
+        false
+      }
+      case _ -> false
+    }
+    case TyUser(eid, _, eargs) -> match unrefine(actual) {
+      case TyUser(aid, _, aargs) -> {
+        if not symbolIdEq(eid, aid) {
+          return false
+        }
+        var i = 0
+        while i < eargs.count and i < aargs.count {
+          if rigidLengthClash(eargs[i], aargs[i], names) {
+            return true
+          }
+          i = i + 1
+        }
+        false
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
 // A type parameter of the enclosing generic is rigid inside its body: it is
 // the same type only as itself.  `typeEquiv` still treats every `TyParam` as a
 // wildcard, because the same variable stands for an instantiation variable
@@ -16243,7 +16368,7 @@ func ctorArgExpectedTypes(
                   }
                   fi = fi + 1
                 }
-                Some(value = argTypesAgainstFields(cargs, fnames, ftypes, gnames, targs))
+                Some(value = argTypesAgainstFields(cargs, fnames, ftypes, gnames, ownersOfKey(gnames, decl.name), targs))
               }
               case None -> None
             }
@@ -16256,7 +16381,9 @@ func ctorArgExpectedTypes(
           case Some(sym) -> match symbolTypeIdOpt(sym) {
             case Some(sid) -> if symbolIdEq(sid, tid) {
               val gnames: List[String] = if ctorIsGeneric(sym) { ctorGenericNames(sym) } else { newList() }
-              Some(value = argTypesAgainstFields(cargs, ctorFieldNames(sym), ctorFieldTypes(tbl, sym, gnames), gnames, targs))
+              val gowners = ownersOfKey(gnames, ctorBinderKey(sym))
+              val ftypes = ctorFieldTypes(tbl, sym, gnames)
+              Some(value = argTypesAgainstFields(cargs, ctorFieldNames(sym), ftypes, gnames, gowners, targs))
             } else {
               None
             }
@@ -16280,6 +16407,7 @@ func argTypesAgainstFields(
   fnames: in List[String],
   ftypes: in List[Type],
   gnames: in List[String],
+  gowners: in List[String],
   targs: in List[Type],
 ): List[Type] {
   val occupied: List[Bool] = newList()
@@ -16334,7 +16462,7 @@ func argTypesAgainstFields(
   while k < cargs.count {
     val slot = slots[k]
     if slot >= 0 and slot < ftypes.count {
-      expected.add(substituteTyParams(ftypes[slot], gnames, targs))
+      expected.add(substituteTyParamsOwned(ftypes[slot], gnames, gowners, targs))
     } else {
       expected.add(tyErrorSilent())
     }
@@ -17258,7 +17386,8 @@ func hoistedRecvType(
         }
         paramTys.add(pattern)
         slotTys.add(recvTy)
-        substituteTyParams(pattern, names, inferGenericArgsDeep(names, paramTys, slotTys))
+        val owners = ownersOfKey(names, receiverPatternOwner())
+        substituteTyParamsOwned(pattern, names, owners, inferGenericArgsDeep(names, paramTys, slotTys))
       }
       case None -> tyErrorSilent()
     }
@@ -17276,9 +17405,11 @@ func recvTypeFromMethod(
   resultExpected: in Type,
 ): Type {
   val names = recvTypeVarNames(pattern)
+  val owners = ownersOfKey(names, receiverPatternOwner())
   var gi = 0
   while gi < sig.generics.count {
     names.add(sig.generics[gi])
+    owners.add(sig.genericOwners[gi])
     gi = gi + 1
   }
   val paramNames: List[String] = newList()
@@ -17303,7 +17434,7 @@ func recvTypeFromMethod(
   slotTys.add(recvTy)
   val targs = inferGenericArgsDeep(names, paramTys, slotTys)
   fillTypeArgsFromResult(targs, names, sig.returnTy, resultExpected)
-  substituteTyParams(pattern, names, targs)
+  substituteTyParamsOwned(pattern, names, owners, targs)
 }
 
 func recvTypeVarNames(pattern: in Type): List[String] {
@@ -17377,7 +17508,7 @@ func methodRecvTypeFromSig(
   val srcIdx = argIndicesInParamOrder(args, paramNames)
   val targs = sigCallTypeArgsInOrder(fullS, Some(value = recvTy), srcIdx, argTypes)
   fillTypeArgsFromResult(targs, fullS.generics, fullS.returnTy, resultExpected)
-  substituteTyParams(selfTy, fullS.generics, targs)
+  substituteTyParamsOwned(selfTy, fullS.generics, fullS.genericOwners, targs)
 }
 
 // A receiver the hoist binds whose type neither it nor the method's signature
@@ -17529,6 +17660,7 @@ func adoptListLiteralArgs(
     sigs,
     diag,
     sig.generics,
+    sig.genericOwners,
     names,
     paramTys,
     args,
@@ -17562,6 +17694,7 @@ func adoptLiteralArgsOver(
   sigs: in Map[String, ResolvedSignature],
   diag: in List[Diagnostic],
   generics: in List[String],
+  genericOwners: in List[String],
   names: in List[String],
   paramTys: in List[Type],
   args: in List[CallArg],
@@ -17603,7 +17736,8 @@ func adoptLiteralArgsOver(
           j = j + 1
         }
         val fromArgs = inferGenericArgsDeep(generics, paramTys, slots)
-        substituteTyParams(paramTys[k], generics, bindOpenFromResult(generics, fromArgs, retTy, resultExpected))
+        val solved = bindOpenFromResult(generics, fromArgs, retTy, resultExpected)
+        substituteTyParamsOwned(paramTys[k], generics, genericOwners, solved)
       } else {
         paramTys[k]
       }
@@ -18132,7 +18266,11 @@ func sigExpectedArgTypes(
     val ai = srcIdx[j]
     if ai >= 0 and ai < expected.count {
       val pty = sig.params[j + offset].ty
-      expected[ai] = if sig.generics.count > 0 { substituteTyParams(pty, sig.generics, targs) } else { pty }
+      expected[ai] = if sig.generics.count > 0 {
+        substituteTyParamsOwned(pty, sig.generics, sig.genericOwners, targs)
+      } else {
+        pty
+      }
     }
     j = j + 1
   }
@@ -18261,7 +18399,7 @@ func recordExplicitTypeArgCall(
   while j < srcIdx.count and j < sig.params.count {
     val ai = srcIdx[j]
     if ai >= 0 and ai < expected.count {
-      expected[ai] = substituteTyParams(sig.params[j].ty, sig.generics, targs)
+      expected[ai] = substituteTyParamsOwned(sig.params[j].ty, sig.generics, sig.genericOwners, targs)
     }
     j = j + 1
   }
@@ -18923,6 +19061,58 @@ func recordDottedGenericMethodCall(
   bindValueGenericCall(tbl, diag, dottedFn, fullArgs, fullArgTypes, instRet)
 }
 
+// An explicit length that names a length parameter of the enclosing declaration binds it symbolically.  One that
+// is any other expression over such a parameter (`total[N + 1](a)`) has no value until the body is specialised: a
+// function or a record's method is checked only here, so it is T0160; a protected type is checked again per length.
+func noteExplicitSymbolicLengths(
+  tbl: in SymbolTable,
+  diag: in List[Diagnostic],
+  decl: in FunctionDecl,
+  fn: in Expr,
+  bound: in Map[String, Int],
+  symbolic: in Map[String, String],
+): Unit {
+  if not inValueGenericBody(tbl) {
+    return
+  }
+  val rechecked = tbl.perLengthBodies.count > 0
+  val targs = explicitGenericArgs(fn)
+  match decl.generics {
+    case Some(gp) -> if targs.count == gp.params.count {
+      var i = 0
+      while i < gp.params.count {
+        match gp.params[i] {
+          case GPValue(n, _, _) -> if not bound.containsKey(n) {
+            match explicitSymbolicLength(targs[i]) {
+              case Some(m) -> symbolic.add(n, m)
+              case None -> if not rechecked {
+                diag.add(
+                  errorDiagnostic(
+                    "T0160",
+                    "the length '" + n + "' of '" + decl.name +
+                      "' is not known at compile time: give a constant or one of the enclosing length parameters",
+                    fn.span
+                  )
+                )
+              }
+            }
+          }
+          case _ -> ()
+        }
+        i = i + 1
+      }
+    }
+    case None -> ()
+  }
+}
+
+func explicitLengthText(bound: in Map[String, Int], symbolic: in Map[String, String], name: in String): String {
+  match mapGet(bound, name) {
+    case Some(n) -> toString(n)
+    case None -> match mapGet(symbolic, name) { case Some(m) -> m; case None -> "?" }
+  }
+}
+
 // A call to a value-generic function binds each value generic parameter
 // that sizes an array parameter to the length of the array argument (D167
 // item 6), or to the length the call gives explicitly (`total[3](a)`),
@@ -18941,7 +19131,12 @@ func bindValueGenericCall(
   val decl = match valueGenericCallee(tbl, fn, args.count) { case Some(d) -> d; case None -> return instRet }
   val vps = valueGenericNames(decl.generics)
   val bound = explicitValueGenericBindings(tbl, decl, fn)
+  val symbolic: Map[String, String] = newMap()
+  noteExplicitSymbolicLengths(tbl, diag, decl, fn, bound, symbolic)
   val explicitNames = mapKeys(bound)
+  for k in mapKeys(symbolic) {
+    explicitNames.add(k)
+  }
   val paramNames: List[String] = newList()
   for p in decl.params {
     paramNames.add(p.name)
@@ -18952,14 +19147,13 @@ func bindValueGenericCall(
   while i < decl.params.count and i < order.count {
     val ai = order[i]
     if ai >= 0 and ai < argTypes.count {
-      bindArrayLengths(decl.params[i].ty, argTypes[ai], vps, bound, conflicts)
+      bindArrayLengths(decl.params[i].ty, argTypes[ai], vps, bound, symbolic, conflicts)
     }
     i = i + 1
   }
   for c in conflicts {
     val msg = if explicitNames.contains(c) {
-      "an argument of this call does not have the length '" + c + "' = " +
-        toString(match mapGet(bound, c) { case Some(n) -> n; case None -> 0 }) +
+      "an argument of this call does not have the length '" + c + "' = " + explicitLengthText(bound, symbolic, c) +
         " that the call gives '" +
         decl.name +
         "'"
@@ -18974,10 +19168,16 @@ func bindValueGenericCall(
   if conflicts.count > 0 {
     return instRet
   }
-  if bound.count != vps.count {
+  var unbound = false
+  for vp in vps {
+    if not bound.containsKey(vp) and not symbolic.containsKey(vp) {
+      unbound = true
+    }
+  }
+  if unbound {
     if not inValueGenericBody(tbl) and not anyErrorType(argTypes) {
       for vp in vps {
-        if not bound.containsKey(vp) {
+        if not bound.containsKey(vp) and not symbolic.containsKey(vp) {
           diag.add(
             errorDiagnostic(
               "T0110",
@@ -19031,7 +19231,7 @@ func explicitTypeArgCallType(
     return None
   }
   val targs = match explicitCallTypeArgs(sc, tbl, fn, sig) { case Some(ts) -> ts; case None -> return None }
-  Some(value = substituteTyParams(sig.returnTy, sig.generics, targs))
+  Some(value = substituteTyParamsOwned(sig.returnTy, sig.generics, sig.genericOwners, targs))
 }
 
 func checkExplicitValueGenericCall(
@@ -19062,7 +19262,7 @@ func checkExplicitValueGenericCall(
 func instantiateSigAt(sig: in ResolvedSignature, targs: in List[Type]): ResolvedSignature {
   val ps: List[ResolvedParam] = newList()
   for p in sig.params {
-    ps.add(p.copy(ty = substituteTyParams(p.ty, sig.generics, targs)))
+    ps.add(p.copy(ty = substituteTyParamsOwned(p.ty, sig.generics, sig.genericOwners, targs)))
   }
   val noGenerics: List[String] = newList()
   val noBounds: List[ResolvedBound] = newList()
@@ -19071,7 +19271,7 @@ func instantiateSigAt(sig: in ResolvedSignature, targs: in List[Type]): Resolved
     genericOwners = noGenerics,
     bounds = noBounds,
     params = ps,
-    returnTy = substituteTyParams(sig.returnTy, sig.generics, targs)
+    returnTy = substituteTyParamsOwned(sig.returnTy, sig.generics, sig.genericOwners, targs)
   )
 }
 
@@ -19801,6 +20001,7 @@ func noteNestedCallFlow(
               CallParent(
                 parentKey = recordCopySiteKey(callSpan),
                 generics = sig.generics,
+                genericOwners = sig.genericOwners,
                 returnTy = sig.returnTy,
                 ownTargs = ownTargs,
                 paramTy = childParamTy
@@ -19848,7 +20049,7 @@ func effectiveCallExpected(tbl: in SymbolTable, key: in String, depth: in Int): 
         }
         case None -> ()
       }
-      Some(value = substituteTyParams(p.paramTy, p.generics, targs))
+      Some(value = substituteTyParamsOwned(p.paramTy, p.generics, p.genericOwners, targs))
     }
     case None -> mapGet(tbl.callExpectedSeen, key)
   }
@@ -22463,7 +22664,7 @@ func inferExprCore(
       recordHoistedAssignValue(sc, tbl, target, value, valueType, targetType)
       noteOpenBindingAssign(sc, tbl, sigs, target, valueType)
       val stringPlusAssign = isStringPlusVarAssign(target, op, targetType)
-      if not stringPlusAssign and not argFlowSatisfies(tbl, targetType, valueType, value) {
+      if not stringPlusAssign and (not argFlowSatisfies(tbl, targetType, valueType, value) or rigidLengthClash(targetType, valueType, sc.genericNames)) {
         diag.add(
           errorDiagnostic(
             "T0063",
@@ -23053,6 +23254,7 @@ func adoptCtorLiteralArgs(
         sigs,
         diag,
         generics,
+        ownersOfKey(generics, ctorBinderKey(ctorSym)),
         names,
         tys,
         args,
@@ -23076,6 +23278,7 @@ func adoptCtorLiteralArgs(
               sigs,
               diag,
               generics,
+              ownersOfKey(generics, decl.name),
               unionCaseSlotNames(uc),
               tys,
               args,
@@ -23137,7 +23340,8 @@ func genericCtorArrayFieldTypes(
       var j = 0
       while j < fieldNames.count and j < fieldTypes.count {
         if fieldNames[j] == fieldName {
-          val inst = substituteTyParams(fieldTypes[j], gnames, targs)
+          val owners = ownersOfKey(gnames, ctorBinderKey(ctorSym))
+          val inst = substituteTyParamsOwned(fieldTypes[j], gnames, owners, targs)
           match unrefine(inst) {
             case TyArray(Some(_), el, _) -> if not typeMentionsTyParam(inst) and not typeIsHole(el) {
               tys[i] = inst
@@ -23247,7 +23451,8 @@ func inferGenericRecordCtorArgsExpected(
   val gnames = ctorGenericNames(ctorSym)
   val eargs = match unrefine(expected) { case TyUser(_, _, ea) -> ea; case _ -> newList() }
   val fieldNames = ctorFieldNames(ctorSym)
-  val exps = ctorArgsExpected(cargs, fieldNames, ctorFieldTypes(tbl, ctorSym, gnames), gnames, eargs)
+  val ctorOwners = ownersOfKey(gnames, ctorBinderKey(ctorSym))
+  val exps = ctorArgsExpected(cargs, fieldNames, ctorFieldTypes(tbl, ctorSym, gnames), gnames, ctorOwners, eargs)
   val cargTypes = inferCtorArgsExpected(sc, tbl, sigs, diag, cargs, exps)
   // The construction's own type arguments come from the arguments, so a
   // field the expected instantiation makes a range type is checked against
@@ -23372,7 +23577,7 @@ func caseCtorArgsExpected(
             // itself (`inferUnionCaseConstruction`).
             val scratch: List[Diagnostic] = newList()
             val ftypes = unionCaseFieldTypes(tbl, scratch, uc, decl.name, gnames, caseSym.originPackage)
-            ctorArgsExpected(cargs, unionCaseSlotNames(uc), ftypes, gnames, eargs)
+            ctorArgsExpected(cargs, unionCaseSlotNames(uc), ftypes, gnames, ownersOfKey(gnames, decl.name), eargs)
           }
           case None -> none
         }
@@ -24499,7 +24704,7 @@ func expectedCallArgTypes(
           val ai2 = srcIdx[k2]
           if ai2 >= 0 and ai2 < expected.count {
             if sig.generics.count > 0 {
-              expected[ai2] = substituteTyParams(sig.params[k2].ty, sig.generics, targs)
+              expected[ai2] = substituteTyParamsOwned(sig.params[k2].ty, sig.generics, sig.genericOwners, targs)
             } else if sig.isExternFunc {
               expected[ai2] = externArgExpectedType(tbl, sig.params[k2].ty)
             } else {
@@ -25100,7 +25305,7 @@ func externDeclOfAnyType(tbl: in SymbolTable, t: in Type): Option[ExternTypeDecl
 // so (docs/70 5.3, #8787): the bridge's resolver reads the base classes and
 // interfaces of the actual type from host metadata, and the expected type's
 // host name must be among them.  A bridge that cannot locate the type leaves
-// the assignment unchecked, as an iteration it cannot resolve is.  Without a
+// the assignment unchecked and reports T0271.  Without a
 // resolver (no host metadata at all) nothing is assignable here.
 func externAssignable(tbl: in SymbolTable, expected: in Type, actual: in Type): Bool {
   if tbl.externIterResolver.count == 0 {
@@ -25126,7 +25331,13 @@ func externAssignable(tbl: in SymbolTable, expected: in Type, actual: in Type): 
     return true
   }
   match tbl.externIterResolver[0].resolveBases(ad.clrName) {
-    case None -> true
+    case None -> {
+      // Accepted unchecked, and said so (`reportUnreadHierarchies`).
+      if not tbl.unreadHierarchies.containsKey(ad.clrName) {
+        tbl.unreadHierarchies.add(ad.clrName, ed.clrName)
+      }
+      true
+    }
     case Some(bases) -> {
       val want = externHostBase(ed.clrName)
       for b in bases {
@@ -25488,7 +25699,11 @@ func covariantCtors(tbl: in SymbolTable, tid: in SymbolId, args: in List[Type]):
           while i < uc.fields.count {
             val fname: String = match uc.fields[i] { case UFNamed(nm, _, _) -> nm; case UFPos(_, _) -> "" }
             names.add(fname)
-            val fty: Type = if i < raw.count { substituteTyParams(raw[i], gnames, args) } else { tyErrorSilent() }
+            val fty: Type = if i < raw.count {
+              substituteTyParamsOwned(raw[i], gnames, ownersOfKey(gnames, decl.name), args)
+            } else {
+              tyErrorSilent()
+            }
             tys.add(fty)
             i = i + 1
           }
@@ -25503,7 +25718,7 @@ func covariantCtors(tbl: in SymbolTable, tid: in SymbolId, args: in List[Type]):
         val tys: List[Type] = newList()
         for fe in entries {
           names.add(fe.name)
-          tys.add(substituteTyParams(fe.ty, gnames, args))
+          tys.add(substituteTyParamsOwned(fe.ty, gnames, ownersOfKey(gnames, rd.name), args))
         }
         acc.add(CovCtor(name = rd.name, fieldNames = names, fieldTypes = tys))
       }
