@@ -130,12 +130,19 @@ test "#1998: @derive(Show) on distinct type over Int: toString compiles and runs
 }
 
 type OpText = String derives Compare
+
 type OpLetter = Char derives Compare
+
 type OpFlag = Bool
+
 type OpUInt = UInt derives Add, Sub, Div, Compare
+
 type OpULong = ULong derives Add, Div, Compare
+
 type OpByte = Byte derives Add, Compare
+
 type OpCents = Long derives Add
+
 type OpWrapped = OpCents derives Add
 
 test "operators on a distinct String (#10580)" {

@@ -6845,7 +6845,12 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
       val inner: List[TExpr] = newList()
       for v in vals {
         inner.add(
-          TExpr(id = v.id, ty = scalarRepresentation(d.underTy), span = v.span, kind = XConvert(kind = CvUnwrapDistinct(sym), inner = v))
+          TExpr(
+            id = v.id,
+            ty = scalarRepresentation(d.underTy),
+            span = v.span,
+            kind = XConvert(kind = CvUnwrapDistinct(sym), inner = v)
+          )
         )
       }
       lowerBinary(c, inner, op, compare)
@@ -10301,7 +10306,10 @@ func lowerDistinctCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, valu
   }
   var i = chain.count - 1
   while i >= 0 {
-    emit(c, LInvokestatic(owner = chain[i].cls, name = "from", params = [chain[i].under], ret = JRef(className = chain[i].cls)))
+    emit(
+      c,
+      LInvokestatic(owner = chain[i].cls, name = "from", params = [chain[i].under], ret = JRef(className = chain[i].cls))
+    )
     i = i - 1
   }
 }
