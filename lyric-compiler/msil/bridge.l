@@ -1199,13 +1199,13 @@ func noteHeaderFnMsil(cctx: in CodegenCtx, interner: in DefPathInterner, f: in T
   }
 }
 
-/// An unknown extern static member (`T0119`) or an extern type whose class cannot be found (`T0245`) is the build's coded abort, as it was
+/// An unknown extern static member (`T0119`) or an extern type whose class cannot be found (`T0245`), or a host result with no Lyric type (`T0275`), is the build's coded abort, as it was
 /// when the AST lowering found it, and not an `I0004` for the function the typed IR therefore has no body of.  Panics with the first such
 /// body (the bridge's library contract: `Lyric.Emitter` contains it as a diagnostic).
 func abortOnRejectedBuildsMsil(builds: in List[TirBuild.PackageBuild]): Unit {
   for pb in builds {
     for f in pb.failed {
-      if f.rejected and f.messages.count > 0 and (f.messages[0].startsWith("T0119:") or f.messages[0].startsWith("T0245:")) {
+      if f.rejected and f.messages.count > 0 and (f.messages[0].startsWith("T0119:") or f.messages[0].startsWith("T0245:") or f.messages[0].startsWith("T0275:")) {
         panic(rejectionDiagnosticMsil(f.messages[0]))
       }
     }

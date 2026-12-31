@@ -609,6 +609,48 @@ func rejectUnknownHostCall(env: in BuildEnv, e: in Expr): Bool {
   true
 }
 
+/// The host member a call or member read reaches, as `Type.member`: the receiver is an `extern type`, a host value, or
+/// itself such a member (`p.Environment.ContainsKey`).  `None` for any other shape.
+func hostMemberNameOf(env: in BuildEnv, e: in Expr): Option[String] {
+  match e.kind {
+    case ECall(f, _) -> hostMemberNameOf(env, f)
+    case EParen(inner) -> hostMemberNameOf(env, inner)
+    case EMember(r, name) -> {
+      match hostStaticReceiver(env, r) {
+        case Some(h) -> return Some(value = h.name + "." + name)
+        case None -> ()
+      }
+      match exprTy(env.ctx, r.nodeId) {
+        case Ok(t) -> match t { case TExtern(h) -> Some(value = h.name + "." + name); case _ -> None }
+        case Err(_) -> hostMemberNameOf(env, r)
+      }
+    }
+    case _ -> None
+  }
+}
+
+/// A .NET member whose result the checker leaves untyped (a generic method's result, a host generic type, `Nullable`1`):
+/// T0275, recorded as the body's build error.  False, recording nothing, for any other shape.
+func rejectUntypedHostResult(env: in BuildEnv, e: in Expr): Bool {
+  if isJvmHostMetadata(env) {
+    return false
+  }
+  match hostMemberNameOf(env, e) {
+    case Some(member) -> {
+      val _ = rejectExpr(
+        env,
+        e,
+        "T0275",
+        "cannot type the result of the host member '" + member +
+          "': a generic method's result, a host generic type and `Nullable`1` have no Lyric type yet. " +
+          "Use a member whose result is a primitive or a non-generic host type."
+      )
+      true
+    }
+    case None -> false
+  }
+}
+
 /// A read of an unannotated module-level `val` whose initializer the checker could not type (a host call
 /// chain whose result the metadata does not give): the MSIL backend's F0047, "cannot determine the type of
 /// module-level val", reported at the initializer.  The read may be an operand (`big + 1`).  False, recording
@@ -3927,7 +3969,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
           if exprNeverCompletes(e) {
             TirT.TNever
           } else {
-            if rejectUnlocatableHost(env, e) or rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUnknownHostCall(env, e) or rejectUntypedModuleVal(env, e) or rejectAnyUnlocatableHost(env, e) {
+            if rejectUnlocatableHost(env, e) or rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUnknownHostCall(env, e) or rejectUntypedModuleVal(env, e) or rejectAnyUnlocatableHost(env, e) or rejectUntypedHostResult(env, e) {
               return None
             }
             env.errors.add(
@@ -7656,7 +7698,7 @@ func buildExternCallAt(
   val cands = match tbl.externIterResolver[0].resolveMemberSigs(site.hostType, site.name, site.argCount, false) {
     case Some(c) -> c
     case None -> {
-      if rejectUnlocatableHostName(env, e, site.hostType) {
+      if rejectUnlocatableHostName(env, e, site.hostType) or rejectUntypedHostResult(env, e) {
         return None
       }
       return uncoveredExpr(env, e, "an extern call the host metadata cannot resolve")
