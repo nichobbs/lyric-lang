@@ -1317,7 +1317,7 @@ pub func proveSourceForBuilds(
     for a in one.unsafeBlocks {
       var seen = false
       for b in unsafeBlocks {
-        if b.function == a.function and b.span.startPos.offset == a.span.startPos.offset {
+        if b.function == a.function and spanKey(b.span) == spanKey(a.span) {
           seen = true
         }
       }
@@ -1423,7 +1423,7 @@ pub func inactiveItemsForBuilds(source: in String, builds: in List[ProveBuildCon
     val name = itemDisplayName(item.kind)
     for kf in keptFiles {
       for k in kf.items {
-        if k.span.startPos.offset == item.span.startPos.offset and k.span.endPos.offset == item.span.endPos.offset {
+        if spanKey(k.span) == spanKey(item.span) {
           keptSomewhere = true
         } else if itemDisplayName(k.kind) == name and name.length > 0 {
           twinKept = true

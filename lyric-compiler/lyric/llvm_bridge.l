@@ -5695,7 +5695,7 @@ func seedGenericMemberBodies(
 ): Unit {
   val renamed: List[FunctionDecl] = newList()
   for fn in fns {
-    renamed.add(fn.copy(name = owner + "." + fn.name + "@" + fn.span.startPos.offset.toString()))
+    renamed.add(fn.copy(name = owner + "." + fn.name + "@" + spanTag(fn.span)))
   }
   seedMethodList(pkg, renamed, bodyIndex, pkgOfId, reachable, fnWorklist)
 }

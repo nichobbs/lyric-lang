@@ -100,7 +100,7 @@ func rewriteRecordEq(
 //     match l { case C(x0) -> match r { case C(y0) -> <x0 == y0>; case _ -> false }; ... } }
 func wrapEqBlock(site: in WrapEqSite, lhs: in Expr, rhs: in Expr, sp: in Span): Expr {
   val wsp = syntheticSpan(sp)
-  val base = "__lyric_weq_" + toString(sp.startPos.offset) + "_" + toString(sp.endPos.offset)
+  val base = "__lyric_weq_" + spanTag(sp)
   val lName = base + "_l"
   val rName = base + "_r"
   val stmts: List[Statement] = newList()
@@ -162,7 +162,7 @@ func partsEq(shapes: in List[EqShape], xs: in List[String], ys: in List[String],
 
 func eqShapeExpr(shape: in EqShape, a: in Expr, b: in Expr, sp: in Span, tag: in String): Expr {
   val wsp = syntheticSpan(sp)
-  val base = "__lyric_ws_" + tag + toString(sp.startPos.offset) + "_" + toString(sp.endPos.offset)
+  val base = "__lyric_ws_" + tag + spanTag(sp)
   match shape {
     case ESPlain -> mkExpr(EBinop(op = BEq, lhs = a, rhs = b), wsp)
     case ESFloat(single) -> floatEqExpr(a, b, single, base + "_f", wsp)
@@ -253,7 +253,7 @@ func oneArm(arm: in MatchArm): List[MatchArm] {
 
 func recordEqBlock(site: in RecordEqSite, lhs: in Expr, rhs: in Expr, sp: in Span, tag: in String): Expr {
   val wsp = syntheticSpan(sp)
-  val base = "__lyric_req_" + tag + toString(sp.startPos.offset) + "_" + toString(sp.endPos.offset)
+  val base = "__lyric_req_" + tag + spanTag(sp)
   val lName = base + "_l"
   val rName = base + "_r"
   val stmts: List[Statement] = newList()
@@ -318,7 +318,7 @@ func dottedLeaf(path: in List[String]): String {
 //     ok }
 func arrayEqBlock(site: in ArrayEqSite, lhs: in Expr, rhs: in Expr, sp: in Span, tag: in String): Expr {
   val wsp = syntheticSpan(sp)
-  val base = "__lyric_aeq_" + tag + toString(sp.startPos.offset) + "_" + toString(sp.endPos.offset)
+  val base = "__lyric_aeq_" + tag + spanTag(sp)
   val lName = base + "_l"
   val rName = base + "_r"
   val iName = base + "_i"
