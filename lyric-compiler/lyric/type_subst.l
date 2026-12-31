@@ -961,6 +961,22 @@ func substTypesFunctionBody(
   }
 }
 
+/// `clauses` with `subst` and `valueSubst` applied to the types and value parameters their expressions name: the
+/// `requires:`/`ensures:` of a generic interface's method as one `impl` of it states them (docs/01 §6.1.1, #10602).
+pub func substContractClauses(
+  subst: in Map[String, TypeExpr], valueSubst: in Map[String, Expr], clauses: in List[ContractClause]
+): List[ContractClause] {
+  val res: List[ContractClause] = newList()
+  for c in clauses {
+    match c {
+      case CCRequires(x, sp) -> res.add(CCRequires(expr = substTypesExpr(subst, valueSubst, x), span = sp))
+      case CCEnsures(x, sp) -> res.add(CCEnsures(expr = substTypesExpr(subst, valueSubst, x), span = sp))
+      case _ -> res.add(c)
+    }
+  }
+  res
+}
+
 /// `fn` with each of `names` replaced by the matching entry of `args` in its parameter and result
 /// types and in the type annotations of its body, keeping its name, own generics, annotations and
 /// contracts.  A default method of a generic interface is copied into `impl Holder[Int] for X` this

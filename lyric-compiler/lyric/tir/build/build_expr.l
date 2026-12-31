@@ -5723,17 +5723,19 @@ func buildFnCore(
   val invTexts: List[String] = newList()
   var barrier: Option[TExpr] = None
   if ok and (not sigOnly or mode == 3) {
-    // The interface's clauses name the interface method's parameters: they are bound to the member's, by
-    // position, for the clauses only (the member's own names are the ones its body reads).
-    val aliased: List[String] = newList()
+    // The interface's clauses name the interface method's parameters: while one of them is built, those names are bound
+    // to the member's parameters, by position (the member's own names are the ones its own clauses and body read).
+    // Every binding is looked up before any is made, so an `impl` may swap the interface's names (#10602).
+    val aliasNames: List[String] = newList()
+    val aliasDecls: List[LocalDecl] = newList()
     var ai = 0
     while ai < env.inheritedNames.count and ai < fn.params.count {
       val nm = env.inheritedNames[ai]
       if nm != fn.params[ai].name {
         match lookupLocal(env, fn.params[ai].name) {
           case Some(d) -> {
-            env.scopes[env.scopes.count - 1].add(nm, d)
-            aliased.add(nm)
+            aliasNames.add(nm)
+            aliasDecls.add(d)
           }
           case None -> ()
         }
@@ -5754,6 +5756,15 @@ func buildFnCore(
       // of its own.
       val inheritedHere = clauseIx < env.inheritedClauses.count
       clauseIx = clauseIx + 1
+      if inheritedHere {
+        val aliases: Map[String, LocalDecl] = newMap()
+        var k = 0
+        while k < aliasNames.count {
+          aliases[aliasNames[k]] = aliasDecls[k]
+          k = k + 1
+        }
+        env.scopes.add(aliases)
+      }
       match c {
         case CCRequires(x, _) -> match buildClauseExpr(env, x, inheritedHere) {
           case Some(t) -> {
@@ -5788,6 +5799,9 @@ func buildFnCore(
         }
         case _ -> ()
       }
+      if inheritedHere {
+        env.scopes.removeAt(env.scopes.count - 1)
+      }
     }
     // The clauses of an interface method of another package come from that package's interface (D1170).
     for fc in env.foreignClauses {
@@ -5812,10 +5826,6 @@ func buildFnCore(
           postTexts.add(renameIdentsInText(cl.text, env.foreignNames, mine))
         }
       }
-    }
-    val top = env.scopes[env.scopes.count - 1]
-    for nm in aliased {
-      top.remove(nm)
     }
     // The protected type's invariants, in the member's scope (D509).
     for inv in env.memberInvs {

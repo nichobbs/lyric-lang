@@ -14,6 +14,7 @@ import Lyric.Resolve
 import Lyric.TypeChecker
 import Lyric.Tir
 import Lyric.Iface
+import Lyric.TypeSubst.{substContractClauses}
 
 /// A member to build: its function (an entry is converted to one), its qualified name, the
 /// owner's type name for symbol lookup, the receiver's type, and whether it is an entry.
@@ -41,9 +42,8 @@ pub record MemberSite {
   /// (docs/01 §6.1.1, D1032), written over `inheritedNames`, the interface method's parameter names.
   inherited: List[ContractClause] = newList()
   inheritedNames: List[String] = newList()
-  /// Whether the interface's clauses exist but cannot be stated here (a generic interface, or a name the interface
-  /// method's parameters share with a different parameter of the member): the member then stays uncovered, so the
-  /// AST path, which renames the clauses, keeps asserting them.
+  /// Whether the interface's clauses exist but cannot be stated here (the `impl`'s interface arguments do not match
+  /// the interface's parameters): the member then stays uncovered and the build fails rather than skip them.
   inheritedUnsound: Bool = false
   /// The clauses of the interface method of another package an `impl` member implements, read from that package's
   /// interface (empty or one entry), with the interface method's parameter names (D1170).
@@ -187,25 +187,42 @@ func inheritedClausesOf(file: in SourceFile, decl: in ImplDecl, fn: in FunctionD
           return noInherited()
         }
         val names: List[String] = newList()
-        var unsound = isSome(iface.generics)
-        var i = 0
-        while i < sg.params.count {
-          names.add(sg.params[i].name)
-          var j = 0
-          while j < fn.params.count {
-            if j != i and fn.params[j].name == sg.params[i].name {
-              unsound = true
-            }
-            j = j + 1
-          }
-          i = i + 1
+        for p in sg.params {
+          names.add(p.name)
         }
-        return InheritedClauses(clauses = clauses, names = names, unsound = unsound)
+        return atImplArgs(iface, decl, clauses, names)
       }
       case None -> ()
     }
   }
   noInherited()
+}
+
+/// `clauses` of `iface`'s method at the arguments `decl` implements the interface with: unsound when the arguments do
+/// not match the interface's type and value parameters.
+func atImplArgs(
+  iface: in InterfaceDecl, decl: in ImplDecl, clauses: in List[ContractClause], names: in List[String]
+): InheritedClauses {
+  val unsound = InheritedClauses(clauses = clauses, names = names, unsound = true)
+  val gps = match iface.generics {
+    case Some(g) -> g.params
+    case None -> return InheritedClauses(clauses = clauses, names = names, unsound = false)
+  }
+  if gps.count != decl.iface.args.count {
+    return unsound
+  }
+  val types: Map[String, TypeExpr] = newMap()
+  val values: Map[String, Expr] = newMap()
+  var i = 0
+  while i < gps.count {
+    match (gps[i], decl.iface.args[i]) {
+      case (GPType(name, _), TAType(te)) -> types[name] = te
+      case (GPValue(name, _, _), TAValue(e)) -> values[name] = e
+      case _ -> return unsound
+    }
+    i = i + 1
+  }
+  InheritedClauses(clauses = substContractClauses(types, values, clauses), names = names, unsound = false)
 }
 
 /// An entry as the function the builder builds: its `when:` clause stays among the contracts.
