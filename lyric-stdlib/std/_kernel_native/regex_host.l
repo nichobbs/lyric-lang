@@ -32,7 +32,7 @@ pub record Regex {
   seconds: Double
 }
 
-/// The result of `hostMatchOne`; `index` and `length` count code points.
+/// The result of `hostMatchOne`; `index` and `length` count UTF-8 bytes, the units of a native `String`.
 pub record Match {
   success: Bool
   index: Int
@@ -90,6 +90,18 @@ func textOf(codePoints: in List[Int]): String {
   rtJoin(parts)
 }
 
+/// The bytes the code points `from` up to `to` take in the input's UTF-8 encoding.
+func utf8Bytes(cps: in slice[Int], from: in Int, to: in Int): Int {
+  var total = 0
+  var i = from
+  while i < to {
+    val cp = cps[i]
+    total = total + (if cp < 128 { 1 } else if cp < 2048 { 2 } else if cp < 65536 { 3 } else { 4 })
+    i = i + 1
+  }
+  total
+}
+
 pub func hostIsMatch(r: in Regex, input: in String): Bool {
   val m = matcherFor(r, Str.codePoints(input))
   val found = Engine.search(m, 0)
@@ -113,7 +125,7 @@ pub func hostMatchOne(r: in Regex, input: in String): Match {
     matched.add(cps[i])
     i = i + 1
   }
-  Match(success = true, index = start, length = stop - start, value = textOf(matched))
+  Match(success = true, index = utf8Bytes(cps, 0, start), length = utf8Bytes(cps, start, stop), value = textOf(matched))
 }
 
 pub func hostReplace(r: in Regex, input: in String, replacement: in String): String {

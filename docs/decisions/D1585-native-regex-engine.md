@@ -22,4 +22,6 @@ PCRE2 loaded at run time or vendored into lyric-rt; the owner chose a pure-Lyric
 
 - Native needs no regular expression library; wasm32 gets `Std.Regex` too.
 - Performance is that of an interpreted backtracking matcher; there is no literal prefix or DFA optimisation.
-- Indices in `Match` count code points (UTF-16 units on dotnet).
+- `Match.index` and `Match.length` count the units of the target's own `String` (UTF-8 bytes on native, UTF-16
+  units on dotnet), so `input.substring(m.index, m.length)` is the matched text. Only native callers can read these
+  fields today (#10620).
