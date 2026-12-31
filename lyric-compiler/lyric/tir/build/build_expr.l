@@ -519,6 +519,38 @@ func rejectUnlocatableHost(env: in BuildEnv, e: in Expr): Bool {
   }
 }
 
+/// `T.new(..)` on a generic `extern type` with nothing to say what it constructs (#10588).
+func rejectUninferredHostCtor(env: in BuildEnv, e: in Expr): Bool {
+  val recv = match e.kind {
+    case ECall(f, _) -> match f.kind { case EMember(r, m) -> if m == "new" { r } else { return false }; case _ -> return false }
+    case _ -> return false
+  }
+  val name = match recv.kind {
+    case EPath(p) -> if p.segments.count == 1 { p.segments[0] } else { return false }
+    case _ -> return false
+  }
+  if isSome(lookupLocal(env, name)) {
+    return false
+  }
+  match symTableTryFindOne(env.ctx.tbl, name) {
+    case Some(sym) -> match sym.kind {
+      case DKExternType(_, d) -> if isSome(d.generics) {
+        val _ = rejectExpr(
+          env,
+          e,
+          "T0272",
+          "cannot tell which type arguments of '" + name + "' this constructs; annotate the result (`val x: " + name +
+            "[...] = " + name + ".new(...)`)"
+        )
+        return true
+      }
+      case _ -> ()
+    }
+    case None -> ()
+  }
+  false
+}
+
 /// The last resort on a failing body: the first `extern type` of the program whose class cannot be found.  A
 /// value the checker left untyped (a `val` bound to a call on such a class, say) reaches its error far from the
 /// member use that needed the class, so the missing class is named instead of an I0002 about the value.
@@ -3967,7 +3999,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
           if exprNeverCompletes(e) {
             TirT.TNever
           } else {
-            if rejectUnlocatableHost(env, e) or rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUnknownHostCall(env, e) or rejectUntypedModuleVal(env, e) or rejectAnyUnlocatableHost(env, e) or rejectUntypedHostResult(env, e) {
+            if rejectUninferredHostCtor(env, e) or rejectUnlocatableHost(env, e) or rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUnknownHostCall(env, e) or rejectUntypedModuleVal(env, e) or rejectAnyUnlocatableHost(env, e) or rejectUntypedHostResult(env, e) {
               return None
             }
             env.errors.add(
@@ -7716,6 +7748,18 @@ func buildExternCallAt(
         env.errors.add(msg)
         return None
       }
+    }
+  }
+  // `val t: Tup[Int, Int] = Tup.new(1, 2)`: the receiver names the open type, so the constructed type's arguments are
+  // the result's (#10588).
+  if site.name == "new" and targs.count == 0 {
+    match ty {
+      case TExtern(h) -> if externHostBase(h.name) == externHostBase(site.hostType) {
+        for x in h.args {
+          targs.add(x)
+        }
+      }
+      case _ -> ()
     }
   }
   val built: List[TExpr] = newList()

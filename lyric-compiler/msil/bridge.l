@@ -1200,7 +1200,7 @@ func noteHeaderFnMsil(cctx: in CodegenCtx, interner: in DefPathInterner, f: in T
 }
 
 func isAbortingRejectionMsil(message: in String): Bool {
-  for code in ["T0060:", "T0119:", "T0245:", "T0275:"] {
+  for code in ["T0060:", "T0119:", "T0245:", "T0272:", "T0275:"] {
     if message.startsWith(code) {
       return true
     }
@@ -1208,8 +1208,8 @@ func isAbortingRejectionMsil(message: in String): Bool {
   false
 }
 
-/// An unknown extern static member (`T0119`), an extern type whose class cannot be found (`T0245`), a host result with no
-/// Lyric type (`T0275`) or a host value used at a type it cannot have (`T0060`) is the build's coded abort, as it was
+/// An unknown extern static member (`T0119`), an extern type whose class cannot be found (`T0245`), a generic extern constructor with no
+/// type arguments (`T0272`), a host result with no Lyric type (`T0275`) or a host value used at a type it cannot have (`T0060`) is the build's coded abort, as it was
 /// when the AST lowering found it, and not an `I0004` for the function the typed IR therefore has no body of.  Panics with the first such
 /// body (the bridge's library contract: `Lyric.Emitter` contains it as a diagnostic).
 func abortOnRejectedBuildsMsil(builds: in List[TirBuild.PackageBuild]): Unit {
