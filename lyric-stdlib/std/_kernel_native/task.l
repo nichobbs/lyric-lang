@@ -413,7 +413,9 @@ pub func runActionWithin(action: in () -> Unit, timeoutMs: in Int): Bool
 
 /// Run `f` on its own thread and wait at most `timeoutMs` milliseconds:
 /// `Some(result)` when it finished in time, `None` on timeout.  A timed-out
-/// `f` keeps running.  A panic in `f` ends the process (no unwinding).
+/// `f` keeps running.  A panic in `f` that finishes in time is raised again on
+/// the caller, as the managed targets do, so a `catch` around the call sees it
+/// (D1584); one in an `f` that timed out is dropped.
 @experimental
 pub func runWithin[T](timeoutMs: in Int, f: in () -> T): Option[T]
   requires: timeoutMs >= 0
@@ -422,13 +424,18 @@ pub func runWithin[T](timeoutMs: in Int, f: in () -> T): Option[T]
   // it only after `markFinished` (which takes the lock) has run, so the append
   // happens before the read.
   val results: List[T] = newList()
-  val action: () -> Unit = { -> results.add(f()) }
+  val failures: List[String] = newList()
+  val action: () -> Unit = { -> try { results.add(f()) } catch Bug as b { failures.add(b.message) } }
   if not runActionWithin(action, timeoutMs) {
     return None
   }
   rtGlobalLock()
   val have = results.count > 0
+  val failed = failures.count > 0
   rtGlobalUnlock()
+  if failed {
+    panic(failures[0])
+  }
   if have {
     return Some(value = results[0])
   }

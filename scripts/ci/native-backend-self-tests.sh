@@ -238,6 +238,9 @@ for t in \
   echo "=== $t (--target native) ==="
   "$lyric_bin" test --target native "$t"
 done
+# The libraries that isolate handler panics with `catch Bug` (D1584).
+"$lyric_bin" test --target native --manifest lyric-health/lyric.toml
+"$lyric_bin" test --target native --manifest lyric-mcp/lyric.toml
 # D1584: native `catch` names only Bug or Exception.
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-catch-type-e2e.sh
 # docs/72 slice 7 (D803): native Std.Http negotiates h2 (nghttpd) and falls back to HTTP/1.x (openssl s_server).

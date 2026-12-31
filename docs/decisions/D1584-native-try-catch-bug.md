@@ -20,7 +20,9 @@ handler panics with `catch Bug`, did not build natively (#10559). D1509 already 
 4. What a recovery skips and releases is D1509's: no `defer` on abandoned frames, leaked references, locks
    released. Panics in scheduler tasks, C callbacks and the runtime are not caught. `await` inside `try` in an
    async function is already `V0012` on every target.
-5. wasm32 has no `setjmp` here: the block runs directly and a panic ends the program.
+5. `Std.Task.runWithin` catches a panic on its worker thread and raises it again on the waiting caller, as the
+   managed targets propagate a task's exception, so `lyric-health`'s per-check isolation holds natively.
+6. wasm32 has no `setjmp` here: the block runs directly and a panic ends the program.
 
 ## Consequences
 

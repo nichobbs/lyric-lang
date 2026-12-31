@@ -7,6 +7,7 @@ package Std.TryCatch.Tests
 import Std.Core
 import Std.Collections
 import Std.Testing
+import Std.Task
 
 func boom(n: in Int): Int {
   if n > 2 {
@@ -183,4 +184,14 @@ test "contract and bounds failures are caught" {
 
 test "try in an async function" {
   assertEqual(await inAsync(5), "in caught boom 5 finally", "async")
+}
+
+test "a panic inside runWithin reaches the caller's catch" {
+  var caught = ""
+  try {
+    val _ = runWithin(5000, { -> boom(9) })
+  } catch Bug as b {
+    caught = "caught"
+  }
+  assertEqual(caught, "caught", "raised again on the caller")
 }
