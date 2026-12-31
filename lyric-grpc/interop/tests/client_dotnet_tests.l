@@ -465,8 +465,8 @@ test "closeStream: closing early cancels the call, a second close and later read
       Grpc.closeStream(stream)
       Grpc.closeStream(stream)
       match Grpc.nextMessage(stream) {
-        case Std.Core.Ok(None) -> assertTrue(true, "a closed stream reads as end of stream")
-        case _ -> panic("expected end of stream after close")
+        case Std.Core.Err(st) -> assertTrue(st.code == GrpcStatusCode.Cancelled, "a stream closed early reads Cancelled")
+        case _ -> panic("expected CANCELLED after closing early")
       }
     }
   }
