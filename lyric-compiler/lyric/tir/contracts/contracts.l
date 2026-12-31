@@ -902,15 +902,6 @@ func nestedChecks(
   }
 }
 
-func listContains(xs: in List[String], x: in String): Bool {
-  for y in xs {
-    if y == x {
-      return true
-    }
-  }
-  false
-}
-
 /// The pattern of one tuple element or payload field: a binding, with its checks added to `checks`, when the slot holds
 /// a value to check, and a wildcard otherwise.
 func checkedSlot(

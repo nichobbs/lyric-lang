@@ -16,6 +16,7 @@ import Std.Core
 import Std.Collections
 import Lyric.Lexer
 import Lyric.Parser
+import Lyric.TypeChecker.{genericParamName}
 
 pub func hoistValueRecordMethods(file: in SourceFile): SourceFile {
   var changed = false
