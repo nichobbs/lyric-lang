@@ -2879,7 +2879,7 @@ func boundedOperandsClash(sc: in Scope, op: in BinOp, lhs: in Type, rhs: in Type
 // (`tyErrorHost`), or one no checker rule resolves although the backends do.
 func isUncheckedHostOperand(t: in Type): Bool {
   match t {
-    case TyError(d) -> d.index == 0 or d.index == -1 or d.index == -3
+    case TyError(d) -> d.index == 0 or d.index == -1 or d.index == -3 or d.index == -5
     case _ -> false
   }
 }
@@ -5194,6 +5194,10 @@ func externMemberResult(
       match widenedHostIntElem(elem) {
         case Some(t) -> return t
         case None -> ()
+      }
+      match elem {
+        case EIEHost(h, _) -> if isHostStringTypeName(h) { return tyErrorHostString() }
+        case _ -> ()
       }
       if isHostObjectElem(elem) or isHostClassElem(elem) {
         return tyErrorHost()
@@ -21008,7 +21012,7 @@ func inferExprCore(
           memberName = mname2
           match cachedRecvType {
             case Some(rt0) -> {
-              memberRecvTy = Some(value = rt0)
+              memberRecvTy = Some(value = hostStringReceiverType(rt0))
               recordMemberRecvClass(tbl, recvE2.span, rt0)
             }
             case None -> {
@@ -21031,7 +21035,7 @@ func inferExprCore(
                 }
                 case _ -> inferExpr(sc, tbl, sigs, recvDiag, recvE2)
               }
-              memberRecvTy = Some(value = rt1)
+              memberRecvTy = Some(value = hostStringReceiverType(rt1))
               recordMemberRecvClass(tbl, recvE2.span, rt1)
             }
           }
@@ -22111,7 +22115,7 @@ func inferExprCore(
       // a typo like `stirng.method()` still surfaces its T0020.  Other receiver
       // shapes keep their diagnostics.  (This became reachable once `if`/block
       // branch bodies are type-checked, #1943.)
-      val rt = match recv.kind {
+      val rawRecvTy = match recv.kind {
         case EPath(p) -> if p.segments.count == 1 and startsUppercase(p.segments[0]) {
           checkUnimportedTypeReceiver(tbl, sc, p.segments[0], recv.span, diag)
           val scratch: List[Diagnostic] = newList()
@@ -22121,6 +22125,7 @@ func inferExprCore(
         }
         case _ -> inferExpr(sc, tbl, sigs, diag, recv)
       }
+      val rt = hostStringReceiverType(rawRecvTy)
       recordMemberRecvClass(tbl, recv.span, rt)
       match unrefine(rt) {
         case TyArray(Some(n), _, _) -> if name == "length" {

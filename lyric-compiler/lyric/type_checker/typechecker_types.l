@@ -147,6 +147,21 @@ pub func tyErrorHost(): Type {
   TyError(diag = DiagId(index = -1))
 }
 
+/// A `TyError` for the `String` a host member returns: unchecked where the value
+/// flows (the host may return null), and a `String` where a member is read from
+/// it (`DiagId` index -5).
+pub func tyErrorHostString(): Type {
+  TyError(diag = DiagId(index = -5))
+}
+
+/// The type a member is looked up on: a host `String` result has `String`'s members.
+pub func hostStringReceiverType(t: in Type): Type {
+  match t {
+    case TyError(d) -> if d.index == -5 { TyPrim(pt = PtString) } else { t }
+    case _ -> t
+  }
+}
+
 /// A `TyError` for a value whose type mentions a generic parameter that the
 /// checker erases on purpose (a pattern binding, a loop variable or a lambda
 /// parameter inside a generic body, see `eraseTyParams`): the `where`-bound

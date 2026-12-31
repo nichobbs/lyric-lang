@@ -1588,7 +1588,7 @@ Syntax errors reported while parsing.  Most name the token they expected; the on
 | `T0044` | Called value is not a function |
 | `T0050` | Unknown type parameter in where clause |
 | `T0051` | Unknown constraint marker in where clause |
-| `T0060` | `val` binding (local or module-level), field default or parameter default does not match its declared type |
+| `T0060` | `val` binding (local or module-level), field default or parameter default does not match its declared type; also a host `String` or scalar result used where it cannot convert (`val x: Int = s.ToString()`) |
 | `T0061` | `var` binding type annotation does not match initialiser |
 | `T0062` | `let` binding type annotation does not match initialiser |
 | `T0063` | Assignment type does not match target type |

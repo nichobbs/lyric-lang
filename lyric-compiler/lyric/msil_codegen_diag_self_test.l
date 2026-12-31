@@ -617,3 +617,18 @@ test "T0275: a member of a host result with no Lyric type is a coded error, not 
   // The bridge's coded abort, as for `T0119` and `T0245`; `Lyric.Emitter` contains it as a diagnostic.
   assertPanicsWith("a generic method's result", "error[T0275] 6:3", { -> val _ = compiles("T0275Bad", src) })
 }
+
+test "T0060: a host String result used where another type is expected is a coded error, not I0003 (#10584)" {
+  val src = "package T0060App\n" + "\n" + "extern type Sb = \"System.Text.StringBuilder\"\n" + "\n" +
+    "func main(): Unit {\n" +
+    "  val x: Int = Sb.new().ToString()\n" +
+    "}\n"
+  assertPanicsWith("a String as an Int", "error[T0060] 6:16", { -> val _ = compiles("T0060String", src) })
+}
+
+test "T0060: disagreeing host overloads are judged by the one the call binds (#10584)" {
+  val src = "package T0060Math\n" + "\n" + "extern type Math = \"System.Math\"\n" + "\n" + "func main(): Unit {\n" +
+    "  val x: String = Math.Max(1, 2)\n" +
+    "}\n"
+  assertPanicsWith("an Int as a String", "error[T0060] 6:19", { -> val _ = compiles("T0060Overload", src) })
+}

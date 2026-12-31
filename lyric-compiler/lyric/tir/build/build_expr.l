@@ -2244,14 +2244,14 @@ func openHoleTy(env: in BuildEnv, e: in Expr): Option[Ty] {
 /// `chunk.length` on a host byte array is an array read.
 func isUncheckedHostValue(env: in BuildEnv, x: in Expr): Bool {
   val unchecked = match mapGet(env.ctx.tbl.exprTypes, x.nodeId) {
-    case Some(t) -> match t { case TyError(d) -> d.index == -1; case _ -> false }
+    case Some(t) -> match t { case TyError(d) -> d.index == -1 or d.index == -5; case _ -> false }
     case None -> false
   }
   if not unchecked {
     return false
   }
   match openHostChainTy(env, x) {
-    case Some(t) -> tyEq(t, TNullable(inner = TPrim(kind = TPString)))
+    case Some(t) -> tyEq(t, TNullable(inner = TPrim(kind = TPString))) or tyEq(t, TPrim(kind = TPString))
     case None -> false
   }
 }
@@ -4078,6 +4078,9 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
                 }
                 case None -> ()
               }
+            }
+            if tyEq(d.ty, TPrim(kind = TPString)) and isScalarMisfit(d.ty, ty) {
+              return rejectHostResultType(env, e, d.ty, ty)
             }
             return Some(value = mkExpr(e, ty, XLocal(local = d.id)))
           }
@@ -7485,18 +7488,18 @@ func scoreOverload(
 /// A host call's node as the checker typed it: a host string can be null (the checker types the call
 /// `String?`, the host's result is the `String`), and a result the checker types as a Lyric type without
 /// checking it (D359: an array as a slice, a host enum as `Int`) takes `CvFromHost`.
-func hostResultNode(env: in BuildEnv, e: in Expr, ty: in Ty, ret: in Ty, call: in TExprKind): TExpr {
+func hostResultNode(env: in BuildEnv, e: in Expr, ty: in Ty, ret: in Ty, call: in TExprKind): Option[TExpr] {
   val nullableString = match ty {
     case TNullable(TPrim(TPString)) -> tyEq(ret, TPrim(kind = TPString))
     case _ -> false
   }
   if nullableString {
     val c = TExpr(id = freshNodeId(env), ty = ret, span = e.span, kind = call)
-    return mkExpr(e, ty, XConvert(kind = CvLiftNullable, inner = c))
+    return Some(value = mkExpr(e, ty, XConvert(kind = CvLiftNullable, inner = c)))
   }
   if hostResultIsCallType(ret, ty) {
     val c = TExpr(id = freshNodeId(env), ty = ret, span = e.span, kind = call)
-    return mkExpr(e, ty, XConvert(kind = CvFromHost, inner = c))
+    return Some(value = mkExpr(e, ty, XConvert(kind = CvFromHost, inner = c)))
   }
   // The checker settles a host result at the supertype the context expects (`JString.valueOf(x)` returned as
   // a `CharSequence`): the call keeps the host's result type and an upcast gives the checker's.
@@ -7504,7 +7507,7 @@ func hostResultNode(env: in BuildEnv, e: in Expr, ty: in Ty, ret: in Ty, call: i
     match hostUpcastKind(env, ret, ty) {
       case Some(k) -> {
         val c = TExpr(id = freshNodeId(env), ty = ret, span = e.span, kind = call)
-        return mkExpr(e, ty, XConvert(kind = k, inner = c))
+        return Some(value = mkExpr(e, ty, XConvert(kind = k, inner = c)))
       }
       case None -> ()
     }
@@ -7514,7 +7517,7 @@ func hostResultNode(env: in BuildEnv, e: in Expr, ty: in Ty, ret: in Ty, call: i
       case TExtern(r) -> match ty {
         case TExtern(t) -> if isHostObject(t.name) and not isHostObject(r.name) {
           val c = TExpr(id = freshNodeId(env), ty = ret, span = e.span, kind = call)
-          return mkExpr(e, ty, XConvert(kind = CvBoxToHost(host = t), inner = c))
+          return Some(value = mkExpr(e, ty, XConvert(kind = CvBoxToHost(host = t), inner = c)))
         }
         case _ -> ()
       }
@@ -7524,10 +7527,38 @@ func hostResultNode(env: in BuildEnv, e: in Expr, ty: in Ty, ret: in Ty, call: i
     // (`val c: X509Certificate = cf.generateCertificate(in)`): the host's result is the base class.
     if hostResultNarrowsTo(env, ret, ty) {
       val c = TExpr(id = freshNodeId(env), ty = ret, span = e.span, kind = call)
-      return mkExpr(e, ty, XConvert(kind = CvFromHost, inner = c))
+      return Some(value = mkExpr(e, ty, XConvert(kind = CvFromHost, inner = c)))
     }
   }
-  mkExpr(e, ty, call)
+  // The checker settles an unchecked host result at whatever type its position wants, so a scalar result still needs
+  // the conversion that position takes (a `Long` from an `Int`, a range check), or has none.
+  if isScalarMisfit(ret, ty) {
+    val c = TExpr(id = freshNodeId(env), ty = ret, span = e.span, kind = call)
+    return match convertValue(env, c, ty) {
+      case Some(x) -> Some(value = mkExpr(e, ty, x.kind))
+      case None -> rejectHostResultType(env, e, ret, ty)
+    }
+  }
+  Some(value = mkExpr(e, ty, call))
+}
+
+/// Whether a host value of the scalar type `from` cannot be read as `to`: the checker leaves a host `String` and
+/// disagreeing overloads unchecked, so the position that wants `to` is first judged here, where the host's type is known.
+/// Every conversion the language allows has been applied before this is asked.
+func isScalarMisfit(from: in Ty, to: in Ty): Bool {
+  match from {
+    case TPrim(_) -> match to { case TPrim(_) -> not tyEq(from, to); case TNamed(_, _) -> true; case _ -> false }
+    case _ -> false
+  }
+}
+
+func rejectHostResultType(env: in BuildEnv, e: in Expr, from: in Ty, to: in Ty): Option[TExpr] {
+  rejectExpr(
+    env,
+    e,
+    "T0060",
+    "a host value of type " + renderTyNamed(env, from) + " is used where " + renderTyNamed(env, to) + " is expected"
+  )
 }
 
 /// Whether `to` is a host class that has the host class `from` among its bases.
@@ -7702,7 +7733,7 @@ func buildExternCallAt(
     }
     if not declaresZeroArgCtor {
       val hostTy = TExtern(host = HostTypeRef(name = site.hostType, args = targs))
-      return Some(value = hostResultNode(env, e, ty, hostTy, XZeroValue(ty = hostTy)))
+      return hostResultNode(env, e, ty, hostTy, XZeroValue(ty = hostTy))
     }
   }
   val cands = match tbl.externIterResolver[0].resolveMemberSigs(site.hostType, site.name, site.argCount, false) {
@@ -7872,7 +7903,7 @@ func buildExternCallAt(
     omitted = omitted,
     typeArgs = bestMargs
   )
-  Some(value = hostResultNode(env, e, ty, ret, XCall(callee = Extern(member = member), args = targsOut)))
+  hostResultNode(env, e, ty, ret, XCall(callee = Extern(member = member), args = targsOut))
 }
 
 /// The host type a value of type `t` is, and its resolver, when the host metadata can be read.
@@ -7936,7 +7967,7 @@ func buildHostPropertyRead(env: in BuildEnv, e: in Expr, ty: in Ty, rt: in TExpr
   )
   val args: List[TArg] = newList()
   args.add(TArgIn(value = rt))
-  Some(value = hostResultNode(env, e, ty, ret, XCall(callee = Extern(member = member), args = args)))
+  hostResultNode(env, e, ty, ret, XCall(callee = Extern(member = member), args = args))
 }
 
 /// Whether a host member's declared result `ret` is what the checker's `ty` stands for, so `hostResultNode` can
@@ -7945,7 +7976,9 @@ func buildHostPropertyRead(env: in BuildEnv, e: in Expr, ty: in Ty, rt: in TExpr
 /// the `HttpHeaders` the function returns) or a base class of a more specific one.
 func hostResultFlowsTo(env: in BuildEnv, ret: in Ty, ty: in Ty, nullableString: in Bool): Bool {
   tyEq(ret, ty) or nullableString or hostResultIsCallType(ret, ty) or isSome(hostUpcastKind(env, ret, ty)) or
-    hostResultNarrowsTo(env, ret, ty)
+    hostResultNarrowsTo(env, ret, ty) or
+    // `hostResultNode` converts or refuses (T0060) a scalar result, so it has to see it.
+    isScalarMisfit(ret, ty)
 }
 
 /// `JCharacter.TYPE`: a read of a static field or property of the host class an `extern type` names, where the
@@ -8020,7 +8053,7 @@ func buildHostStaticReadAt(
     params = newList(),
     ret = ret
   )
-  Some(value = hostResultNode(env, e, ty, ret, XCall(callee = Extern(member = member), args = newList())))
+  hostResultNode(env, e, ty, ret, XCall(callee = Extern(member = member), args = newList()))
 }
 
 /// Whether the checker typed `r` as a host value.
@@ -8579,7 +8612,7 @@ func builtinPropertyName(env: in BuildEnv, recv: in Expr, name: in String): Opti
     }
   }
   val rty = match mapGet(env.ctx.tbl.exprTypes, recv.nodeId) {
-    case Some(t) -> t
+    case Some(t) -> hostStringReceiverType(t)
     case None -> return openLocalBuiltinProperty(env, recv, name)
   }
   match rty {
