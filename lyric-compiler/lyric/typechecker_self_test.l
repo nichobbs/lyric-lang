@@ -16595,6 +16595,15 @@ test "a type pattern that needs a run-time type argument test is T0269" {
   assertEqualInt(countDiagCode(own, "T0269"), 0, "the scrutinee's own type: " + diagCodesOf(own))
   val plain = parseCheck(head + "func f(x: in G): String { match x { case r is R -> \"r\"  case _ -> \"\" } }\n")
   assertEqualInt(countDiagCode(plain, "T0269"), 0, "a type with no arguments: " + diagCodesOf(plain))
+  val nullable = parseCheck(
+    head + "func f(x: in G?): String { match x { case b is Box[String] -> b.v  case _ -> \"\" } }\n"
+  )
+  assertEqualInt(countDiagCode(nullable, "T0269"), 1, "a nullable interface: " + diagCodesOf(nullable))
+  val ownNullable = parseCheck(
+    head +
+      "func f(x: in Box[String]?): String { match x { case b is Box[String] -> b.v  case _ -> \"\" } }\n"
+  )
+  assertEqualInt(countDiagCode(ownNullable, "T0269"), 0, "a nullable of the tested type: " + diagCodesOf(ownNullable))
 }
 
 // #10530: a generic alias's parameters are bound in its target and replaced by the arguments written.
@@ -16621,4 +16630,28 @@ test "a generic alias with the wrong number of arguments is T0270 (#10530)" {
   val src = "package P\n" + "record Box[T] { v: T }\n" + "alias B[T] = Box[T]\n" +
     "func f(c: in B[Int, String]): Unit = ()\n"
   assertTrue(hasDiagCode(parseCheck(src), "T0270"), "one parameter, two arguments")
+}
+
+test "a generic alias written with no arguments is T0270 (#10530)" {
+  val src = "package P\n" + "record Box[T] { v: T }\n" + "alias B[T] = Box[T]\n" + "func f(c: in B): Unit = ()\n"
+  assertTrue(hasDiagCode(parseCheck(src), "T0270"), "one parameter, no arguments")
+}
+
+test "a generic alias of a generic alias passes its arguments on (#10530)" {
+  val src = "package P\n" + "record Box[T] { v: T }\n" + "alias B[T] = Box[T]\n" + "alias C[T] = B[T]\n" +
+    "func f(c: in C[Int]): Int = c.v\n"
+  val cr = parseCheck(src)
+  assertEqualInt(errorCount(cr), 0, "C[Int] is Box[Int]: " + diagCodesOf(cr))
+}
+
+test "a selectively imported generic alias stands for its target (#10530)" {
+  val lib = genEachPackage("package Lib\npub record Box[T] { v: T }\npub alias B[T] = Box[T]\n", "Lib")
+  val src = "package App\nimport Lib.{B}\nfunc f(c: in B[Int]): Int = c.v\n"
+  val ok = checkWithImportedPackages(parse(src).file, lib)
+  assertEqualInt(errorCount(ok), 0, "B[Int] is Lib's Box[Int]: " + diagCodesOf(ok))
+  val bad = checkWithImportedPackages(
+    parse("package App\nimport Lib.{B}\nfunc f(c: in B[Int]): String = c.v\n").file,
+    lib
+  )
+  assertTrue(errorCount(bad) > 0, "the member has the substituted type: " + diagCodesOf(bad))
 }

@@ -1,0 +1,7 @@
+[package]
+name = "reject-generic-alias-cycle"
+version = "0.1.0"
+[project]
+name = "RejectGenericAliasCycle"
+[project.packages]
+"App" = "app"

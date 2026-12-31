@@ -1,0 +1,7 @@
+[package]
+name = "reject-generic-alias-argument-kind"
+version = "0.1.0"
+[project]
+name = "RejectGenericAliasArgumentKind"
+[project.packages]
+"App" = "app"
