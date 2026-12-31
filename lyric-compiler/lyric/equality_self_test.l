@@ -130,3 +130,39 @@ test "#1998: @derive(Show) on distinct type over Int: toString compiles and runs
   val s = c.toString()
   assertTrue(s.length > 0, "Show(Count) toString is non-empty")
 }
+
+type NestedCents = Long derives Add
+
+type NestedWrapped = NestedCents derives Add
+
+type DistinctName = String derives Add
+
+record NestedHolder {
+  var total: NestedWrapped
+  var name: DistinctName
+}
+
+record GenericHolder[T] {
+  var total: NestedWrapped
+  tag: T
+}
+
+func nested(n: in Long): NestedWrapped = NestedWrapped.from(NestedCents.from(n))
+
+// #10610: `op=` goes through every distinct layer, and `String +=` through a distinct String.
+test "compound assignment on nested and String distinct types (#10610)" {
+  var total = nested(2i64)
+  total += nested(3i64)
+  assert(total.value.value == 5i64, "nested distinct local")
+  var name = DistinctName.from("a")
+  name += DistinctName.from("b")
+  assertEqual(name.value, "ab", "distinct String local")
+  val h = NestedHolder(total = nested(1i64), name = DistinctName.from("x"))
+  h.total += nested(2i64)
+  h.name += DistinctName.from("y")
+  assert(h.total.value.value == 3i64, "nested distinct field")
+  assertEqual(h.name.value, "xy", "distinct String field")
+  val g: GenericHolder[Int] = GenericHolder(total = nested(1i64), tag = 1)
+  g.total += nested(2i64)
+  assert(g.total.value.value == 3i64, "nested distinct field of a generic record")
+}
