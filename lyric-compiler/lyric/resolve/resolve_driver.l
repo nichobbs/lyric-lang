@@ -160,9 +160,7 @@ func rebindsAlias(imp: in ImportDecl, tplImports: in List[ImportDecl]): Bool {
     case Some(a) -> {
       for t in tplImports {
         match t.asAlias {
-          case Some(b) -> if a == b and modulePathJoin(t.path.segments) != modulePathJoin(imp.path.segments) {
-            return true
-          }
+          case Some(b) -> if a == b and modulePathJoin(t.path.segments) != modulePathJoin(imp.path.segments) { return true }
           case None -> ()
         }
       }

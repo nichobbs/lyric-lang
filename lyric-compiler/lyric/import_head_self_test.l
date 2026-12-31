@@ -1898,4 +1898,3 @@ test "runtime: bare `import Std.Console` routes Std.Console.println correctly (#
   Std.Console.println("alias rewriter #6294: bare multi-segment import's full form works")
   assertTrue(true, "Std.Console.println via a bare multi-segment import's full form did not throw")
 }
-

@@ -1428,7 +1428,7 @@ pub record ParseResult {
 // ─────────────────────────────────────────────────────────────────────────────
 /// Build `Some(around)` inside the declaring package.  The stage-0
 /// bootstrap emitter miscompiles `Option[AspectAround]` construction in a
-/// *third* package (e.g. `Lyric.AliasRewriter`): the resulting value
+/// *third* package (e.g. an AST rewriter): the resulting value
 /// matches neither `Some` nor `None` in consuming packages, so an aspect
 /// rebuilt by such a rewriter silently loses its `around` body and the
 /// weaver stops matching it (#1298 investigation).  Routing the

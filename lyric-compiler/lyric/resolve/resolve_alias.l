@@ -384,7 +384,7 @@ pub func expandImportHead(fsc: in FileScope, segs: in List[String]): Option[List
   if segs.count >= 2 {
     match mapGet(fsc.heads, segs[0]) {
       // A head that already spells its package (a bare `import Mq`, or a
-      // dotted path the alias rewriter collapsed into one segment) is not an
+      // dotted path the checker collapsed into one segment) is not an
       // alias: the reference stays as written.
       case Some(pkg) -> if pkg != segs[0] and not fsc.names.containsKey(segs[0]) {
         val full = splitPackage(pkg)

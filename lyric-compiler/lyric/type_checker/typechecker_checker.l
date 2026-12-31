@@ -3590,7 +3590,6 @@ func typeExprOptIsSelf(retOpt: in Option[TypeExpr]): Bool {
 
 // Every bound name in `p`, appended to `acc` — used to push a pattern's
 // bindings onto the shadow stack (match-arm patterns, `for`-loop bindings).
-// Mirrors `Lyric.AliasRewriter.collectPatternLocalNames`'s traversal shape.
 func addPatternShadowNames(acc: in List[String], p: in Pattern): Unit {
   match p.kind {
     case PBinding(name, inner) -> {
@@ -6998,8 +6997,8 @@ func collectImportSets(imports: in List[ImportDecl], importedPackages: in List[I
           while k < items.count {
             match items[k].asAlias {
               // A renamed item (`P.{f as g}`, #7564) makes `g`, not `f`,
-              // visible bare; `Lyric.AliasRewriter` has already rewritten
-              // each use of `g` to `P.f`.  `g` is checked for collisions
+              // visible bare; the checker expands each use of `g` to
+              // `P.f`.  `g` is checked for collisions
               // (T0148).
               case Some(renamed) -> renames.add(
                 RenamedImport(local = renamed, pkg = pkg, name = items[k].name, span = items[k].span)
@@ -7146,8 +7145,8 @@ func installImportRule(
       checkSelectiveImportsDeclared(diag, userPkg, h.imports, importedPackages)
     }
     // A rename whose new name a sibling file's import brings in is still
-    // T0148: the alias rewriter and the JVM backend read renames from the
-    // union of the files' imports (#8690).
+    // T0148: the JVM backend reads renames from the union of the files'
+    // imports (#8690).
     for d in fileDiag {
       diag.add(d)
     }
@@ -7579,8 +7578,8 @@ record RenamedImport {
 // listed union's or enum's cases included), a public name (or union or
 // enum case) of a package imported whole, a package alias, or the head of
 // an imported package's path; otherwise one spelling would mean two
-// things (#7564).  The alias and path-head checks matter because the
-// alias rewriter treats `g.member` as a use of the rename `g`, so an
+// things (#7564).  The alias and path-head checks matter because
+// `g.member` reads as a use of the rename `g`, so an
 // unreported collision would silently send `g.member` to the renamed item
 // (#7928).
 func checkRenamedImports(

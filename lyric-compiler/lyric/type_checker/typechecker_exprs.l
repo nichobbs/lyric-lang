@@ -1758,7 +1758,7 @@ func addDiagnosticOnce(diag: in List[Diagnostic], d: in Diagnostic): Unit {
 }
 
 // True when the current file imports `pkg` (`import pkg` or `import pkg as A`,
-// whose uses the alias rewriter spells with the full path) yet the checker
+// whose uses expand to the full path) yet the checker
 // holds no declaration of it: no dependency provides the package (#7989).  An
 // `extern package` path and a package known only by extern-block members are
 // provided, and so is the standard library, which the toolchain supplies
@@ -9118,12 +9118,10 @@ func resolveExprPath(
   node: in Int,
 ): Type {
   if path.segments.count != 1 {
-    // A multi-segment `EPath` reaching here was always collapsed by
-    // `Lyric.AliasRewriter.rewriteQualifiedMemberChain` from a dotted member
-    // chain rooted at a real Lyric package import — the rewriter's alias
-    // table excludes every `import extern` (`collectAliases`'s
-    // `not imp.isExtern` guard), so this never fires for a deferred
-    // auto-FFI/extern-type lookup. When the leading segments name a package
+    // A multi-segment `EPath` reaching here was expanded from a dotted
+    // member chain rooted at a real Lyric package import (`canonicalRef`);
+    // `import extern` binds no head there, so this never fires for a
+    // deferred auto-FFI/extern-type lookup. When the leading segments name a package
     // the checker actually has symbols for, but none of them is the
     // trailing segment, the reference is a genuine unknown name (#6361 —
     // e.g. `Std.Char.isUpperCase`, a typo'd/stale spelling of `isUpper`)
@@ -21091,8 +21089,8 @@ func inferExprCore(
       // normal direct-call and construction checks run (#6838, D359).
       val shadowedFn = shadowedQualifiedCallee(sc, tbl, sigs, fn0, args)
       val fn = if shadowedFn { shadowedCalleeAsPath(fn0) } else { fn0 }
-      // #7495: a qualified callee (`Pkg.Sub.fn(...)`) left un-collapsed by the
-      // alias rewriter never passes through the `EMember` arm below.
+      // #7495: a qualified callee (`Pkg.Sub.fn(...)`) left un-collapsed
+      // never passes through the `EMember` arm below.
       match fn.kind {
         case EMember(qualRecv, qualName) -> checkQualifiedMemberRef(tbl, sc, qualRecv, qualName, fn.span, diag)
         case _ -> ()
@@ -22492,7 +22490,7 @@ func inferExprCore(
         }
       }
       // A full package path used as a function value (`Pkg.Sub.fn`, not
-      // collapsed by the alias rewriter since it is not a call callee).  A
+      // collapsed since it is not a call callee).  A
       // root bound as a local is a field chain, never a package.
       // `Alias.fn`, the alias of an aliased import naming the package, is the same reference.
       val aliasSegs: List[String] = newList()

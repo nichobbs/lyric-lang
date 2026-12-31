@@ -148,11 +148,9 @@ func sigParams(h: in SigHeads, ps: in List[Param]): List[Param] {
   res
 }
 
-func sigFunc(h: in SigHeads, fn: in FunctionDecl): FunctionDecl =
-  fn.copy(params = sigParams(h, fn.params), whereClause = sigWhere(h, fn.whereClause))
+func sigFunc(h: in SigHeads, fn: in FunctionDecl): FunctionDecl = fn.copy(params = sigParams(h, fn.params), whereClause = sigWhere(h, fn.whereClause))
 
-func sigFuncSig(h: in SigHeads, sig: in FunctionSig): FunctionSig =
-  sig.copy(params = sigParams(h, sig.params), whereClause = sigWhere(h, sig.whereClause))
+func sigFuncSig(h: in SigHeads, sig: in FunctionSig): FunctionSig = sig.copy(params = sigParams(h, sig.params), whereClause = sigWhere(h, sig.whereClause))
 
 func sigRecord(h: in SigHeads, d: in RecordDecl): RecordDecl {
   val ms: List[RecordMember] = newList()

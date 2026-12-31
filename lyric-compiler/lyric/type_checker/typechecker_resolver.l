@@ -1077,10 +1077,18 @@ func resolveTypePath(
         return symbolToType(tbl, ctx, diag, sym, args, span)
       }
       case None -> {
+        match expandedTypeHead(tbl, path, span) {
+          case Some(full) -> return resolveTypePath(tbl, ctx, diag, full, span, args)
+          case None -> ()
+        }
         diag.add(errorDiagnostic("T0010", "unknown type name '" + name + "'" + symTableHiddenImportHint(tbl, name), span))
         return tyErrorFor(diag)
       }
     }
+  }
+  match expandedTypeHead(tbl, path, span) {
+    case Some(full) -> return resolveTypePath(tbl, ctx, diag, full, span, args)
+    case None -> ()
   }
   // Multi-segment: resolve against the symbol table using the last segment.
   // Types from checkWithImports are registered by simple name, so
@@ -1169,6 +1177,19 @@ func resolveTypePath(
       )
       tyErrorFor(diag)
     }
+  }
+}
+
+// `path` with its import alias or rename expanded (`symTableExpandImportHead`),
+// when the file being checked is the checked package's own.  A head only a
+// sibling file binds expands too, with T0219.
+func expandedTypeHead(tbl: in SymbolTable, path: in ModulePath, span: in Span): Option[ModulePath] {
+  if not symTableImportRuleApplies(tbl, symTableScopePkg(tbl)) or symTableQualifiedRuleLifted(tbl) {
+    return None
+  }
+  match symTableExpandImportHead(tbl, path.segments, span) {
+    case Some(full) -> Some(value = path.copy(segments = full))
+    case None -> None
   }
 }
 

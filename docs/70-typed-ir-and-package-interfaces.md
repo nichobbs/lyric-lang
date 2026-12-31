@@ -861,6 +861,10 @@ builder (I0002) rather than on the current checker.
   dot-named functions of one package are the duplicate name `T0001`, so it cannot
   arise (pinned by the reject corpus, #8914).
 
+  Status (D1689): the `AliasRewriter` tree walk is deleted; the checker expands
+  import heads and reports T0219 for a sibling file's head, in types as in
+  expressions. `TypeAliasResolve` remains (diagnostic alias names, JVM headers).
+
   Imports are per file everywhere the phase-2 passes read them (D346, #8690):
   plugin expansion (the checked package and its dependencies), component glue, the
   weaver's A0047 row-type check and the alias rewriter's synthesised items read the
