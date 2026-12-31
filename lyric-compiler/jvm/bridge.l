@@ -1377,7 +1377,6 @@ func ownerOfSegments(segments: in List[String], upTo: in Int): String {
 // when only `sha512OfBytes` is called) never loads its callee package.  The
 // edges are the symbols the checker resolved, read from the typed IR: this pass
 // looks no name up.
-
 /// What a walk of typed bodies still has to visit.
 record JvmReach {
   interner: DefPathInterner
@@ -1433,7 +1432,9 @@ func reachNodeJvm(r: in JvmReach, e: in TExpr): TExpr {
 /// The packages of every declaration reached from the functions, values and
 /// wires of `roots` (the program's own packages).
 func reachedPackagesJvm(
-  interner: in DefPathInterner, builds: in List[TirBuild.PackageBuild], roots: in Map[String, Bool]
+  interner: in DefPathInterner,
+  builds: in List[TirBuild.PackageBuild],
+  roots: in Map[String, Bool],
 ): Map[String, Bool] {
   val r = JvmReach(
     interner = interner,
@@ -3072,12 +3073,7 @@ pub func compileProjectToJarBundledWithRestored(
             }
           }
           mids.add(
-            BundledMid(
-              index = bi,
-              file = spellImportedAliases(ff, userFiles),
-              census = siblingTirCensus,
-              tirName = tirName
-            )
+            BundledMid(index = bi, file = spellImportedAliases(ff, userFiles), census = siblingTirCensus, tirName = tirName)
           )
           true
         }
