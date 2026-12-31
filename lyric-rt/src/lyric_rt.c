@@ -1,6 +1,10 @@
 /* lyric_rt.c — ARC core: alloc, retain, release, panic.
  * Spec: native/plan/04-arc-design.md.
  */
+/* For `_longjmp`, which strict C11 headers do not declare. */
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1
+#endif
 /* Panics here are raised with no lock held: they may recover in a guarded call. */
 #define LYRIC_PANIC_RECOVERABLE
 #include "lyric_rt.h"
