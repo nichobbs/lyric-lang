@@ -11387,12 +11387,11 @@ func buildDefaultArg(
     }
   }
   val simple = match d.kind { case ELiteral(_) -> true; case EPath(_) -> true; case _ -> false }
-  // A default the checker left open (`None` for a field of type `Option[T]` of a generic type) has the
-  // parameter's type at this call.
-  // A type recorded over the callee's type parameters means nothing at the call: the parameter's type at this
-  // call stands in for it while the default is built (#8076).
+  // A default the checker left open (`None` for a field of type `Option[T]`) has the parameter's type at this call,
+  // as does one whose recorded type names the callee's type parameters or `Self` and so means nothing here (#8076):
+  // that record is set aside while the default is built.
   val written = match mapGet(env.ctx.tbl.exprTypes, d.nodeId) {
-    case Some(t) -> if typeMentionsTyParam(t) { Some(value = t) } else { None }
+    case Some(t) -> if typeMentionsTyParam(t) or typeMentionsSelf(t) { Some(value = t) } else { None }
     case None -> None
   }
   if isSome(written) {
@@ -11402,11 +11401,14 @@ func buildDefaultArg(
     case Ok(t) -> t
     case Err(msg) -> match d.kind {
       case EPath(_) -> pty
-      case ELiteral(_) -> {
-        env.errors.add(msg)
-        return None
+      case _ -> {
+        val emptyList = match d.kind { case EList(items) -> items.count == 0; case _ -> false }
+        if isNone(written) and not emptyList {
+          env.errors.add(msg)
+          return None
+        }
+        pty
       }
-      case _ -> pty
     }
   }
   val built = match d.kind {
