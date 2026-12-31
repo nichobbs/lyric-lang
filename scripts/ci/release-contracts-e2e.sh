@@ -885,6 +885,46 @@ for target in "${targets[@]}"; do
   fi
 done
 
+# The same for a construction of a generic record and for a `copy`, of a plain and of a generic one.
+cat >> "$work/caller/src/money/money.l" <<'EOF2'
+
+pub record Held[T] {
+  item: T
+  n: Int
+  invariant: n > 0
+}
+EOF2
+# Each case is the statements of `main` (the failing one on line 8 or 9) and the type and clause the message names.
+site_cases=('val q = Held(item = "a", n = 0)|Money.Held invariant n > 0 (constructed at App/app.l:7:'
+  'val p = Positive(v = 3)\n  val q = p.copy(v = 0)|Money.Positive invariant v > 0 (constructed at App/app.l:8:'
+  'val p = Held(item = 1, n = 2)\n  val q = p.copy(n = 0)|Money.Held invariant n > 0 (constructed at App/app.l:8:')
+for c in "${site_cases[@]}"; do
+  printf 'package App\n\nimport Std.Core\nimport Money\n\nfunc main(): Int {\n  %b\n  return 0\n}\n' "${c%%|*}" \
+    >"$work/caller/src/app/app.l"
+  for target in "${targets[@]}"; do
+    rm -rf "$work/caller/bin"
+    if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+      echo "::error::construction-site build failed on --target $target" >&2
+      cat "$work/build.log" >&2
+      fail=1
+      continue
+    fi
+    set +e
+    case "$target" in
+      dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+      jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+      native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+    esac
+    status=$?
+    set -e
+    if [[ $status -eq 0 ]] || ! grep -qF "InvariantViolated: ${c##*|}" "$work/run.log"; then
+      echo "::error::construction-site check on --target $target: expected '${c##*|}' (exit $status)" >&2
+      cat "$work/run.log" >&2
+      fail=1
+    fi
+  done
+done
+
 # A method of a generic `pub` record is checked at the caller too (#10393).
 cat >> "$work/caller/src/money/money.l" <<'EOF2'
 
