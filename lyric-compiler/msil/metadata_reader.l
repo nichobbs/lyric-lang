@@ -3642,7 +3642,10 @@ pub func scoreSigTypeLenient(arg: in SigType, param: in SigType): Int {
       // reference parameter as an implicit upcast.
       val argIsObject = match arg { case STPrim(b) -> b == 0x1C; case _ -> false }
       val argIsRefNamed = match arg { case STNamed(_, vt) -> not vt; case _ -> false }
-      if argIsObject or argIsRefNamed {
+      // An array is a `System.Array` (and an `object`).
+      val argIsArray = match arg { case STSzArray(_) -> true; case _ -> false }
+      val paramTakesArray = match param { case STNamed(n, _) -> n == "System.Array"; case _ -> false }
+      if argIsObject or argIsRefNamed or argIsArray and paramTakesArray {
         2
       } else {
         0 - 1

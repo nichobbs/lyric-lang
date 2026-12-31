@@ -200,3 +200,40 @@ test ".new() on a generic extern alias constructs the closed host type (#10046)"
   m.Add("k", 2)
   assertEqualInt(m.Count, 1, "a dictionary alias")
 }
+
+extern type ByteArray = "System.Byte[]"
+
+extern type MemStream = "System.IO.MemoryStream"
+
+@externInstance
+@externTarget("System.IO.Stream.Read")
+func streamReadInto(s: in MemStream, buffer: in ByteArray, offset: in Int, count: in Int): Int = ()
+
+@externInstance
+@externTarget("System.IO.MemoryStream.ToArray")
+func streamToArray(s: in MemStream): ByteArray = ()
+
+@externStatic
+@externTarget("System.Buffer.ByteLength")
+func byteArrayLength(a: in ByteArray): Int = ()
+
+@externStatic
+@externTarget("System.Buffer.GetByte")
+func byteArrayAt(a: in ByteArray, i: in Int): Byte = ()
+
+@externStatic
+@externTarget("System.Array.Reverse")
+func byteArrayReverse(a: in ByteArray): Unit = ()
+
+test "a single-dimensional array alias keeps its array type in an @externTarget signature (#8815)" {
+  val s = MemStream.new()
+  s.WriteByte(7.toByte())
+  s.WriteByte(9.toByte())
+  val bytes = streamToArray(s)
+  byteArrayReverse(bytes)
+  assertEqualInt(byteArrayLength(bytes), 2, "Buffer.ByteLength takes a System.Array")
+  assertEqualInt(byteArrayAt(bytes, 0).toInt(), 9, "Buffer.GetByte takes a System.Array")
+  s.Position = 0i64
+  assertEqualInt(streamReadInto(s, bytes, 0, 1), 1, "Stream.Read takes the byte[]")
+  assertEqualInt(byteArrayAt(bytes, 0).toInt(), 7, "the read wrote into the array")
+}

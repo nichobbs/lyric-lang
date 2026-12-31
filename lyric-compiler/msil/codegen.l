@@ -10962,15 +10962,20 @@ func hostOwnerArgsOfTirMsil(cctx: in CodegenCtx, plain: (Ty) -> Option[MsilType]
 }
 
 /// The MSIL type of an `@externTarget` parameter of TIR type `t`: the closed `GENERICINST` of a bracket-suffixed extern alias
-/// (`bracketGenericInstOfFqnMsil`), otherwise the general mapping.
+/// (`bracketGenericInstOfFqnMsil`), the array of an array alias, otherwise the general mapping.
 func externParamTyOfTirMsil(
   cctx: in CodegenCtx, plain: (Ty) -> Option[MsilType], aliases: in Bool, t: in Ty
 ): Option[MsilType] {
   match t {
     case TExtern(host) -> if host.args.count == 0 {
-      match bracketGenericInstOfFqnMsil(cctx, host.name) {
-        case Some(g) -> Some(value = g)
-        case None -> plain(t)
+      if host.name.endsWith("[]") {
+        // An array alias (`System.Byte[]`): the member's own signature names the array (#8815).
+        Some(value = argFqnToMsil(cctx, host.name))
+      } else {
+        match bracketGenericInstOfFqnMsil(cctx, host.name) {
+          case Some(g) -> Some(value = g)
+          case None -> plain(t)
+        }
       }
     } else {
       externGenericParamTyOfTirMsil(cctx, plain, aliases, t)
