@@ -16,6 +16,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Parser as Px
 import Lyric.Symbols
+import Lyric.Resolve.{renderTypeExprKey}
 import Lyric.Tir
 import Lyric.Tir as TirT
 import Lyric.Iface
@@ -420,6 +421,48 @@ func retOf(c: in ItemsCtx, ret: in Ty): Option[TypeExpr] {
   }
 }
 
+func spellingOf(ps: in List[Param]): String {
+  val parts: List[String] = newList()
+  for p in ps {
+    parts.add(renderTypeExprKey(p.ty))
+  }
+  joinWith(parts, ",")
+}
+
+/// `ps` with each parameter's type spelled as the producer wrote it (`IfAttrs.paramSpellings`): the resolved type does
+/// not say which of two extern names bound to one host type was written.  A spelled list that does not parse back to the
+/// same spellings leaves the parameters as the types gave them.
+func respelledParams(ps: in List[Param], spelled: in List[String]): List[Param] {
+  if spelled.count != ps.count or spellingOf(ps) == joinWith(spelled, ",") {
+    return ps
+  }
+  val decls: List[String] = newList()
+  var i = 0
+  while i < spelled.count {
+    decls.add("p" + toString(i) + ": " + spelled[i])
+    i = i + 1
+  }
+  val pr = parse("package K\n\nfunc k(" + joinWith(decls, ", ") + ") {\n}\n")
+  if pr.diagnostics.count > 0 or pr.file.items.count != 1 {
+    return ps
+  }
+  match pr.file.items[0].kind {
+    case IFunc(fn) -> {
+      if fn.params.count != ps.count or spellingOf(fn.params) != joinWith(spelled, ",") {
+        return ps
+      }
+      val res: List[Param] = newList()
+      var j = 0
+      while j < ps.count {
+        res.add(ps[j].copy(ty = fn.params[j].ty))
+        j = j + 1
+      }
+      res
+    }
+    case _ -> ps
+  }
+}
+
 // The return type a member writes when it mentions `Self` (format 15, `IfAttrs.retSpelling`), so the member keeps the
 // signature its producer emitted; `resolved` otherwise.
 func writtenRet(spelled: in String, resolved: in Option[TypeExpr]): Option[TypeExpr] {
@@ -439,21 +482,11 @@ func writtenRet(spelled: in String, resolved: in Option[TypeExpr]): Option[TypeE
 func funcOf(c: in ItemsCtx, name: in String, vis: in IfVis, d: in IfDecl): Option[FunctionDecl] {
   match d.detail {
     case IfDFunc(typeParams, params, ret, isAsync, _, isPure, _) -> {
-      val ps: List[Param] = newList()
+      val ps0: List[Param] = newList()
       for p in params {
-        ps.add(paramOf(c, p))
+        ps0.add(paramOf(c, p))
       }
-      val written = d.attrs.paramSpellings
-      if written.count == ps.count {
-        var i = 0
-        while i < ps.count {
-          match writtenRet(written[i], Some(value = ps[i].ty)) {
-            case Some(ty) -> ps[i] = ps[i].copy(ty = ty)
-            case None -> ()
-          }
-          i = i + 1
-        }
-      }
+      val ps = respelledParams(ps0, d.attrs.paramSpellings)
       val anns: List[Annotation] = newList()
       if isPure {
         anns.add(annotation("pure"))

@@ -740,19 +740,64 @@ test "expandImportHead leaves a qualified path whose first segment is another im
   assertTrue(isSome(expandImportHead(fsc, tail)), "the tail head still expands")
 }
 
-// ─── Canonical `impl` spellings (D1637, D1678) ──────────────────────────────
-func implText(src: in String): String {
+// ─── Canonical signature type spellings (D1637) ──────────────────────────────
+func spelledParams(ps: in List[Param]): String {
+  val parts: List[String] = newList()
+  for p in ps {
+    parts.add(renderTypeExprKey(p.ty))
+  }
+  "(" + Str.join(",", parts.toArray()) + ")"
+}
+
+func sigText(src: in String): String {
   val file = canonicalSignatureTypes(parse(src).file)
+  val parts: List[String] = newList()
   for it in file.items {
     match it.kind {
-      case IImpl(d) -> return modulePathJoin(d.iface.head.segments) + " for " + renderTypeExprKey(d.target)
+      case IFunc(fn) -> parts.add(fn.name + spelledParams(fn.params))
+      case IImpl(d) -> parts.add(modulePathJoin(d.iface.head.segments) + " for " + renderTypeExprKey(d.target))
       case _ -> ()
     }
   }
-  ""
+  var res = ""
+  for part in parts {
+    res = if res.length == 0 { part } else { res + "; " + part }
+  }
+  res
+}
+
+test "signature types are spelled by the package path an import head names" {
+  val src = "package App\nimport Lib.Store as SL\nimport Lib.Util.{Box as B}\nimport Lib.Shapes\n" +
+    "func a(x: in SL.Store, f: () -> SL.Item): Unit { }\nfunc b(y: in B, z: in Shapes.Circle, w: in List[SL.Store]): Unit { }\n"
+  assertEqual(
+    sigText(src),
+    "a(Lib.Store.Store,()->Lib.Store.Item); b(Lib.Util.Box,Lib.Shapes.Circle,List[Lib.Store.Store])",
+    "heads expanded"
+  )
+}
+
+test "a bare name, a full path and an unknown head stay as written" {
+  val src = "package App\nimport Lib.Store\nfunc a(x: in Store, y: in Lib.Store.Item, z: in Other.T): Unit { }\n"
+  assertEqual(sigText(src), "a(Store,Lib.Store.Item,Other.T)", "as written")
 }
 
 test "an impl's interface and target are spelled by their package" {
   val src = "package App\nimport Lib.Store as SL\nimpl SL.Sized for SL.Store {\n}\n"
-  assertEqual(implText(src), "Lib.Store.Sized for Lib.Store.Store", "impl spelled")
+  assertEqual(sigText(src), "Lib.Store.Sized for Lib.Store.Store", "impl spelled")
+}
+
+test "each file's signature types read its own import heads" {
+  val srcs: List[String] = newList()
+  srcs.add("package P\nimport Lib.One as L\nfunc a(x: in L.T): Unit { }\n")
+  srcs.add("package P\nimport Lib.Two as L\nfunc b(x: in L.T): Unit { }\n")
+  val spelled: List[String] = newList()
+  for it in canonicalSignatureTypes(assembled(srcs)).items {
+    match it.kind {
+      case IFunc(fn) -> spelled.add(fn.name + spelledParams(fn.params))
+      case _ -> ()
+    }
+  }
+  assertEqualInt(spelled.count, 2, "two functions")
+  assertEqual(spelled[0], "a(Lib.One.T)", "the first file's alias")
+  assertEqual(spelled[1], "b(Lib.Two.T)", "the second file's alias")
 }

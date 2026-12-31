@@ -612,7 +612,7 @@ func readDefPath(r: in IfaceReader): DefPath {
 }
 
 /// A declaration of a file older than `arityKeyVersion` under this compiler's key.  Its old key is also where such a
-/// file records which of a member's parameters are `Self`.
+/// file records how its parameter types were written.
 func upgradeDeclKey(d: in IfDecl): IfDecl {
   val segs: List[String] = newList()
   for s in Str.split(arityKey(defPathKey(d.path)), "::") {
@@ -622,15 +622,8 @@ func upgradeDeclKey(d: in IfDecl): IfDecl {
   val path = DefPath(pkg = d.path.pkg, segments = segs)
   val last = d.path.segments[d.path.segments.count - 1]
   val spelled = keyParamSpellings(last, keyParamsOpen(last))
-  var writesSelf = false
-  val selfs: List[String] = newList()
-  for p in spelled {
-    val isSelf = mentionsSelf(p)
-    writesSelf = writesSelf or isSelf
-    selfs.add(if isSelf then p else "")
-  }
-  if writesSelf and d.attrs.inBody and keyParamsOpen(last) != 0 {
-    d.copy(path = path, attrs = d.attrs.copy(paramSpellings = selfs))
+  if keyParamsOpen(last) != 0 {
+    d.copy(path = path, attrs = d.attrs.copy(paramSpellings = spelled))
   } else {
     d.copy(path = path)
   }

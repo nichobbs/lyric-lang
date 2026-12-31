@@ -1661,9 +1661,10 @@ func checkOldLib(version: in Int): Unit {
         }
         keys.add(key)
       }
-      val expected = "OldLib::Box OldLib::Box::$impl(Shape) OldLib::Box::same(_,_,_)<Self><><Option[Self]> " +
-        "OldLib::SelfService OldLib::SelfService::merge(_,_)<Self><> OldLib::Shape OldLib::Shape::area() " +
-        "OldLib::Shape::larger(_) OldLib::apply(_) OldLib::apply(_,_) OldLib::pick(_,_)"
+      val expected = "OldLib::Box OldLib::Box::$impl(Shape) OldLib::Box::same(_,_,_)<Self><Box><Option[Self]> " +
+        "OldLib::SelfService OldLib::SelfService::merge(_,_)<Self><SelfService> OldLib::Shape OldLib::Shape::area() " +
+        "OldLib::Shape::larger(_)<Self> OldLib::apply(_)<(Int)->Int> OldLib::apply(_,_)<(Int,Int)->Int><Int> " +
+        "OldLib::pick(_,_)<List[T]><Int>"
       assertEqual(Str.join(" ", keys.toArray()), expected, "declarations")
       val links: List[String] = newList()
       for t in back.linkage {

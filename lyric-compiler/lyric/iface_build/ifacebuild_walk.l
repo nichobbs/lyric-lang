@@ -26,7 +26,7 @@ import Lyric.IfaceTemplate.{templateSource}
 import Lyric.Fmt
 import Lyric.VerifierIface.{ProofInput, ProvenCandidate, OwnFnInfo, resolveProven, verifierVersion}
 import Lyric.ModeChecker
-import Lyric.Resolve.{dottedDefPath, funcDefPath, implDefPath, importedPackagesOf, methodDefPath, reexportsOf, selectedImportedNamesOf, typeDefPath, wholeImportedPackagesOf}
+import Lyric.Resolve.{dottedDefPath, funcDefPath, implDefPath, importedPackagesOf, methodDefPath, reexportsOf, renderTypeExprKey, selectedImportedNamesOf, typeDefPath, wholeImportedPackagesOf}
 import Lyric.TypeChecker.{CheckResult, functionIsGenerator, GenericContext, newGenericContext, gctxPushOwned, resolveType}
 
 func visOf(v: in Option[Visibility]): IfVis {
@@ -917,7 +917,7 @@ func funcAttrs(fn: in FunctionDecl, inBody: in Bool): IfAttrs {
     isIo = annotationNamed(fn.annotations, "io"),
     inBody = inBody,
     retSpelling = if inBody { selfReturnOf(fn) } else { "" },
-    paramSpellings = if inBody { selfParamsOf(fn) } else { newList() },
+    paramSpellings = spellingsOf(fn.params),
     externTarget = externTargetOfAnns(fn.annotations),
     externHint = externHintOfAnns(fn.annotations)
   )
@@ -938,23 +938,30 @@ func selfReturnOf(fn: in FunctionDecl): String {
   }
 }
 
-// The parameter types a member writes that mention `Self`, by position; empty when none does.
-func selfParamsOf(fn: in FunctionDecl): List[String] {
+// Each parameter's type as written (D1678): a consumer spells the items it builds with these, which the resolved type
+// cannot give back (two extern names may bind one host type) and which the key no longer holds.
+func spellingsOf(ps: in List[Param]): List[String] {
   val res: List[String] = newList()
-  var found = false
-  for p in fn.params {
-    val written = Fmt.typeStr(p.ty)
-    if mentionsSelf(written) {
-      found = true
-      res.add(written)
-    } else {
-      res.add("")
-    }
-  }
-  if not found {
-    res.clear()
+  for p in ps {
+    res.add(renderTypeExprKey(p.ty))
   }
   res
+}
+
+// Whether a written type names `Self` as a word of its own.
+func mentionsSelf(written: in String): Bool {
+  var i = 0
+  while i + 4 <= written.length {
+    if written.substring(i, 4) == "Self" and (i == 0 or not isNameChar(written.substring(i - 1, 1))) and (i + 4 == written.length or not isNameChar(written.substring(i + 4, 1))) {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+func isNameChar(c: in String): Bool {
+  (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_"
 }
 
 func recordHasVarField(decl: in RecordDecl): Bool {
@@ -1013,7 +1020,7 @@ func attrsByKey(pkg: in String, file: in SourceFile): Map[String, IfAttrs] {
             case PMFunc(fn) -> m.add(defPathKey(methodDefPath(path, fn.name, fn.params)), funcAttrs(fn, true))
             case PMEntry(e) -> m.add(
               defPathKey(methodDefPath(path, e.name, e.params)),
-              noAttrs(0).copy(inBody = true, isEntry = true)
+              noAttrs(0).copy(inBody = true, isEntry = true, paramSpellings = spellingsOf(e.params))
             )
             case _ -> ()
           }
@@ -1026,7 +1033,10 @@ func attrsByKey(pkg: in String, file: in SourceFile): Map[String, IfAttrs] {
             case IMFunc(fn) -> m.add(defPathKey(methodDefPath(path, fn.name, fn.params)), funcAttrs(fn, true))
             case IMSig(sig) -> m.add(
               defPathKey(methodDefPath(path, sig.name, sig.params)),
-              noAttrs(0).copy(isIo = annotationNamed(sig.annotations, "io"))
+              noAttrs(0).copy(
+                isIo = annotationNamed(sig.annotations, "io"),
+                paramSpellings = spellingsOf(sig.params)
+              )
             )
             case _ -> ()
           }
@@ -1040,7 +1050,10 @@ func attrsByKey(pkg: in String, file: in SourceFile): Map[String, IfAttrs] {
           m.add(defPathKey(funcDefPath(pkg, fn.name, fn.params)), funcAttrs(fn, false))
         }
       }
-      case IExternFunc(d) -> m.add(defPathKey(funcDefPath(pkg, d.name, d.params)), noAttrs(0).copy(symbol = d.symbol))
+      case IExternFunc(d) -> m.add(
+        defPathKey(funcDefPath(pkg, d.name, d.params)),
+        noAttrs(0).copy(symbol = d.symbol, paramSpellings = spellingsOf(d.params))
+      )
       case IExternType(d) -> {
         val path = if d.clrName.length > 0 { externTypeDefPath(d.clrName) } else { typeDefPath(pkg, d.name) }
         m.add(
