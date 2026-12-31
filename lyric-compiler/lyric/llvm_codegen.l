@@ -13734,8 +13734,7 @@ func implIfaceInfo(ctx: in Ctx, u: in CodegenUnit, decl: in ImplDecl): Option[NI
 func typedImplSig(ctx: in Ctx, u: in CodegenUnit, decl: in ImplDecl): NImplSig {
   if not u.prebuilt {
     for d in u.typedImpls {
-      if d.span.startPos.offset == decl.span.startPos.offset and d.span.startPos.line == decl.span.startPos.line and
-        d.span.gen == decl.span.gen {
+      if d.span.startPos.offset == decl.span.startPos.offset and d.span.startPos.line == decl.span.startPos.line and d.span.gen == decl.span.gen {
         return NImplSig(target = d.target, iface = d.iface.id, ifaceArgs = d.ifaceArgs)
       }
     }

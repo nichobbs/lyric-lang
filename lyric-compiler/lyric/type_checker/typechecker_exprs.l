@@ -25273,10 +25273,15 @@ func externAssignable(tbl: in SymbolTable, expected: in Type, actual: in Type): 
 /// arity: the ones a CLR array implements, and the JVM's `Iterable`, `Collection` and `List`.
 pub func isHostSliceInterface(base: in String): Bool {
   base == "System.Collections.Generic.IEnumerable" or base == "System.Collections.Generic.IReadOnlyCollection" or
-    base == "System.Collections.Generic.IReadOnlyList" or base == "System.Collections.Generic.ICollection" or
-    base == "System.Collections.Generic.IList" or base == "System.Collections.IEnumerable" or
-    base == "System.Collections.ICollection" or base == "System.Collections.IList" or base == "java.lang.Iterable" or
-    base == "java.util.Collection" or base == "java.util.List"
+    base == "System.Collections.Generic.IReadOnlyList" or
+    base == "System.Collections.Generic.ICollection" or
+    base == "System.Collections.Generic.IList" or
+    base == "System.Collections.IEnumerable" or
+    base == "System.Collections.ICollection" or
+    base == "System.Collections.IList" or
+    base == "java.lang.Iterable" or
+    base == "java.util.Collection" or
+    base == "java.util.List"
 }
 
 /// The host type argument spelled inside `[...]` of a closed host generic name, "" when the name has none or
@@ -25288,7 +25293,11 @@ pub func hostSliceElementArg(clrName: in String): String {
         return ""
       }
       val inner = clrName.substring(i + 1, clrName.length - i - 2)
-      if inner.contains(",") { "" } else { inner }
+      if inner.contains(",") {
+        ""
+      } else {
+        inner
+      }
     }
     case None -> ""
   }
@@ -25343,9 +25352,7 @@ func sliceAssignableToHost(tbl: in SymbolTable, expected: in Type, ed: in Extern
     return false
   }
   match unrefine(expected) {
-    case TyUser(_, _, args) -> if args.count == 1 {
-      return typeEquiv(args[0], elemTy)
-    }
+    case TyUser(_, _, args) -> if args.count == 1 { return typeEquiv(args[0], elemTy) }
     case _ -> ()
   }
   val arg = hostSliceElementArg(ed.clrName)
@@ -26681,8 +26688,7 @@ func reportAmbiguousDefaultCall(
     return
   }
   for d in diag {
-    if d.code == "T0200" and d.span.startPos.fileId == span.startPos.fileId and d.span.startPos.offset == span.startPos.offset and
-      d.span.gen == span.gen {
+    if d.code == "T0200" and d.span.startPos.fileId == span.startPos.fileId and d.span.startPos.offset == span.startPos.offset and d.span.gen == span.gen {
       return
     }
   }
