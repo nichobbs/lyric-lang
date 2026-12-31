@@ -551,10 +551,7 @@ func writtenAlias(tbl: in SymbolTable, te: in TypeExpr, t: in Type): Option[Stri
     case _ -> ()
   }
   match symTableTryFindOne(tbl, name) {
-    case Some(sym) -> match sym.kind {
-      case DKTypeAlias(_) -> Some(value = name)
-      case _ -> None
-    }
+    case Some(sym) -> match sym.kind { case DKTypeAlias(_) -> Some(value = name); case _ -> None }
     case None -> None
   }
 }

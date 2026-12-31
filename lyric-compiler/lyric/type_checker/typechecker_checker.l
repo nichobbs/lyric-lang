@@ -2874,7 +2874,8 @@ func checkImplConformance(tbl: in SymbolTable, diag: in List[Diagnostic], decl: 
                     diag.add(
                       errorDiagnostic(
                         "T0107",
-                        "impl method '" + sig.name + "' returns " + renderOptTypeExpr(tbl, fn.ret, implRetTy) + " but interface '" + ifaceName +
+                        "impl method '" + sig.name + "' returns " + renderOptTypeExpr(tbl, fn.ret, implRetTy) + " but interface '" +
+                          ifaceName +
                           "' declares return type " +
                           renderOptTypeExpr(tbl, sig.ret, ifaceRetTy),
                         fn.span

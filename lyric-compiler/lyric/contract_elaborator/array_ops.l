@@ -906,7 +906,7 @@ func forOverArray(
 /// Lowers the array intrinsics for a backend whose `array[N, T]` is a
 /// `List[T]`: the fill and copy intrinsics become loops and the unchecked
 /// marker is dropped.  The caller then rewrites the remaining `array[N, T]`
-/// type expressions with `Lyric.TypeAliasResolve`.
+/// type expressions with `Lyric.TypeRewrite`.
 /// The fill and copy intrinsics as loops over a `List`; with `keepPrimitive`,
 /// those of an array whose element is a primitive (`primitiveArrayElement`)
 /// stay for a backend with typed primitive arrays (#8041).

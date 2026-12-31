@@ -24949,7 +24949,8 @@ func checkPairedCallArgs(
         diag.add(
           errorDiagnostic(
             "T0043",
-            argTypeMismatchSubject(argTy, args, ai) + " does not match parameter type " + renderOptTypeExpr(tbl, p.tyExpr, p.ty) +
+            argTypeMismatchSubject(argTy, args, ai) + " does not match parameter type " +
+              renderOptTypeExpr(tbl, p.tyExpr, p.ty) +
               (
                 if widenedByRef {
                   "; an `" + (match p.mode { case PMOut -> "out"; case _ -> "inout" }) +

@@ -1832,10 +1832,8 @@ func checkFunctionBodyAt(
     scopeAdd(sc, extraLocals[el])
     el = el + 1
   }
-  // #6418: `fn.ret` is the ORIGINAL (pre-erasure) return-type annotation —
-  // `Lyric.TypeAliasResolve` runs before this checker, so `fn.ret`'s
-  // `TypeExpr` (when present) already carries `aliasName` if the user wrote
-  // an alias here. `sig.returnTy` is the resolved `Type` this whole function
+  // #6418: `fn.ret` is the return-type annotation as written, so an alias in
+  // it is named in diagnostics (`renderTypeExpr`). `sig.returnTy` is the resolved `Type` this whole function
   // checks against; render the two together once, reused by every
   // declared-return-type diagnostic below instead of re-deriving it per site.
   val declaredReturnTyStr = match fn.ret {

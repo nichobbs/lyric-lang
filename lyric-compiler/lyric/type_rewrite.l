@@ -4,7 +4,7 @@
 //!
 //! `TypeRewrite` says what to rewrite:
 //!   - `aliases`: each named alias is replaced by its target, transitively
-//!     (`Lyric.TypeAliasResolve`);
+//!     (the native bridge);
 //!   - `arraysAsLists`: on a backend whose arrays are lists, `array[N, T]` is
 //!     `List[T]` and `buffer[T]` its handle over one (D167, D185);
 //!     `primitiveArrays` keeps an array of primitives an array (#8041);
