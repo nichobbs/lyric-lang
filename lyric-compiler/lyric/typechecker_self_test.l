@@ -621,6 +621,20 @@ test "a method with its own parameter on a generic record" {
   assertEqualInt(errorCount(parseCheck(src)), 0, "owner: Box[T].map[U] instantiates T and U separately")
 }
 
+test "a method's own parameter is not replaced by a same-named receiver argument" {
+  val src = "package P\nrecord Box[T] {\n  value: T\n  func pass[T](x: in T): T = x\n}\nfunc g(b: in Box[Int]): String {\n  b.pass(\"a\")\n}\n"
+  val cr = parseCheck(src)
+  assertEqualInt(diagCount(cr), 0, "owner: Box[Int].pass[T] binds its own T to String")
+}
+
+test "an interface method's own parameter is not replaced by the impl's interface argument" {
+  val src = "package P\ninterface Echo[T] {\n  func echo[T](x: in T): T\n}\nrecord R {}\nimpl Echo[Int] for R {\n  func echo[T](x: in T): T = x\n}\n"
+  val cr = parseCheck(src)
+  // T0217 (no impls of generic interfaces yet, #7791) is expected; the
+  // signatures must still be compared under their own binders.
+  assertTrue(countCodeIn(cr.diagnostics, "T0106") == 0, "owner: Echo[Int] keeps the method's T: " + diagCodesOf(cr))
+}
+
 // #2228: a generic that occurs in multiple parameter positions resolves
 // consistently — `pick(a: T, b: T): T` called with two `Int`s returns `Int`,
 // so a `String` binding mismatches (T0060).  (When the occurrences disagree the

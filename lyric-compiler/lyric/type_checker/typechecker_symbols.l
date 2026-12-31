@@ -1078,6 +1078,8 @@ pub record UnsolvedCallSite {
 pub record CallParent {
   parentKey: String
   generics: List[String]
+  /// The declarations that bind `generics`, parallel to it.
+  genericOwners: List[String]
   returnTy: Type
   ownTargs: List[Type]
   paramTy: Type
@@ -1650,12 +1652,22 @@ pub func symTableImplIfaceArgs(pair: in ImplPair, targetArgs: in List[Type]): Li
     return pair.ifaceArgs
   }
   val names: List[String] = newList()
+  val owners: List[String] = newList()
   for ta in pair.targetArgs {
-    names.add(match ta { case TyParam(n, _) -> n; case _ -> "" })
+    match ta {
+      case TyParam(n, o) -> {
+        names.add(n)
+        owners.add(o)
+      }
+      case _ -> {
+        names.add("")
+        owners.add("")
+      }
+    }
   }
   val args: List[Type] = newList()
   for ia in pair.ifaceArgs {
-    args.add(substituteTyParams(ia, names, targetArgs))
+    args.add(substituteTyParamsOwned(ia, names, owners, targetArgs))
   }
   args
 }
