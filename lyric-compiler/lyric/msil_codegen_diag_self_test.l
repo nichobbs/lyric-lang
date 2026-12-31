@@ -610,9 +610,12 @@ test "async state machine IL grows linearly in the number of shadowing blocks (#
 }
 
 test "T0275: a member of a host result with no Lyric type is a coded error, not I0002 (#10541)" {
-  val src = "package T0275App\n" + "\n" + "extern type Task = \"System.Threading.Tasks.Task\"\n" + "\n" +
+  val src = "package T0275App\n" + "\n" + "extern type HostTask = \"System.Threading.Tasks.Task\"\n" + "\n" +
     "func main(): Unit {\n" +
-    "  Task.FromResult(41).Wait()\n" +
+    "  HostTask.FromResult(41).Wait()\n" +
     "}\n"
-  assertPanicsWith("a generic method's result", "error[T0275] 6:3", { -> val _ = compiles("T0275Bad", src) })
+  val diags: List[Diagnostic] = newList()
+  val ok = compileDiag("T0275Bad", src, diags)
+  assertTrue(not ok, "the build fails")
+  assertDiagAt(diags, "T0275", 6, 3, "a generic method's result")
 }
