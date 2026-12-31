@@ -3894,6 +3894,35 @@ pub record TirSource {
   check: CheckResult
 }
 
+// `file` with each header that has no path given the one the build knows: `paths[i]`, else, for the only file of a
+// single-file build, `label` when it names a source file.  A violation message names a construction site's file
+// from it (docs/70 §10.2).
+func withSourcePaths(file: in SourceFile, paths: in List[String], label: in String): SourceFile {
+  val headers: List[FileHeader] = newList()
+  var changed = false
+  var i = 0
+  for h in file.files {
+    var path = h.path
+    if path.length == 0 {
+      if i < paths.count {
+        path = paths[i]
+      } else if i == 0 and label.endsWith(".l") {
+        path = label
+      }
+    }
+    if path != h.path {
+      changed = true
+    }
+    headers.add(h.copy(path = path))
+    i = i + 1
+  }
+  if changed {
+    file.copy(files = headers)
+  } else {
+    file
+  }
+}
+
 /// The source the TIR of `file0` is built from.  The type check records each stringified operand of a structured type
 /// (`showSites`, D282) and synthesises the function that renders it as untyped syntax, so a body built from the checked
 /// file alone has no function to call and no types for the helpers.  When the check recorded any, the operands are passed
@@ -4019,7 +4048,7 @@ pub func pipeCheckFront(
     val pb = pb0.copy(
       host = Some(
         value = TirBuild.ShowHost(
-          file = tirSrc.file,
+          file = withSourcePaths(tirSrc.file, opts.filePaths, opts.pkgLabel),
           symbols = tirSrc.check.symbols,
           recheck = recheck,
           rebuild = { c2: CheckResult, f2: SourceFile ->
