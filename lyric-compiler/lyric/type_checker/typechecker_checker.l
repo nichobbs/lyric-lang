@@ -8,7 +8,7 @@ import Std.String
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
-import Lyric.Resolve.{DepPackage, buildResolverContext, shadowedImports, funcDefPath, implDefPath, methodDefPath}
+import Lyric.Resolve.{DepPackage, buildResolverContext, shadowedImports, funcDefPath, implDefPath, methodDefPath, renumberNodeIds}
 import Std.Environment.{getVarOrDefault}
 import Lyric.Fmt as Fmt
 
@@ -8116,7 +8116,9 @@ func checkWithImportedPackagesCore(
   // backends see the same items), making this a no-op there; other callers
   // (the language server, direct checks) get the same bindings and T0144.
   val mvRes = desugarModuleValPatterns(file0)
-  val file = mvRes.file
+  // The tables that key by `NodeId` need every node numbered (D1708), which only some callers do.  Numbering is the
+  // same traversal for the same file, so a caller's numbering, and its records keyed by it, are unchanged.
+  val file = renumberNodeIds(mvRes.file).file
   for d in mvRes.diagnostics {
     diag.add(d)
   }
