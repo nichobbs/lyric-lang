@@ -15869,12 +15869,19 @@ test "an extern alias of the host string type constructs a String; without a hos
   )
 }
 
-test "a type the host cannot locate leaves an extern assignment unchecked" {
+test "a type the host cannot locate leaves an extern assignment unchecked and warns T0271 once" {
   val head = externHierarchyHead() + "extern type JMystery = \"com.example.Mystery\"\n"
-  assertEqual(
-    diagCodesOf(parseCheckWithHost(head + "func f(m: in JMystery): JInputStream {\n  m\n}\n")),
-    "",
-    "no verdict from the host means no diagnostic"
+  val cr = parseCheckWithHost(
+    head + "func f(m: in JMystery): JInputStream {\n  m\n}\nfunc g(m: in JMystery): JInputStream {\n  m\n}\n"
+  )
+  assertEqualInt(errorCount(cr), 0, "no verdict from the host is no error: " + diagCodesOf(cr))
+  assertEqualInt(countCodeIn(cr.diagnostics, "T0271"), 1, "one warning for the type: " + diagCodesOf(cr))
+  assertEqualInt(diagCount(cr), 1, "and nothing else: " + diagCodesOf(cr))
+  val known = parseCheckWithHost(head + "func f(a: in JBytes): JInputStream {\n  a\n}\n")
+  assertEqualInt(
+    countCodeIn(known.diagnostics, "T0271"),
+    0,
+    "a readable hierarchy does not warn: " + diagCodesOf(known)
   )
 }
 

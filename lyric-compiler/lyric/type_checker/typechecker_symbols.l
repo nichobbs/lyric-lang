@@ -785,6 +785,9 @@ pub record SymbolTable {
   /// typed and that are not a callee, keyed by `recordCopySiteKey` plus the
   /// expression form.  `reportSilentTyErrors` reports them (D341).
   silentTyErrorSites: Map[String, SilentTyErrorSite]
+  /// Host types whose supertypes the bridge could not read when an assignment
+  /// from one was accepted, keyed to the first expected host type (T0271).
+  unreadHierarchies: Map[String, String]
   /// Span keys (`recordCopySiteKey`) of the calls whose resolved callee is an
   /// `async func` (not a generator), written by the `ECall` arm from the
   /// signature the call binds to.  A direct call to an async function awaits
@@ -1249,6 +1252,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     emptyCollectionCtorSites = newMap(),
     calleePositionSites = newMap(),
     silentTyErrorSites = newMap(),
+    unreadHierarchies = newMap(),
     asyncCallSites = newMap(),
     effectCallSites = newMap(),
     mutableModuleVals = newList(),
