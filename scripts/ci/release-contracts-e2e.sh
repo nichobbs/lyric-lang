@@ -885,6 +885,59 @@ for target in "${targets[@]}"; do
   fi
 done
 
+# A method of a generic `pub` record is checked at the caller too (#10393).
+cat >> "$work/caller/src/money/money.l" <<'EOF2'
+
+pub record Drawer[T] {
+  item: T
+  cash: Int
+
+  func pull(self: in Drawer[T], q: in Int): T
+    requires: q <= self.cash
+  {
+    self.item
+  }
+}
+EOF2
+line=$(grep -n "requires: q <= self.cash" "$work/caller/src/money/money.l" | tail -1 | cut -d: -f1)
+cat > "$work/caller/src/app/app.l" <<'EOF2'
+package App
+
+import Std.Core
+import Money
+
+func main(): Int {
+  val d = Drawer(item = "coin", cash = 10)
+  println("got ${d.pull(4)}")
+  println("bad ${d.pull(11)}")
+  return 0
+}
+EOF2
+for target in "${targets[@]}"; do
+  rm -rf "$work/caller/bin"
+  if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+    echo "::error::generic method caller-check build failed on --target $target" >&2
+    cat "$work/build.log" >&2
+    fail=1
+    continue
+  fi
+  set +e
+  case "$target" in
+    dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+    jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+    native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+  esac
+  status=$?
+  set -e
+  # App/app.l:9 is the `d.pull(11)` line of the program above.
+  if [[ $status -eq 0 ]] || ! grep -qx "got coin" "$work/run.log" ||
+    ! grep -q "PreconditionViolated: Money.Drawer.pull requires q <= self.cash, declared at Money/money.l:$line (called at App/app.l:9:" "$work/run.log"; then
+    echo "::error::generic method caller-check on --target $target: expected the caller's line (exit $status)" >&2
+    cat "$work/run.log" >&2
+    fail=1
+  fi
+done
+
 # A call through an interface checks the interface method's `requires:` at the caller (#10393).
 cat >> "$work/caller/src/money/money.l" <<'EOF2'
 

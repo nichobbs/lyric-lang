@@ -14,7 +14,7 @@
 //! `out` parameter out, since it has no value before the body runs.
 //!
 //! Not expanded (they keep the in-callee check only): async generators, functions without a body (`@axiom`,
-//! `@externTarget`), functions whose `requires:` mentions an `out` parameter, and members of types.
+//! `@externTarget`), functions whose `requires:` mentions an `out` parameter, `impl` methods and protected-type members.
 package Lyric.CallsiteExpand
 
 import Std.Core
@@ -372,8 +372,7 @@ func bodyDecl(decl: in FunctionDecl): FunctionDecl {
   )
 }
 
-// A record's methods take the type's visibility; a method is split when it has a `self` receiver and its record is not
-// generic.
+// A record's methods take the type's visibility; a method is split when it has a `self` receiver.
 func splittableMethod(fn: in FunctionDecl): Bool {
   fn.params.count >= 1 and fn.params[0].name == "self" and expandable(fn)
 }
@@ -402,9 +401,6 @@ func entryDecls(
 func withEntryMethods(
   file: in SourceFile, decl: in RecordDecl, base: in Int, origins: in Map[String, Span]
 ): Option[RecordDecl] {
-  if isSome(decl.generics) {
-    return None
-  }
   val members: List[RecordMember] = newList()
   var added = false
   for m in decl.members {

@@ -451,23 +451,44 @@ pub func renderTy(t: in Ty): String {
 /// `t` with the type parameters of `owner` replaced by `args` (by index): a case's field types
 /// read at the arguments of the union a construction is converted to.
 pub func substOwnerArgs(t: in Ty, owner: in SymbolId, args: in List[Ty]): Ty {
+  substOwner(t, owner, args, None)
+}
+
+/// `t` with every `Self` of `owner`, at any depth, replaced by `selfTy`: a record's or protected type's own method
+/// names the type itself by it (D521).
+pub func substSelfTy(t: in Ty, owner: in SymbolId, selfTy: in Ty): Ty {
+  substOwner(t, owner, newList(), Some(value = selfTy))
+}
+
+func substOwner(t: in Ty, owner: in SymbolId, args: in List[Ty], selfTy: in Option[Ty]): Ty {
   match t {
     case TPrim(_) -> t
-    case TTuple(xs) -> TTuple(elems = substOwnerArgsList(xs, owner, args))
-    case TNullable(i) -> TNullable(inner = substOwnerArgs(i, owner, args))
+    case TTuple(xs) -> TTuple(elems = substOwnerList(xs, owner, args, selfTy))
+    case TNullable(i) -> TNullable(inner = substOwner(i, owner, args, selfTy))
     case TFunc(ps, r, asy) -> {
       val res: List[TParamTy] = newList()
       for p in ps {
-        res.add(TParamTy(mode = p.mode, ty = substOwnerArgs(p.ty, owner, args)))
+        res.add(TParamTy(mode = p.mode, ty = substOwner(p.ty, owner, args, selfTy)))
       }
-      TFunc(params = res, ret = substOwnerArgs(r, owner, args), isAsync = asy)
+      TFunc(params = res, ret = substOwner(r, owner, args, selfTy), isAsync = asy)
     }
-    case TArray(len, e) -> TArray(len = len, element = substOwnerArgs(e, owner, args))
-    case TSlice(e) -> TSlice(element = substOwnerArgs(e, owner, args))
-    case TNamed(s, xs) -> TNamed(sym = s, args = substOwnerArgsList(xs, owner, args))
-    case TParam(o, i) -> if symbolIdEq(o, owner) and i >= 0 and i < args.count { args[i] } else { t }
+    case TArray(len, e) -> TArray(len = len, element = substOwner(e, owner, args, selfTy))
+    case TSlice(e) -> TSlice(element = substOwner(e, owner, args, selfTy))
+    case TNamed(s, xs) -> TNamed(sym = s, args = substOwnerList(xs, owner, args, selfTy))
+    case TParam(o, i) -> if not symbolIdEq(o, owner) {
+      t
+    } else if i == selfParamIndex() {
+      match selfTy {
+        case Some(s) -> s
+        case None -> t
+      }
+    } else if i >= 0 and i < args.count {
+      args[i]
+    } else {
+      t
+    }
     case TRefined(u, lo, hi, inc, lf, hf) -> TRefined(
-      underlying = substOwnerArgs(u, owner, args),
+      underlying = substOwner(u, owner, args, selfTy),
       lo = lo,
       hi = hi,
       hiInclusive = inc,
@@ -477,14 +498,18 @@ pub func substOwnerArgs(t: in Ty, owner: in SymbolId, args: in List[Ty]): Ty {
     case TLen(_) -> t
     case TNever -> t
     case TException -> t
-    case TExtern(h) -> TExtern(host = HostTypeRef(name = h.name, args = substOwnerArgsList(h.args, owner, args)))
+    case TExtern(h) -> TExtern(host = HostTypeRef(name = h.name, args = substOwnerList(h.args, owner, args, selfTy)))
   }
 }
 
 pub func substOwnerArgsList(xs: in List[Ty], owner: in SymbolId, args: in List[Ty]): List[Ty] {
+  substOwnerList(xs, owner, args, None)
+}
+
+func substOwnerList(xs: in List[Ty], owner: in SymbolId, args: in List[Ty], selfTy: in Option[Ty]): List[Ty] {
   val res: List[Ty] = newList()
   for x in xs {
-    res.add(substOwnerArgs(x, owner, args))
+    res.add(substOwner(x, owner, args, selfTy))
   }
   res
 }

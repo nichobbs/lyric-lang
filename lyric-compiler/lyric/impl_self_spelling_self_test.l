@@ -10,12 +10,16 @@
 //! and the return position, called on the concrete receiver and through an
 //! interface-typed binding.
 //!
+//! Also a record's own methods with `Self` inside a type argument, which dotnet
+//! refused with I0004 (#10547).
+//!
 //!   lyric test --target dotnet lyric-compiler/lyric/impl_self_spelling_self_test.l
 //!   lyric test --target jvm lyric-compiler/lyric/impl_self_spelling_self_test.l
 @test_module
 package Lyric.ImplSelfSpellingSelfTest
 
 import Std.Core
+import Std.Collections
 import Std.Testing
 
 record Box {
@@ -87,4 +91,66 @@ test "inout parameter through a binding of the implementing type" {
   var other = Box(n = 7)
   assertEqualInt(a.absorb(other), 10, "sum before reset")
   assertEqualInt(other.n, 0, "inout write-back")
+}
+
+record Num {
+  n: Int
+
+  func plus(self: in Num, o: in Option[Self]): Int {
+    match o {
+      case Some(x) -> self.n + x.n
+      case None -> self.n + 100
+    }
+  }
+
+  func maybe(self: in Num): Option[Self] = Some(self)
+
+  func twice(self: in Num): List[Self] {
+    val xs: List[Num] = newList()
+    xs.add(self)
+    xs.add(self)
+    xs
+  }
+
+  func sum(self: in Num, xs: in List[Self]): Int {
+    var total = self.n
+    for x in xs {
+      total = total + x.n
+    }
+    total
+  }
+
+  func via(self: in Num, f: in (Self) -> Int): Int = f(self)
+}
+
+record Wrap[T] {
+  v: T
+
+  func pick(self: in Wrap[T], o: in Option[Self]): T {
+    match o {
+      case Some(w) -> w.v
+      case None -> self.v
+    }
+  }
+}
+
+test "a record method takes Self inside a type argument (#10547)" {
+  val a = Num(n = 2)
+  assertEqualInt(a.plus(None), 102, "Option[Self] None")
+  assertEqualInt(a.plus(Some(Num(n = 5))), 7, "Option[Self] Some")
+  assertEqualInt(a.sum(a.twice()), 6, "List[Self] in and out")
+  assertEqualInt(a.via({ x: Num -> x.n * 3 }), 6, "Self in a function type")
+}
+
+test "a record method returns Self inside a type argument (#10547)" {
+  match Num(n = 4).maybe() {
+    case Some(x) -> assertEqualInt(x.n, 4, "Option[Self] result")
+    case None -> assertTrue(false, "expected Some")
+  }
+}
+
+test "a generic record method takes Self inside a type argument (#10547)" {
+  val a = Wrap(v = "a")
+  assertEqual(a.pick(Some(Wrap(v = "b"))), "b", "Some")
+  assertEqual(a.pick(None), "a", "None")
 }

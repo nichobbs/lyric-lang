@@ -46,6 +46,18 @@ pub type Code = Int range 0 ..= 100
 
 pub type Nick = String
 
+pub record Cell[T] {
+  pub v: T
+}
+
+pub record Crate[T] {
+  pub v: T
+}
+
+pub alias CrateOf[T] = Crate[T]
+
+pub func makeCrate(v: in Int): Crate[Int] = Crate(v = v)
+
 pub record Both[A, B] {
   pub a: A
   pub b: B
@@ -117,6 +129,18 @@ impl[T] Holder[T] for Box[T] {
   func get(): T = self.v
 }
 
+// A generic alias of another package's type as the target (#10516).
+alias CellOf[T] = Fi.Types.Cell[T]
+
+impl[T] Holder[T] for CellOf[T] {
+  func get(): T = self.v
+}
+
+// A generic alias another package declares, whose right-hand side is written in that package's scope (#10516).
+impl[T] Holder[T] for CrateOf[T] {
+  func get(): T = self.v
+}
+
 impl[A, B] Holder[B] for Both[A, B] {
   func get(): B = self.b
 }
@@ -157,6 +181,35 @@ pub func shadowLine(): String {
 EOF
 }
 
+# A package that imports a generic alias and not the type it stands for, beside a type of that name of its own (#10516).
+write_only() {
+  mkdir -p "$(dirname "$1")"
+  cat > "$1" <<'EOF'
+package Fi.Only
+
+import Fi.Types.{CrateOf, makeCrate}
+
+record Crate[T] {
+  other: T
+}
+
+interface Boxed[T] {
+  func unbox(): T
+}
+
+impl[T] Boxed[T] for CrateOf[T] {
+  func unbox(): T = self.v
+}
+
+pub func onlyLine(): String {
+  val own: Crate[Int] = Crate(other = 1)
+  val c = makeCrate(17)
+  val b: Boxed[Int] = c
+  toString(b.unbox()) + " " + toString(c.unbox() + own.other - 1)
+}
+EOF
+}
+
 write_app() {
   mkdir -p "$(dirname "$1")"
   cat > "$1" <<'EOF'
@@ -168,6 +221,7 @@ import Std.Console as Console
 import Fi.Iface
 import Fi.Types
 import Fi.Shadow
+import Fi.Only
 
 func asGreeter(t: in Tag): Greeter = t
 
@@ -218,6 +272,7 @@ func main(): Int {
   Console.println(intMarked(t) + " " + stringMarked(t))
   val own = Local(name = "m")
   Console.println(intMarked(own) + " " + stringMarked(own))
+  Console.println(onlyLine())
   0
 }
 
@@ -275,6 +330,10 @@ func boxedLine(): Unit {
   val both: Both[String, Int] = Both(a = "x", b = 9)
   val hb: Holder[Int] = both
   Console.println(toString(hb.get()))
+  val cell: Holder[Int] = Cell(v = 3)
+  Console.println(toString(cell.get()))
+  val crate: Holder[Int] = Crate(v = 11)
+  Console.println(toString(crate.get()))
   // Direct calls: of a foreign generic impl, and of a dependency's generic impl beside its type (#10484).
   Console.println(boxed.get())
   Console.println(toString(number.get()))
@@ -312,6 +371,8 @@ false
 boxed
 7
 9
+3
+11
 boxed
 7
 9
@@ -332,12 +393,14 @@ true
 named s own 2
 int string
 int string
+17 17
 EOF
 
 mkdir -p "$work/one" "$work/dep/lib" "$work/dep/app"
 write_types "$work/one/types/types.l"
 write_iface "$work/one/iface/iface.l"
 write_shadow "$work/one/shadow/shadow.l"
+write_only "$work/one/only/only.l"
 write_app "$work/one/app/app.l"
 cat > "$work/one/lyric.toml" <<'TOML'
 [package]
@@ -351,6 +414,7 @@ output_assembly = "FiOne.dll"
 "Fi.Types" = "types"
 "Fi.Iface" = "iface"
 "Fi.Shadow" = "shadow"
+"Fi.Only" = "only"
 "FiApp" = "app"
 TOML
 
@@ -368,6 +432,7 @@ output_assembly = "FiLib.dll"
 TOML
 write_iface "$work/dep/app/iface/iface.l"
 write_shadow "$work/dep/app/shadow/shadow.l"
+write_only "$work/dep/app/only/only.l"
 write_app "$work/dep/app/app/app.l"
 cat > "$work/dep/app/lyric.toml" <<'TOML'
 [package]
@@ -380,6 +445,7 @@ output_assembly = "FiApp.dll"
 [project.packages]
 "Fi.Iface" = "iface"
 "Fi.Shadow" = "shadow"
+"Fi.Only" = "only"
 "FiApp" = "app"
 [dependencies]
 "Fi.Lib" = { path = "../lib" }

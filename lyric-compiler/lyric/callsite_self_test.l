@@ -126,6 +126,28 @@ test "an interface method with requires: gets a precondition entry over the inte
   }
 }
 
+test "a method of a generic record gets the two entry points as members" {
+  val f = expandOf(
+    "package P\n\npub record Box[T] {\n  item: T\n  n: Int\n\n" +
+      "  func pull(self: in Box[T], q: in Int): T\n    requires: q <= self.n\n  {\n    self.item\n  }\n}\n"
+  )
+  var members = 0
+  for it in f.items {
+    match it.kind {
+      case IRecord(d) -> {
+        for m in d.members {
+          match m {
+            case RMFunc(fn) -> if fn.name.startsWith("__lyric_") { members = members + 1 }
+            case _ -> ()
+          }
+        }
+      }
+      case _ -> ()
+    }
+  }
+  assertEqualInt(members, 2, "a precondition entry and a body entry")
+}
+
 test "functions that cannot split keep only the in-callee check" {
   val f = expandOf(
     "package P\n\nfunc priv(a: Int): Int\n  requires: a > 0\n{\n  a\n}\n\npub func noPre(a: Int): Int {\n  a\n}\n\n" +
