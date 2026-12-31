@@ -4152,7 +4152,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       }
       match op {
         case IoTryFrom -> return lowerTryFrom(c, e, ins, line)
-        case IoBuiltin(name) -> return lowerBuiltin(c, name, ins, line, e.ty)
+        case IoBuiltin(name) -> return lowerBuiltin(c, name, ins, e.span, e.ty)
         case IoWire(w, m) -> return lowerWireCall(c, e, w, m, ins)
         case _ -> ()
       }
@@ -5136,7 +5136,8 @@ func scalarToString(c: in LCtx, ty: in Ty, v: in Val): Val {
 /// The compiler's named built-ins (`IoBuiltin`): `println`, `print`, `toString` (also spelled `<Type>.toString` for the
 /// method form) and `String.length`.
 /// Any other name is outside this slice.
-func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int, rty: in Ty): Val {
+func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], sp: in Lex.Span, rty: in Ty): Val {
+  val line = sp.startPos.line
   if name == "panic" and ins.count == 1 {
     return lowerPanicCall(c, ins[0], line)
   }
@@ -5354,7 +5355,7 @@ func lowerBuiltin(c: in LCtx, name: in String, ins: in List[TExpr], line: in Int
     return lowerBufferToSlice(c, arg, rty)
   }
   if name == "String.normalize" or name == "String.isNormalized" {
-    return lowerStringNormalize(c, name, line)
+    return lowerStringNormalize(c, name, sp)
   }
   unsupported(c, "builtin " + name)
 }
@@ -5377,23 +5378,26 @@ func lowerHashCode(c: in LCtx, arg: in TExpr): Val {
 /// them as the AST path does.  Inside `Std.String` (the two wrappers' own bodies, which reachability marks for any
 /// `x.normalize()` by its bare name) the refusal is a runtime panic, so a program that never calls the String method still
 /// builds; anywhere else it is a compile-time failure naming the method.
-func lowerStringNormalize(c: in LCtx, name: in String, line: in Int): Val {
+func lowerStringNormalize(c: in LCtx, name: in String, sp: in Lex.Span): Val {
   val method = Str.substring(name, 7)
   if Str.startsWith(c.fnName, "Std.String.") {
     emitPanic(
       c,
       "String ." + method +
         "() is not yet supported for --target native (Unicode normalization tables not yet ported to lyric-rt)",
-      line
+      sp.startPos.line
     )
     val trapTy = if method == "normalize" { lyricStringNType() } else { NI1 }
     return Val(ty = trapTy, value = NUndef(ty = trapTy))
   }
-  val msg = "Lyric.LlvmCodegen: String member '." + method +
-    "' is not yet supported for --target native (Unicode normalization tables not yet ported to lyric-rt)"
-  c.hard.add(msg)
-  c.problems.add(msg)
-  Val(ty = NI32, value = NUndef(ty = NI32))
+  refuse(
+    c,
+    "N0007",
+    sp,
+    "String member '." + method +
+      "' is not yet supported for --target native (Unicode normalization tables not yet ported to lyric-rt)" +
+      c.where_
+  )
 }
 
 /// `a.toSlice()` on an array: a fresh slice holding a copy of the elements.  A heap array is a list, so
