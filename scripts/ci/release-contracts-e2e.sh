@@ -1160,10 +1160,16 @@ func main(): Int {
 }
 EOF2
   for target in "${targets[@]}"; do
+   # Native also links the dependency as separately compiled objects, which must export the interface's entry points.
+   modes=(source)
+   [[ "$target" == native ]] && modes+=(objects)
+   for mode in "${modes[@]}"; do
     rm -rf "$work/iface-dep/app/bin"
+    prebuilt=()
+    [[ $mode == objects ]] && prebuilt=(LYRIC_NATIVE_PREBUILT=objects)
     if ! { "$lyric_bin" build --manifest "$work/iface-dep/lib/lyric.toml" &&
-      "$lyric_bin" build --manifest "$work/iface-dep/app/lyric.toml" --target "$target"; } >"$work/build.log" 2>&1; then
-      echo "::error::interface private-helper build failed on --target $target" >&2
+      env "${prebuilt[@]}" "$lyric_bin" build --manifest "$work/iface-dep/app/lyric.toml" --target "$target"; } >"$work/build.log" 2>&1; then
+      echo "::error::interface private-helper build ($mode) failed on --target $target" >&2
       cat "$work/build.log" >&2
       fail=1
       continue
@@ -1182,10 +1188,11 @@ EOF2
       want="PreconditionViolated: Iface.Store.put requires positive(n), declared at Iface/iface.l:15 (called at IfaceDep/app.l:"
     fi
     if [[ $status -eq 0 ]] || ! grep -qx "ok 3" "$work/run.log" || ! grep -qF "$want" "$work/run.log"; then
-      echo "::error::interface private-helper check on --target $target: expected '$want' (exit $status)" >&2
+      echo "::error::interface private-helper check ($mode) on --target $target: expected '$want' (exit $status)" >&2
       cat "$work/run.log" >&2
       fail=1
     fi
+   done
   done
 done
 
