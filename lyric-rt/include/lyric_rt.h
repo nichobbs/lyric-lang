@@ -219,6 +219,11 @@ LyricString* lyric_string_from_bool(int32_t v);
 LyricString* lyric_string_from_char(int32_t codepoint);
 LyricString* lyric_string_substring(LyricString* s, int64_t start, int64_t len);
 
+/* `x` in fixed-point notation with `decimals` (0..100) places, rounded half to
+ * even over the exact binary value, with "NaN", "Infinity" and "-Infinity" for
+ * the non-finite values and "." as the separator (Std.Format.formatFixed). */
+LyricString* lyric_double_format_fixed(double x, int32_t decimals);
+
 /* Trim / case-conversion / search intrinsics behind `.trim()`, `.toLower()`,
  * `.indexOf()`, `.startsWith()`, `.contains()`, `.endsWith()` (#6588).  Each
  * returns a fresh rc=1 value (the two String-returning ones) or a plain
