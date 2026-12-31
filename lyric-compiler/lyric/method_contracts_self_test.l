@@ -79,7 +79,9 @@ impl Shape for Broken {
 // A generic interface's clauses, including one that names its type parameter, are checked in every
 // implementation at the arguments it gives (#10602).
 @pure
-func same[U](a: in U, b: in U): Bool where U: Equals {
+func same[U](a: in U, b: in U): Bool
+  where U: Equals
+{
   a == b
 }
 
@@ -104,7 +106,9 @@ record Holder[U] {
   item: U
 }
 
-impl[U] Store[U] for Holder[U] where U: Equals {
+impl[U] Store[U] for Holder[U]
+  where U: Equals
+{
   func put(self: in Holder[U], level: in Int, tag: in U, other: in U): Int {
     level
   }
