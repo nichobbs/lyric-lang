@@ -250,7 +250,7 @@ func sendRecordViolation(
   }
   val gnames = recordGenericNamesOf(tbl, tid)
   for f in fieldsOfRecord(tbl, tid) {
-    match sendViolationAt(tbl, bounds, seen, substituteTyParams(f.ty, gnames, args), depth + 1) {
+    match sendViolationAt(tbl, bounds, seen, substituteTyParamsOwned(f.ty, gnames, recordGenericOwnersOf(tbl, tid), args), depth + 1) {
       case None -> ()
       case Some(why) -> return Some(value = "field '" + f.name + "' of '" + name + "' is not sendable: " + why)
     }
@@ -283,7 +283,8 @@ func sendOpaqueViolation(
               "'), so it has identity and the task would share it with its spawner"
           )
         }
-        val fty = substituteTyParams(resolveType(tbl, ctx, scratch, fd.ty), gnames, args)
+        val rawTy = resolveType(tbl, ctx, scratch, fd.ty)
+        val fty = substituteTyParamsOwned(rawTy, gnames, ownersOfKey(gnames, od.name), args)
         match sendViolationAt(tbl, bounds, seen, fty, depth + 1) {
           case None -> ()
           case Some(why) -> return Some(value = "field '" + fd.name + "' of '" + name + "' is not sendable: " + why)
@@ -310,7 +311,7 @@ func sendUnionViolation(
   for uc in ud.cases {
     val ftypes = unionCaseFieldTypes(tbl, scratch, uc, ud.name, gnames, sym.originPackage)
     for ft in ftypes {
-      match sendViolationAt(tbl, bounds, seen, substituteTyParams(ft, gnames, args), depth + 1) {
+      match sendViolationAt(tbl, bounds, seen, substituteTyParamsOwned(ft, gnames, ownersOfKey(gnames, ud.name), args), depth + 1) {
         case None -> ()
         case Some(why) -> return Some(value = "case '" + uc.name + "' of '" + name + "' is not sendable: " + why)
       }

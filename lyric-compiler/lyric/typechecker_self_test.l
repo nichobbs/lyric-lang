@@ -621,6 +621,20 @@ test "a method with its own parameter on a generic record" {
   assertEqualInt(errorCount(parseCheck(src)), 0, "owner: Box[T].map[U] instantiates T and U separately")
 }
 
+test "a method's own parameter is not replaced by a same-named receiver argument" {
+  val src = "package P\nrecord Box[T] {\n  value: T\n  func pass[T](x: in T): T = x\n}\nfunc g(b: in Box[Int]): String {\n  b.pass(\"a\")\n}\n"
+  val cr = parseCheck(src)
+  assertEqualInt(diagCount(cr), 0, "owner: Box[Int].pass[T] binds its own T to String")
+}
+
+test "an interface method's own parameter is not replaced by the impl's interface argument" {
+  val src = "package P\ninterface Echo[T] {\n  func echo[T](x: in T): T\n}\nrecord R {}\nimpl Echo[Int] for R {\n  func echo[T](x: in T): T = x\n}\n"
+  val cr = parseCheck(src)
+  // T0217 (no impls of generic interfaces yet, #7791) is expected; the
+  // signatures must still be compared under their own binders.
+  assertTrue(countCodeIn(cr.diagnostics, "T0106") == 0, "owner: Echo[Int] keeps the method's T: " + diagCodesOf(cr))
+}
+
 // #2228: a generic that occurs in multiple parameter positions resolves
 // consistently — `pick(a: T, b: T): T` called with two `Int`s returns `Int`,
 // so a `String` binding mismatches (T0060).  (When the occurrences disagree the
@@ -15869,12 +15883,19 @@ test "an extern alias of the host string type constructs a String; without a hos
   )
 }
 
-test "a type the host cannot locate leaves an extern assignment unchecked" {
+test "a type the host cannot locate leaves an extern assignment unchecked and warns T0271 once" {
   val head = externHierarchyHead() + "extern type JMystery = \"com.example.Mystery\"\n"
-  assertEqual(
-    diagCodesOf(parseCheckWithHost(head + "func f(m: in JMystery): JInputStream {\n  m\n}\n")),
-    "",
-    "no verdict from the host means no diagnostic"
+  val cr = parseCheckWithHost(
+    head + "func f(m: in JMystery): JInputStream {\n  m\n}\nfunc g(m: in JMystery): JInputStream {\n  m\n}\n"
+  )
+  assertEqualInt(errorCount(cr), 0, "no verdict from the host is no error: " + diagCodesOf(cr))
+  assertEqualInt(countCodeIn(cr.diagnostics, "T0271"), 1, "one warning for the type: " + diagCodesOf(cr))
+  assertEqualInt(diagCount(cr), 1, "and nothing else: " + diagCodesOf(cr))
+  val known = parseCheckWithHost(head + "func f(a: in JBytes): JInputStream {\n  a\n}\n")
+  assertEqualInt(
+    countCodeIn(known.diagnostics, "T0271"),
+    0,
+    "a readable hierarchy does not warn: " + diagCodesOf(known)
   )
 }
 
@@ -16574,4 +16595,63 @@ test "a type pattern that needs a run-time type argument test is T0269" {
   assertEqualInt(countDiagCode(own, "T0269"), 0, "the scrutinee's own type: " + diagCodesOf(own))
   val plain = parseCheck(head + "func f(x: in G): String { match x { case r is R -> \"r\"  case _ -> \"\" } }\n")
   assertEqualInt(countDiagCode(plain, "T0269"), 0, "a type with no arguments: " + diagCodesOf(plain))
+  val nullable = parseCheck(
+    head + "func f(x: in G?): String { match x { case b is Box[String] -> b.v  case _ -> \"\" } }\n"
+  )
+  assertEqualInt(countDiagCode(nullable, "T0269"), 1, "a nullable interface: " + diagCodesOf(nullable))
+  val ownNullable = parseCheck(
+    head +
+      "func f(x: in Box[String]?): String { match x { case b is Box[String] -> b.v  case _ -> \"\" } }\n"
+  )
+  assertEqualInt(countDiagCode(ownNullable, "T0269"), 0, "a nullable of the tested type: " + diagCodesOf(ownNullable))
+}
+
+// #10530: a generic alias's parameters are bound in its target and replaced by the arguments written.
+test "a generic alias stands for its target with the arguments written (#10530)" {
+  val src = "package P\n" + "record Box[T] { v: T }\n" + "alias B[T] = Box[T]\n" + "alias Sw[A, C] = Box[C]\n" +
+    "alias Id[T] = T\n" +
+    "func f(c: in B[Int]): Int = c.v\n" +
+    "func g(c: in Sw[Int, String]): String = c.v\n" +
+    "func h(x: in Id[Int]): Int = x\n"
+  val ds = parseCheck(src).diagnostics
+  assertEqualInt(countCodeIn(ds, "T0010"), 0, "alias parameters are bound")
+  assertEqualInt(countCodeIn(ds, "T0043"), 0, "members have the substituted types")
+}
+
+test "a generic alias argument is checked against the value (#10530)" {
+  val src = "package P\n" + "record Box[T] { v: T }\n" + "alias B[T] = Box[T]\n" + "func main(): Int {\n" +
+    "  val x: B[Int] = Box(v = \"s\")\n" +
+    "  0\n" +
+    "}\n"
+  assertTrue(hasDiagCode(parseCheck(src), "T0060"), "B[Int] is Box[Int]")
+}
+
+test "a generic alias with the wrong number of arguments is T0270 (#10530)" {
+  val src = "package P\n" + "record Box[T] { v: T }\n" + "alias B[T] = Box[T]\n" +
+    "func f(c: in B[Int, String]): Unit = ()\n"
+  assertTrue(hasDiagCode(parseCheck(src), "T0270"), "one parameter, two arguments")
+}
+
+test "a generic alias written with no arguments is T0270 (#10530)" {
+  val src = "package P\n" + "record Box[T] { v: T }\n" + "alias B[T] = Box[T]\n" + "func f(c: in B): Unit = ()\n"
+  assertTrue(hasDiagCode(parseCheck(src), "T0270"), "one parameter, no arguments")
+}
+
+test "a generic alias of a generic alias passes its arguments on (#10530)" {
+  val src = "package P\n" + "record Box[T] { v: T }\n" + "alias B[T] = Box[T]\n" + "alias C[T] = B[T]\n" +
+    "func f(c: in C[Int]): Int = c.v\n"
+  val cr = parseCheck(src)
+  assertEqualInt(errorCount(cr), 0, "C[Int] is Box[Int]: " + diagCodesOf(cr))
+}
+
+test "a selectively imported generic alias stands for its target (#10530)" {
+  val lib = genEachPackage("package Lib\npub record Box[T] { v: T }\npub alias B[T] = Box[T]\n", "Lib")
+  val src = "package App\nimport Lib.{B}\nfunc f(c: in B[Int]): Int = c.v\n"
+  val ok = checkWithImportedPackages(parse(src).file, lib)
+  assertEqualInt(errorCount(ok), 0, "B[Int] is Lib's Box[Int]: " + diagCodesOf(ok))
+  val bad = checkWithImportedPackages(
+    parse("package App\nimport Lib.{B}\nfunc f(c: in B[Int]): String = c.v\n").file,
+    lib
+  )
+  assertTrue(errorCount(bad) > 0, "the member has the substituted type: " + diagCodesOf(bad))
 }

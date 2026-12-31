@@ -1381,10 +1381,11 @@ pub func pipePrepareForCheckIn(
   if hasErrorDiagnostic(diags) {
     return CheckReadyFile(file = f, diagnostics = diags)
   }
+  val expanded = expandOwnGenericImplAliases(idRes.file)
   // An `impl` of a local interface for another package's type gets its adapter
   // on the managed targets (#10456); after the interface's defaults have been
   // copied into the `impl`, so the adapter forwards those too.
-  val adapted = if runStubbable { ImplAdapters.adapterRewriteFile(idRes.file) } else { idRes.file }
+  val adapted = if runStubbable { ImplAdapters.adapterRewriteFile(expanded) } else { expanded }
   // Record/opaque `invariant:` construction checkers (#7222): synthesized
   // before type checking so they are checked, and exported, like any
   // function of the declaring package.
@@ -1425,16 +1426,18 @@ pub func canonicalImplTargets(file: in SourceFile, importedPkgs: in List[Importe
     }
   }
   val ownTypes = declaredTypeNames(file)
+  val generics = genericAliases(file, importedPkgs, ownTypes, Some(value = ctx))
   val items: List[Item] = newList()
   for it in file.items {
     match it.kind {
       case IImpl(decl) -> {
-        val target = match decl.target.kind {
+        val written = expandedGenericAlias(generics, decl.target)
+        val target = match written.kind {
           case TRef(path) -> match expandedImplAlias(ctx, raw, ownTypes, path) {
-            case Some(t) -> decl.target.copy(kind = t.kind)
-            case None -> decl.target
+            case Some(t) -> written.copy(kind = t.kind)
+            case None -> written
           }
-          case _ -> decl.target
+          case _ -> written
         }
         val iface = match expandedImplAlias(ctx, raw, ownTypes, decl.iface.head) {
           case Some(t) -> match t.kind { case TRef(path) -> decl.iface.copy(head = path); case _ -> decl.iface }
@@ -1500,6 +1503,133 @@ func expandedImplAlias(
     steps = steps + 1
   }
   None
+}
+
+/// The generic aliases `file` can name an `impl` target through (#10516), keyed as written: its own, bare and with its
+/// package, and the `pub` ones of the packages it imports, with theirs.  An imported alias's right-hand side is spelled
+/// for `file` (through `ctx`), which need not import the names it was written with.
+func genericAliases(
+  file: in SourceFile,
+  importedPkgs: in List[ImportedPackage],
+  ownTypes: in List[String],
+  ctx: in Option[Resolve.ResolverContext],
+): Map[String, TypeAliasDecl] {
+  val found: Map[String, TypeAliasDecl] = newMap()
+  val pkg = modulePathJoin(file.packageDecl.path.segments)
+  for it in file.items {
+    match it.kind {
+      case ITypeAlias(d) -> if isSome(d.generics) { found.add(d.name, d); found.add(pkg + "." + d.name, d) }
+      case _ -> ()
+    }
+  }
+  for ip in importedPkgs {
+    for it in ip.items {
+      match it.kind {
+        case ITypeAlias(d) -> if isSome(d.generics) and isSome(it.visibility) {
+          val spelled = spelledImportedAlias(ctx, ip.name, d)
+          found.add(ip.name + "." + d.name, spelled)
+          if not ownTypes.contains(d.name) and not found.containsKey(d.name) {
+            found.add(d.name, spelled)
+          }
+        }
+        case _ -> ()
+      }
+    }
+  }
+  found
+}
+
+func spelledImportedAlias(
+  ctx: in Option[Resolve.ResolverContext], pkg: in String, decl: in TypeAliasDecl
+): TypeAliasDecl {
+  val params: List[String] = newList()
+  match decl.generics {
+    case Some(g) -> {
+      for p in g.params {
+        match p {
+          case GPType(name, _) -> params.add(name)
+          case GPValue(name, _, _) -> params.add(name)
+        }
+      }
+    }
+    case None -> ()
+  }
+  match ctx {
+    case Some(c) -> decl.copy(rhs = Resolve.spelledGenericAliasTarget(c, c.scopes[0], pkg, params, decl.rhs))
+    case None -> decl
+  }
+}
+
+// What the alias `decl` stands for where it is written with `args`: its right-hand side with its parameters replaced by
+// the arguments.  None when the arguments do not fit the parameters, which the checker reports.
+func aliasedWith(decl: in TypeAliasDecl, args: in List[TypeArg]): Option[TypeExpr] {
+  val params = match decl.generics { case Some(g) -> g.params; case None -> return None }
+  if params.count != args.count {
+    return None
+  }
+  val types: Map[String, TypeExpr] = newMap()
+  val values: Map[String, Expr] = newMap()
+  var i = 0
+  while i < params.count {
+    match params[i] {
+      case GPType(name, _) -> match args[i] { case TAType(te) -> types.add(name, te); case TAValue(_) -> return None }
+      case GPValue(name, _, _) -> match args[i] {
+        case TAValue(e) -> values.add(name, e)
+        // A bare name as a value argument parses as a type.
+        case TAType(te) -> match te.kind {
+          case TRef(path) -> if path.segments.count == 1 {
+            values.add(name, singleSegPathExpr(path.segments[0], te.span))
+          } else {
+            return None
+          }
+          case _ -> return None
+        }
+      }
+    }
+    i = i + 1
+  }
+  Some(value = substTypeExpr(types, values, decl.rhs))
+}
+
+/// `file` with each `impl` target written through one of the file's own generic aliases replaced by what the alias
+/// stands for (#10516), before the adapters and the backends' signature tables are keyed by the target as written.
+func expandOwnGenericImplAliases(file: in SourceFile): SourceFile {
+  val own = genericAliases(file, newList(), declaredTypeNames(file), None)
+  if own.count == 0 {
+    return file
+  }
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IImpl(decl) -> items.add(
+        it.copy(kind = IImpl(decl = decl.copy(target = expandedGenericAlias(own, decl.target))))
+      )
+      case _ -> items.add(it)
+    }
+  }
+  file.copy(items = items)
+}
+
+/// `te` with the generic aliases it is written through replaced by what they stand for.
+func expandedGenericAlias(aliases: in Map[String, TypeAliasDecl], te: in TypeExpr): TypeExpr {
+  var cur = te
+  var steps = 0
+  // Bounded so a cyclic chain ends; the checker reports the cycle (T0017).
+  while steps < 32 {
+    val next = match cur.kind {
+      case TGenericApp(head, args) -> match mapGet(aliases, modulePathJoin(head.segments)) {
+        case Some(d) -> aliasedWith(d, args)
+        case None -> None
+      }
+      case _ -> None
+    }
+    match next {
+      case Some(t) -> cur = t
+      case None -> return cur
+    }
+    steps = steps + 1
+  }
+  cur
 }
 
 /// The names of the types `file` declares.
@@ -3764,6 +3894,35 @@ pub record TirSource {
   check: CheckResult
 }
 
+// `file` with each header that has no path given the one the build knows: `paths[i]`, else, for the only file of a
+// single-file build, `label` when it names a source file.  A violation message names a construction site's file
+// from it (docs/70 §10.2).
+func withSourcePaths(file: in SourceFile, paths: in List[String], label: in String): SourceFile {
+  val headers: List[FileHeader] = newList()
+  var changed = false
+  var i = 0
+  for h in file.files {
+    var path = h.path
+    if path.length == 0 {
+      if i < paths.count {
+        path = paths[i]
+      } else if i == 0 and label.endsWith(".l") {
+        path = label
+      }
+    }
+    if path != h.path {
+      changed = true
+    }
+    headers.add(h.copy(path = path))
+    i = i + 1
+  }
+  if changed {
+    file.copy(files = headers)
+  } else {
+    file
+  }
+}
+
 /// The source the TIR of `file0` is built from.  The type check records each stringified operand of a structured type
 /// (`showSites`, D282) and synthesises the function that renders it as untyped syntax, so a body built from the checked
 /// file alone has no function to call and no types for the helpers.  When the check recorded any, the operands are passed
@@ -3889,7 +4048,7 @@ pub func pipeCheckFront(
     val pb = pb0.copy(
       host = Some(
         value = TirBuild.ShowHost(
-          file = tirSrc.file,
+          file = withSourcePaths(tirSrc.file, opts.filePaths, opts.pkgLabel),
           symbols = tirSrc.check.symbols,
           recheck = recheck,
           rebuild = { c2: CheckResult, f2: SourceFile ->

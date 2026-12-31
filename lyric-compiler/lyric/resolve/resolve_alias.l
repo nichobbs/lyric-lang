@@ -70,9 +70,21 @@ record TargetSpelling {
   tbl: DeclTable
   scopes: List[FileScope]
   consumer: FileScope
+  // The alias's own type parameters, which name no declaration.
+  params: List[String]
+}
+
+// The spelling of a non-generic alias's target, written in `pkg`'s scope and read from `fsc`.
+func declaringSpelling(ctx: in ResolverContext, fsc: in FileScope, pkg: in String): TargetSpelling {
+  val noParams: List[String] = newList()
+  TargetSpelling(tbl = ctx.tbl, scopes = declaringScopes(ctx, fsc, pkg), consumer = fsc, params = noParams)
 }
 
 func qualifyPath(sp: in TargetSpelling, path: in ModulePath): ModulePath {
+  // A generic alias's own parameter is bound by the alias, not by any scope: never qualify it.
+  if path.segments.count == 1 and sp.params.contains(path.segments[0]) {
+    return path
+  }
   for fsc in sp.scopes {
     match qualifyPathIn(fsc, path) {
       case Some(q) -> return q
@@ -207,7 +219,7 @@ pub func aliasTargetsFor(ctx: in ResolverContext, fsc: in FileScope): Map[String
         case Some(target) -> {
           val own = d.pkg == fsc.pkg
           if (pass == 0) == own and (own or declCrossPackageVisible(d)) {
-            val sp = TargetSpelling(tbl = ctx.tbl, scopes = declaringScopes(ctx, fsc, d.pkg), consumer = fsc)
+            val sp = declaringSpelling(ctx, fsc, d.pkg)
             if own or reachesAliasPackage(fsc, d.pkg) {
               if not targets.containsKey(d.name) {
                 targets.add(d.name, qualifyTypeExpr(sp, target))
@@ -248,7 +260,7 @@ pub func qualifiedAliasTarget(
     if d.pkg == pkg and d.name == name {
       match d.aliasTarget {
         case Some(target) -> if pkg == fsc.pkg or declCrossPackageVisible(d) {
-          val sp = TargetSpelling(tbl = ctx.tbl, scopes = declaringScopes(ctx, fsc, pkg), consumer = fsc)
+          val sp = declaringSpelling(ctx, fsc, pkg)
           return Some(value = qualifyTypeExpr(sp, target))
         }
         case None -> ()
@@ -256,6 +268,19 @@ pub func qualifiedAliasTarget(
     }
   }
   None
+}
+
+/// The right-hand side `target` of a generic alias with parameters `params` that package `pkg` declares, spelled for
+/// `fsc`: a name its imports would read otherwise, or not at all, is qualified with its package (#10516).
+pub func spelledGenericAliasTarget(
+  ctx: in ResolverContext,
+  fsc: in FileScope,
+  pkg: in String,
+  params: in List[String],
+  target: in TypeExpr,
+): TypeExpr {
+  val sp = TargetSpelling(tbl = ctx.tbl, scopes = declaringScopes(ctx, fsc, pkg), consumer = fsc, params = params)
+  qualifyTypeExpr(sp, target)
 }
 
 /// The alias targets the files of `file`'s package can use in a project build

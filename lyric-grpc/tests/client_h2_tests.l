@@ -1131,6 +1131,27 @@ test "server streaming: closeStream cancels the call and wakes a blocked reader"
   stopServer(srv)
 }
 
+// A read that reaches `nextMessage` only after `closeStream` must not look like the server finishing: on a
+// loaded machine the reader thread of the test above can start that late (#10553).
+test "server streaming: a read after closeStream is Cancelled, not a clean end" {
+  val srv = plainServer(
+    { cx: Cx, sid: Int, req: Req -> sendHead(cx, sid, okHead([]), false); sendMsg(cx, sid, bytesOf([1])) }
+  )
+  val ch = openOk(address(srv))
+  match Grpc.openServerStream(ch, "t", "Hang", bytesOf([1]), opts()) {
+    case Err(st) -> assertTrue(false, "open failed: " + st.message)
+    case Ok(stream) -> {
+      Grpc.closeStream(stream)
+      match Grpc.nextMessage(stream) {
+        case Err(st) -> assertEqualInt(codeOf(st), 1, "Cancelled")
+        case Ok(_) -> assertTrue(false, "a closed stream must not read as ended")
+      }
+    }
+  }
+  Grpc.closeChannel(ch)
+  stopServer(srv)
+}
+
 // ─── Deadlines and connection failure ────────────────────────────────────────
 test "a deadline that passes before the reply is DEADLINE_EXCEEDED and the channel is reusable" {
   val srv = plainServer(

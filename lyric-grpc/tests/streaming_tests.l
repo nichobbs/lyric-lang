@@ -408,6 +408,25 @@ test "client streaming: the server sums what the client streams, and the one res
   Grpc.stop(server, 1000)
 }
 
+test "client streaming: a read after closeCall is Cancelled if the call had not ended, END if it had" {
+  val server = startPlain()
+  val ch = openOk(server)
+
+  val open = openCallOk(ch, "Sum", bounded())
+  assertTrue(sendOk(open, repeated(10, 1)), "first")
+  Grpc.closeCall(open)
+  assertEqual(readText(open), "ERR 1 the stream was closed", "closed before the end")
+
+  val done = openCallOk(ch, "Sum", bounded())
+  assertEqual(finishText(done), "0:0", "the call ends on its own")
+  Grpc.closeCall(done)
+  assertEqual(readText(done), "END", "closed after the end")
+
+  Grpc.closeChannel(ch)
+  assertTrue(serverIdle(server), "the server holds no call state")
+  Grpc.stop(server, 1000)
+}
+
 test "client streaming: callClientStreaming sends the messages, half-closes and returns the response" {
   val server = startPlain()
   val ch = openOk(server)

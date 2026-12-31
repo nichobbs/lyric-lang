@@ -785,6 +785,9 @@ pub record SymbolTable {
   /// typed and that are not a callee, keyed by `recordCopySiteKey` plus the
   /// expression form.  `reportSilentTyErrors` reports them (D341).
   silentTyErrorSites: Map[String, SilentTyErrorSite]
+  /// Host types whose supertypes the bridge could not read when an assignment
+  /// from one was accepted, keyed to the first expected host type (T0271).
+  unreadHierarchies: Map[String, String]
   /// Span keys (`recordCopySiteKey`) of the calls whose resolved callee is an
   /// `async func` (not a generator), written by the `ECall` arm from the
   /// signature the call binds to.  A direct call to an async function awaits
@@ -1078,6 +1081,8 @@ pub record UnsolvedCallSite {
 pub record CallParent {
   parentKey: String
   generics: List[String]
+  /// The declarations that bind `generics`, parallel to it.
+  genericOwners: List[String]
   returnTy: Type
   ownTargs: List[Type]
   paramTy: Type
@@ -1249,6 +1254,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     emptyCollectionCtorSites = newMap(),
     calleePositionSites = newMap(),
     silentTyErrorSites = newMap(),
+    unreadHierarchies = newMap(),
     asyncCallSites = newMap(),
     effectCallSites = newMap(),
     mutableModuleVals = newList(),
@@ -1650,12 +1656,22 @@ pub func symTableImplIfaceArgs(pair: in ImplPair, targetArgs: in List[Type]): Li
     return pair.ifaceArgs
   }
   val names: List[String] = newList()
+  val owners: List[String] = newList()
   for ta in pair.targetArgs {
-    names.add(match ta { case TyParam(n, _) -> n; case _ -> "" })
+    match ta {
+      case TyParam(n, o) -> {
+        names.add(n)
+        owners.add(o)
+      }
+      case _ -> {
+        names.add("")
+        owners.add("")
+      }
+    }
   }
   val args: List[Type] = newList()
   for ia in pair.ifaceArgs {
-    args.add(substituteTyParams(ia, names, targetArgs))
+    args.add(substituteTyParamsOwned(ia, names, owners, targetArgs))
   }
   args
 }

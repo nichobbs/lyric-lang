@@ -44,7 +44,7 @@ import Msil.Lowering
 import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Lyric.IfaceItems.{isHiddenExportType}
 import Msil.TirLower as TirLower
-import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl, TTypeDecl, TFieldDecl, TPrimKind, TTypeKind, TExternFuncDecl, HostTypeRef, instantiateTypeDecl, isPipelineHelperName}
+import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl, TTypeDecl, TFieldDecl, TPrimKind, TTypeKind, TExternFuncDecl, HostTypeRef, instantiateTypeDecl, isPipelineHelperName, substSelfTy}
 import Lyric.Tir.Build.{InstanceTypeIndex, indexInstance, indexPackageTable, instanceClassOfType, instanceClassOfNamed, indexRecordedInstance, PackageBuild, DepFuncSig, DepImplSig}
 import Lyric.Tir.Mono.{InstanceInfo}
 import Lyric.Symbols.{SymbolId, DefPathInterner, defPathKeyOf}
@@ -5665,12 +5665,29 @@ func typeMemberSig(
     if m.name == name and m.params.count == paramCount {
       val ps: List[Ty] = newList()
       for mp in m.params {
-        ps.add(mp.ty)
+        ps.add(ownSelfTy(h.decl, mp.ty))
       }
-      return MemberSig(sig = DeclSig(params = ps, ret = m.ret), vars = h.vars)
+      return MemberSig(sig = DeclSig(params = ps, ret = ownSelfTy(h.decl, m.ret)), vars = h.vars)
     }
   }
   implMemberSig(cctx, pkgName, owner, name, paramCount)
+}
+
+/// `t` with `Self` in a record's or protected type's own member read as the type itself, as its body types it (#10547).
+/// An interface's `Self` stays: its slot is `object` at any depth.
+func ownSelfTy(decl: in TTypeDecl, t: in Ty): Ty {
+  match decl.kind {
+    case TdInterface -> t
+    case _ -> {
+      val args: List[Ty] = newList()
+      var i = 0
+      while i < decl.typeParams.count {
+        args.add(TParam(owner = decl.sym, index = i))
+        i = i + 1
+      }
+      substSelfTy(t, decl.sym, TNamed(sym = decl.sym, args = args))
+    }
+  }
 }
 
 /// `t`, or a type that is `object` in a signature when the source spells it `Self`: the typed IR names the implementing
@@ -23054,30 +23071,17 @@ func protectedImplForValidationMsil(decl: in ImplDecl, file: in SourceFile): Imp
 // the record's method list, producing a new `MRecord`.  The original record
 // is left untouched.
 pub func injectImplMethodsIntoRecord(cctx: in CodegenCtx, rec: in MRecord, targetFqn: in String): MRecord {
-  val mergedMethods: List[MFunc] = newList()
-  var bi = 0
-  while bi < rec.methods.count {
-    mergedMethods.add(rec.methods[bi])
-    bi = bi + 1
+  val merged: List[MFunc] = newList()
+  for m in rec.methods {
+    merged.add(m)
   }
-  var ei = 0
-  while ei < cctx.implEntries.count {
-    val implEntry = cctx.implEntries[ei]
-    if implEntry.targetTypeName == targetFqn {
-      var mi = 0
-      while mi < implEntry.methods.count {
-        mergedMethods.add(implEntry.methods[mi])
-        mi = mi + 1
-      }
-    }
-    ei = ei + 1
-  }
+  addImplMethodsMsil(cctx, merged, targetFqn)
   MRecord(
     className = rec.className,
     namespace = rec.namespace,
     baseClass = rec.baseClass,
     fields = rec.fields,
-    methods = mergedMethods,
+    methods = merged,
     useDefaultCtor = rec.useDefaultCtor,
     generics = rec.generics
   )
@@ -23101,13 +23105,7 @@ pub func injectImplMethodsIntoUnion(cctx: in CodegenCtx, u: in MUnion, targetFqn
   for m in u.methods {
     merged.add(m)
   }
-  for implEntry in cctx.implEntries {
-    if implEntry.targetTypeName == targetFqn {
-      for m in implEntry.methods {
-        merged.add(m)
-      }
-    }
-  }
+  addImplMethodsMsil(cctx, merged, targetFqn)
   MUnion(baseName = u.baseName, namespace = u.namespace, cases = u.cases, methods = merged, generics = u.generics)
 }
 

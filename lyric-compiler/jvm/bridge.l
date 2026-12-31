@@ -2300,6 +2300,27 @@ func callsiteEntryMethods(members: in List[RecordMember]): List[RecordMember] {
   res
 }
 
+// Register the `impl` members of the checked file `file` that have no signature yet (#10516).  The registry is
+// built from the files before the middle end, where a target written through a generic alias another package declares
+// still carries the alias's name; the checked file, which the holder classes are generated from, names the type.
+func addCheckedImplSigs(file: in SourceFile, into: in Map[String, JvmFuncSig], externSeed: in Map[String, String]) {
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IFunc(_) -> ()
+      case _ -> items.add(it)
+    }
+  }
+  val fresh: Map[String, JvmFuncSig] = newMap()
+  collectFileSigsSeeded(file.copy(items = items), fresh, externSeed)
+  for k in mapKeys(fresh) {
+    match mapGet(fresh, k) {
+      case Some(sig) -> if not into.containsKey(k) { into.add(k, sig) }
+      case None -> ()
+    }
+  }
+}
+
 // `file` with only the entry points `Lyric.CallsiteExpand` appends (docs/70 §10.2), and the type aliases their
 // signatures may go through: the pre-middle-end registry has no signature for them, and a caller in another package
 // calls them by key, an `inout` parameter as a place (#10393).  The file's own types are dropped here, so the caller
@@ -4571,6 +4592,18 @@ pub func compileProjectToJarBundledWithRestored(
   )
   // The per-value classes of a protected type (`Ring__V3`, #8149) exist only after the middle end.
   registerJvmProtectedSpecLayouts(headers, uf, caseReg)
+  addCheckedImplSigs(
+    uf,
+    registry,
+    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+  )
+  for m in mids {
+    addCheckedImplSigs(
+      m.file,
+      registry,
+      externSeedForFileCached(m.file, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
+    )
+  }
   // Every package's caller-side entry points (docs/70 §10.2) are registered before any package is generated: a caller
   // is generated before or after its callee, and only the callee's signature says that an `inout` parameter is a place
   // reference (#10393).
