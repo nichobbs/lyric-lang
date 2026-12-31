@@ -10,6 +10,6 @@
 
 `pipeCheckFront` appends the render helpers and, where the target builds covariant instantiations, the conversion helpers (`addSynthesizedHelpers`), and leaves the call sites as written. `lowerShowSites` and `applyCovariantSites` remain for `pipeTirSource`.
 
-Array lowering (`lowerArraySites`) stays: native codegen reads the record field defaults it writes.
+Array lowering (`lowerArraySites`) is out of scope here.
 
 Declaring the helpers from the typed IR, which would remove the items too, belongs to the backends' phase 4 work.
