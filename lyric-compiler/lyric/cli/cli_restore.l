@@ -895,6 +895,20 @@ pub func extractMavenJarPaths(jsonOutput: in String): List[String] {
   paths
 }
 
+// `[maven]` entries with what the restore should say about them.
+record TransitiveMaven {
+  section: Mf.MavenSection
+  notes: List[String]
+}
+
+/// `[nuget]` entries with what `lyric restore` should say about them: version overrides, and dependency
+/// manifests that could not be read.  Collecting prints nothing, so a build that only asks whether a restore
+/// is needed stays quiet (#10590).
+pub record TransitiveNuget {
+  pub entries: List[Mf.NugetEntry]
+  pub notes: List[String]
+}
+
 // The `[maven]` artifacts a JVM build of `manifest` needs: its own entries
 // plus those of every workspace and path dependency it reaches, transitively
 // (docs/38 §4, D073).  A library declares its native boundary once and its
@@ -905,12 +919,13 @@ pub func extractMavenJarPaths(jsonOutput: in String): List[String] {
 // version is reported and ignored.  Repositories are the union of every
 // declaration's; the Java version is the manifest's own.  A registry or git
 // dependency contributes nothing here: it has no local manifest to read.
-func collectTransitiveMaven(manifest: in Mf.Manifest, mfDir: in String): Mf.MavenSection {
+func collectTransitiveMaven(manifest: in Mf.Manifest, mfDir: in String): TransitiveMaven {
   val entries: List[Mf.MavenEntry] = newList()
   val entryOwners: List[String] = newList()
   val repositories: List[String] = newList()
   val rootName = manifest.packageSection.name
-  addMavenDeclarations(manifest, rootName, entries, entryOwners, repositories)
+  val notes: List[String] = newList()
+  addMavenDeclarations(manifest, rootName, entries, entryOwners, repositories, notes)
   val wsCtx: Option[Ws.WorkspaceContext] = Ws.findWorkspaceRoot(mfDir)
   val lf = lockFileOf(mfDir, wsCtx)
   val visited: List[String] = newList()
@@ -921,23 +936,46 @@ func collectTransitiveMaven(manifest: in Mf.Manifest, mfDir: in String): Mf.Mave
   while qi < queue.count {
     val depDir = queue[qi]
     qi += 1
-    val depToml = Path.join(depDir, "lyric.toml")
-    match File.readText(depToml) {
-      case Err(_) -> ()
-      case Ok(depText) -> match Mf.parseManifest(depText, depToml) {
-        case Err(_) -> ()
-        case Ok(depMf) -> {
-          addMavenDeclarations(depMf, depMf.packageSection.name, entries, entryOwners, repositories)
-          enqueueLocalDeps(depMf, depDir, wsCtx, lf, visited, queue)
-        }
+    match dependencyManifest(depDir, "[maven]", notes) {
+      case Some(depMf) -> {
+        addMavenDeclarations(depMf, depMf.packageSection.name, entries, entryOwners, repositories, notes)
+        enqueueLocalDeps(depMf, depDir, wsCtx, lf, visited, queue)
       }
+      case None -> ()
     }
   }
   if repositories.count == 0 {
     repositories.add("central")
   }
   val javaVersion = match manifest.maven { case Some(m) -> m.javaVersion; case None -> None }
-  Mf.MavenSection(entries = entries, repositories = repositories, javaVersion = javaVersion)
+  TransitiveMaven(
+    section = Mf.MavenSection(entries = entries, repositories = repositories, javaVersion = javaVersion),
+    notes = notes
+  )
+}
+
+// The manifest of the local dependency at `depDir`, or `None` with a warning in `notes`: its `table` entries are
+// then missing from the restore.
+func dependencyManifest(depDir: in String, table: in String, notes: in List[String]): Option[Mf.Manifest] {
+  val depToml = Path.join(depDir, "lyric.toml")
+  match File.readText(depToml) {
+    case Err(e) -> {
+      notes.add(unreadDependencyWarning(depToml, IOError.message(e), table))
+      None
+    }
+    case Ok(depText) -> match Mf.parseManifest(depText, depToml) {
+      case Err(e) -> {
+        notes.add(unreadDependencyWarning(depToml, Mf.ManifestError.message(e), table))
+        None
+      }
+      case Ok(depMf) -> Some(value = depMf)
+    }
+  }
+}
+
+func unreadDependencyWarning(path: in String, reason: in String, table: in String): String {
+  "restore: warning: cannot read the dependency manifest " + path + " (" + reason + "); its " + table +
+    " entries and those of its dependencies are not included"
 }
 
 func addMavenDeclarations(
@@ -946,6 +984,7 @@ func addMavenDeclarations(
   entries: in List[Mf.MavenEntry],
   entryOwners: in List[String],
   repositories: in List[String],
+  notes: in List[String],
 ): Unit {
   match mf.maven {
     case None -> ()
@@ -963,7 +1002,7 @@ func addMavenDeclarations(
           entries.add(e)
           entryOwners.add(owner)
         } else if entries[existing].version != e.version {
-          Console.println(
+          notes.add(
             "restore: note: " + e.group + ":" + e.artifact + " " + e.version + " (from " + owner + ") overridden by " +
               entries[existing].version +
               " (from " +
@@ -992,10 +1031,11 @@ func addMavenDeclarations(
 // mediated as `collectTransitiveMaven` mediates `[maven]`: the nearest
 // declaration of a package id wins (ids compare without case), and a farther
 // one naming another version is reported and ignored.
-func collectTransitiveNuget(manifest: in Mf.Manifest, mfDir: in String): List[Mf.NugetEntry] {
+pub func collectTransitiveNuget(manifest: in Mf.Manifest, mfDir: in String): TransitiveNuget {
   val entries: List[Mf.NugetEntry] = newList()
   val entryOwners: List[String] = newList()
-  addNugetDeclarations(manifest, manifest.packageSection.name, entries, entryOwners)
+  val notes: List[String] = newList()
+  addNugetDeclarations(manifest, manifest.packageSection.name, entries, entryOwners, notes)
   val wsCtx: Option[Ws.WorkspaceContext] = Ws.findWorkspaceRoot(mfDir)
   val lf = lockFileOf(mfDir, wsCtx)
   val visited: List[String] = newList()
@@ -1006,19 +1046,15 @@ func collectTransitiveNuget(manifest: in Mf.Manifest, mfDir: in String): List[Mf
   while qi < queue.count {
     val depDir = queue[qi]
     qi += 1
-    val depToml = Path.join(depDir, "lyric.toml")
-    match File.readText(depToml) {
-      case Err(_) -> ()
-      case Ok(depText) -> match Mf.parseManifest(depText, depToml) {
-        case Err(_) -> ()
-        case Ok(depMf) -> {
-          addNugetDeclarations(depMf, depMf.packageSection.name, entries, entryOwners)
-          enqueueLocalDeps(depMf, depDir, wsCtx, lf, visited, queue)
-        }
+    match dependencyManifest(depDir, "[nuget]", notes) {
+      case Some(depMf) -> {
+        addNugetDeclarations(depMf, depMf.packageSection.name, entries, entryOwners, notes)
+        enqueueLocalDeps(depMf, depDir, wsCtx, lf, visited, queue)
       }
+      case None -> ()
     }
   }
-  entries
+  TransitiveNuget(entries = entries, notes = notes)
 }
 
 func addNugetDeclarations(
@@ -1026,6 +1062,7 @@ func addNugetDeclarations(
   owner: in String,
   entries: in List[Mf.NugetEntry],
   entryOwners: in List[String],
+  notes: in List[String],
 ): Unit {
   match mf.nuget {
     case None -> ()
@@ -1043,7 +1080,7 @@ func addNugetDeclarations(
           entries.add(e)
           entryOwners.add(owner)
         } else if entries[existing].version != e.version {
-          Console.println(
+          notes.add(
             "restore: note: " + e.name + " " + e.version + " (from " + owner + ") overridden by " + entries[existing].version +
               " (from " +
               entryOwners[existing] +
@@ -1120,7 +1157,11 @@ func enqueueLocalDeps(
 // <mfDir>/target/restore/jvm-classpath.txt (one path per line).
 // Returns 0 on success, 1 on error.  No-op when nothing declares [maven].
 func restoreMavenJars(manifest: in Mf.Manifest, mfDir: in String): Int {
-  val maven = collectTransitiveMaven(manifest, mfDir)
+  val collected = collectTransitiveMaven(manifest, mfDir)
+  for note in collected.notes {
+    Console.println(note)
+  }
+  val maven = collected.section
   if maven.entries.count == 0 {
     return 0
   }
@@ -1960,7 +2001,11 @@ func restoreDependencies(
   }
 
   // Run `dotnet restore` for registry and [nuget] deps.
-  val nugetEntries = collectTransitiveNuget(manifest, mfDir)
+  val collectedNuget = collectTransitiveNuget(manifest, mfDir)
+  for note in collectedNuget.notes {
+    Console.println(note)
+  }
+  val nugetEntries = collectedNuget.entries
   val nugetCount = nugetEntries.count
   var registryCount = 0
   var ri = 0
