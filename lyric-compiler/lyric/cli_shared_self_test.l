@@ -1262,3 +1262,37 @@ test "nugetAssetsNeedRestore: an entry declared by a path dependency" {
   writeAssets(appDir, "\"Widget\":{\"target\":\"Package\",\"version\":\"[1.0.0, )\"}")
   assert(not Cli.nugetAssetsNeedRestore(appDir, manifest), "restored")
 }
+
+// W0045 (#9068): a `@test_module` under `tests/` that the manifest does not name is reported.
+test "unlistedTestModules: reports only the test modules nothing names" {
+  val root = freshTempDir("unlisted-tests")
+  defer {
+    cleanup(root)
+  }
+  val tests = Path.join(root, "tests")
+  val nested = Path.join(tests, "nested")
+  val own = Path.join(tests, "project")
+  for dir in [tests, nested, own] {
+    match File.createDir(dir) {
+      case Ok(_) -> ()
+      case Err(e) -> panic("cannot create " + dir + ": " + IOError.message(e))
+    }
+  }
+  writeFileOrPanic(Path.join(tests, "listed.l"), "@test_module\npackage Listed\n")
+  writeFileOrPanic(Path.join(tests, "helper.l"), "package Helper\n")
+  writeFileOrPanic(Path.join(tests, "extra.l"), "@test_module\npackage Extra\n")
+  writeFileOrPanic(Path.join(nested, "deep.l"), "@test_module\npackage Deep\n")
+  writeFileOrPanic(Path.join(own, "lyric.toml"), "[package]\nname = \"O\"\nversion = \"0.1.0\"\n")
+  writeFileOrPanic(Path.join(own, "own.l"), "@test_module\npackage Own\n")
+  val text = "[package]\nname = \"P\"\nversion = \"0.1.0\"\n[project]\nname = \"P\"\noutput = \"single\"\n" +
+    "[project.packages]\n\"P\" = \"src\"\n[project.tests]\n\"Listed\" = \"tests/listed.l\"\n"
+  val manifest = match Mf.parseManifest(text, "lyric.toml") {
+    case Ok(m) -> m
+    case Err(e) -> panic(Mf.ManifestError.message(e))
+  }
+  val proj = match manifest.project { case Some(p) -> p; case None -> panic("no [project]") }
+  val found = Cli.unlistedTestModules(proj, root)
+  assertEqualInt(found.count, 2, "extra.l and nested/deep.l")
+  assert(found[0].endsWith("extra.l"))
+  assert(found[1].endsWith("deep.l"))
+}
