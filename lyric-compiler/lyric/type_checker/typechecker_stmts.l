@@ -362,7 +362,7 @@ func checkStatementHere(
             diag.add(
               errorDiagnostic(
                 "T0060",
-                "val binding declared as " + renderTypeExpr(te, declT) + " but initialiser " +
+                "val binding declared as " + renderTypeExpr(tbl, te, declT) + " but initialiser " +
                   hasTypeOrEmptyLiteral(initType, init) +
                   typeMismatchHint(tbl, declT, initType),
                 stmt.span
@@ -405,7 +405,7 @@ func checkStatementHere(
                 diag.add(
                   errorDiagnostic(
                     "T0061",
-                    "var binding declared as " + renderTypeExpr(te, declT) + " but initialiser " +
+                    "var binding declared as " + renderTypeExpr(tbl, te, declT) + " but initialiser " +
                       hasTypeOrEmptyLiteral(initType, initE) +
                       typeMismatchHint(tbl, declT, initType),
                     stmt.span
@@ -441,7 +441,7 @@ func checkStatementHere(
             diag.add(
               errorDiagnostic(
                 "T0062",
-                "let binding declared as " + renderTypeExpr(te, declT) + " but initialiser " +
+                "let binding declared as " + renderTypeExpr(tbl, te, declT) + " but initialiser " +
                   hasTypeOrEmptyLiteral(initType, init) +
                   typeMismatchHint(tbl, declT, initType),
                 stmt.span
@@ -594,7 +594,7 @@ func checkStatementHere(
           diag.add(
             errorDiagnostic(
               "T0064",
-              "return without value but enclosing function returns " + renderOptTypeExpr(returnTyExpr, returnTy),
+              "return without value but enclosing function returns " + renderOptTypeExpr(tbl, returnTyExpr, returnTy),
               stmt.span
             )
           )
@@ -621,7 +621,7 @@ func checkStatementHere(
             errorDiagnostic(
               "T0065",
               "returned value " + ofTypeOrEmptyLiteral(t, e) + " does not match declared return type " +
-                renderOptTypeExpr(returnTyExpr, returnTy) +
+                renderOptTypeExpr(tbl, returnTyExpr, returnTy) +
                 typeMismatchHint(tbl, returnTy, t),
               stmt.span
             )
@@ -1839,7 +1839,7 @@ func checkFunctionBodyAt(
   // checks against; render the two together once, reused by every
   // declared-return-type diagnostic below instead of re-deriving it per site.
   val declaredReturnTyStr = match fn.ret {
-    case Some(rte) -> renderTypeExpr(rte, sig.returnTy)
+    case Some(rte) -> renderTypeExpr(tbl, rte, sig.returnTy)
     case None -> renderType(sig.returnTy)
   }
   // A value generic parameter (`N: Nat`) is an `Int` constant in the body;

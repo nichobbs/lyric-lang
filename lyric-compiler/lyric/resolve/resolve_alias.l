@@ -179,7 +179,7 @@ func qualifyTypeExpr(sp: in TargetSpelling, te: in TypeExpr): TypeExpr {
     case TParen(inner) -> TParen(inner = qualifyTypeExpr(sp, inner))
     case other -> other
   }
-  TypeExpr(kind = kind, span = te.span, aliasName = te.aliasName)
+  TypeExpr(kind = kind, span = te.span)
 }
 
 // The scopes an alias target of package `pkg` resolves in: the consuming file's

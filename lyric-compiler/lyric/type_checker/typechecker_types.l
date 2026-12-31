@@ -527,34 +527,44 @@ pub func renderType(t: in Type): String {
 }
 
 // #6418: the SOLE alias-aware type-name renderer. `alias` is fully
-// transparent to the type system (checked structurally as `Type`, which
-// carries no alias identity at all — see `docs/03-decision-log.md`
-// D-progress-765), so this is display-only: it never affects pass/fail,
-// only how a diagnostic spells a type name. Call sites reach it only where
-// the ORIGINAL annotation `TypeExpr` (post `Lyric.TypeAliasResolve`, so
-// `te.aliasName` is `Some` exactly when the user wrote an alias name here)
-// and its resolved `Type` are already co-located in scope — threading
-// `TypeExpr` provenance through the checker's internal signature registries
-// (`ResolvedParam`/`ResolvedSignature`, which persist only `Type`) to reach
-// every OTHER `renderType` call site (call-argument mismatches against a
-// registered function signature, in particular) is out of scope here; see
-// D-progress-765 for the covered vs. deferred diagnostic list. Every call
-// site funnels through this one function rather than hand-building
-// `"X (aka Y)"` per diagnostic, so the rendering shape stays uniform.
-pub func renderTypeExpr(te: in TypeExpr, t: in Type): String {
-  match te.aliasName {
+// transparent to the type system (`Type` carries no alias identity), so this
+// is display-only: it never affects pass/fail, only how a diagnostic spells a
+// type name.  Call sites reach it only where the ORIGINAL annotation
+// `TypeExpr` and its resolved `Type` are already co-located; see D-progress-765
+// for the covered and deferred diagnostics.
+pub func renderTypeExpr(tbl: in SymbolTable, te: in TypeExpr, t: in Type): String {
+  match writtenAlias(tbl, te, t) {
     case Some(nm) -> nm + " (aka " + renderType(t) + ")"
     case None -> renderType(t)
   }
 }
 
+// The alias `te` names at its head, unless a type parameter of that name hides it.
+func writtenAlias(tbl: in SymbolTable, te: in TypeExpr, t: in Type): Option[String] {
+  val name = match te.kind {
+    case TRef(path) -> if path.segments.count == 1 { path.segments[0] } else { return None }
+    case TGenericApp(head, _) -> if head.segments.count == 1 { head.segments[0] } else { return None }
+    case _ -> return None
+  }
+  match t {
+    case TyParam(n, _) -> if n == name { return None }
+    case _ -> ()
+  }
+  match symTableTryFindOne(tbl, name) {
+    case Some(sym) -> match sym.kind {
+      case DKTypeAlias(_) -> Some(value = name)
+      case _ -> None
+    }
+    case None -> None
+  }
+}
+
 // #6467: `renderTypeExpr`'s `Option[TypeExpr]`-aware counterpart, for call
 // sites (like `checkStatement`'s `returnTyExpr` thread) that carry the
-// originating annotation only optionally — `None` when no source `TypeExpr`
-// is co-located with `t` (e.g. a synthetic scope with no enclosing function).
-pub func renderOptTypeExpr(teOpt: in Option[TypeExpr], t: in Type): String {
+// originating annotation only optionally.
+pub func renderOptTypeExpr(tbl: in SymbolTable, teOpt: in Option[TypeExpr], t: in Type): String {
   match teOpt {
-    case Some(te) -> renderTypeExpr(te, t)
+    case Some(te) -> renderTypeExpr(tbl, te, t)
     case None -> renderType(t)
   }
 }

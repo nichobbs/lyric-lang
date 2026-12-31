@@ -14,7 +14,6 @@ import Lyric.Resolve.{renumberNodeIds, nodeIdsOf}
 import Lyric.TypeChecker
 import Lyric.Pipeline
 import Lyric.PackageMerge as PM
-import Lyric.TypeAliasResolve as TAR
 import Lyric.BareFuncRef as BFR
 import Lyric.Weaver as Weaver
 import Lyric.WireExpand as WE
@@ -120,21 +119,6 @@ func diagMessageFor(cr: in CheckResult, code: in String): String {
     i = i + 1
   }
   ""
-}
-
-// #6418: mirrors the real per-target pipeline's alias-resolution step
-// (`Msil.Bridge.resolveTypeAliasesMsil` and the JVM bridge,
-// both `Lyric.TypeAliasResolve.resolveAliasesInFile` over
-// `Lyric.BareFuncRef.collectFuncAliasTargets`), so a checker-level test can
-// observe its effect. Plain `parseCheck` alone runs only the checker's OWN
-// independent `DKTypeAlias` symbol-table resolution — correct for pass/fail
-// (the language reference's "alias is fully transparent" guarantee), but it
-// never stamps `TypeExpr.aliasName`, so a display-name assertion needs this
-// wrapper instead.
-func parseCheckAliasResolved(src: in String): CheckResult {
-  val pr = parse(src)
-  val resolved = TAR.resolveAliasesInFile(BFR.collectFuncAliasTargets(pr.file), pr.file)
-  check(resolved)
 }
 
 // #7665: `slice[T].toList()`'s result type must always be the genuine
@@ -1265,31 +1249,16 @@ test "cyclic imported alias is rejected and leaves the caller's scope" {
 // only `Type`, not the originating `TypeExpr`).
 test "T0070 return-type mismatch names the alias the user wrote (#6418)" {
   val src = "package P\nalias Meters = Long\nfunc f(): Meters {\n  \"oops\"\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0070")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "T0070 message names the alias: " + m)
 }
 
 test "T0060 val-binding mismatch names the alias the user wrote (#6418)" {
   val src = "package P\nalias UserId = Int\nfunc f(): Unit {\n  val u: UserId = \"nope\"\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0060")
   assertTrue(Str.contains(m, "UserId (aka Int)"), "T0060 message names the alias: " + m)
-}
-
-// Without the alias-resolve pre-pass, the checker's own independent
-// `DKTypeAlias` lookup still resolves `Meters` correctly for pass/fail, but
-// `TypeExpr.aliasName` is never stamped — pin that `renderTypeExpr` degrades
-// safely to the bare underlying name (no "aka") instead of rendering
-// inconsistently across code paths that do vs. don't run the pre-pass.
-test "T0070 without the alias-resolve pre-pass falls back to the underlying type name (#6418)" {
-  val src = "package P\nalias Meters = Long\nfunc f(): Meters {\n  \"oops\"\n}\n"
-  val cr = parseCheck(src)
-  val m = diagMessageFor(cr, "T0070")
-  assertTrue(
-    Str.contains(m, "Long") and not Str.contains(m, "aka"),
-    "no pre-pass: bare underlying name, no \"aka\": " + m
-  )
 }
 
 test "multiple items no error" {
@@ -7003,7 +6972,7 @@ test "call-style access to the same unrelated local-opaque UFCS function still c
 // top-level block.
 test "T0065 early-return mismatch names the alias the user wrote (#6467)" {
   val src = "package P\nalias Meters = Long\nfunc f(b: in Bool): Meters {\n  if b {\n    return \"oops\"\n  }\n  return 0i64\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0065")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "T0065 message names the alias: " + m)
 }
@@ -7012,7 +6981,7 @@ test "T0065 early-return mismatch names the alias the user wrote (#6467)" {
 // mismatch renders unchanged (bare type name, no "aka").
 test "T0065 early-return mismatch with no alias renders unchanged (#6467)" {
   val src = "package P\nfunc f(b: in Bool): Long {\n  if b {\n    return \"oops\"\n  }\n  return 0i64\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0065")
   assertTrue(Str.contains(m, "Long") and not Str.contains(m, "aka"), "T0065 message has no alias: " + m)
 }
@@ -7021,7 +6990,7 @@ test "T0065 early-return mismatch with no alias renders unchanged (#6467)" {
 // thread as T0065 — cover it too so both SReturn arms are pinned.
 test "T0064 return-without-value mismatch names the alias the user wrote (#6467)" {
   val src = "package P\nalias Meters = Long\nfunc f(): Meters {\n  return\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0064")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "T0064 message names the alias: " + m)
 }
@@ -7034,14 +7003,14 @@ test "T0064 return-without-value mismatch names the alias the user wrote (#6467)
 // `Scope.returnTyExpr`.  `substituteMethodSig` threads it through unchanged.
 test "T0043 call-argument mismatch names the alias the user wrote (#6467)" {
   val src = "package P\nalias Meters = Long\nfunc takesMeters(m: in Meters): Unit {\n}\nfunc f(): Unit {\n  takesMeters(\"oops\")\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0043")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "T0043 message names the alias: " + m)
 }
 
 test "T0043 call-argument mismatch with no alias renders unchanged (#6467)" {
   val src = "package P\nfunc takesLong(m: in Long): Unit {\n}\nfunc f(): Unit {\n  takesLong(\"oops\")\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0043")
   assertTrue(Str.contains(m, "Long") and not Str.contains(m, "aka"), "T0043 message has no alias: " + m)
 }
@@ -7053,14 +7022,14 @@ test "T0043 call-argument mismatch with no alias renders unchanged (#6467)" {
 // is a `renderTypeExpr`/`renderOptTypeExpr` call-site swap only.
 test "T0106 impl param type mismatch names the interface's alias (#6467)" {
   val src = "package P\nalias Meters = Long\ninterface Sizer {\n  func size(m: in Meters): Int\n}\nrecord Box {\n  n: Int\n}\nimpl Sizer for Box {\n  func size(m: in String): Int {\n    0\n  }\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0106")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "T0106 message names the interface's alias: " + m)
 }
 
 test "T0107 impl return type mismatch names the interface's alias (#6467)" {
   val src = "package P\nalias Meters = Long\ninterface Namer {\n  func name(): Meters\n}\nrecord Box {\n  n: Int\n}\nimpl Namer for Box {\n  func name(): String {\n    \"x\"\n  }\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0107")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "T0107 message names the interface's alias: " + m)
 }
@@ -7091,7 +7060,7 @@ test "protected entry body: #6476 repro shape rejected with T0070" {
 
 test "protected entry body: T0070 names the alias the user wrote (#6481, mirrors #6467)" {
   val src = "package P\nalias Meters = Long\nprotected type Bag {\n  var count: Int = 0\n  entry f(): Meters {\n    \"oops\"\n  }\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0070")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "entry body T0070 message names the alias: " + m)
 }
@@ -7301,7 +7270,7 @@ test "generic record method body: unknown self field still rejected with T0020 (
 
 test "record body method: T0070 names the alias the user wrote (#6487, mirrors #6481/#6467)" {
   val src = "package P\nalias Meters = Long\nrecord Box {\n  n: Int\n  func bad(): Meters {\n    \"oops\"\n  }\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0070")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "record method body T0070 message names the alias: " + m)
 }

@@ -2836,9 +2836,9 @@ func checkImplConformance(tbl: in SymbolTable, diag: in List[Diagnostic], decl: 
                         errorDiagnostic(
                           "T0106",
                           "impl method '" + sig.name + "' parameter '" + sig.params[pi].name + "' has type " +
-                            renderTypeExpr(fn.params[pi].ty, implPTy) +
+                            renderTypeExpr(tbl, fn.params[pi].ty, implPTy) +
                             " but interface expects " +
-                            renderTypeExpr(sig.params[pi].ty, ifacePTy),
+                            renderTypeExpr(tbl, sig.params[pi].ty, ifacePTy),
                           fn.params[pi].span
                         )
                       )
@@ -2874,9 +2874,9 @@ func checkImplConformance(tbl: in SymbolTable, diag: in List[Diagnostic], decl: 
                     diag.add(
                       errorDiagnostic(
                         "T0107",
-                        "impl method '" + sig.name + "' returns " + renderOptTypeExpr(fn.ret, implRetTy) + " but interface '" + ifaceName +
+                        "impl method '" + sig.name + "' returns " + renderOptTypeExpr(tbl, fn.ret, implRetTy) + " but interface '" + ifaceName +
                           "' declares return type " +
-                          renderOptTypeExpr(sig.ret, ifaceRetTy),
+                          renderOptTypeExpr(tbl, sig.ret, ifaceRetTy),
                         fn.span
                       )
                     )
@@ -6169,7 +6169,7 @@ func checkDeclaredInitIn(
     diag.add(
       errorDiagnostic(
         "T0060",
-        subject + " declared as " + renderTypeExpr(te, declT) + " but " + initNoun + " " +
+        subject + " declared as " + renderTypeExpr(tbl, te, declT) + " but " + initNoun + " " +
           hasTypeOrEmptyLiteral(initType, init) +
           typeMismatchHint(tbl, declT, initType),
         sp

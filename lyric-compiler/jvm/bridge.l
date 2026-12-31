@@ -32,7 +32,6 @@ import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
-import Lyric.TypeAliasResolve as TAR
 import Lyric.TypeRewrite
 import Lyric.Resolve.{perFileImports, canonicalSignatureTypes}
 import Lyric.Weaver as Weaver
@@ -686,13 +685,6 @@ func jvmStringSurface(): StringMethodSurface {
 // which the type checker needs.
 func arrayTypesAsLists(file: in SourceFile): SourceFile {
   rewriteTypesInFile(arraysAsListsRewrite(true), file)
-}
-
-// `f`, the middle end's output, with the imported aliases it names spelled as
-// their targets: the class headers are built from it, and the middle end was
-// given the package's own aliases only (#8894).
-func spellImportedAliases(f: in SourceFile, projectFiles: in List[SourceFile]): SourceFile {
-  TAR.resolveAliasesInFile(TAR.projectAliasTargets(f, projectFiles), f)
 }
 
 // The array-typed original of `f` (a package's file, registered by package
@@ -2001,12 +1993,6 @@ func jvmProjectFrontEnd(
     WireExpand.collectWireTemplates(one, t.pkg, weWires, weConfigs, t.imports)
   }
   val arrayTypedByPkg: Map[String, SourceFile] = newMap()
-  // The project's packages as parsed, for the `pub` aliases each imports
-  // (#8217): an imported alias is resolved like the package's own.
-  val projectFilesForAliases: List[SourceFile] = newList()
-  for pf in userFiles {
-    projectFilesForAliases.add(pf)
-  }
   var wei = 0
   while wei < userFiles.count {
     // #6824 item 3: label/attribute this package's wire/config-template and
@@ -2021,19 +2007,8 @@ func jvmProjectFrontEnd(
       case Some(f) -> f
       case None -> return None
     }
-    // #6404: resolve every project package's `alias X = ...` references
-    // before ANYTHING (type-check, signature/case/ctor registration below,
-    // codegen) reads the file — see `Lyric.TypeAliasResolve`.
-    // The checker's copy substitutes only the package's own aliases: it
-    // expands an imported alias in the declaring package's scope, where the
-    // names in the target need not be imported by this package (#8894).  The
-    // copy the class headers are built from substitutes imported aliases too,
-    // with their targets spelled for this package (`aliasTargetsFor`).
-    val noAliasDeps: List[SourceFile] = newList()
-    val checkedUf = TAR.resolveAliasesInFile(TAR.projectAliasTargets(rewritten, noAliasDeps), rewritten)
-    val headerUf = TAR.resolveAliasesInFile(TAR.projectAliasTargets(rewritten, projectFilesForAliases), rewritten)
-    arrayTypedByPkg.add(dottedPath(checkedUf.packageDecl.path), checkedUf)
-    userFiles[wei] = arrayTypesAsLists(headerUf)
+    arrayTypedByPkg.add(dottedPath(rewritten.packageDecl.path), rewritten)
+    userFiles[wei] = arrayTypesAsLists(rewritten)
     wei = wei + 1
   }
   val userFile = userFiles[mainIdx]
@@ -2945,7 +2920,7 @@ pub func compileProjectToJarBundledWithRestored(
   var uf = userFile
   match userMid {
     case Some(x) -> {
-      uf = spellImportedAliases(x, userFiles)
+      uf = x
       userOk = true
     }
     case None -> ()
@@ -3072,7 +3047,7 @@ pub func compileProjectToJarBundledWithRestored(
             }
           }
           mids.add(
-            BundledMid(index = bi, file = spellImportedAliases(ff, userFiles), census = siblingTirCensus, tirName = tirName)
+            BundledMid(index = bi, file = ff, census = siblingTirCensus, tirName = tirName)
           )
           true
         }
