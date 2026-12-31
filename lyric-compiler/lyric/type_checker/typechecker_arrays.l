@@ -1584,7 +1584,54 @@ pub func explicitValueGenericBindings(tbl: in SymbolTable, decl: in FunctionDecl
   bound
 }
 
-func bindOneArrayLength(p: in String, n: in Int, bound: in Map[String, Int], conflicts: in List[String]): Unit {
+// A length argument that is one of the enclosing declaration's own parameters is rigid: it equals only itself, so
+// it conflicts with a number and with another parameter (#10571).
+func bindOneSymbolicLength(
+  p: in String,
+  name: in String,
+  bound: in Map[String, Int],
+  symbolic: in Map[String, String],
+  conflicts: in List[String],
+): Unit {
+  if bound.containsKey(p) {
+    if not conflicts.contains(p) {
+      conflicts.add(p)
+    }
+    return
+  }
+  match mapGet(symbolic, p) {
+    case Some(prev) -> if prev != name and not conflicts.contains(p) { conflicts.add(p) }
+    case None -> symbolic.add(p, name)
+  }
+}
+
+/// The length parameter an explicit generic argument names bare (`total[M](a)`), if it is that shape.
+pub func explicitSymbolicLength(ta: in TypeArg): Option[String] {
+  match ta {
+    case TAValue(e) -> match e.kind {
+      case EPath(p) -> if p.segments.count == 1 { Some(value = p.segments[0]) } else { None }
+      case _ -> None
+    }
+    case TAType(te) -> match te.kind {
+      case TRef(path) -> if path.segments.count == 1 { Some(value = path.segments[0]) } else { None }
+      case _ -> None
+    }
+  }
+}
+
+func bindOneArrayLength(
+  p: in String,
+  n: in Int,
+  bound: in Map[String, Int],
+  symbolic: in Map[String, String],
+  conflicts: in List[String],
+): Unit {
+  if symbolic.containsKey(p) {
+    if not conflicts.contains(p) {
+      conflicts.add(p)
+    }
+    return
+  }
   match mapGet(bound, p) {
     case Some(prev) -> if prev != n and not conflicts.contains(p) { conflicts.add(p) }
     case None -> bound.add(p, n)
@@ -1599,37 +1646,54 @@ pub func bindArrayLengths(
   t: in Type,
   vps: in List[String],
   bound: in Map[String, Int],
+  symbolic: in Map[String, String],
   conflicts: in List[String],
 ): Unit {
   match te.kind {
-    case TParen(inner) -> bindArrayLengths(inner, t, vps, bound, conflicts)
+    case TParen(inner) -> bindArrayLengths(inner, t, vps, bound, symbolic, conflicts)
     // A value-generic record's length argument (`v: in Ints[N]` given an
     // `Ints[4]`, D169).
     case TRef(path) -> if path.segments.count == 1 and vps.contains(path.segments[0]) {
       match t {
-        case TyLen(n) -> bindOneArrayLength(path.segments[0], n, bound, conflicts)
+        case TyLen(n) -> bindOneArrayLength(path.segments[0], n, bound, symbolic, conflicts)
+        case TyParam(m, _) -> bindOneSymbolicLength(path.segments[0], m, bound, symbolic, conflicts)
         case _ -> ()
       }
     }
     case TArray(size, elemTe) -> match unrefine(t) {
-      case TyArray(sz, elemTy, _) -> {
+      case TyArray(sz, elemTy, sizeVar) -> {
         match arrayLengthParam(size, vps) {
-          case Some(p) -> match sz { case Some(n) -> bindOneArrayLength(p, n, bound, conflicts); case None -> () }
+          case Some(p) -> match sz {
+            case Some(n) -> bindOneArrayLength(p, n, bound, symbolic, conflicts)
+            case None -> match sizeVar {
+              case Some(sv) -> match sv {
+                case TyParam(m, _) -> bindOneSymbolicLength(
+                  p,
+                  m,
+                  bound,
+                  symbolic,
+                  conflicts
+                )
+                case _ -> ()
+              }
+              case None -> ()
+            }
+          }
           case None -> ()
         }
-        bindArrayLengths(elemTe, elemTy, vps, bound, conflicts)
+        bindArrayLengths(elemTe, elemTy, vps, bound, symbolic, conflicts)
       }
       case _ -> ()
     }
     case TSlice(elemTe) -> match unrefine(t) {
-      case TySlice(elemTy) -> bindArrayLengths(elemTe, elemTy, vps, bound, conflicts)
+      case TySlice(elemTy) -> bindArrayLengths(elemTe, elemTy, vps, bound, symbolic, conflicts)
       case _ -> ()
     }
     case TTuple(tes) -> match unrefine(t) {
       case TyTuple(tys) -> if tes.count == tys.count {
         var i = 0
         while i < tes.count {
-          bindArrayLengths(tes[i], tys[i], vps, bound, conflicts)
+          bindArrayLengths(tes[i], tys[i], vps, bound, symbolic, conflicts)
           i = i + 1
         }
       }
@@ -1640,7 +1704,7 @@ pub func bindArrayLengths(
         var i = 0
         while i < targs.count {
           match targs[i] {
-            case TAType(ate) -> bindArrayLengths(ate, tys[i], vps, bound, conflicts)
+            case TAType(ate) -> bindArrayLengths(ate, tys[i], vps, bound, symbolic, conflicts)
             case TAValue(_) -> ()
           }
           i = i + 1

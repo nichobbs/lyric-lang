@@ -16655,3 +16655,28 @@ test "a selectively imported generic alias stands for its target (#10530)" {
   )
   assertTrue(errorCount(bad) > 0, "the member has the substituted type: " + diagCodesOf(bad))
 }
+
+// #10571: a length parameter is rigid inside its body.
+func lengthParamSrc(body: in String): String {
+  "package P\nfunc three(): array[3, Int] = [1, 2, 3]\nfunc takeN[N: Nat](a: in array[N, Int]): Int = a[0]\nfunc two[K: Nat](a: in array[K, Int], b: in array[K, Int]): Int = 0\n" +
+    body
+}
+
+test "a number is not a length parameter where the call or a declared type needs one (#10571)" {
+  val bad: List[(String, String)] = [("func f[M: Nat](a: in array[M, Int]): Int = takeN[3](a)\n", "T0043"), ("func f[M: Nat](a: in array[M, Int]): Int = two(a, three())\n", "T0043"), ("func f[M: Nat, L: Nat](a: in array[M, Int], b: in array[L, Int]): Int = two(a, b)\n", "T0043"), ("func f[M: Nat](a: in array[M, Int]): Int {\n  val b: array[M, Int] = three()\n  0\n}\n", "T0060"), ("func f[M: Nat](a: inout array[M, Int]): Unit { a = three() }\n", "T0063"), ("func f[M: Nat, L: Nat](a: in array[M, Int], b: in array[L, Int]): array[L, Int] = a\n", "T0070"), ("record V[N: Nat] {\n  var items: array[N, Int]\n\n  func put(): Unit {\n    self.items = three()\n  }\n}\n", "T0063"), ("func f[M: Nat](a: in array[M, Int]): Int = takeN[M + 1](a)\n", "T0160")].toList()
+  for c in bad {
+    val (body, code) = c
+    val cr = parseCheck(lengthParamSrc(body))
+    assertTrue(hasDiagCode(cr, code), code + " for " + body + ": " + diagCodesOf(cr))
+  }
+}
+
+test "a length parameter passed on to a call that binds it is accepted (#10571)" {
+  val cr = parseCheck(
+    lengthParamSrc(
+      "func same[N: Nat](a: in array[N, Int]): array[N, Int] = a\n" +
+        "func f[M: Nat](a: in array[M, Int]): Int {\n  var b: array[M, Int] = same(a)\n  b = same(b)\n  takeN[M](b) + two(a, b) + takeN(three())\n}\n"
+    )
+  )
+  assertEqualInt(errorCount(cr), 0, diagCodesOf(cr))
+}

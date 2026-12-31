@@ -4473,6 +4473,7 @@ func checkProtectedMemberBodies(
           body = syntheticBody,
           span = entryDecl.span
         )
+        tbl.perLengthBodies.add(1)
         checkFunctionBody(
           tbl,
           sigs,
@@ -4484,6 +4485,7 @@ func checkProtectedMemberBodies(
           true,
           selfTy
         )
+        tbl.perLengthBodies.removeAt(tbl.perLengthBodies.count - 1)
       }
       case PMFunc(fn) -> {
         val ownFnGenerics = extractGenericNames(fn.generics)
@@ -4529,6 +4531,7 @@ func checkProtectedMemberBodies(
           isEntry = sig0.isEntry,
           isExternFunc = sig0.isExternFunc
         )
+        tbl.perLengthBodies.add(1)
         checkFunctionBody(
           tbl,
           sigs,
@@ -4540,6 +4543,7 @@ func checkProtectedMemberBodies(
           true,
           selfTy
         )
+        tbl.perLengthBodies.removeAt(tbl.perLengthBodies.count - 1)
       }
       case PMInvariant(inv) -> {
         // The invariant sees the type's value generic parameters as `Int`

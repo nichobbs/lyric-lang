@@ -891,6 +891,8 @@ pub record SymbolTable {
   /// an array whose length is a value generic parameter has no length there,
   /// and each specialisation is checked again with the length bound.
   valueGenericBodies: List[Int]
+  /// Non-empty while checking a member of a protected type, whose body is checked again at each length (D178).
+  perLengthBodies: List[Int]
   /// Values flowing into an inline range type at a position nothing else
   /// checks, keyed by the value's span (`RangeCheckSite`, #8031).
   rangeCheckSites: Map[String, RangeCheckSite]
@@ -1275,6 +1277,7 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     eqShapeNesting = newList(),
     helperSpelling = newList(),
     valueGenericBodies = newList(),
+    perLengthBodies = newList(),
     rangeCheckSites = newMap(),
     rangeCompoundSites = newMap(),
     arrayIndexSites = newMap(),
