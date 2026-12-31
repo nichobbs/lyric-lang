@@ -611,11 +611,50 @@ func readDefPath(r: in IfaceReader): DefPath {
   DefPath(pkg = pkg, segments = segs)
 }
 
+/// A declaration of a file older than `arityKeyVersion` under this compiler's key.  Its old key is also where such a
+/// file records which of a member's parameters are `Self`.
+func upgradeDeclKey(d: in IfDecl): IfDecl {
+  val segs: List[String] = newList()
+  for s in Str.split(arityKey(defPathKey(d.path)), "::") {
+    segs.add(s)
+  }
+  segs.removeAt(0)
+  val path = DefPath(pkg = d.path.pkg, segments = segs)
+  val last = d.path.segments[d.path.segments.count - 1]
+  val spelled = keyParamSpellings(last, keyParamsOpen(last))
+  var writesSelf = false
+  val selfs: List[String] = newList()
+  for p in spelled {
+    val isSelf = Str.contains(p, "Self")
+    writesSelf = writesSelf or isSelf
+    selfs.add(if isSelf then p else "")
+  }
+  if writesSelf and d.attrs.inBody and keyParamsOpen(last) != 0 {
+    d.copy(path = path, attrs = d.attrs.copy(paramSpellings = selfs))
+  } else {
+    d.copy(path = path)
+  }
+}
+
 /// Decodes `bytes`.  The error names the first problem and the byte it was
 /// found at; a file whose body is followed by extra bytes, or whose lists are
 /// not in canonical order, is rejected too, so one interface has one image.
 pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Iface, String] {
+  val probe = newIfaceReader(bytes)
+  readIfacePrelude(probe)
+  if probe.failed or probe.version >= arityKeyVersion {
+    return decodeIfaceAs(bytes, it, false)
+  }
+  // The canonical-form check compares bytes, so it runs on the keys as the file spells them.
+  match decodeIfaceAs(bytes, newDefPathInterner(), false) {
+    case Err(msg) -> Err(error = msg)
+    case Ok(_) -> decodeIfaceAs(bytes, it, true)
+  }
+}
+
+func decodeIfaceAs(bytes: in slice[Byte], it: in DefPathInterner, upgrade: in Bool): Result[Iface, String] {
   val r = newIfaceReader(bytes)
+  r.upgradeKeys = upgrade
   readIfacePrelude(r)
   val pkg = readStr(r)
   val nAgainst = readCount(r)
@@ -662,7 +701,10 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
         case None -> readFail(r, "unknown declaration kind " + toString(kindCode))
         case Some(kind) -> match ifVisOfCode(visCode) {
           case None -> readFail(r, "unknown visibility " + toString(visCode))
-          case Some(vis) -> decls.add(extras.copy(path = path, kind = kind, vis = vis))
+          case Some(vis) -> {
+            val decl = extras.copy(path = path, kind = kind, vis = vis)
+            decls.add(if upgrade then upgradeDeclKey(decl) else decl)
+          }
         }
       }
     }
@@ -678,7 +720,8 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
       val entries: List[IfLink] = newList()
       var en = 0
       while en < nEntries and not r.failed {
-        val key = readStr(r)
+        val written = readStr(r)
+        val key = if upgrade then arityKey(written) else written
         val kindCode = readU(r)
         val owner = readStr(r)
         val name = readStr(r)
@@ -727,6 +770,9 @@ pub func decodeIface(bytes: in slice[Byte], it: in DefPathInterner): Result[Ifac
         wholeImports = wholeImports,
         selectedImports = selectedImports
       )
+      if upgrade {
+        return Ok(value = canonicalIface(iface))
+      }
       match encodeIface(iface, it) {
         case Err(msg) -> Err(error = msg)
         case Ok(again) -> if not sameBytes(again, bytes) {

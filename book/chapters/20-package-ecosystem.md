@@ -91,7 +91,7 @@ lyric publish   # packs and pushes the package to NuGet
 
 `lyric restore` reads `[dependencies]` and `[dev-dependencies]` from your manifest, generates a temporary `.csproj`, and shells out to `dotnet restore`. Transitive resolution populates the standard NuGet cache. Nothing is placed in your source tree.
 
-`lyric build --manifest lyric.toml` resolves `import <Pkg>` declarations in your source files against the restored packages. For each dependency it reads the embedded package interfaces from the restored DLL and feeds the public surface into the import pipeline — the same pipeline that type-checks local packages. The interface is what matters for compilation; you never need the dependency's source code. An interface must be format 18 or later, so a library built by an older compiler is refused (I0014) until it is rebuilt and republished.
+`lyric build --manifest lyric.toml` resolves `import <Pkg>` declarations in your source files against the restored packages. For each dependency it reads the embedded package interfaces from the restored DLL and feeds the public surface into the import pipeline — the same pipeline that type-checks local packages. The interface is what matters for compilation; you never need the dependency's source code. An interface must be format 16 or later, so a library built by an older compiler is refused (I0014) until it is rebuilt and republished.
 
 ```sh
 lyric build --manifest lyric.toml

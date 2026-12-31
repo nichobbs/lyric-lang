@@ -200,7 +200,7 @@ test "a generic function called at Int has one instance named by its key" {
   val m = monoOf("package App\nfunc id[T](x: in T): T { x }\nfunc main(): Int { id(3) }\n")
   assertClean(m, "id")
   assertEqualInt(m.r.instances.count, 1, "one instance")
-  assertTrue(hasKey(m, "App::id[Int](T)"), "the key puts the arguments before the parameter list")
+  assertTrue(hasKey(m, "App::id[Int](_)"), "the key puts the arguments before the parameter list")
   assertEqualInt(m.r.pkgs.count, 2, "the package and the instances")
   assertEqualInt(m.r.pkgs[0].pkg.funcs.count, 1, "only main stays in App")
   assertEqualInt(instancesOf(m).pkg.funcs.count, 1, "the instance body is in the instances package")
@@ -216,7 +216,7 @@ test "the call names the instance and has no type arguments" {
         case XCall(callee, _) -> match callee {
           case Direct(sym, targs) -> {
             assertEqualInt(targs.count, 0, "no type arguments")
-            assertTrue(keyOf(m, sym) == "App::id[Int](T)", "the instance symbol")
+            assertTrue(keyOf(m, sym) == "App::id[Int](_)", "the instance symbol")
           }
           case _ -> assertTrue(false, "a direct callee")
         }
@@ -234,8 +234,8 @@ test "two calls at one type share an instance and a second type makes another" {
   )
   assertClean(m, "sharing")
   assertEqualInt(m.r.instances.count, 2, "Int and String")
-  assertTrue(hasKey(m, "App::id[Int](T)"), "Int")
-  assertTrue(hasKey(m, "App::id[String](T)"), "String")
+  assertTrue(hasKey(m, "App::id[Int](_)"), "Int")
+  assertTrue(hasKey(m, "App::id[String](_)"), "String")
   assertEqualInt(instancesOf(m).pkg.funcs.count, 2, "two bodies")
 }
 
@@ -244,8 +244,8 @@ test "a generic function that calls another instantiates it at its own arguments
     "package App\nfunc id[T](x: in T): T { x }\nfunc twice[T](x: in T): T { id(id(x)) }\nfunc main(): Int { twice(5) }\n"
   )
   assertClean(m, "transitive")
-  assertTrue(hasKey(m, "App::twice[Int](T)"), "twice at Int")
-  assertTrue(hasKey(m, "App::id[Int](T)"), "id at Int, asked for by twice's body")
+  assertTrue(hasKey(m, "App::twice[Int](_)"), "twice at Int")
+  assertTrue(hasKey(m, "App::id[Int](_)"), "id at Int, asked for by twice's body")
   assertEqualInt(m.r.instances.count, 2, "no other instance")
 }
 
@@ -314,10 +314,7 @@ test "a value-generic parameter becomes the length" {
     "package App\nfunc size[N: Nat](a: in array[N, Int]): Int {\n  N\n}\nfunc main(): Int {\n  val a: array[3, Int] = [1, 2, 3]\n  size(a)\n}\n"
   )
   assertClean(m, "value origin")
-  assertTrue(
-    hasKey(m, "App::size[3](array[N,Int])") or hasKey(m, "App::size[3](array[N, Int])"),
-    "the length is the argument"
-  )
+  assertTrue(hasKey(m, "App::size[3](_)") or hasKey(m, "App::size[3](_)"), "the length is the argument")
 }
 
 test "every member of a value-generic type's instance is instantiated, called or not (D924)" {
@@ -553,15 +550,15 @@ test "an impl member with type parameters of its own is instantiated per call (D
   }
   val keys = instanceKeys(m)
   assertTrue(
-    keys.contains("App::Box[T]::$impl[Int,Int](Holder[T])::pick(Box[T],U)"),
+    keys.contains("App::Box[T]::$impl[Int,Int](Holder[T])::pick(_,_)"),
     "pick is instantiated at the impl's argument and its own: " + joinStrings(keys, ",")
   )
   assertTrue(
-    keys.contains("App::Box[T]::$impl[Int](Holder[T])::get(Box[T])"),
+    keys.contains("App::Box[T]::$impl[Int](Holder[T])::get(_)"),
     "get is the impl instance's member: " + joinStrings(keys, ",")
   )
   assertTrue(
-    not keys.contains("App::Box[T]::$impl[Int](Holder[T])::pick(Box[T],U)"),
+    not keys.contains("App::Box[T]::$impl[Int](Holder[T])::pick(_,_)"),
     "pick is not a member of the impl instance, which has only the impl's own arguments: " + joinStrings(keys, ",")
   )
 }
@@ -999,7 +996,7 @@ test "functions-only: a generic function is instantiated and a generic record ap
   assertEqualInt(m.diagnostics, 0, "the source checks")
   assertEqualInt(m.r.diags.count, 0, "no mono diagnostic")
   assertEqualInt(verifyMonoBundle(m.r).failures.count, 0, "verifies")
-  assertTrue(hasKey(m, "App::id[Int](T)"), "the generic function has its instance")
+  assertTrue(hasKey(m, "App::id[Int](_)"), "the generic function has its instance")
   assertTrue(not hasKey(m, "App::Box[Int]"), "the record is not instantiated")
   var kept = false
   for en in m.r.pkgs[0].pkg.symbols {
@@ -1043,7 +1040,7 @@ test "functions-only: a generic method of a non-generic impl or record stays one
   )
   assertEqualInt(m.diagnostics, 0, "the source checks")
   assertEqualInt(m.r.diags.count, 0, "no mono diagnostic")
-  assertTrue(hasKey(m, "App::free[Int](T)"), "a generic function of the package is instantiated")
+  assertTrue(hasKey(m, "App::free[Int](_)"), "a generic function of the package is instantiated")
   var members = 0
   for f in m.r.pkgs[0].pkg.funcs {
     if f.typeParams.count > 0 {
@@ -1122,7 +1119,7 @@ test "a member of a generic record that calls a free generic has an instance at 
   var erased = 0
   var closed = 0
   for k in fnKeys(m) {
-    if k.contains("ident[param(App::Box::echo(Box[T]),0)]") {
+    if k.contains("ident[param(App::Box::echo(_),0)]") {
       erased = erased + 1
     } else if k.contains("ident[") {
       closed = closed + 1
@@ -1172,8 +1169,8 @@ func ownParamDiag(n: in Int, rule: in String): VerifyDiag {
 
 test "an instance at the owner's parameter is recognised whichever argument holds it, and only for closed-type (D1389)" {
   val names: Map[Int, String] = newMap()
-  names.add(1, "ident[param(App::Box::echo(Box[T]),0)]")
-  names.add(2, "newMap[String,param(App::Sinks::mapAdd(Sinks[T]),0)]")
+  names.add(1, "ident[param(App::Box::echo(_),0)]")
+  names.add(2, "newMap[String,param(App::Sinks::mapAdd(_),0)]")
   names.add(3, "ident[Int]")
   assertTrue(isOwnParamInstanceDiag(names, ownParamDiag(1, "closed-type")), "the first argument")
   assertTrue(isOwnParamInstanceDiag(names, ownParamDiag(2, "closed-type")), "a later argument")
@@ -2264,16 +2261,16 @@ test "the function list marks a member of an impl and a function the pass added 
 
 test "a refused call of a held-back generic is explained for I0008, any other refusal is not (D1548)" {
   val held: List[HeldBack] = newList()
-  held.add(HeldBack(key = "Lib::pick(Int,T)", why = "it has no body"))
-  match pipeHeldBackRefusal("main: a call of a generic function: Lib::pick(Int,T)", held) {
+  held.add(HeldBack(key = "Lib::pick(_,_)", why = "it has no body"))
+  match pipeHeldBackRefusal("main: a call of a generic function: Lib::pick(_,_)", held) {
     case Some(m) -> {
-      assertTrue(Str.contains(m, "main calls Lib::pick(Int,T), a generic function of package Lib"), m)
+      assertTrue(Str.contains(m, "main calls Lib::pick, a generic function of package Lib"), m)
       assertTrue(Str.contains(m, "it has no body"), m)
     }
     case None -> assertTrue(false, "explained")
   }
   assertTrue(
-    pipeHeldBackRefusal("main: a call of a generic function: Lib::other(T)", held).isNone(),
+    pipeHeldBackRefusal("main: a call of a generic function: Lib::other(_)", held).isNone(),
     "another generic keeps I0004"
   )
   assertTrue(pipeHeldBackRefusal("main: a lambda", held).isNone(), "another refusal keeps I0004")

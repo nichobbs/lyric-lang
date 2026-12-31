@@ -379,7 +379,7 @@ test "the caller's level is its own: two overloads of one name are keyed apart (
 }
 
 test "callerKeyOf names a function and a method of a type as the resolver does" {
-  val pr = parse("package U\n\nfunc f(x: in Int): Int {\n  x\n}\n\nfunc f(x: in String): String {\n  x\n}\n")
+  val pr = parse("package U\n\nfunc f(x: in Int): Int {\n  x\n}\n\nfunc f(x: in String, y: in Int): String {\n  x\n}\n")
   var keys: List[String] = newList()
   for it in pr.file.items {
     match it.kind {

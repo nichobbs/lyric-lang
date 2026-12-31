@@ -164,7 +164,7 @@ test "a library with an older interface format is refused (I0014)" {
   }
   val msg = i0014Message(Some(value = image.toArray()), "old")
   assertTrue(Str.contains(msg, "I0014"), msg)
-  assertTrue(Str.contains(msg, "interface format 7, need 18"), msg)
+  assertTrue(Str.contains(msg, "interface format 7, need 16"), msg)
   assertTrue(Str.contains(msg, "rebuild and republish"), msg)
 }
 
@@ -174,8 +174,7 @@ test "a library with no interface is refused (I0014)" {
   assertTrue(Str.contains(msg, "interface format none"), msg)
 }
 
-// D1572: an interface records the package's imports, and the loader takes them from it.  D1678 moved the oldest
-// readable format to 18.
+// D1572: an interface of format 16 records the package's imports, and the loader takes them from it.
 func interfaceImage(version: in Int): slice[Byte] {
   val imports: List[String] = newList()
   imports.add("Std.String")
@@ -212,7 +211,7 @@ func jarOfFormat(version: in Int, label: in String): String {
 }
 
 test "the imports of a library are read from its interface (D1572)" {
-  match loadRestoredPackageJvm(jarOfFormat(18, "f18")) {
+  match loadRestoredPackageJvm(jarOfFormat(16, "f16")) {
     case Err(e) -> assertTrue(false, errorMessage(e))
     case Ok(arts) -> {
       assertEqualInt(arts[0].wholeImports.count, 1, "from the interface")
@@ -221,21 +220,21 @@ test "the imports of a library are read from its interface (D1572)" {
   }
 }
 
-test "a library older than the required format is refused (I0014)" {
+test "a format-15 library records no imports, so it is refused (I0014)" {
   match loadRestoredPackageJvm(jarOfFormat(15, "f15")) {
     case Ok(_) -> assertTrue(false, "a format-15 library is refused")
-    case Err(e) -> assertTrue(Str.contains(errorMessage(e), "interface format 15, need 18"), errorMessage(e))
+    case Err(e) -> assertTrue(Str.contains(errorMessage(e), "interface format 15, need 16"), errorMessage(e))
   }
 }
 
 // D1573: a consumer takes a package's version from its interface; the legacy contract entry is never read.
-test "the version of a library is read from its interface (D1573)" {
+test "the version of a format-16 library is read from its interface (D1573)" {
   val dir = Path.join(Environment.getVarOrDefault("TMPDIR", "/tmp"), "lyric-d1573-self-test")
   if not File.dirExists(dir) {
     val _ = File.createDir(dir)
   }
   val jar = Path.join(dir, "v.jar")
-  jarWithContractAndInterface(jar, Some(value = interfaceImage(18)))
+  jarWithContractAndInterface(jar, Some(value = interfaceImage(16)))
   val art = match loadRestoredPackageJvm(jar) { case Ok(arts) -> arts[0]; case Err(e) -> panic(errorMessage(e)) }
   assertEqual(art.version, "2.3.4", "from the interface")
   val loaded = match loadArtifact(art) { case Ok(a) -> a; case Err(e) -> panic(errorMessage(e)) }
@@ -311,7 +310,7 @@ test "a bare legacy contract resource is answered by the single package's interf
   val jar = Path.join(dir, "bare.jar")
   val files: List[Zip.ZipFile] = newList()
   files.add(Zip.ZipFile(name = "Lyric.Contract", data = Encoding.encodeUtf8("{}")))
-  files.add(Zip.ZipFile(name = "META-INF/lyric/P.lyri", data = interfaceImage(18)))
+  files.add(Zip.ZipFile(name = "META-INF/lyric/P.lyri", data = interfaceImage(16)))
   match File.writeBytes(jar, Zip.writeZip(files)) {
     case Ok(_) -> ()
     case Err(_) -> panic("could not write " + jar)

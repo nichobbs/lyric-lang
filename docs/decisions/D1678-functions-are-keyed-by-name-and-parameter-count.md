@@ -11,7 +11,7 @@ A function's `DefPath` carried its parameter types as spelled, so the spelling h
 1. No type is needed. Two functions or methods of one name in one declaration space differ in how many parameters they take (T0001, T0162), so the discriminator is one placeholder per parameter: `P::norm(_,_)`. The `(...)` shape is kept, so code that finds a key's name by cutting at `(` is unchanged.
 2. `impl` keys still spell their interface and target, which D1637's step (now limited to those and `where` bounds) keeps package-qualified.
 3. A record or protected type member's parameter written with `Self` was recorded only in the key's spelling. It is now `IfAttrs.paramSpellings`, beside `retSpelling`.
-4. The interface format is 18, and it is the oldest a consumer reads: an older interface's keys do not match, so those libraries are rebuilt and republished (I0014).
+4. The interface format is 18.  A reader rewrites the keys of an older file to this spelling as it reads it, taking `paramSpellings` from the old key, so an existing library stays usable and the oldest readable format is unchanged.  This also keeps a build that links libraries the previous release built.
 
 ## Consequences
 
