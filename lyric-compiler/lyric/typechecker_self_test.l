@@ -16682,7 +16682,9 @@ test "a length parameter passed on to a call that binds it is accepted (#10571)"
 }
 
 test "a check numbers its own input, so an unnumbered file gets the records keyed by node (D1708)" {
-  val cr = parseCheck("package P\nfunc f(a: in Int): Int {\n  val b = a + 1\n  if b > 0 {\n    b\n  } else {\n    a\n  }\n}\n")
+  val cr = parseCheck(
+    "package P\nfunc f(a: in Int): Int {\n  val b = a + 1\n  if b > 0 {\n    b\n  } else {\n    a\n  }\n}\n"
+  )
   assertEqualInt(errorCount(cr), 0, diagCodesOf(cr))
   val ids = nodeIdsOf(cr.file)
   assertTrue(ids.count > 0, "the checked file has nodes")
