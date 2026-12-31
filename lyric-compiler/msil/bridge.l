@@ -3708,9 +3708,6 @@ func perPackageImportedPackages(
   result
 }
 
-// Return true if `diags` contains any error-severity entry.  Used to
-// short-circuit item collection from a stdlib source whose parse
-// produced errors — see the rationale at `collectStdlibPackages`.
 // Panics with the first parse error of a standard-library source (the bridge's library contract: `Lyric.Emitter`
 // contains it as a diagnostic).  A source that does not parse would lose declarations without a word (#8715).
 func abortOnStdlibParseError(pkgName: in String, diags: in List[Diagnostic]): Unit {
