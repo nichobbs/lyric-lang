@@ -324,26 +324,36 @@ func isFatBody(buf: in ByteWriter): Bool {
 /// without the padding, the CLR JIT rejects misaligned FAT bodies with
 /// InvalidProgramException.
 pub func methodBodyRvas(bodies: in List[MethodBody]): List[Int] {
+  val layout = newBodyLayout()
+  layoutBodyRvas(layout, bodies)
+}
+
+/// The layout of a growing list of method bodies, so that asking for a new body's RVA serialises only the
+/// bodies added since the last call (#9852).  A body already laid out must not change afterwards.
+pub ref record BodyLayout {
+  rvas: List[Int]
+  var endRva: Int
+}
+
+pub func newBodyLayout(): BodyLayout {
   val rvas: List[Int] = newList()
-  val bufs: List[ByteWriter] = newList()
-  var i = 0
-  val count = bodies.count
-  while i < count {
+  BodyLayout(rvas = rvas, endRva = FIRST_METHOD_RVA)
+}
+
+/// `methodBodyRvas(bodies)`, extending `layout` from the bodies it already holds.  The list returned is the
+/// layout's own: read it, do not add to it.
+pub func layoutBodyRvas(layout: in BodyLayout, bodies: in List[MethodBody]): List[Int] {
+  var i = layout.rvas.count
+  while i < bodies.count {
     val buf = bufNew()
     serializeMethodBody(bodies[i], buf)
-    bufs.add(buf)
+    // A FAT body starts on a 4-byte boundary (II.25.4.5), which pads the one before it.
+    val rva = if i > 0 and isFatBody(buf) { round4(layout.endRva) } else { layout.endRva }
+    layout.rvas.add(rva)
+    layout.endRva = rva + bufLen(buf)
     i = i + 1
   }
-  var rva = FIRST_METHOD_RVA
-  i = 0
-  while i < count {
-    rvas.add(rva)
-    val raw = bufLen(bufs[i])
-    val padded = if (i + 1) < count and isFatBody(bufs[i + 1]) { round4(rva + raw) - rva } else { raw }
-    rva = rva + padded
-    i = i + 1
-  }
-  return rvas
+  layout.rvas
 }
 
 // ── Public entry point ────────────────────────────────────────────────────────

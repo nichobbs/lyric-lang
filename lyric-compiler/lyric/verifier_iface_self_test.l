@@ -379,7 +379,7 @@ test "the caller's level is its own: two overloads of one name are keyed apart (
 }
 
 test "callerKeyOf names a function and a method of a type as the resolver does" {
-  val pr = parse("package U\n\nfunc f(x: in Int): Int {\n  x\n}\n\nfunc f(x: in String): String {\n  x\n}\n")
+  val pr = parse("package U\n\nfunc f(x: in Int): Int {\n  x\n}\n\nfunc f(x: in String, y: in Int): String {\n  x\n}\n")
   var keys: List[String] = newList()
   for it in pr.file.items {
     match it.kind {
@@ -914,8 +914,7 @@ func invariantLibSource(): String {
 }
 
 // The three calls #10383 reported as proved: each violates an imported `requires:`, and none is proved.
-// With the library read from source an overload is not picked by argument count yet (#10583), so that call
-// is refused instead of disproved.
+// The library is read from source, where an overload is picked by argument count as from an interface.
 test "the violating calls of imported functions are never proved (#10383)" {
   val sources: List[String] = newList()
   sources.add(opaquePreLib())
@@ -924,7 +923,7 @@ test "the violating calls of imported functions are never proved (#10383)" {
   val recordCall = proveWithSources(sources, "func c(): Int {\n  ofRec(R(v = -1))\n}\n")
   assertTrue(summaryHasCounterexample(recordCall), "ofRec is disproved")
   val overloaded = proveWithSources(sources, "func b(): Int {\n  over(-1)\n}\n")
-  assertTrue(refusesPre(overloaded), "over is refused with V0033")
+  assertTrue(summaryHasCounterexample(overloaded), "over is disproved")
 }
 
 test "an imported record's invariant is checked and assumed (#10383)" {

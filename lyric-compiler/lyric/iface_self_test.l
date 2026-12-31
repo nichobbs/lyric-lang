@@ -13,6 +13,7 @@ import Std.Testing
 import Std.Hash as Hash
 import Std.Encoding as Enc
 import Std.String as Str
+import Std.File as File
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -269,7 +270,7 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 17)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 18)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "verifier: none\n" +
     "compiler:  (unknown build)\n" +
     "features: \n" +
@@ -1086,7 +1087,7 @@ test "the features and defines of a build round trip, sorted, and are not writte
   }
 }
 
-test "format versions 8 to 16 are read, 7 and 18 are not" {
+test "format versions 8 to 18 are read, 7 and 19 are not" {
   val it = newDefPathInterner()
   val i = contractIface(3)
   val v8 = Iface(header = i.header.copy(formatVersion = 8), decls = i.decls, reexports = newList())
@@ -1103,9 +1104,9 @@ test "format versions 8 to 16 are read, 7 and 18 are not" {
     case Ok(_) -> assertTrue(false, "version 7 is not written")
     case Err(_) -> ()
   }
-  val v18 = Iface(header = i.header.copy(formatVersion = 18), decls = i.decls, reexports = newList())
-  match encodeIface(v18, it) {
-    case Ok(_) -> assertTrue(false, "version 18 is not written")
+  val v19 = Iface(header = i.header.copy(formatVersion = 19), decls = i.decls, reexports = newList())
+  match encodeIface(v19, it) {
+    case Ok(_) -> assertTrue(false, "version 19 is not written")
     case Err(_) -> ()
   }
 }
@@ -1587,4 +1588,103 @@ test "an interface the 0.7.16 seed wrote (format 7) is not decoded, and still de
     case Ok(_) -> assertTrue(false, "format 7 is not read")
     case Err(e) -> assertTrue(Str.contains(e, "unsupported interface format version 7"), e)
   }
+}
+
+test "the type-spelled keys of a format 17 interface are read as this format's keys (D1678)" {
+  val decls: List[IfDecl] = newList()
+  val detail = IfDFunc(
+    typeParams = newList(),
+    params = newList(),
+    ret = TPrim(kind = TPInt),
+    isAsync = false,
+    isAxiom = false,
+    isPure = false,
+    isGenerator = false
+  )
+  decls.add(declWith("L", "f((Int,Int)->Unit,List[Int])", IfKFunc, detail))
+  decls.add(
+    declWith("L", "Box", IfKRecord, IfDRecord(typeParams = newList(), fields = newList())).copy(attrs = noAttrs(1))
+  )
+  decls.add(
+    IfDecl(
+      path = memberDefPath(path("L", "Box"), "same(Box,Option[Self])"),
+      kind = IfKFunc,
+      vis = IfPublic,
+      detail = detail,
+      attrs = noAttrs(2).copy(inBody = true)
+    )
+  )
+  val entries: List[IfLink] = newList()
+  entries.add(IfLink(key = "L::f(Int)", kind = IfLkFunc, owner = "L.L", name = "f", shape = "() -> Int"))
+  val tables: List[IfLinkTable] = newList()
+  tables.add(IfLinkTable(target = "dotnet", entries = entries))
+  val prior = Iface(
+    header = header("L").copy(formatVersion = 17),
+    decls = decls,
+    reexports = newList(),
+    linkage = tables
+  )
+  val it = newDefPathInterner()
+  match decodeIface(enc(prior, it), newDefPathInterner()) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> {
+      val keys: List[String] = newList()
+      var spellings = ""
+      for d in back.decls {
+        keys.add(defPathKey(d.path))
+        for p in d.attrs.paramSpellings {
+          spellings = spellings + "<" + p + ">"
+        }
+      }
+      val all = Str.join(" ", keys.toArray())
+      assertEqual(all, "L::Box L::Box::same(_,_) L::f(_,_)", "keys")
+      assertEqual(spellings, "<Box><Option[Self]><(Int,Int)->Unit><List[Int]>", "the written parameter types")
+      assertEqual(back.linkage[0].entries[0].key, "L::f(_)", "linkage key")
+    }
+  }
+}
+
+// The files under testdata/iface are the interfaces of testdata/iface/oldlib.l as written by the 0.7.19 release (format
+// 16), the last format 17 compiler and this format 18.  An older one read through the key upgrade is the same as 18.
+func checkOldLib(version: in Int): Unit {
+  val path = "lyric-compiler/lyric/testdata/iface/oldlib-format" + toString(version) + ".lyri"
+  val bytes = match File.readBytes(path) { case Ok(b) -> b; case Err(_) -> panic("cannot read " + path) }
+  match decodeIface(bytes, newDefPathInterner()) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> {
+      assertEqual(toString(back.header.formatVersion), toString(version), "format")
+      val keys: List[String] = newList()
+      for d in back.decls {
+        var key = defPathKey(d.path)
+        for p in d.attrs.paramSpellings {
+          key = key + "<" + p + ">"
+        }
+        keys.add(key)
+      }
+      val expected = "OldLib::Box OldLib::Box::$impl(Shape) OldLib::Box::same(_,_,_)<Self><Box><Option[Self]> " +
+        "OldLib::SelfService OldLib::SelfService::merge(_,_)<Self><SelfService> OldLib::Shape OldLib::Shape::area() " +
+        "OldLib::Shape::larger(_)<Self> OldLib::apply(_)<(Int)->Int> OldLib::apply(_,_)<(Int,Int)->Int><Int> " +
+        "OldLib::pick(_,_)<List[T]><Int>"
+      assertEqual(Str.join(" ", keys.toArray()), expected, "declarations")
+      val links: List[String] = newList()
+      for t in back.linkage {
+        for e in t.entries {
+          links.add(e.key)
+        }
+      }
+      assertEqual(Str.join(" ", links.toArray()), "OldLib::apply(_) OldLib::apply(_,_)", "linkage keys")
+    }
+  }
+}
+
+test "a checked-in format 16 interface is read through the key upgrade (D1678)" {
+  checkOldLib(16)
+}
+
+test "a checked-in format 17 interface is read through the key upgrade (D1678)" {
+  checkOldLib(17)
+}
+
+test "a checked-in format 18 interface of the same source reads as the upgraded ones do (D1678)" {
+  checkOldLib(18)
 }

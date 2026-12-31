@@ -56,6 +56,7 @@ import Std.Collections
 import Std.String as Str
 import Std.Environment as Environment
 import Std.Console as Console
+import Std.Time as Time
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.TypeChecker
@@ -91,6 +92,7 @@ import Lyric.Tir.Callsite as TirCallsite
 import Lyric.Tir.Erase as TirErase
 import Lyric.ImplAdapters as ImplAdapters
 import Lyric.Resolve as Resolve
+import Lyric.Symbols.{keyWithoutParams}
 import Lyric.IfaceBuild as IfaceBuild
 import Lyric.IfaceItems as IfaceItems
 import Lyric.Iface.{Iface, IfDetail, IfDTemplate, decodeIface, builtAgainstFor}
@@ -2084,6 +2086,31 @@ pub record CheckFront {
   checked: SourceFile
 }
 
+/// Phase timing of one build (#9852): with `LYRIC_TIMINGS=1`, each `pipeLap` writes to stderr how long the
+/// phase since the previous one took and the time since the timer started, so a long build shows what it is doing.
+pub ref record PipeTimer {
+  enabled: Bool
+  startNanos: Long
+  var lastNanos: Long
+}
+
+pub func pipeStartTimer(): PipeTimer {
+  val now = Time.monotonicNanos()
+  PipeTimer(enabled = Environment.getVarOrDefault("LYRIC_TIMINGS", "") == "1", startNanos = now, lastNanos = now)
+}
+
+pub func pipeLap(timer: in PipeTimer, phase: in String): Unit {
+  if not timer.enabled {
+    return ()
+  }
+  val now = Time.monotonicNanos()
+  Console.error(
+    "lyric timing: " + phase + ": " + toString((now - timer.lastNanos) / 1000000i64) + " ms (total " +
+      toString((now - timer.startNanos) / 1000000i64) + " ms)"
+  )
+  timer.lastNanos = now
+}
+
 /// Whether `LYRIC_VERIFY_IR` asks this build to build and verify TIR, which makes each package's interface
 /// known to the packages checked after it (D482, D443).
 pub func pipeVerifyIrEnabled(): Bool {
@@ -3046,7 +3073,7 @@ pub func pipeHeldBackRefusal(refusal: in String, heldBack: in List[HeldBack]): O
       val caller = if at >= 2 { Str.substring(refusal, 0, at - 2) } else { "this function" }
       val pkg = match Str.indexOf(key, "::") { case Some(k) -> Str.substring(key, 0, k); case None -> key }
       return Some(
-        value = caller + " calls " + key + ", a generic function of package " + pkg +
+        value = caller + " calls " + keyWithoutParams(key) + ", a generic function of package " + pkg +
           " which cannot be specialised here: " +
           h.why
       )
@@ -4244,24 +4271,20 @@ pub func pipeCheckFront(
       case None -> ()
     }
   }
-  // A target whose generic instantiations are distinct runtime types (MSIL,
-  // native) converts each value that flowed into a place of the same generic
-  // type over a supertype of its type argument (D211); the JVM erases the
-  // arguments and shares the value.
-  val covered = if opts.bindListLiteralTypes and tcRes.symbols.covariantSites.count > 0 {
-    applyCovariantSites(declFile, tcRes.symbols)
-  } else {
-    declFile
-  }
+  // The functions the check synthesized to render a structured value (D282)
+  // and to convert a covariant one (D211).  The typed IR calls them
+  // (`pipeTirSource` rewrites the sites it lowers), and the backends declare
+  // functions from these items, so they are added; the sites in `declFile`
+  // stay as written, since no backend lowers a body from it.
+  val withHelpers = addSynthesizedHelpers(
+    declFile,
+    tcRes.symbols,
+    opts.bindListLiteralTypes and tcRes.symbols.covariantSites.count > 0
+  )
   // `array[N, T]` (D167): bounds-checked indexing, `.length`, `.toSlice()`,
   // `for` over an array, copies on store and zero-filled declarations become
   // forms every backend lowers.
-  val checked = lowerArraySites(
-    lowerShowSites(covered, tcRes.symbols),
-    tcRes.symbols,
-    opts.primitiveArrays,
-    opts.arraysAsLists
-  )
+  val checked = lowerArraySites(withHelpers, tcRes.symbols, opts.primitiveArrays, opts.arraysAsLists)
 
   // V0001 and V0002 for the packages this file imports that a build holds an interface of (a dependency, or a
   // package built earlier in the same build) are decided per function, from the interface (docs/70 §10.3, D1184).
@@ -5883,6 +5906,43 @@ func callArgExprOf(arg: in CallArg): Expr {
     case CAPositional(x) -> x
     case CANamed(_, x, _) -> x
   }
+}
+
+/// `file` with the structural renderers (`SymbolTable.showHelpers`, when the
+/// check recorded any site) and, when `withCovariant`, the covariant
+/// conversion functions appended to its items.
+func addSynthesizedHelpers(file: in SourceFile, syms: in SymbolTable, withCovariant: in Bool): SourceFile {
+  val withShow = syms.showSites.count > 0
+  if not withShow and not withCovariant {
+    return file
+  }
+  val items: List[Item] = newList()
+  for it in file.items {
+    items.add(it)
+  }
+  if withCovariant {
+    for h in syms.covariantHelpers {
+      items.add(funcItem(h))
+    }
+  }
+  if withShow {
+    val have: Map[String, Bool] = newMap()
+    for h in syms.showHelpers {
+      if not have.containsKey(h.name) {
+        have.add(h.name, true)
+        items.add(funcItem(h))
+      }
+    }
+  }
+  SourceFile(
+    moduleDoc = file.moduleDoc,
+    files = file.files,
+    fileAnnotations = file.fileAnnotations,
+    packageDecl = file.packageDecl,
+    imports = file.imports,
+    items = items,
+    span = file.span
+  )
 }
 
 /// `file` with each value the type check recorded as flowing into a place of

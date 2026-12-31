@@ -1172,6 +1172,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - Native reachability walks contract clauses, so the bundled stdlib is no longer elaborated on the AST (D1595).
   - The middle end no longer runs the AST contract elaborator or the body-only rewrites; native reachability reads the typed IR for the calls contract lowering adds (D1596).
   - The invariant-construction, distinct-operator, record, overflow and range rewrites are gone from `pipeCheckFront`, with their passes and checker tables; covariant, show and array lowering remain (D1597).
+  - The render and covariant helpers are appended without rewriting their call sites, which only the typed IR makes (D1598).
 
 3b can run in parallel with 3a; 3c needs 3a.
 
@@ -1242,6 +1243,8 @@ Release after; republish the ecosystem.
   Status of 5c part 3 (D1565 slice 5, D1571): the contract-metadata fallback, the synthesised source, the standalone re-check of a restored dependency and `@contract_source` are deleted; this closes the same-compiler fast path question of #10279. A consumer reads a restored library only from its package interface, which must be format 15 (I0014). The reader decodes 8 to 15 (the format-7 read of D1567 has lapsed). Open: the remaining non-synthesis reads of the contract metadata and `public-api-diff` (slices 2 and 3), then ceasing to write it (slice 6).
 
   Status of 5c part 4 (D1572): format 16 records a package's imports, whole imports and selected names, and a consumer takes them from an interface of format 16 or later; format 15 is read through the contract metadata until a seed writes 16 (done, part 5). The same format records the package's own version (D1573), which a consumer writes into its AssemblyRef and `builtAgainst` entries. It records each declaration's stability too, and `lyric public-api-diff` now compares interfaces (D1573).
+
+  Status (D1678): format 18 keys a function by name and parameter count. A reader upgrades the keys of an older interface as it reads it and takes `paramSpellings`, the only new field, from the old key, so nothing is guessed and the oldest format a consumer reads stays 16, the format of the 0.7.18 and 0.7.19 releases.
 
   Status of 5c part 5 (D1565 slices 2 and 3): no consumer reads the contract metadata any more. Loading a library takes its packages, versions, `[layers]` class, imports and re-exports from the interfaces, the MSIL code generator registers types and union cases from the interface items, and the compiler-bundle check and the stage scripts read the `Lyric.Interface.*` resources. A library must have format-16 interfaces (I0014). The contract metadata is still written, and `lyric interface census` still reads it, until slice 6.
 

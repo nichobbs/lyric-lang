@@ -254,9 +254,11 @@ pub record IfAttrs {
   /// D1525): a consumer reads it from the declaration, whether or not the package exported an instance.
   layoutSensitive: Bool = false
   /// The return type a record or protected type member writes, when it mentions `Self` (format version 15): the member's
-  /// emitted signature erases `Self`, which the resolved type no longer says.  Empty otherwise.  (A parameter's written
-  /// `Self` is in the declaration's DefPath key.)
+  /// emitted signature erases `Self`, which the resolved type no longer says.  Empty otherwise.
   retSpelling: String = ""
+  /// The parameter types as written (format version 18, D1678), one per declared parameter of a function or member;
+  /// a consumer spells its items with them.  An older file's come from its DefPath key.
+  paramSpellings: List[String] = newList()
   /// The declaration's stability annotation (format version 16, D1573): `experimental`, `stable:X.Y` for
   /// `@stable(since = "X.Y")`, or empty for none.  `lyric public-api-diff` treats a change to an experimental
   /// declaration as not breaking.

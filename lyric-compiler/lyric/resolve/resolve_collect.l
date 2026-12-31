@@ -82,11 +82,12 @@ pub func renderTypeExprKey(te: in TypeExpr): String {
   }
 }
 
-/// `(P1,P2)`: the parameter types of a declaration, modes left out.
+/// `(_,_)`: one placeholder per parameter.  Two functions of one name in one declaration space differ in how many
+/// parameters they take (T0001, T0162), so the count alone tells them apart and the key needs no type (D1678).
 pub func paramsKey(params: in List[Param]): String {
   val parts: List[String] = newList()
-  for p in params {
-    parts.add(renderTypeExprKey(p.ty))
+  for _p in params {
+    parts.add("_")
   }
   "(" + joinWith(parts, ",") + ")"
 }
