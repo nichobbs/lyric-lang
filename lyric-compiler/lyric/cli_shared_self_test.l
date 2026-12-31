@@ -1233,3 +1233,66 @@ test "nugetAssetsNeedRestore: recorded at the declared version, or a range by na
   assert(not Cli.nugetAssetsNeedRestore(mfDir, widgetManifest("[1.0.0]")))
   assert(not Cli.nugetAssetsNeedRestore(mfDir, widgetManifest("1.*")))
 }
+
+// A path dependency's `[nuget]` entries are the application's too (docs/38 §4).
+test "nugetAssetsNeedRestore: an entry declared by a path dependency" {
+  val root = freshTempDir("assets-dep")
+  defer {
+    cleanup(root)
+  }
+  val libDir = Path.join(root, "lib")
+  val appDir = Path.join(root, "app")
+  for dir in [libDir, appDir] {
+    match File.createDir(dir) {
+      case Ok(_) -> ()
+      case Err(e) -> panic("cannot create " + dir + ": " + IOError.message(e))
+    }
+  }
+  writeFileOrPanic(
+    Path.join(libDir, "lyric.toml"),
+    "[package]\nname = \"Lib\"\nversion = \"0.1.0\"\n[nuget]\n\"Widget\" = \"1.0.0\"\n"
+  )
+  val app = "[package]\nname = \"App\"\nversion = \"0.1.0\"\n[dependencies]\n\"Lib\" = { path = \"../lib\" }\n"
+  val manifest = match Mf.parseManifest(app, "lyric.toml") {
+    case Ok(m) -> m
+    case Err(e) -> panic(Mf.ManifestError.message(e))
+  }
+  writeAssets(appDir, "")
+  assert(Cli.nugetAssetsNeedRestore(appDir, manifest), "the dependency's package is not restored")
+  writeAssets(appDir, "\"Widget\":{\"target\":\"Package\",\"version\":\"[1.0.0, )\"}")
+  assert(not Cli.nugetAssetsNeedRestore(appDir, manifest), "restored")
+}
+
+// W0045 (#9068): a `@test_module` under `tests/` that the manifest does not name is reported.
+test "unlistedTestModules: reports only the test modules nothing names" {
+  val root = freshTempDir("unlisted-tests")
+  defer {
+    cleanup(root)
+  }
+  val tests = Path.join(root, "tests")
+  val nested = Path.join(tests, "nested")
+  val own = Path.join(tests, "project")
+  for dir in [tests, nested, own] {
+    match File.createDir(dir) {
+      case Ok(_) -> ()
+      case Err(e) -> panic("cannot create " + dir + ": " + IOError.message(e))
+    }
+  }
+  writeFileOrPanic(Path.join(tests, "listed.l"), "@test_module\npackage Listed\n")
+  writeFileOrPanic(Path.join(tests, "helper.l"), "package Helper\n")
+  writeFileOrPanic(Path.join(tests, "extra.l"), "@test_module\npackage Extra\n")
+  writeFileOrPanic(Path.join(nested, "deep.l"), "@test_module\npackage Deep\n")
+  writeFileOrPanic(Path.join(own, "lyric.toml"), "[package]\nname = \"O\"\nversion = \"0.1.0\"\n")
+  writeFileOrPanic(Path.join(own, "own.l"), "@test_module\npackage Own\n")
+  val text = "[package]\nname = \"P\"\nversion = \"0.1.0\"\n[project]\nname = \"P\"\noutput = \"single\"\n" +
+    "[project.packages]\n\"P\" = \"src\"\n[project.tests]\n\"Listed\" = \"tests/listed.l\"\n"
+  val manifest = match Mf.parseManifest(text, "lyric.toml") {
+    case Ok(m) -> m
+    case Err(e) -> panic(Mf.ManifestError.message(e))
+  }
+  val proj = match manifest.project { case Some(p) -> p; case None -> panic("no [project]") }
+  val found = Cli.unlistedTestModules(proj, root)
+  assertEqualInt(found.count, 2, "extra.l and nested/deep.l")
+  assert(found[0].endsWith("extra.l"))
+  assert(found[1].endsWith("deep.l"))
+}

@@ -625,19 +625,12 @@ func assetsDeclare(dependencies: in Yaml.YamlValue, name: in String, version: in
 
 /// Whether a `.dll` build needs `dotnet restore` whatever `lyric.lock` says:
 /// `obj/project.assets.json`, which the FFI resolver indexes NuGet assemblies
-/// from, is missing or does not record every `[nuget]` entry and registry
+/// from, is missing or does not record every `[nuget]` entry (its own and its
+/// local dependencies') and registry
 /// dependency at its declared version.  `lyric.lock` records neither the
 /// `[nuget]` table nor whether `obj/` still holds its restore (#10352).
 pub func nugetAssetsNeedRestore(mfDir: in String, manifest: in Mf.Manifest): Bool {
-  val wanted: List[Mf.NugetEntry] = newList()
-  match manifest.nuget {
-    case Some(n) -> {
-      for e in n.entries {
-        wanted.add(e)
-      }
-    }
-    case None -> ()
-  }
+  val wanted: List[Mf.NugetEntry] = collectTransitiveNuget(manifest, mfDir)
   for dep in manifest.deps {
     match dep.source {
       case Registry(v) -> wanted.add(Mf.NugetEntry(name = dep.name, version = v))

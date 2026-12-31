@@ -913,6 +913,20 @@ func invariantLibSource(): String {
     "pub func named(n: Named): Int\n  requires: n.v > 0\n{\n  n.v\n}\n"
 }
 
+// The three calls #10383 reported as proved: each violates an imported `requires:`, and none is proved.
+// With the library read from source an overload is not picked by argument count yet (#10583), so that call
+// is refused instead of disproved.
+test "the violating calls of imported functions are never proved (#10383)" {
+  val sources: List[String] = newList()
+  sources.add(opaquePreLib())
+  val inoutCall = proveWithSources(sources, "func a(): Int {\n  var y = -1\n  bump(y)\n}\n")
+  assertTrue(summaryHasCounterexample(inoutCall), "bump is disproved")
+  val recordCall = proveWithSources(sources, "func c(): Int {\n  ofRec(R(v = -1))\n}\n")
+  assertTrue(summaryHasCounterexample(recordCall), "ofRec is disproved")
+  val overloaded = proveWithSources(sources, "func b(): Int {\n  over(-1)\n}\n")
+  assertTrue(refusesPre(overloaded), "over is refused with V0033")
+}
+
 test "an imported record's invariant is checked and assumed (#10383)" {
   val sources: List[String] = newList()
   sources.add(invariantLibSource())

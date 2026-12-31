@@ -26,8 +26,8 @@ import Lyric.DotnetTarget as DT
 // §10. Restore command
 // ─────────────────────────────────────────────────────────────────────────────
 // Emit the <PackageReference> elements for a manifest's registry Lyric deps +
-// all [nuget] entries.  Used in the generated restore csproj.
-func buildRestoreCsproj(manifest: in Mf.Manifest, target: in String): String {
+// `nuget` (`collectTransitiveNuget`).  Used in the generated restore csproj.
+func buildRestoreCsproj(manifest: in Mf.Manifest, nuget: in List[Mf.NugetEntry], target: in String): String {
   var refs = ""
   var di = 0
   while di < manifest.deps.count {
@@ -41,18 +41,10 @@ func buildRestoreCsproj(manifest: in Mf.Manifest, target: in String): String {
     }
     di = di + 1
   }
-  match manifest.nuget {
-    case None -> ()
-    case Some(n) -> {
-      var ni = 0
-      while ni < n.entries.count {
-        val e = n.entries[ni]
-        refs = refs + "    <PackageReference Include=\"" + Pack.xmlEscape(e.name) + "\" Version=\"" +
-          Pack.xmlEscape(e.version) +
-          "\" />\n"
-        ni = ni + 1
-      }
-    }
+  for e in nuget {
+    refs = refs + "    <PackageReference Include=\"" + Pack.xmlEscape(e.name) + "\" Version=\"" +
+      Pack.xmlEscape(e.version) +
+      "\" />\n"
   }
   var xml = "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
   xml = xml + "  <PropertyGroup>\n"
@@ -995,6 +987,74 @@ func addMavenDeclarations(
   }
 }
 
+// The `[nuget]` packages a .NET build of `manifest` needs: its own entries plus
+// those of every workspace and path dependency it reaches (docs/38 §4, D073),
+// mediated as `collectTransitiveMaven` mediates `[maven]`: the nearest
+// declaration of a package id wins (ids compare without case), and a farther
+// one naming another version is reported and ignored.
+func collectTransitiveNuget(manifest: in Mf.Manifest, mfDir: in String): List[Mf.NugetEntry] {
+  val entries: List[Mf.NugetEntry] = newList()
+  val entryOwners: List[String] = newList()
+  addNugetDeclarations(manifest, manifest.packageSection.name, entries, entryOwners)
+  val wsCtx: Option[Ws.WorkspaceContext] = Ws.findWorkspaceRoot(mfDir)
+  val lf = lockFileOf(mfDir, wsCtx)
+  val visited: List[String] = newList()
+  visited.add(canonicalDir(mfDir))
+  val queue: List[String] = newList()
+  enqueueLocalDeps(manifest, mfDir, wsCtx, lf, visited, queue)
+  var qi = 0
+  while qi < queue.count {
+    val depDir = queue[qi]
+    qi += 1
+    val depToml = Path.join(depDir, "lyric.toml")
+    match File.readText(depToml) {
+      case Err(_) -> ()
+      case Ok(depText) -> match Mf.parseManifest(depText, depToml) {
+        case Err(_) -> ()
+        case Ok(depMf) -> {
+          addNugetDeclarations(depMf, depMf.packageSection.name, entries, entryOwners)
+          enqueueLocalDeps(depMf, depDir, wsCtx, lf, visited, queue)
+        }
+      }
+    }
+  }
+  entries
+}
+
+func addNugetDeclarations(
+  mf: in Mf.Manifest,
+  owner: in String,
+  entries: in List[Mf.NugetEntry],
+  entryOwners: in List[String],
+): Unit {
+  match mf.nuget {
+    case None -> ()
+    case Some(n) -> {
+      for e in n.entries {
+        var existing = -1
+        var ei = 0
+        while ei < entries.count {
+          if entries[ei].name.toLower() == e.name.toLower() {
+            existing = ei
+          }
+          ei += 1
+        }
+        if existing < 0 {
+          entries.add(e)
+          entryOwners.add(owner)
+        } else if entries[existing].version != e.version {
+          Console.println(
+            "restore: note: " + e.name + " " + e.version + " (from " + owner + ") overridden by " + entries[existing].version +
+              " (from " +
+              entryOwners[existing] +
+              ")"
+          )
+        }
+      }
+    }
+  }
+}
+
 // `dir` with `.` and `..` segments resolved, so one dependency reached along
 // two relative routes (`../lyric-web`, `lyric-ws/../lyric-web`) is visited
 // once and a dependency cycle ends.
@@ -1900,7 +1960,8 @@ func restoreDependencies(
   }
 
   // Run `dotnet restore` for registry and [nuget] deps.
-  val nugetCount = match manifest.nuget { case Some(n) -> n.entries.count; case None -> 0 }
+  val nugetEntries = collectTransitiveNuget(manifest, mfDir)
+  val nugetCount = nugetEntries.count
   var registryCount = 0
   var ri = 0
   while ri < manifest.deps.count {
@@ -1919,7 +1980,7 @@ func restoreDependencies(
       case Some(n) -> match n.target { case Some(t) -> t; case None -> DT.dotnetTfm() }
       case None -> DT.dotnetTfm()
     }
-    val csproj = buildRestoreCsproj(manifest, target)
+    val csproj = buildRestoreCsproj(manifest, nugetEntries, target)
     val tmpCsproj = Path.join(mfDir, pkgName + "-restore.csproj")
     match File.writeText(tmpCsproj, csproj) {
       case Err(e) -> {

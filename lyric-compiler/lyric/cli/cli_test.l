@@ -6,6 +6,7 @@ import Std.Console as Console
 import Std.File as File
 import Std.String as Str
 import Std.Path as Path
+import Std.Directory as Dir
 import Std.Process as Process
 import Std.Environment as Environment
 import Lyric.LlvmBridge as LlvmBridge
@@ -1370,6 +1371,104 @@ func runNativeTestBinary(exePath: in String, source: in String, active: in List[
   res.exitCode
 }
 
+// The source files `[project.packages]` names, directories expanded.
+func packageSourcePaths(proj: in Mf.ProjectSection, mfDir: in String): List[String] {
+  val paths: List[String] = newList()
+  for pkgEntry in proj.packages {
+    if pkgEntry.paths.count > 0 {
+      for file in pkgEntry.paths {
+        paths.add(if Path.isAbsolute(file) { file } else { Path.join(mfDir, file) })
+      }
+    } else {
+      val abs = if Path.isAbsolute(pkgEntry.path) { pkgEntry.path } else { Path.join(mfDir, pkgEntry.path) }
+      if File.fileExists(abs) {
+        paths.add(abs)
+      } else if File.dirExists(abs) {
+        for f in Disc.projectEntryFiles(pkgEntry, mfDir, proj).paths.toArray() {
+          paths.add(f)
+        }
+      }
+    }
+  }
+  paths
+}
+
+func declaresTestModule(src: in String): Bool {
+  for line in Str.split(src, "\n") {
+    if Str.startsWith(Str.trim(line), "@test_module") {
+      return true
+    }
+  }
+  false
+}
+
+/// The `@test_module` files under `<mfDir>/tests` that neither `[project.tests]` nor `[project.packages]` names,
+/// sorted. A directory with a `lyric.toml` of its own is another project and is not searched.
+pub func unlistedTestModules(proj: in Mf.ProjectSection, mfDir: in String): List[String] {
+  val named: List[String] = newList()
+  for te in proj.tests {
+    named.add(Disc.pathKey(if Path.isAbsolute(te.path) { te.path } else { Path.join(mfDir, te.path) }))
+  }
+  for p in packageSourcePaths(proj, mfDir) {
+    named.add(Disc.pathKey(p))
+  }
+  val found: List[String] = newList()
+  val pending: List[String] = newList()
+  pending.add(Path.join(mfDir, "tests"))
+  var i = 0
+  while i < pending.count {
+    val dir = pending[i]
+    i += 1
+    if not File.dirExists(dir) or File.fileExists(Path.join(dir, "lyric.toml")) {
+      continue
+    }
+    match Dir.enumerateDirectories(dir) {
+      case Ok(subs) -> {
+        for sub in subs {
+          pending.add(Path.join(dir, Path.basename(sub)))
+        }
+      }
+      case Err(_) -> ()
+    }
+    match Dir.enumerateFiles(dir) {
+      case Ok(files) -> {
+        for file in files {
+          val path = Path.join(dir, Path.basename(file))
+          if path.endsWith(".l") and not named.contains(Disc.pathKey(path)) {
+            match File.readText(path) {
+              case Ok(src) -> if declaresTestModule(src) { found.add(path) }
+              case Err(_) -> ()
+            }
+          }
+        }
+      }
+      case Err(_) -> ()
+    }
+  }
+  sortFileList(found)
+}
+
+// W0045: the message naming an unlisted test module and the `[project.tests]` line that lists it.
+func unlistedTestModuleWarning(mfPath: in String, mfDir: in String, path: in String): String {
+  val prefix = Path.join(mfDir, "tests")
+  val relative = "tests" + path.substring(prefix.length, path.length - prefix.length)
+  var name = ""
+  match File.readText(path) {
+    case Ok(src) -> name = firstPackageNameOf(src)
+    case Err(_) -> ()
+  }
+  if name.length == 0 {
+    name = "<Name>"
+  }
+  "warning[W0045]: " + relative + " is a @test_module that " + mfPath +
+    " does not list, so `lyric test` does not run it; " +
+    "add `\"" +
+    name +
+    "\" = \"" +
+    relative +
+    "\"` under [project.tests], or remove the file"
+}
+
 func cmdTestManifest(
   mfPath: in String,
   filterArg: in Option[String],
@@ -1461,6 +1560,11 @@ func cmdTestManifest(
       return 1
     }
   }
+  if proj.tests.count > 0 {
+    for path in unlistedTestModules(proj, mfDir) {
+      printErr(unlistedTestModuleWarning(mfPath, mfDir, path))
+    }
+  }
   if proj.tests.count == 0 and coverage {
     printErr(
       "test: --coverage in project mode needs [project.tests] entries in " + mfPath +
@@ -1472,34 +1576,7 @@ func cmdTestManifest(
     // Fallback: scan [project.packages] source paths for @test_module files and
     // run each as a single-file test.  Avoids requiring an explicit [project.tests]
     // entry when the test modules live beside their library packages.
-    val scanPaths: List[String] = newList()
-    var spi = 0
-    while spi < proj.packages.count {
-      val pkgEntry = proj.packages[spi]
-      spi += 1
-      if pkgEntry.paths.count > 0 {
-        // Explicit file list (TOML array form): add each named file directly.
-        var fi = 0
-        while fi < pkgEntry.paths.count {
-          val absFile = if Path.isAbsolute(pkgEntry.paths[fi]) {
-            pkgEntry.paths[fi]
-          } else {
-            Path.join(mfDir, pkgEntry.paths[fi])
-          }
-          scanPaths.add(absFile)
-          fi += 1
-        }
-      } else {
-        val abs = if Path.isAbsolute(pkgEntry.path) { pkgEntry.path } else { Path.join(mfDir, pkgEntry.path) }
-        if File.fileExists(abs) {
-          scanPaths.add(abs)
-        } else if File.dirExists(abs) {
-          for f in Disc.projectEntryFiles(pkgEntry, mfDir, proj).paths.toArray() {
-            scanPaths.add(f)
-          }
-        }
-      }
-    }
+    val scanPaths = packageSourcePaths(proj, mfDir)
     val testFiles: List[String] = newList()
     var si = 0
     while si < scanPaths.count {
@@ -1507,16 +1584,7 @@ func cmdTestManifest(
       si += 1
       val src = match File.readText(sp) { case Ok(t) -> t; case Err(_) -> "" }
       if src.length > 0 {
-        val srcLines = Str.split(src, "\n")
-        var hasTestMod = false
-        var li = 0
-        while li < srcLines.length {
-          if Str.startsWith(Str.trim(srcLines[li]), "@test_module") {
-            hasTestMod = true
-          }
-          li += 1
-        }
-        if hasTestMod {
+        if declaresTestModule(src) {
           testFiles.add(sp)
         }
       }

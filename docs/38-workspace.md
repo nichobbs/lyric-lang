@@ -258,11 +258,13 @@ These entries are:
 This model makes `[nuget]` and `[maven]` a library-author concern, not an
 application-developer concern.
 
-**Status.** Transitive `[maven]` propagation for workspace and path
-dependencies is implemented in `lyric restore` (D139): the nearest
-declaration of an artifact wins and a dropped version is reported. Registry
-and git dependencies, which need the published metadata described above,
-are not walked yet.
+**Status.** Transitive `[maven]` (D139) and `[nuget]` propagation for
+workspace and path dependencies is implemented in `lyric restore`: the nearest
+declaration of an artifact or package wins and a dropped version is reported,
+and a `--target dotnet` build of the application stages the restored managed
+and native assets beside its output. Registry and git dependencies, which need
+the published metadata described above, are not walked yet (a NuGet-published
+Lyric package brings its own NuGet dependencies through the NuGet graph).
 
 ---
 
