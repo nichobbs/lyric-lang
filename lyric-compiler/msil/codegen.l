@@ -44,7 +44,7 @@ import Msil.Lowering
 import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Lyric.IfaceItems.{isHiddenExportType}
 import Msil.TirLower as TirLower
-import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl, TTypeDecl, TFieldDecl, TPrimKind, TTypeKind, TExternFuncDecl, HostTypeRef, instantiateTypeDecl, isPipelineHelperName}
+import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl, TTypeDecl, TFieldDecl, TPrimKind, TTypeKind, TExternFuncDecl, HostTypeRef, instantiateTypeDecl, isPipelineHelperName, substSelfTy}
 import Lyric.Tir.Build.{InstanceTypeIndex, indexInstance, indexPackageTable, instanceClassOfType, instanceClassOfNamed, indexRecordedInstance, PackageBuild, DepFuncSig, DepImplSig}
 import Lyric.Tir.Mono.{InstanceInfo}
 import Lyric.Symbols.{SymbolId, DefPathInterner, defPathKeyOf}
@@ -5665,12 +5665,29 @@ func typeMemberSig(
     if m.name == name and m.params.count == paramCount {
       val ps: List[Ty] = newList()
       for mp in m.params {
-        ps.add(mp.ty)
+        ps.add(ownSelfTy(h.decl, mp.ty))
       }
-      return MemberSig(sig = DeclSig(params = ps, ret = m.ret), vars = h.vars)
+      return MemberSig(sig = DeclSig(params = ps, ret = ownSelfTy(h.decl, m.ret)), vars = h.vars)
     }
   }
   implMemberSig(cctx, pkgName, owner, name, paramCount)
+}
+
+/// `t` with `Self` in a record's or protected type's own member read as the type itself, as its body types it (#10547).
+/// An interface's `Self` stays: its slot is `object` at any depth.
+func ownSelfTy(decl: in TTypeDecl, t: in Ty): Ty {
+  match decl.kind {
+    case TdInterface -> t
+    case _ -> {
+      val args: List[Ty] = newList()
+      var i = 0
+      while i < decl.typeParams.count {
+        args.add(TParam(owner = decl.sym, index = i))
+        i = i + 1
+      }
+      substSelfTy(t, decl.sym, TNamed(sym = decl.sym, args = args))
+    }
+  }
 }
 
 /// `t`, or a type that is `object` in a signature when the source spells it `Self`: the typed IR names the implementing
