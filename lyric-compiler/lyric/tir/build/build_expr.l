@@ -534,6 +534,14 @@ func rejectAnyUnlocatableHost(env: in BuildEnv, e: in Expr): Bool {
   false
 }
 
+/// `name` without its bracketed type arguments, keeping a `` `N `` arity suffix.
+func externHostArityName(name: in String): String {
+  match name.indexOf("[") {
+    case Some(i) -> name.substring(0, i)
+    case None -> name
+  }
+}
+
 /// `rejectUnlocatableHost` for the host class `name`.
 func rejectUnlocatableHostName(env: in BuildEnv, e: in Expr, name: in String): Bool {
   val tbl = env.ctx.tbl
@@ -541,8 +549,9 @@ func rejectUnlocatableHostName(env: in BuildEnv, e: in Expr, name: in String): B
     return false
   }
   val cls = externHostBase(name)
-  // The compiler's own intrinsics (`NativePtr`, `NativeUserdata`) name no host class.
-  if Str.startsWith(cls, "lyric.native.") or isSome(tbl.externIterResolver[0].resolveBases(cls)) {
+  // The compiler's own intrinsics (`NativePtr`, `NativeUserdata`) name no host class. A generic type is declared
+  // under its arity suffix (`List`1`), which `externHostBase` strips.
+  if Str.startsWith(cls, "lyric.native.") or isSome(tbl.externIterResolver[0].resolveBases(cls)) or isSome(tbl.externIterResolver[0].resolveBases(externHostArityName(name))) {
     return false
   }
   val text = if isJvmHostMetadata(env) {

@@ -513,3 +513,28 @@ test "auto-FFI writes public instance fields (#9164)" {
   a.Pack += 4
   assertEqualInt(a.Pack, 8, "compound write of StructLayoutAttribute.Pack")
 }
+
+extern type DisposableT = "System.IDisposable"
+
+extern type MemStream = "System.IO.MemoryStream"
+
+func describeObject(o: in Obj): String = o.ToString()
+
+// #9068: an interface value is a `System.Object`, so it has `Object`'s members and can be passed as one.
+test "auto-FFI treats an extern interface value as a System.Object (#9068)" {
+  val d: DisposableT = MemStream.new()
+  assertEqual(d.GetType().ToString(), "System.IO.MemoryStream", "Object.GetType on an interface value")
+  assertEqual(describeObject(d), "System.IO.MemoryStream", "an interface value passed as System.Object")
+  d.Dispose()
+}
+
+extern type DataTableT = "System.Data.DataTable"
+
+extern type IDataReaderT = "System.Data.IDataReader"
+
+// #9095: a member an interface takes from a base interface.
+test "auto-FFI finds a member an interface inherits (#9095)" {
+  val r: IDataReaderT = DataTableT.new().CreateDataReader()
+  assertEqualInt(r.FieldCount, 0, "IDataRecord.FieldCount on an IDataReader")
+  r.Dispose()
+}

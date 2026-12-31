@@ -14403,6 +14403,8 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
     case Some(r) -> Some(value = r)
     case None -> if (q.kind == 1 or q.kind == 3) and isValueTypeReceiverRecv(q.recvTy) {
       Mdr.resolveExternThroughValueBases(cctx.metadataTypeIndex, cctx.metadataPathIndex, q.clrFqn, resolveName, argSigs)
+    } else if q.kind == 1 or q.kind == 3 {
+      resolveInterfaceInherited(cctx, q.clrFqn, resolveName, argSigs)
     } else {
       None
     }
@@ -14451,6 +14453,27 @@ func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCall
       }
     }
   }
+}
+
+/// An instance member an interface inherits: from a base interface, or `System.Object` (#9095, #9068).  A class reaches its
+/// inherited members through its `Extends` chain, which an interface does not have.  A generic base interface is not searched,
+/// since its member would need the type arguments the reference to it was closed with.
+func resolveInterfaceInherited(
+  cctx: in CodegenCtx, clrFqn: in String, member: in String, argSigs: in List[Mdr.SigType]
+): Option[Mdr.ResolvedExtern] {
+  val supers = match Mdr.hostSupertypesOfExtern(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, cctx.metadataTypeIndex, cctx.metadataPathIndex, clrFqn) {
+    case Some(names) -> names
+    case None -> return None
+  }
+  for name in supers {
+    if not name.contains("`") {
+      match Mdr.resolveExtern(cctx.metadataTypeIndex, cctx.metadataPathIndex, name, member, argSigs) {
+        case Some(r) -> return Some(value = r)
+        case None -> ()
+      }
+    }
+  }
+  None
 }
 
 /// The type arguments of `t` when it is a closed instantiation of the host generic type `fqn` (`ValueTuple`2<int, int>`, `List`1<int>`).
