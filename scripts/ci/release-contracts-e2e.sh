@@ -938,6 +938,63 @@ for target in "${targets[@]}"; do
   fi
 done
 
+# A call through an interface checks the interface method's `requires:` at the caller (#10393).
+cat >> "$work/caller/src/money/money.l" <<'EOF2'
+
+pub interface Gauge {
+  func set(self: in Self, level: in Int): Int
+    requires: level >= 3
+}
+
+pub record Dial {
+  low: Int
+}
+
+impl Gauge for Dial {
+  func set(self: in Dial, level: in Int): Int {
+    level
+  }
+}
+EOF2
+line=$(grep -n "requires: level >= 3" "$work/caller/src/money/money.l" | tail -1 | cut -d: -f1)
+cat > "$work/caller/src/app/app.l" <<'EOF2'
+package App
+
+import Std.Core
+import Money
+
+func main(): Int {
+  val g: Gauge = Dial(low = 3)
+  println("set ${g.set(4)}")
+  println("bad ${g.set(1)}")
+  return 0
+}
+EOF2
+for target in "${targets[@]}"; do
+  rm -rf "$work/caller/bin"
+  if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+    echo "::error::interface caller-check build failed on --target $target" >&2
+    cat "$work/build.log" >&2
+    fail=1
+    continue
+  fi
+  set +e
+  case "$target" in
+    dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+    jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+    native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+  esac
+  status=$?
+  set -e
+  # App/app.l:9 is the `g.set(1)` line of the program above.
+  if [[ $status -eq 0 ]] || ! grep -qx "set 4" "$work/run.log" ||
+    ! grep -q "PreconditionViolated: Money.Gauge.set requires level >= 3, declared at Money/money.l:$line (called at App/app.l:9:" "$work/run.log"; then
+    echo "::error::interface caller-check on --target $target: expected the caller's line (exit $status)" >&2
+    cat "$work/run.log" >&2
+    fail=1
+  fi
+done
+
 # The same across a path dependency, which JVM and native compile from source into the consumer (native also as
 # separately compiled objects, where the entry points must be exported).  A dotnet path dependency is a built library,
 # which calls the callee as before.
@@ -1119,8 +1176,13 @@ EOF2
     esac
     status=$?
     set -e
-    if [[ $status -eq 0 ]] || ! grep -qx "ok 3" "$work/run.log" || ! grep -qF "$expected" "$work/run.log"; then
-      echo "::error::interface private-helper check on --target $target: expected '$expected' (exit $status)" >&2
+    want="$expected"
+    # JVM and native compile the dependency from source, so the call through the interface is checked at the caller.
+    if [[ "$target" != dotnet && "$arg" == 0 ]]; then
+      want="PreconditionViolated: Iface.Store.put requires positive(n), declared at Iface/iface.l:15 (called at IfaceDep/app.l:"
+    fi
+    if [[ $status -eq 0 ]] || ! grep -qx "ok 3" "$work/run.log" || ! grep -qF "$want" "$work/run.log"; then
+      echo "::error::interface private-helper check on --target $target: expected '$want' (exit $status)" >&2
       cat "$work/run.log" >&2
       fail=1
     fi

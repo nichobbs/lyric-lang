@@ -329,7 +329,9 @@ else
 fi
 
 # An impl in another package of the same project asserts the clauses its interface carries, with and without `self` (#9043, #8983).
-cases=("run(Doubler(n = 1), 2)|ok:4" "run(Doubler(n = 1), 0)|panic:requires by > 0" "run(Faulty(n = 1), 3)|panic:ensures result >= 0" "runSink(Plain(n = 1), 2)|ok:6" "runSink(Plain(n = 1), 0)|panic:requires v > 0")
+# A call through the interface is checked at the caller against the interface's clause (docs/70 10.2); a call on the
+# concrete type runs the implementation's check of the inherited clause, over its own parameter names.
+cases=("run(Doubler(n = 1), 2)|ok:4" "run(Doubler(n = 1), 0)|panic:ILib.Stepper.step requires k > 0, declared at ILib/lib.l:6 (called at IApp/app.l:" "Doubler(n = 1).step(0)|panic:requires by > 0" "run(Faulty(n = 1), 3)|panic:ensures result >= 0" "runSink(Plain(n = 1), 2)|ok:6" "runSink(Plain(n = 1), 0)|panic:requires v > 0")
 for c in "${cases[@]}"; do
   expr="${c%%|*}"
   want="${c##*|}"

@@ -20,6 +20,9 @@ import Lyric.Tir.Walk
 import Lyric.CallsiteExpand
 import Lyric.ContractElaborator.{invariantCheckerName, invariantSiteCheckerName}
 
+// What `ifacePreName` starts with.
+val ifacePrePrefix: String = "__lyric_ipre_"
+
 // A type's construction checker that also reports the construction site (`Lyric.ContractElaborator`).
 record SiteChecker {
   fn: TFnDecl
@@ -374,6 +377,7 @@ func rewriteCall(
   it: in DefPathInterner,
   entries: in Map[Int, Entry],
   sites: in Map[Int, SiteChecker],
+  ifaces: in Map[String, List[SiteChecker]],
   e: in TExpr,
 ): TExpr {
   match e.kind {
@@ -390,55 +394,22 @@ func rewriteCall(
         if not byRefPlacesStable(args) {
           return e
         }
-        val stmts: List[TStmt] = newList()
-        val reads: List[TArg] = newList()
-        val preArgs: List[TArg] = newList()
-        for a in args {
-          match a {
-            case TArgIn(value) -> {
-              val n = c.nextLocal[0]
-              c.nextLocal[0] = n + 1
-              val l = LocalDecl(
-                id = LocalId(id = n),
-                name = "__lyric_arg" + toString(n - firstLocalId()),
-                ty = value.ty,
-                mutable = false
-              )
-              val pat = TPat(id = node(c), ty = l.ty, span = value.span, kind = TpBind(decl = l, inner = None))
-              stmts.add(TStmt(id = node(c), span = value.span, kind = TsLet(pat = pat, init = value)))
-              val read = TExpr(id = node(c), ty = l.ty, span = value.span, kind = XLocal(local = l.id))
-              reads.add(TArgIn(value = read))
-              preArgs.add(TArgIn(value = read.copy(id = node(c))))
-            }
-            case TArgInout(place) -> {
-              reads.add(a)
-              preArgs.add(TArgIn(value = placeRead(c, place, e.span)))
-            }
-            case TArgOut(_) -> reads.add(a)
-          }
-        }
-        preArgs.add(
-          TArgIn(
-            value = TExpr(id = node(c), ty = tyString(), span = e.span, kind = XLit(lit = TLString(text = siteText(c, e))))
-          )
-        )
-        val check = TExpr(
-          id = node(c),
-          ty = tyUnit(),
-          span = e.span,
-          kind = XCall(callee = Direct(sym = entry.pre.sym, typeArgs = typeArgs), args = preArgs)
-        )
-        stmts.add(TStmt(id = node(c), span = e.span, kind = TsExpr(expr = check)))
-        val call = TExpr(
-          id = node(c),
-          ty = e.ty,
-          span = e.span,
-          kind = XCall(callee = Direct(sym = entry.body.sym, typeArgs = typeArgs), args = reads)
-        )
+        val (stmts, reads) = checkedArgs(c, e, args, entry.pre.sym, typeArgs)
         addUsed(c, entry.preSym)
         addUsed(c, entry.bodySym)
-        c.rewritten[e.id.id] = e
-        TExpr(id = e.id, ty = e.ty, span = e.span, kind = XBlock(stmts = stmts, tail = Some(value = call)))
+        rewrittenCall(c, e, stmts, Direct(sym = entry.body.sym, typeArgs = typeArgs), reads)
+      }
+      case Interface(iface, ifaceArgs, method, typeArgs) -> {
+        if ifaceArgs.count > 0 or typeArgs.count > 0 or packageOf(it, method) == c.pkg[0] {
+          return e
+        }
+        val pre = match ifacePreFor(it, ifaces, iface, method, args) { case Some(p) -> p; case None -> return e }
+        if not byRefPlacesStable(args) {
+          return e
+        }
+        val (stmts, reads) = checkedArgs(c, e, args, pre.fn.sym, typeArgs)
+        addUsed(c, pre.sym)
+        rewrittenCall(c, e, stmts, callee, reads)
       }
       case _ -> e
     }
@@ -451,6 +422,150 @@ func rewriteCall(
     }
     case _ -> e
   }
+}
+
+// Binds `args` to temporaries, calls the precondition entry `pre` with their values and the call site, and returns those
+// statements with the arguments the call itself takes.
+func checkedArgs(
+  c: in Ctx, e: in TExpr, args: in List[TArg], pre: in SymbolId, typeArgs: in List[Ty]
+): (List[TStmt], List[TArg]) {
+  val stmts: List[TStmt] = newList()
+  val reads: List[TArg] = newList()
+  val preArgs: List[TArg] = newList()
+  for a in args {
+    match a {
+      case TArgIn(value) -> {
+        val n = c.nextLocal[0]
+        c.nextLocal[0] = n + 1
+        val l = LocalDecl(
+          id = LocalId(id = n),
+          name = "__lyric_arg" + toString(n - firstLocalId()),
+          ty = value.ty,
+          mutable = false
+        )
+        val pat = TPat(id = node(c), ty = l.ty, span = value.span, kind = TpBind(decl = l, inner = None))
+        stmts.add(TStmt(id = node(c), span = value.span, kind = TsLet(pat = pat, init = value)))
+        val read = TExpr(id = node(c), ty = l.ty, span = value.span, kind = XLocal(local = l.id))
+        reads.add(TArgIn(value = read))
+        preArgs.add(TArgIn(value = read.copy(id = node(c))))
+      }
+      case TArgInout(place) -> {
+        reads.add(a)
+        preArgs.add(TArgIn(value = placeRead(c, place, e.span)))
+      }
+      case TArgOut(_) -> reads.add(a)
+    }
+  }
+  preArgs.add(
+    TArgIn(
+      value = TExpr(id = node(c), ty = tyString(), span = e.span, kind = XLit(lit = TLString(text = siteText(c, e))))
+    )
+  )
+  val check = TExpr(
+    id = node(c),
+    ty = tyUnit(),
+    span = e.span,
+    kind = XCall(callee = Direct(sym = pre, typeArgs = typeArgs), args = preArgs)
+  )
+  stmts.add(TStmt(id = node(c), span = e.span, kind = TsExpr(expr = check)));
+  (stmts, reads)
+}
+
+// The block `e`, a call, becomes: `stmts`, then the call of `callee` with `reads`.
+func rewrittenCall(c: in Ctx, e: in TExpr, stmts: in List[TStmt], callee: in Callee, reads: in List[TArg]): TExpr {
+  val call = TExpr(id = node(c), ty = e.ty, span = e.span, kind = XCall(callee = callee, args = reads))
+  c.rewritten[e.id.id] = e
+  TExpr(id = e.id, ty = e.ty, span = e.span, kind = XBlock(stmts = stmts, tail = Some(value = call)))
+}
+
+// The precondition entry of `method` of `iface` that takes `args` (the receiver first, at the interface's own type) and
+// the site; `out` arguments are not among the entry's parameters.
+func ifacePreFor(
+  it: in DefPathInterner,
+  ifaces: in Map[String, List[SiteChecker]],
+  iface: in SymbolId,
+  method: in SymbolId,
+  args: in List[TArg],
+): Option[SiteChecker] {
+  val name = match simpleName(it, method) { case Some(n) -> n; case None -> return None }
+  val candidates = match mapGet(ifaces, packageOf(it, method) + "::" + name) {
+    case Some(c) -> c
+    case None -> return None
+  }
+  if args.count == 0 {
+    return None
+  }
+  match args[0] {
+    case TArgIn(value) -> match value.ty {
+      case TNamed(s, targs) -> if not symbolIdEq(s, iface) or targs.count > 0 { return None }
+      case _ -> return None
+    }
+    case _ -> return None
+  }
+  val taken: List[TArg] = newList()
+  for a in args {
+    match a {
+      case TArgOut(_) -> ()
+      case _ -> taken.add(a)
+    }
+  }
+  for cand in candidates {
+    if cand.fn.params.count != taken.count + 1 {
+      continue
+    }
+    var same = true
+    var i = 1
+    while i < taken.count {
+      match taken[i] {
+        case TArgIn(value) -> if not tyEq(value.ty, cand.fn.params[i].local.ty) { same = false }
+        case _ -> ()
+      }
+      i = i + 1
+    }
+    if same {
+      return Some(value = cand)
+    }
+  }
+  None
+}
+
+// The precondition entries of interface methods in `pkgs`, by `<package>::<Interface>::<method>`.
+func collectIfacePres(it: in DefPathInterner, pkgs: in List[PackageBuild]): Map[String, List[SiteChecker]] {
+  val res: Map[String, List[SiteChecker]] = newMap()
+  for pb in pkgs {
+    for f in pb.pkg.funcs {
+      match simpleName(it, f.sym) {
+        case Some(n) -> if n.startsWith(ifacePrePrefix) {
+          val rest = n.substring(ifacePrePrefix.length, n.length - ifacePrePrefix.length)
+          val cut = indexOfUnderscores(rest)
+          if cut > 0 {
+            val key = packageOf(it, f.sym) + "::" + rest.substring(0, cut) + "::" + rest.substring(cut + 2, rest.length - cut - 2)
+            match symEntryOf(pb, f.sym) {
+              case Some(entry) -> {
+                val known: List[SiteChecker] = match mapGet(res, key) { case Some(k) -> k; case None -> newList() }
+                known.add(SiteChecker(fn = f, sym = entry))
+                res[key] = known
+              }
+              case None -> ()
+            }
+          }
+        }
+        case None -> ()
+      }
+    }
+  }
+  res
+}
+
+func indexOfUnderscores(s: in String): Int {
+  var i = 0
+  while i + 1 < s.length {
+    if s.substring(i, 2) == "__" {
+      return i
+    }
+    i = i + 1
+  }
+  -1
 }
 
 // `await` of a rewritten call becomes the check followed by the `await` of the body call.
@@ -497,7 +612,10 @@ func withClauseSites(it: in DefPathInterner, pb: in PackageBuild): PackageBuild 
   val files = filesOf(pb)
   val fns: List[TFnDecl] = newList()
   for f in pb.pkg.funcs {
-    val isPre = match simpleName(it, f.sym) { case Some(n) -> leafName(n).startsWith(preName("")); case None -> false }
+    val isPre = match simpleName(it, f.sym) {
+      case Some(n) -> leafName(n).startsWith(preName("")) or n.startsWith(ifacePrePrefix)
+      case None -> false
+    }
     if isPre and f.precondTexts.count == f.preconds.count {
       val pkg = packageOf(it, f.sym)
       val texts: List[String] = newList()
@@ -536,7 +654,8 @@ pub func rewriteCallsites(
   }
   val entries = collectEntries(interner, all)
   val sites = collectSiteCheckers(interner, all)
-  if entries.count == 0 and sites.count == 0 {
+  val ifaces = collectIfacePres(interner, all)
+  if entries.count == 0 and sites.count == 0 and ifaces.count == 0 {
     return bundle
   }
   val res: List[PackageBuild] = newList()
@@ -555,7 +674,7 @@ pub func rewriteCallsites(
       used = newList(),
       rewritten = newMap()
     )
-    val w = newWalker({ x: TExpr -> None }, { x: TExpr -> rewriteCall(c, interner, entries, sites, x) })
+    val w = newWalker({ x: TExpr -> None }, { x: TExpr -> rewriteCall(c, interner, entries, sites, ifaces, x) })
     val rewrite = { f: TFnDecl ->
       c.pkg[0] = packageOf(interner, f.sym)
       match f.body {

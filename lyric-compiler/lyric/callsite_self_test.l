@@ -112,6 +112,20 @@ test "an async function gets a synchronous check and an async body" {
   assertTrue(funcNamed(f, "__lyric_body_later").isAsync, "the body stays async")
 }
 
+test "an interface method with requires: gets a precondition entry over the interface value" {
+  val f = expandOf(
+    "package P\n\npub interface Gauge {\n  func set(self: in Self, level: in Int): Int\n    requires: level > 0\n\n" +
+      "  func twin(self: in Self, other: in Self): Int\n    requires: true\n}\n"
+  )
+  val pre = funcNamed(f, ifacePreName("Gauge", "set"))
+  assertEqualInt(pre.params.count, 3, "the receiver, the argument and the call site")
+  assertEqual(pre.params[2].name, siteParam, "the site is last")
+  assertEqualInt(requiresCount(pre), 1, "the interface's clause")
+  for n in names(f) {
+    assertFalse(n.contains("twin"), "a method over `Self` keeps the in-callee check")
+  }
+}
+
 test "a method of a generic record gets the two entry points as members" {
   val f = expandOf(
     "package P\n\npub record Box[T] {\n  item: T\n  n: Int\n\n" +
