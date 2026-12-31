@@ -99,13 +99,13 @@ func foreignClausesOf(
   }
 }
 
-/// What an `impl` member inherits from its interface: see `MemberSite.inherited`.
 /// One type parameter of a generic interface and the type expression an `impl` gives it.
 pub record IfaceArgExpr {
   name: String
   te: TypeExpr
 }
 
+/// What an `impl` member inherits from its interface: see `MemberSite.inherited`.
 record InheritedClauses {
   clauses: List[ContractClause]
   names: List[String]

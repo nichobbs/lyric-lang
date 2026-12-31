@@ -35,6 +35,8 @@ pub record TyConvCtx {
   /// one-element stack, since the context is shared by every body of the package.
   implSelf: List[Ty] = newList()
   /// A generic interface's type parameters as the `impl` member being built binds them, by parameter name (#10602).
+  /// Set for the whole member; only a type parameter with no binder of its own is looked up here, so the member's own
+  /// signature and body are unaffected.
   ifaceArgTys: List[IfaceArgTy] = newList()
   /// The union and enum case symbols of the table by `SymbolId`, filled on first use
   /// (`loadCases`); `casesLoaded` is a one-element flag.
