@@ -298,7 +298,7 @@ done
 
 echo "=== the linkage table names the exports, hidden ones flagged ==="
 "$lyric_bin" interface dump "$work/objects.prebuilt/Np.Shared.lyri" >"$work/dump.txt"
-for row in 'pick(Int) => ::Np.Shared.pick.1 ' 'pick(Int,Int) => ::Np.Shared.pick.2 ' 'kindName() => ::Np.Shared.kindName.0 [c1] flags 1' \
+for row in 'pick(_) => ::Np.Shared.pick.1 ' 'pick(_,_) => ::Np.Shared.pick.2 ' 'kindName() => ::Np.Shared.kindName.0 [c1] flags 1' \
   'Square.Shape.area/1 => ::Np.Shared.Square.Shape.area.1 ' '::__lyric_init/0 => ::Np.Shared.__lyric_init '; do
   grep -qF "$row" "$work/dump.txt" || { cat "$work/dump.txt"; echo "::error::linkage table lacks: $row"; exit 1; }
 done
