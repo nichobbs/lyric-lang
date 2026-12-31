@@ -889,6 +889,7 @@ done
 cat >> "$work/caller/src/money/money.l" <<'EOF2'
 
 pub interface Gauge {
+  @pure
   func floor(self: in Self): Int
   func set(self: in Self, level: in Int): Int
     requires: level >= self.floor()
@@ -899,6 +900,7 @@ pub record Dial {
 }
 
 impl Gauge for Dial {
+  @pure
   func floor(self: in Dial): Int {
     self.low
   }
@@ -1128,8 +1130,13 @@ EOF2
     esac
     status=$?
     set -e
-    if [[ $status -eq 0 ]] || ! grep -qx "ok 3" "$work/run.log" || ! grep -qF "$expected" "$work/run.log"; then
-      echo "::error::interface private-helper check on --target $target: expected '$expected' (exit $status)" >&2
+    want="$expected"
+    # JVM and native compile the dependency from source, so the call through the interface is checked at the caller.
+    if [[ "$target" != dotnet && "$arg" == 0 ]]; then
+      want="PreconditionViolated: Iface.Store.put requires positive(n), declared at Iface/iface.l:15 (called at IfaceDep/app.l:"
+    fi
+    if [[ $status -eq 0 ]] || ! grep -qx "ok 3" "$work/run.log" || ! grep -qF "$want" "$work/run.log"; then
+      echo "::error::interface private-helper check on --target $target: expected '$want' (exit $status)" >&2
       cat "$work/run.log" >&2
       fail=1
     fi

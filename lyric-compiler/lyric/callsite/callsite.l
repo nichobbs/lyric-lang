@@ -101,20 +101,35 @@ func memberName(m: in InterfaceMember): String {
   }
 }
 
-// A clause that calls a sibling method bare means that call on `self`, which the entry cannot write.
-func callsSibling(clause: in Expr, names: in List[String]): Bool {
+// Whether `clause` calls a method of the interface the entry cannot: bare (the call means one on `self`, which the entry
+// cannot write), or through `self` and not `@pure`, which a function's clause may not (T0133).
+func callsUnusableMember(clause: in Expr, members: in List[String], pureMembers: in List[String]): Bool {
   anyInExpr(
     clause,
     { e: Expr ->
       match e.kind {
         case ECall(callee, _) -> match callee.kind {
-          case EPath(path) -> path.segments.count == 1 and names.contains(path.segments[0])
+          case EPath(path) -> path.segments.count == 1 and members.contains(path.segments[0])
+          case EMember(receiver, name) -> match receiver.kind {
+            case ESelf -> not pureMembers.contains(name)
+            case EPath(path) -> path.segments.count == 1 and path.segments[0] == "self" and not pureMembers.contains(name)
+            case _ -> false
+          }
           case _ -> false
         }
         case _ -> false
       }
     }
   )
+}
+
+func isPureAnnotated(annotations: in List[Annotation]): Bool {
+  for a in annotations {
+    if a.name.segments.count == 1 and a.name.segments[0] == "pure" {
+      return true
+    }
+  }
+  false
 }
 
 func selfAsParam(e: in Expr): Expr {
@@ -134,7 +149,9 @@ func selfAsParam(e: in Expr): Expr {
 
 // The precondition entry of the signature `sig` of the interface `iface`, or `None` when it cannot be written as a
 // function over the interface value (a `Self` type, type parameters, a bare call of a sibling method).
-func ifacePreDecl(iface: in String, sig: in FunctionSig, members: in List[String]): Option[FunctionDecl] {
+func ifacePreDecl(
+  iface: in String, sig: in FunctionSig, members: in List[String], pureMembers: in List[String]
+): Option[FunctionDecl] {
   if isSome(sig.generics) or sig.params.count == 0 or sig.params[0].name != "self" {
     return None
   }
@@ -159,7 +176,7 @@ func ifacePreDecl(iface: in String, sig: in FunctionSig, members: in List[String
   for c in sig.contracts {
     match c {
       case CCRequires(clause, sp) -> {
-        if mentionsOutParam(sig.params, clause) or callsSibling(clause, members) {
+        if mentionsOutParam(sig.params, clause) or callsUnusableMember(clause, members, pureMembers) {
           return None
         }
         clauses.add(CCRequires(expr = mapExpr(clause, { x: Expr -> selfAsParam(x) }), span = sp))
@@ -194,8 +211,14 @@ func ifacePreDecls(decl: in InterfaceDecl): List[FunctionDecl] {
     return res
   }
   val names: List[String] = newList()
+  val pure: List[String] = newList()
   for m in decl.members {
     names.add(memberName(m))
+    match m {
+      case IMSig(s) -> if isPureAnnotated(s.annotations) { pure.add(s.name) }
+      case IMFunc(f) -> if isPureAnnotated(f.annotations) { pure.add(f.name) }
+      case IMAssoc(_) -> ()
+    }
   }
   for m in decl.members {
     val sig: Option[FunctionSig] = match m {
@@ -217,7 +240,7 @@ func ifacePreDecls(decl: in InterfaceDecl): List[FunctionDecl] {
       case IMAssoc(_) -> None
     }
     match sig {
-      case Some(s) -> match ifacePreDecl(decl.name, s, names) {
+      case Some(s) -> match ifacePreDecl(decl.name, s, names, pure) {
         case Some(d) -> res.add(d)
         case None -> ()
       }
