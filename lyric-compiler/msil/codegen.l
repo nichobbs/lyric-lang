@@ -8887,9 +8887,7 @@ func emitGenericExternMember(
         if isNone(retArgs) {
           val declared = if not r.isCtor and isInstance { stub.recvOwner } else { stub.retOwner }
           match declared {
-            case Some(o) -> if o.head == cleanFqn and o.args.count == arity {
-              retArgs = Some(value = o.args)
-            }
+            case Some(o) -> if o.head == cleanFqn and o.args.count == arity { retArgs = Some(value = o.args) }
             case None -> ()
           }
         }
@@ -9388,7 +9386,9 @@ func externGenericReifiedMsil(
   isCtor: in Bool,
   isInstance: in Bool,
 ): Bool {
-  if isCtor {
+  if isSome(closedOwnerArgsMsil(info, cleanFqn, arity, isCtor, isInstance)) {
+    true
+  } else if isCtor {
     match info.retTy {
       case MValueTypeGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
       case MGenericInst(_, headFqn, targs) -> headFqn == cleanFqn and targs.count == arity
@@ -9424,6 +9424,8 @@ record ExternSigInfo {
   argTys: List[MsilType]
   param0Ty: MsilType
   retTy: MsilType
+  recvOwner: Option[HostOwnerArgs]
+  retOwner: Option[HostOwnerArgs]
 }
 
 func externHintOfFnMsil(fn: in TFnDecl): ResolveHint {
@@ -9485,7 +9487,13 @@ func externSigInfoOfFnMsil(
       fnArity = fnArity,
       argTys = argTys,
       param0Ty = param0Ty,
-      retTy = retTy
+      retTy = retTy,
+      recvOwner = if fn.params.count > 0 {
+        hostOwnerArgsOfTirMsil(cctx, plain, fn.params[0].local.ty)
+      } else {
+        None
+      },
+      retOwner = hostOwnerArgsOfTirMsil(cctx, plain, fn.ret)
     )
   )
 }
@@ -9746,6 +9754,22 @@ func delegateParamFitsMsil(cctx: in CodegenCtx, pt: in Mdr.SigType, nparams: in 
   }
 }
 
+/// The arguments of the closed class `cleanFqn` a member held as `object` is called or constructed at (#10387): the
+/// receiver's for an instance call, the result's otherwise.
+func closedOwnerArgsMsil(
+  info: in ExternSigInfo,
+  cleanFqn: in String,
+  arity: in Int,
+  isCtor: in Bool,
+  isInstance: in Bool,
+): Option[List[MsilType]] {
+  val owner = if isInstance and not isCtor { info.recvOwner } else { info.retOwner }
+  match owner {
+    case Some(o) -> if o.head == cleanFqn and o.args.count == arity { Some(value = o.args) } else { None }
+    case None -> None
+  }
+}
+
 /// `targs` with each `MTypeVar(k)` replaced by the k-th type argument of the concrete `List`/`Dictionary` the member's receiver (an
 /// instance call) or result (a constructor) is, when it is one of `cleanFqn`; `targs` unchanged otherwise.
 func closeDeclaringArgsMsil(
@@ -9755,6 +9779,10 @@ func closeDeclaringArgsMsil(
   isInstance: in Bool,
   targs: in List[MsilType],
 ): List[MsilType] {
+  match closedOwnerArgsMsil(info, cleanFqn, genericArityOfName(cleanFqn), isCtor, isInstance) {
+    case Some(args) -> return substituteTypeVarListMsil(targs, args)
+    case None -> ()
+  }
   val carrier = if isCtor { info.retTy } else if isInstance and info.paramCount > 0 { info.param0Ty } else { MVoid }
   val closed: List[MsilType] = newList()
   match carrier {
@@ -10916,11 +10944,15 @@ record HostOwnerArgs {
   args: List[MsilType]
 }
 
-func hostOwnerArgsOfTirMsil(env: in TirLower.TirLowerEnv, t: in Ty): Option[HostOwnerArgs] {
+func hostOwnerArgsOfTirMsil(cctx: in CodegenCtx, plain: (Ty) -> Option[MsilType], t: in Ty): Option[HostOwnerArgs] {
   match t {
-    case TExtern(host) -> match TirLower.closedHostClassArgs(env, t) {
-      case Some(args) -> Some(value = HostOwnerArgs(head = host.name, args = args))
-      case None -> None
+    case TExtern(host) -> {
+      ensureMetadataIndex(cctx)
+      val isClass = { name: String -> not Mdr.isValueTypeFqn(cctx.metadataVtypeSet, name) }
+      match TirLower.closedHostClassArgsWith(plain, isClass, t) {
+        case Some(args) -> Some(value = HostOwnerArgs(head = host.name, args = args))
+        case None -> None
+      }
     }
     case _ -> None
   }
@@ -11191,8 +11223,8 @@ func externStubOfTirMsil(
       paramTypes = paramTypes,
       retTy = retTy,
       ffiRetTy = ffiRetTy,
-      recvOwner = if fn.params.count > 0 { hostOwnerArgsOfTirMsil(env, fn.params[0].local.ty) } else { None },
-      retOwner = hostOwnerArgsOfTirMsil(env, fn.ret)
+      recvOwner = info.recvOwner,
+      retOwner = info.retOwner
     )
   )
 }

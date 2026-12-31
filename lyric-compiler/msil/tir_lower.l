@@ -1467,25 +1467,24 @@ func hostGenericErased(env: in TirLowerEnv, host: in HostTypeRef): Option[MsilTy
 
 /// The type arguments to construct and call a generic host class of type `t` at, when its values are held as `object`
 /// (`hostGenericErased`): the instance is the closed class (`Stack<int>`), so a constructor and every member of it name
-/// the same one (#10387).  `None` for a type the lowering types closed itself (a `List`, `Dictionary` or `HashSet`), a
-/// struct (D1465), an `AsyncLocal` (its `.cctor` builds the erased one) or an argument with no MSIL type.
-pub func closedHostClassArgs(env: in TirLowerEnv, t: in Ty): Option[List[MsilType]] {
+/// the same one (#10387).  `plain` is the MSIL type a value of a type has, `isClass` whether a host name is a class.
+/// `None` for a type the lowering types closed itself (a `List`, `Dictionary` or `HashSet`), a struct (D1465), an
+/// `AsyncLocal` (its `.cctor` builds the erased one) or an argument with no MSIL type.
+pub func closedHostClassArgsWith(
+  plain: (Ty) -> Option[MsilType], isClass: (String) -> Bool, t: in Ty
+): Option[List[MsilType]] {
   match t {
     case TExtern(host) -> {
-      if host.args.count == 0 or host.name == "System.Threading.AsyncLocal`1" {
+      if host.args.count == 0 or host.name == "System.Threading.AsyncLocal`1" or not isClass(host.name) {
         return None
       }
-      match env.hostTy(host.name) {
-        case Some(MClassRef(_, _)) -> ()
-        case _ -> return None
-      }
-      match msilTyOf(env, t) {
+      match plain(t) {
         case Some(MObject) -> ()
         case _ -> return None
       }
       val res: List[MsilType] = newList()
       for a in host.args {
-        match msilTyOf(env, a) {
+        match plain(a) {
           case Some(MVoid) -> return None
           case Some(m) -> res.add(hostPrimitive(m))
           case None -> return None
@@ -1495,6 +1494,14 @@ pub func closedHostClassArgs(env: in TirLowerEnv, t: in Ty): Option[List[MsilTyp
     }
     case _ -> None
   }
+}
+
+pub func closedHostClassArgs(env: in TirLowerEnv, t: in Ty): Option[List[MsilType]] {
+  closedHostClassArgsWith(
+    { x: Ty -> msilTyOf(env, x) },
+    { name: String -> match env.hostTy(name) { case Some(MClassRef(_, _)) -> true; case _ -> false } },
+    t
+  )
 }
 
 pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
