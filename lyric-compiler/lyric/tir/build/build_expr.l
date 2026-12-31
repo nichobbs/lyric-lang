@@ -4004,7 +4004,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
           if exprNeverCompletes(e) {
             TirT.TNever
           } else {
-            if rejectUninferredHostCtor(env, e) or rejectUnlocatableHost(env, e) or rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUnknownHostCall(env, e) or rejectUntypedModuleVal(env, e) or rejectAnyUnlocatableHost(env, e) or rejectUntypedHostResult(env, e) {
+            if rejectUnlocatableHost(env, e) or rejectUninferredHostCtor(env, e) or rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUnknownHostCall(env, e) or rejectUntypedModuleVal(env, e) or rejectAnyUnlocatableHost(env, e) or rejectUntypedHostResult(env, e) {
               return None
             }
             env.errors.add(
