@@ -35,7 +35,7 @@ pub record TyConvCtx {
   /// one-element stack, since the context is shared by every body of the package.
   implSelf: List[Ty] = newList()
   /// A generic interface's type parameters as the `impl` member being built binds them, by parameter name (#10602).
-  ifaceArgTys: List[(String, Ty)] = newList()
+  ifaceArgTys: List[IfaceArgTy] = newList()
   /// The union and enum case symbols of the table by `SymbolId`, filled on first use
   /// (`loadCases`); `casesLoaded` is a one-element flag.
   cases: Map[Int, Symbol] = newMap()
@@ -48,6 +48,12 @@ pub record TyConvCtx {
   /// The package being built (a one-element stack, set by `buildPackage`), so a function is found among the table's
   /// functions of that package (D1036).
   curPkg: List[String] = newList()
+}
+
+/// One type parameter of a generic interface and the type an `impl` gives it.
+pub record IfaceArgTy {
+  name: String
+  ty: Ty
 }
 
 /// The offset from which a span is one `Lyric.Pipeline.distinctSynthSpans` gave a synthesised node; a source file
@@ -489,10 +495,9 @@ pub func tyOfType(ctx: in TyConvCtx, t: in Type): Result[Ty, String] {
     case TyLen(n) -> Ok(value = TLen(n = n))
     case TyParam(name, owner) -> match mapGet(ctx.ownerSyms, owner) {
       case None -> {
-        for pair in ctx.ifaceArgTys {
-          val (n, bound) = pair
-          if n == name {
-            return Ok(value = bound)
+        for a in ctx.ifaceArgTys {
+          if a.name == name {
+            return Ok(value = a.ty)
           }
         }
         Err(error = i0002Type("a type parameter with no registered binder", t))

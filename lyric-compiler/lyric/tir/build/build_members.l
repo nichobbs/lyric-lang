@@ -43,7 +43,7 @@ pub record MemberSite {
   inheritedNames: List[String] = newList()
   /// The type arguments the `impl` gives a generic interface's parameters, by parameter name: what those names mean in
   /// the inherited clauses (#10602).
-  inheritedTypeArgs: List[(String, TypeExpr)] = newList()
+  inheritedTypeArgs: List[IfaceArgExpr] = newList()
   /// Whether the interface's clauses exist but cannot be stated here (the `impl`'s interface arguments do not match
   /// the interface's parameters): the member then stays uncovered and the build fails rather than skip them.
   inheritedUnsound: Bool = false
@@ -100,10 +100,16 @@ func foreignClausesOf(
 }
 
 /// What an `impl` member inherits from its interface: see `MemberSite.inherited`.
+/// One type parameter of a generic interface and the type expression an `impl` gives it.
+pub record IfaceArgExpr {
+  name: String
+  te: TypeExpr
+}
+
 record InheritedClauses {
   clauses: List[ContractClause]
   names: List[String]
-  typeArgs: List[(String, TypeExpr)]
+  typeArgs: List[IfaceArgExpr]
   unsound: Bool
 }
 
@@ -206,7 +212,7 @@ func inheritedClausesOf(file: in SourceFile, decl: in ImplDecl, fn: in FunctionD
 func atImplArgs(
   iface: in InterfaceDecl, decl: in ImplDecl, clauses: in List[ContractClause], names: in List[String]
 ): InheritedClauses {
-  val typeArgs: List[(String, TypeExpr)] = newList()
+  val typeArgs: List[IfaceArgExpr] = newList()
   var unsound = false
   match iface.generics {
     case Some(g) -> {
@@ -216,7 +222,7 @@ func atImplArgs(
         var i = 0
         while i < g.params.count {
           match (g.params[i], decl.iface.args[i]) {
-            case (GPType(name, _), TAType(te)) -> typeArgs.add((name, te))
+            case (GPType(name, _), TAType(te)) -> typeArgs.add(IfaceArgExpr(name = name, te = te))
             case (GPValue(_, _, _), TAValue(_)) -> ()
             case _ -> {
               unsound = true
@@ -654,10 +660,9 @@ func bindInheritedTypeArgs(env: in BuildEnv, tbl: in SymbolTable, site: in Membe
   val gc = GenericContext(params = newList(), owners = newList(), stackDepths = newList())
   gctxPushOwned(gc, site.owner.names, site.owner.key)
   val diag: List[Diagnostic] = newList()
-  for pair in site.inheritedTypeArgs {
-    val (name, te) = pair
-    match tyOfType(env.ctx, resolveType(tbl, gc, diag, te)) {
-      case Ok(t) -> env.ctx.ifaceArgTys.add((name, t))
+  for a in site.inheritedTypeArgs {
+    match tyOfType(env.ctx, resolveType(tbl, gc, diag, a.te)) {
+      case Ok(t) -> env.ctx.ifaceArgTys.add(IfaceArgTy(name = a.name, ty = t))
       case Err(msg) -> env.errors.add(msg)
     }
   }
