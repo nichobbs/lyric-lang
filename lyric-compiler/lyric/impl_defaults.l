@@ -812,7 +812,7 @@ func crossRewriteConsumer(
                 span = it.span
               )
             )
-            for g in Expand.respanGenerated(file, batch, it.span, origins) {
+            for g in Expand.respanGenerated(file, batch, it.span, origins, pass = Expand.implDefaultsPass) {
               match g.kind {
                 case IImpl(gd) -> {
                   for gm in gd.members {
@@ -897,7 +897,7 @@ func crossAddDefaultFns(
             }
           }
           if batch.count > 0 {
-            for g in Expand.respanGenerated(file, batch, it.span, origins) {
+            for g in Expand.respanGenerated(file, batch, it.span, origins, pass = Expand.inheritedDefaultsPass) {
               items.add(g)
             }
             changed = true

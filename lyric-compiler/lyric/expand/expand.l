@@ -45,28 +45,34 @@ pub func generatedSpanKey(sp: in Span): String {
   spanKey(sp)
 }
 
-/// How many generated spans this process has made.  It is the one place a `Span.gen` is assigned, so no two generated
-/// nodes share one, whichever pass, `origins` map or package made them (D1707).
-val generatedSpanCount: List[Int] = newList()
+/// The passes that generate with an `origins` map of their own take a number each, so their `gen` numbers never meet
+/// those of the passes that share a build's map (derives, the weaver, entry points; `sharedPass`), or each other's
+/// (D1707).
+pub val sharedPass: Int = 0
+pub val stubbablePass: Int = 1
+pub val implDefaultsPass: Int = 2
+pub val inheritedDefaultsPass: Int = 3
+pub val implAdaptersPass: Int = 4
+pub val projectablePass: Int = 5
 
-func nextGen(): Int {
-  if generatedSpanCount.count == 0 {
-    generatedSpanCount.add(0)
-  }
-  generatedSpanCount[0] = generatedSpanCount[0] + 1
-  generatedSpanCount[0]
+/// The span `gen` of the next node pass `pass` records in `origins`.  It depends only on the build's input and the pass
+/// order, never on what the process compiled before, so names made from it are the same from run to run.
+func nextGen(pass: in Int, origins: in Map[String, Span]): Int {
+  pass * 16777216 + origins.count + 1
 }
 
 /// A span for a node generated because of the declaration at `cause`; records `cause` as its origin.  The node has the
 /// cause's positions and a `gen` number of its own (D1707).  With `keepSourceLines` a node that has a source position
 /// of its own (advice copied from an aspect) keeps that position, and a node without one takes the cause's line with
 /// column 0, which `isGeneratedSpan` reads as "no line-table row".  Without it every node takes the cause's position.
-func freshSpan(like: in Span, cause: in Span, origins: in Map[String, Span], keepSourceLines: in Bool): Span {
+func freshSpan(
+  pass: in Int, like: in Span, cause: in Span, origins: in Map[String, Span], keepSourceLines: in Bool
+): Span {
   val own = keepSourceLines and like.startPos.line > 0
   val src = if own { like } else { cause }
   val col = if keepSourceLines and not own { 0 } else { src.startPos.column }
   val start = src.startPos.copy(column = col)
-  val sp = Span(startPos = start, endPos = src.endPos, gen = nextGen())
+  val sp = Span(startPos = start, endPos = src.endPos, gen = nextGen(pass, origins))
   origins.add(spanKey(sp), cause)
   sp
 }
@@ -85,29 +91,30 @@ pub func respanGenerated(
   cause: in Span,
   origins: in Map[String, Span],
   keepSourceLines: in Bool = false,
+  pass: in Int = 0,
 ): List[Item] {
   val mapped = mapFileNodes(
     file.copy(items = items),
     { e: Expr ->
-      val sp = freshSpan(e.span, cause, origins, keepSourceLines)
+      val sp = freshSpan(pass, e.span, cause, origins, keepSourceLines)
       match e.kind {
         case EPath(p) -> {
           // The checker keys a call's resolved callee by the callee path's own
           // span, so a path takes a span of its own as well: the expression's
           // for a single segment (where the parser has them equal), another
           // fresh one for a qualified path.
-          val ps = if p.segments.count == 1 { sp } else { freshSpan(p.span, cause, origins, keepSourceLines) }
+          val ps = if p.segments.count == 1 { sp } else { freshSpan(pass, p.span, cause, origins, keepSourceLines) }
           e.copy(kind = EPath(path = p.copy(span = ps)), span = sp)
         }
         case _ -> e.copy(span = sp)
       }
     },
-    { s: Statement -> s.copy(span = freshSpan(s.span, cause, origins, keepSourceLines)) },
-    { p: Pattern -> p.copy(span = freshSpan(p.span, cause, origins, keepSourceLines)) }
+    { s: Statement -> s.copy(span = freshSpan(pass, s.span, cause, origins, keepSourceLines)) },
+    { p: Pattern -> p.copy(span = freshSpan(pass, p.span, cause, origins, keepSourceLines)) }
   )
   val res: List[Item] = newList()
   for it in mapped.items {
-    val sp = freshSpan(it.span, cause, origins, keepSourceLines)
+    val sp = freshSpan(pass, it.span, cause, origins, keepSourceLines)
     match it.kind {
       case IFunc(d) -> res.add(it.copy(kind = IFunc(decl = respanFunc(d, sp)), span = sp))
       case _ -> res.add(it.copy(span = sp))
@@ -119,7 +126,7 @@ pub func respanGenerated(
 /// `items` with a fresh declaration span on every method of an `impl`, for a generated `impl` whose methods stand
 /// beside declarations they were copied from: the checker finds a dependency's method by package, name and span.
 pub func respanImplMethods(
-  items: in List[Item], cause: in Span, origins: in Map[String, Span]
+  items: in List[Item], cause: in Span, origins: in Map[String, Span], pass: in Int = 0
 ): List[Item] {
   val res: List[Item] = newList()
   for it in items {
@@ -128,7 +135,7 @@ pub func respanImplMethods(
         val members: List[ImplMember] = newList()
         for m in decl.members {
           match m {
-            case IMplFunc(fn) -> members.add(IMplFunc(fn = respanFunc(fn, freshSpan(fn.span, cause, origins, false))))
+            case IMplFunc(fn) -> members.add(IMplFunc(fn = respanFunc(fn, freshSpan(pass, fn.span, cause, origins, false))))
             case IMplAssoc(a) -> members.add(IMplAssoc(assoc = a))
           }
         }

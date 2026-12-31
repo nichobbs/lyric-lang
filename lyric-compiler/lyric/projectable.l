@@ -442,7 +442,7 @@ pub func projectableRewriteFileIn(
             )
           )
         } else {
-          for g in Expand.respanGenerated(file, pr.file.items, it.span, origins) {
+          for g in Expand.respanGenerated(file, pr.file.items, it.span, origins, pass = Expand.projectablePass) {
             items.add(g)
           }
         }
