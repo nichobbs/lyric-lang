@@ -16444,7 +16444,7 @@ test "a sibling file's renamed import is T0219 by the checker" {
       "package App\nimport PkgY\nfunc b(): Int { g() }\n"
     )
   )
-  assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on a.l's rename: one T0219")
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on the rename: " + diagCodesOfList(ds))
 }
 
 test "a qualified path is not a sibling file's import head" {
@@ -16504,7 +16504,7 @@ test "a sibling file's renamed import in a parameter type is T0219" {
       "package App\nimport PkgY\nfunc b(x: in g): Int { 1 }\n"
     )
   )
-  assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on a.l's rename: one T0219")
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on the rename: " + diagCodesOfList(ds))
 }
 
 // #10487: type arguments cannot be tested at run time, so a type pattern that would need it is rejected.

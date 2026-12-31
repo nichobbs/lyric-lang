@@ -1074,6 +1074,10 @@ func resolveTypePath(
           }
           ti = ti + 1
         }
+        match expandedTypeHead(tbl, path, span) {
+          case Some(full) -> return resolveTypePath(tbl, ctx, diag, full, span, args)
+          case None -> ()
+        }
         return symbolToType(tbl, ctx, diag, sym, args, span)
       }
       case None -> {
