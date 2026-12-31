@@ -109,8 +109,10 @@ pub func assertFalse(cond: in Bool, label: in String): Unit {
 ///     native twin runs `fn()` in a forked child and reads its verdict from
 ///     the child's exit (D608).  The pass/fail contract and the panic text
 ///     are the same; `fn`'s effects on the caller's memory are not (a
-///     list it fills stays empty), and Windows and wasm32-wasi,
-///     which have no fork, fail the assertion with a message saying so.
+///     list it fills stays empty). Windows has no fork and runs `fn` in
+///     the test process under a recovery point, where its effects stay
+///     visible (D1693). wasm32-wasi has neither, and fails the assertion
+///     with a message saying so.
 @stable(since = "1.0")
 pub func assertPanics(label: in String, fn: in () -> Unit): Unit {
   match trapPanic(fn) {

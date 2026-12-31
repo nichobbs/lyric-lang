@@ -85,6 +85,7 @@ for t in \
   lyric-compiler/lyric/value_generic_protected_self_test.l \
   lyric-compiler/lyric/dotted_generic_func_self_test.l \
   lyric-compiler/lyric/structural_equality_self_test.l \
+  lyric-stdlib/tests/assert_panics_native_tests.l \
   lyric-compiler/lyric/interface_type_test_self_test.l \
   lyric-compiler/lyric/func_default_args_self_test.l \
   lyric-compiler/lyric/method_default_args_self_test.l \

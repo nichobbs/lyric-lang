@@ -1,7 +1,10 @@
 //! Std.Testing.assertPanics and assertPanicsWith on `--target native` (D608).
 //!
 //! Native cannot unwind (D-N-003), so the body runs in a forked child and the
-//! parent reads how it ended. These cases pin the contract shared with the
+//! parent reads how it ended. Windows has no `fork` and runs the body in the
+//! test process under a recovery point (D1693), so the two cases that depend on
+//! the child process expect something else there. (A run-time check: `@cfg` on a
+//! `test` is not supported by the test runner.) These cases pin the contract shared with the
 //! managed targets (a panic passes, a normal return fails with the message, the
 //! test run continues) and the two ways native differs: the body's in-memory
 //! effects stay in the child, and a body that ends the process some other way
@@ -88,12 +91,16 @@ test "a contract violation is a panic" {
   assertPanics("requires: x > 0", { -> val _ = needsPositive(0) })
 }
 
-test "the body's in-memory effects stay in the child (native differs from the managed targets)" {
+test "what the body changed before panicking is visible only where it ran in this process" {
   val touched: List[Int] = newList()
   assertPanics("add then panic", { -> touched.add(1); panic("after adding") })
-  assertEqualInt(touched.count, 0, "the list was filled in the forked child")
+  // Forked child: the list here stays empty. Windows: filled in this process.
+  assertEqualInt(touched.count, if isWindows() { 1 } else { 0 }, "the body's in-memory effects")
 }
 
 test "a body that ends the process is reported, not taken for a panic" {
-  assertPanicsWith("exit", "exit status 3 instead of panicking", { -> assertPanics("exits", { -> exitCode(3) }) })
+  // Only a forked body can end without ending the test run, so Windows has nothing to report.
+  if not isWindows() {
+    assertPanicsWith("exit", "exit status 3 instead of panicking", { -> assertPanics("exits", { -> exitCode(3) }) })
+  }
 }
