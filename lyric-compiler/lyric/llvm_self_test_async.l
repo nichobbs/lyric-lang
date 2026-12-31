@@ -442,9 +442,8 @@ test "async func main returning Unit: process exits 0 after the task completes" 
 // safety-net guard (#7170 ff.), on `--target native`.  `Lyric.Tir.Propagate`'s
 // implicit-`EAwait` rewrite and `F0045` are target-agnostic pipeline code
 // shared by every backend; native genuinely lowers `async func` to a real
-// LLVM coroutine, but native has no try/catch to suspend inside (D-N-003:
-// no unwinding; codegen rejects `try`, #7201), so `awaitInTryIsHazard = true`
-// only decides which diagnostic the program gets: F0045 at the `?`.
+// LLVM coroutine, and `awaitInTryIsHazard = true` rejects the `?` with F0045
+// inside a `try`, as on dotnet.
 // These two cases are the native counterpart of the manual verification
 // done for `--target dotnet`/`--target jvm` on this same PR: proving the
 // base fix genuinely works end-to-end here too, not just compiling.

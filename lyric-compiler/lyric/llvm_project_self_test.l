@@ -2849,14 +2849,14 @@ test "throw is refused with its line, function and package (#9606)" {
   )
 }
 
-test "try/catch is refused with its line, function and package (#9136)" {
+test "an unsupported catch type is refused with its line, function and package (#9136, D1584)" {
   val pkgs: List[NativeSourcePackage] = newList()
   pkgs.add(
     sourcePackage(
       "Tr.Guard",
       "package Tr.Guard\n" + "pub func guarded(body: in () -> Unit): Bool {\n" + "  try {\n" + "    body()\n" +
         "    false\n" +
-        "  } catch Bug as _ {\n" +
+        "  } catch ArgumentException as _ {\n" +
         "    true\n" +
         "  }\n" +
         "}\n",
@@ -2874,7 +2874,7 @@ test "try/catch is refused with its line, function and package (#9136)" {
   )
   assertPanicsWith(
     "a try in a dependency's function is located in that function",
-    "error[N0007] 3:3: try/catch is not supported for --target native (D-N-003: no unwinding), in function 'guarded' of package 'Tr.Guard'",
+    "error[N0041] 3:3: 'catch ArgumentException' is not supported for --target native: only 'catch Bug' and 'catch Exception' (every panic), in function 'guarded' of package 'Tr.Guard'",
     { -> val _ = compileAndRunProject(pkgs) }
   )
 }
