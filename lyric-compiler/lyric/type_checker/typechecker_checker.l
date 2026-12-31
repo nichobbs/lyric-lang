@@ -4140,12 +4140,14 @@ func checkInterfaceContracts(
   decl: in InterfaceDecl,
 ): Unit {
   val ifaceGen = extractGenericNames(decl.generics)
+  val selfTy = interfaceSelfType(tbl, decl, ifaceGen)
   for m in decl.members {
     match m {
       case IMSig(sig) -> checkMethodContracts(
         tbl,
         sigs,
         diag,
+        selfTy,
         decl.name,
         sig.name,
         ifaceGen,
@@ -4160,6 +4162,7 @@ func checkInterfaceContracts(
         tbl,
         sigs,
         diag,
+        selfTy,
         decl.name,
         fn.name,
         ifaceGen,
@@ -4179,6 +4182,7 @@ func checkMethodContracts(
   tbl: in SymbolTable,
   sigs: in Map[String, ResolvedSignature],
   diag: in List[Diagnostic],
+  selfTy: in Type,
   ownerKey: in String,
   fnName: in String,
   ownerGenerics: in List[String],
@@ -4215,9 +4219,10 @@ func checkMethodContracts(
     combined.add(g)
   }
   val noFields: Map[String, Type] = newMap()
-  val sc = newScopeForFunction(rsig.returnTy, combined, ret, noFields, false, tyErrorSilent())
+  // `self` is the interface, as in a default method's body, so a clause may call its methods (#10566).
+  val sc = newScopeForFunction(substitutesSelf(rsig.returnTy, selfTy), combined, ret, noFields, true, selfTy)
   scopeSetGenericOwners(sc, combinedOwners(ownerKey, ownerGenerics.count, rsig.genericOwners))
-  for p in rsig.params {
+  for p in substitutesSelfParams(rsig.params, selfTy) {
     val isMut = match p.mode { case PMIn -> false; case _ -> true }
     scopeAdd(sc, LocalBinding(name = p.name, ty = p.ty, isMutable = isMut, byRefParam = isMut))
   }
