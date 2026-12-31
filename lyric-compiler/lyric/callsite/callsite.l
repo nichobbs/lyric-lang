@@ -22,7 +22,7 @@ import Std.Collections
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Expand
-import Lyric.ContractElaborator.{anyInBlock, anyInExpr}
+import Lyric.ContractElaborator.{anyInBlock, anyInExpr, mapExpr}
 
 /// The name of the precondition entry of `name`.
 pub func preName(name: in String): String {
@@ -45,6 +45,186 @@ func yields(decl: in FunctionDecl): Bool {
     case Some(FBExpr(e)) -> anyInExpr(e, isYield)
     case None -> false
   }
+}
+
+/// The name of the precondition entry of the method `method` of the interface `iface` (docs/70 §10.2).
+pub func ifacePreName(iface: in String, method: in String): String {
+  "__lyric_ipre_" + iface + "__" + method
+}
+
+// The receiver parameter of an interface method's precondition entry: `self` is typed as `Self` in a top-level
+// function, so the entry takes the interface value under this name.
+val ifaceSelf: String = "__lyric_self"
+
+func mentionsSelfType(te: in TypeExpr): Bool {
+  match te.kind {
+    case TSelf -> true
+    case TRef(path) -> path.segments.count == 1 and path.segments[0] == "Self"
+    case TSlice(elt) -> mentionsSelfType(elt)
+    case TArray(_, elt) -> mentionsSelfType(elt)
+    case TNullable(inner) -> mentionsSelfType(inner)
+    case TParen(inner) -> mentionsSelfType(inner)
+    case TTuple(types) -> {
+      for t in types {
+        if mentionsSelfType(t) {
+          return true
+        }
+      }
+      false
+    }
+    case TGenericApp(_, args) -> {
+      for a in args {
+        match a {
+          case TAType(t) -> if mentionsSelfType(t) { return true }
+          case TAValue(_) -> ()
+        }
+      }
+      false
+    }
+    case TFunction(ps, ret) -> {
+      for t in ps {
+        if mentionsSelfType(t) {
+          return true
+        }
+      }
+      mentionsSelfType(ret)
+    }
+    case _ -> false
+  }
+}
+
+func memberName(m: in InterfaceMember): String {
+  match m {
+    case IMSig(sig) -> sig.name
+    case IMFunc(fn) -> fn.name
+    case IMAssoc(a) -> a.name
+  }
+}
+
+// A clause that calls a sibling method bare means that call on `self`, which the entry cannot write.
+func callsSibling(clause: in Expr, names: in List[String]): Bool {
+  anyInExpr(
+    clause,
+    { e: Expr ->
+      match e.kind {
+        case ECall(callee, _) -> match callee.kind {
+          case EPath(path) -> path.segments.count == 1 and names.contains(path.segments[0])
+          case _ -> false
+        }
+        case _ -> false
+      }
+    }
+  )
+}
+
+func selfAsParam(e: in Expr): Expr {
+  val isSelf = match e.kind {
+    case ESelf -> true
+    case EPath(path) -> path.segments.count == 1 and path.segments[0] == "self"
+    case _ -> false
+  }
+  if isSelf {
+    val segs: List[String] = newList()
+    segs.add(ifaceSelf)
+    Expr(kind = EPath(path = ModulePath(segments = segs, span = e.span)), span = e.span)
+  } else {
+    e
+  }
+}
+
+// The precondition entry of the signature `sig` of the interface `iface`, or `None` when it cannot be written as a
+// function over the interface value (a `Self` type, type parameters, a bare call of a sibling method).
+func ifacePreDecl(iface: in String, sig: in FunctionSig, members: in List[String]): Option[FunctionDecl] {
+  if isSome(sig.generics) or sig.params.count == 0 or sig.params[0].name != "self" {
+    return None
+  }
+  val params: List[Param] = newList()
+  var i = 0
+  while i < sig.params.count {
+    val p = sig.params[i]
+    if i == 0 {
+      val segs: List[String] = newList()
+      segs.add(iface)
+      val ty = TypeExpr(kind = TRef(path = ModulePath(segments = segs, span = p.ty.span)), span = p.ty.span)
+      params.add(p.copy(name = ifaceSelf, ty = ty, mode = PMIn, modeExplicit = false))
+    } else {
+      if mentionsSelfType(p.ty) {
+        return None
+      }
+      params.add(p)
+    }
+    i = i + 1
+  }
+  val clauses: List[ContractClause] = newList()
+  for c in sig.contracts {
+    match c {
+      case CCRequires(clause, sp) -> {
+        if mentionsOutParam(sig.params, clause) or callsSibling(clause, members) {
+          return None
+        }
+        clauses.add(CCRequires(expr = mapExpr(clause, { x: Expr -> selfAsParam(x) }), span = sp))
+      }
+      case _ -> ()
+    }
+  }
+  if clauses.count == 0 {
+    return None
+  }
+  val decl = FunctionDecl(
+    docComments = newList(),
+    annotations = newList(),
+    visibility = None,
+    isAsync = false,
+    name = sig.name,
+    generics = None,
+    params = params,
+    ret = None,
+    whereClause = None,
+    contracts = clauses,
+    body = None,
+    span = sig.span
+  )
+  Some(value = preDecl(decl).copy(name = ifacePreName(iface, sig.name)))
+}
+
+// The precondition entries of the methods of the interface `decl`.
+func ifacePreDecls(decl: in InterfaceDecl): List[FunctionDecl] {
+  val res: List[FunctionDecl] = newList()
+  if isSome(decl.generics) {
+    return res
+  }
+  val names: List[String] = newList()
+  for m in decl.members {
+    names.add(memberName(m))
+  }
+  for m in decl.members {
+    val sig: Option[FunctionSig] = match m {
+      case IMSig(s) -> Some(value = s)
+      case IMFunc(f) -> Some(
+        value = FunctionSig(
+          docComments = f.docComments,
+          isAsync = f.isAsync,
+          name = f.name,
+          generics = f.generics,
+          params = f.params,
+          ret = f.ret,
+          whereClause = f.whereClause,
+          contracts = f.contracts,
+          span = f.span,
+          annotations = f.annotations
+        )
+      )
+      case IMAssoc(_) -> None
+    }
+    match sig {
+      case Some(s) -> match ifacePreDecl(decl.name, s, names) {
+        case Some(d) -> res.add(d)
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
+  res
 }
 
 /// Whether `decl`, declared `pub`, gets the two entry points.
@@ -254,6 +434,24 @@ pub func expandEntries(file: in SourceFile, origins: in Map[String, Span]): Sour
   }
   for it in file.items {
     match it.kind {
+      case IInterface(decl) -> {
+        val isPublic = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
+        if isPublic {
+          val batch: List[Item] = newList()
+          for d in ifacePreDecls(decl) {
+            batch.add(
+              Item(docComments = newList(), annotations = newList(), visibility = None, kind = IFunc(decl = d), span = it.span)
+            )
+          }
+          if batch.count > 0 {
+            // Keeping source lines: a violated clause reports where it is declared.
+            for g in respanGenerated(file, batch, base, it.span, origins, true) {
+              items.add(g)
+            }
+            added = true
+          }
+        }
+      }
       case IFunc(decl) -> {
         val isPublic = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
         if isPublic and expandable(decl) {

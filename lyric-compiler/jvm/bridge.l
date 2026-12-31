@@ -2286,7 +2286,7 @@ func collectProtectedSpecFuncSigs(
 }
 
 func isCallsiteEntry(name: in String): Bool {
-  Str.startsWith(name, "__lyric_pre_") or Str.startsWith(name, "__lyric_body_")
+  Str.startsWith(name, "__lyric_pre_") or Str.startsWith(name, "__lyric_body_") or Str.startsWith(name, "__lyric_ipre_")
 }
 
 func callsiteEntryMethods(members: in List[RecordMember]): List[RecordMember] {
