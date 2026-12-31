@@ -23,6 +23,10 @@ import Std.Testing
 @library("lyriccbtest")
 extern func cbtSum(f: (Int, NativePtr[Byte]) -> Int, ud: NativePtr[Byte], n: Int): Int = "cbt_sum"
 
+/// Underscores in the binding name: the JVM callback trampoline is named `__lyric_cbt_<name>_<index>`.
+@library("lyriccbtest")
+extern func cbt_sum_under_scored(f: (Int, NativePtr[Byte]) -> Int, ud: NativePtr[Byte], n: Int): Int = "cbt_sum"
+
 @library("lyriccbtest")
 extern func cbtEachLong(f: (NativeUserdata, Long) -> Unit, ud: NativeUserdata, n: Long): Unit = "cbt_each_long"
 
@@ -157,6 +161,11 @@ func shadowedBinding(n: in Int): Int {
 
 func shadowedByParameter(cbtSum: in (Int, Int, Int) -> Int): Int {
   cbtSum(1, 2, 3)
+}
+
+test "a callback passed to a binding with underscores in its name" {
+  val sq = { i: Int -> i * i }
+  assertEqualInt(cbt_sum_under_scored(sq, sq, 4), cbtSum(sq, sq, 4), "as the camel-case binding of the same symbol")
 }
 
 test "a local or parameter named like a C binding is called as itself" {

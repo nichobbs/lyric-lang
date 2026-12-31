@@ -14,6 +14,11 @@ func twice[T](a: in T, b: in T): T {
   a
 }
 
+/// Named as the library's block, with a field of another type.
+config Knobs {
+  size: Int = 7
+}
+
 record Plain {
   n: Int
 }
@@ -50,6 +55,8 @@ func main(): Unit {
     case Err(e) -> Console.println(e)
   }
   Console.println(toString(runSink(Plain(n = 1), SINKARG)))
+  Console.println(toString(Knobs.size))
+  Console.println(libKnob())
   Main.bootstrap()
   Console.println(toString(Main.box().n))
 }

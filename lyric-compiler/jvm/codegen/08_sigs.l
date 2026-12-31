@@ -34,6 +34,12 @@ pub record JvmImplRow {
   args: List[Ty]
 }
 
+/// The class of an `impl`'s interface; `isHost` when it is a host (`extern type`) interface.
+pub record JvmImplIface {
+  cls: String
+  isHost: Bool
+}
+
 /// The signatures of a build, keyed by the JVM path of the declaring package.
 pub record JvmSigs {
   bySpan: Map[String, List[JvmSigSpec]]
@@ -42,6 +48,8 @@ pub record JvmSigs {
   wireMembers: Map[String, Ty]
   configFields: Map[String, Ty]
   impls: Map[String, List[JvmImplRow]]
+  /// The interfaces of the `impl` blocks of the build's packages, keyed by the block's source position.
+  implsBySpan: Map[String, List[SymbolId]]
   /// The problems met while reading a signature, reported by the bridge as build errors.
   errors: List[String]
 }
@@ -54,6 +62,7 @@ pub func newJvmSigs(): JvmSigs {
     wireMembers = newMap(),
     configFields = newMap(),
     impls = newMap(),
+    implsBySpan = newMap(),
     errors = newList()
   )
 }
@@ -174,6 +183,47 @@ func addImplRow(headers: in JvmHeaders, target: in Ty, iface: in SymbolId, args:
   }
 }
 
+func addImplSpan(headers: in JvmHeaders, key: in String, iface: in SymbolId): Unit {
+  match mapGet(headers.sigs.implsBySpan, key) {
+    case Some(l) -> l.add(iface)
+    case None -> {
+      val l: List[SymbolId] = newList()
+      l.add(iface)
+      headers.sigs.implsBySpan.add(key, l)
+    }
+  }
+}
+
+/// The interface an `impl` block of the package `pkg` names, as the typed IR resolved it: its class, and whether it is
+/// a host interface.  Several blocks share a position only when the compiler synthesised them, and are then told apart
+/// by the interface's name as written.  `None` when the typed IR has no row, or the interface no declaration.
+pub func jvmImplIface(headers: in JvmHeaders, pkg: in String, decl: in ImplDecl): Option[JvmImplIface] {
+  match mapGet(headers.sigs.implsBySpan, spanIndexKey(pkg, decl.span)) {
+    case Some(ifaces) -> {
+      val written = if decl.iface.head.segments.count > 0 {
+        decl.iface.head.segments[decl.iface.head.segments.count - 1]
+      } else {
+        ""
+      }
+      for sym in ifaces {
+        match mapGet(headers.byId, sym.id) {
+          case Some(h) -> if ifaces.count == 1 or h.decl.name == written { return Some(value = implIfaceOfHeader(h)) }
+          case None -> ()
+        }
+      }
+      None
+    }
+    case None -> None
+  }
+}
+
+func implIfaceOfHeader(h: in JvmHeaderType): JvmImplIface {
+  match h.decl.kind {
+    case TdExtern(host) -> JvmImplIface(cls = stripClrAritySuffix(host).replace(".", "/"), isHost = true)
+    case _ -> JvmImplIface(cls = h.cls, isHost = false)
+  }
+}
+
 /// The JVM path of the package `sym` is declared in, read from its definition path (a package of the build is labelled
 /// by its file, not by its name).
 func declaringPath(interner: in DefPathInterner, sym: in SymbolId): String {
@@ -227,6 +277,7 @@ pub func addJvmPackageSigs(
   }
   for im in pkg.impls {
     addImplRow(headers, im.target, im.iface, im.ifaceArgs)
+    addImplSpan(headers, spanIndexKey(declaringPath(interner, im.sym), im.span), im.iface)
   }
 }
 
