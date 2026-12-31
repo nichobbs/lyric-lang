@@ -8,7 +8,14 @@
 //! the verdict with `lyric_panic_trap_join`. The body's effects on memory are
 //! therefore invisible to the caller; its effects outside the process (files,
 //! sockets, output) are real. See D608 for what this cannot do.
-@axiom("lyric_panic_trap_enter/join (lyric-rt) run the body in a forked child and report its exit faithfully")
+//!
+//! Windows has no `fork`. There the body runs in the caller's process under a
+//! recovery point (`lyric_guarded_call`, D1509, D1693): its effects stay
+//! visible, the frames a panic abandons leak their references and run no
+//! `defer`, and a panic the recovery point cannot take (in a scheduler task or
+//! a C callback, or inside the runtime) ends the test binary. wasm32-wasi has
+//! neither, and the assertion fails saying so.
+@axiom("lyric_panic_trap_enter/join (lyric-rt) run the body in a forked child and report its exit faithfully; lyric_guarded_call returns 1 exactly when the body panicked")
 @io
 package Std.PanicTrapHost
 
@@ -19,6 +26,10 @@ extern func trapEnter(): Long = "lyric_panic_trap_enter"
 extern func trapChildDone(): Unit = "lyric_panic_trap_child_done"
 
 extern func trapJoin(handle: Long): String = "lyric_panic_trap_join"
+
+extern func rtGuardedCall(start: (NativePtr[Byte]) -> NativePtr[Byte], arg: NativePtr[Byte]): Int = "lyric_guarded_call"
+
+extern func rtGuardedMessage(): String = "lyric_guarded_message"
 
 /// How a trapped body ended.
 pub union PanicTry {
@@ -37,14 +48,27 @@ func enterFailure(code: Long): String {
   }
 }
 
-/// Run `fn()` in a forked child and report how it ended. A panic's message
-/// carries the managed targets' `panic: ` envelope.
+// Run `fn()` in this process under a recovery point, for a target with no `fork`.
+@unsafe_ffi
+func trapInProcess(fn: in () -> Unit): PanicTry {
+  val body: () -> NativePtr[Byte] = { -> fn(); nativeNullPtr() }
+  if rtGuardedCall(body, body) != 0 {
+    return PtPanicked(message = "panic: " + rtGuardedMessage())
+  }
+  PtRan
+}
+
+/// Run `fn()`, in a forked child where the target has `fork`, and report how it
+/// ended. A panic's message carries the managed targets' `panic: ` envelope.
 pub func trapPanic(fn: in () -> Unit): PanicTry {
   val handle = trapEnter()
   if handle == 0i64 {
     fn()
     trapChildDone()
     return PtRan
+  }
+  if handle == -4i64 {
+    return trapInProcess(fn)
   }
   if handle < 0i64 {
     return PtFailed(message = enterFailure(handle))

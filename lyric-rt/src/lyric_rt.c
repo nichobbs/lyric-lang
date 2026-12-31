@@ -345,10 +345,15 @@ LyricString* lyric_panic_trap_join(int64_t handle) {
     return out;
 }
 #else
-/* No fork on this target (Windows, wasm32-wasi): the trap reports it cannot
- * start, and Std.PanicTrapHost turns that into a failed assertion. */
+/* No fork on this target.  Windows returns -4: Std.PanicTrapHost runs the body
+ * under lyric_guarded_call instead (D1693).  wasm32-wasi returns -3: nothing
+ * there can be recovered, and the assertion fails saying so. */
 int64_t lyric_panic_trap_enter(void) {
+#if defined(_WIN32)
+    return -4;
+#else
     return -3;
+#endif
 }
 
 _Noreturn void lyric_panic_trap_child_done(void) {

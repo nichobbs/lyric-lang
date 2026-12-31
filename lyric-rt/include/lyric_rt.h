@@ -202,7 +202,8 @@ LyricString* lyric_try_caught(void);
  * lyric_panic_trap_enter forks like fork(2): 0 in the child (its panics now
  * report to the parent instead of aborting), a positive handle in the parent,
  * -1 when the pipe cannot be made, -2 when fork fails, -3 when the target has
- * no fork.  The child runs the body, then calls lyric_panic_trap_child_done.
+ * neither fork nor a recovery point (wasm32-wasi), -4 when it has no fork but
+ * the caller can use lyric_guarded_call (Windows, D1693).  The child runs the body, then calls lyric_panic_trap_child_done.
  * The parent calls lyric_panic_trap_join(handle), which returns a string whose
  * first byte is 'R' (body returned), 'P' (panicked; the rest is the message) or
  * 'F' (the body killed the process some other way; the rest says how). */
