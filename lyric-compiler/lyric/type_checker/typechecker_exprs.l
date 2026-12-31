@@ -26681,7 +26681,8 @@ func reportAmbiguousDefaultCall(
     return
   }
   for d in diag {
-    if d.code == "T0200" and d.span.startPos.fileId == span.startPos.fileId and d.span.startPos.offset == span.startPos.offset {
+    if d.code == "T0200" and d.span.startPos.fileId == span.startPos.fileId and d.span.startPos.offset == span.startPos.offset and
+      d.span.gen == span.gen {
       return
     }
   }
