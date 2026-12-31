@@ -14,6 +14,8 @@ The checker records sites in tables keyed by `spanKey`, so every node an expansi
 
 Code that builds a key or a name from a span must use `spanKey` or `spanTag`, never the offsets alone.
 
+This does not reach D370's end state, in which the checker's tables are keyed by `NodeId` and a generated node needs no number of its own. The re-key stays open (#8613).
+
 ## Consequences
 
 - The offset allocator is gone. `generatedSpanBase` remains only for `shiftGenerated`, which places separately parsed text.
