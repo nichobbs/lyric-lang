@@ -3231,21 +3231,8 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: bash scripts/ci-retry-on-signal.sh bash scripts/ci/self-test.sh --target dotnet lyric-compiler/lyric/impl_method_self_test.l
 
-      # Alias-rewriter self-test — #1834.  The package-alias rewriter
-      # (`Lyric.AliasRewriter`) now descends into the compound item kinds
-      # (IImpl / IInterface / IUnion and friends), so an `import X as Y`
-      # reference inside an `impl` method body, an interface method signature,
-      # or a union case payload resolves instead of tripping T0020.  Run via
-      # native `lyric test` (in-process through Msil.Bridge).  Imports only
-      # `Std.*`, so no `LYRIC_LOAD_COMPILER=1`.
-      - name: Alias-rewriter self-test (native lyric test)
-        if: ${{ !cancelled() }}
-        background: true
-        working-directory: ${{ github.workspace }}
-        run: bash scripts/ci-retry-on-signal.sh bash scripts/ci/self-test.sh --target dotnet lyric-compiler/lyric/alias_rewriter_self_test.l
-
       # Propagate-hoist entry-polarity pin — D-progress-769.  AST-level pin
-      # (model: alias_rewriter_self_test.l) for Lyric.HoistEngine's
+      # (model: impl_method_self_test.l) for Lyric.HoistEngine's
       # asyncGated=false axis as applied to protected-type entries: parses a
       # small source with an entry-bodied `?` in stacked operand position,
       # runs it through Lyric.Propagate.lowerPropagateFile, and asserts the
@@ -5707,9 +5694,8 @@ jobs:
           fi
           "$lyric_bin" test --target jvm lyric-compiler/jvm/self_method_call_jvm_self_test.l
           "$lyric_bin" test --target jvm lyric-compiler/jvm/implicit_self_jvm_self_test.l
-      # Aliased-package-import self-test on JVM (#4606) — pins that the JVM
-      # bridge runs `Lyric.AliasRewriter.rewriteFile` before type-check (parity
-      # with the MSIL bridge), so `import Std.String as Str; Str.trim(s)`
+      # Aliased-package-import self-test on JVM (#4606) — pins that the
+      # checker expands import aliases on the JVM, so `import Std.String as Str; Str.trim(s)`
       # resolves instead of panicking in the auto-FFI Object guess.  Imports
       # only `Std.*`, so no `LYRIC_LOAD_COMPILER=1`.
       - name: Aliased-import self-test on JVM (native lyric test --target jvm)
