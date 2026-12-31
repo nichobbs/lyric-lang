@@ -416,7 +416,6 @@ pub func projectableRewriteFileIn(
     items.add(it)
   }
   val origins: Map[String, Span] = newMap()
-  val base = Expand.generatedSpanBase(file)
   val sc = Scope(
     file = file,
     local = projectable,
@@ -443,7 +442,7 @@ pub func projectableRewriteFileIn(
             )
           )
         } else {
-          for g in Expand.respanGenerated(file, pr.file.items, base, it.span, origins) {
+          for g in Expand.respanGenerated(file, pr.file.items, it.span, origins) {
             items.add(g)
           }
         }
