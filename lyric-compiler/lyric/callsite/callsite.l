@@ -112,7 +112,9 @@ func callsUnusableMember(clause: in Expr, members: in List[String], pureMembers:
           case EPath(path) -> path.segments.count == 1 and members.contains(path.segments[0])
           case EMember(receiver, name) -> match receiver.kind {
             case ESelf -> not pureMembers.contains(name)
-            case EPath(path) -> path.segments.count == 1 and path.segments[0] == "self" and not pureMembers.contains(name)
+            case EPath(path) -> path.segments.count == 1 and
+              path.segments[0] == "self" and
+              not pureMembers.contains(name)
             case _ -> false
           }
           case _ -> false
@@ -240,10 +242,7 @@ func ifacePreDecls(decl: in InterfaceDecl): List[FunctionDecl] {
       case IMAssoc(_) -> None
     }
     match sig {
-      case Some(s) -> match ifacePreDecl(decl.name, s, names, pure) {
-        case Some(d) -> res.add(d)
-        case None -> ()
-      }
+      case Some(s) -> match ifacePreDecl(decl.name, s, names, pure) { case Some(d) -> res.add(d); case None -> () }
       case None -> ()
     }
   }

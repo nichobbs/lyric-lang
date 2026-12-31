@@ -457,12 +457,17 @@ func checkedArgs(
     }
   }
   preArgs.add(
-    TArgIn(value = TExpr(id = node(c), ty = tyString(), span = e.span, kind = XLit(lit = TLString(text = siteText(c, e)))))
+    TArgIn(
+      value = TExpr(id = node(c), ty = tyString(), span = e.span, kind = XLit(lit = TLString(text = siteText(c, e))))
+    )
   )
   val check = TExpr(
-    id = node(c), ty = tyUnit(), span = e.span, kind = XCall(callee = Direct(sym = pre, typeArgs = typeArgs), args = preArgs)
+    id = node(c),
+    ty = tyUnit(),
+    span = e.span,
+    kind = XCall(callee = Direct(sym = pre, typeArgs = typeArgs), args = preArgs)
   )
-  stmts.add(TStmt(id = node(c), span = e.span, kind = TsExpr(expr = check)))
+  stmts.add(TStmt(id = node(c), span = e.span, kind = TsExpr(expr = check)));
   (stmts, reads)
 }
 
@@ -483,7 +488,10 @@ func ifacePreFor(
   args: in List[TArg],
 ): Option[SiteChecker] {
   val name = match simpleName(it, method) { case Some(n) -> n; case None -> return None }
-  val candidates = match mapGet(ifaces, packageOf(it, method) + "::" + name) { case Some(c) -> c; case None -> return None }
+  val candidates = match mapGet(ifaces, packageOf(it, method) + "::" + name) {
+    case Some(c) -> c
+    case None -> return None
+  }
   if args.count == 0 {
     return None
   }
