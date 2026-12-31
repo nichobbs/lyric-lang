@@ -3292,7 +3292,7 @@ func recHasNoDefaults(ri: in NRecInfo): Bool {
   true
 }
 
-/// The default `lowerArrays` gives an array field the source left without one: a call of the array-fill intrinsic, so the
+/// The default `lowerArrays` gives a value-generic copy's array field the source left without one: a call of the array-fill intrinsic, so the
 /// field is zero-filled like the zero value of its type.
 func isSynthArrayZero(e: in Expr): Bool {
   match e.kind {
