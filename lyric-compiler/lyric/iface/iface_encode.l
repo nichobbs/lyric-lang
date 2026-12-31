@@ -625,7 +625,7 @@ func upgradeDeclKey(d: in IfDecl): IfDecl {
   var writesSelf = false
   val selfs: List[String] = newList()
   for p in spelled {
-    val isSelf = Str.contains(p, "Self")
+    val isSelf = mentionsSelf(p)
     writesSelf = writesSelf or isSelf
     selfs.add(if isSelf then p else "")
   }

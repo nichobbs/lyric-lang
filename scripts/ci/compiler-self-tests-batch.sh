@@ -123,6 +123,7 @@ declare -A WEIGHT=(
   [lyric-compiler/lyric/cli_layers_self_test.l]=27
   [lyric-compiler/lyric/native_image_self_test.l]=27
   [lyric-compiler/lyric/typechecker_extern_dedup_self_test.l]=27
+  [lyric-compiler/lyric/iface_self_test.l]=26
   [lyric-compiler/lyric/iface_build_self_test.l]=26
   [lyric-compiler/lyric/iface_diff_self_test.l]=26
   [lyric-compiler/lyric/iface_template_self_test.l]=8
@@ -404,6 +405,7 @@ selftest_files=(
   lyric-compiler/lyric/tir_propagate_self_test.l
   lyric-compiler/lyric/tir_unsigned_self_test.l
   lyric-compiler/lyric/tir_await_hoist_self_test.l
+  lyric-compiler/lyric/iface_self_test.l
   lyric-compiler/lyric/iface_build_self_test.l
   lyric-compiler/lyric/iface_diff_self_test.l
   lyric-compiler/lyric/iface_template_self_test.l

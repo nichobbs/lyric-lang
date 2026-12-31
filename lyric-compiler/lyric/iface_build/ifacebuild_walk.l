@@ -957,22 +957,6 @@ func selfParamsOf(fn: in FunctionDecl): List[String] {
   res
 }
 
-// Whether a written type names `Self` as a word of its own.
-func mentionsSelf(written: in String): Bool {
-  var i = 0
-  while i + 4 <= written.length {
-    if written.substring(i, 4) == "Self" and (i == 0 or not isNameChar(written.substring(i - 1, 1))) and (i + 4 == written.length or not isNameChar(written.substring(i + 4, 1))) {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
-func isNameChar(c: in String): Bool {
-  (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_"
-}
-
 func recordHasVarField(decl: in RecordDecl): Bool {
   for m in decl.members {
     match m {

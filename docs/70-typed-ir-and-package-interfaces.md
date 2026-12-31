@@ -1242,6 +1242,8 @@ Release after; republish the ecosystem.
 
   Status of 5c part 4 (D1572): format 16 records a package's imports, whole imports and selected names, and a consumer takes them from an interface of format 16 or later; format 15 is read through the contract metadata until a seed writes 16 (done, part 5). The same format records the package's own version (D1573), which a consumer writes into its AssemblyRef and `builtAgainst` entries. It records each declaration's stability too, and `lyric public-api-diff` now compares interfaces (D1573).
 
+  Status (D1678): format 18 keys a function by name and parameter count. A reader upgrades the keys of an older interface as it reads it and takes `paramSpellings`, the only new field, from the old key, so nothing is guessed and the oldest format a consumer reads stays 16, the format of the 0.7.18 and 0.7.19 releases.
+
   Status of 5c part 5 (D1565 slices 2 and 3): no consumer reads the contract metadata any more. Loading a library takes its packages, versions, `[layers]` class, imports and re-exports from the interfaces, the MSIL code generator registers types and union cases from the interface items, and the compiler-bundle check and the stage scripts read the `Lyric.Interface.*` resources. A library must have format-16 interfaces (I0014). The contract metadata is still written, and `lyric interface census` still reads it, until slice 6.
 
   Status of 5c part 6 (D1565 slice 6, D1574): the contract metadata is no longer written. `Lyric.ContractMeta*`, the default thunks and `lyric interface census` are deleted, and a library's resources are its interfaces (and annotation metadata). Phase 5c is complete; a release and an ecosystem republish follow.

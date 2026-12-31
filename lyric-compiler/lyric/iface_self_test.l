@@ -13,6 +13,7 @@ import Std.Testing
 import Std.Hash as Hash
 import Std.Encoding as Enc
 import Std.String as Str
+import Std.File as File
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
@@ -1641,4 +1642,48 @@ test "the type-spelled keys of a format 17 interface are read as this format's k
       assertEqual(back.linkage[0].entries[0].key, "L::f(_)", "linkage key")
     }
   }
+}
+
+// The files under testdata/iface are the interfaces of testdata/iface/oldlib.l as written by the 0.7.19 release (format
+// 16), the last format 17 compiler and this format 18.  An older one read through the key upgrade is the same as 18.
+func checkOldLib(version: in Int): Unit {
+  val path = "lyric-compiler/lyric/testdata/iface/oldlib-format" + toString(version) + ".lyri"
+  val bytes = match File.readBytes(path) { case Ok(b) -> b; case Err(_) -> panic("cannot read " + path) }
+  match decodeIface(bytes, newDefPathInterner()) {
+    case Err(e) -> assertTrue(false, e)
+    case Ok(back) -> {
+      assertEqual(toString(back.header.formatVersion), toString(version), "format")
+      val keys: List[String] = newList()
+      for d in back.decls {
+        var key = defPathKey(d.path)
+        for p in d.attrs.paramSpellings {
+          key = key + "<" + p + ">"
+        }
+        keys.add(key)
+      }
+      val expected = "OldLib::Box OldLib::Box::$impl(Shape) OldLib::Box::same(_,_,_)<Self><><Option[Self]> " +
+        "OldLib::SelfService OldLib::SelfService::merge(_,_)<Self><> OldLib::Shape OldLib::Shape::area() " +
+        "OldLib::Shape::larger(_) OldLib::apply(_) OldLib::apply(_,_) OldLib::pick(_,_)"
+      assertEqual(Str.join(" ", keys.toArray()), expected, "declarations")
+      val links: List[String] = newList()
+      for t in back.linkage {
+        for e in t.entries {
+          links.add(e.key)
+        }
+      }
+      assertEqual(Str.join(" ", links.toArray()), "OldLib::apply(_) OldLib::apply(_,_)", "linkage keys")
+    }
+  }
+}
+
+test "a checked-in format 16 interface is read through the key upgrade (D1678)" {
+  checkOldLib(16)
+}
+
+test "a checked-in format 17 interface is read through the key upgrade (D1678)" {
+  checkOldLib(17)
+}
+
+test "a checked-in format 18 interface of the same source reads as the upgraded ones do (D1678)" {
+  checkOldLib(18)
 }
