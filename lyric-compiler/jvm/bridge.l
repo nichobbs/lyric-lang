@@ -872,7 +872,7 @@ func externSeedForFile(
           // imports `Std.RegexSafe` but never `Std.RegexHost` directly)
           // resolves through neither the bare key (not wanted) nor the
           // qualified key (also gated on wanted) at the match-bind site
-          // (`resolveConcreteTypeExpr`/`typeExprToJvmExtern`), falling back
+          // (`resolveConcreteTypeExpr`), falling back
           // to "user type in my own package" — `NoClassDefFoundError` at
           // class-load (regex_safe_tests.l JVM, #5976 follow-up). Mirrors
           // the bundle-wide qualified-key constructor registry for
@@ -921,12 +921,9 @@ func importsCacheKey(imports: in List[ImportDecl]): String {
 }
 
 // #7503: memoised wrapper over `externSeedForFile`. Its per-file BFS
-// (`transitiveWantedPkgs`) was being repeated up to six times per file by
-// `compileProjectToJarBundledWithRestored`'s per-package collectors
-// (`collectDeriveFreeSigs`, `collectAspectWovenSigs`, `collectBModeWovenSigs`,
-// `collectMonoSpecializedSigs`, `withRecvClasses`'s
-// own seed argument) plus the #7644 derive pre-pass loop — all for the
-// SAME file. Callers pass one `cache` map that lives for the whole bundled
+// (`transitiveWantedPkgs`) was being repeated up to six times per file by the
+// per-package collectors of `compileProjectToJarBundledWithRestored`, all for
+// the SAME file. Callers pass one `cache` map that lives for the whole bundled
 // build; see `importsCacheKey`'s doc comment for why keying on import
 // content (not package name or file identity) is safe across the
 // pre-middle-end and post-middle-end calls both make.

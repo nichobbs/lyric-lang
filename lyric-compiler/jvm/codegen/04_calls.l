@@ -73,23 +73,6 @@ func isResultJvmException(ret: in Option[TypeExpr]): Bool {
   }
 }
 
-// Extract the first type argument T from `Result[T, JvmException]`.
-func extractResultValueType(te: in TypeExpr, pkgName: in String): JvmType {
-  match te.kind {
-    case TGenericApp(_, args) -> {
-      if args.count >= 1 {
-        match args[0] {
-          case TAType(inner) -> typeExprToJvm(inner, pkgName)
-          case _ -> JRef(className = "java/lang/Object")
-        }
-      } else {
-        JRef(className = "java/lang/Object")
-      }
-    }
-    case _ -> JRef(className = "java/lang/Object")
-  }
-}
-
 // D107 Phase 2 (#3932): when an `@externTarget` (non-ctor, non-async)
 // function declares `Option[T]` with `T` a reference type, the underlying
 // Java method actually returns a nullable reference `T` (e.g.
@@ -103,36 +86,23 @@ func extractResultValueType(te: in TypeExpr, pkgName: in String): JvmType {
 // needed), or an async extern (Task/Future unwrap is a separate, not yet
 // supported concern on this backend — ctors never reach this function at
 // all, they return before `javaRet` is computed).
-func externOptionCoerceInnerJvm(
-  decl: in FunctionDecl, pkgName: in String, externTypes: in Map[String, String]
-): Option[JvmType] {
+func externOptionCoerceInnerJvm(decl: in FunctionDecl, sig: in JvmExternSig): Option[JvmType] {
   if decl.isAsync {
     return None
   }
   match decl.ret {
-    case None -> None
-    case Some(te) -> {
-      match te.kind {
-        case TGenericApp(head, args) -> {
-          if lastSegment(head) == "Option" and args.count == 1 {
-            match args[0] {
-              case TAType(inner) -> {
-                val innerJvm = typeExprToJvmExtern(inner, pkgName, externTypes)
-                if isJvmPrimitiveElemType(innerJvm) {
-                  None
-                } else {
-                  Some(value = innerJvm)
-                }
-              }
-              case _ -> None
-            }
-          } else {
-            None
-          }
+    case Some(te) -> match te.kind {
+      case TGenericApp(head, args) -> if lastSegment(head) == "Option" and args.count == 1 {
+        match sig.retArg {
+          case Some(inner) -> if isJvmPrimitiveElemType(inner) { None } else { Some(value = inner) }
+          case None -> None
         }
-        case _ -> None
+      } else {
+        None
       }
+      case _ -> None
     }
+    case None -> None
   }
 }
 
@@ -178,7 +148,13 @@ func panicMissingExternTargetClass(fnName: in String, target: in String, classNa
 // Emit the body of a body-less function that has `@externTarget("java.Class.method")`.
 // Loads all params, emits invokestatic or invokevirtual, and wraps the result in
 // Result$Ok / Result$Err when the declared return type is Result[T, JvmException].
-func lowerExternTargetBody(decl: in FunctionDecl, ctx: in FuncCtx, insns: in List[LInsn], target: in String): JvmType {
+func lowerExternTargetBody(
+  decl: in FunctionDecl,
+  sig: in JvmExternSig,
+  ctx: in FuncCtx,
+  insns: in List[LInsn],
+  target: in String,
+): JvmType {
   match lastIndexOf(target, ".") {
     case None -> {
       emitReturn(insns, JVoid)
@@ -196,17 +172,12 @@ func lowerExternTargetBody(decl: in FunctionDecl, ctx: in FuncCtx, insns: in Lis
       // but no static overload matches, treat the first parameter as the
       // receiver.  Classes absent from the metadata index keep the name
       // heuristic.
-      // Extern-alias-resolving on every declared param (#5610 family): a
-      // parameter typed with an `extern type` alias (`handler: in
-      // JHttpHandler`) must contribute the real host class to the emitted
-      // call descriptor and the staticness/overload scoring — the plain
-      // `typeExprToJvm` guess baked `L<pkg>/<Alias>;` into the invoke and
-      // failed class resolution at runtime.  The return type (below) was
-      // already extern-resolving.
+      // Each declared parameter's type is the typed IR's, so a parameter typed with an `extern type` alias contributes
+      // the host class to the call descriptor and to the staticness and overload scoring.
       val allParamDescs: List[String] = newList()
       var apdI = 0
       while apdI < decl.params.count {
-        allParamDescs.add(jvmTypeToDescStr(typeExprToJvmExtern(decl.params[apdI].ty, ctx.pkgName, ctx.externTypes)))
+        allParamDescs.add(jvmTypeToDescStr(sig.params[apdI]))
         apdI = apdI + 1
       }
       val targetFqnDot = replace(javaClass, "/", ".")
@@ -223,7 +194,7 @@ func lowerExternTargetBody(decl: in FunctionDecl, ctx: in FuncCtx, insns: in Lis
         val ctorParamTys: List[JvmType] = newList()
         var cpI = 0
         while cpI < decl.params.count {
-          ctorParamTys.add(typeExprToJvmExtern(decl.params[cpI].ty, ctx.pkgName, ctx.externTypes))
+          ctorParamTys.add(sig.params[cpI])
           cpI = cpI + 1
         }
         // F0015-J (ctor form, #3432): verify the declared parameter list
@@ -344,7 +315,7 @@ func lowerExternTargetBody(decl: in FunctionDecl, ctx: in FuncCtx, insns: in Lis
       // D107 Phase 2 (#3932): `Option[T]` (T a reference type) return convention.
       // Mutually exclusive with `wrapResult` by construction (`Result[...]` vs
       // `Option[...]` heads).
-      val optCoerceInner = externOptionCoerceInnerJvm(decl, ctx.pkgName, ctx.externTypes)
+      val optCoerceInner = externOptionCoerceInnerJvm(decl, sig)
       val optCoerces = match optCoerceInner { case Some(_) -> true; case None -> false }
       val startParam = if isStatic { 0 } else { 1 }
 
@@ -352,7 +323,7 @@ func lowerExternTargetBody(decl: in FunctionDecl, ctx: in FuncCtx, insns: in Lis
       val javaArgTypes: List[JvmType] = newList()
       var ai = startParam
       while ai < decl.params.count {
-        javaArgTypes.add(typeExprToJvmExtern(decl.params[ai].ty, ctx.pkgName, ctx.externTypes))
+        javaArgTypes.add(sig.params[ai])
         ai = ai + 1
       }
 
@@ -361,12 +332,15 @@ func lowerExternTargetBody(decl: in FunctionDecl, ctx: in FuncCtx, insns: in Lis
       // the real (nullable) reference T, not the erased Std/Core/Option).
       val javaRet = match decl.ret {
         case None -> JVoid
-        case Some(te) -> if wrapResult {
-          extractResultValueType(te, ctx.pkgName)
+        case Some(_) -> if wrapResult {
+          match sig.retArg {
+            case Some(t) -> t
+            case None -> JRef(className = "java/lang/Object")
+          }
         } else {
           match optCoerceInner {
             case Some(inner) -> inner
-            case None -> typeExprToJvmExtern(te, ctx.pkgName, ctx.externTypes)
+            case None -> sig.ret
           }
         }
       }
@@ -440,7 +414,7 @@ func lowerExternTargetBody(decl: in FunctionDecl, ctx: in FuncCtx, insns: in Lis
       var extRecvSlot = -1
       var extRecvTy = JVoid
       if not isStatic and decl.params.count > 0 {
-        extRecvTy = typeExprToJvm(decl.params[0].ty, ctx.pkgName)
+        extRecvTy = sig.params[0]
         match lookupSlot(ctx, decl.params[0].name) {
           case Some(s) -> emitLoadLocalReadThrough(ctx, insns, s, extRecvTy)
           case None -> insns.add(LAconstNull)
@@ -453,7 +427,7 @@ func lowerExternTargetBody(decl: in FunctionDecl, ctx: in FuncCtx, insns: in Lis
       var argJ = 0
       while li < decl.params.count {
         val p = decl.params[li]
-        val paramTy = typeExprToJvm(p.ty, ctx.pkgName)
+        val paramTy = sig.params[li]
         match lookupSlot(ctx, p.name) {
           case Some(s) -> emitLoadLocalReadThrough(ctx, insns, s, paramTy)
           case None -> insns.add(LAconstNull)

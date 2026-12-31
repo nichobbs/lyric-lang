@@ -40,6 +40,7 @@ pub record JvmSigs {
   byName: Map[String, List[JvmSigSpec]]
   vals: Map[String, Ty]
   wireMembers: Map[String, Ty]
+  configFields: Map[String, Ty]
   impls: Map[String, List[JvmImplRow]]
   /// The problems met while reading a signature, reported by the bridge as build errors.
   errors: List[String]
@@ -51,6 +52,7 @@ pub func newJvmSigs(): JvmSigs {
     byName = newMap(),
     vals = newMap(),
     wireMembers = newMap(),
+    configFields = newMap(),
     impls = newMap(),
     errors = newList()
   )
@@ -218,6 +220,11 @@ pub func addJvmPackageSigs(
       headers.sigs.wireMembers.add(path + "|" + w.name + "|" + m.name, m.ty)
     }
   }
+  for c in pkg.configs {
+    for f in c.fields {
+      headers.sigs.configFields.add(declaringPath(interner, f.sym) + "|" + c.name + "|" + f.name, f.ty)
+    }
+  }
   for im in pkg.impls {
     addImplRow(headers, im.target, im.iface, im.ifaceArgs)
   }
@@ -250,7 +257,9 @@ func sameParamCount(s: in JvmSigSpec, decl: in FunctionDecl): Bool {
 }
 
 /// The signature of the function or method `decl` of the package `pkg`, found by its source and name, else by its name
-/// and parameter count.  `None` when the typed IR declares none.
+/// and parameter count.  The second lookup, for declarations with no source span in the typed IR (restored, synthesised
+/// and `extern func`), cannot meet two overloads: each overload of a name is specialised under a name of its own
+/// (docs/01, "Functions of one name").  `None` when the typed IR declares none.
 func jvmFindSpec(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Option[JvmSigSpec] {
   match mapGet(headers.sigs.bySpan, spanIndexKey(pkg, decl.span)) {
     case Some(l) -> {
@@ -367,6 +376,48 @@ pub func jvmFuncSigTypes(headers: in JvmHeaders, pkg: in String, decl: in Functi
       )
       None
     }
+  }
+}
+
+/// The type each parameter of the free function `decl` of `pkg` holds as a value: for an `out` or `inout` parameter,
+/// what its place reference refers to.
+pub func jvmFuncElemTypes(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Option[List[JvmType]] {
+  match jvmFindSpec(headers, pkg, decl) {
+    case Some(s) -> {
+      val elems: List[JvmType] = newList()
+      for t in s.tys {
+        elems.add(unitStorageType(sigSlotTy(headers, t, false)))
+      }
+      Some(value = elems)
+    }
+    case None -> None
+  }
+}
+
+/// The types an `@externTarget` body passes to the host and takes from it.  `params` are the parameters' value types,
+/// `ret` the function's result slot and `retArg` the result's first type argument (the `T` of `Option[T]` or
+/// `Result[T, E]`).
+pub record JvmExternSig {
+  params: List[JvmType]
+  ret: JvmType
+  retArg: Option[JvmType]
+}
+
+/// The types of the `@externTarget` function `decl` of `pkg`.  A missing signature is reported by `jvmFuncSigTypes`.
+pub func jvmExternSigTypes(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Option[JvmExternSig] {
+  match jvmFindSpec(headers, pkg, decl) {
+    case Some(s) -> {
+      val params: List[JvmType] = newList()
+      for t in s.tys {
+        params.add(unitStorageType(sigSlotTy(headers, t, false)))
+      }
+      val retArg = match s.ret {
+        case TNamed(_, args) -> if args.count > 0 { Some(value = jvmSigTy(headers, args[0])) } else { None }
+        case _ -> None
+      }
+      Some(value = JvmExternSig(params = params, ret = sigSlotTy(headers, s.ret, true), retArg = retArg))
+    }
+    case None -> None
   }
 }
 
@@ -519,11 +570,68 @@ pub func jvmDistinctUnderlying(headers: in JvmHeaders, cls: in String): Option[J
   }
 }
 
+/// The signature of the C callback trampoline `__lyric_cbt_<f>_<i>` of `pkg` (D158): that of the function type the
+/// `extern func` `<f>` declares for its parameter `<i>`, its userdata an address as the trampoline writes it.
+pub func jvmCallbackSigTypes(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): Option[JvmSigTypes] {
+  val trampoline = decl.name
+  val prefix = "__lyric_cbt_"
+  val rest = trampoline.substring(prefix.length, trampoline.length - prefix.length)
+  match lastIndexOf(rest, "_") {
+    case Some(at) -> match mapGet(headers.sigs.byName, pkg + "|" + substring(rest, 0, at)) {
+      case Some(specs) -> {
+        val index = rest.substring(at + 1, rest.length - at - 1)
+        for spec in specs {
+          var i = 0
+          while i < spec.tys.count {
+            if toString(i) == index {
+              match spec.tys[i] {
+                case TFunc(ps, ret, _) -> {
+                  val params: List[JvmType] = newList()
+                  for p in ps {
+                    params.add(jvmSigTy(headers, p.ty))
+                  }
+                  return Some(value = cBindingParams(decl, JvmSigTypes(params = params, ret = jvmSigTy(headers, ret))))
+                }
+                case _ -> ()
+              }
+            }
+            i = i + 1
+          }
+        }
+      }
+      case None -> ()
+    }
+    case None -> ()
+  }
+  headers.sigs.errors.add("error[J031]: the typed IR declares no callback type for " + trampoline + " of " + pkg)
+  None
+}
+
+/// The type each value of the async generator `decl` of `pkg` has.  A missing signature is reported by
+/// `jvmFuncSigTypes`.
+pub func jvmGeneratorElemTy(headers: in JvmHeaders, pkg: in String, decl: in FunctionDecl): JvmType {
+  match jvmFindSpec(headers, pkg, decl) {
+    case Some(s) -> jvmSigTy(headers, s.ret)
+    case None -> jvmObjectTy()
+  }
+}
+
 /// The type of the module value `name` of `pkg`, as its static field declares it.
 pub func jvmValSigTy(headers: in JvmHeaders, pkg: in String, name: in String): Option[JvmType] {
   match mapGet(headers.sigs.vals, pkg + "|" + name) {
     case Some(t) -> Some(value = jvmSigTy(headers, t))
     case None -> None
+  }
+}
+
+/// The type of the field `field` of the `config` block `block` of `pkg`.
+pub func jvmConfigFieldSigTy(headers: in JvmHeaders, pkg: in String, block: in String, field: in String): JvmType {
+  match mapGet(headers.sigs.configFields, pkg + "|" + block + "|" + field) {
+    case Some(t) -> jvmSigTy(headers, t)
+    case None -> {
+      headers.sigs.errors.add("error[J031]: the typed IR declares no type for the config field " + block + "." + field)
+      jvmObjectTy()
+    }
   }
 }
 

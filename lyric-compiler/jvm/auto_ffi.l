@@ -1088,8 +1088,8 @@ func scoreMethod(
 }
 
 // True when `desc` is the erased Lyric slice representation used for a
-// `slice[T]` argument (`Object[]`, per `typeExprToJvm`'s `TSlice` erasure in
-// `jvm/codegen/01_types.l`).
+// `slice[T]` argument (`Object[]`, per the slice
+// erasure of `jvmSigTy`, `jvm/codegen/07_headers.l`).
 func isErasedSliceDesc(desc: in String): Bool {
   desc == "[Ljava/lang/Object;"
 }

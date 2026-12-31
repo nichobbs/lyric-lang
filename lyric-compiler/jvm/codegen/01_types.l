@@ -110,8 +110,6 @@ pub ref record FuncCtx {
   labelTicker: List[Int]         // length = next label index
   // Generator body context: when Some, EYield emits LYield; when None, EYield panics.
   genClass: Option[String]
-  // Extern-type alias → Java FQN, e.g. "Math" → "java.lang.Math".
-  externTypes: Map[String, String]
   // Auto-FFI resolution context for JDK class loading.
   autoFfi: AutoFfiCtx
   // Declared JVM return type of the function being lowered.  An explicit
@@ -178,8 +176,8 @@ pub ref record FuncCtx {
   // #7695: the ENCLOSING generic type's own type-parameter names (a generic
   // record/union method's `Box[T]` -> `["T"]`), so a BODY-local `val`/`var`/`let`
   // annotation that bare-names one of them (`var x: T`, `val y: List[T]`)
-  // erases to `Object` — the same `typeExprToJvmErasedExtern` erasure
-  // `lowerRecordMethod` already applies to the method's own params/return —
+  // erases to `Object`, as the
+  // method's own params and return do,
   // instead of resolving `T` as a nonexistent in-package class
   // (`NoClassDefFoundError: <pkg>/T` at run time; the method's own
   // params/return/fields were already correct, only body-local annotations
@@ -370,8 +368,7 @@ func lastSegment(path: in ModulePath): String {
 //
 // Called ONLY at registration time (`lowerFuncScoped`'s own definition-site
 // computation, and every `JvmFuncSig` construction site that registers a
-// dot-named IFunc — `collectFileSigsSeeded`'s `IFunc` arm,
-// `collectDeriveFreeSigs`), which is also where the result is stashed as
+// dot-named IFunc: `collectFileSigsSeeded`'s `IFunc` arm), which is also where the result is stashed as
 // `JvmFuncSig.jvmMethodName` — see that field's own doc comment for why a
 // CALL SITE must never recompute or guess this name (a synthesised per-type
 // static that shares this exact `TypeName.member` lookup shape, but lives
@@ -385,7 +382,7 @@ pub func jvmDotMethodName(typeName: in String, memberName: in String): String {
 // ("TypeName.member") and splitting it at the last `.` first. Returns
 // `declName` unchanged when it carries no dot (a defensive fallback — every
 // call site here is already gated on a dot being present, e.g.
-// `isDeriveFreeName`/`lastIndexOf(decl.name, ".") -> Some(_)`).
+// `lastIndexOf(decl.name, ".") -> Some(_)`).
 pub func jvmDotMethodNameFromDeclName(declName: in String): String {
   match lastIndexOf(declName, ".") {
     case Some(dotIdx) -> {
@@ -411,19 +408,6 @@ func joinSegments(segs: in List[String], sep: in String): String {
   result
 }
 
-// For a multi-segment `ModulePath` (`Helper.Sub.JList` — the flattened form
-// `Lyric.AliasRewriter` produces for `import X as Y` + `Y.Type`, or a literal
-// dotted reference), the package-qualified extern-type key
-// (`<owningPkgDotted>.<shortName>`) that `Jvm.Bridge.externSeedForFile` seeds
-// alongside the bare short-name key.  `None` for a single-segment (bare,
-// unqualified) path — see `typeExprToJvmExtern` (#6338).
-func qualifiedExternKey(path: in ModulePath): Option[String] {
-  if path.segments.count < 2 {
-    return None
-  }
-  Some(value = dottedPathOfSegments(path.segments))
-}
-
 // Collect the type-parameter names from an optional `GenericParams` list, so a
 // declaration's generic params (e.g. `T`, `E` of `Result[T, E]`) can be erased
 // to `java/lang/Object` rather than mis-resolved to a non-existent class.
@@ -443,111 +427,6 @@ pub func genericParamNames(g: in Option[GenericParams]): List[String] {
     case None -> ()
   }
   names
-}
-
-// As `typeExprToJvmErased`, but resolving extern-type aliases (a record field
-// typed by an IMPORTED extern type — `FileStat.modifiedAt: FileTime` — must
-// carry the real JVM class, not the in-package `<pkg>/<name>` guess).
-pub func typeExprToJvmErasedExtern(
-  te: in TypeExpr,
-  pkgName: in String,
-  typeParams: in List[String],
-  externTypes: in Map[String, String],
-): JvmType {
-  match te.kind {
-    case TRef(path) -> {
-      val seg = lastSegment(path)
-      if listContains(typeParams, seg) {
-        JRef(className = "java/lang/Object")
-      } else {
-        typeExprToJvmExtern(te, pkgName, externTypes)
-      }
-    }
-    case TParen(inner) -> typeExprToJvmErasedExtern(inner, pkgName, typeParams, externTypes)
-    // D1521: a `slice[T]` over a type parameter is an `Object` slot, a `byte[]` or an `Object[]` at run time.
-    case TSlice(el) -> if isTypeParamExpr(el, typeParams) {
-      JRef(className = "java/lang/Object")
-    } else {
-      typeExprToJvmExtern(te, pkgName, externTypes)
-    }
-    case _ -> typeExprToJvmExtern(te, pkgName, externTypes)
-  }
-}
-
-// The primitive array element of a `slice[el]` on the JVM when `el` names a scalar (D1521, D1524): `slice[Byte]` is a `byte[]`, `slice[Int]`
-// and `slice[UInt]` an `int[]`, `slice[Long]`, `slice[ULong]` and `slice[Nat]` a `long[]`, `slice[Double]`, `slice[Float]`, `slice[Bool]` and
-// `slice[Char]` a `double[]`, `float[]`, `boolean[]` and `char[]`; the rule `Jvm.TirLower.slicePrimElemOf` states over the typed IR.  Any other
-// element (a record, a `String`, a type parameter) has none: its slice is the `Object[]` of boxed elements.
-pub func slicePrimElemOfTypeExpr(te: in TypeExpr): Option[JvmType] {
-  match te.kind {
-    case TRef(path) -> if path.segments.count != 1 {
-      None
-    } else {
-      val seg = lastSegment(path)
-      if seg == "Byte" {
-        Some(value = JByte)
-      } else if seg == "Int" or seg == "UInt" {
-        Some(value = JInt)
-      } else if seg == "Long" or seg == "ULong" or seg == "Nat" {
-        Some(value = JLong)
-      } else if seg == "Double" {
-        Some(value = JDouble)
-      } else if seg == "Float" {
-        Some(value = JFloat)
-      } else if seg == "Bool" {
-        Some(value = JBoolean)
-      } else if seg == "Char" {
-        Some(value = JChar)
-      } else {
-        None
-      }
-    }
-    case TParen(inner) -> slicePrimElemOfTypeExpr(inner)
-    case _ -> None
-  }
-}
-
-// Whether `te` names one of the type parameters `typeParams`.
-pub func isTypeParamExpr(te: in TypeExpr, typeParams: in List[String]): Bool {
-  match te.kind {
-    case TRef(path) -> path.segments.count == 1 and listContains(typeParams, lastSegment(path))
-    case TParen(inner) -> isTypeParamExpr(inner, typeParams)
-    case _ -> false
-  }
-}
-
-// As `typeExprToJvmErasedExtern`, but ALSO resolving a bare `TGenericApp` head
-// that names a record/union declared in THIS FILE (`localTypeNames`) to its
-// raw erased class (`<pkgName>/<Head>`), mirroring Java's own raw-type erasure
-// instead of the universal `java/lang/Object` `typeExprToJvm`'s `TGenericApp`
-// arm otherwise falls back to (#4870).
-//
-// Without this, a generic union case field typed as ANOTHER generic
-// instantiation using the enclosing type parameter (`Branch(left: Box[T], …)`
-// inside `union Tree[T]`) registered — and was actually EMITTED, since
-// `lowerRecord`/`lowerUnion` call the identical erasure helper — as
-// `Ljava/lang/Object;`.  A match-bound field of a truly erased type parameter
-// (`Ok(value: T)`) is CORRECTLY `Object` (no reified generics on the JVM,
-// docs/44 M-1); but `Box[T]` is not itself a type parameter — it is a
-// concrete, locally-declared generic record, and Java's own raw-type erasure
-// resolves such a reference to the RAW CLASS (`Box`, type args erased), not
-// `Object`.  Binding the field's raw class lets a subsequent field read
-// (`r.item`) resolve through the ordinary (non-erased) member-access path
-// instead of the erased-`Object` bundle-wide fallback.
-//
-// Scoped to same-FILE declarations only: resolving a cross-package generic type (e.g. a
-// bare `Result`/`Option` used unqualified) would require knowing its
-// DECLARING package, which this per-file pass does not have — guessing wrong
-// would silently corrupt an otherwise-working cross-package field. Those stay
-// on the pre-existing `Object` erasure fallback.
-pub func typeExprToJvmErasedExternL(
-  te: in TypeExpr,
-  pkgName: in String,
-  typeParams: in List[String],
-  externTypes: in Map[String, String],
-  localTypeNames: in Map[String, Bool],
-): JvmType {
-  unitStorageType(typeExprToJvmErasedExternLRaw(te, pkgName, typeParams, externTypes, localTypeNames))
 }
 
 /// Whether a type argument holds a scalar whose meaning its runtime carrier does not tell (`UInt`, `ULong`, `Char`, `Byte`), at any
@@ -585,53 +464,6 @@ func hasDivergentTypeExpr(te: in TypeExpr): Bool {
   }
 }
 
-func typeExprToJvmErasedExternLRaw(
-  te: in TypeExpr,
-  pkgName: in String,
-  typeParams: in List[String],
-  externTypes: in Map[String, String],
-  localTypeNames: in Map[String, Bool],
-): JvmType {
-  match te.kind {
-    case TGenericApp(head, targs) -> {
-      val isBareLocal = head.segments.count == 1 and localTypeNames.containsKey(head.segments[0])
-      if isBareLocal and hasDivergentTypeArg(targs) {
-        // The value may be an instance class of its own (D1540), which is not the raw class, so the slot is `Object` (#10291).
-        JRef(className = "java/lang/Object")
-      } else if isBareLocal {
-        JRef(className = pkgName + "/" + head.segments[0])
-      } else {
-        typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
-      }
-    }
-    case TParen(inner) -> typeExprToJvmErasedExternLRaw(inner, pkgName, typeParams, externTypes, localTypeNames)
-    case _ -> typeExprToJvmErasedExtern(te, pkgName, typeParams, externTypes)
-  }
-}
-
-// The built-in `Task[T]` spawn handle (docs/68) is a `Future`, never
-// `Std.Task`'s JVM kernel `record Task` (non-generic, so `Task[X]` cannot
-// mean it).  The bundle-wide bare ctor key `Task` holds that record, so a
-// `Task[X]` application must not resolve to it.  A user-declared generic
-// `Task` record resolves to its own class and is untouched.
-pub func kernelTaskRecordClass(): String {
-  "Std/Task/Task"
-}
-
-// Unlike the MSIL `builtinTaskHeadMsil` there is no scope check here: the JVM
-// side only drops a resolution that is exactly the kernel's non-generic record
-// (`dropKernelTaskRecordClass`), so a user's own `Task` record, whatever its
-// arity, resolves to a different class and is never affected.
-func isBuiltinTaskApp(head: in ModulePath, argCount: in Int): Bool {
-  head.segments.count == 1 and head.segments[0] == "Task" and argCount == 1
-}
-
-// True when an extern/import alias resolution of a `Task[X]` application names
-// `Std.Task`'s kernel record (dotted or slashed), which a built-in handle never is.
-func isKernelTaskRecordFqn(head: in ModulePath, argCount: in Int, fqn: in String): Bool {
-  isBuiltinTaskApp(head, argCount) and fqn.replace(".", "/") == kernelTaskRecordClass()
-}
-
 // Drop a CLR-convention arity suffix (`` `N ``) from a host type name: the
 // parser canonicalises a GENERIC `extern type` alias's host name to
 // `Name`<arity>` for the MSIL backend's TypeRef encoding, but a JVM binary
@@ -645,190 +477,6 @@ pub func stripClrAritySuffix(fqn: in String): String {
     i = i + 1
   }
   fqn
-}
-
-// Map a Lyric TypeExpr to a JvmType, resolving an `extern type` alias (e.g.
-// `JBAOS` -> `java/io/ByteArrayOutputStream`) via `externTypes` instead of the
-// same-package `<pkg>/<name>` fallback `typeExprToJvm` would pick (#3334).
-pub func typeExprToJvmExtern(te: in TypeExpr, pkgName: in String, externTypes: in Map[String, String]): JvmType {
-  match te.kind {
-    case TRef(path) -> {
-      // A multi-segment path resolves through its package-qualified key
-      // FIRST, bypassing the bare short-name key entirely: the bare key may
-      // have been shadowed by a same-short-name LOCAL type declared in the
-      // caller's own package (`ownAwareExternTypes`'s #5976 collision
-      // override, correct only for a BARE unqualified reference) — a
-      // qualified reference names its owning package explicitly and can
-      // never legitimately mean a local type (#6338).
-      match qualifiedExternKey(path) {
-        case Some(qk) -> {
-          match mapGet(externTypes, qk) {
-            case Some(javaFqn) -> return JRef(className = stripClrAritySuffix(javaFqn).replace(".", "/"))
-            case None -> ()
-          }
-        }
-        case None -> ()
-      }
-      match mapGet(externTypes, lastSegment(path)) {
-        case Some(javaFqn) -> JRef(className = stripClrAritySuffix(javaFqn).replace(".", "/"))
-        case None -> typeExprToJvm(te, pkgName)
-      }
-    }
-    case TGenericApp(head, targs) -> {
-      // A GENERIC `extern type` alias (`JvmConcurrentDict[K, V] =
-      // "java.util.concurrent.ConcurrentHashMap"`) parses as TGenericApp, so
-      // the TRef arm never resolved it and every value of the alias erased to
-      // `Object` — auto-FFI then had no receiver class to resolve
-      // `dict.get(key)` against and the whole package failed codegen (#5458).
-      // The JVM has no reified generics: the alias resolves to its raw host
-      // class, type args erased.  The parser canonicalises a generic alias's
-      // host name with the CLR arity suffix (`ConcurrentHashMap`2`, needed by
-      // MSIL) — strip it, it is meaningless in a JVM binary name.  The bare
-      // `List`/`Map` heads stay reserved for the built-in ArrayList/HashMap
-      // mapping exactly as in `typeExprToJvm`'s own TGenericApp arm.
-      val hseg = lastSegment(head)
-      val isBareBuiltin = head.segments.count == 1 and (hseg == "List" or hseg == "Map")
-      if isBareBuiltin {
-        typeExprToJvm(te, pkgName)
-      } else {
-        // Package-qualified alias-extern generic head first — same #6338
-        // rationale as the TRef arm above.
-        match qualifiedExternKey(head) {
-          case Some(qk) -> {
-            match mapGet(externTypes, qk) {
-              case Some(javaFqn) -> {
-                if not isKernelTaskRecordFqn(head, targs.count, javaFqn) {
-                  return JRef(className = stripClrAritySuffix(javaFqn).replace(".", "/"))
-                }
-              }
-              case None -> ()
-            }
-          }
-          case None -> ()
-        }
-        match mapGet(externTypes, hseg) {
-          case Some(javaFqn) -> {
-            if isKernelTaskRecordFqn(head, targs.count, javaFqn) {
-              typeExprToJvm(te, pkgName)
-            } else {
-              JRef(className = stripClrAritySuffix(javaFqn).replace(".", "/"))
-            }
-          }
-          case None -> typeExprToJvm(te, pkgName)
-        }
-      }
-    }
-    case TParen(inner) -> typeExprToJvmExtern(inner, pkgName, externTypes)
-    case _ -> typeExprToJvm(te, pkgName)
-  }
-}
-
-// Map a Lyric TypeExpr to a JvmType.
-pub func typeExprToJvm(te: in TypeExpr, pkgName: in String): JvmType {
-  match te.kind {
-    case TUnit -> JVoid
-    case TNever -> JVoid
-    case TRef(path) -> {
-      val seg = lastSegment(path)
-      if seg == "Int" {
-        JInt
-      } else if seg == "Long" {
-        JLong
-      } else if seg == "Nat" {
-        // `Nat` (non-negative Long, docs/01 §2 "Nat") has no distinct JVM
-        // representation — it erases to `long`, same as `Long`. Without this
-        // arm a `Nat`-typed parameter/return/field fell through to "user
-        // type in the same package" (`JRef(pkgName + "/Nat")`), mismatching
-        // any real consumer signature at a package boundary.
-        JLong
-      } else if seg == "Double" {
-        JDouble
-      } else if seg == "Float" {
-        JFloat
-      } else if seg == "Bool" {
-        JBoolean
-      } else if seg == "String" {
-        JRef(className = "java/lang/String")
-      } else if seg == "Char" {
-        JChar
-      } else if seg == "Byte" {
-        JByte
-      } else if seg == "UInt" {
-        // `UInt` (32-bit unsigned, docs/01 §2.1) has no distinct JVM
-        // primitive — it erases to the same two's-complement `int` an `Int`
-        // uses (#6661); unsigned-aware comparison/arithmetic is the
-        // consuming codegen's responsibility (see
-        // `Jvm.Lowering.LDistinctType.isUnsigned` for the range-subtype
-        // bounds-check case). Without this arm a `UInt`-typed
-        // parameter/return/field/range-subtype-underlying fell through to
-        // "user type in the same package" (`JRef(pkgName + "/UInt")`), a
-        // nonexistent class (`NoClassDefFoundError` at link time).
-        JInt
-      } else if seg == "ULong" {
-        // `ULong` (64-bit unsigned) mirrors `UInt`: erases to the same `long`
-        // an `Int64`-width `Long` uses (#6661).
-        JLong
-      } else if seg == "Unit" {
-        JVoid
-      } else if seg == "Object" {
-        // Mono's unconstrained-generic defaulting substitutes the bare name
-        // `Object` (D-progress-658); without this arm it resolved as a
-        // same-package user type (`<pkg>/Object`) and every specialised
-        // signature referencing it failed class-load with
-        // NoClassDefFoundError.  Reserved like `Int` / `String` above.
-        JRef(className = "java/lang/Object")
-      } else {
-        // User-defined type in the same package.
-        JRef(className = pkgName + "/" + seg)
-      }
-    }
-    // D1521, D1524: a slice of a scalar is its primitive array; any other slice is the `Object[]` of boxed elements.
-    case TSlice(el) -> match slicePrimElemOfTypeExpr(el) {
-      case Some(p) -> JArray(elem = p)
-      case None -> JArray(elem = JRef(className = "java/lang/Object"))
-    }
-    case TGenericApp(head, _) -> {
-      // `List[T]` / `Map[K, V]` map to their concrete runtime class (`newList()` →
-      // `ArrayList`, `newMap()` → `HashMap`) rather than generic-erased `Object`, so
-      // instance dispatch (`xs.add(...)`) resolves through auto-FFI.  Restricted to
-      // the bare unqualified spelling so a package-qualified user type `MyPkg.List[T]`
-      // is never mis-mapped — `List` / `Map` are reserved here as the `TRef` arm
-      // reserves `Int` / `String`.  All other generic heads erase to `Object`.
-      val isBare = head.segments.count == 1
-      val seg = lastSegment(head)
-      if isBare and seg == "List" {
-        JRef(className = "java/util/ArrayList")
-      } else if isBare and seg == "Map" {
-        JRef(className = "java/util/HashMap")
-      } else if isBare and seg == "NativePtr" {
-        // A C pointer crosses the foreign-function boundary as its address
-        // (D158); `MemorySegment` conversion happens only at the downcall.
-        JLong
-      } else {
-        JRef(className = "java/lang/Object")
-      }
-    }
-    case TNullable(_) -> JRef(className = "java/lang/Object")
-    case TTuple(_) -> JRef(className = "java/lang/Object")
-    case TFunction(_, _) -> JRef(className = "java/lang/Object")
-    // `array[N, T]` is an `ArrayList` on this target (D167), as `List[T]` is,
-    // except that one of a primitive element is the typed Java array
-    // (`int[]`, `float[]`, ...), which holds its elements unboxed (#8041).
-    case TArray(_, element) -> if primitiveArrayElement(element) {
-      JArray(elem = typeExprToJvm(element, pkgName))
-    } else {
-      JRef(className = "java/util/ArrayList")
-    }
-    // A range subtype's runtime representation is its underlying primitive
-    // (e.g. `Nat range 0 ..= 1000000` is really a `long`, a `Long`-backed
-    // range is a `long`) — recurse into the underlying `TRef` rather than
-    // hardcoding `JInt`, which silently mis-encoded any non-`Int`-backed
-    // range subtype's parameter/return/field.
-    case TRefined(underlying, _) -> typeExprToJvm(TypeExpr(kind = TRef(path = underlying), span = te.span), pkgName)
-    case TParen(inner) -> typeExprToJvm(inner, pkgName)
-    case TSelf -> JRef(className = "java/lang/Object")
-    case TError -> JRef(className = "java/lang/Object")
-  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
