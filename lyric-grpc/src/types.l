@@ -148,16 +148,23 @@ pub record GrpcCallOptions {
   // ─── Server-streaming response ────────────────────────────────────────────────
 }
 
+/// Set when a handle is closed before its call ended, so that a later or racing read reports the cancellation
+/// rather than a clean end. It lives on the handle, not in the client's registry, which drops the call.
+internal ref record CloseFlag {
+  var cancelled: Bool
+}
+
 /// A lazy sequence of server-streaming response messages.
 /// Call nextMessage() repeatedly until it returns None (end of stream) or Err.
 /// Same registry-key representation as `GrpcChannel`; see its doc comment.
 pub opaque type GrpcStream {
   handle: Int
+  closed: CloseFlag
 }
 
 /// Wrap a platform kernel's registry key as a `GrpcStream`. Kernel-only.
 internal func wrapStreamHandle(id: in Int): GrpcStream {
-  GrpcStream(handle = id)
+  GrpcStream(handle = id, closed = CloseFlag(cancelled = false))
 }
 
 /// Recover the platform kernel's registry key from a `GrpcStream`. Kernel-only.
@@ -172,11 +179,21 @@ internal func streamHandleId(s: in GrpcStream): Int {
 /// representation as `GrpcChannel`; see its doc comment.
 pub opaque type GrpcCall {
   handle: Int
+  closed: CloseFlag
+}
+
+/// The close flag of a stream or call handle. Kernel-only.
+internal func streamCloseFlag(s: in GrpcStream): CloseFlag {
+  s.closed
+}
+
+internal func callCloseFlag(c: in GrpcCall): CloseFlag {
+  c.closed
 }
 
 /// Wrap a platform kernel's registry key as a `GrpcCall`. Kernel-only.
 internal func wrapCallHandle(id: in Int): GrpcCall {
-  GrpcCall(handle = id)
+  GrpcCall(handle = id, closed = CloseFlag(cancelled = false))
 }
 
 /// Recover the platform kernel's registry key from a `GrpcCall`. Kernel-only.

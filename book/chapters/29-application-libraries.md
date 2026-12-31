@@ -90,6 +90,10 @@ handlers read requests with `next()` and answer through `emit`. Both directions
 are flow controlled by the HTTP/2 windows, so neither side buffers more than its
 window.
 
+Closing a stream or call before it has ended cancels it: a later read, or one
+running on another thread, returns `Err` with the status `Cancelled`, so a
+cancelled call never reads as one the server finished.
+
 ```toml
 [dependencies]
 "Lyric.Grpc" = { path = "../lyric-grpc" }
