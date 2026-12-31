@@ -271,7 +271,8 @@ pub func hostSliceFits(el: in Ty, h: in HostTypeRef): Bool {
 /// Whether a `List`-backed slice of host class values must be copied into a genuine `T[]` to be `h`: a generic
 /// CLR collection interface at an element type other than `object`, which `List<object>` does not implement (D1680).
 pub func hostSliceNeedsArray(h: in HostTypeRef): Bool {
-  if not h.name.contains("`") {
+  // Generic: an `extern type` names the arity, a member's parameter type carries the argument apart.
+  if h.args.count == 0 and not h.name.contains("`") {
     return false
   }
   if h.args.count == 1 {

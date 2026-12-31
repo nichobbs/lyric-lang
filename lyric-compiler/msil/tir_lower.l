@@ -6219,14 +6219,16 @@ func hostSliceArgTy(c: in LCtx, v: in TExpr): Option[MsilType] {
     case XConvert(k, inner) -> match k {
       case CvBoxToHost(h) -> {
         val isSlice = match inner.ty { case TSlice(_) -> true; case _ -> false }
-        if not isSlice or h.args.count != 1 or not h.name.contains("`") or not isHostSliceCollection(h) {
+        if not isSlice or h.args.count != 1 or not isHostSliceCollection(h) {
           return None
         }
-        match (c.env.hostTy(h.name), msilTyOf(c.env, h.args[0])) {
+        // A member's parameter type carries its type argument apart from the name, without the arity suffix.
+        val head = if h.name.contains("`") { h.name } else { h.name + "`1" }
+        match (c.env.hostTy(head), msilTyOf(c.env, h.args[0])) {
           case (Some(MClassRef(code, _)), Some(el)) -> {
             val targs: List[MsilType] = newList()
             targs.add(hostPrimitive(el))
-            Some(value = MGenericInst(typeRefCode = code, headFqn = h.name, typeArgs = targs))
+            Some(value = MGenericInst(typeRefCode = code, headFqn = head, typeArgs = targs))
           }
           case _ -> None
         }
