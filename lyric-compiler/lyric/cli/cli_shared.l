@@ -630,7 +630,7 @@ func assetsDeclare(dependencies: in Yaml.YamlValue, name: in String, version: in
 /// dependency at its declared version.  `lyric.lock` records neither the
 /// `[nuget]` table nor whether `obj/` still holds its restore (#10352).
 pub func nugetAssetsNeedRestore(mfDir: in String, manifest: in Mf.Manifest): Bool {
-  val wanted: List[Mf.NugetEntry] = collectTransitiveNuget(manifest, mfDir)
+  val wanted: List[Mf.NugetEntry] = collectTransitiveNuget(manifest, mfDir).entries
   for dep in manifest.deps {
     match dep.source {
       case Registry(v) -> wanted.add(Mf.NugetEntry(name = dep.name, version = v))
