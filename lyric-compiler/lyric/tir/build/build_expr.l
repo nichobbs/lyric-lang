@@ -11380,9 +11380,25 @@ func buildDefaultArg(
   val simple = match d.kind { case ELiteral(_) -> true; case EPath(_) -> true; case _ -> false }
   // A default the checker left open (`None` for a field of type `Option[T]` of a generic type) has the
   // parameter's type at this call.
+  // A type recorded over the callee's type parameters means nothing at the call: the parameter's type at this
+  // call stands in for it while the default is built (#8076).
+  val written = match mapGet(env.ctx.tbl.exprTypes, d.nodeId) {
+    case Some(t) -> if typeMentionsTyParam(t) { Some(value = t) } else { None }
+    case None -> None
+  }
+  if isSome(written) {
+    env.ctx.tbl.exprTypes.remove(d.nodeId)
+  }
   val ty = match exprTy(env.ctx, d.nodeId) {
     case Ok(t) -> t
-    case Err(msg) -> match d.kind { case EPath(_) -> pty; case _ -> { env.errors.add(msg); return None } }
+    case Err(msg) -> match d.kind {
+      case EPath(_) -> pty
+      case ELiteral(_) -> {
+        env.errors.add(msg)
+        return None
+      }
+      case _ -> pty
+    }
   }
   val built = match d.kind {
     case ELiteral(_) -> buildExpr(env, d)
@@ -11397,6 +11413,10 @@ func buildDefaultArg(
       env.settled.remove(d.nodeId)
       b
     }
+  }
+  match written {
+    case Some(t) -> env.ctx.tbl.exprTypes.add(d.nodeId, t)
+    case None -> ()
   }
   match built {
     case Some(t0) -> {
@@ -11456,7 +11476,14 @@ func buildForeignDefaultArg(
   val noParams: List[TParamDecl] = newList()
   val placed = placeClause(env.nextLocal, env.nextNode, noParams, rd.expr)
   val w = newWalker({ x: TExpr -> None }, { x: TExpr -> TExpr(id = x.id, ty = x.ty, span = call.span, kind = x.kind) })
-  match coerceArg(env, walkExpr(w, placed), pty) {
+  val walked = walkExpr(w, placed)
+  // A default typed over the callee's type parameters (`[]` of `List[T]`) takes the parameter's type at this call (#8076).
+  val atCall = if tyMentionsParam(walked.ty) {
+    TExpr(id = walked.id, ty = pty, span = walked.span, kind = walked.kind)
+  } else {
+    walked
+  }
+  match coerceArg(env, atCall, pty) {
     case Some(c) -> Some(value = c)
     case None -> uncoveredExpr(env, call, "a default argument needing a conversion")
   }

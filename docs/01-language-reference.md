@@ -1656,8 +1656,8 @@ a widening default converts as it does within the package. A `pub` default
 the interface cannot carry (one with a loop, `return`, `var` or another
 statement, or one that mentions a generic record's parameters) is **I0015**
 in the declaring library. A method of a generic `impl` exports its
-defaults like any other method. **T0218** (a default the declaring package could not export) is
-retired (D1574) and its code is not reused.
+defaults like any other method. **T0218** (a default the declaring package
+could not export) is retired (D1574) and its code is not reused.
 
 Methods of one name declared in one record, exposed record, interface or
 `impl` must differ in their number of parameters, as two functions of one
