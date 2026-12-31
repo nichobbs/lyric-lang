@@ -4275,7 +4275,7 @@ pub func pipeCheckFront(
   // and to convert a covariant one (D211).  The typed IR calls them
   // (`pipeTirSource` rewrites the sites it lowers), and the backends declare
   // functions from these items, so they are added; the sites in `declFile`
-  // stay as written, since no backend lowers a body from it.
+  // stay as written, since no backend lowers a body from it (D1598).
   val withHelpers = addSynthesizedHelpers(
     declFile,
     tcRes.symbols,
