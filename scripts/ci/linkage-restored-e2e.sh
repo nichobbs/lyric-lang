@@ -66,7 +66,7 @@ check_table() {
   for fn in 'answer()' 'twice(Int)' 'showInt(Int)' 'showStr(String)' 'scale(Int)' 'bump(Box)' 'note(String)' 'pad(String)' 'pad(String,Int)'; do
     grep -q "func LinkLib::$fn => " "$dump" || { cat "$dump"; echo "::error::the $target table has no entry for $fn"; exit 1; }
   done
-  if grep -q "func LinkLib::scale(Int) => .* flags 1\$" "$dump"; then :; else
+  if grep -q "func LinkLib::scale(_) => .* flags 1\$" "$dump"; then :; else
     cat "$dump"; echo "::error::the $target entry of the hidden export scale is not marked hidden"; exit 1
   fi
 }

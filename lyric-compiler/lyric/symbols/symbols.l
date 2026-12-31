@@ -164,6 +164,20 @@ pub func paramListStart(segment: in String): Int {
   open
 }
 
+/// `key` as a message names a declaration: without the parameter list that tells overloads apart.
+pub func keyWithoutParams(key: in String): String {
+  var last = 0
+  var i = 0
+  while i + 1 < key.length {
+    if key.substring(i, 2) == "::" {
+      last = i + 2
+    }
+    i = i + 1
+  }
+  val segment = key.substring(last, key.length - last)
+  key.substring(0, last) + segment.substring(0, paramListStart(segment))
+}
+
 /// The name a DefPath segment spells: what comes before its parameter list, without a dot-named function's mark.
 pub func segmentName(segment: in String): String {
   val open = paramListStart(segment)
