@@ -349,8 +349,7 @@ func rewritePath(aliases: in AliasEnv, p: in ModulePath): ModulePath {
 // A type's path: as written where the resolver has already spelled it (`AliasEnv.keepTypePaths`).  The resolver
 // spells a file's own heads only; a head that only a sibling file binds is still rewritten here, which records the
 // use for T0219.
-func typePath(aliases: in AliasEnv, p: in ModulePath): ModulePath =
-  if aliases.keepTypePaths and not siblingHead(aliases, p) { p } else { rewritePath(aliases, p) }
+func typePath(aliases: in AliasEnv, p: in ModulePath): ModulePath = if aliases.keepTypePaths and not siblingHead(aliases, p) { p } else { rewritePath(aliases, p) }
 
 // Whether the head of `p` is an alias or rename that only another file of the package binds.
 func siblingHead(aliases: in AliasEnv, p: in ModulePath): Bool {
@@ -358,7 +357,7 @@ func siblingHead(aliases: in AliasEnv, p: in ModulePath): Bool {
     return false
   }
   val alias = p.segments[0] + "="
-  val rename = "^" + alias
+  val rename = "^" + alias;
   (p.segments.count >= 2 and entryIndex(aliases.entries, alias) < 0 and siblingIndex(aliases.siblings, alias) >= 0) or
     (entryIndex(aliases.entries, rename) < 0 and siblingIndex(aliases.siblings, rename) >= 0)
 }

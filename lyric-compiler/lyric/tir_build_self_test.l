@@ -4332,9 +4332,9 @@ test "an interface method's parameter default is written to the package defaults
   val file = renumberNodeIds(parse("package App\ninterface Shape {\n  func area(self: in Shape, scale: in Int = 2): Int\n}\nrecord Sq { side: Int }\nimpl Shape for Sq {\n  func area(self: in Sq, scale: in Int = 3): Int { self.side * scale }\n}\n").file).file
   val cr = check(file)
   val ds = buildPackageDefaults(newTyConvCtx(cr.symbols), cr.symbols, file)
-  assertTrue(ds.containsKey("App::Shape::area(Shape,Int)"), "the interface method carries its default")
-  assertTrue(ds.containsKey("App::Sq::$impl(Shape)::area(Sq,Int)"), "the impl method carries its own")
-  match mapGet(ds, "App::Shape::area(Shape,Int)") {
+  assertTrue(ds.containsKey("App::Shape::area(_,_)"), "the interface method carries its default")
+  assertTrue(ds.containsKey("App::Sq::$impl(Shape)::area(_,_)"), "the impl method carries its own")
+  match mapGet(ds, "App::Shape::area(_,_)") {
     case Some(m) -> assertTrue(m.containsKey("scale"), "keyed by the parameter")
     case None -> assertTrue(false, "the interface method has defaults")
   }

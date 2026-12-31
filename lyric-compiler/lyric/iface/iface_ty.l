@@ -93,7 +93,8 @@ pub func readSym(r: in IfaceReader, it: in DefPathInterner): SymbolId {
     val n = readU(r)
     SymbolId(id = 0 - n)
   } else if tag == 1 {
-    internDefPathKey(it, readStr(r))
+    val key = readStr(r)
+    internDefPathKey(it, if r.upgradeKeys then arityKey(key) else key)
   } else {
     readFail(r, "unknown declaration reference tag " + toString(tag))
     SymbolId(id = 0)

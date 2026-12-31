@@ -11631,7 +11631,7 @@ func rejectUncarriedDefault(env: in BuildEnv, call: in Expr, calleeKey: in Strin
     env,
     call,
     "I0017",
-    "the package interface of `" + keyPackage(calleeKey) + "` carries no default for `" + name + "` of `" + calleeKey +
+    "the package interface of `" + keyPackage(calleeKey) + "` carries no default for `" + name + "` of `" + keyWithoutParams(calleeKey) +
       "`; pass it explicitly, or rebuild and republish the library"
   )
 }

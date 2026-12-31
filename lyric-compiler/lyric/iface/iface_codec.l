@@ -42,7 +42,8 @@ pub val ifaceMagic3: Int = 73
 /// the printed `pub` aspect, wire and config templates (`IfDTemplate`), and a member's written `Self` return type.
 /// Version 16 records the package's imports, whole imports and selected names (`Iface.imports`, D1572).  Version 17 records
 /// the features and defines the build was made with (`IfHeader.features` and `.defines`, D1655).
-pub val ifaceFormatVersion: Int = 17
+/// Version 18 keys a function by its name and parameter count rather than its parameter types (D1678).
+pub val ifaceFormatVersion: Int = 18
 
 /// The version the hashes that decide whether two builds present the same surface are written at, so a newer format
 /// that adds build information does not make every older dependency look changed.  Raise it only with a change to what
@@ -240,6 +241,95 @@ pub ref record IfaceReader {
   /// The next quantifier-variable slot of the contract clause being read: the clause's parameter count
   /// to begin with (`beginClauseRead`).
   var nextSlot: Int = 0
+  /// Whether the keys of a file older than `arityKeyVersion` are rewritten as they are read.
+  var upgradeKeys: Bool = false
+}
+
+/// The first format whose DefPath keys spell a function's parameter count rather than its parameter types (D1678).
+pub val arityKeyVersion: Int = 18
+
+/// The parameter types the list opening at `open` in `segment` spells, `name(T1,T2)`.
+pub func keyParamSpellings(segment: in String, open: in Int): List[String] {
+  val res: List[String] = newList()
+  if open + 2 >= segment.length {
+    return res
+  }
+  val inner = segment.substring(open + 1, segment.length - open - 2)
+  var depth = 0
+  var start = 0
+  var i = 0
+  while i < inner.length {
+    val ch = inner.substring(i, 1)
+    if ch == "(" or ch == "[" {
+      depth = depth + 1
+    } else if ch == ")" or ch == "]" {
+      depth = depth - 1
+    } else if ch == "," and depth == 0 {
+      res.add(inner.substring(start, i - start))
+      start = i + 1
+    }
+    i = i + 1
+  }
+  res.add(inner.substring(start, inner.length - start))
+  res
+}
+
+/// Where a segment's parameter list opens: the first `(` outside any `[..]` (an instance spells its type arguments
+/// first), or 0 when the segment has none.
+pub func keyParamsOpen(segment: in String): Int {
+  if not Str.endsWith(segment, ")") {
+    return 0
+  }
+  var depth = 0
+  var i = 0
+  while i < segment.length {
+    val ch = segment.substring(i, 1)
+    if ch == "[" {
+      depth = depth + 1
+    } else if ch == "]" {
+      depth = depth - 1
+    } else if ch == "(" and depth == 0 {
+      return i
+    }
+    i = i + 1
+  }
+  0
+}
+
+/// Whether segment `i` of a key lists a function's parameters: not an impl's target or `$impl(..)` segment, and not a
+/// synthesised function, whose key still spells types.
+pub func keySegmentHasParams(segments: in slice[String], i: in Int): Bool {
+  val s = segments[i]
+  not Str.startsWith(s, "$impl(") and not Str.startsWith(s, "__lyric_") and
+    not (i + 1 < segments.length and Str.startsWith(segments[i + 1], "$impl("))
+}
+
+/// `segment` with its parameter types replaced by one `_` each.
+func arityKeySegment(segment: in String): String {
+  val open = keyParamsOpen(segment)
+  if open == 0 {
+    return segment
+  }
+  val n = keyParamSpellings(segment, open).count
+  var res = segment.substring(0, open) + "("
+  var k = 0
+  while k < n {
+    res = res + (if k == 0 then "_" else ",_")
+    k = k + 1
+  }
+  res + ")"
+}
+
+/// The key `key` of an older file as this compiler spells it.
+pub func arityKey(key: in String): String {
+  val parts = Str.split(key, "::")
+  var res = parts[0]
+  var i = 1
+  while i < parts.length {
+    res = res + "::" + (if keySegmentHasParams(parts, i) then arityKeySegment(parts[i]) else parts[i])
+    i = i + 1
+  }
+  res
 }
 
 pub func newIfaceReader(data: in slice[Byte]): IfaceReader {

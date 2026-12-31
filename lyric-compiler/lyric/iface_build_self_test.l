@@ -63,7 +63,7 @@ test "functions record their signature, modes, async and purity" {
   val text = dumpOf(
     "package P\n\n@pure\npub func add(a: Int, b: Int): Int {\n  a + b\n}\n\npub func fill(buf: inout String, n: Int = 3) {\n}\n\nfunc hidden(): Int {\n  1\n}\n"
   )
-  has(text, "  pub func P::add(Int,Int)(a: in Int, b: in Int): Int @pure", "add")
+  has(text, "  pub func P::add(_,_)(a: in Int, b: in Int): Int @pure", "add")
   assertTrue(text.contains("(buf: inout String, n: in Int = {3 : Int}): Unit"), "fill:\n" + text)
   assertFalse(text.contains("hidden"), "a private function is not recorded:\n" + text)
 }
@@ -94,7 +94,7 @@ test "generics, bounds and Self" {
     "package P\n\npub interface Show {\n  func show(self: in Self): String\n}\n\npub func render[T](x: in T): String\n  where T: Show\n{\n  \"\"\n}\n"
   )
   has(text, "  pub interface P::Show", "interface")
-  assertTrue(text.contains("render(T)[T: P::Show](x: in param P::render(T)#0): String"), text)
+  assertTrue(text.contains("render(_)[T: P::Show](x: in param P::render(_)#0): String"), text)
 }
 
 test "the imports are recorded as written, without renamed names or extern imports (D1572)" {
@@ -146,15 +146,15 @@ test "methods nest under their type" {
   val text = dumpOf(
     "package P\n\npub record Point {\n  x: Int\n\n  func norm(self: in Point): Int {\n    self.x\n  }\n}\n"
   )
-  assertTrue(text.contains("pub method P::Point::norm(Point)(self: in P::Point): Int"), text)
+  assertTrue(text.contains("pub method P::Point::norm(_)(self: in P::Point): Int"), text)
 }
 
 test "axioms and the package level" {
   val text = dumpOf(
     "package P\n\n@axiom\npub func trusted(x: Int): Int\n\n@proof_required\npub func proven(x: Int): Int {\n  x\n}\n"
   )
-  assertTrue(text.contains("pub func P::trusted(Int)(x: in Int): Int @axiom\n"), text)
-  assertTrue(text.contains("pub func P::proven(Int)(x: in Int): Int\n"), text)
+  assertTrue(text.contains("pub func P::trusted(_)(x: in Int): Int @axiom\n"), text)
+  assertTrue(text.contains("pub func P::proven(_)(x: in Int): Int\n"), text)
 }
 
 test "extern types are recorded without a modifier" {
@@ -206,7 +206,7 @@ test "Self in a type's methods is the type applied to its own parameters" {
   val text = dumpOf(
     "package P\n\npub record Counter {\n  n: Int\n\n  func bump(self: in Self): Self {\n    self\n  }\n}\n\npub record Acc[T] {\n  value: T\n\n  func withValue(self: in Self, v: in T): Self {\n    self\n  }\n}\n"
   )
-  assertTrue(text.contains("pub method P::Counter::bump(Self)(self: in P::Counter): P::Counter\n"), text)
+  assertTrue(text.contains("pub method P::Counter::bump(_)(self: in P::Counter): P::Counter\n"), text)
   assertTrue(text.contains("(self: in P::Acc[param P::Acc#0], v: in param P::Acc#0): P::Acc[param P::Acc#0]\n"), text)
 }
 
@@ -881,12 +881,12 @@ test "a record method and a dot-named function of one signature have their own k
   val dump = dumpOf(src)
   has(
     dump,
-    "P::Acc::scaled(Acc,Int)(self: in P::Acc, k: in Int = {7 : Int}): Int",
+    "P::Acc::scaled(_,_)(self: in P::Acc, k: in Int = {7 : Int}): Int",
     "the record method keeps its key and default"
   )
   has(
     dump,
-    "P::Acc::scaled!fn(Acc,Int)(self: in P::Acc, k: in Int = {3 : Int}): Int",
+    "P::Acc::scaled!fn(_,_)(self: in P::Acc, k: in Int = {3 : Int}): Int",
     "the function has a key of its own"
   )
 }

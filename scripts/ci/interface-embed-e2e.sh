@@ -129,13 +129,13 @@ LYRIC
   }
   ok=1
   for want in \
-    "interface Lib (format 17)" \
+    "interface Lib (format 18)" \
     "pub record Lib::Point(x: Int, y: Int = {0 : Int})" \
     "pub union case Lib::Shape::Circle(radius: Int)" \
     "pub distinct Lib::Age = Int range 0 ..= 150" \
     "pub val Lib::Limit: Int = 100" \
     "pub val Lib::Computed: Int" \
-    "pub func Lib::add(Int,Int)(a: in Int, b: in Int): Int"; do
+    "pub func Lib::add(_,_)(a: in Int, b: in Int): Int"; do
     if ! grep -qF -- "$want" <<<"$dump"; then
       echo "FAIL [$target] the dump lacks: $want"; ok=0
     fi

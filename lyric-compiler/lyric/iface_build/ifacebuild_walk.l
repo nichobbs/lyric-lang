@@ -26,7 +26,7 @@ import Lyric.IfaceTemplate.{templateSource}
 import Lyric.Fmt
 import Lyric.VerifierIface.{ProofInput, ProvenCandidate, OwnFnInfo, resolveProven, verifierVersion}
 import Lyric.ModeChecker
-import Lyric.Resolve.{dottedDefPath, funcDefPath, implDefPath, importedPackagesOf, methodDefPath, reexportsOf, selectedImportedNamesOf, typeDefPath, wholeImportedPackagesOf}
+import Lyric.Resolve.{dottedDefPath, funcDefPath, implDefPath, importedPackagesOf, methodDefPath, reexportsOf, renderTypeExprKey, selectedImportedNamesOf, typeDefPath, wholeImportedPackagesOf}
 import Lyric.TypeChecker.{CheckResult, functionIsGenerator, GenericContext, newGenericContext, gctxPushOwned, resolveType}
 
 func visOf(v: in Option[Visibility]): IfVis {
@@ -917,6 +917,7 @@ func funcAttrs(fn: in FunctionDecl, inBody: in Bool): IfAttrs {
     isIo = annotationNamed(fn.annotations, "io"),
     inBody = inBody,
     retSpelling = if inBody { selfReturnOf(fn) } else { "" },
+    paramSpellings = spellingsOf(fn.params),
     externTarget = externTargetOfAnns(fn.annotations),
     externHint = externHintOfAnns(fn.annotations)
   )
@@ -935,6 +936,16 @@ func selfReturnOf(fn: in FunctionDecl): String {
     }
     case None -> ""
   }
+}
+
+// Each parameter's type as written (D1678): a consumer spells the items it builds with these, which the resolved type
+// cannot give back (two extern names may bind one host type) and which the key no longer holds.
+func spellingsOf(ps: in List[Param]): List[String] {
+  val res: List[String] = newList()
+  for p in ps {
+    res.add(renderTypeExprKey(p.ty))
+  }
+  res
 }
 
 // Whether a written type names `Self` as a word of its own.
@@ -1009,7 +1020,7 @@ func attrsByKey(pkg: in String, file: in SourceFile): Map[String, IfAttrs] {
             case PMFunc(fn) -> m.add(defPathKey(methodDefPath(path, fn.name, fn.params)), funcAttrs(fn, true))
             case PMEntry(e) -> m.add(
               defPathKey(methodDefPath(path, e.name, e.params)),
-              noAttrs(0).copy(inBody = true, isEntry = true)
+              noAttrs(0).copy(inBody = true, isEntry = true, paramSpellings = spellingsOf(e.params))
             )
             case _ -> ()
           }
@@ -1022,7 +1033,10 @@ func attrsByKey(pkg: in String, file: in SourceFile): Map[String, IfAttrs] {
             case IMFunc(fn) -> m.add(defPathKey(methodDefPath(path, fn.name, fn.params)), funcAttrs(fn, true))
             case IMSig(sig) -> m.add(
               defPathKey(methodDefPath(path, sig.name, sig.params)),
-              noAttrs(0).copy(isIo = annotationNamed(sig.annotations, "io"))
+              noAttrs(0).copy(
+                isIo = annotationNamed(sig.annotations, "io"),
+                paramSpellings = spellingsOf(sig.params)
+              )
             )
             case _ -> ()
           }
@@ -1036,7 +1050,10 @@ func attrsByKey(pkg: in String, file: in SourceFile): Map[String, IfAttrs] {
           m.add(defPathKey(funcDefPath(pkg, fn.name, fn.params)), funcAttrs(fn, false))
         }
       }
-      case IExternFunc(d) -> m.add(defPathKey(funcDefPath(pkg, d.name, d.params)), noAttrs(0).copy(symbol = d.symbol))
+      case IExternFunc(d) -> m.add(
+        defPathKey(funcDefPath(pkg, d.name, d.params)),
+        noAttrs(0).copy(symbol = d.symbol, paramSpellings = spellingsOf(d.params))
+      )
       case IExternType(d) -> {
         val path = if d.clrName.length > 0 { externTypeDefPath(d.clrName) } else { typeDefPath(pkg, d.name) }
         m.add(
@@ -1784,7 +1801,7 @@ func addTemplates(decls: in List[IfDecl], templates: in List[IfDecl]): Unit {
     var at = -1
     var i = 0
     while i < decls.count and at < 0 {
-      if ifKindCode(decls[i].kind) == ifKindCode(t.kind) and sameKey(defPathKey(decls[i].path), defPathKey(t.path)) {
+      if ifKindCode(decls[i].kind) == ifKindCode(t.kind) and defPathKey(decls[i].path) == defPathKey(t.path) {
         at = i
       }
       i = i + 1
@@ -1883,14 +1900,14 @@ func uncarriedPubDefaults(i: in Iface): List[String] {
         case IfDFunc(_, params, _, _, _, _, _) -> {
           for p in params {
             if p.hasDefault and not isSome(p.dflt) {
-              res.add("parameter '" + p.name + "' of " + defPathKey(d.path))
+              res.add("parameter '" + p.name + "' of " + keyWithoutParams(defPathKey(d.path)))
             }
           }
         }
         case IfDRecord(_, fields) -> {
           for f in fields {
             if f.hasDefault and not isSome(f.dflt) {
-              res.add("field '" + f.name + "' of " + defPathKey(d.path))
+              res.add("field '" + f.name + "' of " + keyWithoutParams(defPathKey(d.path)))
             }
           }
         }

@@ -126,7 +126,7 @@ pub func readCarriedValueTy(
 ): Option[Ty] {
   val i = match readDepIface(dep, cache, keyPackage(key), it) { case Some(x) -> x; case None -> return None }
   for d in i.decls {
-    if sameKey(defPathKey(d.path), key) {
+    if defPathKey(d.path) == key {
       match d.detail {
         case IfDValue(ty, _, _) -> return Some(value = ty)
         case _ -> ()
@@ -235,7 +235,7 @@ record OwnerInfo {
 func ownerInfoOf(i: in Iface, path: in DefPath): Option[OwnerInfo] {
   val key = defPathKey(path)
   for d in i.decls {
-    if sameKey(defPathKey(d.path), key) {
+    if defPathKey(d.path) == key {
       match d.detail {
         case IfDRecord(tps, _) -> return Some(value = OwnerInfo(tps = tps, target = None))
         case IfDType(tps) -> return Some(value = OwnerInfo(tps = tps, target = None))
@@ -252,7 +252,7 @@ func ownerInfoOf(i: in Iface, path: in DefPath): Option[OwnerInfo] {
 /// its own body is never a dot-named function.
 func declaredDotted(memberKey: in Option[String], d: in IfDecl, dkey: in String): Bool {
   match memberKey {
-    case Some(mk) -> sameKey(dkey, mk) or (not d.attrs.inBody and sameKey(dkey, unmarkedKey(mk)))
+    case Some(mk) -> dkey == mk or (not d.attrs.inBody and dkey == unmarkedKey(mk))
     case None -> false
   }
 }
@@ -327,8 +327,8 @@ pub func readCarriedBody(
     val dkey = defPathKey(d.path)
     // A dot-named function (`Vec.total`) is declared as a method of its first segment's type, and is a function of its own, not a member:
     // its parameters are all its own (D1492).
-    val isDotted = not sameKey(dkey, key) and declaredDotted(memberKey, d, dkey) and d.path.segments.count == 2
-    if sameKey(dkey, key) or isDotted {
+    val isDotted = dkey != key and declaredDotted(memberKey, d, dkey) and d.path.segments.count == 2
+    if dkey == key or isDotted {
       match d.detail {
         case IfDFunc(tps, ps, ret, isAsync, _, _, isGenerator) -> match d.body {
           case Some(b) -> {
@@ -511,7 +511,7 @@ func uncarriableReason(
   val i = match readDepIface(dep, cache, keyPackage(key), it) { case Some(x) -> x; case None -> return None }
   val memberKey = dottedToMemberKey(key)
   for d in i.decls {
-    if sameKey(defPathKey(d.path), key) or declaredDotted(memberKey, d, defPathKey(d.path)) {
+    if defPathKey(d.path) == key or declaredDotted(memberKey, d, defPathKey(d.path)) {
       match d.detail {
         case IfDFunc(tps, ps, _, _, _, _, _) -> {
           if tps.count == 0 {

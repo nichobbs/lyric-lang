@@ -235,10 +235,11 @@ func memberDeclOf(
 ): Option[TMemberDecl] {
   match n.detail {
     case IfDFunc(tps, ps, ret, isAsync, _, _, _) -> {
-      val spelled = paramSpellings(n.path.segments[1])
-      if spelled.count != ps.count {
+      val spelled = n.attrs.paramSpellings
+      if spelled.count != 0 and spelled.count != ps.count {
         errs.add(
-          defPathKey(n.path) + ": the path spells " + toString(spelled.count) + " parameter(s), not " + toString(ps.count)
+          defPathKey(n.path) + ": " + toString(spelled.count) + " written parameter type(s) for " + toString(ps.count) +
+            " parameter(s)"
         )
         return None
       }
@@ -250,7 +251,7 @@ func memberDeclOf(
             TMemberParam(
               name = ps[i].name,
               mode = ps[i].mode,
-              ty = asWritten(ps[i].ty, spelled[i], owner, ownerName, defPathKey(n.path), errs)
+              ty = asWritten(ps[i].ty, if i < spelled.count then spelled[i] else "", owner, ownerName, defPathKey(n.path), errs)
             )
           )
         }
@@ -339,32 +340,6 @@ func externFuncOf(d: in IfDecl, it: in DefPathInterner): Option[TExternFuncDecl]
 }
 
 // ── Where a signature wrote `Self` ───────────────────────────────────────────
-/// The parameter types a DefPath segment `name(T1,T2)` spells.
-func paramSpellings(segment: in String): List[String] {
-  val res: List[String] = newList()
-  val open = paramListStart(segment)
-  if open + 2 >= segment.length {
-    return res
-  }
-  val inner = segment.substring(open + 1, segment.length - open - 2)
-  var depth = 0
-  var start = 0
-  var i = 0
-  while i < inner.length {
-    val ch = inner.substring(i, 1)
-    if ch == "(" or ch == "[" {
-      depth = depth + 1
-    } else if ch == ")" or ch == "]" {
-      depth = depth - 1
-    } else if ch == "," and depth == 0 {
-      res.add(inner.substring(start, i - start))
-      start = i + 1
-    }
-    i = i + 1
-  }
-  res.add(inner.substring(start, inner.length - start))
-  res
-}
 
 /// Each place `spelling` names the type `ownerName`, left to right: true where it writes `Self`.
 func selfMarks(spelling: in String, ownerName: in String): List[Bool] {

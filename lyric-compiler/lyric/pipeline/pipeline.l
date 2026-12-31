@@ -91,6 +91,7 @@ import Lyric.Tir.Callsite as TirCallsite
 import Lyric.Tir.Erase as TirErase
 import Lyric.ImplAdapters as ImplAdapters
 import Lyric.Resolve as Resolve
+import Lyric.Symbols.{keyWithoutParams}
 import Lyric.IfaceBuild as IfaceBuild
 import Lyric.IfaceItems as IfaceItems
 import Lyric.Iface.{Iface, IfDetail, IfDTemplate, decodeIface, builtAgainstFor}
@@ -3046,7 +3047,7 @@ pub func pipeHeldBackRefusal(refusal: in String, heldBack: in List[HeldBack]): O
       val caller = if at >= 2 { Str.substring(refusal, 0, at - 2) } else { "this function" }
       val pkg = match Str.indexOf(key, "::") { case Some(k) -> Str.substring(key, 0, k); case None -> key }
       return Some(
-        value = caller + " calls " + key + ", a generic function of package " + pkg +
+        value = caller + " calls " + keyWithoutParams(key) + ", a generic function of package " + pkg +
           " which cannot be specialised here: " +
           h.why
       )

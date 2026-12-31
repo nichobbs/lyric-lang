@@ -94,7 +94,7 @@ mkdir -p "$work/out"
 if "$lyric_bin" build --manifest "$work/held/lyric.toml" -o "$work/out/HeldApp.dll" > "$work/held.log" 2>&1; then
   cat "$work/held.log"; echo "::error::a held-back free generic was built"; exit 1
 fi
-grep -q "I0008.*HeldLib::mk(T)" "$work/held.log" || { cat "$work/held.log"; echo "::error::the failure is not I0008 naming HeldLib::mk"; exit 1; }
+grep -q "I0008.*HeldLib::mk" "$work/held.log" || { cat "$work/held.log"; echo "::error::the failure is not I0008 naming HeldLib::mk"; exit 1; }
 
 "$lyric_bin" build --manifest "$work/member/lyric.toml" -o "$work/out/MemberApp.dll" >/dev/null
 cp "$work/lib/bin/HeldLib.dll" "$work/out/"
