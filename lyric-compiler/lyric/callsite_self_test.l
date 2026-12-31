@@ -122,8 +122,44 @@ test "an interface method with requires: gets a precondition entry over the inte
   assertEqual(pre.params[2].name, siteParam, "the site is last")
   assertEqualInt(requiresCount(pre), 1, "the interface's clause")
   for n in names(f) {
-    assertFalse(n.contains("twin"), "a method over `Self` keeps the in-callee check")
+    assertTrue(n != ifacePreName("Gauge", "twin"), "a method over `Self` keeps the in-callee check")
   }
+}
+
+test "an interface entry name reads back the interface and method, underscores included" {
+  for pair in [("Gauge", "set"), ("Foo_", "_m"), ("A__b", "c__d"), ("Long_interface_name", "x")] {
+    val (iface, method) = pair
+    match ifacePreParts(ifacePreName(iface, method)) {
+      case Some((i, m)) -> {
+        assertEqual(i, iface, "interface of " + iface + "/" + method)
+        assertEqual(m, method, "method of " + iface + "/" + method)
+      }
+      case None -> assertTrue(false, "unreadable: " + ifacePreName(iface, method))
+    }
+  }
+  assertFalse(isSome(ifacePreParts(preName("sub"))), "a function's entry is not an interface's")
+}
+
+test "interface methods that cannot have an entry keep only the in-callee check" {
+  val f = expandOf(
+    "package P\n\npub interface Gen[T] {\n  func set(self: in Self, level: in Int): Int\n    requires: level > 0\n}\n\n" +
+      "pub interface Typed {\n  func put[U](self: in Self, v: in U, n: in Int): Int\n    requires: n > 0\n}\n\n" +
+      "pub interface Bare {\n  @pure\n  func floor(self: in Self): Int\n\n" +
+      "  func set(self: in Self, level: in Int): Int\n    requires: level > floor()\n}\n\n" +
+      "pub interface Impure {\n  func floor(self: in Self): Int\n\n" +
+      "  func set(self: in Self, level: in Int): Int\n    requires: level > self.floor()\n}\n"
+  )
+  for n in names(f) {
+    assertFalse(n.startsWith(ifacePrePrefix), "no entry: " + n)
+  }
+}
+
+test "a clause calling a @pure sibling through self gets an entry" {
+  val f = expandOf(
+    "package P\n\npub interface Gauge {\n  @pure\n  func floor(self: in Self): Int\n\n" +
+      "  func set(self: in Self, level: in Int): Int\n    requires: level > self.floor()\n}\n"
+  )
+  assertEqualInt(requiresCount(funcNamed(f, ifacePreName("Gauge", "set"))), 1, "the clause is in the entry")
 }
 
 test "a method of a generic record gets the two entry points as members" {

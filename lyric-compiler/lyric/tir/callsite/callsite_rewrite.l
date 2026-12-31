@@ -20,9 +20,6 @@ import Lyric.Tir.Walk
 import Lyric.CallsiteExpand
 import Lyric.ContractElaborator.{invariantCheckerName, invariantSiteCheckerName}
 
-// What `ifacePreName` starts with.
-val ifacePrePrefix: String = "__lyric_ipre_"
-
 // A type's construction checker that also reports the construction site (`Lyric.ContractElaborator`).
 record SiteChecker {
   fn: TFnDecl
@@ -535,11 +532,9 @@ func collectIfacePres(it: in DefPathInterner, pkgs: in List[PackageBuild]): Map[
   for pb in pkgs {
     for f in pb.pkg.funcs {
       match simpleName(it, f.sym) {
-        case Some(n) -> if n.startsWith(ifacePrePrefix) {
-          val rest = n.substring(ifacePrePrefix.length, n.length - ifacePrePrefix.length)
-          val cut = indexOfUnderscores(rest)
-          if cut > 0 {
-            val key = packageOf(it, f.sym) + "::" + rest.substring(0, cut) + "::" + rest.substring(cut + 2, rest.length - cut - 2)
+        case Some(n) -> match ifacePreParts(n) {
+          case Some((iface, method)) -> {
+            val key = packageOf(it, f.sym) + "::" + iface + "::" + method
             match symEntryOf(pb, f.sym) {
               case Some(entry) -> {
                 val known: List[SiteChecker] = match mapGet(res, key) { case Some(k) -> k; case None -> newList() }
@@ -549,23 +544,13 @@ func collectIfacePres(it: in DefPathInterner, pkgs: in List[PackageBuild]): Map[
               case None -> ()
             }
           }
+          case None -> ()
         }
         case None -> ()
       }
     }
   }
   res
-}
-
-func indexOfUnderscores(s: in String): Int {
-  var i = 0
-  while i + 1 < s.length {
-    if s.substring(i, 2) == "__" {
-      return i
-    }
-    i = i + 1
-  }
-  -1
 }
 
 // `await` of a rewritten call becomes the check followed by the `await` of the body call.
