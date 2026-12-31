@@ -1,0 +1,7 @@
+[package]
+name = "reject-missing-generic-class-constructor"
+version = "0.1.0"
+[project]
+name = "RejectMissingGenericClassConstructor"
+[project.packages]
+"App" = "app"

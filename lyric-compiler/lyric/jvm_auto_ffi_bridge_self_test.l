@@ -753,3 +753,32 @@ test "a JDK class is read for the type argument it iterates" {
   assertFalse(sb.found, "StringBuilder is not Iterable")
   assertFalse(sb.unresolved, "and every class on the way was found")
 }
+
+// #10581: a .NET `@externTarget` compiled for the JVM names a class the JVM cannot find.  It used to reach code
+// generation and fail with a stack map error.
+test "an @externTarget on a class the JVM cannot find is T0245, not a code generation crash (#10581)" {
+  val dir = freshTempDir("missing-target-class")
+  val outPath = Path.join(dir, "MissingTarget.jar")
+  val source = "package MissingTarget.App\n" + "\n" +
+    "extern type Seq[T] = \"System.Collections.Generic.IEnumerable`1\"\n" +
+    "\n" +
+    "@externTarget(\"System.Linq.Enumerable.Empty\")\n" +
+    "func emptySeq[T](): Seq[T] = ()\n" +
+    "\n" +
+    "func main(): Unit {\n" +
+    "  val s = emptySeq[String]()\n" +
+    "  println(0)\n" +
+    "}\n"
+  val noStdlib: List[String] = newList()
+  var caughtMessage = ""
+  try {
+    compileToJarBundled(source, outPath, "MissingTarget", noStdlib, "")
+  } catch Bug as b {
+    caughtMessage = b.message
+  }
+  cleanup(dir)
+  assertTrue(
+    Str.contains(caughtMessage, "error[T0245]") and Str.contains(caughtMessage, "'System.Linq.Enumerable'"),
+    "names the missing class (got: " + caughtMessage + ")"
+  )
+}
