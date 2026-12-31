@@ -1,0 +1,7 @@
+[package]
+name = "reject-impl_non_interface_head"
+version = "0.1.0"
+[project]
+name = "Reject"
+[project.packages]
+"App" = "app"

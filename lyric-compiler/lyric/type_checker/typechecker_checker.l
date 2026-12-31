@@ -2649,6 +2649,49 @@ func checkImplGenericTarget(diag: in List[Diagnostic], decl: in ImplDecl): Unit 
   }
 }
 
+/// An `impl` whose head names no interface of the program: an unknown name (T0010/T0014) or a type that is not an
+/// interface (T0273).  A host interface is checked by the backends against the platform's metadata.
+func checkImplHeadIsInterface(
+  tbl: in SymbolTable,
+  diag: in List[Diagnostic],
+  decl: in ImplDecl,
+  ifaceSym: in Option[Symbol],
+  ifaceName: in String,
+): Unit {
+  match ifaceSym {
+    case Some(sym) -> match sym.kind {
+      case DKExternType(_, _) -> return ()
+      case DKExtern(_) -> return ()
+      case _ -> ()
+    }
+    case None -> ()
+  }
+  val headTy = resolveType(
+    tbl,
+    declGenericContext(decl.generics, implOwnerKey(decl)),
+    diag,
+    mkTypeRef(decl.iface.head, decl.span)
+  )
+  match typeIdOfType(headTy) {
+    case Some(id) -> match symTableTypeSymbolOf(tbl, id) {
+      case Some(sym) -> match sym.kind {
+        case DKInterface(_, _) -> ()
+        case DKExternType(_, _) -> ()
+        case DKExtern(_) -> ()
+        case _ -> diag.add(
+          errorDiagnostic(
+            "T0273",
+            "'" + ifaceName + "' is not an interface",
+            decl.span
+          )
+        )
+      }
+      case None -> ()
+    }
+    case None -> ()
+  }
+}
+
 func checkImplConformance(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in ImplDecl): Unit {
   val segs = decl.iface.head.segments
   if segs.count == 0 {
@@ -2672,8 +2715,7 @@ func checkImplConformance(tbl: in SymbolTable, diag: in List[Diagnostic], decl: 
     case None -> findInterfaceDecl(tbl, ifaceName)
   }
   match found {
-    case None -> {
-    }
+    case None -> checkImplHeadIsInterface(tbl, diag, decl, ifaceSym, ifaceName)
     case Some(ifaceDecl) -> {
       // The impl's own type parameters (`impl[T] I for Box[T]`) are in scope
       // for its target and for its methods' signatures (#7704).
