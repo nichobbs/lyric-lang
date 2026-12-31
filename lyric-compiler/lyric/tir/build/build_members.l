@@ -14,7 +14,6 @@ import Lyric.Resolve
 import Lyric.TypeChecker
 import Lyric.Tir
 import Lyric.Iface
-import Lyric.TypeSubst.{substContractClauses}
 
 /// A member to build: its function (an entry is converted to one), its qualified name, the
 /// owner's type name for symbol lookup, the receiver's type, and whether it is an entry.
@@ -42,6 +41,9 @@ pub record MemberSite {
   /// (docs/01 §6.1.1, D1032), written over `inheritedNames`, the interface method's parameter names.
   inherited: List[ContractClause] = newList()
   inheritedNames: List[String] = newList()
+  /// The type arguments the `impl` gives a generic interface's parameters, by parameter name: what those names mean in
+  /// the inherited clauses (#10602).
+  inheritedTypeArgs: List[(String, TypeExpr)] = newList()
   /// Whether the interface's clauses exist but cannot be stated here (the `impl`'s interface arguments do not match
   /// the interface's parameters): the member then stays uncovered and the build fails rather than skip them.
   inheritedUnsound: Bool = false
@@ -101,11 +103,12 @@ func foreignClausesOf(
 record InheritedClauses {
   clauses: List[ContractClause]
   names: List[String]
+  typeArgs: List[(String, TypeExpr)]
   unsound: Bool
 }
 
 func noInherited(): InheritedClauses {
-  InheritedClauses(clauses = newList(), names = newList(), unsound = false)
+  InheritedClauses(clauses = newList(), names = newList(), typeArgs = newList(), unsound = false)
 }
 
 /// The interface of `file` an `impl` names, by its last path segment.
@@ -198,31 +201,34 @@ func inheritedClausesOf(file: in SourceFile, decl: in ImplDecl, fn: in FunctionD
   noInherited()
 }
 
-/// `clauses` of `iface`'s method at the arguments `decl` implements the interface with: unsound when the arguments do
-/// not match the interface's type and value parameters.
+/// `clauses` of `iface`'s method as `decl` inherits them, with the type arguments `decl` implements the interface at:
+/// unsound when the arguments do not match the interface's type and value parameters.
 func atImplArgs(
   iface: in InterfaceDecl, decl: in ImplDecl, clauses: in List[ContractClause], names: in List[String]
 ): InheritedClauses {
-  val unsound = InheritedClauses(clauses = clauses, names = names, unsound = true)
-  val gps = match iface.generics {
-    case Some(g) -> g.params
-    case None -> return InheritedClauses(clauses = clauses, names = names, unsound = false)
-  }
-  if gps.count != decl.iface.args.count {
-    return unsound
-  }
-  val types: Map[String, TypeExpr] = newMap()
-  val values: Map[String, Expr] = newMap()
-  var i = 0
-  while i < gps.count {
-    match (gps[i], decl.iface.args[i]) {
-      case (GPType(name, _), TAType(te)) -> types[name] = te
-      case (GPValue(name, _, _), TAValue(e)) -> values[name] = e
-      case _ -> return unsound
+  val typeArgs: List[(String, TypeExpr)] = newList()
+  var unsound = false
+  match iface.generics {
+    case Some(g) -> {
+      if g.params.count != decl.iface.args.count {
+        unsound = true
+      } else {
+        var i = 0
+        while i < g.params.count {
+          match (g.params[i], decl.iface.args[i]) {
+            case (GPType(name, _), TAType(te)) -> typeArgs.add((name, te))
+            case (GPValue(_, _, _), TAValue(_)) -> ()
+            case _ -> {
+              unsound = true
+            }
+          }
+          i = i + 1
+        }
+      }
     }
-    i = i + 1
+    case None -> ()
   }
-  InheritedClauses(clauses = clauses, names = names, unsound = false)
+  InheritedClauses(clauses = clauses, names = names, typeArgs = typeArgs, unsound = unsound)
 }
 
 /// An entry as the function the builder builds: its `when:` clause stays among the contracts.
@@ -448,6 +454,7 @@ pub func memberSites(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFile
                   typePublic = prot.isPublic,
                   inherited = inh.clauses,
                   inheritedNames = inh.names,
+                  inheritedTypeArgs = inh.typeArgs,
                   inheritedUnsound = inh.unsound,
                   foreign = fsite.contracts,
                   foreignNames = fsite.names,
@@ -638,6 +645,24 @@ func genericRecvOf(env: in BuildEnv, tbl: in SymbolTable, site: in MemberSite, m
   }
 }
 
+// What the generic interface's parameter names mean while `site`'s inherited clauses are built: the `impl`'s
+// arguments, resolved where the `impl`'s own type parameters are bound.
+func bindInheritedTypeArgs(env: in BuildEnv, tbl: in SymbolTable, site: in MemberSite): Unit {
+  if site.inheritedTypeArgs.count == 0 {
+    return
+  }
+  val gc = GenericContext(params = newList(), owners = newList(), stackDepths = newList())
+  gctxPushOwned(gc, site.owner.names, site.owner.key)
+  val diag: List[Diagnostic] = newList()
+  for pair in site.inheritedTypeArgs {
+    val (name, te) = pair
+    match tyOfType(env.ctx, resolveType(tbl, gc, diag, te)) {
+      case Ok(t) -> env.ctx.ifaceArgTys.add((name, t))
+      case Err(msg) -> env.errors.add(msg)
+    }
+  }
+}
+
 /// Build one member in a fresh env sharing `counter`.  `None` carries the reasons in `env.errors`.
 pub func buildMember(env: in BuildEnv, tbl: in SymbolTable, pkg: in String, site: in MemberSite): Option[TFnDecl] {
   buildMemberWith(env, tbl, pkg, site, 0)
@@ -683,7 +708,11 @@ func buildMemberWith(
     }
     case None -> ()
   }
+  bindInheritedTypeArgs(env, tbl, site)
   val res = buildMemberInner(env, tbl, pkg, site, mode)
+  while env.ctx.ifaceArgTys.count > 0 {
+    env.ctx.ifaceArgTys.removeAt(0)
+  }
   if pushed {
     env.ctx.implSelf.removeAt(env.ctx.implSelf.count - 1)
   }

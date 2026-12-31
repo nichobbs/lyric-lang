@@ -34,6 +34,8 @@ pub record TyConvCtx {
   /// The type `Self` names inside an `impl` member being built: its target type (D476).  A
   /// one-element stack, since the context is shared by every body of the package.
   implSelf: List[Ty] = newList()
+  /// A generic interface's type parameters as the `impl` member being built binds them, by parameter name (#10602).
+  ifaceArgTys: List[(String, Ty)] = newList()
   /// The union and enum case symbols of the table by `SymbolId`, filled on first use
   /// (`loadCases`); `casesLoaded` is a one-element flag.
   cases: Map[Int, Symbol] = newMap()
@@ -486,7 +488,15 @@ pub func tyOfType(ctx: in TyConvCtx, t: in Type): Result[Ty, String] {
     }
     case TyLen(n) -> Ok(value = TLen(n = n))
     case TyParam(name, owner) -> match mapGet(ctx.ownerSyms, owner) {
-      case None -> Err(error = i0002Type("a type parameter with no registered binder", t))
+      case None -> {
+        for pair in ctx.ifaceArgTys {
+          val (n, bound) = pair
+          if n == name {
+            return Ok(value = bound)
+          }
+        }
+        Err(error = i0002Type("a type parameter with no registered binder", t))
+      }
       case Some(osym) -> match paramIndex(ctx, name, owner) {
         case Some(i) -> Ok(value = TParam(owner = osym, index = i))
         case None -> Err(
