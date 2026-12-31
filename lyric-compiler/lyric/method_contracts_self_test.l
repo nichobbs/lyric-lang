@@ -165,3 +165,44 @@ test "inherited default method: its precondition is evaluated exactly once per c
   assertEqualInt(evaluations.n - before, 1, "one evaluation of the inherited requires")
   assertPanics("empty name violates the default method's requires", { -> val _ = Plain(tag = 1).greet("") })
 }
+
+// An inherited clause may call a method of the interface through `self`: it is
+// the implementation's method that runs (#10566).
+interface Gauge {
+  @pure
+  func floor(self: in Self): Int
+
+  func set(self: in Self, level: in Int): Int
+    requires: level >= self.floor()
+
+  func reset(self: in Self): Int
+    ensures: result == self.floor()
+}
+
+record Dial {
+  low: Int
+}
+
+impl Gauge for Dial {
+  @pure
+  func floor(self: in Dial): Int {
+    self.low
+  }
+
+  func set(self: in Dial, level: in Int): Int {
+    level
+  }
+
+  func reset(self: in Dial): Int {
+    self.low
+  }
+}
+
+test "impl method: an inherited clause calls the implementation's method through self" {
+  val g: Gauge = Dial(low = 3)
+  assertEqualInt(g.set(4), 4, "4 is above the floor")
+  assertEqualInt(g.reset(), 3, "reset returns the floor")
+  assertEqualInt(Dial(low = 5).set(6), 6, "a direct call")
+  assertPanics("below the floor through the interface", { -> val _ = g.set(2) })
+  assertPanics("below the floor on the record", { -> val _ = Dial(low = 5).set(4) })
+}

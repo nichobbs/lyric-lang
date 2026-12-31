@@ -1943,7 +1943,7 @@ func transfer(...): Result
 
 Contract clauses apply to every function form: top-level functions, dot-named functions (`func Box.scaled(...)`), methods declared inside a `record { }` body, and methods in an `impl` block.
 
-A method signature in an `interface` may carry `requires:` and `ensures:` clauses. Every implementation of that method is checked against the interface's clauses **and** its own, the same additive composition aspects use (§ Aspects): an implementation may add preconditions and postconditions but cannot remove the interface's. Interface clauses refer to the interface method's parameter names; they are matched to the implementing method's parameters by position, so an implementation may rename a parameter freely. The check runs inside the implementation, so it applies whether the method is called on the concrete type or through an interface-typed value. A call through an interface-typed value of another package of the build also checks the interface's `requires:` before dispatching, so that violation names the interface's method and the caller's line. Interface default methods inherited by an `impl` (§ interfaces) carry their clauses with them. `lyric prove` proves an implementation against both, resolving the interface's clauses from source wherever the type checker sees the interface (§13.3); an implementation for a generic type reads that type's fields at the `impl`'s own type arguments (#8340).
+A method signature in an `interface` may carry `requires:` and `ensures:` clauses. Every implementation of that method is checked against the interface's clauses **and** its own, the same additive composition aspects use (§ Aspects): an implementation may add preconditions and postconditions but cannot remove the interface's. Interface clauses refer to the interface method's parameter names; they are matched to the implementing method's parameters by position, so an implementation may rename a parameter freely. The check runs inside the implementation, so it applies whether the method is called on the concrete type or through an interface-typed value. A call through an interface-typed value of another package of the build also checks the interface's `requires:` before dispatching, so that violation names the interface's method and the caller's line. Interface default methods inherited by an `impl` (§ interfaces) carry their clauses with them. `lyric prove` proves an implementation against both, resolving the interface's clauses from source wherever the type checker sees the interface (§13.3); an implementation for a generic type reads that type's fields at the `impl`'s own type arguments (#8340). Inside an interface method's clauses `self` is the interface, and a bare call `m()` naming one of the interface's methods means `self.m()`, so it runs the implementation's `m`. The method wins over a free function of the same name, as in an `impl` body (#6489); this is not ambiguous and draws no diagnostic, and the qualified `Pkg.m()` calls the free function. A local or a parameter of that name shadows both. A method a clause calls must be `@pure` in the interface (T0133, §6.3).
 
 Because an interface clause binds every implementation, it must describe programmer obligations, not untrusted input. A method whose arguments routinely come from outside the program (a storage key from an upload, a header value from a request) validates them in its body and returns an error value instead of declaring a precondition.
 
@@ -2015,9 +2015,12 @@ declared return type) and must be `Bool`; otherwise it is **T0132**. A call in a
 Lyric function not marked `@pure` is **T0133**. `@pure` is trusted, not
 verified: the compiler does not inspect the callee's body. Built-in members
 (`xs.count`, `s.length`) are not calls. A function, record method, `impl`
-method or protected `func` is pure when it carries `@pure`; an interface
-method signature cannot carry annotations, so a call dispatched through an
-interface is never pure (#7410). A compiled package records `@pure` on its
+method or protected `func` is pure when it carries `@pure`; a call dispatched
+through an interface is pure when the interface's method signature carries it,
+and every implementation of that method must then carry it too (**T0192**,
+#7410). In an interface method's clauses `self` is the interface, so
+`self.m()`, or a bare `m()` naming one of its methods, calls the
+implementation's `m`, which the interface must declare `@pure` (#10566). A compiled package records `@pure` on its
 functions and record methods in its package interface, so a consumer's
 clauses may call them; an `impl` method restored from another package is
 seen through its interface's signature and is not. The allocation, mutation

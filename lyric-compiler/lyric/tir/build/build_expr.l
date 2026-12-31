@@ -4281,7 +4281,19 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
     case EAssign(t, op, v) -> buildAssign(env, e, t, op, v)
     case ERange(_) -> uncoveredExpr(env, e, "a range")
     case ESelf -> match lookupLocal(env, "self") {
-      case Some(d) -> Some(value = mkExpr(e, ty, XLocal(local = d.id)))
+      // A clause an `impl` inherits types `self` as its interface (#10566): the member's concrete receiver is
+      // upcast to it.
+      case Some(d) -> match upcastKind(env, d.ty, ty) {
+        case Some(k) -> Some(
+          value = convertNode(
+            env,
+            mkExpr(e, d.ty, XLocal(local = d.id)),
+            ty,
+            k
+          )
+        )
+        case None -> Some(value = mkExpr(e, ty, XLocal(local = d.id)))
+      }
       case None -> uncoveredExpr(env, e, "self")
     }
     case ETry(_) -> uncoveredExpr(env, e, "a try expression")
