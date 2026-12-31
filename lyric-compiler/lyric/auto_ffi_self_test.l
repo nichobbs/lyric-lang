@@ -560,3 +560,22 @@ test "a slice passes as a host collection interface (#10542)" {
   val vs: VersionsT = versions
   assertEqual(Conv.ToString(vs), "System.Version[]", "a genuine array of the element class")
 }
+
+extern type StrB = "System.Text.StringBuilder"
+
+// #10584: a member read off a host `String` result is a `String` member.
+test "auto-FFI: a member of a host String result is a String member (#10584)" {
+  val s = StrB.new("ab")
+  assertEqualInt(s.ToString().length, 2, "length")
+  assertEqual(s.ToString().toUpper(), "AB", "toUpper")
+  val t = s.ToString()
+  assertEqualInt(t.length, 2, "length through a val")
+  val n: String? = s.ToString()
+  assertEqual(n ?? "null", "ab", "String? annotation")
+}
+
+// #10584: a host result takes the conversion its position needs.
+test "auto-FFI: a host scalar result widens where its position asks (#10584)" {
+  val x: Long = Math.Max(1, 2)
+  assert(x == 2i64)
+}

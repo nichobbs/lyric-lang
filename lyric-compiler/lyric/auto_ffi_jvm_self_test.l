@@ -939,3 +939,12 @@ test "a slice passes as a host collection interface (#10542)" {
   assertPanics("set on a primitive view", { -> val _ = prims.set(0, 9) })
   assertEqualInt(numbers[0], 1, "the slice is unchanged")
 }
+
+// #10584: a member read off a host `String` result is a `String` member.
+test "auto-FFI: a member of a host String result is a String member (#10584)" {
+  val s = JStringBuilder.new("ab")
+  assertEqualInt(s.toString().length, 2, "length")
+  assertEqual(s.toString().toUpper(), "AB", "toUpper")
+  val t = s.toString()
+  assertEqualInt(t.length, 2, "length through a val")
+}
