@@ -8,6 +8,7 @@ import Std.Core
 import Std.Collections
 import Std.Testing
 import Std.Task
+import Std.Time
 
 func boom(n: in Int): Int {
   if n > 2 {
@@ -147,6 +148,108 @@ async func inAsync(n: in Int): String {
   guarded(n)
 }
 
+func finallyOverHandlerPanic(): String {
+  var log = ""
+  try {
+    try {
+      val _ = boom(3)
+    } catch Bug as b {
+      val _ = boom(7)
+    } finally {
+      log = log + "finally "
+    }
+  } catch Bug as outer {
+    log = log + outer.message
+  }
+  log
+}
+
+func finallyWithoutCatch(n: in Int): String {
+  var log = ""
+  try {
+    try {
+      val _ = boom(n)
+      log = log + "body "
+    } finally {
+      log = log + "finally "
+    }
+  } catch Bug as outer {
+    log = log + outer.message
+  }
+  log
+}
+
+func finallyUnderFinally(): String {
+  var log = ""
+  try {
+    try {
+      try {
+        val _ = boom(3)
+      } finally {
+        log = log + "inner "
+      }
+    } finally {
+      try {
+        val _ = boom(4)
+      } catch Bug as own {
+        log = log + "(" + own.message + ") "
+      }
+      log = log + "outer "
+    }
+  } catch Bug as b {
+    log = log + b.message
+  }
+  log
+}
+
+/// A `try` whose block suspends the task twice, with another task's `try` active in between.
+async func suspends(ms: in Int, fail: in Bool): String {
+  var log = "start"
+  try {
+    sleepMillis(ms)
+    log = log + " woke"
+    sleepMillis(ms)
+    if fail {
+      val _ = boom(8)
+    }
+    log = log + " done"
+  } catch Bug as b {
+    log = log + " caught " + b.message
+  } finally {
+    sleepMillis(1)
+    log = log + " finally"
+  }
+  log
+}
+
+async func suspendsUnderFinally(): String {
+  var log = ""
+  try {
+    try {
+      sleepMillis(5)
+      val _ = boom(6)
+    } finally {
+      log = log + "finally "
+    }
+  } catch Bug as b {
+    sleepMillis(1)
+    log = log + b.message
+  }
+  log
+}
+
+async func interleaved(): String {
+  var both = ""
+  scope {
+    val a = spawn suspends(10, true)
+    val b = spawn suspends(25, false)
+    val x = await a
+    val y = await b
+    both = x + " | " + y
+  }
+  both
+}
+
 test "the handler sees what the block assigned, then finally runs" {
   assertEqual(guarded(1), "in ok 1 finally", "no panic")
   assertEqual(guarded(5), "in caught boom 5 finally", "panic")
@@ -165,6 +268,18 @@ test "return, break and continue leave the block" {
 test "a panic in a handler reaches the enclosing one" {
   assertEqual(nested(), "outer boom 7", "nested")
   assertEqual(toString(deep(40)), "-1", "through forty frames")
+}
+
+test "finally runs when a panic leaves the statement" {
+  assertEqual(finallyOverHandlerPanic(), "finally boom 7", "from the handler")
+  assertEqual(finallyWithoutCatch(1), "body finally ", "no panic")
+  assertEqual(finallyWithoutCatch(5), "finally boom 5", "no catch")
+  assertEqual(finallyUnderFinally(), "inner (boom 4) outer boom 3", "nested, with a try inside finally")
+}
+
+test "a try block that suspends its task" {
+  assertEqual(await interleaved(), "start woke caught boom 8 finally | start woke done finally", "two tasks")
+  assertEqual(await suspendsUnderFinally(), "finally boom 6", "panic after a suspension, no catch")
 }
 
 test "defer runs on the normal way out" {

@@ -168,6 +168,10 @@ int32_t lyric_guarded_call(void* (*start)(void*), void* arg);
  * as lyric_guarded_call apply to what a recovery runs and releases.  Not emitted for wasm32. */
 void* lyric_try_enter(void);
 void lyric_try_exit(void);
+/* For `finally` under a panic: lyric_try_take keeps the recovered panic (after the recovery, before anything
+ * else runs), and lyric_try_rethrow raises it again. */
+void* lyric_try_take(void);
+_Noreturn void lyric_try_rethrow(void* held);
 void* lyric_guard_shadow_enter(void);
 void lyric_guard_shadow_leave(void* saved);
 void lyric_guard_note_lock(void* m);

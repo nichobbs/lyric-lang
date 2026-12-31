@@ -380,6 +380,8 @@ typedef struct lyric_guard_rec {
     int held_mark;
     int from_try; /* a compiled `try`: on the heap, entered with `_setjmp` by the compiled frame */
     char* message; /* the raw panic message of a recovered `try`, taken by lyric_try_caught */
+    const char* file; /* where that panic was raised, for lyric_try_rethrow */
+    int32_t line;
     jmp_buf env;
 } lyric_guard_rec;
 
@@ -395,6 +397,10 @@ static _Thread_local int tl_held_overflow = 0;
 static _Thread_local char tl_guard_message[LYRIC_GUARD_MESSAGE_MAX];
 /* The record of the `try` whose handler is about to run: set by the recovery, freed by lyric_try_caught. */
 static _Thread_local lyric_guard_rec* tl_caught = NULL;
+/* The message of the panic lyric_try_rethrow raised last: alive until the recovery it reaches has copied it. */
+static _Thread_local char* tl_rethrown = NULL;
+/* How many shadows hide records that are still live (and whose lock table entries must be kept). */
+static _Thread_local int tl_shadowed = 0;
 
 static void lyric_guard_push_held(void* m) {
     if (!tl_guard) return;
@@ -427,13 +433,24 @@ void* lyric_guard_shadow_enter(void) {
         return LYRIC_GUARD_ENTERING;
     }
     lyric_guard_rec* saved = tl_guard;
+    if (saved) tl_shadowed++;
     tl_guard = NULL;
     return saved;
 }
 
 void lyric_guard_shadow_leave(void* saved) {
     if (saved == LYRIC_GUARD_ENTERING) return;
+    if (saved) tl_shadowed--;
     tl_guard = (lyric_guard_rec*)saved;
+}
+
+/* Once no record is left, nothing tracks locks, and a table that overflowed inside one must not make later
+ * calls on this thread unrecoverable. */
+static void lyric_guard_reset_if_idle(void) {
+    if (!tl_guard && !tl_shadowed) {
+        tl_held_n = 0;
+        tl_held_overflow = 0;
+    }
 }
 
 /* No local needs `volatile`: after the longjmp this function reads only `rec` (never modified once
@@ -450,24 +467,10 @@ int32_t lyric_guarded_call(void* (*start)(void*), void* arg) {
         start(arg);
         tl_guard_entering = 0;
         tl_guard = rec.prev;
-        if (!rec.prev) {
-            /* The outermost call is over: nothing tracks locks now, and a table that
-             * overflowed inside it must not make later calls on this thread unrecoverable. */
-            tl_held_n = 0;
-            tl_held_overflow = 0;
-        }
+        lyric_guard_reset_if_idle();
         return 0;
     }
     return 1;
-}
-
-/* Once no record is left, nothing tracks locks, and a table that overflowed inside one must not make later
- * calls on this thread unrecoverable. */
-static void lyric_guard_reset_if_idle(void) {
-    if (!tl_guard) {
-        tl_held_n = 0;
-        tl_held_overflow = 0;
-    }
 }
 
 void* lyric_try_enter(void) {
@@ -504,6 +507,26 @@ LyricString* lyric_try_caught(void) {
     return s;
 }
 
+void* lyric_try_take(void) {
+    lyric_guard_rec* rec = tl_caught;
+    if (!rec) {
+        lyric_panic_abort("lyric_try_take with no recovered panic", __FILE__, __LINE__);
+    }
+    tl_caught = NULL;
+    lyric_guard_reset_if_idle();
+    return rec;
+}
+
+_Noreturn void lyric_try_rethrow(void* held) {
+    lyric_guard_rec* rec = (lyric_guard_rec*)held;
+    free(tl_rethrown);
+    tl_rethrown = rec->message;
+    const char* file = rec->file;
+    int32_t line = rec->line;
+    lyric_free(rec);
+    lyric_panic_msg(tl_rethrown ? tl_rethrown : "", file, line);
+}
+
 LyricString* lyric_guarded_message(void) {
     size_t n = strlen(tl_guard_message);
     return lyric_string_from_literal((const uint8_t*)tl_guard_message, (int64_t)n);
@@ -535,6 +558,8 @@ static void lyric_guard_recover(const char* msg, const char* file, int32_t line)
         size_t n = strlen(text) + 1;
         rec->message = (char*)malloc(n);
         if (rec->message) memcpy(rec->message, text, n);
+        rec->file = file;
+        rec->line = line;
         tl_caught = rec;
 #if !defined(_WIN32)
         /* The compiled frame saved no signal mask (`_setjmp`), so none is restored. */

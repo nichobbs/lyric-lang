@@ -6254,6 +6254,8 @@ func runtimeDecls(): List[NFunc] {
   decls.add(mkDeclN("lyric_try_enter", NPtr(pointee = NI8), noParams))
   decls.add(mkDeclN("lyric_try_exit", NVoid, noParams))
   decls.add(mkDeclN("lyric_try_caught", lyricStringNType(), noParams))
+  decls.add(mkDeclN("lyric_try_take", NPtr(pointee = NI8), noParams))
+  decls.add(mkDecl1("lyric_try_rethrow", NVoid, NPtr(pointee = NI8)))
   decls.add(mkDecl1("lyric_guard_shadow_leave", NVoid, NPtr(pointee = NI8)))
   decls.add(mkDecl2("lyric_string_concat", sTy, sTy, sTy))
   decls.add(mkDecl1("lyric_string_len", NI64, sTy))
