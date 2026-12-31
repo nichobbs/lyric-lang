@@ -623,6 +623,19 @@ docs/08 §6.1's premise order is unchanged; only who evaluates the
 precondition premise, and therefore what the failure reports, changes. The
 §6.1 Bug table gains the call site and clause site in the message.
 
+#### 10.2.1 `impl` method calls and the remaining interface shapes (D1699, not yet implemented)
+
+A direct cross-package call of an `impl` method on a value of the implementing type checks the interface's clauses
+through the interface's entry (the receiver converted to the interface), then the clauses the `impl` adds through an
+entry of their own, then calls the method unchanged. Each failure names the caller's site and the declaring item.
+
+A call on an interface-typed value checks the interface's clauses only; an `impl`'s added clauses stay
+callee-checked, since the caller cannot know the implementation.
+
+The interface entry is extended to generic interfaces and method type parameters (a generic entry), `Self`
+parameters (typed as the interface) and bare sibling calls (rewritten to calls on the receiver). Protected-type
+members stay callee-checked: a clause that reads protected state must run under the lock and its barriers.
+
 ### 10.3 Static checks
 
 The verifier loads imported functions' contracts from interfaces and
