@@ -107,6 +107,7 @@ done
 echo "=== stdlib suites (--target native) ==="
 for t in \
   lyric-stdlib/tests/task_native_tests.l \
+  lyric-stdlib/tests/cfg_target_os_native_tests.l \
   lyric-stdlib/tests/secure_random_native_tests.l \
   lyric-stdlib/tests/json_native_tests.l \
   lyric-stdlib/tests/json_value_tests.l \

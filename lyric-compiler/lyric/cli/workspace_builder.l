@@ -27,6 +27,7 @@ import Lyric.Discovery as Disc
 import Lyric.Workspace as Ws
 import Lyric.Release as Release
 import Lyric.Emitter as Emitter
+import Lyric.Cfg as Cfg
 import Lyric.Pipeline as Pipe
 import Lyric.Parser as Parser
 import Lyric.Generator as Generator
@@ -896,6 +897,19 @@ pub func targetFeatureName(target: in Emitter.CompileTarget): String {
     case Emitter.Dotnet -> ()
   }
   name
+}
+
+/// The `@cfg` feature set `lyric test` erases against when it decides, before
+/// the build, which files and `test` blocks exist: `active` plus
+/// `target.<name>`, and natively `target_os.<os>` of the host, which builds and
+/// runs the tests.  It must match what the backend erases (#10596).
+pub func testCfgFeatures(active: in List[String], target: in Emitter.CompileTarget): List[String] {
+  val withTarget = Cfg.withTargetFeature(active, targetFeatureName(target))
+  match target {
+    case Emitter.Native -> Cfg.withTargetOsFeature(withTarget, Emitter.nativeTargetOsOf(""))
+    case Emitter.Dotnet -> withTarget
+    case Emitter.Jvm -> withTarget
+  }
 }
 
 /// Resolve a manifest's active/declared feature sets for `@cfg` erasure for

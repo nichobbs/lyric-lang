@@ -667,7 +667,7 @@ func cmdTest(argv: in slice[String]): Int {
   // unconditionally reported as gated regardless of the actual `--target`
   // (this was reachable: `lyric-mcp/tests/mcp_stdio_process_tests.l` uses
   // exactly this pattern and is run in CI via `lyric test --manifest`).
-  val cfgActiveWithTarget = Cfg.withTargetFeature(cfgActive, targetFeatureName(cfgTestTarget))
+  val cfgActiveWithTarget = testCfgFeatures(cfgActive, cfgTestTarget)
   // `--doctests` (#678, D245): the file's ` ```lyric ` doc-comment blocks run
   // as tests of the file's own package, compiled with the file as one test
   // module (`TestSynth.withDoctests`): the file's own lines keep their
@@ -1672,7 +1672,7 @@ func cmdTestManifest(
   // OUTSIDE that pipeline, so it needs its own copy with the same pseudo-
   // feature already added, or a file-level `@cfg(target = "X")` module is
   // unconditionally reported as gated regardless of the actual `--target`.
-  val cfgActiveWithTarget = Cfg.withTargetFeature(activeFeatures, targetFeatureName(testTarget))
+  val cfgActiveWithTarget = testCfgFeatures(activeFeatures, testTarget)
 
   // The manifest's source generators, built before any source is read; each
   // file's @generate directives run as it is read, as in `lyric build`.
