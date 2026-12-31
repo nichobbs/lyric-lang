@@ -12,7 +12,6 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Resolve.{renumberNodeIds}
 import Lyric.TypeChecker
-import Lyric.AliasRewriter
 import Lyric.Pipeline
 import Lyric.PackageMerge as PM
 import Lyric.TypeAliasResolve as TAR
@@ -8223,11 +8222,10 @@ test "a bare call reports a mismatch against the direct import, not a transitive
   assertEqualInt(diagCount(checkWithImportedPackages(parse(okSrc).file, packages)), 0, "parse(\"5\") is PkgPd's")
 }
 
-// #7564: `import P.{f as g}` makes `g` a bare name for `P.f`.  The
-// pipeline runs `Lyric.AliasRewriter` before checking, which rewrites each
-// use of `g` that no local hides to `P.f`; these tests do the same.
+// #7564: `import P.{f as g}` makes `g` a bare name for `P.f`; the checker
+// expands each use of `g` that no local hides.
 func checkRenamed(src: in String): CheckResult {
-  checkWithImportedPackages(Lyric.AliasRewriter.rewriteFile(parse(src).file), importRulePackages())
+  checkWithImportedPackages(parse(src).file, importRulePackages())
 }
 
 test "a renamed selective import is usable under its new name only (#7564)" {
@@ -8261,7 +8259,7 @@ test "a renamed import that collides with another name is T0148 (#7564)" {
   assertTrue(diagMessageFor(twice, "T0148").contains("choose another name"), diagMessageFor(twice, "T0148"))
 }
 
-// #7928: the alias rewriter reads `g.member` as a use of the rename `g`,
+// #7928: `g.member` reads as a use of the rename `g`,
 // so a rename sharing a package alias or a package path's head must be
 // reported, never silently resolved to the renamed item.
 test "a rename that is also a package alias or path head is T0148 (#7928)" {
@@ -8343,8 +8341,8 @@ test "a selective import of a declared or re-exported name, or of an unknown pac
   assertEqualInt(countDiagCode(unknown, "T0210"), 0, "a package the checker has no source for is not checked")
 }
 
-// #7929: the rewriter would send every bare `Circle` (constructions and
-// pattern heads) to the renamed import, so a rename sharing this
+// #7929: every bare `Circle` (constructions and pattern heads) would mean
+// the renamed import, so a rename sharing this
 // package's own case name is reported.
 test "a rename that is a case of this package's union is T0148 (#7929)" {
   val src = "package App\nimport PkgY.{fromY as Circle}\nunion Shape {\n  case Circle(r: Int)\n  case Dot\n}\nfunc f(): Int { 1 }\n"
@@ -8357,7 +8355,7 @@ test "a rename that is a case of a selectively imported union is T0148 (#7967)" 
   val packages = importRulePackages()
   packages.add(rulePkg("PkgU", "package PkgU\npub union Shape {\n  case Dot\n  case Box(w: Int)\n}\n"))
   val src = "package App\nimport PkgU.{Shape}\nimport PkgY.{fromY as Box}\nfunc f(): Int { 1 }\n"
-  val cr = checkWithImportedPackages(Lyric.AliasRewriter.rewriteFile(parse(src).file), packages)
+  val cr = checkWithImportedPackages(parse(src).file, packages)
   assertEqualInt(countDiagCode(cr, "T0148"), 1, "Box is also a case of the listed PkgU.Shape")
   assertTrue(diagMessageFor(cr, "T0148").contains("a case of PkgU.Shape"), diagMessageFor(cr, "T0148"))
 }
@@ -8366,7 +8364,7 @@ test "a rename that is a case of a whole-imported union is T0148 (#7928)" {
   val packages = importRulePackages()
   packages.add(rulePkg("PkgU", "package PkgU\npub union Shape {\n  case Dot\n  case Box(w: Int)\n}\n"))
   val src = "package App\nimport PkgU\nimport PkgY.{fromY as Dot}\nfunc f(): Int { 1 }\n"
-  val cr = checkWithImportedPackages(Lyric.AliasRewriter.rewriteFile(parse(src).file), packages)
+  val cr = checkWithImportedPackages(parse(src).file, packages)
   assertEqualInt(countDiagCode(cr, "T0148"), 1, "Dot is also PkgU.Shape's case")
 }
 

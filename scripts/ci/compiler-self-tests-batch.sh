@@ -181,6 +181,7 @@ selftest_files=(
   lyric-compiler/lyric/lexer_self_test.l
   lyric-compiler/lyric/parser_self_test.l
   lyric-compiler/lyric/typechecker_self_test.l
+  lyric-compiler/lyric/import_head_self_test.l
   lyric-compiler/lyric/bounded_generic_ops_self_test.l
   lyric-compiler/lyric/generic_default_named_self_test.l
   lyric-compiler/lyric/open_alias_self_test.l
