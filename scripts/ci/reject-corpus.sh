@@ -9,7 +9,9 @@
 # project build checks its packages in.  Every case is checked on every target `lyric check`
 # supports, and a case passes only when the check fails AND reports every
 # expected code on each target, so a program accepted on one target and
-# rejected on another fails the corpus.
+# rejected on another fails the corpus.  Where the targets must report different
+# codes (a .NET class the JVM does not have), `expect.<target>` replaces `expect`
+# for that target.
 #
 # Native is not covered: `lyric check` supports dotnet and the JVM only.  Native
 # cases join when the docs/70 phase 2 resolver is shared by every target
@@ -65,6 +67,8 @@ for c in "${cases[@]}"; do
       failed=1
       continue
     fi
+    expected="$src/expect"
+    [ -f "$src/expect.$t" ] && expected="$src/expect.$t"
     missing=""
     while IFS= read -r line; do
       [ -z "$line" ] && continue
@@ -78,7 +82,7 @@ for c in "${cases[@]}"; do
       if [ $found -eq 0 ]; then
         missing="$missing $line"
       fi
-    done < "$src/expect"
+    done < "$expected"
     if [ -n "$missing" ]; then
       echo "::error::reject case '$c' ($t) failed without reporting:$missing"
       echo "$out" | sed 's/^/    /'

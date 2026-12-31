@@ -538,6 +538,9 @@ func rejectUninferredHostCtor(env: in BuildEnv, e: in Expr): Bool {
   match symTableTryFindOne(env.ctx.tbl, name) {
     case Some(sym) -> match sym.kind {
       case DKExternType(_, d) -> if isSome(d.generics) {
+        if rejectUnlocatableHostName(env, e, d.clrName) {
+          return true
+        }
         val _ = rejectExpr(
           env,
           e,
@@ -4004,7 +4007,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
           if exprNeverCompletes(e) {
             TirT.TNever
           } else {
-            if rejectUnlocatableHost(env, e) or rejectUninferredHostCtor(env, e) or rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUnknownHostCall(env, e) or rejectUntypedModuleVal(env, e) or rejectAnyUnlocatableHost(env, e) or rejectUntypedHostResult(env, e) {
+            if rejectUninferredHostCtor(env, e) or rejectUnlocatableHost(env, e) or rejectUnknownHostField(env, e) or rejectUnknownHostStatic(env, e) or rejectUnknownHostCall(env, e) or rejectUntypedModuleVal(env, e) or rejectAnyUnlocatableHost(env, e) or rejectUntypedHostResult(env, e) {
               return None
             }
             env.errors.add(
