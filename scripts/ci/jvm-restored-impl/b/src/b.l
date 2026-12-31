@@ -10,7 +10,8 @@ pub record Plain {
   n: Int
 }
 
-impl Greeter for Plain {}
+impl Greeter for Plain {
+}
 
 pub record MyKey {
   n: Int

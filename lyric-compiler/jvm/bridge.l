@@ -1472,15 +1472,7 @@ func codegenPackageInto(
   // `file` here already has its `alias X = ...` references resolved — see
   // `runMiddleEnd`'s #6404 comment; every caller of `codegenPackageInto`
   // passes `runMiddleEnd`'s result straight through.
-  val pkg = codegenPackageWithSigs(
-    file,
-    registry,
-    caseReg,
-    autoFfi,
-    headers,
-    unsafeFieldLockNames,
-    tir
-  )
+  val pkg = codegenPackageWithSigs(file, registry, caseReg, autoFfi, headers, unsafeFieldLockNames, tir)
   val pool = poolNew()
   val classFiles = lowerPackage(pkg, pool)
   // The shared `Lyric/Lyric$Lambda` functional interface (#5388/#5251,
@@ -3706,15 +3698,7 @@ pub func compileProjectToJarBundledWithRestored(
   }
   registerJvmTypeLayouts(headers, caseReg)
   // The registry code generation links through, its signatures read from the typed IR.
-  val typedRegistry = typedJvmRegistry(
-    userFile,
-    uf,
-    mids,
-    toBundle,
-    stdlibFiles,
-    projArtifacts,
-    headers
-  )
+  val typedRegistry = typedJvmRegistry(userFile, uf, mids, toBundle, stdlibFiles, projArtifacts, headers)
 
   // The user package first (its codegen failing is always fatal).
   // The per-value classes of a protected type (`Ring__V3`, #8149) exist only after the middle end.
@@ -4041,4 +4025,3 @@ func recordJvmLinkage(
   }
   ok
 }
-
