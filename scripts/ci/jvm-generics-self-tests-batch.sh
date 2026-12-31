@@ -19,6 +19,7 @@
 # #8181; async_sm_self_test.l, #8294;
 # the structural_equality self-tests, D172; slice_func_tolist_self_test.l,
 # slice_to_list_self_test.l and int_to_nat_self_test.l, #7661, #7662, #8323;
+# equality_self_test.l, #10580;
 # jvm_erased_types_self_test.l, #8281, #8237, #8132, #8162, #7298;
 # extern_upcast_jvm_self_test.l and jvm-stdlib-type-check-gate.sh, D212;
 # match_return_defer_jvm_self_test.l, #7541;
@@ -67,6 +68,7 @@ for t in \
   lyric-compiler/jvm/slice_prims_host_jvm_self_test.l \
   lyric-compiler/jvm/buffer_erased_slice_jvm_self_test.l \
   lyric-compiler/jvm/closure_catch_captured_var_jvm_self_test.l \
+  lyric-compiler/jvm/distinct_compound_jvm_self_test.l \
   lyric-compiler/jvm/ffi_iface_impl_jvm_self_test.l \
   lyric-compiler/lyric/bounded_generic_ops_self_test.l \
   lyric-compiler/lyric/generic_default_named_self_test.l \
@@ -185,6 +187,7 @@ for t in \
   lyric-compiler/lyric/value_generic_record_self_test.l \
   lyric-compiler/lyric/value_generic_protected_self_test.l \
   lyric-compiler/lyric/dotted_generic_func_self_test.l \
+  lyric-compiler/lyric/equality_self_test.l \
   lyric-compiler/lyric/structural_equality_self_test.l \
   lyric-compiler/lyric/interface_type_test_self_test.l \
   lyric-compiler/lyric/structural_equality_collections_self_test.l \

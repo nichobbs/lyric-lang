@@ -7,9 +7,7 @@
 //! `<Type>.equals(self, other)` (emitted by `Lyric.Derives`; it reaches codegen
 //! only after #1796 stopped mono dropping it), so `==` is structural.
 //!
-//! Run in CI via native `lyric test --target dotnet` (compiled in-process
-//! through the self-hosted `Msil.Bridge`).  Imports only `Std.*`.  MSIL target
-//! only (epic #1470 defers JVM).
+//! Run in CI via native `lyric test` on both `--target dotnet` and `--target jvm`.  Imports only `Std.*`.
 @test_module
 package Lyric.EqualitySelfTest
 
@@ -129,4 +127,53 @@ test "#1998: @derive(Show) on distinct type over Int: toString compiles and runs
   val c = Count(7)
   val s = c.toString()
   assertTrue(s.length > 0, "Show(Count) toString is non-empty")
+}
+
+type OpText = String derives Compare
+
+type OpLetter = Char derives Compare
+
+type OpFlag = Bool
+
+type OpUInt = UInt derives Add, Sub, Div, Compare
+
+type OpULong = ULong derives Add, Div, Compare
+
+type OpByte = Byte derives Add, Compare
+
+type OpCents = Long derives Add
+
+type OpWrapped = OpCents derives Add
+
+test "operators on a distinct String (#10580)" {
+  assertTrue(OpText.from("x") == OpText.from("x"), "eq")
+  assertTrue(OpText.from("x") != OpText.from("y"), "neq")
+  assertTrue(OpText.from("a") < OpText.from("b"), "lt")
+}
+
+test "operators on distinct Char and Bool (#10580)" {
+  assertTrue(OpLetter.from('a') == OpLetter.from('a'), "eq")
+  assertTrue(OpLetter.from('a') < OpLetter.from('b'), "lt")
+  assertTrue(OpFlag.from(true) != OpFlag.from(false), "bool")
+}
+
+test "operators on distinct UInt and ULong keep unsigned order and division (#10580)" {
+  val big = OpUInt.from(3000000000u32)
+  assertTrue(big > OpUInt.from(1u32), "unsigned order")
+  assertTrue((big / OpUInt.from(2u32)) == OpUInt.from(1500000000u32), "unsigned div")
+  var acc = big
+  acc += OpUInt.from(1u32)
+  assertTrue(acc == OpUInt.from(3000000001u32), "compound")
+  val ul = OpULong.from(18446744073709551615u64)
+  assertTrue(ul > OpULong.from(1u64), "ulong order")
+  assertTrue((ul / OpULong.from(2u64)) == OpULong.from(9223372036854775807u64), "ulong div")
+}
+
+test "operators on a distinct Byte and on a distinct type over a distinct type (#10580)" {
+  assertTrue(OpByte.from(200u8) > OpByte.from(100u8), "byte order")
+  var b = OpByte.from(1u8)
+  b += OpByte.from(2u8)
+  assertTrue(b == OpByte.from(3u8), "byte compound")
+  val w = OpWrapped.from(OpCents.from(2i64))
+  assertTrue(w == w, "nested eq")
 }
