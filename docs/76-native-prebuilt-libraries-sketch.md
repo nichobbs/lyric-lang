@@ -191,7 +191,7 @@ compiler is detected on its own.
 | Async | `rt_abi` | an async function returns a `LyricTask*`; the coroutine frame stays private to the object that defines it |
 | Panics | none | no unwinding (D-N-003); `lyric_guarded_call` recovery crosses library frames with `longjmp`, on Windows x64 too (§12.1) |
 | Panic locations | none | the file field is the package name (`panicFile = ctx.mainPkg`), so no source paths are embedded |
-| Contracts | behaviour | compiled into the library with its `contracts` setting; the native backend has no `__lyric_pre_<f>` entry points yet (docs/70 §10.2), so blame stays callee-side as it is today. Adding them is a `native_abi` bump |
+| Contracts | behaviour | compiled into the library with its `contracts` setting; a library also exports its caller-side entry points (docs/70 §10.2, D1687), which consumers call only when the interface records them. Additive: not a `native_abi` bump |
 | Generics | behaviour | carried TIR bodies are specialised in the consumer (`Pipeline.pipeCarriedProvider`, D1208, D1232). Instances are `internal` to each module, so a library and its consumer may both hold `Box[Int]`; no runtime type identity was found in the native lowering that would tell them apart. T0243 (D1553) does not apply to native, which always lays out each instance itself |
 
 Every change to an item above must bump the version. A test pins the layouts and

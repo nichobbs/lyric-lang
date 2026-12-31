@@ -2106,7 +2106,8 @@ pub func pipeLap(timer: in PipeTimer, phase: in String): Unit {
   val now = Time.monotonicNanos()
   Console.error(
     "lyric timing: " + phase + ": " + toString((now - timer.lastNanos) / 1000000i64) + " ms (total " +
-      toString((now - timer.startNanos) / 1000000i64) + " ms)"
+      toString((now - timer.startNanos) / 1000000i64) +
+      " ms)"
   )
   timer.lastNanos = now
 }
@@ -3225,21 +3226,26 @@ func pipeReportPropagateCensus(label: in String, tbl: in SymbolTable, pb: in Tir
 }
 
 /// `bundle` with every cross-package call of a function with preconditions checked at the caller (docs/70 §10.2),
-/// between the packages `ownNames` names (the build's own; a library already compiled, the standard library included,
-/// is called as before). Run on a freshly built bundle, whose packages still hold their file tables.
+/// from the packages `ownNames` names (the build's own), against them and against the compiled libraries whose
+/// interfaces `dep` holds. Run on a freshly built bundle, whose packages still hold their file tables.
 pub func pipeCallsiteTir(
   interner: in DefPathInterner,
   bundle: in List[TirBuild.PackageBuild],
   ownNames: in Map[String, Bool],
+  dep: in TirBuild.DepDefaults = TirBuild.newDepDefaults(),
 ): List[TirBuild.PackageBuild] {
   val own: List[TirBuild.PackageBuild] = newList()
+  val others: List[TirBuild.PackageBuild] = newList()
   for pb in bundle {
     if ownNames.containsKey(pb.pkg.name) {
       own.add(pb)
+    } else {
+      others.add(pb)
     }
   }
-  // No package outside `own` is visible: a compiled library's functions are called as they are.
-  val done = TirCallsite.rewriteCallsites(interner, own, newList())
+  // A package built from source beside the build's own (the standard library, a path dependency) is called through its
+  // entry points but not rewritten; a compiled library's are read from its interface (`dep`).
+  val done = TirCallsite.rewriteCallsites(interner, own, others, dep)
   val res: List[TirBuild.PackageBuild] = newList()
   var k = 0
   for pb in bundle {

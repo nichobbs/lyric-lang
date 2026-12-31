@@ -97,6 +97,12 @@ pub func add(a: Int, b: Int): Int {
   a + b
 }
 
+pub func half(n: Int): Int
+  requires: n >= 0
+{
+  n / 2
+}
+
 func helper(): Int {
   41
 }
@@ -129,18 +135,21 @@ LYRIC
   }
   ok=1
   for want in \
-    "interface Lib (format 18)" \
+    "interface Lib (format 19)" \
     "pub record Lib::Point(x: Int, y: Int = {0 : Int})" \
     "pub union case Lib::Shape::Circle(radius: Int)" \
     "pub distinct Lib::Age = Int range 0 ..= 150" \
     "pub val Lib::Limit: Int = 100" \
     "pub val Lib::Computed: Int" \
-    "pub func Lib::add(_,_)(a: in Int, b: in Int): Int"; do
+    "pub func Lib::add(_,_)(a: in Int, b: in Int): Int" \
+    "hidden func Lib::__lyric_pre_half(_,_)(n: in Int, __lyric_site: in String): Unit" \
+    "hidden func Lib::__lyric_body_half(_)(n: in Int): Int"; do
     if ! grep -qF -- "$want" <<<"$dump"; then
       echo "FAIL [$target] the dump lacks: $want"; ok=0
     fi
   done
-  if grep -q "hidden" <<<"$dump"; then
+  # Only the caller-side entry points (docs/70 §10.2) of `half` are hidden exports; `hidden()` and `helper()` are not.
+  if grep -v "__lyric_\(pre\|body\)_half" <<<"$dump" | grep -q "hidden"; then
     echo "FAIL [$target] a private function is in the interface"; ok=0
   fi
   [ "$ok" = 1 ] && echo "PASS [$target] the library embeds its interface" || { echo "$dump"; fail=1; }
