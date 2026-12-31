@@ -11,6 +11,11 @@ set -euo pipefail
 base="$1"
 server_log="$2"
 
+# A probe that fails outside the checks below (curl timing out, say) would
+# otherwise end the script under `set -e` with no message (#9009). On stdout,
+# which h2-smoke.sh sends to the job log and the step summary.
+trap 'rc=$?; echo "::error::h2 scheduler smoke: line $LINENO failed with status $rc: $BASH_COMMAND"' ERR
+
 # 1. A slow and a fast request multiplexed on one connection: the fast one must
 #    finish well before the slow one's two seconds.
 times="$(curl -sk --http2 --parallel --parallel-immediate \
