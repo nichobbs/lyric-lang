@@ -796,7 +796,7 @@ func alignUp(n: in Int, a: in Int): Int {
   ((n + a - 1) / a) * a
 }
 
-func maxInt(a: in Int, b: in Int): Int {
+func largerOf(a: in Int, b: in Int): Int {
   if a > b {
     a
   } else {
@@ -841,14 +841,14 @@ func alignOf(t: in WitTy): Int {
     case WRecord(_, fields) -> {
       var a = 1
       for f in fields {
-        a = maxInt(a, alignOf(f.ty))
+        a = largerOf(a, alignOf(f.ty))
       }
       a
     }
     case _ -> {
       var a = 1
       for c in caseTys(t) {
-        a = maxInt(a, alignOf(c))
+        a = largerOf(a, alignOf(c))
       }
       a
     }
@@ -880,7 +880,7 @@ func sizeOf(t: in WitTy): Int {
     case _ -> {
       var payload = 0
       for c in caseTys(t) {
-        payload = maxInt(payload, sizeOf(c))
+        payload = largerOf(payload, sizeOf(c))
       }
       alignUp(payloadOffset(t) + payload, alignOf(t))
     }
@@ -1632,7 +1632,7 @@ func emitExport(g: in Gen, k: in Int, d: in FunctionDecl, params: in List[WitFie
     var align = 1
     for p in params {
       size = alignUp(size, alignOf(p.ty)) + sizeOf(p.ty)
-      align = maxInt(align, alignOf(p.ty))
+      align = largerOf(align, alignOf(p.ty))
     }
     lines.add("  cabiFree(base, " + idStr(alignUp(size, align)) + ", " + idStr(align) + ")")
   } else {
@@ -1973,11 +1973,11 @@ func emitImageImport(g: in Gen, h: in HostImport, vis: in Option[Visibility], na
   var align = 1
   for p in h.params {
     size = alignUp(size, alignOf(p.ty)) + sizeOf(p.ty)
-    align = maxInt(align, alignOf(p.ty))
+    align = largerOf(align, alignOf(p.ty))
   }
   size = alignUp(size, align)
   if h.params.count > 0 {
-    lines.add("  val cabiImg = cabiAlloc(" + idStr(maxInt(size, 1)) + ", " + idStr(align) + ")")
+    lines.add("  val cabiImg = cabiAlloc(" + idStr(largerOf(size, 1)) + ", " + idStr(align) + ")")
     var i = 0
     while i < h.params.count {
       lines.add("  " + storeStmt(g, h.params[i].ty, "cabiImg + " + idStr(fieldOffset(h.params, i)), h.params[i].name))
@@ -1986,7 +1986,7 @@ func emitImageImport(g: in Gen, h: in HostImport, vis: in Option[Visibility], na
   } else {
     lines.add("  val cabiImg = 0")
   }
-  val areaSize = maxInt(sizeOf(h.ret), 8)
+  val areaSize = largerOf(sizeOf(h.ret), 8)
   val areaAlign = alignOf(h.ret)
   if mode == "area" {
     lines.add("  val cabiArea = cabiRetArea(" + idStr(areaSize) + ", " + idStr(areaAlign) + ")")
@@ -2007,7 +2007,7 @@ func emitImageImport(g: in Gen, h: in HostImport, vis: in Option[Visibility], na
       }
       i = i + 1
     }
-    lines.add("  cabiFree(cabiImg, " + idStr(maxInt(size, 1)) + ", " + idStr(align) + ")")
+    lines.add("  cabiFree(cabiImg, " + idStr(largerOf(size, 1)) + ", " + idStr(align) + ")")
   }
   if mode == "area" {
     lines.add("  val cabiX = " + loadExpr(g, h.ret, "cabiArea"))

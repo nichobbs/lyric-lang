@@ -2433,7 +2433,7 @@ func n0100LocalTy(ctx: in N0100Ctx, tyOpt: in Option[TypeExpr], sp: in Span): Un
 
 func n0100CheckFn(diag: in List[Diagnostic], boundaryFile: in Bool, fn: in FunctionDecl): Unit {
   var unsafeFfi = false
-  match findAnnotation("unsafe_ffi", fn.annotations) {
+  match findAnnotation(fn.annotations, "unsafe_ffi") {
     case Some(_) -> {
       unsafeFfi = true
     }
@@ -2542,7 +2542,7 @@ func n0100CheckRecordFields(
 }
 
 pub func checkNativeFfiBoundary(file: in SourceFile, diag: in List[Diagnostic]): Unit {
-  val boundaryFile = match findAnnotation("unsafe_ffi", file.fileAnnotations) {
+  val boundaryFile = match findAnnotation(file.fileAnnotations, "unsafe_ffi") {
     case Some(_) -> true
     case None -> false
   }

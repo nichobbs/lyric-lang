@@ -845,6 +845,7 @@ pub func clientInitialBytes(conn: in H2Connection): slice[Byte]
   outb.toArray()
 }
 
+// Intentionally shadows `Std.HttpEngine.isFailed` (W0037): the h2 connection's counterpart of the h1 API.
 /// True once a connection-level error poisoned the connection; `feed` refuses
 /// to run again.
 @pure
@@ -2757,6 +2758,7 @@ func driveConnection(
   }
 }
 
+// Intentionally shadows `Std.HttpEngine.feed` (W0037): the h2 connection's counterpart of the h1 API.
 /// Feed newly received bytes into the connection FSM. Returns the next
 /// connection state, every semantic event the bytes produced (at least one),
 /// and the serialized control frames (SETTINGS ACK, PING ACK, WINDOW_UPDATE

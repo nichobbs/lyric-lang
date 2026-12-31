@@ -144,13 +144,6 @@ func oneSegmentPath(name: in String, sp: in Span): ModulePath {
   ModulePath(segments = segs, span = sp)
 }
 
-func genericParamName(p: in GenericParam): String {
-  match p {
-    case GPType(n, _) -> n
-    case GPValue(n, _, _) -> n
-  }
-}
-
 func hoistMethod(d: in RecordDecl, fields: in Map[String, Bool], fn: in FunctionDecl): FunctionDecl {
   val selfTy = recordInstanceType(d, fn.span)
   val params: List[Param] = newList()

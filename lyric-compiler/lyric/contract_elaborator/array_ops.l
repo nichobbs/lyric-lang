@@ -254,7 +254,7 @@ func rewriteArrayExpr(e: in Expr, sites: in ArraySites): Expr {
     case EAssign(target, op, value) -> if sites.bufferHandles {
       match findBufferWrite(target, sites, 0, true) {
         case Some(w) -> {
-          r = blockOf(bufferWriteStmts(target, op, value, w, e.span), syntheticSpan(e.span))
+          r = blockOf(bufferWriteStmts(target, op, value, w, e.span), syntheticSpanFrom(e.span))
         }
         case None -> ()
       }
@@ -328,7 +328,7 @@ func bindPointerClosure(e: in Expr, fn: in Expr, args: in List[CallArg], retTe: 
     case _ -> None
   }
   val pte = match paramTe { case Some(t) -> t; case None -> return e }
-  val wsp = syntheticSpan(e.span)
+  val wsp = syntheticSpanFrom(e.span)
   val name = "__lyric_bp_" + spanTag(e.span)
   val params: List[TypeExpr] = newList()
   params.add(pte)
@@ -359,7 +359,7 @@ func oneExpr(e: in Expr): List[Expr] {
 // through an `inout` parameter reaches the caller's handle.
 /// The storage of the buffer handle `h`.
 func storageOf(h: in Expr, sp: in Span): Expr {
-  mkExpr(EIndex(receiver = h, indices = oneExpr(intLit(0, syntheticSpan(sp)))), syntheticSpan(sp))
+  mkExpr(EIndex(receiver = h, indices = oneExpr(intLit(0, syntheticSpanFrom(sp)))), syntheticSpanFrom(sp))
 }
 
 /// `List[List[T]]`, the type of a buffer handle whose element is `elem`.
@@ -398,7 +398,7 @@ func uncheckedIndex(recv: in Expr, idx: in Expr, sp: in Span): Expr {
 // The index of `a[i]` with its bounds check, wrapped in the marker that
 // tells a backend the access is already settled.
 func checkedIndex(recv: in Expr, idx: in Expr, site: in ArrayIndexSite, sp: in Span): Expr {
-  val wsp = syntheticSpan(sp)
+  val wsp = syntheticSpanFrom(sp)
   val i0 = if site.unwrap { mkExpr(EMember(receiver = idx, memberName = "value"), wsp) } else { idx }
   // An index that is not an `Int` is range checked as a `Long` and narrowed.
   val i = if site.wide { method0(i0, "toLong", wsp) } else { i0 }
@@ -477,9 +477,9 @@ func lengthOf(recv: in Expr, n: in Int, sp: in Span): Expr {
     return intLit(n, sp)
   }
   val stmts: List[Statement] = newList()
-  stmts.add(mkStmt(SExpr(expr = recv), syntheticSpan(sp)))
-  stmts.add(mkStmt(SExpr(expr = intLit(n, sp)), syntheticSpan(sp)))
-  blockOf(stmts, syntheticSpan(sp))
+  stmts.add(mkStmt(SExpr(expr = recv), syntheticSpanFrom(sp)))
+  stmts.add(mkStmt(SExpr(expr = intLit(n, sp)), syntheticSpanFrom(sp)))
+  blockOf(stmts, syntheticSpanFrom(sp))
 }
 
 func isSideEffectFreePath(e: in Expr): Bool {
@@ -500,7 +500,7 @@ func copyOf(inner: in Expr, site: in ArraySite, sp: in Span): Expr {
     // initialises a binding of the array type, which gives it its type where
     // nothing else does (a distinct type's `from` argument).
     case Some(t) -> if isListLiteral(inner) {
-      val wsp = syntheticSpan(sp)
+      val wsp = syntheticSpanFrom(sp)
       val name = "__lyric_alit_" + spanTag(sp)
       val stmts: List[Statement] = newList()
       stmts.add(typedLocal(name, Some(value = t), copyLiteralElements(inner, site.elemType), wsp))
@@ -573,7 +573,7 @@ func listTypeOf(elem: in TypeExpr, sp: in Span): TypeExpr {
 //     for i in 0 ..< N { out.add(a'[i]) }
 //     out.toArray() }
 func toSliceOf(recv: in Expr, site: in ArraySite, sp: in Span, handles: in Bool): Expr {
-  val wsp = syntheticSpan(sp)
+  val wsp = syntheticSpanFrom(sp)
   val base = "__lyric_ts_" + spanTag(sp)
   val aName = base + "_a"
   val oName = base + "_o"
@@ -801,7 +801,7 @@ func hoistTargetIndexes(target: in Expr, base: in String, stmts: in List[Stateme
 /// The statements of a write `target op= value` through a buffer handle, the
 /// last being the write itself at `sp`.
 func bufferWriteStmts(target: in Expr, op: in AssignOp, value: in Expr, w: in BufferWrite, sp: in Span): List[Statement] {
-  val wsp = syntheticSpan(sp)
+  val wsp = syntheticSpanFrom(sp)
   val base = "__lyric_bw_" + spanTag(sp)
   val stmts: List[Statement] = newList()
   var tgt = target
@@ -822,7 +822,7 @@ func rewriteArrayStmt(s: in Statement, sites: in ArraySites): Statement {
     case SAssign(target, op, value) -> {
       if sites.bufferHandles {
         match findBufferWrite(target, sites, 0, true) {
-          case Some(w) -> return mkStmt(SExpr(expr = blockOf(bufferWriteStmts(target, op, value, w, s.span), syntheticSpan(s.span))), s.span)
+          case Some(w) -> return mkStmt(SExpr(expr = blockOf(bufferWriteStmts(target, op, value, w, s.span), syntheticSpanFrom(s.span))), s.span)
           case None -> ()
         }
       }
@@ -877,7 +877,7 @@ func forOverArray(
   site: in ArraySite,
   handles: in Bool,
 ): Statement {
-  val wsp = syntheticSpan(s.span)
+  val wsp = syntheticSpanFrom(s.span)
   val base = "__lyric_fa_" + spanTag(s.span)
   val aName = base + "_a"
   val iName = base + "_i"
@@ -928,7 +928,7 @@ func rewriteHandleLocal(s: in Statement): Statement {
           case Some(el) -> match init.kind {
             case ECall(fn, args) -> match fn.kind {
               case EMember(list, member) -> if args.count == 0 and member == bufferFromListMember() {
-                val wsp = syntheticSpan(s.span)
+                val wsp = syntheticSpanFrom(s.span)
                 val name = "__lyric_bl_" + spanTag(s.span)
                 val stmts: List[Statement] = newList()
                 stmts.add(
@@ -1097,7 +1097,7 @@ func arrayShapeOf(te: in TypeExpr): Option[ArrayShape] {
 // `fill[array[N, T]](z)`:
 //   { val l: List[T] = newList(); var i = 0; while i < N { l.add(z); i = i + 1 }; l }
 func fillList(arr: in ArrayShape, z: in Expr, sp: in Span): Expr {
-  val wsp = syntheticSpan(sp)
+  val wsp = syntheticSpanFrom(sp)
   val base = "__lyric_af_" + spanTag(sp) + "_" + toString(arrayDepth(arr.elem))
   val lName = base + "_l"
   val iName = base + "_i"
@@ -1156,7 +1156,7 @@ func copyList(arr: in ArrayShape, a: in Expr, keepPrimitive: in Bool, sp: in Spa
 // handle stays marked after the share, so its next write copies even if the
 // other handle has been dropped: one copy more than native, never a wrong one.
 func shareHandle(arr: in ArrayShape, h: in Expr, sp: in Span): Expr {
-  val wsp = syntheticSpan(sp)
+  val wsp = syntheticSpanFrom(sp)
   val base = "__lyric_ac_" + spanTag(sp) + "_" + toString(arrayDepth(arr.elem))
   val sName = base + "_s"
   val dName = base + "_d"
@@ -1197,7 +1197,7 @@ func ifThen(cond: in Expr, thenStmts: in List[Statement], sp: in Span): Statemen
 //     for x in s { d.add(x) }; d }
 // with each element of a nested array copied in turn.
 func copyItems(arr: in ArrayShape, a: in Expr, keepPrimitive: in Bool, sp: in Span): Expr {
-  val wsp = syntheticSpan(sp)
+  val wsp = syntheticSpanFrom(sp)
   val base = "__lyric_ac_" + spanTag(sp) + "_" + toString(arrayDepth(arr.elem))
   val sName = base + "_s"
   val dName = base + "_d"

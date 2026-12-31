@@ -1971,18 +1971,6 @@ pub func addDepRequirements(
   Ok(value = ())
 }
 
-// Local helpers used by the [features] assembly below.
-func listContains(xs: in List[String], target: in String): Bool {
-  var i = 0
-  while i < xs.count {
-    if xs[i] == target {
-      return true
-    }
-    i += 1
-  }
-  false
-}
-
 func sortStringList(xs: in List[String]): List[String] {
   // Insertion sort — O(n^2) but list is small (one entry per declared
   // feature) and the sort runs once per build.

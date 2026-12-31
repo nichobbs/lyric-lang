@@ -64,19 +64,6 @@ pub func vlDisplay(lvl: in VerificationLevel): String {
 // ─────────────────────────────────────────────────────────────────────────────
 // §2. Annotation helpers.
 // ─────────────────────────────────────────────────────────────────────────────
-// Look up the first annotation whose head is a single segment equal to `name`.
-func findAnnotation(name: in String, anns: in List[Annotation]): Option[Annotation] {
-  var i = 0
-  while i < anns.count {
-    val a = anns[i]
-    if a.name.segments.count == 1 and a.name.segments[0] == name {
-      return Some(value = a)
-    }
-    i = i + 1
-  }
-  None
-}
-
 // Return the bare-identifier modifier of a @proof_required(...) annotation,
 // e.g. "unsafe_blocks_allowed" or "checked_arithmetic", or None.
 func proofRequiredModifier(ann: in Annotation): Option[String] {
@@ -101,9 +88,9 @@ func proofRequiredModifier(ann: in Annotation): Option[String] {
 // annotations.  Appends V0010/V0011 diagnostics to `diag` on errors.
 pub func levelOfFile(file: in SourceFile, diag: in List[Diagnostic]): VerificationLevel {
   val anns = file.fileAnnotations
-  val runtimeOpt = findAnnotation("runtime_checked", anns)
-  val proofOpt = findAnnotation("proof_required", anns)
-  val axiomOpt = findAnnotation("axiom", anns)
+  val runtimeOpt = findAnnotation(anns, "runtime_checked")
+  val proofOpt = findAnnotation(anns, "proof_required")
+  val axiomOpt = findAnnotation(anns, "axiom")
 
   // V0010: conflicting level annotations.
   val candidates: List[Annotation] = newList()
@@ -189,7 +176,7 @@ pub func levelOfFile(file: in SourceFile, diag: in List[Diagnostic]): Verificati
 /// True when `file` explicitly opts into unbounded mathematical integer arithmetic
 /// via `@proof_required(unbounded_arithmetic)`.
 pub func fileHasUnboundedArithmetic(file: in SourceFile): Bool {
-  match findAnnotation("proof_required", file.fileAnnotations) {
+  match findAnnotation(file.fileAnnotations, "proof_required") {
     case Some(a) -> match proofRequiredModifier(a) {
       case Some(mod) -> mod == "unbounded_arithmetic"
       case None -> false

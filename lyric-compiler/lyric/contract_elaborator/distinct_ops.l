@@ -13,12 +13,12 @@ import Lyric.Parser
 
 // A zero-width span at `sp`'s start: a synthesized node must not share a
 // recorded site's key.
-func syntheticSpan(sp: in Span): Span {
+func syntheticSpanFrom(sp: in Span): Span {
   Span(startPos = sp.startPos, endPos = sp.startPos)
 }
 
 func valueOf(e: in Expr): Expr {
-  val sp = syntheticSpan(e.span)
+  val sp = syntheticSpanFrom(e.span)
   mkExpr(EMember(receiver = e, memberName = "value"), sp)
 }
 
@@ -33,7 +33,7 @@ func fromCall(path: in String, arg: in Expr, sp: in Span): Expr {
     segs.add(parts[i])
     i = i + 1
   }
-  val wsp = syntheticSpan(sp)
+  val wsp = syntheticSpanFrom(sp)
   val typePath = mkExpr(EPath(path = ModulePath(segments = segs, span = wsp)), wsp)
   val callee = mkExpr(EMember(receiver = typePath, memberName = parts[parts.length - 1]), wsp)
   val args: List[CallArg] = newList()
@@ -99,7 +99,7 @@ func rewriteRecordEq(
 //     val r: T = b
 //     match l { case C(x0) -> match r { case C(y0) -> <x0 == y0>; case _ -> false }; ... } }
 func wrapEqBlock(site: in WrapEqSite, lhs: in Expr, rhs: in Expr, sp: in Span): Expr {
-  val wsp = syntheticSpan(sp)
+  val wsp = syntheticSpanFrom(sp)
   val base = "__lyric_weq_" + spanTag(sp)
   val lName = base + "_l"
   val rName = base + "_r"
@@ -149,7 +149,7 @@ func bindingPats(names: in List[String], sp: in Span): List[Pattern] {
 
 // The conjunction of each part's comparison (`true` for none).
 func partsEq(shapes: in List[EqShape], xs: in List[String], ys: in List[String], sp: in Span, tag: in String): Expr {
-  val wsp = syntheticSpan(sp)
+  val wsp = syntheticSpanFrom(sp)
   var cmp = boolLit(true, wsp)
   var k = 0
   while k < shapes.count {
@@ -161,7 +161,7 @@ func partsEq(shapes: in List[EqShape], xs: in List[String], ys: in List[String],
 }
 
 func eqShapeExpr(shape: in EqShape, a: in Expr, b: in Expr, sp: in Span, tag: in String): Expr {
-  val wsp = syntheticSpan(sp)
+  val wsp = syntheticSpanFrom(sp)
   val base = "__lyric_ws_" + tag + spanTag(sp)
   match shape {
     case ESPlain -> mkExpr(EBinop(op = BEq, lhs = a, rhs = b), wsp)
@@ -252,7 +252,7 @@ func oneArm(arm: in MatchArm): List[MatchArm] {
 }
 
 func recordEqBlock(site: in RecordEqSite, lhs: in Expr, rhs: in Expr, sp: in Span, tag: in String): Expr {
-  val wsp = syntheticSpan(sp)
+  val wsp = syntheticSpanFrom(sp)
   val base = "__lyric_req_" + tag + spanTag(sp)
   val lName = base + "_l"
   val rName = base + "_r"
@@ -317,7 +317,7 @@ func dottedLeaf(path: in List[String]): String {
 //     while ok and i < N { if not (l[i] == r[i]) { ok = false }; i = i + 1 }
 //     ok }
 func arrayEqBlock(site: in ArrayEqSite, lhs: in Expr, rhs: in Expr, sp: in Span, tag: in String): Expr {
-  val wsp = syntheticSpan(sp)
+  val wsp = syntheticSpanFrom(sp)
   val base = "__lyric_aeq_" + tag + spanTag(sp)
   val lName = base + "_l"
   val rName = base + "_r"

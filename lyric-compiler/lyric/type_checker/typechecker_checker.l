@@ -101,7 +101,7 @@ func t0087Msg(name: in String): String {
 }
 
 // T0087's message for an assignment to the immutable binding `b`.
-func t0087BindingMsg(b: in LocalBinding): String {
+func t0087BindingMsg(b: in ScopeBinding): String {
   if b.capturedByRefParam {
     "cannot assign '" + b.name + "' inside a lambda: it is an `out`/`inout` parameter of the enclosing function, " +
       "and a lambda captures its value, not the caller's place (D183); assign it outside the lambda"
@@ -419,7 +419,7 @@ func checkTestBody(
   pkgName: in String,
   decl: in TestDecl,
 ): Unit {
-  val noLocals: List[LocalBinding] = newList()
+  val noLocals: List[ScopeBinding] = newList()
   val fn = FunctionDecl(
     docComments = newList(),
     annotations = newList(),
@@ -4101,7 +4101,7 @@ func checkInterfaceMemberBodies(
 ): Unit {
   val ifaceGen = extractGenericNames(decl.generics)
   val selfTy = interfaceSelfType(tbl, decl, ifaceGen)
-  val noLocals: List[LocalBinding] = newList()
+  val noLocals: List[ScopeBinding] = newList()
   for m in decl.members {
     match m {
       case IMFunc(fn) -> {
@@ -4266,7 +4266,7 @@ func checkMethodContracts(
   scopeSetGenericOwners(sc, combinedOwners(ownerKey, ownerGenerics.count, rsig.genericOwners))
   for p in substitutesSelfParams(rsig.params, selfTy) {
     val isMut = match p.mode { case PMIn -> false; case _ -> true }
-    scopeAdd(sc, LocalBinding(name = p.name, ty = p.ty, isMutable = isMut, byRefParam = isMut))
+    scopeAdd(sc, ScopeBinding(name = p.name, ty = p.ty, isMutable = isMut, byRefParam = isMut))
   }
   checkContractClauses(sc, tbl, sigs, diag, contracts)
 }
@@ -4381,31 +4381,31 @@ func checkProtectedFuncShape(diag: in List[Diagnostic], typeName: in String, fn:
   }
 }
 
-// #6481: the protected type's own field names, resolved to `LocalBinding`s so
+// #6481: the protected type's own field names, resolved to `ScopeBinding`s so
 // an entry/func body's bare-name field references (`count = count + 1`,
 // `items.add(v)` — there is no explicit `self` receiver, unlike a record
 // method) resolve during body type-checking. `var` fields are mutable;
-// `let`/plain fields are not — reusing `LocalBinding.isMutable` gets the
+// `let`/plain fields are not — reusing `ScopeBinding.isMutable` gets the
 // existing T0087 "cannot reassign immutable" check for free on a bare-name
 // write to a `let` field, with no new mode-checker rule required. Diagnostics
 // from re-resolving each field's type go to a scratch list: `checkProtectedDeclTypes`
 // (T4) already reports declaration-position errors for these same type refs.
-func protectedFieldLocals(tbl: in SymbolTable, ctx: in GenericContext, decl: in ProtectedTypeDecl): List[LocalBinding] {
+func protectedFieldLocals(tbl: in SymbolTable, ctx: in GenericContext, decl: in ProtectedTypeDecl): List[ScopeBinding] {
   val scratch: List[Diagnostic] = newList()
-  val locals: List[LocalBinding] = newList()
+  val locals: List[ScopeBinding] = newList()
   var i = 0
   while i < decl.members.count {
     match decl.members[i] {
       case PMField(field) -> {
         match field {
           case PFVar(name, ty, _, _, _, _) -> {
-            locals.add(LocalBinding(name = name, ty = resolveType(tbl, ctx, scratch, ty), isMutable = true))
+            locals.add(ScopeBinding(name = name, ty = resolveType(tbl, ctx, scratch, ty), isMutable = true))
           }
           case PFLet(name, ty, _, _, _, _) -> {
-            locals.add(LocalBinding(name = name, ty = resolveType(tbl, ctx, scratch, ty), isMutable = false))
+            locals.add(ScopeBinding(name = name, ty = resolveType(tbl, ctx, scratch, ty), isMutable = false))
           }
           case PFImmutable(fd) -> {
-            locals.add(LocalBinding(name = fd.name, ty = resolveType(tbl, ctx, scratch, fd.ty), isMutable = fd.isMutable))
+            locals.add(ScopeBinding(name = fd.name, ty = resolveType(tbl, ctx, scratch, fd.ty), isMutable = fd.isMutable))
           }
         }
       }
@@ -4595,12 +4595,12 @@ func checkProtectedMemberBodies(
       case PMInvariant(inv) -> {
         // The invariant sees the type's value generic parameters as `Int`
         // constants, like a member body does.
-        val invLocals: List[LocalBinding] = newList()
+        val invLocals: List[ScopeBinding] = newList()
         for fl in fieldLocals {
           invLocals.add(fl)
         }
         for vp in valueGenericNames(decl.generics) {
-          invLocals.add(LocalBinding(name = vp, ty = TyPrim(pt = PtInt), isMutable = false))
+          invLocals.add(ScopeBinding(name = vp, ty = TyPrim(pt = PtInt), isMutable = false))
         }
         checkProtectedInvariant(tbl, sigs, diag, inv, decl.name, ownerGenerics, invLocals, selfTy)
       }
@@ -4623,7 +4623,7 @@ func checkProtectedInvariant(
   inv: in InvariantClause,
   ownerKey: in String,
   ownerGenerics: in List[String],
-  fieldLocals: in List[LocalBinding],
+  fieldLocals: in List[ScopeBinding],
   selfTy: in Type,
 ): Unit {
   checkInvariantExpr(tbl, sigs, diag, inv.expr, inv.span, ownerKey, ownerGenerics, fieldLocals, selfTy)
@@ -4639,7 +4639,7 @@ func checkInvariantExpr(
   sp: in Span,
   ownerKey: in String,
   ownerGenerics: in List[String],
-  fieldLocals: in List[LocalBinding],
+  fieldLocals: in List[ScopeBinding],
   selfTy: in Type,
 ): Unit {
   val selfFields: Map[String, Type] = newMap()
@@ -4667,7 +4667,7 @@ func checkQuantifiedInvariantConjuncts(
   inv: in InvariantClause,
   ownerKey: in String,
   ownerGenerics: in List[String],
-  fieldLocals: in List[LocalBinding],
+  fieldLocals: in List[ScopeBinding],
   selfTy: in Type,
 ): Unit {
   val parts: List[Expr] = newList()
@@ -4695,13 +4695,13 @@ func collectInvariantConjuncts(e: in Expr, acc: in List[Expr]): Unit {
   }
 }
 
-func opaqueFieldLocals(tbl: in SymbolTable, ctx: in GenericContext, decl: in OpaqueTypeDecl): List[LocalBinding] {
+func opaqueFieldLocals(tbl: in SymbolTable, ctx: in GenericContext, decl: in OpaqueTypeDecl): List[ScopeBinding] {
   val scratch: List[Diagnostic] = newList()
-  val locals: List[LocalBinding] = newList()
+  val locals: List[ScopeBinding] = newList()
   for m in decl.members {
     match m {
       case OMField(field) -> locals.add(
-        LocalBinding(
+        ScopeBinding(
           name = field.name,
           ty = resolveType(tbl, ctx, scratch, field.ty),
           isMutable = field.isMutable
@@ -4772,22 +4772,22 @@ func opaqueSelfType(tbl: in SymbolTable, name: in String, ownerGenerics: in List
 // #6487: the record-body counterpart of `protectedFieldLocals` — resolves
 // every `RMField`'s declared type against the record's OWN generic context
 // (so a `Box[T]` field `v: T` stays `TyParam("T")`, matching `sig.generics`
-// below rather than erasing to `TyError`) into `LocalBinding`s. Unlike
+// below rather than erasing to `TyError`) into `ScopeBinding`s. Unlike
 // `protectedFieldLocals`, this list is used ONLY to seed `sc.selfFields`
 // (the `self.field` map) — record-body methods have no bare-name field
 // spelling (D037 requires the explicit `self` receiver; codegen never
 // desugars a bare identifier to `EMember(ESelf, name)` for `RMFunc`, only for
 // protected `entry`/`func` members), so it must never also be threaded
 // through `checkFunctionBody`'s bare-name `extraLocals` slot.
-func recordFieldLocals(tbl: in SymbolTable, ctx: in GenericContext, decl: in RecordDecl): List[LocalBinding] {
+func recordFieldLocals(tbl: in SymbolTable, ctx: in GenericContext, decl: in RecordDecl): List[ScopeBinding] {
   val scratch: List[Diagnostic] = newList()
-  val locals: List[LocalBinding] = newList()
+  val locals: List[ScopeBinding] = newList()
   var i = 0
   while i < decl.members.count {
     match decl.members[i] {
       case RMField(field) -> {
         locals.add(
-          LocalBinding(name = field.name, ty = resolveType(tbl, ctx, scratch, field.ty), isMutable = field.isMutable)
+          ScopeBinding(name = field.name, ty = resolveType(tbl, ctx, scratch, field.ty), isMutable = field.isMutable)
         )
       }
       case _ -> {
@@ -5097,7 +5097,7 @@ func checkRecordMemberBodies(
 // `SymbolId`, reusing the same symbol-table walk `fieldsOfRecord` (exprs.l)
 // does — needed here (rather than `fieldsOfRecord`'s already-`Type`-resolved
 // output) because `implTargetFieldLocals` must re-resolve each field through
-// `recordFieldLocals` to get `LocalBinding.isMutable`, which `FieldEntry`
+// `recordFieldLocals` to get `ScopeBinding.isMutable`, which `FieldEntry`
 // does not carry.
 func findRecordDeclByTypeId(tbl: in SymbolTable, tid: in SymbolId): Option[RecordDecl] {
   var i = 0
@@ -5518,8 +5518,8 @@ func protectedDeclaresMember(pd: in ProtectedTypeDecl, name: in String): Bool {
 // so they yield an empty list — `self.<anything>` in such a body correctly
 // reports T0020 rather than silently degrading, matching `sc.selfChecked`'s
 // zero-field-guard fix.
-func implTargetFieldLocals(tbl: in SymbolTable, selfTy: in Type): List[LocalBinding] {
-  val none: List[LocalBinding] = newList()
+func implTargetFieldLocals(tbl: in SymbolTable, selfTy: in Type): List[ScopeBinding] {
+  val none: List[ScopeBinding] = newList()
   match typeIdOfType(selfTy) {
     case None -> none
     case Some(tid) -> match findRecordDeclByTypeId(tbl, tid) {
@@ -5539,11 +5539,11 @@ func implTargetFieldLocals(tbl: in SymbolTable, selfTy: in Type): List[LocalBind
         val raw = recordFieldLocals(tbl, ownCtx, rd)
         val gnames = recordDeclGenericNames(rd)
         val targs = match unrefine(selfTy) { case TyUser(_, _, args) -> args; case _ -> newList() }
-        val substituted: List[LocalBinding] = newList()
+        val substituted: List[ScopeBinding] = newList()
         var i = 0
         while i < raw.count {
           substituted.add(
-            LocalBinding(
+            ScopeBinding(
               name = raw[i].name,
               ty = substituteTyParamsOwned(raw[i].ty, gnames, ownersOfKey(gnames, rd.name), targs),
               isMutable = raw[i].isMutable
@@ -5652,7 +5652,7 @@ func checkImplMemberBodies(
         // An inherited interface default (`Lyric.ImplDefaults`) was written
         // against the interface, which has no fields: none of the target's
         // fields is in its scope by bare name (#8264).
-        val bareFieldLocals: List[LocalBinding] = if hasMarkerAnnotation(fn.annotations, inheritedDefaultAnnotationName()) {
+        val bareFieldLocals: List[ScopeBinding] = if hasMarkerAnnotation(fn.annotations, inheritedDefaultAnnotationName()) {
           newList()
         } else {
           fieldLocals
@@ -6335,7 +6335,7 @@ func checkWireInits(
   // only a type mismatch, as their names are reported where the checker infers them elsewhere.
   val quiet: List[Diagnostic] = newList()
   for p in decl.params {
-    scopeAdd(sc, LocalBinding(name = p.name, ty = resolveType(tbl, ctx, scratch, p.ty), isMutable = false))
+    scopeAdd(sc, ScopeBinding(name = p.name, ty = resolveType(tbl, ctx, scratch, p.ty), isMutable = false))
   }
   val untyped: List[Int] = newList()
   var i = 0
@@ -6343,11 +6343,11 @@ func checkWireInits(
     match decl.members[i] {
       case WMProvided(n, ty, sp) -> scopeAdd(
         sc,
-        LocalBinding(name = n, ty = wireMemberType(tbl, scratch, sp, ty), isMutable = false)
+        ScopeBinding(name = n, ty = wireMemberType(tbl, scratch, sp, ty), isMutable = false)
       )
       case WMSingleton(n, ty, _, sp) -> scopeAdd(
         sc,
-        LocalBinding(
+        ScopeBinding(
           name = n,
           ty = wireMemberType(tbl, scratch, sp, ty),
           isMutable = false
@@ -6355,7 +6355,7 @@ func checkWireInits(
       )
       case WMScoped(_, n, ty, _, sp) -> scopeAdd(
         sc,
-        LocalBinding(
+        ScopeBinding(
           name = n,
           ty = wireMemberType(tbl, scratch, sp, ty),
           isMutable = false
@@ -6363,7 +6363,7 @@ func checkWireInits(
       )
       case WMBind(iface, _, sp) -> scopeAdd(
         sc,
-        LocalBinding(
+        ScopeBinding(
           name = wireBindName(iface),
           ty = wireMemberType(tbl, scratch, sp, iface),
           isMutable = false
@@ -6371,7 +6371,7 @@ func checkWireInits(
       )
       case WMLocal(n, Some(ty), _, sp) -> scopeAdd(
         sc,
-        LocalBinding(
+        ScopeBinding(
           name = n,
           ty = wireMemberType(tbl, scratch, sp, ty),
           isMutable = false
@@ -6394,7 +6394,7 @@ func checkWireInits(
           val trial: List[Diagnostic] = newList()
           val t = inferExpr(sc, tbl, sigs, trial, init)
           if trial.count == 0 {
-            scopeAdd(sc, LocalBinding(name = n, ty = t, isMutable = false))
+            scopeAdd(sc, ScopeBinding(name = n, ty = t, isMutable = false))
             progressed = true
           } else {
             still.add(idx)
@@ -6410,7 +6410,7 @@ func checkWireInits(
     match decl.members[idx] {
       case WMLocal(n, _, init, sp) -> {
         val t = inferExpr(sc, tbl, sigs, wireDiags(tbl, sp, diag, quiet), init)
-        scopeAdd(sc, LocalBinding(name = n, ty = t, isMutable = false))
+        scopeAdd(sc, ScopeBinding(name = n, ty = t, isMutable = false))
       }
       case _ -> {
       }
@@ -8259,7 +8259,7 @@ func checkWithImportedPackagesCore(
     symTableEnterSpanFile(tbl, file.items[m].span)
     match file.items[m].kind {
       case IFunc(decl) -> {
-        val noExtraLocals: List[LocalBinding] = newList()
+        val noExtraLocals: List[ScopeBinding] = newList()
         val arityKey = decl.name + "/" + toString(decl.params.count)
         match mapGet(sigs, arityKey) {
           case Some(sig) -> checkFunctionBody(
