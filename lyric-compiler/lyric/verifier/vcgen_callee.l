@@ -355,6 +355,23 @@ func translateMethodCall(
     }
     case None -> ()
   }
+  // `U.C(args)` of a datatype (`registerCaseDatatypes`) is its constructor.
+  match receiver.kind {
+    case EPath(upath) -> if upath.segments.count == 1 and not isSome(envLookup(upath.segments[0], env)) and isSome(findCaseCtor(env, upath.segments[0], methodName)) {
+      return translateCaseConstruction(
+        env,
+        upath.segments[0],
+        methodName,
+        args,
+        rawArgTerms,
+        callSpan,
+        argSides,
+        argAssumed,
+        allArgDiags
+      )
+    }
+    case _ -> ()
+  }
   // `U.C(args)` for a union `U` the file declares builds case `C`: a
   // value of `U`, so `==` on it is `U`'s.  When `U` compares by structure
   // over modelled payloads (`equalityModelledSort`), equal arguments build
@@ -620,4 +637,39 @@ func translateDistinctConstruction(
     diags
   )
   constructed
+}
+
+// A construction of the case `caseName` of the datatype `typeName`; one whose arguments do not fit it fails
+// closed.
+func translateCaseConstruction(
+  env: in VEnv,
+  typeName: in String,
+  caseName: in String,
+  args: in List[CallArg],
+  rawArgTerms: in List[Term],
+  callSpan: in Span,
+  argSides: in List[Term],
+  argAssumed: in List[Term],
+  allArgDiags: in List[Diagnostic],
+): (TranslateResult, List[Diagnostic]) {
+  val payload: Option[List[Term]] = match findCaseCtor(env, typeName, caseName) {
+    case Some(ctor) -> casePayload(ctor, args, rawArgTerms)
+    case None -> None
+  }
+  val term = match payload {
+    case Some(fields) -> if anyPoisoned(rawArgTerms) {
+      poisonTerm(caseTerm(typeName, caseName, fields))
+    } else {
+      caseTerm(typeName, caseName, fields)
+    }
+    case None -> {
+      allArgDiags.add(
+        untranslatableDiag("a construction of the case '" + caseName + "' the verifier does not model", callSpan)
+      )
+      poisonTerm(freshVar(env, caseName, SUninterp(name = "case")))
+    }
+  }
+  val tr = TranslateResult(term = term, sideConds = argSides, assumed = argAssumed)
+  val pair: (TranslateResult, List[Diagnostic]) = (tr, allArgDiags)
+  pair
 }

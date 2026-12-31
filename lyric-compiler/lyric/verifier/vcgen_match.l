@@ -482,6 +482,12 @@ func addScopeCaseFacts(file: in SourceFile, pscope: in PackageScope, valueTypes:
   for p in pscope.imports.packages {
     addScopeDeclCases(p.decls, valueTypes)
   }
+  for ip in pscope.imports.interfaces {
+    for c in ip.caseNames {
+      addKey(valueTypes, scopeCaseKey(c))
+    }
+  }
+  markAmbiguousCases(file, pscope, valueTypes)
   // Every case is known only when every file of the package was seen and
   // every package it imports, and the prelude, was read.
   if not pscope.known {
@@ -501,7 +507,7 @@ func addScopeCaseFacts(file: in SourceFile, pscope: in PackageScope, valueTypes:
   }
   val own = joinPathSegments(file.packageDecl.path.segments)
   for n in needed {
-    if n != own and not importResolved(pscope.imports, n) {
+    if n != own and not importResolved(pscope.imports, n) and not interfaceResolved(pscope.imports, n) {
       return
     }
   }
@@ -551,6 +557,71 @@ func addScopeCaseFacts(file: in SourceFile, pscope: in PackageScope, valueTypes:
       }
     }
     ci = ci + 1
+  }
+}
+
+// A package known by its interface, whose case names are all listed (`caseNames`).
+func interfaceResolved(imports: in ImportScope, name: in String): Bool {
+  for p in imports.interfaces {
+    if p.name == name {
+      return not p.reexportsOthers
+    }
+  }
+  false
+}
+
+// Records the case names more than one union or enum in scope declares.
+func markAmbiguousCases(file: in SourceFile, pscope: in PackageScope, valueTypes: in Map[String, Bool]): Unit {
+  // A module-level value of a case's name is what a bare name may read instead.
+  for it in file.items {
+    match it.kind {
+      case IConst(d) -> addKey(valueTypes, ambiguousCaseKey(d.name))
+      case IVal(d) -> match simpleBindingName(d.pattern) {
+        case Some(n) -> addKey(valueTypes, ambiguousCaseKey(n))
+        case None -> ()
+      }
+      case _ -> ()
+    }
+  }
+  for v in pscope.siblings.values {
+    addKey(valueTypes, ambiguousCaseKey(v))
+  }
+  val seen: Map[String, Bool] = newMap()
+  markCasesOfItems(file.items, seen, valueTypes)
+  markCasesOfItems(pscope.siblings.typeItems, seen, valueTypes)
+  for p in pscope.imports.packages {
+    markCasesOfItems(p.decls.typeItems, seen, valueTypes)
+  }
+  for ip in pscope.imports.interfaces {
+    for c in ip.caseNames {
+      markCase(c, seen, valueTypes)
+    }
+  }
+}
+
+func markCasesOfItems(items: in List[Item], seen: in Map[String, Bool], valueTypes: in Map[String, Bool]): Unit {
+  for it in items {
+    match it.kind {
+      case IEnum(d) -> {
+        for c in d.cases {
+          markCase(c.name, seen, valueTypes)
+        }
+      }
+      case IUnion(d) -> {
+        for c in d.cases {
+          markCase(c.name, seen, valueTypes)
+        }
+      }
+      case _ -> ()
+    }
+  }
+}
+
+func markCase(name: in String, seen: in Map[String, Bool], valueTypes: in Map[String, Bool]): Unit {
+  if seen.containsKey(name) {
+    addKey(valueTypes, ambiguousCaseKey(name))
+  } else {
+    seen.add(name, true)
   }
 }
 

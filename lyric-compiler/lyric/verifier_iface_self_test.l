@@ -1142,3 +1142,118 @@ test "an imported method with no contract does not keep its inout argument (#103
   val s = proveWithSources(sources, "func f(g: in Grower): Unit {\n  var y = 1\n  g.grow(y)\n  assert(y == 1)\n}\n")
   assertTrue(summaryHasCounterexample(s), "the argument changes")
 }
+
+// Unions and enums of another package: cases are datatype constructors, and a case a contract names is the
+// one its own package reads (#10583).
+func caseLibSource(header: in String): String {
+  header + "package Lib\n\npub enum Colour {\n  case Red\n  case Green\n}\n\n" +
+    "pub union Shape {\n  case Dot\n  case Circle(r: Int)\n}\n\n" +
+    "pub func over(c: Colour): Int\n  requires: c != Colour.Red\n{\n  1\n}\n\n" +
+    "pub func bare(c: Colour): Int\n  requires: c == Green\n{\n  1\n}\n\n" +
+    "pub func dot(s: Shape): Int\n  requires: s == Shape.Dot\n{\n  1\n}\n\n" +
+    "pub func round(s: Shape): Int\n  requires: s == Shape.Circle(1)\n{\n  1\n}\n"
+}
+
+func useOf(call: in String): String {
+  "func f(): Unit {\n  val x = " + call + "\n}\n"
+}
+
+func proved(s: in ProofSummary): Bool {
+  summaryTotalCount(s) > 0 and not summaryHasErrorDiag(s) and not summaryHasFailure(s)
+}
+
+func rightCases(): List[String] {
+  val xs: List[String] = newList()
+  xs.add("over(Colour.Green)")
+  xs.add("bare(Colour.Green)")
+  xs.add("dot(Shape.Dot)")
+  xs.add("round(Shape.Circle(1))")
+  xs.add("round(Shape.Circle(r = 1))")
+  xs
+}
+
+func wrongCases(): List[String] {
+  val xs: List[String] = newList()
+  xs.add("over(Colour.Red)")
+  xs.add("bare(Colour.Red)")
+  xs.add("dot(Shape.Circle(1))")
+  xs.add("round(Shape.Dot)")
+  xs.add("round(Shape.Circle(2))")
+  xs
+}
+
+test "a contract naming a case of an imported package's union or enum is applied from source (#10583)" {
+  val sources: List[String] = newList()
+  sources.add(caseLibSource("@proof_required\n"))
+  for c in rightCases() {
+    assertTrue(proved(proveWithSources(sources, useOf(c))), "discharged: " + c)
+  }
+  for c in wrongCases() {
+    assertTrue(summaryHasCounterexample(proveWithSources(sources, useOf(c))), "the precondition fails: " + c)
+  }
+}
+
+test "a contract naming a case read from a package interface is applied by its symbol (#10583)" {
+  val it = newDefPathInterner()
+  val i = builtInterface(caseLibSource("@axiom\n"), it)
+  for c in rightCases() {
+    assertTrue(proved(proveWith(i, it, "@proof_required\n", useOf("Lib." + c))), "discharged: " + c)
+  }
+  for c in wrongCases() {
+    assertTrue(summaryHasCounterexample(proveWith(i, it, "@proof_required\n", useOf("Lib." + c))), "fails: " + c)
+  }
+}
+
+test "a same-named case of another union or enum proves nothing (#10583)" {
+  val sources: List[String] = newList()
+  sources.add(caseLibSource("@proof_required\n"))
+  val other = "enum Light {\n  case Red\n  case Green\n}\n"
+  // `Light.Green` is no `Colour`, and `Green` alone could be either.
+  for c in listOf2("over(Light.Green)", "over(Green)") {
+    val s = proveWithSources(sources, other + useOf(c))
+    assertTrue(not proved(s), "unproved: " + c)
+  }
+  val it = newDefPathInterner()
+  val i = builtInterface(caseLibSource("@axiom\n"), it)
+  for c in listOf2("Lib.over(Light.Green)", "Lib.over(Green)") {
+    assertTrue(not proved(proveWith(i, it, "@proof_required\n", other + useOf(c))), "unproved: " + c)
+  }
+}
+
+test "a contract's case of a type the proof does not read as that declaration fails closed (#10583)" {
+  val sources: List[String] = newList()
+  sources.add(caseLibSource("@proof_required\n"))
+  // The proved file's own `Colour` shadows the library's: its `over` is not applied.
+  val own = "enum Colour {\n  case Red\n  case Green\n}\n"
+  assertTrue(refusesPre(proveWithSources(sources, own + useOf("over(Colour.Green)"))), "V0033 where shadowed")
+}
+
+test "a record holding an imported union is modelled (#10583)" {
+  val sources: List[String] = newList()
+  sources.add(
+    "@proof_required\npackage Lib\n\npub enum Colour {\n  case Red\n  case Green\n}\n\n" +
+      "pub record Paint {\n  colour: Colour\n}\n\n" +
+      "pub func pick(p: Paint): Int\n  requires: p.colour != Colour.Red\n{\n  1\n}\n"
+  )
+  val ok = proveWithSources(sources, useOf("pick(Paint(colour = Colour.Green))"))
+  assertTrue(proved(ok), "discharged")
+  val bad = proveWithSources(sources, useOf("pick(Paint(colour = Colour.Red))"))
+  assertTrue(summaryHasCounterexample(bad), "the precondition reads the field")
+}
+
+test "an imported overload read from source is picked by argument count (#10583)" {
+  val sources: List[String] = newList()
+  sources.add(opaquePreLib())
+  for c in listOf2("over(-1)", "Lib.over(-1)") {
+    val s = proveWithSources(sources, "func f(): Int {\n  " + c + "\n}\n")
+    assertTrue(summaryHasCounterexample(s), "the precondition fails for " + c)
+  }
+}
+
+test "a bare case name that a module-level value also has is not read as the case (#10583)" {
+  val sources: List[String] = newList()
+  sources.add(caseLibSource("@proof_required\n"))
+  // The checker reads `Green` as this `val`, so nothing about the case may be assumed of it.
+  val s = proveWithSources(sources, "val Green = 3\n" + useOf("bare(Green)"))
+  assertTrue(not proved(s), "unproved")
+}
