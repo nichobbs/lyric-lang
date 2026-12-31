@@ -14,4 +14,4 @@ After D1625 the JVM still converted AST `TypeExpr`s for interface method descrip
 
 ## Not covered
 
-The extern-type maps (`externSeed*`, `ownAwareExternTypes`), `spellImportedAliases` and the `BareFuncRef` maps stay. They resolve the interface an `impl` names, and on this base the typed IR records no `TImplDecl` for an impl with no members (#10544 adds them). They go once the headers resolve interfaces from those rows, which is also what `Lyric.AliasRewriter` and `Lyric.TypeAliasResolve` wait for.
+The extern-type maps (`externSeed*`, `ownAwareExternTypes`), `spellImportedAliases` and the `BareFuncRef` maps stay. The headers still resolve the interface an `impl` names through them. They go once the headers resolve it from the `TImplDecl` rows (#10544 supplies the rows for impls with no members), which is also what `Lyric.AliasRewriter` and `Lyric.TypeAliasResolve` wait for.
