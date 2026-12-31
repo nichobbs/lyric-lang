@@ -1208,7 +1208,13 @@ test "derived items take unique spans mapped back to the deriving type (D370)" {
         case Some(cause) -> assertTrue(sameSpan(cause, pr.file.items[0].span), "origin is the deriving record")
         case None -> ()
       }
-      assertTrue(it.span.startPos.offset > pr.file.span.endPos.offset, "derived span lies beyond the source")
+      assertTrue(it.span.gen != 0, "derived span is numbered as generated")
+      assertEqualInt(
+        it.span.startPos.offset,
+        pr.file.items[0].span.startPos.offset,
+        "derived span takes the cause's position"
+      )
+      assertFalse(sameSpan(it.span, pr.file.items[0].span), "derived span is not the source span")
     }
     i = i + 1
   }

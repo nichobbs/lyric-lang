@@ -1072,7 +1072,7 @@ bare-name resolution) read each file's own or receive resolved symbols
 - **3b** Declaration expansion before body check: derives and the weaver
   (§7.1).
 
-  Status: designed in D370 (one expansion step before the check; generated nodes take allocator spans mapped back to the causing declaration). Shipped: derives before the check (D390), local aspects (D391) and every aspect including library templates (D392) woven before the check, and the post-weave mono pass deleted (D393). Left: replacing the allocator spans with cause spans and deleting `synSpan()`/`noSourceSpan()`, which waits for the AST backends to leave because 53 span-keyed `*Sites` tables of the checker are still read by dotnet and the JVM (D960).
+  Status: designed in D370 (one expansion step before the check; generated nodes take allocator spans mapped back to the causing declaration). Shipped: derives before the check (D390), local aspects (D391) and every aspect including library templates (D392) woven before the check, and the post-weave mono pass deleted (D393). Generated nodes take their cause's positions and a `Span.gen` number instead of an allocated offset (D1707). Left: deleting the weaver's `synSpan()`, and keying the checker's span-keyed `*Sites` tables by `NodeId`.
 - **3c** TIR passes: contract elaboration (declaration step only; caller
   checks come in phase 6), propagation, typed lowerings, monomorphisation on
   TIR, await hoisting.
