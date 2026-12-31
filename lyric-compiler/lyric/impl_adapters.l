@@ -41,7 +41,8 @@ func isPrimitiveName(n: in String): Bool {
     n == "Never"
 }
 
-// The names of the types the package declares.
+// The names of the types the package declares, aliases included: an alias `unaliased` leaves as written (a generic one,
+// or a cycle) is the package's own, and the checker reports what is wrong with it.
 func localTypeNames(file: in SourceFile): Map[String, Bool] {
   val names: Map[String, Bool] = newMap()
   for it in file.items {
@@ -55,6 +56,7 @@ func localTypeNames(file: in SourceFile): Map[String, Bool] {
       case IDistinctType(d) -> markName(names, d.name)
       case IExternType(d) -> markName(names, d.name)
       case IInterface(d) -> markName(names, d.name)
+      case ITypeAlias(d) -> markName(names, d.name)
       case _ -> ()
     }
   }
