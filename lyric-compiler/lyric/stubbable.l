@@ -359,7 +359,6 @@ pub func synthesiseItemsRespanned(file: in SourceFile): List[Item] {
     c = c + 1
   }
   val origins: Map[String, Span] = newMap()
-  val base = Expand.generatedSpanBase(file)
   var j = 0
   while j < items.count {
     match items[j].kind {
@@ -367,7 +366,7 @@ pub func synthesiseItemsRespanned(file: in SourceFile): List[Item] {
         val batch: List[Item] = newList()
         appendStubsForInterface(batch, items[j], id)
         if batch.count > 0 {
-          for g in Expand.respanGenerated(file, batch, base, items[j].span, origins) {
+          for g in Expand.respanGenerated(file, batch, items[j].span, origins) {
             result.add(g)
           }
         }

@@ -413,7 +413,7 @@ func splittableMethod(fn: in FunctionDecl): Bool {
 
 // `fn`'s two entry points, each with a span of its own.
 func entryDecls(
-  file: in SourceFile, fn: in FunctionDecl, base: in Int, at: in Span, origins: in Map[String, Span]
+  file: in SourceFile, fn: in FunctionDecl, at: in Span, origins: in Map[String, Span]
 ): List[FunctionDecl] {
   val batch: List[Item] = newList()
   for d in [preDecl(fn), bodyDecl(fn)] {
@@ -423,7 +423,7 @@ func entryDecls(
   }
   val res: List[FunctionDecl] = newList()
   // Keeping source lines: a violated clause reports where it is declared.
-  for g in respanGenerated(file, batch, base, at, origins, true) {
+  for g in respanGenerated(file, batch, at, origins, true) {
     match g.kind {
       case IFunc(d) -> res.add(d)
       case _ -> ()
@@ -433,7 +433,7 @@ func entryDecls(
 }
 
 func withEntryMethods(
-  file: in SourceFile, decl: in RecordDecl, base: in Int, origins: in Map[String, Span]
+  file: in SourceFile, decl: in RecordDecl, origins: in Map[String, Span]
 ): Option[RecordDecl] {
   val members: List[RecordMember] = newList()
   var added = false
@@ -443,7 +443,7 @@ func withEntryMethods(
   for m in decl.members {
     match m {
       case RMFunc(fn) -> if splittableMethod(fn) {
-        for d in entryDecls(file, fn, base, fn.span, origins) {
+        for d in entryDecls(file, fn, fn.span, origins) {
           members.add(RMFunc(fn = d))
         }
         added = true
@@ -463,7 +463,6 @@ func withEntryMethods(
 pub func expandEntries(file: in SourceFile, origins: in Map[String, Span]): SourceFile {
   val items: List[Item] = newList()
   var added = false
-  val base = generatedSpanBase(file)
   for it in file.items {
     val public = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
     val record = match it.kind {
@@ -472,7 +471,7 @@ pub func expandEntries(file: in SourceFile, origins: in Map[String, Span]): Sour
       case _ -> None
     }
     val withMethods = match record {
-      case Some(d) -> if public { withEntryMethods(file, d, base, origins) } else { None }
+      case Some(d) -> if public { withEntryMethods(file, d, origins) } else { None }
       case None -> None
     }
     match withMethods {
@@ -497,7 +496,7 @@ pub func expandEntries(file: in SourceFile, origins: in Map[String, Span]): Sour
           }
           if batch.count > 0 {
             // Keeping source lines: a violated clause reports where it is declared.
-            for g in respanGenerated(file, batch, base, it.span, origins, true) {
+            for g in respanGenerated(file, batch, it.span, origins, true) {
               items.add(g)
             }
             added = true
@@ -527,7 +526,7 @@ pub func expandEntries(file: in SourceFile, origins: in Map[String, Span]): Sour
             )
           )
           // Keeping source lines: a violated clause reports where it is declared.
-          for g in respanGenerated(file, batch, base, it.span, origins, true) {
+          for g in respanGenerated(file, batch, it.span, origins, true) {
             items.add(g)
           }
           added = true
