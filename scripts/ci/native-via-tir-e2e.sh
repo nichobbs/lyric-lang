@@ -859,7 +859,7 @@ isrc=scripts/ci/native-via-tir/invariants.l
 cat "$work/i_census.txt"
 "$work/i_tir" > "$work/i_tir.out"
 printf '9\n6\n7\n' | diff -u - "$work/i_tir.out"
-grep -q '^native via-TIR: 6 of 6 functions lowered from TIR' "$work/i_census.txt" || {
+grep -q '^native via-TIR: 7 of 7 functions lowered from TIR' "$work/i_census.txt" || {
   echo "::error::expected every function of invariants.l to be lowered from TIR"
   exit 1
 }
@@ -870,7 +870,7 @@ if "$work/iv_tir" > /dev/null 2> "$work/iv_tir.err"; then
   exit 1
 fi
 grep -o 'InvariantViolated: .*' "$work/iv_tir.err" | head -1 > "$work/iv_tir.msg"
-printf 'InvariantViolated: InvariantsViaTir.Span invariant lo <= hi\n' | diff -u - "$work/iv_tir.msg" || { echo "::error::wrong invariant message"; cat "$work/iv_tir.err"; exit 1; }
+printf 'InvariantViolated: InvariantsViaTir.Span invariant lo <= hi (constructed at InvariantsViaTir/invariants_violated.l:21:3)\n' | diff -u - "$work/iv_tir.msg" || { echo "::error::wrong invariant message"; cat "$work/iv_tir.err"; exit 1; }
 echo "invariants: ok"
 
 # Generic functions of one name that differ in their defaults (docs/70 phase 3c, #9431): each instance takes the
