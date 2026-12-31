@@ -745,13 +745,13 @@ pub record SymbolTable {
   /// desugaring synthesized, keyed by its name; `annotateModuleVals` writes
   /// it onto the declaration (#7763).
   moduleValTypes: Map[String, TypeExpr]
-  /// Span keys (`recordCopySiteKey`) of the calls whose resolved callee is a
+  /// The `NodeId`s of the calls whose resolved callee is a
   /// generator (a yield-bearing `async func`), written by the `ECall` arm
   /// from the signature the call actually binds to.  A `for` over a call
   /// consults it to decide whether the call's type is the loop's element
   /// type (#7771): a same-named method, type-associated function or local
   /// function value never counts.
-  generatorCallSites: Map[String, Bool]
+  generatorCallSites: Map[Int, Bool]
   /// How each extern type's host type iterates, keyed by the `clrName` its
   /// `extern type` spells (D302).  Filled by the backend bridge before the
   /// check from host metadata; a `for` over an extern type of no type
@@ -769,20 +769,20 @@ pub record SymbolTable {
   /// call with both passes, so repeating the second pass here made nested
   /// lambda arguments cost 2^depth checks (#7879).
   lenientArgDepth: List[Int]
-  /// Span keys (`recordCopySiteKey`) of the calls whose resolved callee is
+  /// The `NodeId`s of the calls whose resolved callee is
   /// one of the stdlib's evidence-free collection constructors
   /// (`Std.CollectionsHost.newList` / `newListWithCapacity` / `newMap`),
   /// written by the `ECall` arm from the signature the call binds to.  An
   /// unannotated binding initialized by one is open (#7788); a same-named
   /// function of another package never is (#7801).
-  emptyCollectionCtorSites: Map[String, Bool]
-  /// Span keys (`recordCopySiteKey`) of the expressions that are the callee of
+  emptyCollectionCtorSites: Map[Int, Bool]
+  /// The `NodeId`s of the expressions that are the callee of
   /// a call, written before the callee is typed.  The silent-`TyError` gate
   /// exempts them: the call is typed from the signature, not from the callee
   /// expression, until the TIR builder carries a `Callee` (D338, D341).
-  calleePositionSites: Map[String, Bool]
+  calleePositionSites: Map[Int, Bool]
   /// The expressions typed `TyError` with no diagnostic added while they were
-  /// typed and that are not a callee, keyed by `recordCopySiteKey` plus the
+  /// typed and that are not a callee, keyed by `NodeId` plus the
   /// expression form.  `reportSilentTyErrors` reports them (D341).
   silentTyErrorSites: Map[String, SilentTyErrorSite]
   /// Host types whose supertypes the bridge could not read when an assignment
