@@ -7324,6 +7324,15 @@ func hostUpcastKind(env: in BuildEnv, from: in Ty, to: in Ty): Option[ConvKind] 
     return None
   }
   match from {
+    // D1680: a slice as a host collection interface (the CLR array it is, or the view or copy the backend makes).
+    case TSlice(el) -> match to {
+      case TExtern(t) -> if hostSliceFits(el, t) {
+        Some(value = CvBoxToHost(host = t))
+      } else {
+        None
+      }
+      case _ -> None
+    }
     case TExtern(f) -> match to {
       case TExtern(t) -> {
         if f.name == t.name or isHostObject(t.name) {
@@ -7446,7 +7455,10 @@ func scoreOverload(
             }
             case None -> match hostBoxKind(argTys[i], p) {
               case Some(_) -> if ownElementArray(argTys[i], p) {
-                score = score + 1
+                // The slice's own `T[]` is the parameter itself, so it ranks as an exact match, above a
+                // collection interface the slice converts to (`String.Join(String, String[])` over
+                // `String.Join(String, IEnumerable<String>)`, D1680).
+                score = score + 2
               } else if isFloatForHostSingle(argTys[i], p) {
                 score = score + 2
               }

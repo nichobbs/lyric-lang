@@ -25227,6 +25227,10 @@ func externAssignable(tbl: in SymbolTable, expected: in Type, actual: in Type): 
     return false
   }
   val ed = match externDeclOfAnyType(tbl, expected) { case Some(d) -> d; case None -> return false }
+  match unrefine(actual) {
+    case TySlice(elemTy) -> return sliceAssignableToHost(tbl, expected, ed, elemTy)
+    case _ -> ()
+  }
   val ad = match externDeclOfAnyType(tbl, actual) { case Some(d) -> d; case None -> return false }
   // One declaration used at other type arguments (`Map[String, Int]` for `Map[String, String]`) is
   // another type: the callers have already found the arguments not equivalent, and the host class
@@ -25262,6 +25266,101 @@ func externAssignable(tbl: in SymbolTable, expected: in Type, actual: in Type): 
       }
       false
     }
+  }
+}
+
+/// The host collection interfaces a slice is accepted for (D1680), by host class name without type arguments or
+/// arity: the ones a CLR array implements, and the JVM's `Iterable`, `Collection` and `List`.
+pub func isHostSliceInterface(base: in String): Bool {
+  base == "System.Collections.Generic.IEnumerable" or base == "System.Collections.Generic.IReadOnlyCollection" or
+    base == "System.Collections.Generic.IReadOnlyList" or base == "System.Collections.Generic.ICollection" or
+    base == "System.Collections.Generic.IList" or base == "System.Collections.IEnumerable" or
+    base == "System.Collections.ICollection" or base == "System.Collections.IList" or base == "java.lang.Iterable" or
+    base == "java.util.Collection" or base == "java.util.List"
+}
+
+/// The host type argument spelled inside `[...]` of a closed host generic name, "" when the name has none or
+/// more than one.
+pub func hostSliceElementArg(clrName: in String): String {
+  match clrName.indexOf("[") {
+    case Some(i) -> {
+      if not clrName.endsWith("]") {
+        return ""
+      }
+      val inner = clrName.substring(i + 1, clrName.length - i - 2)
+      if inner.contains(",") { "" } else { inner }
+    }
+    case None -> ""
+  }
+}
+
+/// Whether the host type named `hostArg` can hold elements of the Lyric primitive `p`, on either host.
+pub func hostNameHoldsPrim(hostArg: in String, p: in String): Bool {
+  val names: List[String] = newList()
+  if p == "String" {
+    names.add("System.String")
+    names.add("java.lang.String")
+  } else if p == "Int" {
+    names.add("System.Int32")
+    names.add("java.lang.Integer")
+  } else if p == "Long" {
+    names.add("System.Int64")
+    names.add("java.lang.Long")
+  } else if p == "Bool" {
+    names.add("System.Boolean")
+    names.add("java.lang.Boolean")
+  } else if p == "Double" {
+    names.add("System.Double")
+    names.add("java.lang.Double")
+  } else if p == "Byte" {
+    names.add("System.Byte")
+    names.add("java.lang.Byte")
+  }
+  names.contains(hostArg)
+}
+
+// The Lyric name of a slice element that is a primitive or `String`, "" for any other type.
+func sliceElemPrimName(t: in Type): String {
+  match unrefine(t) {
+    case TyPrim(pt) -> match pt {
+      case PtString -> "String"
+      case PtInt -> "Int"
+      case PtLong -> "Long"
+      case PtBool -> "Bool"
+      case PtDouble -> "Double"
+      case PtByte -> "Byte"
+      case _ -> ""
+    }
+    case _ -> ""
+  }
+}
+
+// D1680: a slice passes where a host collection interface is wanted when the interface's element type can hold
+// the slice's elements: the same type, a host class for an extern type, or the host's root object.
+func sliceAssignableToHost(tbl: in SymbolTable, expected: in Type, ed: in ExternTypeDecl, elemTy: in Type): Bool {
+  val base = externHostBase(ed.clrName)
+  if not isHostSliceInterface(base) {
+    return false
+  }
+  match unrefine(expected) {
+    case TyUser(_, _, args) -> if args.count == 1 {
+      return typeEquiv(args[0], elemTy)
+    }
+    case _ -> ()
+  }
+  val arg = hostSliceElementArg(ed.clrName)
+  if arg.length == 0 {
+    return true
+  }
+  val elemDecl = externDeclOfAnyType(tbl, elemTy)
+  // Every JVM element is an object (the view boxes a primitive); a CLR `int[]` is no `IEnumerable<object>`.
+  val prim = sliceElemPrimName(elemTy)
+  if arg == "java.lang.Object" or (arg == "System.Object" and (prim.length == 0 or prim == "String")) {
+    return true
+  }
+  match elemDecl {
+    case Some(d) -> externHostBase(d.clrName) == externHostBase(arg)
+    case None -> hostNameHoldsPrim(arg, prim)
   }
 }
 

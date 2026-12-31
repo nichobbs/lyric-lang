@@ -25,7 +25,7 @@ import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Erase
 import Lyric.Tir.Walk
-import Lyric.Tir.Build.{hostArrayName}
+import Lyric.Tir.Build.{hostArrayName, isHostSliceCollection}
 import Jvm.Lowering
 import Jvm.Linkage.{restoredJvmLinksOfPackage, jvmFuncLinkOf}
 
@@ -7867,6 +7867,54 @@ func loadInsnFor(slot: in Int, t: in JvmType): LInsn {
   }
 }
 
+/// The shared class that views a primitive array as a read-only `java.util.List` (D1680): one per bundle, like
+/// `Lyric$Lambda`.  `java.lang.reflect.Array` reads and boxes an element of any primitive array type.
+pub func primListViewClassJvm(): String = "Lyric/Lyric$PrimListView"
+
+/// A slice passed as a host `java.util.List`, `Collection` or `Iterable` (D1680): a read-only view over its array,
+/// no copy.  A primitive array is viewed through `Lyric$PrimListView`, which boxes on each read; a reference array
+/// through `Collections.unmodifiableList(Arrays.asList(..))`.  An erased `slice[T]` is read as an `Object[]` first.
+/// False when `inner` is not a slice.
+func lowerSliceAsHostCollection(c: in LCtx, inner: in TExpr, host: in HostTypeRef): Bool {
+  val el = match inner.ty { case TSlice(e) -> e; case _ -> return false }
+  if not isHostSliceCollection(host) {
+    return false
+  }
+  val objArr = JArray(elem = objectJvm())
+  match slicePrimElemOf(el) {
+    case Some(p) -> {
+      lowerExpr(c, inner)
+      val view = primListViewClassJvm()
+      markHelper(c, view)
+      val arr = allocTemp(c, objectJvm())
+      emit(c, LAstore(slot = arr))
+      emit(c, LNew(className = view))
+      emit(c, LDup)
+      emit(c, LAload(slot = arr))
+      val ctorPs: List[JvmType] = newList()
+      ctorPs.add(objectJvm())
+      emit(c, LInvokespecial(owner = view, name = "<init>", params = ctorPs, ret = JVoid))
+    }
+    case None -> {
+      lowerExpr(c, inner)
+      if isParamTy(el) {
+        markHelper(c, "__lyricAsObjs")
+        val ps: List[JvmType] = newList()
+        ps.add(objectJvm())
+        emit(c, LInvokestatic(owner = dottedToPath(c.env.pkg), name = "__lyricAsObjs", params = ps, ret = objArr))
+      }
+      val asListPs: List[JvmType] = newList()
+      asListPs.add(objArr)
+      val listTy = JRef(className = "java/util/List")
+      emit(c, LInvokestatic(owner = "java/util/Arrays", name = "asList", params = asListPs, ret = listTy))
+      val wrapPs: List[JvmType] = newList()
+      wrapPs.add(listTy)
+      emit(c, LInvokestatic(owner = "java/util/Collections", name = "unmodifiableList", params = wrapPs, ret = listTy))
+    }
+  }
+  true
+}
+
 func markHelper(c: in LCtx, name: in String): Unit {
   if not c.env.emitted.helpers.contains(name) {
     c.env.emitted.helpers.add(name)
@@ -11042,6 +11090,9 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
           }
           case _ -> ()
         }
+      }
+      if lowerSliceAsHostCollection(c, inner, host) {
+        return
       }
       lowerExpr(c, inner)
       // A function value passed where the host wants a functional interface becomes an adapter instance; where it wants an `Object` the

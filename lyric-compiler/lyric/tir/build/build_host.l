@@ -4,6 +4,7 @@
 //! `Double`.  The conversion is a `CvWiden` node, so every backend lowers it as it does a language widening.
 package Lyric.Tir.Build
 
+import Lyric.TypeChecker
 import Std.Core
 import Std.Collections
 import Lyric.Tir
@@ -229,4 +230,57 @@ pub func hostBoxKind(from: in Ty, to: in Ty): Option[ConvKind] {
     }
     case _ -> None
   }
+}
+
+/// Whether `h` is one of the host collection interfaces a slice is accepted for (D1680).
+pub func isHostSliceCollection(h: in HostTypeRef): Bool {
+  isHostSliceInterface(externHostBase(h.name))
+}
+
+/// Whether a slice of `el` passes as the host collection interface `h` (D1680).  The element type the interface
+/// was closed with must hold the slice's elements, so that overloads differing only in it (`Sum(IEnumerable<int>)`,
+/// `Sum(IEnumerable<long>)`) stay apart.
+pub func hostSliceFits(el: in Ty, h: in HostTypeRef): Bool {
+  if not isHostSliceCollection(h) {
+    return false
+  }
+  if h.args.count != 1 {
+    return true
+  }
+  if tyEq(h.args[0], el) {
+    return true
+  }
+  match h.args[0] {
+    case TExtern(a) -> {
+      if isHostObject(a.name) {
+        return match el {
+          case TPrim(k) -> k == TPString or a.name == "java.lang.Object"
+          case _ -> true
+        }
+      }
+      match el {
+        case TExtern(e) -> e.name == a.name
+        case TPrim(TPString) -> isHostStringName(a.name)
+        case _ -> false
+      }
+    }
+    case _ -> false
+  }
+}
+
+/// Whether a `List`-backed slice of host class values must be copied into a genuine `T[]` to be `h`: a generic
+/// CLR collection interface at an element type other than `object`, which `List<object>` does not implement (D1680).
+pub func hostSliceNeedsArray(h: in HostTypeRef): Bool {
+  // Generic: an `extern type` names the arity, a member's parameter type carries the argument apart.
+  if h.args.count == 0 and not h.name.contains("`") {
+    return false
+  }
+  if h.args.count == 1 {
+    match h.args[0] {
+      case TExtern(a) -> return not isHostObject(a.name)
+      case _ -> return true
+    }
+  }
+  val arg = hostSliceElementArg(h.name)
+  arg.length > 0 and not isHostObject(arg)
 }

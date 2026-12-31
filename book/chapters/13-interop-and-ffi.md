@@ -298,6 +298,15 @@ Because `import extern` and `extern type` resolve against real metadata, they ca
 Calling `System.Type.GetType` yourself through an `import extern` is a direct, statically-emitted `MemberRef` call — not runtime reflection, and fully AOT-compatible. This is distinct from §13.6, which is about the *compiler* never needing reflection to marshal Lyric's own opaque types.
 :::
 
+A slice can be handed to a host method that takes a collection interface, such as `IEnumerable<T>` on .NET or `java.util.List` on the JVM. The host reads the elements and can never change the slice: on .NET the array itself is passed (a slice of classes is copied when the interface names the class), and on the JVM it receives a read-only view.
+
+```lyric
+extern type Names = "System.Collections.Generic.IEnumerable`1[System.String]"
+
+val words: slice[String] = ["a", "b"]
+val names: Names = words
+```
+
 ### §13.9.1 Putting extern values in an `Object` collection
 
 Extern types are unrelated to each other, so a `List[JObject]` does not accept a `JClassLoader`. Say the upcast out loud with `externAsObject`:
