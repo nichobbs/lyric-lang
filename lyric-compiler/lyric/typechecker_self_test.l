@@ -10,7 +10,7 @@ import Std.Testing
 import Std.Time as Time
 import Lyric.Lexer
 import Lyric.Parser
-import Lyric.Resolve.{renumberNodeIds}
+import Lyric.Resolve.{renumberNodeIds, nodeIdsOf}
 import Lyric.TypeChecker
 import Lyric.AliasRewriter
 import Lyric.Pipeline
@@ -16679,4 +16679,19 @@ test "a length parameter passed on to a call that binds it is accepted (#10571)"
     )
   )
   assertEqualInt(errorCount(cr), 0, diagCodesOf(cr))
+}
+
+test "a check numbers its own input, so an unnumbered file gets the records keyed by node (D1708)" {
+  val cr = parseCheck("package P\nfunc f(a: in Int): Int {\n  val b = a + 1\n  if b > 0 {\n    b\n  } else {\n    a\n  }\n}\n")
+  assertEqualInt(errorCount(cr), 0, diagCodesOf(cr))
+  val ids = nodeIdsOf(cr.file)
+  assertTrue(ids.count > 0, "the checked file has nodes")
+  val seen: Map[Int, Bool] = newMap()
+  for id in ids {
+    assertTrue(id > 0 and not seen.containsKey(id), "node ids are numbered and unique: " + toString(id))
+    if not seen.containsKey(id) {
+      seen.add(id, true)
+    }
+  }
+  assertTrue(cr.symbols.exprTypes.count > 0, "expression types are recorded")
 }
