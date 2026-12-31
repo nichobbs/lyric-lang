@@ -660,8 +660,27 @@ func hostMemberNameOf(env: in BuildEnv, e: in Expr): Option[String] {
       }
       match exprTy(env.ctx, r.nodeId) {
         case Ok(t) -> match t { case TExtern(h) -> Some(value = h.name + "." + name); case _ -> None }
-        case Err(_) -> hostMemberNameOf(env, r)
+        // A local bound to such a result (`val env = p.Environment`) holds the host type the member gave it.
+        case Err(_) -> match localHostType(env, r) {
+          case Some(h) -> Some(value = h.name + "." + name)
+          case None -> hostMemberNameOf(env, r)
+        }
       }
+    }
+    case _ -> None
+  }
+}
+
+/// The host type of the local `e` names, if it names one of a host type.
+func localHostType(env: in BuildEnv, e: in Expr): Option[HostTypeRef] {
+  match e.kind {
+    case EPath(p) -> if p.segments.count == 1 {
+      match lookupLocal(env, p.segments[0]) {
+        case Some(d) -> match d.ty { case TExtern(h) -> Some(value = h); case _ -> None }
+        case None -> None
+      }
+    } else {
+      None
     }
     case _ -> None
   }

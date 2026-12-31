@@ -571,6 +571,8 @@ test "auto-FFI: a member of a host String result is a String member (#10584)" {
   assertEqualInt(t.length, 2, "length through a val")
   val n: String? = s.ToString()
   assertEqual(n ?? "null", "ab", "String? annotation")
+  assertEqual(s.ToString() + "x", "abx", "concatenation")
+  assert(s.ToString() == "ab", "comparison")
 }
 
 // #10584: a host result takes the conversion its position needs.

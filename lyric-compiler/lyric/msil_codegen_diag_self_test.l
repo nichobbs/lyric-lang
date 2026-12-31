@@ -642,3 +642,16 @@ test "T0060: a host scalar result bound to a distinct type is refused (#10584)" 
     "}\n"
   assertPanicsWith("an Int as a distinct type", "error[T0060] 8:16", { -> val _ = compiles("T0060Distinct", src) })
 }
+
+test "T0275: a member of a generic host result bound to a val is a coded error, not I0002 (#10541)" {
+  val src = "package T0275Val\n" + "\n" + "extern type Psi = \"System.Diagnostics.ProcessStartInfo\"\n" + "\n" +
+    "func main(): Unit {\n" +
+    "  val env = Psi.new().Environment\n" +
+    "  println(toString(env.ContainsKey(\"PATH\")))\n" +
+    "}\n"
+  assertPanicsWith(
+    "a member of a val holding a generic result",
+    "error[T0275] 7:20",
+    { -> val _ = compiles("T0275ValBad", src) }
+  )
+}
