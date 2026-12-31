@@ -889,10 +889,8 @@ done
 cat >> "$work/caller/src/money/money.l" <<'EOF2'
 
 pub interface Gauge {
-  @pure
-  func floor(self: in Self): Int
   func set(self: in Self, level: in Int): Int
-    requires: level >= self.floor()
+    requires: level >= 3
 }
 
 pub record Dial {
@@ -900,17 +898,12 @@ pub record Dial {
 }
 
 impl Gauge for Dial {
-  @pure
-  func floor(self: in Dial): Int {
-    self.low
-  }
-
   func set(self: in Dial, level: in Int): Int {
     level
   }
 }
 EOF2
-line=$(grep -n "requires: level >= self.floor()" "$work/caller/src/money/money.l" | tail -1 | cut -d: -f1)
+line=$(grep -n "requires: level >= 3" "$work/caller/src/money/money.l" | tail -1 | cut -d: -f1)
 cat > "$work/caller/src/app/app.l" <<'EOF2'
 package App
 
@@ -942,7 +935,7 @@ for target in "${targets[@]}"; do
   set -e
   # App/app.l:9 is the `g.set(1)` line of the program above.
   if [[ $status -eq 0 ]] || ! grep -qx "set 4" "$work/run.log" ||
-    ! grep -q "PreconditionViolated: Money.Gauge.set requires level >= self.floor(), declared at Money/money.l:$line (called at App/app.l:9:" "$work/run.log"; then
+    ! grep -q "PreconditionViolated: Money.Gauge.set requires level >= 3, declared at Money/money.l:$line (called at App/app.l:9:" "$work/run.log"; then
     echo "::error::interface caller-check on --target $target: expected the caller's line (exit $status)" >&2
     cat "$work/run.log" >&2
     fail=1
