@@ -219,6 +219,11 @@ LyricString* lyric_string_from_bool(int32_t v);
 LyricString* lyric_string_from_char(int32_t codepoint);
 LyricString* lyric_string_substring(LyricString* s, int64_t start, int64_t len);
 
+/* `x` in fixed-point notation with `decimals` (0..100) places, rounded half to
+ * even over the exact binary value, with "NaN", "Infinity" and "-Infinity" for
+ * the non-finite values and "." as the separator (Std.Format.formatFixed). */
+LyricString* lyric_double_format_fixed(double x, int32_t decimals);
+
 /* Trim / case-conversion / search intrinsics behind `.trim()`, `.toLower()`,
  * `.indexOf()`, `.startsWith()`, `.contains()`, `.endsWith()` (#6588).  Each
  * returns a fresh rc=1 value (the two String-returning ones) or a plain
@@ -1281,9 +1286,10 @@ int32_t lyric_sock_wake_pipe_signal(int32_t write_fd);
  * once no thread is inside accept/poll on it) and the descriptor refers to an
  * unconnected socket, so a thread that still polls or accepts on it fails
  * instead of reaching a descriptor another thread opened and reused.  Release
- * the number with `lyric_sock_close` once the accept threads are gone.  The
- * Windows twin does nothing and returns 0 (Winsock has no equivalent of
- * dup2).  Returns 0, or -1 with last_error set. */
+ * the number with `lyric_sock_close` once the accept threads are gone.  On
+ * Windows a socket handle cannot be replaced, so a listener's descriptor is
+ * an id (not the handle) and refusing closes the socket behind it (#9348).
+ * Returns 0, or -1 with last_error set. */
 int32_t lyric_sock_listener_refuse(int32_t listen_fd);
 
 /* Like `lyric_sock_accept(listen_fd)`, but also polls `wake_read_fd` (the

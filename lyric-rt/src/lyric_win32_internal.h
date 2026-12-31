@@ -51,6 +51,11 @@ void lyric_net_set_err(const char* fmt, ...);
  * (lyric_sock_set_timeouts). */
 int lyric_win32_sock_timed_out(int wsa_error);
 
+/* The SOCKET behind descriptor `fd` (a listener's descriptor is not its
+ * handle value), INVALID_SOCKET when it has none.  Defined in
+ * lyric_sock_win32.c. */
+uintptr_t lyric_win32_socket(int32_t fd);
+
 /* recv() on socket `s` (a SOCKET) that lyric_sock_shutdown on the same socket
  * always ends: 0 means end of stream or shut down, -1 an error, with
  * WSAETIMEDOUT when SO_RCVTIMEO elapses.  Defined in lyric_sock_win32.c. */

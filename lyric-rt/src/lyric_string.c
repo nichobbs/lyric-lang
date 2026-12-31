@@ -289,6 +289,36 @@ LyricString* lyric_string_from_char(int32_t codepoint) {
     return lyric_string_from_literal(buf, n);
 }
 
+LyricString* lyric_double_format_fixed(double x, int32_t decimals) {
+    if (isnan(x)) return lyric_string_from_literal((const uint8_t*)"NaN", 3);
+    if (isinf(x)) {
+        return x > 0 ? lyric_string_from_literal((const uint8_t*)"Infinity", 8)
+                     : lyric_string_from_literal((const uint8_t*)"-Infinity", 9);
+    }
+    if (decimals < 0 || decimals > 100) {
+        lyric_panic_msg("formatFixed decimals out of range", "lyric_string.c", __LINE__);
+    }
+    /* A finite double has at most 309 integer digits. */
+    char buf[448];
+    int n = snprintf(buf, sizeof(buf), "%.*f", (int)decimals, x);
+    if (n < 0 || (size_t)n >= sizeof(buf)) {
+        lyric_panic_msg("formatFixed failed", "lyric_string.c", __LINE__);
+    }
+    /* printf writes the locale's separator; the invariant one is ".". */
+    int out = 0;
+    int separated = 0;
+    for (int i = 0; i < n; i++) {
+        char c = buf[i];
+        if ((c >= '0' && c <= '9') || c == '-') {
+            buf[out++] = c;
+        } else if (!separated) {
+            buf[out++] = '.';
+            separated = 1;
+        }
+    }
+    return lyric_string_from_literal((const uint8_t*)buf, out);
+}
+
 LyricString* lyric_string_substring(LyricString* s, int64_t start, int64_t len) {
     int64_t slen = s ? s->len : 0;
     if (start < 0 || len < 0 || start > slen || len > slen - start) {
