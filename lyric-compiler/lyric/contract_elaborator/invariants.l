@@ -15,6 +15,10 @@
 //!
 //!    with the type's own visibility, so it is type-checked like any other
 //!    function and visible to exactly the packages that can construct `T`.
+//!    Beside it, `__lyric_sitechecked_T(__lyric_value, __lyric_site: String)`
+//!    makes the same checks and ends each message with the construction's
+//!    site (docs/70 §10.2).  `Lyric.Tir.Callsite` calls it at constructions;
+//!    public-boundary checks and packages built without it use the first.
 //!
 //! 2. The type checker records every construction of such a type — a
 //!    constructor call or a `.copy(...)` — keyed by span, with the checker
@@ -36,6 +40,11 @@ import Lyric.Fmt as Fmt
 /// The name of the construction checker synthesized for type `typeName`.
 pub func invariantCheckerName(typeName: in String): String {
   "__lyric_checked_" + typeName
+}
+
+/// The name of the checker of `typeName` that also reports where the value was constructed.
+pub func invariantSiteCheckerName(typeName: in String): String {
+  "__lyric_sitechecked_" + typeName
 }
 
 /// True when a record member list declares at least one `invariant:`.
@@ -89,6 +98,8 @@ func bareSelfField(e: in Expr): Expr {
 // `Self`.
 val checkedParam: String = "__lyric_value"
 
+val siteParam: String = "__lyric_site"
+
 pub func synthesizeInvariantCheckers(file: in SourceFile): SourceFile {
   val pkg = Fmt.pathStr(file.packageDecl.path)
   // Idempotent: a file some bridge already passed through here keeps its
@@ -108,19 +119,13 @@ pub func synthesizeInvariantCheckers(file: in SourceFile): SourceFile {
     val it = file.items[i]
     match it.kind {
       case IRecord(decl) -> if recordMembersHaveInvariant(decl.members) and not existing.containsKey(invariantCheckerName(decl.name)) {
-        added.add(
-          checkerItem(it, pkg, decl.name, decl.generics, recordFieldNames(decl.members), recordInvariants(decl.members))
-        )
+        addCheckers(added, it, pkg, decl.name, decl.generics, recordFieldNames(decl.members), recordInvariants(decl.members))
       }
       case IExposedRec(decl) -> if recordMembersHaveInvariant(decl.members) and not existing.containsKey(invariantCheckerName(decl.name)) {
-        added.add(
-          checkerItem(it, pkg, decl.name, decl.generics, recordFieldNames(decl.members), recordInvariants(decl.members))
-        )
+        addCheckers(added, it, pkg, decl.name, decl.generics, recordFieldNames(decl.members), recordInvariants(decl.members))
       }
       case IOpaque(decl) -> if opaqueMembersHaveInvariant(decl.members) and not existing.containsKey(invariantCheckerName(decl.name)) {
-        added.add(
-          checkerItem(it, pkg, decl.name, decl.generics, opaqueFieldNames(decl.members), opaqueInvariants(decl.members))
-        )
+        addCheckers(added, it, pkg, decl.name, decl.generics, opaqueFieldNames(decl.members), opaqueInvariants(decl.members))
       }
       case _ -> ()
     }
@@ -225,6 +230,37 @@ func selfTypeExpr(name: in String, generics: in Option[GenericParams], sp: in Sp
   }
 }
 
+// `assert(cond, "<message> (constructed at " + __lyric_site + ")")`.
+func mkSiteAssertCall(cond: in Expr, message: in String, sp: in Span): Statement {
+  val lit = { text: String -> mkExpr(ELiteral(lit = LString(text = text)), sp) }
+  val add = { l: Expr, r: Expr -> mkExpr(EBinop(op = BAdd, lhs = l, rhs = r), sp) }
+  val whole = add(add(lit(message + " (constructed at "), mkPath(siteParam, sp)), lit(")"))
+  val args: List[CallArg] = newList()
+  args.add(CAPositional(expr = runtimeCheckableConjuncts(cond, sp)))
+  args.add(CAPositional(expr = whole))
+  mkStmt(SExpr(expr = mkExpr(ECall(fn = mkPath("assert", sp), args = args), sp)), sp)
+}
+
+// The two checkers of one type.
+func addCheckers(
+  added: in List[Item],
+  typeItem: in Item,
+  pkg: in String,
+  name: in String,
+  generics: in Option[GenericParams],
+  fields: in List[String],
+  invariants: in List[InvariantClause],
+): Unit {
+  added.add(checkerItem(typeItem, pkg, name, generics, fields, invariants, false))
+  added.add(checkerItem(typeItem, pkg, name, generics, fields, invariants, true))
+}
+
+func stringTypeExpr(sp: in Span): TypeExpr {
+  val segs: List[String] = newList()
+  segs.add("String")
+  TypeExpr(kind = TRef(path = ModulePath(segments = segs, span = sp)), span = sp)
+}
+
 func checkerItem(
   typeItem: in Item,
   pkg: in String,
@@ -232,6 +268,7 @@ func checkerItem(
   generics: in Option[GenericParams],
   fields: in List[String],
   invariants: in List[InvariantClause],
+  atSite: in Bool,
 ): Item {
   val sp = typeItem.span
   val selfTy = selfTypeExpr(name, generics, sp)
@@ -249,6 +286,19 @@ func checkerItem(
       span = sp
     )
   )
+  if atSite {
+    params.add(
+      Param(
+        mode = PMIn,
+        modeExplicit = true,
+        name = siteParam,
+        ty = stringTypeExpr(sp),
+        dflt = noDflt,
+        annotations = noAnns,
+        span = sp
+      )
+    )
+  }
   val renames: Map[String, String] = newMap()
   // `self.<field>` names the same field as the bare name (#10442).
   renames.add("self", checkedParam)
@@ -263,7 +313,7 @@ func checkerItem(
     val inv = invariants[ii]
     val cond = substResult(inv.expr, "", renames)
     val message = "InvariantViolated: " + qualify(pkg, name) + " invariant " + Fmt.exprInline(0, inv.expr)
-    stmts.add(mkAssertCall(cond, message, inv.span))
+    stmts.add(if atSite { mkSiteAssertCall(cond, message, inv.span) } else { mkAssertCall(cond, message, inv.span) })
     ii = ii + 1
   }
   stmts.add(mkStmt(SExpr(expr = mkPath(checkedParam, sp)), sp))
@@ -275,7 +325,7 @@ func checkerItem(
     annotations = noAnns,
     visibility = typeItem.visibility,
     isAsync = false,
-    name = invariantCheckerName(name),
+    name = if atSite { invariantSiteCheckerName(name) } else { invariantCheckerName(name) },
     generics = generics,
     params = params,
     ret = Some(value = selfTy),

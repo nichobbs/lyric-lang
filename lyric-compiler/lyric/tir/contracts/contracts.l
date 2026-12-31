@@ -631,7 +631,7 @@ pub func elaborateFnWith(
   val exitPosts: List[TExpr] = newList()
   val exitMessages: List[String] = newList()
   match boundary {
-    case Some(b) -> if (d.isPublic or isBodyEntry) and not owner.contains("__lyric_checked_") {
+    case Some(b) -> if (d.isPublic or isBodyEntry) and not owner.contains("__lyric_checked_") and not owner.contains("__lyric_sitechecked_") {
       boundaryChecks(c, d, owner, b, entryChecks, exitPosts, exitMessages)
     }
     case None -> ()

@@ -839,6 +839,52 @@ for target in "${targets[@]}"; do
   fi
 done
 
+# A construction that breaks an invariant names where it was written (#10393).
+cat >> "$work/caller/src/money/money.l" <<'EOF2'
+
+pub record Positive {
+  v: Int
+  invariant: v > 0
+}
+EOF2
+cat > "$work/caller/src/app/app.l" <<'EOF2'
+package App
+
+import Std.Core
+import Money
+
+func main(): Int {
+  val p = Positive(v = 3)
+  println("v ${p.v}")
+  val q = Positive(v = 0)
+  return q.v
+}
+EOF2
+for target in "${targets[@]}"; do
+  rm -rf "$work/caller/bin"
+  if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+    echo "::error::construction-site build failed on --target $target" >&2
+    cat "$work/build.log" >&2
+    fail=1
+    continue
+  fi
+  set +e
+  case "$target" in
+    dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+    jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+    native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+  esac
+  status=$?
+  set -e
+  # App/app.l:9 is the `Positive(v = 0)` line of the program above.
+  if [[ $status -eq 0 ]] || ! grep -qx "v 3" "$work/run.log" ||
+    ! grep -q "InvariantViolated: Money.Positive invariant v > 0 (constructed at App/app.l:9:" "$work/run.log"; then
+    echo "::error::construction-site check on --target $target: expected the construction's line (exit $status)" >&2
+    cat "$work/run.log" >&2
+    fail=1
+  fi
+done
+
 # The same across a path dependency, which JVM and native compile from source into the consumer (native also as
 # separately compiled objects, where the entry points must be exported).  A dotnet path dependency is a built library,
 # which calls the callee as before.
@@ -921,6 +967,107 @@ for target in "${targets[@]}"; do
     if [[ $status -eq 0 ]] || ! grep -qx "ok 5" "$work/run.log" ||
       ! grep -q "PreconditionViolated: Lib.half requires n >= 0, declared at Lib/lib.l:4 (called at CallerDep/app.l:" "$work/run.log"; then
       echo "::error::path-dependency caller check ($mode) on --target $target: expected the caller's line (exit $status)" >&2
+      cat "$work/run.log" >&2
+      fail=1
+    fi
+  done
+done
+
+# An interface's `requires:` and `ensures:` may call a private helper of the interface's own package, which the
+# implementing package cannot name, on every target and through a built dependency (#9162).
+mkdir -p "$work/iface-dep/lib/src" "$work/iface-dep/app/src"
+cat > "$work/iface-dep/lib/lyric.toml" <<'EOF2'
+[package]
+name = "Lyric.IfaceLib"
+version = "0.1.0"
+
+[project]
+name = "Lyric.IfaceLib"
+
+[project.packages]
+"Iface" = "src/iface.l"
+EOF2
+cat > "$work/iface-dep/lib/src/iface.l" <<'EOF2'
+package Iface
+
+@pure
+func positive(n: Int): Bool {
+  n > 0
+}
+
+@pure
+func small(n: Int): Bool {
+  n < 100
+}
+
+pub interface Store {
+  func put(self: in Self, n: Int): Int
+    requires: positive(n)
+    ensures: small(result)
+}
+EOF2
+cat > "$work/iface-dep/app/lyric.toml" <<'EOF2'
+[package]
+name = "IfaceDep"
+version = "0.1.0"
+
+[project]
+name = "IfaceDep"
+output = "single"
+output_assembly = "IfaceDep.dll"
+
+[project.packages]
+"IfaceDep" = "src/app.l"
+
+[dependencies]
+"Lyric.IfaceLib" = { path = "../lib" }
+EOF2
+for case in "0:PreconditionViolated: IfaceDep.Counter.put requires positive(n)" \
+  "200:PostconditionViolated: IfaceDep.Counter.put ensures small(result)"; do
+  arg="${case%%:*}"
+  expected="${case#*:}"
+  cat > "$work/iface-dep/app/src/app.l" <<EOF2
+package IfaceDep
+
+import Std.Core
+import Iface
+
+record Counter {
+  base: Int
+}
+
+impl Store for Counter {
+  func put(self: in Counter, n: Int): Int {
+    self.base + n
+  }
+}
+
+func main(): Int {
+  val s: Store = Counter(base = 1)
+  println("ok \${s.put(2)}")
+  println("bad \${s.put($arg)}")
+  return 0
+}
+EOF2
+  for target in "${targets[@]}"; do
+    rm -rf "$work/iface-dep/app/bin"
+    if ! { "$lyric_bin" build --manifest "$work/iface-dep/lib/lyric.toml" &&
+      "$lyric_bin" build --manifest "$work/iface-dep/app/lyric.toml" --target "$target"; } >"$work/build.log" 2>&1; then
+      echo "::error::interface private-helper build failed on --target $target" >&2
+      cat "$work/build.log" >&2
+      fail=1
+      continue
+    fi
+    set +e
+    case "$target" in
+      dotnet) (cd "$work/iface-dep/app/bin" && dotnet exec IfaceDep.dll) >"$work/run.log" 2>&1 ;;
+      jvm) (cd "$work/iface-dep/app/bin" && java -jar IfaceDep.dll) >"$work/run.log" 2>&1 ;;
+      native) (cd "$work/iface-dep/app/bin" && ./IfaceDep.dll) >"$work/run.log" 2>&1 ;;
+    esac
+    status=$?
+    set -e
+    if [[ $status -eq 0 ]] || ! grep -qx "ok 3" "$work/run.log" || ! grep -qF "$expected" "$work/run.log"; then
+      echo "::error::interface private-helper check on --target $target: expected '$expected' (exit $status)" >&2
       cat "$work/run.log" >&2
       fail=1
     fi
