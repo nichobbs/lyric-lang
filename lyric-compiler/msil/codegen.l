@@ -22122,82 +22122,32 @@ func implTargetGenericsMsil(decl: in ImplDecl): List[String] {
   names
 }
 
-// Resolve the interface FQN for an `impl Iface for …` block.  A
-// single-segment name is first looked up in `cctx.externTypeNames`
-// (populated from `extern type` declarations and `import extern` selectors,
-// see `scanExternTypesMsil`); a hit means the user is implementing an
-// external .NET interface and we return the CLR FQN
-// (`System.IDisposable`) so `lowerMImpl` finds the right TypeRef row
-// instead of looking for `<pkg>.IDisposable` (D105).  Multi-segment
-// names are returned verbatim — they are either an explicit external FQN
-// or a cross-package native Lyric interface.
-//
-// A single-segment name that misses `externTypeNames` previously fell back
-// to a bare `pkgName + "." + segs[0]` guess — always qualifying under the
-// CONSUMER's own package, never the package that actually declares the
-// interface. `impl Clock for TestClock` where `Clock` is a `pub interface`
-// imported from another package therefore built an FQN like
-// `TestClock'sPkg.Clock`, which has no TypeDef/TypeRef row, and
-// `lowerMImpl` panicked with "MPImpl interface type '<pkg>.Clock' has no
-// TypeDef or TypeRef row" (#5512). `resolveTypeFqn` is the same scope-tiered
-// lookup (own package, then an imported package, then last-registered) that
-// every other cross-package type-name reference already goes through
-// (record construction, distinct-type factories, …) — this brings `impl`'s
-// interface-name resolution into agreement with the rest of the compiler,
-// keying off `decl.name`'s registration as a type-fqn candidate at
-// `IInterface` registration time (mirrored in `registerTypeFqnCandidate`
-// call at the `IInterface` case of the Pass 1 loop above).
+// The interface of the `impl` block `decl`: the FQN of the symbol the typed IR resolved it to (docs/70 2d),
+// which is the host type's own name for an external .NET interface (D105).
 func implIfaceNameMsil(cctx: in CodegenCtx, decl: in ImplDecl, pkgName: in String): String {
-  val segs = decl.iface.head.segments
-  // #6041: a Lyric interface genuinely in scope for `pkgName` always wins
-  // over an unrelated package's extern alias of the same bare name.
-  if segs.count == 1 and not hasLyricTypeCandidateInScope(cctx, pkgName, segs[0]) {
-    match mapGet(cctx.externTypeNames, segs[0]) {
-      case Some(clrFqn) -> clrFqn
-      case None -> resolveTypeFqn(cctx, pkgName, segs[0])
-    }
-  } else if segs.count == 1 {
-    resolveTypeFqn(cctx, pkgName, segs[0])
+  val fqn = headerFqnOf(cctx, headerImplOfMsil(cctx, decl, pkgName).iface)
+  if isExternIfaceFqnMsil(fqn) {
+    fqn.substring(externDefPathPrefixMsil().length, fqn.length - externDefPathPrefixMsil().length)
   } else {
-    // A qualified name is a declared type's own FQN, a host type's, or a name a package re-exports (`impl Web.Worker`, declared by
-    // `Web.Jobs` and re-exported by `Web` with `pub use`).  Only in the last case is it no registered candidate while its qualifier is a
-    // package this one imports: the interface is then the one the scope tiers pick for its last segment, as for a bare name.
-    val joined = joinSegsMsil(segs, ".")
-    val last = segs[segs.count - 1]
-    val qual = modulePathQualifier(segs)
-    val importsQualifier = match mapGet(cctx.pkgImports, pkgName) {
-      case Some(imps) -> imps.contains(qual)
-      case None -> false
-    }
-    match mapGet(cctx.typeFqnCandidates, last) {
-      case Some(cands) -> if importsQualifier and not cands.contains(joined) {
-        resolveTypeFqn(cctx, pkgName, last)
-      } else {
-        joined
-      }
-      case None -> joined
-    }
+    fqn
   }
 }
 
-// True iff the single-segment iface name resolves through
-// `cctx.externTypeNames` to an external .NET CLR FQN.  `Lyric.*` extern
-// targets (in-process Lyric packages re-exposed through `extern`) are NOT
-// external — they fall back to the normal Lyric TypeDef / cross-package
-// TypeRef path, matching how `scanExternTypesMsil` treats them (#1602).  #6041: a Lyric interface genuinely in
-// scope for `pkgName` always wins over an unrelated package's extern alias
-// of the same bare name — mirrors `implIfaceNameMsil`'s guard so the two
-// stay in agreement (a `False` here must never pair with an extern FQN
-// there, and vice versa).
+// `externTypeDefPath` in `headerFqnOf`'s dotted form.  `extern` is a keyword, so no package has this name.
+func externDefPathPrefixMsil(): String {
+  "extern."
+}
+
+func isExternIfaceFqnMsil(fqn: in String): Bool {
+  String.startsWith(fqn, externDefPathPrefixMsil())
+}
+
+// True iff the `impl` block `decl` implements an external .NET interface.  A `Lyric.*` extern target (an
+// in-process Lyric package re-exposed through `extern`) is not external: it takes the Lyric TypeDef / TypeRef
+// path (#1602).
 func implIfaceIsExternalClr(cctx: in CodegenCtx, decl: in ImplDecl, pkgName: in String): Bool {
-  val segs = decl.iface.head.segments
-  if segs.count != 1 or hasLyricTypeCandidateInScope(cctx, pkgName, segs[0]) {
-    return false
-  }
-  match mapGet(cctx.externTypeNames, segs[0]) {
-    case Some(clrFqn) -> not String.startsWith(clrFqn, "Lyric.")
-    case None -> false
-  }
+  val fqn = headerFqnOf(cctx, headerImplOfMsil(cctx, decl, pkgName).iface)
+  isExternIfaceFqnMsil(fqn) and not String.startsWith(fqn, externDefPathPrefixMsil() + "Lyric.")
 }
 
 // The interface's type arguments of the `impl` block `decl`, over the class type parameters of its target, for use with
