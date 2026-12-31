@@ -4245,24 +4245,20 @@ pub func pipeCheckFront(
       case None -> ()
     }
   }
-  // A target whose generic instantiations are distinct runtime types (MSIL,
-  // native) converts each value that flowed into a place of the same generic
-  // type over a supertype of its type argument (D211); the JVM erases the
-  // arguments and shares the value.
-  val covered = if opts.bindListLiteralTypes and tcRes.symbols.covariantSites.count > 0 {
-    applyCovariantSites(declFile, tcRes.symbols)
-  } else {
-    declFile
-  }
+  // The functions the check synthesized to render a structured value (D282)
+  // and to convert a covariant one (D211).  The typed IR calls them
+  // (`pipeTirSource` rewrites the sites it lowers), and the backends declare
+  // functions from these items, so they are added; the sites in `declFile`
+  // stay as written, since no backend lowers a body from it.
+  val withHelpers = addSynthesizedHelpers(
+    declFile,
+    tcRes.symbols,
+    opts.bindListLiteralTypes and tcRes.symbols.covariantSites.count > 0
+  )
   // `array[N, T]` (D167): bounds-checked indexing, `.length`, `.toSlice()`,
   // `for` over an array, copies on store and zero-filled declarations become
   // forms every backend lowers.
-  val checked = lowerArraySites(
-    lowerShowSites(covered, tcRes.symbols),
-    tcRes.symbols,
-    opts.primitiveArrays,
-    opts.arraysAsLists
-  )
+  val checked = lowerArraySites(withHelpers, tcRes.symbols, opts.primitiveArrays, opts.arraysAsLists)
 
   // V0001 and V0002 for the packages this file imports that a build holds an interface of (a dependency, or a
   // package built earlier in the same build) are decided per function, from the interface (docs/70 §10.3, D1184).
@@ -5884,6 +5880,43 @@ func callArgExprOf(arg: in CallArg): Expr {
     case CAPositional(x) -> x
     case CANamed(_, x, _) -> x
   }
+}
+
+/// `file` with the structural renderers (`SymbolTable.showHelpers`, when the
+/// check recorded any site) and, when `withCovariant`, the covariant
+/// conversion functions appended to its items.
+func addSynthesizedHelpers(file: in SourceFile, syms: in SymbolTable, withCovariant: in Bool): SourceFile {
+  val withShow = syms.showSites.count > 0
+  if not withShow and not withCovariant {
+    return file
+  }
+  val items: List[Item] = newList()
+  for it in file.items {
+    items.add(it)
+  }
+  if withCovariant {
+    for h in syms.covariantHelpers {
+      items.add(funcItem(h))
+    }
+  }
+  if withShow {
+    val have: Map[String, Bool] = newMap()
+    for h in syms.showHelpers {
+      if not have.containsKey(h.name) {
+        have.add(h.name, true)
+        items.add(funcItem(h))
+      }
+    }
+  }
+  SourceFile(
+    moduleDoc = file.moduleDoc,
+    files = file.files,
+    fileAnnotations = file.fileAnnotations,
+    packageDecl = file.packageDecl,
+    imports = file.imports,
+    items = items,
+    span = file.span
+  )
 }
 
 /// `file` with each value the type check recorded as flowing into a place of
