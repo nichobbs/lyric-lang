@@ -554,13 +554,11 @@ func tryBuildPropertyDriver(
   Ok(value = sb)
 }
 
-// `nativeMode` drops the try/catch isolation `--target native` cannot lower
-// (D-N-003: native has no unwinding — try/catch panics the codegen with
-// "not supported for --target native").  Each test calls straight through;
+// `nativeMode` has no per-test isolation.  Each test calls straight through;
 // a passing test prints its "ok" line and execution continues to the next,
 // but an assertion failure `panic`s the whole process immediately (no
-// "not ok" line, no summary) — the same "panics abort" model every other
-// native program already has.  N7.2.
+// "not ok" line, no summary).  N7.2.  Native `catch Bug` (D1584) can now
+// isolate tests; doing so is #10573.
 func synthesizeMain(
   tests: in List[TestSlot], skipped: in List[SkipSlot], filter: in Option[String], nativeMode: in Bool
 ): String {

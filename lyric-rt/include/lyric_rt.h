@@ -161,6 +161,17 @@ _Noreturn void lyric_panic_abort(const char* msg, const char* file, int32_t line
  * lyric_guard_note_lock/unlock are called by the mutex primitives so the
  * recovery can release what the abandoned frames held. */
 int32_t lyric_guarded_call(void* (*start)(void*), void* arg);
+
+/* A compiled `try` (D1584): lyric_try_enter pushes a recovery record and returns its jump buffer, which the
+ * compiled frame passes to `_setjmp`; lyric_try_exit pops it on every normal way out of the block; after a
+ * panic lyric_try_caught returns the panic's message (a fresh string) and frees the record.  The same rules
+ * as lyric_guarded_call apply to what a recovery runs and releases.  Not emitted for wasm32. */
+void* lyric_try_enter(void);
+void lyric_try_exit(void);
+/* For `finally` under a panic: lyric_try_take keeps the recovered panic (after the recovery, before anything
+ * else runs), and lyric_try_rethrow raises it again. */
+void* lyric_try_take(void);
+_Noreturn void lyric_try_rethrow(void* held);
 void* lyric_guard_shadow_enter(void);
 void lyric_guard_shadow_leave(void* saved);
 void lyric_guard_note_lock(void* m);
@@ -185,6 +196,7 @@ LyricString* lyric_string_from_literal(const uint8_t* data, int64_t len);
 
 /* The message of the last panic this thread recovered in lyric_guarded_call. */
 LyricString* lyric_guarded_message(void);
+LyricString* lyric_try_caught(void);
 
 /* Panic trap (Std.PanicTrapHost, D608): `Std.Testing.assertPanics` on native.
  * lyric_panic_trap_enter forks like fork(2): 0 in the child (its panics now

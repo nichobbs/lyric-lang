@@ -158,6 +158,8 @@ pub func readBytes(path: in String): Result[slice[Byte], FsError]
 
 Here the `try`/`catch Bug` is the translation boundary between .NET BCL semantics (which may raise arbitrary exceptions) and Lyric semantics (which uses `Result` for recoverable errors). The wrapper converts any unexpected failure into an `IoError`. Callers of `readBytes` deal with a typed `Result`, not with the possibility of a BCL exception leaking through. This pattern appears in Example 8 of the worked examples.
 
+On `--target native` there is no exception unwinding: a `try` block recovers a panic with a jump back to the `catch`, so the abandoned calls run none of their `defer` blocks and leak what they referenced. `finally` still runs. On wasm32 nothing is recovered.
+
 The compiler emits a warning on `catch Bug` outside of recognised boundary contexts. If you find yourself catching bugs in the middle of application logic, the right response is usually to ask why the bug was raised — either the contract is wrong, the input validation is missing, or the code has a genuine defect.
 
 **`unwrapResult`** asserts that a `Result` is `Ok`, raising a bug if it is `Err`:

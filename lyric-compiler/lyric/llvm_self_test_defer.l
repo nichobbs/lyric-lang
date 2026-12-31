@@ -6,7 +6,7 @@
 //! stdout-observation tests below), runs the binary, and asserts its exit
 //! code / stdout.
 //!
-//! Native has no try/finally (D-N-003: no unwinding), so `defer` cannot
+//! Native has no unwinding (D-N-003), so `defer` cannot
 //! lean on the msil/jvm `try { rest } finally { D }` recursive lowering.
 //! Instead, each lexical scope gets its own list of pending deferred
 //! blocks (mirroring the existing ARC scope-exit stack exactly), run in
@@ -222,8 +222,8 @@ test "defer with a String-typed capture is leak-free under ASan" {
 
 // D-N-003: a `defer` registered before a `panic` does NOT run -- `panic`
 // aborts the process immediately with no scope-exit event. This is not an
-// oversight; it is the same "panics abort, no unwinding" model every other
-// native construct already has (D-N-018's test-runner precedent). Verified
+// oversight: native does not unwind (D-N-003), and a recovered panic (D1584)
+// runs no `defer` on the frames it abandons. Verified
 // directly rather than left as an unverified claim: the deferred block
 // would print a marker if it ran, and the process aborts with a nonzero
 // exit code either way.

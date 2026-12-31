@@ -236,10 +236,16 @@ for t in \
   lyric-stdlib/tests/json_native_tests.l \
   lyric-stdlib/tests/json_value_tests.l \
   lyric-stdlib/tests/annotation_meta_native_tests.l \
-  lyric-stdlib/tests/linalg_tests.l ; do
+  lyric-stdlib/tests/linalg_tests.l \
+  lyric-stdlib/tests/try_catch_tests.l ; do
   echo "=== $t (--target native) ==="
   "$lyric_bin" test --target native "$t"
 done
+# The libraries that isolate handler panics with `catch Bug` (D1584).
+"$lyric_bin" test --target native --manifest lyric-health/lyric.toml
+"$lyric_bin" test --target native --manifest lyric-mcp/lyric.toml
+# D1584: native `catch` names only Bug or Exception.
+LYRIC_BIN="$lyric_bin" bash scripts/ci/native-catch-type-e2e.sh
 # Std.Format on native (a program, not a test module).
 "$lyric_bin" run --target native lyric-stdlib/tests/format_tests.l
 # A library may name its own packages under `Std.` (lyric-logging's `Std.Logging`).

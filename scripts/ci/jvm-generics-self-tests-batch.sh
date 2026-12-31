@@ -226,6 +226,10 @@ for t in \
   "$lyric_bin" test --target jvm "$t"
   ran="$ran $t"
 done
+# `try`/`catch Bug`/`finally`, whose native lowering (D1584) must behave as this one does.
+echo "=== lyric-stdlib/tests/try_catch_tests.l ==="
+"$lyric_bin" test --target jvm lyric-stdlib/tests/try_catch_tests.l
+ran="$ran lyric-stdlib/tests/try_catch_tests.l"
 # Stdlib suites written as programs (`func main`) rather than `@test_module`s:
 # Std.Encoding's `Option[slice[Byte]]` specialisation (a VerifyError until
 # #8441) and Std.Xml (once thought not to compile on the JVM), #7511.

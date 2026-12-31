@@ -6228,6 +6228,19 @@ func freshFnCtx(mod: in Ctx, pkg: in String, retTy: in NType): Ctx {
   )
 }
 
+/// The C library's `_setjmp`, which a compiled `try` calls itself (the frame that called it must still be live
+/// when `longjmp` comes back).  Unused, and so never linked, on wasm32.  MSVC's takes a second, frame argument.
+func setjmpDecl(triple: in String): NFunc {
+  val tys: List[NType] = newList()
+  tys.add(NPtr(pointee = NI8))
+  if triple.contains("windows") {
+    tys.add(NPtr(pointee = NI8))
+  }
+  val attrs: List[String] = newList()
+  attrs.add("returns_twice")
+  mkDeclN("_setjmp", NI32, tys).copy(attributes = attrs)
+}
+
 /// The fixed lyric-rt declarations every module carries.
 func runtimeDecls(): List[NFunc] {
   val decls: List[NFunc] = newList()
@@ -6238,6 +6251,11 @@ func runtimeDecls(): List[NFunc] {
   decls.add(mkDecl3("lyric_panic_msg", NVoid, NPtr(pointee = NI8), NPtr(pointee = NI8), NI32))
   val noParams: List[NType] = newList()
   decls.add(mkDeclN("lyric_guard_shadow_enter", NPtr(pointee = NI8), noParams))
+  decls.add(mkDeclN("lyric_try_enter", NPtr(pointee = NI8), noParams))
+  decls.add(mkDeclN("lyric_try_exit", NVoid, noParams))
+  decls.add(mkDeclN("lyric_try_caught", lyricStringNType(), noParams))
+  decls.add(mkDeclN("lyric_try_take", NPtr(pointee = NI8), noParams))
+  decls.add(mkDecl1("lyric_try_rethrow", NVoid, NPtr(pointee = NI8)))
   decls.add(mkDecl1("lyric_guard_shadow_leave", NVoid, NPtr(pointee = NI8)))
   decls.add(mkDecl2("lyric_string_concat", sTy, sTy, sTy))
   decls.add(mkDecl1("lyric_string_len", NI64, sTy))
@@ -9004,6 +9022,7 @@ func lowerWithTuples(
     val env = LlvmTir.TirLowerEnv(
       fnNames = maps.fnNames,
       panicFile = ctx.mainPkg,
+      target = ctx.abiTriple,
       recs = maps.recs,
       unions = maps.unions,
       cases = maps.cases,
@@ -9357,6 +9376,16 @@ func findTirDecl(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Fu
   decl
 }
 
+/// `declared` followed by those of `lowered` it lacks.
+func withBodyAttrs(declared: in List[String], lowered: in List[String]): List[String] {
+  for a in lowered {
+    if not declared.contains(a) {
+      declared.add(a)
+    }
+  }
+  declared
+}
+
 /// The attributes of the LLVM function `fn` lowers to, an `async` one a coroutine.
 func fnAttrs(ctx: in Ctx, fn: in FunctionDecl): List[String] {
   val attrs: List[String] = newList()
@@ -9622,7 +9651,8 @@ func tirTry(ctx: in Ctx, u: in CodegenUnit, maps: in TirUnitMaps, fn: in Functio
               isPublic = isPublicFn(ctx, u.pkgName, fn),
               isExtern = false,
               body = l.fn.body,
-              attributes = fnAttrs(ctx, fn)
+              // The declaration's, and what the body itself needs (`optnone` for a `try`).
+              attributes = withBodyAttrs(fnAttrs(ctx, fn), l.fn.attributes)
             )
           )
         }
@@ -9949,6 +9979,7 @@ pub func codegenNativeBundle(
   }
   var di = 0
   val rtDecls = runtimeDecls()
+  rtDecls.add(setjmpDecl(triple))
   while di < rtDecls.count {
     if not declaredExterns.containsKey(rtDecls[di].name) {
       externDecls.add(rtDecls[di])

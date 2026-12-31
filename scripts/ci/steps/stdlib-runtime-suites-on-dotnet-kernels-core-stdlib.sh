@@ -24,6 +24,7 @@ for suite in \
   echo "--- lyric run lyric-stdlib/tests/$suite.l"
   "$lyric_bin" run "lyric-stdlib/tests/$suite.l"
 done
+"$lyric_bin" test lyric-stdlib/tests/try_catch_tests.l
 bash scripts/ci/console-stdin-test.sh "$lyric_bin"
 bash scripts/ci/console-readline-test.sh "$lyric_bin"
 bash scripts/ci/console-stdout-bytes-test.sh "$lyric_bin"
