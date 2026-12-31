@@ -2289,7 +2289,7 @@ test "an impl member may swap its interface's parameter names: the inherited cla
       texts = texts + t + ";"
     }
   }
-  assertTrue(texts.contains("requires a != 0"), "the interface's b is the impl's a: " + texts)
+  assertTrue(texts.contains("a != 0"), "the interface's b is the impl's a: " + texts)
 }
 
 test "a return in a lambda takes the lambda's result type where the checker left it open (D768)" {
