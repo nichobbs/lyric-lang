@@ -2015,9 +2015,12 @@ declared return type) and must be `Bool`; otherwise it is **T0132**. A call in a
 Lyric function not marked `@pure` is **T0133**. `@pure` is trusted, not
 verified: the compiler does not inspect the callee's body. Built-in members
 (`xs.count`, `s.length`) are not calls. A function, record method, `impl`
-method or protected `func` is pure when it carries `@pure`; an interface
-method signature cannot carry annotations, so a call dispatched through an
-interface is never pure (#7410). A compiled package records `@pure` on its
+method or protected `func` is pure when it carries `@pure`; a call dispatched
+through an interface is pure when the interface's method signature carries it,
+and every implementation of that method must then carry it too (**T0192**,
+#7410). In an interface method's clauses `self` is the interface, so
+`self.m()`, or a bare `m()` naming one of its methods, calls the
+implementation's `m`, which the interface must declare `@pure` (#10566). A compiled package records `@pure` on its
 functions and record methods in its package interface, so a consumer's
 clauses may call them; an `impl` method restored from another package is
 seen through its interface's signature and is not. The allocation, mutation

@@ -11,6 +11,7 @@ func limit(): Int {
 }
 
 interface L {
+  @pure
   func limit(self: in Self): Int
   func get(self: in Self): Int
     ensures: result >= limit()
@@ -21,6 +22,7 @@ record R {
 }
 
 impl L for R {
+  @pure
   func limit(self: in R): Int {
     100
   }
