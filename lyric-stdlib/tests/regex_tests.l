@@ -83,6 +83,18 @@ func testCompileWithTimeoutSmoke(): Unit {
 }
 
 // ─── errorMessage ────────────────────────────────────────────────────────────
+/// A pattern that backtracks exponentially is reported as a time-out on every target.
+func testCatastrophicBacktrackingTimesOut(): Unit {
+  val r = Re.compileWithTimeout("^(.*x){20}$", 0.2)
+  match Re.tryIsMatch(r, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx!") {
+    case Ok(_) -> assertTrue(false, "the match should not finish in 200ms")
+    case Err(e) -> match e {
+      case TimedOut(_) -> ()
+      case InvalidPattern(_) -> assertTrue(false, "a time-out is not an invalid pattern")
+    }
+  }
+}
+
 func testErrorMessageTimedOut(): Unit {
   val msg = Re.errorMessage(TimedOut(message = "engine ran too long"))
   assertTrue(msg == "regex match timed out: engine ran too long", "TimedOut renders")
@@ -155,6 +167,7 @@ func main(): Unit {
   testReplaceAll()
   testTryReplaceSuccess()
   testCompileWithTimeoutSmoke()
+  testCatastrophicBacktrackingTimesOut()
   testErrorMessageTimedOut()
   testErrorMessageInvalidPattern()
   testReDoSTimeoutFires()

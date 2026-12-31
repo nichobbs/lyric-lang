@@ -571,6 +571,11 @@ int32_t lyric_char_is_letter(int32_t cp) {
     return cat >= CAT_LU && cat <= CAT_LO;
 }
 
+int32_t lyric_char_category(int32_t cp) {
+    int cat = cp_category(cp);
+    return cat == CAT_NONE ? 29 : cat;
+}
+
 int32_t lyric_char_is_digit(int32_t cp) {
     return cp_category(cp) == CAT_ND;
 }
