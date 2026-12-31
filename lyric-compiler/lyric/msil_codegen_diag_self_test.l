@@ -614,8 +614,6 @@ test "T0275: a member of a host result with no Lyric type is a coded error, not 
     "func main(): Unit {\n" +
     "  HostTask.FromResult(41).Wait()\n" +
     "}\n"
-  val diags: List[Diagnostic] = newList()
-  val ok = compileDiag("T0275Bad", src, diags)
-  assertTrue(not ok, "the build fails")
-  assertDiagAt(diags, "T0275", 6, 3, "a generic method's result")
+  // The bridge's coded abort, as for `T0119` and `T0245`; `Lyric.Emitter` contains it as a diagnostic.
+  assertPanicsWith("a generic method's result", "error[T0275] 6:3", { -> val _ = compiles("T0275Bad", src) })
 }
