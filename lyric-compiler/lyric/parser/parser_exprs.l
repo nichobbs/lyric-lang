@@ -2666,7 +2666,7 @@ func parseStatementInner(st: inout ParseState): Statement {
 
 // parseStatementLeadExpr: parse an expression statement's leading
 // expression, correctly distinguishing a bare `(x) -> rhs` `SRule` (a
-// "stub-builder rule" — see weaver.l/wire_expand.l/alias_rewriter.l, which
+// "stub-builder rule" — see weaver.l/wire_expand.l, which
 // synthesize and re-parse this shape internally) from the bare-
 // parenthesised-lambda-literal reinterpretation (#4748/#5646/#5667).
 //
