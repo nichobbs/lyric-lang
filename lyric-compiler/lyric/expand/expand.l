@@ -45,17 +45,28 @@ pub func generatedSpanKey(sp: in Span): String {
   spanKey(sp)
 }
 
+/// How many generated spans this process has made.  It is the one place a `Span.gen` is assigned, so no two generated
+/// nodes share one, whichever pass, `origins` map or package made them (D1707).
+val generatedSpanCount: List[Int] = newList()
+
+func nextGen(): Int {
+  if generatedSpanCount.count == 0 {
+    generatedSpanCount.add(0)
+  }
+  generatedSpanCount[0] = generatedSpanCount[0] + 1
+  generatedSpanCount[0]
+}
+
 /// A span for a node generated because of the declaration at `cause`; records `cause` as its origin.  The node has the
 /// cause's positions and a `gen` number of its own (D1707).  With `keepSourceLines` a node that has a source position
 /// of its own (advice copied from an aspect) keeps that position, and a node without one takes the cause's line with
 /// column 0, which `isGeneratedSpan` reads as "no line-table row".  Without it every node takes the cause's position.
-/// The `origins` map is shared by a build's packages and gains one entry per span, so its count numbers them uniquely.
 func freshSpan(like: in Span, cause: in Span, origins: in Map[String, Span], keepSourceLines: in Bool): Span {
   val own = keepSourceLines and like.startPos.line > 0
   val src = if own { like } else { cause }
   val col = if keepSourceLines and not own { 0 } else { src.startPos.column }
   val start = src.startPos.copy(column = col)
-  val sp = Span(startPos = start, endPos = src.endPos, gen = origins.count + 1)
+  val sp = Span(startPos = start, endPos = src.endPos, gen = nextGen())
   origins.add(spanKey(sp), cause)
   sp
 }

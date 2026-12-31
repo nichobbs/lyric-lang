@@ -329,7 +329,7 @@ func bindPointerClosure(e: in Expr, fn: in Expr, args: in List[CallArg], retTe: 
   }
   val pte = match paramTe { case Some(t) -> t; case None -> return e }
   val wsp = syntheticSpan(e.span)
-  val name = "__lyric_bp_" + toString(e.span.startPos.offset) + "_" + toString(e.span.endPos.offset)
+  val name = "__lyric_bp_" + spanTag(e.span)
   val params: List[TypeExpr] = newList()
   params.add(pte)
   val fnTy = TypeExpr(kind = TFunction(parameters = params, retTy = retTe), span = wsp)
@@ -405,7 +405,7 @@ func checkedIndex(recv: in Expr, idx: in Expr, site: in ArrayIndexSite, sp: in S
   if site.elide {
     return callOf(arrayUncheckedIntrinsic(), oneExpr(if site.wide { method0(i, "toInt", wsp) } else { i }), wsp)
   }
-  val name = "__lyric_ai_" + toString(sp.startPos.offset) + "_" + toString(sp.endPos.offset)
+  val name = "__lyric_ai_" + spanTag(sp)
   val stmts: List[Statement] = newList()
   val idxTy = if site.wide { primTypeExpr("Long", wsp) } else { intTypeExpr(wsp) }
   stmts.add(typedLocal(name, Some(value = idxTy), i, wsp))
@@ -501,7 +501,7 @@ func copyOf(inner: in Expr, site: in ArraySite, sp: in Span): Expr {
     // nothing else does (a distinct type's `from` argument).
     case Some(t) -> if isListLiteral(inner) {
       val wsp = syntheticSpan(sp)
-      val name = "__lyric_alit_" + toString(sp.startPos.offset) + "_" + toString(sp.endPos.offset)
+      val name = "__lyric_alit_" + spanTag(sp)
       val stmts: List[Statement] = newList()
       stmts.add(typedLocal(name, Some(value = t), copyLiteralElements(inner, site.elemType), wsp))
       stmts.add(mkStmt(SExpr(expr = localRef(name, wsp)), wsp))
@@ -574,7 +574,7 @@ func listTypeOf(elem: in TypeExpr, sp: in Span): TypeExpr {
 //     out.toArray() }
 func toSliceOf(recv: in Expr, site: in ArraySite, sp: in Span, handles: in Bool): Expr {
   val wsp = syntheticSpan(sp)
-  val base = "__lyric_ts_" + toString(sp.startPos.offset) + "_" + toString(sp.endPos.offset)
+  val base = "__lyric_ts_" + spanTag(sp)
   val aName = base + "_a"
   val oName = base + "_o"
   val iName = base + "_i"
@@ -802,7 +802,7 @@ func hoistTargetIndexes(target: in Expr, base: in String, stmts: in List[Stateme
 /// last being the write itself at `sp`.
 func bufferWriteStmts(target: in Expr, op: in AssignOp, value: in Expr, w: in BufferWrite, sp: in Span): List[Statement] {
   val wsp = syntheticSpan(sp)
-  val base = "__lyric_bw_" + toString(sp.startPos.offset) + "_" + toString(sp.endPos.offset)
+  val base = "__lyric_bw_" + spanTag(sp)
   val stmts: List[Statement] = newList()
   var tgt = target
   var v = value
@@ -878,7 +878,7 @@ func forOverArray(
   handles: in Bool,
 ): Statement {
   val wsp = syntheticSpan(s.span)
-  val base = "__lyric_fa_" + toString(s.span.startPos.offset) + "_" + toString(s.span.endPos.offset)
+  val base = "__lyric_fa_" + spanTag(s.span)
   val aName = base + "_a"
   val iName = base + "_i"
   val stmts: List[Statement] = newList()
@@ -929,7 +929,7 @@ func rewriteHandleLocal(s: in Statement): Statement {
             case ECall(fn, args) -> match fn.kind {
               case EMember(list, member) -> if args.count == 0 and member == bufferFromListMember() {
                 val wsp = syntheticSpan(s.span)
-                val name = "__lyric_bl_" + toString(s.span.startPos.offset) + "_" + toString(s.span.endPos.offset)
+                val name = "__lyric_bl_" + spanTag(s.span)
                 val stmts: List[Statement] = newList()
                 stmts.add(
                   typedLocal(
@@ -1098,7 +1098,7 @@ func arrayShapeOf(te: in TypeExpr): Option[ArrayShape] {
 //   { val l: List[T] = newList(); var i = 0; while i < N { l.add(z); i = i + 1 }; l }
 func fillList(arr: in ArrayShape, z: in Expr, sp: in Span): Expr {
   val wsp = syntheticSpan(sp)
-  val base = "__lyric_af_" + toString(sp.startPos.offset) + "_" + toString(sp.endPos.offset) + "_" +
+  val base = "__lyric_af_" + spanTag(sp) + "_" +
     toString(arrayDepth(arr.elem))
   val lName = base + "_l"
   val iName = base + "_i"
@@ -1158,7 +1158,7 @@ func copyList(arr: in ArrayShape, a: in Expr, keepPrimitive: in Bool, sp: in Spa
 // other handle has been dropped: one copy more than native, never a wrong one.
 func shareHandle(arr: in ArrayShape, h: in Expr, sp: in Span): Expr {
   val wsp = syntheticSpan(sp)
-  val base = "__lyric_ac_" + toString(sp.startPos.offset) + "_" + toString(sp.endPos.offset) + "_" +
+  val base = "__lyric_ac_" + spanTag(sp) + "_" +
     toString(arrayDepth(arr.elem))
   val sName = base + "_s"
   val dName = base + "_d"
@@ -1200,7 +1200,7 @@ func ifThen(cond: in Expr, thenStmts: in List[Statement], sp: in Span): Statemen
 // with each element of a nested array copied in turn.
 func copyItems(arr: in ArrayShape, a: in Expr, keepPrimitive: in Bool, sp: in Span): Expr {
   val wsp = syntheticSpan(sp)
-  val base = "__lyric_ac_" + toString(sp.startPos.offset) + "_" + toString(sp.endPos.offset) + "_" +
+  val base = "__lyric_ac_" + spanTag(sp) + "_" +
     toString(arrayDepth(arr.elem))
   val sName = base + "_s"
   val dName = base + "_d"
