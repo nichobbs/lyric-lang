@@ -1638,7 +1638,7 @@ test "the type-spelled keys of a format 17 interface are read as this format's k
       }
       val all = Str.join(" ", keys.toArray())
       assertEqual(all, "L::Box L::Box::same(_,_) L::f(_,_)", "keys")
-      assertEqual(spellings, "<><Option[Self]>", "where the member wrote Self")
+      assertEqual(spellings, "<Box><Option[Self]><(Int,Int)->Unit><List[Int]>", "the written parameter types")
       assertEqual(back.linkage[0].entries[0].key, "L::f(_)", "linkage key")
     }
   }

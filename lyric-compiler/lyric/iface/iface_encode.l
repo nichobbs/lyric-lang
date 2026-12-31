@@ -620,10 +620,10 @@ func upgradeDeclKey(d: in IfDecl): IfDecl {
   }
   segs.removeAt(0)
   val path = DefPath(pkg = d.path.pkg, segments = segs)
-  val last = d.path.segments[d.path.segments.count - 1]
-  val spelled = keyParamSpellings(last, keyParamsOpen(last))
-  if keyParamsOpen(last) != 0 {
-    d.copy(path = path, attrs = d.attrs.copy(paramSpellings = spelled))
+  val prior = Str.split(defPathKey(d.path), "::")
+  val at = prior.length - 1
+  if keySegmentHasParams(prior, at) and keyParamsOpen(prior[at]) != 0 {
+    d.copy(path = path, attrs = d.attrs.copy(paramSpellings = keyParamSpellings(prior[at], keyParamsOpen(prior[at]))))
   } else {
     d.copy(path = path)
   }

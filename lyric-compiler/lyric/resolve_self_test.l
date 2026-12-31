@@ -10,6 +10,7 @@ package Lyric.ResolveSelfTest
 import Std.Core
 import Std.Collections
 import Std.Testing
+import Std.String as Str
 import Lyric.PackageMerge as PM
 import Lyric.Lexer
 import Lyric.Parser

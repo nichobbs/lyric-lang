@@ -298,7 +298,7 @@ pub func keyParamsOpen(segment: in String): Int {
 
 /// Whether segment `i` of a key lists a function's parameters: not an impl's target or `$impl(..)` segment, and not a
 /// synthesised function, whose key still spells types.
-func keySegmentHasParams(segments: in slice[String], i: in Int): Bool {
+pub func keySegmentHasParams(segments: in slice[String], i: in Int): Bool {
   val s = segments[i]
   not Str.startsWith(s, "$impl(") and not Str.startsWith(s, "__lyric_") and
     not (i + 1 < segments.length and Str.startsWith(segments[i + 1], "$impl("))
