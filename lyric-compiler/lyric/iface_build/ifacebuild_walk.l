@@ -15,7 +15,7 @@ import Std.Core
 import Std.Collections
 import Std.String as Str
 import Lyric.Lexer
-import Lyric.CallsiteExpand.{preName, bodyName}
+import Lyric.CallsiteExpand.{preName, bodyName, ifacePrePrefix}
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr, TSymEntry}
@@ -1254,7 +1254,7 @@ func recordableBodies(it: in DefPathInterner, bodies: in Map[String, IfBody]): M
 pub val hiddenExportRounds: Int = 64
 
 func isCallsiteEntry(name: in String): Bool {
-  name.startsWith(preName("")) or name.startsWith(bodyName("")) or name.startsWith("__lyric_ipre_")
+  name.startsWith(preName("")) or name.startsWith(bodyName("")) or name.startsWith(ifacePrePrefix)
 }
 
 // The private functions and `val`s a consumer evaluates: those a carried body, default or generic contract
