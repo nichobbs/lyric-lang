@@ -726,237 +726,6 @@ func arrayTypedOrSelf(originals: in Map[String, SourceFile], f: in SourceFile): 
   }
 }
 
-// The TRANSITIVE closure of package names `file` can reach through imports —
-// its own imports, then each of THOSE packages' own imports, and so on —
-// not just its direct ones (#7357). A file that writes `import Std.Time`
-// but never `import Std.TimeHost` (the package that actually declares
-// `extern type Instant`) still sees `Instant` through `Std.Time`'s own
-// re-export; `Std.TimeHost` must count as "wanted" too, or the bare-key
-// lookup below never finds it. Each newly-discovered package is visited
-// exactly once (via `wanted` itself doubling as the visited-set), so an
-// import cycle between packages can never loop this.
-func transitiveWantedPkgs(file: in SourceFile, pkgImportNames: in Map[String, List[String]]): Map[String, Bool] {
-  val wanted: Map[String, Bool] = newMap()
-  val queue: List[String] = newList()
-  var ii = 0
-  while ii < file.imports.count {
-    val dn = dottedPath(file.imports[ii].path)
-    if not wanted.containsKey(dn) {
-      wanted.add(dn, true)
-      queue.add(dn)
-    }
-    ii = ii + 1
-  }
-  // A restored dependency's source keeps no imports; its contract's
-  // are recorded under its own name.  Without them its signatures resolved a
-  // bare imported type (`JsonValue` from `Std.JsonValue`, in a codec the
-  // plugin expander generated) to the package itself, a class the producer's
-  // JAR does not have (`NoSuchMethodError`, #8667).  For a project file the
-  // list is its own imports again.
-  match mapGet(pkgImportNames, dottedPath(file.packageDecl.path)) {
-    case Some(own) -> {
-      for dn in own {
-        if not wanted.containsKey(dn) {
-          wanted.add(dn, true)
-          queue.add(dn)
-        }
-      }
-    }
-    case None -> ()
-  }
-  var qi = 0
-  while qi < queue.count {
-    match mapGet(pkgImportNames, queue[qi]) {
-      case Some(theirImports) -> {
-        var k = 0
-        while k < theirImports.count {
-          if not wanted.containsKey(theirImports[k]) {
-            wanted.add(theirImports[k], true)
-            queue.add(theirImports[k])
-          }
-          k = k + 1
-        }
-      }
-      case None -> ()
-    }
-    qi = qi + 1
-  }
-  wanted
-}
-
-// `file` with an import declaration for each dotted package name in `names`
-// that it does not already import.
-func withRestoredImports(file: in SourceFile, names: in List[String]): SourceFile {
-  val imports: List[ImportDecl] = newList()
-  val seen: Map[String, Bool] = newMap()
-  for imp in file.imports {
-    imports.add(imp)
-    seen.add(dottedPath(imp.path), true)
-  }
-  for n in names {
-    if seen.containsKey(n) {
-      continue
-    }
-    seen.add(n, true)
-    val segs: List[String] = newList()
-    for seg in Str.split(n, ".") {
-      segs.add(seg)
-    }
-    imports.add(
-      ImportDecl(
-        path = ModulePath(segments = segs, span = file.span),
-        selector = None,
-        asAlias = None,
-        isPubUse = false,
-        isExtern = false,
-        span = file.span
-      )
-    )
-  }
-  file.copy(imports = imports)
-}
-
-// The origin-scope markers `collectOriginScopeMarkers` records from a source
-// file's imports, from a restored package's recorded import lists instead:
-// `~import~<Pkg>` for each import and `~wimport~<Pkg>` for each whole one.
-func addRestoredImportMarkersJvm(into: in Map[String, String], imports: in List[String], whole: in List[String]): Unit {
-  for dn in imports {
-    if not into.containsKey("~import~" + dn) {
-      into.add("~import~" + dn, dn)
-    }
-  }
-  for dn in whole {
-    if not into.containsKey("~wimport~" + dn) {
-      into.add("~wimport~" + dn, dn)
-    }
-  }
-}
-
-func externSeedForFile(
-  file: in SourceFile,
-  extPkgNames: in List[String],
-  extPkgMaps: in List[Map[String, String]],
-  pkgImportNames: in Map[String, List[String]],
-): Map[String, String] {
-  val seed: Map[String, String] = newMap()
-  // Build the file's TRANSITIVE import closure once, then make a single
-  // pass over the package list — O(imports + packages) instead of the
-  // previous O(imports × packages) nested scan (#4667).
-  val wanted = transitiveWantedPkgs(file, pkgImportNames)
-  var pi = 0
-  while pi < extPkgNames.count {
-    val isWanted = wanted.containsKey(extPkgNames[pi])
-    for k in mapKeys(extPkgMaps[pi]) {
-      match mapGet(extPkgMaps[pi], k) {
-        case Some(v) -> {
-          // Bare short-name key: only from packages `file` DIRECTLY imports
-          // (own-package/import shadowing stays scoped to what `file` can
-          // plausibly mean by an unqualified name — `ownAwareExternTypes`
-          // (06_items.l) layers the caller's own colliding local type over
-          // this, #5976).
-          if isWanted and not extPkgMaps[pi].containsKey(privateTypeNameKey(k)) {
-            if not seed.containsKey(k) {
-              seed.add(k, v)
-            }
-          }
-          // Package-qualified key (`<owningPkgDotted>.<shortName>`) is seeded
-          // BUNDLE-WIDE, regardless of `isWanted`: a multi-segment `TRef`/
-          // `EPath` — the flattened form `Lyric.AliasRewriter` produces for
-          // `import X as Y` + `Y.Type` — names its owning package
-          // explicitly and can never legitimately mean a local type, so
-          // scoping it to `file`'s own direct imports serves no shadowing
-          // purpose and only creates blind spots. Without this, an extern
-          // type reachable ONLY via an intermediate package's re-exported
-          // function signature (`Std.RegexSafe.tryCompile(): Result[
-          // Std.RegexHost.Regex, RegexError]`, consumed by a file that
-          // imports `Std.RegexSafe` but never `Std.RegexHost` directly)
-          // resolves through neither the bare key (not wanted) nor the
-          // qualified key (also gated on wanted) at the match-bind site
-          // (`resolveConcreteTypeExpr`), falling back
-          // to "user type in my own package" — `NoClassDefFoundError` at
-          // class-load (regex_safe_tests.l JVM, #5976 follow-up). Mirrors
-          // the bundle-wide qualified-key constructor registry for
-          // plain declared types; extern types had no equivalent fallback.
-          val qualKey = extPkgNames[pi] + "." + k
-          if not seed.containsKey(qualKey) {
-            seed.add(qualKey, v)
-          }
-        }
-        case None -> ()
-      }
-    }
-    pi = pi + 1
-  }
-  // A private name is bare only where no exported one claims it: the declaring package's own files resolve it either way.
-  var qi = 0
-  while qi < extPkgNames.count {
-    if wanted.containsKey(extPkgNames[qi]) {
-      for k in mapKeys(extPkgMaps[qi]) {
-        match mapGet(extPkgMaps[qi], k) {
-          case Some(v) -> if not seed.containsKey(k) { seed.add(k, v) }
-          case None -> ()
-        }
-      }
-    }
-    qi = qi + 1
-  }
-  seed
-}
-
-// A cache key for `externSeedForFileCached`: `externSeedForFile`'s result
-// depends only on `file.imports` (given a fixed `extPkgNames`/`extPkgMaps`/
-// `pkgImportNames` triple — `transitiveWantedPkgs` walks nothing else), so
-// the file's own import-dotted-path list, in declaration order, is a sound
-// cache key: two files with the identical import list always produce the
-// identical seed, and a file whose import list changed (e.g. the weave's
-// `addStdTimeImport`, #1298) gets its own key and a fresh computation.
-func importsCacheKey(imports: in List[ImportDecl]): String {
-  var key = ""
-  var i = 0
-  while i < imports.count {
-    key = key + dottedPath(imports[i].path) + "|"
-    i = i + 1
-  }
-  key
-}
-
-// #7503: memoised wrapper over `externSeedForFile`. Its per-file BFS
-// (`transitiveWantedPkgs`) was being repeated up to six times per file by the
-// per-package collectors of `compileProjectToJarBundledWithRestored`, all for
-// the SAME file. Callers pass one `cache` map that lives for the whole bundled
-// build; see `importsCacheKey`'s doc comment for why keying on import
-// content (not package name or file identity) is safe across the
-// pre-middle-end and post-middle-end calls both make.
-func externSeedForFileCached(
-  file: in SourceFile,
-  extPkgNames: in List[String],
-  extPkgMaps: in List[Map[String, String]],
-  pkgImportNames: in Map[String, List[String]],
-  cache: in Map[String, Map[String, String]],
-): Map[String, String] {
-  // The seed also depends on the imports recorded for the file's package
-  // (`transitiveWantedPkgs`): every restored dependency's source
-  // has none of its own, so keying on `file.imports` alone gave them all the
-  // seed of whichever was computed first (#8667).
-  var key = importsCacheKey(file.imports) + "#"
-  match mapGet(pkgImportNames, dottedPath(file.packageDecl.path)) {
-    case Some(own) -> {
-      for dn in own {
-        key = key + dn + "|"
-      }
-    }
-    case None -> ()
-  }
-  match mapGet(cache, key) {
-    case Some(seed) -> seed
-    case None -> {
-      val seed = externSeedForFile(file, extPkgNames, extPkgMaps, pkgImportNames)
-      cache.add(key, seed)
-      seed
-    }
-  }
-}
-
 // Drops the signatures of the package whose class is `owner` from `registry`: one
 // whose code generation failed (and is skipped as unreached) has no class for a
 // later package's call to link against (#6766).
@@ -1002,10 +771,6 @@ func typedJvmRegistry(
   stdlibFiles: in List[SourceFile],
   restored: in List[LoadedArtifact],
   headers: in JvmHeaders,
-  extPkgNames: in List[String],
-  extPkgMaps: in List[Map[String, String]],
-  pkgImportNames: in Map[String, List[String]],
-  externSeedCache: in Map[String, Map[String, String]],
 ): Map[String, JvmFuncSig] {
   val compiled: Map[String, Bool] = newMap()
   for m in mids {
@@ -1021,7 +786,7 @@ func typedJvmRegistry(
     typed.add(if compiled.containsKey(dottedPath(sf.packageDecl.path)) { Some(value = headers) } else { None })
   }
   for art in restored {
-    files.add(withRestoredImports(art.source, pipeRestoredImportNames(art.source, art.imports)))
+    files.add(art.source)
     typed.add(Some(value = headers))
   }
   files.add(userFile)
@@ -1032,22 +797,12 @@ func typedJvmRegistry(
   }
   var i = 0
   while i < files.count {
-    collectFileSigsSeeded(
-      files[i],
-      registry,
-      externSeedForFileCached(files[i], extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-      typed[i]
-    )
+    collectFileSigs(files[i], registry, typed[i])
     i = i + 1
   }
   var j = 0
   while j < files.count {
-    registerHeadOnlyImplsJvm(
-      files[j],
-      registry,
-      externSeedForFileCached(files[j], extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
-      typed[j]
-    )
+    registerHeadOnlyImplsJvm(files[j], registry, typed[j])
     j = j + 1
   }
   registry
@@ -1064,7 +819,7 @@ func typedJvmRegistry(
 pub func importAwareRegistry(
   file: in SourceFile,
   registry: in Map[String, JvmFuncSig],
-  externSeed: in Map[String, String],
+  restoredWholeImports: in Map[String, List[String]],
 ): Map[String, JvmFuncSig] {
   // The bare names the file may use, in the checker's order (docs/01 §9.2,
   // D141), lowest priority first so a later pass wins: the packages its
@@ -1118,7 +873,7 @@ pub func importAwareRegistry(
       case None -> ()
     }
   }
-  val transitive = transitiveImportPathsJvm(externSeed, wholeDotted)
+  val transitive = transitiveImportPathsJvm(restoredWholeImports, wholeDotted)
   if transitive.length > 0 {
     for tp in Str.split(transitive, ",") {
       if not wholeOwners.contains(tp) {
@@ -1142,7 +897,7 @@ pub func importAwareRegistry(
 // Whether `owner`'s bare key `bare` names a package-private declaration,
 // which no other package may call bare: `name@<arity>` when that overload is
 // private, `name` or `enumcase:<Case>` when no declaration of the name is
-// exported (markers written by `collectFileSigsSeeded`).
+// exported (markers written by `collectFileSigs`).
 func isPackagePrivateKeyJvm(registry: in Map[String, JvmFuncSig], owner: in String, bare: in String): Bool {
   if Str.indexOfRaw(bare, "@") > 0 {
     return registry.containsKey(owner + "/~private~" + bare)
@@ -1708,7 +1463,6 @@ func codegenPackageInto(
   caseReg: in Map[String, List[JvmCaseField]],
   autoFfi: in AutoFfiCtx,
   acc: in List[BuiltClass],
-  externSeed: in Map[String, String],
   headers: in JvmHeaders,
   fileName: in String,
   // #6596: see `Jvm.Codegen.lowerRecord`'s matching parameter doc comment.
@@ -1718,12 +1472,11 @@ func codegenPackageInto(
   // `file` here already has its `alias X = ...` references resolved — see
   // `runMiddleEnd`'s #6404 comment; every caller of `codegenPackageInto`
   // passes `runMiddleEnd`'s result straight through.
-  val pkg = codegenPackageWithSigsSeeded(
+  val pkg = codegenPackageWithSigs(
     file,
     registry,
     caseReg,
     autoFfi,
-    externSeed,
     headers,
     unsafeFieldLockNames,
     tir
@@ -3183,7 +2936,7 @@ func visitProjectDependencies(
 /// Design (JVM's type-erasure model makes this substantially simpler than
 /// the MSIL side, which needs arity-suffixed TypeRefs and VAR-form generic
 /// metadata maps): each restored artifact's `SourceFile`, whose record/union/function
-/// declarations are built from the producer's package interface, is fed through the SAME `collectFileSigsSeeded`
+/// declarations are built from the producer's package interface, is fed through the SAME `collectFileSigs`
 /// registration calls a stdlib or sibling project file gets — a generic
 /// record/union's fields already erase to `Object` uniformly (JVM has no
 /// reified generics to preserve), so no separate arity-suffixed class-name
@@ -3250,117 +3003,22 @@ pub func compileProjectToJarBundledWithRestored(
   val projDepDefaults = fe.restoredIfaces
   setRestoredJvmLinks(projDepDefaults.ifaces)
 
-  // Extern-type map per parsed package (parallel lists), so signatures and
-  // descriptors written against an imported extern type resolve through
-  // `externSeedForFile` (e.g. `Std.Time`'s `Instant` from `Std.TimeHost`).
-  //
-  // `pkgImportNames` records each package's OWN import list alongside it
-  // (#7357): `externSeedForFile`'s bare-key visibility check needs the
-  // TRANSITIVE closure of a consumer's imports, not just its own direct
-  // ones — a file that writes `import Std.Time` (never `import
-  // Std.TimeHost`, the package that actually declares `extern type Instant
-  // = "java.time.Instant"`) or `import Std.Json` (never `import
-  // Std.JsonHost`, which declares the plain record `JsonElement` re-exported
-  // through it) has no DIRECT import naming the declaring package, so the
-  // bare name resolved to neither `externTypes` nor the owner-scoped
-  // constructor tier — falling through to the "declared in my own package"
-  // guess (`<consumer pkg>/Instant` / `<consumer pkg>/JsonElement`), a
-  // nonexistent class (`NoClassDefFoundError` at class-load, hit by a plain
-  // function parameter, a lambda parameter, or a monomorphised
-  // generic function's substituted parameter type — see
-  // `transitiveWantedPkgs`).
-  val extPkgNames: List[String] = newList()
-  val extPkgMaps: List[Map[String, String]] = newList()
-  val pkgImportNames: Map[String, List[String]] = newMap()
-  extPkgNames.add(dottedPath(userFile.packageDecl.path))
-  val userExtMap = collectExternTypesFromFile(userFile)
-  // Also expose each package's non-generic declared Lyric types (dotted
-  // FQNs, same value format) so importing files' descriptors name the real
-  // class — extern declarations win on name collision (registered first).
-  collectFileDeclaredTypeFqns(userFile, userExtMap)
-  extPkgMaps.add(userExtMap)
-  pkgImportNames.add(dottedPath(userFile.packageDecl.path), collectImportNames(userFile.imports))
-  var xi = 0
-  while xi < stdlibFiles.count {
-    val xpn = dottedPath(stdlibFiles[xi].packageDecl.path)
-    extPkgNames.add(xpn)
-    val xExtMap = collectExternTypesFromFile(stdlibFiles[xi])
-    collectFileDeclaredTypeFqns(stdlibFiles[xi], xExtMap)
-    extPkgMaps.add(xExtMap)
-    if not pkgImportNames.containsKey(xpn) {
-      pkgImportNames.add(xpn, collectImportNames(stdlibFiles[xi].imports))
-    }
-    xi = xi + 1
-  }
-  // #6668: a restored dependency (#3094) is a real OWNING package too — its
-  // non-generic declared types (and any extern-type aliases its own kernel
-  // declares) must join the SAME extPkgNames/extPkgMaps pair userFile and
-  // every stdlib file feed above, BEFORE any `externSeedForFile` call runs
-  // below.  Without this, a consumer function signature naming a restored
-  // type (`func consume(x: RestoredPkg.SomeRecord)`) has no way to resolve
-  // `SomeRecord`'s owning package: `externSeedForFile` finds no entry for
-  // it in either the bare or `<pkg>.<name>`-qualified form, so the
-  // descriptor falls back to the "declared in my own package" guess — a
-  // wrong-owner descriptor that mismatches the producer JAR's real class at
-  // the call boundary (`NoSuchMethodError` at runtime, never a build-time
-  // failure).
-  var rpi0 = 0
-  while rpi0 < projArtifacts.count {
-    val raFile = projArtifacts[rpi0].source
-    val rapn = projArtifacts[rpi0].packageName
-    extPkgNames.add(rapn)
-    val raExtMap = collectExternTypesFromFile(raFile)
-    collectFileDeclaredTypeFqns(raFile, raExtMap)
-    // A dependency's source keeps no imports; the contract records them,
-    // with their forms, for the origin-scope markers a specialised copy of
-    // this package's generics resolves through (docs/01 §9.2, D141).
-    val raArt = projArtifacts[rpi0]
-    addRestoredImportMarkersJvm(
-      raExtMap,
-      pipeRestoredImportNames(raFile, raArt.imports),
-      pipeRestoredWholeImportNames(raFile, raArt.wholeImports)
-    )
-    extPkgMaps.add(raExtMap)
-    if not pkgImportNames.containsKey(rapn) {
-      pkgImportNames.add(rapn, pipeRestoredImportNames(raFile, raArt.imports))
-    }
-    rpi0 = rpi0 + 1
-  }
-
-  // A package that re-exports an imported extern type through an alias
-  // (`Std.Random`'s `pub alias Random = Std.RandomHost.Random`) must expose
-  // the alias name with the extern's Java class, or a third package naming
-  // `Random` gets a descriptor for a nonexistent `<its own pkg>/Random`
-  // class (NoClassDefFoundError at run time).  Aliases of aliases resolve
-  // because every pass can see the previous pass's additions.
-  var aliasPass = 0
-  var aliasChanged = true
-  while aliasChanged and aliasPass < 4 {
-    aliasChanged = false
-    var api = 0
-    while api < extPkgNames.count {
-      val apFile = if api == 0 {
-        userFile
-      } else if api - 1 < stdlibFiles.count {
-        stdlibFiles[api - 1]
-      } else {
-        projArtifacts[api - 1 - stdlibFiles.count].source
+  // The whole imports of each restored package, whose source declares none: the call registry follows them as a
+  // consumer's whole import does (docs/01 §9.2, D141).
+  val restoredWholeImports: Map[String, List[String]] = newMap()
+  for art in projArtifacts {
+    val names = pipeRestoredWholeImportNames(art.source, art.wholeImports)
+    match mapGet(restoredWholeImports, art.packageName) {
+      case Some(lst) -> {
+        for n in names {
+          if not lst.contains(n) {
+            lst.add(n)
+          }
+        }
       }
-      if addReexportedExternAliases(apFile, extPkgMaps[api], extPkgNames, extPkgMaps) {
-        aliasChanged = true
-      }
-      api = api + 1
+      case None -> restoredWholeImports.add(art.packageName, names)
     }
-    aliasPass = aliasPass + 1
   }
-
-  // #7503: `extPkgNames`/`extPkgMaps`/`pkgImportNames` are all final as of
-  // here (the alias-reexport pass above only mutates VALUES inside the
-  // existing `extPkgMaps` entries, never the parallel lists' lengths), so
-  // `externSeedForFile`'s result for a given file's import list is stable
-  // for the rest of this function — cache it (`externSeedForFileCached`)
-  // instead of recomputing the same BFS per file up to six times.
-  val externSeedCache: Map[String, Map[String, String]] = newMap()
 
   // Build the cross-package call registry across the user file and *every*
   // stdlib file (resolution is cheap and harmless for packages we don't bundle).
@@ -3368,19 +3026,10 @@ pub func compileProjectToJarBundledWithRestored(
   // the call-reachability walk below reads only keys and owners, and
   // `typedRegistry` replaces it for code generation.
   val registry: Map[String, JvmFuncSig] = newMap()
-  collectFileSigsSeeded(
-    userFile,
-    registry,
-    externSeedForFileCached(userFile, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-  )
-  val caseReg: Map[String, List[JvmCaseField]] = newMap()
+  collectFileSigs(userFile, registry)
   var ri = 0
   while ri < stdlibFiles.count {
-    collectFileSigsSeeded(
-      stdlibFiles[ri],
-      registry,
-      externSeedForFileCached(stdlibFiles[ri], extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-    )
+    collectFileSigs(stdlibFiles[ri], registry)
     ri = ri + 1
   }
 
@@ -3402,21 +3051,7 @@ pub func compileProjectToJarBundledWithRestored(
   var rai = 0
   while rai < projArtifacts.count {
     val synArt = projArtifacts[rai]
-    // A dependency's source keeps no imports, so a bare type name in a
-    // signature (`Uuid`, imported by the producer from `Std.Uuid`) would find
-    // no extern seed and descriptors would name the producer package as its
-    // owner (#8639).  The contract's import list stands in for them.
-    val rf = withRestoredImports(synArt.source, pipeRestoredImportNames(synArt.source, synArt.imports))
-    // #6668: seed through the SAME `extPkgNames`/`extPkgMaps` pair (now
-    // including every restored artifact, registered above) that userFile
-    // and every stdlib file use — an empty seed here left the restored
-    // file's OWN signatures unable to resolve types from sibling restored
-    // packages, extern kernels, or stdlib.
-    collectFileSigsSeeded(
-      rf,
-      registry,
-      externSeedForFileCached(rf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-    )
+    collectFileSigs(synArt.source, registry)
     if not restoredJarPathsSeen.containsKey(synArt.dllPath) {
       restoredJarPathsSeen.add(synArt.dllPath, true)
       if synArt.shipped {
@@ -3431,28 +3066,16 @@ pub func compileProjectToJarBundledWithRestored(
   // of an interface another restored package declares copies that
   // interface's methods, whichever registered first (#8667).
   for synArt in projArtifacts {
-    registerHeadOnlyImplsJvm(
-      synArt.source,
-      registry,
-      externSeedForFileCached(synArt.source, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-    )
+    registerHeadOnlyImplsJvm(synArt.source, registry)
   }
 
   // An impl of an interface another package declares has that interface's default
   // methods on its type, for the user's package and every source package of the
   // bundle (#9428); every file is registered by now.
-  registerHeadOnlyImplsJvm(
-    userFile,
-    registry,
-    externSeedForFileCached(userFile, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-  )
+  registerHeadOnlyImplsJvm(userFile, registry)
   var hoi = 0
   while hoi < stdlibFiles.count {
-    registerHeadOnlyImplsJvm(
-      stdlibFiles[hoi],
-      registry,
-      externSeedForFileCached(stdlibFiles[hoi], extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-    )
+    registerHeadOnlyImplsJvm(stdlibFiles[hoi], registry)
     hoi = hoi + 1
   }
 
@@ -3491,11 +3114,7 @@ pub func compileProjectToJarBundledWithRestored(
   // #2535) can resolve to a different owner here than the call binds to,
   // marking the wrong package "reachable" and shipping a JAR missing
   // the class actually invoked at runtime (#6767).
-  val userRegistry = importAwareRegistry(
-    userFile,
-    registry,
-    externSeedForFileCached(userFile, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-  )
+  val userRegistry = importAwareRegistry(userFile, registry, restoredWholeImports)
   var gi = 0
   while gi < userFile.items.count {
     match userFile.items[gi].kind {
@@ -3551,11 +3170,7 @@ pub func compileProjectToJarBundledWithRestored(
   while bgi < toBundle.count {
     val bf = toBundle[bgi]
     val bOwner = pkgJvmOwner(bf.packageDecl.path)
-    val bfRegistry = importAwareRegistry(
-      bf,
-      registry,
-      externSeedForFileCached(bf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache)
-    )
+    val bfRegistry = importAwareRegistry(bf, registry, restoredWholeImports)
     var bii = 0
     while bii < bf.items.count {
       match bf.items[bii].kind {
@@ -4097,11 +3712,7 @@ pub func compileProjectToJarBundledWithRestored(
     toBundle,
     stdlibFiles,
     projArtifacts,
-    headers,
-    extPkgNames,
-    extPkgMaps,
-    pkgImportNames,
-    externSeedCache
+    headers
   )
 
   // The user package first (its codegen failing is always fatal).
@@ -4114,7 +3725,6 @@ pub func compileProjectToJarBundledWithRestored(
     caseReg,
     autoFfi,
     allClasses,
-    externSeedForFileCached(uf, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
     headers,
     userFileName,
     unsafeFieldLockNames,
@@ -4152,7 +3762,6 @@ pub func compileProjectToJarBundledWithRestored(
         caseReg,
         autoFfi,
         allClasses,
-        externSeedForFileCached(ff, extPkgNames, extPkgMaps, pkgImportNames, externSeedCache),
         headers,
         bundledFileName,
         unsafeFieldLockNames,
@@ -4432,57 +4041,3 @@ func recordJvmLinkage(
   ok
 }
 
-// Add to `ownMap` each non-generic `alias Name = Pkg.Type` in `file` whose
-// target is an extern (or declared) type registered in `Pkg`'s map, mapped
-// to the same Java class.  Returns true when something was added.
-func addReexportedExternAliases(
-  file: in SourceFile,
-  ownMap: in Map[String, String],
-  pkgNames: in List[String],
-  pkgMaps: in List[Map[String, String]],
-): Bool {
-  var added = false
-  var ii = 0
-  while ii < file.items.count {
-    match file.items[ii].kind {
-      case ITypeAlias(decl) -> {
-        val isGeneric = match decl.generics { case Some(_) -> true; case None -> false }
-        if not isGeneric and not ownMap.containsKey(decl.name) {
-          match decl.rhs.kind {
-            case TRef(path) -> {
-              if path.segments.count >= 2 {
-                val targetName = path.segments[path.segments.count - 1]
-                val pkgSegs: List[String] = newList()
-                var si = 0
-                while si < path.segments.count - 1 {
-                  pkgSegs.add(path.segments[si])
-                  si = si + 1
-                }
-                val targetPkg = dottedPath(ModulePath(segments = pkgSegs, span = path.span))
-                var pi = 0
-                while pi < pkgNames.count {
-                  if pkgNames[pi] == targetPkg {
-                    match mapGet(pkgMaps[pi], targetName) {
-                      case Some(javaFqn) -> {
-                        ownMap.add(decl.name, javaFqn)
-                        added = true
-                      }
-                      case None -> ()
-                    }
-                    pi = pkgNames.count
-                  } else {
-                    pi = pi + 1
-                  }
-                }
-              }
-            }
-            case _ -> ()
-          }
-        }
-      }
-      case _ -> ()
-    }
-    ii = ii + 1
-  }
-  added
-}

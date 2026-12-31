@@ -1,0 +1,11 @@
+[package]
+name = "RIfaceA"
+version = "0.1.0"
+
+[project]
+name = "RIfaceA"
+output = "single"
+output_assembly = "RIfaceA.dll"
+
+[project.packages]
+"RA" = "src/a.l"

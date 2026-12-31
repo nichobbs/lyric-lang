@@ -134,7 +134,7 @@ pub ref record FuncCtx {
   // the names of the helpers (`__lyricCount`, `__lyricCharAt`,
   // `__lyricToChar`, `__lyricToCharD`) some function in the package actually
   // emitted a call to, recorded via `markRuntimeHelper`.
-  // `codegenPackageWithSigsSeeded` only adds a helper method to the package's
+  // `codegenPackageWithSigs` only adds a helper method to the package's
   // functions class when its name is present, so a package that never needs
   // one carries no dead code.  The same list object is threaded through every
   // `FuncCtx` of the package, mirroring `closureAcc`.
@@ -368,7 +368,7 @@ func lastSegment(path: in ModulePath): String {
 //
 // Called ONLY at registration time (`lowerFuncScoped`'s own definition-site
 // computation, and every `JvmFuncSig` construction site that registers a
-// dot-named IFunc: `collectFileSigsSeeded`'s `IFunc` arm), which is also where the result is stashed as
+// dot-named IFunc: `collectFileSigs`'s `IFunc` arm), which is also where the result is stashed as
 // `JvmFuncSig.jvmMethodName` — see that field's own doc comment for why a
 // CALL SITE must never recompute or guess this name (a synthesised per-type
 // static that shares this exact `TypeName.member` lookup shape, but lives
@@ -635,7 +635,7 @@ pub func refValueTypeForKind(kind: in String): JvmType {
 }
 
 // Record that this package uses the place-reference interface for `elemTy`,
-// so `codegenPackageWithSigsSeeded` emits it (`refIfaceItems`).
+// so `codegenPackageWithSigs` emits it (`refIfaceItems`).
 pub func markRefIface(ctx: in FuncCtx, elemTy: in JvmType): Unit {
   markRuntimeHelper(ctx, refIfaceName(elemTy))
 }

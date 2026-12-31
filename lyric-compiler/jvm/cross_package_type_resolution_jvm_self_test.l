@@ -30,7 +30,8 @@
 //! reference may resolve against) considered only a file's own DIRECT
 //! imports, not the TRANSITIVE closure reachable through them — fixed by
 //! `Jvm.Bridge.transitiveWantedPkgs`, a BFS over each in-bundle package's
-//! own import list.
+//! own import list.  Both functions are gone (D1703): a signature's types come
+//! from the typed IR.
 //!
 //! This file exercises the three reported shapes:
 //!   1. a plain (non-lambda) function parameter typed with the transitively-
