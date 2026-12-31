@@ -3047,6 +3047,19 @@ static void test_process_stdin_roundtrip(void) {
 #endif /* !__wasi__ */
 
 #if LYRIC_TEST_POSIX
+/* What a failed `cat` round trip did: it has failed on macOS with `cat` exiting non-zero and short
+ * output, seen too rarely to reproduce (#8844), so the next failure has to say why. */
+static void report_cat_failure(const char* which, int32_t code, LyricString* out, LyricString* err,
+                               int64_t want) {
+    int64_t got = out ? lyric_string_len(out) : -1;
+    if (code == 0 && got == want) return;
+    fprintf(stderr, "%s: cat exit code %d, %lld of %lld bytes, stderr: \"%.*s\"\n", which, (int)code,
+            (long long)got, (long long)want, err ? (int)lyric_string_len(err) : 0,
+            err ? (const char*)LYRIC_STRING_DATA(err) : "");
+}
+#endif
+
+#if LYRIC_TEST_POSIX
 static void test_process_stdin_large_no_deadlock(void) {
     /* 256 KiB through cat: far beyond the pipe buffer in BOTH
      * directions, so this deadlocks unless stdin writes interleave
@@ -3061,6 +3074,7 @@ static void test_process_stdin_large_no_deadlock(void) {
     LyricString* err = NULL;
     int32_t timed_out = -1;
     CHECK(lyric_process_run("/bin/cat", NULL, content, 30000, &code, &out, &err, &timed_out) == 0);
+    report_cat_failure("lyric_process_run", code, out, err, big);
     CHECK(code == 0);
     CHECK(timed_out == 0);
     CHECK(lyric_string_len(out) == big);
@@ -3298,12 +3312,15 @@ static void test_process_op_stdin(void) {
         spins++;
     }
     CHECK(lyric_process_pump(op) == 1);
-    CHECK(lyric_process_exit_code(op) == 0);
     LyricString* out = lyric_process_stdout(op);
+    LyricString* err = lyric_process_stderr(op);
+    report_cat_failure("async op", lyric_process_exit_code(op), out, err, big);
+    CHECK(lyric_process_exit_code(op) == 0);
     CHECK(lyric_string_len(out) == big);
     CHECK(memcmp(LYRIC_STRING_DATA(out), data, (size_t)big) == 0);
     free(data);
     lyric_release(out);
+    lyric_release(err);
     lyric_process_free(op);
 }
 #endif /* !__wasi__ */
