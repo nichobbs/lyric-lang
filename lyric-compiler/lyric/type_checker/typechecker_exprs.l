@@ -4992,9 +4992,10 @@ func untypedMemberCallResult(
   tbl: in SymbolTable,
   fn: in Expr,
   memberName: in String,
-  argc: in Int,
+  argTys: in List[Type],
   recvTy: in Option[Type],
 ): Type {
+  val argc = argTys.count
   match recvTy {
     case Some(rt) -> {
       val coll = stdCollectionMemberResult(tbl, rt, memberName, argc)
@@ -5038,11 +5039,11 @@ func untypedMemberCallResult(
   match fn.kind {
     case EMember(recvE, _) -> match recvTy {
       case Some(rt) -> match externMemberReceiver(tbl, recvE, rt) {
-        case Some(er) -> return externMemberResult(tbl, er, memberName, argc, false)
+        case Some(er) -> return externMemberResult(tbl, er, memberName, argTys, false)
         case None -> ()
       }
       case None -> match externMemberReceiver(tbl, recvE, tyErrorSilent()) {
-        case Some(er) -> return externMemberResult(tbl, er, memberName, argc, false)
+        case Some(er) -> return externMemberResult(tbl, er, memberName, argTys, false)
         case None -> ()
       }
     }
@@ -5179,9 +5180,10 @@ func externMemberResult(
   tbl: in SymbolTable,
   er0: in ExternReceiver,
   member: in String,
-  argc: in Int,
+  argTys: in List[Type],
   isProperty: in Bool,
 ): Type {
+  val argc = argTys.count
   if tbl.externIterResolver.count == 0 {
     return tyErrorHost()
   }
@@ -5195,7 +5197,16 @@ func externMemberResult(
     er = ExternReceiver(decl = er0.decl.copy(clrName = beforeBracket(er0.decl.clrName)), targs = bracketArgs)
   }
   match tbl.externIterResolver[0].resolveMember(er.decl.clrName, member, argc, isProperty) {
-    case None -> tyErrorHost()
+    // The resolver gives no result where it mentions the method's own type parameters (`Task.FromResult<T>`): those are
+    // fixed from the arguments.
+    case None -> if isProperty {
+      tyErrorHost()
+    } else {
+      match inferredGenericMethodResult(tbl, er, member, argTys) {
+        case Some(t) -> t
+        case None -> tyErrorHost()
+      }
+    }
     case Some(EMTVoid) -> TyPrim(pt = PtUnit)
     case Some(EMTType(elem)) -> {
       // A CLR integer Lyric has no type for is the nearest Lyric type it widens to (docs/01, the extern members of a host type): `SByte`, `Int16` and `UInt16` are
@@ -5253,6 +5264,11 @@ func declaredExternInstantiation(
       case None -> return None
     }
   }
+  declaredExternTypeAt(tbl, hostName, argTys)
+}
+
+// The declared `extern type` for the host type `hostName` at `argTys`.
+func declaredExternTypeAt(tbl: in SymbolTable, hostName: in String, argTys: in List[Type]): Option[Type] {
   // As `findExternTypeForHost` ranks them: the checked package's declaration, then an imported one, then any.
   val scopePkg = symTableScopePkg(tbl)
   var best: Option[Type] = None
@@ -5294,6 +5310,136 @@ func listTypesSame(a: in List[Type], b: in List[Type]): Bool {
     }
   }
   true
+}
+
+// The result of a generic host method called with `argTys`: each candidate's parameters fix its type parameters from the
+// arguments, and every candidate that fixes all of them must give one type.
+func inferredGenericMethodResult(
+  tbl: in SymbolTable, er: in ExternReceiver, member: in String, argTys: in List[Type]
+): Option[Type] {
+  val sigs = match tbl.externIterResolver[0].resolveMemberSigs(er.decl.clrName, member, argTys.count, false) {
+    case Some(found) -> found
+    case None -> return None
+  }
+  var result: Option[Type] = None
+  for sig in sigs {
+    // A non-generic overload of the arity might be the one the code generator binds.
+    if sig.genericArity == 0 and sig.params.count == argTys.count {
+      return None
+    }
+    if sig.genericArity > 0 and sig.params.count == argTys.count {
+      match methodTypeArgs(sig.params, argTys, sig.genericArity) {
+        case Some(margs) -> match sig.ret {
+          case EMTType(elem) -> match instantiatedResultType(tbl, er.targs, margs, elem) {
+            case Some(t) -> {
+              match result {
+                case Some(prior) -> if renderType(prior) != renderType(t) { return None }
+                case None -> ()
+              }
+              result = Some(value = t)
+            }
+            case None -> return None
+          }
+          case EMTVoid -> return None
+        }
+        case None -> ()
+      }
+    }
+  }
+  result
+}
+
+// The method's type arguments as the parameters that are a type parameter (or an array of one) read them from the
+// arguments; None unless every one is fixed, consistently.
+func methodTypeArgs(params: in List[ExternIterElem], argTys: in List[Type], arity: in Int): Option[List[Type]] {
+  val margs: List[Option[Type]] = newList()
+  for _ in 0 ..< arity {
+    margs.add(None)
+  }
+  for i in 0 ..< params.count {
+    var index = -1
+    var actual: Option[Type] = None
+    match params[i] {
+      case EIEMArg(m) -> {
+        index = m
+        actual = Some(value = argTys[i])
+      }
+      // Only an array parameter: the code generator binds no other host shape a Lyric value converts to.
+      case EIEHost(host, inner) -> if host == hostArrayElemName and inner.count == 1 {
+        match inner[0] {
+          case EIEMArg(m) -> match unrefine(argTys[i]) {
+            case TySlice(el) -> {
+              index = m
+              actual = Some(value = el)
+            }
+            case TyArray(_, el, _) -> {
+              index = m
+              actual = Some(value = el)
+            }
+            case _ -> ()
+          }
+          case _ -> ()
+        }
+      }
+      case _ -> ()
+    }
+    match actual {
+      case Some(t) -> {
+        match t {
+          case TyError(_) -> return None
+          case _ -> ()
+        }
+        if index < 0 or index >= arity {
+          return None
+        }
+        match margs[index] {
+          case Some(prior) -> if renderType(prior) != renderType(t) { return None }
+          case None -> margs[index] = Some(value = t)
+        }
+      }
+      case None -> ()
+    }
+  }
+  val fixed: List[Type] = newList()
+  for m in margs {
+    match m {
+      case Some(t) -> fixed.add(t)
+      case None -> return None
+    }
+  }
+  Some(value = fixed)
+}
+
+// A generic method's result with its type parameters replaced by `margs`.
+func instantiatedResultType(
+  tbl: in SymbolTable,
+  receiverArgs: in List[Type],
+  margs: in List[Type],
+  elem: in ExternIterElem,
+): Option[Type] {
+  match elem {
+    case EIEMArg(i) -> if i >= 0 and i < margs.count { Some(value = margs[i]) } else { None }
+    case EIEHost(hostName, args) -> if args.count == 0 {
+      if isHostStringTypeName(hostName) {
+        Some(value = TyPrim(pt = PtString))
+      } else {
+        None
+      }
+    } else {
+      val argTys: List[Type] = newList()
+      for a in args {
+        match instantiatedResultType(tbl, receiverArgs, margs, a) {
+          case Some(t) -> argTys.add(t)
+          case None -> return None
+        }
+      }
+      declaredExternTypeAt(tbl, hostName, argTys)
+    }
+    case _ -> {
+      val missing: List[String] = newList()
+      externIterElemToType(tbl, receiverArgs, elem, missing)
+    }
+  }
 }
 
 // The host name up to its instantiation brackets.
@@ -22138,7 +22284,7 @@ func inferExprCore(
                               case None -> tyErrorSilent()
                             }
                             case None -> if isMemberCallee {
-                              val untypedTy = untypedMemberCallResult(tbl, fn, memberName, args.count, memberRecvTy)
+                              val untypedTy = untypedMemberCallResult(tbl, fn, memberName, argTypes, memberRecvTy)
                               recordUntypedBuiltinMember(tbl, e.nodeId, memberRecvTy, memberName, args.count, untypedTy)
                               recordExternMemberCall(tbl, e.nodeId, fn, memberRecvTy, memberName, args.count)
                               untypedTy
@@ -22431,7 +22577,7 @@ func inferExprCore(
       }
       val typedRead = if isSilentTyError(readTy) and not tbl.calleePositionSites.containsKey(recordCopySiteKey(e.span)) {
         match externMemberReceiver(tbl, recv, rt) {
-          case Some(er) -> externMemberResult(tbl, er, name, 0, true)
+          case Some(er) -> externMemberResult(tbl, er, name, newList(), true)
           case None -> match unrefine(rt) {
             // A member of a package-qualified name no rule resolves
             // (`P.missing`, or another package's package-private config) is the

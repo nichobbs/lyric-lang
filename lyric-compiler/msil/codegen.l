@@ -14585,6 +14585,14 @@ func hostGenericInheritedPlanMsil(
   }
   for sig in supers {
     match sig {
+      // A generic type's non-generic base (`Task`1<T>`'s `Task`): the member is planned as any member of that class is.
+      case Mdr.STNamed(fqn, _) -> {
+        val noArgs: List[MsilType] = newList()
+        val planned = hostCallPlanMsil(cctx, q.copy(clrFqn = fqn, ownerArgs = noArgs))
+        if isSome(planned) {
+          return planned
+        }
+      }
       case Mdr.STNamedGenericInst(fqn, _, args) -> {
         val closed: List[MsilType] = newList()
         for a in args {

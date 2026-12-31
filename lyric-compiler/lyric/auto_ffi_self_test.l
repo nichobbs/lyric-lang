@@ -600,3 +600,16 @@ test "auto-FFI: an open generic extern interface takes a generic base interface'
   val d: IDictT[String, String] = ProcessStartInfoT.new().Environment
   assert(d.Count > 0, "Count through the open alias")
 }
+
+extern type TaskOfT[T] = "System.Threading.Tasks.Task`1"
+
+extern type TaskT = "System.Threading.Tasks.Task"
+
+// #10541: a generic host method's result is typed from the arguments that fix its type parameters.
+test "auto-FFI: a generic method result is typed from its arguments (#10541)" {
+  val t = TaskT.FromResult(41)
+  t.Wait()
+  assert(t.IsCompleted, "a member of the non-generic base")
+  assertEqualInt(t.Result, 41, "Result")
+  assertEqual(TaskT.FromResult("hi").Result, "hi", "a String argument")
+}

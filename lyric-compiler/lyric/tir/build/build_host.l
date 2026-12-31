@@ -54,7 +54,7 @@ func hostWidenKind(from: in Ty, to: in Ty): Option[ConvKind] {
 
 /// The name the host's array, pointer and by-reference types share in a member signature.
 pub func hostArrayName(): String {
-  "an array, pointer or by-reference type"
+  hostArrayElemName
 }
 
 func isHostObject(name: in String): Bool {
@@ -253,10 +253,7 @@ pub func hostSliceFits(el: in Ty, h: in HostTypeRef): Bool {
   match h.args[0] {
     case TExtern(a) -> {
       if isHostObject(a.name) {
-        return match el {
-          case TPrim(k) -> k == TPString or a.name == "java.lang.Object"
-          case _ -> true
-        }
+        return match el { case TPrim(k) -> k == TPString or a.name == "java.lang.Object"; case _ -> true }
       }
       match el {
         case TExtern(e) -> e.name == a.name
