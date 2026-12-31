@@ -928,7 +928,7 @@ func noteCheckerInvariants(
   fn: in FunctionDecl,
 ): Unit {
   val typeName = fn.name.substring(16, fn.name.length - 16)
-  val key = symDefPathKey(typeDefPath(pkg, typeName))
+  val key = defPathKey(typeDefPath(pkg, typeName))
   val unknown = IfInvariants(selfLocal = 0, clauses = newList(), complete = false, entries = newList())
   if acc.containsKey(key) {
     return
@@ -1022,7 +1022,7 @@ func noteTypeInvariants(
   generics: in Option[GenericParams],
   invs: in List[InvariantClause],
 ): Unit {
-  val key = symDefPathKey(typeDefPath(pkg, name))
+  val key = defPathKey(typeDefPath(pkg, name))
   val unknown = IfInvariants(selfLocal = 0, clauses = newList(), complete = false, entries = newList())
   if invs.count == 0 {
     acc.add(key, unknown.copy(complete = true))

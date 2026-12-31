@@ -2706,7 +2706,7 @@ func openRefValueTy(env: in BuildEnv, e: in Expr): Option[Ty] {
 func bareForeignValKey(env: in BuildEnv, e: in Expr): Option[String] {
   match foreignValSymOf(env, e) {
     case Some(fv) -> {
-      val key = symDefPathKey(topDefPath(fv.pkg, fv.name))
+      val key = defPathKey(topDefPath(fv.pkg, fv.name))
       // A name no symbol of the table stands for is a value of a restored package, which only that
       // package's interface can confirm.
       if fv.sym.isNone() and readCarriedValueTy(env.ctx.dep, env.ctx.depRead, key, env.ctx.tbl.interner).isNone() {
@@ -3401,7 +3401,7 @@ func wireCallOf(env: in BuildEnv, e: in Expr): Option[WireCall] {
   }
   val sym = match symTableTryFindOne(env.ctx.tbl, segs[0]) { case Some(x) -> x; case None -> return None }
   val decl = match sym.kind { case DKWire(d) -> d; case _ -> return None }
-  val key = if sym.originPackage.length == 0 { sym.name } else { symDefPathKey(topDefPath(sym.originPackage, sym.name)) }
+  val key = if sym.originPackage.length == 0 { sym.name } else { defPathKey(topDefPath(sym.originPackage, sym.name)) }
   val params: List[Ty] = newList()
   if name == "bootstrap" {
     val names: List[String] = newList()
@@ -8519,7 +8519,7 @@ func buildConfigFieldRead(env: in BuildEnv, e: in Expr, ty: in Ty, recv: in Expr
   if not declared or sym.originPackage.length == 0 {
     return None
   }
-  val id = internDefPathKey(tbl.interner, symDefPathKey(topDefPath(sym.originPackage, sym.name)) + "::" + name)
+  val id = internDefPathKey(tbl.interner, defPathKey(topDefPath(sym.originPackage, sym.name)) + "::" + name)
   noteGlobalSym(env, id, ty)
   Some(value = mkTExpr(e, ty, XGlobal(sym = id, typeArgs = newList())))
 }
