@@ -3027,6 +3027,7 @@ pub func compileProjectToJarBundledWithRestored(
   // `typedRegistry` replaces it for code generation.
   val registry: Map[String, JvmFuncSig] = newMap()
   collectFileSigs(userFile, registry)
+  val caseReg: Map[String, List[JvmCaseField]] = newMap()
   var ri = 0
   while ri < stdlibFiles.count {
     collectFileSigs(stdlibFiles[ri], registry)
