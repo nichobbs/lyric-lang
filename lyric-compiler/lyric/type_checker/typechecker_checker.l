@@ -8272,6 +8272,7 @@ func checkWithImportedPackagesCore(
   // The uses of each open local binding fix its annotation (#7788).
   resolveOpenBindingSites(tbl)
   reportUnsolvedTypeArgs(tbl, diag)
+  reportUnreadHierarchies(tbl, diag, file.packageDecl.span)
   reportSilentTyErrors(tbl, diag)
   reportUnspellableArrayCopies(tbl, diag)
   for w in symTableSiblingImportErrors(tbl) {

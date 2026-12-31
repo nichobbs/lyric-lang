@@ -14990,6 +14990,35 @@ func isTyErrorValue(t: in Type): Bool {
   }
 }
 
+// T0271 (#8787, D1671): one warning per host type whose supertypes the bridge
+// could not read where an assignment from it had to be decided.  It points at
+// the `extern type` when the checked file declares it, else at the file's
+// `package` line.
+pub func reportUnreadHierarchies(tbl: in SymbolTable, diag: in List[Diagnostic], fileSpan: in Span): Unit {
+  for actual in mapKeys(tbl.unreadHierarchies) {
+    var at = fileSpan
+    for sym in tbl.symbols {
+      match sym.kind {
+        case DKExternType(_, d) -> if d.clrName == actual and sym.declSpan.startPos.fileId == fileSpan.startPos.fileId and not sym.isImported {
+          at = sym.declSpan
+        }
+        case _ -> ()
+      }
+    }
+    match mapGet(tbl.unreadHierarchies, actual) {
+      case Some(expected) -> diag.add(
+        warningDiagnostic(
+          "T0271",
+          "cannot read the host hierarchy of '" + actual + "', so assigning it to '" + expected +
+            "' is not checked: add the library that declares it to the build",
+          at
+        )
+      )
+      case None -> ()
+    }
+  }
+}
+
 // I0001 (docs/70 5.3, Q-TIR-001, D341, D359): each non-callee expression typed
 // `TyError` with no diagnostic is an internal error that always stops the
 // build, unless the file already has an error: then the `TyError` is a cascade
@@ -25155,7 +25184,7 @@ func externDeclOfAnyType(tbl: in SymbolTable, t: in Type): Option[ExternTypeDecl
 // so (docs/70 5.3, #8787): the bridge's resolver reads the base classes and
 // interfaces of the actual type from host metadata, and the expected type's
 // host name must be among them.  A bridge that cannot locate the type leaves
-// the assignment unchecked, as an iteration it cannot resolve is.  Without a
+// the assignment unchecked and reports T0271.  Without a
 // resolver (no host metadata at all) nothing is assignable here.
 func externAssignable(tbl: in SymbolTable, expected: in Type, actual: in Type): Bool {
   if tbl.externIterResolver.count == 0 {
@@ -25181,7 +25210,13 @@ func externAssignable(tbl: in SymbolTable, expected: in Type, actual: in Type): 
     return true
   }
   match tbl.externIterResolver[0].resolveBases(ad.clrName) {
-    case None -> true
+    case None -> {
+      // Accepted unchecked, and said so (`reportUnreadHierarchies`).
+      if not tbl.unreadHierarchies.containsKey(ad.clrName) {
+        tbl.unreadHierarchies.add(ad.clrName, ed.clrName)
+      }
+      true
+    }
     case Some(bases) -> {
       val want = externHostBase(ed.clrName)
       for b in bases {
