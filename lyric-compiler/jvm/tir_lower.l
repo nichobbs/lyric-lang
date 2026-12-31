@@ -6838,34 +6838,18 @@ func lowerBinary(c: in LCtx, vals: in List[TExpr], op: in IntrinsicOp, compare: 
     }
     case _ -> ()
   }
-  // `==` and `!=` of two values of a distinct type over `Byte` compare the unsigned values they wrap: `$value()` may leave the signed JVM
-  // `byte`, so each is masked (the checker allows no ordering on a distinct type, T0033).  Its arithmetic keeps the AST path.
-  if compare {
-    match distinctByteRep(c, vals[0].ty) {
-      case Some(d) -> if tyEq(vals[0].ty, vals[1].ty) {
-        for v in vals {
-          lowerExpr(c, v)
-          emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
-          maskUnsignedByte(c)
-        }
-        lowerCompare(c, TPInt, op)
-        return
-      }
-      case None -> ()
-    }
-  }
-  // An operator on two values of one distinct type works on the values it wraps; a derived result is wrapped again through the type's `from`,
-  // which checks the range (language reference section 2.3, D1252).
+  // An operator on two values of one distinct type works on the values they wrap, whatever their type; a derived arithmetic result is
+  // wrapped again through the type's `from`, which checks the range (language reference section 2.3, D1252, D1691).
   match distinctOperand(c, vals[0].ty) {
-    case Some((d, dk)) -> if tyEq(vals[0].ty, vals[1].ty) {
+    case Some((sym, d)) -> if tyEq(vals[0].ty, vals[1].ty) {
+      val inner: List[TExpr] = newList()
       for v in vals {
-        lowerExpr(c, v)
-        emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
+        inner.add(
+          TExpr(id = v.id, ty = scalarRepresentation(d.underTy), span = v.span, kind = XConvert(kind = CvUnwrapDistinct(sym), inner = v))
+        )
       }
-      if compare {
-        lowerCompare(c, dk, op)
-      } else {
-        lowerArithOp(c, dk, op)
+      lowerBinary(c, inner, op, compare)
+      if not compare {
         emit(c, LInvokestatic(owner = d.cls, name = "from", params = [d.under], ret = JRef(className = d.cls)))
       }
       return
@@ -6994,37 +6978,12 @@ func compoundOperator(op: in AssignKind): IntrinsicOp {
   }
 }
 
-/// The wrapper of the distinct type `t` when it is declared over `Byte`.
-func distinctByteRep(c: in LCtx, t: in Ty): Option[DistinctRep] {
+/// The symbol and the wrapper of `t` when it is a distinct or range type.
+func distinctOperand(c: in LCtx, t: in Ty): Option[(SymbolId, DistinctRep)] {
   match t {
     case TNamed(sym, args) -> if args.count == 0 {
       match distinctRepOf(c.env, sym) {
-        case Some(d) -> match scalarRepresentation(d.underTy) { case TPrim(TPByte) -> Some(value = d); case _ -> None }
-        case None -> None
-      }
-    } else {
-      None
-    }
-    case _ -> None
-  }
-}
-
-/// The wrapper and the scalar kind an operator on the distinct type `t` computes with, when it wraps a numeric scalar of a
-/// kind `lowerArithOp` has (not `Byte`, whose operators mask, nor an unsigned type, which `distinctRepOf` keeps on the AST path).
-func distinctOperand(c: in LCtx, t: in Ty): Option[(DistinctRep, TPrimKind)] {
-  match t {
-    case TNamed(sym, args) -> if args.count == 0 {
-      match distinctRepOf(c.env, sym) {
-        case Some(d) -> match scalarRepresentation(d.underTy) {
-          case TPrim(k) -> match k {
-            case TPInt -> Some(value = (d, k))
-            case TPLong -> Some(value = (d, k))
-            case TPDouble -> Some(value = (d, k))
-            case TPFloat -> Some(value = (d, k))
-            case _ -> None
-          }
-          case _ -> None
-        }
+        case Some(d) -> Some(value = (sym, d))
         case None -> None
       }
     } else {
@@ -10304,6 +10263,56 @@ func lowerCopy(c: in LCtx, e: in TExpr, base: in TExpr, updates: in List[TFieldU
   }
 }
 
+/// `x op= y` where `x` has the distinct type `placeTy` and its value is on the stack: both are unwrapped down to the value the
+/// operator works on (a distinct type may wrap another), and the result is wrapped again, innermost first, through each `from`.
+func lowerDistinctCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TExpr): Unit {
+  requireSameTy(c, value.ty, placeTy, "a compound assignment")
+  val chain: List[DistinctRep] = newList()
+  var t = placeTy
+  var wrapped = true
+  while wrapped {
+    match distinctOperand(c, t) {
+      case Some((_, d)) -> {
+        chain.add(d)
+        t = scalarRepresentation(d.underTy)
+      }
+      case None -> wrapped = false
+    }
+  }
+  emitUnwrapChain(c, chain)
+  val isByte = match t { case TPrim(TPByte) -> true; case _ -> false }
+  if isByte {
+    maskUnsignedByte(c)
+  }
+  lowerExpr(c, value)
+  emitUnwrapChain(c, chain)
+  val bop = compoundOperator(op)
+  if isStringTy(t) {
+    match op {
+      case AkAdd -> concatStrings(c)
+      case _ -> fail(c, "a compound assignment on " + showTy(c.env, placeTy))
+    }
+  } else if isByte {
+    maskUnsignedByte(c)
+    lowerByteArith(c, bop)
+  } else {
+    val k = match primOf(c, t, "a compound assignment") { case Some(k) -> k; case None -> return }
+    lowerArithOp(c, k, bop)
+  }
+  var i = chain.count - 1
+  while i >= 0 {
+    emit(c, LInvokestatic(owner = chain[i].cls, name = "from", params = [chain[i].under], ret = JRef(className = chain[i].cls)))
+    i = i - 1
+  }
+}
+
+/// The wrapper on top of the stack replaced by the value it holds, through every level of `chain`.
+func emitUnwrapChain(c: in LCtx, chain: in List[DistinctRep]): Unit {
+  for d in chain {
+    emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
+  }
+}
+
 /// `recv.field = value`: the receiver is on the stack before the value, as `putfield` wants.
 /// The current value of a place is on the stack: applies `op` with `value` (`s += "x"` is the concatenation, a number's is its
 /// arithmetic with the overflow check).
@@ -10333,14 +10342,8 @@ func lowerCompoundOp(c: in LCtx, placeTy: in Ty, op: in AssignKind, value: in TE
     case _ -> ()
   }
   match distinctOperand(c, placeTy) {
-    case Some((d, dk)) -> {
-      requireSameTy(c, value.ty, placeTy, "a compound assignment")
-      emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
-      lowerExpr(c, value)
-      emit(c, LInvokevirtual(owner = d.cls, name = "$value", params = newList(), ret = d.under))
-      val dop = compoundOperator(op)
-      lowerArithOp(c, dk, dop)
-      emit(c, LInvokestatic(owner = d.cls, name = "from", params = [d.under], ret = JRef(className = d.cls)))
+    case Some(_) -> {
+      lowerDistinctCompoundOp(c, placeTy, op, value)
       return
     }
     case None -> ()
