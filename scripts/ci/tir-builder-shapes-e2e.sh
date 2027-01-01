@@ -1673,6 +1673,64 @@ LYRIC
 }
 reexport_qualified
 
+# A module value initialised from another module value takes the value the checker resolved (#9161, D1701): its own
+# package's, an imported one over a same-named constant of a package it does not import, and a qualified read.
+module_value_reads() {
+  local dir="$WORK/module_value_reads"
+  mkdir -p "$dir/lib" "$dir/other" "$dir/app"
+  cat > "$dir/lyric.toml" <<'TOML'
+[package]
+name = "ModVals"
+version = "0.1.0"
+
+[project]
+name = "ModVals"
+output = "single"
+output_assembly = "ModVals.dll"
+
+[project.packages]
+"Mv.Lib" = "lib"
+"Mv.Other" = "other"
+"Mv.App" = "app"
+TOML
+  cat > "$dir/lib/lib.l" <<'LYRIC'
+package Mv.Lib
+
+pub val Shared: Int = 11
+pub val Flag: Bool = true
+LYRIC
+  cat > "$dir/other/other.l" <<'LYRIC'
+package Mv.Other
+
+pub val Shared: Int = 99
+LYRIC
+  cat > "$dir/app/main.l" <<'LYRIC'
+package Mv.App
+
+import Mv.Lib
+
+val A: Int = 7
+val B: Int = A
+val C: Int = Shared
+val D: Long = A
+val F: Bool = Flag
+val g = A
+val h = Shared
+val j = Mv.Lib.Shared
+
+func main(): Int {
+  if B != 7 or C != 11 or D != 7i64 or not F or g != 7 or h != 11 or j != 11 {
+    return 1
+  }
+  0
+}
+LYRIC
+  (cd "$dir" && "$LYRIC" build --verify-ir --manifest "$dir/lyric.toml" >"$dir/build.log" 2>&1) || { echo "FAIL (module_value_reads): the project did not build"; tail -3 "$dir/build.log"; fail=1; return; }
+  (cd "$dir" && dotnet bin/ModVals.dll >/dev/null 2>&1) || { echo "FAIL (module_value_reads): wrong values"; fail=1; return; }
+  echo "ok   module_value_reads"
+}
+module_value_reads
+
 # `b.withMutPointer(f)` on a buffer and `w.upgrade()` on a `NativeWeak` have no declared callee: the
 # checker records them as built-in calls by name (D421).  Native only, so built for native.
 native_member_intrinsics() {

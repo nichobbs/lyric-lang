@@ -2413,17 +2413,9 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     val prtPkg = perPkgNames[prtpi]
     var prtii = 0
     while prtii < prtFile.items.count {
-      // Register the declaring-package FQN as both a short-name mapping
-      // (`typeFqnByName`, first-registered-wins) and an ordered candidate
-      // (`typeFqnCandidates`, accumulated) via `registerTypeFqnCandidate`.
-      // Seeding ONLY `typeFqnByName` (the previous behaviour) left
-      // `resolveTypeFqn` — which walks `typeFqnCandidates` — blind to an
-      // imported in-bundle type when the consumer package is lowered before
-      // the declaring package (the test-package-first ordering).  That made a
-      // `match` on a `Result[T, ImportedUserType]` returned from an imported
-      // generic call mis-qualify the error type to the consumer package
-      // (`Lib.LibTests.VErr` instead of `Lib.VErr`), so the closed-generic
-      // `isinst` never matched and the match panicked "not exhaustive" (#3332).
+      // Record every package's type names (`registerTypeFqnCandidate`) before
+      // any package is lowered, so a consumer lowered ahead of the declaring
+      // package still knows the type as Lyric-declared (#3332).
       match prtFile.items[prtii].kind {
         case IRecord(decl) -> registerTypeFqnCandidate(cctx, decl.name, prtPkg + "." + decl.name)
         case IExposedRec(decl) -> registerTypeFqnCandidate(cctx, decl.name, prtPkg + "." + decl.name)
@@ -3202,7 +3194,6 @@ func stdlibPackagesFromArtifacts(
         wholeImports = pipeRestoredWholeImportNames(art.source, art.wholeImports),
         importDecls = art.source.imports,
         reexports = pipeRestoredReexportNames(art.source, art.reexports),
-        selectedImports = pipeRestoredSelectedImportNames(art.source, art.selectedImports),
         privateGenericItems = noPrivate
       )
     )
@@ -3859,7 +3850,6 @@ pub func collectStdlibPackages(stdlibSources: in List[String]): List[StdlibPkg] 
         wholeImports = collectWholeImportNames(stdPrInv.imports),
         importDecls = stdPrInv.imports,
         reexports = collectReexportNames(stdPrInv.imports),
-        selectedImports = collectSelectedImportNames(stdPrInv.imports),
         privateGenericItems = privateGenericItems
       )
     )

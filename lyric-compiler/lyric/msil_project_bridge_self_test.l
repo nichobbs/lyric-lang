@@ -1599,6 +1599,37 @@ test "a literal pub val read by a package codegen'd before its own resolves" {
   assertEqual(Str.trim(result.stdout), "-32601\n5\n-7\n-32601", "early_read_literal_val: values")
 }
 
+// A module value whose initialiser reads another constant takes the one the
+// checker resolved the read to (#9161): the selectively imported
+// `ValAlias.B.LIMIT`, not the same-named constant of `ValAlias.A`, which the
+// bundle lists first. The untyped value is folded at code generation; the
+// annotated ones are computed by their initialiser methods.
+test "a module value aliasing an imported constant takes the imported package's value" {
+  val packages: List[ProjectPackagePayload] = newList()
+  packages.add(
+    mkPkg("ValAlias.A", "package ValAlias.A\n" + "\n" + "pub val LIMIT: Int = 1\n" + "pub val OTHER: Int = 10\n")
+  )
+  packages.add(mkPkg("ValAlias.B", "package ValAlias.B\n" + "\n" + "pub val LIMIT: Int = 2\n"))
+  packages.add(
+    mkPkg(
+      "ValAlias.App",
+      "package ValAlias.App\n" + "\n" + "import ValAlias.A.{OTHER}\n" + "import ValAlias.B.{LIMIT}\n" + "\n" +
+        "val x = LIMIT\n" +
+        "val w: Long = LIMIT\n" +
+        "val y: Int = OTHER\n" +
+        "\n" +
+        "func main(): Unit {\n" +
+        "  println(x)\n" +
+        "  println(w)\n" +
+        "  println(y)\n" +
+        "}\n"
+    )
+  )
+  val result = compileAndRun("valalias", packages, "ValAlias")
+  assertEqualInt(result.exitCode, 0, "val_alias: exit 0 (stderr=" + result.stderr + " stdout=" + result.stdout + ")")
+  assertEqual(Str.trim(result.stdout), "2\n2\n10", "val_alias: values")
+}
+
 // ─── Regression: local shadowing a package name is not mistaken for a
 // qualified static val (#5265) ────────────────────────────────────────────
 // `tryQualifiedStaticValNameMsil`'s first-segment-local guard (mirroring
