@@ -2566,8 +2566,10 @@ pub func distinctFromPath(tbl: in SymbolTable, t: in Type): Option[String] {
 // Derived component-wise arithmetic on a homogeneous numeric record (D155):
 // both operands are one record type that derives `Add` / `Sub`.  The
 // declaration's own shape is checked by `checkRecordArithDerives` (T0152).
-pub func recordRecordArith(tbl: in SymbolTable, lhs: in Type, rhs: in Type, op: in BinOp, span: in Span): Unit {
-  if not typeEquiv(lhs, rhs) {
+pub func recordRecordArith(
+  tbl: in SymbolTable, lhs: in Type, rhs: in Type, op: in BinOp, nodeId: in Int, span: in Span
+): Unit {
+  if nodeId == 0 or not typeEquiv(lhs, rhs) {
     return
   }
   match lhs {
@@ -2582,10 +2584,9 @@ pub func recordRecordArith(tbl: in SymbolTable, lhs: in Type, rhs: in Type, op: 
           }
         }
         val ctorPath = if rs.isImported and rs.originPackage.length > 0 { rs.originPackage + "." + rs.name } else { rs.name }
-        val key = recordCopySiteKey(span)
-        if not tbl.recordArithSites.containsKey(key) {
+        if not tbl.recordArithSites.containsKey(nodeId) {
           tbl.recordArithSites.add(
-            key,
+            nodeId,
             RecordArithSite(recordName = ctorPath, fields = names, recordType = typeExprForRef(tbl, lhs, span), op = op)
           )
         }
@@ -2891,6 +2892,7 @@ func inferBinop(
   op: in BinOp,
   lhs: in Type,
   rhs: in Type,
+  nodeId: in Int,
   span: in Span,
 ): Type {
   if boundedOperandsClash(sc, op, lhs, rhs) {
@@ -2935,7 +2937,7 @@ func inferBinop(
       }
       val lhsOk = isNumericType(lhs) or hasDerive(tbl, "Add", lhs) or tyVarBoundedBy(sc, lhs, "Add")
       if not isNumericType(lhs) and hasDerive(tbl, "Add", lhs) {
-        recordRecordArith(tbl, lhs, rhs, BAdd, span)
+        recordRecordArith(tbl, lhs, rhs, BAdd, nodeId, span)
       }
       if not lhsOk {
         diag.add(
@@ -2965,7 +2967,7 @@ func inferBinop(
     case BSub -> {
       val lhsOk = isNumericType(lhs) or hasDerive(tbl, "Sub", lhs) or tyVarBoundedBy(sc, lhs, "Sub")
       if not isNumericType(lhs) and hasDerive(tbl, "Sub", lhs) {
-        recordRecordArith(tbl, lhs, rhs, BSub, span)
+        recordRecordArith(tbl, lhs, rhs, BSub, nodeId, span)
       }
       if not lhsOk {
         diag.add(
@@ -7223,7 +7225,7 @@ func checkRecordCopy(
       case None -> tname
     }
     match recordSymbolOfTid(tbl, tid) {
-      case Some(rs) -> recordInvariantCtorSite(tbl, rs, e.span)
+      case Some(rs) -> recordInvariantCtorSite(tbl, rs, e.nodeId)
       case None -> ()
     }
     val site = RecordCopySite(
@@ -7233,13 +7235,12 @@ func checkRecordCopy(
       startOffset = e.span.startPos.offset,
       conflicting = false
     )
-    val key = recordCopySiteKey(e.span)
-    match mapGet(tbl.recordCopySites, key) {
-      case None -> tbl.recordCopySites.add(key, site)
+    match mapGet(tbl.recordCopySites, e.nodeId) {
+      case None -> if e.nodeId != 0 { tbl.recordCopySites.add(e.nodeId, site) }
       case Some(prev) -> if prev.recordName != ctorPath or not sameStringLists(prev.fields, names) {
-        tbl.recordCopySites.remove(key)
+        tbl.recordCopySites.remove(e.nodeId)
         tbl.recordCopySites.add(
-          key,
+          e.nodeId,
           RecordCopySite(
             recordName = ctorPath,
             fields = names,
@@ -11534,19 +11535,16 @@ func isStringReceiver(recvTy: in Option[Type]): Bool {
   }
 }
 
-// Record `span` as a construction of `sym` when the type declares
+// Record the node `nodeId` as a construction of `sym` when the type declares
 // `invariant:` clauses and its construction checker
 // (`__lyric_checked_<Name>`, synthesized in the declaring package by
 // `Lyric.ContractElaborator.synthesizeInvariantCheckers`) is visible here.  A
 // type restored from a package built without checkers has none, and is
 // constructed unchecked rather than failing to compile.
-func recordInvariantCtorSite(tbl: in SymbolTable, sym: in Symbol, span: in Span): Unit {
+func recordInvariantCtorSite(tbl: in SymbolTable, sym: in Symbol, nodeId: in Int): Unit {
   match invariantCheckerPath(tbl, sym) {
-    case Some(path) -> {
-      val key = recordCopySiteKey(span)
-      if not tbl.invariantCtorSites.containsKey(key) {
-        tbl.invariantCtorSites.add(key, path)
-      }
+    case Some(path) -> if nodeId != 0 and not tbl.invariantCtorSites.containsKey(nodeId) {
+      tbl.invariantCtorSites.add(nodeId, path)
     }
     case None -> ()
   }
@@ -11623,9 +11621,10 @@ func inferConstruction(
   sym: in Symbol,
   args: in List[CallArg],
   argTypes: in List[Type],
+  nodeId: in Int,
   span: in Span,
 ): Type {
-  inferConstructionExpected(tbl, diag, sym, args, argTypes, span, tyErrorSilent())
+  inferConstructionExpected(tbl, diag, sym, args, argTypes, nodeId, span, tyErrorSilent())
 }
 
 // As `inferConstruction`, with the type the construction's position expects
@@ -11640,10 +11639,11 @@ func inferConstructionExpected(
   sym: in Symbol,
   args: in List[CallArg],
   argTypes: in List[Type],
+  nodeId: in Int,
   span: in Span,
   expected: in Type,
 ): Type {
-  recordInvariantCtorSite(tbl, sym, span)
+  recordInvariantCtorSite(tbl, sym, nodeId)
   // For generic constructors, attempt to infer type arguments from the supplied
   // field initializer types before falling back to T0110.  T0110 fires only when
   // one or more type parameters remain unresolved after inference.
@@ -19088,13 +19088,13 @@ func sigHasByRefParam(sig: in ResolvedSignature): Bool {
 // as a value, and a plain call's `out`/`inout` arguments as places.
 func recordByRefDotCall(
   tbl: in SymbolTable,
-  sp: in Span,
+  nodeId: in Int,
   name: in String,
   fullSig: in ResolvedSignature,
   receiverFirst: in Bool,
 ): Unit {
   if sigHasByRefParam(fullSig) {
-    recordDotCallRewrite(tbl, sp, name, fullSig, receiverFirst)
+    recordDotCallRewrite(tbl, nodeId, name, fullSig, receiverFirst)
   }
 }
 
@@ -19109,42 +19109,43 @@ func recordBodyMethodCallRewrite(
   member: in String,
   sig: in ResolvedSignature,
 ): Unit {
-  if isNoSourceSpan(fn.span) or args.count == 0 {
+  if fn.nodeId == 0 or args.count == 0 {
     return
   }
-  val key = recordCopySiteKey(fn.span)
-  if tbl.byRefDotCallSites.containsKey(key) {
-    tbl.byRefDotCallSites.remove(key)
+  if tbl.byRefDotCallSites.containsKey(fn.nodeId) {
+    tbl.byRefDotCallSites.remove(fn.nodeId)
   }
-  tbl.byRefDotCallSites.add(key, ByRefDotCall(name = member, receiverFirst = false, originPkg = "", asMethod = true))
+  tbl.byRefDotCallSites.add(
+    fn.nodeId,
+    ByRefDotCall(name = member, receiverFirst = false, originPkg = "", asMethod = true)
+  )
   val recvExpr = callArgExpr(args[0])
   val asMember = Expr(kind = EMember(receiver = recvExpr, memberName = member), span = fn.span)
   recordMethodCallArity(tbl, asMember, args.count - 1, sig.params.count - 1, false)
 }
 
 // Record the call of the dot-named function `name` (`fullSig`, receiver
-// included) at `sp` for rewriting into a plain call of the function
+// included) whose callee is the node `nodeId` for rewriting into a plain call of the function
 // (`SymbolTable.byRefDotCallSites`).
 func recordDotCallRewrite(
   tbl: in SymbolTable,
-  sp: in Span,
+  nodeId: in Int,
   name: in String,
   fullSig: in ResolvedSignature,
   receiverFirst: in Bool,
 ): Unit {
-  if isNoSourceSpan(sp) or name.length == 0 {
+  if nodeId == 0 or name.length == 0 {
     return
   }
-  val key = recordCopySiteKey(sp)
-  if tbl.byRefDotCallSites.containsKey(key) {
-    tbl.byRefDotCallSites.remove(key)
+  if tbl.byRefDotCallSites.containsKey(nodeId) {
+    tbl.byRefDotCallSites.remove(nodeId)
   }
   // Another package's function is named through its package, generic or
   // not: a generic one is specialised here, and a same-named function or
   // type of this package must not capture the call (#8179).
   val foreign = fullSig.originPackage.length > 0 and fullSig.originPackage != symTableScopePkg(tbl)
   val origin = if foreign { fullSig.originPackage } else { "" }
-  tbl.byRefDotCallSites.add(key, ByRefDotCall(name = name, receiverFirst = receiverFirst, originPkg = origin))
+  tbl.byRefDotCallSites.add(nodeId, ByRefDotCall(name = name, receiverFirst = receiverFirst, originPkg = origin))
 }
 
 // The receiver of a call that takes it by reference (`self: inout T`, or any
@@ -21003,7 +21004,7 @@ func inferExprCore(
         recordHoistOperandType(sc, tbl, l, lt, rt)
         recordHoistedComposite(sc, tbl, r, rt, lt)
       }
-      val binT = inferBinop(sc, tbl, diag, op, lt, rt, e.span)
+      val binT = inferBinop(sc, tbl, diag, op, lt, rt, e.nodeId, e.span)
       match op {
         case BEq -> {
           exemptArrayCopy(tbl, l)
@@ -22049,9 +22050,9 @@ func inferExprCore(
               // another package.
               val ownPkgQualified = calleePackagePrefix(fn) == symTableScopePkg(tbl)
               if isDotNamedExtension(tbl, dotRecv, sig) or (viaType and foreignDotNamedShadowed(tbl, sigs, dotRecv, member, sig)) or canonical != written or qualifiedPlain or ownPkgQualified {
-                recordDotCallRewrite(tbl, fn.span, canonical, sig, false)
+                recordDotCallRewrite(tbl, fn.nodeId, canonical, sig, false)
               } else {
-                recordByRefDotCall(tbl, fn.span, written, sig, false)
+                recordByRefDotCall(tbl, fn.nodeId, written, sig, false)
               }
             }
           }
@@ -22080,7 +22081,7 @@ func inferExprCore(
             case Some(ctorSym) -> {
               noteBareCalleeSym(tbl, fn, ctorSym)
               recordCtorCalleeNode(tbl, e.nodeId, ctorSym)
-              val ctorTy = inferConstruction(tbl, diag, ctorSym, args, argTypes, e.span)
+              val ctorTy = inferConstruction(tbl, diag, ctorSym, args, argTypes, e.nodeId, e.span)
               recordCtorSigNode(tbl, e.nodeId, ctorSym, ctorTy, sc.genericNames)
               noteArrayStores(tbl, args, argTypes)
               noteCtorArgFlows(sc, tbl, fn, args, ctorTy)
@@ -22204,12 +22205,12 @@ func inferExprCore(
                                 val byTname = dotNamedOwnerName(byRt)
                                 if mp.plain {
                                   // A plain function of the name, rewritten into a call of it with the receiver first.
-                                  recordDotCallRewrite(tbl, fn.span, memberName, fullS, true)
+                                  recordDotCallRewrite(tbl, fn.nodeId, memberName, fullS, true)
                                 } else if byTname.length > 0 {
                                   if receiverNeedsPlainDotCall(tbl, memberRecvTy) or isDotNamedExtension(tbl, byRt, fullS) {
-                                    recordDotCallRewrite(tbl, fn.span, byTname + "." + memberName, fullS, true)
+                                    recordDotCallRewrite(tbl, fn.nodeId, byTname + "." + memberName, fullS, true)
                                   } else {
-                                    recordByRefDotCall(tbl, fn.span, byTname + "." + memberName, fullS, true)
+                                    recordByRefDotCall(tbl, fn.nodeId, byTname + "." + memberName, fullS, true)
                                   }
                                 }
                               }
@@ -24248,7 +24249,7 @@ func inferExprExpectedCore(
         match constructorSymbolOf(tbl, fn) {
           case Some(ctorSym) -> {
             val cargTypes = inferGenericRecordCtorArgsExpected(sc, tbl, sigs, diag, fn, ctorSym, cargs, expected)
-            val ctorTy = inferConstructionExpected(tbl, diag, ctorSym, cargs, cargTypes, e.span, expected)
+            val ctorTy = inferConstructionExpected(tbl, diag, ctorSym, cargs, cargTypes, e.nodeId, e.span, expected)
             recordCtorCalleeNode(tbl, e.nodeId, ctorSym)
             recordCtorSigNode(tbl, e.nodeId, ctorSym, ctorTy, sc.genericNames)
             noteArrayStores(tbl, cargs, cargTypes)

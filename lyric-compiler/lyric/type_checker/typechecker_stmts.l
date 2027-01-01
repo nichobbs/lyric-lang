@@ -237,6 +237,7 @@ func checkRecordCompoundAssign(
   target: in Expr,
   targetType: in Type,
   valueType: in Type,
+  nodeId: in Int,
   span: in Span,
 ): Unit {
   val isRecord = match targetType {
@@ -261,7 +262,7 @@ func checkRecordCompoundAssign(
   }
   val bop = match op { case AssMinus -> BSub; case _ -> BAdd }
   if isPurePathExpr(target) {
-    recordRecordArith(tbl, targetType, valueType, bop, span)
+    recordRecordArith(tbl, targetType, valueType, bop, nodeId, span)
   } else {
     diag.add(
       errorDiagnostic(
@@ -494,7 +495,16 @@ func checkStatementHere(
               )
             }
           }
-          case None -> checkRecordCompoundAssign(tbl, diag, op, target, targetType, valueType, stmt.span)
+          case None -> checkRecordCompoundAssign(
+            tbl,
+            diag,
+            op,
+            target,
+            targetType,
+            valueType,
+            stmt.nodeId,
+            stmt.span
+          )
         }
       }
       // `x op= y` on a type parameter is `x = x op y`: it needs the bound
