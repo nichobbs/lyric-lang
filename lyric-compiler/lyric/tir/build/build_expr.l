@@ -8046,6 +8046,8 @@ func buildExternCallAt(
     // A value of a type parameter's type is the host's root object for a call of one of its members.
     val recvArg = if tyEq(rt.ty, want) {
       rt
+    } else if hostStringReadAsString(rt.ty, want) {
+      convertNode(env, rt, want, CvFromHost)
     } else if isHostObject(site.hostType) and (match rt.ty { case TParam(_, _) -> true; case TExtern(_) -> true; case _ -> false }) {
       convertNode(env, rt, want, CvBoxToHost(host = owner))
     } else {
