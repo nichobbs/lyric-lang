@@ -146,8 +146,7 @@ offset-keyed side tables the checker hands to later passes
 spans by offset keep their meaning without carrying the file; code that
 indexes a file's text subtracts the file's base. File-level annotations stay package-wide with the existing
 `B0014` agreement rule; `B0012` (one alias bound two ways across files) is
-no longer an error, because aliases are per file (once #8690 moves the
-last readers of the union's aliases to each file's own).
+no longer an error, because aliases are per file (#8690).
 
 ### 4.2 Symbol identity
 
@@ -891,7 +890,7 @@ builder (I0002) rather than on the current checker.
   packages is each file's own (e2e on dotnet, the JVM and native).
 
   Phase 2 is complete as far as it can be without TIR; what remains moved to phase
-  4, with the reason. The cross-file `T0148` and `T0123` stay: the checker's
+  4, with the reason (retired since, D1702: see below). At the time the cross-file `T0148` and `T0123` stayed: the checker's
   bare-name tables hold one symbol per name, so a name two files import from
   different packages (a function, or two types called `Pt`) still resolves to one
   of them and the other file is told T0219 or T0060; narrowing the candidates to
@@ -901,6 +900,10 @@ builder (I0002) rather than on the current checker.
   that sees the name another way without the declaration table (#8894), and the JVM
   rename maps are #8895. Phase 4 therefore retires `T0148` and `T0123` when it
   deletes those lookups.
+
+  D1702 (#8690) retires both: a bare name means what the file that writes it
+  imports, for ambiguity and for which functions it may call bare, and the
+  backends lower from the checker's resolved symbol (D1689).
 
 2a and 2b can run in parallel; 2c needs both; 2d needs 2c. Release after.
 
@@ -912,13 +915,9 @@ warning mode: the checker builds one rule per file and checks each item in
 its file's scope, aliases and renames rewrite per file, and a name a file
 saw only through a sibling's import was the warning `W0032`; the compiler,
 stdlib, ecosystem and examples were fixed to build without it. Step 5
-(D300) makes it the error `T0219`. Candidates for a bare name are still
-the union's, so a name two files import from different packages stays
-`T0123`, and the cross-file `T0148` stay (`B0012` was retired by #8690, D346), until the passes that
-read the union of the files' imports (plugin expansion, component glue, the
-alias rewriter's synthesised items, MSIL and JVM lookups and the backends'
-bare-name resolution) read each file's own or receive resolved symbols
-(#8690, with 2c and 2d). Phase 2a is otherwise complete.
+(D300) makes it the error `T0219`. The restrictions D300 kept (`B0012`, the
+cross-file `T0148`, and `T0123` for a name two files import from different
+packages) are retired (D346, D1702, #8690). Phase 2a is complete.
 
 ### Phase 3: TIR and the middle end
 
