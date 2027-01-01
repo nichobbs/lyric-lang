@@ -111,6 +111,21 @@ config Required {
   secret: String
 }
 
+// #8894: a field typed by an alias is the aliased type, a range alias included.
+alias PortNumber = Int
+
+alias Level = Int range 1 ..= 9
+
+alias Label = PortLabel
+
+alias PortLabel = String
+
+config Aliased {
+  port: PortNumber = 8080
+  level: Level = 3
+  label: Label = "web"
+}
+
 // #6204: an env var explicitly set to "" must be treated the same as an
 // absent env var (both backends check IsNullOrEmpty/isEmpty before
 // attempting to parse), so this still reads back the declared default.
@@ -138,6 +153,12 @@ test "defaulted fields read back their declared defaults" {
   assertTrue(Defaults.enabled, "Bool default")
   assertEqual(Defaults.host, "0.0.0.0", "String default")
   assertEqualInt(Defaults.negPort, -1, "negative Int default (EPrefix PreNeg folding)")
+}
+
+test "a field typed by an alias, a range or chained alias included, reads as the aliased type (#8894)" {
+  assertEqualInt(Aliased.port, 8080, "alias of Int")
+  assertEqualInt(Aliased.level, 3, "alias of a range")
+  assertEqual(Aliased.label, "web", "alias of an alias")
 }
 
 test "env-var override wins over the declared default for every field type" {

@@ -51,7 +51,6 @@ import Lyric.ImplDefaults as ImplDefaults
 import Lyric.IfaceBuild as IfaceBuild
 import Lyric.Iface
 import Lyric.VerifierIface.{PackageProofs}
-import Lyric.TypeRewrite
 import Lyric.SelfFields as SelfFields
 import Lyric.DiagnosticUtil as DiagUtil
 import Lyric.LlvmTypes
@@ -1306,31 +1305,22 @@ pub func compileToNative(
 /// spelled out before both; `projectFiles` supplies the `pub` aliases of the
 /// project packages `file` imports.
 func resolveConfigFieldAliasesNative(file: in SourceFile, projectFiles: in List[SourceFile]): SourceFile {
-  var hasConfig = false
-  for it in file.items {
-    match it.kind {
-      case IConfig(_) -> hasConfig = true
-      case _ -> ()
+  val own = modulePathJoin(file.packageDecl.path.segments)
+  val deps: List[Resolve.DepPackage] = newList()
+  for other in projectFiles {
+    val name = modulePathJoin(other.packageDecl.path.segments)
+    if name != own {
+      deps.add(
+        Resolve.DepPackage(
+          name = name,
+          items = other.items,
+          reexports = Resolve.reexportsOf(other.imports),
+          imports = other.imports
+        )
+      )
     }
   }
-  if not hasConfig {
-    return file
-  }
-  val rewrite = aliasRewrite(Resolve.aliasTargetsInProject(file, projectFiles))
-  val items: List[Item] = newList()
-  for it in file.items {
-    match it.kind {
-      case IConfig(decl) -> {
-        val fields: List[ConfigField] = newList()
-        for cf in decl.fields {
-          fields.add(cf.copy(ty = rewriteTypeExpr(rewrite, newList(), cf.ty)))
-        }
-        items.add(it.copy(kind = IConfig(decl = decl.copy(fields = fields))))
-      }
-      case _ -> items.add(it)
-    }
-  }
-  file.copy(items = items)
+  Resolve.expandConfigFieldAliases(file, deps)
 }
 
 /// `compileToNative` with extra clang driver flags (e.g.

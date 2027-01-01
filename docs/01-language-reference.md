@@ -4131,6 +4131,11 @@ range. A module-scope block's env value outside the range, including `NaN`,
 stops startup with exit code 78 (`G0004`) on dotnet and the JVM
 (`docs/25-config-blocks.md` §3, D-progress-995, #7229).
 
+A module-scope block's field may name an alias of one of these types, a range
+alias included (`alias Level = Int range 1 ..= 9`), also through another
+package's `pub alias`: the field is the aliased type, with the alias's range
+(D1679). A field that writes its own range over a range alias is `G0009`.
+
 A `config { }` block is initialised once, on its first access. Its initialiser
 reads, per field, the config-override store (`Std.ConfigOverride`:
 `AppDomain.GetData` on dotnet, `System.getProperty` on the JVM, keyed by
