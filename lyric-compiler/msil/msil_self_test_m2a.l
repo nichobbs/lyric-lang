@@ -10,9 +10,9 @@
 //!
 //! Regression coverage for #3085: `Msil.Kernel.ByteWriter` shares its short
 //! name with the transitively-loaded `Std.Stream.ByteWriter`; the consumer
-//! codegen must bind the explicitly-imported package's type (scope-tier
-//! resolution in `Msil.Codegen.resolveTypeFqn`), or every `bufNew()` call
-//! site faults at runtime with a mismatched MemberRef return type.
+//! codegen must bind the type the checker resolved in the explicitly imported
+//! package, or every `bufNew()` call site faults at runtime with a mismatched
+//! MemberRef return type.
 @test_module
 package Msil.SelfTestM2a
 
