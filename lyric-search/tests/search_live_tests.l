@@ -13,9 +13,8 @@
 //! would accept (method, path, auth header and the fields of the body the
 //! operation must send), so a malformed request shows up as an `Err`.
 //!
-//! The server runs on its own thread: a `Task.Run` worker on `--target dotnet`
-//! (`spawn` is synchronous there), a `spawn` inside a `scope` on `--target
-//! jvm`. The client scenario is a function that returns a transcript, so no
+//! The server runs on its own thread, started through `Std.HttpServerHost`,
+//! the driver's own concurrency seam on every target. The client scenario is a function that returns a transcript, so no
 //! assertion runs while the server thread is waiting; the scenario ends by
 //! asking the fake to stop, so a failed operation never leaves it blocked.
 @test_module
@@ -27,6 +26,7 @@ import Std.Testing
 import Std.String as Str
 import Std.Http
 import Std.HttpServer
+import Std.HttpServerHost
 
 // ─── Fake server plumbing ────────────────────────────────────────────────────
 val stopPath: String = "/__stop"
@@ -60,38 +60,13 @@ func serveUntilStopped(l: in HttpListener): Unit {
   }
 }
 
-@cfg(target = "dotnet")
-extern type Task = "System.Threading.Tasks.Task"
-
-@cfg(target = "dotnet")
-@externStatic
-@externTarget("System.Threading.Tasks.Task.Run")
-func taskRun(work: in () -> Unit): Task = ()
-
-@cfg(target = "dotnet")
-@externInstance
-@externTarget("System.Threading.Tasks.Task.Wait")
-func taskWait(t: in Task): Unit = ()
-
-@cfg(target = "dotnet")
 func withFakeEngine(port: in Int, scenario: in (String) -> String): String {
   val l = startListener("http://127.0.0.1:" + port.toString() + "/")
-  val server = taskRun({ -> serveUntilStopped(l) })
+  ensureThreadCapacity(1)
+  val done = newSem(0)
+  startTask({ -> serveUntilStopped(l); semPost(done) })
   val transcript = scenario("http://127.0.0.1:" + port.toString())
-  taskWait(server)
-  stopListener(l)
-  transcript
-}
-
-@cfg(target = "jvm")
-func withFakeEngine(port: in Int, scenario: in (String) -> String): String {
-  val l = startListener("http://127.0.0.1:" + port.toString() + "/")
-  var transcript = ""
-  scope {
-    val server = spawn serveUntilStopped(l)
-    transcript = scenario("http://127.0.0.1:" + port.toString())
-    await server
-  }
+  semWait(done)
   stopListener(l)
   transcript
 }
