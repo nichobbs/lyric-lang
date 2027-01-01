@@ -3238,9 +3238,11 @@ func hostChainReceiver(env: in BuildEnv, recv: in Expr): Option[HostRecv] {
       // A language `String` is the host's string, so a member the checker has no case for
       // (`encoded.getBytes("US-ASCII")`) is the host string class's own.
       case TPrim(TPString) -> hostStringReceiver(env)
+      // A `String` a host call returned is `String?` or unchecked here, and has the same members (#10650).
+      case TNullable(TPrim(TPString)) -> hostStringReceiver(env)
       case _ -> None
     }
-    case Err(_) -> match openHostChainTy(env, recv) {
+    case Err(_) -> if isHostStringResult(env, recv) { hostStringReceiver(env) } else { match openHostChainTy(env, recv) {
       case Some(t) -> match t {
         case TExtern(h) -> Some(value = HostRecv(host = h, isStatic = false))
         case _ -> None
@@ -3260,7 +3262,7 @@ func hostChainReceiver(env: in BuildEnv, recv: in Expr): Option[HostRecv] {
         }
       }
     }
-  }
+  } }
 }
 
 /// The receiver of a member call on a language `String`: the host's string class, under the name the active
@@ -3277,6 +3279,17 @@ func hostStringReceiver(env: in BuildEnv): Option[HostRecv] {
     }
   }
   None
+}
+
+/// Whether the checker left `recv` unchecked as the `String` of a host member.
+func isHostStringResult(env: in BuildEnv, recv: in Expr): Bool {
+  match mapGet(env.ctx.tbl.exprTypes, recv.nodeId) {
+    case Some(t) -> match t {
+      case TyError(_) -> match hostStringReceiverType(t) { case TyPrim(PtString) -> true; case _ -> false }
+      case _ -> false
+    }
+    case None -> false
+  }
 }
 
 /// A local declared `String?` (a host string, which the checker types `String?` because the host may
@@ -10357,7 +10370,14 @@ func buildBuiltinCall(
       match fn.kind {
         case EMember(recv, _) -> match buildExpr(env, recv) {
           case Some(r) -> {
-            recvT = Some(value = r)
+            // A `String.` member reads a host string as a `String`, as a call taking a `String` does (#10650).
+            recvT = Some(
+              value = if name.startsWith("String.") and hostStringReadAsString(r.ty, TPrim(kind = TPString)) {
+                mkTExpr(e, TPrim(kind = TPString), XConvert(kind = CvFromHost, inner = r))
+              } else {
+                r
+              }
+            )
           }
           case None -> return None
         }
