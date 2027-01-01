@@ -7415,11 +7415,7 @@ pub func hostResultIsCallType(host: in Ty, callTy: in Ty): Bool {
 /// reference, so it is a `T`; any other type is itself.
 func hostArgTy(t: in Ty): Ty {
   match t {
-    case TNullable(x) -> match x {
-      case TPrim(TPString) -> x
-      case TExtern(_) -> x
-      case _ -> t
-    }
+    case TNullable(x) -> match x { case TPrim(TPString) -> x; case TExtern(_) -> x; case _ -> t }
     case _ -> t
   }
 }
