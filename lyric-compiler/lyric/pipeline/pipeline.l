@@ -4190,8 +4190,10 @@ pub func pipeCheckFront(
   // function becomes a plain call of it (#8179, #8183) before anything binds
   // a call's operands (the D171 argument-order rewrite, the `?`/`await`
   // hoists), so the receiver is an argument the call keeps as a place.
+  // The backends read this file (headers, reachability), so its paths are the
+  // checker's expanded ones: `Task.runWithin` for `import Std.Task as Task`.
   val byRefCalls = renameAliasDotNamed(
-    rewriteByRefDotCalls(file0, tcRes.symbols.byRefDotCallSites),
+    rewriteByRefDotCalls(applyCheckedRefs(file0, tcRes.symbols), tcRes.symbols.byRefDotCallSites),
     tcRes.symbols.dotNameRenames
   )
   val declFile = pipeLowerDeclConversions(annotateModuleVals(byRefCalls, tcRes.symbols.moduleValTypes), tcRes.symbols)
