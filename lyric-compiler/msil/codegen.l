@@ -10967,6 +10967,14 @@ func externParamTyOfTirMsil(
   cctx: in CodegenCtx, plain: (Ty) -> Option[MsilType], aliases: in Bool, t: in Ty
 ): Option[MsilType] {
   match t {
+    // A `T?` of a reference type is the host's own nullable reference in the member's signature; only the
+    // language's own headers declare it `object` (D1711).
+    case TNullable(inner) -> match plain(inner) {
+      case Some(MString) -> Some(value = MString)
+      case Some(MClass(_)) -> externParamTyOfTirMsil(cctx, plain, aliases, inner)
+      case Some(MClassRef(_, _)) -> externParamTyOfTirMsil(cctx, plain, aliases, inner)
+      case _ -> plain(t)
+    }
     case TExtern(host) -> if host.args.count == 0 {
       match bracketGenericInstOfFqnMsil(cctx, host.name) {
         case Some(g) -> Some(value = g)
@@ -15831,6 +15839,7 @@ func tirEnvMsil(cctx: in CodegenCtx, unit: in TirLower.TirUnitInput, pkgName: in
           elemChar = 0x01000000 + cctx.trChar,
           elemByte = 0x01000000 + cctx.trByte,
           elemString = 0x01000000 + cctx.trString,
+          elemObject = 0x01000000 + cctx.lctx.trObject,
           ilistCast = cctx.tokIListCast,
           icollGetCount = cctx.tokICollGetCount,
           ilistGetItem = cctx.tokIListGetItem,

@@ -227,6 +227,7 @@ for t in \
   lyric-stdlib/tests/random_native_tests.l \
   lyric-stdlib/tests/assert_panics_native_tests.l \
   lyric-stdlib/tests/cfg_target_os_native_tests.l \
+  lyric-compiler/lyric/nullable_option_self_test.l \
   lyric-stdlib/tests/char_native_tests.l \
   lyric-stdlib/tests/path_tests.l \
   lyric-compiler/lyric/const_pattern_self_test.l \

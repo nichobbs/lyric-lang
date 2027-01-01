@@ -1320,6 +1320,11 @@ func primN(k: in TPrimKind): NType {
 /// The LLVM type of a scalar `Ty`; None for anything this slice does not lower.
 func tyToN(env: in TirLowerEnv, t: in Ty): Option[NType] {
   match t {
+    // A `T?` of a reference type is that reference, `null` being absent (D1711).  A nullable scalar has no native form.
+    case TNullable(inner) -> match tyToN(env, inner) {
+      case Some(n) -> if isRefN(n) { Some(value = n) } else { None }
+      case None -> None
+    }
     case TPrim(k) -> Some(value = primN(k))
     case TRefined(u, _, _, _, _, _) -> tyToN(env, u)
     case TNever -> Some(value = NVoid)
@@ -3002,7 +3007,7 @@ func lowerExpr(c: in LCtx, e: in TExpr): Val {
       popRefScope(c)
       v
     }
-    case XShort(op, l, r) -> lowerShort(c, op, l, r)
+    case XShort(op, l, r) -> match op { case ShCoalesce -> lowerCoalesce(c, l, r); case _ -> lowerShort(c, op, l, r) }
     case XAssign(place, op, value) -> lowerAssign(c, place, op, value, e.span)
     case XMatch(scrut, arms, exhaustive) -> lowerMatch(c, e, scrut, arms, exhaustive)
     case XInterp(parts) -> lowerInterp(c, parts)
@@ -8894,6 +8899,8 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       }
     }
     case CvUserdataSlot -> lowerExpr(c, inner)
+    case CvLiftNullable -> lowerExpr(c, inner)
+    case CvNullableToOption -> lowerNullableToOption(c, e, inner)
     case CvRangeCheck -> lowerRangeCheck(c, e, inner)
     // A function that never returns used as one with another result: the closure is the same, only its type differs.
     case CvNeverFn -> lowerExpr(c, inner)
@@ -8954,6 +8961,7 @@ func convKindName(k: in ConvKind): String {
     case CvToSlice -> "to slice"
     case CvToList -> "to list"
     case CvLiftNullable -> "lift nullable"
+    case CvNullableToOption -> "nullable to option"
     case CvFromNever -> "from never"
     case CvCovariant -> "covariant"
     case CvCallback -> "callback"
@@ -9194,6 +9202,77 @@ func lowerIf(c: in LCtx, e: in TExpr, cond: in TExpr, t: in TExpr, el: in Option
       }
     }
   }
+}
+
+/// `a ?? b` over a nullable reference: `a` when it is not `null`, else `b`.  Either way the result is owned.
+func lowerCoalesce(c: in LCtx, l: in TExpr, r: in TExpr): Val {
+  val lv = borrow(c, lowerExpr(c, l))
+  if not isRefN(lv.ty) {
+    return unsupported(c, "a coalescing operator over " + renderTy(l.ty))
+  }
+  val missing = tmp(c)
+  c.insns.add(NICmp(dest = missing, pred = IEq, ty = lv.ty, a = lv.value, b = NLitNull(ty = lv.ty)))
+  val presentL = newLabel(c, "coalesce.some")
+  val noneL = newLabel(c, "coalesce.none")
+  val endL = newLabel(c, "coalesce.end")
+  c.insns.add(NCondBr(cond = NLocal(name = missing), thenLabel = noneL, elseLabel = presentL))
+  startBlock(c, presentL)
+  val kept = own(c, lv)
+  val keptEnd = curBlock(c)
+  c.insns.add(NBr(label = endL))
+  startBlock(c, noneL)
+  pushTemps(c)
+  val other = own(c, lowerExpr(c, r))
+  popTemps(c)
+  val otherEnd = curBlock(c)
+  c.insns.add(NBr(label = endL))
+  startBlock(c, endL)
+  val d = tmp(c)
+  val inc: List[NPhiIncoming] = newList()
+  inc.add(NPhiIncoming(value = kept.value, label = keptEnd))
+  inc.add(NPhiIncoming(value = other.value, label = otherEnd))
+  c.insns.add(NPhi(dest = d, ty = lv.ty, incoming = inc))
+  Val(ty = lv.ty, value = NLocal(name = d), owned = true)
+}
+
+/// A `T?` as an `Option[T]` (D1711): `None` when it is null, else `Some` of the reference.
+func lowerNullableToOption(c: in LCtx, e: in TExpr, inner: in TExpr): Val {
+  val optId = match e.ty {
+    case TNamed(sym, _) -> sym.id
+    case _ -> return unsupported(c, "an Option of " + renderTy(inner.ty))
+  }
+  val ul = match mapGet(c.env.unions, optId) {
+    case Some(u) -> u
+    case None -> return unsupported(c, "a conversion to an unregistered Option")
+  }
+  val v = borrow(c, lowerExpr(c, inner))
+  if not isRefN(v.ty) {
+    return unsupported(c, "an Option of " + renderTy(inner.ty))
+  }
+  val missing = tmp(c)
+  c.insns.add(NICmp(dest = missing, pred = IEq, ty = v.ty, a = v.value, b = NLitNull(ty = v.ty)))
+  val noneL = newLabel(c, "opt.none")
+  val someL = newLabel(c, "opt.some")
+  val joinL = newLabel(c, "opt.join")
+  c.ticker.add(0)
+  val slot = "opt.slot." + toString(c.ticker.count)
+  c.allocas.add(NAlloca(dest = slot, ty = ul.ty))
+  c.insns.add(NCondBr(cond = NLocal(name = missing), thenLabel = noneL, elseLabel = someL))
+  startBlock(c, noneL)
+  val noVals: List[Val] = newList()
+  val noneV = own(c, buildCaseFromVals(c, TirCaseRef(unionId = optId, index = 1), ul, noVals))
+  c.insns.add(NStore(ty = ul.ty, value = noneV.value, ptr = NLocal(name = slot)))
+  c.insns.add(NBr(label = joinL))
+  startBlock(c, someL)
+  val vals: List[Val] = newList()
+  vals.add(v)
+  val someV = own(c, buildCaseFromVals(c, TirCaseRef(unionId = optId, index = 0), ul, vals))
+  c.insns.add(NStore(ty = ul.ty, value = someV.value, ptr = NLocal(name = slot)))
+  c.insns.add(NBr(label = joinL))
+  startBlock(c, joinL)
+  val d = tmp(c)
+  c.insns.add(NLoad(dest = d, ty = ul.ty, ptr = NLocal(name = slot)))
+  Val(ty = ul.ty, value = NLocal(name = d), owned = isRefN(ul.ty))
 }
 
 func lowerShort(c: in LCtx, op: in ShortOp, l: in TExpr, r: in TExpr): Val {

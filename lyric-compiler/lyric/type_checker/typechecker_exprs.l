@@ -3313,6 +3313,18 @@ func inferPrefix(diag: in List[Diagnostic], op: in PrefixOp, inner: in Type, spa
 func builtinMember(tbl: in SymbolTable, recvRaw: in Type, name: in String): Option[Type] {
   val recv = unrefine(recvRaw)
   match recv {
+    // `x.toOption()` on a `T?` (D1711).
+    case TyNullable(inner) -> if name == "toOption" {
+      match stdCoreOptionOf(tbl, inner) {
+        case Some(opt) -> {
+          val noParams: List[Type] = newList()
+          Some(value = TyFunction(params = noParams, ret = opt, isAsync = false))
+        }
+        case None -> None
+      }
+    } else {
+      None
+    }
     case TySlice(elem) -> {
       if name == "length" {
         return Some(value = TyPrim(pt = PtInt))
@@ -3492,6 +3504,30 @@ func isStdCoreMonadType(tbl: in SymbolTable, tid: in SymbolId, name: in String):
   match symTableTryFindInPackage(tbl, "Std.Core", name) {
     case Some(sym) -> match symbolTypeIdOpt(sym) { case Some(realId) -> symbolIdEq(tid, realId); case None -> false }
     case None -> false
+  }
+}
+
+func stdCoreOptionOf(tbl: in SymbolTable, inner: in Type): Option[Type] {
+  match symTableTryFindInPackage(tbl, "Std.Core", "Option") {
+    case Some(sym) -> match symbolTypeIdOpt(sym) {
+      case Some(id) -> {
+        val args: List[Type] = newList()
+        args.add(inner)
+        Some(value = TyUser(id = id, name = "Option", args = args))
+      }
+      case None -> None
+    }
+    case None -> None
+  }
+}
+
+// Whether a `T?` of type `actual` is read as the `Option[T]` `expected` asks for (D1711).
+func nullableAsOption(tbl: in SymbolTable, expected: in Type, actual: in Type): Bool {
+  match (unrefine(expected), unrefine(actual)) {
+    case (TyUser(tid, nm, targs), TyNullable(inner)) -> nm == "Option" and targs.count == 1 and
+      isStdCoreMonadType(tbl, tid, "Option") and
+      typeEquiv(targs[0], inner)
+    case _ -> false
   }
 }
 
@@ -7206,7 +7242,7 @@ func maybeUnknownMemberDiag(
     // failed T0115 as unreachable lifted bodies) and the JVM rejected it
     // (J008), so the front end decides.
     case TySlice(_) -> sliceUnknownMethodDiag(tbl, sigs, diag, recv, name, span, isCall)
-    case TyNullable(inner) -> if isCall and not isUniversalMethodName(name) and nullableMembersAreKnown(tbl, inner) {
+    case TyNullable(inner) -> if isCall and name != "toOption" and not isUniversalMethodName(name) and nullableMembersAreKnown(tbl, inner) {
       reportNullableUse(diag, recv, "the method '" + name + "'", span)
     }
     case _ -> {
@@ -12669,7 +12705,8 @@ func reportNullableUse(diag: in List[Diagnostic], ty: in Type, refused: in Strin
     diag.add(
       errorDiagnostic(
         "T0276",
-        refused + " is not defined for a value of type " + renderType(ty) + ", which may be null; read it with `??`",
+        refused + " is not defined for a value of type " + renderType(ty) +
+          ", which may be null; convert it with `.toOption()` or read it with `??`",
         span
       )
     )
@@ -13269,7 +13306,14 @@ pub func substituteTyParamsOwned(t: in Type, names: in List[String], owners: in 
 func findGenericInPair(name: in String, paramTy: in Type, argTy: in Type): Option[Type] {
   match paramTy {
     case TyParam(nm, _) -> if nm == name { Some(value = argTy) } else { None }
-    case TyUser(pid, _, pargs) -> {
+    case TyUser(pid, pnm, pargs) -> {
+      // A `T?` argument is read as the `Option[T]` the parameter asks for (D1711).
+      if pnm == "Option" and pargs.count == 1 {
+        match unrefine(argTy) {
+          case TyNullable(inner) -> return findGenericInPair(name, pargs[0], inner)
+          case _ -> ()
+        }
+      }
       // Guard by SymbolId to avoid cross-constructor inference (e.g. Result vs Option).
       val aargs = match unrefine(argTy) {
         case TyUser(aid, _, a) -> if symbolIdEq(pid, aid) { a } else { newList() }
@@ -25545,7 +25589,7 @@ func argSatisfiesParam(tbl: in SymbolTable, paramTy: in Type, argTy: in Type): B
       case None -> true
     }
   }
-  if typeEquiv(paramTy, argTy) {
+  if typeEquiv(paramTy, argTy) or nullableAsOption(tbl, paramTy, argTy) {
     return true
   }
   // A parameter `array[N, T]` whose length is a value generic parameter
@@ -25698,6 +25742,9 @@ func argSatisfiesParam(tbl: in SymbolTable, paramTy: in Type, argTy: in Type): B
 // yields `Ok(NativeConnection(...))` (#2514).
 pub func typeAssignable(tbl: in SymbolTable, expected: in Type, actual: in Type): Bool {
   if typeEquiv(expected, actual) {
+    return true
+  }
+  if nullableAsOption(tbl, expected, actual) {
     return true
   }
   if taskHandleAssignable(tbl, expected, actual) {

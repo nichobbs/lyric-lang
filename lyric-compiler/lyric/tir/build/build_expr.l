@@ -6447,6 +6447,13 @@ func typeQualifiedMethodCall(
   Some(value = buildMethodCall(env, e, ty, sym, site, asMember, rest))
 }
 
+func isNullableReceiver(env: in BuildEnv, recv: in Expr): Bool {
+  match mapGet(env.ctx.tbl.exprTypes, recv.nodeId) {
+    case Some(t) -> match t { case TyNullable(_) -> true; case _ -> false }
+    case None -> false
+  }
+}
+
 func buildCall(env: in BuildEnv, e: in Expr, ty: in Ty, fn: in Expr, args: in List[CallArg]): Option[TExpr] {
   val tbl = env.ctx.tbl
   match hostPropertyCallForm(env, fn, args) {
@@ -6455,6 +6462,14 @@ func buildCall(env: in BuildEnv, e: in Expr, ty: in Ty, fn: in Expr, args: in Li
       return buildFieldRead(env, e, ty, precv, pname)
     }
     case None -> ()
+  }
+  // `x.toOption()` on a `T?` (D1711).
+  match fn.kind {
+    case EMember(recv, "toOption") -> if args.count == 0 and isNullableReceiver(env, recv) {
+      val inner = match buildExpr(env, recv) { case Some(t) -> t; case None -> return None }
+      return Some(value = mkExpr(e, ty, XConvert(kind = CvNullableToOption, inner = inner)))
+    }
+    case _ -> ()
   }
   match mapGet(tbl.builtinByNode, e.nodeId) {
     case Some(name) -> return buildBuiltinCall(env, e, ty, name, fn, args)
@@ -7325,6 +7340,19 @@ pub func hostResultIsCallType(host: in Ty, callTy: in Ty): Bool {
   }
 }
 
+/// The type a value of type `t` has as an argument of a host call: a `T?` of a reference is the host's own nullable
+/// reference, so it is a `T`; any other type is itself.
+func hostArgTy(t: in Ty): Ty {
+  match t {
+    case TNullable(x) -> match x {
+      case TPrim(TPString) -> x
+      case TExtern(_) -> x
+      case _ -> t
+    }
+    case _ -> t
+  }
+}
+
 /// Whether the host parameter is the JVM's `float` (the signature names it `java.lang.Float`) and the argument is a Lyric
 /// `Float`: the JVM's `Float` is 32 bits, so the argument is the parameter and ranks as an exact fit, above the
 /// widening to the `double` overload (`Math.abs(x)` over a `Float`, #9970).
@@ -7472,11 +7500,16 @@ func ownElementArray(arg: in Ty, p: in Ty): Bool {
 /// the score of the match (2 per exact argument, 1 per widened one), or None when
 /// an argument does not fit.
 func scoreOverload(
-  env: in BuildEnv, sig: in ExternMemberSig, targs: in List[Ty], argTys: in List[Ty]
+  env: in BuildEnv, sig: in ExternMemberSig, targs: in List[Ty], writtenTys: in List[Ty]
 ): Option[OverloadFit] {
   val ps: List[Ty] = newList()
   var score = 0
   var i = 0
+  // A `T?` of a reference type is a value a host parameter takes as it is, `null` included (D1711).
+  val argTys: List[Ty] = newList()
+  for t in writtenTys {
+    argTys.add(hostArgTy(t))
+  }
   if argTys.count > sig.params.count or sig.params.count - argTys.count > sig.optionalTrailing {
     return None
   }
@@ -7547,6 +7580,29 @@ func scoreOverload(
   Some(value = OverloadFit(params = ps, score = score * 256 - omitted, omitted = omitted, margs = margs))
 }
 
+/// Whether a host result of type `ret` read as the nullable scalar `ty` is that scalar boxed or null: the host
+/// `Object`, or on the JVM the scalar's own wrapper class (`Integer` as `Int?`).
+func isBoxedHostScalar(ret: in Ty, ty: in Ty): Bool {
+  match (ret, ty) {
+    case (TExtern(h), TNullable(TPrim(k))) -> isHostObject(h.name) or h.name == jvmWrapperName(k)
+    case _ -> false
+  }
+}
+
+/// The JVM wrapper class of a scalar, "" for one that has none.
+func jvmWrapperName(k: in TPrimKind): String {
+  match k {
+    case TPInt -> "java.lang.Integer"
+    case TPLong -> "java.lang.Long"
+    case TPDouble -> "java.lang.Double"
+    case TPFloat -> "java.lang.Float"
+    case TPBool -> "java.lang.Boolean"
+    case TPChar -> "java.lang.Character"
+    case TPByte -> "java.lang.Byte"
+    case _ -> ""
+  }
+}
+
 /// A host call's node as the checker typed it: a host string can be null (the checker types the call
 /// `String?`, the host's result is the `String`), and a result the checker types as a Lyric type without
 /// checking it (D359: an array as a slice, a host enum as `Int`) takes `CvFromHost`.
@@ -7559,7 +7615,7 @@ func hostResultNode(env: in BuildEnv, e: in Expr, ty: in Ty, ret: in Ty, call: i
     val c = TExpr(id = freshNodeId(env), ty = ret, span = e.span, kind = call)
     return Some(value = mkExpr(e, ty, XConvert(kind = CvLiftNullable, inner = c)))
   }
-  if hostResultIsCallType(ret, ty) {
+  if hostResultIsCallType(ret, ty) or isBoxedHostScalar(ret, ty) {
     val c = TExpr(id = freshNodeId(env), ty = ret, span = e.span, kind = call)
     return Some(value = mkExpr(e, ty, XConvert(kind = CvFromHost, inner = c)))
   }
@@ -7655,6 +7711,13 @@ func hostResultNarrowsTo(env: in BuildEnv, from: in Ty, to: in Ty): Bool {
 /// An argument converted to the host parameter type `want`: the host's widening, boxing and narrowing, or
 /// the language's own conversions.
 func hostArgConv(env: in BuildEnv, arg: in TExpr, want: in Ty): Option[TExpr] {
+  match arg.ty {
+    // The nullable reference passed as the host's own reference (`hostArgTy`).
+    case TNullable(x) -> if not tyEq(arg.ty, want) and tyEq(hostArgTy(arg.ty), x) {
+      return hostArgConv(env, convertNode(env, arg, x, CvFromHost), want)
+    }
+    case _ -> ()
+  }
   match hostWidenKind(arg.ty, want) {
     case Some(k) -> if tyEq(arg.ty, want) { Some(value = arg) } else { Some(value = convertNode(env, arg, want, k)) }
     case None -> match hostUpcastKind(env, arg.ty, want) {
@@ -9123,6 +9186,17 @@ pub func convKindOf(from: in Ty, to: in Ty): Option[ConvKind] {
   None
 }
 
+/// Whether `from` is `T?` and `to` the standard library's `Option[T]` (D1711).
+func isNullableAsOption(env: in BuildEnv, from: in Ty, to: in Ty): Bool {
+  match (from, to) {
+    case (TNullable(x), TNamed(s, args)) -> match stdCoreUnionSym(env, "Option") {
+      case Some(opt) -> s.id == opt.id and args.count == 1 and tyEq(args[0], x)
+      case None -> false
+    }
+    case _ -> false
+  }
+}
+
 func convertNode(env: in BuildEnv, t: in TExpr, to: in Ty, k: in ConvKind): TExpr {
   val ifaceArgs: List[Ty] = match to { case TNamed(_, a) -> a; case _ -> newList() }
   val inner = match k { case CvUpcast(iface) -> wrapForeign(env, t, iface, ifaceArgs); case _ -> t }
@@ -9318,6 +9392,9 @@ func convertValue(env: in BuildEnv, t: in TExpr, ty: in Ty): Option[TExpr] {
   match retypeTupleLiteral(env, t, ty) {
     case Some(c) -> return Some(value = c)
     case None -> ()
+  }
+  if isNullableAsOption(env, t.ty, ty) {
+    return Some(value = convertNode(env, t, ty, CvNullableToOption))
   }
   match convKindOf(t.ty, ty) {
     case Some(k) -> Some(value = convertNode(env, t, ty, k))
@@ -11738,7 +11815,8 @@ func rejectUncarriedDefault(env: in BuildEnv, call: in Expr, calleeKey: in Strin
     env,
     call,
     "I0017",
-    "the package interface of `" + keyPackage(calleeKey) + "` carries no default for `" + name + "` of `" + keyWithoutParams(calleeKey) +
+    "the package interface of `" + keyPackage(calleeKey) + "` carries no default for `" + name + "` of `" +
+      keyWithoutParams(calleeKey) +
       "`; pass it explicitly, or rebuild and republish the library"
   )
 }

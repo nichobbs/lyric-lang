@@ -148,6 +148,7 @@ declare -A WEIGHT=(
   [scripts/ci/interface-embed-e2e.sh]=22
   [scripts/ci/jvm-imported-iface-impl-e2e.sh]=21
   [scripts/ci/public-api-diff-e2e.sh]=17
+  [scripts/ci/nullable-ilverify.sh]=15
   [scripts/ci/msil-via-tir-restored-e2e.sh]=16
   [scripts/ci/msil-via-tir-erased-member-e2e.sh]=16
   [scripts/ci/msil-via-tir-restored-overload-e2e.sh]=16
@@ -181,6 +182,7 @@ selftest_files=(
   lyric-compiler/lyric/lexer_self_test.l
   lyric-compiler/lyric/parser_self_test.l
   lyric-compiler/lyric/typechecker_self_test.l
+  lyric-compiler/lyric/nullable_option_self_test.l
   lyric-compiler/lyric/bounded_generic_ops_self_test.l
   lyric-compiler/lyric/generic_default_named_self_test.l
   lyric-compiler/lyric/open_alias_self_test.l
@@ -491,6 +493,7 @@ e2e_entries=(
   scripts/ci/cli-args-e2e.sh
   scripts/ci/public-api-diff-e2e.sh
   scripts/ci/publish-stability-e2e.sh
+  scripts/ci/nullable-ilverify.sh
 )
 declare -A SHARD_OF
 declare -a SHARD_LOAD
@@ -926,6 +929,12 @@ if run_here "scripts/ci/publish-stability-e2e.sh"; then
   echo "=== scripts/ci/publish-stability-e2e.sh ==="
   LYRIC_BIN="$lyric_bin" bash scripts/ci/publish-stability-e2e.sh
   ran="$ran publish-stability-e2e"
+fi
+# #10617 / D1711: `T?` over BCL members builds, runs and passes ilverify.
+if run_here "scripts/ci/nullable-ilverify.sh"; then
+  echo "=== scripts/ci/nullable-ilverify.sh ==="
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/nullable-ilverify.sh
+  ran="$ran nullable-ilverify"
 fi
 if [[ -z "$ran" ]]; then
   echo "::error::shard ${SHARD_K}/${SHARD_N} selected no files" >&2

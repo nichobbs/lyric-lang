@@ -149,6 +149,8 @@ pub union ConvKind {
   case CvToList
   /// `T` used as `T?`.
   case CvLiftNullable
+  /// A `T?` read as an `Option[T]` (D1711): `None` when it is null, else `Some` of the value.
+  case CvNullableToOption
   /// An expression of type `Never` used where a value is expected.
   case CvFromNever
   /// A value used at the same generic type with other type arguments each of which the
