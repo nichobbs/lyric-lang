@@ -5329,7 +5329,7 @@ func declaredExternTypeAt(tbl: in SymbolTable, hostName: in String, argTys: in L
     match tbl.symbols[i].kind {
       case DKExternType(tid, decl) -> if externDeclIsInstantiation(decl) and externHostBase(beforeBracket(decl.clrName)) == hostName {
         match bracketedExternArgs(tbl, decl.clrName) {
-          case Some(declared) -> if declared.count == argTys.count and listTypesSame(declared, argTys) {
+          case Some(declared) -> if listTypesIdentical(declared, argTys) {
             val origin = tbl.symbols[i].originPackage
             val rank = if scopePkg.length > 0 and origin == scopePkg {
               3
@@ -5355,15 +5355,6 @@ func declaredExternTypeAt(tbl: in SymbolTable, hostName: in String, argTys: in L
   findExternTypeForHost(tbl, hostName, argTys)
 }
 
-func listTypesSame(a: in List[Type], b: in List[Type]): Bool {
-  for i in 0 ..< a.count {
-    if renderType(a[i]) != renderType(b[i]) {
-      return false
-    }
-  }
-  true
-}
-
 // The result of a generic host method called with `argTys`: each candidate's parameters fix its type parameters from the
 // arguments, and every candidate that fixes all of them must give one type.
 func inferredGenericMethodResult(
@@ -5385,7 +5376,7 @@ func inferredGenericMethodResult(
           case EMTType(elem) -> match instantiatedResultType(tbl, er.targs, margs, elem) {
             case Some(t) -> {
               match result {
-                case Some(prior) -> if renderType(prior) != renderType(t) { return None }
+                case Some(prior) -> if not typeIdentical(prior, t) { return None }
                 case None -> ()
               }
               result = Some(value = t)
@@ -5445,7 +5436,7 @@ func methodTypeArgs(params: in List[ExternIterElem], argTys: in List[Type], arit
           return None
         }
         match margs[index] {
-          case Some(prior) -> if renderType(prior) != renderType(t) { return None }
+          case Some(prior) -> if not typeIdentical(prior, t) { return None }
           case None -> margs[index] = Some(value = t)
         }
       }
