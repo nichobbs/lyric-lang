@@ -41,6 +41,7 @@ import Lyric.ContractElaborator as CE
 import Lyric.BareFuncRef as BareFuncRef
 import Lyric.SelfFields as SelfFields
 import Msil.Lowering
+import Msil.Heaps.{internString}
 import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Lyric.IfaceItems.{isHiddenExportType}
 import Msil.TirLower as TirLower
@@ -2897,7 +2898,7 @@ pub func misplacedFuncTokensMsil(cctx: in CodegenCtx): List[String] {
   val bad: List[String] = newList()
   val rows = cctx.lctx.tables.methodDefs
   for key in mapKeys(cctx.funcTokens) {
-    val slash = Str.indexOfRaw(key, "/")
+    val slash = String.indexOfRaw(key, "/")
     val tok = cctx.funcTokens[key]
     if slash < 0 or tok / 0x01000000 != 0x06 {
       continue
@@ -2905,14 +2906,14 @@ pub func misplacedFuncTokensMsil(cctx: in CodegenCtx): List[String] {
     val row = tok % 0x01000000
     var named = false
     if row >= 1 and row <= rows.count {
-      var rest = Str.substring(key, 0, slash)
+      var rest = String.substring(key, 0, slash)
       var more = true
       while more and not named {
         named = internString(cctx.lctx.strings, rest) == rows[row - 1].name
-        val dot = Str.indexOfRaw(rest, ".")
+        val dot = String.indexOfRaw(rest, ".")
         more = dot >= 0
         if more {
-          rest = Str.substring(rest, dot + 1, rest.length - dot - 1)
+          rest = String.substring(rest, dot + 1, rest.length - dot - 1)
         }
       }
     }
