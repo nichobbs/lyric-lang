@@ -2661,7 +2661,6 @@ pub func pipeImportedModeItems(file: in SourceFile, importedPkgs: in List[Import
   acc
 }
 
-/// An empty store of carried defaults for a build to share among its packages' options.
 /// The per-length classes of value-generic protected types (`Ring__V3`, D178) the middle end left in `file`: the
 /// monomorphiser writes the members of each (#10574).  Their package is the declared one, which DefPath keys are under.
 pub func pipeValueProtectedClasses(file: in SourceFile, classes: in List[TirMono.ValueClass]): Unit {
@@ -3518,6 +3517,7 @@ func pipeJoinLines(lines: in List[String]): String {
   text
 }
 
+/// An empty store of carried defaults for a build to share among its packages' options.
 pub func pipeNewDepDefaults(): TirBuild.DepDefaults {
   TirBuild.newDepDefaults()
 }

@@ -541,7 +541,7 @@ record Ctx {
   genericRecordDefs: Map[String, RecordDecl]
   genericUnionDefs: Map[String, UnionDecl]
   /// The typed declaration of each generic record, union and interface, by package-qualified name: an instance's
-  /// member types are this declaration's, with the type arguments substituted (`Tir.instantiateTypeDecl`, D1615).
+  /// member types are this declaration's, with the type arguments substituted (`TirMono.instantiateTypeDecl`, D1615).
   genericTyped: Map[String, Tir.TTypeDecl] = newMap()
   /// Generic interface declarations (#7791): `instantiateGenericIfaceOpt` lays one out per concrete argument tuple.
   genericIfaceDefs: Map[String, InterfaceDecl] = newMap()
@@ -2260,7 +2260,7 @@ func recordInstMeta(st: in NByValState, instName: in String, gkey: in String, ar
 
 /// `typed` with its type parameters replaced by `args`.
 func byValInstanceDecl(typed: in Tir.TTypeDecl, key: in String, args: in List[Tir.Ty]): Tir.TTypeDecl {
-  match Tir.instantiateTypeDecl(typed, args) {
+  match TirMono.instantiateTypeDecl(typed, args) {
     case Ok(d) -> d
     case Err(why) -> panic("error[N0037]: internal: the instance of '" + key + "': " + why)
   }
@@ -2787,38 +2787,9 @@ func declOfName(decls: in Map[String, Tir.TTypeDecl], name: in String): Option[T
     case Some(d) -> return Some(value = d)
     case None -> ()
   }
-  val parts = Str.split(name, "__V")
-  if parts.length < 2 {
-    return None
-  }
-  val base = match mapGet(decls, parts[0]) { case Some(d) -> d; case None -> return None }
-  val args: List[Tir.Ty] = newList()
-  val kept: List[Tir.TTypeParam] = newList()
-  var next = 1
-  var i = 0
-  while i < base.typeParams.count {
-    match base.typeParams[i].valueTy {
-      case Some(_) -> {
-        if next >= parts.length {
-          return None
-        }
-        val len = match Parse.tryParseInt(parts[next]) { case Ok(n) -> n; case Err(_) -> return None }
-        args.add(Tir.TLen(n = len))
-        next = next + 1
-      }
-      case None -> {
-        args.add(Tir.TParam(owner = base.sym, index = kept.count))
-        kept.add(base.typeParams[i])
-      }
-    }
-    i = i + 1
-  }
-  if next != parts.length {
-    return None
-  }
-  match Tir.instantiateTypeDecl(base, args) {
-    case Ok(d) -> Some(value = d.copy(typeParams = kept))
-    case Err(why) -> panic("error[N0034]: internal: the specialisation '" + name + "': " + why)
+  match TirMono.perLengthDecl({ n: String -> mapGet(decls, n) }, name, true) {
+    case Some(p) -> Some(value = p.decl)
+    case None -> None
   }
 }
 
@@ -2828,7 +2799,7 @@ func genericInstanceDecl(ctx: in Ctx, gkey: in String, args: in List[Tir.Ty]): T
     case Some(d) -> d
     case None -> panic("error[N0037]: internal: no typed declaration of the generic type '" + gkey + "'")
   }
-  match Tir.instantiateTypeDecl(typed, args) {
+  match TirMono.instantiateTypeDecl(typed, args) {
     case Ok(d) -> d
     case Err(why) -> panic("error[N0037]: internal: the instance of '" + gkey + "': " + why)
   }
@@ -9534,7 +9505,7 @@ func implMemberTys(iface: in NIfaceDecls, im: in NImplSig, member: in String, ar
   val typed = if im.ifaceArgs.count == 0 {
     iface.typed
   } else {
-    match Tir.instantiateTypeDecl(iface.typed, im.ifaceArgs) {
+    match TirMono.instantiateTypeDecl(iface.typed, im.ifaceArgs) {
       case Ok(d) -> d
       case Err(why) -> panic("error[N0036]: internal: the interface '" + iface.typed.name + "': " + why)
     }

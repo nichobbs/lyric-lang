@@ -13,6 +13,7 @@ import Std.Testing
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
+import Lyric.Tir.Mono.{instantiateTypeDecl}
 
 func sym(n: in Int): SymbolId {
   SymbolId(id = n)

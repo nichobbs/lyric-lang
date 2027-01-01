@@ -17,6 +17,7 @@ import Std.Parse
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir
+import Lyric.Tir.Mono.{perLengthDecl}
 import Jvm.Lowering
 import Jvm.TirLower as TirLower
 
@@ -352,16 +353,6 @@ pub func splitValueSuffix(name: in String): Option[ValueSuffix] {
   }
 }
 
-func valueParamCount(d: in TTypeDecl): Int {
-  var n = 0
-  for tp in d.typeParams {
-    if isValueParam(tp) {
-      n = n + 1
-    }
-  }
-  n
-}
-
 /// The declaration of the protected type the class `name` of the package `pkg` is built from: the declared type, or
 /// for a per-value class (`Ring__V3`, one `__V<n>` per value parameter) the declared type with those values.
 pub func jvmProtectedHeader(headers: in JvmHeaders, pkg: in String, name: in String): JvmHeaderType {
@@ -370,43 +361,22 @@ pub func jvmProtectedHeader(headers: in JvmHeaders, pkg: in String, name: in Str
     case Some(h) -> return h
     case None -> ()
   }
-  // A declared name may hold `__V` itself, so the value suffixes are peeled from the end until what is left is a
-  // declared type that takes exactly that many values.
-  val values: List[Int] = newList()
-  var cur = name
-  var found: Option[JvmHeaderType] = None
-  while isNone(found) {
-    match splitValueSuffix(cur) {
-      case None -> panic("error[J030]: the class " + cls + " names no declared type")
-      case Some(part) -> {
-        values.add(part.value)
-        cur = part.base
-        match mapGet(headers.byClass, pkg + "/" + cur) {
-          case Some(h) -> if valueParamCount(h.decl) == values.count { found = Some(value = h) }
-          case None -> ()
-        }
+  val found = perLengthDecl(
+    { n: String ->
+      match mapGet(headers.byClass, pkg + "/" + n) {
+        case Some(h) -> Some(value = h.decl)
+        case None -> None
       }
+    },
+    name,
+    false
+  )
+  match found {
+    case Some(per) -> match mapGet(headers.byClass, pkg + "/" + per.base.name) {
+      case Some(base) -> JvmHeaderType(decl = per.decl, pkg = base.pkg, cls = cls)
+      case None -> panic("error[J030]: the class " + cls + " names no declared type")
     }
-  }
-  val base = match found {
-    case Some(h) -> h
     case None -> panic("error[J030]: the class " + cls + " names no declared type")
-  }
-  val args: List[Ty] = newList()
-  var next = values.count - 1
-  var i = 0
-  for tp in base.decl.typeParams {
-    if isValueParam(tp) {
-      args.add(TLen(n = values[next]))
-      next = next - 1
-    } else {
-      args.add(TParam(owner = base.decl.sym, index = i))
-    }
-    i = i + 1
-  }
-  match instantiateTypeDecl(base.decl, args) {
-    case Ok(inst) -> JvmHeaderType(decl = inst, pkg = base.pkg, cls = cls)
-    case Err(e) -> panic("error[J030]: " + cls + ": " + e)
   }
 }
 
@@ -418,13 +388,6 @@ func jvmLayoutOf(headers: in JvmHeaders, pkg: in String, fields: in List[TFieldD
     i = i + 1
   }
   res
-}
-
-func isValueParam(tp: in TTypeParam): Bool {
-  match tp.valueTy {
-    case Some(_) -> true
-    case None -> false
-  }
 }
 
 /// The declaration behind the class `cls`, which the code generator is about to emit.

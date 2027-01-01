@@ -45,7 +45,8 @@ import Msil.Heaps.{internString}
 import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Lyric.IfaceItems.{isHiddenExportType}
 import Msil.TirLower as TirLower
-import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl, TTypeDecl, TFieldDecl, TPrimKind, TTypeKind, TExternFuncDecl, HostTypeRef, TExprKind, instantiateTypeDecl, isPipelineHelperName, substSelfTy}
+import Lyric.Tir.Mono.{perLengthDecl}
+import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl, TTypeDecl, TFieldDecl, TPrimKind, TTypeKind, TExternFuncDecl, HostTypeRef, TExprKind, isPipelineHelperName, substSelfTy}
 import Lyric.Tir.Build.{InstanceTypeIndex, indexInstance, indexPackageTable, instanceClassOfType, instanceClassOfNamed, indexRecordedInstance, PackageBuild, DepFuncSig, DepImplSig}
 import Lyric.Tir.Mono.{InstanceInfo}
 import Lyric.Symbols.{SymbolId, DefPathInterner, defPathKeyOf}
@@ -5969,54 +5970,16 @@ func headerDeclOf(cctx: in CodegenCtx, pkgName: in String, declName: in String):
   match mapGet(cctx.headerDecls, pkgName + "." + declName) {
     case Some(d) -> HeaderDecl(decl = d, vars = headerVarsOf(d))
     case None -> {
-      var base = declName
-      val lengths: List[Int] = newList()
-      var split = TirLower.perLengthOwner(base)
-      while split.value >= 0 {
-        lengths.add(split.value)
-        base = split.base
-        split = TirLower.perLengthOwner(base)
+      val found = perLengthDecl({ n: String -> mapGet(cctx.headerDecls, pkgName + "." + n) }, declName, false)
+      val per = match found {
+        case Some(p) -> p
+        case None -> panic("error[I0037]: msil headers: no typed declaration for " + pkgName + "." + declName)
       }
-      val genericDecl = match mapGet(cctx.headerDecls, pkgName + "." + base) {
-        case Some(d) -> d
-        case None -> panic(
-          "error[I0037]: msil headers: no typed declaration for " + pkgName + "." + declName
-        )
-      }
-      val args: List[Ty] = newList()
-      var next = lengths.count - 1
-      var i = 0
-      while i < genericDecl.typeParams.count {
-        match genericDecl.typeParams[i].valueTy {
-          case Some(_) -> {
-            if next < 0 {
-              panic(
-                "error[I0037]: msil headers: " + pkgName + "." + declName + " has fewer lengths than " + base +
-                  " has value parameters"
-              )
-            }
-            args.add(TLen(n = lengths[next]))
-            next = next - 1
-          }
-          case None -> args.add(TParam(owner = genericDecl.sym, index = i))
-        }
-        i = i + 1
-      }
-      val classVars = headerVarsOf(genericDecl)
-      val perParam: List[Int] = newList()
-      for a in args {
-        match a {
-          case TLen(n) -> perParam.add(n)
-          case _ -> perParam.add(-1)
-        }
-      }
-      match instantiateTypeDecl(genericDecl, args) {
-        case Ok(inst) -> HeaderDecl(
-          decl = inst,
-          vars = HeaderVars(owner = classVars.owner, varIndex = classVars.varIndex, lengths = perParam)
-        )
-        case Err(why) -> panic("error[I0037]: msil headers: " + pkgName + "." + declName + ": " + why)
-      }
+      val classVars = headerVarsOf(per.base)
+      HeaderDecl(
+        decl = per.decl,
+        vars = HeaderVars(owner = classVars.owner, varIndex = classVars.varIndex, lengths = per.values)
+      )
     }
   }
 }

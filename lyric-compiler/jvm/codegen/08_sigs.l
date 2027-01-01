@@ -13,6 +13,7 @@ import Std.String
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir
+import Lyric.Tir.Mono.{instantiateTypeDecl}
 import Jvm.Lowering
 import Lyric.Lexer as Lex
 import Lyric.Lexer.{Span}
