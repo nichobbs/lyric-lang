@@ -25,7 +25,7 @@ import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Erase
 import Lyric.Tir.Walk
-import Lyric.Tir.Build.{hostArrayName, isHostSliceCollection}
+import Lyric.Tir.Build.{dottedToMemberKey, hostArrayName, isHostSliceCollection}
 import Jvm.Lowering
 import Jvm.Linkage.{restoredJvmLinksOfPackage, jvmFuncLinkOf}
 
@@ -82,7 +82,10 @@ pub record TirImportedVal {
 }
 
 pub record TirLookups {
-  callee: (String) -> Option[TirCallee]
+  /// A function (`extern func` included) by its symbol id: the static method of the package class that declares it.
+  function: (Int) -> Option[TirCallee]
+  /// A restored package's `func Type.name` by the DefPath key its interface declares it under (D1492).
+  memberKeyFunction: (String) -> Option[TirCallee]
   /// An instance method by `<jvm class>#<method>`, the code generator's key for it.
   method: (String) -> Option[TirCallee]
   layout: (String) -> Option[List[TirField]]
@@ -99,9 +102,9 @@ pub record TirLookups {
   /// A member of a host class by the class's dotted name, the member's name, its kind (0 static method, 1 instance method,
   /// 2 constructor) and the JVM types of the arguments after the receiver: the overload the metadata gives.
   hostMember: (String, String, Int, List[JvmType]) -> Option[TirHostMember]
-  /// A member of a wire's generated factory class (`bootstrap` or an exposed binding's accessor), by `<Wire>.<member>` and the
-  /// number of arguments: a static method of the wire's class.
-  wireMember: (String, Int) -> Option[TirCallee]
+  /// A factory method of a wire (`bootstrap` or an exposed binding's accessor) by the wire's `<package>::<wire>` name and the
+  /// method's name.
+  wireMember: (String, String) -> Option[TirCallee]
   /// The JVM type of a field of a `config { }` block of the unit's package, by `<block>/<field>`: a `getstatic` of the block's class.
   configField: (String) -> Option[JvmType]
   /// A public field of a host class by the class's dotted name and the field's name, looked up on the class and its superclasses.
@@ -113,7 +116,8 @@ pub record TirLookups {
 
 pub func noTirLookups(): TirLookups {
   TirLookups(
-    callee = { k: String -> None },
+    function = { sym: Int -> None },
+    memberKeyFunction = { key: String -> None },
     method = { k: String -> None },
     layout = { k: String -> None },
     isOpaque = { k: String -> false },
@@ -122,7 +126,7 @@ pub func noTirLookups(): TirLookups {
     isEnum = { k: String -> false },
     isInterface = { k: String -> false },
     hostMember = { cls: String, name: String, kind: Int, args: List[JvmType] -> None },
-    wireMember = { k: String, n: Int -> None },
+    wireMember = { owner: String, n: String -> None },
     configField = { k: String -> None },
     hostField = { cls: String, name: String -> None },
     hostSamAdapter = { cls: String -> None }
@@ -146,7 +150,6 @@ pub func newTirEmitted(): TirEmitted {
 /// unit's declarations, the DefPath key of each symbol and the code generator's lookups.
 pub record TirLowerEnv {
   pkg: String
-  callees: Map[Int, TirCallee]
   entries: Map[Int, TSymEntry]
   keys: Map[Int, String]
   keyOf: (Int) -> Option[String]
@@ -204,12 +207,13 @@ pub record TirLowerEnv {
   instMembers: Map[Int, Int] = newMap()
   /// See `TirUnitInput.layoutPolicy`.
   layoutPolicy: Bool = false
+  /// See `TirUnitInput.origins`.
+  origins: Map[Int, Int] = newMap()
 }
 
 pub func emptyTirLowerEnv(): TirLowerEnv {
   TirLowerEnv(
     pkg = "",
-    callees = newMap(),
     entries = newMap(),
     keys = newMap(),
     keyOf = { id: Int -> None },
@@ -270,6 +274,11 @@ pub record TirUnitInput {
   /// Whether `Tir.Mono` ran with the layout policy (D1540): a layout-sensitive generic type's erased members then run only at arguments whose
   /// layout the erased form tells, so a parameter-typed value is rendered as the host object it is.
   layoutPolicy: Bool = false
+  /// The generic each instance was made from, by the instance's symbol id.
+  origins: Map[Int, Int] = newMap()
+  /// The instances of `impl` methods with type parameters of their own that `Tir.Mono` made for calls through an
+  /// interface, by symbol id.
+  ifaceMethodInsts: Map[Int, Bool] = newMap()
 }
 
 /// A record type `Tir.Mono` made at a layout-divergent argument (`App::Box[uint]`, D1525): its entry, its instance key and the unit
@@ -620,24 +629,6 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
       case None -> ()
     }
   }
-  val callees: Map[Int, TirCallee] = newMap()
-  for f in unit.pkg.funcs {
-    match mapGet(unit.names, f.sym.id) {
-      case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> {
-          val unique = match mapGet(counts, n.name) { case Some(k) -> k == 1; case None -> false }
-          if unique and not n.isInstance and (n.pkg == unitPkg or not ownNames.containsKey(n.name)) {
-            match lookups.callee(pkgPath + "/" + n.name) {
-              case Some(cl) -> callees.add(f.sym.id, cl)
-              case None -> ()
-            }
-          }
-        }
-        case None -> ()
-      }
-      case None -> ()
-    }
-  }
   val entries: Map[Int, TSymEntry] = newMap()
   for en in unit.pkg.symbols {
     entries.add(en.sym.id, en)
@@ -671,7 +662,8 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     }
   }
   for id in mapKeys(unit.names) {
-    if instanceIds.containsKey(id) {
+    // `ifaceMethodInsts` covers a member with type parameters of its own that another package's unit declares.
+    if instanceIds.containsKey(id) or unit.ifaceMethodInsts.containsKey(id) {
       continue
     }
     match mapGet(unit.names, id) {
@@ -772,7 +764,6 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
   )
   val env0 = TirLowerEnv(
     pkg = dottedOfJvmPath(pkgPath),
-    callees = callees,
     entries = entries,
     keys = unit.names,
     keyOf = unit.keyOf,
@@ -788,6 +779,7 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     demanded = unit.census.demandedInstances,
     bodiedInstances = bodiedInstancesOf(unit),
     hostInstances = hostInstancesOf(unit),
+    origins = unit.origins,
     wireMembers = wireMemberKeysOf(unit),
     typeInstClass = typeInstClass,
     typeInstHome = typeInstHome,
@@ -6530,33 +6522,6 @@ func stackMatchesNode(c: in LCtx, e: in TExpr): Bool {
   }
 }
 
-/// The function registered as `plain` (or, overloaded, `plain@<argCount>`) taking `argCount` parameters.
-func calleeByNameAt(c: in LCtx, plain: in String, argCount: in Int): Option[TirCallee] {
-  val byArity = match c.env.lookups.callee(plain + "@" + toString(argCount)) {
-    case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
-    case None -> None
-  }
-  match byArity {
-    case Some(cl) -> Some(value = cl)
-    case None -> match c.env.lookups.callee(plain) {
-      case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
-      case None -> None
-    }
-  }
-}
-
-/// A function of the unit's own package under its declared name, taking `argCount` parameters.  An instance is not linked
-/// by name: the unit lowers it from the typed IR (`closedInstanceFallback`).
-func calleeByName(c: in LCtx, prefix: in String, n: in TirFnName, argCount: in Int): Option[TirCallee] {
-  if n.isInstance {
-    return None
-  }
-  match c.env.lookups.callee(prefix + n.name) {
-    case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
-    case None -> None
-  }
-}
-
 /// The prefix of the structural-equality function of a record (`Lyric.Tir.Build.buildRecordEqFn`, D888).
 func eqFnPrefix(): String {
   "__lyric_eq_"
@@ -6851,22 +6816,14 @@ func isGenericFn(c: in LCtx, sym: in SymbolId): Bool {
   }
 }
 
-/// The callee of `sym` the AST path registered, or the erased instance `Tir.Mono` made at a member's type parameters (D1360).
-func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
-  calleeForAst(c, sym, argCount)
-}
-
 /// The wrapper of the generic `@externTarget` function an instance stands for: the generic is declared once and emitted as one erased method
 /// of its package's class, so a call of any of its instances is a call of that method (D1304 stage 3, D1396).
-func hostInstanceCallee(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
+func hostInstanceCallee(c: in LCtx, sym: in SymbolId): Option[TirCallee] {
   if not c.env.hostInstances.containsKey(sym.id) {
     return None
   }
-  match keyOfSym(c.env, sym) {
-    case Some(key) -> match tirTopLevelFn(key) {
-      case Some(n) -> calleeByNameAt(c, dottedToPath(n.pkg) + "/" + n.base, argCount)
-      case None -> None
-    }
+  match mapGet(c.env.origins, sym.id) {
+    case Some(origin) -> c.env.lookups.function(origin)
     case None -> None
   }
 }
@@ -6951,86 +6908,78 @@ func closedInstanceFallback(c: in LCtx, sym: in SymbolId, argCount: in Int): Opt
   }
 }
 
-func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
+/// The callee of `sym`: a member of a type's class, a function of a package class, or an erased instance `Tir.Mono` made at a
+/// member's type parameters (D1360).
+func calleeFor(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
   if c.env.instMembers.containsKey(sym.id) {
     return typeInstMemberCallee(c, sym)
   }
-  match mapGet(c.env.callees, sym.id) {
-    case Some(cl) -> Some(value = cl)
-    case None -> match keyOfSym(c.env, sym) {
-      case None -> None
-      case Some(key) -> match tirTopLevelFn(key) {
-        case None -> match tirMethodKey(key) {
-          case None -> None
-          case Some(m) -> {
-            val mk = m.pkg + "::" + m.owner + "::" + m.name
-            // Overloads of one name differing in parameter count are registered once per count (`Owner#name/<count>`); two of the
-            // same count cannot be told apart by the key.
-            val overloaded = c.env.dupMethods.containsKey(mk)
-            if overloaded and c.env.dupMethods.containsKey(mk + "/" + toString(m.arity)) {
-              None
-            } else {
-              val at = dottedToPath(m.pkg) + "/" + m.owner + "#" + m.name
-              val first = c.env.lookups.method(if overloaded { at + "/" + toString(m.arity - 1) } else { at })
-              match first {
+  match keyOfSym(c.env, sym) {
+    case None -> None
+    case Some(key) -> match tirTopLevelFn(key) {
+      case None -> match tirMethodKey(key) {
+        case None -> None
+        case Some(m) -> {
+          val mk = m.pkg + "::" + m.owner + "::" + m.name
+          // Overloads of one name differing in parameter count are registered once per count (`Owner#name/<count>`); two of the
+          // same count cannot be told apart by the key.
+          val overloaded = c.env.dupMethods.containsKey(mk)
+          if overloaded and c.env.dupMethods.containsKey(mk + "/" + toString(m.arity)) {
+            None
+          } else {
+            val at = dottedToPath(m.pkg) + "/" + m.owner + "#" + m.name
+            val first = c.env.lookups.method(if overloaded { at + "/" + toString(m.arity - 1) } else { at })
+            match first {
+              case Some(cl) -> if cl.params.count + 1 == argCount { return Some(value = cl) }
+              case None -> ()
+            }
+            // A method of another package overloaded by parameter count: the unit that calls it does not know the package's names (`dupMethods`
+            // is its own), but the registry holds each overload under `Owner#name/<count>` (D1261), so the one with the call's count is found.
+            if not overloaded {
+              match c.env.lookups.method(at + "/" + toString(m.arity - 1)) {
                 case Some(cl) -> if cl.params.count + 1 == argCount { return Some(value = cl) }
                 case None -> ()
               }
-              // A method of another package overloaded by parameter count: the unit that calls it does not know the package's names (`dupMethods`
-              // is its own), but the registry holds each overload under `Owner#name/<count>` (D1261), so the one with the call's count is found.
-              if not overloaded {
-                match c.env.lookups.method(at + "/" + toString(m.arity - 1)) {
-                  case Some(cl) -> if cl.params.count + 1 == argCount { return Some(value = cl) }
-                  case None -> ()
-                }
-              }
-              // The member of an `impl` of a host interface is written without a `self` parameter (the interface is not Lyric's),
-              // so its key counts the declared parameters only and the registry's `/<count>` is the key's own count (D1301).
-              if overloaded and m.isImpl {
-                match c.env.lookups.method(at + "/" + toString(m.arity)) {
-                  case Some(cl) -> if cl.params.count + 1 == argCount { return Some(value = cl) }
-                  case None -> ()
-                }
-              }
-              None
             }
+            // The member of an `impl` of a host interface is written without a `self` parameter (the interface is not Lyric's),
+            // so its key counts the declared parameters only and the registry's `/<count>` is the key's own count (D1301).
+            if overloaded and m.isImpl {
+              match c.env.lookups.method(at + "/" + toString(m.arity)) {
+                case Some(cl) -> if cl.params.count + 1 == argCount { return Some(value = cl) }
+                case None -> ()
+              }
+            }
+            None
           }
         }
-        case Some(n) -> if isErasedInstance(n) and not instanceMentionsForeignPackage(n) {
-          erasedInstanceCallee(c, sym, n, dottedToPath(n.pkg))
-        } else if n.pkg == c.env.pkg and n.arity == 2 and not n.isInstance and isEqFnName(n.name) {
-          // The structural `==` of a record is a function only the TIR has (the AST path compares in place): the unit emits it from the
-          // TIR (`tirOnlyFunctions`) as a static method of its package's class.  One of another package's records keeps the fallback,
-          // as nothing here knows that its owner emitted it; one of a generic record's instances has no class (`eqFnRecordClass`).
-          eqFnCallee(c.env.lookups, n)
-        } else if n.pkg == c.env.pkg {
-          // A function of the unit that the TIR does not declare (a C function bound with `extern func`) is linked by its name.
-          if c.env.declared.containsKey(n.name) {
-            if c.env.overloadedFns.containsKey(n.name) and not c.env.overloadedFns.containsKey(n.name + "/" + toString(n.arity)) {
-              calleeByNameAt(c, dottedToPath(n.pkg) + "/" + n.name, argCount)
-            } else {
-              None
-            }
-          } else {
-            match calleeByName(c, dottedToPath(n.pkg) + "/", n, argCount) {
-              case Some(cl) -> Some(value = cl)
-              case None -> None
-            }
-          }
-        } else {
-          // An overloaded function is registered once per arity (`Std/String/substring@3`) besides the plain key the
-          // first overload won.  An instance of another package's generic has no such entry: the unit lowers it from the
-          // typed IR (`closedInstanceFallback`).
-          if n.isInstance {
-            return None
-          }
-          val found = calleeByNameAt(c, dottedToPath(n.pkg) + "/" + n.name, argCount)
-          // A function of a restored package is bound by the linkage table of its interface (D1550).  A free generic has no
-          // entry there (its package emits no method for it): the call site reports it by its key (D1548).
-          match found {
-            case Some(cl) -> if isGenericFn(c, sym) { found } else { restoredFuncCallee(c, n, cl, argCount) }
+      }
+      case Some(n) -> if isErasedInstance(n) and not instanceMentionsForeignPackage(n) {
+        erasedInstanceCallee(c, sym, n, dottedToPath(n.pkg))
+      } else if n.pkg == c.env.pkg and n.arity == 2 and not n.isInstance and isEqFnName(n.name) {
+        // The structural `==` of a record is a function only the TIR has (the AST path compares in place): the unit emits it from the
+        // TIR (`tirOnlyFunctions`) as a static method of its package's class.  One of another package's records keeps the fallback,
+        // as nothing here knows that its owner emitted it; one of a generic record's instances has no class (`eqFnRecordClass`).
+        eqFnCallee(c.env.lookups, n)
+      } else if n.isInstance {
+        // The unit lowers an instance from the typed IR (`closedInstanceFallback`).
+        None
+      } else {
+        val found = match c.env.lookups.function(sym.id) {
+          case Some(cl) -> Some(value = cl)
+          case None -> match dottedToMemberKey(key) {
+            case Some(memberKey) -> c.env.lookups.memberKeyFunction(memberKey)
             case None -> None
           }
+        }
+        match found {
+          // A function of a restored package is bound by the linkage table of its interface (D1550).  A free generic has
+          // no entry there (its package emits no method for it): the call site reports it by its key (D1548).
+          case Some(cl) -> if n.pkg != c.env.pkg and not isGenericFn(c, sym) {
+            restoredFuncCallee(c, n, cl, argCount)
+          } else {
+            Some(value = cl)
+          }
+          case None -> None
         }
       }
     }
@@ -8474,7 +8423,7 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       }
       val known = match calleeFor(c, sym, args.count) {
         case Some(cl) -> Some(value = cl)
-        case None -> match hostInstanceCallee(c, sym, args.count) {
+        case None -> match hostInstanceCallee(c, sym) {
           case Some(cl) -> Some(value = cl)
           case None -> match closedInstanceFallback(c, sym, args.count) {
             case Some(cl) -> Some(value = cl)
@@ -8738,11 +8687,10 @@ func isLongJvm(t: in JvmType): Bool {
 /// A call of a wire's generated factory (`App.bootstrap(provided...)`, or the accessor of an exposed binding): a static method of the
 /// wire's class, from the code generator's registry by `<Wire>.<member>`.  `owner` is the wire's `Pkg::Name` key.
 func lowerWireCall(c: in LCtx, e: in TExpr, owner: in String, member: in String, args: in List[TArg]): Unit {
-  val wireName = match Str.lastIndexOf(owner, "::") { case Some(i) -> Str.substring(owner, i + 2); case None -> owner }
-  val cl = match c.env.lookups.wireMember(wireName + "." + member, args.count) {
+  val cl = match c.env.lookups.wireMember(owner, member) {
     case Some(x) -> x
     case None -> {
-      fail(c, "a call of the wire " + wireName + "." + member + " the code generator does not know")
+      fail(c, "a call of the wire " + owner + "." + member + " the code generator does not know")
       return
     }
   }
