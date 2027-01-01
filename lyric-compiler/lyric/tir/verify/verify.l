@@ -977,11 +977,24 @@ func visitExpr(c: in Ctx, e: in TExpr): Unit {
       match kind {
         case CvWiden(to) -> expectTy(c, e.id, e.ty, TPrim(to), "convert-type", "widening result")
         case CvLiftNullable -> expectTy(c, e.id, e.ty, TNullable(inner = inner.ty), "convert-type", "nullable lift")
+        case CvNullableToOption -> match (inner.ty, e.ty) {
+          case (TNullable(x), TNamed(_, args)) -> if args.count != 1 or not tyEq(args[0], x) {
+            report(c, e.id, "convert-type", "CvNullableToOption from " + renderTy(inner.ty) + " to " + renderTy(e.ty))
+          }
+          case _ -> report(
+            c,
+            e.id,
+            "convert-type",
+            "CvNullableToOption applied to a value of type " + renderTy(inner.ty)
+          )
+        }
         case CvFromHost -> match inner.ty {
           case TExtern(_) -> ()
           case TSlice(TExtern(_)) -> ()
           // A host string typed `String?` read as the `String` the checker wants (D435).
           case TNullable(TPrim(TPString)) -> ()
+          // A nullable host reference passed to a host parameter.
+          case TNullable(TExtern(_)) -> ()
           case _ -> report(
             c,
             e.id,

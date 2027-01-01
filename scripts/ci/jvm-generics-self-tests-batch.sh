@@ -70,6 +70,7 @@ for t in \
   lyric-compiler/jvm/closure_catch_captured_var_jvm_self_test.l \
   lyric-compiler/jvm/distinct_compound_jvm_self_test.l \
   lyric-compiler/jvm/ffi_iface_impl_jvm_self_test.l \
+  lyric-compiler/lyric/nullable_option_self_test.l \
   lyric-compiler/lyric/bounded_generic_ops_self_test.l \
   lyric-compiler/lyric/generic_default_named_self_test.l \
   lyric-compiler/lyric/open_alias_self_test.l \

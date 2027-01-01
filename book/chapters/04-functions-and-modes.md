@@ -549,7 +549,7 @@ func processAge(raw: String): Result[Age, ParseError] {
 
 If `tryParseInt(raw)` returns `Err(e)`, the `?` immediately returns `Err(e)` from `processAge`. Execution does not continue to the next line. The enclosing function must declare a `Result` return type that is compatible with the error type; the compiler rejects `?` in a function that returns a plain value.
 
-`?` does not apply to a nullable host value (`T?`): read it with `??`.
+`?` does not apply to a nullable host value (`T?`). Convert it first: `x.toOption()?`, or bind it to an `Option[T]` and use `?` on that.
 
 ## Exercises
 
