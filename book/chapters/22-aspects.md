@@ -182,20 +182,16 @@ and listing the recognised ones.
 
 **`config {}` injection.** A field may be a numeric range
 (`perMinute: Int range 1 ..= 1000 = 60`); a default or an instance override
-outside it is a compile error (G0010, see Chapter 21). Each `config { }` field with a literal
-default is materialised by the weaver as a synthetic
-`val __aspect_cfg_<name>: <ty> = <default>` at the top of the woven
-body, and `config.<name>` member accesses inside the body are
-rewritten to that local. Fields without a literal default that the
-body **never references** are skipped entirely. Fields without a
-literal default that the body **does reference** are also materialised
-— with a `panic("config '<name>' has no default ...")` stub
-initializer — and an **A0044** weave-time diagnostic fires naming the
-aspect, the matched function, and the offending field. The panic stub
-keeps the body type-checkable so the user sees A0044 rather than a
-confusing downstream codegen error; compilation halts on A0044 before
-the panic can run. Runtime env-var resolution for no-default fields
-per the config-block design is a follow-up. The prelude is lazy:
+outside it is a compile error (G0010, see Chapter 21). A field of a type a `config` block takes (`Bool`,
+`Int`, `Long`, `Float`, `Double`, `String`, or a numeric range) with a literal
+default, or none, is read from `LYRIC_ASPECT_<NAME>_<FIELD>` once at startup:
+the default applies when the variable is unset, a field without one is
+required, and a bad value stops the program with exit 78 (`G0003`, `G0004`).
+The variable names carry no package, so aspects of one name in two packages
+read the same variables.
+A field of another type keeps the value the aspect writes; referencing one that
+has no default is **A0044**. The prelude is lazy: a field is bound in the
+woven body as `__aspect_cfg_<name>` only where the body reads it, and
 aspects that never read `config.*` get no synthetic locals.
 
 **`@inline_template` (C-mode).** Aspects whose enclosing item carries

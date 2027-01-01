@@ -927,15 +927,6 @@ need direction and have nothing else productive to do**.  Specifically:
     imports by linking the stage-1 bundle DLLs as restored
     deps (#2364; the former "not wired into CI, tracked in
     #1324" state is resolved).
-  - `weaver_ci_test.l` — regular `func main(): Int` companion program
-    (not `@test_module`) that exercises the same three todo/06 weaver
-    features: config-block prelude injection (A0044 on missing default),
-    call-context short-name injection (A0043 on unknown field), and
-    `@inline_template` argument rewriting (A0042 on arity mismatch).
-    Written as a plain program so it can be compiled and run without `Lyric.TestSynth` rewriting.
-    **Not yet wired into CI** — pending the `lyric test` infrastructure
-    in #1324 that would let the CI runner resolve `Lyric.Weaver` imports.
-    Manual-run instructions are in the file's header.
   - `bitwise_self_test.l` — `@test_module` and the first executable
     regression test for a self-hosted-only *language feature*: the
     bitwise integer methods `.and/.or/.xor/.shl/.shr` (#1610).  Run in

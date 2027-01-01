@@ -1731,6 +1731,10 @@ LYRIC
 }
 module_value_reads
 
+# An aspect's `config` read from the environment (docs/26 section 8, D1695); the native target's run is in
+# native-via-tir-e2e.sh.
+LYRIC_BIN="$LYRIC" bash "$REPO_ROOT/scripts/ci/aspect-config-env.sh" dotnet jvm || fail=1
+
 # `b.withMutPointer(f)` on a buffer and `w.upgrade()` on a `NativeWeak` have no declared callee: the
 # checker records them as built-in calls by name (D421).  Native only, so built for native.
 native_member_intrinsics() {

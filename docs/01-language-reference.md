@@ -4075,7 +4075,7 @@ The aspect name in `@no_aspect("Name")` is a string literal matching the aspect'
 | A0013 | `wraps:`/`inside:` references an aspect not declared in the package |
 | A0042 | `@inline_template` aspect body references `args.<field>` that does not match any parameter of the matched function |
 | A0043 | `call.<field>` references an ambient field the weaver does not recognise (recognised: `shortName`, `qualifiedName`, `modulePath`, `sourceLocation`, `annotations`, `aspect`) |
-| A0044 | `config.<field>` references a `config { }` field declared without a literal default; env-var resolution per `docs/26 §8` is a follow-up — add a default or remove the reference |
+| A0044 | `config.<field>` references an aspect `config { }` field that has no default and a type the environment cannot give (`docs/26 §8`) — add a default or remove the reference |
 
 A0007, A0008, A0009, and A0013 are specified but not yet emitted by the current compiler. Aspects without an `around` body are silently skipped by the weaver; unresolved `wraps:`/`inside:` names are silently ignored. These checks are planned for a follow-up milestone.
 
@@ -4088,6 +4088,8 @@ aspect work and not yet emitted; the jump from A0026 to A0042
 preserves the allocated A0040 (`call is not in scope inside
 requires:`) and A0041 (template-imports diagnostic referenced in
 `docs/27-aspect-libraries.md` §6.2.1).
+
+**Aspect configuration (`docs/26 §8`, D1695).** A field of an aspect's `config { }` whose type a `config` block takes (`Bool`, `Int`, `Long`, `Float`, `Double`, `String`, or a range of the numeric ones) and whose default, if any, is a literal, is read from `LYRIC_ASPECT_<NAME>_<FIELD>` once, as a `config` block field is: the default applies when the variable is unset, a field with no default is required, and an unparsable or out-of-range value stops startup with exit 78 (`G0003`, `G0004`). `<NAME>` is the aspect's name, upper-cased. A field of another type keeps the value the aspect writes.
 
 ### 14.7 Bootstrap limitations (current milestone)
 

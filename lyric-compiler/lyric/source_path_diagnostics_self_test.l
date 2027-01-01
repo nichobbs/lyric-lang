@@ -717,8 +717,8 @@ test "lyric test: a compile error names the real line despite a multi-line modul
 // unlike every other phase (#6282's own fix) and unlike the identical JVM
 // build (which routes weave through `Lyric.Pipeline.pipeMiddleEnd`,
 // threading `opts.pkgLabel`/`opts.filePaths` unconditionally). This
-// fixture's aspect config field has no default, mirroring
-// `weaver_ci_test.l`'s `testConfigNoDefaultEmitsA0044` fixture exactly
+// fixture's aspect config field has no default and a type the environment
+// cannot give, mirroring `weaver_self_test.l`'s A0044 case
 // (A0044 is a WEAVE-phase diagnostic, not parse/typecheck/modecheck, so it
 // specifically exercises the loop this fix touches).
 test "multi-file project package (dotnet): a weave-time error (A0044) in the second file names that file and its real line (#6826)" {
@@ -735,10 +735,10 @@ test "multi-file project package (dotnet): a weave-time error (A0044) in the sec
     "func helperB(): Int {\n" +
     "  2\n" +
     "}\n"
-  // 11 lines; `config.undefaulted` (line 7) has no literal default, so
+  // 11 lines; `config.undefaulted` (line 7) has no default and no environment type, so
   // A0044 fires at weave time when `d` (matched by `name like "d"`) is
   // woven.
-  val bSrc = "package WeaveMf\n" + "import Std.Core\n" + "aspect Limit {\n" + "  config { undefaulted: Int }\n" +
+  val bSrc = "package WeaveMf\n" + "import Std.Core\n" + "aspect Limit {\n" + "  config { undefaulted: List[Int] }\n" +
     "  matches: name like \"d\"\n" +
     "  around(args) -> ret {\n" +
     "    val v = config.undefaulted\n" +
@@ -1229,9 +1229,9 @@ test "multi-file project package (jvm): a weave-time error (A0044) in the second
     "  2\n" +
     "}\n"
   // Same shape as the dotnet fixture: `config.undefaulted` (line 7) has no
-  // literal default, so A0044 fires at weave time when `d` (matched by
+  // default and no environment type, so A0044 fires at weave time when `d` (matched by
   // `name like "d"`) is woven.
-  val bSrc = "package WeaveMfJvm\n" + "import Std.Core\n" + "aspect Limit {\n" + "  config { undefaulted: Int }\n" +
+  val bSrc = "package WeaveMfJvm\n" + "import Std.Core\n" + "aspect Limit {\n" + "  config { undefaulted: List[Int] }\n" +
     "  matches: name like \"d\"\n" +
     "  around(args) -> ret {\n" +
     "    val v = config.undefaulted\n" +

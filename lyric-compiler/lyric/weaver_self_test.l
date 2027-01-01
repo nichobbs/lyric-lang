@@ -236,6 +236,35 @@ func literalIntValue(e: in Expr): Long {
   }
 }
 
+// Whether `e` reads field `field` of the config block `block`.
+func readsConfigField(e: in Expr, block: in String, field: in String): Bool {
+  match e.kind {
+    case EMember(r, n) -> n == field and
+      match r.kind {
+        case EPath(p) -> p.segments.count == 1 and p.segments[0] == block
+        case _ -> false
+      }
+    case _ -> false
+  }
+}
+
+// The declared default of `field` of the module `config` block `block` the weave added.
+func configBlockDefault(file: in SourceFile, block: in String, field: in String): Option[Long] {
+  for it in file.items {
+    match it.kind {
+      case IConfig(decl) -> if decl.name == block {
+        for f in decl.fields {
+          if f.name == field {
+            return match f.default { case Some(d) -> Some(value = literalIntValue(d)); case None -> None }
+          }
+        }
+      }
+      case _ -> ()
+    }
+  }
+  None
+}
+
 func literalStringValue(e: in Expr): String {
   match e.kind {
     case ELiteral(lit) -> {
@@ -822,7 +851,11 @@ test "config { } prelude is injected at the top of the woven body" {
     "first wrapper stmt is __aspect_cfg_maxRetries val"
   )
   val initExpr = findValInit(body, "__aspect_cfg_maxRetries")
-  assertTrue(literalIntValue(initExpr) == 3i64, "default 3 captured")
+  assertTrue(readsConfigField(initExpr, "__aspect_Limit", "maxRetries"), "the prelude reads the aspect's config block")
+  assertTrue(
+    match configBlockDefault(woven, "__aspect_Limit", "maxRetries") { case Some(v) -> v == 3i64; case None -> false },
+    "default 3 captured by the block"
+  )
 }
 
 test "config.<field> member access rewrites to __aspect_cfg_<field>" {
@@ -891,19 +924,8 @@ test "config fields without a default are skipped in the prelude" {
   assertTrue(not saw, "non-defaulted field has no prelude entry")
 }
 
-test "config.<no-default> reference emits A0044 weave diagnostic" {
-  // Regression for review #1323: a body referencing
-  // `config.<f>` where `<f>` is declared but has no default
-  // previously fell through silently and surfaced as a confusing
-  // "config not declared" type error downstream.  The weaver now
-  // emits A0044 with a clear message naming the aspect, the
-  // matched function, and the offending field, AND materialises
-  // the prelude entry with a `panic(...)` stub so downstream
-  // codegen sees a resolved reference (compilation halts on the
-  // A0044 error before runtime reaches the panic).
-  // #6624: `Unit`-returning target (see the matching note on the "prelude
-  // is injected at the top" test above) — keeps the config prelude at
-  // `body.statements[0]` regardless of `ret`-assignment auto-lifting.
+test "a config field with no default is a required environment variable of the aspect (docs/26 section 8)" {
+  // #6624: `Unit`-returning target keeps the prelude at `body.statements[0]`.
   val src = "package P\n" + "aspect Limit {\n" + "  config { undefaulted: Int }\n" + "  matches: name like \"d\"\n" +
     "  around(args) -> ret {\n" +
     "    val v = config.undefaulted\n" +
@@ -912,14 +934,32 @@ test "config.<no-default> reference emits A0044 weave diagnostic" {
     "}\n" +
     "func d(): Unit { }\n"
   val wr = parseWeaveDiags(src)
-  assertTrue(diagsHaveCode(wr.diagnostics, "A0044"), "A0044 emitted for config.<no-default>")
-  // Verify the stub is wired so the body type-checks.
+  assertTrue(wr.diagnostics.count == 0, "no diagnostics")
   val wrapper = firstFunction(wr.file, "d")
   val body = functionBody(wrapper)
+  assertTrue(isValBinding(body.statements[0], "__aspect_cfg_undefaulted"), "the field is materialised")
   assertTrue(
-    isValBinding(body.statements[0], "__aspect_cfg_undefaulted"),
-    "no-default field materialised with stub prelude entry"
+    readsConfigField(findValInit(body, "__aspect_cfg_undefaulted"), "__aspect_Limit", "undefaulted"),
+    "it is read from the aspect's config block"
   )
+  assertTrue(
+    match configBlockDefault(wr.file, "__aspect_Limit", "undefaulted") { case Some(_) -> false; case None -> true },
+    "the block's field has no default, so it is required at startup"
+  )
+}
+
+test "config.<field> with no default and a type config does not read is A0044" {
+  val src = "package P\n" + "aspect Limit {\n" + "  config { tags: List[Int] }\n" + "  matches: name like \"d\"\n" +
+    "  around(args) -> ret {\n" +
+    "    val v = config.tags\n" +
+    "    ret = proceed(args)\n" +
+    "  }\n" +
+    "}\n" +
+    "func d(): Unit { }\n"
+  val wr = parseWeaveDiags(src)
+  assertTrue(diagsHaveCode(wr.diagnostics, "A0044"), "A0044 emitted")
+  val body = functionBody(firstFunction(wr.file, "d"))
+  assertTrue(isValBinding(body.statements[0], "__aspect_cfg_tags"), "the stub prelude entry keeps the body resolvable")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1446,7 +1486,11 @@ test "config.<field> referenced only inside a for-loop range bound still materia
     "config.max reachable only via a range bound still materialises __aspect_cfg_max"
   )
   val initExpr = findValInit(body, "__aspect_cfg_max")
-  assertTrue(literalIntValue(initExpr) == 3i64, "default 3 captured")
+  assertTrue(readsConfigField(initExpr, "__aspect_Limit", "max"), "the prelude reads the aspect's config block")
+  assertTrue(
+    match configBlockDefault(wr.file, "__aspect_Limit", "max") { case Some(v) -> v == 3i64; case None -> false },
+    "default 3 captured by the block"
+  )
 }
 
 test "call.<field> referenced only inside a forall(...) where/body still materialises its prelude local" {
