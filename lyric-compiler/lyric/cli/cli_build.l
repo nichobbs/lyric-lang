@@ -3348,7 +3348,7 @@ pub func buildProjectFromManifest(
     }
     if hasSatelliteDeps(linked, lockFile) {
       if shapeArgBase(wasmShape).length > 0 {
-        printErr(mfPath + ": " + shapedSatelliteError(shapeArgBase(wasmShape), satelliteDepNames(manifest, lockFile)))
+        printErr(mfPath + ": " + shapedSatelliteError(shapeArgBase(wasmShape), satelliteDepNames(linked, lockFile)))
         return 1
       }
       val triple = if effTriple.length > 0 {
