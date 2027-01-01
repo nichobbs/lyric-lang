@@ -1381,6 +1381,7 @@ record JvmReach {
   interner: DefPathInterner
   bodies: Map[Int, List[TExpr]]
   implMembers: Map[Int, List[SymbolId]]
+  /// The members of each wire, keyed `<package>::<wire>`, the owner name an `IoWire` intrinsic carries.
   wires: Map[String, List[SymbolId]]
   seen: Map[Int, Bool]
   work: List[SymbolId]
