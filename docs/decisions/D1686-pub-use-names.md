@@ -18,6 +18,7 @@ selector, so a dotted path keeps naming a package.  Renaming in a re-export
 (`pub use P.{a as b}`, `pub use P as Q`) is **T0278**.
 
 The package interface records them in the existing `reexports` list as
-`Package::name` entries, so the interface format does not change; a compiler
-older than this reads such an entry as a package it does not know and does not
-re-export the name.
+`Package::name` entries.  The encoding is unchanged, but an entry means
+something an older reader does not know, so the interface format becomes 21:
+a compiler older than this rejects such a library by its version instead of
+silently not re-exporting the name.
