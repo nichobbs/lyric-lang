@@ -14623,27 +14623,6 @@ pub func tirTryProtectedMember(
   }
 }
 
-/// The protected type a class name is a per-length class of, and the length: `Ring__V3` is `Ring` and 3, any other name itself and -1.
-pub record PerLengthOwner {
-  base: String
-  value: Int
-}
-
-pub func perLengthOwner(owner: in String): PerLengthOwner {
-  val at = Str.lastIndexOfRaw(owner, "__V")
-  if at <= 0 {
-    return PerLengthOwner(base = owner, value = -1)
-  }
-  val digits = Str.substring(owner, at + 3)
-  if digits.length == 0 {
-    return PerLengthOwner(base = owner, value = -1)
-  }
-  match Parse.parseOptInt(digits) {
-    case Some(n) -> PerLengthOwner(base = Str.substring(owner, 0, at), value = n)
-    case None -> PerLengthOwner(base = owner, value = -1)
-  }
-}
-
 /// The seam for the members of an `impl` block of the non-generic type `owner` (D970): as `tirTryMethod`, for the member
 /// `declName` of an impl.
 pub func tirTryImplMethod(
