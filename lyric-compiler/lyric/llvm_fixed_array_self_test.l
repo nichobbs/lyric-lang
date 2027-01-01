@@ -100,7 +100,7 @@ func functionBody(ll: in String, name: in String): String {
   }
 }
 
-/// Builds `source` through the whole pipeline (type check, `lowerArrays`, ...)
+/// Builds `source` through the whole pipeline (type check, TIR build, ...)
 /// with AddressSanitizer and runs it.
 func compileFullAndRunAsan(source: in String): RunOutcome {
   val stdlib = Emitter.findStdlibSourcesNative()
