@@ -3264,25 +3264,26 @@ func hostChainReceiver(env: in BuildEnv, recv: in Expr): Option[HostRecv] {
       // A language `String` is the host's string, so a member the checker has no case for
       // (`encoded.getBytes("US-ASCII")`) is the host string class's own.
       case TPrim(TPString) -> hostStringReceiver(env)
+      // A `String` a host call returned is `String?` or unchecked here, and has the same members (#10650).
+      case TNullable(TPrim(TPString)) -> hostStringReceiver(env)
       case _ -> None
     }
-    case Err(_) -> match openHostChainTy(env, recv) {
-      case Some(t) -> match t {
-        case TExtern(h) -> Some(value = HostRecv(host = h, isStatic = false))
-        case _ -> None
-      }
-      case None -> match openLocalTy(env, recv) {
-        // A local bound to an unchecked host result (`val server = JHttpServer.create(..)`) is read at
-        // the host class it was declared at, though the checker recorded no type for the read.
-        case Some(t) -> match t {
-          case TExtern(h) -> Some(
-            value = HostRecv(host = h, isStatic = false)
-          )
-          case _ -> None
-        }
-        case None -> match hostStaticReceiver(env, recv) {
-          case Some(h) -> Some(value = HostRecv(host = h, isStatic = true))
-          case None -> None
+    case Err(_) -> if isHostStringResult(env, recv) {
+      hostStringReceiver(env)
+    } else {
+      match openHostChainTy(env, recv) {
+        case Some(t) -> match t { case TExtern(h) -> Some(value = HostRecv(host = h, isStatic = false)); case _ -> None }
+        case None -> match openLocalTy(env, recv) {
+          // A local bound to an unchecked host result (`val server = JHttpServer.create(..)`) is read at
+          // the host class it was declared at, though the checker recorded no type for the read.
+          case Some(t) -> match t {
+            case TExtern(h) -> Some(value = HostRecv(host = h, isStatic = false))
+            case _ -> None
+          }
+          case None -> match hostStaticReceiver(env, recv) {
+            case Some(h) -> Some(value = HostRecv(host = h, isStatic = true))
+            case None -> None
+          }
         }
       }
     }
@@ -3303,6 +3304,20 @@ func hostStringReceiver(env: in BuildEnv): Option[HostRecv] {
     }
   }
   None
+}
+
+/// Whether the checker left `recv` unchecked as the `String` of a host member.
+func isHostStringResult(env: in BuildEnv, recv: in Expr): Bool {
+  match mapGet(env.ctx.tbl.exprTypes, recv.nodeId) {
+    case Some(t) -> match t {
+      case TyError(_) -> match hostStringReceiverType(t) {
+        case TyPrim(PtString) -> true
+        case _ -> false
+      }
+      case _ -> false
+    }
+    case None -> false
+  }
 }
 
 /// A local declared `String?` (a host string, which the checker types `String?` because the host may
@@ -8070,6 +8085,8 @@ func buildExternCallAt(
     // A value of a type parameter's type is the host's root object for a call of one of its members.
     val recvArg = if tyEq(rt.ty, want) {
       rt
+    } else if hostStringReadAsString(rt.ty, want) {
+      convertNode(env, rt, want, CvFromHost)
     } else if isHostObject(site.hostType) and (match rt.ty { case TParam(_, _) -> true; case TExtern(_) -> true; case _ -> false }) {
       convertNode(env, rt, want, CvBoxToHost(host = owner))
     } else {
@@ -10394,7 +10411,14 @@ func buildBuiltinCall(
       match fn.kind {
         case EMember(recv, _) -> match buildExpr(env, recv) {
           case Some(r) -> {
-            recvT = Some(value = r)
+            // A `String.` member reads a host string as a `String`, as a call taking a `String` does (#10650).
+            recvT = Some(
+              value = if name.startsWith("String.") and hostStringReadAsString(r.ty, TPrim(kind = TPString)) {
+                convertNode(env, r, TPrim(kind = TPString), CvFromHost)
+              } else {
+                r
+              }
+            )
           }
           case None -> return None
         }

@@ -955,3 +955,20 @@ test "auto-FFI: a host int result widens to Long (#10584)" {
   val x: Long = JMath.max(1, 2)
   assert(x == 2i64)
 }
+
+// #10650: a host `String` result, which the checker types `String?` or leaves unchecked, has the `String` members and the
+// host's own instance methods, whether the receiver is the call or a local bound to it.
+test "auto-FFI: a static host String result has String and host members (#10650)" {
+  assertEqual(JString.valueOf(12345).toUpper(), "12345", "built-in member of a static result")
+  assertEqual(JString.valueOf(12345).replace("1", "9"), "92345", "replace on a static result")
+  assert(JString.valueOf(12345).trim().startsWith("1"))
+  assertEqualInt(JString.valueOf(12345).hashCode(), 46792755, "host method of a static result")
+  assertEqualInt(JString.valueOf(12345).codePointCount(0, 2), 2, "host method with arguments")
+}
+
+test "auto-FFI: a local bound to a host String result has String and host members (#10650)" {
+  val h = JString.valueOf(12345)
+  assertEqual(h.toUpper(), "12345", "built-in member through a val")
+  assertEqual(h.substring(1, 2), "23", "substring through a val")
+  assertEqualInt(h.hashCode(), 46792755, "host method through a val")
+}
