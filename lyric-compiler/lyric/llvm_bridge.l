@@ -7530,7 +7530,7 @@ func stringInList(xs: in List[String], x: in String): Bool {
 /// clang only links the program.
 val objectClang: String = "clang"
 
-/// The major version of `objectClang`, 0 when it does not say.  It is the LLVM a build record names as `llvm_major`,
+/// The upstream LLVM major of `objectClang` (D1586), 0 when it does not say.  It is the LLVM a build record names as `llvm_major`,
 /// having written the bitcode.
 func clangMajor(): Int {
   clangMajorOf(objectClang)
@@ -7550,16 +7550,9 @@ func linkerClangMajor(triple: in String): Int {
 
 func clangMajorOf(clang: in String): Int {
   val args: List[String] = newList()
-  args.add("-dumpversion")
+  args.add("--version")
   match Process.runCapture(clang, args, 60000) {
-    case Ok(res) -> {
-      val v = Str.trim(res.stdout)
-      val major = match Str.indexOf(v, ".") { case Some(dot) -> Str.substring(v, 0, dot); case None -> v }
-      match Parse.parseOptInt(major) {
-        case Some(n) -> n
-        case None -> 0
-      }
-    }
+    case Ok(res) -> llvmMajorOfClangVersion(res.stdout)
     case Err(_) -> 0
   }
 }

@@ -128,7 +128,7 @@ done
 # (B0078), not the host's: a host `clang` reporting an older version than the publisher's does not refuse it.
 real_clang="$(command -v clang)"
 mkdir -p "$work/oldclang"
-printf '#!/usr/bin/env bash\n[ "$1" = -dumpversion ] && { echo 1.0.0; exit 0; }\nexec "%s" "$@"\n' "$real_clang" \
+printf '#!/usr/bin/env bash\n[ "$1" = --version ] && { echo "clang version 1.0.0"; exit 0; }\nexec "%s" "$@"\n' "$real_clang" \
   > "$work/oldclang/clang"
 chmod +x "$work/oldclang/clang"
 rm -rf "$work/app/bin"
@@ -138,11 +138,14 @@ wasm="$(find "$work/app/bin" -maxdepth 1 -type f \( -name 'app' -o -name 'app.wa
 [ -n "$wasm" ] && [ "$("$WASMTIME" run "$wasm")" = "p42" ] \
   || fail "the wasm32 program linked with --lto is wrong" "$work/lto.log"
 
-# Published libraries are linked into executables only: a wasm32 module or component is refused.
-if "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --triple wasm32-wasi --shape module --no-restore \
-    >"$work/shape.log" 2>&1; then
-  fail "a wasm32 module linked a published library" "$work/shape.log"
-fi
-grep -q "linked into executables only" "$work/shape.log" || fail "the module shape was refused for another reason" "$work/shape.log"
+# Published libraries are linked into executables only: a wasm32 module or component is refused with B0086 (#10640).
+for shape in module component; do
+  if "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --triple wasm32-wasi --shape "$shape" \
+      --no-restore >"$work/shape.log" 2>&1; then
+    fail "a wasm32 $shape linked a published library" "$work/shape.log"
+  fi
+  grep -q "error\[B0086\]: a --shape $shape build cannot consume the published native library 'Np.Wasm'.*#10640" \
+    "$work/shape.log" || fail "the $shape shape was refused for another reason" "$work/shape.log"
+done
 
 echo "native-satellite-wasm-e2e: OK"
