@@ -666,6 +666,58 @@ test "an impl of an imported alias, chained alias or package-qualified type disp
 
 // A qualified `P.Alias` in an impl header means `P`'s alias even when another imported package declares an alias of
 // the same name, and a `pub` signature may name an alias its own package keeps private (#8894).
+test "an alias of a renamed-import type and a cross-package lambda-typed alias (ASan, #8894)" {
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(
+    NativeSourcePackage(
+      name = "AlN.App",
+      sources = [
+        "package AlN.App\n" + "import Std.Core\n" + "import Std.Console as Console\n" + "import AlN.One\n" +
+          "import AlN.Two as T\n" +
+          "import AlN.Ops\n" +
+          "alias Pick = T.Seed\n" +
+          "func main(): Int {\n" +
+          "  val n = 5\n" +
+          "  val g: Op = { x: Int -> x + n }\n" +
+          "  Console.println(toString(Pick.base()))\n" +
+          "  Console.println(toString(apply(g, 20)))\n" +
+          "  0\n" +
+          "}\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "AlN.One",
+      sources = [
+        "package AlN.One\n" + "pub record Seed {\n" + "  n: Int\n" + "}\n" +
+          "pub func Seed.base(): Int { 1 }\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "AlN.Two",
+      sources = [
+        "package AlN.Two\n" + "pub record Seed {\n" + "  n: Int\n" + "}\n" +
+          "pub func Seed.base(): Int { 2 }\n"
+      ]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "AlN.Ops",
+      sources = [
+        "package AlN.Ops\n" + "pub alias Op = (Int) -> Int\n" +
+          "pub func apply(f: in Op, v: in Int): Int { f(v) }\n"
+      ]
+    )
+  )
+  val outcome = compileAndRunProject(pkgs)
+  assertEqualInt(outcome.exitCode, 0, "exit code; stdout: " + outcome.stdout)
+  assertTrue(Str.contains(outcome.stdout, "2\n25"), "Two's Seed and the lambda through the alias: " + outcome.stdout)
+}
+
 test "qualified aliases resolve in their package and a private alias in a pub signature works (ASan)" {
   val pkgs: List[NativeSourcePackage] = newList()
   pkgs.add(

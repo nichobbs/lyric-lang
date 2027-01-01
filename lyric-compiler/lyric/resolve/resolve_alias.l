@@ -299,6 +299,11 @@ pub func aliasTargetsInProject(file: in SourceFile, projectFiles: in List[Source
       )
     }
   }
+  aliasTargetsOfDeps(file, deps)
+}
+
+/// `aliasTargetsInProject` over the packages `deps` describe.
+pub func aliasTargetsOfDeps(file: in SourceFile, deps: in List[DepPackage]): Map[String, TypeExpr] {
   val ctx = buildResolverContext(deps, file, newDefPathInterner())
   val merged: Map[String, TypeExpr] = newMap()
   for fsc in ctx.scopes {
@@ -488,7 +493,9 @@ func configFieldAliasExpanded(ctx: in ResolverContext, te: in TypeExpr): TypeExp
 
 /// The type the alias path `segs`, written in the file of `fsc`, stands for, following a chain of aliases each in the
 /// scope of its declaring package: a plain named type or a range over one; `None` when `segs` names no alias or the
-/// chain ends in something else.
+/// chain ends in something else.  The type is spelled as the last alias of the chain
+/// writes it, which suffices for a config field's primitive types; a caller that took a package's own types would have
+/// to qualify it.
 func aliasedType(ctx: in ResolverContext, fsc: in FileScope, segs: in List[String]): Option[TypeExpr] {
   var inFile = fsc
   var cur = segs

@@ -383,3 +383,20 @@ test "restored generic exposed record constructs and reads its field (#6533)" {
     "restored_exposed_generic: value round-trips through the restored generic exposed record"
   )
 }
+
+// A dot-named call through a restored package's alias binds to the aliased type (#8894).
+test "restored alias: a dot-named call, a lambda typed by it and a range alias" {
+  val art = buildRestoredArtifact(
+    "alias",
+    "package RestoredAliasLib\n\npub record Seed {\n  n: Int\n}\n\npub func Seed.base(): Int { 7 }\n\n" +
+      "pub alias Pick = Seed\n\npub alias Op = (Int) -> Int\n\npub alias Level = Int range 1 ..= 9\n\n" +
+      "pub func apply(f: in Op, v: in Int): Int { f(v) }\n",
+    "RestoredAliasLib"
+  )
+  val consumerSrc = "package RestoredAliasApp\n\nimport RestoredAliasLib\n\nconfig Server {\n  level: Level = 3\n}\n\n" +
+    "func run(f: in Op): Int { apply(f, 20) }\n\nfunc main(): Unit {\n  val n = 5\n" +
+    "  val g: Op = { x: Int -> x + n }\n  println(Pick.base())\n  println(run(g))\n  println(Server.level)\n}\n"
+  val result = compileAndRunAgainstRestored("alias", consumerSrc, "RestoredAliasApp", art)
+  assertEqualInt(result.exitCode, 0, "restored_alias: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "7\n25\n3", "restored_alias: stdout matches expected")
+}
