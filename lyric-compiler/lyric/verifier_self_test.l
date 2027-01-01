@@ -4988,14 +4988,11 @@ test "a floating-point payload is modelled, and == on its union is not (#10592)"
 
 test "a value-record payload is modelled; a mutable one is not (#10592)" {
   // `Holder` is declared before `Inner`, which the solver must see first.  A payload binding needs the
-  // package scope, so the verifier knows `h` is no case.
+  // prelude in scope, so the verifier knows `h` is no case.
   val decls = "union Shape {\n  case Box(h: Holder)\n  case Empty\n}\nrecord Holder {\n  inner: Inner\n}\nrecord Inner {\n  y: Int\n}\n"
-  val noSiblings: List[String] = newList()
-  val s = proveSourceInScope(
-    "@proof_required\npackage U\n" + decls +
-      "func f(n: in Int): Int\n  ensures: result == n\n{\n  match Shape.Box(h = Holder(inner = Inner(y = n))) {\n    case Box(h) -> h.inner.y\n    case Empty -> n\n  }\n}\n",
-    false,
-    packageScopeOf(noSiblings)
+  val s = proveWithCore(
+    decls +
+      "func f(n: in Int): Int\n  ensures: result == n\n{\n  match Shape.Box(h = Holder(inner = Inner(y = n))) {\n    case Box(h) -> h.inner.y\n    case Empty -> n\n  }\n}\n"
   )
   assertTrue(summaryTotalCount(s) > 0, "record-payload: goals generated")
   assertTrue(not summaryHasErrorDiag(s), "record-payload: no error diagnostics" + diagnosticMessages(s))
