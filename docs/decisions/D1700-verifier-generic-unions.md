@@ -1,6 +1,6 @@
 # D1700: generic unions in proofs
 
-**Status:** accepted. Closes #10592. Extends D1692 and D1712.
+**Status:** accepted. Part of #10592. Extends D1692 and D1712.
 
 ## Context
 
