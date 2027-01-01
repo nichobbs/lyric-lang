@@ -15818,7 +15818,15 @@ func lowerCctorInitMsil(
     match mapGet(cctx.funcTokens, pkgName + "." + hoisted + "/0") {
       case Some(tok) -> {
         insns.add(MCall(methodToken = tok))
-        return match mapGet(cctx.funcRetTypes, pkgName + "." + hoisted + "/0") { case Some(t) -> t; case None -> MObject }
+        return match mapGet(cctx.funcRetTypes, pkgName + "." + hoisted + "/0") {
+          // A `Unit` initialiser leaves nothing on the stack; its field holds `()` as a null reference (#10670).
+          case Some(MVoid) -> {
+            insns.add(MLdNull)
+            MObject
+          }
+          case Some(t) -> t
+          case None -> MObject
+        }
       }
       case None -> ()
     }
