@@ -2897,6 +2897,7 @@ func typeExprMentionsNamesMsil(te: in TypeExpr, names: in List[String]): Bool {
 /// (`0x06`, `0x04`) are predictions; a MemberRef names its member itself.  A token of a type's member must name that
 /// member and be owned by that type; a token of a function, wire, static value or config field must name it (the row's
 /// name is a dot-separated suffix of the qualified name, or that suffix with `_` for `.`, as a wire's members are).
+/// A wire's binding field is `<wire>__<binding>`.
 pub func misplacedTokensMsil(cctx: in CodegenCtx): List[String] {
   val bad: List[String] = newList()
   // Functions: `<qualified name>/<arity>` (`registerWireStaticMsil` and the `IFunc` pre-scan).
@@ -2961,7 +2962,16 @@ pub func misplacedTokensMsil(cctx: in CodegenCtx): List[String] {
     checkSuffixTokenMsil(cctx, "val", key, key, cctx.staticValTokens[key], true, bad)
   }
   for key in mapKeys(cctx.wireFieldTokens) {
-    checkSuffixTokenMsil(cctx, "wire", key, key.replace("/", "."), cctx.wireFieldTokens[key], true, bad)
+    // `<package>.<wire>/<binding>` is the static field `<wire>__<binding>` (`lowerWireMsil`).
+    val slash = String.indexOfRaw(key, "/")
+    var wireName = String.substring(key, 0, slash)
+    var dot = String.indexOfRaw(wireName, ".")
+    while dot >= 0 {
+      wireName = String.substring(wireName, dot + 1, wireName.length - dot - 1)
+      dot = String.indexOfRaw(wireName, ".")
+    }
+    val fieldName = wireName + "__" + String.substring(key, slash + 1, key.length - slash - 1)
+    checkSuffixTokenMsil(cctx, "wire", key, fieldName, cctx.wireFieldTokens[key], true, bad)
   }
   bad
 }
