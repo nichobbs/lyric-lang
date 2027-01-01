@@ -1496,6 +1496,23 @@ pub func closedHostClassArgsWith(
   }
 }
 
+/// The type arguments a constructor of the generic host type `t` is closed at: those of the class or struct the call's result names.  Unlike
+/// `closedHostClassArgs` a struct counts, since its constructor is the one place its arguments cannot come from a receiver; the value it
+/// builds is boxed like any other result of the type (D1465).
+func closedHostCtorArgs(env: in TirLowerEnv, t: in Ty): Option[List[MsilType]] {
+  closedHostClassArgsWith(
+    { x: Ty -> msilTyOf(env, x) },
+    { name: String ->
+      match env.hostTy(name) {
+        case Some(MClassRef(_, _)) -> true
+        case Some(MValueTypeRef(_, _)) -> true
+        case _ -> false
+      }
+    },
+    t
+  )
+}
+
 pub func closedHostClassArgs(env: in TirLowerEnv, t: in Ty): Option[List[MsilType]] {
   closedHostClassArgsWith(
     { x: Ty -> msilTyOf(env, x) },
@@ -6370,7 +6387,7 @@ func lowerHostCall(c: in LCtx, e: in TExpr, member: in HostMemberRef, args: in L
       case None -> ()
     }
     if ownerArgs.count == 0 {
-      match closedHostClassArgs(c.env, e.ty) {
+      match closedHostCtorArgs(c.env, e.ty) {
         case Some(cargs) -> {
           for ca in cargs {
             ownerArgs.add(ca)
