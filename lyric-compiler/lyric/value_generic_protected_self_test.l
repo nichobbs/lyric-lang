@@ -140,3 +140,73 @@ test "a function takes and returns an instance of one length" {
   assertEqualInt(r.total(), 13, "the function's instance is the caller's")
   assertEqualInt(r.capacity(), 3, "its length")
 }
+
+// A member may hand its array to a value-generic function, or call one with the
+// length, which is then specialised at the instance's length (#10574).
+func firstOf[N: Nat](a: in array[N, Int]): Int = a[0]
+
+func lastOf[T, N: Nat](a: in array[N, T]): T = a[N - 1]
+
+protected type Passing[N: Nat] {
+  var items: array[N, Int]
+  entry set(v: in Int): Unit {
+    items[N - 1] = v
+  }
+  func ends(): Int = firstOf(self.items) + lastOf(items) + N
+}
+
+protected type Held[T, N: Nat] {
+  var items: array[N, T]
+  var used: Int = 0
+  entry put(v: in T): Unit {
+    items[used] = v
+    used = used + 1
+  }
+  func last(): T = lastOf(self.items)
+}
+
+protected type Grid[R: Nat, C: Nat] {
+  var cells: array[R, array[C, Int]]
+  func area(): Int = R * C
+  func rowSum(row: in Int): Int = firstOf(cells[row]) + lastOf(cells[row])
+}
+
+protected type Leading[N: Nat, T] {
+  var items: array[N, T]
+  var used: Int = 0
+  entry put(v: in T): Unit {
+    items[used] = v
+    used = used + 1
+  }
+  func last(): T = lastOf(self.items)
+}
+
+test "a member passes its array to a value-generic function (#10574)" {
+  val two: Passing[2] = Passing()
+  two.set(5)
+  assertEqualInt(two.ends(), 7, "0 + 5 + 2")
+  val three: Passing[3] = Passing()
+  three.set(9)
+  assertEqualInt(three.ends(), 12, "0 + 9 + 3")
+}
+
+test "a member of a type over a type and a length calls a value-generic function" {
+  val names: array[2, String] = ["", ""]
+  val s = Held(items = names)
+  s.put("a")
+  s.put("b")
+  assertEqual(s.last(), "b", "the element type is the instance's")
+}
+
+test "two value parameters and a value parameter ahead of a type parameter" {
+  val row: array[3, Int] = [1, 2, 3]
+  val cells: array[2, array[3, Int]] = [row, row]
+  val g = Grid(cells = cells)
+  assertEqualInt(g.area(), 6, "both lengths")
+  assertEqualInt(g.rowSum(1), 4, "1 + 3")
+  val a: array[2, String] = ["", ""]
+  val l = Leading(items = a)
+  l.put("x")
+  l.put("y")
+  assertEqual(l.last(), "y", "the value parameter comes first")
+}

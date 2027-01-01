@@ -2020,6 +2020,36 @@ test "a member with type parameters of its own gets an instance at closed argume
   assertEqualInt(plainInst, 0, "the JVM policy keeps the member erased: " + joinStrings(fnKeys(plain), "; "))
 }
 
+test "a functions-only build writes the members of a value-generic protected type once per class (D1690)" {
+  val src = "package App\nfunc first[N: Nat](a: in array[N, Int]): Int {\n  a[N - 1]\n}\nprotected type Ring[N: Nat] {\n  var buf: array[N, Int]\n  func last(): Int = first(self.buf) + N\n}\nfunc main(): Int {\n  val r: Ring[3] = Ring()\n  r.last()\n}\n"
+  val file = renumberNodeIds(parse(src).file).file
+  val cr = check(file)
+  val pb = buildPackage(newTyConvCtx(cr.symbols), cr.symbols, file, "App")
+  val bundle: List[PackageBuild] = newList()
+  bundle.add(pb)
+  val classes: List[ValueClass] = newList()
+  match valueClassOfName("App", "Ring__V3") {
+    case Some(c) -> classes.add(c)
+    case None -> panic("Ring__V3 is a per-length class")
+  }
+  val r = monoBundleFunctionsOnlyLayout(cr.symbols.interner, bundle, newMap(), None, true, true, newList(), classes)
+  val m = Mono(
+    r = r,
+    built = pb.built,
+    total = pb.total,
+    diagnostics = cr.diagnostics.count,
+    interner = cr.symbols.interner
+  )
+  assertTrue(r.diags.count == 0, "no diagnostics: " + joinStrings(fnKeys(m), "; "))
+  assertEqualInt(keysContaining(fnKeys(m), "App::Ring__V3::last", "("), 1, "the copy: " + joinStrings(fnKeys(m), "; "))
+  assertEqualInt(
+    keysContaining(fnKeys(m), "App::Ring::last", "("),
+    0,
+    "the generic member has no body: " + joinStrings(fnKeys(m), "; ")
+  )
+  assertEqualInt(keysContaining(fnKeys(m), "App::first[3]", "("), 1, "the callee: " + joinStrings(fnKeys(m), "; "))
+}
+
 func layoutMono(src: in String, ownParams: in Bool): Mono {
   val file = renumberNodeIds(parse(src).file).file
   val cr = check(file)

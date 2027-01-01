@@ -133,6 +133,7 @@ func msilBundleTir(
   deps: in List[TirBuild.PackageBuild],
   depDefaults: in TirBuild.DepDefaults,
   rangeSubjects: in Map[String, Map[String, String]],
+  valueClasses: in List[TirMono.ValueClass] = newList(),
 ): MsilTirBundle {
   val res = MsilTirBundle(units = newMap(), censuses = newMap(), instUnit = None, byHome = newMap())
   if builds.count == 0 {
@@ -206,7 +207,8 @@ func msilBundleTir(
     propagated,
     shown.fns,
     carriedProvider,
-    restoredSensitiveKeys(restoredInterfaceSnapshot())
+    restoredSensitiveKeys(restoredInterfaceSnapshot()),
+    valueClasses
   )
   for d in pipeMonoDiagnostics(mono) {
     res.monoDiags.add(d)
@@ -1591,6 +1593,8 @@ pub func compileToMsilWithVersion(
     singleRange.add(singleFileTirOut[0].pkg.name, singleFileRangeSubjects)
     abortOnRejectedBuildsMsil(one)
     noteHeaderDeclsMsil(cctx, singleFileTirInterner[0], singleFileTirOut[0], pkgName)
+    val singleValueClasses: List[TirMono.ValueClass] = newList()
+    pipeValueProtectedClasses(file, singleValueClasses)
     val tb = msilBundleTir(
       singleFileTirInterner[0],
       one,
@@ -1600,7 +1604,8 @@ pub func compileToMsilWithVersion(
       contractsEnabled,
       singleDeps,
       ifaceDefaults,
-      singleRange
+      singleRange,
+      singleValueClasses
     )
     for un in mapKeys(tb.units) {
       match mapGet(tb.units, un) {
@@ -2452,10 +2457,12 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   val projTirReleaseElided: Map[String, Bool] = newMap()
   val projTirDeclared: Map[String, String] = newMap()
   val projTirRange: Map[String, Map[String, String]] = newMap()
+  val projValueClasses: List[TirMono.ValueClass] = newList()
   var tbi = 0
   while tbi < perPkgFiles.count {
     if perPkgTir[tbi].count > 0 and projTirInterner.count > 0 {
       projTirBuilds.add(perPkgTir[tbi][0])
+      pipeValueProtectedClasses(perPkgFiles[tbi], projValueClasses)
       projTirDeclared.add(perPkgTir[tbi][0].pkg.name, segmentsToString(perPkgFiles[tbi].packageDecl.path.segments))
       projTirWrapping.add(perPkgTir[tbi][0].pkg.name, hasWrappingArith(perPkgFiles[tbi]))
       projTirRange.add(perPkgTir[tbi][0].pkg.name, perPkgRange[tbi])
@@ -2526,7 +2533,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       contractsEnabled,
       projTirDeps,
       projDepDefaults,
-      projTirRange
+      projTirRange,
+      projValueClasses
     )
   } else {
     msilBundleTir(
@@ -2538,7 +2546,8 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
       contractsEnabled,
       noDeps,
       projDepDefaults,
-      projTirRange
+      projTirRange,
+      projValueClasses
     )
   }
   if projTirBundle.monoDiags.count > 0 {
