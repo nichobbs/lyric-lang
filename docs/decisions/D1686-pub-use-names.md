@@ -14,8 +14,8 @@ it.  §9.3 showed `pub use Money.Amount`, which §9.2 reads as the package
 The names of a selective `pub use` are re-exported: seen bare through a whole
 import of the facade, listable by a selective import of it, and reachable
 qualified, through any chain of re-exports.  The syntax is the import's own
-selector, so a dotted path keeps naming a package.  Renaming in a re-export is
-rejected.
+selector, so a dotted path keeps naming a package.  Renaming in a re-export
+(`pub use P.{a as b}`, `pub use P as Q`) is **T0278**.
 
 The package interface records them in the existing `reexports` list as
 `Package::name` entries, so the interface format does not change; a compiler

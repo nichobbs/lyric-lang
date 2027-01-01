@@ -7091,6 +7091,53 @@ func reexportClosure(pkg: in String, importedPackages: in List[ImportedPackage])
   acc
 }
 
+// A re-export passes names on as they are declared (docs/01 §9.3, D1686): renaming one, or the package, is T0278.
+// `pub use extern` binds a host type under the local name it writes, which is not a rename of anything re-exported.
+func checkReexportRenames(diag: in List[Diagnostic], imports: in List[ImportDecl]): Unit {
+  for imp in imports {
+    if imp.isPubUse and not imp.isExtern {
+      val pkg = dottedPackageName(imp.path)
+      match imp.asAlias {
+        case Some(alias) -> diag.add(
+          errorDiagnostic(
+            "T0278",
+            "a re-export cannot rename: write `pub use " + pkg + "` without `as " + alias + "`",
+            imp.span
+          )
+        )
+        case None -> ()
+      }
+      match imp.selector {
+        case Some(sel) -> {
+          val items: List[ImportItem] = match sel {
+            case ISGroup(group) -> group
+            case ISSingle(one) -> {
+              val single: List[ImportItem] = newList()
+              single.add(one)
+              single
+            }
+          }
+          for item in items {
+            match item.asAlias {
+              case Some(alias) -> diag.add(
+                errorDiagnostic(
+                  "T0278",
+                  "a re-export cannot rename: write `pub use " + pkg + ".{" + item.name + "}` without `as " +
+                    alias +
+                    "`",
+                  item.span
+                )
+              )
+              case None -> ()
+            }
+          }
+        }
+        case None -> ()
+      }
+    }
+  }
+}
+
 // Install the docs/01 §9.2 import rule for the package being checked (#7463):
 // a whole import (`import P`) makes every name of `P` visible bare, and so,
 // transitively, do the packages `P` itself imports whole (the kernel/host
@@ -7116,6 +7163,7 @@ func installImportRule(
   fileItems: in List[Item],
   files: in List[FileHeader],
 ): Unit {
+  checkReexportRenames(diag, imports)
   val u = collectImportSets(imports, importedPackages)
   if files.count <= 1 {
     checkRenamedImports(diag, u.renames, u.names, u.whole, u.aliasPkgs, u.aliasNames, importedPackages, fileItems)
