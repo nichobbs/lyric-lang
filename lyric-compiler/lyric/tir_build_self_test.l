@@ -71,9 +71,10 @@ test "a node the checker never typed is an I0002" {
   assertTrue(bad[0].startsWith("I0002"), "reported as I0002")
 }
 
-test "an unnumbered file records nothing" {
+test "a check numbers an unnumbered file, and node id 0 has no entry (D1708)" {
   val cr = check(parse("package App\nfunc f(): Int { 1 }\n").file)
-  assertEqualInt(cr.symbols.exprTypes.count, 0, "node id 0 has no entry")
+  assertTrue(cr.symbols.exprTypes.count > 0, "the numbered nodes are recorded")
+  assertFalse(cr.symbols.exprTypes.containsKey(0), "node id 0 has no entry")
 }
 
 test "a type the checker could not give is an I0002, not a wildcard" {
