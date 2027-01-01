@@ -3242,27 +3242,26 @@ func hostChainReceiver(env: in BuildEnv, recv: in Expr): Option[HostRecv] {
       case TNullable(TPrim(TPString)) -> hostStringReceiver(env)
       case _ -> None
     }
-    case Err(_) -> if isHostStringResult(env, recv) { hostStringReceiver(env) } else { match openHostChainTy(env, recv) {
-      case Some(t) -> match t {
-        case TExtern(h) -> Some(value = HostRecv(host = h, isStatic = false))
-        case _ -> None
-      }
-      case None -> match openLocalTy(env, recv) {
-        // A local bound to an unchecked host result (`val server = JHttpServer.create(..)`) is read at
-        // the host class it was declared at, though the checker recorded no type for the read.
-        case Some(t) -> match t {
-          case TExtern(h) -> Some(
-            value = HostRecv(host = h, isStatic = false)
-          )
-          case _ -> None
-        }
-        case None -> match hostStaticReceiver(env, recv) {
-          case Some(h) -> Some(value = HostRecv(host = h, isStatic = true))
-          case None -> None
+    case Err(_) -> if isHostStringResult(env, recv) {
+      hostStringReceiver(env)
+    } else {
+      match openHostChainTy(env, recv) {
+        case Some(t) -> match t { case TExtern(h) -> Some(value = HostRecv(host = h, isStatic = false)); case _ -> None }
+        case None -> match openLocalTy(env, recv) {
+          // A local bound to an unchecked host result (`val server = JHttpServer.create(..)`) is read at
+          // the host class it was declared at, though the checker recorded no type for the read.
+          case Some(t) -> match t {
+            case TExtern(h) -> Some(value = HostRecv(host = h, isStatic = false))
+            case _ -> None
+          }
+          case None -> match hostStaticReceiver(env, recv) {
+            case Some(h) -> Some(value = HostRecv(host = h, isStatic = true))
+            case None -> None
+          }
         }
       }
     }
-  } }
+  }
 }
 
 /// The receiver of a member call on a language `String`: the host's string class, under the name the active
@@ -3285,7 +3284,10 @@ func hostStringReceiver(env: in BuildEnv): Option[HostRecv] {
 func isHostStringResult(env: in BuildEnv, recv: in Expr): Bool {
   match mapGet(env.ctx.tbl.exprTypes, recv.nodeId) {
     case Some(t) -> match t {
-      case TyError(_) -> match hostStringReceiverType(t) { case TyPrim(PtString) -> true; case _ -> false }
+      case TyError(_) -> match hostStringReceiverType(t) {
+        case TyPrim(PtString) -> true
+        case _ -> false
+      }
       case _ -> false
     }
     case None -> false
