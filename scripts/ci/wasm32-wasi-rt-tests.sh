@@ -105,7 +105,9 @@ LYRIC_LOAD_COMPILER=1 "$lyric_bin" test lyric-compiler/lyric/llvm_wasm32_module_
 # The `[npm]` checks of a wasm32 project build, through the CLI entry point (needs npm).
 LYRIC_LOAD_COMPILER=1 "$lyric_bin" test lyric-compiler/lyric/cli_wasm_npm_project_self_test.l
 # A published library on wasm32: publish, restore, link against the satellite and run (docs/76 N-P4).
-LYRIC_BIN="$lyric_bin" bash scripts/ci/native-satellite-wasm-e2e.sh
+WASM_TOOLS="$wt_dir/wasm-tools" LYRIC_WASI_ADAPTER="$adapter" NODE="$node_dir/bin/node" \
+  JCO="$jco_dir/node_modules/.bin/jco" LYRIC_JCO_NODE_MODULES="$jco_dir/node_modules" \
+  LYRIC_BIN="$lyric_bin" bash scripts/ci/native-satellite-wasm-e2e.sh
 # The `component` shape: WIT + canonical ABI wrappers, componentized by wasm-tools
 # and transpiled by jco to run under node.
 WASM_TOOLS="$wt_dir/wasm-tools" LYRIC_WASI_ADAPTER="$adapter" NODE="$node_dir/bin/node" WAC="$wac" \

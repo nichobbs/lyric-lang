@@ -319,7 +319,7 @@ func linkSatellites(
 // `manifest` with the `[npm]` rows of the published libraries among `closureOf`'s registry dependencies added, as
 // their `[native.libs]` travel (docs/76 §8.3): the project's own row of a package wins; two libraries asking for
 // different ranges of one it does not declare is B0087.
-func withLibraryNpm(manifest: in Mf.Manifest, closureOf: in Mf.Manifest): Result[Mf.Manifest, String] {
+pub func withLibraryNpm(manifest: in Mf.Manifest, closureOf: in Mf.Manifest): Result[Mf.Manifest, String] {
   val closure = match registryClosure(closureOf) { case Ok(c) -> c; case Err(why) -> return Err(error = why) }
   val merged: List[Mf.NpmEntry] = newList()
   val askedBy: Map[String, String] = newMap()

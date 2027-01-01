@@ -168,7 +168,9 @@ pub func renderNativeRecord(r: in NativeBuildRecord): String {
   text
 }
 
-// `name|result|param:kind,...|module`; the module comes last since it may hold any character but a quote or backslash.
+// `name|result|param:kind,...|module`.  Names are Lyric identifiers and kinds `Lyric.WasmGlue` kind names (`Task:` before
+// a promise result), so none holds `|`, `,` or a further `:` between parameters; the module comes last since it may hold
+// any character but a quote or backslash.
 func wasmImportEntry(w: in NativeWasmImport): String {
   var params = ""
   var i = 0

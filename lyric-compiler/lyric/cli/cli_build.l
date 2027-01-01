@@ -2242,8 +2242,8 @@ pub func shapeArgBase(arg: in String): String {
   }
 }
 
-/// `B0086`: a `--shape component` or `plugin` build depends on the published libraries `names`, which link into
-/// executables and `--shape module` builds only.
+/// `B0086`: a `--shape plugin` build depends on the published libraries `names`, which link into executables and
+/// wasm32 `--shape module` or `component` builds only.
 func shapedSatelliteError(shape: in String, names: in List[String]): String {
   var list = ""
   for n in names {
@@ -2252,7 +2252,7 @@ func shapedSatelliteError(shape: in String, names: in List[String]): String {
   "error[B0086]: a --shape " + shape + " build cannot consume the published native " +
     (if names.count == 1 { "library " } else { "libraries " }) +
     list +
-    ", which link into executables and --shape module builds only (#10640). Build one of those, or depend on the library's sources by path."
+    ", which link into executables and wasm32 module or component builds only. Build one of those, or depend on the library's sources by path."
 }
 
 /// `--wit-out` and `--js-bindings` only mean something for `--shape component`
@@ -3350,7 +3350,7 @@ pub func buildProjectFromManifest(
       }
     }
     if hasSatelliteDeps(linked, lockFile) {
-      if shapeArgBase(wasmShape).length > 0 and shapeArgBase(wasmShape) != "module" {
+      if shapeArgBase(wasmShape) == "plugin" {
         printErr(mfPath + ": " + shapedSatelliteError(shapeArgBase(wasmShape), satelliteDepNames(linked, lockFile)))
         return 1
       }

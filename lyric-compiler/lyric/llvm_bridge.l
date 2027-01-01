@@ -1412,6 +1412,11 @@ func shapeStackSize(spec: in ShapeSpec): String {
   }
 }
 
+func isWasmShape(shape: in String): Bool {
+  val base = parseShapeSpec(shape).base
+  base == "module" or base == "component"
+}
+
 /// For `--shape component`: append the generated canonical-ABI shims to the
 /// package's AST and record its exports in `pkgs`; any other shape passes the
 /// file through.  Reports the shims' `W0040` notes and an internal failure.
@@ -2047,8 +2052,8 @@ pub func compileProjectToNativeWithShape(
     return false
   }
   // A dependency package given no sources is consumed from `prebuiltDir` (docs/76 N-P1), by an executable or a
-  // wasm32 module.
-  if prebuiltDir.length > 0 and (shape.length == 0 or parseShapeSpec(shape).base == "module") {
+  // wasm32 module or component.
+  if prebuiltDir.length > 0 and (shape.length == 0 or isWasmShape(shape)) {
     return compileAgainstPrebuilt(
       prebuiltDir,
       packages,
@@ -2157,13 +2162,13 @@ func compileNativeProject(
 ): Bool {
   val libraries: List[PrebuiltPackage] = match link { case Some(l) -> l.loaded; case None -> newList() }
   val buildsStdlib = match link { case Some(l) -> l.stdlibDir.length > 0; case None -> false }
-  // A module that links published libraries links the prebuilt standard library, as an executable does: the
-  // libraries' archives refer to one definition of each of its symbols.
-  val linksModuleLibraries = libraries.count > 0 and parseShapeSpec(shape).base == "module"
+  // A wasm32 module or component that links published libraries links the prebuilt standard library, as an executable
+  // does: the libraries' archives refer to one definition of each of its symbols.
+  val linksShapedLibraries = libraries.count > 0 and isWasmShape(shape)
   val stdlibDir = if buildsStdlib {
     ""
   } else {
-    nativeStdlibDirFor(triple, if linksModuleLibraries { "" } else { shape })
+    nativeStdlibDirFor(triple, if linksShapedLibraries { "" } else { shape })
   }
   val ltoStdlib = match link { case Some(l) -> l.lto; case None -> false }
   val prebuiltStdlib: List[PrebuiltPackage] = if stdlibDir.length > 0 {
@@ -2179,7 +2184,11 @@ func compileNativeProject(
     newList()
   }
   // A program that reaches a package the set cannot serve compiles the whole standard library from source.
-  val twins = if linksModuleLibraries { moduleTwinPackages(stdlibFiles) } else { newMap() }
+  val twins = if linksShapedLibraries and parseShapeSpec(shape).base == "module" {
+    moduleTwinPackages(stdlibFiles)
+  } else {
+    newMap()
+  }
   val stdlibPackages: List[PrebuiltPackage] = if needsStdlibSource(prebuiltStdlib, packages, libraries, twins) {
     newList()
   } else {
@@ -3069,9 +3078,26 @@ func nativeProjectFrontEnd(
     parsedPeers.add(pf)
     cpi = cpi + 1
   }
+  // A component's export shims may name a prebuilt library's public types, which only its interface declares.
+  val shimPeers: List[SourceFile] = newList()
+  for pf in parsedPeers {
+    shimPeers.add(pf)
+  }
+  if parseShapeSpec(shape).base == "component" {
+    val noExternNames: Map[String, String] = newMap()
+    for p in prebuilt {
+      match prebuiltSourceFile(p, noExternNames) {
+        case Ok(f) -> shimPeers.add(f)
+        case Err(why) -> {
+          Console.error(why)
+          return None
+        }
+      }
+    }
+  }
   var shi = 0
   while shi < parsedPeers.count {
-    val shimFile = match shimForComponent(parsedPeers[shi], shape, componentPkgs, parsedPeers, sink) {
+    val shimFile = match shimForComponent(parsedPeers[shi], shape, componentPkgs, shimPeers, sink) {
       case Some(f) -> f
       case None -> return None
     }
@@ -4619,17 +4645,8 @@ func linkAndEmitNative(
     Console.error("error[N0011]: --shape " + spec.base + " needs a wasm32 triple (pass --triple wasm32-wasi)")
     return false
   }
-  if isComponent {
-    val clash = importConflict(componentPkgs)
-    if clash.length > 0 {
-      Console.error("error[N0019]: " + clash)
-      return false
-    }
-  }
-  val allExports = collectWasmExportsOfShaped(units, if isModule or isComponent { ownUnits } else { 0 }, isComponent)
-  var wasmExports = if isModule { withoutReservedJsNames(allExports) } else { allExports }
   // The host imports of the prebuilt libraries linked in, each with its library: a `--shape module` build's glue
-  // serves them, and any other shape refuses the ones its linked module still imports (below).
+  // serves them and a component lowers them, and an executable refuses the ones its linked module still imports.
   val libraryImports = match link {
     case Some(l) -> if l.library.length == 0 and l.stdlibDir.length == 0 {
       libraryWasmImports(l.loaded)
@@ -4638,6 +4655,27 @@ func linkAndEmitNative(
     }
     case None -> newList()
   }
+  // A component also declares the host imports of the prebuilt libraries linked in, each lowered by a C wrapper that
+  // defines the symbol the library's archive calls.
+  var allComponentPkgs = componentPkgs
+  if isComponent and libraryImports.count > 0 {
+    allComponentPkgs = match withLibraryImportPkgs(componentPkgs, libraryImports) {
+      case Ok(p) -> p
+      case Err(why) -> {
+        Console.error("error[N0018]: " + why)
+        return false
+      }
+    }
+  }
+  if isComponent {
+    val clash = importConflict(allComponentPkgs)
+    if clash.length > 0 {
+      Console.error("error[N0019]: " + clash)
+      return false
+    }
+  }
+  val allExports = collectWasmExportsOfShaped(units, if isModule or isComponent { ownUnits } else { 0 }, isComponent)
+  var wasmExports = if isModule { withoutReservedJsNames(allExports) } else { allExports }
   if isModule and libraryImports.count > 0 {
     wasmExports = wasmExports.copy(imports = withLibraryImports(wasmExports.imports, libraryImports))
   }
@@ -4655,7 +4693,7 @@ func linkAndEmitNative(
     ui = ui + 1
   }
   if isComponent {
-    markComponentHostTaskExterns(units, componentPkgs)
+    markComponentHostTaskExterns(units, allComponentPkgs)
   }
   if wasmExports.importErrors.count > 0 {
     var ii = 0
@@ -4688,6 +4726,9 @@ func linkAndEmitNative(
   var npkg = codegenNativeBundle(units, effTriple, separate)
   if isModule and isSome(separate) {
     wasmExports = withSymbolNames(wasmExports, npkg)
+  }
+  if isComponent and isSome(separate) {
+    allComponentPkgs = withShimSymbols(allComponentPkgs, npkg)
   }
   // The census of the packages being built, then the standard library's bundled slice.
   val tirTotal = LlvmTir.newTirCensus()
@@ -4894,7 +4935,7 @@ func linkAndEmitNative(
     }
   }
   if isComponent {
-    match File.writeText(cabiPath, renderCabi(componentPkgs, witVersion)) {
+    match File.writeText(cabiPath, renderCabi(allComponentPkgs, witVersion)) {
       case Ok(_) -> ()
       case Err(e) -> {
         Console.error("error[N0013]: cannot write the component wrappers " + cabiPath + ": " + IOError.message(e))
@@ -5050,7 +5091,7 @@ func linkAndEmitNative(
     }
   }
   if isComponent {
-    if not buildComponent(coreOut, outputPath, componentPkgs, witVersion, spec.world, spec.witOut, spec.jsBindings) {
+    if not buildComponent(coreOut, outputPath, allComponentPkgs, witVersion, spec.world, spec.witOut, spec.jsBindings) {
       return false
     }
   }
@@ -5122,6 +5163,69 @@ func withLibraryImports(own: in List[WasmImport], libraries: in List[LibraryImpo
     }
   }
   all
+}
+
+// `pkgs`, then one package per library that imports from the host.
+func withLibraryImportPkgs(
+  pkgs: in List[ComponentPkg], libraries: in List[LibraryImport]
+): Result[List[ComponentPkg], String] {
+  val all: List[ComponentPkg] = newList()
+  for p in pkgs {
+    all.add(p)
+  }
+  val byLibrary: Map[String, List[WasmImport]] = newMap()
+  val order: List[String] = newList()
+  for li in libraries {
+    match mapGet(byLibrary, li.library) {
+      case Some(calls) -> calls.add(li.call)
+      case None -> {
+        val calls: List[WasmImport] = newList()
+        calls.add(li.call)
+        byLibrary[li.library] = calls
+        order.add(li.library)
+      }
+    }
+  }
+  for name in order {
+    match mapGet(byLibrary, name) {
+      case Some(calls) -> match libraryImportPkg(name, calls) {
+        case Ok(p) -> all.add(p)
+        case Err(why) -> return Err(error = why)
+      }
+      case None -> ()
+    }
+  }
+  Ok(value = all)
+}
+
+// The export shims of a component in a build that links libraries carry their arity (docs/76 §3): none, or the call
+// index an async export takes.
+func withShimSymbols(pkgs: in List[ComponentPkg], npkg: in NPackage): List[ComponentPkg] {
+  val defined: Map[String, Bool] = newMap()
+  for f in npkg.functions {
+    defined[f.name] = true
+  }
+  val renamed: List[ComponentPkg] = newList()
+  for p in pkgs {
+    val exports: List[CExport] = newList()
+    for e in p.exports {
+      exports.add(e.copy(wasmName = definedSymbol(e.wasmName, defined), postName = definedSymbol(e.postName, defined)))
+    }
+    renamed.add(p.copy(exports = exports))
+  }
+  renamed
+}
+
+func definedSymbol(name: in String, defined: in Map[String, Bool]): String {
+  if name.length == 0 or defined.containsKey(name) {
+    return name
+  }
+  for suffix in [".0", ".1"] {
+    if defined.containsKey(name + suffix) {
+      return name + suffix
+    }
+  }
+  name
 }
 
 // A build that links libraries names every function with its arity (docs/76 §3), so a module exports, and its glue
