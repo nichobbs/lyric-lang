@@ -278,7 +278,31 @@ func foreignLocal(
 /// parameters (slots) become the member's, quantifier variables take locals of the member's own, and every node takes
 /// an id of its own, as an inherited clause of the same file does (D1032).
 func placeForeignClause(env: in BuildEnv, params: in List[TParamDecl], x: in TExpr): TExpr {
-  placeClause(env.nextLocal, env.nextNode, params, x)
+  val placed = placeClause(env.nextLocal, env.nextNode, params, x)
+  // The clause was typed over the interface: a read of `self` or a `Self` parameter, which has the implementing type
+  // in the member, is the upcast to the interface (D1699).
+  val w = newWalker({ y: TExpr -> None }, { y: TExpr -> upcastParamRead(env, params, y) })
+  walkExpr(w, placed)
+}
+
+func upcastParamRead(env: in BuildEnv, params: in List[TParamDecl], e: in TExpr): TExpr {
+  match e.kind {
+    case XLocal(l) -> {
+      for p in params {
+        if p.local.id.id == l.id and not tyEq(p.local.ty, e.ty) {
+          match upcastKind(env, p.local.ty, e.ty) {
+            case Some(k) -> {
+              val inner = TExpr(id = freshNodeId(env), ty = p.local.ty, span = e.span, kind = XLocal(local = l))
+              return convertNode(env, inner, e.ty, k)
+            }
+            case None -> ()
+          }
+        }
+      }
+      e
+    }
+    case _ -> e
+  }
 }
 
 /// `placeForeignClause` drawing its made-up locals and nodes from the counters `nextLocal` and `nextNode`, so a clause can
