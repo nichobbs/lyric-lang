@@ -34,6 +34,12 @@ record Entry {
   bodySym: TSymEntry
 }
 
+// An `impl` method a direct call can be checked for: the interface it implements and the implementing type.
+record ImplMethod {
+  iface: SymbolId
+  target: Ty
+}
+
 // The compiled libraries of the build: their hidden functions by package, read from each one's interface once.
 record Restored {
   dep: DepDefaults
@@ -383,6 +389,7 @@ func rewriteCall(
   entries: in Map[Int, Entry],
   sites: in Map[Int, SiteChecker],
   ifaces: in Map[String, List[SiteChecker]],
+  impls: in Map[Int, ImplMethod],
   restored: in Restored,
   e: in TExpr,
 ): TExpr {
@@ -391,6 +398,10 @@ func rewriteCall(
       case Direct(sym, typeArgs) -> {
         match mapGet(sites, sym.id) {
           case Some(site) -> if args.count == 1 { return atConstruction(c, site, typeArgs, args[0], e) }
+          case None -> ()
+        }
+        match mapGet(impls, sym.id) {
+          case Some(found) -> return rewriteImplCall(c, it, ifaces, restored, found, sym, args, e)
           case None -> ()
         }
         val entry = match mapGet(entries, sym.id) {
@@ -572,12 +583,21 @@ func restoredIfacePre(
 // Binds `args` to temporaries, calls the precondition entry `pre` with their values and the call site, and returns those
 // statements with the arguments the call itself takes.
 func checkedArgs(
-  c: in Ctx, e: in TExpr, args: in List[TArg], pre: in SymbolId, typeArgs: in List[Ty]
+  c: in Ctx,
+  e: in TExpr,
+  args: in List[TArg],
+  pre: in SymbolId,
+  typeArgs: in List[Ty],
+  upcasts: in Map[Int, Bool] = newMap(),
+  upcastTy: in Ty = tyUnit(),
 ): (List[TStmt], List[TArg]) {
   val stmts: List[TStmt] = newList()
   val reads: List[TArg] = newList()
   val preArgs: List[TArg] = newList()
+  var position = 0
   for a in args {
+    val converts = upcasts.containsKey(position)
+    position = position + 1
     match a {
       case TArgIn(value) -> {
         val n = c.nextLocal[0]
@@ -592,7 +612,21 @@ func checkedArgs(
         stmts.add(TStmt(id = node(c), span = value.span, kind = TsLet(pat = pat, init = value)))
         val read = TExpr(id = node(c), ty = l.ty, span = value.span, kind = XLocal(local = l.id))
         reads.add(TArgIn(value = read))
-        preArgs.add(TArgIn(value = read.copy(id = node(c))))
+        val forCheck = read.copy(id = node(c))
+        match upcastTy {
+          case TNamed(iface, _) -> if converts {
+            val converted = TExpr(
+              id = node(c),
+              ty = upcastTy,
+              span = value.span,
+              kind = XConvert(kind = CvUpcast(iface = iface), inner = forCheck)
+            )
+            preArgs.add(TArgIn(value = converted))
+          } else {
+            preArgs.add(TArgIn(value = forCheck))
+          }
+          case _ -> preArgs.add(TArgIn(value = forCheck))
+        }
       }
       case TArgInout(place) -> {
         reads.add(a)
@@ -701,6 +735,137 @@ func collectIfacePres(it: in DefPathInterner, pkgs: in List[PackageBuild]): Map[
   res
 }
 
+// The `impl` methods of `pkgs` whose direct calls can be checked, by the method's symbol id: a non-generic `impl` of a
+// non-generic interface for a type of its own package.
+func collectImplMethods(it: in DefPathInterner, pkgs: in List[PackageBuild]): Map[Int, ImplMethod] {
+  val res: Map[Int, ImplMethod] = newMap()
+  for pb in pkgs {
+    for d in pb.pkg.impls {
+      if d.typeParams.count > 0 or d.ifaceArgs.count > 0 {
+        continue
+      }
+      val local = match d.target {
+        case TNamed(t, targs) -> targs.count == 0 and packageOf(it, t) == packageOf(it, d.sym)
+        case _ -> false
+      }
+      if local {
+        for m in d.members {
+          res[m.id] = ImplMethod(iface = d.iface, target = d.target)
+        }
+      }
+    }
+  }
+  res
+}
+
+// A direct call of an `impl` method from another package: the interface's `requires:` are checked at the caller through
+// the interface's entry, with the receiver (and a `Self` argument) converted to the interface (D1699). The call itself
+// is unchanged, and the method still checks its own and the inherited clauses.
+func rewriteImplCall(
+  c: in Ctx,
+  it: in DefPathInterner,
+  ifaces: in Map[String, List[SiteChecker]],
+  restored: in Restored,
+  info: in ImplMethod,
+  method: in SymbolId,
+  args: in List[TArg],
+  e: in TExpr,
+): TExpr {
+  if packageOf(it, method) == c.pkg[0] or args.count == 0 or not byRefPlacesStable(args) {
+    return e
+  }
+  match args[0] {
+    case TArgIn(value) -> if not tyEq(value.ty, info.target) { return e }
+    case _ -> return e
+  }
+  val name = match simpleName(it, method) { case Some(n) -> leafName(n); case None -> return e }
+  val ifaceName = match simpleName(it, info.iface) { case Some(n) -> n; case None -> return e }
+  val ifacePkg = packageOf(it, info.iface)
+  val ifaceTy = TNamed(info.iface, newList())
+  val upcasts: Map[Int, Bool] = newMap()
+  upcasts.add(0, true)
+  val key = ifacePkg + "::" + ifaceName + "::" + name
+  val pre = match mapGet(ifaces, key) {
+    case Some(candidates) -> match implPreFor(candidates, info.target, ifaceTy, args, upcasts) {
+      case Some(p) -> p
+      case None -> return e
+    }
+    case None -> {
+      // A compiled library's entry is found by name and parameter count, with the parameter types taken from the
+      // call, so an argument of the implementing type beside the receiver (a `Self` parameter or not) is not told apart.
+      val params = match valueArgTys(args) { case Some(p) -> p; case None -> return e }
+      val preParams: List[TParamTy] = newList()
+      preParams.add(TParamTy(mode = TMIn, ty = ifaceTy))
+      var i = 1
+      while i < params.count {
+        if tyEq(params[i].ty, info.target) {
+          return e
+        }
+        preParams.add(params[i])
+        i = i + 1
+      }
+      preParams.add(TParamTy(mode = TMIn, ty = tyString()))
+      if ifacePkg == c.pkg[0] {
+        return e
+      }
+      match restoredEntry(it, restored, ifacePkg, ifacePreName(ifaceName, name), 0, preParams, tyUnit(), false) {
+        case Some(p) -> p
+        case None -> return e
+      }
+    }
+  }
+  val (stmts, reads) = checkedArgs(c, e, args, pre.sym, newList(), upcasts, ifaceTy)
+  addUsed(c, pre)
+  rewrittenCall(c, e, stmts, Direct(sym = method, typeArgs = newList()), reads)
+}
+
+// The entry among `candidates` taking `args`, an argument of the implementing type matching a parameter of the
+// interface's type; the positions to convert are added to `upcasts`.
+func implPreFor(
+  candidates: in List[SiteChecker],
+  target: in Ty,
+  ifaceTy: in Ty,
+  args: in List[TArg],
+  upcasts: in Map[Int, Bool],
+): Option[TSymEntry] {
+  for cand in candidates {
+    var position = 0
+    var same = true
+    val converted: List[Int] = newList()
+    var i = 0
+    for a in args {
+      match a {
+        case TArgOut(_) -> ()
+        case TArgIn(value) -> {
+          if position >= cand.fn.params.count {
+            same = false
+          } else {
+            val wanted = cand.fn.params[position].local.ty
+            if tyEq(value.ty, target) and tyEq(wanted, ifaceTy) {
+              converted.add(i)
+            } else if not tyEq(value.ty, wanted) {
+              same = false
+            }
+          }
+          position = position + 1
+        }
+        case TArgInout(_) -> {
+          position = position + 1
+        }
+      }
+      i = i + 1
+    }
+    // The entry takes the call site after the arguments.
+    if same and cand.fn.params.count == position + 1 {
+      for at in converted {
+        upcasts[at] = true
+      }
+      return Some(value = cand.sym)
+    }
+  }
+  None
+}
+
 // `await` of a rewritten call becomes the check followed by the `await` of the body call.
 func awaitOutside(c: in Ctx, e: in TExpr, inner: in TExpr): TExpr {
   if not c.rewritten.containsKey(inner.id.id) {
@@ -791,6 +956,7 @@ pub func rewriteCallsites(
   val entries = collectEntries(interner, all)
   val sites = collectSiteCheckers(interner, all)
   val ifaces = collectIfacePres(interner, all)
+  val impls = collectImplMethods(interner, all)
   // A function with entries in the bundle is found in `entries`; any other is looked up in its library's interface.
   val restored = Restored(dep = dep, cache = newMap(), names = newMap())
   val res: List[PackageBuild] = newList()
@@ -809,7 +975,10 @@ pub func rewriteCallsites(
       used = newList(),
       rewritten = newMap()
     )
-    val w = newWalker({ x: TExpr -> None }, { x: TExpr -> rewriteCall(c, interner, entries, sites, ifaces, restored, x) })
+    val w = newWalker(
+      { x: TExpr -> None },
+      { x: TExpr -> rewriteCall(c, interner, entries, sites, ifaces, impls, restored, x) }
+    )
     val rewrite = { f: TFnDecl ->
       c.pkg[0] = packageOf(interner, f.sym)
       match f.body {

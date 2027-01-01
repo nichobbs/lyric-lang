@@ -1035,6 +1035,44 @@ for target in "${targets[@]}"; do
   fi
 done
 
+# A direct call of the `impl` method, on the record itself, is checked at the caller too (#10393, D1699).
+cat > "$work/caller/src/app/app.l" <<'EOF2'
+package App
+
+import Std.Core
+import Money
+
+func main(): Int {
+  val d = Dial(low = 3)
+  println("set ${d.set(4)}")
+  println("bad ${d.set(1)}")
+  return 0
+}
+EOF2
+for target in "${targets[@]}"; do
+  rm -rf "$work/caller/bin"
+  if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+    echo "::error::direct impl caller-check build failed on --target $target" >&2
+    cat "$work/build.log" >&2
+    fail=1
+    continue
+  fi
+  set +e
+  case "$target" in
+    dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+    jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+    native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+  esac
+  status=$?
+  set -e
+  if [[ $status -eq 0 ]] || ! grep -qx "set 4" "$work/run.log" ||
+    ! grep -q "PreconditionViolated: Money.Gauge.set requires level >= 3, declared at Money/money.l:$line (called at App/app.l:9:" "$work/run.log"; then
+    echo "::error::direct impl caller-check on --target $target: expected the caller's line (exit $status)" >&2
+    cat "$work/run.log" >&2
+    fail=1
+  fi
+done
+
 # So does a clause with a bare sibling call and a method with a `Self` parameter (#10393, D1699).
 cat >> "$work/caller/src/money/money.l" <<'EOF2'
 
@@ -1248,6 +1286,7 @@ pub interface Lift {
 
   func up(self: in Self, level: in Int): Int
     requires: level > base()
+    ensures: forall (k: Int) where k > level { k > base() }
 
   func join(self: in Self, other: in Self): Int
     requires: other.base() > 0
@@ -1334,6 +1373,8 @@ EOF2
 done
 
 # The sibling-call and `Self`-parameter entries of a built library are read from its interface too (#10393, D1699).
+# `up` also carries a quantified clause reading `self`: the consumer places it beside the bound variable, and the
+# TIR verifier checks the result.
 upline=$(grep -n "requires: level > base()" "$work/iface-dep/lib/src/iface.l" | cut -d: -f1)
 joinline=$(grep -n "requires: other.base() > 0" "$work/iface-dep/lib/src/iface.l" | cut -d: -f1)
 for probe in up join; do
@@ -1379,7 +1420,7 @@ EOF2
   for target in "${targets[@]}"; do
     rm -rf "$work/iface-dep/app/bin"
     if ! { "$lyric_bin" build --manifest "$work/iface-dep/lib/lyric.toml" &&
-      "$lyric_bin" build --manifest "$work/iface-dep/app/lyric.toml" --target "$target"; } >"$work/build.log" 2>&1; then
+      LYRIC_VERIFY_IR=1 "$lyric_bin" build --manifest "$work/iface-dep/app/lyric.toml" --target "$target"; } >"$work/build.log" 2>&1; then
       echo "::error::$probe built-library build failed on --target $target" >&2
       cat "$work/build.log" >&2
       fail=1
