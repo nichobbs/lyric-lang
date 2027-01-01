@@ -338,6 +338,21 @@ func intFlavor(t: in Type): Int {
   }
 }
 
+// Whether `idx` is an unsuffixed or `i32` integer literal, which indexes an array whatever type it was inferred at.
+func isIntLiteralIndex(idx: in Expr): Bool {
+  match peelParens(idx).kind {
+    case ELiteral(lit) -> match lit {
+      case LInt(_, sfx, _) -> match sfx {
+        case I32 -> true
+        case NoIntSuffix -> true
+        case _ -> false
+      }
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
 // Whether `idxTy` may index an array: an integer, or a range subtype of one.
 func isArrayIndexType(tbl: in SymbolTable, idxTy: in Type): Bool {
   match idxTy {
@@ -388,18 +403,7 @@ pub func noteArrayIndex(
       return
     }
   }
-  match peelParens(idx).kind {
-    case ELiteral(lit) -> match lit {
-      case LInt(_, sfx, _) -> match sfx {
-        case I32 -> return
-        case NoIntSuffix -> return
-        case _ -> ()
-      }
-      case _ -> ()
-    }
-    case _ -> ()
-  }
-  if not isArrayIndexType(tbl, idxTy) {
+  if not isIntLiteralIndex(idx) and not isArrayIndexType(tbl, idxTy) {
     diag.add(
       errorDiagnostic(
         "T0158",

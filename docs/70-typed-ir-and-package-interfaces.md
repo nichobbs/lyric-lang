@@ -1196,6 +1196,7 @@ bare-name resolution) read each file's own or receive resolved symbols
   - The invariant-construction, distinct-operator, record, overflow and range rewrites are gone from `pipeCheckFront`, with their passes and checker tables; covariant, show and array lowering remain (D1597).
   - The render and covariant helpers are appended without rewriting their call sites, which only the typed IR makes (D1598).
   - The array lowering is gone from `pipeCheckFront` and from the native stdlib check, so every error-free stdlib check can be cached; `lowerArrays` survives only for value-generic record and union copies (D1599).
+  - The AST array and `==` lowering of value-generic copies, which fed no backend, is deleted with the seven checker tables only it read (D1722).
 
 3b can run in parallel with 3a; 3c needs 3a.
 
