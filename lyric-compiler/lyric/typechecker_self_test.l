@@ -11,6 +11,7 @@ import Std.Time as Time
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Resolve.{renumberNodeIds, nodeIdsOf}
+import Lyric.ContractElaborator.{mapFileNodes}
 import Lyric.TypeChecker
 import Lyric.Pipeline
 import Lyric.PackageMerge as PM
@@ -4406,6 +4407,18 @@ test "a hoisted receiver whose type nothing fixes is T0154 (#7844)" {
   )
 }
 
+// The start offset of each expression node of the checked file, by node id.
+func exprStartsOf(cr: in CheckResult): Map[Int, Int] {
+  val starts: Map[Int, Int] = newMap()
+  mapFileNodes(
+    cr.file,
+    { e: Expr -> starts.add(e.nodeId, e.span.startPos.offset); e },
+    { s: Statement -> s },
+    { p: Pattern -> p }
+  )
+  starts
+}
+
 // #8181: the fallback instantiation of the still-open `?` operand starting at
 // `operandText` in `src` (`SymbolTable.openPropagateOperands`), or "".
 func fallbackOperandType(cr: in CheckResult, src: in String, operandText: in String): String {
@@ -4413,8 +4426,9 @@ func fallbackOperandType(cr: in CheckResult, src: in String, operandText: in Str
   if start < 0 {
     return ""
   }
+  val starts = exprStartsOf(cr)
   for k in mapKeys(cr.symbols.openPropagateOperands) {
-    if Str.startsWith(k, toString(start) + ":") {
+    if mapGet(starts, k) == Some(value = start) {
       match mapGet(cr.symbols.openPropagateOperands, k) {
         case Some(t) -> return match t { case TyError(_) -> ""; case _ -> renderType(t) }
         case None -> ()
