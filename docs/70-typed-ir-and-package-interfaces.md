@@ -637,9 +637,13 @@ to calls on the receiver), both implemented, and to generic interfaces and metho
 entry), not yet implemented. Protected-type members stay callee-checked: a clause that reads protected state must
 run under the lock and its barriers.
 
-Direct `impl` calls check the interface's clauses (`collectImplMethods` and `rewriteImplCall` in
-`Lyric.Tir.Callsite`). The entry for the clauses an `impl` adds is not yet implemented, so those stay
-callee-checked, as do generic `impl`s and `impl`s that come from a built library.
+Direct `impl` calls check both. The typed IR lowers such a call as a call through the interface on the converted
+receiver when the interface is in the `impl`'s package (`rewriteIfaceCall`), and as a direct call otherwise
+(`rewriteImplCall`, both in `Lyric.Tir.Callsite`). The clauses an `impl` adds have an entry of their own,
+`__lyric_mpre_<Iface>_<Type>_<method>` (`implPreDecls` in `Lyric.CallsiteExpand`), a function over the record in
+which a bare field name or sibling call is written through the receiver. Generic `impl`s, `impl`s from a built
+library, an `impl` for a record of another file and an added clause that may shadow a member's name stay
+callee-checked.
 
 ### 10.3 Static checks
 

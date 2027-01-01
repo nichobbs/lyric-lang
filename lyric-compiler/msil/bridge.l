@@ -18,7 +18,7 @@ import Lyric.BuildDefines as BD
 import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
-import Lyric.CallsiteExpand.{expandEntries, preName, bodyName, ifacePrePrefix}
+import Lyric.CallsiteExpand.{expandEntries, isCallerEntryName}
 import Lyric.Resolve.{perFileImports, canonicalSignatureTypes}
 import Lyric.Derives
 import Lyric.RestoredPackages
@@ -3765,7 +3765,7 @@ func abortOnStdlibParseError(pkgName: in String, diags: in List[Diagnostic]): Un
 //
 // A source that does not parse fails the build (`abortOnStdlibParseError`).
 func isCallsiteEntryName(name: in String): Bool {
-  name.startsWith(preName("")) or name.startsWith(bodyName("")) or name.startsWith(ifacePrePrefix)
+  isCallerEntryName(name)
 }
 
 // The entry points the compiled standard library has for the packages `pkgs` declares from source.

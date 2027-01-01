@@ -264,3 +264,34 @@ test "a rewritten call with a nested or indexed inout place keeps every node uni
   val found = rewrittenAppFindings(lib, app)
   assertEqualInt(found.count, 0, if found.count > 0 { found[0] } else { "verifies" })
 }
+
+test "an impl entry name reads back the interface, type and method, underscores included" {
+  match implPreParts(implPreName("I_a", "T_b", "m_c")) {
+    case Some((iface, target, method)) -> {
+      assertEqual(iface, "I_a", "the interface")
+      assertEqual(target, "T_b", "the type")
+      assertEqual(method, "m_c", "the method")
+    }
+    case None -> assertTrue(false, "the name reads back")
+  }
+  assertFalse(isSome(implPreParts(ifacePreName("I", "m"))), "an interface entry is not an impl entry")
+}
+
+test "the clauses an impl adds get an entry over the record, member names written through it" {
+  val f = expandOf(
+    "package P\n\npub record R {\n  pub cap: Int\n}\n\npub interface I {\n  func run(self: in Self, n: in Int): Int\n}\n\nimpl I for R {\n  func run(self: in R, n: in Int): Int\n    requires: n <= cap\n  {\n    n\n  }\n}\n"
+  )
+  val pre = funcNamed(f, implPreName("I", "R", "run"))
+  assertEqualInt(pre.params.count, 3, "the receiver, the argument and the call site")
+  assertEqual(pre.params[2].name, siteParam, "the site is last")
+  assertEqualInt(requiresCount(pre), 1, "the added clause")
+}
+
+test "an added clause that may shadow a field keeps only the in-callee check" {
+  val f = expandOf(
+    "package P\n\npub record R {\n  pub cap: Int\n}\n\npub interface I {\n  func run(self: in Self, n: in Int): Int\n}\n\nimpl I for R {\n  func run(self: in R, n: in Int): Int\n    requires: n <= cap and (match n { case cap -> cap > 0 })\n  {\n    n\n  }\n}\n"
+  )
+  for name in names(f) {
+    assertFalse(name.startsWith(implPrePrefix), name + " should not exist")
+  }
+}

@@ -16,7 +16,7 @@ import Lyric.Symbols
 import Lyric.Tir
 import Lyric.Tir.Build
 import Lyric.Tir.Walk
-import Lyric.CallsiteExpand.{ifacePrePrefix, ifacePreParts}
+import Lyric.CallsiteExpand.{ifacePrePrefix, ifacePreParts, implPrePrefix, implPreParts}
 
 /// The traversal's state.  `fresh` renumbers every node it produces (a postcondition cloned per exit needs unique
 /// node ids); `collectOld` makes the traversal gather each `old(e)` operand instead of rewriting; `oldLocals` and
@@ -551,6 +551,16 @@ func entryOwnerName(owner: in String): String {
       case None -> ()
     }
   }
+  if namesEntry(owner, implPrePrefix) {
+    // The `impl` method, qualified by its type as the callee check names it.
+    match Str.indexOf(owner, implPrePrefix) {
+      case Some(at) -> match implPreParts(Str.substring(owner, at)) {
+        case Some((_, target, method)) -> return Str.substring(owner, 0, at) + target + "." + method
+        case None -> ()
+      }
+      case None -> ()
+    }
+  }
   if namesEntry(owner, "__lyric_body_") {
     return Str.replace(owner, "__lyric_body_", "")
   }
@@ -630,7 +640,8 @@ pub func elaborateFnWith(
   val c = newCCtx(nextNode)
   val sp = body.span
   // The entry points of a public function (docs/70 §10.2) keep its release policy and boundary checks.
-  val isPreEntry = namesEntry(owner, "__lyric_pre_") or namesEntry(owner, ifacePrePrefix)
+  val isPreEntry = namesEntry(owner, "__lyric_pre_") or namesEntry(owner, ifacePrePrefix) or
+    namesEntry(owner, implPrePrefix)
   val isBodyEntry = namesEntry(owner, "__lyric_body_")
   val keepPre = enabled and (not release or d.requiresPublic or isPreEntry)
   val keepPost = enabled and not release

@@ -93,6 +93,57 @@ func isDigit(c: in String): Bool {
   c >= "0" and c <= "9"
 }
 
+/// What the name of an `impl` method's precondition entry starts with.
+pub val implPrePrefix: String = "__lyric_mpre_"
+
+/// The name of the entry holding the clauses the method `method` of `impl iface for target` adds itself (D1699). The
+/// interface and type names' lengths are written before them, as in `ifacePreName`.
+pub func implPreName(iface: in String, target: in String, method: in String): String {
+  implPrePrefix + toString(iface.length) + "_" + iface + "_" + toString(target.length) + "_" + target + "_" + method
+}
+
+/// The interface, type and method of an `implPreName`, or `None` for any other name.
+pub func implPreParts(name: in String): Option[(String, String, String)] {
+  if not name.startsWith(implPrePrefix) {
+    return None
+  }
+  match counted(name, implPrePrefix.length) {
+    case Some((iface, rest)) -> match counted(name, rest) {
+      case Some((target, at)) -> if at >= name.length {
+        None
+      } else {
+        Some(value = (iface, target, name.substring(at, name.length - at)))
+      }
+      case None -> None
+    }
+    case None -> None
+  }
+}
+
+// The `<length>_<text>_` starting at `start`: the text and the position after its closing `_`.
+func counted(name: in String, start: in Int): Option[(String, Int)] {
+  var i = start
+  var len = 0
+  while i < name.length and isDigit(name.substring(i, 1)) {
+    len = len * 10 + digitValue(name.substring(i, 1))
+    i = i + 1
+  }
+  if len == 0 or i + len + 1 >= name.length or name.substring(i, 1) != "_" or name.substring(i + 1 + len, 1) != "_" {
+    return None
+  }
+  Some(value = (name.substring(i + 1, len), i + len + 2))
+}
+
+/// Whether `name` is a precondition entry: of a function, an interface method or an `impl` method.
+pub func isPreEntryName(name: in String): Bool {
+  name.startsWith(preName("")) or name.startsWith(ifacePrePrefix) or name.startsWith(implPrePrefix)
+}
+
+/// Whether `name` is an entry of the caller-side checks: a precondition entry or a body entry.
+pub func isCallerEntryName(name: in String): Bool {
+  isPreEntryName(name) or name.startsWith(bodyName(""))
+}
+
 // The receiver parameter of an interface method's precondition entry: `self` is typed as `Self` in a top-level
 // function, so the entry takes the interface value under this name.
 val ifaceSelf: String = "__lyric_self"
@@ -585,6 +636,152 @@ func withEntryMethods(file: in SourceFile, decl: in RecordDecl, origins: in Map[
   }
 }
 
+// The names a clause of an `impl` for the type `target` may use bare: the type's fields, and the methods a bare call
+// dispatches to (the `impl`'s and the record's). `None` when `file` does not declare the type as a `pub` record.
+func memberNames(file: in SourceFile, block: in ImplDecl, target: in String): Option[(List[String], List[String])] {
+  for it in file.items {
+    val record = match it.kind {
+      case IRecord(d) -> Some(value = d)
+      case IExposedRec(d) -> Some(value = d)
+      case _ -> None
+    }
+    val public = match it.visibility { case Some(VisPub(_)) -> true; case _ -> false }
+    match record {
+      case Some(d) -> if public and d.name == target {
+        val fields: List[String] = newList()
+        val methods: List[String] = newList()
+        for m in d.members {
+          match m {
+            case RMField(f) -> fields.add(f.name)
+            case RMFunc(f) -> methods.add(f.name)
+            case _ -> ()
+          }
+        }
+        for m in block.members {
+          match m {
+            case IMplFunc(f) -> methods.add(f.name)
+            case _ -> ()
+          }
+        }
+        return Some(value = (fields, methods))
+      }
+      case None -> ()
+    }
+  }
+  None
+}
+
+// Whether `e` calls a field by its bare name, which the entry cannot write as a call on the receiver.
+func callsBareField(e: in Expr, fields: in List[String], params: in List[Param]): Bool {
+  isSiblingCall(e, fields, params)
+}
+
+// `e`, a bare read of one of `fields`, as a read through the entry's receiver, marked as not written.
+func selfRead(e: in Expr, fields: in List[String], params: in List[Param]): Expr {
+  match e.kind {
+    case EPath(path) -> if path.segments.count == 1 and fields.contains(path.segments[0]) and not namesParam(params, path.segments[0]) {
+      val segs: List[String] = newList()
+      segs.add(ifaceSelf)
+      val ownSelf = Expr(kind = EPath(path = ModulePath(segments = segs, span = e.span)), span = e.span)
+      val receiver = Expr(kind = EParen(inner = ownSelf), span = e.span)
+      Expr(kind = EMember(receiver = receiver, memberName = path.segments[0]), span = e.span)
+    } else {
+      e
+    }
+    case _ -> e
+  }
+}
+
+// The entry for the clauses `fn`, a method of `impl iface for target`, adds itself, or `None` when they cannot be
+// written as a function over the receiver.
+func implPreDecl(
+  iface: in String,
+  targetName: in String,
+  targetTy: in TypeExpr,
+  fn: in FunctionDecl,
+  fields: in List[String],
+  methods: in List[String],
+): Option[FunctionDecl] {
+  if isSome(fn.generics) or fn.params.count == 0 or fn.params[0].name != "self" {
+    return None
+  }
+  val names: List[String] = newList()
+  for f in fields {
+    names.add(f)
+  }
+  for m in methods {
+    names.add(m)
+  }
+  val params: List[Param] = newList()
+  var i = 0
+  while i < fn.params.count {
+    val p = fn.params[i]
+    if i == 0 {
+      params.add(p.copy(name = ifaceSelf, ty = targetTy, mode = PMIn, modeExplicit = false))
+    } else {
+      params.add(p.copy(ty = selfTyped(p.ty, targetTy)))
+    }
+    i = i + 1
+  }
+  val clauses: List[ContractClause] = newList()
+  for c in fn.contracts {
+    match c {
+      case CCRequires(clause, sp) -> {
+        if mentionsOutParam(fn.params, clause) or anyInExpr(clause, { x: Expr -> callsBareField(x, fields, fn.params) }) or (anyInExpr(clause, { x: Expr -> mentionsMember(x, names, fn.params) }) and anyInExpr(clause, { x: Expr -> mayShadowMember(x, names) })) {
+          return None
+        }
+        val rewritten = mapExpr(
+          clause,
+          { x: Expr -> selfRead(selfCall(selfAsParam(x), methods, fn.params), fields, fn.params) }
+        )
+        clauses.add(CCRequires(expr = rewritten, span = sp))
+      }
+      case _ -> ()
+    }
+  }
+  if clauses.count == 0 {
+    return None
+  }
+  val decl = fn.copy(params = params, contracts = clauses, body = None)
+  Some(value = preDecl(decl).copy(name = implPreName(iface, targetName, fn.name)))
+}
+
+func mentionsMember(e: in Expr, names: in List[String], params: in List[Param]): Bool {
+  match e.kind {
+    case EPath(path) -> path.segments.count == 1 and names.contains(path.segments[0]) and
+      not namesParam(params, path.segments[0])
+    case _ -> false
+  }
+}
+
+// The entries of the clauses the methods of `impl` add, for a non-generic `impl` of a non-generic interface for a `pub`
+// record of `file`.
+func implPreDecls(file: in SourceFile, block: in ImplDecl): List[FunctionDecl] {
+  val res: List[FunctionDecl] = newList()
+  if isSome(block.generics) or block.iface.args.count > 0 {
+    return res
+  }
+  val target = match block.target.kind {
+    case TRef(path) -> if path.segments.count == 1 { path.segments[0] } else { return res }
+    case _ -> return res
+  }
+  val segs = block.iface.head.segments
+  if segs.count == 0 {
+    return res
+  }
+  val (fields, methods) = match memberNames(file, block, target) { case Some(n) -> n; case None -> return res }
+  for m in block.members {
+    match m {
+      case IMplFunc(fn) -> match implPreDecl(segs[segs.count - 1], target, block.target, fn, fields, methods) {
+        case Some(d) -> res.add(d)
+        case None -> ()
+      }
+      case _ -> ()
+    }
+  }
+  res
+}
+
 /// `file` with the two entry points of every expandable `pub` function and `pub` record method appended. Each generated node takes a span of its
 /// own that maps back to the function that caused it (D370), recorded in `origins`.
 pub func expandEntries(file: in SourceFile, origins: in Map[String, Span]): SourceFile {
@@ -628,6 +825,21 @@ pub func expandEntries(file: in SourceFile, origins: in Map[String, Span]): Sour
             }
             added = true
           }
+        }
+      }
+      case IImpl(decl) -> {
+        val batch: List[Item] = newList()
+        for d in implPreDecls(file, decl) {
+          batch.add(
+            Item(docComments = newList(), annotations = newList(), visibility = None, kind = IFunc(decl = d), span = it.span)
+          )
+        }
+        if batch.count > 0 {
+          // Keeping source lines: a violated clause reports where it is declared.
+          for g in respanGenerated(file, batch, it.span, origins, true) {
+            items.add(g)
+          }
+          added = true
         }
       }
       case IFunc(decl) -> {
