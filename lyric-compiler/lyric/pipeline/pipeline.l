@@ -4042,14 +4042,19 @@ pub func applyCheckedRefs(file: in SourceFile, tbl: in SymbolTable): SourceFile 
 val unknownImportCode: String = "T0279"
 
 // `diags` with an error for each `import` of a Lyric package that no source, dependency or standard library provides
-// (#10633).  `import extern` names a host type and is the host metadata's to check.
+// (#10633).  `import extern` names a host type and is the host metadata's to check.  A build with no standard library
+// at all (a bridge called without its sources) has nothing to judge a `Std.*` import against.
 func pipeWithUnknownImports(
   diags: in List[Diagnostic], file: in SourceFile, importedPkgs: in List[ImportedPackage]
 ): List[Diagnostic] {
   val own = modulePathJoin(file.packageDecl.path.segments)
   val known: Map[String, Bool] = newMap()
   known.add(own, true)
+  var haveStdlib = false
   for ip in importedPkgs {
+    if ip.stdlib {
+      haveStdlib = true
+    }
     if not known.containsKey(ip.name) {
       known.add(ip.name, true)
     }
@@ -4060,7 +4065,8 @@ func pipeWithUnknownImports(
   }
   for imp in writtenImports(file) {
     val target = modulePathJoin(imp.path.segments)
-    if not imp.isExtern and not known.containsKey(target) {
+    val unjudged = not haveStdlib and Str.startsWith(target, "Std.")
+    if not imp.isExtern and not unjudged and not known.containsKey(target) {
       all.add(
         errorDiagnostic(
           unknownImportCode,
