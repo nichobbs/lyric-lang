@@ -6486,7 +6486,7 @@ func buildCall(env: in BuildEnv, e: in Expr, ty: in Ty, fn: in Expr, args: in Li
   match fn.kind {
     case EMember(recv, "toOption") -> if args.count == 0 and isNullableReceiver(env, recv) {
       val inner = match buildExpr(env, recv) { case Some(t) -> t; case None -> return None }
-      return Some(value = mkExpr(e, ty, XConvert(kind = CvNullableToOption, inner = inner)))
+      return Some(value = mkTExpr(e, ty, XConvert(kind = CvNullableToOption, inner = inner)))
     }
     case _ -> ()
   }
