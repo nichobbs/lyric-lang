@@ -169,7 +169,7 @@ pub record TirLowerEnv {
   demanded: Map[Int, Bool] = newMap()
   /// The instances that have a body to emit and no type parameters left, by symbol id.
   bodiedInstances: Map[Int, Bool] = newMap()
-  /// The generator instances `tirOnlyFunctions` lowered (a demanded instance of a generic async generator has no AST copy), for the code
+  /// The generator instances `tirOnlyFunctions` lowered (a demanded instance of a generic async generator), for the code
   /// generator to emit as generator classes with their factories.
   generatorInstances: List[TirGeneratorInstance] = newList()
   /// The instances of a generic `@externTarget` wrapper (a host constructor or method declared once with type parameters), by symbol id: no
@@ -178,9 +178,6 @@ pub record TirLowerEnv {
   /// The names of the functions the unit's TIR declares: a function of the unit that is not among them has no TIR declaration (a C
   /// function bound with `extern func`), and the code generator's registry knows it by name.
   declared: Map[String, Bool] = newMap()
-  /// The short names (`TirFnName.name`) more than one instance of the unit answers to: an AST copy under such a name is one of
-  /// them only, so a call is not linked to the copy by that name (D1257).
-  sharedInstanceNames: Map[String, Bool] = newMap()
   /// The functions of the unit that share a name: `name` for each name two declare, `name/<parameter count>` for each pair of the
   /// same count.  The registry keeps one signature per name and one per `name@<count>`, so an overload is linked by its count unless
   /// another has the same.
@@ -230,7 +227,7 @@ pub record TirCensus {
   /// The `@externTarget` functions, whose wrapper the code generator emits from the declaration (it names a host member
   /// and has no expression to lower): neither lowered from TIR nor a fallback.
   externs: List[String] = newList()
-  /// The closed instances (by symbol id) a call of the unit needed and no AST copy stood for: the unit emits them from the typed IR
+  /// The closed instances (by symbol id) a call of the unit needed: the unit emits them from the typed IR
   /// (`tirOnlyFunctions`, D1368).
   demandedInstances: Map[Int, Bool] = newMap()
   /// The module values whose initialiser the AST lowering initialises because the typed IR's lowering does not cover it, with the reason
@@ -291,24 +288,16 @@ pub record TirTypeInstIn {
 /// A top-level function's DefPath key, `Pkg::name(P1,P2)` (docs/70 section 4.2), read.
 pub record TirFnName {
   pkg: String
+  /// The declared name, with the type arguments for an instance of a generic function.
   name: String
   arity: Int
   /// Whether the key names an instance of a generic function (`name[Int]`): `Tir.Mono` makes one instance for every package that
-  /// calls it, and each package's class lowers it under its own `name__Int` (D990).
+  /// calls it, and each package's class lowers it (D990).
   isInstance: Bool
-  /// The instance name when a type argument from another package is keyed the way the AST path keys a type written
-  /// qualified (`concat__Ws_WsEndpoint` for `Ws.WsEndpoint`, whose bare spelling is `concat__WsEndpoint`); `name` otherwise.
-  /// The AST names an instance by the spelling in the source, which the TIR does not keep, so both are looked up.
-  altName: String
-  /// The generic's own name without type arguments (`two` for `two[String]`): the AST path names the instance of the second and later
-  /// overloads of a same-package set `two__o1__String` (`Lyric.Tir.Mono`'s `specBaseNameMono`).
+  /// The generic's own name without type arguments (`two` for `two[String]`).
   base: String
-  /// The key's function head (`start[Customers.List.Logic::Model]`), kept so a copy's name can be matched against every way the AST
-  /// path abbreviates a type argument's package (`astNameAdmits`, D1257).
+  /// The key's function head (`start[Customers.List.Logic::Model]`), from which an erased instance's method name is made.
   head: String = ""
-  /// The instance name with every type argument written with its whole package path (`start__Customers_List_Logic_Model`), the spelling
-  /// the AST path gives a type it must tell from another of one short name; `name` for a key that is not an instance.
-  fullName: String = ""
 }
 
 func paramCount(params: in String): Int {
@@ -330,434 +319,6 @@ func paramCount(params: in String): Int {
     i = i + 1
   }
   n
-}
-
-/// The top-level comma-separated parts of `s` (commas inside brackets or parentheses do not split).
-func splitTopLevel(s: in String): List[String] {
-  val parts: List[String] = newList()
-  var depth = 0
-  var cur = ""
-  var i = 0
-  while i < s.length {
-    val ch = s[i]
-    if ch == '[' or ch == '(' {
-      depth = depth + 1
-    } else if ch == ']' or ch == ')' {
-      depth = depth - 1
-    }
-    if ch == ',' and depth == 0 {
-      parts.add(cur)
-      cur = ""
-    } else {
-      cur = cur + Str.substring(s, i, 1)
-    }
-    i = i + 1
-  }
-  parts.add(cur)
-  parts
-}
-
-func lastSegment(path: in String): String {
-  match Str.lastIndexOf(path, "::") {
-    case Some(ix) -> Str.substring(path, ix + 2)
-    case None -> path
-  }
-}
-
-/// `lastSegment` with the last segment of the package kept in front (`Std.Core::Option` is `Core_Option`): the key the AST
-/// path gives a type the source writes as `Core.Option`.
-func qualifiedSegment(path: in String): String {
-  match Str.lastIndexOf(path, "::") {
-    case Some(ix) -> {
-      val pkg = Str.substring(path, 0, ix)
-      val tail = match Str.lastIndexOf(pkg, ".") { case Some(d) -> Str.substring(pkg, d + 1); case None -> pkg }
-      tail + "_" + Str.substring(path, ix + 2)
-    }
-    case None -> path
-  }
-}
-
-func isDigitString(s: in String): Bool {
-  if s.length == 0 {
-    return false
-  }
-  var i = 0
-  while i < s.length {
-    if s[i] < '0' or s[i] > '9' {
-      return false
-    }
-    i = i + 1
-  }
-  true
-}
-
-/// `Lyric.Tir.Mono`'s `typeExprKey` of the type written `ty` in a DefPath key: a type of a package is its bare name, an
-/// application `Head[A,B]` is `Head_A_B`, `T?` is `Nullable_T`, `slice[T]` is `Slice_T` and `(A,B)` is `Tup_A_B`.  `None`
-/// for a shape this does not mangle (a function type, a type with a space or an array length).
-func astTypeKey(ty: in String, qualified: in Bool = false): Option[String] {
-  // The TIR spells `List[T]` and `Map[K, V]` by their JVM classes; the AST lowering's instance names use the Lyric names.
-  val listHead = "extern java.util.ArrayList`1["
-  val mapHead = "extern java.util.HashMap`2["
-  if Str.startsWith(ty, listHead) and Str.endsWith(ty, "]") {
-    return astTypeKey("List[" + Str.substring(ty, listHead.length), qualified)
-  }
-  if Str.startsWith(ty, mapHead) and Str.endsWith(ty, "]") {
-    return astTypeKey("Map[" + Str.substring(ty, mapHead.length), qualified)
-  }
-  // The checker's built-in `Task[T]` handle (symbol -1) is spelled `#-1[T]` in a DefPath key; `Lyric.Tir.Mono` names it `Task_<T>`.
-  if Str.startsWith(ty, "#-1[") and Str.endsWith(ty, "]") {
-    return astTypeKey("Task[" + Str.substring(ty, 4), qualified)
-  }
-  // A function type, `func(in A, in B):R`, is `Fn_<A>_<B>_<R>` in `Lyric.Tir.Mono`'s `typeExprKey` (no `_` between an empty parameter list and the
-  // result's separator is dropped: `Fn__R`).
-  if Str.startsWith(ty, "func(") {
-    return astFuncKey(ty, qualified)
-  }
-  if ty.length == 0 or Str.contains(ty, " ") {
-    return None
-  }
-  // A value type argument (`first[3, Int]`) is named `V<n>` by `Lyric.Tir.Mono`'s `typeExprKey` (D1247).
-  if isDigitString(ty) {
-    return Some(value = "V" + ty)
-  }
-  if Str.endsWith(ty, "?") {
-    return match astTypeKey(Str.substring(ty, 0, ty.length - 1), qualified) {
-      case Some(k) -> Some(value = "Nullable_" + k)
-      case None -> None
-    }
-  }
-  if ty[0] == '(' {
-    if not Str.endsWith(ty, ")") {
-      return None
-    }
-    return match astTypeKeys(Str.substring(ty, 1, ty.length - 2), qualified) {
-      case Some(k) -> Some(value = "Tup_" + k)
-      case None -> None
-    }
-  }
-  match Str.indexOf(ty, "[") {
-    case None -> Some(value = if qualified { qualifiedSegment(ty) } else { lastSegment(ty) })
-    case Some(open) -> {
-      if not Str.endsWith(ty, "]") {
-        return None
-      }
-      val headPath = Str.substring(ty, 0, open)
-      val head = if qualified { qualifiedSegment(headPath) } else { lastSegment(headPath) }
-      val inner = Str.substring(ty, open + 1, ty.length - open - 2)
-      if head == "array" {
-        return astArrayKey(inner, qualified)
-      }
-      match astTypeKeys(inner, qualified) {
-        case None -> None
-        case Some(k) -> Some(value = if head == "slice" { "Slice_" + k } else { head + "_" + k })
-      }
-    }
-  }
-}
-
-/// `Lyric.Tir.Mono`'s key of `array[N, T]`: `Arr` and the length as a value argument (`V2`), `_`, the element's key.  The length
-/// is a literal in the TIR key; an element this does not mangle, or a length that is not a number, gives `None`.
-func astArrayKey(inner: in String, qualified: in Bool = false): Option[String] {
-  val parts = splitTopLevel(inner)
-  if parts.count != 2 or parts[0].length == 0 {
-    return None
-  }
-  var i = 0
-  while i < parts[0].length {
-    val ch = parts[0][i]
-    if ch < '0' or ch > '9' {
-      return None
-    }
-    i = i + 1
-  }
-  match astTypeKey(parts[1], qualified) {
-    case Some(k) -> Some(value = "ArrV" + parts[0] + "_" + k)
-    case None -> None
-  }
-}
-
-/// The instance-name key of a function type written `func(in A, in B):R`.
-func astFuncKey(ty: in String, qualified: in Bool): Option[String] {
-  val close = closingParen(ty, 4)
-  if close < 0 or not Str.startsWith(Str.substring(ty, close), "):") {
-    return None
-  }
-  val params = Str.substring(ty, 5, close - 5)
-  val ret = Str.substring(ty, close + 2)
-  var acc = ""
-  if params.length > 0 {
-    var first = true
-    for part in splitTopLevel(params) {
-      var p = Str.trim(part)
-      for mode in ["inout ", "out ", "in "] {
-        if Str.startsWith(p, mode) {
-          p = Str.substring(p, mode.length)
-        }
-      }
-      match astTypeKey(p, qualified) {
-        case None -> return None
-        case Some(k) -> {
-          acc = if first { k } else { acc + "_" + k }
-          first = false
-        }
-      }
-    }
-  }
-  match astTypeKey(ret, qualified) {
-    case None -> None
-    case Some(r) -> Some(value = "Fn_" + acc + "_" + r)
-  }
-}
-
-func astTypeKeys(list: in String, qualified: in Bool = false): Option[String] {
-  val parts = splitTopLevel(list)
-  var acc = ""
-  var i = 0
-  while i < parts.count {
-    match astTypeKey(parts[i], qualified) {
-      case None -> {
-        return None
-      }
-      case Some(k) -> {
-        acc = if i == 0 { k } else { acc + "_" + k }
-      }
-    }
-    i = i + 1
-  }
-  Some(value = acc)
-}
-
-/// Every name the AST path may give a type: its path (`Customers.List.Logic::Msg`) written with the last `k` segments for each `k`
-/// (the AST qualifies a type argument as far as it must to tell two types of one short name apart), and an application with every
-/// combination of its head's and arguments' spellings (`SessionMsg_Customers_List_Logic_Msg`).  A type with no path spelling
-/// (a tuple, a nullable, an array, a host type) has the AST's one name for it.
-func astTypeSpellings(ty: in String): List[String] {
-  val res: List[String] = newList()
-  val single = astTypeKey(ty)
-  if ty.length == 0 or ty[0] == '(' or Str.endsWith(ty, "?") or Str.startsWith(ty, "extern ") or isDigitString(ty) {
-    match single {
-      case Some(k) -> res.add(k)
-      case None -> ()
-    }
-    return res
-  }
-  match Str.indexOf(ty, "[") {
-    case None -> {
-      val parts = pathSegments(ty)
-      var k = 1
-      while k <= parts.count {
-        var acc = ""
-        var i = parts.count - k
-        while i < parts.count {
-          acc = if i == parts.count - k { parts[i] } else { acc + "_" + parts[i] }
-          i = i + 1
-        }
-        res.add(acc)
-        k = k + 1
-      }
-      res
-    }
-    case Some(open) -> {
-      if not Str.endsWith(ty, "]") {
-        return res
-      }
-      val headPath = Str.substring(ty, 0, open)
-      if headPath == "array" or headPath == "slice" {
-        match single {
-          case Some(k) -> res.add(k)
-          case None -> ()
-        }
-        return res
-      }
-      val inner = Str.substring(ty, open + 1, ty.length - open - 2)
-      val heads = astTypeSpellings(headPath)
-      var combos: List[String] = newList()
-      var first = true
-      for part in splitTopLevel(inner) {
-        val vs = astTypeSpellings(part)
-        val next: List[String] = newList()
-        if first {
-          for v in vs {
-            next.add(v)
-          }
-        } else {
-          for c in combos {
-            for v in vs {
-              if next.count < 512 {
-                next.add(c + "_" + v)
-              }
-            }
-          }
-        }
-        combos = next
-        first = false
-      }
-      for h in heads {
-        for c in combos {
-          if res.count < 512 {
-            res.add(h + "_" + c)
-          }
-        }
-      }
-      res
-    }
-  }
-}
-
-/// The segments of a type path: `Customers.List.Logic::Msg` is `Customers`, `List`, `Logic`, `Msg`; `Msg` is `Msg`.
-func pathSegments(path: in String): List[String] {
-  val res: List[String] = newList()
-  var cur = ""
-  var i = 0
-  while i < path.length {
-    val ch = path[i]
-    if ch == '.' {
-      res.add(cur)
-      cur = ""
-    } else if ch == ':' {
-      if i + 1 < path.length and path[i + 1] == ':' {
-        res.add(cur)
-        cur = ""
-        i = i + 1
-      }
-    } else {
-      cur = cur + Str.substring(path, i, 1)
-    }
-    i = i + 1
-  }
-  res.add(cur)
-  res
-}
-
-/// `head` (`start[Customers.List.Logic::Model]`) named with each type argument written with its whole package path: the longest of
-/// `astTypeSpellings`.  `astInstanceName` of the head when an argument has no path spelling.
-func astFullInstanceName(head: in String): String {
-  match Str.indexOf(head, "[") {
-    case None -> head
-    case Some(open) -> {
-      if not Str.endsWith(head, "]") {
-        return head
-      }
-      var res = Str.substring(head, 0, open)
-      for part in splitTopLevel(Str.substring(head, open + 1, head.length - open - 2)) {
-        val vs = astTypeSpellings(part)
-        if vs.count == 0 {
-          return astInstanceName(head)
-        }
-        res = res + "__" + vs[vs.count - 1]
-      }
-      res
-    }
-  }
-}
-
-/// Whether the AST copy `declName` is an instance of the generic function written `head` (`start[Customers.List.Logic::Model]`): the
-/// base name, then each type argument spelled any way the AST abbreviates it, `__`-separated (D1257).
-pub func astNameAdmits(head: in String, declName: in String): Bool {
-  match Str.indexOf(head, "[") {
-    case None -> false
-    case Some(open) -> {
-      if not Str.endsWith(head, "]") {
-        return false
-      }
-      val prefix = Str.substring(head, 0, open) + "__"
-      if not Str.startsWith(declName, prefix) {
-        return false
-      }
-      val parts = splitTopLevel(Str.substring(head, open + 1, head.length - open - 2))
-      astArgsAdmit(parts, 0, Str.substring(declName, prefix.length))
-    }
-  }
-}
-
-func astArgsAdmit(parts: in List[String], idx: in Int, rest: in String): Bool {
-  if idx >= parts.count {
-    return rest.length == 0
-  }
-  for v in astTypeSpellings(parts[idx]) {
-    if idx == parts.count - 1 {
-      if rest == v {
-        return true
-      }
-    } else if Str.startsWith(rest, v + "__") {
-      if astArgsAdmit(parts, idx + 1, Str.substring(rest, v.length + 2)) {
-        return true
-      }
-    }
-  }
-  false
-}
-
-/// The name the AST lowering gives the instance `base[A,B]` of a generic function (`base__A__B`, `Lyric.Tir.Mono`'s
-/// `specFuncName`: one `__` segment per type argument, each mangled by `astTypeKey`).  A key with an argument this does not
-/// mangle is returned unchanged and finds no function.
-pub func astInstanceName(name: in String, qualified: in Bool = false): String {
-  match Str.indexOf(name, "[") {
-    case None -> name
-    case Some(open) -> {
-      if not Str.endsWith(name, "]") {
-        return name
-      }
-      val base = Str.substring(name, 0, open)
-      val inner = Str.substring(name, open + 1, name.length - open - 2)
-      val parts = splitTopLevel(inner)
-      var res = base
-      var i = 0
-      while i < parts.count {
-        match astTypeKey(parts[i], qualified) {
-          case None -> {
-            return name
-          }
-          case Some(k) -> {
-            res = res + "__" + k
-          }
-        }
-        i = i + 1
-      }
-      res
-    }
-  }
-}
-
-/// `key` with each `extern <host>` type argument written by the alias of an `extern type` of that host: the TIR names a host
-/// type by the host's name (`keepFirst[extern java.lang.Object]`), the AST lowering names an instance by the type as the call
-/// wrote it (`keepFirst__JObj`), so a key rewritten with `alias` (host name to the alias, from the program's `extern type`
-/// declarations) reads as that name.  An argument with no alias, or a host applied to arguments, is left as it is.
-pub func aliasExternArgs(key: in String, alias: in Map[String, String]): String {
-  if not Str.contains(key, "extern ") {
-    return key
-  }
-  var res = ""
-  var i = 0
-  while i < key.length {
-    if Str.startsWith(Str.substring(key, i), "extern ") {
-      var j = i + 7
-      while j < key.length and key[j] != ',' and key[j] != ']' and key[j] != ')' and key[j] != '[' {
-        j = j + 1
-      }
-      val host = Str.substring(key, i + 7, j - i - 7)
-      val applied = j < key.length and key[j] == '['
-      match mapGet(alias, host) {
-        case Some(a) -> {
-          if applied {
-            res = res + "extern "
-            i = i + 7
-          } else {
-            res = res + a
-            i = j
-          }
-        }
-        case None -> {
-          res = res + "extern "
-          i = i + 7
-        }
-      }
-    } else {
-      res = res + Str.substring(key, i, 1)
-      i = i + 1
-    }
-  }
-  res
 }
 
 /// The index of the first `(` of `s` that is not inside `[...]`: a type argument written as a tuple (`name[(Int,String)](T)`) holds one.
@@ -840,13 +401,11 @@ pub func tirTopLevelFn(key: in String): Option[TirFnName] {
           Some(
             value = TirFnName(
               pkg = Str.substring(key, 0, sep),
-              name = astInstanceName(head),
+              name = head,
               arity = paramCount(params),
               isInstance = Str.contains(head, "["),
-              altName = astInstanceName(head, true),
               base = base,
-              head = head,
-              fullName = astFullInstanceName(head)
+              head = head
             )
           )
         }
@@ -1019,23 +578,13 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     }
   }
   val counts: Map[String, Int] = newMap()
-  // Instances that share a head (`CarryLib::__lyric_checked_Tank[String]`) are one function under the AST lowering's name: a carried
-  // generic reaches the declaring package's own checker and the checker the consumer writes for its boundary (D1371), two syms of
-  // one name and one instantiation, so they are counted once and every call of either links to the one copy.
-  val seenHeads: Map[String, Bool] = newMap()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.pkg == unitPkg or not ownNames.containsKey(n.name) {
-          val dup = n.isInstance and n.head != "" and seenHeads.containsKey(n.head + "/" + toString(n.arity))
-          if n.isInstance and n.head != "" {
-            seenHeads.add(n.head + "/" + toString(n.arity), true)
-          }
-          if not dup {
-            match mapGet(counts, n.name) {
-              case Some(k) -> counts.add(n.name, k + 1)
-              case None -> counts.add(n.name, 1)
-            }
+        case Some(n) -> if not n.isInstance and (n.pkg == unitPkg or not ownNames.containsKey(n.name)) {
+          match mapGet(counts, n.name) {
+            case Some(k) -> counts.add(n.name, k + 1)
+            case None -> counts.add(n.name, 1)
           }
         }
         case None -> ()
@@ -1046,21 +595,6 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
   val declared: Map[String, Bool] = newMap()
   for nm in mapKeys(counts) {
     declared.add(nm, true)
-  }
-  val instanceCounts: Map[String, Int] = newMap()
-  for f in unit.pkg.funcs {
-    match mapGet(unit.names, f.sym.id) {
-      case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.isInstance {
-          match mapGet(instanceCounts, n.name) {
-            case Some(k) -> instanceCounts.add(n.name, k + 1)
-            case None -> instanceCounts.add(n.name, 1)
-          }
-        }
-        case None -> ()
-      }
-      case None -> ()
-    }
   }
   val overloadedFns: Map[String, Bool] = newMap()
   val arities: Map[String, Bool] = newMap()
@@ -1086,35 +620,16 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
       case None -> ()
     }
   }
-  val sharedInstanceNames: Map[String, Bool] = newMap()
-  for nm in mapKeys(instanceCounts) {
-    match mapGet(instanceCounts, nm) {
-      case Some(k) -> if k > 1 { sharedInstanceNames.add(nm, true) }
-      case None -> ()
-    }
-  }
   val callees: Map[Int, TirCallee] = newMap()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
         case Some(n) -> {
           val unique = match mapGet(counts, n.name) { case Some(k) -> k == 1; case None -> false }
-          if unique and (n.pkg == unitPkg or not ownNames.containsKey(n.name)) {
-            if n.isInstance {
-              match instanceCalleeAmong(lookups, pkgPath + "/", n, f.params.count, false) {
-                case Some(cl) -> callees.add(f.sym.id, cl)
-                case None -> ()
-              }
-            } else {
-              match lookups.callee(pkgPath + "/" + n.name) {
-                case Some(cl) -> callees.add(f.sym.id, cl)
-                case None -> if n.altName != n.name {
-                  match lookups.callee(pkgPath + "/" + n.altName) {
-                    case Some(cl) -> callees.add(f.sym.id, cl)
-                    case None -> ()
-                  }
-                }
-              }
+          if unique and not n.isInstance and (n.pkg == unitPkg or not ownNames.containsKey(n.name)) {
+            match lookups.callee(pkgPath + "/" + n.name) {
+              case Some(cl) -> callees.add(f.sym.id, cl)
+              case None -> ()
             }
           }
         }
@@ -1270,7 +785,6 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     generators = generatorsOf(unit),
     rangeSubjects = unit.rangeSubjects,
     declared = declared,
-    sharedInstanceNames = sharedInstanceNames,
     demanded = unit.census.demandedInstances,
     bodiedInstances = bodiedInstancesOf(unit),
     hostInstances = hostInstancesOf(unit),
@@ -7031,25 +6545,15 @@ func calleeByNameAt(c: in LCtx, plain: in String, argCount: in Int): Option[TirC
   }
 }
 
-/// A function of the unit's own package under `n.name` or, for an instance at a type of another package, `n.altName`.
+/// A function of the unit's own package under its declared name, taking `argCount` parameters.  An instance is not linked
+/// by name: the unit lowers it from the typed IR (`closedInstanceFallback`).
 func calleeByName(c: in LCtx, prefix: in String, n: in TirFnName, argCount: in Int): Option[TirCallee] {
   if n.isInstance {
-    return instanceCalleeAmong(c.env.lookups, prefix, n, argCount, c.env.sharedInstanceNames.containsKey(n.name))
+    return None
   }
-  val first = match c.env.lookups.callee(prefix + n.name) {
+  match c.env.lookups.callee(prefix + n.name) {
     case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
     case None -> None
-  }
-  match first {
-    case Some(cl) -> Some(value = cl)
-    case None -> if n.altName != n.name {
-      match c.env.lookups.callee(prefix + n.altName) {
-        case Some(cl) -> if cl.params.count == argCount { Some(value = cl) } else { None }
-        case None -> None
-      }
-    } else {
-      None
-    }
   }
 }
 
@@ -7064,8 +6568,8 @@ func isEqFnName(name: in String): Bool {
 }
 
 /// The class of the record the equality function `name` of package `pkg` compares, when it is a plain record class of the package with
-/// a layout.  `Tir.Mono` also makes equality functions of the instances of a generic record (`__lyric_eq_Box__Int_412`): the AST
-/// lowering has no class of that name (one `Box` class serves every instance), so those answer `None` and keep the fallback.
+/// a layout.  `Tir.Mono` also makes equality functions of the instances of a generic record (`__lyric_eq_Box__Int_412`): no class
+/// has that name (one `Box` class serves every instance), so those answer `None` and keep the fallback.
 func eqFnRecordClass(lookups: in TirLookups, pkg: in String, name: in String): Option[String] {
   if not isEqFnName(name) {
     return None
@@ -7105,7 +6609,7 @@ pub record TirGeneratorInstance {
 }
 
 /// The demanded instance `f` (named `n`, JVM method name `jn`) of a generic async generator lowered from the typed IR: its generator class's
-/// parts, or the reason it has none.  The instance has no AST copy when the AST monomorphiser is skipped.
+/// parts, or the reason it has none.
 func lowerGeneratorInstance(
   env: in TirLowerEnv, f: in TFnDecl, n: in TirFnName, jn: in String
 ): Result[TirGeneratorInstance, String] {
@@ -7246,7 +6750,7 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
       case None -> ()
     }
   }
-  // The closed instances a call needed and no AST copy stood for, in this unit's class: lowering one may need another, so repeat until none is new.
+  // The closed instances a call needed, in this unit's class: lowering one may need another, so repeat until none is new.
   val done: Map[Int, Bool] = newMap()
   var progress = true
   while progress {
@@ -7271,97 +6775,6 @@ pub func tirOnlyFunctions(unit: in TirUnitInput, env: in TirLowerEnv): List[LFun
     }
   }
   res
-}
-
-/// Every name the AST path may give the instance written `head`: the base, then each type argument in any of its spellings
-/// (`astTypeSpellings`), `__`-separated; `astInstanceName` of the head when an argument has none.
-func astNameVariants(head: in String): List[String] {
-  val res: List[String] = newList()
-  match Str.indexOf(head, "[") {
-    case None -> res.add(head)
-    case Some(open) -> {
-      if not Str.endsWith(head, "]") {
-        res.add(head)
-        return res
-      }
-      var combos: List[String] = newList()
-      combos.add(Str.substring(head, 0, open))
-      for part in splitTopLevel(Str.substring(head, open + 1, head.length - open - 2)) {
-        val vs = astTypeSpellings(part)
-        if vs.count == 0 {
-          res.add(astInstanceName(head))
-          return res
-        }
-        val next: List[String] = newList()
-        for c in combos {
-          for v in vs {
-            if next.count < 512 {
-              next.add(c + "__" + v)
-            }
-          }
-        }
-        combos = next
-      }
-      for c in combos {
-        res.add(c)
-      }
-    }
-  }
-  res
-}
-
-/// The AST copy a call of the instance `n` links to: the registered function under one of the instance's names that takes `argCount`
-/// parameters, and when the AST has several (one short name for one type and a package-qualified one for another of that name) the
-/// most qualified, since the short copy may be another type's.  `shortShared`: the short name is also another instance's of the unit,
-/// so it is not used.
-func instanceCalleeAmong(
-  lookups: in TirLookups,
-  prefix: in String,
-  n: in TirFnName,
-  argCount: in Int,
-  shortShared: in Bool,
-): Option[TirCallee] {
-  // The AST names a copy by the whole package path of each type argument (`Lyric.Tir.Mono`, #9879): that name is the instance's own.
-  match lookups.callee(prefix + n.fullName + "@" + toString(argCount)) {
-    case Some(cl) -> if cl.params.count == argCount { return Some(value = cl) }
-    case None -> ()
-  }
-  match lookups.callee(prefix + n.fullName) {
-    case Some(cl) -> if cl.params.count == argCount { return Some(value = cl) }
-    case None -> ()
-  }
-  match lookups.callee(prefix + withInAlias(n, n.fullName)) {
-    case Some(cl) -> if cl.params.count == argCount { return Some(value = cl) }
-    case None -> ()
-  }
-  // A call whose type arguments the checker did not record keeps the spelling `Lyric.Tir.Mono` inferred, which may be shorter: the
-  // most qualified registered name among the spellings the AST gives the instance.
-  var best: Option[TirCallee] = None
-  var bestLen = 0 - 1
-  val spellings: List[String] = newList()
-  for nm0 in astNameVariants(n.head) {
-    spellings.add(nm0)
-    spellings.add(withInAlias(n, nm0))
-  }
-  for nm in spellings {
-    if not (shortShared and nm == n.name) {
-      // An overloaded name is registered once per arity (`name@2`) besides the plain key the first overload won.
-      val found = match lookups.callee(prefix + nm + "@" + toString(argCount)) {
-        case Some(cl) -> Some(value = cl)
-        case None -> lookups.callee(prefix + nm)
-      }
-      match found {
-        case Some(cl) -> {
-          if cl.params.count == argCount and nm.length > bestLen {
-            best = Some(value = cl)
-            bestLen = nm.length
-          }
-        }
-        case None -> ()
-      }
-    }
-  }
-  best
 }
 
 /// An instance `Tir.Mono` made of a free generic at the type parameters of a generic type's member (`ident[param(Pkg::Box,0)]`, D1360):
@@ -7459,7 +6872,7 @@ func hostInstanceCallee(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[
 }
 
 /// Whether `n`'s key mentions a type of a package other than its own (`Storage::StorageBucket` in `unwrapResult[Storage::StorageBucket,...]`):
-/// the declaring unit cannot lower such an instance, whose AST copy lives in the package of the call.  A `param(...)` is not a type of a package.
+/// the declaring unit cannot lower such an instance; the calling unit does.  A `param(...)` is not a type of a package.
 func instanceMentionsForeignPackage(n: in TirFnName): Bool {
   var text = ""
   var depth = 0
@@ -7512,7 +6925,7 @@ func splitOnDelimiters(s: in String): List[String] {
   parts
 }
 
-/// The closed instance of a generic that no AST copy stands for, called when every other lookup failed (a call in the operand of a `?`, an
+/// The closed instance of a generic, called when every other lookup failed (a call in the operand of a `?`, an
 /// instance at another package's types): the unit emits it from the typed IR into its own class when the call needs it (`tirOnlyFunctions`).  An
 /// instance with no body to emit (a host function) is not one, and an overloaded set is the AST path's (D1368).
 func closedInstanceFallback(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCallee] {
@@ -7606,22 +7019,12 @@ func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCal
           }
         } else {
           // An overloaded function is registered once per arity (`Std/String/substring@3`) besides the plain key the
-          // first overload won.
-          val prefix = dottedToPath(n.pkg) + "/"
-          // The AST lowering emits the specialisation of another package's generic in the package of the call, where
-          // `Tir.Mono` placed the instance in the package that declares the generic (D1001): the AST copy is the one linked.
-          val ownCopy = if n.isInstance { calleeByName(c, dottedToPath(c.env.pkg) + "/", n, argCount) } else { None }
-          if isSome(ownCopy) {
-            return ownCopy
-          }
+          // first overload won.  An instance of another package's generic has no such entry: the unit lowers it from the
+          // typed IR (`closedInstanceFallback`).
           if n.isInstance {
-            return instanceCalleeAmong(c.env.lookups, prefix, n, argCount, c.env.sharedInstanceNames.containsKey(n.name))
+            return None
           }
-          val byName = calleeByNameAt(c, prefix + n.name, argCount)
-          val found = match byName {
-            case Some(cl) -> Some(value = cl)
-            case None -> if n.altName != n.name { calleeByNameAt(c, prefix + n.altName, argCount) } else { None }
-          }
+          val found = calleeByNameAt(c, dottedToPath(n.pkg) + "/" + n.name, argCount)
           // A function of a restored package is bound by the linkage table of its interface (D1550).  A free generic has no
           // entry there (its package emits no method for it): the call site reports it by its key (D1548).
           match found {
@@ -7632,111 +7035,6 @@ func calleeForAst(c: in LCtx, sym: in SymbolId, argCount: in Int): Option[TirCal
       }
     }
   }
-}
-
-/// The instance of a generic function that is not the first of a same-package overload set: the AST path names it
-/// `<base>__o<i>__<type arguments>` after its position `i` in the set, which the TIR key (`two[String](T,T)`) does not carry.  The
-/// candidates are the registered functions of that name taking the call's argument count, in either the declaring package or the
-/// package of the call: the only one, or among several the one whose parameter types are exactly the argument types.
-func overloadInstanceCallee(c: in LCtx, sym: in SymbolId, args: in List[TArg]): Option[TirCallee] {
-  match keyOfSym(c.env, sym) {
-    case None -> None
-    case Some(key) -> match tirTopLevelFn(key) {
-      case None -> None
-      case Some(n) -> {
-        if not n.isInstance {
-          return None
-        }
-        val prefixes = [dottedToPath(n.pkg) + "/", dottedToPath(c.env.pkg) + "/"]
-        val names = [n.name, n.altName]
-        val found: List[TirCallee] = newList()
-        for prefix in prefixes {
-          for nm in names {
-            val tail = Str.substring(nm, n.base.length)
-            match calleeByNameAt(c, prefix + nm, args.count) {
-              case Some(cl) -> addDistinctCallee(found, cl)
-              case None -> ()
-            }
-            var i = 1
-            while i < 16 {
-              match calleeByNameAt(c, prefix + n.base + "__o" + toString(i) + tail, args.count) {
-                case Some(cl) -> addDistinctCallee(found, cl)
-                case None -> ()
-              }
-              i = i + 1
-            }
-          }
-        }
-        if found.count == 1 {
-          return Some(value = found[0])
-        }
-        // Overloads of one arity are told apart by their parameter types.
-        val exact: List[TirCallee] = newList()
-        for cl in found {
-          if argsMatchParams(c, args, cl.params) {
-            exact.add(cl)
-          }
-        }
-        if exact.count > 0 {
-          Some(value = exact[0])
-        } else {
-          None
-        }
-      }
-    }
-  }
-}
-
-/// Whether `declName` is the AST path's name for the instance `n` of a later overload (`two__o1__String` for `two[String]`).
-func isOverloadOrdinalName(n: in TirFnName, declName: in String): Bool {
-  if not n.isInstance or not Str.startsWith(declName, n.base + "__o") {
-    return false
-  }
-  var i = n.base.length + 3
-  val start = i
-  while i < declName.length and declName[i] >= '0' and declName[i] <= '9' {
-    i = i + 1
-  }
-  if i == start {
-    return false
-  }
-  val rest = Str.substring(declName, i)
-  rest == Str.substring(n.name, n.base.length) or rest == Str.substring(n.altName, n.base.length)
-}
-
-func addDistinctCallee(found: in List[TirCallee], cl: in TirCallee): Unit {
-  for f in found {
-    if f.owner == cl.owner and f.name == cl.name and f.params.count == cl.params.count {
-      var same = true
-      var i = 0
-      while i < f.params.count {
-        if typeDescriptor(f.params[i]) != typeDescriptor(cl.params[i]) {
-          same = false
-        }
-        i = i + 1
-      }
-      if same {
-        return
-      }
-    }
-  }
-  found.add(cl)
-}
-
-/// Whether every by-value argument has exactly the JVM type of the parameter at its position.
-func argsMatchParams(c: in LCtx, args: in List[TArg], params: in List[JvmType]): Bool {
-  var i = 0
-  while i < args.count {
-    match args[i] {
-      case TArgIn(v) -> match exprJvmTy(c, v) {
-        case Some(jt) -> if typeDescriptor(jt) != typeDescriptor(params[i]) { return false }
-        case None -> return false
-      }
-      case _ -> return false
-    }
-    i = i + 1
-  }
-  true
 }
 
 /// Whether `body` writes the local `id`: assigns to it or passes it as an `out` or `inout` argument.
@@ -9176,14 +8474,11 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       }
       val known = match calleeFor(c, sym, args.count) {
         case Some(cl) -> Some(value = cl)
-        case None -> match overloadInstanceCallee(c, sym, args) {
+        case None -> match hostInstanceCallee(c, sym, args.count) {
           case Some(cl) -> Some(value = cl)
-          case None -> match hostInstanceCallee(c, sym, args.count) {
+          case None -> match closedInstanceFallback(c, sym, args.count) {
             case Some(cl) -> Some(value = cl)
-            case None -> match closedInstanceFallback(c, sym, args.count) {
-              case Some(cl) -> Some(value = cl)
-              case None -> hiddenExportCallee(c, sym)
-            }
+            case None -> hiddenExportCallee(c, sym)
           }
         }
       }
@@ -13923,28 +13218,8 @@ func fallbackOf(unit: in TirUnitInput, name: in String, reason: in String): Opti
   None
 }
 
-/// The one of `candidates` whose whole-path spelling is `declName` (the AST copy of a type argument it had to qualify), or
-/// `candidates` when none or several are.
-func wholePathSpelled(unit: in TirUnitInput, candidates: in List[TFnDecl], declName: in String): List[TFnDecl] {
-  val exact: List[TFnDecl] = newList()
-  for f in candidates {
-    match mapGet(unit.names, f.sym.id) {
-      case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.isInstance and n.fullName == declName { exact.add(f) }
-        case None -> ()
-      }
-      case None -> ()
-    }
-  }
-  if exact.count == 1 {
-    exact
-  } else {
-    candidates
-  }
-}
-
-/// The functions of `candidates`, all answering to one AST copy's name, whose lowered descriptor is `astParams` and `astRet`: the
-/// function the copy stands for when exactly one agrees and every other candidate lowered to a different descriptor, `candidates`
+/// The functions of `candidates`, all of one declared name, whose lowered descriptor is `astParams` and `astRet`: the
+/// function the declaration stands for when exactly one agrees and every other candidate lowered to a different descriptor, `candidates`
 /// itself otherwise (so the caller reports the ambiguity as before).  A candidate the lowering refuses may be the copy's own
 /// instance, so it keeps a lone agreeing one from being taken: its erased descriptor would agree with any instance.
 func sameDescriptor(
@@ -13975,63 +13250,6 @@ func sameDescriptor(
   }
 }
 
-/// With `LYRIC_JVM_VIA_TIR_TRACE=1`, the instances of the generic an AST copy `declName` stands for that the unit holds, with the names
-/// they answer to: why none matched.
-func traceNoBodyCandidates(unit: in TirUnitInput, declName: in String, arity: in Int): Unit {
-  val cut = match Str.indexOf(declName, "__") { case Some(i) -> i; case None -> return }
-  val base = Str.substring(declName, 0, cut)
-  for f in unit.pkg.funcs {
-    match mapGet(unit.names, f.sym.id) {
-      case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if n.isInstance and f.params.count == arity and Str.startsWith(n.name, base + "__") {
-          Console.error("    no-body trace: " + declName + " ~ " + key + " (" + n.name + " | " + n.altName + ")")
-        }
-        case None -> ()
-      }
-      case None -> ()
-    }
-  }
-}
-
-/// Of several instances that share one head and arity (the same generic at the same type arguments, written under two keys), the first
-/// in key order; `fns` unchanged when they do not all share one, or when one is not an instance (D1371).
-func oneOfSameHead(unit: in TirUnitInput, fns: in List[TFnDecl]): List[TFnDecl] {
-  if fns.count < 2 {
-    return fns
-  }
-  var head = ""
-  var first: Option[TFnDecl] = None
-  var firstKey = ""
-  for f in fns {
-    val key = match mapGet(unit.names, f.sym.id) { case Some(k) -> k; case None -> return fns }
-    match tirTopLevelFn(key) {
-      case Some(n) -> {
-        if not n.isInstance or n.head == "" {
-          return fns
-        }
-        if head == "" {
-          head = n.head + "/" + toString(n.arity)
-        } else if head != n.head + "/" + toString(n.arity) {
-          return fns
-        }
-        if not isSome(first) or key < firstKey {
-          first = Some(value = f)
-          firstKey = key
-        }
-      }
-      case None -> return fns
-    }
-  }
-  match first {
-    case Some(f) -> {
-      val one: List[TFnDecl] = newList()
-      one.add(f)
-      one
-    }
-    case None -> fns
-  }
-}
-
 /// `LYRIC_JVM_VIA_TIR_SKIP=a,b` keeps the named functions on the AST path, to bisect a difference between the two paths:
 /// an entry is a function's name (`concat`), `<package>.<name>` or `<package>.` (the whole package).
 func skippedByEnv(pkg: in String, name: in String): Bool {
@@ -14045,27 +13263,6 @@ func skippedByEnv(pkg: in String, name: in String): Bool {
     }
   }
   false
-}
-
-/// `declName` without the `__in__<Pkg_Path>` alias the AST monomorphiser gives a generic of another package whose bare name another function
-/// of the unit takes (`start__in__Ui_Grid__Customer` for `Ui.Grid::start[Customer]`, `Lyric.Tir.Mono`'s `bareIsThis`): `start__Customer`, the
-/// name the instance's own spellings are matched against.  `declName` as it is when it carries no alias for `n`'s package.
-pub func withoutInAlias(n: in TirFnName, declName: in String): String {
-  val mark = n.base + "__in__" + Str.replace(n.pkg, ".", "_") + "__"
-  if Str.startsWith(declName, mark) {
-    n.base + "__" + Str.substring(declName, mark.length)
-  } else {
-    declName
-  }
-}
-
-/// `name`, an AST copy name of the instance `n` (`start__Customer`), with the `__in__<Pkg_Path>` alias of its package.
-pub func withInAlias(n: in TirFnName, name: in String): String {
-  if Str.startsWith(name, n.base + "__") {
-    n.base + "__in__" + Str.replace(n.pkg, ".", "_") + Str.substring(name, n.base.length)
-  } else {
-    name
-  }
 }
 
 /// The initialiser of the module value `name` lowered from the typed IR (docs/70 phase 4b part 20, D1395): a static method
@@ -14207,45 +13404,24 @@ pub func tirTryFunction(
   astParams: in List[JvmType],
   astRet: in JvmType,
 ): Option[LFunc] {
-  // An AST copy is named by the whole package path of each type argument (`Lyric.Tir.Mono`, #9879), so the instance a copy stands for is
-  // the one whose `fullName` is the copy's name.  A call the checker recorded no closed type arguments for keeps the name
-  // `Lyric.Tir.Mono` inferred, which may write a type by a shorter path; only when no instance is named exactly does the copy's name
-  // admit the shorter spellings (`astNameAdmits`), and then instances of one short name are told apart by their descriptors.
-  val exact: List[TFnDecl] = newList()
   val candidates: List[TFnDecl] = newList()
-  val own: List[TFnDecl] = newList()
   for f in unit.pkg.funcs {
     match mapGet(unit.names, f.sym.id) {
       case Some(key) -> match tirTopLevelFn(key) {
-        case Some(n) -> if f.params.count == arity {
-          val dn = if n.isInstance { withoutInAlias(n, declName) } else { declName }
-          if n.isInstance and n.fullName == dn {
-            exact.add(f)
-          }
-          if (n.pkg == env.pkg or n.isInstance) and (n.name == dn or n.altName == dn or isOverloadOrdinalName(n, dn) or (n.isInstance and astNameAdmits(n.head, dn))) {
-            candidates.add(f)
-            if n.pkg == env.pkg {
-              own.add(f)
-            }
-          }
+        case Some(n) -> if f.params.count == arity and not n.isInstance and n.pkg == env.pkg and n.name == declName {
+          candidates.add(f)
         }
         case None -> ()
       }
       case None -> ()
     }
   }
-  // Two packages that declare a generic of one name (`makeTypedArray1`) each have an instance at the same type in a
-  // bundle, and each class lowers its own: a function of the unit's package outranks an instance of another package's.
-  val found0 = if exact.count == 1 { exact } else if candidates.count > 1 and own.count == 1 { own } else { candidates }
-  // Several instances answer to the copy's name: two instances at types of one short name (`diff__SessionMsg_Msg` for
-  // `Edit.Logic::Msg` and `List.Logic::Msg`).  The copy is the one whose lowered descriptor is the copy's own (D1257); several
-  // that agree stay an overloaded function.
-  val found1 = if found0.count > 1 {
-    sameDescriptor(env, wholePathSpelled(unit, found0, declName), astName, astParams, astRet)
+  // Several functions of one name and arity are told apart by their lowered descriptors.
+  val found = if candidates.count > 1 {
+    sameDescriptor(env, candidates, astName, astParams, astRet)
   } else {
-    found0
+    candidates
   }
-  val found = oneOfSameHead(unit, found1)
   if skippedByEnv(env.pkg, declName) {
     return fallbackOf(unit, declName, "skipped by LYRIC_JVM_VIA_TIR_SKIP")
   }
@@ -14255,9 +13431,6 @@ pub func tirTryFunction(
     // type, `CvCovariant` and `CvRangeCheck` as nodes.  They are not counted, and go with the AST lowering.
     if isAstOnlyHelper(declName) {
       return None
-    }
-    if Environment.getVarOrDefault("LYRIC_JVM_VIA_TIR_TRACE", "") == "1" and Str.contains(declName, "__") {
-      traceNoBodyCandidates(unit, declName, arity)
     }
     return fallbackOf(unit, declName, "no TIR body")
   }

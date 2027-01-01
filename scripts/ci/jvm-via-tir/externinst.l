@@ -1,5 +1,5 @@
-//! externinst.l - an instance of a generic function at extern types is found under the name the AST lowering gives it by the alias the
-//! program declared (`keepFirst__JObj`), not by the host name the TIR spells (docs/70 phase 3c, D1098).
+//! externinst.l - an instance of a generic function at extern types is lowered from the typed IR, which names the host types
+//! by their host names, and the calls of it link to that instance (docs/70 phase 3c, D1098).
 package Main
 
 import Std.Collections

@@ -785,11 +785,9 @@ test "dotnet: package-qualified pattern match resolves the right ordinal for sib
   )
 }
 
-// #6728: the JVM twin of the #6639 test above — exercises the
-// `03_match.l` package-qualified pattern-match fallback this fix added
-// (`enumVariantClassByFullClass(scrutTy)`, consulted when the `enumpkg:`
-// key is poisoned by the same-package `Beam`/`Ray` collision on `On`).
-// Zero JVM coverage existed for this fixture before.
+// #6728: the JVM twin of the #6639 test above: a package-qualified `On` in a
+// pattern resolves to the scrutinee's own enum when two enums of the package
+// declare that case name.  The typed IR names the case by symbol.
 //
 // Uses its OWN fixture (`idBeam`/`idRay`-wrapped construction), not
 // `siblingEnumsSource()`/`siblingEnumsAppSource()` directly: those
