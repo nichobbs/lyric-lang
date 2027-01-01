@@ -27,6 +27,7 @@ import Lyric.Lexer as Lex
 import Lyric.LlvmTypes
 import Lyric.LlvmIr
 import Lyric.Symbols
+import Lyric.CallsiteExpand.{sourceName}
 import Lyric.Tir
 import Lyric.Tir.Mono as TirMono
 import Lyric.Tir.Walk as TirWalk
@@ -5623,7 +5624,8 @@ func lowerEnumToString(c: in LCtx, sym: in SymbolId, arg: in TExpr): Val {
 /// socket leaves go to their async twin (`coroAsyncTwin`), so a leaf with no twin reaching the
 /// coroutine path stays on the AST path.  Keep in step with `lowerResolvedSigCall`,
 /// `tryEmitIoLeaf` and `nativeAsyncTwin` in llvm_codegen.l.
-func isCoroLeaf(irName: in String): Bool {
+func isCoroLeaf(irName0: in String): Bool {
+  val irName = sourceName(irName0)
   irName == "Std.Time.sleepMillis" or irName == "Std.IoWait.waitFd" or irName == "Std.IoWait.waitFd2" or
     irName == "Std.TcpHost.hostAccept" or
     irName == "Std.TcpHost.hostRead" or
@@ -5634,7 +5636,8 @@ func isCoroLeaf(irName: in String): Bool {
 /// first is an in-place await of the second, which takes the same arguments, returns the same type
 /// and parks only the calling task while the socket is not ready (the async I/O reactor, #8494).  ""
 /// when `irName` has none.  Keep in step with `nativeAsyncTwin` in llvm_codegen.l.
-func coroAsyncTwin(irName: in String, arity: in Int): String {
+func coroAsyncTwin(irName0: in String, arity: in Int): String {
+  val irName = sourceName(irName0)
   if irName == "Std.TcpHost.hostAccept" and arity == 1 {
     "Std.TcpHost.hostAcceptAsync"
   } else if irName == "Std.TcpHost.hostRead" and arity == 2 {
@@ -5671,7 +5674,8 @@ func leafOperand(c: in LCtx, v: in Val, want: in NType): Option[NValue] {
 /// `Std.Time.sleepMillis`, `Std.IoWait.waitFd` and `waitFd2` inside a coroutine: register the
 /// task with the reactor, suspend, and (for the waits) read the outcome after the resume, as the
 /// AST path's `emitAsyncSleep` and `emitAsyncWaitFd` do.  None for any other callee.
-func lowerCoroLeaf(c: in LCtx, irName: in String, args: in List[TArg]): Option[Val] {
+func lowerCoroLeaf(c: in LCtx, irName0: in String, args: in List[TArg]): Option[Val] {
+  val irName = sourceName(irName0)
   val isSleep = irName == "Std.Time.sleepMillis" and args.count == 1
   val isWait = irName == "Std.IoWait.waitFd" and args.count == 3
   val isWait2 = irName == "Std.IoWait.waitFd2" and args.count == 5

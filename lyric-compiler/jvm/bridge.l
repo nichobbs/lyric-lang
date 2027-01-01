@@ -984,7 +984,7 @@ func jvmBundleTirUnits(
   for name in mapKeys(checkedArith) {
     ownNames.add(name, true)
   }
-  val propagated = pipePropagateTir(interner, pipeCallsiteTir(interner, shown.builds, ownNames)).pkgs
+  val propagated = pipePropagateTir(interner, pipeCallsiteTir(interner, shown.builds, ownNames, depDefaults)).pkgs
   val looped = pipeLoopsTir(pipeUnsignedTir(propagated))
   val ownPkgs: List[TirBuild.PackageBuild] = newList()
   val stdPkgs: List[TirBuild.PackageBuild] = newList()
