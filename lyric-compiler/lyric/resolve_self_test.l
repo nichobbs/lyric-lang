@@ -319,6 +319,41 @@ test "a qualified name through a re-exporting package finds the re-exported decl
   assertEqual(pathKeyOf(ctx, pathResolve(ctx, segs2("F", "newThing")).res), "Host::newThing()", "re-exported")
 }
 
+func moneyDeps(): List[String] {
+  val deps: List[String] = newList()
+  deps.add("package Money\npub union Coin {\n  case Penny\n}\npub func amount(): Int = 42\npub func other(): Int = 7\n")
+  deps.add("package Facade\npub use Money.{amount, Coin}\n")
+  deps.add("package Outer\npub use Facade.{amount}\n")
+  deps.add("package Whole\npub use Facade\n")
+  deps
+}
+
+test "pub use of names re-exports those names and no others (D1686)" {
+  val ctx = ctxOf(moneyDeps(), "package P\nimport Facade\n")
+  assertEqual(pathKeyOf(ctx, bare(ctx, "amount")), "Money::amount()", "function")
+  assertEqual(pathKeyOf(ctx, bare(ctx, "Coin")), "Money::Coin", "type")
+  assertEqual(pathKeyOf(ctx, bare(ctx, "Penny")), "Money::Coin::Penny", "a listed union brings its cases")
+  assertEqual(codeOf(bare(ctx, "other")), "T0020", "not listed")
+}
+
+test "a re-exported name is reached by a selective import, a qualified name and a chain (D1686)" {
+  val selective = ctxOf(moneyDeps(), "package P\nimport Facade.{amount as a}\n")
+  assertEqual(pathKeyOf(selective, bare(selective, "a")), "Money::amount()", "renamed selective import")
+  val qualified = ctxOf(moneyDeps(), "package P\nimport Facade as F\n")
+  assertEqual(pathKeyOf(qualified, pathResolve(qualified, segs2("F", "amount")).res), "Money::amount()", "qualified")
+  val named = ctxOf(moneyDeps(), "package P\nimport Outer\n")
+  assertEqual(pathKeyOf(named, bare(named, "amount")), "Money::amount()", "a name re-exported again")
+  val whole = ctxOf(moneyDeps(), "package P\nimport Whole\n")
+  assertEqual(pathKeyOf(whole, bare(whole, "amount")), "Money::amount()", "through a whole re-export")
+}
+
+test "a name imported directly shadows the same name a re-export by name reaches (D1686)" {
+  val deps = moneyDeps()
+  deps.add("package Mine\npub func amount(): Int = 1\n")
+  val ctx = ctxOf(deps, "package P\nimport Facade\nimport Mine\n")
+  assertEqual(pathKeyOf(ctx, bare(ctx, "amount")), "Mine::amount()", "direct beats re-export")
+}
+
 test "a package the file does not import cannot be named" {
   val a = "package A\nimport B\npub func f(): Int = 0\n"
   val b = "package B\npub func g(): Int = 0\n"

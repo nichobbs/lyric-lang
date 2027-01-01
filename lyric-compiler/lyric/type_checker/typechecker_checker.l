@@ -8,7 +8,7 @@ import Std.String
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
-import Lyric.Resolve.{DepPackage, buildResolverContext, shadowedImports, funcDefPath, implDefPath, methodDefPath, nodeIdsOf, renumberNodeIds}
+import Lyric.Resolve.{DepPackage, buildResolverContext, shadowedImports, reexportsOf, isReexportedName, funcDefPath, implDefPath, methodDefPath, nodeIdsOf, renumberNodeIds}
 import Std.Environment.{getVarOrDefault}
 import Lyric.Fmt as Fmt
 
@@ -6906,18 +6906,9 @@ pub func collectWholeImportNames(imports: in List[ImportDecl]): List[String] {
   names
 }
 
-// The dotted names of the packages `imports` re-exports whole (`pub use P`).
+// What `imports` re-exports (`Resolve.reexportsOf`): whole packages and `P::name` entries.
 pub func collectReexportNames(imports: in List[ImportDecl]): List[String] {
-  val names: List[String] = newList()
-  for imp in imports {
-    if imp.isPubUse and not imp.isExtern and isWholeImportForm(imp) {
-      val pkg = dottedPackageName(imp.path)
-      if not names.contains(pkg) {
-        names.add(pkg)
-      }
-    }
-  }
-  names
+  reexportsOf(imports)
 }
 
 // `<package>::<name>` for each name `imports` imports selectively.
@@ -7064,7 +7055,7 @@ func collectImportSets(imports: in List[ImportDecl], importedPackages: in List[I
         val deps = importedPackages[p].reexports
         var d = 0
         while d < deps.count {
-          if not seen.containsKey(deps[d]) {
+          if not isReexportedName(deps[d]) and not seen.containsKey(deps[d]) {
             seen.add(deps[d], true)
             whole.add(deps[d])
           }
@@ -7088,7 +7079,7 @@ func reexportClosure(pkg: in String, importedPackages: in List[ImportedPackage])
     for ip in importedPackages {
       if ip.name == queue[qi] {
         for r in ip.reexports {
-          if r != pkg and not acc.contains(r) {
+          if not isReexportedName(r) and r != pkg and not acc.contains(r) {
             acc.add(r)
             queue.add(r)
           }

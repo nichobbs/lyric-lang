@@ -8,7 +8,7 @@ import Std.String
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Symbols
-import Lyric.Resolve.{SKMethod, hiddenDecl, ReachDirect, ReachReexport, ResolverContext, bareVia, externVia, qualifiedVia, resolveBare, resolvePath, scopeOfFile, declOfId, funcDefPath, visibleDecls, importHint, ambiguousPackages, winningPackages, NameUse, UseValue, expandImportHead, qualifierPackage, declaresModuleValue, startsWithImportedPackage, FileScope, Resolution, RSymbol, ROverloads, RUnresolved, RPackage, RDeferred}
+import Lyric.Resolve.{SKMethod, isReexportedName, hiddenDecl, ReachDirect, ReachReexport, ResolverContext, bareVia, externVia, qualifiedVia, resolveBare, resolvePath, scopeOfFile, declOfId, funcDefPath, visibleDecls, importHint, ambiguousPackages, winningPackages, NameUse, UseValue, expandImportHead, qualifierPackage, declaresModuleValue, startsWithImportedPackage, FileScope, Resolution, RSymbol, ROverloads, RUnresolved, RPackage, RDeferred}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. DeclKind — what kind of declaration each symbol represents.
@@ -1484,7 +1484,7 @@ pub func symTableReexportClosure(tbl: in SymbolTable, pkg: in String): List[Stri
     match mapGet(tbl.packageReexports, queue[qi]) {
       case Some(rs) -> {
         for r in rs {
-          if r != pkg and not acc.contains(r) {
+          if not isReexportedName(r) and r != pkg and not acc.contains(r) {
             acc.add(r)
             queue.add(r)
           }
@@ -1495,6 +1495,45 @@ pub func symTableReexportClosure(tbl: in SymbolTable, pkg: in String): List[Stri
     qi = qi + 1
   }
   acc
+}
+
+/// Whether the loaded package `pkg` re-exports anything, a facade that declares nothing of its own included.
+pub func symTablePackageReexportsAnything(tbl: in SymbolTable, pkg: in String): Bool {
+  match mapGet(tbl.packageReexports, pkg) {
+    case Some(rs) -> rs.count > 0
+    case None -> false
+  }
+}
+
+/// The packages the name `name` comes from when `pkg` re-exports it by name (`pub use P.{name}`, D1686): `P`, what
+/// `P` re-exports whole, and, through any further by-name re-export of `name`, theirs.
+pub func symTableNamedReexportOrigins(tbl: in SymbolTable, pkg: in String, name: in String): List[String] {
+  val origins: List[String] = newList()
+  val queue = symTableReexportClosure(tbl, pkg)
+  queue.add(pkg)
+  var qi = 0
+  while qi < queue.count {
+    match mapGet(tbl.packageReexports, queue[qi]) {
+      case Some(rs) -> {
+        for r in rs {
+          if isReexportedName(r) and r.endsWith("::" + name) {
+            val from = r.substring(0, r.length - name.length - 2)
+            val reached = symTableReexportClosure(tbl, from)
+            reached.add(from)
+            for p in reached {
+              if not origins.contains(p) {
+                origins.add(p)
+                queue.add(p)
+              }
+            }
+          }
+        }
+      }
+      case None -> ()
+    }
+    qi = qi + 1
+  }
+  origins
 }
 
 /// Whether package `pkg` re-exports package `dep` whole.

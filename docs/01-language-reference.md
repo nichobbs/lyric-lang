@@ -2454,13 +2454,15 @@ import extern System.DateTime
 ### 9.3 Re-exports
 
 ```
-pub use Money.Amount        // re-exports Amount as part of this package's contract
+pub use Money.{Amount}      // re-exports Amount as part of this package's contract
 pub use extern Docker.DotNet.{DockerClient}  // re-exports external type (D116 Q47-004)
 ```
 
 Re-exports surface a name from a dependency (Lyric or external) as if declared in the current package. Useful for facade packages. External re-exports make the external type part of the public API surface; consumers depend on the host runtime's availability.
 
-`pub use P` re-exports the whole package `P` (D309): it imports `P` as `import P` does, and a file that imports the re-exporting package whole sees `P`'s names bare too, through any chain of re-exports. A selective import of the re-exporting package lists them as well: `import Std.Collections.{newMap}` makes the `newMap` that `Std.CollectionsHost` declares visible. A qualified name through the re-exporting package (`Coll.newList()`) resolves to the re-exported declaration. Re-exports are recorded in the package's interface (`reexports`), so a restored dependency's re-exports carry over. The single-name form (`pub use Money.Amount`) is not yet given these semantics.
+`pub use P` re-exports the whole package `P` (D309): it imports `P` as `import P` does, and a file that imports the re-exporting package whole sees `P`'s names bare too, through any chain of re-exports. A selective import of the re-exporting package lists them as well: `import Std.Collections.{newMap}` makes the `newMap` that `Std.CollectionsHost` declares visible. A qualified name through the re-exporting package (`Coll.newList()`) resolves to the re-exported declaration. Re-exports are recorded in the package's interface (`reexports`), so a restored dependency's re-exports carry over. 
+
+`pub use P.{a, b}` re-exports those names of `P` and no others (D1686). A file that imports the re-exporting package whole sees them bare; a selective import of it may list them, and a qualified name through it resolves them. A listed union or enum brings its cases. The names travel through further re-exports, whole or by name, and are recorded in the package's interface. A name `P` does not declare is **T0210**, and a name imported directly shadows the same name seen through a re-export. A dotted path names a package (§9.2), so `pub use P.x` re-exports the package `P.x`, never the name `x` of `P`. A re-export cannot rename: `pub use P.{a as b}` is rejected.
 
 ### 9.4 Package classes and layers (`@pure`, `@io`, `[layers]`)
 

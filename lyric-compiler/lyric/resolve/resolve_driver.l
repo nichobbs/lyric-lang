@@ -41,14 +41,23 @@ func isWholeImport(imp: in ImportDecl): Bool {
   }
 }
 
-/// The packages `imports` re-exports whole (`pub use P`).
+/// What `imports` re-exports: each package re-exported whole (`pub use P`) and each name re-exported by name, as
+/// `P::name` (`pub use P.{name}`, D1686).
 pub func reexportsOf(imports: in List[ImportDecl]): List[String] {
   val acc: List[String] = newList()
   for imp in imports {
-    if imp.isPubUse and not imp.isExtern and isWholeImport(imp) {
-      val name = modulePathJoin(imp.path.segments)
-      if not acc.contains(name) {
-        acc.add(name)
+    if imp.isPubUse and not imp.isExtern {
+      val pkg = modulePathJoin(imp.path.segments)
+      match imp.selector {
+        case None -> if isWholeImport(imp) and not acc.contains(pkg) { acc.add(pkg) }
+        case Some(sel) -> {
+          for item in importItems(sel) {
+            val entry = pkg + "::" + item.name
+            if item.asAlias.isNone() and not acc.contains(entry) {
+              acc.add(entry)
+            }
+          }
+        }
       }
     }
   }

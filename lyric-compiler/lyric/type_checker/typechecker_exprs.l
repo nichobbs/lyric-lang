@@ -1772,7 +1772,7 @@ func importedPackageMissing(
   if pkg.startsWith("Std.") or pkg == "Std" or not symTableScopeAllows(tbl, pkg) {
     return false
   }
-  if symTablePackageHasAnySymbol(tbl, pkg) or symTablePackageHasAnyExternBlockMember(tbl, pkg) or symTableIsExternPathPackage(tbl, pkg) {
+  if symTablePackageHasAnySymbol(tbl, pkg) or symTablePackageHasAnyExternBlockMember(tbl, pkg) or symTableIsExternPathPackage(tbl, pkg) or symTablePackageReexportsAnything(tbl, pkg) {
     return false
   }
   val qualified: List[String] = newList()
@@ -8993,7 +8993,7 @@ func resolveQualifiedFuncValue(
       case DKFunc(_) -> {
         if pkgMatchesQualifier(all[i].originPackage, pkg) {
           funcs.add(all[i])
-        } else if pkgReexportsFrom(tbl, pkg, all[i].originPackage) {
+        } else if pkgReexportsFrom(tbl, pkg, name, all[i].originPackage) {
           reexported.add(all[i])
         }
       }
@@ -9091,7 +9091,7 @@ func packageReexportsMember(tbl: in SymbolTable, pkg: in String, name: in String
       return true
     }
   }
-  false
+  symTableNamedReexportOrigins(tbl, pkg, name).count > 0
 }
 
 // Whether the bare `name` denotes a module-level `val` or `const` in scope
@@ -9169,7 +9169,8 @@ func resolveExprPath(
       )
       return tyErrorFor(diag)
     }
-    val pkgKnown = symTablePackageHasAnySymbol(tbl, pkg) or symTablePackageHasAnyExternBlockMember(tbl, pkg)
+    val pkgKnown = symTablePackageHasAnySymbol(tbl, pkg) or symTablePackageHasAnyExternBlockMember(tbl, pkg) or
+      symTablePackageReexportsAnything(tbl, pkg)
     if pkgKnown and not symTablePackageHasMember(tbl, pkg, name) and not symTableHasExternBlockMember(tbl, pkg, name) and not packageReexportsMember(tbl, pkg, name) {
       diag.add(errorDiagnostic("T0020", "unknown name '" + pkg + "." + name + "'", span))
     }
@@ -20685,7 +20686,7 @@ func moduleValSymbolOfSegs(sc: in Scope, tbl: in SymbolTable, segs: in List[Stri
   var fallback: Option[Symbol] = None
   for sym in symTableTryFindAllNamed(tbl, name) {
     match sym.kind {
-      case DKVal(_) -> if pkgMatchesQualifier(sym.originPackage, qual) or pkgReexportsFrom(tbl, qual, sym.originPackage) {
+      case DKVal(_) -> if pkgMatchesQualifier(sym.originPackage, qual) or pkgReexportsFrom(tbl, qual, name, sym.originPackage) {
         if sym.originPackage == scopePkg or symTableScopeAllows(tbl, sym.originPackage) {
           return Some(value = sym)
         }
@@ -26622,8 +26623,12 @@ func pkgMatchesQualifier(pkg: in String, qualifier: in String): Bool {
 // spelling `Coll.newList()` through it or an alias of it finds the function
 // the bare `newList()` does.  A package it only imports is not reached
 // (docs/70 §4.3, D311).
-func pkgReexportsFrom(tbl: in SymbolTable, qualifier: in String, origin: in String): Bool {
-  origin.length > 0 and symTableReexportClosure(tbl, qualifier).contains(origin)
+func pkgReexportsFrom(tbl: in SymbolTable, qualifier: in String, name: in String, origin: in String): Bool {
+  origin.length > 0 and
+    (
+      symTableReexportClosure(tbl, qualifier).contains(origin) or
+        symTableNamedReexportOrigins(tbl, qualifier, name).contains(origin)
+    )
 }
 
 // Every function named `name` that a call writing `args` fits, from every
@@ -27568,7 +27573,7 @@ func findDirectSigPick(
         for qc in qualifiedCallCandidates(sigs, name, args) {
           if pkgMatchesQualifier(qc.originPackage, wantPkg) {
             pkgCands.add(qc)
-          } else if pkgReexportsFrom(tbl, wantPkg, qc.originPackage) {
+          } else if pkgReexportsFrom(tbl, wantPkg, name, qc.originPackage) {
             reexported.add(qc)
           }
         }
