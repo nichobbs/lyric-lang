@@ -141,6 +141,13 @@ func substituteLengths(base: in TTypeDecl, peeled: in List[Int], renumber: in Bo
     }
     i = i + 1
   }
-  val inst = match instantiateTypeDecl(base, args) { case Ok(d) -> d; case Err(why) -> panic(why) }
+  // `args` has one argument per parameter of `base`, so a failure is a builder that counted them wrongly.
+  val inst = match instantiateTypeDecl(base, args) {
+    case Ok(d) -> d
+    case Err(why) -> panic(
+      "error[I0049]: internal: a value-generic declaration was not copied per length: " +
+        why
+    )
+  }
   PerLengthDecl(decl = if renumber { inst.copy(typeParams = kept) } else { inst }, base = base, values = values)
 }
