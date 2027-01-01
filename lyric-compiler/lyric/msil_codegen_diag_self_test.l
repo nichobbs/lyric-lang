@@ -618,6 +618,14 @@ test "T0275: a member of a host result with no Lyric type is a coded error, not 
   assertPanicsWith("a generic method's result", "error[T0275] 6:3", { -> val _ = compiles("T0275Bad", src) })
 }
 
+test "T0275: a generic host method whose type parameter no argument fixes is a coded error (#10656)" {
+  val src = "package T0275Unfixed\n" + "\n" + "extern type Arr = \"System.Array\"\n" + "\n" + "func main(): Unit {\n" +
+    "  val xs = Arr.Empty()\n" +
+    "  println(toString(xs.length))\n" +
+    "}\n"
+  assertPanicsWith("a type parameter nothing fixes", "error[T0275]", { -> val _ = compiles("T0275UnfixedBad", src) })
+}
+
 test "T0060: a host String result used where another type is expected is a coded error, not I0003 (#10584)" {
   val src = "package T0060App\n" + "\n" + "extern type Sb = \"System.Text.StringBuilder\"\n" + "\n" +
     "func main(): Unit {\n" +

@@ -16648,3 +16648,16 @@ test "a dependency's import extern names resolve in its impl (#10618)" {
   val cr = checkWithImportedPackages(parse(src).file, packages)
   assertFalse(hasDiagCode(cr, "T0211"), "the dependency surface resolves its extern imports")
 }
+
+// #10656: host generic typing compares type arguments by identity, not by rendered name.
+test "typeIdentical tells two same-named types apart (#10656)" {
+  val noArgs: List[Type] = newList()
+  val a: Type = TyUser(id = SymbolId(id = 1), name = "Item", args = noArgs)
+  val b: Type = TyUser(id = SymbolId(id = 2), name = "Item", args = noArgs)
+  assertTrue(renderType(a) == renderType(b), "the two render alike")
+  assertTrue(typeIdentical(a, a), "a type is itself")
+  assertFalse(typeIdentical(a, b), "same name, different symbols")
+  assertFalse(typeIdentical(TySlice(element = a), TySlice(element = b)), "element types count")
+  val unknown: Type = tyErrorHost()
+  assertFalse(typeIdentical(unknown, a), "an unchecked type is no wildcard")
+}

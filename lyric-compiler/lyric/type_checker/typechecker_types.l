@@ -374,6 +374,77 @@ func sizeVarsAgree(a: in Option[Type], b: in Option[Type]): Bool {
   }
 }
 
+/// Whether `a` and `b` are the same type: user types by symbol, so two of one name from different packages differ, and
+/// no type is a wildcard (`typeEquiv` is the assignability comparison that has them).
+pub func typeIdentical(a: in Type, b: in Type): Bool {
+  match a {
+    case TyError(_) -> match b { case TyError(_) -> true; case _ -> false }
+    case TyException -> match b { case TyException -> true; case _ -> false }
+    case TySelf -> match b { case TySelf -> true; case _ -> false }
+    case TyLen(na) -> match b { case TyLen(nb) -> na == nb; case _ -> false }
+    case TyInfer(ia) -> match b { case TyInfer(ib) -> ia == ib; case _ -> false }
+    case TyParam(na, oa) -> match b { case TyParam(nb, ob) -> na == nb and tyParamOwnersMatch(oa, ob); case _ -> false }
+    case TyPrim(pa) -> match b { case TyPrim(pb) -> primEq(pa, pb); case _ -> false }
+    case TyNullable(ia) -> match b { case TyNullable(ib) -> typeIdentical(ia, ib); case _ -> false }
+    case TySlice(ea) -> match b { case TySlice(eb) -> typeIdentical(ea, eb); case _ -> false }
+    case TyTuple(xs) -> match b { case TyTuple(ys) -> listTypesIdentical(xs, ys); case _ -> false }
+    case TyFunction(ps, r, asy) -> match b {
+      case TyFunction(qs, q, qasy) -> asy == qasy and listTypesIdentical(ps, qs) and
+        typeIdentical(r, q)
+      case _ -> false
+    }
+    case TyArray(size, e, sv) -> match b {
+      case TyArray(size2, e2, sv2) -> optIntEq(size, size2) and typeIdentical(e, e2) and
+        match sv {
+          case Some(x) -> match sv2 {
+            case Some(y) -> typeIdentical(
+              x,
+              y
+            )
+            case None -> false
+          }
+          case None -> match sv2 {
+            case Some(_) -> false
+            case None -> true
+          }
+        }
+      case _ -> false
+    }
+    case TyRefined(u, lo, hi, inc, _) -> match b {
+      case TyRefined(u2, lo2, hi2, inc2, _) -> typeIdentical(u, u2) and
+        optLongEq(lo, lo2) and
+        optLongEq(hi, hi2) and
+        inc == inc2
+      case _ -> false
+    }
+    case TyUser(id1, _, args1) -> match b {
+      case TyUser(id2, _, args2) -> symbolIdEq(id1, id2) and
+        listTypesIdentical(args1, args2)
+      case _ -> false
+    }
+  }
+}
+
+/// `typeIdentical` of each pair, for lists of one length.
+pub func listTypesIdentical(xs: in List[Type], ys: in List[Type]): Bool {
+  if xs.count != ys.count {
+    return false
+  }
+  for i in 0 ..< xs.count {
+    if not typeIdentical(xs[i], ys[i]) {
+      return false
+    }
+  }
+  true
+}
+
+func optLongEq(a: in Option[Long], b: in Option[Long]): Bool {
+  match a {
+    case None -> match b { case None -> true; case Some(_) -> false }
+    case Some(va) -> match b { case None -> false; case Some(vb) -> va == vb }
+  }
+}
+
 pub func typeEquiv(a: in Type, b: in Type): Bool {
   // Refinements are transparent: a refined type is equivalent to its
   // underlying representation (and vice versa).  Unwrap both sides first
