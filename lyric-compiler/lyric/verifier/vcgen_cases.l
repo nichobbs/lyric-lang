@@ -1,8 +1,9 @@
 //! verifier/vcgen_cases.l — union and enum cases as datatype constructors (#10583).
 //! Part of the Lyric.Verifier vcgen split.
 //!
-//! A non-generic union or enum whose payloads are integers, `Bool`, `String` or other such types is an SMT
-//! datatype with one constructor per case, so distinct cases are distinct values.  A contract of another
+//! A union or enum whose payloads are integers, `Bool`, `String`, `Double`, value records, its own type
+//! parameters or other such types is an SMT datatype with one constructor per case, so distinct cases are
+//! distinct values.  A generic union is one parametric datatype, as a generic record is (#8340).  A contract of another
 //! package names a case in that package's scope, so it is rewritten to the canonical reference
 //! `!case.<Type>.<Case>`, which no source can spell, before the caller's scope reads it.
 package Lyric.Verifier
@@ -33,6 +34,7 @@ record CaseType {
   cases: List[String]
   fieldNames: List[List[String]]
   fieldTypes: List[List[TypeExpr]]
+  typeParams: List[String]
 }
 
 func caseTypeOfItem(it: in Item): Option[CaseType] {
@@ -48,10 +50,13 @@ func caseTypeOfItem(it: in Item): Option[CaseType] {
         names.add(noNames)
         types.add(noTypes)
       }
-      Some(value = CaseType(name = d.name, cases = cases, fieldNames = names, fieldTypes = types))
+      val noParams: List[String] = newList()
+      Some(value = CaseType(name = d.name, cases = cases, fieldNames = names, fieldTypes = types, typeParams = noParams))
     }
     case IUnion(d) -> {
-      if isSome(d.generics) {
+      val typeParams = genericTypeParamNames(d.generics)
+      // A value generic parameter has no datatype.
+      if match d.generics { case Some(gp) -> gp.params.count != typeParams.count; case None -> false } {
         return None
       }
       for c in d.cases {
@@ -75,7 +80,7 @@ func caseTypeOfItem(it: in Item): Option[CaseType] {
         names.add(fns)
         types.add(tys)
       }
-      Some(value = CaseType(name = d.name, cases = cases, fieldNames = names, fieldTypes = types))
+      Some(value = CaseType(name = d.name, cases = cases, fieldNames = names, fieldTypes = types, typeParams = typeParams))
     }
     case _ -> None
   }
@@ -163,7 +168,10 @@ func allPayloadSorts(
 // Adds `d` to `records` when it is a non-generic record with no `var` field; a name any declaration of
 // which is not one is left in `notValue`.
 func addValueRecordCandidate(
-  d: in RecordDecl, records: in List[RecordDecl], names: in Map[String, Bool], notValue: in Map[String, Bool]
+  d: in RecordDecl,
+  records: in List[RecordDecl],
+  names: in Map[String, Bool],
+  notValue: in Map[String, Bool],
 ): Unit {
   if isSome(d.generics) or recordHasVarField(d) or not caseTypeNameFree(d.name) {
     if not notValue.containsKey(d.name) {
@@ -185,6 +193,15 @@ func caseDatatypeOf(
     withSelf.add(k, true)
   }
   withSelf.add(ct.name, true)
+  val sortParams: List[String] = newList()
+  val sortParamSorts: List[Sort] = newList()
+  for tp in ct.typeParams {
+    val sp = recordSortParamName(ct.name, tp)
+    sortParams.add(sp)
+    val noArgs: List[Sort] = newList()
+    sortParamSorts.add(SDatatype(name = sp, args = noArgs))
+    withSelf.add(sp, true)
+  }
   val ctors: List[DatatypeCtor] = newList()
   var baseCase = false
   var ci = 0
@@ -193,7 +210,11 @@ func caseDatatypeOf(
     var recursive = false
     var fi = 0
     while fi < ct.fieldTypes[ci].count {
-      val sort = sortOfTypeExprWith(distincts, ct.fieldTypes[ci][fi]).sort
+      val sort = substSortParams(
+        sortOfTypeExprIn(distincts, ct.typeParams, ct.fieldTypes[ci][fi]).sort,
+        ct.typeParams,
+        sortParamSorts
+      )
       if not casePayloadSort(sort, withSelf) {
         return None
       }
@@ -213,8 +234,7 @@ func caseDatatypeOf(
   if not baseCase {
     return None
   }
-  val noParams: List[String] = newList()
-  Some(value = DeclDatatype(name = ct.name, constructors = ctors, params = noParams))
+  Some(value = DeclDatatype(name = ct.name, constructors = ctors, params = sortParams))
 }
 
 // ─── Case values in the proved file's scope ──────────────────────────────────
@@ -268,9 +288,58 @@ func caseTerm(typeName: in String, caseName: in String, args: in List[Term]): Te
   TApp(name = caseCtorName(typeName, caseName), args = args, retSort = SDatatype(name = typeName, args = noArgs))
 }
 
-// The payload of a construction of `ctor` from `args`, whose terms are `terms` in argument order: positional
-// arguments fill the first fields, named ones the field of that name.  `None` when they do not fit the case.
-func casePayload(ctor: in DatatypeCtor, args: in List[CallArg], terms: in List[Term]): Option[List[Term]] {
+// The value of case `caseName` of `typeName` over `args`, its payload in declaration order, at the sort
+// `sort`.
+func caseTermOfSort(typeName: in String, caseName: in String, args: in List[Term], sort: in Sort): Term {
+  TApp(name = caseCtorName(typeName, caseName), args = args, retSort = sort)
+}
+
+// The construction of the case `ctor` of `typeName` from `args`, whose terms are `terms` in argument order:
+// positional arguments fill the first fields, named ones the field of that name.  A generic union's type
+// arguments are those the payload gives it.  `None` when the arguments do not fit the case or leave a type
+// argument open.
+func constructCase(
+  env: in VEnv,
+  typeName: in String,
+  caseName: in String,
+  ctor: in DatatypeCtor,
+  args: in List[CallArg],
+  terms: in List[Term],
+): Option[Term] {
+  val paired = match pairCasePayload(ctor, args, terms) { case Some(p) -> p; case None -> return None }
+  val params = recordSortParams(env, typeName)
+  val bound: List[Option[Sort]] = newList()
+  for _p in params {
+    bound.add(None)
+  }
+  var fi = 0
+  while fi < paired.count {
+    if params.count > 0 and not matchArgSortParams(ctor.fields[fi].sort, paired[fi], params, bound) {
+      return None
+    }
+    fi = fi + 1
+  }
+  val typeArgs: List[Sort] = newList()
+  for b in bound {
+    match b {
+      case Some(sort) -> typeArgs.add(sort)
+      case None -> return None
+    }
+  }
+  val sort: Sort = SDatatype(name = typeName, args = typeArgs)
+  val instance = match instantiateCtor(env, sort, ctor) { case Some(c) -> c; case None -> return None }
+  var i = 0
+  while i < paired.count {
+    if smtRenderSort(sortOf(paired[i])) != smtRenderSort(instance.fields[i].sort) {
+      return None
+    }
+    i = i + 1
+  }
+  Some(value = caseTermOfSort(typeName, caseName, paired, sort))
+}
+
+// The terms of `args` in the order of `ctor`'s fields.
+func pairCasePayload(ctor: in DatatypeCtor, args: in List[CallArg], terms: in List[Term]): Option[List[Term]] {
   if args.count != ctor.fields.count or terms.count != args.count {
     return None
   }
@@ -305,9 +374,6 @@ func casePayload(ctor: in DatatypeCtor, args: in List[CallArg], terms: in List[T
     }
     match found {
       case Some(t) -> {
-        if smtRenderSort(sortOf(t)) != smtRenderSort(ctor.fields[fi].sort) {
-          return None
-        }
         res.add(t)
       }
       case None -> return None
@@ -318,7 +384,6 @@ func casePayload(ctor: in DatatypeCtor, args: in List[CallArg], terms: in List[T
 }
 
 // ─── Type names and case testers ─────────────────────────────────────────────
-
 // The name of the test that a datatype value was built by the constructor `ctor` (`(_ is ctor)`).
 func caseTesterName(ctor: in String): String {
   "!is!" + ctor
@@ -389,7 +454,23 @@ func patternCase(env: in VEnv, scrutSort: in Sort, head: in List[String]): Optio
       case None -> return None
     }
   }
-  findCaseCtor(env, typeName, head[head.count - 1])
+  match findCaseCtor(env, typeName, head[head.count - 1]) {
+    case Some(ctor) -> instantiateCtor(env, scrutSort, ctor)
+    case None -> None
+  }
+}
+
+// `ctor` with the payload sorts it has on a value of the sort `sort`: a generic union's type parameters
+// replaced by that value's type arguments.
+func instantiateCtor(env: in VEnv, sort: in Sort, ctor: in DatatypeCtor): Option[DatatypeCtor] {
+  val fields: List[DatatypeField] = newList()
+  for f in ctor.fields {
+    match instantiateRecordSort(env, sort, f.sort) {
+      case Some(s) -> fields.add(DatatypeField(name = f.name, sort = s))
+      case None -> return None
+    }
+  }
+  Some(value = DatatypeCtor(name = ctor.name, fields = fields))
 }
 
 // The term testing that `subject` is the case `ctor`, and the value of its `index`th payload.
@@ -403,10 +484,7 @@ func casePayloadValue(ctor: in DatatypeCtor, index: in Int, subject: in Term): T
 
 // Whether the arms up to `idx` without a guard match every value of the datatype `scrutSort`.
 func caseArmsComplete(env: in VEnv, scrutSort: in Sort, arms: in List[MatchArm], idx: in Int): Bool {
-  val typeName = match scrutSort {
-    case SDatatype(n, _) -> n
-    case _ -> return false
-  }
+  val typeName = match scrutSort { case SDatatype(n, _) -> n; case _ -> return false }
   val total = caseCount(env, typeName)
   if total == 0 {
     return false
@@ -416,9 +494,7 @@ func caseArmsComplete(env: in VEnv, scrutSort: in Sort, arms: in List[MatchArm],
   while i <= idx {
     if isNone(arms[i].guard) {
       match completeCaseArm(env, scrutSort, arms[i].pattern) {
-        case Some(name) -> if not covered.contains(name) {
-          covered.add(name)
-        }
+        case Some(name) -> if not covered.contains(name) { covered.add(name) }
         case None -> ()
       }
     }
@@ -477,10 +553,8 @@ func irrefutablePattern(env: in VEnv, sort: in Sort, pat: in Pattern): Bool {
   match pat.kind {
     case PWildcard -> true
     case PParen(inner) -> irrefutablePattern(env, sort, inner)
-    case PBinding(name, inner) -> bareNameBinds(env, sort, name) and (match inner {
-      case Some(p) -> irrefutablePattern(env, sort, p)
-      case None -> true
-    })
+    case PBinding(name, inner) -> bareNameBinds(env, sort, name) and
+      (match inner { case Some(p) -> irrefutablePattern(env, sort, p); case None -> true })
     case _ -> false
   }
 }
@@ -608,7 +682,8 @@ func addPackageCase(types: in List[CaseType], others: in List[String], it: in It
       }
       val noNames: List[List[String]] = newList()
       val noTypes: List[List[TypeExpr]] = newList()
-      types.add(CaseType(name = d.name, cases = cases, fieldNames = noNames, fieldTypes = noTypes))
+      val noParams: List[String] = newList()
+      types.add(CaseType(name = d.name, cases = cases, fieldNames = noNames, fieldTypes = noTypes, typeParams = noParams))
     }
     case _ -> match caseTypeOfItem(it) { case Some(ct) -> types.add(ct); case None -> () }
   }
