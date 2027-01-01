@@ -1410,18 +1410,33 @@ func main(): Int {
 }
 LYRIC
 
+# A host `String` result is a Lyric `String`, so `length` is the property: built, verified and run (exit code 5,
+# the length of "12345").
+cat > "$WORK/jvm_host_string_length.l" <<'LYRIC'
+package JvmHostStringLength
+extern type JString = "java.lang.String"
+
+func main(): Int {
+  JString.valueOf(12345).length
+}
+LYRIC
+(cd "$WORK" && timeout 600 "$LYRIC" build --verify-ir --target jvm "$WORK/jvm_host_string_length.l" -o "$WORK/jvm_host_string_length.jar" >"$WORK/jvm_host_string_length.log" 2>&1)
+if ! grep -q "^TIR build census \[.*jvm_host_string_length.l\]: 1 of 1 function" "$WORK/jvm_host_string_length.log" ||
+  ! grep -q "^I0003 census \[.*jvm_host_string_length.l\]: 0 diagnostic" "$WORK/jvm_host_string_length.log"; then
+  echo "FAIL (jvm_host_string_length): not built and verified"; grep -E "error|census" "$WORK/jvm_host_string_length.log" | head -5; fail=1
+else
+  run_built_jar jvm_host_string_length
+  got=$?
+  if [[ "$got" != "5" ]]; then echo "FAIL (jvm_host_string_length): exit code $got, want 5"; fail=1; else echo "ok   jvm_host_string_length"; fi
+fi
+
 # Host chains the builder does not type stay counted and the verifier reports nothing: a chain on a
-# result that is a Lyric value (a string, a boxed number), and a member the host class has no overload
-# for.  The JVM build must finish and every body that builds must verify (D444, D445).
+# boxed number, and a member the host class has no overload for.  Every body that builds must verify
+# (D444, D445).
 cat > "$WORK/jvm_host_chain_counted.l" <<'LYRIC'
 package JvmHostChainCounted
-extern type JString = "java.lang.String"
 extern type JInteger = "java.lang.Integer"
 extern type JArrayList = "java.util.ArrayList"
-
-func lengthOfValue(): Int {
-  JString.valueOf(12345).length()
-}
 
 func boxedHash(): Int {
   JInteger.valueOf(7).hashCode()

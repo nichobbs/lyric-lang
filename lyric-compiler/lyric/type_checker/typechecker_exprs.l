@@ -5176,6 +5176,22 @@ func widenedHostIntElem(e: in ExternIterElem): Option[Type] {
 // primitive.  Anything the host does not say (no resolver, a type or member the
 // bridge cannot read, disagreeing overloads, a host result no `extern type`
 // names) is left unchecked, explicitly (`tyErrorHost`), never guessed.
+// The T0044 message.  `s.length()` on a `String` names the property: `length` is read, not called (a host
+// `String` result is a Lyric `String`, so Java's `String.length()` is not the member it reads).
+func nonFunctionCallMessage(fn: in Expr, argCount: in Int, recvTy: in Option[Type], fnT: in Type): String {
+  val onString = match recvTy {
+    case Some(rt) -> match unrefine(rt) { case TyPrim(PtString) -> true; case _ -> false }
+    case None -> false
+  }
+  match fn.kind {
+    case EMember(_, name) -> if onString and name == "length" and argCount == 0 {
+      return "'String.length' is a property, not a method: write '.length' without '()'"
+    }
+    case _ -> ()
+  }
+  "called value of non-function type " + renderType(fnT)
+}
+
 func externMemberResult(
   tbl: in SymbolTable,
   er0: in ExternReceiver,
@@ -22298,7 +22314,7 @@ func inferExprCore(
                         }
                       }
                       case _ -> {
-                        diag.add(errorDiagnostic("T0044", "called value of non-function type " + renderType(fnT), e.span))
+                        diag.add(errorDiagnostic("T0044", nonFunctionCallMessage(fn, args.count, memberRecvTy, fnT), e.span))
                         tyErrorFor(diag)
                       }
                     }

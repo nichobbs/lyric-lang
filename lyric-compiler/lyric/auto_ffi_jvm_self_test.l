@@ -947,6 +947,7 @@ test "auto-FFI: a member of a host String result is a String member (#10584)" {
   assertEqual(s.toString().toUpper(), "AB", "toUpper")
   val t = s.toString()
   assertEqualInt(t.length, 2, "length through a val")
+  assertEqualInt(JString.valueOf(12345).length, 5, "length of a static host result")
 }
 
 // #10584: a host scalar result takes the widening its position needs.
