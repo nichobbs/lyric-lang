@@ -112,8 +112,8 @@ pub record TirTokens {
   /// The constructors of the same delegate types, `Func`N+1::.ctor(object, native int)` and `Action`N::.ctor(object, native int)`.
   funcCtor: List[Int]
   actionCtor: List[Int]
-  /// `castclass System.Collections.IList`, `ICollection.get_Count` and `IList.get_Item`: a slice is a genuine array or a
-  /// `List`-backed one (#2539), and the reads test which.
+  /// `castclass System.Collections.IList`, `ICollection.get_Count` and `IList.get_Item`: the reads of a slice of records,
+  /// which is a `List<object>` (D1133).
   ilistCast: Int
   icollGetCount: Int
   ilistGetItem: Int
@@ -1967,7 +1967,7 @@ func funcValueTy(env: in TirLowerEnv, ps: in List[TParamTy], ret: in Ty, isAsync
 func asyncResultTy(ret: in Ty): Ty = TNamed(sym = SymbolId(id = -1), args = [ret])
 
 /// The position of the element type `el` of a slice array in `TirTokens.arraySpecs`.
-func arraySpecIndex(el: in MsilType): Int {
+pub func arraySpecIndex(el: in MsilType): Int {
   match el {
     case MInt -> 0
     case MLong -> 1
@@ -4423,24 +4423,10 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
     }
     match sliceElemTy(c.env, vals[0].ty) {
       case Some(sel) -> {
-        val obj = newLocal(c, MObject)
-        val listL = freshLabel(c)
-        val endL = freshLabel(c)
         lowerExpr(c, vals[0])
-        emit(c, MStloc(slot = obj))
-        emit(c, MLdloc(slot = obj))
-        emit(c, MIsinst(typeToken = arraySpecTok(c.env, sel)))
-        emit(c, MBrFalse(label = listL))
-        emit(c, MLdloc(slot = obj))
         emit(c, MCastclass(typeToken = arraySpecTok(c.env, sel)))
         emit(c, MLdlen)
         emit(c, MConvI4)
-        emit(c, MBr(label = endL))
-        emit(c, MLabel(id = listL))
-        emit(c, MLdloc(slot = obj))
-        emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
-        emit(c, MCallvirt(methodToken = c.env.tokens.icollGetCount))
-        emit(c, MLabel(id = endL))
         return
       }
       case None -> ()
@@ -6931,8 +6917,6 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     case MMethodTypeVar(i) -> emit(c, MUnboxAnyMethodVar(index = i))
     case MValueTypeRef(code, _) -> emit(c, MUnboxAny(typeToken = 0x01000000 + code / 4))
     case MNativeInt -> emit(c, MUnboxAny(typeToken = c.env.tokens.boxNativeInt))
-    // A slice an erased delegate returns or receives may be a `List`-backed one (#2539), which only the AST lowering's
-    // coercions read: it is not cast to `T[]` here.
     // A slice of scalars or strings is a genuine array; any other element is the `List`-backed form (D1133) the AST lowering's own
     // coercions read, which is not narrowed here.
     // A slice of records, unions and other classes is left as it is: it is the AST lowering's `List<object>` form behind a `T[]`-typed
@@ -6941,7 +6925,7 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
       ()
     } else {
       val dest = newLocal(c, MArray(elemTy = el))
-      narrowSliceInto(c, el, dest)
+      castSliceInto(c, el, dest)
       emit(c, MLdloc(slot = dest))
     }
     case _ -> fail(c, "a function result of type " + msilTypeKey(t))
@@ -11781,14 +11765,6 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in List[Ty
   }
 }
 
-/// The element read out of a `List`-backed slice (an `object`) as the element type `el`.
-func emitObjectToElem(c: in LCtx, el: in MsilType): Unit {
-  match el {
-    case MString -> emit(c, MCastclass(typeToken = c.env.tokens.elemString))
-    case _ -> emit(c, MUnboxAny(typeToken = arrayElemTok(c.env, el)))
-  }
-}
-
 /// A slice passed as a host collection interface (D1680).  A scalar or `String` slice is the CLR array, which
 /// implements the generic interfaces.  A `List`-backed slice (#2539) is its `List<object>`, which implements the
 /// non-generic ones and `IEnumerable<object>`; for a generic interface at a host class it is copied into a `T[]`.
@@ -11802,7 +11778,7 @@ func lowerSliceAsHostCollection(c: in LCtx, inner: in TExpr, host: in HostTypeRe
     case Some(el) -> {
       lowerExpr(c, inner)
       val dest = newLocal(c, MArray(elemTy = el))
-      narrowSliceInto(c, el, dest)
+      castSliceInto(c, el, dest)
       emit(c, MLdloc(slot = dest))
     }
     case None -> {
@@ -11837,30 +11813,11 @@ func emitSliceCopyToHostArray(c: in LCtx, el: in MsilType, tok: in Int): Unit {
   emit(c, MLdloc(slot = dest))
 }
 
-/// The `object` on the stack, which the checker types as a slice, as the genuine array `dest`: the value itself when it is an
-/// array, otherwise a copy of the `List`-backed slice an extern binding or a restored function can return (#2539, #7259).
-/// The copy is one `CopyTo` call and one forward branch, so operands pending on the evaluation stack stay as they are.
-func narrowSliceInto(c: in LCtx, el: in MsilType, dest: in Int): Unit {
-  val obj = newLocal(c, MObject)
-  val done = freshLabel(c)
-  emit(c, MStloc(slot = obj))
-  emit(c, MLdloc(slot = obj))
-  emit(c, MIsinst(typeToken = arraySpecTok(c.env, el)))
+/// The slice of scalars or strings on the stack (an `object` from a closure, or a typed value) stored as the array `dest`.
+/// Every producer of such a slice gives a `T[]`: a host value is converted where it crosses in (#9272).
+func castSliceInto(c: in LCtx, el: in MsilType, dest: in Int): Unit {
+  emit(c, MCastclass(typeToken = arraySpecTok(c.env, el)))
   emit(c, MStloc(slot = dest))
-  emit(c, MLdloc(slot = dest))
-  emit(c, MBrTrue(label = done))
-  // `ICollection.CopyTo` unboxes each element into the new array (`Array.Copy` semantics): no loop, so no backward branch.
-  emit(c, MLdloc(slot = obj))
-  emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
-  emit(c, MCallvirt(methodToken = c.env.tokens.icollGetCount))
-  emit(c, MNewarr(typeToken = arrayElemTok(c.env, el)))
-  emit(c, MStloc(slot = dest))
-  emit(c, MLdloc(slot = obj))
-  emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
-  emit(c, MLdloc(slot = dest))
-  emit(c, MLdcI4(v = 0))
-  emit(c, MCallvirt(methodToken = c.env.tokens.icollCopyTo))
-  emit(c, MLabel(id = done))
 }
 
 /// `stelem` of the element type `el` of a slice array: the value is on the stack above the array and the index.
@@ -12087,7 +12044,7 @@ func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool 
   if m == "append" and vals.count == 2 {
     val elem = newLocal(c, el)
     lowerExpr(c, vals[0])
-    narrowSliceInto(c, el, recv)
+    castSliceInto(c, el, recv)
     lowerElem(c, el, vals[1], 0)
     emit(c, MStloc(slot = elem))
     emit(c, MLdloc(slot = recv))
@@ -12115,7 +12072,7 @@ func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool 
     val head = freshLabel(c)
     val done = freshLabel(c)
     lowerExpr(c, vals[0])
-    narrowSliceInto(c, el, recv)
+    castSliceInto(c, el, recv)
     emit(c, MLdloc(slot = recv))
     emit(c, MLdlen)
     emit(c, MConvI4)
@@ -12154,9 +12111,9 @@ func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool 
     val other = newLocal(c, arrTy)
     val olen = newLocal(c, MInt)
     lowerExpr(c, vals[0])
-    narrowSliceInto(c, el, recv)
+    castSliceInto(c, el, recv)
     lowerExprAhead(c, vals[1], 0)
-    narrowSliceInto(c, el, other)
+    castSliceInto(c, el, other)
     emit(c, MLdloc(slot = recv))
     emit(c, MLdlen)
     emit(c, MConvI4)
@@ -12181,7 +12138,7 @@ func lowerSliceBuiltin(c: in LCtx, name: in String, vals: in List[TExpr]): Bool 
     val stop = newLocal(c, MInt)
     val count = newLocal(c, MInt)
     lowerExpr(c, vals[0])
-    narrowSliceInto(c, el, recv)
+    castSliceInto(c, el, recv)
     lowerExprAhead(c, vals[1], 0)
     emit(c, MStloc(slot = start))
     lowerExprAhead(c, vals[2], 0)
@@ -12382,31 +12339,10 @@ func lowerIndex(c: in LCtx, e: in TExpr, recv: in TExpr, idx: in TExpr, how: in 
           return
         }
       }
-      // The slice is a genuine array or a `List`-backed one (#2539): test which, with forward branches only, so the read is
-      // valid with operands of an enclosing expression on the stack.
-      val obj = newLocal(c, MObject)
-      val ix = newLocal(c, MInt)
-      val listL = freshLabel(c)
-      val endL = freshLabel(c)
       lowerExpr(c, recv)
-      emit(c, MStloc(slot = obj))
-      lowerExprAhead(c, idx, 0)
-      emit(c, MStloc(slot = ix))
-      emit(c, MLdloc(slot = obj))
-      emit(c, MIsinst(typeToken = arraySpecTok(c.env, el)))
-      emit(c, MBrFalse(label = listL))
-      emit(c, MLdloc(slot = obj))
       emit(c, MCastclass(typeToken = arraySpecTok(c.env, el)))
-      emit(c, MLdloc(slot = ix))
+      lowerExprAhead(c, idx, 1)
       emitSliceLdelem(c, el)
-      emit(c, MBr(label = endL))
-      emit(c, MLabel(id = listL))
-      emit(c, MLdloc(slot = obj))
-      emit(c, MCastclass(typeToken = c.env.tokens.ilistCast))
-      emit(c, MLdloc(slot = ix))
-      emit(c, MCallvirt(methodToken = c.env.tokens.ilistGetItem))
-      emitObjectToElem(c, el)
-      emit(c, MLabel(id = endL))
     }
     case IkList -> {
       val el = match listElemTy(c.env, recv.ty) {
@@ -13051,7 +12987,7 @@ func lowerForSlice(
     emit(c, MCallvirt(methodToken = c.env.tokens.icollGetCount))
     emit(c, MStloc(slot = cnt))
   } else {
-    narrowSliceInto(c, el, arrSlot)
+    castSliceInto(c, el, arrSlot)
   }
   emit(c, MLdcI4(v = 0))
   emit(c, MStloc(slot = idx))

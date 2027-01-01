@@ -2801,6 +2801,8 @@ If you need a generic list-add wrapper, implement it in Lyric using a kernel-lev
 monomorphised helper and expose a generic Lyric function that delegates to the
 concrete helper.
 
+**Slices at the host boundary (`--target dotnet`).** A `slice[T]` of scalars or strings is always a CLR `T[]`. When an `@externTarget` wrapper declares one over a member that returns another enumerable (`List<T>`, a lazy sequence), or a generic host type writes one through `out`, the elements are copied into a new array. Where the value cannot be copied or there is no point to copy it (a map or a non-enumerable, an `async` result, an `Option[slice[T]]` result, an `out` parameter of a non-generic member), the build is **F0015**.
+
 **Nullable BCL returns → `Option[T]` (D107).**  Many BCL methods return a
 nullable reference (e.g. `System.Environment.GetEnvironmentVariable: string?`,
 `System.Console.ReadLine: string?`, `System.IO.Path.GetDirectoryName: string?`).

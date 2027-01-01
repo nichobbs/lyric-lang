@@ -8738,6 +8738,10 @@ func emitGenericExternMember(
           }
           insns.add(MLdarg(slot = lyIdx))         // the byref pointer
           insns.add(MLdloc(slot = marshalTmp[mk]))  // the object the BCL wrote
+          match scalarSliceElemMsil(pointee) {
+            case Some(el) -> emitHostValueToSliceMsil(cctx, fctx, insns, el)
+            case None -> ()
+          }
           if isValueType(pointee) {
             insns.add(MUnboxAny(typeToken = boxTypeRef(cctx, pointee)))
           } else {
@@ -9707,6 +9711,141 @@ func substMethodTypeVarListMsil(tys: in List[MsilType], witness: in List[MsilTyp
   result
 }
 
+// The `slice[T]` result conversion (`convertStubSliceResultMsil`) copies a host enumerable's elements.  A result that is
+// no enumerable, or a map (whose elements are pairs, not `T`), cannot be copied: F0015 (#9272).
+func rejectSliceOverNonEnumerableResultMsil(
+  cctx: in CodegenCtx,
+  lyricRet: in MsilType,
+  hostRet: in MsilType,
+  target: in String,
+  declName: in String,
+  span: in Span,
+): Unit {
+  // A nullable host result bound as `Option[slice[T]]` is wrapped as it is, so the host member must return an array.
+  var mustBeArray = false
+  var slice = lyricRet
+  val optInner = externOptionCoerceInner(lyricRet)
+  if externOptionCoerces(optInner) {
+    slice = optInner
+    mustBeArray = true
+  }
+  match scalarSliceElemMsil(slice) {
+    case Some(_) -> ()
+    case None -> return
+  }
+  var head = ""
+  var arity = 0
+  match hostRet {
+    case MGenericInst(_, h, args) -> {
+      head = h
+      arity = args.count
+    }
+    case MGenericInstByName(h, args) -> {
+      head = h
+      arity = args.count
+    }
+    case MValueTypeGenericInst(_, h, args) -> {
+      head = h
+      arity = args.count
+    }
+    case MClassRef(_, fqn) -> head = fqn
+    case MClass(cls) -> head = cls
+    case MConcreteMap(_, _) -> {
+      head = "System.Collections.Generic.Dictionary`2"
+      arity = 2
+    }
+    case _ -> return
+  }
+  val convertible = head == "System.Array" or head == "System.Object" or head == "System.Collections.IEnumerable" or
+    head == "System.Collections.Generic.IEnumerable`1"
+  if convertible and not mustBeArray {
+    return
+  }
+  ensureMetadataIndex(cctx)
+  val enumerable = match Mdr.hostSupertypesOfExtern(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, cctx.metadataTypeIndex, cctx.metadataPathIndex, head) {
+    case Some(supers) -> supers.contains("System.Collections.IEnumerable")
+    case None -> true
+  }
+  if mustBeArray or arity >= 2 or not enumerable {
+    val why = if mustBeArray {
+      "an `Option` slice needs a member that returns an array, not '" + head + "'"
+    } else {
+      "the wrapper declares a slice but the method returns '" + head + "', whose elements cannot be copied into one"
+    }
+    cctx.diagnostics.add(
+      errorDiagnostic(
+        "F0015",
+        "@externTarget '" + target + "' on '" + declName + "': " + why +
+          ".  Declare the host's type (an `extern type`) instead.",
+        span
+      )
+    )
+  }
+}
+
+// An `async` wrapper returns the `Task`'s own result and a generic-less member writes an `out` argument directly, with no
+// point to convert at: both need the host to give a `T[]` for a scalar `slice[T]` (#9272).
+func rejectSliceOverNonArrayAsyncMsil(
+  cctx: in CodegenCtx,
+  lyricRet: in MsilType,
+  taskInner: in MsilType,
+  target: in String,
+  declName: in String,
+  span: in Span,
+): Unit {
+  match scalarSliceElemMsil(lyricRet) {
+    case Some(_) -> ()
+    case None -> return
+  }
+  match taskInner {
+    case MArray(_) -> {
+      return
+    }
+    case _ -> ()
+  }
+  cctx.diagnostics.add(
+    errorDiagnostic(
+      "F0015",
+      "@externTarget '" + target + "' on '" + declName +
+        "': an async wrapper can declare a slice result only over a member " +
+        "whose `Task` result is an array.  Declare the host's collection type (an `extern type`) instead.",
+      span
+    )
+  )
+}
+
+func rejectSliceOverNonArrayOutMsil(
+  cctx: in CodegenCtx,
+  lyricParams: in List[MsilType],
+  hostParams: in List[MsilType],
+  skip: in Int,
+  target: in String,
+  declName: in String,
+  span: in Span,
+): Unit {
+  var i = 0
+  while i < hostParams.count and i + skip < lyricParams.count {
+    match (lyricParams[i + skip], hostParams[i]) {
+      case (MByRef(lyInner), MByRef(hostInner)) -> {
+        val isSliceOverOther = isSome(scalarSliceElemMsil(lyInner)) and
+          match hostInner { case MArray(_) -> false; case _ -> true }
+        if isSliceOverOther {
+          cctx.diagnostics.add(
+            errorDiagnostic(
+              "F0015",
+              "@externTarget '" + target + "' on '" + declName + "': an `out` or `inout` slice needs a member parameter " +
+                "that is an array.  Declare the host's collection type (an `extern type`) instead.",
+              span
+            )
+          )
+        }
+      }
+      case _ -> ()
+    }
+    i = i + 1
+  }
+}
+
 // The closed type each of a generic BCL method's own type parameters is
 // instantiated with at an `@externTarget` call (#7783).  The convention is
 // `System.Object` (Lyric's generic collections store boxed elements, #4601),
@@ -10086,6 +10225,7 @@ func emitGenericMethodExternCall(
   }
   witnessOpens.add(mRet)
   witnessLyrics.add(lyricRetTy)
+  rejectSliceOverNonEnumerableResultMsil(cctx, lyricRetTy, mRet, stub.target, stub.name, stub.span)
   val specArgs = inferGenericExternWitnessesMsil(
     cctx,
     msig.genParamCount,
@@ -10417,6 +10557,10 @@ func emitGenericAsyncMethodExternCall(
       }
     }
     case _ -> return false
+  }
+  match taskInnerOpen {
+    case Some(inner) -> rejectSliceOverNonArrayAsyncMsil(cctx, lyricRetTy, inner, stub.target, stub.name, stub.span)
+    case None -> ()
   }
   val openSig = buildOpenGenericMethodSigCtx(cctx, mParams, mRet, isInstance, msig.genParamCount)
   var openParamKey = ""
@@ -10867,8 +11011,99 @@ func emitExternStubBody(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MI
       insns.add(MThrow)
       true
     }
-    case Some(r) -> emitExternStubResolved(cctx, fctx, insns, stub, r)
+    case Some(r) -> {
+      val emitted = emitExternStubResolved(cctx, fctx, insns, stub, r)
+      if emitted {
+        convertStubSliceResultMsil(cctx, fctx, insns, stub.retTy)
+      }
+      emitted
+    }
   }
+}
+
+// A wrapper declaring a `slice[T]` of scalars or strings hands out a `T[]`.  A host member may give another enumerable
+// (`List<T>`), which handed on as it is would be a `List` typed `T[]` (invalid IL, and read as an array by the next host
+// call, #9272).  Turns the host object on the stack into a `T[]`: an array or null stays, anything else is copied
+// (`Cast<T>().ToArray()`).  The value goes through an `object` local so the run time cannot assume the declared type.
+func emitHostValueToSliceMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MInsn], el: in MsilType): Unit {
+  val spec = sliceArraySpecTokensMsil(cctx)[TirLower.arraySpecIndex(el)]
+  val value = fctx.locals.count
+  fctx.locals.add(MObject)
+  fctx.slotTicker.add(0)
+  val done = freshLabelMsil(fctx)
+  insns.add(MStloc(slot = value))
+  insns.add(MLdloc(slot = value))
+  insns.add(MBrFalse(label = done))
+  insns.add(MLdloc(slot = value))
+  insns.add(MIsinst(typeToken = spec))
+  insns.add(MBrTrue(label = done))
+  insns.add(MLdloc(slot = value))
+  insns.add(MCastclass(typeToken = 0x01000000 + cctx.trIEnumerable))
+  insns.add(MCall(methodToken = sliceFromEnumerableTokenMsil(cctx, el, true)))
+  insns.add(MCall(methodToken = sliceFromEnumerableTokenMsil(cctx, el, false)))
+  insns.add(MStloc(slot = value))
+  insns.add(MLabel(id = done))
+  insns.add(MLdloc(slot = value))
+  insns.add(MCastclass(typeToken = spec))
+}
+
+// The element type of `t` when it is a slice of scalars or strings (a CLR array).
+func scalarSliceElemMsil(t: in MsilType): Option[MsilType] {
+  match t {
+    case MArray(e) -> if sliceElemHasArrayTokenMsil(e) { Some(value = e) } else { None }
+    case _ -> None
+  }
+}
+
+// Converts the result of a wrapper declaring a scalar slice before each `ret`.
+func convertStubSliceResultMsil(cctx: in CodegenCtx, fctx: in FuncCtx, insns: in List[MInsn], retTy: in MsilType): Unit {
+  val el = match scalarSliceElemMsil(retTy) { case Some(e) -> e; case None -> return }
+  val body: List[MInsn] = newList()
+  for insn in insns {
+    body.add(insn)
+  }
+  insns.clear()
+  for insn in body {
+    match insn {
+      case MRet -> {
+        emitHostValueToSliceMsil(cctx, fctx, insns, el)
+        insns.add(MRet)
+      }
+      case _ -> insns.add(insn)
+    }
+  }
+}
+
+// The `MethodSpec` of `System.Linq.Enumerable.Cast<T>(IEnumerable)` (`cast`) or `ToArray<T>(IEnumerable<T>)` at `el`.
+func sliceFromEnumerableTokenMsil(cctx: in CodegenCtx, el: in MsilType, cast: in Bool): Int {
+  ensureMetadataIndex(cctx)
+  val asmName = assemblyForTypeMsil(cctx, "System.Linq.Enumerable")
+  val tRef = internFfiTypeRef(cctx, asmName, "System.Linq", "Enumerable")
+  val ienumT = MGenericInst(
+    typeRefCode = tdrTypeRef(internFfiTypeRefNested(cctx, "System.Collections.Generic.IEnumerable`1")),
+    headFqn = "System.Collections.Generic.IEnumerable`1",
+    typeArgs = oneMsilType(MMethodTypeVar(index = 0))
+  )
+  val ienum = MClassRef(typeRefCode = tdrTypeRef(cctx.trIEnumerable), clrFqn = "System.Collections.IEnumerable")
+  val name = if cast { "Cast" } else { "ToArray" }
+  val ret = if cast { ienumT } else { MArray(elemTy = MMethodTypeVar(index = 0)) }
+  val sig = buildOpenGenericMethodSigCtx(cctx, oneMsilType(if cast { ienum } else { ienumT }), ret, false, 1)
+  val key = "slice_from_enumerable_" + name
+  val mrRow = ctxAddMemberRef(cctx.lctx, tRef, name, key, sig)
+  val specArgs = oneMsilType(el)
+  val specRow = ctxAddMethodSpec(
+    cctx.lctx,
+    mdorMemberRef(mrRow),
+    key + "_" + msilTypeKeyStr(el),
+    buildMethodSpecBlob(specArgs)
+  )
+  0x2B000000 + specRow
+}
+
+func oneMsilType(t: in MsilType): List[MsilType] {
+  val xs: List[MsilType] = newList()
+  xs.add(t)
+  xs
 }
 
 /// Emits the body of the stub `stub` over the resolved host member `r`.
@@ -11244,7 +11479,15 @@ func emitExternStubResolved(
                   emitIsStatic = not msig.hasThis
                   resolvedMethodParams = Some(value = mParams)
                   match resolvedSigToMsil(cctx, msig.returnType) {
-                    case Some(rm) -> if isValueTaskMsilType(rm) { asyncValueTaskRet = Some(value = rm) }
+                    case Some(rm) -> {
+                      if isValueTaskMsilType(rm) {
+                        asyncValueTaskRet = Some(value = rm)
+                      }
+                      val inner = msilGenericTypeArgsMsil(rm)
+                      if inner.count == 1 {
+                        rejectSliceOverNonArrayAsyncMsil(cctx, retTy, inner[0], stub.target, stub.name, stub.span)
+                      }
+                    }
                     case None -> ()
                   }
                 }
@@ -11252,6 +11495,16 @@ func emitExternStubResolved(
                 match resolvedSigToMsil(cctx, msig.returnType) {
                   case Some(rm) -> {
                     if convOk {
+                      rejectSliceOverNonEnumerableResultMsil(cctx, retTy, rm, stub.target, stub.name, stub.span)
+                      rejectSliceOverNonArrayOutMsil(
+                        cctx,
+                        paramTypes,
+                        mParams,
+                        if msig.hasThis and not r.isCtor { 1 } else { 0 },
+                        stub.target,
+                        stub.name,
+                        stub.span
+                      )
                       // Do not overwrite emitIsStatic for constructors: ctors
                       // always use newobj (emitIsStatic=true from FfiResolved)
                       // regardless of the CLR hasThis convention bit.
