@@ -699,11 +699,11 @@ test "misplaced predicted tokens are reported" {
   cctx.methodTokens.add("P.A/go", 0x06000001)
   cctx.fieldTokens.add("P.A/x", 0x04000001)
   cctx.fieldTokens.add("P.A/field0", 0x04000001)
-  assertEqual(misplacedTokensMsil(cctx).count, 0)
+  assertEqualInt(misplacedTokensMsil(cctx).count, 0, "matching rows are accepted")
   // Another member's name, another type, and a row past the end of the table.
   cctx.methodTokens.add("P.A/stop", 0x06000001)
   cctx.fieldTokens.add("P.B/x", 0x04000001)
   cctx.recordCtorTokens.add("P.A", 0x06000002)
   val bad = misplacedTokensMsil(cctx)
-  assertEqual(bad.count, 3)
+  assertEqualInt(bad.count, 3, "each wrong row is reported")
 }
