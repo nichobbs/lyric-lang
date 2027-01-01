@@ -589,8 +589,12 @@ test "emitProject woven advice writes a type only the template imports (JVM)" {
 // A config field typed by another package's aliases, one through a renamed import and one a range (#8894).
 func configAliasPkgs(): List[Emitter.ProjectPackage] {
   val pkgs: List[Emitter.ProjectPackage] = newList()
+  pkgs.add(mkProjectPkg("CfgAl.Base", "package CfgAl.Base\n\npub alias Number = Int range 1 ..= 9\n"))
   pkgs.add(
-    mkProjectPkg("CfgAl.Types", "package CfgAl.Types\n\npub alias Port = Int\n\npub alias Level = Int range 1 ..= 9\n")
+    mkProjectPkg(
+      "CfgAl.Types",
+      "package CfgAl.Types\n\nimport CfgAl.Base\n\npub alias Port = Int\n\npub alias Level = Number\n"
+    )
   )
   pkgs.add(
     mkProjectPkg(

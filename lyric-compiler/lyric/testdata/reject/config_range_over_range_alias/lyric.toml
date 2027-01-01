@@ -1,0 +1,7 @@
+[package]
+name = "reject-config-range-over-range-alias"
+version = "0.1.0"
+[project]
+name = "RejectConfigRangeOverRangeAlias"
+[project.packages]
+"App" = "app"
