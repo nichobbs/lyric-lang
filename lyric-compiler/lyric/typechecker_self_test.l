@@ -16655,3 +16655,62 @@ test "a default under a composite naming Self is recorded at the declared type" 
   }
   assertEqualInt(checked, 1, "one default")
 }
+
+// A method's `where` bounds are in scope in its body and checked where it is called (#10681).
+val methodBoundDecls: String = "package P\ninterface Named {\n  func name(self: in Self): String\n}\nrecord Dog { n: String }\nimpl Named for Dog {\n  func name(self: in Dog): String { self.n }\n}\nrecord Cat { n: String }\n"
+
+test "a record method calls a method of its own where bound (#10681)" {
+  val cr = parseCheck(
+    methodBoundDecls +
+      "record Hi {\n  p: String\n\n  func greet[U](self: in Hi, who: in U): String where U: Named {\n    who.name()\n  }\n}\n"
+  )
+  assertEqualInt(diagCount(cr), 0, diagCodesOf(cr))
+}
+
+test "an impl method calls a method of its where bound, written or inherited (#10681)" {
+  val iface = "interface Greeter {\n  func greet[U](self: in Self, who: in U): String where U: Named\n}\nrecord Hi { p: String }\n"
+  val written = parseCheck(
+    methodBoundDecls + iface +
+      "impl Greeter for Hi {\n  func greet[U](self: in Hi, who: in U): String where U: Named { who.name() }\n}\n"
+  )
+  assertEqualInt(diagCount(written), 0, "written: " + diagCodesOf(written))
+  val inherited = parseCheck(
+    methodBoundDecls + iface +
+      "impl Greeter for Hi {\n  func greet[V](self: in Hi, who: in V): String { who.name() }\n}\n"
+  )
+  assertEqualInt(diagCount(inherited), 0, "inherited, renamed parameter: " + diagCodesOf(inherited))
+}
+
+test "a default interface method calls a method of its where bound (#10681)" {
+  val cr = parseCheck(
+    methodBoundDecls +
+      "interface Greeter {\n  func greet[U](self: in Self, who: in U): String where U: Named { who.name() }\n}\n"
+  )
+  assertEqualInt(diagCount(cr), 0, diagCodesOf(cr))
+}
+
+test "an impl method may not add a bound the interface method does not declare (T0281)" {
+  val cr = parseCheck(
+    methodBoundDecls +
+      "interface Greeter {\n  func greet[U](self: in Self, who: in U): String\n}\nrecord Hi { p: String }\nimpl Greeter for Hi {\n  func greet[U](self: in Hi, who: in U): String where U: Named { who.name() }\n}\n"
+  )
+  assertEqualInt(countDiagCode(cr, "T0281"), 1, diagCodesOf(cr))
+}
+
+test "an unknown constraint on a method is T0051, and an unknown parameter is T0050 (#10681)" {
+  val cr = parseCheck(
+    "package P\nrecord Hi {\n  p: String\n\n  func greet[U](self: in Hi, who: in U): String where U: Nope, Z: Nope { self.p }\n}\n"
+  )
+  assertTrue(countDiagCode(cr, "T0051") >= 1, diagCodesOf(cr))
+  assertEqualInt(countDiagCode(cr, "T0050"), 1, diagCodesOf(cr))
+}
+
+test "a method's where bound is checked at a call on the type and through the interface (T0108, #10681)" {
+  val iface = "interface Greeter {\n  func greet[U](self: in Self, who: in U): String where U: Named\n}\nrecord Hi { p: String }\nimpl Greeter for Hi {\n  func greet[U](self: in Hi, who: in U): String { who.name() }\n}\n"
+  val direct = parseCheck(methodBoundDecls + iface + "func f(): String { Hi(p = \"a\").greet(Cat(n = \"c\")) }\n")
+  assertEqualInt(countDiagCode(direct, "T0108"), 1, "on the type: " + diagCodesOf(direct))
+  val through = parseCheck(methodBoundDecls + iface + "func f(g: in Greeter): String { g.greet(Cat(n = \"c\")) }\n")
+  assertEqualInt(countDiagCode(through, "T0108"), 1, "through the interface: " + diagCodesOf(through))
+  val ok = parseCheck(methodBoundDecls + iface + "func f(g: in Greeter): String { g.greet(Dog(n = \"d\")) }\n")
+  assertEqualInt(diagCount(ok), 0, diagCodesOf(ok))
+}

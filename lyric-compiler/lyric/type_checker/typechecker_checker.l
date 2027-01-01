@@ -1013,6 +1013,80 @@ func resolveBounds(tbl: in SymbolTable, wc: in Option[WhereClause]): List[Resolv
   result
 }
 
+// The signature of the interface method that `fn` of `decl` implements: one of `fn`'s name and parameter count.
+func implementedMethodSig(tbl: in SymbolTable, decl: in ImplDecl, fn: in FunctionDecl): Option[ResolvedSignature] {
+  val sym = match constraintInterfaceSym(tbl, modulePathJoin(decl.iface.head.segments)) {
+    case Some(s) -> s
+    case None -> return None
+  }
+  val tid = match sym.kind { case DKInterface(t, _) -> t; case _ -> return None }
+  var arity = fn.params.count
+  if fn.params.count > 0 and fn.params[0].name == "self" {
+    arity = arity - 1
+  }
+  for entry in symTableMethodSigs(tbl, tid, fn.name) {
+    if entry.sig.params.count == arity and entry.sig.generics.count == extractGenericNames(fn.generics).count {
+      return Some(value = entry.sig)
+    }
+  }
+  None
+}
+
+// The interface's bounds on `fn`'s own type parameters, matched by position.
+func interfaceBoundsFor(ifaceSig: in ResolvedSignature, fn: in FunctionDecl): List[ResolvedBound] {
+  val own = extractGenericNames(fn.generics)
+  val res: List[ResolvedBound] = newList()
+  for b in ifaceSig.bounds {
+    var i = 0
+    while i < ifaceSig.generics.count {
+      if ifaceSig.generics[i] == b.name {
+        res.add(ResolvedBound(name = own[i], constraints = b.constraints))
+      }
+      i = i + 1
+    }
+  }
+  res
+}
+
+// An `impl` method's bounds: the ones it writes, or, when it writes no `where` clause, the ones the interface method
+// declares (#10681).
+func implMethodBounds(tbl: in SymbolTable, decl: in ImplDecl, fn: in FunctionDecl): List[ResolvedBound] {
+  match fn.whereClause {
+    case Some(_) -> resolveBounds(tbl, fn.whereClause)
+    case None -> match implementedMethodSig(tbl, decl, fn) {
+      case Some(sig) -> interfaceBoundsFor(sig, fn)
+      case None -> newList()
+    }
+  }
+}
+
+// T0281: a bound the interface method does not declare cannot be met by a caller that reaches the method through the
+// interface, so the `impl` method may not add one.
+func checkImplMethodBounds(tbl: in SymbolTable, diag: in List[Diagnostic], decl: in ImplDecl, fn: in FunctionDecl): Unit {
+  val ifaceSig = match implementedMethodSig(tbl, decl, fn) { case Some(s) -> s; case None -> return }
+  val allowed = interfaceBoundsFor(ifaceSig, fn)
+  for b in resolveBounds(tbl, fn.whereClause) {
+    for c in b.constraints {
+      var declared = false
+      for a in allowed {
+        if a.name == b.name and listContains(a.constraints, c) {
+          declared = true
+        }
+      }
+      if not declared {
+        diag.add(
+          errorDiagnostic(
+            "T0281",
+            "impl method '" + fn.name + "' bounds '" + b.name + "' by '" + c + "', which the interface method does not; " +
+              "a caller through the interface cannot meet it (declare the bound on the interface method)",
+            fn.span
+          )
+        )
+      }
+    }
+  }
+}
+
 // Return true if any annotation on the function has the single-segment name `name`.
 func annotationsHaveName(anns: in List[Annotation], name: in String): Bool {
   for ann in anns {
@@ -1963,6 +2037,7 @@ func resolveMethodSigParts(
   fnIsPure: in Bool,
   fnIsIo: in Bool,
   fnIsEntry: in Bool,
+  bounds: in List[ResolvedBound],
   span: in Span,
 ): ResolvedSignature {
   val genericNames = extractGenericNames(fnGenerics)
@@ -1996,11 +2071,10 @@ func resolveMethodSigParts(
     i = i + 1
   }
   val returnTy = match fnRet { case None -> TyPrim(pt = PtUnit); case Some(te) -> resolveType(tbl, ctx, scratch, te) }
-  val noBounds: List[ResolvedBound] = newList()
   ResolvedSignature(
     generics = genericNames,
     genericOwners = ownersFor(genericNames, memberKey),
-    bounds = noBounds,
+    bounds = bounds,
     params = params,
     returnTy = returnTy,
     isAsync = fnIsAsync,
@@ -2053,6 +2127,7 @@ func addRecordMethodSigs(tbl: in SymbolTable, pkgName: in String, decl: in Recor
                   fnHasAnnotation(fn, "pure"),
                   fnHasAnnotation(fn, "io"),
                   false,
+                  resolveBounds(tbl, fn.whereClause),
                   fn.span
                 )
               )
@@ -2078,9 +2153,23 @@ func addRecordMethodSigs(tbl: in SymbolTable, pkgName: in String, decl: in Recor
 // member types resolve under its own scope.
 func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: in String): Unit {
   val scratch: List[Diagnostic] = newList()
+  // Interfaces first: an `impl` method without a `where` clause takes its interface method's bounds.
+  val ordered: List[Item] = newList()
+  for item in items {
+    match item.kind {
+      case IInterface(_) -> ordered.add(item)
+      case _ -> ()
+    }
+  }
+  for item in items {
+    match item.kind {
+      case IInterface(_) -> ()
+      case _ -> ordered.add(item)
+    }
+  }
   var i = 0
-  while i < items.count {
-    match items[i].kind {
+  while i < ordered.count {
+    match ordered[i].kind {
       case IRecord(decl) -> addRecordMethodSigs(tbl, pkgName, decl)
       case IExposedRec(decl) -> addRecordMethodSigs(tbl, pkgName, decl)
       case IImpl(decl) -> {
@@ -2116,6 +2205,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                       fnHasAnnotation(fn, "pure"),
                       fnHasAnnotation(fn, "io"),
                       false,
+                      implMethodBounds(tbl, decl, fn),
                       fn.span
                     )
                   )
@@ -2159,6 +2249,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                         annotationsHaveName(sig.annotations, "pure"),
                         false,
                         false,
+                        resolveBounds(tbl, sig.whereClause),
                         sig.span
                       )
                     )
@@ -2184,6 +2275,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                         fnHasAnnotation(fn, "pure"),
                         fnHasAnnotation(fn, "io"),
                         false,
+                        resolveBounds(tbl, fn.whereClause),
                         fn.span
                       )
                     )
@@ -2241,6 +2333,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                         false,
                         false,
                         true,
+                        newList(),
                         ed.span
                       )
                     )
@@ -2266,6 +2359,7 @@ func addMethodSigsFromItems(tbl: in SymbolTable, items: in List[Item], pkgName: 
                         fnHasAnnotation(fn, "pure"),
                         fnHasAnnotation(fn, "io"),
                         false,
+                        resolveBounds(tbl, fn.whereClause),
                         fn.span
                       )
                     )
@@ -4125,6 +4219,7 @@ func checkInterfaceMemberBodies(
           fnHasAnnotation(fn, "pure"),
           fnHasAnnotation(fn, "io"),
           false,
+          resolveBounds(tbl, fn.whereClause),
           fn.span
         )
         val sig = ResolvedSignature(
@@ -4175,6 +4270,17 @@ func interfaceSelfType(tbl: in SymbolTable, decl: in InterfaceDecl, ownerGeneric
 // in the method's parameter scope, `result` being the declared return type
 // (#8331).  An implementing method inherits the clauses after type checking,
 // so a clause is reported once, here, at the interface.
+func memberGenericNames(ownerGenerics: in List[String], own: in Option[GenericParams]): List[String] {
+  val res: List[String] = newList()
+  for g in ownerGenerics {
+    res.add(g)
+  }
+  for g in extractGenericNames(own) {
+    res.add(g)
+  }
+  res
+}
+
 func checkInterfaceContracts(
   tbl: in SymbolTable,
   sigs: in Map[String, ResolvedSignature],
@@ -4184,6 +4290,11 @@ func checkInterfaceContracts(
   val ifaceGen = extractGenericNames(decl.generics)
   val selfTy = interfaceSelfType(tbl, decl, ifaceGen)
   for m in decl.members {
+    match m {
+      case IMSig(sig) -> checkWhereClause(tbl, diag, memberGenericNames(ifaceGen, sig.generics), sig.whereClause)
+      case IMFunc(fn) -> checkWhereClause(tbl, diag, memberGenericNames(ifaceGen, fn.generics), fn.whereClause)
+      case IMAssoc(_) -> ()
+    }
     match m {
       case IMSig(sig) -> checkMethodContracts(
         tbl,
@@ -4197,6 +4308,7 @@ func checkInterfaceContracts(
         sig.params,
         sig.ret,
         sig.isAsync,
+        sig.whereClause,
         sig.contracts,
         sig.span
       )
@@ -4212,6 +4324,7 @@ func checkInterfaceContracts(
         fn.params,
         fn.ret,
         fn.isAsync,
+        fn.whereClause,
         fn.contracts,
         fn.span
       )
@@ -4232,6 +4345,7 @@ func checkMethodContracts(
   params: in List[Param],
   ret: in Option[TypeExpr],
   isAsync: in Bool,
+  whereClause: in Option[WhereClause],
   contracts: in List[ContractClause],
   span: in Span,
 ): Unit {
@@ -4251,6 +4365,7 @@ func checkMethodContracts(
     false,
     false,
     false,
+    resolveBounds(tbl, whereClause),
     span
   )
   val combined: List[String] = newList()
@@ -4262,7 +4377,15 @@ func checkMethodContracts(
   }
   val noFields: Map[String, Type] = newMap()
   // `self` is the interface, as in a default method's body, so a clause may call its methods (#10566).
-  val sc = newScopeForFunction(substitutesSelf(rsig.returnTy, selfTy), combined, ret, noFields, true, selfTy)
+  val sc = newScopeForBoundedFunction(
+    substitutesSelf(rsig.returnTy, selfTy),
+    combined,
+    rsig.bounds,
+    ret,
+    noFields,
+    true,
+    selfTy
+  )
   scopeSetGenericOwners(sc, combinedOwners(ownerKey, ownerGenerics.count, rsig.genericOwners))
   for p in substitutesSelfParams(rsig.params, selfTy) {
     val isMut = match p.mode { case PMIn -> false; case _ -> true }
@@ -4487,6 +4610,7 @@ func checkProtectedMemberBodies(
           false,
           false,
           true,
+          newList(),
           entryDecl.span
         )
         val sig = ResolvedSignature(
@@ -4560,6 +4684,7 @@ func checkProtectedMemberBodies(
           fnHasAnnotation(fn, "pure"),
           fnHasAnnotation(fn, "io"),
           false,
+          resolveBounds(tbl, fn.whereClause),
           fn.span
         )
         val sig = ResolvedSignature(
@@ -4578,6 +4703,7 @@ func checkProtectedMemberBodies(
           isEntry = sig0.isEntry,
           isExternFunc = sig0.isExternFunc
         )
+        checkWhereClause(tbl, diag, combinedGenerics, fn.whereClause)
         tbl.perLengthBodies.add(1)
         checkFunctionBody(
           tbl,
@@ -5036,6 +5162,7 @@ func checkRecordMemberBodies(
           fnHasAnnotation(fn, "pure"),
           fnHasAnnotation(fn, "io"),
           false,
+          resolveBounds(tbl, fn.whereClause),
           fn.span
         )
         val sig = ResolvedSignature(
@@ -5054,6 +5181,7 @@ func checkRecordMemberBodies(
           isEntry = sig0.isEntry,
           isExternFunc = sig0.isExternFunc
         )
+        checkWhereClause(tbl, diag, combinedGenerics, fn.whereClause)
         // #6173: a bare field reference/assignment inside a record in-body
         // method (no `self.` prefix) IS a valid, shipped spelling —
         // `x = x + n` means `self.x = self.x + n` — codegen's EPath lowering
@@ -5631,12 +5759,13 @@ func checkImplMemberBodies(
           fnHasAnnotation(fn, "pure"),
           fnHasAnnotation(fn, "io"),
           false,
+          resolveBounds(tbl, fn.whereClause),
           fn.span
         )
         val sig = ResolvedSignature(
           generics = combinedGenerics,
           genericOwners = combinedOwners(implOwnerKey(decl), implGenerics.count, sig0.genericOwners),
-          bounds = sig0.bounds,
+          bounds = implMethodBounds(tbl, decl, fn),
           params = substitutesSelfParams(sig0.params, selfTy),
           returnTy = substitutesSelf(sig0.returnTy, selfTy),
           isAsync = sig0.isAsync,
@@ -5649,6 +5778,11 @@ func checkImplMemberBodies(
           isEntry = sig0.isEntry,
           isExternFunc = sig0.isExternFunc
         )
+        // An inherited default carries the interface's own clause, checked where the interface is declared.
+        if not hasMarkerAnnotation(fn.annotations, inheritedDefaultAnnotationName()) {
+          checkWhereClause(tbl, diag, combinedGenerics, fn.whereClause)
+          checkImplMethodBounds(tbl, diag, decl, fn)
+        }
         // An inherited interface default (`Lyric.ImplDefaults`) was written
         // against the interface, which has no fields: none of the target's
         // fields is in its scope by bare name (#8264).
