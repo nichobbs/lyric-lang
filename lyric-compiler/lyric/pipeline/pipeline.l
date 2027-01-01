@@ -235,6 +235,8 @@ pub record MiddleEndOptions {
   /// Which package declares each type name, for the weaver's A0047 row-type
   /// check (#7496); `None` builds one from the imported packages.
   weaveTypeIndex: Option[Weaver.TypeOwnerIndex] = None
+  /// Rewrites a backend applies to what the weave added, before it is checked.
+  afterWeave: List[(SourceFile) -> SourceFile] = newList()
   /// Receives, on native, each specialisation of another package's
   /// value-generic record this package uses (D173 item 3), with the package
   /// that declares the record.  The bridge adds it to that package's output
@@ -4403,7 +4405,10 @@ pub func pipeCheckAndMono(
   val derivedFile = deriveFileWithImports(aliasedImpls, deriveImports, opts.sink.origins)
   // Then the weave, so the checker sees and checks the wrappers like code the
   // user wrote (D391, D392).
-  val woven = match pipeWeaveEarly(derivedFile, importedPkgs, opts) { case Some(f) -> f; case None -> return None }
+  var woven = match pipeWeaveEarly(derivedFile, importedPkgs, opts) { case Some(f) -> f; case None -> return None }
+  for rewrite in opts.afterWeave {
+    woven = rewrite(woven)
+  }
   // The precondition and body entries of public functions (docs/70 §10.2), after the weave so they carry the
   // composed contracts.
   val file0 = expandEntries(woven, opts.sink.origins)

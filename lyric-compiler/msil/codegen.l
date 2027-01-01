@@ -55,6 +55,7 @@ import Msil.Kernel
 import Msil.MetadataReader as Mdr
 import Std.Console as Console
 import Std.Path as Path
+import Lyric.AnnotationMetaEmit as Meta
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. CodegenCtx — package-level context with pre-registered external tokens.
@@ -22857,10 +22858,7 @@ func emitConfigDefaultLiteralMsil(
 // LYRIC_CONFIG_<PKG_UPPER>_<BLOCK_UPPER>_<FIELD_UPPER>
 // Dots in pkgName are replaced with underscores before uppercasing.
 func deriveConfigEnvVarName(pkgName: in String, blockName: in String, fieldName: in String): String {
-  val pkgUpper = pkgName.replace(".", "_").toUpper()
-  val blockUpper = blockName.toUpper()
-  val fieldUpper = fieldName.toUpper()
-  "LYRIC_CONFIG_" + pkgUpper + "_" + blockUpper + "_" + fieldUpper
+  Meta.configEnvVarName(pkgName, blockName, fieldName)
 }
 
 // The caller must subsequently call `lowerMPackageWithCtx(pkg, cctx.lctx, entryToken)`

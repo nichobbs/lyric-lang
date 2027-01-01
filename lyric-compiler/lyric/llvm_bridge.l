@@ -72,6 +72,7 @@ import Lyric.Version as Ver
 import Std.Hash as Hash
 import Std.Encoding as Enc
 import Std.Errors.{IOError}
+import Lyric.AnnotationMetaEmit as Meta
 
 func dottedPath(path: in ModulePath): String {
   pipeDottedPath(path)
@@ -3275,7 +3276,10 @@ func nativeMiddleEndOptions(
   skipModeCheck: in Bool = false,
 ): MiddleEndOptions {
   // #7198, audited in #7201: see `compileToNativeWithFeatures`.
+  val afterWeave: List[(SourceFile) -> SourceFile] = newList()
+  afterWeave.add({ f: SourceFile -> hoistAspectConfigReaders(f) })
   MiddleEndOptions(
+    afterWeave = afterWeave,
     genericInterfaces = true,
     wantTir = wantTir,
     tirOut = tirOut,
@@ -3430,15 +3434,29 @@ pub func checkProjectTypesNative(
 /// path for it.  The block itself stays for the check to validate (G0009, G0010, G0013).
 func hoistConfigReaders(file: in SourceFile): SourceFile {
   var hasConfig = false
+  var hasAspectConfig = false
   for it in file.items {
     match it.kind {
       case IConfig(decl) -> if decl.fields.count > 0 { hasConfig = true }
+      // The weave adds the aspect's block after this pass (`hoistAspectConfigReaders`); its import is needed now.
+      case IAspect(a) -> if a.config.count > 0 or a.from.isSome() { hasAspectConfig = true }
       case _ -> ()
     }
   }
-  if not hasConfig {
+  if not hasConfig and not hasAspectConfig {
     return file
   }
+  hoistReaderFuncs(file, false)
+}
+
+/// The readers of the `config` blocks the weave adds for aspects (docs/26 section 8), added after the weave.
+func hoistAspectConfigReaders(file: in SourceFile): SourceFile {
+  hoistReaderFuncs(file, true)
+}
+
+// The file with a reader function for each field of each `config` block (only the aspects' blocks when
+// `aspectsOnly`), and `import Std.ConfigHost`.
+func hoistReaderFuncs(file: in SourceFile, aspectsOnly: in Bool): SourceFile {
   val pkgName = dottedPath(file.packageDecl.path)
   val items: List[Item] = newList()
   for it in file.items {
@@ -3446,7 +3464,7 @@ func hoistConfigReaders(file: in SourceFile): SourceFile {
   }
   for it in file.items {
     match it.kind {
-      case IConfig(decl) -> {
+      case IConfig(decl) -> if not aspectsOnly or decl.name.startsWith(Meta.aspectConfigBlockName("")) {
         for cf in decl.fields {
           val ty = configFieldBaseType(cf.ty)
           items.add(mvInitFuncItem(decl.name + "." + cf.name, ty, configReaderCall(decl.name, cf, pkgName), cf.span))
@@ -3512,9 +3530,8 @@ func lowerConfigBlocksNative(file: in SourceFile): SourceFile {
 }
 
 /// `LYRIC_CONFIG_<PKG>_<BLOCK>_<FIELD>`, as the dotnet and JVM lowerings derive it.
-func configEnvVarName(pkgName: in String, blockName: in String, fieldName: in String): String {
-  "LYRIC_CONFIG_" + Str.toUpper(Str.replace(pkgName, ".", "_")) + "_" + Str.toUpper(blockName) + "_" +
-    Str.toUpper(fieldName)
+func nativeConfigEnvVarName(pkgName: in String, blockName: in String, fieldName: in String): String {
+  Meta.configEnvVarName(pkgName, blockName, fieldName)
 }
 
 func configLitExpr(lit: in Literal, sp: in Span): Expr {
@@ -3643,7 +3660,7 @@ func configReaderCall(blockName: in String, cf: in ConfigField, pkgName: in Stri
     case None -> LiteralBound(ok = true, isFloat = false, l = 0i64, d = 0.0)
   }
   val args: List[CallArg] = newList()
-  args.add(configStringArg(configEnvVarName(pkgName, blockName, cf.name), sp))
+  args.add(configStringArg(nativeConfigEnvVarName(pkgName, blockName, cf.name), sp))
   args.add(configStringArg(blockName + "." + cf.name, sp))
   val reader = match typeName {
     case "Bool" -> {

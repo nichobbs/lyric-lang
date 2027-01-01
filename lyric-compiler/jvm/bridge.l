@@ -1683,6 +1683,9 @@ func fileHasConfigBlock(file: in SourceFile): Bool {
   while i < file.items.count {
     match file.items[i].kind {
       case IConfig(_) -> return true
+      // The weave gives an aspect with environment-backed fields a `config` block of its own (docs/26 section 8),
+      // after the bundle's closure is taken; a `from` instance's fields are its template's.
+      case IAspect(a) -> if a.config.count > 0 or a.from.isSome() { return true }
       case _ -> ()
     }
     i = i + 1

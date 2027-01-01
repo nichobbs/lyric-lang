@@ -561,8 +561,9 @@ Env vars:
 - `LYRIC_ASPECT_LOGGING_LEVEL`
 - `LYRIC_ASPECT_LOGGING_SAMPLE`
 
-Field types, parsing, fail-fast behaviour, and `@sensitive` markers
-follow `docs/25-config-blocks.md` §3 / §4 unchanged.
+Field types, parsing and fail-fast behaviour are those of a `config`
+block (`docs/25-config-blocks.md`).  A field of another type, or with a
+computed default, is the value the aspect writes (D1695).
 
 ### 8.1 No implicit toggle
 
@@ -901,7 +902,7 @@ compiler.
 | `A0026` | `from` references a name that is not a template aspect (e.g. a matching aspect or an ordinary type). |
 | `A0042` | `@inline_template` aspect body references `args.<field>` that does not match any parameter of the matched function.  Surfaced by the weaver at weave time (rather than as a downstream type error) so the message names the aspect, the matched function, and the offending field. |
 | `A0043` | `call.<field>` references an ambient field the weaver does not recognise.  Recognised fields today: `shortName`, `qualifiedName`, `modulePath`, `sourceLocation`, `annotations`, `aspect`, `elapsed` (runtime-instrumented per #1298 / D100).  `call.caller` is not available — caller-site capture is unimplemented (§4.3) — so it fires A0043 like any unknown field. |
-| `A0044` | `config.<field>` references a `config { }` field declared without a literal default.  Env-var resolution per §8 is not yet wired; until it lands, the field must have a literal default to be referenced from the aspect body.  Surfaced at weave time to replace the confusing downstream "config not declared" type error. |
+| `A0044` | `config.<field>` references a field with no default and a type the environment cannot give (§8).  Surfaced at weave time to replace the confusing downstream "config not declared" type error. |
 | `A0045` | `aspect … from Pkg.Template` template not found in the build.  The `from` path could not be resolved from the available packages; the instance is silently dropped (no weaving).  Ensure the template package is listed in `[dependencies]` in `lyric.toml`. A library built by an older `lyric` carries no templates in its package interface: rebuild and republish it. |
 | `A0046` | A `from`-instance resolves to a B′-mode template (no `@inline_template`) whose body references `args.<field>` outside of what a `where TArgs has { ... }` row clause declares (docs/56 / D115) — B′-mode `args` is opaque by default (docs/27 §6.1.1). Mark the template `@inline_template` to opt into C-mode field access, declare the field(s) in a row clause, or remove the reference. |
 | `A0047` | A row-constrained B′-mode template's `where TArgs has { field: Type, ... }` clause is not satisfied by a specific matched function: either it has no parameter named `field` at all, or it has one whose type doesn't match (docs/56 / D115) — the message distinguishes the two cases. The type comparison resolves each side's spelling to the package that declares the type before comparing (#7336, #7496; see §18.6), so a bare name under a whole-package import, its fully-qualified form, and an aliased-import spelling are all accepted as the same type; a different type sharing a short name, or a name that cannot be resolved to one declaring package, fails closed. Weaving still proceeds with that field omitted from the args-record construction, so the type-checker also flags the incomplete record literal. |

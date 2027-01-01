@@ -20,6 +20,7 @@ import Jvm.TirLower as TirLower
 import Lyric.ImplAdapters.{isForeignImplTarget}
 import Lyric.Tir.{TTypeDecl, TdRecord}
 import Jvm.ClassReader.{ClassMethod}
+import Lyric.AnnotationMetaEmit as Meta
 
 // A module-level `val NAME = init` lowered once, up front (#2853).  The init is
 // lowered with the shared `<clinit>` ctx so the field's JVM type is the *exact*
@@ -3383,10 +3384,7 @@ pub func collectFileConfigFieldTypes(
 // uppercasing (the JVM `pkgName` is already slash-separated, e.g.
 // "MyApp/Server", where MSIL's is dot-separated).
 func deriveConfigEnvVarNameJvm(pkgName: in String, blockName: in String, fieldName: in String): String {
-  val pkgUpper = pkgName.replace("/", "_").toUpper()
-  val blockUpper = blockName.toUpper()
-  val fieldUpper = fieldName.toUpper()
-  "LYRIC_CONFIG_" + pkgUpper + "_" + blockUpper + "_" + fieldUpper
+  Meta.configEnvVarName(pkgName.replace("/", "."), blockName, fieldName)
 }
 
 // Lower a config field's literal default expression into `insns`, pushing the

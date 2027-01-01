@@ -68,6 +68,7 @@ import Lyric.Parser
 import Lyric.ContractElaborator as CE
 import Lyric.Resolve.{perFileImports}
 import Std.String as Str
+import Lyric.AnnotationMetaEmit.{aspectConfigBlockName}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. Glob matching (POSIX-ish subset).
@@ -187,13 +188,12 @@ record RewriteCtx {
   /// Config field names the weaver materialises into `__aspect_cfg_<n>`
   /// locals (#683).  `config.<n>` member accesses for any of these names
   /// are rewritten to `__aspect_cfg_<n>` paths regardless of whether the
-  /// field carried a literal default — fields without a default are
+  /// field is read from the environment or carries a value — any other is
   /// materialised with a `panic("...")` stub initializer so the body
-  /// type-checks and codegen succeeds (compilation still fails because
-  /// A0044 fires before any of that runs).
+  /// type-checks (compilation still fails on A0044).
   configFields: Map[String, Bool]
   /// Subset of `configFields` whose prelude entry uses the panic stub
-  /// because the field had no default in the `config { }` block.  Drives
+  /// because the field has neither a default nor a type `config` reads.  Drives
   /// A0044 emission in `tryMemberRewrite` so the user sees a clear
   /// weaver-targeted message instead of a confusing downstream type
   /// error.
@@ -235,8 +235,8 @@ record RewriteCtx {
   ///             (e.g. `call.caller`, whose caller-site capture is
   ///             unimplemented; docs/26 §4.3).
   ///   - A0044 — `config.<n>` references a declared field that has
-  ///             no default (env-var resolution is a follow-up; see
-  ///             `docs/26 §8`).  Surfaced at weave time to replace
+  ///             no default and a type `config` does not read from the
+  ///             environment (docs/26 §8).  Surfaced at weave time to replace
   ///             the confusing downstream "config not declared"
   ///             type error.
   ///   - A0047 — a row-constrained B'-mode `from`-instance's matched
@@ -489,8 +489,8 @@ func tryMemberRewrite(ctx: in RewriteCtx, expr: in Expr): Option[Expr] {
   match matchBareMemberAccess(expr, "config") {
     case Some(name) -> {
       if ctx.configFields.containsKey(name) {
-        // Field has been materialised in the prelude.  Fields without
-        // a default are also materialised — with a `panic("...")` stub
+        // Field has been materialised in the prelude.  One with no value to
+        // give is also materialised — with a `panic("...")` stub
         // initializer — so the rewrite path is uniform and the body
         // type-checks and codegen succeeds for the no-default case.
         // For those, fire A0044 alongside the rewrite so the user sees
@@ -1478,14 +1478,14 @@ func mkSliceTypeExpr(at: in Span, elemName: in String): TypeExpr {
 /// byte-identical wrappers to the pre-todo-06 weaver, matching the
 /// lazy-prelude design used by `buildCallPrelude`.
 ///
-/// Fields without a default are still materialised (when referenced)
-/// with a `panic("config '<name>' has no default value...")` stub
+/// A field the environment backs (`isEnvConfigField`) is read from the
+/// aspect's `config` block.  One with neither that nor a default is still
+/// materialised (when referenced) with a `panic(...)` stub
 /// initializer.  This keeps the rewrite path uniform so the body
 /// type-checks and downstream codegen succeeds; A0044 fires alongside
 /// the rewrite in `tryMemberRewrite` so the user sees a clear
 /// weaver-targeted error instead of a confusing "unknown name 'config'"
-/// codegen failure.  Runtime env-var resolution for these fields is a
-/// follow-up — see todo/06 #683.
+/// codegen failure.
 ///
 /// Returns three values:
 ///   - the synthetic prelude statements (one `val __aspect_cfg_<f>`
@@ -1493,7 +1493,7 @@ func mkSliceTypeExpr(at: in Span, elemName: in String): TypeExpr {
 ///   - `materialised`: every field name whose prelude entry was
 ///     emitted (rewriter substitutes those);
 ///   - `noDefault`: subset of `materialised` that used the panic stub
-///     because the field had no default (drives A0044 emission).
+///     because there was no value to give (drives A0044 emission).
 func buildConfigPrelude(
   at: in Span, aspect: in AspectDecl, body: in Block
 ): (List[Statement], Map[String, Bool], Map[String, Bool]) {
@@ -1528,7 +1528,7 @@ func buildConfigPrelude(
   while i < aspect.config.count {
     val f = aspect.config[i]
     if refs.containsKey(f.name) and not materialised.containsKey(f.name) {
-      match f.default {
+      match aspectConfigValue(at, aspect, f) {
         case Some(init) -> {
           stmts.add(mkValStmt(at, "__aspect_cfg_" + f.name, Some(value = f.ty), init))
           materialised.add(f.name, true)
@@ -1538,8 +1538,7 @@ func buildConfigPrelude(
           // type-checks and codegen succeeds.  A0044 fires in
           // tryMemberRewrite, so compilation halts before the
           // panic is ever reached at runtime.
-          val msg = "config '" + f.name + "' has no default value and runtime env-var " +
-            "resolution is not yet wired (see todo/06 #683)"
+          val msg = "config '" + f.name + "' has no default value and its type is not read from the environment"
           stmts.add(mkValStmt(at, "__aspect_cfg_" + f.name, Some(value = f.ty), mkPanicCall(at, msg)))
           materialised.add(f.name, true)
           noDefault.add(f.name, true)
@@ -1549,6 +1548,91 @@ func buildConfigPrelude(
     i = i + 1
   }
   return (stmts, materialised, noDefault)
+}
+
+/// Whether an aspect config field is read from the environment: its type and default are ones a `config` block
+/// takes (docs/25, docs/26 section 8).  A field of another type, or with a computed default, is the literal the
+/// aspect writes.
+func isEnvConfigField(f: in ConfigField): Bool {
+  val (tyName, refined) = match f.ty.kind {
+    case TRef(path) -> (if path.segments.count == 1 { path.segments[0] } else { "" }, false)
+    case TRefined(path, _) -> (
+      if path.segments.count == 1 { path.segments[0] } else { "" },
+      true
+    )
+    case _ -> ("", false)
+  }
+  val numeric = tyName == "Int" or tyName == "Long" or tyName == "Float" or tyName == "Double"
+  val allowed = if refined { numeric } else { numeric or tyName == "Bool" or tyName == "String" }
+  if not allowed {
+    return false
+  }
+  match f.default {
+    case None -> true
+    case Some(d) -> match d.kind {
+      case ELiteral(lit) -> envLiteralFits(lit, tyName)
+      case EPrefix(op, inner) -> match op {
+        case PreNeg -> match inner.kind {
+          case ELiteral(lit) -> numeric and
+            envLiteralFits(lit, tyName)
+          case _ -> false
+        }
+        case _ -> false
+      }
+      case _ -> false
+    }
+  }
+}
+
+func envLiteralFits(lit: in Literal, tyName: in String): Bool {
+  match lit {
+    case LBool(_) -> tyName == "Bool"
+    case LInt(_, _, _) -> tyName == "Int" or tyName == "Long" or tyName == "Float" or tyName == "Double"
+    case LFloat(_, _, _) -> tyName == "Float" or tyName == "Double"
+    case LString(_) -> tyName == "String"
+    case LTripleString(_) -> tyName == "String"
+    case LRawString(_) -> tyName == "String"
+    case _ -> false
+  }
+}
+
+// The reading of aspect config field `f`: the module `config` block the weave adds for the aspect, or the literal.
+func aspectConfigValue(at: in Span, aspect: in AspectDecl, f: in ConfigField): Option[Expr] {
+  if isEnvConfigField(f) {
+    val block = singleSegPathExpr(at, aspectConfigBlockName(aspect.name))
+    Some(value = Expr(kind = EMember(block, f.name), span = at))
+  } else {
+    f.default
+  }
+}
+
+// The module `config` block holding the environment-backed fields of `aspect`, or `None` when it has none.
+func aspectConfigItem(aspect: in AspectDecl): Option[Item] {
+  val fields: List[ConfigField] = newList()
+  for f in aspect.config {
+    if isEnvConfigField(f) {
+      fields.add(f)
+    }
+  }
+  if fields.count == 0 {
+    return None
+  }
+  Some(
+    value = Item(
+      docComments = newList(),
+      annotations = newList(),
+      visibility = None,
+      kind = IConfig(
+        decl = ConfigDecl(
+          name = aspectConfigBlockName(aspect.name),
+          from = None,
+          fields = fields,
+          span = aspect.span
+        )
+      ),
+      span = aspect.span
+    )
+  )
 }
 
 /// `panic(<text>)` call expression at a zero span.  `panic` is a Lyric
@@ -2690,9 +2774,8 @@ func weaveDiagsToDiagnostics(errs: in List[WeaveDiagEntry]): List[Diagnostic] {
       }
       case WDConfigNoDefault -> {
         val msg = "aspect '" + e.aspectName + "' references config." + e.fieldName + " on matched function '" + e.funcName +
-          "' but the field has no literal default (runtime env-var " +
-          "resolution per docs/26 §8 is not yet wired); add a default " +
-          "to the `config { }` block or remove the reference"
+          "' but the field has no default and its type is not read from " +
+          "the environment (docs/26 §8); add a default to the `config { }` block or remove the reference"
         diags.add(errorDiagnostic("A0044", msg, e.span))
       }
       case WDArgsRowMissing -> {
@@ -2772,6 +2855,9 @@ func weaveItemsCore(
     fileImports = fileImports
   )
   val collected = collectActiveAspects(items)
+  // The aspects that wrap at least one function, in first-use order: each gets its `config` block.
+  val wovenAspects: Map[String, AspectDecl] = newMap()
+  val wovenOrder: List[String] = newList()
   if collected.count == 0 {
     val noAspectItems: List[Item] = newList()
     var i = 0
@@ -2851,6 +2937,12 @@ func weaveItemsCore(
           result.add(item)
         } else {
           val ordered = sortAspects(matched)
+          for a in ordered {
+            if not wovenAspects.containsKey(a.name) {
+              wovenAspects.add(a.name, a)
+              wovenOrder.add(a.name)
+            }
+          }
           val targetName = fn.name + "__aspect_target"
           // Rename original target; strip visibility so only the wrapper is public.
           val renamedFn = FunctionDecl(
@@ -2986,12 +3078,18 @@ func weaveItemsCore(
     }
     idx = idx + 1
   }
+  for name in wovenOrder {
+    match aspectConfigItem(wovenAspects[name]) {
+      case Some(it) -> result.add(it)
+      case None -> ()
+    }
+  }
   WeaveResult(items = result, diagnostics = weaveDiagsToDiagnostics(weaveDiags), generated = generatedRuns)
 }
 
 /// Weave aspect wrappers into an items list and drop the IAspect items.
 /// Diagnostics from the weave (A0042 args-mismatch, A0043 unknown
-/// `call.<field>`, A0044 `config.<no-default>`) are silently discarded.
+/// `call.<field>`, A0044 `config.<no-value>`) are silently discarded.
 ///
 /// **Limitation:** because this overload has no `SourceFile`, the
 /// package-path is unknown — so the `call.qualifiedName` and
@@ -3020,7 +3118,7 @@ pub func weaveItemsWithDiags(items: in List[Item], packagePath: in String): Weav
 /// Weave aspect wrappers into a SourceFile.  Identity-op when the
 /// file has no aspects.  Diagnostics from the weave (A0042 args
 /// mismatch on `@inline_template`, A0043 unknown `call.<field>`,
-/// A0044 `config.<no-default>`) are silently dropped — callers that
+/// A0044 `config.<no-value>`) are silently dropped — callers that
 /// need to surface them should use `weaveFileWithDiags` instead.
 pub func weaveFile(file: in SourceFile): SourceFile {
   // Ensure `import Std.Time` before the items are rewritten — the
@@ -4937,13 +5035,12 @@ func buildBModeCallSite(
           case Some(cf) -> cf
           case None -> referencedCfgFields[ci]
         }
-        val valExpr = match f.default {
+        val valExpr = match aspectConfigValue(at, aspect, f) {
           case Some(e) -> e
           case None -> {
             addWeaveDiagOnce(weaveDiags, WDConfigNoDefault, aspect.name, fn.name, f.name, fn.span)
             mkPanicCall(
-              at,
-              "config '" + f.name + "' has no default value and runtime env-var resolution is not yet wired (see todo/06 #683)"
+              at, "config '" + f.name + "' has no default value and its type is not read from the environment"
             )
           }
         }
