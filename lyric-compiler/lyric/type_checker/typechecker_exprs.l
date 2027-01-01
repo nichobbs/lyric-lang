@@ -2913,7 +2913,14 @@ func inferBinop(
   match op {
     case BAdd -> {
       match lhs {
-        case TyPrim(pt) -> match pt { case PtString -> return TyPrim(pt = PtString); case _ -> {  } }
+        case TyPrim(pt) -> match pt {
+          case PtString -> {
+            reportNullableUse(diag, rhs, "concatenation", span)
+            return TyPrim(pt = PtString)
+          }
+          case _ -> {
+          }
+        }
         case _ -> {
         }
       }
@@ -3055,6 +3062,7 @@ func inferBinop(
       }
     }
     case BEq -> {
+      reportNullableEquality(diag, lhs, rhs, span)
       if not typeEquiv(lhs, rhs) {
         diag.add(
           errorDiagnostic(
@@ -3070,6 +3078,7 @@ func inferBinop(
       TyPrim(pt = PtBool)
     }
     case BNeq -> {
+      reportNullableEquality(diag, lhs, rhs, span)
       if not typeEquiv(lhs, rhs) {
         diag.add(
           errorDiagnostic(
@@ -7197,8 +7206,21 @@ func maybeUnknownMemberDiag(
     // failed T0115 as unreachable lifted bodies) and the JVM rejected it
     // (J008), so the front end decides.
     case TySlice(_) -> sliceUnknownMethodDiag(tbl, sigs, diag, recv, name, span, isCall)
+    case TyNullable(inner) -> if isCall and not isUniversalMethodName(name) and nullableMembersAreKnown(tbl, inner) {
+      reportNullableUse(diag, recv, "the method '" + name + "'", span)
+    }
     case _ -> {
     }
+  }
+}
+
+// A nullable of a primitive or of a Lyric record or interface has no members of
+// its own.  A nullable host value is left to host member resolution.
+func nullableMembersAreKnown(tbl: in SymbolTable, inner: in Type): Bool {
+  match unrefine(inner) {
+    case TyPrim(_) -> true
+    case TyUser(tid, _, _) -> symTableIsMemberComplete(tbl, tid)
+    case _ -> false
   }
 }
 
@@ -9759,8 +9781,8 @@ func noteOperandBranchOf(tbl: in SymbolTable, b: in ExprOrBlock): Unit {
   }
 }
 
-// T0195: the operand of `?` must be a `Result` or an `Option` (or a `T?`
-// nullable, which lowers to `Option`).  Any other operand type the checker
+// T0195: the operand of `?` must be a `Result` or an `Option` (a `T?` nullable
+// operand is T0276).  Any other operand type the checker
 // knows — a primitive, a function, a tuple, a record — has no `Ok`/`Err` or
 // `Some`/`None` shape for the lowering to match on, so a backend would fail
 // at run time on the cast (#8249).  An operand of unknown or generic type is
@@ -9776,6 +9798,7 @@ func checkPropagateOperandIsMonad(diag: in List[Diagnostic], own: in Type, sp: i
     case TyArray(_, _, _) -> true
     case _ -> false
   }
+  reportNullableUse(diag, shown, "`?`", sp)
   if bad {
     diag.add(
       errorDiagnostic(
@@ -12609,6 +12632,9 @@ func checkCasePatternScrutinee(
     case DKEnumCase(pid, _) -> Some(value = pid)
     case _ -> None
   }
+  if isNullableType(scrutineeTy) {
+    return false
+  }
   match parentId {
     case None -> true
     case Some(pid) -> {
@@ -12626,6 +12652,34 @@ func checkCasePatternScrutinee(
       }
       true
     }
+  }
+}
+
+// T0276: a `T?` is a value that may be null (D435).  The backends can only read
+// it with `??`, so any other use is an error (#10613, #10616).
+func isNullableType(ty: in Type): Bool {
+  match unrefine(ty) {
+    case TyNullable(_) -> true
+    case _ -> false
+  }
+}
+
+func reportNullableUse(diag: in List[Diagnostic], ty: in Type, refused: in String, span: in Span): Unit {
+  if isNullableType(ty) {
+    diag.add(
+      errorDiagnostic(
+        "T0276",
+        refused + " is not defined for a value of type " + renderType(ty) + ", which may be null; read it with `??`",
+        span
+      )
+    )
+  }
+}
+
+// Mismatched operands are T0032's; this is two values of one nullable type.
+func reportNullableEquality(diag: in List[Diagnostic], lhs: in Type, rhs: in Type, span: in Span): Unit {
+  if typeEquiv(lhs, rhs) {
+    reportNullableUse(diag, lhs, "comparison", span)
   }
 }
 
@@ -12662,6 +12716,10 @@ func checkBareCasePatternScrutinee(
   scrutineeTy: in Type,
   span: in Span,
 ): Unit {
+  if isNullableType(scrutineeTy) {
+    reportNullableUse(diag, scrutineeTy, "the case pattern '" + name + "'", span)
+    return ()
+  }
   val cands = symTableTryFindAllNamed(tbl, name)
   // #7591: a bare nullary-case pattern (`case Active ->`, no parens) is a
   // `PBinding` disambiguated to a case constructor here, entirely outside
@@ -13983,6 +14041,10 @@ func bindPatternTyped(
     }
     case PLiteral(lit) -> recordUnsignedLiteralPattern(tbl, diag, pat, lit, ty)
     case PConstructor(head, args) -> {
+      if not bindingOnly and isNullableType(ty) {
+        val nm = if head.segments.count > 0 { head.segments[head.segments.count - 1] } else { "" }
+        reportNullableUse(diag, ty, "the case pattern '" + nm + "'", pat.span)
+      }
       val diagBefore = diag.count
       val ftypes = match unionCaseSymbolForScrutinee(tbl, diag, pat2fnExpr(head, pat.span), ty) {
         case Some(caseSym) -> {
@@ -21479,6 +21541,7 @@ func inferExprCore(
         case EPath(sp) -> if sp.segments.count == 1 and isStringifyingBuiltin(sp.segments[0]) {
           var si = 0
           while si < args.count {
+            reportNullableUse(diag, argTypes[si], "conversion to text", callArgExpr(args[si]).span)
             recordUnsignedOperand(tbl, argTypes[si], callArgExpr(args[si]))
             recordShowOperand(tbl, argTypes[si], callArgExpr(args[si]))
             si = si + 1
@@ -21487,6 +21550,7 @@ func inferExprCore(
         case EMember(tsRecv, _) -> if memberName == "toString" and args.count == 0 {
           match memberRecvTy {
             case Some(tsRecvTy) -> {
+              reportNullableUse(diag, tsRecvTy, "conversion to text", tsRecv.span)
               recordUnsignedOperand(tbl, tsRecvTy, tsRecv)
               match methodPick {
                 case None -> recordShowOperand(tbl, tsRecvTy, tsRecv)
@@ -22296,6 +22360,12 @@ func inferExprCore(
               diag.add(errorDiagnostic("T0113", "no member '" + name + "' on type '" + renderType(rt) + "'", e.span))
               tyErrorFor(diag)
             }
+            case TyNullable(inner) -> if nullableMembersAreKnown(tbl, inner) {
+              reportNullableUse(diag, rt, "the member '" + name + "'", e.span)
+              tyErrorFor(diag)
+            } else {
+              readTy
+            }
             case _ -> readTy
           }
         }
@@ -22600,6 +22670,9 @@ func inferExprCore(
         noteCallExpected(tbl, value, targetType)
       }
       noteRangeAssign(sc, tbl, target, op, targetType, value, e.span)
+      if stringPlusAssign {
+        reportNullableUse(diag, valueType, "concatenation", value.span)
+      }
       recordUnsignedCompoundValue(tbl, op, targetType, valueType, value, stringPlusAssign)
       match target.kind {
         case EPath(p) -> if p.segments.count == 1 {
@@ -22621,6 +22694,7 @@ func inferExprCore(
         match seg {
           case ISExpr(se) -> {
             val segTy = inferExpr(sc, tbl, sigs, diag, se)
+            reportNullableUse(diag, segTy, "interpolation", se.span)
             recordUnsignedOperand(tbl, segTy, se)
             recordShowOperand(tbl, segTy, se)
           }
@@ -25278,10 +25352,15 @@ func externAssignable(tbl: in SymbolTable, expected: in Type, actual: in Type): 
 /// arity: the ones a CLR array implements, and the JVM's `Iterable`, `Collection` and `List`.
 pub func isHostSliceInterface(base: in String): Bool {
   base == "System.Collections.Generic.IEnumerable" or base == "System.Collections.Generic.IReadOnlyCollection" or
-    base == "System.Collections.Generic.IReadOnlyList" or base == "System.Collections.Generic.ICollection" or
-    base == "System.Collections.Generic.IList" or base == "System.Collections.IEnumerable" or
-    base == "System.Collections.ICollection" or base == "System.Collections.IList" or base == "java.lang.Iterable" or
-    base == "java.util.Collection" or base == "java.util.List"
+    base == "System.Collections.Generic.IReadOnlyList" or
+    base == "System.Collections.Generic.ICollection" or
+    base == "System.Collections.Generic.IList" or
+    base == "System.Collections.IEnumerable" or
+    base == "System.Collections.ICollection" or
+    base == "System.Collections.IList" or
+    base == "java.lang.Iterable" or
+    base == "java.util.Collection" or
+    base == "java.util.List"
 }
 
 /// The host type argument spelled inside `[...]` of a closed host generic name, "" when the name has none or
@@ -25293,7 +25372,11 @@ pub func hostSliceElementArg(clrName: in String): String {
         return ""
       }
       val inner = clrName.substring(i + 1, clrName.length - i - 2)
-      if inner.contains(",") { "" } else { inner }
+      if inner.contains(",") {
+        ""
+      } else {
+        inner
+      }
     }
     case None -> ""
   }
@@ -25348,9 +25431,7 @@ func sliceAssignableToHost(tbl: in SymbolTable, expected: in Type, ed: in Extern
     return false
   }
   match unrefine(expected) {
-    case TyUser(_, _, args) -> if args.count == 1 {
-      return typeEquiv(args[0], elemTy)
-    }
+    case TyUser(_, _, args) -> if args.count == 1 { return typeEquiv(args[0], elemTy) }
     case _ -> ()
   }
   val arg = hostSliceElementArg(ed.clrName)
