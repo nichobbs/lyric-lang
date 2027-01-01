@@ -187,6 +187,8 @@ outside it is a compile error (G0010, see Chapter 21). A field of a type a `conf
 default, or none, is read from `LYRIC_ASPECT_<NAME>_<FIELD>` once at startup:
 the default applies when the variable is unset, a field without one is
 required, and a bad value stops the program with exit 78 (`G0003`, `G0004`).
+The variable names carry no package, so aspects of one name in two packages
+read the same variables.
 A field of another type keeps the value the aspect writes; referencing one that
 has no default is **A0044**. The prelude is lazy: a field is bound in the
 woven body as `__aspect_cfg_<name>` only where the body reads it, and

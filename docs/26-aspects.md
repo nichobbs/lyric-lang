@@ -563,7 +563,9 @@ Env vars:
 
 Field types, parsing and fail-fast behaviour are those of a `config`
 block (`docs/25-config-blocks.md`).  A field of another type, or with a
-computed default, is the value the aspect writes (D1695).
+computed default, is the value the aspect writes (D1695).  The variable
+names carry no package: aspects of one name in two packages read the same
+variables, each with its own defaults.
 
 ### 8.1 No implicit toggle
 

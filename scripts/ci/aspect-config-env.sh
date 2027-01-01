@@ -14,7 +14,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 lyric_bin="${LYRIC_BIN:-$REPO_ROOT/bin/lyric}"
 work="$(mktemp -d "${TMPDIR:-/tmp}/aspect-config.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/lib" "$work/app"
+mkdir -p "$work/lib" "$work/other" "$work/app"
 cat > "$work/lyric.toml" <<'TOML'
 [package]
 name    = "Ac"
@@ -25,6 +25,7 @@ name = "Ac"
 
 [project.packages]
 "Lib" = "lib"
+"Other" = "other"
 "App" = "app"
 TOML
 cat > "$work/lib/lib.l" <<'LYRIC'
@@ -46,10 +47,31 @@ pub aspect Tagged {
   }
 }
 LYRIC
+# Another package with an aspect of the same name: each package reads its own block (and they share the variables).
+cat > "$work/other/other.l" <<'LYRIC'
+package Other
+
+import Std.Console
+
+aspect Mine {
+  config {
+    level: Int = 2
+  }
+  matches: name like "work*"
+
+  around(args) -> ret {
+    println("other level=" + toString(config.level))
+    ret = proceed(args)
+  }
+}
+
+pub func workOther(n: in Int): Int { n }
+LYRIC
 cat > "$work/app/app.l" <<'LYRIC'
 package App
 
 import Lib
+import Other
 import Std.Console
 
 aspect Mine from Lib.Tagged {
@@ -60,8 +82,14 @@ aspect Mine from Lib.Tagged {
 func work(n: in Int): Int { n + 1 }
 
 func main(): Unit {
-  println(toString(work(1)))
+  println(toString(work(1) + workSecond(1) + workOther(1)))
 }
+LYRIC
+# A second file of the consumer package, wrapped by the same aspect: still one block.
+cat > "$work/app/second.l" <<'LYRIC'
+package App
+
+func workSecond(n: in Int): Int { n }
 LYRIC
 
 fail=0
@@ -80,6 +108,7 @@ for t in "$@"; do
   }
   check "required field unset" 'LYRIC_ASPECT_MINE_TAG\) is not set' -u LYRIC_ASPECT_MINE_TAG
   check "defaults" '^level=5 tag=t enabled=true$' LYRIC_ASPECT_MINE_TAG=t
+  check "same name in another package" '^other level=2$' LYRIC_ASPECT_MINE_TAG=t
   check "override" '^level=8 tag=env enabled=false$' LYRIC_ASPECT_MINE_TAG=env LYRIC_ASPECT_MINE_LEVEL=8 LYRIC_ASPECT_MINE_ENABLED=false
   check "bad value" 'LYRIC_ASPECT_MINE_LEVEL.*G0003' LYRIC_ASPECT_MINE_TAG=t LYRIC_ASPECT_MINE_LEVEL=zz
 done

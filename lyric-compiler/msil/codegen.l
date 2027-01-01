@@ -3837,7 +3837,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         // emitted as MPConfig before MPFuncs so the row budget matches source order.
         var cfi = 0
         while cfi < decl.fields.count {
-          val cfKey = decl.name + "/" + decl.fields[cfi].name
+          val cfKey = configFieldKeyMsil(pkgName, decl.name, decl.fields[cfi].name)
           val fieldTok = 0x04000000 + fieldDefRow
           if not cctx.configFieldTokens.containsKey(cfKey) {
             cctx.configFieldTokens.add(cfKey, fieldTok)
@@ -16141,9 +16141,8 @@ func externCaseMsil(cctx: in CodegenCtx, ownPkg: in String, key: in String): Tir
   }
   val unionFqn = pkg + "." + rest.substring(0, m)
   val caseName = rest.substring(m + 2, rest.length - m - 2)
-  // A field of a `config` block, read as a static field of the block's class (`Pkg::Block::field`, D1258): registered under
-  // `Block/field`, as the AST lowering reads it.
-  val cfgKey = rest.substring(0, m) + "/" + caseName
+  // A field of a `config` block, read as a static field of the block's class (`Pkg::Block::field`, D1258).
+  val cfgKey = configFieldKeyMsil(pkg, rest.substring(0, m), caseName)
   match mapGet(cctx.configFieldTokens, cfgKey) {
     case Some(tok) -> match mapGet(cctx.configFieldMsilTypes, cfgKey) {
       case Some(mt) -> return TirLower.ExGlobal(inlined = 0, isInlined = false, token = tok, ty = mt)
@@ -22852,6 +22851,11 @@ func emitConfigDefaultLiteralMsil(
     }
     case _ -> false
   }
+}
+
+// The key of a `config` block field's token: two packages may each declare a block of one name.
+func configFieldKeyMsil(pkgName: in String, blockName: in String, fieldName: in String): String {
+  pkgName + "/" + blockName + "/" + fieldName
 }
 
 // Derive the environment variable name for a config block field (D046):
