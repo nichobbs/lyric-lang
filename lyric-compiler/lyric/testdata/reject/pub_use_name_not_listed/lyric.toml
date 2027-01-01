@@ -1,0 +1,9 @@
+[package]
+name = "reject-pub_use_name_not_listed"
+version = "0.1.0"
+[project]
+name = "Reject"
+[project.packages]
+"Money" = "money"
+"Facade" = "facade"
+"App" = "app"

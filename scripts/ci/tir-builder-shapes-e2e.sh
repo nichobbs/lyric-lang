@@ -1735,6 +1735,72 @@ module_value_reads
 # native-via-tir-e2e.sh.
 LYRIC_BIN="$LYRIC" bash "$REPO_ROOT/scripts/ci/aspect-config-env.sh" dotnet jvm || fail=1
 
+# Names re-exported by name (`pub use P.{a, b}`, D1686): a function, a union with its cases and a module `val`,
+# seen bare, qualified and through a further re-export, on both managed targets.
+reexport_names() {
+  local dir="$WORK/reexport_names" t out
+  mkdir -p "$dir/money" "$dir/facade" "$dir/outer" "$dir/app"
+  cat > "$dir/lyric.toml" <<'TOML'
+[package]
+name    = "Rn"
+version = "0.1.0"
+
+[project]
+name    = "Rn"
+
+[project.packages]
+"Money" = "money"
+"Facade" = "facade"
+"Outer" = "outer"
+"App" = "app"
+TOML
+  cat > "$dir/money/money.l" <<'LYRIC'
+package Money
+
+pub union Coin {
+  case Penny
+  case Note(value: Int)
+}
+
+pub val limit: Int = 9
+
+pub func amount(): Int { 42 }
+
+pub func worth(c: in Coin): Int {
+  match c {
+    case Penny -> 1
+    case Note(v) -> v
+  }
+}
+
+pub func other(): Int { 7 }
+LYRIC
+  printf 'package Facade\n\npub use Money.{amount, Coin, worth, limit}\n' > "$dir/facade/facade.l"
+  printf 'package Outer\n\npub use Facade.{amount}\n' > "$dir/outer/outer.l"
+  cat > "$dir/app/app.l" <<'LYRIC'
+package App
+
+import Facade
+import Facade.{amount as amt}
+import Outer as O
+import Std.Console
+
+func main(): Unit {
+  println(toString(amount() + amt() + Facade.amount() + O.amount() + Facade.limit + worth(Coin.Penny)))
+  println(toString(worth(Note(value = 5))))
+}
+LYRIC
+  for t in dotnet jvm; do
+    out="$( (cd "$dir" && "$LYRIC" run --manifest lyric.toml --target "$t") 2>&1 )" || { echo "FAIL (reexport_names $t): did not run"; echo "$out" | tail -4; fail=1; continue; }
+    if ! grep -qx "178" <<<"$out" || ! grep -qx "5" <<<"$out"; then
+      echo "FAIL (reexport_names $t): expected 178 and 5"; echo "$out" | tail -4; fail=1
+    else
+      echo "ok   reexport_names ($t)"
+    fi
+  done
+}
+reexport_names
+
 # `b.withMutPointer(f)` on a buffer and `w.upgrade()` on a `NativeWeak` have no declared callee: the
 # checker records them as built-in calls by name (D421).  Native only, so built for native.
 native_member_intrinsics() {

@@ -94,7 +94,15 @@ func bindingCovers(tbl: in DeclTable, b: in NameBinding, d: in Decl): Bool {
   if d.pkg == b.pkg {
     return true
   }
-  reexportClosure(tbl, b.pkg).contains(d.pkg)
+  if reexportClosure(tbl, b.pkg).contains(d.pkg) {
+    return true
+  }
+  for e in reexportedNames(tbl, b.pkg) {
+    if e.name == d.name and e.pkg == d.pkg {
+      return true
+    }
+  }
+  false
 }
 
 // A candidate and how the file reaches it.
@@ -309,7 +317,7 @@ func winningStep(tbl: in DeclTable, fsc: in FileScope, name: in String, nameUse:
           for d in namedDecls(tbl, b.origName, nameUse) {
             if bindingCovers(tbl, b, d) {
               if declCrossPackageVisible(d) {
-                addCandidate(reached, seen, d, true, b.via)
+                addCandidate(reached, seen, d, not b.viaReexport, b.via)
               } else {
                 hidden.add(d)
               }
@@ -532,6 +540,11 @@ func resolveInPackage(
   pkgs.add(pkg)
   for q in reexportClosure(tbl, pkg) {
     pkgs.add(q)
+  }
+  for e in reexportedNames(tbl, pkg) {
+    if e.name == name and not pkgs.contains(e.pkg) {
+      pkgs.add(e.pkg)
+    }
   }
   for p in pkgs {
     val cands: List[Candidate] = newList()

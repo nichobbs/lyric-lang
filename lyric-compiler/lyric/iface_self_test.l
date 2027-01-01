@@ -270,7 +270,7 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 20)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 21)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "verifier: none\n" +
     "compiler:  (unknown build)\n" +
     "features: \n" +
@@ -1087,7 +1087,7 @@ test "the features and defines of a build round trip, sorted, and are not writte
   }
 }
 
-test "format versions 8 to 20 are read, 7 and 21 are not" {
+test "format versions 8 to 21 are read, 7 and 22 are not" {
   val it = newDefPathInterner()
   val i = contractIface(3)
   val v8 = Iface(header = i.header.copy(formatVersion = 8), decls = i.decls, reexports = newList())
@@ -1104,10 +1104,45 @@ test "format versions 8 to 20 are read, 7 and 21 are not" {
     case Ok(_) -> assertTrue(false, "version 7 is not written")
     case Err(_) -> ()
   }
-  val v21 = Iface(header = i.header.copy(formatVersion = 21), decls = i.decls, reexports = newList())
-  match encodeIface(v21, it) {
-    case Ok(_) -> assertTrue(false, "version 21 is not written")
+  val v22 = Iface(header = i.header.copy(formatVersion = 22), decls = i.decls, reexports = newList())
+  match encodeIface(v22, it) {
+    case Ok(_) -> assertTrue(false, "version 22 is not written")
     case Err(_) -> ()
+  }
+}
+
+test "a named re-export round trips at format 21, and a format 20 interface's package re-export still reads (D1686)" {
+  val it = newDefPathInterner()
+  val i = contractIface(3)
+  val named: List[String] = newList()
+  named.add("Money::Amount")
+  match decodeIface(enc(Iface(header = i.header, decls = i.decls, reexports = named), it), newDefPathInterner()) {
+    case Ok(back) -> assertEqual(Str.join(",", back.reexports.toArray()), "Money::Amount", "named entry")
+    case Err(e) -> assertTrue(false, e)
+  }
+  val whole: List[String] = newList()
+  whole.add("Money")
+  val previous = Iface(header = i.header.copy(formatVersion = 20), decls = i.decls, reexports = whole)
+  match decodeIface(enc(previous, it), newDefPathInterner()) {
+    case Ok(back) -> {
+      assertEqual(toString(back.header.formatVersion), "20", "format")
+      assertEqual(Str.join(",", back.reexports.toArray()), "Money", "package entry")
+    }
+    case Err(e) -> assertTrue(false, e)
+  }
+}
+
+test "an interface newer than this compiler's format is rejected by its version" {
+  val bytes = enc(contractIface(3), newDefPathInterner())
+  val newer: List[Byte] = newList()
+  var i = 0
+  while i < bytes.length {
+    newer.add(if i == 4 { 22.toByte() } else { bytes[i] })
+    i = i + 1
+  }
+  match decodeIface(newer.toArray(), newDefPathInterner()) {
+    case Ok(_) -> assertTrue(false, "format 22 is not read")
+    case Err(e) -> assertTrue(Str.contains(e, "unsupported interface format version 22"), e)
   }
 }
 

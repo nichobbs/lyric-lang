@@ -209,6 +209,42 @@ func addWhole(tbl: in DeclTable, fsc: in FileScope, target: in String, text: in 
       fsc.whole.add(q, ReachReexport(via = text))
     }
   }
+  for e in reexportedNames(tbl, target) {
+    bindNamed(tbl, fsc, e.name, e.pkg, e.name, text, false, true)
+  }
+}
+
+// Bind `local` to `origName` of package `pkg`; a listed union or enum brings its cases, unless it is renamed (its
+// cases are then reached through the new name).
+func bindNamed(
+  tbl: in DeclTable,
+  fsc: in FileScope,
+  local: in String,
+  pkg: in String,
+  origName: in String,
+  via: in String,
+  renamed: in Bool,
+  viaReexport: in Bool,
+): Unit {
+  addBinding(
+    fsc,
+    NameBinding(local = local, pkg = pkg, origName = origName, via = via, renamed = renamed, viaReexport = viaReexport)
+  )
+  if not renamed {
+    if not viaReexport {
+      fsc.selected.add(pkg + "|" + origName, via)
+    }
+    for d in declsOfPackageNamed(tbl, pkg, origName) {
+      if symKindIsType(d.kind) {
+        for c in casesOf(tbl, d.id) {
+          addBinding(
+            fsc,
+            NameBinding(local = c.name, pkg = pkg, origName = c.name, via = via, renamed = false, viaReexport = viaReexport)
+          )
+        }
+      }
+    }
+  }
 }
 
 // `import P.{X}` lists X from P and from each package P re-exports; a listed
@@ -223,18 +259,13 @@ func addSelected(tbl: in DeclTable, fsc: in FileScope, target: in String, item: 
   for q in reexportClosure(tbl, target) {
     pkgs.add(q)
   }
-  for p in pkgs {
-    addBinding(fsc, NameBinding(local = local, pkg = p, origName = item.name, via = via, renamed = renamed))
-    if not renamed {
-      fsc.selected.add(p + "|" + item.name, via)
-      for d in declsOfPackageNamed(tbl, p, item.name) {
-        if symKindIsType(d.kind) {
-          for c in casesOf(tbl, d.id) {
-            addBinding(fsc, NameBinding(local = c.name, pkg = p, origName = c.name, via = via, renamed = false))
-          }
-        }
-      }
+  for e in reexportedNames(tbl, target) {
+    if e.name == item.name and not pkgs.contains(e.pkg) {
+      pkgs.add(e.pkg)
     }
+  }
+  for p in pkgs {
+    bindNamed(tbl, fsc, local, p, item.name, via, renamed, false)
   }
 }
 

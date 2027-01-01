@@ -105,9 +105,10 @@ pub record Decl {
   aliasTarget: Option[TypeExpr] = None
 }
 
-/// What the resolver knows of a package other than its declarations: the
-/// packages it re-exports (`pub use P`, D309), which a whole import of it
-/// reaches (D311).
+/// What the resolver knows of a package other than its declarations: what it
+/// re-exports, which a whole import of it reaches (D311).  An entry is a
+/// package (`pub use P`, D309) or one name of a package (`P::name`, from
+/// `pub use P.{name}`, D1686).
 pub record PackageInfo {
   name: String
   reexports: List[String]
@@ -159,7 +160,7 @@ pub func reexportClosure(tbl: in DeclTable, pkg: in String): List[String] {
     match mapGet(tbl.packages, queue[qi]) {
       case Some(info) -> {
         for q in info.reexports {
-          if q != pkg and not acc.contains(q) {
+          if not isReexportedName(q) and q != pkg and not acc.contains(q) {
             acc.add(q)
             queue.add(q)
           }
@@ -170,6 +171,68 @@ pub func reexportClosure(tbl: in DeclTable, pkg: in String): List[String] {
     qi = qi + 1
   }
   acc
+}
+
+/// Whether a re-export entry names one declaration (`P::name`) rather than a package.
+pub func isReexportedName(entry: in String): Bool {
+  entry.contains("::")
+}
+
+/// One declaration name a package re-exports by name, and the package it was re-exported from.
+pub record ReexportedName {
+  pkg: String
+  name: String
+}
+
+/// The names `pkg` re-exports by name (`pub use P.{n}`, D1686): its own, those of the packages it re-exports whole,
+/// and, where `P` itself only re-exports `n`, the packages `n` comes from through `P`.
+pub func reexportedNames(tbl: in DeclTable, pkg: in String): List[ReexportedName] {
+  val acc: List[ReexportedName] = newList()
+  val seen: Map[String, Bool] = newMap()
+  val queue: List[ReexportedName] = newList()
+  val homes = reexportClosure(tbl, pkg)
+  homes.add(pkg)
+  for home in homes {
+    addReexportEntries(tbl, home, "", queue)
+  }
+  var qi = 0
+  while qi < queue.count {
+    val e = queue[qi]
+    qi = qi + 1
+    val key = e.pkg + "::" + e.name
+    if not seen.containsKey(key) {
+      seen.add(key, true)
+      acc.add(e)
+      // `e.pkg` may itself re-export the name it was asked for.
+      val via = reexportClosure(tbl, e.pkg)
+      via.add(e.pkg)
+      for q in via {
+        if q != e.pkg {
+          queue.add(ReexportedName(pkg = q, name = e.name))
+        }
+        addReexportEntries(tbl, q, e.name, queue)
+      }
+    }
+  }
+  acc
+}
+
+// The `P::name` entries of `pkg`, only those for `only` when it is given.
+func addReexportEntries(tbl: in DeclTable, pkg: in String, only: in String, acc: in List[ReexportedName]): Unit {
+  match mapGet(tbl.packages, pkg) {
+    case Some(info) -> {
+      for entry in info.reexports {
+        if isReexportedName(entry) {
+          val at = entry.indexOf("::")
+          val name = entry.substring(at + 2, entry.length - at - 2)
+          if only.length == 0 or name == only {
+            acc.add(ReexportedName(pkg = entry.substring(0, at), name = name))
+          }
+        }
+      }
+    }
+    case None -> ()
+  }
 }
 
 /// How a file sees a package: through an import of the package itself, or only
@@ -189,6 +252,9 @@ pub record NameBinding {
   origName: String
   via: String
   renamed: Bool
+  /// Bound by a whole import of a package that re-exports the name (D1686): it is reached as a re-export is, and a
+  /// name imported directly shadows it.
+  viaReexport: Bool = false
 }
 
 /// One file's import fsc (docs/70 §4.1, §4.3): what that file may name bare,

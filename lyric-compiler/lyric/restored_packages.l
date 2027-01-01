@@ -399,7 +399,7 @@ func renderImports(art: in RestoredArtifact): String {
     if sep > 0 {
       val pkg = Str.substring(entry, 0, sep)
       val name = Str.substring(entry, sep + 2, entry.length - sep - 2)
-      if not art.wholeImports.contains(pkg) and name.length > 0 {
+      if not art.wholeImports.contains(pkg) and not art.reexports.contains(entry) and name.length > 0 {
         var k = 0
         var found = false
         while k < selPkgs.count and not found {
@@ -421,6 +421,14 @@ func renderImports(art: in RestoredArtifact): String {
   while pi < selPkgs.count {
     sb = sb + "import " + selPkgs[pi] + ".{" + selNames[pi] + "}\n"
     pi = pi + 1
+  }
+  // The names re-exported by name (`P::name`, D1686).
+  for entry in art.reexports {
+    val sep = Str.indexOfRaw(entry, "::")
+    if sep > 0 {
+      val name = Str.substring(entry, sep + 2, entry.length - sep - 2)
+      sb = sb + "pub use " + Str.substring(entry, 0, sep) + ".{" + name + "}\n"
+    }
   }
   if sb.length > 0 {
     sb = sb + "\n"
