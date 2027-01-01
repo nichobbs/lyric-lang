@@ -27,7 +27,8 @@
 # lyric-stdlib/tests/http_client_wire_tests.l, #8560;
 # for_loop_dispose_extern_jvm_self_test.l, #7770, #8604;
 # slice_byte_jvm_self_test.l, the erasure boundaries of a `byte[]` slice, D1521, #9245;
-# slice_prims_jvm_self_test.l and slice_prims_host_jvm_self_test.l, the same for every other scalar element and the host crossings, D1524, #10187),
+# slice_prims_jvm_self_test.l and slice_prims_host_jvm_self_test.l, the same for every other scalar element and the host crossings, D1524, #10187;
+# mixed_overload_self_test.l, generic overloads of one name and arity, #9444),
 # through one
 # `lyric test`
 # invocation per file.
@@ -166,6 +167,7 @@ for t in \
   lyric-compiler/lyric/async_match_suspend_self_test.l \
   lyric-compiler/lyric/method_default_args_self_test.l \
   lyric-compiler/lyric/default_overload_self_test.l \
+  lyric-compiler/lyric/mixed_overload_self_test.l \
   lyric-compiler/lyric/covariant_conversion_self_test.l \
   lyric-compiler/lyric/method_default_widening_self_test.l \
   lyric-compiler/lyric/erased_receiver_narrowing_self_test.l \
