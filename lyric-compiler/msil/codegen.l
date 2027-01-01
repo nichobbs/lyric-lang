@@ -2893,7 +2893,7 @@ func typeExprMentionsNamesMsil(te: in TypeExpr, names: in List[String]): Bool {
 /// The function tokens `addPackageTokens` predicted that do not name their function in the lowered tables, as
 /// `<key> -> row <n>`.  A prediction that disagrees with emission by one row compiles into calls of the wrong method
 /// (#8894), so the bridges fail the build on any (I0051).  A key is `<qualified name>/<arity>`; the method at its row must
-/// be named by a dot-separated suffix of the qualified name.
+/// be named by a dot-separated suffix of the qualified name, or by that suffix with `_` for `.` (a wire's methods).
 pub func misplacedFuncTokensMsil(cctx: in CodegenCtx): List[String] {
   val bad: List[String] = newList()
   val rows = cctx.lctx.tables.methodDefs
@@ -2909,7 +2909,9 @@ pub func misplacedFuncTokensMsil(cctx: in CodegenCtx): List[String] {
       var rest = String.substring(key, 0, slash)
       var more = true
       while more and not named {
-        named = internString(cctx.lctx.strings, rest) == rows[row - 1].name
+        // A wire's `Wire.bootstrap` and `Wire.binding` are emitted as `Wire_bootstrap` and `Wire_binding` (`lowerWireMsil`).
+        named = internString(cctx.lctx.strings, rest) == rows[row - 1].name or
+          internString(cctx.lctx.strings, rest.replace(".", "_")) == rows[row - 1].name
         val dot = String.indexOfRaw(rest, ".")
         more = dot >= 0
         if more {
