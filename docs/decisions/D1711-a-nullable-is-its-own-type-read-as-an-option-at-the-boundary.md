@@ -1,6 +1,6 @@
 # D1711 - `T?` is its own host-nullable type, read as `Option[T]` where one is expected (#10617, #10613, #10616)
 
-**Status:** shipped. The owner chose this on #10617. Supersedes the statement in `docs/01` §4.5 and book
+**Status:** shipped. The owner chose this on #10617. Extends D1694, whose T0276 rule stands with `.toOption()` added. Supersedes the statement in `docs/01` §4.5 and book
 chapter 4 that `T?` lowers to `Option` and that `?` works on it.
 
 ## Context
