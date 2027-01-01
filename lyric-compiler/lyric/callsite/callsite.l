@@ -256,6 +256,36 @@ func selfAsParam(e: in Expr): Expr {
   }
 }
 
+/// A clause of an interface method's precondition entry as the source wrote it, for a violation message.
+pub func sourceClause(x: in Expr): Expr {
+  val asWritten = mapExpr(
+    x,
+    { e: Expr ->
+      match e.kind {
+        case EMember(receiver, name) -> match receiver.kind {
+          case EParen(inner) -> if isIfaceSelf(inner) { pathExpr(name, e.span) } else { e }
+          case _ -> e
+        }
+        case _ -> e
+      }
+    }
+  )
+  mapExpr(asWritten, { e: Expr -> if isIfaceSelf(e) { pathExpr("self", e.span) } else { e } })
+}
+
+func isIfaceSelf(e: in Expr): Bool {
+  match e.kind {
+    case EPath(path) -> path.segments.count == 1 and path.segments[0] == ifaceSelf
+    case _ -> false
+  }
+}
+
+func pathExpr(name: in String, span: in Span): Expr {
+  val segs: List[String] = newList()
+  segs.add(name)
+  Expr(kind = EPath(path = ModulePath(segments = segs, span = span)), span = span)
+}
+
 // `e`, when it is a sibling call, as a call on the entry's receiver parameter.
 func selfCall(e: in Expr, members: in List[String], params: in List[Param]): Expr {
   if not isSiblingCall(e, members, params) {
@@ -266,7 +296,9 @@ func selfCall(e: in Expr, members: in List[String], params: in List[Param]): Exp
       case EPath(path) -> {
         val segs: List[String] = newList()
         segs.add(ifaceSelf)
-        val receiver = Expr(kind = EPath(path = ModulePath(segments = segs, span = callee.span)), span = callee.span)
+        // The parentheses mark a receiver the source did not write, so a message prints the call as written.
+        val self = Expr(kind = EPath(path = ModulePath(segments = segs, span = callee.span)), span = callee.span)
+        val receiver = Expr(kind = EParen(inner = self), span = callee.span)
         val member = Expr(kind = EMember(receiver = receiver, memberName = path.segments[0]), span = callee.span)
         e.copy(kind = ECall(fn = member, args = args))
       }
