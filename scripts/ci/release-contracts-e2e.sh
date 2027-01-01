@@ -1241,6 +1241,17 @@ pub interface Store {
     requires: positive(n)
     ensures: small(result)
 }
+
+pub interface Lift {
+  @pure
+  func base(self: in Self): Int
+
+  func up(self: in Self, level: in Int): Int
+    requires: level > base()
+
+  func join(self: in Self, other: in Self): Int
+    requires: other.base() > 0
+}
 EOF2
 cat > "$work/iface-dep/app/lyric.toml" <<'EOF2'
 [package]
@@ -1319,6 +1330,74 @@ EOF2
       fail=1
     fi
    done
+  done
+done
+
+# The sibling-call and `Self`-parameter entries of a built library are read from its interface too (#10393, D1699).
+upline=$(grep -n "requires: level > base()" "$work/iface-dep/lib/src/iface.l" | cut -d: -f1)
+joinline=$(grep -n "requires: other.base() > 0" "$work/iface-dep/lib/src/iface.l" | cut -d: -f1)
+for probe in up join; do
+  if [[ $probe == up ]]; then
+    call='s.up(1)'
+    want="PreconditionViolated: Iface.Lift.up requires level > base(), declared at Iface/iface.l:$upline (called at IfaceDep/app.l:"
+  else
+    call='s.join(zero)'
+    want="PreconditionViolated: Iface.Lift.join requires other.base() > 0, declared at Iface/iface.l:$joinline (called at IfaceDep/app.l:"
+  fi
+  cat > "$work/iface-dep/app/src/app.l" <<EOF2
+package IfaceDep
+
+import Std.Core
+import Iface
+
+record Shaft {
+  floor: Int
+}
+
+impl Lift for Shaft {
+  @pure
+  func base(self: in Shaft): Int {
+    self.floor
+  }
+
+  func up(self: in Shaft, level: in Int): Int {
+    level
+  }
+
+  func join(self: in Shaft, other: in Shaft): Int {
+    other.floor
+  }
+}
+
+func main(): Int {
+  val s: Lift = Shaft(floor = 2)
+  val zero: Lift = Shaft(floor = 0)
+  println("bad \${$call}")
+  return 0
+}
+EOF2
+  for target in "${targets[@]}"; do
+    rm -rf "$work/iface-dep/app/bin"
+    if ! { "$lyric_bin" build --manifest "$work/iface-dep/lib/lyric.toml" &&
+      "$lyric_bin" build --manifest "$work/iface-dep/app/lyric.toml" --target "$target"; } >"$work/build.log" 2>&1; then
+      echo "::error::$probe built-library build failed on --target $target" >&2
+      cat "$work/build.log" >&2
+      fail=1
+      continue
+    fi
+    set +e
+    case "$target" in
+      dotnet) (cd "$work/iface-dep/app/bin" && dotnet exec IfaceDep.dll) >"$work/run.log" 2>&1 ;;
+      jvm) (cd "$work/iface-dep/app/bin" && java -jar IfaceDep.dll) >"$work/run.log" 2>&1 ;;
+      native) (cd "$work/iface-dep/app/bin" && ./IfaceDep.dll) >"$work/run.log" 2>&1 ;;
+    esac
+    status=$?
+    set -e
+    if [[ $status -eq 0 ]] || ! grep -qF "$want" "$work/run.log"; then
+      echo "::error::$probe built-library caller check on --target $target: expected '$want' (exit $status)" >&2
+      cat "$work/run.log" >&2
+      fail=1
+    fi
   done
 done
 
