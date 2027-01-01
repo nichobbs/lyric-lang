@@ -4954,7 +4954,10 @@ func recordEffectCallSite(tbl: in SymbolTable, call: in Expr, sig: in ResolvedSi
   }
   clearEffectCallSite(tbl, call.nodeId)
   if sig.isIo or sig.isEntry {
-    tbl.effectCallSites.add(call.nodeId, EffectCallSite(span = call.span, callee = calleeText(callee), isEntry = sig.isEntry))
+    tbl.effectCallSites.add(
+      call.nodeId,
+      EffectCallSite(span = call.span, callee = calleeText(callee), isEntry = sig.isEntry)
+    )
   }
 }
 

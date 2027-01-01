@@ -8,4 +8,4 @@
 
 ## Decision
 
-Both tables are keyed by the call's `NodeId`, and a call with id 0 is never recorded. A pass between the check and a reader keeps a call's id when it rebuilds the call: the rewrite that turns a by-reference dot call into a plain call now does.
+Both tables are keyed by the call's `NodeId`, and a call with id 0 is never recorded. A pass between the check and a reader keeps a call's id when it rebuilds the call. The rewrite that turns a by-reference dot call into a plain call now does, although no such call is `async` today (an `async func` takes no `out` or `inout` parameter, T0183).
