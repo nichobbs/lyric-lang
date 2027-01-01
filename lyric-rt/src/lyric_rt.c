@@ -229,6 +229,9 @@ static void lyric_panic_trap_write_all(int fd, const char* p, size_t n) {
     }
 }
 
+/* Defined with the guard records below. */
+static void lyric_guard_forget(void);
+
 static _Noreturn void lyric_panic_trap_report(int fd, const char* msg) {
     lyric_panic_trap_fd = -1;
     if (!msg) msg = "";
@@ -266,6 +269,9 @@ int64_t lyric_panic_trap_enter(void) {
     if (pid == 0) {
         close(fds[0]);
         lyric_panic_trap_fd = fds[1];
+        /* A `try` or guarded call around the trap belongs to the parent: a panic here must end the child, not
+         * return into a copy of the caller's frames. */
+        lyric_guard_forget();
         return 0;
     }
     close(fds[1]);
@@ -461,6 +467,18 @@ static void lyric_guard_reset_if_idle(void) {
         tl_held_overflow = 0;
     }
 }
+
+#if !defined(_WIN32)
+/* Drops every record, leaving the thread as it was before the first `try`. */
+static void lyric_guard_forget(void) {
+    tl_guard = NULL;
+    tl_guard_entering = 0;
+    tl_caught = NULL;
+    tl_shadowed = 0;
+    tl_held_n = 0;
+    tl_held_overflow = 0;
+}
+#endif
 
 /* No local needs `volatile`: after the longjmp this function reads only `rec` (never modified once
  * `setjmp` returned 0) and thread-local state, and returns. */
