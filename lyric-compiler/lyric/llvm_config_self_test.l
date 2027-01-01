@@ -343,3 +343,51 @@ test "a config block in a package of a project builds and reads its own var (#74
   }
   Environment.setVar("LYRIC_CONFIG_CFGPROJ_LIB_KNOBS_SCALE", "")
 }
+
+test "config fields typed by another package's aliases read and check as the aliased types (#8894)" {
+  val pkgs: List[NativeSourcePackage] = newList()
+  pkgs.add(
+    NativeSourcePackage(
+      name = "CfgAl.Types",
+      sources = ["package CfgAl.Types\n" + "pub alias Port = Int\n" + "pub alias Level = Int range 1 ..= 9\n"]
+    )
+  )
+  pkgs.add(
+    NativeSourcePackage(
+      name = "CfgAl.App",
+      sources = [
+        "package CfgAl.App\n" + "import CfgAl.Types\n" + "import CfgAl.Types as T\n" + "config Server {\n" +
+          "  port: Port = 80\n" +
+          "  level: T.Level = 3\n" +
+          "}\n" +
+          "func main(): Int {\n" +
+          "  Server.port + Server.level\n" +
+          "}\n"
+      ]
+    )
+  )
+  val stdlib = findStdlibSourcesNative()
+  if stdlib.count == 0 {
+    panic("native stdlib sources not found (run from the repo root or set LYRIC_STD_PATH)")
+  }
+  val dir = Path.join(tempBase(), "lyric-llvm-config-selftest")
+  val _ = File.createDir(dir)
+  val stem = Path.join(dir, "al_" + Uuid.uuidToString(Uuid.newUuid()))
+  val flags: List[String] = newList()
+  flags.add("-fsanitize=address")
+  val noFeatures: List[String] = newList()
+  if not compileProjectToNativeWithFlags(pkgs, stem, stdlib, "", "0", flags, newList(), noFeatures, noFeatures, "", true) {
+    panic("native project compilation failed")
+  }
+  val noArgs: List[String] = newList()
+  match Process.runCapture(stem, noArgs, 60000) {
+    case Ok(res) -> assertEqualInt(nativeExitStatus(res.exitCode), 83, "both defaults (== 83)")
+    case Err(e) -> panic("binary could not be started: " + e)
+  }
+  Environment.setVar("LYRIC_CONFIG_CFGAL_APP_SERVER_LEVEL", "12")
+  match Process.runCapture(stem, noArgs, 60000) {
+    case Ok(res) -> assertEqualInt(nativeExitStatus(res.exitCode), 78, "a value outside the aliased range")
+    case Err(e) -> panic("binary could not be started: " + e)
+  }
+  Environment.setVar("LYRIC_CONFIG_CFGAL_APP_SERVER_LEVEL", "")
+}

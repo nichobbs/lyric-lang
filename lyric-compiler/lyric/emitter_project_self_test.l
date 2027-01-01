@@ -586,6 +586,34 @@ test "emitProject woven advice writes a type only the template imports (JVM)" {
   assertEqual(Str.trim(result.stdout), "101", "asp_type_jvm: stdout matches expected")
 }
 
+// A config field typed by another package's aliases, one through a renamed import and one a range (#8894).
+func configAliasPkgs(): List[Emitter.ProjectPackage] {
+  val pkgs: List[Emitter.ProjectPackage] = newList()
+  pkgs.add(
+    mkProjectPkg("CfgAl.Types", "package CfgAl.Types\n\npub alias Port = Int\n\npub alias Level = Int range 1 ..= 9\n")
+  )
+  pkgs.add(
+    mkProjectPkg(
+      "CfgAl.App",
+      "package CfgAl.App\n\nimport CfgAl.Types\nimport CfgAl.Types as T\n\nconfig Server {\n  port: Port = 80\n" +
+        "  level: T.Level = 3\n}\n\nfunc main(): Unit {\n  println(Server.port + Server.level)\n}\n"
+    )
+  )
+  pkgs
+}
+
+test "emitProject config fields typed by another package's aliases (MSIL)" {
+  val result = runEmitProject("cfg-alias-msil", configAliasPkgs(), "CfgAl")
+  assertEqualInt(result.exitCode, 0, "cfg_alias_msil: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "83", "cfg_alias_msil: both defaults")
+}
+
+test "emitProject config fields typed by another package's aliases (JVM)" {
+  val result = runEmitProjectJvmOpts("cfg-alias-jvm", configAliasPkgs(), "CfgAl")
+  assertEqualInt(result.exitCode, 0, "cfg_alias_jvm: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "83", "cfg_alias_jvm: both defaults")
+}
+
 // ─── Dot-named overloads that both fit by argument count (#8880) ─────────────
 func dotNamedOverloadPkgs(): List[Emitter.ProjectPackage] {
   val pkgs: List[Emitter.ProjectPackage] = newList()

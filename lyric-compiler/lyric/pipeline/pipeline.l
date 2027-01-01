@@ -4031,7 +4031,14 @@ pub func pipeCheckFront(
   val verifyIr = tirVerifyIrEnabled()
   // The file's nodes are numbered for the checker's per-node tables, which the TIR gate and the package
   // interface (docs/70 §9.2, D460) read.
-  val file0 = Resolve.renumberNodeIds(file00).file
+  // A `config` field typed by an alias is checked, and read by every backend, as the aliased type.
+  val configDeps: List[Resolve.DepPackage] = newList()
+  for ip in importedPkgs {
+    configDeps.add(
+      Resolve.DepPackage(name = ip.name, items = ip.items, reexports = ip.reexports, imports = ip.importDecls)
+    )
+  }
+  val file0 = Resolve.renumberNodeIds(Resolve.expandConfigFieldAliases(file00, configDeps)).file
   val noIterElems: Map[String, ExternIterInfo] = newMap()
   val tcRes0 = if opts.sharedInterner.count > 0 {
     checkWithImportedPackagesForTargetIterShared(

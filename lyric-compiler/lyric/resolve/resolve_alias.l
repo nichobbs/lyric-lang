@@ -414,3 +414,106 @@ pub func expandImportHead(fsc: in FileScope, segs: in List[String]): Option[List
     case None -> None
   }
 }
+
+/// `file` with each `config` field typed by an alias retyped as what the alias stands for, its range included (`alias
+/// Level = Int range 1 ..= 9`), so that a config block's allowed types, its range checks and the reader each backend
+/// writes for a field go by the type itself.  `deps` supply the `pub` aliases of the packages `file` imports.  A field
+/// that writes its own range over an alias of a range keeps its written type.
+pub func expandConfigFieldAliases(file: in SourceFile, deps: in List[DepPackage]): SourceFile {
+  var hasConfig = false
+  for it in file.items {
+    match it.kind {
+      case IConfig(_) -> hasConfig = true
+      case _ -> ()
+    }
+  }
+  if not hasConfig {
+    return file
+  }
+  val ctx = buildResolverContext(deps, file, newDefPathInterner())
+  val items: List[Item] = newList()
+  for it in file.items {
+    match it.kind {
+      case IConfig(decl) -> {
+        val fields: List[ConfigField] = newList()
+        for cf in decl.fields {
+          fields.add(cf.copy(ty = configFieldAliasExpanded(ctx, cf.ty)))
+        }
+        items.add(it.copy(kind = IConfig(decl = decl.copy(fields = fields))))
+      }
+      case _ -> items.add(it)
+    }
+  }
+  file.copy(items = items)
+}
+
+func configFieldAliasExpanded(ctx: in ResolverContext, te: in TypeExpr): TypeExpr {
+  val fsc = scopeOfFile(ctx, te.span.startPos.fileId)
+  match te.kind {
+    case TRef(path) -> match aliasedType(ctx, fsc, path.segments) {
+      case Some(target) -> TypeExpr(kind = target.kind, span = te.span)
+      case None -> te
+    }
+    case TRefined(path, range) -> match aliasedType(ctx, fsc, path.segments) {
+      case Some(target) -> match target.kind {
+        case TRef(basePath) -> TypeExpr(
+          kind = TRefined(
+            underlying = basePath,
+            range = range
+          ),
+          span = te.span
+        )
+        case _ -> te
+      }
+      case None -> te
+    }
+    case _ -> te
+  }
+}
+
+/// The type the alias path `segs`, written in the file of `fsc`, stands for, following a chain of aliases each in the
+/// scope of its declaring package: a plain named type or a range over one; `None` when `segs` names no alias or the
+/// chain ends in something else.
+func aliasedType(ctx: in ResolverContext, fsc: in FileScope, segs: in List[String]): Option[TypeExpr] {
+  var inFile = fsc
+  var cur = segs
+  var found: Option[TypeExpr] = None
+  var steps = 0
+  while steps < 32 {
+    val r = resolvePath(ctx.tbl, inFile, cur, UseType)
+    if r.consumed != cur.count {
+      return found
+    }
+    val id = match r.res { case RSymbol(i) -> i; case _ -> return found }
+    val d = match declOfId(ctx.tbl, id) { case Some(x) -> x; case None -> return found }
+    match d.aliasTarget {
+      case Some(te) -> {
+        if d.pkg != inFile.pkg {
+          inFile = unwrapOr(mapGet(ctx.depScopes, d.pkg), inFile)
+        }
+        match te.kind {
+          case TRef(path) -> {
+            found = Some(value = te)
+            cur = path.segments
+          }
+          case TRefined(path, range) -> return Some(
+            value = match aliasedType(ctx, inFile, path.segments) {
+              case Some(base) -> match base.kind {
+                case TRef(basePath) -> TypeExpr(
+                  kind = TRefined(underlying = basePath, range = range),
+                  span = te.span
+                )
+                case _ -> te
+              }
+              case None -> te
+            }
+          )
+          case _ -> return None
+        }
+      }
+      case None -> return found
+    }
+    steps = steps + 1
+  }
+  None
+}
