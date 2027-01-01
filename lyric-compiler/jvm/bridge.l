@@ -3046,7 +3046,7 @@ pub func compileProjectToJarBundledWithRestored(
               tirReleaseElided.add(pb.pkg.name, releaseElides(f.fileAnnotations))
             }
           }
-            BundledMid(index = bi, file = ff, census = siblingTirCensus, tirName = tirName)
+          mids.add(BundledMid(index = bi, file = ff, census = siblingTirCensus, tirName = tirName))
           true
         }
         // A fatal middle-end diagnostic (already reported) aborts the build.
