@@ -5170,12 +5170,6 @@ func widenedHostIntElem(e: in ExternIterElem): Option[Type] {
   }
 }
 
-// The type of a member of an `extern type`, from the host's metadata through
-// the bridge (docs/70 5.3, #8613): a `void` method is `Unit`, a host type with
-// an `extern type` in scope is that type, a host primitive is its Lyric
-// primitive.  Anything the host does not say (no resolver, a type or member the
-// bridge cannot read, disagreeing overloads, a host result no `extern type`
-// names) is left unchecked, explicitly (`tyErrorHost`), never guessed.
 // The T0044 message.  `s.length()` on a `String` names the property: `length` is read, not called (a host
 // `String` result is a Lyric `String`, so Java's `String.length()` is not the member it reads).
 func nonFunctionCallMessage(fn: in Expr, argCount: in Int, recvTy: in Option[Type], fnT: in Type): String {
@@ -5192,6 +5186,12 @@ func nonFunctionCallMessage(fn: in Expr, argCount: in Int, recvTy: in Option[Typ
   "called value of non-function type " + renderType(fnT)
 }
 
+// The type of a member of an `extern type`, from the host's metadata through
+// the bridge (docs/70 5.3, #8613): a `void` method is `Unit`, a host type with
+// an `extern type` in scope is that type, a host primitive is its Lyric
+// primitive.  Anything the host does not say (no resolver, a type or member the
+// bridge cannot read, disagreeing overloads, a host result no `extern type`
+// names) is left unchecked, explicitly (`tyErrorHost`), never guessed.
 func externMemberResult(
   tbl: in SymbolTable,
   er0: in ExternReceiver,
