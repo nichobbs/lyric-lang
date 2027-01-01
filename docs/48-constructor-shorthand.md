@@ -214,6 +214,8 @@ The following are **out of scope** for this proposal:
 - **Q48-001 — Generic constructors** — `List[T].new(capacity)` where `List` is a generic
   extern type. This requires template instantiation at the call site; tracked
   separately as part of generic-FFI (Q022-4, docs/36).
+  D1683 covers the part that needs no new syntax: the arguments come from the
+  type the result is used at, and writing them in the expression is T0272.
 - **Q48-002 — Async constructors** — `async T.new(...)` is not planned.
 - **Q48-003 — Static factory methods** — `TimeSpan.fromMinutes(5.0)` is already
   supported via auto-FFI method calls; no special syntax needed.
