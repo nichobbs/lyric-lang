@@ -3006,3 +3006,11 @@ test "a where clause stays between a declaration's header and its body" {
     assertEqual(format(parse(once)), once, "formatting again changes nothing")
   }
 }
+
+test "an interface method signature keeps its where clause" {
+  val src = "package P\n\ninterface Greeter {\n  func greet[U](self: in Self, who: in U): String\n    where U: Named\n    requires: true\n}\n"
+  val c = formatSourceChecked(src)
+  assertTrue(fmtCheckIsOk(c), "round-trips")
+  val acc = format(parse(src))
+  assertTrue(Str.contains(acc, "where U: Named"), "where clause preserved: " + acc)
+}

@@ -160,6 +160,17 @@ pub func funcSigStr(sg: in FunctionSig): String {
   legacyGens + asyncStr + "func " + sg.name + gens + "(" + params + ")" + retStr
 }
 
+// A body-less signature's `where` clause goes on the line after it, before its contract clauses, as in `funcDoc`.
+func appendSigWhereClause(out: in List[String], ctx: inout FmtCtx, sg: in FunctionSig): Unit {
+  match sg.whereClause {
+    case Some(wc) -> {
+      appendIndentedTrivia(out, popTriviaBefore(ctx, wc.span.startPos.offset))
+      out.add("  " + whereClauseStr(Some(value = wc)))
+    }
+    case None -> ()
+  }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Function decl.  Mirrors `funcDoc`.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -962,6 +973,7 @@ func interfaceDoc(visStr: in String, id: in InterfaceDecl, ctx: inout FmtCtx): L
         appendDoc(mLines, docLines(sg.docComments))
         appendDoc(mLines, annotationLines(sg.annotations))
         mLines.add(funcSigStr(sg))
+        appendSigWhereClause(mLines, ctx, sg)
         var ci = 0
         while ci < sg.contracts.count {
           val c = sg.contracts[ci]
@@ -1228,6 +1240,7 @@ func externMemberLines(emd: in ExternMemberDecl, ctx: inout FmtCtx): List[String
   match emd.kind {
     case EMSig(sg) -> {
       acc.add(visStr + funcSigStr(sg))
+      appendSigWhereClause(acc, ctx, sg)
       var ci = 0
       while ci < sg.contracts.count {
         val c = sg.contracts[ci]
