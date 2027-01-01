@@ -3224,24 +3224,8 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           }
           ni = ni + 1
         }
-        // Reserve MethodDef rows for the synthesised Equals/GetHashCode
-        // overrides (#1480, D172), emitted last by `appendDeriveOverridesMsil`.
-        // The checks here MUST stay in lock-step with the matching emission
-        // checks in `appendDeriveOverridesMsil` and the IExposedRec arm below.
-        val recAnns = file.items[i].annotations
-        val byFields = recordComparesByFieldsMsil(decl, recAnns)
-        if byFields {
-          if not cctx.methodTokens.containsKey(className + "/Equals") {
-            cctx.methodTokens.add(className + "/Equals", 0x06000000 + methodDefRow)
-          }
-          methodDefRow = methodDefRow + 1
-        }
-        if byFields or hasDeriveMarkerMsil(recAnns, "Hash") {
-          if not cctx.methodTokens.containsKey(className + "/GetHashCode") {
-            cctx.methodTokens.add(className + "/GetHashCode", 0x06000000 + methodDefRow)
-          }
-          methodDefRow = methodDefRow + 1
-        }
+        // The synthesised overrides come last (`appendDeriveOverridesMsil`).
+        methodDefRow = reserveRecordOverrideRowsMsil(cctx, className, decl, file.items[i].annotations, methodDefRow)
       }
       case IExposedRec(decl) -> {
         // #6529: identical layout to IRecord, INCLUDING the in-bundle generic
@@ -3351,21 +3335,8 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           }
           ni = ni + 1
         }
-        // Reserve rows for synthesised @derive overrides (#1480); see IRecord.
-        val recAnnsX = file.items[i].annotations
-        val byFields = recordComparesByFieldsMsil(decl, recAnnsX)
-        if byFields {
-          if not cctx.methodTokens.containsKey(className + "/Equals") {
-            cctx.methodTokens.add(className + "/Equals", 0x06000000 + methodDefRow)
-          }
-          methodDefRow = methodDefRow + 1
-        }
-        if byFields or hasDeriveMarkerMsil(recAnnsX, "Hash") {
-          if not cctx.methodTokens.containsKey(className + "/GetHashCode") {
-            cctx.methodTokens.add(className + "/GetHashCode", 0x06000000 + methodDefRow)
-          }
-          methodDefRow = methodDefRow + 1
-        }
+        // The synthesised overrides come last (`appendDeriveOverridesMsil`).
+        methodDefRow = reserveRecordOverrideRowsMsil(cctx, className, decl, file.items[i].annotations, methodDefRow)
       }
       case IUnion(decl) -> {
         // lowerMUnion: protected .ctor for abstract base + one lowerMRecord/lowerMNullaryUnionCase per case.
@@ -22778,6 +22749,34 @@ func hasDeriveMarkerMsil(anns: in List[Annotation], marker: in String): Bool {
   false
 }
 
+/// The `Object` overrides synthesised for a record, in MethodDef row order: both for a record that compares field by
+/// field (`recordComparesByFieldsMsil`), only `GetHashCode` for a mutable `@derive(Hash)` one, none otherwise.  The token
+/// pre-scan and `appendDeriveOverridesMsil` both read this, so the rows they reserve and emit cannot differ (#8894).
+func recordOverrideNamesMsil(decl: in RecordDecl, anns: in List[Annotation]): List[String] {
+  val names: List[String] = newList()
+  if recordComparesByFieldsMsil(decl, anns) {
+    names.add("Equals")
+    names.add("GetHashCode")
+  } else if hasDeriveMarkerMsil(anns, "Hash") {
+    names.add("GetHashCode")
+  }
+  names
+}
+
+/// Registers the tokens of the record's synthesised overrides from MethodDef row `firstRow`; returns the next free row.
+func reserveRecordOverrideRowsMsil(
+  cctx: in CodegenCtx, className: in String, decl: in RecordDecl, anns: in List[Annotation], firstRow: in Int
+): Int {
+  var row = firstRow
+  for name in recordOverrideNamesMsil(decl, anns) {
+    if not cctx.methodTokens.containsKey(className + "/" + name) {
+      cctx.methodTokens.add(className + "/" + name, 0x06000000 + row)
+    }
+    row = row + 1
+  }
+  row
+}
+
 // Whether a record compares field by field (D164): it derives `Equals`, or
 // it is not a `ref record` and none of its fields is `var` (D222).  Such a
 // record gets `Equals`/`GetHashCode` overrides, so host collections and union
@@ -22824,11 +22823,12 @@ pub func appendDeriveOverridesMsil(
     bi = bi + 1
   }
 
-  if recordComparesByFieldsMsil(decl, anns) {
+  val overrides = recordOverrideNamesMsil(decl, anns)
+  if overrides.contains("Equals") {
     for m in buildStructuralEqualityOverridesMsil(cctx, recordFqn, rec.fields, rec.generics, 17) {
       methods.add(m)
     }
-  } else if hasDeriveMarkerMsil(anns, "Hash") {
+  } else if overrides.contains("GetHashCode") {
     val hashTok = match mapGet(cctx.funcTokens, recordFqn + ".hash") {
       case Some(t) -> t
       case None -> panic(
