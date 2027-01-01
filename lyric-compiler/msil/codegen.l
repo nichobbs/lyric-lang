@@ -14716,6 +14716,8 @@ func hostGenericMemberPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery, targs: 
       MConcreteList(elemTy = targs[0])
     } else if q.clrFqn == "System.Collections.Generic.Dictionary`2" and targs.count == 2 {
       MConcreteMap(keyTy = targs[0], valTy = targs[1])
+    } else if isValType {
+      MValueTypeGenericInst(typeRefCode = tdrTypeRef(typeRefRow), headFqn = q.clrFqn, typeArgs = targs)
     } else {
       MGenericInst(typeRefCode = tdrTypeRef(typeRefRow), headFqn = q.clrFqn, typeArgs = targs)
     }

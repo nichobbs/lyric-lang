@@ -615,3 +615,24 @@ test "auto-FFI: a generic method result is typed from its arguments (#10541)" {
   assertEqualInt(t.Result, 41, "Result")
   assertEqual(TaskT.FromResult("hi").Result, "hi", "a String argument")
 }
+
+// #10646: a generic host struct's constructor takes its type arguments from the
+// type its result is used at, and the value it builds is held boxed (D1465).
+extern type NullableT[T] = "System.Nullable`1"
+
+extern type PairT[K, V] = "System.Collections.Generic.KeyValuePair`2"
+
+func nullableSeven(): NullableT[Int] {
+  NullableT.new(7)
+}
+
+test "a generic host struct is constructed and read (#10646)" {
+  val n: NullableT[Int] = nullableSeven()
+  assertTrue(n.HasValue, "HasValue")
+  assertEqualInt(n.GetValueOrDefault(), 7, "GetValueOrDefault")
+  val wide: NullableT[Long] = NullableT.new(5i64)
+  assertTrue(wide.Value == 5i64, "a Long argument")
+  val p: PairT[Int, String] = PairT.new(1, "a")
+  assertEqualInt(p.Key, 1, "Key")
+  assertEqual(p.Value, "a", "Value")
+}
