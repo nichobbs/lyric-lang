@@ -616,14 +616,14 @@ check applies. An `out` parameter is left out of the precondition entry, its pla
 function whose `requires:` mentions an `out` parameter is not expanded. An `async` function is checked at the call too: the precondition entry is synchronous and runs before the
 body's task is awaited; a `spawn` of one keeps the callee's own check, and async generators are not expanded.
 A construction of a type with invariants in the packages of one build passes its site to a second checker, `__lyric_sitechecked_<Type>` (D1665), so the message ends `(constructed at <package>/<file>:<line>:<column>)`; a library already compiled reports the clause alone. A method of a `pub` record, generic or not, with a `self` receiver is split the same way (the entries are hidden
-from the package interface). A call of another package's interface method on a value of the interface type is checked the same way, against the interface's own `requires:` (`__lyric_ipre_<n>_<Interface>_<method>`, where `<n>` is the interface name's length, D1666); the implementation's checked entry still runs its own and the inherited clauses. Generic interfaces, methods over `Self` or with type parameters, and clauses that call a sibling method bare or a non-`@pure` one keep the callee check alone. A call into a built library, the standard library included, is checked at the caller from format 19 on (D1687); record methods, by-reference arguments and generic functions of a built library other than the standard library keep the callee check (the standard library's generics are instantiated from source and checked at the caller). Restored libraries' remaining cases and `impl` methods are tracked in
+from the package interface). A call of another package's interface method on a value of the interface type is checked the same way, against the interface's own `requires:` (`__lyric_ipre_<n>_<Interface>_<method>`, where `<n>` is the interface name's length, D1666); the implementation's checked entry still runs its own and the inherited clauses. A `Self` parameter is typed as the interface and a bare sibling call is the call on the receiver (D1699). Generic interfaces, methods with type parameters, clauses that call a non-`@pure` sibling, and clauses with a bare sibling call beside a `match`, a block or a binder of a member's name keep the callee check alone. A call into a built library, the standard library included, is checked at the caller from format 19 on (D1687); record methods, by-reference arguments and generic functions of a built library other than the standard library keep the callee check (the standard library's generics are instantiated from source and checked at the caller). Restored libraries' remaining cases and `impl` methods are tracked in
 #10393; protected-type members keep the callee's own check, since their state can only be read under the lock.
 
 docs/08 §6.1's premise order is unchanged; only who evaluates the
 precondition premise, and therefore what the failure reports, changes. The
 §6.1 Bug table gains the call site and clause site in the message.
 
-#### 10.2.1 `impl` method calls and the remaining interface shapes (D1699, not yet implemented)
+#### 10.2.1 `impl` method calls and the remaining interface shapes (D1699, partly implemented)
 
 A direct cross-package call of an `impl` method on a value of the implementing type checks the interface's clauses
 through the interface's entry (the receiver converted to the interface), then the clauses the `impl` adds through an
@@ -632,8 +632,9 @@ entry of their own, then calls the method unchanged. Each failure names the call
 A call on an interface-typed value checks the interface's clauses only; an `impl`'s added clauses stay
 callee-checked, since the caller cannot know the implementation.
 
-The interface entry is extended to generic interfaces and method type parameters (a generic entry), `Self`
-parameters (typed as the interface) and bare sibling calls (rewritten to calls on the receiver). Protected-type
+The interface entry is extended to `Self` parameters (typed as the interface) and bare sibling calls (rewritten
+to calls on the receiver), both implemented, and to generic interfaces and method type parameters (a generic
+entry), not yet implemented. Direct `impl` calls are not yet implemented. Protected-type
 members stay callee-checked: a clause that reads protected state must run under the lock and its barriers.
 
 ### 10.3 Static checks
