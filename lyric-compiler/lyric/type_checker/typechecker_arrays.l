@@ -1,7 +1,7 @@
 //! typechecker_arrays.l — the checker's half of `array[N, T]` (D167): the
 //! zero value (T0156), the writable-place rule for element writes (T0157),
-//! the index rule and bounds-check elision, element-wise `==`, and the sites
-//! `Lyric.ContractElaborator.lowerArrays` rewrites.
+//! the index rule, element-wise `==`, and the copy and zero-value sites the
+//! typed IR is built from.
 package Lyric.TypeChecker
 
 import Std.Core
@@ -18,8 +18,7 @@ pub func arrayLengthOf(t: in Type): Option[Int] {
 }
 
 /// The length a site records for a `buffer[T]`, whose length is known only at
-/// run time (D185): `lowerArrays` reads the receiver's own count instead of a
-/// constant.
+/// run time (D185).
 pub func runtimeArrayLength(): Int = 0 - 1
 
 /// Whether evaluating `e` twice is harmless: a buffer access reads the
@@ -159,7 +158,7 @@ func addArrayCopySite(tbl: in SymbolTable, e: in Expr, t: in Type): Unit {
 
 /// A bracket literal adopted as an array where no binding, parameter or field
 /// gives it that type (a distinct type's `from` argument): recorded as a copy
-/// site, which `lowerArrays` lowers to a typed binding of the literal.
+/// site.
 pub func noteArrayLiteralType(tbl: in SymbolTable, e: in Expr, t: in Type): Unit {
   match peelParens(e).kind {
     case EList(_) -> addArrayCopySite(tbl, e, t)
@@ -290,16 +289,12 @@ pub func arrayUnknownLength(t: in Type, sp: in Span): Diagnostic {
 }
 
 /// `a.toSlice()` on an array (the call's callee `fn` is the member
-/// expression): recorded for `lowerArrays`, and the receiver is not copied.
+/// expression): the receiver is not copied.
 pub func noteArrayToSlice(tbl: in SymbolTable, fn: in Expr, recvTy: in Type): Unit {
   match fn.kind {
     case EMember(recv, _) -> match arraySiteOf(tbl, recvTy, fn.span) {
-      case Some(site) -> {
+      case Some(_) -> {
         exemptArrayCopy(tbl, recv)
-        val key = recordCopySiteKey(fn.span)
-        if not tbl.arraySliceSites.containsKey(key) {
-          tbl.arraySliceSites.add(key, site)
-        }
       }
       case None -> ()
     }
@@ -310,27 +305,6 @@ pub func noteArrayToSlice(tbl: in SymbolTable, fn: in Expr, recvTy: in Type): Un
 // ─────────────────────────────────────────────────────────────────────────────
 // Indexing.
 // ─────────────────────────────────────────────────────────────────────────────
-// The `0 ..= N-1` check of an index of range type `lo ..= hi`.
-// `unsigned` when the bounds are `ULong` literals, carried as two's-complement
-// patterns (a bound above Long.MaxValue is negative, #7839): they are ordered
-// as `checkClosed` orders them.
-func boundsWithin(lo: in Option[Long], hi: in Option[Long], n: in Int, unsigned: in Bool): Bool {
-  if n <= 0 {
-    return false
-  }
-  match lo {
-    case Some(l) -> match hi {
-      case Some(h) -> if unsigned {
-        not ulongLessThan(n.toLong() - 1i64, h)
-      } else {
-        l >= 0i64 and h <= n.toLong() - 1i64
-      }
-      case None -> false
-    }
-    case None -> false
-  }
-}
-
 func indexBoundsOfRange(rb: in RangeBound): Tuple2OptLong {
   Tuple2OptLong(lo = rangeLo(rb), hi = rangeHiClosed(rb))
 }
@@ -350,24 +324,6 @@ func rangeHiClosed(rb: in RangeBound): Option[Long] {
   }
 }
 
-// How an array is indexed by a value of type `idxTy`: `kind` is `""` for an
-// integer, `"distinct"` for a distinct type over one, `"bad"` otherwise;
-// `wide` when the integer is not an `Int` (it is range checked as a `Long`
-// and narrowed); `elide` only for a NAMED range subtype whose bounds lie in
-// `0 ..= n - 1`: every value of such a type was made through its checked
-// `from`, which an inline `Int range 0 ..= 3` annotation is not (record
-// fields, lambda parameters and collection elements do not enforce it).
-record IndexKind {
-  kind: String
-  elide: Bool
-  wide: Bool
-}
-
-func badIndex(): IndexKind {
-  IndexKind(kind = "bad", elide = false, wide = false)
-}
-
-// 0 not an integer, 1 an `Int`, 2 another integer type.
 func intFlavor(t: in Type): Int {
   match unrefine(t) {
     case TyPrim(pt) -> match pt {
@@ -382,64 +338,37 @@ func intFlavor(t: in Type): Int {
   }
 }
 
-func isULongType(t: in Type): Bool {
-  match unrefine(t) {
-    case TyPrim(pt) -> match pt { case PtULong -> true; case _ -> false }
-    case _ -> false
-  }
-}
-
-func classifyArrayIndex(tbl: in SymbolTable, idxTy: in Type, n: in Int): IndexKind {
+// Whether `idxTy` may index an array: an integer, or a range subtype of one.
+func isArrayIndexType(tbl: in SymbolTable, idxTy: in Type): Bool {
   match idxTy {
-    case TyRefined(u, _, _, _, _) -> match intFlavor(u) {
-      case 1 -> IndexKind(kind = "", elide = false, wide = false)
-      case 2 -> IndexKind(kind = "", elide = false, wide = true)
-      case _ -> badIndex()
-    }
-    case TyPrim(_) -> match intFlavor(idxTy) {
-      case 1 -> IndexKind(kind = "", elide = false, wide = false)
-      case 2 -> IndexKind(kind = "", elide = false, wide = true)
-      case _ -> badIndex()
-    }
+    case TyRefined(u, _, _, _, _) -> intFlavor(u) != 0
+    case TyPrim(_) -> intFlavor(idxTy) != 0
     case TyUser(tid, _, _) -> match symTableTypeSymbolOf(tbl, tid) {
       case Some(sym) -> match sym.kind {
         case DKDistinctType(_, dt) -> {
           match dt.generics {
-            case Some(_) -> return badIndex()
+            case Some(_) -> return false
             case None -> ()
           }
           val saved = enterDeclaringScope(tbl, sym)
           val scratch: List[Diagnostic] = newList()
           val under = resolveType(tbl, newGenericContext(), scratch, dt.underlying)
           restoreScope(tbl, saved)
-          val flavor = intFlavor(under)
-          if flavor == 0 {
-            return badIndex()
-          }
-          val wide = flavor == 2
-          match dt.rangeClause {
-            case Some(rb) -> {
-              val b = indexBoundsOfRange(rb)
-              IndexKind(kind = "distinct", elide = boundsWithin(b.lo, b.hi, n, isULongType(under)), wide = wide)
-            }
-            case None -> IndexKind(kind = "distinct", elide = false, wide = wide)
-          }
+          intFlavor(under) != 0
         }
-        case _ -> badIndex()
+        case _ -> false
       }
-      case None -> badIndex()
+      case None -> false
     }
-    case TyError(_) -> IndexKind(kind = "", elide = false, wide = false)
-    case TyParam(_, _) -> IndexKind(kind = "", elide = false, wide = false)
-    case _ -> badIndex()
+    case TyError(_) -> true
+    case TyParam(_, _) -> true
+    case _ -> false
   }
 }
 
 /// An index `recv[idx]` whose receiver is an `array[N, T]` (D167): the
 /// index must be an integer or an integer range subtype (T0158), and the
-/// access is recorded for `lowerArrays`, with its bounds check elided only
-/// when the index is a literal in range or a named range subtype within
-/// `0 ..= N - 1`.
+/// receiver's length must be known (T0160).
 pub func noteArrayIndex(
   tbl: in SymbolTable,
   diag: in List[Diagnostic],
@@ -448,36 +377,29 @@ pub func noteArrayIndex(
   idxTy: in Type,
   span: in Span,
 ): Unit {
-  val n = match arrayLengthOf(recvTy) {
-    case Some(n) -> n
-    case None -> if isBufferType(recvTy) {
-      runtimeArrayLength()
-    } else {
-      if inValueGenericBody(tbl) {
-        return
+  match arrayLengthOf(recvTy) {
+    case Some(_) -> ()
+    case None -> if not isBufferType(recvTy) {
+      if not inValueGenericBody(tbl) {
+        diag.add(
+          errorDiagnostic("T0160", "cannot index " + renderType(recvTy) + ": its length is not known at compile time", span)
+        )
       }
-      diag.add(
-        errorDiagnostic("T0160", "cannot index " + renderType(recvTy) + ": its length is not known at compile time", span)
-      )
       return
     }
   }
-  val litIdx = match peelParens(idx).kind {
+  match peelParens(idx).kind {
     case ELiteral(lit) -> match lit {
-      case LInt(v, sfx, _) -> match sfx {
-        case I32 -> Some(value = v)
-        case NoIntSuffix -> Some(value = v)
-        case _ -> None
+      case LInt(_, sfx, _) -> match sfx {
+        case I32 -> return
+        case NoIntSuffix -> return
+        case _ -> ()
       }
-      case _ -> None
+      case _ -> ()
     }
-    case _ -> None
+    case _ -> ()
   }
-  val ik = match litIdx {
-    case Some(v) -> IndexKind(kind = "", elide = v >= 0i64 and v < n.toLong(), wide = false)
-    case None -> classifyArrayIndex(tbl, idxTy, n)
-  }
-  if ik.kind == "bad" {
+  if not isArrayIndexType(tbl, idxTy) {
     diag.add(
       errorDiagnostic(
         "T0158",
@@ -485,25 +407,7 @@ pub func noteArrayIndex(
         idx.span
       )
     )
-    return
   }
-  val key = recordCopySiteKey(span)
-  if tbl.arrayIndexSites.containsKey(key) {
-    tbl.arrayIndexSites.remove(key)
-  }
-  tbl.arrayIndexSites.add(
-    key,
-    ArrayIndexSite(
-      len = n,
-      elide = ik.elide,
-      unwrap = ik.kind == "distinct",
-      wide = ik.wide,
-      elem = match bufferElementType(recvTy) {
-        case Some(el) -> typeExprForRefWithVars(tbl, el, span)
-        case None -> None
-      }
-    )
-  )
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -896,7 +800,7 @@ func zeroRecord(
 }
 
 /// A declaration of array type `declT` with no initializer is filled with its
-/// zero value: recorded under `key` for `lowerArrays`, or T0156 when the
+/// zero value: recorded under `key`, or T0156 when the
 /// element type has no zero.
 pub func noteArrayZeroInit(
   tbl: in SymbolTable,
@@ -1017,12 +921,7 @@ pub func recordArrayEq(
           )
         }
       )
-      case Ok(site) -> {
-        val key = recordCopySiteKey(span)
-        if not tbl.arrayEqSites.containsKey(key) {
-          tbl.arrayEqSites.add(key, site)
-        }
-      }
+      case Ok(_) -> ()
     }
     case TyArray(None, _, _) -> if not inValueGenericBody(tbl) { diag.add(arrayUnknownLength(lhs, span)) }
     case _ -> ()

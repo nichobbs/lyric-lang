@@ -872,9 +872,6 @@ pub record SymbolTable {
   /// `Lyric.Tir.Build`.
   recordArithSites: Map[Int, RecordArithSite]
   recordEqSites: Map[String, RecordEqSite]
-  /// `==` / `!=` on two `array[N, T]` operands (D167), keyed by the binop's
-  /// span.
-  arrayEqSites: Map[String, ArrayEqSite]
   wrapEqSites: Map[String, WrapEqSite]
   /// One entry per `buildEqShape` call in progress: the nesting across the
   /// record and array sites it builds, which restart their own depth.
@@ -894,16 +891,6 @@ pub record SymbolTable {
   /// Compound assignments (`r.f += 1`) whose target is a range-refined
   /// field or element, keyed by the assignment's span (#8031).
   rangeCompoundSites: Map[String, RangeCheckSite]
-  /// Every `a[i]` on an `array[N, T]` (D167), keyed by the index
-  /// expression's span.
-  arrayIndexSites: Map[String, ArrayIndexSite]
-  /// `a.length` on an `array[N, T]`, keyed by the member expression's span,
-  /// mapped to `N`.
-  arrayLenSites: Map[String, Int]
-  /// `a.toSlice()`, keyed by the span of the `a.toSlice` member expression.
-  arraySliceSites: Map[String, ArraySite]
-  /// The iterable of a `for x in a` over an array, keyed by its span.
-  arrayForSites: Map[String, ArraySite]
   /// A place read (`a`, `r.f`, `xs[i]`) of array type, keyed by its span:
   /// storing it anywhere copies it (D167).  A read whose consumer only
   /// inspects the array (an index receiver, `.length`, an `==` operand, an
@@ -941,14 +928,6 @@ pub record SymbolTable {
   /// The zero-valued named arguments a record construction leaves out,
   /// keyed by the construction's span (D167, #8042).
   arrayCtorZeroArgs: Map[String, List[CallArg]]
-  /// The `array[N, T]` each bracket literal typed as an array builds, keyed
-  /// by the literal's span: a backend with typed primitive arrays builds it
-  /// through `arrayOfIntrinsic` (#8041).
-  arrayLiteralSites: Map[String, TypeExpr]
-  /// The result type of each `b.withPointer(f)` / `b.withMutPointer(f)` call, by
-  /// the call's span, for `lowerArrays` to bind the closure to an annotated
-  /// `val` (D187): the backends need a closure literal's function type.
-  bufferPointerSites: Map[String, TypeExpr]
   /// Each construction of a value-generic record (D169), keyed by the call's
   /// span: the value arguments of the instance it builds, in parameter order,
   /// as a literal length or the name of an enclosing value generic
@@ -1255,7 +1234,6 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     stdCollectionsHostIndexed = stdCollectionsHostIndexed,
     recordArithSites = newMap(),
     recordEqSites = newMap(),
-    arrayEqSites = newMap(),
     wrapEqSites = newMap(),
     eqShapeNesting = newList(),
     helperSpelling = newList(),
@@ -1263,10 +1241,6 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     perLengthBodies = newList(),
     rangeCheckSites = newMap(),
     rangeCompoundSites = newMap(),
-    arrayIndexSites = newMap(),
-    arrayLenSites = newMap(),
-    arraySliceSites = newMap(),
-    arrayForSites = newMap(),
     arrayCopySites = newMap(),
     arrayCopyExempt = newMap(),
     arrayZeroGenericSites = newMap(),
@@ -1276,8 +1250,6 @@ pub func newSymbolTableWith(interner: in DefPathInterner): SymbolTable {
     markCharOperands = newList(),
     arrayZeroSites = newMap(),
     arrayCtorZeroArgs = newMap(),
-    arrayLiteralSites = newMap(),
-    bufferPointerSites = newMap(),
     valueRecordCtorSites = newMap(),
     valueUnionCtorSites = newMap(),
     valueTypeArgSites = newMap(),

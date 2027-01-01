@@ -708,9 +708,7 @@ func checkStatementHere(
         case _ -> {
           val iterType = inferExpr(sc, tbl, sigs, diag, iter)
           match arraySiteOf(tbl, iterType, iter.span) {
-            case Some(site) -> if not tbl.arrayForSites.containsKey(recordCopySiteKey(iter.span)) {
-              tbl.arrayForSites.add(recordCopySiteKey(iter.span), site)
-            }
+            case Some(_) -> ()
             case None -> if isArrayType(iterType) and not inValueGenericBody(tbl) {
               diag.add(arrayUnknownLength(iterType, iter.span))
             }

@@ -5,13 +5,11 @@
 //! arrays) lowers to the inline LLVM array `[N x T]`: no allocation, no ARC
 //! header, no retain/release, and a by-value record may hold one.  An array of
 //! any other element type is a reference-counted heap array (the `List`
-//! representation), copied where it is stored.  Bounds checks are explicit code
-//! the shared lowering emits (`Lyric.ContractElaborator.lowerArrays`), elided
-//! behind the `__lyric_unchecked` marker where the index's range proves the
-//! access; the backend checks only an access nothing has settled.
+//! representation), copied where it is stored.  The backend
+//! checks an index's bounds, and skips the check where the index's type proves
+//! it is in range.
 //!
-//! The IR cases build through the whole bridge pipeline (shared lowering
-//! included, so a settled access is a literal index) and inspect the kept
+//! The IR cases build through the whole bridge pipeline and inspect the kept
 //! `.ll`; the runtime cases compile with `-fsanitize=address`
 //! (LeakSanitizer is on by default on Linux), so a leaked slot or element, a
 //! premature release, or a double release exits non-zero and `exit 0` is a real
@@ -313,6 +311,8 @@ test "the whole pipeline: a range-subtype index emits no bounds check, an Int in
     "func proven(a: in array[4, Int], s: in Slot): Int {\n  a[s]\n}\n" +
     "func checked(a: in array[4, Int], i: in Int): Int {\n  a[i]\n}\n" +
     "func literal(a: in array[4, Int]): Int {\n  a[3]\n}\n" +
+    "type Wide = Int range 0 ..= 9\n" + "func wide(a: in array[4, Int], w: in Wide): Int {\n  a[w]\n}\n" +
+    "type Big = ULong range 0 ..= 18446744073709551615u64\n" + "func big(a: in array[4, Int], b: in Big): Int {\n  a[b]\n}\n" +
     "func main(): Int {\n  proven([5, 6, 7, 8], Slot.from(2)) + checked([5, 6, 7, 8], 1) + literal([5, 6, 7, 8])\n}\n"
   val ll = fullPipelineLl(src)
   val provenBody = functionBody(ll, "T.proven")
@@ -324,6 +324,8 @@ test "the whole pipeline: a range-subtype index emits no bounds check, an Int in
     "a literal index in range has no panic path"
   )
   assertTrue(Str.contains(functionBody(ll, "T.checked"), "lyric_panic_msg"), "an Int index is checked")
+  assertTrue(Str.contains(functionBody(ll, "T.wide"), "lyric_panic_msg"), "a range wider than the array is checked")
+  assertTrue(Str.contains(functionBody(ll, "T.big"), "lyric_panic_msg"), "the full ULong range is checked")
   val r = compileFullAndRunAsan(src)
   assertEqualInt(r.exitCode, 7 + 6 + 8, "the elements at the proven, checked and literal indices")
 }

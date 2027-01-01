@@ -11929,7 +11929,7 @@ func inferConstructionExpected(
 }
 
 // Record the zero value of each array field the construction at `span`
-// leaves out (D167), for `lowerArrays` to pass as a named argument.  The zero
+// leaves out (D167), which the typed IR passes as named arguments.  The zero
 // is built from the field's type as the construction sees it: a record from
 // another package carries no default for the field, and a generic record's
 // element type is known only here.  A generic record instantiated at an
@@ -22547,9 +22547,6 @@ func inferExprCore(
       match unrefine(rt) {
         case TyArray(Some(n), _, _) -> if name == "length" {
           exemptArrayCopy(tbl, recv)
-          if not tbl.arrayLenSites.containsKey(recordCopySiteKey(e.span)) {
-            tbl.arrayLenSites.add(recordCopySiteKey(e.span), n)
-          }
         } else if name == "toSlice" {
           diag.add(arrayToSliceNotCalled(rt, e.span))
         } else {
@@ -22559,9 +22556,6 @@ func inferExprCore(
         case _ -> if isBufferType(rt) {
           if name == "length" {
             exemptArrayCopy(tbl, recv)
-            if not tbl.arrayLenSites.containsKey(recordCopySiteKey(e.span)) {
-              tbl.arrayLenSites.add(recordCopySiteKey(e.span), runtimeArrayLength())
-            }
           } else {
             diag.add(arrayNoMember(rt, name, e.span))
           }
@@ -24501,13 +24495,6 @@ func inferExprExpectedCore(
             )
           }
           ai = ai + 1
-        }
-        val litKey = recordCopySiteKey(e.span)
-        if not tbl.arrayLiteralSites.containsKey(litKey) {
-          match typeExprForRef(tbl, TyArray(size = Some(value = n), element = elemTy, sizeVar = None), e.span) {
-            case Some(arrTe) -> tbl.arrayLiteralSites.add(litKey, arrTe)
-            case None -> ()
-          }
         }
         TyArray(size = Some(value = n), element = elemTy, sizeVar = None)
       }

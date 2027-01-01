@@ -2712,11 +2712,8 @@ func genericRecordByValue(ctx: in Ctx, gkey: in String, rd: in RecordDecl, tys: 
 // ─────────────────────────────────────────────────────────────────────────────
 // `array[N, T]` (D167, docs/67 §4.3).
 //
-// `Lyric.ContractElaborator.lowerArrays` has already lowered bounds checks (a
-// panic before the access), `.length`, `for`, `==` and `.toSlice()`; what is
-// left for the backend is the type, the literal, the element read and write, and
-// the three intrinsics (`arrayFillIntrinsic`, `arrayCopyIntrinsic`,
-// `arrayUncheckedIntrinsic`).
+// The typed IR states the array operations and `Lyric.LlvmTir` lowers them; this
+// section is the array's LLVM type and storage.
 // ─────────────────────────────────────────────────────────────────────────────
 /// An aggregate stored by value that a `List` / `Map` / `Task` slot holds boxed:
 /// a by-value record or union's struct, or an inline array.
@@ -3290,27 +3287,11 @@ func recDtorName(ri: in NRecInfo): String {
 func recHasNoDefaults(ri: in NRecInfo): Bool {
   for d in ri.fieldDefaults {
     match d {
-      case Some(e) -> if not isSynthArrayZero(e) { return false }
+      case Some(_) -> return false
       case None -> ()
     }
   }
   true
-}
-
-/// The default `lowerArrays` gives a value-generic copy's array field the source left without one: a call of the array-fill intrinsic, so the
-/// field is zero-filled like the zero value of its type.
-func isSynthArrayZero(e: in Expr): Bool {
-  match e.kind {
-    case ECall(fn, _) -> match fn.kind {
-      case ETypeApp(f, _) -> match f.kind {
-        case EPath(p) -> p.segments.count == 1 and
-          p.segments[0] == arrayFillIntrinsic()
-        case _ -> false
-      }
-      case _ -> false
-    }
-    case _ -> false
-  }
 }
 
 func recHasRefFields(ri: in NRecInfo): Bool {
