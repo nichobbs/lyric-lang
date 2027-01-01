@@ -1387,8 +1387,8 @@ func checkImportLevels(
 /// The calls that await in place (docs/01 §7.1) and which of them the target
 /// cannot lower inside a protected region.
 pub record ImplicitAwaits {
-  /// `SymbolTable.asyncCallSites`: the calls bound to an `async func`.
-  sites: Map[String, Bool]
+  /// `SymbolTable.asyncCallSites`: the `NodeId`s of the calls bound to an `async func`.
+  sites: Map[Int, Bool]
   /// F0045: the operand of `?` awaits in place.
   propagateHazard: Bool
   /// F0046: any other direct call awaits in place.
@@ -1396,7 +1396,7 @@ pub record ImplicitAwaits {
 }
 
 pub func noImplicitAwaits(): ImplicitAwaits {
-  val sites: Map[String, Bool] = newMap()
+  val sites: Map[Int, Bool] = newMap()
   ImplicitAwaits(sites = sites, propagateHazard = false, callHazard = false)
 }
 
@@ -1407,7 +1407,7 @@ record AwaitTryCtx {
   diag: List[Diagnostic]
 }
 
-func isImplicitAwait(ctx: in AwaitTryCtx, e: in Expr): Bool = ctx.implicit.sites.containsKey(recordCopySiteKey(e.span))
+func isImplicitAwait(ctx: in AwaitTryCtx, e: in Expr): Bool = ctx.implicit.sites.containsKey(e.nodeId)
 
 // The operand of `await`, `spawn` or `?`: a direct call there is consumed by
 // it, so it is not itself reported as awaiting in place.
