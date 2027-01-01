@@ -52,6 +52,8 @@ pub record BuildEnv {
   /// The type a context fixes for an expression the checker typed with a hole
   /// (`None` or `[]` passed where the parameter's type is known), by `NodeId`.
   settled: Map[Int, Ty] = newMap()
+  /// The sums built for `r += s` on a record (D1709): the checker recorded the operator under the statement, not under them.
+  recordSums: Map[Int, Bool] = newMap()
   /// Where each uncovered kind was first met, as `line:column`.
   sites: Map[String, String] = newMap()
   /// The symbol of the member being built (empty or one entry): a method, an `impl` member or
@@ -3968,7 +3970,7 @@ func wrapImplicitAwait(env: in BuildEnv, e: in Expr, built: in TExpr): TExpr {
 }
 
 /// A construction of a record or opaque type that declares `invariant:` clauses, as the checker recorded it
-/// (`invariantCtorSites`, keyed by the call's span), is the type's construction checker called on the built value
+/// (`invariantCtorSites`, keyed by the call's node), is the type's construction checker called on the built value
 /// (#7222, D505).  The checker
 /// is an ordinary function of the declaring package, so the wrap is a direct call.
 func wrapInvariantConstruction(env: in BuildEnv, e: in Expr, built: in TExpr): Option[TExpr] {
@@ -3977,7 +3979,7 @@ func wrapInvariantConstruction(env: in BuildEnv, e: in Expr, built: in TExpr): O
     case _ -> return Some(value = built)
   }
   val tbl = env.ctx.tbl
-  val path = match mapGet(tbl.invariantCtorSites, recordCopySiteKey(e.span)) {
+  val path = match mapGet(tbl.invariantCtorSites, e.nodeId) {
     case Some(p) -> p
     case None -> return Some(value = built)
   }
@@ -4266,7 +4268,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
     case EBinop(op, lhs, rhs) -> {
       // `a + b` on a record that derives `Add`/`Sub` is applied field by field (D155): the AST
       // lowering does that, and TIR has no node for it yet, so the body stays counted.
-      if env.ctx.tbl.recordArithSites.containsKey(recordCopySiteKey(e.span)) {
+      if env.ctx.tbl.recordArithSites.containsKey(e.nodeId) or env.recordSums.containsKey(e.nodeId) {
         return buildRecordArith(env, e, ty, op, lhs, rhs)
       }
       match mapGet(env.ctx.tbl.recordEqSites, recordCopySiteKey(e.span)) {
@@ -5247,7 +5249,7 @@ func buildStmtHere(env: in BuildEnv, s: in Statement): Option[TStmt] {
       built
     }
     case SAssign(t, op, v) -> {
-      match mapGet(env.ctx.tbl.recordArithSites, recordCopySiteKey(s.span)) {
+      match mapGet(env.ctx.tbl.recordArithSites, s.nodeId) {
         case Some(site) -> {
           // `r += s` is `r = r + s` on a record that derives `Add` (D155): the sum is built as the
           // operator is, at the target's type.
@@ -5255,6 +5257,7 @@ func buildStmtHere(env: in BuildEnv, s: in Statement): Option[TStmt] {
           // The target is built twice, as the place assigned and as the left operand: a target with a
           // side effect would run twice.
           val sum = Expr(kind = EBinop(op = site.op, lhs = t, rhs = v), span = s.span, nodeId = freshNodeId(env).id)
+          env.recordSums.add(sum.nodeId, true)
           env.settled.add(sum.nodeId, tty)
           val ae = Expr(kind = EAssign(target = t, op = AssEq, value = sum), span = s.span, nodeId = freshNodeId(env).id)
           return match buildAssign(env, ae, t, AssEq, sum) {
@@ -6498,10 +6501,7 @@ func typeQualifiedMethodCall(
   if args.count == 0 {
     return None
   }
-  val bd = match mapGet(tbl.byRefDotCallSites, recordCopySiteKey(fn.span)) {
-    case Some(b) -> b
-    case None -> return None
-  }
+  val bd = match mapGet(tbl.byRefDotCallSites, fn.nodeId) { case Some(b) -> b; case None -> return None }
   if not bd.asMethod {
     return None
   }
@@ -7123,7 +7123,7 @@ func buildRecordCopy(
   env: in BuildEnv, e: in Expr, ty: in Ty, fn: in Expr, args: in List[CallArg]
 ): Option[Option[TExpr]] {
   val recv = match fn.kind { case EMember(r, m) -> if m == "copy" { r } else { return None }; case _ -> return None }
-  if not env.ctx.tbl.recordCopySites.containsKey(recordCopySiteKey(e.span)) {
+  if not env.ctx.tbl.recordCopySites.containsKey(e.nodeId) {
     return None
   }
   val cty = match mapGet(env.ctx.tbl.exprTypes, recv.nodeId) { case Some(t) -> t; case None -> return None }

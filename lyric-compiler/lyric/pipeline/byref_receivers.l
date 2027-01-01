@@ -391,8 +391,8 @@ func qualifiedOwnType(t: in TypeExpr, name: in String, pkgSegs: in List[String])
 /// recorded (`SymbolTable.byRefDotCallSites`).  A non-generic function of
 /// another package is named through that package (`Pkg.T.m`); a generic one
 /// is specialised into this package by `Lyric.Tir.Mono`, under its own name.  The
-/// callee keeps its span, under which the checker recorded the call.
-pub func rewriteByRefDotCalls(file: in SourceFile, sites: in Map[String, ByRefDotCall]): SourceFile {
+/// checker records each call under its callee's node.
+pub func rewriteByRefDotCalls(file: in SourceFile, sites: in Map[Int, ByRefDotCall]): SourceFile {
   if sites.count == 0 {
     return file
   }
@@ -400,7 +400,7 @@ pub func rewriteByRefDotCalls(file: in SourceFile, sites: in Map[String, ByRefDo
     file,
     { e: Expr ->
       match e.kind {
-        case ECall(fn, args) -> match mapGet(sites, recordCopySiteKey(fn.span)) {
+        case ECall(fn, args) -> match mapGet(sites, fn.nodeId) {
           case Some(site) -> if site.asMethod {
             if args.count > 0 {
               match args[0] {

@@ -559,13 +559,13 @@ pub record SymbolTable {
   packageReexports: Map[String, List[String]]
   /// Every validated record `.copy(...)` call, keyed by `recordCopySiteKey`
   /// of the call expression's span (see `Lyric.Parser.RecordCopySite`).
-  recordCopySites: Map[String, RecordCopySite]
+  recordCopySites: Map[Int, RecordCopySite]
   /// Every construction (constructor call or `.copy(...)`) of a record or
   /// opaque type that declares `invariant:` clauses, keyed by
   /// `recordCopySiteKey` of the call's span, mapped to the dotted path of
   /// the type's synthesized construction checker (#7222).  Consumed by
   /// `Lyric.Tir.Build`.
-  invariantCtorSites: Map[String, String]
+  invariantCtorSites: Map[Int, String]
   /// Every cross-package function reference used as a value, keyed like
   /// `recordCopySites` (see `Lyric.Parser.FuncRefSite`).
   funcRefSites: Map[String, FuncRefSite]
@@ -741,7 +741,7 @@ pub record SymbolTable {
   /// (#8179), and each method call of one on a primitive receiver (#8217),
   /// keyed by `recordCopySiteKey` of the callee's span: `Lyric.Pipeline`
   /// rewrites it into a plain call of the function.
-  byRefDotCallSites: Map[String, ByRefDotCall]
+  byRefDotCallSites: Map[Int, ByRefDotCall]
   /// Each dot-named function declared through a type alias (`func Num.neg`
   /// for `alias Num = Int`), keyed `<package>|<declared name>`, to the name
   /// it is registered and compiled under, the aliased type's (`Int.neg`,
@@ -870,7 +870,7 @@ pub record SymbolTable {
   /// (`a + b` on a `Vec3` that derives `Add`, D155), keyed by the binop's
   /// span, or by the statement's span for `a += b`.  Consumed by
   /// `Lyric.Tir.Build`.
-  recordArithSites: Map[String, RecordArithSite]
+  recordArithSites: Map[Int, RecordArithSite]
   recordEqSites: Map[String, RecordEqSite]
   /// `==` / `!=` on two `array[N, T]` operands (D167), keyed by the binop's
   /// span.
