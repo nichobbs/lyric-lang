@@ -802,3 +802,15 @@ test "each file's signature types read its own import heads" {
   assertEqual(spelled[0], "a(Lib.One.T)", "the first file's alias")
   assertEqual(spelled[1], "b(Lib.Two.T)", "the second file's alias")
 }
+
+// D1708: tables keyed by `NodeId` need every node the checker types numbered.
+test "type invariants and fixtures are numbered" {
+  val src = "@test_module\npackage P\nrecord R {\n  n: Int\n  invariant: abs(n) >= 0\n}\nopaque type O {\n  m: Int\n  invariant: abs(m) >= 0\n}\nfixture f: Int = abs(1)\n"
+  val numbered = renumberNodeIds(parse(src).file)
+  val ids = nodeIdsOf(numbered.file)
+  assertEqualInt(ids.count, numbered.count, "every node is visited")
+  assertTrue(ids.count >= 12, "both invariants and the fixture initialiser are visited")
+  for id in ids {
+    assertTrue(id > 0, "no node is left unnumbered")
+  }
+}
