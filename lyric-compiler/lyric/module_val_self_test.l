@@ -261,3 +261,15 @@ test "untyped Double-conversion val copies into a local" {
   val d = untypedDoubleConv
   assertTrue(d + 0.5 == 3.5, "untypedDoubleConv + 0.5")
 }
+
+// #8894: a parenthesised `()` emitted a `.cctor` the token pre-scan had not counted, so every later method token pointed at
+// the method before it.
+val parenthesisedUnit: Unit = (())
+
+func declaredAfterParenthesisedUnit(): Int {
+  10
+}
+
+test "a parenthesised unit val leaves later method tokens in place (#8894)" {
+  assertEqualInt(declaredAfterParenthesisedUnit(), 10, "the function after the val")
+}

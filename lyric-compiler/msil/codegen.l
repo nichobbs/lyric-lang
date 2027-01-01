@@ -4289,6 +4289,16 @@ func constValueTypeMsil(cctx: in CodegenCtx, key: in String): MsilType {
   }
 }
 
+/// Whether `e` is `()`, parenthesised or not, as `isLiteralI4ExprMsilWithEnv` sees it: the pre-scan counts no `.cctor` row
+/// for such an initialiser, so emission must leave the `.cctor` out too, or every later method token shifts by one (#8894).
+func isUnitLiteralMsil(e: in Expr): Bool {
+  match e.kind {
+    case EParen(inner) -> isUnitLiteralMsil(inner)
+    case ELiteral(lit) -> match lit { case LUnit -> true; case _ -> false }
+    case _ -> false
+  }
+}
+
 func isLiteralI4ExprMsil(e: in Expr): Bool {
   val empty: Map[String, Bool] = newMap()
   isLiteralI4ExprMsilWithEnv(e, empty)
@@ -23190,18 +23200,8 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
               // LUnit as a literal).  Guard on the source expression so that any
               // hypothetical future expression that also lowers to MLdNull (but for
               // which Phase 3 did count a .cctor) does not accidentally suppress it.
-              match decl.init.kind {
-                case ELiteral(lit) -> {
-                  match lit {
-                    case LUnit -> {
-                      sfInitInsns = newList()
-                    }
-                    case _ -> {
-                    }
-                  }
-                }
-                case _ -> {
-                }
+              if isUnitLiteralMsil(decl.init) {
+                sfInitInsns = newList()
               }
             }
             case _ -> {
