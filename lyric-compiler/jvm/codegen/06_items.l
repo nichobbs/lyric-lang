@@ -148,6 +148,7 @@ func tirHostField(autoFfi: in AutoFfiCtx, fqn: in String, name: in String): Opti
 func tirEnvOfPackage(
   tir: in List[TirLower.TirUnitInput],
   pkgPath: in String,
+  headers: in JvmHeaders,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
   opaqueTypes: in Map[String, Bool],
@@ -207,15 +208,9 @@ func tirEnvOfPackage(
     },
     isOpaque = { cls: String -> opaqueTypes.containsKey(cls) },
     global = { name: String -> mapGet(moduleVals, name) },
-    importedVal = { key: String ->
-      match mapGet(funcSigs, key) {
-        case Some(vsig) -> Some(value = TirLower.TirImportedVal(owner = vsig.owner, ty = vsig.ret))
-        case None -> None
-      }
-    },
-    enumCaseOwner = { key: String ->
-      match mapGet(funcSigs, key) {
-        case Some(sig) -> Some(value = sig.owner)
+    importedVal = { owner: String, name: String ->
+      match jvmValSigTy(headers, owner, name) {
+        case Some(ty) -> Some(value = TirLower.TirImportedVal(owner = owner, ty = ty))
         case None -> None
       }
     },
@@ -2344,7 +2339,6 @@ func fileImportsStdString(file: in SourceFile): Bool {
   false
 }
 
-// Registers the module-level `val` `decl` of package `owner` under `val:`-prefixed keys, typed as its static field.
 func freeSigTypes(sigs: in Option[JvmHeaders], owner: in String, decl: in FunctionDecl): JvmSigTypes {
   // A C callback trampoline is synthesised from the `extern func` (D158): its signature is that of the callback
   // parameter it serves.
@@ -2401,45 +2395,6 @@ func wireSigTy(sigs: in Option[JvmHeaders], owner: in String, wire: in String, n
   match sigs {
     case Some(h) -> jvmWireMemberSigTy(h, owner, wire, name)
     case None -> JRef(className = "java/lang/Object")
-  }
-}
-
-func registerModuleValSig(
-  decl: in ValDecl,
-  owner: in String,
-  sigs: in Option[JvmHeaders],
-  into: in Map[String, JvmFuncSig],
-): Unit {
-  match decl.pattern.kind {
-    case PBinding(vname, _) -> {
-      val vty = match sigs {
-        case Some(h) -> match jvmValSigTy(h, owner, vname) {
-          case Some(t) -> t
-          case None -> {
-            h.sigs.errors.add("error[J031]: the typed IR declares no type for the value " + owner + "." + vname)
-            JRef(className = "java/lang/Object")
-          }
-        }
-        case None -> JRef(className = "java/lang/Object")
-      }
-      val vsig = JvmFuncSig(
-        owner = owner,
-        params = newList(),
-        ret = vty,
-        isIface = false,
-        // `getstatic`, never `invoke*` — recorded for symmetry.
-        jvmMethodName = vname
-      )
-      val vqkey = owner + "/val:" + vname
-      if not into.containsKey(vqkey) {
-        into.add(vqkey, vsig)
-      }
-      val vbkey = "val:" + vname
-      if not into.containsKey(vbkey) {
-        into.add(vbkey, vsig)
-      }
-    }
-    case _ -> ()
   }
 }
 
@@ -2974,110 +2929,6 @@ pub func collectFileSigs(
             case _ -> ()
           }
           mi = mi + 1
-        }
-      }
-      case IVal(decl) -> {
-        // Register module-level `val`s so a consumer package's bare
-        // reference emits `getstatic <owner>.<name>` instead of the silent
-        // `aconst_null` fallback (docs/59 §4.4).  Registered under
-        // `val:`-prefixed keys: the bare `val:<name>` key and the qualified
-        // `<owner>/val:<name>` form.
-        registerModuleValSig(decl, owner, sigs, into)
-      }
-      case IEnum(decl) -> {
-        // Enum-case value/pattern resolution (docs/59 §4.4): register each
-        // variant under the type-scoped `enumty:<Enum>.<Case>` key and the bare
-        // `enumcase:<Case>` key (plus its `<owner>/`-qualified form so the
-        // bridge's import-aware overlay re-points the bare key per file), sig
-        // owner = the declaring enum's JVM class.  Mirrors the MSIL
-        // `registerEnumDeclMsil` ordinal registry; on the JVM a variant is the
-        // `public static final` singleton field `lowerEnum` emits, read via
-        // `getstatic` and pattern-tested by reference identity.
-        val enumCls = owner + "/" + decl.name
-        // Package-qualified key (`enumpkg:<dotted package>.<Case>`, e.g.
-        // "enumpkg:Std.Http.GET"), alongside the type-scoped `enumty:<Enum>.<Case>`
-        // key above: Lyric enum cases are conventionally referenced through
-        // their declaring PACKAGE, not an explicit `<EnumType>.` segment
-        // (`Std.Http.GET`, not `Std.Http.HttpMethod.GET`) — mirrors MSIL's
-        // `registerEnumDeclMsil` `qn = pkgName + "." + cn` key (#5769, JVM
-        // parity for MSIL's #5737 fix). `owner` is the JVM slash-path
-        // (`Std/Http`); the source-level dotted package name is the same
-        // segments joined with `.` instead.
-        val dottedPkg = owner.replace("/", ".")
-        var eci = 0
-        while eci < decl.cases.count {
-          val ecn = decl.cases[eci].name
-          val esig = JvmFuncSig(
-            owner = enumCls,
-            params = newList(),
-            ret = JRef(className = enumCls),
-            isIface = false,
-            // `getstatic`, never `invoke*` — recorded for symmetry.
-            jvmMethodName = ecn
-          )
-          // #6683: each tier below gets its OWN key prefix (`enumty:` /
-          // `enumfull:` / `enumpkg:`) so a type-scoped, package-scoped, or
-          // (package, TYPE)-scoped key can never alias one another just
-          // because `dottedPkg`/`decl.name` are ordinary user-controlled
-          // identifiers whose concatenation happens to collide (e.g.
-          // package `Std.Http` declaring `enum Status { case Ok }` — old
-          // epkey "enum:Std.Http.Ok" — versus package `Std` declaring
-          // `enum Http { case Ok }` — old efkey "enum:Std.Http.Ok" too).
-          // Sharing one flat "enum:" namespace meant the `not containsKey`
-          // guard on one tier could silently skip registering an unrelated
-          // entry in a DIFFERENT tier that happened to produce the same
-          // string, with no poison/ambiguity detection at all (the #6640
-          // poison mechanism only fires on a same-KEY-same-tier conflict).
-          val etkey = "enumty:" + decl.name + "." + ecn
-          if not into.containsKey(etkey) {
-            into.add(etkey, esig)
-          }
-          // The bare `enumty:` key is bundle-global first-wins, so two
-          // packages each declaring an enum with the same type name share it:
-          // the `<owner>/`-qualified form tells them apart.
-          val eqtkey = owner + "/" + etkey
-          if not into.containsKey(eqtkey) {
-            into.add(eqtkey, esig)
-          }
-          // #6640: the package-scoped key below is (package, case) only —
-          // it omits the enum's own TYPE name — so two DIFFERENT enums
-          // declared in the SAME package sharing a case name (e.g. `enum
-          // Status { case Ok }` and `enum Health { case Ok }`) collide on
-          // it, and the `not containsKey` guard silently kept whichever
-          // enum registered first. Register the genuinely unambiguous
-          // (package, TYPE, case)-scoped key first — always safe, since
-          // `enumCls` bakes in the exact declaring class, so it can never
-          // collide with another enum's entry — then guard the
-          // (package, case)-only key: if it already names a DIFFERENT
-          // enum, poison it (`enumVariantClassByPkg` refuses a poisoned
-          // key) instead of leaving it pointed at whichever enum
-          // registered first.
-          val efkey = "enumfull:" + dottedPkg + "." + decl.name + "." + ecn
-          if not into.containsKey(efkey) {
-            into.add(efkey, esig)
-          }
-          val epkey = "enumpkg:" + dottedPkg + "." + ecn
-          match mapGet(into, epkey) {
-            case Some(existingSig) -> {
-              if existingSig.owner != enumCls {
-                val ambigKey = "enumpkgambig:" + dottedPkg + "." + ecn
-                if not into.containsKey(ambigKey) {
-                  into.add(ambigKey, esig)
-                }
-              }
-            }
-            case None -> into.add(epkey, esig)
-          }
-          val ebkey = "enumcase:" + ecn
-          match mapGet(into, ebkey) {
-            case Some(_) -> ()
-            case None -> into.add(ebkey, esig)
-          }
-          val eqkey = owner + "/enumcase:" + ecn
-          if not into.containsKey(eqkey) {
-            into.add(eqkey, esig)
-          }
-          eci = eci + 1
         }
       }
       case _ -> {
@@ -5990,6 +5841,7 @@ pub func codegenPackageWithSigs(
   val tirEnv = tirEnvOfPackage(
     tir,
     pkgName,
+    headers,
     funcSigs,
     caseFields,
     opaqueTypes,

@@ -89,11 +89,9 @@ pub record TirLookups {
   isOpaque: (String) -> Bool
   /// The JVM type of a module-level `val` of the unit's package, by its bare name (a `getstatic` of the package class).
   global: (String) -> Option[JvmType]
-  /// The JVM class and type of a module-level `val` of another package, by `<class path>/val:<name>` (the code
-  /// generator's registry): a `getstatic` of the declaring package's class.
-  importedVal: (String) -> Option[TirImportedVal]
-  /// The class of the enum that declares a case, by `enumpkg:<dotted package>.<case>`: the enums of other packages.
-  enumCaseOwner: (String) -> Option[String]
+  /// The JVM class and type of a module-level `val` of another package, by the declaring package's class path and the
+  /// value's name: a `getstatic` of that class.
+  importedVal: (String, String) -> Option[TirImportedVal]
   /// Whether a JVM class is an enum the code generator emits (a class with one static field per case).
   isEnum: (String) -> Bool
   /// Whether a JVM class is an interface the code generator emits.
@@ -120,8 +118,7 @@ pub func noTirLookups(): TirLookups {
     layout = { k: String -> None },
     isOpaque = { k: String -> false },
     global = { k: String -> None },
-    importedVal = { k: String -> None },
-    enumCaseOwner = { k: String -> None },
+    importedVal = { p: String, n: String -> None },
     isEnum = { k: String -> false },
     isInterface = { k: String -> false },
     hostMember = { cls: String, name: String, kind: Int, args: List[JvmType] -> None },
@@ -9775,10 +9772,9 @@ func globalOf(c: in LCtx, sym: in SymbolId, what: in String): Option[(String, Jv
   }
 }
 
-/// A module-level `val` of another package: the declaring package's class and the field's JVM type, from the code
-/// generator's registry.
+/// A module-level `val` of another package: the declaring package's class and the field's JVM type.
 func importedGlobalOf(c: in LCtx, sym: in SymbolId): Option[(String, String, JvmType)] {
-  // A specialisation of another package's generic carries no entry for a `val` its body reads; the registry below holds only
+  // A specialisation of another package's generic carries no entry for a `val` its body reads; the lookup below knows only
   // `val`s, so it decides.
   val isVal = match mapGet(c.env.entries, sym.id) {
     case Some(en) -> match en.kind { case TSkVal -> true; case _ -> false }
@@ -9797,7 +9793,7 @@ func importedGlobalOf(c: in LCtx, sym: in SymbolId): Option[(String, String, Jvm
         if pkg == c.env.pkg or Str.contains(name, "::") {
           return None
         }
-        match c.env.lookups.importedVal(dottedToPath(pkg) + "/val:" + name) {
+        match c.env.lookups.importedVal(dottedToPath(pkg), name) {
           case Some(v) -> Some(value = (v.owner, name, v.ty))
           case None -> None
         }
@@ -10041,11 +10037,7 @@ func enumCaseOf(c: in LCtx, sym: in SymbolId): Option[(String, String)] {
           case Some(sep2) -> {
             val cls = dottedToPath(Str.substring(key, 0, sep)) + "/" + Str.substring(rest, 0, sep2)
             val caseName = Str.substring(rest, sep2 + 2)
-            val declared = match c.env.lookups.enumCaseOwner("enumpkg:" + Str.substring(key, 0, sep) + "." + caseName) {
-              case Some(o) -> o == cls
-              case None -> false
-            }
-            if c.env.lookups.isEnum(cls) or declared {
+            if c.env.lookups.isEnum(cls) {
               Some(value = (cls, caseName))
             } else {
               None
