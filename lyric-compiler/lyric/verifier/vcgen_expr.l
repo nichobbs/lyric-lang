@@ -1536,7 +1536,7 @@ func translateCaseValue(
 ): (TranslateResult, List[Diagnostic]) {
   val diags: List[Diagnostic] = newList()
   match findCaseCtor(env, typeName, caseName) {
-    case Some(ctor) -> if ctor.fields.count == 0 {
+    case Some(ctor) -> if ctor.fields.count == 0 and recordSortParams(env, typeName).count == 0 {
       val noArgs: List[Term] = newList()
       return (singleTR(caseTerm(typeName, caseName, noArgs)), diags)
     }

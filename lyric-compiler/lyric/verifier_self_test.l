@@ -5011,3 +5011,29 @@ test "a record declared before one of its field's type is a well-formed query (#
     "record-order"
   )
 }
+
+test "a generic union is one parametric datatype (#10592)" {
+  val opt = "union Opt[T] {\n  case Has(v: T)\n  case Nothing\n}\n"
+  assertUntranslatable(
+    opt + "func f(a: in Opt[Int]): Bool\n  ensures: result\n{\n  a == a\n}\n",
+    "generic-union-equality"
+  )
+  assertUntranslatable(
+    opt +
+      "func f(): Int\n  ensures: result == 0\n{\n  val o: Opt[Int] = Opt.Nothing\n  match o {\n    case Has(_) -> 1\n    case Nothing -> 0\n  }\n}\n",
+    "generic-union-open-type-argument"
+  )
+  val two = proveWithCore(
+    opt +
+      "func f(n: in Int): Int\n  ensures: result == n\n{\n  match Opt.Has(n) {\n    case Has(v) -> v\n    case Nothing -> 0\n  }\n}\n"
+  )
+  assertTrue(
+    not summaryHasErrorDiag(two) and not summaryHasFailure(two),
+    "generic-union-payload" + diagnosticMessages(two)
+  )
+  val wrong = proveWithCore(
+    opt +
+      "func f(n: in Int): Int\n  ensures: result == n + 1\n{\n  match Opt.Has(n) {\n    case Has(v) -> v\n    case Nothing -> 0\n  }\n}\n"
+  )
+  assertTrue(summaryHasCounterexample(wrong), "generic-union-refuted")
+}

@@ -642,16 +642,12 @@ func translateCaseConstruction(
   argAssumed: in List[Term],
   allArgDiags: in List[Diagnostic],
 ): (TranslateResult, List[Diagnostic]) {
-  val payload: Option[List[Term]] = match findCaseCtor(env, typeName, caseName) {
-    case Some(ctor) -> casePayload(ctor, args, rawArgTerms)
+  val built: Option[Term] = match findCaseCtor(env, typeName, caseName) {
+    case Some(ctor) -> constructCase(env, typeName, caseName, ctor, args, rawArgTerms)
     case None -> None
   }
-  val term = match payload {
-    case Some(fields) -> if anyPoisoned(rawArgTerms) {
-      poisonTerm(caseTerm(typeName, caseName, fields))
-    } else {
-      caseTerm(typeName, caseName, fields)
-    }
+  val term = match built {
+    case Some(t) -> if anyPoisoned(rawArgTerms) { poisonTerm(t) } else { t }
     case None -> {
       allArgDiags.add(
         untranslatableDiag("a construction of the case '" + caseName + "' the verifier does not model", callSpan)
