@@ -604,13 +604,52 @@ pub func referencedDependencies(
 }
 
 // ── The checks a consumer makes (docs/76 §4.2, §4.3) ─────────────────────────
+/// The upstream LLVM major of the clang that printed `output` for `--version`, 0 when it does not say (D1586).
+/// Apple numbers its clang itself, so its versions are mapped to the LLVM they are built on.
+pub func llvmMajorOfClangVersion(output: in String): Int {
+  val marker = "clang version "
+  val rest = match Str.indexOf(output, marker) {
+    case Some(at) -> Str.substring(output, at + marker.length, output.length - at - marker.length)
+    case None -> return 0
+  }
+  val version = Str.split(Str.split(Str.trim(rest), "\n")[0], " ")[0]
+  val parts = Str.split(version, ".")
+  val major = versionPart(parts, 0)
+  if not Str.contains(output, "Apple clang version ") {
+    return major
+  }
+  val minor = versionPart(parts, 1)
+  val patch = versionPart(parts, 2)
+  match major {
+    case 12 -> if minor == 0 and patch == 0 { 10 } else { 11 }
+    case 13 -> if minor == 0 { 12 } else { 13 }
+    case 14 -> if minor == 0 and patch < 3 { 14 } else { 15 }
+    case 15 -> 16
+    case 16 -> 17
+    case 17 -> 19
+    // From 21 on (Xcode 26.4) Apple's major is LLVM's.
+    case _ -> major
+  }
+}
+
+/// `parts[i]` as a number, 0 when there is none.
+func versionPart(parts: in slice[String], i: in Int): Int {
+  if i >= parts.length {
+    return 0
+  }
+  match Parse.parseOptInt(parts[i]) {
+    case Some(n) -> n
+    case None -> 0
+  }
+}
+
 /// Why `--lto` cannot read the bitcode of `library`, written by LLVM `written`, with LLVM `local` (B0078): LLVM reads
 /// bitcode of older releases only (docs/76 §2.2).  `None` also when either version is unknown.
 pub func ltoVersionProblem(library: in String, written: in Int, local: in Int): Option[String] {
   if written > 0 and local > 0 and written > local {
     return Some(
       value = "error[B0078]: the bitcode of '" + library + "' was written by LLVM " + toString(written) +
-        ", newer than this clang (" +
+        ", newer than this clang (LLVM " +
         toString(local) +
         "); build without --lto or update LLVM"
     )

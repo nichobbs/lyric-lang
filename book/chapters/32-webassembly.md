@@ -320,13 +320,15 @@ names a `.wasm` elsewhere and `-o` the output directory. It does not push; NPM d
 | `B0062` | a shim binds an export the package does not have |
 | `B0063` | a shim lost its `@axiom("from npm ...")` header |
 | `B0064` | a project imports `npm:<package>` for a package `[npm]` does not declare |
+| `B0086` | a `module` or `component` build depends on a published native library (#10640) |
 
 The full table is in Appendix B.
 
 ## What is not supported yet
 
-The tracked work is in issues #8117 (component shape) and #8118 (NPM). Today:
+The tracked work is in issues #8117 (component shape), #8118 (NPM) and #10640 (published libraries). Today:
 
+- a published (registry) library links into a plain wasm32 program only: a `--shape module` or `--shape component` build that depends on one fails with `B0086` (#10640). Depend on the library's sources by path instead;
 - an NPM import cannot return a `Promise`;
 - the filesystem is in memory only: nothing is read from or written to a real disk, and a `component` build uses the host's own WASI filesystem instead.
 

@@ -1,6 +1,6 @@
 # 76. Prebuilt native libraries
 
-_Status: **Specced in D1564; phases N-P0 to N-P2 implemented and N-P3 implemented** (§12; D1570); N-P4 (cross-compiled publishing) is started. The owner has
+_Status: **Specced in D1564; phases N-P0 to N-P4 implemented** (§12; D1570), except that a `--shape` build, a wasm32 module or component included, cannot consume a published library (`B0086`, #10640). The owner has
 decided that `--target native` consumes prebuilt Lyric libraries instead of
 compiling every registry dependency from source, and answered Q-NP-001 to
 Q-NP-009 (§11). The user-visible parts are the prebuilt stdlib of §12.3, `lyric build --lto`, and the dependency `features` and `define` keys; every `lyric publish` of a library that supports native publishes its satellites. The phases are §12. Extends docs/70 §9 (package interfaces)
@@ -123,8 +123,10 @@ triple (an N-P0 check, §12).
   the pinned major is not an ABI version bump, since the objects do not depend
   on it.
 - macOS: Apple's linker reads the bitcode Apple clang writes (§12.1), so
-  `--lto` uses the system linker there. A library's `llvm_major` is Apple
-  clang's numbering on macOS, not upstream LLVM's.
+  `--lto` uses the system linker there. `llvm_major` is the upstream LLVM
+  major on every host (D1586): Apple numbers its clang itself (Apple clang 17
+  is built on LLVM 19), so its versions are mapped before they are recorded or
+  compared.
 - **Size.** ThinLTO bitcode of six `lyric-rt` C files is 1.1 to 1.5 times their
   `-O2` object size (measured with clang 18). That is a proxy, not Lyric output,
   but it suggests a satellite of roughly 2.1 to 2.5 times the objects alone, per
@@ -322,7 +324,7 @@ satellite NuGet package per triple** (Q-NP-002). Maven is not involved.
   form.
 - **Triples.** All supported triples by default, narrowed by
   `[native] publish_triples` (Q-NP-009). The supported ones are those of §2.1; a `wasm32-wasip1` satellite is linked
-  into wasm32 executables, not the `module` or `component` shapes. A triple that cannot be built does not stop the publish at once:
+  into wasm32 executables, not the `module` or `component` shapes (`B0086`, #10640). A triple that cannot be built does not stop the publish at once:
   every triple is tried, and then `B0084` names each that failed, what it needs (a `clang` with its back end and
   `llvm-ar`; only objects are compiled, so no target SDK) and the `publish_triples` line that keeps the rest.
   Nothing is pushed. Any triple or variant that fails to
@@ -514,7 +516,9 @@ implemented.
   variant, then removes a satellite and alters one and expects each refusal.
   Records real satellite sizes.
 - **N-P4: every triple.** Cross-compiled publish; consumers on Linux, macOS,
-  Windows and wasm32-wasi (module and component shapes).
+  Windows and wasm32-wasi (module and component shapes). As built, wasm32
+  consumers are executables: a `module` or `component` build that depends on a
+  published library is `B0086`, open in #10640.
 - **Later:** debug information (with docs/63 B4), caller-side contract entry
   points.
 

@@ -2242,6 +2242,18 @@ pub func shapeArgBase(arg: in String): String {
   }
 }
 
+/// `B0086`: a shaped native build depends on the published libraries `names`, which link into executables only.
+func shapedSatelliteError(shape: in String, names: in List[String]): String {
+  var list = ""
+  for n in names {
+    list = if list.length == 0 { "'" + n + "'" } else { list + ", '" + n + "'" }
+  }
+  "error[B0086]: a --shape " + shape + " build cannot consume the published native " +
+    (if names.count == 1 { "library " } else { "libraries " }) +
+    list +
+    ", which link into executables only (#10640). Build an executable, or depend on the library's sources by path."
+}
+
 /// `--wit-out` and `--js-bindings` only mean something for `--shape component`
 /// (`N0021`), and the output path must not contain the `;` the shape argument
 /// separates its options with.
@@ -3328,7 +3340,7 @@ pub func buildProjectFromManifest(
     var satelliteLibs: List[NativeLibDecl] = newList()
     if hasSatelliteDeps(manifest, lockFile) {
       if shapeArgBase(wasmShape).length > 0 {
-        printErr(mfPath + ": published native libraries are linked into executables only")
+        printErr(mfPath + ": " + shapedSatelliteError(shapeArgBase(wasmShape), satelliteDepNames(manifest, lockFile)))
         return 1
       }
       val triple = if effTriple.length > 0 {
