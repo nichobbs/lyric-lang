@@ -311,8 +311,10 @@ test "the whole pipeline: a range-subtype index emits no bounds check, an Int in
     "func proven(a: in array[4, Int], s: in Slot): Int {\n  a[s]\n}\n" +
     "func checked(a: in array[4, Int], i: in Int): Int {\n  a[i]\n}\n" +
     "func literal(a: in array[4, Int]): Int {\n  a[3]\n}\n" +
-    "type Wide = Int range 0 ..= 9\n" + "func wide(a: in array[4, Int], w: in Wide): Int {\n  a[w]\n}\n" +
-    "type Big = ULong range 0 ..= 18446744073709551615u64\n" + "func big(a: in array[4, Int], b: in Big): Int {\n  a[b]\n}\n" +
+    "type Wide = Int range 0 ..= 9\n" +
+    "func wide(a: in array[4, Int], w: in Wide): Int {\n  a[w]\n}\n" +
+    "type Big = ULong range 0 ..= 18446744073709551615u64\n" +
+    "func big(a: in array[4, Int], b: in Big): Int {\n  a[b]\n}\n" +
     "func main(): Int {\n  proven([5, 6, 7, 8], Slot.from(2)) + checked([5, 6, 7, 8], 1) + literal([5, 6, 7, 8])\n}\n"
   val ll = fullPipelineLl(src)
   val provenBody = functionBody(ll, "T.proven")

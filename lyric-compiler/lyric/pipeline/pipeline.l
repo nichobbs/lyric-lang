@@ -5435,15 +5435,7 @@ func finishValueRecords(
     protectedOnly
   )
   val diags: List[Diagnostic] = newList()
-  checkValueRecordSpecs(
-    file0,
-    specs,
-    tcRes.symbols.valueTypeArgSites,
-    importedPkgs,
-    opts,
-    diags,
-    protectedOnly
-  )
+  checkValueRecordSpecs(file0, specs, tcRes.symbols.valueTypeArgSites, importedPkgs, opts, diags, protectedOnly)
   if gateTo(opts.sink, opts.pkgLabel, opts.filePaths, diags) {
     return None
   }
