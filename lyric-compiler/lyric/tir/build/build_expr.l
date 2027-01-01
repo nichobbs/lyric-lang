@@ -4111,6 +4111,17 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
               }
               case _ -> ()
             }
+            // An inherited interface clause reads a `Self` parameter at the interface, where the member's parameter
+            // has the implementing type: the read is the upcast (D1699).
+            if not tyEq(d.ty, ty) {
+              match upcastKind(env, d.ty, ty) {
+                case Some(k) -> {
+                  val inner = TExpr(id = freshNodeId(env), ty = d.ty, span = e.span, kind = XLocal(local = d.id))
+                  return Some(value = convertNode(env, inner, ty, k))
+                }
+                case None -> ()
+              }
+            }
             // A local bound to a host result the checker leaves unchecked (`val v = m.computeIfAbsent(..)`,
             // the host's `Object`) is read at the type its context wants (docs/01 section 2.11): the read
             // takes the same conversion the call would have.
@@ -11763,7 +11774,8 @@ func rejectUncarriedDefault(env: in BuildEnv, call: in Expr, calleeKey: in Strin
     env,
     call,
     "I0017",
-    "the package interface of `" + keyPackage(calleeKey) + "` carries no default for `" + name + "` of `" + keyWithoutParams(calleeKey) +
+    "the package interface of `" + keyPackage(calleeKey) + "` carries no default for `" + name + "` of `" +
+      keyWithoutParams(calleeKey) +
       "`; pass it explicitly, or rebuild and republish the library"
   )
 }
