@@ -307,27 +307,40 @@ interface Named {
   func name(self: in Self): String
 }
 
-record Dog { n: String }
+record Dog {
+  n: String
+}
 
 impl Named for Dog {
-  func name(self: in Dog): String { self.n }
+  func name(self: in Dog): String {
+    self.n
+  }
 }
 
 interface Greeter {
-  func greet[U](self: in Self, who: in U): String where U: Named
-  func shout[U](self: in Self, who: in U): String where U: Named { who.name() + "!" }
+  func greet[U](self: in Self, who: in U): String
+    where U: Named
+  func shout[U](self: in Self, who: in U): String
+    where U: Named
+  {
+    who.name() + "!"
+  }
 }
 
 record Hi {
   p: String
 
-  func own[U](self: in Hi, who: in U): String where U: Named {
+  func own[U](self: in Hi, who: in U): String
+    where U: Named
+  {
     self.p + who.name()
   }
 }
 
 impl Greeter for Hi {
-  func greet[V](self: in Hi, who: in V): String { self.p + who.name() }
+  func greet[V](self: in Hi, who: in V): String {
+    self.p + who.name()
+  }
 }
 
 test "a record method calls its where bound's method" {
