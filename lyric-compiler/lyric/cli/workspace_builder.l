@@ -1268,7 +1268,14 @@ func targetIsNative(target: in Emitter.CompileTarget): Bool {
 /// builds Lyric dependencies from source, so only a local one qualifies.
 pub func nativeUnsupportedDepMessage(depName: in String, kind: in String): String {
   "build: dependency '" + depName + "' is a " + kind +
-    " dependency; --target native compiles Lyric dependencies from source and supports only path = \"...\" and workspace = true dependencies"
+    " dependency; --target native compiles Lyric dependencies from source" +
+    (
+      if kind == "registry" {
+        " and links a published library only from a satellite `lyric restore --target native` recorded"
+      } else {
+        ", and `lyric restore` has not checked this one out"
+      }
+    )
 }
 
 /// The `[native.libs]` of every path and workspace dependency the manifest in

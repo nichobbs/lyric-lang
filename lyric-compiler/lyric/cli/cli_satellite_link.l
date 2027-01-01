@@ -10,12 +10,68 @@ import Std.Path as Path
 import Std.Errors
 import Lyric.Manifest as Mf
 import Lyric.Lockfile as LF
+import Lyric.Workspace as Ws
 import Lyric.Satellites as Sat
 
 // A registry package a project reaches, directly or through another registry package.
 record RegistryPackage {
   name: String
   version: String
+}
+
+// `manifest` with the registry dependencies of the workspace, path and git dependencies it reaches added to its own:
+// a native build compiles those from source and links their published libraries from satellites like its own.  The
+// manifest's own declaration of a package wins; two versions reached only through source dependencies are B0076.
+// A project that cannot target native is returned as it is.
+func withSourceRegistryDeps(manifest: in Mf.Manifest, mfDir: in String): Result[Mf.Manifest, String] {
+  if not Mf.packageSupportsTarget(manifest.packageSection, "native") {
+    return Ok(value = manifest)
+  }
+  val deps: List[Mf.DependencyEntry] = newList()
+  val declared: Map[String, Bool] = newMap()
+  val versions: Map[String, String] = newMap()
+  for dep in manifest.deps {
+    deps.add(dep)
+    declared[dep.name.toLower()] = true
+  }
+  val wsCtx: Option[Ws.WorkspaceContext] = Ws.findWorkspaceRoot(mfDir)
+  val lf = lockFileOf(mfDir, wsCtx)
+  val visited: List[String] = newList()
+  visited.add(canonicalDir(mfDir))
+  val queue: List[String] = newList()
+  enqueueLocalDeps(manifest, mfDir, wsCtx, lf, visited, queue)
+  var qi = 0
+  while qi < queue.count {
+    val depDir = queue[qi]
+    qi += 1
+    // A generator is built and run, not compiled into this build (D150).
+    if isGeneratorDep(depDir) {
+      continue
+    }
+    val depMf = match manifestAt(depDir) { case Some(m) -> m; case None -> continue }
+    for dep in depMf.deps {
+      match dep.source {
+        case Registry(v) -> {
+          val key = dep.name.toLower()
+          if declared.containsKey(key) {
+            continue
+          }
+          if not versions.containsKey(key) {
+            versions[key] = v
+            deps.add(dep)
+          } else if versions[key] != v {
+            return Err(
+              error = "error[B0076]: '" + dep.name + "' is depended on at both " + versions[key] + " and " + v +
+                "; declare it in [dependencies] to choose one"
+            )
+          }
+        }
+        case _ -> ()
+      }
+    }
+    enqueueLocalDeps(depMf, depDir, wsCtx, lf, visited, queue)
+  }
+  Ok(value = manifest.copy(deps = deps))
 }
 
 // The registry dependencies of `manifest` and, through the `.nuspec` of each restored one, theirs.  A version the

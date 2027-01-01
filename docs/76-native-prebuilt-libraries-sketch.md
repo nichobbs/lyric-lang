@@ -350,7 +350,9 @@ and the build is not byte-identical), step 3 fails and the publisher bumps the
 version; NuGet versions are immutable. A published set can later be checked with
 `lyric publish --verify`.
 
-`lyric restore`, for each registry dependency of a native build:
+`lyric restore`, for each registry dependency of a native build, one declared by a
+path or workspace dependency included (the project's own declaration of a package
+chooses its version; otherwise two versions are `B0076`):
 
 1. reads `satellites.toml` from the main package. A package whose `targets`
    include native but has no index is an error;

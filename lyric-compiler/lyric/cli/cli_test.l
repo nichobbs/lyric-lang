@@ -2293,7 +2293,14 @@ func cmdTestManifest(
   var satelliteLibs: List[NativeLibDecl] = newList()
   if targetNative {
     val lockFile = lockFileOf(mfDir, wsCtxOpt)
-    if hasSatelliteDeps(manifest, lockFile) {
+    val linked = match withSourceRegistryDeps(manifest, mfDir) {
+      case Ok(m) -> m
+      case Err(why) -> {
+        printErr(mfPath + ": " + why)
+        return 1
+      }
+    }
+    if hasSatelliteDeps(linked, lockFile) {
       val satelliteBuild = SatelliteBuild(
         triple = LlvmBridge.hostSatelliteTriple(),
         profile = "debug",
@@ -2303,7 +2310,7 @@ func cmdTestManifest(
         noDefaultFeatures = noDefaultFeatures,
         requirements = requirements
       )
-      val link = match prepareSatellites(manifest, lockFile, satelliteBuild) {
+      val link = match prepareSatellites(linked, lockFile, satelliteBuild) {
         case Ok(l) -> l
         case Err(why) -> {
           printErr(mfPath + ": " + why)

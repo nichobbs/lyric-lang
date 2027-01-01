@@ -547,6 +547,8 @@ func lockNeedsRestore(mfPath: in String, manifest: in Mf.Manifest): Bool {
     return false
   }
   val mfDir = Path.dirname(mfPath)
+  // A restore reports a conflict among them; until then the lock is out of date.
+  val linked = match withSourceRegistryDeps(manifest, mfDir) { case Ok(m) -> m; case Err(_) -> return true }
   val lockPath = match Ws.findWorkspaceRoot(mfDir) {
     case Some(ctx) -> Path.join(ctx.rootDir, "lyric.lock")
     case None -> Path.join(mfDir, "lyric.lock")
@@ -559,8 +561,8 @@ func lockNeedsRestore(mfPath: in String, manifest: in Mf.Manifest): Bool {
     case Ok(text) -> match LF.parseLockFile(text) { case Err(_) -> return true; case Ok(clf) -> clf }
   }
   var di = 0
-  while di < manifest.deps.count {
-    val dep = manifest.deps[di]
+  while di < linked.deps.count {
+    val dep = linked.deps[di]
     di += 1
     match LF.findPackage(lf, dep.name) {
       case None -> return true   // declared dependency not in the lock → stale
