@@ -16,7 +16,11 @@ Refs: #10393, D1600, D1666 (docs/70 10.2)
 4. Where a standard-library package's declarations are read from source but its code is already compiled (a source
    checkout on `--target dotnet`), the names of its entry points are taken from those declarations.
 
+5. The standard library's generic functions with `requires:` are instantiated from source in the program, so they are
+   split into an entry and a body like the program's own functions and are checked at the caller. The via-TIR e2e
+   function censuses count those entry instances.
+
 ## Limits
 
-Calls with `inout` or `out` arguments, record methods and generic functions of a built library keep the callee-side
-check (#10393).
+Calls with `inout` or `out` arguments, record methods and generic functions of a built library other than the
+standard library keep the callee-side check (#10393).
