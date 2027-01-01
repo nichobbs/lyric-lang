@@ -88,7 +88,6 @@ func casePayloadSort(s: in Sort, declared: in Map[String, Bool]): Bool {
     case SInt -> true
     case SBitVec(_) -> true
     // `==` on a datatype holding a float stays unmodelled (`equalityModelledSort`).
-    case SFloat32 -> true
     case SFloat64 -> true
     case SString -> true
     case SDatatype(n, args) -> args.count == 0 and declared.containsKey(n)

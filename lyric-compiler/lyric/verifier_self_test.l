@@ -2755,7 +2755,7 @@ test "a call of a function that is not @pure is a value of its own (#8109)" {
   )
   // A `@pure` callee whose body the verifier cannot translate is still one
   // value per argument list; its body is simply not assumed.
-  val level = "union Tier {\n  case Low(w: Double)\n  case High(w: Double)\n}\n@pure\nfunc level(t: in Tier): Int {\n  match t {\n" +
+  val level = "union Tier {\n  case Low(w: Float)\n  case High(w: Float)\n}\n@pure\nfunc level(t: in Tier): Int {\n  match t {\n" +
     "    case Low(_) -> 1\n    case High(_) -> 2\n  }\n}\n"
   assertDischarged(
     level +
@@ -3517,7 +3517,7 @@ test "a bare enum or union case is a case, never a binding (#8230)" {
   )
   // A union whose cases are not modelled keeps the match unknown.
   assertUnmodelledMatch(
-    "union Opt {\n  case Has(v: Double)\n  case Nothing\n  case Other\n}\n" +
+    "union Opt {\n  case Has(v: Float)\n  case Nothing\n  case Other\n}\n" +
       "func f(o: in Opt): Bool\n  ensures: result\n{\n  match o {\n    case Has(_) -> true\n    case Nothing -> true\n    case Other -> false\n  }\n}\n",
     "unmodelled-constructor-and-bare-cases"
   )
@@ -3546,7 +3546,7 @@ test "a bare name matched against a type another file declares fails closed (#82
 }
 
 test "a match whose value no obligation needs is not an error (#8230)" {
-  val color = "union Color {\n  case R(w: Double)\n  case G(w: Double)\n}\n"
+  val color = "union Color {\n  case R(w: Float)\n  case G(w: Float)\n}\n"
   val s = provePkg(
     color + "func label(c: in Color): Int {\n  match c {\n    case R(_) -> 1\n    case G(_) -> 2\n  }\n}\n"
   )
@@ -3843,7 +3843,7 @@ test "an impl inherits the clauses of an interface another package declares (#82
 }
 
 test "a goal that needs the body of a @pure callee with an unmodelled match is V0027 (#8230)" {
-  val shape = "union Shape {\n  case Circle(r: Double)\n  case Square(s: Double)\n}\n@pure\nfunc pick(s: in Shape): Int {\n  match s {\n    case Circle(_) -> 1\n    case Square(_) -> 2\n  }\n}\n"
+  val shape = "union Shape {\n  case Circle(r: Float)\n  case Square(s: Float)\n}\n@pure\nfunc pick(s: in Shape): Int {\n  match s {\n    case Circle(_) -> 1\n    case Square(_) -> 2\n  }\n}\n"
   val s = provePkg(shape + "func a(s: in Shape): Int\n  ensures: result == 1\n{\n  pick(s)\n}\n")
   assertTrue(summaryHasErrorCode(s, "V0027"), "pure-callee: V0027")
   assertTrue(not summaryHasCounterexample(s), "pure-callee: no counterexample")
@@ -4966,4 +4966,51 @@ test "an unsafe block assumes what follows from its own bindings and assignments
     "func f(n: in Int): Int\n  ensures: result >= 10\n{\n  unsafe {\n    assert(n >= 0)\n  }\n  n\n}\n"
   )
   assertTrue(summaryHasCounterexample(tooWeak), "an assumption does not prove more than it says")
+}
+
+test "a floating-point payload is modelled, and == on its union is not (#10592)" {
+  val shape = "union Shape {\n  case Circle(r: Double)\n  case Empty\n}\n"
+  assertDischarged(
+    shape +
+      "func f(): Int\n  ensures: result == 2\n{\n  match Shape.Circle(1.5) {\n    case Circle(1.5) -> 2\n    case Circle(_) -> 3\n    case Empty -> 4\n  }\n}\n",
+    "float-payload-literal"
+  )
+  assertRefuted(
+    shape +
+      "func f(): Int\n  ensures: result == 4\n{\n  match Shape.Circle(1.5) {\n    case Circle(_) -> 3\n    case Empty -> 4\n  }\n}\n",
+    "float-payload-refuted"
+  )
+  assertUntranslatable(
+    shape + "func f(a: in Shape): Bool\n  ensures: result\n{\n  a == a\n}\n",
+    "float-payload-equality"
+  )
+}
+
+test "a value-record payload is modelled; a mutable one is not (#10592)" {
+  // `Holder` is declared before `Inner`, which the solver must see first.  A payload binding needs the
+  // package scope, so the verifier knows `h` is no case.
+  val decls = "union Shape {\n  case Box(h: Holder)\n  case Empty\n}\nrecord Holder {\n  inner: Inner\n}\nrecord Inner {\n  y: Int\n}\n"
+  val noSiblings: List[String] = newList()
+  val s = proveSourceInScope(
+    "@proof_required\npackage U\n" + decls +
+      "func f(n: in Int): Int\n  ensures: result == n\n{\n  match Shape.Box(h = Holder(inner = Inner(y = n))) {\n    case Box(h) -> h.inner.y\n    case Empty -> n\n  }\n}\n",
+    false,
+    packageScopeOf(noSiblings)
+  )
+  assertTrue(summaryTotalCount(s) > 0, "record-payload: goals generated")
+  assertTrue(not summaryHasErrorDiag(s), "record-payload: no error diagnostics" + diagnosticMessages(s))
+  assertTrue(not summaryHasFailure(s), "record-payload: every goal discharged")
+  assertUnmodelledMatch(
+    "record Cell {\n  var v: Int\n}\nunion U {\n  case A(c: Cell)\n  case B\n}\n" +
+      "func f(u: in U): Bool\n  ensures: result\n{\n  match u {\n    case A(_) -> true\n    case B -> true\n  }\n}\n",
+    "mutable-record-payload"
+  )
+}
+
+test "a record declared before one of its field's type is a well-formed query (#10592)" {
+  assertDischarged(
+    "record A {\n  b: B\n}\nrecord B {\n  x: Int\n}\n" +
+      "func f(a: in A): Int\n  requires: a.b.x == 1\n  ensures: result == 1\n{\n  a.b.x\n}\n",
+    "record-order"
+  )
 }
