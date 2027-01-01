@@ -3079,9 +3079,7 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, targs: in List[Ty]):
       }
       // A `Unit` value with no global has no storage: its read is the literal (#10670).
       match e.ty {
-        case TPrim(k) -> if k == TPUnit {
-          return unitVal()
-        }
+        case TPrim(k) -> if k == TPUnit { return unitVal() }
         case _ -> ()
       }
       if not listContainsInt(c.env.needGlobals, sym.id) {

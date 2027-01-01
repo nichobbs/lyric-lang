@@ -11752,10 +11752,7 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in List[Ty
   // has a static field is still read, so the class that initialises it runs, and the read is dropped.
   if isUnitTy(e.ty) {
     match c.env.externOf(sym.id) {
-      case ExGlobal(_, inl, tok, _) -> if not inl {
-        emit(c, MLdsfld(fieldToken = tok))
-        emit(c, MPop)
-      }
+      case ExGlobal(_, inl, tok, _) -> if not inl { emit(c, MLdsfld(fieldToken = tok)); emit(c, MPop) }
       case _ -> ()
     }
     return

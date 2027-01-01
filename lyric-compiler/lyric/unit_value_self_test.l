@@ -305,8 +305,11 @@ test "a Unit value renders as ()" {
 
 // -- module-level Unit values (#10670) -----------------------------------------
 val unitLiteral: Unit = ()
+
 val unitAlias: Unit = unitLiteral
+
 val unitCalled: Unit = effect()
+
 val unitFromCalled: Unit = unitCalled
 
 test "a module Unit value can be read, copied and passed" {

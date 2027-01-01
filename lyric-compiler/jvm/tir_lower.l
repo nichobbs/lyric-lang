@@ -9158,9 +9158,7 @@ func lowerGlobalRead(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in Lis
   }
   // `()` needs no storage: a read of a `Unit` module value pushes nothing, as the literal does (#10670).
   match e.ty {
-    case TPrim(k) -> if k == TPUnit {
-      return
-    }
+    case TPrim(k) -> if k == TPUnit { return }
     case _ -> ()
   }
   // A function of another package of the bundle, used as a value (`ListLogic.update`), has no function entry in this unit; its key has a
