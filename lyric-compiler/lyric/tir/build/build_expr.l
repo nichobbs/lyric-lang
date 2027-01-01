@@ -2060,10 +2060,7 @@ func propagateOperandTy(env: in BuildEnv, inner: in Expr, yielded: in Ty): Optio
     case Some(t) -> return Some(value = t)
     case None -> ()
   }
-  val op = match mapGet(env.ctx.tbl.openPropagateOperands, inner.nodeId) {
-    case Some(o) -> o
-    case None -> return None
-  }
+  val op = match mapGet(env.ctx.tbl.openPropagateOperands, inner.nodeId) { case Some(o) -> o; case None -> return None }
   val fb = match tyOfType(env.ctx, op) { case Ok(t) -> t; case Err(_) -> return None }
   val sym = match fb { case TNamed(s, _) -> s; case _ -> return None }
   val args = match fb { case TNamed(_, a) -> a; case _ -> return None }

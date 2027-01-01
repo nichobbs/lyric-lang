@@ -16147,7 +16147,12 @@ func bindOpenTuplePatternAt(
 // owned by `key` and with each child at its position below `path`.  "" when
 // nothing open is at or under `path`.
 func openSiteAtPath(
-  tbl: in SymbolTable, key: in Int, site: in OpenBindingSite, sp: in Span, patNode: in Int, path: in List[Int]
+  tbl: in SymbolTable,
+  key: in Int,
+  site: in OpenBindingSite,
+  sp: in Span,
+  patNode: in Int,
+  path: in List[Int],
 ): Int {
   val subKeys: List[Int] = newList()
   val subPaths: List[List[Int]] = newList()
