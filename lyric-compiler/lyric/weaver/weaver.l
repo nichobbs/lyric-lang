@@ -5039,9 +5039,7 @@ func buildBModeCallSite(
           case Some(e) -> e
           case None -> {
             addWeaveDiagOnce(weaveDiags, WDConfigNoDefault, aspect.name, fn.name, f.name, fn.span)
-            mkPanicCall(
-              at, "config '" + f.name + "' has no default value and its type is not read from the environment"
-            )
+            mkPanicCall(at, "config '" + f.name + "' has no default value and its type is not read from the environment")
           }
         }
         cfgFields.add(mkNamedArg(at, f.name, valExpr))
