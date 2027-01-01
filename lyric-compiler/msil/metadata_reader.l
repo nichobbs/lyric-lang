@@ -3631,6 +3631,8 @@ pub func decodeExternMethodSig(
 // compatible match never ties (and loses by table order to) a same-arity
 // sibling overload that takes the declaring/method type's own bare VAR.
 // Value-type and primitive mismatches remain -1.
+// An array argument into a `System.Array` parameter (`Buffer.GetByte`) is also
+// admitted, as a last resort over a whole parameter list (`noArrayUpcastRank`).
 pub func scoreSigTypeLenient(arg: in SigType, param: in SigType): Int {
   val s = scoreSigType(arg, param)
   if s >= 0 {
@@ -3642,10 +3644,7 @@ pub func scoreSigTypeLenient(arg: in SigType, param: in SigType): Int {
       // reference parameter as an implicit upcast.
       val argIsObject = match arg { case STPrim(b) -> b == 0x1C; case _ -> false }
       val argIsRefNamed = match arg { case STNamed(_, vt) -> not vt; case _ -> false }
-      // An array is a `System.Array` (and an `object`).
-      val argIsArray = match arg { case STSzArray(_) -> true; case _ -> false }
-      val paramTakesArray = match param { case STNamed(n, _) -> n == "System.Array"; case _ -> false }
-      if argIsObject or argIsRefNamed or argIsArray and paramTakesArray {
+      if argIsObject or argIsRefNamed or isArrayUpcast(arg, param) {
         2
       } else {
         0 - 1
@@ -3656,6 +3655,19 @@ pub func scoreSigTypeLenient(arg: in SigType, param: in SigType): Int {
   }
 }
 
+/// An array passed where `System.Array` is declared.
+func isArrayUpcast(arg: in SigType, param: in SigType): Bool {
+  match (arg, param) {
+    case (STSzArray(_), STNamed(n, _)) -> n == "System.Array"
+    case _ -> false
+  }
+}
+
+// Added to a parameter list's total when it needs no array upcast, so that an
+// overload taking the array's own type (`Array.Reverse<T>(T[])`) is always
+// preferred to one taking `System.Array`, whatever their per-parameter sums.
+val noArrayUpcastRank: Int = 1000
+
 // Sum of per-parameter lenient scores, or -1 on arity mismatch / any
 // incompatible parameter.  The lenient counterpart of `scoreParams`.
 pub func scoreParamsLenient(argTypes: in List[SigType], params: in List[SigType]): Int {
@@ -3663,6 +3675,7 @@ pub func scoreParamsLenient(argTypes: in List[SigType], params: in List[SigType]
     return 0 - 1
   }
   var total = 0
+  var upcast = false
   var i = 0
   while i < argTypes.count {
     val s = scoreSigTypeLenient(argTypes[i], params[i])
@@ -3670,9 +3683,14 @@ pub func scoreParamsLenient(argTypes: in List[SigType], params: in List[SigType]
       return 0 - 1
     }
     total = total + s
+    upcast = upcast or isArrayUpcast(argTypes[i], params[i])
     i = i + 1
   }
-  total
+  if upcast {
+    total
+  } else {
+    total + noArrayUpcastRank
+  }
 }
 
 // Score `argTypes` against the leading `argTypes.count` of `params` (which may be
@@ -3684,6 +3702,7 @@ func scoreParamsPrefix(argTypes: in List[SigType], params: in List[SigType]): In
     return 0 - 1
   }
   var total = 0
+  var upcast = false
   var i = 0
   while i < argTypes.count {
     val s = scoreSigTypeLenient(argTypes[i], params[i])
@@ -3691,9 +3710,14 @@ func scoreParamsPrefix(argTypes: in List[SigType], params: in List[SigType]): In
       return 0 - 1
     }
     total = total + s
+    upcast = upcast or isArrayUpcast(argTypes[i], params[i])
     i = i + 1
   }
-  total
+  if upcast {
+    total
+  } else {
+    total + noArrayUpcastRank
+  }
 }
 
 // True iff the param with 1-based `seq` on the method whose Param rows span
