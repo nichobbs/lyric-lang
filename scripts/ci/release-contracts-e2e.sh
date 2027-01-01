@@ -1286,6 +1286,7 @@ pub interface Lift {
 
   func up(self: in Self, level: in Int): Int
     requires: level > base()
+    ensures: forall (k: Int) where k > level { k > base() }
 
   func join(self: in Self, other: in Self): Int
     requires: other.base() > 0
@@ -1372,6 +1373,8 @@ EOF2
 done
 
 # The sibling-call and `Self`-parameter entries of a built library are read from its interface too (#10393, D1699).
+# `up` also carries a quantified clause reading `self`: the consumer places it beside the bound variable, and the
+# TIR verifier checks the result.
 upline=$(grep -n "requires: level > base()" "$work/iface-dep/lib/src/iface.l" | cut -d: -f1)
 joinline=$(grep -n "requires: other.base() > 0" "$work/iface-dep/lib/src/iface.l" | cut -d: -f1)
 for probe in up join; do
@@ -1417,7 +1420,7 @@ EOF2
   for target in "${targets[@]}"; do
     rm -rf "$work/iface-dep/app/bin"
     if ! { "$lyric_bin" build --manifest "$work/iface-dep/lib/lyric.toml" &&
-      "$lyric_bin" build --manifest "$work/iface-dep/app/lyric.toml" --target "$target"; } >"$work/build.log" 2>&1; then
+      LYRIC_VERIFY_IR=1 "$lyric_bin" build --manifest "$work/iface-dep/app/lyric.toml" --target "$target"; } >"$work/build.log" 2>&1; then
       echo "::error::$probe built-library build failed on --target $target" >&2
       cat "$work/build.log" >&2
       fail=1

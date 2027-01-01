@@ -152,7 +152,8 @@ func namesParam(params: in List[Param], name: in String): Bool {
 }
 
 // Whether `e` is a construct that can bind a name a sibling call's rewrite cannot see past: a binder of a member's
-// name in a lambda or quantifier, or a `match` or a block, whose bindings are not inspected.
+// name in a lambda or quantifier, or a `match` or a block, whose bindings are not inspected. The last two could be
+// narrowed to the names they actually bind; until then such a clause stays callee-checked.
 func mayShadowMember(e: in Expr, members: in List[String]): Bool {
   match e.kind {
     case ELambda(ps, _) -> {

@@ -634,8 +634,12 @@ callee-checked, since the caller cannot know the implementation.
 
 The interface entry is extended to `Self` parameters (typed as the interface) and bare sibling calls (rewritten
 to calls on the receiver), both implemented, and to generic interfaces and method type parameters (a generic
-entry), not yet implemented. Direct `impl` calls are not yet implemented. Protected-type
-members stay callee-checked: a clause that reads protected state must run under the lock and its barriers.
+entry), not yet implemented. Protected-type members stay callee-checked: a clause that reads protected state must
+run under the lock and its barriers.
+
+Direct `impl` calls check the interface's clauses (`collectImplMethods` and `rewriteImplCall` in
+`Lyric.Tir.Callsite`). The entry for the clauses an `impl` adds is not yet implemented, so those stay
+callee-checked, as do generic `impl`s and `impl`s that come from a built library.
 
 ### 10.3 Static checks
 
