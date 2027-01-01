@@ -1048,6 +1048,12 @@ func jvmBundleTirUnits(
   for info in mono.instances {
     origins.add(info.inst.id, info.origin.id)
   }
+  val ifaceMethodInsts: Map[Int, Bool] = newMap()
+  for row in mono.implMethodInsts {
+    if not ifaceMethodInsts.containsKey(row.fn.id) {
+      ifaceMethodInsts.add(row.fn.id, true)
+    }
+  }
   val typeInsts = if hasInstances { typeInstancesOf(interner, mono, erased, own) } else { newList() }
   recordInstanceLinkage(interner, mono, erased, hasInstances, typeInsts)
   val instanceKeys: List[String] = newList()
@@ -1089,6 +1095,7 @@ func jvmBundleTirUnits(
       erased[i].pkg.name,
       TirLower.TirUnitInput(
         origins = origins,
+        ifaceMethodInsts = ifaceMethodInsts,
         pkg = unit.pkg,
         names = unitNames,
         census = census,

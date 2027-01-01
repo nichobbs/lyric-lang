@@ -276,6 +276,9 @@ pub record TirUnitInput {
   layoutPolicy: Bool = false
   /// The generic each instance was made from, by the instance's symbol id.
   origins: Map[Int, Int] = newMap()
+  /// The instances of `impl` methods with type parameters of their own that `Tir.Mono` made for calls through an
+  /// interface, by symbol id.
+  ifaceMethodInsts: Map[Int, Bool] = newMap()
 }
 
 /// A record type `Tir.Mono` made at a layout-divergent argument (`App::Box[uint]`, D1525): its entry, its instance key and the unit
@@ -659,7 +662,8 @@ pub func buildTirLowerEnv(unit: in TirUnitInput, pkgPath: in String, lookups: in
     }
   }
   for id in mapKeys(unit.names) {
-    if instanceIds.containsKey(id) {
+    // `ifaceMethodInsts` covers a member with type parameters of its own that another package's unit declares.
+    if instanceIds.containsKey(id) or unit.ifaceMethodInsts.containsKey(id) {
       continue
     }
     match mapGet(unit.names, id) {

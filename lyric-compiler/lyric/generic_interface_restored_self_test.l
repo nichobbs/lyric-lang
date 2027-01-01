@@ -56,7 +56,7 @@ func libSource(): String {
 }
 
 func appSource(): String {
-  "package App\nimport HLib\nimport Std.Core\nimport Std.Collections\nref record IntBox { var v: Int }\nimpl Holder[Int] for IntBox {\n  func get(self: in IntBox): Int = self.v\n  func put(self: in IntBox, x: in Int): Unit { self.v = x }\n}\nref record Box[T] { var v: T }\nimpl[T] Holder[T] for Box[T] {\n  func get(self: in Box[T]): T = self.v\n  func put(self: in Box[T], x: in T): Unit { self.v = x }\n}\nfunc bump(h: in Holder[Int]): Int {\n  h.put(h.get() + 1)\n  h.get()\n}\nfunc main(): Int {\n  val b = IntBox(v = 3)\n  println(toString(readIt(b)))\n  println(toString(bump(b)))\n  val g = Box(v = 10)\n  println(toString(bump(g)))\n  val m: Maker = maker()\n  println(toString(m.many(7)[0]))\n  println(toString(m.wrap(9).unwrapOr(0)))\n  0\n}\n"
+  "package App\nimport HLib\nimport Std.Core\nimport Std.Collections\nref record IntBox { var v: Int }\nimpl Holder[Int] for IntBox {\n  func get(self: in IntBox): Int = self.v\n  func put(self: in IntBox, x: in Int): Unit { self.v = x }\n}\nref record Box[T] { var v: T }\nimpl[T] Holder[T] for Box[T] {\n  func get(self: in Box[T]): T = self.v\n  func put(self: in Box[T], x: in T): Unit { self.v = x }\n}\nfunc bump(h: in Holder[Int]): Int {\n  h.put(h.get() + 1)\n  h.get()\n}\nfunc main(): Int {\n  val b = IntBox(v = 3)\n  println(toString(readIt(b)))\n  println(toString(bump(b)))\n  val g = Box(v = 10)\n  println(toString(bump(g)))\n  val m: Maker = maker()\n  println(toString(m.many(7)[0]))\n  println(toString(m.wrap(9).unwrapOr(0)))\n  println(Plain(n = 2).wrap(\"d\").unwrapOr(\"?\"))\n  0\n}\n"
 }
 
 func runFor(target: in String): Capture.CaptureResult {
@@ -94,7 +94,10 @@ func runFor(target: in String): Capture.CaptureResult {
 func expectOutput(target: in String): Unit {
   val r = runFor(target)
   assertEqualInt(r.exitCode, 0, "the consumer runs on " + target + ":\n" + r.stderr)
-  assertTrue(Str.contains(r.stdout, "3\n4\n11\n7\n9\n"), "the consumer's output on " + target + ", got:\n" + r.stdout)
+  assertTrue(
+    Str.contains(r.stdout, "3\n4\n11\n7\n9\nd\n"),
+    "the consumer's output on " + target + ", got:\n" + r.stdout
+  )
 }
 
 test "a generic interface of another package is implemented and called on dotnet" {
