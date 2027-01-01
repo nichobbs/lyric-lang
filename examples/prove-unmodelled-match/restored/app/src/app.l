@@ -1,8 +1,8 @@
-//! `HttpError` here is the dependency's, restored as a compiled assembly
-//! whose declarations the verifier does not read; the standard library's
-//! union of that name, which it does read, says nothing about it.  So the
-//! bare `Zap` and `Zop` may be cases, the arms are not modelled, and the
-//! postcondition (false for `Zop`) is not proved (#8230).
+//! `HttpError` here is the dependency's, restored as a compiled assembly.
+//! The standard library's union of that name says nothing about it, and the
+//! dependency's has a `Double` payload, which the verifier does not model.
+//! So the arms are not modelled and the postcondition (false for `Zop`) is
+//! not proved (#8230).
 @proof_required
 package App
 
@@ -12,7 +12,7 @@ pub func f(e: in HttpError): Bool
   ensures: result
 {
   match e {
-    case Zap -> true
+    case Zap(_) -> true
     case Zop -> false
   }
 }
