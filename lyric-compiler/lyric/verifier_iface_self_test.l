@@ -888,6 +888,22 @@ func recordLibSource(): String {
     "pub func top(h: Holder): Int\n  requires: h.acct.balance > 0\n{\n  h.acct.balance\n}\n"
 }
 
+// `proveWithSources` with the prelude's `Option` and `Result` read too, so every case in scope is known and a `match`
+// binding of a record payload is a binding.
+func proveWithSourcesAndCore(sources: in List[String], body: in String): ProofSummary {
+  val core: List[String] = newList()
+  core.add(
+    "package Std.Core\npub union Option[T] {\n  case Some(value: T)\n  case None\n}\n" +
+      "pub union Result[T, E] {\n  case Ok(value: T)\n  case Err(error: E)\n}\n"
+  )
+  val imports = importScopeWithPackage(importScopeWithSources(emptyImportScope(), sources), "Std.Core", core)
+  proveSourceInScope(
+    "@proof_required\npackage U\nimport Lib\n" + body,
+    false,
+    withImportScope(packageScopeOf(newList()), imports)
+  )
+}
+
 func proveWithSources(sources: in List[String], body: in String): ProofSummary {
   val sc = withImportScope(packageScopeOf(newList()), importScopeWithSources(emptyImportScope(), sources))
   proveSourceInScope("@proof_required\npackage U\nimport Lib\n" + body, false, sc)
@@ -1274,6 +1290,34 @@ test "a match over an imported union's cases is modelled (#10592)" {
   val literal = "func f(s: in Shape): Int\n  requires: s == Shape.Circle(2)\n  ensures: result == 1\n{\n" +
     "  match s {\n    case Circle(2) -> 1\n    case _ -> 0\n  }\n}\n"
   assertTrue(proved(proveWithSources(sources, literal)), "a payload literal")
+}
+
+test "an imported contract over a generic union is read at its type arguments (#10592)" {
+  val sources: List[String] = newList()
+  sources.add(
+    "@proof_required\npackage Lib\n\npub union Opt[T] {\n  case Has(v: T)\n  case Nothing\n}\n\n" +
+      "pub func wrap(n: Int): Opt[Int]\n  ensures: match result { case Has(v) -> v == n case Nothing -> false }\n{\n  Opt.Has(n)\n}\n"
+  )
+  val unwrap = "func unwrap(x: in Int): Int\n  ensures: result == x\n{\n" +
+    "  match wrap(x) {\n    case Has(v) -> v\n    case Nothing -> 0\n  }\n}\n"
+  assertTrue(proved(proveWithSources(sources, unwrap)), "the imported postcondition fixes the payload")
+  val wrong = "func unwrap(x: in Int): Int\n  ensures: result == x + 1\n{\n" +
+    "  match wrap(x) {\n    case Has(v) -> v\n    case Nothing -> 0\n  }\n}\n"
+  assertTrue(summaryHasCounterexample(proveWithSources(sources, wrong)), "and refutes another")
+}
+
+test "an imported contract's `match` bindings, and members of one, are not read as cases (#10592)" {
+  val sources: List[String] = newList()
+  sources.add(
+    "@proof_required\npackage Lib\n\npub record Point {\n  x: Int\n}\n\npub union Opt {\n  case Has(p: Point)\n  case Nothing\n}\n\n" +
+      "pub func wrap(n: Int): Opt\n  ensures: match result { case Has(q) -> q.x == n case Nothing -> false }\n{\n  Opt.Has(Point(x = n))\n}\n"
+  )
+  val unwrap = "func unwrap(x: in Int): Int\n  ensures: result == x\n{\n" +
+    "  match wrap(x) {\n    case Has(p) -> p.x\n    case Nothing -> 0\n  }\n}\n"
+  assertTrue(proved(proveWithSourcesAndCore(sources, unwrap)), "the imported postcondition fixes the payload's field")
+  val wrong = "func unwrap(x: in Int): Int\n  ensures: result == x + 1\n{\n" +
+    "  match wrap(x) {\n    case Has(p) -> p.x\n    case Nothing -> 0\n  }\n}\n"
+  assertTrue(summaryHasCounterexample(proveWithSourcesAndCore(sources, wrong)), "and refutes another")
 }
 
 test "a case written with its package or alias is the case (#10592)" {
