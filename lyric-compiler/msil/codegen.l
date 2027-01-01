@@ -22765,7 +22765,11 @@ func recordOverrideNamesMsil(decl: in RecordDecl, anns: in List[Annotation]): Li
 
 /// Registers the tokens of the record's synthesised overrides from MethodDef row `firstRow`; returns the next free row.
 func reserveRecordOverrideRowsMsil(
-  cctx: in CodegenCtx, className: in String, decl: in RecordDecl, anns: in List[Annotation], firstRow: in Int
+  cctx: in CodegenCtx,
+  className: in String,
+  decl: in RecordDecl,
+  anns: in List[Annotation],
+  firstRow: in Int,
 ): Int {
   var row = firstRow
   for name in recordOverrideNamesMsil(decl, anns) {
