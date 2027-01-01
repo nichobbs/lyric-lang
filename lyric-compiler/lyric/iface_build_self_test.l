@@ -884,11 +884,7 @@ test "a record method and a dot-named function of one signature have their own k
     "P::Acc::scaled(_,_)(self: in P::Acc, k: in Int = {7 : Int}): Int",
     "the record method keeps its key and default"
   )
-  has(
-    dump,
-    "P::Acc::scaled!fn(_,_)(self: in P::Acc, k: in Int = {3 : Int}): Int",
-    "the function has a key of its own"
-  )
+  has(dump, "P::Acc::scaled!fn(_,_)(self: in P::Acc, k: in Int = {3 : Int}): Int", "the function has a key of its own")
 }
 
 test "a dot-named generic function of an interface written without the mark is still read (D1563)" {
@@ -1339,4 +1335,16 @@ test "an interface gives a backend its functions, module values and impls (#8894
       }
     }
   }
+}
+
+test "Self on a signature-only interface member round trips" {
+  val text = roundTripDump(
+    "package P\n\npub interface Shape {\n  func larger(self: in Self, other: in Self): Self\n}\n\npub record SelfService {\n  n: Int\n\n  func merge(self: in Self, other: in SelfService): Self {\n    self\n  }\n}\n"
+  )
+  assertTrue(
+    text.contains("::larger(_,_)(self: in param P::Shape#-1, other: in param P::Shape#-1): param P::Shape#-1"),
+    text
+  )
+  assertTrue(text.contains("(self: in P::SelfService, other: in P::SelfService): P::SelfService"), text)
+  assertTrue(text.contains("returns=Self"), text)
 }

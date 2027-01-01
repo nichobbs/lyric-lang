@@ -5851,3 +5851,39 @@ test "an impl block with no members keeps its interface arguments (D1667)" {
   assertTrue(tyEq(impls[0].ifaceArgs[0], TPrim(kind = TPLong)), "is Long")
   assertEqualInt(impls[1].ifaceArgs.count, 1, "the generic block's argument")
 }
+
+// The default of `g`'s last parameter is the argument a call leaving it out takes; without the checker's record of
+// its type, the builder reports the gap rather than guessing.
+test "a default argument the checker recorded no type for is an I0002, not a guess" {
+  val file = renumberNodeIds(parse("package App\nfunc g(a: Int, b: Int = a + 1): Int { b }\nfunc f(): Int { g(1) }\n").file).file
+  val cr = check(file)
+  var dflt = -1
+  for item in file.items {
+    match item.kind {
+      case IFunc(fn) -> if fn.name == "g" { match fn.params[1].dflt { case Some(e) -> dflt = e.nodeId; case None -> () } }
+      case _ -> ()
+    }
+  }
+  assertTrue(dflt >= 0, "g's default was found")
+  assertTrue(isSome(mapGet(cr.symbols.exprTypes, dflt)), "the checker typed it")
+  cr.symbols.exprTypes.remove(dflt)
+  val c = buildCensus(newTyConvCtx(cr.symbols), cr.symbols, file)
+  var reported = false
+  for m in c.firstErrors {
+    if m.contains("no type for expression node #" + toString(dflt)) {
+      reported = true
+    }
+  }
+  assertTrue(reported, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "no error" })
+}
+
+// A default naming `Self` is built at the parameter's type, whatever the checker recorded on the declaration's node.
+test "a non-None default of a Self-typed parameter builds at the call and verifies" {
+  val c = censusOf(
+    "package App\nrecord Acc {\n  n: Int\n  func merge(self: in Self, others: slice[Self] = []): Int {\n    self.n + others.length\n  }\n}\nfunc f(): Int {\n  Acc(n = 1).merge() + Acc(n = 2).merge()\n}\n"
+  )
+  assertTrue(c.total > 0, "the program has bodies")
+  assertEqualInt(c.built, c.total, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+}

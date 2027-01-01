@@ -1,0 +1,7 @@
+[package]
+name = "reject-method-overload"
+version = "0.1.0"
+[project]
+name = "RejectMethodOverload"
+[project.packages]
+"App" = "app"
