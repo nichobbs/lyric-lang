@@ -12,6 +12,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 lyric_bin="${LYRIC_BIN:-$REPO_ROOT/bin/lyric}"
+# Each build runs from the scratch project, so a relative LYRIC_BIN must be resolved here.
+lyric_bin="$(cd "$(dirname "$lyric_bin")" && pwd)/$(basename "$lyric_bin")"
 work="$(mktemp -d "${TMPDIR:-/tmp}/aspect-config.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/lib" "$work/other" "$work/app"
