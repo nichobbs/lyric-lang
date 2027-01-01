@@ -97,43 +97,6 @@ func isDigit(c: in String): Bool {
 // function, so the entry takes the interface value under this name.
 val ifaceSelf: String = "__lyric_self"
 
-func mentionsSelfType(te: in TypeExpr): Bool {
-  match te.kind {
-    case TSelf -> true
-    case TRef(path) -> path.segments.count == 1 and path.segments[0] == "Self"
-    case TSlice(elt) -> mentionsSelfType(elt)
-    case TArray(_, elt) -> mentionsSelfType(elt)
-    case TNullable(inner) -> mentionsSelfType(inner)
-    case TParen(inner) -> mentionsSelfType(inner)
-    case TTuple(types) -> {
-      for t in types {
-        if mentionsSelfType(t) {
-          return true
-        }
-      }
-      false
-    }
-    case TGenericApp(_, args) -> {
-      for a in args {
-        match a {
-          case TAType(t) -> if mentionsSelfType(t) { return true }
-          case TAValue(_) -> ()
-        }
-      }
-      false
-    }
-    case TFunction(ps, ret) -> {
-      for t in ps {
-        if mentionsSelfType(t) {
-          return true
-        }
-      }
-      mentionsSelfType(ret)
-    }
-    case _ -> false
-  }
-}
-
 func memberName(m: in InterfaceMember): String {
   match m {
     case IMSig(sig) -> sig.name
@@ -142,15 +105,15 @@ func memberName(m: in InterfaceMember): String {
   }
 }
 
-// Whether `clause` calls a method of the interface the entry cannot: bare (the call means one on `self`, which the entry
-// cannot write), or through `self` and not `@pure`, which a function's clause may not (T0133).
-func callsUnusableMember(clause: in Expr, members: in List[String], pureMembers: in List[String]): Bool {
+// Whether `clause` calls a method through `self` that is not `@pure`, which a function's clause may not (T0133).
+func callsImpureSelfMember(clause: in Expr, members: in List[String], pureMembers: in List[String]): Bool {
   anyInExpr(
     clause,
     { e: Expr ->
       match e.kind {
         case ECall(callee, _) -> match callee.kind {
-          case EPath(path) -> path.segments.count == 1 and members.contains(path.segments[0])
+          case EPath(path) -> path.segments.count == 1 and members.contains(path.segments[0]) and
+            not pureMembers.contains(path.segments[0])
           case EMember(receiver, name) -> match receiver.kind {
             case ESelf -> not pureMembers.contains(name)
             case EPath(path) -> path.segments.count == 1 and
@@ -164,6 +127,109 @@ func callsUnusableMember(clause: in Expr, members: in List[String], pureMembers:
       }
     }
   )
+}
+
+// A bare call `m(..)` of a method of the interface, which in its clauses means `self.m(..)` (language reference §6.1.1)
+// unless a parameter is named `m`.
+func isSiblingCall(e: in Expr, members: in List[String], params: in List[Param]): Bool {
+  match e.kind {
+    case ECall(callee, _) -> match callee.kind {
+      case EPath(path) -> path.segments.count == 1 and members.contains(path.segments[0]) and
+        not namesParam(params, path.segments[0])
+      case _ -> false
+    }
+    case _ -> false
+  }
+}
+
+func namesParam(params: in List[Param], name: in String): Bool {
+  for p in params {
+    if p.name == name {
+      return true
+    }
+  }
+  false
+}
+
+// Whether `e` is a construct that can bind a name a sibling call's rewrite cannot see past: a binder of a member's
+// name in a lambda or quantifier, or a `match` or a block, whose bindings are not inspected.
+func mayShadowMember(e: in Expr, members: in List[String]): Bool {
+  match e.kind {
+    case ELambda(ps, _) -> {
+      for p in ps {
+        if members.contains(p.name) {
+          return true
+        }
+      }
+      false
+    }
+    case EForall(binders, _, _, _) -> bindsMember(binders, members)
+    case EExists(binders, _, _, _) -> bindsMember(binders, members)
+    case EMatch(_, _) -> true
+    case EBlock(_) -> true
+    case EUnsafe(_) -> true
+    case EIf(_, thenBranch, elseBranch, _) -> isBlockBranch(thenBranch) or
+      (
+        match elseBranch {
+          case Some(b) -> isBlockBranch(b)
+          case None -> false
+        }
+      )
+    case _ -> false
+  }
+}
+
+func bindsMember(binders: in List[PropertyBinder], members: in List[String]): Bool {
+  for b in binders {
+    if members.contains(b.name) {
+      return true
+    }
+  }
+  false
+}
+
+func isBlockBranch(b: in ExprOrBlock): Bool {
+  match b {
+    case EOBBlock(_) -> true
+    case EOBExpr(_) -> false
+  }
+}
+
+// `te` with every `Self` replaced by the interface `ifaceTy`.
+func selfTyped(te: in TypeExpr, ifaceTy: in TypeExpr): TypeExpr {
+  match te.kind {
+    case TSelf -> ifaceTy
+    case TRef(path) -> if path.segments.count == 1 and path.segments[0] == "Self" { ifaceTy } else { te }
+    case TSlice(elt) -> te.copy(kind = TSlice(element = selfTyped(elt, ifaceTy)))
+    case TArray(size, elt) -> te.copy(kind = TArray(size = size, element = selfTyped(elt, ifaceTy)))
+    case TNullable(inner) -> te.copy(kind = TNullable(inner = selfTyped(inner, ifaceTy)))
+    case TParen(inner) -> te.copy(kind = TParen(inner = selfTyped(inner, ifaceTy)))
+    case TTuple(types) -> {
+      val res: List[TypeExpr] = newList()
+      for t in types {
+        res.add(selfTyped(t, ifaceTy))
+      }
+      te.copy(kind = TTuple(types = res))
+    }
+    case TGenericApp(head, args) -> {
+      val res: List[TypeArg] = newList()
+      for a in args {
+        match a {
+          case TAType(t) -> res.add(TAType(ty = selfTyped(t, ifaceTy)))
+          case TAValue(_) -> res.add(a)
+        }
+      }
+      te.copy(kind = TGenericApp(head = head, args = res))
+    }
+    case TFunction(ps, ret) -> {
+      val res: List[TypeExpr] = newList()
+      for t in ps {
+        res.add(selfTyped(t, ifaceTy))
+      }
+      te.copy(kind = TFunction(parameters = res, retTy = selfTyped(ret, ifaceTy)))
+    }
+    case _ -> te
+  }
 }
 
 func isPureAnnotated(annotations: in List[Annotation]): Bool {
@@ -190,8 +256,28 @@ func selfAsParam(e: in Expr): Expr {
   }
 }
 
+// `e`, when it is a sibling call, as a call on the entry's receiver parameter.
+func selfCall(e: in Expr, members: in List[String], params: in List[Param]): Expr {
+  if not isSiblingCall(e, members, params) {
+    return e
+  }
+  match e.kind {
+    case ECall(callee, args) -> match callee.kind {
+      case EPath(path) -> {
+        val segs: List[String] = newList()
+        segs.add(ifaceSelf)
+        val receiver = Expr(kind = EPath(path = ModulePath(segments = segs, span = callee.span)), span = callee.span)
+        val member = Expr(kind = EMember(receiver = receiver, memberName = path.segments[0]), span = callee.span)
+        e.copy(kind = ECall(fn = member, args = args))
+      }
+      case _ -> e
+    }
+    case _ -> e
+  }
+}
+
 // The precondition entry of the signature `sig` of the interface `iface`, or `None` when it cannot be written as a
-// function over the interface value (a `Self` type, type parameters, a bare call of a sibling method).
+// function over the interface value (type parameters, or a sibling call a local binding might shadow).
 func ifacePreDecl(
   iface: in String, sig: in FunctionSig, members: in List[String], pureMembers: in List[String]
 ): Option[FunctionDecl] {
@@ -202,16 +288,14 @@ func ifacePreDecl(
   var i = 0
   while i < sig.params.count {
     val p = sig.params[i]
+    val segs: List[String] = newList()
+    segs.add(iface)
+    val ifaceTy = TypeExpr(kind = TRef(path = ModulePath(segments = segs, span = p.ty.span)), span = p.ty.span)
     if i == 0 {
-      val segs: List[String] = newList()
-      segs.add(iface)
-      val ty = TypeExpr(kind = TRef(path = ModulePath(segments = segs, span = p.ty.span)), span = p.ty.span)
-      params.add(p.copy(name = ifaceSelf, ty = ty, mode = PMIn, modeExplicit = false))
+      params.add(p.copy(name = ifaceSelf, ty = ifaceTy, mode = PMIn, modeExplicit = false))
     } else {
-      if mentionsSelfType(p.ty) {
-        return None
-      }
-      params.add(p)
+      // `Self` is the interface: a value of the implementing type converts to it at the call.
+      params.add(p.copy(ty = selfTyped(p.ty, ifaceTy)))
     }
     i = i + 1
   }
@@ -219,10 +303,15 @@ func ifacePreDecl(
   for c in sig.contracts {
     match c {
       case CCRequires(clause, sp) -> {
-        if mentionsOutParam(sig.params, clause) or callsUnusableMember(clause, members, pureMembers) {
+        if mentionsOutParam(sig.params, clause) or callsImpureSelfMember(clause, members, pureMembers) {
           return None
         }
-        clauses.add(CCRequires(expr = mapExpr(clause, { x: Expr -> selfAsParam(x) }), span = sp))
+        if anyInExpr(clause, { x: Expr -> isSiblingCall(x, members, sig.params) }) and anyInExpr(clause, { x: Expr -> mayShadowMember(x, members) }) {
+          return None
+        }
+        clauses.add(
+          CCRequires(expr = mapExpr(clause, { x: Expr -> selfCall(selfAsParam(x), members, sig.params) }), span = sp)
+        )
       }
       case _ -> ()
     }
