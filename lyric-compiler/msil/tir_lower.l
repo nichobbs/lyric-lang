@@ -39,6 +39,18 @@ pub record TirCallee {
   ret: MsilType
   /// An instance method (`callvirt`): the receiver is the first argument of the TIR call and is not in `params`.
   isInstance: Bool = false
+  /// The type arguments of a generic interface method (`!!n` in `params` and `ret` are over them), none otherwise.
+  methodArgs: List[MsilType] = newList()
+}
+
+/// The type parameters of the generic method being lowered: its symbol `owner` binds them from index `base`.
+/// `classOffset` is -1 in the method itself and, in the body of a lambda it contains, the position of the first of them
+/// among the closure class's parameters.
+pub record MethodVars {
+  owner: Int
+  base: Int
+  count: Int
+  classOffset: Int = -1
 }
 
 /// The runtime tokens the lowering emits by itself, taken from the code generator's context.
@@ -251,9 +263,10 @@ pub record TirLowerEnv {
   /// The owner instances (D1425), by instance symbol id: a free generic called inside a member of a generic type at that type's
   /// parameters is a static method of a generic class of the build, over the same parameters; `arity` is the class's.
   ownerCallees: Map[Int, TirGenericMethod] = newMap()
-  /// One element while a member with type parameters of its own and no generic owner (a method of an interface or an `impl`) is lowered:
-  /// those parameters are the erased `object` of the interface slot (D1426).  Empty otherwise.
-  erasedOwnParams: List[Bool] = newList()
+  /// One element while a member with type parameters of its own (a method of an interface, a record or an `impl`) is
+  /// lowered: those parameters are the method's `!!i`, or, in a lambda's closure class, the class parameters after the
+  /// owner's (#9555).  Empty otherwise.
+  methodVars: List[MethodVars] = newList()
   /// A function or a non-generic record of another package of the build or of the bundled standard library, by symbol
   /// id: a function's token and signature as the code generator registered them under `<package>.<name>/<arity>`, a
   /// record's class, constructor and fields.
@@ -1695,12 +1708,35 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
     // A type parameter of the generic type or `impl` the member being lowered belongs to is the CLR type parameter of the class.
     case TParam(owner, index) -> if index >= 0 and index < ownerArity(env) and env.genericOwners.contains(owner.id) {
       Some(value = MTypeVar(index = index))
-    } else if env.erasedOwnParams.count > 0 {
-      Some(value = MObject)
     } else {
-      None
+      methodParamTy(env, owner.id, index)
     }
     case _ -> msilOfTy(t)
+  }
+}
+
+/// The type of the method type parameter at `index` of `owner`, when it is one of the method being lowered.
+func methodParamTy(env: in TirLowerEnv, owner: in Int, index: in Int): Option[MsilType] {
+  if env.methodVars.count == 0 {
+    return None
+  }
+  val mv = env.methodVars[0]
+  if owner != mv.owner or index < mv.base or index >= mv.base + mv.count {
+    return None
+  }
+  if mv.classOffset < 0 {
+    Some(value = MMethodTypeVar(index = index - mv.base))
+  } else {
+    Some(value = MTypeVar(index = mv.classOffset + index - mv.base))
+  }
+}
+
+/// The `box` of a value whose type is a type parameter of the class or of the method, and `None` for any other type.
+func typeParamBox(t: in Option[MsilType]): Option[MInsn] {
+  match t {
+    case Some(MTypeVar(i)) -> Some(value = MBoxTypeVar(index = i))
+    case Some(MMethodTypeVar(i)) -> Some(value = MBoxMethodVar(index = i))
+    case _ -> None
   }
 }
 
@@ -1844,6 +1880,44 @@ func substTypeVars(t: in MsilType, targs: in List[MsilType]): MsilType {
     case MTuple(es) -> MTuple(elems = substAll(es, targs))
     case _ -> t
   }
+}
+
+/// `t` with each method type parameter `!!i` replaced by `margs[i]`.
+func substMethodVars(t: in MsilType, margs: in List[MsilType]): MsilType {
+  match t {
+    case MMethodTypeVar(i) -> if i < margs.count { margs[i] } else { t }
+    case MByRef(e) -> MByRef(inner = substMethodVars(e, margs))
+    case MArray(e) -> MArray(elemTy = substMethodVars(e, margs))
+    case MListOf(e) -> MListOf(elemTy = substMethodVars(e, margs))
+    case MSetOf(e) -> MSetOf(elemTy = substMethodVars(e, margs))
+    case MConcreteList(e) -> MConcreteList(elemTy = substMethodVars(e, margs))
+    case MConcreteMap(k, v) -> MConcreteMap(keyTy = substMethodVars(k, margs), valTy = substMethodVars(v, margs))
+    case MMapOf(k, v) -> MMapOf(keyTy = substMethodVars(k, margs), valTy = substMethodVars(v, margs))
+    case MGenericInst(trc, head, args) -> MGenericInst(
+      typeRefCode = trc,
+      headFqn = head,
+      typeArgs = substAllMethodVars(args, margs)
+    )
+    case MValueTypeGenericInst(trc, head, args) -> MValueTypeGenericInst(
+      typeRefCode = trc,
+      headFqn = head,
+      typeArgs = substAllMethodVars(args, margs)
+    )
+    case MGenericInstByName(head, args) -> MGenericInstByName(
+      headFqn = head,
+      typeArgs = substAllMethodVars(args, margs)
+    )
+    case MTuple(es) -> MTuple(elems = substAllMethodVars(es, margs))
+    case _ -> t
+  }
+}
+
+func substAllMethodVars(ts: in List[MsilType], margs: in List[MsilType]): List[MsilType] {
+  val res: List[MsilType] = newList()
+  for t in ts {
+    res.add(substMethodVars(t, margs))
+  }
+  res
 }
 
 func substAll(ts: in List[MsilType], targs: in List[MsilType]): List[MsilType] {
@@ -2313,15 +2387,16 @@ func storeDeclared(c: in LCtx, id: in LocalId, ix: in Int): Unit {
 /// The class of the heap cells that hold a captured `var` of MSIL type `t`: one field `v`.  One class per type of the
 /// package, registered in the build's closure table.
 func cellClassFor(c: in LCtx, t: in MsilType): String {
-  val arity = ownerArity(c.env)
-  val key = c.env.pkg + "|" + (if arity > 0 { toString(arity) + "|" } else { "" }) + msilTypeKey(t)
+  val arity = hostArity(c.env)
+  val declared = toClosureTy(c.env, t)
+  val key = c.env.pkg + "|" + (if arity > 0 { toString(arity) + "|" } else { "" }) + msilTypeKey(declared)
   match mapGet(c.env.cellClasses, key) {
     case Some(name) -> name
     case None -> {
       val name = c.env.pkg + ".__TirCell_" + toString(mapSize(c.env.cellClasses))
       c.env.cellClasses.add(key, name)
       val fields: List[MField] = newList()
-      fields.add(MField(flags = 0x0006, name = "v", fieldType = t))
+      fields.add(MField(flags = 0x0006, name = "v", fieldType = declared))
       c.env.closures.add(
         name,
         MRecord(
@@ -2361,6 +2436,61 @@ func ownerOpenArgs(n: in Int): List[MsilType] {
   args
 }
 
+/// The number of type parameters a closure or cell class of the member being lowered declares: the owner's and then the
+/// method's own.
+func hostArity(env: in TirLowerEnv): Int {
+  ownerArity(env) + (if env.methodVars.count > 0 { env.methodVars[0].count } else { 0 })
+}
+
+/// The arguments such a class is instantiated at from the code being lowered: the owner's `!i`, then the method's `!!i`,
+/// or, inside a closure class, its own `!i`.
+func hostArgs(env: in TirLowerEnv): List[MsilType] {
+  val args = ownerOpenArgs(ownerArity(env))
+  if env.methodVars.count > 0 {
+    val mv = env.methodVars[0]
+    var i = 0
+    while i < mv.count {
+      args.add(if mv.classOffset < 0 { MMethodTypeVar(index = i) } else { MTypeVar(index = mv.classOffset + i) })
+      i = i + 1
+    }
+  }
+  args
+}
+
+/// Type the code lowered next as the body of a closure class (the method's parameters are the class's) and return the
+/// previous setting for `leaveClosureTypes`: a lambda inside a lambda keeps its outer closure's.
+func enterClosureTypes(env: in TirLowerEnv): Int {
+  val previous = if env.methodVars.count > 0 { env.methodVars[0].classOffset } else { -1 }
+  setClosureOffset(env, ownerArity(env))
+  previous
+}
+
+func leaveClosureTypes(env: in TirLowerEnv, previous: in Int): Unit {
+  setClosureOffset(env, previous)
+}
+
+func setClosureOffset(env: in TirLowerEnv, offset: in Int): Unit {
+  if env.methodVars.count > 0 {
+    val mv = env.methodVars[0]
+    env.methodVars.clear()
+    env.methodVars.add(mv.copy(classOffset = offset))
+  }
+}
+
+/// `t` as a closure class declares it: the method's `!!i` are the class's parameters after the owner's.
+func toClosureTy(env: in TirLowerEnv, t: in MsilType): MsilType {
+  if env.methodVars.count == 0 {
+    return t
+  }
+  val cls: List[MsilType] = newList()
+  var i = 0
+  while i < env.methodVars[0].count {
+    cls.add(MTypeVar(index = ownerArity(env) + i))
+    i = i + 1
+  }
+  substMethodVars(t, cls)
+}
+
 /// The number of parameters of the generic type the member being lowered belongs to, 0 for any other function.
 func ownerArity(env: in TirLowerEnv): Int {
   if env.genericArity.count > 0 {
@@ -2392,7 +2522,7 @@ func closureHeadOf(cls: in String, arity: in Int): String {
 func closureTyOf(env: in TirLowerEnv, cls: in String): MsilType {
   val n = closureArityOf(env, cls)
   if n > 0 {
-    MGenericInstByName(headFqn = closureHeadOf(cls, n), typeArgs = ownerOpenArgs(n))
+    MGenericInstByName(headFqn = closureHeadOf(cls, n), typeArgs = hostArgs(env))
   } else {
     MClass(className = cls)
   }
@@ -2415,7 +2545,7 @@ func closureFieldTy(env: in TirLowerEnv, cls: in String, field: in String): Msil
 func emitClosureNew(c: in LCtx, cls: in String): Unit {
   val n = closureArityOf(c.env, cls)
   if n > 0 {
-    emit(c, MNewobjGenericByName(headFqn = closureHeadOf(cls, n), typeArgs = ownerOpenArgs(n), ctorParams = newList()))
+    emit(c, MNewobjGenericByName(headFqn = closureHeadOf(cls, n), typeArgs = hostArgs(c.env), ctorParams = newList()))
   } else {
     emit(c, MNewobjByName(className = cls))
   }
@@ -2428,7 +2558,7 @@ func emitClosureFieldStore(c: in LCtx, cls: in String, field: in String): Unit {
       c,
       MStfldGeneric(
         baseClassName = closureHeadOf(cls, n),
-        typeArgs = ownerOpenArgs(n),
+        typeArgs = hostArgs(c.env),
         fieldName = field,
         fieldMsilType = closureFieldTy(c.env, cls, field)
       )
@@ -2445,7 +2575,7 @@ func emitClosureFieldLoad(c: in LCtx, cls: in String, field: in String): Unit {
       c,
       MLdfldGeneric(
         baseClassName = closureHeadOf(cls, n),
-        typeArgs = ownerOpenArgs(n),
+        typeArgs = hostArgs(c.env),
         fieldName = field,
         fieldMsilType = closureFieldTy(c.env, cls, field)
       )
@@ -2462,7 +2592,7 @@ func emitClosureFieldAddr(c: in LCtx, cls: in String, field: in String): Unit {
       c,
       MLdfldaGeneric(
         baseClassName = closureHeadOf(cls, n),
-        typeArgs = ownerOpenArgs(n),
+        typeArgs = hostArgs(c.env),
         fieldName = field,
         fieldMsilType = closureFieldTy(c.env, cls, field)
       )
@@ -3284,12 +3414,12 @@ func lowerBinary(c: in LCtx, vals0: in List[TExpr], op: in IntrinsicOp, compare:
   }
   // `==` and `!=` on values of the type parameter of the enclosing generic type are `Object.Equals` over the two boxed values (a real box for a
   // value-type instantiation, a no-op for a reference type), as the AST lowering compares them.
-  match msilTyOf(c.env, vals[0].ty) {
-    case Some(MTypeVar(i)) -> if tyEq(vals[0].ty, vals[1].ty) and (op == IoEq or op == IoNeq) {
+  match typeParamBox(msilTyOf(c.env, vals[0].ty)) {
+    case Some(box) -> if tyEq(vals[0].ty, vals[1].ty) and (op == IoEq or op == IoNeq) {
       lowerExpr(c, vals[0])
-      emit(c, MBoxTypeVar(index = i))
+      emit(c, box)
       lowerExprAhead(c, vals[1], 1)
-      emit(c, MBoxTypeVar(index = i))
+      emit(c, box)
       emit(c, MCall(methodToken = c.env.tokens.objectStaticEquals))
       if op == IoNeq {
         emit(c, MLdcI4(v = 1))
@@ -3616,10 +3746,10 @@ func lowerToString(c: in LCtx, v: in TExpr): Unit {
   }
   // A value of the type parameter of the enclosing generic type: boxed through its VAR TypeSpec and rendered by `Object.ToString()`, `()` for
   // a `null`, as the AST lowering does.
-  match msilTyOf(c.env, v.ty) {
-    case Some(MTypeVar(i)) -> {
+  match typeParamBox(msilTyOf(c.env, v.ty)) {
+    case Some(box) -> {
       lowerExpr(c, v)
-      emit(c, MBoxTypeVar(index = i))
+      emit(c, box)
       val nonNull = freshLabel(c)
       val after = freshLabel(c)
       emit(c, MDup)
@@ -4446,6 +4576,12 @@ func lowerBuiltin(c: in LCtx, resTy: in Ty, name: in String, vals: in List[TExpr
           val tmp = newLocalRaw(c, t)
           emit(c, MLdloca(slot = tmp))
           emit(c, MInitobjTypeVar(index = i))
+          emit(c, MLdloc(slot = tmp))
+        }
+        case MMethodTypeVar(i) -> {
+          val tmp = newLocalRaw(c, t)
+          emit(c, MLdloca(slot = tmp))
+          emit(c, MInitobjMethodVar(index = i))
           emit(c, MLdloc(slot = tmp))
         }
         case _ -> fail(c, "the builtin default at type " + msilTypeKey(t))
@@ -5376,7 +5512,11 @@ func lowerKnownCallWith(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List
     }
   }
   if cl.isInstance {
-    emit(c, MCallvirt(methodToken = cl.token))
+    if cl.methodArgs.count > 0 {
+      emit(c, MCallvirtSpec(methodToken = cl.token, typeArgs = cl.methodArgs))
+    } else {
+      emit(c, MCallvirt(methodToken = cl.token))
+    }
   } else {
     emit(c, MCall(methodToken = cl.token))
   }
@@ -5813,9 +5953,9 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
         }
       }
       if typeArgs.count > 0 {
-        // A method of an `impl` with type parameters of its own is an instance method whose parameters the slot erases (D1426).
+        // A method of an `impl` with type parameters of its own is a generic instance method (#9555).
         match mapGet(c.env.callees, sym.id) {
-          case Some(cl) -> if cl.isInstance { lowerErasedGenericCall(c, e, cl, args); return }
+          case Some(cl) -> if cl.isInstance { lowerMethodInstCall(c, e, cl, typeArgs, args); return }
           case None -> ()
         }
         match c.env.externGenericAt(sym.id, args.count) {
@@ -5874,17 +6014,24 @@ func lowerCall(c: in LCtx, e: in TExpr, callee: in Callee, args: in List[TArg]):
       if typeArgs.count > 0 {
         if ifaceArgs.count > 0 {
           match mapGet(c.env.genericMethods, method.id) {
-            case Some(gm) -> lowerGenericMethodCallErased(c, e, gm, ifaceArgs, args)
-            case None -> fail(
-              c,
-              "a call of a generic method of a generic interface the code generator does not know: " +
-                keyOfSym(c, method)
-            )
+            case Some(gm) -> lowerGenericMethodCallWith(c, e, gm, ifaceArgs, args, typeArgs)
+            case None -> match c.env.externOf(method.id) {
+              case ExGenericMethod(gm) -> lowerGenericMethodCallWith(c, e, gm, ifaceArgs, args, typeArgs)
+              case _ -> fail(
+                c,
+                "a call of a generic method of a generic interface the code generator does not know: " +
+                  keyOfSym(c, method)
+              )
+            }
           }
           return
         }
-        match mapGet(c.env.callees, method.id) {
-          case Some(cl) -> lowerErasedGenericCall(c, e, cl, args)
+        val callee = match mapGet(c.env.callees, method.id) {
+          case Some(cl) -> Some(value = cl)
+          case None -> match c.env.externOf(method.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
+        }
+        match callee {
+          case Some(cl) -> lowerMethodInstCall(c, e, cl, typeArgs, args)
           case None -> fail(
             c,
             "a call of a generic method of an interface the code generator does not know: " + keyOfSym(c, method)
@@ -5932,19 +6079,8 @@ func lowerGenericMethodCall(
   ownerArgs: in List[Ty],
   args: in List[TArg],
 ): Unit {
-  lowerGenericMethodCallWith(c, e, gm, ownerArgs, args, false)
-}
-
-/// `lowerGenericMethodCall` for a method with type parameters of its own (D1426): the slot erases them to `object`, so a value-typed argument is
-/// boxed and the result narrowed to the type the call has.
-func lowerGenericMethodCallErased(
-  c: in LCtx,
-  e: in TExpr,
-  gm: in TirGenericMethod,
-  ownerArgs: in List[Ty],
-  args: in List[TArg],
-): Unit {
-  lowerGenericMethodCallWith(c, e, gm, ownerArgs, args, true)
+  val none: List[Ty] = newList()
+  lowerGenericMethodCallWith(c, e, gm, ownerArgs, args, none)
 }
 
 func lowerGenericMethodCallWith(
@@ -5953,7 +6089,7 @@ func lowerGenericMethodCallWith(
   gm: in TirGenericMethod,
   ownerArgs: in List[Ty],
   args: in List[TArg],
-  erased: in Bool,
+  methodTypeArgs: in List[Ty],
 ): Unit {
   if gm.arity != ownerArgs.count or gm.params.count + 1 != args.count {
     fail(c, "a call of a method of a generic type with defaulted or omitted arguments")
@@ -5969,6 +6105,7 @@ func lowerGenericMethodCallWith(
       }
     }
   }
+  val margs = match methodArgTys(c, methodTypeArgs) { case Some(m) -> m; case None -> return }
   var ai = 0
   for a in args {
     match a {
@@ -5982,11 +6119,9 @@ func lowerGenericMethodCallWith(
         }
         lowerExprAhead(c, v, ai)
         if ai >= 1 {
-          val want = substTypeVars(gm.params[ai - 1], targs)
+          val want = substMethodVars(substTypeVars(gm.params[ai - 1], targs), margs)
           match msilTyOf(c.env, v.ty) {
-            case Some(mt) -> if erased and want == MObject and mt != MObject {
-              emitBoxForErased(c, mt)
-            } else if not (slotTyAgrees(c.env, want, mt) or erasedParamTakes(want, mt)) {
+            case Some(mt) -> if not (slotTyAgrees(c.env, want, mt) or erasedParamTakes(want, mt)) {
               fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(want))
               return
             }
@@ -5998,22 +6133,22 @@ func lowerGenericMethodCallWith(
         }
       }
       case TArgOut(place) -> {
-        if not lowerGenericByrefArg(c, gm, targs, place, ai, true) {
+        if not lowerGenericByrefArg(c, gm, targs, margs, place, ai, true) {
           return
         }
       }
       case TArgInout(place) -> {
-        if not lowerGenericByrefArg(c, gm, targs, place, ai, false) {
+        if not lowerGenericByrefArg(c, gm, targs, margs, place, ai, false) {
           return
         }
       }
     }
     ai = ai + 1
   }
-  val closedRet = substTypeVars(gm.ret, targs)
+  val closedRet = substMethodVars(substTypeVars(gm.ret, targs), margs)
   var narrowErased: Option[MsilType] = None
   match msilTyOf(c.env, e.ty) {
-    case Some(rt) -> if (erased or gm.retSelf) and closedRet == MObject and rt != MObject {
+    case Some(rt) -> if gm.retSelf and closedRet == MObject and rt != MObject {
       narrowErased = Some(value = rt)
     } else if not slotTyAgrees(c.env, closedRet, rt) {
       fail(
@@ -6037,16 +6172,30 @@ func lowerGenericMethodCallWith(
     }
     pi = pi + 1
   }
-  emit(
-    c,
-    MCallvirtGeneric(
-      baseClassName = gm.className + "`" + toString(gm.arity),
-      typeArgs = targs,
-      methodName = gm.name,
-      paramTypes = sigParams,
-      retType = gm.ret
+  if margs.count > 0 {
+    emit(
+      c,
+      MCallvirtGenericSpec(
+        baseClassName = gm.className + "`" + toString(gm.arity),
+        typeArgs = targs,
+        methodName = gm.name,
+        paramTypes = sigParams,
+        retType = gm.ret,
+        methodArgs = margs
+      )
     )
-  )
+  } else {
+    emit(
+      c,
+      MCallvirtGeneric(
+        baseClassName = gm.className + "`" + toString(gm.arity),
+        typeArgs = targs,
+        methodName = gm.name,
+        paramTypes = sigParams,
+        retType = gm.ret
+      )
+    )
+  }
   match narrowErased {
     case Some(rt) -> emitUnboxFromErased(c, rt)
     case None -> ()
@@ -6059,6 +6208,7 @@ func lowerGenericByrefArg(
   c: in LCtx,
   gm: in TirGenericMethod,
   targs: in List[MsilType],
+  margs: in List[MsilType],
   place: in TPlace,
   ai: in Int,
   isOut: in Bool,
@@ -6069,7 +6219,7 @@ func lowerGenericByrefArg(
   }
   val closed: List[MsilType] = newList()
   for p in gm.params {
-    closed.add(substTypeVars(p, targs))
+    closed.add(substMethodVars(substTypeVars(p, targs), margs))
   }
   val cl = TirCallee(token = 0, params = closed, ret = MVoid, isInstance = true)
   val wbs: List[ElemWriteBack] = newList()
@@ -6081,67 +6231,42 @@ func lowerGenericByrefArg(
   true
 }
 
-/// A call of a method of an interface that has type parameters of its own (D1426): the slot erases them to `object`, so a value-typed
-/// argument is boxed, a reference one passed as it is, and the result is narrowed (`unbox.any` or `castclass`) to the type the call
-/// has at the type arguments.  The receiver is the first argument.
-func lowerErasedGenericCall(c: in LCtx, e: in TExpr, cl: in TirCallee, args: in List[TArg]): Unit {
-  if not cl.isInstance or cl.params.count + 1 != args.count {
-    fail(c, "a call of a generic interface method with defaulted or omitted arguments")
-    return
-  }
-  var ai = 0
-  for a in args {
-    match a {
-      case TArgIn(v) -> {
-        match v.ty {
-          case TPrim(TPUnit) -> {
-            fail(c, "a Unit argument of a generic interface method")
-            return
-          }
-          case _ -> ()
-        }
-        lowerExprAhead(c, v, ai)
-        if ai >= 1 {
-          val slot = cl.params[ai - 1]
-          match msilTyOf(c.env, v.ty) {
-            case Some(mt) -> if slot == MObject {
-              emitBoxForErased(c, mt)
-            } else if not (slotTyAgrees(c.env, slot, mt) or erasedParamTakes(slot, mt)) {
-              fail(c, "an argument whose type " + msilTypeKey(mt) + " is not the parameter's " + msilTypeKey(slot))
-              return
-            }
-            case None -> {
-              fail(c, "an argument of type " + showTy(c, v.ty))
-              return
-            }
-          }
-        }
+/// The MSIL types of a call's method type arguments, or `None` after a failure.  `Unit` cannot be one.
+func methodArgTys(c: in LCtx, typeArgs: in List[Ty]): Option[List[MsilType]] {
+  val margs: List[MsilType] = newList()
+  for a in typeArgs {
+    match msilTyOf(c.env, a) {
+      case Some(MVoid) -> {
+        fail(c, "a method type argument of type Unit")
+        return None
       }
-      case _ -> {
-        fail(c, "an out or inout argument of a generic interface method")
-        return
+      case Some(t) -> margs.add(t)
+      case None -> {
+        fail(c, "a method type argument of type " + showTy(c, a))
+        return None
       }
     }
-    ai = ai + 1
   }
-  var narrow: Option[MsilType] = None
-  match msilTyOf(c.env, e.ty) {
-    case Some(rt) -> if erasesTo(cl.ret, rt) and rt != MObject {
-      narrow = Some(value = rt)
-    } else if not slotTyAgrees(c.env, cl.ret, rt) {
-      fail(c, "a call whose result type " + msilTypeKey(rt) + " is not the callee's " + msilTypeKey(cl.ret))
-      return
-    }
-    case None -> {
-      fail(c, "a call result of type " + showTy(c, e.ty))
-      return
-    }
-  }
-  emit(c, MCallvirt(methodToken = cl.token))
-  match narrow {
-    case Some(rt) -> emitUnboxFromErased(c, rt)
+  Some(value = margs)
+}
+
+/// A call of a method with type parameters of its own (#9555): `cl` closed over the call's type arguments, reached through a
+/// MethodSpec.
+func lowerMethodInstCall(c: in LCtx, e: in TExpr, cl: in TirCallee, typeArgs: in List[Ty], args: in List[TArg]): Unit {
+  match closedMethodCallee(c, cl, typeArgs) {
+    case Some(closed) -> lowerKnownCall(c, e, closed, args)
     case None -> ()
   }
+}
+
+/// `cl`, a method with type parameters of its own, closed over `typeArgs`; `None` after a failure.
+func closedMethodCallee(c: in LCtx, cl: in TirCallee, typeArgs: in List[Ty]): Option[TirCallee] {
+  val margs = match methodArgTys(c, typeArgs) { case Some(m) -> m; case None -> return None }
+  val params: List[MsilType] = newList()
+  for p in cl.params {
+    params.add(substMethodVars(p, margs))
+  }
+  Some(value = cl.copy(params = params, ret = substMethodVars(cl.ret, margs), methodArgs = margs))
 }
 
 /// A call of an owner instance (D1425): the arguments in order, each of the instance's own parameter type (the caller is itself a member of
@@ -6227,14 +6352,19 @@ func lowerOwnerInstanceCall(
 func lowerGenericDirectCall(
   c: in LCtx, e: in TExpr, gm: in TirGenericMethod, typeArgs: in List[Ty], args: in List[TArg]
 ): Unit {
-  if typeArgs.count != gm.arity or args.count == 0 {
+  // The call's type arguments are the receiver's, then the method's own (#9555).
+  if typeArgs.count < gm.arity or args.count == 0 {
     fail(c, "a generic method of a generic type")
     return
+  }
+  val methodTypeArgs: List[Ty] = newList()
+  for k in gm.arity ..< typeArgs.count {
+    methodTypeArgs.add(typeArgs[k])
   }
   match args[0] {
     case TArgIn(recv) -> match recv.ty {
       case TNamed(_, rargs) -> if rargs.count == gm.arity {
-        lowerGenericMethodCall(c, e, gm, rargs, args)
+        lowerGenericMethodCallWith(c, e, gm, rargs, args, methodTypeArgs)
       } else {
         fail(c, "a method of a generic type called on a receiver of type " + showTy(c, recv.ty))
       }
@@ -6770,6 +6900,7 @@ func emitBoxForErased(c: in LCtx, t: in MsilType): Unit {
     // The parameter of the generic type the member belongs to: a real box when it is instantiated with a value type, a no-op for a
     // reference type (the AST lowering's `boxIfNeededMsil`).
     case MTypeVar(i) -> emit(c, MBoxTypeVar(index = i))
+    case MMethodTypeVar(i) -> emit(c, MBoxMethodVar(index = i))
     // A host struct or enum is boxed with its own TypeRef.
     case MValueTypeRef(code, _) -> emit(c, MBox(typeToken = 0x01000000 + code / 4))
     case MNativeInt -> emit(c, MBox(typeToken = c.env.tokens.boxNativeInt))
@@ -6821,6 +6952,7 @@ func emitUnboxFromErased(c: in LCtx, t: in MsilType): Unit {
     case MConcreteMap(k, v) -> emit(c, MDictOp(op = DoCastclass, keyTy = k, valTy = v))
     case MClassRef(code, fqn) -> if fqn != "System.Object" { emit(c, MCastclass(typeToken = 0x01000000 + code / 4)) }
     case MTypeVar(i) -> emit(c, MUnboxAnyTypeVar(index = i))
+    case MMethodTypeVar(i) -> emit(c, MUnboxAnyMethodVar(index = i))
     case MValueTypeRef(code, _) -> emit(c, MUnboxAny(typeToken = 0x01000000 + code / 4))
     case MNativeInt -> emit(c, MUnboxAny(typeToken = c.env.tokens.boxNativeInt))
     // A slice an erased delegate returns or receives may be a `List`-backed one (#2539), which only the AST lowering's
@@ -6979,7 +7111,8 @@ func lowerLambdaAs(
   val typed = match delegate { case Some(_) -> true; case None -> false }
   // In a member of a generic type the closure class is generic over the owner's parameters, as the AST lowering hosts such a lambda
   // (#8284): a capture or a parameter of type `T` is a field or a local of type `!i`, and the class is built at `!0..` inside the member.
-  val arity = ownerArity(c.env)
+  val arity = hostArity(c.env)
+  val openArgs0 = hostArgs(c.env)
   val fnRet = match e.ty {
     // An async function value is the forwarding closure `lowerFuncRef` builds: its body is the call, typed as the task it returns.
     case TFunc(_, r, isAsync) -> if isAsync {
@@ -7002,7 +7135,7 @@ func lowerLambdaAs(
     case None -> if not typed { fail(c, "a lambda of type " + showTy(c, e.ty)); return }
   }
   val retMt = match msilTyOf(c.env, fnRet) {
-    case Some(t) -> t
+    case Some(t) -> toClosureTy(c.env, t)
     case None -> {
       fail(c, "a lambda that returns " + showTy(c, fnRet))
       return
@@ -7012,7 +7145,8 @@ func lowerLambdaAs(
   c.lam.next[0] = ord + 1
   val cls = c.env.pkg + ".__TirLambda_" + toString(c.fnSym.id) + "_" + toString(ord)
   val head = closureHeadOf(cls, arity)
-  val openArgs = ownerOpenArgs(arity)
+  val openArgs = openArgs0
+  val innerArgs = ownerOpenArgs(arity)
   val isVoidRet = match retMt { case MVoid -> true; case _ -> false }
   val boxRet: List[MsilType] = newList()
   match retMt {
@@ -7048,7 +7182,7 @@ func lowerLambdaAs(
   val paramMts: List[MsilType] = newList()
   for p in params {
     val mt = match msilTyOf(c.env, p.ty) {
-      case Some(t) -> t
+      case Some(t) -> toClosureTy(c.env, t)
       case None -> {
         fail(c, "a lambda parameter of type " + showTy(c, p.ty))
         return
@@ -7071,12 +7205,14 @@ func lowerLambdaAs(
     }
     paramMts.add(mt)
     objs.add(if typed { mt } else { MObject })
+    val outer = enterClosureTypes(c.env)
     emit(bc, MLdarg(slot = pi + 1))
     if not typed {
       emitUnboxFromErased(bc, mt)
     }
     val ix = declareLocal(bc, p.id, mt)
     emit(bc, MStloc(slot = ix))
+    leaveClosureTypes(c.env, outer)
     pi = pi + 1
   }
   match delegate {
@@ -7091,7 +7227,11 @@ func lowerLambdaAs(
           if not isVoidRet {
             want.add(retMt)
           }
-          if sig != want {
+          val declaredSig: List[MsilType] = newList()
+          for t in sig {
+            declaredSig.add(toClosureTy(c.env, t))
+          }
+          if declaredSig != want {
             fail(
               c,
               "a lambda whose parameter or result types are not the delegate's: " + msilTypeKeysOf(want) + " against " +
@@ -7123,7 +7263,7 @@ func lowerLambdaAs(
       }
     }
     // An `out` or `inout` parameter is captured by value: the closure holds the value the place had when it was created (D1453).
-    val ft = match lt { case MByRef(inner) -> inner; case _ -> lt }
+    val ft = toClosureTy(c.env, match lt { case MByRef(inner) -> inner; case _ -> lt })
     match lt {
       case MByRef(_) -> {
         if isSome(mapGet(c.erasedByref, id.id)) or isSome(mapGet(c.lam.cells, id.id)) {
@@ -7145,26 +7285,28 @@ func lowerLambdaAs(
         match cap.mode {
           case CmByRef -> {
             // The cell itself: both bodies read and write through it.
-            val cellTy = closureTyOf(c.env, cellCls)
+            val cellTy = toClosureTy(c.env, closureTyOf(c.env, cellCls))
             fields.add(MField(flags = 0x0006, name = fname, fieldType = cellTy))
             emit(c, MLdloc(slot = match mapGet(c.localIx, id.id) { case Some(ix) -> ix; case None -> 0 }))
             emitLambdaFieldStore(c, cls, arity, head, openArgs, fname, cellTy)
             emit(bc, MLdarg(slot = 0))
-            emitLambdaFieldLoad(bc, cls, arity, head, openArgs, fname, cellTy)
+            emitLambdaFieldLoad(bc, cls, arity, head, innerArgs, fname, cellTy)
             val ix = newLocal(bc, cellTy)
             emit(bc, MStloc(slot = ix))
             bc.localIx.add(id.id, ix)
-            bc.slotTys.add(id.id, lt)
+            bc.slotTys.add(id.id, toClosureTy(c.env, lt))
             bc.lam.cells.add(id.id, cellCls)
           }
           case CmByValue -> {
             fields.add(MField(flags = 0x0006, name = fname, fieldType = ft))
             loadLocal(c, id)
             emitLambdaFieldStore(c, cls, arity, head, openArgs, fname, ft)
+            val outer = enterClosureTypes(c.env)
             emit(bc, MLdarg(slot = 0))
-            emitLambdaFieldLoad(bc, cls, arity, head, openArgs, fname, ft)
+            emitLambdaFieldLoad(bc, cls, arity, head, innerArgs, fname, ft)
             val ix = declareLocal(bc, id, ft)
             emit(bc, MStloc(slot = ix))
+            leaveClosureTypes(c.env, outer)
           }
         }
       }
@@ -7185,15 +7327,19 @@ func lowerLambdaAs(
         fields.add(MField(flags = 0x0006, name = fname, fieldType = ft))
         loadLocal(c, id)
         emitLambdaFieldStore(c, cls, arity, head, openArgs, fname, ft)
+        val outer = enterClosureTypes(c.env)
         emit(bc, MLdarg(slot = 0))
-        emitLambdaFieldLoad(bc, cls, arity, head, openArgs, fname, ft)
+        emitLambdaFieldLoad(bc, cls, arity, head, innerArgs, fname, ft)
         val ix = declareLocal(bc, id, ft)
         emit(bc, MStloc(slot = ix))
+        leaveClosureTypes(c.env, outer)
       }
     }
     ci = ci + 1
   }
+  val outer = enterClosureTypes(c.env)
   finishBody(bc, body)
+  leaveClosureTypes(c.env, outer)
   if bc.failures.count > 0 {
     fail(c, bc.failures[0])
     return
@@ -13210,8 +13356,8 @@ pub func lowerTirFunctionLocked(
   }
   env.genericOwners.clear()
   env.genericArity.clear()
-  // A member of a generic type or `impl` with no type parameters of its own is written over the owner's: its receiver names them.
-  if isMethod and fn.ownerParamCount > 0 and fn.typeParams.count == fn.ownerParamCount and fn.params.count > 0 {
+  // A member of a generic type or `impl` is written over the owner's parameters, which its receiver names.
+  if isMethod and fn.ownerParamCount > 0 and fn.typeParams.count >= fn.ownerParamCount and fn.params.count > 0 {
     match fn.params[0].local.ty {
       case TNamed(_, rargs) -> {
         for a in rargs {
@@ -13251,20 +13397,25 @@ func lowerTirFunctionInner(
     case Some(b) -> b
     case None -> return Err(error = TirFallback(sym = fn.sym, reason = "no body"))
   }
-  // A method of an interface or an `impl` with type parameters of its own and no generic owner has them erased to `object`, as the
-  // interface slot has (D1426).
-  val erasedOwn = fn.typeParams.count > 0 and env.genericOwners.count == 0 and isMethod and fn.ownerParamCount == 0
-  if fn.typeParams.count > 0 and env.genericOwners.count == 0 and not erasedOwn {
+  // A member with type parameters of its own is a generic method (#9555): they are its `!!i`.
+  val ownParams = if isMethod { fn.typeParams.count - fn.ownerParamCount } else { 0 }
+  if fn.typeParams.count > 0 and env.genericOwners.count == 0 and ownParams <= 0 {
     return Err(error = TirFallback(sym = fn.sym, reason = genericFnReason(fn)))
   }
-  if erasedOwn {
-    env.erasedOwnParams.clear()
-    env.erasedOwnParams.add(true)
-    val r = lowerTirFunctionBody(env, fn, sig, isMethod, plock, body)
-    env.erasedOwnParams.clear()
-    return r
+  val saved: List[MethodVars] = newList()
+  for mv in env.methodVars {
+    saved.add(mv)
   }
-  lowerTirFunctionBody(env, fn, sig, isMethod, plock, body)
+  env.methodVars.clear()
+  if ownParams > 0 {
+    env.methodVars.add(MethodVars(owner = fn.sym.id, base = fn.ownerParamCount, count = ownParams))
+  }
+  val r = lowerTirFunctionBody(env, fn, sig, isMethod, plock, body)
+  env.methodVars.clear()
+  for mv in saved {
+    env.methodVars.add(mv)
+  }
+  r
 }
 
 func lowerTirFunctionBody(
@@ -13642,7 +13793,26 @@ func lowerAwaitOperand(c: in LCtx, e: in TExpr, inner: in TExpr): Option[MsilTyp
         }
       }
       case Interface(iface, ifaceArgs, method, typeArgs) -> {
-        if ifaceArgs.count > 0 or typeArgs.count > 0 {
+        if ifaceArgs.count == 0 and typeArgs.count > 0 {
+          val callee = match mapGet(c.env.callees, method.id) {
+            case Some(cl) -> Some(value = cl)
+            case None -> match c.env.externOf(method.id) { case ExCallee(cl) -> Some(value = cl); case _ -> None }
+          }
+          match callee {
+            case None -> {
+              fail(c, "an await of a generic method the code generator does not know: " + keyOfSym(c, method))
+              return None
+            }
+            case Some(cl) -> match closedMethodCallee(c, cl, typeArgs) {
+              case Some(closed) -> {
+                lowerKnownCallWith(c, inner, closed, args, false)
+                return Some(value = closed.ret)
+              }
+              case None -> return None
+            }
+          }
+        }
+        if ifaceArgs.count > 0 {
           fail(c, "an await of a call through a generic interface")
           return None
         }

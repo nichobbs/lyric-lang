@@ -12,6 +12,7 @@
 package Lyric.InterfaceMethodGenericSelfTest
 
 import Std.Core
+import Std.Collections
 import Std.Testing
 
 interface Echo {
@@ -133,4 +134,166 @@ test "explicit type arguments at a value type return the unboxed result (#9533)"
   val m: Mapper = R(n = 1)
   assertEqualInt(m.map[Int](15), 15, "Int")
   assertEqualLong(m.map[Long](16_i64), 16_i64, "Long")
+}
+
+// #9555: a method's own type parameter is a real generic parameter on `--target dotnet`, so a
+// container of it is the caller's instantiation and nothing is converted at the call.
+interface Wrapper {
+  func wrapOpt[U](self: in Self, d: in U): Option[U]
+  func wrapList[U](self: in Self, d: in U): List[U]
+  func keep[U](self: in Self, xs: in List[U], d: in U): List[U]
+  func both[U](self: in Self, d: in U): Result[U, String]
+  func viaClosure[U](self: in Self, d: in U): U
+  func counted[U](self: in Self, d: in U, times: in Int): List[U]
+  func twice[U](self: in Self, d: in U): List[U] = self.counted(d, 2)
+}
+
+impl Wrapper for R {
+  func wrapOpt[U](self: in R, d: in U): Option[U] = Some(d)
+
+  func wrapList[U](self: in R, d: in U): List[U] {
+    val xs: List[U] = newList()
+    xs.add(d)
+    xs
+  }
+
+  func keep[U](self: in R, xs: in List[U], d: in U): List[U] {
+    xs.add(d)
+    xs
+  }
+
+  func both[U](self: in R, d: in U): Result[U, String] = if self.n > 0 { Ok(d) } else { Err("none") }
+
+  func viaClosure[U](self: in R, d: in U): U {
+    val get = { -> d }
+    get()
+  }
+
+  func counted[U](self: in R, d: in U, times: in Int): List[U] {
+    var made = 0
+    val xs: List[U] = newList()
+    val add = { -> xs.add(d) }
+    while made < times {
+      add()
+      made += 1
+    }
+    xs
+  }
+}
+
+test "a generic interface method's Option, Result and List are the caller's instantiation (#9555)" {
+  val w: Wrapper = R(n = 1)
+  val o: Option[Int] = w.wrapOpt(9)
+  match o {
+    case Some(v) -> assertEqualInt(v, 9, "Option[Int]")
+    case None -> assert(false, "expected Some")
+  }
+  val s: Option[String] = w.wrapOpt("a")
+  assertEqual(s.unwrapOr("none"), "a", "Option[String]")
+  val xs: List[Int] = w.wrapList(10)
+  assertEqualInt(xs[0], 10, "List[Int]")
+  val r: Result[Pt, String] = w.both(Pt(x = 1, y = 2))
+  match r {
+    case Ok(p) -> assertEqualInt(p.x + p.y, 3, "Result of a record")
+    case Err(_) -> assert(false, "expected Ok")
+  }
+}
+
+test "a list returned by a generic interface method is the list the method was given (#9555)" {
+  val w: Wrapper = R(n = 1)
+  val mine: List[Long] = newList()
+  val back = w.keep(mine, 4_i64)
+  back.add(5_i64)
+  assertEqualInt(mine.count, 2, "the same list")
+  assert(mine[1] == 5_i64, "the addition is visible")
+}
+
+test "closures and a default method inside a generic interface method (#9555)" {
+  val w: Wrapper = R(n = 1)
+  assertEqualInt(w.viaClosure(7), 7, "Int through a closure")
+  assertEqual(w.viaClosure("z"), "z", "String through a closure")
+  val ys = w.twice(3)
+  assertEqualInt(ys.count, 2, "two")
+  assertEqualInt(ys[1], 3, "elements")
+}
+
+interface Tagged[T] {
+  func pair[U](self: in Self, tag: in T, d: in U): List[U]
+  func tagOf[U](self: in Self, tag: in T, d: in U): T
+}
+
+impl Tagged[String] for R {
+  func pair[U](self: in R, tag: in String, d: in U): List[U] {
+    val xs: List[U] = newList()
+    xs.add(d)
+    xs
+  }
+
+  func tagOf[U](self: in R, tag: in String, d: in U): String = tag
+}
+
+test "a generic interface with a generic method (#9555)" {
+  val t: Tagged[String] = R(n = 1)
+  val xs: List[Int] = t.pair("k", 12)
+  assertEqualInt(xs[0], 12, "U")
+  assertEqual(t.tagOf("k", 3), "k", "T")
+}
+
+record Holder[T] {
+  value: T
+}
+
+interface Pairing {
+  func paired[U](self: in Self, d: in U): List[U]
+  func same[U](self: in Self, a: in U, b: in U): Bool
+  func zero[U](self: in Self, d: in U): U
+}
+
+impl[T] Pairing for Holder[T] {
+  func paired[U](self: in Holder[T], d: in U): List[U] {
+    val xs: List[U] = newList()
+    xs.add(d)
+    xs.add(d)
+    xs
+  }
+
+  func same[U](self: in Holder[T], a: in U, b: in U): Bool = a == b
+
+  func zero[U](self: in Holder[T], d: in U): U {
+    var last = d
+    for x in self.paired(d) {
+      last = x
+    }
+    last
+  }
+}
+
+impl Pairing for R {
+  func paired[U](self: in R, d: in U): List[U] {
+    val xs: List[U] = newList()
+    xs.add(d)
+    xs
+  }
+
+  func same[U](self: in R, a: in U, b: in U): Bool = a == b
+
+  func zero[U](self: in R, d: in U): U = self.paired(d)[0]
+}
+
+test "generic methods of an impl for a generic record (#9555)" {
+  val h: Pairing = Holder(value = "v")
+  val xs: List[Int] = h.paired(4)
+  assertEqualInt(xs.count, 2, "two")
+  assert(h.same(3, 3), "equal values")
+  assert(not h.same("a", "b"), "unequal values")
+  assertEqualInt(h.zero(6), 6, "through a for loop")
+}
+
+test "direct calls of a record's generic methods (#9555)" {
+  val r = R(n = 1)
+  val xs: List[Long] = r.paired(3_i64)
+  assert(xs[0] == 3_i64, "Long list")
+  assertEqual(r.zero("q"), "q", "a self call")
+  val h = Holder(value = 1)
+  assert(h.same(true, true), "direct on a generic record")
 }

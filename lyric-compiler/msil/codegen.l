@@ -5313,7 +5313,10 @@ func implMemberSig(
 ): MemberSig {
   val key = pkgName + "." + owner + "." + name + "/" + toString(paramCount)
   match mapGet(cctx.headerImplFns, key) {
-    case Some(fn) -> MemberSig(sig = fnDeclSig(fn, 1), vars = implVarsOf(fn))
+    case Some(fn) -> MemberSig(
+      sig = fnDeclSig(fn, 1),
+      vars = withOwnMethodVars(implVarsOf(fn), fn.sym.id, fn.ownerParamCount, fn.typeParams.count)
+    )
     case None -> panic("error[I0037]: msil headers: no typed declaration for the impl member " + key)
   }
 }
@@ -5329,10 +5332,22 @@ func typeMemberSig(
       for mp in m.params {
         ps.add(ownSelfTy(h.decl, mp.ty))
       }
-      return MemberSig(sig = DeclSig(params = ps, ret = ownSelfTy(h.decl, m.ret)), vars = h.vars)
+      return MemberSig(
+        sig = DeclSig(params = ps, ret = ownSelfTy(h.decl, m.ret)),
+        vars = withOwnMethodVars(h.vars, m.sym.id, 0, m.typeParams.count)
+      )
     }
   }
   implMemberSig(cctx, pkgName, owner, name, paramCount)
+}
+
+/// `vars` for a member whose symbol `sym` binds `count` type parameters, the first `base` of which are its type's.
+func withOwnMethodVars(vars: in HeaderVars, sym: in Int, base: in Int, count: in Int): HeaderVars {
+  if count > base {
+    vars.copy(methodOwner = sym, methodBase = base, methodCount = count - base)
+  } else {
+    vars
+  }
 }
 
 /// `t` with `Self` in a record's or protected type's own member read as the type itself, as its body types it (#10547).
@@ -5409,6 +5424,8 @@ func depImplSig(
 record MemberTys {
   params: List[MsilType]
   ret: MsilType
+  /// The number of type parameters the member has of its own (a generic method's).
+  methodCount: Int = 0
 }
 
 /// The types of `params` and `ret` under the member signature `m`, whose spellings say where `Self` was written.
@@ -5425,7 +5442,11 @@ func memberTysMsil(
     tys.add(memberParamMsil(cctx, m, i, params[i].ty, pkgName))
     i = i + 1
   }
-  MemberTys(params = tys, ret = match ret { case Some(te) -> memberRetMsil(cctx, m, te, pkgName); case None -> MVoid })
+  MemberTys(
+    params = tys,
+    ret = match ret { case Some(te) -> memberRetMsil(cctx, m, te, pkgName); case None -> MVoid },
+    methodCount = m.vars.methodCount
+  )
 }
 
 /// The member `name` of the interface `ifaceName` of `ifacePkg` as a class that implements it over the type parameters
@@ -5452,7 +5473,7 @@ func ifaceMemberSigFor(
     }
     ix.add(at)
   }
-  MemberSig(sig = m.sig, vars = HeaderVars(owner = h.decl.sym.id, varIndex = ix))
+  MemberSig(sig = m.sig, vars = m.vars.copy(owner = h.decl.sym.id, varIndex = ix))
 }
 
 /// The type of the module value `name` of the build's package `pkgName`.
@@ -5514,6 +5535,10 @@ record HeaderVars {
   varIndex: List[Int]
   /// Of a per-length class, the value each value parameter has (by parameter index), -1 for a type parameter.
   lengths: List[Int] = newList()
+  /// The symbol whose parameters from index `methodBase` on are the member's own (`!!i`), -999 for a member with none.
+  methodOwner: Int = -999
+  methodBase: Int = 0
+  methodCount: Int = 0
 }
 
 func headerVarsOf(decl: in TTypeDecl): HeaderVars {
@@ -5584,7 +5609,7 @@ func headerExternMsil(
   }
   if name == "System.Collections.Generic.HashSet`1" and args.count == 1 {
     val el = msilHeaderTy(cctx, args[0], pkgName, vars)
-    val isVar = match el { case MTypeVar(_) -> true; case _ -> false }
+    val isVar = match el { case MTypeVar(_) -> true; case MMethodTypeVar(_) -> true; case _ -> false }
     return MSetOf(elemTy = if isValueType(el) or isVar { el } else { MObject })
   }
   if name == "lyric.native.NativePtr`1" and args.count == 1 {
@@ -5637,6 +5662,8 @@ func msilHeaderTy(cctx: in CodegenCtx, t: in Ty, pkgName: in String, vars: in He
     case TRefined(u, _, _, _, _, _) -> msilHeaderTy(cctx, u, pkgName, vars)
     case TParam(owner, i) -> if owner.id == vars.owner and i >= 0 and i < vars.varIndex.count and vars.varIndex[i] >= 0 {
       MTypeVar(index = vars.varIndex[i])
+    } else if owner.id == vars.methodOwner and i >= vars.methodBase {
+      MMethodTypeVar(index = i - vars.methodBase)
     } else {
       MObject
     }
@@ -5657,7 +5684,11 @@ func msilHeaderTy(cctx: in CodegenCtx, t: in Ty, pkgName: in String, vars: in He
     case TNamed(sym, args) -> {
       if sym.id == -1 and args.count == 1 {
         match args[0] {
-          case TParam(_, _) -> baseTaskMsil(cctx)
+          case TParam(owner, _) -> if owner.id == vars.methodOwner {
+            taskOfResultMsil(cctx, msilHeaderTy(cctx, args[0], pkgName, vars))
+          } else {
+            baseTaskMsil(cctx)
+          }
           case _ -> taskOfResultMsil(cctx, msilHeaderTy(cctx, args[0], pkgName, vars))
         }
       } else if sym.id == -2 and args.count == 1 {
@@ -6166,6 +6197,8 @@ func collElemConcrete(t: in MsilType): Bool {
     case MConcreteList(_) -> true
     case MConcreteMap(_, _) -> true
     case MArray(_) -> true
+    // A generic method's own parameter is a type at run time (#9555).
+    case MMethodTypeVar(_) -> true
     // Value-element collections are concrete — a `List[Int]` is a genuine
     // `List<int32>` storing unboxed `int`.  The element MemberRefs use `!0`, so
     // the same TypeSpec machinery instantiates with a value type; the codegen
@@ -6863,6 +6896,7 @@ func insnStackDelta(insn: in MInsn): Int {
     case MStsfld(_) -> -1
     case MCall(_) -> 1
     case MCallvirt(_) -> 1
+    case MCallvirtSpec(_, _) -> 1
     case MCastclass(_) -> 0
     case MCastclassByName(_) -> 0
     case MIsinst(_) -> 0
@@ -6875,6 +6909,7 @@ func insnStackDelta(insn: in MInsn): Int {
     case MStfldGeneric(_, _, _, _) -> -2
     case MLdfldaGeneric(_, _, _, _) -> 0
     case MCallvirtGeneric(_, _, _, _, _) -> 1
+    case MCallvirtGenericSpec(_, _, _, _, _, _) -> 1
     case MCallStaticGeneric(_, _, _, _, _) -> 1
     case MNewobjGenericCase(_, _, _) -> 1
     case MNewobjGenericByName(_, _, _) -> 1
@@ -6883,6 +6918,9 @@ func insnStackDelta(insn: in MInsn): Int {
     case MBoxTypeVar(_) -> 0
     case MUnboxAnyTypeVar(_) -> 0
     case MInitobjTypeVar(_) -> -1
+    case MBoxMethodVar(_) -> 0
+    case MUnboxAnyMethodVar(_) -> 0
+    case MInitobjMethodVar(_) -> -1
     case MNewarr(_) -> 0
     case MStelemRef -> -3
     case MStelem(_) -> -3
@@ -15546,7 +15584,8 @@ func tirTryRecordMethodMsil(
           insns = body.insns,
           maxStack = computeMaxStackMsil(body.insns),
           locals = body.locals,
-          paramNames = astFn.paramNames
+          paramNames = astFn.paramNames,
+          methodGenerics = astFn.methodGenerics
         )
       }
     }
@@ -15571,7 +15610,8 @@ func headerWithStubBodyMsil(astFn: in MFunc): MFunc {
     insns = insns,
     maxStack = computeMaxStackMsil(insns),
     locals = astFn.locals,
-    paramNames = astFn.paramNames
+    paramNames = astFn.paramNames,
+    methodGenerics = astFn.methodGenerics
   )
 }
 
@@ -16243,7 +16283,8 @@ func tirTryImplMethodMsil(
           insns = body.insns,
           maxStack = computeMaxStackMsil(body.insns),
           locals = body.locals,
-          paramNames = astFn.paramNames
+          paramNames = astFn.paramNames,
+          methodGenerics = astFn.methodGenerics
         )
       }
     }
@@ -16289,7 +16330,8 @@ func tirTryProtectedMemberMsil(
           insns = body.insns,
           maxStack = computeMaxStackMsil(body.insns),
           locals = body.locals,
-          paramNames = astFn.paramNames
+          paramNames = astFn.paramNames,
+          methodGenerics = astFn.methodGenerics
         )
       }
     }
@@ -16336,7 +16378,8 @@ func tirTryMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String, 
             insns = insns,
             maxStack = computeMaxStackMsil(insns),
             locals = body.locals,
-            paramNames = astFn.paramNames
+            paramNames = astFn.paramNames,
+            methodGenerics = astFn.methodGenerics
           )
         }
       }
@@ -18012,7 +18055,8 @@ func returnStubMsil(header: in MFunc): MFunc {
     insns = insns,
     maxStack = computeMaxStackMsil(insns),
     locals = header.locals,
-    paramNames = header.paramNames
+    paramNames = header.paramNames,
+    methodGenerics = header.methodGenerics
   )
 }
 
@@ -18200,7 +18244,8 @@ func lowerImplMethodHeaderMsil(
     ret = retTy,
     insns = insns,
     maxStack = computeMaxStackMsil(insns),
-    locals = newList()
+    locals = newList(),
+    methodGenerics = genericNamesOf(decl.generics)
   )
 }
 
@@ -18221,7 +18266,8 @@ func lowerRecordMethodHeaderMsil(
     ret = retTy,
     insns = insns,
     maxStack = computeMaxStackMsil(insns),
-    locals = newList()
+    locals = newList(),
+    methodGenerics = genericNamesOf(decl.generics)
   )
 }
 
@@ -19538,6 +19584,7 @@ func lowerProtectedMsil(
             name = mf.name,
             params = mf.params,
             paramNames = mf.paramNames,
+            methodGenerics = mf.methodGenerics,
             ret = mf.ret,
             insns = mf.insns,
             maxStack = mf.maxStack,
@@ -21563,6 +21610,7 @@ func markHiddenExportMsil(cctx: in CodegenCtx, pkgName: in String, decl: in Func
     maxStack = f.maxStack,
     locals = f.locals,
     paramNames = f.paramNames,
+    methodGenerics = f.methodGenerics,
     isHidden = true
   )
 }
@@ -23196,7 +23244,14 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
               val pTypes = memberParamsOfDecl(cctx, msig, sigRealParams, pkgName)
               val retTy = match sig.ret { case Some(te) -> memberRetMsil(cctx, msig, te, pkgName); case None -> MVoid }
               ifaceMembers.add(
-                MIAbstract(m = MInterfaceMethod(name = sig.name, params = byrefWrapSigTypes(sigRealParams, pTypes), ret = retTy))
+                MIAbstract(
+                  m = MInterfaceMethod(
+                    name = sig.name,
+                    params = byrefWrapSigTypes(sigRealParams, pTypes),
+                    ret = retTy,
+                    methodGenerics = genericNamesOf(sig.generics)
+                  )
+                )
               )
             }
             case IMFunc(fn) -> {
@@ -24722,7 +24777,7 @@ func registerRestoredImplMethod(
     name,
     params,
     ret,
-    MemberTys(params = tys, ret = retTy)
+    MemberTys(params = tys, ret = retTy, methodCount = iface.vars.methodCount)
   )
 }
 
@@ -24836,7 +24891,10 @@ func registerRestoredRecordMethod(
   // method lowering build it), so the MemberRef must encode `T&` too; a
   // by-value encoding names a method that does not exist
   // (`MissingMethodException`, #8210).
-  val sig = buildInstanceMethodSigWithCtx(byrefWrapSigTypes(realParams, sigParamTypes), sigRetType, cctx.lctx)
+  val sig = genericMethodSig(
+    buildInstanceMethodSigWithCtx(byrefWrapSigTypes(realParams, sigParamTypes), sigRetType, cctx.lctx),
+    tys.methodCount
+  )
   val sigKey = "restored_recmethod_" + arityKey
   val memberRow = ctxAddMemberRef(cctx.lctx, recordTypeRefRow, methodName, sigKey, sig)
   cctx.methodTokens.add(arityKey, 0x0A000000 + memberRow)
@@ -25001,7 +25059,10 @@ func registerRestoredIfaceMethod(
   // A generic interface has no plain MemberRef: every call goes through the closed TypeSpec's
   // (`MCallvirtGeneric`), built from the VAR-form types registered below.
   if ifaceGenerics.count == 0 {
-    val sig = buildInstanceMethodSigWithCtx(byrefWrapSigTypes(realParams, sigParamTypes), sigRetType, cctx.lctx)
+    val sig = genericMethodSig(
+      buildInstanceMethodSigWithCtx(byrefWrapSigTypes(realParams, sigParamTypes), sigRetType, cctx.lctx),
+      tys.methodCount
+    )
     val sigKey = "restored_iface_" + key
     val memberRow = ctxAddMemberRef(cctx.lctx, typeRefRow, methodName, sigKey, sig)
     cctx.methodTokens.add(key, 0x0A000000 + memberRow)
