@@ -6671,14 +6671,7 @@ func noteFieldZeroDefaultOf(
   if typeMentionsTyParam(declT) {
     return
   }
-  noteArrayZeroInit(
-    tbl,
-    diag,
-    declT,
-    0,
-    fieldSpan,
-    "field '" + typeName + "." + fieldName + "'"
-  )
+  noteArrayZeroInit(tbl, diag, declT, 0, fieldSpan, "field '" + typeName + "." + fieldName + "'")
 }
 
 func checkRecordDeclaredInits(
