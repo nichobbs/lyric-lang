@@ -40,8 +40,23 @@ pub record JvmImplIface {
   isHost: Bool
 }
 
+/// A function a call can name: the JVM path of the package class that holds it and its signature.
+pub record JvmFnRef {
+  owner: String
+  spec: JvmSigSpec
+  /// The parameters of a C binding (`extern func`) that its method takes as addresses (D158, D229).
+  addressParams: List[Int] = newList()
+}
+
 /// The signatures of a build, keyed by the JVM path of the declaring package.
 pub record JvmSigs {
+  /// Every function, `extern func` included, by its symbol id: what a call links to.
+  bySym: Map[Int, JvmFnRef]
+  /// A restored package's `func Type.name`, by the DefPath key its interface declares it under (D1492), which is not the
+  /// key the checker calls it by.
+  byMemberKey: Map[String, JvmFnRef]
+  /// The factory methods of each `wire` block (`bootstrap` and an accessor per exposed binding), keyed `<path>|<wire>|<method>`.
+  wireCalls: Map[String, JvmSigSpec]
   bySpan: Map[String, List[JvmSigSpec]]
   byName: Map[String, List[JvmSigSpec]]
   vals: Map[String, Ty]
@@ -56,6 +71,9 @@ pub record JvmSigs {
 
 pub func newJvmSigs(): JvmSigs {
   JvmSigs(
+    bySym = newMap(),
+    byMemberKey = newMap(),
+    wireCalls = newMap(),
     bySpan = newMap(),
     byName = newMap(),
     vals = newMap(),
@@ -242,6 +260,70 @@ func addFnSpec(headers: in JvmHeaders, interner: in DefPathInterner, f: in TFnDe
   val path = declaringPath(interner, f.sym)
   addSpec(headers.sigs.bySpan, spanIndexKey(path, f.span), spec)
   addSpec(headers.sigs.byName, path + "|" + name, spec)
+  headers.sigs.bySym.add(f.sym.id, JvmFnRef(owner = path, spec = spec))
+}
+
+/// Records an `extern func` (`@library`, emitted as a function of its package's class).
+func addExternFuncSpec(headers: in JvmHeaders, path: in String, x: in TExternFuncDecl): Unit {
+  val spec = specOfMember(x.name, x.params, x.ret)
+  addSpec(headers.sigs.byName, path + "|" + x.name, spec)
+  val addresses: List[Int] = newList()
+  var i = 0
+  while i < x.params.count {
+    if passedAsAddress(x.params[i].ty) {
+      addresses.add(i)
+    }
+    i = i + 1
+  }
+  headers.sigs.bySym.add(x.sym.id, JvmFnRef(owner = path, spec = spec, addressParams = addresses))
+}
+
+/// Whether a C binding passes a value of type `t` as an address: its userdata, or a callback (a function type with a
+/// `NativeUserdata` slot, or a trailing `NativePtr[Byte]`), as `Lyric.Pipeline.pipeCBindingsToFuncs` decides for the
+/// method it emits.
+func passedAsAddress(t: in Ty): Bool {
+  match t {
+    case TFunc(ps, _, _) -> {
+      var i = 0
+      while i < ps.count {
+        match ps[i].ty {
+          case TExtern(h) -> if h.name == "lyric.native.NativeUserdata" { return true }
+          case _ -> ()
+        }
+        i = i + 1
+      }
+      ps.count > 0 and isUserdataSlotTy(ps[ps.count - 1].ty)
+    }
+    case _ -> isUserdataSlotTy(t)
+  }
+}
+
+/// The methods of the factory class of the wire `w` (`lowerWire`): `bootstrap` takes the `@provided` members in order, and
+/// each exposed member has an accessor.
+func addWireCallSpecs(headers: in JvmHeaders, path: in String, w: in TWireDecl): Unit {
+  val names: List[String] = newList()
+  val modes: List[TMode] = newList()
+  val tys: List[Ty] = newList()
+  for m in w.members {
+    match m.kind {
+      case TwProvided -> {
+        names.add(m.name)
+        modes.add(TMIn)
+        tys.add(m.ty)
+      }
+      case _ -> ()
+    }
+  }
+  val prefix = path + "|" + w.name + "|"
+  headers.sigs.wireCalls.add(
+    prefix + "bootstrap",
+    JvmSigSpec(name = "bootstrap", names = names, modes = modes, tys = tys, ret = tyUnit(), isGenerator = false)
+  )
+  for m in w.members {
+    if listContains(w.exposes, m.name) {
+      headers.sigs.wireCalls.add(prefix + m.name, specOfMember(m.name, newList(), m.ty))
+    }
+  }
 }
 
 /// Adds the signatures of a package of the build.  `bodiless` holds its functions with no body (`@axiom`), which are
@@ -259,7 +341,7 @@ pub func addJvmPackageSigs(
     addFnSpec(headers, interner, f)
   }
   for x in pkg.externFuncs {
-    addSpec(headers.sigs.byName, declaringPath(interner, x.sym) + "|" + x.name, specOfMember(x.name, x.params, x.ret))
+    addExternFuncSpec(headers, declaringPath(interner, x.sym), x)
   }
   for v in pkg.vals {
     headers.sigs.vals.add(declaringPath(interner, v.sym) + "|" + v.name, v.ty)
@@ -269,6 +351,7 @@ pub func addJvmPackageSigs(
     for m in w.members {
       headers.sigs.wireMembers.add(path + "|" + w.name + "|" + m.name, m.ty)
     }
+    addWireCallSpecs(headers, path, w)
   }
   for c in pkg.configs {
     for f in c.fields {
@@ -282,13 +365,25 @@ pub func addJvmPackageSigs(
 }
 
 /// Adds the signatures a restored or prebuilt package's interface records.
-pub func addJvmRestoredSigs(headers: in JvmHeaders, pkgName: in String, decls: in IfTypeDecls): Unit {
+pub func addJvmRestoredSigs(
+  headers: in JvmHeaders,
+  interner: in DefPathInterner,
+  pkgName: in String,
+  decls: in IfTypeDecls,
+): Unit {
   val path = pkgName.replace(".", "/")
   for f in decls.funcs {
-    addSpec(headers.sigs.byName, path + "|" + f.name, specOfMember(f.name, f.params, f.ret))
+    val spec = specOfMember(f.name, f.params, f.ret)
+    addSpec(headers.sigs.byName, path + "|" + f.name, spec)
+    val fnRef = JvmFnRef(owner = path, spec = spec)
+    headers.sigs.bySym.add(f.sym.id, fnRef)
+    match defPathKeyOf(interner, f.sym) {
+      case Some(k) -> headers.sigs.byMemberKey.add(k, fnRef)
+      case None -> ()
+    }
   }
   for x in decls.externFuncs {
-    addSpec(headers.sigs.byName, path + "|" + x.name, specOfMember(x.name, x.params, x.ret))
+    addExternFuncSpec(headers, path, x)
   }
   for v in decls.values {
     headers.sigs.vals.add(path + "|" + v.name, v.ty)
@@ -347,6 +442,51 @@ func lastSegmentOfDotted(name: in String): String {
 pub record JvmSigTypes {
   params: List[JvmType]
   ret: JvmType
+}
+
+/// The owner, method name and signature of the function `sym`, as its package's class declares it.
+pub record JvmFnCall {
+  owner: String
+  name: String
+  types: JvmSigTypes
+}
+
+/// The function `sym` of the build or of a restored package.  `None` for a symbol that declares no function.
+pub func jvmFnCall(headers: in JvmHeaders, sym: in Int): Option[JvmFnCall] {
+  match mapGet(headers.sigs.bySym, sym) {
+    case Some(r) -> Some(value = jvmFnCallOf(headers, r))
+    case None -> None
+  }
+}
+
+/// The restored `func Type.name` whose interface declares it under `memberKey`.
+pub func jvmMemberKeyCall(headers: in JvmHeaders, memberKey: in String): Option[JvmFnCall] {
+  match mapGet(headers.sigs.byMemberKey, memberKey) {
+    case Some(r) -> Some(value = jvmFnCallOf(headers, r))
+    case None -> None
+  }
+}
+
+func jvmFnCallOf(headers: in JvmHeaders, r: in JvmFnRef): JvmFnCall {
+  val types = jvmTypesOfSpec(headers, r.spec, false)
+  for i in r.addressParams {
+    types.params[i] = JLong
+  }
+  JvmFnCall(owner = r.owner, name = jvmDotMethodNameFromDeclName(r.spec.name), types = types)
+}
+
+/// The method `method` of the factory class of the wire `wire` of the package at `path`.
+pub func jvmWireCall(headers: in JvmHeaders, path: in String, wire: in String, method: in String): Option[JvmFnCall] {
+  match mapGet(headers.sigs.wireCalls, path + "|" + wire + "|" + method) {
+    case Some(spec) -> Some(
+      value = JvmFnCall(
+        owner = path + "/" + wire,
+        name = method,
+        types = jvmTypesOfSpec(headers, spec, false)
+      )
+    )
+    case None -> None
+  }
 }
 
 /// A member's `slice[T]` over a type parameter is an `Object` slot (D1521); elsewhere the slot is as `jvmSigTy`.

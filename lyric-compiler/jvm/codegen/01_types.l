@@ -25,18 +25,10 @@ import Jvm.AutoFfi
 // ─────────────────────────────────────────────────────────────────────────────
 // §1. Per-function codegen context.
 // ─────────────────────────────────────────────────────────────────────────────
-// Cross-package function-call resolution entry.  A free-function call
-// (`assertEqualInt(...)`) must lower to `invokestatic <owner>.<name><desc>`
-// where the owner host class and the exact JVM descriptor (param + return
-// types) come from the *callee's* declaration — not the caller's package
-// or the pushed argument types.  Without this, a call to an imported or
-// void-returning function lowered owner=ctx.className / ret=Object, which
-// fails JVM linkage (NoSuchMethodError) at the call site.  The registry is
-// built once per compilation from every package's `func` items (the
-// caller's own package plus all imported/stdlib packages) and threaded
-// read-only through `FuncCtx.funcSigs`.  Keyed by the bare function name
-// (last `package` declaring a given name wins; the stdlib's public surface
-// has unique names on the call-reachable path).
+// A method's call signature, keyed `<class>#<method>` in the registry `Jvm.Codegen.collectFileSigs` builds from every
+// package: a method call must lower to the declaring class's exact descriptor.  A free function is linked by symbol
+// from the typed IR instead (`jvmFnCall`).
+// ─────────────────────────────────────────────────────────────────────────────
 pub record JvmFuncSig {
   owner: String          // JVM internal host-class name, e.g. "Std/Testing"
   params: List[JvmType]   // declared parameter types, in order
@@ -48,30 +40,9 @@ pub record JvmFuncSig {
   // construction miscompiles under the current MSIL emitter, so every
   // construction site passes it explicitly.
   isIface: Bool
-  // The EXACT classfile method name a call site must `invokestatic`/
-  // `invokevirtual`/`invokeinterface` to reach this function (#7501). Set
-  // once, at registration time, by whichever code minted this sig's actual
-  // emitted method — never recomputed or guessed at a call site. For a
-  // dot-named function (`func TypeName.member(...)`, hand-written or
-  // `@derive`/`@generate`-synthesised) that shares its package's host class
-  // with every other function, this is `jvmDotMethodName(TypeName, member)`
-  // (`TypeName$member`) — the mangle that keeps two different types'
-  // same-named members from colliding on one bare name and descriptor
-  // (`ClassFormatError: Duplicate method name`). For a plain free function,
-  // or a synthesised PER-TYPE static that already lives on its own
-  // dedicated class (a distinct/range-subtype's `from`/`tryFrom`, a wire
-  // factory's accessor) with nothing to disambiguate against, this is just
-  // the bare name the function is actually emitted under. Comparing a call
-  // site's resolved `sig.owner` against some locally-reconstructed "expected
-  // owner" to DECIDE whether to mangle is exactly the bug this field
-  // replaces: `owner`/simple-class-name comparisons are usually right but
-  // not always (a package whose own last path segment happens to spell the
-  // same as a type it declares, which ALSO has a same-simple-name dot-named
-  // function reachable only through the unqualified single-segment call
-  // form, is a genuine — if narrow — false positive), and a call site must
-  // never guess at something the DEFINITION SITE already knows for certain.
-  // No default per the JVM-codegen no-defaulted-field rule (see `isIface`
-  // above) — passed explicitly at every construction site.
+  // The EXACT classfile method name a call site must `invokevirtual`/`invokeinterface` to reach this method (#7501).
+  // Set at registration, by the code that mints the emitted method, and never recomputed at a call site.  No default per
+  // the JVM-codegen no-defaulted-field rule (see `isIface` above).
   jvmMethodName: String
 }
 

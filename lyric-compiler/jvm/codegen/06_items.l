@@ -143,6 +143,21 @@ func tirHostField(autoFfi: in AutoFfiCtx, fqn: in String, name: in String): Opti
   }
 }
 
+/// A call of a function or wire factory method as the TIR lowering takes it.
+func tirCalleeOfCall(call: in Option[JvmFnCall]): Option[TirLower.TirCallee] {
+  match call {
+    case Some(f) -> Some(
+      value = TirLower.TirCallee(
+        owner = f.owner,
+        name = f.name,
+        params = f.types.params,
+        ret = f.types.ret
+      )
+    )
+    case None -> None
+  }
+}
+
 /// The TIR lowering's view of the package's callable functions (docs/70 phase 4b, D930): each function the package's
 /// TIR declares, found in the code generator's signature registry under `<owner>/<name>`.
 func tirEnvOfPackage(
@@ -162,23 +177,8 @@ func tirEnvOfPackage(
     return TirLower.emptyTirLowerEnv()
   }
   val lookups = TirLower.TirLookups(
-    callee = { key: String ->
-      match mapGet(funcSigs, key) {
-        case Some(sig) -> Some(
-          value = TirLower.TirCallee(
-            owner = sig.owner,
-            name = if sig.jvmMethodName != "" {
-              sig.jvmMethodName
-            } else {
-              jvmDotMethodNameFromDeclName(lastSegOfRegistryKey(key))
-            },
-            params = sig.params,
-            ret = sig.ret
-          )
-        )
-        case None -> None
-      }
-    },
+    function = { sym: Int -> tirCalleeOfCall(jvmFnCall(headers, sym)) },
+    memberKeyFunction = { key: String -> tirCalleeOfCall(jvmMemberKeyCall(headers, key)) },
     method = { key: String ->
       match mapGet(funcSigs, key) {
         case Some(sig) -> Some(
@@ -254,28 +254,14 @@ func tirEnvOfPackage(
         }
       }
     },
-    wireMember = { key: String, argc: Int ->
-      val found = match mapGet(funcSigs, pkgPath + "::" + key + "@" + toString(argc)) {
-        case Some(sg) -> Some(value = sg)
-        case None -> match mapGet(funcSigs, pkgPath + "::" + key) {
-          case Some(sg) -> Some(value = sg)
-          case None -> match mapGet(funcSigs, key + "@" + toString(argc)) {
-            case Some(sg) -> Some(value = sg)
-            case None -> mapGet(funcSigs, key)
-          }
-        }
-      }
-      match found {
-        case Some(sig) -> Some(
-          value = TirLower.TirCallee(
-            owner = sig.owner,
-            name = if sig.jvmMethodName != "" {
-              sig.jvmMethodName
-            } else {
-              jvmDotMethodNameFromDeclName(key)
-            },
-            params = sig.params,
-            ret = sig.ret
+    wireMember = { owner: String, method: String ->
+      match indexOf(owner, "::") {
+        case Some(at) -> tirCalleeOfCall(
+          jvmWireCall(
+            headers,
+            substring(owner, 0, at).replace(".", "/"),
+            owner.substring(at + 2, owner.length - at - 2),
+            method
           )
         )
         case None -> None
@@ -2391,13 +2377,6 @@ func distinctSigTy(sigs: in Option[JvmHeaders], cls: in String): JvmType {
   }
 }
 
-func wireSigTy(sigs: in Option[JvmHeaders], owner: in String, wire: in String, name: in String): JvmType {
-  match sigs {
-    case Some(h) -> jvmWireMemberSigTy(h, owner, wire, name)
-    case None -> JRef(className = "java/lang/Object")
-  }
-}
-
 // A restored package's head-only `impl I for R {}` (its contract carries no
 // members): register each of I's methods on R, as
 // `Msil.Codegen.registerRestoredImpl` does (#1602).  Without them a call on a
@@ -2560,72 +2539,19 @@ func implIfaceDeclJvm(file: in SourceFile, iface: in ConstraintRef): Option[Inte
   None
 }
 
-// Registers every call signature `file0` declares into `into` (the first declaration of a key wins).
+// Registers the signature of every method `file` declares into `into`, keyed `<class>#<method>` (the first declaration
+// of a key wins).  Free functions and wire factories are linked by symbol from the typed IR (`jvmFnCall`).
 pub func collectFileSigs(
-  file0: in SourceFile,
+  file: in SourceFile,
   into: in Map[String, JvmFuncSig],
   // The typed IR's declarations; without them a signature is a placeholder of the right arity (see
   // `memberSigTypes`).
   sigs: in Option[JvmHeaders] = None,
 ): Unit {
-  // A `@library` extern func registers like the body-less function it is
-  // lowered to (D158), so calls to it resolve before codegen converts it.
-  val file = pipeCBindingsToFuncs(file0)
   val owner = segmentsToJvmPath(file.packageDecl.path.segments)
   var i = 0
   while i < file.items.count {
     match file.items[i].kind {
-      case IFunc(decl) -> {
-        val types = freeSigTypes(sigs, owner, decl)
-        val sig = JvmFuncSig(
-          owner = owner,
-          params = types.params,
-          ret = types.ret,
-          isIface = false,
-          // A no-op (returns `decl.name` unchanged) for a plain free
-          // function; mangles a dot-named function's name into
-          // `TypeName$member` — see `jvmDotMethodName`'s doc comment (#7501).
-          jvmMethodName = jvmDotMethodNameFromDeclName(decl.name)
-        )
-        // Qualified key (`Std/Testing/assertEqualInt`) is unique across the
-        // bundle, so two packages exporting the same short name (e.g.
-        // `fromString` in `Std.Json` and `Std.Yaml`) no longer collide
-        // silently — call sites with a qualified path resolve via this key
-        // (#1680).
-        val qkey = owner + "/" + decl.name
-        if not into.containsKey(qkey) {
-          into.add(qkey, sig)
-        }
-        // Arity-suffixed qualified key (`Std/Testing/assertEqualInt@2`) is
-        // ALSO namespaced by `owner`, exactly like `qkey` above — never
-        // visibility-gated (#7154 review follow-up): a same-name-different-
-        // arity overload's qualified self-call (or cross-package call to a
-        // legally-visible overload) must still land on the exact descriptor,
-        // not silently fall back to whichever overload's plain `qkey` won
-        // first-wins registration (`Std.String.substring`'s VerifyError
-        // class, see the bare-key comment below).
-        val akey = qkey + "@" + toString(decl.params.count)
-        if not into.containsKey(akey) {
-          into.add(akey, sig)
-        }
-        // Package-scoped bare keys (`owner::name`, `owner::name@arity`) are
-        // registered UNCONDITIONALLY — same-package bare calls to a
-        // package-private function are always legal, and `resolveGeneralFuncSig`
-        // consults these before falling back to the bundle-wide bare keys
-        // below (04_calls.l).
-        val scopedKey = owner + "::" + decl.name
-        if not into.containsKey(scopedKey) {
-          into.add(scopedKey, sig)
-        }
-        val scopedAkey = scopedKey + "@" + toString(decl.params.count)
-        if not into.containsKey(scopedAkey) {
-          into.add(scopedAkey, sig)
-        }
-        // A function, dot-named ones included, is called by its site, its
-        // package-scoped key or its qualified key, so it has no bundle-wide bare
-        // key (`siteDotNamedSigJvm`, `resolveGeneralFuncSig`).  Only a wire's
-        // factory keeps a bare `Wire.method` key (`registerStaticWireSig`).
-      }
       case IProtected(decl) -> {
         // J3 M-3: register each protected entry / helper method under the
         // instance-method key `<class>#<method>` so `c.increment()` resolves to
@@ -2717,63 +2643,6 @@ pub func collectFileSigs(
         val convName = jvmDistinctConvName(inner)
         if convName.length > 0 {
           registerInstanceSig(into, distClass, convName, accessor, false)
-        }
-        // Static `from`/`tryFrom` construction API (#5956): registered under
-        // the same `<TypeName>.<member>` dot-key `lowerMethodCall`'s existing
-        // dot-named-static-call arm already dispatches through (the
-        // `AppWire.bootstrap()` mechanism), so the call site needs no
-        // special-casing of its own.
-        // #6664: register BOTH the bundle-global bare key (`<TypeName>.from`,
-        // legacy first-wins shape, kept for a call site that never shadows)
-        // AND a package-scoped key (`<owner>::<TypeName>.from`), the fix for
-        // the same-simple-name collision union cases had (#5976).
-        // Without the scoped key, two different packages each declaring
-        // their own distinct/range-subtype named e.g. `Age` collide on the
-        // bare `"Age.from"` key: whichever package's file this pre-scan
-        // visits FIRST wins the bundle-wide registration, and every OTHER
-        // package's `Age.from(...)`/`Age.tryFrom(...)` call site silently
-        // resolves through the wrong package's class + range bounds
-        // (`lowerMethodCall`'s `mapGet(ctx.funcSigs, ...)` has no way to
-        // tell them apart from the bare key alone). `lowerMethodCall` now
-        // consults the scoped key first via `ctx.pkgName`, so each
-        // package's own call sites always resolve to their OWN type.
-        val fromKey = decl.name + ".from"
-        val fromParams: List[JvmType] = newList()
-        fromParams.add(inner)
-        val fromSig = JvmFuncSig(
-          owner = distClass,
-          params = fromParams,
-          ret = JRef(className = distClass),
-          isIface = false,
-          // Lives on `distClass`, its OWN dedicated class — nothing to
-          // mangle against (#7501).
-          jvmMethodName = "from"
-        )
-        if not into.containsKey(fromKey) {
-          into.add(fromKey, fromSig)
-        }
-        val fromScopedKey = owner + "::" + fromKey
-        if not into.containsKey(fromScopedKey) {
-          into.add(fromScopedKey, fromSig)
-        }
-        val tryFromKey = decl.name + ".tryFrom"
-        val tryFromParams: List[JvmType] = newList()
-        tryFromParams.add(inner)
-        val tryFromSig = JvmFuncSig(
-          owner = distClass,
-          params = tryFromParams,
-          ret = JRef(className = "Std/Core/Result"),
-          isIface = false,
-          // Lives on `distClass`, its OWN dedicated class — nothing to
-          // mangle against (#7501).
-          jvmMethodName = "tryFrom"
-        )
-        if not into.containsKey(tryFromKey) {
-          into.add(tryFromKey, tryFromSig)
-        }
-        val tryFromScopedKey = owner + "::" + tryFromKey
-        if not into.containsKey(tryFromScopedKey) {
-          into.add(tryFromScopedKey, tryFromSig)
         }
       }
       case IImpl(decl) -> {
@@ -2873,64 +2742,6 @@ pub func collectFileSigs(
           }
         }
       }
-      case IWire(decl) -> {
-        // J3 M-3: register the wire's static factory methods under the
-        // `<wireShortName>.<method>` key so `AppWire.bootstrap()` /
-        // `AppWire.svc()` resolve to `invokestatic <wireClass>.<method>` with the
-        // real descriptor.  `bootstrap()V` runs the bindings; each exposed
-        // binding gets a `()T` accessor returning its declared type.
-        val wireClass = owner + "/" + decl.name
-        // bootstrap(...)V: the descriptor must include every `@provided`
-        // parameter's type, in declaration order — `lowerWire` emits
-        // `bootstrap` with exactly these params (#5013 follow-up).  A
-        // registered zero-arg signature here made `<Wire>.bootstrap(args)`
-        // resolve to the wrong (nonexistent) overload at call sites, so any
-        // wire with a `@provided` member threw `NoSuchMethodError` at
-        // runtime despite compiling cleanly.
-        val bootstrapPs: List[JvmType] = newList()
-        var ppi = 0
-        while ppi < decl.members.count {
-          match decl.members[ppi] {
-            case WMProvided(pname, _, _) -> bootstrapPs.add(wireSigTy(sigs, owner, decl.name, pname))
-            case _ -> ()
-          }
-          ppi = ppi + 1
-        }
-        registerStaticWireSig(into, decl.name, wireClass, "bootstrap", bootstrapPs, JVoid)
-        var mi = 0
-        while mi < decl.members.count {
-          match decl.members[mi] {
-            case WMSingleton(bname, _, _, _) -> {
-              if wireExposes(decl, bname) {
-                registerStaticWireSig(into, decl.name, wireClass, bname, newList(), wireSigTy(sigs, owner, decl.name, bname))
-              }
-            }
-            case WMLocal(bname, btyOpt, _, _) -> {
-              if wireExposes(decl, bname) {
-                val rt = match btyOpt {
-                  case Some(_) -> wireSigTy(sigs, owner, decl.name, bname)
-                  case None -> JRef(className = "java/lang/Object")
-                }
-                registerStaticWireSig(into, decl.name, wireClass, bname, newList(), rt)
-              }
-            }
-            // An exposed `@provided` member or `bind` has an accessor too (`lowerWire`, D1447).
-            case WMProvided(pname, _, _) -> {
-              if wireExposes(decl, pname) {
-                registerStaticWireSig(into, decl.name, wireClass, pname, newList(), wireSigTy(sigs, owner, decl.name, pname))
-              }
-            }
-            case WMBind(iface, _, _) -> {
-              val bindName = match iface.kind { case TRef(path) -> lastSegment(path); case _ -> "__bind" }
-              if wireExposes(decl, bindName) {
-                registerStaticWireSig(into, decl.name, wireClass, bindName, newList(), wireSigTy(sigs, owner, decl.name, bindName))
-              }
-            }
-            case _ -> ()
-          }
-          mi = mi + 1
-        }
-      }
       case _ -> {
       }
     }
@@ -3023,50 +2834,6 @@ func withOwnGenericNames(outer: in List[String], own: in Option[GenericParams]):
     acc.add(n)
   }
   acc
-}
-
-// Register a wire's static factory method under the `<wireShortName>.<method>`
-// key consulted by `lowerMethodCall` for `AppWire.bootstrap()` / accessor calls.
-func registerStaticWireSig(
-  into: in Map[String, JvmFuncSig],
-  wireShortName: in String,
-  wireClass: in String,
-  methodName: in String,
-  params: in List[JvmType],
-  ret: in JvmType,
-): Unit {
-  val key = wireShortName + "." + methodName
-  if not into.containsKey(key) {
-    into.add(
-      key,
-      JvmFuncSig(
-        owner = wireClass,
-        params = params,
-        ret = ret,
-        isIface = false,
-        // Lives on `wireClass`, its OWN dedicated class — nothing to
-        // mangle against (#7501).
-        jvmMethodName = methodName
-      )
-    )
-  }
-}
-
-// True when `name` is listed in a `wire` block's `expose` members.
-func wireExposes(decl: in WireDecl, name: in String): Bool {
-  var i = 0
-  while i < decl.members.count {
-    match decl.members[i] {
-      case WMExpose(en, _) -> {
-        if en == name {
-          return true
-        }
-      }
-      case _ -> ()
-    }
-    i = i + 1
-  }
-  false
 }
 
 func dottedPathOfSegments(segments: in List[String]): String {

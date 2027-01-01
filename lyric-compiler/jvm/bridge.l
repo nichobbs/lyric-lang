@@ -1044,6 +1044,10 @@ func jvmBundleTirUnits(
   }
   val hasInstances = erased[erased.count - 1].pkg.name == instancesPackageName()
   val own = if hasInstances { erased.count - 1 } else { erased.count }
+  val origins: Map[Int, Int] = newMap()
+  for info in mono.instances {
+    origins.add(info.inst.id, info.origin.id)
+  }
   val typeInsts = if hasInstances { typeInstancesOf(interner, mono, erased, own) } else { newList() }
   recordInstanceLinkage(interner, mono, erased, hasInstances, typeInsts)
   val instanceKeys: List[String] = newList()
@@ -1084,6 +1088,7 @@ func jvmBundleTirUnits(
     res.add(
       erased[i].pkg.name,
       TirLower.TirUnitInput(
+        origins = origins,
         pkg = unit.pkg,
         names = unitNames,
         census = census,
@@ -3153,7 +3158,7 @@ pub func compileProjectToJarBundledWithRestored(
       addJvmPackageSigs(headers, userTirInterner[0], pb.pkg, pb.bodiless)
     }
     for r in restoredSigDecls {
-      addJvmRestoredSigs(headers, r.pkgName, r.decls)
+      addJvmRestoredSigs(headers, userTirInterner[0], r.pkgName, r.decls)
     }
   }
   registerJvmTypeLayouts(headers, caseReg)
