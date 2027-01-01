@@ -22,9 +22,4 @@ A field with no default whose variable is unset follows the `config` block rule
 the variable.  A `from` instance reads its own name's variables, with its
 overrides as the defaults.
 
-A field with no default whose variable is unset follows the `config` block rule
-(docs/25, which docs/26 section 8 defers to): startup fails naming the field and
-the variable.  A `from` instance reads its own name's variables, with its
-overrides as the defaults.
-
 `call.caller` is still not captured.
