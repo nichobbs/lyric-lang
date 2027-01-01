@@ -408,6 +408,8 @@ pub func smtRenderTerm(t: in Term): String {
     case TApp(name, args, retSort) -> {
       if isMonadFunction(name) {
         smtRenderMonadApp(name, args, retSort)
+      } else if args.count == 1 and name.startsWith("!is!") {
+        "((_ is " + smtSanitize(name.substring(4, name.length - 4)) + ") " + smtRenderTerm(args[0]) + ")"
       } else if args.count == 0 {
         smtSanitize(name)
       } else {
@@ -828,6 +830,7 @@ func datatypeFunctionNames(symbols: in List[SymbolDecl]): Map[String, Bool] {
         while c < ctors.count {
           if not names.containsKey(ctors[c].name) {
             names.add(ctors[c].name, true)
+            names.add("!is!" + ctors[c].name, true)
           }
           var f = 0
           while f < ctors[c].fields.count {
@@ -1083,6 +1086,7 @@ pub func smtRenderGoal(g: in Goal): String {
           val cKey = smtSanitize(dctor.name)
           if not knownFuncs.containsKey(cKey) {
             knownFuncs.add(cKey, true)
+            knownFuncs.add(smtSanitize("!is!" + dctor.name), true)
           }
           var dfi = 0
           while dfi < dctor.fields.count {

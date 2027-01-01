@@ -6,7 +6,7 @@
 package PureCallee
 
 pub union Shape {
-  case Circle(r: Int)
+  case Circle(r: Double)
   case Square(s: Int)
 }
 

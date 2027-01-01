@@ -356,21 +356,11 @@ func translateMethodCall(
     case None -> ()
   }
   // `U.C(args)` of a datatype (`registerCaseDatatypes`) is its constructor.
-  match receiver.kind {
-    case EPath(upath) -> if upath.segments.count == 1 and not isSome(envLookup(upath.segments[0], env)) and isSome(findCaseCtor(env, upath.segments[0], methodName)) {
-      return translateCaseConstruction(
-        env,
-        upath.segments[0],
-        methodName,
-        args,
-        rawArgTerms,
-        callSpan,
-        argSides,
-        argAssumed,
-        allArgDiags
-      )
+  match caseTypeOfExpr(env, receiver) {
+    case Some(t) -> if isSome(findCaseCtor(env, t, methodName)) {
+      return translateCaseConstruction(env, t, methodName, args, rawArgTerms, callSpan, argSides, argAssumed, allArgDiags)
     }
-    case _ -> ()
+    case None -> ()
   }
   // `U.C(args)` for a union `U` the file declares builds case `C`: a
   // value of `U`, so `==` on it is `U`'s.  When `U` compares by structure

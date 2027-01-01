@@ -269,6 +269,174 @@ func casePayload(ctor: in DatatypeCtor, args: in List[CallArg], terms: in List[T
   Some(value = res)
 }
 
+// ─── Type names and case testers ─────────────────────────────────────────────
+
+// The name of the test that a datatype value was built by the constructor `ctor` (`(_ is ctor)`).
+func caseTesterName(ctor: in String): String {
+  "!is!" + ctor
+}
+
+// The key under which `valueTypes` records that the proved file may name the union or enum `name` as `path`,
+// its package or import alias before it.
+func qualifiedCaseTypeKey(path: in String): String {
+  "!qualtype!" + path
+}
+
+// The datatype `segments` names in the proved file: a type name, or one qualified by its package or alias.
+func caseTypeOfPath(env: in VEnv, segments: in List[String], count: in Int): Option[String] {
+  if count == 1 {
+    return if isSome(envLookup(segments[0], env)) { None } else { Some(value = segments[0]) }
+  }
+  var dotted = segments[0]
+  var i = 1
+  while i < count {
+    dotted = dotted + "." + segments[i]
+    i = i + 1
+  }
+  if not isSome(envLookup(segments[0], env)) and env.valueTypes.containsKey(qualifiedCaseTypeKey(dotted)) {
+    Some(value = segments[count - 1])
+  } else {
+    None
+  }
+}
+
+// The datatype the expression `e` names, written as a type name, bare or qualified.
+func caseTypeOfExpr(env: in VEnv, e: in Expr): Option[String] {
+  val segments: List[String] = newList()
+  if not dottedSegments(e, segments) {
+    return None
+  }
+  caseTypeOfPath(env, segments, segments.count)
+}
+
+func dottedSegments(e: in Expr, into: in List[String]): Bool {
+  match e.kind {
+    case EPath(path) -> {
+      for s in path.segments {
+        into.add(s)
+      }
+      true
+    }
+    case EMember(receiver, name) -> {
+      if not dottedSegments(receiver, into) {
+        return false
+      }
+      into.add(name)
+      true
+    }
+    case _ -> false
+  }
+}
+
+// The case a `match` pattern naming `head` selects in a scrutinee of the datatype `scrutSort`: `C`, `U.C` or
+// `P.U.C`.  The type checker reads a name as the scrutinee type's case before anything else (docs/01 §2.12).
+func patternCase(env: in VEnv, scrutSort: in Sort, head: in List[String]): Option[DatatypeCtor] {
+  val typeName = match scrutSort {
+    case SDatatype(n, _) -> if env.typeParams.contains(n) { return None } else { n }
+    case _ -> return None
+  }
+  if head.count > 1 {
+    match caseTypeOfPath(env, head, head.count - 1) {
+      case Some(t) -> if t != typeName { return None }
+      case None -> return None
+    }
+  }
+  findCaseCtor(env, typeName, head[head.count - 1])
+}
+
+// The term testing that `subject` is the case `ctor`, and the value of its `index`th payload.
+func caseTest(ctor: in DatatypeCtor, subject: in Term): Term {
+  TApp(name = caseTesterName(ctor.name), args = termList1(subject), retSort = SBool)
+}
+
+func casePayloadValue(ctor: in DatatypeCtor, index: in Int, subject: in Term): Term {
+  TApp(name = ctor.fields[index].name, args = termList1(subject), retSort = ctor.fields[index].sort)
+}
+
+// Whether the arms up to `idx` without a guard match every value of the datatype `scrutSort`.
+func caseArmsComplete(env: in VEnv, scrutSort: in Sort, arms: in List[MatchArm], idx: in Int): Bool {
+  val typeName = match scrutSort {
+    case SDatatype(n, _) -> n
+    case _ -> return false
+  }
+  val total = caseCount(env, typeName)
+  if total == 0 {
+    return false
+  }
+  val covered: List[String] = newList()
+  var i = 0
+  while i <= idx {
+    if isNone(arms[i].guard) {
+      match completeCaseArm(env, scrutSort, arms[i].pattern) {
+        case Some(name) -> if not covered.contains(name) {
+          covered.add(name)
+        }
+        case None -> ()
+      }
+    }
+    i = i + 1
+  }
+  covered.count == total
+}
+
+func caseCount(env: in VEnv, typeName: in String): Int {
+  for sym in env.symbols {
+    match sym {
+      case DeclDatatype(name, ctors, _) -> if name == typeName {
+        return if ctors.count > 0 and ctors[0].name != name { ctors.count } else { 0 }
+      }
+      case _ -> ()
+    }
+  }
+  0
+}
+
+// The case every value of which `pat` matches, if `pat` is one case with irrefutable payload patterns.
+func completeCaseArm(env: in VEnv, scrutSort: in Sort, pat: in Pattern): Option[String] {
+  match pat.kind {
+    case PParen(inner) -> completeCaseArm(env, scrutSort, inner)
+    case PBinding(name, inner) -> if isNone(inner) {
+      val one: List[String] = newList()
+      one.add(name)
+      match patternCase(env, scrutSort, one) {
+        case Some(ctor) -> if ctor.fields.count == 0 { Some(value = ctor.name) } else { None }
+        case None -> None
+      }
+    } else {
+      None
+    }
+    case PConstructor(head, args) -> match patternCase(env, scrutSort, head.segments) {
+      case Some(ctor) -> {
+        if args.count != ctor.fields.count {
+          return None
+        }
+        var i = 0
+        while i < args.count {
+          if not irrefutablePattern(env, ctor.fields[i].sort, args[i]) {
+            return None
+          }
+          i = i + 1
+        }
+        Some(value = ctor.name)
+      }
+      case None -> None
+    }
+    case _ -> None
+  }
+}
+
+func irrefutablePattern(env: in VEnv, sort: in Sort, pat: in Pattern): Bool {
+  match pat.kind {
+    case PWildcard -> true
+    case PParen(inner) -> irrefutablePattern(env, sort, inner)
+    case PBinding(name, inner) -> bareNameBinds(env, sort, name) and (match inner {
+      case Some(p) -> irrefutablePattern(env, sort, p)
+      case None -> true
+    })
+    case _ -> false
+  }
+}
+
 // ─── Case references in another package's contracts ──────────────────────────
 // `fn` with every name in its contracts that may read a case written as a reference: a bare one `!case..C`,
 // its type found later (`resolveCaseRefs`), and a qualified one `!case.U.C`.  A parameter or quantifier

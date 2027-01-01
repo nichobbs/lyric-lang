@@ -2755,8 +2755,8 @@ test "a call of a function that is not @pure is a value of its own (#8109)" {
   )
   // A `@pure` callee whose body the verifier cannot translate is still one
   // value per argument list; its body is simply not assumed.
-  val level = "enum Tier {\n  case Low\n  case High\n}\n@pure\nfunc level(t: in Tier): Int {\n  match t {\n" +
-    "    case Tier.Low -> 1\n    case Tier.High -> 2\n  }\n}\n"
+  val level = "union Tier {\n  case Low(w: Double)\n  case High(w: Double)\n}\n@pure\nfunc level(t: in Tier): Int {\n  match t {\n" +
+    "    case Low(_) -> 1\n    case High(_) -> 2\n  }\n}\n"
   assertDischarged(
     level +
       "func f(a: in Tier, b: in Tier): Bool\n  requires: level(a) >= level(b)\n  ensures: result\n{\n  level(a) >= level(b)\n}\n",
@@ -3504,15 +3504,22 @@ func assertUnmodelledMatch(body: in String, label: in String): Unit {
 }
 
 test "a bare enum or union case is a case, never a binding (#8230)" {
-  assertUnmodelledMatch(
+  // Read as a binding, `R` would match every value and the goal would be proved.
+  assertRefuted(
     "enum Color {\n  case R\n  case G\n}\n" +
       "func f(c: in Color): Bool\n  ensures: result\n{\n  match c {\n    case R -> true\n    case G -> false\n  }\n}\n",
     "bare-enum-case"
   )
-  assertUnmodelledMatch(
+  assertRefuted(
     "union Opt {\n  case Has(v: Int)\n  case Nothing\n  case Other\n}\n" +
       "func f(o: in Opt): Bool\n  ensures: result\n{\n  match o {\n    case Has(_) -> true\n    case Nothing -> true\n    case Other -> false\n  }\n}\n",
     "union-constructor-and-bare-cases"
+  )
+  // A union whose cases are not modelled keeps the match unknown.
+  assertUnmodelledMatch(
+    "union Opt {\n  case Has(v: Double)\n  case Nothing\n  case Other\n}\n" +
+      "func f(o: in Opt): Bool\n  ensures: result\n{\n  match o {\n    case Has(_) -> true\n    case Nothing -> true\n    case Other -> false\n  }\n}\n",
+    "unmodelled-constructor-and-bare-cases"
   )
   // `None` over the standard `Option` is its case test, not a binding (#8168).
   assertRefuted(
@@ -3539,17 +3546,23 @@ test "a bare name matched against a type another file declares fails closed (#82
 }
 
 test "a match whose value no obligation needs is not an error (#8230)" {
+  val color = "union Color {\n  case R(w: Double)\n  case G(w: Double)\n}\n"
   val s = provePkg(
-    "enum Color {\n  case R\n  case G\n}\n" +
-      "func label(c: in Color): Int {\n  match c {\n    case Color.R -> 1\n    case Color.G -> 2\n  }\n}\n"
+    color + "func label(c: in Color): Int {\n  match c {\n    case R(_) -> 1\n    case G(_) -> 2\n  }\n}\n"
   )
   assertTrue(summaryHasDiagCode(s, "V0027"), "unused-match: V0027 warning at the arm")
   assertTrue(not summaryHasErrorDiag(s), "unused-match: no error")
   assertTrue(not summaryHasFailure(s), "unused-match: every goal discharged")
   assertUnmodelledMatch(
+    color +
+      "func label(c: in Color): Int {\n  val v = match c {\n    case R(_) -> 1\n    case G(_) -> 0\n  }\n  assert(v > 0)\n  v\n}\n",
+    "value-in-an-assertion"
+  )
+  // The same over an enum is modelled, so the assertion is refuted.
+  assertRefuted(
     "enum Color {\n  case R\n  case G\n}\n" +
       "func label(c: in Color): Int {\n  val v = match c {\n    case Color.R -> 1\n    case Color.G -> 0\n  }\n  assert(v > 0)\n  v\n}\n",
-    "value-in-an-assertion"
+    "modelled-value-in-an-assertion"
   )
 }
 
@@ -3830,7 +3843,7 @@ test "an impl inherits the clauses of an interface another package declares (#82
 }
 
 test "a goal that needs the body of a @pure callee with an unmodelled match is V0027 (#8230)" {
-  val shape = "union Shape {\n  case Circle(r: Int)\n  case Square(s: Int)\n}\n@pure\nfunc pick(s: in Shape): Int {\n  match s {\n    case Circle(_) -> 1\n    case Square(_) -> 2\n  }\n}\n"
+  val shape = "union Shape {\n  case Circle(r: Double)\n  case Square(s: Double)\n}\n@pure\nfunc pick(s: in Shape): Int {\n  match s {\n    case Circle(_) -> 1\n    case Square(_) -> 2\n  }\n}\n"
   val s = provePkg(shape + "func a(s: in Shape): Int\n  ensures: result == 1\n{\n  pick(s)\n}\n")
   assertTrue(summaryHasErrorCode(s, "V0027"), "pure-callee: V0027")
   assertTrue(not summaryHasCounterexample(s), "pure-callee: no counterexample")

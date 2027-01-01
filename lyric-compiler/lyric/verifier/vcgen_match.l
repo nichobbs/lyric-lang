@@ -89,9 +89,9 @@ func buildMatchIte(
       )
     }
     case Some(cond) -> {
-      val isUnconditional = isTrueT(cond) or monadArmsComplete(env, scrutInfo.sort, arms, idx)
+      val isUnconditional = isTrueT(cond) or monadArmsComplete(env, scrutInfo.sort, arms, idx) or caseArmsComplete(env, scrutInfo.sort, arms, idx)
       // Extend env with pattern bindings.
-      val bindings = patternBindings(arm.pattern, scrutTerm)
+      val bindings = patternBindings(env, arm.pattern, scrutTerm)
       var armEnv = env
       var bi = 0
       while bi < bindings.count {
@@ -376,8 +376,19 @@ func matchCond(env: in VEnv, scrutSort: in Sort, pat: in Pattern, subject: in Te
 func matchCondKind(env: in VEnv, scrutSort: in Sort, kind: in PatternKind, subject: in Term): Option[Term] {
   match kind {
     case PWildcard -> Some(value = trueT())
-    case PConstructor(head, args) -> monadPatternCond(env, scrutSort, head, args, subject)
+    case PConstructor(head, args) -> match patternCase(env, scrutSort, head.segments) {
+      case Some(ctor) -> casePatternCond(env, ctor, args, subject)
+      case None -> monadPatternCond(env, scrutSort, head, args, subject)
+    }
     case PBinding(name, inner) -> {
+      if isNone(inner) {
+        val one: List[String] = newList()
+        one.add(name)
+        match patternCase(env, scrutSort, one) {
+          case Some(ctor) -> return if ctor.fields.count == 0 { Some(value = caseTest(ctor, subject)) } else { None }
+          case None -> ()
+        }
+      }
       // `None` against the standard `Option` (#8168).
       if name == "None" and isNone(inner) and isOptionSort(scrutSort) {
         return Some(value = mkNot(mkIsSome(subject)))
@@ -398,6 +409,27 @@ func matchCondKind(env: in VEnv, scrutSort: in Sort, kind: in PatternKind, subje
     case PParen(inner) -> matchCondKind(env, scrutSort, inner.kind, subject)
     case _ -> None
   }
+}
+
+// The condition under which `C(args)` matches a datatype `subject`: it is the case `ctor` and each payload
+// matches its pattern.
+func casePatternCond(env: in VEnv, ctor: in DatatypeCtor, args: in List[Pattern], subject: in Term): Option[Term] {
+  if args.count != ctor.fields.count {
+    return None
+  }
+  val conds: List[Term] = newList()
+  conds.add(caseTest(ctor, subject))
+  var i = 0
+  while i < args.count {
+    match matchCondKind(env, ctor.fields[i].sort, args[i].kind, casePayloadValue(ctor, i, subject)) {
+      case Some(c) -> if not isTrueT(c) {
+        conds.add(c)
+      }
+      case None -> return None
+    }
+    i = i + 1
+  }
+  Some(value = if conds.count == 1 { conds[0] } else { mkAnd(conds) })
 }
 
 // Whether the bare pattern name `name`, matched against a value of sort
@@ -653,32 +685,48 @@ func addKey(m: in Map[String, Bool], key: in String): Unit {
 }
 
 // Collect (name, term) bindings from a pattern applied to a subject.
-func patternBindings(pat: in Pattern, subject: in Term): List[PatBind] {
+func patternBindings(env: in VEnv, pat: in Pattern, subject: in Term): List[PatBind] {
   val result: List[PatBind] = newList()
-  collectBindings(pat.kind, subject, result)
+  collectBindings(env, pat.kind, subject, result)
   result
 }
 
-func collectBindings(kind: in PatternKind, subject: in Term, output: in List[PatBind]): Unit {
+func collectBindings(env: in VEnv, kind: in PatternKind, subject: in Term, output: in List[PatBind]): Unit {
   match kind {
     case PConstructor(head, args) -> {
-      match monadPatternParts(sortOf(subject), head, args, subject) {
-        case Some(parts) -> collectBindings(args[0].kind, parts.payload, output)
-        case None -> ()
+      match patternCase(env, sortOf(subject), head.segments) {
+        case Some(ctor) -> {
+          var i = 0
+          while i < args.count and i < ctor.fields.count {
+            collectBindings(env, args[i].kind, casePayloadValue(ctor, i, subject), output)
+            i = i + 1
+          }
+        }
+        case None -> match monadPatternParts(sortOf(subject), head, args, subject) {
+          case Some(parts) -> collectBindings(env, args[0].kind, parts.payload, output)
+          case None -> ()
+        }
       }
     }
     case PBinding(name, innerOpt) -> {
       if name == "None" and isNone(innerOpt) and isOptionSort(sortOf(subject)) {
         return ()
       }
+      if isNone(innerOpt) {
+        val one: List[String] = newList()
+        one.add(name)
+        if isSome(patternCase(env, sortOf(subject), one)) {
+          return ()
+        }
+      }
       output.add(PatBind(bindName = name, bindTerm = subject))
       match innerOpt {
-        case Some(p) -> collectBindings(p.kind, subject, output)
+        case Some(p) -> collectBindings(env, p.kind, subject, output)
         case None -> {
         }
       }
     }
-    case PParen(inner) -> collectBindings(inner.kind, subject, output)
+    case PParen(inner) -> collectBindings(env, inner.kind, subject, output)
     case _ -> {
     }
   }

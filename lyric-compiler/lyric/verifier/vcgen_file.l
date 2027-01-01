@@ -403,6 +403,7 @@ pub func goalsForFileInScope(
   }
   val valueTypesMap = fileValueTypes(modelFile, distinctMap)
   addScopeCaseFacts(file, pscope, valueTypesMap)
+  addQualifiedCaseTypes(file, imported, valueTypesMap)
   val env0 = VEnv(
     vars = env0Init.vars,
     varNames = env0Init.varNames,
@@ -613,5 +614,25 @@ func registerRecordMethodCallees(
       case _ -> ()
     }
     rmj = rmj + 1
+  }
+}
+
+// The names by which `file` may write an imported union or enum: its package, or the import's alias, before it.
+func addQualifiedCaseTypes(file: in SourceFile, imported: in List[ImportedRecord], valueTypes: in Map[String, Bool]): Unit {
+  for r in imported {
+    match r.item.kind {
+      case IUnion(_) | IEnum(_) -> {
+        addKey(valueTypes, qualifiedCaseTypeKey(r.pkg + "." + r.name))
+        for imp in file.imports {
+          match imp.asAlias {
+            case Some(a) -> if not imp.isExtern and joinPathSegments(imp.path.segments) == r.pkg {
+              addKey(valueTypes, qualifiedCaseTypeKey(a + "." + r.name))
+            }
+            case None -> ()
+          }
+        }
+      }
+      case _ -> ()
+    }
   }
 }
