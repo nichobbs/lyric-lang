@@ -1791,23 +1791,32 @@ pub func compileToMsilWithVersion(
 
   // Lower the package IR to raw PE bytes using the pre-seeded context.
   val bytes = lowerMPackageWithCtx(pkg, cctx.lctx, entryToken)
-  requireFuncTokensInPlace(cctx)
+  if tokensMisplaced(cctx) {
+    return false
+  }
 
   // Write the PE to disk.
   writeBytesAtomic(outputPath, bytes)
 }
 
-/// Aborts the build when a predicted function token does not name its function (`misplacedFuncTokensMsil`).
-func requireFuncTokensInPlace(cctx: in CodegenCtx): Unit {
-  val bad = misplacedFuncTokensMsil(cctx)
-  if bad.count > 0 {
-    panic(
-      "error[I0051] 0:0: internal compiler error: " + toString(bad.count) +
-        " function token(s) do not name their function (" +
-        bad[0] +
-        "); please report this"
-    )
+/// Reports I0051 and returns true when a predicted Method or Field token does not name its member
+/// (`misplacedTokensMsil`).
+func tokensMisplaced(cctx: in CodegenCtx): Bool {
+  val bad = misplacedTokensMsil(cctx)
+  if bad.count == 0 {
+    return false
   }
+  val pos = Position(line = 0, column = 0, offset = 0)
+  val diags: List[Diagnostic] = newList()
+  diags.add(
+    errorDiagnostic(
+      "I0051",
+      "internal compiler error: " + toString(bad.count) + " member token(s) do not name their member (" + bad[0] +
+        "); please report this",
+      Span(startPos = pos, endPos = pos)
+    )
+  )
+  DiagUtil.diagReportAndAbort(diags)
 }
 
 /// One package for `compileProjectToMsil`: `name` is the dotted package name
@@ -2763,7 +2772,9 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
 
   // Phase 6: lower all MPackages into a single PE against the shared lctx.
   val bytes = lowerMPackagesWithCtx(mpkgs, cctx.lctx, entryToken)
-  requireFuncTokensInPlace(cctx)
+  if tokensMisplaced(cctx) {
+    return false
+  }
 
   pipeLap(timer, "lower to PE")
   val written = writeBytesAtomic(outputPath, bytes)

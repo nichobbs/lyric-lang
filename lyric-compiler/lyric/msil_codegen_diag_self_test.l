@@ -59,6 +59,9 @@ import Std.Testing
 import Std.Environment as Environment
 import Std.File as File
 import Msil.Bridge
+import Msil.Codegen.{newCodegenCtx, misplacedTokensMsil}
+import Msil.Tables.{TypeDefRow, MethodDefRow, FieldRow, addTypeDef, addMethodDef, addField}
+import Msil.Heaps.{internString}
 import Lyric.Lexer.{Diagnostic}
 
 func mkPkg(name: in String, source: in String): ProjectPackagePayload {
@@ -662,4 +665,38 @@ test "T0275: a member of a generic host result bound to a val is a coded error, 
     "error[T0275] 7:20",
     { -> val _ = compiles("T0275ValBad", src) }
   )
+}
+
+// I0051 (#8894): the check the bridges run over the predicted tokens must report a token whose row belongs to another
+// member, of another type, or does not exist, and must accept the rows that do match.
+test "misplaced predicted tokens are reported" {
+  val cctx = newCodegenCtx("P", newList(), newList(), 0, 0)
+  val tables = cctx.lctx.tables
+  val strings = cctx.lctx.strings
+  val _ = addTypeDef(
+    tables,
+    TypeDefRow(
+      flags = 0,
+      typeName = internString(strings, "A"),
+      typeNamespace = internString(strings, "P"),
+      extends = 0,
+      fieldList = 1,
+      methodList = 1
+    )
+  )
+  val _ = addField(tables, FieldRow(flags = 0, name = internString(strings, "x"), signature = 0))
+  val _ = addMethodDef(
+    tables,
+    MethodDefRow(rva = 0, implFlags = 0, flags = 0, name = internString(strings, "go"), signature = 0, paramList = 1)
+  )
+  cctx.methodTokens.add("P.A/go", 0x06000001)
+  cctx.fieldTokens.add("P.A/x", 0x04000001)
+  cctx.fieldTokens.add("P.A/field0", 0x04000001)
+  assertEqual(misplacedTokensMsil(cctx).count, 0)
+  // Another member's name, another type, and a row past the end of the table.
+  cctx.methodTokens.add("P.A/stop", 0x06000001)
+  cctx.fieldTokens.add("P.B/x", 0x04000001)
+  cctx.recordCtorTokens.add("P.A", 0x06000002)
+  val bad = misplacedTokensMsil(cctx)
+  assertEqual(bad.count, 3)
 }
