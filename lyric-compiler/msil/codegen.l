@@ -2891,40 +2891,210 @@ func typeExprMentionsNamesMsil(te: in TypeExpr, names: in List[String]): Bool {
   }
 }
 
-/// The function tokens `addPackageTokens` predicted that do not name their function in the lowered tables, as
-/// `<key> -> row <n>`.  A prediction that disagrees with emission by one row compiles into calls of the wrong method
-/// (#8894), so the bridges fail the build on any (I0051).  A key is `<qualified name>/<arity>`; the method at its row must
-/// be named by a dot-separated suffix of the qualified name, or by that suffix with `_` for `.` (a wire's methods).
-pub func misplacedFuncTokensMsil(cctx: in CodegenCtx): List[String] {
+/// The Method and Field tokens `addPackageTokens` predicted that do not name their member in the lowered tables, as
+/// `<table>:<key> -> row <n>`.  A prediction that disagrees with emission by one row compiles into calls of the wrong
+/// method or reads of the wrong field (#8894), so the bridges fail the build on any (I0051).  Only definition tokens
+/// (`0x06`, `0x04`) are predictions; a MemberRef names its member itself.  A token of a type's member must name that
+/// member and be owned by that type; a token of a function, wire, static value or config field must name it (the row's
+/// name is a dot-separated suffix of the qualified name, or that suffix with `_` for `.`, as a wire's members are).
+/// A wire's binding field is `<wire>__<binding>`.
+pub func misplacedTokensMsil(cctx: in CodegenCtx): List[String] {
   val bad: List[String] = newList()
-  val rows = cctx.lctx.tables.methodDefs
+  // Functions: `<qualified name>/<arity>` (`registerWireStaticMsil` and the `IFunc` pre-scan).
   for key in mapKeys(cctx.funcTokens) {
     val slash = String.indexOfRaw(key, "/")
-    val tok = cctx.funcTokens[key]
-    if slash < 0 or tok / 0x01000000 != 0x06 {
-      continue
-    }
-    val row = tok % 0x01000000
-    var named = false
-    if row >= 1 and row <= rows.count {
-      var rest = String.substring(key, 0, slash)
-      var more = true
-      while more and not named {
-        // A wire's `Wire.bootstrap` and `Wire.binding` are emitted as `Wire_bootstrap` and `Wire_binding` (`lowerWireMsil`).
-        named = internString(cctx.lctx.strings, rest) == rows[row - 1].name or
-          internString(cctx.lctx.strings, rest.replace(".", "_")) == rows[row - 1].name
-        val dot = String.indexOfRaw(rest, ".")
-        more = dot >= 0
-        if more {
-          rest = String.substring(rest, dot + 1, rest.length - dot - 1)
-        }
-      }
-    }
-    if not named {
-      bad.add(key + " -> row " + toString(row))
+    if slash >= 0 {
+      checkSuffixTokenMsil(cctx, "func", key, String.substring(key, 0, slash), cctx.funcTokens[key], false, bad)
     }
   }
+  // Type members: `<type>/<member>` or `<type>/<member>/<arity>`.
+  for key in mapKeys(cctx.methodTokens) {
+    val slash = String.indexOfRaw(key, "/")
+    if slash >= 0 {
+      var member = String.substring(key, slash + 1, key.length - slash - 1)
+      val arity = String.indexOfRaw(member, "/")
+      if arity >= 0 {
+        member = String.substring(member, 0, arity)
+      }
+      checkOwnedTokenMsil(cctx, "method", key, String.substring(key, 0, slash), member, cctx.methodTokens[key], bad)
+    }
+  }
+  for ty in mapKeys(cctx.recordCtorTokens) {
+    checkOwnedTokenMsil(cctx, "ctor", ty, ty, ".ctor", cctx.recordCtorTokens[ty], bad)
+  }
+  for ty in mapKeys(cctx.distinctFromTokens) {
+    checkOwnedTokenMsil(cctx, "from", ty, ty, "from", cctx.distinctFromTokens[ty], bad)
+  }
+  for ty in mapKeys(cctx.distinctTryFromTokens) {
+    checkOwnedTokenMsil(cctx, "tryFrom", ty, ty, "tryFrom", cctx.distinctTryFromTokens[ty], bad)
+  }
+  // Fields: `<type>/<field>`, plus the positional alias `<type>/field<n>` of a named field.
+  for key in mapKeys(cctx.fieldTokens) {
+    val slash = String.indexOfRaw(key, "/")
+    if slash >= 0 {
+      val ty = String.substring(key, 0, slash)
+      val member = String.substring(key, slash + 1, key.length - slash - 1)
+      checkOwnedTokenMsil(
+        cctx,
+        "field",
+        key,
+        ty,
+        if isPositionalFieldKeyMsil(member) { "" } else { member },
+        cctx.fieldTokens[key],
+        bad
+      )
+    }
+  }
+  for ty in mapKeys(cctx.singletonFieldTokens) {
+    checkOwnedTokenMsil(cctx, "singleton", ty, ty, "Instance", cctx.singletonFieldTokens[ty], bad)
+  }
+  // `<package>/<block>/<field>`: the block's field.
+  for key in mapKeys(cctx.configFieldTokens) {
+    var field = key
+    var slash = String.indexOfRaw(field, "/")
+    while slash >= 0 {
+      field = String.substring(field, slash + 1, field.length - slash - 1)
+      slash = String.indexOfRaw(field, "/")
+    }
+    checkSuffixTokenMsil(cctx, "config", key, field, cctx.configFieldTokens[key], true, bad)
+  }
+  for key in mapKeys(cctx.staticValTokens) {
+    checkSuffixTokenMsil(cctx, "val", key, key, cctx.staticValTokens[key], true, bad)
+  }
+  for key in mapKeys(cctx.wireFieldTokens) {
+    // `<package>.<wire>/<binding>` is the static field `<wire>__<binding>` (`lowerWireMsil`).
+    val slash = String.indexOfRaw(key, "/")
+    var wireName = String.substring(key, 0, slash)
+    var dot = String.indexOfRaw(wireName, ".")
+    while dot >= 0 {
+      wireName = String.substring(wireName, dot + 1, wireName.length - dot - 1)
+      dot = String.indexOfRaw(wireName, ".")
+    }
+    val fieldName = wireName + "__" + String.substring(key, slash + 1, key.length - slash - 1)
+    checkSuffixTokenMsil(cctx, "wire", key, fieldName, cctx.wireFieldTokens[key], true, bad)
+  }
   bad
+}
+
+func isPositionalFieldKeyMsil(member: in String): Bool {
+  if not String.startsWith(member, "field") or member.length == 5 {
+    return false
+  }
+  for i in 5 ..< member.length {
+    val c = String.substring(member, i, 1)
+    if c < "0" or c > "9" {
+      return false
+    }
+  }
+  true
+}
+
+/// Records `label:key` in `bad` unless the row of the definition token `tok` is named by a dot-separated suffix of
+/// `qualified` (or that suffix with `_` for `.`).  `isField` selects the Field table, else MethodDef.
+func checkSuffixTokenMsil(
+  cctx: in CodegenCtx,
+  label: in String,
+  key: in String,
+  qualified: in String,
+  tok: in Int,
+  isField: in Bool,
+  bad: in List[String],
+): Unit {
+  if tok / 0x01000000 != (if isField { 0x04 } else { 0x06 }) {
+    return
+  }
+  val row = tok % 0x01000000
+  val count = if isField { cctx.lctx.tables.fields.count } else { cctx.lctx.tables.methodDefs.count }
+  var named = false
+  if row >= 1 and row <= count {
+    val rowName = if isField { cctx.lctx.tables.fields[row - 1].name } else { cctx.lctx.tables.methodDefs[row - 1].name }
+    var rest = qualified
+    var more = true
+    while more and not named {
+      // A wire's `Wire.bootstrap` and `Wire.binding` are emitted as `Wire_bootstrap` and `Wire_binding` (`lowerWireMsil`).
+      named = internString(cctx.lctx.strings, rest) == rowName or
+        internString(cctx.lctx.strings, rest.replace(".", "_")) == rowName
+      val dot = String.indexOfRaw(rest, ".")
+      more = dot >= 0
+      if more {
+        rest = String.substring(rest, dot + 1, rest.length - dot - 1)
+      }
+    }
+  }
+  if not named {
+    bad.add(label + ":" + key + " -> row " + toString(row))
+  }
+}
+
+/// Records `label:key` in `bad` unless the row of the definition token `tok` belongs to the type `typeFqn` and, when
+/// `member` is not empty, is named `member`.
+func checkOwnedTokenMsil(
+  cctx: in CodegenCtx,
+  label: in String,
+  key: in String,
+  typeFqn: in String,
+  member: in String,
+  tok: in Int,
+  bad: in List[String],
+): Unit {
+  val table = tok / 0x01000000
+  if table != 0x06 and table != 0x04 {
+    return
+  }
+  val isField = table == 0x04
+  val row = tok % 0x01000000
+  val tables = cctx.lctx.tables
+  val count = if isField { tables.fields.count } else { tables.methodDefs.count }
+  var ok = false
+  if row >= 1 and row <= count {
+    val rowName = if isField { tables.fields[row - 1].name } else { tables.methodDefs[row - 1].name }
+    ok = (member.length == 0 or internString(cctx.lctx.strings, member) == rowName) and
+      rowOwnerIsMsil(cctx, row, isField, typeFqn)
+  }
+  if not ok {
+    bad.add(label + ":" + key + " -> row " + toString(row))
+  }
+}
+
+/// Whether the TypeDef that owns Field or MethodDef row `row` is `typeFqn`.  A type's members run from its list start to
+/// the next type's (ECMA-335 II.22.37), so the owner is the last TypeDef starting at or before `row`.
+func rowOwnerIsMsil(cctx: in CodegenCtx, row: in Int, isField: in Bool, typeFqn: in String): Bool {
+  val typeDefs = cctx.lctx.tables.typeDefs
+  var lo = 0
+  var hi = typeDefs.count - 1
+  var owner = -1
+  while lo <= hi {
+    val mid = (lo + hi) / 2
+    val start = if isField { typeDefs[mid].fieldList } else { typeDefs[mid].methodList }
+    if start <= row {
+      owner = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  if owner < 0 {
+    return false
+  }
+  var dot = -1
+  for i in 0 ..< typeFqn.length {
+    if String.substring(typeFqn, i, 1) == "." {
+      dot = i
+    }
+  }
+  val ns = if dot < 0 { "" } else { String.substring(typeFqn, 0, dot) }
+  val simple = String.substring(typeFqn, dot + 1, typeFqn.length - dot - 1)
+  val t = typeDefs[owner]
+  if t.typeNamespace != internString(cctx.lctx.strings, ns) {
+    return false
+  }
+  t.typeName == internString(cctx.lctx.strings, simple) or
+    (
+      match mapGet(cctx.genericTypeArity, typeFqn) {
+        case Some(n) -> t.typeName == internString(cctx.lctx.strings, simple + "`" + toString(n))
+        case None -> false
+      }
+    )
 }
 
 pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in String): Unit {
