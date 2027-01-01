@@ -240,7 +240,13 @@ func mapItem(it: in Item, m: in AstMapper): Item {
         span = decl.span
       )
     )
-    case IFixture(decl) -> IFixture(decl = if m.params { decl.copy(init = mapExprWith(decl.init, m)) } else { decl })
+    case IFixture(decl) -> IFixture(
+      decl = if m.params {
+        decl.copy(init = mapExprWith(decl.init, m))
+      } else {
+        decl
+      }
+    )
     case IConst(decl) -> IConst(
       decl = ConstDecl(
         name = decl.name,
