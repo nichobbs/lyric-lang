@@ -123,11 +123,11 @@ func callGreet(name: in String): Result[slice[Byte], Grpc.GrpcStatus] {
 ## lyric-otel — OpenTelemetry
 
 `lyric-otel` records spans and metrics as a plain in-process Lyric record
-(no BCL/JDK dependency, so recording works identically on both targets)
+(no BCL/JDK dependency, so recording works identically on every target)
 and exports them over OTLP/HTTP by building the protobuf payload directly
 with `lyric-proto` and POSTing it with a dedicated byte-body HTTP client
-(`HttpClient` on `dotnet`, `java.net.http` on `jvm`). Traces and metrics are
-exported over OTLP/HTTP on both targets; there is no OTLP logs exporter and no
+(`HttpClient` on `dotnet`, `java.net.http` on `jvm`, `Std.Http` on native). Traces and metrics are
+exported over OTLP/HTTP on every target; there is no OTLP logs exporter and no
 OTLP/gRPC transport.
 
 ```toml

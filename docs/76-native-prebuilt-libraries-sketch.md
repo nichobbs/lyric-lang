@@ -3,7 +3,7 @@
 _Status: **Specced in D1564; phases N-P0 to N-P2 implemented and N-P3 implemented** (§12; D1570); N-P4 (cross-compiled publishing) is started. The owner has
 decided that `--target native` consumes prebuilt Lyric libraries instead of
 compiling every registry dependency from source, and answered Q-NP-001 to
-Q-NP-009 (§11). The user-visible parts are the prebuilt stdlib of §12.3, `lyric build --lto`, and the dependency `features` and `define` keys; publishing satellites is still behind `LYRIC_NATIVE_SATELLITES=1`. The phases are §12. Extends docs/70 §9 (package interfaces)
+Q-NP-009 (§11). The user-visible parts are the prebuilt stdlib of §12.3, `lyric build --lto`, and the dependency `features` and `define` keys; every `lyric publish` of a library that supports native publishes its satellites. The phases are §12. Extends docs/70 §9 (package interfaces)
 and D-N-001 to D-N-017 (docs/native-plan). Covers the design side of #10262;
 part of #8615._
 
@@ -593,8 +593,7 @@ A library is built into the per-package archive set of §2 with the internal swi
 `LYRIC_NATIVE_LIBRARY_DIR=<dir>` (N-P3, first slice): `lib<Pkg>.a`, `lib<Pkg>.lto.a`, `<Pkg>.lyri` and
 `<Pkg>.native.toml` for each of the project's own packages, its dependencies compiled beside them and not kept. A
 consumer links the objects unless the record has bitcode only. `lyric publish` builds, packs and pushes a satellite per published triple and the
-index behind `LYRIC_NATIVE_SATELLITES=1`, off until restore can fetch a
-satellite; it downloads each satellite back to check it before the main package (§8.2 step 3), and `lyric publish --verify` checks a published set.
+index for every library that supports native; it downloads each satellite back to check it before the main package (§8.2 step 3), and `lyric publish --verify` checks a published set.
 `lyric restore` records every published satellite in `lyric.lock` (lock format
 version 2, D1582) and, for a native or targetless restore, downloads and checks
 the ones the project's triples need (B0073 unreadable index, B0074 missing

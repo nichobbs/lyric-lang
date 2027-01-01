@@ -18,14 +18,6 @@ import Lyric.LlvmBridge as LlvmBridge
 import Lyric.LlvmPrebuilt as Prebuilt
 import Lyric.Satellites as Sat
 
-/// The internal switch that makes `lyric publish` build and push the satellites of a library that supports native.
-/// It is off until `lyric restore` can fetch them (docs/76 N-P3).
-val satellitesSwitch: String = "LYRIC_NATIVE_SATELLITES"
-
-func satellitesRequested(pkg: in Mf.PackageSection): Bool {
-  Environment.getVarOrDefault(satellitesSwitch, "") == "1" and Mf.packageSupportsTarget(pkg, "native")
-}
-
 /// The packed satellites of a publish, and the `<file>` element that puts the index in the main package.
 record SatelliteSet {
   indexFileElement: String
@@ -173,7 +165,7 @@ pub func unbuildableTriplesMessage(failed: in List[String], built: in List[Strin
   lines +
     "\nThe build errors are above. To publish only what this machine can build, set in [native]:\n  publish_triples = [" +
     quoted +
-    "]"
+    "]\nA library that is not meant to build natively instead leaves \"native\" out of [package] targets."
 }
 
 // `[native] publish_triples`, or every triple a satellite can be built for (docs/76 §8.1).

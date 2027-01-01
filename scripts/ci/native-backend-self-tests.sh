@@ -244,6 +244,9 @@ done
 # The libraries that isolate handler panics with `catch Bug` (D1584).
 "$lyric_bin" test --target native --manifest lyric-health/lyric.toml
 "$lyric_bin" test --target native --manifest lyric-mcp/lyric.toml
+# lyric-otel, with a local collector for its OTLP export over Std.Http.
+LYRIC_BIN="$lyric_bin" bash scripts/ci/native-otlp-collector-e2e.sh
+
 # D1585: the native regex engine, against its tests and against .NET.
 "$lyric_bin" run --target native lyric-stdlib/tests/regex_tests.l
 "$lyric_bin" run --target native lyric-stdlib/tests/regex_safe_tests.l

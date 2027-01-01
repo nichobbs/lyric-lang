@@ -24,7 +24,7 @@
 //! protobuf bytes >= 0x80).
 //!
 //! On the `jvm` feature the same bytes are POSTed by
-//! `_kernel/jvm/otlp_kernel.l` over `java.net.http.HttpClient`.
+//! `_kernel/jvm/otlp_kernel.l` over `java.net.http.HttpClient`.  On `--target native` they are POSTed with `Std.Http`.
 //!
 //! Only traces and metrics over OTLP/HTTP are exported; there is no logs
 //! exporter and no OTLP/gRPC transport.
@@ -37,6 +37,8 @@ import OTel.Kernel.Net.Otlp as OtelNetOtlp
 import OTel.Kernel.Jvm.Otlp as OtelJvmOtlp
 import Std.Core
 import Std.Collections
+import Std.Http as Http
+import Std.Errors as Errors
 
 // ─── Protocol selection ───────────────────────────────────────────────────────
 /// The OTLP transport protocol.
@@ -186,6 +188,42 @@ async func postProtobuf(
   timeoutMs: Int,
 ): Result[Int, String] {
   await OtelJvmOtlp.jvmPostProtobuf(url, payload, headerKeys, headerValues, timeoutMs)
+}
+
+/// Native has no kernel of its own: `Std.Http` sends the bytes as they are.  A `Content-Type` among the configured
+/// headers is refused, as on the managed targets, since the exporter sets it.
+@cfg(target = "native")
+async func postProtobuf(
+  url: String,
+  payload: slice[Byte],
+  headerKeys: slice[String],
+  headerValues: slice[String],
+  timeoutMs: Int,
+): Result[Int, String] {
+  val parsed = match Http.Url.tryFrom(url) {
+    case Ok(u) -> u
+    case Err(e) -> return Err(error = "OTLP endpoint '" + url + "' is not a valid URL: " + Errors.HttpError.message(e))
+  }
+  var req = Http.request(Http.HttpMethod.POST, parsed)
+  var i = 0
+  while i < headerKeys.length {
+    if headerKeys[i].toLower() == "content-type" {
+      return Err(error = "OTLP header '" + headerKeys[i] + "' was rejected by the HTTP stack")
+    }
+    req = match Http.withHeader(req, headerKeys[i], headerValues[i]) {
+      case Ok(r) -> r
+      case Err(_) -> return Err(error = "OTLP header '" + headerKeys[i] + "' was rejected by the HTTP stack")
+    }
+    i = i + 1
+  }
+  req = match Http.withBytesBody(req, "application/x-protobuf", payload) {
+    case Ok(r) -> r
+    case Err(e) -> return Err(error = Errors.HttpError.message(e))
+  }
+  match await Http.sendWithTimeoutAsync(req, timeoutMs) {
+    case Ok(resp) -> Ok(value = Http.HttpResponse.statusCode(resp))
+    case Err(e) -> Err(error = Errors.HttpError.message(e))
+  }
 }
 
 func joinUrl(base: in String, path: in String): String {

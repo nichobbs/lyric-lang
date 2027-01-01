@@ -922,7 +922,9 @@ wasi-sdk's for wasm32.
 executables only, not the `module` or `component` shapes). Cross-building needs only a `clang` with
 those targets and `llvm-ar`, not the targets' system libraries or SDKs. When a triple cannot be built, the others are
 still tried and the publish then fails with `B0084`, naming each triple, what it needs and the `publish_triples` line
-that keeps the rest; nothing is pushed. An empty array, a repeated entry or an unsupported triple is a manifest error.
+that keeps the rest; nothing is pushed. That includes a triple a published dependency has no satellite for (`B0074`,
+then `B0084`). A library with no `[package] targets` supports native, so one that cannot (a
+.NET-only or JVM-only extern, say) declares `targets` without `"native"` and publishes no satellites. An empty array, a repeated entry or an unsupported triple is a manifest error.
 
 A library that supports native may declare `[native.variants.<name>]` tables:
 settings `lyric publish` builds it in beside the implicit `debug` and `release`

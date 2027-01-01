@@ -10,7 +10,7 @@ to their own call-site selectors without modifying the instrumented code.
 > **Status** (issues #5410, #8953): span/metric recording (`OTel.startSpan`/
 > `endSpan`/`setSpanAttribute`/`setSpanError`/`incrementCounter`/
 > `recordHistogram`) and OTLP/HTTP export (`OTel.Otlp`) are genuinely
-> functional on both the `dotnet` and `jvm` targets, not a no-op. Earlier versions of
+> functional on the `dotnet`, `jvm` and `native` targets, not a no-op. Earlier versions of
 > this library bound `System.Diagnostics.ActivitySource`/`Meter` for
 > recording and the OTel .NET SDK's fluent `AddOtlpExporter(...)` builder
 > for export; both were confirmed no-ops (`ActivitySource.StartActivity`
@@ -20,7 +20,7 @@ to their own call-site selectors without modifying the instrumented code.
 > on the OTel .NET SDK at all: span/metric state is a plain in-process
 > Lyric record, and OTLP export builds protobuf directly with
 > `lyric-proto` and POSTs it over a dedicated `HttpClient`/
-> `ByteArrayContent` kernel (and `java.net.http` on the JVM). See "Known
+> `ByteArrayContent` kernel (`java.net.http` on the JVM, `Std.Http` on native). See "Known
 > limitations" below for what is still out of scope.
 >
 > The aspect weaver (which performs the call-site rewriting the `Tracing`/
@@ -33,15 +33,16 @@ to their own call-site selectors without modifying the instrumented code.
 |--------------|--------------------------------------|-------------------|
 | `dotnet`     | Available (pure Lyric, no BCL)        | Available (protobuf over `HttpClient`) |
 | `jvm`        | Available (same pure-Lyric code)      | Available (protobuf over `java.net.http.HttpClient`) |
+| `--target native` | Available (same pure-Lyric code) | Available (protobuf over `Std.Http`) |
 
 Recording (`OTel.startSpan`/`endSpan`/`setSpanAttribute`/`setSpanError`/
 `incrementCounter`/`recordHistogram`) has no BCL or JDK dependency at all and
-works identically on both targets. Export builds the OTLP protobuf in pure
+works identically on every target. Export builds the OTLP protobuf in pure
 Lyric (`OTel.Otlp.Codec` over `lyric-proto`) and POSTs the raw bytes with a
-small per-target kernel (`_kernel/net`, `_kernel/jvm`); `Std.Http` cannot be
-used because its request bodies are UTF-8 `String`s, which corrupt protobuf
-bytes at or above 0x80. The JVM transport is tested against an in-process
-collector in `jvm-ecosystem-suites.sh`.
+small kernel on `dotnet` and `jvm` (`_kernel/net`, `_kernel/jvm`), and with
+`Std.Http`'s byte bodies on native. The JVM transport is tested against an
+in-process collector in `jvm-ecosystem-suites.sh`, the native one against a
+local collector in `native-otlp-collector-e2e.sh`.
 
 Only traces and metrics over OTLP/HTTP are exported. There is no OTLP logs
 exporter and no OTLP/gRPC transport.
