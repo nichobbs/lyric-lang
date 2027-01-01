@@ -6665,11 +6665,12 @@ pub func pipeBundledPackageTir(
   visible: in List[ImportedPackage],
   interner: in DefPathInterner,
   opts: in BundledTirOptions,
+  expandedOut: in List[SourceFile] = newList(),
 ): Option[TirBuild.PackageBuild] {
-  val file0 = Resolve.renumberNodeIds(f).file
+  val numbered = Resolve.renumberNodeIds(f).file
   val noIterElems: Map[String, ExternIterInfo] = newMap()
   val tcRes = checkWithImportedPackagesForTargetIterShared(
-    file0,
+    numbered,
     visible,
     opts.nativeIntrinsics,
     opts.stringSurface,
@@ -6698,21 +6699,31 @@ pub func pipeBundledPackageTir(
       interner
     )
   }
+  // As in `pipeCheckFront`: everything after the check reads the expanded
+  // paths (`Std.Console.println` for `Console.println`).
+  val file0 = applyCheckedRefs(numbered, tcRes.symbols)
+  expandedOut.add(file0)
   val tirSrc = pipeTirSource(file0, tcRes, opts.bindListLiteralTypes, recheck)
+  val tirFile = applyCheckedRefs(tirSrc.file, tirSrc.check.symbols)
   val pb0 = TirBuild.buildPackage(
     TirBuild.newTyConvCtxWith(tirSrc.check.symbols, opts.depDefaults),
     tirSrc.check.symbols,
-    tirSrc.file,
+    tirFile,
     pkg
   )
   val pb = pb0.copy(
     host = Some(
       value = TirBuild.ShowHost(
-        file = tirSrc.file,
+        file = tirFile,
         symbols = tirSrc.check.symbols,
         recheck = recheck,
         rebuild = { c2: CheckResult, f2: SourceFile ->
-          TirBuild.buildPackage(TirBuild.newTyConvCtxWith(c2.symbols, opts.depDefaults), c2.symbols, f2, pkg)
+          TirBuild.buildPackage(
+            TirBuild.newTyConvCtxWith(c2.symbols, opts.depDefaults),
+            c2.symbols,
+            applyCheckedRefs(f2, c2.symbols),
+            pkg
+          )
         }
       )
     )

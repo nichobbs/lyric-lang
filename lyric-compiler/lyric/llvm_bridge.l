@@ -1658,16 +1658,21 @@ pub func compileToNativeWithFeatures(
             case Some(lowered) -> lowered
             case None -> return false
           }
+          // The typed build checks the package, and reachability reads the file with
+          // the paths as that check expanded them (`Std.Console.println` for
+          // `Console.println`).
+          val expanded: List[SourceFile] = newList()
+          match bundledTirOf(pkg, f, stdlib, tirInterner[0], expanded) {
+            case Some(pb) -> stdBuilds.add(pb)
+            case None -> ()
+          }
+          val stdExpanded = if expanded.count > 0 { expanded[0] } else { stdChecked }
           // `formatN` lowers here too (#7984), and links `Std.String` in.
-          val stdFormatted = pipeLowerFormatBuiltins(normalizeDeclarations(stdChecked, newList()))
+          val stdFormatted = pipeLowerFormatBuiltins(normalizeDeclarations(stdExpanded, newList()))
           if pipeUsesFormatBuiltin(stdFormatted) {
             worklist.add("Std.String")
           }
           toBundle.add(stdFormatted)
-          match bundledTirOf(pkg, f, stdlib, tirInterner[0]) {
-            case Some(pb) -> stdBuilds.add(pb)
-            case None -> ()
-          }
           var fi = 0
           while fi < f.imports.count {
             worklist.add(dottedPath(f.imports[fi].path))
@@ -2451,16 +2456,21 @@ func compileNativeProject(
             case Some(lowered) -> lowered
             case None -> return false
           }
+          // The typed build checks the package, and reachability reads the file with
+          // the paths as that check expanded them (`Std.Console.println` for
+          // `Console.println`).
+          val expanded: List[SourceFile] = newList()
+          match bundledTirOf(pkg, f, stdlib, projInterner[0], expanded) {
+            case Some(pb) -> stdBuilds.add(pb)
+            case None -> ()
+          }
+          val stdExpanded = if expanded.count > 0 { expanded[0] } else { stdChecked }
           // `formatN` lowers here too (#7984), and links `Std.String` in.
-          val stdFormatted = pipeLowerFormatBuiltins(normalizeDeclarations(stdChecked, newList()))
+          val stdFormatted = pipeLowerFormatBuiltins(normalizeDeclarations(stdExpanded, newList()))
           if pipeUsesFormatBuiltin(stdFormatted) {
             worklist.add("Std.String")
           }
           toBundle.add(stdFormatted)
-          match bundledTirOf(pkg, f, stdlib, projInterner[0]) {
-            case Some(pb) -> stdBuilds.add(pb)
-            case None -> ()
-          }
           var fi = 0
           while fi < f.imports.count {
             worklist.add(dottedPath(f.imports[fi].path))
@@ -3808,7 +3818,11 @@ func appendBundledUnits(
 /// (a reachable function of such a package then fails the build with N0007, `nativeLoweringFailure`; the
 /// census does not report the package, so a package missing from the bundled line is the place to look).
 func bundledTirOf(
-  pkg: in String, f: in SourceFile, stdlib: in NativeStdlib, interner: in DefPathInterner
+  pkg: in String,
+  f: in SourceFile,
+  stdlib: in NativeStdlib,
+  interner: in DefPathInterner,
+  expandedOut: in List[SourceFile],
 ): Option[TirBuild.PackageBuild] {
   val closure = stdlibImportClosure(pkg, stdlib)
   // The checker shows an importer the `internal` items of the other stdlib packages when it finds the importer's own
@@ -3859,7 +3873,8 @@ func bundledTirOf(
       depDefaults = TirBuild.newDepDefaults(),
       trace = LlvmTir.tirTraceRequested(),
       traceLabel = "native via-TIR"
-    )
+    ),
+    expandedOut
   )
 }
 
