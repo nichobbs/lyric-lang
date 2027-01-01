@@ -2414,7 +2414,7 @@ import Money.{Amount, Cents}        // selected names
 import Std.Collections as Coll      // alias
 ```
 
-Wildcard imports (`import Money.*`) are not permitted. A dotted path always names a package: `import Time.Instant` imports the package `Time.Instant`, not the name `Instant` from `Time` (write `import Time.{Instant}` for that).
+Wildcard imports (`import Money.*`) are not permitted. A dotted path always names a package: `import Time.Instant` imports the package `Time.Instant`, not the name `Instant` from `Time` (write `import Time.{Instant}` for that). An import of a package that no source, dependency or standard library module provides for the build's target is **T0279**, reported at the import whether or not any name of it is used. `import extern` names a host type and is not checked this way.
 
 **Which names an import makes visible (D141).** A name used bare (unqualified) must be declared in the current package, be in the prelude below, or be made visible by one of the file's imports:
 
