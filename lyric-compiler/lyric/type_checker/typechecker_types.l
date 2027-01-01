@@ -389,22 +389,37 @@ pub func typeIdentical(a: in Type, b: in Type): Bool {
     case TySlice(ea) -> match b { case TySlice(eb) -> typeIdentical(ea, eb); case _ -> false }
     case TyTuple(xs) -> match b { case TyTuple(ys) -> listTypesIdentical(xs, ys); case _ -> false }
     case TyFunction(ps, r, asy) -> match b {
-      case TyFunction(qs, q, qasy) -> asy == qasy and listTypesIdentical(ps, qs) and typeIdentical(r, q)
+      case TyFunction(qs, q, qasy) -> asy == qasy and listTypesIdentical(ps, qs) and
+        typeIdentical(r, q)
       case _ -> false
     }
     case TyArray(size, e, sv) -> match b {
-      case TyArray(size2, e2, sv2) -> optIntEq(size, size2) and typeIdentical(e, e2) and match sv {
-        case Some(x) -> match sv2 { case Some(y) -> typeIdentical(x, y); case None -> false }
-        case None -> match sv2 { case Some(_) -> false; case None -> true }
-      }
+      case TyArray(size2, e2, sv2) -> optIntEq(size, size2) and typeIdentical(e, e2) and
+        match sv {
+          case Some(x) -> match sv2 {
+            case Some(y) -> typeIdentical(
+              x,
+              y
+            )
+            case None -> false
+          }
+          case None -> match sv2 {
+            case Some(_) -> false
+            case None -> true
+          }
+        }
       case _ -> false
     }
     case TyRefined(u, lo, hi, inc, _) -> match b {
-      case TyRefined(u2, lo2, hi2, inc2, _) -> typeIdentical(u, u2) and optLongEq(lo, lo2) and optLongEq(hi, hi2) and inc == inc2
+      case TyRefined(u2, lo2, hi2, inc2, _) -> typeIdentical(u, u2) and
+        optLongEq(lo, lo2) and
+        optLongEq(hi, hi2) and
+        inc == inc2
       case _ -> false
     }
     case TyUser(id1, _, args1) -> match b {
-      case TyUser(id2, _, args2) -> symbolIdEq(id1, id2) and listTypesIdentical(args1, args2)
+      case TyUser(id2, _, args2) -> symbolIdEq(id1, id2) and
+        listTypesIdentical(args1, args2)
       case _ -> false
     }
   }
