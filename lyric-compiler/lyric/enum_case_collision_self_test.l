@@ -71,7 +71,7 @@
 //! `enumTypeCaseDeclarers` mechanism, or its `EPath` qualifier-preference
 //! companion fix in `lowerExprMsil` (#6607: a package-qualified reference
 //! reaches codegen as a flattened multi-segment `EPath`, not `EMember` —
-//! `Lyric.AliasRewriter` collapses every `Pkg.member` chain, aliased or
+//! the checker collapses every `Pkg.member` chain, aliased or
 //! bare, so the qualifier segment was being discarded in favour of the
 //! ambiguous construction-context `enumHint`) — fails this test instead of
 //! shipping silently.

@@ -18,7 +18,7 @@ pub record ResolvedParam {
   hasDefault: Bool
   span: Span
   // #6467: the ORIGINAL (pre-erasure) parameter-type annotation `TypeExpr`,
-  // when the caller has one — carries `aliasName` when the user wrote an
+  // when the caller has one — names an alias when the user wrote an
   // alias here (mirrors `Scope.returnTyExpr`).  `None` for a signature built
   // without source `TypeExpr`s in hand (e.g. a substituted/copied signature
   // whose params were already `ResolvedParam`s).  Display-only: never

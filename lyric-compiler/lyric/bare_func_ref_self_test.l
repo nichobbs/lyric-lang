@@ -231,8 +231,7 @@ test "union case field typed via a function-type alias round-trips (#6406)" {
 // record value (the axis that actually crashed on MSIL pre-#6408-fix) and
 // through the interface type (which was unaffected, both before and after).
 //
-// Fixed by `Lyric.TypeAliasResolve` (`lyric-compiler/lyric/
-// type_alias_resolve.l`): a whole-file AST pre-pass, run once before any JVM
+// Fixed at the time by an alias pre-pass (since deleted, D1689): a whole-file AST pre-pass, run once before any JVM
 // codegen function sees the file, that resolves EVERY `alias X = ...`
 // reference (not just function-shaped ones) to its underlying `TypeExpr` —
 // see that module's doc comment for the full design.

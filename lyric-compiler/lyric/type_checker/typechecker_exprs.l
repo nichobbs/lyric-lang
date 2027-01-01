@@ -1758,7 +1758,7 @@ func addDiagnosticOnce(diag: in List[Diagnostic], d: in Diagnostic): Unit {
 }
 
 // True when the current file imports `pkg` (`import pkg` or `import pkg as A`,
-// whose uses the alias rewriter spells with the full path) yet the checker
+// whose uses expand to the full path) yet the checker
 // holds no declaration of it: no dependency provides the package (#7989).  An
 // `extern package` path and a package known only by extern-block members are
 // provided, and so is the standard library, which the toolchain supplies
@@ -9122,12 +9122,10 @@ func resolveExprPath(
   node: in Int,
 ): Type {
   if path.segments.count != 1 {
-    // A multi-segment `EPath` reaching here was always collapsed by
-    // `Lyric.AliasRewriter.rewriteQualifiedMemberChain` from a dotted member
-    // chain rooted at a real Lyric package import — the rewriter's alias
-    // table excludes every `import extern` (`collectAliases`'s
-    // `not imp.isExtern` guard), so this never fires for a deferred
-    // auto-FFI/extern-type lookup. When the leading segments name a package
+    // A multi-segment `EPath` reaching here was expanded from a dotted
+    // member chain rooted at a real Lyric package import (`canonicalRef`);
+    // `import extern` binds no head there, so this never fires for a
+    // deferred auto-FFI/extern-type lookup. When the leading segments name a package
     // the checker actually has symbols for, but none of them is the
     // trailing segment, the reference is a genuine unknown name (#6361 —
     // e.g. `Std.Char.isUpperCase`, a typo'd/stale spelling of `isUpper`)
@@ -15063,47 +15061,77 @@ func canonicalRef(sc: in Scope, tbl: in SymbolTable, e: in Expr): Expr {
         return e
       }
       match symTableExpandImportHead(tbl, p.segments, e.span) {
-        case Some(full) -> e.copy(kind = EPath(path = p.copy(segments = full)))
+        case Some(full) -> expandedRef(tbl, e.copy(kind = EPath(path = p.copy(segments = full))))
         case None -> e
       }
     }
-    case EMember(recv, member) -> match recv.kind {
-      case EPath(p) -> {
-        if p.segments.count == 0 or isSome(scopeTryFind(sc, p.segments[0])) {
-          return e
+    case EMember(recv, member) -> match collapsedQualifier(sc, tbl, recv) {
+      case Some(pkg) -> {
+        val segs: List[String] = newList()
+        for seg in pkg {
+          segs.add(seg)
         }
-        match symTableExpandImportHead(tbl, p.segments, e.span) {
-          case Some(full) -> {
-            val inner = recv.copy(kind = EPath(path = p.copy(segments = full)))
-            e.copy(kind = EMember(receiver = inner, memberName = member))
-          }
-          case None -> {
-            if p.segments.count > 1 {
-              return e
-            }
-            // `A.x` for an alias `A` is the qualified name `P.x`.
-            val joined: List[String] = newList()
-            joined.add(p.segments[0])
-            joined.add(member)
-            match symTableExpandImportHead(tbl, joined, e.span) {
-              case Some(full) -> e.copy(kind = EPath(path = p.copy(segments = full, span = e.span)))
-              case None -> e
-            }
-          }
-        }
+        segs.add(member)
+        expandedRef(tbl, e.copy(kind = EPath(path = ModulePath(segments = segs, span = e.span))))
       }
-      case _ -> e.copy(
-        kind = EMember(
-          receiver = canonicalRef(sc, tbl, recv),
-          memberName = member
-        )
-      )
+      case None -> canonicalMember(sc, tbl, e, recv, member)
     }
     case EIndex(base, indices) -> e.copy(kind = EIndex(receiver = canonicalRef(sc, tbl, base), indices = indices))
     case ETypeApp(fn, args) -> e.copy(kind = ETypeApp(fn = canonicalRef(sc, tbl, fn), args = args))
     case ECall(fn, args) -> e.copy(kind = ECall(fn = canonicalRef(sc, tbl, fn), args = args))
     case _ -> e
   }
+}
+
+// Record the expanded form `ref` of a path under its node, for the passes after the check.
+func expandedRef(tbl: in SymbolTable, ref: in Expr): Expr {
+  if ref.nodeId > 0 {
+    if tbl.canonicalByNode.containsKey(ref.nodeId) {
+      tbl.canonicalByNode.remove(ref.nodeId)
+    }
+    tbl.canonicalByNode.add(ref.nodeId, ref)
+  }
+  ref
+}
+
+// `canonicalRef` of the member `e` = `recv.member` whose receiver is no whole package qualifier.
+func canonicalMember(sc: in Scope, tbl: in SymbolTable, e: in Expr, recv: in Expr, member: in String): Expr {
+  match recv.kind {
+    case EPath(p) -> {
+      if p.segments.count == 0 or isSome(scopeTryFind(sc, p.segments[0])) {
+        return e
+      }
+      match symTableExpandImportHead(tbl, p.segments, e.span) {
+        case Some(full) -> {
+          val inner = recv.copy(kind = EPath(path = p.copy(segments = full)))
+          expandedRef(tbl, e.copy(kind = EMember(receiver = inner, memberName = member)))
+        }
+        case None -> {
+          if p.segments.count > 1 {
+            return e
+          }
+          // `A.x` for an alias `A` is the qualified name `P.x`.
+          val joined: List[String] = newList()
+          joined.add(p.segments[0])
+          joined.add(member)
+          match symTableExpandImportHead(tbl, joined, e.span) {
+            case Some(full) -> expandedRef(tbl, e.copy(kind = EPath(path = p.copy(segments = full, span = e.span))))
+            case None -> e
+          }
+        }
+      }
+    }
+    case _ -> e.copy(kind = EMember(receiver = canonicalRef(sc, tbl, recv), memberName = member))
+  }
+}
+
+// The package `recv` names as a whole qualifier, when `recv` is a path whose head no local shadows.
+func collapsedQualifier(sc: in Scope, tbl: in SymbolTable, recv: in Expr): Option[List[String]] {
+  val segs: List[String] = newList()
+  if not flattenCalleePathSegs(recv, segs) or segs.count == 0 or isSome(scopeTryFind(sc, segs[0])) {
+    return None
+  }
+  symTableQualifierPackage(tbl, segs)
 }
 
 func canonicalModulePath(tbl: in SymbolTable, path: in ModulePath): ModulePath {
@@ -21064,8 +21092,8 @@ func inferExprCore(
       // normal direct-call and construction checks run (#6838, D359).
       val shadowedFn = shadowedQualifiedCallee(sc, tbl, sigs, fn0, args)
       val fn = if shadowedFn { shadowedCalleeAsPath(fn0) } else { fn0 }
-      // #7495: a qualified callee (`Pkg.Sub.fn(...)`) left un-collapsed by the
-      // alias rewriter never passes through the `EMember` arm below.
+      // #7495: a qualified callee (`Pkg.Sub.fn(...)`) left un-collapsed
+      // never passes through the `EMember` arm below.
       match fn.kind {
         case EMember(qualRecv, qualName) -> checkQualifiedMemberRef(tbl, sc, qualRecv, qualName, fn.span, diag)
         case _ -> ()
@@ -22465,7 +22493,7 @@ func inferExprCore(
         }
       }
       // A full package path used as a function value (`Pkg.Sub.fn`, not
-      // collapsed by the alias rewriter since it is not a call callee).  A
+      // collapsed since it is not a call callee).  A
       // root bound as a local is a field chain, never a package.
       // `Alias.fn`, the alias of an aliased import naming the package, is the same reference.
       val aliasSegs: List[String] = newList()
@@ -24056,7 +24084,11 @@ pub func inferExprExpected(
   e: in Expr,
   expected: in Type,
 ): Type {
-  val core = inferExprExpectedCore(sc, tbl, sigs, diag, e, expected)
+  // Some kinds are typed here rather than through `inferExpr`, so import heads are expanded here too.
+  val savedNodeFile = symTableEnterNodeFile(tbl, e.span)
+  val ref = canonicalRef(sc, tbl, e)
+  val core = inferExprExpectedCore(sc, tbl, sigs, diag, ref, expected)
+  symTableRestoreNodeFile(tbl, savedNodeFile)
   val t = sharedEnumCaseAgainstExpected(tbl, core, expected)
   // A case name several enums share, read against the enum the expected type names: the node is
   // that enum's case (docs/70 §6.3).
@@ -24920,7 +24952,8 @@ func checkPairedCallArgs(
         diag.add(
           errorDiagnostic(
             "T0043",
-            argTypeMismatchSubject(argTy, args, ai) + " does not match parameter type " + renderOptTypeExpr(p.tyExpr, p.ty) +
+            argTypeMismatchSubject(argTy, args, ai) + " does not match parameter type " +
+              renderOptTypeExpr(tbl, p.tyExpr, p.ty) +
               (
                 if widenedByRef {
                   "; an `" + (match p.mode { case PMOut -> "out"; case _ -> "inout" }) +

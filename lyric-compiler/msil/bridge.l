@@ -19,7 +19,7 @@ import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
 import Lyric.CallsiteExpand.{expandEntries, preName, bodyName, ifacePrePrefix}
-import Lyric.Resolve.{perFileImports}
+import Lyric.Resolve.{perFileImports, canonicalSignatureTypes}
 import Lyric.Derives
 import Lyric.RestoredPackages
 import Lyric.AnnotationMetaEmit as AnnotationMeta
@@ -27,7 +27,6 @@ import Std.Encoding as Encoding
 import Lyric.Weaver as Weaver
 import Lyric.WireExpand as WireExpand
 import Lyric.PluginExpand as PluginExpand
-import Lyric.AliasRewriter as Aliases
 import Lyric.Pipeline
 import Lyric.IfaceBuild as IfaceBuild
 import Msil.Linkage.{withDotnetFunctionLinkage, restoredFuncLinksOf}
@@ -1529,7 +1528,7 @@ pub func compileToMsilWithVersion(
     stringSurface = SMSClosed,
     buildInterface = true,
     interfaceTargets = dotnetTarget(),
-    templateFile = Some(value = Aliases.rewriteFile(cfgFile)),
+    templateFile = Some(value = canonicalSignatureTypes(cfgFile)),
     interfaceOut = singleFileIfaceOut,
     weaveTemplates = singleFileTemplates,
     weaveTypeIndex = Some(value = weaveTypeIndex),
@@ -2204,7 +2203,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
     // "unsupported method" runtime-throw stub — a silent miscompile of
     // every cross-package aspect error path (caught when the T0115
     // ldnull backstop made the class loud).
-    val dtRewritten = Aliases.rewriteFile(dtParsed)
+    val dtRewritten = canonicalSignatureTypes(dtParsed)
     Weaver.collectAspectTemplates(
       dtRewritten.items,
       dtPkg.name,
@@ -3361,10 +3360,10 @@ func projectFrontEnd(
   // in-bundle package's docs/58 constructs (config-template
   // materialisation, contributes[T] lists, wire-template inclusion) before
   // anything indexes or typechecks the items.  Expansion runs BEFORE the
-  // alias/stubbable rewrites so an include alias's qualified access
-  // (`Core.router`) is consumed by the expander rather than collapsed by
-  // the import-alias rewriter when the alias name matches an imported
-  // package's last segment.
+  // stubbable rewrite so an include alias's qualified access
+  // (`Core.router`) is consumed by the expander rather than read as an
+  // import head when the alias name matches an imported package's last
+  // segment.
   // #6505: collect from ALIAS-REWRITTEN copies — collection-only (the
   // rewritten file is discarded; pipeExpandAndRewrite later re-rewrites the
   // originals): a deliberate, correctness-neutral duplicate pass; revisit
@@ -3391,7 +3390,7 @@ func projectFrontEnd(
   var wti = 0
   while wti < parsedPkgs.count {
     val wpp: ParsedUserPkg = parsedPkgs[wti]
-    val rewrittenForTemplates = Aliases.rewriteFile(wpp.file)
+    val rewrittenForTemplates = canonicalSignatureTypes(wpp.file)
     if not templateFiles.containsKey(wpp.name) {
       templateFiles.add(wpp.name, rewrittenForTemplates)
     }
@@ -3411,7 +3410,7 @@ func projectFrontEnd(
   while wtd < depTemplatePkgs.count {
     val wdtPkg = depTemplatePkgs[wtd]
     val wdtFile = parseDepTemplate(wdtPkg, targetName, activeFeatures)
-    val wdtRewritten = Aliases.rewriteFile(wdtFile)
+    val wdtRewritten = canonicalSignatureTypes(wdtFile)
     WireExpand.collectWireTemplates(
       wdtRewritten.items,
       wdtPkg.name,

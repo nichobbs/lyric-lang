@@ -278,19 +278,6 @@ pub union TypeArg {
 pub record TypeExpr {
   kind: TypeExprKind
   span: Span
-  /// The `alias` name the user actually wrote at THIS reference site, when
-  /// `kind` is the alias's fully-resolved underlying shape (#6418). Set only
-  /// by `Lyric.TypeRewrite.rewriteTypeExprAt`'s `TRef` substitution arm
-  /// — every OTHER `TypeExpr` in the compiler (every parser-produced node,
-  /// every other AST-transform pass) carries `None` via this field's
-  /// default, so the ~250 existing `TypeExpr(kind = ..., span = ...)`
-  /// construction sites across the compiler need no change. Display-only:
-  /// no type-system logic (equivalence, resolution, codegen) reads it —
-  /// `Lyric.TypeChecker.renderTypeExpr` is the sole consumer, rendering
-  /// `"<aliasName> (aka <underlying>)"` instead of the bare underlying name
-  /// wherever a checker diagnostic has both the original annotation
-  /// `TypeExpr` and its resolved `Type` in hand.
-  aliasName: Option[String] = None
 }
 
 pub union TypeExprKind {
@@ -1367,7 +1354,8 @@ pub func splitPackagePath(pkg: in String): List[String] {
 }
 
 /// The header of the splice file (`SourceFile.spliceFiles`) of a template of
-/// package `tplPkg`: the imports its spliced code needs beyond `consumerImports`.
+/// package `tplPkg`: its package and the imports of its file that the consumer
+/// does not write identically.
 /// `tplPath` is the template's source file, "" for one read from a package
 /// interface; `span` is where the consumer asked for the splice.
 pub func spliceFileHeader(
@@ -1378,12 +1366,21 @@ pub func spliceFileHeader(
   tplPath: in String,
   span: in Span,
 ): FileHeader {
+  // The template's imports are kept as written, aliases and selectors included:
+  // the spliced code is spelled in their terms.
   val seen: Map[String, Bool] = newMap()
   for imp in consumerImports {
-    seen.add(spliceImportKey(imp), true)
+    seen.add(importDeclKey(imp), true)
   }
   val added: List[ImportDecl] = newList()
-  addSpliceImports(added, seen, consumerPkg, tplPkg, tplImports, span)
+  addSpliceImports(added, seen, consumerPkg, tplPkg, newList(), span)
+  for imp in tplImports {
+    val key = importDeclKey(imp)
+    if not seen.containsKey(key) and modulePathJoin(imp.path.segments) != consumerPkg {
+      seen.add(key, true)
+      added.add(imp.copy(isPubUse = false))
+    }
+  }
   FileHeader(
     path = tplPath,
     moduleDoc = newList(),
@@ -1418,7 +1415,7 @@ pub record ParseResult {
 // ─────────────────────────────────────────────────────────────────────────────
 /// Build `Some(around)` inside the declaring package.  The stage-0
 /// bootstrap emitter miscompiles `Option[AspectAround]` construction in a
-/// *third* package (e.g. `Lyric.AliasRewriter`): the resulting value
+/// *third* package (e.g. an AST rewriter): the resulting value
 /// matches neither `Some` nor `None` in consuming packages, so an aspect
 /// rebuilt by such a rewriter silently loses its `around` body and the
 /// weaver stops matching it (#1298 investigation).  Routing the

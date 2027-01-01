@@ -179,7 +179,7 @@ func qualifyTypeExpr(sp: in TargetSpelling, te: in TypeExpr): TypeExpr {
     case TParen(inner) -> TParen(inner = qualifyTypeExpr(sp, inner))
     case other -> other
   }
-  TypeExpr(kind = kind, span = te.span, aliasName = te.aliasName)
+  TypeExpr(kind = kind, span = te.span)
 }
 
 // The scopes an alias target of package `pkg` resolves in: the consuming file's
@@ -332,6 +332,48 @@ pub func startsWithImportedPackage(fsc: in FileScope, segs: in List[String]): Bo
   false
 }
 
+/// The package `segs` names as a whole qualifier (an alias, a bare import's last segment or a full path the
+/// file imports), or `None`: `A.f` and `P.Q.f` are then the one qualified name of `f`.  A head that also
+/// names an imported type (`import Ui.Session` beside `import Ui.Session.{Session}`) is the package here.
+pub func qualifierPackage(fsc: in FileScope, segs: in List[String]): Option[List[String]] {
+  if segs.count == 0 {
+    return None
+  }
+  var joined = segs[0]
+  var i = 1
+  while i < segs.count {
+    joined = joined + "." + segs[i]
+    i = i + 1
+  }
+  match mapGet(fsc.heads, joined) {
+    case Some(pkg) -> Some(value = splitPackage(pkg))
+    case None -> None
+  }
+}
+
+/// Whether package `pkg` declares a module-level value, `config` or `wire` called `name`.  Such a name hides an
+/// import head of the same spelling (#6312, #6327).
+pub func declaresModuleValue(tbl: in DeclTable, pkg: in String, name: in String): Bool {
+  match mapGet(tbl.byName, name) {
+    case None -> false
+    case Some(ixs) -> {
+      for ix in ixs {
+        val d = tbl.decls[ix]
+        if d.pkg == pkg {
+          match d.kind {
+            case SKVal -> return true
+            case SKConst -> return true
+            case SKConfig -> return true
+            case SKWire -> return true
+            case _ -> ()
+          }
+        }
+      }
+      false
+    }
+  }
+}
+
 /// `segs` with a leading import head (`import P as A`, `A.x`; `import L.Geo`,
 /// `Geo.x`) or renamed selective import (`import P.{x as y}`, `y` or `y.z`) of `fsc` replaced by
 /// the package path it names, or `None` when the head is neither.
@@ -342,7 +384,7 @@ pub func expandImportHead(fsc: in FileScope, segs: in List[String]): Option[List
   if segs.count >= 2 {
     match mapGet(fsc.heads, segs[0]) {
       // A head that already spells its package (a bare `import Mq`, or a
-      // dotted path the alias rewriter collapsed into one segment) is not an
+      // dotted path the checker collapsed into one segment) is not an
       // alias: the reference stays as written.
       case Some(pkg) -> if pkg != segs[0] and not fsc.names.containsKey(segs[0]) {
         val full = splitPackage(pkg)

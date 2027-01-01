@@ -1,42 +1,11 @@
-//! alias_rewriter_self_test.l — #1834: the package-alias rewriter
-//! (`Lyric.AliasRewriter`) must descend into the compound item kinds
-//! (IImpl / IInterface / IUnion and friends), not just IFunc / IRecord /
-//! IConst / IVal.
+//! import_head_self_test.l — how the type checker reads names written through an import head (docs/70 §4.3-§4.4).
 //!
-//! Before #1834, `rewriteItem` passed every other item kind through
-//! unrewritten.  That meant an `import X as Y` reference inside an `impl`
-//! method body, an interface method signature, or a union case payload type
-//! survived the rewrite as the bare alias segment `Y` and tripped T0020
-//! ("unknown name 'Y'") at type-check — even though the headline top-level
-//! `Y.foo(...)` call form was already handled.
-//!
-//! This module places aliased references in exactly those positions:
-//!   * `Str.repeat(...)` inside an `impl` method body               (IImpl body)
-//!   * `Core.Option[Int]` as an interface method's parameter type    (IInterface IMSig)
-//!   * `Core.Option[Int]` as an `impl` method's parameter type       (IImpl signature)
-//!   * `Core.Option[Int]` as a union case payload type               (IUnion payload)
-//!   * `Core.Some(..)` construction in expression position           (alias collapse)
-//! If the descent were missing, the file would fail to compile.  The runtime
-//! assertions then prove the rewritten calls, constructors, and matches produce
-//! the right values.
-//!
-//! Run in CI via native `lyric test --target dotnet`, which compiles this
-//! module in-process through the self-hosted `Msil.Bridge` (so the
-//! alias-rewriter pass under test is the one that runs).  The `#2930`
-//! single-segment implicit alias test imports `Lyric.AliasRewriter` directly
-//! (resolved as restored deps via #2364, same mechanism as weaver_self_test.l).
-//!
-//! Two collision/codegen footnotes (pre-existing, unrelated to #1834):
-//!   * `length`/`repeat` are used rather than `toUpper`/`toLower`/`fromInt`
-//!     because those also exist on `Std.Char`, and the alias collapse drops
-//!     the package qualifier — cross-module name-collision resolution is
-//!     tracked in #1127.
-//!   * impl methods here return simple types (String/Int), and Option matches
-//!     place the `None` arm first, to sidestep a self-hosted MSIL match/member
-//!     codegen miscompile on function-/method-returned generic unions
-//!     (tracked in #1855).
+//! A path written through an alias (`import P as A`, `A.x`), a bare import's last segment or the full package path
+//! is expanded to the package path the typed IR names, in every position: `impl` bodies and signatures, contract
+//! clauses, `where` bounds, union payloads, wires, configs and default expressions. A local, parameter, or
+//! module-level value, `config` or `wire` of the same name hides the head.
 @test_module
-package Lyric.AliasRewriterSelfTest
+package Lyric.ImportHeadSelfTest
 
 import Std.String as Str
 import Std.Core as Core
@@ -45,8 +14,16 @@ import Std.Console
 import Std.Testing
 import Lyric.Lexer
 import Lyric.Parser
-import Lyric.AliasRewriter
+import Lyric.Resolve.{renumberNodeIds}
+import Lyric.TypeChecker
+import Lyric.Pipeline.{applyCheckedRefs}
 import Lyric.PackageMerge as PM
+
+// `file` as the checker leaves it: paths written through an import head are expanded.
+func expandRefs(file: in SourceFile): SourceFile {
+  val numbered = renumberNodeIds(file).file
+  applyCheckedRefs(numbered, check(numbered).symbols)
+}
 
 // ── Control: IFunc bodies were already descended pre-#1834 ────────────────────
 func ctrlLen(s: in String): Int {
@@ -175,7 +152,7 @@ test "bare single-segment import X registers implicit X=X alias (#2930)" {
   // subsequent compilation stages can resolve it correctly.
   val src = "package Test\nimport Foo\nfunc f(): Int {\n  Foo.bar()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   // Item count is preserved.
   assertEqualInt(rewritten.items.count, pr.file.items.count, "single-seg alias: item count preserved after rewrite")
   // Import count is preserved.
@@ -235,7 +212,7 @@ test "bare single-segment import X registers implicit X=X alias (#2930)" {
 test "bare multi-segment import Foo.Bar registers implicit Bar=Foo.Bar alias (#2929)" {
   val src = "package Test\nimport Foo.Bar\nfunc f(): Int {\n  Bar.baz()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   assertEqualInt(rewritten.items.count, pr.file.items.count, "multi-seg alias: item count preserved after rewrite")
   val firstItem = rewritten.items[0]
   match firstItem.kind {
@@ -299,22 +276,15 @@ test "bare multi-segment import Foo.Bar registers implicit Bar=Foo.Bar alias (#2
 test "bare multi-segment import referenced by its full Foo.Bar.baz() form rewrites (#6294)" {
   val src = "package Test\nimport Foo.Bar\nfunc f(): Int {\n  Foo.Bar.baz()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   assertEqualInt(rewritten.items.count, pr.file.items.count, "full-path form: item count preserved after rewrite")
-  // Pre-rewrite receiver span, navigated from the UNREWRITTEN tree: the
-  // synthesized `ModulePath`'s own span must match this exactly (just
-  // `Foo.Bar`), not the whole call's span (`Foo.Bar.baz()`) — a synthesized
-  // node using too wide a span is a real (if currently inert) regression
-  // risk for any diagnostic or LSP feature that keys off it directly.
-  val origReceiverSpan = match pr.file.items[0].kind {
+  // The expanded path stands for the whole written callee, so it takes its span.
+  val origCalleeSpan = match pr.file.items[0].kind {
     case IFunc(origDecl) -> match origDecl.body {
       case Some(origFb) -> match origFb {
         case FBBlock(origBlock) -> match origBlock.statements[0].kind {
           case SExpr(origCallExpr) -> match origCallExpr.kind {
-            case ECall(origFn, _) -> match origFn.kind {
-              case EMember(origReceiver, _) -> origReceiver.span
-              case _ -> origFn.span
-            }
+            case ECall(origFn, _) -> origFn.span
             case _ -> origCallExpr.span
           }
           case _ -> origBlock.span
@@ -344,16 +314,8 @@ test "bare multi-segment import referenced by its full Foo.Bar.baz() form rewrit
                           assertEqual(p.segments[0], "Foo", "rewritten path keeps the real package's first segment")
                           assertEqual(p.segments[1], "Bar", "rewritten path keeps the real package's second segment")
                           assertEqual(p.segments[2], "baz", "rewritten path keeps the call's own member name")
-                          assertEqualInt(
-                            p.span.startPos.offset,
-                            origReceiverSpan.startPos.offset,
-                            "synthesized ModulePath span starts where the original Foo.Bar receiver started, not the whole call"
-                          )
-                          assertEqualInt(
-                            p.span.endPos.offset,
-                            origReceiverSpan.endPos.offset,
-                            "synthesized ModulePath span ends where the original Foo.Bar receiver ended (excludes .baz() entirely)"
-                          )
+                          assertEqualInt(p.span.startPos.offset, origCalleeSpan.startPos.offset, "expanded path starts at the callee")
+                          assertEqualInt(p.span.endPos.offset, origCalleeSpan.endPos.offset, "expanded path ends at the callee")
                         }
                         case EMember(_, _) -> assertTrue(
                           false,
@@ -384,7 +346,7 @@ test "bare multi-segment import referenced by its full Foo.Bar.baz() form rewrit
 test "bare three-segment import referenced by its full Foo.Bar.Baz.qux() form rewrites (#6294)" {
   val src = "package Test\nimport Foo.Bar.Baz\nfunc f(): Int {\n  Foo.Bar.Baz.qux()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IFunc(decl) -> {
@@ -457,7 +419,7 @@ func calleeOfFirstStmt(file: in SourceFile): Option[Expr] {
 
 test "multi-segment package type receiver Foo.Bar.Widget.create() collapses its receiver (#7495)" {
   val src = "package Test\nimport Foo.Bar\nfunc f(): Int {\n  Foo.Bar.Widget.create()\n}\n"
-  match calleeOfFirstStmt(rewriteFile(parse(src).file)) {
+  match calleeOfFirstStmt(expandRefs(parse(src).file)) {
     case Some(fn) -> match fn.kind {
       case EMember(recv, m) -> {
         assertEqual(m, "create", "the call's own member name is kept")
@@ -477,7 +439,7 @@ test "multi-segment package type receiver Foo.Bar.Widget.create() collapses its 
 
 test "three-segment package type receiver A.B.C.Widget.create() collapses its receiver (#7495)" {
   val src = "package Test\nimport A.B.C\nfunc f(): Int {\n  A.B.C.Widget.create()\n}\n"
-  match calleeOfFirstStmt(rewriteFile(parse(src).file)) {
+  match calleeOfFirstStmt(expandRefs(parse(src).file)) {
     case Some(fn) -> match fn.kind {
       case EMember(recv, m) -> {
         assertEqual(m, "create", "the call's own member name is kept")
@@ -497,7 +459,7 @@ test "three-segment package type receiver A.B.C.Widget.create() collapses its re
 
 test "unimported multi-segment package receiver is left untouched (#7495)" {
   val src = "package Test\nfunc f(): Int {\n  Foo.Bar.Widget.create()\n}\n"
-  match calleeOfFirstStmt(rewriteFile(parse(src).file)) {
+  match calleeOfFirstStmt(expandRefs(parse(src).file)) {
     case Some(fn) -> match fn.kind {
       case EMember(recv, _) -> match recv.kind {
         case EMember(_, w) -> assertEqual(
@@ -517,25 +479,12 @@ test "unimported multi-segment package receiver is left untouched (#7495)" {
 }
 
 // A NON-call qualified reference (bare value/field access, no trailing
-// `()`) into a multi-segment bare-imported package must NOT be touched by
-// the #6294 generalization at all, even though the SAME dotted chain would
-// collapse if it were a call. The deep-flatten rewrite lives only in the
-// `ECall` arm's callee handling (`alias_rewriter.l`), specifically so a
-// plain value/field-access chain keeps its existing, scope-aware resolution
-// downstream (MSIL's `tryQualifiedStaticValNameMsil`, which guards against a
-// LOCAL binding shadowing the chain's root — the aliaser itself has no scope
-// information to do that check safely). An earlier version of this fix
-// applied the generalization in the general `EMember` arm too, and broke
-// `msil_project_bridge_self_test.l`'s "local shadowing a package name"
-// regression case: a local `val ShadowVal = ...` whose own `Lib.secret`
-// field chain collided with the unrelated bare-imported `ShadowVal.Lib`
-// package's `pub val secret`, silently reading the wrong value. This test
-// asserts the non-call chain survives `rewriteFile` completely unchanged
-// (still the original nested `EMember`s) so that regression can't resurface.
-test "bare multi-segment import referenced by its full form as a non-call value reference is left untouched (#6294)" {
+// `()`) into a multi-segment bare-imported package expands like a call does.
+// A local binding of the chain's root hides it (#6311).
+test "bare multi-segment import referenced by its full form as a non-call value reference is expanded (#6294)" {
   val src = "package Test\nimport Foo.Bar\nfunc f(): Int {\n  val x = Foo.Bar.someConst\n  0\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IFunc(decl) -> {
@@ -550,31 +499,11 @@ test "bare multi-segment import referenced by its full form as a non-call value 
                   match lb {
                     case LBVal(_, _, initExpr) -> {
                       match initExpr.kind {
-                        case EMember(recv1, m1) -> {
-                          assertEqual(m1, "someConst", "outermost node is still EMember (unrewritten) for a non-call chain")
-                          match recv1.kind {
-                            case EMember(recv0, m0) -> {
-                              assertEqual(m0, "Bar", "middle node is still EMember (unrewritten)")
-                              match recv0.kind {
-                                case EPath(p0) -> {
-                                  assertEqualInt(p0.segments.count, 1, "innermost node is still the bare single-segment EPath")
-                                  assertEqual(p0.segments[0], "Foo", "innermost EPath still names the first raw segment")
-                                }
-                                case _ -> assertTrue(false, "innermost receiver is not EPath — chain was rewritten (#6294 regression)")
-                              }
-                            }
-                            case EPath(_) -> assertTrue(
-                              false,
-                              "chain was flattened into EPath — non-call qualified reference must stay untouched (#6294 regression)"
-                            )
-                            case _ -> assertTrue(false, "middle receiver is unexpected ExprKind")
-                          }
+                        case EPath(p) -> {
+                          assertEqualInt(p.segments.count, 3, "the reference is the fully-qualified path")
+                          assertEqual(p.segments[2], "someConst", "expanded path keeps the member name")
                         }
-                        case EPath(_) -> assertTrue(
-                          false,
-                          "chain was flattened into EPath — non-call qualified reference must stay untouched (#6294 regression)"
-                        )
-                        case _ -> assertTrue(false, "val initializer is unexpected ExprKind after rewrite")
+                        case _ -> assertTrue(false, "val initializer was not expanded to a path")
                       }
                     }
                     case _ -> assertTrue(false, "local binding is not LBVal")
@@ -606,7 +535,7 @@ test "bare multi-segment import referenced by its full form as a non-call value 
 test "longest matching package prefix wins when a shorter sibling import is also in scope (#6294)" {
   val src = "package Test\nimport Foo\nimport Foo.Bar\nfunc f(): Int {\n  Foo.Bar.baz()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IFunc(decl) -> {
@@ -656,7 +585,7 @@ test "longest matching package prefix wins when a shorter sibling import is also
 test "explicit alias wins over a bare import's implicit tail alias (#2929)" {
   val src = "package Test\nimport Foo.Bar\nimport Other.Thing as Bar\nfunc f(): Int {\n  Bar.baz()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IFunc(decl) -> {
@@ -702,7 +631,7 @@ test "explicit alias wins over a bare import's implicit tail alias (#2929)" {
 test "explicit alias import is also callable via its original dotted name (#6294)" {
   val src = "package Test\nimport Foo.Bar as X\nfunc f(): Int {\n  Foo.Bar.baz()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IFunc(decl) -> {
@@ -752,7 +681,7 @@ test "explicit alias import is also callable via its original dotted name (#6294
 test "duplicate bare import tails: first bare import wins deterministically (#3250)" {
   val src = "package Test\nimport Foo.Bar\nimport Other.Bar\nfunc f(): Int {\n  Bar.baz()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IFunc(decl) -> {
@@ -790,25 +719,13 @@ test "duplicate bare import tails: first bare import wins deterministically (#32
   }
 }
 
-// Scope-awareness regression (#6311): the `ECall`-callee generalization above
-// (#6294) treats ANY multi-segment chain spelling out a known package's full
-// dotted path as that package — but a local variable's own field-access call
-// chain can spell out the exact same dotted name by coincidence. Depth-1
-// collisions (`Bar.baz()` after `import Foo.Bar` with a local also named
-// `Bar`) are a pre-existing, documented gap (this file's header) predating
-// #6294 entirely — NOT what this test guards. This guards the NEW hazard
-// #6294 introduced: a depth-2+ chain (`Foo.Bar.baz()`) whose ROOT segment
-// (`Foo`) is a local in the SAME function must NOT be collapsed into the
-// unrelated `Foo.Bar` package's `EPath`, even though `import Foo.Bar`
-// registers exactly that dotted string as a self-mapped alias key. Before
-// the #6311 fix, this collapsed unconditionally; the fix collects every name
-// bound anywhere in the enclosing function and strips any alias whose key's
-// first segment collides with one of them before rewriting the body — see
-// `filterAliasesExcludingLocals` in alias_rewriter.l.
+// Scope-awareness regression (#6311): a depth-2+ chain (`Foo.Bar.baz()`)
+// whose root segment (`Foo`) is a local in the same function must not be read
+// as the `Foo.Bar` package, although `import Foo.Bar` binds that dotted head.
 test "a local shadowing a bare-imported package's dotted name is left untouched, not collapsed into the package (#6311)" {
   val src = "package Test\nimport Foo.Bar\nfunc f(): Int {\n  val Foo = 0\n  Foo.Bar.baz()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IFunc(decl) -> {
@@ -877,7 +794,7 @@ test "a local shadowing a bare-imported package's dotted name is left untouched,
 test "a module-level val shadowing a bare-imported package's dotted name is left untouched in every function, not collapsed into the package (#6312)" {
   val src = "package Test\nimport Foo.Bar\nval Foo = 0\nfunc f(): Int {\n  Foo.Bar.baz()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   assertEqualInt(rewritten.items.count, 2, "module val item plus the function item")
   val fnItem = rewritten.items[1]
   match fnItem.kind {
@@ -948,7 +865,7 @@ test "a module-level val shadowing a bare-imported package's dotted name is left
 test "a param shadowing a bare-imported package's dotted name is left untouched inside a requires: clause, not collapsed into the package (#6313)" {
   val src = "package Test\nimport Foo.Bar\nfunc f(Foo: in Int): Int\n  requires: Foo.Bar.baz() > 0\n{\n  0\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IFunc(decl) -> {
@@ -1008,7 +925,7 @@ test "a param shadowing a bare-imported package's dotted name is left untouched 
 test "a wire param shadowing a bare-imported package's dotted name is left untouched inside a singleton member's init, not collapsed into the package (#6316)" {
   val src = "package Test\nimport Foo.Bar\nwire W(Foo: in Int) {\n  singleton x: Int = Foo.Bar.baz()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IWire(decl) -> {
@@ -1065,7 +982,7 @@ test "a wire param shadowing a bare-imported package's dotted name is left untou
 test "a local bound inside a config field's default lambda shadows a bare-imported package's dotted name, left untouched (#6316)" {
   val src = "package Test\nimport Foo.Bar\nconfig C {\n  x: Int = {\n    val Foo = 0\n    Foo.Bar.baz()\n  }\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IConfig(decl) -> {
@@ -1117,7 +1034,7 @@ test "a local bound inside a config field's default lambda shadows a bare-import
 test "an aspect's own requires: clause with an args-name colliding with a bare-imported package's dotted name is left untouched (#6313 coverage)" {
   val src = "package Test\nimport Foo.Bar\naspect Guard {\n  matches: name like \"handle*\"\n  requires: Foo.Bar.baz() > 0\n  around(Foo) -> ret {\n    ret = proceed(Foo)\n  }\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IAspect(decl) -> {
@@ -1174,7 +1091,7 @@ test "an aspect's own requires: clause with an args-name colliding with a bare-i
 test "an include adjustment's value binding its own local shadows a bare-imported package's dotted name, left untouched (#6316 coverage)" {
   val src = "package Test\nimport Foo.Bar\nwire W {\n  include Some.Template {\n    someName = {\n      val Foo = 0\n      Foo.Bar.baz()\n    }\n  }\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IWire(decl) -> {
@@ -1230,7 +1147,7 @@ test "an include adjustment's value binding its own local shadows a bare-importe
 test "a local bound inside a function param's default lambda shadows a bare-imported package's dotted name, left untouched (#6320)" {
   val src = "package Test\nimport Foo.Bar\nfunc f(x: in Int = {\n  val Foo = 0\n  Foo.Bar.baz()\n}): Int {\n  x\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IFunc(decl) -> {
@@ -1278,7 +1195,7 @@ test "a local bound inside a function param's default lambda shadows a bare-impo
 test "a local bound inside a record field's default lambda shadows a bare-imported package's dotted name, left untouched (#6320)" {
   val src = "package Test\nimport Foo.Bar\nrecord R {\n  x: Int = {\n    val Foo = 0\n    Foo.Bar.baz()\n  }\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IRecord(decl) -> {
@@ -1334,7 +1251,7 @@ test "a local bound inside a record field's default lambda shadows a bare-import
 test "a local bound inside a wire singleton's init lambda shadows a bare-imported package's dotted name, left untouched (#6320)" {
   val src = "package Test\nimport Foo.Bar\nwire W {\n  singleton x: Int = {\n    val Foo = 0\n    Foo.Bar.baz()\n  }\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IWire(decl) -> {
@@ -1384,7 +1301,7 @@ test "a local bound inside a wire singleton's init lambda shadows a bare-importe
 test "a local bound inside a module-level val's init lambda shadows a bare-imported package's dotted name, left untouched (#6321)" {
   val src = "package Test\nimport Foo.Bar\nval x: Int = {\n  val Foo = 0\n  Foo.Bar.baz()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IVal(decl) -> {
@@ -1435,7 +1352,7 @@ test "a local bound inside a module-level val's init lambda shadows a bare-impor
 test "a local bound inside a record invariant's lambda shadows a bare-imported package's dotted name, left untouched (#6321 coverage)" {
   val src = "package Test\nimport Foo.Bar\nrecord R {\n  x: Int\n  invariant: {\n    val Foo = 0\n    Foo.Bar.baz()\n  }\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IRecord(decl) -> {
@@ -1484,7 +1401,7 @@ test "a local bound inside a record invariant's lambda shadows a bare-imported p
 test "a local bound inside a protected type's var-field init lambda shadows a bare-imported package's dotted name, left untouched (#6323)" {
   val src = "package Test\nimport Foo.Bar\nprotected type P {\n  var x: Int = {\n    val Foo = 0\n    Foo.Bar.baz()\n  }\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IProtected(decl) -> {
@@ -1545,7 +1462,7 @@ test "a local bound inside a protected type's var-field init lambda shadows a ba
 test "a local bound inside a range pattern's hi-bound lambda shadows a bare-imported package's dotted name, left untouched (#6324)" {
   val src = "package Test\nimport Foo.Bar\nfunc f(x: in Int): Int {\n  match x {\n    case 0..{\n      val Foo = 0\n      Foo.Bar.baz()\n    } -> 1\n    case _ -> 0\n  }\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IFunc(decl) -> {
@@ -1618,7 +1535,7 @@ test "a local bound inside a range pattern's hi-bound lambda shadows a bare-impo
 test "a local bound inside a range-subtype declaration's hi-bound lambda shadows a bare-imported package's dotted name, left untouched (#6325)" {
   val src = "package Test\nimport Foo.Bar\ntype Age = Int range 0 ..= {\n  val Foo = 0\n  Foo.Bar.baz()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IDistinctType(decl) -> {
@@ -1673,7 +1590,7 @@ test "a local bound inside a range-subtype declaration's hi-bound lambda shadows
 test "a local bound inside an array-size type-arg's embedded lambda shadows a bare-imported package's dotted name, left untouched (#6325 coverage)" {
   val src = "package Test\nimport Foo.Bar\nrecord Buf {\n  bytes: array[0 + {\n    val Foo = 0\n    Foo.Bar.baz()\n  }, Int]\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IRecord(decl) -> {
@@ -1740,7 +1657,7 @@ test "a local bound inside an array-size type-arg's embedded lambda shadows a ba
 test "a local bound inside a requires: clause's own lambda shadows a bare-imported package's dotted name, left untouched (#6326)" {
   val src = "package Test\nimport Foo.Bar\nfunc f(x: in Int): Int\n  requires: {\n    val Foo = 0\n    Foo.Bar.check(x)\n  }\n{\n  x\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IFunc(decl) -> {
@@ -1791,7 +1708,7 @@ test "a local bound inside a requires: clause's own lambda shadows a bare-import
 test "a module-level config block's name shadowing a bare-imported package's dotted name is left untouched in every function, not collapsed into the package (#6327)" {
   val src = "package Test\nimport Foo.Bar\nconfig Foo {\n  x: Int\n}\nfunc f(): Int {\n  Foo.Bar.baz()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val secondItem = rewritten.items[1]
   match secondItem.kind {
     case IFunc(decl) -> {
@@ -1845,7 +1762,7 @@ test "a module-level config block's name shadowing a bare-imported package's dot
 test "a local shadowing a bare-imported package's tail alias also leaves a non-call value reference untouched (#6311/#6312 side effect)" {
   val src = "package Test\nimport Foo.Bar\nfunc f(): Int {\n  val Bar = 0\n  Bar.baz\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IFunc(decl) -> {
@@ -1899,10 +1816,10 @@ test "a local shadowing a bare-imported package's tail alias also leaves a non-c
 // test exists so a future attempt at real per-block scoping has a concrete
 // case to compare against, and so this over-suppression doesn't get
 // "fixed" into a regression by accident.
-test "a name bound only inside one branch still suppresses an unrelated call site elsewhere in the same function (accepted coarse-scoping tradeoff)" {
+test "a name bound only inside one branch hides the import head only in that branch" {
   val src = "package Test\nimport Foo.Bar\nfunc f(): Int {\n  if true {\n    val Foo = 0\n  }\n  Foo.Bar.baz()\n}\n"
   val pr = parse(src)
-  val rewritten = rewriteFile(pr.file)
+  val rewritten = expandRefs(pr.file)
   val firstItem = rewritten.items[0]
   match firstItem.kind {
     case IFunc(decl) -> {
@@ -1917,14 +1834,7 @@ test "a name bound only inside one branch still suppresses an unrelated call sit
                   match callExpr.kind {
                     case ECall(fn, _) -> {
                       match fn.kind {
-                        case EMember(_, _) -> assertTrue(
-                          true,
-                          "callee stays a nested EMember — the branch-local `Foo` conservatively suppressed the collapse here too"
-                        )
-                        case EPath(_) -> assertTrue(
-                          false,
-                          "callee was collapsed into a flat EPath — the coarse-scoping tradeoff should have suppressed this"
-                        )
+                        case EPath(p) -> assertEqualInt(p.segments.count, 3, "outside the branch the path names the package")
                         case _ -> assertTrue(false, "callee is unexpected ExprKind after rewrite")
                       }
                     }
@@ -1949,7 +1859,7 @@ test "a name bound only inside one branch still suppresses an unrelated call sit
 // compiled but threw "unsupported method 'println' on the receiver type" at
 // runtime; with the implicit tail alias it routes to the static stdlib call.
 test "runtime: bare `import Std.Console` routes Console.println correctly (#2929)" {
-  Console.println("alias rewriter #2929: bare multi-segment import works")
+  Console.println("import head #2929: bare multi-segment import works")
   assertTrue(true, "Console.println via a bare multi-segment import did not throw")
 }
 
@@ -1960,63 +1870,6 @@ test "runtime: bare `import Std.Console` routes Console.println correctly (#2929
 // codegen's real call), so this asserts the successful print as a live
 // end-to-end check that the fix's flattening reaches actual codegen.
 test "runtime: bare `import Std.Console` routes Std.Console.println correctly (#6294)" {
-  Std.Console.println("alias rewriter #6294: bare multi-segment import's full form works")
+  Std.Console.println("import head #6294: bare multi-segment import's full form works")
   assertTrue(true, "Std.Console.println via a bare multi-segment import's full form did not throw")
-}
-
-// ── #8690: imports are per file ──────────────────────────────────────────────
-func assembleFiles(a: in String, b: in String): SourceFile {
-  val none: List[String] = newList()
-  val srcs: List[String] = newList()
-  srcs.add(a)
-  srcs.add(b)
-  val paths: List[String] = newList()
-  paths.add("a.l")
-  paths.add("b.l")
-  PM.assemblePackageFiles("P", srcs, paths, none, none, "dotnet").file
-}
-
-// The dotted spelling of the first parameter's type of function `name`.
-func firstParamType(items: in List[Item], name: in String): String {
-  for it in items {
-    match it.kind {
-      case IFunc(d) -> {
-        if d.name == name and d.params.count > 0 {
-          return match d.params[0].ty.kind { case TRef(path) -> Str.joinList(".", path.segments); case _ -> "?" }
-        }
-      }
-      case _ -> ()
-    }
-  }
-  "<missing>"
-}
-
-test "an alias two files bind to different packages is rewritten per file, and left alone for a synthesised item (#8690)" {
-  val a = "package P\nimport Acme.One as T\n\nfunc fa(x: in T.Pos): Int {\n  1\n}\n"
-  val b = "package P\nimport Acme.Two as T\n\nfunc fb(x: in T.Tag): Int {\n  2\n}\n"
-  val file = assembleFiles(a, b)
-  val synth = parse("package P\nfunc fs(x: in T.Pos): Int {\n  3\n}\n").file.items[0]
-  val noPos = Position(offset = 0, line = 0, column = 0)
-  val items: List[Item] = newList()
-  for it in file.items {
-    items.add(it)
-  }
-  items.add(synth.copy(span = Span(startPos = noPos, endPos = noPos)))
-  val withSynth = SourceFile(
-    moduleDoc = file.moduleDoc,
-    files = file.files,
-    fileAnnotations = file.fileAnnotations,
-    packageDecl = file.packageDecl,
-    imports = file.imports,
-    items = items,
-    span = file.span
-  )
-  val res = rewriteFileReporting(withSynth)
-  assertEqual(firstParamType(res.file.items, "fa"), "Acme.One.Pos", "a.l's T is Acme.One")
-  assertEqual(firstParamType(res.file.items, "fb"), "Acme.Two.Tag", "b.l's T is Acme.Two")
-  assertEqual(
-    firstParamType(res.file.items, "fs"),
-    "T.Pos",
-    "a synthesised item does not pick the first file's binding of an alias two files bind differently"
-  )
 }

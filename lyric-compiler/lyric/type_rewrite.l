@@ -4,7 +4,7 @@
 //!
 //! `TypeRewrite` says what to rewrite:
 //!   - `aliases`: each named alias is replaced by its target, transitively
-//!     (`Lyric.TypeAliasResolve`);
+//!     (the native bridge);
 //!   - `arraysAsLists`: on a backend whose arrays are lists, `array[N, T]` is
 //!     `List[T]` and `buffer[T]` its handle over one (D167, D185);
 //!     `primitiveArrays` keeps an array of primitives an array (#8041);
@@ -334,23 +334,11 @@ func rewriteTypeExprAt(rw: in TypeRewrite, genericNames: in List[String], te: in
   if depth > 64 {
     return te
   }
-  // #6418: `aliasNameOut` captures the alias name the user wrote AT THIS
-  // reference site (the outermost hop of a possibly multi-hop chain), for
-  // `Lyric.TypeChecker.renderTypeExpr` to render instead of the bare
-  // resolved name. Set only by the `TRef` substitution arm below — every
-  // other `TypeExprKind` arm (generic-application args, array elements,
-  // tuple members, ...) leaves it `None`; a nested alias reference inside
-  // one of those composite shapes still gets its OWN display name, because
-  // the recursive `rewriteTypeArgAt`/`rewriteTypeExprAt` calls that build
-  // those nested `TypeExpr`s run this same function again for each nested
-  // node.
-  var aliasNameOut: Option[String] = None
   val kind = match te.kind {
     case TRef(path) -> {
       if path.segments.count == 1 and not listContains(genericNames, path.segments[0]) {
         match mapGet(rw.aliases, path.segments[0]) {
           case Some(rhs) -> {
-            aliasNameOut = Some(value = path.segments[0])
             rewriteTypeExprAt(rw, genericNames, rhs, depth + 1).kind
           }
           case None -> TRef(path = path)
@@ -476,7 +464,7 @@ func rewriteTypeExprAt(rw: in TypeRewrite, genericNames: in List[String], te: in
     case TNever -> TNever
     case TError -> TError
   }
-  TypeExpr(kind = kind, span = te.span, aliasName = aliasNameOut)
+  TypeExpr(kind = kind, span = te.span)
 }
 
 // Contract clauses are lowered into REAL runtime asserts by

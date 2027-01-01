@@ -12,10 +12,8 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Resolve.{renumberNodeIds, nodeIdsOf}
 import Lyric.TypeChecker
-import Lyric.AliasRewriter
 import Lyric.Pipeline
 import Lyric.PackageMerge as PM
-import Lyric.TypeAliasResolve as TAR
 import Lyric.BareFuncRef as BFR
 import Lyric.Weaver as Weaver
 import Lyric.WireExpand as WE
@@ -121,21 +119,6 @@ func diagMessageFor(cr: in CheckResult, code: in String): String {
     i = i + 1
   }
   ""
-}
-
-// #6418: mirrors the real per-target pipeline's alias-resolution step
-// (`Msil.Bridge.resolveTypeAliasesMsil` and the JVM bridge,
-// both `Lyric.TypeAliasResolve.resolveAliasesInFile` over
-// `Lyric.BareFuncRef.collectFuncAliasTargets`), so a checker-level test can
-// observe its effect. Plain `parseCheck` alone runs only the checker's OWN
-// independent `DKTypeAlias` symbol-table resolution — correct for pass/fail
-// (the language reference's "alias is fully transparent" guarantee), but it
-// never stamps `TypeExpr.aliasName`, so a display-name assertion needs this
-// wrapper instead.
-func parseCheckAliasResolved(src: in String): CheckResult {
-  val pr = parse(src)
-  val resolved = TAR.resolveAliasesInFile(BFR.collectFuncAliasTargets(pr.file), pr.file)
-  check(resolved)
 }
 
 // #7665: `slice[T].toList()`'s result type must always be the genuine
@@ -1266,31 +1249,16 @@ test "cyclic imported alias is rejected and leaves the caller's scope" {
 // only `Type`, not the originating `TypeExpr`).
 test "T0070 return-type mismatch names the alias the user wrote (#6418)" {
   val src = "package P\nalias Meters = Long\nfunc f(): Meters {\n  \"oops\"\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0070")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "T0070 message names the alias: " + m)
 }
 
 test "T0060 val-binding mismatch names the alias the user wrote (#6418)" {
   val src = "package P\nalias UserId = Int\nfunc f(): Unit {\n  val u: UserId = \"nope\"\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0060")
   assertTrue(Str.contains(m, "UserId (aka Int)"), "T0060 message names the alias: " + m)
-}
-
-// Without the alias-resolve pre-pass, the checker's own independent
-// `DKTypeAlias` lookup still resolves `Meters` correctly for pass/fail, but
-// `TypeExpr.aliasName` is never stamped — pin that `renderTypeExpr` degrades
-// safely to the bare underlying name (no "aka") instead of rendering
-// inconsistently across code paths that do vs. don't run the pre-pass.
-test "T0070 without the alias-resolve pre-pass falls back to the underlying type name (#6418)" {
-  val src = "package P\nalias Meters = Long\nfunc f(): Meters {\n  \"oops\"\n}\n"
-  val cr = parseCheck(src)
-  val m = diagMessageFor(cr, "T0070")
-  assertTrue(
-    Str.contains(m, "Long") and not Str.contains(m, "aka"),
-    "no pre-pass: bare underlying name, no \"aka\": " + m
-  )
 }
 
 test "multiple items no error" {
@@ -1496,9 +1464,7 @@ test "qualified call binds to the named package's generic function" {
 }
 
 // #7512: the same mismatch written as a package-qualified call is reported
-// too, against the named package's signature.  The checker sees the file
-// after the build's pre-check rewrites (`pipePrepareForCheck`), where the
-// alias rewriter has turned `PkgB.wantB` into a qualified call.
+// too, against the named package's signature.
 test "qualified call: impl of another package's same-named interface is T0043" {
   val pkgA = parse("package PkgA\npub interface Greeter {\n  func greet(): String\n}\n")
   val pkgB = parse(
@@ -4769,7 +4735,7 @@ func unsolvedLib(): List[ImportedPackage] {
 
 func unsolvedErrors(body: in String): Int {
   val src = "package App\nimport Lib\n" + body
-  val cr = checkWithImportedPackages(rewriteFileReporting(parse(src).file).file, unsolvedLib())
+  val cr = checkWithImportedPackages(parse(src).file, unsolvedLib())
   var n = 0
   for d in cr.diagnostics {
     if d.code == "T0224" {
@@ -4793,7 +4759,7 @@ func localUnsolvedErrors(body: in String): Int {
     "func emptyBx[T](): Bx[T] { Bx(v = None2) }\n" +
     body
   val pkgs: List[ImportedPackage] = newList()
-  val cr = checkWithImportedPackages(rewriteFileReporting(parse(src).file).file, pkgs)
+  val cr = checkWithImportedPackages(parse(src).file, pkgs)
   var n = 0
   for d in cr.diagnostics {
     if d.code == "T0224" {
@@ -4938,7 +4904,7 @@ test "an @externTarget generic call is judged like any other, and its expected-t
   )
   assertEqualInt(unsolvedErrors("func f(): Bool { isNone(mk[Int]()) }\n"), 0, "written type arguments fix it")
   val src = "package App\nimport Lib\nrecord R { o: Option[Int] }\nfunc f(): R { R(o = mk()) }\n"
-  val cr = checkWithImportedPackages(rewriteFileReporting(parse(src).file).file, unsolvedLib())
+  val cr = checkWithImportedPackages(parse(src).file, unsolvedLib())
   assertEqualInt(diagCount(cr), 0, "a constructor field fixes it (" + diagCodesOf(cr) + ")")
   assertEqualInt(
     cr.symbols.genericCallTypeArgSites.count,
@@ -4949,10 +4915,7 @@ test "an @externTarget generic call is judged like any other, and its expected-t
 
 test "a generic @externTarget function of the package itself is judged too (D356)" {
   val body = "package App\nimport Lib\n@externTarget(\"Host.Make..ctor\")\nfunc mkLocal[T](): Option[T] = ()\n"
-  val bad = checkWithImportedPackages(
-    rewriteFileReporting(parse(body + "func f(): Bool { isNone(mkLocal()) }\n").file).file,
-    unsolvedLib()
-  )
+  val bad = checkWithImportedPackages(parse(body + "func f(): Bool { isNone(mkLocal()) }\n").file, unsolvedLib())
   var n = 0
   for d in bad.diagnostics {
     if d.code == "T0224" {
@@ -4961,7 +4924,7 @@ test "a generic @externTarget function of the package itself is judged too (D356
   }
   assertEqualInt(n, 2, "the local extern call and isNone are both unfixed")
   val ok = checkWithImportedPackages(
-    rewriteFileReporting(parse(body + "record R { o: Option[Int] }\nfunc f(): R { R(o = mkLocal()) }\n").file).file,
+    parse(body + "record R { o: Option[Int] }\nfunc f(): R { R(o = mkLocal()) }\n").file,
     unsolvedLib()
   )
   assertEqualInt(diagCount(ok), 0, "a constructor field fixes it (" + diagCodesOf(ok) + ")")
@@ -6240,7 +6203,7 @@ test "for over a qualified non-generator sharing a local generator's name and ar
     "async func each(xs: in slice[Int]): Int {\n  for x in xs {\n    yield x\n  }\n}\n" +
     "func f(xs: in slice[Int]): Int {\n  var s = 0\n  for v in Lists.each(xs) {\n    s = s + v\n  }\n  for g in each(xs) {\n" +
     "    s = s + g\n  }\n  s\n}\n"
-  val cr = checkWithImportedPackages(rewriteFile(parse(src).file), lists)
+  val cr = checkWithImportedPackages(parse(src).file, lists)
   assertEqualInt(errorCount(cr), 0, "Lists.each(xs) iterates its slice[Int]; " + diagCodesOf(cr))
 }
 
@@ -6659,10 +6622,8 @@ test "Unit function with absent body stays accepted" {
 // #6361: a qualified call into a fully-known Lyric package (an import, not an
 // extern type) whose trailing segment doesn't exist anywhere in that package
 // must be a compile-time T0020, not a silently-swallowed `TyError` that lets
-// codegen (or nothing at all) decide what the call means at runtime.  The
-// multi-segment `EPath` `resolveExprPath` sees here is exactly the shape
-// `Lyric.AliasRewriter.rewriteFile` produces for a bare `import Std.Char` +
-// `Std.Char.isUpperCase(...)` call site, so the rewriter runs first.
+// codegen (or nothing at all) decide what the call means at runtime.  The call
+// is written through a bare `import Std.Char`.
 // ─────────────────────────────────────────────────────────────────────────────
 test "unknown qualified name on a known package is T0020, not silently swallowed (#6361)" {
   val pkg = ImportedPackage(
@@ -6674,15 +6635,13 @@ test "unknown qualified name on a known package is T0020, not silently swallowed
   val packages: List[ImportedPackage] = newList()
   packages.add(pkg)
   val src = "package App\nimport Std.Char\nfunc consume(): Bool { Std.Char.isUpperCase('a') }\n"
-  val rewritten = rewriteFile(parse(src).file)
-  val cr = checkWithImportedPackages(rewritten, packages)
+  val cr = checkWithImportedPackages(parse(src).file, packages)
   assertTrue(hasDiagCode(cr, "T0020"), "typo'd qualified stdlib call ('isUpperCase' vs 'isUpper'): T0020")
   assertTrue(diagMessageFor(cr, "T0020").contains("Std.Char.isUpperCase"), "T0020 names the full qualified path")
 }
 
-// D-progress-718 taught `Lyric.AliasRewriter` to flatten a call-callee chain
-// of ANY segment depth (e.g. `CloudAgents.SessionStore.getSessions`), not
-// just a single-alias-hop `Pkg.foo(...)`. `resolveExprPath`'s T0020 gate
+// A call-callee chain may be ANY segment depth (e.g. `CloudAgents.SessionStore.getSessions`),
+// not just one alias hop. `resolveExprPath`'s T0020 gate
 // (`pi < path.segments.count - 1`) is written segment-count-agnostic, but
 // the #6361 self-tests above only exercise a 2-segment package (`Std.Char`)
 // — this closes the coverage gap for a 3-segment package name so a deeper
@@ -6697,8 +6656,7 @@ test "unknown qualified name on a 3-segment package is T0020 (#6361 deep-chain c
   val packages: List[ImportedPackage] = newList()
   packages.add(pkg)
   val src = "package App\nimport CloudAgents.Kernel.SessionStore\nfunc consume(): Int { CloudAgents.Kernel.SessionStore.getSession() }\n"
-  val rewritten = rewriteFile(parse(src).file)
-  val cr = checkWithImportedPackages(rewritten, packages)
+  val cr = checkWithImportedPackages(parse(src).file, packages)
   assertTrue(hasDiagCode(cr, "T0020"), "typo'd 3-segment qualified call ('getSession' vs 'getSessions'): T0020")
   assertTrue(
     diagMessageFor(cr, "T0020").contains("CloudAgents.Kernel.SessionStore.getSession"),
@@ -6716,8 +6674,7 @@ test "correctly-spelled qualified name on a known package has no T0020 (#6361 re
   val packages: List[ImportedPackage] = newList()
   packages.add(pkg)
   val src = "package App\nimport Std.Char\nfunc consume(): Bool { Std.Char.isUpper('a') }\n"
-  val rewritten = rewriteFile(parse(src).file)
-  val cr = checkWithImportedPackages(rewritten, packages)
+  val cr = checkWithImportedPackages(parse(src).file, packages)
   assertTrue(not hasDiagCode(cr, "T0020"), "correctly-spelled qualified call: no T0020")
 }
 
@@ -6742,7 +6699,7 @@ test "an alias-qualified type and constructor name the same type when its packag
   // `B.Choice` resolves by its owner. It took the oldest registration while
   // the constructor `B.Choice(...)` and `label`'s parameter took the newest.
   val typed = "package App\nimport Lib.Build as B\nfunc f(): String {\n  val c: B.Choice = B.Choice(value = \"a\")\n  B.label(c)\n}\n"
-  val cr = checkWithImportedPackages(rewriteFile(parse(typed).file), twiceRegisteredLibBuild())
+  val cr = checkWithImportedPackages(parse(typed).file, twiceRegisteredLibBuild())
   assertEqualInt(
     countDiagCode(cr, "T0060"),
     0,
@@ -6836,8 +6793,7 @@ test "qualified call into a cross-package extern-package-block member has no T00
   val packages: List[ImportedPackage] = newList()
   packages.add(pkg)
   val src = "package App\nimport Lib.Kernel\nfunc consume(): Int { Lib.Kernel.doThing() }\n"
-  val rewritten = rewriteFile(parse(src).file)
-  val cr = checkWithImportedPackages(rewritten, packages)
+  val cr = checkWithImportedPackages(parse(src).file, packages)
   assertTrue(
     not hasDiagCode(cr, "T0020"),
     "qualified call into a sibling package's extern-package-block member: no T0020"
@@ -6863,8 +6819,7 @@ test "typo'd qualified call into an all-extern-package-block package is T0020 (#
   val packages: List[ImportedPackage] = newList()
   packages.add(pkg)
   val src = "package App\nimport Lib.OnlyExtern\nfunc consume(): Int { Lib.OnlyExtern.doThingTypo() }\n"
-  val rewritten = rewriteFile(parse(src).file)
-  val cr = checkWithImportedPackages(rewritten, packages)
+  val cr = checkWithImportedPackages(parse(src).file, packages)
   assertTrue(
     hasDiagCode(cr, "T0020"),
     "typo'd qualified call into an all-extern-package-block package: T0020, not silently swallowed"
@@ -6882,8 +6837,7 @@ test "correctly-spelled qualified call into an all-extern-package-block package 
   val packages: List[ImportedPackage] = newList()
   packages.add(pkg)
   val src = "package App\nimport Lib.OnlyExtern\nfunc consume(): Int { Lib.OnlyExtern.doThing() }\n"
-  val rewritten = rewriteFile(parse(src).file)
-  val cr = checkWithImportedPackages(rewritten, packages)
+  val cr = checkWithImportedPackages(parse(src).file, packages)
   assertTrue(
     not hasDiagCode(cr, "T0020"),
     "correctly-spelled qualified call into an all-extern-package-block package: no T0020"
@@ -7018,7 +6972,7 @@ test "call-style access to the same unrelated local-opaque UFCS function still c
 // top-level block.
 test "T0065 early-return mismatch names the alias the user wrote (#6467)" {
   val src = "package P\nalias Meters = Long\nfunc f(b: in Bool): Meters {\n  if b {\n    return \"oops\"\n  }\n  return 0i64\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0065")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "T0065 message names the alias: " + m)
 }
@@ -7027,7 +6981,7 @@ test "T0065 early-return mismatch names the alias the user wrote (#6467)" {
 // mismatch renders unchanged (bare type name, no "aka").
 test "T0065 early-return mismatch with no alias renders unchanged (#6467)" {
   val src = "package P\nfunc f(b: in Bool): Long {\n  if b {\n    return \"oops\"\n  }\n  return 0i64\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0065")
   assertTrue(Str.contains(m, "Long") and not Str.contains(m, "aka"), "T0065 message has no alias: " + m)
 }
@@ -7036,7 +6990,7 @@ test "T0065 early-return mismatch with no alias renders unchanged (#6467)" {
 // thread as T0065 — cover it too so both SReturn arms are pinned.
 test "T0064 return-without-value mismatch names the alias the user wrote (#6467)" {
   val src = "package P\nalias Meters = Long\nfunc f(): Meters {\n  return\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0064")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "T0064 message names the alias: " + m)
 }
@@ -7049,14 +7003,14 @@ test "T0064 return-without-value mismatch names the alias the user wrote (#6467)
 // `Scope.returnTyExpr`.  `substituteMethodSig` threads it through unchanged.
 test "T0043 call-argument mismatch names the alias the user wrote (#6467)" {
   val src = "package P\nalias Meters = Long\nfunc takesMeters(m: in Meters): Unit {\n}\nfunc f(): Unit {\n  takesMeters(\"oops\")\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0043")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "T0043 message names the alias: " + m)
 }
 
 test "T0043 call-argument mismatch with no alias renders unchanged (#6467)" {
   val src = "package P\nfunc takesLong(m: in Long): Unit {\n}\nfunc f(): Unit {\n  takesLong(\"oops\")\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0043")
   assertTrue(Str.contains(m, "Long") and not Str.contains(m, "aka"), "T0043 message has no alias: " + m)
 }
@@ -7068,14 +7022,14 @@ test "T0043 call-argument mismatch with no alias renders unchanged (#6467)" {
 // is a `renderTypeExpr`/`renderOptTypeExpr` call-site swap only.
 test "T0106 impl param type mismatch names the interface's alias (#6467)" {
   val src = "package P\nalias Meters = Long\ninterface Sizer {\n  func size(m: in Meters): Int\n}\nrecord Box {\n  n: Int\n}\nimpl Sizer for Box {\n  func size(m: in String): Int {\n    0\n  }\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0106")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "T0106 message names the interface's alias: " + m)
 }
 
 test "T0107 impl return type mismatch names the interface's alias (#6467)" {
   val src = "package P\nalias Meters = Long\ninterface Namer {\n  func name(): Meters\n}\nrecord Box {\n  n: Int\n}\nimpl Namer for Box {\n  func name(): String {\n    \"x\"\n  }\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0107")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "T0107 message names the interface's alias: " + m)
 }
@@ -7106,7 +7060,7 @@ test "protected entry body: #6476 repro shape rejected with T0070" {
 
 test "protected entry body: T0070 names the alias the user wrote (#6481, mirrors #6467)" {
   val src = "package P\nalias Meters = Long\nprotected type Bag {\n  var count: Int = 0\n  entry f(): Meters {\n    \"oops\"\n  }\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0070")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "entry body T0070 message names the alias: " + m)
 }
@@ -7316,7 +7270,7 @@ test "generic record method body: unknown self field still rejected with T0020 (
 
 test "record body method: T0070 names the alias the user wrote (#6487, mirrors #6481/#6467)" {
   val src = "package P\nalias Meters = Long\nrecord Box {\n  n: Int\n  func bad(): Meters {\n    \"oops\"\n  }\n}\n"
-  val cr = parseCheckAliasResolved(src)
+  val cr = parseCheck(src)
   val m = diagMessageFor(cr, "T0070")
   assertTrue(Str.contains(m, "Meters (aka Long)"), "record method body T0070 message names the alias: " + m)
 }
@@ -7720,7 +7674,7 @@ test "an aliased import makes no name visible bare; the qualified form resolves"
     diagMessageFor(cr, "T0020").contains("imported as Y; write Y.fromY"),
     "the hint names the alias: " + diagMessageFor(cr, "T0020")
   )
-  // The alias rewriter turns `Y.fromY()` into this package-qualified call.
+  // `Y.fromY()` expands to this package-qualified call.
   val qualSrc = "package App\nimport PkgY as Y\nfunc f(): Int { PkgY.fromY() }\n"
   assertEqualInt(
     diagCount(checkWithImportedPackages(parse(qualSrc).file, importRulePackages())),
@@ -8223,11 +8177,10 @@ test "a bare call reports a mismatch against the direct import, not a transitive
   assertEqualInt(diagCount(checkWithImportedPackages(parse(okSrc).file, packages)), 0, "parse(\"5\") is PkgPd's")
 }
 
-// #7564: `import P.{f as g}` makes `g` a bare name for `P.f`.  The
-// pipeline runs `Lyric.AliasRewriter` before checking, which rewrites each
-// use of `g` that no local hides to `P.f`; these tests do the same.
+// #7564: `import P.{f as g}` makes `g` a bare name for `P.f`; the checker
+// expands each use of `g` that no local hides.
 func checkRenamed(src: in String): CheckResult {
-  checkWithImportedPackages(Lyric.AliasRewriter.rewriteFile(parse(src).file), importRulePackages())
+  checkWithImportedPackages(parse(src).file, importRulePackages())
 }
 
 test "a renamed selective import is usable under its new name only (#7564)" {
@@ -8261,7 +8214,7 @@ test "a renamed import that collides with another name is T0148 (#7564)" {
   assertTrue(diagMessageFor(twice, "T0148").contains("choose another name"), diagMessageFor(twice, "T0148"))
 }
 
-// #7928: the alias rewriter reads `g.member` as a use of the rename `g`,
+// #7928: `g.member` reads as a use of the rename `g`,
 // so a rename sharing a package alias or a package path's head must be
 // reported, never silently resolved to the renamed item.
 test "a rename that is also a package alias or path head is T0148 (#7928)" {
@@ -8343,8 +8296,8 @@ test "a selective import of a declared or re-exported name, or of an unknown pac
   assertEqualInt(countDiagCode(unknown, "T0210"), 0, "a package the checker has no source for is not checked")
 }
 
-// #7929: the rewriter would send every bare `Circle` (constructions and
-// pattern heads) to the renamed import, so a rename sharing this
+// #7929: every bare `Circle` (constructions and pattern heads) would mean
+// the renamed import, so a rename sharing this
 // package's own case name is reported.
 test "a rename that is a case of this package's union is T0148 (#7929)" {
   val src = "package App\nimport PkgY.{fromY as Circle}\nunion Shape {\n  case Circle(r: Int)\n  case Dot\n}\nfunc f(): Int { 1 }\n"
@@ -8357,7 +8310,7 @@ test "a rename that is a case of a selectively imported union is T0148 (#7967)" 
   val packages = importRulePackages()
   packages.add(rulePkg("PkgU", "package PkgU\npub union Shape {\n  case Dot\n  case Box(w: Int)\n}\n"))
   val src = "package App\nimport PkgU.{Shape}\nimport PkgY.{fromY as Box}\nfunc f(): Int { 1 }\n"
-  val cr = checkWithImportedPackages(Lyric.AliasRewriter.rewriteFile(parse(src).file), packages)
+  val cr = checkWithImportedPackages(parse(src).file, packages)
   assertEqualInt(countDiagCode(cr, "T0148"), 1, "Box is also a case of the listed PkgU.Shape")
   assertTrue(diagMessageFor(cr, "T0148").contains("a case of PkgU.Shape"), diagMessageFor(cr, "T0148"))
 }
@@ -8366,7 +8319,7 @@ test "a rename that is a case of a whole-imported union is T0148 (#7928)" {
   val packages = importRulePackages()
   packages.add(rulePkg("PkgU", "package PkgU\npub union Shape {\n  case Dot\n  case Box(w: Int)\n}\n"))
   val src = "package App\nimport PkgU\nimport PkgY.{fromY as Dot}\nfunc f(): Int { 1 }\n"
-  val cr = checkWithImportedPackages(Lyric.AliasRewriter.rewriteFile(parse(src).file), packages)
+  val cr = checkWithImportedPackages(parse(src).file, packages)
   assertEqualInt(countDiagCode(cr, "T0148"), 1, "Dot is also PkgU.Shape's case")
 }
 
@@ -8719,11 +8672,6 @@ test "imported three-segment package-qualified references resolve cleanly (#7495
     0,
     "raw AST: no T0020"
   )
-  assertEqualInt(
-    countDiagCode(checkWithImportedPackages(rewriteFile(parse(src).file), libNetRestPackages()), "T0020"),
-    0,
-    "alias-rewritten: no T0020"
-  )
 }
 
 test "three-segment package-qualified private type receiver is T0097 (#7499)" {
@@ -8731,8 +8679,6 @@ test "three-segment package-qualified private type receiver is T0097 (#7499)" {
   val raw = checkWithImportedPackages(parse(src).file, libNetRestPackages())
   assertEqualInt(countDiagCode(raw, "T0097"), 1, "raw AST: exactly one T0097")
   assertEqualInt(countDiagCode(raw, "T0020"), 0, "raw AST: not T0020")
-  val rewritten = checkWithImportedPackages(rewriteFile(parse(src).file), libNetRestPackages())
-  assertEqualInt(countDiagCode(rewritten, "T0097"), 1, "alias-rewritten: exactly one T0097")
 }
 
 // #7499: a `pub func Widget.create(...)` on a package-private `Widget` is not
@@ -8775,19 +8721,10 @@ test "package-qualified private type receiver is T0097 (#7499)" {
   assertEqualInt(countDiagCode(cr, "T0097"), 1, "PkgPriv.Widget.create(...) across packages is exactly one T0097")
 }
 
-// The real pipeline runs `Lyric.AliasRewriter` first, which collapses an
-// imported package's qualified receiver into a flat `EPath` — the
-// `resolveExprPath` route rather than the un-collapsed `EMember` chain.
-test "alias-rewritten qualified private type receiver is T0097 (#7499)" {
-  val src = "package App\nimport PkgPriv\nfunc f(): Unit {\n  val w = PkgPriv.Widget.create(\"x\")\n}\n"
-  val cr = checkWithImportedPackages(rewriteFile(parse(src).file), privateWidgetPackages())
-  assertEqualInt(countDiagCode(cr, "T0097"), 1, "rewritten PkgPriv.Widget.create(...) is exactly one T0097")
-}
-
-test "alias-rewritten imported qualified reference resolves cleanly (#7495)" {
+test "two-segment imported qualified references resolve cleanly (#7495)" {
   val src = "package App\nimport Lib.Rest\nfunc f(): Int {\n  val w = Lib.Rest.Widget.create(\"x\")\n  Lib.Rest.ping()\n}\n"
-  val cr = checkWithImportedPackages(rewriteFile(parse(src).file), libRestPackages())
-  assertEqualInt(countDiagCode(cr, "T0020"), 0, "rewritten qualified references into an imported package: no T0020")
+  val cr = checkWithImportedPackages(parse(src).file, libRestPackages())
+  assertEqualInt(countDiagCode(cr, "T0020"), 0, "qualified references into an imported package: no T0020")
 }
 
 test "same-package private type receiver resolves cleanly (#7499)" {
@@ -9162,13 +9099,13 @@ test "qualified function value prefers the imported package among same-suffix pa
   )
   val src = "package App\nimport Lib.Bar\nfunc g(): Int {\n  val f: (String) -> Int = Bar.parse\n  f(\"x\")\n}\n"
   assertEqualInt(
-    diagCount(checkWithImportedPackages(rewriteFile(parse(src).file), packages)),
+    diagCount(checkWithImportedPackages(parse(src).file, packages)),
     0,
     "Bar.parse binds Lib.Bar.parse, the imported package"
   )
   val bad = "package App\nimport Lib.Bar\nfunc g(): Unit {\n  val f: String = Bar.parse\n}\n"
   assertTrue(
-    diagCount(checkWithImportedPackages(rewriteFile(parse(bad).file), packages)) > 0,
+    diagCount(checkWithImportedPackages(parse(bad).file, packages)) > 0,
     "the qualified value is resolved: a mismatched annotation is reported"
   )
 }
@@ -9206,47 +9143,38 @@ test "a function value naming an unrepresentable cross-package function is T0128
     )
   )
   val inoutSrc = "package App\nimport Lib\nfunc g(): Unit {\n  val f = Lib.bump\n}\n"
-  assertTrue(
-    hasDiagCode(checkWithImportedPackages(rewriteFile(parse(inoutSrc).file), packages), "T0128"),
-    "inout parameter: T0128"
-  )
+  assertTrue(hasDiagCode(checkWithImportedPackages(parse(inoutSrc).file, packages), "T0128"), "inout parameter: T0128")
   val asyncSrc = "package App\nimport Lib\nfunc g(): Unit {\n  val f = Lib.fetch\n}\n"
-  assertTrue(
-    hasDiagCode(checkWithImportedPackages(rewriteFile(parse(asyncSrc).file), packages), "T0128"),
-    "async function: T0128"
-  )
+  assertTrue(hasDiagCode(checkWithImportedPackages(parse(asyncSrc).file, packages), "T0128"), "async function: T0128")
   val genSrc = "package App\nimport Lib\nfunc g(): Unit {\n  val f = Lib.ident\n}\n"
-  assertTrue(
-    hasDiagCode(checkWithImportedPackages(rewriteFile(parse(genSrc).file), packages), "T0128"),
-    "generic function: T0128"
-  )
+  assertTrue(hasDiagCode(checkWithImportedPackages(parse(genSrc).file, packages), "T0128"), "generic function: T0128")
   val bareSrc = "package App\nimport Lib.{bump}\nfunc g(): Unit {\n  val f = bump\n}\n"
   assertTrue(
-    hasDiagCode(checkWithImportedPackages(rewriteFile(parse(bareSrc).file), packages), "T0128"),
+    hasDiagCode(checkWithImportedPackages(parse(bareSrc).file, packages), "T0128"),
     "bare inout reference: T0128"
   )
   val okSrc = "package App\nimport Lib\nfunc g(): Int {\n  val f: (String) -> Int = Lib.plain\n  f(\"x\")\n}\n"
   assertEqualInt(
-    diagCount(checkWithImportedPackages(rewriteFile(parse(okSrc).file), packages)),
+    diagCount(checkWithImportedPackages(parse(okSrc).file, packages)),
     0,
     "plain function value: no diagnostic"
   )
   // A call with explicit type arguments is a call, not a function value.
   val tyAppSrc = "package App\nimport Lib\nfunc g(): Int {\n  Lib.ident[Int](3)\n}\n"
   assertTrue(
-    not hasDiagCode(checkWithImportedPackages(rewriteFile(parse(tyAppSrc).file), packages), "T0128"),
+    not hasDiagCode(checkWithImportedPackages(parse(tyAppSrc).file, packages), "T0128"),
     "qualified generic call with type arguments: no T0128"
   )
   val bareTyAppSrc = "package App\nimport Lib.{ident}\nfunc g(): Int {\n  ident[Int](3)\n}\n"
   assertTrue(
-    not hasDiagCode(checkWithImportedPackages(rewriteFile(parse(bareTyAppSrc).file), packages), "T0128"),
+    not hasDiagCode(checkWithImportedPackages(parse(bareTyAppSrc).file, packages), "T0128"),
     "bare generic call with type arguments: no T0128"
   )
   // Control: the qualified path is really resolved, so a mismatched
   // annotation is reported and the zero-diagnostic case is not vacuous.
   val badSrc = "package App\nimport Lib\nfunc g(): Unit {\n  val f: String = Lib.plain\n}\n"
   assertTrue(
-    diagCount(checkWithImportedPackages(rewriteFile(parse(badSrc).file), packages)) > 0,
+    diagCount(checkWithImportedPackages(parse(badSrc).file, packages)) > 0,
     "mismatched annotation on a qualified function value is reported"
   )
 }
@@ -9270,12 +9198,12 @@ test "overloaded function value is T0123, bare and qualified" {
   )
   val bareSrc = "package Ovl.App\nimport Ovl.Other.{pad}\nfunc g(): Unit {\n  val f: (String) -> String = pad\n}\n"
   assertTrue(
-    hasDiagCode(checkWithImportedPackages(rewriteFile(parse(bareSrc).file), packages), "T0123"),
+    hasDiagCode(checkWithImportedPackages(parse(bareSrc).file, packages), "T0123"),
     "bare overloaded function value: T0123"
   )
   val qualSrc = "package Ovl.App\nimport Ovl.Other\nfunc g(): Unit {\n  val f: (String) -> String = Other.pad\n}\n"
   assertTrue(
-    hasDiagCode(checkWithImportedPackages(rewriteFile(parse(qualSrc).file), packages), "T0123"),
+    hasDiagCode(checkWithImportedPackages(parse(qualSrc).file, packages), "T0123"),
     "qualified overloaded function value: T0123"
   )
 }
@@ -9307,12 +9235,12 @@ test "a function value over an extern type whose name the use site reuses is T01
   )
   val clash = "package App\nimport Lib\nrecord Uuid {\n  n: Int\n}\nfunc g(): Unit {\n  val f = Lib.show\n}\n"
   assertTrue(
-    hasDiagCode(checkWithImportedPackages(rewriteFile(parse(clash).file), packages), "T0128"),
+    hasDiagCode(checkWithImportedPackages(parse(clash).file, packages), "T0128"),
     "extern parameter type shadowed at the use site: T0128"
   )
   val plain = "package App\nimport Lib\nfunc g(): Unit {\n  val f = Lib.show\n}\n"
   assertTrue(
-    not hasDiagCode(checkWithImportedPackages(rewriteFile(parse(plain).file), packages), "T0128"),
+    not hasDiagCode(checkWithImportedPackages(parse(plain).file, packages), "T0128"),
     "no clash: the bare extern name is used"
   )
 }
@@ -12051,26 +11979,25 @@ func externKernelPackages(): List[ImportedPackage] {
   packages
 }
 
-// Qualified calls go through `rewriteFile` first, as in the real pipeline.
 test "a call to an imported package's extern func is checked (#7921)" {
   val good = "package T\nimport K\nfunc f(): Int {\n  val y = K.cAbs(-3)\n  y + 1\n}\n"
-  val goodCr = checkWithImportedPackages(rewriteFile(parse(good).file), externKernelPackages())
+  val goodCr = checkWithImportedPackages(parse(good).file, externKernelPackages())
   assertEqualInt(diagCount(goodCr), 0, "imported extern call: clean (" + diagCodesOf(goodCr) + ")")
   val typed = "package T\nimport K\nfunc f(): Int {\n  val b: Bool = K.cAbs(-3)\n  0\n}\n"
-  val typedCr = checkWithImportedPackages(rewriteFile(parse(typed).file), externKernelPackages())
+  val typedCr = checkWithImportedPackages(parse(typed).file, externKernelPackages())
   assertTrue(
     Str.contains(diagMessageFor(typedCr, "T0060"), "initialiser has type Int"),
     "K.cAbs(-3) types as the declared Int (" + diagMessageFor(typedCr, "T0060") + ")"
   )
   val bad = "package T\nimport K\nfunc f(): Int {\n  K.cAbs(\"hi\")\n}\n"
-  val badCr = checkWithImportedPackages(rewriteFile(parse(bad).file), externKernelPackages())
+  val badCr = checkWithImportedPackages(parse(bad).file, externKernelPackages())
   assertEqualInt(
     countDiagCode(badCr, "T0043"),
     1,
     "imported extern, String for Int: T0043 (" + diagCodesOf(badCr) + ")"
   )
   val arity = "package T\nimport K\nfunc f(): Int {\n  K.cAbs(1, 2)\n}\n"
-  val arityCr = checkWithImportedPackages(rewriteFile(parse(arity).file), externKernelPackages())
+  val arityCr = checkWithImportedPackages(parse(arity).file, externKernelPackages())
   assertEqualInt(
     countDiagCode(arityCr, "T0042"),
     1,
@@ -14085,13 +14012,13 @@ func externKernelBlockPackages(): List[ImportedPackage] {
 
 test "a call through the enclosing package into an extern package block is checked (#7934)" {
   val good = "package App\nimport Lib.Kernel\nfunc f(): Int {\n  val y = Lib.Kernel.doThing(1)\n  y\n}\n"
-  val goodCr = checkWithImportedPackages(rewriteFile(parse(good).file), externKernelBlockPackages())
+  val goodCr = checkWithImportedPackages(parse(good).file, externKernelBlockPackages())
   assertEqualInt(diagCount(goodCr), 0, "enclosing-package call: clean (" + diagCodesOf(goodCr) + ")")
   val bad = "package App\nimport Lib.Kernel\nfunc f(): Int {\n  Lib.Kernel.doThing(\"s\")\n}\n"
-  val badCr = checkWithImportedPackages(rewriteFile(parse(bad).file), externKernelBlockPackages())
+  val badCr = checkWithImportedPackages(parse(bad).file, externKernelBlockPackages())
   assertEqualInt(countDiagCode(badCr, "T0043"), 1, "String for Int: T0043 (" + diagCodesOf(badCr) + ")")
   val arity = "package App\nimport Lib.Kernel\nfunc f(): Int {\n  Lib.Kernel.doThing(1, 2)\n}\n"
-  val arityCr = checkWithImportedPackages(rewriteFile(parse(arity).file), externKernelBlockPackages())
+  val arityCr = checkWithImportedPackages(parse(arity).file, externKernelBlockPackages())
   assertEqualInt(countDiagCode(arityCr, "T0042"), 1, "wrong arity: T0042 (" + diagCodesOf(arityCr) + ")")
 }
 
@@ -14386,7 +14313,7 @@ test "a qualified function value whose qualifier ends several unimported package
   packages.add(importedPkg("Lib.Sub.Bar", "package Lib.Sub.Bar\npub func parse(s: in String): Int { 1 }\n"))
   packages.add(importedPkg("Other.Sub.Bar", "package Other.Sub.Bar\npub func parse(s: in String): Int { 2 }\n"))
   val src = "package App\nfunc g(): Unit {\n  val f: (String) -> Int = Sub.Bar.parse\n}\n"
-  val cr = checkWithImportedPackages(rewriteFile(parse(src).file), packages)
+  val cr = checkWithImportedPackages(parse(src).file, packages)
   assertTrue(hasDiagCode(cr, "T0123"), "ambiguous qualifier: T0123")
   assertTrue(diagMessagesContain(cr, "is ambiguous"), "the message calls the qualifier ambiguous")
   assertTrue(
@@ -14406,7 +14333,7 @@ test "a qualified function value naming overloads keeps the lambda advice" {
     )
   )
   val src = "package Ovl.App\nimport Ovl.Other\nfunc g(): Unit {\n  val f: (String) -> String = Other.pad\n}\n"
-  val cr = checkWithImportedPackages(rewriteFile(parse(src).file), packages)
+  val cr = checkWithImportedPackages(parse(src).file, packages)
   assertTrue(hasDiagCode(cr, "T0123"), "overloads: T0123")
   assertTrue(diagMessagesContain(cr, "wrap the call in a lambda"), "overloads keep the lambda advice")
   assertTrue(not diagMessagesContain(cr, "is ambiguous"), "overloads are not an ambiguous qualifier")
@@ -14423,16 +14350,16 @@ test "an aliased facade import resolves a re-exported function qualified" {
   // Through an import the facade does not re-export the name is not found
   // (docs/70 §4.3, D311); through a re-export (`pub use`) it is.
   val aliased = "package App\nimport Host.Facade as F\nfunc g(): Int {\n  F.make()\n}\n"
-  val ca = checkWithImportedPackages(rewriteFile(parse(aliased).file), packages)
+  val ca = checkWithImportedPackages(parse(aliased).file, packages)
   assertTrue(errorCount(ca) > 0, "F.make(): the facade does not re-export Host.Impl")
   val full = "package App\nimport Host.Facade\nfunc g(): Int {\n  Host.Facade.make()\n}\n"
-  val cf = checkWithImportedPackages(rewriteFile(parse(full).file), packages)
+  val cf = checkWithImportedPackages(parse(full).file, packages)
   assertTrue(errorCount(cf) > 0, "Host.Facade.make(): the facade does not re-export Host.Impl")
   val fullRe: List[ImportedPackage] = newList()
   fullRe.add(importedPkg("Host.Impl", "package Host.Impl\npub func make(): Int { 4 }\n"))
   fullRe.add(importedPkg("Host.Facade", "package Host.Facade\npub use Host.Impl\npub func other(): Int { 1 }\n"))
   assertEqualInt(
-    diagCount(checkWithImportedPackages(rewriteFile(parse(full).file), fullRe)),
+    diagCount(checkWithImportedPackages(parse(full).file, fullRe)),
     0,
     "Host.Facade.make() through a re-export"
   )
@@ -14440,13 +14367,13 @@ test "an aliased facade import resolves a re-exported function qualified" {
   reexporting.add(importedPkg("Host.Impl", "package Host.Impl\npub func make(): Int { 4 }\n"))
   reexporting.add(importedPkg("Host.Facade", "package Host.Facade\npub use Host.Impl\npub func other(): Int { 1 }\n"))
   assertEqualInt(
-    diagCount(checkWithImportedPackages(rewriteFile(parse(aliased).file), reexporting)),
+    diagCount(checkWithImportedPackages(parse(aliased).file, reexporting)),
     0,
     "F.make() through a re-export needs nothing"
   )
   val missing = "package App\nimport Host.Facade as F\nfunc g(): Int {\n  F.absent()\n}\n"
   assertTrue(
-    hasDiagCode(checkWithImportedPackages(rewriteFile(parse(missing).file), packages), "T0020"),
+    hasDiagCode(checkWithImportedPackages(parse(missing).file, packages), "T0020"),
     "a name neither the facade nor its imports declare is still T0020"
   )
 }
@@ -14460,25 +14387,21 @@ test "a function-typed val, local or parameter hides an imported function in cal
   packages.add(importedPkg("Lib", "package Lib\npub func twice(n: in Int): Int { n + n }\n"))
   val moduleVal = "package App\nimport Lib.{twice}\nval twice: (Int) -> Bool = { n -> n > 1 }\nfunc g(): Bool {\n  twice(3)\n}\n"
   assertEqualInt(
-    diagCount(checkWithImportedPackages(rewriteFile(parse(moduleVal).file), packages)),
+    diagCount(checkWithImportedPackages(parse(moduleVal).file, packages)),
     0,
     "module-level val: the call is the val's (Bool), not Lib.twice (Int)"
   )
   val param = "package App\nimport Lib.{twice}\nfunc g(twice: in (Int) -> Bool): Bool {\n  twice(3)\n}\n"
   assertEqualInt(
-    diagCount(checkWithImportedPackages(rewriteFile(parse(param).file), packages)),
+    diagCount(checkWithImportedPackages(parse(param).file, packages)),
     0,
     "parameter: the call is the parameter's"
   )
   val local = "package App\nimport Lib.{twice}\nfunc g(): Bool {\n  val twice: (Int) -> Bool = { n -> n > 1 }\n  twice(3)\n}\n"
-  assertEqualInt(
-    diagCount(checkWithImportedPackages(rewriteFile(parse(local).file), packages)),
-    0,
-    "local: the call is the local's"
-  )
+  assertEqualInt(diagCount(checkWithImportedPackages(parse(local).file, packages)), 0, "local: the call is the local's")
   val control = "package App\nimport Lib.{twice}\nfunc g(): Int {\n  twice(3)\n}\n"
   assertEqualInt(
-    diagCount(checkWithImportedPackages(rewriteFile(parse(control).file), packages)),
+    diagCount(checkWithImportedPackages(parse(control).file, packages)),
     0,
     "control: with no shadowing the import is called"
   )
@@ -14570,7 +14493,7 @@ test "T0212: a private alias in an exported signature is checked as its target" 
 
 // docs/70 §4.1: imports are per file.  A package of two files assembled from
 // their own parses, the way every build assembles one
-// (`Lyric.PackageMerge.assemblePackageFiles`), alias-rewritten and checked
+// (`Lyric.PackageMerge.assemblePackageFiles`), and checked
 // against PkgY/PkgZ/PkgW.  Each file's import scope decides what it may name;
 // a name only a sibling's import makes visible is the error T0219 naming the
 // sibling and the import to add, reported once and not as an unknown name.
@@ -14609,17 +14532,9 @@ func assembleTwo(a: in String, b: in String): SourceFile {
   PM.assemblePackageFiles("App", sources, paths, none, none, "dotnet").file
 }
 
-// The diagnostics of the alias rewrite and the check of the package `file`.
+// The diagnostics of checking the package `file`.
 func checkPerFile(file: in SourceFile): List[Diagnostic] {
-  val rw = rewriteFileReporting(file)
-  val all: List[Diagnostic] = newList()
-  for d in rw.diagnostics {
-    all.add(d)
-  }
-  for d in checkWithImportedPackages(rw.file, perFilePackages()).diagnostics {
-    all.add(d)
-  }
-  all
+  checkWithImportedPackages(file, perFilePackages()).diagnostics
 }
 
 func countCodeIn(ds: in List[Diagnostic], code: in String): Int {
@@ -14735,7 +14650,7 @@ test "per-file imports: an alias rewrites only its own file's items" {
     diagMessages(ds)
   )
   assertEqualInt(fileOfCode(ds, "T0219"), 1, "reported in b.l")
-  // Without any import of PkgY in b.l, the rewritten qualified reference is
+  // Without any import of PkgY in b.l, the qualified reference is
   // the checker's T0219, naming the same import.
   val bare = assembleTwo(
     "package App\nimport PkgY as Y\nfunc a(): Int { Y.fromY() }\n",
@@ -14957,7 +14872,7 @@ test "re-exports: a cycle of re-exports terminates and reaches both packages" {
 }
 
 test "re-exports: a qualified type through an alias of a re-exporting package resolves" {
-  // `Fac.Widget`, rewritten to `PkgFacade.Widget`, names PkgHost's Widget,
+  // `Fac.Widget` expands to `PkgFacade.Widget`, which names PkgHost's Widget,
   // which PkgFacade re-exports; the aliased import shows no name bare.
   val packages: List[ImportedPackage] = newList()
   packages.add(
@@ -14965,7 +14880,7 @@ test "re-exports: a qualified type through an alias of a re-exporting package re
   )
   packages.add(reachPackage("package PkgFacade\npub use PkgHost\npub func facade(): Int { 1 }\n"))
   val src = "package App\nimport PkgFacade as Fac\nfunc f(w: in Fac.Widget): Int { w.n }\nfunc g(): Int { f(Fac.hostMake()) }\n"
-  val cr = checkWithImportedPackages(rewriteFile(parse(src).file), packages)
+  val cr = checkWithImportedPackages(parse(src).file, packages)
   assertEqualInt(errorCount(cr), 0, diagMessageFor(cr, "T0014"))
 }
 
@@ -14975,7 +14890,7 @@ test "re-exports: a qualified type through a package that only imports it is not
   packages.add(reachPackage("package PkgFacade\nimport PkgHost\npub func facade(): Int { 1 }\n"))
   val src = "package App\nimport PkgFacade as Fac\nfunc f(w: in Fac.Widget): Int { 1 }\n"
   assertTrue(
-    errorCount(checkWithImportedPackages(rewriteFile(parse(src).file), packages)) > 0,
+    errorCount(checkWithImportedPackages(parse(src).file, packages)) > 0,
     "PkgFacade does not re-export PkgHost"
   )
 }
@@ -15002,17 +14917,17 @@ test "re-exports: a case of a union the file imports by name is visible" {
 test "re-exports: a qualified call through a package resolves only to what it re-exports" {
   val src = "package App\nimport PkgFacade\nfunc f(): Int { PkgFacade.hostMake() }\n"
   assertTrue(
-    errorCount(checkWithImportedPackages(rewriteFile(parse(src).file), reachPackages(false))) > 0,
+    errorCount(checkWithImportedPackages(parse(src).file, reachPackages(false))) > 0,
     "PkgFacade only imports PkgHost"
   )
-  val re = checkWithImportedPackages(rewriteFile(parse(src).file), reachPackages(true))
+  val re = checkWithImportedPackages(parse(src).file, reachPackages(true))
   assertEqualInt(diagCount(re), 0, "re-exported: " + diagMessageFor(re, "T0020"))
 }
 
 test "re-exports: a qualified type of a package the file does not import is T0020" {
   val src = "package App\nimport PkgFacade\nfunc g(i: in PkgHost.Item): Int { i.n }\n"
   assertTrue(
-    errorCount(checkWithImportedPackages(rewriteFile(parse(src).file), reachPackages(true))) > 0,
+    errorCount(checkWithImportedPackages(parse(src).file, reachPackages(true))) > 0,
     "PkgHost is reached only through PkgFacade; naming it needs its own import"
   )
 }
@@ -16381,8 +16296,7 @@ test "wire factory call arguments are checked (#10344)" {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Import aliases and renames (docs/70 §4.4): the checker expands them itself,
-// without `Lyric.AliasRewriter`.  Each program uses one as an `Int` where a
+// Import aliases and renames (docs/70 §4.4): the checker expands them itself.  Each program uses one as an `Int` where a
 // `String` is declared, so it must report exactly the T0070 of a typed result.
 // ─────────────────────────────────────────────────────────────────────────────
 func checkAgainstGeo(src: in String): CheckResult {
@@ -16407,74 +16321,74 @@ func assertOnlyMistypedResult(src: in String, label: in String): Unit {
   assertEqualInt(countDiagCode(cr, "T0070"), 1, label + ": T0070 only")
 }
 
-test "a call through an import alias is typed without the alias rewriter" {
+test "a call through an import alias is typed by the checker" {
   assertOnlyMistypedResult(
     "package App\nimport Lib.Geo as G\nfunc f(): String { val p = G.origin()\n p.x }\n",
     "a call through an import alias"
   )
 }
 
-test "a bare-import tail head is typed without the alias rewriter" {
+test "a bare-import tail head is typed by the checker" {
   assertOnlyMistypedResult(
     "package App\nimport Lib.Geo\nfunc f(): String { val p = Geo.origin()\n p.x }\n",
     "a bare-import tail head"
   )
 }
 
-test "an aliased enum case and pattern is typed without the alias rewriter" {
+test "an aliased enum case and pattern is typed by the checker" {
   assertOnlyMistypedResult(
     "package App\nimport Lib.Geo as G\nfunc f(c: in G.Color): String { match c { case G.Color.Red -> 1\n case G.Green -> 2 } }\nfunc g(): G.Color { G.Color.Red }\n",
     "an aliased enum case and pattern"
   )
 }
 
-test "an aliased module val is typed without the alias rewriter" {
+test "an aliased module val is typed by the checker" {
   assertOnlyMistypedResult("package App\nimport Lib.Geo as G\nfunc f(): String { G.limit }\n", "an aliased module val")
 }
 
-test "an aliased where bound is typed without the alias rewriter" {
+test "an aliased where bound is typed by the checker" {
   assertOnlyMistypedResult(
     "package App\nimport Lib.Geo as G\ngeneric[T] func m(x: in T): Int where T: G.Sized { x.size() }\nfunc f(): String { 1 }\n",
     "an aliased where bound"
   )
 }
 
-test "a renamed function call is typed without the alias rewriter" {
+test "a renamed function call is typed by the checker" {
   assertOnlyMistypedResult(
     "package App\nimport Lib.Geo.{origin as o}\nfunc f(): String { val p = o()\n p.x }\n",
     "a renamed function call"
   )
 }
 
-test "a renamed record pattern is typed without the alias rewriter" {
+test "a renamed record pattern is typed by the checker" {
   assertOnlyMistypedResult(
     "package App\nimport Lib.Geo.{Pt as P}\nfunc f(p: in P): String { match p { case P { x } -> x } }\n",
     "a renamed record pattern"
   )
 }
 
-test "a renamed union case is typed without the alias rewriter" {
+test "a renamed union case is typed by the checker" {
   assertOnlyMistypedResult(
     "package App\nimport Lib.Geo.{Shape, Dot as D, Pt}\nfunc f(s: in Shape): String { match s { case D(p) -> p.x\n case Empty -> 0 } }\nfunc g(): Shape { D(p = Pt(x = 1)) }\n",
     "a renamed union case"
   )
 }
 
-test "a renamed union qualifier is typed without the alias rewriter" {
+test "a renamed union qualifier is typed by the checker" {
   assertOnlyMistypedResult(
     "package App\nimport Lib.Geo.{Shape as S}\nfunc f(s: in S): String { match s { case S.Dot(p) -> p.x\n case S.Empty -> 0 } }\nfunc g(): S { S.Empty }\n",
     "a renamed union qualifier"
   )
 }
 
-test "a renamed enum qualifier is typed without the alias rewriter" {
+test "a renamed enum qualifier is typed by the checker" {
   assertOnlyMistypedResult(
     "package App\nimport Lib.Geo.{Color as C}\nfunc f(c: in C): String { match c { case C.Red -> 1\n case C.Green -> 2 } }\nfunc g(): C { C.Red }\n",
     "a renamed enum qualifier"
   )
 }
 
-test "a renamed type qualifier of a dot-named function is typed without the alias rewriter" {
+test "a renamed type qualifier of a dot-named function is typed by the checker" {
   assertOnlyMistypedResult(
     "package App\nimport Lib.Geo.{Pt as P, origin}\nfunc f(): String { val p = P.shift(origin(), 1)\n p.x }\n",
     "a renamed type qualifier of a dot-named function"
@@ -16489,13 +16403,9 @@ test "a type alias qualifies union and enum cases" {
 }
 
 // docs/70 §4.1: a qualified head or a renamed import only a sibling file binds
-// is T0219 from the checker itself, without `Lyric.AliasRewriter`.
-func checkPerFileDirect(file: in SourceFile): List[Diagnostic] {
-  checkWithImportedPackages(file, perFilePackages()).diagnostics
-}
-
-test "a sibling file's import alias is T0219 without the alias rewriter" {
-  val ds = checkPerFileDirect(
+// is T0219.
+test "a sibling file's import alias is T0219 by the checker" {
+  val ds = checkPerFile(
     assembleTwo(
       "package App\nimport PkgY as Y\nfunc a(): Int { Y.fromY() }\n",
       "package App\nimport PkgY\nfunc b(): Int { Y.otherY() }\n"
@@ -16507,14 +16417,14 @@ test "a sibling file's import alias is T0219 without the alias rewriter" {
   assertTrue(Str.contains(msg, "'Y' is not imported by this file; only `import PkgY as Y` in src/a.l"), msg)
 }
 
-test "a sibling file's renamed import is T0219 without the alias rewriter" {
-  val ds = checkPerFileDirect(
+test "a sibling file's renamed import is T0219 by the checker" {
+  val ds = checkPerFile(
     assembleTwo(
       "package App\nimport PkgY.{fromY as g}\nfunc a(): Int { g() }\n",
       "package App\nimport PkgY\nfunc b(): Int { g() }\n"
     )
   )
-  assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on a.l's rename: one T0219")
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on the rename: " + diagCodesOfList(ds))
 }
 
 test "a qualified path is not a sibling file's import head" {
@@ -16574,7 +16484,7 @@ test "a sibling file's renamed import in a parameter type is T0219" {
       "package App\nimport PkgY\nfunc b(x: in g): Int { 1 }\n"
     )
   )
-  assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on a.l's rename: one T0219")
+  assertEqualInt(countCodeIn(ds, "T0219"), 1, "g relies on the rename: " + diagCodesOfList(ds))
 }
 
 // #10487: type arguments cannot be tested at run time, so a type pattern that would need it is rejected.

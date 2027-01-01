@@ -1658,8 +1658,7 @@ func canonReexport(ctx: in Ctx, dotted: in String): String {
 /// `EPath` base, into its full dotted segment list at any depth — e.g.
 /// `Pkg.Sub.Type` (always parsed as nested `EMember`s over an `EPath`,
 /// per `parsePostfixExpr`) flattens to `["Pkg", "Sub", "Type"]` whether
-/// or not `Lyric.AliasRewriter` collapsed it into a flat `EPath` ahead of
-/// codegen. `None` for any other expression shape (a call, index,
+/// or not the checker collapsed it into a flat `EPath` ahead of codegen. `None` for any other expression shape (a call, index,
 /// literal, etc. anywhere in the chain).
 func flattenMemberPathSegs(e: in Expr): Option[List[String]] {
   match e.kind {

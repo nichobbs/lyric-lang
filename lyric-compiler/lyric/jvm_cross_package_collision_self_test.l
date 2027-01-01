@@ -489,7 +489,7 @@ test "qualified record field type resolves to the exact package named (JVM parit
 // The MSIL analogue of this fix (`msil_project_bridge_self_test.l`'s
 // "qualified record construction survives a local shadowing only the
 // package's first segment") closed a gap in `lowerMethodCallMsil`. Since
-// `Lyric.AliasRewriter` (whose shadow-defeat is the actual root cause — see
+// the alias rewriter of that time (whose shadow-defeat was the root cause, see
 // D-progress-871) is shared between the MSIL and JVM pipelines, and JVM's
 // own `lowerMethodCall` (`lyric-compiler/jvm/codegen/04_calls.l`) had the
 // identical gap (a union-case construction fallback but none for a plain

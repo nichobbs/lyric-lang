@@ -41,7 +41,6 @@ import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
 import Lyric.Cfg as Cfg
-import Lyric.AliasRewriter as Aliases
 import Lyric.Weaver as Weaver
 import Lyric.WireExpand as WireExpand
 import Lyric.PluginExpand as PluginExpand
@@ -866,7 +865,7 @@ func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in Stri
     // With invariant construction checkers (#7222) the caller-side entry points (docs/70 §10.2), as the other packages
     // of a build have them.
     val entryOrigins: Map[String, Span] = newMap()
-    val stdFile = expandEntries(synthesizeInvariantCheckers(Aliases.rewriteFile(stdCfg.file)), entryOrigins)
+    val stdFile = expandEntries(synthesizeInvariantCheckers(Resolve.canonicalSignatureTypes(stdCfg.file)), entryOrigins)
     val pkgItems: List[Item] = newList()
     for it in stdFile.items {
       if pipeIsCrossPackageItemProject(it) {
@@ -1659,16 +1658,21 @@ pub func compileToNativeWithFeatures(
             case Some(lowered) -> lowered
             case None -> return false
           }
+          // The typed build checks the package, and reachability reads the file with
+          // the paths as that check expanded them (`Std.Console.println` for
+          // `Console.println`).
+          val expanded: List[SourceFile] = newList()
+          match bundledTirOf(pkg, f, stdlib, tirInterner[0], expanded) {
+            case Some(pb) -> stdBuilds.add(pb)
+            case None -> ()
+          }
+          val stdExpanded = if expanded.count > 0 { expanded[0] } else { stdChecked }
           // `formatN` lowers here too (#7984), and links `Std.String` in.
-          val stdFormatted = pipeLowerFormatBuiltins(normalizeDeclarations(stdChecked, newList()))
+          val stdFormatted = pipeLowerFormatBuiltins(normalizeDeclarations(stdExpanded, newList()))
           if pipeUsesFormatBuiltin(stdFormatted) {
             worklist.add("Std.String")
           }
           toBundle.add(stdFormatted)
-          match bundledTirOf(pkg, f, stdlib, tirInterner[0]) {
-            case Some(pb) -> stdBuilds.add(pb)
-            case None -> ()
-          }
           var fi = 0
           while fi < f.imports.count {
             worklist.add(dottedPath(f.imports[fi].path))
@@ -2452,16 +2456,21 @@ func compileNativeProject(
             case Some(lowered) -> lowered
             case None -> return false
           }
+          // The typed build checks the package, and reachability reads the file with
+          // the paths as that check expanded them (`Std.Console.println` for
+          // `Console.println`).
+          val expanded: List[SourceFile] = newList()
+          match bundledTirOf(pkg, f, stdlib, projInterner[0], expanded) {
+            case Some(pb) -> stdBuilds.add(pb)
+            case None -> ()
+          }
+          val stdExpanded = if expanded.count > 0 { expanded[0] } else { stdChecked }
           // `formatN` lowers here too (#7984), and links `Std.String` in.
-          val stdFormatted = pipeLowerFormatBuiltins(normalizeDeclarations(stdChecked, newList()))
+          val stdFormatted = pipeLowerFormatBuiltins(normalizeDeclarations(stdExpanded, newList()))
           if pipeUsesFormatBuiltin(stdFormatted) {
             worklist.add("Std.String")
           }
           toBundle.add(stdFormatted)
-          match bundledTirOf(pkg, f, stdlib, projInterner[0]) {
-            case Some(pb) -> stdBuilds.add(pb)
-            case None -> ()
-          }
           var fi = 0
           while fi < f.imports.count {
             worklist.add(dottedPath(f.imports[fi].path))
@@ -2887,7 +2896,7 @@ func nativeSourceFrontEnd(
   val noConfigs: Map[String, WireExpand.CollectedConfigTemplate] = newMap()
   // Config-template declarations become `pub record` twins (docs/58 §3); the
   // collection runs over an alias-rewritten copy, as on the managed targets.
-  val shimRewritten = Aliases.rewriteFile(shimFile)
+  val shimRewritten = Resolve.canonicalSignatureTypes(shimFile)
   WireExpand.collectWireTemplates(
     shimRewritten.items,
     dottedPath(shimFile.packageDecl.path),
@@ -3068,7 +3077,7 @@ func nativeProjectFrontEnd(
   var wti = 0
   while wti < cfgFiles.count {
     PluginExpand.collectPluginPackage(cfgFiles[wti], plugins)
-    val wtRewritten = Aliases.rewriteFile(cfgFiles[wti])
+    val wtRewritten = Resolve.canonicalSignatureTypes(cfgFiles[wti])
     WireExpand.collectWireTemplates(
       wtRewritten.items,
       dottedPath(cfgFiles[wti].packageDecl.path),
@@ -3174,7 +3183,7 @@ func nativeProjectFrontEnd(
       case Some(f) -> f
       case None -> return None
     }
-    templateFiles.add(Aliases.rewriteFile(crossFiles[owi]))
+    templateFiles.add(Resolve.canonicalSignatureTypes(crossFiles[owi]))
     ownFiles0.add(hoistConfigReaders(hoistModuleValInits(resolveConfigFieldAliasesNative(f0, cfgFiles))))
     owi = owi + 1
   }
@@ -3809,7 +3818,11 @@ func appendBundledUnits(
 /// (a reachable function of such a package then fails the build with N0007, `nativeLoweringFailure`; the
 /// census does not report the package, so a package missing from the bundled line is the place to look).
 func bundledTirOf(
-  pkg: in String, f: in SourceFile, stdlib: in NativeStdlib, interner: in DefPathInterner
+  pkg: in String,
+  f: in SourceFile,
+  stdlib: in NativeStdlib,
+  interner: in DefPathInterner,
+  expandedOut: in List[SourceFile],
 ): Option[TirBuild.PackageBuild] {
   val closure = stdlibImportClosure(pkg, stdlib)
   // The checker shows an importer the `internal` items of the other stdlib packages when it finds the importer's own
@@ -3860,7 +3873,8 @@ func bundledTirOf(
       depDefaults = TirBuild.newDepDefaults(),
       trace = LlvmTir.tirTraceRequested(),
       traceLabel = "native via-TIR"
-    )
+    ),
+    expandedOut
   )
 }
 

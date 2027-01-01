@@ -32,10 +32,8 @@ import Lyric.Parser
 import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
-import Lyric.AliasRewriter as Aliases
-import Lyric.TypeAliasResolve as TAR
 import Lyric.TypeRewrite
-import Lyric.Resolve.{perFileImports}
+import Lyric.Resolve.{perFileImports, canonicalSignatureTypes}
 import Lyric.Weaver as Weaver
 import Lyric.WireExpand as WireExpand
 import Lyric.PluginExpand as PluginExpand
@@ -687,13 +685,6 @@ func jvmStringSurface(): StringMethodSurface {
 // which the type checker needs.
 func arrayTypesAsLists(file: in SourceFile): SourceFile {
   rewriteTypesInFile(arraysAsListsRewrite(true), file)
-}
-
-// `f`, the middle end's output, with the imported aliases it names spelled as
-// their targets: the class headers are built from it, and the middle end was
-// given the package's own aliases only (#8894).
-func spellImportedAliases(f: in SourceFile, projectFiles: in List[SourceFile]): SourceFile {
-  TAR.resolveAliasesInFile(TAR.projectAliasTargets(f, projectFiles), f)
 }
 
 // The array-typed original of `f` (a package's file, registered by package
@@ -1951,7 +1942,7 @@ func jvmProjectFrontEnd(
   var wti = 0
   while wti < userFiles.count {
     PluginExpand.collectPluginPackage(userFiles[wti], plugins)
-    val rewrittenForTemplates = Aliases.rewriteFile(userFiles[wti])
+    val rewrittenForTemplates = canonicalSignatureTypes(userFiles[wti])
     if not templateFiles.containsKey(dottedPath(userFiles[wti].packageDecl.path)) {
       templateFiles.add(dottedPath(userFiles[wti].packageDecl.path), rewrittenForTemplates)
     }
@@ -1980,7 +1971,7 @@ func jvmProjectFrontEnd(
     if not depPkgNames.containsKey(depName) {
       depPkgNames.add(depName, true)
     }
-    val wdtRewritten = Aliases.rewriteFile(wdtFile)
+    val wdtRewritten = canonicalSignatureTypes(wdtFile)
     WireExpand.collectWireTemplates(
       wdtRewritten.items,
       dottedPath(wdtFile.packageDecl.path),
@@ -2002,12 +1993,6 @@ func jvmProjectFrontEnd(
     WireExpand.collectWireTemplates(one, t.pkg, weWires, weConfigs, t.imports)
   }
   val arrayTypedByPkg: Map[String, SourceFile] = newMap()
-  // The project's packages as parsed, for the `pub` aliases each imports
-  // (#8217): an imported alias is resolved like the package's own.
-  val projectFilesForAliases: List[SourceFile] = newList()
-  for pf in userFiles {
-    projectFilesForAliases.add(pf)
-  }
   var wei = 0
   while wei < userFiles.count {
     // #6824 item 3: label/attribute this package's wire/config-template and
@@ -2022,19 +2007,8 @@ func jvmProjectFrontEnd(
       case Some(f) -> f
       case None -> return None
     }
-    // #6404: resolve every project package's `alias X = ...` references
-    // before ANYTHING (type-check, signature/case/ctor registration below,
-    // codegen) reads the file — see `Lyric.TypeAliasResolve`.
-    // The checker's copy substitutes only the package's own aliases: it
-    // expands an imported alias in the declaring package's scope, where the
-    // names in the target need not be imported by this package (#8894).  The
-    // copy the class headers are built from substitutes imported aliases too,
-    // with their targets spelled for this package (`aliasTargetsFor`).
-    val noAliasDeps: List[SourceFile] = newList()
-    val checkedUf = TAR.resolveAliasesInFile(TAR.projectAliasTargets(rewritten, noAliasDeps), rewritten)
-    val headerUf = TAR.resolveAliasesInFile(TAR.projectAliasTargets(rewritten, projectFilesForAliases), rewritten)
-    arrayTypedByPkg.add(dottedPath(checkedUf.packageDecl.path), checkedUf)
-    userFiles[wei] = arrayTypesAsLists(headerUf)
+    arrayTypedByPkg.add(dottedPath(rewritten.packageDecl.path), rewritten)
+    userFiles[wei] = arrayTypesAsLists(rewritten)
     wei = wei + 1
   }
   val userFile = userFiles[mainIdx]
@@ -2139,7 +2113,7 @@ func jvmProjectFrontEnd(
     // to the instance-FFI guess and the whole package was silently
     // J003-skipped (Std.Char and Std.Parse — and with them every JVM
     // consumer of char classification and string→number parsing).
-    val prFile = Aliases.rewriteFile(prInv)
+    val prFile = canonicalSignatureTypes(prInv)
     val pkgItems: List[Item] = newList()
     var ii = 0
     while ii < prFile.items.count {
@@ -2846,7 +2820,7 @@ pub func compileProjectToJarBundledWithRestored(
     // dependency's own imports — parity with the MSIL bridge's
     // depTemplatePkgs loop and with every in-bundle file (rewritten via
     // `pipeExpandAndRewrite` before collection).
-    val dtRewritten = Aliases.rewriteFile(dtFile)
+    val dtRewritten = canonicalSignatureTypes(dtFile)
     Weaver.collectAspectTemplates(
       dtRewritten.items,
       dottedPath(dtRewritten.packageDecl.path),
@@ -2946,7 +2920,7 @@ pub func compileProjectToJarBundledWithRestored(
   var uf = userFile
   match userMid {
     case Some(x) -> {
-      uf = spellImportedAliases(x, userFiles)
+      uf = x
       userOk = true
     }
     case None -> ()
@@ -3072,9 +3046,7 @@ pub func compileProjectToJarBundledWithRestored(
               tirReleaseElided.add(pb.pkg.name, releaseElides(f.fileAnnotations))
             }
           }
-          mids.add(
-            BundledMid(index = bi, file = spellImportedAliases(ff, userFiles), census = siblingTirCensus, tirName = tirName)
-          )
+          mids.add(BundledMid(index = bi, file = ff, census = siblingTirCensus, tirName = tirName))
           true
         }
         // A fatal middle-end diagnostic (already reported) aborts the build.

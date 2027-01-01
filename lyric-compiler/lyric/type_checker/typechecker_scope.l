@@ -46,7 +46,7 @@ pub record Scope {
   /// of unknown owner, which matches any binder).
   genericOwners: List[String]
   // #6467: the ORIGINAL (pre-erasure) return-type annotation `TypeExpr` that
-  // `returnTy` was resolved from, when one exists — carries `aliasName` when
+  // `returnTy` was resolved from, when one exists — names an alias when
   // the user wrote an alias here (mirrors `fn.ret`, D-progress-765).
   // `renderTypeExpr` pairs it with `returnTy` to render `Meters (aka Long)`
   // instead of the bare underlying name.  `None` outside a function body, or

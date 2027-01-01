@@ -1,4 +1,4 @@
-//! Unit-level self-test for `Lyric.TypeAliasResolve` (#6404/#6410/#6412):
+//! Unit-level self-test for the alias substitution of `Lyric.TypeRewrite` (#6404/#6410/#6412):
 //! exercises the resolver's pure functions directly against hand-built ASTs,
 //! most importantly the cyclic-alias depth-bound guard, which cannot be a
 //! runtime test (a cyclic program must FAIL type-check, and the guard's
@@ -12,7 +12,15 @@ import Std.Core
 import Std.Collections
 import Std.Testing
 import Lyric.Parser
-import Lyric.TypeAliasResolve
+import Lyric.TypeRewrite
+
+func resolveTypeExpr(at: in Map[String, TypeExpr], generics: in List[String], te: in TypeExpr): TypeExpr {
+  rewriteTypeExpr(aliasRewrite(at), generics, te)
+}
+
+func resolveItem(at: in Map[String, TypeExpr], it: in Item): Item {
+  rewriteItem(aliasRewrite(at), it)
+}
 
 func tref(name: String): TypeExpr {
   val segs: List[String] = newList()

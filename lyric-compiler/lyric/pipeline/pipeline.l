@@ -65,7 +65,6 @@ import Lyric.VerifierIface.{importedMetasOfBytes, crossPackageDiagnostics, calle
 import Lyric.ContractElaborator
 import Lyric.Cfg as Cfg
 import Lyric.BuildDefines as BD
-import Lyric.AliasRewriter as Aliases
 import Lyric.Stubbable as Stubbable
 import Lyric.Projectable as Projectable
 import Lyric.TypeRewrite
@@ -649,10 +648,9 @@ pub func hasWrappingArith(file: in SourceFile): Bool {
 
 /// The pre-typecheck rewrite chain, in the one authoritative order:
 /// docs/58 wire/config-template expansion FIRST (so an include alias's
-/// qualified access is consumed by the expander, not collapsed by the
-/// import-alias rewriter when the alias name matches an imported package's
-/// last segment), then module-level destructuring `val` desugaring (#7763),
-/// then the import-alias rewrite, then `@stubbable` stub
+/// qualified access is consumed by the expander, not read as an import head
+/// when the alias name matches an imported package's last segment), then
+/// module-level destructuring `val` desugaring (#7763), then `@stubbable` stub
 /// synthesis, then same-file interface-default-method inheritance (#6433 —
 /// runs AFTER `@stubbable` so a synthesized `<Iface>Stub` impl also
 /// inherits any default methods, and unconditionally on every target: it is
@@ -1358,11 +1356,7 @@ pub func pipePrepareForCheckIn(
   // this for the aliases its packages import (`canonicalAliasDotNamedAll`).
   val own: List[SourceFile] = newList()
   own.add(mvRes.file)
-  val arRes = Aliases.rewriteFileReporting(hoistByRefReceiverMethods(canonicalAliasDotNamed(mvRes.file, own)))
-  for d in arRes.diagnostics {
-    diags.add(d)
-  }
-  var f = arRes.file
+  var f = Resolve.canonicalSignatureTypes(hoistByRefReceiverMethods(canonicalAliasDotNamed(mvRes.file, own)))
   if runStubbable {
     f = Stubbable.stubbableRewriteFile(f)
     // `@projectable` views and their `toView`/`tryInto` (docs/01 2.9): the
@@ -4005,6 +3999,19 @@ pub func pipeTirSource(
   TirSource(file = f1, check = c2)
 }
 
+// `file` with every path the checker expanded from an import head (`SymbolTable.canonicalByNode`) in its expanded form.
+pub func applyCheckedRefs(file: in SourceFile, tbl: in SymbolTable): SourceFile {
+  if tbl.canonicalByNode.count == 0 {
+    return file
+  }
+  mapFileNodes(
+    file,
+    { e: Expr -> match mapGet(tbl.canonicalByNode, e.nodeId) { case Some(c) -> c; case None -> e } },
+    { s: Statement -> s },
+    { p: Pattern -> p }
+  )
+}
+
 /// The front of `pipeCheckAndMono`: everything up to and including the mode
 /// check, with its diagnostics sent to `sink`.  None after an error.
 /// `lyric prove` runs exactly this, so it rejects what a build rejects up to
@@ -4044,11 +4051,13 @@ pub func pipeCheckFront(
       opts.externIterResolver
     )
   }
-  val tcRes = if opts.genericInterfaces {
+  val tcResRaw = if opts.genericInterfaces {
     tcRes0.copy(diagnostics = pipeWithoutDiagCode(tcRes0.diagnostics, "T0217"))
   } else {
     tcRes0
   }
+  // Every later pass reads the paths as the checker expanded them (docs/70 §4.4).
+  val tcRes = tcResRaw.copy(file = applyCheckedRefs(tcResRaw.file, tcResRaw.symbols))
   if verifyIr and errorCount(tcRes.diagnostics) == 0 {
     pipeReportTirCensus(opts.pkgLabel, file0, tcRes, opts.depDefaults)
   }
@@ -4070,21 +4079,27 @@ pub func pipeCheckFront(
         tcRes.symbols.interner
       )
     }
-    val tirSrc = pipeTirSource(file0, tcRes, opts.bindListLiteralTypes, recheck)
+    val tirSrc = pipeTirSource(applyCheckedRefs(file0, tcRes.symbols), tcRes, opts.bindListLiteralTypes, recheck)
+    val tirFile = applyCheckedRefs(tirSrc.file, tirSrc.check.symbols)
     val pb0 = TirBuild.buildPackage(
       TirBuild.newTyConvCtxWith(tirSrc.check.symbols, opts.depDefaults),
       tirSrc.check.symbols,
-      tirSrc.file,
+      tirFile,
       opts.pkgLabel
     )
     val pb = pb0.copy(
       host = Some(
         value = TirBuild.ShowHost(
-          file = withSourcePaths(tirSrc.file, opts.filePaths, opts.pkgLabel),
+          file = withSourcePaths(tirFile, opts.filePaths, opts.pkgLabel),
           symbols = tirSrc.check.symbols,
           recheck = recheck,
           rebuild = { c2: CheckResult, f2: SourceFile ->
-            TirBuild.buildPackage(TirBuild.newTyConvCtxWith(c2.symbols, opts.depDefaults), c2.symbols, f2, opts.pkgLabel)
+            TirBuild.buildPackage(
+              TirBuild.newTyConvCtxWith(c2.symbols, opts.depDefaults),
+              c2.symbols,
+              applyCheckedRefs(f2, c2.symbols),
+              opts.pkgLabel
+            )
           }
         )
       )
@@ -4175,8 +4190,10 @@ pub func pipeCheckFront(
   // function becomes a plain call of it (#8179, #8183) before anything binds
   // a call's operands (the D171 argument-order rewrite, the `?`/`await`
   // hoists), so the receiver is an argument the call keeps as a place.
+  // The backends read this file (headers, reachability), so its paths are the
+  // checker's expanded ones: `Task.runWithin` for `import Std.Task as Task`.
   val byRefCalls = renameAliasDotNamed(
-    rewriteByRefDotCalls(file0, tcRes.symbols.byRefDotCallSites),
+    rewriteByRefDotCalls(applyCheckedRefs(file0, tcRes.symbols), tcRes.symbols.byRefDotCallSites),
     tcRes.symbols.dotNameRenames
   )
   val declFile = pipeLowerDeclConversions(annotateModuleVals(byRefCalls, tcRes.symbols.moduleValTypes), tcRes.symbols)
@@ -4357,12 +4374,7 @@ func pipeWeaveEarly(
       batch.add(res.file.items[cursor])
       cursor = cursor + 1
     }
-    // Aspect advice copied from another package's template is written in terms of the
-    // consumer's imports, as its bare names are; the alias rewriter ran before the
-    // weave, so the package-qualified chains it holds (`Resilience.sleepMs(ms)`) are
-    // folded here, or the checker reads them as a member call on a type.
-    val qualified = Aliases.rewriteFile(res.file.copy(items = batch)).items
-    for g in Expand.respanGenerated(res.file, qualified, run.cause, opts.sink.origins, true) {
+    for g in Expand.respanGenerated(res.file, batch, run.cause, opts.sink.origins, true) {
       items.add(g)
     }
   }
@@ -6653,11 +6665,12 @@ pub func pipeBundledPackageTir(
   visible: in List[ImportedPackage],
   interner: in DefPathInterner,
   opts: in BundledTirOptions,
+  expandedOut: in List[SourceFile] = newList(),
 ): Option[TirBuild.PackageBuild] {
-  val file0 = Resolve.renumberNodeIds(f).file
+  val numbered = Resolve.renumberNodeIds(f).file
   val noIterElems: Map[String, ExternIterInfo] = newMap()
   val tcRes = checkWithImportedPackagesForTargetIterShared(
-    file0,
+    numbered,
     visible,
     opts.nativeIntrinsics,
     opts.stringSurface,
@@ -6686,21 +6699,31 @@ pub func pipeBundledPackageTir(
       interner
     )
   }
+  // As in `pipeCheckFront`: everything after the check reads the expanded
+  // paths (`Std.Console.println` for `Console.println`).
+  val file0 = applyCheckedRefs(numbered, tcRes.symbols)
+  expandedOut.add(file0)
   val tirSrc = pipeTirSource(file0, tcRes, opts.bindListLiteralTypes, recheck)
+  val tirFile = applyCheckedRefs(tirSrc.file, tirSrc.check.symbols)
   val pb0 = TirBuild.buildPackage(
     TirBuild.newTyConvCtxWith(tirSrc.check.symbols, opts.depDefaults),
     tirSrc.check.symbols,
-    tirSrc.file,
+    tirFile,
     pkg
   )
   val pb = pb0.copy(
     host = Some(
       value = TirBuild.ShowHost(
-        file = tirSrc.file,
+        file = tirFile,
         symbols = tirSrc.check.symbols,
         recheck = recheck,
         rebuild = { c2: CheckResult, f2: SourceFile ->
-          TirBuild.buildPackage(TirBuild.newTyConvCtxWith(c2.symbols, opts.depDefaults), c2.symbols, f2, pkg)
+          TirBuild.buildPackage(
+            TirBuild.newTyConvCtxWith(c2.symbols, opts.depDefaults),
+            c2.symbols,
+            applyCheckedRefs(f2, c2.symbols),
+            pkg
+          )
         }
       )
     )

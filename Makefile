@@ -267,7 +267,6 @@ test-typechecker: ## Run the type-checker self-test
 # to what you're actually testing.
 TEST_EMITTER_FILES := \
 	lyric-compiler/lyric/alias_impl_self_test.l \
-	lyric-compiler/lyric/alias_rewriter_self_test.l \
 	lyric-compiler/lyric/app_host_self_test.l \
 	lyric-compiler/lyric/aspect_weave_self_test.l \
 	lyric-compiler/lyric/async_extern_self_test.l \
@@ -341,6 +340,7 @@ TEST_EMITTER_FILES := \
 	lyric-compiler/lyric/generic_specialization_self_test.l \
 	lyric-compiler/lyric/hof_type_propagation_self_test.l \
 	lyric-compiler/lyric/impl_method_self_test.l \
+	lyric-compiler/lyric/import_head_self_test.l \
 	lyric-compiler/lyric/implicit_self_msil_self_test.l \
 	lyric-compiler/lyric/import_extern_self_test.l \
 	lyric-compiler/lyric/inbundle_generics_self_test.l \

@@ -956,6 +956,20 @@ test "format1-format4 on native (ASan) (#7840)" {
   )
 }
 
+test "a generic stdlib function called through an import alias lowers on native (ASan) (#8894)" {
+  val src = "package T\n" + "import Std.Core\n" + "import Std.Task as Task\n" + "func work(): Int = 7\n" +
+    "func main(): Int {\n" +
+    "  match Task.runWithin(5000, work) {\n" +
+    "    case Some(v) -> println(toString(v))\n" +
+    "    case None -> println(\"none\")\n" +
+    "  }\n" +
+    "  0\n" +
+    "}\n"
+  val r = compileAndRunNative(src)
+  assertEqualInt(r.exitCode, 0, "exit code")
+  assertEqual(r.stdout, "7\n", "the result of the aliased call")
+}
+
 test "Std.Math IEEE 754 bit casts on native, NaN payloads kept (ASan)" {
   val src = "package T\n" + "import Std.Math\n" + "func main(): Int {\n" + "  var bad = 0\n" +
     "  if floatToBits(1.0f32) != 1065353216 { bad = bad + 1 }\n" +

@@ -136,7 +136,7 @@ func findDeclsBlock(
                 if typeNeedsAssignment(tbl, declT) {
                   val dc = DaCtx(
                     name = name,
-                    typeText = renderTypeExpr(te, declT),
+                    typeText = renderTypeExpr(tbl, te, declT),
                     tbl = tbl,
                     sigs = sigs,
                     diag = diag,

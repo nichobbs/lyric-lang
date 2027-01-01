@@ -1390,7 +1390,7 @@ test "fully qualified record construction resolves to the exact qualifier" {
 
 // ─── Regression: qualified record construction survives a local that shadows
 // only the package's FIRST dotted segment (#6838) ───────────────────────────
-// `Lyric.AliasRewriter` normally collapses a fully qualified call callee
+// The checker normally collapses a fully qualified call callee
 // (`Pkg.Sub.Type(...)`, parsed as nested `EMember`s) into a flat `EPath`
 // ahead of codegen, so it reaches `lowerBuiltinOrStaticCallMsil`'s
 // exact-qualifier-first ctor resolution directly (the previous test). But
@@ -1838,10 +1838,10 @@ test "void-typed binding shadowing a non-void binding of the same name does not 
   assertEqual(lines[1], "6", "void_shadow: work() returns the correct trailing value, uncorrupted by the shadow")
 }
 
-// ─── Regression: alias rewriter resolves qualified call against wrong
+// ─── Regression: an aliased qualified call resolved against the wrong
 // package scope (#1127) ───────────────────────────────────────────────────
 // `import Kernel as K` then `K.verifyJwt(...)` from a `Wrapper` package that
-// ALSO declares its own `verifyJwt` wrapping the call. If the alias rewriter
+// ALSO declares its own `verifyJwt` wrapping the call. If alias expansion
 // (or downstream codegen) resolves the qualified call against the CURRENT
 // package's scope rather than `Kernel`'s, `Wrapper.verifyJwt` calls itself
 // and infinitely recurses (stack overflow) instead of calling the kernel.
@@ -1899,7 +1899,7 @@ test "function returning non-generic alias over Result matches correctly downstr
 }
 
 // ─── Regression: cross-package `pub alias` still resolves after #6404/#6413
-// retired the file-scoped `Lyric.TypeAliasResolve` pre-pass's older,
+// retired an older alias pre-pass's
 // narrower per-site cousin (D-progress-748/D-progress-752) ────────────────
 // A package referencing another package's `pub alias` (bare, via `import A`, or
 // fully qualified `A.Alias`) takes the checker's resolved type, since the typed
@@ -3820,4 +3820,22 @@ test "bare names of an imported package beat an unimported package's same-named 
     assertEqualInt(result.exitCode, 0, "exit code, package order " + order + " (stderr=" + result.stderr + ")")
     assertEqual(Str.trim(result.stdout), "85\n229", "Col.A's names used bare from Col.Main, package order " + order)
   }
+}
+
+// The typed IR builder resolves a local's annotation a second time; a type written through a bare
+// import's last segment (`Bidi.Run` after `import Lib.Bidi`) must expand there too (#8894).
+test "a local annotation through a bare import's last segment builds and runs (#8894)" {
+  val packages: List[ProjectPackagePayload] = newList()
+  packages.add(mkPkg("Tail.Bidi", "package Tail.Bidi\n" + "pub record Run { n: Int }\n"))
+  packages.add(
+    mkPkg(
+      "Tail.App",
+      "package Tail.App\n" + "import Tail.Bidi\n" + "func main(): Unit {\n" + "  val r: Bidi.Run = Bidi.Run(n = 2)\n" +
+        "  println(toString(r.n))\n" +
+        "}\n"
+    )
+  )
+  val result = compileAndRun("tail-annot", packages, "Tail")
+  assertEqualInt(result.exitCode, 0, "exit code (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "2", "the record built through the annotation")
 }

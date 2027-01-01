@@ -1074,13 +1074,25 @@ func resolveTypePath(
           }
           ti = ti + 1
         }
+        match expandedTypeHead(tbl, path, span) {
+          case Some(full) -> return resolveTypePath(tbl, ctx, diag, full, span, args)
+          case None -> ()
+        }
         return symbolToType(tbl, ctx, diag, sym, args, span)
       }
       case None -> {
+        match expandedTypeHead(tbl, path, span) {
+          case Some(full) -> return resolveTypePath(tbl, ctx, diag, full, span, args)
+          case None -> ()
+        }
         diag.add(errorDiagnostic("T0010", "unknown type name '" + name + "'" + symTableHiddenImportHint(tbl, name), span))
         return tyErrorFor(diag)
       }
     }
+  }
+  match expandedTypeHead(tbl, path, span) {
+    case Some(full) -> return resolveTypePath(tbl, ctx, diag, full, span, args)
+    case None -> ()
   }
   // Multi-segment: resolve against the symbol table using the last segment.
   // Types from checkWithImports are registered by simple name, so
@@ -1088,7 +1100,7 @@ func resolveTypePath(
   // was imported.  Fall through to primitive check, then T0014.
   val last = path.segments[path.segments.count - 1]
   // A multi-segment path names its owning package EXPLICITLY — either
-  // written literally, or flattened by `Lyric.AliasRewriter` from
+  // written literally, or expanded by the checker from
   // `import X as Y` + `Y.Type`.  When `symTableTryFindOne`'s scope-priority
   // tie-break below would pick a symbol from a DIFFERENT package (it prefers
   // the CURRENT package's own same-short-name symbol — correct only for a
@@ -1169,6 +1181,21 @@ func resolveTypePath(
       )
       tyErrorFor(diag)
     }
+  }
+}
+
+// `path` with its import alias or rename expanded (`symTableExpandImportHead`),
+// when the file being checked is the checked package's own.  A head only a
+// sibling file binds expands too, with T0219.  The typed IR builder resolves
+// annotations again with the qualified-package rule lifted, and needs the
+// same expansion.
+func expandedTypeHead(tbl: in SymbolTable, path: in ModulePath, span: in Span): Option[ModulePath] {
+  if not symTableImportRuleApplies(tbl, symTableScopePkg(tbl)) {
+    return None
+  }
+  match symTableExpandImportHead(tbl, path.segments, span) {
+    case Some(full) -> Some(value = path.copy(segments = full))
+    case None -> None
   }
 }
 
