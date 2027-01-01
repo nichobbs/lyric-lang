@@ -2982,34 +2982,80 @@ func distinctUnwrapped(c: in LCtx, v: in TExpr): Option[(TirDistinct, TExpr)] {
   )
 }
 
-/// The tail of a compound assignment whose current value is on the stack: the operand and the arithmetic.  A distinct or range
-/// target unwraps the current value and the operand, and wraps the result through `from` (a range violation panics there).
-func lowerCompoundOperand(
-  c: in LCtx,
-  dist: in Option[TirDistinct],
-  value: in TExpr,
-  ahead: in Int,
-  k: in TPrimKind,
-  iop: in IntrinsicOp,
-): Unit {
-  match dist {
-    case Some(d) -> {
-      emit(c, MLdfld(fieldToken = d.valueTok))
-      match distinctUnwrapped(c, value) {
-        case Some((_, u)) -> lowerExprAhead(c, u, ahead)
-        case None -> {
-          fail(c, "a compound assignment of " + showTy(c, value.ty) + " to a distinct type")
-          return
-        }
+/// The distinct or range subtypes `t` is built from, outermost first (`type Wrapped = Cents` over `type Cents = Long` is two);
+/// empty for any other type.
+func distinctChain(c: in LCtx, t: in Ty): List[TirDistinct] {
+  val chain: List[TirDistinct] = newList()
+  var cur = distinctOfTy(c, t)
+  var more = true
+  while more {
+    match cur {
+      case Some(d) -> {
+        chain.add(d)
+        cur = match d.inner { case MClass(cls) -> c.env.distinct(cls); case _ -> None }
       }
-      lowerArith(c, k, iop)
-      emit(c, MCall(methodToken = d.fromTok))
-    }
-    case None -> {
-      lowerExprAhead(c, value, ahead)
-      lowerArith(c, k, iop)
+      case None -> more = false
     }
   }
+  chain
+}
+
+/// The tail of a compound assignment whose current value, of type `ty`, is on the stack: the operand and the operation.  A
+/// distinct or range target unwraps the current value and the operand through every level, operates on the scalar underneath
+/// (`String +=` concatenates), and wraps the result back through each `from` (a range violation panics there).  False, after a
+/// counted failure, for a type it does not operate on.
+func emitCompoundTail(c: in LCtx, ty: in Ty, value: in TExpr, ahead: in Int, op: in AssignKind): Bool {
+  val chain = distinctChain(c, ty)
+  val k = if chain.count > 0 {
+    match distinctPrimKind(chain[chain.count - 1]) {
+      case Some(k) -> k
+      case None -> {
+        fail(c, "a compound assignment on " + showTy(c, ty))
+        return false
+      }
+    }
+  } else {
+    match primOf(c, ty, "a compound assignment") {
+      case Some(k) -> k
+      case None -> return false
+    }
+  }
+  if k == TPBool or k == TPChar or (k == TPString and op != AkAdd) {
+    fail(c, "a compound assignment on " + showTy(c, ty))
+    return false
+  }
+  for d in chain {
+    emit(c, MLdfld(fieldToken = d.valueTok))
+  }
+  lowerExprAhead(c, value, ahead)
+  if chain.count > 0 {
+    val operand = distinctChain(c, value.ty)
+    if operand.count != chain.count {
+      fail(c, "a compound assignment of " + showTy(c, value.ty) + " to a distinct type")
+      return false
+    }
+    for d in operand {
+      emit(c, MLdfld(fieldToken = d.valueTok))
+    }
+  }
+  if k == TPString {
+    emit(c, MCall(methodToken = c.env.tokens.concat2))
+  } else {
+    val iop = match op {
+      case AkAdd -> IoAdd
+      case AkSub -> IoSub
+      case AkMul -> IoMul
+      case AkDiv -> IoDiv
+      case _ -> IoMod
+    }
+    lowerArith(c, k, iop)
+  }
+  var i = chain.count - 1
+  while i >= 0 {
+    emit(c, MCall(methodToken = chain[i].fromTok))
+    i = i - 1
+  }
+  true
 }
 
 /// `x` without the range check the builder wrote around it where the other operand's refined type was wanted: an operator acts on
@@ -8147,21 +8193,6 @@ func lowerFieldAssign(
       emit(c, MStfld(fieldToken = fld.token))
     }
     case _ -> {
-      val dist = distinctOfTy(c, value.ty)
-      val k = match dist {
-        case Some(d) -> match distinctPrimKind(d) {
-          case Some(k) -> k
-          case None -> {
-            fail(c, "a compound assignment on " + showTy(c, value.ty))
-            return
-          }
-        }
-        case None -> match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
-      }
-      if isSome(dist) and (k == TPString or k == TPBool or k == TPChar) {
-        fail(c, "a compound assignment on " + showTy(c, value.ty))
-        return
-      }
       match msilTyOf(c.env, value.ty) {
         case Some(t) -> if not slotTyAgrees(c.env, fld.ty, t) {
           fail(c, "a compound assignment whose type is not the field's")
@@ -8169,43 +8200,16 @@ func lowerFieldAssign(
         }
         case None -> return
       }
-      val iop = match op {
-        case AkAdd -> IoAdd
-        case AkSub -> IoSub
-        case AkMul -> IoMul
-        case AkDiv -> IoDiv
-        case _ -> IoMod
-      }
       val tmp = newLocal(c, MClass(className = r.className))
       lowerExpr(c, recv)
       emit(c, MStloc(slot = tmp))
       emit(c, MLdloc(slot = tmp))
       emit(c, MLdloc(slot = tmp))
       emit(c, MLdfld(fieldToken = fld.token))
-      match k {
-        case TPString -> match op {
-          case AkAdd -> {
-            lowerExprAhead(c, value, 2)
-            emit(c, MCall(methodToken = c.env.tokens.concat2))
-          }
-          case _ -> {
-            fail(c, "a compound assignment on String")
-            return
-          }
-        }
-        case TPBool -> {
-          fail(c, "a compound assignment on Bool")
-          return
-        }
-        case TPChar -> {
-          fail(c, "a compound assignment on Char")
-          return
-        }
-        case _ -> {
-          lowerCompoundOperand(c, dist, value, 2, k, iop)
-          guardRefinedResult(c, placeTy, mapGet(c.env.rangeSubjects, spanKey(sp)))
-        }
+      if not emitCompoundTail(c, value.ty, value, 2, op) {
+        return
       }
+      guardRefinedResult(c, placeTy, mapGet(c.env.rangeSubjects, spanKey(sp)))
       emit(c, MStfld(fieldToken = fld.token))
     }
   }
@@ -9403,51 +9407,16 @@ func lowerAssign(c: in LCtx, sp: in Span, place: in TPlace, op: in AssignKind, v
             }
             case None -> ()
           }
-          val dist = distinctOfTy(c, place.ty)
-          val k = match dist {
-            case Some(d) -> match distinctPrimKind(d) {
-              case Some(k) -> k
-              case None -> {
-                fail(c, "a compound assignment on " + showTy(c, place.ty))
-                return
-              }
-            }
-            case None -> match primOf(c, place.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
-          }
-          if isSome(dist) and (k == TPString or k == TPBool or k == TPChar) {
-            fail(c, "a compound assignment on " + showTy(c, place.ty))
+          loadLocal(c, id)
+          if not emitCompoundTail(c, place.ty, value, 1, op) {
             return
           }
-          val iop = match op {
-            case AkAdd -> IoAdd
-            case AkSub -> IoSub
-            case AkMul -> IoMul
-            case AkDiv -> IoDiv
-            case _ -> IoMod
-          }
-          match k {
-            case TPString -> match op {
-              case AkAdd -> {
-                loadLocal(c, id)
-                lowerExprAhead(c, value, 1)
-                emit(c, MCall(methodToken = c.env.tokens.concat2))
-                storeLocal(c, id)
-              }
-              case _ -> fail(c, "a compound assignment on String")
-            }
-            case TPBool -> fail(c, "a compound assignment on Bool")
-            case TPChar -> fail(c, "a compound assignment on Char")
-            case _ -> {
-              loadLocal(c, id)
-              lowerCompoundOperand(c, dist, value, 1, k, iop)
-              guardRefinedResult(
-                c,
-                place.ty,
-                match mapGet(c.localNames, id.id) { case Some(n) -> Some(value = rangeOwnerOf(c) + " " + n); case None -> None }
-              )
-              storeLocal(c, id)
-            }
-          }
+          guardRefinedResult(
+            c,
+            place.ty,
+            match mapGet(c.localNames, id.id) { case Some(n) -> Some(value = rangeOwnerOf(c) + " " + n); case None -> None }
+          )
+          storeLocal(c, id)
         }
       }
     }
@@ -11190,34 +11159,18 @@ func lowerGenericRecordFieldSet(
   match op {
     case AkSet -> lowerExprAhead(c, value, 1)
     case _ -> {
-      // `recv.f op= value`: the receiver is on the stack twice, once for the read of the field and once for the store.  Only a number
-      // (the value's own type, no distinct or range wrapper) and `String +=` are lowered here; a field of the type parameter's type
-      // is read at the closed type of the instance, as a plain read is.
-      val k = match primOf(c, value.ty, "a compound assignment") { case Some(k) -> k; case None -> return }
-      if k == TPBool or k == TPChar or (k == TPString and op != AkAdd) {
-        fail(c, "a compound assignment on " + showTy(c, value.ty))
-        return
-      }
-      val iop = match op {
-        case AkAdd -> IoAdd
-        case AkSub -> IoSub
-        case AkMul -> IoMul
-        case AkDiv -> IoDiv
-        case _ -> IoMod
-      }
+      // `recv.f op= value`: the receiver is on the stack twice, once for the read of the field and once for the store.  A field
+      // of the type parameter's type is read at the closed type of the instance, as a plain read is.
       emit(c, MDup)
       emit(
         c,
         MLdfldGeneric(baseClassName = head, typeArgs = targs, fieldName = f.name, fieldMsilType = g.fieldTys[f.index])
       )
-      lowerExprAhead(c, value, 2)
-      if k == TPString {
-        emit(c, MCall(methodToken = c.env.tokens.concat2))
-      } else {
-        lowerArith(c, k, iop)
-        // A range-typed field is checked after the operation, with the subject the checker recorded for the assignment.
-        guardRefinedResult(c, placeTy, mapGet(c.env.rangeSubjects, spanKey(sp)))
+      if not emitCompoundTail(c, value.ty, value, 2, op) {
+        return
       }
+      // A range-typed field is checked after the operation, with the subject the checker recorded for the assignment.
+      guardRefinedResult(c, placeTy, mapGet(c.env.rangeSubjects, spanKey(sp)))
     }
   }
   emit(
