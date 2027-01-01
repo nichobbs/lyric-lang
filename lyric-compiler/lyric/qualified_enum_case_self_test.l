@@ -79,8 +79,8 @@
 //! comparison, so the scrutinee's OWN ordinal (via IL `brfalse`) silently
 //! decided the match — ordinal 0 (`GET`) never matched (false negative) and
 //! any nonzero ordinal always matched (false positive), regardless of the
-//! actual case tested. `Lyric.AliasRewriter` already expands `import X as
-//! Y` / `case Y.Case ->` to the real package path before type-check, so the
+//! actual case tested. The alias expansion already turned `import X as
+//! Y` / `case Y.Case ->` into the real package path, so the
 //! aliased form hit the exact same codegen gap. `--target jvm` was
 //! unaffected (#5769 already covers the JVM pattern path via
 //! `enumVariantClass`).
@@ -275,8 +275,8 @@ test "#5971: package-qualified enum-case pattern (case Std.Http.GET ->) discrimi
 }
 
 // #5971 aliased form: `import Std.Http as H` is syntactic sugar for `import
-// Std.Http` per `Lyric.AliasRewriter` (`case H.GET ->` rewrites to `case
-// Std.Http.GET ->` before type-check), so this exercises the exact
+// Std.Http` (`case H.GET ->` expands to `case
+// Std.Http.GET ->`), so this exercises the exact
 // user-facing shape from the bug report through the same codegen path.
 func describeHttpMethodAliasQualified(m: in HttpMethod): String {
   match m {

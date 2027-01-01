@@ -5,7 +5,7 @@
 //! assert the produced DLL runs and prints the expected value.  Coverage:
 //!   - Basic in-process routing (canInProc=true) for independent and
 //!     cross-package bundles
-//!   - Aliased cross-package import rewriting via `Lyric.AliasRewriter` (#1378)
+//!   - Aliased cross-package import resolution (#1378)
 //!   - Per-package symbol-table isolation — duplicate names and implicit-leak
 //!     rejection (#1378, #1422, #1435)
 //!   - @cfg feature erasure via `emitProject` (active / inactive / AND / file-level)
@@ -284,7 +284,7 @@ test "emitProject in-process cross-package call" {
 }
 
 // Aliased cross-package import: `import X as Y` + `Y.fn(...)` must
-// resolve after `Lyric.AliasRewriter` rewrites the call to bare `fn(...)`.
+// resolve to the package's `fn`.
 // Regression for #1378.
 test "emitProject aliased cross-package call" {
   val pkgs: List[Emitter.ProjectPackage] = newList()
@@ -673,9 +673,8 @@ test "emitProject shared union case name across packages (JVM)" {
 
 // ─── Alias-qualified extern type in a function SIGNATURE (#6338) ────────────
 // An `import X as Y` + `Y.ExternType` reference used as a function
-// PARAMETER type: `Lyric.AliasRewriter` flattens it to the fully-qualified
-// 3-segment path (`Helper.JList` here) at the AST level before codegen ever
-// sees it. #6338's narrowed trigger (D-progress-769): the JVM auto-FFI
+// PARAMETER type: it is read as the fully-qualified
+// 3-segment path (`Helper.JList` here). #6338's narrowed trigger (D-progress-769): the JVM auto-FFI
 // signature resolver mis-fires ONLY when that alias-qualified extern type's
 // SHORT NAME collides with a type declared locally in the CALLER's own
 // package — the resolver preferred the local short name and built the
@@ -780,7 +779,7 @@ test "emitProject alias-qualified extern type signature collision (MSIL)" {
 
 // Control pin: the NON-colliding shape (no local `JList` in the caller) —
 // D-progress-769 found this already resolves correctly even before the
-// #6338 fix (`Lyric.AliasRewriter` flattens the alias correctly; the
+// #6338 fix (the alias is expanded correctly; the
 // collision is what made the JVM auto-FFI resolver pick the wrong table
 // entry). Pins that the fix above did not disturb the already-working path.
 test "emitProject alias-qualified extern type signature non-collision control (JVM)" {

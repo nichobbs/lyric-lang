@@ -205,7 +205,7 @@ test "Unit-returning out-variable advice (ret = proceed()) runs cleanly" {
 // ─────────────────────────────────────────────────────────────────────────────
 // #6416: a same-file `alias` referenced inside an aspect's `around` advice
 // body must resolve exactly like it would in an ordinary function body.
-// Before the fix, `Lyric.TypeAliasResolve.resolveItem` passed `IAspect`
+// Before the fix, the alias pre-pass (since deleted, D1689) passed `IAspect`
 // through unchanged, so `Meters` below reached the weaver/codegen still
 // spelled as the literal name "Meters" — on `--target jvm` this crashed at
 // class-verification time (`VerifyError: Bad type on operand stack`, since

@@ -1,8 +1,7 @@
 //! alias_import_jvm_self_test.l — JVM aliased-package-import regression test
 //! (#4606, epic #2663).
 //!
-//! The MSIL bridge runs `Lyric.AliasRewriter.rewriteFile` between parse and
-//! type-check so `import Std.String as Str; Str.trim(s)` (and the implicit
+//! The checker expands import aliases so `import Std.String as Str; Str.trim(s)` (and the implicit
 //! alias of a bare `import Std.Time`) collapse to fully-qualified paths.  The
 //! JVM bridge skipped that pass, so an aliased package-method call reached
 //! codegen with the alias as its receiver and fell through to the auto-FFI

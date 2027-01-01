@@ -930,8 +930,7 @@ func validatePayload(
 ///
 /// Named verifyJwtImpl (not verifyJwt) to avoid a same-name collision with
 /// the `Auth.verifyJwt` wrapper when compiled in project mode:
-/// `Lyric.AliasRewriter` rewrites `AuthJwt.verifyJwt(...)` to bare
-/// `verifyJwt(...)`, which would resolve to `Auth.verifyJwt` (#1127, #1094).
+/// a bare `verifyJwt(...)` there resolves to `Auth.verifyJwt` (#1127, #1094).
 @stable(since = "0.1")
 pub func verifyJwtImpl(
   token: in String,

@@ -18,9 +18,7 @@ package Auth.AuthSecurityTests
 
 import Std.Core
 import Std.Testing
-// `as Auth` is required by the AliasRewriter — see the historical comment
-// in earlier revisions and #1094.  Tests below use `Auth.foo(...)` form,
-// which the rewriter strips to `foo(...)` at codegen time.
+// Tests below use the `Auth.foo(...)` form (#1094).
 import Auth as Auth
 
 // ─── Role membership (#360) ───────────────────────────────────────────────────

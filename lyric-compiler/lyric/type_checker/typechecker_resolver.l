@@ -1186,9 +1186,11 @@ func resolveTypePath(
 
 // `path` with its import alias or rename expanded (`symTableExpandImportHead`),
 // when the file being checked is the checked package's own.  A head only a
-// sibling file binds expands too, with T0219.
+// sibling file binds expands too, with T0219.  The typed IR builder resolves
+// annotations again with the qualified-package rule lifted, and needs the
+// same expansion.
 func expandedTypeHead(tbl: in SymbolTable, path: in ModulePath, span: in Span): Option[ModulePath] {
-  if not symTableImportRuleApplies(tbl, symTableScopePkg(tbl)) or symTableQualifiedRuleLifted(tbl) {
+  if not symTableImportRuleApplies(tbl, symTableScopePkg(tbl)) {
     return None
   }
   match symTableExpandImportHead(tbl, path.segments, span) {

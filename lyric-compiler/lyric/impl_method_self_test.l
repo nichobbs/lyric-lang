@@ -393,7 +393,7 @@ test "interface-typed function parameter dispatch with a Self receiver matching 
 // IL signature is unchanged (still erased to `Object`, still matching the
 // interface slot) — only codegen-internal static-type bookkeeping changed, so
 // this cannot desync interface-slot/impl-signature agreement the way the
-// earlier, reverted `Lyric.TypeAliasResolve` AST-substitution attempt did
+// earlier, reverted AST alias-substitution attempt did
 // (see D-progress-751). The RECEIVER position (`self`, always stripped and
 // dispatched via the implicit `this` slot) and the RETURN position (call-site
 // `Self` substitution using the receiver's own static type, no field-name-

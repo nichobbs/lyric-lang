@@ -479,21 +479,8 @@ test "unimported multi-segment package receiver is left untouched (#7495)" {
 }
 
 // A NON-call qualified reference (bare value/field access, no trailing
-// `()`) into a multi-segment bare-imported package must NOT be touched by
-// the #6294 generalization at all, even though the SAME dotted chain would
-// collapse if it were a call. The deep-flatten rewrite lives only in the
-// `ECall` arm's callee handling (`alias_rewriter.l`), specifically so a
-// plain value/field-access chain keeps its existing, scope-aware resolution
-// downstream (MSIL's `tryQualifiedStaticValNameMsil`, which guards against a
-// LOCAL binding shadowing the chain's root — the aliaser itself has no scope
-// information to do that check safely). An earlier version of this fix
-// applied the generalization in the general `EMember` arm too, and broke
-// `msil_project_bridge_self_test.l`'s "local shadowing a package name"
-// regression case: a local `val ShadowVal = ...` whose own `Lib.secret`
-// field chain collided with the unrelated bare-imported `ShadowVal.Lib`
-// package's `pub val secret`, silently reading the wrong value. This test
-// asserts the non-call chain survives `rewriteFile` completely unchanged
-// (still the original nested `EMember`s) so that regression can't resurface.
+// `()`) into a multi-segment bare-imported package expands like a call does.
+// A local binding of the chain's root hides it (#6311).
 test "bare multi-segment import referenced by its full form as a non-call value reference is expanded (#6294)" {
   val src = "package Test\nimport Foo.Bar\nfunc f(): Int {\n  val x = Foo.Bar.someConst\n  0\n}\n"
   val pr = parse(src)
@@ -732,21 +719,9 @@ test "duplicate bare import tails: first bare import wins deterministically (#32
   }
 }
 
-// Scope-awareness regression (#6311): the `ECall`-callee generalization above
-// (#6294) treats ANY multi-segment chain spelling out a known package's full
-// dotted path as that package — but a local variable's own field-access call
-// chain can spell out the exact same dotted name by coincidence. Depth-1
-// collisions (`Bar.baz()` after `import Foo.Bar` with a local also named
-// `Bar`) are a pre-existing, documented gap (this file's header) predating
-// #6294 entirely — NOT what this test guards. This guards the NEW hazard
-// #6294 introduced: a depth-2+ chain (`Foo.Bar.baz()`) whose ROOT segment
-// (`Foo`) is a local in the SAME function must NOT be collapsed into the
-// unrelated `Foo.Bar` package's `EPath`, even though `import Foo.Bar`
-// registers exactly that dotted string as a self-mapped alias key. Before
-// the #6311 fix, this collapsed unconditionally; the fix collects every name
-// bound anywhere in the enclosing function and strips any alias whose key's
-// first segment collides with one of them before rewriting the body — see
-// `filterAliasesExcludingLocals` in alias_rewriter.l.
+// Scope-awareness regression (#6311): a depth-2+ chain (`Foo.Bar.baz()`)
+// whose root segment (`Foo`) is a local in the same function must not be read
+// as the `Foo.Bar` package, although `import Foo.Bar` binds that dotted head.
 test "a local shadowing a bare-imported package's dotted name is left untouched, not collapsed into the package (#6311)" {
   val src = "package Test\nimport Foo.Bar\nfunc f(): Int {\n  val Foo = 0\n  Foo.Bar.baz()\n}\n"
   val pr = parse(src)
@@ -1884,7 +1859,7 @@ test "a name bound only inside one branch hides the import head only in that bra
 // compiled but threw "unsupported method 'println' on the receiver type" at
 // runtime; with the implicit tail alias it routes to the static stdlib call.
 test "runtime: bare `import Std.Console` routes Console.println correctly (#2929)" {
-  Console.println("alias rewriter #2929: bare multi-segment import works")
+  Console.println("import head #2929: bare multi-segment import works")
   assertTrue(true, "Console.println via a bare multi-segment import did not throw")
 }
 
@@ -1895,6 +1870,6 @@ test "runtime: bare `import Std.Console` routes Console.println correctly (#2929
 // codegen's real call), so this asserts the successful print as a live
 // end-to-end check that the fix's flattening reaches actual codegen.
 test "runtime: bare `import Std.Console` routes Std.Console.println correctly (#6294)" {
-  Std.Console.println("alias rewriter #6294: bare multi-segment import's full form works")
+  Std.Console.println("import head #6294: bare multi-segment import's full form works")
   assertTrue(true, "Std.Console.println via a bare multi-segment import's full form did not throw")
 }
