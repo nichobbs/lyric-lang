@@ -3724,8 +3724,13 @@ func abortOnStdlibParseError(pkgName: in String, diags: in List[Diagnostic]): Un
   for d in diags {
     match d.severity {
       case DiagError -> panic(
-        "error[" + d.code + "] " + toString(d.span.startPos.line) + ":" + toString(d.span.startPos.column) + ": " +
-          d.message + " (in standard library package '" + pkgName + "')"
+        "error[" + d.code + "] " + toString(d.span.startPos.line) + ":" +
+          toString(d.span.startPos.column) +
+          ": " +
+          d.message +
+          " (in standard library package '" +
+          pkgName +
+          "')"
       )
       case _ -> ()
     }
