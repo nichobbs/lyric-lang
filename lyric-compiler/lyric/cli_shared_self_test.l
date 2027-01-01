@@ -36,6 +36,7 @@ import Lyric.Cli as Cli
 import Lyric.RestoredPackages as RP
 import Lyric.Manifest as Mf
 import Lyric.Workspace as Ws
+import Lyric.Emitter as Emitter
 import Lyric.Discovery as Disc
 
 func tempBase(): String {
@@ -1343,4 +1344,13 @@ test "unlistedTestModules: reports only the test modules nothing names" {
   assertEqualInt(found.count, 2, "extra.l and nested/deep.l")
   assert(found[0].endsWith("extra.l"))
   assert(found[1].endsWith("deep.l"))
+}
+
+test "lyric test erases native builds by the host target_os, as the backend does (#10596)" {
+  val none: List[String] = newList()
+  val native = Cli.testCfgFeatures(none, Emitter.Native)
+  assert(native.contains("target.native"))
+  assert(native.contains("target_os." + Emitter.nativeTargetOsOf("")))
+  val dotnet = Cli.testCfgFeatures(none, Emitter.Dotnet)
+  assertEqualInt(dotnet.count, 1, "no target_os on dotnet")
 }
