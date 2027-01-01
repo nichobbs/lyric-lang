@@ -299,6 +299,11 @@ pub func aliasTargetsInProject(file: in SourceFile, projectFiles: in List[Source
       )
     }
   }
+  aliasTargetsOfDeps(file, deps)
+}
+
+/// `aliasTargetsInProject` over the packages `deps` describe.
+pub func aliasTargetsOfDeps(file: in SourceFile, deps: in List[DepPackage]): Map[String, TypeExpr] {
   val ctx = buildResolverContext(deps, file, newDefPathInterner())
   val merged: Map[String, TypeExpr] = newMap()
   for fsc in ctx.scopes {

@@ -1669,7 +1669,47 @@ pub func canonicalAliasDotNamedAll(files: in List[SourceFile]): List[SourceFile]
 func canonicalAliasDotNamed(file: in SourceFile, files: in List[SourceFile]): SourceFile {
   // The resolver's table: a target that names its type through a renamed
   // import is spelled with the declaring package (#8752).
-  val raw = Resolve.aliasTargetsInProject(file, files)
+  canonicalAliasDotNamedBy(file, Resolve.aliasTargetsInProject(file, files))
+}
+
+/// `file` with each dot-named function, and each call through a type, spelled by an alias of a package it imports
+/// named after the aliased type.  A restored dependency's aliases reach a build through `importedPkgs` alone (a
+/// project's own packages are canonicalised from their files, `canonicalAliasDotNamedAll`).
+func canonicalAliasDotNamedImported(file: in SourceFile, importedPkgs: in List[ImportedPackage]): SourceFile {
+  val own = modulePathJoin(file.packageDecl.path.segments)
+  val imported: Map[String, Bool] = newMap()
+  for im in file.imports {
+    val name = modulePathJoin(im.path.segments)
+    if name != own and not imported.containsKey(name) {
+      imported.add(name, true)
+    }
+  }
+  var hasAlias = false
+  for ip in importedPkgs {
+    if imported.containsKey(ip.name) {
+      for it in ip.items {
+        match it.kind {
+          case ITypeAlias(_) -> hasAlias = true
+          case _ -> ()
+        }
+      }
+    }
+  }
+  if not hasAlias {
+    return file
+  }
+  canonicalAliasDotNamedBy(file, Resolve.aliasTargetsOfDeps(file, resolverDepsOf(importedPkgs)))
+}
+
+func resolverDepsOf(importedPkgs: in List[ImportedPackage]): List[Resolve.DepPackage] {
+  val deps: List[Resolve.DepPackage] = newList()
+  for ip in importedPkgs {
+    deps.add(Resolve.DepPackage(name = ip.name, items = ip.items, reexports = ip.reexports, imports = ip.importDecls))
+  }
+  deps
+}
+
+func canonicalAliasDotNamedBy(file: in SourceFile, raw: in Map[String, TypeExpr]): SourceFile {
   if raw.count == 0 {
     return file
   }
@@ -4057,14 +4097,13 @@ pub func pipeCheckFront(
   val verifyIr = tirVerifyIrEnabled()
   // The file's nodes are numbered for the checker's per-node tables, which the TIR gate and the package
   // interface (docs/70 §9.2, D460) read.
-  // A `config` field typed by an alias is checked, and read by every backend, as the aliased type.
-  val configDeps: List[Resolve.DepPackage] = newList()
-  for ip in importedPkgs {
-    configDeps.add(
-      Resolve.DepPackage(name = ip.name, items = ip.items, reexports = ip.reexports, imports = ip.importDecls)
-    )
-  }
-  val file0 = Resolve.renumberNodeIds(Resolve.expandConfigFieldAliases(file00, configDeps)).file
+  // A `config` field typed by an alias is checked, and read by every backend, as the aliased type; a call through
+  // an imported alias is spelled with the type.
+  val aliased = Resolve.expandConfigFieldAliases(
+    canonicalAliasDotNamedImported(file00, importedPkgs),
+    resolverDepsOf(importedPkgs)
+  )
+  val file0 = Resolve.renumberNodeIds(aliased).file
   val noIterElems: Map[String, ExternIterInfo] = newMap()
   val tcRes0 = if opts.sharedInterner.count > 0 {
     checkWithImportedPackagesForTargetIterShared(

@@ -614,6 +614,37 @@ test "emitProject config fields typed by another package's aliases (JVM)" {
   assertEqual(Str.trim(result.stdout), "83", "cfg_alias_jvm: both defaults")
 }
 
+// A lambda typed by another package's function alias (#8894).
+func lambdaAliasPkgs(): List[Emitter.ProjectPackage] {
+  val pkgs: List[Emitter.ProjectPackage] = newList()
+  pkgs.add(
+    mkProjectPkg(
+      "LamAl.Ops",
+      "package LamAl.Ops\n\npub alias Op = (Int) -> Int\n\npub func apply(f: in Op, v: in Int): Int { f(v) }\n"
+    )
+  )
+  pkgs.add(
+    mkProjectPkg(
+      "LamAl.App",
+      "package LamAl.App\n\nimport LamAl.Ops\n\nfunc main(): Unit {\n  val n = 5\n  val g: Op = { x: Int -> x + n }\n" +
+        "  println(apply(g, 20))\n}\n"
+    )
+  )
+  pkgs
+}
+
+test "emitProject a lambda typed by another package's alias (MSIL)" {
+  val result = runEmitProject("lambda-alias-msil", lambdaAliasPkgs(), "LamAl")
+  assertEqualInt(result.exitCode, 0, "lambda_alias_msil: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "25", "lambda_alias_msil: stdout matches expected")
+}
+
+test "emitProject a lambda typed by another package's alias (JVM)" {
+  val result = runEmitProjectJvmOpts("lambda-alias-jvm", lambdaAliasPkgs(), "LamAl")
+  assertEqualInt(result.exitCode, 0, "lambda_alias_jvm: exit 0 (stderr=" + result.stderr + ")")
+  assertEqual(Str.trim(result.stdout), "25", "lambda_alias_jvm: stdout matches expected")
+}
+
 // ─── Dot-named overloads that both fit by argument count (#8880) ─────────────
 func dotNamedOverloadPkgs(): List[Emitter.ProjectPackage] {
   val pkgs: List[Emitter.ProjectPackage] = newList()
