@@ -1153,6 +1153,167 @@ EOF2
   done
 done
 
+# The clauses an `impl` adds are checked at the caller by an entry of their own, after the interface's (#10393,
+# D1699): a bare field name, a bare sibling call and a `Self` argument included.
+cat >> "$work/caller/src/money/money.l" <<'EOF2'
+
+pub interface Pump {
+  @pure
+  func limit(self: in Self): Int
+
+  func run(self: in Self, n: in Int): Int
+    requires: n > 0
+
+  func pair(self: in Self, other: in Self): Int
+}
+
+pub record Tank {
+  pub cap: Int
+}
+
+impl Pump for Tank {
+  @pure
+  func limit(self: in Tank): Int {
+    self.cap + self.cap
+  }
+
+  func run(self: in Tank, n: in Int): Int
+    requires: n < limit()
+    requires: n <= cap
+  {
+    n
+  }
+
+  func pair(self: in Tank, other: in Tank): Int
+    requires: other.cap >= self.cap
+  {
+    other.cap
+  }
+}
+EOF2
+runline=$(grep -n "requires: n > 0" "$work/caller/src/money/money.l" | tail -1 | cut -d: -f1)
+limitline=$(grep -n "requires: n < limit()" "$work/caller/src/money/money.l" | cut -d: -f1)
+capline=$(grep -n "requires: n <= cap" "$work/caller/src/money/money.l" | cut -d: -f1)
+pairline=$(grep -n "requires: other.cap >= self.cap" "$work/caller/src/money/money.l" | cut -d: -f1)
+for probe in iface sibling field self; do
+  case $probe in
+    iface) call='t.run(0)'; want="Money.Pump.run requires n > 0, declared at Money/money.l:$runline" ;;
+    sibling) call='t.run(20)'; want="Money.Tank.run requires n < limit(), declared at Money/money.l:$limitline" ;;
+    field) call='t.run(7)'; want="Money.Tank.run requires n <= cap, declared at Money/money.l:$capline" ;;
+    self) call='t.pair(Tank(cap = 1))'; want="Money.Tank.pair requires other.cap >= self.cap, declared at Money/money.l:$pairline" ;;
+  esac
+  cat > "$work/caller/src/app/app.l" <<EOF2
+package App
+
+import Std.Core
+import Money
+
+func main(): Int {
+  val t = Tank(cap = 5)
+  println("ran \${t.run(4)}")
+  println("bad \${$call}")
+  return 0
+}
+EOF2
+  for target in "${targets[@]}"; do
+    rm -rf "$work/caller/bin"
+    if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+      echo "::error::$probe impl-clause caller-check build failed on --target $target" >&2
+      cat "$work/build.log" >&2
+      fail=1
+      continue
+    fi
+    set +e
+    case "$target" in
+      dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+      jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+      native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+    esac
+    status=$?
+    set -e
+    if [[ $status -eq 0 ]] || ! grep -qx "ran 4" "$work/run.log" ||
+      ! grep -qF "PreconditionViolated: $want (called at App/app.l:9:" "$work/run.log"; then
+      echo "::error::$probe impl-clause caller check on --target $target: expected '$want' (exit $status)" >&2
+      cat "$work/run.log" >&2
+      fail=1
+    fi
+  done
+done
+
+# An interface in a third package: the record's package and the caller both import it, and a direct call checks the
+# interface's clauses and then the `impl`'s (#10393, D1699).
+mkdir -p "$work/caller/src/gauges"
+sed -i 's|"App" = "src/app"|"App" = "src/app"\n"Gauges" = "src/gauges"|' "$work/caller/lyric.toml"
+cat > "$work/caller/src/gauges/gauges.l" <<'EOF2'
+package Gauges
+
+pub interface Meter {
+  func read(self: in Self, n: in Int): Int
+    requires: n > 0
+}
+EOF2
+cat > "$work/caller/src/money/meter.l" <<'EOF2'
+package Money
+
+import Gauges
+
+pub record Needle {
+  pub top: Int
+}
+
+impl Meter for Needle {
+  func read(self: in Needle, n: in Int): Int
+    requires: n <= top
+  {
+    n
+  }
+}
+EOF2
+readline=$(grep -n "requires: n > 0" "$work/caller/src/gauges/gauges.l" | cut -d: -f1)
+topline=$(grep -n "requires: n <= top" "$work/caller/src/money/meter.l" | cut -d: -f1)
+for probe in iface impl; do
+  case $probe in
+    iface) call='m.read(0)'; want="Gauges.Meter.read requires n > 0, declared at Gauges/gauges.l:$readline" ;;
+    impl) call='m.read(9)'; want="Money.Needle.read requires n <= top, declared at Money/meter.l:$topline" ;;
+  esac
+  cat > "$work/caller/src/app/app.l" <<EOF2
+package App
+
+import Std.Core
+import Money
+
+func main(): Int {
+  val m = Needle(top = 5)
+  println("ran \${m.read(4)}")
+  println("bad \${$call}")
+  return 0
+}
+EOF2
+  for target in "${targets[@]}"; do
+    rm -rf "$work/caller/bin"
+    if ! "$lyric_bin" build --manifest "$work/caller/lyric.toml" --target "$target" >"$work/build.log" 2>&1; then
+      echo "::error::third-package $probe caller-check build failed on --target $target" >&2
+      cat "$work/build.log" >&2
+      fail=1
+      continue
+    fi
+    set +e
+    case "$target" in
+      dotnet) (cd "$work/caller/bin" && dotnet exec Caller.dll) >"$work/run.log" 2>&1 ;;
+      jvm) (cd "$work/caller/bin" && java -jar Caller.dll) >"$work/run.log" 2>&1 ;;
+      native) (cd "$work/caller/bin" && ./Caller.dll) >"$work/run.log" 2>&1 ;;
+    esac
+    status=$?
+    set -e
+    if [[ $status -eq 0 ]] || ! grep -qx "ran 4" "$work/run.log" ||
+      ! grep -qF "PreconditionViolated: $want (called at App/app.l:9:" "$work/run.log"; then
+      echo "::error::third-package $probe caller check on --target $target: expected '$want' (exit $status)" >&2
+      cat "$work/run.log" >&2
+      fail=1
+    fi
+  done
+done
+
 # The same across a path dependency: a built library on dotnet, read from its interface; compiled from source into the
 # consumer on JVM and native (native also as separately compiled objects, where the entry points must be exported).
 mkdir -p "$work/caller-dep/lib/src" "$work/caller-dep/app/src"

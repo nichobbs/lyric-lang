@@ -17,7 +17,7 @@ import Std.String as Str
 import Std.Environment as Environment
 import Lyric.Lexer
 import Lyric.ContractElaborator.{renamedClauseText}
-import Lyric.CallsiteExpand.{ifacePrePrefix, sourceClause}
+import Lyric.CallsiteExpand.{ifacePrePrefix, implPrePrefix, sourceClause}
 import Lyric.Symbols
 import Lyric.Parser
 import Lyric.Parser as Px
@@ -191,7 +191,11 @@ pub func declareLocal(env: in BuildEnv, name: in String, ty: in Ty, mutable: in 
 /// The text of a clause in a violation message: an inherited clause names the member's own parameters (D1032).
 func clauseText(env: in BuildEnv, fn: in FunctionDecl, x: in Expr, inherited: in Bool): String {
   if not inherited {
-    val written = if fn.name.startsWith(ifacePrePrefix) { sourceClause(x) } else { x }
+    val written = if fn.name.startsWith(ifacePrePrefix) or fn.name.startsWith(implPrePrefix) {
+      sourceClause(x)
+    } else {
+      x
+    }
     return Fmt.exprInline(0, written)
   }
   val to: List[String] = newList()

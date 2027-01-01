@@ -75,7 +75,7 @@ import Lyric.LlvmTir as LlvmTir
 import Lyric.Tir as Tir
 import Lyric.Tir.Mono as TirMono
 import Lyric.SelfFields as SelfFields
-import Lyric.CallsiteExpand.{ifacePrePrefix, sourceName}
+import Lyric.CallsiteExpand.{isCallerEntryName, sourceName}
 import Lyric.Resolve as Resolve
 import Lyric.TypeChecker
 import Lyric.Tir.Build as TirBuild
@@ -10134,7 +10134,7 @@ pub func codegenNativeBundle(
       // Every member (a dot-named function, a record, impl or protected method) and every declaration with a
       // visibility is exported; a private top-level function only when the interface names it (the bridge adds those).
       // The caller-side entry points of a `pub` function or interface (docs/70 §10.2) are called from other packages.
-      if isSome(fn.visibility) or isBodyMethodFn(fn) or Str.contains(fn.name, ".") or (ui == 0 and fn.name == "main") or Str.startsWith(fn.name, "__lyric_pre_") or Str.startsWith(fn.name, "__lyric_body_") or Str.startsWith(fn.name, ifacePrePrefix) {
+      if isSome(fn.visibility) or isBodyMethodFn(fn) or Str.contains(fn.name, ".") or (ui == 0 and fn.name == "main") or isCallerEntryName(fn.name) {
         exported[irName] = true
       }
       if not mapsByPkg.containsKey(u.pkgName) {
