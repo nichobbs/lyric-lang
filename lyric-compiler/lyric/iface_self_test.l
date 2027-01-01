@@ -1087,7 +1087,7 @@ test "the features and defines of a build round trip, sorted, and are not writte
   }
 }
 
-test "format versions 8 to 21 are read, 7 and 22 are not" {
+test "format versions 8 to 22 are read, 7 and 23 are not" {
   val it = newDefPathInterner()
   val i = contractIface(3)
   val v8 = Iface(header = i.header.copy(formatVersion = 8), decls = i.decls, reexports = newList())
@@ -1104,9 +1104,9 @@ test "format versions 8 to 21 are read, 7 and 22 are not" {
     case Ok(_) -> assertTrue(false, "version 7 is not written")
     case Err(_) -> ()
   }
-  val v22 = Iface(header = i.header.copy(formatVersion = 22), decls = i.decls, reexports = newList())
-  match encodeIface(v22, it) {
-    case Ok(_) -> assertTrue(false, "version 22 is not written")
+  val v23 = Iface(header = i.header.copy(formatVersion = 23), decls = i.decls, reexports = newList())
+  match encodeIface(v23, it) {
+    case Ok(_) -> assertTrue(false, "version 23 is not written")
     case Err(_) -> ()
   }
 }
@@ -1137,12 +1137,12 @@ test "an interface newer than this compiler's format is rejected by its version"
   val newer: List[Byte] = newList()
   var i = 0
   while i < bytes.length {
-    newer.add(if i == 4 { 22.toByte() } else { bytes[i] })
+    newer.add(if i == 4 { 23.toByte() } else { bytes[i] })
     i = i + 1
   }
   match decodeIface(newer.toArray(), newDefPathInterner()) {
-    case Ok(_) -> assertTrue(false, "format 22 is not read")
-    case Err(e) -> assertTrue(Str.contains(e, "unsupported interface format version 22"), e)
+    case Ok(_) -> assertTrue(false, "format 23 is not read")
+    case Err(e) -> assertTrue(Str.contains(e, "unsupported interface format version 23"), e)
   }
 }
 
