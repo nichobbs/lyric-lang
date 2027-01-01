@@ -959,6 +959,59 @@ func renameAppList(
   out2
 }
 
+// The `reached` datatypes of `symbols`, each after the ones its fields name:
+// the solver rejects a field of a datatype declared later.  Otherwise the
+// order of `symbols` is kept; a datatype's own name and a mutual cycle are
+// not reordered.
+func dependencyOrdered(symbols: in List[SymbolDecl], reached: in Map[String, Bool]): List[SymbolDecl] {
+  val byName: Map[String, SymbolDecl] = newMap()
+  for sym in symbols {
+    match sym {
+      case DeclDatatype(name, _, _) -> if reached.containsKey(name) and not byName.containsKey(name) {
+        byName.add(name, sym)
+      }
+      case DeclUserFun(_, _, _) -> ()
+    }
+  }
+  val ordered: List[SymbolDecl] = newList()
+  val visited: Map[String, Bool] = newMap()
+  for sym in symbols {
+    match sym {
+      case DeclDatatype(name, _, _) -> addAfterDependencies(name, byName, visited, ordered)
+      case DeclUserFun(_, _, _) -> ()
+    }
+  }
+  ordered
+}
+
+func addAfterDependencies(
+  name: in String, byName: in Map[String, SymbolDecl], visited: in Map[String, Bool], ordered: in List[SymbolDecl]
+): Unit {
+  if visited.containsKey(name) or not byName.containsKey(name) {
+    return
+  }
+  visited.add(name, true)
+  val sym = match mapGet(byName, name) {
+    case Some(s) -> s
+    case None -> return
+  }
+  match sym {
+    case DeclDatatype(_, ctors, _) -> {
+      val named: Map[String, Bool] = newMap()
+      for c in ctors {
+        for f in c.fields {
+          datatypeNamesInSort(f.sort, named)
+        }
+      }
+      for dep in mapKeys(named) {
+        addAfterDependencies(dep, byName, visited, ordered)
+      }
+    }
+    case DeclUserFun(_, _, _) -> ()
+  }
+  ordered.add(sym)
+}
+
 // The names of the datatypes of `symbols` that `claim` reaches: those a
 // sort in it names, and, transitively, those their fields' sorts name.
 func reachedDatatypes(symbols: in List[SymbolDecl], claim: in Term): Map[String, Bool] {
@@ -1172,17 +1225,8 @@ pub func smtRenderGoal(g: in Goal): String {
   // of this goal needs never makes its query malformed (#8340); functions
   // are declared from the claim.
   val reached = reachedDatatypes(g.symbols, claim)
-  var i = 0
-  while i < g.symbols.count {
-    match g.symbols[i] {
-      case DeclDatatype(dtName, _, _) -> {
-        if reached.containsKey(dtName) {
-          output = output + smtRenderSymbol(g.symbols[i]) + "\n"
-        }
-      }
-      case DeclUserFun(_, _, _) -> ()
-    }
-    i = i + 1
+  for sym in dependencyOrdered(g.symbols, reached) {
+    output = output + smtRenderSymbol(sym) + "\n"
   }
 
   // Emit (declare-fun ...) for each TApp callsite whose function wasn't
@@ -1222,7 +1266,7 @@ pub func smtRenderGoal(g: in Goal): String {
 
   // Collect free variables and emit declare-const.
   val freeVarList = collectFreeVars(claim)
-  i = 0
+  var i = 0
   while i < freeVarList.count {
     val v = freeVarList[i]
     output = output + "(declare-const " + smtSanitize(v.name) + " " + smtRenderSort(v.sort) + ")\n"
