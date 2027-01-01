@@ -87,6 +87,9 @@ func casePayloadSort(s: in Sort, declared: in Map[String, Bool]): Bool {
     case SBool -> true
     case SInt -> true
     case SBitVec(_) -> true
+    // `==` on a datatype holding a float stays unmodelled (`equalityModelledSort`).
+    case SFloat32 -> true
+    case SFloat64 -> true
     case SString -> true
     case SDatatype(n, args) -> args.count == 0 and declared.containsKey(n)
     case _ -> false
@@ -99,15 +102,24 @@ func caseTypeNameFree(name: in String): Bool {
   not isBuiltinSortName(name) and name != "Result" and name != "Option" and name != "buffer"
 }
 
-// Declares a datatype in `symbols` for each union and enum of `file` whose payloads allow it, each after the
-// types its payloads name.  A union may hold itself when a case of it does not.
+// Declares a datatype in `symbols` for each union and enum of `file` whose payloads allow it.  A payload may
+// be a value record: one the verifier declares as a datatype (`registerRecordDatatype`) and no code can change
+// in place.  A union may hold itself when a case of it does not; a cycle through another type is not declared.
 func registerCaseDatatypes(file: in SourceFile, distincts: in Map[String, TypeExpr], symbols: in List[SymbolDecl]): Unit {
   val declared: Map[String, Bool] = newMap()
   val candidates: List[CaseType] = newList()
+  val records: List[RecordDecl] = newList()
+  val recordNames: Map[String, Bool] = newMap()
+  val notValue: Map[String, Bool] = newMap()
   for it in file.items {
     match caseTypeOfItem(it) {
       case Some(ct) -> if caseTypeNameFree(ct.name) and ct.cases.count > 0 { candidates.add(ct) }
       case None -> ()
+    }
+    match it.kind {
+      case IRecord(d) -> addValueRecordCandidate(d, records, recordNames, notValue)
+      case IExposedRec(d) -> addValueRecordCandidate(d, records, recordNames, notValue)
+      case _ -> ()
     }
   }
   var grew = true
@@ -126,6 +138,43 @@ func registerCaseDatatypes(file: in SourceFile, distincts: in Map[String, TypeEx
         case None -> ()
       }
     }
+    for r in records {
+      if declared.containsKey(r.name) or notValue.containsKey(r.name) {
+        continue
+      }
+      if allPayloadSorts(recordFieldTypes(r), distincts, declared) {
+        declared.add(r.name, true)
+        grew = true
+      }
+    }
+  }
+}
+
+func allPayloadSorts(
+  types: in List[TypeExpr], distincts: in Map[String, TypeExpr], declared: in Map[String, Bool]
+): Bool {
+  for te in types {
+    if not casePayloadSort(sortOfTypeExprWith(distincts, te).sort, declared) {
+      return false
+    }
+  }
+  true
+}
+
+// Adds `d` to `records` when it is a non-generic record with no `var` field; a name any declaration of
+// which is not one is left in `notValue`.
+func addValueRecordCandidate(
+  d: in RecordDecl, records: in List[RecordDecl], names: in Map[String, Bool], notValue: in Map[String, Bool]
+): Unit {
+  if isSome(d.generics) or recordHasVarField(d) or not caseTypeNameFree(d.name) {
+    if not notValue.containsKey(d.name) {
+      notValue.add(d.name, true)
+    }
+    return
+  }
+  if not names.containsKey(d.name) {
+    names.add(d.name, true)
+    records.add(d)
   }
 }
 
