@@ -154,6 +154,14 @@ pub func tyErrorHostString(): Type {
   TyError(diag = DiagId(index = -5))
 }
 
+/// True for the `TyError` of a host result the language leaves unchecked (`tyErrorHost`, `tyErrorHostString`).
+pub func isUncheckedHostResultTy(t: in Type): Bool {
+  match t {
+    case TyError(d) -> d.index == -1 or d.index == -5
+    case _ -> false
+  }
+}
+
 /// The type a member is looked up on: a host `String` result has `String`'s members.
 pub func hostStringReceiverType(t: in Type): Type {
   match t {

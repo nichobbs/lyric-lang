@@ -4863,6 +4863,38 @@ pub func hostSupertypesOfExtern(
   }
 }
 
+/// The direct supertypes of the host type `fqn` as signatures, so a generic one keeps the arguments it is closed with in
+/// terms of `fqn`'s own parameters (`IDictionary`2` names `ICollection`1<KeyValuePair`2<!0,!1>>`).  None when `fqn` is
+/// not in the metadata.
+pub func hostDirectSuperSigs(
+  cachePaths: in List[String],
+  cacheParsed: in List[MdrParsedAssembly],
+  typeIndex: in Map[String, String],
+  pathIndex: in Map[String, String],
+  fqn: in String,
+): Option[List[SigType]] {
+  val asmPath = match declaringAssemblyPath(typeIndex, pathIndex, fqn, "") {
+    case Some(pp) -> pp
+    case None -> return None
+  }
+  val parsed = match loadParsedAssemblyCached(cachePaths, cacheParsed, asmPath) {
+    case Some(pa) -> pa
+    case None -> return None
+  }
+  val typeRow = findTypeDefByFqn(parsed.img, parsed.layout, parsed.th, fqn)
+  if typeRow < 0 {
+    return None
+  }
+  val sigs: List[SigType] = newList()
+  for tok in directSuperTokens(parsed.img, parsed.layout, parsed.th, typeRow) {
+    match parentSigOfToken(parsed.img, parsed.layout, parsed.th, tok) {
+      case Some(sig) -> sigs.add(sig)
+      case None -> return None
+    }
+  }
+  Some(value = sigs)
+}
+
 /// A supertype and the path of the assembly that declares it.  The type index holds public types only, so a
 /// non-public supertype (an internal interface of the assembly being walked) is found in the assembly whose type
 /// referenced it, not through the index.

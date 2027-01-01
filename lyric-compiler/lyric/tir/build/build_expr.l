@@ -660,8 +660,27 @@ func hostMemberNameOf(env: in BuildEnv, e: in Expr): Option[String] {
       }
       match exprTy(env.ctx, r.nodeId) {
         case Ok(t) -> match t { case TExtern(h) -> Some(value = h.name + "." + name); case _ -> None }
-        case Err(_) -> hostMemberNameOf(env, r)
+        // A local bound to such a result (`val env = p.Environment`) holds the host type the member gave it.
+        case Err(_) -> match localHostType(env, r) {
+          case Some(h) -> Some(value = h.name + "." + name)
+          case None -> hostMemberNameOf(env, r)
+        }
       }
+    }
+    case _ -> None
+  }
+}
+
+/// The host type of the local `e` names, if it names one of a host type.
+func localHostType(env: in BuildEnv, e: in Expr): Option[HostTypeRef] {
+  match e.kind {
+    case EPath(p) -> if p.segments.count == 1 {
+      match lookupLocal(env, p.segments[0]) {
+        case Some(d) -> match d.ty { case TExtern(h) -> Some(value = h); case _ -> None }
+        case None -> None
+      }
+    } else {
+      None
     }
     case _ -> None
   }
@@ -2284,7 +2303,7 @@ func openHoleTy(env: in BuildEnv, e: in Expr): Option[Ty] {
 /// `chunk.length` on a host byte array is an array read.
 func isUncheckedHostValue(env: in BuildEnv, x: in Expr): Bool {
   val unchecked = match mapGet(env.ctx.tbl.exprTypes, x.nodeId) {
-    case Some(t) -> match t { case TyError(d) -> d.index == -1 or d.index == -5; case _ -> false }
+    case Some(t) -> isUncheckedHostResultTy(t)
     case None -> false
   }
   if not unchecked {
@@ -7935,7 +7954,13 @@ func buildExternCallAt(
     // The host's string is the language's `String`, so a `String` value is its own receiver.
     // A value of the host's string class (`JString.valueOf(s)`, typed at its `extern type`) is its own receiver too.
     val receiverIsHostString = match rt.ty { case TExtern(h) -> isHostStringName(h.name); case _ -> false }
-    val want = if receiverIsHostString {
+    // A value of an `extern type` that spells its instantiation is the open type's structured form (no arity
+    // suffix), so it is that type for a member read under the suffixed name.
+    val receiverIsOwner = match rt.ty {
+      case TExtern(h) -> tyEq(TExtern(host = hostWithArity(h)), TExtern(host = owner))
+      case _ -> false
+    }
+    val want = if receiverIsHostString or receiverIsOwner {
       rt.ty
     } else if isHostStringName(site.hostType) {
       TPrim(kind = TPString)

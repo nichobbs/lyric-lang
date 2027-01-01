@@ -309,6 +309,9 @@ pub interface ExternIterResolver {
   func resolveIsAbstract(clrName: in String): Option[Bool]
 }
 
+/// The host name an array, pointer or by-reference type has as an `EIEHost` (an array applies it to its element).
+pub val hostArrayElemName: String = "an array, pointer or by-reference type"
+
 /// One overload of a host member: whether it is static, its parameter types
 /// (host types as `ExternIterElem`s; a by-reference, pointer or array type is
 /// the host name "an array, pointer or by-reference type", which matches no

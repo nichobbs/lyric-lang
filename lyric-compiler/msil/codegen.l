@@ -14372,7 +14372,10 @@ func hostCallPlanResolverMsil(cctx: in CodegenCtx): (HostCallQuery) -> Option[Ho
 func hostCallPlanMsil(cctx: in CodegenCtx, q: in HostCallQuery): Option[HostCallPlan] {
   ensureMetadataIndex(cctx)
   if (q.kind == 1 or q.kind == 2 or q.kind == 3 or q.kind == 8 or q.kind == 9) and q.ownerArgs.count > 0 {
-    return hostGenericMemberPlanMsil(cctx, q, q.ownerArgs)
+    return match hostGenericMemberPlanMsil(cctx, q, q.ownerArgs) {
+      case Some(p) -> Some(value = p)
+      case None -> hostGenericInheritedPlanMsil(cctx, q, q.ownerArgs)
+    }
   }
   if q.kind == 7 {
     return hostStaticReadPlanMsil(cctx, q)
@@ -14532,8 +14535,88 @@ func closeOwnerTypeVarsMsil(t: in MsilType, targs: in List[MsilType]): Option[Ms
       case Some(x) -> Some(value = MArray(elemTy = x))
       case None -> None
     }
+    case MGenericInst(code, head, args) -> match closeAllOwnerTypeVarsMsil(args, targs) {
+      case Some(closed) -> Some(
+        value = MGenericInst(
+          typeRefCode = code,
+          headFqn = head,
+          typeArgs = closed
+        )
+      )
+      case None -> None
+    }
+    case MValueTypeGenericInst(code, head, args) -> match closeAllOwnerTypeVarsMsil(args, targs) {
+      case Some(closed) -> Some(
+        value = MValueTypeGenericInst(
+          typeRefCode = code,
+          headFqn = head,
+          typeArgs = closed
+        )
+      )
+      case None -> None
+    }
     case _ -> if mentionsOwnerTypeVarMsil(t) { None } else { Some(value = t) }
   }
+}
+
+func closeAllOwnerTypeVarsMsil(args: in List[MsilType], targs: in List[MsilType]): Option[List[MsilType]] {
+  val closed: List[MsilType] = newList()
+  for a in args {
+    match closeOwnerTypeVarsMsil(a, targs) {
+      case Some(t) -> closed.add(t)
+      case None -> return None
+    }
+  }
+  Some(value = closed)
+}
+
+/// An instance member a generic host interface takes from a generic base interface (`IDictionary`2`'s `Count`, declared
+/// on `ICollection`1<KeyValuePair`2<K, V>>`): the member is planned on the base closed with `targs`.  A class reaches its
+/// inherited members through `hostGenericMemberPlanMsil` already.
+func hostGenericInheritedPlanMsil(
+  cctx: in CodegenCtx, q: in HostCallQuery, targs: in List[MsilType]
+): Option[HostCallPlan] {
+  if q.kind != 1 and q.kind != 3 {
+    return None
+  }
+  val supers = match Mdr.hostDirectSuperSigs(cctx.metadataParsedPaths, cctx.metadataParsedAssemblies, cctx.metadataTypeIndex, cctx.metadataPathIndex, q.clrFqn) {
+    case Some(sigs) -> sigs
+    case None -> return None
+  }
+  for sig in supers {
+    match sig {
+      // A generic type's non-generic base (`Task`1<T>`'s `Task`): the member is planned as any member of that class is.
+      case Mdr.STNamed(fqn, _) -> {
+        val noArgs: List[MsilType] = newList()
+        val planned = hostCallPlanMsil(cctx, q.copy(clrFqn = fqn, ownerArgs = noArgs))
+        if isSome(planned) {
+          return planned
+        }
+      }
+      case Mdr.STNamedGenericInst(fqn, _, args) -> {
+        val closed: List[MsilType] = newList()
+        for a in args {
+          match genericMemberSigToMsil(cctx, a) {
+            case Some(open) -> match closeOwnerTypeVarsMsil(open, targs) {
+              case Some(t) -> closed.add(t)
+              case None -> return None
+            }
+            case None -> return None
+          }
+        }
+        val baseQuery = q.copy(clrFqn = fqn, ownerArgs = closed)
+        val planned = match hostGenericMemberPlanMsil(cctx, baseQuery, closed) {
+          case Some(p) -> Some(value = p)
+          case None -> hostGenericInheritedPlanMsil(cctx, baseQuery, closed)
+        }
+        if isSome(planned) {
+          return planned
+        }
+      }
+      case _ -> ()
+    }
+  }
+  None
 }
 
 /// The plan of a call of an instance member (a method, a property getter, a public field) of a closed generic host type: the member is
