@@ -15,7 +15,8 @@ import Std.Path as Path
 import Std.File as File
 import Std.Zip as Zip
 import Lyric.Tir.Build as TirBuild
-import Lyric.Tir.{TSymEntry, TFnDecl, TImplDecl, TPackage}
+import Lyric.Tir.{TSymEntry, TFnDecl, TImplDecl, TPackage, TExpr, moduleValAsFn, wireMemberAsFn}
+import Lyric.Tir.Walk.{walkExpr, newWalker}
 import Lyric.Tir.Mono as TirMono
 import Lyric.Tir.Mono.{instancesPackageName}
 import Lyric.Symbols
@@ -736,7 +737,7 @@ record JvmRestoredSigs {
 }
 
 /// The cross-package call registry code generation links through, with the signatures of the typed IR (`headers`).
-/// Each file is registered as parsed, in the order the placeholder registry was (the first registration of a key
+/// Each file is registered as parsed, the entry file and the bundled packages in turn (the first registration of a key
 /// wins): the user's, each stdlib and project file, the restored packages.  Then each compiled file as the middle end
 /// left it adds what it synthesised (derived, woven and per-value names), and the impls whose interface another file
 /// declares are filled in.  A package the build does not compile has no typed IR; nothing calls it, so its signatures
@@ -786,157 +787,25 @@ func typedJvmRegistry(
   registry
 }
 
-// Import-aware view of the cross-package registry for one file: bare-name
-// keys are re-pointed at the packages the file actually imports (its own
-// package winning last), instead of the global first-registration winner.
-// Two bundled packages exporting the same short name (`Std.Process` and
-// `Std.ProcessCapture` both export `runCapture`) otherwise mis-resolve every
-// unqualified call in every file to whichever package registered first —
-// the #2535 collision class.  Qualified (`owner/name`) and instance
-// (`class#method`) keys are copied unchanged.
-pub func importAwareRegistry(
-  file: in SourceFile,
-  registry: in Map[String, JvmFuncSig],
-  restoredWholeImports: in Map[String, List[String]],
-): Map[String, JvmFuncSig] {
-  // The bare names the file may use, in the checker's order (docs/01 §9.2,
-  // D141), lowest priority first so a later pass wins: the packages its
-  // whole imports reach transitively, then its whole imports and the names
-  // its selective imports list, then its own package.  An aliased import
-  // re-points nothing; its names are written qualified.
-  val wholeDotted: List[String] = newList()
-  val wholeOwners: List[String] = newList()
-  val selectedOwners: List[String] = newList()
-  val selectedNames: Map[String, Bool] = newMap()
-  var ii = 0
-  while ii < file.imports.count {
-    val imp = file.imports[ii]
-    if not imp.isExtern {
-      val owner = pkgJvmOwner(imp.path)
-      match imp.selector {
-        case Some(sel) -> {
-          val items: List[ImportItem] = match sel {
-            case ISSingle(item) -> {
-              val one: List[ImportItem] = newList()
-              one.add(item)
-              one
-            }
-            case ISGroup(group) -> group
-          }
-          for item in items {
-            if not selectedOwners.contains(owner) {
-              selectedOwners.add(owner)
-            }
-            val key = owner + "|" + item.name
-            if not selectedNames.containsKey(key) {
-              selectedNames.add(key, true)
-            }
-          }
-        }
-        case None -> match imp.asAlias {
-          case Some(_) -> ()
-          case None -> {
-            wholeDotted.add(dottedPath(imp.path))
-            wholeOwners.add(owner)
-          }
-        }
-      }
-    }
-    ii = ii + 1
+// The fatal report for a bundled package the program calls whose compilation
+// panicked.  Diagnostic code registry: J001-J003 are emitted directly in this
+// file; J004 lives in `codegen/05_stmts.l` (`lowerTryCatchExpr`) and J005 in
+// `codegen/04_calls.l` (`lowerAutoFfiConstructorCall`); check both before
+// reusing the next number (#3322).  A panic already carrying its own
+// `error[J00N]:` code is passed through untouched (#3311).
+func reportReferencedFailureJvm(sink: in DiagSink, pkgName: in String, message: in String): Unit {
+  val failure = if message.startsWith("error[J0") {
+    message
+  } else {
+    "error[J002]: JVM codegen failed for referenced package '" + pkgName + "': " + message
   }
-  val overlay: Map[String, JvmFuncSig] = newMap()
-  for k in mapKeys(registry) {
-    match mapGet(registry, k) {
-      case Some(sig) -> overlay.add(k, sig)
-      case None -> ()
-    }
-  }
-  val transitive = transitiveImportPathsJvm(restoredWholeImports, wholeDotted)
-  if transitive.length > 0 {
-    for tp in Str.split(transitive, ",") {
-      if not wholeOwners.contains(tp) {
-        overlayOwnerNamesJvm(overlay, registry, tp, selectedNames, false, false)
-      }
-    }
-  }
-  for sel in selectedOwners {
-    if not wholeOwners.contains(sel) {
-      overlayOwnerNamesJvm(overlay, registry, sel, selectedNames, true, false)
-    }
-  }
-  for w in wholeOwners {
-    overlayOwnerNamesJvm(overlay, registry, w, selectedNames, false, false)
-  }
-  // Own package last, so in-file definitions win over any import.
-  overlayOwnerNamesJvm(overlay, registry, pkgJvmOwner(file.packageDecl.path), selectedNames, false, true)
-  overlay
-}
-
-// Whether `owner`'s bare key `bare` names a package-private declaration,
-// which no other package may call bare: `name@<arity>` when that overload is
-// private, `name` or `enumcase:<Case>` when no declaration of the name is
-// exported (markers written by `collectFileSigs`).
-func isPackagePrivateKeyJvm(registry: in Map[String, JvmFuncSig], owner: in String, bare: in String): Bool {
-  if Str.indexOfRaw(bare, "@") > 0 {
-    return registry.containsKey(owner + "/~private~" + bare)
-  }
-  registry.containsKey(owner + "/~privname~" + bare) and not registry.containsKey(owner + "/~public~" + bare)
-}
-
-// Whether the bare registry key `bare` of `owner` names something a
-// selective import of `owner` lists: a function (`name`, `name@<arity>`), a
-// `val:`-style prefixed name, or a case (`enumcase:<Case>`) listed itself or
-// through its enum (the declaring class `sig.owner` names it).
-func selectedBareKeyJvm(
-  owner: in String, bare: in String, sig: in JvmFuncSig, selectedNames: in Map[String, Bool]
-): Bool {
-  val colon = Str.indexOfRaw(bare, ":")
-  val unprefixed = if colon >= 0 { bare.substring(colon + 1, bare.length - colon - 1) } else { bare }
-  val at = Str.indexOfRaw(unprefixed, "@")
-  val name = if at > 0 { unprefixed.substring(0, at) } else { unprefixed }
-  if selectedNames.containsKey(owner + "|" + name) {
-    return true
-  }
-  if Str.startsWith(bare, "enumty:") {
-    val dot = Str.indexOfRaw(unprefixed, ".")
-    return dot > 0 and selectedNames.containsKey(owner + "|" + unprefixed.substring(0, dot))
-  }
-  if Str.startsWith(bare, "enumcase:") {
-    val slash = Str.lastIndexOfRaw(sig.owner, "/")
-    val enumName = if slash >= 0 { sig.owner.substring(slash + 1, sig.owner.length - slash - 1) } else { sig.owner }
-    return selectedNames.containsKey(owner + "|" + enumName)
-  }
-  false
-}
-
-// Re-point the bare keys of `owner`'s functions (`name`, `name@<arity>`) in
-// `overlay` at `owner`'s declarations; with `onlySelected`, only the names
-// `selectedNames` lists for it (`<owner>|<name>`).
-func overlayOwnerNamesJvm(
-  overlay: in Map[String, JvmFuncSig],
-  registry: in Map[String, JvmFuncSig],
-  owner: in String,
-  selectedNames: in Map[String, Bool],
-  onlySelected: in Bool,
-  isOwnPackage: in Bool,
-): Unit {
-  val pfx = owner + "/"
-  for k2 in mapKeys(registry) {
-    if Str.startsWith(k2, pfx) {
-      val bare = k2.substring(pfx.length, k2.length - pfx.length)
-      if bare.length > 0 and not Str.startsWith(bare, "~") and not Str.contains(bare, "/") and not Str.contains(bare, "#") and (not Str.contains(bare, ".") or Str.startsWith(bare, "enumty:")) and (isOwnPackage or not isPackagePrivateKeyJvm(registry, owner, bare)) {
-        match mapGet(registry, k2) {
-          case Some(sig2) -> {
-            if not onlySelected or selectedBareKeyJvm(owner, bare, sig2, selectedNames) {
-              overlay.remove(bare)
-              overlay.add(bare, sig2)
-            }
-          }
-          case None -> ()
-        }
-      }
-    }
-  }
+  jvmBuildReport(
+    sink,
+    DiagError,
+    failure,
+    "  this package's functions are called by the program, so it must compile; " +
+      "the failure above names the symbol or construct the JVM backend could not lower"
+  )
 }
 
 // True when `acc` already carries a `BuiltClass` named `name` — used to
@@ -971,7 +840,7 @@ func snapshotKeySet[V](m: in Map[String, V]): Map[String, Bool] {
 // package's signature registration contributed when its codegen
 // subsequently panics and the package is skipped as unreached (J003):
 // without this, the entries survive and a LATER bundled package's
-// `importAwareRegistry` lookup can still resolve a bare call into a class
+// lookup could still resolve a call into a class
 // that was never written to the JAR, producing a runtime
 // `NoClassDefFoundError`/`NoSuchMethodError` on an otherwise-successful
 // build (#6766).  Every one of `collectAspectWovenSigs` /
@@ -1083,7 +952,6 @@ record BundledMid {
   file: SourceFile
   census: TirLower.TirCensus
   tirName: String
-  reachable: Bool
 }
 
 /// The TIR every package of the bundle is lowered from (docs/70 phase 4b, D930, D990), by package name: the built TIR of
@@ -1482,54 +1350,6 @@ func codegenPackageInto(
   }
 }
 
-// ── Call-reachability (J1 B-6) ────────────────────────────────────────────
-//
-// The bundle list (`toBundle`) follows the *import* graph, which over-
-// approximates the bytecode actually reached: a package can be imported only
-// for its types (or be a dead import, like `Std.Testing`'s `import Std.File`)
-// while none of its functions are ever invoked.  A codegen failure in such an
-// import-only package must not fail the build — its bytecode is never reached.
-//
-// Reachability is computed at *function* granularity (matching the JVM's lazy
-// per-method linking): a function is reachable when it is called transitively
-// from one of the user package's own functions (the program entry points).  We
-// resolve each call site to the callee's canonical registry key (`owner/name`)
-// using the same two-stage lookup the codegen uses.  A call whose target is not
-// in the registry (an extern / auto-FFI call such as a kernel shim's
-// `lyric.stdlib.jvm.FileHost.fileExists`) resolves to nothing, so it cannot
-// drag a package in via a colliding short name.  A bundled package is then
-// "referenced" iff it declares at least one reachable function; only those are
-// fatal-on-codegen-failure.  A package whose functions are all unreachable —
-// dead imports, type-only imports, or sibling functions never invoked — is
-// skipped (advisory) if its codegen fails, because the JAR never links them.
-// Canonical registry key (`owner/name`) a call target resolves to, or "" when
-// the callee is not a registered Lyric function (extern / auto-FFI / unresolved).
-// Mirrors `lowerCall`'s two-stage lookup.  Kept flat (no nested option match)
-// to dodge the stage-0 bootstrap emitter's `Map[_, record]` value-threading gap.
-func registryKeyOf(registry: in Map[String, JvmFuncSig], key: in String): String {
-  match mapGet(registry, key) {
-    case Some(sig) -> sig.owner + "/" + lastSegOfKey(key)
-    case None -> ""
-  }
-}
-
-// The substring of a registry key after the last "/", i.e. the function name.
-func lastSegOfKey(key: in String): String {
-  var lastSlash = -1
-  var i = 0
-  while i < key.length {
-    if key[i] == '/' {
-      lastSlash = i
-    }
-    i = i + 1
-  }
-  if lastSlash < 0 {
-    key
-  } else {
-    key.substring(lastSlash + 1, key.length - lastSlash - 1)
-  }
-}
-
 // A package's JVM-internal owner name (segments joined with "/"), matching
 // `Jvm.Codegen.segmentsToJvmPath` so it agrees with `JvmFuncSig.owner`.
 func pkgJvmOwner(path: in ModulePath): String {
@@ -1550,220 +1370,163 @@ func ownerOfSegments(segments: in List[String], upTo: in Int): String {
   acc
 }
 
-// Resolve a call target expression `fn` to the callee's canonical registry key
-// (`owner/name`), or "" when it is not a registered Lyric function.
-func resolveCallKey(fn: in Expr, registry: in Map[String, JvmFuncSig]): String {
-  // Peel ETypeApp so explicit generic calls (foo[T](…)) resolve via their inner
-  // path rather than falling through to `case _ -> ""` (#2780).
-  val inner = match fn.kind { case ETypeApp(f, _) -> f; case _ -> fn }
-  match inner.kind {
-    case EPath(path) -> {
-      if path.segments.count == 0 {
-        ""
-      } else if path.segments.count > 1 {
-        // Qualified call: only the explicit-owner key counts.  A qkey absent
-        // from the registry is an extern / non-Lyric FQN, so we do *not* fall
-        // back to the bare name (which could mis-resolve a colliding short name
-        // such as a kernel shim's `fileExists`).
-        val funcName = path.segments[path.segments.count - 1]
-        val owner = ownerOfSegments(path.segments, path.segments.count - 1)
-        registryKeyOf(registry, owner + "/" + funcName)
-      } else {
-        registryKeyOf(registry, path.segments[0])
-      }
-    }
-    case EMember(recv, memberName) -> {
-      match recv.kind {
-        case EPath(rpath) -> registryKeyOf(
-          registry,
-          ownerOfSegments(rpath.segments, rpath.segments.count) + "/" + memberName
-        )
-        case _ -> ""
-      }
-    }
-    case _ -> ""
+// ── Which bundled packages the program calls (J1 B-6, #2664; #9161) ───────
+// A codegen failure in a bundled package is fatal when the program can run its
+// code, and skipped (J003) when it cannot: the JVM links per method, so a
+// function nothing calls (`Std.Hash.sha512OfFile` pulling in `Std.FileHost`
+// when only `sha512OfBytes` is called) never loads its callee package.  The
+// edges are the symbols the checker resolved, read from the typed IR: this pass
+// looks no name up.
+/// What a walk of typed bodies still has to visit.
+record JvmReach {
+  interner: DefPathInterner
+  bodies: Map[Int, List[TExpr]]
+  implMembers: Map[Int, List[SymbolId]]
+  wires: Map[String, List[SymbolId]]
+  seen: Map[Int, Bool]
+  work: List[SymbolId]
+  packages: Map[String, Bool]
+}
+
+func reachSymbolJvm(r: in JvmReach, sym: in SymbolId): Unit {
+  if not r.seen.containsKey(sym.id) {
+    r.seen.add(sym.id, true)
+    r.work.add(sym)
   }
 }
 
-// Walk `e`, resolving every call site's owner package into `acc` and recursing.
-func collectExprNames(e: in Expr, acc: in List[String], registry: in Map[String, JvmFuncSig]): Unit {
+func reachNodeJvm(r: in JvmReach, e: in TExpr): TExpr {
   match e.kind {
-    case EInterpolated(segs) -> {
-      var i = 0
-      while i < segs.count {
-        match segs[i] {
-          case ISExpr(ex) -> collectExprNames(ex, acc, registry)
-          case ISText(_, _) -> ()
-        }
-        i = i + 1
-      }
-    }
-    case EParen(inner) -> collectExprNames(inner, acc, registry)
-    case ETuple(exprs) -> collectExprListNames(exprs, acc, registry)
-    case EList(exprs) -> collectExprListNames(exprs, acc, registry)
-    case EIf(cond, thenB, elseB, _) -> {
-      collectExprNames(cond, acc, registry)
-      collectExprOrBlockNames(thenB, acc, registry)
-      match elseB {
-        case Some(eb) -> collectExprOrBlockNames(eb, acc, registry)
-        case None -> ()
-      }
-    }
-    case EMatch(scrut, arms) -> {
-      collectExprNames(scrut, acc, registry)
-      var i = 0
-      while i < arms.count {
-        match arms[i].guard {
-          case Some(g) -> collectExprNames(g, acc, registry)
+    case XGlobal(sym, _) -> reachSymbolJvm(r, sym)
+    case XCall(callee, _) -> match callee {
+      case Direct(sym, _) -> reachSymbolJvm(r, sym)
+      case Interface(iface, _, method, _) -> {
+        reachSymbolJvm(r, method)
+        match mapGet(r.implMembers, iface.id) {
+          case Some(ms) -> {
+            for m in ms {
+              reachSymbolJvm(r, m)
+            }
+          }
           case None -> ()
         }
-        collectExprOrBlockNames(arms[i].body, acc, registry)
-        i = i + 1
       }
-    }
-    case EAwait(inner) -> collectExprNames(inner, acc, registry)
-    case EYield(inner) -> collectExprNames(inner, acc, registry)
-    case ESpawn(inner) -> collectExprNames(inner, acc, registry)
-    case ETry(inner) -> collectExprNames(inner, acc, registry)
-    case EOld(inner) -> collectExprNames(inner, acc, registry)
-    case ELambda(_, body) -> collectBlockNames(body, acc, registry)
-    case ECall(fn, args) -> {
-      val callKey = resolveCallKey(fn, registry)
-      if callKey.length > 0 {
-        acc.add(callKey)
-      }
-      collectExprNames(fn, acc, registry)
-      var i = 0
-      while i < args.count {
-        match args[i] {
-          case CANamed(_, value, _) -> collectExprNames(value, acc, registry)
-          case CAPositional(ex) -> collectExprNames(ex, acc, registry)
-        }
-        i = i + 1
-      }
-    }
-    case ETypeApp(fn, _) -> collectExprNames(fn, acc, registry)
-    case EIndex(receiver, indices) -> {
-      collectExprNames(receiver, acc, registry)
-      collectExprListNames(indices, acc, registry)
-    }
-    case EMember(recv, _) -> collectExprNames(recv, acc, registry)
-    case EPropagate(inner) -> collectExprNames(inner, acc, registry)
-    case EPrefix(_, operand) -> collectExprNames(operand, acc, registry)
-    case EBinop(_, lhs, rhs) -> {
-      collectExprNames(lhs, acc, registry)
-      collectExprNames(rhs, acc, registry)
-    }
-    case EAssign(target, _, value) -> {
-      collectExprNames(target, acc, registry)
-      collectExprNames(value, acc, registry)
-    }
-    case EBlock(block) -> collectBlockNames(block, acc, registry)
-    case EUnsafe(block) -> collectBlockNames(block, acc, registry)
-    case _ -> ()
-  }
-}
-
-func collectExprListNames(exprs: in List[Expr], acc: in List[String], registry: in Map[String, JvmFuncSig]): Unit {
-  var i = 0
-  while i < exprs.count {
-    collectExprNames(exprs[i], acc, registry)
-    i = i + 1
-  }
-}
-
-func collectExprOrBlockNames(eob: in ExprOrBlock, acc: in List[String], registry: in Map[String, JvmFuncSig]): Unit {
-  match eob {
-    case EOBExpr(ex) -> collectExprNames(ex, acc, registry)
-    case EOBBlock(b) -> collectBlockNames(b, acc, registry)
-  }
-}
-
-func collectStmtNames(s: in Statement, acc: in List[String], registry: in Map[String, JvmFuncSig]): Unit {
-  match s.kind {
-    case SLocal(binding) -> {
-      match binding {
-        case LBVal(_, _, init) -> collectExprNames(init, acc, registry)
-        case LBLet(_, _, init) -> collectExprNames(init, acc, registry)
-        case LBVar(_, _, init) -> {
-          match init {
-            case Some(ie) -> collectExprNames(ie, acc, registry)
-            case None -> ()
+      case Intrinsic(op) -> match op {
+        case IoWire(owner, _) -> match mapGet(r.wires, owner) {
+          case Some(ms) -> {
+            for m in ms {
+              reachSymbolJvm(r, m)
+            }
           }
+          case None -> ()
         }
-      }
-    }
-    case SAssign(target, _, value) -> {
-      collectExprNames(target, acc, registry)
-      collectExprNames(value, acc, registry)
-    }
-    case SReturn(value) -> match value { case Some(v) -> collectExprNames(v, acc, registry); case None -> () }
-    case SThrow(ex) -> collectExprNames(ex, acc, registry)
-    case STry(body, catches, finally_) -> {
-      collectBlockNames(body, acc, registry)
-      var i = 0
-      while i < catches.count {
-        collectBlockNames(catches[i].body, acc, registry)
-        i = i + 1
-      }
-      match finally_ {
-        case Some(fb) -> collectBlockNames(fb, acc, registry)
-        case None -> ()
-      }
-    }
-    case SDefer(body) -> collectBlockNames(body, acc, registry)
-    case SScope(_, body) -> collectBlockNames(body, acc, registry)
-    case SFor(_, _, iter, body) -> {
-      collectExprNames(iter, acc, registry)
-      collectBlockNames(body, acc, registry)
-    }
-    case SWhile(_, cond, body) -> {
-      collectExprNames(cond, acc, registry)
-      collectBlockNames(body, acc, registry)
-    }
-    case SLoop(_, body) -> collectBlockNames(body, acc, registry)
-    case SInvariant(ex) -> collectExprNames(ex, acc, registry)
-    case SExpr(ex) -> collectExprNames(ex, acc, registry)
-    case SRule(lhs, rhs) -> {
-      collectExprNames(lhs, acc, registry)
-      collectExprNames(rhs, acc, registry)
-    }
-    case SItem(it) -> match it.kind {
-      // A nested function's body calls count toward the enclosing function for
-      // reachability (the JVM lowers them into the same class either way).
-      case IFunc(decl) -> match decl.body {
-        case Some(fb) -> match fb {
-          case FBExpr(ex) -> collectExprNames(ex, acc, registry)
-          case FBBlock(b) -> collectBlockNames(b, acc, registry)
-        }
-        case None -> ()
+        case _ -> ()
       }
       case _ -> ()
     }
     case _ -> ()
   }
+  e
 }
 
-func collectBlockNames(b: in Block, acc: in List[String], registry: in Map[String, JvmFuncSig]): Unit {
-  var i = 0
-  while i < b.statements.count {
-    collectStmtNames(b.statements[i], acc, registry)
-    i = i + 1
-  }
-}
-
-// Canonical registry keys (`owner/name`) of every Lyric function `decl`'s
-// body calls.
-func collectFuncCallKeys(decl: in FunctionDecl, registry: in Map[String, JvmFuncSig]): List[String] {
-  val acc: List[String] = newList()
-  match decl.body {
-    case Some(fb) -> match fb {
-      case FBExpr(ex) -> collectExprNames(ex, acc, registry)
-      case FBBlock(b) -> collectBlockNames(b, acc, registry)
+/// The packages of every declaration reached from the functions, values and
+/// wires of `roots` (the program's own packages).
+func reachedPackagesJvm(
+  interner: in DefPathInterner,
+  builds: in List[TirBuild.PackageBuild],
+  roots: in Map[String, Bool],
+): Map[String, Bool] {
+  val r = JvmReach(
+    interner = interner,
+    bodies = newMap(),
+    implMembers = newMap(),
+    wires = newMap(),
+    seen = newMap(),
+    work = newList(),
+    packages = newMap()
+  )
+  for pb in builds {
+    val isRoot = roots.containsKey(pb.pkg.name)
+    val decls: List[TFnDecl] = newList()
+    for f in pb.pkg.funcs {
+      decls.add(f)
     }
-    case None -> ()
+    for v in pb.pkg.vals {
+      decls.add(moduleValAsFn(v))
+    }
+    for w in pb.pkg.wires {
+      val members: List[SymbolId] = newList()
+      for m in w.members {
+        members.add(m.sym)
+        decls.add(wireMemberAsFn(m))
+      }
+      r.wires.add(pb.pkg.name + "::" + w.name, members)
+    }
+    for d in decls {
+      val exprs: List[TExpr] = newList()
+      match d.body {
+        case Some(b) -> exprs.add(b)
+        case None -> ()
+      }
+      for c in d.preconds {
+        exprs.add(c)
+      }
+      for c in d.postconds {
+        exprs.add(c)
+      }
+      match d.barrier {
+        case Some(b) -> exprs.add(b)
+        case None -> ()
+      }
+      r.bodies.add(d.sym.id, exprs)
+      if isRoot {
+        reachSymbolJvm(r, d.sym)
+      }
+    }
+    for im in pb.pkg.impls {
+      match mapGet(r.implMembers, im.iface.id) {
+        case Some(ms) -> {
+          for m in im.members {
+            ms.add(m)
+          }
+        }
+        case None -> {
+          val ms: List[SymbolId] = newList()
+          for m in im.members {
+            ms.add(m)
+          }
+          r.implMembers.add(im.iface.id, ms)
+        }
+      }
+    }
   }
-  acc
+  val walker = newWalker(pre = { e: TExpr -> None }, post = { e: TExpr -> reachNodeJvm(r, e) })
+  var i = 0
+  while i < r.work.count {
+    val sym = r.work[i]
+    i = i + 1
+    match defPathKeyOf(r.interner, sym) {
+      case Some(key) -> {
+        val sep = Str.indexOfRaw(key, "::")
+        if sep > 0 {
+          val pkg = key.substring(0, sep)
+          if not r.packages.containsKey(pkg) {
+            r.packages.add(pkg, true)
+          }
+        }
+      }
+      case None -> ()
+    }
+    match mapGet(r.bodies, sym.id) {
+      case Some(exprs) -> {
+        for e in exprs {
+          val _ = walkExpr(walker, e)
+        }
+      }
+      case None -> ()
+    }
+  }
+  r.packages
 }
 
 // Back-compat forwarder: no feature flags, so no `@cfg` erasure runs.  Callers
@@ -2419,7 +2182,7 @@ func jvmProjectFrontEnd(
       // pre-existing call inside the WINNING file itself — hit
       // `NoSuchMethodError` at runtime for whichever file lost the race.
       // Merge every same-package file's items/imports into ONE `SourceFile`
-      // so the reachability walk and codegen both see the package's full,
+      // so the middle end and codegen both see the package's full,
       // combined surface.
       match mapGet(stdlibByPkg, pn) {
         case Some(existing) -> {
@@ -2960,36 +2723,7 @@ pub func compileProjectToJarBundledWithRestored(
   val projDepDefaults = fe.restoredIfaces
   setRestoredJvmLinks(projDepDefaults.ifaces)
 
-  // The whole imports of each restored package, whose source declares none: the call registry follows them as a
-  // consumer's whole import does (docs/01 §9.2, D141).
-  val restoredWholeImports: Map[String, List[String]] = newMap()
-  for art in projArtifacts {
-    val names = pipeRestoredWholeImportNames(art.source, art.wholeImports)
-    match mapGet(restoredWholeImports, art.packageName) {
-      case Some(lst) -> {
-        for n in names {
-          if not lst.contains(n) {
-            lst.add(n)
-          }
-        }
-      }
-      case None -> restoredWholeImports.add(art.packageName, names)
-    }
-  }
-
-  // Build the cross-package call registry across the user file and *every*
-  // stdlib file (resolution is cheap and harmless for packages we don't bundle).
-  // This pass runs before the middle end, so its signatures are placeholders:
-  // the call-reachability walk below reads only keys and owners, and
-  // `typedRegistry` replaces it for code generation.
-  val registry: Map[String, JvmFuncSig] = newMap()
-  collectFileSigs(userFile, registry)
   val caseReg: Map[String, List[JvmCaseField]] = newMap()
-  var ri = 0
-  while ri < stdlibFiles.count {
-    collectFileSigs(stdlibFiles[ri], registry)
-    ri = ri + 1
-  }
 
   // ── Restored-dependency registration (#3094) ──────────────────────────
   // See `compileProjectToJarBundledWithRestored`'s doc comment for the full
@@ -3009,7 +2743,6 @@ pub func compileProjectToJarBundledWithRestored(
   var rai = 0
   while rai < projArtifacts.count {
     val synArt = projArtifacts[rai]
-    collectFileSigs(synArt.source, registry)
     if not restoredJarPathsSeen.containsKey(synArt.dllPath) {
       restoredJarPathsSeen.add(synArt.dllPath, true)
       if synArt.shipped {
@@ -3020,178 +2753,9 @@ pub func compileProjectToJarBundledWithRestored(
     }
     rai = rai + 1
   }
-  // After every restored package is registered: a head-only restored impl
-  // of an interface another restored package declares copies that
-  // interface's methods, whichever registered first (#8667).
-  for synArt in projArtifacts {
-    registerHeadOnlyImplsJvm(synArt.source, registry)
-  }
-
-  // An impl of an interface another package declares has that interface's default
-  // methods on its type, for the user's package and every source package of the
-  // bundle (#9428); every file is registered by now.
-  registerHeadOnlyImplsJvm(userFile, registry)
-  var hoi = 0
-  while hoi < stdlibFiles.count {
-    registerHeadOnlyImplsJvm(stdlibFiles[hoi], registry)
-    hoi = hoi + 1
-  }
-
   // Transitive import closure: the stdlib packages whose bytecode must be
   // bundled because the user (directly or indirectly) imports them.
   val toBundle = jvmBundleClosure(fe, projArtifacts)
-
-  // ── Call-reachability fixpoint (J1 B-6, #2664) ──────────────────────────
-  // Build a function-level call graph over the user package plus every bundled
-  // package: each function's canonical key (`owner/name`) maps to the keys of
-  // the functions it calls.  Mark every function in the *user* package as a
-  // root (entry points — `main`, the synthesised `lyric test` runners) and
-  // close the reachable set transitively.  A bundled package is "referenced"
-  // iff at least one of its declared functions is reachable; only those are
-  // fatal-on-codegen-failure.  This matches the JVM's lazy per-method linking:
-  // a never-invoked sibling function (e.g. `Std.Hash.sha512OfFile` pulling in
-  // `Std.FileHost` when only `sha512OfBytes` is called) does not make its
-  // callee package "referenced".
-  val callGraph: Map[String, List[String]] = newMap()
-  val reachableFns: Map[String, Bool] = newMap()
-  val fnWorklist: List[String] = newList()
-
-  // User package: every top-level function is a root.  Aspect `around`
-  // bodies are roots too: the call graph is built on the PRE-weave file,
-  // but the weave inlines each advice body into user-package wrappers,
-  // so its callees (e.g. the `Std.Time.monotonicNanos` calls the
-  // `call.elapsed` instrumentation synthesises, #1298) execute from the
-  // user package.  Without this, a stdlib package used only by woven
-  // advice is bundled but never marked reachable, downgrading its
-  // codegen failure to a silent skip and the build error to a runtime
-  // NoClassDefFoundError.
-  val userOwner = pkgJvmOwner(userFile.packageDecl.path)
-  // Resolve bare call names through an import-aware view of the registry
-  // (`importAwareRegistry` above).  Otherwise a bare name two bundled packages both export (e.g.
-  // `Std.Process` / `Std.ProcessCapture` both exporting `runCapture`,
-  // #2535) can resolve to a different owner here than the call binds to,
-  // marking the wrong package "reachable" and shipping a JAR missing
-  // the class actually invoked at runtime (#6767).
-  val userRegistry = importAwareRegistry(userFile, registry, restoredWholeImports)
-  var gi = 0
-  while gi < userFile.items.count {
-    match userFile.items[gi].kind {
-      case IFunc(decl) -> {
-        val selfKey = userOwner + "/" + decl.name
-        if not callGraph.containsKey(selfKey) {
-          callGraph.add(selfKey, collectFuncCallKeys(decl, userRegistry))
-        }
-        if not reachableFns.containsKey(selfKey) {
-          reachableFns.add(selfKey, true)
-          fnWorklist.add(selfKey)
-        }
-      }
-      case IAspect(aspDecl) -> {
-        match aspDecl.around {
-          case Some(ar) -> {
-            val adviceCallees: List[String] = newList()
-            collectBlockNames(ar.body, adviceCallees, userRegistry)
-            var aci = 0
-            while aci < adviceCallees.count {
-              val callee = adviceCallees[aci]
-              if not reachableFns.containsKey(callee) {
-                reachableFns.add(callee, true)
-                fnWorklist.add(callee)
-              }
-              aci = aci + 1
-            }
-          }
-          case None -> ()
-        }
-      }
-      case _ -> ()
-    }
-    gi = gi + 1
-  }
-  // `call.elapsed` instrumentation calls `Std.Time.monotonicNanos` from
-  // the woven wrappers; the synthesised calls don't exist in the
-  // pre-weave advice bodies, so seed the root explicitly when any
-  // aspect references the field (#1298).
-  if Weaver.weaveNeedsStdTime(userFile) {
-    val monoKey = "Std/Time/monotonicNanos"
-    if registry.containsKey(monoKey) and not reachableFns.containsKey(monoKey) {
-      reachableFns.add(monoKey, true)
-      fnWorklist.add(monoKey)
-    }
-  }
-
-  // Bundled packages: index their functions' outgoing calls (not roots).
-  // Each package gets its OWN import-aware registry view (its own bare-name
-  // resolution can differ from every other package's, and from the user
-  // package's — same rationale as `userRegistry` above, #6767).
-  var bgi = 0
-  while bgi < toBundle.count {
-    val bf = toBundle[bgi]
-    val bOwner = pkgJvmOwner(bf.packageDecl.path)
-    val bfRegistry = importAwareRegistry(bf, registry, restoredWholeImports)
-    var bii = 0
-    while bii < bf.items.count {
-      match bf.items[bii].kind {
-        case IFunc(decl) -> {
-          val selfKey = bOwner + "/" + decl.name
-          if not callGraph.containsKey(selfKey) {
-            callGraph.add(selfKey, collectFuncCallKeys(decl, bfRegistry))
-          }
-        }
-        case _ -> ()
-      }
-      bii = bii + 1
-    }
-    bgi = bgi + 1
-  }
-
-  // Transitive closure over the call graph.
-  var wfi = 0
-  while wfi < fnWorklist.count {
-    val cur = fnWorklist[wfi]
-    wfi = wfi + 1
-    match mapGet(callGraph, cur) {
-      case Some(callees) -> {
-        var ci = 0
-        while ci < callees.count {
-          val callee = callees[ci]
-          if not reachableFns.containsKey(callee) {
-            reachableFns.add(callee, true)
-            fnWorklist.add(callee)
-          }
-          ci = ci + 1
-        }
-      }
-      case None -> ()
-    }
-  }
-
-  // A bundled package is referenced iff one of its functions is reachable.
-  val referencedPkgs: Map[String, Bool] = newMap()
-  var rpi = 0
-  while rpi < toBundle.count {
-    val rf = toBundle[rpi]
-    val rOwner = pkgJvmOwner(rf.packageDecl.path)
-    if not referencedPkgs.containsKey(rOwner) {
-      var rii = 0
-      var anyReachable = false
-      while rii < rf.items.count {
-        match rf.items[rii].kind {
-          case IFunc(decl) -> {
-            if reachableFns.containsKey(rOwner + "/" + decl.name) {
-              anyReachable = true
-            }
-          }
-          case _ -> ()
-        }
-        rii = rii + 1
-      }
-      if anyReachable {
-        referencedPkgs.add(rOwner, true)
-      }
-    }
-    rpi = rpi + 1
-  }
 
   val autoFfi = buildAutoFfiCtx()
   val hostIterIx = newJvmHostIterIndex(autoFfi)
@@ -3432,26 +2996,17 @@ pub func compileProjectToJarBundledWithRestored(
     tirReleaseElided.add(pb.pkg.name, releaseElides(userFile.fileAnnotations))
   }
 
-  // For every bundled package, a codegen failure is **fatal** when the package
-  // is call-reachable — i.e. the program actually invokes one of its functions
-  // — because the resulting JAR would otherwise throw NoSuchMethodError at
-  // runtime instead of failing the build.  The catch surfaces the panic's
-  // message, which names the failing symbol / declaration / construct (e.g.
-  // "Jvm.Codegen: EForall not supported in JVM codegen"), so the build points at
-  // the exact lowering gap.  A package that is imported only for its types (or
-  // dead-imported) and never called is *not* call-reachable: its bytecode is
-  // never invoked, so a codegen failure for it is skipped silently.  Bundled
-  // packages pass `reportTcAdvisories = false`: their advisory type-check noise
-  // (the self-hosted checker lacks full builtin coverage) is suppressed so a
-  // successful build does not print self-hosted-coverage-gap noise from
-  // unrelated stdlib code.  Real errors still surface — referenced-package
-  // codegen panics are echoed via the fatal J002 path below.
+  // Bundled packages pass `reportTcAdvisories = false`: their advisory
+  // type-check noise is suppressed, and real errors still surface.
   // The middle end of every bundled package runs before any code is generated, so the TIR of the whole bundle can be built
   // over one interner (D990).  Signature registration and code generation, which depend on the signature registry, follow
-  // in a second loop.
+  // in a second loop.  A panic in the middle end of a package the program does not own is judged after the loop, when the
+  // TIR says whether the program calls it.
   val mids: List[BundledMid] = newList()
   var skippedCount = 0
   val skippedNames: List[String] = newList()
+  val midFailurePkgs: List[String] = newList()
+  val midFailures: List[String] = newList()
   var bi = 0
   while bi < toBundle.count {
     val f = toBundle[bi]
@@ -3460,7 +3015,6 @@ pub func compileProjectToJarBundledWithRestored(
     // always fatal (reachable or not) and its type-check errors gate
     // fatally, unlike bundled stdlib files.
     val isProjectPkg = projectOwners.containsKey(pkgJvmOwner(f.packageDecl.path))
-    val reachable = referencedPkgs.containsKey(pkgJvmOwner(f.packageDecl.path)) or isProjectPkg
     // #6678: prefer the real on-disk path over the bare package name for
     // this sibling project package's diagnostics gate too, and the same
     // "path when known, else name" fallback `Msil.Bridge` uses (#6610/#6643).
@@ -3519,13 +3073,7 @@ pub func compileProjectToJarBundledWithRestored(
             }
           }
           mids.add(
-            BundledMid(
-              index = bi,
-              file = spellImportedAliases(ff, userFiles),
-              census = siblingTirCensus,
-              tirName = tirName,
-              reachable = reachable
-            )
+            BundledMid(index = bi, file = spellImportedAliases(ff, userFiles), census = siblingTirCensus, tirName = tirName)
           )
           true
         }
@@ -3536,41 +3084,12 @@ pub func compileProjectToJarBundledWithRestored(
         case None -> false
       }
     } catch Bug as b {
-      // Diagnostic code registry (J001-J003 are emitted directly in this file;
-      // J004 lives in `codegen/05_stmts.l` (`lowerTryCatchExpr`) and J005 in
-      // `codegen/04_calls.l` (`lowerAutoFfiConstructorCall`) — check both before
-      // reusing the next number (#3322).
-      if reachable {
-        // A codegen panic already carrying its own `error[J00N]:` code (e.g.
-        // J004/J005) is passed through untouched — re-prefixing it with J002
-        // produced nested "error[J002]: error[J004]: ..." output (#3311).
-        val failure = if b.message.startsWith("error[J0") {
-          b.message
-        } else {
-          "error[J002]: JVM codegen failed for referenced package '" + pkgName + "': " + b.message
-        }
-        jvmBuildReport(
-          sink,
-          DiagError,
-          failure,
-          "  this package's functions are called by the program, so it must compile; " +
-            "the failure above names the symbol or construct the JVM backend could not lower"
-        )
+      if isProjectPkg {
+        reportReferencedFailureJvm(sink, pkgName, b.message)
         false
       } else {
-        // Unreached package whose codegen failed: not a build error because its
-        // bytecode is never invoked, but counted (with the package name and the
-        // panic's own message) so the J003 note below names exactly what was
-        // dropped and why instead of an anonymous count.
-        //
-        // Roll back whatever this package's signature registration
-        // contributed to the bundle-wide registry/caseReg before it
-        // panicked — otherwise a LATER bundled package could still resolve a
-        // bare call into a class that was never written to the JAR, since
-        // those registrations happened unconditionally above regardless of
-        // whether codegen itself then succeeded (#6766).
-        skippedCount = skippedCount + 1
-        skippedNames.add(pkgName + " (" + b.message + ")")
+        midFailurePkgs.add(pkgName)
+        midFailures.add(b.message)
         true
       }
     }
@@ -3578,6 +3097,30 @@ pub func compileProjectToJarBundledWithRestored(
       return false
     }
     bi = bi + 1
+  }
+
+  // Which bundled packages the program calls: the user's own and the project's are roots (#9161).
+  val roots: Map[String, Bool] = newMap()
+  roots.add(dottedPath(uf.packageDecl.path), true)
+  for f in toBundle {
+    if projectOwners.containsKey(pkgJvmOwner(f.packageDecl.path)) {
+      roots.add(dottedPath(f.packageDecl.path), true)
+    }
+  }
+  val referencedPkgs: Map[String, Bool] = if userTirInterner.count > 0 {
+    reachedPackagesJvm(userTirInterner[0], tirBuilds, roots)
+  } else {
+    newMap()
+  }
+  var fi = 0
+  while fi < midFailures.count {
+    if referencedPkgs.containsKey(midFailurePkgs[fi]) {
+      reportReferencedFailureJvm(sink, midFailurePkgs[fi], midFailures[fi])
+      return false
+    }
+    skippedCount = skippedCount + 1
+    skippedNames.add(midFailurePkgs[fi] + " (" + midFailures[fi] + ")")
+    fi = fi + 1
   }
 
   val monoDiags: List[Diagnostic] = newList()
@@ -3692,7 +3235,7 @@ pub func compileProjectToJarBundledWithRestored(
     val f = toBundle[m.index]
     val ff = m.file
     val pkgName = dottedPath(f.packageDecl.path)
-    val reachable = m.reachable
+    val reachable = referencedPkgs.containsKey(pkgName) or projectOwners.containsKey(pkgJvmOwner(f.packageDecl.path))
     // A codegen panic for a REACHABLE package is always fatal (see the catch
     // below) and aborts the whole build, so no rollback is ever needed for
     // it - only take the snapshot for an unreached package, where a panic
@@ -3722,26 +3265,8 @@ pub func compileProjectToJarBundledWithRestored(
       }
       true
     } catch Bug as b {
-      // Diagnostic code registry (J001-J003 are emitted directly in this file;
-      // J004 lives in `codegen/05_stmts.l` (`lowerTryCatchExpr`) and J005 in
-      // `codegen/04_calls.l` (`lowerAutoFfiConstructorCall`) — check both before
-      // reusing the next number (#3322).
       if reachable {
-        // A codegen panic already carrying its own `error[J00N]:` code (e.g.
-        // J004/J005) is passed through untouched — re-prefixing it with J002
-        // produced nested "error[J002]: error[J004]: ..." output (#3311).
-        val failure = if b.message.startsWith("error[J0") {
-          b.message
-        } else {
-          "error[J002]: JVM codegen failed for referenced package '" + pkgName + "': " + b.message
-        }
-        jvmBuildReport(
-          sink,
-          DiagError,
-          failure,
-          "  this package's functions are called by the program, so it must compile; " +
-            "the failure above names the symbol or construct the JVM backend could not lower"
-        )
+        reportReferencedFailureJvm(sink, pkgName, b.message)
         false
       } else {
         // Unreached package whose codegen failed: not a build error because its
@@ -3798,7 +3323,8 @@ pub func compileProjectToJarBundledWithRestored(
   val strictBad = TirLower.tirStrictViolations(userFileName, userTirCensus)
   var smi = 0
   while smi < mids.count {
-    if mids[smi].reachable {
+    val smPkg = toBundle[mids[smi].index].packageDecl.path
+    if referencedPkgs.containsKey(dottedPath(smPkg)) or projectOwners.containsKey(pkgJvmOwner(smPkg)) {
       val pkgLabel = dottedPath(toBundle[mids[smi].index].packageDecl.path)
       if mids[smi].tirName == "" {
         strictBad.add(pkgLabel + ": the package has no typed IR")
