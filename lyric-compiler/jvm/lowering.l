@@ -4280,7 +4280,7 @@ pub func lowerDistinctType(d: in LDistinctType, pool: in Pool): ClassFile {
   methods.add(acc)
   // Inherent `toX` projection (#5956) — mirrors MSIL's `distinctConvName`
   // method (Method 3 of `lowerMDistinctType`).  Registered into the call-site
-  // registry by `Jvm.Codegen.collectFileSigsSeeded`'s `IDistinctType` arm so
+  // registry by `Jvm.Codegen.collectFileSigs`'s `IDistinctType` arm so
   // `v.toInt()` resolves through the ordinary `<class>#<method>` instance
   // dispatch path (`lowerMethodCall`) instead of needing special-casing there.
   val convName = jvmDistinctConvName(d.underlyingType)

@@ -1,0 +1,14 @@
+[package]
+name = "RImplB"
+version = "0.1.0"
+
+[project]
+name = "RImplB"
+output = "single"
+output_assembly = "RImplB.dll"
+
+[project.packages]
+"RB" = "src/b.l"
+
+[dependencies]
+RIfaceA = { path = "../a" }

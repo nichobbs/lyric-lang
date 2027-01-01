@@ -2,7 +2,7 @@
 //! #6528: a same-file function whose return type is a GENERIC `exposed
 //! record` declared LATER in the file.
 //!
-//! `collectFileSigsSeeded`'s `localRecordNames` pre-scan (in
+//! `collectFileSigs`'s `localRecordNames` pre-scan (in
 //! `lyric-compiler/jvm/codegen/06_items.l`) only matched `IRecord`, not
 //! `IExposedRec`, so `recordRetClassOf` couldn't recover a same-file
 //! generic `exposed record`'s raw class regardless of declaration order —

@@ -11,7 +11,7 @@
 //!
 //!   1. A PLAIN (no `out`/`inout`) default method call failed with
 //!      `IncompatibleClassChangeError: Expected instance not static method
-//!      'String Pkg.Iface.method()'` — `codegenPackageWithSigsSeeded`'s
+//!      'String Pkg.Iface.method()'` — `codegenPackageWithSigs`'s
 //!      `IInterface`/`IMFunc` arm lowered a default method's body via
 //!      `lowerFunc` (the free-function path: `flags = 0x0009` i.e.
 //!      `ACC_PUBLIC | ACC_STATIC`, `setupStaticParamSlotsAndHolders` with

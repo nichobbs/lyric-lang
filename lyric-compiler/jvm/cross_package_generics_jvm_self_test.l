@@ -371,7 +371,8 @@ test "cross-package generic union Maybe[String] Just reference payload (jvm)" {
 // resolved `Thing` via the "declared in my own package" fallback guess
 // (`CpGenJvm.SigApp/Thing`, a class that is never compiled — `Thing` is only
 // declared in the producer) instead of the real `CpGenJvm.SigLib/Thing`,
-// producing a `NoClassDefFoundError` at class-load / first invocation.
+// producing a `NoClassDefFoundError` at class-load / first invocation.  Those
+// registries are gone (D1703): a signature's types come from the typed IR.
 test "cross-package non-generic restored type in a consumer function signature (jvm, #6668)" {
   val tmpDir = freshTempDir("cpgen-sig-owner")
   val producerSrc = "package CpGenJvm.SigLib\n" + "\n" + "pub record Thing { x: Int }\n" + "\n" +

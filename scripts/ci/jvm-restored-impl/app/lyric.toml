@@ -1,0 +1,15 @@
+[package]
+name = "RImplApp"
+version = "0.1.0"
+
+[project]
+name = "RImplApp"
+output = "single"
+output_assembly = "RImplApp.dll"
+
+[project.packages]
+"RApp" = "src/app.l"
+
+[dependencies]
+RIfaceA = { path = "../a" }
+RImplB = { path = "../b" }

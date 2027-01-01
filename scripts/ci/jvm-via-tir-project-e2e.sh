@@ -108,4 +108,22 @@ grep -q '^jvm via-TIR bundled Customers.App: 110 of 110' "$work/uc_census.txt" |
 }
 cd "$REPO_ROOT"
 LYRIC_BIN="$lyric_bin" bash scripts/ci/jvm-impl-inherits-e2e.sh
+# Members of restored records called on their concrete types: a member-less `impl` of a third library's interface
+# (the default method, #8667) and an `impl` of a host interface returning `byte[]` (D1703).
+rm -rf "$work/ri"
+cp -r "$REPO_ROOT/scripts/ci/jvm-restored-impl" "$work/ri"
+for d in a b; do
+  (cd "$work/ri/$d" && "$lyric_bin" build --target jvm > "$work/ri-$d.log" 2>&1) || {
+    echo "::error::the restored library $d failed to build"
+    cat "$work/ri-$d.log"
+    exit 1
+  }
+done
+(cd "$work/ri/app" && "$lyric_bin" build --target jvm -o "$work/riapp.jar" > "$work/ri-app.log" 2>&1) || {
+  echo "::error::the consumer of the restored impls failed to build"
+  cat "$work/ri-app.log"
+  exit 1
+}
+java -jar "$work/riapp.jar" > "$work/ri.out"
+printf '42\nnone\n3\n' | diff -u - "$work/ri.out"
 echo "jvm via-TIR project e2e: ok"

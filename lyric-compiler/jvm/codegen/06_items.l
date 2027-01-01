@@ -485,30 +485,6 @@ func lastSegOfRegistryKey(key: in String): String {
   }
 }
 
-/// The JVM classes of the interfaces the file declares.
-func ownInterfaceClasses(file: in SourceFile, pkgName: in String): Map[String, Bool] {
-  val res: Map[String, Bool] = newMap()
-  for it in file.items {
-    match it.kind {
-      case IInterface(decl) -> res.add(pkgName + "/" + decl.name, true)
-      case _ -> ()
-    }
-  }
-  res
-}
-
-/// The JVM classes of the enums the file declares.
-func ownEnumClasses(file: in SourceFile, pkgName: in String): Map[String, Bool] {
-  val res: Map[String, Bool] = newMap()
-  for it in file.items {
-    match it.kind {
-      case IEnum(decl) -> res.add(pkgName + "/" + decl.name, true)
-      case _ -> ()
-    }
-  }
-  res
-}
-
 /// A top-level function without `pub` is a hidden export (docs/70 section 9.4, D1222): it stays `public static` so a consumer's
 /// specialisation of a carried generic body can call it by its normal name, and carries `ACC_SYNTHETIC` (0x1000) so Java source never
 /// binds to it (javac refuses a synthetic member).  The entry point, the synthesised helpers (`__`), and an annotated function (one
@@ -2355,26 +2331,6 @@ func validateImplTargetIsInterfaceJvm(
   }
 }
 
-// Collect a file's `extern type Alias = "java.fq.Name"` declarations into an
-// alias → dotted-Java-FQN map (first-wins).  Used to resolve extern aliases in
-// parameter/return descriptors so they don't fall back to `<pkg>/<Alias>`.
-pub func collectExternTypesFromFile(file: in SourceFile): Map[String, String] {
-  val externTypes: Map[String, String] = newMap()
-  var eti = 0
-  while eti < file.items.count {
-    match file.items[eti].kind {
-      case IExternType(decl) -> {
-        if not externTypes.containsKey(decl.name) {
-          externTypes.add(decl.name, decl.clrName)
-        }
-      }
-      case _ -> ()
-    }
-    eti = eti + 1
-  }
-  externTypes
-}
-
 // True when `file` has `import Std.String` (or `import Std.String as X`) in
 // scope — see `FuncCtx.importsStdString` / #6124.
 func fileImportsStdString(file: in SourceFile): Bool {
@@ -2388,130 +2344,10 @@ func fileImportsStdString(file: in SourceFile): Bool {
   false
 }
 
-// Collect every top-level `func` item's JVM call signature from `file` into
-// `into` (keyed by bare function name; first declaration of a given name
-// wins).  Owner is the file's package host class.  Used to build the
-// cross-package call registry so any package's call sites can resolve a
-// callee's owner + descriptor.  See JvmFuncSig.
-pub func collectFileSigs(file: in SourceFile, into: in Map[String, JvmFuncSig]): Unit {
-  val emptySeed: Map[String, String] = newMap()
-  val emptyCtorReg: Map[String, String] = newMap()
-  collectFileSigsSeeded(file, into, emptySeed)
-}
-
-// Union of a file's own `extern type` declarations and `seed` (the extern
-// types of the packages it imports).  Own declarations win on alias collision.
-pub func mergeExternSeed(own: in Map[String, String], seed: in Map[String, String]): Map[String, String] {
-  val merged: Map[String, String] = newMap()
-  for k in mapKeys(seed) {
-    match mapGet(seed, k) {
-      case Some(v) -> merged.add(k, v)
-      case None -> ()
-    }
-  }
-  for k2 in mapKeys(own) {
-    match mapGet(own, k2) {
-      case Some(v2) -> {
-        merged.remove(k2)
-        merged.add(k2, v2)
-      }
-      case None -> ()
-    }
-  }
-  merged
-}
-
-// The full type-resolution seed for `file`'s own signature/field/codegen
-// passes: `externSeed` (the extern-type + declared-type maps of every
-// package `file` imports) as the base, with `file`'s OWN declared record/
-// union/protected/opaque/interface/enum types layered on top ONLY where one
-// actually collides by simple name with something in `externSeed` (own
-// declarations win such a collision), and `file`'s own `extern type` alias
-// declarations on top of that.
-//
-// Callers used to build this seed as
-// plain `mergeExternSeed(collectExternTypesFromFile(file), externSeed)` —
-// which only merges the file's own `extern type` ALIASES over the seed, not
-// its own plain type DECLARATIONS.  A file that both imports a package and
-// declares its OWN type of the identical simple name (e.g. `Std.RegexSafe`
-// importing `Std.Regex` while also declaring its own `RegexError` union)
-// had its own declaration silently SHADOWED by the import's same-named
-// type: every bare reference to its OWN `RegexError` — including in ITS OWN
-// function signatures — resolved to the imported package's class instead,
-// producing a cross-package type-descriptor mismatch (wrong owning class on
-// the emitted method, `ClassCastException`/`NoSuchMethodError` at runtime,
-// #5976).
-//
-// Only a colliding own declaration is added: a key present in the map is read as naming a foreign type by the
-// `impl` interface lookups, so an own type no import shares stays out of it.
-pub func ownAwareExternTypes(file: in SourceFile, externSeed: in Map[String, String]): Map[String, String] {
-  val ownDeclared: Map[String, String] = newMap()
-  collectFileDeclaredTypeFqns(file, ownDeclared)
-  val collidingOwn: Map[String, String] = newMap()
-  for k in mapKeys(ownDeclared) {
-    if externSeed.containsKey(k) {
-      match mapGet(ownDeclared, k) {
-        case Some(v) -> collidingOwn.add(k, v)
-        case None -> ()
-      }
-    }
-  }
-  val merged = mergeExternSeed(collectExternTypesFromFile(file), mergeExternSeed(collidingOwn, externSeed))
-  addOwnValueRecords(file, merged)
-  merged
-}
-
-// The file's own value-generic records, opaque types and unions with no type
-// parameter, which are non-generic classes (D173): an instance spelled
-// `Vec[3]` is a generic application, so without this it would erase to
-// `Object` in a signature while the type's own methods and fields name the
-// class.
-func addOwnValueRecords(file: in SourceFile, into: in Map[String, String]): Unit {
-  val pkgDotted = dottedPathOfSegments(file.packageDecl.path.segments)
-  for it in file.items {
-    match it.kind {
-      case IRecord(d) -> addOwnValueRecord(d.name, d.generics, pkgDotted, into)
-      case IExposedRec(d) -> addOwnValueRecord(d.name, d.generics, pkgDotted, into)
-      case IOpaque(d) -> if d.hasBody { addOwnValueRecord(d.name, d.generics, pkgDotted, into) }
-      case IUnion(d) -> addOwnValueRecord(d.name, d.generics, pkgDotted, into)
-      case _ -> ()
-    }
-  }
-}
-
-func addOwnValueRecord(
-  name: in String,
-  generics: in Option[GenericParams],
-  pkgDotted: in String,
-  into: in Map[String, String],
-): Unit {
-  val hasParams = match generics { case Some(g) -> g.params.count > 0; case None -> false }
-  if hasParams and not genericsHaveTypeParamJvm(generics) and not into.containsKey(name) {
-    into.add(name, pkgDotted + "." + name)
-  }
-}
-
 // The JVM paths of the packages `whole` reaches through their own whole imports,
-// transitively, excluding `whole` itself: read from the bundle-wide
-// `<Pkg>.~wimport~<Imported>` markers (`collectOriginScopeMarkers`): only
-// whole imports reach further (docs/01 §9.2, D141).
-pub func transitiveImportPathsJvm(markers: in Map[String, String], whole: in List[String]): String {
-  val importsOf: Map[String, List[String]] = newMap()
-  for k in mapKeys(markers) {
-    val idx = String.indexOfRaw(k, ".~wimport~")
-    if idx > 0 {
-      val owner = k.substring(0, idx)
-      val imported = k.substring(idx + 10)
-      match mapGet(importsOf, owner) {
-        case Some(lst) -> lst.add(imported)
-        case None -> {
-          val lst: List[String] = newList()
-          lst.add(imported)
-          importsOf.add(owner, lst)
-        }
-      }
-    }
-  }
+// transitively, excluding `whole` itself.  `importsOf` holds the whole imports of the
+// restored packages, whose sources declare none (docs/01 §9.2, D141).
+pub func transitiveImportPathsJvm(importsOf: in Map[String, List[String]], whole: in List[String]): String {
   val seen: List[String] = newList()
   for w in whole {
     seen.add(w)
@@ -2646,12 +2482,10 @@ func registerModuleValSig(
 pub func registerHeadOnlyImplsJvm(
   file0: in SourceFile,
   into: in Map[String, JvmFuncSig],
-  externSeed: in Map[String, String],
   sigs: in Option[JvmHeaders] = None,
 ): Unit {
   val file = pipeCBindingsToFuncs(file0)
   val owner = segmentsToJvmPath(file.packageDecl.path.segments)
-  val externTypes = ownAwareExternTypes(file, externSeed)
   for it in file.items {
     match it.kind {
       // A host interface has no `<class>#` keys to copy.
@@ -2799,10 +2633,10 @@ func implIfaceDeclJvm(file: in SourceFile, iface: in ConstraintRef): Option[Inte
   None
 }
 
-pub func collectFileSigsSeeded(
+// Registers every call signature `file0` declares into `into` (the first declaration of a key wins).
+pub func collectFileSigs(
   file0: in SourceFile,
   into: in Map[String, JvmFuncSig],
-  externSeed: in Map[String, String],
   // The typed IR's declarations; without them a signature is a placeholder of the right arity (see
   // `memberSigTypes`).
   sigs: in Option[JvmHeaders] = None,
@@ -2811,11 +2645,6 @@ pub func collectFileSigsSeeded(
   // lowered to (D158), so calls to it resolve before codegen converts it.
   val file = pipeCBindingsToFuncs(file0)
   val owner = segmentsToJvmPath(file.packageDecl.path.segments)
-  // Resolve `extern type` parameter/return descriptors to the real JVM class
-  // (e.g. `JBAOS` -> `java/io/ByteArrayOutputStream`), not `<pkg>/<Alias>`
-  // (#3334).  The emitted method descriptor in `lowerFunc` resolves the same
-  // way, so the registered sig and the method stay in lockstep.
-  val externTypes = ownAwareExternTypes(file, externSeed)
   var i = 0
   while i < file.items.count {
     match file.items[i].kind {
@@ -3454,144 +3283,6 @@ func wireExposes(decl: in WireDecl, name: in String): Bool {
   false
 }
 
-// A record whose only generic parameters are values (`record Vec[N: Nat]`)
-// is one non-generic class: its value parameters are erased (D173).
-func recordIsGenericJvm(decl: in RecordDecl): Bool {
-  genericsHaveTypeParamJvm(decl.generics)
-}
-
-func genericsHaveTypeParamJvm(generics: in Option[GenericParams]): Bool {
-  match generics {
-    case Some(g) -> {
-      for p in g.params {
-        match p {
-          case GPType(_, _) -> return true
-          case GPValue(_, _, _) -> ()
-        }
-      }
-      false
-    }
-    case None -> false
-  }
-}
-
-/// The key marking a declared type name as private to its package, so that another package's bare use of the name does not
-/// resolve to it (#10499).
-pub func privateTypeNameKey(name: in String): String = "~private~" + name
-
-func markPrivateTypeName(item: in Item, into: in Map[String, String]): Unit {
-  val name = match item.kind {
-    case IUnion(d) -> d.name
-    case IRecord(d) -> d.name
-    case IExposedRec(d) -> d.name
-    case IProtected(d) -> d.name
-    case IOpaque(d) -> d.name
-    case _ -> return
-  }
-  into.add(privateTypeNameKey(name), "")
-}
-
-pub func collectFileDeclaredTypeFqns(file: in SourceFile, into: in Map[String, String]): Unit {
-  for item in file.items {
-    if not isSome(item.visibility) {
-      markPrivateTypeName(item, into)
-    }
-  }
-  val pkgDotted = dottedPathOfSegments(file.packageDecl.path.segments)
-  var i = 0
-  while i < file.items.count {
-    match file.items[i].kind {
-      // A union whose only generic parameters are values is one
-      // non-generic class (#8149).
-      case IUnion(decl) -> {
-        if not genericsHaveTypeParamJvm(decl.generics) and not into.containsKey(decl.name) {
-          into.add(decl.name, pkgDotted + "." + decl.name)
-        }
-      }
-      case IRecord(decl) -> {
-        if not recordIsGenericJvm(decl) and not into.containsKey(decl.name) {
-          into.add(decl.name, pkgDotted + "." + decl.name)
-        }
-      }
-      // #6526: `IExposedRec` carries the identical `RecordDecl` shape as
-      // `IRecord` — same FQN registration.
-      case IExposedRec(decl) -> {
-        if not recordIsGenericJvm(decl) and not into.containsKey(decl.name) {
-          into.add(decl.name, pkgDotted + "." + decl.name)
-        }
-      }
-      case IProtected(decl) -> {
-        match decl.generics {
-          case None -> {
-            if not into.containsKey(decl.name) {
-              into.add(decl.name, pkgDotted + "." + decl.name)
-            }
-          }
-          case Some(_) -> ()
-        }
-      }
-      case IOpaque(decl) -> {
-        if decl.hasBody and not genericsHaveTypeParamJvm(decl.generics) and not into.containsKey(decl.name) {
-          into.add(decl.name, pkgDotted + "." + decl.name)
-        }
-      }
-      case IInterface(decl) -> {
-        // Interfaces are emitted as real JVM interfaces; a consumer's
-        // interface-typed binding (`bucket: StorageBucket` in a test module)
-        // otherwise carries the in-package guess.
-        // Keyed by the package as well, so the TIR lowering can tell that a class is an interface (D993); a generic interface is
-        // one too (a parameter of type `Holder[Int]` and a call through it, which the descriptor spells `Object`, docs/70 phase 5b).
-        if not into.containsKey("~ifaceK~" + pkgDotted + "." + decl.name) {
-          into.add("~ifaceK~" + pkgDotted + "." + decl.name, pkgDotted + "." + decl.name)
-        }
-        match decl.generics {
-          case None -> {
-            if not into.containsKey(decl.name) {
-              into.add(decl.name, pkgDotted + "." + decl.name)
-            }
-          }
-          // A generic interface erases in every signature (a bare reference to one is `Object`),
-          // so it is not seeded under its bare name.
-          case Some(_) -> ()
-        }
-      }
-      // A distinct/range-subtype type is emitted as its own wrapper class
-      // (`LPDistinctType`); without this a consumer's parameter or binding of
-      // a dependency's distinct type named the in-package guess
-      // (`<consumerPkg>/Cents`) and failed with NoClassDefFoundError
-      // (D-progress-968).
-      case IDistinctType(decl) -> {
-        match decl.generics {
-          case None -> {
-            if not into.containsKey(decl.name) {
-              into.add(decl.name, pkgDotted + "." + decl.name)
-            }
-          }
-          case Some(_) -> ()
-        }
-      }
-      case IEnum(decl) -> {
-        // Enums are emitted as real JVM classes (`lowerEnum`); without this a
-        // consumer's enum-typed parameter / binding / field descriptor named
-        // the in-package guess (`<consumerPkg>/HttpMethod`), which fails
-        // linking with NoClassDefFoundError at first use (#5609 item 3 —
-        // the variant-value registry (`enum:` keys) was already
-        // cross-package, but the TYPE name itself never resolved).
-        if not into.containsKey(decl.name) {
-          into.add(decl.name, pkgDotted + "." + decl.name)
-        }
-        // Synthetic keys (`~enumK~`, `~ifaceK~`) share this map with the type names: the `~` cannot start an identifier.
-        if not into.containsKey("~enumK~" + pkgDotted + "." + decl.name) {
-          into.add("~enumK~" + pkgDotted + "." + decl.name, pkgDotted + "." + decl.name)
-        }
-      }
-      case _ -> {
-      }
-    }
-    i = i + 1
-  }
-}
-
 func dottedPathOfSegments(segments: in List[String]): String {
   var out2 = ""
   var i = 0
@@ -3851,21 +3542,24 @@ pub func collectFileVals(
   }
 }
 
-// The classes of the interfaces or enums of other packages of the bundle (`~ifaceK~` / `~enumK~` keys of
-// `collectFileDeclaredTypeFqns`), as the JVM class names the TIR lowering asks about (D993).
-func seededKindClasses(
-  externTypes: in Map[String, String], marker: in String, own: in Map[String, Bool]
-): Map[String, Bool] {
+// The JVM classes of the interfaces and of the enums of the build, which the TIR lowering asks about (D993).
+func interfaceClasses(headers: in JvmHeaders): Map[String, Bool] {
   val res: Map[String, Bool] = newMap()
-  for k in mapKeys(own) {
-    res.add(k, true)
+  for h in headers.all {
+    match h.decl.kind {
+      case TdInterface -> if not res.containsKey(h.cls) { res.add(h.cls, true) }
+      case _ -> ()
+    }
   }
-  for k in mapKeys(externTypes) {
-    if String.indexOfRaw(k, marker) == 0 {
-      match mapGet(externTypes, k) {
-        case Some(fqn) -> res.add(fqn.replace(".", "/"), true)
-        case None -> ()
-      }
+  res
+}
+
+func enumClasses(headers: in JvmHeaders): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  for h in headers.all {
+    match h.decl.kind {
+      case TdEnum -> if not res.containsKey(h.cls) { res.add(h.cls, true) }
+      case _ -> ()
     }
   }
   res
@@ -6322,15 +6016,12 @@ func fileNeedsLambdaIface(file: in SourceFile): Bool {
   false
 }
 
-// As `codegenPackageWithSigs`, but resolving extern-type aliases against the
-// file's own declarations UNION `externSeed` (imported packages' extern
-// types; own declarations win) — see `collectFileSigsSeeded`.
-pub func codegenPackageWithSigsSeeded(
+// The classes of one package, its calls linked against `funcSigs`.
+pub func codegenPackageWithSigs(
   file: in SourceFile,
   funcSigs: in Map[String, JvmFuncSig],
   caseFields: in Map[String, List[JvmCaseField]],
   autoFfi: in AutoFfiCtx,
-  externSeed: in Map[String, String],
   // The declarations of every type of the build (see `jvm/codegen/07_headers.l`).
   headers: in JvmHeaders,
   // #6596: see `lowerRecord`'s matching parameter doc comment.
@@ -6345,9 +6036,6 @@ pub func codegenPackageWithSigsSeeded(
   // `FuncCtx.importsStdString`.  Computed once per file and threaded through
   // every function/method/wire-binding lowered below.
   val importsStdString = fileImportsStdString(file)
-
-  // Collect extern-type declarations: alias → Java FQN.
-  val externTypes = ownAwareExternTypes(file, externSeed)
 
   // m-2: collect the module-level `val NAME` declarations up front (name → JVM
   // type) so a bare reference to one resolves to `getstatic <hostClass>.<name>`
@@ -6372,8 +6060,8 @@ pub func codegenPackageWithSigsSeeded(
     opaqueTypes,
     moduleVals,
     configFieldTypes,
-    seededKindClasses(externTypes, "~enumK~", ownEnumClasses(file, pkgName)),
-    seededKindClasses(externTypes, "~ifaceK~", ownInterfaceClasses(file, pkgName)),
+    enumClasses(headers),
+    interfaceClasses(headers),
     autoFfi
   )
 
