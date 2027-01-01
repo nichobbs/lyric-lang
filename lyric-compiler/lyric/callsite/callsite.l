@@ -297,8 +297,8 @@ func selfCall(e: in Expr, members: in List[String], params: in List[Param]): Exp
         val segs: List[String] = newList()
         segs.add(ifaceSelf)
         // The parentheses mark a receiver the source did not write, so a message prints the call as written.
-        val self = Expr(kind = EPath(path = ModulePath(segments = segs, span = callee.span)), span = callee.span)
-        val receiver = Expr(kind = EParen(inner = self), span = callee.span)
+        val ownSelf = Expr(kind = EPath(path = ModulePath(segments = segs, span = callee.span)), span = callee.span)
+        val receiver = Expr(kind = EParen(inner = ownSelf), span = callee.span)
         val member = Expr(kind = EMember(receiver = receiver, memberName = path.segments[0]), span = callee.span)
         e.copy(kind = ECall(fn = member, args = args))
       }
