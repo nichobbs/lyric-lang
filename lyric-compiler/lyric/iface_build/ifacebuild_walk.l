@@ -15,6 +15,7 @@ import Std.Core
 import Std.Collections
 import Std.String as Str
 import Lyric.Lexer
+import Lyric.CallsiteExpand.{preName, bodyName, ifacePrePrefix}
 import Lyric.Parser
 import Lyric.Symbols
 import Lyric.Tir.{Ty, TTypeParam, TLit, TExpr, TSymEntry}
@@ -1252,6 +1253,10 @@ func recordableBodies(it: in DefPathInterner, bodies: in Map[String, IfBody]): M
 /// another) the closure follows before it reports T0223 rather than truncate silently.
 pub val hiddenExportRounds: Int = 64
 
+func isCallsiteEntry(name: in String): Bool {
+  name.startsWith(preName("")) or name.startsWith(bodyName("")) or name.startsWith(ifacePrePrefix)
+}
+
 // The private functions and `val`s a consumer evaluates: those a carried body, default or generic contract
 // reaches, transitively through the bodies that are carried.  Each is a declaration of the interface with
 // hidden visibility, and a generic function carries its own body (a consumer specialises it like a `pub`
@@ -1269,11 +1274,17 @@ func addHiddenExports(
   val pkg = bc.pkg
   val tbl = res.symbols
   val priv: Map[String, Item] = newMap()
+  // The caller-side entry points (docs/70 §10.2) are called by consumers, though no carried body names them.
+  val entryKeys: List[String] = newList()
   for it in file.items {
     match it.kind {
       case IFunc(fd) -> if not isSome(it.visibility) and not isSome(fd.visibility) and indexOfDot(fd.name) < 0 and isSome(fd.body) {
         if not annotationNamed(fd.annotations, "externTarget") {
-          priv.add(defPathKey(funcDefPath(pkg, fd.name, fd.params)), it)
+          val key = defPathKey(funcDefPath(pkg, fd.name, fd.params))
+          priv.add(key, it)
+          if isCallsiteEntry(fd.name) {
+            entryKeys.add(key)
+          }
         }
       }
       // A native `extern func` is a hidden export too: a consumer's copy of a generic that calls it needs its symbol.
@@ -1292,6 +1303,9 @@ func addHiddenExports(
   val hidden: Map[String, Bool] = newMap()
   val made: Map[String, IfBody] = newMap()
   var frontier: List[String] = newList()
+  for k in entryKeys {
+    frontier.add(k)
+  }
   for bk in mapKeys(bodies) {
     match mapGet(bodies, bk) {
       case Some(b) -> {

@@ -18,6 +18,7 @@ import Lyric.BuildDefines as BD
 import Lyric.TypeChecker
 import Lyric.ModeChecker
 import Lyric.ContractElaborator
+import Lyric.CallsiteExpand.{expandEntries, preName, bodyName, ifacePrePrefix}
 import Lyric.Resolve.{perFileImports}
 import Lyric.Derives
 import Lyric.RestoredPackages
@@ -159,7 +160,7 @@ func msilBundleTir(
       ownNames.add(b.pkg.name, true)
     }
   }
-  val called = pipeCallsiteTir(interner, shown.builds, ownNames)
+  val called = pipeCallsiteTir(interner, shown.builds, ownNames, depDefaults)
   val prop = pipePropagateTir(interner, called).pkgs
   val propagated1 = if prop.count == called.count { prop } else { called }
   // `ULong` conversions (D278) are blocks over a `CvReinterpret`; the unsigned types are signed slots here (D1201).
@@ -1435,6 +1436,7 @@ pub func compileToMsilWithVersion(
     stdlibPkgs.add(ap)
     interfaceStdlib.add(ap.name)
   }
+  registerStdlibEntryNames(ifaceDefaults, stdlibPkgs)
   // Group stdlib items by package so each resolves against its own decls,
   // fixing the same-name cross-package type collision (#1488 category D).
   val importedPkgs = stdlibImportedPackages(stdlibPkgs)
@@ -2144,6 +2146,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
   projTirInterner.add(newDefPathInterner())
   val perPkgNames: List[String] = newList()
   val projDepDefaults = fe.restoredIfaces
+  registerStdlibEntryNames(projDepDefaults, stdlibPkgs)
   // Every package sees the same registered set (#7583): build it, and its
   // flat item view, once rather than per package.
   val importedPkgs = perPackageImportedPackages(baseImportedPkgs, inBundleItems, inBundleImports, baseNames)
@@ -3747,6 +3750,22 @@ func abortOnStdlibParseError(pkgName: in String, diags: in List[Diagnostic]): Un
 // `baseItems` view.
 //
 // A source that does not parse fails the build (`abortOnStdlibParseError`).
+func isCallsiteEntryName(name: in String): Bool {
+  name.startsWith(preName("")) or name.startsWith(bodyName("")) or name.startsWith(ifacePrePrefix)
+}
+
+// The entry points the compiled standard library has for the packages `pkgs` declares from source.
+func registerStdlibEntryNames(dep: in TirBuild.DepDefaults, pkgs: in List[StdlibPkg]) {
+  for sp in pkgs {
+    for it in sp.items {
+      match it.kind {
+        case IFunc(d) -> if isCallsiteEntryName(d.name) { TirBuild.registerEntryName(dep, sp.name, d.name, d.params.count) }
+        case _ -> ()
+      }
+    }
+  }
+}
+
 pub func collectStdlibPackages(stdlibSources: in List[String]): List[StdlibPkg] {
   val pkgs: List[StdlibPkg] = newList()
   var si = 0
@@ -3754,14 +3773,24 @@ pub func collectStdlibPackages(stdlibSources: in List[String]): List[StdlibPkg] 
     val stdPr = parse(stdlibSources[si])
     // Invariant construction checkers (#7222): the compiled stdlib carries
     // them, so code built against these sources must see them as well.
-    val stdPrInv = synthesizeInvariantCheckers(stdPr.file)
+    // The compiled stdlib also carries the caller-side entry points (docs/70 §10.2).
+    val entryOrigins: Map[String, Span] = newMap()
+    val stdPrInv = expandEntries(synthesizeInvariantCheckers(stdPr.file), entryOrigins)
     val pkgName = segmentsToString(stdPrInv.packageDecl.path.segments)
     abortOnStdlibParseError(pkgName, stdPr.diagnostics)
     val items: List[Item] = newList()
     val privateGenericItems: List[Item] = newList()
     var ii = 0
     while ii < stdPrInv.items.count {
-      val it = stdPrInv.items[ii]
+      var it = stdPrInv.items[ii]
+      // The compiled stdlib emits its entry points as public methods, so they are listed with its `pub` functions.
+      match it.kind {
+        case IFunc(d) -> if isCallsiteEntryName(d.name) {
+          val public = Some(value = VisPub(span = it.span))
+          it = it.copy(visibility = public, kind = IFunc(decl = d.copy(visibility = public)))
+        }
+        case _ -> ()
+      }
       // Only `pub` functions surface in the foreign DLL's public
       // method table; private functions get internal accessibility
       // and a cross-assembly MemberRef would fail to bind at

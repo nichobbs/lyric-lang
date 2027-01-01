@@ -1035,9 +1035,8 @@ for target in "${targets[@]}"; do
   fi
 done
 
-# The same across a path dependency, which JVM and native compile from source into the consumer (native also as
-# separately compiled objects, where the entry points must be exported).  A dotnet path dependency is a built library,
-# which calls the callee as before.
+# The same across a path dependency: a built library on dotnet, read from its interface; compiled from source into the
+# consumer on JVM and native (native also as separately compiled objects, where the entry points must be exported).
 mkdir -p "$work/caller-dep/lib/src" "$work/caller-dep/app/src"
 cat > "$work/caller-dep/lib/lyric.toml" <<'EOF2'
 [package]
@@ -1088,11 +1087,17 @@ func main(): Int {
 }
 EOF2
 for target in "${targets[@]}"; do
-  [[ "$target" == dotnet ]] && continue
   modes=(source)
   [[ "$target" == native ]] && modes+=(objects)
   for mode in "${modes[@]}"; do
     rm -rf "$work/caller-dep/app/bin"
+    if [[ "$target" == dotnet ]]; then
+      "$lyric_bin" build --manifest "$work/caller-dep/lib/lyric.toml" >"$work/build.log" 2>&1 || {
+        cat "$work/build.log" >&2
+        fail=1
+        continue
+      }
+    fi
     "$lyric_bin" restore --manifest "$work/caller-dep/app/lyric.toml" >"$work/build.log" 2>&1 || {
       cat "$work/build.log" >&2
       fail=1
@@ -1109,6 +1114,7 @@ for target in "${targets[@]}"; do
     fi
     set +e
     case "$target" in
+      dotnet) (cd "$work/caller-dep/app/bin" && dotnet exec CallerDep.dll) >"$work/run.log" 2>&1 ;;
       jvm) (cd "$work/caller-dep/app/bin" && java -jar CallerDep.dll) >"$work/run.log" 2>&1 ;;
       native) (cd "$work/caller-dep/app/bin" && ./CallerDep.dll) >"$work/run.log" 2>&1 ;;
     esac
@@ -1223,8 +1229,8 @@ EOF2
     status=$?
     set -e
     want="$expected"
-    # JVM and native compile the dependency from source, so the call through the interface is checked at the caller.
-    if [[ "$target" != dotnet && "$arg" == 0 ]]; then
+    # A call through the interface is checked at the caller, against the built library too.
+    if [[ "$arg" == 0 ]]; then
       want="PreconditionViolated: Iface.Store.put requires positive(n), declared at Iface/iface.l:15 (called at IfaceDep/app.l:"
     fi
     if [[ $status -eq 0 ]] || ! grep -qx "ok 3" "$work/run.log" || ! grep -qF "$want" "$work/run.log"; then

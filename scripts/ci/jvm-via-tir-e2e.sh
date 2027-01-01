@@ -323,7 +323,7 @@ check_fixture generators "6 of 6" '10\n6\nproducer closed\n3\nproducer closed\n-
 # The producers of async generators: parameters read from the generator's fields, `yield` coerced to the element type (D1224).
 check_fixture genproducers "6 of 6" 'w0\nw1\nw2\n210\n20\n0\n10\nclosing done\n42\n'
 # `buffer[T]`: the copy-on-write handle, reads and writes, copies at stores, `for` over the value the loop started with (D1246).
-check_fixture buffers "15 of 15" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\n'
+check_fixture buffers "18 of 18" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\n'
 # Operators and compound assignments on a distinct type, and a method with an `inout` parameter (D1252).
 check_fixture distinctarith "6 of 6" '750\ntrue\n750\n15\n16\n'
 # An inline range parameter or value over `UInt` compares unsigned (D1192, D1265).
@@ -574,7 +574,7 @@ echo "unsignedhigh: bounds above 2^31 compare unsigned"
 # Const patterns `@NAME` compare the scrutinee with the named `val` (D1268).
 check_fixture constpatterns "4 of 4" 'zero\ntwo\nother\ntrue\nfalse\n1\n0\n'
 # A buffer nested with an array copies on the first write to either level (D226, D1337).
-check_fixture bufarrays "6 of 6" '5950\n2781\n'
+check_fixture bufarrays "8 of 8" '5950\n2781\n'
 # The zero value of an `array[N, T]` of records or distinct types is written out as ordinary nodes by `Tir.Mono` (D1338).
 check_fixture zerorecs "3 of 3" '540\n7\n'
 # The zero value of an array of arrays of records, and the 256-element limit of the nodes `Tir.Mono` writes out (D1359).

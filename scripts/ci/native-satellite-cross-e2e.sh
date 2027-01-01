@@ -7,7 +7,7 @@
 #
 # `publish` cross-compiles the satellites of every consuming triple into the folder feed <dir>/feed.  `consume`
 # restores from that feed and links and runs a program against the satellite of its own triple, in the debug and
-# release profiles.  <dir> is what a CI job uploads and the consuming jobs download.  Nothing leaves the machine.
+# release profiles (and with `--lto` on macOS).  <dir> is what a CI job uploads and the consuming jobs download.  Nothing leaves the machine.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
@@ -134,7 +134,11 @@ LYRIC
     || fail "restoring the cross-published library failed" "$work/restore.log"
   app="$work/app/bin/app"
   command -v cygpath >/dev/null && app="$app.exe"
-  for flag in "" "--release"; do
+  # On macOS also `--lto`: Apple's linker reads the bitcode the publishing host's upstream clang wrote, which the
+  # B0078 check compares in upstream LLVM majors (D1586).
+  flags=("" "--release")
+  [ "$(uname -s)" = "Darwin" ] && flags+=("--release --lto")
+  for flag in "${flags[@]}"; do
     rm -rf "$work/app/bin"
     "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native --no-restore $flag >"$work/link.log" 2>&1 \
       || fail "linking the cross-published satellite failed ($flag)" "$work/link.log"

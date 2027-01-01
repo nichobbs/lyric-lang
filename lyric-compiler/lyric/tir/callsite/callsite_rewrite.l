@@ -15,6 +15,7 @@ import Std.Path as Path
 import Lyric.Lexer
 import Lyric.Symbols
 import Lyric.Tir
+import Lyric.Iface
 import Lyric.Tir.Build
 import Lyric.Tir.Walk
 import Lyric.CallsiteExpand
@@ -31,6 +32,13 @@ record Entry {
   body: TFnDecl
   preSym: TSymEntry
   bodySym: TSymEntry
+}
+
+// The compiled libraries of the build: their hidden functions by package, read from each one's interface once.
+record Restored {
+  dep: DepDefaults
+  cache: Map[String, Iface]
+  names: Map[String, Map[String, Bool]]
 }
 
 /// What the rewrite of one package needs: the calling function's package, the file table, the counters, and the
@@ -375,6 +383,7 @@ func rewriteCall(
   entries: in Map[Int, Entry],
   sites: in Map[Int, SiteChecker],
   ifaces: in Map[String, List[SiteChecker]],
+  restored: in Restored,
   e: in TExpr,
 ): TExpr {
   match e.kind {
@@ -384,7 +393,10 @@ func rewriteCall(
           case Some(site) -> if args.count == 1 { return atConstruction(c, site, typeArgs, args[0], e) }
           case None -> ()
         }
-        val entry = match mapGet(entries, sym.id) { case Some(x) -> x; case None -> return e }
+        val entry = match mapGet(entries, sym.id) {
+          case Some(x) -> x
+          case None -> return rewriteRestored(c, it, restored, sym, typeArgs, args, e)
+        }
         if packageOf(it, sym) == c.pkg[0] or args.count != entry.body.params.count {
           return e
         }
@@ -400,12 +412,18 @@ func rewriteCall(
         if ifaceArgs.count > 0 or typeArgs.count > 0 or packageOf(it, method) == c.pkg[0] {
           return e
         }
-        val pre = match ifacePreFor(it, ifaces, iface, method, args) { case Some(p) -> p; case None -> return e }
+        val pre = match ifacePreFor(it, ifaces, iface, method, args) {
+          case Some(p) -> p.sym
+          case None -> match restoredIfacePre(c, it, restored, iface, method, args) {
+            case Some(p) -> p
+            case None -> return e
+          }
+        }
         if not byRefPlacesStable(args) {
           return e
         }
-        val (stmts, reads) = checkedArgs(c, e, args, pre.fn.sym, typeArgs)
-        addUsed(c, pre.sym)
+        val (stmts, reads) = checkedArgs(c, e, args, pre.sym, typeArgs)
+        addUsed(c, pre)
         rewrittenCall(c, e, stmts, callee, reads)
       }
       case _ -> e
@@ -419,6 +437,136 @@ func rewriteCall(
     }
     case _ -> e
   }
+}
+
+// The names of the hidden functions a compiled library `pkg` records.
+func restoredNames(it: in DefPathInterner, restored: in Restored, pkg: in String): Map[String, Bool] {
+  match mapGet(restored.names, pkg) {
+    case Some(n) -> n
+    case None -> {
+      val n = depHiddenFunctionNames(restored.dep, restored.cache, pkg, it)
+      restored.names[pkg] = n
+      n
+    }
+  }
+}
+
+// The entry of a hidden function of a compiled library, when its interface records it: a symbol entry with the
+// parameters `params` and result `ret`.
+func restoredEntry(
+  it: in DefPathInterner,
+  restored: in Restored,
+  pkg: in String,
+  name: in String,
+  typeParamCount: in Int,
+  params: in List[TParamTy],
+  ret: in Ty,
+  isAsync: in Bool,
+): Option[TSymEntry] {
+  if not restoredNames(it, restored, pkg).containsKey(name + "/" + toString(params.count)) {
+    return None
+  }
+  var holes = ""
+  var i = 0
+  while i < params.count {
+    holes = holes + (if i == 0 { "_" } else { ",_" })
+    i = i + 1
+  }
+  val sym = internDefPathKey(it, pkg + "::" + name + "(" + holes + ")")
+  Some(
+    value = TSymEntry(
+      sym = sym,
+      kind = TSkFunc,
+      typeParamCount = typeParamCount,
+      sig = Some(value = TSig(typeParamCount = typeParamCount, params = params, ret = ret, isAsync = isAsync)),
+      fields = newList(),
+      ty = None,
+      mutable = false
+    )
+  )
+}
+
+// The parameters of an entry that takes `args` by value (docs/70 §10.2), or `None` when an argument is by reference:
+// a compiled library's entries are bound for by-value calls only.
+func valueArgTys(args: in List[TArg]): Option[List[TParamTy]] {
+  val res: List[TParamTy] = newList()
+  for a in args {
+    match a {
+      case TArgIn(value) -> res.add(TParamTy(mode = TMIn, ty = value.ty))
+      case _ -> return None
+    }
+  }
+  Some(value = res)
+}
+
+// A direct call of a function of a compiled library that has preconditions, checked at the caller.
+func rewriteRestored(
+  c: in Ctx,
+  it: in DefPathInterner,
+  restored: in Restored,
+  sym: in SymbolId,
+  typeArgs: in List[Ty],
+  args: in List[TArg],
+  e: in TExpr,
+): TExpr {
+  val pkg = packageOf(it, sym)
+  if pkg == c.pkg[0] or typeArgs.count > 0 {
+    return e
+  }
+  val name = match simpleName(it, sym) { case Some(n) -> n; case None -> return e }
+  if name.contains("::") {
+    return e
+  }
+  val params = match valueArgTys(args) { case Some(p) -> p; case None -> return e }
+  val preParams: List[TParamTy] = newList()
+  for p in params {
+    preParams.add(p)
+  }
+  preParams.add(TParamTy(mode = TMIn, ty = tyString()))
+  val pre = match restoredEntry(it, restored, pkg, preName(name), 0, preParams, tyUnit(), false) {
+    case Some(p) -> p
+    case None -> return e
+  }
+  val body = match restoredEntry(it, restored, pkg, bodyName(name), 0, params, e.ty, false) {
+    case Some(b) -> b
+    case None -> return e
+  }
+  val (stmts, reads) = checkedArgs(c, e, args, pre.sym, typeArgs)
+  addUsed(c, pre)
+  addUsed(c, body)
+  rewrittenCall(c, e, stmts, Direct(sym = body.sym, typeArgs = typeArgs), reads)
+}
+
+// The precondition entry of an interface method of a compiled library.
+func restoredIfacePre(
+  c: in Ctx,
+  it: in DefPathInterner,
+  restored: in Restored,
+  iface: in SymbolId,
+  method: in SymbolId,
+  args: in List[TArg],
+): Option[TSymEntry] {
+  val pkg = packageOf(it, method)
+  if pkg == c.pkg[0] {
+    return None
+  }
+  val name = match simpleName(it, method) { case Some(n) -> n; case None -> return None }
+  val at = indexOfSep(name)
+  if at < 0 {
+    return None
+  }
+  val ifaceName = name.substring(0, at)
+  val methodName = name.substring(at + 2, name.length - at - 2)
+  val params = match valueArgTys(args) { case Some(p) -> p; case None -> return None }
+  if params.count == 0 {
+    return None
+  }
+  match params[0].ty {
+    case TNamed(s, targs) -> if not symbolIdEq(s, iface) or targs.count > 0 { return None }
+    case _ -> return None
+  }
+  params.add(TParamTy(mode = TMIn, ty = tyString()))
+  restoredEntry(it, restored, pkg, ifacePreName(ifaceName, methodName), 0, params, tyUnit(), false)
 }
 
 // Binds `args` to temporaries, calls the precondition entry `pre` with their values and the call site, and returns those
@@ -624,7 +772,10 @@ func withClauseSites(it: in DefPathInterner, pb: in PackageBuild): PackageBuild 
 /// of `bundle` get their declaration site, so a caller check of a `visible` callee names the clause but not where it
 /// is declared.
 pub func rewriteCallsites(
-  interner: in DefPathInterner, bundle: in List[PackageBuild], visible: in List[PackageBuild]
+  interner: in DefPathInterner,
+  bundle: in List[PackageBuild],
+  visible: in List[PackageBuild],
+  dep: in DepDefaults = newDepDefaults(),
 ): List[PackageBuild] {
   val located: List[PackageBuild] = newList()
   for pb in bundle {
@@ -640,9 +791,8 @@ pub func rewriteCallsites(
   val entries = collectEntries(interner, all)
   val sites = collectSiteCheckers(interner, all)
   val ifaces = collectIfacePres(interner, all)
-  if entries.count == 0 and sites.count == 0 and ifaces.count == 0 {
-    return bundle
-  }
+  // A function with entries in the bundle is found in `entries`; any other is looked up in its library's interface.
+  val restored = Restored(dep = dep, cache = newMap(), names = newMap())
   val res: List[PackageBuild] = newList()
   for pb in located {
     val nextNode: List[Int] = newList()
@@ -659,7 +809,7 @@ pub func rewriteCallsites(
       used = newList(),
       rewritten = newMap()
     )
-    val w = newWalker({ x: TExpr -> None }, { x: TExpr -> rewriteCall(c, interner, entries, sites, ifaces, x) })
+    val w = newWalker({ x: TExpr -> None }, { x: TExpr -> rewriteCall(c, interner, entries, sites, ifaces, restored, x) })
     val rewrite = { f: TFnDecl ->
       c.pkg[0] = packageOf(interner, f.sym)
       match f.body {

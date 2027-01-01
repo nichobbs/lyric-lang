@@ -175,3 +175,26 @@ test "--lto refuses bitcode from a newer LLVM only (B0078)" {
   assertTrue(isNone(ltoVersionProblem("Np.A", 18, 18)), "the same")
   assertTrue(isNone(ltoVersionProblem("Np.A", 18, 0)), "an unknown local version")
 }
+
+test "clang --version gives the upstream LLVM major, Apple's numbering mapped (D1586)" {
+  assertEqualInt(
+    llvmMajorOfClangVersion("Ubuntu clang version 18.1.3 (1ubuntu1)\nTarget: x86_64-pc-linux-gnu\n"),
+    18,
+    "Ubuntu"
+  )
+  assertEqualInt(
+    llvmMajorOfClangVersion("clang version 22.1.0-wasi-sdk (https://github.com/llvm/llvm-project)\n"),
+    22,
+    "wasi-sdk"
+  )
+  assertEqualInt(llvmMajorOfClangVersion("Homebrew clang version 19.1.7\n"), 19, "Homebrew")
+  assertEqualInt(llvmMajorOfClangVersion("Apple clang version 13.0.0 (clang-1300.0.29.30)\n"), 12, "Xcode 13.0")
+  assertEqualInt(llvmMajorOfClangVersion("Apple clang version 13.1.6 (clang-1316.0.21.2)\n"), 13, "Xcode 13.3")
+  assertEqualInt(llvmMajorOfClangVersion("Apple clang version 14.0.0 (clang-1400.0.29.202)\n"), 14, "Xcode 14.0")
+  assertEqualInt(llvmMajorOfClangVersion("Apple clang version 14.0.3 (clang-1403.0.22.14.1)\n"), 15, "Xcode 14.3")
+  assertEqualInt(llvmMajorOfClangVersion("Apple clang version 15.0.0 (clang-1500.0.40.1)\n"), 16, "Xcode 15")
+  assertEqualInt(llvmMajorOfClangVersion("Apple clang version 16.0.0 (clang-1600.0.26.3)\n"), 17, "Xcode 16.0")
+  assertEqualInt(llvmMajorOfClangVersion("Apple clang version 17.0.0 (clang-1700.0.13.3)\n"), 19, "Xcode 16.3")
+  assertEqualInt(llvmMajorOfClangVersion("Apple clang version 21.0.0 (clang-2100.1.1.101)\n"), 21, "Xcode 26.4")
+  assertEqualInt(llvmMajorOfClangVersion("not a compiler"), 0, "no version")
+}

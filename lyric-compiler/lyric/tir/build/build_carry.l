@@ -20,10 +20,20 @@ import Lyric.Tir.Walk
 /// every package of a build.
 pub record DepDefaults {
   ifaces: Map[String, slice[Byte]]
+  /// The caller-side entry points (docs/70 §10.2) of packages whose declarations are read from source but whose code is
+  /// compiled elsewhere, as `name/parameterCount` by package: what an interface's hidden functions are for a library.
+  entryNames: Map[String, Map[String, Bool]] = newMap()
 }
 
 pub func newDepDefaults(): DepDefaults {
   DepDefaults(ifaces = newMap())
+}
+
+/// Record that `pkg`'s compiled code has the entry point `name` taking `count` parameters.
+pub func registerEntryName(dep: in DepDefaults, pkg: in String, name: in String, count: in Int) {
+  val names: Map[String, Bool] = match mapGet(dep.entryNames, pkg) { case Some(n) -> n; case None -> newMap() }
+  names[name + "/" + toString(count)] = true
+  dep.entryNames[pkg] = names
 }
 
 /// Make the interface `bytes` of package `pkg` readable to the packages checked after it; a
@@ -91,6 +101,54 @@ func readDepIface(
     }
     case Err(_) -> None
   }
+}
+
+/// The hidden functions of `pkg`'s interface, as `name/parameterCount`: where a compiled library's caller-side entry
+/// points (docs/70 §10.2) are found.  Empty when the build has no interface of `pkg`.
+pub func depHiddenFunctionNames(
+  dep: in DepDefaults,
+  cache: in Map[String, Iface],
+  pkg: in String,
+  it: in DefPathInterner,
+): Map[String, Bool] {
+  val res: Map[String, Bool] = newMap()
+  match mapGet(dep.entryNames, pkg) {
+    case Some(known) -> return known
+    case None -> ()
+  }
+  match readDepIface(dep, cache, pkg, it) {
+    case Some(i) -> {
+      for d in i.decls {
+        if ifVisCode(d.vis) == ifVisCode(IfHidden) and ifKindCode(d.kind) == ifKindCode(IfKFunc) {
+          match d.detail {
+            case IfDFunc(_, params, _, _, _, _, _) -> {
+              // A top-level function's key is `pkg::name(_,..)`; anything else is a member.
+              val path = defPathKey(d.path)
+              val head = pkg + "::"
+              val tail = paramsSuffix(params.count)
+              if path.startsWith(head) and path.endsWith(tail) {
+                val name = path.substring(head.length, path.length - head.length - tail.length)
+                res[name + "/" + toString(params.count)] = true
+              }
+            }
+            case _ -> ()
+          }
+        }
+      }
+    }
+    case None -> ()
+  }
+  res
+}
+
+func paramsSuffix(n: in Int): String {
+  var res = "("
+  var i = 0
+  while i < n {
+    res = res + (if i == 0 { "_" } else { ",_" })
+    i = i + 1
+  }
+  res + ")"
 }
 
 /// The default of the parameter or field `name` of the function or record declared at `key`,

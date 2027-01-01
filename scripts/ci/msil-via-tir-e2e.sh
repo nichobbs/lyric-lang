@@ -582,7 +582,7 @@ check_fixture nested_arrays "3 of 3" '0 9\n5 14\n4 8\n0 false\n2\nexit 0\n'
 
 # `buffer[T]` as the copy-on-write handle (D1243, docs/67 section 4.4): element reads and writes, copies, `for`, `inout` and `Std.Buffer`.
 # A strict program has no AST copies of the generic `Std.Buffer` functions (D1489).
-check_fixture buffers "15 of 15" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\nexit 0\n'
+check_fixture buffers "18 of 18" '1 7 50 1\n16 24 3\n1 99\n301000\n1 41 40\n2.5 0\n5 4 -1 5\n4 0 0\nexit 0\n'
 # Equality of arrays of strings, unions and arrays (D1244).
 check_fixture array_eq "4 of 4" 'true false\nfalse true\ntrue false\nexit 0\n'
 # `String.normalize`, `String.isNormalized` and `List.indexOf`/`lastIndexOf` (D1244).
@@ -665,7 +665,7 @@ check_fixture long_tail27 "8 of 8" 'interp\ntuple\n4\n3\ns\nother\n11\n11\n1\n5\
 # Value-generic protected types are one class per length (`Ring[3]` is `Ring__V3`, with a type argument beside the length a generic class `Slots__V2`),
 # a buffer of arrays and an array of buffers copy as D226 says, `==` of arrays of records and of options holding arrays is structural, the carried array
 # of a generic record's copy is its own, and the overloads of a generic record's method are each their own method (docs/70 phase 4c part 28, D1462).
-check_fixture long_tail28 "13 of 13" '3\n18\na2\n0\n14\n1\n7\ntrue\ntrue\ntrue\nfalse\n4012\n3001\n10\n99\nexit 0\n'
+check_fixture long_tail28 "15 of 15" '3\n18\na2\n0\n14\n1\n7\ntrue\ntrue\ntrue\nfalse\n4012\n3001\n10\n99\nexit 0\n'
 # A compound assignment to a range-typed array, list or map element is checked after the operation (`element must be in Int range 0 ..= 10`), as the
 # AST path's assert is; the last statement leaves the range (docs/70 phase 4c part 28, D1464, closes #10049).
 check_fixture refined_elem_compound "2 of 2" '2\n6\n0\nexit 134\n'

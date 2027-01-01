@@ -46,7 +46,7 @@ import Lyric.Weaver as Weaver
 import Lyric.WireExpand as WireExpand
 import Lyric.PluginExpand as PluginExpand
 import Lyric.Derives
-import Lyric.CallsiteExpand.{preName, bodyName}
+import Lyric.CallsiteExpand.{preName, bodyName, expandEntries}
 import Lyric.Pipeline
 import Lyric.ImplDefaults as ImplDefaults
 import Lyric.IfaceBuild as IfaceBuild
@@ -863,8 +863,10 @@ func parseNativeStdlib(stdlibFiles: in List[NativeStdlibFile], targetOs: in Stri
     // A parse error of a stdlib package is reported when the package is bundled (`checkBundledStdlibPackage`), not
     // here: the packages a build does not reach cannot block it.
     val stdCfg = Cfg.applyCfgErasure(nativeFeatures, noFeatures, pr.file)
-    // Invariant construction checkers (#7222), as the other bridges add them.
-    val stdFile = synthesizeInvariantCheckers(Aliases.rewriteFile(stdCfg.file))
+    // With invariant construction checkers (#7222) the caller-side entry points (docs/70 §10.2), as the other packages
+    // of a build have them.
+    val entryOrigins: Map[String, Span] = newMap()
+    val stdFile = expandEntries(synthesizeInvariantCheckers(Aliases.rewriteFile(stdCfg.file)), entryOrigins)
     val pkgItems: List[Item] = newList()
     for it in stdFile.items {
       if pipeIsCrossPackageItemProject(it) {
@@ -2671,7 +2673,8 @@ func compileNativeProject(
       ownReleaseElided,
       monoDiags,
       carried,
-      carriedCalleeKeys(used)
+      carriedCalleeKeys(used),
+      projDepDefaults
     )
     if heldBack.count > 0 {
       for h in heldBack {
@@ -3977,6 +3980,8 @@ func monoTirInputs(
   // The DefPath keys a body carried from a prebuilt interface may name that no package's table holds: its library's
   // private functions and externs, and the collection externs code generation replaces by name.
   externKeys: in List[String] = newList(),
+  // The interfaces of the compiled libraries of the build, for the caller-side checks (docs/70 §10.2).
+  dep: in TirBuild.DepDefaults = TirBuild.newDepDefaults(),
 ): Map[String, List[LlvmTir.TirUnitInput]] {
   // The passes in the order docs/70 section 7.2 gives them: `?` is lowered into matches, contract clauses
   // into asserts (the bundled standard library's always run, the own packages' follow the manifest), then
@@ -3986,7 +3991,7 @@ func monoTirInputs(
   for name in mapKeys(checkedArith) {
     ownNames.add(name, true)
   }
-  val prop = pipePropagateTir(interner, pipeCallsiteTir(interner, shown.builds, ownNames))
+  val prop = pipePropagateTir(interner, pipeCallsiteTir(interner, shown.builds, ownNames, dep))
   val unsignedDone = pipeUnsignedTir(prop.pkgs)
   val loopsDone = pipeLoopsTir(unsignedDone)
   val ownPkgs: List[TirBuild.PackageBuild] = newList()
@@ -7530,7 +7535,7 @@ func stringInList(xs: in List[String], x: in String): Bool {
 /// clang only links the program.
 val objectClang: String = "clang"
 
-/// The major version of `objectClang`, 0 when it does not say.  It is the LLVM a build record names as `llvm_major`,
+/// The upstream LLVM major of `objectClang` (D1586), 0 when it does not say.  It is the LLVM a build record names as `llvm_major`,
 /// having written the bitcode.
 func clangMajor(): Int {
   clangMajorOf(objectClang)
@@ -7550,16 +7555,9 @@ func linkerClangMajor(triple: in String): Int {
 
 func clangMajorOf(clang: in String): Int {
   val args: List[String] = newList()
-  args.add("-dumpversion")
+  args.add("--version")
   match Process.runCapture(clang, args, 60000) {
-    case Ok(res) -> {
-      val v = Str.trim(res.stdout)
-      val major = match Str.indexOf(v, ".") { case Some(dot) -> Str.substring(v, 0, dot); case None -> v }
-      match Parse.parseOptInt(major) {
-        case Some(n) -> n
-        case None -> 0
-      }
-    }
+    case Ok(res) -> llvmMajorOfClangVersion(res.stdout)
     case Err(_) -> 0
   }
 }

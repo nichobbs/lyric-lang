@@ -335,14 +335,19 @@ func withPrebuiltDirs(previous: in String, dirs: in List[String]): String {
 
 // Whether a registry dependency of the project is a published native library, as its lock records.
 func hasSatelliteDeps(manifest: in Mf.Manifest, lf: in LF.LockFile): Bool {
-  var any = false
+  satelliteDepNames(manifest, lf).count > 0
+}
+
+// The registry dependencies of the project that are published native libraries.
+func satelliteDepNames(manifest: in Mf.Manifest, lf: in LF.LockFile): List[String] {
+  val names: List[String] = newList()
   for dep in manifest.deps {
     match dep.source {
-      case Registry(_) -> if restoredSatellites(lf, dep.name) { any = true }
+      case Registry(_) -> if restoredSatellites(lf, dep.name) { names.add(dep.name) }
       case _ -> ()
     }
   }
-  any
+  names
 }
 
 func restoredSatellites(lf: in LF.LockFile, name: in String): Bool {
