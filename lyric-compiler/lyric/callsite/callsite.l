@@ -19,6 +19,7 @@ package Lyric.CallsiteExpand
 
 import Std.Core
 import Std.Collections
+import Std.String as Str
 import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Expand
@@ -32,6 +33,12 @@ pub func preName(name: in String): String {
 /// The name of the unchecked body entry of `name`.
 pub func bodyName(name: in String): String {
   "__lyric_body_" + name
+}
+
+/// The function a lowered call of `irName` stands for: a caller-side check calls `Pkg.__lyric_body_f`, which is
+/// `Pkg.f` without its precondition, so a lowering that treats `Pkg.f` specially by name applies to it too.
+pub func sourceName(irName: in String): String {
+  Str.replace(irName, "." + bodyName(""), ".")
 }
 
 /// The extra parameter of a precondition entry: the caller's call site.

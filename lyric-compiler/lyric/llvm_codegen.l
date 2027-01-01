@@ -75,7 +75,7 @@ import Lyric.LlvmTir as LlvmTir
 import Lyric.Tir as Tir
 import Lyric.Tir.Mono as TirMono
 import Lyric.SelfFields as SelfFields
-import Lyric.CallsiteExpand.{ifacePrePrefix}
+import Lyric.CallsiteExpand.{ifacePrePrefix, sourceName}
 import Lyric.Resolve as Resolve
 import Lyric.TypeChecker
 import Lyric.Tir.Build as TirBuild
@@ -4140,7 +4140,8 @@ func taskNType(ctx: in Ctx, elem: in NType): NType {
 /// the same type and parks only the calling task while the socket is not
 /// ready.  "" when `irName`/`arity` has none.  The bridge's reachability walk
 /// keeps the twin alive through the same table.
-pub func nativeAsyncTwin(irName: in String, arity: in Int): String {
+pub func nativeAsyncTwin(irName0: in String, arity: in Int): String {
+  val irName = sourceName(irName0)
   if irName == "Std.TcpHost.hostAccept" and arity == 1 {
     "Std.TcpHost.hostAcceptAsync"
   } else if irName == "Std.TcpHost.hostRead" and arity == 2 {
