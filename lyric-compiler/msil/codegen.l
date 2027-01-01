@@ -2889,6 +2889,40 @@ func typeExprMentionsNamesMsil(te: in TypeExpr, names: in List[String]): Bool {
   }
 }
 
+/// The function tokens `addPackageTokens` predicted that do not name their function in the lowered tables, as
+/// `<key> -> row <n>`.  A prediction that disagrees with emission by one row compiles into calls of the wrong method
+/// (#8894), so the bridges fail the build on any (I0051).  A key is `<qualified name>/<arity>`; the method at its row must
+/// be named by a dot-separated suffix of the qualified name.
+pub func misplacedFuncTokensMsil(cctx: in CodegenCtx): List[String] {
+  val bad: List[String] = newList()
+  val rows = cctx.lctx.tables.methodDefs
+  for key in mapKeys(cctx.funcTokens) {
+    val slash = Str.indexOfRaw(key, "/")
+    val tok = cctx.funcTokens[key]
+    if slash < 0 or tok / 0x01000000 != 0x06 {
+      continue
+    }
+    val row = tok % 0x01000000
+    var named = false
+    if row >= 1 and row <= rows.count {
+      var rest = Str.substring(key, 0, slash)
+      var more = true
+      while more and not named {
+        named = internString(cctx.lctx.strings, rest) == rows[row - 1].name
+        val dot = Str.indexOfRaw(rest, ".")
+        more = dot >= 0
+        if more {
+          rest = Str.substring(rest, dot + 1, rest.length - dot - 1)
+        }
+      }
+    }
+    if not named {
+      bad.add(key + " -> row " + toString(row))
+    }
+  }
+  bad
+}
+
 pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in String): Unit {
   val file = reifyGenericOpaquesMsil(cctx, file0, pkgName)
   // Collect IExternType names so auto-FFI call interception can resolve them.
