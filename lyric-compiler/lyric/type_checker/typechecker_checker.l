@@ -7150,9 +7150,6 @@ func checkReexportRenames(diag: in List[Diagnostic], imports: in List[ImportDecl
 // file's imports (`resolveBare`), and its renames (T0148) and selective imports
 // (T0210) are checked against its own imports.  A name a file sees only
 // through a sibling file's import is T0219 (`symTableNoteBareUse` and kin).
-// A rename that collides with a name a sibling's import brings in stays
-// T0148, until the passes that read the union's renames read each file's own
-// (#8690).
 // A package with no file table, or of one file, has only the union.
 func installImportRule(
   tbl: in SymbolTable,
@@ -7164,8 +7161,8 @@ func installImportRule(
   files: in List[FileHeader],
 ): Unit {
   checkReexportRenames(diag, imports)
-  val u = collectImportSets(imports, importedPackages)
   if files.count <= 1 {
+    val u = collectImportSets(imports, importedPackages)
     checkRenamedImports(diag, u.renames, u.names, u.whole, u.aliasPkgs, u.aliasNames, importedPackages, fileItems)
     checkSelectiveImportsDeclared(diag, userPkg, imports, importedPackages)
   } else {
@@ -7184,31 +7181,8 @@ func installImportRule(
       )
       checkSelectiveImportsDeclared(diag, userPkg, h.imports, importedPackages)
     }
-    // A rename whose new name a sibling file's import brings in is still
-    // T0148: the JVM backend reads renames from the union of the files'
-    // imports (#8690).
     for d in fileDiag {
       diag.add(d)
-    }
-    val unionDiag: List[Diagnostic] = newList()
-    checkRenamedImports(unionDiag, u.renames, u.names, u.whole, u.aliasPkgs, u.aliasNames, importedPackages, fileItems)
-    for d in unionDiag {
-      var own = false
-      for fd in fileDiag {
-        if sameSpan(fd.span, d.span) {
-          own = true
-        }
-      }
-      if not own {
-        diag.add(
-          errorDiagnostic(
-            d.code,
-            d.message +
-              " (through another file's import: within one package a renamed import must not collide with a name any file's imports bring in, #8690)",
-            d.span
-          )
-        )
-      }
     }
   }
   symTableSetImportRule(tbl, userPkg)

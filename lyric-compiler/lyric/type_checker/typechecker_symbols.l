@@ -2471,11 +2471,10 @@ func typeNameOfId(tbl: in SymbolTable, tid: in SymbolId): String {
   }
 }
 
-// The files of the checked package whose scopes judge a bare name, when the
-// resolver answers: all of them.  A package of several files is judged by the
-// union of its files' imports, as the backends resolve a bare name
-// package-wide (#8690); T0219 then tells a file to add a sibling's import.
-// `None` outside the checked package's own scope (a dependency's signatures).
+// The files of the checked package whose scopes a bare name can resolve
+// through, when the resolver answers: all of them, a spliced node its splice
+// file alone.  `None` outside the checked package's own scope (a dependency's
+// signatures).
 func resolverAllFiles(tbl: in SymbolTable): Option[List[Int]] {
   if tbl.resolveCtx.count == 0 {
     return None
@@ -2500,9 +2499,28 @@ func resolverAllFiles(tbl: in SymbolTable): Option[List[Int]] {
   Some(value = files)
 }
 
+// The files whose imports decide what a bare `name` means where it is written
+// (docs/70 §4.1): the writing file alone when its imports reach a declaration,
+// else every one of `files`, so a sibling's import still resolves the name and
+// is reported as T0219.
+func decidingFiles(tbl: in SymbolTable, files: in List[Int], name: in String): List[Int] {
+  match resolverFileOrder(tbl) {
+    case Some(order) -> {
+      val ctx = tbl.resolveCtx[0]
+      if order.count > 0 and winningPackages(ctx.tbl, scopeOfFile(ctx, order[0]), name, UseValue).count > 0 {
+        val own: List[Int] = newList()
+        own.add(order[0])
+        return own
+      }
+      files
+    }
+    case None -> files
+  }
+}
+
 // Whether a function `name` declared in `origin` may be called bare under the
-// current scope's import rule: some file of the package reaches a declaration
-// of that name in `origin`, at any tier.  True outside the checked package's
+// current scope's import rule: a deciding file reaches a declaration of that
+// name in `origin`, at any tier.  True outside the checked package's
 // own scope.
 pub func symTableBareFuncVisible(tbl: in SymbolTable, origin: in String, name: in String): Bool {
   val files = match resolverAllFiles(tbl) { case Some(f) -> f; case None -> return true }
@@ -2510,7 +2528,7 @@ pub func symTableBareFuncVisible(tbl: in SymbolTable, origin: in String, name: i
     return true
   }
   val ctx = tbl.resolveCtx[0]
-  for fid in files {
+  for fid in decidingFiles(tbl, files, name) {
     for d in visibleDecls(ctx.tbl, scopeOfFile(ctx, fid), name, UseValue) {
       if d.pkg == origin {
         return true
@@ -2530,7 +2548,7 @@ pub func symTableBareFuncTier(tbl: in SymbolTable, origin: in String, name: in S
     return 0
   }
   val ctx = tbl.resolveCtx[0]
-  for fid in files {
+  for fid in decidingFiles(tbl, files, name) {
     if winningPackages(ctx.tbl, scopeOfFile(ctx, fid), name, UseValue).contains(origin) {
       return 0
     }
@@ -2779,9 +2797,7 @@ func reportSiblingImport(
 /// union of the package's imports: T0219 when the file it is written in does
 /// not make it visible and a sibling file's import does (docs/70 §4.1).  The
 /// name still resolves, so the use is reported once rather than as an
-/// unknown name.  Candidates stay the union's, so a name two files import
-/// from different packages is T0123, as the backends still resolve bare
-/// names package-wide (#8690).
+/// unknown name.
 pub func symTableNoteBareUse(tbl: in SymbolTable, sym: in Symbol, sp: in Span): Unit {
   val f = useFileForSiblingCheck(tbl, sp)
   if f < 0 {
@@ -2867,23 +2883,6 @@ pub func symTableNoteQualifiedUse(
   }
 }
 
-/// Whether the file a name written at `sp` is judged by imports, itself,
-/// every package of `pkgs`; true outside a package of several files.  A
-/// T0123 between packages that different files import says so.
-pub func symTableFileImportsAll(tbl: in SymbolTable, pkgs: in List[String], sp: in Span): Bool {
-  val f = useFileForSiblingCheck(tbl, sp)
-  if f < 0 {
-    return true
-  }
-  val fsc = scopeOfFile(tbl.resolveCtx[0], f)
-  for p in pkgs {
-    if not fsc.whole.containsKey(p) and not fsc.directPkgs.containsKey(p) {
-      return false
-    }
-  }
-  true
-}
-
 /// The T0219 errors noted while checking the package, in the order noted.
 pub func symTableSiblingImportErrors(tbl: in SymbolTable): List[Diagnostic] {
   tbl.siblingImportErrors
@@ -2926,7 +2925,7 @@ func symIsCrossPackageVisible(sym: in Symbol): Bool {
 
 // The distinct packages, in encounter order, whose declarations a bare `name`
 // collides between in the checked package (#6287): the packages the resolver
-// finds at the step that decides the name, in any file.  Length 0 or 1 means
+// finds at the step that decides the name, in the deciding files.  Length 0 or 1 means
 // `name` is not ambiguous; 2+ means a bare reference cannot tell which
 // package's declaration is meant and must be qualified.  A declaration of the
 // package itself wins its step outright and is never ambiguous.
@@ -2934,24 +2933,12 @@ pub func symTableAmbiguousImportPackages(tbl: in SymbolTable, name: in String): 
   val pkgs: List[String] = newList()
   val files = match resolverAllFiles(tbl) { case Some(f) -> f; case None -> return pkgs }
   val ctx = tbl.resolveCtx[0]
-  val perFile: List[String] = newList()
-  for fid in files {
-    val fsc = scopeOfFile(ctx, fid)
-    val colliding = ambiguousPackages(ctx.tbl, fsc, name, UseValue)
-    for p in colliding {
+  for fid in decidingFiles(tbl, files, name) {
+    for p in ambiguousPackages(ctx.tbl, scopeOfFile(ctx, fid), name, UseValue) {
       if not pkgs.contains(p) {
         pkgs.add(p)
       }
     }
-    for p in winningPackages(ctx.tbl, fsc, name, UseValue) {
-      if not perFile.contains(p) {
-        perFile.add(p)
-      }
-    }
-  }
-  // Two files that each reach a different package for the name collide too.
-  if pkgs.count == 0 and perFile.count >= 2 {
-    return perFile
   }
   pkgs
 }

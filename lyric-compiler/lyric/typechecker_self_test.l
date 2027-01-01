@@ -14701,7 +14701,7 @@ test "per-file imports: selective imports are per file" {
   assertEqualInt(fileOfCode(ds2, "T0210"), 1, "T0210 at b.l's own import")
 }
 
-test "per-file imports: a rename is its own file's; one colliding with a sibling's import stays T0148" {
+test "per-file imports: a rename is its own file's, and may reuse a name a sibling imports" {
   val own = assembleTwo(
     "package App\nimport PkgY.{fromY as fy}\nfunc a(): Int { fy() }\n",
     "package App\nimport PkgY.{fromY as fy}\nfunc b(): Int { fy() }\n"
@@ -14717,16 +14717,13 @@ test "per-file imports: a rename is its own file's; one colliding with a sibling
     Str.contains(messageWithCode(ds, "T0219"), "only `import PkgY.{fromY as fy}` in src/a.l"),
     diagMessages(ds)
   )
-  // a.l's `otherY` would be PkgY.fromY and b.l's PkgY.otherY.  Passes that
-  // read renames from the union of the files' imports cannot tell them
-  // apart, so the rename stays T0148 (#8690).
-  val clash = assembleTwo(
+  // a.l's `otherY` is PkgY.fromY and b.l's `fromY` is PkgY's own: each file's
+  // name means what that file imports (#8690).
+  val reused = assembleTwo(
     "package App\nimport PkgY.{fromY as otherY}\nfunc a(): Int { otherY() }\n",
     "package App\nimport PkgY\nfunc b(): Int { fromY() }\n"
   )
-  val ds2 = checkPerFile(clash)
-  assertEqualInt(countCodeIn(ds2, "T0148"), 1, diagMessages(ds2))
-  assertTrue(Str.contains(messageWithCode(ds2, "T0148"), "through another file's import"), diagMessages(ds2))
+  assertEqualInt(checkPerFile(reused).count, 0, diagMessages(checkPerFile(reused)))
   // A rename colliding with a name of the file's own imports is still T0148.
   val ownClash = assembleTwo(
     "package App\nimport PkgY\nimport PkgY.{fromY as otherY}\nfunc a(): Int { otherY() }\n",
@@ -14735,18 +14732,15 @@ test "per-file imports: a rename is its own file's; one colliding with a sibling
   assertEqualInt(countCodeIn(checkPerFile(ownClash), "T0148"), 1, diagMessages(checkPerFile(ownClash)))
 }
 
-test "per-file imports: a name two files import from different packages is T0123 package-wide" {
-  // a.l imports fromY from PkgY, b.l from PkgW.  The backends resolve a bare
-  // name across the package's files, so it must mean one declaration in
-  // every file (#8690): T0123, saying that the files import the packages.
+test "per-file imports: a name two files import from different packages means each file's own" {
+  // a.l imports fromY from PkgY (an Int), b.l from PkgW (a String): each call
+  // resolves through its own file's import (#8690).
   val file = assembleTwo(
     "package App\nimport PkgY\nfunc a(): Int { fromY() }\n",
     "package App\nimport PkgW\nfunc b(): String { fromY() }\n"
   )
   val ds = checkPerFile(file)
-  assertTrue(countCodeIn(ds, "T0123") >= 1, diagMessages(ds))
-  assertTrue(Str.contains(messageWithCode(ds, "T0123"), "imported by the files of this package"), diagMessages(ds))
-  assertEqualInt(countCodeIn(ds, "T0219"), 0, diagMessages(ds))
+  assertEqualInt(ds.count, 0, diagMessages(ds))
   // A file importing neither uses a sibling's: T0219 naming that import.
   val none = assembleTwo(
     "package App\nimport PkgW\nfunc a(): String { fromY() }\n",

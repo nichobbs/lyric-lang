@@ -18,7 +18,8 @@
 #   - an import alias two files bind to different packages is each file's own (#8690);
 #   - imports are per file (docs/70 §4.1): a name only a sibling file
 #     imports is T0219 naming the sibling and the import to add, and a bare
-#     name two files import from different packages is T0123 (#8690);
+#     name or rename two files import from different packages is each
+#     file's own (#8690);
 #   - a package of one file that declares another package is B0013;
 #   - a sub-package whose directory is inside its parent's builds as its own
 #     package, and a plain subdirectory's files stay in the parent;
@@ -249,13 +250,18 @@ EOF
   runs "an alias bound to two packages in every position" "$d" "$target" "52"
 
   # Two files import the same bare name from different packages
-  # (Std.String.join and Std.Path.join): T0123 until #8690, since the
-  # backends resolve a bare name across the package's files.
+  # (Std.String.join and Std.Path.join): each call is its own file's (#8690).
   d="$(project samename)"
   printf 'package Mf\nimport Std.String\n\nfunc main(): Unit {\n  val parts: slice[String] = ["x", "y"]\n  println(join(",", parts) + " " + joined())\n}\n' > "$d/src/a_main.l"
   printf 'package Mf\nimport Std.Path\n\npub func joined(): String {\n  join("a", "b")\n}\n' > "$d/src/b_path.l"
-  rejected "a name two files import from different packages" "$d" "$target" \
-    "src/b_path\.l: error\[T0123\] 5:3: 'join' is ambiguous: it is declared by .*imported by the files of this package"
+  case "$target" in native | dotnet | jvm) want="x,y a/b" ;; esac
+  runs "a name two files import from different packages" "$d" "$target" "$want"
+
+  # A rename in one file may reuse a name a sibling file imports (#8690).
+  d="$(project rename)"
+  printf 'package Mf\nimport Std.Math.{absInt as join}\n\nfunc main(): Unit {\n  println(toString(join(-3)) + " " + joined())\n}\n' > "$d/src/a_main.l"
+  printf 'package Mf\nimport Std.Path\n\npub func joined(): String {\n  join("a", "b")\n}\n' > "$d/src/b_path.l"
+  runs "a rename that a sibling file imports as itself" "$d" "$target" "3 a/b"
 
   # A name only a sibling file imports is T0219 naming the sibling and the
   # import to add.
