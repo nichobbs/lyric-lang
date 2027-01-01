@@ -687,7 +687,14 @@ test "misplaced predicted tokens are reported" {
   val _ = addField(tables, FieldRow(flags = 0, name = internString(strings, "x"), signature = 0))
   val _ = addMethodDef(
     tables,
-    MethodDefRow(rva = 0, implFlags = 0, flags = 0, name = internString(strings, "go"), signature = 0, paramList = 1)
+    MethodDefRow(
+      rva = 0,
+      implFlags = 0,
+      flags = 0,
+      name = internString(strings, "go"),
+      signature = 0,
+      paramList = 1
+    )
   )
   cctx.methodTokens.add("P.A/go", 0x06000001)
   cctx.fieldTokens.add("P.A/x", 0x04000001)

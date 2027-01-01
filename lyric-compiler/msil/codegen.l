@@ -2934,7 +2934,13 @@ pub func misplacedTokensMsil(cctx: in CodegenCtx): List[String] {
       val ty = String.substring(key, 0, slash)
       val member = String.substring(key, slash + 1, key.length - slash - 1)
       checkOwnedTokenMsil(
-        cctx, "field", key, ty, if isPositionalFieldKeyMsil(member) { "" } else { member }, cctx.fieldTokens[key], bad
+        cctx,
+        "field",
+        key,
+        ty,
+        if isPositionalFieldKeyMsil(member) { "" } else { member },
+        cctx.fieldTokens[key],
+        bad
       )
     }
   }
@@ -3072,10 +3078,13 @@ func rowOwnerIsMsil(cctx: in CodegenCtx, row: in Int, isField: in Bool, typeFqn:
   if t.typeNamespace != internString(cctx.lctx.strings, ns) {
     return false
   }
-  t.typeName == internString(cctx.lctx.strings, simple) or (match mapGet(cctx.genericTypeArity, typeFqn) {
-    case Some(n) -> t.typeName == internString(cctx.lctx.strings, simple + "`" + toString(n))
-    case None -> false
-  })
+  t.typeName == internString(cctx.lctx.strings, simple) or
+    (
+      match mapGet(cctx.genericTypeArity, typeFqn) {
+        case Some(n) -> t.typeName == internString(cctx.lctx.strings, simple + "`" + toString(n))
+        case None -> false
+      }
+    )
 }
 
 pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in String): Unit {
