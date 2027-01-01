@@ -270,7 +270,7 @@ test "a different declaration changes the hash" {
 }
 
 test "the dump is canonical text" {
-  val expected = "interface Shapes (format 21)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
+  val expected = "interface Shapes (format 22)\n" + "verification: @proof_required\n" + "targets: dotnet, jvm\n" +
     "verifier: none\n" +
     "compiler:  (unknown build)\n" +
     "features: \n" +

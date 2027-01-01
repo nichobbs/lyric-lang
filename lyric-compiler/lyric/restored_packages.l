@@ -53,9 +53,9 @@ pub union RestoredLoadError {
   case NoInterfaceResource(path: String)
   /// The import list recorded for package `pkgKey` does not parse.
   case MalformedImports(path: String, pkgKey: String, why: String)
-  /// Package `pkgKey` has no package interface, or one older than `requiredInterfaceFormat` (I0014, D1565):
-  /// `found` is the format it was written with, 0 when it has none.
-  case OlderInterface(path: String, pkgKey: String, found: Int)
+  /// Package `pkgKey` has no package interface, or one older than the format `need` its loader requires (I0014,
+  /// D1565): `found` is the format it was written with, 0 when it has none.
+  case OlderInterface(path: String, pkgKey: String, found: Int, need: Int)
   /// An embedded package interface does not match its self-hash: the file is corrupted or was edited (I0013, D1558).
   case CorruptInterface(path: String, pkgKey: String, why: String)
 }
@@ -70,10 +70,10 @@ pub func errorMessage(e: in RestoredLoadError): String {
     case MalformedImports(p, k, why) -> "restored DLL " + p + ": the recorded imports of package '" + k +
       "' do not parse: " +
       why
-    case OlderInterface(p, k, found) -> "I0014: " + p + ": built by an older lyric (interface format " +
+    case OlderInterface(p, k, found, need) -> "I0014: " + p + ": built by an older lyric (interface format " +
       (if found == 0 { "none" } else { Str.fromInt(found) }) +
       ", need " +
-      Str.fromInt(requiredInterfaceFormat) +
+      Str.fromInt(need) +
       "; package '" +
       k +
       "'); rebuild and republish it, then restore"
@@ -85,8 +85,12 @@ pub func errorMessage(e: in RestoredLoadError): String {
 }
 
 /// The oldest package-interface format a consumer reads a library from (D1565): the first to record the package's
-/// imports (D1572).
+/// imports (D1572).  It applies to JVM libraries and to the libraries shipped with this compiler (`loadShippedPackage`).
 pub val requiredInterfaceFormat: Int = 16
+
+/// The oldest package-interface format a `.NET` library is read from (D1696): an older one was built for another
+/// slice and generic interface method ABI, and would fault at run time.
+pub val requiredDotnetInterfaceFormat: Int = 22
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §2. Embedded resources
@@ -214,8 +218,8 @@ pub func isLyricLibrary(path: in String): Bool {
 /// Load every package of the assembly at `dllPath`, one `RestoredArtifact` for each embedded `Lyric.Interface` /
 /// `Lyric.Interface.<Pkg>` resource.  Returns `Err(DllMissing)` when the file doesn't exist,
 /// `Err(NoInterfaceResource)` when it has no interface and declares no package, `Err(OlderInterface)` when a package it
-/// declares has no interface of `requiredInterfaceFormat` or later, and `Err(CorruptInterface)` when one fails its
-/// self-hash.
+/// declares has no interface of `requiredDotnetInterfaceFormat` or later, and `Err(CorruptInterface)` when one fails
+/// its self-hash.
 @stable(since = "0.1")
 pub func loadRestoredPackage(dllPath: in String): Result[List[RestoredArtifact], RestoredLoadError] {
   // The pre-flight `fileExists` check carries a narrow TOCTOU window —
@@ -226,7 +230,23 @@ pub func loadRestoredPackage(dllPath: in String): Result[List[RestoredArtifact],
     return Err(error = DllMissing(path = dllPath))
   }
 
-  checkedArtifacts(dllPath, legacyPackagesOfFile(dllPath), readAllInterfacesFromFile(dllPath))
+  checkedArtifacts(
+    dllPath,
+    legacyPackagesOfFile(dllPath),
+    readAllInterfacesFromFile(dllPath),
+    requiredDotnetInterfaceFormat
+  )
+}
+
+/// `loadRestoredPackage` for an assembly shipped with this compiler (the compiled standard library and the compiler
+/// bundles), which the bootstrap seed may have written: it needs only `requiredInterfaceFormat`.
+@stable(since = "0.1")
+pub func loadShippedPackage(dllPath: in String): Result[List[RestoredArtifact], RestoredLoadError] {
+  if not File.fileExists(dllPath) {
+    return Err(error = DllMissing(path = dllPath))
+  }
+
+  checkedArtifacts(dllPath, legacyPackagesOfFile(dllPath), readAllInterfacesFromFile(dllPath), requiredInterfaceFormat)
 }
 
 /// JAR-resident counterpart of `loadRestoredPackage` (#4994): same artifact and error shapes, read from the JAR's
@@ -237,13 +257,18 @@ pub func loadRestoredPackageJvm(jarPath: in String): Result[List[RestoredArtifac
     return Err(error = DllMissing(path = jarPath))
   }
 
-  checkedArtifacts(jarPath, legacyPackagesOfJar(jarPath), readAllInterfacesFromJarFile(jarPath))
+  checkedArtifacts(
+    jarPath,
+    legacyPackagesOfJar(jarPath),
+    readAllInterfacesFromJarFile(jarPath),
+    requiredInterfaceFormat
+  )
 }
 
 /// The artifacts `interfaces` describe, refused when an embedded interface is corrupt (I0013) or a package of `declared`
-/// or of `interfaces` has no interface of `requiredInterfaceFormat` or later (I0014).
-func checkedArtifacts(
-  path: in String, declared: in List[String], interfaces: in List[InterfaceEntry]
+/// or of `interfaces` has no interface of format `need` or later (I0014).
+pub func checkedArtifacts(
+  path: in String, declared: in List[String], interfaces: in List[InterfaceEntry], need: in Int
 ): Result[List[RestoredArtifact], RestoredLoadError] {
   match corruptInterface(path, interfaces) {
     case Some(e) -> return Err(error = e)
@@ -254,14 +279,14 @@ func checkedArtifacts(
   }
   for name in declared {
     if interfaceOf(name, interfaces).isNone {
-      return Err(error = OlderInterface(path = path, pkgKey = name, found = 0))
+      return Err(error = OlderInterface(path = path, pkgKey = name, found = 0, need = need))
     }
   }
   val artifacts: List[RestoredArtifact] = newList()
   for e in interfaces {
     val found = interfaceVersion(e.bytes)
-    if found < requiredInterfaceFormat {
-      return Err(error = OlderInterface(path = path, pkgKey = e.packageName, found = found))
+    if found < need {
+      return Err(error = OlderInterface(path = path, pkgKey = e.packageName, found = found, need = need))
     }
     match decodeIface(e.bytes, newDefPathInterner()) {
       case Err(why) -> return Err(error = CorruptInterface(path = path, pkgKey = e.packageName, why = why))

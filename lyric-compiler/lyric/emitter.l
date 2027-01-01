@@ -678,7 +678,7 @@ func loadCompiledStdlibPackages(forJvm: in Bool, restrictTo: in Option[List[Stri
     return none
   }
   val path = Path.join(dir, if forJvm { "Lyric.Stdlib.Jvm.jar" } else { "Lyric.Stdlib.dll" })
-  val loaded = if forJvm { RP.loadRestoredPackageJvm(path) } else { RP.loadRestoredPackage(path) }
+  val loaded = if forJvm { RP.loadRestoredPackageJvm(path) } else { RP.loadShippedPackage(path) }
   match loaded {
     case Err(e) -> {
       Console.error(
@@ -2287,6 +2287,13 @@ func msilPayloads(
   payloads
 }
 
+/// Whether `dllPath` is in the directory of the compiled standard library or of the compiler bundles beside it.
+func isShippedAssembly(dllPath: in String): Bool {
+  val lib = findCompiledStdlibDir()
+  val dir = Path.dirname(dllPath)
+  lib.length > 0 and (dir == lib or dir == Path.join(lib, "selfhosted"))
+}
+
 // Load each restored-dependency DLL.  `restoredDllPaths` entries are "depName\tdllPath"; only the dllPath portion
 // matters for the in-process loader (the leading depName is informational).  A load failure (DllMissing,
 // NoContractResource, MalformedContract, CorruptInterface, I0014 for an older interface) is the error message.
@@ -2295,7 +2302,8 @@ func loadRestoredArtifacts(restoredDllPaths: in List[String]): Result[List[RP.Lo
   for depEntry in restoredDllPaths {
     val tabPos = Str.indexOfRaw(depEntry, "\t")
     val dllPath = if tabPos >= 0 { depEntry.substring(tabPos + 1, depEntry.length - tabPos - 1) } else { depEntry }
-    match RP.loadRestoredPackage(dllPath) {
+    val read = if isShippedAssembly(dllPath) { RP.loadShippedPackage(dllPath) } else { RP.loadRestoredPackage(dllPath) }
+    match read {
       case Err(e) -> return Err(error = "restored dep '" + dllPath + "' failed to load: " + RP.errorMessage(e))
       case Ok(arts) -> {
         for a in arts {
