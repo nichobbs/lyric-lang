@@ -131,6 +131,7 @@ func mapItem(it: in Item, m: in AstMapper): Item {
       while i < decl.members.count {
         match decl.members[i] {
           case OMField(fd) -> members.add(OMField(field = mapFieldDecl(fd, m)))
+          case OMInvariant(inv) -> members.add(OMInvariant(inv = mapInvariant(inv, m)))
           case other -> members.add(other)
         }
         i = i + 1
@@ -239,6 +240,7 @@ func mapItem(it: in Item, m: in AstMapper): Item {
         span = decl.span
       )
     )
+    case IFixture(decl) -> IFixture(decl = if m.params { decl.copy(init = mapExprWith(decl.init, m)) } else { decl })
     case IConst(decl) -> IConst(
       decl = ConstDecl(
         name = decl.name,
@@ -288,6 +290,7 @@ func mapRecordDecl(decl: in RecordDecl, m: in AstMapper): RecordDecl {
     match decl.members[i] {
       case RMField(fd) -> members.add(RMField(field = mapFieldDecl(fd, m)))
       case RMFunc(fn) -> members.add(RMFunc(fn = mapFunction(fn, m)))
+      case RMInvariant(inv) -> members.add(RMInvariant(inv = mapInvariant(inv, m)))
       case other -> members.add(other)
     }
     i = i + 1
@@ -301,6 +304,15 @@ func mapRecordDecl(decl: in RecordDecl, m: in AstMapper): RecordDecl {
     isForeign = decl.isForeign,
     isRef = decl.isRef
   )
+}
+
+/// Only the whole-node traversals reach a type invariant: a rewriter must not see it twice with the checks elaborated from it.
+func mapInvariant(inv: in InvariantClause, m: in AstMapper): InvariantClause {
+  if m.params {
+    inv.copy(expr = mapExprWith(inv.expr, m))
+  } else {
+    inv
+  }
 }
 
 func mapFieldDecl(fd: in FieldDecl, m: in AstMapper): FieldDecl {

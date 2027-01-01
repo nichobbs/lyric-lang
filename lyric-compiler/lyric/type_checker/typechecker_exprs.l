@@ -4878,6 +4878,9 @@ func inferMemberBase(tbl: in SymbolTable, recvRaw: in Type, name: in String): Ty
 // unresolved callee) is never a generator call, and a re-inference of the
 // same call (the deferred-argument pass) leaves the last resolution's answer.
 func recordGeneratorCallSite(tbl: in SymbolTable, nodeId: in Int, isGen: in Bool): Unit {
+  if nodeId == 0 {
+    return
+  }
   if isGen {
     if not tbl.generatorCallSites.containsKey(nodeId) {
       tbl.generatorCallSites.add(nodeId, true)
@@ -4945,6 +4948,9 @@ func calleeText(e: in Expr): String {
 // arm exactly like `recordGeneratorCallSite`, so a re-inference of the same
 // call leaves the last resolution's answer.
 func recordEmptyCollectionCtorSite(tbl: in SymbolTable, nodeId: in Int, isCtor: in Bool): Unit {
+  if nodeId == 0 {
+    return
+  }
   if isCtor {
     if not tbl.emptyCollectionCtorSites.containsKey(nodeId) {
       tbl.emptyCollectionCtorSites.add(nodeId, true)
@@ -15205,7 +15211,7 @@ func isQualifierShape(sc: in Scope, e: in Expr): Bool {
 }
 
 func markCalleePosition(tbl: in SymbolTable, callee: in Expr): Unit {
-  if not tbl.calleePositionSites.containsKey(callee.nodeId) {
+  if callee.nodeId != 0 and not tbl.calleePositionSites.containsKey(callee.nodeId) {
     tbl.calleePositionSites.add(callee.nodeId, true)
   }
 }
@@ -15215,7 +15221,8 @@ func markCalleePosition(tbl: in SymbolTable, callee: in Expr): Unit {
 // (speculative checking) is recorded once; a later typing that does give it a
 // real type removes the record.
 func noteSilentTyError(tbl: in SymbolTable, e: in Expr, t: in Type, addedNoDiagnostic: in Bool): Unit {
-  if isNoSourceSpan(e.span) {
+  // Only the checked file's nodes are numbered (D1708): a dependency's expression has no record of its own.
+  if e.nodeId == 0 or isNoSourceSpan(e.span) {
     return
   }
   val key = toString(e.nodeId) + "|" + exprKindTag(e)
