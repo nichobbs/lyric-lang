@@ -2675,7 +2675,9 @@ func compileNativeProject(
     )
     if heldBack.count > 0 {
       for h in heldBack {
-        Console.error("error[I0008]: the generic '" + keyWithoutParams(h.key) + "' of a prebuilt library cannot be specialised: " + h.why)
+        Console.error(
+          "error[I0008]: the generic '" + keyWithoutParams(h.key) + "' of a prebuilt library cannot be specialised: " + h.why
+        )
       }
       return false
     }
@@ -5695,7 +5697,7 @@ func seedGenericMemberBodies(
 ): Unit {
   val renamed: List[FunctionDecl] = newList()
   for fn in fns {
-    renamed.add(fn.copy(name = owner + "." + fn.name + "@" + fn.span.startPos.offset.toString()))
+    renamed.add(fn.copy(name = owner + "." + fn.name + "@" + spanTag(fn.span)))
   }
   seedMethodList(pkg, renamed, bodyIndex, pkgOfId, reachable, fnWorklist)
 }

@@ -401,7 +401,6 @@ pub func adapterRewriteFile(file: in SourceFile): SourceFile {
     items.add(it)
   }
   val origins: Map[String, Span] = newMap()
-  val base = Expand.generatedSpanBase(file)
   var added = false
   val taken: Map[String, Bool] = newMap()
   for it in file.items {
@@ -414,8 +413,8 @@ pub func adapterRewriteFile(file: in SourceFile): SourceFile {
             val simple = head.segments.count == 1
             if not namesLocal(head, pkg, locals) and not (simple and isPrimitiveName(head.segments[0])) {
               val batch = adapterItems(decl.copy(target = unaliased(file, decl.target)), iface, head, it.span, taken)
-              val respanned = Expand.respanGenerated(file, batch, base, it.span, origins)
-              for g in Expand.respanImplMethods(respanned, base, it.span, origins) {
+              val respanned = Expand.respanGenerated(file, batch, it.span, origins, pass = Expand.implAdaptersPass)
+              for g in Expand.respanImplMethods(respanned, it.span, origins, Expand.implAdaptersPass) {
                 items.add(g)
               }
               added = true

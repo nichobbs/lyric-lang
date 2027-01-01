@@ -1669,16 +1669,48 @@ func deriveItem(
   match item.kind {
     case IRecord(decl) -> {
       if hasDeriveMarker(anns, "Equals") {
-        addGenerified(synths, existingItems, synthesizeEqualsRecord(decl.name, decl, vis), decl.name, decl.generics, false, "equals")
+        addGenerified(
+          synths,
+          existingItems,
+          synthesizeEqualsRecord(decl.name, decl, vis),
+          decl.name,
+          decl.generics,
+          false,
+          "equals"
+        )
       }
       if hasDeriveMarker(anns, "Hash") {
-        addGenerified(synths, existingItems, synthesizeHashRecord(decl.name, decl, vis), decl.name, decl.generics, false, "hash")
+        addGenerified(
+          synths,
+          existingItems,
+          synthesizeHashRecord(decl.name, decl, vis),
+          decl.name,
+          decl.generics,
+          false,
+          "hash"
+        )
       }
       if hasDeriveMarker(anns, "Show") {
-        addGenerified(synths, existingItems, synthesizeShowRecord(decl.name, decl, vis), decl.name, decl.generics, false, "show")
+        addGenerified(
+          synths,
+          existingItems,
+          synthesizeShowRecord(decl.name, decl, vis),
+          decl.name,
+          decl.generics,
+          false,
+          "show"
+        )
       }
       if hasDeriveMarker(anns, "Ord") {
-        addGenerified(synths, existingItems, synthesizeOrdRecord(decl.name, decl, vis, distincts), decl.name, decl.generics, true, "compare")
+        addGenerified(
+          synths,
+          existingItems,
+          synthesizeOrdRecord(decl.name, decl, vis, distincts),
+          decl.name,
+          decl.generics,
+          true,
+          "compare"
+        )
       }
       if hasGenerateMarker(anns, "Json") {
         deriveJsonRecord(decl.name, decl, vis, existingItems, synths, jsonTypes)
@@ -1686,16 +1718,48 @@ func deriveItem(
     }
     case IExposedRec(decl) -> {
       if hasDeriveMarker(anns, "Equals") {
-        addGenerified(synths, existingItems, synthesizeEqualsRecord(decl.name, decl, vis), decl.name, decl.generics, false, "equals")
+        addGenerified(
+          synths,
+          existingItems,
+          synthesizeEqualsRecord(decl.name, decl, vis),
+          decl.name,
+          decl.generics,
+          false,
+          "equals"
+        )
       }
       if hasDeriveMarker(anns, "Hash") {
-        addGenerified(synths, existingItems, synthesizeHashRecord(decl.name, decl, vis), decl.name, decl.generics, false, "hash")
+        addGenerified(
+          synths,
+          existingItems,
+          synthesizeHashRecord(decl.name, decl, vis),
+          decl.name,
+          decl.generics,
+          false,
+          "hash"
+        )
       }
       if hasDeriveMarker(anns, "Show") {
-        addGenerified(synths, existingItems, synthesizeShowRecord(decl.name, decl, vis), decl.name, decl.generics, false, "show")
+        addGenerified(
+          synths,
+          existingItems,
+          synthesizeShowRecord(decl.name, decl, vis),
+          decl.name,
+          decl.generics,
+          false,
+          "show"
+        )
       }
       if hasDeriveMarker(anns, "Ord") {
-        addGenerified(synths, existingItems, synthesizeOrdRecord(decl.name, decl, vis, distincts), decl.name, decl.generics, true, "compare")
+        addGenerified(
+          synths,
+          existingItems,
+          synthesizeOrdRecord(decl.name, decl, vis, distincts),
+          decl.name,
+          decl.generics,
+          true,
+          "compare"
+        )
       }
       if hasGenerateMarker(anns, "Json") {
         deriveJsonRecord(decl.name, decl, vis, existingItems, synths, jsonTypes)
@@ -1735,16 +1799,48 @@ func deriveItem(
     }
     case IUnion(decl) -> {
       if hasDeriveMarker(anns, "Equals") {
-        addGenerified(synths, existingItems, synthesizeEqualsUnion(decl.name, decl, vis), decl.name, decl.generics, false, "equals")
+        addGenerified(
+          synths,
+          existingItems,
+          synthesizeEqualsUnion(decl.name, decl, vis),
+          decl.name,
+          decl.generics,
+          false,
+          "equals"
+        )
       }
       if hasDeriveMarker(anns, "Hash") {
-        addGenerified(synths, existingItems, synthesizeHashUnion(decl.name, decl, vis), decl.name, decl.generics, false, "hash")
+        addGenerified(
+          synths,
+          existingItems,
+          synthesizeHashUnion(decl.name, decl, vis),
+          decl.name,
+          decl.generics,
+          false,
+          "hash"
+        )
       }
       if hasDeriveMarker(anns, "Show") {
-        addGenerified(synths, existingItems, synthesizeShowUnion(decl.name, decl, vis), decl.name, decl.generics, false, "show")
+        addGenerified(
+          synths,
+          existingItems,
+          synthesizeShowUnion(decl.name, decl, vis),
+          decl.name,
+          decl.generics,
+          false,
+          "show"
+        )
       }
       if hasDeriveMarker(anns, "Ord") {
-        addGenerified(synths, existingItems, synthesizeOrdUnion(decl.name, decl, vis, distincts), decl.name, decl.generics, true, "compare")
+        addGenerified(
+          synths,
+          existingItems,
+          synthesizeOrdUnion(decl.name, decl, vis, distincts),
+          decl.name,
+          decl.generics,
+          true,
+          "compare"
+        )
       }
     }
     case IEnum(decl) -> {
@@ -1906,13 +2002,12 @@ pub func deriveFileWithImports(
   // Each derived item takes spans of its own, mapped back to the type that
   // caused it (D370), so the checker can tell generated nodes apart and a
   // diagnostic in one is reported at the `@derive`.
-  val spanBase = generatedSpanBase(file)
   var i = 0
   while i < file.items.count {
     val batch: List[Item] = newList()
     deriveItem(file.items[i], file.items, batch, distincts, jsonTypes)
     if batch.count > 0 {
-      val respanned = respanGenerated(file, batch, spanBase, file.items[i].span, origins)
+      val respanned = respanGenerated(file, batch, file.items[i].span, origins)
       var r = 0
       while r < respanned.count {
         synths.add(respanned[r])

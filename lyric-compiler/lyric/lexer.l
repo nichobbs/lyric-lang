@@ -73,6 +73,10 @@ pub func initialPosition(): Position {
 pub record Span {
   startPos: Position
   endPos: Position
+  /// Zero for source the parser read.  A node an expansion pass generated (docs/70 section 7.1) carries the real
+  /// positions of the declaration that caused it, and a number of its own here, so that the checker's span-keyed tables
+  /// tell generated nodes apart from each other and from the source (D1707).
+  gen: Int = 0
 }
 
 @stable(since = "0.1")
@@ -82,12 +86,30 @@ pub func makeSpan(startP: in Position, endP: in Position): Span {
 
 /// A key naming span `sp` among every span of its package, whose offsets
 /// are unique across the package's files (see `Position`).
-pub func spanKey(sp: in Span): String = toString(sp.startPos.offset) + ":" + toString(sp.endPos.offset)
+pub func spanKey(sp: in Span): String {
+  val range = toString(sp.startPos.offset) + ":" + toString(sp.endPos.offset)
+  if sp.gen == 0 {
+    range
+  } else {
+    range + "#" + toString(sp.gen)
+  }
+}
+
+/// `sp` as part of a name a pass synthesizes: distinct for distinct spans of a package, generated ones included.
+pub func spanTag(sp: in Span): String {
+  val range = toString(sp.startPos.offset) + "_" + toString(sp.endPos.offset)
+  if sp.gen == 0 {
+    range
+  } else {
+    range + "_" + toString(sp.gen)
+  }
+}
 
 /// Whether `a` and `b` cover the same source range of the same file.
 pub func sameSpan(a: in Span, b: in Span): Bool {
   a.startPos.fileId == b.startPos.fileId and a.startPos.offset == b.startPos.offset and
-    a.endPos.offset == b.endPos.offset
+    a.endPos.offset == b.endPos.offset and
+    a.gen == b.gen
 }
 
 /// Whether `inner` lies within `outer`, in the same file.

@@ -129,7 +129,7 @@ func outArgsAlias(decl: in FunctionDecl, args: in List[CallArg]): String {
 
 // The key of the value variable `root` holds after the call at `sp`.
 func outPostKey(root: in String, sp: in Span): String {
-  root + "@" + intToString(sp.startPos.offset) + "-" + intToString(sp.endPos.offset)
+  root + "@" + spanTag(sp)
 }
 
 func forgetOutPosts(env: in VEnv, roots: in List[String], sp: in Span): Unit {

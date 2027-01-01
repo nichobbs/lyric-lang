@@ -740,7 +740,6 @@ func crossRewriteConsumer(
   val conflicted: Map[String, Bool] = newMap()
   val scratch: List[Diagnostic] = newList()
   collectTargetNamespace(file.items, overridden, conflicted, scratch)
-  val base = Expand.generatedSpanBase(file)
   val origins: Map[String, Span] = newMap()
   val items: List[Item] = newList()
   var changed = false
@@ -813,7 +812,7 @@ func crossRewriteConsumer(
                 span = it.span
               )
             )
-            for g in Expand.respanGenerated(file, batch, base, it.span, origins) {
+            for g in Expand.respanGenerated(file, batch, it.span, origins, pass = Expand.implDefaultsPass) {
               match g.kind {
                 case IImpl(gd) -> {
                   for gm in gd.members {
@@ -864,7 +863,6 @@ func crossAddDefaultFns(
   for it in file.items {
     items.add(it)
   }
-  val base = Expand.generatedSpanBase(file)
   val origins: Map[String, Span] = newMap()
   var changed = false
   // A default function `declareAllDefaultFns` already added is not added again.
@@ -899,7 +897,7 @@ func crossAddDefaultFns(
             }
           }
           if batch.count > 0 {
-            for g in Expand.respanGenerated(file, batch, base, it.span, origins) {
+            for g in Expand.respanGenerated(file, batch, it.span, origins, pass = Expand.inheritedDefaultsPass) {
               items.add(g)
             }
             changed = true

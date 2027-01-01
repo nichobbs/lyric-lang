@@ -2106,7 +2106,8 @@ pub func pipeLap(timer: in PipeTimer, phase: in String): Unit {
   val now = Time.monotonicNanos()
   Console.error(
     "lyric timing: " + phase + ": " + toString((now - timer.lastNanos) / 1000000i64) + " ms (total " +
-      toString((now - timer.startNanos) / 1000000i64) + " ms)"
+      toString((now - timer.startNanos) / 1000000i64) +
+      " ms)"
   )
   timer.lastNanos = now
 }
@@ -2307,8 +2308,7 @@ func pipeModeItemName(it: in Item): String {
 func pipeModeItemTag(it: in Item): String {
   match it.kind {
     case IFunc(fn) -> {
-      var sig = "F:" + toString(fn.span.startPos.offset) + ":" + toString(fn.span.endPos.offset) + ":" +
-        toString(fn.params.count)
+      var sig = "F:" + spanKey(fn.span) + ":" + toString(fn.params.count)
       var pi = 0
       while pi < fn.params.count {
         val m = match fn.params[pi].mode { case PMIn -> "in"; case PMOut -> "out"; case PMInout -> "inout" }
@@ -4339,7 +4339,6 @@ func pipeWeaveEarly(
   if res.generated.count == 0 {
     return Some(value = res.file)
   }
-  val base = Expand.generatedSpanBase(res.file)
   // The runs are in item order and do not overlap, so one cursor walks them.
   val items: List[Item] = newList()
   var cursor = 0
@@ -4358,7 +4357,7 @@ func pipeWeaveEarly(
     // weave, so the package-qualified chains it holds (`Resilience.sleepMs(ms)`) are
     // folded here, or the checker reads them as a member call on a type.
     val qualified = Aliases.rewriteFile(res.file.copy(items = batch)).items
-    for g in Expand.respanGenerated(res.file, qualified, base, run.cause, opts.sink.origins, true) {
+    for g in Expand.respanGenerated(res.file, qualified, run.cause, opts.sink.origins, true) {
       items.add(g)
     }
   }
