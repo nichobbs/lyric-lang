@@ -3551,7 +3551,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
           // (reference equality).  A GENERIC nullary case is a zero-field generic
           // record: plain `.ctor`, no Instance field, no .cctor, no singleton —
           // constructed via newobj each time (Q-GEN-001).
-          if c.fields.count == 0 and uArity == 0 {
+          if unionCaseIsSingletonMsil(c.fields.count, uArity) {
             cctx.singletonFieldTokens.add(caseName, 0x04000000 + fieldDefRow)
             fieldDefRow = fieldDefRow + 1  // Instance static field
           }
@@ -3577,7 +3577,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
             cctx.unionCaseCtorByName.add(c.name, caseNameList1)
           }
           methodDefRow = methodDefRow + 1  // .ctor
-          if c.fields.count == 0 and uArity == 0 {
+          if unionCaseIsSingletonMsil(c.fields.count, uArity) {
             methodDefRow = methodDefRow + 1  // .cctor (non-generic nullary only)
           }
           // Structural Equals(object)/GetHashCode() overrides (#6835/#6120):
@@ -3878,8 +3878,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         }
         methodDefRow = methodDefRow + 1
         // Method 2: static tryFrom (only when Result Ok/Err/base are seeded).
-        val hasTryFrom = cctx.lctx.stdCoreResultOk2Row.count > 0 and cctx.lctx.stdCoreResultErr2Row.count > 0 and
-          cctx.lctx.stdCoreResultRow.count > 0
+        val hasTryFrom = distinctHasTryFromMsil(cctx.lctx)
         if hasTryFrom {
           if not cctx.distinctTryFromTokens.containsKey(className) {
             cctx.distinctTryFromTokens.add(className, 0x06000000 + methodDefRow)
@@ -24022,8 +24021,7 @@ func registerRestoredDistinct(cctx: in CodegenCtx, packageName: in String, decl:
     val fromRow = ctxAddMemberRef(cctx.lctx, typeRefRow, "from", "restored_dfrom_" + className, fromSig)
     cctx.distinctFromTokens.add(className, 0x0A000000 + fromRow)
   }
-  val hasTryFrom = cctx.lctx.stdCoreResultOk2Row.count > 0 and cctx.lctx.stdCoreResultErr2Row.count > 0 and
-    cctx.lctx.stdCoreResultRow.count > 0
+  val hasTryFrom = distinctHasTryFromMsil(cctx.lctx)
   if hasTryFrom and not cctx.distinctTryFromTokens.containsKey(className) {
     val triArgs: List[MsilType] = newList()
     triArgs.add(MClass(className = className))
@@ -24426,7 +24424,7 @@ func registerRestoredUnionCase(
   // nullary-case comparison silently fails (#3920 — the self-host parser blocker:
   // `tryEatKw` never matched, so the self-emitted compiler rejected every file
   // with P0020).
-  if c.fields.count == 0 and uGenerics.count == 0 and instKind.hasInstances {
+  if unionCaseIsSingletonMsil(c.fields.count, uGenerics.count) and instKind.hasInstances {
     if not cctx.singletonFieldTokens.containsKey(caseFqn) {
       // The MemberRef field sig must byte-match the FieldDef sig in the target DLL.
       // F#-era DLLs declare Instance as FIELD CLASS <TypeDef> (element type 0x12);
@@ -26394,7 +26392,7 @@ func registerStdlibTypeItemMembers(cctx: in CodegenCtx, packageName: in String, 
           // carries `Instance` singletons for nullary union cases.  The former
           // `usesAritySuffix` gate (true for self-hosted, false for F#-mint)
           // was removed when per-package F#-mint stdlib DLLs were retired.
-          if decl.cases[ci].fields.count == 0 and caseArity == 0 {
+          if unionCaseIsSingletonMsil(decl.cases[ci].fields.count, caseArity) {
             if not cctx.singletonFieldTokens.containsKey(ctorKey) {
               val instSig = buildFieldSig(MObject)
               val instSigKey = "stdlib_ucsingleton_" + ctorKey
