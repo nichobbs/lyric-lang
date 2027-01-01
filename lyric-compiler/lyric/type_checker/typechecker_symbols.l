@@ -643,14 +643,14 @@ pub record SymbolTable {
   /// `recordCopySites` (see `Lyric.Parser.ArgConversionSite`): widenings
   /// the backends cannot see, and unsigned operands whose lowering depends
   /// on signedness (#7812).
-  argConversionSites: Map[String, ArgConversionSite]
+  argConversionSites: Map[Int, ArgConversionSite]
   /// Values of a generic type that flow into a place of the same type over
   /// a supertype of its type argument (`Result[English, E]` into a
   /// `Result[Greeter, E]` place, D211), keyed like `recordCopySites`, with
   /// the name of the helper in `covariantHelpers` that converts the value.
   /// A backend whose instantiations are distinct runtime types applies
   /// them after the check (`Lyric.Pipeline`).
-  covariantSites: Map[String, String]
+  covariantSites: Map[Int, String]
   /// The conversion functions `covariantSites` name, synthesized by the
   /// checker (`covariantHelperName`) for the file being checked.
   covariantHelpers: List[FunctionDecl]
@@ -660,7 +660,7 @@ pub record SymbolTable {
   /// tuple, `List`, `Map`, `Set` or slice), keyed like `recordCopySites`, with
   /// the name of the function in `showHelpers` that renders the operand
   /// (D282).  `Lyric.Pipeline` wraps each in a call of it.
-  showSites: Map[String, String]
+  showSites: Map[Int, String]
   /// The rendering functions `showSites` name, synthesized by the checker
   /// (`showHelperName`) for the file being checked.
   showHelpers: List[FunctionDecl]

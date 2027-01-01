@@ -82,9 +82,8 @@ func recordCharOperand(tbl: in SymbolTable, t: in Type, e: in Expr): Unit {
   if not isChar or spellsChar(e) {
     return
   }
-  val key = recordCopySiteKey(e.span)
-  if not tbl.argConversionSites.containsKey(key) {
-    tbl.argConversionSites.add(key, ArgConversionSite(method = "toChar", startOffset = e.span.startPos.offset))
+  if e.nodeId != 0 and not tbl.argConversionSites.containsKey(e.nodeId) {
+    tbl.argConversionSites.add(e.nodeId, ArgConversionSite(method = "toChar", startOffset = e.span.startPos.offset))
   }
 }
 
@@ -95,12 +94,11 @@ func recordShowOperand(tbl: in SymbolTable, t: in Type, e: in Expr): Unit {
   if showKind(tbl, t) == 0 {
     return
   }
-  val key = recordCopySiteKey(e.span)
-  if tbl.showSites.containsKey(key) {
+  if e.nodeId == 0 or tbl.showSites.containsKey(e.nodeId) {
     return
   }
   match showHelperName(tbl, t) {
-    case Some(name) -> tbl.showSites.add(key, name)
+    case Some(name) -> tbl.showSites.add(e.nodeId, name)
     case None -> ()
   }
 }
