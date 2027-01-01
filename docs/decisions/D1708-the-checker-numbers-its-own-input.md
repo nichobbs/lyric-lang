@@ -8,12 +8,12 @@ The checker records what the typed-IR builder reads under each node's `NodeId`, 
 
 ## Decision
 
-`checkWithImportedPackagesCore` numbers its input, after desugaring module-level `val` patterns, and returns the numbered file as `CheckResult.file`. Numbering is the same traversal for the same file, so a caller that already numbered it keeps the same ids, and records looked up through its own copy still match.
+`checkWithImportedPackagesCore` numbers its input when no node has an id, after desugaring module-level `val` patterns, and returns that file as `CheckResult.file`. An already numbered file keeps its ids: the caller looks records up through them, and the desugaring rebuilds part of the tree, so a second numbering would shift them. In that case the desugared nodes stay 0, as before.
 
 Ids belong to one numbering of one file. A consumer must look a record up through the file that was checked, or a copy numbered the same way, never through a rewritten copy (its rebuilt nodes are 0).
 
 ## Consequences
 
 - Every check path records the same per-node data as a build.
-- A check of an already numbered file copies its tree once more.
+- A check walks its input once to see whether it is numbered.
 - Span-keyed tables are unchanged; they move in later steps (#8613).
