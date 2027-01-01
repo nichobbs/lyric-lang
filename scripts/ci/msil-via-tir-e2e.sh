@@ -20,12 +20,24 @@ lyric_bin="${LYRIC_BIN:-./bin/lyric}"
 work="$(mktemp -d "${TMPDIR:-/tmp}/msil-via-tir.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
+# build_reporting <stderr-file> <lyric build arguments...>: runs `lyric build` with stderr in <stderr-file> (the census) and stdout beside it.  A build that fails prints both and ends the run, so a compiler crash is not a silent exit 1.
+build_reporting() {
+  local log="$1"
+  shift
+  local rc=0
+  "$lyric_bin" build "$@" 2> "$log" > "$log.stdout" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "::error::lyric build failed (exit $rc): $*"
+    cat "$log.stdout" "$log"
+    exit 1
+  fi
+}
+
 # build_and_run <name> tir: prints nothing; leaves $work/<name>.tir.out (stdout and the exit code) and .err.
 build_and_run() {
   local name="$1" mode="$2"
   mkdir -p "$work/$mode"
-  "$lyric_bin" build --target dotnet --via-tir "scripts/ci/msil-via-tir/$name.l" -o "$work/$mode/$name.dll" \
-    2> "$work/$name.$mode.census.txt" >/dev/null
+  build_reporting "$work/$name.$mode.census.txt" --target dotnet --via-tir "scripts/ci/msil-via-tir/$name.l" -o "$work/$mode/$name.dll"
   local rc=0
   (cd "$work/$mode" && dotnet exec "$name.dll" > "$work/$name.$mode.out" 2> "$work/$name.$mode.err") || rc=$?
   echo "exit $rc" >> "$work/$name.$mode.out"
@@ -288,7 +300,8 @@ grep -q -- "--no-via-tir does not apply to --target dotnet" "$work/novia.log" ||
   cat "$work/novia.log"
   exit 1
 }
-LYRIC_MSIL_VIA_TIR=0 LYRIC_MSIL_TIR_STRICT=0 "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/fallbacks.l -o "$work/off.dll" > /dev/null 2>&1 || {
+LYRIC_MSIL_VIA_TIR=0 LYRIC_MSIL_TIR_STRICT=0 "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/fallbacks.l -o "$work/off.dll" > "$work/off.log" 2>&1 || {
+  cat "$work/off.log"
   echo "::error::a program whose functions all lower failed to build with the old switches set"
   exit 1
 }
@@ -598,7 +611,7 @@ check_fixture std_generic_record "5 of 5" 'ab\nx=1;\nexit 0\n'
 # Two packages declare a type of one short name (`Msg`) and both reach one generic (#9879, D1280): each type has its own copy
 # (`unbox__Same_A_Logic_Msg`, `unbox__Same_B_Logic_Msg`), where one shared copy was an invalid program. The same project runs
 # on the JVM in jvm-via-tir-e2e.sh and on native in native-via-tir-e2e.sh, with the same output.
-"$lyric_bin" build --manifest scripts/ci/jvm-via-tir/samename/lyric.toml --target dotnet --via-tir -o "$work/samename.dll" 2> "$work/samename.census.txt" >/dev/null
+build_reporting "$work/samename.census.txt" --manifest scripts/ci/jvm-via-tir/samename/lyric.toml --target dotnet --via-tir -o "$work/samename.dll"
 cat "$work/samename.census.txt"
 dotnet exec "$work/samename.dll" > "$work/samename.out"
 printf '1\nx\n3\nx!!\n' | diff -u - "$work/samename.out"
@@ -681,7 +694,7 @@ check_fixture recordeqargs "14 of 14" 'true\ntrue\nfalse\nfalse\ntrue\nfalse\ntr
 check_fixture shapeeqargs "14 of 14" 'true\nfalse\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\nexit 0\n'
 
 # `toString` of a consumer's record through a library's generics, a `List` among them (#8652).
-"$lyric_bin" build --manifest scripts/ci/xpkg-show/lyric.toml --target dotnet -o "$work/xs.dll" >/dev/null
+build_reporting "$work/xs.err" --manifest scripts/ci/xpkg-show/lyric.toml --target dotnet -o "$work/xs.dll"
 printf 'P(x = 1)\n[P(x = 2)]\nWrap(value = P(x = 3))\nSome(value = P(x = 4))\n(P(x = 5), a)\n' | diff -u - <(dotnet exec "$work/xs.dll")
 echo "xpkg-show: output as specified"
 # An `out` or `inout` local ahead of an argument that returns (`?`) or awaits (docs/70 phase 4c part 25, D1441).
@@ -704,8 +717,8 @@ check_fixture async_generic_more "8 of 8" 'discarded\ndiscarded\ntag 7 63\nexit 
 # The same program as a project: the AST monomorphiser is skipped, so no AST copy of an async generic exists and each instance is a state machine
 # synthesised from its typed declaration (D1391).
 LYRIC_MSIL_VIA_TIR=1 \
-  "$lyric_bin" build --manifest scripts/ci/msil-via-tir/async_generic_skip/lyric.toml --target dotnet --no-restore \
-  -o "$work/agskip.dll" 2> "$work/agskip.census.txt" >/dev/null
+  build_reporting "$work/agskip.census.txt" --manifest scripts/ci/msil-via-tir/async_generic_skip/lyric.toml --target dotnet --no-restore \
+  -o "$work/agskip.dll"
 cat "$work/agskip.census.txt"
 grep -q "^msil via-TIR: 8 of 8 functions lowered from TIR" "$work/agskip.census.txt" || {
   echo "::error::async_generic_skip: expected 8 of 8 functions lowered from TIR"
@@ -722,8 +735,8 @@ echo "async_generic_skip: output as specified, no AST copy"
 # instance (the state machine holds a local of a function type; docs/70 phase 4c part 22, D1402).  Strict only: the AST path fails these with T0115 (it
 # is being deleted, #8613), so the program is built from the typed IR (a strict build skips the AST monomorphiser) and run.
 LYRIC_MSIL_VIA_TIR=1 \
-  "$lyric_bin" build --manifest scripts/ci/msil-via-tir/async_func_values/lyric.toml --target dotnet --no-restore \
-  -o "$work/asyncfv.dll" 2> "$work/asyncfv.census.txt" >/dev/null
+  build_reporting "$work/asyncfv.census.txt" --manifest scripts/ci/msil-via-tir/async_func_values/lyric.toml --target dotnet --no-restore \
+  -o "$work/asyncfv.dll"
 cat "$work/asyncfv.census.txt"
 grep -q "^msil via-TIR: 8 of 8 functions lowered from TIR" "$work/asyncfv.census.txt" || {
   echo "::error::async_func_values: expected 8 of 8 functions lowered from TIR"
@@ -735,12 +748,8 @@ echo "async_func_values: an async function value awaited through a local runs as
 # A lambda that captures the parameters of an `async` member of an `impl` and is passed to a generic (`sort`): the AST monomorphiser is skipped, so the
 # AST body of the member is dead (its call of the generic has no AST copy) and the lambda lifted out of it must be dead too (D1393).
 LYRIC_MSIL_VIA_TIR=1 \
-  "$lyric_bin" build --manifest scripts/ci/msil-via-tir/impl_lambda_strict/lyric.toml --target dotnet --no-restore \
-  -o "$work/implam.dll" 2> "$work/implam.census.txt" >/dev/null || {
-  cat "$work/implam.census.txt"
-  echo "::error::impl_lambda_strict does not build"
-  exit 1
-}
+  build_reporting "$work/implam.census.txt" --manifest scripts/ci/msil-via-tir/impl_lambda_strict/lyric.toml --target dotnet --no-restore \
+  -o "$work/implam.dll"
 dotnet exec "$work/implam.dll" > "$work/implam.out"
 printf '111\n' | diff -u - "$work/implam.out"
 echo "impl_lambda_strict: output as specified"
@@ -773,7 +782,7 @@ check_fixture ulong_index_zero "2 of 2" '3\n00:00:00\nexit 134\n'
 check_fixture list_unit "3 of 3" '3\n2\n2\n()\nexit 0\n'
 # Strict only: the AST lowering emits an invalid program for a `Map[_, Unit]` assignment and read.
 LYRIC_MSIL_VIA_TIR=1 \
-  "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/map_unit.l -o "$work/mapunit.dll" 2> "$work/mapunit.census.txt" >/dev/null
+  build_reporting "$work/mapunit.census.txt" --target dotnet scripts/ci/msil-via-tir/map_unit.l -o "$work/mapunit.dll"
 cat "$work/mapunit.census.txt"
 grep -q "^msil via-TIR: 3 of 3 functions lowered from TIR" "$work/mapunit.census.txt" || {
   echo "::error::map_unit: expected 3 of 3 functions lowered from TIR"
@@ -789,7 +798,7 @@ check_fixture refined_shapes "6 of 6" '3\n3\n11\nexit 134\n'
 # An integer literal initialising an annotated `Long` module value is pushed at the value's width.  Strict only: the AST lowering registers it at `Int`
 # and prints 3 for the sum, so the program is built from the typed IR alone and run.
 LYRIC_MSIL_VIA_TIR=1 \
-  "$lyric_bin" build --target dotnet scripts/ci/msil-via-tir/module_val_long.l -o "$work/mvl.dll" 2> "$work/mvl.census.txt" >/dev/null
+  build_reporting "$work/mvl.census.txt" --target dotnet scripts/ci/msil-via-tir/module_val_long.l -o "$work/mvl.dll"
 cat "$work/mvl.census.txt"
 grep -q "^msil via-TIR: 1 of 1 functions lowered from TIR" "$work/mvl.census.txt" || {
   echo "::error::module_val_long: expected 1 of 1 functions lowered from TIR"
