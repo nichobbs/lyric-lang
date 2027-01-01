@@ -8886,6 +8886,33 @@ func adaptHostArg(c: in LCtx, from: in JvmType, to: in JvmType): Unit {
   }
 }
 
+/// A `T?` as an `Option[T]` (D1711): `None` when it is null, else `Some` of the reference (a boxed scalar).  The value waits in a
+/// local so the stack is empty at the branch targets.
+func lowerNullableToOption(c: in LCtx, inner: in TExpr): Unit {
+  val vSlot = allocTemp(c, objectJvm())
+  lowerExpr(c, inner)
+  emitStore(c, vSlot, objectJvm())
+  val opt = JRef(className = "Std/Core/Option")
+  val rSlot = allocTemp(c, opt)
+  val noneL = freshLabel(c)
+  val doneL = freshLabel(c)
+  emitLoad(c, vSlot, objectJvm())
+  emit(c, LIfnull(label = noneL))
+  emit(c, LNew(className = "Std/Core/Option$Some"))
+  emit(c, LDup)
+  emitLoad(c, vSlot, objectJvm())
+  emit(c, LInvokespecial(owner = "Std/Core/Option$Some", name = "<init>", params = objectParams(1), ret = JVoid))
+  emitStore(c, rSlot, opt)
+  emit(c, LGoto(label = doneL))
+  emit(c, LLabel(name = noneL))
+  emit(c, LNew(className = "Std/Core/Option$None"))
+  emit(c, LDup)
+  emit(c, LInvokespecial(owner = "Std/Core/Option$None", name = "<init>", params = newList(), ret = JVoid))
+  emitStore(c, rSlot, opt)
+  emit(c, LLabel(name = doneL))
+  emitLoad(c, rSlot, opt)
+}
+
 /// `mapGet(map, key)`: `Some(value)` when the key is present, `None` otherwise, as the AST lowering has it (the generic function's
 /// own body reads the map through a host call with an `out` argument).  The map and the boxed key wait in locals so the stack is
 /// empty at the branch targets.
@@ -11040,6 +11067,7 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
         case _ -> fail(c, "a nullable of " + showTy(c.env, inner.ty))
       }
     }
+    case CvNullableToOption -> lowerNullableToOption(c, inner)
     case CvFromHost -> {
       lowerExpr(c, inner)
       match hostArrayElemJvm(inner.ty) {
@@ -11228,6 +11256,7 @@ func convKindName(k: in ConvKind): String {
     case CvToList -> "CvToList"
     case CvLiftNullable -> "CvLiftNullable"
     case CvFromNever -> "CvFromNever"
+    case CvNullableToOption -> "CvNullableToOption"
     case CvCovariant -> "CvCovariant"
     case CvCallback -> "CvCallback"
     case CvClosureAsPointer -> "CvClosureAsPointer"

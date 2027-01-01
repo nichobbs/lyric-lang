@@ -337,10 +337,20 @@ func showJoined(open: in String, close: in String, sp: in Span): Expr {
   showStringCall("showSeq", a, sp)
 }
 
+// The type a component of a printed value is rendered at: a `T?` is rendered as the `Option[T]` it converts to
+// (D1711), and the call of that renderer converts its argument.
+func shownType(tbl: in SymbolTable, ty: in Type): Type {
+  match unrefine(ty) {
+    case TyNullable(inner) -> match stdCoreOptionOf(tbl, inner) { case Some(opt) -> opt; case None -> ty }
+    case _ -> ty
+  }
+}
+
 // The expression rendering `v`, a value of type `ty`; `d` is the ref-record
 // depth in scope.
 func showExprFor(tbl: in SymbolTable, ty: in Type, v: in Expr, sp: in Span): Expr {
   match unrefine(ty) {
+    case TyNullable(_) -> showExprFor(tbl, shownType(tbl, ty), v, sp)
     case TyPrim(pt) -> match pt {
       case PtString -> v
       case PtUnit -> showStrLit("()", sp)
@@ -670,8 +680,9 @@ func showFieldPart(
   tbl: in SymbolTable, ty: in Type, local: in String, label: in String, deeper: in Bool, sp: in Span
 ): Expr {
   val v = covNameExpr(local, sp)
-  val body: Expr = match unrefine(ty) {
-    case TyPrim(_) -> showExprFor(tbl, ty, v, sp)
+  val shown = shownType(tbl, ty)
+  val body: Expr = match unrefine(shown) {
+    case TyPrim(_) -> showExprFor(tbl, shown, v, sp)
     case other -> match showHelperName(tbl, other) {
       case Some(name) -> {
         val a: List[Expr] = newList()

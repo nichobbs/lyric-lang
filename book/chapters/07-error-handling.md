@@ -121,7 +121,7 @@ The `??` null-coalescing operator provides a default when an `Option` is `None`:
 val displayName = user.nickname ?? user.email
 ```
 
-If `user.nickname` is `Some(name)`, the expression evaluates to `name`. If it is `None`, it evaluates to `user.email`. `??` also works with nullable `T?` types — a `String?` that is `null` falls through to the right-hand side.
+If `user.nickname` is `Some(name)`, the expression evaluates to `name`. If it is `None`, it evaluates to `user.email`. `??` also works with nullable `T?` types — a `String?` that is `null` falls through to the right-hand side. A nullable host value is also read as an `Option[T]` wherever one is expected, or with `.toOption()`.
 
 `?` on an `Option[T]` propagates `None` from the enclosing function if the option is absent. The enclosing function must return a compatible `Option`.
 

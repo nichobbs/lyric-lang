@@ -92,6 +92,8 @@ pub record TirTokens {
   elemChar: Int
   elemByte: Int
   elemString: Int
+  /// The `System.Object` TypeRef, the element of the `object[]` a slice of `T?` is.
+  elemObject: Int
   /// `Func`N+1::Invoke` and `Action`N::Invoke` of the erased delegate types, by the number of parameters N (0 to 6).
   funcInvoke: List[Int]
   actionInvoke: List[Int]
@@ -1687,23 +1689,9 @@ pub func msilTyOf(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
         }
       }
     }
-    // A nullable reference is the reference itself, `null` being its absent value; a nullable scalar is boxed on the AST path
-    // and has no MSIL type here (D1160).
-    case TNullable(inner) -> match msilTyOf(env, inner) {
-      case Some(MString) -> Some(value = MString)
-      case Some(MClass(cn)) -> Some(value = MClass(className = cn))
-      case Some(MConcreteList(el)) -> Some(value = MConcreteList(elemTy = el))
-      case Some(MConcreteMap(k, v)) -> Some(value = MConcreteMap(keyTy = k, valTy = v))
-      case Some(MGenericInst(code, h, ta)) -> Some(
-        value = MGenericInst(
-          typeRefCode = code,
-          headFqn = h,
-          typeArgs = ta
-        )
-      )
-      case Some(MClassRef(code, f)) -> Some(value = MClassRef(typeRefCode = code, clrFqn = f))
-      case _ -> None
-    }
+    // A `T?` is `object`, as the headers declare it: the reference itself, or the scalar boxed, `null` being absent
+    // (D1160, D1711).  `??` and the `Option` conversion cast or unbox it to `T`.
+    case TNullable(inner) -> match msilTyOf(env, inner) { case Some(_) -> Some(value = MObject); case None -> None }
     // A type parameter of the generic type or `impl` the member being lowered belongs to is the CLR type parameter of the class.
     case TParam(owner, index) -> if index >= 0 and index < ownerArity(env) and env.genericOwners.contains(owner.id) {
       Some(value = MTypeVar(index = index))
@@ -1943,6 +1931,11 @@ func arraySpecTok(env: in TirLowerEnv, el: in MsilType): Int {
 /// `sliceListElemTy`'s.
 func sliceElemTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
   match t {
+    // A slice of `T?` is the `object[]` the headers declare.
+    case TSlice(TNullable(e)) -> match msilTyOf(env, e) {
+      case Some(_) -> Some(value = MObject)
+      case None -> None
+    }
     case TSlice(e) -> match msilTyOf(env, e) {
       case Some(el) -> if sliceElemHasArrayTokenMsil(el) { Some(value = el) } else { None }
       case None -> None
@@ -1997,6 +1990,7 @@ func arrayElemTok(env: in TirLowerEnv, el: in MsilType): Int {
     case MBool -> env.tokens.elemBool
     case MChar -> env.tokens.elemChar
     case MByte -> env.tokens.elemByte
+    case MObject -> env.tokens.elemObject
     case _ -> env.tokens.elemString
   }
 }
@@ -7317,6 +7311,7 @@ func convKindName(kind: in ConvKind): String {
     case CvToList -> "CvToList"
     case CvLiftNullable -> "CvLiftNullable"
     case CvFromNever -> "CvFromNever"
+    case CvNullableToOption -> "CvNullableToOption"
     case CvCovariant -> "CvCovariant"
     case _ -> "another kind"
   }
@@ -7799,13 +7794,33 @@ func lowerConvert(c: in LCtx, e: in TExpr, kind: in ConvKind, inner: in TExpr): 
       lowerToNat(c, "Long")
     }
     // A reference is its own nullable form (D1160).
-    case CvLiftNullable -> match (msilTyOf(c.env, inner.ty), msilTyOf(c.env, e.ty)) {
-      case (Some(a), Some(b)) -> if a == b {
+    case CvLiftNullable -> match msilTyOf(c.env, inner.ty) {
+      case Some(value) -> {
         lowerExpr(c, inner)
-      } else {
-        fail(c, "a nullable of " + showTy(c, inner.ty))
+        emitBoxForErased(c, value)
       }
-      case _ -> fail(c, "a nullable of " + showTy(c, inner.ty))
+      case None -> fail(c, "a nullable of " + showTy(c, inner.ty))
+    }
+    // A `T?` as an `Option[T]` (D1711): `None` when the reference is null, else `Some` of it.
+    case CvNullableToOption -> match (msilTyOf(c.env, inner.ty), optionOf(c, e.ty)) {
+      case (Some(_), Some(opt)) -> {
+        val some = freshLabel(c)
+        val done = freshLabel(c)
+        lowerExpr(c, inner)
+        emit(c, MDup)
+        emit(c, MBrTrue(label = some))
+        emit(c, MPop)
+        emitGenericCaseNew(c, opt.none, opt.targs)
+        emit(c, MBr(label = done))
+        emit(c, MLabel(id = some))
+        match nullableValueTy(c.env, inner.ty) {
+          case Some(value) -> emitUnboxFromErased(c, value)
+          case None -> ()
+        }
+        emitGenericCaseNew(c, opt.some, opt.targs)
+        emit(c, MLabel(id = done))
+      }
+      case _ -> fail(c, "an Option of " + showTy(c, inner.ty))
     }
     case CvUpcast(_) -> {
       match msilTyOf(c.env, inner.ty) {
@@ -8017,17 +8032,32 @@ func lowerShort(c: in LCtx, op: in ShortOp, lhs: in TExpr, rhs: in TExpr): Unit 
     // `a ?? b` over a nullable reference: the value when it is not `null`, else `b` (D1160).
     case ShCoalesce -> match msilTyOf(c.env, lhs.ty) {
       case Some(_) -> {
+        val keepL = freshLabel(c)
         val endL = freshLabel(c)
         lowerExpr(c, lhs)
         emit(c, MDup)
-        emit(c, MBrTrue(label = endL))
+        emit(c, MBrTrue(label = keepL))
         emit(c, MPop)
         lowerExpr(c, rhs)
+        emit(c, MBr(label = endL))
+        emit(c, MLabel(id = keepL))
+        match nullableValueTy(c.env, lhs.ty) {
+          case Some(value) -> emitUnboxFromErased(c, value)
+          case None -> ()
+        }
         emit(c, MLabel(id = endL))
         c.dead[0] = false
       }
       case None -> fail(c, "a coalescing operator over " + showTy(c, lhs.ty))
     }
+  }
+}
+
+/// The MSIL type of the value a `T?` holds as `object`; `None` for any other type.
+func nullableValueTy(env: in TirLowerEnv, t: in Ty): Option[MsilType] {
+  match t {
+    case TNullable(inner) -> msilTyOf(env, inner)
+    case _ -> None
   }
 }
 

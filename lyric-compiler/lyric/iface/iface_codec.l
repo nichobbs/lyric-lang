@@ -44,8 +44,9 @@ pub val ifaceMagic3: Int = 73
 /// the features and defines the build was made with (`IfHeader.features` and `.defines`, D1655).
 /// Version 18 keys a function by its name and parameter count rather than its parameter types (D1678).  Version 19
 /// records the caller-side entry points of functions and interface methods with preconditions as hidden exports
-/// (docs/70 §10.2, D1687); a library without them keeps the callee's own check.
-pub val ifaceFormatVersion: Int = 19
+/// (docs/70 §10.2, D1687); a library without them keeps the callee's own check.  Version 20 adds the conversion of a
+/// `T?` to `Option[T]` to the expression encoding (`CvNullableToOption`, D1711).
+pub val ifaceFormatVersion: Int = 20
 
 /// The version the hashes that decide whether two builds present the same surface are written at, so a newer format
 /// that adds build information does not make every older dependency look changed.  Raise it only with a change to what

@@ -226,6 +226,7 @@ func putConv(w: in IfaceWriter, it: in DefPathInterner, k: in ConvKind) {
     case CvReinterpret -> putU(w, 18)
     case CvErase -> putU(w, 19)
     case CvUnerase -> putU(w, 20)
+    case CvNullableToOption -> putU(w, 21)
   }
 }
 
@@ -262,6 +263,7 @@ func readConv(r: in IfaceReader, it: in DefPathInterner): ConvKind {
     case 18 -> CvReinterpret
     case 19 -> CvErase
     case 20 -> CvUnerase
+    case 21 -> CvNullableToOption
     case _ -> {
       readFail(r, "unknown conversion tag " + toString(tag))
       CvRangeCheck

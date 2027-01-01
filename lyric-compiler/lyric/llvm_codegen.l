@@ -775,6 +775,11 @@ func tyToNOpt(ctx: in Ctx, t: in Tir.Ty): Option[NType] {
   match t {
     case Tir.TPrim(k) -> Some(value = primNType(k))
     case Tir.TRefined(u, _, _, _, _, _) -> tyToNOpt(ctx, u)
+    // A `T?` of a reference type is that reference, `null` being absent (D1711).
+    case Tir.TNullable(inner) -> match tyToNOpt(ctx, inner) {
+      case Some(n) -> if isRefNType(n) { Some(value = n) } else { None }
+      case None -> None
+    }
     case Tir.TNever -> Some(value = NVoid)
     // A bare `Self` in an interface's signature (index -1) is the erased object pointer of every implementer.
     case Tir.TParam(_, index) -> if index == Tir.selfParamIndex() { Some(value = NPtr(pointee = NI8)) } else { None }
@@ -933,7 +938,8 @@ func tyToN(ctx: in Ctx, t: in Tir.Ty, what: in String): NType {
     case Some(n) -> n
     case None -> panic(
       "Lyric.LlvmCodegen: type '" + Tir.renderTy(t) + "' of " + what +
-        " is not yet supported for --target native"
+        " is not yet supported for --target native" +
+        nullableScalarNote(Tir.renderTy(t))
     )
   }
 }
@@ -9239,11 +9245,25 @@ func isAstOnlyHelperName(name: in String): Bool {
   true
 }
 
+/// The explanation appended to a refusal that names a nullable scalar (`Int?`), which has no native form yet
+/// (nichobbs/lyric-lang#10629); empty for any other refusal.
+func nullableScalarNote(text: in String): String {
+  val scalars = ["Int?", "Long?", "UInt?", "ULong?", "Nat?", "Byte?", "Bool?", "Char?", "Float?", "Double?"]
+  for s in scalars {
+    if Str.contains(text, s) {
+      return " (a nullable value type such as " + s +
+        " is not supported for --target native yet, nichobbs/lyric-lang#10629; use Option[T] or --target dotnet or jvm)"
+    }
+  }
+  ""
+}
+
 /// A function the TIR lowering refused: the build fails with the reasons it recorded (`tirTry` adds one per refusal to the census).
 func nativeLoweringFailure(u: in CodegenUnit, fn: in FunctionDecl, censusBefore: in Int): NFunc {
+  val reason = nativeLoweringReason(u, censusBefore)
   panic(
-    "Lyric.LlvmCodegen: " + u.pkgName + "." + fn.name + " cannot be lowered for --target native: " +
-      nativeLoweringReason(u, censusBefore)
+    "Lyric.LlvmCodegen: " + u.pkgName + "." + fn.name + " cannot be lowered for --target native: " + reason +
+      nullableScalarNote(reason)
   )
 }
 
