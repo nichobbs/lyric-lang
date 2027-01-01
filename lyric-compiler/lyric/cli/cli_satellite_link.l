@@ -316,6 +316,60 @@ func linkSatellites(
   Ok(value = SatelliteLink(dirs = dirs, packages = packages, libDecls = libDecls))
 }
 
+// `manifest` with the `[npm]` rows of the published libraries among `closureOf`'s registry dependencies added, as
+// their `[native.libs]` travel (docs/76 §8.3): the project's own row of a package wins; two libraries asking for
+// different ranges of one it does not declare is B0087.
+func withLibraryNpm(manifest: in Mf.Manifest, closureOf: in Mf.Manifest): Result[Mf.Manifest, String] {
+  val closure = match registryClosure(closureOf) { case Ok(c) -> c; case Err(why) -> return Err(error = why) }
+  val merged: List[Mf.NpmEntry] = newList()
+  val askedBy: Map[String, String] = newMap()
+  val ranges: Map[String, String] = newMap()
+  match manifest.npm {
+    case Some(n) -> {
+      for e in n.entries {
+        merged.add(e)
+        ranges[e.name] = e.version
+      }
+    }
+    case None -> ()
+  }
+  var added = false
+  for pkg in closure {
+    val dir = match nugetPackageDir(pkg.name, pkg.version) { case Some(d) -> d; case None -> continue }
+    val npm = match manifestAt(Path.join(dir, Sat.satelliteTreeName())) {
+      case Some(m) -> match m.npm { case Some(n) -> n; case None -> continue }
+      case None -> continue
+    }
+    for e in npm.entries {
+      if not ranges.containsKey(e.name) {
+        merged.add(e)
+        ranges[e.name] = e.version
+        askedBy[e.name] = pkg.name
+        added = true
+      } else if askedBy.containsKey(e.name) and ranges[e.name] != e.version {
+        return Err(
+          error = "error[B0087]: the published libraries '" + askedBy[e.name] + "' and '" + pkg.name +
+            "' ask for different ranges of the NPM package '" +
+            e.name +
+            "' (" +
+            ranges[e.name] +
+            " and " +
+            e.version +
+            "); declare it in [npm] to choose one"
+        )
+      }
+    }
+  }
+  if not added {
+    return Ok(value = manifest)
+  }
+  val section = match manifest.npm {
+    case Some(n) -> n.copy(entries = merged)
+    case None -> Mf.NpmSection(entries = merged, registry = "")
+  }
+  Ok(value = manifest.copy(npm = Some(value = section)))
+}
+
 // What the satellites of `build` add to it.
 func prepareSatellites(
   manifest: in Mf.Manifest, lf: in LF.LockFile, build: in SatelliteBuild

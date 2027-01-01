@@ -2056,8 +2056,9 @@ pub func compileProjectToNativeWithShape(
     Console.error(ltoShapeError)
     return false
   }
-  // A dependency package given no sources is consumed from `prebuiltDir` (docs/76 N-P1).
-  if prebuiltDir.length > 0 and shape.length == 0 {
+  // A dependency package given no sources is consumed from `prebuiltDir` (docs/76 N-P1), by an executable or a
+  // wasm32 module.
+  if prebuiltDir.length > 0 and (shape.length == 0 or parseShapeSpec(shape).base == "module") {
     return compileAgainstPrebuilt(
       prebuiltDir,
       packages,
@@ -2071,7 +2072,8 @@ pub func compileProjectToNativeWithShape(
       declaredFeatures,
       packageVersion,
       contractsEnabled,
-      lto
+      lto,
+      shape
     )
   }
   if mode.length > 0 and shape.length == 0 {
@@ -2111,11 +2113,25 @@ pub func compileProjectToNativeWithShape(
   )
 }
 
-/// Whether the import closure of `packages` reaches a prebuilt package that must be compiled from source.
+/// The standard-library packages the wasm32 `module` shape replaces with a browser-host kernel
+/// (`_kernel_wasm_module/`), which the prebuilt set, compiled for executables, does not hold.
+func moduleTwinPackages(stdlibFiles: in List[NativeStdlibFile]): Map[String, Bool] {
+  val twins: Map[String, Bool] = newMap()
+  for f in stdlibFiles {
+    if Str.contains(f.path, "_kernel_wasm_module") {
+      twins[dottedPath(parse(f.source).file.packageDecl.path)] = true
+    }
+  }
+  twins
+}
+
+/// Whether the import closure of `packages` reaches a prebuilt package that must be compiled from source, or one
+/// named in `replaced`.
 func needsStdlibSource(
   stdlib: in List[PrebuiltPackage],
   packages: in List[NativeSourcePackage],
   libraries: in List[PrebuiltPackage],
+  replaced: in Map[String, Bool],
 ): Bool {
   if stdlib.count == 0 {
     return false
@@ -2127,7 +2143,7 @@ func needsStdlibSource(
     }
   }
   for p in stdlibClosureOf(stdlib, files, libraries) {
-    if p.buildRecord.sourceOnly {
+    if p.buildRecord.sourceOnly or replaced.containsKey(p.name) {
       return true
     }
   }
@@ -2151,7 +2167,14 @@ func compileNativeProject(
 ): Bool {
   val libraries: List[PrebuiltPackage] = match link { case Some(l) -> l.loaded; case None -> newList() }
   val buildsStdlib = match link { case Some(l) -> l.stdlibDir.length > 0; case None -> false }
-  val stdlibDir = if buildsStdlib { "" } else { nativeStdlibDirFor(triple, shape) }
+  // A module that links published libraries links the prebuilt standard library, as an executable does: the
+  // libraries' archives refer to one definition of each of its symbols.
+  val linksModuleLibraries = libraries.count > 0 and parseShapeSpec(shape).base == "module"
+  val stdlibDir = if buildsStdlib {
+    ""
+  } else {
+    nativeStdlibDirFor(triple, if linksModuleLibraries { "" } else { shape })
+  }
   val ltoStdlib = match link { case Some(l) -> l.lto; case None -> false }
   val prebuiltStdlib: List[PrebuiltPackage] = if stdlibDir.length > 0 {
     val archive = Path.join(stdlibDir, if ltoStdlib { nativeStdlibLtoArchive } else { nativeStdlibArchive })
@@ -2166,7 +2189,8 @@ func compileNativeProject(
     newList()
   }
   // A program that reaches a package the set cannot serve compiles the whole standard library from source.
-  val stdlibPackages: List[PrebuiltPackage] = if needsStdlibSource(prebuiltStdlib, packages, libraries) {
+  val twins = if linksModuleLibraries { moduleTwinPackages(stdlibFiles) } else { newMap() }
+  val stdlibPackages: List[PrebuiltPackage] = if needsStdlibSource(prebuiltStdlib, packages, libraries, twins) {
     newList()
   } else {
     prebuiltStdlib
@@ -4613,10 +4637,25 @@ func linkAndEmitNative(
     }
   }
   val allExports = collectWasmExportsOfShaped(units, if isModule or isComponent { ownUnits } else { 0 }, isComponent)
-  val wasmExports = if isModule { withoutReservedJsNames(allExports) } else { allExports }
+  var wasmExports = if isModule { withoutReservedJsNames(allExports) } else { allExports }
+  // The host imports of the prebuilt libraries linked in, each with its library: a `--shape module` build's glue
+  // serves them, and any other shape refuses the ones its linked module still imports (below).
+  val libraryImports = match link {
+    case Some(l) -> if l.library.length == 0 and l.stdlibDir.length == 0 {
+      libraryWasmImports(l.loaded)
+    } else {
+      newList()
+    }
+    case None -> newList()
+  }
+  if isModule and libraryImports.count > 0 {
+    wasmExports = wasmExports.copy(imports = withLibraryImports(wasmExports.imports, libraryImports))
+  }
+  // A wasm32 library declares imports its consumer satisfies; its record lists them.
+  val buildsArchive = match link { case Some(l) -> isWasm and l.library.length > 0; case None -> false }
   var ui = 0
   while ui < units.count {
-    if units[ui].wasmImports.count > 0 and not isModule {
+    if units[ui].wasmImports.count > 0 and not isModule and not units[ui].prebuilt and not buildsArchive {
       Console.error(
         "error[N0015]: package " + units[ui].pkgName +
           " declares a @wasmImport extern func, which only a --shape module build can satisfy (build with --triple wasm32-wasi --shape module)"
@@ -4657,6 +4696,9 @@ func linkAndEmitNative(
     case None -> None
   }
   var npkg = codegenNativeBundle(units, effTriple, separate)
+  if isModule and isSome(separate) {
+    wasmExports = withSymbolNames(wasmExports, npkg)
+  }
   // The census of the packages being built, then the standard library's bundled slice.
   val tirTotal = LlvmTir.newTirCensus()
   val tirBundled = LlvmTir.newTirCensus()
@@ -4978,8 +5020,42 @@ func linkAndEmitNative(
   // Keep the workspace clean on success; the .ll is a build
   // intermediate (re-emit with a failing clang run or via LYRIC_RT_PATH
   // tricks when debugging).
+  var glueExports = wasmExports
+  if isWasm and libraryImports.count > 0 {
+    val linkedModule = match File.readBytes(coreOut) {
+      case Ok(b) -> wasmModuleImports(b)
+      case Err(e) -> {
+        Console.error("error[N0002]: cannot read " + coreOut + ": " + IOError.message(e))
+        return false
+      }
+    }
+    val present = match linkedModule {
+      case Some(m) -> m
+      case None -> {
+        Console.error("error[N0013]: the linked module " + coreOut + " cannot be read as wasm")
+        return false
+      }
+    }
+    if isModule {
+      glueExports = wasmExports.copy(imports = linkedImportsOnly(wasmExports.imports, libraryImports, present))
+    } else {
+      var refused = 0
+      for li in libraryImports {
+        if present.containsKey(importKey(li.call.module, li.call.name)) {
+          Console.error(
+            "error[N0015]: the prebuilt library '" + li.library + "' imports " + li.call.module + "." + li.call.name +
+              " from the host, which only a --shape module build can satisfy (build with --triple wasm32-wasi --shape module)"
+          )
+          refused = refused + 1
+        }
+      }
+      if refused > 0 {
+        return false
+      }
+    }
+  }
   if isModule {
-    if not writeWasmGlue(outputPath, wasmExports) {
+    if not writeWasmGlue(outputPath, glueExports) {
       return false
     }
   }
@@ -5011,6 +5087,87 @@ func linkAndEmitNative(
     }
   }
   true
+}
+
+// ── Host imports of prebuilt libraries (docs/76 §12 N-P4) ─────────────────────
+/// A host import one of the prebuilt libraries declares.
+record LibraryImport {
+  library: String
+  call: WasmImport
+}
+
+func libraryWasmImports(loaded: in List[PrebuiltPackage]): List[LibraryImport] {
+  val found: List[LibraryImport] = newList()
+  for p in loaded {
+    for w in p.buildRecord.wasmImports {
+      found.add(
+        LibraryImport(
+          library = p.name,
+          call = WasmImport(module = w.module, name = w.name, paramNames = w.paramNames, params = w.params, ret = w.ret)
+        )
+      )
+    }
+  }
+  found
+}
+
+// The name `Lyric.WasmGlue.wasmModuleImports` keys an import by.
+func importKey(module: in String, name: in String): String {
+  module + "\u{0000}" + name
+}
+
+// `own`, then the libraries' imports whose module and name are not already there.
+func withLibraryImports(own: in List[WasmImport], libraries: in List[LibraryImport]): List[WasmImport] {
+  val all: List[WasmImport] = newList()
+  val seen: Map[String, Bool] = newMap()
+  for i in own {
+    all.add(i)
+    seen[importKey(i.module, i.name)] = true
+  }
+  for li in libraries {
+    val key = importKey(li.call.module, li.call.name)
+    if not seen.containsKey(key) {
+      seen[key] = true
+      all.add(li.call)
+    }
+  }
+  all
+}
+
+// A build that links libraries names every function with its arity (docs/76 §3), so a module exports, and its glue
+// calls, the symbol rather than `<Pkg>.<name>`.  An export is never overloaded, so the arity names one function.
+func withSymbolNames(set: in WasmExportSet, npkg: in NPackage): WasmExportSet {
+  val defined: Map[String, Bool] = newMap()
+  for f in npkg.functions {
+    defined[f.name] = true
+  }
+  val exports: List[WasmExport] = newList()
+  for e in set.exports {
+    val suffixed = e.wasmName + "." + e.params.count.toString()
+    exports.add(
+      if not defined.containsKey(e.wasmName) and defined.containsKey(suffixed) { e.copy(wasmName = suffixed) } else { e }
+    )
+  }
+  set.copy(exports = exports)
+}
+
+// `imports` without the ones only a library declares that the linked module does not import: the link drops library
+// code nothing calls, and the glue must not demand a host function for it.
+func linkedImportsOnly(
+  imports: in List[WasmImport], libraries: in List[LibraryImport], present: in Map[String, Bool]
+): List[WasmImport] {
+  val fromLibrary: Map[String, Bool] = newMap()
+  for li in libraries {
+    fromLibrary[importKey(li.call.module, li.call.name)] = true
+  }
+  val kept: List[WasmImport] = newList()
+  for i in imports {
+    val key = importKey(i.module, i.name)
+    if present.containsKey(key) or not fromLibrary.containsKey(key) {
+      kept.add(i)
+    }
+  }
+  kept
 }
 
 // ── Trusted plugins (docs/69 §10, D231) ──────────────────────────────────────
@@ -6555,7 +6712,8 @@ func nativeStdlibRoot(): String {
 }
 
 /// The directory of the prebuilt standard library a build for `triple` with output `shape` uses, or "" when it
-/// compiles the standard library from source: a shaped build, or a triple with no prebuilt set.
+/// compiles the standard library from source: a shaped build that links no published library, or a triple with no
+/// prebuilt set.
 func nativeStdlibDirFor(triple: in String, shape: in String): String {
   if shape.length > 0 {
     return ""
@@ -7505,6 +7663,25 @@ func writeBuildRecord(
       return false
     }
   }
+  val wasmImports: List[NativeWasmImport] = newList()
+  val importErrors: List[String] = newList()
+  for u in units {
+    if u.pkgName == library {
+      val declared: List[WasmImport] = newList()
+      collectUnitImports(u, declared, importErrors)
+      for i in declared {
+        wasmImports.add(
+          NativeWasmImport(name = i.name, ret = i.ret, paramNames = i.paramNames, params = i.params, module = i.module)
+        )
+      }
+    }
+  }
+  if importErrors.count > 0 {
+    for e in importErrors {
+      Console.error(e)
+    }
+    return false
+  }
   var bitcodeHash = ""
   if bitcodePath.length > 0 {
     bitcodeHash = match File.readBytes(bitcodePath) {
@@ -7529,6 +7706,7 @@ func writeBuildRecord(
     stdPackages = link.stdUnits,
     stdSymbols = stdSymbols,
     linkLibs = libs,
+    wasmImports = wasmImports,
     dtors = dtors,
     depends = referencedDependencies(referenced, deps)
   )
@@ -7822,6 +8000,7 @@ func compileAgainstPrebuilt(
   packageVersion: in String,
   contractsEnabled: in Bool,
   wantLto: in Bool,
+  shape: in String = "",
 ): Bool {
   val deps = match loadPrebuiltDependencies(dir, packages) { case Some(d) -> d; case None -> return false }
   val sourced = deps.sourced
@@ -7870,7 +8049,7 @@ func compileAgainstPrebuilt(
       declaredFeatures,
       packageVersion,
       contractsEnabled,
-      "",
+      shape,
       if lto {
         Some(value = PrebuiltLink(library = "", elsewhere = newList(), archives = newList(), lto = true))
       } else {
@@ -7891,7 +8070,7 @@ func compileAgainstPrebuilt(
     declaredFeatures,
     packageVersion,
     contractsEnabled,
-    "",
+    shape,
     Some(value = link)
   )
 }
@@ -8042,7 +8221,23 @@ func prebuiltUnitOf(p: in PrebuiltPackage, file: in SourceFile, interner: in Def
       fns.add(f)
     }
   }
-  Some(value = unit.copy(prebuilt = true, fns = fns, nativeDtors = dtors, nativeLibs = libs, importsStdString = false))
+  // The externs the consumer declares are declared as the archive declares them, wasm import attributes included.
+  val wasmImports: List[WasmImportDecl] = newList()
+  for w in p.buildRecord.wasmImports {
+    wasmImports.add(
+      WasmImportDecl(symbol = w.name, module = w.module, problem = "", isPromise = Str.startsWith(w.ret, "Task:"))
+    )
+  }
+  Some(
+    value = unit.copy(
+      prebuilt = true,
+      fns = fns,
+      wasmImports = wasmImports,
+      nativeDtors = dtors,
+      nativeLibs = libs,
+      importsStdString = false
+    )
+  )
 }
 
 /// Make each standard-library symbol of `record` a root of the reachability walk.  A symbol is `<pkg>.<fn>.<arity>`,

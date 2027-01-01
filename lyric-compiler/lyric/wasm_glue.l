@@ -15,6 +15,7 @@ package Lyric.WasmGlue
 import Std.Core
 import Std.Collections
 import Std.String as Str
+import Std.Encoding
 import Lyric.Parser
 import Lyric.LlvmCodegen
 import Lyric.WasmGlueRuntime
@@ -199,7 +200,7 @@ pub func collectWasmExports(unit: in CodegenUnit): WasmExportSet {
 }
 
 /// The host imports of one unit, with `N0014` errors for unsupported signatures.
-func collectUnitImports(unit: in CodegenUnit, imports: in List[WasmImport], errors: in List[String]): Unit {
+pub func collectUnitImports(unit: in CodegenUnit, imports: in List[WasmImport], errors: in List[String]): Unit {
   for ef in unit.externs {
     val problem = wasmImportProblem(unit.wasmImports, ef.symbol)
     if problem.length > 0 {
@@ -287,10 +288,14 @@ pub func collectWasmExportsOfShaped(units: in List[CodegenUnit], ownUnits: in In
   // A stdlib kernel twin may declare host imports of its own (the module-shape
   // `Std.HttpHost` declares `std.http.fetch`); the glue must wire them although
   // the program did not write them.  Component builds never load such twins.
+  // A prebuilt library's imports come from its build record (`Lyric.LlvmPrebuilt.NativeWasmImport`), which also
+  // names the private ones its unit does not declare.
   if not perPackage {
     var su = ownUnits
     while su < units.count {
-      collectUnitImports(units[su], imports, importErrors)
+      if not units[su].prebuilt {
+        collectUnitImports(units[su], imports, importErrors)
+      }
       su = su + 1
     }
   }
@@ -564,4 +569,123 @@ pub func withoutReservedJsNames(set: in WasmExportSet): WasmExportSet {
     notes = notes,
     hasMain = set.hasMain
   )
+}
+
+/// The host imports of a linked module, as `module`, a NUL and `name`.  None when `bytes` is not a wasm module.
+pub func wasmModuleImports(bytes: in slice[Byte]): Option[Map[String, Bool]] {
+  if bytes.length < 8 or bytes[0].toInt() != 0 or bytes[1].toInt() != 97 or bytes[2].toInt() != 115 or bytes[3].toInt() != 109 {
+    return None
+  }
+  val imports: Map[String, Bool] = newMap()
+  val cursor = WasmCursor(bytes = bytes, pos = 8, failed = false)
+  while cursor.pos < bytes.length and not cursor.failed {
+    val section = readByte(cursor)
+    val size = readVarU32(cursor)
+    val next = cursor.pos + size
+    if section == 2 {
+      val count = readVarU32(cursor)
+      var i = 0
+      while i < count and not cursor.failed {
+        val module = readName(cursor)
+        val name = readName(cursor)
+        imports[module + "\u{0000}" + name] = true
+        skipImportType(cursor)
+        i = i + 1
+      }
+      return if cursor.failed { None } else { Some(value = imports) }
+    }
+    cursor.pos = next
+  }
+  if cursor.failed {
+    None
+  } else {
+    Some(value = imports)
+  }
+}
+
+// A position in a wasm binary; `failed` is set by a read past its end.
+ref record WasmCursor {
+  bytes: slice[Byte]
+  var pos: Int
+  var failed: Bool
+}
+
+func readByte(c: in WasmCursor): Int {
+  if c.pos >= c.bytes.length {
+    c.failed = true
+    return 0
+  }
+  val b = c.bytes[c.pos].toInt()
+  c.pos = c.pos + 1
+  b
+}
+
+// An unsigned LEB128 of at most 32 bits; a wider value fails the cursor.
+func readVarU32(c: in WasmCursor): Int {
+  var result = 0i64
+  var shift = 0
+  var more = true
+  while more and not c.failed {
+    val b = readByte(c)
+    result = result + (b % 128).toLong().shl(shift)
+    shift = shift + 7
+    more = b >= 128
+    if shift > 35 {
+      c.failed = true
+    }
+  }
+  if result > 2147483647i64 {
+    c.failed = true
+    return 0
+  }
+  result.toInt()
+}
+
+func readName(c: in WasmCursor): String {
+  val length = readVarU32(c)
+  if c.failed or length > c.bytes.length - c.pos {
+    c.failed = true
+    return ""
+  }
+  val raw: List[Byte] = newList()
+  var i = 0
+  while i < length {
+    raw.add(c.bytes[c.pos + i])
+    i = i + 1
+  }
+  c.pos = c.pos + length
+  match tryDecodeUtf8(raw.toArray()) {
+    case Some(s) -> s
+    case None -> {
+      c.failed = true
+      ""
+    }
+  }
+}
+
+func skipLimits(c: in WasmCursor) {
+  val flags = readByte(c)
+  val _ = readVarU32(c)
+  if flags % 2 == 1 {
+    val _ = readVarU32(c)
+  }
+}
+
+func skipImportType(c: in WasmCursor) {
+  val kind = readByte(c)
+  if kind == 0 {
+    val _ = readVarU32(c)
+  } else if kind == 1 {
+    val _ = readByte(c)
+    skipLimits(c)
+  } else if kind == 2 {
+    skipLimits(c)
+  } else if kind == 3 {
+    val _ = readByte(c)
+    val _ = readByte(c)
+  } else {
+    // A tag (exception handling) import.
+    val _ = readByte(c)
+    val _ = readVarU32(c)
+  }
 }

@@ -59,9 +59,12 @@ pub func buildPublishNuspec(
       dependenciesMetadata
     )
   nuspec = nuspec + "  <files>\n"
-  nuspec = nuspec + "    <file src=\"" + Pack.xmlEscape(absDllPath) + "\" target=\"lib/" + DT.dotnetTfm() + "/" +
-    Pack.xmlEscape(dllBase) +
-    "\" />\n"
+  // A native-only package has no `lib/` assembly, and passes no `absDllPath`.
+  if absDllPath.length > 0 {
+    nuspec = nuspec + "    <file src=\"" + Pack.xmlEscape(absDllPath) + "\" target=\"lib/" + DT.dotnetTfm() + "/" +
+      Pack.xmlEscape(dllBase) +
+      "\" />\n"
+  }
   nuspec = nuspec + extraFiles
   nuspec = nuspec + "  </files>\n"
   nuspec = nuspec + "</package>\n"
@@ -433,6 +436,20 @@ func publishWasmBundle(
     }
   }
 
+  // The restored native libraries' `[npm]` rows are dependencies of the bundle too.
+  val npmManifest = match withSourceRegistryDeps(manifest, mfDir) {
+    case Ok(linked) -> match withLibraryNpm(manifest, linked) {
+      case Ok(m) -> m
+      case Err(why) -> {
+        printErr("publish: " + why)
+        return 1
+      }
+    }
+    case Err(why) -> {
+      printErr("publish: " + why)
+      return 1
+    }
+  }
   val packageJson = buildWasmPackageJson(
     npmName,
     version,
@@ -442,7 +459,7 @@ func publishWasmBundle(
     kind,
     stem,
     hasBindings,
-    manifest.npm
+    npmManifest.npm
   )
   match File.writeText(Path.join(stageDir, "package.json"), packageJson) {
     case Ok(_) -> ()
@@ -735,6 +752,9 @@ func cmdPublish(argv: in slice[String]): Int {
     printErr("publish: --sign-key applies to a source generator package (kind = \"source-generator\") only")
     return 1
   }
+  // A native-only package ships no assembly (docs/76 §8.1): its code is in the satellites.
+  val nativeOnly = Mf.packageSupportsTarget(pkg, "native") and not Mf.packageSupportsTarget(pkg, "dotnet") and
+    not Mf.packageSupportsTarget(pkg, "jvm")
   val dllPath = match dllOverride {
     case Some(d) -> d
     case None -> {
@@ -749,7 +769,7 @@ func cmdPublish(argv: in slice[String]): Int {
     }
   }
 
-  if not File.fileExists(dllPath) {
+  if not nativeOnly and not File.fileExists(dllPath) {
     printErr("publish: DLL not found: " + dllPath + " — run `lyric build` first")
     return 1
   }
@@ -815,7 +835,13 @@ func cmdPublish(argv: in slice[String]): Int {
     si += 1
   }
 
-  val absDllPath = if Path.isAbsolute(dllPath) { dllPath } else { Path.join(Environment.currentDirectory(), dllPath) }
+  val absDllPath = if nativeOnly {
+    ""
+  } else if Path.isAbsolute(dllPath) {
+    dllPath
+  } else {
+    Path.join(Environment.currentDirectory(), dllPath)
+  }
   val dllBase = Path.basename(absDllPath)
 
   // Pack from a hand-authored .nuspec rather than a csproj carrying the deps

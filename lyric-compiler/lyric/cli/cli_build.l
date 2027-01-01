@@ -2242,7 +2242,8 @@ pub func shapeArgBase(arg: in String): String {
   }
 }
 
-/// `B0086`: a shaped native build depends on the published libraries `names`, which link into executables only.
+/// `B0086`: a `--shape component` or `plugin` build depends on the published libraries `names`, which link into
+/// executables and `--shape module` builds only.
 func shapedSatelliteError(shape: in String, names: in List[String]): String {
   var list = ""
   for n in names {
@@ -2251,7 +2252,7 @@ func shapedSatelliteError(shape: in String, names: in List[String]): String {
   "error[B0086]: a --shape " + shape + " build cannot consume the published native " +
     (if names.count == 1 { "library " } else { "libraries " }) +
     list +
-    ", which link into executables only (#10640). Build an executable, or depend on the library's sources by path."
+    ", which link into executables and --shape module builds only (#10640). Build one of those, or depend on the library's sources by path."
 }
 
 /// `--wit-out` and `--js-bindings` only mean something for `--shape component`
@@ -3314,6 +3315,8 @@ pub func buildProjectFromManifest(
   var wasmWorld = ""
   var wasmStack = 0
   var satelliteDirs: List[String] = newList()
+  // The manifest whose `[npm]` rows install, the published libraries' included.
+  var npmManifest = manifest
   if isNativeTarget {
     match manifest.native {
       case Some(nc) -> {
@@ -3347,7 +3350,7 @@ pub func buildProjectFromManifest(
       }
     }
     if hasSatelliteDeps(linked, lockFile) {
-      if shapeArgBase(wasmShape).length > 0 {
+      if shapeArgBase(wasmShape).length > 0 and shapeArgBase(wasmShape) != "module" {
         printErr(mfPath + ": " + shapedSatelliteError(shapeArgBase(wasmShape), satelliteDepNames(linked, lockFile)))
         return 1
       }
@@ -3382,6 +3385,13 @@ pub func buildProjectFromManifest(
       }
       satelliteDirs = link.dirs
       satelliteLibs = link.libDecls
+      npmManifest = match withLibraryNpm(manifest, linked) {
+        case Ok(m) -> m
+        case Err(why) -> {
+          printErr(mfPath + ": " + why)
+          return 1
+        }
+      }
     }
     // The project's own `[native.libs]` first, then its dependencies': a library
     // named twice resolves from the first declaration (D191).
@@ -3406,9 +3416,9 @@ pub func buildProjectFromManifest(
   }
 
   if isNativeTarget and Str.startsWith(effTriple, "wasm32") {
-    if not noRestore and npmRestoreNeeded(manifest, mfDir) {
+    if not noRestore and npmRestoreNeeded(npmManifest, mfDir) {
       Console.println("build: installing NPM packages ([npm] changed or not installed) ...")
-      val npmRc = restoreNpmPackages(manifest, mfDir)
+      val npmRc = restoreNpmPackages(npmManifest, mfDir)
       if npmRc != 0 {
         printErr("build: NPM restore failed")
         return npmRc
