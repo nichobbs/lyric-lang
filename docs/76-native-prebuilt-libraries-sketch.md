@@ -1,6 +1,6 @@
 # 76. Prebuilt native libraries
 
-_Status: **Specced in D1564; phases N-P0 to N-P4 implemented** (§12; D1570), except that a `--shape component` or `plugin` build cannot consume a published library (`B0086`, #10640). The owner has
+_Status: **Specced in D1564; phases N-P0 to N-P4 implemented** (§12; D1570), except that a `--shape plugin` build cannot consume a published library (`B0086`). The owner has
 decided that `--target native` consumes prebuilt Lyric libraries instead of
 compiling every registry dependency from source, and answered Q-NP-001 to
 Q-NP-009 (§11). The user-visible parts are the prebuilt stdlib of §12.3, `lyric build --lto`, and the dependency `features` and `define` keys; every `lyric publish` of a library that supports native publishes its satellites. The phases are §12. Extends docs/70 §9 (package interfaces)
@@ -324,7 +324,7 @@ satellite NuGet package per triple** (Q-NP-002). Maven is not involved.
   form.
 - **Triples.** All supported triples by default, narrowed by
   `[native] publish_triples` (Q-NP-009). The supported ones are those of §2.1; a `wasm32-wasip1` satellite is linked
-  into wasm32 executables and `module` builds (§12.4), not the `component` shape (`B0086`, #10640). A triple that cannot be built does not stop the publish at once:
+  into wasm32 executables and `module` and `component` builds (§12.4). A triple that cannot be built does not stop the publish at once:
   every triple is tried, and then `B0084` names each that failed, what it needs (a `clang` with its back end and
   `llvm-ar`; only objects are compiled, so no target SDK) and the `publish_triples` line that keeps the rest.
   Nothing is pushed. Any triple or variant that fails to
@@ -518,9 +518,7 @@ implemented.
   variant, then removes a satellite and alters one and expects each refusal.
   Records real satellite sizes.
 - **N-P4: every triple.** Cross-compiled publish; consumers on Linux, macOS,
-  Windows and wasm32-wasi (module and component shapes). As built, wasm32
-  consumers are executables and `module` builds (§12.4): a `component` build
-  that depends on a published library is `B0086`, open in #10640.
+  Windows and wasm32-wasi (module and component shapes, §12.4).
 - **Later:** debug information (with docs/63 B4), caller-side contract entry
   points.
 
@@ -686,5 +684,8 @@ ranges of a package the project does not declare is `B0087`.
 Prebuilt packages' `<Pkg>.__lyric_init` run from the same ordered initialiser as in an executable. A reactor has no
 `main` to run it unless the module declares one; module values then initialise on first read, as in a source build.
 
-The `component` shape is not built yet (#10640).
+A `--shape component` build links them the same way (D1719). For each host import a library's record lists, the
+generated C file defines the symbol the archive calls (`wasmimport.<module>.<name>`) and lowers it through the canonical
+ABI; `promise` imports become `async func` WIT imports whose wrappers finish the host task with the result. The export
+shim generator reads the library's public types from its interface, so a library record may appear in an export.
 

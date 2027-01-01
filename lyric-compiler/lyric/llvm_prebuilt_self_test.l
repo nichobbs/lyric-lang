@@ -8,6 +8,7 @@ import Std.Collections
 import Std.String as Str
 import Std.Testing
 import Lyric.LlvmPrebuilt
+import Lyric.WasmGlue.{wasmModuleImports}
 import Lyric.Symbols
 import Lyric.Iface
 
@@ -222,4 +223,76 @@ test "clang --version gives the upstream LLVM major, Apple's numbering mapped (D
   assertEqualInt(llvmMajorOfClangVersion("Apple clang version 17.0.0 (clang-1700.0.13.3)\n"), 19, "Xcode 16.3")
   assertEqualInt(llvmMajorOfClangVersion("Apple clang version 21.0.0 (clang-2100.1.1.101)\n"), 21, "Xcode 26.4")
   assertEqualInt(llvmMajorOfClangVersion("not a compiler"), 0, "no version")
+}
+
+func bytesOf(xs: in List[Int]): slice[Byte] {
+  val b: List[Byte] = newList()
+  for x in xs {
+    b.add(x.toByte())
+  }
+  b.toArray()
+}
+
+func ints(xs: in slice[Int]): List[Int] {
+  val l: List[Int] = newList()
+  for x in xs {
+    l.add(x)
+  }
+  l
+}
+
+test "wasm imports are read from a module's import section, past memory and table entries" {
+  // magic, version; import section (id 2) with a memory `a.m` (min 1), a table `a.t` and a function `host.f`.
+  val module = ints(
+    [
+      0,
+      97,
+      115,
+      109,
+      1,
+      0,
+      0,
+      0,
+      2,
+      25,
+      3,
+      1,
+      97,
+      1,
+      109,
+      2,
+      0,
+      1,
+      1,
+      97,
+      1,
+      116,
+      1,
+      112,
+      0,
+      0,
+      4,
+      104,
+      111,
+      115,
+      116,
+      1,
+      102,
+      0,
+      0
+    ]
+  )
+  match wasmModuleImports(bytesOf(module)) {
+    case Some(m) -> {
+      assertTrue(m.containsKey("host\u{0000}f"), "the function")
+      assertTrue(m.containsKey("a\u{0000}m"), "the memory")
+      assertEqualInt(m.count, 3, "three imports")
+    }
+    case None -> assertTrue(false, "the module was not read")
+  }
+}
+
+test "bytes that are not a wasm module, or end inside the import section, give nothing" {
+  assertTrue(isNone(wasmModuleImports(bytesOf(ints([1, 2, 3, 4, 5, 6, 7, 8])))), "no magic")
+  assertTrue(isNone(wasmModuleImports(bytesOf(ints([0, 97, 115, 109, 1, 0, 0, 0, 2, 9, 1, 4, 104])))), "truncated")
 }

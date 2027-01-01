@@ -28,6 +28,7 @@ import Std.String as Str
 import Std.Char as Ch
 import Lyric.Parser
 import Lyric.Resolve.{perFileImports}
+import Lyric.WasmGlue.{WasmImport}
 
 /// WIT's reserved words, which a Lyric name must escape with `%`.
 func isWitKeyword(w: in String): Bool {
@@ -1536,6 +1537,9 @@ pub record HostImport {
   /// (D184 item 5).  Always an image import: `cSym` returns a pending host task
   /// the generated `async func` awaits before it loads the result.
   isPromise: Bool
+  /// Non-empty for an import a published library declares: the symbol its archive calls, which the C wrapper defines
+  /// directly, since no Lyric shim stands between the library's code and the import (docs/76 §12.4).
+  linkSymbol: String = ""
 }
 
 pub record ComponentPkg {
@@ -1914,6 +1918,68 @@ func hostImportOf(
       isPromise = isPromise
     )
   )
+}
+
+// The type of a kind name a library's build record holds (`Lyric.WasmGlue`).
+func witTyOfKind(kind: in String): Option[WitTy] {
+  match kind {
+    case "Int" -> Some(value = WInt)
+    case "Long" -> Some(value = WLong)
+    case "Bool" -> Some(value = WBool)
+    case "Byte" -> Some(value = WByte)
+    case "Float" -> Some(value = WFloat)
+    case "Double" -> Some(value = WDouble)
+    case "String" -> Some(value = WString)
+    case "Unit" -> Some(value = WUnit)
+    case _ -> None
+  }
+}
+
+/// The host imports of the published library `library`, as its build record lists them, carried by a package with no
+/// exports so the WIT, the interface checks and the C wrappers treat them like the program's own.
+pub func libraryImportPkg(library: in String, calls: in List[WasmImport]): Result[ComponentPkg, String] {
+  val imports: List[HostImport] = newList()
+  for c in calls {
+    val isPromise = Str.startsWith(c.ret, "Task:")
+    val params: List[WitField] = newList()
+    var i = 0
+    while i < c.params.count {
+      match witTyOfKind(c.params[i]) {
+        case Some(t) -> params.add(WitField(name = c.paramNames[i], ty = t))
+        case None -> return Err(error = "the prebuilt library '" + library + "' records an unknown type " + c.params[i])
+      }
+      i = i + 1
+    }
+    val retKind = if isPromise { Str.substring(c.ret, 5) } else { c.ret }
+    val ret = match witTyOfKind(retKind) {
+      case Some(t) -> t
+      case None -> return Err(error = "the prebuilt library '" + library + "' records an unknown type " + retKind)
+    }
+    val module = hostModuleName(c.module)
+    if not isWitSafeName(module) or not isWitSafeName(c.name) or (Str.startsWith(c.module, "npm:") and module == "npm") {
+      return Err(
+        error = "the prebuilt library '" + library + "' imports " + c.module + "." + c.name +
+          ", which is not a WIT interface and function name"
+      )
+    }
+    imports.add(
+      HostImport(
+        module = module,
+        source = c.module,
+        name = c.name,
+        cSym = "",
+        params = params,
+        ret = ret,
+        viaImage = false,
+        isPromise = isPromise,
+        linkSymbol = "wasmimport." + c.module + "." + c.name
+      )
+    )
+  }
+  val noExports: List[CExport] = newList()
+  val noDefs: List[WitTy] = newList()
+  val noNotes: List[String] = newList()
+  Ok(value = ComponentPkg(pkg = library, exports = noExports, defs = noDefs, notes = noNotes, imports = imports))
 }
 
 /// The Lyric visibility modifier (with a trailing space) of an extern item.
@@ -2311,6 +2377,23 @@ func uniqueImports(pkgs: in List[ComponentPkg]): List[HostImport] {
   r
 }
 
+// `pkgs` without the packages that only carry a library's imports, which have their own wrappers.
+func programImportPkgs(pkgs: in List[ComponentPkg]): List[ComponentPkg] {
+  val own: List[ComponentPkg] = newList()
+  for p in pkgs {
+    var library = false
+    for h in p.imports {
+      if h.linkSymbol.length > 0 {
+        library = true
+      }
+    }
+    if not library {
+      own.add(p)
+    }
+  }
+  own
+}
+
 func importSignature(h: in HostImport): String {
   val ps: List[String] = newList()
   for f in h.params {
@@ -2638,6 +2721,12 @@ func cabiRuntime(hasAsync: in Bool): String {
   l.add("")
   l.add("extern void* lyric_wasm_string_new(const uint8_t*, int32_t);")
   l.add("extern int32_t lyric_wasm_string_len(void*);")
+  l.add("extern void lyric_wasm_retain(void*);")
+  l.add("extern void lyric_wasm_host_finish_i32(void*, int32_t);")
+  l.add("extern void lyric_wasm_host_finish_i64(void*, int64_t);")
+  l.add("extern void lyric_wasm_host_finish_f32(void*, float);")
+  l.add("extern void lyric_wasm_host_finish_f64(void*, double);")
+  l.add("extern void lyric_wasm_host_finish_string(void*, void*);")
   l.add("extern const uint8_t* lyric_wasm_string_data(void*);")
   l.add("")
   if hasAsync {
@@ -3078,6 +3167,203 @@ func renderImportWrapper(pkgs: in List[ComponentPkg], h: in HostImport, i: in In
   Str.joinList("\n", l)
 }
 
+// The C struct members holding `params` in memory, which lays them out as the canonical ABI does on wasm32, and the
+// statements filling them from the wrapper's arguments.
+func libraryImageStore(params: in List[WitField], members: in List[String], stores: in List[String]) {
+  var i = 0
+  while i < params.count {
+    val a = "a" + idStr(i)
+    val m = "m" + idStr(i)
+    match params[i].ty {
+      case WString -> {
+        members.add("int32_t " + m + "p; int32_t " + m + "n;")
+        stores.add("  img->" + m + "p = (int32_t)(uintptr_t)lyric_wasm_string_data(" + a + ");")
+        stores.add("  img->" + m + "n = lyric_wasm_string_len(" + a + ");")
+      }
+      case WBool -> {
+        members.add("uint8_t " + m + ";")
+        stores.add("  img->" + m + " = " + a + " ? 1 : 0;")
+      }
+      case t -> {
+        members.add(cTypeOfTy(t) + " " + m + ";")
+        stores.add("  img->" + m + " = " + a + ";")
+      }
+    }
+    i = i + 1
+  }
+}
+
+// The flat core parameter types and argument expressions of `params`, from the wrapper's own arguments.
+func libraryFlatArgs(params: in List[WitField], rawParams: in List[String], callArgs: in List[String]) {
+  var i = 0
+  while i < params.count {
+    val a = "a" + idStr(i)
+    match params[i].ty {
+      case WString -> {
+        rawParams.add("int32_t")
+        rawParams.add("int32_t")
+        callArgs.add("(int32_t)(uintptr_t)lyric_wasm_string_data(" + a + ")")
+        callArgs.add("lyric_wasm_string_len(" + a + ")")
+      }
+      case t -> {
+        rawParams.add(cRawTypeOfTy(t))
+        callArgs.add(a)
+      }
+    }
+    i = i + 1
+  }
+}
+
+// The wrapper of a library's host import: it defines `h.linkSymbol`, the symbol the library's archive calls, with the
+// Lyric ABI of the extern, and lowers to the core import itself.  A promise import hands back a host task, finished with
+// the result the subtask writes; the task's strings and area stay alive until then.
+func renderLibraryImport(pkgs: in List[ComponentPkg], h: in HostImport, i: in Int, version: in String): String {
+  val l: List[String] = newList()
+  val id = importInterfaceId(pkgs, h.module, version)
+  val rawName = "lyric_rawlib" + idStr(i)
+  val name = "lyric_libimport" + idStr(i)
+  val ownParams: List[String] = newList()
+  var pi = 0
+  for f in h.params {
+    ownParams.add(cTypeOfTy(f.ty) + " a" + idStr(pi))
+    pi = pi + 1
+  }
+  val ownList = if ownParams.count == 0 { "void" } else { Str.joinList(", ", ownParams) }
+  var width = 0
+  for p in h.params {
+    width = width + flatOf(p.ty).count
+  }
+  val viaMemory = width > (if h.isPromise { 4 } else { 16 })
+  val rawParams: List[String] = newList()
+  val callArgs: List[String] = newList()
+  val members: List[String] = newList()
+  val stores: List[String] = newList()
+  if viaMemory {
+    libraryImageStore(h.params, members, stores)
+    rawParams.add("int32_t")
+    callArgs.add("(int32_t)(uintptr_t)img")
+    l.add("struct " + name + "_image { " + Str.joinList(" ", members) + " };")
+  } else {
+    libraryFlatArgs(h.params, rawParams, callArgs)
+  }
+  val isStr = match h.ret { case WString -> true; case _ -> false }
+  if h.isPromise {
+    if not isUnit(h.ret) {
+      rawParams.add("int32_t")
+      callArgs.add("(int32_t)(uintptr_t)ctx->area")
+    }
+    // The arguments' strings are kept until the host is done with them, and the result is written into `area`.
+    val held: List[String] = newList()
+    var k = 0
+    while k < h.params.count {
+      if (match h.params[k].ty { case WString -> true; case _ -> false }) {
+        held.add("a" + idStr(k))
+      }
+      k = k + 1
+    }
+    l.add("struct " + name + "_ctx {")
+    l.add("  int64_t area[2];")
+    if viaMemory {
+      l.add("  struct " + name + "_image img;")
+    }
+    var s = 0
+    for _ in held {
+      l.add("  void* s" + idStr(s) + ";")
+      s = s + 1
+    }
+    l.add("};")
+    l.add("static void " + name + "_done(void* task, void* c, int ok) {")
+    l.add("  struct " + name + "_ctx* ctx = (struct " + name + "_ctx*)c;")
+    l.add("  if (ok) {")
+    l.add(
+      "    " +
+        (
+          match h.ret {
+            case WUnit -> "lyric_host_task_finish(task, 0, 0);"
+            case WString -> "const int32_t* r = (const int32_t*)ctx->area; lyric_wasm_host_finish_string(task, lyric_cabi_string_lift(r[0], r[1]));"
+            case WLong -> "lyric_wasm_host_finish_i64(task, *(const int64_t*)ctx->area);"
+            case WFloat -> "lyric_wasm_host_finish_f32(task, *(const float*)ctx->area);"
+            case WDouble -> "lyric_wasm_host_finish_f64(task, *(const double*)ctx->area);"
+            case WInt -> "lyric_wasm_host_finish_i32(task, *(const int32_t*)ctx->area);"
+            case _ -> "lyric_wasm_host_finish_i32(task, *(const uint8_t*)ctx->area);"
+          }
+        )
+    )
+    l.add("  }")
+    var r = 0
+    for _ in held {
+      l.add("  lyric_wasm_release(ctx->s" + idStr(r) + ");")
+      r = r + 1
+    }
+    l.add("  free(ctx);")
+    l.add("}")
+    l.add("__attribute__((import_module(\"" + id + "\"), import_name(\"[async-lower]" + witName(h.name) + "\")))")
+    l.add(
+      "extern uint32_t " + rawName + "(" + (if rawParams.count == 0 { "void" } else { Str.joinList(", ", rawParams) }) +
+        ");"
+    )
+    l.add("void* " + name + "(" + ownList + ") __asm__(\"" + h.linkSymbol + "\");")
+    l.add("void* " + name + "(" + ownList + ") {")
+    l.add("  struct " + name + "_ctx* ctx = (struct " + name + "_ctx*)calloc(1, sizeof *ctx);")
+    l.add("  if (!ctx) lyric_panic_msg(\"out of memory in a host import\", \"component\", 0);")
+    var h2 = 0
+    for a in held {
+      l.add("  lyric_wasm_retain(" + a + "); ctx->s" + idStr(h2) + " = " + a + ";")
+      h2 = h2 + 1
+    }
+    if viaMemory {
+      l.add("  struct " + name + "_image* img = &ctx->img;")
+      for st in stores {
+        l.add(st)
+      }
+    }
+    l.add(
+      "  return lyric_cabi_host_call_then(" + rawName + "(" + Str.joinList(", ", callArgs) + "), " + name + "_done, ctx);"
+    )
+    l.add("}")
+    l.add("")
+    return Str.joinList("\n", l)
+  }
+  if isStr {
+    rawParams.add("int32_t")
+    callArgs.add("(int32_t)(uintptr_t)ret")
+  }
+  val rawRet = if isStr { "void" } else { cRawTypeOfTy(h.ret) }
+  l.add("__attribute__((import_module(\"" + id + "\"), import_name(\"" + witName(h.name) + "\")))")
+  l.add(
+    "extern " + rawRet + " " + rawName + "(" +
+      (if rawParams.count == 0 { "void" } else { Str.joinList(", ", rawParams) }) +
+      ");"
+  )
+  val retC = cTypeOfTy(h.ret)
+  l.add(retC + " " + name + "(" + ownList + ") __asm__(\"" + h.linkSymbol + "\");")
+  l.add(retC + " " + name + "(" + ownList + ") {")
+  if viaMemory {
+    l.add("  struct " + name + "_image image;")
+    l.add("  struct " + name + "_image* img = &image;")
+    for st in stores {
+      l.add(st)
+    }
+  }
+  val call = rawName + "(" + Str.joinList(", ", callArgs) + ")"
+  if isStr {
+    l.add("  int32_t ret[2] = {0, 0};")
+    l.add("  " + call + ";")
+    l.add("  return lyric_cabi_string_lift(ret[0], ret[1]);")
+  } else if isUnit(h.ret) {
+    l.add("  " + call + ";")
+  } else {
+    l.add(
+      "  return " +
+        (match h.ret { case WBool -> "(_Bool)(" + call + " != 0)"; case WByte -> "(uint8_t)" + call; case _ -> call }) +
+        ";"
+    )
+  }
+  l.add("}")
+  l.add("")
+  Str.joinList("\n", l)
+}
+
 /// The C half of the async ABI (D184), written once into `<stem>.cabi.c` when a
 /// component has an `async func` export or a `promise` host import.
 ///
@@ -3157,6 +3443,9 @@ static int64_t cabi_timer_deadline;  /* when it fires, on lyric_monotonic_nanos'
 typedef struct cabi_pending {
   uint32_t subtask;
   void* task;
+  /* A library import's completion: finishes the task from the result area, or fails it (ok == 0), and frees ctx. */
+  void (*done)(void* task, void* ctx, int ok);
+  void* ctx;
 } cabi_pending;
 static cabi_pending* cabi_pend;
 static int32_t cabi_pend_n, cabi_pend_cap;
@@ -3284,10 +3573,11 @@ static void cabi_timer_start(int64_t ns, int64_t deadline) {
    importing code awaits, already finished when the import returned at once,
    else finished from the subtask's RETURNED event.  The result is in the
    out-pointer area the generated Lyric function reads after the await. */
-void* lyric_cabi_host_call(uint32_t status) {
+void* lyric_cabi_host_call_then(uint32_t status, void (*done)(void*, void*, int), void* ctx) {
   void* t = lyric_host_task_new();
   if ((status & CABI_STATE_MASK) == CABI_SUBTASK_RETURNED) {
-    lyric_host_task_finish(t, 0, 0);
+    if (done) done(t, ctx, 1);
+    else lyric_host_task_finish(t, 0, 0);
     return t;
   }
   if (cabi_pend_n == cabi_pend_cap) {
@@ -3299,11 +3589,15 @@ void* lyric_cabi_host_call(uint32_t status) {
   }
   cabi_pend[cabi_pend_n].subtask = status >> 4;
   cabi_pend[cabi_pend_n].task = t;
+  cabi_pend[cabi_pend_n].done = done;
+  cabi_pend[cabi_pend_n].ctx = ctx;
   cabi_pend_n++;
   uint32_t home = cabi_home_set();
   if (home != 0) cabi_ws_join(status >> 4, home);
   return t;
 }
+
+void* lyric_cabi_host_call(uint32_t status) { return lyric_cabi_host_call_then(status, 0, 0); }
 
 static void cabi_on_event(cabi_call* c, uint32_t event, uint32_t handle, uint32_t code) {
   if (event == CABI_EVENT_FUTURE_READ && handle == c->wake_r) {
@@ -3322,11 +3616,13 @@ static void cabi_on_event(cabi_call* c, uint32_t event, uint32_t handle, uint32_
   for (int32_t i = 0; i < cabi_pend_n; i++) {
     if (cabi_pend[i].subtask != handle) continue;
     if (code == CABI_SUBTASK_RETURNED) {
-      lyric_host_task_finish(cabi_pend[i].task, 0, 0);
+      if (cabi_pend[i].done) cabi_pend[i].done(cabi_pend[i].task, cabi_pend[i].ctx, 1);
+      else lyric_host_task_finish(cabi_pend[i].task, 0, 0);
     } else if (code > CABI_SUBTASK_RETURNED) {
       /* The cancelled states follow only a subtask.cancel, which the glue
          never issues for an import; fail the task rather than strand it. */
       static const char msg[] = "host import was cancelled before it returned";
+      if (cabi_pend[i].done) cabi_pend[i].done(cabi_pend[i].task, cabi_pend[i].ctx, 0);
       lyric_host_task_fail(cabi_pend[i].task, lyric_wasm_string_new((const uint8_t*)msg, (int32_t)(sizeof msg - 1)));
     } else {
       return; /* STARTED: the arguments were read; the result is still to come */
@@ -3480,9 +3776,20 @@ pub func renderCabi(pkgs: in List[ComponentPkg], version: in String): String {
   val buf: List[String] = newList()
   buf.add(cabiRuntime(componentHasAsync(pkgs)))
   var hi = 0
-  for h in uniqueImports(pkgs) {
+  for h in uniqueImports(programImportPkgs(pkgs)) {
     buf.add(renderImportWrapper(pkgs, h, hi, version))
     hi = hi + 1
+  }
+  val defined: Map[String, Bool] = newMap()
+  var li = 0
+  for p in pkgs {
+    for h in p.imports {
+      if h.linkSymbol.length > 0 and not defined.containsKey(h.linkSymbol) {
+        defined[h.linkSymbol] = true
+        buf.add(renderLibraryImport(pkgs, h, li, version))
+        li = li + 1
+      }
+    }
   }
   var n = 0
   for p in exportingPkgs(pkgs) {

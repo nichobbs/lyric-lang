@@ -30,6 +30,10 @@ import Std.Core
 import Std.Collections
 import Std.String as Str
 import Std.Testing
+import Std.File as File
+import Std.Path as Path
+import Std.Environment as Environment
+import Std.Uuid as Uuid
 import Lyric.Cli as Cli
 import Lyric.Manifest as Mf
 import Lyric.DotnetTarget as DT
@@ -426,4 +430,64 @@ test "B0084 names each triple that cannot be built and the publish_triples line 
   assertTrue(Str.contains(message, "B0084"), message)
   assertTrue(Str.contains(message, "aarch64-apple-darwin: needs a clang with the AArch64 back end"), message)
   assertTrue(Str.contains(message, "publish_triples = [\"x86_64-unknown-linux-gnu\"]"), message)
+}
+
+// ─── withLibraryNpm: published libraries' [npm] rows (docs/76 §12.4) ─────────
+func writeLibraryManifest(root: in String, name: in String, range: in String): Unit {
+  val dir = Path.join(Path.join(Path.join(root, Str.toLower(name)), "1.0.0"), "lyric-native")
+  match File.createDir(dir) {
+    case Ok(_) -> ()
+    case Err(e) -> panic("cannot create " + dir)
+  }
+  val text = "[package]\nname = \"" + name + "\"\nversion = \"1.0.0\"\n\n[npm]\n\"ms\" = \"" + range + "\"\n"
+  match File.writeText(Path.join(dir, "lyric.toml"), text) {
+    case Ok(_) -> ()
+    case Err(e) -> panic("cannot write the manifest of " + name)
+  }
+}
+
+func appManifest(extra: in String): Mf.Manifest {
+  val text = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n" + extra
+  match Mf.parseManifest(text, "lyric.toml") {
+    case Ok(m) -> m
+    case Err(e) -> panic(Mf.ManifestError.message(e))
+  }
+}
+
+func npmRange(m: in Mf.Manifest): String {
+  match m.npm {
+    case Some(n) -> if n.entries.count == 1 { n.entries[0].version } else { "count " + toString(n.entries.count) }
+    case None -> "none"
+  }
+}
+
+test "withLibraryNpm: rows travel, the project's own wins, two libraries' different ranges are B0087" {
+  val tmp = Environment.getVarOrDefault("TMPDIR", "/tmp")
+  val root = Path.join(tmp, "lyric-library-npm-" + Uuid.uuidToString(Uuid.newUuid()))
+  val previous = Environment.getVarOrDefault("NUGET_PACKAGES", "")
+  defer {
+    Environment.setVar("NUGET_PACKAGES", previous)
+    val _ = File.deleteDirRecursive(root)
+  }
+  writeLibraryManifest(root, "NpmLib.A", "2.1.3")
+  writeLibraryManifest(root, "NpmLib.B", "2.0.0")
+  Environment.setVar("NUGET_PACKAGES", root)
+
+  val one = appManifest("[dependencies]\n\"NpmLib.A\" = \"1.0.0\"\n")
+  match Cli.withLibraryNpm(one, one) {
+    case Ok(m) -> assertEqual(npmRange(m), "2.1.3", "the library's row is added")
+    case Err(why) -> assertTrue(false, why)
+  }
+  val two = appManifest("[dependencies]\n\"NpmLib.A\" = \"1.0.0\"\n\"NpmLib.B\" = \"1.0.0\"\n")
+  match Cli.withLibraryNpm(two, two) {
+    case Ok(_) -> assertTrue(false, "two ranges of one package were accepted")
+    case Err(why) -> assertTrue(Str.contains(why, "B0087"), why)
+  }
+  val own = appManifest(
+    "[dependencies]\n\"NpmLib.A\" = \"1.0.0\"\n\"NpmLib.B\" = \"1.0.0\"\n\n[npm]\n\"ms\" = \"2.1.2\"\n"
+  )
+  match Cli.withLibraryNpm(own, own) {
+    case Ok(m) -> assertEqual(npmRange(m), "2.1.2", "the project's own row wins")
+    case Err(why) -> assertTrue(false, why)
+  }
 }
