@@ -684,6 +684,125 @@ pub func buildInstanceMethodSigWithCtx(params: in List[MsilType], ret: in MsilTy
   bufToList(w)
 }
 
+// The `!!n` TypeSpec token of a method's own type parameter.
+func methodVarTypeSpec(ctx: in LoweringCtx, idx: in Int): Int {
+  val w = bufNew()
+  bufU1(w, 0x1E)  // ELEMENT_TYPE_MVAR
+  writeCompressedInt(w, idx)
+  0x1B000000 + ctxAddTypeSpec(ctx, "ts_mvar_" + toString(idx), bufToList(w))
+}
+
+// The MemberRef token of the member of the closed generic type `baseName<typeArgs>`, with `methodArgCount` type
+// parameters of its own.
+func genericMemberRefToken(
+  ctx: in LoweringCtx,
+  baseName: in String,
+  typeArgs: in List[MsilType],
+  methodName: in String,
+  paramTypes: in List[MsilType],
+  retType: in MsilType,
+  methodArgCount: in Int,
+): Int {
+  // Build a closed GENERICINST TypeSpec and a TypeSpec-parented MemberRef,
+  // then emit `callvirt MemberRef` — the method-call analog of
+  // `MLdfldGeneric` (#6442).  The method signature is built here (not at
+  // codegen Phase 3) for the same reason: a nested in-bundle generic head
+  // in `paramTypes`/`retType` needs a resolvable TypeDef row.
+  val methodSig = genericMethodSig(buildInstanceMethodSigWithCtx(paramTypes, retType, ctx), methodArgCount)
+  var taKeyM = ""
+  var taiM = 0
+  while taiM < typeArgs.count {
+    taKeyM = taKeyM + msilTypeKey(typeArgs[taiM])
+    taKeyM = taKeyM + ","
+    taiM = taiM + 1
+  }
+  val defRowM = findTypeDefRowByName(ctx, baseName)
+  val tokM = if defRowM > 0 {
+    val codedIdxM = tdrTypeDef(defRowM)
+    val tsKeyM = "typespec_callvirt_def_" + baseName + "_" + taKeyM
+    val blobM = buildGenericInstBlobWithCtx(ctx, codedIdxM, typeArgs)
+    val tsRowM = ctxAddTypeSpec(ctx, tsKeyM, blobM)
+    // Arity-keyed (#6444 review of #6443): `ctxAddMemberRefForTypeSpec`
+    // is a string-keyed memoization cache that silently discards a
+    // differently-shaped `methodSig` on key match — without the arity
+    // component, two same-name overloads called on the SAME
+    // instantiation would reuse the first overload's MemberRef token.
+    // `@<argc>` mirrors the exact-arity key convention the signature
+    // registries already use.
+    val mrKeyM = "mr_callvirt_def_" + baseName + "_" + taKeyM + "_" + methodName + "@" + toString(paramTypes.count) + "`" +
+      toString(methodArgCount)
+    val mrRowM = ctxAddMemberRefForTypeSpec(ctx, tsRowM, methodName, mrKeyM, methodSig)
+    0x0A000000 + mrRowM
+  } else {
+    val refRowM = findTypeRefRowByName(ctx, baseName)
+    if refRowM > 0 {
+      val codedIdxM = tdrTypeRef(refRowM)
+      val tsKeyM = "typespec_callvirt_ref_" + baseName + "_" + taKeyM
+      val blobM = buildGenericInstBlobWithCtx(ctx, codedIdxM, typeArgs)
+      val tsRowM = ctxAddTypeSpec(ctx, tsKeyM, blobM)
+      // Arity-keyed for the same overload-collision reason as the
+      // TypeDef arm above (#6444).
+      val mrKeyM = "mr_callvirt_ref_" + baseName + "_" + taKeyM + "_" + methodName + "@" + toString(paramTypes.count) + "`" +
+        toString(methodArgCount)
+      val mrRowM = ctxAddMemberRefForTypeSpec(ctx, tsRowM, methodName, mrKeyM, methodSig)
+      0x0A000000 + mrRowM
+    } else {
+      // Same rationale as `MLdfldGeneric`'s panic arm: emitting no
+      // instruction here would leave the receiver on the stack, an
+      // InvalidProgramException far from the actual cause.
+      panic(
+        "Msil.Lowering: MCallvirtGeneric could not resolve TypeDef/TypeRef for '" + baseName + "' (method '" + methodName +
+          "') — check for a missing restored-package registration"
+      )
+    }
+  }
+  tokM
+}
+
+// A MethodDefSig/MethodRefSig with `genericCount` method type parameters (ECMA-335 §II.23.2.1): the GENERIC
+// calling convention bit and the count, ahead of the parameter count of `sig`.
+pub func genericMethodSig(sig: in List[Byte], genericCount: in Int): List[Byte] {
+  if genericCount == 0 {
+    return sig
+  }
+  val w = bufNew()
+  bufU1(w, sig[0].toInt() + 0x10)
+  writeCompressedInt(w, genericCount)
+  var i = 1
+  while i < sig.count {
+    bufU1(w, sig[i].toInt())
+    i = i + 1
+  }
+  bufToList(w)
+}
+
+// The signature of the declared method `m`, generic when it has type parameters of its own.
+func declaredMethodSig(m: in MFunc, ctx: in LoweringCtx): List[Byte] {
+  val sig = if m.flags.and(0x0010) != 0 {
+    buildStaticMethodSigWithCtx(m.params, m.ret, ctx)
+  } else {
+    buildInstanceMethodSigWithCtx(m.params, m.ret, ctx)
+  }
+  genericMethodSig(sig, m.methodGenerics.count)
+}
+
+// The GenericParam rows of the generic method whose MethodDef row is `methodRow`.
+func emitMethodGenericParamRows(ctx: in LoweringCtx, methodRow: in Int, generics: in List[String]): Unit {
+  var gi = 0
+  while gi < generics.count {
+    addGenericParam(
+      ctx.tables,
+      GenericParamRow(
+        number = gi,
+        flags = 0,
+        owner = mtdMethodDef(methodRow),
+        name = internString(ctx.strings, generics[gi])
+      )
+    )
+    gi = gi + 1
+  }
+}
+
 // Write a compressed unsigned integer (ECMA-335 §II.23.2) into a ByteWriter.
 // Used in blob payloads for TypeDefOrRef tokens.
 pub func writeCompressedInt(w: in ByteWriter, v: in Int): Unit {
@@ -789,6 +908,8 @@ pub union MInsn {
   case MStsfld(fieldToken: Int)        // store static field
   case MCall(methodToken: Int)         // call static or non-virtual method
   case MCallvirt(methodToken: Int)     // callvirt (virtual dispatch)
+  // `callvirt` of a generic method (a MethodDef or MemberRef token) instantiated at `typeArgs` through a MethodSpec.
+  case MCallvirtSpec(methodToken: Int, typeArgs: List[MsilType])
   case MCastclass(typeToken: Int)      // castclass
   // Concrete generic-collection operations (epic #2359 Stage 2).  The element /
   // key / value MsilType is resolved to a closed `List`1<elemTy>` /
@@ -829,6 +950,10 @@ pub union MInsn {
   // `initobj !n` over the address on the stack: the zero value of the enclosing generic class's type parameter `n`, whatever it is
   // instantiated with (D1442).
   case MInitobjTypeVar(index: Int)
+  // The same three for a method's own type parameter `!!n` (#9555).
+  case MBoxMethodVar(index: Int)
+  case MUnboxAnyMethodVar(index: Int)
+  case MInitobjMethodVar(index: Int)
   // ldfld on a field of a generic type instantiation.  TypeSpec, TypeSpec-
   // parented MemberRef, AND the FIELD signature blob itself are all built at
   // lowering time (Phase 5) so all TypeDefs are available.  `fieldMsilType`
@@ -875,6 +1000,9 @@ pub union MInsn {
   // `call` of a STATIC method of an in-bundle generic class, through a MemberRef parented at the closed instantiation
   // (docs/70 phase 4c part 24, D1425): the method-call analog of `MCallvirtGeneric` for a method with no receiver.  `paramTypes` and
   // `retType` are the method's own VAR-form signature.
+  // `callvirt` of a generic method of a generic interface: the MemberRef on the closed TypeSpec, instantiated at
+  // `methodArgs` through a MethodSpec (#9555).
+  case MCallvirtGenericSpec(baseClassName: String, typeArgs: List[MsilType], methodName: String, paramTypes: List[MsilType], retType: MsilType, methodArgs: List[MsilType])
   case MCallStaticGeneric(baseClassName: String, typeArgs: List[MsilType], methodName: String, paramTypes: List[MsilType], retType: MsilType)
   // newobj for a generic union case constructor.  TypeSpec and TypeSpec-parented
   // MemberRef are built at Phase 5 (lowering) so TypeDefs for in-bundle type
@@ -1043,6 +1171,9 @@ pub ref record MFunc {
   // A top-level function without `pub` that a carried generic body of another package may call (docs/70 section 9.4, D1176):
   // emitted public under its normal name and marked `[LyricHidden]` so a host language does not bind to it.
   isHidden: Bool = false
+  // The method's own type parameters (an interface method or `impl` method with type parameters of its own, #9555):
+  // the MethodDef is generic, `!!i` names the i-th one in the signature and body.
+  methodGenerics: List[String] = newList()
 }
 
 pub record MRecord {
@@ -1184,6 +1315,8 @@ pub record MInterfaceMethod {
   params: List[MsilType]
   ret: MsilType
   paramNames: List[String] = newList()
+  // As `MFunc.methodGenerics`.
+  methodGenerics: List[String] = newList()
 }
 
 // One slot in an interface definition, in declaration order.
@@ -2088,6 +2221,21 @@ pub func ctxAddMethodSpec(ctx: in LoweringCtx, methodCoded: in Int, sigKey: in S
   addMethodSpec(ctx.tables, MethodSpecRow(method = methodCoded, instantiation = bSig))
 }
 
+// The MethodSpec row of the method token `methodTok` (MethodDef or MemberRef) instantiated at `typeArgs`.
+pub func ctxAddMethodInstantiation(ctx: in LoweringCtx, methodTok: in Int, typeArgs: in List[MsilType]): Int {
+  val row = methodTok % 0x01000000
+  val coded = if methodTok / 0x01000000 == 0x06 { mdorMethodDef(row) } else { mdorMemberRef(row) }
+  val w = bufNew()
+  bufU1(w, 0x0A)
+  writeCompressedInt(w, typeArgs.count)
+  var key = "mspec_" + toString(methodTok)
+  for a in typeArgs {
+    bufMsilTypeWithCtx(w, genericArgType(a), ctx)
+    key = key + "_" + msilTypeKey(a)
+  }
+  ctxAddMethodSpec(ctx, coded, key, bufToList(w))
+}
+
 // Add a MemberRef row whose parent is a TypeSpec row (for generic instantiations).
 // Idempotent: a second call with the same `sigKey` returns the cached row index
 // instead of emitting a duplicate row.  This guarantees that MethodImpl
@@ -2596,6 +2744,7 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
     case MStsfld(tok) -> emitStsfld(mb, tok)
     case MCall(tok) -> emitCall(mb, tok)
     case MCallvirt(tok) -> emitCallvirt(mb, tok)
+    case MCallvirtSpec(tok, typeArgs) -> emitCallvirt(mb, 0x2B000000 + ctxAddMethodInstantiation(ctx, tok, typeArgs))
     case MCastclass(tok) -> emitCastclass(mb, tok)
     case MListOp(op, elemTy) -> {
       val lt = listTokensForLowering(ctx, elemTy)
@@ -2735,6 +2884,9 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
       bufU1(w, idx)
       emitUnbox_Any(mb, 0x1B000000 + ctxAddTypeSpec(ctx, "ts_cast_obj_var_" + toString(idx), bufToList(w)))
     }
+    case MBoxMethodVar(idx) -> emitBox(mb, methodVarTypeSpec(ctx, idx))
+    case MUnboxAnyMethodVar(idx) -> emitUnbox_Any(mb, methodVarTypeSpec(ctx, idx))
+    case MInitobjMethodVar(idx) -> emitInitobj(mb, methodVarTypeSpec(ctx, idx))
     case MInitobjTypeVar(idx) -> {
       val w = bufNew()
       bufU1(w, 0x13)  // ELEMENT_TYPE_VAR
@@ -2795,59 +2947,21 @@ pub func lowerMInsn(ctx: in LoweringCtx, insn: in MInsn, mb: in MethodBody): Uni
     case MLdfldaGeneric(baseName, typeArgs, fieldName, fieldMsilType) -> {
       emitLdflda(mb, genericFieldTokenMsil(ctx, "ldflda", baseName, typeArgs, fieldName, fieldMsilType))
     }
-    case MCallvirtGeneric(baseName, typeArgs, methodName, paramTypes, retType) -> {
-      // Build a closed GENERICINST TypeSpec and a TypeSpec-parented MemberRef,
-      // then emit `callvirt MemberRef` — the method-call analog of
-      // `MLdfldGeneric` (#6442).  The method signature is built here (not at
-      // codegen Phase 3) for the same reason: a nested in-bundle generic head
-      // in `paramTypes`/`retType` needs a resolvable TypeDef row.
-      val methodSig = buildInstanceMethodSigWithCtx(paramTypes, retType, ctx)
-      var taKeyM = ""
-      var taiM = 0
-      while taiM < typeArgs.count {
-        taKeyM = taKeyM + msilTypeKey(typeArgs[taiM])
-        taKeyM = taKeyM + ","
-        taiM = taiM + 1
-      }
-      val defRowM = findTypeDefRowByName(ctx, baseName)
-      val tokM = if defRowM > 0 {
-        val codedIdxM = tdrTypeDef(defRowM)
-        val tsKeyM = "typespec_callvirt_def_" + baseName + "_" + taKeyM
-        val blobM = buildGenericInstBlobWithCtx(ctx, codedIdxM, typeArgs)
-        val tsRowM = ctxAddTypeSpec(ctx, tsKeyM, blobM)
-        // Arity-keyed (#6444 review of #6443): `ctxAddMemberRefForTypeSpec`
-        // is a string-keyed memoization cache that silently discards a
-        // differently-shaped `methodSig` on key match — without the arity
-        // component, two same-name overloads called on the SAME
-        // instantiation would reuse the first overload's MemberRef token.
-        // `@<argc>` mirrors the exact-arity key convention the signature
-        // registries already use.
-        val mrKeyM = "mr_callvirt_def_" + baseName + "_" + taKeyM + "_" + methodName + "@" + toString(paramTypes.count)
-        val mrRowM = ctxAddMemberRefForTypeSpec(ctx, tsRowM, methodName, mrKeyM, methodSig)
-        0x0A000000 + mrRowM
-      } else {
-        val refRowM = findTypeRefRowByName(ctx, baseName)
-        if refRowM > 0 {
-          val codedIdxM = tdrTypeRef(refRowM)
-          val tsKeyM = "typespec_callvirt_ref_" + baseName + "_" + taKeyM
-          val blobM = buildGenericInstBlobWithCtx(ctx, codedIdxM, typeArgs)
-          val tsRowM = ctxAddTypeSpec(ctx, tsKeyM, blobM)
-          // Arity-keyed for the same overload-collision reason as the
-          // TypeDef arm above (#6444).
-          val mrKeyM = "mr_callvirt_ref_" + baseName + "_" + taKeyM + "_" + methodName + "@" + toString(paramTypes.count)
-          val mrRowM = ctxAddMemberRefForTypeSpec(ctx, tsRowM, methodName, mrKeyM, methodSig)
-          0x0A000000 + mrRowM
-        } else {
-          // Same rationale as `MLdfldGeneric`'s panic arm: emitting no
-          // instruction here would leave the receiver on the stack, an
-          // InvalidProgramException far from the actual cause.
-          panic(
-            "Msil.Lowering: MCallvirtGeneric could not resolve TypeDef/TypeRef for '" + baseName + "' (method '" + methodName +
-              "') — check for a missing restored-package registration"
-          )
-        }
-      }
-      emitCallvirt(mb, tokM)
+    case MCallvirtGeneric(baseName, typeArgs, methodName, paramTypes, retType) -> emitCallvirt(
+      mb,
+      genericMemberRefToken(
+        ctx,
+        baseName,
+        typeArgs,
+        methodName,
+        paramTypes,
+        retType,
+        0
+      )
+    )
+    case MCallvirtGenericSpec(baseName, typeArgs, methodName, paramTypes, retType, methodArgs) -> {
+      val mr = genericMemberRefToken(ctx, baseName, typeArgs, methodName, paramTypes, retType, methodArgs.count)
+      emitCallvirt(mb, 0x2B000000 + ctxAddMethodInstantiation(ctx, mr, methodArgs))
     }
     case MCallStaticGeneric(baseName, typeArgs, methodName, paramTypes, retType) -> {
       val methodSig = buildStaticMethodSigWithCtx(paramTypes, retType, ctx)
@@ -3671,11 +3785,7 @@ func lowerDeclaredMethods(methods: in List[MFunc], className: in String, ctx: in
     val rvasM = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
     val mRva = rvasM[ctx.bodies.count - 1]
     val sName2 = internString(sh, m.name)
-    val mSig = if m.flags.and(0x0010) != 0 {
-      buildStaticMethodSigWithCtx(m.params, m.ret, ctx)
-    } else {
-      buildInstanceMethodSigWithCtx(m.params, m.ret, ctx)
-    }
+    val mSig = declaredMethodSig(m, ctx)
     // Arity-qualify the intern key (#1536) so same-name overloads don't collide in `internBlob`'s dedup.
     val bMSig = internBlob(bh, "meth_" + className + "_" + m.name + "/" + toString(m.params.count), mSig)
     val fp = t.params_.count + 1
@@ -3692,6 +3802,7 @@ func lowerDeclaredMethods(methods: in List[MFunc], className: in String, ctx: in
       )
     )
     recordPredictedMethodRow(ctx, className, m.name, m.params.count, mRow)
+    emitMethodGenericParamRows(ctx, mRow, m.methodGenerics)
     mi = mi + 1
   }
 }
@@ -3814,7 +3925,7 @@ pub func lowerMNullaryUnionCase(r: in MRecord, ctx: in LoweringCtx): Int {
     val rvasNm = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
     val nmRva = rvasNm[ctx.bodies.count - 1]
     val sNm = internString(sh, nm.name)
-    val nmSig = buildInstanceMethodSigWithCtx(nm.params, nm.ret, ctx)
+    val nmSig = declaredMethodSig(nm, ctx)
     val bNmSig = internBlob(bh, "meth_" + r.className + "_" + nm.name + "/" + toString(nm.params.count), nmSig)
     val fpNm = t.params_.count + 1
     addParamRows(t, sh, nm.paramNames, nm.params.count)
@@ -3830,6 +3941,7 @@ pub func lowerMNullaryUnionCase(r: in MRecord, ctx: in LoweringCtx): Int {
       )
     )
     recordPredictedMethodRow(ctx, r.className, nm.name, nm.params.count, mRowNm)
+    emitMethodGenericParamRows(ctx, mRowNm, nm.methodGenerics)
     nmi = nmi + 1
   }
 
@@ -3907,11 +4019,14 @@ pub func lowerMUnion(u: in MUnion, ctx: in LoweringCtx): Int {
     // An instance method (an `impl` method of the union, #9470) has the receiver in its signature; a static
     // one does not.
     val isStaticBase = (m.flags.and(MDA_STATIC)) != 0
-    val mSig = if isStaticBase {
-      buildStaticMethodSigWithCtx(m.params, m.ret, ctx)
-    } else {
-      buildInstanceMethodSigWithCtx(m.params, m.ret, ctx)
-    }
+    val mSig = genericMethodSig(
+      if isStaticBase {
+        buildStaticMethodSigWithCtx(m.params, m.ret, ctx)
+      } else {
+        buildInstanceMethodSigWithCtx(m.params, m.ret, ctx)
+      },
+      m.methodGenerics.count
+    )
     // Arity-qualify the intern key (#1536) — see the `meth_` site above.
     val bSig = internBlob(bh, "basemeth_" + u.baseName + "_" + m.name + "/" + toString(m.params.count), mSig)
     val fp = t.params_.count + 1
@@ -3921,6 +4036,7 @@ pub func lowerMUnion(u: in MUnion, ctx: in LoweringCtx): Int {
       MethodDefRow(rva = mRva, implFlags = 0, flags = m.flags, name = sN, signature = bSig, paramList = fp)
     )
     recordPredictedMethodRow(ctx, baseClassFqn, m.name, m.params.count, mRow)
+    emitMethodGenericParamRows(ctx, mRow, m.methodGenerics)
     mi = mi + 1
   }
 
@@ -4770,7 +4886,7 @@ pub func lowerMInterface(iface: in MInterface, ctx: in LoweringCtx): Int {
     match iface.members[mi] {
       case MIAbstract(m) -> {
         val sN = internString(sh, m.name)
-        val mSig = buildInstanceMethodSigWithCtx(m.params, m.ret, ctx)
+        val mSig = genericMethodSig(buildInstanceMethodSigWithCtx(m.params, m.ret, ctx), m.methodGenerics.count)
         // Arity-qualify the intern key (#1536) — see the `meth_` site above.
         val bSig = internBlob(bh, "ifmeth_" + iface.className + "_" + m.name + "/" + toString(m.params.count), mSig)
         val fp = t.params_.count + 1
@@ -4787,11 +4903,12 @@ pub func lowerMInterface(iface: in MInterface, ctx: in LoweringCtx): Int {
           )
         )
         recordPredictedMethodRow(ctx, iface.className, m.name, m.params.count, mRow)
+        emitMethodGenericParamRows(ctx, mRow, m.methodGenerics)
       }
       case MIDim(dm) -> {
         val dmRva = dimRvas[dimBodyIdx[mi]]
         val sNDm = internString(sh, dm.name)
-        val dmSig = buildInstanceMethodSigWithCtx(dm.params, dm.ret, ctx)
+        val dmSig = declaredMethodSig(dm, ctx)
         val bDmSig = internBlob(bh, "ifdmeth_" + iface.className + "_" + dm.name + "/" + toString(dm.params.count), dmSig)
         val fpDm = t.params_.count + 1
         addParamRows(t, sh, dm.paramNames, dm.params.count)
@@ -4807,6 +4924,7 @@ pub func lowerMInterface(iface: in MInterface, ctx: in LoweringCtx): Int {
           )
         )
         recordPredictedMethodRow(ctx, iface.className, dm.name, dm.params.count, dmRow)
+        emitMethodGenericParamRows(ctx, dmRow, dm.methodGenerics)
       }
     }
     mi = mi + 1
@@ -5734,14 +5852,15 @@ pub func lowerMOpaque(op: in MOpaque, ctx: in LoweringCtx): Int {
     val rvasM = layoutBodyRvas(ctx.bodyLayout, ctx.bodies)
     val mRva = rvasM[ctx.bodies.count - 1]
     val sN = internString(sh, m.name)
-    val mSig = buildInstanceMethodSigWithCtx(m.params, m.ret, ctx)
+    val mSig = declaredMethodSig(m, ctx)
     val bMSig = internBlob(bh, "ometh_" + op.className + "_" + m.name, mSig)
     val fpm = t.params_.count + 1
     addParamRows(t, sh, m.paramNames, m.params.count)
-    addMethodDef(
+    val mRowO = addMethodDef(
       t,
       MethodDefRow(rva = mRva, implFlags = 0, flags = m.flags, name = sN, signature = bMSig, paramList = fpm)
     )
+    emitMethodGenericParamRows(ctx, mRowO, m.methodGenerics)
     mi = mi + 1
   }
 
