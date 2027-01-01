@@ -41,6 +41,7 @@ import Lyric.ContractElaborator as CE
 import Lyric.BareFuncRef as BareFuncRef
 import Lyric.SelfFields as SelfFields
 import Msil.Lowering
+import Msil.Heaps.{internString}
 import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Lyric.IfaceItems.{isHiddenExportType}
 import Msil.TirLower as TirLower
@@ -2890,6 +2891,42 @@ func typeExprMentionsNamesMsil(te: in TypeExpr, names: in List[String]): Bool {
   }
 }
 
+/// The function tokens `addPackageTokens` predicted that do not name their function in the lowered tables, as
+/// `<key> -> row <n>`.  A prediction that disagrees with emission by one row compiles into calls of the wrong method
+/// (#8894), so the bridges fail the build on any (I0051).  A key is `<qualified name>/<arity>`; the method at its row must
+/// be named by a dot-separated suffix of the qualified name, or by that suffix with `_` for `.` (a wire's methods).
+pub func misplacedFuncTokensMsil(cctx: in CodegenCtx): List[String] {
+  val bad: List[String] = newList()
+  val rows = cctx.lctx.tables.methodDefs
+  for key in mapKeys(cctx.funcTokens) {
+    val slash = String.indexOfRaw(key, "/")
+    val tok = cctx.funcTokens[key]
+    if slash < 0 or tok / 0x01000000 != 0x06 {
+      continue
+    }
+    val row = tok % 0x01000000
+    var named = false
+    if row >= 1 and row <= rows.count {
+      var rest = String.substring(key, 0, slash)
+      var more = true
+      while more and not named {
+        // A wire's `Wire.bootstrap` and `Wire.binding` are emitted as `Wire_bootstrap` and `Wire_binding` (`lowerWireMsil`).
+        named = internString(cctx.lctx.strings, rest) == rows[row - 1].name or
+          internString(cctx.lctx.strings, rest.replace(".", "_")) == rows[row - 1].name
+        val dot = String.indexOfRaw(rest, ".")
+        more = dot >= 0
+        if more {
+          rest = String.substring(rest, dot + 1, rest.length - dot - 1)
+        }
+      }
+    }
+    if not named {
+      bad.add(key + " -> row " + toString(row))
+    }
+  }
+  bad
+}
+
 pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in String): Unit {
   val file = reifyGenericOpaquesMsil(cctx, file0, pkgName)
   // Collect IExternType names so auto-FFI call interception can resolve them.
@@ -4287,6 +4324,16 @@ func constValueTypeMsil(cctx: in CodegenCtx, key: in String): MsilType {
   match mapGet(cctx.constValueTypes, key) {
     case Some(t) -> t
     case None -> MInt
+  }
+}
+
+/// Whether `e` is `()`, parenthesised or not, as `isLiteralI4ExprMsilWithEnv` sees it: the pre-scan counts no `.cctor` row
+/// for such an initialiser, so emission must leave the `.cctor` out too, or every later method token shifts by one (#8894).
+func isUnitLiteralMsil(e: in Expr): Bool {
+  match e.kind {
+    case EParen(inner) -> isUnitLiteralMsil(inner)
+    case ELiteral(lit) -> match lit { case LUnit -> true; case _ -> false }
+    case _ -> false
   }
 }
 
@@ -23192,18 +23239,8 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
               // LUnit as a literal).  Guard on the source expression so that any
               // hypothetical future expression that also lowers to MLdNull (but for
               // which Phase 3 did count a .cctor) does not accidentally suppress it.
-              match decl.init.kind {
-                case ELiteral(lit) -> {
-                  match lit {
-                    case LUnit -> {
-                      sfInitInsns = newList()
-                    }
-                    case _ -> {
-                    }
-                  }
-                }
-                case _ -> {
-                }
+              if isUnitLiteralMsil(decl.init) {
+                sfInitInsns = newList()
               }
             }
             case _ -> {

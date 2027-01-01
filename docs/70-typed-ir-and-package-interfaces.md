@@ -1323,6 +1323,7 @@ The acceptance measure for the incremental-build gains of phases 2 to 5 is `scri
 | T0223 | a library's package interface cannot record a declaration (a type the checker did not resolve, `Self` outside an interface) |
 | I0005 | internal: an interface did not round-trip |
 | I0006 | internal: source a declaration-expansion pass generated does not parse (`Lyric.Projectable`) |
+| I0051 | internal: a function token the MSIL backend predicted does not name its function (D1715) |
 
 Existing name codes (T0010, T0020, T0097, T0123, T0148) keep their meaning
 and move to the resolver. `B0012` is retired with #8690 (§4.1).

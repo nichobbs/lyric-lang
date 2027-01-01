@@ -1786,9 +1786,23 @@ pub func compileToMsilWithVersion(
 
   // Lower the package IR to raw PE bytes using the pre-seeded context.
   val bytes = lowerMPackageWithCtx(pkg, cctx.lctx, entryToken)
+  requireFuncTokensInPlace(cctx)
 
   // Write the PE to disk.
   writeBytesAtomic(outputPath, bytes)
+}
+
+/// Aborts the build when a predicted function token does not name its function (`misplacedFuncTokensMsil`).
+func requireFuncTokensInPlace(cctx: in CodegenCtx): Unit {
+  val bad = misplacedFuncTokensMsil(cctx)
+  if bad.count > 0 {
+    panic(
+      "error[I0051] 0:0: internal compiler error: " + toString(bad.count) +
+        " function token(s) do not name their function (" +
+        bad[0] +
+        "); please report this"
+    )
+  }
 }
 
 /// One package for `compileProjectToMsil`: `name` is the dotted package name
@@ -2740,6 +2754,7 @@ pub func compileProjectToMsilWithRestoredAndVersionDiag(
 
   // Phase 6: lower all MPackages into a single PE against the shared lctx.
   val bytes = lowerMPackagesWithCtx(mpkgs, cctx.lctx, entryToken)
+  requireFuncTokensInPlace(cctx)
 
   pipeLap(timer, "lower to PE")
   val written = writeBytesAtomic(outputPath, bytes)
