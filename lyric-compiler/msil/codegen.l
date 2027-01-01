@@ -2892,6 +2892,20 @@ func typeExprMentionsNamesMsil(te: in TypeExpr, names: in List[String]): Bool {
   }
 }
 
+/// One method of an `impl` block of the package, with what a call site needs of its result.
+record ImplMethodRowMsil {
+  target: String
+  name: String
+  retTy: MsilType
+  retIsSelf: Bool
+}
+
+/// The next Field and MethodDef rows a pre-scan gives out.
+ref record RowCursorMsil {
+  var field: Int
+  var method: Int
+}
+
 /// Gives out the Field and MethodDef rows of a record, or an exposed record, in the order `lowerRecordMsil` emits them:
 /// the fields, the `.ctor`, the record's own methods, the methods of its `impl` blocks (#878), then the synthesised
 /// overrides (#1480).  An exposed record has the same layout, generic registration included (#6529, docs/43).
@@ -3037,20 +3051,6 @@ func reserveRecordRowsMsil(
   methodDefRow = reserveRecordOverrideRowsMsil(cctx, className, decl, anns, methodDefRow)
   rows.field = fieldDefRow
   rows.method = methodDefRow
-}
-
-/// One method of an `impl` block of the package, with what a call site needs of its result.
-record ImplMethodRowMsil {
-  target: String
-  name: String
-  retTy: MsilType
-  retIsSelf: Bool
-}
-
-/// The next Field and MethodDef rows a pre-scan gives out.
-ref record RowCursorMsil {
-  var field: Int
-  var method: Int
 }
 
 /// Gives the methods of every `impl` whose target is `className` their rows from `firstRow`, in the order
