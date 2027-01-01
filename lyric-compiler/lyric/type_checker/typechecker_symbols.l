@@ -683,43 +683,43 @@ pub record SymbolTable {
   /// A tuple literal matched directly is recorded as an open binding's
   /// initializer is, keyed by the literal's span; Mono binds it to an
   /// annotated local (#7863).
-  localBindingTypeSites: Map[String, TypeExpr]
+  localBindingTypeSites: Map[Int, TypeExpr]
   /// Each open binding, keyed by `recordCopySiteKey` of its initializer's
   /// span (see `OpenBindingSite`, #7788); a tuple literal matched directly,
   /// by its own span; a name a pattern binds to a sub-tuple holding open
   /// elements, by the name's span (#7863).
-  openBindingSites: Map[String, OpenBindingSite]
+  openBindingSites: Map[Int, OpenBindingSite]
   /// Calls to an imported generic with a type argument the arguments leave
   /// unsolved (see `UnsolvedCallSite`, D339), keyed by `recordCopySiteKey` of
   /// the callee's span.
-  unsolvedCallSites: Map[String, UnsolvedCallSite]
+  unsolvedCallSites: Map[Int, UnsolvedCallSite]
   /// Each call that is an argument of a generic call, keyed by
   /// `recordCopySiteKey` of the argument call's span (see `CallParent`, D339).
-  callParents: Map[String, CallParent]
+  callParents: Map[Int, CallParent]
   /// Constructions that are branches of an `if`/`match` used as a `?` operand
   /// (D380), keyed like `callParents`.
-  operandBranchCtors: Map[String, Bool]
+  operandBranchCtors: Map[Int, Bool]
   /// The type expected of each call, keyed by `recordCopySiteKey` of the
   /// call's span, as `noteExpectedFlow` saw it (D339).
-  callExpectedSeen: Map[String, Type]
+  callExpectedSeen: Map[Int, Type]
   /// Each operand evaluated before an `await` or a `?` in the same
   /// expression whose type is a generic instantiation, each argument of
   /// a generic constructor that leaves its own type open (#7844), and each
   /// operand of `?` built at an instantiation its context would otherwise
   /// give it (#8181), keyed by `recordCopySiteKey` of the operand's span (see
   /// `Lyric.Parser.HoistOperandTypeSite`, #7823).
-  hoistOperandTypeSites: Map[String, HoistOperandTypeSite]
+  hoistOperandTypeSites: Map[Int, HoistOperandTypeSite]
   /// Each `?` operand that fixes no success type (`Err(error = x)?`,
   /// `None?`) and has none expected yet, keyed like `hoistOperandTypeSites`:
   /// what consumes the value gives it one (#8181).  The value is the enclosing
   /// function's own monad instantiation, which the typed IR builder takes when
   /// nothing consuming the operand does; `TyError` for an operand that is an
   /// argument of a generic call, which has none.
-  openPropagateOperands: Map[String, Type]
+  openPropagateOperands: Map[Int, Type]
   /// The type expected of a method call's result, keyed by
   /// `recordCopySiteKey` of the call's span, while the call is checked
   /// against it: the hoisted receiver's type can come from it (#7844).
-  methodCallResultExpected: Map[String, Type]
+  methodCallResultExpected: Map[Int, Type]
   /// One frame per lambda being checked with no expected return type: the
   /// types of the values its `return` statements produce.  A lambda body that
   /// ends in `return` has the type `Never`; its function type's result is the
@@ -732,7 +732,7 @@ pub record SymbolTable {
   /// The type arguments of each call to a generic function whose type
   /// arguments are all closed, keyed by `recordCopySiteKey` of the callee's span
   /// (see `Lyric.Parser.GenericCallTypeArgsSite`, #7865).
-  genericCallTypeArgSites: Map[String, GenericCallTypeArgsSite]
+  genericCallTypeArgSites: Map[Int, GenericCallTypeArgsSite]
   /// The type arguments of the generic call at a `NodeId`, one per generic of the callee
   /// in order (docs/70 6.3, D394): only a call with no value generic parameter whose
   /// arguments are closed or mention only the enclosing function's own parameters.
@@ -1040,7 +1040,7 @@ pub record UnsolvedCallSite {
   returnTy: Type
   /// `recordCopySiteKey` of the whole call's span, the key of an open
   /// binding that has the call as its initializer.
-  callKey: String
+  callKey: Int
   span: Span
   /// The generic names in scope at the call; a solution may mention only these
   /// (the callee's own type parameters solve nothing).
@@ -1066,7 +1066,7 @@ pub record UnsolvedCallSite {
 /// parameter the argument fills. The argument's expected type is that
 /// parameter once the parent's own expected type has solved its holes.
 pub record CallParent {
-  parentKey: String
+  parentKey: Int
   generics: List[String]
   /// The declarations that bind `generics`, parallel to it.
   genericOwners: List[String]
@@ -1099,14 +1099,16 @@ pub record OpenBindingSite {
   /// tuple pattern binds to a child's position is bound open to the child,
   /// and the tuple's annotation is its own type with each child's resolved
   /// type in place.  Empty for any other site.
-  childKeys: List[String]
+  /// The node the site is keyed by.
+  key: Int
+  childKeys: List[Int]
   childPaths: List[List[Int]]
   /// The tuple site owning this element's site, or "".  Only the tuple's
   /// annotation is written; an element has no binding of its own.  A site
   /// for a name bound to a sub-tuple (`inner` in `val (inner, n) = t`) is
   /// owned by the site it was bound from, and its children are that site's
   /// children under the name's position (#7863).
-  parentKey: String
+  parentKey: Int
   /// The elements of the tuple the await / `?` hoist binds one by one, with
   /// their positions, and the enclosing function's type parameters: the
   /// resolved annotation records each one's type at its position in
@@ -1121,7 +1123,7 @@ pub record OpenBindingSite {
   /// name bound to type argument `argIdx[i]` of this site's type; its sink or
   /// store type fixes that argument, and `resolveOpenBindingSites` folds the
   /// fixed arguments into this site's own type.  Empty for any other site.
-  argKeys: List[String]
+  argKeys: List[Int]
   argIdx: List[Int]
 }
 

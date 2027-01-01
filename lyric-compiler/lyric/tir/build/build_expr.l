@@ -2035,7 +2035,7 @@ func unparen(x: in Expr): Expr {
 /// The type the checker recorded for the operand of `?` (`hoistOperandTypeSites`: the closed type of
 /// a construction that leaves a type argument open), when it recorded one without a conflict.
 func hoistedOperandTy(env: in BuildEnv, inner: in Expr): Option[Ty] {
-  match mapGet(env.ctx.tbl.hoistOperandTypeSites, recordCopySiteKey(inner.span)) {
+  match mapGet(env.ctx.tbl.hoistOperandTypeSites, inner.nodeId) {
     case Some(site) -> if site.conflicting {
       None
     } else {
@@ -2060,7 +2060,7 @@ func propagateOperandTy(env: in BuildEnv, inner: in Expr, yielded: in Ty): Optio
     case Some(t) -> return Some(value = t)
     case None -> ()
   }
-  val op = match mapGet(env.ctx.tbl.openPropagateOperands, recordCopySiteKey(inner.span)) {
+  val op = match mapGet(env.ctx.tbl.openPropagateOperands, inner.nodeId) {
     case Some(o) -> o
     case None -> return None
   }
@@ -2627,7 +2627,7 @@ func isNumericPrimKind(p: in TPrimKind): Bool {
 /// consumes it: a call receiver whose own type leaves an argument open (`emptyCell().orDefault(5)`)
 /// takes the method's receiver parameter instantiated from the other arguments (`hoistOperandTypeSites`).
 func openHoistedTy(env: in BuildEnv, e: in Expr): Option[Ty] {
-  match mapGet(env.ctx.tbl.hoistOperandTypeSites, recordCopySiteKey(e.span)) {
+  match mapGet(env.ctx.tbl.hoistOperandTypeSites, e.nodeId) {
     case Some(site) -> if site.conflicting or site.operandKind != exprKindTag(e) {
       None
     } else {
@@ -4852,7 +4852,7 @@ func buildMatch(env: in BuildEnv, e: in Expr, ty: in Ty, scrut: in Expr, arms: i
   }
   // A scrutinee that leaves a type argument open (`match (None, 5)`) has the type the checker
   // resolved from the arms' uses (`resolveOpenBindingSites`).
-  match mapGet(env.ctx.tbl.localBindingTypeSites, recordCopySiteKey(scrut.span)) {
+  match mapGet(env.ctx.tbl.localBindingTypeSites, scrut.nodeId) {
     case Some(te) -> match annotatedTy(env, te) { case Some(w) -> settleHole(env, scrut, w); case None -> () }
     case None -> ()
   }
@@ -5586,7 +5586,7 @@ func buildInitAt(env: in BuildEnv, sp: in Span, ann0: in Option[TypeExpr], init:
   // has the type the checker resolved from the uses of the name (`resolveOpenBindingSites`).
   val ann: Option[TypeExpr] = match ann0 {
     case Some(_) -> ann0
-    case None -> mapGet(env.ctx.tbl.localBindingTypeSites, recordCopySiteKey(init.span))
+    case None -> mapGet(env.ctx.tbl.localBindingTypeSites, init.nodeId)
   }
   // The annotation is the type the initializer's position gives it, for an expression the checker
   // left with an open type argument (`val xs: List[K] = newListWithCapacity(n)`).

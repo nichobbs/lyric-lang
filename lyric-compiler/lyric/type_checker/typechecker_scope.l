@@ -17,7 +17,7 @@ pub record ScopeBinding {
   isMutable: Bool
   /// The `SymbolTable.openBindingSites` key of an open binding (#7788), ""
   /// for every other binding.
-  openSite: String = ""
+  openSite: Int = 0
   /// An `out`/`inout` parameter, which refers to the caller's place (D183).
   byRefParam: Bool = false
   /// The value a lambda captures of an enclosing function's `out`/`inout`
