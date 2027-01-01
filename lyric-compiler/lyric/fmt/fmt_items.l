@@ -161,11 +161,11 @@ pub func funcSigStr(sg: in FunctionSig): String {
 }
 
 // A body-less signature's `where` clause goes on the line after it, before its contract clauses, as in `funcDoc`.
-func appendSigWhereClause(out: in List[String], ctx: inout FmtCtx, sg: in FunctionSig): Unit {
+func appendSigWhereClause(acc: in List[String], ctx: inout FmtCtx, sg: in FunctionSig): Unit {
   match sg.whereClause {
     case Some(wc) -> {
-      appendIndentedTrivia(out, popTriviaBefore(ctx, wc.span.startPos.offset))
-      out.add("  " + whereClauseStr(Some(value = wc)))
+      appendIndentedTrivia(acc, popTriviaBefore(ctx, wc.span.startPos.offset))
+      acc.add("  " + whereClauseStr(Some(value = wc)))
     }
     case None -> ()
   }
