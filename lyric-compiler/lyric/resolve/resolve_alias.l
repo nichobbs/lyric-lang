@@ -374,6 +374,21 @@ pub func declaresModuleValue(tbl: in DeclTable, pkg: in String, name: in String)
   }
 }
 
+// Whether `bs` are the bindings of one renamed item (`import P.{f as g}`): one
+// for `P` and one for each package `P` re-exports the name from.  The first is
+// `P`'s, whose qualified name reaches the declaration through the re-exports.
+func namesOneRename(bs: in List[NameBinding]): Bool {
+  if bs.count == 0 or not bs[0].renamed or bs[0].pkg == "extern" {
+    return false
+  }
+  for b in bs {
+    if not b.renamed or b.via != bs[0].via or b.origName != bs[0].origName {
+      return false
+    }
+  }
+  true
+}
+
 /// `segs` with a leading import head (`import P as A`, `A.x`; `import L.Geo`,
 /// `Geo.x`) or renamed selective import (`import P.{x as y}`, `y` or `y.z`) of `fsc` replaced by
 /// the package path it names, or `None` when the head is neither.
@@ -399,7 +414,7 @@ pub func expandImportHead(fsc: in FileScope, segs: in List[String]): Option[List
     }
   }
   match mapGet(fsc.names, segs[0]) {
-    case Some(bs) -> if bs.count == 1 and bs[0].renamed and bs[0].pkg != "extern" {
+    case Some(bs) -> if namesOneRename(bs) {
       val full = splitPackage(bs[0].pkg)
       full.add(bs[0].origName)
       var i = 1
