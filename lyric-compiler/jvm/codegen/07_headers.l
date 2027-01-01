@@ -52,6 +52,9 @@ pub func addJvmHeaderTypes(headers: in JvmHeaders, interner: in DefPathInterner,
       }
       val h = JvmHeaderType(decl = d, pkg = pkg, cls = pkg + "/" + d.name)
       headers.byId.add(d.sym.id, h)
+      for m in d.members {
+        headers.sigs.typeMembers.add(m.sym.id, specOfMember(m.name, m.params, m.ret))
+      }
       headers.all.add(h)
       if not headers.byClass.containsKey(h.cls) {
         headers.byClass.add(h.cls, h)
