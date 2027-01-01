@@ -1033,24 +1033,6 @@ func implBridgeFromSlotJvm(
   )
 }
 
-/// The type and the value a per-value class names (`Ring__V3`: `Ring` over 3); the value is -1 for any other name and for a class over
-/// more than one value, which the AST lowering keeps.
-record PerValueClass {
-  base: String
-  value: Int
-}
-
-func perValueClass(owner: in String): PerValueClass {
-  match splitValueSuffix(owner) {
-    case Some(part) -> if isNone(splitValueSuffix(part.base)) {
-      PerValueClass(base = part.base, value = part.value)
-    } else {
-      PerValueClass(base = owner, value = -1)
-    }
-    case None -> PerValueClass(base = owner, value = -1)
-  }
-}
-
 /// The member `name` of the protected type `owner` lowered from the typed IR, tried before the AST lowering (docs/70 phase 4b part 21,
 /// D1125): the descriptor is the AST lowering's, derived without the body (`lowerProtectedMethod`'s own derivation), and the member
 /// holds the instance monitor (`ACC_SYNCHRONIZED`, #7363) as the AST path's does.  None when the AST lowering is to run.
@@ -1064,23 +1046,15 @@ func tirFirstProtectedMember(
   params: in List[Param],
   pkgName: in String,
 ): Option[LFunc] {
-  // A protected type over a value is a class per value (`Ring__V3`), whose members the AST lowering emits; the typed IR has the one generic
-  // member (`Ring.push`), which the calls of a class per value are linked to (`TirLower`, D1262).
+  // A protected type over a value is a class per value (`Ring__V3`), whose members the monomorphiser wrote under the class's name
+  // (#10574); a call of one names the generic member and is linked to the class its receiver names (`TirLower`, D1262).
   if tir.count == 0 {
-    return None
-  }
-  val perValue = perValueClass(owner)
-  if perValue.value < 0 and contains(owner, "__V") {
     return None
   }
   val types = memberSigTypes(Some(value = headers), pkgName, pkgName + "/" + owner, name, decl, params, 0)
   val paramTypes = types.params
   val retTy = types.ret
-  val lowered = if perValue.value >= 0 {
-    TirLower.tirTryProtectedMemberAt(tir[0], env, perValue.base, name, paramTypes, retTy, perValue.value)
-  } else {
-    TirLower.tirTryProtectedMember(tir[0], env, owner, name, paramTypes, retTy)
-  }
+  val lowered = TirLower.tirTryProtectedMember(tir[0], env, owner, name, paramTypes, retTy)
   match lowered {
     case Some(f) -> Some(
       value = LFunc(

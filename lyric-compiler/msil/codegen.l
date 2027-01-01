@@ -14639,8 +14639,10 @@ func registerValueProtectedClassesMsil(
   if classesOf.count == 0 {
     return
   }
-  for f in unit.pkg.funcs {
-    match mapGet(unit.names, f.sym.id) {
+  // The generic members are symbol entries: their bodies are the monomorphiser's per-length copies (#10574), and a call
+  // names the generic member, to be linked to the class its receiver names.
+  for en in unit.pkg.symbols {
+    match mapGet(unit.names, en.sym.id) {
       case Some(key) -> {
         var owner = ""
         var name = ""
@@ -14662,14 +14664,14 @@ func registerValueProtectedClassesMsil(
           val base = pkgName + "." + owner
           match mapGet(classesOf, base) {
             case Some(classes) -> {
-              valueMembers.add(f.sym.id, base)
+              valueMembers.add(en.sym.id, base)
               for cn in classes {
                 match mapGet(valueGenericRecs, cn) {
                   case Some(g) -> {
                     val tmp: Map[Int, TirLower.TirGenericMethod] = newMap()
-                    genericMethodRegisterMsil(cctx, tmp, f.sym.id, cn, g.arity, name, arity, true, false)
-                    match mapGet(tmp, f.sym.id) {
-                      case Some(gm) -> valueGenericMethods.add(cn + "#" + toString(f.sym.id), gm)
+                    genericMethodRegisterMsil(cctx, tmp, en.sym.id, cn, g.arity, name, arity, true, false)
+                    match mapGet(tmp, en.sym.id) {
+                      case Some(gm) -> valueGenericMethods.add(cn + "#" + toString(en.sym.id), gm)
                       case None -> ()
                     }
                   }
@@ -14698,7 +14700,7 @@ func registerValueProtectedClassesMsil(
                         }
                         if mok {
                           valueCallees.add(
-                            cn + "#" + toString(f.sym.id),
+                            cn + "#" + toString(en.sym.id),
                             TirLower.TirCallee(token = tok, params = mps, ret = rt, isInstance = true)
                           )
                         }

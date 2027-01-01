@@ -964,6 +964,8 @@ func jvmBundleTirUnits(
   monoDiagsOut: in List[Diagnostic] = newList(),
   // The generics of restored packages that were not specialised (D1548), for `I0008` if the lowering then refuses a call.
   heldBackOut: in List[HeldBack] = newList(),
+  // The per-length classes of the build's value-generic protected types, whose members the monomorphiser writes (#10574).
+  valueClasses: in List[TirMono.ValueClass] = newList(),
 ): Map[String, TirLower.TirUnitInput] {
   val res: Map[String, TirLower.TirUnitInput] = newMap()
   if builds.count == 0 {
@@ -1012,7 +1014,14 @@ func jvmBundleTirUnits(
     resetRestoredInterfaces()
   }
   val mono = if depDefaults.ifaces.count == 0 {
-    pipeMonoTirLayout(interner, elaborated, shown.fns, None, restoredSensitiveKeys(restoredInterfaceSnapshot()))
+    pipeMonoTirLayout(
+      interner,
+      elaborated,
+      shown.fns,
+      None,
+      restoredSensitiveKeys(restoredInterfaceSnapshot()),
+      valueClasses
+    )
   } else {
     pipeMonoTirLayout(
       interner,
@@ -1029,7 +1038,8 @@ func jvmBundleTirUnits(
           TirBuild.unionShapes(elaborated)
         )
       ),
-      restoredSensitiveKeys(restoredInterfaceSnapshot())
+      restoredSensitiveKeys(restoredInterfaceSnapshot()),
+      valueClasses
     )
   }
   for d in pipeMonoDiagnostics(mono) {
@@ -2977,6 +2987,8 @@ pub func compileProjectToJarBundledWithRestored(
   val tirRangeSubjects: Map[String, Map[String, String]] = newMap()
   val tirArith: Map[String, Bool] = newMap()
   val tirReleaseElided: Map[String, Bool] = newMap()
+  val tirValueClasses: List[TirMono.ValueClass] = newList()
+  pipeValueProtectedClasses(uf, tirValueClasses)
   for pb in userTirOut {
     tirBuilds.add(pb)
     tirCensuses.add(pb.pkg.name, userTirCensus)
@@ -3052,6 +3064,7 @@ pub func compileProjectToJarBundledWithRestored(
             }
           }
           val tirName = if siblingTirOut.count > 0 { siblingTirOut[0].pkg.name } else { "" }
+          pipeValueProtectedClasses(ff, tirValueClasses)
           for pb in siblingTirOut {
             tirBuilds.add(pb)
             tirCensuses.add(pb.pkg.name, siblingTirCensus)
@@ -3123,7 +3136,8 @@ pub func compileProjectToJarBundledWithRestored(
       tirReleaseElided,
       projDepDefaults,
       monoDiags,
-      heldBack
+      heldBack,
+      tirValueClasses
     )
   } else {
     newMap()

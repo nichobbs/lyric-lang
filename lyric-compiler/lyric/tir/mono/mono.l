@@ -674,8 +674,9 @@ pub func monoBundleFunctionsOnlyLayout(
   ownParams: in Bool,
   unions: in Bool,
   restoredSensitive: in List[String] = newList(),
+  valueClasses: in List[ValueClass] = newList(),
 ): MonoResult {
-  monoBundleCore(interner, bundle, true, showFns, carried, ownParams, true, unions, restoredSensitive)
+  monoBundleCore(interner, bundle, true, showFns, carried, ownParams, true, unions, restoredSensitive, valueClasses)
 }
 
 func monoBundleWith(
@@ -697,6 +698,7 @@ func monoBundleCore(
   layoutInstances: in Bool,
   layoutUnions: in Bool,
   restoredSensitive: in List[String],
+  valueClasses: in List[ValueClass] = newList(),
 ): MonoResult {
   val c = newMCtx(interner, bundle, functionsOnly)
   for k in restoredSensitive {
@@ -721,8 +723,13 @@ func monoBundleCore(
   val res: List[PackageBuild] = newList()
   for pb in bundle {
     val fns: List[TFnDecl] = newList()
+    // The members of the per-length classes of value-generic protected types, written after the package's own (#10574).
+    val valueMembers: List[TFnDecl] = newList()
     for f in pb.pkg.funcs {
-      if f.typeParams.count == 0 {
+      if functionsOnly and f.ownerParamCount > 0 and hasOwnerValueParams(f) and valueClassesOfMember(valueClasses, symKey(c, f.sym)).count > 0 {
+        // Its copies stand for it: no code is generated for the generic member, whose lengths are unknown.
+        valueMembers.add(f)
+      } else if f.typeParams.count == 0 {
         fns.add(mFnDecl(c, noSubst(), f.sym, f))
       } else if functionsOnly and (f.ownerParamCount > 0 or isMemberFn(c, f)) {
         // A member of a generic type, or a generic method of a type or an `impl` (one erased method of its class), stays one
@@ -742,6 +749,25 @@ func monoBundleCore(
       if not isReplaced(c, en) {
         syms.add(mEntry(c, en))
       }
+    }
+    var names = pb.names
+    if valueMembers.count > 0 {
+      val copied: Map[Int, String] = newMap()
+      for k in mapKeys(pb.names) {
+        match mapGet(pb.names, k) {
+          case Some(n) -> copied.add(k, n)
+          case None -> ()
+        }
+      }
+      for f in valueMembers {
+        for cls in valueClassesOfMember(valueClasses, symKey(c, f.sym)) {
+          match valueMemberCopy(c, cls, f, syms, copied) {
+            case Some(copy) -> fns.add(copy)
+            case None -> ()
+          }
+        }
+      }
+      names = copied
     }
     val cases: Map[Int, List[SymbolId]] = newMap()
     for pk in mapKeys(pb.cases) {
@@ -778,7 +804,7 @@ func monoBundleCore(
         failed = pb.failed,
         total = pb.total,
         built = pb.built,
-        names = pb.names,
+        names = names,
         cases = cases,
         uncovered = pb.uncovered,
         sites = pb.sites

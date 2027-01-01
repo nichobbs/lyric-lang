@@ -2663,6 +2663,21 @@ pub func pipeImportedModeItems(file: in SourceFile, importedPkgs: in List[Import
 }
 
 /// An empty store of carried defaults for a build to share among its packages' options.
+/// The per-length classes of value-generic protected types (`Ring__V3`, D178) the middle end left in `file`: the
+/// monomorphiser writes the members of each (#10574).  Their package is the declared one, which DefPath keys are under.
+pub func pipeValueProtectedClasses(file: in SourceFile, classes: in List[TirMono.ValueClass]): Unit {
+  val pkg = modulePathJoin(file.packageDecl.path.segments)
+  for it in file.items {
+    match it.kind {
+      case IProtected(pd) -> match TirMono.valueClassOfName(pkg, pd.name) {
+        case Some(c) -> classes.add(c)
+        case None -> ()
+      }
+      case _ -> ()
+    }
+  }
+}
+
 /// The monomorphised TIR of a bundle of built packages (docs/70 §7.2, D500).
 pub func pipeMonoTir(interner: in DefPathInterner, bundle: in List[TirBuild.PackageBuild]): TirMono.MonoResult {
   TirMono.monoBundle(interner, bundle)
@@ -2721,8 +2736,9 @@ pub func pipeMonoTirOwnParams(
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]],
   restoredSensitive: in List[String] = newList(),
+  valueClasses: in List[TirMono.ValueClass] = newList(),
 ): TirMono.MonoResult {
-  TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, true, true, restoredSensitive)
+  TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, true, true, restoredSensitive, valueClasses)
 }
 
 /// The JVM's monomorphised TIR (D1540): `pipeMonoTirFunctionsOnlyShown` / `pipeMonoTirFunctionsOnlyCarried` (when `carried` is given)
@@ -2733,8 +2749,18 @@ pub func pipeMonoTirLayout(
   showFns: in Map[String, SymbolId],
   carried: in Option[(SymbolId, String) -> Option[TirBuild.CarriedBody]],
   restoredSensitive: in List[String] = newList(),
+  valueClasses: in List[TirMono.ValueClass] = newList(),
 ): TirMono.MonoResult {
-  TirMono.monoBundleFunctionsOnlyLayout(interner, bundle, showFns, carried, false, true, restoredSensitive)
+  TirMono.monoBundleFunctionsOnlyLayout(
+    interner,
+    bundle,
+    showFns,
+    carried,
+    false,
+    true,
+    restoredSensitive,
+    valueClasses
+  )
 }
 
 /// `pipeMonoTirFunctionsOnly` given the structural renderers, as `pipeMonoTirShown`.
