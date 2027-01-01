@@ -10044,7 +10044,7 @@ func branchTakesContext(tbl: in SymbolTable, sc: in Scope, b: in ExprOrBlock): B
   }
 }
 
-func isSomeBinding(b: in Option[LocalBinding]): Bool {
+func isSomeBinding(b: in Option[ScopeBinding]): Bool {
   match b {
     case Some(_) -> true
     case None -> false
@@ -14028,7 +14028,7 @@ func bindPatternTyped(
           }
         } else {
           recordPatBinding(tbl, pat)
-          scopeAdd(sc, LocalBinding(name = name, ty = eraseTyParamsExcept(ty, sc.genericNames), isMutable = false))
+          scopeAdd(sc, ScopeBinding(name = name, ty = eraseTyParamsExcept(ty, sc.genericNames), isMutable = false))
         }
       }
       match inner {
@@ -14140,7 +14140,7 @@ func bindPatternTyped(
             fieldEntryType(recFields, fname),
             bindingOnly
           )
-          case RPFShort(nm, _) -> scopeAdd(sc, LocalBinding(name = nm, ty = fieldEntryType(recFields, nm), isMutable = false))
+          case RPFShort(nm, _) -> scopeAdd(sc, ScopeBinding(name = nm, ty = fieldEntryType(recFields, nm), isMutable = false))
         }
         i = i + 1
       }
@@ -15706,7 +15706,7 @@ func bindOpenCaseArg(
         site.argIdx.add(gi)
       }
       match scopeTryFind(sc, name) {
-        case Some(b) -> scopeAdd(sc, LocalBinding(name = name, ty = b.ty, isMutable = b.isMutable, openSite = argKey))
+        case Some(b) -> scopeAdd(sc, ScopeBinding(name = name, ty = b.ty, isMutable = b.isMutable, openSite = argKey))
         case None -> ()
       }
     }
@@ -15804,7 +15804,7 @@ func bindOpenTuplePatternAt(
       }
       match scopeTryFind(sc, name) {
         case Some(b) -> {
-          scopeAdd(sc, LocalBinding(name = name, ty = b.ty, isMutable = b.isMutable, openSite = nameKey))
+          scopeAdd(sc, ScopeBinding(name = name, ty = b.ty, isMutable = b.isMutable, openSite = nameKey))
         }
         case None -> ()
       }
@@ -22643,7 +22643,7 @@ func inferExprCore(
       while fi < binders.count {
         val bt = resolveType(tbl, fctx, diag, binders[fi].ty)
         if binders[fi].name != "_" {
-          scopeAdd(sc, LocalBinding(name = binders[fi].name, ty = bt, isMutable = false))
+          scopeAdd(sc, ScopeBinding(name = binders[fi].name, ty = bt, isMutable = false))
         }
         fi = fi + 1
       }
@@ -22663,7 +22663,7 @@ func inferExprCore(
       while ei < binders.count {
         val bt = resolveType(tbl, ectx, diag, binders[ei].ty)
         if binders[ei].name != "_" {
-          scopeAdd(sc, LocalBinding(name = binders[ei].name, ty = bt, isMutable = false))
+          scopeAdd(sc, ScopeBinding(name = binders[ei].name, ty = bt, isMutable = false))
         }
         ei = ei + 1
       }
@@ -22782,7 +22782,7 @@ func shadowCapturedByRefParams(sc: in Scope): Unit {
     if not seen.containsKey(b.name) {
       seen.add(b.name, true)
       if b.byRefParam or b.capturedByRefParam {
-        scopeAdd(sc, LocalBinding(name = b.name, ty = b.ty, isMutable = false, capturedByRefParam = true))
+        scopeAdd(sc, ScopeBinding(name = b.name, ty = b.ty, isMutable = false, capturedByRefParam = true))
       }
     }
     i = i - 1
@@ -22815,7 +22815,7 @@ func inferLambda(
       case Some(te) -> resolveType(tbl, lctx, diag, te)
     }
     paramTypes.add(pTy)
-    scopeAdd(sc, LocalBinding(name = lp.name, ty = pTy, isMutable = false))
+    scopeAdd(sc, ScopeBinding(name = lp.name, ty = pTy, isMutable = false))
     li = li + 1
   }
   val bodyValuePos = match expectedReturn { case Some(rt) -> not isUnitType(rt); case None -> false }

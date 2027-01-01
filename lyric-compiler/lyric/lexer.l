@@ -991,7 +991,7 @@ func charToString(c: in Char): String {
 }
 
 @pure
-func maxInt(a: in Int, b: in Int): Int {
+func largerOf(a: in Int, b: in Int): Int {
   if a > b {
     a
   } else {
@@ -1074,7 +1074,7 @@ func bracketDelta(currentDepth: in Int, p: in Punct): Int {
   if punctIsOpenBracket(p) {
     currentDepth + 1
   } else if punctIsCloseBracket(p) {
-    maxInt(0, currentDepth - 1)
+    largerOf(0, currentDepth - 1)
   } else {
     currentDepth
   }
@@ -3007,7 +3007,7 @@ func markLineStartOperators(tokens: in List[SpannedToken], diags: in List[Diagno
     } else if nk == 1 {
       depth = depth + 1
     } else if nk == 2 {
-      depth = maxInt(0, depth - 1)
+      depth = largerOf(0, depth - 1)
     }
     prevEnds = not tokenSuppressesNewline(tok) and not isDocOrEof(tok)
     i = i + 1

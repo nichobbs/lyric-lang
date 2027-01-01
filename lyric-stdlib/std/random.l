@@ -15,6 +15,7 @@ package Std.Random
 import Std.Core
 import Std.RandomHost
 
+// Intentionally shadows the imported host type (W0037): this is its public re-export.
 /// Re-export the Random opaque type so callers need only `import Std.Random`
 /// for both the helpers and explicit type annotations.
 @stable(since = "1.0")

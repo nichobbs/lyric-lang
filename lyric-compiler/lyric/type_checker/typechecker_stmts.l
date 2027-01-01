@@ -27,7 +27,7 @@ func bindPattern(
     case PBinding(name, innerOpt) -> {
       if name != "_" {
         recordPatBinding(tbl, pat)
-        scopeAdd(sc, LocalBinding(name = name, ty = ty, isMutable = false))
+        scopeAdd(sc, ScopeBinding(name = name, ty = ty, isMutable = false))
       }
       match innerOpt {
         case None -> {
@@ -339,7 +339,7 @@ func checkStatementHere(
           val openKey = if openName != "" { registerOpenBindingSite(sc, tbl, init, initType) } else { "" }
           val bindTy = if checkLocalValPattern(tbl, diag, pat, initType) { tyErrorSilent() } else { initType }
           if openKey != "" {
-            scopeAdd(sc, LocalBinding(name = openName, ty = initType, isMutable = false, openSite = openKey))
+            scopeAdd(sc, ScopeBinding(name = openName, ty = initType, isMutable = false, openSite = openKey))
           } else {
             bindPattern(sc, tbl, sigs, pat, bindTy)
             // A destructuring of an open tuple, a literal or a local, binds
@@ -389,7 +389,7 @@ func checkStatementHere(
             }
           }
           val openKey = match initOpt { case Some(e) -> registerOpenBindingSite(sc, tbl, e, initType); case None -> "" }
-          scopeAdd(sc, LocalBinding(name = name, ty = initType, isMutable = true, openSite = openKey))
+          scopeAdd(sc, ScopeBinding(name = name, ty = initType, isMutable = true, openSite = openKey))
         }
         case Some(te) -> {
           val ctx = newGenericContext()
@@ -419,7 +419,7 @@ func checkStatementHere(
               noteArrayZeroInit(tbl, diag, declT, recordCopySiteKey(stmt.span), stmt.span, "var '" + name + "'")
             }
           }
-          scopeAdd(sc, LocalBinding(name = name, ty = declT, isMutable = true))
+          scopeAdd(sc, ScopeBinding(name = name, ty = declT, isMutable = true))
         }
       }
       case LBLet(name, tyOpt, init) -> match tyOpt {
@@ -428,7 +428,7 @@ func checkStatementHere(
           recordLocalFuncType(tbl, init, initType)
           recordLocalBranchType(tbl, init, initType)
           val openKey = registerOpenBindingSite(sc, tbl, init, initType)
-          scopeAdd(sc, LocalBinding(name = name, ty = initType, isMutable = false, openSite = openKey))
+          scopeAdd(sc, ScopeBinding(name = name, ty = initType, isMutable = false, openSite = openKey))
         }
         case Some(te) -> {
           val ctx = newGenericContext()
@@ -450,7 +450,7 @@ func checkStatementHere(
           }
           recordUnsignedWidening(tbl, declT, initType, init)
           checkRefinedLiteralBound(declT, init, diag)
-          scopeAdd(sc, LocalBinding(name = name, ty = declT, isMutable = false))
+          scopeAdd(sc, ScopeBinding(name = name, ty = declT, isMutable = false))
         }
       }
     }
@@ -760,7 +760,7 @@ func checkStatementHere(
           case None -> {
           }
           case Some(bname) -> {
-            scopeAdd(sc, LocalBinding(name = bname, ty = TyException, isMutable = false))
+            scopeAdd(sc, ScopeBinding(name = bname, ty = TyException, isMutable = false))
           }
         }
         checkNoYieldInHandler(diag, c.body, "a `catch` block", c.span)
@@ -1311,7 +1311,7 @@ pub func checkBlock(
             case None -> {
             }
             case Some(bname) -> {
-              scopeAdd(sc, LocalBinding(name = bname, ty = TyException, isMutable = false))
+              scopeAdd(sc, ScopeBinding(name = bname, ty = TyException, isMutable = false))
             }
           }
           checkNoYieldInHandler(diag, c.body, "a `catch` block", c.span)
@@ -1738,8 +1738,8 @@ pub func checkFunctionBody(
   diag: in List[Diagnostic],
   fn: in FunctionDecl,
   sig: in ResolvedSignature,
-  extraLocals: in List[LocalBinding],
-  selfFieldLocals: in List[LocalBinding],
+  extraLocals: in List[ScopeBinding],
+  selfFieldLocals: in List[ScopeBinding],
   selfChecked: in Bool,
   selfType: in Type,
 ): Unit {
@@ -1776,8 +1776,8 @@ func checkFunctionBodyAt(
   diag: in List[Diagnostic],
   fn: in FunctionDecl,
   sig: in ResolvedSignature,
-  extraLocals: in List[LocalBinding],
-  selfFieldLocals: in List[LocalBinding],
+  extraLocals: in List[ScopeBinding],
+  selfFieldLocals: in List[ScopeBinding],
   selfChecked: in Bool,
   selfType: in Type,
 ): Unit {
@@ -1845,13 +1845,13 @@ func checkFunctionBodyAt(
   // A value generic parameter (`N: Nat`) is an `Int` constant in the body;
   // each specialisation substitutes its bound value (D167 item 6).
   for vp in valueGenericNames(fn.generics) {
-    scopeAdd(sc, LocalBinding(name = vp, ty = TyPrim(pt = PtInt), isMutable = false))
+    scopeAdd(sc, ScopeBinding(name = vp, ty = TyPrim(pt = PtInt), isMutable = false))
   }
   var i = 0
   while i < sig.params.count {
     val p = sig.params[i]
     val isMut = match p.mode { case PMIn -> false; case _ -> true }
-    scopeAdd(sc, LocalBinding(name = p.name, ty = p.ty, isMutable = isMut, byRefParam = isMut))
+    scopeAdd(sc, ScopeBinding(name = p.name, ty = p.ty, isMutable = isMut, byRefParam = isMut))
     i = i + 1
   }
 

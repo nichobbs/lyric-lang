@@ -16,6 +16,7 @@ import Std.Core
 import Std.Collections
 import Lyric.Lexer
 import Lyric.Parser
+import Lyric.TypeChecker.{genericParamName}
 
 pub func hoistValueRecordMethods(file: in SourceFile): SourceFile {
   var changed = false
@@ -142,13 +143,6 @@ func oneSegmentPath(name: in String, sp: in Span): ModulePath {
   val segs: List[String] = newList()
   segs.add(name)
   ModulePath(segments = segs, span = sp)
-}
-
-func genericParamName(p: in GenericParam): String {
-  match p {
-    case GPType(n, _) -> n
-    case GPValue(n, _, _) -> n
-  }
 }
 
 func hoistMethod(d: in RecordDecl, fields: in Map[String, Bool], fn: in FunctionDecl): FunctionDecl {

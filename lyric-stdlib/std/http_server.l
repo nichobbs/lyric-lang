@@ -605,11 +605,6 @@ pub record HttpChunkedStream {
 // old `HttpListener` prefixes used, mirroring the JVM twin. `https://` has no
 // room for a TLS config and is rejected loudly (use `startListenerTls`).
 // =====================================================================
-func isDigit(c: in Char): Bool {
-  val cp = toInt(c)
-  cp >= 48 and cp <= 57
-}
-
 func parsePort(text: in String, prefix: in String): Int {
   if text.length == 0 {
     panic("Std.HttpServer: invalid listener prefix '" + prefix + "': empty port")
@@ -618,7 +613,7 @@ func parsePort(text: in String, prefix: in String): Int {
   var i = 0
   while i < text.length {
     val c = charAtOrReplacement(text, i)
-    if not isDigit(c) {
+    if not isAsciiDigit(c) {
       panic("Std.HttpServer: invalid listener prefix '" + prefix + "': non-numeric port '" + text + "'")
     }
     value = value * 10 + (toInt(c) - 48)
@@ -2547,7 +2542,7 @@ func isHexDigit(c: in Char): Bool {
   (cp >= 48 and cp <= 57) or (cp >= 97 and cp <= 102) or (cp >= 65 and cp <= 70)
 }
 
-func hexDigitValue(c: in Char): Int {
+func asciiHexValue(c: in Char): Int {
   val cp = toInt(c)
   if cp >= 48 and cp <= 57 {
     cp - 48
@@ -2582,7 +2577,7 @@ pub func urlDecode(s: in String): String {
       val runStart = i
       val bytes: List[Byte] = newList()
       while isPercentEscapeAt(s, i) {
-        bytes.add((hexDigitValue(s[i + 1]) * 16 + hexDigitValue(s[i + 2])).toByte())
+        bytes.add((asciiHexValue(s[i + 1]) * 16 + asciiHexValue(s[i + 2])).toByte())
         i = i + 3
       }
       match tryDecodeUtf8(bytes.toArray()) {

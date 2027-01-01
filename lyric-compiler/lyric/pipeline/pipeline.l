@@ -4440,15 +4440,6 @@ pub func pipeCheckAndMono(
   }
 }
 
-func hasExternTargetAnnotation(anns: in List[Annotation]): Bool {
-  for a in anns {
-    if a.name.segments.count == 1 and a.name.segments[0] == "externTarget" {
-      return true
-    }
-  }
-  false
-}
-
 /// The file without its generic function items, the part of the AST monomorphiser's output that does not depend on the
 /// specialisations it makes.
 func dropGenericFunctionItems(file: in SourceFile, keepExternWrappers: in Bool): SourceFile {

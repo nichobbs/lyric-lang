@@ -230,7 +230,7 @@ func joinIntBits(env: in VEnv, parts: in List[Expr], unknownWins: in Bool): Int 
     if b == 0 and unknownWins and not adoptsContextWidth(parts[i]) {
       return 0
     }
-    bits = maxInt(bits, b)
+    bits = largerOf(bits, b)
     i = i + 1
   }
   bits
@@ -340,7 +340,7 @@ func joinPathSegments(segs: in List[String]): String {
   name
 }
 
-func maxInt(a: in Int, b: in Int): Int {
+func largerOf(a: in Int, b: in Int): Int {
   if a > b {
     a
   } else {

@@ -11,7 +11,7 @@ import Lyric.Parser
 // §1. Local binding — a single val/var/let or parameter in scope.
 // ─────────────────────────────────────────────────────────────────────────────
 @stable(since = "0.1")
-pub record LocalBinding {
+pub record ScopeBinding {
   name: String
   ty: Type
   isMutable: Bool
@@ -37,7 +37,7 @@ pub record LocalBinding {
 
 @stable(since = "0.1")
 pub record Scope {
-  bindings: List[LocalBinding]
+  bindings: List[ScopeBinding]
   frameStarts: List[Int]
   returnTy: Type
   genericNames: List[String]
@@ -93,7 +93,7 @@ pub record Scope {
 }
 
 pub func newScope(): Scope {
-  val bindings: List[LocalBinding] = newList()
+  val bindings: List[ScopeBinding] = newList()
   val starts: List[Int] = newList()
   starts.add(0)
   val noReturnTyExpr: Option[TypeExpr] = None
@@ -147,7 +147,7 @@ pub func newScopeForBoundedFunction(
   selfChecked: in Bool,
   selfType: in Type,
 ): Scope {
-  val bindings: List[LocalBinding] = newList()
+  val bindings: List[ScopeBinding] = newList()
   val starts: List[Int] = newList()
   starts.add(0)
   Scope(
@@ -195,11 +195,11 @@ pub func scopePop(sc: in Scope): Unit {
   }
 }
 
-pub func scopeAdd(sc: in Scope, b: in LocalBinding): Unit {
+pub func scopeAdd(sc: in Scope, b: in ScopeBinding): Unit {
   sc.bindings.add(b)
 }
 
-pub func scopeTryFind(sc: in Scope, name: in String): Option[LocalBinding] {
+pub func scopeTryFind(sc: in Scope, name: in String): Option[ScopeBinding] {
   var i = sc.bindings.count - 1
   while i >= 0 {
     if sc.bindings[i].name == name {

@@ -35,7 +35,7 @@ func wireMemberRead(env: in BuildEnv, e: in Expr, ty: in Ty): Option[TExpr] {
   match mapGet(env.wireMembers, name) {
     case Some(sym) -> {
       noteGlobalSym(env, sym, ty)
-      Some(value = mkExpr(e, ty, XGlobal(sym = sym, typeArgs = newList())))
+      Some(value = mkTExpr(e, ty, XGlobal(sym = sym, typeArgs = newList())))
     }
     case None -> None
   }

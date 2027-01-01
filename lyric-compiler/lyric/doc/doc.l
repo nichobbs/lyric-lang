@@ -10,7 +10,7 @@ import Lyric.Lexer
 import Lyric.Parser
 import Lyric.Fmt
 
-func pathStr(mp: in ModulePath): String {
+func docPathStr(mp: in ModulePath): String {
   if mp.segments.count == 0 {
     return ""
   }
@@ -24,52 +24,52 @@ func pathStr(mp: in ModulePath): String {
 }
 
 // ─── Type expression → string ─────────────────────────────────────────────────
-func typeArgStr(ta: in TypeArg): String {
+func docTypeArgStr(ta: in TypeArg): String {
   match ta {
-    case TAType(ty) -> typeStr(ty)
+    case TAType(ty) -> docTypeStr(ty)
     case TAValue(_) -> "<expr>"
   }
 }
 
-func typeArgsStr(args: in List[TypeArg]): String {
+func docTypeArgsStr(args: in List[TypeArg]): String {
   if args.count == 0 {
     return ""
   }
-  var s = typeArgStr(args[0])
+  var s = docTypeArgStr(args[0])
   var i = 1
   while i < args.count {
-    s = s + ", " + typeArgStr(args[i])
+    s = s + ", " + docTypeArgStr(args[i])
     i = i + 1
   }
   s
 }
 
-func typeStr(te: in TypeExpr): String {
+func docTypeStr(te: in TypeExpr): String {
   match te.kind {
-    case TRef(path) -> pathStr(path)
-    case TGenericApp(head, args) -> pathStr(head) + "[" + typeArgsStr(args) + "]"
-    case TArray(_, elem) -> "array[..., " + typeStr(elem) + "]"
-    case TSlice(elem) -> "slice[" + typeStr(elem) + "]"
-    case TRefined(under, range) -> pathStr(under) + " range " + rangeBoundStr(range)
-    case TTuple(types) -> "(" + typesStr(types) + ")"
-    case TNullable(inner) -> typeStr(inner) + "?"
-    case TFunction(params, retTy) -> "(" + typesStr(params) + ") -> " + typeStr(retTy)
+    case TRef(path) -> docPathStr(path)
+    case TGenericApp(head, args) -> docPathStr(head) + "[" + docTypeArgsStr(args) + "]"
+    case TArray(_, elem) -> "array[..., " + docTypeStr(elem) + "]"
+    case TSlice(elem) -> "slice[" + docTypeStr(elem) + "]"
+    case TRefined(under, range) -> docPathStr(under) + " range " + rangeBoundStr(range)
+    case TTuple(types) -> "(" + docTypesStr(types) + ")"
+    case TNullable(inner) -> docTypeStr(inner) + "?"
+    case TFunction(params, retTy) -> "(" + docTypesStr(params) + ") -> " + docTypeStr(retTy)
     case TUnit -> "Unit"
     case TSelf -> "Self"
     case TNever -> "Never"
-    case TParen(inner) -> "(" + typeStr(inner) + ")"
+    case TParen(inner) -> "(" + docTypeStr(inner) + ")"
     case TError -> "<?>"
   }
 }
 
-func typesStr(ts: in List[TypeExpr]): String {
+func docTypesStr(ts: in List[TypeExpr]): String {
   if ts.count == 0 {
     return ""
   }
-  var s = typeStr(ts[0])
+  var s = docTypeStr(ts[0])
   var i = 1
   while i < ts.count {
-    s = s + ", " + typeStr(ts[i])
+    s = s + ", " + docTypeStr(ts[i])
     i = i + 1
   }
   s
@@ -106,18 +106,18 @@ func modeStr(m: in ParamMode): String {
   }
 }
 
-func paramStr(p: in Param): String {
-  p.name + ": " + modeStr(p.mode) + " " + typeStr(p.ty)
+func docParamStr(p: in Param): String {
+  p.name + ": " + modeStr(p.mode) + " " + docTypeStr(p.ty)
 }
 
-func paramsStr(ps: in List[Param]): String {
+func docParamsStr(ps: in List[Param]): String {
   if ps.count == 0 {
     return ""
   }
   val parts: List[String] = newList()
   var i = 0
   while i < ps.count {
-    parts.add(paramStr(ps[i]))
+    parts.add(docParamStr(ps[i]))
     i = i + 1
   }
   Str.joinList(", ", parts)
@@ -125,9 +125,9 @@ func paramsStr(ps: in List[Param]): String {
 
 // ─── Signature builders ───────────────────────────────────────────────────────
 func functionSignature(fn: in FunctionDecl): String {
-  val ret = match fn.ret { case None -> ""; case Some(te) -> ": " + typeStr(te) }
+  val ret = match fn.ret { case None -> ""; case Some(te) -> ": " + docTypeStr(te) }
   val asyncTok = if fn.isAsync { "async " } else { "" }
-  asyncTok + "pub func " + fn.name + genericsStr(fn.generics) + "(" + paramsStr(fn.params) + ")" + ret
+  asyncTok + "pub func " + fn.name + genericsStr(fn.generics) + "(" + docParamsStr(fn.params) + ")" + ret
 }
 
 // `f.annotations` is leading annotations followed by TRAILING ones (the
@@ -158,7 +158,7 @@ func fieldStr(f: in FieldDecl): String {
     leadPrefix = leadPrefix + "  " + leadLines[j] + "\n"
     j = j + 1
   }
-  leadPrefix + "  " + vis + f.name + ": " + typeStr(f.ty) + annotationsInlineSuffix(trailAnnos)
+  leadPrefix + "  " + vis + f.name + ": " + docTypeStr(f.ty) + annotationsInlineSuffix(trailAnnos)
 }
 
 func recordSignature(kind: in String, rd: in RecordDecl): String {
@@ -188,7 +188,10 @@ func caseStr(c: in UnionCase): String {
     val parts: List[String] = newList()
     var i = 0
     while i < c.fields.count {
-      val fs = match c.fields[i] { case UFNamed(n, te, _) -> n + ": " + typeStr(te); case UFPos(te, _) -> typeStr(te) }
+      val fs = match c.fields[i] {
+        case UFNamed(n, te, _) -> n + ": " + docTypeStr(te)
+        case UFPos(te, _) -> docTypeStr(te)
+      }
       parts.add(fs)
       i = i + 1
     }
@@ -228,8 +231,8 @@ func opaqueSignature(od: in OpaqueTypeDecl): String {
 func interfaceMethodStr(m: in InterfaceMember): String {
   match m {
     case IMSig(sg) -> {
-      val ps = paramsStr(sg.params)
-      val ret = match sg.ret { case None -> ""; case Some(te) -> ": " + typeStr(te) }
+      val ps = docParamsStr(sg.params)
+      val ret = match sg.ret { case None -> ""; case Some(te) -> ": " + docTypeStr(te) }
       val asyncTok = if sg.isAsync { "async " } else { "" }
       "  " + asyncTok + "func " + sg.name + genericsStr(sg.generics) + "(" + ps + ")" + ret
     }
@@ -255,15 +258,15 @@ func interfaceSignature(id: in InterfaceDecl): String {
 func distinctSignature(dt: in DistinctTypeDecl): String {
   val rangeStr = match dt.rangeClause { case Some(rb) -> " range " + rangeBoundStr(rb); case None -> "" }
   val derives = if dt.derives.count == 0 { "" } else { " derives " + Str.joinList(", ", dt.derives) }
-  "pub distinct type " + dt.name + genericsStr(dt.generics) + " = " + typeStr(dt.underlying) + rangeStr + derives
+  "pub distinct type " + dt.name + genericsStr(dt.generics) + " = " + docTypeStr(dt.underlying) + rangeStr + derives
 }
 
 func typeAliasSignature(ta: in TypeAliasDecl): String {
-  "pub type " + ta.name + genericsStr(ta.generics) + " = " + typeStr(ta.rhs)
+  "pub type " + ta.name + genericsStr(ta.generics) + " = " + docTypeStr(ta.rhs)
 }
 
 func constSignature(c: in ConstDecl): String {
-  "pub const " + c.name + ": " + typeStr(c.ty) + " = ..."
+  "pub const " + c.name + ": " + docTypeStr(c.ty) + " = ..."
 }
 
 // ─── Doc comment rendering ────────────────────────────────────────────────────
@@ -340,7 +343,7 @@ func renderItem(item: in Item): String {
 pub func generate(source: in String): String {
   val pr = parse(source)
   val file = pr.file
-  val pkgName = pathStr(file.packageDecl.path)
+  val pkgName = docPathStr(file.packageDecl.path)
   var s = "# Package `" + pkgName + "`\n\n"
   // Module-level (//!) doc comments
   var mi = 0

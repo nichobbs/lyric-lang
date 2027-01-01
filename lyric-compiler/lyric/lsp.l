@@ -1402,7 +1402,7 @@ func lineColToOffset(text: in String, line: in Int, col: in Int): Int {
 // ─────────────────────────────────────────────────────────────────────────────
 // §11. Symbol/type rendering.
 // ─────────────────────────────────────────────────────────────────────────────
-func renderType(cr: in CheckResult, ty: in Type): String {
+func renderLspType(cr: in CheckResult, ty: in Type): String {
   match ty {
     case TyPrim(pt) -> primName(pt)
     case TyTuple(elems) -> {
@@ -1412,12 +1412,12 @@ func renderType(cr: in CheckResult, ty: in Type): String {
         if i > 0 {
           s = s + ", "
         }
-        s = s + renderType(cr, elems[i])
+        s = s + renderLspType(cr, elems[i])
         i = i + 1
       }
       s + ")"
     }
-    case TyNullable(inner) -> renderType(cr, inner) + "?"
+    case TyNullable(inner) -> renderLspType(cr, inner) + "?"
     case TyFunction(ps, ret, isAsync) -> {
       val pref = if isAsync { "async " } else { "" }
       var s = pref + "("
@@ -1426,18 +1426,18 @@ func renderType(cr: in CheckResult, ty: in Type): String {
         if i > 0 {
           s = s + ", "
         }
-        s = s + renderType(cr, ps[i])
+        s = s + renderLspType(cr, ps[i])
         i = i + 1
       }
-      s + ") -> " + renderType(cr, ret)
+      s + ") -> " + renderLspType(cr, ret)
     }
     case TyArray(sizeOpt, elem, _) -> {
       match sizeOpt {
-        case None -> "array[?, " + renderType(cr, elem) + "]"
-        case Some(n) -> "array[" + ("" + n) + ", " + renderType(cr, elem) + "]"
+        case None -> "array[?, " + renderLspType(cr, elem) + "]"
+        case Some(n) -> "array[" + ("" + n) + ", " + renderLspType(cr, elem) + "]"
       }
     }
-    case TySlice(elem) -> "slice[" + renderType(cr, elem) + "]"
+    case TySlice(elem) -> "slice[" + renderLspType(cr, elem) + "]"
     case TyUser(id, declName, args) -> {
       // Prefer the name carried in the type (#425 item 6); fall back
       // to a symbol-table sweep when the constructor lacked context.
@@ -1469,7 +1469,7 @@ func renderType(cr: in CheckResult, ty: in Type): String {
           if i > 0 {
             s = s + ", "
           }
-          s = s + renderType(cr, args[i])
+          s = s + renderLspType(cr, args[i])
           i = i + 1
         }
         s + "]"
@@ -1484,7 +1484,7 @@ func renderType(cr: in CheckResult, ty: in Type): String {
       val opBare = if inc { "..=" } else { ".." }
       val left = if loStr.length > 0 { loStr + " " } else { "" }
       val right = if hiStr.length > 0 { " " + hiStr } else { "" }
-      renderType(cr, u) + " range " + left + opBare + right
+      renderLspType(cr, u) + " range " + left + opBare + right
     }
     case TySelf -> "Self"
     case TyParam(n, _) -> n
@@ -1528,10 +1528,10 @@ func renderSig(cr: in CheckResult, sig: in ResolvedSignature, name: in String): 
       s = s + ", "
     }
     val p = sig.params[pi]
-    s = s + renderMode(p.mode) + " " + p.name + ": " + renderType(cr, p.ty)
+    s = s + renderMode(p.mode) + " " + p.name + ": " + renderLspType(cr, p.ty)
     pi = pi + 1
   }
-  s + "): " + renderType(cr, sig.returnTy)
+  s + "): " + renderLspType(cr, sig.returnTy)
 }
 
 func itemSummary(item: in Item): String {
@@ -2369,7 +2369,7 @@ func handleSignatureHelp(state: in LspState, params: in String): String {
               var pi = 0
               while pi < sg.params.count {
                 val p = sg.params[pi]
-                val lbl = renderMode(p.mode) + " " + p.name + ": " + renderType(cr, p.ty)
+                val lbl = renderMode(p.mode) + " " + p.name + ": " + renderLspType(cr, p.ty)
                 val pm: List[String] = newList()
                 pm.add(jPair("label", jStr(lbl)))
                 pArr.add(jObj(pm))

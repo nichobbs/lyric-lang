@@ -1,7 +1,7 @@
 //! jvm/codegen/06_items.l — Jvm.Codegen: function/record/union lowering and package entry.
 //!
 //! Part of the Jvm.Codegen package (split from codegen.l; see docs/44 J0).
-//! lowerFunc/lowerRecord/lowerUnion, makeFuncCtx helpers, async-generator
+//! lowerFuncDecl/lowerRecordDecl/lowerUnionDecl, makeFuncCtx helpers, async-generator
 //! synthesis, IImpl pre-pass helpers, and the codegenPackage entry point.
 package Jvm.Codegen
 
@@ -550,7 +550,7 @@ func tirFirstFunc(
   )
 }
 
-pub func lowerFunc(
+pub func lowerFuncDecl(
   headers: in JvmHeaders,
   decl: in FunctionDecl,
   pkgName: in String,
@@ -675,7 +675,7 @@ func recordComparesByFieldsJvm(decl: in TTypeDecl): Bool {
   }
 }
 
-pub func lowerRecord(
+pub func lowerRecordDecl(
   decl: in RecordDecl,
   header: in JvmHeaderType,
   headers: in JvmHeaders,
@@ -770,7 +770,7 @@ pub func lowerRecord(
 // ─────────────────────────────────────────────────────────────────────────────
 // §10. Union lowering.
 // ─────────────────────────────────────────────────────────────────────────────
-pub func lowerUnion(header: in JvmHeaderType, headers: in JvmHeaders, pkgName: in String): LSealedUnion {
+pub func lowerUnionDecl(header: in JvmHeaderType, headers: in JvmHeaders, pkgName: in String): LSealedUnion {
   val cases: List[LSealedCase] = newList()
   for c in header.decl.cases {
     val caseFields: List[LField] = newList()
@@ -5959,7 +5959,7 @@ pub func codegenPackageWithSigs(
   autoFfi: in AutoFfiCtx,
   // The declarations of every type of the build (see `jvm/codegen/07_headers.l`).
   headers: in JvmHeaders,
-  // #6596: see `lowerRecord`'s matching parameter doc comment.
+  // #6596: see `lowerRecordDecl`'s matching parameter doc comment.
   unsafeFieldLockNames: in Map[String, Bool],
   // docs/70 phase 4b (D930): the package's built TIR, empty unless `--via-tir` asked for it.
   tir: in List[TirLower.TirUnitInput] = newList(),
@@ -6221,7 +6221,7 @@ pub func codegenPackageWithSigs(
               case Some(_) -> fns.add(
                 markHiddenExport(
                   decl,
-                  lowerFunc(
+                  lowerFuncDecl(
                     headers,
                     decl,
                     pkgName,
@@ -6265,7 +6265,7 @@ pub func codegenPackageWithSigs(
           ei = ei + 1
         }
         val recHeader = jvmHeaderOfClass(headers, className)
-        val baseRec = lowerRecord(
+        val baseRec = lowerRecordDecl(
           decl,
           recHeader,
           headers,
@@ -6327,7 +6327,7 @@ pub func codegenPackageWithSigs(
           ei = ei + 1
         }
         val recHeader = jvmHeaderOfClass(headers, className)
-        val baseRec = lowerRecord(
+        val baseRec = lowerRecordDecl(
           decl,
           recHeader,
           headers,
@@ -6380,7 +6380,7 @@ pub func codegenPackageWithSigs(
             }
           }
         }
-        val baseUnion = lowerUnion(jvmHeaderOfClass(headers, unionClass), headers, pkgName)
+        val baseUnion = lowerUnionDecl(jvmHeaderOfClass(headers, unionClass), headers, pkgName)
         items.add(LPSealedUnion(su = baseUnion.copy(implementsIfaces = unionIfaces, implMethods = unionImplFuncs)))
       }
       case IConst(_) -> {
@@ -6553,7 +6553,7 @@ pub func codegenPackageWithSigs(
               // `<ifClass>#<method>` with `isIface = true`, so every call site
               // dispatches via `invokeinterface` (#3687).  `invokeinterface`
               // requires the target to be a non-static instance method;
-              // `lowerFunc` (the static/free-function codegen path, flags
+              // `lowerFuncDecl` (the static/free-function codegen path, flags
               // 0x0009, `setupStaticParamSlotsAndHolders` with slot 0 = the
               // first parameter) produced a static method here, so any call
               // through the interface-typed dispatch path threw

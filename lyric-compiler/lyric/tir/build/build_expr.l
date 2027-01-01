@@ -848,7 +848,7 @@ func uncoveredArgs(env: in BuildEnv, e: in Expr, what: in String): Option[List[T
   None
 }
 
-func mkExpr(e: in Expr, ty: in Ty, kind: in TExprKind): TExpr {
+func mkTExpr(e: in Expr, ty: in Ty, kind: in TExprKind): TExpr {
   TExpr(id = NodeId(id = e.nodeId), ty = ty, span = sourceSpanOf(e.span), kind = kind)
 }
 
@@ -1056,7 +1056,7 @@ func buildRecordArith(env: in BuildEnv, e: in Expr, ty: in Ty, op: in BinOp, lhs
   }
   noteRecordSym(env, sym)
   val built = TExpr(id = freshNodeId(env), ty = ty, span = e.span, kind = XConstruct(sym = sym, fields = fields))
-  Some(value = mkExpr(e, ty, XBlock(stmts = stmts, tail = Some(value = built))))
+  Some(value = mkTExpr(e, ty, XBlock(stmts = stmts, tail = Some(value = built))))
 }
 
 /// The read of one segment of a `RecordEqSite` leaf path off `cur`: a field of a record, or `value` of a
@@ -1169,7 +1169,7 @@ func buildRecordEqOf(
     case None -> return buildDeclaredBinary(env, e, ty, iop, lt, rt)
   }
   val result = if site.negate { boolNot(env, e, all) } else { all }
-  Some(value = mkExpr(e, ty, result.kind))
+  Some(value = mkTExpr(e, ty, result.kind))
 }
 
 /// The `RecordEqSite` of an `==`/`!=` the checker recorded none for (D888): a body copied from a generic one by the
@@ -1215,7 +1215,7 @@ func buildWrapEq(
     case None -> return buildDeclaredBinary(env, e, ty, iop, lt, rt)
   }
   val result = if site.negate { boolNot(env, e, all) } else { all }
-  Some(value = mkExpr(e, ty, result.kind))
+  Some(value = mkTExpr(e, ty, result.kind))
 }
 
 func boolNot(env: in BuildEnv, e: in Expr, x: in TExpr): TExpr {
@@ -1628,7 +1628,7 @@ func buildDeclaredBinary(
 ): Option[TExpr] {
   // A left operand that never yields (`Err(e)? == x`) ends the expression there; the right is unreachable.
   match lt.ty {
-    case TirT.TNever -> return Some(value = mkExpr(e, ty, XConvert(kind = CvFromNever, inner = lt)))
+    case TirT.TNever -> return Some(value = mkTExpr(e, ty, XConvert(kind = CvFromNever, inner = lt)))
     case _ -> ()
   }
   val rhs = if tyEq(lt.ty, rt.ty) { Some(value = rt) } else { convertValue(env, rt, lt.ty) }
@@ -1637,7 +1637,7 @@ func buildDeclaredBinary(
       val two: List[TExpr] = newList()
       two.add(lt)
       two.add(r2)
-      Some(value = mkExpr(e, ty, intrinsicCall(iop, two)))
+      Some(value = mkTExpr(e, ty, intrinsicCall(iop, two)))
     }
     case None -> uncoveredExpr(env, e, "an operator on operands of different types")
   }
@@ -1785,7 +1785,7 @@ func valueParamRead(env: in BuildEnv, e: in Expr): Option[TExpr] {
       }
       for v in env.valueParams {
         if v.name == p.segments[0] {
-          return Some(value = mkExpr(e, tyInt(), XValueParam(owner = v.owner, index = v.index)))
+          return Some(value = mkTExpr(e, tyInt(), XValueParam(owner = v.owner, index = v.index)))
         }
       }
       None
@@ -1801,11 +1801,11 @@ func buildRefPath(env: in BuildEnv, e: in Expr, ty: in Ty): Option[TExpr] {
     case Some(r) -> match r.kind {
       case RkNullaryCase -> {
         noteCaseSym(env, r.sym)
-        Some(value = mkExpr(e, ty, XConstruct(sym = r.sym, fields = newList())))
+        Some(value = mkTExpr(e, ty, XConstruct(sym = r.sym, fields = newList())))
       }
       case _ -> {
         noteGlobalSym(env, r.sym, ty)
-        Some(value = mkExpr(e, ty, XGlobal(sym = r.sym, typeArgs = newList())))
+        Some(value = mkTExpr(e, ty, XGlobal(sym = r.sym, typeArgs = newList())))
       }
     }
     case None -> {
@@ -1819,7 +1819,7 @@ func buildRefPath(env: in BuildEnv, e: in Expr, ty: in Ty): Option[TExpr] {
         case _ -> None
       }
       match bare {
-        case Some(bf) -> Some(value = mkExpr(e, ty, XField(recv = bf.recv, field = bf.field)))
+        case Some(bf) -> Some(value = mkTExpr(e, ty, XField(recv = bf.recv, field = bf.field)))
         case None -> match valueParamRead(env, e) {
           case Some(v) -> Some(value = v)
           case None -> match sharedCaseRead(env, e, ty) {
@@ -1858,7 +1858,7 @@ func sharedCaseRead(env: in BuildEnv, e: in Expr, ty: in Ty): Option[TExpr] {
         match caseSymbolId(env.ctx.tbl, cand, pid, name) {
           case Some(id) -> {
             noteCaseSym(env, id)
-            return Some(value = mkExpr(e, ty, XConstruct(sym = id, fields = newList())))
+            return Some(value = mkTExpr(e, ty, XConstruct(sym = id, fields = newList())))
           }
           case None -> ()
         }
@@ -2841,7 +2841,7 @@ func buildBareForeignValRead(env: in BuildEnv, e: in Expr, ty: in Ty): Option[TE
   val key = match bareForeignValKey(env, e) { case Some(k) -> k; case None -> return None }
   val id = internDefPathKey(env.ctx.tbl.interner, key)
   noteGlobalSym(env, id, ty)
-  Some(value = mkExpr(e, ty, XGlobal(sym = id, typeArgs = newList())))
+  Some(value = mkTExpr(e, ty, XGlobal(sym = id, typeArgs = newList())))
 }
 
 /// A bare case name the checker gave no type because other packages of the program declare a case of that
@@ -3542,7 +3542,7 @@ func buildWireCall(env: in BuildEnv, e: in Expr, ty: in Ty, args: in List[CallAr
     }
     i = i + 1
   }
-  var call = mkExpr(
+  var call = mkTExpr(
     e,
     ty,
     XCall(callee = Intrinsic(op = IoWire(owner = w.key, member = w.member)), args = inArgs(built))
@@ -3551,7 +3551,7 @@ func buildWireCall(env: in BuildEnv, e: in Expr, ty: in Ty, args: in List[CallAr
     val stmts: List[TStmt] = newList()
     emitInSourceOrder(hoisted, stmts)
     val inner = TExpr(id = freshNodeId(env), ty = call.ty, span = call.span, kind = call.kind)
-    call = mkExpr(e, ty, XBlock(stmts = stmts, tail = Some(value = inner)))
+    call = mkTExpr(e, ty, XBlock(stmts = stmts, tail = Some(value = inner)))
   }
   Some(value = Some(value = call))
 }
@@ -4021,10 +4021,10 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
     }
   }
   match e.kind {
-    case ELiteral(l) -> Some(value = mkExpr(e, ty, XLit(lit = litOf(l))))
+    case ELiteral(l) -> Some(value = mkTExpr(e, ty, XLit(lit = litOf(l))))
     case EParen(inner) -> buildExpr(env, inner)
     case ETuple(xs) -> match buildAll(env, xs) {
-      case Some(ts) -> Some(value = mkExpr(e, ty, XTuple(elems = widenTupleElems(env, ts, ty))))
+      case Some(ts) -> Some(value = mkTExpr(e, ty, XTuple(elems = widenTupleElems(env, ts, ty))))
       case None -> None
     }
     case EList(xs) -> {
@@ -4045,7 +4045,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
         case _ -> ()
       }
       match buildAll(env, xs) {
-        case Some(ts) -> Some(value = mkExpr(e, ty, XListLit(elems = literalElems(env, ts, ty))))
+        case Some(ts) -> Some(value = mkTExpr(e, ty, XListLit(elems = literalElems(env, ts, ty))))
         case None -> None
       }
     }
@@ -4071,7 +4071,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
         }
       }
       if ok {
-        Some(value = mkExpr(e, ty, XInterp(parts = parts)))
+        Some(value = mkTExpr(e, ty, XInterp(parts = parts)))
       } else {
         None
       }
@@ -4088,7 +4088,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
             match d.ty {
               case TirT.TNever -> if not tyEq(d.ty, ty) {
                 val never = TExpr(id = freshNodeId(env), ty = d.ty, span = e.span, kind = XLocal(local = d.id))
-                return Some(value = mkExpr(e, ty, XConvert(kind = CvFromNever, inner = never)))
+                return Some(value = mkTExpr(e, ty, XConvert(kind = CvFromNever, inner = never)))
               }
               case _ -> ()
             }
@@ -4099,13 +4099,13 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
             // (`val path = exchange.getRequestPath()`, then `Request(path = path)`).
             if not tyEq(d.ty, ty) and (hostResultIsCallType(d.ty, ty) or hostStringReadAsString(d.ty, ty)) {
               val inner = TExpr(id = freshNodeId(env), ty = d.ty, span = e.span, kind = XLocal(local = d.id))
-              return Some(value = mkExpr(e, ty, XConvert(kind = CvFromHost, inner = inner)))
+              return Some(value = mkTExpr(e, ty, XConvert(kind = CvFromHost, inner = inner)))
             }
             // A local bound to the result of arithmetic on a range-typed operand holds the underlying type (D1281), where the
             // checker types its reads as the range: the read is of the type the local holds, checked into the range where
             // it is passed or assigned.
             if isRefinedTy(ty) and not isRefinedTy(d.ty) and tyEq(underlyingOfRefined(ty), d.ty) {
-              return Some(value = mkExpr(e, d.ty, XLocal(local = d.id)))
+              return Some(value = mkTExpr(e, d.ty, XLocal(local = d.id)))
             }
             // A local bound to a host result the checker leaves unchecked has the host's own result type; read where a
             // host supertype is wanted (`val b = CronScheduleBuilder.CronSchedule(x)`, then `b` returned as an
@@ -4114,7 +4114,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
               match hostUpcastKind(env, d.ty, ty) {
                 case Some(k) -> {
                   val inner = TExpr(id = freshNodeId(env), ty = d.ty, span = e.span, kind = XLocal(local = d.id))
-                  return Some(value = mkExpr(e, ty, XConvert(kind = k, inner = inner)))
+                  return Some(value = mkTExpr(e, ty, XConvert(kind = k, inner = inner)))
                 }
                 case None -> ()
               }
@@ -4122,7 +4122,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
             if tyEq(d.ty, TPrim(kind = TPString)) and isScalarMisfit(d.ty, ty) {
               return rejectHostResultType(env, e, d.ty, ty)
             }
-            return Some(value = mkExpr(e, ty, XLocal(local = d.id)))
+            return Some(value = mkTExpr(e, ty, XLocal(local = d.id)))
           }
           case None -> ()
         }
@@ -4140,11 +4140,11 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
       buildRefPath(env, e, ty)
     }
     case EAwait(inner) -> match buildAwaitOperand(env, inner) {
-      case Some(t) -> Some(value = mkExpr(e, ty, XAwait(inner = t)))
+      case Some(t) -> Some(value = mkTExpr(e, ty, XAwait(inner = t)))
       case None -> None
     }
     case ESpawn(inner) -> match buildAwaitOperand(env, inner) {
-      case Some(t) -> Some(value = mkExpr(e, ty, XSpawn(inner = t)))
+      case Some(t) -> Some(value = mkTExpr(e, ty, XSpawn(inner = t)))
       case None -> None
     }
     case EYield(inner) -> {
@@ -4153,7 +4153,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
         settleHole(env, inner, env.yieldTy[0])
       }
       match buildExpr(env, inner) {
-        case Some(t) -> Some(value = mkExpr(e, ty, XYield(inner = t)))
+        case Some(t) -> Some(value = mkTExpr(e, ty, XYield(inner = t)))
         case None -> None
       }
     }
@@ -4163,15 +4163,15 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
         case None -> ()
       }
       match buildExpr(env, inner) {
-        case Some(t) -> Some(value = mkExpr(e, ty, XPropagate(inner = t)))
+        case Some(t) -> Some(value = mkTExpr(e, ty, XPropagate(inner = t)))
         case None -> None
       }
     }
     case EOld(inner) -> match buildExpr(env, inner) {
-      case Some(t) -> Some(value = mkExpr(e, ty, XOld(inner = t)))
+      case Some(t) -> Some(value = mkTExpr(e, ty, XOld(inner = t)))
       case None -> None
     }
-    case EResult -> Some(value = mkExpr(e, ty, XResult))
+    case EResult -> Some(value = mkTExpr(e, ty, XResult))
     case EPrefix(op, operand) -> {
       val iop = match op { case PreNeg -> Some(value = IoNeg); case PreNot -> Some(value = IoNot); case PreRef -> None }
       match iop {
@@ -4184,7 +4184,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
             val t = if neg { unrefineOperand(env, t0) } else { literalAtType(t0, ty) }
             val one: List[TExpr] = newList()
             one.add(t)
-            Some(value = mkExpr(e, if neg { underlyingOfRefined(ty) } else { ty }, intrinsicCall(o, one)))
+            Some(value = mkTExpr(e, if neg { underlyingOfRefined(ty) } else { ty }, intrinsicCall(o, one)))
           } else {
             uncoveredExpr(env, e, "a prefix operator on a declared type")
           }
@@ -4234,7 +4234,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
             val lt = widenHostBoxOperand(env, lt0, rt0)
             val rt = widenHostBoxOperand(env, rt0, lt0)
             match shortOfBinop(op) {
-              case Some(sop) -> Some(value = mkExpr(e, ty, XShort(op = sop, lhs = lt, rhs = rt)))
+              case Some(sop) -> Some(value = mkTExpr(e, ty, XShort(op = sop, lhs = lt, rhs = rt)))
               case None -> match intrinsicOfBinop(op) {
                 case Some(iop) -> if isCompareIntrinsic(iop) and (isRefinedTy(lt.ty) or isRefinedTy(rt.ty)) and isPrimTy(underlyingOfRefined(lt.ty)) and isPrimTy(underlyingOfRefined(rt.ty)) {
                   // A comparison of a range-typed operand compares the underlying values and checks nothing: the other operand
@@ -4243,7 +4243,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
                   val pair = unifyPrimOperands(env, unrefineOperand(env, lt), unrefineOperand(env, rt))
                   two.add(pair[0])
                   two.add(pair[1])
-                  Some(value = mkExpr(e, ty, intrinsicCall(iop, two)))
+                  Some(value = mkTExpr(e, ty, intrinsicCall(iop, two)))
                 } else if isPrimTy(lt.ty) or (isArithIntrinsic(iop) and isRefinedTy(lt.ty) and isPrimTy(underlyingOfRefined(lt.ty))) {
                   val two: List[TExpr] = newList()
                   // Arithmetic on a range-typed operand is arithmetic on its underlying type: the result is not
@@ -4256,7 +4256,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
                   }
                   two.add(pair[0])
                   two.add(pair[1])
-                  Some(value = mkExpr(e, if arith { underlyingOfRefined(ty) } else { ty }, intrinsicCall(iop, two)))
+                  Some(value = mkTExpr(e, if arith { underlyingOfRefined(ty) } else { ty }, intrinsicCall(iop, two)))
                 } else {
                   match structuralEqSiteAt(env, e, iop, lt) {
                     case Some(site) -> buildRecordEqOf(env, e, ty, site, lt, rt)
@@ -4291,7 +4291,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
       match c {
         case Some(ct) -> match t {
           case Some(tt) -> if elOk {
-            Some(value = mkExpr(e, ty, XIf(cond = ct, thenBranch = tt, elseBranch = el)))
+            Some(value = mkTExpr(e, ty, XIf(cond = ct, thenBranch = tt, elseBranch = el)))
           } else {
             None
           }
@@ -4330,12 +4330,12 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
         case Some(k) -> Some(
           value = convertNode(
             env,
-            mkExpr(e, d.ty, XLocal(local = d.id)),
+            mkTExpr(e, d.ty, XLocal(local = d.id)),
             ty,
             k
           )
         )
-        case None -> Some(value = mkExpr(e, ty, XLocal(local = d.id)))
+        case None -> Some(value = mkTExpr(e, ty, XLocal(local = d.id)))
       }
       case None -> uncoveredExpr(env, e, "self")
     }
@@ -4350,7 +4350,7 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
 /// `x is T` on a value of type `ty`.  A `T` an interface reaches through an adapter (#10456) is matched as the
 /// adapter, whose wrapped value `x` then matches.
 func typeTestPat(env: in BuildEnv, p: in Pattern, ty: in Ty, ip: in TPat): TPat {
-  val direct = mkPat(p, ty, TpTypeTest(inner = ip, ty = ip.ty))
+  val direct = mkTPat(p, ty, TpTypeTest(inner = ip, ty = ip.ty))
   val (iface, ifaceArgs) = match ty { case TNamed(i, a) -> (i, a); case _ -> return direct }
   match ip.ty {
     case TNamed(src, args) -> match adapterFor(env, src, args, iface, ifaceArgs) {
@@ -4360,7 +4360,7 @@ func typeTestPat(env: in BuildEnv, p: in Pattern, ty: in Ty, ip: in TPat): TPat 
         val fields: List[TFieldPat] = newList()
         fields.add(TFieldPat(field = FieldRef(owner = sym, name = adapterField, index = 0), pat = ip))
         val unwrap = TPat(id = freshNodeId(env), ty = wrapped, span = p.span, kind = TpRecord(sym = sym, fields = fields))
-        mkPat(p, ty, TpTypeTest(inner = unwrap, ty = wrapped))
+        mkTPat(p, ty, TpTypeTest(inner = unwrap, ty = wrapped))
       }
       case None -> direct
     }
@@ -4368,7 +4368,7 @@ func typeTestPat(env: in BuildEnv, p: in Pattern, ty: in Ty, ip: in TPat): TPat 
   }
 }
 
-func mkPat(p: in Pattern, ty: in Ty, kind: in TPatKind): TPat {
+func mkTPat(p: in Pattern, ty: in Ty, kind: in TPatKind): TPat {
   TPat(id = NodeId(id = p.nodeId), ty = ty, span = p.span, kind = kind)
 }
 
@@ -4560,23 +4560,23 @@ func buildPat(env: in BuildEnv, p: in Pattern): Option[TPat] {
     }
   }
   match p.kind {
-    case PWildcard -> Some(value = mkPat(p, ty, TpWild))
+    case PWildcard -> Some(value = mkTPat(p, ty, TpWild))
     case PParen(inner) -> buildPat(env, inner)
-    case PLiteral(l) -> Some(value = mkPat(p, ty, TpLit(lit = litOf(l))))
+    case PLiteral(l) -> Some(value = mkTPat(p, ty, TpLit(lit = litOf(l))))
     case PTuple(ps) -> match buildPats(env, ps) {
-      case Some(ts) -> Some(value = mkPat(p, ty, TpTuple(elems = ts)))
+      case Some(ts) -> Some(value = mkTPat(p, ty, TpTuple(elems = ts)))
       case None -> None
     }
     case PBinding(name, inner) -> {
       if name == "_" {
-        return Some(value = mkPat(p, ty, TpWild))
+        return Some(value = mkTPat(p, ty, TpWild))
       }
       match patSym(env.ctx, p.nodeId) {
         case Some(sym) -> {
           return match inner {
             case None -> {
               noteCaseSym(env, sym)
-              Some(value = mkPat(p, ty, TpCtor(sym = sym, args = newList())))
+              Some(value = mkTPat(p, ty, TpCtor(sym = sym, args = newList())))
             }
             case Some(_) -> uncoveredPat(env, p, "a case name with a sub-pattern")
           }
@@ -4591,7 +4591,7 @@ func buildPat(env: in BuildEnv, p: in Pattern): Option[TPat] {
             match nullaryCaseOf(env, par, name) {
               case Some(cs) -> {
                 noteCaseSym(env, cs)
-                return Some(value = mkPat(p, ty, TpCtor(sym = cs, args = newList())))
+                return Some(value = mkTPat(p, ty, TpCtor(sym = cs, args = newList())))
               }
               case None -> ()
             }
@@ -4614,7 +4614,7 @@ func buildPat(env: in BuildEnv, p: in Pattern): Option[TPat] {
                       for prm in sg.params {
                         wilds.add(TPat(id = freshNodeId(env), ty = substOwnerArgs(prm.ty, par, targs), span = p.span, kind = TpWild))
                       }
-                      return Some(value = mkPat(p, ty, TpCtor(sym = cs, args = wilds)))
+                      return Some(value = mkTPat(p, ty, TpCtor(sym = cs, args = wilds)))
                     }
                     case None -> ()
                   }
@@ -4641,13 +4641,13 @@ func buildPat(env: in BuildEnv, p: in Pattern): Option[TPat] {
         }
         case None -> ()
       }
-      Some(value = mkPat(p, ty, TpBind(decl = d, inner = innerPat)))
+      Some(value = mkTPat(p, ty, TpBind(decl = d, inner = innerPat)))
     }
     case PConstructor(_, args) -> match patSym(env.ctx, p.nodeId) {
       case Some(sym) -> match buildPats(env, args) {
         case Some(ts) -> {
           noteCaseSym(env, sym)
-          Some(value = mkPat(p, ty, TpCtor(sym = sym, args = ts)))
+          Some(value = mkTPat(p, ty, TpCtor(sym = sym, args = ts)))
         }
         case None -> None
       }
@@ -4691,14 +4691,14 @@ func buildPat(env: in BuildEnv, p: in Pattern): Option[TPat] {
             }
           }
         }
-        Some(value = mkPat(p, ty, TpRecord(sym = sym, fields = fps)))
+        Some(value = mkTPat(p, ty, TpRecord(sym = sym, fields = fps)))
       }
       case None -> uncoveredPat(env, p, "a record pattern the checker did not resolve")
     }
     case PRange(lo, inclusive, hi, _) -> match rangeBoundValue(env, lo) {
       case Some(l) -> match rangeBoundValue(env, hi) {
         case Some(h) -> Some(
-          value = mkPat(
+          value = mkTPat(
             p,
             ty,
             TpRange(
@@ -4753,7 +4753,7 @@ func buildPat(env: in BuildEnv, p: in Pattern): Option[TPat] {
       if failed {
         return None
       }
-      Some(value = mkPat(p, ty, TpOr(alts = built)))
+      Some(value = mkTPat(p, ty, TpOr(alts = built)))
     }
     // `case x is T`: the checker types the inner pattern at the tested type `T`, so that
     // type is the test's.
@@ -4764,7 +4764,7 @@ func buildPat(env: in BuildEnv, p: in Pattern): Option[TPat] {
     case PConstRef(_) -> match refSite(env.ctx, p.nodeId) {
       case Some(r) -> {
         noteGlobalSym(env, r.sym, ty)
-        Some(value = mkPat(p, ty, TpConst(sym = r.sym)))
+        Some(value = mkTPat(p, ty, TpConst(sym = r.sym)))
       }
       case None -> uncoveredPat(env, p, "a constant pattern the checker did not resolve")
     }
@@ -4837,7 +4837,7 @@ func buildMatch(env: in BuildEnv, e: in Expr, ty: in Ty, scrut: in Expr, arms: i
   }
   match s {
     case Some(st) -> if ok {
-      Some(value = mkExpr(e, ty, XMatch(scrutinee = st, arms = tarms, exhaustive = proved)))
+      Some(value = mkTExpr(e, ty, XMatch(scrutinee = st, arms = tarms, exhaustive = proved)))
     } else {
       None
     }
@@ -5328,7 +5328,7 @@ func buildForIter(env: in BuildEnv, iter: in Expr): Option[TExpr] {
           // loop variable's) and the verifier's bounds check holds.
           val l = match buildExpr(env, lo) { case Some(x) -> unrefineOperand(env, x); case None -> return None }
           val h = match buildExpr(env, hi) { case Some(x) -> unrefineOperand(env, x); case None -> return None }
-          Some(value = mkExpr(iter, l.ty, XRange(lo = l, hi = h, inclusive = inclusive)))
+          Some(value = mkTExpr(iter, l.ty, XRange(lo = l, hi = h, inclusive = inclusive)))
         }
       }
     }
@@ -6357,7 +6357,7 @@ func buildSettledCaseCtor(env: in BuildEnv, e: in Expr, ty: in Ty, args: in List
     fields.add(cv)
     i = i + 1
   }
-  Some(value = Some(value = mkExpr(e, ty, XConstruct(sym = sid, fields = fields))))
+  Some(value = Some(value = mkTExpr(e, ty, XConstruct(sym = sid, fields = fields))))
 }
 
 /// The construction `e` of a generic record built at `ty`, the type its node settled at, when the checker
@@ -6409,7 +6409,7 @@ func buildSettledRecordCtor(env: in BuildEnv, e: in Expr, ty: in Ty, args: in Li
     fields.add(cv)
     i = i + 1
   }
-  Some(value = Some(value = mkExpr(e, ty, XConstruct(sym = sid, fields = fields))))
+  Some(value = Some(value = mkTExpr(e, ty, XConstruct(sym = sid, fields = fields))))
 }
 
 /// A call: a built-in by its recorded name, a call through a function value,
@@ -6602,7 +6602,7 @@ func buildParamDefault(
         case EPath(p) -> if p.segments.count == 1 and lookupLocal(env, p.segments[0]).isNone() {
           return Some(
             value = Some(
-              value = mkExpr(
+              value = mkTExpr(
                 e,
                 ty,
                 XCall(callee = Intrinsic(op = IoBuiltin(name = "default")), args = newList())
@@ -6937,7 +6937,7 @@ func buildUnderlyingConversion(
   if isMethodToLong and tyEq(unwrapped.ty, TPrim(kind = TPULong)) and tyEq(ty, TPrim(kind = TPLong)) {
     val one: List[TExpr] = newList()
     one.add(unwrapped)
-    return Some(value = Some(value = mkExpr(e, ty, intrinsicCall(IoBuiltin(name = "ULong.toLongBits"), one))))
+    return Some(value = Some(value = mkTExpr(e, ty, intrinsicCall(IoBuiltin(name = "ULong.toLongBits"), one))))
   }
   Some(value = convertValueAs(env, e, unwrapped, ty))
 }
@@ -7022,7 +7022,7 @@ func convertValueAs(env: in BuildEnv, e: in Expr, t: in TExpr, ty: in Ty): Optio
       if m != "" and isPrimTy(t.ty) and isPrimTy(ty) {
         val one: List[TExpr] = newList()
         one.add(t)
-        return Some(value = mkExpr(e, ty, intrinsicCall(IoBuiltin(name = renderTy(t.ty) + "." + m), one)))
+        return Some(value = mkTExpr(e, ty, intrinsicCall(IoBuiltin(name = renderTy(t.ty) + "." + m), one)))
       }
       uncoveredExpr(env, e, "a conversion method whose result differs from the underlying type")
     }
@@ -7074,7 +7074,7 @@ func buildRecordCopy(
       }
     }
   }
-  Some(value = Some(value = mkExpr(e, ty, XCopy(base = base, updates = updates))))
+  Some(value = Some(value = mkTExpr(e, ty, XCopy(base = base, updates = updates))))
 }
 
 /// Whether `e` is a dotted name (`Pkg.Sub.Type`): paths joined by member accesses.
@@ -7176,7 +7176,7 @@ func buildDistinctFactory(
     return Some(
       value = match distinctId {
         case Some(did) -> Some(
-          value = mkExpr(e, ty, XConvert(kind = CvWrapDistinct(sym = did), inner = arg))
+          value = mkTExpr(e, ty, XConvert(kind = CvWrapDistinct(sym = did), inner = arg))
         )
         case None -> convertValue(env, arg, ty)
       }
@@ -7184,7 +7184,7 @@ func buildDistinctFactory(
   }
   val one: List[TArg] = newList()
   one.add(TArgIn(value = arg))
-  Some(value = Some(value = mkExpr(e, ty, XCall(callee = Intrinsic(op = IoTryFrom), args = one))))
+  Some(value = Some(value = mkTExpr(e, ty, XCall(callee = Intrinsic(op = IoTryFrom), args = one))))
 }
 
 /// A host element as a `Ty`: the receiver's type argument, a Lyric primitive, or a
@@ -7557,11 +7557,11 @@ func hostResultNode(env: in BuildEnv, e: in Expr, ty: in Ty, ret: in Ty, call: i
   }
   if nullableString {
     val c = TExpr(id = freshNodeId(env), ty = ret, span = e.span, kind = call)
-    return Some(value = mkExpr(e, ty, XConvert(kind = CvLiftNullable, inner = c)))
+    return Some(value = mkTExpr(e, ty, XConvert(kind = CvLiftNullable, inner = c)))
   }
   if hostResultIsCallType(ret, ty) {
     val c = TExpr(id = freshNodeId(env), ty = ret, span = e.span, kind = call)
-    return Some(value = mkExpr(e, ty, XConvert(kind = CvFromHost, inner = c)))
+    return Some(value = mkTExpr(e, ty, XConvert(kind = CvFromHost, inner = c)))
   }
   // The checker settles a host result at the supertype the context expects (`JString.valueOf(x)` returned as
   // a `CharSequence`): the call keeps the host's result type and an upcast gives the checker's.
@@ -7569,7 +7569,7 @@ func hostResultNode(env: in BuildEnv, e: in Expr, ty: in Ty, ret: in Ty, call: i
     match hostUpcastKind(env, ret, ty) {
       case Some(k) -> {
         val c = TExpr(id = freshNodeId(env), ty = ret, span = e.span, kind = call)
-        return Some(value = mkExpr(e, ty, XConvert(kind = k, inner = c)))
+        return Some(value = mkTExpr(e, ty, XConvert(kind = k, inner = c)))
       }
       case None -> ()
     }
@@ -7579,7 +7579,7 @@ func hostResultNode(env: in BuildEnv, e: in Expr, ty: in Ty, ret: in Ty, call: i
       case TExtern(r) -> match ty {
         case TExtern(t) -> if isHostObject(t.name) and not isHostObject(r.name) {
           val c = TExpr(id = freshNodeId(env), ty = ret, span = e.span, kind = call)
-          return Some(value = mkExpr(e, ty, XConvert(kind = CvBoxToHost(host = t), inner = c)))
+          return Some(value = mkTExpr(e, ty, XConvert(kind = CvBoxToHost(host = t), inner = c)))
         }
         case _ -> ()
       }
@@ -7589,7 +7589,7 @@ func hostResultNode(env: in BuildEnv, e: in Expr, ty: in Ty, ret: in Ty, call: i
     // (`val c: X509Certificate = cf.generateCertificate(in)`): the host's result is the base class.
     if hostResultNarrowsTo(env, ret, ty) {
       val c = TExpr(id = freshNodeId(env), ty = ret, span = e.span, kind = call)
-      return Some(value = mkExpr(e, ty, XConvert(kind = CvFromHost, inner = c)))
+      return Some(value = mkTExpr(e, ty, XConvert(kind = CvFromHost, inner = c)))
     }
   }
   // The checker settles an unchecked host result at whatever type its position wants, so a scalar result still needs
@@ -7597,11 +7597,11 @@ func hostResultNode(env: in BuildEnv, e: in Expr, ty: in Ty, ret: in Ty, call: i
   if isScalarMisfit(ret, ty) {
     val c = TExpr(id = freshNodeId(env), ty = ret, span = e.span, kind = call)
     return match convertValue(env, c, ty) {
-      case Some(x) -> Some(value = mkExpr(e, ty, x.kind))
+      case Some(x) -> Some(value = mkTExpr(e, ty, x.kind))
       case None -> rejectHostResultType(env, e, ret, ty)
     }
   }
-  Some(value = mkExpr(e, ty, call))
+  Some(value = mkTExpr(e, ty, call))
 }
 
 /// Whether a host value of the scalar type `from` cannot be read as `to`: the checker leaves a host `String` and
@@ -8329,7 +8329,7 @@ func buildHostCompoundSet(
   }
   val stmts: List[TStmt] = newList()
   stmts.add(recvStmt)
-  Some(value = mkExpr(e, tyUnit(), XBlock(stmts = stmts, tail = Some(value = write))))
+  Some(value = mkTExpr(e, tyUnit(), XBlock(stmts = stmts, tail = Some(value = write))))
 }
 
 /// The call that writes `vt` to the member `name` of the host value `rt`: the property's setter
@@ -8472,7 +8472,7 @@ func buildQualifiedSharedCase(env: in BuildEnv, e: in Expr, ty: in Ty, recv: in 
         match caseSymbolId(tbl, cand, pid, name) {
           case Some(id) -> {
             noteCaseSym(env, id)
-            return Some(value = mkExpr(e, ty, XConstruct(sym = id, fields = newList())))
+            return Some(value = mkTExpr(e, ty, XConstruct(sym = id, fields = newList())))
           }
           case None -> ()
         }
@@ -8521,7 +8521,7 @@ func buildConfigFieldRead(env: in BuildEnv, e: in Expr, ty: in Ty, recv: in Expr
   }
   val id = internDefPathKey(tbl.interner, defPathKey(topDefPath(sym.originPackage, sym.name)) + "::" + name)
   noteGlobalSym(env, id, ty)
-  Some(value = mkExpr(e, ty, XGlobal(sym = id, typeArgs = newList())))
+  Some(value = mkTExpr(e, ty, XGlobal(sym = id, typeArgs = newList())))
 }
 
 /// `recv.name` where `recv` is a value of a record type declaring a field `name`: the
@@ -8543,11 +8543,11 @@ func buildFieldRead(env: in BuildEnv, e: in Expr, ty: in Ty, recv: in Expr, name
   val rt = match buildExpr(env, recv) { case Some(t) -> t; case None -> return None }
   // A member of a value that never exists (`None?.length`): the read is unreachable, the receiver's own end.
   match rt.ty {
-    case TirT.TNever -> return Some(value = mkExpr(e, ty, XConvert(kind = CvFromNever, inner = rt)))
+    case TirT.TNever -> return Some(value = mkTExpr(e, ty, XConvert(kind = CvFromNever, inner = rt)))
     case _ -> ()
   }
   match fieldRefOf(env, rt.ty, name) {
-    case Some(f) -> Some(value = mkExpr(e, ty, XField(recv = rt, field = f)))
+    case Some(f) -> Some(value = mkTExpr(e, ty, XField(recv = rt, field = f)))
     case None -> match buildHostPropertyRead(env, e, ty, rt, name) {
       case Some(x) -> Some(value = x)
       case None -> match builtinPropertyName(env, recv, name) {
@@ -8563,9 +8563,9 @@ func buildFieldRead(env: in BuildEnv, e: in Expr, ty: in Ty, recv: in Expr, name
           val two: List[TExpr] = newList()
           two.add(len)
           two.add(zero)
-          Some(value = mkExpr(e, ty, intrinsicCall(IoEq, two)))
+          Some(value = mkTExpr(e, ty, intrinsicCall(IoEq, two)))
         } else {
-          Some(value = mkExpr(e, ty, XCall(callee = Intrinsic(op = IoBuiltin(name = bn)), args = inArgs(singleTExpr(rt)))))
+          Some(value = mkTExpr(e, ty, XCall(callee = Intrinsic(op = IoBuiltin(name = bn)), args = inArgs(singleTExpr(rt)))))
         }
         case None -> match buildAccessorCall(env, e, ty, rt, name) {
           case Some(x) -> Some(value = x)
@@ -8594,7 +8594,7 @@ func buildAccessorCall(env: in BuildEnv, e: in Expr, ty: in Ty, rt: in TExpr, na
         case None -> false
       }
       if isDistinct {
-        return Some(value = mkExpr(e, ty, XConvert(kind = CvUnwrapDistinct(sym = did), inner = rt)))
+        return Some(value = mkTExpr(e, ty, XConvert(kind = CvUnwrapDistinct(sym = did), inner = rt)))
       }
     }
     case _ -> ()
@@ -8615,7 +8615,7 @@ func buildAccessorCall(env: in BuildEnv, e: in Expr, ty: in Ty, rt: in TExpr, na
           }
           noteFuncSym(env, sym, sig, None, None, TSkFunc)
           return Some(
-            value = mkExpr(e, ty, XCall(callee = Direct(sym = sym, typeArgs = tyArgs), args = inArgs(singleTExpr(rt))))
+            value = mkTExpr(e, ty, XCall(callee = Direct(sym = sym, typeArgs = tyArgs), args = inArgs(singleTExpr(rt))))
           )
         }
         case None -> ()
@@ -8856,7 +8856,7 @@ record IndexParts {
 
 func buildIndexRead(env: in BuildEnv, e: in Expr, ty: in Ty, recv: in Expr, idxs: in List[Expr]): Option[TExpr] {
   match buildIndexParts(env, e, recv, idxs) {
-    case Some(p) -> Some(value = mkExpr(e, ty, XIndex(recv = p.recv, idx = p.idx, how = p.how)))
+    case Some(p) -> Some(value = mkTExpr(e, ty, XIndex(recv = p.recv, idx = p.idx, how = p.how)))
     case None -> None
   }
 }
@@ -8909,7 +8909,7 @@ func buildLambda(
       case None -> return None
     }
   }
-  Some(value = mkExpr(e, ty, XLambda(params = decls, captures = frame.caps, body = conv)))
+  Some(value = mkTExpr(e, ty, XLambda(params = decls, captures = frame.caps, body = conv)))
 }
 
 /// `b` read as of type `ty`, a representation-equal range type of its own type, with no check: a block and its tail are retyped so the
@@ -9093,7 +9093,7 @@ func buildAssign(env: in BuildEnv, e: in Expr, target: in Expr, op: in AssignOp,
     case _ -> match place.ty { case TRefined(u, _, _, _, _, _) -> u; case t -> t }
   }
   val v = match coerceArg(env, appended, operandTy) { case Some(c) -> c; case None -> return None }
-  Some(value = mkExpr(e, tyUnit(), XAssign(place = place, op = assignKindOf(op), value = v)))
+  Some(value = mkTExpr(e, tyUnit(), XAssign(place = place, op = assignKindOf(op), value = v)))
 }
 
 /// The implicit conversion that takes a value of type `from` to `to`, derived from the
@@ -10348,7 +10348,7 @@ func buildBuiltinCall(
               case None -> ()
             }
           }
-          Some(value = mkExpr(e, ty, XCall(callee = Intrinsic(op = IoBuiltin(name = name)), args = inArgs(res))))
+          Some(value = mkTExpr(e, ty, XCall(callee = Intrinsic(op = IoBuiltin(name = name)), args = inArgs(res))))
         }
       }
     }
@@ -10396,7 +10396,7 @@ func buildStdFormatCall(env: in BuildEnv, e: in Expr, ty: in Ty, args: in List[T
           val call: List[TExpr] = newList()
           call.add(args[0])
           call.add(lit)
-          Some(value = mkExpr(e, ty, XCall(callee = Direct(sym = id, typeArgs = newList()), args = inArgs(call))))
+          Some(value = mkTExpr(e, ty, XCall(callee = Direct(sym = id, typeArgs = newList()), args = inArgs(call))))
         }
         case None -> None
       }
@@ -10437,7 +10437,7 @@ func buildStdSplitCall(env: in BuildEnv, e: in Expr, ty: in Ty, args: in List[TE
               )
             )
           }
-          Some(value = mkExpr(e, ty, XCall(callee = Direct(sym = id, typeArgs = newList()), args = inArgs(args))))
+          Some(value = mkTExpr(e, ty, XCall(callee = Direct(sym = id, typeArgs = newList()), args = inArgs(args))))
         }
         case None -> None
       }
@@ -10505,7 +10505,7 @@ func buildIndirectCall(env: in BuildEnv, e: in Expr, ty: in Ty, fn: in Expr, arg
                 }
                 i = i + 1
               }
-              Some(value = mkExpr(e, ty, XCall(callee = Indirect(fnValue = f), args = inArgs(res))))
+              Some(value = mkTExpr(e, ty, XCall(callee = Indirect(fnValue = f), args = inArgs(res))))
             }
             case _ -> uncoveredExpr(
               env,
@@ -10810,7 +10810,7 @@ func buildDirectCall(
     case Some(targs) -> {
       noteFuncSym(env, sym, sig, None, None, TSkFunc)
       Some(
-        value = withPrelude(env, e, pre, mkExpr(e, ty, XCall(callee = Direct(sym = sym, typeArgs = tyArgs), args = targs)))
+        value = withPrelude(env, e, pre, mkTExpr(e, ty, XCall(callee = Direct(sym = sym, typeArgs = tyArgs), args = targs)))
       )
     }
     case None -> None
@@ -11188,7 +11188,7 @@ func buildMethodCall(
       noteFuncSymN(env, sym, site.sig, Some(value = recvTyDecl), noteMode, noteKind, inst.tyArgs.count)
     }
   }
-  Some(value = withPrelude(env, e, stmts, mkExpr(e, ty, XCall(callee = callee, args = all))))
+  Some(value = withPrelude(env, e, stmts, mkTExpr(e, ty, XCall(callee = callee, args = all))))
 }
 
 /// The member a call names: `m` of `recv.m(..)`, or the bare name of a call inside a member (`next()` for `self.next()`, D1421).
@@ -11238,9 +11238,9 @@ func buildQuantifier(
   val b = match buildExpr(env, body) { case Some(x) -> x; case None -> { popScope(env); return None } }
   popScope(env)
   if isForall {
-    Some(value = mkExpr(e, ty, XForall(binders = decls, whereExpr = guard, body = b)))
+    Some(value = mkTExpr(e, ty, XForall(binders = decls, whereExpr = guard, body = b)))
   } else {
-    Some(value = mkExpr(e, ty, XExists(binders = decls, whereExpr = guard, body = b)))
+    Some(value = mkTExpr(e, ty, XExists(binders = decls, whereExpr = guard, body = b)))
   }
 }
 
@@ -11272,7 +11272,7 @@ func buildConstructCall(
       if not genericRecord {
         noteCtorSym(env, sym, sig)
       }
-      Some(value = withPrelude(env, e, pre, mkExpr(e, ty, XConstruct(sym = sym, fields = fields))))
+      Some(value = withPrelude(env, e, pre, mkTExpr(e, ty, XConstruct(sym = sym, fields = fields))))
     }
     case None -> None
   }

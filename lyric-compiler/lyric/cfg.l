@@ -46,21 +46,6 @@ func isCfgAnnotation(a: in Annotation): Bool {
   a.name.segments[0] == "cfg"
 }
 
-// Linear lookup of `needle` in `haystack`.  Active / declared feature
-// lists are typically tiny (~5 entries in practice), so a hash-set is
-// overkill — and `Std.Collections.Map` keying on Object makes string
-// keys awkward to round-trip through `containsKey`.
-func listContains(haystack: in List[String], needle: in String): Bool {
-  var i = 0
-  while i < haystack.count {
-    if haystack[i] == needle {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 // Evaluate one predicate argument of an `@cfg(...)`: `feature = "X"`,
 // `target = "X"`, `target_os = "X"`, or the composites `any(p, ...)` (true
 // if any operand is), `all(p, ...)` (true if every operand is) and `not(p)`.

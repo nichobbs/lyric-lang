@@ -185,7 +185,7 @@ func paramsNamed(names: in List[String]): (SymbolId, Int) -> Option[String] {
   { owner: SymbolId, index: Int -> if index >= 0 and index < names.count { Some(value = names[index]) } else { None } }
 }
 
-func mkExpr(kind: in ExprKind): Expr {
+func mkIfaceExpr(kind: in ExprKind): Expr {
   Expr(kind = kind, span = ifaceSpan())
 }
 
@@ -204,10 +204,10 @@ func intSuffixOf(t: in Ty): IntSuffix {
 
 func litToExpr(l: in TLit, ty: in Ty): Option[Expr] {
   match l {
-    case TLInt(v) -> Some(value = mkExpr(ELiteral(lit = LInt(value = v, suffix = intSuffixOf(ty), raw = ""))))
-    case TLBool(b) -> Some(value = mkExpr(ELiteral(lit = LBool(value = b))))
-    case TLString(s) -> Some(value = mkExpr(ELiteral(lit = LString(text = s))))
-    case TLUnit -> Some(value = mkExpr(ELiteral(lit = LUnit)))
+    case TLInt(v) -> Some(value = mkIfaceExpr(ELiteral(lit = LInt(value = v, suffix = intSuffixOf(ty), raw = ""))))
+    case TLBool(b) -> Some(value = mkIfaceExpr(ELiteral(lit = LBool(value = b))))
+    case TLString(s) -> Some(value = mkIfaceExpr(ELiteral(lit = LString(text = s))))
+    case TLUnit -> Some(value = mkIfaceExpr(ELiteral(lit = LUnit)))
     case _ -> None
   }
 }
@@ -285,9 +285,9 @@ func quantifierToAst(
   }
   val bd = match exprToAst(body, names, caseOf) { case Some(x) -> x; case None -> return None }
   if isForall {
-    Some(value = mkExpr(EForall(binders = bs, whereExpr = guard, body = bd, bodyForm = QBodyBraced)))
+    Some(value = mkIfaceExpr(EForall(binders = bs, whereExpr = guard, body = bd, bodyForm = QBodyBraced)))
   } else {
-    Some(value = mkExpr(EExists(binders = bs, whereExpr = guard, body = bd, bodyForm = QBodyBraced)))
+    Some(value = mkIfaceExpr(EExists(binders = bs, whereExpr = guard, body = bd, bodyForm = QBodyBraced)))
   }
 }
 
@@ -297,21 +297,21 @@ pub func exprToAst(e: in TExpr, names: in Map[Int, String], caseOf: in (SymbolId
   match e.kind {
     case XLit(l) -> litToExpr(l, e.ty)
     case XLocal(l) -> match mapGet(names, l.id) {
-      case Some(n) -> Some(value = mkExpr(EPath(path = pathOf(n))))
+      case Some(n) -> Some(value = mkIfaceExpr(EPath(path = pathOf(n))))
       case None -> None
     }
-    case XResult -> Some(value = mkExpr(EResult))
+    case XResult -> Some(value = mkIfaceExpr(EResult))
     case XOld(inner) -> match exprToAst(inner, names, caseOf) {
-      case Some(x) -> Some(value = mkExpr(EOld(inner = x)))
+      case Some(x) -> Some(value = mkIfaceExpr(EOld(inner = x)))
       case None -> None
     }
     case XField(recv, f) -> match exprToAst(recv, names, caseOf) {
-      case Some(x) -> Some(value = mkExpr(EMember(receiver = x, memberName = f.name)))
+      case Some(x) -> Some(value = mkIfaceExpr(EMember(receiver = x, memberName = f.name)))
       case None -> None
     }
     case XConstruct(sym, fields) -> match caseOf(sym) {
       case Some(c) -> {
-        val path = mkExpr(EPath(path = caseRefPath(c.typeName, c.caseName, ifaceSpan())))
+        val path = mkIfaceExpr(EPath(path = caseRefPath(c.typeName, c.caseName, ifaceSpan())))
         if fields.count == 0 {
           Some(value = path)
         } else {
@@ -321,7 +321,7 @@ pub func exprToAst(e: in TExpr, names: in Map[Int, String], caseOf: in (SymbolId
               for x in xs {
                 args.add(CAPositional(expr = x))
               }
-              Some(value = mkExpr(ECall(fn = path, args = args)))
+              Some(value = mkIfaceExpr(ECall(fn = path, args = args)))
             }
             case None -> None
           }
@@ -343,20 +343,20 @@ pub func exprToAst(e: in TExpr, names: in Map[Int, String], caseOf: in (SymbolId
         }
         case None -> ()
       }
-      Some(value = mkExpr(EIf(cond = ce, thenBranch = EOBExpr(expr = te), elseBranch = ee, thenForm = true)))
+      Some(value = mkIfaceExpr(EIf(cond = ce, thenBranch = EOBExpr(expr = te), elseBranch = ee, thenForm = true)))
     }
     case XShort(op, lhs, rhs) -> {
       val l = match exprToAst(lhs, names, caseOf) { case Some(x) -> x; case None -> return None }
       val r = match exprToAst(rhs, names, caseOf) { case Some(x) -> x; case None -> return None }
       val bo = match op { case ShAnd -> BAnd; case ShOr -> BOr; case ShImplies -> BImplies; case ShCoalesce -> BCoalesce }
-      Some(value = mkExpr(EBinop(op = bo, lhs = l, rhs = r)))
+      Some(value = mkIfaceExpr(EBinop(op = bo, lhs = l, rhs = r)))
     }
     case XIndex(recv, idx, _) -> {
       val r = match exprToAst(recv, names, caseOf) { case Some(x) -> x; case None -> return None }
       val i = match exprToAst(idx, names, caseOf) { case Some(x) -> x; case None -> return None }
       val ix: List[Expr] = newList()
       ix.add(i)
-      Some(value = mkExpr(EIndex(receiver = r, indices = ix)))
+      Some(value = mkIfaceExpr(EIndex(receiver = r, indices = ix)))
     }
     case XCall(Intrinsic(op), args) -> {
       val operands: List[TExpr] = newList()
@@ -368,11 +368,11 @@ pub func exprToAst(e: in TExpr, names: in Map[Int, String], caseOf: in (SymbolId
       }
       val xs = match exprsToAst(operands, names, caseOf) { case Some(x) -> x; case None -> return None }
       match op {
-        case IoNeg -> if xs.count == 1 { Some(value = mkExpr(EPrefix(op = PreNeg, operand = xs[0]))) } else { None }
-        case IoNot -> if xs.count == 1 { Some(value = mkExpr(EPrefix(op = PreNot, operand = xs[0]))) } else { None }
+        case IoNeg -> if xs.count == 1 { Some(value = mkIfaceExpr(EPrefix(op = PreNeg, operand = xs[0]))) } else { None }
+        case IoNot -> if xs.count == 1 { Some(value = mkIfaceExpr(EPrefix(op = PreNot, operand = xs[0]))) } else { None }
         case _ -> match binopOf(op) {
           case Some(bo) -> if xs.count == 2 {
-            Some(value = mkExpr(EBinop(op = bo, lhs = xs[0], rhs = xs[1])))
+            Some(value = mkIfaceExpr(EBinop(op = bo, lhs = xs[0], rhs = xs[1])))
           } else {
             None
           }
@@ -829,7 +829,7 @@ func invariantMembers(inv: in IfInvariants, caseOf: in (SymbolId) -> Option[Case
 
 func selfPathAsSelf(e: in Expr): Expr {
   match e.kind {
-    case EPath(path) -> if path.segments.count == 1 and path.segments[0] == "self" { mkExpr(ESelf) } else { e }
+    case EPath(path) -> if path.segments.count == 1 and path.segments[0] == "self" { mkIfaceExpr(ESelf) } else { e }
     case _ -> e
   }
 }

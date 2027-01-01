@@ -145,14 +145,6 @@ func hasName(xs: in List[String], x: in String): Bool {
   false
 }
 
-func joinNames(xs: in List[String]): String {
-  var joined = ""
-  for x in xs {
-    joined = if joined == "" { x } else { joined + ", " + x }
-  }
-  joined
-}
-
 func isPackagePattern(entry: in String): Bool {
   if entry.length == 0 {
     return false

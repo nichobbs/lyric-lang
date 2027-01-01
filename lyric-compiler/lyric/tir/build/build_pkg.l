@@ -183,7 +183,7 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
                   name = decl.name,
                   sym = fsym,
                   messages = env.errors,
-                  path = defPathKey(tbl, fsym),
+                  path = symDefPathKey(tbl, fsym),
                   uncovered = env.uncovered,
                   sites = env.sites,
                   rejected = env.errors.count > 0 and isRejectionMessage(env.errors[0])
@@ -241,7 +241,7 @@ pub func buildPackage(ctx: in TyConvCtx, tbl: in SymbolTable, file: in SourceFil
             name = site.name,
             sym = msym,
             messages = env.errors,
-            path = defPathKey(tbl, msym),
+            path = symDefPathKey(tbl, msym),
             uncovered = env.uncovered,
             sites = env.sites,
             rejected = env.errors.count > 0 and isRejectionMessage(env.errors[0])
@@ -553,7 +553,7 @@ func noteRecordEqFn(
   }
 }
 
-func defPathKey(tbl: in SymbolTable, sym: in Option[SymbolId]): Option[String] {
+func symDefPathKey(tbl: in SymbolTable, sym: in Option[SymbolId]): Option[String] {
   match sym {
     case Some(s) -> symTableDefPathKeyOf(tbl, s)
     case None -> None
@@ -606,7 +606,7 @@ func noteDefaults(
   if byName.count == 0 {
     return
   }
-  match defPathKey(tbl, Some(value = fd.sym)) {
+  match symDefPathKey(tbl, Some(value = fd.sym)) {
     case Some(k) -> if not acc.containsKey(k) { acc.add(k, byName) }
     case None -> ()
   }
@@ -737,7 +737,7 @@ func noteFieldDefaults(
     }
     i = i + 1
   }
-  match defPathKey(tbl, Some(value = symTableTypeSymbolId(tbl, pkg, decl.name))) {
+  match symDefPathKey(tbl, Some(value = symTableTypeSymbolId(tbl, pkg, decl.name))) {
     case Some(k) -> if not acc.containsKey(k) { acc.add(k, byName) }
     case None -> ()
   }
@@ -826,7 +826,7 @@ func noteProtectedFieldDefaults(
     }
     i = i + 1
   }
-  match defPathKey(tbl, Some(value = symTableTypeSymbolId(tbl, pkg, decl.name))) {
+  match symDefPathKey(tbl, Some(value = symTableTypeSymbolId(tbl, pkg, decl.name))) {
     case Some(k) -> if not acc.containsKey(k) { acc.add(k, byName) }
     case None -> ()
   }
@@ -947,7 +947,7 @@ func noteContracts(
 ): Unit {
   val declared = requiresDeclared(fn, inherited)
   val postDeclared = ensuresDeclared(fn, inherited)
-  val key = match fd { case Some(d) -> defPathKey(tbl, Some(value = d.sym)); case None -> defPathKey(tbl, sym) }
+  val key = match fd { case Some(d) -> symDefPathKey(tbl, Some(value = d.sym)); case None -> symDefPathKey(tbl, sym) }
   val k = match key { case Some(x) -> x; case None -> return }
   if acc.containsKey(k) {
     return
