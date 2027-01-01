@@ -3775,7 +3775,7 @@ func jvmDistinctSimpleName(wrapperClass: in String): String {
 // mirrors `Msil.Lowering.distinctRangeDesc` exactly (same `"[lo, hi]"` /
 // `"[lo, hi)"` shape).  `rangeIsFloat` covers BOTH `Float`- and
 // `Double`-backed ranges (#6661): both fold their bounds into the same
-// Double-typed `minF`/`maxF` pair (`mkJvmDistinctRanged`), so the message
+// Double-typed `minF`/`maxF` pair (`mkJvmDistinctTypeIR`), so the message
 // formatting needs no separate Float-vs-Double branch — only the bytecode
 // comparison in `emitJvmDistinctBoundsToFail` does.
 // A `ULong` bound from 2^63 to 2^64-1 (`18446744073709551615u64`, #7839) is

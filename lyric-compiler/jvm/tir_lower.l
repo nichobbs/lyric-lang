@@ -116,6 +116,12 @@ pub record TirLookups {
   hostSamAdapter: (String) -> Option[LClosure]
 }
 
+/// The symbol `TirLookups.method` takes for a lookup by class, name and argument count alone: it matches no
+/// declaration.
+func noMemberSym(): Int {
+  -1
+}
+
 pub func noTirLookups(): TirLookups {
   TirLookups(
     function = { sym: Int -> None },
@@ -13790,7 +13796,7 @@ pub func tirTypeInstances(
                 var slotParams = rest
                 var slotRet = lf.ret
                 var slotOk = true
-                match env.lookups.method(-1, ifaceCls, mn.name, lf.params.count - 1) {
+                match env.lookups.method(noMemberSym(), ifaceCls, mn.name, lf.params.count - 1) {
                   case Some(cl) -> if im.ifaceArgs.count > 0 {
                     slotParams = cl.params
                     slotRet = cl.ret

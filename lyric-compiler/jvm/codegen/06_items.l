@@ -15,10 +15,10 @@ import Lyric.Pipeline
 import Lyric.Lexer as Lex
 import Jvm.Classfile
 import Jvm.Lowering
+import Lyric.Tir
 import Jvm.AutoFfi
 import Jvm.TirLower as TirLower
 import Lyric.ImplAdapters.{isForeignImplTarget}
-import Lyric.Tir.{TTypeDecl, TdRecord}
 import Jvm.ClassReader.{ClassMethod}
 import Lyric.AnnotationMetaEmit as Meta
 
@@ -2329,19 +2329,6 @@ func externImplSigTypes(
   }
 }
 
-func distinctSigTy(sigs: in Option[JvmHeaders], cls: in String): JvmType {
-  match sigs {
-    case Some(h) -> match jvmDistinctUnderlying(h, cls) {
-      case Some(t) -> t
-      case None -> {
-        h.sigs.errors.add("error[J031]: the typed IR declares no underlying type for " + cls)
-        JRef(className = "java/lang/Object")
-      }
-    }
-    case None -> JRef(className = "java/lang/Object")
-  }
-}
-
 /// The signature a registration records for a method: the typed IR's (`sigs`), or, before it is built, a placeholder
 /// of the method's arity (only the key and owner of an entry are read then).
 func memberSigTypes(
@@ -2541,20 +2528,6 @@ func foldRangeBoundJvm(e: in Expr): JvmRangeBoundVal {
   }
 }
 
-// `UInt`/`ULong` have no distinct JVM primitive (both erase
-// to `JInt`/`JLong`, #6661), so `LDistinctType.isUnsigned` can't be derived
-// from the erased `JvmType` alone — it's read off the SOURCE `TypeExpr`
-// before erasure, at `mkJvmDistinctTypeIR`'s call site below.
-func isUnsignedNumericBaseType(te: in TypeExpr): Bool {
-  match te.kind {
-    case TRef(path) -> {
-      val seg = lastSegment(path)
-      seg == "UInt" or seg == "ULong"
-    }
-    case _ -> false
-  }
-}
-
 func mkJvmDistinctNoRange(wrapperClass: in String, inner: in JvmType, isUnsigned: in Bool): LDistinctType {
   LDistinctType(
     wrapperClass = wrapperClass,
@@ -2570,66 +2543,39 @@ func mkJvmDistinctNoRange(wrapperClass: in String, inner: in JvmType, isUnsigned
   )
 }
 
-func mkJvmDistinctRanged(
-  wrapperClass: in String,
-  inner: in JvmType,
-  loE: in Expr,
-  hiE: in Expr,
-  upperExcl: in Bool,
-  isUnsigned: in Bool,
-): LDistinctType {
-  val lo = foldRangeBoundJvm(loE)
-  val hi = foldRangeBoundJvm(hiE)
-  // #6661: `Float` (`JFloat`) is floating-point too — it was excluded here
-  // (only `JDouble` counted), so a `Float`-backed range subtype folded its
-  // bounds into the WRONG field pair (`minI`/`maxI`, always 0 for a
-  // non-integer literal bound) and `Jvm.Lowering.emitJvmDistinctBoundsToFail`
-  // then took the plain-int comparison branch against a 32-bit `float`
-  // argument loaded via `fload` — a verifier type mismatch (unverifiable
-  // bytecode), not merely a wrong bound.
-  val isFloatInner = match inner { case JDouble -> true; case JFloat -> true; case _ -> false }
-  if lo.ok and hi.ok {
-    val loF = if lo.isFloat { lo.d } else { lo.l.toDouble() }
-    val hiF = if hi.isFloat { hi.d } else { hi.l.toDouble() }
-    LDistinctType(
-      wrapperClass = wrapperClass,
-      underlyingType = inner,
-      hasRange = true,
-      rangeIsFloat = isFloatInner,
-      minI = lo.l,
-      maxI = hi.l,
-      minF = loF,
-      maxF = hiF,
-      upperExclusive = upperExcl,
-      isUnsigned = isUnsigned
-    )
-  } else {
-    mkJvmDistinctNoRange(wrapperClass, inner, isUnsigned)
-  }
-}
-
-// Build the distinct-type IR item, folding any range clause to integer/float
-// bounds for the synthesised `from`/`tryFrom` validation.  Mirrors
-// `Msil.Codegen.mkDistinctTypeIR` exactly, including the `isUnsigned` field
-// (same fold, same no-range fallback for an unrecognised `RangeBound`
-// variant, #3116) — MSIL's `MDistinctType.isUnsigned` mirrors this one now
-// that `UInt`/`ULong` have a real MSIL representation (`MInt`/`MLong`
-// erasure, #6756).
-pub func mkJvmDistinctTypeIR(
-  wrapperClass: in String,
-  inner: in JvmType,
-  rangeClause: in Option[RangeBound],
-  isUnsigned: in Bool,
-): LDistinctType {
-  match rangeClause {
-    case Some(rb) -> {
-      match rb {
-        case RBClosed(loE, hiE) -> mkJvmDistinctRanged(wrapperClass, inner, loE, hiE, false, isUnsigned)
-        case RBHalfOpen(loE, hiE, _) -> mkJvmDistinctRanged(wrapperClass, inner, loE, hiE, true, isUnsigned)
-        case _ -> mkJvmDistinctNoRange(wrapperClass, inner, isUnsigned)
+// The distinct type's class, with the range the synthesised `from`/`tryFrom` check: both ends of a range must be
+// given, as integers or as floating values.  Mirrors `Msil.Codegen.mkDistinctTypeIR`, including `isUnsigned`.
+pub func mkJvmDistinctTypeIR(wrapperClass: in String, inner: in JvmType, underlying: in Ty): LDistinctType {
+  val base = match underlying { case TRefined(under, _, _, _, _, _) -> under; case _ -> underlying }
+  val isUnsigned = match base { case TPrim(TPUInt) -> true; case TPrim(TPULong) -> true; case _ -> false }
+  val plain = mkJvmDistinctNoRange(wrapperClass, inner, isUnsigned)
+  match underlying {
+    case TRefined(_, lo, hi, hiInclusive, loF, hiF) -> {
+      // `Float` is floating-point too (#6661).
+      val isFloatInner = match inner { case JDouble -> true; case JFloat -> true; case _ -> false }
+      match (lo, hi) {
+        case (Some(l), Some(h)) -> plain.copy(
+          hasRange = true,
+          rangeIsFloat = isFloatInner,
+          minI = l,
+          maxI = h,
+          minF = l.toDouble(),
+          maxF = h.toDouble(),
+          upperExclusive = not hiInclusive
+        )
+        case _ -> match (loF, hiF) {
+          case (Some(l), Some(h)) -> plain.copy(
+            hasRange = true,
+            rangeIsFloat = isFloatInner,
+            minF = l,
+            maxF = h,
+            upperExclusive = not hiInclusive
+          )
+          case _ -> plain
+        }
       }
     }
-    case None -> mkJvmDistinctNoRange(wrapperClass, inner, isUnsigned)
+    case _ -> plain
   }
 }
 
@@ -5125,6 +5071,69 @@ func fileNeedsLambdaIface(file: in SourceFile): Bool {
   false
 }
 
+// The `impl`s of the class `cls` among `implEntries`: the interfaces it implements and their methods.
+func implsOfClass(
+  implEntries: in List[ImplEntry], cls: in String, ifaces: in List[String], methods: in List[LFunc]
+): Unit {
+  for ie in implEntries.toArray() {
+    if ie.targetClass == cls {
+      ifaces.add(ie.ifaceClass)
+      for m in ie.methods.toArray() {
+        methods.add(m)
+      }
+    }
+  }
+}
+
+// The classes of the unions, enums, distinct types and opaque types the package declares, from their typed
+// declarations (docs/70 phase 4, #8894).  An `impl` whose target is a union is held by the sealed interface: it
+// extends the implemented interface and holds the methods as default methods, which every case class inherits
+// (#9470).  An opaque type with no body (`opaque type X`) has no fields to wrap and no class.
+func addTypeDeclClasses(
+  headers: in JvmHeaders,
+  pkgName: in String,
+  implEntries: in List[ImplEntry],
+  usedRuntimeHelpers: in List[String],
+  items: in List[LPackageItem],
+): Unit {
+  for h in headers.all {
+    if h.pkg != pkgName {
+      continue
+    }
+    val ifaces: List[String] = newList()
+    val methods: List[LFunc] = newList()
+    implsOfClass(implEntries, h.cls, ifaces, methods)
+    match h.decl.kind {
+      case TdUnion -> {
+        markKeyEqHelpers(usedRuntimeHelpers)
+        val su = lowerUnionDecl(h, headers, pkgName)
+        items.add(LPSealedUnion(su = su.copy(implementsIfaces = ifaces, implMethods = methods)))
+      }
+      case TdEnum -> {
+        val variants: List[String] = newList()
+        for c in h.decl.cases {
+          variants.add(c.name)
+        }
+        items.add(LPEnum(en = LEnumType(className = h.cls, variants = variants)))
+      }
+      case TdDistinct(underlying) -> {
+        val dt = mkJvmDistinctTypeIR(h.cls, jvmSigTy(headers, underlying), underlying)
+        items.add(LPDistinctType(dt = dt.copy(implementsIfaces = ifaces, implMethods = methods)))
+      }
+      case TdOpaque(hasBody, _, _) -> if hasBody {
+        val fields: List[LOpaqueField] = newList()
+        for f in h.decl.fields {
+          fields.add(LOpaqueField(name = f.name, fieldType = jvmDataFieldTy(headers, f.ty), isMutable = f.mutable))
+        }
+        items.add(
+          LPOpaqueType(ot = LOpaqueType(className = h.cls, fields = fields, implementsIfaces = ifaces, methods = methods))
+        )
+      }
+      case _ -> ()
+    }
+  }
+}
+
 // The classes of one package.
 pub func codegenPackageWithSigs(
   file: in SourceFile,
@@ -5314,6 +5323,8 @@ pub func codegenPackageWithSigs(
     }
     pi = pi + 1
   }
+
+  addTypeDeclClasses(headers, pkgName, implEntries, usedRuntimeHelpers, items)
 
   var i = 0
   while i < file.items.count {
@@ -5536,23 +5547,8 @@ pub func codegenPackageWithSigs(
           )
         )
       }
-      case IUnion(decl) -> {
-        markKeyEqHelpers(usedRuntimeHelpers)
-        // An `impl` whose target is this union: the sealed interface extends the implemented interface and holds
-        // the impl's methods as default methods, which every case class inherits (#9470).
-        val unionClass = pkgName + "/" + decl.name
-        val unionIfaces: List[String] = newList()
-        val unionImplFuncs: List[LFunc] = newList()
-        for ie in implEntries.toArray() {
-          if ie.targetClass == unionClass {
-            unionIfaces.add(ie.ifaceClass)
-            for m in ie.methods.toArray() {
-              unionImplFuncs.add(m)
-            }
-          }
-        }
-        val baseUnion = lowerUnionDecl(jvmHeaderOfClass(headers, unionClass), headers, pkgName)
-        items.add(LPSealedUnion(su = baseUnion.copy(implementsIfaces = unionIfaces, implMethods = unionImplFuncs)))
+      // Unions, enums, distinct and opaque types are emitted from their typed declarations (`addTypeDeclClasses`).
+      case IUnion(_) -> {
       }
       case IConst(_) -> {
       }
@@ -5587,65 +5583,12 @@ pub func codegenPackageWithSigs(
       }
       case ITypeAlias(_) -> {
       }
-      case IDistinctType(decl) -> {
-        val inner = distinctSigTy(Some(value = headers), pkgName + "/" + decl.name)
-        val distClass = pkgName + "/" + decl.name
-        val distIfaces: List[String] = newList()
-        val distImplFuncs: List[LFunc] = newList()
-        for ie in implEntries.toArray() {
-          if ie.targetClass == distClass {
-            distIfaces.add(ie.ifaceClass)
-            for m in ie.methods.toArray() {
-              distImplFuncs.add(m)
-            }
-          }
-        }
-        val dt = mkJvmDistinctTypeIR(distClass, inner, decl.rangeClause, isUnsignedNumericBaseType(decl.underlying))
-        items.add(LPDistinctType(dt = dt.copy(implementsIfaces = distIfaces, implMethods = distImplFuncs)))
-      }
-      case IEnum(decl) -> {
-        val className2 = pkgName + "/" + decl.name
-        val variants: List[String] = newList()
-        var ci = 0
-        while ci < decl.cases.count {
-          variants.add(decl.cases[ci].name)
-          ci = ci + 1
-        }
-        items.add(LPEnum(en = LEnumType(className = className2, variants = variants)))
-      }
-      case IOpaque(decl) -> {
-        // J3 M-3: emit the opaque-type wrapper class plus its Java-interop
-        // facade via the existing `Jvm.Lowering.lowerOpaqueType` /
-        // `lowerOpaqueFacade` (driven from `LPOpaqueType`).  A body-less opaque
-        // declaration (`opaque type X` with no `{ … }`) has no fields to wrap,
-        // so it contributes no class — matching the MSIL `hasBody` guard.
-        // A `@projectable` opaque lowers like any other: its view record and
-        // `toView`/`tryInto` are ordinary declarations (`Lyric.Projectable`).
-        if decl.hasBody {
-          val oFields: List[LOpaqueField] = newList()
-          for f in jvmHeaderOfClass(headers, pkgName + "/" + decl.name).decl.fields {
-            oFields.add(LOpaqueField(name = f.name, fieldType = jvmDataFieldTy(headers, f.ty), isMutable = f.mutable))
-          }
-          val opqClass = pkgName + "/" + decl.name
-          val opqIfaces: List[String] = newList()
-          val opqImplFuncs: List[LFunc] = newList()
-          var oei = 0
-          while oei < implEntries.count {
-            if implEntries[oei].targetClass == opqClass {
-              opqIfaces.add(implEntries[oei].ifaceClass)
-              for ifn in implEntries[oei].methods.toArray() {
-                opqImplFuncs.add(ifn)
-              }
-            }
-            oei = oei + 1
-          }
-          items.add(
-            LPOpaqueType(
-              ot = LOpaqueType(className = opqClass, fields = oFields, implementsIfaces = opqIfaces, methods = opqImplFuncs)
-            )
-          )
-        }
-      }
+      case IDistinctType(_) -> {
+      }   // emitted from the typed declaration (`addTypeDeclClasses`)
+      case IEnum(_) -> {
+      }   // emitted from the typed declaration (`addTypeDeclClasses`)
+      case IOpaque(_) -> {
+      }   // emitted from the typed declaration (`addTypeDeclClasses`)
       case IProtected(decl) -> {
         // J3 M-3: emit a record-shaped class via `buildProtected` (an
         // `LPRecord`).  Field members become private data fields; each `entry`

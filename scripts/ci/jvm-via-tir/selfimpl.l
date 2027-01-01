@@ -44,9 +44,30 @@ impl Pick for Pair {
   }
 }
 
+interface Take {
+  func take(self: in Self, other: in Self): Int
+}
+
+protected type Cell {
+  var n: Int = 0
+}
+
+// A protected type takes its `impl` methods as entries with the interface's own descriptor, on a direct call too.
+impl Take for Cell {
+  func take(self: in Self, other: in Self): Int {
+    n = n + 1
+    n
+  }
+}
+
 func main(): Unit {
   Console.println(toString(Acc(n = 1).pk(Acc(n = 2), false).n))
   Console.println(toString(Acc(n = 1).pk(Acc(n = 2), true).n))
   Console.println(toString(Pair(a = 1, b = 2).pk(Pair(a = 3, b = 4), true).b))
   Console.println(toString(Acc(n = 5).plus(Acc(n = 6)).n))
+  val cell = Cell()
+  val other = Cell()
+  Console.println(toString(cell.take(other)))
+  val t: Take = cell
+  Console.println(toString(t.take(other)))
 }
