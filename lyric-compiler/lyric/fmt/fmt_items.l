@@ -303,6 +303,19 @@ pub func funcDoc(visStr: in String, fn: in FunctionDecl, ctx: inout FmtCtx): Lis
 // ─────────────────────────────────────────────────────────────────────────────
 // Record-shaped declarations (record / exposed record).
 // ─────────────────────────────────────────────────────────────────────────────
+// The line that opens a declaration's body: a `where` clause sits between the header and the `{`.
+func addOpening(acc: in List[String], header: in String, whereL: in List[String]): Unit {
+  if whereL.count == 0 {
+    acc.add(header + " {")
+    return
+  }
+  acc.add(header)
+  for line in whereL {
+    acc.add(line)
+  }
+  acc.add("{")
+}
+
 func whereClauseLines(wc: in Option[WhereClause]): List[String] {
   val s = whereClauseStr(wc)
   if s == "" {
@@ -402,12 +415,7 @@ pub func recordDoc(
   appendTriviaInto(mLines, ctx, bodyEnd, true)
 
   val acc: List[String] = newList()
-  acc.add(visStr + kw + " " + name + genStr + " {")
-  i = 0
-  while i < whereL.count {
-    acc.add(whereL[i])
-    i = i + 1
-  }
+  addOpening(acc, visStr + kw + " " + name + genStr, whereL)
   val ind = indentDoc(2, mLines)
   i = 0
   while i < ind.count {
@@ -513,12 +521,7 @@ pub func unionDoc(visStr: in String, ud: in UnionDecl, ctx: inout FmtCtx): List[
   appendTriviaInto(cases, ctx, ud.span.endPos.offset, true)
 
   val acc: List[String] = newList()
-  acc.add(visStr + "union " + ud.name + gens + " {")
-  i = 0
-  while i < whereL.count {
-    acc.add(whereL[i])
-    i = i + 1
-  }
+  addOpening(acc, visStr + "union " + ud.name + gens, whereL)
   val ind = indentDoc(2, cases)
   i = 0
   while i < ind.count {
@@ -853,12 +856,7 @@ func opaqueDoc(visStr: in String, item: in Item, od: in OpaqueTypeDecl, ctx: ino
       acc.add(leadAnnos[j])
       j = j + 1
     }
-    acc.add(visStr + "opaque type " + od.name + gens + odAnnosSuffix + " {")
-    j = 0
-    while j < whereL.count {
-      acc.add(whereL[j])
-      j = j + 1
-    }
+    addOpening(acc, visStr + "opaque type " + od.name + gens + odAnnosSuffix, whereL)
     val ind = indentDoc(2, mLines)
     j = 0
     while j < ind.count {
@@ -929,12 +927,7 @@ func protectedTypeDoc(visStr: in String, pd: in ProtectedTypeDecl, ctx: inout Fm
     i = i + 1
   }
   val acc: List[String] = newList()
-  acc.add(visStr + "protected type " + pd.name + gens + " {")
-  i = 0
-  while i < whereL.count {
-    acc.add(whereL[i])
-    i = i + 1
-  }
+  addOpening(acc, visStr + "protected type " + pd.name + gens, whereL)
   val ind = indentDoc(2, mLines)
   i = 0
   while i < ind.count {
@@ -997,12 +990,7 @@ func interfaceDoc(visStr: in String, id: in InterfaceDecl, ctx: inout FmtCtx): L
   }
   appendTriviaInto(mLines, ctx, id.span.endPos.offset, true)
   val acc: List[String] = newList()
-  acc.add(visStr + "interface " + id.name + gens + " {")
-  i = 0
-  while i < whereL.count {
-    acc.add(whereL[i])
-    i = i + 1
-  }
+  addOpening(acc, visStr + "interface " + id.name + gens, whereL)
   val ind = indentDoc(2, mLines)
   i = 0
   while i < ind.count {
@@ -1056,12 +1044,7 @@ func implDoc(id: in ImplDecl, ctx: inout FmtCtx): List[String] {
   }
   appendTriviaInto(mLines, ctx, id.span.endPos.offset, true)
   val acc: List[String] = newList()
-  acc.add(legacyGens + "impl" + gens + " " + ifStr + " for " + target + " {")
-  i = 0
-  while i < whereL.count {
-    acc.add(whereL[i])
-    i = i + 1
-  }
+  addOpening(acc, legacyGens + "impl" + gens + " " + ifStr + " for " + target, whereL)
   val ind = indentDoc(2, mLines)
   i = 0
   while i < ind.count {

@@ -2276,11 +2276,20 @@ test "an impl member of a same-file interface builds with the interface's clause
   assertTrue(seen, "the impl member is a declaration")
 }
 
-test "an impl member whose parameter takes another parameter's interface name stays uncovered (D1032)" {
+test "an impl member may swap its interface's parameter names: the inherited clause follows them by position (#10602)" {
   val c = censusOf(
     "package App\ninterface Div {\n  func div(self: in Self, a: in Int, b: in Int): Int\n    requires: b != 0\n}\nrecord Impl { k: Int }\nimpl Div for Impl {\n  func div(self: in Impl, b: in Int, a: in Int): Int { b / a }\n}\n"
   )
-  assertTrue(c.built < c.total, "the member is not built, the AST path renames its clauses")
+  assertEqualInt(c.built, c.total, if c.firstErrors.count > 0 { c.firstErrors[0] } else { "built" })
+  val ds = verifyPackage(c.pkg, newList())
+  assertEqualInt(ds.count, 0, if ds.count > 0 { renderVerifyDiag("test", ds[0]) } else { "verifies" })
+  var texts = ""
+  for f in c.pkg.funcs {
+    for t in f.precondTexts {
+      texts = texts + t + ";"
+    }
+  }
+  assertTrue(texts.contains("a != 0"), "the interface's b is the impl's a: " + texts)
 }
 
 test "a return in a lambda takes the lambda's result type where the checker left it open (D768)" {

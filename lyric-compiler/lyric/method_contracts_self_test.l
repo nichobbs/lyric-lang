@@ -76,6 +76,62 @@ impl Shape for Broken {
   }
 }
 
+// A generic interface's clauses, including one that names its type parameter, are checked in every
+// implementation at the arguments it gives (#10602).
+@pure
+func same[U](a: in U, b: in U): Bool
+  where U: Equals
+{
+  a == b
+}
+
+interface Store[T] {
+  func put(self: in Self, level: in Int, tag: in T, other: in T): Int
+    requires: level >= 0
+    requires: { x: T -> x == other }(tag)
+    ensures: result >= level
+}
+
+record Shelf {
+  base: Int
+}
+
+impl Store[String] for Shelf {
+  func put(self: in Shelf, level: in Int, tag: in String, other: in String): Int {
+    self.base + level
+  }
+}
+
+record Holder[U] {
+  item: U
+}
+
+impl[U] Store[U] for Holder[U]
+  where U: Equals
+{
+  func put(self: in Holder[U], level: in Int, tag: in U, other: in U): Int {
+    level
+  }
+}
+
+// An implementation that swaps the interface's parameter names: the inherited clause follows them by position.
+interface Ordered {
+  func sub(self: in Self, a: in Int, b: in Int): Int
+    requires: a >= b
+}
+
+record Differ {
+  n: Int
+}
+
+impl Ordered for Differ {
+  func sub(self: in Differ, b: in Int, a: in Int): Int
+    requires: a >= 0
+  {
+    b - a
+  }
+}
+
 func areaOf(sh: in Shape, scale: in Int): Int {
   sh.area(scale)
 }
@@ -205,4 +261,24 @@ test "impl method: an inherited clause calls the implementation's method through
   assertEqualInt(Dial(low = 5).set(6), 6, "a direct call")
   assertPanics("below the floor through the interface", { -> val _ = g.set(2) })
   assertPanics("below the floor on the record", { -> val _ = Dial(low = 5).set(4) })
+}
+
+test "generic interface clauses are checked in an impl at a concrete argument" {
+  val s = Shelf(base = 1)
+  assertEqualInt(s.put(2, "a", "a"), 3, "satisfied clauses")
+  assertPanics("level < 0 violates the interface's requires", { -> val _ = s.put(-1, "a", "a") })
+  assertPanics("a clause over the type parameter is checked", { -> val _ = s.put(1, "a", "b") })
+}
+
+test "generic interface clauses are checked in a generic impl" {
+  val h: Holder[Int] = Holder(item = 1)
+  assertEqualInt(h.put(2, 7, 7), 2, "satisfied clauses")
+  assertPanics("a clause over the type parameter is checked", { -> val _ = h.put(1, 7, 8) })
+}
+
+test "an impl may swap the interface's parameter names" {
+  val d = Differ(n = 0)
+  assertEqualInt(d.sub(5, 2), 3, "the interface's a >= b holds by position")
+  assertPanics("the inherited clause reads the positional arguments", { -> val _ = d.sub(2, 5) })
+  assertPanics("the impl's own clause reads its own names", { -> val _ = d.sub(5, -1) })
 }

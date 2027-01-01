@@ -2997,3 +2997,12 @@ test "a braced assignment match-arm body keeps its braces (#10424)" {
   assertEqual(once, src, "author-written braces survive")
   assertTrue(fmtCheckIsOk(formatSourceChecked(src)), "round-trips")
 }
+
+test "a where clause stays between a declaration's header and its body" {
+  for src in ["package P\ninterface S[T] where T: Equals {\n  func put(self: in Self, tag: in T): Int\n}\n", "package P\nrecord H[U] where U: Equals {\n  item: U\n}\n", "package P\nunion V[U] where U: Equals {\n  case One(x: U)\n}\n", "package P\nopaque type O[U] where U: Equals {\n  item: U\n}\n", "package P\nprotected type Q[U] where U: Equals {\n  var item: U\n}\n", "package P\nimpl[U] S[U] for H[U] where U: Equals {\n  func put(self: in H[U], tag: in U): Int {\n    1\n  }\n}\n"] {
+    assertTrue(fmtCheckIsOk(formatSourceChecked(src)), "round-trips: " + src)
+    val once = format(parse(src))
+    assertTrue(Str.contains(once, "where "), "the clause is kept: " + once)
+    assertEqual(format(parse(once)), once, "formatting again changes nothing")
+  }
+}
