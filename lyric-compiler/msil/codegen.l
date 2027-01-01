@@ -44,7 +44,7 @@ import Msil.Lowering
 import Msil.Linkage.{RestoredFuncLinks, funcLinkOf, splitOwner, hostClassFqn}
 import Lyric.IfaceItems.{isHiddenExportType}
 import Msil.TirLower as TirLower
-import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl, TTypeDecl, TFieldDecl, TPrimKind, TTypeKind, TExternFuncDecl, HostTypeRef, instantiateTypeDecl, isPipelineHelperName, substSelfTy}
+import Lyric.Tir.{TSymEntry, TFnDecl, Ty, TParamTy, TImplDecl, TTypeDecl, TFieldDecl, TPrimKind, TTypeKind, TExternFuncDecl, HostTypeRef, TExprKind, instantiateTypeDecl, isPipelineHelperName, substSelfTy}
 import Lyric.Tir.Build.{InstanceTypeIndex, indexInstance, indexPackageTable, instanceClassOfType, instanceClassOfNamed, indexRecordedInstance, PackageBuild, DepFuncSig, DepImplSig}
 import Lyric.Tir.Mono.{InstanceInfo}
 import Lyric.Symbols.{SymbolId, DefPathInterner, defPathKeyOf}
@@ -292,18 +292,6 @@ pub record CodegenCtx {
   // as an `ldc.i4` too, and a read typed `MInt` boxed it as `System.Int32`
   // wherever it met an erased position (#7852).  Absent means `MInt`.
   constValueTypes: Map[String, MsilType]
-  // Bare const/val names claimed by an earlier package's literal const
-  // registration — the addPackageTokens pre-pass mirror of the emission
-  // side's first-wins bare-name `constValues` adds (#2628).  The pre-pass
-  // needs it to predict that a later package whose same-named literal IVal
-  // loses the bare-name slot keeps its .cctor field init — and therefore
-  // its .cctor MethodDef row; predicting "literal, no .cctor" there shifts
-  // every later MethodDef token by one (the entry token then points at the
-  // wrong method).
-  // The value is the claiming package, so emission can tell whether this
-  // package owns the bare slot even though the pre-pass has already filled
-  // it (see `registerLiteralConstMsil`).
-  constBareClaimed: Map[String, String]
   // Lyric enums lower to ordinal Int values (mirroring the F# emitter's
   // EnumCaseLookup): type positions encode I4, a case reference emits
   // `ldc.i4 <ordinal>`, and a `case X` pattern compares ordinals.  A
@@ -453,39 +441,6 @@ pub record CodegenCtx {
   // when no package defines `main` (library-shaped bundle).  See #1183
   // Phase 2.
   mainEntryToken: List[Int]
-  // Per-package import edges (#1183 Phase 2).  `pkgImports[pkgName]` is the
-  // dotted-name list of every package that `pkgName` imports.  Populated by
-  // `addPackageTokens` so that call-site resolution in
-  // `lowerBuiltinOrStaticCallMsil` can fall back to each imported package's
-  // FQN-keyed funcs when a bare call doesn't match the current package.
-  pkgImports: Map[String, List[String]]
-  // The imports whose names a bare reference in `pkgName` can mean, in
-  // preference order (docs/01 §9.2, D141): whole imports, then the packages
-  // of selective imports; aliased imports never, their names are written
-  // qualified.  Every name the type checker accepts resolves correctly
-  // against this order: a selectively imported package's unlisted names are
-  // rejected before codegen, and a listed one colliding with a whole
-  // import's is T0123.  See `bareImportsOfMsil`.
-  pkgBareImports: Map[String, List[String]]
-  // `pkgBareImports` completed with the transitive closure of each package's
-  // whole imports (their own whole imports), computed on first use.
-  pkgBareClosure: Map[String, List[String]]
-  // `<pkg>|<name>` for each extern type a package's own files declare
-  // (`extern type`, `import extern`).  Like the type checker, such a name
-  // wins over a Lyric type reached only transitively, though not over the
-  // package's own or a directly imported one.
-  pkgLocalExterns: Map[String, Bool]
-  // The whole imports alone, the roots of that closure.
-  pkgWholeImports: Map[String, List[String]]
-  // `<pkg>|<imported>|<name>` for each name a selective import lists; an
-  // imported package `pkg` reaches only selectively admits just these names
-  // bare (see `bareImportAdmitsMsil`).
-  pkgSelectedNames: Map[String, Bool]
-  // `<pkg>|<imported>` for each package `pkg` imports selectively.
-  pkgSelectivePkgs: Map[String, Bool]
-  // The whole imports' transitive closure alone (every name of these
-  // packages is visible bare), computed on first use.
-  pkgWholeClosure: Map[String, List[String]]
   // Cross-package union case lookup (#1183 codegen port).  Maps a union
   // case's simple name (e.g. "Some") to its FQN ctor key
   // (e.g. "Std.Core.Option$Some") so the construction site can resolve
@@ -510,19 +465,9 @@ pub record CodegenCtx {
   // ambiguous (`_` is a valid identifier char), so the parent is looked up here.
   caseParentUnion: Map[String, String]
   // Every FQN registered for a simple type name, in registration order
-  // (#3085).  `resolveTypeFqn` walks this with the same scope tiers the
-  // type checker's `symTableTryFindOne` uses — own package, then an
-  // imported package, then last-registered — so a short name that
-  // collides across packages (`Msil.Kernel.ByteWriter` vs the
-  // transitively-loaded `Std.Stream.ByteWriter`) resolves to the same
-  // declaration the type checker bound, not to whichever package
-  // happened to register first.
+  // (#3085).  A name here is a type declared in Lyric source, not a host
+  // class (`isLyricDeclaredClassMsil`).
   typeFqnCandidates: Map[String, List[String]]
-  /// While the signature or body of a specialised copy of another package's
-  /// generic is being lowered, its declaring package (else ""), innermost
-  /// last: `resolveTypeFqn` resolves a bare type name in that package's scope
-  /// first, the scope the body was written in (D-progress-967).
-  typeScopeOrigin: List[String]
   // Generic stdlib union case type-param count. Key = FQN ctor key of the
   // case class (e.g. "Std.Core.Option_Some"). Value = number of type params
   // on the parent union (e.g. 1 for Option[T], 2 for Result[T,E]). Used at
@@ -2223,7 +2168,6 @@ pub func newCodegenCtx(
     lambdaClosureEmittedCount = newList(),
     constValues = newMap(),
     constValueTypes = newMap(),
-    constBareClaimed = newMap(),
     enumTypeNames = newMap(),
     enumCaseOrdinalsByPkgType = newMap(),
     enumTypeDeclarers = newMap(),
@@ -2282,18 +2226,9 @@ pub func newCodegenCtx(
     nextFieldDefRow = newList(),
     tupleClassQueued = newList(),
     mainEntryToken = newList(),
-    pkgImports = newMap(),
-    pkgBareImports = newMap(),
-    pkgBareClosure = newMap(),
-    pkgLocalExterns = newMap(),
-    pkgWholeImports = newMap(),
-    pkgSelectedNames = newMap(),
-    pkgSelectivePkgs = newMap(),
-    pkgWholeClosure = newMap(),
     unionCaseCtorByName = newMap(),
     caseParentUnion = newMap(),
     typeFqnCandidates = newMap(),
-    typeScopeOrigin = newList(),
     caseTypeParamCount = newMap(),
     genericTypeArity = newMap(),
     genericIfaceArity = newMap(),
@@ -2817,52 +2752,7 @@ func registerWireStaticMsil(
   }
 }
 
-// Stash `pkgName`'s import edges so call-site resolution can walk them
-// (#1183 Phase 2), with the forms the bare-name resolvers follow (docs/01
-// §9.2).  The bridge calls this for every bundle package before any is
-// tokenised (`preRegisterPackageTypeNames`), so a package's signatures never
-// resolve against a transitive closure cut short by a dependency that
-// registers later in bundle order (#7582); `addPackageTokens` calls it again
-// for the single-file path.
-pub func recordPackageImportsMsil(cctx: in CodegenCtx, pkgName: in String, imports: in List[ImportDecl]): Unit {
-  // The alias-as suffix (`import X.Y as Z`) is ignored here; the codegen
-  // falls back to the source package's FQN whatever rebinding the type
-  // checker applied.
-  val importedDottedNames: List[String] = newList()
-  var mi = 0
-  while mi < imports.count {
-    val imp = imports[mi]
-    val impDotted = joinSegsMsil(imp.path.segments, ".")
-    importedDottedNames.add(impDotted)
-    mi = mi + 1
-  }
-  if cctx.pkgImports.containsKey(pkgName) {
-    cctx.pkgImports.remove(pkgName)
-  }
-  cctx.pkgImports.add(pkgName, importedDottedNames)
-  invalidateImportClosuresMsil(cctx)
-  // A package registers more than once (the pre-pass, then each of its
-  // files, whose imports the weaver may have extended with `import
-  // Std.Time`): each registration adds the imports not already recorded.
-  mergeImportListMsil(cctx.pkgBareImports, pkgName, bareImportOrderMsil(imports, false))
-  mergeImportListMsil(cctx.pkgWholeImports, pkgName, bareImportOrderMsil(imports, true))
-  recordSelectiveImportsMsil(cctx, pkgName, imports)
-}
-
-func mergeImportListMsil(into: in Map[String, List[String]], pkgName: in String, added: in List[String]): Unit {
-  match mapGet(into, pkgName) {
-    case Some(existing) -> {
-      for a in added {
-        if not existing.contains(a) {
-          existing.add(a)
-        }
-      }
-    }
-    case None -> into.add(pkgName, added)
-  }
-}
-
-/// Register `file`'s type names (`typeFqnByName` / `typeFqnCandidates`) and
+/// Register `file`'s type names (`typeFqnCandidates`) and
 /// its generic record/union arities (`genericTypeArity`) ahead of the
 /// per-package `addPackageTokens` pass, exactly as that pass would for the
 /// same items.  A multi-package bundle calls this for every package, in
@@ -2875,7 +2765,6 @@ func mergeImportListMsil(into: in Map[String, List[String]], pkgName: in String,
 /// resolution identical; `addPackageTokens` re-registers them idempotently.
 pub func preRegisterPackageTypeNames(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in String): Unit {
   val file = reifyGenericOpaquesMsil(cctx, file0, pkgName)
-  recordPackageImportsMsil(cctx, pkgName, file.imports)
   var i = 0
   while i < file.items.count {
     match file.items[i].kind {
@@ -3013,8 +2902,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   // `preSeedBundleAsyncRetTypesMsil` seeding).
   pbSeedTypeInfoItemsMsil(cctx, pkgName, file.items)
 
-  recordPackageImportsMsil(cctx, pkgName, file.imports)
-
   // Resume row numbering from where the previous package's pre-scan left off
   // (#1183 — multi-package compilation).  For a single-package compile via
   // `Msil.Bridge.compileToMsil`, the cctx is fresh and both counters are
@@ -3035,11 +2922,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         if not isLit {
           hasValCctor = true
         }
-        // Claim with the RAW literal check — the emission side registers an
-        // IConst's bare `constValues` name only in its raw-literal branch.
-        if isLiteralI4ExprMsil(decl.init) and not cctx.constBareClaimed.containsKey(decl.name) {
-          cctx.constBareClaimed.add(decl.name, pkgName)
-        }
         constEnv.add(decl.name, isLit)
       }
       case IVal(decl) -> {
@@ -3055,17 +2937,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         }
         match decl.pattern.kind {
           case PBinding(valName, _) -> {
-            // A literal IVal whose BARE name was already claimed by an earlier
-            // package loses the first-wins `constValues` slot at emission, so
-            // its field keeps the .cctor init — predict the .cctor row here
-            // too or every later MethodDef token shifts by one (#2628).
-            if isLit {
-              if cctx.constBareClaimed.containsKey(valName) {
-                hasValCctor = true
-              } else {
-                cctx.constBareClaimed.add(valName, pkgName)
-              }
-            }
             constEnv.add(valName, isLit)
           }
           case _ -> {
@@ -3755,8 +3626,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         // lowerMRecord then adds: FieldDef per field; .ctor; one MethodDef per method.
         val className = pkgName + "." + decl.name
         // Register the name like every other nominal type so another package
-        // in the bundle resolves `Counter()` to this ctor (`resolveTypeFqn`)
-        // instead of reporting an unresolved call.
+        // in the bundle knows `Pkg.Counter` as a Lyric-declared class.
         registerTypeFqnCandidate(cctx, decl.name, className)
         // A generic protected type (#7830) is a reified generic class exactly
         // like a generic record: arity first (a field of the type's own type
@@ -3989,7 +3859,7 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
       // (1 + cases.count), so e.g. a following record's `ldfld` bound the
       // enum's `value__` row instead of the record field — rejected by the
       // JIT as an invalid program (#3196, Std.Log's LogLevel + LogField).
-      // Deliberately NOT registered in typeFqnByName: enum values are I4
+      // Deliberately NOT registered in typeFqnCandidates: enum values are I4
       // ordinals, never CLASS-typed references (see registerEnumDeclMsil).
       case IEnum(decl) -> {
         registerEnumDeclMsil(cctx, pkgName, decl)
@@ -4107,9 +3977,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
   while j < file.items.count {
     match file.items[j].kind {
       case IFunc(decl) -> {
-        // A specialised copy of another package's generic declares its
-        // signature in that package's type scope (D-progress-967).
-        enterTypeScopeOriginMsil(cctx, decl, pkgName)
         // FQN-keyed for #1183 Phase 2 — cross-package call sites resolve via
         // `<pkg>.<func>` so multiple packages can co-exist in one cctx without
         // colliding on simple names.  Single-package call sites that use a
@@ -4235,7 +4102,6 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
         if not cctx.funcParamTypes.containsKey(fqn) {
           cctx.funcParamTypes.add(fqn, paramTys)
         }
-        exitTypeScopeOriginMsil(cctx)
         if closureHost.count == 0 {
           methodDefRow = methodDefRow + 1
         }
@@ -4318,60 +4184,17 @@ pub func addPackageTokens(cctx: in CodegenCtx, file0: in SourceFile, pkgName: in
 // Emission used to be the only registration point, so a package lowered
 // before the declaring one (a test package listed ahead of the library it
 // imports, say) could not see the constant at all and failed with T0115.
-// The bare key goes in only when this package claimed it (first-wins, same
-// as emission).
 func registerLiteralConstMsil(cctx: in CodegenCtx, pkgName: in String, name: in String, init: in Expr): Unit {
-  val fctx = makeFuncCtxMsil(pkgName, pkgName, "__const_prescan", 0, MVoid)
-  match foldedInitMsil(cctx, fctx, init) {
+  match foldedInitMsil(cctx, pkgName, name, init) {
     case Some(lit) -> match lit.insn {
       case MLdcI4(v) -> {
         addConstValueMsil(cctx, pkgName + "/" + name, v, lit.ty)
         addConstValueMsil(cctx, pkgName + "." + name, v, lit.ty)
-        if ownsBareConstMsil(cctx, pkgName, name) {
-          addConstValueMsil(cctx, name, v, lit.ty)
-        }
       }
       case _ -> ()
     }
     case None -> ()
   }
-}
-
-// The `constValues` key a bare read of `name` in the current function
-// resolves to.  The reading package's own constant wins; a module-level
-// value of that name the package declares as a field (a non-literal `val`)
-// shadows every other package's constant; otherwise the name resolves
-// through the package's imports as the type checker resolves it (docs/01
-// §9.2), directly imported packages first.  The first-wins bare key is the
-// last resort, for a reader whose imports are not recorded.  A specialised
-// copy of another package's generic reads through that package's imports.
-// "" when the read is a field read, not a constant.
-func constReadKeyMsil(cctx: in CodegenCtx, fctx: in FuncCtx, name: in String): String {
-  val own = fctx.pkgName + "/" + name
-  if cctx.constValues.containsKey(own) {
-    return own
-  }
-  if cctx.staticValTokens.containsKey(fctx.pkgName + "." + name) {
-    return ""
-  }
-  val reader = if fctx.originPkg.length > 0 { fctx.originPkg } else { fctx.pkgName }
-  if reader != fctx.pkgName {
-    val originOwn = reader + "/" + name
-    if cctx.constValues.containsKey(originOwn) {
-      return originOwn
-    }
-  }
-  for d in directBareImportsForNameMsil(cctx, reader, name) {
-    if cctx.constValues.containsKey(d + "." + name) {
-      return d + "." + name
-    }
-  }
-  for d in bareImportListForNameMsil(cctx, reader, name) {
-    if cctx.constValues.containsKey(d + "." + name) {
-      return d + "." + name
-    }
-  }
-  name
 }
 
 // A standard-library constant a consumer inlines.
@@ -4463,13 +4286,6 @@ func constValueTypeMsil(cctx: in CodegenCtx, key: in String): MsilType {
   match mapGet(cctx.constValueTypes, key) {
     case Some(t) -> t
     case None -> MInt
-  }
-}
-
-func ownsBareConstMsil(cctx: in CodegenCtx, pkgName: in String, name: in String): Bool {
-  match mapGet(cctx.constBareClaimed, name) {
-    case Some(owner) -> owner == pkgName
-    case None -> false
   }
 }
 
@@ -4650,12 +4466,6 @@ pub ref record FuncCtx {
   // it is a lambda literal, else -1; armed like `voidLambdaTailOffset` and
   // consumed by `lowerStmtsExprFromMsil` when it reaches that tail (#7679).
   var retLambdaTailOffset: Int
-  // The package a monomorphized copy of an imported generic was DECLARED in
-  // (`Lyric.Parser.originPkgOf` of its `__lyric_origin` annotation), or "".
-  // The copy is compiled into the calling package, but its body was written
-  // against the declaring package's scope, so static call resolution tries
-  // that package (and its imports) for unqualified callees (D-progress-946).
-  var originPkg: String
   // False in a member body `Lyric.SelfFields` resolved, or an inherited
   // interface default: every field reference there is already `self.<name>`,
   // and a bare name is a binding or a module-level name, never a field of
@@ -5210,15 +5020,9 @@ func joinSegsMsil(segs: in List[String], sep: in String): String {
   result
 }
 
-// Cross-package type-name resolution (#1183 codegen port, scope tiers
-// added in #3085).  Given a simple type name like "Maybe" referenced in
-// `pkgName`, find the FQN to use for the resulting `MClass`.
-//
-// Record `typeFqn` as a resolution candidate for the simple name
-// `typeName`: keeps the legacy first-wins `typeFqnByName` entry (still
-// consulted by the record-ctor call resolution sites) and appends to the
-// ordered `typeFqnCandidates` multimap that `resolveTypeFqn` walks with
-// scope tiers (#3085).
+// Record `typeFqn` as a Lyric-declared type of the simple name `typeName`
+// (`typeFqnCandidates`).  Which of them a name in source means is the
+// checker's answer, carried by the typed IR, not a lookup here.
 pub func registerTypeFqnCandidate(cctx: in CodegenCtx, typeName: in String, typeFqn: in String): Unit {
   match mapGet(cctx.typeFqnCandidates, typeName) {
     case Some(lst) -> {
@@ -5231,148 +5035,6 @@ pub func registerTypeFqnCandidate(cctx: in CodegenCtx, typeName: in String, type
       lst1.add(typeFqn)
       cctx.typeFqnCandidates.add(typeName, lst1)
     }
-  }
-}
-
-// Enter / leave the type scope of `decl`'s declaring package (see
-// `CodegenCtx.typeScopeOrigin`).
-func enterTypeScopeOriginMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): Unit {
-  val origin = originPkgOf(decl.annotations)
-  cctx.typeScopeOrigin.add(if origin.length > 0 and origin != pkgName { origin } else { "" })
-}
-
-func exitTypeScopeOriginMsil(cctx: in CodegenCtx): Unit {
-  if cctx.typeScopeOrigin.count > 0 {
-    cctx.typeScopeOrigin.removeAt(cctx.typeScopeOrigin.count - 1)
-  }
-}
-
-// The candidate for `seg` in the scope of the declaring package being lowered
-// (its own declaration, then the newest one it imports), or "".
-func originScopedTypeFqnMsil(cctx: in CodegenCtx, pkgName: in String, seg: in String, cands: in List[String]): String {
-  if cctx.typeScopeOrigin.count == 0 {
-    return ""
-  }
-  val origin = cctx.typeScopeOrigin[cctx.typeScopeOrigin.count - 1]
-  if origin.length == 0 or origin == pkgName {
-    return ""
-  }
-  val ownFqn = origin + "." + seg
-  if cands.contains(ownFqn) {
-    return ownFqn
-  }
-  importScopedCandMsil(cctx, origin, seg, cands)
-}
-
-// The newest candidate for `seg` declared by a package `pkg` imports: its
-// direct imports first, then the packages they reach transitively, the
-// order the type checker's resolution tiers give them (docs/01 §9.2); ""
-// when none is.
-func importScopedCandMsil(cctx: in CodegenCtx, pkg: in String, seg: in String, cands: in List[String]): String {
-  val first = newestCandInMsil(cands, seg, directBareImportsForNameMsil(cctx, pkg, seg))
-  if first.length > 0 {
-    return first
-  }
-  newestCandInMsil(cands, seg, bareImportListForNameMsil(cctx, pkg, seg))
-}
-
-func newestCandInMsil(cands: in List[String], seg: in String, imports: in List[String]): String {
-  var i = cands.count - 1
-  while i >= 0 {
-    val fqn = cands[i]
-    if fqn.length > seg.length + 1 {
-      val pkgPart = fqn.substring(0, fqn.length - seg.length - 1)
-      if imports.contains(pkgPart) {
-        return fqn
-      }
-    }
-    i = i - 1
-  }
-  ""
-}
-
-func resolveTypeFqn(cctx: in CodegenCtx, pkgName: in String, seg: in String): String {
-  // Scope-tier resolution over every registered candidate, mirroring the
-  // type checker's `symTableTryFindOne` (#3085): (1) the referencing
-  // package's own declaration, (2) the newest candidate declared by a
-  // package the referencing package imports, (3) the newest registration
-  // (stdlib registers first, restored deps second, in-bundle packages
-  // last — so "newest" prefers the most local declaration, exactly like
-  // the type checker's last-registered-wins fallback).  Tiers 1/2 keep a
-  // short name that collides across packages (`Msil.Kernel.ByteWriter`
-  // vs the transitively-loaded `Std.Stream.ByteWriter`) bound to the
-  // declaration the type checker chose.  When no candidate exists the
-  // type was never declared in the bundle, so fall back to the
-  // current-pkg form (the pre-#1183 behaviour).
-  match mapGet(cctx.typeFqnCandidates, seg) {
-    case Some(cands) -> {
-      val originFqn = originScopedTypeFqnMsil(cctx, pkgName, seg, cands)
-      if originFqn.length > 0 {
-        return originFqn
-      }
-      val ownFqn = pkgName + "." + seg
-      if cands.contains(ownFqn) {
-        return ownFqn
-      }
-      val importedFqn = importScopedCandMsil(cctx, pkgName, seg, cands)
-      if importedFqn.length > 0 {
-        return importedFqn
-      }
-      cands[cands.count - 1]
-    }
-    case None -> pkgName + "." + seg
-  }
-}
-
-// True iff `pkgName` has a Lyric-declared type candidate named `seg`
-// genuinely IN SCOPE — its own declaration, or one imported from another
-// package — using the identical scope tiers `resolveTypeFqn` walks (#6041).
-//
-// `cctx.externTypeNames` (populated by `scanExternTypesMsil` from every
-// `extern type` item across the WHOLE multi-package build) is bundle-global,
-// not package-scoped: an `extern type Foo = "..."` declared in package A
-// previously hijacked every bare reference to a same-named Lyric
-// record/union/interface `Foo` in EVERY other package sharing the codegen
-// pass, since every `externTypeNames` consultation ran unconditionally
-// before (or instead of) the package-scoped `resolveTypeFqn`. Call sites
-// that treat a bare name as a possible extern-type qualifier now check this
-// FIRST and skip the extern-type path when a genuine Lyric candidate is in
-// scope for the referencing package — a Lyric declaration always wins over
-// an unrelated package's unimported extern alias of the same short name.
-func hasLyricTypeCandidateInScope(cctx: in CodegenCtx, pkgName: in String, seg: in String): Bool {
-  match mapGet(cctx.typeFqnCandidates, seg) {
-    case Some(cands) -> {
-      if originScopedTypeFqnMsil(cctx, pkgName, seg, cands).length > 0 {
-        return true
-      }
-      val ownFqn = pkgName + "." + seg
-      if cands.contains(ownFqn) {
-        return true
-      }
-      // The package's own extern of this name outranks a Lyric type it
-      // reaches only transitively, as in the type checker (docs/01 §9.2).
-      val imports = if cctx.pkgLocalExterns.containsKey(pkgName + "|" + seg) {
-        match mapGet(cctx.pkgBareImports, pkgName) {
-          case Some(direct) -> direct
-          case None -> newList()
-        }
-      } else {
-        bareImportListForNameMsil(cctx, pkgName, seg)
-      }
-      var i = 0
-      while i < cands.count {
-        val fqn = cands[i]
-        if fqn.length > seg.length + 1 {
-          val pkgPart = fqn.substring(0, fqn.length - seg.length - 1)
-          if imports.contains(pkgPart) and bareImportAdmitsMsil(cctx, pkgName, pkgPart, seg, "") {
-            return true
-          }
-        }
-        i = i + 1
-      }
-      false
-    }
-    case None -> false
   }
 }
 
@@ -6905,279 +6567,6 @@ func msilTypeListHasDanglingTypeVarMsil(tys: in List[MsilType]): Bool {
   false
 }
 
-// `pkg`'s direct imports that admit `name` bare: whole imports and the
-// selective imports that list it (aliased imports never).
-func directBareImportsForNameMsil(cctx: in CodegenCtx, pkg: in String, name: in String): List[String] {
-  val direct = match mapGet(cctx.pkgBareImports, pkg) {
-    case Some(imps) -> imps
-    case None -> match mapGet(cctx.pkgImports, pkg) { case Some(imps) -> imps; case None -> newList() }
-  }
-  val admitted: List[String] = newList()
-  for d in direct {
-    if bareImportAdmitsMsil(cctx, pkg, d, name, "") {
-      admitted.add(d)
-    }
-  }
-  admitted
-}
-
-// `pkg`'s imports in bare-name preference order: its whole and selective
-// imports (`pkgBareImports`), then the packages its whole imports reach
-// transitively, as the type checker's visibility rule has it.  A package
-// with no source in this bundle (a restored dependency) uses the imports its
-// contract records.
-func bareImportsOfMsil(cctx: in CodegenCtx, pkg: in String): Option[List[String]] {
-  match mapGet(cctx.pkgBareClosure, pkg) {
-    case Some(done) -> return Some(value = done)
-    case None -> ()
-  }
-  match mapGet(cctx.pkgBareImports, pkg) {
-    case None -> mapGet(cctx.pkgImports, pkg)
-    case Some(direct) -> {
-      val closure: List[String] = newList()
-      for d in direct {
-        closure.add(d)
-      }
-      val queue: List[String] = newList()
-      match mapGet(cctx.pkgWholeImports, pkg) {
-        case Some(whole) -> {
-          for w in whole {
-            queue.add(w)
-          }
-        }
-        case None -> ()
-      }
-      var qi = 0
-      while qi < queue.count {
-        match wholeImportsOfReachedMsil(cctx, queue[qi]) {
-          case Some(reached) -> {
-            for r in reached {
-              if r != pkg and not closure.contains(r) {
-                closure.add(r)
-                queue.add(r)
-              }
-            }
-          }
-          case None -> ()
-        }
-        qi = qi + 1
-      }
-      cctx.pkgBareClosure.add(pkg, closure)
-      Some(value = closure)
-    }
-  }
-}
-
-func recordSelectiveImportsMsil(cctx: in CodegenCtx, pkg: in String, imports: in List[ImportDecl]): Unit {
-  for imp in imports {
-    if imp.isExtern {
-      continue
-    }
-    match imp.asAlias {
-      case Some(_) -> continue
-      case None -> ()
-    }
-    match imp.selector {
-      case Some(sel) -> {
-        val dotted = joinSegsMsil(imp.path.segments, ".")
-        val pkgKey = pkg + "|" + dotted
-        if not cctx.pkgSelectivePkgs.containsKey(pkgKey) {
-          cctx.pkgSelectivePkgs.add(pkgKey, true)
-        }
-        val items: List[ImportItem] = match sel {
-          case ISSingle(item) -> {
-            val one: List[ImportItem] = newList()
-            one.add(item)
-            one
-          }
-          case ISGroup(group) -> group
-        }
-        for item in items {
-          val key = pkgKey + "|" + item.name
-          if not cctx.pkgSelectedNames.containsKey(key) {
-            cctx.pkgSelectedNames.add(key, true)
-          }
-        }
-      }
-      case None -> ()
-    }
-  }
-}
-
-// The packages whose every name `pkg` sees bare: its whole imports and the
-// packages they reach transitively.
-func wholeClosureMsil(cctx: in CodegenCtx, pkg: in String): List[String] {
-  match mapGet(cctx.pkgWholeClosure, pkg) {
-    case Some(done) -> return done
-    case None -> ()
-  }
-  val closure: List[String] = newList()
-  match mapGet(cctx.pkgWholeImports, pkg) {
-    case Some(whole) -> {
-      for w in whole {
-        if not closure.contains(w) {
-          closure.add(w)
-        }
-      }
-    }
-    case None -> ()
-  }
-  var qi = 0
-  while qi < closure.count {
-    match wholeImportsOfReachedMsil(cctx, closure[qi]) {
-      case Some(reached) -> {
-        for r in reached {
-          if r != pkg and not closure.contains(r) {
-            closure.add(r)
-          }
-        }
-      }
-      case None -> ()
-    }
-    qi = qi + 1
-  }
-  cctx.pkgWholeClosure.add(pkg, closure)
-  closure
-}
-
-// The bare-name imports of a package with no source in the bundle (a
-// restored dependency's contract, `Contract.wholeImports`/`selectedImports`,
-// or a stdlib package's `StdlibPkg` lists), as `bareImportOrderMsil` and
-// `recordSelectiveImportsMsil` derive them from a source file's imports.
-func recordRestoredBareImportsMsil(
-  cctx: in CodegenCtx,
-  pkg: in String,
-  whole: in List[String],
-  selected: in List[String],
-): Unit {
-  val bare: List[String] = newList()
-  for w in whole {
-    if not bare.contains(w) {
-      bare.add(w)
-    }
-  }
-  for entry in selected {
-    val sep = String.indexOfRaw(entry, "::")
-    if sep > 0 {
-      val imported = entry.substring(0, sep)
-      if not bare.contains(imported) {
-        bare.add(imported)
-      }
-      val pkgKey = pkg + "|" + imported
-      if not cctx.pkgSelectivePkgs.containsKey(pkgKey) {
-        cctx.pkgSelectivePkgs.add(pkgKey, true)
-      }
-      val nameKey = pkgKey + "|" + entry.substring(sep + 2)
-      if not cctx.pkgSelectedNames.containsKey(nameKey) {
-        cctx.pkgSelectedNames.add(nameKey, true)
-      }
-    }
-  }
-  cctx.pkgBareImports.add(pkg, bare)
-}
-
-// Drop every cached import closure (`pkgBareClosure`, `pkgWholeClosure`).
-// Packages register in bundle order, not dependency order, so a closure
-// computed before a package it reaches recorded its own imports would be
-// short; each registration invalidates them and the next lookup recomputes.
-func invalidateImportClosuresMsil(cctx: in CodegenCtx): Unit {
-  val bareKeys: List[String] = newList()
-  for k in mapKeys(cctx.pkgBareClosure) {
-    bareKeys.add(k)
-  }
-  for k in bareKeys {
-    cctx.pkgBareClosure.remove(k)
-  }
-  val wholeKeys: List[String] = newList()
-  for k in mapKeys(cctx.pkgWholeClosure) {
-    wholeKeys.add(k)
-  }
-  for k in wholeKeys {
-    cctx.pkgWholeClosure.remove(k)
-  }
-}
-
-// The packages `pkg` imports whole, through which a whole import of `pkg`
-// reaches further (docs/01 §9.2).  A package with no recorded import forms
-// (a contract written before `wholeImports` existed) counts every import.
-func wholeImportsOfReachedMsil(cctx: in CodegenCtx, pkg: in String): Option[List[String]] {
-  match mapGet(cctx.pkgWholeImports, pkg) {
-    case Some(whole) -> Some(value = whole)
-    case None -> mapGet(cctx.pkgImports, pkg)
-  }
-}
-
-// Whether a bare reference in `pkg` can mean `name` (or, for a union case,
-// `altName`, its union) as declared by `imported`, one of the packages
-// `bareImportsOfMsil` lists: always, unless `pkg` reaches `imported` only
-// through a selective import that lists neither (docs/01 §9.2, D141).
-func bareImportAdmitsMsil(
-  cctx: in CodegenCtx, pkg: in String, imported: in String, name: in String, altName: in String
-): Bool {
-  val pkgKey = pkg + "|" + imported
-  if not cctx.pkgSelectivePkgs.containsKey(pkgKey) {
-    return true
-  }
-  if wholeClosureMsil(cctx, pkg).contains(imported) {
-    return true
-  }
-  cctx.pkgSelectedNames.containsKey(pkgKey + "|" + name) or
-    (altName.length > 0 and cctx.pkgSelectedNames.containsKey(pkgKey + "|" + altName))
-}
-
-func bareImportListForNameMsil(cctx: in CodegenCtx, pkg: in String, name: in String): List[String] {
-  match bareImportsForNameMsil(cctx, pkg, name) {
-    case Some(imps) -> imps
-    case None -> newList()
-  }
-}
-
-// `bareImportsOfMsil` narrowed to the imports that admit `name` bare.
-func bareImportsForNameMsil(cctx: in CodegenCtx, pkg: in String, name: in String): Option[List[String]] {
-  match bareImportsOfMsil(cctx, pkg) {
-    case Some(imps) -> {
-      val admitted: List[String] = newList()
-      for imp in imps {
-        if bareImportAdmitsMsil(cctx, pkg, imp, name, "") {
-          admitted.add(imp)
-        }
-      }
-      Some(value = admitted)
-    }
-    case None -> None
-  }
-}
-
-// Whole imports then selective imports' packages (or, with `wholeOnly`, the
-// whole imports alone); aliased and extern imports are left out.
-func bareImportOrderMsil(imports: in List[ImportDecl], wholeOnly: in Bool): List[String] {
-  val whole: List[String] = newList()
-  val selective: List[String] = newList()
-  var i = 0
-  while i < imports.count {
-    val imp = imports[i]
-    if not imp.isExtern {
-      val dotted = joinSegsMsil(imp.path.segments, ".")
-      match imp.asAlias {
-        case Some(_) -> ()
-        case None -> match imp.selector {
-          case Some(_) -> if not selective.contains(dotted) { selective.add(dotted) }
-          case None -> if not whole.contains(dotted) { whole.add(dotted) }
-        }
-      }
-    }
-    i = i + 1
-  }
-  if not wholeOnly {
-    for sel in selective {
-      if not whole.contains(sel) {
-        whole.add(sel)
-      }
-    }
-  }
-  whole
-}
-
 // The MSIL type of a `Unit`-returning function type of `arity` parameters:
 // `System.Action` or `System.Action`N<object, ...>`.
 func actionTypeOfArityMsil(arity: in Int): MsilType {
@@ -7379,7 +6768,6 @@ pub func makeFuncCtxMsil(
     voidLambdaTailOffset = -1,
     declaredRetTe = None,
     retLambdaTailOffset = -1,
-    originPkg = "",
     bareSelfFields = true,
     protectedMember = false,
     bindingPattern = false
@@ -8056,8 +7444,7 @@ func valueTaskTypeOfFqnMsil(cctx: in CodegenCtx, declaredClrFqn: in String): Opt
 // getters, static field reads.  Programs depending on those forms have
 // no in-bundle path yet.
 // Resolve an `MClass` FQN to a TypeRef row for use in an FFI method
-// signature blob (#1504 part 1).  `className` is the FQN produced by
-// `resolveTypeFqn` — either a declared Lyric extern type (mapped to its CLR
+// signature blob (#1504 part 1).  `className` is either a declared Lyric extern type (mapped to its CLR
 // FQN via `cctx.externTypeNames`) or, when it is itself a `System.*` type, a
 // direct BCL reference.  Returns -1 for any class that is NOT an
 // FFI-resolvable cross-assembly type — the caller falls back to
@@ -8073,15 +7460,10 @@ func valueTaskTypeOfFqnMsil(cctx: in CodegenCtx, declaredClrFqn: in String): Opt
 func resolveFfiClassTypeRef(cctx: in CodegenCtx, className: in String): Int {
   val sp0 = splitTypeFqn(className)
   val simple = sp0.name
-  // `cctx.externTypeNames` is bundle-global, not package-scoped: a genuine
-  // Lyric record/union/interface already resolved to `className` (`sp0.ns`
-  // IS its own declaring package) must never be hijacked by an unrelated
-  // package's `extern type` alias of the same bare name — the same bug
-  // class #6536 fixed at 6 other call sites (#6537 residual site 1). This
-  // function receives an already-resolved FQN rather than a bare `seg`, so
-  // `sp0.ns` (the FQN's own owning package) stands in for the referencing
-  // package `hasLyricTypeCandidateInScope` expects.
-  val clrFqn = if hasLyricTypeCandidateInScope(cctx, sp0.ns, simple) {
+  // `cctx.externTypeNames` is bundle-global, not package-scoped: a class
+  // declared in Lyric source must never be hijacked by an unrelated
+  // package's `extern type` alias of the same bare name (#6537).
+  val clrFqn = if isLyricDeclaredClassMsil(cctx, className) {
     ""
   } else {
     match mapGet(cctx.externTypeNames, simple) {
@@ -16231,7 +15613,7 @@ func lowerCctorInitMsil(
       case None -> ()
     }
   }
-  match foldedInitMsil(cctx, fctx, init) {
+  match foldedInitMsil(cctx, pkgName, name, init) {
     case Some(lit) -> {
       insns.add(lit.insn)
       return lit.ty
@@ -16245,20 +15627,60 @@ func lowerCctorInitMsil(
   MObject
 }
 
-/// `literalInitMsil` of `e`, where a bare read of a module constant already registered (`val b = a`, `const B: Int = A`) is the constant's own `ldc`.
-func foldedInitMsil(cctx: in CodegenCtx, fctx: in FuncCtx, e: in Expr): Option[LiteralInitMsil] {
+/// `literalInitMsil` of `e`, the initialiser of the module value `name` of `pkgName`, where a read of a module constant already registered
+/// (`val b = a`) is the constant's own `ldc`.
+func foldedInitMsil(cctx: in CodegenCtx, pkgName: in String, name: in String, e: in Expr): Option[LiteralInitMsil] {
   match e.kind {
-    case EParen(inner) -> foldedInitMsil(cctx, fctx, inner)
-    case EPath(path) -> if path.segments.count == 1 {
-      val key = constReadKeyMsil(cctx, fctx, path.segments[0])
-      match mapGet(cctx.constValues, key) {
-        case Some(v) -> Some(value = LiteralInitMsil(insn = MLdcI4(v = v), ty = constValueTypeMsil(cctx, key)))
-        case None -> None
-      }
-    } else {
-      None
+    case EParen(inner) -> foldedInitMsil(cctx, pkgName, name, inner)
+    case EPath(_) -> match mapGet(cctx.constValues, readConstKeyMsil(cctx, pkgName, name)) {
+      case Some(v) -> Some(
+        value = LiteralInitMsil(
+          insn = MLdcI4(v = v),
+          ty = constValueTypeMsil(cctx, readConstKeyMsil(cctx, pkgName, name))
+        )
+      )
+      case None -> None
     }
     case _ -> literalInitMsil(cctx, e)
+  }
+}
+
+/// The `constValues` key of the module value that the initialiser of `name` in `pkgName` reads, "" when it is not such a read.  The typed IR
+/// names the value read by its symbol (`Package::name`), so the checker's name resolution is the only one.
+func readConstKeyMsil(cctx: in CodegenCtx, pkgName: in String, name: in String): String {
+  match mapGet(cctx.tirUnits, pkgName) {
+    case Some(unit) -> {
+      for v in unit.pkg.vals {
+        if v.name == name {
+          return match v.init.kind {
+            case XGlobal(sym, _) -> match unit.keyOf(sym.id) {
+              case Some(key) -> constKeyOfDefPathMsil(cctx, key)
+              case None -> ""
+            }
+            case _ -> ""
+          }
+        }
+      }
+      ""
+    }
+    case None -> ""
+  }
+}
+
+/// The key under which the constant with DefPath `key` (`Package::name`) is registered: `Package/name` for one of this build's, `Package.name`
+/// for a restored package's (D1136).
+func constKeyOfDefPathMsil(cctx: in CodegenCtx, key: in String): String {
+  val at = String.lastIndexOfRaw(key, "::")
+  if at < 0 {
+    return ""
+  }
+  val pkg = key.substring(0, at)
+  val name = key.substring(at + 2, key.length - at - 2)
+  val own = pkg + "/" + name
+  if cctx.constValues.containsKey(own) {
+    own
+  } else {
+    pkg + "." + name
   }
 }
 
@@ -18540,7 +17962,6 @@ func externDelegateParamMsil(
 /// The signature is what `lowerFuncMsilScoped` builds for a function that is not a lifted lambda (the two read the same helpers), so a
 /// body lowered from the typed IR (`tirTryMsil`) is attached to the header the AST lowering would have made.
 func lowerFuncHeaderMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): MFunc {
-  enterTypeScopeOriginMsil(cctx, decl, pkgName)
   val fnGenerics = genericNamesOf(decl.generics)
   val retTy = funcDeclRetMsil(cctx, decl, pkgName, fnGenerics)
   val paramTypes: List[MsilType] = newList()
@@ -18549,7 +17970,6 @@ func lowerFuncHeaderMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
     paramTypes.add(funcDeclParamMsil(cctx, decl, pkgName, fnGenerics, pi))
     pi = pi + 1
   }
-  exitTypeScopeOriginMsil(cctx)
   val insns: List[MInsn] = newList()
   MFunc(
     flags = 0x0016,
@@ -18639,7 +18059,6 @@ func emitExternStubOfDeclMsil(
 
 /// An `@externTarget` stub: the header of the function and the host call its target names (D1163).
 func lowerExternFuncMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in String): MFunc {
-  enterTypeScopeOriginMsil(cctx, decl, pkgName)
   val fnGenerics = genericNamesOf(decl.generics)
   val retTy = funcDeclRetMsil(cctx, decl, pkgName, fnGenerics)
   val fctx = makeFuncCtxMsil(pkgName, pkgName, decl.name, decl.params.count, retTy)
@@ -18660,7 +18079,6 @@ func lowerExternFuncMsil(cctx: in CodegenCtx, decl: in FunctionDecl, pkgName: in
   if not emitExternStubOfDeclMsil(cctx, fctx, insns, decl, pkgName, paramTypes) {
     insns.add(MRet)
   }
-  exitTypeScopeOriginMsil(cctx)
   MFunc(
     flags = 0x0016,
     name = decl.name,
@@ -20315,7 +19733,6 @@ func scanExternTypesMsil(cctx: in CodegenCtx, file: in SourceFile): Unit {
   while i < file.items.count {
     match file.items[i].kind {
       case IExternType(decl) -> {
-        recordLocalExternMsil(cctx, filePkg, decl.name)
         // Guard against a duplicate key: a user file may declare the same
         // extern (e.g. `extern type TimeSpan = "System.TimeSpan"`) that the
         // stdlib kernel already registered into `externTypeNames` (which now
@@ -20346,7 +19763,6 @@ func scanExternTypesMsil(cctx: in CodegenCtx, file: in SourceFile): Unit {
             val item = items[j]
             val clrName = if baseNamespace.length > 0 { baseNamespace + "." + item.name } else { item.name }
             val aliasName = match item.asAlias { case Some(aliasName) -> aliasName; case _ -> item.name }
-            recordLocalExternMsil(cctx, filePkg, aliasName)
             if not cctx.externTypeNames.containsKey(aliasName) {
               cctx.externTypeNames.add(aliasName, clrName)
             }
@@ -20356,7 +19772,6 @@ func scanExternTypesMsil(cctx: in CodegenCtx, file: in SourceFile): Unit {
         case Some(ISSingle(item)) -> {
           val clrName = if baseNamespace.length > 0 { baseNamespace + "." + item.name } else { item.name }
           val aliasName = match item.asAlias { case Some(aliasName) -> aliasName; case _ -> item.name }
-          recordLocalExternMsil(cctx, filePkg, aliasName)
           if not cctx.externTypeNames.containsKey(aliasName) {
             cctx.externTypeNames.add(aliasName, clrName)
           }
@@ -20365,7 +19780,6 @@ func scanExternTypesMsil(cctx: in CodegenCtx, file: in SourceFile): Unit {
           val clrName = baseNamespace
           val typeName = imp.path.segments[imp.path.segments.count - 1]
           val aliasName = unwrapOr(imp.asAlias, typeName)
-          recordLocalExternMsil(cctx, filePkg, aliasName)
           if not cctx.externTypeNames.containsKey(aliasName) {
             cctx.externTypeNames.add(aliasName, clrName)
           }
@@ -20373,13 +19787,6 @@ func scanExternTypesMsil(cctx: in CodegenCtx, file: in SourceFile): Unit {
       }
     }
     k = k + 1
-  }
-}
-
-func recordLocalExternMsil(cctx: in CodegenCtx, pkg: in String, name: in String): Unit {
-  val key = pkg + "|" + name
-  if not cctx.pkgLocalExterns.containsKey(key) {
-    cctx.pkgLocalExterns.add(key, true)
   }
 }
 
@@ -23609,20 +23016,9 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
               initInsns = newList()
             )
           )
-          // Register inlined value so EPath emits ldc.i4 directly.  The
-          // package-qualified key makes same-package reads exact (#2627);
-          // the bare name stays as the cross-package fallback (first-wins).
+          // Register the inlined value under both package-qualified keys a
+          // read can use (#2627, #6296).
           addConstValueMsil(cctx, pkgName + "/" + decl.name, constVal, constLitTy)
-          addConstValueMsil(cctx, decl.name, constVal, constLitTy)
-          // Dot-qualified key (`Pkg.name`) so an explicitly QUALIFIED reference
-          // to this in-bundle literal const resolves — including a
-          // self-qualified read from inside `pkgName` itself (#6296).
-          // `tryQualifiedConstValueMsil` looks this key up via
-          // `joinSegsMsil(segs, ".")`; only the slash-separated key above
-          // (used by the bare-name `EPath` disambiguation path) and the
-          // unqualified bare key were registered before, so `Pkg.name` fell
-          // through to the generic fallback and silently read 0. Mirrors the
-          // restored-artifact dot-key convention (#6133) below.
           addConstValueMsil(cctx, pkgName + "." + decl.name, constVal, constLitTy)
         } else {
           // Non-Int constant (Float, String, …): initialise in .cctor.
@@ -23717,25 +23113,11 @@ pub func codegenMPackage(file0: in SourceFile, cctx: in CodegenCtx): MPackage {
         if not isAsyncLocalVal and initInsns.count == 1 {
           match initInsns[0] {
             case MLdcI4(v) -> {
-              // Guard with containsKey: same first-wins semantics as IConst above.
-              // Only suppress the .cctor when we successfully register the inline
-              // value; if the name is already taken, keep initInsns so the field
-              // receives its proper runtime initialization.  The package-
-              // qualified key makes same-package reads exact (#2627).
+              // Reads inline the value through these keys (#2627, #6296), so
+              // the field needs no .cctor initialiser.
               addConstValueMsil(cctx, pkgName + "/" + fieldName, v, valTy)
-              if ownsBareConstMsil(cctx, pkgName, fieldName) {
-                addConstValueMsil(cctx, fieldName, v, valTy)
-                sfInitInsns = newList()
-              }
-              // Dot-qualified key (`Pkg.name`) — see the matching IConst
-              // comment above (#6296): without this, a QUALIFIED reference to
-              // this in-bundle literal val (self-qualified or from another
-              // in-bundle package) never resolved even though the bare
-              // unqualified form already inlined correctly — either a silent
-              // 0/null read (before the T0115 fail-loud guard existed) or a
-              // T0115 compile-time abort (after it), instead of the correct
-              // inlined value.
               addConstValueMsil(cctx, pkgName + "." + fieldName, v, valTy)
+              sfInitInsns = newList()
             }
             case MLdNull -> {
               // Unit literal `()` → MLdNull: null is the .NET default for reference
@@ -24286,7 +23668,7 @@ func registerUnionCases(cctx: in CodegenCtx, packageName: in String, unionName: 
 
 // Register one type declaration of a restored package: allocates
 // the TypeRef row (cached in `ffiTypeRefs`), seeds the simple-name
-// lookup in `typeFqnByName`, and for unions, also seeds case names
+// lookup in `typeFqnCandidates`, and for unions, also seeds case names
 // in `unionCaseCtorByName` (multimap since #2899; same-named cases from
 // different unions are all stored and disambiguated at lookup sites via
 // `pickCaseFqnByScope` / `pickCaseFqnByScrutinee`).  Any other item is ignored.
@@ -25974,19 +25356,6 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
       continue
     }
     val asmRefRow = ensureAssemblyRefForArtifact(cctx, art.packageName)
-    // The restored package's own imports, so a monomorphized copy of one of
-    // its generic functions resolves bare callees in the package's scope
-    // (`originScopedFqnMsil`, D-progress-946).
-    if not cctx.pkgImports.containsKey(art.packageName) {
-      cctx.pkgImports.add(art.packageName, art.imports)
-    }
-    if not cctx.pkgWholeImports.containsKey(art.packageName) {
-      invalidateImportClosuresMsil(cctx)
-      cctx.pkgWholeImports.add(art.packageName, art.wholeImports)
-    }
-    if not cctx.pkgBareImports.containsKey(art.packageName) {
-      recordRestoredBareImportsMsil(cctx, art.packageName, art.wholeImports, art.selectedImports)
-    }
     // The package's extern types map the Lyric names in its signatures to CLR
     // types.  Without them a `pub func` that returns or takes one encodes it
     // as `object` in the consumer's MemberRef and fails to bind at run time
@@ -26100,18 +25469,9 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
   // const inlining emits `ldc.i4` with no cross-assembly ref — the reason
   // Std.* is skipped in passes 1/2 does not apply here).
   //
-  // Both a bare key (`name`) and a package-qualified key
-  // (`art.packageName + "." + name`) are registered, mirroring
-  // `staticValTokens`'s in-bundle qualified-key convention (#2627 /
-  // `cctx.staticValTokens.add(pkgName + "." + decl.name, fieldTok)` above).
-  // Before the qualified key existed here, a QUALIFIED reference to a
-  // restored literal-foldable val/const (`Pkg.NAME`, as opposed to a bare
-  // `NAME` after `import Pkg`) fell through `tryQualifiedStaticValNameMsil`
-  // (which only ever checked `staticValTokens`) all the way to the generic
-  // `EMember`/`EPath` field-access fallback and silently evaluated to
-  // `null` at runtime — the same silent-miscompile family as #6133/#5275,
-  // just for the sub-case where the value WOULD otherwise correctly inline
-  // through the bare-name path (#6133).
+  // Only the package-qualified key (`art.packageName + "." + name`) is
+  // registered: a read names its constant by the checker's symbol, and a
+  // qualified read (`Pkg.NAME`, #6133) by its path.
   var ac = 0
   while ac < cctx.restoredArtifacts.count {
     val art = cctx.restoredArtifacts[ac]
@@ -26120,9 +25480,6 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
       match art.source.items[ci].kind {
         case IConst(decl) -> {
           val cVal = foldConstInitToInt(cctx, art.packageName, decl.init)
-          if not cctx.constValues.containsKey(decl.name) {
-            cctx.constValues.add(decl.name, cVal)
-          }
           val cQualKey = art.packageName + "." + decl.name
           if not cctx.constValues.containsKey(cQualKey) {
             cctx.constValues.add(cQualKey, cVal)
@@ -26133,10 +25490,6 @@ pub func registerRestoredArtifactTokens(cctx: in CodegenCtx): Unit {
             registerRestoredRuntimeVal(cctx, art.packageName, name, decl)
           } else {
             val vVal = foldConstInitToInt(cctx, art.packageName, decl.init)
-            // A private value (read only by the package's carried code) binds by its qualified name alone.
-            if isSome(art.source.items[ci].visibility) and not cctx.constValues.containsKey(name) {
-              cctx.constValues.add(name, vVal)
-            }
             val vQualKey = art.packageName + "." + name
             if not cctx.constValues.containsKey(vQualKey) {
               cctx.constValues.add(vQualKey, vVal)
@@ -26224,8 +25577,6 @@ pub record StdlibPkg {
   reexports: List[String] = newList()
   /// The package's imports as declared, for its signature scope.
   importDecls: List[ImportDecl] = newList()
-  /// `<package>::<name>` for each name the package imports selectively.
-  selectedImports: List[String]
   /// Private (non-`pub`) generic funcs with a body, kept separate from
   /// `items` (whose pub-only filter `registerStdlibArtifactTokens` depends
   /// on for token registration) purely so `Msil.Bridge.collectStdlibGenericFuncs`
@@ -26274,21 +25625,6 @@ pub func registerStdlibArtifactTokens(cctx: in CodegenCtx, pkgs: in List[StdlibP
   while pia < pkgs.count {
     val pkg: StdlibPkg = pkgs[pia]
     val asmRefRow = ensureStdlibAssemblyRef(cctx, pkg.name)
-    // The package's own imports: the bare-name closure of a package that
-    // imports it whole reaches through them (docs/01 §9.2, `bareImportsOfMsil`).
-    if not cctx.pkgImports.containsKey(pkg.name) {
-      cctx.pkgImports.add(pkg.name, pkg.imports)
-    }
-    if not cctx.pkgWholeImports.containsKey(pkg.name) {
-      invalidateImportClosuresMsil(cctx)
-      cctx.pkgWholeImports.add(pkg.name, pkg.wholeImports)
-    }
-    // Its bare-name imports, so a specialised copy of one of its generics
-    // resolves bare calls as the checker did in the package (docs/01 §9.2,
-    // #7581): aliased imports never, the transitive tier last.
-    if not cctx.pkgBareImports.containsKey(pkg.name) {
-      recordRestoredBareImportsMsil(cctx, pkg.name, pkg.wholeImports, pkg.selectedImports)
-    }
     var iia = 0
     while iia < pkg.items.count {
       val it: Item = pkg.items[iia]
@@ -26353,10 +25689,7 @@ pub func registerStdlibArtifactTokens(cctx: in CodegenCtx, pkgs: in List[StdlibP
     pi2b = pi2b + 1
   }
   // Pass 2c: the stdlib's literal constants, inlined at every use (see
-  // `stdlibInlinableConstMsil`).  A qualified read (`Std.X.name`) uses the
-  // package-qualified key; a bare read resolves through the reader's
-  // imports (`constReadKeyMsil`).  The bare key is registered and claimed
-  // only when no package has it, as the last-resort fallback.
+  // `stdlibInlinableConstMsil`).
   var pi2c = 0
   while pi2c < pkgs.count {
     val pkg: StdlibPkg = pkgs[pi2c]
@@ -26365,10 +25698,6 @@ pub func registerStdlibArtifactTokens(cctx: in CodegenCtx, pkgs: in List[StdlibP
         case Some(c) -> {
           addConstValueMsil(cctx, pkg.name + "." + c.name, c.value, MInt)
           addConstValueMsil(cctx, pkg.name + "/" + c.name, c.value, MInt)
-          if not cctx.constValues.containsKey(c.name) and not cctx.constBareClaimed.containsKey(c.name) {
-            cctx.constBareClaimed.add(c.name, pkg.name)
-            addConstValueMsil(cctx, c.name, c.value, MInt)
-          }
         }
         case None -> ()
       }
@@ -26594,7 +25923,7 @@ func buildGenericCaseCtorTok(
 }
 
 // Register a type-shaped item from a stdlib package into `ffiTypeRefs`
-// and `typeFqnByName` so that generic return types in stdlib function
+// and `typeFqnCandidates` so that generic return types in stdlib function
 // signatures (e.g. `Option[Int]` for `Std.String.indexOf`) resolve to
 // a valid TypeRef coded index when building the MemberRef signature blob.
 // For union types, also registers TypeRef rows for each case class

@@ -3202,7 +3202,6 @@ func stdlibPackagesFromArtifacts(
         wholeImports = pipeRestoredWholeImportNames(art.source, art.wholeImports),
         importDecls = art.source.imports,
         reexports = pipeRestoredReexportNames(art.source, art.reexports),
-        selectedImports = pipeRestoredSelectedImportNames(art.source, art.selectedImports),
         privateGenericItems = noPrivate
       )
     )
@@ -3859,7 +3858,6 @@ pub func collectStdlibPackages(stdlibSources: in List[String]): List[StdlibPkg] 
         wholeImports = collectWholeImportNames(stdPrInv.imports),
         importDecls = stdPrInv.imports,
         reexports = collectReexportNames(stdPrInv.imports),
-        selectedImports = collectSelectedImportNames(stdPrInv.imports),
         privateGenericItems = privateGenericItems
       )
     )
