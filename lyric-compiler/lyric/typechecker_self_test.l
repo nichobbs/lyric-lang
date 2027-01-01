@@ -16724,3 +16724,17 @@ test "a check numbers its own input, so an unnumbered file gets the records keye
   }
   assertTrue(cr.symbols.exprTypes.count > 0, "expression types are recorded")
 }
+
+// A dependency's `import extern` names resolve in its signatures and `impl`s, as
+// its `extern type` items do (#10618).
+test "a dependency's import extern names resolve in its impl (#10618)" {
+  val packages: List[ImportedPackage] = newList()
+  packages.add(
+    depPackage(
+      "package Dep\nimport extern java.io.{File, FilenameFilter}\npub record OnlyTxt { n: Int }\nimpl FilenameFilter for OnlyTxt {\n  func accept(self: in OnlyTxt, dir: in File, name: in String): Bool = true\n}\n"
+    )
+  )
+  val src = "package App\nimport Dep\nfunc g(r: in OnlyTxt): Int = r.n\n"
+  val cr = checkWithImportedPackages(parse(src).file, packages)
+  assertFalse(hasDiagCode(cr, "T0211"), "the dependency surface resolves its extern imports")
+}

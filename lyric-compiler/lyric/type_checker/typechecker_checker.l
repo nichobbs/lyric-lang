@@ -7763,6 +7763,20 @@ func topLevelItemName(it: in Item): Option[String] {
 // Public (`pub use extern`) and private (`import extern`) imports are both
 // supported with correct visibility semantics.
 pub func registerExternalImports(tbl: in SymbolTable, diag: in List[Diagnostic], imports: in List[ImportDecl]): Unit {
+  registerExternalImportsFrom(tbl, diag, imports, "")
+}
+
+// `originPkg` is the dependency whose imports these are, or "" for the checked
+// file.  A dependency's bindings are symbols of that package: its signatures and
+// `impl`s resolve them (#10618), and the checked package, whose bare names come
+// from its own imports, does not see them.
+func registerExternalImportsFrom(
+  tbl: in SymbolTable,
+  diag: in List[Diagnostic],
+  imports: in List[ImportDecl],
+  originPkg: in String,
+): Unit {
+  val imported = originPkg.length > 0
   var i = 0
   while i < imports.count {
     val imp = imports[i]
@@ -7792,7 +7806,16 @@ pub func registerExternalImports(tbl: in SymbolTable, diag: in List[Diagnostic],
               span = imp.span
             )
             val vis = if imp.isPubUse { Some(value = VisPub(span = imp.span)) } else { None }
-            val _ = addSym(tbl, diag, false, "", symbolName, DKExternType(id = tid, decl = syntheticDecl), vis, imp.span)
+            val _ = addSym(
+              tbl,
+              diag,
+              imported,
+              originPkg,
+              symbolName,
+              DKExternType(id = tid, decl = syntheticDecl),
+              vis,
+              imp.span
+            )
             j = j + 1
           }
         }
@@ -7811,7 +7834,16 @@ pub func registerExternalImports(tbl: in SymbolTable, diag: in List[Diagnostic],
             span = imp.span
           )
           val vis = if imp.isPubUse { Some(value = VisPub(span = imp.span)) } else { None }
-          val _ = addSym(tbl, diag, false, "", symbolName, DKExternType(id = tid, decl = syntheticDecl), vis, imp.span)
+          val _ = addSym(
+            tbl,
+            diag,
+            imported,
+            originPkg,
+            symbolName,
+            DKExternType(id = tid, decl = syntheticDecl),
+            vis,
+            imp.span
+          )
         }
         case None -> {
           val externalFqn = dottedPackageName(imp.path)
@@ -7829,7 +7861,16 @@ pub func registerExternalImports(tbl: in SymbolTable, diag: in List[Diagnostic],
             span = imp.span
           )
           val vis = if imp.isPubUse { Some(value = VisPub(span = imp.span)) } else { None }
-          val _ = addSym(tbl, diag, false, "", symbolName, DKExternType(id = tid, decl = syntheticDecl), vis, imp.span)
+          val _ = addSym(
+            tbl,
+            diag,
+            imported,
+            originPkg,
+            symbolName,
+            DKExternType(id = tid, decl = syntheticDecl),
+            vis,
+            imp.span
+          )
         }
       }
     }
@@ -8234,6 +8275,7 @@ func checkWithImportedPackagesCore(
     symTableRegisterPackageImports(tbl, ip2.name, ip2.imports)
     val pkgDiag: List[Diagnostic] = newList()
     val ip2Items = itemsVisibleToImporter(importerStd, ip2)
+    registerExternalImportsFrom(tbl, pkgDiag, ip2.importDecls, ip2.name)
     addSigsFromItems(tbl, pkgDiag, sigs, ip2Items, true, ip2.name)
     registerImplsFromItems(tbl, newGenericContext(), pkgDiag, ip2Items)
     addMethodSigsFromItems(tbl, ip2Items, ip2.name)

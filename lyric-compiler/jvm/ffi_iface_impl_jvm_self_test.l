@@ -30,6 +30,7 @@ package Jvm.FfiIfaceImplJvmSelfTest
 
 import Std.Core
 import Std.Testing
+import extern java.io.{FilenameFilter as ImportedFilter, File as ImportedFile}
 
 extern type JFilenameFilter = "java.io.FilenameFilter"
 
@@ -70,6 +71,24 @@ test "second impl of the same extern interface resolves independently" {
   val dir = JFile.new(".")
   assertTrue(not f.accept(dir, "anything"), "RejectAllFilter always rejects")
   assertEqualInt(f.count, 0, "RejectAllFilter field still readable")
+}
+
+// The same interface and parameter type named through `import extern` (#10618).
+record OnlyTxtFilter {
+  count: Int
+}
+
+impl ImportedFilter for OnlyTxtFilter {
+  func accept(dir: in ImportedFile, name: in String): Bool {
+    name.endsWith(".txt")
+  }
+}
+
+test "impl of an interface named by import extern resolves (#10618)" {
+  val f = OnlyTxtFilter(count = 0)
+  val dir = ImportedFile.new(".")
+  assertTrue(f.accept(dir, "a.txt"), "a .txt name is accepted")
+  assertTrue(not f.accept(dir, "a.md"), "another name is rejected")
 }
 
 // A GENERIC extern interface erases its type parameter in the descriptor the
