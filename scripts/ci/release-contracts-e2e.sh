@@ -1063,7 +1063,7 @@ impl Lift for Shaft {
     level
   }
 
-  func join(self: in Shaft, other: in Lift): Int {
+  func join(self: in Shaft, other: in Shaft): Int {
     other.base()
   }
 }
