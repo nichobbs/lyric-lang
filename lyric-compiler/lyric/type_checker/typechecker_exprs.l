@@ -15457,7 +15457,7 @@ func recordLocalFuncType(tbl: in SymbolTable, init: in Expr, t: in Type): Unit {
 // locals), or its type is already closed.
 pub func registerOpenBindingSite(sc: in Scope, tbl: in SymbolTable, init: in Expr, initTy: in Type): Int {
   if isEvidenceFreeOpenInit(tbl, init, initTy) {
-    return addOpenBindingSite(tbl, init, unrefine(initTy), "")
+    return addOpenBindingSite(tbl, init, unrefine(initTy), 0)
   }
   val srcKey = openSiteOfExpr(sc, init)
   if srcKey != 0 {
@@ -15589,7 +15589,7 @@ func isStdMonadCaseCtor(tbl: in SymbolTable, fn: in Expr, t: in Type): Bool {
 // Register the open site of `init`, of the (unrefined) type `ty`, keyed by
 // its span, unless it is registered already; `parentKey` is the tuple site
 // owning it, or "".
-func addOpenBindingSite(tbl: in SymbolTable, init: in Expr, ty: in Type, parentKey: in String): Int {
+func addOpenBindingSite(tbl: in SymbolTable, init: in Expr, ty: in Type, parentKey: in Int): Int {
   val key = init.nodeId
   if key != 0 and not tbl.openBindingSites.containsKey(key) {
     tbl.openBindingSites.add(
@@ -21629,7 +21629,7 @@ func inferExprCore(
                   args,
                   argTypes,
                   ambiguousPick,
-                  e.span
+                  e.nodeId
                 )
                 recordMethodCalleeNode(tbl, e.nodeId, methodPick, rt3, memberName)
                 recordGenericIfaceResult(tbl, e.span, methodPick, rt3)
