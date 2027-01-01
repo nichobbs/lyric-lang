@@ -489,7 +489,7 @@ for kind in tir; do
 done
 # A pattern binding of type `Never` (`Err(..)?` or `None?` as a statement, a tuple element) reads nothing (D1196).
 check_fixture neverbind "7 of 7" 'err stopped\nok 1\nerr discarded\nok 2\nerr tuple\nok 5\nnone\nsome 3\n'
-# An instance of a generic function at extern types is found under the alias the program declares (D1098).
+# An instance of a generic function at extern types is lowered and linked (D1098).
 check_fixture externinst "3 of 3" '0\n'
 
 check_fixture externobject "2 of 2" '[]\n'
