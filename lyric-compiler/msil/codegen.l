@@ -15646,7 +15646,8 @@ func foldedInitMsil(cctx: in CodegenCtx, pkgName: in String, name: in String, e:
 }
 
 /// The `constValues` key of the module value that the initialiser of `name` in `pkgName` reads, "" when it is not such a read.  The typed IR
-/// names the value read by its symbol (`Package::name`), so the checker's name resolution is the only one.
+/// names the value read by its symbol (`Package::name`), so the checker's name resolution is the only one.  Only a bare read folds: a
+/// wrapped one (a widening, say) is computed by the value's initialiser.
 func readConstKeyMsil(cctx: in CodegenCtx, pkgName: in String, name: in String): String {
   match mapGet(cctx.tirUnits, pkgName) {
     case Some(unit) -> {
@@ -15668,7 +15669,7 @@ func readConstKeyMsil(cctx: in CodegenCtx, pkgName: in String, name: in String):
 }
 
 /// The key under which the constant with DefPath `key` (`Package::name`) is registered: `Package/name` for one of this build's, `Package.name`
-/// for a restored package's (D1136).
+/// for a restored package's (D1136).  A restored package registers no `/` key, so the probe cannot take one package's constant for another's.
 func constKeyOfDefPathMsil(cctx: in CodegenCtx, key: in String): String {
   val at = String.lastIndexOfRaw(key, "::")
   if at < 0 {
