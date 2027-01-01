@@ -2184,19 +2184,15 @@ func bufferPointerCallType(
   val got = inferExprExpected(sc, tbl, sigs, diag, argE, want)
   match got {
     case TyFunction(ps, ret, _) -> {
-      val siteKey = recordCopySiteKey(span)
-      if not tbl.bufferPointerSites.containsKey(siteKey) {
-        match typeExprForRefWithVars(tbl, ret, span) {
-          case Some(rte) -> tbl.bufferPointerSites.add(siteKey, rte)
-          case None -> diag.add(
-            errorDiagnostic(
-              "T0177",
-              name + ": the closure's result type " + renderType(ret) +
-                " cannot be written out here; return a scalar, a record or a buffer",
-              argE.span
-            )
+      if isNone(typeExprForRefWithVars(tbl, ret, span)) {
+        diag.add(
+          errorDiagnostic(
+            "T0177",
+            name + ": the closure's result type " + renderType(ret) +
+              " cannot be written out here; return a scalar, a record or a buffer",
+            argE.span
           )
-        }
+        )
       }
       if ps.count == 1 and not typeEquiv(ps[0], ptrTy) {
         diag.add(
