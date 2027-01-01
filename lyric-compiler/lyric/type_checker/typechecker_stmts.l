@@ -495,7 +495,16 @@ func checkStatementHere(
               )
             }
           }
-          case None -> checkRecordCompoundAssign(tbl, diag, op, target, targetType, valueType, stmt.nodeId, stmt.span)
+          case None -> checkRecordCompoundAssign(
+            tbl,
+            diag,
+            op,
+            target,
+            targetType,
+            valueType,
+            stmt.nodeId,
+            stmt.span
+          )
         }
       }
       // `x op= y` on a type parameter is `x = x op y`: it needs the bound

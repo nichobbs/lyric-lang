@@ -19124,7 +19124,10 @@ func recordBodyMethodCallRewrite(
   if tbl.byRefDotCallSites.containsKey(fn.nodeId) {
     tbl.byRefDotCallSites.remove(fn.nodeId)
   }
-  tbl.byRefDotCallSites.add(fn.nodeId, ByRefDotCall(name = member, receiverFirst = false, originPkg = "", asMethod = true))
+  tbl.byRefDotCallSites.add(
+    fn.nodeId,
+    ByRefDotCall(name = member, receiverFirst = false, originPkg = "", asMethod = true)
+  )
   val recvExpr = callArgExpr(args[0])
   val asMember = Expr(kind = EMember(receiver = recvExpr, memberName = member), span = fn.span)
   recordMethodCallArity(tbl, asMember, args.count - 1, sig.params.count - 1, false)
