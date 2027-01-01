@@ -99,6 +99,12 @@ and so on). A missing import is an error at `instantiate` that names every missi
 function, and the `.d.ts` types the `imports` option. `@wasmImport` outside a
 `--shape module` or `--shape component` build is `N0015`.
 
+A registry library can declare host imports too, and a `--shape module` build links it
+like any other: the library's imports reach the glue and `.d.ts`, and its `[npm]`
+packages install with yours (yours win; two libraries asking for different ranges of a
+package you do not declare is `B0087`). A `component` build cannot use a registry
+library yet (`B0086`).
+
 ### Host functions that return a promise
 
 Add `promise` to the annotation when the host function finishes later, as `fetch` does:

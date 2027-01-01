@@ -106,7 +106,8 @@ A library that supports native also publishes prebuilt satellites, one per tripl
 `[native] publish_triples`), and `lyric publish --verify` checks a published set. Building them needs a `clang` with each
 target's back end and `llvm-ar`, not the targets' SDKs; a triple that cannot be built fails the publish with `B0084`,
 which names it and shows the `publish_triples` line to set. A library with no `[package] targets` supports native, so
-one that cannot be built natively declares `targets` without `"native"`.
+one that cannot be built natively declares `targets` without `"native"`. A `wasm32-wasip1` satellite links into
+wasm32 executables and `--shape module` builds, not `--shape component` ones (`B0086`).
 
 `lyric publish` builds a `.nupkg` from your pre-built DLL and uploads it to NuGet. It writes a hand-authored `.nuspec` that attaches the DLL under `lib/net11.0/`, wires up the manifest metadata (`name`, `version`, `authors`, and so on), and forwards `[dependencies]` as `<dependency>` metadata so NuGet records the transitive dependency graph correctly. Those dependencies are pure package metadata — they are never restored at pack time — so publishing an interdependent set of libraries in a single run never blocks on NuGet.org indexing a sibling that was pushed moments earlier. The nuspec is packed via a minimal dependency-free `.csproj` whose implicit restore stays offline.
 

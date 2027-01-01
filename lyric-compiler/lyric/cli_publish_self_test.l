@@ -208,6 +208,12 @@ test "buildPublishNuspec: packs the payload DLL into lib/<tfm> and carries id/ve
   assertFalse(strContains(ns, "<dependencies>"), "no dependencies block when there are no deps")
 }
 
+test "buildPublishNuspec: a native-only package has no lib/ entry" {
+  val ns = Cli.buildPublishNuspec("Np.Host", "0.1.0", noAuthors(), "host imports", "MIT", None, "", "", "", "")
+  assertFalse(strContains(ns, "target=\"lib/"), "no lib/ file")
+  assertTrue(strContains(ns, "<id>Np.Host</id>"), "id present")
+}
+
 test "buildPublishNuspec: description falls back to the id when empty (NuGet requires one)" {
   val ns = Cli.buildPublishNuspec(
     "Lyric.Proto",

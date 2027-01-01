@@ -2308,7 +2308,21 @@ func restoreDependencies(
     return mavenRc
   }
 
-  val npmRc = restoreNpmPackages(manifest, mfDir)
+  // The restored native libraries' `[npm]` rows install with the project's own.
+  val npmManifest = match withSourceRegistryDeps(manifest, mfDir) {
+    case Ok(linked) -> match withLibraryNpm(manifest, linked) {
+      case Ok(m) -> m
+      case Err(why) -> {
+        printErr("restore: " + why)
+        return 1
+      }
+    }
+    case Err(why) -> {
+      printErr("restore: " + why)
+      return 1
+    }
+  }
+  val npmRc = restoreNpmPackages(npmManifest, mfDir)
   if npmRc != 0 {
     return npmRc
   }

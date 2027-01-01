@@ -126,12 +126,12 @@ rm "$work/path-app/lyric.lock"
 rm -rf "$work/path-app/bin"
 run_app "$work/path-app" 4 "path dependency, auto-restore"
 # A shaped build is refused, naming the library the dependency uses (#10640).
-if "$lyric_bin" build --manifest "$work/path-app/lyric.toml" --target native --triple wasm32-wasi --shape module \
+if "$lyric_bin" build --manifest "$work/path-app/lyric.toml" --target native --triple wasm32-wasi --shape component \
     --no-restore >"$work/shape.log" 2>&1; then
-  fail "a wasm32 module linked a published library" "$work/shape.log"
+  fail "a wasm32 component linked a published library" "$work/shape.log"
 fi
-grep -q "error\[B0086\]: a --shape module build cannot consume the published native library 'Tr.Lib'" "$work/shape.log" \
-  || fail "the module shape was refused for another reason" "$work/shape.log"
+grep -q "error\[B0086\]: a --shape component build cannot consume the published native library 'Tr.Lib'" "$work/shape.log" \
+  || fail "the component shape was refused for another reason" "$work/shape.log"
 
 # The same through a workspace member.
 ws="$work/ws"

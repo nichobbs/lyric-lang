@@ -57,6 +57,31 @@ test "a build record reads back as written" {
   }
 }
 
+test "host imports read back as written, and a malformed entry is refused" {
+  val imports: List[NativeWasmImport] = newList()
+  val names: List[String] = newList()
+  names.add("text")
+  names.add("n")
+  val kinds: List[String] = newList()
+  kinds.add("String")
+  kinds.add("Int")
+  imports.add(
+    NativeWasmImport(name = "shout", ret = "Task:String", paramNames = names, params = kinds, module = "npm:@scope/pkg")
+  )
+  imports.add(NativeWasmImport(name = "now", ret = "Long", paramNames = newList(), params = newList(), module = "env"))
+  val text = renderNativeRecord(sample().copy(wasmImports = imports))
+  match parseNativeRecord(text) {
+    case Ok(r) -> {
+      assertEqual(renderNativeRecord(r), text, "the text is unchanged")
+      assertEqual(r.wasmImports[0].module, "npm:@scope/pkg", "the module")
+      assertEqual(r.wasmImports[0].params[1], "Int", "the parameter kinds")
+      assertEqualInt(r.wasmImports[1].params.count, 0, "no parameters")
+    }
+    case Err(why) -> assertTrue(false, why)
+  }
+  assertTrue(isErr(parseNativeRecord(Str.replace(text, "shout|Task:String|", "shout|"))), "a malformed entry")
+}
+
 test "a record of another format, or with an unknown key, is refused" {
   val bad = Str.replace(renderNativeRecord(sample()), "format = 1", "format = 2")
   assertTrue(isErr(parseNativeRecord(bad)), "another format")

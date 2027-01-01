@@ -35,6 +35,17 @@ pub record NativeDeclRef {
   hash: String
 }
 
+/// A host import the library declares with `@wasmImport` (docs/35 §4): the name it is imported under, the kind of
+/// each parameter and of the result as `Lyric.WasmGlue` names them (a `promise` import's result is `Task:<kind>`), and
+/// its module.  Only a wasm32 library has any.
+pub record NativeWasmImport {
+  name: String
+  ret: String
+  paramNames: List[String]
+  params: List[String]
+  module: String
+}
+
 pub record NativeDependency {
   pkg: String
   /// The dependency's version when the library was compiled; "" when it declares none.
@@ -68,6 +79,8 @@ pub record NativeBuildRecord {
   /// The symbols the archive defines only as panicking stubs, each `symbol|reason`: a function of the standard
   /// library native cannot lower, or one that reaches such a function (docs/76 §7).
   unavailable: List[String] = newList()
+  /// The host imports the package declares, for the glue a `--shape module` consumer generates.
+  wasmImports: List[NativeWasmImport] = newList()
   /// A standard-library package whose interface cannot describe one of its generics (a `forall` contract, say): a
   /// program that imports it compiles the standard library from source.
   sourceOnly: Bool = false
@@ -131,6 +144,13 @@ pub func renderNativeRecord(r: in NativeBuildRecord): String {
   if r.unavailable.count > 0 {
     text = text + "unavailable = " + quotedList(r.unavailable) + "\n"
   }
+  if r.wasmImports.count > 0 {
+    val entries: List[String] = newList()
+    for w in r.wasmImports {
+      entries.add(wasmImportEntry(w))
+    }
+    text = text + "wasm_imports = " + quotedList(entries) + "\n"
+  }
   for d in r.dtors {
     text = text + "\n[[native_dtor]]\ntype = " + quoted(d.typeName) + "\nsymbol = " + quoted(d.symbol) + "\n"
   }
@@ -146,6 +166,48 @@ pub func renderNativeRecord(r: in NativeBuildRecord): String {
       "\n"
   }
   text
+}
+
+// `name|result|param:kind,...|module`; the module comes last since it may hold any character but a quote or backslash.
+func wasmImportEntry(w: in NativeWasmImport): String {
+  var params = ""
+  var i = 0
+  while i < w.params.count {
+    params = params + (if i > 0 { "," } else { "" }) + w.paramNames[i] + ":" + w.params[i]
+    i = i + 1
+  }
+  w.name + "|" + w.ret + "|" + params + "|" + w.module
+}
+
+func parseWasmImportEntry(entry: in String): Option[NativeWasmImport] {
+  val parts = Str.split(entry, "|")
+  if parts.length < 4 {
+    return None
+  }
+  var module = parts[3]
+  var k = 4
+  while k < parts.length {
+    module = module + "|" + parts[k]
+    k = k + 1
+  }
+  val paramNames: List[String] = newList()
+  val params: List[String] = newList()
+  if parts[2].length > 0 {
+    for p in Str.split(parts[2], ",") {
+      val pair = Str.split(p, ":")
+      if pair.length != 2 {
+        return None
+      }
+      paramNames.add(pair[0])
+      params.add(pair[1])
+    }
+  }
+  if parts[0].length == 0 or parts[1].length == 0 or module.length == 0 {
+    return None
+  }
+  Some(
+    value = NativeWasmImport(name = parts[0], ret = parts[1], paramNames = paramNames, params = params, module = module)
+  )
 }
 
 /// The quoted strings of `text` from `start`, which must be `[` ... `]`.
@@ -220,6 +282,7 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
   var linkLibs: List[String] = newList()
   var stdSymbols: List[String] = newList()
   var unavailable: List[String] = newList()
+  val wasmImports: List[NativeWasmImport] = newList()
   var imports: List[String] = newList()
   val dtors: List[NativeDtorEntry] = newList()
   val depends: List[NativeDependency] = newList()
@@ -306,6 +369,14 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
       stdSymbols = match parseList(value) { case Some(l) -> l; case None -> return Err(error = bad) }
     } else if key == "unavailable" {
       unavailable = match parseList(value) { case Some(l) -> l; case None -> return Err(error = bad) }
+    } else if key == "wasm_imports" {
+      val entries = match parseList(value) { case Some(l) -> l; case None -> return Err(error = bad) }
+      for e in entries {
+        match parseWasmImportEntry(e) {
+          case Some(w) -> wasmImports.add(w)
+          case None -> return Err(error = bad)
+        }
+      }
     } else if key == "link_libs" {
       linkLibs = match parseList(value) { case Some(l) -> l; case None -> return Err(error = bad) }
     } else {
@@ -335,6 +406,7 @@ pub func parseNativeRecord(text: in String): Result[NativeBuildRecord, String] {
       stdSymbols = stdSymbols,
       linkLibs = linkLibs,
       unavailable = unavailable,
+      wasmImports = wasmImports,
       dtors = dtors,
       depends = depends
     )
