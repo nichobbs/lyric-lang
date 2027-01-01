@@ -132,6 +132,30 @@ impl Ordered for Differ {
   }
 }
 
+// An inherited clause that reads a `Self` parameter reads it as the interface (#10393).
+interface Floored {
+  @pure
+  func base(self: in Self): Int
+
+  func join(self: in Self, other: in Self): Int
+    requires: other.base() > 0
+}
+
+record Shaft {
+  floor: Int
+}
+
+impl Floored for Shaft {
+  @pure
+  func base(self: in Shaft): Int {
+    self.floor
+  }
+
+  func join(self: in Shaft, other: in Shaft): Int {
+    other.floor
+  }
+}
+
 func areaOf(sh: in Shape, scale: in Int): Int {
   sh.area(scale)
 }
@@ -281,4 +305,10 @@ test "an impl may swap the interface's parameter names" {
   assertEqualInt(d.sub(5, 2), 3, "the interface's a >= b holds by position")
   assertPanics("the inherited clause reads the positional arguments", { -> val _ = d.sub(2, 5) })
   assertPanics("the impl's own clause reads its own names", { -> val _ = d.sub(5, -1) })
+}
+
+test "an inherited clause over a Self parameter is checked" {
+  val a = Shaft(floor = 1)
+  assertEqualInt(a.join(Shaft(floor = 2)), 2, "the other shaft's floor is above zero")
+  assertPanics("other.base() > 0 is violated", { -> val _ = a.join(Shaft(floor = 0)) })
 }

@@ -17,6 +17,7 @@ import Std.String as Str
 import Std.Environment as Environment
 import Lyric.Lexer
 import Lyric.ContractElaborator.{renamedClauseText}
+import Lyric.CallsiteExpand.{ifacePrePrefix, sourceClause}
 import Lyric.Symbols
 import Lyric.Parser
 import Lyric.Parser as Px
@@ -188,7 +189,8 @@ pub func declareLocal(env: in BuildEnv, name: in String, ty: in Ty, mutable: in 
 /// The text of a clause in a violation message: an inherited clause names the member's own parameters (D1032).
 func clauseText(env: in BuildEnv, fn: in FunctionDecl, x: in Expr, inherited: in Bool): String {
   if not inherited {
-    return Fmt.exprInline(0, x)
+    val written = if fn.name.startsWith(ifacePrePrefix) { sourceClause(x) } else { x }
+    return Fmt.exprInline(0, written)
   }
   val to: List[String] = newList()
   for p in fn.params {
@@ -276,7 +278,31 @@ func foreignLocal(
 /// parameters (slots) become the member's, quantifier variables take locals of the member's own, and every node takes
 /// an id of its own, as an inherited clause of the same file does (D1032).
 func placeForeignClause(env: in BuildEnv, params: in List[TParamDecl], x: in TExpr): TExpr {
-  placeClause(env.nextLocal, env.nextNode, params, x)
+  val placed = placeClause(env.nextLocal, env.nextNode, params, x)
+  // The clause was typed over the interface: a read of `self` or a `Self` parameter, which has the implementing type
+  // in the member, is the upcast to the interface (D1699).
+  val w = newWalker({ y: TExpr -> None }, { y: TExpr -> upcastParamRead(env, params, y) })
+  walkExpr(w, placed)
+}
+
+func upcastParamRead(env: in BuildEnv, params: in List[TParamDecl], e: in TExpr): TExpr {
+  match e.kind {
+    case XLocal(l) -> {
+      for p in params {
+        if p.local.id.id == l.id and not tyEq(p.local.ty, e.ty) {
+          match upcastKind(env, p.local.ty, e.ty) {
+            case Some(k) -> {
+              val inner = TExpr(id = freshNodeId(env), ty = p.local.ty, span = e.span, kind = XLocal(local = l))
+              return convertNode(env, inner, e.ty, k)
+            }
+            case None -> ()
+          }
+        }
+      }
+      e
+    }
+    case _ -> e
+  }
 }
 
 /// `placeForeignClause` drawing its made-up locals and nodes from the counters `nextLocal` and `nextNode`, so a clause can
@@ -4110,6 +4136,17 @@ func buildExprBody(env: in BuildEnv, e: in Expr): Option[TExpr] {
                 return Some(value = mkTExpr(e, ty, XConvert(kind = CvFromNever, inner = never)))
               }
               case _ -> ()
+            }
+            // An inherited interface clause reads a `Self` parameter at the interface, where the member's parameter
+            // has the implementing type: the read is the upcast (D1699).
+            if not tyEq(d.ty, ty) {
+              match upcastKind(env, d.ty, ty) {
+                case Some(k) -> {
+                  val inner = TExpr(id = freshNodeId(env), ty = d.ty, span = e.span, kind = XLocal(local = d.id))
+                  return Some(value = convertNode(env, inner, ty, k))
+                }
+                case None -> ()
+              }
             }
             // A local bound to a host result the checker leaves unchecked (`val v = m.computeIfAbsent(..)`,
             // the host's `Object`) is read at the type its context wants (docs/01 section 2.11): the read

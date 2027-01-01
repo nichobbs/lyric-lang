@@ -121,8 +121,28 @@ test "an interface method with requires: gets a precondition entry over the inte
   assertEqualInt(pre.params.count, 3, "the receiver, the argument and the call site")
   assertEqual(pre.params[2].name, siteParam, "the site is last")
   assertEqualInt(requiresCount(pre), 1, "the interface's clause")
-  for n in names(f) {
-    assertTrue(n != ifacePreName("Gauge", "twin"), "a method over `Self` keeps the in-callee check")
+  val twin = funcNamed(f, ifacePreName("Gauge", "twin"))
+  assertEqual(typeHead(twin.params[1].ty), "Gauge", "a `Self` parameter is typed as the interface")
+}
+
+func typeHead(te: in TypeExpr): String {
+  match te.kind {
+    case TRef(path) -> path.segments[0]
+    case _ -> ""
+  }
+}
+
+test "a bare sibling call in a clause becomes a call on the receiver" {
+  val f = expandOf(
+    "package P\n\npub interface Gauge {\n  @pure\n  func floor(self: in Self): Int\n\n" +
+      "  func set(self: in Self, level: in Int): Int\n    requires: level > floor()\n\n" +
+      "  func named(self: in Self, floor: in Int): Int\n    requires: floor > 0\n}\n"
+  )
+  assertEqualInt(requiresCount(funcNamed(f, ifacePreName("Gauge", "set"))), 1, "the clause is in the entry")
+  assertEqualInt(requiresCount(funcNamed(f, ifacePreName("Gauge", "named"))), 1, "a parameter shadows the method")
+  val res = check(f)
+  for d in res.diagnostics {
+    assertTrue(false, "unexpected: " + d.code + " " + d.message)
   }
 }
 
@@ -144,8 +164,8 @@ test "interface methods that cannot have an entry keep only the in-callee check"
   val f = expandOf(
     "package P\n\npub interface Gen[T] {\n  func set(self: in Self, level: in Int): Int\n    requires: level > 0\n}\n\n" +
       "pub interface Typed {\n  func put[U](self: in Self, v: in U, n: in Int): Int\n    requires: n > 0\n}\n\n" +
-      "pub interface Bare {\n  @pure\n  func floor(self: in Self): Int\n\n" +
-      "  func set(self: in Self, level: in Int): Int\n    requires: level > floor()\n}\n\n" +
+      "pub interface Shadowed {\n  @pure\n  func floor(self: in Self): Int\n\n" +
+      "  func set(self: in Self, level: in Int): Int\n    requires: forall (floor: Int) where floor == 0 implies level > floor()\n}\n\n" +
       "pub interface Impure {\n  func floor(self: in Self): Int\n\n" +
       "  func set(self: in Self, level: in Int): Int\n    requires: level > self.floor()\n}\n"
   )
