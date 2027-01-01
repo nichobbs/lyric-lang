@@ -3338,9 +3338,17 @@ pub func buildProjectFromManifest(
     val wsCtxOpt = Ws.findWorkspaceRoot(mfDir)
     val lockFile = lockFileOf(mfDir, wsCtxOpt)
     var satelliteLibs: List[NativeLibDecl] = newList()
-    if hasSatelliteDeps(manifest, lockFile) {
+    // A source dependency's published libraries link like the manifest's own.
+    val linked = match withSourceRegistryDeps(manifest, mfDir) {
+      case Ok(m) -> m
+      case Err(why) -> {
+        printErr(mfPath + ": " + why)
+        return 1
+      }
+    }
+    if hasSatelliteDeps(linked, lockFile) {
       if shapeArgBase(wasmShape).length > 0 {
-        printErr(mfPath + ": " + shapedSatelliteError(shapeArgBase(wasmShape), satelliteDepNames(manifest, lockFile)))
+        printErr(mfPath + ": " + shapedSatelliteError(shapeArgBase(wasmShape), satelliteDepNames(linked, lockFile)))
         return 1
       }
       val triple = if effTriple.length > 0 {
@@ -3362,7 +3370,7 @@ pub func buildProjectFromManifest(
         noDefaultFeatures = noDefaultFeatures,
         requirements = resolved.requirements
       )
-      val link = match prepareSatellites(manifest, lockFile, satelliteBuild) {
+      val link = match prepareSatellites(linked, lockFile, satelliteBuild) {
         case Ok(l) -> l
         case Err(why) -> {
           printErr(mfPath + ": " + why)

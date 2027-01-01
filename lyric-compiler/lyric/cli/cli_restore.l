@@ -1817,6 +1817,16 @@ func restoreDependencies(
     }
   }
 
+  // The published libraries a source dependency uses are restored like the manifest's own, since a native build
+  // links them (docs/76 §8.2).
+  val linked = match withSourceRegistryDeps(manifest, mfDir) {
+    case Ok(m) -> m
+    case Err(why) -> {
+      printErr("restore: " + why)
+      return 1
+    }
+  }
+
   // Find workspace context (if any) for resolving workspace/path deps.
   val wsCtx: Option[Ws.WorkspaceContext] = Ws.findWorkspaceRoot(mfDir)
 
@@ -1870,8 +1880,8 @@ func restoreDependencies(
     }
   }
   var di = 0
-  while di < manifest.deps.count {
-    val dep = manifest.deps[di]
+  while di < linked.deps.count {
+    val dep = linked.deps[di]
     di += 1
 
     match dep.source {
@@ -2009,8 +2019,8 @@ func restoreDependencies(
   val nugetCount = nugetEntries.count
   var registryCount = 0
   var ri = 0
-  while ri < manifest.deps.count {
-    match manifest.deps[ri].source {
+  while ri < linked.deps.count {
+    match linked.deps[ri].source {
       case Registry(_) -> {
         registryCount += 1
       }
@@ -2025,7 +2035,7 @@ func restoreDependencies(
       case Some(n) -> match n.target { case Some(t) -> t; case None -> DT.dotnetTfm() }
       case None -> DT.dotnetTfm()
     }
-    val csproj = buildRestoreCsproj(manifest, nugetEntries, target)
+    val csproj = buildRestoreCsproj(linked, nugetEntries, target)
     val tmpCsproj = Path.join(mfDir, pkgName + "-restore.csproj")
     match File.writeText(tmpCsproj, csproj) {
       case Err(e) -> {
@@ -2076,7 +2086,7 @@ func restoreDependencies(
 
   // The satellites of each native library (docs/76 §8.2): every published triple is recorded in the lock, and the
   // ones a native build of this project needs are downloaded and checked against the index.
-  match restoreSatellites(manifest, mfDir, pkgName, lf, restoreTarget, requestedTriple) {
+  match restoreSatellites(linked, mfDir, pkgName, lf, restoreTarget, requestedTriple) {
     case Ok(updated) -> {
       lf = updated
     }

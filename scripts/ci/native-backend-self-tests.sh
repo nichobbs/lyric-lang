@@ -297,6 +297,8 @@ LYRIC_BIN="$lyric_bin" bash scripts/ci/native-prebuilt-link-e2e.sh
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-prebuilt-panic-e2e.sh
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-library-set-e2e.sh
 LYRIC_BIN="$lyric_bin" bash scripts/ci/native-satellite-publish-e2e.sh
+# #10642: a published library reached through a path or workspace dependency.
+LYRIC_BIN="$lyric_bin" bash scripts/ci/native-satellite-transitive-e2e.sh
 # docs/76 N-P1: consumed from the interface and archive, with each refusal (B0067, B0069, I0013).
 LYRIC_BIN="$lyric_bin" bash scripts/ci/linkage-restored-e2e.sh native
 LYRIC_BIN="$lyric_bin" bash scripts/ci/private-helper-carry-e2e.sh native
