@@ -6675,7 +6675,7 @@ func noteFieldZeroDefaultOf(
     tbl,
     diag,
     declT,
-    recordCopySiteKey(fieldSpan),
+    0,
     fieldSpan,
     "field '" + typeName + "." + fieldName + "'"
   )

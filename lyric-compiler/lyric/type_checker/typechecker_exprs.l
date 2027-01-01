@@ -2630,6 +2630,7 @@ pub func recordRecordEq(
   lhs: in Type,
   rhs: in Type,
   negate: Bool,
+  node: in Int,
   span: in Span,
 ): Unit {
   if not typeEquiv(lhs, rhs) or not isStructuralEqRecord(tbl, lhs) {
@@ -2648,9 +2649,8 @@ pub func recordRecordEq(
       }
     )
     case Ok(site) -> {
-      val key = recordCopySiteKey(span)
-      if not tbl.recordEqSites.containsKey(key) {
-        tbl.recordEqSites.add(key, site)
+      if node != 0 and not tbl.recordEqSites.containsKey(node) {
+        tbl.recordEqSites.add(node, site)
       }
     }
   }
@@ -3070,9 +3070,9 @@ func inferBinop(
           )
         )
       }
-      recordRecordEq(tbl, diag, lhs, rhs, false, span)
+      recordRecordEq(tbl, diag, lhs, rhs, false, nodeId, span)
       recordArrayEq(tbl, diag, lhs, rhs, false, span)
-      recordWrapEq(tbl, diag, lhs, rhs, false, span)
+      recordWrapEq(tbl, diag, lhs, rhs, false, nodeId, span)
       TyPrim(pt = PtBool)
     }
     case BNeq -> {
@@ -3086,9 +3086,9 @@ func inferBinop(
           )
         )
       }
-      recordRecordEq(tbl, diag, lhs, rhs, true, span)
+      recordRecordEq(tbl, diag, lhs, rhs, true, nodeId, span)
       recordArrayEq(tbl, diag, lhs, rhs, true, span)
-      recordWrapEq(tbl, diag, lhs, rhs, true, span)
+      recordWrapEq(tbl, diag, lhs, rhs, true, nodeId, span)
       TyPrim(pt = PtBool)
     }
     case BLt -> {
@@ -11831,6 +11831,7 @@ func inferConstructionExpected(
       sym,
       fields,
       args,
+      nodeId,
       span,
       { name: String, declared: Type ->
         instantiatedFieldType(fieldNames, fieldTypes, gnames, gowners, targs, name, declared)
@@ -11921,7 +11922,7 @@ func inferConstructionExpected(
     }
     i = i + 1
   }
-  noteCtorZeroArgs(tbl, diag, sym, fields, args, span, { name: String, declared: Type -> declared })
+  noteCtorZeroArgs(tbl, diag, sym, fields, args, nodeId, span, { name: String, declared: Type -> declared })
   resultTy
 }
 
@@ -11937,6 +11938,7 @@ func noteCtorZeroArgs(
   sym: in Symbol,
   fields: in List[CtorField],
   args: in List[CallArg],
+  nodeId: in Int,
   span: in Span,
   fieldTypeAt: (String, Type) -> Type,
 ): Unit {
@@ -11950,7 +11952,7 @@ func noteCtorZeroArgs(
     }
   }
   val zsp = Span(startPos = span.startPos, endPos = span.startPos)
-  val zeros: List[CallArg] = newList()
+  val zeros: List[String] = newList()
   var fi = 0
   while fi < fields.count {
     val f = fields[fi]
@@ -11964,7 +11966,7 @@ func noteCtorZeroArgs(
     if f.zeroFill and not supplied {
       val fty = fieldTypeAt(f.name, f.ty)
       match zeroExprFor(tbl, fty, zsp, 0) {
-        case Some(z) -> zeros.add(CANamed(name = f.name, value = z, span = zsp))
+        case Some(_) -> zeros.add(f.name)
         case None -> diag.add(
           errorDiagnostic(
             "T0105",
@@ -11978,9 +11980,8 @@ func noteCtorZeroArgs(
     }
     fi = fi + 1
   }
-  val key = recordCopySiteKey(span)
-  if zeros.count > 0 and not tbl.arrayCtorZeroArgs.containsKey(key) {
-    tbl.arrayCtorZeroArgs.add(key, zeros)
+  if nodeId != 0 and zeros.count > 0 and not tbl.arrayCtorZeroArgs.containsKey(nodeId) {
+    tbl.arrayCtorZeroArgs.add(nodeId, zeros)
   }
 }
 
