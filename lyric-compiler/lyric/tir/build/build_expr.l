@@ -10375,7 +10375,7 @@ func buildBuiltinCall(
             // A `String.` member reads a host string as a `String`, as a call taking a `String` does (#10650).
             recvT = Some(
               value = if name.startsWith("String.") and hostStringReadAsString(r.ty, TPrim(kind = TPString)) {
-                mkTExpr(e, TPrim(kind = TPString), XConvert(kind = CvFromHost, inner = r))
+                convertNode(env, r, TPrim(kind = TPString), CvFromHost)
               } else {
                 r
               }
