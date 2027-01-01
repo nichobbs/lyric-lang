@@ -83,6 +83,8 @@ cat > "$ws/nlib/lyric.toml" <<'TOML'
 [package]
 name = "Acme.NLib"
 version = "0.1.0"
+# .NET only: its extern has no native counterpart, so it publishes no native satellites.
+targets = ["dotnet"]
 [project]
 name = "Acme.NLib"
 output = "single"

@@ -827,7 +827,7 @@ func cmdPublish(argv: in slice[String]): Int {
   // dependencies are pure metadata: pack copies them straight into the
   // package's own <dependencies> without ever contacting the feed, so
   // publishing an interdependent set in one run never blocks on indexing.
-  val satellites = if satellitesRequested(pkg) {
+  val satellites = if Mf.packageSupportsTarget(pkg, "native") {
     match packSatellites(manifest, mfPath, mfText, effectiveVersion, outDir) {
       case Ok(set) -> Some(value = set)
       case Err(why) -> {

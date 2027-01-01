@@ -80,7 +80,7 @@ pub func tally(items: in List[Int]): Tally {
 }
 LYRIC
   "$lyric_bin" build --manifest "$work/lib/lyric.toml" >"$work/build.log" 2>&1 || fail "the dotnet build failed" "$work/build.log"
-  LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$exchange/feed" \
+  "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$exchange/feed" \
     --api-key local -o "$work/out" >"$work/publish.log" 2>&1 || fail "the cross publish failed" "$work/publish.log"
   count="$(find "$exchange/feed" -iname 'cross.lib.lyric-native.*.nupkg' | wc -l | tr -d ' ')"
   [ "$count" = "4" ] || fail "the publish pushed $count satellites, not 4" "$work/publish.log"

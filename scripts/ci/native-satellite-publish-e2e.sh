@@ -4,7 +4,7 @@
 #
 #   LYRIC_BIN=<lyric> bash scripts/ci/native-satellite-publish-e2e.sh
 #
-# With the internal switch `LYRIC_NATIVE_SATELLITES=1` the publish pushes a satellite of the host triple holding the
+# Publishing a library that supports native pushes a satellite of the host triple holding the
 # debug and release archive sets and no `lib/`, then the main package with `lyric-native/satellites.toml`.  The
 # index's content hash is recomputed here from the satellite's own files.  An id that names a satellite is refused
 # (B0071).  A consumer's `lyric restore` records every satellite in lyric.lock, and a native one downloads and
@@ -99,7 +99,7 @@ fail() { # message, log
 # A file an earlier publish of the same version left behind must not be packed.
 mkdir -p "$work/lib/obj/lyric-native/0.1.0/lyric-native/debug"
 echo stale > "$work/lib/obj/lyric-native/0.1.0/lyric-native/debug/libGone.a"
-LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
+"$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
   --api-key local -o "$work/out" >"$work/publish.log" 2>&1 || fail "publish failed" "$work/publish.log"
 
 main="$(find "$work/out" -name 'Np.Pub.0.1.0.nupkg')"
@@ -127,7 +127,7 @@ grep -q 'B0083' "$work/partial.log" || fail "B0083 not reported" "$work/partial.
 cp "$work/lib/src/lib.l" "$work/lib.l.keep"
 printf '\npub func triple(n: in Int): Int {\n  n * 3\n}\n' >> "$work/lib/src/lib.l"
 mkdir "$work/other-feed"
-LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/other-feed" \
+"$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/other-feed" \
   --api-key local -o "$work/other-out" >"$work/other.log" 2>&1 || fail "publishing to the second feed failed" "$work/other.log"
 cp -r "$work/feed" "$work/mixed-feed"
 other="$(find "$work/other-feed" -iname 'np.pub.lyric-native.*.nupkg' | head -1)"
@@ -380,9 +380,13 @@ output_assembly = "$1.dll"
 
 [project.packages]
 "$1" = "src/lib.l"
+
+[native]
+# Np.Pub publishes this triple alone.
+publish_triples = ["$host"]
 TOML
   printf 'package %s\n\npub func zero(): Int {\n  0\n}\n' "$1" > "$dir/src/lib.l"
-  "$lyric_bin" restore --manifest "$dir/lyric.toml" --target dotnet >"$work/$1.log" 2>&1 \
+  "$lyric_bin" restore --manifest "$dir/lyric.toml" >"$work/$1.log" 2>&1 \
     && "$lyric_bin" build --manifest "$dir/lyric.toml" >>"$work/$1.log" 2>&1 \
     && "$lyric_bin" publish --manifest "$dir/lyric.toml" --registry "$work/feed" --api-key local >>"$work/$1.log" 2>&1 \
     || fail "publishing $1 failed" "$work/$1.log"
@@ -398,6 +402,8 @@ ask_dependent() { # id, what Np.Pub is asked for
 [package]
 name = "$1"
 version = "0.1.0"
+# .NET only: no native variant of Np.Pub is built with what these ask of it.
+targets = ["dotnet"]
 
 [dependencies]
 "Np.Pub" = { version = "0.1.0", $2 }
@@ -454,7 +460,7 @@ grep -qF "$expected" "$work/transitive/lyric.lock" \
 # A second version of Np.Pub, published with satellites of its own, and a library depending on it.
 manifest Np.Pub | sed 's/^version = "0.1.0"$/version = "0.2.0"/' > "$work/lib/lyric.toml"
 "$lyric_bin" build --manifest "$work/lib/lyric.toml" >"$work/build2.log" 2>&1 || fail "the 0.2.0 build failed" "$work/build2.log"
-LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
+"$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
   --api-key local >"$work/publish2.log" 2>&1 || fail "publishing 0.2.0 failed" "$work/publish2.log"
 publish_dependent Np.Other 0.2.0
 consumer '"Np.Mid" = "0.1.0"\n"Np.Other" = "0.1.0"\n'
@@ -481,7 +487,7 @@ pub func quadruple(n: in Int): Int {
 LYRIC
 "$lyric_bin" restore --manifest "$work/top/lyric.toml" >"$work/top.log" 2>&1 \
   && "$lyric_bin" build --manifest "$work/top/lyric.toml" >>"$work/top.log" 2>&1 \
-  && LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/top/lyric.toml" --registry "$work/feed" \
+  && "$lyric_bin" publish --manifest "$work/top/lyric.toml" --registry "$work/feed" \
     --api-key local >>"$work/top.log" 2>&1 || fail "publishing a library with a published dependency failed" "$work/top.log"
 cat > "$work/top-app/lyric.toml" <<'TOML'
 [package]
@@ -534,7 +540,7 @@ manifest Np.Part | sed 's/"Np.Pub"/"Np.Part"/' \
   | sed "s/^publish_triples = .*/publish_triples = [\"$host\", \"$second\"]/" > "$work/part/lyric.toml"
 printf 'package Np.Part\n\npub func one(): Int {\n  1\n}\n' > "$work/part/src/lib.l"
 "$lyric_bin" build --manifest "$work/part/lyric.toml" >"$work/part.log" 2>&1 \
-  && LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/part/lyric.toml" --registry "$work/feed" \
+  && "$lyric_bin" publish --manifest "$work/part/lyric.toml" --registry "$work/feed" \
     --api-key local >>"$work/part.log" 2>&1 || fail "publishing Np.Part failed" "$work/part.log"
 cp -r "$work/feed" "$work/part-feed"
 find "$work/part-feed" -iname "np.part.lyric-native.$second*" -type d -prune -exec rm -rf {} +
@@ -566,7 +572,7 @@ printf '[package]\nname = "Np.PartApp"\nversion = "0.1.0"\ntargets = ["dotnet"]\
   || fail "a restore of a dotnet-only project failed on a partial set" "$work/part-managed.log"
 export NUGET_PACKAGES="$kept_packages"
 
-tampered="$(find "$(satellite_dir)" -name 'libNp.Pub.a' | head -1)"
+tampered="$(find "$(satellite_dir)/0.1.0" -name 'libNp.Pub.a' | head -1)"
 printf 'x' >> "$tampered"
 if "$lyric_bin" restore --manifest "$work/app/lyric.toml" --target native --locked >"$work/tamper.log" 2>&1; then
   fail "a tampered satellite was accepted" "$work/tamper.log"
@@ -583,7 +589,7 @@ printf 'package Np.Libs\n\npub func one(): Int {\n  1\n}\n' > "$work/libs/src/li
 printf '!<arch>\n' > "$work/libs/vendor/libnpdep.a"
 : > "$work/libs/vendor/npdep.lib"
 "$lyric_bin" build --manifest "$work/libs/lyric.toml" >"$work/libs.log" 2>&1 \
-  && LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/libs/lyric.toml" --registry "$work/feed" \
+  && "$lyric_bin" publish --manifest "$work/libs/lyric.toml" --registry "$work/feed" \
     --api-key local >>"$work/libs.log" 2>&1 || fail "publishing Np.Libs failed" "$work/libs.log"
 cp "$work/app/nuget.config" "$work/libs-app/nuget.config"
 manifest Np.LibsApp | sed 's/"Np.Pub" = "src\/lib.l"/"Np.LibsApp" = "src\/main.l"/; s/^targets = .*/targets = ["native"]/' \
@@ -601,7 +607,7 @@ grep -q "native library 'npdep'" "$work/libs-app.log" || fail "the library's [na
 # A variant naming a feature the package does not declare is refused before anything is built.
 manifest Np.Pub > "$work/lib/lyric.toml"
 printf '\n[native.variants.bad]\nfeatures = ["nope"]\n' >> "$work/lib/lyric.toml"
-if LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
+if "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
     --api-key local >"$work/variant.log" 2>&1; then
   fail "a variant with an undeclared feature was accepted" "$work/variant.log"
 fi
@@ -614,7 +620,7 @@ if [ "$host" = x86_64-unknown-linux-gnu ]; then
   manifest Np.All | sed 's/"Np.Pub" = "src\/lib.l"/"Np.All" = "src\/lib.l"/; /^\[native\]$/,$d' > "$work/all/lyric.toml"
   printf 'package Np.All\n\npub func one(): Int {\n  1\n}\n' > "$work/all/src/lib.l"
   "$lyric_bin" build --manifest "$work/all/lyric.toml" >"$work/all.log" 2>&1 \
-    && LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/all/lyric.toml" --registry "$work/all-feed" \
+    && "$lyric_bin" publish --manifest "$work/all/lyric.toml" --registry "$work/all-feed" \
       --api-key local -o "$work/all-out" >>"$work/all.log" 2>&1 || fail "publishing every triple failed" "$work/all.log"
   mkdir "$work/all-main"
   unpack "$(find "$work/all-out" -name 'Np.All.0.1.0.nupkg')" "$work/all-main"
@@ -634,7 +640,7 @@ if [ "$host" = x86_64-unknown-linux-gnu ]; then
   printf '#!/bin/sh\ncase "$*" in *apple-darwin*) echo "no darwin back end" >&2; exit 1 ;; esac\nexec %s "$@"\n' \
     "$(command -v clang)" > "$work/no-darwin/clang"
   chmod +x "$work/no-darwin/clang"
-  if PATH="$work/no-darwin:$PATH" LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/all/lyric.toml" \
+  if PATH="$work/no-darwin:$PATH" "$lyric_bin" publish --manifest "$work/all/lyric.toml" \
       --registry "$work/none-feed" --api-key local -o "$work/none-out" >"$work/none.log" 2>&1; then
     fail "a publish with unbuildable triples succeeded" "$work/none.log"
   fi
@@ -648,7 +654,7 @@ if [ "$host" = x86_64-unknown-linux-gnu ]; then
 fi
 
 manifest Np.lyric-native.x > "$work/lib/lyric.toml"
-if LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
+if "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
     --api-key local >"$work/reserved.log" 2>&1; then
   fail "an id that names a satellite was accepted" "$work/reserved.log"
 fi

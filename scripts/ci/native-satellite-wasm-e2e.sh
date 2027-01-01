@@ -62,7 +62,7 @@ pub func describe(n: in Int): String {
 }
 LYRIC
 "$lyric_bin" build --manifest "$work/lib/lyric.toml" >"$work/build.log" 2>&1 || fail "the library build failed" "$work/build.log"
-LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
+"$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
   --api-key local >"$work/publish.log" 2>&1 || fail "publishing for wasm32 failed" "$work/publish.log"
 [ -n "$(find "$work/feed" -iname 'np.wasm.lyric-native.wasm32-wasip1.*.nupkg')" ] \
   || fail "no wasm32 satellite was pushed" "$work/publish.log"

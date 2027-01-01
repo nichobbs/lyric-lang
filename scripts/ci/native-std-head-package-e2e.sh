@@ -85,7 +85,7 @@ LYRIC
 # The library's native archives are built by publish (to a folder feed: nothing leaves the machine).
 mkdir "$work/feed"
 "$lyric_bin" build --manifest "$work/lib/lyric.toml" >"$work/lib.log" 2>&1 \
-  && LYRIC_NATIVE_SATELLITES=1 "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
+  && "$lyric_bin" publish --manifest "$work/lib/lyric.toml" --registry "$work/feed" \
     --api-key local -o "$work/out" >>"$work/lib.log" 2>&1 || fail "publishing the library failed" "$work/lib.log"
 "$lyric_bin" build --manifest "$work/app/lyric.toml" --target native >"$work/app.log" 2>&1 \
   || fail "the consumer did not build natively" "$work/app.log"
