@@ -1462,4 +1462,7 @@ grep -q 'N0007.*Int?.*#10629' "$work/ns.out" || {
 }
 echo "nullable scalar refusal: ok"
 
+# An aspect's `config` read from the environment (docs/26 section 8, D1695).
+LYRIC_BIN="$lyric_bin" bash scripts/ci/aspect-config-env.sh native
+
 echo "native-via-tir-e2e: ok"

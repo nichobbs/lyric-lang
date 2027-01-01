@@ -17,4 +17,14 @@ it.  Those blocks derive their variable names as `LYRIC_ASPECT_<NAME>_<FIELD>`
 and otherwise behave as any `config` block.  Other fields keep their written
 value; one with neither stays A0044.
 
+A field with no default whose variable is unset follows the `config` block rule
+(docs/25, which docs/26 section 8 defers to): startup fails naming the field and
+the variable.  A `from` instance reads its own name's variables, with its
+overrides as the defaults.
+
+A field with no default whose variable is unset follows the `config` block rule
+(docs/25, which docs/26 section 8 defers to): startup fails naming the field and
+the variable.  A `from` instance reads its own name's variables, with its
+overrides as the defaults.
+
 `call.caller` is still not captured.
