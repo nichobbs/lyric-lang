@@ -275,9 +275,8 @@ pub record MiddleEndOptions {
   /// unknown names.
   nativeIntrinsics: Bool = false
   /// Whether `array[N, T]` is a `List[T]` on this target (dotnet and the
-  /// JVM): `Lyric.ContractElaborator.lowerArraysToLists` gives it that
-  /// representation after the array operations are lowered (D167).  Native
-  /// lowers the array types itself.
+  /// JVM): `lowerArraysToLists` gives its type expressions that
+  /// representation (D167).  Native lowers the array types itself.
   arraysAsLists: Bool = false
   /// With `arraysAsLists`, keep an `array[N, T]` of a primitive element
   /// (`primitiveArrayElement`) an array, with its fill, copy and literal
@@ -4570,124 +4569,10 @@ func finishMono(file: in SourceFile, opts: in MiddleEndOptions): SourceFile {
   }
 }
 
-/// `array[N, T]` as a `List[T]` (D167): the fill and copy intrinsics become
-/// loops and every remaining `array[N, T]` type expression becomes `List[T]`.
+/// `array[N, T]` as a `List[T]` (D167): every remaining `array[N, T]` type
+/// expression becomes `List[T]`.
 func lowerArraysToLists(file: in SourceFile, primitiveArrays: in Bool): SourceFile {
-  rewriteTypesInFile(arraysAsListsRewrite(primitiveArrays), lowerArrayIntrinsicsToLists(file, primitiveArrays))
-}
-
-/// The `array[N, T]` operations (D167) a re-checked specialisation records
-/// that its generic body, checked over `T`, could not: the sites to lower on
-/// the specialised function's own body.
-pub record SpecArraySites {
-  arrays: ArraySites
-  arrayEq: Map[String, ArrayEqSite]
-  recordEq: Map[String, RecordEqSite]
-  wrapEq: Map[String, WrapEqSite]
-  /// The resolved lengths of the function's `array[N, T]` type expressions
-  /// whose `N` is not a literal.
-  lens: Map[String, Int]
-  /// Each construction of a value-generic record with the lengths it binds
-  /// (D169): a generic from another package reaches this file with none of
-  /// its constructions marked.
-  valueCtors: Map[String, List[TypeArg]]
-  /// Each construction of a case of a union with value generic parameters,
-  /// for a target with one union per length (#8149).
-  valueUnionCtors: Map[String, ValueUnionCtorSite]
-  /// The stringified operands of a structured type the specialised body holds
-  /// (D282), which its generic body, checked over a type parameter, could not
-  /// record, and the functions rendering them.
-  show: Map[String, String]
-  showHelpers: List[FunctionDecl]
-}
-
-func specArraySitesNonEmpty(sa: in SpecArraySites): Bool {
-  sa.arrays.index.count > 0 or sa.arrays.len.count > 0 or sa.arrays.slice.count > 0 or sa.arrays.forIter.count > 0 or
-    sa.arrays.copy.count > 0 or
-    sa.arrays.zero.count > 0 or
-    sa.arrays.literal.count > 0 or
-    sa.arrays.pointerClosures.count > 0 or
-    sa.arrayEq.count > 0 or
-    sa.recordEq.count > 0 or
-    sa.wrapEq.count > 0 or
-    sa.lens.count > 0 or
-    sa.valueCtors.count > 0 or
-    sa.valueUnionCtors.count > 0 or
-    sa.show.count > 0
-}
-
-func specArraySitesOf(
-  syms: in SymbolTable,
-  prior: in Option[SymbolTable],
-  lo: in Int,
-  hi: in Int,
-  fnLo: in Int,
-  fnHi: in Int,
-): SpecArraySites {
-  val none = newSymbolTable()
-  val p = match prior { case Some(t) -> t; case None -> none }
-  val usePrior = match prior { case Some(_) -> true; case None -> false }
-  SpecArraySites(
-    arrays = ArraySites(
-      index = siteSlice(syms.arrayIndexSites, p.arrayIndexSites, usePrior, lo, hi),
-      len = siteSlice(syms.arrayLenSites, p.arrayLenSites, usePrior, lo, hi),
-      slice = siteSlice(syms.arraySliceSites, p.arraySliceSites, usePrior, lo, hi),
-      forIter = siteSlice(syms.arrayForSites, p.arrayForSites, usePrior, lo, hi),
-      copy = siteSlice(syms.arrayCopySites, p.arrayCopySites, usePrior, lo, hi),
-      zero = siteSlice(syms.arrayZeroSites, p.arrayZeroSites, usePrior, lo, hi),
-      ctorZero = siteSlice(syms.arrayCtorZeroArgs, p.arrayCtorZeroArgs, usePrior, lo, hi),
-      literal = siteSlice(syms.arrayLiteralSites, p.arrayLiteralSites, usePrior, lo, hi),
-      pointerClosures = siteSlice(syms.bufferPointerSites, p.bufferPointerSites, usePrior, lo, hi)
-    ),
-    arrayEq = siteSlice(syms.arrayEqSites, p.arrayEqSites, usePrior, lo, hi),
-    recordEq = siteSlice(syms.recordEqSites, p.recordEqSites, usePrior, lo, hi),
-    wrapEq = siteSlice(syms.wrapEqSites, p.wrapEqSites, usePrior, lo, hi),
-    lens = siteSlice(syms.arrayTypeLens, p.arrayTypeLens, usePrior, fnLo, fnHi),
-    valueCtors = siteSlice(syms.valueRecordCtorSites, p.valueRecordCtorSites, usePrior, lo, hi),
-    valueUnionCtors = siteSlice(syms.valueUnionCtorSites, p.valueUnionCtorSites, usePrior, lo, hi),
-    show = siteSlice(syms.showSites, p.showSites, usePrior, lo, hi),
-    showHelpers = syms.showHelpers
-  )
-}
-
-// The entries of `m` whose span starts in `lo ..< hi`, less those `prior`
-// holds when `usePrior`.
-func siteSlice[V](
-  m: in Map[String, V], prior: in Map[String, V], usePrior: in Bool, lo: in Int, hi: in Int
-): Map[String, V] {
-  val picked: Map[String, V] = newMap()
-  for k in mapKeys(m) {
-    val st = siteKeyStart(k)
-    if st >= lo and st < hi and not (usePrior and prior.containsKey(k)) {
-      match mapGet(m, k) {
-        case Some(v) -> picked.add(k, v)
-        case None -> ()
-      }
-    }
-  }
-  picked
-}
-
-// The start offset of a `recordCopySiteKey` (`"<start>:<end>"`).
-func siteKeyStart(key: in String): Int {
-  var n = 0
-  var i = 0
-  while i < key.length {
-    val ch = Str.substring(key, i, 1)
-    if ch == ":" {
-      return n
-    }
-    match Str.indexOf("0123456789", ch) {
-      case Some(d) -> {
-        n = n * 10 + d
-      }
-      case None -> {
-        return n
-      }
-    }
-    i = i + 1
-  }
-  n
+  rewriteTypesInFile(arraysAsListsRewrite(primitiveArrays), file)
 }
 
 // `file` with each `array[N, T]` type expression whose length the checker
@@ -5339,25 +5224,21 @@ func specialiseValueRecords(
   renamed.copy(items = items)
 }
 
-// Lowers the array operations in each specialised record's methods (D169).
-// A method of a value-generic record is checked once with its lengths
-// symbolic, which records no array operation; each specialisation is
-// checked again from the record's source with its lengths bound, as a
-// value-generic function's specialisation is (`recheckSpecRound`), and its
-// operations are lowered in the monomorphised record.
-func lowerValueRecordSpecs(
-  file: in SourceFile,
+// Type checks each specialised record's methods with its lengths bound (D169,
+// M0007).  A method of a value-generic record is checked once with its lengths
+// symbolic, which cannot see what only a length decides, so each specialisation
+// is checked again from the record's source.  The typed IR lowers the bodies.
+func checkValueRecordSpecs(
   file0: in SourceFile,
   specs: in List[ValueRecordSpec],
   constArgs: in Map[String, Int],
   importedPkgs: in List[ImportedPackage],
-  known: in SymbolTable,
   opts: in MiddleEndOptions,
   diags: in List[Diagnostic],
   protectedOnly: in Bool,
-): SourceFile {
+): Unit {
   if specs.count == 0 {
-    return file
+    return
   }
   val rawDecls: Map[String, Item] = newMap()
   for it in file0.items {
@@ -5392,7 +5273,7 @@ func lowerValueRecordSpecs(
   }
   // One check per round: a round holds at most one specialisation of each
   // record, since those share the record's source spans, so every round
-  // attributes each diagnostic and array site to one specialisation.  The
+  // attributes each diagnostic to one specialisation.  The
   // file's own items are signatures in every round, built once.
   val baseItems: List[Item] = newList()
   for it in file0.items {
@@ -5405,7 +5286,6 @@ func lowerValueRecordSpecs(
       case None -> ()
     }
   }
-  val specArrays: Map[String, SpecArraySites] = newMap()
   var pending: List[ValueRecordSpec] = newList()
   for vs in specs {
     if rawSpecItems.containsKey(vs.spec) {
@@ -5464,45 +5344,12 @@ func lowerValueRecordSpecs(
                 rawSpecItem.span
               )
             )
-          } else {
-            val sa = specArraySitesOf(res.symbols, Some(value = known), lo, hi, lo, hi)
-            if specArraySitesNonEmpty(sa) {
-              specArrays.add(vs.spec, sa)
-            }
           }
         }
         case None -> ()
       }
     }
   }
-  if specArrays.count == 0 {
-    return file
-  }
-  val items: List[Item] = newList()
-  for it in file.items {
-    val name = match it.kind {
-      case IRecord(d) -> d.name
-      case IExposedRec(d) -> d.name
-      case IProtected(d) -> d.name
-      case _ -> ""
-    }
-    match mapGet(specArrays, name) {
-      case Some(sa) -> {
-        val arraySites = (if opts.primitiveArrays { sa.arrays } else { sa.arrays.copy(literal = newMap()) }).copy(
-          bufferHandles = opts.arraysAsLists
-        )
-        val lowered = lowerArrays(
-          lowerRecordEq(withArrayLens(oneItemFile(file, it), sa.lens), sa.recordEq, sa.arrayEq, sa.wrapEq),
-          arraySites
-        )
-        for li in lowered.items {
-          items.add(li)
-        }
-      }
-      case None -> items.add(it)
-    }
-  }
-  file.copy(items = items)
 }
 
 // On a target whose `array[N, T]` carries no length (dotnet and the JVM),
@@ -5572,8 +5419,8 @@ func withoutValueGenerics(g: in Option[GenericParams]): Option[GenericParams] {
 }
 
 // Specialises the value-generic records in the monomorphised `file` and
-// lowers the array operations in their methods (D169).  `None` when a
-// specialisation does not type-check.
+// checks their methods per length (D169).  `None` when a specialisation does
+// not type-check.
 func finishValueRecords(
   file: in SourceFile,
   file0: in SourceFile,
@@ -5595,21 +5442,11 @@ func finishValueRecords(
     protectedOnly
   )
   val diags: List[Diagnostic] = newList()
-  val lowered = lowerValueRecordSpecs(
-    specialised,
-    file0,
-    specs,
-    tcRes.symbols.valueTypeArgSites,
-    importedPkgs,
-    tcRes.symbols,
-    opts,
-    diags,
-    protectedOnly
-  )
+  checkValueRecordSpecs(file0, specs, tcRes.symbols.valueTypeArgSites, importedPkgs, opts, diags, protectedOnly)
   if gateTo(opts.sink, opts.pkgLabel, opts.filePaths, diags) {
     return None
   }
-  Some(value = lowered)
+  Some(value = specialised)
 }
 
 func funcItem(fd: in FunctionDecl): Item {

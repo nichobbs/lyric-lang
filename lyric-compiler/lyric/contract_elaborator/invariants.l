@@ -581,3 +581,8 @@ func boundaryExitChecks(
   }
   acc
 }
+
+func typedLocal(name: in String, ty: in Option[TypeExpr], init: in Expr, sp: in Span): Statement {
+  val pat = Pattern(kind = PBinding(name = name, inner = None), span = sp)
+  mkStmt(SLocal(binding = LBVal(pat = pat, ty = ty, init = init)), sp)
+}

@@ -5,9 +5,8 @@
 //! such a record is compared by its fields, a distinct type by its
 //! underlying value, and every other field with that type's own `==`.  A
 //! record with a `var` field that does not derive `Equals` keeps identity.
-//! The checker records each such operator and
-//! `Lyric.ContractElaborator.lowerRecordEq` rewrites it before any backend
-//! runs, so these cases pin the same behaviour on every target.
+//! The checker records each such operator and the typed IR builder lowers it,
+//! so these cases pin the same behaviour on every target.
 //!
 //!   lyric test --target dotnet lyric-compiler/lyric/record_eq_self_test.l
 //!   lyric test --target jvm    lyric-compiler/lyric/record_eq_self_test.l

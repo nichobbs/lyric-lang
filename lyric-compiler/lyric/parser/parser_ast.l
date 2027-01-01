@@ -1687,54 +1687,16 @@ pub record ArrayEqSite {
   negate: Bool
 }
 
-/// An access `a[i]` on an `array[len, T]` (D167).  `elide` is set when the
-/// index's type proves it lies in `0 ..< len`, so no bounds check is needed;
-/// `unwrap` when the index is a distinct type read through `.value`, `wide`
-/// when the integer is not an `Int` (range checked as a `Long`, then narrowed).
-pub record ArrayIndexSite {
-  len: Int
-  elide: Bool
-  unwrap: Bool
-  wide: Bool
-  /// The element type of a `buffer[T]` receiver, spelled for the lowering that
-  /// binds a value to be stored before the write (docs/67 §4.4); `None` for an
-  /// array and where the type cannot be spelled.
-  elem: Option[TypeExpr] = None
-}
-
-/// The intrinsics `Lyric.TypeChecker` and `Lyric.ContractElaborator.lowerArrays`
-/// spell array operations with (D167):
-///
-/// - `__lyric_array_fill[array[N, T]](z)` builds an `array[N, T]` of `N`
-///   fresh evaluations of `z`;
-/// - `__lyric_array_copy[array[N, T]](a)` is a copy of `a`, elements that are
-///   arrays copied in turn;
-/// - `a[__lyric_unchecked(i)]` is an access whose bounds the lowering has
-///   already checked (or proven), so the backend emits no check of its own.
+/// The intrinsic `Lyric.TypeChecker` spells the zero value of an
+/// `array[N, T]` with (D167): `__lyric_array_fill[array[N, T]](z)` is `N`
+/// fresh evaluations of `z`.
 pub func arrayFillIntrinsic(): String = "__lyric_array_fill"
-
-pub func arrayCopyIntrinsic(): String = "__lyric_array_copy"
 
 /// The members `Std.Buffer` uses to move between a buffer and the `List` that
 /// represents it on a managed target (D185); lowered to the identity.
 pub func bufferAsListMember(): String = "__lyric_buffer_as_list"
 
 pub func bufferFromListMember(): String = "__lyric_buffer_from_list"
-
-/// `__lyric_buffer_items_copy[buffer[T]](items)` is a deep copy of a buffer
-/// handle's storage, spelled by the write lowering and expanded to loops once
-/// the backend's array representation is known.
-pub func bufferItemsCopyIntrinsic(): String = "__lyric_buffer_items_copy"
-
-/// `__lyric_buffer_unique(b)`: the buffer a write to the place `b` may modify
-/// (the native backend's copy-on-write step, docs/67 §4.4).
-pub func bufferUniqueIntrinsic(): String = "__lyric_buffer_unique"
-
-pub func arrayUncheckedIntrinsic(): String = "__lyric_unchecked"
-
-/// The intrinsic a backend with typed primitive arrays builds a bracket
-/// literal of an `array[N, T]` with: `__lyric_array_of[array[N, T]](e0, ...)`.
-pub func arrayOfIntrinsic(): String = "__lyric_array_of"
 
 /// Whether `te`, the element type of an `array[N, T]`, is one a JVM array
 /// holds unboxed: `Int`, `Long`, `Float`, `Double`, `Byte`, `Bool`, `Char`,
@@ -1764,8 +1726,8 @@ pub func valueRecordSpecName(name: in String, lengths: in List[Int]): String {
   s
 }
 
-/// An `array[len, T]` operand whose spelled type the array lowering needs
-/// (a `for` iterable, a `.toSlice()` receiver, a copied place read).
+/// An `array[len, T]` operand with its spelled type: a copied place read
+/// (`SymbolTable.arrayCopySites`, D167).
 pub record ArraySite {
   len: Int
   arrayType: Option[TypeExpr]

@@ -12471,37 +12471,6 @@ test "an array has no members but length and toSlice (T0113)" {
   assertEqualInt(countDiagCode(parseCheck(field), "T0113"), 1, "a field")
 }
 
-test "the index sites record which accesses need no bounds check" {
-  val src = "package P\ntype Slot = Int range 0 ..= 3\ntype Wide = Int range 0 ..= 9\nfunc f(a: in array[4, Int], s: in Slot, w: in Wide, i: in Int, r: in Int range 1 ..< 3): Int {\n  a[s] + a[w] + a[i] + a[r] + a[2] + a[4]\n}\n"
-  val cr = parseCheck(src)
-  assertEqualInt(diagCount(cr), 0, "clean (" + diagCodesOf(cr) + ")")
-  var elided = 0
-  var checked = 0
-  var unwrapped = 0
-  for k in mapKeys(cr.symbols.arrayIndexSites) {
-    match mapGet(cr.symbols.arrayIndexSites, k) {
-      case Some(site) -> {
-        if site.elide {
-          elided = elided + 1
-        } else {
-          checked = checked + 1
-        }
-        if site.unwrap {
-          unwrapped = unwrapped + 1
-        }
-      }
-      case None -> ()
-    }
-  }
-  assertEqualInt(
-    elided,
-    2,
-    "Slot and the literal 2 are proven; an inline range is not enforced on every path, so it is checked"
-  )
-  assertEqualInt(checked, 4, "Wide, Int, the inline range and the literal 4 are checked")
-  assertEqualInt(unwrapped, 2, "both named range subtypes are read through .value")
-}
-
 test "== on arrays compares element by element and rejects function elements (T0153)" {
   val ok = "package P\nfunc f(a: in array[2, Int], b: in array[2, Int]): Bool { a == b and a != b }\n"
   assertEqualInt(diagCount(parseCheck(ok)), 0, "clean (" + diagCodesOf(parseCheck(ok)) + ")")
@@ -12537,22 +12506,6 @@ test "a type with an array field derives no equals, hash, show or ordering (T015
   assertEqualInt(countDiagCode(parseCheck(viaTuple), "T0159"), 1, "an array inside a tuple")
   val viaAlias = "package P\nalias Row = array[2, Int]\n@derive(Equals)\nrecord R { a: Row }\n"
   assertEqualInt(countDiagCode(parseCheck(viaAlias), "T0159"), 1, "an array behind an alias")
-}
-
-test "a ULong range reaching 2^64 - 1 is not a bounds-check proof" {
-  val src = "package P\ntype Big = ULong range 0 ..= 18446744073709551615u64\ntype Small = ULong range 0 ..= 3u64\nfunc f(a: in array[4, Int], b: in Big, s: in Small): Int {\n  a[b] + a[s]\n}\n"
-  val cr = parseCheck(src)
-  assertEqualInt(diagCount(cr), 0, "clean (" + diagCodesOf(cr) + ")")
-  var elided = 0
-  var checked = 0
-  for k in mapKeys(cr.symbols.arrayIndexSites) {
-    match mapGet(cr.symbols.arrayIndexSites, k) {
-      case Some(site) -> if site.elide { elided = elided + 1 } else { checked = checked + 1 }
-      case None -> ()
-    }
-  }
-  assertEqualInt(elided, 1, "only the range that fits the array")
-  assertEqualInt(checked, 1, "the full ULong range is checked")
 }
 
 test "a zero value is not built for a record with an invariant (T0156)" {
