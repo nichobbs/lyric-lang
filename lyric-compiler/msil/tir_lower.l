@@ -11748,6 +11748,18 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, typeArgs: in List[Ty
     fail(c, "a read of a generic module value")
     return
   }
+  // `()` needs no storage: a read of a `Unit` module value pushes nothing, as the literal does (#10670).  A value that
+  // has a static field is still read, so the class that initialises it runs, and the read is dropped.
+  if isUnitTy(e.ty) {
+    match c.env.externOf(sym.id) {
+      case ExGlobal(_, inl, tok, _) -> if not inl {
+        emit(c, MLdsfld(fieldToken = tok))
+        emit(c, MPop)
+      }
+      case _ -> ()
+    }
+    return
+  }
   val want = match msilTyOf(c.env, e.ty) {
     case Some(t) -> t
     case None -> {

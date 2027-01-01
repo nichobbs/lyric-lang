@@ -302,3 +302,18 @@ test "a Unit value renders as ()" {
   assertTrue(toString(xs[0]) == "()", "an element read back from a List")
   assertTrue("${idg(())}" == "()", "interpolation of a generic result at T = Unit")
 }
+
+// -- module-level Unit values (#10670) -----------------------------------------
+val unitLiteral: Unit = ()
+val unitAlias: Unit = unitLiteral
+val unitCalled: Unit = effect()
+val unitFromCalled: Unit = unitCalled
+
+test "a module Unit value can be read, copied and passed" {
+  val x = unitAlias
+  val y = unitFromCalled
+  assertTrue(takesUnit(unitLiteral) == 2, "a literal module value as an argument")
+  assertTrue(takesUnit(x) == 2, "a value copied from another")
+  assertTrue(takesUnit(y) == 2, "a value initialised by a call")
+  assertTrue(toString(unitFromCalled) == "()", "rendered as ()")
+}

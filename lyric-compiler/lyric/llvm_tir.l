@@ -3077,6 +3077,13 @@ func lowerGlobal(c: in LCtx, e: in TExpr, sym: in SymbolId, targs: in List[Ty]):
       if isSome(mapGet(c.env.fnNames, sym.id)) or isSome(mapGet(c.env.asyncFns, sym.id)) {
         return lowerFnValue(c, e, sym)
       }
+      // A `Unit` value with no global has no storage: its read is the literal (#10670).
+      match e.ty {
+        case TPrim(k) -> if k == TPUnit {
+          return unitVal()
+        }
+        case _ -> ()
+      }
       if not listContainsInt(c.env.needGlobals, sym.id) {
         c.env.needGlobals.add(sym.id)
       }
