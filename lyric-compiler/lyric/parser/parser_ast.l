@@ -1906,11 +1906,9 @@ pub func stdListRecvSiteKey(sp: in Span): String = "stdlist|" + spanKey(sp)
 /// right after the call, so an operator over the result sees the concrete type.
 pub func ifaceResultSiteKey(sp: in Span): String = "ifaceres|" + spanKey(sp)
 
-/// The key of a method call site in `SymbolTable.methodCallArities`: the
-/// span of its callee with any parentheses or explicit type arguments
-/// removed (`o.m`, or `m` for a bare call to a sibling method), and the
-/// method's name, so that every backend finds the entry from the callee it
-/// dispatches on (#7828).
+/// The key of a call site in `SymbolTable.calleeSites`: the span of its callee
+/// with any parentheses or explicit type arguments removed (`o.m`, or `m` for a
+/// bare call to a sibling method), and the method's name.
 pub func methodCallSiteKey(callee: in Expr): String {
   match callee.kind {
     case EParen(inner) -> methodCallSiteKey(inner)
@@ -1955,48 +1953,6 @@ pub func defPathParamCount(dp: in String): Int {
     i = i + 1
   }
   n
-}
-
-/// The callee a method call binds to, as the type checker resolved it: a
-/// dot-named function (`func T.m(self, ...)`) or the receiver type's own
-/// method, and its parameter count with the receiver not counted.
-pub record MethodCallTarget {
-  dotNamed: Bool
-  arity: Int
-}
-
-/// The `SymbolTable.methodCallArities` entry for a call resolved to
-/// `target`: its parameter count for the type's own method, and `-1 - count`
-/// for a dot-named function (#7828, #8098).
-pub func methodCallTargetCode(target: in MethodCallTarget): Int {
-  if target.dotNamed {
-    -1 - target.arity
-  } else {
-    target.arity
-  }
-}
-
-/// The callee a method call binds to: the one the type checker resolved
-/// (`arities`, from `SymbolTable.methodCallArities`, under the call's
-/// `methodCallSiteKey`), else the type's own method taking the `written`
-/// number of arguments.  Every backend dispatches the call to it, keying a
-/// method's overloads by its parameter count (#7828) and taking a dot-named
-/// function over a same-named method of the type when the checker resolved
-/// the call to it (#8098).
-pub func methodCallTarget(arities: in Map[String, Int], siteKey: in String, written: in Int): MethodCallTarget {
-  match mapGet(arities, siteKey) {
-    case Some(code) -> if code < 0 {
-      MethodCallTarget(dotNamed = true, arity = -1 - code)
-    } else {
-      MethodCallTarget(dotNamed = false, arity = code)
-    }
-    case None -> MethodCallTarget(dotNamed = false, arity = written)
-  }
-}
-
-/// `methodCallTarget`'s parameter count.
-pub func methodCallArity(arities: in Map[String, Int], siteKey: in String, written: in Int): Int {
-  methodCallTarget(arities, siteKey, written).arity
 }
 
 /// A call's arguments in the callee's parameter order with every omitted

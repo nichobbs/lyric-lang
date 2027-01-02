@@ -394,11 +394,6 @@ pub record CodegenCtx {
   // `methodParamModes`: a call omitting a defaulted argument splices its
   // default (`methodArgsWithDefaultsMsil`, #7820).
   methodParamDecls: Map[String, List[Param]]
-  /// The function each bare or package-qualified call of the package being
-  /// lowered resolved to, as the checker's rendered DefPath, keyed by
-  /// `methodCallSiteKey` (`Lyric.TypeChecker`'s `calleeSites`, D336; set per
-  /// package by the bridge).
-  calleeSites: Map[String, String]
   // A restored function's declared parameter MsilTypes, keyed by FQN.
   // `funcParamTypes` records its scalar parameters as `MObject` (see
   // `registerRestoredFunc`), which the method-style call of a restored
@@ -2220,7 +2215,6 @@ pub func newCodegenCtx(
     methodParamTypes = newMap(),
     methodParamModes = newMap(),
     methodParamDecls = newMap(),
-    calleeSites = newMap(),
     restoredFuncParamTypes = newMap(),
     restoredHiddenFuncs = newMap(),
     restoredLinks = newMap(),
