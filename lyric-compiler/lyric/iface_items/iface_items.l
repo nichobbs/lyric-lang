@@ -1253,10 +1253,18 @@ pub func hiddenFunctionDecls(
   externNamesOf(i, c.externNames)
   val found: List[FunctionDecl] = newList()
   for d in i.decls {
-    if ifVisCode(d.vis) == ifVisCode(IfHidden) and ifKindCode(d.kind) == ifKindCode(IfKFunc) and segCount(d) == 1 {
+    // A dot-named function's position entry (`T.__lyric_at_m`) is declared as a method of `T` and is a function too.
+    val dotted = ifKindCode(d.kind) == ifKindCode(IfKMethod) and segCount(d) == 2 and isDottedSegment(lastOf(d.path))
+    val plain = ifKindCode(d.kind) == ifKindCode(IfKFunc) and segCount(d) == 1
+    if ifVisCode(d.vis) == ifVisCode(IfHidden) and (plain or dotted) {
+      val name = if dotted {
+        d.path.segments[0] + "." + nameOfSegment(lastOf(d.path))
+      } else {
+        nameOfSegment(lastOf(d.path))
+      }
       match d.detail {
         case IfDFunc(tps, _, _, _, _, _, _) -> if tps.count == 0 {
-          match funcOf(c, nameOfSegment(lastOf(d.path)), IfPublic, d) {
+          match funcOf(c, name, IfPublic, d) {
             case Some(fn) -> found.add(fn)
             case None -> ()
           }

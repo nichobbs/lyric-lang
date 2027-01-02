@@ -309,7 +309,7 @@ func addFunc(d: in IfDecl, name: in String, it: in DefPathInterner, res: in IfTy
 }
 
 /// Whether the path segment names a `func Type.name` (`Symbols.dottedSegmentMark`).
-func isDottedSegment(segment: in String): Bool {
+pub func isDottedSegment(segment: in String): Bool {
   segment.substring(0, paramListStart(segment)).endsWith(dottedSegmentMark())
 }
 
