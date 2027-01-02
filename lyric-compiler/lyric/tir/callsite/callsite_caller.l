@@ -15,7 +15,26 @@ import Lyric.CallsiteExpand
 
 // Whether the simple name `name` is an entry that takes the caller's position.
 func isCallerName(name: in String): Bool {
-  leafName(name).startsWith(callerName(""))
+  val leaf = leafName(name)
+  // A dot-named function is `T.m`, or `T::m!fn` as a method of `T`.
+  val member = match leaf.indexOf(".") {
+    case Some(at) -> leaf.substring(at + 1, leaf.length - at - 1)
+    case None -> leaf
+  }
+  member.startsWith(callerName(""))
+}
+
+// The name of the position-taking entry of the function named `name`.
+func entryNameOf(name: in String): String {
+  val mark = dottedSegmentMark()
+  match name.indexOf("::") {
+    case Some(at) -> if name.endsWith(mark) {
+      name.substring(0, at + 2) + callerName(name.substring(at + 2, name.length - at - 2 - mark.length)) + mark
+    } else {
+      callerName(name)
+    }
+    case None -> callerName(name)
+  }
 }
 
 // The entry, if any, that a direct call of the symbol of each key takes the position to: a function with an entry,
@@ -42,7 +61,7 @@ func collectCallerEntries(it: in DefPathInterner, pkgs: in List[PackageBuild]): 
       } else {
         name
       }
-      match helperOf(it, entries, callerName(plain), f, f.params, 3) {
+      match helperOf(it, entries, entryNameOf(plain), f, f.params, 3) {
         case Some(found) -> match symEntryOf(pb, found.sym) {
           case Some(entry) -> res.add(f.sym.id, entry)
           case None -> ()
@@ -91,27 +110,20 @@ func restoredCallerEntry(
   for p in sig.params {
     params.add(p)
   }
-  val mark = dottedSegmentMark()
-  match dot {
-    case Some(at) -> {
-      val member = name.substring(at + 2, name.length - at - 2 - mark.length)
-      val entryName = name.substring(0, at + 2) + callerName(member) + mark
-      restoredEntry(it, restored, pkg, entryName, sig.typeParamCount, params, sig.ret, sig.isAsync)
-    }
-    case None -> {
-      val entryName = callerName(plain)
-      // The interface declares a dot-named function `T.m` as the method `m` of `T`.
-      val listed = match entryName.indexOf(".") {
-        case Some(at) -> Some(
-          value = entryName.substring(0, at) + "::" +
-            entryName.substring(at + 1, entryName.length - at - 1) +
-            mark
-        )
-        case None -> None
-      }
-      restoredEntry(it, restored, pkg, entryName, sig.typeParamCount, params, sig.ret, sig.isAsync, listed)
+  val entryName = entryNameOf(plain)
+  // The interface declares a dot-named function `T.m` as the method `m` of `T`.
+  val listed = match dot {
+    case Some(_) -> None
+    case None -> match entryName.indexOf(".") {
+      case Some(at) -> Some(
+        value = entryName.substring(0, at) + "::" +
+          entryName.substring(at + 1, entryName.length - at - 1) +
+          dottedSegmentMark()
+      )
+      case None -> None
     }
   }
+  restoredEntry(it, restored, pkg, entryName, sig.typeParamCount, params, sig.ret, sig.isAsync, listed)
 }
 
 // The arguments that carry the position of `e`: the file's name (no directory, so a build does not depend on where it

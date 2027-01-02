@@ -622,7 +622,11 @@ aspect ReportsCaller {
         if call.shortName == "callerColumn" {
           at.column
         } else if call.shortName == "callerFile" {
-          if at.file.endsWith(".l") and not at.file.contains("/") { 1 } else { 0 }
+          if at.file.endsWith(".l") and not at.file.contains("/") {
+            1
+          } else {
+            0
+          }
         } else {
           at.line
         }
@@ -673,10 +677,7 @@ aspect OuterPlain {
 aspect InnerCaller {
   matches: name in { chained }
   around(args) -> ret {
-    ret = match call.caller {
-      case Some(at) -> at.line
-      case None -> proceed(args)
-    }
+    ret = match call.caller { case Some(at) -> at.line; case None -> proceed(args) }
   }
 }
 
@@ -688,4 +689,47 @@ test "call.caller reaches an inner aspect through an outer one" {
   val first = chained(1)
   val second = chained(2)
   assertEqualInt(second, first + 1, "the inner aspect sees the caller of the chain")
+}
+
+// A dot-named function is woven like any other; the generated targets are called through its two-segment path
+// (they did not resolve before, T0020).
+aspect DottedSuffix {
+  matches: name like "Parcel.*"
+  around(args) -> ret {
+    ret = proceed(args) + "!"
+  }
+}
+
+record Parcel {
+  label: String
+}
+
+func Parcel.describe(self: in Parcel): String {
+  self.label
+}
+
+aspect DottedCaller {
+  matches: name like "Parcel2.*"
+  around(args) -> ret {
+    ret = match call.caller { case Some(at) -> at.line; case None -> proceed(args) }
+  }
+}
+
+record Parcel2 {
+  weight: Int
+}
+
+func Parcel2.line(self: in Parcel2): Int {
+  self.weight - self.weight
+}
+
+test "a woven dot-named function runs through its aspect, called both ways" {
+  assertEqual(Parcel.describe(Parcel(label = "box")), "box!", "path call")
+  assertEqual(Parcel(label = "bag").describe(), "bag!", "method call")
+}
+
+test "a woven dot-named function reports call.caller" {
+  val first = Parcel2.line(Parcel2(weight = 1))
+  val second = Parcel2(weight = 1).line()
+  assertEqualInt(second, first + 1, "each call reports its own line")
 }
