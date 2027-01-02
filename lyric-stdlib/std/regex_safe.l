@@ -1,8 +1,7 @@
 //! Std.RegexSafe — backward-compatible Result wrappers around Std.RegexHost.
 //!
 //! New code should prefer `Std.Regex` (std/regex.l) which provides the same
-//! Result-shaped API with a cleaner `CompiledRegex` opaque type and a pure-
-//! Lyric `Match` record.  This module is retained for compatibility with
+//! Result-shaped API with a cleaner `CompiledRegex` opaque type.  This module is retained for compatibility with
 //! existing callers that use `Std.RegexSafe.tryCompile` / `tryIsMatch` etc.
 //! with the raw `Std.RegexHost.Regex` handle.
 //!
@@ -61,19 +60,20 @@ pub func tryIsMatch(r: in RxKernel.Regex, input: in String): Result[Bool, RegexE
   return try {
     Ok(value = RxKernel.hostIsMatch(r, input))
   } catch Bug as b {
-    classify(b.message)
+    classify(b.typeName, b.message)
   }
 }
 
-/// Single-match: returns the first match (success-flag on the
-/// returned `Match` distinguishes "no match" from "match at offset").
+/// Single-match: returns the first match as a `Std.Regex.Match` (its `success`
+/// field distinguishes "no match" from a match).
 /// `Err(TimedOut)` on regex-engine overrun.
 @stable(since = "1.0")
-pub func tryMatchOne(r: in RxKernel.Regex, input: in String): Result[RxKernel.Match, RegexError] {
+pub func tryMatchOne(r: in RxKernel.Regex, input: in String): Result[Rx.Match, RegexError] {
   return try {
-    Ok(value = RxKernel.hostMatchOne(r, input))
+    val m = RxKernel.hostMatchOne(r, input)
+    Ok(value = Rx.Match(success = m.success, index = m.index, length = m.length, value = m.value))
   } catch Bug as b {
-    classifyMatch(b.message)
+    classifyMatch(b.typeName, b.message)
   }
 }
 
@@ -84,31 +84,27 @@ pub func tryReplace(r: in RxKernel.Regex, input: in String, replacement: in Stri
   return try {
     Ok(value = RxKernel.hostReplace(r, input, replacement))
   } catch Bug as b {
-    classifyReplace(b.message)
+    classifyReplace(b.typeName, b.message)
   }
 }
 
 // ─── Private helpers ─────────────────────────────────────────────────────────
-func classify(msg: in String): Result[Bool, RegexError] {
-  if Rx.isTimeout(msg) {
-    Err(error = TimedOut(message = msg))
+func errorOf(typeName: in String, message: in String): RegexError {
+  if RxKernel.hostIsTimeout(typeName, message) {
+    TimedOut(message = message)
   } else {
-    Err(error = RegexBug(message = msg))
+    RegexBug(message = message)
   }
 }
 
-func classifyMatch(msg: in String): Result[RxKernel.Match, RegexError] {
-  if Rx.isTimeout(msg) {
-    Err(error = TimedOut(message = msg))
-  } else {
-    Err(error = RegexBug(message = msg))
-  }
+func classify(typeName: in String, message: in String): Result[Bool, RegexError] {
+  Err(error = errorOf(typeName, message))
 }
 
-func classifyReplace(msg: in String): Result[String, RegexError] {
-  if Rx.isTimeout(msg) {
-    Err(error = TimedOut(message = msg))
-  } else {
-    Err(error = RegexBug(message = msg))
-  }
+func classifyMatch(typeName: in String, message: in String): Result[Rx.Match, RegexError] {
+  Err(error = errorOf(typeName, message))
+}
+
+func classifyReplace(typeName: in String, message: in String): Result[String, RegexError] {
+  Err(error = errorOf(typeName, message))
 }

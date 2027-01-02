@@ -89,13 +89,13 @@ test "a match-time fault surfaces as a fault, not a timeout" {
   assertEqualInt(faults, 200, "every call reports the group-reference fault")
 }
 
-test "the Matcher from matchOne is usable after its deadline has passed" {
+test "the match from matchOne is readable after its deadline has passed" {
   val r = Host.hostCompileWithTimeout("b+", 0.05)
   match Safe.tryMatchOne(r, "aabbbcc") {
     case Ok(m) -> {
       sleepMillis(100)
-      val text: String = m.group()
-      assertEqual(text, "bbb", "group() of the first match")
+      assertEqual(m.value, "bbb", "the text of the first match")
+      assertEqualInt(m.index, 2, "the position of the first match")
     }
     case Err(e) -> assertTrue(false, "tryMatchOne failed: " + Safe.errorMessage(e))
   }

@@ -16,16 +16,13 @@
 //! Recommended usage for user-controlled patterns: tryCompile + tryIsMatch.
 //! Hard-coded, non-backtracking patterns can use compile + isMatch directly.
 //!
-//! Note: matchOne / matchAll group-capture APIs are deferred to a follow-up
-//! PR (#330 Phase 2) that adds @externTarget field-extractor externs for the
-//! .NET Match type to the kernel.  Use isMatch for boolean checks and
-//! tryIsMatch for the ReDoS-safe path.
+//! Group captures are not exposed.  Use isMatch for boolean checks, tryIsMatch for the ReDoS-safe path and
+//! `Std.RegexSafe.tryMatchOne` for the position and text of the first match.
 @runtime_checked
 @pure
 package Std.Regex
 
 import Std.Core
-import Std.String as Str
 import Std.RegexHost as RxHost
 
 // ─── Error type ──────────────────────────────────────────────────────────────
@@ -47,6 +44,18 @@ pub func errorMessage(e: in RegexError): String {
     case TimedOut(m) -> "regex match timed out: " + m
     case InvalidPattern(m) -> "invalid regex pattern: " + m
   }
+}
+
+// ─── Match record ────────────────────────────────────────────────────────────
+/// The first match of a search.  `index` and `length` are positions in the units of the target's `String`
+/// (UTF-16 units on dotnet and the JVM, UTF-8 bytes on native), so `input.substring(m.index, m.length)` is
+/// `m.value`.  A search that finds nothing has `success = false`, zero positions and an empty `value`.
+@stable(since = "1.0")
+pub record Match {
+  success: Bool
+  index: Int
+  length: Int
+  value: String
 }
 
 // ─── Opaque handle ───────────────────────────────────────────────────────────
@@ -112,7 +121,7 @@ pub func tryIsMatch(r: in CompiledRegex, input: in String): Result[Bool, RegexEr
   try {
     Ok(value = RxHost.hostIsMatch(r.handle, input))
   } catch Bug as b {
-    Err(error = classifyBug(b.message))
+    Err(error = classifyBug(b.typeName, b.message))
   }
 }
 
@@ -131,30 +140,23 @@ pub func tryReplace(r: in CompiledRegex, input: in String, replacement: in Strin
   try {
     Ok(value = RxHost.hostReplace(r.handle, input, replacement))
   } catch Bug as b {
-    Err(error = classifyBug(b.message))
+    Err(error = classifyBug(b.typeName, b.message))
   }
 }
 
 // ─── Private helpers ─────────────────────────────────────────────────────────
-func classifyBug(msg: in String): RegexError {
-  if isTimeout(msg) {
-    TimedOut(message = msg)
+func classifyBug(typeName: in String, message: in String): RegexError {
+  if RxHost.hostIsTimeout(typeName, message) {
+    TimedOut(message = message)
   } else {
-    InvalidPattern(message = msg)
+    InvalidPattern(message = message)
   }
 }
 
-// Best-effort classifier: scans for "time-out" (the JVM and native kernels) and "timed out" (.NET's
-// `RegexMatchTimeoutException`).
-// The BCL message is satellite-resource-localised in non-en-US runtimes; when
-// the phrase is absent we conservatively map to InvalidPattern.  Callers that
-// distinguish TimedOut from InvalidPattern for retry/reporting logic will make
-// the wrong decision on non-en-US deployments.  A locale-stable classifier
-// requires exposing the exception's runtime class as a separate Bug field —
-// tracked in #1100.
-//
-// Public so the compatibility shim Std.RegexSafe can reuse it (#1108).
+/// True when `msg` is the message of a regex time-out.  Only the start of the message is read, so a pattern
+/// or a replacement that mentions a time-out is not taken for one.  A caller that has the caught `Bug`
+/// should use the `try*` functions, which also check the exception type.
 @stable(since = "1.0")
 pub func isTimeout(msg: in String): Bool {
-  Str.indexOfFromRaw(msg, "time-out", 0) >= 0 or Str.indexOfFromRaw(msg, "timed out", 0) >= 0
+  RxHost.hostIsTimeout("", msg)
 }

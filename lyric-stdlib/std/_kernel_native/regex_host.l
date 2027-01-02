@@ -2,8 +2,8 @@
 //!
 //! `--target native` has no platform regular expression library, so the matching is `Std.RegexEngine`, which
 //! follows .NET's syntax and rules.  A pattern the engine does not support, or an invalid one, panics when it is
-//! compiled, as `new Regex` does on dotnet; a match that runs past its time limit panics with the "time-out"
-//! message `Std.Regex` looks for.  The default limit is one second.
+//! compiled, as `new Regex` does on dotnet; a match that runs past its time limit panics with a
+//! message `hostIsTimeout` recognises.  The default limit is one second.
 //!
 //! Internal: only Std.Regex and Std.RegexSafe should import this.
 @axiom("lyric_char_category, lyric_char_to_upper and lyric_char_to_lower answer from the Unicode tables as lyric_rt.h says, lyric_string_from_char encodes a code point and lyric_string_concat_list joins strings")
@@ -32,8 +32,9 @@ pub record Regex {
   seconds: Double
 }
 
-/// The result of `hostMatchOne`; `index` and `length` count UTF-8 bytes, the units of a native `String`.
-pub record Match {
+/// The first match of a search: `index` and `length` count UTF-8 bytes, the units of a native `String`.
+/// A search that finds nothing has `success = false`, zero positions and an empty `value`.
+pub record HostMatch {
   success: Bool
   index: Int
   length: Int
@@ -76,10 +77,24 @@ func matcherFor(r: in Regex, input: in slice[Int]): Engine.Matcher {
   )
 }
 
+val isMatchOp: String = "regex match"
+
+val matchOneOp: String = "regex match-one"
+
+val replaceOp: String = "regex replace"
+
+val timeoutPhrase: String = " exceeded its configured time-out of "
+
 func checkTime(r: in Regex, m: in Engine.Matcher, operation: in String): Unit {
   if m.timedOut {
-    panic(operation + " exceeded its configured time-out of " + toString((r.seconds * 1000.0).toLong()) + "ms")
+    panic(operation + timeoutPhrase + toString((r.seconds * 1000.0).toLong()) + "ms")
   }
+}
+
+/// True when a caught panic is this kernel's time-out.
+pub func hostIsTimeout(typeName: in String, message: in String): Bool {
+  message.startsWith(isMatchOp + timeoutPhrase) or message.startsWith(matchOneOp + timeoutPhrase) or
+    message.startsWith(replaceOp + timeoutPhrase)
 }
 
 func textOf(codePoints: in List[Int]): String {
@@ -105,17 +120,17 @@ func utf8Bytes(cps: in slice[Int], from: in Int, to: in Int): Int {
 pub func hostIsMatch(r: in Regex, input: in String): Bool {
   val m = matcherFor(r, Str.codePoints(input))
   val found = Engine.search(m, 0)
-  checkTime(r, m, "regex match")
+  checkTime(r, m, isMatchOp)
   found
 }
 
-pub func hostMatchOne(r: in Regex, input: in String): Match {
+pub func hostMatchOne(r: in Regex, input: in String): HostMatch {
   val cps = Str.codePoints(input)
   val m = matcherFor(r, cps)
   val found = Engine.search(m, 0)
-  checkTime(r, m, "regex match-one")
+  checkTime(r, m, matchOneOp)
   if not found {
-    return Match(success = false, index = 0, length = 0, value = "")
+    return HostMatch(success = false, index = 0, length = 0, value = "")
   }
   val start = m.slots[0]
   val stop = m.slots[1]
@@ -125,12 +140,12 @@ pub func hostMatchOne(r: in Regex, input: in String): Match {
     matched.add(cps[i])
     i = i + 1
   }
-  Match(success = true, index = utf8Bytes(cps, 0, start), length = utf8Bytes(cps, start, stop), value = textOf(matched))
+  HostMatch(success = true, index = utf8Bytes(cps, 0, start), length = utf8Bytes(cps, start, stop), value = textOf(matched))
 }
 
 pub func hostReplace(r: in Regex, input: in String, replacement: in String): String {
   val m = matcherFor(r, Str.codePoints(input))
   val acc = Engine.replaceAll(m, Str.codePoints(replacement))
-  checkTime(r, m, "regex replace")
+  checkTime(r, m, replaceOp)
   textOf(acc)
 }

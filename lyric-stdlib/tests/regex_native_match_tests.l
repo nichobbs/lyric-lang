@@ -1,5 +1,6 @@
 //! regex_native_match_tests.l - `Std.RegexSafe.tryMatchOne` on `--target native`: the match's positions are in the
-//! units `substring` takes (UTF-8 bytes).  Native only: the managed targets return host match objects.
+//! units `substring` takes (UTF-8 bytes).  Native only, for the byte positions; `regex_safe_tests.l` covers
+//! the record on every target.
 @test_module
 package Std.Regex.NativeMatchTests
 
