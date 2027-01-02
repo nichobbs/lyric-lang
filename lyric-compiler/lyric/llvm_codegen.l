@@ -1711,6 +1711,13 @@ pub func mvInitFnName(name: in String): String {
   "__lyric_mvinit_" + Str.replace(name, ".", "__")
 }
 
+func isNVoid(ty: in NType): Bool {
+  match ty {
+    case NVoid -> true
+    case _ -> false
+  }
+}
+
 /// Register the static global behind a non-literal module-level `val` (its zero-initialised storage, its
 /// "initialised" flag and its initialiser) on first reference, and give its type.
 func registerModuleGlobal(ctx: in Ctx, sig: in NFuncSig, ty: in NType): NType {
@@ -1724,15 +1731,18 @@ func registerModuleGlobal(ctx: in Ctx, sig: in NFuncSig, ty: in NType): NType {
   if not known {
     ctx.mvInits.add(sig.irName)
     ctx.mvInitTys.add(ty)
-    ctx.globals.add(
-      NGlobalDef(
-        name = gname,
-        linkage = "internal global",
-        tyStr = nTypeToIrString(ty),
-        initStr = "zeroinitializer",
-        align = 8
+    // A `Unit` value takes no storage (#10670); its initialiser still runs (D1726).
+    if not isNVoid(ty) {
+      ctx.globals.add(
+        NGlobalDef(
+          name = gname,
+          linkage = "internal global",
+          tyStr = nTypeToIrString(ty),
+          initStr = "zeroinitializer",
+          align = 8
+        )
       )
-    )
+    }
     ctx.globals.add(
       NGlobalDef(
         name = "mvf." + sig.irName,
@@ -1765,8 +1775,12 @@ func synthModuleGlobalFns(name: in String, inits: in List[String], tys: in List[
     body.add(NCondBr(cond = NLocal(name = "done"), thenLabel = "exit", elseLabel = "run"))
     body.add(NLabel(name = "run"))
     body.add(NStore(ty = NI1, value = NLitInt(v = 1i64, ty = NI1), ptr = flag))
-    body.add(NCall(dest = "value", retTy = tys[i], fn = NGlobal(name = inits[i]), args = noArgs))
-    body.add(NStore(ty = tys[i], value = NLocal(name = "value"), ptr = slot))
+    if isNVoid(tys[i]) {
+      body.add(NCallVoid(fn = NGlobal(name = inits[i]), args = noArgs))
+    } else {
+      body.add(NCall(dest = "value", retTy = tys[i], fn = NGlobal(name = inits[i]), args = noArgs))
+      body.add(NStore(ty = tys[i], value = NLocal(name = "value"), ptr = slot))
+    }
     body.add(NBr(label = "exit"))
     body.add(NLabel(name = "exit"))
     body.add(NRetVoid)

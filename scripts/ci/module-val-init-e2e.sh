@@ -42,13 +42,17 @@ func note(s: in String): Int {
 val first: Int = note("first")
 val second = note("second")
 val typed: Int = note("third")
+func noteUnit(s: in String): Unit {
+  println(s)
+}
+val unit: Unit = noteUnit("unit")
 val (low, high) = (note("low"), note("high"))
 
 func main(): Unit {
   println("main")
 }
 EOF
-printf 'first\nsecond\nthird\nlow\nhigh\nmain\n' > "$work/single/expected.txt"
+printf 'first\nsecond\nthird\nunit\nlow\nhigh\nmain\n' > "$work/single/expected.txt"
 
 # --- several packages, and a path dependency --------------------------------
 write_pkg() { # file, package, imports..., then the value names
