@@ -135,7 +135,7 @@ LYRIC
   }
   ok=1
   for want in \
-    "interface Lib (format 21)" \
+    "interface Lib (format 22)" \
     "pub record Lib::Point(x: Int, y: Int = {0 : Int})" \
     "pub union case Lib::Shape::Circle(radius: Int)" \
     "pub distinct Lib::Age = Int range 0 ..= 150" \
