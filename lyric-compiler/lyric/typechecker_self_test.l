@@ -16732,6 +16732,34 @@ test "a method's where bound is checked at a call on the type and through the in
   assertEqualInt(diagCount(ok), 0, diagCodesOf(ok))
 }
 
+// An interface's `where` bounds are in scope in its methods' contracts and default bodies (#10707).
+test "an interface's where bounds apply to a method contract (#10707)" {
+  val cr = parseCheck(
+    "package P\ninterface Adder[T] where T: Add + Compare {\n  func sum(self: in Self, a: in T, b: in T): T\n    requires: a + b > a\n}\n"
+  )
+  assertEqualInt(diagCount(cr), 0, diagCodesOf(cr))
+}
+
+test "an interface's where bounds apply to a default method's body (#10707)" {
+  val cr = parseCheck(
+    "package P\ninterface Adder[T] where T: Add + Compare {\n  func max(self: in Self, a: in T, b: in T): T {\n    if a + b > a { b } else { a }\n  }\n}\n"
+  )
+  assertEqualInt(diagCount(cr), 0, diagCodesOf(cr))
+}
+
+test "an unbounded interface parameter is still T0030 in a contract (#10707)" {
+  val cr = parseCheck(
+    "package P\ninterface Adder[T] {\n  func sum(self: in Self, a: in T, b: in T): T\n    requires: a + b > a\n}\n"
+  )
+  assertTrue(hasDiagCode(cr, "T0030"), diagCodesOf(cr))
+}
+
+test "an unknown constraint or parameter in an interface's where clause is reported (#10707)" {
+  val cr = parseCheck("package P\ninterface I[T] where T: Nope, Z: Add {\n  func f(self: in Self): Int\n}\n")
+  assertTrue(hasDiagCode(cr, "T0051"), diagCodesOf(cr))
+  assertTrue(hasDiagCode(cr, "T0050"), diagCodesOf(cr))
+}
+
 // `Self` in a protected member's signature is the protected type in its body (#10685).
 test "a protected member reads the fields of a Self parameter and returns Self (#10685)" {
   val cr = parseCheck(

@@ -4236,7 +4236,7 @@ func checkInterfaceMemberBodies(
           fnHasAnnotation(fn, "pure"),
           fnHasAnnotation(fn, "io"),
           false,
-          resolveBounds(tbl, fn.whereClause),
+          interfaceMemberBounds(tbl, decl, fn.whereClause),
           fn.span
         )
         val sig = ResolvedSignature(
@@ -4263,6 +4263,18 @@ func checkInterfaceMemberBodies(
       }
     }
   }
+}
+
+// The bounds in scope inside a member of `decl`: the interface's own `where` clause (over its type parameters) and the
+// method's (#10707).
+func interfaceMemberBounds(
+  tbl: in SymbolTable, decl: in InterfaceDecl, methodWhere: in Option[WhereClause]
+): List[ResolvedBound] {
+  val res = resolveBounds(tbl, decl.whereClause)
+  for b in resolveBounds(tbl, methodWhere) {
+    res.add(b)
+  }
+  res
 }
 
 // The interface as a type, its own generic parameters as the arguments (as
@@ -4306,6 +4318,7 @@ func checkInterfaceContracts(
 ): Unit {
   val ifaceGen = extractGenericNames(decl.generics)
   val selfTy = interfaceSelfType(tbl, decl, ifaceGen)
+  checkWhereClause(tbl, diag, ifaceGen, decl.whereClause)
   for m in decl.members {
     match m {
       case IMSig(sig) -> checkWhereClause(tbl, diag, memberGenericNames(ifaceGen, sig.generics), sig.whereClause)
@@ -4325,7 +4338,7 @@ func checkInterfaceContracts(
         sig.params,
         sig.ret,
         sig.isAsync,
-        sig.whereClause,
+        interfaceMemberBounds(tbl, decl, sig.whereClause),
         sig.contracts,
         sig.span
       )
@@ -4341,7 +4354,7 @@ func checkInterfaceContracts(
         fn.params,
         fn.ret,
         fn.isAsync,
-        fn.whereClause,
+        interfaceMemberBounds(tbl, decl, fn.whereClause),
         fn.contracts,
         fn.span
       )
@@ -4362,7 +4375,7 @@ func checkMethodContracts(
   params: in List[Param],
   ret: in Option[TypeExpr],
   isAsync: in Bool,
-  whereClause: in Option[WhereClause],
+  bounds: in List[ResolvedBound],
   contracts: in List[ContractClause],
   span: in Span,
 ): Unit {
@@ -4382,7 +4395,7 @@ func checkMethodContracts(
     false,
     false,
     false,
-    resolveBounds(tbl, whereClause),
+    bounds,
     span
   )
   val combined: List[String] = newList()
