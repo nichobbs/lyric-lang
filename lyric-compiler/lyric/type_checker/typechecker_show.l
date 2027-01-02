@@ -38,7 +38,8 @@ func showKind(tbl: in SymbolTable, t: in Type): Int {
       if targs.count == 1 and isStdCollectionsHostType(tbl, tid, "Set") {
         return 4
       }
-      if targs.count == 0 and isStdTimeInstant(tbl, tid) {
+      // `Std.TimeHost` renders through the host's own `toString`, which the rewrite would turn into itself.
+      if targs.count == 0 and symTableScopePkg(tbl) != "Std.TimeHost" and isStdTimeInstant(tbl, tid) {
         return 8
       }
       match symTableTypeSymbolOf(tbl, tid) {
