@@ -24,7 +24,7 @@ the type check, and a caller can be in another package or a restored library.
 So `call.caller` is `None` for a call that reaches the function other than by a
 direct call: through a function value or an interface, from host code, and an
 entry point.  It is also `None` for a generic function of a compiled library,
-whose instances carry the forwarder's body, and for a dot-named function of one.
+whose instances carry the forwarder's body, and for a dot-named function of one.  #10715 tracks those two.
 
 Passing the position rather than an `Option` keeps the caller side free of any
 type it would have to load.
